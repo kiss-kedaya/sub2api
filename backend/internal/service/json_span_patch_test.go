@@ -1,12 +1,15 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -282,10 +285,82 @@ func TestDropOrphanDeepSeekToolMessagesMatchesSJSONOracle(t *testing.T) {
 }
 
 func TestNormalizeDeepSeekChatMessagesMatchesSJSONOracle(t *testing.T) {
-	runSpanOracle(t, func(g *spanGen) (string, bool) { return g.pairingDoc() }, spanBytesIdentical,
-		func(t *testing.T, seed int64, input []byte) ([]byte, []byte) {
-			return legacyNormalizeDeepSeekChatMessages(input), normalizeDeepSeekChatMessages(input)
-		})
+	// normalizeDeepSeekChatMessages preserves raw spans of untouched messages
+	// (including original key order, whitespace, HTML chars <, >, &, and extra
+	// fields like audio/cache_control) instead of round-tripping every message
+	// through encoding/json.Marshal(apicompat.ChatMessage). Verify 100%
+	// behavioral parity on decoded []apicompat.ChatMessage and all non-messages
+	// top-level fields across the full random corpus + corrupt inputs.
+	runs := spanOracleRuns(400)
+	check := func(seed int64, text string) {
+		input := []byte(text)
+		orig := append([]byte(nil), input...)
+		want := legacyNormalizeDeepSeekChatMessages(input)
+		got := normalizeDeepSeekChatMessages(input)
+		require.Equal(t, string(orig), string(input), "seed=%d: input was modified", seed)
+		if sameSpanSlice(want, input) {
+			require.True(t, sameSpanSlice(got, input), "seed=%d: oracle returned body untouched, new code must return same slice\n%s", seed, spanDescribe(seed, input, want, got))
+			return
+		}
+		if !json.Valid(input) {
+			if bytes.Equal(got, input) || bytes.Equal(got, want) {
+				return
+			}
+			// Outer document may be truncated while inner messages array is valid
+			// JSON (e.g. missing trailing '}'). Both implementations normalize the
+			// valid messages array and keep surrounding bytes intact.
+			wantRes := gjson.GetBytes(want, "messages")
+			gotRes := gjson.GetBytes(got, "messages")
+			wantStart, wantEnd, wantSpanOK := jsonResultSpan(want, wantRes)
+			gotStart, gotEnd, gotSpanOK := jsonResultSpan(got, gotRes)
+			var wantMsgs, gotMsgs []apicompat.ChatMessage
+			if wantSpanOK && gotSpanOK &&
+				json.Unmarshal([]byte(wantRes.Raw), &wantMsgs) == nil &&
+				json.Unmarshal([]byte(gotRes.Raw), &gotMsgs) == nil {
+				wantEnc, err1 := json.Marshal(wantMsgs)
+				gotEnc, err2 := json.Marshal(gotMsgs)
+				if err1 == nil && err2 == nil {
+					require.Equal(t, string(want[:wantStart]), string(got[:gotStart]), "seed=%d: prefix outside messages changed\n%s", seed, spanDescribe(seed, input, want, got))
+					require.Equal(t, string(want[wantEnd:]), string(got[gotEnd:]), "seed=%d: suffix outside messages changed\n%s", seed, spanDescribe(seed, input, want, got))
+					if len(wantMsgs) == 0 && len(gotMsgs) == 0 {
+						wantEnc, gotEnc = []byte("[]"), []byte("[]")
+					}
+					require.JSONEq(t, string(wantEnc), string(gotEnc), "seed=%d: invalid outer doc normalized []ChatMessage mismatch\n%s", seed, spanDescribe(seed, input, want, got))
+					return
+				}
+			}
+			t.Fatalf("invalid input: new output is neither original body nor oracle output\n%s", spanDescribe(seed, input, want, got))
+		}
+		require.True(t, json.Valid(got), "seed=%d: output is not valid JSON\n%s", seed, spanDescribe(seed, input, want, got))
+
+		var wantMsgs, gotMsgs []apicompat.ChatMessage
+		require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(want, "messages").Raw), &wantMsgs), "seed=%d\n%s", seed, spanDescribe(seed, input, want, got))
+		require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(got, "messages").Raw), &gotMsgs), "seed=%d\n%s", seed, spanDescribe(seed, input, want, got))
+		wantEnc, err := json.Marshal(wantMsgs)
+		require.NoError(t, err)
+		gotEnc, err := json.Marshal(gotMsgs)
+		require.NoError(t, err)
+		if len(wantMsgs) == 0 && len(gotMsgs) == 0 {
+			wantEnc, gotEnc = []byte("[]"), []byte("[]")
+		}
+		require.JSONEq(t, string(wantEnc), string(gotEnc), "seed=%d: normalized []ChatMessage mismatch\n%s", seed, spanDescribe(seed, input, want, got))
+
+		// Verify all non-messages top-level fields are untouched.
+		var wantTop, gotTop map[string]any
+		require.NoError(t, json.Unmarshal(want, &wantTop))
+		require.NoError(t, json.Unmarshal(got, &gotTop))
+		delete(wantTop, "messages")
+		delete(gotTop, "messages")
+		require.True(t, reflect.DeepEqual(wantTop, gotTop), "seed=%d: non-messages fields differ\n%s", seed, spanDescribe(seed, input, want, got))
+	}
+	for seed := int64(1); seed <= int64(runs); seed++ {
+		g := newSpanGen(seed)
+		doc, _ := g.pairingDoc()
+		check(seed, doc)
+		if seed%3 == 0 {
+			check(seed, g.corruptJSON(doc))
+		}
+	}
 }
 
 func TestRepairDeepSeekMissingToolOutputsMatchesSJSONOracle(t *testing.T) {

@@ -2,9 +2,13 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -611,5 +615,324 @@ func TestDeriveOpenAIStablePrefixSessionSeed_RequiresMeaningfulPrefix(t *testing
 
 	for _, body := range tests {
 		require.Empty(t, deriveOpenAIStablePrefixSessionSeed(body))
+	}
+}
+
+func referenceDeriveOpenAIStablePrefixSessionSeed(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	hasStablePrefix := false
+	appendJSON := func(label string, value gjson.Result) {
+		normalized, ok := normalizeNonEmptyCompatSeedJSON(value)
+		if !ok {
+			return
+		}
+		_, _ = b.WriteString("|")
+		_, _ = b.WriteString(label)
+		_, _ = b.WriteString("=")
+		_, _ = b.WriteString(normalized)
+		hasStablePrefix = true
+	}
+	if tools := gjson.GetBytes(body, "tools"); tools.Exists() && tools.IsArray() {
+		appendJSON("tools", tools)
+	}
+	if funcs := gjson.GetBytes(body, "functions"); funcs.Exists() && funcs.IsArray() {
+		appendJSON("functions", funcs)
+	}
+	if instructions := gjson.GetBytes(body, "instructions"); strings.TrimSpace(instructions.String()) != "" {
+		appendJSON("instructions", instructions)
+	}
+	appendSystemMessages := func(items gjson.Result) {
+		items.ForEach(func(_, item gjson.Result) bool {
+			role := strings.TrimSpace(item.Get("role").String())
+			switch role {
+			case "system", "developer":
+				appendJSON(role, item.Get("content"))
+			}
+			return true
+		})
+	}
+	if messages := gjson.GetBytes(body, "messages"); messages.Exists() && messages.IsArray() {
+		appendSystemMessages(messages)
+	} else if input := gjson.GetBytes(body, "input"); input.Exists() && input.IsArray() {
+		appendSystemMessages(input)
+	}
+	if !hasStablePrefix {
+		return ""
+	}
+	return contentStablePrefixSessionSeedPrefix + b.String()
+}
+
+func TestDeriveOpenAIContentSessionSeed_ExtendedEdgeCasesMatchReference(t *testing.T) {
+	var manyMsgs strings.Builder
+	_, _ = manyMsgs.WriteString(`{"model":"gpt-5.4","messages":[{"role":"system","content":"sys0"},{"role":"user","content":"u0"}`)
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(&manyMsgs, `,{"role":"assistant","content":"reply %d <tag> && \"quote\""}`, i)
+		fmt.Fprintf(&manyMsgs, `,{"role":"system","content":"late system %d"}`, i)
+		fmt.Fprintf(&manyMsgs, `,{"role":"user","content":"late user %d"}`, i)
+	}
+	_, _ = manyMsgs.WriteString(`]}`)
+
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "utf8 bom prefix",
+			body: []byte("\xef\xbb\xbf" + `{"model":"gpt-5.4","tools":[{"type":"function","function":{"name":"f"}}],"messages":[{"role":"system","content":"Sys"},{"role":"user","content":"Hi"}]}`),
+		},
+		{
+			name: "explicit null vs omitted content in messages",
+			body: []byte(`{"model":"gpt-5.4","messages":[{"role":"system","content":null},{"role":"developer"},{"role":"user","content":null}]}`),
+		},
+		{
+			name: "omitted user content",
+			body: []byte(`{"model":"gpt-5.4","messages":[{"role":"user"}]}`),
+		},
+		{
+			name: "empty input string",
+			body: []byte(`{"model":"gpt-5.4","input":""}`),
+		},
+		{
+			name: "empty input string only without model",
+			body: []byte(`{"input":""}`),
+		},
+		{
+			name: "tools array with inner whitespace",
+			body: []byte(`{"model":"gpt-5.4","tools":[ ],"functions":[ ],"messages":[{"role":"user","content":"hi"}]}`),
+		},
+		{
+			name: "non-string model and instructions scalars and containers",
+			body: []byte(`{"model":12345,"instructions":true,"input":[{"role":"user","content":false}]}`),
+		},
+		{
+			name: "null model and empty model string",
+			body: []byte(`{"model":null,"instructions":"","input":"hello"}`),
+		},
+		{
+			name: "container model value",
+			body: []byte(`{"model":{"id":"m1"},"instructions":["a","b"],"input":"hi"}`),
+		},
+		{
+			name: "escaped characters and unicode surrogates in instructions and input",
+			body: []byte(`{"model":"gpt-5.4","instructions":"line1\nline2\t\"quoted\"\\slash\/end\b\f\r\ud83d\ude00","input":"hello\nworld\u0021"}`),
+		},
+		{
+			name: "escaped keys inside individual message and input items",
+			body: []byte(`{"model":"gpt-5.4","messages":[{"r\u006fle":"system","c\u006fntent":"sys"},{"role":"user","content":"u1"}]}`),
+		},
+		{
+			name: "escaped keys inside responses input items",
+			body: []byte(`{"model":"gpt-5.4","input":[{"r\u006fle":"developer","content":"dev"},{"t\u0079pe":"input_text","text":"hello\nworld"}]}`),
+		},
+		{
+			name: "hybrid responses item with system role and input_text type",
+			body: []byte(`{"model":"gpt-5.4","input":[{"role":"system","content":"sys","type":"input_text","text":"also_first_user"},{"role":"user","content":"ignored_second"}]}`),
+		},
+		{
+			name: "responses input with later system message after user",
+			body: []byte(`{"model":"gpt-5.4","input":[{"role":"user","content":"u1"},{"type":"function_call_output","call_id":"c1","output":"big"},{"role":"developer","content":"late_dev"},{"role":"system","content":"late_sys"}]}`),
+		},
+		{
+			name: "non-object element inside messages breaks leading system prefix",
+			body: []byte(`{"model":"gpt-5.4","messages":[{"role":"system","content":"s1"},null,{"role":"system","content":"s2_ignored"},{"role":"user","content":"u1"}]}`),
+		},
+		{
+			name: "100-message early exit parity",
+			body: []byte(manyMsgs.String()),
+		},
+		{
+			name: "parentheses in malformed value fall back cleanly",
+			body: []byte(`{"model":"gpt-5.4","extra":(1,2),"messages":[{"role":"user","content":"hi"}]}`),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, referenceDeriveOpenAIContentSessionSeed(tc.body), deriveOpenAIContentSessionSeed(tc.body))
+			require.Equal(t, referenceDeriveOpenAIStablePrefixSessionSeed(tc.body), deriveOpenAIStablePrefixSessionSeed(tc.body))
+		})
+	}
+}
+
+func TestDeriveOpenAIContentSessionSeed_MemoDoesNotPinCallerBody(t *testing.T) {
+	// Tools payload inside [compatSeedMemoMinItem, compatSeedMemoMaxItem] so it
+	// exercises compatSeedMemo on both miss and hit paths.
+	desc := strings.Repeat("tool_description_padding_", 20)
+	toolsJSON := `[{"type":"function","function":{"name":"lookup","description":"` + desc + `","parameters":{"type":"object"}}}]`
+	body := []byte(`{"model":"gpt-5.4","tools":` + toolsJSON + `,"messages":[{"role":"system","content":"You are helpful."},{"role":"user","content":"Hello"}]}`)
+	toolsStart := strings.Index(string(body), toolsJSON)
+	require.Greater(t, toolsStart, 0)
+	toolsSlice := body[toolsStart : toolsStart+len(toolsJSON)]
+
+	seed1 := deriveOpenAIContentSessionSeed(body)
+	seed2 := deriveOpenAIContentSessionSeed(body)
+	require.Equal(t, referenceDeriveOpenAIContentSessionSeed(body), seed1)
+	require.Equal(t, seed1, seed2)
+
+	cached, ok := compatSeedMemo.get(toolsSlice)
+	require.True(t, ok)
+	bodyLo := uintptr(unsafe.Pointer(unsafe.SliceData(body)))
+	bodyHi := bodyLo + uintptr(len(body))
+	cachedPtr := uintptr(unsafe.Pointer(unsafe.StringData(cached)))
+	require.False(t, cachedPtr >= bodyLo && cachedPtr < bodyHi,
+		"compatSeedMemo entry must be detached from caller request body")
+
+	seedPtr := uintptr(unsafe.Pointer(unsafe.StringData(seed1)))
+	require.False(t, seedPtr >= bodyLo && seedPtr < bodyHi,
+		"returned session seed must be detached from caller request body")
+}
+
+func TestDeriveCompatPromptCacheKey_MatchesLegacyReference(t *testing.T) {
+	chatReq := &apicompat.ChatCompletionsRequest{
+		Model:           "gpt-5.4",
+		ReasoningEffort: "high",
+		ToolChoice:      json.RawMessage(`{"type":"function","function":{"name":"lookup"}}`),
+		Tools: []apicompat.ChatTool{
+			{Type: "function", Function: &apicompat.ChatFunction{Name: "lookup", Description: "Find <items> & sort"}},
+		},
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: json.RawMessage(`"System prompt <1>"`)},
+			{Role: "user", Content: json.RawMessage(`[{"type":"text","text":"First question"}]`)},
+			{Role: "assistant", Content: json.RawMessage(`"Answer"`)},
+			{Role: "user", Content: json.RawMessage(`"Second question"`)},
+		},
+	}
+	toolsRaw, err := json.Marshal(chatReq.Tools)
+	require.NoError(t, err)
+	wantChatParts := []string{
+		"model=" + normalizeCodexModel("gpt-5.4"),
+		"reasoning_effort=high",
+		"tool_choice=" + normalizeCompatSeedJSON(chatReq.ToolChoice),
+		"tools=" + normalizeCompatSeedJSON(toolsRaw),
+		"system=" + normalizeCompatSeedJSON(chatReq.Messages[0].Content),
+		"first_user=" + normalizeCompatSeedJSON(chatReq.Messages[1].Content),
+	}
+	wantChatKey := compatPromptCacheKeyPrefix + hashSensitiveValueForLog(strings.Join(wantChatParts, "|"))
+	require.Equal(t, wantChatKey, deriveCompatPromptCacheKey(chatReq, "gpt-5.4"))
+
+	anthReq := &apicompat.AnthropicRequest{
+		Model:        "claude-sonnet-4-5",
+		OutputConfig: &apicompat.AnthropicOutputConfig{Effort: "medium"},
+		ToolChoice:   json.RawMessage(`{"type":"auto"}`),
+		System:       json.RawMessage(`"Anthropic system <prompt>"`),
+		Messages: []apicompat.AnthropicMessage{
+			{Role: "user", Content: json.RawMessage(`"First prompt"`)},
+			{Role: "assistant", Content: json.RawMessage(`"Reply"`)},
+		},
+	}
+	wantAnthParts := []string{
+		"model=" + normalizeCodexModel("gpt-5.4"),
+		"effort=medium",
+		"tool_choice=" + normalizeCompatSeedJSON(anthReq.ToolChoice),
+		"system=" + normalizeCompatSeedJSON(anthReq.System),
+		"first_user=" + normalizeCompatSeedJSON(anthReq.Messages[0].Content),
+	}
+	wantAnthKey := compatPromptCacheKeyPrefix + hashSensitiveValueForLog(strings.Join(wantAnthParts, "|"))
+	require.Equal(t, wantAnthKey, deriveAnthropicCompatPromptCacheKey(anthReq, "gpt-5.4"))
+}
+
+func TestDeriveOpenAIContentSessionSeed_ControlBytesNumbersAndWhitespacePadding(t *testing.T) {
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "raw control byte before escape matches gjson unescape cutoff",
+			body: []byte("{\"input\":\"A\tB\\nC\"}"),
+		},
+		{
+			name: "raw control byte after escape matches gjson unescape cutoff",
+			body: []byte("{\"input\":\"A\\nB\tC\"}"),
+		},
+		{
+			name: "scientific notation number matches gjson formatting",
+			body: []byte(`{"input":[{"type":"input_text","text":1e2}]}`),
+		},
+		{
+			name: "fractional and negative zero numbers match gjson formatting",
+			body: []byte(`{"model":1.5,"instructions":-0,"input":[{"type":"input_text","text":9007199254740993}]}`),
+		},
+		{
+			name: "plain small integers match gjson formatting",
+			body: []byte(`{"model":0,"instructions":-42,"input":[{"type":"input_text","text":123456789012345}]}`),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, referenceDeriveOpenAIContentSessionSeed(tc.body), deriveOpenAIContentSessionSeed(tc.body))
+		})
+	}
+
+	// Whitespace-padded 300 KiB user content block produces compact canonical output
+	// without preallocating a 300 KiB output buffer that would be discarded on pool put.
+	pad := strings.Repeat(" ", 300<<10)
+	paddedBody := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":[{` + pad + `"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)
+	wantPadded := referenceDeriveOpenAIContentSessionSeed(paddedBody)
+	require.Equal(t, wantPadded, deriveOpenAIContentSessionSeed(paddedBody))
+	benchRes := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			if got := deriveOpenAIContentSessionSeed(paddedBody); got != wantPadded {
+				b.Fatalf("seed mismatch")
+			}
+		}
+	})
+	require.Less(t, benchRes.AllocedBytesPerOp(), int64(16<<10),
+		"300 KiB whitespace-padded content must not allocate an input-sized scratch buffer")
+	// Verify canonScratchPool retained a compact outBuf (well below 64 KiB cap).
+	sc := getCanonScratch()
+	capOut := cap(sc.outBuf)
+	putCanonScratch(sc)
+	require.LessOrEqual(t, capOut, canonScratchPoolMaxOutBuf)
+}
+
+func TestDeriveOpenAIContentSessionSeed_ConcurrentPoolSafety(t *testing.T) {
+	chatBody, respBody := buildRealisticSessionSeedBodies()
+	wantChat := referenceDeriveOpenAIContentSessionSeed(chatBody)
+	wantResp := referenceDeriveOpenAIContentSessionSeed(respBody)
+	wantStableChat := referenceDeriveOpenAIStablePrefixSessionSeed(chatBody)
+	wantStableResp := referenceDeriveOpenAIStablePrefixSessionSeed(respBody)
+
+	errCh := make(chan error, 1)
+	reportErr := func(err error) {
+		select {
+		case errCh <- err:
+		default:
+		}
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				if got := deriveOpenAIContentSessionSeed(chatBody); got != wantChat {
+					reportErr(fmt.Errorf("chat content seed mismatch"))
+					return
+				}
+				if got := deriveOpenAIContentSessionSeed(respBody); got != wantResp {
+					reportErr(fmt.Errorf("responses content seed mismatch"))
+					return
+				}
+				if got := deriveOpenAIStablePrefixSessionSeed(chatBody); got != wantStableChat {
+					reportErr(fmt.Errorf("chat stable prefix seed mismatch"))
+					return
+				}
+				if got := deriveOpenAIStablePrefixSessionSeed(respBody); got != wantStableResp {
+					reportErr(fmt.Errorf("responses stable prefix seed mismatch"))
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	default:
 	}
 }

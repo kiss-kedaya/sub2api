@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -305,8 +305,11 @@ func TestTrack1GroupBEquivalenceAndZeroAlloc(t *testing.T) {
 	deepBody := []byte(`{"input":[` + deep + `]}`)
 	require.True(t, openAIRequestBodyMayContainEmptyBase64InputImage(nil, deepBody))
 
-	// 4. normalizeAndDropOrphanDeepSeekChatMessages == normalizeDeepSeekChatMessages(dropOrphanDeepSeekToolMessages(body))
-	// and canonical tight messages do 0 allocs!
+	// 4. normalizeAndDropOrphanDeepSeekChatMessages matches
+	// normalizeDeepSeekChatMessages(dropOrphanDeepSeekToolMessages(body))
+	// semantically on []apicompat.ChatMessage while preserving untouched raw
+	// spans (including <, >, &, key order, whitespace, and extra fields) with
+	// 0 allocations when no tool-pairing rewrite is needed.
 	dsCases := []string{
 		`{}`,
 		`{"messages":[]}`,
@@ -322,8 +325,27 @@ func TestTrack1GroupBEquivalenceAndZeroAlloc(t *testing.T) {
 		b := []byte(doc)
 		want := legacyNormalizeDeepSeekChatMessages(legacyDropOrphanDeepSeekToolMessages(b))
 		got := normalizeAndDropOrphanDeepSeekChatMessages(b)
-		require.Equalf(t, string(want), string(got), "deepseek fused case %d: %s", i, doc)
-		require.Truef(t, bytes.Equal(want, got), "deepseek fused byte mismatch case %d", i)
+		if gjson.GetBytes(want, "messages").IsArray() {
+			require.Truef(t, json.Valid(got), "deepseek fused case %d output is not valid JSON: %s", i, string(got))
+			gotMessages := gjson.GetBytes(got, "messages")
+			require.Truef(t, gotMessages.IsArray(), "deepseek fused case %d missing messages array: %s", i, string(got))
+			var wantMsgs, gotMsgs []apicompat.ChatMessage
+			require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(want, "messages").Raw), &wantMsgs), "case %d", i)
+			require.NoError(t, json.Unmarshal([]byte(gotMessages.Raw), &gotMsgs), "case %d", i)
+			wantEnc, err := json.Marshal(wantMsgs)
+			require.NoError(t, err)
+			gotEnc, err := json.Marshal(gotMsgs)
+			require.NoError(t, err)
+			if len(wantMsgs) == 0 && len(gotMsgs) == 0 {
+				wantEnc, gotEnc = []byte("[]"), []byte("[]")
+			}
+			require.JSONEqf(t, string(wantEnc), string(gotEnc), "deepseek fused case %d: %s", i, doc)
+		} else {
+			require.Equalf(t, string(want), string(got), "deepseek fused case %d: %s", i, doc)
+		}
+		if i >= 7 {
+			require.Truef(t, sameSpanSlice(got, b), "case %d should preserve original slice untouched", i)
+		}
 	}
 
 	canonMsg := []byte(`{"model":"deepseek-chat","messages":[{"role":"system","content":"sys"},{"role":"user","content":"hi"},{"role":"assistant","reasoning_content":"think","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","content":"done","tool_call_id":"c1"}]}`)
@@ -334,6 +356,15 @@ func TestTrack1GroupBEquivalenceAndZeroAlloc(t *testing.T) {
 		}
 	})
 	require.Equal(t, float64(0), dsAllocs, "canonical tight DeepSeek chat messages should do 0 allocs")
+
+	nonCanonMsg := []byte(`{"model": "deepseek-chat", "messages": [{"role": "system", "content": "Use <tool> && rules"}, {"role": "user", "content": "a < b", "cache_control": {"type": "ephemeral"}}, {"role": "assistant", "reasoning_content": "think <1>", "tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{\"cmd\":\"a && b\"}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "ok <done>"}]}`)
+	nonCanonAllocs := testing.AllocsPerRun(20, func() {
+		out := normalizeAndDropOrphanDeepSeekChatMessages(nonCanonMsg)
+		if !sameSpanSlice(out, nonCanonMsg) {
+			t.Fatal("unexpected rewrite on valid non-canonical messages")
+		}
+	})
+	require.Equal(t, float64(0), nonCanonAllocs, "valid non-canonical DeepSeek chat messages should do 0 allocs")
 }
 
 func TestTrack1StoreFalseReasoningReplayOmittedSummaryParity(t *testing.T) {
