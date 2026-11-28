@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
+	"weak"
 
 	"github.com/stretchr/testify/require"
 )
@@ -282,4 +286,325 @@ func TestWithOpenAIWSStateStoreRedisTimeout_WithParentContext(t *testing.T) {
 	require.NotNil(t, ctx)
 	_, ok := ctx.Deadline()
 	require.True(t, ok, "应附加短超时")
+}
+
+func TestOpenAIWSStateStore_GroupIsolationResponseAccountAndOwner(t *testing.T) {
+	store := NewOpenAIWSStateStore(nil)
+	ctx := context.Background()
+
+	require.NoError(t, store.BindResponseAccount(ctx, 1, "resp_same", 101, time.Minute))
+	require.NoError(t, store.BindResponseAccount(ctx, 2, "resp_same", 202, time.Minute))
+	require.NoError(t, store.BindHTTPResponseOwner(ctx, 1, "resp_same", 10, 11, time.Minute))
+	require.NoError(t, store.BindHTTPResponseOwner(ctx, 2, "resp_same", 20, 22, time.Minute))
+
+	acc1, err := store.GetResponseAccount(ctx, 1, "resp_same")
+	require.NoError(t, err)
+	require.Equal(t, int64(101), acc1)
+
+	acc2, err := store.GetResponseAccount(ctx, 2, "resp_same")
+	require.NoError(t, err)
+	require.Equal(t, int64(202), acc2)
+
+	u1, k1, ok1, err := store.GetHTTPResponseOwner(ctx, 1, "resp_same")
+	require.NoError(t, err)
+	require.True(t, ok1)
+	require.Equal(t, int64(10), u1)
+	require.Equal(t, int64(11), k1)
+
+	u2, k2, ok2, err := store.GetHTTPResponseOwner(ctx, 2, "resp_same")
+	require.NoError(t, err)
+	require.True(t, ok2)
+	require.Equal(t, int64(20), u2)
+	require.Equal(t, int64(22), k2)
+}
+
+func TestOpenAIWSStateStore_CleanupExpiredShrinksAndResetsMaps(t *testing.T) {
+	raw := NewOpenAIWSStateStore(nil)
+	store, ok := raw.(*defaultOpenAIWSStateStore)
+	require.True(t, ok)
+
+	ctx := context.Background()
+	const total = 4096
+	const keepLive = 256
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("resp_%d", i)
+		sess := fmt.Sprintf("sess_%d", i)
+		require.NoError(t, store.BindResponseAccount(ctx, 7, id, int64(i+1), time.Hour))
+		require.NoError(t, store.BindHTTPResponseOwner(ctx, 7, id, int64(i+1), int64(i+100), time.Hour))
+		store.BindResponseConn(id, "conn_a", time.Hour)
+		store.BindSessionTurnState(7, sess, "turn_a", time.Hour)
+		store.BindSessionConn(7, sess, "conn_a", time.Hour)
+	}
+
+	expiredAt := time.Now().Add(-time.Minute)
+	store.responseToAccountMu.Lock()
+	for i := keepLive; i < total; i++ {
+		k := openAIWSResponseKey{groupID: 7, responseID: fmt.Sprintf("resp_%d", i)}
+		b := store.responseToAccount[k]
+		b.expiresAt = expiredAt
+		store.responseToAccount[k] = b
+	}
+	store.responseToAccountMu.Unlock()
+
+	store.responseOwnerMu.Lock()
+	for i := keepLive; i < total; i++ {
+		k := openAIWSResponseKey{groupID: 7, responseID: fmt.Sprintf("resp_%d", i)}
+		b := store.responseOwners[k]
+		b.expiresAt = expiredAt
+		store.responseOwners[k] = b
+	}
+	store.responseOwnerMu.Unlock()
+
+	store.responseToConnMu.Lock()
+	for i := keepLive; i < total; i++ {
+		k := fmt.Sprintf("resp_%d", i)
+		b := store.responseToConn[k]
+		b.expiresAt = expiredAt
+		store.responseToConn[k] = b
+	}
+	store.responseToConnMu.Unlock()
+
+	store.sessionToTurnStateMu.Lock()
+	for i := keepLive; i < total; i++ {
+		k := openAIWSSessionKey{groupID: 7, sessionHash: fmt.Sprintf("sess_%d", i)}
+		b := store.sessionToTurnState[k]
+		b.expiresAt = expiredAt
+		store.sessionToTurnState[k] = b
+	}
+	store.sessionToTurnStateMu.Unlock()
+
+	store.sessionToConnMu.Lock()
+	for i := keepLive; i < total; i++ {
+		k := openAIWSSessionKey{groupID: 7, sessionHash: fmt.Sprintf("sess_%d", i)}
+		b := store.sessionToConn[k]
+		b.expiresAt = expiredAt
+		store.sessionToConn[k] = b
+	}
+	store.sessionToConnMu.Unlock()
+
+	// Partial expiry (>75% expired): CleanupExpired shrinks peak down to live count.
+	store.CleanupExpired()
+	require.Len(t, store.responseToAccount, keepLive)
+	require.Equal(t, keepLive, store.responseToAccountPeak)
+	require.Len(t, store.responseOwners, keepLive)
+	require.Equal(t, keepLive, store.responseOwnersPeak)
+	require.Len(t, store.responseToConn, keepLive)
+	require.Equal(t, keepLive, store.responseToConnPeak)
+	require.Len(t, store.sessionToTurnState, keepLive)
+	require.Equal(t, keepLive, store.sessionToTurnStatePeak)
+	require.Len(t, store.sessionToConn, keepLive)
+	require.Equal(t, keepLive, store.sessionToConnPeak)
+
+	// Surviving entries must still be intact.
+	acc, err := store.GetResponseAccount(ctx, 7, "resp_0")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), acc)
+
+	// Expire remaining entries -> CleanupExpired resets maps and peaks to 0.
+	store.responseToAccountMu.Lock()
+	for k, b := range store.responseToAccount {
+		b.expiresAt = expiredAt
+		store.responseToAccount[k] = b
+	}
+	store.responseToAccountMu.Unlock()
+	store.responseOwnerMu.Lock()
+	for k, b := range store.responseOwners {
+		b.expiresAt = expiredAt
+		store.responseOwners[k] = b
+	}
+	store.responseOwnerMu.Unlock()
+	store.responseToConnMu.Lock()
+	for k, b := range store.responseToConn {
+		b.expiresAt = expiredAt
+		store.responseToConn[k] = b
+	}
+	store.responseToConnMu.Unlock()
+	store.sessionToTurnStateMu.Lock()
+	for k, b := range store.sessionToTurnState {
+		b.expiresAt = expiredAt
+		store.sessionToTurnState[k] = b
+	}
+	store.sessionToTurnStateMu.Unlock()
+	store.sessionToConnMu.Lock()
+	for k, b := range store.sessionToConn {
+		b.expiresAt = expiredAt
+		store.sessionToConn[k] = b
+	}
+	store.sessionToConnMu.Unlock()
+
+	store.CleanupExpired()
+	require.Empty(t, store.responseToAccount)
+	require.Zero(t, store.responseToAccountPeak)
+	require.Empty(t, store.responseOwners)
+	require.Zero(t, store.responseOwnersPeak)
+	require.Empty(t, store.responseToConn)
+	require.Zero(t, store.responseToConnPeak)
+	require.Empty(t, store.sessionToTurnState)
+	require.Zero(t, store.sessionToTurnStatePeak)
+	require.Empty(t, store.sessionToConn)
+	require.Zero(t, store.sessionToConnPeak)
+}
+
+func TestOpenAIWSStateStore_LongIdleTriggersFullSweepWithoutGoroutineLeak(t *testing.T) {
+	runtime.GC()
+	beforeGoroutines := runtime.NumGoroutine()
+
+	stores := make([]OpenAIWSStateStore, 32)
+	for i := range stores {
+		stores[i] = NewOpenAIWSStateStore(nil)
+	}
+	require.LessOrEqual(t, runtime.NumGoroutine(), beforeGoroutines+4, "NewOpenAIWSStateStore must not leak background goroutines")
+
+	store, ok := stores[0].(*defaultOpenAIWSStateStore)
+	require.True(t, ok)
+
+	expiredAt := time.Now().Add(-time.Hour)
+	store.responseToAccountMu.Lock()
+	for i := 0; i < 4096; i++ {
+		store.responseToAccount[openAIWSResponseKey{groupID: 1, responseID: fmt.Sprintf("resp_%d", i)}] = openAIWSAccountBinding{
+			accountID: 99,
+			expiresAt: expiredAt,
+		}
+	}
+	store.responseToAccountPeak = 4096
+	store.responseToAccountMu.Unlock()
+
+	// Simulate 15 minutes of zero traffic before the next request arrives.
+	store.lastCleanupUnixNano.Store(time.Now().Add(-15 * openAIWSStateStoreCleanupInterval).UnixNano())
+	_, err := store.GetResponseAccount(context.Background(), 1, "resp_missing")
+	require.NoError(t, err)
+
+	store.responseToAccountMu.RLock()
+	require.Empty(t, store.responseToAccount)
+	require.Zero(t, store.responseToAccountPeak)
+	store.responseToAccountMu.RUnlock()
+}
+
+//go:noinline
+func bindSubstringFromLargeBuffer(store OpenAIWSStateStore) weak.Pointer[byte] {
+	large := strings.Repeat("z", 1<<20)
+	buf := []byte(large)
+	copy(buf[:16], "resp_detached_01")
+	sub := string(buf)
+	wp := weak.Make(unsafe.StringData(sub))
+	_ = store.BindResponseAccount(context.Background(), 3, sub[:16], 42, time.Hour)
+	_ = store.BindHTTPResponseOwner(context.Background(), 3, sub[:16], 11, 22, time.Hour)
+	store.BindResponseConn(sub[:16], sub[:16], time.Hour)
+	store.BindSessionTurnState(3, sub[:16], sub[:16], time.Hour)
+	store.BindSessionConn(3, sub[:16], sub[:16], time.Hour)
+	return wp
+}
+
+func TestOpenAIWSStateStore_DetachesSubstringFromLargeBuffer(t *testing.T) {
+	store := NewOpenAIWSStateStore(nil)
+	wpInsert := bindSubstringFromLargeBuffer(store)
+	// Update all existing bindings with slices of a second 1 MiB string to verify
+	// map-key overwrite in Go 1.26+ does not pin the caller's backing storage.
+	wpUpdate := bindSubstringFromLargeBuffer(store)
+	defer runtime.KeepAlive(store)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if wpInsert.Value() == nil && wpUpdate.Value() == nil {
+			acc, err := store.GetResponseAccount(context.Background(), 3, "resp_detached_01")
+			require.NoError(t, err)
+			require.Equal(t, int64(42), acc)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("state store retained large backing string (insertCollected=%v updateCollected=%v)", wpInsert.Value() == nil, wpUpdate.Value() == nil)
+}
+
+func TestOpenAIWSStateStore_ZeroAllocHotLookups(t *testing.T) {
+	store := NewOpenAIWSStateStore(nil)
+	ctx := context.Background()
+	const groupID = int64(1024)
+	const respID = "resp_0123456789abcdef0123456789abcdef"
+	const sessHash = "sess_0123456789abcdef0123456789abcdef"
+
+	require.NoError(t, store.BindResponseAccount(ctx, groupID, respID, 77, time.Hour))
+	require.NoError(t, store.BindHTTPResponseOwner(ctx, groupID, respID, 88, 99, time.Hour))
+	store.BindSessionTurnState(groupID, sessHash, "turn_state_token", time.Hour)
+	store.BindSessionConn(groupID, sessHash, "conn_xyz", time.Hour)
+
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		_, _ = store.GetResponseAccount(ctx, groupID, respID)
+	}), "GetResponseAccount should not allocate")
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		_, _, _, _ = store.GetHTTPResponseOwner(ctx, groupID, respID)
+	}), "GetHTTPResponseOwner should not allocate")
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		_ = store.BindResponseAccount(ctx, groupID, respID, 77, time.Hour)
+	}), "BindResponseAccount update should not allocate")
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		_ = store.BindHTTPResponseOwner(ctx, groupID, respID, 88, 99, time.Hour)
+	}), "BindHTTPResponseOwner update should not allocate")
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		_, _ = store.GetSessionTurnState(groupID, sessHash)
+	}), "GetSessionTurnState should not allocate")
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		_, _ = store.GetSessionConn(groupID, sessHash)
+	}), "GetSessionConn should not allocate")
+}
+
+func BenchmarkOpenAIWSStateStoreHotPaths(b *testing.B) {
+	ctx := context.Background()
+	const groupID = int64(1024)
+	const respID = "resp_0123456789abcdef0123456789abcdef"
+	const sessHash = "sess_0123456789abcdef0123456789abcdef"
+
+	store := NewOpenAIWSStateStore(nil)
+	_ = store.BindResponseAccount(ctx, groupID, respID, 77, time.Hour)
+	_ = store.BindHTTPResponseOwner(ctx, groupID, respID, 88, 99, time.Hour)
+	store.BindSessionTurnState(groupID, sessHash, "turn_state_token", time.Hour)
+	store.BindSessionConn(groupID, sessHash, "conn_xyz", time.Hour)
+
+	b.Run("GetResponseAccount", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			acc, err := store.GetResponseAccount(ctx, groupID, respID)
+			if err != nil || acc != 77 {
+				b.Fatalf("unexpected result: acc=%d err=%v", acc, err)
+			}
+		}
+	})
+
+	b.Run("GetHTTPResponseOwner", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			u, k, ok, err := store.GetHTTPResponseOwner(ctx, groupID, respID)
+			if err != nil || !ok || u != 88 || k != 99 {
+				b.Fatalf("unexpected result: u=%d k=%d ok=%v err=%v", u, k, ok, err)
+			}
+		}
+	})
+
+	b.Run("BindResponseAccount_Update", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if err := store.BindResponseAccount(ctx, groupID, respID, 77, time.Hour); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("GetSessionTurnState", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if st, ok := store.GetSessionTurnState(groupID, sessHash); !ok || st != "turn_state_token" {
+				b.Fatalf("unexpected result: st=%q ok=%v", st, ok)
+			}
+		}
+	})
+
+	b.Run("GetSessionConn", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if c, ok := store.GetSessionConn(groupID, sessHash); !ok || c != "conn_xyz" {
+				b.Fatalf("unexpected result: c=%q ok=%v", c, ok)
+			}
+		}
+	})
 }
