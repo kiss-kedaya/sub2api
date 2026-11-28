@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func raceDetectorEnabled() bool {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "-race" && s.Value == "true" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func normalizeDeepSeekChatMessagesLegacy(body []byte, dropOrphans bool) []byte {
 	if dropOrphans {
@@ -260,6 +272,33 @@ func TestNormalizeDeepSeekChatMessagesCore_ZeroAllocRealisticNonCanonical(t *tes
 			}
 		})
 		require.Equal(t, float64(0), allocs17, "single 17-call turn must reuse pooled scratch with 0 steady-state allocs")
+	}
+
+	// Verify clean conversations ending with a trailing user message or plain
+	// assistant message after completed tool replies stay untouched with 0 allocs
+	// (even with whitespace between messages, ensuring pendingIdx resets cleanly).
+	trailingCases := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "trailing user message after tool reply",
+			body: []byte(`{"model": "deepseek-chat", "messages": [{"role": "user", "content": "q1"}, {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "r1"}, {"role": "user", "content": "follow up"}]}`),
+		},
+		{
+			name: "trailing plain assistant message after tool reply",
+			body: []byte(`{"model": "deepseek-chat", "messages": [{"role": "user", "content": "q1"}, {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "r1"}, {"role": "assistant", "content": "all done"}]}`),
+		},
+	}
+	for _, tc := range trailingCases {
+		require.True(t, sameSpanSlice(normalizeDeepSeekChatMessagesCore(tc.body, true), tc.body), tc.name)
+		tcAllocs := testing.AllocsPerRun(50, func() {
+			res := normalizeDeepSeekChatMessagesCore(tc.body, true)
+			if !sameSpanSlice(res, tc.body) {
+				t.Fatalf("%s: expected untouched slice", tc.name)
+			}
+		})
+		require.Equal(t, float64(0), tcAllocs, "%s must do 0 allocs", tc.name)
 	}
 
 	// Also verify large 120-message (60 tool calls) body returns original slice untouched.

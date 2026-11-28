@@ -615,10 +615,7 @@ func scanDeepSeekToolCallsDirect(body []byte, bodyStr string, arrStart, limit in
 			borrowed.toolIDs = append(borrowed.toolIDs, id)
 		} else if dst != nil && len(dst) == cap(dst) && borrowed == nil {
 			borrowed = getDSPairingScratch()
-			borrowed.toolIDs = borrowed.toolIDs[:0]
-			for _, existing := range dst {
-				borrowed.toolIDs = append(borrowed.toolIDs, existing)
-			}
+			borrowed.toolIDs = append(borrowed.toolIDs[:0], dst...)
 			borrowed.toolIDs = append(borrowed.toolIDs, id)
 			useBorrowed = true
 		} else {
@@ -827,12 +824,16 @@ func checkDeepSeekChatMessagesNoop(body []byte, bodyStr string, start, end int, 
 			// subsequent message with tool_calls violates ordering anyway;
 			// pass nil only to inspect its fields cleanly.
 			scratchIDs = nil
-		} else if pooled != nil {
-			pooled.toolIDs = pooled.toolIDs[:0]
-			scratchIDs = pooled.toolIDs
 		} else {
-			pendingIDs = pendingIDs[:0]
-			scratchIDs = pendingIDs
+			pendingIdx = 0
+			if pooled != nil {
+				pooled.toolIDs = pooled.toolIDs[:0]
+				pendingIDs = pooled.toolIDs
+				scratchIDs = pooled.toolIDs
+			} else {
+				pendingIDs = pendingIDs[:0]
+				scratchIDs = pendingIDs
+			}
 		}
 
 		var meta chatMsgSpanMeta

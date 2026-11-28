@@ -3,7 +3,6 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -13,17 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
-
-func raceDetectorEnabled() bool {
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			if s.Key == "-race" && s.Value == "true" {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 func TestDeriveOpenAIContentSessionSeed_EmptyInputs(t *testing.T) {
 	require.Empty(t, deriveOpenAIContentSessionSeed(nil))
@@ -884,14 +872,16 @@ func TestDeriveOpenAIContentSessionSeed_ControlBytesNumbersAndWhitespacePadding(
 	paddedBody := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":[{` + pad + `"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)
 	wantPadded := referenceDeriveOpenAIContentSessionSeed(paddedBody)
 	require.Equal(t, wantPadded, deriveOpenAIContentSessionSeed(paddedBody))
-	if !raceDetectorEnabled() {
-		allocsPadded := testing.AllocsPerRun(20, func() {
+	benchRes := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
 			if got := deriveOpenAIContentSessionSeed(paddedBody); got != wantPadded {
-				t.Fatalf("seed mismatch")
+				b.Fatalf("seed mismatch")
 			}
-		})
-		require.LessOrEqual(t, allocsPadded, float64(2), "300 KiB whitespace-padded content must not reallocate oversized scratch buffer every call")
-	}
+		}
+	})
+	require.Less(t, benchRes.AllocedBytesPerOp(), int64(16<<10),
+		"300 KiB whitespace-padded content must not allocate an input-sized scratch buffer")
 	// Verify canonScratchPool retained a compact outBuf (well below 64 KiB cap).
 	sc := getCanonScratch()
 	capOut := cap(sc.outBuf)
