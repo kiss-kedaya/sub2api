@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -49,21 +51,30 @@ func deriveCompatPromptCacheKey(req *apicompat.ChatCompletionsRequest, mappedMod
 		normalizedModel = strings.TrimSpace(req.Model)
 	}
 
-	seedParts := []string{"model=" + normalizedModel}
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+
+	buf := scratch.outBuf[:0]
+	buf = append(buf, "model="...)
+	buf = append(buf, normalizedModel...)
 	if req.ReasoningEffort != "" {
-		seedParts = append(seedParts, "reasoning_effort="+strings.TrimSpace(req.ReasoningEffort))
+		buf = append(buf, "|reasoning_effort="...)
+		buf = append(buf, strings.TrimSpace(req.ReasoningEffort)...)
 	}
 	if len(req.ToolChoice) > 0 {
-		seedParts = append(seedParts, "tool_choice="+normalizeCompatSeedJSON(req.ToolChoice))
+		buf = append(buf, "|tool_choice="...)
+		buf = appendCompatSeedJSON(buf, jsonView(req.ToolChoice), scratch)
 	}
 	if len(req.Tools) > 0 {
 		if raw, err := json.Marshal(req.Tools); err == nil {
-			seedParts = append(seedParts, "tools="+normalizeCompatSeedJSON(raw))
+			buf = append(buf, "|tools="...)
+			buf = appendCompatSeedJSON(buf, jsonView(raw), scratch)
 		}
 	}
 	if len(req.Functions) > 0 {
 		if raw, err := json.Marshal(req.Functions); err == nil {
-			seedParts = append(seedParts, "functions="+normalizeCompatSeedJSON(raw))
+			buf = append(buf, "|functions="...)
+			buf = appendCompatSeedJSON(buf, jsonView(raw), scratch)
 		}
 	}
 
@@ -71,16 +82,19 @@ func deriveCompatPromptCacheKey(req *apicompat.ChatCompletionsRequest, mappedMod
 	for _, msg := range req.Messages {
 		switch strings.TrimSpace(msg.Role) {
 		case "system":
-			seedParts = append(seedParts, "system="+normalizeCompatSeedJSON(msg.Content))
+			buf = append(buf, "|system="...)
+			buf = appendCompatSeedJSON(buf, jsonView(msg.Content), scratch)
 		case "user":
 			if !firstUserCaptured {
-				seedParts = append(seedParts, "first_user="+normalizeCompatSeedJSON(msg.Content))
+				buf = append(buf, "|first_user="...)
+				buf = appendCompatSeedJSON(buf, jsonView(msg.Content), scratch)
 				firstUserCaptured = true
 			}
 		}
 	}
+	scratch.outBuf = buf
 
-	return compatPromptCacheKeyPrefix + hashSensitiveValueForLog(strings.Join(seedParts, "|"))
+	return compatPromptCacheKeyPrefix + hashSensitiveBytesForLog(buf)
 }
 
 func deriveAnthropicCompatPromptCacheKey(req *apicompat.AnthropicRequest, mappedModel string) string {
@@ -99,20 +113,29 @@ func deriveAnthropicCompatPromptCacheKey(req *apicompat.AnthropicRequest, mapped
 		normalizedModel = strings.TrimSpace(req.Model)
 	}
 
-	seedParts := []string{"model=" + normalizedModel}
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+
+	buf := scratch.outBuf[:0]
+	buf = append(buf, "model="...)
+	buf = append(buf, normalizedModel...)
 	if req.OutputConfig != nil && strings.TrimSpace(req.OutputConfig.Effort) != "" {
-		seedParts = append(seedParts, "effort="+strings.TrimSpace(req.OutputConfig.Effort))
+		buf = append(buf, "|effort="...)
+		buf = append(buf, strings.TrimSpace(req.OutputConfig.Effort)...)
 	}
 	if len(req.ToolChoice) > 0 {
-		seedParts = append(seedParts, "tool_choice="+normalizeCompatSeedJSON(req.ToolChoice))
+		buf = append(buf, "|tool_choice="...)
+		buf = appendCompatSeedJSON(buf, jsonView(req.ToolChoice), scratch)
 	}
 	if len(req.Tools) > 0 {
 		if raw, err := json.Marshal(req.Tools); err == nil {
-			seedParts = append(seedParts, "tools="+normalizeCompatSeedJSON(raw))
+			buf = append(buf, "|tools="...)
+			buf = appendCompatSeedJSON(buf, jsonView(raw), scratch)
 		}
 	}
 	if len(req.System) > 0 {
-		seedParts = append(seedParts, "system="+normalizeCompatSeedJSON(req.System))
+		buf = append(buf, "|system="...)
+		buf = appendCompatSeedJSON(buf, jsonView(req.System), scratch)
 	}
 
 	firstUserCaptured := false
@@ -120,11 +143,22 @@ func deriveAnthropicCompatPromptCacheKey(req *apicompat.AnthropicRequest, mapped
 		if strings.TrimSpace(msg.Role) != "user" || firstUserCaptured {
 			continue
 		}
-		seedParts = append(seedParts, "first_user="+normalizeCompatSeedJSON(msg.Content))
+		buf = append(buf, "|first_user="...)
+		buf = appendCompatSeedJSON(buf, jsonView(msg.Content), scratch)
 		firstUserCaptured = true
 	}
+	scratch.outBuf = buf
 
-	return compatPromptCacheKeyPrefix + hashSensitiveValueForLog(strings.Join(seedParts, "|"))
+	return compatPromptCacheKeyPrefix + hashSensitiveBytesForLog(buf)
+}
+
+func hashSensitiveBytesForLog(raw []byte) string {
+	value := bytes.TrimSpace(raw)
+	if len(value) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(value)
+	return hex.EncodeToString(sum[:8])
 }
 
 func deriveAnthropicCacheControlPromptCacheKey(req *apicompat.AnthropicRequest) string {
@@ -199,20 +233,16 @@ func normalizeCompatSeedJSONUncached(v json.RawMessage) string {
 	if len(v) == 0 {
 		return ""
 	}
-	var memberBack [32]canonMember
-	var keyBack [256]byte
-	var strBack [512]byte
-	var outBack [1024]byte
-	scratch := canonScratch{
-		members: memberBack[:0],
-		keyBuf:  keyBack[:0],
-		strBuf:  strBack[:0],
+	view := jsonView(v)
+	if isPlainCanonicalJSONString(view) {
+		return string(v)
 	}
-	out := outBack[:0]
-	if len(v) > len(outBack) {
-		out = make([]byte, 0, len(v))
-	}
-	out, ok := appendNormalizedCompatSeedJSON(out, jsonView(v), &scratch)
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+
+	out := slices.Grow(scratch.outBuf[:0], len(v))
+	out, ok := appendNormalizedCompatSeedJSON(out, view, scratch)
+	scratch.outBuf = out
 	if !ok {
 		return string(v)
 	}
@@ -226,12 +256,17 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 	if raw == "" {
 		return dst
 	}
+	if isPlainCanonicalJSONString(raw) {
+		return append(dst, raw...)
+	}
 	if len(raw) >= compatSeedMemoMinItem && len(raw) <= compatSeedMemoMaxItem {
 		b := unsafe.Slice(unsafe.StringData(raw), len(raw))
 		if out, ok := compatSeedMemo.get(b); ok {
+			dst = slices.Grow(dst, len(out))
 			return append(dst, out...)
 		}
 		base := len(dst)
+		dst = slices.Grow(dst, len(raw))
 		dst, ok := appendNormalizedCompatSeedJSON(dst, raw, scratch)
 		if ok {
 			compatSeedMemo.put(b, string(dst[base:]))
@@ -240,6 +275,7 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 		}
 		return dst
 	}
+	dst = slices.Grow(dst, len(raw))
 	dst, _ = appendNormalizedCompatSeedJSON(dst, raw, scratch)
 	return dst
 }
@@ -257,11 +293,82 @@ type canonScratch struct {
 	members []canonMember
 	keyBuf  []byte
 	strBuf  []byte
+	outBuf  []byte
+}
+
+const (
+	canonScratchPoolMaxMembers = 512
+	canonScratchPoolMaxKeyBuf  = 16 << 10
+	canonScratchPoolMaxStrBuf  = 32 << 10
+	canonScratchPoolMaxOutBuf  = 64 << 10
+)
+
+var canonScratchPool = sync.Pool{
+	New: func() any {
+		return &canonScratch{
+			members: make([]canonMember, 0, 32),
+			keyBuf:  make([]byte, 0, 256),
+			strBuf:  make([]byte, 0, 512),
+			outBuf:  make([]byte, 0, 1024),
+		}
+	},
+}
+
+func getCanonScratch() *canonScratch {
+	return canonScratchPool.Get().(*canonScratch)
+}
+
+func putCanonScratch(s *canonScratch) {
+	if s == nil {
+		return
+	}
+	// Clear member string headers across the full backing capacity before
+	// returning to the pool (appendCanonicalJSONValue reslices s.members back to
+	// mBase, leaving stale zero-copy jsonView headers in len..cap).
+	if cap(s.members) > canonScratchPoolMaxMembers {
+		s.members = make([]canonMember, 0, 32)
+	} else {
+		clear(s.members[:cap(s.members)])
+		s.members = s.members[:0]
+	}
+	if cap(s.keyBuf) > canonScratchPoolMaxKeyBuf {
+		s.keyBuf = make([]byte, 0, 256)
+	} else {
+		s.keyBuf = s.keyBuf[:0]
+	}
+	if cap(s.strBuf) > canonScratchPoolMaxStrBuf {
+		s.strBuf = make([]byte, 0, 512)
+	} else {
+		s.strBuf = s.strBuf[:0]
+	}
+	if cap(s.outBuf) > canonScratchPoolMaxOutBuf {
+		s.outBuf = make([]byte, 0, 1024)
+	} else {
+		s.outBuf = s.outBuf[:0]
+	}
+	canonScratchPool.Put(s)
+}
+
+func isPlainCanonicalJSONString(src string) bool {
+	n := len(src)
+	if n < 2 || src[0] != '"' || src[n-1] != '"' {
+		return false
+	}
+	for i := 1; i < n-1; i++ {
+		c := src[i]
+		if c >= utf8.RuneSelf || !canonSafeSet[c] {
+			return false
+		}
+	}
+	return true
 }
 
 func appendNormalizedCompatSeedJSON(dst []byte, src string, scratch *canonScratch) ([]byte, bool) {
 	if len(src) == 0 {
 		return dst, true
+	}
+	if isPlainCanonicalJSONString(src) {
+		return append(dst, src...), true
 	}
 	if !validJSON(unsafe.Slice(unsafe.StringData(src), len(src))) {
 		return append(dst, src...), false

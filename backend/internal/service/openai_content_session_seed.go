@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"encoding/json"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -16,44 +15,118 @@ const contentSessionSeedPrefix = "compat_cs_"
 // only from request fields that remain stable across independent prompts.
 const contentStablePrefixSessionSeedPrefix = "compat_csp_"
 
-// deriveOpenAIContentSessionSeed builds a stable session seed from an
-// OpenAI-format request body. Only fields constant across conversation turns
-// are included: model, tools/functions definitions, the leading system/developer
-// prompt prefix in Chat messages, instructions (Responses API), and the first
-// user message.
-// Supports both Chat Completions (messages) and Responses API (input).
-func deriveOpenAIContentSessionSeed(body []byte) string {
-	if len(body) == 0 {
-		return ""
-	}
+const (
+	sessionSeedModelField = iota
+	sessionSeedToolsField
+	sessionSeedFunctionsField
+	sessionSeedInstructionsField
+	sessionSeedMessagesField
+	sessionSeedInputField
+	sessionSeedFieldCount
+	allSessionSeedFields = 1<<sessionSeedFieldCount - 1
+)
 
-	const (
-		modelField = iota
-		toolsField
-		functionsField
-		instructionsField
-		messagesField
-		inputField
-		contentSessionSeedFieldCount
-		allContentSessionSeedFields = 1<<contentSessionSeedFieldCount - 1
-	)
-	var fields [contentSessionSeedFieldCount]gjson.Result
-	var seen uint8
-	// Match gjson.GetBytes by starting at the first root container, even when
-	// malformed input has a non-JSON prefix.
-	root := body
+type sessionSeedFieldSpan struct {
+	start int
+	end   int
+}
+
+// findOpenAISessionRoot locates the first root JSON container in body the same
+// way gjson.GetBytes does, skipping UTF-8 BOM and any non-JSON prefix.
+func findOpenAISessionRoot(body []byte) ([]byte, bool) {
 	for i := 0; i < len(body); i++ {
 		switch body[i] {
 		case '{':
-			root = body[i:]
-			goto scanRoot
+			return body[i:], true
 		case '[':
-			return ""
+			return nil, false
 		}
 	}
-	return ""
+	return nil, false
+}
 
-scanRoot:
+// scanOpenAIRootSessionFields performs a single zero-copy scan of the root JSON
+// object to locate the first occurrence of the six session-seed fields. It
+// stops at the root object's closing '}' (ignoring any trailing data) and
+// returns ok=false on escaped keys, truncated objects, or malformed syntax so
+// callers can fall back to gjson with identical semantics.
+func scanOpenAIRootSessionFields(root []byte) (spans [sessionSeedFieldCount]sessionSeedFieldSpan, seen uint8, ok bool) {
+	n := len(root)
+	if n < 2 || root[0] != '{' {
+		return spans, 0, false
+	}
+	i := skipJSONWhitespace(root, 1)
+	if i >= n {
+		return spans, 0, false
+	}
+	if root[i] == '}' {
+		return spans, 0, true
+	}
+	s := jsonView(root)
+	for {
+		if i >= n || root[i] != '"' {
+			return spans, 0, false
+		}
+		keyEnd, esc, keyOK := jsonSkipString(s, i)
+		if !keyOK || esc || keyEnd >= n {
+			return spans, 0, false
+		}
+		key := s[i+1 : keyEnd-1]
+		i = skipJSONWhitespace(root, keyEnd)
+		if i >= n || root[i] != ':' {
+			return spans, 0, false
+		}
+		i = skipJSONWhitespace(root, i+1)
+		if i >= n {
+			return spans, 0, false
+		}
+		valStart := i
+		valEnd, valOK := jsonSkipValueStrict(root, valStart)
+		if !valOK || valEnd > n {
+			return spans, 0, false
+		}
+
+		field := -1
+		switch key {
+		case "model":
+			field = sessionSeedModelField
+		case "tools":
+			field = sessionSeedToolsField
+		case "functions":
+			field = sessionSeedFunctionsField
+		case "instructions":
+			field = sessionSeedInstructionsField
+		case "messages":
+			field = sessionSeedMessagesField
+		case "input":
+			field = sessionSeedInputField
+		}
+		if field >= 0 {
+			mask := uint8(1 << field)
+			if seen&mask == 0 {
+				spans[field] = sessionSeedFieldSpan{start: valStart, end: valEnd}
+				seen |= mask
+				if seen == allSessionSeedFields {
+					return spans, seen, true
+				}
+			}
+		}
+
+		i = skipJSONWhitespace(root, valEnd)
+		if i >= n {
+			return spans, 0, false
+		}
+		if root[i] == '}' {
+			return spans, seen, true
+		}
+		if root[i] != ',' {
+			return spans, 0, false
+		}
+		i = skipJSONWhitespace(root, i+1)
+	}
+}
+
+func scanOpenAIRootSessionFieldsGJSON(root []byte) (fields [sessionSeedFieldCount]gjson.Result, seen uint8) {
 	nextKeyOffset := 1
 	parseRawJSONView(root).ForEach(func(key, value gjson.Result) bool {
 		if key.Index < nextKeyOffset || key.Index > len(root) {
@@ -69,17 +142,17 @@ scanRoot:
 		field := -1
 		switch key.Str {
 		case "model":
-			field = modelField
+			field = sessionSeedModelField
 		case "tools":
-			field = toolsField
+			field = sessionSeedToolsField
 		case "functions":
-			field = functionsField
+			field = sessionSeedFunctionsField
 		case "instructions":
-			field = instructionsField
+			field = sessionSeedInstructionsField
 		case "messages":
-			field = messagesField
+			field = sessionSeedMessagesField
 		case "input":
-			field = inputField
+			field = sessionSeedInputField
 		}
 		if field < 0 {
 			return true
@@ -89,98 +162,470 @@ scanRoot:
 			fields[field] = value
 			seen |= mask
 		}
-		return seen != allContentSessionSeedFields
+		return seen != allSessionSeedFields
 	})
+	return fields, seen
+}
 
-	var b strings.Builder
-
-	if model := fields[modelField].String(); model != "" {
-		_, _ = b.WriteString("model=")
-		_, _ = b.WriteString(model)
+// appendGJSONRawAsString appends the exact output of gjson.Parse(raw).String()
+// into dst without intermediate allocations for plain/simple-escape strings,
+// booleans, numbers, and JSON containers.
+func appendGJSONRawAsString(dst []byte, raw string) []byte {
+	if raw == "" || raw == "null" {
+		return dst
 	}
-
-	if tools := fields[toolsField]; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
-		_, _ = b.WriteString("|tools=")
-		_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(tools.Raw)))
-	}
-
-	if funcs := fields[functionsField]; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
-		_, _ = b.WriteString("|functions=")
-		_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(funcs.Raw)))
-	}
-
-	if instr := fields[instructionsField].String(); instr != "" {
-		_, _ = b.WriteString("|instructions=")
-		_, _ = b.WriteString(instr)
-	}
-
-	firstUserCaptured := false
-
-	msgs := fields[messagesField]
-	if msgs.Exists() && msgs.IsArray() {
-		systemPrefixOpen := true
-		msgs.ForEach(func(_, msg gjson.Result) bool {
-			role := msg.Get("role").String()
-			switch role {
-			case "system", "developer":
-				if systemPrefixOpen {
-					_, _ = b.WriteString("|system=")
-					if c := msg.Get("content"); c.Exists() {
-						_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
-					}
+	switch raw[0] {
+	case '"':
+		if len(raw) < 2 || raw[len(raw)-1] != '"' {
+			return append(dst, gjson.Parse(raw).String()...)
+		}
+		inner := raw[1 : len(raw)-1]
+		firstEsc := strings.IndexByte(inner, '\\')
+		if firstEsc < 0 {
+			return append(dst, inner...)
+		}
+		base := len(dst)
+		dst = append(dst, inner[:firstEsc]...)
+		for i := firstEsc; i < len(inner); {
+			c := inner[i]
+			if c != '\\' {
+				next := strings.IndexByte(inner[i:], '\\')
+				if next < 0 {
+					return append(dst, inner[i:]...)
 				}
-			case "user":
-				systemPrefixOpen = false
-				if !firstUserCaptured {
-					_, _ = b.WriteString("|first_user=")
-					if c := msg.Get("content"); c.Exists() {
-						_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
-					}
-					firstUserCaptured = true
-				}
-			default:
-				systemPrefixOpen = false
+				dst = append(dst, inner[i:i+next]...)
+				i += next
+				continue
 			}
-			return true
-		})
-	} else if inp := fields[inputField]; inp.Exists() {
-		if inp.Type == gjson.String {
-			_, _ = b.WriteString("|input=")
-			_, _ = b.WriteString(inp.String())
-		} else if inp.IsArray() {
-			inp.ForEach(func(_, item gjson.Result) bool {
-				role := item.Get("role").String()
-				switch role {
-				case "system", "developer":
-					_, _ = b.WriteString("|system=")
-					if c := item.Get("content"); c.Exists() {
-						_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
-					}
-				case "user":
-					if !firstUserCaptured {
-						_, _ = b.WriteString("|first_user=")
-						if c := item.Get("content"); c.Exists() {
-							_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
-						}
-						firstUserCaptured = true
-					}
-				}
-				if !firstUserCaptured && item.Get("type").String() == "input_text" {
-					_, _ = b.WriteString("|first_user=")
-					if text := item.Get("text").String(); text != "" {
-						_, _ = b.WriteString(text)
-					}
-					firstUserCaptured = true
-				}
-				return true
-			})
+			i++
+			if i >= len(inner) {
+				return append(dst[:base], gjson.Parse(raw).String()...)
+			}
+			switch inner[i] {
+			case '"', '\\', '/':
+				dst = append(dst, inner[i])
+			case 'b':
+				dst = append(dst, '\b')
+			case 'f':
+				dst = append(dst, '\f')
+			case 'n':
+				dst = append(dst, '\n')
+			case 'r':
+				dst = append(dst, '\r')
+			case 't':
+				dst = append(dst, '\t')
+			default:
+				// \uXXXX or non-standard escape: match gjson.unescape exactly.
+				return append(dst[:base], gjson.Parse(raw).String()...)
+			}
+			i++
+		}
+		return dst
+	case 't':
+		if raw == "true" {
+			return append(dst, "true"...)
+		}
+	case 'f':
+		if raw == "false" {
+			return append(dst, "false"...)
+		}
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '{', '[':
+		return append(dst, raw...)
+	}
+	return append(dst, gjson.Parse(raw).String()...)
+}
+
+func appendSessionSeedPrefixedRawString(dst []byte, prefix, raw string) []byte {
+	if raw == "" || raw == "null" || raw == `""` {
+		return dst
+	}
+	base := len(dst)
+	dst = append(dst, prefix...)
+	valBase := len(dst)
+	dst = appendGJSONRawAsString(dst, raw)
+	if len(dst) == valBase {
+		return dst[:base]
+	}
+	return dst
+}
+
+// deriveOpenAIContentSessionSeed builds a stable session seed from an
+// OpenAI-format request body. Only fields constant across conversation turns
+// are included: model, tools/functions definitions, the leading system/developer
+// prompt prefix in Chat messages, instructions (Responses API), and the first
+// user message.
+// Supports both Chat Completions (messages) and Responses API (input).
+func deriveOpenAIContentSessionSeed(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	root, ok := findOpenAISessionRoot(body)
+	if !ok {
+		return ""
+	}
+
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+
+	out := append(scratch.outBuf[:0], contentSessionSeedPrefix...)
+
+	spans, seen, fastOK := scanOpenAIRootSessionFields(root)
+	if !fastOK {
+		out = appendOpenAIContentSessionSeedGJSON(out, root, scratch)
+		scratch.outBuf = out
+		if len(out) == len(contentSessionSeedPrefix) {
+			return ""
+		}
+		return string(out)
+	}
+
+	rootStr := jsonView(root)
+
+	if seen&(1<<sessionSeedModelField) != 0 {
+		sp := spans[sessionSeedModelField]
+		out = appendSessionSeedPrefixedRawString(out, "model=", rootStr[sp.start:sp.end])
+	}
+
+	if seen&(1<<sessionSeedToolsField) != 0 {
+		sp := spans[sessionSeedToolsField]
+		toolsRaw := rootStr[sp.start:sp.end]
+		if len(toolsRaw) > 0 && toolsRaw[0] == '[' && toolsRaw != "[]" {
+			out = append(out, "|tools="...)
+			out = appendCompatSeedJSON(out, toolsRaw, scratch)
 		}
 	}
 
-	if b.Len() == 0 {
+	if seen&(1<<sessionSeedFunctionsField) != 0 {
+		sp := spans[sessionSeedFunctionsField]
+		funcsRaw := rootStr[sp.start:sp.end]
+		if len(funcsRaw) > 0 && funcsRaw[0] == '[' && funcsRaw != "[]" {
+			out = append(out, "|functions="...)
+			out = appendCompatSeedJSON(out, funcsRaw, scratch)
+		}
+	}
+
+	if seen&(1<<sessionSeedInstructionsField) != 0 {
+		sp := spans[sessionSeedInstructionsField]
+		out = appendSessionSeedPrefixedRawString(out, "|instructions=", rootStr[sp.start:sp.end])
+	}
+
+	hasMsgsArray := false
+	if seen&(1<<sessionSeedMessagesField) != 0 {
+		sp := spans[sessionSeedMessagesField]
+		if sp.end > sp.start && root[sp.start] == '[' {
+			hasMsgsArray = true
+			out = appendSessionSeedMessagesFast(out, root, rootStr, sp.start, sp.end, scratch)
+		}
+	}
+	if !hasMsgsArray && seen&(1<<sessionSeedInputField) != 0 {
+		sp := spans[sessionSeedInputField]
+		if sp.end > sp.start {
+			switch root[sp.start] {
+			case '"':
+				out = append(out, "|input="...)
+				out = appendGJSONRawAsString(out, rootStr[sp.start:sp.end])
+			case '[':
+				out = appendSessionSeedInputFast(out, root, rootStr, sp.start, sp.end, scratch)
+			}
+		}
+	}
+
+	scratch.outBuf = out
+	if len(out) == len(contentSessionSeedPrefix) {
 		return ""
 	}
-	return contentSessionSeedPrefix + b.String()
+	return string(out)
+}
+
+func appendSessionSeedMessagesFast(out []byte, root []byte, rootStr string, arrStart, arrEnd int, scratch *canonScratch) []byte {
+	base := len(out)
+	systemPrefixOpen := true
+	firstUserCaptured := false
+
+	walkOK := jsonForEachElementSpan(root, arrStart, arrEnd, func(elemStart, elemEnd int) bool {
+		if root[elemStart] != '{' {
+			systemPrefixOpen = false
+			return !firstUserCaptured
+		}
+		var roleRaw, contentRaw string
+		var hasRole, hasContent bool
+		mOK := jsonForEachMemberSpan(root, elemStart, elemEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			switch key {
+			case "role":
+				if !hasRole {
+					roleRaw = rootStr[valStart:valEnd]
+					hasRole = true
+					if hasContent {
+						return false
+					}
+					if len(roleRaw) >= 2 && roleRaw[0] == '"' && roleRaw[len(roleRaw)-1] == '"' && strings.IndexByte(roleRaw[1:len(roleRaw)-1], '\\') < 0 {
+						switch roleRaw[1 : len(roleRaw)-1] {
+						case "system", "developer":
+							if !systemPrefixOpen {
+								return false
+							}
+						case "user":
+							if firstUserCaptured {
+								return false
+							}
+						default:
+							return false
+						}
+					}
+				}
+			case "content":
+				if !hasContent {
+					contentRaw = rootStr[valStart:valEnd]
+					hasContent = true
+					if hasRole {
+						return false
+					}
+				}
+			}
+			return true
+		})
+		if !mOK {
+			msg := gjson.Parse(rootStr[elemStart:elemEnd])
+			out, systemPrefixOpen, firstUserCaptured = appendSessionSeedMessageGJSON(out, msg, systemPrefixOpen, firstUserCaptured, scratch)
+			return systemPrefixOpen || !firstUserCaptured
+		}
+
+		role := ""
+		if hasRole {
+			role = jsonAnyRawStringValue(roleRaw)
+		}
+		switch role {
+		case "system", "developer":
+			if systemPrefixOpen {
+				out = append(out, "|system="...)
+				if hasContent {
+					out = appendCompatSeedJSON(out, contentRaw, scratch)
+				}
+			}
+		case "user":
+			systemPrefixOpen = false
+			if !firstUserCaptured {
+				out = append(out, "|first_user="...)
+				if hasContent {
+					out = appendCompatSeedJSON(out, contentRaw, scratch)
+				}
+				firstUserCaptured = true
+			}
+		default:
+			systemPrefixOpen = false
+		}
+		return systemPrefixOpen || !firstUserCaptured
+	})
+	if walkOK {
+		return out
+	}
+	return appendSessionSeedMessagesGJSON(out[:base], gjson.Parse(rootStr[arrStart:arrEnd]), scratch)
+}
+
+func appendSessionSeedMessageGJSON(out []byte, msg gjson.Result, systemPrefixOpen, firstUserCaptured bool, scratch *canonScratch) ([]byte, bool, bool) {
+	switch msg.Get("role").String() {
+	case "system", "developer":
+		if systemPrefixOpen {
+			out = append(out, "|system="...)
+			if c := msg.Get("content"); c.Exists() {
+				out = appendCompatSeedJSON(out, c.Raw, scratch)
+			}
+		}
+	case "user":
+		systemPrefixOpen = false
+		if !firstUserCaptured {
+			out = append(out, "|first_user="...)
+			if c := msg.Get("content"); c.Exists() {
+				out = appendCompatSeedJSON(out, c.Raw, scratch)
+			}
+			firstUserCaptured = true
+		}
+	default:
+		systemPrefixOpen = false
+	}
+	return out, systemPrefixOpen, firstUserCaptured
+}
+
+func appendSessionSeedMessagesGJSON(out []byte, msgs gjson.Result, scratch *canonScratch) []byte {
+	systemPrefixOpen := true
+	firstUserCaptured := false
+	msgs.ForEach(func(_, msg gjson.Result) bool {
+		out, systemPrefixOpen, firstUserCaptured = appendSessionSeedMessageGJSON(out, msg, systemPrefixOpen, firstUserCaptured, scratch)
+		return systemPrefixOpen || !firstUserCaptured
+	})
+	return out
+}
+
+func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStart, arrEnd int, scratch *canonScratch) []byte {
+	base := len(out)
+	firstUserCaptured := false
+
+	walkOK := jsonForEachElementSpan(root, arrStart, arrEnd, func(elemStart, elemEnd int) bool {
+		if root[elemStart] != '{' {
+			return true
+		}
+		var roleRaw, contentRaw, typeRaw, textRaw string
+		var hasRole, hasContent, hasType, hasText bool
+		mOK := jsonForEachMemberSpan(root, elemStart, elemEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			switch key {
+			case "role":
+				if !hasRole {
+					roleRaw = rootStr[valStart:valEnd]
+					hasRole = true
+					if firstUserCaptured {
+						if hasContent {
+							return false
+						}
+						if len(roleRaw) >= 2 && roleRaw[0] == '"' && roleRaw[len(roleRaw)-1] == '"' && strings.IndexByte(roleRaw[1:len(roleRaw)-1], '\\') < 0 {
+							r := roleRaw[1 : len(roleRaw)-1]
+							if r != "system" && r != "developer" {
+								return false
+							}
+						}
+					} else if hasContent && hasType && hasText {
+						return false
+					}
+				}
+			case "content":
+				if !hasContent {
+					contentRaw = rootStr[valStart:valEnd]
+					hasContent = true
+					if firstUserCaptured && hasRole {
+						return false
+					}
+					if !firstUserCaptured && hasRole && hasType && hasText {
+						return false
+					}
+				}
+			case "type":
+				if !firstUserCaptured && !hasType {
+					typeRaw = rootStr[valStart:valEnd]
+					hasType = true
+					if hasRole && hasContent && hasText {
+						return false
+					}
+				}
+			case "text":
+				if !firstUserCaptured && !hasText {
+					textRaw = rootStr[valStart:valEnd]
+					hasText = true
+					if hasRole && hasContent && hasType {
+						return false
+					}
+				}
+			}
+			return true
+		})
+		if !mOK {
+			item := gjson.Parse(rootStr[elemStart:elemEnd])
+			out, firstUserCaptured = appendSessionSeedInputItemGJSON(out, item, firstUserCaptured, scratch)
+			return true
+		}
+
+		role := ""
+		if hasRole {
+			role = jsonAnyRawStringValue(roleRaw)
+		}
+		switch role {
+		case "system", "developer":
+			out = append(out, "|system="...)
+			if hasContent {
+				out = appendCompatSeedJSON(out, contentRaw, scratch)
+			}
+		case "user":
+			if !firstUserCaptured {
+				out = append(out, "|first_user="...)
+				if hasContent {
+					out = appendCompatSeedJSON(out, contentRaw, scratch)
+				}
+				firstUserCaptured = true
+			}
+		}
+		if !firstUserCaptured && hasType && jsonAnyRawStringValue(typeRaw) == "input_text" {
+			out = append(out, "|first_user="...)
+			if hasText {
+				out = appendGJSONRawAsString(out, textRaw)
+			}
+			firstUserCaptured = true
+		}
+		return true
+	})
+	if walkOK {
+		return out
+	}
+	return appendSessionSeedInputGJSON(out[:base], gjson.Parse(rootStr[arrStart:arrEnd]), scratch)
+}
+
+func appendSessionSeedInputItemGJSON(out []byte, item gjson.Result, firstUserCaptured bool, scratch *canonScratch) ([]byte, bool) {
+	switch item.Get("role").String() {
+	case "system", "developer":
+		out = append(out, "|system="...)
+		if c := item.Get("content"); c.Exists() {
+			out = appendCompatSeedJSON(out, c.Raw, scratch)
+		}
+	case "user":
+		if !firstUserCaptured {
+			out = append(out, "|first_user="...)
+			if c := item.Get("content"); c.Exists() {
+				out = appendCompatSeedJSON(out, c.Raw, scratch)
+			}
+			firstUserCaptured = true
+		}
+	}
+	if !firstUserCaptured && item.Get("type").String() == "input_text" {
+		out = append(out, "|first_user="...)
+		if text := item.Get("text").String(); text != "" {
+			out = append(out, text...)
+		}
+		firstUserCaptured = true
+	}
+	return out, firstUserCaptured
+}
+
+func appendSessionSeedInputGJSON(out []byte, inp gjson.Result, scratch *canonScratch) []byte {
+	firstUserCaptured := false
+	inp.ForEach(func(_, item gjson.Result) bool {
+		out, firstUserCaptured = appendSessionSeedInputItemGJSON(out, item, firstUserCaptured, scratch)
+		return true
+	})
+	return out
+}
+
+func appendOpenAIContentSessionSeedGJSON(out []byte, root []byte, scratch *canonScratch) []byte {
+	fields, _ := scanOpenAIRootSessionFieldsGJSON(root)
+
+	if model := fields[sessionSeedModelField].String(); model != "" {
+		out = append(out, "model="...)
+		out = append(out, model...)
+	}
+
+	if tools := fields[sessionSeedToolsField]; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
+		out = append(out, "|tools="...)
+		out = appendCompatSeedJSON(out, tools.Raw, scratch)
+	}
+
+	if funcs := fields[sessionSeedFunctionsField]; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
+		out = append(out, "|functions="...)
+		out = appendCompatSeedJSON(out, funcs.Raw, scratch)
+	}
+
+	if instr := fields[sessionSeedInstructionsField].String(); instr != "" {
+		out = append(out, "|instructions="...)
+		out = append(out, instr...)
+	}
+
+	msgs := fields[sessionSeedMessagesField]
+	if msgs.Exists() && msgs.IsArray() {
+		out = appendSessionSeedMessagesGJSON(out, msgs, scratch)
+	} else if inp := fields[sessionSeedInputField]; inp.Exists() {
+		if inp.Type == gjson.String {
+			out = append(out, "|input="...)
+			out = append(out, inp.String()...)
+		} else if inp.IsArray() {
+			out = appendSessionSeedInputGJSON(out, inp, scratch)
+		}
+	}
+	return out
 }
 
 // deriveOpenAIAnchoredContentSessionSeed returns the legacy content-derived
@@ -222,16 +667,12 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 		return hasOpenAIContentSessionUserAnchorGJSON(body)
 	}
 
-	var memberBack [32]canonMember
-	var keyBack [256]byte
-	var strBack [512]byte
-	scratch := canonScratch{
-		members: memberBack[:0],
-		keyBuf:  keyBack[:0],
-		strBuf:  strBack[:0],
-	}
-	var canonBack [512]byte
-	canonBuf := canonBack[:0]
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+	canonBuf := scratch.outBuf[:0]
+	defer func() {
+		scratch.outBuf = canonBuf
+	}()
 
 	if hasMessages && len(messagesRaw) > 0 && messagesRaw[0] == '[' {
 		anchored := false
@@ -266,7 +707,7 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 			if strings.TrimSpace(jsonAnyRawStringValue(roleRaw)) != "user" {
 				return true
 			}
-			anchored = hasMeaningfulOpenAIContentRaw(contentRaw, hasContent, &canonBuf, &scratch)
+			anchored = hasMeaningfulOpenAIContentRaw(contentRaw, hasContent, &canonBuf, scratch)
 			return false
 		})
 		if walkOK {
@@ -327,7 +768,7 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 			return true
 		}
 		if strings.TrimSpace(jsonAnyRawStringValue(roleRaw)) == "user" {
-			anchored = hasMeaningfulOpenAIContentRaw(contentRaw, hasContent, &canonBuf, &scratch)
+			anchored = hasMeaningfulOpenAIContentRaw(contentRaw, hasContent, &canonBuf, scratch)
 			return false
 		}
 		if strings.TrimSpace(jsonAnyRawStringValue(typeRaw)) == "input_text" {
@@ -481,28 +922,179 @@ func deriveOpenAIStablePrefixSessionSeed(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
+	root, ok := findOpenAISessionRoot(body)
+	if !ok {
+		return ""
+	}
 
-	var b strings.Builder
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+
+	out := append(scratch.outBuf[:0], contentStablePrefixSessionSeedPrefix...)
 	hasStablePrefix := false
-	appendJSON := func(label string, value gjson.Result) {
-		normalized, ok := normalizeNonEmptyCompatSeedJSON(value)
-		if !ok {
+
+	appendNonEmptyRaw := func(label, raw string, exists bool) {
+		if !exists || raw == "" || raw == "null" {
 			return
 		}
-		_, _ = b.WriteString("|")
-		_, _ = b.WriteString(label)
-		_, _ = b.WriteString("=")
-		_, _ = b.WriteString(normalized)
+		fieldBase := len(out)
+		out = append(out, '|')
+		out = append(out, label...)
+		out = append(out, '=')
+		valBase := len(out)
+		out = appendCompatSeedJSON(out, raw, scratch)
+		if !isNonEmptyCompatSeedBytes(out[valBase:]) {
+			out = out[:fieldBase]
+			return
+		}
 		hasStablePrefix = true
 	}
 
-	if tools := gjson.GetBytes(body, "tools"); tools.Exists() && tools.IsArray() {
+	spans, seen, fastOK := scanOpenAIRootSessionFields(root)
+	if !fastOK {
+		out, hasStablePrefix = appendOpenAIStablePrefixGJSON(out, root, scratch)
+		scratch.outBuf = out
+		if !hasStablePrefix {
+			return ""
+		}
+		return string(out)
+	}
+
+	rootStr := jsonView(root)
+
+	if seen&(1<<sessionSeedToolsField) != 0 {
+		sp := spans[sessionSeedToolsField]
+		raw := rootStr[sp.start:sp.end]
+		if len(raw) > 0 && raw[0] == '[' {
+			appendNonEmptyRaw("tools", raw, true)
+		}
+	}
+	if seen&(1<<sessionSeedFunctionsField) != 0 {
+		sp := spans[sessionSeedFunctionsField]
+		raw := rootStr[sp.start:sp.end]
+		if len(raw) > 0 && raw[0] == '[' {
+			appendNonEmptyRaw("functions", raw, true)
+		}
+	}
+	if seen&(1<<sessionSeedInstructionsField) != 0 {
+		sp := spans[sessionSeedInstructionsField]
+		raw := rootStr[sp.start:sp.end]
+		if strings.TrimSpace(jsonAnyRawStringValue(raw)) != "" {
+			appendNonEmptyRaw("instructions", raw, true)
+		}
+	}
+
+	appendSystemArray := func(arrStart, arrEnd int) {
+		arrBase := len(out)
+		prevHas := hasStablePrefix
+		walkOK := jsonForEachElementSpan(root, arrStart, arrEnd, func(elemStart, elemEnd int) bool {
+			if root[elemStart] != '{' {
+				return true
+			}
+			var roleRaw, contentRaw string
+			var hasRole, hasContent bool
+			mOK := jsonForEachMemberSpan(root, elemStart, elemEnd, func(key string, valStart, valEnd, _, _ int) bool {
+				switch key {
+				case "role":
+					if !hasRole {
+						roleRaw = rootStr[valStart:valEnd]
+						hasRole = true
+						if hasContent {
+							return false
+						}
+						if len(roleRaw) >= 2 && roleRaw[0] == '"' && roleRaw[len(roleRaw)-1] == '"' && strings.IndexByte(roleRaw[1:len(roleRaw)-1], '\\') < 0 {
+							r := strings.TrimSpace(roleRaw[1 : len(roleRaw)-1])
+							if r != "system" && r != "developer" {
+								return false
+							}
+						}
+					}
+				case "content":
+					if !hasContent {
+						contentRaw = rootStr[valStart:valEnd]
+						hasContent = true
+						if hasRole {
+							return false
+						}
+					}
+				}
+				return true
+			})
+			if !mOK {
+				item := gjson.Parse(rootStr[elemStart:elemEnd])
+				role := strings.TrimSpace(item.Get("role").String())
+				if role == "system" || role == "developer" {
+					c := item.Get("content")
+					appendNonEmptyRaw(role, c.Raw, c.Exists() && c.Type != gjson.Null)
+				}
+				return true
+			}
+			if !hasRole {
+				return true
+			}
+			role := strings.TrimSpace(jsonAnyRawStringValue(roleRaw))
+			if role == "system" || role == "developer" {
+				appendNonEmptyRaw(role, contentRaw, hasContent)
+			}
+			return true
+		})
+		if !walkOK {
+			out = out[:arrBase]
+			hasStablePrefix = prevHas
+			gjson.Parse(rootStr[arrStart:arrEnd]).ForEach(func(_, item gjson.Result) bool {
+				role := strings.TrimSpace(item.Get("role").String())
+				if role == "system" || role == "developer" {
+					c := item.Get("content")
+					appendNonEmptyRaw(role, c.Raw, c.Exists() && c.Type != gjson.Null)
+				}
+				return true
+			})
+		}
+	}
+
+	if seen&(1<<sessionSeedMessagesField) != 0 && spans[sessionSeedMessagesField].end > spans[sessionSeedMessagesField].start && root[spans[sessionSeedMessagesField].start] == '[' {
+		sp := spans[sessionSeedMessagesField]
+		appendSystemArray(sp.start, sp.end)
+	} else if seen&(1<<sessionSeedInputField) != 0 && spans[sessionSeedInputField].end > spans[sessionSeedInputField].start && root[spans[sessionSeedInputField].start] == '[' {
+		sp := spans[sessionSeedInputField]
+		appendSystemArray(sp.start, sp.end)
+	}
+
+	scratch.outBuf = out
+	if !hasStablePrefix {
+		return ""
+	}
+	return string(out)
+}
+
+func appendOpenAIStablePrefixGJSON(out []byte, root []byte, scratch *canonScratch) ([]byte, bool) {
+	fields, _ := scanOpenAIRootSessionFieldsGJSON(root)
+	hasStablePrefix := false
+
+	appendJSON := func(label string, value gjson.Result) {
+		if !value.Exists() || value.Type == gjson.Null {
+			return
+		}
+		fieldBase := len(out)
+		out = append(out, '|')
+		out = append(out, label...)
+		out = append(out, '=')
+		valBase := len(out)
+		out = appendCompatSeedJSON(out, value.Raw, scratch)
+		if !isNonEmptyCompatSeedBytes(out[valBase:]) {
+			out = out[:fieldBase]
+			return
+		}
+		hasStablePrefix = true
+	}
+
+	if tools := fields[sessionSeedToolsField]; tools.Exists() && tools.IsArray() {
 		appendJSON("tools", tools)
 	}
-	if funcs := gjson.GetBytes(body, "functions"); funcs.Exists() && funcs.IsArray() {
+	if funcs := fields[sessionSeedFunctionsField]; funcs.Exists() && funcs.IsArray() {
 		appendJSON("functions", funcs)
 	}
-	if instructions := gjson.GetBytes(body, "instructions"); strings.TrimSpace(instructions.String()) != "" {
+	if instructions := fields[sessionSeedInstructionsField]; strings.TrimSpace(instructions.String()) != "" {
 		appendJSON("instructions", instructions)
 	}
 
@@ -517,27 +1109,24 @@ func deriveOpenAIStablePrefixSessionSeed(body []byte) string {
 		})
 	}
 
-	if messages := gjson.GetBytes(body, "messages"); messages.Exists() && messages.IsArray() {
+	if messages := fields[sessionSeedMessagesField]; messages.Exists() && messages.IsArray() {
 		appendSystemMessages(messages)
-	} else if input := gjson.GetBytes(body, "input"); input.Exists() && input.IsArray() {
+	} else if input := fields[sessionSeedInputField]; input.Exists() && input.IsArray() {
 		appendSystemMessages(input)
 	}
-
-	if !hasStablePrefix {
-		return ""
-	}
-	return contentStablePrefixSessionSeedPrefix + b.String()
+	return out, hasStablePrefix
 }
 
 func normalizeNonEmptyCompatSeedJSON(value gjson.Result) (string, bool) {
 	if !value.Exists() || value.Type == gjson.Null {
 		return "", false
 	}
-	normalized := normalizeCompatSeedJSON(json.RawMessage(value.Raw))
-	switch normalized {
-	case "", `""`, "[]", "{}", "null":
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+	out := appendCompatSeedJSON(scratch.outBuf[:0], value.Raw, scratch)
+	scratch.outBuf = out
+	if !isNonEmptyCompatSeedBytes(out) {
 		return "", false
-	default:
-		return normalized, true
 	}
+	return string(out), true
 }

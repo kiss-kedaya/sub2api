@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
-	"unicode/utf8"
+	"sync"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -102,40 +102,167 @@ func normalizeAndDropOrphanDeepSeekChatMessages(body []byte) []byte {
 }
 
 type chatMsgSpanMeta struct {
-	absStart     int
-	absEnd       int
-	role         string
-	toolCallID   string
-	toolIDStart  int
-	toolIDCount  int
-	canonical    bool
-	hasToolCalls bool
+	absStart      int
+	absEnd        int
+	contentStart  int
+	contentEnd    int
+	tcValStart    int
+	tcValEnd      int
+	tcMemberStart int
+	tcMemberEnd   int
+	role          string
+	toolCallID    string
+	toolIDStart   int
+	toolIDCount   int
+	hasContent    bool
+	hasToolCalls  bool
 }
 
-func addDSStringSet(list []string, bufCap int, m map[string]struct{}, val string) ([]string, map[string]struct{}, bool) {
-	if m != nil {
-		if _, exists := m[val]; exists {
-			return list, m, false
+const (
+	dsPairingScratchMaxMetas   = 1024
+	dsPairingScratchMaxToolIDs = 1024
+	dsPairingScratchMaxMapSize = 512
+	dsPairingLinearSetCap      = 16
+)
+
+type dsPairingScratch struct {
+	metas           []chatMsgSpanMeta
+	toolIDs         []string
+	announcedList   []string
+	announcedMap    map[string]struct{}
+	announcedUseMap bool
+	announcedPeak   int
+	seenToolList    []string
+	seenToolMap     map[string]struct{}
+	seenToolUseMap  bool
+	seenToolPeak    int
+	replies         map[string]int
+	repliesPeak     int
+	seenCallList    []string
+	seenCallMap     map[string]struct{}
+	seenCallUseMap  bool
+	seenCallPeak    int
+}
+
+var dsPairingScratchPool = sync.Pool{
+	New: func() any {
+		return &dsPairingScratch{
+			metas:         make([]chatMsgSpanMeta, 0, 32),
+			toolIDs:       make([]string, 0, 32),
+			announcedList: make([]string, 0, dsPairingLinearSetCap),
+			seenToolList:  make([]string, 0, dsPairingLinearSetCap),
+			seenCallList:  make([]string, 0, dsPairingLinearSetCap),
 		}
-		m[val] = struct{}{}
-		return list, m, true
+	},
+}
+
+func getDSPairingScratch() *dsPairingScratch {
+	return dsPairingScratchPool.Get().(*dsPairingScratch)
+}
+
+func putDSPairingScratch(s *dsPairingScratch) {
+	if s == nil {
+		return
+	}
+	// Zero every string header across the entire backing capacity before
+	// returning to the pool so zero-copy jsonView slices never pin caller
+	// request bodies, and unconditionally clear every non-nil map (even on
+	// early fallback returns where peak counters were not updated).
+	if cap(s.metas) > dsPairingScratchMaxMetas {
+		s.metas = make([]chatMsgSpanMeta, 0, 32)
+	} else {
+		clear(s.metas[:cap(s.metas)])
+		s.metas = s.metas[:0]
+	}
+
+	if cap(s.toolIDs) > dsPairingScratchMaxToolIDs {
+		s.toolIDs = make([]string, 0, 32)
+	} else {
+		clear(s.toolIDs[:cap(s.toolIDs)])
+		s.toolIDs = s.toolIDs[:0]
+	}
+
+	clear(s.announcedList[:cap(s.announcedList)])
+	s.announcedList = s.announcedList[:0]
+	if s.announcedMap != nil {
+		if len(s.announcedMap) > dsPairingScratchMaxMapSize || s.announcedPeak > dsPairingScratchMaxMapSize {
+			s.announcedMap = nil
+		} else {
+			clear(s.announcedMap)
+		}
+	}
+	s.announcedUseMap = false
+	s.announcedPeak = 0
+
+	clear(s.seenToolList[:cap(s.seenToolList)])
+	s.seenToolList = s.seenToolList[:0]
+	if s.seenToolMap != nil {
+		if len(s.seenToolMap) > dsPairingScratchMaxMapSize || s.seenToolPeak > dsPairingScratchMaxMapSize {
+			s.seenToolMap = nil
+		} else {
+			clear(s.seenToolMap)
+		}
+	}
+	s.seenToolUseMap = false
+	s.seenToolPeak = 0
+
+	if s.replies != nil {
+		if len(s.replies) > dsPairingScratchMaxMapSize || s.repliesPeak > dsPairingScratchMaxMapSize {
+			s.replies = nil
+		} else {
+			clear(s.replies)
+		}
+	}
+	s.repliesPeak = 0
+
+	clear(s.seenCallList[:cap(s.seenCallList)])
+	s.seenCallList = s.seenCallList[:0]
+	if s.seenCallMap != nil {
+		if len(s.seenCallMap) > dsPairingScratchMaxMapSize || s.seenCallPeak > dsPairingScratchMaxMapSize {
+			s.seenCallMap = nil
+		} else {
+			clear(s.seenCallMap)
+		}
+	}
+	s.seenCallUseMap = false
+	s.seenCallPeak = 0
+
+	dsPairingScratchPool.Put(s)
+}
+
+func addDSStringSetPooled(list []string, m *map[string]struct{}, useMap *bool, peak *int, val string) ([]string, bool) {
+	if *useMap {
+		if _, exists := (*m)[val]; exists {
+			return list, false
+		}
+		(*m)[val] = struct{}{}
+		if n := len(*m); n > *peak {
+			*peak = n
+		}
+		return list, true
 	}
 	if slices.Contains(list, val) {
-		return list, nil, false
+		return list, false
 	}
-	if len(list) < bufCap {
-		return append(list, val), nil, true
+	if len(list) < dsPairingLinearSetCap {
+		return append(list, val), true
 	}
-	nm := make(map[string]struct{}, len(list)+8)
+	if *m == nil {
+		*m = make(map[string]struct{}, dsPairingLinearSetCap*2)
+	}
 	for _, k := range list {
-		nm[k] = struct{}{}
+		(*m)[k] = struct{}{}
 	}
-	nm[val] = struct{}{}
-	return list, nm, true
+	(*m)[val] = struct{}{}
+	*useMap = true
+	if n := len(*m); n > *peak {
+		*peak = n
+	}
+	return list, true
 }
 
-func inDSStringSet(list []string, m map[string]struct{}, val string) bool {
-	if m != nil {
+func inDSStringSetPooled(list []string, m map[string]struct{}, useMap bool, val string) bool {
+	if useMap {
 		_, ok := m[val]
 		return ok
 	}
@@ -146,7 +273,11 @@ func locateDeepSeekMessagesArray(body []byte) (int, int, bool) {
 	if len(body) == 0 {
 		return 0, 0, false
 	}
-	s := jsonView(body)
+	offset := 0
+	if len(body) >= 3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf {
+		offset = 3
+	}
+	s := jsonView(body[offset:])
 	var messagesVal string
 	var hasMessages bool
 	ok := jsonForEachMember(s, func(key, val string) bool {
@@ -158,7 +289,7 @@ func locateDeepSeekMessagesArray(body []byte) (int, int, bool) {
 		return true
 	})
 	if !ok {
-		raw := gjson.Get(s, "messages")
+		raw := gjson.Get(jsonView(body), "messages")
 		if !raw.IsArray() {
 			return 0, 0, false
 		}
@@ -205,6 +336,508 @@ func normalizeDeepSeekChatMessagesLegacy(body []byte, dropOrphans bool) []byte {
 	return append(out, body[end:]...)
 }
 
+// decodeJSONOptionalString extracts a string from a JSON field that encoding/json
+// unmarshals into a Go string field: accepts JSON strings and null (empty string),
+// rejecting all other JSON types.
+func decodeJSONOptionalString(raw string) (string, bool) {
+	if raw == "null" {
+		return "", true
+	}
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	inner := raw[1 : len(raw)-1]
+	if strings.IndexByte(inner, '\\') < 0 {
+		return inner, true
+	}
+	return gjson.Parse(raw).String(), true
+}
+
+// scanDeepSeekChatMessageDirect inspects a single chat message element starting
+// at body[elemStart] (no leading whitespace) in a single linear pass and returns
+// its end index in body. Nested tool_calls are parsed inline so every byte of
+// the messages array is scanned at most once.
+// Returns ok=false on escaped keys, duplicate tracked keys, type mismatches, or
+// malformed syntax so the caller can fall back to the full decoder.
+func scanDeepSeekChatMessageDirect(body []byte, bodyStr string, elemStart, limit int, toolIDs []string) (meta chatMsgSpanMeta, elemEnd int, nextToolIDs []string, ok bool) {
+	if elemStart >= limit {
+		return meta, elemStart, toolIDs, false
+	}
+	meta.absStart = elemStart
+
+	if body[elemStart] == 'n' {
+		if elemStart+4 <= limit && bodyStr[elemStart:elemStart+4] == "null" {
+			meta.absEnd = elemStart + 4
+			return meta, elemStart + 4, toolIDs, true
+		}
+		return meta, elemStart, toolIDs, false
+	}
+	if body[elemStart] != '{' {
+		return meta, elemStart, toolIDs, false
+	}
+
+	i := skipJSONWhitespace(body[:limit], elemStart+1)
+	if i >= limit {
+		return meta, elemStart, toolIDs, false
+	}
+	if body[i] == '}' {
+		meta.absEnd = i + 1
+		return meta, i + 1, toolIDs, true
+	}
+
+	const (
+		seenRoleKey = 1 << iota
+		seenContentKey
+		seenToolCallsKey
+		seenToolCallIDKey
+	)
+	var seenKeys uint8
+	origToolIDsLen := len(toolIDs)
+
+	for {
+		if i >= limit || body[i] != '"' {
+			return meta, elemStart, toolIDs[:origToolIDsLen], false
+		}
+		memberStart := i
+		keyEnd, esc, keyOK := jsonSkipString(bodyStr, i)
+		if !keyOK || esc || keyEnd >= limit {
+			return meta, elemStart, toolIDs[:origToolIDsLen], false
+		}
+		key := bodyStr[i+1 : keyEnd-1]
+		i = skipJSONWhitespace(body[:limit], keyEnd)
+		if i >= limit || body[i] != ':' {
+			return meta, elemStart, toolIDs[:origToolIDsLen], false
+		}
+		i = skipJSONWhitespace(body[:limit], i+1)
+		if i >= limit {
+			return meta, elemStart, toolIDs[:origToolIDsLen], false
+		}
+		valStart := i
+		var valEnd int
+
+		if key == "tool_calls" {
+			if seenKeys&seenToolCallsKey != 0 {
+				return meta, elemStart, toolIDs[:origToolIDsLen], false
+			}
+			seenKeys |= seenToolCallsKey
+			switch body[valStart] {
+			case '[':
+				var tcOK bool
+				valEnd, toolIDs, tcOK = scanDeepSeekToolCallsDirect(body, bodyStr, valStart, limit, toolIDs)
+				if !tcOK {
+					return meta, elemStart, toolIDs[:origToolIDsLen], false
+				}
+				if len(toolIDs) > origToolIDsLen {
+					meta.hasToolCalls = true
+					meta.toolIDStart = origToolIDsLen
+					meta.toolIDCount = len(toolIDs) - origToolIDsLen
+					meta.tcValStart = valStart
+					meta.tcValEnd = valEnd
+					meta.tcMemberStart = memberStart
+					meta.tcMemberEnd = valEnd
+				}
+			case 'n':
+				if valStart+4 > limit || bodyStr[valStart:valStart+4] != "null" {
+					return meta, elemStart, toolIDs[:origToolIDsLen], false
+				}
+				valEnd = valStart + 4
+			default:
+				return meta, elemStart, toolIDs[:origToolIDsLen], false
+			}
+		} else {
+			var valOK bool
+			valEnd, valOK = jsonSkipValueStrict(body, valStart)
+			if !valOK || valEnd >= limit {
+				return meta, elemStart, toolIDs[:origToolIDsLen], false
+			}
+			raw := bodyStr[valStart:valEnd]
+			switch key {
+			case "role":
+				if seenKeys&seenRoleKey != 0 {
+					return meta, elemStart, toolIDs[:origToolIDsLen], false
+				}
+				seenKeys |= seenRoleKey
+				role, sOK := decodeJSONOptionalString(raw)
+				if !sOK {
+					return meta, elemStart, toolIDs[:origToolIDsLen], false
+				}
+				meta.role = role
+			case "content":
+				if seenKeys&seenContentKey != 0 {
+					return meta, elemStart, toolIDs[:origToolIDsLen], false
+				}
+				seenKeys |= seenContentKey
+				meta.hasContent = true
+				meta.contentStart = valStart
+				meta.contentEnd = valEnd
+			case "tool_call_id":
+				if seenKeys&seenToolCallIDKey != 0 {
+					return meta, elemStart, toolIDs[:origToolIDsLen], false
+				}
+				seenKeys |= seenToolCallIDKey
+				id, sOK := decodeJSONOptionalString(raw)
+				if !sOK {
+					return meta, elemStart, toolIDs[:origToolIDsLen], false
+				}
+				meta.toolCallID = id
+			}
+		}
+
+		i = skipJSONWhitespace(body[:limit], valEnd)
+		if i >= limit {
+			return meta, elemStart, toolIDs[:origToolIDsLen], false
+		}
+		if body[i] == '}' {
+			meta.absEnd = i + 1
+			return meta, i + 1, toolIDs, true
+		}
+		if body[i] != ',' {
+			return meta, elemStart, toolIDs[:origToolIDsLen], false
+		}
+		i = skipJSONWhitespace(body[:limit], i+1)
+	}
+}
+
+func scanDeepSeekToolCallsDirect(body []byte, bodyStr string, arrStart, limit int, dst []string) (int, []string, bool) {
+	origLen := len(dst)
+	i := skipJSONWhitespace(body[:limit], arrStart+1)
+	if i >= limit {
+		return arrStart, dst[:origLen], false
+	}
+	if body[i] == ']' {
+		return i + 1, dst, true
+	}
+	for {
+		var elemEnd int
+		switch body[i] {
+		case 'n':
+			if i+4 > limit || bodyStr[i:i+4] != "null" {
+				return arrStart, dst[:origLen], false
+			}
+			dst = append(dst, "")
+			elemEnd = i + 4
+		case '{':
+			var id string
+			var idOK bool
+			id, elemEnd, idOK = scanDeepSeekToolCallIDDirect(body, bodyStr, i, limit)
+			if !idOK {
+				return arrStart, dst[:origLen], false
+			}
+			dst = append(dst, id)
+		default:
+			return arrStart, dst[:origLen], false
+		}
+
+		i = skipJSONWhitespace(body[:limit], elemEnd)
+		if i >= limit {
+			return arrStart, dst[:origLen], false
+		}
+		if body[i] == ']' {
+			return i + 1, dst, true
+		}
+		if body[i] != ',' {
+			return arrStart, dst[:origLen], false
+		}
+		i = skipJSONWhitespace(body[:limit], i+1)
+		if i >= limit {
+			return arrStart, dst[:origLen], false
+		}
+	}
+}
+
+func scanDeepSeekToolCallIDDirect(body []byte, bodyStr string, objStart, limit int) (string, int, bool) {
+	i := skipJSONWhitespace(body[:limit], objStart+1)
+	if i >= limit {
+		return "", objStart, false
+	}
+	if body[i] == '}' {
+		return "", i + 1, true
+	}
+	var id string
+	seenID := false
+	for {
+		if i >= limit || body[i] != '"' {
+			return "", objStart, false
+		}
+		keyEnd, esc, keyOK := jsonSkipString(bodyStr, i)
+		if !keyOK || esc || keyEnd >= limit {
+			return "", objStart, false
+		}
+		key := bodyStr[i+1 : keyEnd-1]
+		i = skipJSONWhitespace(body[:limit], keyEnd)
+		if i >= limit || body[i] != ':' {
+			return "", objStart, false
+		}
+		i = skipJSONWhitespace(body[:limit], i+1)
+		if i >= limit {
+			return "", objStart, false
+		}
+		valStart := i
+		valEnd, valOK := jsonSkipValueStrict(body, valStart)
+		if !valOK || valEnd >= limit {
+			return "", objStart, false
+		}
+		if key == "id" {
+			if seenID {
+				return "", objStart, false
+			}
+			seenID = true
+			decoded, sOK := decodeJSONOptionalString(bodyStr[valStart:valEnd])
+			if !sOK {
+				return "", objStart, false
+			}
+			id = decoded
+		}
+
+		i = skipJSONWhitespace(body[:limit], valEnd)
+		if i >= limit {
+			return "", objStart, false
+		}
+		if body[i] == '}' {
+			return id, i + 1, true
+		}
+		if body[i] != ',' {
+			return "", objStart, false
+		}
+		i = skipJSONWhitespace(body[:limit], i+1)
+	}
+}
+
+// isBlankChatContentRaw matches apicompat.isBlankChatContent semantics without
+// unmarshaling plain strings or missing/null values.
+func isBlankChatContentRaw(content []byte) bool {
+	content = bytes.TrimSpace(content)
+	if len(content) == 0 || string(content) == "null" || string(content) == `""` {
+		return true
+	}
+	switch content[0] {
+	case '"':
+		// Any valid JSON string other than `""` unmarshals to a non-empty string
+		// (whitespace-only strings like `"  "` are intentionally non-blank in
+		// apicompat.isBlankChatContent).
+		var text string
+		if err := json.Unmarshal(content, &text); err == nil {
+			return text == ""
+		}
+		return true
+	case '[':
+		var parts []apicompat.ChatContentPart
+		if err := json.Unmarshal(content, &parts); err == nil {
+			for _, part := range parts {
+				if part.Type == "text" && part.Text != "" {
+					return false
+				}
+			}
+		}
+		return true
+	default:
+		return true
+	}
+}
+
+// appendObjectWithoutMember appends the JSON object body[objStart:objEnd] into
+// dst with the single member at [memberStart, memberEnd) and its adjacent comma
+// excised, preserving all other members and raw formatting untouched.
+func appendObjectWithoutMember(dst, body []byte, objStart, objEnd, memberStart, memberEnd int) []byte {
+	delStart := memberStart
+	delEnd := memberEnd
+
+	after := skipJSONWhitespace(body[:objEnd], memberEnd)
+	if after < objEnd-1 && body[after] == ',' {
+		delEnd = after + 1
+	} else {
+		before := memberStart - 1
+		for before > objStart && isJSONSpace(body[before]) {
+			before--
+		}
+		if before > objStart && body[before] == ',' {
+			delStart = before
+		}
+	}
+
+	dst = append(dst, body[objStart:delStart]...)
+	return append(dst, body[delEnd:objEnd]...)
+}
+
+type dsScanOutcome uint8
+
+const (
+	dsScanClean dsScanOutcome = iota
+	dsScanNeedsRewrite
+	dsScanFallbackLegacy
+)
+
+// checkDeepSeekChatMessagesNoop performs a single linear zero-copy scan of the
+// messages array without recording message spans. Requests with <=16 tool calls
+// stay completely on stack buffers (0 allocs even under -race); larger requests
+// lazily borrow pooled maps so steady-state clean traffic does 0 allocs.
+// It returns immediately on the first orphan, out-of-order message, or syntax
+// fallback condition.
+func checkDeepSeekChatMessagesNoop(body []byte, bodyStr string, start, end int, dropOrphans bool) dsScanOutcome {
+	arrLimit := end - 1
+	i := skipJSONWhitespace(body[:end], start+1)
+	if i == arrLimit {
+		return dsScanClean
+	}
+
+	var pendingBuf [dsPairingLinearSetCap]string
+	pendingIDs := pendingBuf[:0]
+	var announcedBuf [dsPairingLinearSetCap]string
+	announcedList := announcedBuf[:0]
+	var seenToolBuf [dsPairingLinearSetCap]string
+	seenToolList := seenToolBuf[:0]
+
+	var pooled *dsPairingScratch
+	defer func() {
+		if pooled != nil {
+			putDSPairingScratch(pooled)
+		}
+	}()
+	ensurePool := func() *dsPairingScratch {
+		if pooled == nil {
+			pooled = getDSPairingScratch()
+		}
+		return pooled
+	}
+
+	pendingIdx := 0
+	for {
+		var scratchIDs []string
+		if pendingIdx < len(pendingIDs) {
+			// While expecting replies for the current assistant turn, any
+			// subsequent message with tool_calls violates ordering anyway;
+			// pass nil only to inspect its fields cleanly.
+			scratchIDs = nil
+		} else {
+			pendingIDs = pendingIDs[:0]
+			scratchIDs = pendingIDs
+		}
+
+		meta, elemEnd, nextToolIDs, elemOK := scanDeepSeekChatMessageDirect(body, bodyStr, i, end, scratchIDs)
+		if !elemOK || elemEnd > arrLimit {
+			return dsScanFallbackLegacy
+		}
+
+		if dropOrphans {
+			switch meta.role {
+			case "assistant":
+				if meta.hasToolCalls {
+					for k := 0; k < meta.toolIDCount; k++ {
+						id := nextToolIDs[meta.toolIDStart+k]
+						if id == "" {
+							continue
+						}
+						if pooled != nil && pooled.announcedUseMap {
+							if _, exists := pooled.announcedMap[id]; !exists {
+								pooled.announcedMap[id] = struct{}{}
+								if n := len(pooled.announcedMap); n > pooled.announcedPeak {
+									pooled.announcedPeak = n
+								}
+							}
+						} else if !slices.Contains(announcedList, id) {
+							if len(announcedList) < dsPairingLinearSetCap {
+								announcedList = append(announcedList, id)
+							} else {
+								p := ensurePool()
+								if p.announcedMap == nil {
+									p.announcedMap = make(map[string]struct{}, dsPairingLinearSetCap*2)
+								}
+								for _, existing := range announcedList {
+									p.announcedMap[existing] = struct{}{}
+								}
+								p.announcedMap[id] = struct{}{}
+								p.announcedUseMap = true
+								p.announcedPeak = len(p.announcedMap)
+							}
+						}
+					}
+				}
+			case "tool":
+				if meta.toolCallID == "" {
+					return dsScanNeedsRewrite
+				}
+				var known bool
+				if pooled != nil && pooled.announcedUseMap {
+					_, known = pooled.announcedMap[meta.toolCallID]
+				} else {
+					known = slices.Contains(announcedList, meta.toolCallID)
+				}
+				if !known {
+					return dsScanNeedsRewrite
+				}
+			}
+		}
+
+		if pendingIdx < len(pendingIDs) {
+			if meta.role != "tool" || meta.toolCallID == "" || meta.toolCallID != pendingIDs[pendingIdx] {
+				return dsScanNeedsRewrite
+			}
+			if pooled != nil && pooled.seenToolUseMap {
+				if _, exists := pooled.seenToolMap[meta.toolCallID]; exists {
+					return dsScanNeedsRewrite
+				}
+				pooled.seenToolMap[meta.toolCallID] = struct{}{}
+				if n := len(pooled.seenToolMap); n > pooled.seenToolPeak {
+					pooled.seenToolPeak = n
+				}
+			} else if slices.Contains(seenToolList, meta.toolCallID) {
+				return dsScanNeedsRewrite
+			} else if len(seenToolList) < dsPairingLinearSetCap {
+				seenToolList = append(seenToolList, meta.toolCallID)
+			} else {
+				p := ensurePool()
+				if p.seenToolMap == nil {
+					p.seenToolMap = make(map[string]struct{}, dsPairingLinearSetCap*2)
+				}
+				for _, existing := range seenToolList {
+					p.seenToolMap[existing] = struct{}{}
+				}
+				p.seenToolMap[meta.toolCallID] = struct{}{}
+				p.seenToolUseMap = true
+				p.seenToolPeak = len(p.seenToolMap)
+			}
+			pendingIdx++
+		} else {
+			if meta.role == "tool" {
+				if meta.toolCallID != "" {
+					return dsScanNeedsRewrite
+				}
+			} else if meta.hasToolCalls {
+				pendingIDs = nextToolIDs
+				pendingIdx = 0
+				for k := 0; k < len(pendingIDs); k++ {
+					id := pendingIDs[k]
+					if id == "" {
+						return dsScanNeedsRewrite
+					}
+					for prev := 0; prev < k; prev++ {
+						if pendingIDs[prev] == id {
+							return dsScanNeedsRewrite
+						}
+					}
+				}
+			}
+		}
+
+		i = skipJSONWhitespace(body[:end], elemEnd)
+		if i == arrLimit {
+			break
+		}
+		if i >= arrLimit || body[i] != ',' {
+			return dsScanFallbackLegacy
+		}
+		i = skipJSONWhitespace(body[:end], i+1)
+		if i >= arrLimit {
+			return dsScanFallbackLegacy
+		}
+	}
+
+	if pendingIdx != len(pendingIDs) {
+		return dsScanNeedsRewrite
+	}
+	return dsScanClean
+}
+
 func normalizeDeepSeekChatMessagesCore(body []byte, dropOrphans bool) []byte {
 	start, end, ok := locateDeepSeekMessagesArray(body)
 	if !ok {
@@ -214,257 +847,125 @@ func normalizeDeepSeekChatMessagesCore(body []byte, dropOrphans bool) []byte {
 		return body
 	}
 
-	messagesStr := jsonView(body[start:end])
-	var metasBuf [16]chatMsgSpanMeta
-	metas := metasBuf[:0]
-	var toolIDsBuf [16]string
-	toolIDs := toolIDsBuf[:0]
-	var parsedMsgs map[int]apicompat.ChatMessage
-
-	var announcedBuf [16]string
-	announcedList := announcedBuf[:0]
-	var announcedMap map[string]struct{}
-
-	var seenToolBuf [16]string
-	seenToolList := seenToolBuf[:0]
-	var seenToolMap map[string]struct{}
-
-	isArrayTight := true
-	allCanonical := true
-	hasDropped := false
-	inOrder := true
-	pendingStart := 0
-	pendingCount := 0
-	pendingIdx := 0
-	nonCanonicalCount := 0
-
-	n := len(messagesStr)
-	p := 1
-	elemIndex := 0
-	for {
-		sp := jsonSkipSpace(messagesStr, p)
-		if sp != p {
-			isArrayTight = false
-			allCanonical = false
-		}
-		if sp >= n {
-			return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-		}
-		if messagesStr[sp] == ']' {
-			if sp+1 != n {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-			}
-			break
-		}
-		if elemIndex > 0 {
-			if messagesStr[sp] != ',' {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-			}
-			sp2 := jsonSkipSpace(messagesStr, sp+1)
-			if sp2 != sp+1 {
-				isArrayTight = false
-				allCanonical = false
-			}
-			sp = sp2
-			if sp >= n || messagesStr[sp] == ']' || messagesStr[sp] == ',' {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-			}
-		}
-		elemEnd, elemOK := jsonSkipValue(messagesStr, sp)
-		if !elemOK || elemEnd <= sp {
-			return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-		}
-		elem := messagesStr[sp:elemEnd]
-		if elem[0] != '{' {
-			return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-		}
-
-		var meta chatMsgSpanMeta
-		meta.absStart = start + sp
-		meta.absEnd = start + elemEnd
-
-		toolIDStart := len(toolIDs)
-		var nextToolIDs []string
-		meta.role, meta.toolCallID, meta.hasToolCalls, meta.canonical, nextToolIDs = inspectCanonicalChatMessage(elem, toolIDs)
-		if meta.canonical {
-			toolIDs = nextToolIDs
-			meta.toolIDStart = toolIDStart
-			meta.toolIDCount = len(toolIDs) - toolIDStart
-		} else {
-			allCanonical = false
-			nonCanonicalCount++
-			if !isArrayTight && nonCanonicalCount >= 4 {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-			}
-			var parsed apicompat.ChatMessage
-			if err := json.Unmarshal(body[meta.absStart:meta.absEnd], &parsed); err != nil {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
-			}
-			if parsedMsgs == nil {
-				parsedMsgs = make(map[int]apicompat.ChatMessage)
-			}
-			parsedMsgs[len(metas)] = parsed
-			meta.role = parsed.Role
-			meta.toolCallID = parsed.ToolCallID
-			meta.hasToolCalls = len(parsed.ToolCalls) > 0
-			if meta.hasToolCalls {
-				meta.toolIDStart = len(toolIDs)
-				meta.toolIDCount = len(parsed.ToolCalls)
-				for _, tc := range parsed.ToolCalls {
-					toolIDs = append(toolIDs, tc.ID)
-				}
-			}
-		}
-
-		if dropOrphans {
-			switch meta.role {
-			case "assistant":
-				if meta.hasToolCalls {
-					for k := 0; k < meta.toolIDCount; k++ {
-						id := toolIDs[meta.toolIDStart+k]
-						if id != "" {
-							announcedList, announcedMap, _ = addDSStringSet(announcedList, len(announcedBuf), announcedMap, id)
-						}
-					}
-				}
-			case "tool":
-				if meta.toolCallID == "" || !inDSStringSet(announcedList, announcedMap, meta.toolCallID) {
-					hasDropped = true
-					allCanonical = false
-					p = elemEnd
-					elemIndex++
-					continue
-				}
-			}
-		}
-
-		if allCanonical {
-			if pendingIdx < pendingCount {
-				if meta.role == "tool" && meta.toolCallID == toolIDs[pendingStart+pendingIdx] {
-					var added bool
-					seenToolList, seenToolMap, added = addDSStringSet(seenToolList, len(seenToolBuf), seenToolMap, meta.toolCallID)
-					if !added {
-						inOrder = false
-					}
-					pendingIdx++
-				} else {
-					inOrder = false
-				}
-			} else {
-				if meta.role == "tool" && meta.toolCallID != "" {
-					inOrder = false
-				} else if meta.hasToolCalls {
-					pendingStart = meta.toolIDStart
-					pendingCount = meta.toolIDCount
-					pendingIdx = 0
-					for k := 0; k < pendingCount; k++ {
-						id := toolIDs[pendingStart+k]
-						if id == "" {
-							inOrder = false
-							break
-						}
-						for prev := 0; prev < k; prev++ {
-							if toolIDs[pendingStart+prev] == id {
-								inOrder = false
-								break
-							}
-						}
-						if !inOrder {
-							break
-						}
-					}
-				}
-			}
-		}
-
-		metas = append(metas, meta)
-		p = elemEnd
-		elemIndex++
+	bodyStr := jsonView(body)
+	switch checkDeepSeekChatMessagesNoop(body, bodyStr, start, end, dropOrphans) {
+	case dsScanClean:
+		return body
+	case dsScanFallbackLegacy:
+		return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
 	}
 
-	if isArrayTight && allCanonical && !hasDropped && inOrder && pendingIdx == pendingCount {
+	// Phase 2: rewrite path. Validate full RFC 8259 JSON syntax only here so
+	// corrupt payloads return untouched without penalizing clean no-op traffic.
+	if !validJSON(body[start:end]) {
 		return body
 	}
 
-	// Partial / span-preserving rebuild path: preserve raw bytes for canonical
-	// untouched messages instead of unmarshaling and re-marshaling large content.
-	var replies map[string]int
-	for i := range metas {
-		if metas[i].role == "tool" && metas[i].toolCallID != "" {
-			if replies == nil {
-				replies = make(map[string]int)
+	s := getDSPairingScratch()
+	defer putDSPairingScratch(s)
+
+	arrLimit := end - 1
+	i := skipJSONWhitespace(body[:end], start+1)
+	if i != arrLimit {
+		for {
+			meta, elemEnd, nextToolIDs, elemOK := scanDeepSeekChatMessageDirect(body, bodyStr, i, end, s.toolIDs)
+			if !elemOK || elemEnd > arrLimit {
+				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
 			}
-			replies[metas[i].toolCallID] = i
-		}
-	}
+			s.toolIDs = nextToolIDs
 
-	encoded := make([]byte, 0, end-start)
-	encoded = append(encoded, '[')
-	getParsed := func(idx int) (apicompat.ChatMessage, bool) {
-		if m, ok := parsedMsgs[idx]; ok {
-			return m, true
+			dropped := false
+			if dropOrphans {
+				switch meta.role {
+				case "assistant":
+					if meta.hasToolCalls {
+						for k := 0; k < meta.toolIDCount; k++ {
+							id := s.toolIDs[meta.toolIDStart+k]
+							if id != "" {
+								s.announcedList, _ = addDSStringSetPooled(s.announcedList, &s.announcedMap, &s.announcedUseMap, &s.announcedPeak, id)
+							}
+						}
+					}
+				case "tool":
+					if meta.toolCallID == "" || !inDSStringSetPooled(s.announcedList, s.announcedMap, s.announcedUseMap, meta.toolCallID) {
+						dropped = true
+					}
+				}
+			}
+
+			if !dropped {
+				idx := len(s.metas)
+				s.metas = append(s.metas, meta)
+				if meta.role == "tool" && meta.toolCallID != "" {
+					if s.replies == nil {
+						s.replies = make(map[string]int, 16)
+					}
+					s.replies[meta.toolCallID] = idx
+				}
+			}
+
+			i = skipJSONWhitespace(body[:end], elemEnd)
+			if i == arrLimit {
+				break
+			}
+			if i >= arrLimit || body[i] != ',' {
+				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
+			}
+			i = skipJSONWhitespace(body[:end], i+1)
+			if i >= arrLimit {
+				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
+			}
 		}
-		var m apicompat.ChatMessage
-		if err := json.Unmarshal(body[metas[idx].absStart:metas[idx].absEnd], &m); err != nil {
-			return apicompat.ChatMessage{}, false
-		}
-		if parsedMsgs == nil {
-			parsedMsgs = make(map[int]apicompat.ChatMessage)
-		}
-		parsedMsgs[idx] = m
-		return m, true
 	}
-	emitRawOrMarshaled := func(idx int) ([]byte, bool) {
-		if metas[idx].canonical {
-			return body[metas[idx].absStart:metas[idx].absEnd], true
-		}
-		m, ok := getParsed(idx)
-		if !ok {
-			return nil, false
-		}
-		b, err := json.Marshal(m)
-		if err != nil {
-			return nil, false
-		}
-		return b, true
-	}
+	s.repliesPeak = len(s.replies)
+
+	// Single-pass span-preserving rebuild: write directly into one output buffer
+	// without unmarshaling or re-marshaling untouched messages.
+	out := make([]byte, 0, len(body))
+	out = append(out, body[:start]...)
+	out = append(out, '[')
+	arrContentStart := len(out)
+
 	appendElem := func(b []byte) {
-		if len(encoded) > 1 {
-			encoded = append(encoded, ',')
+		if len(out) > arrContentStart {
+			out = append(out, ',')
 		}
-		encoded = append(encoded, b...)
+		out = append(out, b...)
 	}
 
-	for i := range metas {
-		m := &metas[i]
+	resetSeenCall := func() {
+		clear(s.seenCallList)
+		s.seenCallList = s.seenCallList[:0]
+		if s.seenCallUseMap && s.seenCallMap != nil {
+			clear(s.seenCallMap)
+		}
+		s.seenCallUseMap = false
+	}
+
+	for i := range s.metas {
+		m := &s.metas[i]
 		switch {
 		case m.role == "tool":
 			if m.toolCallID == "" {
-				b, ok := emitRawOrMarshaled(i)
-				if !ok {
-					return body
-				}
-				appendElem(b)
+				appendElem(body[m.absStart:m.absEnd])
 			}
 			continue
 		case m.hasToolCalls:
+			resetSeenCall()
 			allCallsKept := true
-			var seenCallBuf [8]string
-			seenCallList := seenCallBuf[:0]
-			var seenCallMap map[string]struct{}
 			keptCount := 0
 			for k := 0; k < m.toolIDCount; k++ {
-				id := toolIDs[m.toolIDStart+k]
+				id := s.toolIDs[m.toolIDStart+k]
 				if id == "" {
 					allCallsKept = false
 					continue
 				}
-				if _, ok := replies[id]; !ok {
+				if _, hasReply := s.replies[id]; !hasReply {
 					allCallsKept = false
 					continue
 				}
 				var added bool
-				seenCallList, seenCallMap, added = addDSStringSet(seenCallList, len(seenCallBuf), seenCallMap, id)
+				s.seenCallList, added = addDSStringSetPooled(s.seenCallList, &s.seenCallMap, &s.seenCallUseMap, &s.seenCallPeak, id)
 				if !added {
 					allCallsKept = false
 					continue
@@ -472,438 +973,89 @@ func normalizeDeepSeekChatMessagesCore(body []byte, dropOrphans bool) []byte {
 				keptCount++
 			}
 			if keptCount == 0 {
-				pm, ok := getParsed(i)
-				if !ok {
-					return body
+				var contentRaw []byte
+				if m.hasContent {
+					contentRaw = body[m.contentStart:m.contentEnd]
 				}
-				norm := apicompat.NormalizeChatMessages([]apicompat.ChatMessage{pm})
-				for _, nm := range norm {
-					b, err := json.Marshal(nm)
-					if err != nil {
-						return body
-					}
-					appendElem(b)
+				if isBlankChatContentRaw(contentRaw) {
+					continue
 				}
+				if len(out) > arrContentStart {
+					out = append(out, ',')
+				}
+				out = appendObjectWithoutMember(out, body, m.absStart, m.absEnd, m.tcMemberStart, m.tcMemberEnd)
 				continue
 			}
-			if allCallsKept && m.canonical {
+			if allCallsKept {
 				appendElem(body[m.absStart:m.absEnd])
 				for k := 0; k < m.toolIDCount; k++ {
-					id := toolIDs[m.toolIDStart+k]
-					rb, ok := emitRawOrMarshaled(replies[id])
-					if !ok {
-						return body
-					}
-					appendElem(rb)
+					id := s.toolIDs[m.toolIDStart+k]
+					rep := &s.metas[s.replies[id]]
+					appendElem(body[rep.absStart:rep.absEnd])
 				}
 				continue
 			}
-			pm, ok := getParsed(i)
-			if !ok {
-				return body
+
+			// Partial tool_calls pruning: splice only the kept raw tool-call spans
+			// inside this message's tool_calls array.
+			if len(out) > arrContentStart {
+				out = append(out, ',')
 			}
-			var keptCalls []apicompat.ChatToolCall
-			if allCallsKept {
-				keptCalls = pm.ToolCalls
-			} else {
-				keptCalls = make([]apicompat.ChatToolCall, 0, keptCount)
-				seenCallList = seenCallBuf[:0]
-				seenCallMap = nil
-				for _, tc := range pm.ToolCalls {
-					if tc.ID == "" {
-						continue
-					}
-					if _, ok := replies[tc.ID]; !ok {
-						continue
-					}
-					var added bool
-					seenCallList, seenCallMap, added = addDSStringSet(seenCallList, len(seenCallBuf), seenCallMap, tc.ID)
-					if !added {
-						continue
-					}
-					keptCalls = append(keptCalls, tc)
+			out = append(out, body[m.absStart:m.tcValStart]...)
+			out = append(out, '[')
+			tcContentStart := len(out)
+			resetSeenCall()
+			tcIdx := 0
+			_ = jsonForEachElementSpan(body, m.tcValStart, m.tcValEnd, func(tcStart, tcEnd int) bool {
+				id := s.toolIDs[m.toolIDStart+tcIdx]
+				tcIdx++
+				if id == "" {
+					return true
 				}
-			}
-			copied := pm
-			copied.ToolCalls = keptCalls
-			mb, err := json.Marshal(copied)
-			if err != nil {
-				return body
-			}
-			appendElem(mb)
-			for _, tc := range keptCalls {
-				rb, ok := emitRawOrMarshaled(replies[tc.ID])
-				if !ok {
-					return body
+				if _, hasReply := s.replies[id]; !hasReply {
+					return true
 				}
-				appendElem(rb)
+				var added bool
+				s.seenCallList, added = addDSStringSetPooled(s.seenCallList, &s.seenCallMap, &s.seenCallUseMap, &s.seenCallPeak, id)
+				if !added {
+					return true
+				}
+				if len(out) > tcContentStart {
+					out = append(out, ',')
+				}
+				out = append(out, body[tcStart:tcEnd]...)
+				return true
+			})
+			out = append(out, ']')
+			out = append(out, body[m.tcValEnd:m.absEnd]...)
+
+			resetSeenCall()
+			for k := 0; k < m.toolIDCount; k++ {
+				id := s.toolIDs[m.toolIDStart+k]
+				if id == "" {
+					continue
+				}
+				repIdx, hasReply := s.replies[id]
+				if !hasReply {
+					continue
+				}
+				var added bool
+				s.seenCallList, added = addDSStringSetPooled(s.seenCallList, &s.seenCallMap, &s.seenCallUseMap, &s.seenCallPeak, id)
+				if !added {
+					continue
+				}
+				rep := &s.metas[repIdx]
+				appendElem(body[rep.absStart:rep.absEnd])
 			}
 		default:
-			b, ok := emitRawOrMarshaled(i)
-			if !ok {
-				return body
-			}
-			appendElem(b)
+			appendElem(body[m.absStart:m.absEnd])
 		}
 	}
-	encoded = append(encoded, ']')
-	if bytes.Equal(encoded, body[start:end]) {
+	out = append(out, ']')
+	out = append(out, body[end:]...)
+
+	if bytes.Equal(out, body) {
 		return body
 	}
-	out := make([]byte, 0, len(body)-(end-start)+len(encoded))
-	out = append(out, body[:start]...)
-	out = append(out, encoded...)
-	return append(out, body[end:]...)
-}
-
-// inspectCanonicalChatMessage checks whether elem is already byte-for-byte
-// identical to json.Marshal(unmarshaledChatMessage) and extracts role,
-// tool_call_id, and tool_calls IDs without allocating on normal messages.
-func inspectCanonicalChatMessage(elem string, toolIDsDst []string) (role, toolCallID string, hasToolCalls, canonical bool, nextToolIDs []string) {
-	n := len(elem)
-	if n < 2 || elem[0] != '{' || elem[n-1] != '}' {
-		return "", "", false, false, toolIDsDst
-	}
-	if n == 2 {
-		return "", "", false, false, toolIDsDst // role is required (no omitempty)
-	}
-	origLen := len(toolIDsDst)
-	i := 1
-	lastField := -1
-	hasRole := false
-	for {
-		if i >= n || elem[i] != '"' {
-			return "", "", false, false, toolIDsDst[:origLen]
-		}
-		kEnd, kEsc, kOK := jsonSkipString(elem, i)
-		if !kOK || kEsc || kEnd >= n || elem[kEnd] != ':' {
-			return "", "", false, false, toolIDsDst[:origLen]
-		}
-		key := elem[i+1 : kEnd-1]
-		valStart := kEnd + 1
-		valEnd, valOK := jsonSkipValue(elem, valStart)
-		if !valOK || valEnd > n-1 {
-			return "", "", false, false, toolIDsDst[:origLen]
-		}
-		val := elem[valStart:valEnd]
-
-		var fieldOrder int
-		switch key {
-		case "role":
-			fieldOrder = 1
-			hasRole = true
-			if !isCanonicalJSONString(val) {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-			if strings.IndexByte(val, '\\') < 0 {
-				role = val[1 : len(val)-1]
-			} else {
-				role = jsonRawStringValue(val)
-			}
-		case "content":
-			fieldOrder = 2
-			if len(val) == 0 || !isCanonicalRawJSON(val) {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-		case "refusal":
-			fieldOrder = 3
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-		case "reasoning_content":
-			fieldOrder = 4
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-		case "reasoning":
-			fieldOrder = 5
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-		case "name":
-			fieldOrder = 6
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-		case "tool_calls":
-			fieldOrder = 7
-			var tcOK bool
-			toolIDsDst, tcOK = inspectCanonicalChatToolCalls(val, toolIDsDst)
-			if !tcOK || len(toolIDsDst) == origLen {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-			hasToolCalls = true
-		case "tool_call_id":
-			fieldOrder = 8
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return "", "", false, false, toolIDsDst[:origLen]
-			}
-			if strings.IndexByte(val, '\\') < 0 {
-				toolCallID = val[1 : len(val)-1]
-			} else {
-				toolCallID = jsonRawStringValue(val)
-			}
-		default:
-			// cache_control, function_call, or any unknown key forces unmarshal/marshal.
-			return "", "", false, false, toolIDsDst[:origLen]
-		}
-		if fieldOrder <= lastField {
-			return "", "", false, false, toolIDsDst[:origLen]
-		}
-		lastField = fieldOrder
-
-		if valEnd == n-1 {
-			break
-		}
-		if elem[valEnd] != ',' {
-			return "", "", false, false, toolIDsDst[:origLen]
-		}
-		i = valEnd + 1
-	}
-	if !hasRole {
-		return "", "", false, false, toolIDsDst[:origLen]
-	}
-	return role, toolCallID, hasToolCalls, true, toolIDsDst
-}
-
-func inspectCanonicalChatToolCalls(val string, dst []string) ([]string, bool) {
-	n := len(val)
-	if n < 4 || val[0] != '[' || val[n-1] != ']' {
-		return dst, false
-	}
-	origLen := len(dst)
-	i := 1
-	for {
-		if i >= n || val[i] != '{' {
-			return dst[:origLen], false
-		}
-		end, ok := jsonSkipValue(val, i)
-		if !ok || end > n-1 {
-			return dst[:origLen], false
-		}
-		tc := val[i:end]
-		id, tcOK := inspectCanonicalChatToolCall(tc)
-		if !tcOK {
-			return dst[:origLen], false
-		}
-		dst = append(dst, id)
-		if end == n-1 {
-			break
-		}
-		if val[end] != ',' {
-			return dst[:origLen], false
-		}
-		i = end + 1
-	}
-	return dst, true
-}
-
-func inspectCanonicalChatToolCall(tc string) (string, bool) {
-	n := len(tc)
-	if n < 2 || tc[0] != '{' || tc[n-1] != '}' {
-		return "", false
-	}
-	i := 1
-	lastField := -1
-	hasFunction := false
-	id := ""
-	for {
-		if i >= n || tc[i] != '"' {
-			return "", false
-		}
-		kEnd, kEsc, kOK := jsonSkipString(tc, i)
-		if !kOK || kEsc || kEnd >= n || tc[kEnd] != ':' {
-			return "", false
-		}
-		key := tc[i+1 : kEnd-1]
-		valStart := kEnd + 1
-		valEnd, valOK := jsonSkipValue(tc, valStart)
-		if !valOK || valEnd > n-1 {
-			return "", false
-		}
-		val := tc[valStart:valEnd]
-
-		var fieldOrder int
-		switch key {
-		case "id":
-			fieldOrder = 2
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return "", false
-			}
-			if strings.IndexByte(val, '\\') < 0 {
-				id = val[1 : len(val)-1]
-			} else {
-				id = jsonRawStringValue(val)
-			}
-		case "type":
-			fieldOrder = 3
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return "", false
-			}
-		case "function":
-			fieldOrder = 4
-			if !isCanonicalChatFunctionCall(val) {
-				return "", false
-			}
-			hasFunction = true
-		default:
-			return "", false
-		}
-		if fieldOrder <= lastField {
-			return "", false
-		}
-		lastField = fieldOrder
-
-		if valEnd == n-1 {
-			break
-		}
-		if tc[valEnd] != ',' {
-			return "", false
-		}
-		i = valEnd + 1
-	}
-	if !hasFunction {
-		return "", false
-	}
-	return id, true
-}
-
-func isCanonicalChatFunctionCall(fn string) bool {
-	n := len(fn)
-	if n < 2 || fn[0] != '{' || fn[n-1] != '}' {
-		return false
-	}
-	i := 1
-	lastField := -1
-	hasArgs := false
-	for {
-		if i >= n || fn[i] != '"' {
-			return false
-		}
-		kEnd, kEsc, kOK := jsonSkipString(fn, i)
-		if !kOK || kEsc || kEnd >= n || fn[kEnd] != ':' {
-			return false
-		}
-		key := fn[i+1 : kEnd-1]
-		valStart := kEnd + 1
-		valEnd, valOK := jsonSkipValue(fn, valStart)
-		if !valOK || valEnd > n-1 {
-			return false
-		}
-		val := fn[valStart:valEnd]
-
-		var fieldOrder int
-		switch key {
-		case "name":
-			fieldOrder = 0
-			if len(val) <= 2 || !isCanonicalJSONString(val) {
-				return false
-			}
-		case "arguments":
-			fieldOrder = 1
-			hasArgs = true
-			if !isCanonicalJSONString(val) {
-				return false
-			}
-		default:
-			return false
-		}
-		if fieldOrder <= lastField {
-			return false
-		}
-		lastField = fieldOrder
-
-		if valEnd == n-1 {
-			break
-		}
-		if fn[valEnd] != ',' {
-			return false
-		}
-		i = valEnd + 1
-	}
-	return hasArgs
-}
-
-func isCanonicalJSONString(raw string) bool {
-	n := len(raw)
-	if n < 2 || raw[0] != '"' || raw[n-1] != '"' {
-		return false
-	}
-	s := raw[1 : n-1]
-	for i := 0; i < len(s); {
-		c := s[i]
-		if c < utf8.RuneSelf {
-			if c < 0x20 || c == '"' || c == '<' || c == '>' || c == '&' {
-				return false
-			}
-			if c == '\\' {
-				if i+1 >= len(s) {
-					return false
-				}
-				switch s[i+1] {
-				case '"', '\\', 'n', 'r', 't', 'b', 'f':
-					i += 2
-				default:
-					return false
-				}
-				continue
-			}
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			return false
-		}
-		if r == '\u2028' || r == '\u2029' {
-			return false
-		}
-		i += size
-	}
-	return true
-}
-
-func isCanonicalRawJSON(raw string) bool {
-	if !validJSON(unsafe.Slice(unsafe.StringData(raw), len(raw))) {
-		return false
-	}
-	inStr := false
-	for i := 0; i < len(raw); {
-		c := raw[i]
-		if !inStr {
-			if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-				return false
-			}
-			if c == '"' {
-				inStr = true
-			}
-			i++
-			continue
-		}
-		if c < utf8.RuneSelf {
-			if c == '"' {
-				inStr = false
-				i++
-				continue
-			}
-			if c == '<' || c == '>' || c == '&' {
-				return false
-			}
-			if c == '\\' {
-				i += 2
-				continue
-			}
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(raw[i:])
-		if r == utf8.RuneError && size == 1 {
-			return false
-		}
-		if r == '\u2028' || r == '\u2029' {
-			return false
-		}
-		i += size
-	}
-	return !inStr
+	return out
 }
