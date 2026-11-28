@@ -240,7 +240,7 @@ func normalizeCompatSeedJSONUncached(v json.RawMessage) string {
 	scratch := getCanonScratch()
 	defer putCanonScratch(scratch)
 
-	out := slices.Grow(scratch.outBuf[:0], len(v))
+	out := slices.Grow(scratch.outBuf[:0], min(len(v), compatSeedMaxPrealloc))
 	out, ok := appendNormalizedCompatSeedJSON(out, view, scratch)
 	scratch.outBuf = out
 	if !ok {
@@ -266,7 +266,7 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 			return append(dst, out...)
 		}
 		base := len(dst)
-		dst = slices.Grow(dst, len(raw))
+		dst = slices.Grow(dst, min(len(raw), compatSeedMaxPrealloc))
 		dst, ok := appendNormalizedCompatSeedJSON(dst, raw, scratch)
 		if ok {
 			compatSeedMemo.put(b, string(dst[base:]))
@@ -275,7 +275,7 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 		}
 		return dst
 	}
-	dst = slices.Grow(dst, len(raw))
+	dst = slices.Grow(dst, min(len(raw), compatSeedMaxPrealloc))
 	dst, _ = appendNormalizedCompatSeedJSON(dst, raw, scratch)
 	return dst
 }
@@ -301,8 +301,10 @@ const (
 	canonScratchPoolMaxKeyBuf  = 16 << 10
 	canonScratchPoolMaxStrBuf  = 32 << 10
 	canonScratchPoolMaxOutBuf  = 64 << 10
+	compatSeedMaxPrealloc      = 4 << 10
 )
 
+// bodytop-ok: pooled canonical JSON scratch buffers for session-seed hashing; never holds or returns request body byte slices.
 var canonScratchPool = sync.Pool{
 	New: func() any {
 		return &canonScratch{
@@ -315,7 +317,15 @@ var canonScratchPool = sync.Pool{
 }
 
 func getCanonScratch() *canonScratch {
-	return canonScratchPool.Get().(*canonScratch)
+	if s, ok := canonScratchPool.Get().(*canonScratch); ok && s != nil {
+		return s
+	}
+	return &canonScratch{
+		members: make([]canonMember, 0, 32),
+		keyBuf:  make([]byte, 0, 256),
+		strBuf:  make([]byte, 0, 512),
+		outBuf:  make([]byte, 0, 1024),
+	}
 }
 
 func putCanonScratch(s *canonScratch) {

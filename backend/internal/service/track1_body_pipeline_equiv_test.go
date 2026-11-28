@@ -326,9 +326,12 @@ func TestTrack1GroupBEquivalenceAndZeroAlloc(t *testing.T) {
 		want := legacyNormalizeDeepSeekChatMessages(legacyDropOrphanDeepSeekToolMessages(b))
 		got := normalizeAndDropOrphanDeepSeekChatMessages(b)
 		if gjson.GetBytes(want, "messages").IsArray() {
+			require.Truef(t, json.Valid(got), "deepseek fused case %d output is not valid JSON: %s", i, string(got))
+			gotMessages := gjson.GetBytes(got, "messages")
+			require.Truef(t, gotMessages.IsArray(), "deepseek fused case %d missing messages array: %s", i, string(got))
 			var wantMsgs, gotMsgs []apicompat.ChatMessage
 			require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(want, "messages").Raw), &wantMsgs), "case %d", i)
-			require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(got, "messages").Raw), &gotMsgs), "case %d", i)
+			require.NoError(t, json.Unmarshal([]byte(gotMessages.Raw), &gotMsgs), "case %d", i)
 			wantEnc, err := json.Marshal(wantMsgs)
 			require.NoError(t, err)
 			gotEnc, err := json.Marshal(gotMsgs)

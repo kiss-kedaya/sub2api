@@ -3,6 +3,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,6 +14,36 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func normalizeDeepSeekChatMessagesLegacy(body []byte, dropOrphans bool) []byte {
+	if dropOrphans {
+		body = dropOrphanDeepSeekToolMessages(body)
+	}
+	raw := gjson.Get(openAIWSPayloadStringView(body), "messages")
+	if !raw.IsArray() {
+		return body
+	}
+	start, end, ok := jsonResultSpan(body, raw)
+	if !ok {
+		return body
+	}
+	var messages []apicompat.ChatMessage
+	if err := json.Unmarshal(body[start:end], &messages); err != nil {
+		return body
+	}
+	normalized := apicompat.NormalizeChatMessages(messages)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return body
+	}
+	if bytes.Equal(encoded, body[start:end]) {
+		return body
+	}
+	out := make([]byte, 0, len(body)-(end-start)+len(encoded))
+	out = append(out, body[:start]...)
+	out = append(out, encoded...)
+	return append(out, body[end:]...)
+}
 
 func TestDropOrphanDeepSeekToolMessages(t *testing.T) {
 	body := []byte(`{"model":"deepseek-v4-pro","messages":[
@@ -90,12 +121,8 @@ func TestNormalizeDeepSeekChatMessagesCore_ComprehensiveParity(t *testing.T) {
 			expectNoopDrop:   true,
 		},
 		{
-			name: "escaped keys fall back cleanly to legacy",
+			name: "escaped keys fall back cleanly to encoding/json",
 			body: `{"model":"deepseek-chat","messages":[{"r\u006fle":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"user","content":"between"},{"role":"tool","tool_call_id":"c1","content":"ok"}]}`,
-		},
-		{
-			name: "duplicate keys inside message fall back cleanly to legacy",
-			body: `{"model":"deepseek-chat","messages":[{"role":"user","role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"ok"}]}`,
 		},
 		{
 			name: "null message and null tool_call elements",
@@ -209,9 +236,135 @@ func TestNormalizeDeepSeekChatMessagesCore_ZeroAllocRealisticNonCanonical(t *tes
 	})
 	require.Equal(t, float64(0), allocs, "realistic non-canonical DeepSeek body must do 0 allocs on no-op")
 
+	// Also verify wide single-turn tool_calls (16 inline, 17 pooled) do 0 allocs
+	// steady-state after pool warm-up.
+	wide16 := buildRealisticDeepSeekNonCanonicalBody(1, 16, 128, false)
+	require.True(t, sameSpanSlice(normalizeDeepSeekChatMessagesCore(wide16, true), wide16))
+	allocs16 := testing.AllocsPerRun(50, func() {
+		res := normalizeDeepSeekChatMessagesCore(wide16, true)
+		if !sameSpanSlice(res, wide16) {
+			t.Fatal("expected untouched slice for 16-call turn")
+		}
+	})
+	require.Equal(t, float64(0), allocs16, "single 16-call turn must stay inline with 0 allocs")
+
+	wide17 := buildRealisticDeepSeekNonCanonicalBody(1, 17, 128, false)
+	require.True(t, sameSpanSlice(normalizeDeepSeekChatMessagesCore(wide17, true), wide17))
+	if !raceDetectorEnabled() {
+		// Go's -race runtime intentionally drops a fraction of sync.Pool.Put calls;
+		// assert strict 0 steady-state allocs in normal builds.
+		allocs17 := testing.AllocsPerRun(50, func() {
+			res := normalizeDeepSeekChatMessagesCore(wide17, true)
+			if !sameSpanSlice(res, wide17) {
+				t.Fatal("expected untouched slice for 17-call turn")
+			}
+		})
+		require.Equal(t, float64(0), allocs17, "single 17-call turn must reuse pooled scratch with 0 steady-state allocs")
+	}
+
 	// Also verify large 120-message (60 tool calls) body returns original slice untouched.
 	large := buildRealisticDeepSeekNonCanonicalBody(30, 2, 1200, false)
 	require.True(t, sameSpanSlice(normalizeDeepSeekChatMessagesCore(large, true), large))
+}
+
+func TestNormalizeDeepSeekChatMessagesCore_GoDecoderSemanticsAndWideDuplicate(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		wantCount int
+		wantID    string
+	}{
+		{
+			name:      "uppercase tool call ID preserved in both modes",
+			body:      `{"model":"deepseek-chat","messages":[{"role":"assistant","tool_calls":[{"ID":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"ok"}]}`,
+			wantCount: 2,
+			wantID:    "c1",
+		},
+		{
+			name:      "uppercase tool call ID with intervening message reordered not dropped",
+			body:      `{"model":"deepseek-chat","messages":[{"role":"assistant","tool_calls":[{"ID":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"user","content":"mid"},{"role":"tool","tool_call_id":"c1","content":"ok"}]}`,
+			wantCount: 3,
+			wantID:    "c1",
+		},
+		{
+			name:      "case-variant message-level keys preserved",
+			body:      `{"model":"deepseek-chat","messages":[{"Role":"assistant","Tool_Calls":[{"ID":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"Role":"tool","Tool_Call_ID":"c1","Content":"ok"}]}`,
+			wantCount: 2,
+			wantID:    "c1",
+		},
+		{
+			name:      "exact id beats case-variant ID per encoding/json",
+			body:      `{"model":"deepseek-chat","messages":[{"role":"assistant","tool_calls":[{"ID":"wrong","id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"ok"}]}`,
+			wantCount: 2,
+			wantID:    "c1",
+		},
+		{
+			name:      "duplicate role key uses last value assistant per encoding/json",
+			body:      `{"model":"deepseek-chat","messages":[{"role":"user","role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"ok"}]}`,
+			wantCount: 2,
+			wantID:    "c1",
+		},
+		{
+			name:      "unpaired surrogate escape matches replacement char per encoding/json",
+			body:      `{"model":"deepseek-chat","messages":[{"role":"assistant","tool_calls":[{"id":"\ud800\u0061","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"\ufffda","content":"ok"}]}`,
+			wantCount: 2,
+			wantID:    "\ufffda",
+		},
+		{
+			name:      "unpaired surrogate escape with intervening message preserved",
+			body:      `{"model":"deepseek-chat","messages":[{"role":"assistant","tool_calls":[{"id":"\ud800\u0061","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"user","content":"mid"},{"role":"tool","tool_call_id":"\ufffda","content":"ok"}]}`,
+			wantCount: 3,
+			wantID:    "\ufffda",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, dropOrphans := range []bool{false, true} {
+				out := normalizeDeepSeekChatMessagesCore([]byte(tc.body), dropOrphans)
+				require.True(t, json.Valid(out), "output must be valid JSON: %s", string(out))
+				var msgs []apicompat.ChatMessage
+				require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(out, "messages").Raw), &msgs))
+				require.Len(t, msgs, tc.wantCount, "dropOrphans=%v out=%s", dropOrphans, string(out))
+				require.Equal(t, "assistant", msgs[0].Role)
+				require.Len(t, msgs[0].ToolCalls, 1)
+				require.Equal(t, tc.wantID, msgs[0].ToolCalls[0].ID)
+				require.Equal(t, "tool", msgs[1].Role)
+				require.Equal(t, tc.wantID, msgs[1].ToolCallID)
+			}
+		})
+	}
+
+	// Verify a wide turn with a duplicate call ID (caught via seenTool without O(n^2) pre-scan)
+	// still triggers deduplication rewrite identically to NormalizeChatMessages.
+	var b strings.Builder
+	_, _ = b.WriteString(`{"model":"deepseek-chat","messages":[{"role":"assistant","tool_calls":[`)
+	for i := 0; i < 20; i++ {
+		if i > 0 {
+			_, _ = b.WriteString(`,`)
+		}
+		id := fmt.Sprintf("c_%d", i)
+		if i == 19 {
+			id = "c_0"
+		}
+		fmt.Fprintf(&b, `{"id":%q,"type":"function","function":{"name":"f","arguments":"{}"}}`, id)
+	}
+	_, _ = b.WriteString(`]}`)
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("c_%d", i)
+		if i == 19 {
+			id = "c_0"
+		}
+		fmt.Fprintf(&b, `,{"role":"tool","tool_call_id":%q,"content":"r_%d"}`, id, i)
+	}
+	_, _ = b.WriteString(`]}`)
+	dupWide := []byte(b.String())
+	got := normalizeDeepSeekChatMessagesCore(dupWide, true)
+	require.False(t, sameSpanSlice(got, dupWide), "duplicate call ID in wide turn must trigger rewrite")
+	var gotMsgs []apicompat.ChatMessage
+	require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(got, "messages").Raw), &gotMsgs))
+	require.Len(t, gotMsgs, 20) // 1 assistant + 19 unique tool replies
+	require.Len(t, gotMsgs[0].ToolCalls, 19)
 }
 
 func TestNormalizeDeepSeekChatMessagesCore_ConcurrentPoolSafety(t *testing.T) {
@@ -224,6 +377,14 @@ func TestNormalizeDeepSeekChatMessagesCore_ConcurrentPoolSafety(t *testing.T) {
 	wantEnc, err := json.Marshal(wantMsgs)
 	require.NoError(t, err)
 
+	errCh := make(chan error, 1)
+	reportErr := func(err error) {
+		select {
+		case errCh <- err:
+		default:
+		}
+	}
+
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -231,17 +392,34 @@ func TestNormalizeDeepSeekChatMessagesCore_ConcurrentPoolSafety(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 30; i++ {
 				outClean := normalizeDeepSeekChatMessagesCore(clean, true)
-				require.True(t, sameSpanSlice(outClean, clean))
+				if !sameSpanSlice(outClean, clean) {
+					reportErr(fmt.Errorf("clean payload was unexpectedly rewritten"))
+					return
+				}
 				outReord := normalizeDeepSeekChatMessagesCore(reordered, true)
 				var gotMsgs []apicompat.ChatMessage
-				require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(outReord, "messages").Raw), &gotMsgs))
+				if uErr := json.Unmarshal([]byte(gjson.GetBytes(outReord, "messages").Raw), &gotMsgs); uErr != nil {
+					reportErr(fmt.Errorf("unmarshal reordered messages: %w", uErr))
+					return
+				}
 				gotEnc, mErr := json.Marshal(gotMsgs)
-				require.NoError(t, mErr)
-				require.JSONEq(t, string(wantEnc), string(gotEnc))
+				if mErr != nil {
+					reportErr(fmt.Errorf("marshal reordered messages: %w", mErr))
+					return
+				}
+				if !bytes.Equal(wantEnc, gotEnc) {
+					reportErr(fmt.Errorf("reordered messages mismatch"))
+					return
+				}
 			}
 		}()
 	}
 	wg.Wait()
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	default:
+	}
 }
 
 var benchDSCoreSink []byte

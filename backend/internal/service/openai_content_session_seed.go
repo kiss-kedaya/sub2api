@@ -167,9 +167,44 @@ func scanOpenAIRootSessionFieldsGJSON(root []byte) (fields [sessionSeedFieldCoun
 	return fields, seen
 }
 
+func hasJSONControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 {
+			return true
+		}
+	}
+	return false
+}
+
+// isSmallCanonicalJSONInteger reports whether raw is a canonical base-10
+// integer that round-trips identically through float64 / strconv.FormatFloat
+// (matching gjson.Result.String() for Number values).
+func isSmallCanonicalJSONInteger(raw string) bool {
+	if raw == "0" {
+		return true
+	}
+	i := 0
+	if len(raw) == 0 {
+		return false
+	}
+	if raw[0] == '-' {
+		i = 1
+	}
+	digits := len(raw) - i
+	if digits < 1 || digits > 15 || raw[i] < '1' || raw[i] > '9' {
+		return false
+	}
+	for i++; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // appendGJSONRawAsString appends the exact output of gjson.Parse(raw).String()
 // into dst without intermediate allocations for plain/simple-escape strings,
-// booleans, numbers, and JSON containers.
+// booleans, small canonical integers, and JSON containers.
 func appendGJSONRawAsString(dst []byte, raw string) []byte {
 	if raw == "" || raw == "null" {
 		return dst
@@ -185,13 +220,22 @@ func appendGJSONRawAsString(dst []byte, raw string) []byte {
 			return append(dst, inner...)
 		}
 		base := len(dst)
+		if hasJSONControlByte(inner[:firstEsc]) {
+			return append(dst, gjson.Parse(raw).String()...)
+		}
 		dst = append(dst, inner[:firstEsc]...)
 		for i := firstEsc; i < len(inner); {
 			c := inner[i]
 			if c != '\\' {
 				next := strings.IndexByte(inner[i:], '\\')
 				if next < 0 {
+					if hasJSONControlByte(inner[i:]) {
+						return append(dst[:base], gjson.Parse(raw).String()...)
+					}
 					return append(dst, inner[i:]...)
+				}
+				if hasJSONControlByte(inner[i : i+next]) {
+					return append(dst[:base], gjson.Parse(raw).String()...)
 				}
 				dst = append(dst, inner[i:i+next]...)
 				i += next
@@ -229,8 +273,12 @@ func appendGJSONRawAsString(dst []byte, raw string) []byte {
 		if raw == "false" {
 			return append(dst, "false"...)
 		}
-	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '{', '[':
+	case '{', '[':
 		return append(dst, raw...)
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if isSmallCanonicalJSONInteger(raw) {
+			return append(dst, raw...)
+		}
 	}
 	return append(dst, gjson.Parse(raw).String()...)
 }

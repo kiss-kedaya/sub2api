@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func raceDetectorEnabled() bool {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "-race" && s.Value == "true" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func TestDeriveOpenAIContentSessionSeed_EmptyInputs(t *testing.T) {
 	require.Empty(t, deriveOpenAIContentSessionSeed(nil))
@@ -834,6 +846,59 @@ func TestDeriveCompatPromptCacheKey_MatchesLegacyReference(t *testing.T) {
 	require.Equal(t, wantAnthKey, deriveAnthropicCompatPromptCacheKey(anthReq, "gpt-5.4"))
 }
 
+func TestDeriveOpenAIContentSessionSeed_ControlBytesNumbersAndWhitespacePadding(t *testing.T) {
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "raw control byte before escape matches gjson unescape cutoff",
+			body: []byte("{\"input\":\"A\tB\\nC\"}"),
+		},
+		{
+			name: "raw control byte after escape matches gjson unescape cutoff",
+			body: []byte("{\"input\":\"A\\nB\tC\"}"),
+		},
+		{
+			name: "scientific notation number matches gjson formatting",
+			body: []byte(`{"input":[{"type":"input_text","text":1e2}]}`),
+		},
+		{
+			name: "fractional and negative zero numbers match gjson formatting",
+			body: []byte(`{"model":1.5,"instructions":-0,"input":[{"type":"input_text","text":9007199254740993}]}`),
+		},
+		{
+			name: "plain small integers match gjson formatting",
+			body: []byte(`{"model":0,"instructions":-42,"input":[{"type":"input_text","text":123456789012345}]}`),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, referenceDeriveOpenAIContentSessionSeed(tc.body), deriveOpenAIContentSessionSeed(tc.body))
+		})
+	}
+
+	// Whitespace-padded 300 KiB user content block produces compact canonical output
+	// without preallocating a 300 KiB output buffer that would be discarded on pool put.
+	pad := strings.Repeat(" ", 300<<10)
+	paddedBody := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":[{` + pad + `"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)
+	wantPadded := referenceDeriveOpenAIContentSessionSeed(paddedBody)
+	require.Equal(t, wantPadded, deriveOpenAIContentSessionSeed(paddedBody))
+	if !raceDetectorEnabled() {
+		allocsPadded := testing.AllocsPerRun(20, func() {
+			if got := deriveOpenAIContentSessionSeed(paddedBody); got != wantPadded {
+				t.Fatalf("seed mismatch")
+			}
+		})
+		require.LessOrEqual(t, allocsPadded, float64(2), "300 KiB whitespace-padded content must not reallocate oversized scratch buffer every call")
+	}
+	// Verify canonScratchPool retained a compact outBuf (well below 64 KiB cap).
+	sc := getCanonScratch()
+	capOut := cap(sc.outBuf)
+	putCanonScratch(sc)
+	require.LessOrEqual(t, capOut, canonScratchPoolMaxOutBuf)
+}
+
 func TestDeriveOpenAIContentSessionSeed_ConcurrentPoolSafety(t *testing.T) {
 	chatBody, respBody := buildRealisticSessionSeedBodies()
 	wantChat := referenceDeriveOpenAIContentSessionSeed(chatBody)
@@ -841,18 +906,43 @@ func TestDeriveOpenAIContentSessionSeed_ConcurrentPoolSafety(t *testing.T) {
 	wantStableChat := referenceDeriveOpenAIStablePrefixSessionSeed(chatBody)
 	wantStableResp := referenceDeriveOpenAIStablePrefixSessionSeed(respBody)
 
+	errCh := make(chan error, 1)
+	reportErr := func(err error) {
+		select {
+		case errCh <- err:
+		default:
+		}
+	}
+
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 40; i++ {
-				require.Equal(t, wantChat, deriveOpenAIContentSessionSeed(chatBody))
-				require.Equal(t, wantResp, deriveOpenAIContentSessionSeed(respBody))
-				require.Equal(t, wantStableChat, deriveOpenAIStablePrefixSessionSeed(chatBody))
-				require.Equal(t, wantStableResp, deriveOpenAIStablePrefixSessionSeed(respBody))
+				if got := deriveOpenAIContentSessionSeed(chatBody); got != wantChat {
+					reportErr(fmt.Errorf("chat content seed mismatch"))
+					return
+				}
+				if got := deriveOpenAIContentSessionSeed(respBody); got != wantResp {
+					reportErr(fmt.Errorf("responses content seed mismatch"))
+					return
+				}
+				if got := deriveOpenAIStablePrefixSessionSeed(chatBody); got != wantStableChat {
+					reportErr(fmt.Errorf("chat stable prefix seed mismatch"))
+					return
+				}
+				if got := deriveOpenAIStablePrefixSessionSeed(respBody); got != wantStableResp {
+					reportErr(fmt.Errorf("responses stable prefix seed mismatch"))
+					return
+				}
 			}
 		}()
 	}
 	wg.Wait()
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	default:
+	}
 }

@@ -309,13 +309,19 @@ func TestNormalizeDeepSeekChatMessagesMatchesSJSONOracle(t *testing.T) {
 			// Outer document may be truncated while inner messages array is valid
 			// JSON (e.g. missing trailing '}'). Both implementations normalize the
 			// valid messages array and keep surrounding bytes intact.
-			wantRaw := gjson.GetBytes(want, "messages").Raw
-			gotRaw := gjson.GetBytes(got, "messages").Raw
+			wantRes := gjson.GetBytes(want, "messages")
+			gotRes := gjson.GetBytes(got, "messages")
+			wantStart, wantEnd, wantSpanOK := jsonResultSpan(want, wantRes)
+			gotStart, gotEnd, gotSpanOK := jsonResultSpan(got, gotRes)
 			var wantMsgs, gotMsgs []apicompat.ChatMessage
-			if json.Unmarshal([]byte(wantRaw), &wantMsgs) == nil && json.Unmarshal([]byte(gotRaw), &gotMsgs) == nil {
+			if wantSpanOK && gotSpanOK &&
+				json.Unmarshal([]byte(wantRes.Raw), &wantMsgs) == nil &&
+				json.Unmarshal([]byte(gotRes.Raw), &gotMsgs) == nil {
 				wantEnc, err1 := json.Marshal(wantMsgs)
 				gotEnc, err2 := json.Marshal(gotMsgs)
 				if err1 == nil && err2 == nil {
+					require.Equal(t, string(want[:wantStart]), string(got[:gotStart]), "seed=%d: prefix outside messages changed\n%s", seed, spanDescribe(seed, input, want, got))
+					require.Equal(t, string(want[wantEnd:]), string(got[gotEnd:]), "seed=%d: suffix outside messages changed\n%s", seed, spanDescribe(seed, input, want, got))
 					if len(wantMsgs) == 0 && len(gotMsgs) == 0 {
 						wantEnc, gotEnc = []byte("[]"), []byte("[]")
 					}

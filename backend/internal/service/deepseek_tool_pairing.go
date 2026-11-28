@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -144,6 +145,7 @@ type dsPairingScratch struct {
 	seenCallPeak    int
 }
 
+// bodytop-ok: pooled scan scratch spans and string sets for DeepSeek tool-pairing; never holds or returns request body byte slices.
 var dsPairingScratchPool = sync.Pool{
 	New: func() any {
 		return &dsPairingScratch{
@@ -157,7 +159,16 @@ var dsPairingScratchPool = sync.Pool{
 }
 
 func getDSPairingScratch() *dsPairingScratch {
-	return dsPairingScratchPool.Get().(*dsPairingScratch)
+	if s, ok := dsPairingScratchPool.Get().(*dsPairingScratch); ok && s != nil {
+		return s
+	}
+	return &dsPairingScratch{
+		metas:         make([]chatMsgSpanMeta, 0, 32),
+		toolIDs:       make([]string, 0, 32),
+		announcedList: make([]string, 0, dsPairingLinearSetCap),
+		seenToolList:  make([]string, 0, dsPairingLinearSetCap),
+		seenCallList:  make([]string, 0, dsPairingLinearSetCap),
+	}
 }
 
 func putDSPairingScratch(s *dsPairingScratch) {
@@ -306,21 +317,56 @@ func locateDeepSeekMessagesArray(body []byte) (int, int, bool) {
 	return start, end, true
 }
 
-func normalizeDeepSeekChatMessagesLegacy(body []byte, dropOrphans bool) []byte {
-	if dropOrphans {
-		body = dropOrphanDeepSeekToolMessages(body)
+func filterOrphanDeepSeekChatMessages(messages []apicompat.ChatMessage) []apicompat.ChatMessage {
+	var announced map[string]struct{}
+	var out []apicompat.ChatMessage
+	for i, m := range messages {
+		drop := false
+		switch m.Role {
+		case "assistant":
+			for _, tc := range m.ToolCalls {
+				if tc.ID != "" {
+					if announced == nil {
+						announced = make(map[string]struct{})
+					}
+					announced[tc.ID] = struct{}{}
+				}
+			}
+		case "tool":
+			if m.ToolCallID == "" {
+				drop = true
+			} else if _, ok := announced[m.ToolCallID]; !ok {
+				drop = true
+			}
+		}
+		if drop {
+			if out == nil {
+				out = make([]apicompat.ChatMessage, i, len(messages)-1)
+				copy(out, messages[:i])
+			}
+			continue
+		}
+		if out != nil {
+			out = append(out, m)
+		}
 	}
-	raw := gjson.Get(openAIWSPayloadStringView(body), "messages")
-	if !raw.IsArray() {
-		return body
+	if out == nil {
+		return messages
 	}
-	start, end, ok := jsonResultSpan(body, raw)
-	if !ok {
-		return body
-	}
+	return out
+}
+
+// normalizeDeepSeekChatMessagesGoFallback handles messages arrays containing
+// case-variant, escaped, or duplicate JSON keys using Go's encoding/json
+// semantics for both orphan filtering and tool-call pairing (avoiding gjson's
+// case-sensitive key matching and surrogate unescape differences).
+func normalizeDeepSeekChatMessagesGoFallback(body []byte, start, end int, dropOrphans bool) []byte {
 	var messages []apicompat.ChatMessage
 	if err := json.Unmarshal(body[start:end], &messages); err != nil {
 		return body
+	}
+	if dropOrphans {
+		messages = filterOrphanDeepSeekChatMessages(messages)
 	}
 	normalized := apicompat.NormalizeChatMessages(messages)
 	encoded, err := json.Marshal(normalized)
@@ -338,7 +384,9 @@ func normalizeDeepSeekChatMessagesLegacy(body []byte, dropOrphans bool) []byte {
 
 // decodeJSONOptionalString extracts a string from a JSON field that encoding/json
 // unmarshals into a Go string field: accepts JSON strings and null (empty string),
-// rejecting all other JSON types.
+// rejecting all other JSON types. Plain ASCII strings without escapes stay
+// zero-alloc; escaped or non-ASCII strings delegate to encoding/json so surrogate
+// and invalid-UTF-8 decoding match Go's decoder identically.
 func decodeJSONOptionalString(raw string) (string, bool) {
 	if raw == "null" {
 		return "", true
@@ -347,42 +395,56 @@ func decodeJSONOptionalString(raw string) (string, bool) {
 		return "", false
 	}
 	inner := raw[1 : len(raw)-1]
-	if strings.IndexByte(inner, '\\') < 0 {
+	plainASCII := true
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c == '\\' || c < 0x20 || c >= utf8.RuneSelf {
+			plainASCII = false
+			break
+		}
+	}
+	if plainASCII {
 		return inner, true
 	}
-	return gjson.Parse(raw).String(), true
+	var decoded string
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		return "", false
+	}
+	return decoded, true
 }
 
 // scanDeepSeekChatMessageDirect inspects a single chat message element starting
 // at body[elemStart] (no leading whitespace) in a single linear pass and returns
 // its end index in body. Nested tool_calls are parsed inline so every byte of
 // the messages array is scanned at most once.
-// Returns ok=false on escaped keys, duplicate tracked keys, type mismatches, or
-// malformed syntax so the caller can fall back to the full decoder.
-func scanDeepSeekChatMessageDirect(body []byte, bodyStr string, elemStart, limit int, toolIDs []string) (meta chatMsgSpanMeta, elemEnd int, nextToolIDs []string, ok bool) {
+// Returns ok=false on escaped keys, case-variant tracked keys, duplicate tracked
+// keys, type mismatches, or malformed syntax so the caller can fall back to the
+// full encoding/json decoder.
+func scanDeepSeekChatMessageDirect(body []byte, bodyStr string, elemStart, limit int, toolIDs []string, borrowed *dsPairingScratch) (meta chatMsgSpanMeta, elemEnd int, nextToolIDs []string, outBorrowed *dsPairingScratch, ok bool) {
+	outBorrowed = borrowed
 	if elemStart >= limit {
-		return meta, elemStart, toolIDs, false
+		return meta, elemStart, toolIDs, outBorrowed, false
 	}
 	meta.absStart = elemStart
 
 	if body[elemStart] == 'n' {
 		if elemStart+4 <= limit && bodyStr[elemStart:elemStart+4] == "null" {
 			meta.absEnd = elemStart + 4
-			return meta, elemStart + 4, toolIDs, true
+			return meta, elemStart + 4, toolIDs, outBorrowed, true
 		}
-		return meta, elemStart, toolIDs, false
+		return meta, elemStart, toolIDs, outBorrowed, false
 	}
 	if body[elemStart] != '{' {
-		return meta, elemStart, toolIDs, false
+		return meta, elemStart, toolIDs, outBorrowed, false
 	}
 
 	i := skipJSONWhitespace(body[:limit], elemStart+1)
 	if i >= limit {
-		return meta, elemStart, toolIDs, false
+		return meta, elemStart, toolIDs, outBorrowed, false
 	}
 	if body[i] == '}' {
 		meta.absEnd = i + 1
-		return meta, i + 1, toolIDs, true
+		return meta, i + 1, toolIDs, outBorrowed, true
 	}
 
 	const (
@@ -396,36 +458,36 @@ func scanDeepSeekChatMessageDirect(body []byte, bodyStr string, elemStart, limit
 
 	for {
 		if i >= limit || body[i] != '"' {
-			return meta, elemStart, toolIDs[:origToolIDsLen], false
+			return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 		}
 		memberStart := i
 		keyEnd, esc, keyOK := jsonSkipString(bodyStr, i)
 		if !keyOK || esc || keyEnd >= limit {
-			return meta, elemStart, toolIDs[:origToolIDsLen], false
+			return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 		}
 		key := bodyStr[i+1 : keyEnd-1]
 		i = skipJSONWhitespace(body[:limit], keyEnd)
 		if i >= limit || body[i] != ':' {
-			return meta, elemStart, toolIDs[:origToolIDsLen], false
+			return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 		}
 		i = skipJSONWhitespace(body[:limit], i+1)
 		if i >= limit {
-			return meta, elemStart, toolIDs[:origToolIDsLen], false
+			return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 		}
 		valStart := i
 		var valEnd int
 
 		if key == "tool_calls" {
 			if seenKeys&seenToolCallsKey != 0 {
-				return meta, elemStart, toolIDs[:origToolIDsLen], false
+				return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 			}
 			seenKeys |= seenToolCallsKey
 			switch body[valStart] {
 			case '[':
 				var tcOK bool
-				valEnd, toolIDs, tcOK = scanDeepSeekToolCallsDirect(body, bodyStr, valStart, limit, toolIDs)
+				valEnd, toolIDs, outBorrowed, tcOK = scanDeepSeekToolCallsDirect(body, bodyStr, valStart, limit, toolIDs, outBorrowed)
 				if !tcOK {
-					return meta, elemStart, toolIDs[:origToolIDsLen], false
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 				}
 				if len(toolIDs) > origToolIDsLen {
 					meta.hasToolCalls = true
@@ -438,33 +500,33 @@ func scanDeepSeekChatMessageDirect(body []byte, bodyStr string, elemStart, limit
 				}
 			case 'n':
 				if valStart+4 > limit || bodyStr[valStart:valStart+4] != "null" {
-					return meta, elemStart, toolIDs[:origToolIDsLen], false
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 				}
 				valEnd = valStart + 4
 			default:
-				return meta, elemStart, toolIDs[:origToolIDsLen], false
+				return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 			}
 		} else {
 			var valOK bool
 			valEnd, valOK = jsonSkipValueStrict(body, valStart)
 			if !valOK || valEnd >= limit {
-				return meta, elemStart, toolIDs[:origToolIDsLen], false
+				return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 			}
 			raw := bodyStr[valStart:valEnd]
 			switch key {
 			case "role":
 				if seenKeys&seenRoleKey != 0 {
-					return meta, elemStart, toolIDs[:origToolIDsLen], false
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 				}
 				seenKeys |= seenRoleKey
 				role, sOK := decodeJSONOptionalString(raw)
 				if !sOK {
-					return meta, elemStart, toolIDs[:origToolIDsLen], false
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 				}
 				meta.role = role
 			case "content":
 				if seenKeys&seenContentKey != 0 {
-					return meta, elemStart, toolIDs[:origToolIDsLen], false
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 				}
 				seenKeys |= seenContentKey
 				meta.hasContent = true
@@ -472,75 +534,125 @@ func scanDeepSeekChatMessageDirect(body []byte, bodyStr string, elemStart, limit
 				meta.contentEnd = valEnd
 			case "tool_call_id":
 				if seenKeys&seenToolCallIDKey != 0 {
-					return meta, elemStart, toolIDs[:origToolIDsLen], false
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 				}
 				seenKeys |= seenToolCallIDKey
 				id, sOK := decodeJSONOptionalString(raw)
 				if !sOK {
-					return meta, elemStart, toolIDs[:origToolIDsLen], false
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 				}
 				meta.toolCallID = id
+			case "reasoning_content", "reasoning", "name", "cache_control", "refusal", "function_call", "audio", "annotations":
+				// Fast-skip common non-tracked exact keys without case folding.
+			default:
+				// encoding/json matches struct tags case-insensitively; fall back
+				// whenever a non-exact key matches a tracked message field.
+				if strings.EqualFold(key, "role") ||
+					strings.EqualFold(key, "content") ||
+					strings.EqualFold(key, "tool_calls") ||
+					strings.EqualFold(key, "tool_call_id") {
+					return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
+				}
 			}
 		}
 
 		i = skipJSONWhitespace(body[:limit], valEnd)
 		if i >= limit {
-			return meta, elemStart, toolIDs[:origToolIDsLen], false
+			return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 		}
 		if body[i] == '}' {
 			meta.absEnd = i + 1
-			return meta, i + 1, toolIDs, true
+			return meta, i + 1, toolIDs, outBorrowed, true
 		}
 		if body[i] != ',' {
-			return meta, elemStart, toolIDs[:origToolIDsLen], false
+			return meta, elemStart, toolIDs[:origToolIDsLen], outBorrowed, false
 		}
 		i = skipJSONWhitespace(body[:limit], i+1)
 	}
 }
 
-func scanDeepSeekToolCallsDirect(body []byte, bodyStr string, arrStart, limit int, dst []string) (int, []string, bool) {
+func scanDeepSeekToolCallsDirect(body []byte, bodyStr string, arrStart, limit int, dst []string, borrowed *dsPairingScratch) (int, []string, *dsPairingScratch, bool) {
 	origLen := len(dst)
+	useBorrowed := borrowed != nil && dst != nil
 	i := skipJSONWhitespace(body[:limit], arrStart+1)
 	if i >= limit {
-		return arrStart, dst[:origLen], false
+		return arrStart, dst[:origLen], borrowed, false
 	}
 	if body[i] == ']' {
-		return i + 1, dst, true
+		return i + 1, dst, borrowed, true
 	}
 	for {
 		var elemEnd int
+		var id string
 		switch body[i] {
 		case 'n':
 			if i+4 > limit || bodyStr[i:i+4] != "null" {
-				return arrStart, dst[:origLen], false
+				if useBorrowed {
+					borrowed.toolIDs = borrowed.toolIDs[:origLen]
+					return arrStart, borrowed.toolIDs, borrowed, false
+				}
+				return arrStart, dst[:origLen], borrowed, false
 			}
-			dst = append(dst, "")
 			elemEnd = i + 4
 		case '{':
-			var id string
 			var idOK bool
 			id, elemEnd, idOK = scanDeepSeekToolCallIDDirect(body, bodyStr, i, limit)
 			if !idOK {
-				return arrStart, dst[:origLen], false
+				if useBorrowed {
+					borrowed.toolIDs = borrowed.toolIDs[:origLen]
+					return arrStart, borrowed.toolIDs, borrowed, false
+				}
+				return arrStart, dst[:origLen], borrowed, false
 			}
-			dst = append(dst, id)
 		default:
-			return arrStart, dst[:origLen], false
+			if useBorrowed {
+				borrowed.toolIDs = borrowed.toolIDs[:origLen]
+				return arrStart, borrowed.toolIDs, borrowed, false
+			}
+			return arrStart, dst[:origLen], borrowed, false
+		}
+		if useBorrowed {
+			borrowed.toolIDs = append(borrowed.toolIDs, id)
+		} else if dst != nil && len(dst) == cap(dst) && borrowed == nil {
+			borrowed = getDSPairingScratch()
+			borrowed.toolIDs = borrowed.toolIDs[:0]
+			for _, existing := range dst {
+				borrowed.toolIDs = append(borrowed.toolIDs, existing)
+			}
+			borrowed.toolIDs = append(borrowed.toolIDs, id)
+			useBorrowed = true
+		} else {
+			dst = append(dst, id)
 		}
 
 		i = skipJSONWhitespace(body[:limit], elemEnd)
 		if i >= limit {
-			return arrStart, dst[:origLen], false
+			if useBorrowed {
+				borrowed.toolIDs = borrowed.toolIDs[:origLen]
+				return arrStart, borrowed.toolIDs, borrowed, false
+			}
+			return arrStart, dst[:origLen], borrowed, false
 		}
 		if body[i] == ']' {
-			return i + 1, dst, true
+			if useBorrowed {
+				return i + 1, borrowed.toolIDs, borrowed, true
+			}
+			return i + 1, dst, borrowed, true
 		}
 		if body[i] != ',' {
-			return arrStart, dst[:origLen], false
+			if useBorrowed {
+				borrowed.toolIDs = borrowed.toolIDs[:origLen]
+				return arrStart, borrowed.toolIDs, borrowed, false
+			}
+			return arrStart, dst[:origLen], borrowed, false
 		}
 		i = skipJSONWhitespace(body[:limit], i+1)
 		if i >= limit {
-			return arrStart, dst[:origLen], false
+			if useBorrowed {
+				borrowed.toolIDs = borrowed.toolIDs[:origLen]
+				return arrStart, borrowed.toolIDs, borrowed, false
+			}
+			return arrStart, dst[:origLen], borrowed, false
 		}
 	}
 }
@@ -577,7 +689,8 @@ func scanDeepSeekToolCallIDDirect(body []byte, bodyStr string, objStart, limit i
 		if !valOK || valEnd >= limit {
 			return "", objStart, false
 		}
-		if key == "id" {
+		switch key {
+		case "id":
 			if seenID {
 				return "", objStart, false
 			}
@@ -587,6 +700,12 @@ func scanDeepSeekToolCallIDDirect(body []byte, bodyStr string, objStart, limit i
 				return "", objStart, false
 			}
 			id = decoded
+		case "type", "function", "index", "cache_control":
+			// Fast-skip common non-tracked exact keys without case folding.
+		default:
+			if strings.EqualFold(key, "id") {
+				return "", objStart, false
+			}
 		}
 
 		i = skipJSONWhitespace(body[:limit], valEnd)
@@ -708,12 +827,19 @@ func checkDeepSeekChatMessagesNoop(body []byte, bodyStr string, start, end int, 
 			// subsequent message with tool_calls violates ordering anyway;
 			// pass nil only to inspect its fields cleanly.
 			scratchIDs = nil
+		} else if pooled != nil {
+			pooled.toolIDs = pooled.toolIDs[:0]
+			scratchIDs = pooled.toolIDs
 		} else {
 			pendingIDs = pendingIDs[:0]
 			scratchIDs = pendingIDs
 		}
 
-		meta, elemEnd, nextToolIDs, elemOK := scanDeepSeekChatMessageDirect(body, bodyStr, i, end, scratchIDs)
+		var meta chatMsgSpanMeta
+		var elemEnd int
+		var nextToolIDs []string
+		var elemOK bool
+		meta, elemEnd, nextToolIDs, pooled, elemOK = scanDeepSeekChatMessageDirect(body, bodyStr, i, end, scratchIDs, pooled)
 		if !elemOK || elemEnd > arrLimit {
 			return dsScanFallbackLegacy
 		}
@@ -806,14 +932,8 @@ func checkDeepSeekChatMessagesNoop(body []byte, bodyStr string, start, end int, 
 				pendingIDs = nextToolIDs
 				pendingIdx = 0
 				for k := 0; k < len(pendingIDs); k++ {
-					id := pendingIDs[k]
-					if id == "" {
+					if pendingIDs[k] == "" {
 						return dsScanNeedsRewrite
-					}
-					for prev := 0; prev < k; prev++ {
-						if pendingIDs[prev] == id {
-							return dsScanNeedsRewrite
-						}
 					}
 				}
 			}
@@ -852,7 +972,7 @@ func normalizeDeepSeekChatMessagesCore(body []byte, dropOrphans bool) []byte {
 	case dsScanClean:
 		return body
 	case dsScanFallbackLegacy:
-		return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
+		return normalizeDeepSeekChatMessagesGoFallback(body, start, end, dropOrphans)
 	}
 
 	// Phase 2: rewrite path. Validate full RFC 8259 JSON syntax only here so
@@ -868,9 +988,9 @@ func normalizeDeepSeekChatMessagesCore(body []byte, dropOrphans bool) []byte {
 	i := skipJSONWhitespace(body[:end], start+1)
 	if i != arrLimit {
 		for {
-			meta, elemEnd, nextToolIDs, elemOK := scanDeepSeekChatMessageDirect(body, bodyStr, i, end, s.toolIDs)
+			meta, elemEnd, nextToolIDs, _, elemOK := scanDeepSeekChatMessageDirect(body, bodyStr, i, end, s.toolIDs, s)
 			if !elemOK || elemEnd > arrLimit {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
+				return normalizeDeepSeekChatMessagesGoFallback(body, start, end, dropOrphans)
 			}
 			s.toolIDs = nextToolIDs
 
@@ -909,11 +1029,11 @@ func normalizeDeepSeekChatMessagesCore(body []byte, dropOrphans bool) []byte {
 				break
 			}
 			if i >= arrLimit || body[i] != ',' {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
+				return normalizeDeepSeekChatMessagesGoFallback(body, start, end, dropOrphans)
 			}
 			i = skipJSONWhitespace(body[:end], i+1)
 			if i >= arrLimit {
-				return normalizeDeepSeekChatMessagesLegacy(body, dropOrphans)
+				return normalizeDeepSeekChatMessagesGoFallback(body, start, end, dropOrphans)
 			}
 		}
 	}
