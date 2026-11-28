@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	requestBodyReadInitCap    = 512
 	requestBodyReadMaxInitCap = 1 << 20
+	requestBodyReadChunkSize  = 64 << 10
 	jsonUTF8BOMLen            = 3
 	// maxDecompressedBodySize limits the decompressed request body to 64 MB
 	// to prevent decompression bomb attacks.
@@ -105,19 +105,7 @@ func readRequestBodyReplayed(req *http.Request) (body []byte, replayUntouched bo
 		return preread.Bytes(), false, nil
 	}
 
-	capHint := requestBodyReadInitCap
-	if req.ContentLength > 0 {
-		switch {
-		case req.ContentLength < int64(requestBodyReadInitCap):
-			capHint = requestBodyReadInitCap
-		case req.ContentLength > int64(requestBodyReadMaxInitCap):
-			capHint = requestBodyReadMaxInitCap
-		default:
-			capHint = int(req.ContentLength)
-		}
-	}
-
-	raw, err := readRequestBodyChunks(req.Body, capHint, req.ContentLength)
+	raw, err := readRequestBodyChunks(req.Body, req.ContentLength)
 	if err != nil {
 		return nil, false, err
 	}
@@ -144,20 +132,127 @@ func sameSlice(a, b []byte) bool {
 	return len(a) == len(b) && (len(a) == 0 || unsafe.SliceData(a) == unsafe.SliceData(b))
 }
 
-// Read bounded chunks as bytes arrive, then assemble the exact-size result.
-// This avoids doubling large buffers or eagerly allocating an untrusted
-// Content-Length before the corresponding bytes have arrived.
-func readRequestBodyChunks(reader io.Reader, initialCapacity int, contentLength int64) ([]byte, error) {
-	capacity := initialCapacity
-	var chunks [][]byte
-	total := 0
-	for {
-		chunkCapacity := capacity
-		if remaining := contentLength - int64(total); remaining >= 0 && remaining < int64(chunkCapacity) {
-			chunkCapacity = int(remaining) + 1
+type bodyReadChunk [requestBodyReadChunkSize]byte
+
+type filledBodyChunk struct {
+	chunk *bodyReadChunk
+	n     int
+}
+
+var bodyReadChunkPool = sync.Pool{
+	New: func() any {
+		return new(bodyReadChunk)
+	},
+}
+
+var eofProbePool = sync.Pool{
+	New: func() any {
+		return new([1]byte)
+	},
+}
+
+func acquireBodyReadChunk() *bodyReadChunk {
+	if chunk, ok := bodyReadChunkPool.Get().(*bodyReadChunk); ok && chunk != nil {
+		return chunk
+	}
+	return new(bodyReadChunk)
+}
+
+func releaseBodyReadChunk(chunk *bodyReadChunk) {
+	if chunk == nil {
+		return
+	}
+	bodyReadChunkPool.Put(chunk)
+}
+
+func acquireEOFProbe() *[1]byte {
+	if probe, ok := eofProbePool.Get().(*[1]byte); ok && probe != nil {
+		return probe
+	}
+	return new([1]byte)
+}
+
+func releaseEOFProbe(probe *[1]byte) {
+	if probe == nil {
+		return
+	}
+	eofProbePool.Put(probe)
+}
+
+// readRequestBodyChunks reads the request body into a standalone exact-sized
+// slice. Known bounded Content-Length values use a single direct allocation;
+// unknown (chunked/HTTP2) or large lengths gather fixed-size pooled chunks and
+// assemble one exact-sized result before returning all chunks to the pool.
+func readRequestBodyChunks(reader io.Reader, contentLength int64) ([]byte, error) {
+	if contentLength > 0 && contentLength <= int64(requestBodyReadMaxInitCap) {
+		return readRequestBodyExactHint(reader, int(contentLength))
+	}
+	return readRequestBodyPooledChunks(reader, nil, nil, 0)
+}
+
+func readRequestBodyExactHint(reader io.Reader, expected int) ([]byte, error) {
+	buf := make([]byte, expected)
+	n, err := readFullOrEOF(reader, buf)
+	if err != nil {
+		if err != io.EOF {
+			return nil, err
 		}
-		chunk := make([]byte, chunkCapacity)
-		n := 0
+		if n == 0 {
+			return []byte{}, nil
+		}
+		if n == expected {
+			return buf, nil
+		}
+		// Declared Content-Length exceeded the actual body; shrink so callers
+		// never pin an oversized backing array.
+		exact := make([]byte, n)
+		copy(exact, buf[:n])
+		return exact, nil
+	}
+
+	// Probe for EOF or a trailing byte using a pooled 1-byte buffer (0 heap
+	// allocs on pool hit and negligible 1-byte alloc on cold/post-GC miss).
+	probe := acquireEOFProbe()
+	probeRead, probeErr := readSomeOrEOF(reader, probe[:])
+	if probeErr != nil && probeErr != io.EOF {
+		releaseEOFProbe(probe)
+		return nil, probeErr
+	}
+	if probeRead == 0 {
+		releaseEOFProbe(probe)
+		return buf, nil
+	}
+	extraByte := probe[0]
+	releaseEOFProbe(probe)
+	if probeErr == io.EOF {
+		body := make([]byte, len(buf)+1)
+		copy(body, buf)
+		body[len(buf)] = extraByte
+		return body, nil
+	}
+	firstChunk := acquireBodyReadChunk()
+	firstChunk[0] = extraByte
+	return readRequestBodyPooledChunks(reader, buf, firstChunk, 1)
+}
+
+func readRequestBodyPooledChunks(reader io.Reader, prefix []byte, firstChunk *bodyReadChunk, firstFilled int) ([]byte, error) {
+	var stackChunks [32]filledBodyChunk
+	chunks := stackChunks[:0]
+	total := len(prefix)
+
+	defer func() {
+		for _, item := range chunks {
+			releaseBodyReadChunk(item.chunk)
+		}
+	}()
+
+	chunk := firstChunk
+	n := firstFilled
+	for {
+		if chunk == nil {
+			chunk = acquireBodyReadChunk()
+			n = 0
+		}
 		var err error
 		for n < len(chunk) && err == nil {
 			var read int
@@ -165,31 +260,49 @@ func readRequestBodyChunks(reader io.Reader, initialCapacity int, contentLength 
 			n += read
 		}
 		if err != nil && err != io.EOF {
+			releaseBodyReadChunk(chunk)
 			return nil, err
 		}
 		if n > 0 {
-			chunks = append(chunks, chunk[:n])
+			chunks = append(chunks, filledBodyChunk{chunk: chunk, n: n})
 			total += n
+		} else {
+			releaseBodyReadChunk(chunk)
 		}
-		if err != nil {
-			if len(chunks) == 0 {
-				return chunk[:0], nil
-			}
-			if len(chunks) == 1 {
-				return chunks[0], nil
+		chunk = nil
+		n = 0
+
+		if err == io.EOF {
+			if total == 0 {
+				return []byte{}, nil
 			}
 			body := make([]byte, total)
-			offset := 0
-			for _, part := range chunks {
-				offset += copy(body[offset:], part)
+			offset := copy(body, prefix)
+			for _, item := range chunks {
+				offset += copy(body[offset:], item.chunk[:item.n])
 			}
 			return body, nil
 		}
-		if capacity < requestBodyReadMaxInitCap {
-			capacity *= 2
-			if capacity > requestBodyReadMaxInitCap {
-				capacity = requestBodyReadMaxInitCap
-			}
+	}
+}
+
+func readFullOrEOF(reader io.Reader, dst []byte) (int, error) {
+	n := 0
+	for n < len(dst) {
+		read, err := reader.Read(dst[n:])
+		n += read
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func readSomeOrEOF(reader io.Reader, dst []byte) (int, error) {
+	for {
+		read, err := reader.Read(dst)
+		if read > 0 || err != nil {
+			return read, err
 		}
 	}
 }
@@ -387,7 +500,7 @@ func readDecompressedRequestBody(reader io.Reader) ([]byte, error) {
 	// Probe past the boundary: LimitReader would accept a truncated body and
 	// skip the checksum when the decoded payload exactly fills the limit.
 	bounded := http.MaxBytesReader(nil, io.NopCloser(reader), maxDecompressedBodySize)
-	return io.ReadAll(bounded)
+	return readRequestBodyPooledChunks(bounded, nil, nil, 0)
 }
 
 // NormalizeLenientJSONRequestBody escapes raw control bytes that broken
