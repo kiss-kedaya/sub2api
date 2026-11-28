@@ -497,13 +497,16 @@ func bindSubstringFromLargeBuffer(store OpenAIWSStateStore) weak.Pointer[byte] {
 
 func TestOpenAIWSStateStore_DetachesSubstringFromLargeBuffer(t *testing.T) {
 	store := NewOpenAIWSStateStore(nil)
-	wp := bindSubstringFromLargeBuffer(store)
+	wpInsert := bindSubstringFromLargeBuffer(store)
+	// Update all existing bindings with slices of a second 1 MiB string to verify
+	// map-key overwrite in Go 1.26+ does not pin the caller's backing storage.
+	wpUpdate := bindSubstringFromLargeBuffer(store)
 	defer runtime.KeepAlive(store)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		runtime.GC()
-		if wp.Value() == nil {
+		if wpInsert.Value() == nil && wpUpdate.Value() == nil {
 			acc, err := store.GetResponseAccount(context.Background(), 3, "resp_detached_01")
 			require.NoError(t, err)
 			require.Equal(t, int64(42), acc)
@@ -511,7 +514,7 @@ func TestOpenAIWSStateStore_DetachesSubstringFromLargeBuffer(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("state store retained large backing string through stored responseID/sessionHash")
+	t.Fatalf("state store retained large backing string (insertCollected=%v updateCollected=%v)", wpInsert.Value() == nil, wpUpdate.Value() == nil)
 }
 
 func TestOpenAIWSStateStore_ZeroAllocHotLookups(t *testing.T) {

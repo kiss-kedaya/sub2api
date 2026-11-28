@@ -34,29 +34,34 @@ type openAIWSSessionKey struct {
 }
 
 type openAIWSAccountBinding struct {
-	accountID int64
-	expiresAt time.Time
+	responseID string
+	accountID  int64
+	expiresAt  time.Time
 }
 
 type openAIHTTPResponseOwnerBinding struct {
-	userID    int64
-	apiKeyID  int64
-	expiresAt time.Time
+	responseID string
+	userID     int64
+	apiKeyID   int64
+	expiresAt  time.Time
 }
 
 type openAIWSConnBinding struct {
-	connID    string
-	expiresAt time.Time
+	responseID string
+	connID     string
+	expiresAt  time.Time
 }
 
 type openAIWSTurnStateBinding struct {
-	turnState string
-	expiresAt time.Time
+	sessionHash string
+	turnState   string
+	expiresAt   time.Time
 }
 
 type openAIWSSessionConnBinding struct {
-	connID    string
-	expiresAt time.Time
+	sessionHash string
+	connID      string
+	expiresAt   time.Time
 }
 
 // openAIWSInvalidEncryptedBinding 记录一个会话中已被上游判定失效的
@@ -164,12 +169,16 @@ func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, g
 
 	mapKey := openAIWSResponseKey{groupID: groupID, responseID: id}
 	s.responseOwnerMu.Lock()
-	if _, exists := s.responseOwners[mapKey]; !exists {
-		ensureBindingCapacity(s.responseOwners, mapKey, openAIWSStateStoreMaxEntriesPerMap)
+	if existing, exists := s.responseOwners[mapKey]; exists && existing.responseID != "" {
+		mapKey.responseID = existing.responseID
+	} else {
+		if !exists {
+			ensureBindingCapacity(s.responseOwners, mapKey, openAIWSStateStoreMaxEntriesPerMap)
+		}
 		mapKey.responseID = strings.Clone(id)
 	}
 	s.responseOwners[mapKey] = openAIHTTPResponseOwnerBinding{
-		userID: userID, apiKeyID: apiKeyID, expiresAt: time.Now().Add(ttl),
+		responseID: mapKey.responseID, userID: userID, apiKeyID: apiKeyID, expiresAt: time.Now().Add(ttl),
 	}
 	if n := len(s.responseOwners); n > s.responseOwnersPeak {
 		s.responseOwnersPeak = n
@@ -218,12 +227,16 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 	}
 
 	s.responseOwnerMu.Lock()
-	if _, exists := s.responseOwners[mapKey]; !exists {
-		ensureBindingCapacity(s.responseOwners, mapKey, openAIWSStateStoreMaxEntriesPerMap)
+	if existing, exists := s.responseOwners[mapKey]; exists && existing.responseID != "" {
+		mapKey.responseID = existing.responseID
+	} else {
+		if !exists {
+			ensureBindingCapacity(s.responseOwners, mapKey, openAIWSStateStoreMaxEntriesPerMap)
+		}
 		mapKey.responseID = strings.Clone(id)
 	}
 	s.responseOwners[mapKey] = openAIHTTPResponseOwnerBinding{
-		userID: userID, apiKeyID: apiKeyID, expiresAt: now.Add(time.Minute),
+		responseID: mapKey.responseID, userID: userID, apiKeyID: apiKeyID, expiresAt: now.Add(time.Minute),
 	}
 	if n := len(s.responseOwners); n > s.responseOwnersPeak {
 		s.responseOwnersPeak = n
@@ -243,11 +256,17 @@ func (s *defaultOpenAIWSStateStore) BindResponseAccount(ctx context.Context, gro
 	expiresAt := time.Now().Add(ttl)
 	mapKey := openAIWSResponseKey{groupID: groupID, responseID: id}
 	s.responseToAccountMu.Lock()
-	if _, exists := s.responseToAccount[mapKey]; !exists {
-		ensureBindingCapacity(s.responseToAccount, mapKey, openAIWSStateStoreMaxEntriesPerMap)
+	if existing, exists := s.responseToAccount[mapKey]; exists && existing.responseID != "" {
+		mapKey.responseID = existing.responseID
+	} else {
+		if !exists {
+			ensureBindingCapacity(s.responseToAccount, mapKey, openAIWSStateStoreMaxEntriesPerMap)
+		}
 		mapKey.responseID = strings.Clone(id)
 	}
-	s.responseToAccount[mapKey] = openAIWSAccountBinding{accountID: accountID, expiresAt: expiresAt}
+	s.responseToAccount[mapKey] = openAIWSAccountBinding{
+		responseID: mapKey.responseID, accountID: accountID, expiresAt: expiresAt,
+	}
 	if n := len(s.responseToAccount); n > s.responseToAccountPeak {
 		s.responseToAccountPeak = n
 	}
@@ -328,9 +347,13 @@ func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, 
 
 	s.responseToConnMu.Lock()
 	existing, exists := s.responseToConn[id]
-	key := id
-	if !exists {
-		ensureBindingCapacity(s.responseToConn, id, openAIWSStateStoreMaxEntriesPerMap)
+	var key string
+	if exists && existing.responseID != "" {
+		key = existing.responseID
+	} else {
+		if !exists {
+			ensureBindingCapacity(s.responseToConn, id, openAIWSStateStoreMaxEntriesPerMap)
+		}
 		key = strings.Clone(id)
 	}
 	storedConn := existing.connID
@@ -338,8 +361,9 @@ func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, 
 		storedConn = strings.Clone(conn)
 	}
 	s.responseToConn[key] = openAIWSConnBinding{
-		connID:    storedConn,
-		expiresAt: time.Now().Add(ttl),
+		responseID: key,
+		connID:     storedConn,
+		expiresAt:  time.Now().Add(ttl),
 	}
 	if n := len(s.responseToConn); n > s.responseToConnPeak {
 		s.responseToConnPeak = n
@@ -390,8 +414,12 @@ func (s *defaultOpenAIWSStateStore) BindSessionTurnState(groupID int64, sessionH
 	key := openAIWSSessionKey{groupID: groupID, sessionHash: hash}
 	s.sessionToTurnStateMu.Lock()
 	existing, exists := s.sessionToTurnState[key]
-	if !exists {
-		ensureBindingCapacity(s.sessionToTurnState, key, openAIWSStateStoreMaxEntriesPerMap)
+	if exists && existing.sessionHash != "" {
+		key.sessionHash = existing.sessionHash
+	} else {
+		if !exists {
+			ensureBindingCapacity(s.sessionToTurnState, key, openAIWSStateStoreMaxEntriesPerMap)
+		}
 		key.sessionHash = strings.Clone(hash)
 	}
 	storedState := existing.turnState
@@ -399,8 +427,9 @@ func (s *defaultOpenAIWSStateStore) BindSessionTurnState(groupID int64, sessionH
 		storedState = strings.Clone(state)
 	}
 	s.sessionToTurnState[key] = openAIWSTurnStateBinding{
-		turnState: storedState,
-		expiresAt: time.Now().Add(ttl),
+		sessionHash: key.sessionHash,
+		turnState:   storedState,
+		expiresAt:   time.Now().Add(ttl),
 	}
 	if n := len(s.sessionToTurnState); n > s.sessionToTurnStatePeak {
 		s.sessionToTurnStatePeak = n
@@ -452,8 +481,12 @@ func (s *defaultOpenAIWSStateStore) BindSessionConn(groupID int64, sessionHash, 
 	key := openAIWSSessionKey{groupID: groupID, sessionHash: hash}
 	s.sessionToConnMu.Lock()
 	existing, exists := s.sessionToConn[key]
-	if !exists {
-		ensureBindingCapacity(s.sessionToConn, key, openAIWSStateStoreMaxEntriesPerMap)
+	if exists && existing.sessionHash != "" {
+		key.sessionHash = existing.sessionHash
+	} else {
+		if !exists {
+			ensureBindingCapacity(s.sessionToConn, key, openAIWSStateStoreMaxEntriesPerMap)
+		}
 		key.sessionHash = strings.Clone(hash)
 	}
 	storedConn := existing.connID
@@ -461,8 +494,9 @@ func (s *defaultOpenAIWSStateStore) BindSessionConn(groupID int64, sessionHash, 
 		storedConn = strings.Clone(conn)
 	}
 	s.sessionToConn[key] = openAIWSSessionConnBinding{
-		connID:    storedConn,
-		expiresAt: time.Now().Add(ttl),
+		sessionHash: key.sessionHash,
+		connID:      storedConn,
+		expiresAt:   time.Now().Add(ttl),
 	}
 	if n := len(s.sessionToConn); n > s.sessionToConnPeak {
 		s.sessionToConnPeak = n
