@@ -370,6 +370,16 @@ func (Group) Fields() []ent.Field {
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(0).
 			Comment("安全缓冲，小数；与 margin 相加后从下游倍率中扣除，默认 0"),
+
+		// 分站分销白名单与 L0 平台底价倍率（migration 359）。
+		field.Bool("subsite_distributable").
+			Default(false).
+			Comment("是否开放给分站分销"),
+		field.Float("subsite_min_rate_multiplier").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "numeric(12,6)"}).
+			Comment("分站分销底价倍率，NULL 表示回退 rate_multiplier"),
 	}
 }
 

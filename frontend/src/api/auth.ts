@@ -6,6 +6,7 @@
 import { apiClient } from './client'
 import { getAppRuntimeContext } from '@runtime/context'
 import { refreshAuthTokens, type RefreshTokenResponse } from './tokenRefresh'
+import { sanitizeOAuthBrokerOrigin } from '@/utils/url'
 export type { RefreshTokenResponse } from './tokenRefresh'
 import type {
   LoginRequest,
@@ -43,22 +44,68 @@ export interface OAuthLoginStartResponse {
   authorize_url: string
 }
 
-export function buildOAuthLoginStartURL(request: OAuthLoginStart): string {
+export interface SubsiteOAuthBrokerContext {
+  subsite_id?: number
+  subsite_domain?: string
+  oauth_broker_origin?: string
+}
+
+export function resolveSubsiteOAuthBrokerParams(
+  params: Record<string, string>,
+  subsiteBroker?: SubsiteOAuthBrokerContext
+): { brokerOrigin: string; params: Record<string, string> } {
+  const subsiteId = Number(subsiteBroker?.subsite_id || 0)
+  const brokerOrigin = subsiteId > 0 ? sanitizeOAuthBrokerOrigin(subsiteBroker?.oauth_broker_origin) : ''
+  if (!brokerOrigin) {
+    return { brokerOrigin: '', params: { ...params } }
+  }
+  const domain = (
+    subsiteBroker?.subsite_domain ||
+    (typeof window !== 'undefined' ? window.location.hostname : '')
+  )
+    .trim()
+    .toLowerCase()
+  const merged: Record<string, string> = { ...params }
+  if (domain && !merged.subsite_domain) {
+    merged.subsite_domain = domain
+  }
+  return { brokerOrigin, params: merged }
+}
+
+export function buildOAuthLoginStartURL(
+  request: OAuthLoginStart,
+  subsiteBroker?: SubsiteOAuthBrokerContext
+): string {
+  const { brokerOrigin, params } = resolveSubsiteOAuthBrokerParams(request.params, subsiteBroker)
+  const query = new URLSearchParams(params).toString()
+  if (brokerOrigin) {
+    const path = `${brokerOrigin}/api/v1/auth/oauth/${request.provider}/start`
+    return query ? `${path}?${query}` : path
+  }
   const apiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api/v1'
   const normalized = apiBase.replace(/\/$/, '')
-  const query = new URLSearchParams(request.params).toString()
   const path = `${normalized}/auth/oauth/${request.provider}/start`
   return query ? `${path}?${query}` : path
 }
 
 export async function startOAuthLogin(
   request: OAuthLoginStart,
-  proof: ActionCaptchaRequestProof
+  proof: ActionCaptchaRequestProof,
+  subsiteBroker?: SubsiteOAuthBrokerContext
 ): Promise<OAuthLoginStartResponse> {
+  const { brokerOrigin, params } = resolveSubsiteOAuthBrokerParams(request.params, subsiteBroker)
+  const isCrossOriginBroker =
+    Boolean(brokerOrigin) &&
+    (typeof window === 'undefined' || brokerOrigin !== window.location.origin)
+  const endpoint = isCrossOriginBroker
+    ? `${brokerOrigin}/api/v1/auth/oauth/${request.provider}/start`
+    : `/auth/oauth/${request.provider}/start`
   const { data } = await apiClient.post<OAuthLoginStartResponse>(
-    `/auth/oauth/${request.provider}/start`,
+    endpoint,
     proof,
-    { params: request.params }
+    isCrossOriginBroker
+      ? { params, withCredentials: true, skipAuthHeader: true }
+      : { params }
   )
   return data
 }
@@ -267,6 +314,10 @@ export interface OAuthTokenResponse {
   expires_in?: number
   token_type?: string
   session_managed?: boolean
+  subsite_handoff_url?: string
+  subsite_callback_url?: string
+  subsite_domain?: string
+  subsite_ticket?: string
 }
 
 export interface PendingOAuthBindLoginResponse extends Partial<OAuthTokenResponse> {
@@ -397,6 +448,48 @@ export interface OAuthCodeExchangeResponse extends OAuthTokenResponse {
 
 export async function exchangeOAuthLoginCode(code: string): Promise<OAuthCodeExchangeResponse> {
   const { data } = await apiClient.post<OAuthCodeExchangeResponse>('/auth/oauth/exchange', { code })
+  return data
+}
+
+export interface SubsiteOAuthTicketResponse {
+  ticket: string
+  subsite_domain: string
+  callback_url: string
+  redirect: string
+  expires_in: number
+}
+
+/**
+ * Issue a 30s single-use cross-domain login ticket on the main broker domain
+ * after interactive login / 2FA completion so the browser can hand off cleanly
+ * back to the originating active subsite custom domain.
+ */
+export async function issueSubsiteOAuthTicket(
+  payload: { subsite_domain: string; redirect?: string },
+  accessToken?: string
+): Promise<SubsiteOAuthTicketResponse> {
+  const { data } = await apiClient.post<SubsiteOAuthTicketResponse>(
+    '/auth/subsite-ticket',
+    payload,
+    accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined
+  )
+  return data
+}
+
+export interface SubsiteExchangeResponse extends AuthResponse {
+  redirect?: string
+  provider?: string
+  session_managed?: boolean
+}
+
+/**
+ * Exchange a single-use short-lived subsite broker ticket for a full subsite auth session.
+ */
+export async function exchangeSubsiteTicket(ticket: string): Promise<SubsiteExchangeResponse> {
+  const { data } = await apiClient.post<SubsiteExchangeResponse>('/auth/subsite-exchange', { ticket })
+  if (data?.access_token) {
+    persistAuthData(data)
+  }
   return data
 }
 
@@ -767,6 +860,8 @@ export const authAPI = {
   refreshToken,
   revokeAllSessions,
   exchangeOAuthLoginCode,
+  issueSubsiteOAuthTicket,
+  exchangeSubsiteTicket,
   getPendingOAuthBindLoginKind,
   isPendingOAuthCreateAccountRequired,
   hasPendingOAuthSuggestedProfile,

@@ -1,0 +1,414 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import SubsiteAdminView from '@/views/user/SubsiteAdminView.vue'
+
+const { apiMock, showSuccessMock, showErrorMock, showWarningMock, copyToClipboardMock } = vi.hoisted(() => ({
+  apiMock: {
+    getOverview: vi.fn(),
+    getBrand: vi.fn(),
+    updateBrand: vi.fn(),
+    listDomains: vi.fn(),
+    addDomain: vi.fn(),
+    verifyDomainDNS: vi.fn(),
+    deleteDomain: vi.fn(),
+    listGroups: vi.fn(),
+    updateGroup: vi.fn(),
+    listAnnouncements: vi.fn(),
+    createAnnouncement: vi.fn(),
+    updateAnnouncement: vi.fn(),
+    deleteAnnouncement: vi.fn(),
+    listUsers: vi.fn(),
+    getUser: vi.fn(),
+    updateUserStatus: vi.fn(),
+    updateUserAllowedGroups: vi.fn(),
+    setUserGroupRate: vi.fn(),
+    deleteUserGroupRate: vi.fn(),
+    resetUserPassword: vi.fn(),
+    listUserApiKeys: vi.fn(),
+    disableUserApiKey: vi.fn(),
+    listOrders: vi.fn(),
+    listCommissionLedger: vi.fn(),
+    transferCommissionToBalance: vi.fn(),
+    listRedeemCodes: vi.fn(),
+    createRedeemCodes: vi.fn(),
+    revokeRedeemCode: vi.fn(),
+    createBalanceTransfer: vi.fn(),
+    listTickets: vi.fn(),
+    createTicket: vi.fn(),
+    getTicket: vi.fn(),
+    replyTicket: vi.fn(),
+    updateTicketStatus: vi.fn(),
+    listAuditLogs: vi.fn(),
+  },
+  showSuccessMock: vi.fn(),
+  showErrorMock: vi.fn(),
+  showWarningMock: vi.fn(),
+  copyToClipboardMock: vi.fn(),
+}))
+
+vi.mock('vue-i18n', () => ({
+  createI18n: () => ({
+    global: {
+      t: (key: string) => key,
+      locale: { value: 'zh' },
+    },
+  }),
+  useI18n: () => ({
+    t: (key: string) => key,
+  }),
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({
+    showSuccess: (...args: unknown[]) => showSuccessMock(...args),
+    showError: (...args: unknown[]) => showErrorMock(...args),
+    showWarning: (...args: unknown[]) => showWarningMock(...args),
+  }),
+}))
+
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copyToClipboard: (...args: unknown[]) => copyToClipboardMock(...args),
+  }),
+}))
+
+vi.mock('@/api/subsiteAdmin', () => ({
+  default: apiMock,
+  subsiteAdminAPI: apiMock,
+}))
+
+const sampleOverview = {
+  subsite: {
+    id: 101,
+    owner_user_id: 900001,
+    status: 'active',
+    site_name: 'Partner Demo AI',
+    logo_url: '',
+    contact_url: 'https://support.example.test',
+    footer_text: 'Partner Footer',
+    rebate_mode: 'spread_only',
+    max_markup_ratio: 3,
+    commission_freeze_days: 7,
+    created_at: '2026-10-01T00:00:00Z',
+    updated_at: '2026-10-02T00:00:00Z',
+  },
+  wallet: {
+    frozen_commission: 12.5,
+    available_commission: 30.0,
+    total_earned: 145.5,
+    debt_balance: 0,
+    owner_balance: 100.0,
+  },
+  stats: {
+    total_users: 12,
+    active_users: 9,
+    today_requests: 120,
+    today_tokens: 50000,
+    today_billed: 15,
+    today_spread: 3,
+    today_recharge: 50,
+    d7_requests: 900,
+    d7_billed: 110,
+    d7_spread: 22,
+    d7_recharge: 200,
+    d30_requests: 3200,
+    d30_billed: 420,
+    d30_spread: 84,
+    d30_recharge: 600,
+  },
+  daily_trend: [
+    { date: '2026-10-01', requests: 100, tokens: 10000, billed_amount: 12, spread_amount: 2.4, recharge_amount: 0 },
+  ],
+  primary_domain: 'partner.example.test',
+  cname_target: 'cname.example.test',
+  active_groups_count: 1,
+  open_tickets_count: 1,
+  two_factor_enabled: true,
+}
+
+function mountView() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: { template: '<div />' } },
+      { path: '/subsite-admin', component: { template: '<div />' } },
+      { path: '/dashboard', component: { template: '<div />' } },
+    ],
+  })
+  return mount(SubsiteAdminView, {
+    global: {
+      plugins: [router],
+      stubs: {
+        AppLayout: { template: '<div><slot /></div>' },
+        PageToolbar: { template: '<div><slot name="left" /><slot name="right" /></div>' },
+        UserPageHeader: {
+          props: ['title', 'description'],
+          template: '<header><h1>{{ title }}</h1><slot name="badge" /><slot name="actions" /></header>',
+        },
+        BaseDialog: {
+          props: ['show', 'title'],
+          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>',
+        },
+        ConfirmDialog: {
+          props: ['show', 'title', 'message'],
+          emits: ['confirm', 'cancel'],
+          template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button></div>',
+        },
+        Select: {
+          props: ['modelValue', 'options'],
+          emits: ['update:modelValue'],
+          template: '<div class="select-stub" />',
+        },
+      },
+    },
+  })
+}
+
+async function clickTab(wrapper: ReturnType<typeof mountView>, label: string) {
+  const tab = wrapper.findAll('[role="tab"]').find((el) => el.text().includes(label))
+  expect(tab, `expected tab "${label}" to exist`).toBeTruthy()
+  await tab!.trigger('mousedown', { button: 0 })
+  await tab!.trigger('click')
+  await flushPromises()
+}
+
+describe('SubsiteAdminView', () => {
+  beforeEach(() => {
+    Object.values(apiMock).forEach((fn) => fn.mockReset())
+    showSuccessMock.mockReset()
+    showErrorMock.mockReset()
+    showWarningMock.mockReset()
+    apiMock.getOverview.mockResolvedValue(sampleOverview)
+    apiMock.listDomains.mockResolvedValue({
+      items: [
+        {
+          id: 201,
+          subsite_id: 101,
+          domain: 'partner.example.test',
+          verify_token: 'tok-201',
+          cert_status: 'active',
+          is_primary: true,
+          status: 'active',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      cname_target: 'cname.example.test',
+    })
+    apiMock.getBrand.mockResolvedValue({
+      site_name: 'Partner Demo AI',
+      logo_url: '',
+      contact_url: 'https://support.example.test',
+      footer_text: 'Partner Footer',
+      show_main_announcements: true,
+    })
+    apiMock.listAnnouncements.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50, pages: 1 })
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 1,
+          group_name: 'Claude Core',
+          platform: 'anthropic',
+          floor_rate_multiplier: 1.1,
+          max_rate_multiplier: 3.3,
+          rate_multiplier: 1.4,
+          enabled: true,
+          display_name: 'Claude Subsite',
+          description: 'Fast',
+          sort_order: 1,
+        },
+      ],
+    })
+    apiMock.listUsers.mockResolvedValue({
+      items: [
+        {
+          id: 910001,
+          email: 'sub-user-1@example.test',
+          username: 'user1',
+          status: 'active',
+          balance: 20,
+          total_spent: 50,
+          total_recharged: 70,
+          allowed_groups: null,
+          group_rates: {},
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.getUser.mockResolvedValue({
+      id: 910001,
+      email: 'sub-user-1@example.test',
+      username: 'user1',
+      status: 'active',
+      balance: 20,
+      total_spent: 50,
+      total_recharged: 70,
+      allowed_groups: null,
+      group_rates: {},
+      created_at: '2026-10-01T00:00:00Z',
+    })
+    apiMock.listUserApiKeys.mockResolvedValue([
+      {
+        id: 401,
+        name: 'App Key',
+        key_prefix: 'demo-key-',
+        key_masked: 'demo-key-****1001',
+        status: 'active',
+        created_at: '2026-10-01T00:00:00Z',
+      },
+    ])
+    apiMock.listRedeemCodes.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.listTickets.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+  })
+
+  it('renders not-owner state cleanly when overview returns 403', async () => {
+    apiMock.getOverview.mockRejectedValueOnce({ status: 403, message: 'Forbidden' })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-not-owner"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('renders retryable load error instead of not-owner when 403 is STEP_UP_CANCELLED', async () => {
+    apiMock.getOverview.mockRejectedValueOnce({ status: 403, code: 'STEP_UP_CANCELLED', message: 'Step-up cancelled' })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-not-owner"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Step-up cancelled')
+    wrapper.unmount()
+  })
+
+  it('enforces FQDN domain validation and verifies DNS on valid domain', async () => {
+    apiMock.addDomain.mockResolvedValue({ id: 202, domain: 'new.example.test' })
+    apiMock.verifyDomainDNS.mockResolvedValue({ verified: true, domain: { id: 201 } })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
+
+    await wrapper.get('[data-testid="add-domain-input"]').setValue('127.0.0.1')
+    await wrapper.get('[data-testid="subsite-panel-domains"] form').trigger('submit')
+    expect(apiMock.addDomain).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('subsiteAdmin.domains.invalidDomain')
+
+    await wrapper.get('[data-testid="add-domain-input"]').setValue('new.example.test')
+    await wrapper.get('[data-testid="subsite-panel-domains"] form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.addDomain).toHaveBeenCalledWith({ domain: 'new.example.test', is_primary: false })
+
+    await wrapper.get('[data-testid="verify-domain-201"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.verifyDomainDNS).toHaveBeenCalledWith(201)
+    wrapper.unmount()
+  })
+
+  it('blocks SVG logos and non-HTTPS contact URLs on brand update', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.brand')
+
+    await wrapper.get('[data-testid="brand-logo-url"]').setValue('https://cdn.example.test/evil.svg')
+    expect(wrapper.get('[data-testid="brand-save-btn"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('[data-testid="brand-logo-url"]').setValue('https://cdn.example.test/logo.png')
+    await wrapper.get('[data-testid="brand-contact-url"]').setValue('javascript:alert(1)')
+    await wrapper.get('[data-testid="subsite-panel-brand"] form').trigger('submit')
+    expect(apiMock.updateBrand).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('subsiteAdmin.brand.invalidContactUrl')
+    wrapper.unmount()
+  })
+
+  it('enforces floor and cap markup guardrails when editing group pricing', async () => {
+    apiMock.updateGroup.mockResolvedValue({ group_id: 1, rate_multiplier: 1.8 })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    await wrapper.get('[data-testid="edit-group-1"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="edit-group-rate-input"]').setValue('0.9')
+    expect(wrapper.find('[data-testid="edit-group-rate-error"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="edit-group-save-btn"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('[data-testid="edit-group-rate-input"]').setValue('1.8')
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(1, expect.objectContaining({ rate_multiplier: 1.8 }))
+    wrapper.unmount()
+  })
+
+  it('supports 2FA-gated password reset with receipt and masked API key disable for downstream users', async () => {
+    apiMock.resetUserPassword.mockResolvedValue({
+      message: 'ok',
+      temp_password: 'TempOnce#99',
+    })
+    apiMock.disableUserApiKey.mockResolvedValue({ message: 'disabled' })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    await wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('demo-key-****1001')
+
+    await wrapper.get('[data-testid="reset-password-reason-input"]').setValue('User lost access')
+    await wrapper.get('[data-testid="reset-password-submit"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.resetUserPassword).toHaveBeenCalledWith(910001, {
+      mode: 'reset_link',
+      reason: 'User lost access',
+    })
+    expect(wrapper.find('[data-testid="reset-password-receipt"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="disable-user-key-401"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.disableUserApiKey).toHaveBeenCalledWith(910001, 401)
+    wrapper.unmount()
+  })
+
+  it('blocks http:// and percent-encoded SVG logos, validates redeem bounds/funds, and creates support tickets', async () => {
+    apiMock.createTicket.mockResolvedValue({ id: 1002, subject: 'Cert help', status: 'open', messages: [] })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.brand')
+    await wrapper.get('[data-testid="brand-logo-url"]').setValue('http://cdn.example.test/logo.png')
+    expect(wrapper.find('[data-testid="brand-logo-error"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="brand-save-btn"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('[data-testid="brand-logo-url"]').setValue('https://cdn.example.test/logo.%73vg')
+    expect(wrapper.find('[data-testid="brand-logo-error"]').exists()).toBe(true)
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.tickets')
+    await wrapper.get('[data-testid="open-create-ticket-btn"]').trigger('click')
+    await wrapper.get('[data-testid="create-ticket-subject-input"]').setValue('Cert help')
+    await wrapper.get('[data-testid="create-ticket-content-input"]').setValue('Please check DNS propagation')
+    await wrapper.get('#create-subsite-ticket-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createTicket).toHaveBeenCalledWith({
+      subject: 'Cert help',
+      content: 'Please check DNS propagation',
+    })
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.finance')
+    await wrapper.get('[data-testid="open-create-redeem-btn"]').trigger('click')
+    await wrapper.get('[data-testid="redeem-value-input"]').setValue('50')
+    await wrapper.get('[data-testid="redeem-count-input"]').setValue('5')
+    await wrapper.get('#create-redeem-form').trigger('submit')
+    expect(apiMock.createRedeemCodes).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('subsiteAdmin.finance.insufficientFunds')
+    wrapper.unmount()
+  })
+})

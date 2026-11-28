@@ -95,6 +95,7 @@ function simulateGuard(
         '/auth/oidc/callback',
         '/auth/wechat/callback',
         '/auth/wechat/payment/callback',
+        '/auth/subsite-callback',
       ]
       const pendingAuthPaths = ['/register', '/email-verify']
       const isAllowed =
@@ -566,6 +567,41 @@ describe('路由守卫逻辑', () => {
 
       await router.push('/login?redirect=%2Flogin')
       expect(router.currentRoute.value.fullPath).toBe('/dashboard')
+    })
+
+    it('allows /auth/subsite-callback in backend mode and gates /subsite-admin and /admin/subsites', async () => {
+      const { useAppStore } = await import('@/stores/app')
+      const appStore = useAppStore()
+      appStore.cachedPublicSettings = { backend_mode_enabled: true } as never
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/login', component: { template: '<div />' }, meta: { requiresAuth: false } },
+          { path: '/dashboard', component: { template: '<div />' }, meta: { requiresAuth: true } },
+          { path: '/auth/subsite-callback', component: { template: '<div />' }, meta: { requiresAuth: false } },
+          { path: '/subsite-admin', component: { template: '<div />' }, meta: { requiresAuth: true, requiresAdmin: false } },
+          { path: '/admin/subsites', component: { template: '<div />' }, meta: { requiresAuth: true, requiresAdmin: true } },
+        ],
+      })
+      installNavigationGuards(router, false)
+
+      await router.push('/auth/subsite-callback')
+      expect(router.currentRoute.value.path).toBe('/auth/subsite-callback')
+
+      await router.push('/subsite-admin')
+      expect(router.currentRoute.value.path).toBe('/login')
+
+      appStore.cachedPublicSettings = { backend_mode_enabled: false } as never
+      const authStore = useAuthStore()
+      authStore.token = 'demo-token'
+      authStore.user = { id: 10, role: 'user', email: 'u@example.test' } as never
+
+      await router.push('/subsite-admin')
+      expect(router.currentRoute.value.path).toBe('/subsite-admin')
+
+      await router.push('/admin/subsites')
+      expect(router.currentRoute.value.path).toBe('/dashboard')
     })
   })
 })

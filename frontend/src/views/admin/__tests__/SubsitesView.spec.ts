@@ -1,0 +1,272 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import SubsitesView from '@/views/admin/SubsitesView.vue'
+
+const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+  apiMock: {
+    list: vi.fn(),
+    getById: vi.fn(),
+    create: vi.fn(),
+    approve: vi.fn(),
+    suspend: vi.fn(),
+    resume: vi.fn(),
+    close: vi.fn(),
+    updatePolicy: vi.fn(),
+    activateDomain: vi.fn(),
+    disableDomain: vi.fn(),
+    deleteDomain: vi.fn(),
+    listDistributableGroups: vi.fn(),
+    updateDistributableGroup: vi.fn(),
+    listLedger: vi.fn(),
+    listAuditLogs: vi.fn(),
+  },
+  showSuccessMock: vi.fn(),
+  showErrorMock: vi.fn(),
+}))
+
+vi.mock('vue-i18n', () => ({
+  createI18n: () => ({
+    global: {
+      t: (key: string) => key,
+      locale: { value: 'zh' },
+    },
+  }),
+  useI18n: () => ({
+    t: (key: string) => key,
+  }),
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({
+    showSuccess: (...args: unknown[]) => showSuccessMock(...args),
+    showError: (...args: unknown[]) => showErrorMock(...args),
+  }),
+}))
+
+vi.mock('@/api/admin/subsites', () => ({
+  default: apiMock,
+  subsitesAPI: apiMock,
+}))
+
+function mountAdminView() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: { template: '<div />' } },
+      { path: '/admin/subsites', component: { template: '<div />' } },
+      { path: '/admin/dashboard', component: { template: '<div />' } },
+    ],
+  })
+  return mount(SubsitesView, {
+    global: {
+      plugins: [router],
+      stubs: {
+        AppLayout: { template: '<div><slot /></div>' },
+        PageToolbar: { template: '<div><slot name="left" /><slot name="right" /></div>' },
+        AdminPageHeader: {
+          props: ['title', 'description'],
+          template: '<header><h1>{{ title }}</h1><slot name="actions" /></header>',
+        },
+        BaseDialog: {
+          props: ['show', 'title'],
+          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>',
+        },
+        ConfirmDialog: {
+          props: ['show'],
+          emits: ['confirm', 'cancel'],
+          template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button></div>',
+        },
+        Select: {
+          props: ['modelValue', 'options'],
+          emits: ['update:modelValue'],
+          template: '<div class="select-stub" />',
+        },
+      },
+    },
+  })
+}
+
+async function clickAdminTab(wrapper: ReturnType<typeof mountAdminView>, label: string) {
+  const tab = wrapper.findAll('[role="tab"]').find((el) => el.text().includes(label))
+  expect(tab, `expected tab "${label}" to exist`).toBeTruthy()
+  await tab!.trigger('mousedown', { button: 0 })
+  await tab!.trigger('click')
+  await flushPromises()
+}
+
+describe('Admin SubsitesView', () => {
+  beforeEach(() => {
+    Object.values(apiMock).forEach((fn) => fn.mockReset())
+    showSuccessMock.mockReset()
+    showErrorMock.mockReset()
+
+    apiMock.list.mockResolvedValue({
+      items: [
+        {
+          id: 101,
+          owner_user_id: 900001,
+          owner_email: 'owner1@example.test',
+          owner_username: 'Owner 1',
+          status: 'active',
+          site_name: 'Partner Alpha',
+          rebate_mode: 'spread_only',
+          max_markup_ratio: 3,
+          commission_freeze_days: 7,
+          domains: [
+            {
+              id: 201,
+              subsite_id: 101,
+              domain: 'alpha.example.test',
+              verify_token: 'tok-201',
+              cert_status: 'pending_cert',
+              is_primary: true,
+              status: 'dns_verified',
+              created_at: '2026-10-01T00:00:00Z',
+              updated_at: '2026-10-01T00:00:00Z',
+            },
+          ],
+          downstream_users_count: 5,
+          available_commission: 12,
+          frozen_commission: 4,
+          total_earned: 40,
+          debt_balance: 0,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 102,
+          owner_user_id: 900002,
+          owner_email: 'owner2@example.test',
+          owner_username: 'Owner 2',
+          status: 'pending',
+          site_name: 'Partner Beta',
+          rebate_mode: 'spread_only',
+          max_markup_ratio: 2.5,
+          commission_freeze_days: 7,
+          domains: [],
+          downstream_users_count: 0,
+          available_commission: 0,
+          frozen_commission: 0,
+          total_earned: 0,
+          debt_balance: 0,
+          created_at: '2026-10-02T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    apiMock.listDistributableGroups.mockResolvedValue([
+      {
+        group_id: 1,
+        group_name: 'Claude Core',
+        platform: 'anthropic',
+        status: 'active',
+        rate_multiplier: 1.0,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: 1.1,
+        effective_floor_rate: 1.1,
+      },
+    ])
+    apiMock.listLedger.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.listAuditLogs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+  })
+
+  it('approves pending subsite, activates domain, updates policy, and suspends with reason', async () => {
+    apiMock.approve.mockResolvedValue({ id: 102, status: 'active' })
+    apiMock.activateDomain.mockResolvedValue({ id: 201, status: 'active', cert_status: 'active' })
+    apiMock.updatePolicy.mockResolvedValue({ id: 101 })
+    apiMock.suspend.mockResolvedValue({ id: 101, status: 'suspended' })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="approve-subsite-102"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.approve).toHaveBeenCalledWith(102)
+
+    await wrapper.get('[data-testid="domains-subsite-101"]').trigger('click')
+    await wrapper.get('[data-testid="admin-activate-domain-201"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.activateDomain).toHaveBeenCalledWith(101, 201)
+
+    await wrapper.get('[data-testid="policy-subsite-101"]').trigger('click')
+    await wrapper.get('[data-testid="policy-max-markup-input"]').setValue('4')
+    await wrapper.get('#admin-subsite-policy-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updatePolicy).toHaveBeenCalledWith(101, expect.objectContaining({ max_markup_ratio: 4 }))
+
+    await wrapper.get('[data-testid="suspend-subsite-101"]').trigger('click')
+    await wrapper.get('[data-testid="suspend-reason-input"]').setValue('Policy violation')
+    await wrapper.get('#admin-suspend-subsite-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.suspend).toHaveBeenCalledWith(101, { reason: 'Policy violation' })
+    wrapper.unmount()
+  })
+
+  it('saves distributable group floor rate and rejects non-positive floor override', async () => {
+    apiMock.updateDistributableGroup.mockResolvedValue({
+      group_id: 1,
+      subsite_distributable: true,
+      subsite_min_rate_multiplier: 1.25,
+      effective_floor_rate: 1.25,
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.groups')
+
+    await wrapper.get('[data-testid="group-floor-input-1"]').setValue('0')
+    await wrapper.get('[data-testid="save-distributable-group-1"]').trigger('click')
+    expect(apiMock.updateDistributableGroup).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.groups.invalidFloor')
+
+    await wrapper.get('[data-testid="group-floor-input-1"]').setValue('1.25')
+    await wrapper.get('[data-testid="save-distributable-group-1"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateDistributableGroup).toHaveBeenCalledWith(1, {
+      subsite_distributable: true,
+      subsite_min_rate_multiplier: 1.25,
+    })
+    wrapper.unmount()
+  })
+
+  it('loads global ledger and audit logs when switching tabs', async () => {
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.ledger')
+    expect(apiMock.listLedger).toHaveBeenCalledTimes(1)
+
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.audit')
+    expect(apiMock.listAuditLogs).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('rejects out-of-range policy values and submits close subsite dialog with migration policy', async () => {
+    apiMock.close.mockResolvedValue({ id: 101, status: 'closed' })
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="policy-subsite-101"]').trigger('click')
+    await wrapper.get('[data-testid="policy-max-markup-input"]').setValue('25')
+    await wrapper.get('#admin-subsite-policy-form').trigger('submit')
+    expect(apiMock.updatePolicy).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.policyDialog.validationError')
+
+    await wrapper.get('[data-testid="close-subsite-101"]').trigger('click')
+    await wrapper.get('[data-testid="close-reason-input"]').setValue('Partner requested closure')
+    await wrapper.get('#admin-close-subsite-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.close).toHaveBeenCalledWith(101, {
+      reason: 'Partner requested closure',
+      user_migration_policy: 'fallback_main_standard',
+    })
+    wrapper.unmount()
+  })
+})

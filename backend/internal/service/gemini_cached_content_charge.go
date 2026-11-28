@@ -12,7 +12,7 @@ import (
 type preparedCachedContentChargeKey struct{}
 type preparedCachedContentCharge struct{ intent *MediaBillingIntent }
 
-func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, input *recordUsageCoreInput, cost *CostBreakdown, accountRate float64, subscriptionBill bool) bool {
+func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, input *recordUsageCoreInput, cost *CostBreakdown, accountRate float64, subscriptionBill bool, subsiteFrozen bool, subsiteEff, subsiteFloor float64, subsiteEligible bool) bool {
 	capture, ok := ctx.Value(preparedCachedContentChargeKey{}).(*preparedCachedContentCharge)
 	if !ok {
 		return false
@@ -35,7 +35,15 @@ func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, in
 		cmd.BalancePreauthorized = true
 	}
 	if capture != nil {
-		capture.intent = &MediaBillingIntent{Command: *cmd, Usage: *usage, QuotaPlatform: input.QuotaPlatform}
+		capture.intent = &MediaBillingIntent{
+			Command:               *cmd,
+			Usage:                 *usage,
+			QuotaPlatform:         input.QuotaPlatform,
+			SubsiteHasFrozenRates: subsiteFrozen,
+			SubsiteEffectiveRate:  subsiteEff,
+			SubsiteFloorRate:      subsiteFloor,
+			SubsiteSpreadEligible: subsiteEligible,
+		}
 		capture.intent.Usage.User, capture.intent.Usage.APIKey, capture.intent.Usage.Account, capture.intent.Usage.Group, capture.intent.Usage.Subscription = nil, nil, nil, nil, nil
 	}
 	return true
@@ -138,6 +146,23 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			// API-key rate counters already updated immediately above.
 			key.RateLimit5h = 0
 			finalizePostUsageBilling(ctx, params, s.billingDeps(), result, true)
+		}
+		if s.subsiteService != nil {
+			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+				UserID:               cmd.UserID,
+				GroupID:              intent.Usage.GroupID,
+				SourceType:           SubsiteLedgerSourceUsage,
+				SourceRefID:          cmd.RequestID,
+				BaseCostUSD:          intent.Usage.TotalCost,
+				BilledAmountUSD:      intent.Usage.ActualCost,
+				Tokens:               int64(intent.Usage.TotalTokens()),
+				OccurredAt:           intent.Usage.CreatedAt,
+				IsSubscription:       cmd.SubscriptionID != nil,
+				HasFrozenRates:       intent.SubsiteHasFrozenRates,
+				AppliedEffectiveRate: intent.SubsiteEffectiveRate,
+				AppliedFloorRate:     intent.SubsiteFloorRate,
+				SpreadEligible:       intent.SubsiteSpreadEligible,
+			})
 		}
 	}
 	if cmd.BalancePreauthorized {

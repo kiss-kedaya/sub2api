@@ -408,6 +408,10 @@ var auditAuthEvents = map[string]auditAuthEventMeta{
 
 	// pending OAuth 一次性兑换（登录终态 / 2FA 挑战下发都走这里）
 	"POST /api/v1/auth/oauth/pending/exchange": {Action: service.AuditActionOAuthPending, AuthMethod: service.AuditAuthMethodOAuth, Provider: "oauth", Flow: "pending_exchange"},
+
+	// 子站跨域一次性票据签发与兑换（明文票据绝不入审计请求体）
+	"POST /api/v1/auth/subsite-ticket":   {Action: service.AuditActionOAuthPending, AuthMethod: service.AuditAuthMethodJWT, Provider: "subsite", Flow: "subsite_ticket"},
+	"POST /api/v1/auth/subsite-exchange": {Action: service.AuditActionOAuthLogin, AuthMethod: service.AuditAuthMethodOAuth, Provider: "subsite", Flow: "subsite_exchange"},
 }
 
 // decorateAuthAuditEntry 把认证事件的上下文标记合成进审计记录。
@@ -547,8 +551,16 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	// 即使 handler 返回 400 拒绝，审计中间件也会在进入 handler 前抓包落库且 audit_logs
 	// 会被关键表备份打包，因此整条路由不记录原始请求体。
 	"PUT /api/v1/admin/backups/schedule": {},
+	// 子站跨域一次性票据签发与兑换请求体含明文 ticket，整体不入库。
+	"POST /api/v1/auth/subsite-ticket":   {},
+	"POST /api/v1/auth/subsite-exchange": {},
 	// 创建/重置用户个人接口密钥的请求体可能带三选一身份校验凭据，整体不入库。
 	"POST /api/v1/user/personal-api-key": {},
+	// 分站控制台敏感/凭证与工单接口：绝不将密码重置细节、卡密批次或工单正文落入平台审计请求体。
+	"POST /api/v1/subsite-admin/users/:id/reset-password": {},
+	"POST /api/v1/subsite-admin/redeem-codes":             {},
+	"POST /api/v1/subsite-admin/tickets":                  {},
+	"POST /api/v1/subsite-admin/tickets/:id/reply":        {},
 }
 
 // NewAuditLogMiddleware 创建审计中间件。

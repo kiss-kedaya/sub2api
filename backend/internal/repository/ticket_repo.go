@@ -437,8 +437,8 @@ func (r *ticketRepository) Create(ctx context.Context, actor service.TicketActor
 		if err := ticketTakeRate(ctx, tx, actor, "create"); err != nil {
 			return err
 		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO support_tickets (user_id, subject, contact, category, priority, client_id, request_hash)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, actor.UserID, in.Subject, in.Contact, in.Category, in.Priority, in.ClientID, hash).Scan(&id)
+		err = tx.QueryRowContext(ctx, `INSERT INTO support_tickets (user_id, subsite_id, subject, contact, category, priority, client_id, request_hash)
+			VALUES ($1, (SELECT subsite_id FROM users WHERE id = $1), $2, $3, $4, $5, $6, $7) RETURNING id`, actor.UserID, in.Subject, in.Contact, in.Category, in.Priority, in.ClientID, hash).Scan(&id)
 		if err != nil {
 			var conflict *pq.Error
 			if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.Constraint == "support_tickets_user_day_unique" {
@@ -511,8 +511,8 @@ func (r *ticketRepository) CreateForUser(ctx context.Context, actor service.Tick
 			return err
 		}
 		err = tx.QueryRowContext(ctx, `INSERT INTO support_tickets
-			(user_id, subject, contact, category, priority, status, client_id, request_hash)
-			VALUES ($1, $2, '', 'other', 'normal', 'waiting_user', $3, '') RETURNING id`,
+			(user_id, subsite_id, subject, contact, category, priority, status, client_id, request_hash)
+			VALUES ($1, (SELECT subsite_id FROM users WHERE id = $1), $2, '', 'other', 'normal', 'waiting_user', $3, '') RETURNING id`,
 			in.UserID, in.Subject, uuid.New().String()).Scan(&id)
 		if err != nil {
 			return err

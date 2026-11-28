@@ -48,7 +48,8 @@ func (r *redeemCodeRepository) Create(ctx context.Context, code *service.RedeemC
 		SetNillableExpiresAt(code.ExpiresAt).
 		SetNillableUsedBy(code.UsedBy).
 		SetNillableUsedAt(code.UsedAt).
-		SetNillableGroupID(code.GroupID)
+		SetNillableGroupID(code.GroupID).
+		SetNillableSubsiteID(code.SubsiteID)
 	// 合成流水行（链上充值扣回）带来源引用；真实卡密留空。
 	if code.SourceRef != "" {
 		create.SetSourceRef(code.SourceRef)
@@ -87,7 +88,8 @@ func (r *redeemCodeRepository) CreateBatch(ctx context.Context, codes []service.
 			SetNillableExpiresAt(c.ExpiresAt).
 			SetNillableUsedBy(c.UsedBy).
 			SetNillableUsedAt(c.UsedAt).
-			SetNillableGroupID(c.GroupID)
+			SetNillableGroupID(c.GroupID).
+			SetNillableSubsiteID(c.SubsiteID)
 		if c.SourceRef != "" {
 			b.SetSourceRef(c.SourceRef)
 		}
@@ -530,6 +532,7 @@ func redeemCodeEntityToService(m *dbent.RedeemCode) *service.RedeemCode {
 		ExpiresAt:    m.ExpiresAt,
 		GroupID:      m.GroupID,
 		ValidityDays: m.ValidityDays,
+		SubsiteID:    m.SubsiteID,
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)

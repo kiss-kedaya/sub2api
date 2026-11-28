@@ -1,0 +1,98 @@
+package routes
+
+import (
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/gin-gonic/gin"
+)
+
+// RegisterSubsiteAdminRoutes mounts the Subsite Owner Console (`/api/v1/subsite-admin/*`).
+//
+// Security layers:
+//  1. JWTAuthMiddleware: interactive user authentication
+//  2. PanelRateLimiter: per-user panel rate limiting
+//  3. AuditLogMiddleware: global platform audit trail on mutations
+//  4. SubsiteOwnerAuthMiddleware: rejects uak_/machine keys, verifies subsite ownership
+//     (403 SUBSITE_NOT_OWNER), and enforces lifecycle write gating (pending/suspended/closed)
+//  5. SubsiteOwnerStepUpMiddleware: mandatory 2FA + 5-min step-up grant on Tier-4 & money mutations
+func RegisterSubsiteAdminRoutes(
+	v1 *gin.RouterGroup,
+	h *handler.Handlers,
+	jwtAuth middleware.JWTAuthMiddleware,
+	auditLog middleware.AuditLogMiddleware,
+	subsiteOwnerAuth middleware.SubsiteOwnerAuthMiddleware,
+	subsiteOwnerStepUp middleware.SubsiteOwnerStepUpMiddleware,
+	panelRateLimiter *middleware.PanelRateLimiter,
+) {
+	if h == nil || h.SubsiteAdmin == nil {
+		return
+	}
+
+	group := v1.Group("/subsite-admin")
+	group.Use(gin.HandlerFunc(jwtAuth))
+	if panelRateLimiter != nil {
+		group.Use(panelRateLimiter.Global())
+	}
+	if auditLog != nil {
+		group.Use(gin.HandlerFunc(auditLog))
+	}
+	group.Use(gin.HandlerFunc(subsiteOwnerAuth))
+
+	stepUp := gin.HandlerFunc(func(c *gin.Context) { c.Next() })
+	if subsiteOwnerStepUp != nil {
+		stepUp = gin.HandlerFunc(subsiteOwnerStepUp)
+	}
+
+	// Overview & Branding
+	group.GET("/overview", h.SubsiteAdmin.GetOverview)
+	group.GET("/brand", h.SubsiteAdmin.GetBrand)
+	group.PUT("/brand", h.SubsiteAdmin.UpdateBrand)
+
+	// Custom Domains
+	group.GET("/domains", h.SubsiteAdmin.ListDomains)
+	group.POST("/domains", h.SubsiteAdmin.AddDomain)
+	group.POST("/domains/:id/verify-dns", h.SubsiteAdmin.VerifyDomainDNS)
+	group.DELETE("/domains/:id", h.SubsiteAdmin.DeleteDomain)
+
+	// Distributable Groups & L1 Pricing
+	group.GET("/groups", h.SubsiteAdmin.ListGroups)
+	group.PUT("/groups/:group_id", h.SubsiteAdmin.UpdateGroup)
+
+	// Subsite Announcements (strictly scoped to subsite_id)
+	group.GET("/announcements", h.SubsiteAdmin.ListAnnouncements)
+	group.POST("/announcements", h.SubsiteAdmin.CreateAnnouncement)
+	group.PUT("/announcements/:id", h.SubsiteAdmin.UpdateAnnouncement)
+	group.DELETE("/announcements/:id", h.SubsiteAdmin.DeleteAnnouncement)
+
+	// Downstream Users, L2 Pricing & Tier-4 Assisted Security
+	group.GET("/users", h.SubsiteAdmin.ListUsers)
+	group.GET("/users/:id", h.SubsiteAdmin.GetUser)
+	group.PUT("/users/:id/status", h.SubsiteAdmin.UpdateUserStatus)
+	group.PUT("/users/:id/allowed-groups", h.SubsiteAdmin.UpdateUserAllowedGroups)
+	group.PUT("/users/:id/group-rates/:group_id", h.SubsiteAdmin.SetUserGroupRate)
+	group.DELETE("/users/:id/group-rates/:group_id", h.SubsiteAdmin.DeleteUserGroupRate)
+	group.POST("/users/:id/reset-password", stepUp, h.SubsiteAdmin.ResetUserPassword)
+	group.GET("/users/:id/api-keys", h.SubsiteAdmin.ListUserAPIKeys)
+	group.POST("/users/:id/api-keys/:key_id/disable", stepUp, h.SubsiteAdmin.DisableUserAPIKey)
+
+	// Orders, Commission Ledger & Wallet
+	group.GET("/orders", h.SubsiteAdmin.ListOrders)
+	group.GET("/commission-ledger", h.SubsiteAdmin.ListCommissionLedger)
+	group.POST("/commission/transfer-to-balance", stepUp, h.SubsiteAdmin.TransferCommissionToBalance)
+
+	// Subsite-Scoped Redeem Codes & Direct Transfers
+	group.GET("/redeem-codes", h.SubsiteAdmin.ListRedeemCodes)
+	group.POST("/redeem-codes", stepUp, h.SubsiteAdmin.CreateRedeemCodes)
+	group.POST("/redeem-codes/:id/revoke", stepUp, h.SubsiteAdmin.RevokeRedeemCode)
+	group.POST("/balance-transfers", stepUp, h.SubsiteAdmin.CreateBalanceTransfer)
+
+	// Tickets
+	group.GET("/tickets", h.SubsiteAdmin.ListTickets)
+	group.POST("/tickets", h.SubsiteAdmin.CreateTicket)
+	group.GET("/tickets/:id", h.SubsiteAdmin.GetTicket)
+	group.POST("/tickets/:id/reply", h.SubsiteAdmin.ReplyTicket)
+	group.PUT("/tickets/:id/status", h.SubsiteAdmin.UpdateTicketStatus)
+
+	// Immutable Audit Logs
+	group.GET("/audit-logs", h.SubsiteAdmin.ListAuditLogs)
+}

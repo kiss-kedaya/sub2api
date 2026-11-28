@@ -1,0 +1,146 @@
+package middleware
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+// ContextKeySubsiteOwnerSubsite stores the resolved *service.Subsite owned by
+// the authenticated caller on /api/v1/subsite-admin/* routes.
+const ContextKeySubsiteOwnerSubsite = "subsite_owner_subsite"
+
+// SubsiteOwnerAuthMiddleware enforces interactive subsite-owner identity and
+// lifecycle write gating on /api/v1/subsite-admin/* routes.
+type SubsiteOwnerAuthMiddleware gin.HandlerFunc
+
+// SubsiteOwnerStepUpMiddleware enforces mandatory 2FA + 5-min step-up grant on
+// Tier-4 and money-moving /api/v1/subsite-admin/* mutations regardless of the
+// global admin step_up_enabled toggle.
+type SubsiteOwnerStepUpMiddleware gin.HandlerFunc
+
+// GetOwnedSubsiteFromContext returns the subsite attached by SubsiteOwnerAuthMiddleware.
+func GetOwnedSubsiteFromContext(c *gin.Context) (*service.Subsite, bool) {
+	if c == nil {
+		return nil, false
+	}
+	val, exists := c.Get(ContextKeySubsiteOwnerSubsite)
+	if !exists {
+		return nil, false
+	}
+	sub, ok := val.(*service.Subsite)
+	return sub, ok && sub != nil
+}
+
+// isPendingSubsiteAllowedMutation returns true for brand/domain setup writes
+// permitted while a subsite is still in `pending` status so owners can prepare
+// branding and verify DNS ownership ahead of approval.
+func isPendingSubsiteAllowedMutation(method, fullPath, rawPath string) bool {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	check := func(p string) bool {
+		p = strings.TrimSpace(p)
+		switch {
+		case method == http.MethodPut && p == "/api/v1/subsite-admin/brand":
+			return true
+		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains":
+			return true
+		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains/:id/verify-dns":
+			return true
+		case method == http.MethodDelete && p == "/api/v1/subsite-admin/domains/:id":
+			return true
+		}
+		if method == http.MethodPost && strings.HasPrefix(p, "/api/v1/subsite-admin/domains/") && strings.HasSuffix(p, "/verify-dns") {
+			return true
+		}
+		if method == http.MethodDelete && strings.HasPrefix(p, "/api/v1/subsite-admin/domains/") {
+			rest := strings.TrimPrefix(p, "/api/v1/subsite-admin/domains/")
+			return rest != "" && !strings.Contains(rest, "/")
+		}
+		return false
+	}
+	return check(fullPath) || check(rawPath)
+}
+
+// NewSubsiteOwnerAuthMiddleware constructs the subsite owner authentication
+// and status-gating middleware.
+func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) SubsiteOwnerAuthMiddleware {
+	return SubsiteOwnerAuthMiddleware(func(c *gin.Context) {
+		subject, ok := GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			AbortWithError(c, http.StatusUnauthorized, "UNAUTHORIZED", "User not authenticated")
+			return
+		}
+
+		// Subsite owner console strictly requires an interactive human JWT session.
+		// Personal API keys (uak_) and machine credentials are forbidden.
+		authMethod := strings.TrimSpace(c.GetString("auth_method"))
+		if authMethod == service.AuditAuthMethodUserAPIKey {
+			AbortWithError(c, http.StatusForbidden, "PERSONAL_API_KEY_FORBIDDEN", "Personal API key cannot access subsite owner console")
+			return
+		}
+		if authMethod != "" && authMethod != service.AuditAuthMethodJWT {
+			AbortWithError(c, http.StatusForbidden, "SUBSITE_HUMAN_SESSION_REQUIRED", "Subsite owner console requires an interactive browser session")
+			return
+		}
+
+		if subsiteService == nil || subsiteService.Repository() == nil {
+			AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Subsite service is unavailable")
+			return
+		}
+
+		subsite, err := subsiteService.Repository().GetSubsiteByOwnerUserID(c.Request.Context(), subject.UserID)
+		if err != nil {
+			if errors.Is(err, service.ErrSubsiteNotFound) {
+				AbortWithError(c, http.StatusForbidden, "SUBSITE_NOT_OWNER", "Current account does not own a subsite")
+				return
+			}
+			AbortWithError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load owned subsite")
+			return
+		}
+		if subsite == nil || subsite.OwnerUserID != subject.UserID {
+			AbortWithError(c, http.StatusForbidden, "SUBSITE_NOT_OWNER", "Current account does not own a subsite")
+			return
+		}
+
+		c.Set(ContextKeySubsiteOwnerSubsite, subsite)
+
+		// Read-only methods remain visible for pending/suspended/closed owners so
+		// they can inspect status banners, ledger history, and audit logs.
+		method := strings.ToUpper(strings.TrimSpace(c.Request.Method))
+		isReadOnly := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+		if !isReadOnly && subsite.Status != service.SubsiteStatusActive {
+			if subsite.Status == service.SubsiteStatusPending {
+				rawPath := ""
+				if c.Request != nil && c.Request.URL != nil {
+					rawPath = c.Request.URL.Path
+				}
+				if !isPendingSubsiteAllowedMutation(method, c.FullPath(), rawPath) {
+					AbortWithError(c, http.StatusForbidden, "SUBSITE_PENDING_APPROVAL", "Subsite is pending approval; only branding and domain verification are allowed")
+					return
+				}
+			} else {
+				AbortWithError(c, http.StatusForbidden, "SUBSITE_INACTIVE", "Subsite is suspended or closed; write operations are disabled")
+				return
+			}
+		}
+
+		c.Next()
+	})
+}
+
+// NewSubsiteOwnerStepUpMiddleware constructs the mandatory 2FA + 5-min step-up
+// gate for Tier-4 and money-moving subsite owner endpoints.
+func NewSubsiteOwnerStepUpMiddleware(
+	totpService *service.TotpService,
+	userService *service.UserService,
+) SubsiteOwnerStepUpMiddleware {
+	return SubsiteOwnerStepUpMiddleware(func(c *gin.Context) {
+		if !EnforceStepUpAlways(c, totpService, userService) {
+			return
+		}
+		c.Next()
+	})
+}

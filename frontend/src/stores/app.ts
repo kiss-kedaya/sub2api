@@ -73,6 +73,12 @@ export const useAppStore = defineStore('app', () => {
 
   const hasActiveToasts = computed(() => toasts.value.length > 0)
   const backendModeEnabled = computed(() => cachedPublicSettings.value?.backend_mode_enabled ?? false)
+  const publicSettings = computed(() => cachedPublicSettings.value)
+  const subsiteId = computed(() => cachedPublicSettings.value?.subsite_id ?? 0)
+  const subsiteDomain = computed(() => cachedPublicSettings.value?.subsite_domain ?? '')
+  const oauthBrokerOrigin = computed(() => cachedPublicSettings.value?.oauth_broker_origin ?? '')
+  const subsiteFooterText = computed(() => cachedPublicSettings.value?.subsite_footer_text ?? '')
+  const subsiteContactUrl = computed(() => cachedPublicSettings.value?.subsite_contact_url ?? '')
 
   const loadingCount = ref<number>(0)
 
@@ -648,6 +654,12 @@ export const useAppStore = defineStore('app', () => {
     // Computed
     hasActiveToasts,
     backendModeEnabled,
+    publicSettings,
+    subsiteId,
+    subsiteDomain,
+    oauthBrokerOrigin,
+    subsiteFooterText,
+    subsiteContactUrl,
 
     // Actions
     toggleSidebar,

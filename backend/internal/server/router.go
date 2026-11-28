@@ -69,6 +69,8 @@ func SetupRouter(
 	auditLog middleware2.AuditLogMiddleware,
 	stepUpAuth middleware2.StepUpAuthMiddleware,
 	keyRotationGate middleware2.KeyRotationGateMiddleware,
+	subsiteOwnerAuth middleware2.SubsiteOwnerAuthMiddleware,
+	subsiteOwnerStepUp middleware2.SubsiteOwnerStepUpMiddleware,
 	apiKeyService *service.APIKeyService,
 	subscriptionService *service.SubscriptionService,
 	opsService *service.OpsService,
@@ -193,7 +195,16 @@ func SetupRouter(
 	// 解析模式按请求快照：兼容开关开启时信任原始转发头，关闭时使用 server.trusted_proxies。
 	r.Use(middleware2.SessionBindingContext(cfg))
 	r.Use(middleware2.Logger())
-	r.Use(middleware2.CORS(cfg.CORS))
+	var subsiteService *service.SubsiteService
+	if handlers != nil && handlers.Subsite != nil {
+		subsiteService = handlers.Subsite.SubsiteService()
+	}
+	if subsiteService != nil {
+		r.Use(middleware2.SubsiteTenant(subsiteService, cfg))
+		r.Use(middleware2.CORSWithDynamicOriginValidator(cfg.CORS, middleware2.SubsiteCORSOriginValidator(subsiteService)))
+	} else {
+		r.Use(middleware2.CORS(cfg.CORS))
+	}
 	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func() []string {
 		if p := cachedFrameOrigins.Load(); p != nil {
 			return *p
@@ -217,6 +228,9 @@ func SetupRouter(
 				frontendServer.InvalidateCache()
 				refreshFrameOrigins()
 			})
+			if subsiteService != nil {
+				subsiteService.OnInvalidate(frontendServer.InvalidateCache)
+			}
 			r.Use(frontendServer.Middleware())
 		}
 	} else {
@@ -224,7 +238,7 @@ func SetupRouter(
 	}
 
 	// 注册路由
-	registerRoutes(r, handlers, jwtAuth, optionalJWTAuth, adminAuth, apiKeyAuth, auditLog, stepUpAuth, keyRotationGate, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient, db)
+	registerRoutes(r, handlers, jwtAuth, optionalJWTAuth, adminAuth, apiKeyAuth, auditLog, stepUpAuth, keyRotationGate, subsiteOwnerAuth, subsiteOwnerStepUp, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient, db)
 
 	return r
 }
@@ -240,6 +254,8 @@ func registerRoutes(
 	auditLog middleware2.AuditLogMiddleware,
 	stepUpAuth middleware2.StepUpAuthMiddleware,
 	keyRotationGate middleware2.KeyRotationGateMiddleware,
+	subsiteOwnerAuth middleware2.SubsiteOwnerAuthMiddleware,
+	subsiteOwnerStepUp middleware2.SubsiteOwnerStepUpMiddleware,
 	apiKeyService *service.APIKeyService,
 	subscriptionService *service.SubscriptionService,
 	opsService *service.OpsService,
@@ -271,8 +287,12 @@ func registerRoutes(
 	if h.Admin != nil && h.Admin.Serverless != nil {
 		r.GET("/internal/serverless/probe", h.Admin.Serverless.Engine().ProbeHandler)
 	}
+	if h.Subsite != nil {
+		r.GET("/internal/subsites/tls-ask", h.Subsite.TLSAsk)
+	}
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, keyRotationGate, settingService, panelRateLimiter)
+	routes.RegisterSubsiteAdminRoutes(v1, h, jwtAuth, auditLog, subsiteOwnerAuth, subsiteOwnerStepUp, panelRateLimiter)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	// 管理端 401/403 探测告警：Redis 轻量计数 + 复用 ops_alert 事件/审计日志。
 	// 依赖不齐（无 Redis / 无设置服务）时保持 nil，鉴权路径完全不受影响。

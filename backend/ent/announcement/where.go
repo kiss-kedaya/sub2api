@@ -95,6 +95,16 @@ func UpdatedBy(v int64) predicate.Announcement {
 	return predicate.Announcement(sql.FieldEQ(FieldUpdatedBy, v))
 }
 
+// SubsiteID applies equality check predicate on the "subsite_id" field. It's identical to SubsiteIDEQ.
+func SubsiteID(v int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// ShowOnSubsites applies equality check predicate on the "show_on_subsites" field. It's identical to ShowOnSubsitesEQ.
+func ShowOnSubsites(v bool) predicate.Announcement {
+	return predicate.Announcement(sql.FieldEQ(FieldShowOnSubsites, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.Announcement {
 	return predicate.Announcement(sql.FieldEQ(FieldCreatedAt, v))
@@ -573,6 +583,66 @@ func UpdatedByIsNil() predicate.Announcement {
 // UpdatedByNotNil applies the NotNil predicate on the "updated_by" field.
 func UpdatedByNotNil() predicate.Announcement {
 	return predicate.Announcement(sql.FieldNotNull(FieldUpdatedBy))
+}
+
+// SubsiteIDEQ applies the EQ predicate on the "subsite_id" field.
+func SubsiteIDEQ(v int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDNEQ applies the NEQ predicate on the "subsite_id" field.
+func SubsiteIDNEQ(v int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldNEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDIn applies the In predicate on the "subsite_id" field.
+func SubsiteIDIn(vs ...int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDNotIn applies the NotIn predicate on the "subsite_id" field.
+func SubsiteIDNotIn(vs ...int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldNotIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDGT applies the GT predicate on the "subsite_id" field.
+func SubsiteIDGT(v int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldGT(FieldSubsiteID, v))
+}
+
+// SubsiteIDGTE applies the GTE predicate on the "subsite_id" field.
+func SubsiteIDGTE(v int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldGTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDLT applies the LT predicate on the "subsite_id" field.
+func SubsiteIDLT(v int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldLT(FieldSubsiteID, v))
+}
+
+// SubsiteIDLTE applies the LTE predicate on the "subsite_id" field.
+func SubsiteIDLTE(v int64) predicate.Announcement {
+	return predicate.Announcement(sql.FieldLTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDIsNil applies the IsNil predicate on the "subsite_id" field.
+func SubsiteIDIsNil() predicate.Announcement {
+	return predicate.Announcement(sql.FieldIsNull(FieldSubsiteID))
+}
+
+// SubsiteIDNotNil applies the NotNil predicate on the "subsite_id" field.
+func SubsiteIDNotNil() predicate.Announcement {
+	return predicate.Announcement(sql.FieldNotNull(FieldSubsiteID))
+}
+
+// ShowOnSubsitesEQ applies the EQ predicate on the "show_on_subsites" field.
+func ShowOnSubsitesEQ(v bool) predicate.Announcement {
+	return predicate.Announcement(sql.FieldEQ(FieldShowOnSubsites, v))
+}
+
+// ShowOnSubsitesNEQ applies the NEQ predicate on the "show_on_subsites" field.
+func ShowOnSubsitesNEQ(v bool) predicate.Announcement {
+	return predicate.Announcement(sql.FieldNEQ(FieldShowOnSubsites, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

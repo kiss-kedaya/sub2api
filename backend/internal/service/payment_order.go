@@ -120,7 +120,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	// Reject an attacker-controlled result-page query before an order is stored
 	// or a signed checkout request is sent to the provider. Compute once and
 	// pass through to invokeProvider so server origin resolution is consistent.
-	canonicalReturnURL, err := s.canonicalizeOrderReturnURL(ctx, req, sel)
+	canonicalReturnURL, err := s.canonicalizeOrderReturnURL(ctx, req, user, sel)
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +231,9 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		SetSrcHost(req.SrcHost)
 	if req.SrcURL != "" {
 		b.SetSrcURL(req.SrcURL)
+	}
+	if orderSubsiteID := resolvePaymentOrderSubsiteID(ctx, user); orderSubsiteID != nil {
+		b.SetSubsiteID(*orderSubsiteID)
 	}
 	if selectedInstanceID != "" {
 		b.SetProviderInstanceID(selectedInstanceID)
@@ -492,13 +495,85 @@ func (s *PaymentService) resolveAuthoritativeReturnOrigin(ctx context.Context, s
 	return ""
 }
 
-func (s *PaymentService) canonicalizeOrderReturnURL(ctx context.Context, req CreateOrderRequest, sel *payment.InstanceSelection) (string, error) {
+// resolvePaymentOrderSubsiteID persists only the paying user's attributed subsite.
+// Main-site users (user.SubsiteID == nil) visiting a subsite host must NEVER have
+// their orders attached to that subsite (prevents attribution poaching, PII leaks in
+// subsite order listings, and bogus refund commission clawbacks).
+func resolvePaymentOrderSubsiteID(_ context.Context, user *User) *int64 {
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		id := *user.SubsiteID
+		return &id
+	}
+	return nil
+}
+
+func (s *PaymentService) canonicalizeOrderReturnURL(ctx context.Context, req CreateOrderRequest, user *User, sel *payment.InstanceSelection) (string, error) {
+	if subsiteReturnURL, matched, err := s.tryCanonicalizeActiveSubsiteReturnURL(ctx, req.ReturnURL, user); err != nil {
+		return "", err
+	} else if matched {
+		return subsiteReturnURL, nil
+	}
 	authoritativeOrigin := s.resolveAuthoritativeReturnOrigin(ctx, sel)
 	requestOrigin := strings.TrimSpace(req.SrcHost)
 	if scheme := strings.ToLower(strings.TrimSpace(req.SrcScheme)); (scheme == "http" || scheme == "https") && requestOrigin != "" && !strings.Contains(requestOrigin, "://") {
 		requestOrigin = scheme + "://" + requestOrigin
 	}
 	return CanonicalizeReturnURLWithOrigin(req.ReturnURL, requestOrigin, authoritativeOrigin)
+}
+
+// tryCanonicalizeActiveSubsiteReturnURL permits an HTTPS return URL pointing to
+// /payment/result on a verified active subsite domain belonging to the current
+// verified subsite tenant or the paying user's attributed subsite.
+// Rejects control chars, backslashes, credentials, queries, HTTP downgrade, and
+// unverified/inactive domains.
+func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURL(ctx context.Context, raw string, user *User) (string, bool, error) {
+	if hasUnsafePaymentRedirectChars(raw) {
+		return "", false, infraerrors.BadRequest("INVALID_RETURN_URL", "return_url contains invalid characters")
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false, nil
+	}
+	if s == nil || s.subsiteService == nil {
+		return "", false, nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil || parsed.Opaque != "" {
+		return "", false, nil
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return "", false, nil
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery {
+		return "", false, infraerrors.BadRequest("INVALID_RETURN_URL", "return_url must not contain query parameters or credentials")
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return "", false, nil
+	}
+	if parsed.Path != paymentResultReturnPath || parsed.EscapedPath() != paymentResultReturnPath {
+		return "", false, nil
+	}
+	normDomain, err := NormalizeSubsiteDomain(parsed.Hostname())
+	if err != nil {
+		return "", false, nil
+	}
+	tenant, err := s.subsiteService.ResolveActiveTenantByDomain(ctx, normDomain)
+	if err != nil || tenant == nil || !tenant.IsActive() {
+		return "", false, nil
+	}
+
+	// Ensure the return host matches either the current verified subsite tenant OR the user's subsite.
+	allowed := false
+	if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() && reqTenant.ID == tenant.ID {
+		allowed = true
+	}
+	if !allowed && user != nil && user.SubsiteID != nil && *user.SubsiteID == tenant.ID {
+		allowed = true
+	}
+	if !allowed {
+		return "", false, nil
+	}
+	return "https://" + tenant.Domain + paymentResultReturnPath, true, nil
 }
 
 func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *dbent.SubscriptionPlan, sel *payment.InstanceSelection, canonicalReturnURL string) (*CreateOrderResponse, error) {

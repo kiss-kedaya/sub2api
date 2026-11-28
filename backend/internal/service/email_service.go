@@ -660,6 +660,81 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 	return nil
 }
 
+// IssuePasswordResetLink always mints a fresh one-time password reset token,
+// persists it in EmailCache, builds the full reset URL, and attempts to send
+// the notification email (best-effort). Used by subsite owner assisted resets.
+func (s *EmailService) IssuePasswordResetLink(ctx context.Context, email, siteName, resetURLBase string, locale ...string) (string, bool, error) {
+	if s == nil || s.cache == nil {
+		return "", false, ErrServiceUnavailable
+	}
+	token, err := s.GeneratePasswordResetToken()
+	if err != nil {
+		return "", false, fmt.Errorf("generate token: %w", err)
+	}
+	data := &PasswordResetTokenData{
+		Token:     token,
+		CreatedAt: time.Now(),
+	}
+	if err := s.cache.SetPasswordResetToken(ctx, email, data, passwordResetTokenTTL); err != nil {
+		return "", false, fmt.Errorf("save reset token: %w", err)
+	}
+
+	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
+
+	if s.notificationEmailService != nil {
+		sendErr := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
+			Event:          NotificationEmailEventAuthPasswordReset,
+			Locale:         firstEmailLocale(locale),
+			RecipientEmail: email,
+			RecipientName:  emailRecipientName(email),
+			Variables: map[string]string{
+				"reset_url":          fullResetURL,
+				"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
+			},
+		})
+		if sendErr == nil {
+			return fullResetURL, true, nil
+		}
+		if !shouldFallbackNotificationEmail(sendErr) {
+			slog.Warn("subsite password reset templated email failed", "recipient_hash", notificationEmailHash(email), "error", sendErr)
+			return fullResetURL, false, nil
+		}
+	}
+
+	subject := fmt.Sprintf("[%s] 密码重置通知", siteName)
+	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
+	if sendErr := s.SendEmail(ctx, email, subject, body); sendErr != nil {
+		slog.Warn("subsite password reset email send failed", "recipient_hash", notificationEmailHash(email), "error", sendErr)
+		return fullResetURL, false, nil
+	}
+	return fullResetURL, true, nil
+}
+
+// SendSubsitePasswordResetNotice sends a best-effort security notice after an
+// administrator or subsite owner sets a temporary password. It NEVER includes
+// the temporary password itself in the email body.
+func (s *EmailService) SendSubsitePasswordResetNotice(ctx context.Context, email, siteName, reason string) bool {
+	if s == nil {
+		return false
+	}
+	safeSite := html.EscapeString(strings.TrimSpace(siteName))
+	if safeSite == "" {
+		safeSite = "Sub2API"
+	}
+	safeReason := html.EscapeString(strings.TrimSpace(reason))
+	subject := fmt.Sprintf("[%s] 账户密码已被重置", safeSite)
+	body := fmt.Sprintf(
+		"<p>您好，您的 %s 账户密码已由站点管理员重置，所有历史登录会话与个人访问令牌已失效。</p><p>操作说明：%s</p><p>如非本人联系管理员操作，请立即重新设置密码并启用双因素认证。</p>",
+		safeSite,
+		safeReason,
+	)
+	if err := s.SendEmail(ctx, email, subject, body); err != nil {
+		slog.Warn("subsite password reset notice email failed", "recipient_hash", notificationEmailHash(email), "error", err)
+		return false
+	}
+	return true
+}
+
 // SendPasswordResetEmailWithCooldown sends password reset email with cooldown check (called by queue worker)
 // This method wraps SendPasswordResetEmail with email cooldown to prevent email bombing
 func (s *EmailService) SendPasswordResetEmailWithCooldown(ctx context.Context, email, siteName, resetURL string, locale ...string) error {

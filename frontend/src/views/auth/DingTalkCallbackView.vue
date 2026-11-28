@@ -301,7 +301,7 @@ import {
   loadOAuthAffiliateCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { consumeOAuthFragment } from '@/utils/oauthCallback'
+import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
 
 const route = useRoute()
 const router = useRouter()
@@ -343,6 +343,7 @@ const passkeySessionToken = ref('')
 const passkeyOptions = ref<{ publicKey: Record<string, unknown> } | undefined>(undefined)
 const passkeyVerifying = ref(false)
 const passkeySupported = computed(() => passkeyAPI.isSupported())
+const pendingSubsiteDomain = ref('')
 const bindCaptchaRef = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
 const bindCaptchaSettingsLoaded = ref(false)
 const bindTurnstileEnabled = ref(false)
@@ -637,6 +638,9 @@ function applyPendingAccountAction(completion: DingTalkPendingActionResponse) {
 }
 
 function applyTotpChallenge(completion: DingTalkPendingActionResponse): boolean {
+  if (completion.subsite_domain?.trim()) {
+    pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+  }
   if (completion.requires_2fa !== true || !completion.temp_token) {
     return false
   }
@@ -703,7 +707,15 @@ function isCreateAccountRecoveryError(error: unknown): boolean {
 }
 
 async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redirect: string) {
+  if (completion.subsite_domain?.trim()) {
+    pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+  }
   if (getOAuthCompletionKind(completion) === 'bind') {
+    if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
+      clearPendingAuthSession()
+      clearAllAffiliateReferralCodes()
+      return
+    }
     const bindRedirect = sanitizeRedirectPath(completion.redirect || '/profile')
     clearPendingAuthSession()
     clearAllAffiliateReferralCodes()
@@ -716,6 +728,17 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
     throw new Error(t('auth.dingtalk.callbackMissingToken'))
   }
 
+  if (
+    await completeSubsiteHandoffIfNeeded(completion, {
+      fallbackSubsiteDomain: pendingSubsiteDomain.value,
+      redirect
+    })
+  ) {
+    clearPendingAuthSession()
+    clearAllAffiliateReferralCodes()
+    return
+  }
+
   persistOAuthTokenContext(completion)
   await authStore.setToken(completion.access_token)
   clearAllAffiliateReferralCodes()
@@ -724,6 +747,9 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
 }
 
 async function finalizePendingAccountResponse(completion: DingTalkPendingActionResponse) {
+  if (completion.subsite_domain?.trim()) {
+    pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+  }
   applyAdoptionSuggestionState(completion)
   const redirect = sanitizeRedirectPath(completion.redirect || redirectTo.value)
 
@@ -909,6 +935,16 @@ async function handleSubmitTotpChallenge() {
       return
     }
     const completion = completionResponse
+    if (
+      await completeSubsiteHandoffIfNeeded(completion, {
+        fallbackSubsiteDomain: pendingSubsiteDomain.value,
+        redirect: redirectTo.value
+      })
+    ) {
+      clearPendingAuthSession()
+      clearAllAffiliateReferralCodes()
+      return
+    }
     persistOAuthTokenContext(completion)
     await authStore.setToken(completion.access_token)
     clearPendingAuthSession()
@@ -941,6 +977,16 @@ async function handlePasskeyFactorVerify() {
       session_token: passkeySessionToken.value,
       credential
     })
+    if (
+      await completeSubsiteHandoffIfNeeded(completion, {
+        fallbackSubsiteDomain: pendingSubsiteDomain.value,
+        redirect: redirectTo.value
+      })
+    ) {
+      clearPendingAuthSession()
+      clearAllAffiliateReferralCodes()
+      return
+    }
     persistOAuthTokenContext(completion)
     await authStore.setToken(completion.access_token)
     clearPendingAuthSession()
@@ -960,6 +1006,12 @@ async function handlePasskeyFactorVerify() {
 
 onMounted(async () => {
   const params = parseFragmentParams()
+  const fragmentSubsiteDomain =
+    params.get('subsite_domain')?.trim() ||
+    (typeof route.query.subsite_domain === 'string' ? route.query.subsite_domain.trim() : '')
+  if (fragmentSubsiteDomain) {
+    pendingSubsiteDomain.value = fragmentSubsiteDomain
+  }
   const legacyLogin = readLegacyFragmentLogin(params)
   const oneTimeCode = params.get('code')?.trim() || ''
   const legacyPendingToken = params.get('pending_oauth_token')?.trim() || ''
@@ -989,6 +1041,16 @@ onMounted(async () => {
 
     if (oneTimeCode) {
       const exchanged = await exchangeOAuthLoginCode(oneTimeCode)
+      if (
+        await completeSubsiteHandoffIfNeeded(exchanged, {
+          fallbackSubsiteDomain: pendingSubsiteDomain.value,
+          redirect: sanitizeRedirectPath(exchanged.redirect || redirect)
+        })
+      ) {
+        clearPendingAuthSession()
+        clearAllAffiliateReferralCodes()
+        return
+      }
       persistOAuthTokenContext(exchanged)
       await authStore.setToken(exchanged.access_token)
       clearAllAffiliateReferralCodes()
@@ -1022,6 +1084,9 @@ onMounted(async () => {
     }
 
     const completion = await exchangePendingOAuthCompletion()
+    if (typeof completion.subsite_domain === 'string' && completion.subsite_domain.trim()) {
+      pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+    }
     const completionRedirect = sanitizeRedirectPath(
       completion.redirect || route.query.redirect || '/dashboard'
     )
@@ -1043,7 +1108,11 @@ onMounted(async () => {
         persistPendingAuthSession(completionRedirect)
         return
       }
-      await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(completionRedirect))
+      const nextQuery = new URLSearchParams({ redirect: completionRedirect })
+      if (pendingSubsiteDomain.value) {
+        nextQuery.set('subsite_domain', pendingSubsiteDomain.value)
+      }
+      await router.replace(`/auth/dingtalk/email-completion?${nextQuery.toString()}`)
       return
     }
 

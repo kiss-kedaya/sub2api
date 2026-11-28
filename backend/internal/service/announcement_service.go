@@ -16,6 +16,7 @@ type AnnouncementService struct {
 	readRepo         AnnouncementReadRepository
 	userRepo         UserRepository
 	userSubRepo      UserSubscriptionRepository
+	subsiteService   *SubsiteService
 }
 
 func NewAnnouncementService(
@@ -32,26 +33,38 @@ func NewAnnouncementService(
 	}
 }
 
+// SetSubsiteService attaches SubsiteService so per-subsite show_main_announcements
+// preferences are enforced even when a subsite user browses via the main domain.
+func (s *AnnouncementService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
+}
+
 type CreateAnnouncementInput struct {
-	Title      string
-	Content    string
-	Status     string
-	NotifyMode string
-	Targeting  AnnouncementTargeting
-	StartsAt   *time.Time
-	EndsAt     *time.Time
-	ActorID    *int64 // 管理员用户ID
+	Title          string
+	Content        string
+	Status         string
+	NotifyMode     string
+	Targeting      AnnouncementTargeting
+	StartsAt       *time.Time
+	EndsAt         *time.Time
+	ActorID        *int64 // 管理员用户ID
+	SubsiteID      *int64
+	ShowOnSubsites bool
 }
 
 type UpdateAnnouncementInput struct {
-	Title      *string
-	Content    *string
-	Status     *string
-	NotifyMode *string
-	Targeting  *AnnouncementTargeting
-	StartsAt   **time.Time
-	EndsAt     **time.Time
-	ActorID    *int64 // 管理员用户ID
+	Title          *string
+	Content        *string
+	Status         *string
+	NotifyMode     *string
+	Targeting      *AnnouncementTargeting
+	StartsAt       **time.Time
+	EndsAt         **time.Time
+	ActorID        *int64 // 管理员用户ID
+	ShowOnSubsites *bool
 }
 
 type UserAnnouncement struct {
@@ -114,13 +127,15 @@ func (s *AnnouncementService) Create(ctx context.Context, input *CreateAnnouncem
 	}
 
 	a := &Announcement{
-		Title:      title,
-		Content:    content,
-		Status:     status,
-		NotifyMode: notifyMode,
-		Targeting:  targeting,
-		StartsAt:   input.StartsAt,
-		EndsAt:     input.EndsAt,
+		Title:          title,
+		Content:        content,
+		Status:         status,
+		NotifyMode:     notifyMode,
+		Targeting:      targeting,
+		StartsAt:       input.StartsAt,
+		EndsAt:         input.EndsAt,
+		SubsiteID:      input.SubsiteID,
+		ShowOnSubsites: input.ShowOnSubsites,
 	}
 	if input.ActorID != nil && *input.ActorID > 0 {
 		a.CreatedBy = input.ActorID
@@ -192,6 +207,9 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 	if input.EndsAt != nil {
 		a.EndsAt = *input.EndsAt
 	}
+	if input.ShowOnSubsites != nil {
+		a.ShowOnSubsites = *input.ShowOnSubsites
+	}
 
 	if a.StartsAt != nil && a.EndsAt != nil {
 		if !a.StartsAt.Before(*a.EndsAt) {
@@ -253,6 +271,9 @@ func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) 
 	for i := range anns {
 		a := anns[i]
 		if !a.IsActiveAt(now) {
+			continue
+		}
+		if !s.announcementVisibleForUser(ctx, user, a) {
 			continue
 		}
 		if !a.Targeting.Matches(user.Balance, activeGroupIDs) {
@@ -394,6 +415,9 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 	if !a.IsActiveAt(now) {
 		return ErrAnnouncementNotFound
 	}
+	if !s.announcementVisibleForUser(ctx, user, *a) {
+		return ErrAnnouncementNotFound
+	}
 
 	activeSubs, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
 	if err != nil {
@@ -492,4 +516,63 @@ func isValidAnnouncementNotifyMode(mode string) bool {
 	default:
 		return false
 	}
+}
+
+// announcementVisibleForUserSubsite enforces strict announcement isolation across
+// main site and subsites:
+//   - Subsite-attributed users (user.SubsiteID != nil) ONLY see their own subsite's
+//     announcements plus main-site announcements explicitly flagged show_on_subsites=true,
+//     regardless of which Host they currently visit.
+//   - Main-site users (user.SubsiteID == nil) visiting the main site ONLY see global
+//     announcements (subsite_id IS NULL). When visiting an active subsite domain, they
+//     see that subsite's announcements + show_on_subsites=true main announcements.
+func (s *AnnouncementService) announcementVisibleForUser(ctx context.Context, user *User, a Announcement) bool {
+	if s == nil || s.subsiteService == nil {
+		return announcementVisibleForUserSubsite(ctx, user, a)
+	}
+	var scopeSubsiteID int64
+	showMainAnnouncements := true
+	tenant, hasTenant := SubsiteTenantFromContext(ctx)
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		scopeSubsiteID = *user.SubsiteID
+		if hasTenant && tenant != nil && tenant.ID == scopeSubsiteID && tenant.ShowMainAnnouncements != nil {
+			showMainAnnouncements = *tenant.ShowMainAnnouncements
+		} else {
+			showMainAnnouncements = s.subsiteService.ShouldShowMainAnnouncementsForSubsite(ctx, scopeSubsiteID)
+		}
+	} else if hasTenant && tenant != nil && tenant.IsActive() {
+		scopeSubsiteID = tenant.ID
+		showMainAnnouncements = tenant.ShouldShowMainAnnouncements()
+	}
+
+	if scopeSubsiteID > 0 {
+		if a.SubsiteID != nil {
+			return *a.SubsiteID == scopeSubsiteID
+		}
+		return a.ShowOnSubsites && showMainAnnouncements
+	}
+	return a.SubsiteID == nil
+}
+
+func announcementVisibleForUserSubsite(ctx context.Context, user *User, a Announcement) bool {
+	var scopeSubsiteID int64
+	showMainAnnouncements := true
+	tenant, hasTenant := SubsiteTenantFromContext(ctx)
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		scopeSubsiteID = *user.SubsiteID
+		if hasTenant && tenant != nil && tenant.ID == scopeSubsiteID {
+			showMainAnnouncements = tenant.ShouldShowMainAnnouncements()
+		}
+	} else if hasTenant && tenant != nil && tenant.IsActive() {
+		scopeSubsiteID = tenant.ID
+		showMainAnnouncements = tenant.ShouldShowMainAnnouncements()
+	}
+
+	if scopeSubsiteID > 0 {
+		if a.SubsiteID != nil {
+			return *a.SubsiteID == scopeSubsiteID
+		}
+		return a.ShowOnSubsites && showMainAnnouncements
+	}
+	return a.SubsiteID == nil
 }

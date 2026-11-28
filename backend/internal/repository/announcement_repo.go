@@ -28,7 +28,12 @@ func (r *announcementRepository) Create(ctx context.Context, a *service.Announce
 		SetContent(a.Content).
 		SetStatus(a.Status).
 		SetNotifyMode(a.NotifyMode).
-		SetTargeting(a.Targeting)
+		SetTargeting(a.Targeting).
+		SetShowOnSubsites(a.ShowOnSubsites)
+
+	if a.SubsiteID != nil && *a.SubsiteID > 0 {
+		builder.SetSubsiteID(*a.SubsiteID)
+	}
 
 	if a.StartsAt != nil {
 		builder.SetStartsAt(*a.StartsAt)
@@ -69,7 +74,14 @@ func (r *announcementRepository) Update(ctx context.Context, a *service.Announce
 		SetContent(a.Content).
 		SetStatus(a.Status).
 		SetNotifyMode(a.NotifyMode).
-		SetTargeting(a.Targeting)
+		SetTargeting(a.Targeting).
+		SetShowOnSubsites(a.ShowOnSubsites)
+
+	if a.SubsiteID != nil && *a.SubsiteID > 0 {
+		builder.SetSubsiteID(*a.SubsiteID)
+	} else {
+		builder.ClearSubsiteID()
+	}
 
 	if a.StartsAt != nil {
 		builder.SetStartsAt(*a.StartsAt)
@@ -116,6 +128,11 @@ func (r *announcementRepository) List(
 
 	if filters.Status != "" {
 		q = q.Where(announcement.StatusEQ(filters.Status))
+	}
+	if filters.SubsiteID != nil && *filters.SubsiteID > 0 {
+		q = q.Where(announcement.SubsiteIDEQ(*filters.SubsiteID))
+	} else if filters.MainOnly {
+		q = q.Where(announcement.SubsiteIDIsNil())
 	}
 	if filters.Search != "" {
 		q = q.Where(
@@ -228,18 +245,20 @@ func announcementEntityToService(m *dbent.Announcement) *service.Announcement {
 		return nil
 	}
 	return &service.Announcement{
-		ID:         m.ID,
-		Title:      m.Title,
-		Content:    m.Content,
-		Status:     m.Status,
-		NotifyMode: m.NotifyMode,
-		Targeting:  m.Targeting,
-		StartsAt:   m.StartsAt,
-		EndsAt:     m.EndsAt,
-		CreatedBy:  m.CreatedBy,
-		UpdatedBy:  m.UpdatedBy,
-		CreatedAt:  m.CreatedAt,
-		UpdatedAt:  m.UpdatedAt,
+		ID:             m.ID,
+		Title:          m.Title,
+		Content:        m.Content,
+		Status:         m.Status,
+		NotifyMode:     m.NotifyMode,
+		Targeting:      m.Targeting,
+		StartsAt:       m.StartsAt,
+		EndsAt:         m.EndsAt,
+		CreatedBy:      m.CreatedBy,
+		UpdatedBy:      m.UpdatedBy,
+		SubsiteID:      m.SubsiteID,
+		ShowOnSubsites: m.ShowOnSubsites,
+		CreatedAt:      m.CreatedAt,
+		UpdatedAt:      m.UpdatedAt,
 	}
 }
 

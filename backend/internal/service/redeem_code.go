@@ -30,6 +30,7 @@ type RedeemCode struct {
 
 	GroupID      *int64
 	ValidityDays int
+	SubsiteID    *int64
 
 	// SyntheticCode 标记「不是真实卡密、只是凑历史展示行」的记录（当前只有
 	// 代理返利流水用 AFF-<id> 合成行、链上充值回滚用 crypto_revoke 流水）。

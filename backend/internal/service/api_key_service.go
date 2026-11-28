@@ -371,6 +371,7 @@ type APIKeyService struct {
 	rateLimitCacheInvalid     RateLimitCacheInvalidator // optional: invalidate Redis rate limit cache
 	billingCacheService       *BillingCacheService      // optional: captured from wire rateLimitCacheInvalid
 	concurrencyService        *ConcurrencyService
+	subsiteService            *SubsiteService
 	cfg                       *config.Config
 	authCacheL1               *ristretto.Cache
 	authNegativeCacheL1       *ristretto.Cache
@@ -472,6 +473,13 @@ func (s *APIKeyService) HasAuthLookup() bool {
 
 func (s *APIKeyService) SetConcurrencyService(concurrencyService *ConcurrencyService) {
 	s.concurrencyService = concurrencyService
+}
+
+func (s *APIKeyService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
 }
 
 // SetLastUsedScheduler routes authentication activity timestamps to the
@@ -618,15 +626,21 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 
 // canUserBindGroup 检查用户是否可以绑定指定分组
 // 对于订阅类型分组：检查用户是否有有效订阅
-// 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
+// 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑，
+// 并对分站归属用户强制叠加 subsite_distributable + subsite_group_configs.enabled 约束。
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
 	// 订阅类型分组：需要有效订阅
 	if group.IsSubscriptionType() {
 		_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
 		return err == nil // 有有效订阅则允许
 	}
-	// 标准类型分组：使用原有逻辑
-	return user.CanBindGroup(group.ID, group.IsExclusive)
+	if !user.CanBindGroup(group.ID, group.IsExclusive) {
+		return false
+	}
+	if s.subsiteService != nil {
+		return s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, user, group)
+	}
+	return true
 }
 
 // Create 创建API Key
@@ -1481,6 +1495,12 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	availableGroups := make([]Group, 0)
 	for _, group := range allGroups {
 		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
+			if !group.IsSubscriptionType() && s.subsiteService != nil && !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, user, &group) {
+				continue
+			}
+			if s.subsiteService != nil && user.SubsiteID != nil {
+				group = s.subsiteService.OverlaySubsiteGroupForUser(ctx, user, group)
+			}
 			availableGroups = append(availableGroups, group)
 		}
 	}
@@ -1533,6 +1553,15 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 // GetUserGroupRates 获取用户的专属分组倍率配置
 // 返回 map[groupID]rateMultiplier
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
+	if s.subsiteService != nil && s.userRepo != nil && s.groupRepo != nil {
+		if user, err := s.userRepo.GetByID(ctx, userID); err == nil && user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+			if groups, gErr := s.groupRepo.ListActive(ctx); gErr == nil {
+				if subRates := s.subsiteService.ResolveUserSubsiteGroupRates(ctx, user, groups); len(subRates) > 0 {
+					return subRates, nil
+				}
+			}
+		}
+	}
 	if s.userGroupRateRepo == nil {
 		return nil, nil
 	}

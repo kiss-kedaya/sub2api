@@ -159,6 +159,16 @@ type Config struct {
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Backup                  BackupConfig                  `mapstructure:"backup"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
+	Subsite                 SubsiteConfig                 `mapstructure:"subsite"`
+}
+
+// SubsiteConfig 控制分站边缘层认证、DNS CNAME 目标、保留域名与 On-Demand TLS 签发限流。
+type SubsiteConfig struct {
+	EdgeSecret                 string   `mapstructure:"edge_secret"`
+	CnameTarget                string   `mapstructure:"cname_target"`
+	ReservedDomains            []string `mapstructure:"reserved_domains"`
+	TLSCertRatePerDomainPerDay int      `mapstructure:"tls_cert_rate_per_domain_per_day"`
+	TLSCertGlobalPerMinute     int      `mapstructure:"tls_cert_global_per_minute"`
 }
 
 // PluginConfig 控制管理员手动上传的本地进程插件。
@@ -3343,6 +3353,13 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("dingtalk_connect.sync_corp_email", false)
 	viper.SetDefault("dingtalk_connect.sync_corp_email_attr_key", "")
 	viper.SetDefault("dingtalk_connect.sync_corp_email_attr_name", "")
+
+	// Subsite edge / TLS / DNS configuration (SUBSITE_* env vars).
+	viper.SetDefault("subsite.edge_secret", "")
+	viper.SetDefault("subsite.cname_target", "")
+	viper.SetDefault("subsite.reserved_domains", []string{})
+	viper.SetDefault("subsite.tls_cert_rate_per_domain_per_day", 5)
+	viper.SetDefault("subsite.tls_cert_global_per_minute", 10)
 }
 
 func (c *Config) Validate() error {
@@ -3393,6 +3410,14 @@ func (c *Config) Validate() error {
 	if c.Plugins.StartTimeoutSeconds < 1 || c.Plugins.StartTimeoutSeconds > 120 {
 		return fmt.Errorf("plugins.start_timeout_seconds must be between 1 and 120")
 	}
+	if c.Subsite.TLSCertRatePerDomainPerDay < 0 || c.Subsite.TLSCertRatePerDomainPerDay > 1000 {
+		return fmt.Errorf("subsite.tls_cert_rate_per_domain_per_day must be between 0 and 1000")
+	}
+	if c.Subsite.TLSCertGlobalPerMinute < 0 || c.Subsite.TLSCertGlobalPerMinute > 10000 {
+		return fmt.Errorf("subsite.tls_cert_global_per_minute must be between 0 and 10000")
+	}
+	c.Subsite.EdgeSecret = strings.TrimSpace(c.Subsite.EdgeSecret)
+	c.Subsite.CnameTarget = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Subsite.CnameTarget), "."))
 	if c.Server.ReadHeaderTimeout < 1 || c.Server.ReadHeaderTimeout > 60 {
 		return fmt.Errorf("server.read_header_timeout must be between 1 and 60 seconds")
 	}

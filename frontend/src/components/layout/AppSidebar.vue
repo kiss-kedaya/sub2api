@@ -127,6 +127,7 @@ import { sanitizeUrl } from '@/utils/url'
 import { isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
 import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/featureFlags'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/steps'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
@@ -170,6 +171,7 @@ const adminSettingsStore = useAdminSettingsStore()
 const subscriptionStore = useSubscriptionStore()
 const ticketStore = useTicketNotificationStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
+const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 
 // The store stays the source of truth (UDashboardGroup persists the collapsed state too).
 const sidebarCollapsed = computed({
@@ -205,6 +207,7 @@ const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
+const flagSubsiteOwner = () => ownsSubsite.value
 
 // This custom menu is embedded into /purchase and should not appear as a second sidebar entry.
 const RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
@@ -231,6 +234,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/orders', label: t('nav.myOrders'), icon: 'i-lucide-receipt-text', hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: 'i-lucide-gift', hideInSimpleMode: true },
     { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
+    { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
     { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
     { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
     { path: '/security', label: locale.value === 'zh' ? '安全记录' : 'Security records', icon: 'i-lucide-shield-check' },
@@ -329,6 +333,7 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords') },
       ],
     },
+    { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', hideInSimpleMode: true },
     {
       path: '/admin/orders',
       label: t('nav.orderManagement'),
@@ -551,8 +556,19 @@ watch(
   { immediate: true }
 )
 
+// Re-probe subsite owner visibility whenever the authenticated account switches.
+watch(
+  () => authStore.user?.id ?? null,
+  (userId, prevUserId) => {
+    if (userId !== prevUserId) {
+      void refreshSubsiteOwnerAccess()
+    }
+  }
+)
+
 onMounted(() => {
   void refreshBatchImageAccess()
+  void refreshSubsiteOwnerAccess()
   if (isAdmin.value && !authStore.isAdminObserver) {
     adminSettingsStore.fetch()
   }

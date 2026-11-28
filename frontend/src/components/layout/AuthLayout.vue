@@ -58,7 +58,20 @@
 
       <!-- Copyright -->
       <div class="mt-8 text-center text-xs text-muted">
-        &copy; {{ currentYear }} {{ siteName }}. All rights reserved.
+        <div class="space-y-1.5">
+          <p v-if="subsiteFooterText" class="wrap-anywhere">{{ subsiteFooterText }}</p>
+          <p v-if="subsiteContactUrl">
+            <a
+              :href="subsiteContactUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="font-medium text-primary transition-colors hover:text-primary/80"
+            >
+              {{ t('common.contactSupport') }}
+            </a>
+          </p>
+          <p>&copy; {{ currentYear }} {{ siteName }}. All rights reserved.</p>
+        </div>
       </div>
     </div>
   </div>
@@ -66,17 +79,21 @@
 
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
 import '@/styles/console-elevation.css'
 import '@/styles/auth-quiet.css'
-import { sanitizeUrl } from '@/utils/url'
+import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
 
+const { t } = useI18n()
 const appStore = useAppStore()
 
 const siteName = computed(() => appStore.siteName || 'Sub2API')
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'Subscription to API Conversion Platform')
+const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
+const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 
 const currentYear = computed(() => new Date().getFullYear())

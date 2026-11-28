@@ -235,6 +235,11 @@ func SrcURL(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldSrcURL, v))
 }
 
+// SubsiteID applies equality check predicate on the "subsite_id" field. It's identical to SubsiteIDEQ.
+func SubsiteID(v int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldSubsiteID, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldCreatedAt, v))
@@ -2358,6 +2363,56 @@ func SrcURLEqualFold(v string) predicate.PaymentOrder {
 // SrcURLContainsFold applies the ContainsFold predicate on the "src_url" field.
 func SrcURLContainsFold(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldContainsFold(FieldSrcURL, v))
+}
+
+// SubsiteIDEQ applies the EQ predicate on the "subsite_id" field.
+func SubsiteIDEQ(v int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDNEQ applies the NEQ predicate on the "subsite_id" field.
+func SubsiteIDNEQ(v int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDIn applies the In predicate on the "subsite_id" field.
+func SubsiteIDIn(vs ...int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDNotIn applies the NotIn predicate on the "subsite_id" field.
+func SubsiteIDNotIn(vs ...int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDGT applies the GT predicate on the "subsite_id" field.
+func SubsiteIDGT(v int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldSubsiteID, v))
+}
+
+// SubsiteIDGTE applies the GTE predicate on the "subsite_id" field.
+func SubsiteIDGTE(v int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDLT applies the LT predicate on the "subsite_id" field.
+func SubsiteIDLT(v int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldSubsiteID, v))
+}
+
+// SubsiteIDLTE applies the LTE predicate on the "subsite_id" field.
+func SubsiteIDLTE(v int64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDIsNil applies the IsNil predicate on the "subsite_id" field.
+func SubsiteIDIsNil() predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIsNull(FieldSubsiteID))
+}
+
+// SubsiteIDNotNil applies the NotNil predicate on the "subsite_id" field.
+func SubsiteIDNotNil() predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotNull(FieldSubsiteID))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

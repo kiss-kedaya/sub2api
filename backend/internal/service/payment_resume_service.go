@@ -257,7 +257,7 @@ func CanonicalizeReturnURLWithOrigin(raw string, requestOrigin string, authorita
 	if raw == "" {
 		return "", nil
 	}
-	if strings.ContainsAny(raw, "\\\r\n\t") {
+	if hasUnsafePaymentRedirectChars(raw) {
 		return "", infraerrors.BadRequest("INVALID_RETURN_URL", "return_url contains invalid characters")
 	}
 	parsed, err := url.Parse(raw)

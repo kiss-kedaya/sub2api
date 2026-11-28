@@ -1,14 +1,43 @@
 package middleware
 
 import (
+	"context"
 	"log"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+type corsRequestPathContextKey struct{}
+
+func hasUnsafeCORSOriginChars(value string) bool {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return true
+		}
+	}
+	return false
+}
+
+// isSubsiteCrossOriginOAuthPath reports whether reqPath is strictly under the
+// cross-origin OAuth broker start prefix (/api/v1/auth/oauth/).
+func isSubsiteCrossOriginOAuthPath(reqPath string) bool {
+	if reqPath == "" || hasUnsafeCORSOriginChars(reqPath) || strings.Contains(reqPath, "..") {
+		return false
+	}
+	if !strings.HasPrefix(reqPath, "/api/v1/auth/oauth/") {
+		return false
+	}
+	cleaned := path.Clean(reqPath)
+	return strings.HasPrefix(cleaned, "/api/v1/auth/oauth/")
+}
 
 var corsWarningOnce sync.Once
 
@@ -37,6 +66,51 @@ var corsExposedHeaders = []string{
 
 // CORS 跨域中间件
 func CORS(cfg config.CORSConfig) gin.HandlerFunc {
+	return CORSWithDynamicOriginValidator(cfg, nil)
+}
+
+// SubsiteCORSOriginValidator returns a dynamic CORS origin validator that permits
+// HTTPS origins belonging to active verified subsites strictly on cross-origin OAuth
+// broker endpoints (/api/v1/auth/oauth/*) without exposing admin/user/ticket routes.
+func SubsiteCORSOriginValidator(subsiteService *service.SubsiteService) func(ctx context.Context, origin string) bool {
+	if subsiteService == nil {
+		return nil
+	}
+	return func(ctx context.Context, origin string) bool {
+		if hasUnsafeCORSOriginChars(origin) {
+			return false
+		}
+		if ctx != nil {
+			if reqPath, ok := ctx.Value(corsRequestPathContextKey{}).(string); ok {
+				if !isSubsiteCrossOriginOAuthPath(reqPath) {
+					return false
+				}
+			}
+		}
+		trimmed := strings.TrimSpace(origin)
+		if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n\\") {
+			return false
+		}
+		u, err := url.Parse(trimmed)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil ||
+			u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+			(u.Path != "" && u.Path != "/") {
+			return false
+		}
+		if port := u.Port(); port != "" && port != "443" {
+			return false
+		}
+		domain, err := service.NormalizeSubsiteDomain(u.Hostname())
+		if err != nil {
+			return false
+		}
+		return subsiteService.IsActiveDomain(ctx, domain)
+	}
+}
+
+// CORSWithDynamicOriginValidator creates the CORS middleware with an optional
+// dynamic origin check (e.g. active verified subsite custom domains).
+func CORSWithDynamicOriginValidator(cfg config.CORSConfig, dynamicValidator func(ctx context.Context, origin string) bool) gin.HandlerFunc {
 	allowedOrigins := normalizeOrigins(cfg.AllowedOrigins)
 	allowAll := false
 	for _, origin := range allowedOrigins {
@@ -52,7 +126,7 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 	allowCredentials := cfg.AllowCredentials
 
 	corsWarningOnce.Do(func() {
-		if len(allowedOrigins) == 0 {
+		if len(allowedOrigins) == 0 && dynamicValidator == nil {
 			log.Println("Warning: CORS allowed_origins not configured; cross-origin requests will be rejected.")
 		}
 		if wildcardWithSpecific {
@@ -89,10 +163,23 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 	exposeHeadersValue := strings.Join(corsExposedHeaders, ", ")
 
 	return func(c *gin.Context) {
-		origin := strings.TrimSpace(c.GetHeader("Origin"))
+		rawOrigin := c.GetHeader("Origin")
+		originUnsafe := hasUnsafeCORSOriginChars(rawOrigin)
+		origin := ""
+		if !originUnsafe {
+			origin = strings.TrimSpace(rawOrigin)
+		}
 		originAllowed := allowAll
 		if origin != "" && !allowAll {
 			_, originAllowed = allowedSet[origin]
+			if !originAllowed && dynamicValidator != nil {
+				reqPath := ""
+				if c.Request != nil && c.Request.URL != nil {
+					reqPath = c.Request.URL.Path
+				}
+				validatorCtx := context.WithValue(c.Request.Context(), corsRequestPathContextKey{}, reqPath)
+				originAllowed = dynamicValidator(validatorCtx, origin)
+			}
 		}
 
 		if originAllowed {

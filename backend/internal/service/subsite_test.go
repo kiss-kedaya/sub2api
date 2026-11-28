@@ -1,0 +1,762 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+type stubSubsiteRepo struct {
+	SubsiteRepository
+	mu                sync.Mutex
+	subsitesByID      map[int64]*Subsite
+	domainsByName     map[string]*SubsiteDomain
+	userSubsite       map[int64]*int64
+	lookupDomainCnt   int
+	lookupIDCnt       int
+	dailyNewUserCalls int64
+	bindBound         bool
+	bindErr           error
+}
+
+func newStubSubsiteRepo() *stubSubsiteRepo {
+	return &stubSubsiteRepo{
+		subsitesByID:  map[int64]*Subsite{},
+		domainsByName: map[string]*SubsiteDomain{},
+		userSubsite:   map[int64]*int64{},
+		bindBound:     true,
+	}
+}
+
+func (r *stubSubsiteRepo) GetTenantByDomain(_ context.Context, domain string) (*SubsiteTenant, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lookupDomainCnt++
+	d, ok := r.domainsByName[domain]
+	if !ok {
+		return nil, ErrSubsiteDomainNotFound
+	}
+	sub, ok := r.subsitesByID[d.SubsiteID]
+	if !ok {
+		return nil, ErrSubsiteNotFound
+	}
+	return sub.ToTenant(d.Domain, d.Status), nil
+}
+
+func (r *stubSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domainsByName {
+		if d.SubsiteID == subsiteID && d.Status == SubsiteDomainStatusActive {
+			return d.Domain, nil
+		}
+	}
+	return "", ErrSubsiteDomainNotFound
+}
+
+func (r *stubSubsiteRepo) GetDomainByName(_ context.Context, domain string) (*SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.domainsByName[domain]
+	if !ok {
+		return nil, ErrSubsiteDomainNotFound
+	}
+	dCopy := *d
+	return &dCopy, nil
+}
+
+func (r *stubSubsiteRepo) IncrementDailyNewUsers(_ context.Context, _ int64, _ time.Time, delta int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dailyNewUserCalls += delta
+	return nil
+}
+
+func (r *stubSubsiteRepo) UpdateSubsiteStatus(_ context.Context, id int64, status string, _ *int64, _ *string) (*Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sub, ok := r.subsitesByID[id]
+	if !ok {
+		return nil, ErrSubsiteNotFound
+	}
+	sub.Status = status
+	cp := *sub
+	return &cp, nil
+}
+
+func (r *stubSubsiteRepo) GetDomainByID(_ context.Context, domainID int64) (*SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domainsByName {
+		if d.ID == domainID {
+			cp := *d
+			return &cp, nil
+		}
+	}
+	return nil, ErrSubsiteDomainNotFound
+}
+
+func (r *stubSubsiteRepo) UpdateDomainDNSVerified(_ context.Context, domainID int64, verifiedAt time.Time, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domainsByName {
+		if d.ID == domainID {
+			t := verifiedAt
+			d.DNSVerifiedAt = &t
+			d.Status = status
+			return nil
+		}
+	}
+	return ErrSubsiteDomainNotFound
+}
+
+func (r *stubSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domainsByName {
+		if d.ID == domainID {
+			t := checkedAt
+			d.CertStatus = certStatus
+			d.CertLastError = lastError
+			d.CertCheckedAt = &t
+			d.Status = status
+			return nil
+		}
+	}
+	return ErrSubsiteDomainNotFound
+}
+
+func (r *stubSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domainsByName {
+		if d.SubsiteID == subsiteID {
+			d.IsPrimary = d.ID == domainID
+		}
+	}
+	return nil
+}
+
+func (r *stubSubsiteRepo) GetDomainWithSubsiteByDomain(_ context.Context, domain string) (*SubsiteDomain, *Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lookupDomainCnt++
+	d, ok := r.domainsByName[domain]
+	if !ok {
+		return nil, nil, ErrSubsiteDomainNotFound
+	}
+	sub, ok := r.subsitesByID[d.SubsiteID]
+	if !ok {
+		return nil, nil, ErrSubsiteNotFound
+	}
+	dCopy := *d
+	sCopy := *sub
+	return &dCopy, &sCopy, nil
+}
+
+func (r *stubSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lookupIDCnt++
+	sub, ok := r.subsitesByID[id]
+	if !ok {
+		return nil, ErrSubsiteNotFound
+	}
+	sCopy := *sub
+	return &sCopy, nil
+}
+
+func (r *stubSubsiteRepo) ListDomainsBySubsiteID(_ context.Context, subsiteID int64) ([]SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []SubsiteDomain
+	for _, d := range r.domainsByName {
+		if d.SubsiteID == subsiteID {
+			out = append(out, *d)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubSubsiteRepo) GetUserSubsiteID(_ context.Context, userID int64) (*int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.userSubsite[userID]
+	if !ok || id == nil {
+		return nil, nil
+	}
+	v := *id
+	return &v, nil
+}
+
+func (r *stubSubsiteRepo) BindUserSubsiteIfEmpty(_ context.Context, userID, subsiteID int64) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.bindErr != nil {
+		return false, r.bindErr
+	}
+	if !r.bindBound {
+		return false, nil
+	}
+	if existing, ok := r.userSubsite[userID]; ok && existing != nil {
+		return false, nil
+	}
+	v := subsiteID
+	r.userSubsite[userID] = &v
+	return true, nil
+}
+
+type stubSubsiteDNSResolver struct {
+	txtRecords map[string][]string
+	cname      map[string]string
+	err        error
+}
+
+func (d *stubSubsiteDNSResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.txtRecords[strings.ToLower(strings.TrimSuffix(name, "."))], nil
+}
+
+func (d *stubSubsiteDNSResolver) LookupCNAME(_ context.Context, host string) (string, error) {
+	if d.err != nil {
+		return "", d.err
+	}
+	return d.cname[strings.ToLower(strings.TrimSuffix(host, "."))], nil
+}
+
+type stubSubsiteTLSRateLimiter struct {
+	allowed bool
+	err     error
+	calls   int
+}
+
+func (l *stubSubsiteTLSRateLimiter) AllowTLSAsk(_ context.Context, _ string, _, _ int) (bool, error) {
+	l.calls++
+	if l.err != nil {
+		return false, l.err
+	}
+	return l.allowed, nil
+}
+
+type memSubsiteTicketStore struct {
+	mu      sync.Mutex
+	tickets map[string]*SubsiteOAuthTicket
+}
+
+func newMemSubsiteTicketStore() *memSubsiteTicketStore {
+	return &memSubsiteTicketStore{tickets: map[string]*SubsiteOAuthTicket{}}
+}
+
+func (s *memSubsiteTicketStore) StoreSubsiteOAuthTicket(_ context.Context, hash string, ticket *SubsiteOAuthTicket, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *ticket
+	s.tickets[hash] = &cp
+	return nil
+}
+
+func (s *memSubsiteTicketStore) ConsumeSubsiteOAuthTicket(_ context.Context, hash string) (*SubsiteOAuthTicket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tickets[hash]
+	if !ok {
+		return nil, ErrSubsiteOAuthTicketInvalid
+	}
+	delete(s.tickets, hash)
+	cp := *t
+	return &cp, nil
+}
+
+type stubAffiliateBinder struct {
+	calls [][2]int64
+}
+
+func (b *stubAffiliateBinder) BindInviterIfEmpty(_ context.Context, userID, inviterID int64) (bool, error) {
+	b.calls = append(b.calls, [2]int64{userID, inviterID})
+	return true, nil
+}
+
+func TestNormalizeSubsiteDomain(t *testing.T) {
+	t.Run("accepts valid domains and IDN punycode", func(t *testing.T) {
+		got, err := NormalizeSubsiteDomain("  API.Sub-Site.Example.COM. ")
+		require.NoError(t, err)
+		require.Equal(t, "api.sub-site.example.com", got)
+
+		idn, err := NormalizeSubsiteDomain("测试.example.com")
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(idn, "xn--"))
+		require.True(t, strings.HasSuffix(idn, ".example.com"))
+	})
+
+	t.Run("rejects malformed domains, wildcards, internal hosts, and IP/non-canonical IPv4 literals", func(t *testing.T) {
+		bad := []string{
+			"",
+			"localhost",
+			"foo.localhost",
+			"api.internal",
+			"app.local",
+			"*.example.com",
+			"https://sub.example.com",
+			"sub.example.com:443",
+			"sub.example.com/path",
+			"sub.example.com\r\n",
+			"sub\\example.com",
+			"127.0.0.1",
+			"8.8.8.8",
+			"::1",
+			"[::1]",
+			"127.1",
+			"2130706433",
+			"0x7f000001",
+			"0177.0.0.1",
+			"0xa9fea9fe",
+			"-bad.example.com",
+			"bad-.example.com",
+		}
+		for _, raw := range bad {
+			_, err := NormalizeSubsiteDomain(raw)
+			require.Error(t, err, "expected domain %q to be rejected", raw)
+		}
+	})
+}
+
+func TestSanitizeSubsiteBrandURL(t *testing.T) {
+	got, err := SanitizeSubsiteBrandURL("", true)
+	require.NoError(t, err)
+	require.Equal(t, "", got)
+
+	got, err = SanitizeSubsiteBrandURL("https://cdn.example.com/assets/logo.png", true)
+	require.NoError(t, err)
+	require.Equal(t, "https://cdn.example.com/assets/logo.png", got)
+
+	bad := []string{
+		"http://cdn.example.com/logo.png",
+		"javascript:alert(1)",
+		"data:image/png;base64,AAAA",
+		"https://cdn.example.com/logo.svg",
+		"https://cdn.example.com/logo.svgz",
+		"https://cdn.example.com/image?format=svg",
+		"https://user:pass@cdn.example.com/logo.png",
+		"https://127.0.0.1/logo.png",
+		"https://169.254.169.254/latest/meta-data",
+		"https://127.1/logo.png",
+		"https://0xa9fea9fe/logo.png",
+		"https://localhost/logo.png",
+		"https://cdn.example.com/logo.png\r\nX-Injected: 1",
+		"https://cdn.example.com\\evil.com/logo.png",
+	}
+	for _, raw := range bad {
+		_, err := SanitizeSubsiteBrandURL(raw, true)
+		require.Error(t, err, "expected brand url %q to be rejected", raw)
+	}
+}
+
+func TestSubsiteService_CheckTLSAsk_FourGates(t *testing.T) {
+	ctx := context.Background()
+	verifiedAt := time.Now().UTC()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[10] = &Subsite{ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive, SiteName: "Alpha"}
+	repo.subsitesByID[11] = &Subsite{ID: 11, OwnerUserID: 101, Status: SubsiteStatusSuspended, SiteName: "Suspended"}
+	repo.domainsByName["ok.example.com"] = &SubsiteDomain{
+		ID: 1, SubsiteID: 10, Domain: "ok.example.com", Status: SubsiteDomainStatusDNSVerified, VerifyToken: "tok-ok-123", DNSVerifiedAt: &verifiedAt,
+	}
+	repo.domainsByName["pending.example.com"] = &SubsiteDomain{
+		ID: 2, SubsiteID: 10, Domain: "pending.example.com", Status: SubsiteDomainStatusPendingDNS, VerifyToken: "tok-pend",
+	}
+	repo.domainsByName["susp.example.com"] = &SubsiteDomain{
+		ID: 3, SubsiteID: 11, Domain: "susp.example.com", Status: SubsiteDomainStatusActive, VerifyToken: "tok-susp", DNSVerifiedAt: &verifiedAt,
+	}
+	repo.domainsByName["cname.example.com"] = &SubsiteDomain{
+		ID: 4, SubsiteID: 10, Domain: "cname.example.com", Status: SubsiteDomainStatusActive, VerifyToken: "tok-cname", DNSVerifiedAt: &verifiedAt,
+	}
+	repo.domainsByName["unverified-ts.example.com"] = &SubsiteDomain{
+		ID: 5, SubsiteID: 10, Domain: "unverified-ts.example.com", Status: SubsiteDomainStatusDNSVerified, VerifyToken: "tok-ok-123", DNSVerifiedAt: nil,
+	}
+
+	dns := &stubSubsiteDNSResolver{
+		txtRecords: map[string][]string{
+			"_kedaya-verify.ok.example.com": {"tok-ok-123"},
+		},
+		cname: map[string]string{
+			"cname.example.com": "edge.cname.example.com.",
+		},
+	}
+	limiter := &stubSubsiteTLSRateLimiter{allowed: true}
+	cfg := &config.Config{
+		Subsite: config.SubsiteConfig{
+			CnameTarget:                "edge.cname.example.com",
+			ReservedDomains:            []string{"main.example.com"},
+			TLSCertRatePerDomainPerDay: 5,
+			TLSCertGlobalPerMinute:     10,
+		},
+	}
+	svc := NewSubsiteService(repo, cfg, nil, nil, limiter, nil)
+	svc.SetDNSResolver(dns)
+
+	// Gate 1: invalid & reserved domains denied immediately (including subdomains of CnameTarget)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "127.0.0.1"), ErrSubsiteTLSAskDenied)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "main.example.com"), ErrSubsiteTLSAskDenied)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "sub.main.example.com"), ErrSubsiteTLSAskDenied)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "evil.edge.cname.example.com"), ErrSubsiteTLSAskDenied)
+
+	// Gate 2: missing / pending_dns / suspended subsite / missing dns_verified_at denied
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "unknown.example.com"), ErrSubsiteTLSAskDenied)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "pending.example.com"), ErrSubsiteTLSAskDenied)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "susp.example.com"), ErrSubsiteTLSAskDenied)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "unverified-ts.example.com"), ErrSubsiteTLSAskDenied)
+
+	// Gate 3 + Gate 4 pass: TXT match & CNAME match
+	require.NoError(t, svc.CheckTLSAsk(ctx, "OK.EXAMPLE.COM."))
+	require.NoError(t, svc.CheckTLSAsk(ctx, "cname.example.com"))
+
+	// Gate 3 fail: DNS TXT mismatch
+	dns.txtRecords["_kedaya-verify.ok.example.com"] = []string{"wrong-token"}
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "ok.example.com"), ErrSubsiteTLSAskDenied)
+	dns.txtRecords["_kedaya-verify.ok.example.com"] = []string{"tok-ok-123"}
+
+	// Gate 4 fail: rate limit exceeded, Redis error fail-closed, AND nil limiter fail-closed
+	limiter.allowed = false
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "ok.example.com"), ErrSubsiteTLSAskDenied)
+	limiter.allowed = true
+	limiter.err = errors.New("redis down")
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "ok.example.com"), ErrSubsiteTLSAskDenied)
+
+	nilLimiterSvc := NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+	nilLimiterSvc.SetDNSResolver(dns)
+	require.ErrorIs(t, nilLimiterSvc.CheckTLSAsk(ctx, "ok.example.com"), ErrSubsiteTLSAskDenied)
+}
+
+func TestSubsiteService_ApprovePromotesVerifiedDomainsAndPreservesActiveCert(t *testing.T) {
+	ctx := context.Background()
+	verifiedAt := time.Now().UTC()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[80] = &Subsite{ID: 80, OwnerUserID: 800, Status: SubsiteStatusPending, SiteName: "PendingSub"}
+	repo.domainsByName["pre.example.com"] = &SubsiteDomain{
+		ID: 801, SubsiteID: 80, Domain: "pre.example.com",
+		Status: SubsiteDomainStatusDNSVerified, CertStatus: SubsiteCertStatusPendingDNS,
+		VerifyToken: "tok-801", DNSVerifiedAt: &verifiedAt,
+	}
+	dns := &stubSubsiteDNSResolver{
+		txtRecords: map[string][]string{"_kedaya-verify.pre.example.com": {"tok-801"}},
+	}
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	svc.SetDNSResolver(dns)
+
+	// Approving subsite promotes dns_verified domain -> active + primary so middleware recognizes it immediately
+	sub, err := svc.ApproveSubsite(ctx, 80, 1, "approved")
+	require.NoError(t, err)
+	require.Equal(t, SubsiteStatusActive, sub.Status)
+
+	tenant, err := svc.ResolveActiveTenantByDomain(ctx, "pre.example.com")
+	require.NoError(t, err)
+	require.True(t, tenant.IsActive())
+	require.True(t, repo.domainsByName["pre.example.com"].IsPrimary)
+	require.Equal(t, SubsiteCertStatusPendingCert, repo.domainsByName["pre.example.com"].CertStatus)
+
+	// Re-running VerifyDomainDNS on an already cert_status=active domain must NOT downgrade cert_status
+	repo.domainsByName["pre.example.com"].CertStatus = SubsiteCertStatusActive
+	updated, method, err := svc.VerifyDomainDNS(ctx, 80, 801)
+	require.NoError(t, err)
+	require.Equal(t, "txt", method)
+	require.Equal(t, SubsiteCertStatusActive, updated.CertStatus)
+}
+
+func TestPaymentOrderSubsiteID_NeverPoachesMainUserAndOAuthCountsNewUsers(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(50)
+	tenantCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID: subID, OwnerUserID: 500, Status: SubsiteStatusActive, Domain: "pay.example.com", DomainStatus: SubsiteDomainStatusActive,
+	})
+
+	// Main-site user browsing a subsite host must NOT have their order tagged to that subsite
+	mainUser := &User{ID: 1, SubsiteID: nil}
+	require.Nil(t, resolvePaymentOrderSubsiteID(tenantCtx, mainUser))
+
+	// Subsite user paying from main site keeps their attributed subsite_id on the order
+	subUser := &User{ID: 2, SubsiteID: &subID}
+	gotSubID := resolvePaymentOrderSubsiteID(ctx, subUser)
+	require.NotNil(t, gotSubID)
+	require.Equal(t, subID, *gotSubID)
+
+	// OAuth new-user registration increments daily new_users even when users.subsite_id was persisted during Create
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[subID] = &Subsite{ID: subID, OwnerUserID: 500, Status: SubsiteStatusActive}
+	binder := &stubAffiliateBinder{}
+	subSvc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, binder)
+	authSvc := &AuthService{subsiteService: subSvc}
+
+	newOAuthUser := &User{ID: 777, SubsiteID: &subID}
+	authSvc.bindOAuthAffiliate(tenantCtx, newOAuthUser, "")
+	require.Equal(t, int64(1), repo.dailyNewUserCalls)
+	require.Len(t, binder.calls, 1)
+	require.Equal(t, [2]int64{777, 500}, binder.calls[0])
+}
+
+func TestSubsiteService_CacheNegativeCachingAndInvalidation(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[20] = &Subsite{ID: 20, OwnerUserID: 200, Status: SubsiteStatusActive, SiteName: "Beta"}
+	repo.domainsByName["beta.example.com"] = &SubsiteDomain{ID: 1, SubsiteID: 20, Domain: "beta.example.com", Status: SubsiteDomainStatusActive}
+
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	invalidated := 0
+	svc.OnInvalidate(func() { invalidated++ })
+
+	// Positive cache hit
+	t1, found, err := svc.ResolveTenantForMiddleware(ctx, "beta.example.com")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, int64(20), t1.ID)
+
+	t2, found, err := svc.ResolveTenantForMiddleware(ctx, "BETA.EXAMPLE.COM")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, int64(20), t2.ID)
+	require.Equal(t, 1, repo.lookupDomainCnt)
+
+	// Negative cache hit
+	_, found, err = svc.ResolveTenantForMiddleware(ctx, "missing.example.com")
+	require.NoError(t, err)
+	require.False(t, found)
+	_, found, err = svc.ResolveTenantForMiddleware(ctx, "missing.example.com")
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Equal(t, 2, repo.lookupDomainCnt)
+
+	// Invalidation clears cache and triggers listener
+	svc.InvalidateLocalCaches()
+	require.Equal(t, 1, invalidated)
+	_, found, err = svc.ResolveTenantForMiddleware(ctx, "beta.example.com")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, 3, repo.lookupDomainCnt)
+}
+
+func TestSubsiteOAuthBrokerService_SingleUseAndDomainBinding(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[30] = &Subsite{ID: 30, OwnerUserID: 300, Status: SubsiteStatusActive, SiteName: "Gamma"}
+	repo.domainsByName["gamma.example.com"] = &SubsiteDomain{ID: 1, SubsiteID: 30, Domain: "gamma.example.com", Status: SubsiteDomainStatusActive}
+	repo.subsitesByID[31] = &Subsite{ID: 31, OwnerUserID: 301, Status: SubsiteStatusActive, SiteName: "Delta"}
+	repo.domainsByName["delta.example.com"] = &SubsiteDomain{ID: 2, SubsiteID: 31, Domain: "delta.example.com", Status: SubsiteDomainStatusActive}
+
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	store := newMemSubsiteTicketStore()
+	broker := NewSubsiteOAuthBrokerService(store, svc)
+
+	// 1. Happy path + open-redirect sanitization
+	ticket, err := broker.IssueTicket(ctx, 999, 30, "gamma.example.com", "https://evil.example.com/phish", "github")
+	require.NoError(t, err)
+	require.NotEmpty(t, ticket)
+
+	consumed, err := broker.ConsumeTicket(ctx, ticket, "gamma.example.com")
+	require.NoError(t, err)
+	require.Equal(t, int64(999), consumed.UserID)
+	require.Equal(t, int64(30), consumed.SubsiteID)
+	require.Equal(t, "gamma.example.com", consumed.Domain)
+	require.Equal(t, "/dashboard", consumed.RedirectTo)
+
+	// 2. Replay attack fails
+	_, err = broker.ConsumeTicket(ctx, ticket, "gamma.example.com")
+	require.ErrorIs(t, err, ErrSubsiteOAuthTicketInvalid)
+
+	// 3. Cross-domain theft fails AND consumes/destroys ticket
+	ticket2, err := broker.IssueTicket(ctx, 999, 30, "gamma.example.com", "/keys", "google")
+	require.NoError(t, err)
+	_, err = broker.ConsumeTicket(ctx, ticket2, "delta.example.com")
+	require.ErrorIs(t, err, ErrSubsiteOAuthTicketInvalid)
+	_, err = broker.ConsumeTicket(ctx, ticket2, "gamma.example.com")
+	require.ErrorIs(t, err, ErrSubsiteOAuthTicketInvalid)
+}
+
+func TestSubsiteService_BindUserToSubsiteIfEmpty(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[40] = &Subsite{ID: 40, OwnerUserID: 400, Status: SubsiteStatusActive}
+	repo.subsitesByID[41] = &Subsite{ID: 41, OwnerUserID: 401, Status: SubsiteStatusActive}
+	binder := &stubAffiliateBinder{}
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, binder)
+
+	// Regular user binds subsite and owner as affiliate inviter
+	bound, err := svc.BindUserToSubsiteIfEmpty(ctx, 501, 40)
+	require.NoError(t, err)
+	require.True(t, bound)
+	require.Len(t, binder.calls, 1)
+	require.Equal(t, [2]int64{501, 400}, binder.calls[0])
+
+	// Re-binding existing user must NOT steal attribution or re-bind inviter
+	bound, err = svc.BindUserToSubsiteIfEmpty(ctx, 501, 41)
+	require.NoError(t, err)
+	require.False(t, bound)
+	require.Len(t, binder.calls, 1)
+	require.Equal(t, int64(40), *repo.userSubsite[501])
+
+	// Owner self-binding skips self-bind & self-invite
+	bound, err = svc.BindUserToSubsiteIfEmpty(ctx, 400, 40)
+	require.NoError(t, err)
+	require.False(t, bound)
+	require.Len(t, binder.calls, 1)
+}
+
+type stubTurnstileVerifier struct {
+	resp *TurnstileVerifyResponse
+}
+
+func (v *stubTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*TurnstileVerifyResponse, error) {
+	return v.resp, nil
+}
+
+type stubActiveDomainChecker map[string]bool
+
+func (m stubActiveDomainChecker) IsActiveDomain(_ context.Context, domain string) bool {
+	return m[domain]
+}
+
+func TestTurnstileService_SubsiteHostnameValidation(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{Server: config.ServerConfig{FrontendURL: "https://main.example.com"}}
+	settingSvc := NewSettingService(nil, cfg)
+
+	verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
+	svc := NewTurnstileService(settingSvc, verifier)
+	svc.SetSubsiteDomainChecker(stubActiveDomainChecker{"sub.example.com": true})
+
+	// Empty hostname allowed for legacy mock compatibility
+	require.NoError(t, svc.validateVerifiedHostname(ctx, ""))
+	// Main host allowed
+	require.NoError(t, svc.validateVerifiedHostname(ctx, "main.example.com"))
+	// Active subsite host allowed
+	require.NoError(t, svc.validateVerifiedHostname(ctx, "SUB.EXAMPLE.COM."))
+	// Unknown attacker host rejected
+	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "evil.example.com"), ErrTurnstileVerificationFailed)
+	// Control chars rejected
+	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "sub.example.com\r\n"), ErrTurnstileVerificationFailed)
+}
+
+func TestAnnouncementVisibleForUser_SubsiteIsolation(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(10)
+	subB := int64(20)
+
+	mainOnly := Announcement{ID: 1, Status: AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: false}
+	mainBroadcast := Announcement{ID: 2, Status: AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: true}
+	subAAnn := Announcement{ID: 3, Status: AnnouncementStatusActive, SubsiteID: &subA}
+	subBAnn := Announcement{ID: 4, Status: AnnouncementStatusActive, SubsiteID: &subB}
+
+	mainUser := &User{ID: 1, SubsiteID: nil}
+	subAUser := &User{ID: 2, SubsiteID: &subA}
+
+	// Main user sees main announcements only, never subsite announcements
+	require.True(t, announcementVisibleForUserSubsite(ctx, mainUser, mainOnly))
+	require.True(t, announcementVisibleForUserSubsite(ctx, mainUser, mainBroadcast))
+	require.False(t, announcementVisibleForUserSubsite(ctx, mainUser, subAAnn))
+	require.False(t, announcementVisibleForUserSubsite(ctx, mainUser, subBAnn))
+
+	// Subsite A user sees subsite A + main broadcast, never main-only or subsite B
+	require.False(t, announcementVisibleForUserSubsite(ctx, subAUser, mainOnly))
+	require.True(t, announcementVisibleForUserSubsite(ctx, subAUser, mainBroadcast))
+	require.True(t, announcementVisibleForUserSubsite(ctx, subAUser, subAAnn))
+	require.False(t, announcementVisibleForUserSubsite(ctx, subAUser, subBAnn))
+
+	// Request arriving under Subsite B tenant context enforces Subsite B isolation
+	ctxSubB := WithSubsiteTenant(ctx, &SubsiteTenant{ID: subB, Status: SubsiteStatusActive, Domain: "b.example.com", DomainStatus: SubsiteDomainStatusActive})
+	require.False(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, mainOnly))
+	require.True(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, mainBroadcast))
+	require.False(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, subAAnn))
+	require.True(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, subBAnn))
+}
+
+func TestPaymentService_TryCanonicalizeActiveSubsiteReturnURL(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[50] = &Subsite{ID: 50, OwnerUserID: 500, Status: SubsiteStatusActive, SiteName: "PaySub"}
+	repo.domainsByName["pay.example.com"] = &SubsiteDomain{ID: 1, SubsiteID: 50, Domain: "pay.example.com", Status: SubsiteDomainStatusActive}
+	subSvc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+
+	paySvc := &PaymentService{}
+	paySvc.SetSubsiteService(subSvc)
+
+	subID := int64(50)
+	otherSubID := int64(99)
+	subUser := &User{ID: 1, SubsiteID: &subID}
+	otherUser := &User{ID: 2, SubsiteID: &otherSubID}
+
+	// Valid HTTPS subsite return URL for matching user's subsite
+	got, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result", subUser)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.Equal(t, "https://pay.example.com/payment/result", got)
+
+	// Valid via request tenant context
+	tenantCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 50, Status: SubsiteStatusActive, Domain: "pay.example.com", DomainStatus: SubsiteDomainStatusActive})
+	got, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(tenantCtx, "https://PAY.EXAMPLE.COM/payment/result", otherUser)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.Equal(t, "https://pay.example.com/payment/result", got)
+
+	// HTTP downgrade rejected (not matched)
+	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "http://pay.example.com/payment/result", subUser)
+	require.NoError(t, err)
+	require.False(t, matched)
+
+	// Other subsite / unattributed user cannot bounce to another subsite
+	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result", otherUser)
+	require.NoError(t, err)
+	require.False(t, matched)
+
+	// Control chars & backslashes return explicit 400 error
+	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result\r\n", subUser)
+	require.Error(t, err)
+	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com\\evil.com/payment/result", subUser)
+	require.Error(t, err)
+
+	// Query params rejected
+	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result?next=https://evil.com", subUser)
+	require.Error(t, err)
+}
+
+func TestNotificationEmailService_SubsiteBrandingResolution(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	subID := int64(60)
+	repo.subsitesByID[60] = &Subsite{ID: 60, OwnerUserID: 600, Status: SubsiteStatusActive, SiteName: "BrandSub"}
+	repo.domainsByName["mail.example.com"] = &SubsiteDomain{ID: 1, SubsiteID: 60, Domain: "mail.example.com", Status: SubsiteDomainStatusActive, IsPrimary: true}
+	repo.userSubsite[701] = &subID
+
+	subSvc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	emailSvc := &NotificationEmailService{}
+	emailSvc.SetSubsiteService(subSvc)
+
+	siteName, origin := emailSvc.resolveSubsiteEmailBrand(ctx, 701)
+	require.Equal(t, "BrandSub", siteName)
+	require.Equal(t, "https://mail.example.com", origin)
+
+	// Main user gets empty override (falls back to main site)
+	siteName, origin = emailSvc.resolveSubsiteEmailBrand(ctx, 702)
+	require.Equal(t, "", siteName)
+	require.Equal(t, "", origin)
+
+	// URL rewrite helper replaces main-site origin cleanly without touching external hosts
+	require.Equal(t,
+		"https://mail.example.com/purchase?tab=balance",
+		rewriteURLOriginForSubsite("https://main.example.com/purchase?tab=balance", "https://main.example.com", "https://mail.example.com"),
+	)
+	require.Equal(t,
+		"https://mail.example.com/tickets/42",
+		rewriteURLOriginForSubsite("/tickets/42", "https://main.example.com", "https://mail.example.com"),
+	)
+	require.Equal(t,
+		"https://other.example.com/external",
+		rewriteURLOriginForSubsite("https://other.example.com/external", "https://main.example.com", "https://mail.example.com"),
+	)
+}

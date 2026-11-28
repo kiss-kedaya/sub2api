@@ -1,0 +1,507 @@
+//go:build unit
+
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type fakeConsoleSubsiteRepo struct {
+	service.SubsiteRepository
+	mu           sync.Mutex
+	subsites     map[int64]*service.Subsite
+	domains      map[int64]*service.SubsiteDomain
+	distGroups   []service.SubsiteDistributableGroup
+	groupConfigs map[int64]service.SubsiteGroupConfig
+	subUsers     map[int64]*service.SubsiteUserSummary
+	wallets      map[int64]*service.SubsiteWallet
+	redeemCodes  []service.SubsiteRedeemCodeSummary
+	auditLogs    []service.SubsiteAuditLog
+	issuedCodes  []service.RedeemCode
+	summary      *service.SubsiteDashboardSummary
+	dailyTrend   []service.SubsiteUsageDaily
+	openTickets  int64
+	nextDomainID int64
+}
+
+func (r *fakeConsoleSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.subsites[id]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
+func (r *fakeConsoleSubsiteRepo) EnsureWallet(_ context.Context, subsiteID int64) (*service.SubsiteWallet, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if w, ok := r.wallets[subsiteID]; ok {
+		cp := *w
+		return &cp, nil
+	}
+	w := &service.SubsiteWallet{SubsiteID: subsiteID}
+	r.wallets[subsiteID] = w
+	cp := *w
+	return &cp, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) GetWalletBySubsiteID(ctx context.Context, subsiteID int64) (*service.SubsiteWallet, error) {
+	return r.EnsureWallet(ctx, subsiteID)
+}
+
+func (r *fakeConsoleSubsiteRepo) GetDashboardSummary(_ context.Context, subsiteID int64, _ time.Time) (*service.SubsiteDashboardSummary, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.summary != nil {
+		cp := *r.summary
+		return &cp, nil
+	}
+	return &service.SubsiteDashboardSummary{SubsiteID: subsiteID}, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) QueryUsageDaily(_ context.Context, _ int64, _, _ time.Time) ([]service.SubsiteUsageDaily, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]service.SubsiteUsageDaily(nil), r.dailyTrend...), nil
+}
+
+func (r *fakeConsoleSubsiteRepo) ListDomainsBySubsiteID(_ context.Context, subsiteID int64) ([]service.SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []service.SubsiteDomain
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID {
+			out = append(out, *d)
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) GetDomainByID(_ context.Context, id int64) (*service.SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[id]; ok {
+		cp := *d
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteDomainNotFound
+}
+
+func (r *fakeConsoleSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID && d.Status == service.SubsiteDomainStatusActive {
+			return d.Domain, nil
+		}
+	}
+	return "", service.ErrSubsiteDomainNotFound
+}
+
+func (r *fakeConsoleSubsiteRepo) UpdateDomainDNSVerified(_ context.Context, domainID int64, verifiedAt time.Time, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[domainID]; ok {
+		t := verifiedAt
+		d.DNSVerifiedAt = &t
+		d.Status = status
+	}
+	return nil
+}
+
+func (r *fakeConsoleSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[domainID]; ok {
+		t := checkedAt
+		d.CertStatus = certStatus
+		d.CertLastError = lastError
+		d.CertCheckedAt = &t
+		d.Status = status
+	}
+	return nil
+}
+
+func (r *fakeConsoleSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID {
+			d.IsPrimary = d.ID == domainID
+		}
+	}
+	return nil
+}
+
+func (r *fakeConsoleSubsiteRepo) ListEnabledGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteGroupConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []service.SubsiteGroupConfig
+	for _, cfg := range r.groupConfigs {
+		if cfg.Enabled {
+			out = append(out, cfg)
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteGroupConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]service.SubsiteGroupConfig, 0, len(r.groupConfigs))
+	for _, cfg := range r.groupConfigs {
+		out = append(out, cfg)
+	}
+	return out, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) ListDistributableGroups(_ context.Context) ([]service.SubsiteDistributableGroup, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]service.SubsiteDistributableGroup(nil), r.distGroups...), nil
+}
+
+func (r *fakeConsoleSubsiteRepo) UpsertGroupConfig(_ context.Context, cfg *service.SubsiteGroupConfig) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.groupConfigs == nil {
+		r.groupConfigs = map[int64]service.SubsiteGroupConfig{}
+	}
+	cfg.UpdatedAt = time.Now().UTC()
+	r.groupConfigs[cfg.GroupID] = *cfg
+	return nil
+}
+
+func (r *fakeConsoleSubsiteRepo) CountOpenSubsiteTickets(_ context.Context, _ int64) (int64, error) {
+	return r.openTickets, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) GetSubsiteUserByID(_ context.Context, subsiteID, userID int64) (*service.SubsiteUserSummary, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	u, ok := r.subUsers[userID]
+	if !ok || u.SubsiteID != subsiteID {
+		return nil, service.ErrSubsiteUserNotMember
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) CreateAuditLog(_ context.Context, entry *service.SubsiteAuditLog) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.auditLogs = append(r.auditLogs, *entry)
+	return nil
+}
+
+func (r *fakeConsoleSubsiteRepo) IssueSubsiteRedeemCodesAtomic(_ context.Context, input service.SubsiteIssueRedeemCodesInput) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range input.Codes {
+		input.Codes[i].ID = int64(i + 1)
+		input.Codes[i].CreatedAt = time.Now().UTC()
+		r.issuedCodes = append(r.issuedCodes, input.Codes[i])
+		prefix := input.Codes[i].Code
+		if len(prefix) > 8 {
+			prefix = prefix[:8]
+		}
+		r.redeemCodes = append(r.redeemCodes, service.SubsiteRedeemCodeSummary{
+			ID:         input.Codes[i].ID,
+			CodePrefix: prefix,
+			Value:      input.Codes[i].Value,
+			Status:     service.StatusUnused,
+			SubsiteID:  input.SubsiteID,
+			CreatedAt:  input.Codes[i].CreatedAt,
+		})
+	}
+	return nil
+}
+
+func (r *fakeConsoleSubsiteRepo) ListSubsiteRedeemCodes(_ context.Context, _ int64, filter service.SubsiteRedeemCodeFilter) ([]service.SubsiteRedeemCodeSummary, *pagination.PaginationResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]service.SubsiteRedeemCodeSummary(nil), r.redeemCodes...), &pagination.PaginationResult{
+		Total: int64(len(r.redeemCodes)), Page: filter.Page, PageSize: filter.PageSize, Pages: 1,
+	}, nil
+}
+
+type fakeConsoleUserRepo struct {
+	service.UserRepository
+	users map[int64]*service.User
+}
+
+func (r *fakeConsoleUserRepo) GetByID(_ context.Context, id int64) (*service.User, error) {
+	if u, ok := r.users[id]; ok {
+		cp := *u
+		return &cp, nil
+	}
+	return nil, service.ErrUserNotFound
+}
+
+func (r *fakeConsoleUserRepo) Update(_ context.Context, user *service.User, fields service.UserUpdateFields) error {
+	existing, ok := r.users[user.ID]
+	if !ok {
+		return service.ErrUserNotFound
+	}
+	if fields.PasswordHash {
+		existing.PasswordHash = user.PasswordHash
+	}
+	return nil
+}
+
+type fakeConsoleAPIKeyRepo struct {
+	service.APIKeyRepository
+	keys map[int64][]service.APIKey
+}
+
+func (r *fakeConsoleAPIKeyRepo) ListByUserID(_ context.Context, userID int64, params pagination.PaginationParams, _ service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
+	items := append([]service.APIKey(nil), r.keys[userID]...)
+	return items, &pagination.PaginationResult{Total: int64(len(items)), Page: params.Page, PageSize: params.PageSize, Pages: 1}, nil
+}
+
+type fakeConsoleAnnouncementRepo struct {
+	service.AnnouncementRepository
+	items map[int64]*service.Announcement
+}
+
+func (r *fakeConsoleAnnouncementRepo) GetByID(_ context.Context, id int64) (*service.Announcement, error) {
+	if a, ok := r.items[id]; ok {
+		cp := *a
+		return &cp, nil
+	}
+	return nil, service.ErrAnnouncementNotFound
+}
+
+func (r *fakeConsoleAnnouncementRepo) Delete(_ context.Context, id int64) error {
+	delete(r.items, id)
+	return nil
+}
+
+type fakeConsoleDNSResolver struct {
+	txt map[string][]string
+}
+
+func (d *fakeConsoleDNSResolver) LookupTXT(_ context.Context, host string) ([]string, error) {
+	return d.txt[host], nil
+}
+
+func (d *fakeConsoleDNSResolver) LookupCNAME(_ context.Context, _ string) (string, error) {
+	return "", nil
+}
+
+func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsite) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/subsite-admin", func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: subsite.OwnerUserID})
+		c.Set(middleware2.ContextKeySubsiteOwnerSubsite, subsite)
+		c.Next()
+	})
+	g.GET("/overview", h.GetOverview)
+	g.POST("/domains/:id/verify-dns", h.VerifyDomainDNS)
+	g.PUT("/groups/:group_id", h.UpdateGroup)
+	g.GET("/users/:id/api-keys", h.ListUserAPIKeys)
+	g.POST("/users/:id/reset-password", h.ResetUserPassword)
+	g.GET("/redeem-codes", h.ListRedeemCodes)
+	g.POST("/redeem-codes", h.CreateRedeemCodes)
+	g.DELETE("/announcements/:id", h.DeleteAnnouncement)
+	return r
+}
+
+func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPasswordReset(t *testing.T) {
+	subID := int64(10)
+	otherSubID := int64(20)
+	ownerID := int64(100)
+	memberID := int64(101)
+	outsiderID := int64(201)
+
+	sub := &service.Subsite{
+		ID:                   subID,
+		OwnerUserID:          ownerID,
+		Status:               service.SubsiteStatusActive,
+		SiteName:             "Alpha Relay",
+		RebateMode:           service.SubsiteRebateModeSpreadOnly,
+		MaxMarkupRatio:       3.0,
+		CommissionFreezeDays: 7,
+		DailyTransferLimit:   1000,
+	}
+	floorMin := 1.2
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		domains: map[int64]*service.SubsiteDomain{
+			1: {
+				ID:          1,
+				SubsiteID:   subID,
+				Domain:      "alpha.example.test",
+				VerifyToken: "kv-token-1234",
+				CertStatus:  service.SubsiteCertStatusPendingDNS,
+				Status:      service.SubsiteDomainStatusPendingDNS,
+			},
+		},
+		distGroups: []service.SubsiteDistributableGroup{
+			{ID: 5, Name: "Claude Pro", Platform: "anthropic", RateMultiplier: 1.0, SubsiteDistributable: true, SubsiteMinRateMultiplier: &floorMin},
+		},
+		wallets: map[int64]*service.SubsiteWallet{
+			subID: {SubsiteID: subID, FrozenCommission: 12.5, AvailableCommission: 30.0, TotalEarned: 42.5},
+		},
+		summary: &service.SubsiteDashboardSummary{
+			SubsiteID: subID, TotalUsers: 15, ActiveUsers: 12,
+			TodayRequests: 100, Last7DaysRequests: 700, Last30DaysRequests: 3000,
+		},
+		dailyTrend: []service.SubsiteUsageDaily{
+			{SubsiteID: subID, BucketDate: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Requests: 100, BilledAmount: 18.5, SpreadAmount: 3.5},
+		},
+		subUsers: map[int64]*service.SubsiteUserSummary{
+			memberID:   {ID: memberID, Email: "member@example.test", SubsiteID: subID, Status: service.StatusActive},
+			outsiderID: {ID: outsiderID, Email: "outsider@example.test", SubsiteID: otherSubID, Status: service.StatusActive},
+		},
+		openTickets: 2,
+	}
+	userRepo := &fakeConsoleUserRepo{
+		users: map[int64]*service.User{
+			ownerID:    {ID: ownerID, Email: "owner@example.test", Balance: 250.0, TotpEnabled: true, Role: service.RoleUser},
+			memberID:   {ID: memberID, Email: "member@example.test", SubsiteID: &subID, Role: service.RoleUser, Status: service.StatusActive},
+			outsiderID: {ID: outsiderID, Email: "outsider@example.test", SubsiteID: &otherSubID, Role: service.RoleUser, Status: service.StatusActive},
+		},
+	}
+	apiKeyRepo := &fakeConsoleAPIKeyRepo{
+		keys: map[int64][]service.APIKey{
+			memberID: {
+				{ID: 55, UserID: memberID, Name: "Prod", Key: "test-key-must-not-leak", KeyPrefix: "tk-12345", Status: service.StatusAPIKeyActive},
+			},
+		},
+	}
+	annRepo := &fakeConsoleAnnouncementRepo{
+		items: map[int64]*service.Announcement{
+			90: {ID: 90, SubsiteID: nil, Title: "Main Site Announcement"},
+			91: {ID: 91, SubsiteID: &otherSubID, Title: "Other Subsite Announcement"},
+			92: {ID: 92, SubsiteID: &subID, Title: "Own Subsite Announcement"},
+		},
+	}
+	annSvc := service.NewAnnouncementService(annRepo, nil, nil, nil)
+	dns := &fakeConsoleDNSResolver{txt: map[string][]string{}}
+	cfg := &config.Config{}
+	cfg.Subsite.CnameTarget = "cname.example.test"
+
+	subsiteSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+	subsiteSvc.SetDNSResolver(dns)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, userRepo, apiKeyRepo, annSvc, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	// 1. GET /overview
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"owner_balance":250`)
+	require.Contains(t, w.Body.String(), `"d7_requests":700`)
+	require.Contains(t, w.Body.String(), `"d30_requests":3000`)
+	require.Contains(t, w.Body.String(), `"cname_target":"cname.example.test"`)
+	require.Contains(t, w.Body.String(), `"two_factor_enabled":true`)
+
+	// 2. POST /domains/1/verify-dns -> HTTP 200 verified:false before DNS propagation
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/1/verify-dns", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"verified":false`)
+
+	// After TXT record matches -> HTTP 200 verified:true
+	dns.txt["_kedaya-verify.alpha.example.test"] = []string{"kv-token-1234"}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/1/verify-dns", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"verified":true`)
+
+	// 3. PUT /groups/5 rejects below floor (1.2) and above ceiling (1.2*3=3.6), accepts 2.0
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":1.1}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":3.7}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":2.0}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	// 4. GET /users/:id/api-keys masks keys & blocks cross-subsite IDOR
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/users/101/api-keys", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"key_masked":"tk-12345****"`)
+	require.NotContains(t, w.Body.String(), "test-key-must-not-leak")
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/users/201/api-keys", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+
+	// 5. POST /users/:id/reset-password issues one-time temp_password, no-store, NEVER writes secret to audit logs, rejects cross-subsite IDOR
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/201/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"support"}`)))
+	require.Equal(t, http.StatusNotFound, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/101/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"user forgot password"}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	var resetResp struct {
+		Data struct {
+			TempPassword    string `json:"temp_password"`
+			SessionsRevoked bool   `json:"sessions_revoked"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resetResp))
+	require.GreaterOrEqual(t, len(resetResp.Data.TempPassword), 12)
+	require.True(t, resetResp.Data.SessionsRevoked)
+	require.True(t, userRepo.users[memberID].CheckPassword(resetResp.Data.TempPassword))
+
+	// Audit log MUST NOT contain temp_password
+	auditBytes, err := json.Marshal(repo.auditLogs)
+	require.NoError(t, err)
+	require.NotContains(t, string(auditBytes), resetResp.Data.TempPassword)
+
+	// 6. POST /redeem-codes returns plaintext once & audit scrubbed; GET /redeem-codes returns masked
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/redeem-codes", bytes.NewBufferString(`{"value":10,"count":2,"funding_source":"balance","notes":"promo"}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Len(t, repo.issuedCodes, 2)
+	require.True(t, strings.HasPrefix(repo.issuedCodes[0].Code, "SUB-"))
+	auditBytes, _ = json.Marshal(repo.auditLogs)
+	require.NotContains(t, string(auditBytes), repo.issuedCodes[0].Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/redeem-codes", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), repo.issuedCodes[0].Code)
+	require.Contains(t, w.Body.String(), "****")
+
+	// 7. Announcements IDOR isolation: cannot delete main-site (90) or other-subsite (91), can delete own (92)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/subsite-admin/announcements/90", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/subsite-admin/announcements/91", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/subsite-admin/announcements/92", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+}

@@ -1425,6 +1425,7 @@ html[data-theme-switching]::view-transition-new(root) {
   .btn-success,
   .btn-icon,
   .card,
+  .surface-card,
   .input {
     corner-shape: squircle;
   }

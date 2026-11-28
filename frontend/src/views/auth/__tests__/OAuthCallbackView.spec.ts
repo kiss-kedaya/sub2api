@@ -516,4 +516,78 @@ describe('OAuthCallbackView', () => {
     expect(setTokenMock).toHaveBeenCalledWith('dual-access-token')
     expect(routerReplaceMock).toHaveBeenCalledWith('/keys')
   })
+
+  it('hands off back to subsite via /auth/subsite-ticket after dual-factor 2FA completion', async () => {
+    routeState.path = '/auth/oauth/callback'
+    const replaceMock = vi.fn()
+    locationState.current = {
+      href: 'http://localhost/auth/oauth/callback',
+      hash: '',
+      replace: replaceMock,
+    } as unknown as { href: string; hash: string }
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: locationState.current,
+    })
+
+    const pkOptions = { publicKey: { challenge: 'pk-chal-subsite' } }
+    exchangePendingOAuthCompletionMock.mockResolvedValue({
+      requires_2fa: true,
+      temp_token: 'temp-subsite-2fa',
+      user_email_masked: 's***e@example.com',
+      required_factors: ['totp', 'passkey'],
+      passed_factors: [],
+      next_factor: 'totp',
+      provider: 'github',
+      redirect: '/keys',
+      subsite_domain: 'partner.example.test',
+    })
+    login2FAMock.mockResolvedValue({
+      requires_2fa: true,
+      temp_token: 'temp-subsite-2fa',
+      user_email_masked: 's***e@example.com',
+      required_factors: ['totp', 'passkey'],
+      passed_factors: ['totp'],
+      next_factor: 'passkey',
+      passkey_session_token: 'pk-sess-subsite',
+      passkey_options: pkOptions,
+    })
+    acceptLoginChallengeMock.mockResolvedValue({ id: 'cred-sub', type: 'public-key' })
+    login2FAPasskeyFinishMock.mockResolvedValue({
+      access_token: 'test-2fa-tok',
+      token_type: 'Bearer',
+    })
+    apiPostMock.mockResolvedValueOnce({
+      data: {
+        ticket: 'subsite-2fa-ticket',
+        subsite_domain: 'partner.example.test',
+        callback_url: 'https://partner.example.test/auth/subsite-callback#ticket=subsite-2fa-ticket&redirect=%2Fkeys',
+      },
+    })
+
+    const wrapper = mount(OAuthCallbackView)
+    await vi.dynamicImportSettled()
+    await wrapper.vm.$nextTick()
+
+    await wrapper.get('[data-testid="oauth-callback-totp"]').setValue('654321')
+    await wrapper.get('[data-testid="oauth-callback-totp-submit"]').trigger('click')
+    await vi.dynamicImportSettled()
+    await wrapper.vm.$nextTick()
+
+    await wrapper.get('[data-testid="passkey-login-verify"]').trigger('click')
+    await vi.dynamicImportSettled()
+
+    expect(apiPostMock).toHaveBeenCalledWith(
+      '/auth/subsite-ticket',
+      { subsite_domain: 'partner.example.test', redirect: '/keys' },
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer test-2fa-tok' },
+      }),
+    )
+    expect(replaceMock).toHaveBeenCalledWith(
+      'https://partner.example.test/auth/subsite-callback#ticket=subsite-2fa-ticket&redirect=%2Fkeys',
+    )
+    expect(setTokenMock).not.toHaveBeenCalled()
+    expect(routerReplaceMock).not.toHaveBeenCalled()
+  })
 })

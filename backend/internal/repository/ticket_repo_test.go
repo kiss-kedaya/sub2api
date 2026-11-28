@@ -237,7 +237,7 @@ func TestTicketRepositoryCreateAtomicAndUniqueConstraint(t *testing.T) {
 				rate.WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			}
 			if failure != "rate" {
-				insert := mock.ExpectQuery(`INSERT INTO support_tickets \(user_id, subject, contact, category, priority, client_id, request_hash\)`).WithArgs(int64(7), "help", "contact", "api", "normal", ticketSQLUUID, "hash")
+				insert := mock.ExpectQuery(`INSERT INTO support_tickets \(user_id, subsite_id, subject, contact, category, priority, client_id, request_hash\)`).WithArgs(int64(7), "help", "contact", "api", "normal", ticketSQLUUID, "hash")
 				if failure == "unique" {
 					insert.WillReturnError(&pq.Error{Code: "23505", Constraint: "support_tickets_user_day_unique"})
 				} else {

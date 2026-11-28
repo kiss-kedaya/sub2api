@@ -178,6 +178,7 @@ import {
   loadAffiliateReferralCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
+import { completeSubsiteHandoffIfNeeded } from '@/utils/oauthCallback'
 import { sanitizeRedirectPath } from '@/utils/url'
 
 const { t, locale } = useI18n()
@@ -779,6 +780,12 @@ async function handleVerify(): Promise<void> {
       }
       if (!isOAuthLoginCompletion(data)) {
         throw new Error(t('auth.verifyFailed'))
+      }
+      if (await completeSubsiteHandoffIfNeeded(data, { redirect: pendingRedirect.value })) {
+        sessionStorage.removeItem('register_data')
+        clearAllAffiliateReferralCodes()
+        authStore.clearPendingAuthSession?.()
+        return
       }
 
       persistOAuthTokenContext(data)

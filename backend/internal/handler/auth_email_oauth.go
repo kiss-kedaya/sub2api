@@ -97,6 +97,9 @@ func (h *AuthHandler) emailOAuthStart(c *gin.Context, provider string) {
 		emailOAuthClearCookie(c, emailOAuthBindUserCookie, secureCookie)
 	}
 	captureOAuthPromoCode(c, secureCookie)
+	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+		return
+	}
 	if affCode := strings.TrimSpace(firstNonEmpty(c.Query("aff_code"), c.Query("aff"))); affCode != "" {
 		emailOAuthSetCookie(c, emailOAuthAffiliateCookie, encodeCookieValue(affCode), secureCookie)
 	} else {
@@ -141,6 +144,7 @@ func (h *AuthHandler) emailOAuthCallback(c *gin.Context, provider string) {
 		emailOAuthClearCookie(c, emailOAuthIntentCookieName, secureCookie)
 		emailOAuthClearCookie(c, emailOAuthBindUserCookie, secureCookie)
 		clearOAuthPromoCodeCookie(c, secureCookie)
+		clearOAuthSubsiteOriginCookie(c, secureCookie)
 	}()
 	expectedState, err := readCookieDecoded(c, emailOAuthStateCookieName)
 	if err != nil || expectedState == "" || expectedState != state {
@@ -279,8 +283,9 @@ func (h *AuthHandler) emailOAuthCallbackWithProfile(
 		return
 	}
 
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
 	tokenPair, user, err := h.authService.LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(
-		c.Request.Context(),
+		oauthCtx,
 		input,
 		"",
 		affiliateCode,
@@ -342,6 +347,9 @@ func (h *AuthHandler) redirectEmailOAuthSession(
 	tokenPair *service.TokenPair,
 	user *service.User,
 ) {
+	if h.tryRedirectSubsiteOAuthDirectHandoff(c, user, provider, frontendCallback, redirectTo, tokenPair) {
+		return
+	}
 	if h.emailOAuthCodeExchangeEnabled() && user != nil {
 		code, err := h.authService.CreateOAuthLoginCode(c.Request.Context(), user.ID, provider, redirectTo)
 		if err == nil && code != "" {
@@ -543,6 +551,10 @@ func (h *AuthHandler) redirectEmailOAuthTOTPChallenge(
 		redirectOAuthError(c, frontendCallback, "two_factor_unavailable", "failed to create two-factor session", "")
 		return
 	}
+	subsiteTenant := h.readValidatedOAuthSubsiteOrigin(c)
+	if subsiteTenant != nil && subsiteTenant.IsActive() {
+		h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, redirectTo, provider)
+	}
 	// 审计：OAuth 登录被 2FA 拦下（挑战下发，未签发会话）。
 	markAuthAuditChallenge(c, user.ID, user.Email)
 	fragment := url.Values{}
@@ -553,6 +565,9 @@ func (h *AuthHandler) redirectEmailOAuthTOTPChallenge(
 	fragment.Set("next_factor", factors[0].String())
 	fragment.Set("provider", provider)
 	fragment.Set("redirect", redirectTo)
+	if subsiteTenant != nil && subsiteTenant.IsActive() {
+		fragment.Set("subsite_domain", subsiteTenant.Domain)
+	}
 	redirectWithFragment(c, frontendCallback, fragment)
 }
 
@@ -709,8 +724,9 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		affiliateCode = pendingSessionStringValue(session.UpstreamIdentityClaims, "aff_code")
 	}
 
+	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
 	tokenPair, user, err := h.authService.RegisterVerifiedOAuthEmailAccount(
-		c.Request.Context(),
+		regCtx,
 		strings.TrimSpace(session.ResolvedEmail),
 		req.Password,
 		strings.TrimSpace(req.InvitationCode),
@@ -726,13 +742,13 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
 		return
 	}
-	tx, err := client.Tx(c.Request.Context())
+	tx, err := client.Tx(regCtx)
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_BIND_APPLY_FAILED", "failed to consume pending oauth session").WithCause(err))
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	txCtx := dbent.NewTxContext(c.Request.Context(), tx)
+	txCtx := dbent.NewTxContext(regCtx, tx)
 	sessionForBinding := *session
 	sessionForBinding.UpstreamIdentityClaims = clonePendingMap(session.UpstreamIdentityClaims)
 	if strings.TrimSpace(req.InvitationCode) != "" {
@@ -779,7 +795,7 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 	markAuthAuditSuccess(c, user.ID, user.Email)
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 	clearCookies()
-	writeOAuthTokenPairResponse(c, tokenPair)
+	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair)
 }
 
 func (h *AuthHandler) getEmailOAuthConfig(ctx context.Context, provider string) (config.EmailOAuthProviderConfig, error) {

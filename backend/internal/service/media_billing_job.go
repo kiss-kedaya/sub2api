@@ -26,10 +26,14 @@ var ErrMediaBillingJobNotFound = errors.New("media billing job not found")
 // MediaBillingIntent contains no credentials, request body, or media URLs.
 // Both the charge and log are frozen before any result becomes public.
 type MediaBillingIntent struct {
-	Command       UsageBillingCommand `json:"command"`
-	Usage         UsageLog            `json:"usage"`
-	QuotaPlatform string              `json:"quota_platform,omitempty"`
-	RawAmounts    [5]float64          `json:"raw_amounts"`
+	Command               UsageBillingCommand `json:"command"`
+	Usage                 UsageLog            `json:"usage"`
+	QuotaPlatform         string              `json:"quota_platform,omitempty"`
+	RawAmounts            [5]float64          `json:"raw_amounts"`
+	SubsiteHasFrozenRates bool                `json:"subsite_has_frozen_rates,omitempty"`
+	SubsiteEffectiveRate  float64             `json:"subsite_effective_rate,omitempty"`
+	SubsiteFloorRate      float64             `json:"subsite_floor_rate,omitempty"`
+	SubsiteSpreadEligible bool                `json:"subsite_spread_eligible,omitempty"`
 }
 
 type MediaBillingJob struct {

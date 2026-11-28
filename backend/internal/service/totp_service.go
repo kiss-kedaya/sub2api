@@ -83,6 +83,8 @@ type TotpLoginSession struct {
 	Email            string
 	TokenExpiry      time.Time
 	PendingOAuthBind *PendingOAuthBindLoginSession `json:"pending_oauth_bind,omitempty"`
+	// SubsiteHandoff 记录本次 2FA 登录完成后需要回跳的活跃分站（仅在全部必需因子通过后签发 30s 一次性票据）。
+	SubsiteHandoff *SubsiteOAuthHandoffSession `json:"subsite_handoff,omitempty"`
 	// RequiredFactors / PassedFactors 记录本次登录必须完成的因子与已经完成的因子。
 	// 空值表示历史流程（OAuth pending 兑换等）仍按「只校验 TOTP」处理。
 	RequiredFactors []Factor `json:"required_factors,omitempty"`
@@ -105,6 +107,16 @@ type TotpLoginSession struct {
 type PendingOAuthBindLoginSession struct {
 	PendingSessionToken string `json:"pending_session_token,omitempty"`
 	BrowserSessionKey   string `json:"browser_session_key,omitempty"`
+}
+
+// SubsiteOAuthHandoffSession binds a pending 2FA login challenge to an active subsite
+// custom domain so that once all required 2FA factors pass, the broker mints a 30s
+// single-use cross-domain ticket back to the originating subsite.
+type SubsiteOAuthHandoffSession struct {
+	SubsiteID  int64  `json:"subsite_id,omitempty"`
+	Domain     string `json:"domain,omitempty"`
+	RedirectTo string `json:"redirect_to,omitempty"`
+	Provider   string `json:"provider,omitempty"`
 }
 
 // TotpStatus represents the TOTP status for a user
@@ -836,6 +848,31 @@ func (s *TotpService) GetLoginSession(ctx context.Context, tempToken string) (*T
 // DeleteLoginSession deletes a login session
 func (s *TotpService) DeleteLoginSession(ctx context.Context, tempToken string) error {
 	return s.cache.DeleteLoginSession(ctx, tempToken)
+}
+
+// SetLoginSessionSubsiteHandoff attaches a verified subsite handoff target to an existing
+// 2FA login session without altering its expiry or required/passed factors.
+func (s *TotpService) SetLoginSessionSubsiteHandoff(ctx context.Context, tempToken string, handoff *SubsiteOAuthHandoffSession) error {
+	if s == nil || s.cache == nil || strings.TrimSpace(tempToken) == "" || handoff == nil || handoff.SubsiteID <= 0 || strings.TrimSpace(handoff.Domain) == "" {
+		return nil
+	}
+	session, err := s.cache.GetLoginSession(ctx, tempToken)
+	if err != nil {
+		return fmt.Errorf("load login session: %w", err)
+	}
+	if session == nil {
+		return ErrTotpUnavailable
+	}
+	ttl := time.Until(session.TokenExpiry)
+	if ttl <= 0 {
+		return ErrTotpUnavailable
+	}
+	cp := *handoff
+	session.SubsiteHandoff = &cp
+	if err := s.cache.SetLoginSession(ctx, tempToken, session, ttl); err != nil {
+		return fmt.Errorf("store login session subsite handoff: %w", err)
+	}
+	return nil
 }
 
 // CreateLoginSessionForFactors 创建带因子状态的临时登录会话（可选挂接 PendingOAuthBind）。

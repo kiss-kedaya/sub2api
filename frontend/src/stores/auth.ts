@@ -163,6 +163,10 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isAdminObserver = computed(() => isAdmin.value && user.value?.id !== 1)
 
+  const ownsSubsite = computed(
+    () => Boolean(user.value?.owns_subsite || (user.value?.owned_subsite_id && user.value.owned_subsite_id > 0))
+  )
+
   const isSimpleMode = computed(() => runMode.value === 'simple')
   const hasPendingAuthSession = computed(() => pendingAuthSession.value !== null)
   const userSyncState = computed<'loading' | 'failed' | 'fresh'>(() =>
@@ -745,6 +749,7 @@ export const useAuthStore = defineStore('auth', () => {
     isAuthenticated,
     isAdmin,
     isAdminObserver,
+    ownsSubsite,
     isSimpleMode,
     hasPendingAuthSession,
     userSyncState,
@@ -756,7 +761,9 @@ export const useAuthStore = defineStore('auth', () => {
     login2FAPasskeyFinish,
     register,
     setToken,
+    setAuthFromResponse,
     adoptCookieSession,
+    clearAuth,
     logout,
     checkAuth,
     refreshUser,

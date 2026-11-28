@@ -400,8 +400,13 @@ func decodeAuditLogRetentionDays(value string) (int, error) {
 	return max(days, 0), nil
 }
 
-// GetSiteName 获取网站名称
+// GetSiteName 获取网站名称（分站上下文下优先返回活跃分站站名）
 func (s *SettingService) GetSiteName(ctx context.Context) string {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if name := strings.TrimSpace(tenant.SiteName); name != "" {
+			return name
+		}
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
 	if err != nil || value == "" {
 		return "Sub2API"

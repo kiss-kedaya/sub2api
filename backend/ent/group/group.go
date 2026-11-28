@@ -174,6 +174,10 @@ const (
 	FieldProfitMinMargin = "profit_min_margin"
 	// FieldProfitSafetyBuffer holds the string denoting the profit_safety_buffer field in the database.
 	FieldProfitSafetyBuffer = "profit_safety_buffer"
+	// FieldSubsiteDistributable holds the string denoting the subsite_distributable field in the database.
+	FieldSubsiteDistributable = "subsite_distributable"
+	// FieldSubsiteMinRateMultiplier holds the string denoting the subsite_min_rate_multiplier field in the database.
+	FieldSubsiteMinRateMultiplier = "subsite_min_rate_multiplier"
 	// EdgeAPIKeys holds the string denoting the api_keys edge name in mutations.
 	EdgeAPIKeys = "api_keys"
 	// EdgeRedeemCodes holds the string denoting the redeem_codes edge name in mutations.
@@ -328,6 +332,8 @@ var Columns = []string{
 	FieldProfitControlEnabled,
 	FieldProfitMinMargin,
 	FieldProfitSafetyBuffer,
+	FieldSubsiteDistributable,
+	FieldSubsiteMinRateMultiplier,
 }
 
 var (
@@ -493,6 +499,8 @@ var (
 	DefaultProfitMinMargin float64
 	// DefaultProfitSafetyBuffer holds the default value on creation for the "profit_safety_buffer" field.
 	DefaultProfitSafetyBuffer float64
+	// DefaultSubsiteDistributable holds the default value on creation for the "subsite_distributable" field.
+	DefaultSubsiteDistributable bool
 )
 
 // OrderOption defines the ordering options for the Group queries.
@@ -856,6 +864,16 @@ func ByProfitMinMargin(opts ...sql.OrderTermOption) OrderOption {
 // ByProfitSafetyBuffer orders the results by the profit_safety_buffer field.
 func ByProfitSafetyBuffer(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldProfitSafetyBuffer, opts...).ToFunc()
+}
+
+// BySubsiteDistributable orders the results by the subsite_distributable field.
+func BySubsiteDistributable(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteDistributable, opts...).ToFunc()
+}
+
+// BySubsiteMinRateMultiplier orders the results by the subsite_min_rate_multiplier field.
+func BySubsiteMinRateMultiplier(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteMinRateMultiplier, opts...).ToFunc()
 }
 
 // ByAPIKeysCount orders the results by api_keys count.

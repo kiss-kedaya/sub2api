@@ -163,6 +163,10 @@ type Group struct {
 	ProfitMinMargin      float64 // 最低毛利率，小数存储（0.30=30%）
 	ProfitSafetyBuffer   float64 // 安全缓冲，小数，与 margin 相加后从 D 中扣除
 
+	// 分站分销白名单与 L0 平台分销底价倍率（migration 359）。
+	SubsiteDistributable     bool
+	SubsiteMinRateMultiplier *float64
+
 	CreatedAt time.Time
 	UpdatedAt time.Time
 

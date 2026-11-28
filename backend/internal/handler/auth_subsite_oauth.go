@@ -1,0 +1,570 @@
+package handler
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	oauthSubsiteOriginCookieName = "oauth_subsite_origin"
+	oauthSubsiteOriginCookiePath = oauthPendingBrowserCookiePath
+	oauthSubsiteCallbackPath     = "/auth/subsite-callback"
+
+	oauthSubsiteIDStateKey     = "subsite_id"
+	oauthSubsiteDomainStateKey = "subsite_domain"
+)
+
+// SubsiteOAuthTicketRequest requests a 30s single-use cross-domain login ticket
+// for handing an authenticated main-site broker session back to an active subsite.
+type SubsiteOAuthTicketRequest struct {
+	SubsiteDomain string `json:"subsite_domain" binding:"required"`
+	Redirect      string `json:"redirect,omitempty"`
+}
+
+// SubsiteOAuthTicketResponse returns the opaque 30s single-use ticket and safe
+// fragment callback URL targeting the verified active subsite domain.
+type SubsiteOAuthTicketResponse struct {
+	Ticket        string `json:"ticket"`
+	SubsiteDomain string `json:"subsite_domain"`
+	CallbackURL   string `json:"callback_url"`
+	Redirect      string `json:"redirect"`
+	ExpiresIn     int    `json:"expires_in"`
+}
+
+// SubsiteOAuthExchangeRequest redeems a 30s single-use opaque ticket on the
+// matching active subsite custom domain.
+type SubsiteOAuthExchangeRequest struct {
+	Ticket string `json:"ticket" binding:"required"`
+}
+
+// SubsiteOAuthExchangeResponse extends AuthResponse with redirect metadata.
+type SubsiteOAuthExchangeResponse struct {
+	AuthResponse
+	Redirect string `json:"redirect,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// SetSubsiteServices injects the subsite tenant resolver and OAuth broker service.
+func (h *AuthHandler) SetSubsiteServices(subsiteSvc *service.SubsiteService, broker *service.SubsiteOAuthBrokerService) {
+	if h == nil {
+		return
+	}
+	h.subsiteService = subsiteSvc
+	h.subsiteOAuthBroker = broker
+}
+
+func buildSubsiteOriginCookieValue(subsiteID int64, domain, secret string) string {
+	secret = strings.TrimSpace(secret)
+	if subsiteID <= 0 || strings.TrimSpace(domain) == "" || secret == "" {
+		return ""
+	}
+	payload := fmt.Sprintf("%d:%s", subsiteID, domain)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(payload))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return payload + "." + sig
+}
+
+func parseSubsiteOriginCookieValue(raw, secret string) (int64, string, bool) {
+	raw = strings.TrimSpace(raw)
+	secret = strings.TrimSpace(secret)
+	if raw == "" || secret == "" {
+		return 0, "", false
+	}
+	dot := strings.LastIndexByte(raw, '.')
+	if dot <= 0 || dot >= len(raw)-1 {
+		return 0, "", false
+	}
+	payload := raw[:dot]
+	sig := raw[dot+1:]
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(payload))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(sig), []byte(expected)) {
+		return 0, "", false
+	}
+	colon := strings.IndexByte(payload, ':')
+	if colon <= 0 || colon >= len(payload)-1 {
+		return 0, "", false
+	}
+	id, err := strconv.ParseInt(payload[:colon], 10, 64)
+	if err != nil || id <= 0 {
+		return 0, "", false
+	}
+	domain, err := service.NormalizeSubsiteDomain(payload[colon+1:])
+	if err != nil {
+		return 0, "", false
+	}
+	return id, domain, true
+}
+
+func clearOAuthSubsiteOriginCookie(c *gin.Context, secure bool) {
+	if c == nil || c.Writer == nil {
+		return
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oauthSubsiteOriginCookieName,
+		Value:    "",
+		Path:     oauthSubsiteOriginCookiePath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// captureOAuthSubsiteOrigin validates an optional ?subsite_domain=... query parameter
+// (or the current request's active SubsiteTenant context) on OAuth start endpoints
+// and stores it in a short-lived HttpOnly cookie bound to the OAuth flow.
+// Returns false after writing a 400 error if an explicit subsite_domain is invalid/inactive.
+func (h *AuthHandler) captureOAuthSubsiteOrigin(c *gin.Context, secure bool) bool {
+	if c == nil {
+		return true
+	}
+	rawDomain := strings.TrimSpace(c.Query("subsite_domain"))
+	var tenant *service.SubsiteTenant
+	if rawDomain != "" {
+		if h == nil || h.subsiteService == nil {
+			clearOAuthSubsiteOriginCookie(c, secure)
+			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
+			return false
+		}
+		resolved, err := h.subsiteService.ResolveActiveTenantByDomain(c.Request.Context(), rawDomain)
+		if err != nil || resolved == nil || !resolved.IsActive() {
+			clearOAuthSubsiteOriginCookie(c, secure)
+			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
+			return false
+		}
+		tenant = resolved
+	} else if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		tenant = ctxTenant
+	}
+
+	if tenant == nil {
+		clearOAuthSubsiteOriginCookie(c, secure)
+		return true
+	}
+
+	value := buildSubsiteOriginCookieValue(tenant.ID, tenant.Domain, h.oauthBindCookieSecret())
+	if value == "" {
+		clearOAuthSubsiteOriginCookie(c, secure)
+		response.ErrorFrom(c, service.ErrSubsiteOAuthUnavailable)
+		return false
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oauthSubsiteOriginCookieName,
+		Value:    encodeCookieValue(value),
+		Path:     oauthSubsiteOriginCookiePath,
+		MaxAge:   oauthPendingCookieMaxAgeSec,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	return true
+}
+
+// readValidatedOAuthSubsiteOrigin reads the OAuth subsite origin cookie (or current
+// request tenant context) and re-validates that the target subsite and domain are
+// still active.
+func (h *AuthHandler) readValidatedOAuthSubsiteOrigin(c *gin.Context) *service.SubsiteTenant {
+	if c == nil {
+		return nil
+	}
+	if raw, err := readCookieDecoded(c, oauthSubsiteOriginCookieName); err == nil && strings.TrimSpace(raw) != "" {
+		subsiteID, domain, ok := parseSubsiteOriginCookieValue(raw, h.oauthBindCookieSecret())
+		if !ok || h == nil || h.subsiteService == nil {
+			return nil
+		}
+		tenant, resolveErr := h.subsiteService.ResolveActiveTenantByDomain(c.Request.Context(), domain)
+		if resolveErr != nil || tenant == nil || !tenant.IsActive() || tenant.ID != subsiteID {
+			return nil
+		}
+		return tenant
+	}
+	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		return ctxTenant
+	}
+	return nil
+}
+
+// applyCookieOAuthSubsiteContext attaches the validated OAuth subsite tenant (if any)
+// to c.Request.Context() so user registration locks users.subsite_id and affiliate inviter.
+func (h *AuthHandler) applyCookieOAuthSubsiteContext(c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return context.Background()
+	}
+	ctx := c.Request.Context()
+	if tenant := h.readValidatedOAuthSubsiteOrigin(c); tenant != nil && tenant.IsActive() {
+		return service.WithSubsiteTenant(ctx, tenant)
+	}
+	return ctx
+}
+
+// pendingOAuthSubsiteTenant resolves and re-validates the subsite tenant recorded
+// inside PendingAuthSession.LocalFlowState (stored with 64-bit safe decimal string ID).
+func (h *AuthHandler) pendingOAuthSubsiteTenant(ctx context.Context, session *dbent.PendingAuthSession) *service.SubsiteTenant {
+	if h == nil || h.subsiteService == nil || session == nil || len(session.LocalFlowState) == 0 {
+		return nil
+	}
+	domain := strings.TrimSpace(pendingSessionStringValue(session.LocalFlowState, oauthSubsiteDomainStateKey))
+	if domain == "" {
+		return nil
+	}
+	subsiteID, hasID := pendingSessionInt64Value(session.LocalFlowState, oauthSubsiteIDStateKey)
+	if !hasID || subsiteID <= 0 {
+		return nil
+	}
+	tenant, err := h.subsiteService.ResolveActiveTenantByDomain(ctx, domain)
+	if err != nil || tenant == nil || !tenant.IsActive() || tenant.ID != subsiteID {
+		return nil
+	}
+	return tenant
+}
+
+// applyPendingOAuthSubsiteContext attaches the validated subsite tenant recorded
+// on a PendingAuthSession to ctx for account creation / finalization.
+func (h *AuthHandler) applyPendingOAuthSubsiteContext(ctx context.Context, session *dbent.PendingAuthSession) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tenant := h.pendingOAuthSubsiteTenant(ctx, session); tenant != nil && tenant.IsActive() {
+		return service.WithSubsiteTenant(ctx, tenant)
+	}
+	return ctx
+}
+
+func buildSubsiteOAuthCallbackURL(domain, ticket, redirectTo string) string {
+	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
+	if safeRedirect == "" {
+		safeRedirect = "/dashboard"
+	}
+	fragment := url.Values{}
+	fragment.Set("ticket", ticket)
+	fragment.Set("redirect", safeRedirect)
+	return "https://" + domain + oauthSubsiteCallbackPath + "#" + fragment.Encode()
+}
+
+// tryRedirectSubsiteOAuthDirectHandoff redirects a completed direct OAuth callback
+// back to the originating active subsite custom domain with a 30s single-use opaque
+// ticket in the URL fragment (`#ticket=<opaque>&redirect=<path>`).
+func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
+	c *gin.Context,
+	user *service.User,
+	provider string,
+	frontendCallback string,
+	redirectTo string,
+	tokenPair *service.TokenPair,
+) bool {
+	if h == nil || c == nil || user == nil {
+		return false
+	}
+	tenant := h.readValidatedOAuthSubsiteOrigin(c)
+	if tenant == nil || !tenant.IsActive() {
+		return false
+	}
+	if h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
+		return false
+	}
+	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
+	if safeRedirect == "" {
+		safeRedirect = "/dashboard"
+	}
+	ticket, err := h.subsiteOAuthBroker.IssueTicket(
+		c.Request.Context(),
+		user.ID,
+		tenant.ID,
+		tenant.Domain,
+		safeRedirect,
+		provider,
+	)
+	if err != nil {
+		slog.Warn("subsite oauth ticket issue failed", "subsite_id", tenant.ID, "domain", tenant.Domain, "error", err)
+		if tokenPair != nil && h.authService != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		redirectOAuthError(c, frontendCallback, "subsite_handoff_failed", "failed to issue subsite login ticket", "")
+		return true
+	}
+	if tokenPair != nil && h.authService != nil {
+		_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+	}
+	fragment := url.Values{}
+	fragment.Set("ticket", ticket)
+	fragment.Set("redirect", safeRedirect)
+	redirectWithFragment(c, "https://"+tenant.Domain+oauthSubsiteCallbackPath, fragment)
+	return true
+}
+
+// attachSubsiteHandoffToPayload enriches a completed pending-auth JSON payload
+// (only after all 2FA/binding gates pass) with subsite handoff metadata.
+func (h *AuthHandler) attachSubsiteHandoffToPayload(
+	ctx context.Context,
+	session *dbent.PendingAuthSession,
+	userID int64,
+	redirectTo string,
+	provider string,
+	payload map[string]any,
+) {
+	if h == nil || session == nil || payload == nil || userID <= 0 {
+		return
+	}
+	tenant := h.pendingOAuthSubsiteTenant(ctx, session)
+	if tenant == nil || !tenant.IsActive() {
+		return
+	}
+	payload["subsite_domain"] = tenant.Domain
+	if h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
+		return
+	}
+	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
+	if safeRedirect == "" {
+		safeRedirect = "/dashboard"
+	}
+	ticket, err := h.subsiteOAuthBroker.IssueTicket(ctx, userID, tenant.ID, tenant.Domain, safeRedirect, provider)
+	if err != nil {
+		slog.Warn("subsite oauth ticket attach failed", "subsite_id", tenant.ID, "error", err)
+		return
+	}
+	callbackURL := buildSubsiteOAuthCallbackURL(tenant.Domain, ticket, safeRedirect)
+	payload["subsite_ticket"] = ticket
+	payload["subsite_callback_url"] = callbackURL
+	payload["subsite_handoff_url"] = callbackURL
+}
+
+// attachTotpLoginSubsiteHandoff persists a validated subsite handoff target onto a
+// 2FA login session so that Login2FA / Login2FAPasskeyFinish can mint a 30s single-use
+// ticket ONLY after all required 2FA factors have passed.
+func (h *AuthHandler) attachTotpLoginSubsiteHandoff(
+	ctx context.Context,
+	tempToken string,
+	tenant *service.SubsiteTenant,
+	redirectTo string,
+	provider string,
+) {
+	if h == nil || h.totpService == nil || tempToken == "" || tenant == nil || !tenant.IsActive() {
+		return
+	}
+	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
+	if safeRedirect == "" {
+		safeRedirect = "/dashboard"
+	}
+	if err := h.totpService.SetLoginSessionSubsiteHandoff(ctx, tempToken, &service.SubsiteOAuthHandoffSession{
+		SubsiteID:  tenant.ID,
+		Domain:     tenant.Domain,
+		RedirectTo: safeRedirect,
+		Provider:   strings.TrimSpace(provider),
+	}); err != nil {
+		slog.Warn("failed to attach subsite handoff to 2fa login session", "subsite_id", tenant.ID, "error", err)
+	}
+}
+
+// populateAuthResponseSubsiteHandoff re-validates handoff and mints a 30s single-use
+// opaque ticket for resp after all required 2FA factors have passed.
+func (h *AuthHandler) populateAuthResponseSubsiteHandoff(
+	ctx context.Context,
+	user *service.User,
+	handoff *service.SubsiteOAuthHandoffSession,
+	resp *AuthResponse,
+) {
+	if h == nil || user == nil || user.ID <= 0 || handoff == nil || resp == nil {
+		return
+	}
+	if h.subsiteService == nil || h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
+		return
+	}
+	tenant, err := h.subsiteService.ResolveActiveTenantByDomain(ctx, handoff.Domain)
+	if err != nil || tenant == nil || !tenant.IsActive() || tenant.ID != handoff.SubsiteID {
+		return
+	}
+	safeRedirect := sanitizeFrontendRedirectPath(handoff.RedirectTo)
+	if safeRedirect == "" {
+		safeRedirect = "/dashboard"
+	}
+	ticket, err := h.subsiteOAuthBroker.IssueTicket(ctx, user.ID, tenant.ID, tenant.Domain, safeRedirect, handoff.Provider)
+	if err != nil {
+		slog.Warn("subsite oauth 2fa handoff ticket issue failed", "subsite_id", tenant.ID, "error", err)
+		return
+	}
+	callbackURL := buildSubsiteOAuthCallbackURL(tenant.Domain, ticket, safeRedirect)
+	if h.authService != nil && strings.TrimSpace(resp.RefreshToken) != "" {
+		_ = h.authService.RevokeRefreshToken(ctx, resp.RefreshToken)
+	}
+	resp.SubsiteDomain = tenant.Domain
+	resp.SubsiteTicket = ticket
+	resp.SubsiteCallbackURL = callbackURL
+	resp.SubsiteHandoffURL = callbackURL
+}
+
+func (h *AuthHandler) writeOAuthTokenPairWithSubsiteHandoff(
+	c *gin.Context,
+	session *dbent.PendingAuthSession,
+	user *service.User,
+	provider string,
+	tokenPair *service.TokenPair,
+) {
+	body := gin.H{
+		"access_token":  tokenPair.AccessToken,
+		"refresh_token": tokenPair.RefreshToken,
+		"expires_in":    tokenPair.ExpiresIn,
+		"token_type":    "Bearer",
+	}
+	if session != nil && user != nil {
+		h.attachSubsiteHandoffToPayload(c.Request.Context(), session, user.ID, session.RedirectTo, provider, body)
+	}
+	if _, issued := body["subsite_ticket"]; issued && tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+		_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+	c.JSON(http.StatusOK, body)
+}
+
+// IssueSubsiteOAuthTicket issues a 30s single-use opaque ticket for an interactive
+// authenticated user on the main broker domain so the browser can complete login on
+// an active subsite custom domain (including after 2FA or pending registration).
+// POST /api/v1/auth/subsite-ticket
+func (h *AuthHandler) IssueSubsiteOAuthTicket(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+
+	if c.GetString("auth_method") == service.AuditAuthMethodUserAPIKey {
+		response.ErrorFrom(c, infraerrors.Forbidden(
+			"PERSONAL_API_KEY_FORBIDDEN",
+			"Personal API key cannot issue subsite interactive login tickets",
+		))
+		return
+	}
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h == nil || h.authService == nil || h.subsiteService == nil || h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
+		response.ErrorFrom(c, service.ErrSubsiteOAuthUnavailable)
+		return
+	}
+
+	var req SubsiteOAuthTicketRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	ctx := c.Request.Context()
+	user, err := h.authService.GetActiveUserForLogin(ctx, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if err := h.ensureBackendModeAllowsUser(ctx, user); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	tenant, err := h.subsiteService.ResolveActiveTenantByDomain(ctx, req.SubsiteDomain)
+	if err != nil || tenant == nil || !tenant.IsActive() {
+		response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
+		return
+	}
+
+	safeRedirect := sanitizeFrontendRedirectPath(req.Redirect)
+	if safeRedirect == "" {
+		safeRedirect = "/dashboard"
+	}
+	ticket, err := h.subsiteOAuthBroker.IssueTicket(ctx, user.ID, tenant.ID, tenant.Domain, safeRedirect, "broker")
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, SubsiteOAuthTicketResponse{
+		Ticket:        ticket,
+		SubsiteDomain: tenant.Domain,
+		CallbackURL:   buildSubsiteOAuthCallbackURL(tenant.Domain, ticket, safeRedirect),
+		Redirect:      safeRedirect,
+		ExpiresIn:     int(service.SubsiteOAuthTicketTTL.Seconds()),
+	})
+}
+
+// ExchangeSubsiteOAuthTicket exchanges a 30s single-use opaque broker ticket for
+// a JWT token pair on the matching active subsite custom domain.
+// POST /api/v1/auth/subsite-exchange
+func (h *AuthHandler) ExchangeSubsiteOAuthTicket(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+
+	if h == nil || h.authService == nil || h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
+		response.ErrorFrom(c, service.ErrSubsiteOAuthUnavailable)
+		return
+	}
+	ctx := c.Request.Context()
+	tenant, ok := service.SubsiteTenantFromContext(ctx)
+	if !ok || tenant == nil || !tenant.IsActive() {
+		response.ErrorFrom(c, service.ErrSubsiteOAuthTicketInvalid)
+		return
+	}
+
+	var req SubsiteOAuthExchangeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	ticketData, err := h.subsiteOAuthBroker.ConsumeTicket(ctx, req.Ticket, tenant.Domain)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if ticketData.SubsiteID != tenant.ID {
+		response.ErrorFrom(c, service.ErrSubsiteOAuthTicketInvalid)
+		return
+	}
+
+	user, err := h.authService.GetActiveUserForLogin(ctx, ticketData.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if err := h.ensureBackendModeAllowsUser(ctx, user); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	tokenPair, err := h.authService.GenerateTokenPair(ctx, user, "")
+	if err != nil {
+		slog.Error("failed to issue session for subsite oauth exchange", "user_id", user.ID, "subsite_id", tenant.ID, "error", err)
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	h.authService.RecordSuccessfulLogin(ctx, user.ID)
+	markAuthAuditSuccess(c, user.ID, user.Email)
+
+	response.Success(c, SubsiteOAuthExchangeResponse{
+		AuthResponse: AuthResponse{
+			AccessToken:  tokenPair.AccessToken,
+			RefreshToken: tokenPair.RefreshToken,
+			ExpiresIn:    tokenPair.ExpiresIn,
+			TokenType:    "Bearer",
+			User:         dto.UserFromService(user),
+		},
+		Redirect: ticketData.RedirectTo,
+		Provider: ticketData.Provider,
+	})
+}

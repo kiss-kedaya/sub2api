@@ -1088,6 +1088,34 @@ func (_c *GroupCreate) SetNillableProfitSafetyBuffer(v *float64) *GroupCreate {
 	return _c
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (_c *GroupCreate) SetSubsiteDistributable(v bool) *GroupCreate {
+	_c.mutation.SetSubsiteDistributable(v)
+	return _c
+}
+
+// SetNillableSubsiteDistributable sets the "subsite_distributable" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteDistributable(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteDistributable(*v)
+	}
+	return _c
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (_c *GroupCreate) SetSubsiteMinRateMultiplier(v float64) *GroupCreate {
+	_c.mutation.SetSubsiteMinRateMultiplier(v)
+	return _c
+}
+
+// SetNillableSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteMinRateMultiplier(v *float64) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteMinRateMultiplier(*v)
+	}
+	return _c
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_c *GroupCreate) AddAPIKeyIDs(ids ...int64) *GroupCreate {
 	_c.mutation.AddAPIKeyIDs(ids...)
@@ -1417,6 +1445,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultProfitSafetyBuffer
 		_c.mutation.SetProfitSafetyBuffer(v)
 	}
+	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
+		v := group.DefaultSubsiteDistributable
+		_c.mutation.SetSubsiteDistributable(v)
+	}
 	return nil
 }
 
@@ -1661,6 +1693,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.ProfitSafetyBuffer(); !ok {
 		return &ValidationError{Name: "profit_safety_buffer", err: errors.New(`ent: missing required field "Group.profit_safety_buffer"`)}
+	}
+	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
+		return &ValidationError{Name: "subsite_distributable", err: errors.New(`ent: missing required field "Group.subsite_distributable"`)}
 	}
 	return nil
 }
@@ -2004,6 +2039,14 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ProfitSafetyBuffer(); ok {
 		_spec.SetField(group.FieldProfitSafetyBuffer, field.TypeFloat64, value)
 		_node.ProfitSafetyBuffer = value
+	}
+	if value, ok := _c.mutation.SubsiteDistributable(); ok {
+		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
+		_node.SubsiteDistributable = value
+	}
+	if value, ok := _c.mutation.SubsiteMinRateMultiplier(); ok {
+		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)
+		_node.SubsiteMinRateMultiplier = &value
 	}
 	if nodes := _c.mutation.APIKeysIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -3448,6 +3491,42 @@ func (u *GroupUpsert) UpdateProfitSafetyBuffer() *GroupUpsert {
 // AddProfitSafetyBuffer adds v to the "profit_safety_buffer" field.
 func (u *GroupUpsert) AddProfitSafetyBuffer(v float64) *GroupUpsert {
 	u.Add(group.FieldProfitSafetyBuffer, v)
+	return u
+}
+
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsert) SetSubsiteDistributable(v bool) *GroupUpsert {
+	u.Set(group.FieldSubsiteDistributable, v)
+	return u
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteDistributable() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteDistributable)
+	return u
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) SetSubsiteMinRateMultiplier(v float64) *GroupUpsert {
+	u.Set(group.FieldSubsiteMinRateMultiplier, v)
+	return u
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteMinRateMultiplier() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteMinRateMultiplier)
+	return u
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) AddSubsiteMinRateMultiplier(v float64) *GroupUpsert {
+	u.Add(group.FieldSubsiteMinRateMultiplier, v)
+	return u
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) ClearSubsiteMinRateMultiplier() *GroupUpsert {
+	u.SetNull(group.FieldSubsiteMinRateMultiplier)
 	return u
 }
 
@@ -5001,6 +5080,48 @@ func (u *GroupUpsertOne) AddProfitSafetyBuffer(v float64) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateProfitSafetyBuffer() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateProfitSafetyBuffer()
+	})
+}
+
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsertOne) SetSubsiteDistributable(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteDistributable(v)
+	})
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteDistributable() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) SetSubsiteMinRateMultiplier(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteMinRateMultiplier(v)
+	})
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) AddSubsiteMinRateMultiplier(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteMinRateMultiplier(v)
+	})
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteMinRateMultiplier() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteMinRateMultiplier()
+	})
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) ClearSubsiteMinRateMultiplier() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteMinRateMultiplier()
 	})
 }
 
@@ -6720,6 +6841,48 @@ func (u *GroupUpsertBulk) AddProfitSafetyBuffer(v float64) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateProfitSafetyBuffer() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateProfitSafetyBuffer()
+	})
+}
+
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsertBulk) SetSubsiteDistributable(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteDistributable(v)
+	})
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteDistributable() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) SetSubsiteMinRateMultiplier(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteMinRateMultiplier(v)
+	})
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) AddSubsiteMinRateMultiplier(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteMinRateMultiplier(v)
+	})
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteMinRateMultiplier() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteMinRateMultiplier()
+	})
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) ClearSubsiteMinRateMultiplier() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteMinRateMultiplier()
 	})
 }
 

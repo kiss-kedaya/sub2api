@@ -426,6 +426,13 @@ type PublicSettings struct {
 
 	// 站点主题（只读公开；写入见 UpdateSiteTheme）
 	SiteTheme SiteThemeSettings
+
+	// 分站上下文覆盖字段（主站为空）
+	SubsiteID         *int64 `json:"subsite_id,omitempty"`
+	SubsiteDomain     string `json:"subsite_domain,omitempty"`
+	OAuthBrokerOrigin string `json:"oauth_broker_origin,omitempty"`
+	SubsiteFooterText string `json:"subsite_footer_text,omitempty"`
+	SubsiteContactURL string `json:"subsite_contact_url,omitempty"`
 }
 
 type LoginAgreementDocument struct {

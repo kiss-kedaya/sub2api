@@ -292,6 +292,9 @@ func (s *PaymentService) RevokeProvisionalDepositCredit(ctx context.Context, in 
 	if s.affiliateService != nil && orderID.Valid && orderID.Int64 > 0 {
 		s.reverseAffiliateRebateForProvisionalRevoke(ctx, orderID.Int64, chain, txHash, in.LogIndex)
 	}
+	if s.subsiteService != nil && orderID.Valid && orderID.Int64 > 0 && userID.Valid && userID.Int64 > 0 && amount.Valid && amount.Float64 > 0 {
+		s.reverseSubsiteCommissionForProvisionalRevoke(ctx, orderID.Int64, userID.Int64, amount.Float64, chain, txHash, in.LogIndex)
+	}
 
 	return result, nil
 }
@@ -338,6 +341,43 @@ func (s *PaymentService) reverseAffiliateRebateForProvisionalRevoke(ctx context.
 	}
 	if reversed > 0 {
 		s.writeAuditLog(rebateCtx, orderID, "AFFILIATE_REBATE_REVERSED", "system", map[string]any{
+			"source": "crypto_provisional_revoke",
+			"amount": reversed,
+			"ratio":  1.0,
+		})
+	}
+}
+
+func (s *PaymentService) reverseSubsiteCommissionForProvisionalRevoke(ctx context.Context, orderID, userID int64, amount float64, chain, txHash string, logIndex int) {
+	if s == nil || s.subsiteService == nil || orderID <= 0 || userID <= 0 || amount <= 0 {
+		return
+	}
+	revCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+	var orderSubsiteID *int64
+	orderCreatedAt := time.Now().Add(-30 * 24 * time.Hour)
+	if s.entClient != nil {
+		if order, err := s.entClient.PaymentOrder.Get(revCtx, orderID); err == nil && order != nil {
+			orderSubsiteID = order.SubsiteID
+			orderCreatedAt = order.CreatedAt
+		}
+	}
+	refID := fmt.Sprintf("crypto_provisional_revoke:%d:%s:%s:%d", orderID, chain, txHash, logIndex)
+	reversed, err := s.subsiteService.ReverseCommissionForRefundOrder(
+		revCtx, userID, orderSubsiteID, orderID, 1.0, amount, orderCreatedAt, refID, "crypto provisional deposit revoked",
+	)
+	if err != nil {
+		slog.Warn("[cryptopay] provisional revocation: subsite commission reversal failed",
+			"order_id", orderID, "chain", chain, "tx", txHash, "log_index", logIndex, "error", err)
+		s.writeAuditLog(revCtx, orderID, "SUBSITE_COMMISSION_REVERSAL_FAILED", "system", map[string]any{
+			"source": "crypto_provisional_revoke",
+			"error":  psErrMsg(err),
+			"ratio":  1.0,
+		})
+		return
+	}
+	if reversed > 0 {
+		s.writeAuditLog(revCtx, orderID, "SUBSITE_COMMISSION_REVERSED", "system", map[string]any{
 			"source": "crypto_provisional_revoke",
 			"amount": reversed,
 			"ratio":  1.0,

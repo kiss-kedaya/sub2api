@@ -130,6 +130,8 @@ type BatchImageJob struct {
 	HoldMultiplier          float64
 	BillableUnitPrice       float64
 	HoldUnitPrice           float64
+	SubsiteFloorRate        *float64
+	SubsiteSpreadEligible   *bool
 	PricingSnapshotVersion  int
 	Currency                string
 	HoldID                  *string
@@ -190,6 +192,8 @@ type CreateBatchImageJobParams struct {
 	HoldMultiplier          float64
 	BillableUnitPrice       float64
 	HoldUnitPrice           float64
+	SubsiteFloorRate        *float64
+	SubsiteSpreadEligible   *bool
 	PricingSnapshotVersion  int
 	Currency                string
 	HoldID                  *string

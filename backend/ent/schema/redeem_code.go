@@ -96,6 +96,10 @@ func (RedeemCode) Fields() []ent.Field {
 			Nillable(),
 		field.Int("validity_days").
 			Default(30),
+		field.Int64("subsite_id").
+			Optional().
+			Nillable().
+			Comment("分站专属兑换码归属分站ID（NULL 为主站码）"),
 	}
 }
 

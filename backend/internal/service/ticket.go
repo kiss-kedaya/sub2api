@@ -32,6 +32,7 @@ var (
 type Ticket struct {
 	ID                 int64     `json:"id"`
 	UserID             int64     `json:"user_id"`
+	SubsiteID          *int64    `json:"subsite_id,omitempty"`
 	Subject            string    `json:"subject"`
 	Contact            string    `json:"contact"`
 	Category           string    `json:"category"`

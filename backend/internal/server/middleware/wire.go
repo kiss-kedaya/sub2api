@@ -26,4 +26,6 @@ var ProviderSet = wire.NewSet(
 	NewAuditLogMiddleware,
 	NewStepUpAuthMiddleware,
 	NewKeyRotationGateMiddleware,
+	NewSubsiteOwnerAuthMiddleware,
+	NewSubsiteOwnerStepUpMiddleware,
 )

@@ -115,6 +115,9 @@ func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	setCookie(c, linuxDoOAuthIntentCookieName, encodeCookieValue(intent), linuxDoOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
+	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+		return
+	}
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	clearOAuthPendingSessionCookie(c, secureCookie)
 	if intent == oauthIntentBindCurrentUser {
@@ -188,6 +191,7 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		clearCookie(c, linuxDoOAuthIntentCookieName, secureCookie)
 		clearCookie(c, linuxDoOAuthBindUserCookieName, secureCookie)
 		clearOAuthPromoCodeCookie(c, secureCookie)
+		clearOAuthSubsiteOriginCookie(c, secureCookie)
 	}()
 
 	expectedState, err := readCookieDecoded(c, linuxDoOAuthStateCookieName)
@@ -341,8 +345,9 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
 		}
+		oauthCtx := h.applyCookieOAuthSubsiteContext(c)
 		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-			c.Request.Context(),
+			oauthCtx,
 			email,
 			username,
 			"",
@@ -623,8 +628,9 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
 	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		c.Request.Context(),
+		regCtx,
 		email,
 		username,
 		req.InvitationCode,
@@ -645,12 +651,7 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 	clearOAuthPendingSessionCookie(c, secureCookie)
 	clearOAuthPendingBrowserCookie(c, secureCookie)
 
-	c.JSON(http.StatusOK, gin.H{
-		"access_token":  tokenPair.AccessToken,
-		"refresh_token": tokenPair.RefreshToken,
-		"expires_in":    tokenPair.ExpiresIn,
-		"token_type":    "Bearer",
-	})
+	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, "linuxdo", tokenPair)
 }
 
 func (h *AuthHandler) getLinuxDoOAuthConfig(ctx context.Context) (config.LinuxDoConnectConfig, error) {
@@ -1006,6 +1007,11 @@ func hasUnsafeRedirectControlOrBackslash(value string) bool {
 }
 
 func sanitizeFrontendRedirectPath(path string) string {
+	// Check raw input BEFORE TrimSpace so leading/trailing control chars (\r, \n, \t)
+	// or backslashes are rejected rather than silently stripped.
+	if hasUnsafeRedirectControlOrBackslash(path) {
+		return ""
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return ""
@@ -1021,9 +1027,6 @@ func sanitizeFrontendRedirectPath(path string) string {
 		return ""
 	}
 	if strings.Contains(path, "://") {
-		return ""
-	}
-	if hasUnsafeRedirectControlOrBackslash(path) {
 		return ""
 	}
 	return path

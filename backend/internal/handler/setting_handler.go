@@ -49,6 +49,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 	// second per tab and amplify into a rate-limit storm, so let browsers and any
 	// CDN in front of us reuse it for a short window instead.
 	c.Header("Cache-Control", "public, max-age=30")
+	middleware2.AppendVaryHeader(c, "Host")
 	settings, err := h.settingService.GetPublicSettings(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -141,6 +142,12 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		ThemeRadius:      settings.SiteTheme.Radius,
 		ThemeFont:        settings.SiteTheme.Font,
 		ThemeDefaultMode: settings.SiteTheme.DefaultMode,
+
+		SubsiteID:         settings.SubsiteID,
+		SubsiteDomain:     settings.SubsiteDomain,
+		OAuthBrokerOrigin: settings.OAuthBrokerOrigin,
+		SubsiteFooterText: settings.SubsiteFooterText,
+		SubsiteContactURL: settings.SubsiteContactURL,
 	})
 }
 

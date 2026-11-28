@@ -382,6 +382,20 @@ func (_c *UserCreate) SetNillableRpmLimit(v *int) *UserCreate {
 	return _c
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_c *UserCreate) SetSubsiteID(v int64) *UserCreate {
+	_c.mutation.SetSubsiteID(v)
+	return _c
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_c *UserCreate) SetNillableSubsiteID(v *int64) *UserCreate {
+	if v != nil {
+		_c.SetSubsiteID(*v)
+	}
+	return _c
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_c *UserCreate) AddAPIKeyIDs(ids ...int64) *UserCreate {
 	_c.mutation.AddAPIKeyIDs(ids...)
@@ -917,6 +931,10 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RpmLimit(); ok {
 		_spec.SetField(user.FieldRpmLimit, field.TypeInt, value)
 		_node.RpmLimit = value
+	}
+	if value, ok := _c.mutation.SubsiteID(); ok {
+		_spec.SetField(user.FieldSubsiteID, field.TypeInt64, value)
+		_node.SubsiteID = &value
 	}
 	if nodes := _c.mutation.APIKeysIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -1554,6 +1572,30 @@ func (u *UserUpsert) AddRpmLimit(v int) *UserUpsert {
 	return u
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (u *UserUpsert) SetSubsiteID(v int64) *UserUpsert {
+	u.Set(user.FieldSubsiteID, v)
+	return u
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *UserUpsert) UpdateSubsiteID() *UserUpsert {
+	u.SetExcluded(user.FieldSubsiteID)
+	return u
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *UserUpsert) AddSubsiteID(v int64) *UserUpsert {
+	u.Add(user.FieldSubsiteID, v)
+	return u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *UserUpsert) ClearSubsiteID() *UserUpsert {
+	u.SetNull(user.FieldSubsiteID)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create.
 // Using this option is equivalent to using:
 //
@@ -2030,6 +2072,34 @@ func (u *UserUpsertOne) AddRpmLimit(v int) *UserUpsertOne {
 func (u *UserUpsertOne) UpdateRpmLimit() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *UserUpsertOne) SetSubsiteID(v int64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *UserUpsertOne) AddSubsiteID(v int64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateSubsiteID() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *UserUpsertOne) ClearSubsiteID() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearSubsiteID()
 	})
 }
 
@@ -2675,6 +2745,34 @@ func (u *UserUpsertBulk) AddRpmLimit(v int) *UserUpsertBulk {
 func (u *UserUpsertBulk) UpdateRpmLimit() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *UserUpsertBulk) SetSubsiteID(v int64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *UserUpsertBulk) AddSubsiteID(v int64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateSubsiteID() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *UserUpsertBulk) ClearSubsiteID() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearSubsiteID()
 	})
 }
 

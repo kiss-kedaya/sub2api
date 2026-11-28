@@ -61,6 +61,7 @@ func stepUpMatrixDump(t *testing.T) []stepUpMatrixRow {
 			ExcelGrant:      &adminhandler.ExcelGrantHandler{},
 			OpsAutomation:   &adminhandler.OpsAutomationHandler{},
 			CredentialGuard: &adminhandler.CredentialGuardHandler{},
+			Subsite:         &adminhandler.SubsiteHandler{},
 		},
 	}
 	RegisterAdminRoutes(

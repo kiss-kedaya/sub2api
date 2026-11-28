@@ -88,6 +88,8 @@ const (
 	FieldSrcHost = "src_host"
 	// FieldSrcURL holds the string denoting the src_url field in the database.
 	FieldSrcURL = "src_url"
+	// FieldSubsiteID holds the string denoting the subsite_id field in the database.
+	FieldSubsiteID = "subsite_id"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -145,6 +147,7 @@ var Columns = []string{
 	FieldClientIP,
 	FieldSrcHost,
 	FieldSrcURL,
+	FieldSubsiteID,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 }
@@ -392,6 +395,11 @@ func BySrcHost(opts ...sql.OrderTermOption) OrderOption {
 // BySrcURL orders the results by the src_url field.
 func BySrcURL(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSrcURL, opts...).ToFunc()
+}
+
+// BySubsiteID orders the results by the subsite_id field.
+func BySubsiteID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteID, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

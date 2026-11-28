@@ -244,6 +244,9 @@ func RegisterAdminRoutes(
 		// 邀请返利（专属用户管理）
 		registerAffiliateRoutes(admin, h)
 
+		// 分站管理（Super-Admin）
+		registerAdminSubsiteRoutes(admin, h)
+
 		// 链上直充（内置渠道：配置 / 地址 / 归集）
 		RegisterCryptoAdminRoutes(admin, h.Crypto)
 
@@ -1075,6 +1078,32 @@ func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 			users.POST("/:user_id/codes", h.Admin.Affiliate.CreateUserAffiliateCode)
 			users.DELETE("/:user_id/codes", h.Admin.Affiliate.DeleteUserAffiliateCode)
 		}
+	}
+}
+
+// registerAdminSubsiteRoutes 注册超管分站管理路由（/api/v1/admin/subsites*）。
+// 写操作统一由 adminStepUpRouteGuard（adminroutepolicy mutating:subsites）执行 Step-Up 2FA 门控。
+func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.Subsite == nil {
+		return
+	}
+	subsites := admin.Group("/subsites")
+	{
+		subsites.GET("", h.Admin.Subsite.List)
+		subsites.POST("", h.Admin.Subsite.Create)
+		subsites.GET("/distributable-groups", h.Admin.Subsite.ListDistributableGroups)
+		subsites.PUT("/distributable-groups/:group_id", h.Admin.Subsite.UpdateDistributableGroup)
+		subsites.GET("/ledger", h.Admin.Subsite.ListLedger)
+		subsites.GET("/audit-logs", h.Admin.Subsite.ListAuditLogs)
+		subsites.GET("/:id", h.Admin.Subsite.Get)
+		subsites.POST("/:id/approve", h.Admin.Subsite.Approve)
+		subsites.POST("/:id/suspend", h.Admin.Subsite.Suspend)
+		subsites.POST("/:id/resume", h.Admin.Subsite.Resume)
+		subsites.POST("/:id/close", h.Admin.Subsite.Close)
+		subsites.PUT("/:id/policy", h.Admin.Subsite.UpdatePolicy)
+		subsites.POST("/:id/domains/:domain_id/activate", h.Admin.Subsite.ActivateDomain)
+		subsites.POST("/:id/domains/:domain_id/disable", h.Admin.Subsite.DisableDomain)
+		subsites.DELETE("/:id/domains/:domain_id", h.Admin.Subsite.DeleteDomain)
 	}
 }
 

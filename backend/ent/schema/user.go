@@ -122,6 +122,11 @@ func (User) Fields() []ent.Field {
 		// 用户级每分钟请求数上限（0 = 不限制）。仅当所在分组未设置 rpm_limit 时作为兜底生效。
 		field.Int("rpm_limit").
 			Default(0),
+
+		// 所属分站 ID（注册锁归属，非空不可被普通路径篡改；见 migration 357）。
+		field.Int64("subsite_id").
+			Optional().
+			Nillable(),
 	}
 }
 
