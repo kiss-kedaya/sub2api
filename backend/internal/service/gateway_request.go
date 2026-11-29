@@ -1622,14 +1622,46 @@ func FilterSignatureSensitiveBlocksForRetry(body []byte, mappedModel string) []b
 //     "Invalid signature in thinking block" 报错（P0 不支持错误签名）。
 //   - 仅移除签名缺失 / 空串 / dummy 占位 的 thinking 块：保留对「客户端回传历史不带
 //     签名」（Claude Code 常见）的兼容，避免这类请求被上游 400。
+var (
+	thinkingPatternNeedle         = []byte(`thinking"`)
+	thinkingTypePrefixCompact     = []byte(`"type":"`)
+	thinkingTypePrefixSpaced      = []byte(`"type": "`)
+	redactedThinkingPrefixCompact = []byte(`"type":"redacted_`)
+	redactedThinkingPrefixSpaced  = []byte(`"type": "redacted_`)
+)
+
+// bodyMayContainThinkingPattern merges the six thinking/redacted_thinking
+// bytes.Contains prefilters into a single SIMD scan over body.
+func bodyMayContainThinkingPattern(body []byte) bool {
+	offset := 0
+	for {
+		idx := bytes.Index(body[offset:], thinkingPatternNeedle)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		after := pos + len(thinkingPatternNeedle)
+		if pos >= 1 && body[pos-1] == '"' {
+			if after < len(body) && body[after] == ':' {
+				return true
+			}
+			if after+1 < len(body) && body[after] == ' ' && body[after+1] == ':' {
+				return true
+			}
+		}
+		if bytes.HasSuffix(body[:pos], thinkingTypePrefixCompact) ||
+			bytes.HasSuffix(body[:pos], thinkingTypePrefixSpaced) ||
+			bytes.HasSuffix(body[:pos], redactedThinkingPrefixCompact) ||
+			bytes.HasSuffix(body[:pos], redactedThinkingPrefixSpaced) {
+			return true
+		}
+		offset = after
+	}
+}
+
 func filterThinkingBlocksInternal(body []byte, _ bool) []byte {
-	// Fast path: if body doesn't contain "thinking", skip parsing
-	if !bytes.Contains(body, []byte(`"type":"thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type": "thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type":"redacted_thinking"`)) &&
-		!bytes.Contains(body, []byte(`"type": "redacted_thinking"`)) &&
-		!bytes.Contains(body, []byte(`"thinking":`)) &&
-		!bytes.Contains(body, []byte(`"thinking" :`)) {
+	// Fast path: if body doesn't contain any thinking pattern, skip parsing
+	if !bodyMayContainThinkingPattern(body) {
 		return body
 	}
 	// History that only carries signed thinking blocks (the usual Claude Code

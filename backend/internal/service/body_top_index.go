@@ -165,8 +165,35 @@ func RequestBodyTop(c *gin.Context, body []byte) BodyTop {
 		}
 	}
 	x := &bodyTopIndex{body: body}
+	for i := range memo.slots {
+		if memo.slots[i].CompareAndSwap(nil, x) {
+			return BodyTop{body: body, idx: x}
+		}
+	}
 	memo.slots[memo.next.Add(1)&1].Store(x)
 	return BodyTop{body: body, idx: x}
+}
+
+// EvictStaleBodyTopSlots clears cached BodyTop slots on c that do not match
+// currentBody, keeping the active body's index warm while letting superseded
+// pre-rewrite bodies be collected before waiting for upstream TTFB.
+func EvictStaleBodyTopSlots(c *gin.Context, currentBody []byte) {
+	if c == nil {
+		return
+	}
+	v, ok := c.Get(bodyTopMemoKey)
+	if !ok {
+		return
+	}
+	memo, _ := v.(*bodyTopMemo)
+	if memo == nil {
+		return
+	}
+	for i := range memo.slots {
+		if x := memo.slots[i].Load(); x != nil && !x.holds(currentBody) {
+			memo.slots[i].CompareAndSwap(x, nil)
+		}
+	}
 }
 
 // Get is gjson.GetBytes(body, path).

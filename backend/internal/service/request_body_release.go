@@ -51,7 +51,7 @@ func releaseRequestBodyReferences(c *gin.Context, preserveDebugInbound bool, pre
 		}
 	}
 	if _, ok := c.Get(openAINativeSearchSkipFunctionToolsBodyKey); ok {
-		c.Set(openAINativeSearchSkipFunctionToolsBodyKey, []byte(nil))
+		c.Set(openAINativeSearchSkipFunctionToolsBodyKey, nil)
 	}
 }
 

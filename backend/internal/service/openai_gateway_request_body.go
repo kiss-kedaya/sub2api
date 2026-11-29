@@ -1914,9 +1914,9 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 	}
 	normalized := body
 	changed := false
-	prompt := gjson.GetBytes(normalized, "prompt")
+	prompt := gjson.Get(jsonView(normalized), "prompt")
 	if prompt.Exists() {
-		input := gjson.GetBytes(normalized, "input")
+		input := gjson.Get(jsonView(normalized), "input")
 		if prompt.Type != gjson.Null && (!input.Exists() || input.Type == gjson.Null) {
 			next, err := sjson.SetRawBytes(normalized, "input", []byte(prompt.Raw))
 			if err != nil {
@@ -1931,7 +1931,7 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 		normalized = next
 		changed = true
 	}
-	if gjson.GetBytes(normalized, "commands").Exists() {
+	if gjson.Get(jsonView(normalized), "commands").Exists() {
 		next, err := sjson.DeleteBytes(normalized, "commands")
 		if err != nil {
 			return body, false, fmt.Errorf("normalize oauth responses delete commands: %w", err)
@@ -1940,20 +1940,30 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 		changed = true
 	}
 	// Only remove the input-item field, never same-named user content.
-	input := gjson.GetBytes(normalized, "input")
+	if !bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough")) {
+		return normalized, changed, nil
+	}
+	input := gjson.Get(jsonView(normalized), "input")
 	if !input.IsArray() {
 		return normalized, changed, nil
 	}
-	for i, item := range input.Array() {
-		if !item.IsObject() || !item.Get("internal_chat_message_metadata_passthrough").Exists() {
-			continue
+	i := 0
+	var deleteErr error
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.IsObject() && item.Get("internal_chat_message_metadata_passthrough").Exists() {
+			next, err := sjson.DeleteBytes(normalized, fmt.Sprintf("input.%d.internal_chat_message_metadata_passthrough", i))
+			if err != nil {
+				deleteErr = fmt.Errorf("normalize oauth input metadata: %w", err)
+				return false
+			}
+			normalized = next
+			changed = true
 		}
-		next, err := sjson.DeleteBytes(normalized, fmt.Sprintf("input.%d.internal_chat_message_metadata_passthrough", i))
-		if err != nil {
-			return body, false, fmt.Errorf("normalize oauth input metadata: %w", err)
-		}
-		normalized = next
-		changed = true
+		i++
+		return true
+	})
+	if deleteErr != nil {
+		return body, false, deleteErr
 	}
 	return normalized, changed, nil
 }
@@ -2104,7 +2114,7 @@ func normalizeOpenAIResponsesCompatibilityBody(body []byte, account *Account, re
 		changed = true
 	}
 	if account != nil && account.IsOpenAI() && account.IsOAuth() {
-		if reasoningBody, reasoningChanged, err := normalizeOpenAIResponsesReasoningMode(normalized, account.GetMappedModel(gjson.GetBytes(normalized, "model").String())); err != nil {
+		if reasoningBody, reasoningChanged, err := normalizeOpenAIResponsesReasoningMode(normalized, account.GetMappedModel(gjson.Get(jsonView(normalized), "model").String())); err != nil {
 			return body, false, err
 		} else if reasoningChanged {
 			normalized = reasoningBody
@@ -2119,7 +2129,7 @@ func normalizeOpenAIResponsesCompatibilityBody(body []byte, account *Account, re
 		normalized = oauthBody
 		changed = changed || oauthChanged
 		for _, field := range openAIChatGPTInternalUnsupportedFields {
-			if !gjson.GetBytes(normalized, field).Exists() {
+			if !gjson.Get(jsonView(normalized), field).Exists() {
 				continue
 			}
 			next, deleteErr := sjson.DeleteBytes(normalized, field)
@@ -2131,7 +2141,7 @@ func normalizeOpenAIResponsesCompatibilityBody(body []byte, account *Account, re
 		}
 	}
 	needsOrphanCleanup := account != nil && account.IsOpenAIOAuthLike() &&
-		gjson.GetBytes(normalized, "input").IsArray()
+		gjson.Get(jsonView(normalized), "input").IsArray()
 	if needsOrphanCleanup || openAIResponsesInputMayNeedTruncation(normalized) {
 		var reqBody map[string]any
 		if err := decodeOpenAIJSONUseNumber(normalized, &reqBody); err != nil {
@@ -2232,7 +2242,7 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 	}
 
 	for _, field := range openAIChatGPTInternalUnsupportedFields {
-		if value := gjson.GetBytes(normalized, field); !value.Exists() {
+		if value := gjson.Get(jsonView(normalized), field); !value.Exists() {
 			continue
 		}
 		next, err := sjson.DeleteBytes(normalized, field)
@@ -2249,7 +2259,7 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 		changed = true
 	}
 
-	if inputResult := gjson.GetBytes(normalized, "input"); inputResult.Exists() {
+	if inputResult := gjson.Get(jsonView(normalized), "input"); inputResult.Exists() {
 		switch {
 		case inputResult.Type == gjson.String:
 			text := inputResult.String()
@@ -2278,7 +2288,7 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 	}
 
 	if compact {
-		if store := gjson.GetBytes(normalized, "store"); store.Exists() {
+		if store := gjson.Get(jsonView(normalized), "store"); store.Exists() {
 			next, err := sjson.DeleteBytes(normalized, "store")
 			if err != nil {
 				return body, false, fmt.Errorf("normalize passthrough body delete store: %w", err)
@@ -2286,7 +2296,7 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 			normalized = next
 			changed = true
 		}
-		if stream := gjson.GetBytes(normalized, "stream"); stream.Exists() {
+		if stream := gjson.Get(jsonView(normalized), "stream"); stream.Exists() {
 			next, err := sjson.DeleteBytes(normalized, "stream")
 			if err != nil {
 				return body, false, fmt.Errorf("normalize passthrough body delete stream: %w", err)
@@ -2295,7 +2305,7 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 			changed = true
 		}
 	} else {
-		if store := gjson.GetBytes(normalized, "store"); !store.Exists() || store.Type != gjson.False {
+		if store := gjson.Get(jsonView(normalized), "store"); !store.Exists() || store.Type != gjson.False {
 			next, err := sjson.SetBytes(normalized, "store", false)
 			if err != nil {
 				return body, false, fmt.Errorf("normalize passthrough body store=false: %w", err)
@@ -2303,7 +2313,7 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 			normalized = next
 			changed = true
 		}
-		if stream := gjson.GetBytes(normalized, "stream"); !stream.Exists() || stream.Type != gjson.True {
+		if stream := gjson.Get(jsonView(normalized), "stream"); !stream.Exists() || stream.Type != gjson.True {
 			next, err := sjson.SetBytes(normalized, "stream", true)
 			if err != nil {
 				return body, false, fmt.Errorf("normalize passthrough body stream=true: %w", err)
@@ -2321,7 +2331,7 @@ func detectOpenAIPassthroughInstructionsRejectReason(reqModel string, body []byt
 		return ""
 	}
 
-	instructions := gjson.GetBytes(body, "instructions")
+	instructions := gjson.Get(jsonView(body), "instructions")
 	if !instructions.Exists() {
 		return ""
 	}

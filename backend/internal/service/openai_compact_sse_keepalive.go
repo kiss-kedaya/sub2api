@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,10 +26,11 @@ const openAICompactSSEKeepaliveKey = "openai_compact_sse_keepalive"
 // 原 JSON+状态码链路（Codex 按 HTTP 状态码重试）；首拍之后状态码固化为 200，
 // 后续错误由写回方降级为 response.failed 流内终止事件。
 type openAICompactSSEKeepalive struct {
-	mu      sync.Mutex
-	writer  gin.ResponseWriter
-	started bool
-	stopped bool
+	mu            sync.Mutex
+	stoppedAtomic atomic.Bool
+	writer        gin.ResponseWriter
+	started       bool
+	stopped       bool
 	// upstreamReady 表示上游已经返回 200 + text/event-stream。只有此时才允许
 	// 向下游写心跳：在拿到上游响应头之前就写 200，会把「上游 400」永久固化成
 	// 200，下游只能看到「流正常结束」，这是与官方语义不符的。
@@ -199,7 +201,7 @@ func (k *openAICompactSSEKeepalive) beat() bool {
 	n, err := k.writer.Write([]byte(": keepalive\n\n"))
 	k.bytes += n
 	if err != nil {
-		k.stopped = true
+		k.markStoppedLocked()
 		return false
 	}
 	k.writer.Flush()
@@ -260,6 +262,9 @@ func WriteOpenAIStreamSSEHeartbeat(c *gin.Context, payload []byte) (written int,
 
 // Stop 停止心跳；幂等，可与写回路径并发调用。
 func (k *openAICompactSSEKeepalive) Stop() {
+	if k.stoppedAtomic.Load() {
+		return
+	}
 	k.mu.Lock()
 	k.markStoppedLocked()
 	k.mu.Unlock()
@@ -270,7 +275,10 @@ func (k *openAICompactSSEKeepalive) markStoppedLocked() {
 		return
 	}
 	k.stopped = true
-	close(k.stop)
+	if k.stop != nil {
+		close(k.stop)
+	}
+	k.stoppedAtomic.Store(true)
 }
 
 // StopOpenAICompactSSEKeepaliveCommitted 停止当前请求的 compact 心跳（若有）

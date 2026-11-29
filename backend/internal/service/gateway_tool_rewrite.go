@@ -122,23 +122,25 @@ func shouldMimicToolName(toolType string) bool {
 //
 // 注意：只扫描，不改 body。真正的 body 改写在 applyToolNameRewriteToBody。
 func buildToolNameRewriteFromBody(body []byte) *ToolNameRewrite {
-	tools := gjson.GetBytes(body, "tools")
+	tools := gjson.Get(jsonView(body), "tools")
 	if !tools.IsArray() {
 		return nil
 	}
 
 	mimicableNames := make([]string, 0)
-	toolsArr := tools.Array()
-	for _, t := range toolsArr {
+	tools.ForEach(func(_, t gjson.Result) bool {
 		if !shouldMimicToolName(t.Get("type").String()) {
-			continue
+			return true
 		}
 		name := t.Get("name").String()
 		if name == "" {
-			continue
+			return true
 		}
-		mimicableNames = append(mimicableNames, name)
-	}
+		// Clone detached from body so *ToolNameRewrite stored on gin.Context
+		// never pins a large request body for the duration of an SSE stream.
+		mimicableNames = append(mimicableNames, strings.Clone(name))
+		return true
+	})
 
 	dynamic := buildDynamicToolMap(mimicableNames)
 
@@ -207,7 +209,8 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 		edits = append(edits, toolNameSpan{name.Index, name.Index + len(name.Raw), encoded})
 	}
 
-	tools := gjson.GetBytes(body, "tools")
+	view := jsonView(body)
+	tools := gjson.Get(view, "tools")
 	if tools.IsArray() {
 		tools.ForEach(func(_, tool gjson.Result) bool {
 			if shouldMimicToolName(tool.Get("type").String()) {
@@ -216,10 +219,10 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 			return true
 		})
 	}
-	if choice := gjson.GetBytes(body, "tool_choice"); choice.Get("type").String() == "tool" {
+	if choice := gjson.Get(view, "tool_choice"); choice.Get("type").String() == "tool" {
 		addName(choice.Get("name"))
 	}
-	if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
+	if messages := gjson.Get(view, "messages"); messages.IsArray() {
 		messages.ForEach(func(_, msg gjson.Result) bool {
 			content := msg.Get("content")
 			if content.IsArray() {
@@ -265,7 +268,7 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 // 纯副作用函数，tools 不存在或为空数组时 no-op。
 func applyToolsLastCacheBreakpoint(body []byte) []byte {
 	body = stripDeferredToolCacheControl(body)
-	tools := gjson.GetBytes(body, "tools")
+	tools := gjson.Get(jsonView(body), "tools")
 	if !tools.IsArray() {
 		return body
 	}
@@ -312,7 +315,10 @@ func isDeferredLoadingTool(tool gjson.Result) bool {
 // stripDeferredToolCacheControl removes the cache marker Anthropic rejects on
 // deferred tools. Only the literal JSON boolean true enables deferred loading.
 func stripDeferredToolCacheControl(body []byte) []byte {
-	tools := gjson.GetBytes(body, "tools")
+	if !bytes.Contains(body, []byte("defer_loading")) && !bytes.Contains(body, []byte(`\u`)) {
+		return body
+	}
+	tools := gjson.Get(jsonView(body), "tools")
 	if !tools.IsArray() {
 		return body
 	}

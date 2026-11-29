@@ -316,16 +316,23 @@ func TestRememberOpenAINativeSearchSkipFunctionToolsDedupAndRelease(t *testing.T
 		return weak.Make(&body[0])
 	}()
 
-	if w.Value() == nil {
-		t.Fatal("expected context to retain body before ReleaseRequestBodyReferences")
-	}
+	// openAINativeSearchSkipFunctionToolsBodyKey uses weak.Pointer[byte] so once
+	// BodyTop no longer pins the superseded body, it must be collectible even
+	// before ReleaseRequestBodyReferences runs.
+	EvictStaleBodyTopSlots(c, nil)
+	requireBodyCollected(t, w, "openAINativeSearchSkipFunctionToolsBodyKey must not strongly retain body")
 
 	// Passing a distinct slice recomputes skip tools.
 	other := []byte(`{"tools":[{"type":"function","name":"new_tool"}]}`)
 	rememberOpenAINativeSearchSkipFunctionTools(c, other)
 	require.Contains(t, openAINativeSearchSkipFunctionTools(c), "new_tool")
 
+	// ReleaseRequestBodyReferences clears the recorded weak identity so a later
+	// call with the same slice recomputes instead of hitting the dedup fast path.
 	ReleaseRequestBodyReferences(c)
-	requireBodyCollected(t, w, "ReleaseRequestBodyReferences must release openAINativeSearchSkipFunctionToolsBodyKey")
+	c.Set(openAINativeSearchSkipFunctionToolsContextKey, map[string]struct{}{"sentinel": {}})
+	rememberOpenAINativeSearchSkipFunctionTools(c, other)
+	require.Contains(t, openAINativeSearchSkipFunctionTools(c), "new_tool")
+	require.NotContains(t, openAINativeSearchSkipFunctionTools(c), "sentinel")
 	runtime.KeepAlive(c)
 }
