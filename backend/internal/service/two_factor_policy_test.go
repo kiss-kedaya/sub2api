@@ -433,3 +433,174 @@ func TestLoginRequiredFactorsPasskeyDisabledFallbackAndBoundaries(t *testing.T) 
 		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, factors)
 	})
 }
+
+func TestPasskeyUsableForRequest_OriginlessPortAndHostValidation(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name      string
+		rpID      string
+		rpOrigins []string
+		host      string
+		origin    string
+		subDomain string
+		want      bool
+	}{
+		{
+			name:      "https default origin without explicit port allows bare host",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com"},
+			host:      "example.com",
+			want:      true,
+		},
+		{
+			name:      "https default origin without explicit port allows explicit 443",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com"},
+			host:      "example.com:443",
+			want:      true,
+		},
+		{
+			name:      "https explicit 443 origin allows bare host",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:443"},
+			host:      "example.com",
+			want:      true,
+		},
+		{
+			name:      "https default origin rejects non-default host port 8443 on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com"},
+			host:      "example.com:8443",
+			want:      false,
+		},
+		{
+			name:      "https non-default origin 8443 rejects bare host (implicit 443) on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:8443"},
+			host:      "example.com",
+			want:      false,
+		},
+		{
+			name:      "https non-default origin 8443 rejects explicit 443 on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:8443"},
+			host:      "example.com:443",
+			want:      false,
+		},
+		{
+			name:      "https non-default origin 8443 allows matching host port 8443 on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:8443"},
+			host:      "example.com:8443",
+			want:      true,
+		},
+		{
+			name:      "https non-default origin 8443 with subsite domain (no port in DB) still works when Host matches 8443",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://sub.example.com:8443"},
+			host:      "sub.example.com:8443",
+			subDomain: "sub.example.com",
+			want:      true,
+		},
+		{
+			name:      "https non-default origin 8443 with subsite domain rejects bare Host 443",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://sub.example.com:8443"},
+			host:      "sub.example.com",
+			subDomain: "sub.example.com",
+			want:      false,
+		},
+		{
+			name:      "localhost http dev port 4317 allows matching host port",
+			rpID:      "localhost",
+			rpOrigins: []string{"http://localhost:4317"},
+			host:      "localhost:4317",
+			want:      true,
+		},
+		{
+			name:      "localhost http dev port 4317 rejects bare localhost",
+			rpID:      "localhost",
+			rpOrigins: []string{"http://localhost:4317"},
+			host:      "localhost",
+			want:      false,
+		},
+		{
+			name:      "ipv4 http dev port 4317 allows matching host port",
+			rpID:      "127.0.0.1",
+			rpOrigins: []string{"http://127.0.0.1:4317"},
+			host:      "127.0.0.1:4317",
+			want:      true,
+		},
+		{
+			name:      "ipv6 http dev port 4317 allows matching bracketed host port",
+			rpID:      "::1",
+			rpOrigins: []string{"http://[::1]:4317"},
+			host:      "[::1]:4317",
+			want:      true,
+		},
+		{
+			name:      "ipv6 http dev port 4317 rejects bracketed ipv6 without port",
+			rpID:      "::1",
+			rpOrigins: []string{"http://[::1]:4317"},
+			host:      "[::1]",
+			want:      false,
+		},
+		{
+			name:      "ipv6 https default origin allows bare bracketed and unbracketed ipv6",
+			rpID:      "::1",
+			rpOrigins: []string{"https://[::1]"},
+			host:      "[::1]",
+			want:      true,
+		},
+		{
+			name:      "RPOrigins empty (RPID-only) allows subdomain and custom port",
+			rpID:      "example.com",
+			rpOrigins: nil,
+			host:      "app.example.com:8443",
+			want:      true,
+		},
+		{
+			name:      "RPOrigins empty still rejects non-matching RPID",
+			rpID:      "example.com",
+			rpOrigins: nil,
+			host:      "evil.test:8443",
+			want:      false,
+		},
+		{
+			name:      "malformed non-numeric port in Host fails closed",
+			rpID:      "example.com",
+			rpOrigins: nil,
+			host:      "example.com:notaport",
+			want:      false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				WebAuthn: config.WebAuthnConfig{
+					Enabled:       true,
+					RPDisplayName: "Sub2API",
+					RPID:          tc.rpID,
+					RPOrigins:     tc.rpOrigins,
+				},
+			}
+			settingSvc := NewSettingService(&factorPolicySettingRepo{
+				values: map[string]string{SettingKeyPasskeyEnabled: "true"},
+			}, cfg)
+			runCtx := ctx
+			if tc.subDomain != "" {
+				runCtx = WithSubsiteTenant(ctx, &SubsiteTenant{
+					ID:           101,
+					Status:       SubsiteStatusActive,
+					Domain:       tc.subDomain,
+					DomainStatus: SubsiteDomainStatusActive,
+				})
+			}
+			usable, err := settingSvc.PasskeyUsableForRequest(runCtx, tc.host, tc.origin)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, usable)
+		})
+	}
+}

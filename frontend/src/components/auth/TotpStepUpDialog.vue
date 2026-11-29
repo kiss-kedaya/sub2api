@@ -230,12 +230,21 @@ watch(
  * 读取当前账号已绑定的因子，决定弹窗展示哪些验证方式：
  * 只绑 TOTP → TOTP；只绑 Passkey → Passkey；两者都绑 → 并列展示 TOTP 输入框与
  * 「用 Passkey 验证」，验证其中任意一个就完成 step-up（服务端 step_up_mode=any），默认先 TOTP。
- * 读取失败时按 TOTP 兜底（与旧行为一致），不因策略接口抖动卡死用户。
+ * 当调用方传入自定义 :verify 校验器（仅支持 6 位 TOTP）时强制走 TOTP 单因子模式，避免路由到 Passkey。
+ * 即使全局 step_up_enabled 为 false，强制认证端点（如密码校验/分站敏感操作）仍可能触发 step-up，
+ * 因此只要服务端返回了 required_factors 就必须按其渲染；仅在为空或策略接口失败时按 TOTP 兜底。
  */
 async function loadPolicy(): Promise<void> {
   let factors: StepUpFactor[] = ['totp']
   let anyOne = false
   passkeyDisabledByPolicy.value = false
+  if (props.verify) {
+    requiredFactors.value = factors
+    anyOneFactor.value = false
+    phase.value = 'totp'
+    nextTick(() => codeInput.value?.focus())
+    return
+  }
   try {
     const policy = await totpAPI.getTwoFactorPolicy()
     const policyPasskeyEnabled =
@@ -243,10 +252,7 @@ async function loadPolicy(): Promise<void> {
     const fromServer = (policy.required_factors || []).filter(
       (factor): factor is StepUpFactor => factor === 'totp' || factor === 'passkey'
     )
-    if (!policy.step_up_enabled) {
-      // 全局门控关闭时不存在 step-up 弹窗场景；防御性按 TOTP 兜底。
-      factors = ['totp']
-    } else if (fromServer.length > 0) {
+    if (fromServer.length > 0) {
       if (!policyPasskeyEnabled && fromServer.includes('totp')) {
         factors = fromServer.filter((factor) => factor !== 'passkey')
       } else {

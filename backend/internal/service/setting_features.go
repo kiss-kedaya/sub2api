@@ -266,8 +266,8 @@ func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, orig
 		return false, nil
 	}
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-		domain := normalizeWebAuthnHostCandidate(tenant.Domain)
-		if domain == "" || !isWebAuthnHostAllowed(domain, rpID, rpOrigins) {
+		domain, domainPort := parseWebAuthnHostCandidate(tenant.Domain)
+		if domain == "" || !isWebAuthnHostAllowed(domain, domainPort, rpID, rpOrigins, domainPort != "") {
 			return false, nil
 		}
 	}
@@ -276,28 +276,65 @@ func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, orig
 			return false, nil
 		}
 	}
-	if reqHost := normalizeWebAuthnHostCandidate(host); reqHost != "" {
-		if !isWebAuthnHostAllowed(reqHost, rpID, rpOrigins) {
+	if strings.TrimSpace(host) != "" {
+		reqHost, reqPort := parseWebAuthnHostCandidate(host)
+		if reqHost == "" || !isWebAuthnHostAllowed(reqHost, reqPort, rpID, rpOrigins, true) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
 
-func normalizeWebAuthnHostCandidate(raw string) string {
+func parseWebAuthnHostCandidate(raw string) (host, port string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return ""
+		return "", ""
 	}
 	if strings.Contains(raw, "://") {
-		if u, err := url.Parse(raw); err == nil {
-			raw = u.Hostname()
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", ""
 		}
-	} else if h, _, err := net.SplitHostPort(raw); err == nil {
+		raw = u.Hostname()
+		port = u.Port()
+	} else if h, p, err := net.SplitHostPort(raw); err == nil {
 		raw = h
+		port = p
 	}
-	raw = strings.TrimSuffix(strings.Trim(raw, "[]"), ".")
-	return strings.ToLower(strings.TrimSpace(raw))
+	host = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.Trim(raw, "[]"), ".")))
+	port = strings.TrimSpace(port)
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", ""
+		}
+		port = strconv.Itoa(n)
+	}
+	return host, port
+}
+
+func webAuthnDefaultPortForScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func isWebAuthnPortCompatible(allowedScheme, allowedPort, reqPort string) bool {
+	defaultPort := webAuthnDefaultPortForScheme(allowedScheme)
+	effectiveAllowed := strings.TrimSpace(allowedPort)
+	if effectiveAllowed == "" {
+		effectiveAllowed = defaultPort
+	}
+	effectiveReq := strings.TrimSpace(reqPort)
+	if effectiveReq == "" {
+		effectiveReq = defaultPort
+	}
+	return effectiveAllowed != "" && effectiveAllowed == effectiveReq
 }
 
 func hostMatchesWebAuthnRPID(host, rpID string) bool {
@@ -307,7 +344,7 @@ func hostMatchesWebAuthnRPID(host, rpID string) bool {
 	return host == rpID || strings.HasSuffix(host, "."+rpID)
 }
 
-func isWebAuthnHostAllowed(host, rpID string, rpOrigins []string) bool {
+func isWebAuthnHostAllowed(host, port, rpID string, rpOrigins []string, checkPort bool) bool {
 	if !hostMatchesWebAuthnRPID(host, rpID) {
 		return false
 	}
@@ -319,9 +356,13 @@ func isWebAuthnHostAllowed(host, rpID string, rpOrigins []string) bool {
 		if err != nil || u.Hostname() == "" {
 			continue
 		}
-		if strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) == host {
-			return true
+		if strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) != host {
+			continue
 		}
+		if checkPort && !isWebAuthnPortCompatible(u.Scheme, u.Port(), port) {
+			continue
+		}
+		return true
 	}
 	return false
 }

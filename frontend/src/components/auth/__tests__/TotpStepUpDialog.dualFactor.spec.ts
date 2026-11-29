@@ -428,3 +428,72 @@ describe('场景 F：Passkey 环境不可用时的降级与 fail-closed 处理',
     expect(btn.classes()).not.toContain('btn-primary')
   })
 })
+
+describe('场景 G：step_up_enabled=false 强制认证场景与自定义 :verify TOTP 校验器', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    mocks.passkeySupported = true
+    mocks.publicSettings = { passkey_enabled: true }
+  })
+  afterEach(() => vi.resetAllMocks())
+
+  it('step_up_enabled=false 且 required_factors=["passkey"] 时仍渲染 Passkey 验证界面而非 TOTP 输入框', async () => {
+    mocks.getPolicy.mockResolvedValue({
+      required_factors: ['passkey'],
+      totp_enabled: false,
+      passkey_bound: true,
+      passkey_enabled: true,
+      step_up_enabled: false,
+      step_up_mode: 'any',
+    })
+    mocks.passkeyStepUp.mockResolvedValue({ verified: true, factor: 'passkey' })
+
+    const { controller, wrapper, action, pending } = mountWithBlockedRequest()
+    await flushPromises()
+
+    expect(wrapper.find('input[autocomplete="one-time-code"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="stepup-passkey-verify"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stepup-use-totp"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="stepup-passkey-verify"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.passkeyStepUp).toHaveBeenCalledOnce()
+    expect(mocks.stepUp).not.toHaveBeenCalled()
+    expect(controller.visible.value).toBe(false)
+    await expect(pending).resolves.toBe('executed')
+    expect(action).toHaveBeenCalledTimes(2)
+  })
+
+  it('传入自定义 :verify prop 时强制进入 TOTP-only 模式，即使策略返回 passkey 也不路由到 passkeyAPI.stepUp', async () => {
+    mocks.getPolicy.mockResolvedValue({
+      required_factors: ['passkey'],
+      totp_enabled: false,
+      passkey_bound: true,
+      passkey_enabled: true,
+      step_up_enabled: true,
+      step_up_mode: 'any',
+    })
+    const customVerify = vi.fn().mockResolvedValue(undefined)
+    const controller = useStepUp()
+    const wrapper = mount(TotpStepUpDialog, {
+      props: { controller, verify: customVerify },
+      global: { stubs: { teleport: true } },
+    })
+    const pending = controller.prompt()
+    await flushPromises()
+
+    expect(wrapper.find('input[autocomplete="one-time-code"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stepup-passkey-verify"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="stepup-use-passkey"]').exists()).toBe(false)
+
+    await submitTotp(wrapper, '123456')
+
+    expect(customVerify).toHaveBeenCalledOnce()
+    expect(customVerify).toHaveBeenCalledWith('123456')
+    expect(mocks.passkeyStepUp).not.toHaveBeenCalled()
+    expect(mocks.stepUp).not.toHaveBeenCalled()
+    await expect(pending).resolves.toBe(true)
+    expect(controller.visible.value).toBe(false)
+  })
+})
