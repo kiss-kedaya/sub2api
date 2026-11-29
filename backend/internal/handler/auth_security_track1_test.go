@@ -406,6 +406,12 @@ func TestOAuthBindLoginDualFactorRequiresBothTOTPAndPasskeyBeforeBinding(t *test
 		settingValues: map[string]string{
 			service.SettingKeyTotpEnabled: "true",
 		},
+		webAuthn: &config.WebAuthnConfig{
+			Enabled:       true,
+			RPDisplayName: "Sub2API",
+			RPID:          "example.com",
+			RPOrigins:     []string{"https://example.com"},
+		},
 		totpCache:     totpCache,
 		totpEncryptor: oauthPendingFlowTotpEncryptorStub{},
 	})

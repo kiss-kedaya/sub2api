@@ -356,6 +356,7 @@ type SubsiteBrandUpdateInput struct {
 }
 
 type SubsiteAdminConfigUpdateInput struct {
+	SiteName             *string
 	RebateMode           *string
 	MaxMarkupRatio       *float64
 	CommissionFreezeDays *int
@@ -1586,6 +1587,13 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 func (s *SubsiteService) AdminUpdateSubsiteConfig(ctx context.Context, subsiteID int64, input SubsiteAdminConfigUpdateInput) (*Subsite, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrServiceUnavailable
+	}
+	if input.SiteName != nil {
+		v := SanitizeSubsitePlainText(*input.SiteName, 120)
+		if v == "" {
+			return nil, infraerrors.BadRequest("SUBSITE_NAME_REQUIRED", "site_name cannot be empty")
+		}
+		input.SiteName = &v
 	}
 	if input.RebateMode != nil {
 		m := strings.TrimSpace(*input.RebateMode)

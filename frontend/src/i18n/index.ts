@@ -2,6 +2,7 @@ import { createI18n } from 'vue-i18n'
 import { getAppRuntimeContext } from '@runtime/context'
 import { registerGlobalErrorTranslator } from '@/utils/ticketErrors'
 import { registerStepUpTranslator } from '@/utils/stepUpErrors'
+import { registerPasskeyTranslator } from '@/utils/passkeyErrors'
 
 type LocaleCode = 'en' | 'zh'
 
@@ -60,6 +61,16 @@ export const i18n = new Proxy(standaloneI18n, {
 // being hard-coded per page; the API client and apiError helpers ask this
 // translator to localize STEP_UP_* codes before they reach a toast.
 registerStepUpTranslator((key) => {
+  const composer = i18n.global as unknown as {
+    te?: (key: string) => boolean
+    t: (key: string) => string
+  }
+  if (composer.te && !composer.te(key)) return undefined
+  const text = composer.t(key)
+  return typeof text === 'string' && text !== key ? text : undefined
+})
+
+registerPasskeyTranslator((key) => {
   const composer = i18n.global as unknown as {
     te?: (key: string) => boolean
     t: (key: string) => string

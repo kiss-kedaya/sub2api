@@ -500,7 +500,20 @@ describe('SubsiteAdminView', () => {
     // Live domain 201 has DNS collapsed by default until toggled
     expect(wrapper.find('[data-testid="domain-dns-details-201"]').exists()).toBe(false)
     await wrapper.get('[data-testid="toggle-dns-domain-201"]').trigger('click')
-    expect(wrapper.find('[data-testid="domain-dns-details-201"]').exists()).toBe(true)
+    const dnsDetails = wrapper.get('[data-testid="domain-dns-details-201"]')
+    expect(dnsDetails.exists()).toBe(true)
+    expect(dnsDetails.text()).toContain('TXT')
+    expect(dnsDetails.text()).toContain('_kedaya-verify.partner.example.test')
+    expect(dnsDetails.text()).toContain('tok-201')
+    expect(dnsDetails.text()).toContain('CNAME')
+    expect(dnsDetails.text()).toContain('partner.example.test')
+    expect(dnsDetails.text()).toContain('cname.example.test')
+    const copyButtons = dnsDetails.findAll('button[aria-label="common.copy"]')
+    expect(copyButtons).toHaveLength(4)
+    await copyButtons[2].trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith('partner.example.test')
+    await copyButtons[3].trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith('cname.example.test')
 
     // Auto-resumed pending domain 202 on Step 2; check full vs prefix toggle
     expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)

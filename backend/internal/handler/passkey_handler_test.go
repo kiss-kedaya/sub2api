@@ -260,6 +260,7 @@ func newPasskeyAuthenticatedContext(
 	recorder := httptest.NewRecorder()
 	ginContext, _ := gin.CreateTestContext(recorder)
 	ginContext.Request = httptest.NewRequest(method, target, strings.NewReader(body))
+	ginContext.Request.Host = "sub2api.example.com"
 	ginContext.Request.Header.Set("Content-Type", "application/json")
 	ginContext.Request.Header.Set("User-Agent", "passkey-stepup-test")
 	ginContext.Request.RemoteAddr = "192.0.2.7:4321"

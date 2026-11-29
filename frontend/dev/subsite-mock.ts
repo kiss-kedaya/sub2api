@@ -1208,6 +1208,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'PUT' && policyPath) {
         const item = subsites.find((s) => s.id === Number(policyPath[1]))
         if (!item) throw new PreviewError(404, '分站不存在')
+        if (typeof body.site_name === 'string') {
+          const trimmed = body.site_name.trim()
+          if (!trimmed) throw new PreviewError(400, '分站名称不能为空')
+          item.site_name = trimmed
+        }
         item.rebate_mode = body.rebate_mode === 'hybrid' ? 'hybrid' : 'spread_only'
         item.max_markup_ratio = Number(body.max_markup_ratio || item.max_markup_ratio)
         item.commission_freeze_days = Number(body.commission_freeze_days ?? item.commission_freeze_days)

@@ -757,18 +757,89 @@
       :show="createDialogOpen"
       width="normal"
       :title="t('admin.subsites.createDialog.title')"
-      @close="createDialogOpen = false"
+      @close="closeCreateDialog"
     >
       <form id="admin-create-subsite-form" class="space-y-4" @submit.prevent="handleCreateSubsite">
-        <UFormField :label="t('admin.subsites.createDialog.ownerUserIdLabel')" required>
-          <UInput
-            v-model.number="createForm.owner_user_id"
-            type="number"
-            min="1"
-            class="w-full"
-            :placeholder="t('admin.subsites.createDialog.ownerUserIdPlaceholder')"
-            data-testid="create-subsite-owner-id"
-          />
+        <UFormField
+          :label="t('admin.subsites.createDialog.ownerUserIdLabel')"
+          required
+          :ui="{ container: 'relative' }"
+        >
+          <div ref="ownerPickerRef" class="relative">
+            <UInput
+              v-model="ownerSearchKeyword"
+              type="search"
+              name="subsite-create-owner-search"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
+              icon="i-lucide-user"
+              :loading="ownerSearching"
+              class="w-full"
+              :placeholder="t('admin.subsites.createDialog.ownerUserIdPlaceholder')"
+              data-testid="create-subsite-owner-id"
+              @update:model-value="handleOwnerSearchInput"
+              @focus="showOwnerDropdown = true"
+              @keydown.esc="showOwnerDropdown = false"
+            >
+              <template v-if="selectedOwnerUser || ownerSearchKeyword" #trailing>
+                <UButton
+                  icon="i-lucide-x"
+                  color="neutral"
+                  variant="link"
+                  size="xs"
+                  :padded="false"
+                  :aria-label="t('admin.subsites.createDialog.clearOwner')"
+                  data-testid="create-subsite-clear-owner"
+                  @click="clearSelectedOwner"
+                />
+              </template>
+            </UInput>
+
+            <div
+              v-if="showOwnerDropdown && (ownerSearchResults.length > 0 || ownerSearchNoMatch)"
+              class="absolute inset-x-0 top-full z-50 mt-1 max-h-56 overflow-auto rounded-xl border border-default bg-default py-1 shadow-lg"
+              data-testid="create-subsite-owner-options"
+            >
+              <button
+                v-for="u in ownerSearchResults"
+                :key="u.id"
+                type="button"
+                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-default transition-colors hover:bg-elevated"
+                :data-testid="`create-subsite-owner-option-${u.id}`"
+                @click="selectOwnerUser(u)"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="truncate font-medium text-highlighted" :title="u.email">{{ u.email }}</div>
+                  <div v-if="u.username" class="truncate text-xs text-muted">{{ u.username }}</div>
+                </div>
+                <span class="shrink-0 font-mono text-xs tabular-nums text-dimmed">#{{ u.id }}</span>
+              </button>
+              <p
+                v-if="ownerSearchResults.length === 0"
+                class="px-3 py-2 text-sm text-muted"
+                data-testid="create-subsite-owner-empty"
+              >
+                {{ t('admin.subsites.createDialog.ownerNoMatch') }}
+              </p>
+            </div>
+          </div>
+
+          <p
+            v-if="selectedOwnerUser"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-primary"
+            data-testid="create-subsite-owner-selected"
+          >
+            <UIcon name="i-lucide-check-circle-2" class="size-3.5 shrink-0" />
+            <span class="truncate">
+              {{ t('admin.subsites.createDialog.ownerSelectedHint', { email: selectedOwnerUser.email, id: selectedOwnerUser.id }) }}
+              <template v-if="selectedOwnerUser.username"> · {{ selectedOwnerUser.username }}</template>
+            </span>
+          </p>
         </UFormField>
         <UFormField :label="t('admin.subsites.createDialog.siteNameLabel')" required>
           <UInput
@@ -802,7 +873,7 @@
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="createDialogOpen = false" />
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeCreateDialog" />
           <UButton
             type="submit"
             form="admin-create-subsite-form"
@@ -815,7 +886,7 @@
       </template>
     </BaseDialog>
 
-    <!-- Policy Dialog -->
+    <!-- Policy & Name Edit Dialog -->
     <BaseDialog
       :show="Boolean(policyTarget)"
       width="normal"
@@ -823,6 +894,15 @@
       @close="policyTarget = null"
     >
       <form v-if="policyTarget" id="admin-subsite-policy-form" class="space-y-4" @submit.prevent="handleSavePolicy">
+        <UFormField :label="t('admin.subsites.policyDialog.siteNameLabel')" required>
+          <UInput
+            v-model.trim="policyForm.site_name"
+            class="w-full"
+            maxlength="120"
+            :placeholder="t('admin.subsites.policyDialog.siteNamePlaceholder')"
+            data-testid="policy-site-name-input"
+          />
+        </UFormField>
         <UFormField :label="t('admin.subsites.policyDialog.rebateModeLabel')">
           <Select v-model="policyForm.rebate_mode" :options="rebateModeOptions" :searchable="false" />
         </UFormField>
@@ -1097,7 +1177,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
@@ -1115,6 +1195,7 @@ import Select from '@/components/common/Select.vue'
 import type { Column } from '@/components/common/types'
 import { useAppStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { searchUsers as searchAdminUsers, type SimpleUser } from '@/api/admin/usage'
 import {
   subsitesAPI,
   type AdminDistributableGroup,
@@ -1427,6 +1508,15 @@ function handleSubsitesPageSizeChange(pageSize: number) {
 // Create
 const createDialogOpen = ref(false)
 const creatingSubsite = ref(false)
+const ownerPickerRef = ref<HTMLElement | null>(null)
+const ownerSearchKeyword = ref('')
+const ownerSearchResults = ref<SimpleUser[]>([])
+const ownerSearching = ref(false)
+const showOwnerDropdown = ref(false)
+const selectedOwnerUser = ref<SimpleUser | null>(null)
+let ownerSearchTimeout: ReturnType<typeof setTimeout> | null = null
+let ownerSearchSequence = 0
+
 const createForm = reactive({
   owner_user_id: undefined as number | undefined,
   site_name: '',
@@ -1436,8 +1526,104 @@ const createForm = reactive({
   commission_freeze_days: 7,
 })
 
-function openCreateDialog() {
+const ownerSearchNoMatch = computed(
+  () =>
+    !!ownerSearchKeyword.value.trim() &&
+    !ownerSearching.value &&
+    !selectedOwnerUser.value &&
+    ownerSearchResults.value.length === 0,
+)
+
+function clearPendingOwnerSearch() {
+  if (ownerSearchTimeout) {
+    clearTimeout(ownerSearchTimeout)
+    ownerSearchTimeout = null
+  }
+  ownerSearchSequence += 1
+}
+
+function handleOwnerSearchInput(value?: string | number | null) {
+  clearPendingOwnerSearch()
+  const raw = String(value ?? ownerSearchKeyword.value)
+  const query = raw.trim()
+
+  if (selectedOwnerUser.value && query !== selectedOwnerUser.value.email) {
+    selectedOwnerUser.value = null
+  }
+
+  if (!query) {
+    createForm.owner_user_id = undefined
+    ownerSearchResults.value = []
+    ownerSearching.value = false
+    showOwnerDropdown.value = false
+    return
+  }
+
+  if (/^\d+$/.test(query)) {
+    const parsedId = Number(query)
+    createForm.owner_user_id = Number.isSafeInteger(parsedId) && parsedId > 0 ? parsedId : undefined
+  } else if (!selectedOwnerUser.value) {
+    createForm.owner_user_id = undefined
+  }
+
+  showOwnerDropdown.value = true
+  const sequence = ownerSearchSequence
+  ownerSearching.value = true
+  ownerSearchTimeout = setTimeout(async () => {
+    ownerSearchTimeout = null
+    try {
+      const results = await searchAdminUsers(query)
+      if (sequence === ownerSearchSequence) {
+        ownerSearchResults.value = (results || []).filter((u) => !u.deleted)
+      }
+    } catch {
+      if (sequence === ownerSearchSequence) {
+        ownerSearchResults.value = []
+      }
+    } finally {
+      if (sequence === ownerSearchSequence) {
+        ownerSearching.value = false
+      }
+    }
+  }, 300)
+}
+
+function selectOwnerUser(user: SimpleUser) {
+  clearPendingOwnerSearch()
+  selectedOwnerUser.value = user
+  createForm.owner_user_id = user.id
+  ownerSearchKeyword.value = user.email
+  ownerSearchResults.value = []
+  ownerSearching.value = false
+  showOwnerDropdown.value = false
+}
+
+function clearSelectedOwner() {
+  clearPendingOwnerSearch()
+  selectedOwnerUser.value = null
   createForm.owner_user_id = undefined
+  ownerSearchKeyword.value = ''
+  ownerSearchResults.value = []
+  ownerSearching.value = false
+  showOwnerDropdown.value = false
+}
+
+function handleOwnerOutsideClick(event: MouseEvent) {
+  if (!showOwnerDropdown.value) return
+  const target = event.target as Node | null
+  if (ownerPickerRef.value && target && !ownerPickerRef.value.contains(target)) {
+    showOwnerDropdown.value = false
+  }
+}
+
+function closeCreateDialog() {
+  clearPendingOwnerSearch()
+  showOwnerDropdown.value = false
+  createDialogOpen.value = false
+}
+
+function openCreateDialog() {
+  clearSelectedOwner()
   createForm.site_name = ''
   createForm.initial_domain = ''
   createForm.rebate_mode = 'spread_only'
@@ -1484,7 +1670,7 @@ async function handleCreateSubsite() {
       max_markup_ratio: maxMarkup,
       commission_freeze_days: freezeDays,
     })
-    createDialogOpen.value = false
+    closeCreateDialog()
     appStore.showSuccess(t('admin.subsites.createDialog.success'))
     await loadSubsites()
   } catch (error) {
@@ -1509,10 +1695,11 @@ async function handleApproveSubsite(item: AdminSubsiteItem) {
   }
 }
 
-// Policy
+// Policy & Site Name
 const policyTarget = ref<AdminSubsiteItem | null>(null)
 const savingPolicy = ref(false)
 const policyForm = reactive({
+  site_name: '',
   rebate_mode: 'spread_only' as SubsiteRebateMode,
   max_markup_ratio: 3,
   commission_freeze_days: 7,
@@ -1521,6 +1708,7 @@ const policyForm = reactive({
 
 function openPolicyDialog(item: AdminSubsiteItem) {
   policyTarget.value = item
+  policyForm.site_name = item.site_name || ''
   policyForm.rebate_mode = item.rebate_mode || 'spread_only'
   policyForm.max_markup_ratio = item.max_markup_ratio || 3
   policyForm.commission_freeze_days = item.commission_freeze_days ?? 7
@@ -1529,9 +1717,11 @@ function openPolicyDialog(item: AdminSubsiteItem) {
 
 async function handleSavePolicy() {
   if (!policyTarget.value) return
+  const siteName = policyForm.site_name.trim()
   const maxMarkup = Number(policyForm.max_markup_ratio)
   const freezeDays = Number(policyForm.commission_freeze_days)
   if (
+    !siteName ||
     !Number.isFinite(maxMarkup) ||
     maxMarkup < 1 ||
     maxMarkup > 20 ||
@@ -1545,6 +1735,7 @@ async function handleSavePolicy() {
   savingPolicy.value = true
   try {
     await subsitesAPI.updatePolicy(policyTarget.value.id, {
+      site_name: siteName,
       rebate_mode: policyForm.rebate_mode,
       max_markup_ratio: maxMarkup,
       commission_freeze_days: freezeDays,
@@ -2146,6 +2337,12 @@ watch(activeTab, (tab) => {
 })
 
 onMounted(() => {
+  document.addEventListener('mousedown', handleOwnerOutsideClick)
   void Promise.all([loadSubsiteConfig(), loadSubsites()])
+})
+
+onUnmounted(() => {
+  clearPendingOwnerSearch()
+  document.removeEventListener('mousedown', handleOwnerOutsideClick)
 })
 </script>

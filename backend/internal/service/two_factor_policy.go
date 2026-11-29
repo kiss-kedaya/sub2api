@@ -239,11 +239,80 @@ func (s *TotpService) RequiredFactorsForUser(ctx context.Context, user *User) ([
 	return sortFactorsForChallenge(factors), nil
 }
 
+// filterStepUpFactors applies environment-aware Passkey fallback for step-up:
+//   - When Passkey is usable, return all bound factors unchanged.
+//   - When Passkey is NOT usable AND BOTH TOTP and Passkey are bound, drop Passkey
+//     and return [FactorTOTP] so the user is not routed into a failing Passkey flow.
+//   - When ONLY Passkey is bound, KEEP [FactorPasskey] (fail-closed — never return empty []).
+func filterStepUpFactors(bound []Factor, passkeyUsable bool) []Factor {
+	if passkeyUsable {
+		return bound
+	}
+	if HasFactor(bound, FactorTOTP) && HasFactor(bound, FactorPasskey) {
+		return []Factor{FactorTOTP}
+	}
+	return bound
+}
+
+// PasskeyUsableForRequest reports whether Passkey verification is usable in the
+// current request environment (global switch + WebAuthn RP / subsite domain).
+func (s *TotpService) PasskeyUsableForRequest(ctx context.Context, host, origin string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	if s.settingService == nil {
+		return true, nil
+	}
+	return s.settingService.PasskeyUsableForRequest(ctx, host, origin)
+}
+
+// StepUpFactorPolicy returns the user's bound factors, effective step-up factors
+// (falling back to [FactorTOTP] for dual-bound users when Passkey is unavailable
+// while keeping [FactorPasskey] fail-closed for Passkey-only users), and whether
+// Passkey is usable in the current request context.
+func (s *TotpService) StepUpFactorPolicy(ctx context.Context, host, origin string, userID int64) (bound []Factor, effective []Factor, passkeyUsable bool, err error) {
+	bound, err = s.RequiredFactors(ctx, userID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	passkeyUsable, err = s.PasskeyUsableForRequest(ctx, host, origin)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return bound, filterStepUpFactors(bound, passkeyUsable), passkeyUsable, nil
+}
+
+// StepUpRequiredFactors returns effective step-up factors for userID in the
+// current request context.
+func (s *TotpService) StepUpRequiredFactors(ctx context.Context, host, origin string, userID int64) ([]Factor, error) {
+	_, effective, _, err := s.StepUpFactorPolicy(ctx, host, origin, userID)
+	if err != nil {
+		return nil, err
+	}
+	return effective, nil
+}
+
+// StepUpRequiredFactorsForUser is the preloaded-user variant of StepUpRequiredFactors.
+func (s *TotpService) StepUpRequiredFactorsForUser(ctx context.Context, host, origin string, user *User) ([]Factor, error) {
+	bound, err := s.RequiredFactorsForUser(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	passkeyUsable, err := s.PasskeyUsableForRequest(ctx, host, origin)
+	if err != nil {
+		return nil, err
+	}
+	return filterStepUpFactors(bound, passkeyUsable), nil
+}
+
 // LoginRequiredFactors 返回「密码登录」必须完成的因子。
 //
-// 与 RequiredFactors 的唯一区别是 TOTP 沿用现有全局开关语义
-// （SettingService.LoginRequiresTOTP：全局 TOTP 关闭时不要求登录动态码），
-// 保证只绑 TOTP 的账号「现状不变」；Passkey 仍按是否绑定严格判定。
+// 与 RequiredFactors 的区别：
+//  1. TOTP 沿用现有全局开关语义（SettingService.LoginRequiresTOTP：全局 TOTP 关闭时不要求登录动态码）；
+//  2. H-7：自定义分站域名下，所属该分站的非管理员用户在双绑时回退到 TOTP；
+//  3. 当全局 Passkey 不可用（WebAuthn 未配置或 passkey_enabled=false）且双绑用户开启了登录 TOTP 时，
+//     回退到 [FactorTOTP] 避免锁死，同时仅绑 Passkey 的用户保持 [FactorPasskey]（fail-closed），
+//     平台管理员在非可信分站域名上也不降级。
 func (s *TotpService) LoginRequiredFactors(ctx context.Context, user *User) ([]Factor, error) {
 	if s == nil || user == nil {
 		return nil, ErrTwoFactorPolicyUnavailable
@@ -255,6 +324,10 @@ func (s *TotpService) LoginRequiredFactors(ctx context.Context, user *User) ([]F
 	if !HasFactor(factors, FactorTOTP) {
 		return factors, nil
 	}
+	requiresTOTP := true
+	if s.settingService != nil {
+		requiresTOTP = s.settingService.LoginRequiresTOTP(ctx, user)
+	}
 	// H-7: On a custom subsite domain where Passkey WebAuthn RPID cannot match the
 	// subsite hostname, non-admin downstream users belonging to THAT subsite who have
 	// BOTH TOTP and Passkey enrolled can sign in using TOTP (preserving strong 2FA
@@ -262,7 +335,7 @@ func (s *TotpService) LoginRequiredFactors(ctx context.Context, user *User) ([]F
 	// Passkey-only users, and main-site / OAuth logins NEVER lose Passkey enforcement.
 	if HasFactor(factors, FactorPasskey) && !user.IsAdmin() && user.SubsiteID != nil && *user.SubsiteID > 0 {
 		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && *user.SubsiteID == tenant.ID {
-			if s.settingService == nil || s.settingService.LoginRequiresTOTP(ctx, user) {
+			if requiresTOTP {
 				return []Factor{FactorTOTP}, nil
 			}
 		}
@@ -270,7 +343,16 @@ func (s *TotpService) LoginRequiredFactors(ctx context.Context, user *User) ([]F
 	if s.settingService == nil {
 		return factors, nil
 	}
-	if s.settingService.LoginRequiresTOTP(ctx, user) {
+	if HasFactor(factors, FactorPasskey) && requiresTOTP {
+		passkeyEnabled, pkErr := s.settingService.PasskeyEnabled(ctx)
+		if pkErr != nil {
+			return nil, fmt.Errorf("check passkey enabled for login policy: %w", pkErr)
+		}
+		if !passkeyEnabled {
+			return []Factor{FactorTOTP}, nil
+		}
+	}
+	if requiresTOTP {
 		return factors, nil
 	}
 	// 全局 TOTP 登录要求关闭：登录不要求 TOTP，但 Passkey 绑定仍然要求。

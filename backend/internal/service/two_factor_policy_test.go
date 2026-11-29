@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,6 +50,38 @@ func (r *factorPolicySettingRepo) GetValue(_ context.Context, key string) (strin
 	return "", ErrSettingNotFound
 }
 
+func newFactorPolicyTestWebAuthnConfig() *config.Config {
+	return &config.Config{
+		WebAuthn: config.WebAuthnConfig{
+			Enabled:       true,
+			RPDisplayName: "Sub2API",
+			RPID:          "example.com",
+			RPOrigins:     []string{"https://example.com"},
+		},
+	}
+}
+
+func newFactorPolicyServiceWithConfig(
+	user *User,
+	userErr error,
+	records []PasskeyCredentialRecord,
+	passkeyErr error,
+	settings map[string]string,
+	cfg *config.Config,
+) *TotpService {
+	repo := &factorPolicyUserRepo{user: user, err: userErr}
+	var passkeys PasskeyRepository
+	if passkeyErr != nil || records != nil {
+		passkeys = &factorPolicyPasskeyRepo{records: records, err: passkeyErr}
+	}
+	settingSvc := NewSettingService(&factorPolicySettingRepo{values: settings}, cfg)
+	svc := NewTotpService(repo, nil, newTwoFactorGrantTestCache(), settingSvc, nil, nil)
+	if passkeys != nil {
+		svc.SetPasskeyRepository(passkeys)
+	}
+	return svc
+}
+
 func newFactorPolicyService(
 	user *User,
 	userErr error,
@@ -56,17 +89,7 @@ func newFactorPolicyService(
 	passkeyErr error,
 	settings map[string]string,
 ) *TotpService {
-	repo := &factorPolicyUserRepo{user: user, err: userErr}
-	var passkeys PasskeyRepository
-	if passkeyErr != nil || records != nil {
-		passkeys = &factorPolicyPasskeyRepo{records: records, err: passkeyErr}
-	}
-	settingSvc := NewSettingService(&factorPolicySettingRepo{values: settings}, nil)
-	svc := NewTotpService(repo, nil, newTwoFactorGrantTestCache(), settingSvc, nil, nil)
-	if passkeys != nil {
-		svc.SetPasskeyRepository(passkeys)
-	}
-	return svc
+	return newFactorPolicyServiceWithConfig(user, userErr, records, passkeyErr, settings, newFactorPolicyTestWebAuthnConfig())
 }
 
 // 因子矩阵：只绑 TOTP / 只绑 Passkey / 两者都绑 / 都没有。
@@ -263,4 +286,150 @@ func TestStepUpAnyOneRuleDoesNotRelaxLogin(t *testing.T) {
 		require.NotEmpty(t, MissingFactors(login, verified), "登录只验证了 %s：还缺另一个因子，不得签发令牌", only)
 		require.Equal(t, verified, StepUpSatisfiedFactors(bound, verified), "step-up 验证其一即满足")
 	}
+}
+
+func TestStepUpFactorPolicyEnvironmentFallbackAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	both := &User{ID: 1, TotpEnabled: true}
+	passkeyOnly := &User{ID: 2, TotpEnabled: false}
+	records := []PasskeyCredentialRecord{{ID: 9, UserID: 1}}
+
+	t.Run("dual bound + passkey usable keeps both", func(t *testing.T) {
+		svc := newFactorPolicyService(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "true",
+		})
+		bound, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "https://example.com", both.ID)
+		require.NoError(t, err)
+		require.True(t, usable)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, bound)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, effective)
+	})
+
+	t.Run("dual bound + passkey disabled falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		bound, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, bound)
+		require.Equal(t, []Factor{FactorTOTP}, effective)
+	})
+
+	t.Run("dual bound + webauthn unconfigured falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, records, nil, nil, &config.Config{})
+		_, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorTOTP}, effective)
+	})
+
+	t.Run("dual bound + non-RP subsite domain falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyService(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "true",
+		})
+		subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+			ID:           10,
+			Status:       SubsiteStatusActive,
+			Domain:       "partner.custom.test",
+			DomainStatus: SubsiteDomainStatusActive,
+		})
+		_, effective, usable, err := svc.StepUpFactorPolicy(subCtx, "partner.custom.test", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorTOTP}, effective)
+	})
+
+	t.Run("dual bound + host outside RPID or Origin outside RPOrigins falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyService(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "true",
+		})
+		_, effHost, usableHost, err := svc.StepUpFactorPolicy(ctx, "other-domain.test", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usableHost)
+		require.Equal(t, []Factor{FactorTOTP}, effHost)
+
+		_, effOrigin, usableOrigin, err := svc.StepUpFactorPolicy(ctx, "example.com", "https://sub.example.com", both.ID)
+		require.NoError(t, err)
+		require.False(t, usableOrigin)
+		require.Equal(t, []Factor{FactorTOTP}, effOrigin)
+	})
+
+	t.Run("passkey only + passkey disabled stays passkey (fail-closed, never empty)", func(t *testing.T) {
+		pkRecords := []PasskeyCredentialRecord{{ID: 10, UserID: passkeyOnly.ID}}
+		svc := newFactorPolicyServiceWithConfig(passkeyOnly, nil, pkRecords, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		bound, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", passkeyOnly.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorPasskey}, bound)
+		require.Equal(t, []Factor{FactorPasskey}, effective)
+	})
+
+	t.Run("settings DB error fails closed", func(t *testing.T) {
+		settingSvc := NewSettingService(&factorPolicySettingRepo{err: errors.New("db error")}, newFactorPolicyTestWebAuthnConfig())
+		svc := NewTotpService(&factorPolicyUserRepo{user: both}, nil, newTwoFactorGrantTestCache(), settingSvc, nil, nil)
+		svc.SetPasskeyRepository(&factorPolicyPasskeyRepo{records: records})
+		_, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", both.ID)
+		require.Error(t, err)
+		require.False(t, usable)
+		require.Nil(t, effective)
+	})
+}
+
+func TestLoginRequiredFactorsPasskeyDisabledFallbackAndBoundaries(t *testing.T) {
+	ctx := context.Background()
+	both := &User{ID: 1, Role: RoleUser, TotpEnabled: true}
+	admin := &User{ID: 2, Role: RoleAdmin, TotpEnabled: true}
+	passkeyOnly := &User{ID: 3, Role: RoleUser, TotpEnabled: false}
+	recordsBoth := []PasskeyCredentialRecord{{ID: 9, UserID: 1}}
+	recordsAdmin := []PasskeyCredentialRecord{{ID: 10, UserID: 2}}
+	recordsPKOnly := []PasskeyCredentialRecord{{ID: 11, UserID: 3}}
+
+	t.Run("dual bound + passkey disabled globally + login totp enabled falls back to totp", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, recordsBoth, nil, map[string]string{
+			SettingKeyTotpEnabled:    "true",
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		factors, err := svc.LoginRequiredFactors(ctx, both)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorTOTP}, factors)
+	})
+
+	t.Run("dual bound + passkey disabled globally + login totp disabled keeps passkey (fail-closed)", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, recordsBoth, nil, map[string]string{
+			SettingKeyTotpEnabled:    "false",
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		factors, err := svc.LoginRequiredFactors(ctx, both)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorPasskey}, factors)
+	})
+
+	t.Run("passkey only + passkey disabled globally stays passkey (fail-closed)", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(passkeyOnly, nil, recordsPKOnly, nil, map[string]string{
+			SettingKeyTotpEnabled:    "true",
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		factors, err := svc.LoginRequiredFactors(ctx, passkeyOnly)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorPasskey}, factors)
+	})
+
+	t.Run("platform admin on untrusted subsite domain with passkey globally enabled does NOT downgrade", func(t *testing.T) {
+		svc := newFactorPolicyService(admin, nil, recordsAdmin, nil, map[string]string{
+			SettingKeyTotpEnabled:    "true",
+			SettingKeyPasskeyEnabled: "true",
+		})
+		subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+			ID:           77,
+			Status:       SubsiteStatusActive,
+			Domain:       "untrusted.subsite.test",
+			DomainStatus: SubsiteDomainStatusActive,
+		})
+		factors, err := svc.LoginRequiredFactors(subCtx, admin)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, factors)
+	})
 }

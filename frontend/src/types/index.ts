@@ -2801,6 +2801,8 @@ export interface TwoFactorPolicy {
   required_factors: string[]
   totp_enabled: boolean
   passkey_bound: boolean
+  /** 当前请求环境/域名下 Passkey 是否可用（未禁用且在 WebAuthn RP 允许范围内）。 */
+  passkey_enabled?: boolean
   step_up_enabled: boolean
   /** step-up 的满足规则：any = 已绑定因子任选其一即可（目前唯一取值；缺省表示后端较旧、没有声明）。 */
   step_up_mode?: 'any'

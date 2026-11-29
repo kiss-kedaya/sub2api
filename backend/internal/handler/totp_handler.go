@@ -262,6 +262,8 @@ type TwoFactorPolicyResponse struct {
 	TotpEnabled bool `json:"totp_enabled"`
 	// PasskeyBound 是否至少绑定了一枚 Passkey。
 	PasskeyBound bool `json:"passkey_bound"`
+	// PasskeyEnabled 当前请求环境/域名下 Passkey 是否可用。
+	PasskeyEnabled bool `json:"passkey_enabled"`
 	// StepUpEnabled 全局 step-up 开关（关闭时风险操作不需要二次验证）。
 	StepUpEnabled bool `json:"step_up_enabled"`
 	// StepUpMode step-up 对已绑定因子的满足规则："any" = 任选其一即可（现行唯一取值）。
@@ -276,7 +278,12 @@ func (h *TotpHandler) GetPolicy(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	factors, err := h.totpService.RequiredFactors(c.Request.Context(), subject.UserID)
+	var host, origin string
+	if c.Request != nil {
+		host = c.Request.Host
+		origin = c.GetHeader("Origin")
+	}
+	bound, effective, passkeyUsable, err := h.totpService.StepUpFactorPolicy(c.Request.Context(), host, origin, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
 		return
@@ -288,9 +295,10 @@ func (h *TotpHandler) GetPolicy(c *gin.Context) {
 		}
 	}
 	response.Success(c, TwoFactorPolicyResponse{
-		RequiredFactors: service.FactorStrings(factors),
-		TotpEnabled:     service.HasFactor(factors, service.FactorTOTP),
-		PasskeyBound:    service.HasFactor(factors, service.FactorPasskey),
+		RequiredFactors: service.FactorStrings(effective),
+		TotpEnabled:     service.HasFactor(bound, service.FactorTOTP),
+		PasskeyBound:    service.HasFactor(bound, service.FactorPasskey),
+		PasskeyEnabled:  passkeyUsable,
 		StepUpEnabled:   stepUpEnabled,
 		StepUpMode:      service.StepUpModeAny,
 	})

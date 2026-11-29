@@ -65,6 +65,7 @@ export interface CreateAdminSubsiteRequest {
 }
 
 export interface UpdateAdminSubsitePolicyRequest {
+  site_name?: string
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
   commission_freeze_days: number

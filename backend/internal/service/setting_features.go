@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -233,6 +235,9 @@ func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 	if !s.passkeyConfigured() {
 		return false, nil
 	}
+	if s.settingRepo == nil {
+		return true, nil
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyPasskeyEnabled)
 	if errors.Is(err, ErrSettingNotFound) {
 		return true, nil // configured deployments default to enabled until the admin persists the switch
@@ -241,6 +246,116 @@ func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read passkey setting: %w", err)
 	}
 	return value == "true", nil
+}
+
+// PasskeyUsableForRequest reports whether Passkeys are enabled globally AND usable
+// for the current request environment (active subsite domain, request Host, and
+// Origin header against configured WebAuthn RPID / RPOrigins).
+// Storage read errors are returned so security gates can fail closed.
+func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, origin string) (bool, error) {
+	enabled, err := s.PasskeyEnabled(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !enabled {
+		return false, nil
+	}
+	_, rpID, rpOrigins := s.PasskeyConfiguration()
+	rpID = strings.ToLower(strings.TrimSpace(rpID))
+	if rpID == "" {
+		return false, nil
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		domain := normalizeWebAuthnHostCandidate(tenant.Domain)
+		if domain == "" || !isWebAuthnHostAllowed(domain, rpID, rpOrigins) {
+			return false, nil
+		}
+	}
+	if trimmedOrigin := strings.TrimSpace(origin); trimmedOrigin != "" {
+		if !isWebAuthnOriginAllowed(trimmedOrigin, rpID, rpOrigins) {
+			return false, nil
+		}
+	}
+	if reqHost := normalizeWebAuthnHostCandidate(host); reqHost != "" {
+		if !isWebAuthnHostAllowed(reqHost, rpID, rpOrigins) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func normalizeWebAuthnHostCandidate(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		if u, err := url.Parse(raw); err == nil {
+			raw = u.Hostname()
+		}
+	} else if h, _, err := net.SplitHostPort(raw); err == nil {
+		raw = h
+	}
+	raw = strings.TrimSuffix(strings.Trim(raw, "[]"), ".")
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func hostMatchesWebAuthnRPID(host, rpID string) bool {
+	if host == "" || rpID == "" {
+		return false
+	}
+	return host == rpID || strings.HasSuffix(host, "."+rpID)
+}
+
+func isWebAuthnHostAllowed(host, rpID string, rpOrigins []string) bool {
+	if !hostMatchesWebAuthnRPID(host, rpID) {
+		return false
+	}
+	if len(rpOrigins) == 0 {
+		return true
+	}
+	for _, allowed := range rpOrigins {
+		u, err := url.Parse(strings.TrimSpace(allowed))
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) == host {
+			return true
+		}
+	}
+	return false
+}
+
+func isWebAuthnOriginAllowed(rawOrigin, rpID string, rpOrigins []string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawOrigin))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	originHost := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !hostMatchesWebAuthnRPID(originHost, rpID) {
+		return false
+	}
+	if scheme != "https" {
+		localDevelopment := originHost == "localhost" || originHost == "127.0.0.1" || originHost == "::1"
+		if scheme != "http" || !localDevelopment {
+			return false
+		}
+	}
+	if len(rpOrigins) == 0 {
+		return true
+	}
+	normalizedOrigin := scheme + "://" + strings.ToLower(u.Host)
+	for _, allowed := range rpOrigins {
+		au, aerr := url.Parse(strings.TrimSpace(allowed))
+		if aerr != nil || au.Scheme == "" || au.Host == "" {
+			continue
+		}
+		if normalizedOrigin == strings.ToLower(au.Scheme)+"://"+strings.ToLower(au.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 // PasskeyConfiguration returns non-secret relying-party configuration for the

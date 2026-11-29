@@ -19,6 +19,13 @@
 
     <!-- TOTP 因子 -->
     <div v-if="phase === 'totp'" class="mb-6">
+      <div
+        v-if="passkeyFallbackNotice"
+        class="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+        data-testid="stepup-passkey-fallback-notice"
+      >
+        {{ passkeyFallbackNotice }}
+      </div>
       <TotpCodeInput
         ref="codeInput"
         v-model="code"
@@ -77,6 +84,13 @@
           {{ t('stepUp.passkeyUnsupported') }}
         </div>
         <div
+          v-else-if="passkeyDisabledByPolicy"
+          class="rounded-lg bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+          data-testid="stepup-passkey-disabled"
+        >
+          {{ t('stepUp.passkeyDisabled') }}
+        </div>
+        <div
           v-else-if="passkeyError"
           class="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300"
           data-testid="stepup-passkey-error"
@@ -84,15 +98,15 @@
           {{ passkeyError }}
         </div>
         <!-- 确认按钮永远存在：不支持/等待时置灰，而不是只剩「取消」。 -->
-        <button
-          type="button"
-          class="btn btn-primary w-full"
-          :disabled="verifying || !passkeySupported"
+        <UButton
+          color="primary"
+          block
+          :loading="verifying"
+          :disabled="verifying || !passkeySupported || passkeyDisabledByPolicy"
+          :label="verifying ? t('stepUp.passkeyVerifying') : t('stepUp.passkeyVerify')"
           data-testid="stepup-passkey-verify"
           @click="submitPasskey"
-        >
-          {{ verifying ? t('stepUp.passkeyVerifying') : t('stepUp.passkeyVerify') }}
-        </button>
+        />
       </div>
       <UButton
         v-if="totpOptionVisible"
@@ -128,6 +142,7 @@ import { passkeyAPI } from '@/api/passkey'
 import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { useTotpAttemptLimit } from '@/composables/useTotpAttemptLimit'
+import { isPasskeyUnavailableError, localizePasskeyError, passkeyMarkerOf, passkeyMessageKey } from '@/utils/passkeyErrors'
 import type { StepUpController } from '@/composables/useStepUp'
 
 type StepUpFactor = 'totp' | 'passkey'
@@ -162,7 +177,9 @@ const requiredFactors = ref<StepUpFactor[]>(['totp'])
 const anyOneFactor = ref(false)
 const attemptFeedback = ref(false)
 const passkeySupported = ref(false)
+const passkeyDisabledByPolicy = ref(false)
 const passkeyError = ref('')
+const passkeyFallbackNotice = ref('')
 
 const activeFactors = computed<StepUpFactor[]>(() => {
   const factors = requiredFactors.value.filter((factor) => factor === 'totp' || factor === 'passkey')
@@ -218,8 +235,11 @@ watch(
 async function loadPolicy(): Promise<void> {
   let factors: StepUpFactor[] = ['totp']
   let anyOne = false
+  passkeyDisabledByPolicy.value = false
   try {
     const policy = await totpAPI.getTwoFactorPolicy()
+    const policyPasskeyEnabled =
+      policy.passkey_enabled !== false && appStore.publicSettings?.passkey_enabled !== false
     const fromServer = (policy.required_factors || []).filter(
       (factor): factor is StepUpFactor => factor === 'totp' || factor === 'passkey'
     )
@@ -227,7 +247,14 @@ async function loadPolicy(): Promise<void> {
       // 全局门控关闭时不存在 step-up 弹窗场景；防御性按 TOTP 兜底。
       factors = ['totp']
     } else if (fromServer.length > 0) {
-      factors = fromServer
+      if (!policyPasskeyEnabled && fromServer.includes('totp')) {
+        factors = fromServer.filter((factor) => factor !== 'passkey')
+      } else {
+        factors = fromServer
+        if (!policyPasskeyEnabled && fromServer.includes('passkey')) {
+          passkeyDisabledByPolicy.value = true
+        }
+      }
       anyOne = policy.step_up_mode === 'any'
     } else {
       factors = ['totp']
@@ -248,7 +275,9 @@ function resetState(): void {
   code.value = ''
   verifying.value = false
   attemptFeedback.value = false
+  passkeyDisabledByPolicy.value = false
   passkeyError.value = ''
+  passkeyFallbackNotice.value = ''
 }
 
 /** 手动切换当前要验证的因子（两个因子并列可选，哪个失败都不影响改用另一个）。 */
@@ -301,6 +330,10 @@ async function submitPasskey() {
     passkeyError.value = t('stepUp.passkeyUnsupported')
     return
   }
+  if (passkeyDisabledByPolicy.value) {
+    passkeyError.value = t('stepUp.passkeyDisabled')
+    return
+  }
   verifying.value = true
   passkeyError.value = ''
   try {
@@ -309,11 +342,18 @@ async function submitPasskey() {
     props.controller.onVerified()
   } catch (err: any) {
     verifying.value = false
+    if (isPasskeyUnavailableError(err) && activeFactors.value.includes('totp')) {
+      requiredFactors.value = activeFactors.value.filter((factor) => factor !== 'passkey')
+      passkeyDisabledByPolicy.value = true
+      passkeyFallbackNotice.value = t('stepUp.passkeyFallbackToTotp')
+      switchFactor('totp')
+      return
+    }
+    const key = passkeyMessageKey(passkeyMarkerOf(err))
     passkeyError.value =
       err instanceof DOMException && err.name === 'NotAllowedError'
         ? t('stepUp.passkeyCancelled')
-        : err?.message || t('stepUp.verifyFailed')
-    appStore.showError(passkeyError.value)
+        : localizePasskeyError(err, (k) => t(k)) || (key ? t(key) : '') || err?.message || t('stepUp.verifyFailed')
   }
 }
 

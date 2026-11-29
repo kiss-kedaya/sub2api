@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getPolicy: vi.fn(),
   passkeyStepUp: vi.fn(),
   passkeySupported: true,
+  publicSettings: { passkey_enabled: true } as { passkey_enabled?: boolean } | null,
   showError: vi.fn()
 }))
 
@@ -20,8 +21,8 @@ vi.mock('@/api', () => ({
 vi.mock('@/api/passkey', () => ({
   passkeyAPI: { isSupported: () => mocks.passkeySupported, stepUp: mocks.passkeyStepUp }
 }))
-vi.mock('@/stores', () => ({ useAppStore: () => ({ showError: mocks.showError }) }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: mocks.showError }) }))
+vi.mock('@/stores', () => ({ useAppStore: () => ({ showError: mocks.showError, publicSettings: mocks.publicSettings }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: mocks.showError, publicSettings: mocks.publicSettings }) }))
 enableAutoUnmount(afterEach)
 
 const BOTH_BOUND = { required_factors: ['totp', 'passkey'], step_up_enabled: true, step_up_mode: 'any' }
@@ -81,6 +82,7 @@ describe('场景 A：账号同时绑定 TOTP 与 Passkey，任选其一验证即
   beforeEach(() => {
     sessionStorage.clear()
     mocks.passkeySupported = true
+    mocks.publicSettings = { passkey_enabled: true }
     mocks.getPolicy.mockResolvedValue(BOTH_BOUND)
   })
   afterEach(() => vi.resetAllMocks())
@@ -319,5 +321,110 @@ describe('场景 E：策略接口失败时按 TOTP 兜底（旧行为）', () =>
     await submitTotp(wrapper, '654321')
     expect(mocks.stepUp).toHaveBeenCalledWith('654321')
     expect(controller.visible.value).toBe(false)
+  })
+})
+
+describe('场景 F：Passkey 环境不可用时的降级与 fail-closed 处理', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    mocks.passkeySupported = true
+    mocks.publicSettings = { passkey_enabled: true }
+  })
+  afterEach(() => vi.resetAllMocks())
+
+  it('双绑且 policy.passkey_enabled=false 时只展示 TOTP，不展示 Passkey 选项', async () => {
+    mocks.getPolicy.mockResolvedValue({
+      required_factors: ['totp', 'passkey'],
+      passkey_enabled: false,
+      step_up_enabled: true,
+      step_up_mode: 'any',
+    })
+    const { wrapper } = mountDialog()
+    await flushPromises()
+
+    expect(wrapper.find('input[autocomplete="one-time-code"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stepup-use-passkey"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('stepUp.anyOneFactorHint')
+  })
+
+  it('双绑且 publicSettings.passkey_enabled=false 时也只展示 TOTP', async () => {
+    mocks.publicSettings = { passkey_enabled: false }
+    mocks.getPolicy.mockResolvedValue(BOTH_BOUND)
+    const { wrapper } = mountDialog()
+    await flushPromises()
+
+    expect(wrapper.find('input[autocomplete="one-time-code"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stepup-use-passkey"]').exists()).toBe(false)
+  })
+
+  it('双绑场景下点击 Passkey 验证遇到 PASSKEY_DISABLED 时自动切回 TOTP 并提示单条告警（无重复 toast）', async () => {
+    mocks.getPolicy.mockResolvedValue({ ...BOTH_BOUND, passkey_enabled: true })
+    mocks.passkeyStepUp.mockRejectedValue({
+      status: 403,
+      reason: 'PASSKEY_DISABLED',
+      code: 'PASSKEY_DISABLED',
+      message: 'passkey authentication is not enabled',
+    })
+    mocks.stepUp.mockResolvedValue({ verified: true })
+
+    const { controller, wrapper, action, pending } = mountWithBlockedRequest()
+    await flushPromises()
+
+    await verifyWithPasskey(wrapper)
+
+    expect(wrapper.find('input[autocomplete="one-time-code"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stepup-passkey-fallback-notice"]').text()).toContain(
+      'stepUp.passkeyFallbackToTotp',
+    )
+    expect(wrapper.find('[data-testid="stepup-use-passkey"]').exists()).toBe(false)
+    expect(mocks.showError).not.toHaveBeenCalled()
+
+    await submitTotp(wrapper, '012345')
+    await expect(pending).resolves.toBe('executed')
+    expect(action).toHaveBeenCalledTimes(2)
+    expect(controller.visible.value).toBe(false)
+  })
+
+  it('仅绑 Passkey 且 passkey_enabled=false 时保持 fail-closed，禁用确认按钮并展示本地化提示', async () => {
+    mocks.getPolicy.mockResolvedValue({
+      required_factors: ['passkey'],
+      passkey_enabled: false,
+      step_up_enabled: true,
+      step_up_mode: 'any',
+    })
+    const { controller, wrapper } = mountDialog()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="stepup-passkey-disabled"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="stepup-passkey-verify"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('input[autocomplete="one-time-code"]').exists()).toBe(false)
+    expect(mocks.showError).not.toHaveBeenCalled()
+    expect(controller.visible.value).toBe(true)
+  })
+
+  it('Passkey 验证失败仅在弹窗内展示本地化错误，不再重复弹出 showError toast', async () => {
+    mocks.getPolicy.mockResolvedValue({ required_factors: ['passkey'], passkey_enabled: true, step_up_enabled: true })
+    mocks.passkeyStepUp.mockRejectedValue({
+      status: 400,
+      reason: 'PASSKEY_ORIGIN_MISMATCH',
+      message: 'this site origin is not allowed by the WebAuthn relying party configuration',
+    })
+    const { wrapper } = mountDialog()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="stepup-passkey-verify"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="stepup-passkey-error"]').text()).toBe('passkeyErrors.PASSKEY_ORIGIN_MISMATCH')
+    expect(mocks.showError).not.toHaveBeenCalled()
+  })
+
+  it('Passkey 验证按钮使用 UButton 组件渲染且不残留旧 btn-primary 类', async () => {
+    mocks.getPolicy.mockResolvedValue({ required_factors: ['passkey'], passkey_enabled: true, step_up_enabled: true })
+    const { wrapper } = mountDialog()
+    await flushPromises()
+
+    const btn = wrapper.get('[data-testid="stepup-passkey-verify"]')
+    expect(btn.classes()).not.toContain('btn-primary')
   })
 })

@@ -253,7 +253,12 @@ func requirePasswordVerificationGrant(c *gin.Context, totpService *service.TotpS
 	if c == nil || user == nil || totpService == nil {
 		return true
 	}
-	factors, err := totpService.RequiredFactorsForUser(c.Request.Context(), user)
+	var host, origin string
+	if c.Request != nil {
+		host = c.Request.Host
+		origin = c.GetHeader("Origin")
+	}
+	factors, err := totpService.StepUpRequiredFactorsForUser(c.Request.Context(), host, origin, user)
 	if err != nil {
 		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
 		return false

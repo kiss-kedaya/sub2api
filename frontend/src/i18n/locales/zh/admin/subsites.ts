@@ -42,7 +42,7 @@ export default {
     actions: {
       create: '新建分站',
       approve: '通过',
-      policy: '策略',
+      policy: '编辑',
       domains: '域名',
       suspend: '暂停',
       resume: '恢复',
@@ -72,8 +72,11 @@ export default {
     },
     createDialog: {
       title: '新建分站',
-      ownerUserIdLabel: '分站长用户 ID',
-      ownerUserIdPlaceholder: '输入用户数字 ID',
+      ownerUserIdLabel: '分站长用户',
+      ownerUserIdPlaceholder: '输入用户邮箱或用户名搜索（也支持数字 ID）',
+      ownerNoMatch: '未找到匹配的可用用户',
+      clearOwner: '清除已选用户',
+      ownerSelectedHint: '已选用户：{email}（#{id}）',
       siteNameLabel: '分站名称',
       siteNamePlaceholder: '例如：星河 AI',
       initialDomainLabel: '初始域名（可选）',
@@ -83,17 +86,19 @@ export default {
       freezeDaysLabel: '冻结周期（天）',
       submit: '创建',
       success: '分站已创建',
-      validationError: '请填写有效的用户 ID、站名与策略参数'
+      validationError: '请先选择有效的分站长用户并填写站名与策略参数'
     },
     policyDialog: {
-      title: '分润策略：{name}',
+      title: '编辑分站：{name}',
+      siteNameLabel: '分站名称',
+      siteNamePlaceholder: '例如：星河 AI',
       rebateModeLabel: '分润模式',
       maxMarkupLabel: '加价上限倍数',
       freezeDaysLabel: '冻结周期（天）',
       autoApproveDomainsLabel: 'TXT 验证通过后自动启用域名',
       save: '保存',
-      success: '策略已更新',
-      validationError: '上限倍数须为 1–20，冻结天数须为 0–90 整数'
+      success: '分站配置已更新',
+      validationError: '分站名称不能为空，上限倍数须为 1–20，冻结天数须为 0–90 整数'
     },
     domainsDialog: {
       title: '域名管理：{name}',

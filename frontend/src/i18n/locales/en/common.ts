@@ -525,10 +525,22 @@ export default {
     passkeyVerify: 'Verify passkey',
     passkeyVerifying: 'Waiting for passkey verification...',
     passkeyUnsupported: 'This browser or device does not support passkeys, so this verification cannot be completed.',
+    passkeyDisabled: 'Passkey verification is not enabled on this site or environment, so this verification cannot be completed with a passkey.',
+    passkeyFallbackToTotp: 'Passkey is unavailable in this environment; switched to TOTP verification.',
     passkeyCancelled: 'Passkey verification was cancelled; nothing was executed.',
     anyOneFactorHint: 'This account has both TOTP and a passkey bound: verifying either one is enough.',
     usePasskey: 'Verify with passkey',
     useTotp: 'Verify with TOTP',
+  },
+
+  passkeyErrors: {
+    PASSKEY_DISABLED: 'Passkey verification is not enabled on this site or environment. Contact the administrator or use another factor.',
+    PASSKEY_CHALLENGE_EXPIRED: 'This passkey challenge has expired or was already used. Please try again.',
+    PASSKEY_SESSION_INVALID: 'This passkey verification session is invalid. Please try again.',
+    PASSKEY_CHALLENGE_MISMATCH: 'The passkey response does not match the pending challenge. Please try again.',
+    PASSKEY_ORIGIN_MISMATCH: 'This site origin is not in the allowed WebAuthn origins. Passkey cannot be used here.',
+    PASSKEY_RP_ID_MISMATCH: 'This passkey is bound to a different domain (RP ID). Open the site on the registered domain.',
+    PASSKEY_VERIFICATION_FAILED: 'Passkey verification failed. Please retry, or contact the administrator if it keeps failing.',
   },
 
   // Recommended 2FA (dismissible, never enforced here)
