@@ -1792,13 +1792,15 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit transaction: %w", err)
 	}
+	var routeCleanupErr error
 	for _, id := range migratedIDs {
-		if err := s.clearAPIKeyGroupRoutes(ctx, id); err != nil {
-			return nil, err
+		if err := s.clearAPIKeyGroupRoutes(ctx, id); err != nil && routeCleanupErr == nil {
+			routeCleanupErr = err
 		}
 	}
 
 	// 失效该用户所有 Key 的认证缓存（批量查询返回 key_hash，按哈希失效）
+	// 事务已提交，即便路由清理报错也必须完成缓存失效与分站专属分组撤销。
 	if s.authCacheInvalidator != nil {
 		hashes, keyErr := s.apiKeyRepo.ListKeyHashesByUserID(ctx, userID)
 		if keyErr == nil {
@@ -1819,5 +1821,8 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 		}
 	}
 
+	if routeCleanupErr != nil {
+		return nil, routeCleanupErr
+	}
 	return &ReplaceUserGroupResult{MigratedKeys: migrated}, nil
 }

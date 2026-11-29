@@ -352,9 +352,11 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, user.ID)
 		}
 	}
-	if allowedGroupsChanged && s.subsiteService != nil {
-		removed := diffInt64Set(oldAllowedGroups, user.AllowedGroups)
-		revokedUsers, revokeErr := s.subsiteService.RevokeUnauthorizedExclusiveGroupsForOwner(ctx, user.ID, removed)
+	if fields.AllowedGroups && s.subsiteService != nil {
+		// Reconcile every distributable exclusive group the owner no longer holds
+		// directly against persisted user_allowed_groups rather than diffing the
+		// pre-write snapshot, preventing concurrent updates from escaping revocation.
+		revokedUsers, revokeErr := s.subsiteService.RevokeUnauthorizedExclusiveGroupsForOwner(ctx, user.ID, nil)
 		if revokeErr != nil {
 			logger.LegacyPrintf("service.admin", "failed to sync subsite exclusive groups for owner: owner_user_id=%d err=%v", user.ID, revokeErr)
 		} else if s.authCacheInvalidator != nil {
@@ -406,29 +408,6 @@ func sameInt64Set(a, b []int64) bool {
 		counts[v]--
 	}
 	return true
-}
-
-func diffInt64Set(oldVals, newVals []int64) []int64 {
-	if len(oldVals) == 0 {
-		return nil
-	}
-	present := make(map[int64]struct{}, len(newVals))
-	for _, v := range newVals {
-		present[v] = struct{}{}
-	}
-	var removed []int64
-	seen := make(map[int64]struct{})
-	for _, v := range oldVals {
-		if _, ok := present[v]; ok {
-			continue
-		}
-		if _, dup := seen[v]; dup {
-			continue
-		}
-		seen[v] = struct{}{}
-		removed = append(removed, v)
-	}
-	return removed
 }
 
 func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {

@@ -353,10 +353,13 @@ func TestSubsiteExclusiveGroupPermissionIsolation(t *testing.T) {
 	// 4. Runtime enforcement: pricing, visibility, Model Plaza overlay
 	exclusiveGrp := &Group{ID: 99, Name: "SecretVIP", RateMultiplier: 1.0, SubsiteDistributable: true, IsExclusive: true}
 	unauthSubUser := &User{ID: 5001, SubsiteID: &subUnauthID, AllowedGroups: []int64{1, 99}, RestrictPublicGroups: true}
+	unauthUnrestrictedSubUser := &User{ID: 5003, SubsiteID: &subUnauthID, AllowedGroups: []int64{1, 99}, RestrictPublicGroups: false}
 	authSubUser := &User{ID: 5002, SubsiteID: &subAuthID, AllowedGroups: []int64{1, 99}, RestrictPublicGroups: true}
 
 	require.False(t, subSvc.IsGroupAllowedForSubsiteUser(ctx, unauthSubUser, exclusiveGrp),
 		"unauthorized subsite user with stale config/grant MUST be denied exclusive group")
+	require.False(t, subSvc.IsGroupAllowedForSubsiteUser(ctx, unauthUnrestrictedSubUser, exclusiveGrp),
+		"unauthorized subsite user with RestrictPublicGroups=false MUST STILL be denied distributable exclusive group")
 	require.True(t, subSvc.IsGroupAllowedForSubsiteUser(ctx, authSubUser, exclusiveGrp),
 		"authorized subsite user MUST be allowed exclusive group")
 
@@ -422,9 +425,13 @@ func TestAdminSync_RevokesSubsiteExclusiveGroupsOnOwnerUpdateAndGroupFlip(t *tes
 	require.Equal(t, []int64{8001, 8002}, revokedByGroup)
 	require.Equal(t, []int64{99}, repo.revokeGroupOnSubsiteIDs)
 
-	// C. diffInt64Set helper verifies exact removed IDs with deduplication
-	require.Equal(t, []int64{2, 4}, diffInt64Set([]int64{1, 2, 2, 3, 4}, []int64{1, 3, 5}))
-	require.Nil(t, diffInt64Set([]int64{1, 2}, []int64{1, 2, 3}))
+	// C. nil groupIDs triggers full persisted-state reconciliation for the owner's subsite
+	revokedAll, err := subSvc.RevokeUnauthorizedExclusiveGroupsForOwner(ctx, ownerID, nil)
+	require.NoError(t, err)
+	require.Equal(t, []int64{8001, 8002}, revokedAll)
+	require.Len(t, repo.revokeForSubsiteCalls, 2)
+	require.Equal(t, subID, repo.revokeForSubsiteCalls[1][0])
+	require.Empty(t, repo.revokeForSubsiteCalls[1][1])
 }
 
 // --- 1D. Multi-TXT Record Matching & Public DNS Resolver Fallback ---
@@ -464,6 +471,7 @@ func TestSubsiteDNS_MultiTXTAndPublicResolverFallback(t *testing.T) {
 		token,
 	}, token))
 	require.True(t, recordsContainSubsiteVerifyToken([]string{`"` + token + `"`}, token))
+	require.True(t, recordsContainSubsiteVerifyToken([]string{`"old; kedaya-verify=` + token + `"`}, token))
 	require.True(t, recordsContainSubsiteVerifyToken([]string{"v=spf1; " + token + " other=1"}, token))
 	require.True(t, recordsContainSubsiteVerifyToken([]string{"line1\n" + token + "\nline3"}, token))
 
@@ -519,4 +527,22 @@ func TestSubsiteDNS_MultiTXTAndPublicResolverFallback(t *testing.T) {
 	require.True(t, cnameRes.Matched)
 	require.Equal(t, "edge.example.test", cnameRes.ResolvedCname)
 	require.Equal(t, 1, resolver.fallbackCNCalls)
+
+	// 4. Chained target CNAME fallback (customer -> edge.example.test -> lb.provider.test)
+	//    resolves the configured target via fallback DNS when primary LookupCNAME fails.
+	chainedResolver := &stubFallbackDNSResolver{
+		stubSubsiteDNSResolver: stubSubsiteDNSResolver{
+			err: errors.New("primary dns timeout"),
+		},
+		fallbackCNAME: map[string][]string{
+			"lfsc6.example.test": {"lb.provider.test."},
+			"edge.example.test":  {"lb.provider.test."},
+		},
+	}
+	subSvc.SetDNSResolver(chainedResolver)
+	chainedRes, err := subSvc.CheckDomainCNAME(ctx, subID, 2)
+	require.NoError(t, err)
+	require.True(t, chainedRes.Matched)
+	require.Equal(t, "lb.provider.test", chainedRes.ResolvedCname)
+	require.Equal(t, 2, chainedResolver.fallbackCNCalls)
 }

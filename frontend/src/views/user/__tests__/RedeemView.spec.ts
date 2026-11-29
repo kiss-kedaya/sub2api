@@ -616,7 +616,7 @@ describe('RedeemView balance history and negative balance', () => {
     expect(modal?.textContent).toContain('+$10.00')
     expect(modal?.textContent).toContain('$10.00')
     expect(modal?.textContent).not.toContain('$0.00')
-    expect(refreshUser).toHaveBeenCalledWith({ force: true })
+    expect(refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
     wrapper.unmount()
   })
 

@@ -477,6 +477,7 @@ export const useAuthStore = defineStore('auth', () => {
     lastRefreshAt = 0
     inflightRefresh = null
     inflightRefreshForced = false
+    userRefreshing.value = false
     refreshGeneration += 1
     if (getAppRuntimeContext()?.cookieSession) {
       cookieSession.value = true
@@ -673,16 +674,17 @@ export const useAuthStore = defineStore('auth', () => {
    * @returns Promise resolving to the updated user
    * @throws Error if not authenticated or request fails
    */
-  async function refreshUser(options?: { force?: boolean }): Promise<User> {
+  async function refreshUser(options?: { force?: boolean; bypassInflight?: boolean }): Promise<User> {
     if (!token.value && !cookieSession.value) {
       throw new Error('Not authenticated')
     }
 
-    const force = options?.force === true
+    const bypassInflight = options?.bypassInflight === true
+    const force = options?.force === true || bypassInflight
     if (!force && lastRefreshAt > 0 && Date.now() - lastRefreshAt < AUTH_REFRESH_MIN_INTERVAL && user.value) {
       return user.value
     }
-    if (inflightRefresh && (!force || inflightRefreshForced)) {
+    if (inflightRefresh && !bypassInflight && (!force || inflightRefreshForced)) {
       return inflightRefresh
     }
 

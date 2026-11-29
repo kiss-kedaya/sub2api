@@ -2727,8 +2727,9 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 	if n, _ := res.RowsAffected(); n == 0 {
 		return service.ErrSubsiteUserNotMember
 	}
-	// N-3: Only replace distributable groups manageable by this subsite owner; preserve
-	// exclusive groups that are either non-distributable or not authorized for this owner.
+	// N-3: Only replace distributable groups; preserve non-distributable platform exclusive
+	// groups so owner edits cannot wipe platform-assigned exclusive grants, while ensuring
+	// distributable exclusive grants are never retained when an owner resets restrict_public_groups.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM user_allowed_groups
 		  WHERE user_id = $1
@@ -2736,17 +2737,9 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 		        SELECT g.id FROM groups g
 		         WHERE g.deleted_at IS NULL
 		           AND g.is_exclusive = TRUE
-		           AND (
-		               g.subsite_distributable = FALSE
-		               OR NOT EXISTS (
-		                   SELECT 1 FROM subsites s
-		                   JOIN user_allowed_groups owner_uag
-		                     ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
-		                  WHERE s.id = $2
-		               )
-		           )
+		           AND g.subsite_distributable = FALSE
 		    )`,
-		userID, subsiteID,
+		userID,
 	); err != nil {
 		return err
 	}
@@ -2877,7 +2870,7 @@ func (r *subsiteRepository) ListAllGroupsForSubsiteAdmin(ctx context.Context) ([
 }
 
 func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupsForSubsite(ctx context.Context, subsiteID int64, groupIDs []int64) ([]int64, error) {
-	if r == nil || r.db == nil || subsiteID <= 0 || len(groupIDs) == 0 {
+	if r == nil || r.db == nil || subsiteID <= 0 {
 		return nil, nil
 	}
 	cleaned := make([]int64, 0, len(groupIDs))
@@ -2892,7 +2885,7 @@ func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupsForSubsite(ctx cont
 		seen[gid] = struct{}{}
 		cleaned = append(cleaned, gid)
 	}
-	if len(cleaned) == 0 {
+	if len(groupIDs) > 0 && len(cleaned) == 0 {
 		return nil, nil
 	}
 
@@ -2902,24 +2895,48 @@ func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupsForSubsite(ctx cont
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Lock matching exclusive groups in ascending ID order so concurrent
-	// SetSubsiteUserAllowedGroups (FOR SHARE OF g) serializes cleanly.
-	lockRows, err := tx.QueryContext(ctx,
-		`SELECT g.id
-		   FROM groups g
-		  WHERE g.id = ANY($1)
-		    AND g.deleted_at IS NULL
-		    AND g.is_exclusive = TRUE
-		    AND NOT EXISTS (
-		        SELECT 1 FROM subsites s
-		        JOIN user_allowed_groups owner_uag
-		          ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
-		       WHERE s.id = $2
-		    )
-		  ORDER BY g.id ASC
-		  FOR UPDATE OF g`,
-		pq.Array(cleaned), subsiteID,
-	)
+	// Lock matching distributable exclusive groups in ascending ID order so concurrent
+	// SetSubsiteUserAllowedGroups (FOR SHARE OF g) serializes cleanly. Non-distributable
+	// exclusive groups (subsite_distributable = FALSE) are platform-managed and preserved.
+	var lockRows *sql.Rows
+	if len(cleaned) > 0 {
+		lockRows, err = tx.QueryContext(ctx,
+			`SELECT g.id
+			   FROM groups g
+			  WHERE g.id = ANY($1)
+			    AND g.deleted_at IS NULL
+			    AND g.is_exclusive = TRUE
+			    AND g.subsite_distributable = TRUE
+			    AND NOT EXISTS (
+			        SELECT 1 FROM subsites s
+			        JOIN user_allowed_groups owner_uag
+			          ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
+			       WHERE s.id = $2
+			    )
+			  ORDER BY g.id ASC
+			  FOR UPDATE OF g`,
+			pq.Array(cleaned), subsiteID,
+		)
+	} else {
+		// Reconcile every distributable exclusive group the owner does not hold in
+		// persisted user_allowed_groups (eliminating pre-write snapshot races).
+		lockRows, err = tx.QueryContext(ctx,
+			`SELECT g.id
+			   FROM groups g
+			  WHERE g.deleted_at IS NULL
+			    AND g.is_exclusive = TRUE
+			    AND g.subsite_distributable = TRUE
+			    AND NOT EXISTS (
+			        SELECT 1 FROM subsites s
+			        JOIN user_allowed_groups owner_uag
+			          ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
+			       WHERE s.id = $1
+			    )
+			  ORDER BY g.id ASC
+			  FOR UPDATE OF g`,
+			subsiteID,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2951,12 +2968,15 @@ func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupsForSubsite(ctx cont
 		return nil, err
 	}
 
+	// Revoke distributable exclusive grants across all non-admin subsite members
+	// regardless of restrict_public_groups so an owner cannot bypass cleanup by
+	// flipping restrict_public_groups = FALSE.
 	rows, err := tx.QueryContext(ctx,
 		`DELETE FROM user_allowed_groups uag
 		  USING users u
 		  WHERE uag.user_id = u.id
 		    AND u.subsite_id = $1
-		    AND u.restrict_public_groups = TRUE
+		    AND u.role <> 'admin'
 		    AND uag.group_id = ANY($2)
 		 RETURNING uag.user_id`,
 		subsiteID, pq.Array(unauthorizedIDs),
@@ -2997,17 +3017,17 @@ func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupOnSubsites(ctx conte
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var isExclusive bool
+	var isExclusive, subsiteDistributable bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT is_exclusive FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT is_exclusive, subsite_distributable FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		groupID,
-	).Scan(&isExclusive); err != nil {
+	).Scan(&isExclusive, &subsiteDistributable); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, tx.Commit()
 		}
 		return nil, err
 	}
-	if !isExclusive {
+	if !isExclusive || !subsiteDistributable {
 		return nil, tx.Commit()
 	}
 
@@ -3033,7 +3053,7 @@ func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupOnSubsites(ctx conte
 		  USING users u, subsites s
 		  WHERE uag.user_id = u.id
 		    AND u.subsite_id = s.id
-		    AND u.restrict_public_groups = TRUE
+		    AND u.role <> 'admin'
 		    AND uag.group_id = $1
 		    AND NOT EXISTS (
 		        SELECT 1 FROM user_allowed_groups owner_uag

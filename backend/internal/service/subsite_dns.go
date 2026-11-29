@@ -209,10 +209,11 @@ func matchSubsiteVerifyTXTToken(rawCandidate, token string) bool {
 // tolerating surrounding quotes and multiple space/semicolon/comma/newline-delimited
 // verification entries inside one record alongside multiple separate TXT records.
 func matchSubsiteVerifyTXTRecord(record, token string) bool {
-	if matchSubsiteVerifyTXTToken(record, token) {
+	trimmed := trimSubsiteTXTQuotes(record)
+	if matchSubsiteVerifyTXTToken(trimmed, token) {
 		return true
 	}
-	parts := strings.FieldsFunc(record, func(r rune) bool {
+	parts := strings.FieldsFunc(trimmed, func(r rune) bool {
 		switch r {
 		case ' ', '\t', '\r', '\n', ';', ',':
 			return true

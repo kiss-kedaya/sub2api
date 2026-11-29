@@ -834,6 +834,50 @@ describe('useAuthStore', () => {
         await staleReq
         expect(store.user?.balance).toBe(10)
       })
+
+      it('resets userRefreshing when setAuthFromResponse replaces auth while a refresh is pending', async () => {
+        const store = await signIn()
+        let resolvePending!: (value: unknown) => void
+        mockGetCurrentUser.mockReturnValueOnce(new Promise((resolve) => { resolvePending = resolve }))
+
+        const pendingReq = store.refreshUser({ force: true })
+        expect(store.userSyncState).toBe('loading')
+
+        mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+        await store.login({ email: 'test@example.com', password: 'secret' })
+        expect(store.userSyncState).toBe('fresh')
+
+        resolvePending({ data: { ...fakeUser, balance: 999 } })
+        await pendingReq
+        expect(store.user?.balance).toBe(fakeUser.balance)
+        expect(store.userSyncState).toBe('fresh')
+      })
+
+      it('bypassInflight does not coalesce onto a pre-mutation forced refresh and prevents stale overwrite', async () => {
+        const store = await signIn()
+        let resolvePreCommit!: (value: unknown) => void
+        let resolvePostCommit!: (value: unknown) => void
+        mockGetCurrentUser
+          .mockReturnValueOnce(new Promise((resolve) => { resolvePreCommit = resolve }))
+          .mockReturnValueOnce(new Promise((resolve) => { resolvePostCommit = resolve }))
+
+        const preCommitForced = store.refreshUser({ force: true })
+        const postCommitFresh = store.refreshUser({ force: true, bypassInflight: true })
+
+        expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+        expect(mockGetCurrentUser).toHaveBeenNthCalledWith(1, { fresh: true })
+        expect(mockGetCurrentUser).toHaveBeenNthCalledWith(2, { fresh: true })
+
+        resolvePostCommit({ data: { ...fakeUser, balance: 25 } })
+        const postUser = await postCommitFresh
+        expect(postUser.balance).toBe(25)
+        expect(store.user?.balance).toBe(25)
+
+        // Pre-commit forced response finishes later with stale balance=0 -> must NOT overwrite
+        resolvePreCommit({ data: { ...fakeUser, balance: 0 } })
+        await preCommitForced
+        expect(store.user?.balance).toBe(25)
+      })
     })
   })
 

@@ -604,8 +604,8 @@ func TestSubsiteRepo_N3_SetSubsiteUserAllowedGroupsPreservesNonDistributableExcl
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET restrict_public_groups = $1, updated_at = NOW()`)).
 		WithArgs(true, int64(101), int64(3)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta(`AND g.is_exclusive = TRUE`)).
-		WithArgs(int64(101), int64(3)).
+	mock.ExpectExec(regexp.QuoteMeta(`AND g.subsite_distributable = FALSE`)).
+		WithArgs(int64(101)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(`FOR SHARE OF g`)).
 		WithArgs(int64(101), int64(10), int64(3)).
@@ -665,20 +665,20 @@ func TestSubsiteRepo_ExclusiveGroupIsolationAndRevocation(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("RevokeUnauthorizedExclusiveGroupsForSubsite disables configs and removes owner-managed grants", func(t *testing.T) {
+	t.Run("RevokeUnauthorizedExclusiveGroupsForSubsite disables configs and removes grants regardless of restrict_public_groups", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := NewSubsiteRepository(db).(*subsiteRepository)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`FOR UPDATE OF g`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`AND g.subsite_distributable = TRUE`)).
 			WithArgs(sqlmock.AnyArg(), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(88)))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_group_configs`)).
 			WithArgs(int64(7), sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(regexp.QuoteMeta(`DELETE FROM user_allowed_groups uag`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`AND u.role <> 'admin'`)).
 			WithArgs(int64(7), sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(501)).AddRow(int64(501)).AddRow(int64(502)))
 		mock.ExpectCommit()
@@ -689,20 +689,56 @@ func TestSubsiteRepo_ExclusiveGroupIsolationAndRevocation(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("RevokeUnauthorizedExclusiveGroupOnSubsites cleans up unauthorized subsites", func(t *testing.T) {
+	t.Run("RevokeUnauthorizedExclusiveGroupsForSubsite with nil groupIDs reconciles all unauthorized distributable exclusive groups", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := NewSubsiteRepository(db).(*subsiteRepository)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT is_exclusive FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`AND g.subsite_distributable = TRUE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_group_configs`)).
+			WithArgs(int64(7), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`AND u.role <> 'admin'`)).
+			WithArgs(int64(7), sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(503)))
+		mock.ExpectCommit()
+
+		revoked, err := repo.RevokeUnauthorizedExclusiveGroupsForSubsite(context.Background(), 7, nil)
+		require.NoError(t, err)
+		require.Equal(t, []int64{503}, revoked)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("RevokeUnauthorizedExclusiveGroupOnSubsites preserves non-distributable exclusive groups and cleans up distributable ones", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db).(*subsiteRepository)
+
+		// Non-distributable exclusive group -> early return without touching platform-assigned grants
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT is_exclusive, subsite_distributable FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(77)).
+			WillReturnRows(sqlmock.NewRows([]string{"is_exclusive", "subsite_distributable"}).AddRow(true, false))
+		mock.ExpectCommit()
+
+		revokedNonDist, err := repo.RevokeUnauthorizedExclusiveGroupOnSubsites(context.Background(), 77)
+		require.NoError(t, err)
+		require.Nil(t, revokedNonDist)
+
+		// Distributable exclusive group -> revokes configs and all non-admin subsite members regardless of restrict_public_groups
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT is_exclusive, subsite_distributable FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(88)).
-			WillReturnRows(sqlmock.NewRows([]string{"is_exclusive"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"is_exclusive", "subsite_distributable"}).AddRow(true, true))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_group_configs sgc`)).
 			WithArgs(int64(88)).
 			WillReturnResult(sqlmock.NewResult(0, 2))
-		mock.ExpectQuery(regexp.QuoteMeta(`DELETE FROM user_allowed_groups uag`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`AND u.role <> 'admin'`)).
 			WithArgs(int64(88)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(601)).AddRow(int64(602)))
 		mock.ExpectCommit()

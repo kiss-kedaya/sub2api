@@ -644,13 +644,17 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	// 严禁分站自发卡密（subsite_id != nil）、分站用户（user.SubsiteID != nil）或分站域名上下文
 	// 经由兑换码触发邀请返利，避免分站之间或站长与下级互相使用兑换码套利刷返利。
 	isSubsiteUser := user != nil && user.SubsiteID != nil && *user.SubsiteID > 0
+	membershipUnknown := false
 	if !isSubsiteUser && user == nil && s.userRepo != nil &&
 		redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil && reqSubsiteID == 0 {
-		if fetchedUser, fetchErr := s.userRepo.GetByID(ctx, userID); fetchErr == nil && fetchedUser != nil && fetchedUser.SubsiteID != nil && *fetchedUser.SubsiteID > 0 {
+		fetchedUser, fetchErr := s.userRepo.GetByID(ctx, userID)
+		if fetchErr != nil || fetchedUser == nil {
+			membershipUnknown = true
+		} else if fetchedUser.SubsiteID != nil && *fetchedUser.SubsiteID > 0 {
 			isSubsiteUser = true
 		}
 	}
-	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil && reqSubsiteID == 0 && !isSubsiteUser {
+	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil && reqSubsiteID == 0 && !isSubsiteUser && !membershipUnknown {
 		s.tryAccrueAffiliateRebateForRedeem(ctx, userID, redeemCode.Value)
 	}
 

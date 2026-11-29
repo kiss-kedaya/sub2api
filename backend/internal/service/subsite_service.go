@@ -604,6 +604,7 @@ type SubsiteService struct {
 	tenantByIDCache     *gocache.Cache
 	userBrandCache      *gocache.Cache
 	pricingCache        *gocache.Cache
+	pricingCacheGen     atomic.Uint64
 	userSubsiteIDCache  *gocache.Cache
 	distGroupsCache     *gocache.Cache
 	ownerSubsiteCache   *gocache.Cache
@@ -927,6 +928,7 @@ func (s *SubsiteService) InvalidateLocalCaches() {
 	if s.userBrandCache != nil {
 		s.userBrandCache.Flush()
 	}
+	s.pricingCacheGen.Add(1)
 	if s.pricingCache != nil {
 		s.pricingCache.Flush()
 	}
@@ -1835,7 +1837,22 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 
 	rawCname, lookupErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(normalizedDomain))
 	resolvedCname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawCname), "."))
-	matchCNAME := func(candidate string) bool {
+	var targetCanonicals []string
+	targetPrimaryChecked := false
+	targetFallbackChecked := false
+	addTargetCanonical := func(raw string) {
+		c := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if c == "" || c == cnameTarget {
+			return
+		}
+		for _, existing := range targetCanonicals {
+			if existing == c {
+				return
+			}
+		}
+		targetCanonicals = append(targetCanonicals, c)
+	}
+	matchCNAME := func(candidate string, allowFallbackTarget bool) bool {
 		if candidate == "" || candidate == normalizedDomain {
 			return false
 		}
@@ -1844,13 +1861,38 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 		}
 		// net.Resolver.LookupCNAME follows the entire CNAME chain to the final canonical name.
 		// If the platform CNAME target itself is an alias (e.g. edge.platform.com -> lb.provider.net),
-		// compare against the target's canonical name as well.
-		targetRaw, targetErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(cnameTarget))
-		targetCanonical := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetRaw), "."))
-		return targetErr == nil && targetCanonical != "" && targetCanonical != cnameTarget && candidate == targetCanonical
+		// compare against the target's canonical name as well using a fresh bounded context.
+		if !targetPrimaryChecked {
+			targetPrimaryChecked = true
+			targetCtx, targetCancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
+			targetRaw, targetErr := resolver.LookupCNAME(targetCtx, ensureAbsoluteDNSName(cnameTarget))
+			targetCancel()
+			if targetErr == nil {
+				addTargetCanonical(targetRaw)
+			}
+		}
+		if len(targetCanonicals) == 0 && allowFallbackTarget && !targetFallbackChecked {
+			targetFallbackChecked = true
+			if fallback, ok := resolver.(subsiteFallbackDNSResolver); ok {
+				fbTargetCtx, fbTargetCancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
+				fbTargets, fbErr := fallback.LookupCNAMEFallback(fbTargetCtx, ensureAbsoluteDNSName(cnameTarget))
+				fbTargetCancel()
+				if fbErr == nil {
+					for _, rawTarget := range fbTargets {
+						addTargetCanonical(rawTarget)
+					}
+				}
+			}
+		}
+		for _, tc := range targetCanonicals {
+			if candidate == tc {
+				return true
+			}
+		}
+		return false
 	}
 
-	matched := lookupErr == nil && matchCNAME(resolvedCname)
+	matched := lookupErr == nil && matchCNAME(resolvedCname, false)
 	if !matched {
 		if fallback, ok := resolver.(subsiteFallbackDNSResolver); ok {
 			if fbCnames, fbErr := fallback.LookupCNAMEFallback(ctx, ensureAbsoluteDNSName(normalizedDomain)); fbErr == nil {
@@ -1862,7 +1904,7 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 					if resolvedCname == "" || resolvedCname == normalizedDomain {
 						resolvedCname = cand
 					}
-					if matchCNAME(cand) {
+					if matchCNAME(cand, true) {
 						resolvedCname = cand
 						matched = true
 						break

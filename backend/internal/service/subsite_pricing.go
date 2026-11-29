@@ -261,13 +261,14 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 	}
 	cacheKey := fmt.Sprintf("pricing:%d", subsiteID)
 	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
+		gen := s.pricingCacheGen.Load()
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		sub, subErr := s.repo.GetSubsiteByID(sfCtx, subsiteID)
 		if subErr != nil {
 			if errors.Is(subErr, ErrSubsiteNotFound) {
 				snap := &cachedSubsitePricingSnapshot{found: false}
-				if s.pricingCache != nil {
+				if s.pricingCache != nil && s.pricingCacheGen.Load() == gen {
 					s.pricingCache.Set(cacheKey, snap, subsitePricingCacheNegativeTTL)
 				}
 				return snap, nil
@@ -276,7 +277,7 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 		}
 		if sub == nil {
 			snap := &cachedSubsitePricingSnapshot{found: false}
-			if s.pricingCache != nil {
+			if s.pricingCache != nil && s.pricingCacheGen.Load() == gen {
 				s.pricingCache.Set(cacheKey, snap, subsitePricingCacheNegativeTTL)
 			}
 			return snap, nil
@@ -322,7 +323,7 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 			ownerAllowedSet:   ownerAllowedSet,
 			ownerAllowedKnown: ownerAllowedKnown,
 		}
-		if s.pricingCache != nil {
+		if s.pricingCache != nil && s.pricingCacheGen.Load() == gen {
 			s.pricingCache.Set(cacheKey, snap, subsitePricingCachePositiveTTL)
 		}
 		return snap, nil
@@ -980,10 +981,7 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 	}
 	snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
 	if err != nil {
-		if group.IsExclusive {
-			return false
-		}
-		return true
+		return !group.IsExclusive
 	}
 	if snap == nil || !snap.found || snap.subsite == nil {
 		return true
@@ -1005,13 +1003,10 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 	gCfg, hasCfg := snap.groupConfigs[group.ID]
 	// Exclusive-group owner permission gate: if a distributable group is exclusive,
 	// only subsites whose owner is explicitly authorized in user_allowed_groups may
-	// distribute it. Unauthorized subsites treat it as non-distributable and never
-	// allow owner-managed allowlists (restrict_public_groups=true) or stale configs
-	// to leak access.
+	// distribute it. Unauthorized subsites deny access unconditionally regardless of
+	// restrict_public_groups or subsite_group_configs so an owner cannot smuggle a
+	// distributable exclusive grant past revocation by toggling restrict_public_groups=false.
 	if distributable && !ownerAllowedForExclusiveGroup(snap, distGroups, group, group.ID) {
-		if !hasCfg && !user.RestrictPublicGroups && slices.Contains(user.AllowedGroups, group.ID) {
-			return true
-		}
 		return false
 	}
 	// N-3: Explicitly disabled subsite group config ALWAYS denies access, even if
@@ -1192,9 +1187,10 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 	return proj
 }
 
-// RevokeUnauthorizedExclusiveGroupsForOwner cleans up stale subsite_group_configs and
-// owner-managed downstream allowlist grants when a platform admin removes exclusive
-// group permissions from a subsite owner, then broadcasts cache invalidation.
+// RevokeUnauthorizedExclusiveGroupsForOwner reconciles stale subsite_group_configs and
+// downstream grants on distributable exclusive groups that the owner no longer holds in
+// persisted user_allowed_groups (passing nil/empty groupIDs reconciles all distributable
+// exclusive groups for the subsite), then broadcasts cache invalidation.
 func (s *SubsiteService) RevokeUnauthorizedExclusiveGroupsForOwner(ctx context.Context, ownerUserID int64, removedGroupIDs []int64) ([]int64, error) {
 	if s == nil || s.repo == nil || ownerUserID <= 0 {
 		return nil, nil
@@ -1210,15 +1206,14 @@ func (s *SubsiteService) RevokeUnauthorizedExclusiveGroupsForOwner(ctx context.C
 		return nil, nil
 	}
 	var revokedUsers []int64
-	if len(removedGroupIDs) > 0 {
-		if revoker, ok := s.repo.(subsiteExclusiveRevokeRepository); ok {
-			revokedUsers, err = revoker.RevokeUnauthorizedExclusiveGroupsForSubsite(ctx, sub.ID, removedGroupIDs)
-			if err != nil {
-				return nil, err
-			}
+	if revoker, ok := s.repo.(subsiteExclusiveRevokeRepository); ok {
+		revokedUsers, err = revoker.RevokeUnauthorizedExclusiveGroupsForSubsite(ctx, sub.ID, removedGroupIDs)
+		if err != nil {
+			return nil, err
 		}
 	}
 	s.InvalidateCaches(ctx)
+	s.sf.Forget(fmt.Sprintf("pricing:%d", sub.ID))
 	return revokedUsers, nil
 }
 
