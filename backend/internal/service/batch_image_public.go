@@ -1136,13 +1136,20 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			groupMultiplier = group.ImageRateMultiplier
 			// Independent image rate overrides group/subsite markup completely:
 			// explicitly freeze spread eligibility as false so settlement mints 0 spread.
-			fl := groupMultiplier
 			el := false
-			subsiteFloorRate = &fl
 			subsiteSpreadEligible = &el
+			subsiteFloorRate = nil
 		}
 		if groupMultiplier < 0 {
 			groupMultiplier = 0
+		}
+		if subsiteSpreadEligible == nil {
+			el := false
+			subsiteSpreadEligible = &el
+		}
+		if subsiteFloorRate == nil {
+			fl := groupMultiplier
+			subsiteFloorRate = &fl
 		}
 		discountMultiplier = group.BatchImageDiscountMultiplier
 		if discountMultiplier < 0 {
@@ -1185,6 +1192,14 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	standardUnitPrice := unit * groupMultiplier * accountMultiplier
 	billableUnitPrice := standardUnitPrice * discountMultiplier
 	holdUnitPrice := standardUnitPrice * holdMultiplier
+	if subsiteSpreadEligible == nil {
+		el := false
+		subsiteSpreadEligible = &el
+	}
+	if subsiteFloorRate == nil {
+		fl := groupMultiplier
+		subsiteFloorRate = &fl
+	}
 	return &BatchImagePricingSnapshot{
 		BaseUnitPrice:           unit,
 		GroupRateMultiplier:     groupMultiplier,

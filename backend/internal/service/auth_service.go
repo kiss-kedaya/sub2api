@@ -1816,27 +1816,23 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 		return "", "", false
 	}
 
-	// Get site name and reset URL base; prefer the user's active subsite brand/origin when present.
+	// Get site name and reset URL base; ONLY resolve the user's own active subsite
+	// brand/origin for non-admin subsite-attributed users. Never trust the incoming
+	// request tenant context so main-site users and admins cannot receive a reset
+	// link pointing to another tenant's domain.
 	siteName := "Sub2API"
 	if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
 	}
 	effectiveBaseURL := strings.TrimSuffix(strings.TrimSpace(frontendBaseURL), "/")
-	if user.SubsiteID != nil && *user.SubsiteID > 0 && s.subsiteService != nil {
+	if user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() && s.subsiteService != nil {
 		if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *user.SubsiteID); ok && tenant != nil {
-			if name := strings.TrimSpace(tenant.SiteName); name != "" {
-				siteName = name
-			}
 			if dom := strings.TrimSpace(tenant.Domain); dom != "" {
 				effectiveBaseURL = "https://" + dom
+				if name := strings.TrimSpace(tenant.SiteName); name != "" {
+					siteName = name
+				}
 			}
-		}
-	} else if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-		if name := strings.TrimSpace(tenant.SiteName); name != "" {
-			siteName = name
-		}
-		if dom := strings.TrimSpace(tenant.Domain); dom != "" {
-			effectiveBaseURL = "https://" + dom
 		}
 	}
 

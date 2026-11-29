@@ -30,23 +30,35 @@ func NewDefaultSubsiteDNSResolver() SubsiteDNSResolver {
 	return &defaultSubsiteDNSResolver{resolver: net.DefaultResolver}
 }
 
-func (r *defaultSubsiteDNSResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	if r == nil || r.resolver == nil {
-		return net.DefaultResolver.LookupTXT(ctx, name)
+func ensureAbsoluteDNSName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || strings.HasSuffix(trimmed, ".") {
+		return trimmed
 	}
-	return r.resolver.LookupTXT(ctx, name)
+	return trimmed + "."
+}
+
+func (r *defaultSubsiteDNSResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	fqdn := ensureAbsoluteDNSName(name)
+	if r == nil || r.resolver == nil {
+		return net.DefaultResolver.LookupTXT(ctx, fqdn)
+	}
+	return r.resolver.LookupTXT(ctx, fqdn)
 }
 
 func (r *defaultSubsiteDNSResolver) LookupCNAME(ctx context.Context, host string) (string, error) {
+	fqdn := ensureAbsoluteDNSName(host)
 	if r == nil || r.resolver == nil {
-		return net.DefaultResolver.LookupCNAME(ctx, host)
+		return net.DefaultResolver.LookupCNAME(ctx, fqdn)
 	}
-	return r.resolver.LookupCNAME(ctx, host)
+	return r.resolver.LookupCNAME(ctx, fqdn)
 }
 
-// VerifySubsiteDomainDNS checks whether domain proves ownership via either:
-//  1. TXT record at _kedaya-verify.<domain> containing expectedToken (or "kedaya-verify=<token>"); OR
-//  2. CNAME record on <domain> pointing to expectedCnameTarget (when configured).
+// VerifySubsiteDomainDNS verifies domain ownership strictly via a TXT record at
+// _kedaya-verify.<domain>. containing expectedToken (or "kedaya-verify=<token>").
+// Always queries an absolute FQDN (with trailing dot) so Go's resolver never
+// applies /etc/resolv.conf search suffixes, and never accepts a stale shared
+// CNAME record alone as ownership proof.
 func VerifySubsiteDomainDNS(
 	ctx context.Context,
 	resolver SubsiteDNSResolver,
@@ -54,6 +66,7 @@ func VerifySubsiteDomainDNS(
 	expectedToken string,
 	expectedCnameTarget string,
 ) (method string, verified bool, err error) {
+	_ = expectedCnameTarget
 	normalizedDomain, normErr := NormalizeSubsiteDomain(domain)
 	if normErr != nil {
 		return "", false, normErr
@@ -66,35 +79,22 @@ func VerifySubsiteDomainDNS(
 	defer cancel()
 
 	token := strings.TrimSpace(expectedToken)
-	var lastErr error
-	if token != "" {
-		txtHost := SubsiteDNSVerifyTXTPrefix + normalizedDomain
-		records, txtErr := resolver.LookupTXT(lookupCtx, txtHost)
-		if txtErr == nil {
-			prefixed := "kedaya-verify=" + token
-			for _, rec := range records {
-				val := strings.TrimSpace(rec)
-				if val == token || val == prefixed {
-					return "txt", true, nil
-				}
-			}
-		} else {
-			lastErr = txtErr
+	if token == "" {
+		return "", false, nil
+	}
+
+	txtHost := ensureAbsoluteDNSName(SubsiteDNSVerifyTXTPrefix + normalizedDomain)
+	records, txtErr := resolver.LookupTXT(lookupCtx, txtHost)
+	if txtErr != nil {
+		return "", false, txtErr
+	}
+	prefixed := "kedaya-verify=" + token
+	for _, rec := range records {
+		val := strings.TrimSpace(rec)
+		if val == token || val == prefixed {
+			return "txt", true, nil
 		}
 	}
 
-	cnameTarget := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(expectedCnameTarget), "."))
-	if cnameTarget != "" {
-		gotCNAME, cnameErr := resolver.LookupCNAME(lookupCtx, normalizedDomain)
-		if cnameErr == nil {
-			normalizedGot := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(gotCNAME), "."))
-			if normalizedGot == cnameTarget {
-				return "cname", true, nil
-			}
-		} else if lastErr == nil {
-			lastErr = cnameErr
-		}
-	}
-
-	return "", false, lastErr
+	return "", false, nil
 }

@@ -820,7 +820,7 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 		return 0, nil
 	}
 
-	reversed, err := s.repo.ReverseCommissionForUserOrderAtomic(ctx, *subsiteID, userID, orderID, maxReverse, refID, note)
+	reversed, err := s.repo.ReverseCommissionForUserOrderAtomic(ctx, *subsiteID, userID, orderID, maxReverse, orderCreatedAt, refID, note)
 	if err != nil {
 		return 0, err
 	}

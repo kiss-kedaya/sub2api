@@ -16,15 +16,17 @@ import (
 
 type stubSubsiteRepo struct {
 	SubsiteRepository
-	mu                sync.Mutex
-	subsitesByID      map[int64]*Subsite
-	domainsByName     map[string]*SubsiteDomain
-	userSubsite       map[int64]*int64
-	lookupDomainCnt   int
-	lookupIDCnt       int
-	dailyNewUserCalls int64
-	bindBound         bool
-	bindErr           error
+	mu                  sync.Mutex
+	subsitesByID        map[int64]*Subsite
+	domainsByName       map[string]*SubsiteDomain
+	userSubsite         map[int64]*int64
+	lookupDomainCnt     int
+	lookupIDCnt         int
+	dailyNewUserCalls   int64
+	bindBound           bool
+	bindErr             error
+	listDomainsErr      error
+	updateDomainCertErr error
 }
 
 func newStubSubsiteRepo() *stubSubsiteRepo {
@@ -121,6 +123,9 @@ func (r *stubSubsiteRepo) UpdateDomainDNSVerified(_ context.Context, domainID in
 func (r *stubSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time, status string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.updateDomainCertErr != nil {
+		return r.updateDomainCertErr
+	}
 	for _, d := range r.domainsByName {
 		if d.ID == domainID {
 			t := checkedAt
@@ -177,6 +182,9 @@ func (r *stubSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*Subsite,
 func (r *stubSubsiteRepo) ListDomainsBySubsiteID(_ context.Context, subsiteID int64) ([]SubsiteDomain, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.listDomainsErr != nil {
+		return nil, r.listDomainsErr
+	}
 	var out []SubsiteDomain
 	for _, d := range r.domainsByName {
 		if d.SubsiteID == subsiteID {
@@ -215,12 +223,14 @@ func (r *stubSubsiteRepo) BindUserSubsiteIfEmpty(_ context.Context, userID, subs
 }
 
 type stubSubsiteDNSResolver struct {
-	txtRecords map[string][]string
-	cname      map[string]string
-	err        error
+	txtRecords    map[string][]string
+	cname         map[string]string
+	err           error
+	lastTXTLookup string
 }
 
 func (d *stubSubsiteDNSResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
+	d.lastTXTLookup = name
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -415,9 +425,11 @@ func TestSubsiteService_CheckTLSAsk_FourGates(t *testing.T) {
 	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "susp.example.com"), ErrSubsiteTLSAskDenied)
 	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "unverified-ts.example.com"), ErrSubsiteTLSAskDenied)
 
-	// Gate 3 + Gate 4 pass: TXT match & CNAME match
+	// Gate 3 + Gate 4 pass: TXT match succeeds (with absolute FQDN trailing dot);
+	// CNAME-only without TXT proof MUST be denied (prevents stale shared CNAME takeover).
 	require.NoError(t, svc.CheckTLSAsk(ctx, "OK.EXAMPLE.COM."))
-	require.NoError(t, svc.CheckTLSAsk(ctx, "cname.example.com"))
+	require.Equal(t, "_kedaya-verify.ok.example.com.", dns.lastTXTLookup)
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "cname.example.com"), ErrSubsiteTLSAskDenied)
 
 	// Gate 3 fail: DNS TXT mismatch
 	dns.txtRecords["_kedaya-verify.ok.example.com"] = []string{"wrong-token"}
@@ -633,14 +645,28 @@ func TestTurnstileService_SubsiteHostnameValidation(t *testing.T) {
 
 	// Empty hostname allowed for legacy mock compatibility
 	require.NoError(t, svc.validateVerifiedHostname(ctx, ""))
-	// Main host allowed
+	// Main host allowed on main-site request
 	require.NoError(t, svc.validateVerifiedHostname(ctx, "main.example.com"))
-	// Active subsite host allowed
-	require.NoError(t, svc.validateVerifiedHostname(ctx, "SUB.EXAMPLE.COM."))
+	// Active subsite host MUST be REJECTED on main-site request (no SubsiteTenant in ctx)
+	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "sub.example.com"), ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "SUB.EXAMPLE.COM."), ErrTurnstileVerificationFailed)
+	// Active subsite host allowed ONLY when matching active SubsiteTenant is in ctx
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID: 1, Status: SubsiteStatusActive, Domain: "sub.example.com", DomainStatus: SubsiteDomainStatusActive,
+	})
+	require.NoError(t, svc.validateVerifiedHostname(subCtx, "SUB.EXAMPLE.COM."))
+	require.ErrorIs(t, svc.validateVerifiedHostname(subCtx, "main.example.com"), ErrTurnstileVerificationFailed)
 	// Unknown attacker host rejected
 	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "evil.example.com"), ErrTurnstileVerificationFailed)
 	// Control chars rejected
 	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "sub.example.com\r\n"), ErrTurnstileVerificationFailed)
+
+	// Unconfigured main site (no frontend_url / api_base_url / ReservedDomains):
+	// allows verified non-subsite tokens while still rejecting active subsite domains.
+	unconfiguredSvc := NewTurnstileService(NewSettingService(nil, &config.Config{}), verifier)
+	unconfiguredSvc.SetSubsiteDomainChecker(stubActiveDomainChecker{"sub.example.com": true})
+	require.NoError(t, unconfiguredSvc.validateVerifiedHostname(ctx, "fresh-install.example.com"))
+	require.ErrorIs(t, unconfiguredSvc.validateVerifiedHostname(ctx, "sub.example.com"), ErrTurnstileVerificationFailed)
 }
 
 func TestAnnouncementVisibleForUser_SubsiteIsolation(t *testing.T) {
@@ -759,4 +785,146 @@ func TestNotificationEmailService_SubsiteBrandingResolution(t *testing.T) {
 		"https://other.example.com/external",
 		rewriteURLOriginForSubsite("https://other.example.com/external", "https://main.example.com", "https://mail.example.com"),
 	)
+}
+
+func TestVerifySubsiteDomainDNS_RequiresAbsoluteFQDNAndTXTOwnership(t *testing.T) {
+	ctx := context.Background()
+	dns := &stubSubsiteDNSResolver{
+		txtRecords: map[string][]string{
+			"_kedaya-verify.owned.example.com": {"kv-secret-token"},
+		},
+		cname: map[string]string{
+			"stale-cname.example.com": "edge.cname.example.com.",
+		},
+	}
+
+	// TXT match passes and queries absolute FQDN with trailing dot
+	method, verified, err := VerifySubsiteDomainDNS(ctx, dns, "owned.example.com", "kv-secret-token", "edge.cname.example.com")
+	require.NoError(t, err)
+	require.True(t, verified)
+	require.Equal(t, "txt", method)
+	require.Equal(t, "_kedaya-verify.owned.example.com.", dns.lastTXTLookup)
+
+	// Stale CNAME alone without TXT ownership proof MUST return verified = false
+	method, verified, err = VerifySubsiteDomainDNS(ctx, dns, "stale-cname.example.com", "kv-other-token", "edge.cname.example.com")
+	require.NoError(t, err)
+	require.False(t, verified)
+	require.Empty(t, method)
+	require.Equal(t, "_kedaya-verify.stale-cname.example.com.", dns.lastTXTLookup)
+}
+
+type stubPasswordResetUserRepo struct {
+	UserRepository
+	usersByEmail map[string]*User
+}
+
+func (r *stubPasswordResetUserRepo) GetByEmail(_ context.Context, email string) (*User, error) {
+	if u, ok := r.usersByEmail[email]; ok {
+		cp := *u
+		return &cp, nil
+	}
+	return nil, ErrUserNotFound
+}
+
+func TestAuthService_PreparePasswordReset_SubsiteIsolation(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(10)
+	subB := int64(20)
+	subSusp := int64(30)
+
+	subRepo := newStubSubsiteRepo()
+	subRepo.subsitesByID[subA] = &Subsite{ID: subA, OwnerUserID: 100, Status: SubsiteStatusActive, SiteName: "Subsite Alpha"}
+	subRepo.subsitesByID[subB] = &Subsite{ID: subB, OwnerUserID: 200, Status: SubsiteStatusActive, SiteName: "Subsite Beta"}
+	subRepo.subsitesByID[subSusp] = &Subsite{ID: subSusp, OwnerUserID: 300, Status: SubsiteStatusSuspended, SiteName: "Subsite Susp"}
+	subRepo.domainsByName["sub-a.example.com"] = &SubsiteDomain{ID: 1, SubsiteID: subA, Domain: "sub-a.example.com", Status: SubsiteDomainStatusActive, IsPrimary: true}
+	subRepo.domainsByName["sub-b.example.com"] = &SubsiteDomain{ID: 2, SubsiteID: subB, Domain: "sub-b.example.com", Status: SubsiteDomainStatusActive, IsPrimary: true}
+	subRepo.domainsByName["susp.example.com"] = &SubsiteDomain{ID: 3, SubsiteID: subSusp, Domain: "susp.example.com", Status: SubsiteDomainStatusActive, IsPrimary: true}
+
+	userRepo := &stubPasswordResetUserRepo{
+		usersByEmail: map[string]*User{
+			"main@example.com":      {ID: 1, Email: "main@example.com", Role: RoleUser, Status: StatusActive, SubsiteID: nil},
+			"admin@example.com":     {ID: 2, Email: "admin@example.com", Role: RoleAdmin, Status: StatusActive, SubsiteID: nil},
+			"admin-sub@example.com": {ID: 3, Email: "admin-sub@example.com", Role: RoleAdmin, Status: StatusActive, SubsiteID: &subA},
+			"user-a@example.com":    {ID: 4, Email: "user-a@example.com", Role: RoleUser, Status: StatusActive, SubsiteID: &subA},
+			"user-b@example.com":    {ID: 5, Email: "user-b@example.com", Role: RoleUser, Status: StatusActive, SubsiteID: &subB},
+			"user-susp@example.com": {ID: 6, Email: "user-susp@example.com", Role: RoleUser, Status: StatusActive, SubsiteID: &subSusp},
+		},
+	}
+
+	subSvc := NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+	authSvc := &AuthService{userRepo: userRepo, subsiteService: subSvc}
+
+	// Simulate request arriving on Subsite A's host (attacker or legitimate subsite host).
+	subACtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID: subA, OwnerUserID: 100, Status: SubsiteStatusActive, Domain: "sub-a.example.com", DomainStatus: SubsiteDomainStatusActive, SiteName: "Subsite Alpha",
+	})
+	mainURL := "https://main.example.com"
+
+	// Main-site user MUST receive main-site reset URL (never hijacked to Subsite A)
+	siteName, resetURL, ok := authSvc.preparePasswordReset(subACtx, "main@example.com", mainURL)
+	require.True(t, ok)
+	require.Equal(t, "Sub2API", siteName)
+	require.Equal(t, "https://main.example.com/reset-password", resetURL)
+
+	// Admins (even if SubsiteID is set) MUST ALWAYS receive main-site reset URL
+	for _, email := range []string{"admin@example.com", "admin-sub@example.com"} {
+		siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, email, mainURL)
+		require.True(t, ok)
+		require.Equal(t, "Sub2API", siteName)
+		require.Equal(t, "https://main.example.com/reset-password", resetURL)
+	}
+
+	// Subsite A non-admin user receives Subsite A's reset URL
+	siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, "user-a@example.com", mainURL)
+	require.True(t, ok)
+	require.Equal(t, "Subsite Alpha", siteName)
+	require.Equal(t, "https://sub-a.example.com/reset-password", resetURL)
+
+	// Subsite B user requested from Subsite A's host receives Subsite B's OWN URL, never Subsite A's
+	siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, "user-b@example.com", mainURL)
+	require.True(t, ok)
+	require.Equal(t, "Subsite Beta", siteName)
+	require.Equal(t, "https://sub-b.example.com/reset-password", resetURL)
+
+	// Suspended subsite user falls back to main-site URL
+	siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, "user-susp@example.com", mainURL)
+	require.True(t, ok)
+	require.Equal(t, "Sub2API", siteName)
+	require.Equal(t, "https://main.example.com/reset-password", resetURL)
+}
+
+func TestSubsiteService_ApproveSubsite_PropagatesErrorsAndRetriesIdempotently(t *testing.T) {
+	ctx := context.Background()
+	verifiedAt := time.Now().UTC()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[90] = &Subsite{ID: 90, OwnerUserID: 900, Status: SubsiteStatusPending, SiteName: "RetrySub"}
+	repo.domainsByName["retry.example.com"] = &SubsiteDomain{
+		ID: 901, SubsiteID: 90, Domain: "retry.example.com",
+		Status: SubsiteDomainStatusDNSVerified, CertStatus: SubsiteCertStatusPendingDNS,
+		VerifyToken: "tok-901", DNSVerifiedAt: &verifiedAt,
+	}
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+
+	// 1. ListDomainsBySubsiteID failure propagates error instead of returning silent success
+	repo.listDomainsErr = errors.New("db list failure")
+	_, err := svc.ApproveSubsite(ctx, 90, 1, "approve-try-1")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "db list failure")
+	require.Equal(t, SubsiteStatusActive, repo.subsitesByID[90].Status)
+	require.Equal(t, SubsiteDomainStatusDNSVerified, repo.domainsByName["retry.example.com"].Status)
+
+	// 2. UpdateDomainCertStatus failure propagates error
+	repo.listDomainsErr = nil
+	repo.updateDomainCertErr = errors.New("db promote failure")
+	_, err = svc.ApproveSubsite(ctx, 90, 1, "approve-try-2")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "db promote failure")
+
+	// 3. Idempotent retry on already-active subsite promotes remaining dns_verified domain & sets primary
+	repo.updateDomainCertErr = nil
+	sub, err := svc.ApproveSubsite(ctx, 90, 1, "approve-try-3")
+	require.NoError(t, err)
+	require.Equal(t, SubsiteStatusActive, sub.Status)
+	require.Equal(t, SubsiteDomainStatusActive, repo.domainsByName["retry.example.com"].Status)
+	require.True(t, repo.domainsByName["retry.example.com"].IsPrimary)
 }

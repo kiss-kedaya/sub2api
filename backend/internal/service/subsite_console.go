@@ -314,7 +314,7 @@ func (s *SubsiteConsoleService) VerifyOwnerDomainDNS(ctx context.Context, subsit
 		if dom.Status == SubsiteDomainStatusRevoked || dom.Status == SubsiteDomainStatusDisabled {
 			return dom, false, "Domain is disabled and cannot be verified", nil
 		}
-		return dom, false, "DNS record not matched yet; please confirm TXT or CNAME record propagation and retry", nil
+		return dom, false, "DNS record not matched yet; please confirm TXT record propagation and retry", nil
 	}
 	return nil, false, "", err
 }

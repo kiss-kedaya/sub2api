@@ -108,8 +108,13 @@ func (s *TurnstileService) VerifyTokenWithSecret(ctx context.Context, secretKey,
 	return nil
 }
 
-// validateVerifiedHostname enforces that non-empty Turnstile hostnames belong to
-// either the main site (frontend_url / api_base_url) or an active subsite domain.
+// validateVerifiedHostname enforces strict Turnstile hostname isolation:
+//   - On an active subsite request, the token hostname MUST match that tenant's domain.
+//   - On a main-site request (no subsite tenant in context), active subsite domains
+//     are NEVER accepted; when main-site hosts are configured (frontend_url, api_base_url,
+//     or ReservedDomains), the hostname must match one of them. If no main-site host is
+//     configured at all (fresh/test setups), non-subsite verified tokens remain allowed.
+//
 // Empty hostnames are allowed for backward compatibility with minimal unit-test mocks.
 func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHostname string) error {
 	if hasUnsafeSubsiteChars(rawHostname) {
@@ -128,9 +133,12 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 		return ErrTurnstileVerificationFailed
 	}
 
-	// When the request is scoped to an active subsite tenant, bind the Turnstile
-	// token strictly to that tenant's verified domain (blocks cross-tenant token reuse).
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+	// When the request is scoped to a subsite tenant, bind the Turnstile token
+	// strictly to that active tenant's verified domain (blocks cross-tenant reuse).
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil {
+		if !tenant.IsActive() {
+			return ErrTurnstileVerificationFailed
+		}
 		tenantDomain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(tenant.Domain), "."))
 		if tenantDomain != "" && normalized == tenantDomain {
 			return nil
@@ -138,18 +146,23 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 		return ErrTurnstileVerificationFailed
 	}
 
-	if s.matchesMainSiteHost(ctx, normalized) {
+	// Main-site request: never accept a token solved on an active subsite domain.
+	matched, hasConfiguredHost := s.matchMainSiteHost(ctx, normalized)
+	if matched {
 		return nil
 	}
-	if s.subsiteDomainChecker != nil && s.subsiteDomainChecker.IsActiveDomain(ctx, normalized) {
+	if !hasConfiguredHost {
+		if s.subsiteDomainChecker != nil && s.subsiteDomainChecker.IsActiveDomain(ctx, normalized) {
+			return ErrTurnstileVerificationFailed
+		}
 		return nil
 	}
 	return ErrTurnstileVerificationFailed
 }
 
-func (s *TurnstileService) matchesMainSiteHost(ctx context.Context, normalizedHost string) bool {
+func (s *TurnstileService) matchMainSiteHost(ctx context.Context, normalizedHost string) (matched bool, hasConfiguredHost bool) {
 	if s == nil || s.settingService == nil {
-		return false
+		return false, false
 	}
 	var candidates []string
 	if s.settingService.settingRepo != nil {
@@ -173,8 +186,12 @@ func (s *TurnstileService) matchesMainSiteHost(ctx context.Context, normalizedHo
 			continue
 		}
 		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
-		if host != "" && host == normalizedHost {
-			return true
+		if host == "" {
+			continue
+		}
+		hasConfiguredHost = true
+		if host == normalizedHost {
+			return true, true
 		}
 	}
 	if s.settingService.cfg != nil {
@@ -186,12 +203,16 @@ func (s *TurnstileService) matchesMainSiteHost(ctx context.Context, normalizedHo
 			if bare, ok := StripHostPort(host); ok {
 				host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(bare), "."))
 			}
-			if host != "" && host != "localhost" && !strings.HasSuffix(host, ".localhost") && host == normalizedHost {
-				return true
+			if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+				continue
+			}
+			hasConfiguredHost = true
+			if host == normalizedHost {
+				return true, true
 			}
 		}
 	}
-	return false
+	return false, hasConfiguredHost
 }
 
 // IsEnabled 检查 Turnstile 是否启用

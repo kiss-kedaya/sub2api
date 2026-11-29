@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,11 +72,16 @@ func (r *stubHandlerSubsiteRepo) GetDomainWithSubsiteByDomain(_ context.Context,
 }
 
 type stubHandlerDNS struct {
-	txt map[string][]string
+	txt           map[string][]string
+	lastTXTLookup string
 }
 
 func (d *stubHandlerDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
-	return d.txt[name], nil
+	d.lastTXTLookup = name
+	if vals, ok := d.txt[name]; ok {
+		return vals, nil
+	}
+	return d.txt[strings.ToLower(strings.TrimSuffix(name, "."))], nil
 }
 
 func (d *stubHandlerDNS) LookupCNAME(_ context.Context, _ string) (string, error) {
@@ -545,4 +551,60 @@ func TestAuthHandler_Login2FA_SubsiteHandoffAndDualFactorGate(t *testing.T) {
 	require.Equal(t, "sub-a.example.com", updated.SubsiteHandoff.Domain)
 	require.Equal(t, "/billing", updated.SubsiteHandoff.RedirectTo)
 	require.Equal(t, []service.Factor{service.FactorPasskey}, service.LoginSessionMissingFactors(updated))
+}
+
+type stubHandlerSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *stubHandlerSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *stubHandlerSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func TestAuthHandler_ForgotPassword_DoesNotOverrideMainURLFromSubsiteHost(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// When main-site frontend_url is empty, ForgotPassword MUST NOT substitute the incoming
+	// request's SubsiteTenant domain (otherwise an attacker's subsite host could take over
+	// password reset links for main-site users and admins).
+	cfg := &config.Config{
+		Server: config.ServerConfig{FrontendURL: ""},
+	}
+	settingSvc := service.NewSettingService(&stubHandlerSettingRepo{values: map[string]string{}}, cfg)
+	authSvc := service.NewAuthService(nil, nil, nil, nil, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+	authHandler := NewAuthHandler(cfg, authSvc, nil, settingSvc, nil, nil, nil, nil)
+
+	tenant := &service.SubsiteTenant{
+		ID:           10,
+		OwnerUserID:  100,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "evil-sub.example.com",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Evil Subsite",
+	}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password",
+		bytes.NewBufferString(`{"email":"admin@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+	c.Set(middleware2.SubsiteTenantContextKey, tenant)
+
+	authHandler.ForgotPassword(c)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.Contains(t, w.Body.String(), "Password reset is not configured")
 }

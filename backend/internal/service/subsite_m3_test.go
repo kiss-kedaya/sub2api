@@ -29,6 +29,7 @@ type m3StubSubsiteRepo struct {
 		userID     int64
 		orderID    int64
 		maxReverse decimal.Decimal
+		since      time.Time
 	}
 	thawBatches   []SubsiteThawResult
 	thawCalls     int
@@ -109,7 +110,7 @@ func (r *m3StubSubsiteRepo) SumUserEarnedSpreadSince(_ context.Context, _, _ int
 	return r.earnedSpread, nil
 }
 
-func (r *m3StubSubsiteRepo) ReverseCommissionForUserOrderAtomic(_ context.Context, subsiteID, userID, orderID int64, maxReverse decimal.Decimal, _, _ string) (decimal.Decimal, error) {
+func (r *m3StubSubsiteRepo) ReverseCommissionForUserOrderAtomic(_ context.Context, subsiteID, userID, orderID int64, maxReverse decimal.Decimal, since time.Time, _, _ string) (decimal.Decimal, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reverseCalls = append(r.reverseCalls, struct {
@@ -117,7 +118,8 @@ func (r *m3StubSubsiteRepo) ReverseCommissionForUserOrderAtomic(_ context.Contex
 		userID     int64
 		orderID    int64
 		maxReverse decimal.Decimal
-	}{subsiteID, userID, orderID, maxReverse})
+		since      time.Time
+	}{subsiteID, userID, orderID, maxReverse, since})
 	return maxReverse, nil
 }
 

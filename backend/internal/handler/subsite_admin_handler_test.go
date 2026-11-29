@@ -299,7 +299,10 @@ type fakeConsoleDNSResolver struct {
 }
 
 func (d *fakeConsoleDNSResolver) LookupTXT(_ context.Context, host string) ([]string, error) {
-	return d.txt[host], nil
+	if vals, ok := d.txt[host]; ok {
+		return vals, nil
+	}
+	return d.txt[strings.ToLower(strings.TrimSuffix(host, "."))], nil
 }
 
 func (d *fakeConsoleDNSResolver) LookupCNAME(_ context.Context, _ string) (string, error) {

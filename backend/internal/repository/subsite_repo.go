@@ -501,14 +501,16 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 
 func (r *subsiteRepository) UpdateDomainDNSVerified(ctx context.Context, domainID int64, verifiedAt time.Time, status string) error {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE subsite_domains SET dns_verified_at = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+		`UPDATE subsite_domains
+		    SET dns_verified_at = $1, status = $2, updated_at = NOW()
+		  WHERE id = $3 AND status NOT IN ('disabled', 'revoked')`,
 		verifiedAt, status, domainID,
 	)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return service.ErrSubsiteDomainNotFound
+		return service.ErrSubsiteDomainNotVerified
 	}
 	return nil
 }
@@ -1003,6 +1005,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 	ctx context.Context,
 	subsiteID, userID, orderID int64,
 	maxReverse decimal.Decimal,
+	since time.Time,
 	refID, note string,
 ) (decimal.Decimal, error) {
 	if strings.TrimSpace(refID) == "" {
@@ -1044,14 +1047,26 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 	// Lock frozen commission ledger rows in ascending ID order BEFORE locking subsite_wallets,
 	// matching ThawDueCommissionsAtomic lock acquisition order (prevents AB-BA deadlocks).
 	remaining := maxReverse
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id, spread_amount::text, reversed_amount::text
-		   FROM subsite_commission_ledger
-		  WHERE subsite_id = $1 AND user_id = $2 AND status = 'frozen' AND spread_amount > reversed_amount
-		  ORDER BY id ASC
-		  FOR UPDATE`,
-		subsiteID, userID,
-	)
+	var rows *sql.Rows
+	if !since.IsZero() {
+		rows, err = tx.QueryContext(ctx,
+			`SELECT id, spread_amount::text, reversed_amount::text
+			   FROM subsite_commission_ledger
+			  WHERE subsite_id = $1 AND user_id = $2 AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3
+			  ORDER BY id ASC
+			  FOR UPDATE`,
+			subsiteID, userID, since.UTC(),
+		)
+	} else {
+		rows, err = tx.QueryContext(ctx,
+			`SELECT id, spread_amount::text, reversed_amount::text
+			   FROM subsite_commission_ledger
+			  WHERE subsite_id = $1 AND user_id = $2 AND status = 'frozen' AND spread_amount > reversed_amount
+			  ORDER BY id ASC
+			  FOR UPDATE`,
+			subsiteID, userID,
+		)
+	}
 	if err != nil {
 		return decimal.Zero, err
 	}
@@ -1105,18 +1120,32 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 		remaining = remaining.Sub(take)
 	}
 
+	reversedFromThawed := decimal.Zero
 	if remaining.IsPositive() {
 		// Record reversed_amount on already-thawed rows in ascending ID order so
 		// SumUserEarnedSpreadSince tracks exact remaining unreversed spread and
-		// repeated refunds after thaw never double-stack debt_balance.
-		thawedRows, tErr := tx.QueryContext(ctx,
-			`SELECT id, spread_amount::text, reversed_amount::text
-			   FROM subsite_commission_ledger
-			  WHERE subsite_id = $1 AND user_id = $2 AND status = 'thawed' AND spread_amount > reversed_amount
-			  ORDER BY id ASC
-			  FOR UPDATE`,
-			subsiteID, userID,
-		)
+		// repeated/concurrent refunds after thaw never double-stack debt_balance.
+		var thawedRows *sql.Rows
+		var tErr error
+		if !since.IsZero() {
+			thawedRows, tErr = tx.QueryContext(ctx,
+				`SELECT id, spread_amount::text, reversed_amount::text
+				   FROM subsite_commission_ledger
+				  WHERE subsite_id = $1 AND user_id = $2 AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3
+				  ORDER BY id ASC
+				  FOR UPDATE`,
+				subsiteID, userID, since.UTC(),
+			)
+		} else {
+			thawedRows, tErr = tx.QueryContext(ctx,
+				`SELECT id, spread_amount::text, reversed_amount::text
+				   FROM subsite_commission_ledger
+				  WHERE subsite_id = $1 AND user_id = $2 AND status = 'thawed' AND spread_amount > reversed_amount
+				  ORDER BY id ASC
+				  FOR UPDATE`,
+				subsiteID, userID,
+			)
+		}
 		if tErr != nil {
 			return decimal.Zero, tErr
 		}
@@ -1156,8 +1185,30 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 			); uErr != nil {
 				return decimal.Zero, uErr
 			}
+			reversedFromThawed = reversedFromThawed.Add(take)
 			remaining = remaining.Sub(take)
 		}
+	}
+
+	// Under the transaction lock, bound the total reversal strictly to the actual
+	// remaining unreversed spread on the locked frozen + thawed ledger rows so
+	// concurrent refunds across different orders can never double-charge debt_balance.
+	reversedFromFrozen = subsiteTrunc8(reversedFromFrozen)
+	reversedFromThawed = subsiteTrunc8(reversedFromThawed)
+	totalReversed := subsiteTrunc8(reversedFromFrozen.Add(reversedFromThawed))
+	if !totalReversed.Equal(maxReverse) {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE subsite_commission_ledger SET spread_amount = $1, reversed_amount = $2 WHERE id = $3`,
+			totalReversed.Neg().StringFixed(8), totalReversed.StringFixed(8), reversalID,
+		); err != nil {
+			return decimal.Zero, err
+		}
+	}
+	if totalReversed.LessThanOrEqual(decimal.Zero) {
+		if err := tx.Commit(); err != nil {
+			return decimal.Zero, err
+		}
+		return decimal.Zero, nil
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -1178,12 +1229,11 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 	// Only deduct the amount actually reversed from this user's frozen ledger entries;
 	// deducting unrelated users' frozen_commission would desync wallet vs ledger and
 	// allow subsequent ThawDueCommissionsAtomic runs to over-credit available_commission.
-	// Any unreversed remainder goes strictly into debt_balance to offset future thaws.
+	// Only the amount actually reversed from already-thawed ledger entries enters debt_balance.
 	frozen := subsiteParseDecimal(frozenRaw)
 	deductFrozen := decimal.Min(frozen, reversedFromFrozen)
 	frozen = frozen.Sub(deductFrozen)
-	shortfall := maxReverse.Sub(deductFrozen)
-	debt := subsiteParseDecimal(debtRaw).Add(shortfall)
+	debt := subsiteParseDecimal(debtRaw).Add(reversedFromThawed)
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE subsite_wallets SET frozen_commission = $1, debt_balance = $2, updated_at = NOW() WHERE subsite_id = $3`,
@@ -1195,7 +1245,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 	if err := tx.Commit(); err != nil {
 		return decimal.Zero, err
 	}
-	return maxReverse, nil
+	return totalReversed, nil
 }
 
 func (r *subsiteRepository) TransferCommissionToOwnerBalanceAtomic(ctx context.Context, subsiteID, ownerUserID int64, amount decimal.Decimal, refID string) error {
@@ -3001,17 +3051,27 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx,
-		`UPDATE subsites
+	sub, err := scanSubsiteRow(tx.QueryRowContext(ctx,
+		`UPDATE subsites s
 		    SET status = $1, closed_at = NOW(), admin_note = $2, updated_at = NOW()
-		  WHERE id = $3`,
+		  WHERE s.id = $3
+		  RETURNING s.id, s.owner_user_id,
+		            COALESCE((SELECT u.email FROM users u WHERE u.id = s.owner_user_id), ''),
+		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
+		            s.status,
+		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
+		            s.show_main_announcements, s.auto_approve_domains,
+		            s.rebate_mode, s.max_markup_ratio::double precision, s.commission_freeze_days,
+		            s.daily_transfer_limit::double precision, s.admin_note,
+		            s.approved_at, s.approved_by, s.suspended_at, s.closed_at,
+		            s.created_at, s.updated_at`,
 		service.SubsiteStatusClosed, adminNote, subsiteID,
-	)
+	))
 	if err != nil {
+		if errors.Is(err, service.ErrSubsiteNotFound) {
+			return nil, nil, service.ErrSubsiteNotFound
+		}
 		return nil, nil, fmt.Errorf("close subsite: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, nil, service.ErrSubsiteNotFound
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -3051,10 +3111,6 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("commit close subsite: %w", err)
-	}
-	sub, err := r.GetSubsiteByID(ctx, subsiteID)
-	if err != nil {
-		return nil, disabledIDs, err
 	}
 	return sub, disabledIDs, nil
 }

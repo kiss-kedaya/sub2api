@@ -467,7 +467,7 @@ type SubsiteRepository interface {
 	GetWalletBySubsiteID(ctx context.Context, subsiteID int64) (*SubsiteWallet, error)
 	CreditFrozenCommissionAtomic(ctx context.Context, input SubsiteCommissionCreditInput) (inserted bool, err error)
 	ThawDueCommissionsAtomic(ctx context.Context, now time.Time, batchLimit int) (*SubsiteThawResult, error)
-	ReverseCommissionForUserOrderAtomic(ctx context.Context, subsiteID, userID, orderID int64, maxReverse decimal.Decimal, refID, note string) (reversed decimal.Decimal, err error)
+	ReverseCommissionForUserOrderAtomic(ctx context.Context, subsiteID, userID, orderID int64, maxReverse decimal.Decimal, since time.Time, refID, note string) (reversed decimal.Decimal, err error)
 	TransferCommissionToOwnerBalanceAtomic(ctx context.Context, subsiteID, ownerUserID int64, amount decimal.Decimal, refID string) error
 	TransferFromOwnerToSubUserAtomic(ctx context.Context, input SubsiteOwnerTransferInput) error
 	IssueSubsiteRedeemCodesAtomic(ctx context.Context, input SubsiteIssueRedeemCodesInput) error
@@ -998,7 +998,7 @@ func (s *SubsiteService) CheckTLSAsk(ctx context.Context, rawDomain string) erro
 		return ErrSubsiteTLSAskDenied
 	}
 
-	// Gate 3: DNS ownership check (_kedaya-verify.<domain> TXT or configured CNAME target).
+	// Gate 3: DNS ownership check (_kedaya-verify.<domain>. TXT record).
 	if dom.DNSVerifiedAt == nil {
 		return ErrSubsiteTLSAskDenied
 	}
@@ -1191,40 +1191,44 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 	if err != nil {
 		return nil, err
 	}
+	// Always invalidate caches once subsite status has been persisted, even if a
+	// subsequent domain-promotion step fails and needs to be retried idempotently.
+	defer s.InvalidateCaches(ctx)
+
 	// Promote any DNS-verified domains submitted before approval to active so Caddy TLS
 	// and TenantContextMiddleware recognize them immediately, and ensure a primary domain exists.
-	if domains, listErr := s.repo.ListDomainsBySubsiteID(ctx, subsiteID); listErr == nil {
-		now := time.Now().UTC()
-		hasPrimaryActive := false
-		var firstActiveID int64
-		for _, dom := range domains {
-			if dom.Status == SubsiteDomainStatusDNSVerified && dom.DNSVerifiedAt != nil {
-				nextCertStatus := SubsiteCertStatusPendingCert
-				if dom.CertStatus == SubsiteCertStatusActive {
-					nextCertStatus = SubsiteCertStatusActive
-				}
-				if err := s.repo.UpdateDomainCertStatus(ctx, dom.ID, nextCertStatus, "", now, SubsiteDomainStatusActive); err != nil {
-					slog.Warn("subsite approve: failed to promote verified domain", "subsite_id", subsiteID, "domain_id", dom.ID, "error", err)
-					continue
-				}
-				dom.Status = SubsiteDomainStatusActive
+	domains, err := s.repo.ListDomainsBySubsiteID(ctx, subsiteID)
+	if err != nil {
+		return nil, fmt.Errorf("list subsite domains on approve: %w", err)
+	}
+	now := time.Now().UTC()
+	hasPrimaryActive := false
+	var firstActiveID int64
+	for _, dom := range domains {
+		if dom.Status == SubsiteDomainStatusDNSVerified && dom.DNSVerifiedAt != nil {
+			nextCertStatus := SubsiteCertStatusPendingCert
+			if dom.CertStatus == SubsiteCertStatusActive {
+				nextCertStatus = SubsiteCertStatusActive
 			}
-			if dom.Status == SubsiteDomainStatusActive {
-				if firstActiveID == 0 {
-					firstActiveID = dom.ID
-				}
-				if dom.IsPrimary {
-					hasPrimaryActive = true
-				}
+			if err := s.repo.UpdateDomainCertStatus(ctx, dom.ID, nextCertStatus, "", now, SubsiteDomainStatusActive); err != nil {
+				return nil, fmt.Errorf("promote verified domain %d on approve: %w", dom.ID, err)
 			}
+			dom.Status = SubsiteDomainStatusActive
 		}
-		if !hasPrimaryActive && firstActiveID > 0 {
-			if err := s.repo.SetPrimaryDomain(ctx, subsiteID, firstActiveID); err != nil {
-				slog.Warn("subsite approve: failed to set primary domain", "subsite_id", subsiteID, "domain_id", firstActiveID, "error", err)
+		if dom.Status == SubsiteDomainStatusActive {
+			if firstActiveID == 0 {
+				firstActiveID = dom.ID
+			}
+			if dom.IsPrimary {
+				hasPrimaryActive = true
 			}
 		}
 	}
-	s.InvalidateCaches(ctx)
+	if !hasPrimaryActive && firstActiveID > 0 {
+		if err := s.repo.SetPrimaryDomain(ctx, subsiteID, firstActiveID); err != nil {
+			return nil, fmt.Errorf("set primary domain %d on approve: %w", firstActiveID, err)
+		}
+	}
 	return sub, nil
 }
 

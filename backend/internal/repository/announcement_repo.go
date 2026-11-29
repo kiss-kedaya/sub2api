@@ -215,16 +215,37 @@ func announcementListOrders(params pagination.PaginationParams) []func(*entsql.S
 }
 
 func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) ([]service.Announcement, error) {
+	return r.ListActiveForScope(ctx, now, service.AnnouncementActiveScope{})
+}
+
+func (r *announcementRepository) ListActiveForScope(ctx context.Context, now time.Time, scope service.AnnouncementActiveScope) ([]service.Announcement, error) {
 	q := r.client.Announcement.Query().
 		Where(
 			announcement.StatusEQ(service.AnnouncementStatusActive),
 			announcement.Or(announcement.StartsAtIsNil(), announcement.StartsAtLTE(now)),
 			announcement.Or(announcement.EndsAtIsNil(), announcement.EndsAtGT(now)),
-		).
-		Order(dbent.Desc(announcement.FieldID)).
-		Limit(200)
+		)
 
-	items, err := q.All(ctx)
+	if scope.SubsiteID > 0 {
+		if scope.ShowMainAnnouncements {
+			q = q.Where(announcement.Or(
+				announcement.SubsiteIDEQ(scope.SubsiteID),
+				announcement.And(
+					announcement.SubsiteIDIsNil(),
+					announcement.ShowOnSubsitesEQ(true),
+				),
+			))
+		} else {
+			q = q.Where(announcement.SubsiteIDEQ(scope.SubsiteID))
+		}
+	} else {
+		q = q.Where(announcement.SubsiteIDIsNil())
+	}
+
+	items, err := q.
+		Order(dbent.Desc(announcement.FieldID)).
+		Limit(200).
+		All(ctx)
 	if err != nil {
 		return nil, err
 	}

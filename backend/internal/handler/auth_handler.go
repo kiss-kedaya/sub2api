@@ -1209,9 +1209,6 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	}
 
 	frontendBaseURL := strings.TrimSpace(h.settingSvc.GetFrontendURL(c.Request.Context()))
-	if tenant, ok := middleware2.GetSubsiteTenantFromContext(c); ok && tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.Domain) != "" {
-		frontendBaseURL = "https://" + tenant.Domain
-	}
 	if frontendBaseURL == "" {
 		slog.Error("frontend_url not configured in settings or config; cannot build password reset link")
 		response.InternalError(c, "Password reset is not configured")

@@ -802,6 +802,12 @@ func (r *batchImageRepository) AppendBatchImageEvent(ctx context.Context, batchI
 }
 
 func createBatchImageJobWithSQL(ctx context.Context, sqlq batchImageSQLExecutor, params service.CreateBatchImageJobParams) (*service.BatchImageJob, error) {
+	// Always persist an explicit boolean (default false) for newly created jobs so
+	// settlement never treats a fresh non-spread job as a pre-migration NULL row.
+	spreadEligible := false
+	if params.SubsiteSpreadEligible != nil {
+		spreadEligible = *params.SubsiteSpreadEligible
+	}
 	return scanBatchImageJob(sqlq.QueryRowContext(ctx, `
 INSERT INTO batch_image_jobs (
     batch_id, user_id, api_key_id, account_id, provider, model, task_name, parent_batch_id, status,
@@ -833,7 +839,7 @@ RETURNING `+batchImageJobColumns,
 		params.EstimatedCost, params.HoldAmount, params.ActualCost,
 		params.BaseUnitPrice, params.GroupRateMultiplier, params.AccountRateMultiplier,
 		params.BatchDiscountMultiplier, params.HoldMultiplier, params.BillableUnitPrice, params.HoldUnitPrice,
-		params.SubsiteFloorRate, params.SubsiteSpreadEligible,
+		params.SubsiteFloorRate, spreadEligible,
 		params.PricingSnapshotVersion,
 		params.Currency, params.HoldID,
 		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt,

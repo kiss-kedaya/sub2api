@@ -69,6 +69,11 @@ type AnnouncementListFilters struct {
 	MainOnly  bool
 }
 
+type AnnouncementActiveScope struct {
+	SubsiteID             int64
+	ShowMainAnnouncements bool
+}
+
 type AnnouncementRepository interface {
 	Create(ctx context.Context, a *Announcement) error
 	GetByID(ctx context.Context, id int64) (*Announcement, error)
@@ -77,6 +82,7 @@ type AnnouncementRepository interface {
 
 	List(ctx context.Context, params pagination.PaginationParams, filters AnnouncementListFilters) ([]Announcement, *pagination.PaginationResult, error)
 	ListActive(ctx context.Context, now time.Time) ([]Announcement, error)
+	ListActiveForScope(ctx context.Context, now time.Time, scope AnnouncementActiveScope) ([]Announcement, error)
 }
 
 type AnnouncementReadRepository interface {

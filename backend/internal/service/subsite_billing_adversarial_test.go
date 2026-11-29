@@ -20,12 +20,13 @@ import (
 // --- Adversarial billing & attribution test stubs ---
 
 type advLedgerRow struct {
-	id       int64
-	subsite  int64
-	userID   int64
-	spread   decimal.Decimal
-	reversed decimal.Decimal
-	status   string
+	id        int64
+	subsite   int64
+	userID    int64
+	spread    decimal.Decimal
+	reversed  decimal.Decimal
+	status    string
+	createdAt time.Time
 }
 
 type advSubsiteRepo struct {
@@ -37,6 +38,7 @@ type advSubsiteRepo struct {
 	groupConfigs       map[int64][]SubsiteGroupConfig
 	userRates          map[int64][]SubsiteUserGroupRate
 	userSubsite        map[int64]*int64
+	getUserSubsiteErr  error
 	subUsers           map[int64]*SubsiteUserSummary
 	wallets            map[int64]*SubsiteWallet
 	ledger             []advLedgerRow
@@ -109,6 +111,9 @@ func (r *advSubsiteRepo) GetUserSubsiteID(_ context.Context, userID int64) (*int
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.checkPG("GetUserSubsiteID")
+	if r.getUserSubsiteErr != nil {
+		return nil, r.getUserSubsiteErr
+	}
 	return cloneInt64Pointer(r.userSubsite[userID]), nil
 }
 
@@ -276,9 +281,12 @@ func (r *advSubsiteRepo) SumUserEarnedSpreadSince(_ context.Context, _, userID i
 	return r.earnedByUser[userID], nil
 }
 
-// Mirrors SQL in repository/subsite_repo.go:986-1128 verbatim (only reverses target user's frozen rows;
-// leaves other users' frozen intact; puts shortfall into debt_balance).
-func (r *advSubsiteRepo) ReverseCommissionForUserOrderAtomic(_ context.Context, subsiteID, userID, _ int64, maxReverse decimal.Decimal, _, _ string) (decimal.Decimal, error) {
+// Mirrors SQL in repository/subsite_repo.go verbatim:
+//   - applies created_at >= since (when !since.IsZero()) to both frozen and thawed rows
+//   - reverses user's frozen rows first, then thawed rows
+//   - bounds total reversal by actual locked unreversed spread (reversedFromFrozen + reversedFromThawed)
+//   - increments debt_balance strictly by reversedFromThawed (never maxReverse - deductFrozen)
+func (r *advSubsiteRepo) ReverseCommissionForUserOrderAtomic(_ context.Context, subsiteID, userID, _ int64, maxReverse decimal.Decimal, since time.Time, _, _ string) (decimal.Decimal, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reverseCalls++
@@ -287,6 +295,9 @@ func (r *advSubsiteRepo) ReverseCommissionForUserOrderAtomic(_ context.Context, 
 	for i := range r.ledger {
 		row := &r.ledger[i]
 		if row.subsite != subsiteID || row.userID != userID || row.status != SubsiteLedgerStatusFrozen {
+			continue
+		}
+		if !since.IsZero() && !row.createdAt.IsZero() && row.createdAt.Before(since.UTC()) {
 			continue
 		}
 		if remaining.LessThanOrEqual(decimal.Zero) {
@@ -304,13 +315,39 @@ func (r *advSubsiteRepo) ReverseCommissionForUserOrderAtomic(_ context.Context, 
 		reversedFromFrozen = reversedFromFrozen.Add(take)
 		remaining = remaining.Sub(take)
 	}
+	reversedFromThawed := decimal.Zero
+	if remaining.IsPositive() {
+		for i := range r.ledger {
+			row := &r.ledger[i]
+			if row.subsite != subsiteID || row.userID != userID || row.status != SubsiteLedgerStatusThawed {
+				continue
+			}
+			if !since.IsZero() && !row.createdAt.IsZero() && row.createdAt.Before(since.UTC()) {
+				continue
+			}
+			if remaining.LessThanOrEqual(decimal.Zero) {
+				break
+			}
+			avail := row.spread.Sub(row.reversed)
+			if avail.LessThanOrEqual(decimal.Zero) {
+				continue
+			}
+			take := decimal.Min(avail, remaining)
+			row.reversed = row.reversed.Add(take).Truncate(8)
+			reversedFromThawed = reversedFromThawed.Add(take)
+			remaining = remaining.Sub(take)
+		}
+	}
+	totalReversed := reversedFromFrozen.Add(reversedFromThawed).Truncate(8)
+	if totalReversed.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, nil
+	}
 	w := r.wallets[subsiteID]
 	frozenDec := decimal.NewFromFloat(w.FrozenCommission).Truncate(8)
 	deductFrozen := decimal.Min(frozenDec, reversedFromFrozen)
-	shortfall := maxReverse.Truncate(8).Sub(deductFrozen)
 	w.FrozenCommission, _ = frozenDec.Sub(deductFrozen).Float64()
-	w.DebtBalance, _ = decimal.NewFromFloat(w.DebtBalance).Add(shortfall).Truncate(8).Float64()
-	return maxReverse.Truncate(8), nil
+	w.DebtBalance, _ = decimal.NewFromFloat(w.DebtBalance).Add(reversedFromThawed).Truncate(8).Float64()
+	return totalReversed, nil
 }
 
 func (r *advSubsiteRepo) TransferCommissionToOwnerBalanceAtomic(_ context.Context, _, _ int64, _ decimal.Decimal, _ string) error {
@@ -655,21 +692,25 @@ func TestAdversarialBilling_WashTradingRefundReversalAndDebtGuard(t *testing.T) 
 	userA := int64(501)
 	userB := int64(502)
 
+	now := time.Now().UTC()
+	orderTime := now.Add(-time.Hour)
 	repo := &advSubsiteRepo{
 		subsites: map[int64]*Subsite{
 			subID: {ID: subID, OwnerUserID: ownerID, Status: SubsiteStatusActive, DailyTransferLimit: 1000},
 		},
 		wallets: map[int64]*SubsiteWallet{
-			// Wallet holds User A's $50 frozen + User B's $4 frozen = $54 frozen; $100 available; $0 debt
-			subID: {SubsiteID: subID, FrozenCommission: 54.0, AvailableCommission: 100.0, DebtBalance: 0},
+			// Wallet holds User A's $50 frozen + User B's $4 frozen + User B's pre-order $20 frozen = $74 frozen; $100 available; $0 debt
+			subID: {SubsiteID: subID, FrozenCommission: 74.0, AvailableCommission: 100.0, DebtBalance: 0},
 		},
 		ledger: []advLedgerRow{
-			{id: 1, subsite: subID, userID: userA, spread: decimal.NewFromInt(50), status: SubsiteLedgerStatusFrozen},
-			{id: 2, subsite: subID, userID: userB, spread: decimal.NewFromInt(4), status: SubsiteLedgerStatusFrozen},
+			{id: 1, subsite: subID, userID: userA, spread: decimal.NewFromInt(50), status: SubsiteLedgerStatusFrozen, createdAt: now.Add(-30 * time.Minute)},
+			{id: 2, subsite: subID, userID: userB, spread: decimal.NewFromInt(20), status: SubsiteLedgerStatusFrozen, createdAt: orderTime.Add(-2 * time.Hour)}, // pre-order: MUST NOT be reversed!
+			{id: 3, subsite: subID, userID: userB, spread: decimal.NewFromInt(4), status: SubsiteLedgerStatusFrozen, createdAt: orderTime.Add(10 * time.Minute)},
+			{id: 4, subsite: subID, userID: userB, spread: decimal.NewFromInt(6), status: SubsiteLedgerStatusThawed, createdAt: orderTime.Add(20 * time.Minute)},
 		},
 		earnedByUser: map[int64]decimal.Decimal{
 			userA: decimal.NewFromInt(50),
-			userB: decimal.NewFromInt(10), // $4 still frozen + $6 already thawed/withdrawn
+			userB: decimal.NewFromInt(10), // $4 still frozen + $6 already thawed/withdrawn since orderTime
 		},
 		subUsers: map[int64]*SubsiteUserSummary{
 			userA: {ID: userA, SubsiteID: subID, Status: StatusActive},
@@ -682,22 +723,32 @@ func TestAdversarialBilling_WashTradingRefundReversalAndDebtGuard(t *testing.T) 
 	// A. Unspent order refund (earned spread == 0) generates ZERO phantom debt
 	userUnspent := int64(503)
 	repo.earnedByUser[userUnspent] = decimal.Zero
-	rev0, err := subSvc.ReverseCommissionForRefundOrder(ctx, userUnspent, &subID, 9001, 1.0, 200.0, time.Now().Add(-time.Hour), "ref-unspent", "unspent")
+	rev0, err := subSvc.ReverseCommissionForRefundOrder(ctx, userUnspent, &subID, 9001, 1.0, 200.0, orderTime, "ref-unspent", "unspent")
 	require.NoError(t, err)
 	require.Zero(t, rev0)
 	require.Equal(t, 0, repo.reverseCalls)
 	require.Zero(t, repo.wallets[subID].DebtBalance)
 
-	// B. User B refunds 100% of $100 order after earning $10 spread ($4 frozen + $6 already thawed):
-	//    User A's $50 frozen MUST stay intact; User B's $4 frozen is reversed; $6 shortfall enters debt_balance!
-	revB, err := subSvc.ReverseCommissionForRefundOrder(ctx, userB, &subID, 9002, 1.0, 100.0, time.Now().Add(-time.Hour), "ref-userb", "wash-trade")
+	// B. User B refunds 100% of $100 order after earning $10 spread ($4 frozen + $6 already thawed since orderTime):
+	//    User A's $50 frozen & User B's pre-order $20 frozen MUST stay intact; User B's $4 frozen is reversed; $6 thawed enters debt_balance!
+	revB, err := subSvc.ReverseCommissionForRefundOrder(ctx, userB, &subID, 9002, 1.0, 100.0, orderTime, "ref-userb", "wash-trade")
 	require.NoError(t, err)
 	require.InDelta(t, 10.0, revB, 1e-9)
 	require.Equal(t, SubsiteLedgerStatusFrozen, repo.ledger[0].status, "User A frozen row MUST NOT be touched")
 	require.True(t, repo.ledger[0].reversed.IsZero(), "User A frozen amount MUST NOT be reversed")
-	require.Equal(t, SubsiteLedgerStatusReversed, repo.ledger[1].status, "User B frozen row reversed")
-	require.InDelta(t, 50.0, repo.wallets[subID].FrozenCommission, 1e-9, "User A's $50 frozen commission MUST stay untouched")
-	require.InDelta(t, 6.0, repo.wallets[subID].DebtBalance, 1e-9, "shortfall ($6) MUST enter debt_balance")
+	require.Equal(t, SubsiteLedgerStatusFrozen, repo.ledger[1].status, "Pre-order ledger row before since MUST NOT be touched")
+	require.True(t, repo.ledger[1].reversed.IsZero(), "Pre-order ledger row before since MUST NOT be reversed")
+	require.Equal(t, SubsiteLedgerStatusReversed, repo.ledger[2].status, "User B post-order frozen row reversed")
+	require.True(t, repo.ledger[3].reversed.Equal(decimal.NewFromInt(6)), "User B post-order thawed row marked reversed")
+	require.InDelta(t, 70.0, repo.wallets[subID].FrozenCommission, 1e-9, "User A ($50) + User B pre-order ($20) frozen MUST stay untouched")
+	require.InDelta(t, 6.0, repo.wallets[subID].DebtBalance, 1e-9, "thawed reversal ($6) MUST enter debt_balance")
+
+	// B2. Concurrent second refund on a different order for User B after all post-order rows were already consumed
+	//     (simulating stale pre-lock earnedByUser=$10): MUST reverse $0 and MUST NOT double-charge debt_balance!
+	revConcurrent, err := subSvc.ReverseCommissionForRefundOrder(ctx, userB, &subID, 9003, 1.0, 100.0, orderTime, "ref-userb-order2", "concurrent-order")
+	require.NoError(t, err)
+	require.Zero(t, revConcurrent, "concurrent refund after rows consumed MUST reverse $0")
+	require.InDelta(t, 6.0, repo.wallets[subID].DebtBalance, 1e-9, "concurrent refund MUST NEVER double-charge debt_balance")
 
 	// C. Debt Guard (debt_balance = $6 > 0): ALL 3 commission spend paths MUST be rejected with SUBSITE_DEBT_OUTSTANDING!
 	sub := repo.subsites[subID]
@@ -818,11 +869,20 @@ func TestAdversarialBilling_AttributionHijackingAndTurnstileHostname(t *testing.
 	turnstileSvc := NewTurnstileService(settingSvc, verifier)
 	turnstileSvc.SetSubsiteDomainChecker(subSvc)
 
-	// Active subsite domain (including uppercase & trailing dot) -> accepted
-	for _, allowedHost := range []string{"main.example.test", "sub-a.example.test", "SUB-A.EXAMPLE.TEST."} {
-		verifier.hostname = allowedHost
-		require.NoError(t, turnstileSvc.VerifyTokenWithSecret(ctx, "secret-key", "valid-tok", "198.51.100.1"),
-			"expected Turnstile hostname %q to be accepted", allowedHost)
+	// Main-site context accepts main.example.test ONLY; active subsite domains MUST be rejected on main site!
+	verifier.hostname = "main.example.test"
+	require.NoError(t, turnstileSvc.VerifyTokenWithSecret(ctx, "secret-key", "valid-tok", "198.51.100.1"))
+	for _, subHostOnMain := range []string{"sub-a.example.test", "SUB-A.EXAMPLE.TEST."} {
+		verifier.hostname = subHostOnMain
+		require.ErrorIs(t, turnstileSvc.VerifyTokenWithSecret(ctx, "secret-key", "valid-tok", "198.51.100.1"), ErrTurnstileVerificationFailed,
+			"main-site Turnstile check MUST reject token solved on active subsite %q", subHostOnMain)
+	}
+
+	// Subsite A tenant context accepts sub-a.example.test (including uppercase & trailing dot)
+	for _, allowedSubHost := range []string{"sub-a.example.test", "SUB-A.EXAMPLE.TEST."} {
+		verifier.hostname = allowedSubHost
+		require.NoError(t, turnstileSvc.VerifyTokenWithSecret(subACtx, "secret-key", "valid-tok", "198.51.100.1"),
+			"expected Turnstile hostname %q to be accepted under subsite A context", allowedSubHost)
 	}
 
 	// Hostile, unverified, suspended, and control-char hostnames -> rejected
@@ -946,6 +1006,37 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 		_, err = settlementSvc2.Settle(ctx, job2.BatchID)
 		require.NoError(t, err)
 		require.Empty(t, subRepo.creditCalls, "ImageRateIndependent batch image MUST mint ZERO spread")
+
+		// A3: Transient subsite lookup failure / main-site user / non-active subsite MUST freeze
+		// explicit SubsiteSpreadEligible=false (non-nil!) so settlement never treats it as legacy NULL
+		// and retroactively mints phantom spread once subsite recovers!
+		subRepo.creditCalls = nil
+		subRepo.getUserSubsiteErr = context.DeadlineExceeded
+		subSvc.InvalidateCaches(ctx)
+		svcTransient, repoTransient, _, _, _ := newTestBatchImagePublicService(true)
+		svcTransient.SubsiteService = subSvc
+		svcTransient.GroupRepo = svc.GroupRepo
+		got3, err := svcTransient.Submit(ctx, BatchImageOwner{UserID: userID, APIKeyID: 22, GroupID: &groupID}, validBatchImageSubmitRequest(), "")
+		require.NoError(t, err)
+		job3 := repoTransient.jobs[got3.ID]
+		require.InDelta(t, 1.0, job3.GroupRateMultiplier, 1e-9)
+		require.NotNil(t, job3.SubsiteSpreadEligible, "new job without subsite spread MUST persist explicit non-nil false")
+		require.False(t, *job3.SubsiteSpreadEligible)
+
+		// Now subsite lookup recovers with 3.0x live markup before settlement: MUST still mint ZERO spread!
+		subRepo.getUserSubsiteErr = nil
+		subSvc.InvalidateCaches(ctx)
+		job3.Status = BatchImageJobStatusSettling
+		job3.SuccessCount = 2
+		settlementSvc3 := &BatchImageSettlementService{
+			Repo:           repoTransient,
+			BillingRepo:    &fakeBatchImageBillingRepo{},
+			Pricing:        svcTransient.Pricing,
+			SubsiteService: subSvc,
+		}
+		_, err = settlementSvc3.Settle(ctx, job3.BatchID)
+		require.NoError(t, err)
+		require.Empty(t, subRepo.creditCalls, "transient-failure batch image job MUST NOT retroactively mint phantom spread")
 	})
 
 	t.Run("B_async_group_nil_uses_distributable_group_rate_as_floor_never_hardcoded_1", func(t *testing.T) {
