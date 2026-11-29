@@ -588,6 +588,18 @@ func (r *channelMonitorV2Repository) GetRouteQualityRows(ctx context.Context, fi
 			Metrics:  acc.metric(minutes, false),
 		})
 	}
+	// Preserve deterministic (Platform, GroupID, Model) ordering matching GetMatrix so
+	// downstream equal-sample tie-breaking in aggregateRouteQualityRows is stable.
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Platform != b.Platform {
+			return a.Platform < b.Platform
+		}
+		if a.GroupID != nil && b.GroupID != nil && *a.GroupID != *b.GroupID {
+			return *a.GroupID < *b.GroupID
+		}
+		return a.Model < b.Model
+	})
 	return out, nil
 }
 
@@ -1132,7 +1144,8 @@ func (r *channelMonitorV2Repository) buildHistogramQuery(
 	if spec.requireGroupID {
 		where += " AND h.group_id > 0"
 	}
-	if spec.metricFilter == "ttft" || spec.metricFilter == "duration" {
+	hasMetricFilter := spec.metricFilter == "ttft" || spec.metricFilter == "duration"
+	if hasMetricFilter {
 		where += " AND h.metric = '" + spec.metricFilter + "'"
 	}
 
@@ -1163,7 +1176,7 @@ func (r *channelMonitorV2Repository) buildHistogramQuery(
 	if spec.withUserID {
 		cols = append(cols, "h.user_id")
 	}
-	if spec.metricFilter == "" {
+	if !hasMetricFilter {
 		cols = append(cols, "h.metric")
 	}
 	cols = append(cols, "h.upper_bound_ms")
@@ -1204,7 +1217,8 @@ func (r *channelMonitorV2Repository) scanHistograms(
 	if spec.withUserID {
 		dest = append(dest, &row.UserID)
 	}
-	if spec.metricFilter == "" {
+	hasMetricFilter := spec.metricFilter == "ttft" || spec.metricFilter == "duration"
+	if !hasMetricFilter {
 		dest = append(dest, &row.Metric)
 	} else {
 		row.Metric = spec.metricFilter

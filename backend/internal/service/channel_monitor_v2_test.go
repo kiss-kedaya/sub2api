@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -901,4 +902,307 @@ func TestChannelMonitorV2ServiceCacheDeepClonePreventsConcurrentInPlacePollution
 	require.Equal(t, int64(7), *matrixAfter.Items[0].GroupID)
 	require.Equal(t, int64(250), *matrixAfter.Items[0].Metrics.TTFT.P50Ms)
 	require.Equal(t, 1, matrixAfter.Items[0].QualityBuckets[0].Degraded)
+}
+
+type channelMonitorV2ScopedDimensionsRepoStub struct {
+	channelMonitorV2RepoStub
+	calls atomic.Int32
+}
+
+func (s *channelMonitorV2ScopedDimensionsRepoStub) GetDimensions(_ context.Context, filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config) (*ChannelMonitorV2Dimensions, error) {
+	s.calls.Add(1)
+	// Mirror repo.GetDimensions: short-circuit when restricted scope + picker is empty,
+	// otherwise clear picker fields and return all groups allowed by viewer scope.
+	if filter.RestrictGroups {
+		if _, empty := channelMonitorV2CanonicalScopedGroups(filter, cfg); empty {
+			return &ChannelMonitorV2Dimensions{
+				Platforms: []ChannelMonitorV2Dimension{},
+				Groups:    []ChannelMonitorV2GroupDimension{},
+				Models:    []ChannelMonitorV2Dimension{},
+			}, nil
+		}
+		groups := normalizeInt64Set(filter.AllowedGroupIDs)
+		out := make([]ChannelMonitorV2GroupDimension, 0, len(groups))
+		for _, id := range groups {
+			out = append(out, ChannelMonitorV2GroupDimension{ID: id, Name: fmt.Sprintf("group-%d", id), Platform: "anthropic", RequestCount: 10})
+		}
+		return &ChannelMonitorV2Dimensions{
+			Platforms: []ChannelMonitorV2Dimension{{Value: "anthropic", Label: "anthropic", RequestCount: 10}},
+			Groups:    out,
+			Models:    []ChannelMonitorV2Dimension{},
+		}, nil
+	}
+	return &ChannelMonitorV2Dimensions{
+		Platforms: []ChannelMonitorV2Dimension{{Value: "anthropic", Label: "anthropic", RequestCount: 100}},
+		Groups: []ChannelMonitorV2GroupDimension{
+			{ID: 3, Name: "group-3", Platform: "anthropic", RequestCount: 50},
+			{ID: 7, Name: "group-7-vip", Platform: "anthropic", RequestCount: 50},
+		},
+		Models: []ChannelMonitorV2Dimension{},
+	}, nil
+}
+
+func TestChannelMonitorV2DimensionsCacheIsolatesAllowedGroupScopeAndEmptyPicker(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	repo := &channelMonitorV2ScopedDimensionsRepoStub{
+		channelMonitorV2RepoStub: channelMonitorV2RepoStub{
+			config: ChannelMonitorV2Config{Version: 1, Enabled: true},
+		},
+	}
+	svc := NewChannelMonitorV2Service(repo)
+	svc.now = func() time.Time { return now }
+
+	// Viewer A is authorized for groups [3, 7] and filters picker to group [3].
+	viewerA := ChannelMonitorV2Filter{
+		RestrictGroups:  true,
+		AllowedGroupIDs: []int64{3, 7},
+		GroupIDs:        []int64{3},
+		Start:           now.Add(-90 * time.Minute),
+		End:             now,
+		Bucket:          5 * time.Minute,
+	}
+	dimsA, err := svc.Dimensions(context.Background(), viewerA)
+	require.NoError(t, err)
+	require.Len(t, dimsA.Groups, 2, "viewer A catalog must include both allowed groups 3 and 7")
+	require.Equal(t, int32(1), repo.calls.Load())
+
+	// Viewer B is authorized ONLY for group [3] with no picker filter.
+	// Must NOT hit viewer A's cache entry and must NEVER see private group 7!
+	viewerB := ChannelMonitorV2Filter{
+		RestrictGroups:  true,
+		AllowedGroupIDs: []int64{3},
+		Start:           now.Add(-90 * time.Minute),
+		End:             now,
+		Bucket:          5 * time.Minute,
+	}
+	dimsB, err := svc.Dimensions(context.Background(), viewerB)
+	require.NoError(t, err)
+	require.Len(t, dimsB.Groups, 1, "viewer B must only receive authorized group 3")
+	require.Equal(t, int64(3), dimsB.Groups[0].ID)
+	require.Equal(t, int32(2), repo.calls.Load(), "distinct allowed scopes must miss cache")
+
+	// Viewer A changing non-empty picker filters must reuse viewer A's catalog cache.
+	viewerAPicker := viewerA
+	viewerAPicker.GroupIDs = []int64{7}
+	viewerAPicker.Platforms = []string{"anthropic"}
+	viewerAPicker.Models = []string{"claude-sonnet-5"}
+	dimsA2, err := svc.Dimensions(context.Background(), viewerAPicker)
+	require.NoError(t, err)
+	require.Len(t, dimsA2.Groups, 2)
+	require.Equal(t, int32(2), repo.calls.Load(), "changing picker filters within allowed scope should hit catalog cache")
+
+	// Viewer A picking an unauthorized group outside AllowedGroupIDs must return empty, NOT cached [3, 7].
+	viewerAEmpty := viewerA
+	viewerAEmpty.GroupIDs = []int64{999}
+	dimsEmpty, err := svc.Dimensions(context.Background(), viewerAEmpty)
+	require.NoError(t, err)
+	require.Empty(t, dimsEmpty.Groups)
+	require.Equal(t, int32(3), repo.calls.Load())
+
+	// Admin (unrestricted) must share one catalog entry across picker filters and never collide with restricted viewers.
+	admin1 := ChannelMonitorV2Filter{
+		RestrictGroups: false,
+		GroupIDs:       []int64{3},
+		Start:          now.Add(-90 * time.Minute),
+		End:            now,
+		Bucket:         5 * time.Minute,
+	}
+	admin2 := admin1
+	admin2.GroupIDs = []int64{999}
+	adminDims1, err := svc.Dimensions(context.Background(), admin1)
+	require.NoError(t, err)
+	require.Len(t, adminDims1.Groups, 2)
+	adminDims2, err := svc.Dimensions(context.Background(), admin2)
+	require.NoError(t, err)
+	require.Len(t, adminDims2.Groups, 2)
+	require.Equal(t, int32(4), repo.calls.Load(), "admin catalog queries must reuse one entry across picker values")
+}
+
+type flakyQualityCheckRepoStub struct {
+	mu           sync.Mutex
+	failBuckets  bool
+	bucketCalls  int
+	bucketReturn []GroupQualityBucketRow
+}
+
+func (s *flakyQualityCheckRepoStub) UpsertSettings(context.Context, *GroupQualityCheckSettings) (*GroupQualityCheckSettings, error) {
+	return nil, nil
+}
+func (s *flakyQualityCheckRepoStub) GetSettings(context.Context, int64) (*GroupQualityCheckSettings, error) {
+	return &GroupQualityCheckSettings{GroupID: 7, Enabled: true}, nil
+}
+func (s *flakyQualityCheckRepoStub) ListAllSettings(context.Context) ([]*GroupQualityCheckSettings, error) {
+	return []*GroupQualityCheckSettings{{GroupID: 7, Enabled: true}}, nil
+}
+func (s *flakyQualityCheckRepoStub) ListRecentResults(context.Context, int64, time.Time, int) ([]*GroupQualityCheckResult, error) {
+	return nil, nil
+}
+func (s *flakyQualityCheckRepoStub) ListGroupBuckets(context.Context, []int64, time.Time, int64) ([]GroupQualityBucketRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bucketCalls++
+	if s.failBuckets {
+		return nil, errors.New("transient quality db timeout")
+	}
+	return append([]GroupQualityBucketRow(nil), s.bucketReturn...), nil
+}
+func (s *flakyQualityCheckRepoStub) ListGroupEvents(context.Context, int64, int) ([]*GroupQualityEvent, error) {
+	return nil, nil
+}
+func (s *flakyQualityCheckRepoStub) GetGroupEventArtwork(context.Context, int64, int64) (string, error) {
+	return "", ErrGroupQualityEventNotFound
+}
+
+func TestChannelMonitorV2MatrixDoesNotCacheFailedQualityBucketsLookup(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	gid := int64(7)
+	repo := &channelMonitorV2CountingRepoStub{
+		channelMonitorV2RepoStub: channelMonitorV2RepoStub{
+			config: ChannelMonitorV2Config{Version: 1, Enabled: true},
+			matrix: &ChannelMonitorV2Matrix{
+				GroupBy: ChannelMonitorV2GroupByPlatformGroup,
+				Items: []ChannelMonitorV2MatrixRow{{
+					Platform:  "anthropic",
+					GroupID:   &gid,
+					GroupName: "vip",
+				}},
+			},
+		},
+	}
+	qualityRepo := &flakyQualityCheckRepoStub{
+		failBuckets: true,
+		bucketReturn: []GroupQualityBucketRow{{
+			GroupID:     7,
+			BucketStart: now.Add(-5 * time.Minute),
+			Checked:     8,
+			Degraded:    2,
+		}},
+	}
+	svc := NewChannelMonitorV2Service(repo)
+	svc.now = func() time.Time { return now }
+	svc.SetGroupQualityCheckService(NewGroupQualityCheckService(qualityRepo, nil))
+
+	filter := ChannelMonitorV2Filter{
+		Start:  now.Add(-90 * time.Minute),
+		End:    now,
+		Bucket: 5 * time.Minute,
+	}
+
+	// Call 1: quality lookup fails -> returns base matrix gracefully without caching incomplete enrichment.
+	m1, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
+	require.NoError(t, err)
+	require.Len(t, m1.Items, 1)
+	require.False(t, m1.Items[0].QualityEnabled)
+	require.Empty(t, m1.Items[0].QualityBuckets)
+	require.Equal(t, int32(1), repo.matrixCalls.Load())
+
+	// Call 2: quality service recovers -> must NOT be stuck on undecorated cached matrix.
+	qualityRepo.mu.Lock()
+	qualityRepo.failBuckets = false
+	qualityRepo.mu.Unlock()
+
+	m2, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
+	require.NoError(t, err)
+	require.Len(t, m2.Items, 1)
+	require.True(t, m2.Items[0].QualityEnabled)
+	require.Len(t, m2.Items[0].QualityBuckets, 1)
+	require.Equal(t, 2, m2.Items[0].QualityBuckets[0].Degraded)
+	require.Equal(t, int32(2), repo.matrixCalls.Load())
+
+	// Call 3: enriched matrix is now cached -> hits cache without hitting repo or quality service again.
+	m3, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
+	require.NoError(t, err)
+	require.True(t, m3.Items[0].QualityEnabled)
+	require.Equal(t, int32(2), repo.matrixCalls.Load())
+	qualityRepo.mu.Lock()
+	require.Equal(t, 2, qualityRepo.bucketCalls)
+	qualityRepo.mu.Unlock()
+}
+
+func TestChannelMonitorV2UsersCacheStoresTrimmedRowsPreservesRankAndIsolatesSharedCache(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	allUsers := make([]ChannelMonitorV2UserRow, 0, 25)
+	for uid := int64(1); uid <= 25; uid++ {
+		id := uid
+		allUsers = append(allUsers, ChannelMonitorV2UserRow{
+			UserID:       &id,
+			Email:        fmt.Sprintf("u%d@example.com", uid),
+			Username:     fmt.Sprintf("user-%d", uid),
+			DisplayLabel: fmt.Sprintf("user-%d", uid),
+			Metrics:      ChannelMonitorV2Metric{RequestCount: 1000 - uid*10, RPM: 12.5},
+		})
+	}
+	repo := &channelMonitorV2CountingRepoStub{
+		channelMonitorV2RepoStub: channelMonitorV2RepoStub{
+			config: ChannelMonitorV2Config{Version: 1, Enabled: true},
+			users:  &ChannelMonitorV2List[ChannelMonitorV2UserRow]{Items: allUsers},
+			snap:   &ChannelMonitorV2Snapshot{Metrics: ChannelMonitorV2Metric{RequestCount: 500}},
+		},
+	}
+	svc := NewChannelMonitorV2Service(repo)
+	svc.now = func() time.Time { return now }
+	svc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: false}})
+
+	filter := ChannelMonitorV2Filter{
+		Start:  now.Add(-90 * time.Minute),
+		End:    now,
+		Bucket: 5 * time.Minute,
+	}
+
+	// Viewer ranked #12 (outside top 10): both miss and cache hit must preserve Rank=12 and store <= 11 rows.
+	u1, err := svc.Users(context.Background(), filter, 12, false)
+	require.NoError(t, err)
+	require.Len(t, u1.Items, 11)
+	require.Equal(t, 12, u1.Items[10].Rank)
+	require.True(t, u1.Items[10].IsSelf)
+	require.Equal(t, "Me", u1.Items[10].DisplayLabel)
+	require.Equal(t, "Other user #1", u1.Items[0].DisplayLabel)
+	require.Nil(t, u1.Items[0].UserID)
+	require.InDelta(t, 12.5, u1.Items[10].Metrics.RPM, 1e-6)
+	require.Equal(t, int32(1), repo.usersCalls.Load())
+
+	// Inspect cached value directly: must hold trimmed 11 rows, never the full 25-row list.
+	svc.userReadCache.mu.RLock()
+	require.Len(t, svc.userReadCache.entries, 1)
+	for _, entry := range svc.userReadCache.entries {
+		cachedList, ok := entry.value.(*ChannelMonitorV2List[ChannelMonitorV2UserRow])
+		require.True(t, ok)
+		require.Len(t, cachedList.Items, 11, "cache must store trimmed top-10 + viewer rows only")
+		require.Equal(t, 12, cachedList.Items[10].Rank)
+	}
+	svc.userReadCache.mu.RUnlock()
+
+	// Cache hit with HideThroughput toggled ON must keep Rank=12 and apply live redaction without re-querying.
+	svc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: true}})
+	u2, err := svc.Users(context.Background(), filter, 12, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.usersCalls.Load())
+	require.Len(t, u2.Items, 11)
+	require.Equal(t, 12, u2.Items[10].Rank, "cache hit must preserve global rank 12 instead of renumbering to 11")
+	require.Zero(t, u2.Items[10].Metrics.RPM)
+
+	// Viewer with zero traffic (UID=999): both miss and hit must keep Rank=0 on self row.
+	z1, err := svc.Users(context.Background(), filter, 999, false)
+	require.NoError(t, err)
+	require.Len(t, z1.Items, 11)
+	require.Equal(t, 0, z1.Items[10].Rank)
+	require.True(t, z1.Items[10].IsSelf)
+	z2, err := svc.Users(context.Background(), filter, 999, false)
+	require.NoError(t, err)
+	require.Len(t, z2.Items, 11)
+	require.Equal(t, 0, z2.Items[10].Rank)
+	require.Equal(t, int32(2), repo.usersCalls.Load())
+
+	// High-cardinality per-viewer Users calls must NEVER evict shared Snapshot entries from readCache.
+	_, err = svc.Snapshot(context.Background(), filter, true)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.snapCalls.Load())
+
+	for uid := int64(1000); uid < 1000+channelMonitorV2ReadCacheMaxEntries+40; uid++ {
+		_, err = svc.Users(context.Background(), filter, uid, false)
+		require.NoError(t, err)
+	}
+	_, err = svc.Snapshot(context.Background(), filter, true)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.snapCalls.Load(), "shared readCache must remain isolated from per-viewer userReadCache eviction")
 }

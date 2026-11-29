@@ -19,7 +19,7 @@ func TestAuthCacheInvalidationOutboxRepository_ClaimUsesLeaseAndSkipLocked(t *te
 	defer func() { _ = db.Close() }()
 
 	created := time.Now().UTC()
-	mock.ExpectQuery("(?s)WITH ready AS \\(.*WHERE claimed_at IS NULL\\s+AND available_at <= NOW\\(\\)\\s+ORDER BY available_at, id\\s+LIMIT \\$2\\s+FOR UPDATE SKIP LOCKED\\s*\\).*expired AS \\(.*WHERE claimed_at IS NOT NULL\\s+AND claimed_at < NOW\\(\\) - \\(\\$3 \\* INTERVAL '1 second'\\)\\s+AND available_at <= NOW\\(\\)\\s+ORDER BY claimed_at\\s+LIMIT \\$2\\s+FOR UPDATE SKIP LOCKED\\s*\\).*candidates AS \\(\\s*SELECT id FROM ready\\s+UNION ALL\\s+SELECT id FROM expired\\s+LIMIT \\$2\\s*\\).*UPDATE auth_cache_invalidation_outbox.*RETURNING").
+	mock.ExpectQuery("(?s)WITH ready AS \\(.*SELECT id, available_at.*WHERE claimed_at IS NULL\\s+AND available_at <= NOW\\(\\)\\s+ORDER BY available_at, id\\s+LIMIT \\$2\\s+FOR UPDATE SKIP LOCKED\\s*\\).*expired AS \\(.*SELECT id, available_at.*WHERE claimed_at IS NOT NULL\\s+AND claimed_at < NOW\\(\\) - \\(\\$3 \\* INTERVAL '1 second'\\)\\s+AND available_at <= NOW\\(\\)\\s+ORDER BY claimed_at\\s+LIMIT \\$2\\s+FOR UPDATE SKIP LOCKED\\s*\\).*candidates AS \\(.*SELECT id, available_at FROM ready\\s+UNION ALL\\s+SELECT id, available_at FROM expired\\s*\\) AS combined\\s+ORDER BY available_at ASC, id ASC\\s+LIMIT \\$2\\s*\\).*UPDATE auth_cache_invalidation_outbox.*RETURNING").
 		WithArgs("worker-a", 100, int64(30)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "cache_key", "attempts", "delivery_stage", "created_at"}).
 			AddRow(int64(4), strings.Repeat("a", 64), 2, 1, created))
@@ -38,7 +38,7 @@ func TestAuthCacheInvalidationOutboxRepository_ClaimSQLAvoidsUnionForUpdateAndHi
 		normalized := strings.Join(strings.Fields(actualSQL), " ")
 		require.Contains(t, normalized, "WHERE claimed_at IS NULL AND available_at <= NOW() ORDER BY available_at, id LIMIT $2 FOR UPDATE SKIP LOCKED")
 		require.Contains(t, normalized, "WHERE claimed_at IS NOT NULL AND claimed_at < NOW() - ($3 * INTERVAL '1 second') AND available_at <= NOW() ORDER BY claimed_at LIMIT $2 FOR UPDATE SKIP LOCKED")
-		require.Contains(t, normalized, "SELECT id FROM ready UNION ALL SELECT id FROM expired LIMIT $2")
+		require.Contains(t, normalized, "SELECT id FROM ( SELECT id, available_at FROM ready UNION ALL SELECT id, available_at FROM expired ) AS combined ORDER BY available_at ASC, id ASC LIMIT $2")
 		unionIdx := strings.Index(normalized, "UNION ALL")
 		require.Greater(t, unionIdx, 0)
 		require.NotContains(t, normalized[unionIdx:], "FOR UPDATE", "PostgreSQL forbids FOR UPDATE on UNION ALL")

@@ -32,7 +32,7 @@ func (r *authCacheInvalidationOutboxRepository) Claim(ctx context.Context, worke
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		WITH ready AS (
-			SELECT id
+			SELECT id, available_at
 			FROM auth_cache_invalidation_outbox
 			WHERE claimed_at IS NULL
 			  AND available_at <= NOW()
@@ -41,7 +41,7 @@ func (r *authCacheInvalidationOutboxRepository) Claim(ctx context.Context, worke
 			FOR UPDATE SKIP LOCKED
 		),
 		expired AS (
-			SELECT id
+			SELECT id, available_at
 			FROM auth_cache_invalidation_outbox
 			WHERE claimed_at IS NOT NULL
 			  AND claimed_at < NOW() - ($3 * INTERVAL '1 second')
@@ -51,9 +51,13 @@ func (r *authCacheInvalidationOutboxRepository) Claim(ctx context.Context, worke
 			FOR UPDATE SKIP LOCKED
 		),
 		candidates AS (
-			SELECT id FROM ready
-			UNION ALL
-			SELECT id FROM expired
+			SELECT id
+			FROM (
+				SELECT id, available_at FROM ready
+				UNION ALL
+				SELECT id, available_at FROM expired
+			) AS combined
+			ORDER BY available_at ASC, id ASC
 			LIMIT $2
 		)
 		UPDATE auth_cache_invalidation_outbox AS o

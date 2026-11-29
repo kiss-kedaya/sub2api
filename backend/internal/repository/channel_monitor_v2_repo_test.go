@@ -804,3 +804,72 @@ func TestChannelMonitorV2GetSnapshotAndMatrixStreamHistogramsWithTimeBucketKeys(
 		require.Equal(t, int64(400), *matrix.Items[0].Buckets[0].Metrics.TTFT.P50Ms)
 	})
 }
+
+func TestChannelMonitorV2GetRouteQualityRowsDeterministicOrderAndInvalidMetricFallback(t *testing.T) {
+	t.Run("sorts_rows_deterministically_by_platform_group_model", func(t *testing.T) {
+		start := time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC)
+		end := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+		filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+		cfg := service.ChannelMonitorV2Config{
+			Enabled: true,
+			Platforms: []service.ChannelMonitorV2PlatformConfig{
+				{Platform: "anthropic", Enabled: true},
+				{Platform: "openai", Enabled: true},
+			},
+		}
+
+		// Run multiple iterations to expose any Go map-iteration nondeterminism.
+		for range 8 {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			mock.ExpectQuery(`SELECT usage_coverage_start`).
+				WillReturnRows(sqlmock.NewRows([]string{"u", "e", "d", "l", "b"}).AddRow(start, start, end, end, start))
+			mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m`).
+				WillReturnRows(sqlmock.NewRows([]string{
+					"platform", "group_id", "model",
+					"success", "errors", "input", "cache_create", "cache_read", "ttft_sum", "ttft_count",
+				}).
+					AddRow("openai", int64(2), "gpt-5", int64(50), int64(0), int64(100), int64(0), int64(50), int64(50000), int64(50)).
+					AddRow("openai", int64(2), "GPT-5", int64(50), int64(0), int64(100), int64(0), int64(50), int64(25000), int64(50)).
+					AddRow("anthropic", int64(3), "claude-sonnet-5", int64(80), int64(0), int64(100), int64(0), int64(50), int64(40000), int64(80)).
+					AddRow("anthropic", int64(1), "claude-opus-5", int64(80), int64(0), int64(100), int64(0), int64(50), int64(40000), int64(80)))
+			mock.ExpectQuery(`FROM channel_monitor_v2_latency_histograms_rollup h`).
+				WillReturnRows(sqlmock.NewRows([]string{"platform", "group_id", "model", "upper_bound_ms", "sample_count"}))
+
+			repo := &channelMonitorV2Repository{db: db}
+			rows, err := repo.GetRouteQualityRows(context.Background(), filter, cfg)
+			require.NoError(t, err)
+			require.NoError(t, mock.ExpectationsWereMet())
+			_ = db.Close()
+
+			require.Len(t, rows, 4)
+			require.Equal(t, "anthropic", rows[0].Platform)
+			require.Equal(t, int64(1), *rows[0].GroupID)
+			require.Equal(t, "claude-opus-5", rows[0].Model)
+			require.Equal(t, "anthropic", rows[1].Platform)
+			require.Equal(t, int64(3), *rows[1].GroupID)
+			require.Equal(t, "claude-sonnet-5", rows[1].Model)
+			require.Equal(t, "openai", rows[2].Platform)
+			require.Equal(t, int64(2), *rows[2].GroupID)
+			require.Equal(t, "GPT-5", rows[2].Model)
+			require.Equal(t, "openai", rows[3].Platform)
+			require.Equal(t, int64(2), *rows[3].GroupID)
+			require.Equal(t, "gpt-5", rows[3].Model)
+		}
+	})
+
+	t.Run("invalid_metric_filter_retains_metric_column", func(t *testing.T) {
+		start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+		end := time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC)
+		filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+		cfg := service.ChannelMonitorV2Config{
+			Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "anthropic", Enabled: true}},
+		}
+		repo := &channelMonitorV2Repository{}
+		q, _ := repo.buildHistogramQuery(filter, cfg, channelMonitorV2HistogramQuery{
+			metricFilter: "invalid_metric",
+		})
+		require.Contains(t, q, "SELECT h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
+		require.NotContains(t, q, "invalid_metric")
+	})
+}

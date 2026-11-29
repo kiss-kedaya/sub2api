@@ -30,6 +30,7 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := newSQLMock(t)
 			repo := newDashboardAggregationRepositoryWithSQL(db)
+			repo.cleanupBatchPause = 0
 			cutoff := time.Date(2026, 8, 19, 8, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60))
 			var cursor int64
 			for _, result := range tc.batches {
@@ -71,6 +72,7 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedupReturnsError(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := newSQLMock(t)
 			repo := newDashboardAggregationRepositoryWithSQL(db)
+			repo.cleanupBatchPause = 0
 			cutoff := time.Now().UTC()
 			query := mock.ExpectQuery(usageBillingDedupCleanupQueryPattern).
 				WithArgs(int64(0), usageBillingDedupCleanupBatchSize, cutoff)
@@ -86,8 +88,11 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedupReturnsError(t *t
 	}
 }
 
+const usageBillingDedupCleanupBoundedQueryPattern = `(?s)WITH batch AS MATERIALIZED .*WHERE id > \$1\s+ORDER BY id\s+LIMIT \$2.*WHERE created_at < \$3.*ON CONFLICT \(request_id, api_key_id\) DO NOTHING.*DELETE FROM usage_billing_dedup.*WHERE id IN \(SELECT id FROM victims\).*RETURNING id.*SELECT\s+\(SELECT COUNT\(\*\) FROM deleted\),\s+COALESCE\(\(SELECT MAX\(id\) FROM deleted\), \$1\),\s+\(SELECT COUNT\(\*\) FROM batch\),\s+COALESCE\(\(SELECT MAX\(id\) FROM batch\), \$1\)`
+
 func TestDashboardAggregationRepositoryCleanupUsageBillingDedupBounded_QuotaAndSleep(t *testing.T) {
 	cutoff := time.Date(2026, 8, 19, 0, 0, 0, 0, time.UTC)
+	cols := []string{"count", "max_deleted_id", "batch_count", "max_batch_id"}
 
 	t.Run("hits_quota_reports_more_remaining_and_pauses_between_batches_only", func(t *testing.T) {
 		db, mock := newSQLMock(t)
@@ -98,13 +103,13 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedupBounded_QuotaAndS
 			return nil
 		}
 
-		mock.ExpectQuery(usageBillingDedupCleanupQueryPattern).
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
 			WithArgs(int64(0), usageBillingDedupCleanupBatchSize, cutoff).
-			WillReturnRows(sqlmock.NewRows([]string{"count", "next_cursor"}).AddRow(usageBillingDedupCleanupBatchSize, 10000)).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(usageBillingDedupCleanupBatchSize, 10000, usageBillingDedupCleanupBatchSize, 10000)).
 			RowsWillBeClosed()
-		mock.ExpectQuery(usageBillingDedupCleanupQueryPattern).
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
 			WithArgs(int64(10000), usageBillingDedupCleanupBatchSize, cutoff).
-			WillReturnRows(sqlmock.NewRows([]string{"count", "next_cursor"}).AddRow(usageBillingDedupCleanupBatchSize, 20000)).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(usageBillingDedupCleanupBatchSize, 20000, usageBillingDedupCleanupBatchSize, 20000)).
 			RowsWillBeClosed()
 
 		more, err := repo.CleanupUsageBillingDedupBounded(context.Background(), cutoff, 0)
@@ -114,18 +119,40 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedupBounded_QuotaAndS
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("partial_second_batch_reports_drained", func(t *testing.T) {
+	t.Run("full_head_with_out_of_order_fresh_row_does_not_report_drained_prematurely", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newDashboardAggregationRepositoryWithSQL(db)
 		repo.cleanupBatchPause = 0
 
-		mock.ExpectQuery(usageBillingDedupCleanupQueryPattern).
+		// Head of 10,000 rows has 1 out-of-order fresh row (id=1) and 9,999 expired rows (id=2..10000).
+		// Because batchCount==10,000 and maxDeletedID==maxBatchID==10,000, expired rows may remain beyond the head.
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
 			WithArgs(int64(0), usageBillingDedupCleanupBatchSize, cutoff).
-			WillReturnRows(sqlmock.NewRows([]string{"count", "next_cursor"}).AddRow(usageBillingDedupCleanupBatchSize, 10000)).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(usageBillingDedupCleanupBatchSize-1, 10000, usageBillingDedupCleanupBatchSize, 10000)).
 			RowsWillBeClosed()
-		mock.ExpectQuery(usageBillingDedupCleanupQueryPattern).
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
 			WithArgs(int64(10000), usageBillingDedupCleanupBatchSize, cutoff).
-			WillReturnRows(sqlmock.NewRows([]string{"count", "next_cursor"}).AddRow(42, 10042)).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(usageBillingDedupCleanupBatchSize-2, 20000, usageBillingDedupCleanupBatchSize, 20000)).
+			RowsWillBeClosed()
+
+		more, err := repo.CleanupUsageBillingDedupBounded(context.Background(), cutoff, 2)
+		require.NoError(t, err)
+		require.True(t, more, "sparse out-of-order full head whose tail is expired must NOT prematurely enter 6h cooldown")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("monotonic_fresh_tail_on_second_batch_reports_drained", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		repo.cleanupBatchPause = 0
+
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
+			WithArgs(int64(0), usageBillingDedupCleanupBatchSize, cutoff).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(usageBillingDedupCleanupBatchSize, 10000, usageBillingDedupCleanupBatchSize, 10000)).
+			RowsWillBeClosed()
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
+			WithArgs(int64(10000), usageBillingDedupCleanupBatchSize, cutoff).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(42, 10042, usageBillingDedupCleanupBatchSize, 20000)).
 			RowsWillBeClosed()
 
 		more, err := repo.CleanupUsageBillingDedupBounded(context.Background(), cutoff, 2)
@@ -134,7 +161,7 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedupBounded_QuotaAndS
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("partial_first_batch_skips_sleep", func(t *testing.T) {
+	t.Run("short_table_below_batch_size_reports_drained_and_skips_sleep", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newDashboardAggregationRepositoryWithSQL(db)
 		sleepCalls := 0
@@ -143,9 +170,30 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedupBounded_QuotaAndS
 			return nil
 		}
 
-		mock.ExpectQuery(usageBillingDedupCleanupQueryPattern).
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
 			WithArgs(int64(0), usageBillingDedupCleanupBatchSize, cutoff).
-			WillReturnRows(sqlmock.NewRows([]string{"count", "next_cursor"}).AddRow(5, 5)).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(5, 5, 5, 5)).
+			RowsWillBeClosed()
+
+		more, err := repo.CleanupUsageBillingDedupBounded(context.Background(), cutoff, 2)
+		require.NoError(t, err)
+		require.False(t, more)
+		require.Zero(t, sleepCalls)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("all_fresh_full_head_reports_drained_and_skips_sleep", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		sleepCalls := 0
+		repo.cleanupSleepFn = func(_ context.Context, _ time.Duration) error {
+			sleepCalls++
+			return nil
+		}
+
+		mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
+			WithArgs(int64(0), usageBillingDedupCleanupBatchSize, cutoff).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(0, 0, usageBillingDedupCleanupBatchSize, 10000)).
 			RowsWillBeClosed()
 
 		more, err := repo.CleanupUsageBillingDedupBounded(context.Background(), cutoff, 2)
@@ -161,13 +209,14 @@ func TestDashboardAggregationRepositoryCleanupUsageBillingDedupBounded_SleepResp
 	repo := newDashboardAggregationRepositoryWithSQL(db)
 	repo.cleanupBatchPause = 5 * time.Second
 	cutoff := time.Date(2026, 8, 19, 0, 0, 0, 0, time.UTC)
+	cols := []string{"count", "max_deleted_id", "batch_count", "max_batch_id"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mock.ExpectQuery(usageBillingDedupCleanupQueryPattern).
+	mock.ExpectQuery(usageBillingDedupCleanupBoundedQueryPattern).
 		WithArgs(int64(0), usageBillingDedupCleanupBatchSize, cutoff).
-		WillReturnRows(sqlmock.NewRows([]string{"count", "next_cursor"}).AddRow(usageBillingDedupCleanupBatchSize, 10000)).
+		WillReturnRows(sqlmock.NewRows(cols).AddRow(usageBillingDedupCleanupBatchSize, 10000, usageBillingDedupCleanupBatchSize, 10000)).
 		RowsWillBeClosed()
 
 	go func() {

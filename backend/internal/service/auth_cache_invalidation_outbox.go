@@ -171,7 +171,7 @@ func nextAuthInvalidationPollWait(current, base, maxWait time.Duration, claimed 
 		return base
 	}
 	next := current * 2
-	if next > maxWait {
+	if next <= 0 || next > maxWait {
 		return maxWait
 	}
 	return next

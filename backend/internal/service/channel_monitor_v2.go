@@ -488,12 +488,13 @@ func (c *channelMonitorV2ReadCache) clear() {
 }
 
 type ChannelMonitorV2Service struct {
-	repo         ChannelMonitorV2Repository
-	settings     channelMonitorRuntimeReader
-	quality      *GroupQualityCheckService
-	now          func() time.Time
-	readCache    channelMonitorV2ReadCache
-	readCacheTTL time.Duration
+	repo          ChannelMonitorV2Repository
+	settings      channelMonitorRuntimeReader
+	quality       *GroupQualityCheckService
+	now           func() time.Time
+	readCache     channelMonitorV2ReadCache
+	userReadCache channelMonitorV2ReadCache
+	readCacheTTL  time.Duration
 }
 
 func NewChannelMonitorV2Service(repo ChannelMonitorV2Repository) *ChannelMonitorV2Service {
@@ -594,6 +595,7 @@ func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelM
 	updated, err := s.repo.UpdateConfig(ctx, cfg, expectedVersion)
 	if err == nil {
 		s.readCache.clear()
+		s.userReadCache.clear()
 	}
 	return updated, err
 }
@@ -632,7 +634,7 @@ func (s *ChannelMonitorV2Service) Dimensions(ctx context.Context, filter Channel
 	if err != nil {
 		return nil, err
 	}
-	key := buildChannelMonitorV2CacheKey("dimensions", false, filter, *cfg, "", 0)
+	key := buildChannelMonitorV2DimensionsCacheKey(filter, *cfg)
 	dims, err := channelMonitorV2LoadCached(ctx, s, key, cloneChannelMonitorV2Dimensions, func(loadCtx context.Context) (*ChannelMonitorV2Dimensions, error) {
 		return s.repo.GetDimensions(loadCtx, filter, *cfg)
 	})
@@ -693,13 +695,13 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 		return nil, err
 	}
 	key := buildChannelMonitorV2CacheKey("matrix", admin, filter, *cfg, groupBy, 0)
-	matrix, err := channelMonitorV2LoadCached(ctx, s, key, cloneChannelMonitorV2Matrix, func(loadCtx context.Context) (*ChannelMonitorV2Matrix, error) {
+	matrix, err := channelMonitorV2LoadCachedFrom(ctx, s, &s.readCache, key, cloneChannelMonitorV2Matrix, func(loadCtx context.Context) (*ChannelMonitorV2Matrix, bool, error) {
 		loaded, loadErr := s.repo.GetMatrix(loadCtx, filter, *cfg, groupBy, admin)
 		if loadErr != nil {
-			return nil, loadErr
+			return nil, false, loadErr
 		}
-		s.attachQualityBuckets(loadCtx, loaded, filter)
-		return loaded, nil
+		qualityOK := s.attachQualityBuckets(loadCtx, loaded, filter)
+		return loaded, qualityOK, nil
 	})
 	if err != nil {
 		return nil, err
@@ -739,10 +741,11 @@ func (s *ChannelMonitorV2Service) RouteQualityRows(ctx context.Context, filter C
 // attachQualityBuckets decorates group-scoped matrix rows with each group's
 // degradation history. The probes come from the group accounts' scheduled test
 // plans, so this is a read-only join; groups without detection enabled get no
-// buckets and the UI omits the strip.
-func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matrix *ChannelMonitorV2Matrix, filter ChannelMonitorV2Filter) {
+// buckets and the UI omits the strip. Returns false when the probe lookup failed
+// so callers can degrade gracefully without caching an incomplete matrix.
+func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matrix *ChannelMonitorV2Matrix, filter ChannelMonitorV2Filter) bool {
 	if s == nil || s.quality == nil || matrix == nil || len(matrix.Items) == 0 || filter.Bucket <= 0 {
-		return
+		return true
 	}
 	groupIDs := make([]int64, 0, len(matrix.Items))
 	for i := range matrix.Items {
@@ -751,12 +754,12 @@ func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matr
 		}
 	}
 	if len(groupIDs) == 0 {
-		return
+		return true
 	}
 	series, err := s.quality.ListGroupSeries(ctx, groupIDs, filter.Start, int64(filter.Bucket.Seconds()))
 	if err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] quality buckets load failed: %v", err)
-		return
+		return false
 	}
 	for i := range matrix.Items {
 		id := matrix.Items[i].GroupID
@@ -777,6 +780,7 @@ func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matr
 		}
 		matrix.Items[i].QualityBuckets = buckets
 	}
+	return true
 }
 
 func ParseChannelMonitorV2GroupBy(value string) (ChannelMonitorV2GroupBy, error) {
@@ -909,8 +913,15 @@ func (s *ChannelMonitorV2Service) Users(ctx context.Context, filter ChannelMonit
 		return &ChannelMonitorV2List[ChannelMonitorV2UserRow]{Items: []ChannelMonitorV2UserRow{}}, nil
 	}
 	key := buildChannelMonitorV2CacheKey("users", admin, filter, *cfg, "", viewerID)
-	result, err := channelMonitorV2LoadCached(ctx, s, key, cloneChannelMonitorV2UserList, func(loadCtx context.Context) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], error) {
-		return s.repo.GetUsers(loadCtx, filter, *cfg, viewerID, admin)
+	result, err := channelMonitorV2LoadCachedFrom(ctx, s, &s.userReadCache, key, cloneChannelMonitorV2UserList, func(loadCtx context.Context) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], bool, error) {
+		loaded, loadErr := s.repo.GetUsers(loadCtx, filter, *cfg, viewerID, admin)
+		if loadErr != nil {
+			return nil, false, loadErr
+		}
+		// Compute global ranks, append missing viewer row, and trim to Top 10 + self
+		// BEFORE storing in the per-viewer cache so cached entries stay bounded (<=11 rows)
+		// and preserve true global rank on cache hits.
+		return trimChannelMonitorV2UsersForViewer(loaded, viewerID), true, nil
 	})
 	if err != nil {
 		return nil, err
@@ -918,30 +929,6 @@ func (s *ChannelMonitorV2Service) Users(ctx context.Context, filter ChannelMonit
 	if result == nil {
 		result = &ChannelMonitorV2List[ChannelMonitorV2UserRow]{}
 	}
-	selfIndex := -1
-	for i := range result.Items {
-		result.Items[i].Rank = i + 1
-		if result.Items[i].UserID != nil && *result.Items[i].UserID == viewerID {
-			selfIndex = i
-			result.Items[i].IsSelf = true
-		}
-	}
-	// Viewer with no traffic in this window is still shown (and highlighted) so
-	// ranking always answers "where am I?" — not only when already in the top list.
-	if selfIndex < 0 && viewerID > 0 {
-		id := viewerID
-		selfRow := ChannelMonitorV2UserRow{
-			UserID:       &id,
-			Rank:         0, // unranked / no traffic in window
-			IsSelf:       true,
-			CanDrilldown: true,
-			DisplayLabel: "Me",
-			Metrics:      ChannelMonitorV2Metric{},
-		}
-		result.Items = append(result.Items, selfRow)
-		selfIndex = len(result.Items) - 1
-	}
-	result.Items = channelMonitorV2TopUsersWithSelf(result.Items, selfIndex, 10)
 	hideTP := s.hideThroughputForViewer(ctx, admin)
 	if admin {
 		// Keep identity for admin; still mark self for UI highlight.
@@ -975,6 +962,51 @@ func (s *ChannelMonitorV2Service) Users(ctx context.Context, filter ChannelMonit
 		row.DisplayLabel = fmt.Sprintf("Other user #%d", i+1)
 	}
 	return result, nil
+}
+
+func trimChannelMonitorV2UsersForViewer(raw *ChannelMonitorV2List[ChannelMonitorV2UserRow], viewerID int64) *ChannelMonitorV2List[ChannelMonitorV2UserRow] {
+	if raw == nil {
+		raw = &ChannelMonitorV2List[ChannelMonitorV2UserRow]{}
+	}
+	const topLimit = 10
+	selfIndex := -1
+	for i := range raw.Items {
+		if raw.Items[i].UserID != nil && *raw.Items[i].UserID == viewerID {
+			selfIndex = i
+			break
+		}
+	}
+	selected := channelMonitorV2TopUsersWithSelf(raw.Items, selfIndex, topLimit)
+	items := make([]ChannelMonitorV2UserRow, 0, len(selected)+1)
+	for i := range selected {
+		row := cloneChannelMonitorV2UserRow(selected[i])
+		if i < topLimit {
+			row.Rank = i + 1
+		} else {
+			row.Rank = selfIndex + 1
+		}
+		if row.UserID != nil && *row.UserID == viewerID {
+			row.IsSelf = true
+		}
+		items = append(items, row)
+	}
+	if selfIndex < 0 && viewerID > 0 {
+		// Viewer with no traffic in this window is still shown (and highlighted) so
+		// ranking always answers "where am I?" — not only when already in the top list.
+		id := viewerID
+		items = append(items, ChannelMonitorV2UserRow{
+			UserID:       &id,
+			Rank:         0, // unranked / no traffic in window
+			IsSelf:       true,
+			CanDrilldown: true,
+			DisplayLabel: "Me",
+			Metrics:      ChannelMonitorV2Metric{},
+		})
+	}
+	return &ChannelMonitorV2List[ChannelMonitorV2UserRow]{
+		Coverage: cloneChannelMonitorV2Coverage(raw.Coverage),
+		Items:    items,
+	}
 }
 
 func channelMonitorV2TopUsersWithSelf(items []ChannelMonitorV2UserRow, selfIndex int, limit int) []ChannelMonitorV2UserRow {
@@ -1416,33 +1448,50 @@ func channelMonitorV2LoadCached[T any](
 	cloneFn func(T) T,
 	loadFn func(context.Context) (T, error),
 ) (T, error) {
+	return channelMonitorV2LoadCachedFrom(ctx, s, &s.readCache, key, cloneFn, func(loadCtx context.Context) (T, bool, error) {
+		val, err := loadFn(loadCtx)
+		return val, err == nil, err
+	})
+}
+
+func channelMonitorV2LoadCachedFrom[T any](
+	ctx context.Context,
+	s *ChannelMonitorV2Service,
+	cache *channelMonitorV2ReadCache,
+	key string,
+	cloneFn func(T) T,
+	loadFn func(context.Context) (T, bool, error),
+) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
 	ttl := s.cacheTTL()
-	if ttl <= 0 {
-		return loadFn(ctx)
+	if ttl <= 0 || cache == nil {
+		val, _, err := loadFn(ctx)
+		return val, err
 	}
-	if cached, ok := s.readCache.get(key, s.clock()); ok {
+	if cached, ok := cache.get(key, s.clock()); ok {
 		if val, ok := cached.(T); ok {
 			return cloneFn(val), nil
 		}
 	}
-	ch := s.readCache.sf.DoChan(key, func() (any, error) {
-		if cached, ok := s.readCache.get(key, s.clock()); ok {
+	ch := cache.sf.DoChan(key, func() (any, error) {
+		if cached, ok := cache.get(key, s.clock()); ok {
 			if val, ok := cached.(T); ok {
 				return cloneFn(val), nil
 			}
 		}
 		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelMonitorV2ReadCacheLoadTimeout)
 		defer cancel()
-		val, err := loadFn(loadCtx)
+		val, cacheable, err := loadFn(loadCtx)
 		if err != nil {
 			return nil, err
 		}
-		// 缓存内始终存放深拷贝副本，确保后续原地脱敏/分站改名绝不污染缓存。
-		s.readCache.set(key, cloneFn(val), s.clock(), ttl)
+		if cacheable {
+			// 缓存内始终存放深拷贝副本，确保后续原地脱敏/分站改名绝不污染缓存。
+			cache.set(key, cloneFn(val), s.clock(), ttl)
+		}
 		return val, nil
 	})
 	select {
@@ -1461,6 +1510,35 @@ func channelMonitorV2LoadCached[T any](
 		}
 		return val, nil
 	}
+}
+
+// buildChannelMonitorV2DimensionsCacheKey mirrors repo.GetDimensions scope semantics:
+//  1. When RestrictGroups is set and the full picker intersection is empty, GetDimensions
+//     short-circuits to an empty catalog -> keep a dedicated empty-scope key.
+//  2. Otherwise GetDimensions clears multi-select picker filters (Platforms/GroupIDs/Models)
+//     and queries by (RestrictGroups, AllowedGroupIDs ∩ cfg.GroupIDs), so the cache key MUST
+//     reflect the viewer's allowed scope rather than the picker intersection (preventing
+//     cross-viewer private group leakage when two restricted viewers share a picker selection).
+func buildChannelMonitorV2DimensionsCacheKey(filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config) string {
+	if filter.RestrictGroups {
+		if _, restrictedEmpty := channelMonitorV2CanonicalScopedGroups(filter, cfg); restrictedEmpty {
+			emptyFilter := ChannelMonitorV2Filter{
+				RestrictGroups: true,
+				Start:          filter.Start,
+				End:            filter.End,
+				Bucket:         filter.Bucket,
+			}
+			return buildChannelMonitorV2CacheKey("dimensions", false, emptyFilter, cfg, "", 0)
+		}
+	}
+	catalogFilter := ChannelMonitorV2Filter{
+		RestrictGroups:  filter.RestrictGroups,
+		AllowedGroupIDs: filter.AllowedGroupIDs,
+		Start:           filter.Start,
+		End:             filter.End,
+		Bucket:          filter.Bucket,
+	}
+	return buildChannelMonitorV2CacheKey("dimensions", false, catalogFilter, cfg, "", 0)
 }
 
 func intersectSortedInt64(a, b []int64) []int64 {
@@ -1767,6 +1845,12 @@ func cloneChannelMonitorV2ErrorList(in *ChannelMonitorV2List[ChannelMonitorV2Err
 	return out
 }
 
+func cloneChannelMonitorV2UserRow(row ChannelMonitorV2UserRow) ChannelMonitorV2UserRow {
+	row.UserID = cloneInt64Ptr(row.UserID)
+	row.Metrics = cloneChannelMonitorV2Metric(row.Metrics)
+	return row
+}
+
 func cloneChannelMonitorV2UserList(in *ChannelMonitorV2List[ChannelMonitorV2UserRow]) *ChannelMonitorV2List[ChannelMonitorV2UserRow] {
 	if in == nil {
 		return nil
@@ -1777,10 +1861,7 @@ func cloneChannelMonitorV2UserList(in *ChannelMonitorV2List[ChannelMonitorV2User
 	if in.Items != nil {
 		out.Items = make([]ChannelMonitorV2UserRow, len(in.Items))
 		for i := range in.Items {
-			row := in.Items[i]
-			row.UserID = cloneInt64Ptr(row.UserID)
-			row.Metrics = cloneChannelMonitorV2Metric(row.Metrics)
-			out.Items[i] = row
+			out.Items[i] = cloneChannelMonitorV2UserRow(in.Items[i])
 		}
 	}
 	return out
