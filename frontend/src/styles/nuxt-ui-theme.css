@@ -106,8 +106,9 @@
   --app-amount-negative: var(--ui-text-highlighted);
   --app-amount-reversal: #df8b8b;
   --app-amount-pending: #9fa8ba;
-  /* Subtle refined control border on #1c2029 cards (never boxy/glaring). */
-  --app-control-border: #4d5669;
+  /* WCAG 2.2 SC 1.4.11 (>= 3:1 across dark surfaces up to --ui-bg-accented #2e3544) for
+     label-less segmented code inputs (VerificationCodeInput) and social auth buttons. */
+  --app-control-border: #778198;
 }
 
 /*
