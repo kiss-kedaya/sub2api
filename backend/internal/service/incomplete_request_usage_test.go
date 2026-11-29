@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"math/rand"
 	"strings"
 	"testing"
 
@@ -313,4 +314,327 @@ func BenchmarkEstimateRequestInputTokens_256KiB(b *testing.B) {
 			b.Fatal("expected positive estimate")
 		}
 	}
+}
+
+// referenceObserveJSONString is a verbatim copy of the original pre-LUT
+// fastTokenCounter.observeJSONString used to prove 100% bit-for-bit parity.
+func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
+	if c.saturated() || end-start <= 2 || b[start] != '"' || b[end-1] != '"' {
+		return
+	}
+	limit := end - 1
+	runLen := 0
+	var runWeight int64
+	flushBlob := func() {
+		if runLen >= opaqueBlobMinRun {
+			c.weight -= runWeight
+			c.weight += fastWeightOpaqueBlob
+		}
+		runLen = 0
+		runWeight = 0
+	}
+
+	i := start + 1
+	for i < limit {
+		ch := b[i]
+		if ch == '\\' {
+			if i+1 < limit {
+				next := b[i+1]
+				if next == '/' {
+					c.weight += fastWeightASCIIPunct
+					runLen += 2
+					runWeight += fastWeightASCIIPunct
+					i += 2
+					continue
+				}
+				if next == 'u' && i+6 <= limit {
+					if u, ok := parseFastHex4(b[i+2 : i+6]); ok {
+						if u < 0x80 && isOpaqueBlobByte(byte(u)) {
+							w := fastASCIIByteWeight(byte(u))
+							c.weight += w
+							runLen++
+							runWeight += w
+							i += 6
+							continue
+						}
+						if runLen > 0 {
+							flushBlob()
+						}
+						if u >= 0xD800 && u <= 0xDBFF && i+12 <= limit && b[i+6] == '\\' && b[i+7] == 'u' {
+							if u2, ok2 := parseFastHex4(b[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
+								c.weight += fastWeightUTF8_4
+								i += 12
+								continue
+							}
+						}
+						switch {
+						case u < 0x80:
+							c.weight += fastASCIIByteWeight(byte(u))
+						case u < 0x800:
+							c.weight += fastWeightUTF8_2
+						default:
+							c.weight += fastWeightUTF8_3
+						}
+						i += 6
+						continue
+					}
+				}
+				if runLen > 0 {
+					flushBlob()
+				}
+				switch next {
+				case 'n', 'r':
+					c.weight += fastWeightASCIINewline
+					i += 2
+				case 't':
+					c.weight += fastWeightASCIISpace
+					i += 2
+				default:
+					c.weight += fastWeightASCIIPunct
+					i += 2
+				}
+				continue
+			}
+			if runLen > 0 {
+				flushBlob()
+			}
+			i++
+			continue
+		}
+		if isOpaqueBlobByte(ch) {
+			w := fastASCIIByteWeight(ch)
+			c.weight += w
+			runLen++
+			runWeight += w
+			i++
+			continue
+		}
+		if runLen > 0 {
+			flushBlob()
+		}
+		switch {
+		case ch < 0x80:
+			c.weight += fastASCIIByteWeight(ch)
+			i++
+		case ch < 0xC0:
+			i++
+		case ch < 0xE0:
+			c.weight += fastWeightUTF8_2
+			i += 2
+		case ch < 0xF0:
+			c.weight += fastWeightUTF8_3
+			i += 3
+		default:
+			c.weight += fastWeightUTF8_4
+			i += 4
+		}
+		if c.weight >= fastMaxWeightCap && runLen == 0 {
+			return
+		}
+	}
+	if runLen > 0 {
+		flushBlob()
+	}
+}
+
+func referenceObservePlainBytes(c *fastTokenCounter, p []byte) {
+	if c.saturated() || len(p) == 0 {
+		return
+	}
+	for i := 0; i < len(p); {
+		ch := p[i]
+		switch {
+		case ch < 0x80:
+			c.weight += fastASCIIByteWeight(ch)
+			i++
+		case ch < 0xC0:
+			i++
+		case ch < 0xE0:
+			c.weight += fastWeightUTF8_2
+			i += 2
+		case ch < 0xF0:
+			c.weight += fastWeightUTF8_3
+			i += 3
+		default:
+			c.weight += fastWeightUTF8_4
+			i += 4
+		}
+		if c.weight >= fastMaxWeightCap {
+			return
+		}
+	}
+}
+
+func TestObserveJSONString_BitForBitParityWithReference(t *testing.T) {
+	check := func(t *testing.T, name string, raw []byte, initWeight int64) {
+		t.Helper()
+		want := fastTokenCounter{weight: initWeight}
+		got := fastTokenCounter{weight: initWeight}
+		referenceObserveJSONString(&want, raw, 0, len(raw))
+		got.observeJSONString(raw, 0, len(raw))
+		require.Equal(t, want.weight, got.weight, "%s weight mismatch (init=%d len=%d)", name, initWeight, len(raw))
+		require.Equal(t, want.tokens(), got.tokens(), "%s tokens mismatch (init=%d len=%d)", name, initWeight, len(raw))
+	}
+
+	// 1. Every single byte 0..255 in short and long contexts.
+	for b := 0; b < 256; b++ {
+		rawShort := []byte{'"', byte(b), '"'}
+		check(t, "single-byte-short", rawShort, 0)
+		rawLong := make([]byte, opaqueBlobMinRun+4)
+		rawLong[0] = '"'
+		for i := 1; i < len(rawLong)-1; i++ {
+			rawLong[i] = byte(b)
+		}
+		rawLong[len(rawLong)-1] = '"'
+		check(t, "single-byte-long", rawLong, 0)
+	}
+
+	// 2. Boundary lengths around opaqueBlobMinRun and escape combinations.
+	for _, n := range []int{0, 1, 2, 1021, 1022, 1023, 1024, 1025, 1026, 2048} {
+		check(t, "alnum-run", []byte(`"`+strings.Repeat("A", n)+`"`), 0)
+		check(t, "punct-blob-run", []byte(`"`+strings.Repeat("+/=-", n/4+1)[:n]+`"`), 0)
+		check(t, "hex-run", []byte(`"`+strings.Repeat("0123456789abcdef", n/16+1)[:n]+`"`), 0)
+		check(t, "space-run", []byte(`"`+strings.Repeat(" \t", n/2+1)[:n]+`"`), 0)
+	}
+
+	explicitCases := []string{
+		`""`,
+		`"hello world"`,
+		`"func step(x int) int { return x + 1 } // 中文注释 🚀\n"`,
+		`"\n\r\t\"\\\/ \b\f\x"`,
+		`"trailing backslash\`,
+		`"trailing backslash inside\"`,
+		`"trailing lone backslash\"`,
+		`"\u0041\u002b\u005c\u000a\u0020\u00e9\u4e2d\uD83D\uDE80\uD83D\uZZZZ\u12"`,
+		`"` + strings.Repeat("A", 512) + `\u0041` + strings.Repeat("A", 511) + `"`,
+		`"` + strings.Repeat("A", 512) + `\u005c` + strings.Repeat("A", 512) + `"`,
+		`"` + strings.Repeat(`ab\/`, 256) + `"`,
+		`"` + strings.Repeat(`ab\/`, 255) + `"`,
+		`"` + strings.Repeat("A", 1024) + `\` + `"`,
+		`"` + strings.Repeat("A", 1024) + `\n` + strings.Repeat("B", 1024) + `"`,
+		`"` + strings.Repeat("A", 1024) + `\u000a` + strings.Repeat("B", 1024) + `"`,
+		`"` + strings.Repeat("A", 1024) + `\u4e2d` + strings.Repeat("B", 1024) + `"`,
+		`"` + strings.Repeat("A", 1024) + `\uD83D\uDE80` + strings.Repeat("B", 1024) + `"`,
+		`"` + strings.Repeat("中文", 600) + `"`,
+		`"` + strings.Repeat("éΩ", 600) + `"`,
+		`"` + strings.Repeat("🚀", 400) + `"`,
+		string([]byte{'"', 'a', 0x80, 0xBF, 0xC2, 0xE0, 0xF0, '"'}),
+	}
+	for _, tc := range explicitCases {
+		for _, initW := range []int64{0, fastMaxWeightCap - 2000, fastMaxWeightCap - 1, fastMaxWeightCap} {
+			check(t, "explicit", []byte(tc), initW)
+		}
+	}
+
+	// 3. Deterministic pseudo-random corpus of 2,000 mixed strings.
+	alphabet := []string{
+		"a", "Z", "0", "_", "+", "/", "=", "-", " ", "\t", "\n", "\r", ":", ",", "{", "}", ".",
+		`\/`, `\\`, `\n`, `\r`, `\t`, `\"`, `\u0041`, `\u005c`, `\u000a`, `\u00e9`, `\u4e2d`, `\uD83D\uDE80`, `\u12`,
+		"中", "é", "🚀", string([]byte{0x80}), string([]byte{0xC3, 0xA9}),
+		strings.Repeat("Q", 300),
+	}
+	rng := rand.New(rand.NewSource(42))
+	var sb strings.Builder
+	for i := 0; i < 2000; i++ {
+		sb.Reset()
+		_ = sb.WriteByte('"')
+		parts := rng.Intn(40)
+		for j := 0; j < parts; j++ {
+			_, _ = sb.WriteString(alphabet[rng.Intn(len(alphabet))])
+		}
+		_ = sb.WriteByte('"')
+		raw := []byte(sb.String())
+		check(t, "fuzz-string", raw, 0)
+		if i < 50 {
+			check(t, "fuzz-near-sat", raw, fastMaxWeightCap-int64(rng.Intn(4096)))
+		}
+	}
+
+	// 4. observePlainBytes parity.
+	plainCorpus := [][]byte{
+		nil,
+		[]byte("1234567890 true false null -3.14e+10"),
+		[]byte("中文 🚀 é \\ / + = -"),
+		{0x00, 0x20, 0x5c, 0x7f, 0x80, 0xBF, 0xC2, 0xA2, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x9A, 0x80},
+	}
+	for _, p := range plainCorpus {
+		for _, initW := range []int64{0, fastMaxWeightCap - 500, fastMaxWeightCap} {
+			want := fastTokenCounter{weight: initW}
+			got := fastTokenCounter{weight: initW}
+			referenceObservePlainBytes(&want, p)
+			got.observePlainBytes(p)
+			require.Equal(t, want.weight, got.weight)
+			require.Equal(t, want.tokens(), got.tokens())
+		}
+	}
+}
+
+func BenchmarkObserveJSONString_ShortASCII(b *testing.B) {
+	samples := [][]byte{
+		[]byte(`"gpt-5.4"`),
+		[]byte(`"properties"`),
+		[]byte(`"The quick brown fox jumps over the lazy dog in a tool description."`),
+		[]byte(`"func handleRequest(ctx context.Context, req *Request) error {\n\treturn nil\n}"`),
+	}
+	var totalBytes int64
+	for _, s := range samples {
+		totalBytes += int64(len(s))
+	}
+	b.Run("reference", func(b *testing.B) {
+		b.SetBytes(totalBytes)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			var c fastTokenCounter
+			for _, s := range samples {
+				referenceObserveJSONString(&c, s, 0, len(s))
+			}
+			if c.weight <= 0 {
+				b.Fatal("zero")
+			}
+		}
+	})
+	b.Run("optimized", func(b *testing.B) {
+		b.SetBytes(totalBytes)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			var c fastTokenCounter
+			for _, s := range samples {
+				c.observeJSONString(s, 0, len(s))
+			}
+			if c.weight <= 0 {
+				b.Fatal("zero")
+			}
+		}
+	})
+}
+
+func BenchmarkObserveJSONString_Long256KiB(b *testing.B) {
+	chunk := `func step(x int) int { return x + 1 } // 中文注释\n`
+	raw := []byte(`"` + strings.Repeat(chunk, 4500) + `"`)
+	b.Run("reference", func(b *testing.B) {
+		b.SetBytes(int64(len(raw)))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			var c fastTokenCounter
+			referenceObserveJSONString(&c, raw, 0, len(raw))
+			if c.weight <= 0 {
+				b.Fatal("zero")
+			}
+		}
+	})
+	b.Run("optimized", func(b *testing.B) {
+		b.SetBytes(int64(len(raw)))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			var c fastTokenCounter
+			c.observeJSONString(raw, 0, len(raw))
+			if c.weight <= 0 {
+				b.Fatal("zero")
+			}
+		}
+	})
 }
