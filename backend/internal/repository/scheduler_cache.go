@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/cespare/xxhash/v2"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -770,21 +774,235 @@ func applySchedulerLastUsed(account *service.Account, value any) error {
 	return nil
 }
 
+const (
+	decodedAccountCacheShards   = 64
+	decodedAccountCachePerShard = 64
+	decodedAccountCacheTTL      = 3 * time.Second
+	decodedAccountCacheMaxBytes = 64 << 10
+)
+
+type decodedAccountCacheEntry struct {
+	hash      uint64
+	raw       string
+	account   *service.Account
+	expiresAt int64
+}
+
+type decodedAccountCacheShard struct {
+	mu     sync.RWMutex
+	byHash map[uint64]int
+	slots  [decodedAccountCachePerShard]decodedAccountCacheEntry
+	next   int
+}
+
+type decodedAccountSnapshotCache struct {
+	shards [decodedAccountCacheShards]decodedAccountCacheShard
+}
+
+var globalDecodedAccountCache decodedAccountSnapshotCache
+
+func (c *decodedAccountSnapshotCache) getString(h uint64, raw string, now int64) *service.Account {
+	s := &c.shards[h&(decodedAccountCacheShards-1)]
+	s.mu.RLock()
+	var tmpl *service.Account
+	if idx, ok := s.byHash[h]; ok {
+		e := &s.slots[idx]
+		if now < e.expiresAt && e.hash == h && e.raw == raw {
+			tmpl = e.account
+		}
+	}
+	s.mu.RUnlock()
+	return tmpl
+}
+
+func (c *decodedAccountSnapshotCache) getBytes(h uint64, payload []byte, now int64) *service.Account {
+	s := &c.shards[h&(decodedAccountCacheShards-1)]
+	s.mu.RLock()
+	var tmpl *service.Account
+	if idx, ok := s.byHash[h]; ok {
+		e := &s.slots[idx]
+		if now < e.expiresAt && e.hash == h && len(e.raw) == len(payload) && e.raw == string(payload) {
+			tmpl = e.account
+		}
+	}
+	s.mu.RUnlock()
+	return tmpl
+}
+
+func (c *decodedAccountSnapshotCache) put(h uint64, rawCopy string, tmpl *service.Account, expiresAt int64) {
+	s := &c.shards[h&(decodedAccountCacheShards-1)]
+	s.mu.Lock()
+	if s.byHash == nil {
+		s.byHash = make(map[uint64]int, decodedAccountCachePerShard)
+	}
+	if idx, ok := s.byHash[h]; ok {
+		s.slots[idx] = decodedAccountCacheEntry{
+			hash:      h,
+			raw:       rawCopy,
+			account:   tmpl,
+			expiresAt: expiresAt,
+		}
+		s.mu.Unlock()
+		return
+	}
+	idx := s.next
+	s.next = (s.next + 1) & (decodedAccountCachePerShard - 1)
+	if old := &s.slots[idx]; old.account != nil {
+		if cur, ok := s.byHash[old.hash]; ok && cur == idx {
+			delete(s.byHash, old.hash)
+		}
+	}
+	s.slots[idx] = decodedAccountCacheEntry{
+		hash:      h,
+		raw:       rawCopy,
+		account:   tmpl,
+		expiresAt: expiresAt,
+	}
+	s.byHash[h] = idx
+	s.mu.Unlock()
+}
+
+func canCacheDecodedAccount(account *service.Account) bool {
+	if account == nil || len(account.Groups) > 0 {
+		return false
+	}
+	for i := range account.AccountGroups {
+		if account.AccountGroups[i].Account != nil || account.AccountGroups[i].Group != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneDecodedJSONMap(input map[string]any) map[string]any {
+	if input == nil {
+		return nil
+	}
+	out := make(map[string]any, len(input))
+	for k, v := range input {
+		out[k] = cloneDecodedJSONValue(v)
+	}
+	return out
+}
+
+func cloneDecodedJSONValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneDecodedJSONMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = cloneDecodedJSONValue(item)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for k, v := range typed {
+			out[k] = v
+		}
+		return out
+	case []string:
+		return slices.Clone(typed)
+	default:
+		return value
+	}
+}
+
+// cloneDecodedCachedAccount returns a fully isolated copy of a cached Account
+// template so callers (including applySchedulerLastUsed, token refresh, and
+// non-thread-safe headerOverrideCache) can mutate any field/map/pointer freely
+// without racing with concurrent readers or corrupting the cached snapshot.
+func cloneDecodedCachedAccount(src *service.Account) *service.Account {
+	if src == nil {
+		return nil
+	}
+	dst := *src
+	dst.Notes = clonePtr(src.Notes)
+	dst.ProxyID = clonePtr(src.ProxyID)
+	dst.ProxyFallbackOriginID = clonePtr(src.ProxyFallbackOriginID)
+	dst.ProxyFallbackOriginName = clonePtr(src.ProxyFallbackOriginName)
+	dst.RateMultiplier = clonePtr(src.RateMultiplier)
+	dst.LoadFactor = clonePtr(src.LoadFactor)
+	dst.LastUsedAt = clonePtr(src.LastUsedAt)
+	dst.ExpiresAt = clonePtr(src.ExpiresAt)
+	dst.RateLimitedAt = clonePtr(src.RateLimitedAt)
+	dst.RateLimitResetAt = clonePtr(src.RateLimitResetAt)
+	dst.OverloadUntil = clonePtr(src.OverloadUntil)
+	dst.TempUnschedulableUntil = clonePtr(src.TempUnschedulableUntil)
+	dst.SessionWindowStart = clonePtr(src.SessionWindowStart)
+	dst.SessionWindowEnd = clonePtr(src.SessionWindowEnd)
+	dst.ParentAccountID = clonePtr(src.ParentAccountID)
+	dst.CreatedBy = clonePtr(src.CreatedBy)
+	dst.Credentials = cloneDecodedJSONMap(src.Credentials)
+	dst.Extra = cloneDecodedJSONMap(src.Extra)
+	if src.Proxy != nil {
+		p := *src.Proxy
+		p.ExpiresAt = clonePtr(src.Proxy.ExpiresAt)
+		p.BackupProxyID = clonePtr(src.Proxy.BackupProxyID)
+		dst.Proxy = &p
+	}
+	dst.AccountGroups = slices.Clone(src.AccountGroups)
+	dst.GroupIDs = slices.Clone(src.GroupIDs)
+	return &dst
+}
+
 func decodeCachedAccount(val any) (*service.Account, error) {
-	var payload []byte
 	switch raw := val.(type) {
 	case string:
-		payload = []byte(raw)
+		if len(raw) <= decodedAccountCacheMaxBytes {
+			h := xxhash.Sum64String(raw)
+			now := time.Now().UnixNano()
+			if tmpl := globalDecodedAccountCache.getString(h, raw, now); tmpl != nil {
+				return cloneDecodedCachedAccount(tmpl), nil
+			}
+			var account service.Account
+			if err := json.Unmarshal([]byte(raw), &account); err != nil {
+				return nil, err
+			}
+			if canCacheDecodedAccount(&account) {
+				globalDecodedAccountCache.put(h, strings.Clone(raw), &account, now+int64(decodedAccountCacheTTL))
+				return cloneDecodedCachedAccount(&account), nil
+			}
+			return &account, nil
+		}
+		var account service.Account
+		if err := json.Unmarshal([]byte(raw), &account); err != nil {
+			return nil, err
+		}
+		return &account, nil
 	case []byte:
-		payload = raw
+		if len(raw) <= decodedAccountCacheMaxBytes {
+			h := xxhash.Sum64(raw)
+			now := time.Now().UnixNano()
+			if tmpl := globalDecodedAccountCache.getBytes(h, raw, now); tmpl != nil {
+				return cloneDecodedCachedAccount(tmpl), nil
+			}
+			var account service.Account
+			if err := json.Unmarshal(raw, &account); err != nil {
+				return nil, err
+			}
+			if canCacheDecodedAccount(&account) {
+				globalDecodedAccountCache.put(h, string(raw), &account, now+int64(decodedAccountCacheTTL))
+				return cloneDecodedCachedAccount(&account), nil
+			}
+			return &account, nil
+		}
+		var account service.Account
+		if err := json.Unmarshal(raw, &account); err != nil {
+			return nil, err
+		}
+		return &account, nil
 	default:
 		return nil, fmt.Errorf("unexpected account cache type: %T", val)
 	}
-	var account service.Account
-	if err := json.Unmarshal(payload, &account); err != nil {
-		return nil, err
-	}
-	return &account, nil
 }
 
 func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service.Account) ([]int64, error) {

@@ -1,8 +1,12 @@
 package repository
 
 import (
+	"encoding/json"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -197,4 +201,200 @@ func TestSeedanceSchedulerSnapshotPreservesCapabilityExclusions(t *testing.T) {
 	require.True(t, cached.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityChatCompletions))
 	require.False(t, cached.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityEmbeddings),
 		"a chat-only account must not be admitted for embeddings on the snapshot path")
+}
+
+func TestDecodeCachedAccountCacheHitIsolationAndContentInvalidation(t *testing.T) {
+	rate := 1.5
+	load := 8
+	proxyID := int64(77)
+	now := time.Now().UTC().Truncate(time.Second)
+	account := service.Account{
+		ID:             90101,
+		Name:           "acct-isolation",
+		Platform:       service.PlatformOpenAI,
+		Type:           service.AccountTypeAPIKey,
+		Concurrency:    4,
+		Priority:       10,
+		RateMultiplier: &rate,
+		LoadFactor:     &load,
+		ProxyID:        &proxyID,
+		Status:         service.StatusActive,
+		Schedulable:    true,
+		LastUsedAt:     &now,
+		Credentials: map[string]any{
+			"api_key":             "test-key-must-not-leak",
+			"base_url":            "https://api.example.com/v1",
+			"openai_capabilities": map[string]any{"chat_completions": true},
+			"header_overrides":    map[string]any{"X-Custom": "v1"},
+		},
+		Extra: map[string]any{
+			"quota_used": 1.25,
+			"nested":     map[string]any{"tags": []any{"a", "b"}},
+		},
+		Proxy: &service.Proxy{
+			ID:       77,
+			Protocol: "http",
+			Host:     "proxy.example.internal",
+			Port:     8080,
+		},
+		GroupIDs: []int64{1, 2},
+		AccountGroups: []service.AccountGroup{
+			{AccountID: 90101, GroupID: 1, Priority: 5},
+		},
+	}
+
+	fullPayload, err := json.Marshal(account)
+	require.NoError(t, err)
+	rawStr := string(fullPayload)
+
+	// Populate via string path, then mutate every mutable field/map/slice/pointer.
+	first, err := decodeCachedAccount(rawStr)
+	require.NoError(t, err)
+	first.Credentials["api_key"] = "mutated-key"
+	first.Credentials["openai_capabilities"].(map[string]any)["chat_completions"] = false
+	first.Extra["quota_used"] = 999.0
+	first.Extra["nested"].(map[string]any)["tags"].([]any)[0] = "mutated"
+	*first.RateMultiplier = 9.0
+	*first.LoadFactor = 99
+	later := now.Add(time.Hour)
+	require.NoError(t, applySchedulerLastUsed(first, strconv.FormatInt(later.UnixMilli(), 10)))
+	first.Proxy.Host = "mutated.host"
+	first.GroupIDs[0] = 999
+	first.AccountGroups[0].Priority = 999
+
+	// Second decode (both string and []byte) must be 100% isolated from caller mutations.
+	for _, input := range []any{rawStr, fullPayload} {
+		second, decodeErr := decodeCachedAccount(input)
+		require.NoError(t, decodeErr)
+		require.Equal(t, "test-key-must-not-leak", second.Credentials["api_key"])
+		require.Equal(t, true, second.Credentials["openai_capabilities"].(map[string]any)["chat_completions"])
+		require.Equal(t, 1.25, second.Extra["quota_used"])
+		require.Equal(t, "a", second.Extra["nested"].(map[string]any)["tags"].([]any)[0])
+		require.Equal(t, 1.5, *second.RateMultiplier)
+		require.Equal(t, 8, *second.LoadFactor)
+		require.Equal(t, now, *second.LastUsedAt)
+		require.Equal(t, "proxy.example.internal", second.Proxy.Host)
+		require.Equal(t, []int64{1, 2}, second.GroupIDs)
+		require.Equal(t, 5, second.AccountGroups[0].Priority)
+	}
+
+	// Any byte change in the payload must miss the cache and return updated fields.
+	account.Name = "acct-updated"
+	updatedPayload, err := json.Marshal(account)
+	require.NoError(t, err)
+	updated, err := decodeCachedAccount(string(updatedPayload))
+	require.NoError(t, err)
+	require.Equal(t, "acct-updated", updated.Name)
+
+	// Invalid payloads and unexpected types must still fail cleanly.
+	_, err = decodeCachedAccount("{broken")
+	require.Error(t, err)
+	_, err = decodeCachedAccount(12345)
+	require.Error(t, err)
+}
+
+func TestDecodeCachedAccountConcurrentRace(t *testing.T) {
+	account := service.Account{
+		ID:          90202,
+		Name:        "acct-race",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"api_key":             "test-key-race-safe",
+			"openai_capabilities": map[string]any{"chat_completions": true},
+			"model_mapping":       map[string]any{"gpt-5": "gpt-5"},
+			"header_overrides":    map[string]any{"X-Race": "ok"},
+		},
+		Extra: map[string]any{
+			"quota_used": 0.5,
+		},
+		GroupIDs: []int64{10, 20},
+	}
+	payload, err := json.Marshal(account)
+	require.NoError(t, err)
+	rawStr := string(payload)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				var decoded *service.Account
+				var decodeErr error
+				if (id+i)%2 == 0 {
+					decoded, decodeErr = decodeCachedAccount(rawStr)
+				} else {
+					decoded, decodeErr = decodeCachedAccount(payload)
+				}
+				require.NoError(t, decodeErr)
+				decoded.Credentials["api_key"] = "mutated"
+				decoded.Extra["quota_used"] = float64(id)
+				decoded.GroupIDs[0] = int64(id)
+				_ = decoded.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityChatCompletions)
+				_ = decoded.GetMappedModel("gpt-5")
+				ts := time.Now().UTC().Add(time.Duration(i) * time.Second).UnixMilli()
+				require.NoError(t, applySchedulerLastUsed(decoded, strconv.FormatInt(ts, 10)))
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func BenchmarkDecodeCachedAccount(b *testing.B) {
+	rate := 1.25
+	now := time.Now().UTC()
+	account := service.Account{
+		ID:             90303,
+		Name:           "bench-account",
+		Platform:       service.PlatformOpenAI,
+		Type:           service.AccountTypeOAuth,
+		Concurrency:    10,
+		Priority:       5,
+		RateMultiplier: &rate,
+		Status:         service.StatusActive,
+		Schedulable:    true,
+		LastUsedAt:     &now,
+		Credentials: map[string]any{
+			"api_key":             "test-bench-credential-value",
+			"base_url":            "https://api.example.com/v1",
+			"plan_type":           "plus",
+			"model_mapping":       map[string]any{"gpt-5.4": "gpt-5.4", "gpt-5.5": "gpt-5.5"},
+			"openai_capabilities": map[string]any{"chat_completions": true, "responses": true},
+		},
+		Extra: map[string]any{
+			"quota_limit":           100.0,
+			"quota_used":            25.5,
+			"base_rpm":              60.0,
+			"codex_5h_used_percent": 12.0,
+			"codex_7d_used_percent": 30.0,
+		},
+		GroupIDs: []int64{1, 2, 3},
+	}
+	payload, err := json.Marshal(account)
+	require.NoError(b, err)
+	rawStr := string(payload)
+
+	b.Run("unmarshal_direct", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var acc service.Account
+			if err := json.Unmarshal([]byte(rawStr), &acc); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	// Warm the cache.
+	_, err = decodeCachedAccount(rawStr)
+	require.NoError(b, err)
+	b.Run("cached_hit", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := decodeCachedAccount(rawStr); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

@@ -84,3 +84,42 @@ func TestNormalizeReplayPrecheckKeepsBodiesWithoutMarkersUntouched(t *testing.T)
 	require.NotContains(t, string(out), "msg_gateway_notice_")
 	require.Contains(t, string(out), `"content":"hi"`)
 }
+
+// TestHasReplayMarkerAdaptiveSwapAndBoundaries exercises dense anchor regions
+// that trigger anchor swapping in containsAdaptive (dense CJK 0xA3 bytes,
+// dense escaped backslashes, dense underscores, dense 'w'/'6' bytes) with
+// markers placed before, at, and after the swap boundary and at every alignment.
+func TestHasReplayMarkerAdaptiveSwapAndBoundaries(t *testing.T) {
+	markers := [][]byte{
+		[]byte(noticeFence),
+		[]byte(`\u2063\u2063`),
+		[]byte("msg_gateway_notice_"),
+	}
+	densePrefixes := [][]byte{
+		bytes.Repeat([]byte{0xE4, 0xB8, 0xA3}, 16), // dense 0xA3 CJK bytes
+		bytes.Repeat([]byte{0xE2, 0x80, 0x94}, 16), // dense 0xE2 em-dash bytes
+		bytes.Repeat([]byte(`\n`), 32),             // dense '\\' escapes
+		bytes.Repeat([]byte("666666"), 16),         // dense '6' digits
+		bytes.Repeat([]byte("a_b_"), 24),           // dense '_' identifiers
+		bytes.Repeat([]byte("wwww"), 24),           // dense 'w' chars
+	}
+	for _, prefix := range densePrefixes {
+		require.False(t, hasReplayMarker(prefix), "prefix alone must not match")
+		for _, marker := range markers {
+			for pad := 0; pad < 16; pad++ {
+				p := append(append([]byte(nil), prefix...), bytes.Repeat([]byte("x"), pad)...)
+				withMarker := append(append([]byte(nil), p...), marker...)
+				require.True(t, hasReplayMarker(withMarker), "missed marker %q after prefix pad=%d", marker, pad)
+				withTail := append(append([]byte(nil), withMarker...), prefix...)
+				require.True(t, hasReplayMarker(withTail), "missed marker %q in middle pad=%d", marker, pad)
+				// Truncated by 1 byte at start or end must not match.
+				require.False(t, hasReplayMarker(append(append([]byte(nil), p...), marker[:len(marker)-1]...)))
+				require.False(t, hasReplayMarker(append(append([]byte(nil), p...), marker[1:]...)))
+			}
+		}
+	}
+	// Lengths shorter than the shortest marker must return false cleanly.
+	for l := 0; l < len(replayFence); l++ {
+		require.False(t, hasReplayMarker(replayFence[:l]))
+	}
+}
