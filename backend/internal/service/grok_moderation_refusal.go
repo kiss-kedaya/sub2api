@@ -249,6 +249,36 @@ func GrokModerationSessionHash(c *gin.Context, apiKey *APIKey, body []byte) stri
 	return DeriveSessionHashFromSeed(fmt.Sprintf("grok-moderation:%d:%s", userID, seed))
 }
 
+// CyberSessionScopeState describes whether a refusal scope is active and, when
+// complete, the per-scope set of first-turn conversation fingerprints.
+type CyberSessionScopeState struct {
+	Active bool
+	// HasCompleteFirstTurnSet is true only when FirstTurns authoritatively covers
+	// every active refusal under this scope. Legacy writes (e.g. v2.4.11 nodes),
+	// overflowed sets, or writes without a first-turn fingerprint set this to
+	// false so callers fall back safely to full transcript hashing + MGET.
+	HasCompleteFirstTurnSet bool
+	// FirstTurns is read-only after construction and safe to share across
+	// concurrent lookups without copying.
+	FirstTurns map[string]struct{}
+}
+
+// CyberSessionFirstTurnBlockStore is an optional extension of
+// CyberSessionBlockStore implemented by repository.gatewayCache. It records
+// each refused conversation's first-turn fingerprint in a bounded per-scope
+// Redis Set and maintains a short bounded in-process cache for scope state so
+// non-matching conversations skip 256-turn canonicalization and Redis MGET.
+type CyberSessionFirstTurnBlockStore interface {
+	CyberSessionBlockStore
+	SetCyberSessionBlockedWithFirstTurn(ctx context.Context, scopeKey string, keys []string, firstTurnFP string, ttl time.Duration) error
+	GetCyberSessionScopeState(ctx context.Context, scopeKey string) (CyberSessionScopeState, error)
+}
+
+// grokModerationFirstTurnMarkerPrefix tags the first-turn fingerprint carried
+// through PrecomputeGrokModerationTranscriptKeys -> BlockGrokModerationRefusedKeys
+// without changing the exported slice signature used by handlers.
+const grokModerationFirstTurnMarkerPrefix = "grok-moderation-first-turn:"
+
 // Clients without an explicit conversation id are matched against the refused
 // history and its continuations. Reuse the bounded transcript matcher instead
 // of the first-user routing seed, which could permanently block unrelated
@@ -268,6 +298,29 @@ func grokModerationTranscriptKeys(apiKey *APIKey, body []byte, write bool) []str
 	return transcript.lookupKeys
 }
 
+func grokModerationWritePlan(apiKey *APIKey, body []byte) ([]string, string) {
+	uid := balancePreauthorizationAPIKeyUserID(apiKey)
+	if uid <= 0 || len(body) == 0 {
+		return nil, ""
+	}
+	transcript, firstTurnFP := deriveOpenAICyberTranscriptBlockKeysInternal(uid, body, true, true, "grok-moderation-transcript:")
+	if len(transcript.lookupKeys) == 0 {
+		return nil, ""
+	}
+	if transcript.preLatestUserKey != "" {
+		return []string{transcript.lookupKeys[0], transcript.preLatestUserKey}, firstTurnFP
+	}
+	return transcript.lookupKeys, firstTurnFP
+}
+
+func grokModerationFirstTurnFingerprint(c *gin.Context, apiKey *APIKey, body []byte) (string, bool) {
+	uid := balancePreauthorizationAPIKeyUserID(apiKey)
+	if uid <= 0 || len(body) == 0 {
+		return "", false
+	}
+	return deriveOpenAICyberTranscriptFirstTurn(c, uid, body)
+}
+
 // grokModerationTranscriptBlockTTL bounds how long a refused transcript stays
 // locked. A day stops a client that keeps resending the refused content from
 // paying the refusal fee on every attempt, and lets a mistaken match heal.
@@ -276,17 +329,54 @@ const grokModerationTranscriptBlockTTL = 24 * time.Hour
 // PrecomputeGrokModerationTranscriptKeys derives transcript block keys before
 // releasing the request body mid-stream on Grok accounts.
 func PrecomputeGrokModerationTranscriptKeys(apiKey *APIKey, body []byte) []string {
-	return grokModerationTranscriptKeys(apiKey, body, true)
+	keys, firstTurnFP := grokModerationWritePlan(apiKey, body)
+	if len(keys) == 0 {
+		return nil
+	}
+	if firstTurnFP != "" {
+		out := make([]string, 0, len(keys)+1)
+		out = append(out, keys...)
+		out = append(out, grokModerationFirstTurnMarkerPrefix+firstTurnFP)
+		return out
+	}
+	return keys
 }
 
 // BlockGrokModerationRefusedKeys locks a refused conversation using
 // precomputed transcript keys when the request body was already released.
 func (s *OpenAIGatewayService) BlockGrokModerationRefusedKeys(ctx context.Context, apiKey *APIKey, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	var firstTurnFP string
+	transcriptKeys := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if fp, ok := strings.CutPrefix(key, grokModerationFirstTurnMarkerPrefix); ok {
+			if fp != "" {
+				firstTurnFP = fp
+			}
+			continue
+		}
+		if key != "" {
+			transcriptKeys = append(transcriptKeys, key)
+		}
+	}
+	s.blockGrokModerationRefused(ctx, apiKey, transcriptKeys, firstTurnFP)
+}
+
+func (s *OpenAIGatewayService) blockGrokModerationRefused(ctx context.Context, apiKey *APIKey, keys []string, firstTurnFP string) {
 	store := s.cyberSessionBlockStore()
 	if store == nil || len(keys) == 0 {
 		return
 	}
-	if err := store.SetCyberSessionBlocked(ctx, grokModerationTranscriptScope(apiKey), keys, grokModerationTranscriptBlockTTL); err != nil {
+	scopeKey := grokModerationTranscriptScope(apiKey)
+	if ftStore, ok := store.(CyberSessionFirstTurnBlockStore); ok {
+		if err := ftStore.SetCyberSessionBlockedWithFirstTurn(ctx, scopeKey, keys, firstTurnFP, grokModerationTranscriptBlockTTL); err != nil {
+			logger.L().Warn("openai_gateway.moderation_transcript_block_failed", zap.Error(err))
+		}
+		return
+	}
+	if err := store.SetCyberSessionBlocked(ctx, scopeKey, keys, grokModerationTranscriptBlockTTL); err != nil {
 		logger.L().Warn("openai_gateway.moderation_transcript_block_failed", zap.Error(err))
 	}
 }
@@ -296,21 +386,40 @@ func (s *OpenAIGatewayService) BlockGrokModerationRefusedKeys(ctx context.Contex
 // history holds model output, the history right before that turn. Client
 // identifiers are deliberately not used; see grokModerationSessionBlockEnabled.
 func (s *OpenAIGatewayService) BlockGrokModerationRefusedRequest(ctx context.Context, _ *gin.Context, apiKey *APIKey, body []byte) {
-	keys := grokModerationTranscriptKeys(apiKey, body, true)
-	s.BlockGrokModerationRefusedKeys(ctx, apiKey, keys)
+	keys, firstTurnFP := grokModerationWritePlan(apiKey, body)
+	s.blockGrokModerationRefused(ctx, apiKey, keys, firstTurnFP)
 }
 
 // GrokModerationRefusedRequestBlocked reports whether this request resends or
 // continues a transcript the provider refused. A request with other content is
 // never blocked, whatever identifiers it carries.
-func (s *OpenAIGatewayService) GrokModerationRefusedRequestBlocked(ctx context.Context, _ *gin.Context, apiKey *APIKey, body []byte) bool {
+func (s *OpenAIGatewayService) GrokModerationRefusedRequestBlocked(ctx context.Context, c *gin.Context, apiKey *APIKey, body []byte) bool {
 	store := s.cyberSessionBlockStore()
 	if store == nil {
 		return false
 	}
-	active, err := store.IsCyberSessionScopeActive(ctx, grokModerationTranscriptScope(apiKey))
-	if err != nil || !active {
-		return false
+	scopeKey := grokModerationTranscriptScope(apiKey)
+	if ftStore, ok := store.(CyberSessionFirstTurnBlockStore); ok {
+		state, err := ftStore.GetCyberSessionScopeState(ctx, scopeKey)
+		if err != nil || !state.Active {
+			return false
+		}
+		if state.HasCompleteFirstTurnSet {
+			fp, needFull := grokModerationFirstTurnFingerprint(c, apiKey, body)
+			if !needFull {
+				if fp == "" {
+					return false
+				}
+				if _, hit := state.FirstTurns[fp]; !hit {
+					return false
+				}
+			}
+		}
+	} else {
+		active, err := store.IsCyberSessionScopeActive(ctx, scopeKey)
+		if err != nil || !active {
+			return false
+		}
 	}
 	key, err := store.FindCyberSessionBlocked(ctx, grokModerationTranscriptKeys(apiKey, body, false))
 	if err != nil {

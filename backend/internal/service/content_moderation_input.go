@@ -27,36 +27,249 @@ type moderationTextCollector struct {
 	filterReminders bool
 }
 
+type moderationTopFields struct {
+	messages    jsonSpan
+	hasMessages bool
+	input       jsonSpan
+	hasInput    bool
+	contents    jsonSpan
+	hasContents bool
+	prompt      jsonSpan
+	hasPrompt   bool
+	images      jsonSpan
+	hasImages   bool
+}
+
+// scanModerationTopFields locates only the top-level fields needed by protocol
+// in a single zero-copy, zero-allocation pass. It returns ok=false on escaped
+// top-level keys, non-object roots, or malformed framing so callers fall back
+// cleanly to gjson.
+func scanModerationTopFields(body []byte, protocol string, includeImagesField bool) (moderationTopFields, bool) {
+	objStart, objEnd, ok := trimJSONObjectBounds(body)
+	if !ok {
+		return moderationTopFields{}, false
+	}
+	var fields moderationTopFields
+	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, vs, ve, _, _ int) bool {
+		switch protocol {
+		case ContentModerationProtocolAnthropicMessages, ContentModerationProtocolOpenAIChat:
+			if key == "messages" && !fields.hasMessages {
+				fields.messages = jsonSpan{start: vs, end: ve}
+				fields.hasMessages = true
+				return false
+			}
+		case ContentModerationProtocolOpenAIResponses:
+			if key == "input" && !fields.hasInput {
+				fields.input = jsonSpan{start: vs, end: ve}
+				fields.hasInput = true
+				return false
+			}
+		case ContentModerationProtocolGemini:
+			if key == "contents" && !fields.hasContents {
+				fields.contents = jsonSpan{start: vs, end: ve}
+				fields.hasContents = true
+				return false
+			}
+		case ContentModerationProtocolOpenAIImages:
+			if key == "prompt" && !fields.hasPrompt {
+				fields.prompt = jsonSpan{start: vs, end: ve}
+				fields.hasPrompt = true
+				if !includeImagesField || fields.hasImages {
+					return false
+				}
+			} else if includeImagesField && key == "images" && !fields.hasImages {
+				fields.images = jsonSpan{start: vs, end: ve}
+				fields.hasImages = true
+				if fields.hasPrompt {
+					return false
+				}
+			}
+		default:
+			switch key {
+			case "input":
+				if !fields.hasInput {
+					fields.input = jsonSpan{start: vs, end: ve}
+					fields.hasInput = true
+				}
+			case "messages":
+				if !fields.hasMessages {
+					fields.messages = jsonSpan{start: vs, end: ve}
+					fields.hasMessages = true
+				}
+			case "contents":
+				if !fields.hasContents {
+					fields.contents = jsonSpan{start: vs, end: ve}
+					fields.hasContents = true
+				}
+			}
+			if fields.hasInput && fields.hasMessages && fields.hasContents {
+				return false
+			}
+		}
+		return true
+	})
+	if !walkOK {
+		return moderationTopFields{}, false
+	}
+	return fields, true
+}
+
+func findLastArrayElementSpan(body []byte, arr jsonSpan) (last jsonSpan, found bool, ok bool) {
+	if !arr.valid() || body[arr.start] != '[' {
+		return jsonSpan{}, false, true
+	}
+	walkOK := jsonForEachElementSpan(body, arr.start, arr.end, func(es, ee int) bool {
+		last = jsonSpan{start: es, end: ee}
+		found = true
+		return true
+	})
+	if !walkOK {
+		return jsonSpan{}, false, false
+	}
+	return last, found, true
+}
+
+func collectArrayElementSpans(body []byte, arr jsonSpan, dst []jsonSpan) ([]jsonSpan, bool) {
+	if !arr.valid() || body[arr.start] != '[' {
+		return dst, true
+	}
+	walkOK := jsonForEachElementSpan(body, arr.start, arr.end, func(es, ee int) bool {
+		dst = append(dst, jsonSpan{start: es, end: ee})
+		return true
+	})
+	if !walkOK {
+		return nil, false
+	}
+	return dst, true
+}
+
+// responsesSpanMayBeDisplayUser quickly rules out non-user / non-message
+// Responses items (assistant/system/tool/developer, function_call,
+// function_call_output, reasoning, etc.) without allocating or invoking gjson.
+// Returns true whenever the span might be a displayable user turn or carries
+// escaped keys requiring gjson evaluation.
+func responsesSpanMayBeDisplayUser(body []byte, start, end int) bool {
+	if end <= start || body[start] != '{' {
+		return false
+	}
+	var roleSpan, typeSpan jsonSpan
+	var hasRole, hasType bool
+	walkOK := jsonForEachMemberSpan(body, start, end, func(key string, vs, ve, _, _ int) bool {
+		if key == "role" && !hasRole {
+			roleSpan = jsonSpan{start: vs, end: ve}
+			hasRole = true
+			if hasType {
+				return false
+			}
+		} else if key == "type" && !hasType {
+			typeSpan = jsonSpan{start: vs, end: ve}
+			hasType = true
+			if hasRole {
+				return false
+			}
+		}
+		return true
+	})
+	if !walkOK {
+		return true
+	}
+	if hasRole {
+		roleRaw := jsonView(body[roleSpan.start:roleSpan.end])
+		if len(roleRaw) >= 2 && roleRaw[0] == '"' && strings.IndexByte(roleRaw, '\\') < 0 {
+			role := strings.TrimSpace(roleRaw[1 : len(roleRaw)-1])
+			if asciiEqualFoldStr(role, "assistant") ||
+				asciiEqualFoldStr(role, "system") ||
+				asciiEqualFoldStr(role, "tool") ||
+				asciiEqualFoldStr(role, "developer") {
+				return false
+			}
+		}
+	}
+	if hasType {
+		typeRaw := jsonView(body[typeSpan.start:typeSpan.end])
+		if len(typeRaw) >= 2 && typeRaw[0] == '"' && strings.IndexByte(typeRaw, '\\') < 0 {
+			typ := strings.TrimSpace(typeRaw[1 : len(typeRaw)-1])
+			if typ != "" && !asciiEqualFoldStr(typ, "message") && !asciiEqualFoldStr(typ, "input_text") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func extractContentModerationInput(protocol string, body []byte, filterReminders bool) ContentModerationInput {
 	collector := moderationTextCollector{filterReminders: filterReminders}
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || (!validJSON(body) && !gjson.ValidBytes(body)) {
 		return ContentModerationInput{}
 	}
 	var parts []string
 	var images []string
-	switch protocol {
-	case ContentModerationProtocolAnthropicMessages:
-		collector.collectLastAnthropicUserMessage(gjson.GetBytes(body, "messages"), &parts, &images)
-	case ContentModerationProtocolOpenAIChat:
-		collector.collectLastRoleMessage(gjson.GetBytes(body, "messages"), "user", &parts, &images)
-	case ContentModerationProtocolOpenAIResponses:
-		collector.collectLastResponsesInput(gjson.GetBytes(body, "input"), &parts, &images)
-	case ContentModerationProtocolGemini:
-		collector.collectLastGeminiContent(gjson.GetBytes(body, "contents"), &parts, &images)
-	case ContentModerationProtocolOpenAIImages:
-		collector.addModerationText(&parts, gjson.GetBytes(body, "prompt").String())
-		collector.collectContentValue(gjson.GetBytes(body, "images"), &parts, &images)
-	case ContentModerationProtocolTypeSafeSystemOne:
+	if protocol == ContentModerationProtocolTypeSafeSystemOne {
 		// System One carries no client-harness reminder blocks, so a literal
 		// <system-reminder> is ordinary user text and must never be skipped.
 		moderationTextCollector{}.collectSystemOneInput(body, &parts)
-	default:
-		collector.collectLastResponsesInput(gjson.GetBytes(body, "input"), &parts, &images)
-		collector.collectLastRoleMessage(gjson.GetBytes(body, "messages"), "user", &parts, &images)
-		collector.collectLastGeminiContent(gjson.GetBytes(body, "contents"), &parts, &images)
+	} else if fields, ok := scanModerationTopFields(body, protocol, true); ok {
+		switch protocol {
+		case ContentModerationProtocolAnthropicMessages:
+			if fields.hasMessages {
+				collector.collectLastAnthropicUserMessageSpan(body, fields.messages, &parts, &images)
+			}
+		case ContentModerationProtocolOpenAIChat:
+			if fields.hasMessages {
+				collector.collectLastRoleMessageSpan(body, fields.messages, "user", &parts, &images)
+			}
+		case ContentModerationProtocolOpenAIResponses:
+			if fields.hasInput {
+				collector.collectLastResponsesInputSpan(body, fields.input, &parts, &images)
+			}
+		case ContentModerationProtocolGemini:
+			if fields.hasContents {
+				collector.collectLastGeminiContentSpan(body, fields.contents, &parts, &images)
+			}
+		case ContentModerationProtocolOpenAIImages:
+			if fields.hasPrompt {
+				collector.addModerationText(&parts, gjson.Parse(jsonView(body[fields.prompt.start:fields.prompt.end])).String())
+			}
+			if fields.hasImages {
+				collector.collectContentValue(gjson.Parse(jsonView(body[fields.images.start:fields.images.end])), &parts, &images)
+			}
+		default:
+			if fields.hasInput {
+				collector.collectLastResponsesInputSpan(body, fields.input, &parts, &images)
+			}
+			if fields.hasMessages {
+				collector.collectLastRoleMessageSpan(body, fields.messages, "user", &parts, &images)
+			}
+			if fields.hasContents {
+				collector.collectLastGeminiContentSpan(body, fields.contents, &parts, &images)
+			}
+		}
+	} else {
+		root := parseRawJSONView(body)
+		switch protocol {
+		case ContentModerationProtocolAnthropicMessages:
+			collector.collectLastAnthropicUserMessage(root.Get("messages"), &parts, &images)
+		case ContentModerationProtocolOpenAIChat:
+			collector.collectLastRoleMessage(root.Get("messages"), "user", &parts, &images)
+		case ContentModerationProtocolOpenAIResponses:
+			collector.collectLastResponsesInput(root.Get("input"), &parts, &images)
+		case ContentModerationProtocolGemini:
+			collector.collectLastGeminiContent(root.Get("contents"), &parts, &images)
+		case ContentModerationProtocolOpenAIImages:
+			collector.addModerationText(&parts, root.Get("prompt").String())
+			collector.collectContentValue(root.Get("images"), &parts, &images)
+		default:
+			collector.collectLastResponsesInput(root.Get("input"), &parts, &images)
+			collector.collectLastRoleMessage(root.Get("messages"), "user", &parts, &images)
+			collector.collectLastGeminiContent(root.Get("contents"), &parts, &images)
+		}
+	}
+	text := normalizeContentModerationText(strings.Join(parts, "\n"))
+	if text != "" {
+		text = strings.Clone(text)
 	}
 	out := ContentModerationInput{
-		Text:   normalizeContentModerationText(strings.Join(parts, "\n")),
+		Text:   text,
 		Images: normalizeModerationImages(images),
 	}
 	if filterReminders {
@@ -70,7 +283,7 @@ func extractContentModerationInput(protocol string, body []byte, filterReminders
 // unknown top-level extension fields, and the evaluated state. Object keys are
 // sent to Jev as part of the JSON, so they are moderated like values.
 func (collector moderationTextCollector) collectSystemOneInput(body []byte, parts *[]string) {
-	root := gjson.ParseBytes(body)
+	root := parseRawJSONView(body)
 	questions := root.Get("questions")
 	if !questions.IsObject() {
 		collector.collectSystemOneText(questions, parts)
@@ -126,6 +339,21 @@ func (collector moderationTextCollector) collectSystemOneText(value gjson.Result
 	}
 }
 
+func (collector moderationTextCollector) collectLastRoleMessageSpan(body []byte, span jsonSpan, role string, parts *[]string, images *[]string) {
+	if !span.valid() || body[span.start] != '[' {
+		return
+	}
+	lastSpan, found, ok := findLastArrayElementSpan(body, span)
+	if !ok {
+		collector.collectLastRoleMessage(gjson.Parse(jsonView(body[span.start:span.end])), role, parts, images)
+		return
+	}
+	if !found {
+		return
+	}
+	collector.collectLastRoleMessageItem(gjson.Parse(jsonView(body[lastSpan.start:lastSpan.end])), role, parts, images)
+}
+
 func (collector moderationTextCollector) collectLastRoleMessage(messages gjson.Result, role string, parts *[]string, images *[]string) {
 	if !messages.IsArray() {
 		return
@@ -134,7 +362,10 @@ func (collector moderationTextCollector) collectLastRoleMessage(messages gjson.R
 	if len(array) == 0 {
 		return
 	}
-	last := array[len(array)-1]
+	collector.collectLastRoleMessageItem(array[len(array)-1], role, parts, images)
+}
+
+func (collector moderationTextCollector) collectLastRoleMessageItem(last gjson.Result, role string, parts *[]string, images *[]string) {
 	if strings.ToLower(strings.TrimSpace(last.Get("role").String())) != role {
 		return
 	}
@@ -146,6 +377,37 @@ func (collector moderationTextCollector) collectLastRoleMessage(messages gjson.R
 	}
 	*parts = append(*parts, candidate...)
 	*images = append(*images, candidateImages...)
+}
+
+func (collector moderationTextCollector) collectLastAnthropicUserMessageSpan(body []byte, span jsonSpan, parts *[]string, images *[]string) {
+	if !span.valid() || body[span.start] != '[' {
+		return
+	}
+	var spanBack [128]jsonSpan
+	spans, ok := collectArrayElementSpans(body, span, spanBack[:0])
+	if !ok {
+		collector.collectLastAnthropicUserMessage(gjson.Parse(jsonView(body[span.start:span.end])), parts, images)
+		return
+	}
+	for i := len(spans) - 1; i >= 0; i-- {
+		item := gjson.Parse(jsonView(body[spans[i].start:spans[i].end]))
+		role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
+		if role == "system" {
+			continue
+		}
+		if role != "user" {
+			return
+		}
+		var candidate []string
+		var candidateImages []string
+		collector.collectAnthropicUserContentValue(item.Get("content"), &candidate, &candidateImages)
+		if normalizeContentModerationText(strings.Join(candidate, "\n")) == "" && len(candidateImages) == 0 {
+			return
+		}
+		*parts = append(*parts, candidate...)
+		*images = append(*images, candidateImages...)
+		return
+	}
 }
 
 func (collector moderationTextCollector) collectLastAnthropicUserMessage(messages gjson.Result, parts *[]string, images *[]string) {
@@ -207,6 +469,99 @@ func (collector moderationTextCollector) collectAnthropicUserContentValue(value 
 
 func isAnthropicSystemReminderText(text string) bool {
 	return strings.HasPrefix(strings.TrimSpace(text), "<system-reminder>")
+}
+
+func (collector moderationTextCollector) collectResponsesItem(item gjson.Result, parts *[]string, images *[]string) {
+	collector.collectContentValue(item.Get("content"), parts, images)
+	if item.Get("type").String() == "input_text" || item.Get("text").Exists() {
+		collector.collectContentValue(item, parts, images)
+	}
+}
+
+func (collector moderationTextCollector) collectLastResponsesInputSpan(body []byte, span jsonSpan, parts *[]string, images *[]string) {
+	if !span.valid() {
+		return
+	}
+	switch body[span.start] {
+	case '"':
+		collector.addModerationText(parts, gjson.Parse(jsonView(body[span.start:span.end])).String())
+	case '[':
+		lastSpan, found, ok := findLastArrayElementSpan(body, span)
+		if !ok {
+			collector.collectLastResponsesInput(gjson.Parse(jsonView(body[span.start:span.end])), parts, images)
+			return
+		}
+		if !found {
+			return
+		}
+		last := gjson.Parse(jsonView(body[lastSpan.start:lastSpan.end]))
+		if collector.isResponsesUserTextItem(last) {
+			collector.collectResponsesItem(last, parts, images)
+		}
+	case '{':
+		item := gjson.Parse(jsonView(body[span.start:span.end]))
+		if collector.isResponsesUserTextItem(item) {
+			collector.collectResponsesItem(item, parts, images)
+		}
+	}
+}
+
+// collectLastResponsesDisplayOrStrictSpan handles Responses display extraction
+// (backtracking to the latest user item, falling back to the strict last item)
+// in a single zero-copy scan of the input array.
+func (collector moderationTextCollector) collectLastResponsesDisplayOrStrictSpan(body []byte, span jsonSpan, parts *[]string, images *[]string) {
+	if !span.valid() {
+		return
+	}
+	switch body[span.start] {
+	case '"':
+		collector.addModerationText(parts, gjson.Parse(jsonView(body[span.start:span.end])).String())
+	case '[':
+		var spanBack [128]jsonSpan
+		spans, ok := collectArrayElementSpans(body, span, spanBack[:0])
+		if !ok {
+			input := gjson.Parse(jsonView(body[span.start:span.end]))
+			collector.collectLastResponsesUserTurnForDisplay(input, parts, images)
+			if strings.TrimSpace(strings.Join(*parts, "\n\n")) == "" && len(*images) == 0 {
+				collector.collectLastResponsesInput(input, parts, images)
+			}
+			return
+		}
+		if len(spans) == 0 {
+			return
+		}
+		for i := len(spans) - 1; i >= 0; i-- {
+			es, ee := spans[i].start, spans[i].end
+			if !responsesSpanMayBeDisplayUser(body, es, ee) {
+				continue
+			}
+			item := gjson.Parse(jsonView(body[es:ee]))
+			if !collector.isResponsesDisplayUserItem(item) {
+				continue
+			}
+			collector.collectResponsesItem(item, parts, images)
+			if normalizeContentModerationText(strings.Join(*parts, "\n")) != "" || len(*images) > 0 {
+				return
+			}
+		}
+		// 回溯不到 user 条目时，保留旧行为：只认严格末条，避免误取历史文本。
+		lastSpan := spans[len(spans)-1]
+		last := gjson.Parse(jsonView(body[lastSpan.start:lastSpan.end]))
+		if collector.isResponsesUserTextItem(last) {
+			collector.collectResponsesItem(last, parts, images)
+		}
+	case '{':
+		item := gjson.Parse(jsonView(body[span.start:span.end]))
+		if collector.isResponsesDisplayUserItem(item) {
+			collector.collectResponsesItem(item, parts, images)
+			if strings.TrimSpace(strings.Join(*parts, "\n\n")) != "" || len(*images) > 0 {
+				return
+			}
+		}
+		if collector.isResponsesUserTextItem(item) {
+			collector.collectResponsesItem(item, parts, images)
+		}
+	}
 }
 
 func (collector moderationTextCollector) collectLastResponsesInput(input gjson.Result, parts *[]string, images *[]string) {
@@ -309,6 +664,21 @@ func (collector moderationTextCollector) responseItemHasModerationText(item gjso
 	return normalizeContentModerationText(strings.Join(parts, "\n")) != "" || len(images) > 0
 }
 
+func (collector moderationTextCollector) collectLastGeminiContentSpan(body []byte, span jsonSpan, parts *[]string, images *[]string) {
+	if !span.valid() || body[span.start] != '[' {
+		return
+	}
+	lastSpan, found, ok := findLastArrayElementSpan(body, span)
+	if !ok {
+		collector.collectLastGeminiContent(gjson.Parse(jsonView(body[span.start:span.end])), parts, images)
+		return
+	}
+	if !found {
+		return
+	}
+	collector.collectLastGeminiContentItem(gjson.Parse(jsonView(body[lastSpan.start:lastSpan.end])), parts, images)
+}
+
 func (collector moderationTextCollector) collectLastGeminiContent(contents gjson.Result, parts *[]string, images *[]string) {
 	if !contents.IsArray() {
 		return
@@ -317,7 +687,10 @@ func (collector moderationTextCollector) collectLastGeminiContent(contents gjson
 	if len(array) == 0 {
 		return
 	}
-	last := array[len(array)-1]
+	collector.collectLastGeminiContentItem(array[len(array)-1], parts, images)
+}
+
+func (collector moderationTextCollector) collectLastGeminiContentItem(last gjson.Result, parts *[]string, images *[]string) {
 	role := strings.ToLower(strings.TrimSpace(last.Get("role").String()))
 	if role != "" && role != "user" {
 		return
@@ -545,8 +918,9 @@ func normalizeModerationImages(images []string) []string {
 		if _, ok := seen[image]; ok {
 			continue
 		}
-		seen[image] = struct{}{}
-		out = append(out, image)
+		cloned := strings.Clone(image)
+		seen[cloned] = struct{}{}
+		out = append(out, cloned)
 	}
 	return out
 }
@@ -584,51 +958,84 @@ func normalizeContentModerationText(text string) string {
 // instead of concatenating every historical user message: an operator reading a
 // block wants the text that actually triggered it, not a wall of earlier turns.
 func ExtractContentModerationLastUserTurn(protocol string, body []byte) string {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || (!validJSON(body) && !gjson.ValidBytes(body)) {
 		return ""
 	}
 	collector := moderationTextCollector{filterReminders: true}
 	var parts []string
 	var images []string
-	// Responses 详情展示需要容忍尾部工具回包/reasoning/summary：运维要看的是
-	// 触发本轮的用户输入，而不是因为尾部不是 user 就只剩上游错误。
-	if protocol == ContentModerationProtocolOpenAIResponses {
-		collector.collectLastResponsesUserTurnForDisplay(gjson.GetBytes(body, "input"), &parts, &images)
-		if text := strings.TrimSpace(strings.Join(parts, "\n\n")); text != "" {
-			return text
+	if fields, ok := scanModerationTopFields(body, protocol, false); ok {
+		switch protocol {
+		case ContentModerationProtocolOpenAIResponses:
+			// Responses 详情展示需要容忍尾部工具回包/reasoning/summary：运维要看的是
+			// 触发本轮的用户输入，而不是因为尾部不是 user 就只剩上游错误。
+			if fields.hasInput {
+				collector.collectLastResponsesDisplayOrStrictSpan(body, fields.input, &parts, &images)
+			}
+		case ContentModerationProtocolAnthropicMessages:
+			if fields.hasMessages {
+				collector.collectLastAnthropicUserMessageSpan(body, fields.messages, &parts, &images)
+			}
+		case ContentModerationProtocolOpenAIChat:
+			if fields.hasMessages {
+				collector.collectLastRoleMessageSpan(body, fields.messages, "user", &parts, &images)
+			}
+		case ContentModerationProtocolGemini:
+			if fields.hasContents {
+				collector.collectLastGeminiContentSpan(body, fields.contents, &parts, &images)
+			}
+		case ContentModerationProtocolOpenAIImages:
+			if fields.hasPrompt {
+				collector.addModerationText(&parts, gjson.Parse(jsonView(body[fields.prompt.start:fields.prompt.end])).String())
+			}
+		default:
+			if fields.hasInput {
+				collector.collectLastResponsesInputSpan(body, fields.input, &parts, &images)
+			}
+			if fields.hasMessages {
+				collector.collectLastRoleMessageSpan(body, fields.messages, "user", &parts, &images)
+			}
+			if fields.hasContents {
+				collector.collectLastGeminiContentSpan(body, fields.contents, &parts, &images)
+			}
 		}
-		if len(images) > 0 {
-			return "[" + strings.Join(images, ", ") + "]"
+	} else {
+		root := parseRawJSONView(body)
+		if protocol == ContentModerationProtocolOpenAIResponses {
+			input := root.Get("input")
+			collector.collectLastResponsesUserTurnForDisplay(input, &parts, &images)
+			if text := strings.TrimSpace(strings.Join(parts, "\n\n")); text != "" {
+				return strings.Clone(text)
+			}
+			if len(images) > 0 {
+				return "[" + strings.Join(images, ", ") + "]"
+			}
+			// 回溯不到 user 条目时，保留旧行为：只认严格末条，避免误取历史文本。
+			collector.collectLastResponsesInput(input, &parts, &images)
+		} else {
+			switch protocol {
+			case ContentModerationProtocolAnthropicMessages:
+				collector.collectLastAnthropicUserMessage(root.Get("messages"), &parts, &images)
+			case ContentModerationProtocolOpenAIChat:
+				collector.collectLastRoleMessage(root.Get("messages"), "user", &parts, &images)
+			case ContentModerationProtocolGemini:
+				collector.collectLastGeminiContent(root.Get("contents"), &parts, &images)
+			case ContentModerationProtocolOpenAIImages:
+				collector.addModerationText(&parts, root.Get("prompt").String())
+			default:
+				collector.collectLastResponsesInput(root.Get("input"), &parts, &images)
+				collector.collectLastRoleMessage(root.Get("messages"), "user", &parts, &images)
+				collector.collectLastGeminiContent(root.Get("contents"), &parts, &images)
+			}
 		}
-		// 回溯不到 user 条目时，保留旧行为：只认严格末条，避免误取历史文本。
-		collector.collectLastResponsesInput(gjson.GetBytes(body, "input"), &parts, &images)
-		if text := strings.TrimSpace(strings.Join(parts, "\n\n")); text != "" {
-			return text
-		}
-		if len(images) > 0 {
-			return "[" + strings.Join(images, ", ") + "]"
-		}
-	}
-	switch protocol {
-	case ContentModerationProtocolAnthropicMessages:
-		collector.collectLastAnthropicUserMessage(gjson.GetBytes(body, "messages"), &parts, &images)
-	case ContentModerationProtocolOpenAIChat:
-		collector.collectLastRoleMessage(gjson.GetBytes(body, "messages"), "user", &parts, &images)
-	case ContentModerationProtocolOpenAIResponses:
-		collector.collectLastResponsesInput(gjson.GetBytes(body, "input"), &parts, &images)
-	case ContentModerationProtocolGemini:
-		collector.collectLastGeminiContent(gjson.GetBytes(body, "contents"), &parts, &images)
-	case ContentModerationProtocolOpenAIImages:
-		collector.addModerationText(&parts, gjson.GetBytes(body, "prompt").String())
-	default:
-		collector.collectLastResponsesInput(gjson.GetBytes(body, "input"), &parts, &images)
-		collector.collectLastRoleMessage(gjson.GetBytes(body, "messages"), "user", &parts, &images)
-		collector.collectLastGeminiContent(gjson.GetBytes(body, "contents"), &parts, &images)
 	}
 	text := strings.TrimSpace(strings.Join(parts, "\n\n"))
 	if text == "" && len(images) > 0 {
 		// A turn made only of images still has to show something useful.
 		return "[" + strings.Join(images, ", ") + "]"
 	}
-	return text
+	if text != "" {
+		return strings.Clone(text)
+	}
+	return ""
 }

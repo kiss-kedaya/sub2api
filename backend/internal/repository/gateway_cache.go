@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -18,12 +19,25 @@ const stickySessionPrefix = "sticky_session:"
 const openAIResponsesSessionWindowPrefix = "openai_responses_session_window:"
 const liveCallPrefix = "live:call:"
 
+type cyberSessionScopeCacheEntry struct {
+	key       string
+	expiresAt time.Time
+}
+
 type gatewayCache struct {
 	rdb *redis.Client
+
+	scopeCacheMu  sync.RWMutex
+	scopeCacheGen uint64
+	scopeCache    map[string]cyberSessionScopeCacheEntry
+	nowFunc       func() time.Time
 }
 
 func NewGatewayCache(rdb *redis.Client) service.GatewayCache {
-	return &gatewayCache{rdb: rdb}
+	return &gatewayCache{
+		rdb:        rdb,
+		scopeCache: make(map[string]cyberSessionScopeCacheEntry),
+	}
 }
 
 // buildSessionKey 构建 session key，包含 groupID 实现分组隔离
@@ -328,8 +342,10 @@ func (c *gatewayCache) ReleaseGrokVideoBilled(ctx context.Context, key string) e
 	return c.rdb.Del(ctx, grokVideoBilledPrefix+key).Err()
 }
 
-// Compile-time assertion: gatewayCache must implement CyberSessionBlockStore.
+// Compile-time assertion: gatewayCache must implement CyberSessionBlockStore
+// and its optional first-turn indexing extension.
 var _ service.CyberSessionBlockStore = (*gatewayCache)(nil)
+var _ service.CyberSessionFirstTurnBlockStore = (*gatewayCache)(nil)
 var _ service.LiveCallStore = (*gatewayCache)(nil)
 
 const reasoningContentPrefix = "reasoning_content:"
@@ -382,17 +398,279 @@ func (c *gatewayCache) GetReasoningContent(ctx context.Context, itemID string) (
 }
 
 const (
-	cyberSessionBlockPrefix         = "cyber_session_block:"
-	cyberSessionScopePrefix         = "cyber_session_scope:"
-	cyberSessionRedisCommandMaxKeys = 128
+	cyberSessionBlockPrefix          = "cyber_session_block:"
+	cyberSessionScopePrefix          = "cyber_session_scope:"
+	cyberSessionRedisCommandMaxKeys  = 128
+	cyberSessionScopeValueLegacy     = "1"
+	cyberSessionScopeV2Prefix        = "v2\n"
+	cyberSessionFirstTurnsMaxEntries = 64
+	cyberSessionScopeCacheTTL        = 5 * time.Second
+	cyberSessionScopeCacheMaxEntries = 4096
 )
 
-// SetCyberSessionBlocked writes exact blocks in bounded transactions. The
-// coarse scope is activated only after all exact blocks have been stored.
-func (c *gatewayCache) SetCyberSessionBlocked(ctx context.Context, scopeKey string, keys []string, ttl time.Duration) error {
-	if len(keys) == 0 {
-		return nil
+// setCyberSessionScopeWithFirstTurnScript atomically writes every exact block
+// key (cyber_session_block:<k>) with its own independent TTL and updates the
+// single scope key (cyber_session_scope:<scope>) with per-fingerprint expiry
+// timestamps ("v2\n<fp>@<expMs>\t...").
+//
+// Rolling-upgrade, per-key TTL & overflow safety:
+//   - Always writing cyber_session_block:<k> guarantees mixed-version canary
+//     compatibility: older v2.4.11 nodes immediately see blocks written by new
+//     nodes, and if an older node overwrites scope with "1", new nodes fall
+//     back to MGET without losing any previously recorded block.
+//   - Each exact block key keeps its own independent Redis PX TTL, and each v2
+//     first-turn entry records its own expMs so a later refusal never extends
+//     an earlier conversation's block or first-turn entry.
+//   - If scope is already legacy ("1"), firstTurnFP is empty or contains wire
+//     delimiters (\n, \t, \r, @), the existing scope value is malformed, or
+//     live entries would exceed maxFirstTurns, scope stays/downgrades to "1"
+//     while preserving max(curPTTL, ttlMs) and every live exact block key.
+//
+// KEYS[1] = cyber_session_scope:<scope>
+// KEYS[2..#KEYS] = cyber_session_block:<k>
+// ARGV[1] = firstTurnFP, ARGV[2] = ttlMs, ARGV[3] = nowMs, ARGV[4] = maxFirstTurns
+var setCyberSessionScopeWithFirstTurnScript = redis.NewScript(`
+local scopeKey = KEYS[1]
+local fp = ARGV[1]
+local ttlMs = tonumber(ARGV[2]) or 0
+local nowMs = tonumber(ARGV[3]) or 0
+local maxFirstTurns = tonumber(ARGV[4]) or 64
+
+local function setWithTTL(k, v, ms)
+	if ms and ms > 0 then
+		redis.call('SET', k, v, 'PX', ms)
+	else
+		redis.call('SET', k, v)
+	end
+end
+
+if #KEYS < 2 then
+	return 0
+end
+
+for i = 2, #KEYS do
+	setWithTTL(KEYS[i], '1', ttlMs)
+end
+
+local cur = redis.call('GET', scopeKey)
+local curPTTL = -2
+if cur ~= false then
+	curPTTL = redis.call('PTTL', scopeKey)
+end
+
+local scopeTTL = ttlMs
+if ttlMs <= 0 or curPTTL == -1 then
+	scopeTTL = 0
+elseif curPTTL > ttlMs then
+	scopeTTL = curPTTL
+end
+
+if cur == '1' then
+	setWithTTL(scopeKey, '1', scopeTTL)
+	return 1
+end
+
+local badFP = (fp == '' or string.find(fp, '[\n\t\r@]') ~= nil)
+
+local entries = {}
+local order = {}
+if cur ~= false then
+	if string.sub(cur, 1, 3) ~= 'v2\n' then
+		setWithTTL(scopeKey, '1', scopeTTL)
+		return 1
+	end
+	local payload = string.sub(cur, 4)
+	if payload == '' then
+		setWithTTL(scopeKey, '1', scopeTTL)
+		return 1
+	end
+	for token in string.gmatch(payload, '[^\t]+') do
+		local item, expStr = string.match(token, '^([^@]+)@(%d+)$')
+		if not item or not expStr then
+			setWithTTL(scopeKey, '1', scopeTTL)
+			return 1
+		end
+		local exp = tonumber(expStr) or 0
+		if exp == 0 or exp > nowMs then
+			if entries[item] == nil then
+				entries[item] = exp
+				order[#order + 1] = item
+			elseif entries[item] == 0 or exp == 0 then
+				entries[item] = 0
+			elseif exp > entries[item] then
+				entries[item] = exp
+			end
+		end
+	end
+end
+
+if badFP then
+	setWithTTL(scopeKey, '1', scopeTTL)
+	return 1
+end
+
+local newExp = 0
+if ttlMs > 0 then
+	newExp = nowMs + ttlMs
+end
+
+if entries[fp] ~= nil then
+	if entries[fp] == 0 or newExp == 0 then
+		entries[fp] = 0
+	elseif newExp > entries[fp] then
+		entries[fp] = newExp
+	end
+else
+	if (#order + 1) > maxFirstTurns then
+		setWithTTL(scopeKey, '1', scopeTTL)
+		return 1
+	end
+	entries[fp] = newExp
+	order[#order + 1] = fp
+end
+
+local encodedParts = {}
+for i = 1, #order do
+	local item = order[i]
+	encodedParts[i] = item .. '@' .. tostring(entries[item])
+end
+setWithTTL(scopeKey, 'v2\n' .. table.concat(encodedParts, '\t'), scopeTTL)
+return 2
+`)
+
+// setCyberSessionScopeLegacyScript sets scope to legacy mode ("1") without
+// shrinking an existing longer TTL. Because exact blocks are always written
+// to cyber_session_block:<k>, downgrading the scope never loses or re-TTLs
+// any previously recorded block.
+var setCyberSessionScopeLegacyScript = redis.NewScript(`
+local scopeKey = KEYS[1]
+local ttlMs = tonumber(ARGV[1]) or 0
+
+local curPTTL = redis.call('PTTL', scopeKey)
+local scopeTTL = ttlMs
+if ttlMs <= 0 or curPTTL == -1 then
+	scopeTTL = 0
+elseif curPTTL > ttlMs then
+	scopeTTL = curPTTL
+end
+
+if scopeTTL > 0 then
+	redis.call('SET', scopeKey, '1', 'PX', scopeTTL)
+else
+	redis.call('SET', scopeKey, '1')
+end
+return 1
+`)
+
+func decodeCyberSessionScopeV2(raw string, now time.Time) (map[string]struct{}, bool) {
+	if !strings.HasPrefix(raw, cyberSessionScopeV2Prefix) {
+		return nil, false
 	}
+	payload := raw[len(cyberSessionScopeV2Prefix):]
+	if payload == "" {
+		return nil, false
+	}
+	nowMs := now.UnixMilli()
+	parts := strings.Split(payload, "\t")
+	fps := make(map[string]struct{}, len(parts))
+	for _, token := range parts {
+		at := strings.LastIndexByte(token, '@')
+		if at <= 0 || at >= len(token)-1 {
+			return nil, false
+		}
+		expMs, err := strconv.ParseInt(token[at+1:], 10, 64)
+		if err != nil || expMs < 0 {
+			return nil, false
+		}
+		if expMs == 0 || expMs > nowMs {
+			fps[strings.Clone(token[:at])] = struct{}{}
+		}
+	}
+	return fps, true
+}
+
+func (c *gatewayCache) now() time.Time {
+	if c != nil && c.nowFunc != nil {
+		return c.nowFunc()
+	}
+	return time.Now()
+}
+
+func (c *gatewayCache) invalidateCyberSessionScopeCache(scopeKey string) {
+	if c == nil || scopeKey == "" {
+		return
+	}
+	c.scopeCacheMu.Lock()
+	c.scopeCacheGen++
+	delete(c.scopeCache, scopeKey)
+	c.scopeCacheMu.Unlock()
+}
+
+func (c *gatewayCache) loadCyberSessionScopeNegativeCache(scopeKey string, now time.Time) (uint64, bool) {
+	c.scopeCacheMu.RLock()
+	gen := c.scopeCacheGen
+	entry, ok := c.scopeCache[scopeKey]
+	c.scopeCacheMu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return gen, false
+	}
+	return gen, true
+}
+
+func (c *gatewayCache) storeCyberSessionScopeNegativeCache(scopeKey string, expectedGen uint64, now time.Time) {
+	c.scopeCacheMu.Lock()
+	defer c.scopeCacheMu.Unlock()
+	if c.scopeCacheGen != expectedGen {
+		return
+	}
+	if c.scopeCache == nil {
+		c.scopeCache = make(map[string]cyberSessionScopeCacheEntry)
+	}
+	if existing, ok := c.scopeCache[scopeKey]; ok {
+		// Reuse detached key stored in entry so mapassign never pins a caller's backing string.
+		c.scopeCache[existing.key] = cyberSessionScopeCacheEntry{
+			key:       existing.key,
+			expiresAt: now.Add(cyberSessionScopeCacheTTL),
+		}
+		return
+	}
+	if len(c.scopeCache) >= cyberSessionScopeCacheMaxEntries {
+		for k, v := range c.scopeCache {
+			if !now.Before(v.expiresAt) {
+				delete(c.scopeCache, k)
+			}
+		}
+		if len(c.scopeCache) >= cyberSessionScopeCacheMaxEntries {
+			// Evict a quarter of entries when still full under extreme churn.
+			toEvict := cyberSessionScopeCacheMaxEntries / 4
+			for k := range c.scopeCache {
+				delete(c.scopeCache, k)
+				toEvict--
+				if toEvict <= 0 {
+					break
+				}
+			}
+		}
+	}
+	clonedKey := strings.Clone(scopeKey)
+	c.scopeCache[clonedKey] = cyberSessionScopeCacheEntry{
+		key:       clonedKey,
+		expiresAt: now.Add(cyberSessionScopeCacheTTL),
+	}
+}
+
+func cyberSessionTTLMs(ttl time.Duration) int64 {
+	if ttl <= 0 {
+		return 0
+	}
+	ms := ttl.Milliseconds()
+	if ms == 0 {
+		return 1
+	}
+	return ms
+}
+
+func (c *gatewayCache) writeCyberSessionBlockKeys(ctx context.Context, keys []string, ttl time.Duration) error {
 	exactKeys := make([]string, 0, cyberSessionRedisCommandMaxKeys)
 	flush := func() error {
 		if len(exactKeys) == 0 {
@@ -416,21 +694,106 @@ func (c *gatewayCache) SetCyberSessionBlocked(ctx context.Context, scopeKey stri
 			}
 		}
 	}
-	if err := flush(); err != nil {
+	return flush()
+}
+
+// SetCyberSessionBlocked writes exact blocks in bounded transactions. The
+// coarse scope is activated only after all exact blocks have been stored.
+func (c *gatewayCache) SetCyberSessionBlocked(ctx context.Context, scopeKey string, keys []string, ttl time.Duration) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := c.writeCyberSessionBlockKeys(ctx, keys, ttl); err != nil {
 		return err
 	}
 	if scopeKey != "" {
-		return c.rdb.Set(ctx, cyberSessionScopePrefix+scopeKey, "1", ttl).Err()
+		defer c.invalidateCyberSessionScopeCache(scopeKey)
+		return setCyberSessionScopeLegacyScript.Run(
+			ctx,
+			c.rdb,
+			[]string{cyberSessionScopePrefix + scopeKey},
+			cyberSessionTTLMs(ttl),
+		).Err()
 	}
 	return nil
 }
 
+// SetCyberSessionBlockedWithFirstTurn atomically writes each exact block key
+// (with its own independent TTL for mixed-version canary compatibility) and
+// updates the single scope key with per-fingerprint expiry timestamps in v2
+// format, then invalidates the local negative cache.
+func (c *gatewayCache) SetCyberSessionBlockedWithFirstTurn(ctx context.Context, scopeKey string, keys []string, firstTurnFP string, ttl time.Duration) error {
+	cleanKeys := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		cleanKeys = append(cleanKeys, k)
+	}
+	if len(cleanKeys) == 0 {
+		return nil
+	}
+	if scopeKey == "" || len(cleanKeys) > cyberSessionRedisCommandMaxKeys {
+		return c.SetCyberSessionBlocked(ctx, scopeKey, cleanKeys, ttl)
+	}
+	defer c.invalidateCyberSessionScopeCache(scopeKey)
+	redisKeys := make([]string, 0, 1+len(cleanKeys))
+	redisKeys = append(redisKeys, cyberSessionScopePrefix+scopeKey)
+	for _, k := range cleanKeys {
+		redisKeys = append(redisKeys, cyberSessionBlockPrefix+k)
+	}
+	return setCyberSessionScopeWithFirstTurnScript.Run(
+		ctx,
+		c.rdb,
+		redisKeys,
+		firstTurnFP,
+		cyberSessionTTLMs(ttl),
+		c.now().UnixMilli(),
+		cyberSessionFirstTurnsMaxEntries,
+	).Err()
+}
+
+func (c *gatewayCache) GetCyberSessionScopeState(ctx context.Context, scopeKey string) (service.CyberSessionScopeState, error) {
+	if c == nil || c.rdb == nil {
+		return service.CyberSessionScopeState{}, errors.New("gateway cache unavailable")
+	}
+	if scopeKey == "" {
+		return service.CyberSessionScopeState{}, nil
+	}
+	now := c.now()
+	gen, cachedInactive := c.loadCyberSessionScopeNegativeCache(scopeKey, now)
+	if cachedInactive {
+		return service.CyberSessionScopeState{Active: false}, nil
+	}
+	val, err := c.rdb.Get(ctx, cyberSessionScopePrefix+scopeKey).Result()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			c.storeCyberSessionScopeNegativeCache(scopeKey, gen, now)
+			return service.CyberSessionScopeState{Active: false}, nil
+		}
+		return service.CyberSessionScopeState{}, err
+	}
+	if fps, ok := decodeCyberSessionScopeV2(val, now); ok {
+		return service.CyberSessionScopeState{
+			Active:                  true,
+			HasCompleteFirstTurnSet: true,
+			FirstTurns:              fps,
+		}, nil
+	}
+	return service.CyberSessionScopeState{Active: true}, nil
+}
+
 func (c *gatewayCache) IsCyberSessionScopeActive(ctx context.Context, scopeKey string) (bool, error) {
-	n, err := c.rdb.Exists(ctx, cyberSessionScopePrefix+scopeKey).Result()
+	state, err := c.GetCyberSessionScopeState(ctx, scopeKey)
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	return state.Active, nil
 }
 
 // FindCyberSessionBlocked checks bounded batches in caller order and stops at

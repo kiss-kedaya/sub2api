@@ -433,6 +433,98 @@ const (
 	fastMaxWeightCap             = int64(maxIncompleteInputTokens+1024) * fastTokenScale
 )
 
+const (
+	// Compact [256]uint8 byte classes combining isOpaqueBlobByte,
+	// fastASCIIByteWeight, backslash escape, and UTF-8 lead/continuation step.
+	//   cls <= fastByteClassBlobPunct  <=> isOpaqueBlobByte(ch)
+	//   cls <= fastByteClassASCIIPunct <=> plain unescaped ASCII (ch < 0x80 && ch != '\\')
+	fastByteClassBlobAlnum    uint8 = 0 // a-z A-Z 0-9 _  -> blob, weight 265
+	fastByteClassBlobPunct    uint8 = 1 // + / = -        -> blob, weight 640
+	fastByteClassASCIISpace   uint8 = 2 // ' ', '\t'      -> non-blob, weight 128
+	fastByteClassASCIINewline uint8 = 3 // '\n', '\r'     -> non-blob, weight 560
+	fastByteClassASCIIPunct   uint8 = 4 // other < 0x80   -> non-blob, weight 640
+	fastByteClassBackslash    uint8 = 5 // '\\'           -> escape (literal weight 640)
+	fastByteClassUTF8Cont     uint8 = 6 // 0x80..0xBF     -> step 1, weight 0
+	fastByteClassUTF8_2       uint8 = 7 // 0xC0..0xDF     -> step 2, weight 680
+	fastByteClassUTF8_3       uint8 = 8 // 0xE0..0xEF     -> step 3, weight 900
+	fastByteClassUTF8_4       uint8 = 9 // 0xF0..0xFF     -> step 4, weight 1600
+)
+
+var fastJSONStringByteLUT = func() (t [256]uint8) {
+	for i := 0; i < 256; i++ {
+		c := byte(i)
+		switch {
+		case c == '\\':
+			t[i] = fastByteClassBackslash
+		case c < 0x80:
+			w := fastASCIIByteWeight(c)
+			if isOpaqueBlobByte(c) {
+				if w == fastWeightASCIIAlnum {
+					t[i] = fastByteClassBlobAlnum
+				} else {
+					t[i] = fastByteClassBlobPunct
+				}
+			} else {
+				switch w {
+				case fastWeightASCIISpace:
+					t[i] = fastByteClassASCIISpace
+				case fastWeightASCIINewline:
+					t[i] = fastByteClassASCIINewline
+				default:
+					t[i] = fastByteClassASCIIPunct
+				}
+			}
+		case c < 0xC0:
+			t[i] = fastByteClassUTF8Cont
+		case c < 0xE0:
+			t[i] = fastByteClassUTF8_2
+		case c < 0xF0:
+			t[i] = fastByteClassUTF8_3
+		default:
+			t[i] = fastByteClassUTF8_4
+		}
+	}
+	return t
+}()
+
+var fastByteClassWeight = [10]int64{
+	fastByteClassBlobAlnum:    fastWeightASCIIAlnum,
+	fastByteClassBlobPunct:    fastWeightASCIIPunct,
+	fastByteClassASCIISpace:   fastWeightASCIISpace,
+	fastByteClassASCIINewline: fastWeightASCIINewline,
+	fastByteClassASCIIPunct:   fastWeightASCIIPunct,
+	fastByteClassBackslash:    fastWeightASCIIPunct,
+	fastByteClassUTF8Cont:     0,
+	fastByteClassUTF8_2:       fastWeightUTF8_2,
+	fastByteClassUTF8_3:       fastWeightUTF8_3,
+	fastByteClassUTF8_4:       fastWeightUTF8_4,
+}
+
+var fastByteClassStep = [10]int{
+	fastByteClassBlobAlnum:    1,
+	fastByteClassBlobPunct:    1,
+	fastByteClassASCIISpace:   1,
+	fastByteClassASCIINewline: 1,
+	fastByteClassASCIIPunct:   1,
+	fastByteClassBackslash:    1,
+	fastByteClassUTF8Cont:     1,
+	fastByteClassUTF8_2:       2,
+	fastByteClassUTF8_3:       3,
+	fastByteClassUTF8_4:       4,
+}
+
+// fastASCIIShortWeight maps every plain unescaped ASCII byte (c < 0x80 && c != '\\')
+// directly to its fixed-point token weight, and maps '\\' and non-ASCII bytes to 0.
+var fastASCIIShortWeight = func() (t [256]uint16) {
+	for i := 0; i < 0x80; i++ {
+		if i == '\\' {
+			continue
+		}
+		t[i] = uint16(fastByteClassWeight[fastJSONStringByteLUT[i]])
+	}
+	return t
+}()
+
 func fastASCIIByteWeight(c byte) int64 {
 	switch {
 	case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_':
@@ -488,6 +580,76 @@ func parseFastHex4(b []byte) (uint32, bool) {
 	return v, true
 }
 
+// observeShortJSONStringWeight scans a JSON string inner slice whose length is
+// strictly below opaqueBlobMinRun (so no opaque base64 run can ever reach the
+// folding threshold) and whose total weight cannot reach fastMaxWeightCap.
+func observeShortJSONStringWeight(s []byte) int64 {
+	var weight int64
+	i := 0
+	n := len(s)
+	for i < n {
+		for i < n {
+			bw := fastASCIIShortWeight[s[i]]
+			if bw == 0 {
+				break
+			}
+			weight += int64(bw)
+			i++
+		}
+		if i >= n {
+			break
+		}
+		ch := s[i]
+		if ch == '\\' {
+			if i+1 < n {
+				next := s[i+1]
+				if next == '/' {
+					weight += fastWeightASCIIPunct
+					i += 2
+					continue
+				}
+				if next == 'u' && i+6 <= n {
+					if u, ok := parseFastHex4(s[i+2 : i+6]); ok {
+						if u >= 0xD800 && u <= 0xDBFF && i+12 <= n && s[i+6] == '\\' && s[i+7] == 'u' {
+							if u2, ok2 := parseFastHex4(s[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
+								weight += fastWeightUTF8_4
+								i += 12
+								continue
+							}
+						}
+						switch {
+						case u < 0x80:
+							weight += fastByteClassWeight[fastJSONStringByteLUT[byte(u)]]
+						case u < 0x800:
+							weight += fastWeightUTF8_2
+						default:
+							weight += fastWeightUTF8_3
+						}
+						i += 6
+						continue
+					}
+				}
+				switch next {
+				case 'n', 'r':
+					weight += fastWeightASCIINewline
+				case 't':
+					weight += fastWeightASCIISpace
+				default:
+					weight += fastWeightASCIIPunct
+				}
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		cls := fastJSONStringByteLUT[ch]
+		weight += fastByteClassWeight[cls]
+		i += fastByteClassStep[cls]
+	}
+	return weight
+}
+
 // observeJSONString scans a JSON string span [start, end) in a single pass with
 // zero allocations, folding any >= opaqueBlobMinRun base64 run inline into
 // fastWeightOpaqueBlob so screenshots/signatures are never billed as text.
@@ -495,147 +657,162 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {
 	if c.saturated() || end-start <= 2 || b[start] != '"' || b[end-1] != '"' {
 		return
 	}
-	limit := end - 1
-	runLen := 0
-	var runWeight int64
-	flushBlob := func() {
-		if runLen >= opaqueBlobMinRun {
-			c.weight -= runWeight
-			c.weight += fastWeightOpaqueBlob
-		}
-		runLen = 0
-		runWeight = 0
+	s := b[start+1 : end-1]
+	n := len(s)
+	// Fast path for short strings: since every step increases runLen by at most
+	// the bytes consumed (1/1 for blob bytes, 2/2 for \/, 1/6 for \uXXXX), a
+	// string shorter than opaqueBlobMinRun can never fold a blob.
+	if n < opaqueBlobMinRun && c.weight < fastMaxWeightCap-int64(n)*fastWeightASCIIPunct {
+		c.weight += observeShortJSONStringWeight(s)
+		return
 	}
 
-	i := start + 1
-	for i < limit {
-		ch := b[i]
-		if ch == '\\' {
-			if i+1 < limit {
-				next := b[i+1]
+	weight := c.weight
+	runLen := 0
+	var runWeight int64
+
+	i := 0
+	for i < n {
+		cls := fastJSONStringByteLUT[s[i]]
+		if cls <= fastByteClassBlobPunct {
+			runStart := i
+			var rw int64
+			for {
+				rw += fastByteClassWeight[cls]
+				i++
+				if i >= n {
+					break
+				}
+				cls = fastJSONStringByteLUT[s[i]]
+				if cls > fastByteClassBlobPunct {
+					break
+				}
+			}
+			runLen += i - runStart
+			runWeight += rw
+			weight += rw
+			if i >= n {
+				break
+			}
+		}
+		if cls <= fastByteClassASCIIPunct {
+			if runLen >= opaqueBlobMinRun {
+				weight = weight - runWeight + fastWeightOpaqueBlob
+			}
+			runLen = 0
+			runWeight = 0
+			weight += fastByteClassWeight[cls]
+			i++
+			if weight >= fastMaxWeightCap {
+				c.weight = weight
+				return
+			}
+			continue
+		}
+		if cls == fastByteClassBackslash {
+			if i+1 < n {
+				next := s[i+1]
 				if next == '/' {
-					c.weight += fastWeightASCIIPunct
+					weight += fastWeightASCIIPunct
 					runLen += 2
 					runWeight += fastWeightASCIIPunct
 					i += 2
 					continue
 				}
-				if next == 'u' && i+6 <= limit {
-					if u, ok := parseFastHex4(b[i+2 : i+6]); ok {
-						if u < 0x80 && isOpaqueBlobByte(byte(u)) {
-							w := fastASCIIByteWeight(byte(u))
-							c.weight += w
-							runLen++
-							runWeight += w
-							i += 6
-							continue
+				if next == 'u' && i+6 <= n {
+					if u, ok := parseFastHex4(s[i+2 : i+6]); ok {
+						if u < 0x80 {
+							ucls := fastJSONStringByteLUT[byte(u)]
+							if ucls <= fastByteClassBlobPunct {
+								w := fastByteClassWeight[ucls]
+								weight += w
+								runLen++
+								runWeight += w
+								i += 6
+								continue
+							}
 						}
-						if runLen > 0 {
-							flushBlob()
+						if runLen >= opaqueBlobMinRun {
+							weight = weight - runWeight + fastWeightOpaqueBlob
 						}
-						if u >= 0xD800 && u <= 0xDBFF && i+12 <= limit && b[i+6] == '\\' && b[i+7] == 'u' {
-							if u2, ok2 := parseFastHex4(b[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
-								c.weight += fastWeightUTF8_4
+						runLen = 0
+						runWeight = 0
+						if u >= 0xD800 && u <= 0xDBFF && i+12 <= n && s[i+6] == '\\' && s[i+7] == 'u' {
+							if u2, ok2 := parseFastHex4(s[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
+								weight += fastWeightUTF8_4
 								i += 12
 								continue
 							}
 						}
 						switch {
 						case u < 0x80:
-							c.weight += fastASCIIByteWeight(byte(u))
+							weight += fastByteClassWeight[fastJSONStringByteLUT[byte(u)]]
 						case u < 0x800:
-							c.weight += fastWeightUTF8_2
+							weight += fastWeightUTF8_2
 						default:
-							c.weight += fastWeightUTF8_3
+							weight += fastWeightUTF8_3
 						}
 						i += 6
 						continue
 					}
 				}
-				if runLen > 0 {
-					flushBlob()
+				if runLen >= opaqueBlobMinRun {
+					weight = weight - runWeight + fastWeightOpaqueBlob
 				}
+				runLen = 0
+				runWeight = 0
 				switch next {
 				case 'n', 'r':
-					c.weight += fastWeightASCIINewline
-					i += 2
+					weight += fastWeightASCIINewline
 				case 't':
-					c.weight += fastWeightASCIISpace
-					i += 2
+					weight += fastWeightASCIISpace
 				default:
-					c.weight += fastWeightASCIIPunct
-					i += 2
+					weight += fastWeightASCIIPunct
 				}
+				i += 2
 				continue
 			}
-			if runLen > 0 {
-				flushBlob()
+			if runLen >= opaqueBlobMinRun {
+				weight = weight - runWeight + fastWeightOpaqueBlob
 			}
+			runLen = 0
+			runWeight = 0
 			i++
 			continue
 		}
-		if isOpaqueBlobByte(ch) {
-			w := fastASCIIByteWeight(ch)
-			c.weight += w
-			runLen++
-			runWeight += w
-			i++
-			continue
+		if runLen >= opaqueBlobMinRun {
+			weight = weight - runWeight + fastWeightOpaqueBlob
 		}
-		if runLen > 0 {
-			flushBlob()
-		}
-		switch {
-		case ch < 0x80:
-			c.weight += fastASCIIByteWeight(ch)
-			i++
-		case ch < 0xC0:
-			i++
-		case ch < 0xE0:
-			c.weight += fastWeightUTF8_2
-			i += 2
-		case ch < 0xF0:
-			c.weight += fastWeightUTF8_3
-			i += 3
-		default:
-			c.weight += fastWeightUTF8_4
-			i += 4
-		}
-		if c.weight >= fastMaxWeightCap && runLen == 0 {
+		runLen = 0
+		runWeight = 0
+		weight += fastByteClassWeight[cls]
+		i += fastByteClassStep[cls]
+		if weight >= fastMaxWeightCap {
+			c.weight = weight
 			return
 		}
 	}
-	if runLen > 0 {
-		flushBlob()
+	if runLen >= opaqueBlobMinRun {
+		weight = weight - runWeight + fastWeightOpaqueBlob
 	}
+	c.weight = weight
 }
 
 func (c *fastTokenCounter) observePlainBytes(p []byte) {
 	if c.saturated() || len(p) == 0 {
 		return
 	}
+	weight := c.weight
 	for i := 0; i < len(p); {
-		ch := p[i]
-		switch {
-		case ch < 0x80:
-			c.weight += fastASCIIByteWeight(ch)
-			i++
-		case ch < 0xC0:
-			i++
-		case ch < 0xE0:
-			c.weight += fastWeightUTF8_2
-			i += 2
-		case ch < 0xF0:
-			c.weight += fastWeightUTF8_3
-			i += 3
-		default:
-			c.weight += fastWeightUTF8_4
-			i += 4
-		}
-		if c.weight >= fastMaxWeightCap {
+		cls := fastJSONStringByteLUT[p[i]]
+		weight += fastByteClassWeight[cls]
+		i += fastByteClassStep[cls]
+		if weight >= fastMaxWeightCap {
+			c.weight = weight
 			return
 		}
 	}
+	c.weight = weight
 }
 
 type fastWalkMode uint8
