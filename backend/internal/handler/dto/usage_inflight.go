@@ -27,7 +27,6 @@ func UsageLogFromInflight(row service.UsageInflightSnapshot, now time.Time) Usag
 		ID:             service.InflightUsageRowID(row.RequestID),
 		UserID:         row.UserID,
 		APIKeyID:       row.APIKeyID,
-		AccountID:      row.AccountID,
 		RequestID:      row.RequestID,
 		Model:          row.Model,
 		GroupID:        groupID,
@@ -70,7 +69,10 @@ func UsageLogFromInflight(row service.UsageInflightSnapshot, now time.Time) Usag
 
 // AdminUsageLogFromInflight 管理员看到同一条在途记录，并带上用户邮箱。
 func AdminUsageLogFromInflight(row service.UsageInflightSnapshot, now time.Time) AdminUsageLog {
-	log := AdminUsageLog{UsageLog: UsageLogFromInflight(row, now)}
+	log := AdminUsageLog{
+		UsageLog:  UsageLogFromInflight(row, now),
+		AccountID: row.AccountID,
+	}
 	if row.AccountID > 0 {
 		log.Account = &AccountSummary{ID: row.AccountID, Name: row.AccountName}
 	}

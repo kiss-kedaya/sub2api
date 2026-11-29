@@ -226,3 +226,69 @@ func TestUsageOptionalStatsShareOneDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageOmitsAccountCostFromModelStatsAndMarksExhaustedKeyInvalid(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	statsRepo := &usageBudgetStatsRepo{query: func(context.Context, string) error { return nil }}
+	// Override GetModelStatsWithFilters with non-zero AccountCost via a tiny wrapper.
+	costRepo := &usageAccountCostStatsRepo{usageBudgetStatsRepo: statsRepo}
+	h := &GatewayHandler{
+		usageService: service.NewUsageService(costRepo, nil, nil, nil),
+	}
+
+	// 1. Quota-exhausted key: isValid must be false and model_stats must NOT expose account_cost.
+	recExhausted := httptest.NewRecorder()
+	cExhausted, _ := gin.CreateTestContext(recExhausted)
+	cExhausted.Request = httptest.NewRequest(http.MethodGet, "/v1/usage", nil)
+	cExhausted.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{
+		ID:        7,
+		Status:    service.StatusAPIKeyQuotaExhausted,
+		Quota:     10,
+		QuotaUsed: 10,
+	})
+	cExhausted.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 11})
+	h.Usage(cExhausted)
+	require.Equal(t, http.StatusOK, recExhausted.Code)
+	require.NotContains(t, recExhausted.Body.String(), "account_cost")
+	require.Contains(t, recExhausted.Body.String(), `"actual_cost":0.05`)
+
+	var exhaustedResp map[string]any
+	require.NoError(t, json.Unmarshal(recExhausted.Body.Bytes(), &exhaustedResp))
+	require.Equal(t, false, exhaustedResp["isValid"])
+	require.Equal(t, service.StatusAPIKeyQuotaExhausted, exhaustedResp["status"])
+
+	// 2. Active quota-limited key with remaining quota: isValid must be true, still omitting account_cost.
+	recActive := httptest.NewRecorder()
+	cActive, _ := gin.CreateTestContext(recActive)
+	cActive.Request = httptest.NewRequest(http.MethodGet, "/v1/usage", nil)
+	cActive.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{
+		ID:        7,
+		Status:    service.StatusAPIKeyActive,
+		Quota:     10,
+		QuotaUsed: 3,
+	})
+	cActive.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 11})
+	h.Usage(cActive)
+	require.Equal(t, http.StatusOK, recActive.Code)
+	require.NotContains(t, recActive.Body.String(), "account_cost")
+
+	var activeResp map[string]any
+	require.NoError(t, json.Unmarshal(recActive.Body.Bytes(), &activeResp))
+	require.Equal(t, true, activeResp["isValid"])
+}
+
+type usageAccountCostStatsRepo struct {
+	*usageBudgetStatsRepo
+}
+
+func (r *usageAccountCostStatsRepo) GetModelStatsWithFilters(context.Context, time.Time, time.Time, int64, int64, int64, int64, *int16, *bool, *int8) ([]usagestats.ModelStat, error) {
+	return []usagestats.ModelStat{{
+		Model:       "claude-test",
+		Requests:    3,
+		TotalTokens: 1200,
+		Cost:        1.0,
+		ActualCost:  0.05,
+		AccountCost: 0.37,
+	}}, nil
+}

@@ -243,6 +243,7 @@ func TestUsageLogFromService_KeepsUserBillingAndIPWithoutAdminCostFields(t *test
 	accountRateMultiplier := 1.5
 	accountStatsCost := 0.21
 	log := &service.UsageLog{
+		AccountID:             29161,
 		RequestID:             "req_user_visible_billing",
 		Model:                 "gpt-5.4",
 		InputCost:             0.01,
@@ -270,9 +271,16 @@ func TestUsageLogFromService_KeepsUserBillingAndIPWithoutAdminCostFields(t *test
 
 	userJSON, err := json.Marshal(userDTO)
 	require.NoError(t, err)
+	require.NotContains(t, string(userJSON), "account_id")
 	require.NotContains(t, string(userJSON), "account_rate_multiplier")
 	require.NotContains(t, string(userJSON), "account_stats_cost")
 	require.NotContains(t, string(userJSON), "account_cost")
+
+	adminDTO := UsageLogFromServiceAdmin(log)
+	require.Equal(t, int64(29161), adminDTO.AccountID)
+	adminJSON, err := json.Marshal(adminDTO)
+	require.NoError(t, err)
+	require.Contains(t, string(adminJSON), `"account_id":29161`)
 }
 
 func TestUsageLogFromService_UsersSeeRequestedReasoningEffortOnly(t *testing.T) {

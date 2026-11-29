@@ -117,6 +117,28 @@ func (g *redisPersonalAPIKeyInvalidGuard) RecordInvalid(ctx context.Context, cli
 	return false, 0
 }
 
+// hasConflictingPersonalAPIKeyHeaders 检测请求是否同时携带了互不相同的 X-API-Key (uak_)
+// 与 Authorization Bearer 凭据。同一请求带两份不同身份凭据容易造成隐蔽的认证遮蔽，直接拒绝。
+func hasConflictingPersonalAPIKeyHeaders(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	xAPIKey := strings.TrimSpace(c.GetHeader("X-API-Key"))
+	if xAPIKey == "" || !service.IsUserPersonalAPIKeyPrefix(xAPIKey) {
+		return false
+	}
+	authHeader := strings.TrimSpace(c.GetHeader("Authorization"))
+	if authHeader == "" {
+		return false
+	}
+	parts := strings.SplitN(authHeader, " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return true
+	}
+	token := strings.TrimSpace(parts[1])
+	return token != "" && token != xAPIKey
+}
+
 // extractPersonalAPIKeyFromRequest 判断本次请求是否试图使用用户个人接口密钥（uak_）。
 //
 // 支持两种主流传递方式，方便第三方上游渠道管理与脚本集成：
@@ -259,26 +281,60 @@ func authenticatePersonalAPIKey(
 
 // isPersonalAPIKeyRouteForbidden 判断某个用户端路由是否禁止由个人接口密钥调用。
 //
-// 个人接口密钥定位于「远程服务端免 AT/RT 自动化只读查询与基础运维（查询余额/分组/渠道/用量/API Key 列表、
-// 兑换/订阅/工单等）」，绝不允许借此接管账号、削弱双因素/密码保护、派生/轮换/删除推理 API Key（明文 sk-）、
-// 增删推广邀请码、读取浏览器封存密文或递归管理自身。
+// 个人接口密钥定位于「远程服务端免 AT/RT 自动化只读查询（余额/分组/渠道/用量/API Key 元数据列表/
+// 订阅/订单列表等）」：
+//  1. 任何非 GET/HEAD 写操作默认拒绝，仅显式白名单放行只读查询型 POST（/api/v1/usage/dashboard/api-keys-usage）；
+//  2. 对账户安全、凭证管理、工单会话与附件、安全风控事件、封存密文及分站管理面无论方法一律禁止（403 PERSONAL_API_KEY_FORBIDDEN）。
+//
 // 同时匹配 Gin 路由模板与归一化原始路径，避免斜杠/路径清洗绕过。
 func isPersonalAPIKeyRouteForbidden(method, fullPath, rawPath string) bool {
-	return matchPersonalAPIKeyForbiddenPath(method, fullPath) ||
-		matchPersonalAPIKeyForbiddenPath(method, rawPath)
+	if matchPersonalAPIKeyForbiddenPath(fullPath) || matchPersonalAPIKeyForbiddenPath(rawPath) {
+		return true
+	}
+	if strings.EqualFold(method, http.MethodGet) || strings.EqualFold(method, http.MethodHead) {
+		return false
+	}
+	return !isPersonalAPIKeyAllowedReadOnlyWrite(method, fullPath, rawPath)
 }
 
-func matchPersonalAPIKeyForbiddenPath(method, target string) bool {
+func normalizePersonalAPIKeyRoutePath(target string) string {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return false
+		return ""
 	}
 	cleaned := path.Clean(target)
 	if !strings.HasPrefix(cleaned, "/") {
 		cleaned = "/" + cleaned
 	}
+	return cleaned
+}
 
-	// 1. 任何方法都禁止访问的高敏安全与凭证管理前缀。
+func isPersonalAPIKeyAllowedReadOnlyWrite(method, fullPath, rawPath string) bool {
+	if !strings.EqualFold(method, http.MethodPost) {
+		return false
+	}
+	const allowedReadOnlyPostPath = "/api/v1/usage/dashboard/api-keys-usage"
+	cleanFull := normalizePersonalAPIKeyRoutePath(fullPath)
+	cleanRaw := normalizePersonalAPIKeyRoutePath(rawPath)
+	if cleanFull == "" && cleanRaw == "" {
+		return false
+	}
+	if cleanFull != "" && cleanFull != allowedReadOnlyPostPath {
+		return false
+	}
+	if cleanRaw != "" && cleanRaw != allowedReadOnlyPostPath {
+		return false
+	}
+	return true
+}
+
+func matchPersonalAPIKeyForbiddenPath(target string) bool {
+	cleaned := normalizePersonalAPIKeyRoutePath(target)
+	if cleaned == "" {
+		return false
+	}
+
+	// 1. 任何方法（含 GET）都禁止访问的高敏安全、凭证、工单与风控前缀。
 	forbiddenPrefixes := []string{
 		"/api/v1/user/personal-api-key",
 		"/api/v1/user/password",
@@ -290,13 +346,11 @@ func matchPersonalAPIKeyForbiddenPath(method, target string) bool {
 		"/api/v1/user/2fa",
 		"/api/v1/user/notify-email",
 		"/api/v1/user/bark",
-		"/api/v1/user/security/verification-factors",
-		"/api/v1/user/security/api-key-create-verification",
-		"/api/v1/user/security/passkey",
-		"/api/v1/user/security/key-rotation-risk-ack",
+		"/api/v1/user/security",
 		"/api/v1/user/aff/transfer",
 		"/api/v1/auth/revoke-all-sessions",
 		"/api/v1/auth/oauth/bind-token",
+		"/api/v1/tickets",
 		"/api/v1/subsite-admin",
 	}
 	for _, prefix := range forbiddenPrefixes {
@@ -308,30 +362,6 @@ func matchPersonalAPIKeyForbiddenPath(method, target string) bool {
 	// 2. 浏览器端封存 API Key 密文与二次查看授权（/api/v1/user/api-keys/:id/secret-seal|reveal-authorize）。
 	if strings.HasPrefix(cleaned, "/api/v1/user/api-keys/") &&
 		(strings.HasSuffix(cleaned, "/secret-seal") || strings.HasSuffix(cleaned, "/reveal-authorize")) {
-		return true
-	}
-
-	// 3. 支付订单写操作（下单/取消/退款申请/核单）仅限交互式会话；查询订单与配置（GET）照常放行。
-	if (cleaned == "/api/v1/payment/orders" || strings.HasPrefix(cleaned, "/api/v1/payment/orders/")) &&
-		!strings.EqualFold(method, http.MethodGet) && !strings.EqualFold(method, http.MethodHead) {
-		return true
-	}
-
-	// 4. 修改个人资料/余额告警配置（PUT /api/v1/user）仅限交互式会话；查询资料（GET /api/v1/user/profile）照常放行。
-	if cleaned == "/api/v1/user" && !strings.EqualFold(method, http.MethodGet) && !strings.EqualFold(method, http.MethodHead) {
-		return true
-	}
-
-	// 5. 推理 API Key 写操作（创建/编辑/轮换/批量轮换/删除/封禁机房 IP）仅限交互式会话，
-	// 禁止受限个人接口密钥派生或轮换新的明文 sk- 推理密钥；只读查询（GET /api/v1/keys...）照常放行。
-	if (cleaned == "/api/v1/keys" || strings.HasPrefix(cleaned, "/api/v1/keys/")) &&
-		!strings.EqualFold(method, http.MethodGet) && !strings.EqualFold(method, http.MethodHead) {
-		return true
-	}
-
-	// 6. 推广邀请码增删（POST/DELETE /api/v1/user/aff/codes...）仅限交互式会话；查询（GET）照常放行。
-	if (cleaned == "/api/v1/user/aff/codes" || strings.HasPrefix(cleaned, "/api/v1/user/aff/codes/")) &&
-		!strings.EqualFold(method, http.MethodGet) && !strings.EqualFold(method, http.MethodHead) {
 		return true
 	}
 

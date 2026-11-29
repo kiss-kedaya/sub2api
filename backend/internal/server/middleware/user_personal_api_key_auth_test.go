@@ -164,6 +164,8 @@ func TestPersonalAPIKeyAuth_ForbiddenSecurityRoutesAndAllowedUserRoutes(t *testi
 		{http.MethodPost, "/api/v1/user/step-up/passkey/begin"},
 		{http.MethodPut, "/api/v1/user/security/api-key-create-verification"},
 		{http.MethodGet, "/api/v1/user/security/verification-factors"},
+		{http.MethodGet, "/api/v1/user/security/summary"},
+		{http.MethodGet, "/api/v1/user/security/events"},
 		{http.MethodPost, "/api/v1/user/security/passkey/verify/begin"},
 		{http.MethodPost, "/api/v1/user/security/key-rotation-risk-ack"},
 		{http.MethodPost, "/api/v1/user/aff/transfer"},
@@ -183,6 +185,19 @@ func TestPersonalAPIKeyAuth_ForbiddenSecurityRoutesAndAllowedUserRoutes(t *testi
 		{http.MethodPost, "/api/v1/auth/oauth/bind-token"},
 		{http.MethodPut, "/api/v1/user/bark"},
 		{http.MethodPost, "/api/v1/user/notify-email/verify"},
+		{http.MethodGet, "/api/v1/tickets"},
+		{http.MethodGet, "/api/v1/tickets/stats"},
+		{http.MethodGet, "/api/v1/tickets/42"},
+		{http.MethodPost, "/api/v1/tickets"},
+		{http.MethodPost, "/api/v1/tickets/attachments"},
+		{http.MethodDelete, "/api/v1/tickets/attachments/att-1"},
+		{http.MethodPost, "/api/v1/tickets/42/replies"},
+		{http.MethodPatch, "/api/v1/tickets/42"},
+		{http.MethodPost, "/api/v1/redeem"},
+		{http.MethodPut, "/api/v1/group-watch/subscriptions/7"},
+		{http.MethodDelete, "/api/v1/group-watch/subscriptions/7"},
+		{http.MethodPost, "/api/v1/announcements/5/read"},
+		{http.MethodPost, "/api/v1/future-unknown-write"},
 	}
 	for _, rt := range forbiddenRoutes {
 		r.Handle(rt.method, rt.path, okHandler)
@@ -194,7 +209,6 @@ func TestPersonalAPIKeyAuth_ForbiddenSecurityRoutesAndAllowedUserRoutes(t *testi
 	}{
 		{http.MethodGet, "/api/v1/auth/me"},
 		{http.MethodGet, "/api/v1/user/profile"},
-		{http.MethodGet, "/api/v1/user/security/summary"},
 		{http.MethodGet, "/api/v1/user/aff"},
 		{http.MethodGet, "/api/v1/keys"},
 		{http.MethodGet, "/api/v1/keys/12"},
@@ -203,6 +217,7 @@ func TestPersonalAPIKeyAuth_ForbiddenSecurityRoutesAndAllowedUserRoutes(t *testi
 		{http.MethodGet, "/api/v1/groups/available"},
 		{http.MethodGet, "/api/v1/channels/available"},
 		{http.MethodGet, "/api/v1/usage"},
+		{http.MethodPost, "/api/v1/usage/dashboard/api-keys-usage"},
 		{http.MethodGet, "/api/v1/subscriptions"},
 		{http.MethodGet, "/api/v1/payment/orders/my"},
 		{http.MethodGet, "/api/v1/user/api-keys/12/usage"},
@@ -532,4 +547,65 @@ func TestPersonalAPIKey_MaskedRequestCredentialIgnoresDecoyXAPIKey(t *testing.T)
 	require.True(t, strings.HasPrefix(masked, "Bearer "))
 	require.NotContains(t, masked, "decoy")
 	require.NotContains(t, masked, rawKey)
+}
+
+func TestPersonalAPIKeyAuth_ConflictingAuthHeadersRejected(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	keyA := service.UserPersonalAPIKeyPrefix + strings.Repeat("11", 32)
+	keyB := service.UserPersonalAPIKeyPrefix + strings.Repeat("22", 32)
+	authStub := &stubPersonalKeyAuth{
+		records: map[string]*service.UserPersonalAPIKey{
+			keyA: {UserID: 10, KeyPrefix: service.MaskUserPersonalAPIKey(keyA)},
+			keyB: {UserID: 20, KeyPrefix: service.MaskUserPersonalAPIKey(keyB)},
+		},
+	}
+	users := &stubJWTUserReader{
+		users: map[int64]*service.User{
+			10: {ID: 10, Email: "a@example.com", Role: service.RoleUser, Status: service.StatusActive},
+			20: {ID: 20, Email: "b@example.com", Role: service.RoleUser, Status: service.StatusActive},
+		},
+	}
+
+	r := gin.New()
+	r.Use(jwtAuthWithPersonalKey(nil, users, nil, nil, nil, authStub, nil))
+	r.GET("/api/v1/usage/dashboard/stats", func(c *gin.Context) {
+		subj, _ := GetAuthSubjectFromContext(c)
+		c.JSON(http.StatusOK, gin.H{"user_id": subj.UserID})
+	})
+
+	// 1. Different uak_ keys in X-API-Key and Authorization -> 401 CONFLICTING_AUTH_HEADERS
+	reqDiffUAK := httptest.NewRequest(http.MethodGet, "/api/v1/usage/dashboard/stats", nil)
+	reqDiffUAK.Header.Set("X-API-Key", keyA)
+	reqDiffUAK.Header.Set("Authorization", "Bearer "+keyB)
+	wDiffUAK := httptest.NewRecorder()
+	r.ServeHTTP(wDiffUAK, reqDiffUAK)
+	require.Equal(t, http.StatusUnauthorized, wDiffUAK.Code)
+	require.Contains(t, wDiffUAK.Body.String(), "CONFLICTING_AUTH_HEADERS")
+
+	// 2. uak_ in X-API-Key + JWT in Authorization -> 401 CONFLICTING_AUTH_HEADERS
+	reqUAKAndJWT := httptest.NewRequest(http.MethodGet, "/api/v1/usage/dashboard/stats", nil)
+	reqUAKAndJWT.Header.Set("X-API-Key", keyA)
+	reqUAKAndJWT.Header.Set("Authorization", "Bearer header.payload.sig")
+	wUAKAndJWT := httptest.NewRecorder()
+	r.ServeHTTP(wUAKAndJWT, reqUAKAndJWT)
+	require.Equal(t, http.StatusUnauthorized, wUAKAndJWT.Code)
+	require.Contains(t, wUAKAndJWT.Body.String(), "CONFLICTING_AUTH_HEADERS")
+
+	// 3. Same uak_ in both headers -> allowed
+	reqSame := httptest.NewRequest(http.MethodGet, "/api/v1/usage/dashboard/stats", nil)
+	reqSame.Header.Set("X-API-Key", keyA)
+	reqSame.Header.Set("Authorization", "Bearer "+keyA)
+	wSame := httptest.NewRecorder()
+	r.ServeHTTP(wSame, reqSame)
+	require.Equal(t, http.StatusOK, wSame.Code)
+	require.Contains(t, wSame.Body.String(), `"user_id":10`)
+
+	// 4. Non-uak decoy X-API-Key + Bearer uak_ -> allowed (browser extension tolerance)
+	reqDecoy := httptest.NewRequest(http.MethodGet, "/api/v1/usage/dashboard/stats", nil)
+	reqDecoy.Header.Set("X-API-Key", "decoy-not-uak")
+	reqDecoy.Header.Set("Authorization", "Bearer "+keyB)
+	wDecoy := httptest.NewRecorder()
+	r.ServeHTTP(wDecoy, reqDecoy)
+	require.Equal(t, http.StatusOK, wDecoy.Code)
+	require.Contains(t, wDecoy.Body.String(), `"user_id":20`)
 }
