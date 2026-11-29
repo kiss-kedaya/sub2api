@@ -99,7 +99,8 @@ const userInitials = computed(() => {
 const avatar = computed(() => ({
   src: user.value?.avatar_url?.trim() || undefined,
   alt: displayName.value,
-  text: userInitials.value
+  text: userInitials.value,
+  class: 'bg-accented/75 ring-1 ring-inset ring-default'
 }))
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))

@@ -19,7 +19,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  color: var(--signal-text);
+  color: var(--ui-text-highlighted, var(--signal-text));
   font-size: 28px;
   font-weight: 650;
   line-height: 1.3;
