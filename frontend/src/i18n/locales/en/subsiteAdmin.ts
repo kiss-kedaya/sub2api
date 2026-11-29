@@ -120,6 +120,7 @@ export default {
       other: 'Use Prefix if your provider appends the root domain automatically; otherwise use Full Name.'
     },
     nextGenerateTxt: 'Next · Generate TXT',
+    nextCheckHttps: 'Next · Check HTTPS',
     backStep: 'Back',
     newDomainReset: 'Add Another Domain',
     resumeConfig: 'Resume',

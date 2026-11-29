@@ -144,6 +144,39 @@ func (r *stubSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int
 	return ErrSubsiteDomainNotFound
 }
 
+func (r *stubSubsiteRepo) UpdateDomainCertStatusIfActive(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.updateDomainCertErr != nil {
+		return false, r.updateDomainCertErr
+	}
+	for _, d := range r.domainsByName {
+		if d.ID == domainID {
+			if d.Status != SubsiteDomainStatusActive {
+				return false, nil
+			}
+			t := checkedAt
+			d.CertStatus = certStatus
+			d.CertLastError = lastError
+			d.CertCheckedAt = &t
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *stubSubsiteRepo) CountDomainsByStatus(_ context.Context, status string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, d := range r.domainsByName {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (r *stubSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -953,6 +986,7 @@ type stubSubsiteAtomicSettingRepo struct {
 	mu           sync.Mutex
 	values       map[string]string
 	uncachedHits int
+	onReadHook   func()
 }
 
 func (r *stubSubsiteAtomicSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
@@ -986,9 +1020,14 @@ func (r *stubSubsiteAtomicSettingRepo) GetMultiple(_ context.Context, keys []str
 
 func (r *stubSubsiteAtomicSettingRepo) GetValueUncached(_ context.Context, key string) (string, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.uncachedHits++
-	if v, ok := r.values[key]; ok {
+	v, ok := r.values[key]
+	hook := r.onReadHook
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if ok {
 		return v, nil
 	}
 	return "", ErrSettingNotFound
@@ -1319,4 +1358,121 @@ func TestSubsiteService_CheckDomainHTTPS(t *testing.T) {
 	require.Equal(t, SubsiteCertStatusActive, resOK.CertStatus)
 	require.Equal(t, SubsiteCertStatusActive, repo.domainsByName["live.example.com"].CertStatus)
 	require.Equal(t, "", repo.domainsByName["live.example.com"].CertLastError)
+}
+
+func TestSubsiteService_ResolveCnameTarget_GenerationPreventsStaleCacheFill(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	settingRepo := &stubSubsiteAtomicSettingRepo{
+		values: map[string]string{
+			SettingKeySubsiteCnameTarget: "old-edge.example.com",
+		},
+	}
+	cfg := &config.Config{}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	svc := NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+
+	// Simulate an admin saving a new target + invalidating cache after the reader fetched the old DB value
+	// but before the reader writes to cnameTargetCache.
+	var hooked bool
+	settingRepo.onReadHook = func() {
+		settingRepo.mu.Lock()
+		already := hooked
+		hooked = true
+		settingRepo.mu.Unlock()
+		if !already {
+			_, _, _, updErr := svc.UpdateCnameTarget(ctx, "new-edge.example.com")
+			require.NoError(t, updErr)
+		}
+	}
+
+	// In-flight read saw old value, but MUST NOT populate stale cache because generation changed.
+	eff1, _, _ := svc.ResolveCnameTarget(ctx)
+	require.Equal(t, "old-edge.example.com", eff1)
+
+	// Next read must observe the newly saved target instead of a 60s stale cache entry.
+	eff2, db2, _ := svc.ResolveCnameTarget(ctx)
+	require.Equal(t, "new-edge.example.com", eff2)
+	require.Equal(t, "new-edge.example.com", db2)
+}
+
+func TestSubsiteService_CheckDomainCNAME_ChainedPlatformTarget(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[10] = &Subsite{ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive}
+	repo.domainsByName["chained.example.com"] = &SubsiteDomain{ID: 1, SubsiteID: 10, Domain: "chained.example.com", Status: SubsiteDomainStatusDNSVerified}
+	repo.domainsByName["other.example.com"] = &SubsiteDomain{ID: 2, SubsiteID: 10, Domain: "other.example.com", Status: SubsiteDomainStatusDNSVerified}
+
+	dns := &stubSubsiteDNSResolver{
+		cname: map[string]string{
+			"chained.example.com": "lb.cdn-provider.net.",
+			"edge.platform.test":  "lb.cdn-provider.net.",
+			"other.example.com":   "unrelated.cdn.net.",
+		},
+	}
+	svc := NewSubsiteService(repo, &config.Config{Subsite: config.SubsiteConfig{CnameTarget: "edge.platform.test"}}, nil, nil, nil, nil)
+	svc.SetDNSResolver(dns)
+
+	resMatch, err := svc.CheckDomainCNAME(ctx, 10, 1)
+	require.NoError(t, err)
+	require.True(t, resMatch.Matched)
+	require.Equal(t, "lb.cdn-provider.net", resMatch.ResolvedCname)
+
+	resMismatch, err := svc.CheckDomainCNAME(ctx, 10, 2)
+	require.NoError(t, err)
+	require.False(t, resMismatch.Matched)
+	require.Equal(t, "unrelated.cdn.net", resMismatch.ResolvedCname)
+}
+
+func TestSubsiteService_CheckDomainHTTPS_TOCTOUDoesNotReenableDisabledDomain(t *testing.T) {
+	ctx := context.Background()
+	verifiedAt := time.Now().UTC()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[10] = &Subsite{ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive}
+	repo.domainsByName["race.example.com"] = &SubsiteDomain{
+		ID: 1, SubsiteID: 10, Domain: "race.example.com", Status: SubsiteDomainStatusActive, CertStatus: SubsiteCertStatusPendingCert, DNSVerifiedAt: &verifiedAt,
+	}
+
+	mode := "ok"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Simulate admin disabling domain while the HTTPS probe is in flight.
+		repo.mu.Lock()
+		repo.domainsByName["race.example.com"].Status = SubsiteDomainStatusDisabled
+		repo.mu.Unlock()
+		if mode == "fail" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	testClient := srv.Client()
+	if tr, ok := testClient.Transport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.DialContext = func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(dialCtx, network, srv.Listener.Addr().String())
+		}
+		testClient.Transport = cloned
+	}
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	svc.SetHTTPSProbeClient(testClient)
+
+	// 1. Success path must reject with conflict and NOT flip disabled domain back to active
+	mode = "ok"
+	_, err := svc.CheckDomainHTTPS(ctx, 10, 1)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no longer active")
+	require.Equal(t, SubsiteDomainStatusDisabled, repo.domainsByName["race.example.com"].Status)
+	require.Equal(t, SubsiteCertStatusPendingCert, repo.domainsByName["race.example.com"].CertStatus)
+
+	// 2. Failure path must also reject with conflict and NOT flip disabled domain back to active
+	repo.domainsByName["race.example.com"].Status = SubsiteDomainStatusActive
+	mode = "fail"
+	_, err = svc.CheckDomainHTTPS(ctx, 10, 1)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no longer active")
+	require.Equal(t, SubsiteDomainStatusDisabled, repo.domainsByName["race.example.com"].Status)
+	require.Equal(t, SubsiteCertStatusPendingCert, repo.domainsByName["race.example.com"].CertStatus)
 }

@@ -17,6 +17,7 @@ export interface AdminSubsiteConfig {
   cname_target: string
   db_cname_target: string
   env_cname_target: string
+  awaiting_domains_count?: number
 }
 
 export interface AdminSubsiteItem {
@@ -49,6 +50,7 @@ export interface AdminSubsiteListParams {
   page_size?: number
   search?: string
   status?: string
+  awaiting_domains?: boolean
 }
 
 export interface CreateAdminSubsiteRequest {

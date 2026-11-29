@@ -12,19 +12,63 @@ export type UiBadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warni
 export type SubsiteDnsProvider = 'cloudflare' | 'aliyun' | 'dnspod' | 'other'
 export type SubsiteDnsHostMode = 'prefix' | 'full'
 
-const MULTI_LEVEL_PUBLIC_SUFFIX_SLDS = new Set([
+const COMMON_CCTLD_SECOND_LEVEL_PUBLIC_SUFFIXES: Record<string, ReadonlySet<string>> = {
+  au: new Set(['com', 'net', 'org', 'edu', 'gov', 'asn', 'id', 'info', 'conf', 'oz', 'csiro']),
+  uk: new Set(['co', 'org', 'me', 'ltd', 'plc', 'net', 'sch', 'nhs', 'police', 'gov', 'ac', 'mod']),
+  cn: new Set(['com', 'net', 'org', 'gov', 'edu', 'ac', 'mil', 'bj', 'sh', 'gd', 'zj', 'js', 'hk', 'tw', 'mo']),
+  jp: new Set(['co', 'ne', 'or', 'go', 'ac', 'ad', 'ed', 'gr', 'lg']),
+  hk: new Set(['com', 'edu', 'gov', 'idv', 'net', 'org']),
+  tw: new Set(['com', 'edu', 'gov', 'idv', 'net', 'org', 'ebiz', 'game', 'club']),
+  sg: new Set(['com', 'net', 'org', 'gov', 'edu', 'per']),
+  nz: new Set(['co', 'net', 'org', 'govt', 'ac', 'school', 'geek', 'gen', 'kiwi', 'maori', 'mil', 'iwi']),
+  za: new Set(['co', 'org', 'net', 'gov', 'ac', 'edu', 'law', 'mil', 'nom', 'web']),
+  in: new Set(['co', 'net', 'org', 'gen', 'firm', 'ind', 'nic', 'ac', 'edu', 'res', 'gov', 'mil']),
+  br: new Set(['com', 'net', 'org', 'gov', 'edu', 'art', 'blog', 'dev', 'eco', 'emp', 'ind', 'inf', 'mil', 'rec', 'srv', 'tmp', 'tv']),
+  kr: new Set(['co', 'ne', 'or', 're', 'pe', 'go', 'mil', 'ac', 'hs', 'ms', 'es', 'sc', 'kg']),
+  id: new Set(['co', 'or', 'ac', 'sch', 'go', 'mil', 'net', 'web', 'my', 'biz', 'ponpes']),
+  my: new Set(['com', 'net', 'org', 'gov', 'edu', 'mil', 'name']),
+  th: new Set(['co', 'in', 'ac', 'go', 'mi', 'or', 'net']),
+  vn: new Set(['com', 'biz', 'edu', 'gov', 'net', 'org', 'int', 'ac', 'pro', 'info', 'health', 'name']),
+  ph: new Set(['com', 'net', 'org', 'gov', 'edu', 'mil', 'ngo', 'i']),
+  il: new Set(['co', 'org', 'net', 'ac', 'gov', 'muni', 'idf', 'k12']),
+  tr: new Set(['com', 'net', 'org', 'gov', 'edu', 'gen', 'biz', 'info', 'web', 'av', 'dr', 'pol', 'bel', 'tsk', 'k12', 'name', 'bbs', 'tel']),
+  mx: new Set(['com', 'org', 'gob', 'edu', 'net']),
+  ar: new Set(['com', 'net', 'org', 'gob', 'gov', 'edu', 'int', 'mil', 'tur', 'musica', 'senasa', 'coop', 'mutual']),
+  co: new Set(['com', 'net', 'org', 'edu', 'gov', 'mil', 'nom']),
+  pe: new Set(['com', 'net', 'org', 'edu', 'gob', 'mil', 'nom']),
+  ua: new Set(['com', 'net', 'org', 'gov', 'edu', 'in', 'kiev', 'kyiv']),
+  pl: new Set(['com', 'net', 'org', 'gov', 'edu', 'info', 'biz', 'waw', 'krakow']),
+  ru: new Set(['com', 'net', 'org', 'pp', 'spb', 'msk']),
+  fr: new Set(['asso', 'com', 'gouv', 'nom', 'prd', 'presse', 'tm']),
+  at: new Set(['co', 'or', 'gv', 'ac', 'priv']),
+  es: new Set(['com', 'nom', 'org', 'gob', 'edu']),
+  ng: new Set(['com', 'org', 'gov', 'edu', 'net', 'sch', 'name', 'mobi', 'mil', 'i']),
+  ke: new Set(['co', 'or', 'ne', 'go', 'ac', 'sc', 'me', 'mobi', 'info']),
+  eg: new Set(['com', 'edu', 'eun', 'gov', 'mil', 'name', 'net', 'org', 'sci']),
+  pk: new Set(['com', 'net', 'edu', 'org', 'fam', 'biz', 'web', 'gov', 'gob', 'gok', 'gon', 'gop', 'gos']),
+  bd: new Set(['com', 'edu', 'ac', 'net', 'gov', 'org', 'mil', 'info', 'tv', 'sch']),
+}
+
+const GENERIC_CCTLD_SECOND_LEVEL_SUFFIXES = new Set([
   'co',
   'com',
   'net',
   'org',
   'edu',
   'gov',
+  'gob',
   'ac',
   'mil',
-  'or',
-  'ne',
-  'gr',
 ])
+
+function isTwoLevelPublicSuffix(secondLast: string, last: string): boolean {
+  if (last.length !== 2) return false
+  const exact = COMMON_CCTLD_SECOND_LEVEL_PUBLIC_SUFFIXES[last]
+  if (exact) {
+    return exact.has(secondLast)
+  }
+  return GENERIC_CCTLD_SECOND_LEVEL_SUFFIXES.has(secondLast)
+}
 
 export function extractSubsiteDnsHostPrefix(fqdn: string): string {
   const clean = (fqdn || '').trim().toLowerCase().replace(/\.$/, '')
@@ -33,8 +77,7 @@ export function extractSubsiteDnsHostPrefix(fqdn: string): string {
   if (labels.length <= 2) return '@'
   const last = labels[labels.length - 1]
   const secondLast = labels[labels.length - 2]
-  const rootLabelCount =
-    last.length === 2 && MULTI_LEVEL_PUBLIC_SUFFIX_SLDS.has(secondLast) && labels.length >= 3 ? 3 : 2
+  const rootLabelCount = isTwoLevelPublicSuffix(secondLast, last) && labels.length >= 3 ? 3 : 2
   if (labels.length <= rootLabelCount) return '@'
   return labels.slice(0, labels.length - rootLabelCount).join('.')
 }
@@ -49,10 +92,11 @@ export function defaultDnsHostModeForProvider(provider: SubsiteDnsProvider): Sub
   return provider === 'cloudflare' ? 'full' : 'prefix'
 }
 
-export function domainWizardStepForState(dom: SubsiteDomain): 2 | 3 | 4 {
+export function domainWizardStepForState(dom: SubsiteDomain, cnameConfirmed = false): 2 | 3 | 4 {
   if (dom.status === 'pending') return 2
   if (dom.status === 'dns_verified') return 3
-  return 4
+  if (dom.status === 'active' && dom.cert_status === 'active') return 4
+  return cnameConfirmed ? 4 : 3
 }
 
 export function domainNeedsOnboardingWizard(dom: SubsiteDomain): boolean {

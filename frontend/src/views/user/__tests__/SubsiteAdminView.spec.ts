@@ -488,13 +488,130 @@ describe('SubsiteAdminView', () => {
     expect(apiMock.checkDomainCNAME).toHaveBeenCalledWith(204)
     expect(wrapper.find('[data-testid="wizard-cname-check-result"]').exists()).toBe(true)
 
-    // Resume active + pending_cert domain 205 -> Step 4 + direct visit link + check-https
+    // Resume active + pending_cert domain 205 -> keeps Step 3 CNAME reachable, advances to Step 4 HTTPS, and supports Back to Step 3
     await wrapper.get('[data-testid="resume-domain-205"]').trigger('click')
+    expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-auto-activated-badge"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="wizard-next-https-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="domain-wizard-step-4"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-step4-back-btn"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="wizard-visit-https-link"]').attributes('href')).toBe('https://edge.partner.example.test')
     await wrapper.get('[data-testid="wizard-check-https-btn"]').trigger('click')
     await flushPromises()
     expect(apiMock.checkDomainHTTPS).toHaveBeenCalledWith(205)
+    wrapper.unmount()
+  })
+
+  it('preserves edited drafts after going Back, guards against late verify responses, and keeps CNAME step on auto-approve', async () => {
+    const { extractSubsiteDnsHostPrefix } = await import('@/utils/subsiteFormat')
+    expect(extractSubsiteDnsHostPrefix('api.example.id.au')).toBe('api')
+    expect(extractSubsiteDnsHostPrefix('_kedaya-verify.api.example.id.au')).toBe('_kedaya-verify.api')
+    expect(extractSubsiteDnsHostPrefix('example.id.au')).toBe('@')
+
+    apiMock.listDomains.mockResolvedValue({
+      items: [
+        {
+          id: 301,
+          subsite_id: 101,
+          domain: 'a.partner.example.test',
+          verify_token: 'tok-301',
+          cert_status: 'pending_dns',
+          is_primary: false,
+          status: 'pending',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 302,
+          subsite_id: 101,
+          domain: 'b.partner.example.test',
+          verify_token: 'tok-302',
+          cert_status: 'pending_dns',
+          is_primary: false,
+          status: 'pending',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      cname_target: 'cname.example.test',
+    })
+
+    let resolveVerifyA!: (val: unknown) => void
+    apiMock.verifyDomainDNS.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveVerifyA = resolve
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
+
+    // Start verifying domain 301 (pending), then switch wizard selection to domain 302 before 301 resolves
+    expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
+    const verifyClick = wrapper.get('[data-testid="wizard-verify-txt-btn"]').trigger('click')
+    await wrapper.get('[data-testid="resume-domain-302"]').trigger('click')
+    resolveVerifyA({
+      verified: true,
+      domain: { id: 301, status: 'active', cert_status: 'pending_cert' },
+    })
+    await verifyClick
+    await flushPromises()
+    // Wizard must stay on domain 302 (Step 2) instead of snapping back to 301
+    expect(wrapper.get('[data-testid="wizard-txt-host"]').text()).toContain('b.partner.example.test')
+
+    // Auto-approved TXT verification for currently selected 302 advances to Step 3 (CNAME), not skipping to Step 4
+    apiMock.verifyDomainDNS.mockResolvedValueOnce({
+      verified: true,
+      domain: { id: 302, status: 'active', cert_status: 'pending_cert' },
+    })
+    apiMock.listDomains.mockResolvedValueOnce({
+      items: [
+        {
+          id: 301,
+          subsite_id: 101,
+          domain: 'a.partner.example.test',
+          verify_token: 'tok-301',
+          cert_status: 'pending_dns',
+          is_primary: false,
+          status: 'pending',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 302,
+          subsite_id: 101,
+          domain: 'b.partner.example.test',
+          verify_token: 'tok-302',
+          cert_status: 'pending_cert',
+          is_primary: false,
+          status: 'active',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      cname_target: 'cname.example.test',
+    })
+    await wrapper.get('[data-testid="wizard-verify-txt-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+
+    // Going Back to Step 1 and editing domain name clears activeDomainId in saved draft
+    await wrapper.get('[data-testid="resume-domain-301"]').trigger('click')
+    const backBtn = wrapper
+      .findAll('[data-testid="domain-wizard-step-2"] button')
+      .find((b) => b.text().includes('subsiteAdmin.domains.backStep'))
+    expect(backBtn).toBeTruthy()
+    await backBtn!.trigger('click')
+    await wrapper.get('[data-testid="add-domain-input"]').setValue('edited-new.example.test')
+    await flushPromises()
+
+    const saved = JSON.parse(localStorage.getItem('subsite_domain_wizard_draft:101') || '{}') as {
+      domain?: string
+      activeDomainId?: number | null
+    }
+    expect(saved.domain).toBe('edited-new.example.test')
+    expect(saved.activeDomainId).toBeNull()
     wrapper.unmount()
   })
 

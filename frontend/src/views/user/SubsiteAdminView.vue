@@ -655,6 +655,15 @@
                   <UBadge color="success" variant="subtle" size="xs" data-testid="wizard-txt-verified-badge">
                     {{ t('subsiteAdmin.domains.txtVerifiedBadge') }}
                   </UBadge>
+                  <UBadge
+                    v-if="activeWizardDomain.status === 'active'"
+                    color="primary"
+                    variant="subtle"
+                    size="xs"
+                    data-testid="wizard-auto-activated-badge"
+                  >
+                    {{ t('subsiteAdmin.domains.domainStatus.active') }}
+                  </UBadge>
                 </div>
                 <div class="inline-flex items-center gap-1 rounded-lg bg-elevated p-0.5 ring-1 ring-inset ring-default">
                   <UButton
@@ -816,13 +825,24 @@
                   :label="t('subsiteAdmin.domains.backStep')"
                   @click="wizardStep = 2"
                 />
-                <UButton
-                  color="primary"
-                  :loading="checkingCnameDomainId === activeWizardDomain.id"
-                  :label="t('subsiteAdmin.domains.checkCname')"
-                  data-testid="wizard-check-cname-btn"
-                  @click="handleCheckCname(activeWizardDomain)"
-                />
+                <div class="flex flex-wrap items-center gap-2">
+                  <UButton
+                    :color="activeWizardDomain.status === 'active' && cnameCheckResults[activeWizardDomain.id]?.matched ? 'neutral' : 'primary'"
+                    :variant="activeWizardDomain.status === 'active' && cnameCheckResults[activeWizardDomain.id]?.matched ? 'outline' : 'solid'"
+                    :loading="checkingCnameDomainId === activeWizardDomain.id"
+                    :label="t('subsiteAdmin.domains.checkCname')"
+                    data-testid="wizard-check-cname-btn"
+                    @click="handleCheckCname(activeWizardDomain)"
+                  />
+                  <UButton
+                    v-if="activeWizardDomain.status === 'active'"
+                    color="primary"
+                    :variant="cnameCheckResults[activeWizardDomain.id]?.matched ? 'solid' : 'soft'"
+                    :label="t('subsiteAdmin.domains.nextCheckHttps')"
+                    data-testid="wizard-next-https-btn"
+                    @click="confirmCnameAndAdvance(activeWizardDomain.id)"
+                  />
+                </div>
               </div>
             </div>
 
@@ -838,6 +858,15 @@
 
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex flex-wrap items-center gap-2">
+                  <UButton
+                    v-if="activeWizardDomain.cert_status !== 'active'"
+                    size="sm"
+                    color="neutral"
+                    variant="ghost"
+                    :label="t('subsiteAdmin.domains.backStep')"
+                    data-testid="wizard-step4-back-btn"
+                    @click="wizardStep = 3"
+                  />
                   <a
                     :href="`https://${activeWizardDomain.domain}`"
                     target="_blank"
@@ -2891,6 +2920,48 @@ function providerMapStorageKey(subsiteId: number): string {
   return `subsite_domain_provider:${subsiteId}`
 }
 
+function cnameConfirmedStorageKey(subsiteId: number): string {
+  return `subsite_domain_cname_ok:${subsiteId}`
+}
+
+function readCnameConfirmedMap(subsiteId: number): Record<number, boolean> {
+  try {
+    if (typeof localStorage === 'undefined') return {}
+    const raw = localStorage.getItem(cnameConfirmedStorageKey(subsiteId))
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, boolean>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveCnameConfirmed(subsiteId: number, domainId: number) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const map = readCnameConfirmedMap(subsiteId)
+    map[domainId] = true
+    localStorage.setItem(cnameConfirmedStorageKey(subsiteId), JSON.stringify(map))
+  } catch {
+    // ignore
+  }
+}
+
+function isDomainCnameConfirmed(domainId: number): boolean {
+  if (cnameCheckResults[domainId]?.matched) return true
+  const subsiteId = overview.value?.subsite.id
+  if (!subsiteId) return false
+  return Boolean(readCnameConfirmedMap(subsiteId)[domainId])
+}
+
+function confirmCnameAndAdvance(domainId: number) {
+  const subsiteId = overview.value?.subsite.id
+  if (subsiteId) {
+    saveCnameConfirmed(subsiteId, domainId)
+  }
+  wizardStep.value = 4
+}
+
 function readDomainDraft(subsiteId: number): SubsiteDomainDraft | null {
   try {
     if (typeof localStorage === 'undefined') return null
@@ -3058,7 +3129,7 @@ function resumeDomainInWizard(dom: SubsiteDomain) {
       dnsHostMode.value = defaultDnsHostModeForProvider(wizardProvider.value)
     }
   }
-  wizardStep.value = domainWizardStepForState(dom)
+  wizardStep.value = domainWizardStepForState(dom, isDomainCnameConfirmed(dom.id))
   pendingDraftBanner.value = null
   hydratingDraft.value = false
 }
@@ -3097,7 +3168,8 @@ function syncWizardStateWithServerDomains() {
         newDomainPrimary.value = matched.is_primary
         wizardProvider.value = providerMap[matched.id] || draft.provider
         dnsHostMode.value = defaultDnsHostModeForProvider(wizardProvider.value)
-        wizardStep.value = domainWizardStepForState(matched)
+        const cnameOk = isDomainCnameConfirmed(matched.id) || (matched.status === 'active' && draft.step === 4)
+        wizardStep.value = domainWizardStepForState(matched, cnameOk)
         return
       }
       if (matched && matched.status === 'active' && matched.cert_status === 'active') {
@@ -3117,12 +3189,20 @@ function syncWizardStateWithServerDomains() {
         wizardProvider.value = providerMap[inProgress.id]
         dnsHostMode.value = defaultDnsHostModeForProvider(wizardProvider.value)
       }
-      wizardStep.value = domainWizardStepForState(inProgress)
+      wizardStep.value = domainWizardStepForState(inProgress, isDomainCnameConfirmed(inProgress.id))
     }
   } finally {
     hydratingDraft.value = false
   }
 }
+
+watch(newDomainInput, (val) => {
+  if (hydratingDraft.value || activeWizardDomainId.value == null) return
+  const activeDom = activeWizardDomain.value
+  if (activeDom && val.trim().toLowerCase() !== activeDom.domain.toLowerCase()) {
+    activeWizardDomainId.value = null
+  }
+})
 
 watch(
   [newDomainInput, newDomainPrimary, wizardProvider, wizardStep, activeWizardDomainId],
@@ -3179,13 +3259,16 @@ async function handleAddDomain() {
 }
 
 async function handleVerifyDomain(dom: SubsiteDomain) {
-  verifyingDomainId.value = dom.id
+  const targetDomainId = dom.id
+  verifyingDomainId.value = targetDomainId
   try {
-    const res = await subsiteAdminAPI.verifyDomainDNS(dom.id)
+    const res = await subsiteAdminAPI.verifyDomainDNS(targetDomainId)
     if (res.verified) {
       appStore.showSuccess(res.message || t('subsiteAdmin.domains.verifySuccess'))
-      activeWizardDomainId.value = dom.id
-      wizardStep.value = res.domain?.status === 'active' ? 4 : 3
+      if (activeWizardDomainId.value === targetDomainId || activeWizardDomainId.value === null) {
+        activeWizardDomainId.value = targetDomainId
+        wizardStep.value = res.domain?.cert_status === 'active' ? 4 : 3
+      }
     } else {
       appStore.showWarning(res.message || t('subsiteAdmin.domains.verifyPending'))
     }
@@ -3193,7 +3276,9 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
   } finally {
-    verifyingDomainId.value = null
+    if (verifyingDomainId.value === targetDomainId) {
+      verifyingDomainId.value = null
+    }
   }
 }
 
@@ -3203,6 +3288,9 @@ async function handleCheckCname(dom: SubsiteDomain) {
     const res = await subsiteAdminAPI.checkDomainCNAME(dom.id)
     cnameCheckResults[dom.id] = res
     if (res.matched) {
+      if (overview.value?.subsite.id) {
+        saveCnameConfirmed(overview.value.subsite.id, dom.id)
+      }
       appStore.showSuccess(res.message || t('subsiteAdmin.domains.cnameMatched', { resolved: res.resolved_cname }))
     } else if (!res.target_configured) {
       appStore.showWarning(res.message || t('subsiteAdmin.domains.cnameUnsetHint'))

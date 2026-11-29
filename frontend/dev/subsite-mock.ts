@@ -45,6 +45,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     cname_target: effectiveCnameTarget(),
     db_cname_target: dbCnameTarget,
     env_cname_target: envCnameTarget,
+    awaiting_domains_count: subsites.reduce(
+      (sum, item) => sum + item.domains.filter((d) => d.status === 'dns_verified').length,
+      0,
+    ),
   })
 
   const subsites: AdminSubsiteItem[] = [
@@ -603,9 +607,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const dom = s.domains.find((d) => d.id === Number(verifyDom[1]))
         if (!dom) throw new PreviewError(404, '域名不存在')
         dom.dns_verified_at = new Date().toISOString()
-        if (s.auto_approve_domains && s.status === 'active') {
+        if (dom.status === 'active' || (s.auto_approve_domains && s.status === 'active')) {
           dom.status = 'active'
-          dom.cert_status = 'pending_cert'
+          dom.cert_status = dom.cert_status === 'active' ? 'active' : 'pending_cert'
         } else {
           dom.status = 'dns_verified'
           dom.cert_status = 'pending_dns'
@@ -1002,8 +1006,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (method === 'GET') {
           const status = query.get('status') || ''
           const search = (query.get('search') || '').trim().toLowerCase()
+          const awaitingOnly = query.get('awaiting_domains') === 'true' || query.get('awaiting_domains') === '1'
           const filtered = subsites.filter((item) => {
             if (status && item.status !== status) return false
+            if (awaitingOnly && !item.domains.some((d) => d.status === 'dns_verified')) return false
             if (search) {
               const haystack = `${item.id} ${item.site_name} ${item.owner_email || ''} ${item.domains.map((d) => d.domain).join(' ')}`.toLowerCase()
               if (!haystack.includes(search)) return false

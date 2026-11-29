@@ -145,7 +145,7 @@
               />
             </div>
             <UButton
-              v-if="awaitingDomainsCount > 0"
+              v-if="awaitingDomainsCount > 0 || awaitingDomainsOnly"
               size="sm"
               :color="awaitingDomainsOnly ? 'primary' : 'neutral'"
               :variant="awaitingDomainsOnly ? 'solid' : 'soft'"
@@ -153,7 +153,7 @@
               class="shrink-0 justify-center"
               :label="t('admin.subsites.filters.awaitingDomainsOnly', { count: awaitingDomainsCount })"
               data-testid="filter-awaiting-domains"
-              @click="awaitingDomainsOnly = !awaitingDomainsOnly"
+              @click="toggleAwaitingDomainsFilter"
             />
             <UButton
               color="neutral"
@@ -1060,6 +1060,7 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   cname_target: '',
   db_cname_target: '',
   env_cname_target: '',
+  awaiting_domains_count: undefined,
 })
 
 async function loadSubsiteConfig() {
@@ -1068,6 +1069,8 @@ async function loadSubsiteConfig() {
     cnameConfig.cname_target = cfg.cname_target || ''
     cnameConfig.db_cname_target = cfg.db_cname_target || ''
     cnameConfig.env_cname_target = cfg.env_cname_target || ''
+    cnameConfig.awaiting_domains_count =
+      typeof cfg.awaiting_domains_count === 'number' ? cfg.awaiting_domains_count : undefined
     cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
     cnameConfigLoaded.value = true
   } catch (error) {
@@ -1092,6 +1095,9 @@ async function handleSaveCnameConfig() {
     cnameConfig.cname_target = cfg.cname_target || ''
     cnameConfig.db_cname_target = cfg.db_cname_target || ''
     cnameConfig.env_cname_target = cfg.env_cname_target || ''
+    if (typeof cfg.awaiting_domains_count === 'number') {
+      cnameConfig.awaiting_domains_count = cfg.awaiting_domains_count
+    }
     cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
     appStore.showSuccess(t('admin.subsites.cnameConfig.saveSuccess'))
     await loadSubsites()
@@ -1114,20 +1120,26 @@ const pendingSubsitesCount = computed(() => subsites.value.filter((s) => s.statu
 const activeDomainsCount = computed(() =>
   subsites.value.reduce((sum, s) => sum + (s.domains || []).filter((d) => d.status === 'active').length, 0),
 )
-const awaitingDomainsCount = computed(() =>
-  subsites.value.reduce(
+const awaitingDomainsCount = computed(() => {
+  if (typeof cnameConfig.awaiting_domains_count === 'number') {
+    return cnameConfig.awaiting_domains_count
+  }
+  return subsites.value.reduce(
     (sum, s) =>
       sum +
       (typeof s.dns_verified_domains_count === 'number'
         ? s.dns_verified_domains_count
         : (s.domains || []).filter((d) => d.status === 'dns_verified').length),
     0,
-  ),
-)
-const displayedSubsites = computed(() => {
-  if (!awaitingDomainsOnly.value) return subsites.value
-  return subsites.value.filter((s) => (s.domains || []).some((d) => d.status === 'dns_verified'))
+  )
 })
+const displayedSubsites = computed(() => subsites.value)
+
+function toggleAwaitingDomainsFilter() {
+  awaitingDomainsOnly.value = !awaitingDomainsOnly.value
+  subsitesQuery.page = 1
+  void loadSubsites()
+}
 
 function sortedDomains(list: SubsiteDomain[] | undefined): SubsiteDomain[] {
   if (!list?.length) return []
@@ -1146,6 +1158,7 @@ async function loadSubsites() {
       page_size: subsitesQuery.page_size,
       ...(search ? { search } : {}),
       ...(subsitesQuery.status ? { status: subsitesQuery.status } : {}),
+      ...(awaitingDomainsOnly.value ? { awaiting_domains: true } : {}),
     })
     subsites.value = res.items || []
     subsitesTotal.value = res.total ?? subsites.value.length
@@ -1324,7 +1337,7 @@ async function handleActivateDomain(subsiteId: number, dom: SubsiteDomain) {
   try {
     await subsitesAPI.activateDomain(subsiteId, dom.id)
     appStore.showSuccess(t('admin.subsites.domainsDialog.activateSuccess'))
-    await loadSubsites()
+    await Promise.all([loadSubsites(), loadSubsiteConfig()])
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
   } finally {
@@ -1337,7 +1350,7 @@ async function handleDisableDomain(subsiteId: number, dom: SubsiteDomain) {
   try {
     await subsitesAPI.disableDomain(subsiteId, dom.id)
     appStore.showSuccess(t('admin.subsites.domainsDialog.disableSuccess'))
-    await loadSubsites()
+    await Promise.all([loadSubsites(), loadSubsiteConfig()])
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
   } finally {
@@ -1352,7 +1365,7 @@ async function confirmDeleteDomain() {
   try {
     await subsitesAPI.deleteDomain(target.subsiteId, target.domain.id)
     appStore.showSuccess(t('admin.subsites.domainsDialog.deleteSuccess'))
-    await loadSubsites()
+    await Promise.all([loadSubsites(), loadSubsiteConfig()])
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
   }

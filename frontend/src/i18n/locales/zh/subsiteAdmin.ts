@@ -120,6 +120,7 @@ export default {
       other: '若控制台自动补全根域名请用「主机前缀」，否则切为「完整域名」。'
     },
     nextGenerateTxt: '下一步 · 生成记录',
+    nextCheckHttps: '下一步 · 检测 HTTPS',
     backStep: '上一步',
     newDomainReset: '绑定其他域名',
     resumeConfig: '继续配置',

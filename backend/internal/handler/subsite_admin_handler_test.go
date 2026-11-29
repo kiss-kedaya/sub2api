@@ -140,6 +140,34 @@ func (r *fakeConsoleSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domai
 	return nil
 }
 
+func (r *fakeConsoleSubsiteRepo) UpdateDomainCertStatusIfActive(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[domainID]; ok {
+		if d.Status != service.SubsiteDomainStatusActive {
+			return false, nil
+		}
+		t := checkedAt
+		d.CertStatus = certStatus
+		d.CertLastError = lastError
+		d.CertCheckedAt = &t
+		return true, nil
+	}
+	return false, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) CountDomainsByStatus(_ context.Context, status string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, d := range r.domains {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (r *fakeConsoleSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

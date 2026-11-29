@@ -68,9 +68,10 @@ type adminSubsiteItemDTO struct {
 }
 
 type adminSubsiteConfigDTO struct {
-	CnameTarget    string `json:"cname_target"`
-	DBCnameTarget  string `json:"db_cname_target"`
-	EnvCnameTarget string `json:"env_cname_target"`
+	CnameTarget          string `json:"cname_target"`
+	DBCnameTarget        string `json:"db_cname_target"`
+	EnvCnameTarget       string `json:"env_cname_target"`
+	AwaitingDomainsCount int64  `json:"awaiting_domains_count"`
 }
 
 type adminDistributableGroupDTO struct {
@@ -152,11 +153,15 @@ func toAdminSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) adminS
 	}
 }
 
-func (h *SubsiteHandler) toAdminSubsiteItemDTO(ctx context.Context, v service.AdminSubsiteDetailView) adminSubsiteItemDTO {
-	cnameTarget := ""
-	if h != nil && h.consoleSvc != nil && h.consoleSvc.SubsiteService() != nil {
-		cnameTarget, _, _ = h.consoleSvc.SubsiteService().ResolveCnameTarget(ctx)
+func (h *SubsiteHandler) resolveCnameTarget(ctx context.Context) string {
+	if h == nil || h.consoleSvc == nil || h.consoleSvc.SubsiteService() == nil {
+		return ""
 	}
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(ctx)
+	return cnameTarget
+}
+
+func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView, cnameTarget string) adminSubsiteItemDTO {
 	domains := make([]adminSubsiteDomainDTO, 0, len(v.Domains))
 	dnsVerifiedCount := 0
 	for _, dom := range v.Domains {
@@ -248,11 +253,17 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
 		return
 	}
-	effective, dbVal, envVal := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	effective, dbVal, envVal, err := h.consoleSvc.SubsiteService().ResolveCnameTargetStrict(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	awaitingCount, _ := h.consoleSvc.SubsiteService().CountAwaitingDomains(c.Request.Context())
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:    effective,
-		DBCnameTarget:  dbVal,
-		EnvCnameTarget: envVal,
+		CnameTarget:          effective,
+		DBCnameTarget:        dbVal,
+		EnvCnameTarget:       envVal,
+		AwaitingDomainsCount: awaitingCount,
 	})
 }
 
@@ -278,10 +289,12 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	awaitingCount, _ := h.consoleSvc.SubsiteService().CountAwaitingDomains(c.Request.Context())
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:    effective,
-		DBCnameTarget:  dbVal,
-		EnvCnameTarget: envVal,
+		CnameTarget:          effective,
+		DBCnameTarget:        dbVal,
+		EnvCnameTarget:       envVal,
+		AwaitingDomainsCount: awaitingCount,
 	})
 }
 
@@ -292,18 +305,22 @@ func (h *SubsiteHandler) List(c *gin.Context) {
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
+	awaitingRaw := strings.TrimSpace(c.Query("awaiting_domains"))
+	awaitingOnly := strings.EqualFold(awaitingRaw, "true") || awaitingRaw == "1"
 	views, pageRes, err := h.consoleSvc.AdminListSubsites(c.Request.Context(), service.SubsiteListFilter{
-		Status:           strings.TrimSpace(c.Query("status")),
-		Search:           strings.TrimSpace(c.Query("search")),
-		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
+		Status:              strings.TrimSpace(c.Query("status")),
+		Search:              strings.TrimSpace(c.Query("search")),
+		AwaitingDomainsOnly: awaitingOnly,
+		PaginationParams:    pagination.PaginationParams{Page: page, PageSize: pageSize},
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
+	cnameTarget := h.resolveCnameTarget(c.Request.Context())
 	out := make([]adminSubsiteItemDTO, 0, len(views))
 	for _, v := range views {
-		out = append(out, h.toAdminSubsiteItemDTO(c.Request.Context(), v))
+		out = append(out, h.toAdminSubsiteItemDTO(v, cnameTarget))
 	}
 	var total int64
 	if pageRes != nil {
@@ -327,7 +344,7 @@ func (h *SubsiteHandler) Get(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
+	response.Success(c, h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())))
 }
 
 // Create POST /api/v1/admin/subsites
@@ -366,7 +383,7 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		"site_name":     view.Subsite.SiteName,
 		"rebate_mode":   view.Subsite.RebateMode,
 	}, ip.GetClientIP(c))
-	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
+	response.Success(c, h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())))
 }
 
 // Approve POST /api/v1/admin/subsites/:id/approve
@@ -396,7 +413,7 @@ func (h *SubsiteHandler) Approve(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
+	response.Success(c, h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())))
 }
 
 // Suspend POST /api/v1/admin/subsites/:id/suspend
@@ -429,7 +446,7 @@ func (h *SubsiteHandler) Suspend(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
+	response.Success(c, h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())))
 }
 
 // Resume POST /api/v1/admin/subsites/:id/resume
@@ -455,7 +472,7 @@ func (h *SubsiteHandler) Resume(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), id, actorID, "admin.subsite.resume", "subsite", strconv.FormatInt(id, 10), map[string]any{
 		"reason": req.Reason,
 	}, ip.GetClientIP(c))
-	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
+	response.Success(c, h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())))
 }
 
 // Close POST /api/v1/admin/subsites/:id/close
@@ -486,7 +503,7 @@ func (h *SubsiteHandler) Close(c *gin.Context) {
 		"reason":                req.Reason,
 		"user_migration_policy": req.UserMigrationPolicy,
 	}, ip.GetClientIP(c))
-	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
+	response.Success(c, h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())))
 }
 
 // UpdatePolicy PUT /api/v1/admin/subsites/:id/policy
@@ -532,7 +549,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
+	response.Success(c, h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())))
 }
 
 // ActivateDomain POST /api/v1/admin/subsites/:id/domains/:domain_id/activate

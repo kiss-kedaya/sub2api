@@ -215,6 +215,36 @@ func (r *advSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int6
 	return ErrSubsiteDomainNotFound
 }
 
+func (r *advSubsiteRepo) UpdateDomainCertStatusIfActive(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domains {
+		if d.ID == domainID {
+			if d.Status != SubsiteDomainStatusActive {
+				return false, nil
+			}
+			d.CertStatus = certStatus
+			d.CertLastError = lastError
+			t := checkedAt
+			d.CertCheckedAt = &t
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *advSubsiteRepo) CountDomainsByStatus(_ context.Context, status string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, d := range r.domains {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (r *advSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

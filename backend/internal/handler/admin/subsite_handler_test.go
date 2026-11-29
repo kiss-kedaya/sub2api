@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -77,6 +78,21 @@ func (r *fakeAdminSubsiteRepo) ListSubsites(_ context.Context, filter service.Su
 	defer r.mu.Unlock()
 	out := make([]service.Subsite, 0, len(r.subsites))
 	for _, s := range r.subsites {
+		if filter.Status != "" && s.Status != filter.Status {
+			continue
+		}
+		if filter.AwaitingDomainsOnly {
+			hasAwaiting := false
+			for _, d := range r.domains {
+				if d.SubsiteID == s.ID && d.Status == service.SubsiteDomainStatusDNSVerified {
+					hasAwaiting = true
+					break
+				}
+			}
+			if !hasAwaiting {
+				continue
+			}
+		}
 		out = append(out, *s)
 	}
 	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: filter.Page, PageSize: filter.PageSize, Pages: 1}, nil
@@ -126,6 +142,34 @@ func (r *fakeAdminSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainI
 		return nil
 	}
 	return service.ErrSubsiteDomainNotFound
+}
+
+func (r *fakeAdminSubsiteRepo) UpdateDomainCertStatusIfActive(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[domainID]; ok {
+		if d.Status != service.SubsiteDomainStatusActive {
+			return false, nil
+		}
+		t := checkedAt
+		d.CertStatus = certStatus
+		d.CertLastError = lastError
+		d.CertCheckedAt = &t
+		return true, nil
+	}
+	return false, nil
+}
+
+func (r *fakeAdminSubsiteRepo) CountDomainsByStatus(_ context.Context, status string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, d := range r.domains {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (r *fakeAdminSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
@@ -357,13 +401,17 @@ func TestAdminSubsiteHandler_CreateCloseAndDistributableGroups(t *testing.T) {
 
 type fakeAdminSettingRepo struct {
 	service.SettingRepository
-	mu     sync.Mutex
-	values map[string]string
+	mu      sync.Mutex
+	values  map[string]string
+	readErr error
 }
 
 func (r *fakeAdminSettingRepo) GetValue(_ context.Context, key string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.readErr != nil {
+		return "", r.readErr
+	}
 	if v, ok := r.values[key]; ok {
 		return v, nil
 	}
@@ -483,4 +531,29 @@ func TestAdminSubsiteHandler_ConfigListCountAndActivateDomain(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"status":"active"`)
 	require.Contains(t, w.Body.String(), `"cert_status":"pending_cert"`)
+
+	// 6. Server-side awaiting_domains filter and GetConfig awaiting_domains_count
+	repo.subsites[2] = &service.Subsite{ID: 2, OwnerUserID: 89, Status: service.SubsiteStatusActive, SiteName: "Gamma"}
+	repo.wallets[2] = service.SubsiteWallet{SubsiteID: 2}
+	repo.domains[12] = &service.SubsiteDomain{ID: 12, SubsiteID: 2, Domain: "gamma.example.test", Status: service.SubsiteDomainStatusDNSVerified, CertStatus: service.SubsiteCertStatusPendingDNS, DNSVerifiedAt: &verifiedAt}
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"awaiting_domains_count":1`)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites?awaiting_domains=true", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"site_name":"Gamma"`)
+	require.NotContains(t, w.Body.String(), `"site_name":"Beta"`)
+
+	// 7. GetConfig returns error instead of HTTP 200 empty db_cname_target when settings store fails
+	subsiteSvc.InvalidateLocalCaches()
+	settingRepo.mu.Lock()
+	settingRepo.readErr = errors.New("db timeout")
+	settingRepo.mu.Unlock()
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.NotEqual(t, http.StatusOK, w.Code)
 }

@@ -709,6 +709,17 @@ describe('local custom usage fixtures', () => {
         expect.objectContaining({ id: 102, dns_verified_domains_count: 1 }),
       ]),
     })
+    expect(api.handle('GET', '/api/v1/admin/subsites/config', query())).toMatchObject({
+      awaiting_domains_count: 3,
+    })
+    expect(api.handle('GET', '/api/v1/admin/subsites', query('awaiting_domains=true'))).toMatchObject({
+      total: 2,
+    })
+    // Re-verifying an already active domain preserves active status and active cert_status even with auto_approve_domains=false
+    expect(api.handle('POST', '/api/v1/subsite-admin/domains/201/verify-dns', query(), {})).toMatchObject({
+      verified: true,
+      domain: { id: 201, status: 'active', cert_status: 'active' },
+    })
     api.handle('PUT', '/api/v1/admin/subsites/101/policy', query(), {
       rebate_mode: 'spread_only',
       max_markup_ratio: 3,
