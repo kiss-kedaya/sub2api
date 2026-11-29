@@ -426,6 +426,7 @@ export interface Announcement {
 
 export interface UserAnnouncement {
   id: number
+  subsite_id?: number | null
   title: string
   content: string
   notify_mode: AnnouncementNotifyMode
@@ -841,7 +842,7 @@ export interface ApiKey {
   route_mode?: 'none' | 'single' | 'smart'
   route_group_count?: number
   is_smart_routing?: boolean
-  status: 'active' | 'inactive' | 'quota_exhausted' | 'expired'
+  status: 'active' | 'inactive' | 'disabled' | 'quota_exhausted' | 'expired'
   ip_whitelist: string[]
   ip_blacklist: string[]
   last_used_at: string | null

@@ -688,3 +688,454 @@ type refundQueryProviderTestDouble struct {
 func (p *refundQueryProviderTestDouble) QueryRefund(context.Context, payment.RefundQueryRequest) (*payment.RefundResponse, error) {
 	return p.refundResponse, nil
 }
+
+type cumulativeAffiliateReversalStub struct {
+	*paymentFulfillmentAffiliateRepoStub
+	inviterID       int64
+	accrued         float64
+	alreadyReversed float64
+	ratios          []float64
+	forceZero       bool
+}
+
+func (r *cumulativeAffiliateReversalStub) ReverseQuotaForOrderDetailed(_ context.Context, _ int64, ratio float64) (AffiliateRebateReversalDetail, error) {
+	r.ratios = append(r.ratios, ratio)
+	detail := AffiliateRebateReversalDetail{
+		InviterID:       r.inviterID,
+		Accrued:         r.accrued,
+		AlreadyReversed: r.alreadyReversed,
+	}
+	if r.forceZero {
+		return detail, nil
+	}
+	target := r.accrued * ratio
+	if target > r.accrued {
+		target = r.accrued
+	}
+	delta := roundTo(target-r.alreadyReversed, 8)
+	if delta <= 0 {
+		return detail, nil
+	}
+	r.alreadyReversed = roundTo(r.alreadyReversed+delta, 8)
+	detail.TotalReversed = delta
+	detail.BalanceDeducted = delta
+	return detail, nil
+}
+
+func TestPaymentRefund_MultiPartialRefundsPassCumulativeAffiliateRatioAndAccumulateRefundAmount(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	u, err := client.User.Create().
+		SetEmail("partial-aff@example.com").
+		SetPasswordHash("hash").
+		SetUsername("partial-aff").
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(u.ID).
+		SetUserEmail(u.Email).
+		SetUserName(u.Username).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("PARTIAL-AFF-100").
+		SetOutTradeNo("sub2_partial_aff_100").
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("trade_partial_aff_100").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusRefunding).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	affRepo := &cumulativeAffiliateReversalStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		inviterID:                           99,
+		accrued:                             2.0,
+	}
+	authInvalidator := &fakeAuthCacheInvalidator{}
+	billingCacheStub := &recordingAffiliateBillingCache{}
+	affSvc := NewAffiliateService(affRepo, nil, authInvalidator, &BillingCacheService{cache: billingCacheStub})
+	svc := &PaymentService{entClient: client, affiliateService: affSvc}
+
+	// Partial refund 1: 50 of 100 -> cumulative ratio = 0.5, status PARTIALLY_REFUNDED, refund_amount = 50.
+	_, err = svc.markRefundOk(ctx, &RefundPlan{
+		OrderID:             order.ID,
+		Order:               order,
+		RefundAmount:        50,
+		PriorRefundedAmount: 0,
+		Reason:              "partial 1",
+	})
+	require.NoError(t, err)
+	reloaded1, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPartiallyRefunded, reloaded1.Status)
+	require.InDelta(t, 50.0, reloaded1.RefundAmount, 1e-9)
+	require.Len(t, affRepo.ratios, 1)
+	require.InDelta(t, 0.5, affRepo.ratios[0], 1e-9)
+	require.InDelta(t, 1.0, affRepo.alreadyReversed, 1e-9)
+
+	// Partial refund 2: remaining 50 of 100 (using pre-update reloaded1 with Status=PARTIALLY_REFUNDED, RefundAmount=50)
+	// -> cumulative ratio = 1.0, status REFUNDED, refund_amount = 100, total reversed = 2.0 (100%)!
+	_, err = svc.markRefundOk(ctx, &RefundPlan{
+		OrderID:      order.ID,
+		Order:        reloaded1,
+		RefundAmount: 50,
+		Reason:       "partial 2",
+	})
+	require.NoError(t, err)
+	reloaded2, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefunded, reloaded2.Status)
+	require.InDelta(t, 100.0, reloaded2.RefundAmount, 1e-9)
+	require.Len(t, affRepo.ratios, 2)
+	require.InDelta(t, 1.0, affRepo.ratios[1], 1e-9)
+	require.InDelta(t, 2.0, affRepo.alreadyReversed, 1e-9)
+	require.Equal(t, []int64{99, 99}, authInvalidator.invalidatedUserIDs)
+	require.Equal(t, []int64{99, 99}, billingCacheStub.invalidatedUsers)
+
+	// Verify BOTH REFUND_SUCCESS and BOTH AFFILIATE_REBATE_REVERSED audit logs persisted cleanly under migration 131 unique index.
+	refundSuccessAudits, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
+		All(ctx)
+	require.NoError(t, err)
+	require.Len(t, refundSuccessAudits, 2)
+
+	audits, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("AFFILIATE_REBATE_REVERSED")).
+		All(ctx)
+	require.NoError(t, err)
+	require.Len(t, audits, 2)
+	require.Equal(t, "AFFILIATE_REBATE_REVERSED", audits[0].Action)
+	require.Contains(t, audits[0].Detail, `"balanceDeducted":1`)
+	require.Contains(t, audits[0].Detail, `"inviterID":99`)
+	require.LessOrEqual(t, len(audits[1].Action), maxPaymentAuditActionLen)
+	require.Contains(t, audits[1].Detail, `"balanceDeducted":1`)
+
+	// Repeat reversal when already 100% reversed writes AFFILIATE_REBATE_REVERSAL_SKIPPED (never silent).
+	svc.reverseAffiliateRebateForRefund(ctx, &RefundPlan{
+		OrderID:             order.ID,
+		Order:               reloaded2,
+		RefundAmount:        50,
+		PriorRefundedAmount: 50,
+	})
+	skippedAudits, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("AFFILIATE_REBATE_REVERSAL_SKIPPED")).
+		All(ctx)
+	require.NoError(t, err)
+	require.Len(t, skippedAudits, 1)
+	require.Contains(t, skippedAudits[0].Detail, `"reason":"already_reversed"`)
+}
+
+func TestPaymentRefund_4x25PartialRefundsReverse100PercentAffiliateRebate(t *testing.T) {
+	ctx := context.Background()
+	affRepo := &cumulativeAffiliateReversalStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		inviterID:                           55,
+		accrued:                             4.0,
+	}
+	affSvc := NewAffiliateService(affRepo, nil, nil, nil)
+	svc := &PaymentService{affiliateService: affSvc}
+
+	for i := 0; i < 4; i++ {
+		svc.reverseAffiliateRebateForRefund(ctx, &RefundPlan{
+			OrderID:             7001,
+			Order:               &dbent.PaymentOrder{ID: 7001, Amount: 200},
+			RefundAmount:        50,
+			PriorRefundedAmount: float64(i * 50),
+		})
+	}
+	require.Equal(t, []float64{0.25, 0.5, 0.75, 1.0}, affRepo.ratios)
+	require.InDelta(t, 4.0, affRepo.alreadyReversed, 1e-9)
+}
+
+type multiPartialRefundProvider struct {
+	refundProviderTestDouble
+	responses []*payment.RefundResponse
+	errs      []error
+	calls     int
+}
+
+func (p *multiPartialRefundProvider) Refund(context.Context, payment.RefundRequest) (*payment.RefundResponse, error) {
+	idx := p.calls
+	p.calls++
+	var resp *payment.RefundResponse
+	var err error
+	if idx < len(p.responses) {
+		resp = p.responses[idx]
+	}
+	if idx < len(p.errs) {
+		err = p.errs[idx]
+	}
+	return resp, err
+}
+
+func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	u, err := client.User.Create().
+		SetEmail("e2e-partial@example.com").
+		SetPasswordHash("hash").
+		SetUsername("e2e-partial").
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeStripe).
+		SetName("stripe-partial-e2e").
+		SetConfig("{}").
+		SetSupportedTypes("stripe").
+		SetEnabled(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(u.ID).
+		SetUserEmail(u.Email).
+		SetUserName(u.Username).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("E2E-PARTIAL-100").
+		SetOutTradeNo("sub2_e2e_partial_100").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_e2e_partial_100").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	affRepo := &cumulativeAffiliateReversalStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		inviterID:                           88,
+		accrued:                             2.0,
+	}
+	prov := &multiPartialRefundProvider{
+		responses: []*payment.RefundResponse{
+			{Status: payment.ProviderStatusSuccess, RefundID: "re_part_1"},
+			nil,
+			{Status: payment.ProviderStatusSuccess, RefundID: "re_part_2"},
+		},
+		errs: []error{
+			nil,
+			errors.New("transient gateway error"),
+			nil,
+		},
+	}
+	restore := replacePaymentProviderFactoryForTest(t, prov)
+	defer restore()
+
+	userRepo := &transactionalBalanceUserRepo{client: client}
+	svc := &PaymentService{
+		entClient:        client,
+		userRepo:         userRepo,
+		loadBalancer:     &captureLoadBalancer{},
+		affiliateService: NewAffiliateService(affRepo, nil, nil, nil),
+	}
+
+	// 1. Prepare & Execute partial refund #1 (50 of 100).
+	plan1, early, err := svc.PrepareRefund(ctx, order.ID, 50, "part 1", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	require.Zero(t, plan1.PriorRefundedAmount)
+	res1, err := svc.ExecuteRefund(ctx, plan1)
+	require.NoError(t, err)
+	require.True(t, res1.Success)
+	o1, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPartiallyRefunded, o1.Status)
+	require.InDelta(t, 50.0, o1.RefundAmount, 1e-9)
+
+	// 2. Over-refunding remaining amount (51 > 50) MUST be rejected.
+	_, _, err = svc.PrepareRefund(ctx, order.ID, 51, "over-refund", false, true)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_AMOUNT_EXCEEDED", infraerrors.Reason(err))
+
+	// 3. Default amt=0 on PARTIALLY_REFUNDED defaults to remaining refundable (50), not full 100.
+	plan2, early, err := svc.PrepareRefund(ctx, order.ID, 0, "part 2", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	require.InDelta(t, 50.0, plan2.RefundAmount, 1e-9)
+	require.InDelta(t, 50.0, plan2.PriorRefundedAmount, 1e-9)
+
+	// 4. Stale plan prepared before partial #1 (Status=COMPLETED) MUST be rejected by ExecuteRefund.
+	_, err = svc.ExecuteRefund(ctx, plan1)
+	require.Error(t, err)
+	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
+
+	// 5. Gateway failure on partial #2 rolls back balance and restores PARTIALLY_REFUNDED (NOT COMPLETED).
+	resFail, err := svc.ExecuteRefund(ctx, plan2)
+	require.NoError(t, err)
+	require.False(t, resFail.Success)
+	oAfterFail, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPartiallyRefunded, oAfterFail.Status)
+	require.InDelta(t, 50.0, oAfterFail.RefundAmount, 1e-9)
+
+	// 6. Retry partial #2 succeeds -> REFUNDED, RefundAmount=100, affiliate 100% reversed, unique audit rows preserved.
+	plan2Retry, early, err := svc.PrepareRefund(ctx, order.ID, 50, "part 2 retry", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res2, err := svc.ExecuteRefund(ctx, plan2Retry)
+	require.NoError(t, err)
+	require.True(t, res2.Success)
+	o2, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefunded, o2.Status)
+	require.InDelta(t, 100.0, o2.RefundAmount, 1e-9)
+	require.Equal(t, []float64{0.5, 1.0}, affRepo.ratios)
+	require.InDelta(t, 2.0, affRepo.alreadyReversed, 1e-9)
+
+	// 7. Pending 2nd partial refund preserves PriorRefundedAmount through QueryAndFinalizeRefund under unique audit index.
+	orderPending, err := client.PaymentOrder.Create().
+		SetUserID(u.ID).
+		SetUserEmail(u.Email).
+		SetUserName(u.Username).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("E2E-PARTIAL-PENDING").
+		SetOutTradeNo("sub2_e2e_partial_pending").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_e2e_partial_pending").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPartiallyRefunded).
+		SetRefundAmount(40).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+	// Seed first refund's canonical audit rows so the 2nd pending refund MUST handle unique-index collision cleanly.
+	svc.writeAuditLog(ctx, orderPending.ID, "REFUND_PENDING", "admin", map[string]any{"refundID": "re_p1"})
+	svc.writeAuditLog(ctx, orderPending.ID, "REFUND_SUCCESS", "admin", map[string]any{"refundAmount": 40})
+	svc.writeAuditLog(ctx, orderPending.ID, "AFFILIATE_REBATE_REVERSED", "system", map[string]any{"amount": 0.8})
+
+	affRepoPending := &cumulativeAffiliateReversalStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		inviterID:                           91,
+		accrued:                             2.0,
+		alreadyReversed:                     0.8,
+	}
+	svcPending := &PaymentService{
+		entClient:        client,
+		userRepo:         userRepo,
+		loadBalancer:     &captureLoadBalancer{},
+		affiliateService: NewAffiliateService(affRepoPending, nil, nil, nil),
+	}
+	_, err = svcPending.markRefundPending(ctx, &RefundPlan{
+		OrderID:             orderPending.ID,
+		Order:               orderPending,
+		RefundAmount:        60,
+		PriorRefundedAmount: 40,
+		Reason:              "part 2 pending",
+		DeductionType:       payment.DeductionTypeBalance,
+		BalanceToDeduct:     0,
+	}, &payment.RefundResponse{Status: payment.ProviderStatusPending, RefundID: "re_p2"})
+	require.NoError(t, err)
+
+	restoreQuery := replacePaymentProviderFactoryForTest(t, &refundQueryProviderTestDouble{
+		refundResponse: &payment.RefundResponse{Status: payment.ProviderStatusSuccess, RefundID: "re_p2"},
+	})
+	defer restoreQuery()
+
+	finalRes, err := svcPending.QueryAndFinalizeRefund(ctx, orderPending.ID)
+	require.NoError(t, err)
+	require.True(t, finalRes.Success)
+	reloadedPending, err := client.PaymentOrder.Get(ctx, orderPending.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefunded, reloadedPending.Status)
+	require.InDelta(t, 100.0, reloadedPending.RefundAmount, 1e-9)
+	require.Equal(t, []float64{1.0}, affRepoPending.ratios)
+	require.InDelta(t, 2.0, affRepoPending.alreadyReversed, 1e-9)
+
+	// 8. Pending 2nd partial refund that FAILS at gateway restores PARTIALLY_REFUNDED and PriorRefundedAmount.
+	orderPendingFail, err := client.PaymentOrder.Create().
+		SetUserID(u.ID).
+		SetUserEmail(u.Email).
+		SetUserName(u.Username).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("E2E-PARTIAL-PENDING-FAIL").
+		SetOutTradeNo("sub2_e2e_partial_pending_fail").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_e2e_partial_pending_fail").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPartiallyRefunded).
+		SetRefundAmount(40).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = svcPending.markRefundPending(ctx, &RefundPlan{
+		OrderID:             orderPendingFail.ID,
+		Order:               orderPendingFail,
+		RefundAmount:        60,
+		PriorRefundedAmount: 40,
+		Reason:              "part 2 pending fail",
+		DeductionType:       payment.DeductionTypeBalance,
+		BalanceToDeduct:     0,
+	}, &payment.RefundResponse{Status: payment.ProviderStatusPending, RefundID: "re_p2_fail"})
+	require.NoError(t, err)
+	restoreFailQuery := replacePaymentProviderFactoryForTest(t, &refundQueryProviderTestDouble{
+		refundResponse: &payment.RefundResponse{Status: payment.ProviderStatusFailed, RefundID: "re_p2_fail"},
+	})
+	defer restoreFailQuery()
+	failRes, err := svcPending.QueryAndFinalizeRefund(ctx, orderPendingFail.ID)
+	require.NoError(t, err)
+	require.False(t, failRes.Success)
+	reloadedFail, err := client.PaymentOrder.Get(ctx, orderPendingFail.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPartiallyRefunded, reloadedFail.Status)
+	require.InDelta(t, 40.0, reloadedFail.RefundAmount, 1e-9)
+}
+
+func TestPaymentRefund_ReverseAffiliateRebateSurvivesCanceledParentContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	client := newPaymentConfigServiceTestClient(t)
+	affRepo := &cumulativeAffiliateReversalStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		inviterID:                           66,
+		accrued:                             2.0,
+	}
+	svc := &PaymentService{
+		entClient:        client,
+		affiliateService: NewAffiliateService(affRepo, nil, nil, nil),
+	}
+	svc.reverseAffiliateRebateForRefund(ctx, &RefundPlan{
+		OrderID:      8801,
+		Order:        &dbent.PaymentOrder{ID: 8801, Amount: 100},
+		RefundAmount: 100,
+	})
+	require.InDelta(t, 2.0, affRepo.alreadyReversed, 1e-9)
+	audits, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ("8801"), paymentauditlog.ActionEQ("AFFILIATE_REBATE_REVERSED")).
+		All(context.Background())
+	require.NoError(t, err)
+	require.Len(t, audits, 1)
+}

@@ -128,15 +128,32 @@ function goToLogin(): void {
   void router.replace('/login')
 }
 
+const ALLOWED_FRAGMENT_ERROR_KEYS: Record<string, string> = {
+  access_denied: 'auth.subsiteCallback.errors.accessDenied',
+  invalid_ticket: 'auth.subsiteCallback.errors.invalidTicket',
+  expired_ticket: 'auth.subsiteCallback.errors.expiredTicket',
+  invalid_state: 'auth.subsiteCallback.errors.invalidState',
+  oauth_failed: 'auth.subsiteCallback.errors.oauthFailed',
+  subsite_unavailable: 'auth.subsiteCallback.errors.subsiteUnavailable',
+  user_disabled: 'auth.subsiteCallback.errors.userDisabled',
+  account_disabled: 'auth.subsiteCallback.errors.userDisabled',
+  subsite_handoff_failed: 'auth.subsiteCallback.errors.handoffFailed',
+  subsite_domain_mismatch: 'auth.subsiteCallback.errors.handoffFailed',
+}
+
+function resolveFragmentErrorMessage(rawCode: string): string {
+  const normalized = rawCode.trim().toLowerCase()
+  const key = ALLOWED_FRAGMENT_ERROR_KEYS[normalized]
+  if (key) {
+    return t(key)
+  }
+  return t('auth.subsiteCallback.invalidTicketHint')
+}
+
 onMounted(async () => {
   // Read fragment and immediately scrub `#ticket=...` from URL/history before any network call.
   const params = consumeOAuthFragment()
   const fragmentError = (params.get('error') || '').trim()
-  const fragmentErrorDesc = (
-    params.get('error_description') ||
-    params.get('error_message') ||
-    ''
-  ).trim()
 
   redirectTarget.value = sanitizeInternalRedirectPath(
     params.get('redirect') || route.query.redirect,
@@ -144,7 +161,9 @@ onMounted(async () => {
   )
 
   if (fragmentError) {
-    errorMessage.value = fragmentErrorDesc || fragmentError
+    // Never render untrusted free-form `#error_description` / `#error_message` text from the URL
+    // fragment (prevents phishing/social-engineering text injection on the branded login page).
+    errorMessage.value = resolveFragmentErrorMessage(fragmentError)
     isProcessing.value = false
     return
   }

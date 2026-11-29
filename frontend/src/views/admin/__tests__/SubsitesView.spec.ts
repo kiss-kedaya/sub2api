@@ -78,7 +78,7 @@ function mountAdminView() {
         ConfirmDialog: {
           props: ['show'],
           emits: ['confirm', 'cancel'],
-          template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button></div>',
+          template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button><button data-testid="confirm-no" @click="$emit(\'cancel\')">no</button></div>',
         },
         Select: {
           props: ['modelValue', 'options'],
@@ -248,7 +248,7 @@ describe('Admin SubsitesView', () => {
       subsite_min_rate_multiplier: 1.25,
     })
 
-    // One-click quick apply enables all groups and resets floor overrides to inherit base rate
+    // One-click quick apply enables all groups and resets floor overrides after confirm dialog
     apiMock.batchUpdateDistributableGroups.mockResolvedValue({
       items: [
         {
@@ -265,6 +265,12 @@ describe('Admin SubsitesView', () => {
       updated_count: 1,
     })
     await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="confirm-no"]').trigger('click')
+    expect(apiMock.batchUpdateDistributableGroups).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
     await flushPromises()
     expect(apiMock.batchUpdateDistributableGroups).toHaveBeenCalledWith([
       {
@@ -274,10 +280,11 @@ describe('Admin SubsitesView', () => {
       },
     ])
 
-    // Editing a row reveals Save Modified button and submits only dirty rows via batch endpoint
+    // Editing a row reveals Save Modified button and submits only dirty rows via batch endpoint after confirm
     await wrapper.get('[data-testid="group-floor-input-1"]').setValue('1.35')
     expect(wrapper.find('[data-testid="admin-save-dirty-groups-btn"]').exists()).toBe(true)
     await wrapper.get('[data-testid="admin-save-dirty-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
     await flushPromises()
     expect(apiMock.batchUpdateDistributableGroups).toHaveBeenLastCalledWith([
       {
@@ -405,6 +412,170 @@ describe('Admin SubsitesView', () => {
     await flushPromises()
     expect(apiMock.activateDomain).toHaveBeenCalledWith(101, 201)
     expect(wrapper.find('[data-testid="filter-awaiting-domains"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows unconfigured badge, edge_secret readiness badge, collapsible setup guide, confirms before clearing CNAME, and suppresses unset alert on config load error', async () => {
+    // 1. Config API error must NOT flash false-positive unset alert
+    apiMock.getConfig.mockRejectedValueOnce({ status: 500, message: 'Server error' })
+    const wrapperErr = mountAdminView()
+    await flushPromises()
+    expect(wrapperErr.find('[data-testid="admin-cname-unset-alert"]').exists()).toBe(false)
+    expect(showErrorMock).toHaveBeenCalled()
+    wrapperErr.unmount()
+
+    showErrorMock.mockReset()
+    // 2. Unconfigured CNAME + edge_secret_configured: false + collapsible 3-step guide
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: '',
+      db_cname_target: '',
+      env_cname_target: '',
+      edge_secret_configured: false,
+      awaiting_domains_count: 0,
+    })
+    const wrapper = mountAdminView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="admin-cname-status-badge"]').text()).toBe(
+      'admin.subsites.cnameConfig.unconfigured',
+    )
+    expect(wrapper.get('[data-testid="admin-edge-secret-badge"]').text()).toBe(
+      'admin.subsites.cnameConfig.edgeSecretUnconfigured',
+    )
+    expect(wrapper.find('[data-testid="admin-cname-guide-panel"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="admin-cname-guide-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="admin-cname-guide-panel"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="admin-cname-guide-panel"]').text()).toContain(
+      'admin.subsites.cnameConfig.guideStep1',
+    )
+    expect(wrapper.get('[data-testid="admin-cname-guide-panel"]').text()).toContain(
+      'admin.subsites.cnameConfig.guideStep3',
+    )
+    wrapper.unmount()
+
+    // 3. Clearing an existing DB CNAME target opens confirm dialog before submitting
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: 'edge.example.test',
+      db_cname_target: 'edge.example.test',
+      env_cname_target: '',
+      edge_secret_configured: true,
+    })
+    apiMock.updateConfig.mockResolvedValueOnce({
+      cname_target: '',
+      db_cname_target: '',
+      env_cname_target: '',
+      edge_secret_configured: true,
+    })
+    const wrapperClear = mountAdminView()
+    await flushPromises()
+    expect(wrapperClear.get('[data-testid="admin-edge-secret-badge"]').text()).toBe(
+      'admin.subsites.cnameConfig.edgeSecretReady',
+    )
+    await wrapperClear.get('[data-testid="admin-cname-target-input"]').setValue('')
+    await wrapperClear.get('[data-testid="admin-cname-config-card"] form').trigger('submit')
+    expect(wrapperClear.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    expect(apiMock.updateConfig).not.toHaveBeenCalled()
+
+    await wrapperClear.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateConfig).toHaveBeenCalledWith('')
+    wrapperClear.unmount()
+  })
+
+  it('localizes cert_error in admin domains dialog, silences STEP_UP_CANCELLED, and allows free groups (rate_multiplier=0) in batch apply', async () => {
+    apiMock.list.mockResolvedValueOnce({
+      items: [
+        {
+          id: 101,
+          owner_user_id: 900001,
+          owner_email: 'owner1@example.test',
+          owner_username: 'Owner 1',
+          status: 'active',
+          site_name: 'Partner Alpha',
+          rebate_mode: 'spread_only',
+          max_markup_ratio: 3,
+          commission_freeze_days: 7,
+          domains: [
+            {
+              id: 201,
+              subsite_id: 101,
+              domain: 'alpha.example.test',
+              verify_token: 'tok-201',
+              cert_status: 'error',
+              cert_error: 'Domain resolved to a disallowed address or unsafe network',
+              cert_error_code: 'disallowed_address',
+              is_primary: true,
+              status: 'active',
+              created_at: '2026-10-01T00:00:00Z',
+              updated_at: '2026-10-01T00:00:00Z',
+            },
+          ],
+          downstream_users_count: 5,
+          available_commission: 12,
+          frozen_commission: 4,
+          total_earned: 40,
+          debt_balance: 0,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.listDistributableGroups.mockResolvedValueOnce([
+      {
+        group_id: 9,
+        group_name: 'Free Tier',
+        platform: 'openai',
+        status: 'active',
+        rate_multiplier: 0,
+        subsite_distributable: false,
+        subsite_min_rate_multiplier: null,
+        effective_floor_rate: 0,
+      },
+    ])
+    apiMock.batchUpdateDistributableGroups.mockResolvedValueOnce({
+      items: [
+        {
+          group_id: 9,
+          group_name: 'Free Tier',
+          platform: 'openai',
+          status: 'active',
+          rate_multiplier: 0,
+          subsite_distributable: true,
+          subsite_min_rate_multiplier: null,
+          effective_floor_rate: 0,
+        },
+      ],
+      updated_count: 1,
+    })
+    apiMock.disableDomain.mockRejectedValueOnce({ status: 403, code: 'STEP_UP_CANCELLED' })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="domains-subsite-101"]').trigger('click')
+    expect(wrapper.text()).toContain('subsiteAdmin.domains.errors.disallowed_address')
+    expect(wrapper.text()).not.toContain('Domain resolved to a disallowed address')
+
+    // STEP_UP_CANCELLED stays silent (no error toast)
+    await wrapper.get('[data-testid="admin-disable-domain-201"]').trigger('click')
+    await flushPromises()
+    expect(showErrorMock).not.toHaveBeenCalled()
+
+    // Free group with rate_multiplier = 0 inherits null cleanly instead of blocking batch apply
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.groups')
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateDistributableGroups).toHaveBeenCalledWith([
+      {
+        group_id: 9,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: null,
+      },
+    ])
     wrapper.unmount()
   })
 })

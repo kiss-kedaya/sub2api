@@ -70,7 +70,7 @@
               {{ t('common.contactSupport') }}
             </a>
           </p>
-          <p>&copy; {{ currentYear }} {{ siteName }}. All rights reserved.</p>
+          <p>&copy; {{ currentYear }} {{ siteName }}. {{ t('home.footer.allRightsReserved') }}</p>
         </div>
       </div>
     </div>
@@ -91,7 +91,7 @@ const appStore = useAppStore()
 
 const siteName = computed(() => appStore.siteName || 'Sub2API')
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
-const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'Subscription to API Conversion Platform')
+const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || t('auth.defaultSubtitle'))
 const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
 const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)

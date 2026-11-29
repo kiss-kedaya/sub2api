@@ -36,8 +36,9 @@ func (h *SubsiteHandler) SubsiteService() *service.SubsiteService {
 // TLSAsk handles Caddy's On-Demand TLS pre-issuance ask probe.
 // GET /internal/subsites/tls-ask?domain=<host>
 //
-// Access requires direct TCP loopback peer OR matching X-Subsite-Edge-Secret header
-// (never trusts X-Forwarded-For). Returns 200 on pass, 403 on any denial.
+// Access requires a matching X-Subsite-Edge-Secret header when configured (always
+// required in release mode; loopback fallback is restricted to non-release dev/test
+// mode and never trusts X-Forwarded-For). Returns 200 on pass, 403 on any denial.
 func (h *SubsiteHandler) TLSAsk(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	if h == nil || h.subsiteService == nil {
@@ -88,8 +89,21 @@ func (h *SubsiteHandler) authorizeTLSAskRequest(c *gin.Context) bool {
 		return headerSecret != "" && subtle.ConstantTimeCompare([]byte(headerSecret), []byte(expectedSecret)) == 1
 	}
 
-	// Dev/local fallback when SUBSITE_EDGE_SECRET is unset: direct TCP loopback peer only
-	// (completely ignores X-Forwarded-For / X-Real-IP).
+	// Fail closed when SUBSITE_EDGE_SECRET is unset unless explicitly running in
+	// dev (server.mode=debug) or unit-test mode (gin.TestMode with non-release config).
+	// In production, a missing edge secret MUST NOT fall back to loopback IP because
+	// local Nginx proxies public traffic over 127.0.0.1.
+	serverMode := ""
+	if h.cfg != nil {
+		serverMode = strings.TrimSpace(h.cfg.Server.Mode)
+	}
+	if strings.EqualFold(serverMode, gin.ReleaseMode) {
+		return false
+	}
+	if gin.Mode() != gin.TestMode && !strings.EqualFold(serverMode, gin.DebugMode) {
+		return false
+	}
+
 	remoteAddr := strings.TrimSpace(c.Request.RemoteAddr)
 	host := remoteAddr
 	if splitHost, _, err := net.SplitHostPort(remoteAddr); err == nil {

@@ -107,6 +107,17 @@ describe('useSiteTheme', () => {
     expect(luminance(hex('--app-sidebar-bg'))).toBeGreaterThan(0.01)
     expect(hex('--ui-primary')).toBe('#61a3f5')
     expect(buildSiteThemeCss({ ...DEFAULT_SITE_THEME, theme_primary: 'green' })).toContain(`--ui-color-primary-400:${paletteColor('green', 400)};`)
+
+    // Unchecked dark-theme switch track border must achieve >= 3:1 contrast against all dark surfaces
+    const darkSwitchRule = block(stylesheet, ".dark [role='switch'][data-state='unchecked'] {")
+    const switchBorder = darkSwitchRule.match(/#([0-9a-f]{6})/gi)?.[1]
+    const switchBg = darkSwitchRule.match(/background-color:\s*(#[0-9a-f]{6})/i)?.[1]
+    expect(switchBorder).toBeTruthy()
+    expect(switchBg).toBeTruthy()
+    for (const background of [...surfaces, switchBg!]) {
+      const ratio = (luminance(switchBorder!) + 0.05) / (luminance(background) + 0.05)
+      expect(ratio, `dark unchecked switch border ${switchBorder} on ${background}`).toBeGreaterThanOrEqual(3.0)
+    }
   })
 
   it('applies a chromatic primary to both modes: Nuxt UI, the legacy --c-primary scale and the console tokens', () => {

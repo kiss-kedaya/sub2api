@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,9 +17,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
-const TicketMessagePageSize = 50
+const (
+	TicketMessagePageSize = 50
+	// DefaultTicketMinCreateBalance is the default minimum RMB balance required
+	// for non-admin users to create a new support ticket (anti-bot gate).
+	// Can be overridden via SettingKeyTicketMinBalance ("ticket_min_balance"); <=0 disables.
+	DefaultTicketMinCreateBalance = 20.0
+)
 
 var (
 	ErrTicketNotFound       = infraerrors.NotFound("TICKET_NOT_FOUND", "ticket not found")
@@ -87,15 +95,18 @@ type TicketRequester struct {
 }
 
 type TicketStats struct {
-	Total        int64      `json:"total"`
-	Open         int64      `json:"open"`
-	InProgress   int64      `json:"in_progress"`
-	WaitingUser  int64      `json:"waiting_user"`
-	Resolved     int64      `json:"resolved"`
-	Closed       int64      `json:"closed"`
-	Unread       int64      `json:"unread"`
-	CanCreate    bool       `json:"can_create"`
-	NextCreateAt *time.Time `json:"next_create_at"`
+	Total               int64      `json:"total"`
+	Open                int64      `json:"open"`
+	InProgress          int64      `json:"in_progress"`
+	WaitingUser         int64      `json:"waiting_user"`
+	Resolved            int64      `json:"resolved"`
+	Closed              int64      `json:"closed"`
+	Unread              int64      `json:"unread"`
+	CanCreate           bool       `json:"can_create"`
+	NextCreateAt        *time.Time `json:"next_create_at"`
+	MinCreateBalance    float64    `json:"min_create_balance,omitempty"`
+	CurrentBalance      *float64   `json:"current_balance,omitempty"`
+	BalanceInsufficient bool       `json:"balance_insufficient,omitempty"`
 }
 
 type TicketActor struct {
@@ -176,6 +187,7 @@ type TicketRepository interface {
 type TicketService struct {
 	repo               TicketRepository
 	users              UserRepository
+	settings           SettingRepository
 	emailWake          chan struct{}
 	notificationEmails *NotificationEmailService
 }
@@ -184,21 +196,86 @@ func NewTicketService(repo TicketRepository, users UserRepository) *TicketServic
 	return &TicketService{repo: repo, users: users}
 }
 
-func (s *TicketService) authorize(ctx context.Context, actor TicketActor) error {
+// SetSettingRepository attaches an optional settings store so ticket_min_balance
+// can override DefaultTicketMinCreateBalance without requiring a schema change.
+func (s *TicketService) SetSettingRepository(settings SettingRepository) {
+	if s == nil {
+		return
+	}
+	s.settings = settings
+}
+
+func (s *TicketService) minCreateBalance(ctx context.Context) float64 {
+	repo := s.settings
+	if repo == nil && s.notificationEmails != nil {
+		repo = s.notificationEmails.settingRepo
+	}
+	if repo == nil {
+		return DefaultTicketMinCreateBalance
+	}
+	raw, err := repo.GetValue(ctx, SettingKeyTicketMinBalance)
+	if err != nil {
+		return DefaultTicketMinCreateBalance
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return DefaultTicketMinCreateBalance
+	}
+	parsed, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return DefaultTicketMinCreateBalance
+	}
+	if parsed <= 0 {
+		return 0
+	}
+	return parsed
+}
+
+func ticketBalanceBelowMin(balance, minBal float64) bool {
+	if minBal <= 0 {
+		return false
+	}
+	if math.IsNaN(balance) {
+		return true
+	}
+	return balance < minBal
+}
+
+func formatTicketBalanceMetadata(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "0.00"
+	}
+	// Truncate toward zero at 2 decimals so sub-cent balances like 19.999
+	// never round up to "20.00" and contradict a "< 20" balance gate.
+	return decimal.NewFromFloat(v).Truncate(2).StringFixed(2)
+}
+
+func ticketMinBalanceError(minBal, currentBal float64) error {
+	minBalStr := strconv.FormatFloat(minBal, 'f', -1, 64)
+	return infraerrors.Forbidden(
+		"TICKET_MIN_BALANCE_REQUIRED",
+		fmt.Sprintf("账户余额不足 %s 元，暂无法发起工单，请先充值", minBalStr),
+	).WithMetadata(map[string]string{
+		"min_balance":     minBalStr,
+		"current_balance": formatTicketBalanceMetadata(currentBal),
+	})
+}
+
+func (s *TicketService) authorize(ctx context.Context, actor TicketActor) (*User, error) {
 	if actor.UserID <= 0 {
-		return infraerrors.Unauthorized("UNAUTHORIZED", "authentication required")
+		return nil, infraerrors.Unauthorized("UNAUTHORIZED", "authentication required")
 	}
 	u, err := s.users.GetByID(ctx, actor.UserID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if u == nil || !u.IsActive() || u.DeletedAt != nil {
-		return infraerrors.Unauthorized("UNAUTHORIZED", "active user required")
+		return nil, infraerrors.Unauthorized("UNAUTHORIZED", "active user required")
 	}
 	if actor.Admin && !u.IsAdmin() {
-		return infraerrors.Forbidden("FORBIDDEN", "admin access required")
+		return nil, infraerrors.Forbidden("FORBIDDEN", "admin access required")
 	}
-	return nil
+	return u, nil
 }
 
 func ticketInvalid(message string) error {
@@ -236,7 +313,7 @@ func ticketHash(v any) (string, error) {
 }
 
 func (s *TicketService) List(ctx context.Context, actor TicketActor, filter TicketFilter) ([]Ticket, int64, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, 0, err
 	}
 	if filter.Page < 1 || filter.PageSize < 1 || filter.PageSize > 100 || filter.Page > math.MaxInt/filter.PageSize ||
@@ -251,14 +328,29 @@ func (s *TicketService) List(ctx context.Context, actor TicketActor, filter Tick
 }
 
 func (s *TicketService) Stats(ctx context.Context, actor TicketActor) (*TicketStats, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	u, err := s.authorize(ctx, actor)
+	if err != nil {
 		return nil, err
 	}
-	return s.repo.Stats(ctx, actor)
+	stats, err := s.repo.Stats(ctx, actor)
+	if err != nil || stats == nil {
+		return stats, err
+	}
+	if !actor.Admin {
+		minBal := s.minCreateBalance(ctx)
+		stats.MinCreateBalance = minBal
+		bal := u.Balance
+		stats.CurrentBalance = &bal
+		if !u.IsAdmin() && ticketBalanceBelowMin(u.Balance, minBal) {
+			stats.BalanceInsufficient = true
+			stats.CanCreate = false
+		}
+	}
+	return stats, nil
 }
 
 func (s *TicketService) Detail(ctx context.Context, actor TicketActor, id, before int64) (*TicketDetail, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, err
 	}
 	if id <= 0 || before < 0 {
@@ -268,11 +360,17 @@ func (s *TicketService) Detail(ctx context.Context, actor TicketActor, id, befor
 }
 
 func (s *TicketService) Create(ctx context.Context, actor TicketActor, in CreateTicketInput) (*TicketDetail, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	u, err := s.authorize(ctx, actor)
+	if err != nil {
 		return nil, err
 	}
 	if actor.Admin {
 		return nil, ticketInvalid("create tickets through the user route")
+	}
+	if !u.IsAdmin() {
+		if minBal := s.minCreateBalance(ctx); ticketBalanceBelowMin(u.Balance, minBal) {
+			return nil, ticketMinBalanceError(minBal, u.Balance)
+		}
 	}
 	attachmentIDs, err := ticketNormalizeAttachmentIDs(in.AttachmentIDs)
 	if err != nil {
@@ -317,7 +415,7 @@ func (s *TicketService) Create(ctx context.Context, actor TicketActor, in Create
 // today, the message is appended to that ticket so the daily uniqueness rule is
 // preserved and the conversation stays in one place.
 func (s *TicketService) CreateForUser(ctx context.Context, actor TicketActor, in AdminCreateTicketInput) (*TicketDetail, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, err
 	}
 	if !actor.Admin {
@@ -360,7 +458,7 @@ func (s *TicketService) CreateForUser(ctx context.Context, actor TicketActor, in
 }
 
 func (s *TicketService) Reply(ctx context.Context, actor TicketActor, id int64, in ReplyTicketInput) (*TicketDetail, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, err
 	}
 	attachmentIDs, err := ticketNormalizeAttachmentIDs(in.AttachmentIDs)
@@ -437,7 +535,7 @@ func (s *TicketService) Reply(ctx context.Context, actor TicketActor, id int64, 
 }
 
 func (s *TicketService) Update(ctx context.Context, actor TicketActor, id int64, in UpdateTicketInput) (*TicketDetail, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, err
 	}
 	if id <= 0 || (in.Status == nil && in.Priority == nil && in.AssignedTo == nil) {
@@ -485,7 +583,7 @@ func (s *TicketService) Update(ctx context.Context, actor TicketActor, id int64,
 }
 
 func (s *TicketService) MarkRead(ctx context.Context, actor TicketActor, id, lastID int64) error {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return err
 	}
 	if id <= 0 || lastID <= 0 {

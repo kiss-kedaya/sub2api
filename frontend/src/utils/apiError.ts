@@ -6,8 +6,24 @@
  */
 
 import { localizeStepUpErrorCode } from './stepUpErrors'
+import {
+  TICKET_MIN_BALANCE_REQUIRED,
+  formatTicketBalanceAmount,
+  localizeTicketMinBalanceError,
+  parseTicketBalanceNumber,
+  registerGlobalErrorTranslator,
+  type GlobalErrorTranslator,
+} from './ticketErrors'
 
-export { localizeStepUpErrorCode }
+export {
+  TICKET_MIN_BALANCE_REQUIRED,
+  formatTicketBalanceAmount,
+  localizeStepUpErrorCode,
+  localizeTicketMinBalanceError,
+  parseTicketBalanceNumber,
+  registerGlobalErrorTranslator,
+  type GlobalErrorTranslator,
+}
 
 interface ApiErrorLike {
   status?: number
@@ -21,6 +37,8 @@ interface ApiErrorLike {
       detail?: string
       message?: string
       code?: number | string
+      reason?: string
+      metadata?: Record<string, unknown>
     }
   }
 }
@@ -35,7 +53,7 @@ interface ApiErrorLike {
 export function extractApiErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== 'object') return undefined
   const e = err as ApiErrorLike
-  const code = e.reason ?? e.code ?? e.response?.data?.code
+  const code = e.reason ?? e.response?.data?.reason ?? e.code ?? e.response?.data?.code
   return code != null ? String(code) : undefined
 }
 
@@ -46,7 +64,7 @@ export function extractApiErrorCode(err: unknown): string | undefined {
 export function extractApiErrorMetadata(err: unknown): Record<string, unknown> | undefined {
   if (!err || typeof err !== 'object') return undefined
   const e = err as ApiErrorLike
-  return e.metadata
+  return e.metadata ?? e.response?.data?.metadata
 }
 
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string
@@ -107,6 +125,8 @@ export function extractI18nErrorMessage(
     // Step-up codes have no page namespace; they must always use the shared copy.
     const stepUpMessage = localizeStepUpErrorCode(code)
     if (stepUpMessage) return stepUpMessage
+    const ticketBalanceMessage = localizeTicketMinBalanceError(err, t)
+    if (ticketBalanceMessage) return ticketBalanceMessage
     const key = `${namespace}.${code}`
     const rawMetadata = extractApiErrorMetadata(err) ?? {}
     const metadata = localizeMetadata(rawMetadata, t)
@@ -144,6 +164,10 @@ export function extractApiErrorMessage(
     const code = extractApiErrorCode(err)
     if (code && i18nMap[code]) return i18nMap[code]
   }
+
+  // Shared domain error codes (e.g. ticket minimum balance gate): prefer localized copy over raw backend text.
+  const ticketBalanceMessage = localizeTicketMinBalanceError(err)
+  if (ticketBalanceMessage) return ticketBalanceMessage
 
   // Plain object from API client interceptor (most common case)
   if (typeof err === 'object' && err !== null) {

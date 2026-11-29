@@ -57,7 +57,17 @@
       <span class="flex min-w-0 items-center gap-1.5 text-xs font-normal text-muted">
         <UIcon name="i-lucide-headset" class="size-3.5 shrink-0" />
         <span class="shrink-0">{{ t('common.contactSupport') }}:</span>
-        <span class="truncate font-medium text-default">{{ contactInfo }}</span>
+        <a
+          v-if="contactUrl"
+          :href="contactUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="truncate font-medium text-primary hover:underline"
+          @click.stop
+        >
+          {{ contactDisplayLabel }}
+        </a>
+        <span v-else class="truncate font-medium text-default">{{ contactInfo }}</span>
       </span>
     </template>
   </UDropdownMenu>
@@ -74,6 +84,7 @@ import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { THEME_MODE_OPTIONS, useSiteColorMode, type ThemeMode } from '@/composables/useSiteTheme'
 import { availableLocales, setLocale } from '@/i18n'
 import { PROJECT_GITHUB_URL } from '@/constants/project'
+import { sanitizeHttpsUrl } from '@/utils/url'
 
 // One menu for the signed-in user: the sidebar footer on desktop, the navbar on phones.
 const props = withDefaults(defineProps<{ variant?: 'sidebar' | 'header'; collapsed?: boolean }>(), {
@@ -104,7 +115,12 @@ const avatar = computed(() => ({
 }))
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
-const contactInfo = computed(() => appStore.contactInfo)
+const isSubsite = computed(() => appStore.subsiteId > 0)
+const contactInfo = computed(() => (appStore.contactInfo || '').trim())
+const contactUrl = computed(() =>
+  sanitizeHttpsUrl(appStore.subsiteContactUrl) || sanitizeHttpsUrl(contactInfo.value)
+)
+const contactDisplayLabel = computed(() => contactInfo.value || contactUrl.value)
 // The onboarding tour exists for admins in standard mode only.
 const showOnboardingButton = computed(() => !authStore.isSimpleMode && user.value?.role === 'admin')
 
@@ -164,10 +180,10 @@ const items = computed<DropdownMenuItem[][]>(() => {
   ]
 
   const extras: DropdownMenuItem[] = []
-  if (authStore.isAdmin) {
+  if (authStore.isAdmin && !isSubsite.value) {
     extras.push({ label: t('nav.github'), icon: 'i-lucide-github', to: PROJECT_GITHUB_URL, target: '_blank' })
   }
-  if (contactInfo.value) extras.push({ type: 'label', slot: 'contact' })
+  if (contactUrl.value || contactInfo.value) extras.push({ type: 'label', slot: 'contact' })
   if (showOnboardingButton.value) {
     extras.push({ label: t('onboarding.restartTour'), icon: 'i-lucide-circle-help', onSelect: () => onboardingStore.replay() })
   }

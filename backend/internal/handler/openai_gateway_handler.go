@@ -2555,6 +2555,15 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 			}
 			turnKey.Group = liveGroup
 		}
+		checkGroup := liveGroup
+		if checkGroup == nil {
+			checkGroup = conn.Group
+		}
+		if subsiteAuth, ok := lookup.(interface {
+			IsGroupAllowedForSubsiteAPIKey(context.Context, *service.APIKey, *service.Group) bool
+		}); ok && checkGroup != nil && !subsiteAuth.IsGroupAllowedForSubsiteAPIKey(ctx, &turnKey, checkGroup) {
+			return nil, errOpenAIWSGroupUnauthorized
+		}
 	} else if (latest.GroupID != nil && *latest.GroupID > 0) || len(latest.CandidateGroupIDs()) > 0 {
 		// Connection started ungrouped, but the key is now bound to specific group(s).
 		return nil, errOpenAIWSGroupUnauthorized

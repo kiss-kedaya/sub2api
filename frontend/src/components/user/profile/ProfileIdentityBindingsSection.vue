@@ -183,9 +183,15 @@
               :data-testid="`profile-binding-${item.provider}-action`"
               type="button"
               size="sm"
+              :disabled="bindingProvider !== null"
+              :loading="bindingProvider === item.provider"
               @click="startBinding(item.provider)"
             >
-              {{ t('profile.authBindings.bindAction', { providerName: item.label }) }}
+              {{
+                bindingProvider === item.provider
+                  ? t('common.loading')
+                  : t('profile.authBindings.bindAction', { providerName: item.label })
+              }}
             </UButton>
             <UButton
               v-if="item.canUnbind"
@@ -234,6 +240,8 @@ import DingTalkMark from '@/components/auth/DingTalkMark.vue'
 import OidcMark from '@/components/auth/OidcMark.vue'
 import WeChatMark from '@/components/auth/WeChatMark.vue'
 import { useAppStore, useAuthStore } from '@/stores'
+import { extractApiErrorMessage } from '@/utils/apiError'
+import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import type { User, UserAuthBindingStatus, UserAuthProvider } from '@/types'
 
 type BindableProvider = Exclude<UserAuthProvider, 'email'>
@@ -277,6 +285,7 @@ const localUser = ref<User | null>(null)
 const isSendingEmailCode = ref(false)
 const isBindingEmail = ref(false)
 const isEmailFormExpanded = ref(!props.compact)
+const bindingProvider = ref<BindableProvider | null>(null)
 const unbindingProvider = ref<BindableProvider | null>(null)
 const emailBindingForm = reactive({
   email: '',
@@ -599,14 +608,44 @@ function toggleEmailForm(): void {
   isEmailFormExpanded.value = !isEmailFormExpanded.value
 }
 
-function startBinding(provider: UserAuthProvider): void {
-  if (provider === 'email') {
+async function startBinding(provider: UserAuthProvider): Promise<void> {
+  if (provider === 'email' || bindingProvider.value) {
     return
   }
-  startOAuthBinding(provider, {
-    redirectTo: route.fullPath || '/profile',
-    wechatOAuthSettings: provider === 'wechat' ? wechatOAuthSettings.value : null,
-  })
+  const brokerOrigin = appStore.oauthBrokerOrigin
+  let currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : ''
+  if (!currentOrigin && typeof window !== 'undefined' && window.location?.href) {
+    try {
+      currentOrigin = new URL(window.location.href).origin
+    } catch {
+      currentOrigin = ''
+    }
+  }
+  const isCrossOriginSubsite =
+    appStore.subsiteId > 0 &&
+    Boolean(brokerOrigin) &&
+    (!currentOrigin || brokerOrigin !== currentOrigin)
+  if (isCrossOriginSubsite) {
+    appStore.showWarning(t('profile.authBindings.subsiteBindUnsupported'))
+    return
+  }
+  bindingProvider.value = provider
+  try {
+    const started = await startOAuthBinding(provider, {
+      redirectTo: route.fullPath || '/profile',
+      wechatOAuthSettings: provider === 'wechat' ? wechatOAuthSettings.value : null,
+    })
+    if (!started) {
+      appStore.showError(t('profile.authBindings.bindFailed'))
+    }
+  } catch (error) {
+    if (isStepUpCancelled(error)) {
+      return
+    }
+    appStore.showError(extractApiErrorMessage(error, t('profile.authBindings.bindFailed')))
+  } finally {
+    bindingProvider.value = null
+  }
 }
 
 function applyUpdatedUser(user: User): void {
@@ -621,7 +660,10 @@ async function handleUnbind(provider: BindableProvider, providerLabel: string): 
     applyUpdatedUser(user)
     appStore.showSuccess(t('profile.authBindings.unbindSuccess', { providerName: providerLabel }))
   } catch (error) {
-    appStore.showError((error as { message?: string }).message || t('common.tryAgain'))
+    if (isStepUpCancelled(error)) {
+      return
+    }
+    appStore.showError(extractApiErrorMessage(error, t('common.tryAgain')))
   } finally {
     unbindingProvider.value = null
   }

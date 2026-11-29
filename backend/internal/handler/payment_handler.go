@@ -83,7 +83,7 @@ func (h *PaymentHandler) GetPlans(c *gin.Context) {
 	groupInfo := h.configService.GetGroupInfoMap(c.Request.Context(), plans)
 	result := make([]planWithPlatform, 0, len(plans))
 	for _, p := range plans {
-		gi := groupInfo[p.GroupID]
+		gi := h.overlaySubsitePlanGroupInfo(c, p.GroupID, groupInfo[p.GroupID])
 		result = append(result, planWithPlatform{
 			ID: int64(p.ID), GroupID: p.GroupID,
 			GroupPlatform: gi.Platform, GroupName: gi.Name,
@@ -131,7 +131,7 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
 	planList := make([]checkoutPlan, 0, len(plans))
 	for _, p := range plans {
-		gi := groupInfo[p.GroupID]
+		gi := h.overlaySubsitePlanGroupInfo(c, p.GroupID, groupInfo[p.GroupID])
 		planList = append(planList, checkoutPlan{
 			ID: int64(p.ID), GroupID: p.GroupID,
 			GroupPlatform: gi.Platform, GroupName: gi.Name,
@@ -210,6 +210,38 @@ type checkoutPlan struct {
 	ValidityUnit       string   `json:"validity_unit"`
 	Features           []string `json:"features"`
 	ProductName        string   `json:"product_name"`
+}
+
+// overlaySubsitePlanGroupInfo overlays subsite DisplayName and retail rate on
+// plan group metadata so subsite visitors and users never see raw platform group
+// names or wholesale floor rates.
+func (h *PaymentHandler) overlaySubsitePlanGroupInfo(c *gin.Context, groupID int64, gi service.PlanGroupInfo) service.PlanGroupInfo {
+	if h == nil || h.paymentService == nil || groupID <= 0 {
+		return gi
+	}
+	subsiteSvc := h.paymentService.SubsiteService()
+	if subsiteSvc == nil {
+		return gi
+	}
+	ctx := c.Request.Context()
+	if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+		proj := subsiteSvc.ProjectSubsiteGroupForUser(ctx, subject.UserID, nil, groupID, gi.Name, "", gi.RateMultiplier)
+		if proj.Applied {
+			gi.Name = proj.DisplayName
+			gi.RateMultiplier = proj.L1Rate
+			return gi
+		}
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		overlaid, _ := subsiteSvc.OverlaySubsiteGroupForTenant(ctx, tenant, service.Group{
+			ID:             groupID,
+			Name:           gi.Name,
+			RateMultiplier: gi.RateMultiplier,
+		})
+		gi.Name = overlaid.Name
+		gi.RateMultiplier = overlaid.RateMultiplier
+	}
+	return gi
 }
 
 // parseFeatures splits a newline-separated features string into a string slice.

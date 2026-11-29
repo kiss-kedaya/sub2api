@@ -5,6 +5,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -180,15 +181,18 @@ func TestRedTeamMiddleware_HostAndXForwardedHostSpoofing(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"tenant":"main"`)
 
-	// 3. Even WITH valid secret, X-Forwarded-Host MUST NEVER be trusted when X-Subsite-Host is empty and Host is main
+	// 3. Even WITH valid secret, X-Forwarded-Host MUST NEVER be trusted when X-Subsite-Host is empty;
+	// and because a valid X-Subsite-Edge-Secret means the request came via subsite edge ingress
+	// (bypassing main-site WAF), it MUST fail closed (421) rather than falling through to main site (N-1).
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	req.Host = "main.example.test"
 	req.Header.Set(SubsiteEdgeSecretHeader, secret)
 	req.Header.Set("X-Forwarded-Host", "sub-a.example.test")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"tenant":"main"`)
+	require.Equal(t, http.StatusMisdirectedRequest, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_HOST_REQUIRED")
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 
 	// 4. Valid secret + X-Subsite-Host overrides spoofed X-Forwarded-Host
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
@@ -678,13 +682,16 @@ func TestRedTeamMiddleware_P0_4_ClosedSubsiteWithDisabledDomainReturns503(t *tes
 		require.NotContains(t, w.Body.String(), "SuspSite")
 	}
 
-	// Never-verified pending_dns domain on a closed subsite is still treated as unregistered (does not DoS unrelated DNS)
+	// Never-verified pending_dns domain arriving via subsite edge ingress MUST fail closed (404)
+	// rather than falling through to main site (N-1: blocks WAF bypass & cross-domain fronting).
 	reqPend := httptest.NewRequest(http.MethodGet, "/api/v1/public/info", nil)
 	reqPend.Header.Set(SubsiteEdgeSecretHeader, "mw-secret-p04")
 	reqPend.Header.Set(SubsiteHostHeader, "closed-pending.example.test")
 	wPend := httptest.NewRecorder()
 	r.ServeHTTP(wPend, reqPend)
-	require.Equal(t, http.StatusOK, wPend.Code)
+	require.Equal(t, http.StatusNotFound, wPend.Code)
+	require.Contains(t, wPend.Body.String(), "SUBSITE_NOT_FOUND")
+	require.Equal(t, "no-store", wPend.Header().Get("Cache-Control"))
 }
 
 // 7. P1-2: Plaintext subsite tickets MUST NEVER be recorded in audit_logs
@@ -699,4 +706,247 @@ func TestRedTeamMiddleware_P1_2_SubsiteTicketAuditOmittedAndRedacted(t *testing.
 	require.NotContains(t, redacted, "plain-ticket-secret-123")
 	require.NotContains(t, redacted, "plain-subsite-ticket-456")
 	require.Contains(t, redacted, "sub.example.test")
+}
+
+// 8. N-1: Valid X-Subsite-Edge-Secret MUST ALWAYS fail closed on missing/unknown/pending/error hosts
+// (never c.Next() fall through to main site, closing WAF bypass & cross-domain fronting).
+type errLookupSubsiteRepo struct {
+	rtMWSubsiteRepo
+	lookupErr error
+}
+
+func (r *errLookupSubsiteRepo) GetTenantByDomain(_ context.Context, domain string) (*service.SubsiteTenant, error) {
+	if r.lookupErr != nil {
+		return nil, r.lookupErr
+	}
+	return r.rtMWSubsiteRepo.GetTenantByDomain(context.Background(), domain)
+}
+
+func TestRedTeamMiddleware_N1_ValidEdgeSecretAlwaysFailsClosed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	secret := "edge-n1-secret-99999"
+	repo := &errLookupSubsiteRepo{
+		rtMWSubsiteRepo: rtMWSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "ActiveSub"},
+				2: {ID: 2, OwnerUserID: 20, Status: service.SubsiteStatusPending, SiteName: "PendingSub"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"active.example.test":  {ID: 1, SubsiteID: 1, Domain: "active.example.test", Status: service.SubsiteDomainStatusActive},
+				"pending.example.test": {ID: 2, SubsiteID: 2, Domain: "pending.example.test", Status: service.SubsiteDomainStatusActive},
+			},
+		},
+	}
+	cfg := &config.Config{Subsite: config.SubsiteConfig{EdgeSecret: secret}}
+	subSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+
+	mainReached := 0
+	r := gin.New()
+	r.Use(SubsiteTenant(subSvc, cfg))
+	r.GET("/api/v1/test", func(c *gin.Context) {
+		mainReached++
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	r.GET("/", func(c *gin.Context) {
+		mainReached++
+		c.String(http.StatusOK, "main-home")
+	})
+
+	// 1. Unknown domain with valid edge secret (API) -> 404 JSON, never reaches main site
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	req.Header.Set(SubsiteEdgeSecretHeader, secret)
+	req.Header.Set(SubsiteHostHeader, "unknown.example.test")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_NOT_FOUND")
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Equal(t, 0, mainReached)
+
+	// 2. Unknown domain with valid edge secret (browser HTML) -> 404 neutral HTML
+	reqHTML := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqHTML.Header.Set("Accept", "text/html")
+	reqHTML.Header.Set(SubsiteEdgeSecretHeader, secret)
+	reqHTML.Header.Set(SubsiteHostHeader, "unknown.example.test")
+	wHTML := httptest.NewRecorder()
+	r.ServeHTTP(wHTML, reqHTML)
+	require.Equal(t, http.StatusNotFound, wHTML.Code)
+	require.Contains(t, wHTML.Header().Get("Content-Type"), "text/html")
+	require.Equal(t, "no-store", wHTML.Header().Get("Cache-Control"))
+	require.Equal(t, 0, mainReached)
+
+	// 3. Pending subsite with valid edge secret -> 404, never reaches main site
+	reqPending := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	reqPending.Header.Set(SubsiteEdgeSecretHeader, secret)
+	reqPending.Header.Set(SubsiteHostHeader, "pending.example.test")
+	wPending := httptest.NewRecorder()
+	r.ServeHTTP(wPending, reqPending)
+	require.Equal(t, http.StatusNotFound, wPending.Code)
+	require.Contains(t, wPending.Body.String(), "SUBSITE_NOT_FOUND")
+	require.Equal(t, 0, mainReached)
+
+	// 4. Repository lookup error with valid edge secret -> 503 SUBSITE_UNAVAILABLE, never reaches main site
+	repo.lookupErr = errors.New("pg down")
+	reqErr := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	reqErr.Header.Set(SubsiteEdgeSecretHeader, secret)
+	reqErr.Header.Set(SubsiteHostHeader, "err-lookup.example.test")
+	wErr := httptest.NewRecorder()
+	r.ServeHTTP(wErr, reqErr)
+	require.Equal(t, http.StatusServiceUnavailable, wErr.Code)
+	require.Contains(t, wErr.Body.String(), "SUBSITE_UNAVAILABLE")
+	require.Equal(t, "no-store", wErr.Header().Get("Cache-Control"))
+	require.Equal(t, 0, mainReached)
+	repo.lookupErr = nil
+
+	// 5. Request WITHOUT edge secret still falls through cleanly as main site
+	reqMain := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	wMain := httptest.NewRecorder()
+	r.ServeHTTP(wMain, reqMain)
+	require.Equal(t, http.StatusOK, wMain.Code)
+	require.Equal(t, 1, mainReached)
+}
+
+// 9. H-6: Runtime API key gateway auth (HTTP, Google, and queue/WS revalidator) enforces subsite group auth.
+type h6FakeAPIKeyRepo struct {
+	service.APIKeyRepository
+	byKey map[string]*service.APIKey
+}
+
+func (r *h6FakeAPIKeyRepo) GetByKeyForAuth(_ context.Context, key string) (*service.APIKey, error) {
+	if k, ok := r.byKey[key]; ok {
+		cp := *k
+		return &cp, nil
+	}
+	return nil, service.ErrAPIKeyNotFound
+}
+
+func (r *h6FakeAPIKeyRepo) UpdateLastUsed(_ context.Context, _ int64, _ time.Time) error {
+	return nil
+}
+
+type h6FakeSubsiteRepo struct {
+	service.SubsiteRepository
+	subsites     map[int64]*service.Subsite
+	distGroups   []service.SubsiteDistributableGroup
+	groupConfigs map[int64][]service.SubsiteGroupConfig
+}
+
+func (r *h6FakeSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*service.Subsite, error) {
+	if s, ok := r.subsites[id]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
+func (r *h6FakeSubsiteRepo) ListDistributableGroups(_ context.Context) ([]service.SubsiteDistributableGroup, error) {
+	return append([]service.SubsiteDistributableGroup(nil), r.distGroups...), nil
+}
+
+func (r *h6FakeSubsiteRepo) ListGroupConfigsBySubsiteID(_ context.Context, subsiteID int64) ([]service.SubsiteGroupConfig, error) {
+	return append([]service.SubsiteGroupConfig(nil), r.groupConfigs[subsiteID]...), nil
+}
+
+func (r *h6FakeSubsiteRepo) ListUserGroupRatesBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteUserGroupRate, error) {
+	return nil, nil
+}
+
+func TestRedTeamMiddleware_H6_RuntimeAPIKeySubsiteGroupAuthorization(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	subID := int64(77)
+	gid := int64(500)
+	keyStr := "test-key-h6-subsite-auth"
+
+	subRepo := &h6FakeSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			subID: {ID: subID, OwnerUserID: 1, Status: service.SubsiteStatusActive, MaxMarkupRatio: 3.0},
+		},
+		distGroups: []service.SubsiteDistributableGroup{
+			{ID: gid, Name: "G500", RateMultiplier: 1.0, SubsiteDistributable: true},
+		},
+		groupConfigs: map[int64][]service.SubsiteGroupConfig{
+			// Subsite disabled group 500!
+			subID: {{SubsiteID: subID, GroupID: gid, Enabled: false, RateMultiplier: 1.5}},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+
+	apiKeyObj := &service.APIKey{
+		ID:      901,
+		UserID:  501,
+		Key:     keyStr,
+		Status:  service.StatusAPIKeyActive,
+		GroupID: &gid,
+		User: &service.User{
+			ID:        501,
+			Email:     "subuser@example.test",
+			Role:      service.RoleUser,
+			Status:    service.StatusActive,
+			Balance:   100,
+			SubsiteID: &subID,
+		},
+		Group: &service.Group{
+			ID:                   gid,
+			Name:                 "G500",
+			Platform:             service.PlatformAnthropic,
+			Status:               service.StatusActive,
+			SubscriptionType:     service.SubscriptionTypeStandard,
+			RateMultiplier:       1.0,
+			SubsiteDistributable: true,
+		},
+	}
+	keyRepo := &h6FakeAPIKeyRepo{byKey: map[string]*service.APIKey{keyStr: apiKeyObj}}
+	cfg := &config.Config{}
+	apiKeySvc := service.NewAPIKeyService(keyRepo, nil, nil, nil, nil, nil, cfg)
+	apiKeySvc.SetSubsiteService(subSvc)
+
+	// 1. Standard HTTP APIKeyAuth middleware rejects with 403 GROUP_NOT_ALLOWED
+	rHTTP := gin.New()
+	rHTTP.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(apiKeySvc, nil, cfg)))
+	rHTTP.POST("/v1/messages", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	reqHTTP := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	reqHTTP.Header.Set("Authorization", "Bearer "+keyStr)
+	wHTTP := httptest.NewRecorder()
+	rHTTP.ServeHTTP(wHTTP, reqHTTP)
+	require.Equal(t, http.StatusForbidden, wHTTP.Code)
+	require.Contains(t, wHTTP.Body.String(), "GROUP_NOT_ALLOWED")
+
+	// 2. Google APIKeyAuthGoogle middleware also rejects with 403
+	rGoog := gin.New()
+	rGoog.Use(APIKeyAuthGoogle(apiKeySvc, cfg))
+	rGoog.POST("/v1beta/models/gemini:generateContent", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	reqGoog := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini:generateContent", nil)
+	reqGoog.Header.Set("x-goog-api-key", keyStr)
+	wGoog := httptest.NewRecorder()
+	rGoog.ServeHTTP(wGoog, reqGoog)
+	require.Equal(t, http.StatusForbidden, wGoog.Code)
+
+	// 3. Queue/WS admission revalidator also rejects with GROUP_NOT_ALLOWED
+	revalidator := newAPIKeyAuthRevalidatorWithSubsite(
+		apiKeySvc.GetByKey,
+		apiKeySvc.IsGroupAllowedForSubsiteAPIKey,
+		keyStr,
+		"203.0.113.10",
+		apiKeyObj,
+	)
+	_, revErr := revalidator(context.Background())
+	require.Error(t, revErr)
+	require.Contains(t, revErr.Error(), "GROUP_NOT_ALLOWED")
+
+	// 4. Re-enabling group 500 on subsite + invalidating cache allows all 3 paths!
+	subRepo.groupConfigs[subID] = []service.SubsiteGroupConfig{{SubsiteID: subID, GroupID: gid, Enabled: true, RateMultiplier: 1.5}}
+	subSvc.InvalidateCaches(context.Background())
+
+	wHTTP2 := httptest.NewRecorder()
+	rHTTP.ServeHTTP(wHTTP2, reqHTTP)
+	require.Equal(t, http.StatusOK, wHTTP2.Code)
+
+	wGoog2 := httptest.NewRecorder()
+	rGoog.ServeHTTP(wGoog2, reqGoog)
+	require.Equal(t, http.StatusOK, wGoog2.Code)
+
+	_, revErr2 := revalidator(context.Background())
+	require.NoError(t, revErr2)
 }

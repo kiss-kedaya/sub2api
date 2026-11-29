@@ -47,6 +47,7 @@ type ticketRouteRepo struct {
 	lastRead  int64
 	uploaded  *service.TicketAttachmentRecord
 	deletedID int64
+	stats     *service.TicketStats
 }
 
 func (r *ticketRouteRepo) List(_ context.Context, a service.TicketActor, f service.TicketFilter) ([]service.Ticket, int64, error) {
@@ -54,6 +55,10 @@ func (r *ticketRouteRepo) List(_ context.Context, a service.TicketActor, f servi
 	return []service.Ticket{{ID: 10, UserID: 7, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}}, 1, nil
 }
 func (r *ticketRouteRepo) Stats(context.Context, service.TicketActor) (*service.TicketStats, error) {
+	if r.stats != nil {
+		cp := *r.stats
+		return &cp, nil
+	}
 	return &service.TicketStats{Total: 1, Open: 1, Unread: 1, CanCreate: false}, nil
 }
 func (r *ticketRouteRepo) Detail(_ context.Context, a service.TicketActor, id, before int64) (*service.TicketDetail, error) {
@@ -118,8 +123,8 @@ func ticketRouteEnvironment(t *testing.T) (*gin.Engine, map[int64]string, *ticke
 	gin.SetMode(gin.TestMode)
 	users := &ticketRouteUsers{users: map[int64]*service.User{
 		1: {ID: 1, Role: service.RoleAdmin, Status: service.StatusActive, TokenVersion: 1},
-		7: {ID: 7, Role: service.RoleUser, Status: service.StatusActive, TokenVersion: 1},
-		8: {ID: 8, Role: service.RoleUser, Status: service.StatusActive, TokenVersion: 1},
+		7: {ID: 7, Role: service.RoleUser, Status: service.StatusActive, Balance: 100, TokenVersion: 1},
+		8: {ID: 8, Role: service.RoleUser, Status: service.StatusActive, Balance: 100, TokenVersion: 1},
 		9: {ID: 9, Role: service.RoleAdmin, Status: service.StatusActive, TokenVersion: 1},
 	}}
 	cfg := &config.Config{}
@@ -375,7 +380,7 @@ func TestTicketRoutesAttachmentsAndUnreadFilter(t *testing.T) {
 func TestTicketRoutesAuditMiddlewareRestoresLargeMultipartUpload(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	users := &ticketRouteUsers{users: map[int64]*service.User{
-		7: {ID: 7, Role: service.RoleUser, Status: service.StatusActive, TokenVersion: 1},
+		7: {ID: 7, Role: service.RoleUser, Status: service.StatusActive, Balance: 100, TokenVersion: 1},
 	}}
 	cfg := &config.Config{}
 	cfg.JWT.Secret = "ticket-tests-only-local-signing-key"
@@ -406,4 +411,57 @@ func TestTicketRoutesAuditMiddlewareRestoresLargeMultipartUpload(t *testing.T) {
 	require.Equal(t, pngBuf.Len(), repo.uploaded.SizeBytes)
 	require.Equal(t, 300, repo.uploaded.Width)
 	require.Equal(t, 300, repo.uploaded.Height)
+}
+
+func TestTicketRoutesMinBalanceGateHTTPContract(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	users := &ticketRouteUsers{users: map[int64]*service.User{
+		7: {ID: 7, Role: service.RoleUser, Status: service.StatusActive, Balance: 5.5, TokenVersion: 1},
+	}}
+	cfg := &config.Config{}
+	cfg.JWT.Secret = "ticket-tests-only-local-signing-key"
+	cfg.JWT.AccessTokenExpireMinutes = 60
+	auth := service.NewAuthService(nil, users, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	userService := service.NewUserService(users, nil, nil, nil)
+	repo := &ticketRouteRepo{stats: &service.TicketStats{Total: 0, CanCreate: true}}
+	h := &handler.Handlers{Admin: &handler.AdminHandlers{}, Ticket: handler.NewTicketHandler(service.NewTicketService(repo, users))}
+	r := gin.New()
+	v1 := r.Group("/api/v1")
+	audit := middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() })
+	RegisterUserRoutes(v1, h, middleware.NewJWTAuthMiddleware(auth, userService, nil, nil), audit, nil, nil, nil)
+	token, err := auth.GenerateToken(context.Background(), users.users[7])
+	require.NoError(t, err)
+
+	// 1. GET /api/v1/tickets/stats surfaces min_create_balance, current_balance, balance_insufficient, and can_create=false.
+	w := ticketRouteRequest(r, "GET", "/api/v1/tickets/stats", token, "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"can_create":false`)
+	require.Contains(t, w.Body.String(), `"min_create_balance":20`)
+	require.Contains(t, w.Body.String(), `"current_balance":5.5`)
+	require.Contains(t, w.Body.String(), `"balance_insufficient":true`)
+
+	// 2. POST /api/v1/tickets returns 403 TICKET_MIN_BALANCE_REQUIRED with structured metadata.
+	body := `{"subject":"help","content":"body","category":"api","priority":"normal","client_id":"6b7a9b04-1952-491c-ae6d-a2da990d8a8b"}`
+	w = ticketRouteRequest(r, "POST", "/api/v1/tickets", token, body)
+	require.Equal(t, 403, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"reason":"TICKET_MIN_BALANCE_REQUIRED"`)
+	require.Contains(t, w.Body.String(), `"min_balance":"20"`)
+	require.Contains(t, w.Body.String(), `"current_balance":"5.50"`)
+	require.Nil(t, repo.created)
+
+	// 3. POST /api/v1/tickets/attachments blocked when Total == 0, allowed when Total > 0.
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	var pngBuf bytes.Buffer
+	require.NoError(t, png.Encode(&pngBuf, img))
+	w = ticketMultipartUpload(t, r, "/api/v1/tickets/attachments", token, "file", "bot.png", pngBuf.Bytes())
+	require.Equal(t, 403, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"reason":"TICKET_MIN_BALANCE_REQUIRED"`)
+
+	repo.stats = &service.TicketStats{Total: 1, Open: 1, CanCreate: true}
+	w = ticketMultipartUpload(t, r, "/api/v1/tickets/attachments", token, "file", "reply.png", pngBuf.Bytes())
+	require.Equal(t, 200, w.Code, w.Body.String())
+
+	// 4. POST /api/v1/tickets/10/replies remains allowed for low-balance users with existing tickets.
+	w = ticketRouteRequest(r, "POST", "/api/v1/tickets/10/replies", token, `{"content":"reply","client_id":"6b7a9b04-1952-491c-ae6d-a2da990d8a8b"}`)
+	require.Equal(t, 200, w.Code, w.Body.String())
 }

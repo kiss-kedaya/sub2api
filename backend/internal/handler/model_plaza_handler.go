@@ -177,6 +177,21 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
+	if h.apiKeyService != nil {
+		var userID int64
+		if authed {
+			userID = subject.UserID
+		}
+		tenant, _ := service.SubsiteTenantFromContext(c.Request.Context())
+		visible, userRates = h.apiKeyService.FilterAndOverlaySubsitePlazaGroups(
+			c.Request.Context(),
+			userID,
+			tenant,
+			visible,
+			allowedGroups,
+			userRates,
+		)
+	}
 
 	// 降智检测状态仅是展示增强；服务未注入或查询失败时降级为不带徽章。
 	var qualityStatuses map[int64]*service.GroupQualityStatus

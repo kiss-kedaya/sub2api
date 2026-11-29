@@ -9,11 +9,12 @@ import (
 )
 
 type Announcement struct {
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	Content    string `json:"content"`
-	Status     string `json:"status"`
-	NotifyMode string `json:"notify_mode"`
+	ID             int64  `json:"id"`
+	Title          string `json:"title"`
+	Content        string `json:"content"`
+	Status         string `json:"status"`
+	NotifyMode     string `json:"notify_mode"`
+	ShowOnSubsites bool   `json:"show_on_subsites"`
 
 	Targeting service.AnnouncementTargeting `json:"targeting"`
 
@@ -50,18 +51,19 @@ func AnnouncementFromService(a *service.Announcement) *Announcement {
 		return nil
 	}
 	return &Announcement{
-		ID:         a.ID,
-		Title:      a.Title,
-		Content:    a.Content,
-		Status:     a.Status,
-		NotifyMode: a.NotifyMode,
-		Targeting:  a.Targeting,
-		StartsAt:   a.StartsAt,
-		EndsAt:     a.EndsAt,
-		CreatedBy:  a.CreatedBy,
-		UpdatedBy:  a.UpdatedBy,
-		CreatedAt:  a.CreatedAt,
-		UpdatedAt:  a.UpdatedAt,
+		ID:             a.ID,
+		Title:          a.Title,
+		Content:        a.Content,
+		Status:         a.Status,
+		NotifyMode:     a.NotifyMode,
+		ShowOnSubsites: a.ShowOnSubsites,
+		Targeting:      a.Targeting,
+		StartsAt:       a.StartsAt,
+		EndsAt:         a.EndsAt,
+		CreatedBy:      a.CreatedBy,
+		UpdatedBy:      a.UpdatedBy,
+		CreatedAt:      a.CreatedAt,
+		UpdatedAt:      a.UpdatedAt,
 	}
 }
 

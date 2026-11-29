@@ -901,4 +901,83 @@ describe('EmailVerifyView', () => {
       tencent_captcha_randstr: undefined,
     }))
   })
+
+  it('hands off pending OAuth account creation back to the originating subsite without persisting main-site tokens', async () => {
+    authStoreState.pendingAuthSession = {
+      token: 'pending-subsite-token',
+      token_field: 'pending_auth_token',
+      provider: 'oidc',
+      redirect: '/keys',
+    }
+    sessionStorage.setItem(
+      'register_data',
+      JSON.stringify({
+        email: 'subsite-new@example.com',
+        password: 'secret-789',
+        subsite_domain: 'partner.example.test',
+        pending_redirect: '/keys',
+      })
+    )
+    apiClientPostMock
+      .mockResolvedValueOnce({
+        data: {
+          access_token: 'subsite-created-access',
+          refresh_token: 'subsite-created-refresh',
+          expires_in: 3600,
+          subsite_domain: 'partner.example.test',
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          callback_url: 'https://partner.example.test/auth/subsite-callback#ticket=once-999&redirect=%2Fkeys',
+        },
+      })
+
+    const replaceLocationMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...origLocation,
+        replace: replaceLocationMock,
+      },
+    })
+
+    try {
+      const wrapper = mount(EmailVerifyView, {
+        global: {
+          stubs: {
+            AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: true,
+            TurnstileWidget: true,
+            transition: false,
+          },
+        },
+      })
+
+      await flushPromises()
+      await wrapper.get('#code').setValue('123456')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(apiClientPostMock).toHaveBeenNthCalledWith(
+        2,
+        '/auth/subsite-ticket',
+        { subsite_domain: 'partner.example.test', redirect: '/keys' },
+        { headers: { Authorization: 'Bearer subsite-created-access' } }
+      )
+      expect(replaceLocationMock).toHaveBeenCalledWith(
+        'https://partner.example.test/auth/subsite-callback#ticket=once-999&redirect=%2Fkeys'
+      )
+      expect(persistOAuthTokenContextMock).not.toHaveBeenCalled()
+      expect(setTokenMock).not.toHaveBeenCalled()
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(clearPendingAuthSessionMock).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      })
+    }
+  })
 })

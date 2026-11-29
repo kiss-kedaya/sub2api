@@ -4,6 +4,13 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { newClientID, ticketsAPI, type Ticket, type TicketDetail, type TicketFilters, type TicketStats, type TicketReply, type TicketUpdate, type CreateTicket } from '@/api/tickets'
 import {
+  TICKET_MIN_BALANCE_REQUIRED,
+  extractApiErrorCode,
+  extractApiErrorMetadata,
+  extractI18nErrorMessage,
+  parseTicketBalanceNumber
+} from '@/utils/apiError'
+import {
   TICKET_IMAGE_MAX_COUNT,
   clearPendingImages,
   createObjectURLSafe,
@@ -69,9 +76,25 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
   let readBusy = false
   const readCursors = new Map<string, number>()
 
-  const errorMessage = (error: unknown) => {
-    if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message
-    return t('tickets.failed')
+  const errorMessage = (error: unknown) =>
+    extractI18nErrorMessage(error, t, 'tickets.errors', t('tickets.failed'))
+
+  function syncBalanceGateFromError(error: unknown, options?: { refresh?: boolean }): boolean {
+    if (admin.value || extractApiErrorCode(error) !== TICKET_MIN_BALANCE_REQUIRED) return false
+    const meta = extractApiErrorMetadata(error)
+    const minBalance = parseTicketBalanceNumber(meta?.min_balance)
+    const currentBalance = parseTicketBalanceNumber(meta?.current_balance)
+    stats.value = {
+      ...stats.value,
+      can_create: false,
+      balance_insufficient: true,
+      ...(minBalance !== null && minBalance > 0 ? { min_create_balance: minBalance } : {}),
+      ...(currentBalance !== null ? { current_balance: currentBalance } : {}),
+    }
+    if (options?.refresh !== false) {
+      void loadList(true).catch(() => {})
+    }
+    return true
   }
 
   async function loadList(quiet = false) {
@@ -334,14 +357,20 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
       const result = await api.value.create(input)
       if (active) {
         stats.value.can_create = false
+        stats.value.balance_insufficient = false
         resetFilters()
         app.showSuccess(t('tickets.created'))
         await router.push(`${base.value}/${result.ticket.id}`)
         void loadList(true).catch(() => {})
       }
       return true
-    } catch (error) { if (active) app.showError(errorMessage(error)); return false }
-    finally { mutating.value = false }
+    } catch (error) {
+      if (active) {
+        syncBalanceGateFromError(error)
+        app.showError(errorMessage(error))
+      }
+      return false
+    } finally { mutating.value = false }
   }
 
   function resetFilters() {
@@ -396,5 +425,6 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
 
   return { filters, items, total, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
     listError, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, hasFailedImages, canSend,
-    refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage }
+    refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
+    syncBalanceGateFromError }
 }

@@ -924,10 +924,13 @@ async function handleSubmitTotpChallenge() {
 
   isSubmitting.value = true
   try {
-    const completionResponse = await login2FA({
+    const loginRequest = {
       temp_token: totpTempToken.value,
       totp_code: code
-    })
+    }
+    const completionResponse = pendingSubsiteDomain.value
+      ? await login2FA(loginRequest, { skipPersist: true })
+      : await login2FA(loginRequest)
     if (isTotp2FARequired(completionResponse)) {
       applyTotpChallenge(completionResponse as LinuxDoPendingActionResponse)
       return
@@ -970,11 +973,14 @@ async function handlePasskeyFactorVerify() {
   passkeyVerifying.value = true
   try {
     const credential = await passkeyAPI.acceptLoginChallenge(passkeyOptions.value)
-    const completion = await login2FAPasskeyFinish({
+    const passkeyRequest = {
       temp_token: totpTempToken.value,
       session_token: passkeySessionToken.value,
       credential
-    })
+    }
+    const completion = pendingSubsiteDomain.value
+      ? await login2FAPasskeyFinish(passkeyRequest, { skipPersist: true })
+      : await login2FAPasskeyFinish(passkeyRequest)
     if (
       await completeSubsiteHandoffIfNeeded(completion, {
         fallbackSubsiteDomain: pendingSubsiteDomain.value,

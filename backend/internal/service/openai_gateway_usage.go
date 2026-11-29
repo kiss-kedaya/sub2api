@@ -633,14 +633,18 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	subsiteEff := subsiteRes.EffectiveRate
 	subsiteFloor := subsiteRes.FloorRate
 	subsiteEligible := subsiteRes.EligibleForSpread
-	if apiKey.Group != nil {
+	if result.ForcedBillingCost > 0 {
+		subsiteEligible = false
+	} else if apiKey.Group != nil {
 		if isDeepSeekToolOnlyCharge && apiKey.Group.ToolRateIndependent {
 			subsiteEligible = false
-		} else if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.VideoRateIndependent {
+		} else if (isVideoUsage || (result.MiniMaxH3BaseCost != nil && result.VideoCount > 0)) && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.VideoRateIndependent {
 			subsiteEligible = false
 		} else if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.ImageRateIndependent {
 			subsiteEligible = false
-		} else if (result.WebSearchCalls > 0 || result.OCRPages > 0) && apiKey.Group.ToolRateIndependent {
+		} else if (result.WebSearchCalls > 0 || result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group.ToolRateIndependent {
+			subsiteEligible = false
+		} else if result.AudioUsage != nil && result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) && apiKey.Group.ToolRateIndependent {
 			subsiteEligible = false
 		}
 	}

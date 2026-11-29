@@ -621,8 +621,13 @@ export default {
     status: {
       active: '活跃',
       inactive: '已停用',
+      disabled: '管理员已禁用',
       quota_exhausted: '额度耗尽',
       expired: '已过期'
+    },
+    disabledByAdminHint: '该密钥已被管理员禁用，无法自行重新启用',
+    errors: {
+      API_KEY_DISABLED_BY_ADMIN: '该 API 密钥已被管理员禁用，无法自行重新启用，请联系管理员。'
     }
   },
 
@@ -1226,7 +1231,10 @@ export default {
     historyLoadFailed: '加载兑换记录失败，请重试。',
     userRefreshFailed: '兑换成功，但账户信息刷新失败。',
     subscriptionRefreshFailed: '兑换成功，但订阅状态刷新失败。',
-    pleaseEnterCode: '请输入兑换码'
+    pleaseEnterCode: '请输入兑换码',
+    errors: {
+      REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码仅限对应分站用户核销，请前往所属分站使用。'
+    }
   },
 
   // Profile
@@ -1512,6 +1520,8 @@ export default {
       description: '查看当前绑定状态，并将更多第三方登录方式关联到这个账号。',
       bindAction: '绑定 {providerName}',
       bindSuccess: '账号绑定成功',
+      bindFailed: '发起第三方账号绑定失败，请稍后重试',
+      subsiteBindUnsupported: '当前为分站自定义域名，暂不支持直接发起第三方账号绑定，请前往主站个人资料页绑定。',
       emailPlaceholder: '输入邮箱地址',
       codePlaceholder: '输入验证码',
       passwordPlaceholder: '设置登录密码',

@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -212,7 +213,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	if err != nil {
 		return nil, nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	ok := []string{OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed}
+	ok := []string{OrderStatusCompleted, OrderStatusPartiallyRefunded, OrderStatusRefundRequested, OrderStatusRefundFailed}
 	if !psSliceContains(ok, o.Status) {
 		return nil, nil, infraerrors.BadRequest("INVALID_STATUS", "order status does not allow refund")
 	}
@@ -229,14 +230,19 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	if !inst.RefundEnabled {
 		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not enabled for this provider")
 	}
+	priorRefunded := 0.0
+	if o.Status == OrderStatusPartiallyRefunded || o.Status == OrderStatusRefunded {
+		priorRefunded = math.Max(0, o.RefundAmount)
+	}
+	remainingRefundable := math.Max(0, o.Amount-priorRefunded)
 	if math.IsNaN(amt) || math.IsInf(amt, 0) {
 		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "invalid refund amount")
 	}
 	if amt <= 0 {
-		amt = o.Amount
+		amt = remainingRefundable
 	}
 	orderCurrency := PaymentOrderCurrency(o)
-	if amt-o.Amount > paymentAmountToleranceForCurrency(orderCurrency) {
+	if amt <= 0 || amt-remainingRefundable > paymentAmountToleranceForCurrency(orderCurrency) {
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
@@ -247,7 +253,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	if rr == "" {
 		rr = fmt.Sprintf("refund order:%d", o.ID)
 	}
-	p := &RefundPlan{OrderID: oid, Order: o, RefundAmount: amt, PriorRefundedAmount: o.RefundAmount, GatewayAmount: ga, Reason: rr, Force: force, DeductBalance: deduct, DeductionType: payment.DeductionTypeNone}
+	p := &RefundPlan{OrderID: oid, Order: o, RefundAmount: amt, PriorRefundedAmount: priorRefunded, GatewayAmount: ga, Reason: rr, Force: force, DeductBalance: deduct, DeductionType: payment.DeductionTypeNone}
 	if deduct {
 		if er := s.prepDeduct(ctx, o, p, force); er != nil {
 			return nil, er, nil
@@ -313,9 +319,12 @@ func (s *PaymentService) refundRollbackMarker(ctx context.Context, orderID int64
 	entry, err := s.entClient.PaymentAuditLog.Query().
 		Where(
 			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.ActionEQ("REFUND_ROLLBACK_FAILED"),
+			paymentauditlog.Or(
+				paymentauditlog.ActionEQ("REFUND_ROLLBACK_FAILED"),
+				paymentauditlog.ActionHasPrefix("REFUND_ROLLBACK_FAILED_"),
+			),
 		).
-		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc())).
+		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
 		First(ctx)
 	if err != nil {
 		return refundRollbackMarker{}, false
@@ -331,7 +340,21 @@ func (s *PaymentService) refundRollbackMarker(ctx context.Context, orderID int64
 }
 
 func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
-	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed)).SetStatus(OrderStatusRefunding).Save(ctx)
+	claimUpdate := s.entClient.PaymentOrder.Update()
+	if p.Order != nil && p.Order.Status == OrderStatusPartiallyRefunded {
+		// CAS against exact prior refund_amount so concurrent partial refunds cannot over-refund.
+		claimUpdate = claimUpdate.Where(
+			paymentorder.IDEQ(p.OrderID),
+			paymentorder.StatusEQ(OrderStatusPartiallyRefunded),
+			paymentorder.RefundAmountEQ(p.Order.RefundAmount),
+		)
+	} else {
+		claimUpdate = claimUpdate.Where(
+			paymentorder.IDEQ(p.OrderID),
+			paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed),
+		)
+	}
+	c, err := claimUpdate.SetStatus(OrderStatusRefunding).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("lock: %w", err)
 	}
@@ -529,6 +552,14 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	}
 
 	plan := s.refundFinalizePlan(o)
+	if pendingDetail.PriorRefundedAmount > 0 {
+		plan.PriorRefundedAmount = pendingDetail.PriorRefundedAmount
+	}
+	if rid := refundResponseID(resp); rid != "" {
+		plan.RefundEventID = rid
+	} else if pendingDetail.RefundID != "" {
+		plan.RefundEventID = pendingDetail.RefundID
+	}
 	deductAtFinalization := pendingDetail.applyToFinalizationPlan(plan)
 	if deductAtFinalization && o.OrderType == payment.OrderTypeSubscription {
 		if early := s.prepDeduct(ctx, o, plan, true); early != nil {
@@ -539,7 +570,7 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
 		return s.finalizePendingRefundSuccessWithDeduction(ctx, plan, deductAtFinalization)
 	case payment.ProviderStatusPending:
-		s.writeAuditLog(ctx, oid, "REFUND_QUERY_PENDING", "admin", map[string]any{"refundID": resp.RefundID})
+		s.writeRepeatableAuditLog(ctx, oid, "REFUND_QUERY_PENDING", "admin", resp.RefundID, map[string]any{"refundID": resp.RefundID})
 		return &RefundResult{Success: false, Warning: "gateway refund is still pending confirmation"}, nil
 	default:
 		return nil, fmt.Errorf("query refund: payment refund returned unknown status: %s", providerStatus)
@@ -684,11 +715,17 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 	}
 
 	now := time.Now()
-	if _, err = tx.PaymentOrder.UpdateOneID(o.ID).
-		SetStatus(OrderStatusRefundFailed).
+	orderUpdate := tx.PaymentOrder.UpdateOneID(o.ID).
 		SetFailedAt(now).
-		SetFailedReason(psErrMsg(gErr)).
-		Save(txCtx); err != nil {
+		SetFailedReason(psErrMsg(gErr))
+	if pendingDetail.PriorRefundedAmount > 0 {
+		orderUpdate = orderUpdate.
+			SetStatus(OrderStatusPartiallyRefunded).
+			SetRefundAmount(pendingDetail.PriorRefundedAmount)
+	} else {
+		orderUpdate = orderUpdate.SetStatus(OrderStatusRefundFailed)
+	}
+	if _, err = orderUpdate.Save(txCtx); err != nil {
 		return nil, fmt.Errorf("mark refund failed: %w", err)
 	}
 	balanceReleased := 0.0
@@ -706,9 +743,13 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund failure audit: %w", err)
 	}
+	failedAction, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), o.ID, "REFUND_FAILED", pendingDetail.RefundID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve refund failure audit action: %w", err)
+	}
 	if _, err = tx.PaymentAuditLog.Create().
 		SetOrderID(strconv.FormatInt(o.ID, 10)).
-		SetAction("REFUND_FAILED").
+		SetAction(failedAction).
 		SetDetail(string(detailJSON)).
 		SetOperator("admin").
 		Save(txCtx); err != nil {
@@ -730,6 +771,7 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 
 type refundPendingAuditDetail struct {
 	RefundID            string  `json:"refundID"`
+	PriorRefundedAmount float64 `json:"priorRefundedAmount"`
 	DeductionState      string  `json:"deductionState"`
 	BalanceDeducted     float64 `json:"balanceDeducted"`
 	SubDaysDeducted     int     `json:"subDaysDeducted"`
@@ -776,7 +818,13 @@ func (d refundPendingAuditDetail) applyRetainedDeduction(p *RefundPlan) bool {
 
 func (s *PaymentService) latestRefundPendingDetail(ctx context.Context, oid int64) refundPendingAuditDetail {
 	logEntry, err := s.entClient.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
+		Where(
+			paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)),
+			paymentauditlog.Or(
+				paymentauditlog.ActionEQ("REFUND_PENDING"),
+				paymentauditlog.ActionHasPrefix("REFUND_PENDING_"),
+			),
+		).
 		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
 		First(ctx)
 	if err != nil || logEntry == nil {
@@ -804,7 +852,7 @@ func (s *PaymentService) getRefundProvider(ctx context.Context, o *dbent.Payment
 func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr error) (*RefundResult, error) {
 	if s.RollbackRefund(ctx, p, gErr) {
 		s.restoreStatus(ctx, p)
-		s.writeAuditLog(ctx, p.OrderID, "REFUND_GATEWAY_FAILED", "admin", map[string]any{
+		s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_GATEWAY_FAILED", "admin", psErrMsg(gErr), map[string]any{
 			"detail":          psErrMsg(gErr),
 			"balanceReturned": p.BalanceToDeduct,
 			"subDaysReturned": p.SubDaysToDeduct,
@@ -813,49 +861,131 @@ func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr e
 	}
 	now := time.Now()
 	_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(OrderStatusRefundFailed).SetFailedAt(now).SetFailedReason(psErrMsg(gErr)).Save(ctx)
-	s.writeAuditLog(ctx, p.OrderID, "REFUND_FAILED", "admin", map[string]any{"detail": psErrMsg(gErr)})
+	s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_FAILED", "admin", psErrMsg(gErr), map[string]any{"detail": psErrMsg(gErr)})
 	return nil, infraerrors.InternalServer("REFUND_FAILED", psErrMsg(gErr))
 }
 
+const maxPaymentAuditActionLen = 50
+
+var paymentAuditActionSeq atomic.Uint64
+
+// resolveUniquePaymentAuditAction keeps baseAction unchanged for the first
+// occurrence on an order, and appends an 8-hex suffix when (order_id, baseAction)
+// already exists so repeated partial refunds never collide on migration 131's
+// unique index idx_payment_audit_logs_order_action_uniq(order_id, action).
+func resolveUniquePaymentAuditAction(ctx context.Context, client *dbent.Client, oid int64, baseAction, seed string) (string, error) {
+	if client == nil || oid <= 0 {
+		return baseAction, nil
+	}
+	orderID := strconv.FormatInt(oid, 10)
+	exists, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(orderID), paymentauditlog.ActionEQ(baseAction)).
+		Exist(ctx)
+	if err != nil {
+		return baseAction, err
+	}
+	if !exists {
+		return baseAction, nil
+	}
+	seq := paymentAuditActionSeq.Add(1)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%d", baseAction, seed, time.Now().UnixNano(), seq)))
+	suffix := "_" + hex.EncodeToString(sum[:4])
+	prefix := baseAction
+	if len(prefix)+len(suffix) > maxPaymentAuditActionLen {
+		prefix = prefix[:maxPaymentAuditActionLen-len(suffix)]
+	}
+	return prefix + suffix, nil
+}
+
+func (s *PaymentService) writeRepeatableAuditLog(ctx context.Context, oid int64, baseAction, op, seed string, detail map[string]any) {
+	if s == nil || s.entClient == nil {
+		return
+	}
+	action, err := resolveUniquePaymentAuditAction(ctx, s.entClient, oid, baseAction, seed)
+	if err != nil {
+		slog.Warn("resolve unique audit action failed; falling back to base action", "orderID", oid, "action", baseAction, "error", err)
+		action = baseAction
+	}
+	s.writeAuditLog(ctx, oid, action, op, detail)
+}
+
+func refundPlanPriorRefunded(p *RefundPlan) float64 {
+	if p == nil {
+		return 0
+	}
+	if p.PriorRefundedAmount > 0 {
+		return p.PriorRefundedAmount
+	}
+	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefunded) && p.Order.RefundAmount > 0 {
+		return p.Order.RefundAmount
+	}
+	return 0
+}
+
+func refundPlanCumulativeRefunded(p *RefundPlan) float64 {
+	if p == nil {
+		return 0
+	}
+	cumulative := refundPlanPriorRefunded(p) + p.RefundAmount
+	if p.Order != nil && p.Order.Amount > 0 && cumulative >= p.Order.Amount-1e-9 {
+		cumulative = p.Order.Amount
+	}
+	return cumulative
+}
+
 func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
+	cumulativeRefunded := refundPlanCumulativeRefunded(p)
 	fs := OrderStatusRefunded
-	if p.RefundAmount < p.Order.Amount {
+	if p.Order != nil && cumulativeRefunded < p.Order.Amount-1e-9 {
 		fs = OrderStatusPartiallyRefunded
 	}
 	now := time.Now()
 	if strings.TrimSpace(p.RefundEventID) == "" {
 		p.RefundEventID = strconv.FormatInt(now.UnixNano(), 10)
 	}
-	_, err := s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
+	_, err := s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(cumulativeRefunded).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
 	}
-	s.writeAuditLog(ctx, p.OrderID, "REFUND_SUCCESS", "admin", map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force})
+	auditPayload := map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force}
+	if refundPlanPriorRefunded(p) > 0 {
+		auditPayload["cumulativeRefundAmount"] = cumulativeRefunded
+	}
+	s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_SUCCESS", "admin", p.RefundEventID, auditPayload)
 	s.reverseAffiliateRebateForRefund(ctx, p)
 	s.reverseSubsiteCommissionForRefund(ctx, p)
 	return &RefundResult{Success: true, BalanceDeducted: p.BalanceToDeduct, SubDaysDeducted: p.SubDaysToDeduct}, nil
 }
 
 func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Client, p *RefundPlan) (*RefundResult, error) {
+	cumulativeRefunded := refundPlanCumulativeRefunded(p)
 	fs := OrderStatusRefunded
-	if p.RefundAmount < p.Order.Amount {
+	if p.Order != nil && cumulativeRefunded < p.Order.Amount-1e-9 {
 		fs = OrderStatusPartiallyRefunded
 	}
 	now := time.Now()
 	if strings.TrimSpace(p.RefundEventID) == "" {
 		p.RefundEventID = strconv.FormatInt(now.UnixNano(), 10)
 	}
-	_, err := client.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
+	_, err := client.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(cumulativeRefunded).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
 	}
-	detail, err := json.Marshal(map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force})
+	auditPayload := map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force}
+	if refundPlanPriorRefunded(p) > 0 {
+		auditPayload["cumulativeRefundAmount"] = cumulativeRefunded
+	}
+	detail, err := json.Marshal(auditPayload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund audit: %w", err)
 	}
+	auditAction, err := resolveUniquePaymentAuditAction(ctx, client, p.OrderID, "REFUND_SUCCESS", p.RefundEventID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve refund audit action: %w", err)
+	}
 	if _, err := client.PaymentAuditLog.Create().
 		SetOrderID(strconv.FormatInt(p.OrderID, 10)).
-		SetAction("REFUND_SUCCESS").
+		SetAction(auditAction).
 		SetDetail(string(detail)).
 		SetOperator("admin").
 		Save(ctx); err != nil {
@@ -895,13 +1025,20 @@ func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, r
 		"subDaysDeducted": p.SubDaysToDeduct,
 		"subscriptionID":  p.SubscriptionID,
 	}
+	if priorRefunded := refundPlanPriorRefunded(p); priorRefunded > 0 {
+		detail["priorRefundedAmount"] = priorRefunded
+	}
 	detailJSON, err := json.Marshal(detail)
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund pending audit: %w", err)
 	}
+	pendingAction, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), p.OrderID, "REFUND_PENDING", refundResponseID(resp))
+	if err != nil {
+		return nil, fmt.Errorf("resolve refund pending audit action: %w", err)
+	}
 	if _, err = tx.PaymentAuditLog.Create().
 		SetOrderID(strconv.FormatInt(p.OrderID, 10)).
-		SetAction("REFUND_PENDING").
+		SetAction(pendingAction).
 		SetDetail(string(detailJSON)).
 		SetOperator("admin").
 		Save(txCtx); err != nil {
@@ -915,26 +1052,61 @@ func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, r
 }
 
 // reverseAffiliateRebateForRefund claws back the inviter's rebate for the
-// refunded proportion of the order. Failures are audited, never fail the refund
-// (the money already moved; failing here would leave the order half-settled).
+// cumulative refunded proportion of the order. Failures are audited, never fail
+// the refund (the money already moved; failing here would leave the order half-settled).
 func (s *PaymentService) reverseAffiliateRebateForRefund(ctx context.Context, p *RefundPlan) {
-	if s == nil || s.affiliateService == nil || p == nil || p.Order == nil || p.Order.Amount <= 0 {
+	if s == nil || s.affiliateService == nil || p == nil || p.Order == nil || p.Order.Amount <= 0 || p.RefundAmount <= 0 {
 		return
 	}
-	ratio := p.RefundAmount / p.Order.Amount
+	priorRefunded := refundPlanPriorRefunded(p)
+	cumulativeRefunded := priorRefunded + p.RefundAmount
+	ratio := cumulativeRefunded / p.Order.Amount
 	if ratio <= 0 {
 		return
 	}
 	if ratio > 1 {
 		ratio = 1
 	}
-	reversed, err := s.affiliateService.ReverseInviteRebateForOrder(ctx, p.OrderID, ratio)
+	rebateCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+	seed := fmt.Sprintf("%s|%.8f", p.RefundEventID, ratio)
+	detail, err := s.affiliateService.ReverseInviteRebateForOrderDetailed(rebateCtx, p.OrderID, ratio)
 	if err != nil {
-		s.writeAuditLog(ctx, p.OrderID, "AFFILIATE_REBATE_REVERSAL_FAILED", "system", map[string]any{"error": psErrMsg(err), "ratio": ratio})
+		s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSAL_FAILED", "system", seed, map[string]any{
+			"error": psErrMsg(err),
+			"ratio": ratio,
+		})
 		return
 	}
-	if reversed > 0 {
-		s.writeAuditLog(ctx, p.OrderID, "AFFILIATE_REBATE_REVERSED", "system", map[string]any{"amount": reversed, "ratio": ratio})
+	if detail.TotalReversed > 0 {
+		auditDetail := map[string]any{
+			"amount":          detail.TotalReversed,
+			"ratio":           ratio,
+			"quotaDeducted":   detail.QuotaDeducted,
+			"frozenDeducted":  detail.FrozenDeducted,
+			"balanceDeducted": detail.BalanceDeducted,
+		}
+		if detail.InviterID > 0 {
+			auditDetail["inviterID"] = detail.InviterID
+		}
+		s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSED", "system", seed, auditDetail)
+		return
+	}
+	if detail.Accrued > 0 || detail.InviterID > 0 {
+		reason := "no_deductible_balance"
+		if detail.Accrued > 0 && detail.AlreadyReversed >= math.Min(detail.Accrued, roundTo(detail.Accrued*ratio, 8))-1e-9 {
+			reason = "already_reversed"
+		}
+		auditDetail := map[string]any{
+			"ratio":           ratio,
+			"reason":          reason,
+			"accrued":         detail.Accrued,
+			"alreadyReversed": detail.AlreadyReversed,
+		}
+		if detail.InviterID > 0 {
+			auditDetail["inviterID"] = detail.InviterID
+		}
+		s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSAL_SKIPPED", "system", seed, auditDetail)
 	}
 }
 
@@ -944,31 +1116,44 @@ func (s *PaymentService) reverseSubsiteCommissionForRefund(ctx context.Context, 
 	if s == nil || s.subsiteService == nil || p == nil || p.Order == nil || p.Order.Amount <= 0 || p.RefundAmount <= 0 {
 		return
 	}
-	ratio := p.RefundAmount / p.Order.Amount
+	// N-2: Because SumUserEarnedSpreadSince returns the remaining unreversed spread,
+	// compute the proportion against the remaining refundable order amount
+	// (Order.Amount - PriorRefundedAmount) rather than the original total Order.Amount,
+	// guaranteeing multi-partial refunds (e.g. 2x50%, 4x25%) cumulatively reverse 100%.
+	priorRefunded := refundPlanPriorRefunded(p)
+	remainingOrderAmount := p.Order.Amount - priorRefunded
+	var ratio float64
+	if remainingOrderAmount <= 0 {
+		ratio = 1
+	} else {
+		ratio = p.RefundAmount / remainingOrderAmount
+	}
 	if ratio <= 0 {
 		return
 	}
 	if ratio > 1 {
 		ratio = 1
 	}
+	subsiteCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
 	// Build a refund-event-unique idempotency key so two equal-amount partial refunds
 	// on the same order never collide on uq_subsite_commission_ledger_source, while
 	// replaying the exact same refund event remains idempotent.
 	refID := buildSubsiteRefundReversalRefID(p)
 	note := fmt.Sprintf("payment refund order #%d", p.OrderID)
 	reversed, err := s.subsiteService.ReverseCommissionForRefundOrder(
-		ctx, p.Order.UserID, p.Order.SubsiteID, p.OrderID, ratio, p.RefundAmount, p.Order.CreatedAt, refID, note,
+		subsiteCtx, p.Order.UserID, p.Order.SubsiteID, p.OrderID, ratio, p.RefundAmount, p.Order.CreatedAt, refID, note,
 	)
 	if err != nil {
-		s.writeAuditLog(ctx, p.OrderID, "SUBSITE_COMMISSION_REVERSAL_FAILED", "system", map[string]any{"error": psErrMsg(err), "ratio": ratio})
+		s.writeRepeatableAuditLog(subsiteCtx, p.OrderID, "SUBSITE_COMMISSION_REVERSAL_FAILED", "system", refID, map[string]any{"error": psErrMsg(err), "ratio": ratio})
 		return
 	}
 	if reversed > 0 {
-		s.writeAuditLog(ctx, p.OrderID, "SUBSITE_COMMISSION_REVERSED", "system", map[string]any{"amount": reversed, "ratio": ratio})
+		s.writeRepeatableAuditLog(subsiteCtx, p.OrderID, "SUBSITE_COMMISSION_REVERSED", "system", refID, map[string]any{"amount": reversed, "ratio": ratio})
 		if invalidator := s.provisionalRevokeAuthCacheInvalidator(); invalidator != nil {
-			cacheCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+			cacheCtx, cacheCancel := detachPaymentMoneyContext(subsiteCtx, liveBalanceAdjustmentTimeout)
 			invalidator.InvalidateAuthCacheByUserID(cacheCtx, p.Order.UserID)
-			cancel()
+			cacheCancel()
 		}
 	}
 }
@@ -996,7 +1181,7 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
 		if err := s.restoreRefundBalanceWithAudit(ctx, p); err != nil {
 			slog.Error("[CRITICAL] rollback failed", "orderID", p.OrderID, "amount", p.BalanceToDeduct, "error", err)
-			s.writeAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", "admin", map[string]any{"gatewayError": psErrMsg(gErr), "rollbackError": psErrMsg(err), "balanceDeducted": p.BalanceToDeduct})
+			s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", "admin", psErrMsg(gErr), map[string]any{"gatewayError": psErrMsg(gErr), "rollbackError": psErrMsg(err), "balanceDeducted": p.BalanceToDeduct})
 			return false
 		}
 		syncCommittedLiveBalanceAdjustment(
@@ -1009,7 +1194,7 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 	if p.DeductionType == payment.DeductionTypeSubscription && p.SubDaysToDeduct > 0 && p.SubscriptionID > 0 {
 		if _, err := s.subscriptionSvc.ExtendSubscription(ctx, p.SubscriptionID, p.SubDaysToDeduct); err != nil {
 			slog.Error("[CRITICAL] subscription rollback failed", "orderID", p.OrderID, "subID", p.SubscriptionID, "days", p.SubDaysToDeduct, "error", err)
-			s.writeAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", "admin", map[string]any{"gatewayError": psErrMsg(gErr), "rollbackError": psErrMsg(err), "subDaysDeducted": p.SubDaysToDeduct})
+			s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", "admin", psErrMsg(gErr), map[string]any{"gatewayError": psErrMsg(gErr), "rollbackError": psErrMsg(err), "subDaysDeducted": p.SubDaysToDeduct})
 			return false
 		}
 	}
@@ -1130,8 +1315,13 @@ func (s *PaymentService) liveBalanceBillingCache() *BillingCacheService {
 
 func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 	rs := OrderStatusCompleted
-	if p.Order.Status == OrderStatusRefundRequested {
-		rs = OrderStatusRefundRequested
+	if p.Order != nil {
+		switch p.Order.Status {
+		case OrderStatusRefundRequested:
+			rs = OrderStatusRefundRequested
+		case OrderStatusPartiallyRefunded:
+			rs = OrderStatusPartiallyRefunded
+		}
 	}
 	_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(rs).Save(ctx)
 }

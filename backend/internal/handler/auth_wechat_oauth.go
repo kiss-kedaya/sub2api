@@ -373,7 +373,50 @@ func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
 	}
 
 	scope := normalizeWeChatPaymentScope(c.Query("scope"))
+	// N-7: When payment OAuth starts directly on a custom subsite domain (for example
+	// via the relative authorize_url returned by CreateOrder), WeChat's registered
+	// callback URI still lands on the main-site broker origin. Hop to the broker
+	// start URL BEFORE writing any cookies so state and oauth_subsite_origin cookies
+	// live on the callback origin instead of getting stranded on the subsite host.
+	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		tenantDomain := strings.TrimSpace(ctxTenant.Domain)
+		if rawSubsite := strings.TrimSpace(c.Query("subsite_domain")); rawSubsite != "" && !strings.EqualFold(rawSubsite, tenantDomain) {
+			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
+			return
+		}
+		if tenantDomain != "" {
+			brokerStartURL := h.resolveWeChatOAuthCallbackURL(c.Request.Context(), c, "/api/v1/auth/oauth/wechat/payment/start")
+			if parsedBroker, parseErr := url.Parse(brokerStartURL); parseErr == nil &&
+				parsedBroker.IsAbs() && parsedBroker.Host != "" &&
+				!strings.EqualFold(parsedBroker.Hostname(), tenantDomain) {
+				q := parsedBroker.Query()
+				q.Set("payment_type", paymentType)
+				if amount := strings.TrimSpace(c.Query("amount")); amount != "" {
+					q.Set("amount", amount)
+				}
+				if orderType := strings.TrimSpace(c.Query("order_type")); orderType != "" {
+					q.Set("order_type", orderType)
+				}
+				if planID := parseWeChatPaymentPlanID(c.Query("plan_id")); planID > 0 {
+					q.Set("plan_id", strconv.FormatInt(planID, 10))
+				}
+				q.Set("scope", scope)
+				q.Set("redirect", redirectTo)
+				q.Set("subsite_domain", tenantDomain)
+				parsedBroker.RawQuery = q.Encode()
+				c.Redirect(http.StatusFound, parsedBroker.String())
+				return
+			}
+		}
+	}
+
 	secureCookie := h.isRequestHTTPS(c)
+	// N-7: Capture & validate optional subsite origin (from ?subsite_domain= or active
+	// SubsiteTenant context) into the HMAC-signed origin cookie so payment OAuth callback
+	// redirects back to the subsite instead of losing tenant origin on main site.
+	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+		return
+	}
 	wechatPaymentSetCookie(c, wechatPaymentOAuthStateName, encodeCookieValue(state), wechatOAuthCookieMaxAgeSec, secureCookie)
 	wechatPaymentSetCookie(c, wechatPaymentOAuthRedirect, encodeCookieValue(redirectTo), wechatOAuthCookieMaxAgeSec, secureCookie)
 	wechatPaymentSetCookie(c, wechatPaymentOAuthContextName, encodeCookieValue(rawContext), wechatOAuthCookieMaxAgeSec, secureCookie)
@@ -394,6 +437,11 @@ func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
 // forwards the browser back to the frontend callback route.
 func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 	frontendCallback := wechatPaymentOAuthFrontendCB
+	secureCookie := h.isRequestHTTPS(c)
+	if tenant := h.readValidatedOAuthSubsiteOrigin(c); tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.Domain) != "" {
+		frontendCallback = "https://" + strings.TrimSpace(tenant.Domain) + wechatPaymentOAuthFrontendCB
+	}
+	defer clearOAuthSubsiteOriginCookie(c, secureCookie)
 
 	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
 		redirectOAuthError(c, frontendCallback, "provider_error", providerErr, c.Query("error_description"))
@@ -407,7 +455,6 @@ func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	secureCookie := h.isRequestHTTPS(c)
 	defer func() {
 		wechatPaymentClearCookie(c, wechatPaymentOAuthStateName, secureCookie)
 		wechatPaymentClearCookie(c, wechatPaymentOAuthRedirect, secureCookie)

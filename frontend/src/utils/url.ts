@@ -7,7 +7,28 @@
 type SanitizeOptions = {
   allowRelative?: boolean
   allowDataUrl?: boolean
+  forbidSvg?: boolean
 }
+
+const SAFE_RASTER_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;[a-z0-9.+-]+=[^;,]+)*(?:;base64)?,/i
+
+const SVG_QUERY_PARAM_KEYS = new Set([
+  'format',
+  'ext',
+  'extension',
+  'type',
+  'mime',
+  'mimetype',
+  'content_type',
+  'content-type',
+  'file',
+  'filename',
+  'image',
+  'img',
+  'src',
+  'url',
+])
 
 export function hasUnsafeControlOrBackslash(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -17,6 +38,54 @@ export function hasUnsafeControlOrBackslash(value: string): boolean {
     }
   }
   return false
+}
+
+const ENCODED_CONTROL_OR_BACKSLASH_RE = /%(?:0[0-9a-f]|1[0-9a-f]|5c|7f)/i
+
+function decodeURIComponentSafe(value: string, maxPasses = 4): string {
+  let current = value
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    try {
+      const next = decodeURIComponent(current)
+      if (next === current) break
+      current = next
+    } catch {
+      break
+    }
+  }
+  return current
+}
+
+/**
+ * 识别所有 SVG 图片 URL 形态（data:image/svg+xml、.svg/.svgz 路径含多层编码或矩阵参数，
+ * 以及 ?format=svg / ?ext=svg / ?type=image/svg+xml 等查询参数变形）。
+ */
+export function isForbiddenSvgUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false
+  const lower = raw.trim().toLowerCase()
+  if (!lower) return false
+  if (lower.startsWith('data:image/svg') || lower.includes('image/svg+xml')) return true
+  const decodedRaw = decodeURIComponentSafe(lower)
+  if (decodedRaw.startsWith('data:image/svg') || decodedRaw.includes('image/svg+xml')) return true
+
+  try {
+    const parsed = new URL(lower, 'https://placeholder.invalid')
+    const decodedPath = decodeURIComponentSafe(parsed.pathname).toLowerCase()
+    const cleanPath = decodedPath.split('\0')[0]
+    if (cleanPath.endsWith('.svg') || cleanPath.endsWith('.svgz')) return true
+    if (/\.svgz?(?:$|[/?#;\0])/i.test(decodedPath)) return true
+
+    for (const [key, val] of parsed.searchParams.entries()) {
+      const k = key.trim().toLowerCase()
+      const v = decodeURIComponentSafe(val).trim().toLowerCase()
+      if (v.includes('image/svg')) return true
+      if (/\.svgz?(?:$|[/?#;\0])/i.test(v)) return true
+      if (SVG_QUERY_PARAM_KEYS.has(k) && (v === 'svg' || v === 'svgz')) return true
+    }
+    return false
+  } catch {
+    return /\.svgz?(?:[?#;\0]|$)/i.test(decodedRaw) || /(?:^|[?&])(?:format|ext|type|mime)=svgz?(?:&|$)/i.test(decodedRaw)
+  }
 }
 
 function extractRawRedirectPathCandidate(path: unknown): string {
@@ -57,6 +126,12 @@ export function sanitizeInternalRedirectPath(
   if (!value.startsWith('/') || value.startsWith('//') || value.includes('://')) {
     return fallback
   }
+  if (
+    ENCODED_CONTROL_OR_BACKSLASH_RE.test(value) ||
+    hasUnsafeControlOrBackslash(decodeURIComponentSafe(value))
+  ) {
+    return fallback
+  }
   if (typeof window !== 'undefined' && window.location?.origin) {
     try {
       const resolved = new URL(value, window.location.origin)
@@ -71,17 +146,40 @@ export function sanitizeInternalRedirectPath(
 }
 
 export function sanitizeUrl(value: string, options: SanitizeOptions = {}): string {
+  if (typeof value !== 'string' || hasUnsafeControlOrBackslash(value)) {
+    return ''
+  }
   const trimmed = value.trim()
   if (!trimmed) {
     return ''
   }
 
-  if (options.allowRelative && trimmed.startsWith('/') && !trimmed.startsWith('//') && !hasUnsafeControlOrBackslash(trimmed)) {
+  const blockSvg = Boolean(options.forbidSvg || options.allowDataUrl)
+
+  if (
+    options.allowRelative &&
+    trimmed.startsWith('/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.includes('://')
+  ) {
+    try {
+      if (hasUnsafeControlOrBackslash(decodeURIComponent(trimmed))) {
+        return ''
+      }
+    } catch {
+      return ''
+    }
+    if (blockSvg && isForbiddenSvgUrl(trimmed)) {
+      return ''
+    }
     return trimmed
   }
 
-  // 允许 data:image/ 开头的 data URL（仅限图片类型）
-  if (options.allowDataUrl && trimmed.startsWith('data:image/')) {
+  // 允许安全位图 data:image/ URL（严禁 SVG）
+  if (options.allowDataUrl && trimmed.toLowerCase().startsWith('data:image/')) {
+    if (isForbiddenSvgUrl(trimmed) || !SAFE_RASTER_DATA_URL_RE.test(trimmed)) {
+      return ''
+    }
     return trimmed
   }
 
@@ -91,13 +189,21 @@ export function sanitizeUrl(value: string, options: SanitizeOptions = {}): strin
     return ''
   }
 
+  if (blockSvg && isForbiddenSvgUrl(trimmed)) {
+    return ''
+  }
+
   try {
     const parsed = new URL(trimmed)
     const protocol = parsed.protocol.toLowerCase()
     if (protocol !== 'http:' && protocol !== 'https:') {
       return ''
     }
-    return parsed.toString()
+    const normalized = parsed.toString()
+    if (blockSvg && isForbiddenSvgUrl(normalized)) {
+      return ''
+    }
+    return normalized
   } catch {
     return ''
   }
@@ -141,6 +247,21 @@ export function sanitizeHttpsUrl(value: unknown, options: { allowLocalHttp?: boo
 }
 
 /**
+ * 校验后端下发的 OAuth authorize_url（允许安全 https://、本地开发 http://localhost，
+ * 或站内相对路径 /...；拒绝 javascript:、data:、协议相对路径、控制字符、反斜杠与内嵌凭证）。
+ */
+export function sanitizeOAuthAuthorizeUrl(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  if (hasUnsafeControlOrBackslash(value)) return ''
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('/')) {
+    return sanitizeInternalRedirectPath(trimmed, '')
+  }
+  return sanitizeHttpsUrl(trimmed, { allowLocalHttp: true })
+}
+
+/**
  * 校验主站 OAuth Broker Origin（只保留规范化 scheme://host[:port]，防止路径注入或开放重定向）。
  */
 export function sanitizeOAuthBrokerOrigin(value: unknown): string {
@@ -162,14 +283,22 @@ export function sanitizeOAuthBrokerOrigin(value: unknown): string {
 }
 
 /**
- * 校验后端下发的分站 OAuth 回跳地址（必须指向 https://<subsite>/auth/subsite-callback#ticket=...，
- * 拦截控制字符、反斜杠、凭证、空票据、域名不匹配与任意开放重定向路径）。
+ * 校验后端下发的分站 OAuth 回跳地址（必须显式匹配 expectedDomain 且指向
+ * https://<expectedDomain>/auth/subsite-callback#ticket=...，
+ * 拦截空 expectedDomain、控制字符、反斜杠、凭证、空票据、域名不匹配与任意开放重定向路径）。
  */
 export function sanitizeSubsiteHandoffUrl(value: unknown, expectedDomain?: string | null): string {
   if (typeof value !== 'string') return ''
   if (hasUnsafeControlOrBackslash(value)) return ''
   const trimmed = value.trim()
   if (!trimmed) return ''
+  const normalizedExpected =
+    typeof expectedDomain === 'string'
+      ? expectedDomain.trim().toLowerCase().replace(/\.$/, '')
+      : ''
+  if (!normalizedExpected || hasUnsafeControlOrBackslash(normalizedExpected)) {
+    return ''
+  }
   try {
     const parsed = new URL(trimmed)
     const protocol = parsed.protocol.toLowerCase()
@@ -180,11 +309,8 @@ export function sanitizeSubsiteHandoffUrl(value: unknown, expectedDomain?: strin
     if (parsed.pathname !== '/auth/subsite-callback') {
       return ''
     }
-    if (expectedDomain && expectedDomain.trim()) {
-      const normalizedExpected = expectedDomain.trim().toLowerCase().replace(/\.$/, '')
-      if (parsed.hostname.toLowerCase() !== normalizedExpected) {
-        return ''
-      }
+    if (parsed.hostname.toLowerCase() !== normalizedExpected) {
+      return ''
     }
     const rawHash = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash
     const hashParams = new URLSearchParams(rawHash)

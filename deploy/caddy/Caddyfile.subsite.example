@@ -112,14 +112,21 @@ https://:10443 {
 		respond 403
 	}
 
+	# Block HTTP/2 connection coalescing / cross-domain fronting: request Host must match TLS SNI (case-insensitive).
+	@host_sni_mismatch expression `{http.request.tls.server_name} == "" || {http.request.host}.lowerAscii() != {http.request.tls.server_name}.lowerAscii()`
+	handle @host_sni_mismatch {
+		respond 421
+	}
+
 	handle {
 		reverse_proxy http://127.0.0.1:8447 {
 			# Disable response buffering for AI gateway SSE / streaming endpoints.
 			flush_interval -1
 
 			# Trusted subsite tenant headers validated in constant time by sub2api middleware.
-			header_up Host {host}
-			header_up X-Subsite-Host {host}
+			# Always derive tenant identity from the verified TLS SNI rather than raw Host.
+			header_up Host {tls_server_name}
+			header_up X-Subsite-Host {tls_server_name}
 			header_up X-Subsite-Edge-Secret {$SUBSITE_EDGE_SECRET}
 
 			# Strip spoofable forwarding headers and emit peer-derived client IP.

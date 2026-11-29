@@ -415,6 +415,33 @@ describe('useAppStore', () => {
       expect(store.publicSettingsLoaded).toBe(true)
     })
 
+    it('过滤不安全或 SVG 格式的 site_logo 并仅保留安全的相对/HTTPS/光栅 data URL', async () => {
+      vi.mocked(getPublicSettings).mockResolvedValueOnce(
+        createPublicSettings({ site_logo: 'javascript:alert(1)' }),
+      )
+      const store = useAppStore()
+      await store.fetchPublicSettings(true)
+      expect(store.siteLogo).toBe('')
+
+      for (const bad of [
+        'javascript:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'data:image/svg+xml;base64,PHN2Zz4=',
+        '//evil.example/logo.png',
+        'https://cdn.example.test/logo.svg;v=1',
+        'https://cdn.example.test/logo.%252573vg',
+      ]) {
+        store.patchPublicSettings({ site_logo: bad })
+        expect(store.siteLogo, bad).toBe('')
+      }
+
+      store.patchPublicSettings({ site_logo: 'https://cdn.example.test/logo.png' })
+      expect(store.siteLogo).toBe('https://cdn.example.test/logo.png')
+
+      store.patchPublicSettings({ site_logo: 'data:image/png;base64,iVBORw0KGgo=' })
+      expect(store.siteLogo).toBe('/site-logo')
+    })
+
     it('无注入配置时返回 false', () => {
       const store = useAppStore()
       const result = store.initFromInjectedConfig()

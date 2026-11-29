@@ -64,11 +64,11 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { marked } from 'marked'
-import DOMPurify from 'dompurify'
 import { useI18n } from 'vue-i18n'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import { getLocale } from '@/i18n'
 import { LEGAL_UPDATED_AT, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
+import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { useAppStore } from '@/stores/app'
 import type { LoginAgreementDocument } from '@/types'
@@ -135,7 +135,7 @@ const renderedHtml = computed(() => {
   const content = currentDocument.value?.content_md?.trim() || ''
   if (!content) return ''
   const html = marked.parse(content) as string
-  return DOMPurify.sanitize(html)
+  return sanitizeMarkdownHtml(html)
 })
 
 onMounted(async () => {

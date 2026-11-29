@@ -226,4 +226,16 @@ describe('Tencent captcha action gate', () => {
 
     expect(loginWithPasskeyMock).not.toHaveBeenCalled()
   })
+
+  it('refuses to navigate when startOAuthLogin returns a non-HTTPS or javascript authorize_url', async () => {
+    startOAuthLoginMock.mockResolvedValueOnce({ authorize_url: 'javascript:alert(1)' })
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="oauth-start"]').trigger('click')
+    await flushPromises()
+
+    expect(startOAuthLoginMock).toHaveBeenCalledOnce()
+    expect(locationState.href).toBe('http://localhost/login')
+  })
 })

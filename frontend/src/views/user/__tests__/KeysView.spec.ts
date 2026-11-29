@@ -15,6 +15,7 @@ const {
   updateKey,
   deleteKey,
   deleteMany,
+  toggleStatus,
   rotateKey,
   batchRotateKeys,
   getOverview,
@@ -42,6 +43,7 @@ const {
   updateKey: vi.fn(),
   deleteKey: vi.fn(),
   deleteMany: vi.fn(),
+  toggleStatus: vi.fn(),
   rotateKey: vi.fn(),
   batchRotateKeys: vi.fn(),
   getOverview: vi.fn(),
@@ -204,7 +206,7 @@ vi.mock('@/api', () => ({
     update: updateKey,
     delete: deleteKey,
     deleteMany,
-    toggleStatus: vi.fn(),
+    toggleStatus,
     rotateKey,
     batchRotateKeys,
     getOverview,
@@ -3921,6 +3923,76 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
     } finally {
       wrapper.unmount()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('renders admin-disabled API keys as non-re-enableable and localizes API_KEY_DISABLED_BY_ADMIN', async () => {
+    listKeys.mockResolvedValue({
+      items: [
+        { ...createApiKey(), id: 71, name: 'Locked Key', status: 'disabled' },
+        { ...createApiKey(), id: 72, name: 'Inactive Key', status: 'inactive' },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    toggleStatus.mockRejectedValueOnce({
+      status: 403,
+      reason: 'API_KEY_DISABLED_BY_ADMIN',
+      message: 'API key was disabled by an administrator',
+    })
+
+    const wrapper = await mountView()
+    try {
+      expect(wrapper.text()).toContain('keys.status.disabled')
+
+      const enableButtons = wrapper.findAll('button.key-row-action').filter((btn) => btn.text().includes('keys.enable'))
+      expect(enableButtons).toHaveLength(2)
+      expect(enableButtons[0].attributes('disabled')).toBeDefined()
+      expect(enableButtons[0].attributes('title')).toBe('keys.disabledByAdminHint')
+      expect(enableButtons[1].attributes('disabled')).toBeUndefined()
+
+      await enableButtons[1].trigger('click')
+      await flushPromises()
+      expect(toggleStatus).toHaveBeenCalledWith(72, 'active')
+      expect(showError).toHaveBeenCalledWith('keys.errors.API_KEY_DISABLED_BY_ADMIN')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('blocks rotation of admin-disabled keys and localizes API_KEY_DISABLED_BY_ADMIN on rotation errors', async () => {
+    listKeys.mockResolvedValue({
+      items: [
+        { ...createApiKey(), id: 81, name: 'Admin Locked Rotate', status: 'disabled', needs_rotation: true, rotation_reason: 'shared_ip' },
+        { ...createApiKey(), id: 82, name: 'Active Rotate', status: 'active', needs_rotation: true, rotation_reason: 'shared_ip' },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    rotateKey.mockRejectedValueOnce({
+      status: 403,
+      reason: 'API_KEY_DISABLED_BY_ADMIN',
+      message: 'API key was disabled by an administrator',
+    })
+
+    const wrapper = await mountView()
+    try {
+      const rotateButtons = wrapper.findAll('[data-test="key-needs-rotation-rotate"]')
+      expect(rotateButtons).toHaveLength(2)
+      expect(rotateButtons[0].attributes('disabled')).toBeDefined()
+      expect(rotateButtons[0].attributes('title')).toBe('keys.disabledByAdminHint')
+      expect(rotateButtons[1].attributes('disabled')).toBeUndefined()
+
+      await rotateButtons[1].trigger('click')
+      await flushPromises()
+      expect(rotateKey).toHaveBeenCalledWith(82, undefined)
+      expect(showError).toHaveBeenCalledWith('keys.errors.API_KEY_DISABLED_BY_ADMIN')
+    } finally {
+      wrapper.unmount()
     }
   })
 })

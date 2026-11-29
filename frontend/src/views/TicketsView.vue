@@ -9,15 +9,27 @@
         <div class="tickets-heading-actions">
           <span v-if="syncFailed" class="tickets-sync tickets-sync-error" role="status"><span></span>{{ t('tickets.syncFailed') }}</span>
           <button class="ticket-icon-button" type="button" :disabled="refreshing" :title="t('tickets.refresh')" :aria-label="t('tickets.refresh')" @click="refresh(true)"><Icon name="refresh" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': refreshing }" /></button>
-          <button v-if="!admin" class="ticket-button ticket-button-primary" type="button" :disabled="stats.can_create === false || loading" @click="newTicketOpen = true"><Icon name="plus" size="sm" />{{ t('tickets.newTicket') }}</button>
+          <button v-if="!admin" class="ticket-button ticket-button-primary" type="button" data-testid="tickets-new-button" :disabled="!canCreateTicket || loading" @click="openNewTicket"><Icon name="plus" size="sm" />{{ t('tickets.newTicket') }}</button>
           <button v-if="admin" class="ticket-button ticket-button-primary" type="button" @click="openProactive"><Icon name="plus" size="sm" />{{ t('tickets.proactiveNew') }}</button>
         </div>
       </header>
 
-      <div v-if="!admin" class="tickets-quota" :class="{ 'tickets-quota-used': stats.can_create === false }">
-        <Icon :name="stats.can_create === false ? 'clock' : 'infoCircle'" size="sm" />
-        <span>{{ t(stats.can_create === false ? 'tickets.dailyUsed' : 'tickets.dailyLimit') }}</span>
-        <time v-if="stats.can_create === false && stats.next_create_at">{{ t('tickets.nextCreate', { time: quotaTime(stats.next_create_at) }) }}</time>
+      <div v-if="!admin && isBalanceInsufficient" class="tickets-quota tickets-quota-balance" data-testid="tickets-balance-notice" role="status">
+        <div class="tickets-quota-balance-body">
+          <Icon name="wallet" size="sm" />
+          <span class="tickets-quota-balance-text">
+            {{ balanceInsufficientMessage }}
+            <span v-if="currentBalanceNotice" class="tickets-quota-balance-meta"> · {{ currentBalanceNotice }}</span>
+          </span>
+        </div>
+        <router-link v-if="rechargeRoute" :to="rechargeRoute" class="ticket-text-button tickets-quota-action" data-testid="tickets-recharge-link">
+          {{ t('tickets.goRecharge') }}<Icon name="arrowRight" size="xs" />
+        </router-link>
+      </div>
+      <div v-else-if="!admin" class="tickets-quota" :class="{ 'tickets-quota-used': isDailyLimitReached }" data-testid="tickets-daily-quota">
+        <Icon :name="isDailyLimitReached ? 'clock' : 'infoCircle'" size="sm" />
+        <span>{{ t(isDailyLimitReached ? 'tickets.dailyUsed' : 'tickets.dailyLimit') }}</span>
+        <time v-if="isDailyLimitReached && stats.next_create_at">{{ t('tickets.nextCreate', { time: quotaTime(stats.next_create_at) }) }}</time>
       </div>
 
       <nav class="tickets-status-tabs" :aria-label="t('tickets.status')">
@@ -38,7 +50,7 @@
           <div class="tickets-list" :aria-busy="loading">
             <div v-if="loading && !items.length" class="tickets-list-skeleton" role="status" :aria-label="t('tickets.loading')"><div v-for="i in 4" :key="i"><span></span><span></span><span></span></div></div>
             <div v-else-if="listError" class="tickets-empty" role="alert"><Icon name="exclamationCircle" size="lg" /><p>{{ listError }}</p><button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button></div>
-            <div v-else-if="!items.length" class="tickets-empty"><Icon name="inbox" size="xl" /><p>{{ t(emptyMessageKey) }}</p><button v-if="hasFilters" type="button" class="ticket-text-button" @click="resetFilters">{{ t('tickets.resetFilters') }}</button><button v-else-if="!admin && stats.can_create !== false" type="button" class="ticket-text-button" @click="newTicketOpen = true">{{ t('tickets.newTicket') }}</button></div>
+            <div v-else-if="!items.length" class="tickets-empty"><Icon name="inbox" size="xl" /><p>{{ t(emptyMessageKey) }}</p><button v-if="hasFilters" type="button" class="ticket-text-button" @click="resetFilters">{{ t('tickets.resetFilters') }}</button><button v-else-if="!admin && canCreateTicket" type="button" class="ticket-text-button" @click="openNewTicket">{{ t('tickets.newTicket') }}</button><router-link v-else-if="!admin && isBalanceInsufficient && rechargeRoute" :to="rechargeRoute" class="ticket-text-button">{{ t('tickets.goRecharge') }}</router-link></div>
             <template v-else>
               <button v-for="item in items" :key="item.id" type="button" class="ticket-list-item" :class="{ selected: selectedID === item.id, unread: item.unread_count > 0 }" :aria-current="selectedID === item.id ? 'true' : undefined" @click="select(item.id)">
                 <span class="ticket-item-top"><span class="ticket-number">#{{ item.id }}</span><time :datetime="item.last_message_at" :title="formatDate(item.last_message_at)">{{ shortDate(item.last_message_at) }}</time></span>
@@ -148,18 +160,31 @@
         @drop="onNewTicketDrop"
       >
         <div v-if="newTicketDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
-        <div class="ticket-create-note"><Icon name="clock" size="sm" />{{ t('tickets.dailyLimit') }}</div>
+        <div v-if="isBalanceInsufficient" class="ticket-create-note ticket-create-note-warning" data-testid="tickets-modal-balance-notice" role="status">
+          <div class="tickets-quota-balance-body">
+            <Icon name="wallet" size="sm" />
+            <span class="tickets-quota-balance-text">
+              {{ balanceInsufficientMessage }}
+              <span v-if="currentBalanceNotice" class="tickets-quota-balance-meta"> · {{ currentBalanceNotice }}</span>
+            </span>
+          </div>
+          <router-link v-if="rechargeRoute" :to="rechargeRoute" class="ticket-text-button tickets-quota-action" @click="closeNewTicket">
+            {{ t('tickets.goRecharge') }}<Icon name="arrowRight" size="xs" />
+          </router-link>
+        </div>
+        <div v-else-if="isDailyLimitReached" class="ticket-create-note tickets-quota-used"><Icon name="clock" size="sm" />{{ t('tickets.dailyUsed') }}</div>
+        <div v-else class="ticket-create-note"><Icon name="clock" size="sm" />{{ t('tickets.dailyLimit') }}</div>
         <label for="ticket-subject">{{ t('tickets.subject') }}<input id="ticket-subject" v-model="newTicket.subject" class="input" maxlength="160" required :placeholder="t('tickets.subjectPlaceholder')" :disabled="mutating" /></label>
         <label for="ticket-category">{{ t('tickets.category') }}<Select id="ticket-category" v-model="newTicket.category" :options="newTicketCategoryOptions" :disabled="mutating" /></label>
         <label for="ticket-contact">{{ t('tickets.contact') }}<input id="ticket-contact" v-model="newTicket.contact" class="input" maxlength="200" :placeholder="t('tickets.contactPlaceholder')" :disabled="mutating" autocomplete="off" /></label>
         <label for="ticket-content">{{ t('tickets.content') }}<textarea id="ticket-content" v-model="newTicket.content" class="input" rows="6" maxlength="10000" :required="newTicketImages.length === 0" :placeholder="t('tickets.contentPlaceholder')" :disabled="mutating" @paste="onNewTicketPaste"></textarea></label>
         <div class="ticket-modal-attachments">
           <span class="ticket-modal-attachments-label">{{ t('tickets.imagesLabel', { max: TICKET_IMAGE_MAX_COUNT }) }}</span>
-          <TicketImagePicker :items="newTicketImages" :disabled="mutating" @select="files => uploadModalImages(newTicketImages, files)" @remove="id => removeModalImage(newTicketImages, id)" />
+          <TicketImagePicker :items="newTicketImages" :disabled="mutating" :upload-disabled="!canCreateTicket" @select="files => uploadModalImages(newTicketImages, files)" @remove="id => removeModalImage(newTicketImages, id)" />
         </div>
         <span class="ticket-character-count">{{ newTicket.content.length }} / 10000</span>
       </form>
-      <template #footer><button class="btn btn-secondary" type="button" :disabled="mutating" @click="closeNewTicket">{{ t('tickets.cancel') }}</button><button class="btn btn-primary" type="submit" form="new-ticket-form" :disabled="mutating || !canSubmitNewTicket || stats.can_create === false"><Icon :name="mutating ? 'refresh' : 'plus'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': mutating }" />{{ t('tickets.create') }}</button></template>
+      <template #footer><button class="btn btn-secondary" type="button" :disabled="mutating" @click="closeNewTicket">{{ t('tickets.cancel') }}</button><button class="btn btn-primary" type="submit" form="new-ticket-form" :disabled="mutating || !canSubmitNewTicket || !canCreateTicket"><Icon :name="mutating ? 'refresh' : 'plus'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': mutating }" />{{ t('tickets.create') }}</button></template>
     </BaseDialog>
     <BaseDialog :show="proactiveOpen" :title="t('tickets.proactiveTitle')" width="normal" :close-on-escape="!proactiveSending" :show-close-button="!proactiveSending" @close="closeProactive">
       <form
@@ -202,6 +227,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -228,6 +254,13 @@ import { useTicketWorkspace } from '@/composables/useTicketWorkspace'
 import { newClientID, ticketsAPI, ticketCategories, type CreateTicket } from '@/api/tickets'
 import { usersAPI } from '@/api/admin/users'
 import type { AdminUser } from '@/types'
+import {
+  TICKET_MIN_BALANCE_REQUIRED,
+  extractApiErrorCode,
+  extractI18nErrorMessage,
+  formatTicketBalanceAmount
+} from '@/utils/apiError'
+import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency, formatTokensK } from '@/utils/format'
 import { isComposerSendKey } from '@/utils/ticketComposer'
 import '@/styles/tickets.css'
@@ -235,9 +268,73 @@ import '@/styles/tickets.css'
 const props = defineProps<{ admin: boolean }>()
 const { t, locale } = useI18n()
 const app = useAppStore()
+function tryUseAuthStore() {
+  try {
+    return useAuthStore()
+  } catch {
+    return null
+  }
+}
+const auth = tryUseAuthStore()
 const { filters, items, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
   listError, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, canSend,
-  refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage } = useTicketWorkspace(toRef(props, 'admin'))
+  refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
+  syncBalanceGateFromError } = useTicketWorkspace(toRef(props, 'admin'))
+
+const minCreateBalance = computed(() => {
+  const raw = stats.value.min_create_balance
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0
+})
+const effectiveUserBalance = computed<number | null>(() => {
+  if (typeof stats.value.current_balance === 'number' && Number.isFinite(stats.value.current_balance)) {
+    return stats.value.current_balance
+  }
+  const storeBalance = auth?.user?.balance
+  return typeof storeBalance === 'number' && Number.isFinite(storeBalance) ? storeBalance : null
+})
+const isBalanceInsufficient = computed(() => {
+  if (props.admin) return false
+  if (typeof stats.value.balance_insufficient === 'boolean') {
+    return stats.value.balance_insufficient
+  }
+  if (auth?.isAdmin) return false
+  if (minCreateBalance.value > 0 && effectiveUserBalance.value !== null) {
+    return effectiveUserBalance.value < minCreateBalance.value
+  }
+  return false
+})
+const isDailyLimitReached = computed(() => {
+  if (props.admin) return false
+  if (stats.value.next_create_at) return true
+  return stats.value.can_create === false && !isBalanceInsufficient.value
+})
+const canCreateTicket = computed(() => {
+  if (props.admin) return true
+  return stats.value.can_create !== false && !isBalanceInsufficient.value
+})
+const minCreateBalanceDisplay = computed(() =>
+  minCreateBalance.value > 0 ? formatTicketBalanceAmount(minCreateBalance.value) : ''
+)
+const currentBalanceNotice = computed(() => {
+  if (effectiveUserBalance.value === null) return ''
+  const formatted = formatTicketBalanceAmount(effectiveUserBalance.value)
+  if (!formatted) return ''
+  if (formatted.startsWith('-')) {
+    return t('tickets.balanceInsufficientCurrentNegative', { current: formatted.slice(1) })
+  }
+  return t('tickets.balanceInsufficientCurrent', { current: formatted })
+})
+const balanceInsufficientMessage = computed(() =>
+  minCreateBalanceDisplay.value
+    ? t('tickets.balanceInsufficient', { amount: minCreateBalanceDisplay.value })
+    : t('tickets.errors.TICKET_MIN_BALANCE_REQUIRED_FALLBACK')
+)
+const rechargeRoute = computed(() => {
+  if (props.admin) return ''
+  if (!auth?.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.payment)) return '/purchase'
+  if (isFeatureFlagEnabled(FeatureFlags.crypto)) return '/deposit'
+  return ''
+})
 const statusTabs = ['', 'unread', 'active', 'closed'] as const
 const hasFilters = computed(() => !!(filters.search || filters.status || filters.category))
 const emptyMessageKey = computed(() => {
@@ -380,6 +477,10 @@ function onComposerDrop(event: DragEvent) {
   const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
   if (files.length) void addDraftImages(files)
 }
+function openNewTicket() {
+  if (!canCreateTicket.value || loading.value) return
+  newTicketOpen.value = true
+}
 function closeNewTicket() {
   if (mutating.value) return
   newTicketOpen.value = false
@@ -387,13 +488,13 @@ function closeNewTicket() {
   newTicketDragDepth = 0
 }
 function onNewTicketDragEnter(event: DragEvent) {
-  if (mutating.value || !hasDraggedFiles(event)) return
+  if (mutating.value || !canCreateTicket.value || !hasDraggedFiles(event)) return
   event.preventDefault()
   newTicketDragDepth += 1
   newTicketDragging.value = true
 }
 function onNewTicketDragOver(event: DragEvent) {
-  if (mutating.value || !hasDraggedFiles(event)) return
+  if (mutating.value || !canCreateTicket.value || !hasDraggedFiles(event)) return
   event.preventDefault()
 }
 function onNewTicketDragLeave(event: DragEvent) {
@@ -406,7 +507,7 @@ function onNewTicketDrop(event: DragEvent) {
   event.preventDefault()
   newTicketDragDepth = 0
   newTicketDragging.value = false
-  if (mutating.value) return
+  if (mutating.value || !canCreateTicket.value) return
   const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
   if (files.length) void uploadModalImages(newTicketImages, files)
 }
@@ -435,6 +536,12 @@ function onProactiveDrop(event: DragEvent) {
   if (files.length) void uploadModalImages(proactiveImages, files)
 }
 async function uploadModalImages(target: PendingTicketImage[], files: File[]) {
+  if (target === newTicketImages && !canCreateTicket.value) {
+    if (isBalanceInsufficient.value) {
+      app.showError(balanceInsufficientMessage.value)
+    }
+    return
+  }
   const currentAPI = ticketAPI.value
   const remaining = TICKET_IMAGE_MAX_COUNT - target.length
   if (remaining <= 0) {
@@ -459,6 +566,7 @@ async function uploadModalImages(target: PendingTicketImage[], files: File[]) {
     app.showError(t('tickets.imageMaxCount', { max: TICKET_IMAGE_MAX_COUNT }))
   }
   const candidates = validFiles.slice(0, remaining)
+  let balanceGateNotified = false
   await Promise.all(candidates.map(async (file) => {
     const localID = newClientID()
     const controller = new AbortController()
@@ -480,11 +588,18 @@ async function uploadModalImages(target: PendingTicketImage[], files: File[]) {
       pending.status = 'ready'
     } catch (error) {
       if (!mounted || controller.signal.aborted || !target.includes(pending) || isTicketAbortError(error)) return
+      const isMinBalanceErr = !props.admin && extractApiErrorCode(error) === TICKET_MIN_BALANCE_REQUIRED
       pending.status = 'error'
-      pending.error = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
-        ? error.message
-        : t('tickets.imageUploadFailed')
-      app.showError(pending.error)
+      pending.error = extractI18nErrorMessage(error, t, 'tickets.errors', t('tickets.imageUploadFailed'))
+      if (isMinBalanceErr) {
+        if (!balanceGateNotified) {
+          balanceGateNotified = true
+          syncBalanceGateFromError(error)
+          app.showError(pending.error)
+        }
+      } else {
+        app.showError(pending.error)
+      }
     } finally {
       if (modalUploadControllers.get(localID) === controller) modalUploadControllers.delete(localID)
     }
@@ -502,7 +617,7 @@ function removeModalImage(target: PendingTicketImage[], localID: string) {
   }
 }
 function onNewTicketPaste(event: ClipboardEvent) {
-  if (mutating.value) return
+  if (mutating.value || !canCreateTicket.value) return
   const images = extractClipboardImages(event)
   if (!images.length) return
   event.preventDefault()
@@ -593,10 +708,7 @@ async function submitProactiveTicket() {
     if (created?.ticket?.id) select(created.ticket.id)
     app.showSuccess(t('tickets.proactiveCreated'))
   } catch (error) {
-    const message = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
-      ? error.message
-      : t('tickets.failed')
-    app.showError(message)
+    app.showError(extractI18nErrorMessage(error, t, 'tickets.errors', t('tickets.failed')))
   } finally {
     proactiveSending.value = false
   }
@@ -606,6 +718,12 @@ async function closeTicket() {
   await update({ status: 'closed' })
 }
 async function submitTicket() {
+  if (!canCreateTicket.value) {
+    if (isBalanceInsufficient.value) {
+      app.showError(balanceInsufficientMessage.value)
+    }
+    return
+  }
   if (hasUploadingImages(newTicketImages)) {
     app.showError(t('tickets.imageUploadingWait'))
     return

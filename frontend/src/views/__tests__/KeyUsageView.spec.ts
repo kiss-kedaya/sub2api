@@ -6,11 +6,21 @@ import { nextTick } from 'vue'
 
 import KeyUsageView from '../KeyUsageView.vue'
 
-const { showInfo, showSuccess, showError, fetchPublicSettings } = vi.hoisted(() => ({
+const { showInfo, showSuccess, showError, fetchPublicSettings, appStoreState } = vi.hoisted(() => ({
   showInfo: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
   fetchPublicSettings: vi.fn(),
+  appStoreState: {
+    cachedPublicSettings: null as Record<string, unknown> | null,
+    siteName: 'Sub2API',
+    siteLogo: '',
+    docUrl: '',
+    subsiteId: 0,
+    subsiteFooterText: '',
+    subsiteContactUrl: '',
+    publicSettingsLoaded: true,
+  },
 }))
 
 const messages: Record<string, string> = {
@@ -87,11 +97,14 @@ vi.mock('vue-i18n', async () => {
 
 vi.mock('@/stores', () => ({
   useAppStore: () => ({
-    cachedPublicSettings: null,
-    siteName: 'Sub2API',
-    siteLogo: '',
-    docUrl: '',
-    publicSettingsLoaded: true,
+    get cachedPublicSettings() { return appStoreState.cachedPublicSettings },
+    get siteName() { return appStoreState.siteName },
+    get siteLogo() { return appStoreState.siteLogo },
+    get docUrl() { return appStoreState.docUrl },
+    get subsiteId() { return appStoreState.subsiteId },
+    get subsiteFooterText() { return appStoreState.subsiteFooterText },
+    get subsiteContactUrl() { return appStoreState.subsiteContactUrl },
+    get publicSettingsLoaded() { return appStoreState.publicSettingsLoaded },
     fetchPublicSettings,
     showInfo,
     showSuccess,
@@ -255,5 +268,34 @@ describe('KeyUsageView daily detail', () => {
     expect(source).not.toMatch(/\.skeleton\s*\{[^}]*border-radius\s*:/)
     expect(source).not.toMatch(/\.tabular-nums\s*\{[^}]*letter-spacing\s*:/)
     expect(source).not.toMatch(/outline\s*:\s*none/)
+  })
+
+  it('hides main-site GitHub link and renders sanitized subsite footer/contact link on subsites', async () => {
+    try {
+      appStoreState.subsiteId = 101
+      appStoreState.subsiteFooterText = 'Subsite Legal Footer'
+      appStoreState.subsiteContactUrl = 'https://help.partner.test'
+
+      const wrapper = mount(KeyUsageView, {
+        global: {
+          stubs: {
+            RouterLink: { template: '<a><slot /></a>' },
+            LocaleSwitcher: true,
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+
+      const hrefs = wrapper.findAll('a').map((a) => a.attributes('href') ?? '')
+      expect(hrefs.some((h) => h.includes('github.com'))).toBe(false)
+      expect(wrapper.get('[data-testid="key-usage-subsite-footer"]').text()).toBe('Subsite Legal Footer')
+      expect(wrapper.get('[data-testid="key-usage-subsite-contact"]').attributes('href')).toBe('https://help.partner.test/')
+      wrapper.unmount()
+    } finally {
+      appStoreState.subsiteId = 0
+      appStoreState.subsiteFooterText = ''
+      appStoreState.subsiteContactUrl = ''
+    }
   })
 })

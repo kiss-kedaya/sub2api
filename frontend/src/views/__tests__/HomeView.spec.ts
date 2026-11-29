@@ -16,6 +16,9 @@ const { appStore, authStore, plazaApi } = vi.hoisted(() => ({
     siteLogo: '',
     docUrl: '',
     apiBaseUrl: '',
+    subsiteId: 0,
+    subsiteFooterText: '',
+    subsiteContactUrl: '',
     publicSettingsLoaded: true,
     fetchPublicSettings: vi.fn(),
     showSuccess: vi.fn(),
@@ -544,6 +547,9 @@ describe('HomeView code examples', () => {
 
 describe('HomeView footer', () => {
   it('exposes legal policy links in compact and default footers', async () => {
+    appStore.subsiteId = 0
+    appStore.subsiteFooterText = ''
+    appStore.subsiteContactUrl = ''
     const compact = await mountHome({ compact_home_enabled: true })
     expect(hrefs(compact)).toContain('/legal/privacy')
     expect(compact.text()).toContain('home.footer.riskStrip')
@@ -551,6 +557,28 @@ describe('HomeView footer', () => {
     const home = await mountHome()
     expect(home.text()).toContain('home.footer.riskStrip')
     expect(hrefs(home)).toContain('/legal/disclaimer')
+    expect(hrefs(home).some((h) => h.includes('github.com'))).toBe(true)
+  })
+
+  it('hides main-site GitHub link and renders sanitized subsite footer & contact URL on subsites', async () => {
+    try {
+      appStore.subsiteId = 101
+      appStore.subsiteFooterText = 'Powered by Partner AI'
+      appStore.subsiteContactUrl = 'https://support.partner.test/help'
+
+      const home = await mountHome()
+      expect(hrefs(home).some((h) => h.includes('github.com'))).toBe(false)
+      expect(byTestId(home, 'home-subsite-footer').text()).toBe('Powered by Partner AI')
+      expect(byTestId(home, 'home-subsite-contact').attributes('href')).toBe('https://support.partner.test/help')
+
+      const compact = await mountHome({ compact_home_enabled: true })
+      expect(byTestId(compact, 'home-subsite-footer').text()).toBe('Powered by Partner AI')
+      expect(byTestId(compact, 'home-subsite-contact').attributes('href')).toBe('https://support.partner.test/help')
+    } finally {
+      appStore.subsiteId = 0
+      appStore.subsiteFooterText = ''
+      appStore.subsiteContactUrl = ''
+    }
   })
 })
 

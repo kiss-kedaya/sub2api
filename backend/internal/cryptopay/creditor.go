@@ -145,6 +145,7 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 	paidToken := decimal.NewFromBigInt(req.Amount, -int32(req.Decimals))
 	order, err = c.entClient.PaymentOrder.Create().
 		SetUserID(req.UserID).
+		SetNillableSubsiteID(user.SubsiteID).
 		SetUserEmail(user.Email).
 		SetUserName(displayName).
 		SetAmount(creditAmount.InexactFloat64()).

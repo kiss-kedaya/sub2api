@@ -12,12 +12,23 @@ export type SubsiteRebateMode = 'spread_only' | 'hybrid'
 export type SubsiteDomainStatus = 'pending' | 'dns_verified' | 'active' | 'disabled'
 export type SubsiteCertStatus = 'pending_dns' | 'pending_cert' | 'active' | 'error'
 export type SubsiteCommissionStatus = 'frozen' | 'thawed' | 'settled' | 'reversed'
+export type SubsiteDomainErrorCode =
+  | 'dns_not_resolved'
+  | 'disallowed_address'
+  | 'unsafe_redirect'
+  | 'timeout'
+  | 'tls_cert_not_ready'
+  | 'no_tls_cert'
+  | 'http_status_error'
+  | 'connection_failed'
+  | 'probe_failed'
 
 export interface SubsiteProfile {
   id: number
   owner_user_id: number
   status: SubsiteStatus
   site_name: string
+  site_subtitle?: string
   logo_url: string
   contact_url: string
   footer_text: string
@@ -79,6 +90,7 @@ export interface SubsiteOverview {
 
 export interface SubsiteBrandConfig {
   site_name: string
+  site_subtitle?: string
   logo_url: string
   contact_url: string
   footer_text: string
@@ -95,6 +107,8 @@ export interface SubsiteDomain {
   dns_verified_at?: string | null
   cert_status: SubsiteCertStatus
   cert_error?: string | null
+  cert_error_code?: SubsiteDomainErrorCode | string | null
+  cert_error_status?: number | null
   cert_checked_at?: string | null
   is_primary: boolean
   status: SubsiteDomainStatus
@@ -105,6 +119,7 @@ export interface SubsiteDomain {
 export interface VerifySubsiteDomainResponse {
   domain: SubsiteDomain
   verified: boolean
+  reason_code?: 'verified' | 'domain_disabled' | 'txt_not_found' | string
   message?: string
 }
 
@@ -114,6 +129,7 @@ export interface SubsiteDomainCNAMECheckResult {
   cname_target: string
   resolved_cname: string
   target_configured: boolean
+  reason_code?: 'target_not_configured' | 'cname_matched' | 'cname_not_detected' | 'cname_mismatch' | string
   message: string
 }
 
@@ -122,6 +138,7 @@ export interface SubsiteDomainHTTPSCheckResult {
   reachable: boolean
   status_code: number
   cert_status: SubsiteCertStatus
+  reason_code?: 'https_live' | SubsiteDomainErrorCode | string
   message: string
 }
 
@@ -205,7 +222,7 @@ export interface SubsiteDownstreamUserApiKey {
   name: string
   key_prefix: string
   key_masked: string
-  status: 'active' | 'disabled' | 'expired'
+  status: 'active' | 'inactive' | 'disabled' | 'expired' | 'quota_exhausted' | string
   group_id?: number | null
   group_name?: string | null
   quota?: number

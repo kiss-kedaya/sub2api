@@ -22,13 +22,18 @@ const (
 
 const neutralSubsiteUnavailableHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Service Unavailable</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0f172a;color:#e2e8f0}main{max-width:420px;padding:32px;text-align:center}h1{font-size:20px;margin:0 0 12px}p{font-size:14px;color:#94a3b8;margin:0}</style></head><body><main><h1>Service Temporarily Unavailable</h1><p>This site is currently unavailable. Please contact the site administrator.</p></main></body></html>`
 
+const neutralSubsiteNotFoundHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Not Found</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0f172a;color:#e2e8f0}main{max-width:420px;padding:32px;text-align:center}h1{font-size:20px;margin:0 0 12px}p{font-size:14px;color:#94a3b8;margin:0}</style></head><body><main><h1>Site Not Found</h1><p>This domain is not configured or not active.</p></main></body></html>`
+
 // SubsiteTenant resolves the active subsite tenant from verified edge requests.
 //
 // Security invariants:
 //   - NEVER trusts raw X-Forwarded-Host.
-//   - Only parses subsite host when cfg.Subsite.EdgeSecret is non-empty AND
-//     X-Subsite-Edge-Secret matches in constant time; otherwise falls through as main site.
-//   - Suspended/closed subsites are aborted with a neutral 503 (never leaking main site or other subsites).
+//   - Requests without a matching X-Subsite-Edge-Secret fall through as main site
+//     (and never trust X-Subsite-Host / X-Forwarded-Host).
+//   - Once a request presents a valid X-Subsite-Edge-Secret (arriving via the
+//     subsite edge ingress instead of main-site WAF), it MUST NEVER fall through
+//     to the main site: resolution errors return neutral 503, blocked subsites
+//     return neutral 503, and unknown/inactive/pending hosts return neutral 421/404.
 //   - Appends Vary: Host on every response to prevent cross-domain cache poisoning.
 func SubsiteTenant(subsiteService *service.SubsiteService, cfg *config.Config) gin.HandlerFunc {
 	expectedSecret := ""
@@ -54,43 +59,57 @@ func SubsiteTenant(subsiteService *service.SubsiteService, cfg *config.Config) g
 			return
 		}
 
+		// Request authenticated as arriving via subsite edge ingress.
+		// Fail closed on every non-active outcome to prevent WAF bypass & domain fronting.
 		rawHost := strings.TrimSpace(c.GetHeader(SubsiteHostHeader))
 		if rawHost == "" {
-			rawHost = strings.TrimSpace(c.Request.Host)
-		}
-		if rawHost == "" {
-			c.Next()
+			abortSubsiteNeutralError(c, http.StatusMisdirectedRequest, "SUBSITE_HOST_REQUIRED", "Subsite host header is required", neutralSubsiteNotFoundHTML)
 			return
 		}
 
 		tenant, found, err := subsiteService.ResolveTenantForMiddleware(c.Request.Context(), rawHost)
-		if err != nil || !found || tenant == nil {
-			c.Next()
+		if err != nil {
+			abortSubsiteNeutralError(c, http.StatusServiceUnavailable, "SUBSITE_UNAVAILABLE", "This site is temporarily unavailable", neutralSubsiteUnavailableHTML)
+			return
+		}
+		if !found || tenant == nil {
+			abortSubsiteNeutralError(c, http.StatusNotFound, "SUBSITE_NOT_FOUND", "Site not found", neutralSubsiteNotFoundHTML)
 			return
 		}
 
 		if tenant.IsBlocked() {
-			c.Header("Cache-Control", "no-store")
-			if isSubsiteAPIPath(c.Request.URL.Path) || strings.Contains(strings.ToLower(c.GetHeader("Accept")), "application/json") {
-				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-					"code":    "SUBSITE_UNAVAILABLE",
-					"message": "This site is temporarily unavailable",
-				})
-				return
-			}
-			c.Data(http.StatusServiceUnavailable, "text/html; charset=utf-8", []byte(neutralSubsiteUnavailableHTML))
-			c.Abort()
+			abortSubsiteNeutralError(c, http.StatusServiceUnavailable, "SUBSITE_UNAVAILABLE", "This site is temporarily unavailable", neutralSubsiteUnavailableHTML)
 			return
 		}
 
-		if tenant.IsActive() {
-			ctx := service.WithSubsiteTenant(c.Request.Context(), tenant)
-			c.Request = c.Request.WithContext(ctx)
-			c.Set(SubsiteTenantContextKey, tenant)
+		if !tenant.IsActive() {
+			abortSubsiteNeutralError(c, http.StatusNotFound, "SUBSITE_NOT_FOUND", "Site not found", neutralSubsiteNotFoundHTML)
+			return
 		}
+
+		ctx := service.WithSubsiteTenant(c.Request.Context(), tenant)
+		c.Request = c.Request.WithContext(ctx)
+		c.Set(SubsiteTenantContextKey, tenant)
 
 		c.Next()
 	}
+}
+
+func abortSubsiteNeutralError(c *gin.Context, status int, code, message, htmlBody string) {
+	c.Header("Cache-Control", "no-store")
+	path := ""
+	if c.Request != nil && c.Request.URL != nil {
+		path = c.Request.URL.Path
+	}
+	if isSubsiteAPIPath(path) || strings.Contains(strings.ToLower(c.GetHeader("Accept")), "application/json") {
+		c.AbortWithStatusJSON(status, gin.H{
+			"code":    code,
+			"message": message,
+		})
+		return
+	}
+	c.Data(status, "text/html; charset=utf-8", []byte(htmlBody))
+	c.Abort()
 }
 
 // GetSubsiteTenantFromContext retrieves the resolved SubsiteTenant from gin or request context.

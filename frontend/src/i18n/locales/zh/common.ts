@@ -481,6 +481,8 @@ export default {
     invalidResetLinkHint: '此密码重置链接无效或已过期。请重新请求一个新链接。',
     requestNewResetLink: '请求新的重置链接',
     invalidOrExpiredToken: '密码重置链接无效或已过期。请重新请求一个新链接。',
+    defaultSubtitle: '订阅转 API 转换平台',
+    invalidAuthorizeUrl: '第三方登录授权链接无效，请重试。',
     subsiteCallback: {
       pageTitle: '分站登录',
       processingTitle: '正在登录...',
@@ -489,7 +491,17 @@ export default {
       invalidTicketHint: '登录凭据已失效，请重新登录。',
       missingTicket: '未检测到登录凭据，请重新登录。',
       missingSession: '未获取到有效会话，请重试。',
-      exchangeFailed: '登录凭据无效或已过期，请重试。'
+      exchangeFailed: '登录凭据无效或已过期，请重试。',
+      errors: {
+        accessDenied: '您取消了第三方授权登录，请重试。',
+        invalidTicket: '登录凭据无效，请重新登录。',
+        expiredTicket: '登录凭据已过期，请重新登录。',
+        invalidState: '登录状态校验失败，请重新发起登录。',
+        oauthFailed: '第三方登录验证失败，请稍后重试。',
+        subsiteUnavailable: '当前分站暂不可用，请联系分站管理员。',
+        userDisabled: '当前账号已被禁用，请联系管理员处理。',
+        handoffFailed: '分站登录回跳失败，请返回登录页重试。'
+      }
     }
   },
 

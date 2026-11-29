@@ -107,6 +107,30 @@ func stripTags(s string) string {
 	if !strings.ContainsRune(s, '<') {
 		return s
 	}
+	cur := s
+	const maxPasses = 32
+	for pass := 0; pass < maxPasses; pass++ {
+		next := stripTagsOnce(cur)
+		if next == cur {
+			return cur
+		}
+		cur = next
+		if !strings.ContainsRune(cur, '<') {
+			return cur
+		}
+	}
+	// If deeply nested smuggling still mutates after maxPasses, remove remaining '<'
+	// so no synthetic markup tag can survive.
+	if stripTagsOnce(cur) != cur {
+		return strings.ReplaceAll(cur, "<", "")
+	}
+	return cur
+}
+
+func stripTagsOnce(s string) string {
+	if !strings.ContainsRune(s, '<') {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {

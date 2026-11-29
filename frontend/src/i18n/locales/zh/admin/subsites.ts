@@ -10,20 +10,34 @@ export default {
     },
     cnameConfig: {
       title: '接入 CNAME 目标',
+      unconfigured: '未配置',
       placeholder: '例如：edge.example.com（留空则清除数据库配置）',
       unsetWarning: '未配置接入 CNAME 目标，分站长将无法完成域名解析。',
       currentHint: '当前生效：{target}',
       envFallbackHint: '环境默认：{target}',
       save: '保存',
       saveSuccess: 'CNAME 目标已更新',
-      invalidTarget: '请输入合法的域名（禁 IP、协议或路径）'
+      invalidTarget: '请输入合法的域名（禁 IP、协议或路径）',
+      loadError: '加载 CNAME 配置失败，请刷新重试',
+      edgeSecretReady: '边缘密钥已就绪',
+      edgeSecretUnconfigured: '边缘密钥未配置',
+      edgeSecretTooltip: 'Caddy On-Demand TLS 边缘网关需与主站共享 SUBSITE_EDGE_SECRET 环境变量以校验自定义域名签发权限。',
+      guideToggle: '配置指引',
+      guideHide: '收起指引',
+      guideTitle: '3 步完成分站接入 CNAME 配置',
+      guideStep1: '① 准备分站边缘网关：在独立公网 IP 上运行 Caddy（开启 On-Demand TLS），并在主站与边缘网关配置一致的 SUBSITE_EDGE_SECRET。',
+      guideStep2: '② 配置目标域名 DNS：在你的 DNS 服务商为目标域名（如 edge.example.com）添加 A 记录指向该边缘 IP，并关闭代理（Cloudflare 选灰云 / 仅 DNS）。',
+      guideStep3: '③ 在此处填写纯域名（不含 http:// 或路径）保存，系统会自动下发给所有分站长的域名配置向导。',
+      clearConfirmTitle: '确认清除 CNAME 目标配置？',
+      clearConfirmMessage: '当前数据库已配置「{target}」。清空后若无环境变量兜底，所有分站长将无法获取 CNAME 解析目标，确认清除吗？'
     },
     kpi: {
       totalSubsites: '分站总数',
-      activeSubsites: '运行中',
-      pendingSubsites: '待审核',
-      activeDomains: '已生效域名',
-      awaitingDomains: '待启用域名'
+      activeSubsites: '本页运行中',
+      pendingSubsites: '本页待审核',
+      activeDomains: '本页已生效域名',
+      awaitingDomains: '待启用域名',
+      pageScopeHint: '当前页统计'
     },
     actions: {
       create: '新建分站',
@@ -85,6 +99,7 @@ export default {
       title: '域名管理：{name}',
       empty: '暂无自定义域名',
       verifyToken: 'TXT 令牌',
+      certErrorLabel: '证书 / HTTPS 异常',
       awaitingHighlight: 'TXT 已验证，可一键启用',
       txtRequiredHint: '需先完成 TXT 验证',
       activateSuccess: '域名已启用',
@@ -120,6 +135,7 @@ export default {
     },
     approveSuccess: '已审核通过',
     ownerUserFallback: '用户 #{id}',
+    policyDaysFormat: '{days} 天',
     empty: '暂无分站记录',
     groups: {
       description: '配置可分销分组及平台底价倍率。',
@@ -158,7 +174,11 @@ export default {
         invalidPercent: '上浮比例须为非负数字',
         invalidDelta: '固定加价须为非负数字',
         invalidUniform: '统一底价倍率须大于 0',
-        batchSuccess: '已一键更新 {count} 个分组'
+        batchSuccess: '已一键更新 {count} 个分组',
+        confirmTitle: '确认批量更新分销分组',
+        confirmMessage: '即将批量更新 {count} 个分组：{summary}。确认应用吗？',
+        saveDirtyConfirmTitle: '确认保存已修改分组',
+        saveDirtyConfirmMessage: '即将保存 {count} 个已修改的分销分组配置，确认提交吗？'
       }
     },
     ledger: {

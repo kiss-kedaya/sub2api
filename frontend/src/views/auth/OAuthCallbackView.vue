@@ -219,7 +219,7 @@ import {
   type OAuthTokenResponse
 } from '@/api/auth'
 import { passkeyAPI } from '@/api/passkey'
-import type { TotpLoginResponse } from '@/types'
+import type { AuthResponse, TotpLoginResponse } from '@/types'
 import {
   clearAllAffiliateReferralCodes,
   loadOAuthAffiliateCode,
@@ -228,6 +228,7 @@ import {
 import {
   completeSubsiteHandoffIfNeeded,
   consumeOAuthFragment,
+  hasSubsiteHandoffTarget,
   maybePerformSubsiteHandoff,
   type SubsiteHandoffPayload
 } from '@/utils/oauthCallback'
@@ -383,7 +384,9 @@ async function handleSubmitTotpChallenge() {
 
   isSubmitting.value = true
   try {
-    const response = await authStore.login2FA(totpTempToken.value, code)
+    const response = pendingSubsiteDomain.value
+      ? await authStore.login2FA(totpTempToken.value, code, undefined, undefined, { skipPersist: true })
+      : await authStore.login2FA(totpTempToken.value, code)
     if (response && isTotp2FARequired(response)) {
       applyTotpChallenge(response as TotpLoginResponse)
       return
@@ -392,7 +395,7 @@ async function handleSubmitTotpChallenge() {
       window.sessionStorage.removeItem(EMAIL_OAUTH_PENDING_PROVIDER_KEY)
     }
     clearAllAffiliateReferralCodes()
-    if (pendingSubsiteDomain.value) {
+    if (pendingSubsiteDomain.value || hasSubsiteHandoffTarget(response as SubsiteHandoffPayload)) {
       try {
         if (
           await completeSubsiteHandoffIfNeeded(response as SubsiteHandoffPayload, {
@@ -410,6 +413,9 @@ async function handleSubmitTotpChallenge() {
           authStore.clearAuth({ preservePendingAuthSession: true })
         }
         throw handoffErr
+      }
+      if (pendingSubsiteDomain.value && response && typeof authStore.setAuthFromResponse === 'function') {
+        authStore.setAuthFromResponse(response as AuthResponse)
       }
     }
     appStore.showSuccess(t('auth.loginSuccess'))
@@ -436,11 +442,14 @@ async function handlePasskeyFactorVerify() {
   passkeyVerifying.value = true
   try {
     const credential = await passkeyAPI.acceptLoginChallenge(passkeyOptions.value)
-    const completion = await login2FAPasskeyFinish({
+    const passkeyRequest = {
       temp_token: totpTempToken.value,
       session_token: passkeySessionToken.value,
       credential
-    })
+    }
+    const completion = pendingSubsiteDomain.value
+      ? await login2FAPasskeyFinish(passkeyRequest, { skipPersist: true })
+      : await login2FAPasskeyFinish(passkeyRequest)
     await finalizeTokenResponse(completion, redirectTo.value)
   } catch (e: unknown) {
     const fallback =

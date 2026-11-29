@@ -131,4 +131,39 @@ describe('AnnouncementPopup', () => {
     expect(wrapper.emitted('close')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('strips phishing forms, unsafe links, and external tracking images on subsite announcements', async () => {
+    const store = useAnnouncementStore()
+    store.currentPopup = {
+      id: 99,
+      subsite_id: 101,
+      title: 'Subsite notice',
+      content: [
+        '<form action="https://evil.example/steal"><input type="password" /><button>Submit</button></form>',
+        '<a href="https://docs.example.test/guide">Guide</a>',
+        '<a href="javascript:alert(1)">BadLink</a>',
+        '<img src="https://tracker.evil.example/pixel.png" alt="beacon" />',
+        '<img src="/assets/local.png" alt="local" />',
+      ].join('\n'),
+      notify_mode: 'popup',
+      created_at: '2026-07-24T07:30:00Z',
+      updated_at: '2026-07-24T07:30:00Z',
+    }
+
+    const wrapper = mount(AnnouncementPopup)
+    await flushPromises()
+
+    const content = document.body.querySelector('.markdown-body')
+    expect(content?.querySelector('form')).toBeNull()
+    expect(content?.querySelector('input')).toBeNull()
+    expect(content?.querySelector('button')).toBeNull()
+    const links = [...(content?.querySelectorAll('a') ?? [])]
+    expect(links[0]?.getAttribute('href')).toBe('https://docs.example.test/guide')
+    expect(links[0]?.getAttribute('target')).toBe('_blank')
+    expect(links[0]?.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(links[1]?.getAttribute('href')).toBeNull()
+    const imgs = [...(content?.querySelectorAll('img') ?? [])]
+    expect(imgs.map((img) => img.getAttribute('src'))).toEqual(['/assets/local.png'])
+    wrapper.unmount()
+  })
 })

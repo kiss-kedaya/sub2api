@@ -1,5 +1,6 @@
 import { createI18n } from 'vue-i18n'
 import { getAppRuntimeContext } from '@runtime/context'
+import { registerGlobalErrorTranslator } from '@/utils/ticketErrors'
 import { registerStepUpTranslator } from '@/utils/stepUpErrors'
 
 type LocaleCode = 'en' | 'zh'
@@ -65,6 +66,16 @@ registerStepUpTranslator((key) => {
   }
   if (composer.te && !composer.te(key)) return undefined
   const text = composer.t(key)
+  return typeof text === 'string' && text !== key ? text : undefined
+})
+
+registerGlobalErrorTranslator((key, params) => {
+  const composer = i18n.global as unknown as {
+    te?: (key: string) => boolean
+    t: (key: string, params?: Record<string, unknown>) => string
+  }
+  if (composer.te && !composer.te(key)) return undefined
+  const text = params ? composer.t(key, params) : composer.t(key)
   return typeof text === 'string' && text !== key ? text : undefined
 })
 

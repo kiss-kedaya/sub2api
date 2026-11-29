@@ -645,10 +645,10 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 		variables["recipient_name"] = input.RecipientName
 	}
 	if subsiteOrigin != "" {
-		mainBaseURL := s.baseURL(ctx)
+		mainBaseURLs := s.mainBaseURLs(ctx)
 		for _, urlKey := range []string{"recharge_url", "ticket_url", "channel_status_url", "rebind_url", "reset_url"} {
 			if rawLink := strings.TrimSpace(variables[urlKey]); rawLink != "" {
-				variables[urlKey] = rewriteURLOriginForSubsite(rawLink, mainBaseURL, subsiteOrigin)
+				variables[urlKey] = rewriteURLOriginForSubsiteCandidates(rawLink, mainBaseURLs, subsiteOrigin)
 			}
 		}
 	}
@@ -676,7 +676,7 @@ func (s *NotificationEmailService) resolveSubsiteEmailBrand(ctx context.Context,
 	return "", ""
 }
 
-func rewriteURLOriginForSubsite(rawLink, mainBaseURL, subsiteOrigin string) string {
+func rewriteURLOriginForSubsiteCandidates(rawLink string, mainBaseURLs []string, subsiteOrigin string) string {
 	subsiteOrigin = strings.TrimRight(strings.TrimSpace(subsiteOrigin), "/")
 	if subsiteOrigin == "" || rawLink == "" {
 		return rawLink
@@ -684,12 +684,33 @@ func rewriteURLOriginForSubsite(rawLink, mainBaseURL, subsiteOrigin string) stri
 	if strings.HasPrefix(rawLink, "/") && !strings.HasPrefix(rawLink, "//") {
 		return subsiteOrigin + rawLink
 	}
-	if mainOrigin := extractOriginFromURL(mainBaseURL); mainOrigin != "" {
-		if linkOrigin := extractOriginFromURL(rawLink); linkOrigin != "" && strings.EqualFold(linkOrigin, mainOrigin) {
+	linkOrigin := extractOriginFromURL(rawLink)
+	if linkOrigin == "" {
+		return rawLink
+	}
+	for _, baseURL := range mainBaseURLs {
+		if mainOrigin := extractOriginFromURL(baseURL); mainOrigin != "" && strings.EqualFold(linkOrigin, mainOrigin) {
 			return subsiteOrigin + rawLink[len(linkOrigin):]
 		}
 	}
 	return rawLink
+}
+
+// mainBaseURLs returns both configured main-site base URLs (SettingKeyFrontendURL
+// and SettingKeyAPIBaseURL) so subsite email link rewriting matches links generated
+// from either origin (N-8).
+func (s *NotificationEmailService) mainBaseURLs(ctx context.Context) []string {
+	if s == nil || s.settingRepo == nil {
+		return nil
+	}
+	urls := make([]string, 0, 2)
+	for _, key := range []string{SettingKeyFrontendURL, SettingKeyAPIBaseURL} {
+		value, err := s.settingRepo.GetValue(ctx, key)
+		if err == nil && strings.TrimSpace(value) != "" {
+			urls = append(urls, strings.TrimRight(strings.TrimSpace(value), "/"))
+		}
+	}
+	return urls
 }
 
 func (s *NotificationEmailService) siteName(ctx context.Context) string {

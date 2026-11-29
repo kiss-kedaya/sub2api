@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
   getById: vi.fn(),
   markRead: vi.fn(),
 }))
-vi.mock('@/api', () => ({ announcementsAPI: api }))
+vi.mock('@/api', () => ({ announcementsAPI: api, groupWatchAPI: undefined }))
 
 const row = (id: number) => ({
   id, title: `Notice ${id}`, excerpt: 'Excerpt', notify_mode: 'silent',

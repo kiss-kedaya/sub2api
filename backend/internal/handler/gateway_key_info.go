@@ -194,6 +194,14 @@ func (h *GatewayHandler) keyInfoGroups(ctx context.Context, apiKey *service.APIK
 		return out
 	}
 	byID := h.keyInfoGroupCatalog(ctx)
+	var subsiteSvc *service.SubsiteService
+	var userSubsiteID *int64
+	if h.apiKeyService != nil {
+		subsiteSvc = h.apiKeyService.SubsiteService()
+	}
+	if apiKey.User != nil {
+		userSubsiteID = apiKey.User.SubsiteID
+	}
 	for i, id := range ids {
 		var g *service.Group
 		if apiKey.Group != nil && apiKey.Group.ID == id {
@@ -204,7 +212,11 @@ func (h *GatewayHandler) keyInfoGroups(ctx context.Context, apiKey *service.APIK
 		if g == nil {
 			continue
 		}
-		out = append(out, keyInfoGroupRef{ID: g.ID, Name: g.Name, Platform: g.Platform, Status: g.Status, Primary: i == 0})
+		name := g.Name
+		if subsiteSvc != nil && (userSubsiteID != nil || apiKey.User == nil) {
+			name = subsiteSvc.GroupDisplayNameForUser(ctx, apiKey.UserID, userSubsiteID, g.ID, name)
+		}
+		out = append(out, keyInfoGroupRef{ID: g.ID, Name: name, Platform: g.Platform, Status: g.Status, Primary: i == 0})
 	}
 	return out
 }
@@ -293,7 +305,7 @@ func (h *GatewayHandler) KeyGroups(c *gin.Context) {
 		}
 		seen[g.ID] = true
 		position, isBound := bound[g.ID]
-		out = append(out, h.buildKeyInfoGroup(ctx, apiKey.UserID, g, isBound, isBound && position == 0, now))
+		out = append(out, h.buildKeyInfoGroup(ctx, apiKey, g, isBound, isBound && position == 0, now))
 	}
 	// The key's own groups first, in routing order, even when the user could no longer bind them today:
 	// the key still routes there and its owner needs to see what it pays.
@@ -319,24 +331,43 @@ func (h *GatewayHandler) KeyGroups(c *gin.Context) {
 	})
 }
 
-func (h *GatewayHandler) buildKeyInfoGroup(ctx context.Context, userID int64, g *service.Group, bound, primary bool, now time.Time) keyInfoGroup {
+func (h *GatewayHandler) buildKeyInfoGroup(ctx context.Context, apiKey *service.APIKey, g *service.Group, bound, primary bool, now time.Time) keyInfoGroup {
+	userID := apiKey.UserID
+	name := g.Name
+	desc := g.Description
+	baseRate := g.RateMultiplier
 	resolved := h.resolveKeyInfoGroupRate(ctx, userID, g)
+	if h.apiKeyService != nil && h.apiKeyService.SubsiteService() != nil {
+		var userSubsiteID *int64
+		if apiKey.User != nil {
+			userSubsiteID = apiKey.User.SubsiteID
+		}
+		if userSubsiteID != nil || apiKey.User == nil {
+			proj := h.apiKeyService.SubsiteService().ProjectSubsiteGroupForUser(ctx, userID, userSubsiteID, g.ID, name, desc, baseRate)
+			if proj.Applied {
+				name = proj.DisplayName
+				desc = proj.Description
+				baseRate = proj.L1Rate
+				resolved = proj.EffectiveRate
+			}
+		}
+	}
 	peak := g.PeakMultiplierAt(now)
 	item := keyInfoGroup{
 		ID:                      g.ID,
-		Name:                    g.Name,
-		Description:             g.Description,
+		Name:                    name,
+		Description:             desc,
 		Platform:                g.Platform,
 		Status:                  g.Status,
 		BoundToKey:              bound,
 		Primary:                 primary,
 		SubscriptionType:        g.SubscriptionType,
-		RateMultiplier:          g.RateMultiplier,
+		RateMultiplier:          baseRate,
 		ResolvedRateMultiplier:  resolved,
 		PeakRateEnabled:         g.PeakRateEnabled,
 		EffectiveRateMultiplier: resolved * peak,
 	}
-	if resolved != g.RateMultiplier {
+	if resolved != baseRate {
 		personal := resolved
 		item.UserRateMultiplier = &personal
 	}

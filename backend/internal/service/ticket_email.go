@@ -15,6 +15,9 @@ import (
 func ProvideTicketService(repo TicketRepository, users UserRepository, queue *EmailQueueService, notifications *NotificationEmailService) *TicketService {
 	service := NewTicketService(repo, users)
 	service.notificationEmails = notifications
+	if notifications != nil && notifications.settingRepo != nil {
+		service.settings = notifications.settingRepo
+	}
 	service.emailWake = make(chan struct{}, 1)
 	if queue != nil && notifications != nil && !BackgroundJobsDisabled() {
 		queue.wg.Add(1)

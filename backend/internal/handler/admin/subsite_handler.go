@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -26,20 +27,22 @@ func NewSubsiteHandler(consoleSvc *service.SubsiteConsoleService) *SubsiteHandle
 // --- DTOs matching frontend/src/api/admin/subsites.ts 100% ---
 
 type adminSubsiteDomainDTO struct {
-	ID            int64      `json:"id"`
-	SubsiteID     int64      `json:"subsite_id"`
-	Domain        string     `json:"domain"`
-	VerifyToken   string     `json:"verify_token"`
-	TXTRecordHost string     `json:"txt_record_host,omitempty"`
-	CnameTarget   string     `json:"cname_target,omitempty"`
-	DNSVerifiedAt *time.Time `json:"dns_verified_at,omitempty"`
-	CertStatus    string     `json:"cert_status"`
-	CertError     *string    `json:"cert_error,omitempty"`
-	CertCheckedAt *time.Time `json:"cert_checked_at,omitempty"`
-	IsPrimary     bool       `json:"is_primary"`
-	Status        string     `json:"status"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID              int64      `json:"id"`
+	SubsiteID       int64      `json:"subsite_id"`
+	Domain          string     `json:"domain"`
+	VerifyToken     string     `json:"verify_token"`
+	TXTRecordHost   string     `json:"txt_record_host,omitempty"`
+	CnameTarget     string     `json:"cname_target,omitempty"`
+	DNSVerifiedAt   *time.Time `json:"dns_verified_at,omitempty"`
+	CertStatus      string     `json:"cert_status"`
+	CertError       *string    `json:"cert_error,omitempty"`
+	CertErrorCode   string     `json:"cert_error_code,omitempty"`
+	CertErrorStatus int        `json:"cert_error_status,omitempty"`
+	CertCheckedAt   *time.Time `json:"cert_checked_at,omitempty"`
+	IsPrimary       bool       `json:"is_primary"`
+	Status          string     `json:"status"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type adminSubsiteItemDTO struct {
@@ -49,12 +52,14 @@ type adminSubsiteItemDTO struct {
 	OwnerUsername           string                  `json:"owner_username,omitempty"`
 	Status                  string                  `json:"status"`
 	SiteName                string                  `json:"site_name"`
+	SiteSubtitle            string                  `json:"site_subtitle,omitempty"`
 	LogoURL                 string                  `json:"logo_url,omitempty"`
 	ContactURL              string                  `json:"contact_url,omitempty"`
 	FooterText              string                  `json:"footer_text,omitempty"`
 	RebateMode              string                  `json:"rebate_mode"`
 	MaxMarkupRatio          float64                 `json:"max_markup_ratio"`
 	CommissionFreezeDays    int                     `json:"commission_freeze_days"`
+	DailyTransferLimit      float64                 `json:"daily_transfer_limit"`
 	AutoApproveDomains      bool                    `json:"auto_approve_domains"`
 	Domains                 []adminSubsiteDomainDTO `json:"domains"`
 	DNSVerifiedDomainsCount int                     `json:"dns_verified_domains_count"`
@@ -71,6 +76,7 @@ type adminSubsiteConfigDTO struct {
 	CnameTarget          string `json:"cname_target"`
 	DBCnameTarget        string `json:"db_cname_target"`
 	EnvCnameTarget       string `json:"env_cname_target"`
+	EdgeSecretConfigured bool   `json:"edge_secret_configured"`
 	AwaitingDomainsCount int64  `json:"awaiting_domains_count"`
 }
 
@@ -131,25 +137,28 @@ func mapAdminDomainStatus(dbStatus string) string {
 
 func toAdminSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) adminSubsiteDomainDTO {
 	var certErr *string
+	certErrCode, certErrStatus := service.ClassifySubsiteCertError(d.CertLastError)
 	if strings.TrimSpace(d.CertLastError) != "" {
 		v := d.CertLastError
 		certErr = &v
 	}
 	return adminSubsiteDomainDTO{
-		ID:            d.ID,
-		SubsiteID:     d.SubsiteID,
-		Domain:        d.Domain,
-		VerifyToken:   d.VerifyToken,
-		TXTRecordHost: "_kedaya-verify." + d.Domain,
-		CnameTarget:   cnameTarget,
-		DNSVerifiedAt: d.DNSVerifiedAt,
-		CertStatus:    d.CertStatus,
-		CertError:     certErr,
-		CertCheckedAt: d.CertCheckedAt,
-		IsPrimary:     d.IsPrimary,
-		Status:        mapAdminDomainStatus(d.Status),
-		CreatedAt:     d.CreatedAt,
-		UpdatedAt:     d.UpdatedAt,
+		ID:              d.ID,
+		SubsiteID:       d.SubsiteID,
+		Domain:          d.Domain,
+		VerifyToken:     d.VerifyToken,
+		TXTRecordHost:   "_kedaya-verify." + d.Domain,
+		CnameTarget:     cnameTarget,
+		DNSVerifiedAt:   d.DNSVerifiedAt,
+		CertStatus:      d.CertStatus,
+		CertError:       certErr,
+		CertErrorCode:   certErrCode,
+		CertErrorStatus: certErrStatus,
+		CertCheckedAt:   d.CertCheckedAt,
+		IsPrimary:       d.IsPrimary,
+		Status:          mapAdminDomainStatus(d.Status),
+		CreatedAt:       d.CreatedAt,
+		UpdatedAt:       d.UpdatedAt,
 	}
 }
 
@@ -177,12 +186,14 @@ func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView,
 		OwnerUsername:           v.Subsite.OwnerUsername,
 		Status:                  v.Subsite.Status,
 		SiteName:                v.Subsite.SiteName,
+		SiteSubtitle:            v.Subsite.SiteSubtitle,
 		LogoURL:                 v.Subsite.LogoURL,
 		ContactURL:              v.Subsite.ContactURL,
 		FooterText:              v.Subsite.FooterText,
 		RebateMode:              v.Subsite.RebateMode,
 		MaxMarkupRatio:          v.Subsite.MaxMarkupRatio,
 		CommissionFreezeDays:    v.Subsite.CommissionFreezeDays,
+		DailyTransferLimit:      v.Subsite.DailyTransferLimit,
 		AutoApproveDomains:      v.Subsite.AutoApproveDomains,
 		Domains:                 domains,
 		DNSVerifiedDomainsCount: dnsVerifiedCount,
@@ -263,6 +274,7 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 		CnameTarget:          effective,
 		DBCnameTarget:        dbVal,
 		EnvCnameTarget:       envVal,
+		EdgeSecretConfigured: h.consoleSvc.SubsiteService().EdgeSecretConfigured(),
 		AwaitingDomainsCount: awaitingCount,
 	})
 }
@@ -277,11 +289,11 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		CnameTarget *string `json:"cname_target"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	if req.CnameTarget == nil {
-		response.BadRequest(c, "cname_target is required")
+		response.ErrorWithDetails(c, http.StatusBadRequest, "cname_target is required", "INVALID_REQUEST", nil)
 		return
 	}
 	effective, dbVal, envVal, err := h.consoleSvc.SubsiteService().UpdateCnameTarget(c.Request.Context(), *req.CnameTarget)
@@ -294,6 +306,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		CnameTarget:          effective,
 		DBCnameTarget:        dbVal,
 		EnvCnameTarget:       envVal,
+		EdgeSecretConfigured: h.consoleSvc.SubsiteService().EdgeSecretConfigured(),
 		AwaitingDomainsCount: awaitingCount,
 	})
 }
@@ -354,15 +367,17 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		return
 	}
 	var req struct {
-		OwnerUserID          int64   `json:"owner_user_id" binding:"required"`
-		SiteName             string  `json:"site_name" binding:"required"`
-		InitialDomain        string  `json:"initial_domain"`
-		RebateMode           string  `json:"rebate_mode"`
-		MaxMarkupRatio       float64 `json:"max_markup_ratio"`
-		CommissionFreezeDays *int    `json:"commission_freeze_days"`
+		OwnerUserID          int64    `json:"owner_user_id" binding:"required"`
+		SiteName             string   `json:"site_name" binding:"required"`
+		InitialDomain        string   `json:"initial_domain"`
+		RebateMode           string   `json:"rebate_mode"`
+		MaxMarkupRatio       float64  `json:"max_markup_ratio"`
+		CommissionFreezeDays *int     `json:"commission_freeze_days"`
+		DailyTransferLimit   *float64 `json:"daily_transfer_limit"`
+		AutoApproveDomains   *bool    `json:"auto_approve_domains"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	actorID := adminActorID(c)
@@ -373,6 +388,8 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		RebateMode:           req.RebateMode,
 		MaxMarkupRatio:       req.MaxMarkupRatio,
 		CommissionFreezeDays: req.CommissionFreezeDays,
+		DailyTransferLimit:   req.DailyTransferLimit,
+		AutoApproveDomains:   req.AutoApproveDomains,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -430,7 +447,7 @@ func (h *SubsiteHandler) Suspend(c *gin.Context) {
 		Reason string `json:"reason" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	actorID := adminActorID(c)
@@ -490,7 +507,7 @@ func (h *SubsiteHandler) Close(c *gin.Context) {
 		UserMigrationPolicy string `json:"user_migration_policy"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	actorID := adminActorID(c)
@@ -524,7 +541,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 		AutoApproveDomains   *bool    `json:"auto_approve_domains"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	actorID := adminActorID(c)
@@ -542,6 +559,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 		"rebate_mode":            req.RebateMode,
 		"max_markup_ratio":       req.MaxMarkupRatio,
 		"commission_freeze_days": req.CommissionFreezeDays,
+		"daily_transfer_limit":   req.DailyTransferLimit,
 		"auto_approve_domains":   req.AutoApproveDomains,
 	}, ip.GetClientIP(c))
 	view, err := h.consoleSvc.AdminGetSubsite(c.Request.Context(), id)
@@ -623,7 +641,7 @@ func (h *SubsiteHandler) DeleteDomain(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.consoleSvc.SubsiteService().DeleteDomain(c.Request.Context(), subsiteID, domainID); err != nil {
+	if err := h.consoleSvc.SubsiteService().AdminDeleteDomain(c.Request.Context(), subsiteID, domainID); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -664,7 +682,7 @@ func (h *SubsiteHandler) UpdateDistributableGroup(c *gin.Context) {
 		SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	updated, err := h.consoleSvc.AdminUpdateDistributableGroup(c.Request.Context(), groupID, req.SubsiteDistributable, req.SubsiteMinRateMultiplier)
@@ -689,7 +707,7 @@ func (h *SubsiteHandler) BatchUpdateDistributableGroups(c *gin.Context) {
 		} `json:"items" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	inputs := make([]service.SubsiteDistributableGroupBatchUpdateItem, 0, len(req.Items))

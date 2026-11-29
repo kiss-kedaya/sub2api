@@ -145,9 +145,9 @@ func (h *AvailableChannelHandler) List(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	allowedGroupIDs := make(map[int64]struct{}, len(userGroups))
+	allowedGroups := make(map[int64]service.Group, len(userGroups))
 	for i := range userGroups {
-		allowedGroupIDs[userGroups[i].ID] = struct{}{}
+		allowedGroups[userGroups[i].ID] = userGroups[i]
 	}
 
 	channels, err := h.channelService.ListAvailable(c.Request.Context())
@@ -161,7 +161,7 @@ func (h *AvailableChannelHandler) List(c *gin.Context) {
 		if ch.Status != service.StatusActive {
 			continue
 		}
-		visibleGroups := filterUserVisibleGroups(ch.Groups, allowedGroupIDs)
+		visibleGroups := filterUserVisibleGroupsOverlay(ch.Groups, allowedGroups)
 		if len(visibleGroups) == 0 {
 			continue
 		}
@@ -243,22 +243,33 @@ func buildPlatformSections(
 	return sections
 }
 
-// filterUserVisibleGroups 仅保留用户可访问的分组。
-func filterUserVisibleGroups(
+// filterUserVisibleGroupsOverlay filters visible groups and overlays subsite
+// DisplayName and retail RateMultiplier from GetAvailableGroups so subsite users
+// never see raw platform group names or wholesale floor rates.
+func filterUserVisibleGroupsOverlay(
 	groups []service.AvailableGroupRef,
-	allowed map[int64]struct{},
+	allowed map[int64]service.Group,
 ) []userAvailableGroup {
 	visible := make([]userAvailableGroup, 0, len(groups))
 	for _, g := range groups {
-		if _, ok := allowed[g.ID]; !ok {
+		overlaid, ok := allowed[g.ID]
+		if !ok {
 			continue
+		}
+		name := g.Name
+		if overlaid.Name != "" {
+			name = overlaid.Name
+		}
+		rate := g.RateMultiplier
+		if overlaid.RateMultiplier > 0 {
+			rate = overlaid.RateMultiplier
 		}
 		visible = append(visible, userAvailableGroup{
 			ID:                 g.ID,
-			Name:               g.Name,
+			Name:               name,
 			Platform:           g.Platform,
 			SubscriptionType:   g.SubscriptionType,
-			RateMultiplier:     g.RateMultiplier,
+			RateMultiplier:     rate,
 			PeakRateEnabled:    g.PeakRateEnabled,
 			PeakStart:          g.PeakStart,
 			PeakEnd:            g.PeakEnd,

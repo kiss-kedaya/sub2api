@@ -3,7 +3,16 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SubsiteAdminView from '@/views/user/SubsiteAdminView.vue'
 
-const { apiMock, showSuccessMock, showErrorMock, showWarningMock, copyToClipboardMock } = vi.hoisted(() => ({
+const {
+  apiMock,
+  showSuccessMock,
+  showErrorMock,
+  showWarningMock,
+  showInfoMock,
+  fetchPublicSettingsMock,
+  refreshUserMock,
+  copyToClipboardMock,
+} = vi.hoisted(() => ({
   apiMock: {
     getOverview: vi.fn(),
     getBrand: vi.fn(),
@@ -47,6 +56,9 @@ const { apiMock, showSuccessMock, showErrorMock, showWarningMock, copyToClipboar
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
   showWarningMock: vi.fn(),
+  showInfoMock: vi.fn(),
+  fetchPublicSettingsMock: vi.fn(),
+  refreshUserMock: vi.fn(),
   copyToClipboardMock: vi.fn(),
 }))
 
@@ -58,7 +70,8 @@ vi.mock('vue-i18n', () => ({
     },
   }),
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) =>
+      key === 'subsiteAdmin.finance.auditTargets.wallet' ? 'LocalizedWallet' : key,
   }),
 }))
 
@@ -67,6 +80,11 @@ vi.mock('@/stores', () => ({
     showSuccess: (...args: unknown[]) => showSuccessMock(...args),
     showError: (...args: unknown[]) => showErrorMock(...args),
     showWarning: (...args: unknown[]) => showWarningMock(...args),
+    showInfo: (...args: unknown[]) => showInfoMock(...args),
+    fetchPublicSettings: (...args: unknown[]) => fetchPublicSettingsMock(...args),
+  }),
+  useAuthStore: () => ({
+    refreshUser: (...args: unknown[]) => refreshUserMock(...args),
   }),
 }))
 
@@ -156,7 +174,7 @@ function mountView() {
         ConfirmDialog: {
           props: ['show', 'title', 'message'],
           emits: ['confirm', 'cancel'],
-          template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button></div>',
+          template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button><button data-testid="confirm-no" @click="$emit(\'cancel\')">no</button></div>',
         },
         Select: {
           props: ['modelValue', 'options'],
@@ -183,6 +201,9 @@ describe('SubsiteAdminView', () => {
     showSuccessMock.mockReset()
     showErrorMock.mockReset()
     showWarningMock.mockReset()
+    showInfoMock.mockReset()
+    fetchPublicSettingsMock.mockReset()
+    refreshUserMock.mockReset()
     apiMock.getOverview.mockResolvedValue(sampleOverview)
     apiMock.listDomains.mockResolvedValue({
       items: [
@@ -270,12 +291,19 @@ describe('SubsiteAdminView', () => {
     apiMock.listTickets.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
   })
 
-  it('renders not-owner state cleanly when overview returns 403', async () => {
-    apiMock.getOverview.mockRejectedValueOnce({ status: 403, message: 'Forbidden' })
+  it('renders not-owner state strictly on SUBSITE_NOT_OWNER and retryable load error on generic 403', async () => {
+    apiMock.getOverview.mockRejectedValueOnce({ status: 403, reason: 'SUBSITE_NOT_OWNER', message: 'Forbidden' })
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.find('[data-testid="subsite-not-owner"]').exists()).toBe(true)
     wrapper.unmount()
+
+    apiMock.getOverview.mockRejectedValueOnce({ status: 403, message: 'Forbidden without owner code' })
+    const wrapperGeneric = mountView()
+    await flushPromises()
+    expect(wrapperGeneric.find('[data-testid="subsite-not-owner"]').exists()).toBe(false)
+    expect(wrapperGeneric.text()).toContain('Forbidden without owner code')
+    wrapperGeneric.unmount()
   })
 
   it('renders retryable load error instead of not-owner when 403 is STEP_UP_CANCELLED', async () => {
@@ -806,8 +834,15 @@ describe('SubsiteAdminView', () => {
     await flushPromises()
     await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
 
-    // Default: show_all + 20% over floor -> 0.36 and 0.024
+    // Default: show_all + 20% over floor -> 0.36 and 0.024 (now requires explicit confirm)
     await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    // Cancelling confirm does NOT submit
+    await wrapper.get('[data-testid="confirm-no"]').trigger('click')
+    expect(apiMock.batchUpdateGroups).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
     await flushPromises()
     expect(apiMock.batchUpdateGroups).toHaveBeenCalledWith([
       {
@@ -840,12 +875,395 @@ describe('SubsiteAdminView', () => {
 
     await wrapper.get('[data-testid="owner-quick-pricing-value"]').setValue('500')
     await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('#subsite-group-form').exists()).toBe(false)
     expect(apiMock.batchUpdateGroups).toHaveBeenLastCalledWith([
       expect.objectContaining({ group_id: 10, enabled: true, rate_multiplier: 0.9 }),
       expect.objectContaining({ group_id: 11, enabled: true, rate_multiplier: 0.06 }),
     ])
+    wrapper.unmount()
+  })
+
+  it('gives visible feedback on clicking resume for an active wizard domain, localizes all domain errors without raw English leaks, disables CNAME check when unset, and handles Step 4 cert errors', async () => {
+    apiMock.getOverview.mockResolvedValue({
+      ...sampleOverview,
+      cname_target: '',
+    })
+    apiMock.listDomains.mockResolvedValue({
+      items: [
+        {
+          id: 311,
+          subsite_id: 101,
+          domain: 'err.partner.example.test',
+          verify_token: 'tok-311',
+          cert_status: 'error',
+          cert_error: 'Domain resolved to a disallowed address or unsafe network',
+          cert_error_code: 'disallowed_address',
+          cert_checked_at: '2026-10-02T00:00:00Z',
+          is_primary: false,
+          status: 'active',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+        {
+          id: 312,
+          subsite_id: 101,
+          domain: 'wait.partner.example.test',
+          verify_token: 'tok-312',
+          cert_status: 'pending_dns',
+          is_primary: false,
+          status: 'dns_verified',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      cname_target: '',
+    })
+
+    const scrollIntoViewMock = vi.fn()
+    const origScrollIntoView = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrollIntoViewMock
+    try {
+      const wrapper = mountView()
+      await flushPromises()
+      await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
+
+      // Domain 311 (active + cert error) auto-resumes to Step 4 with error title + localized error code (never raw English)
+      expect(wrapper.find('[data-testid="domain-wizard-step-4"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('subsiteAdmin.domains.errors.disallowed_address')
+      expect(wrapper.text()).not.toContain('Domain resolved to a disallowed address')
+      expect(wrapper.find('[data-testid="domain-wizard-active-badge-311"]').exists()).toBe(true)
+
+      // Clicking "继续配置" on the already-loaded domain triggers smooth scroll + calm info toast
+      await wrapper.get('[data-testid="resume-domain-311"]').trigger('click')
+      await flushPromises()
+      expect(scrollIntoViewMock).toHaveBeenCalled()
+      expect(showInfoMock).toHaveBeenCalledWith('subsiteAdmin.domains.alreadyInWizardToast')
+
+      // Switching to dns_verified domain 312 with unset CNAME target disables check-cname button and shows single unset alert
+      await wrapper.get('[data-testid="resume-domain-312"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="wizard-cname-unset-alert"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="wizard-check-cname-btn"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.find('[data-testid="wizard-cname-check-result"]').exists()).toBe(false)
+
+      // Going back to Step 1 and re-submitting unchanged domain advances straight without duplicate POST /domains
+      const backStep3 = wrapper
+        .findAll('[data-testid="domain-wizard-step-3"] button')
+        .find((b) => b.text().includes('subsiteAdmin.domains.backStep'))
+      await backStep3!.trigger('click')
+      const backStep2 = wrapper
+        .findAll('[data-testid="domain-wizard-step-2"] button')
+        .find((b) => b.text().includes('subsiteAdmin.domains.backStep'))
+      await backStep2!.trigger('click')
+      expect(wrapper.find('[data-testid="domain-wizard-step-1"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="domain-wizard-step-1"]').trigger('submit')
+      await flushPromises()
+      expect(apiMock.addDomain).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+
+      wrapper.unmount()
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView
+    }
+  })
+
+  it('prevents cross-user API key race (S2), supports explicit restrictAllowedGroups=[] vs null (N3), and shows email-sent password reset notice', async () => {
+    apiMock.listUsers.mockResolvedValue({
+      items: [
+        {
+          id: 910001,
+          email: 'user-a@example.test',
+          username: 'UserA',
+          status: 'active',
+          balance: 20,
+          total_spent: 50,
+          total_recharged: 70,
+          allowed_groups: null,
+          group_rates: {},
+          created_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 910002,
+          email: 'user-b@example.test',
+          username: 'UserB',
+          status: 'active',
+          balance: 10,
+          total_spent: 5,
+          total_recharged: 15,
+          allowed_groups: [],
+          group_rates: {},
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    let resolveKeysA!: (value: unknown) => void
+    apiMock.getUser
+      .mockResolvedValueOnce({
+        id: 910001,
+        email: 'user-a@example.test',
+        username: 'UserA',
+        status: 'active',
+        balance: 20,
+        total_spent: 50,
+        total_recharged: 70,
+        allowed_groups: null,
+        group_rates: {},
+        created_at: '2026-10-01T00:00:00Z',
+      })
+      .mockResolvedValueOnce({
+        id: 910002,
+        email: 'user-b@example.test',
+        username: 'UserB',
+        status: 'active',
+        balance: 10,
+        total_spent: 5,
+        total_recharged: 15,
+        allowed_groups: [],
+        group_rates: {},
+        created_at: '2026-10-01T00:00:00Z',
+      })
+    apiMock.listUserApiKeys
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveKeysA = resolve }))
+      .mockResolvedValueOnce([
+        {
+          id: 502,
+          name: 'User B Key',
+          key_prefix: 'b-key-',
+          key_masked: 'b-key-****2002',
+          status: 'disabled',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ])
+    apiMock.updateUserAllowedGroups.mockResolvedValue({ id: 910002, allowed_groups: [] })
+    apiMock.resetUserPassword.mockResolvedValue({
+      message: 'Password reset email sent',
+      email_sent: true,
+      sessions_revoked: true,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    // Table clearly labels allowed_groups: [] as noGroupsAllowedLabel
+    expect(wrapper.text()).toContain('subsiteAdmin.users.noGroupsAllowedLabel')
+
+    // Open User A (slow keys response), then immediately switch to User B before User A resolves
+    await wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await wrapper.get('[data-testid="manage-user-910002"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('b-key-****2002')
+
+    // Now resolve stale User A keys -> must NOT overwrite User B's keys!
+    resolveKeysA([
+      {
+        id: 501,
+        name: 'User A Stale Key',
+        key_prefix: 'a-key-',
+        key_masked: 'a-key-****1001',
+        status: 'active',
+        created_at: '2026-10-01T00:00:00Z',
+      },
+    ])
+    await flushPromises()
+    expect(wrapper.text()).toContain('b-key-****2002')
+    expect(wrapper.text()).not.toContain('a-key-****1001')
+
+    // User B has allowed_groups: [] (restrictAllowedGroups = true) -> saving sends [] instead of widening to null!
+    await wrapper.get('[data-testid="save-allowed-groups-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateUserAllowedGroups).toHaveBeenCalledWith(910002, [])
+
+    // Email-only password reset renders resetEmailSentNotice cleanly without expecting reset_url
+    await wrapper.get('[data-testid="reset-password-reason-input"]').setValue('User forgot password')
+    await wrapper.get('[data-testid="reset-password-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="reset-password-email-sent"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('requires confirm dialog for balance transfer, resets form, and refreshes auth user balance', async () => {
+    apiMock.createBalanceTransfer.mockResolvedValue({
+      transfer_id: 901,
+      user_id: 910001,
+      amount: 15,
+      user_balance_after: 35,
+      owner_balance_after: 85,
+      available_commission_after: 30,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.finance')
+
+    await wrapper.get('[data-testid="balance-transfer-user-id"]').setValue('910001')
+    await wrapper.get('[data-testid="balance-transfer-amount"]').setValue('15')
+    const transferForm = wrapper
+      .findAll('form')
+      .find((f) => f.find('[data-testid="balance-transfer-submit"]').exists())
+    expect(transferForm).toBeTruthy()
+    await transferForm!.trigger('submit')
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    expect(apiMock.createBalanceTransfer).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.createBalanceTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({ user_id: 910001, amount: 15 }),
+    )
+    expect(refreshUserMock).toHaveBeenCalledWith({ force: true })
+    wrapper.unmount()
+  })
+
+  it('disables owner delete on admin-disabled domains, clears stale CNAME target when backend reports target_not_configured, localizes wallet audit target, and guards modal mutations after close', async () => {
+    apiMock.listDomains.mockResolvedValue({
+      items: [
+        {
+          id: 401,
+          subsite_id: 101,
+          domain: 'locked.partner.example.test',
+          verify_token: 'tok-401',
+          cert_status: 'error',
+          is_primary: false,
+          status: 'disabled',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+        {
+          id: 402,
+          subsite_id: 101,
+          domain: 'stale-cname.partner.example.test',
+          verify_token: 'tok-402',
+          cert_status: 'pending_dns',
+          is_primary: false,
+          status: 'dns_verified',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      cname_target: 'old-edge.example.test',
+    })
+    apiMock.checkDomainCNAME.mockResolvedValue({
+      domain: {
+        id: 402,
+        subsite_id: 101,
+        domain: 'stale-cname.partner.example.test',
+        verify_token: 'tok-402',
+        cert_status: 'pending_dns',
+        is_primary: false,
+        status: 'dns_verified',
+        created_at: '2026-10-01T00:00:00Z',
+        updated_at: '2026-10-02T00:00:00Z',
+      },
+      cname_target: '',
+      target_configured: false,
+      matched: false,
+      resolved_cname: '',
+      reason_code: 'target_not_configured',
+      message: 'Platform CNAME target is not configured yet',
+    })
+    apiMock.listAuditLogs.mockResolvedValue({
+      items: [
+        {
+          id: 801,
+          action: 'subsite.commission.transfer_to_balance',
+          target_type: 'wallet',
+          target_id: 101,
+          ip: '198.51.100.1',
+          detail_json: { amount: 10 },
+          created_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    let resolveAllowedGroups!: (val: unknown) => void
+    apiMock.listUsers.mockResolvedValue({
+      items: [
+        {
+          id: 920001,
+          email: 'midflight@example.test',
+          username: 'Midflight',
+          status: 'active',
+          balance: 10,
+          total_spent: 0,
+          total_recharged: 10,
+          allowed_groups: null,
+          group_rates: {},
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.getUser.mockResolvedValue({
+      id: 920001,
+      email: 'midflight@example.test',
+      username: 'Midflight',
+      status: 'active',
+      balance: 10,
+      total_spent: 0,
+      total_recharged: 10,
+      allowed_groups: null,
+      group_rates: {},
+      created_at: '2026-10-01T00:00:00Z',
+    })
+    apiMock.listUserApiKeys.mockResolvedValue([])
+    apiMock.updateUserAllowedGroups.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAllowedGroups = resolve }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // 1. Domains tab: disabled domain delete button is disabled and does not open confirm dialog
+    await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
+    const disabledDelete = wrapper.get('[data-testid="delete-domain-401"]')
+    expect(disabledDelete.attributes('disabled')).toBeDefined()
+    await disabledDelete.trigger('click')
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+
+    // 2. Checking CNAME when backend reports target_not_configured clears stale cname_target and shows single unset alert
+    await wrapper.get('[data-testid="wizard-check-cname-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wizard-cname-unset-alert"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-cname-check-result"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Platform CNAME target is not configured yet')
+
+    // 3. Finance -> Audit subtab localizes target_type = "wallet"
+    await clickTab(wrapper, 'subsiteAdmin.tabs.finance')
+    await wrapper.get('[data-testid="finance-subtab-audit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('LocalizedWallet#101')
+
+    // 4. Closing user management modal mid-flight during allowed_groups save must not throw or showError
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+    await wrapper.get('[data-testid="manage-user-920001"]').trigger('click')
+    await flushPromises()
+    showErrorMock.mockClear()
+    await wrapper.get('[data-testid="save-allowed-groups-btn"]').trigger('click')
+    const closeBtn = wrapper
+      .findAll('[data-testid="base-dialog"] button')
+      .find((btn) => btn.text().includes('common.close'))
+    expect(closeBtn).toBeTruthy()
+    await closeBtn!.trigger('click')
+    resolveAllowedGroups({ id: 920001, allowed_groups: null })
+    await flushPromises()
+    expect(showErrorMock).not.toHaveBeenCalled()
+
     wrapper.unmount()
   })
 })

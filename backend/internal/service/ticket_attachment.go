@@ -198,8 +198,20 @@ func ticketAttachmentEventData(hasAttachments, imageOnly bool) map[string]any {
 }
 
 func (s *TicketService) UploadAttachment(ctx context.Context, actor TicketActor, in UploadTicketAttachmentInput) (*TicketAttachment, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	u, err := s.authorize(ctx, actor)
+	if err != nil {
 		return nil, err
+	}
+	if !actor.Admin && !u.IsAdmin() {
+		if minBal := s.minCreateBalance(ctx); ticketBalanceBelowMin(u.Balance, minBal) {
+			stats, statsErr := s.repo.Stats(ctx, actor)
+			if statsErr != nil {
+				return nil, statsErr
+			}
+			if stats == nil || stats.Total == 0 {
+				return nil, ticketMinBalanceError(minBal, u.Balance)
+			}
+		}
 	}
 	contentType, width, height, err := detectTicketImage(in.Data)
 	if err != nil {
@@ -219,7 +231,7 @@ func (s *TicketService) UploadAttachment(ctx context.Context, actor TicketActor,
 }
 
 func (s *TicketService) GetAttachment(ctx context.Context, actor TicketActor, ticketID, attachmentID int64) (*TicketAttachmentContent, error) {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, err
 	}
 	if ticketID <= 0 || attachmentID <= 0 {
@@ -236,7 +248,7 @@ func (s *TicketService) GetAttachment(ctx context.Context, actor TicketActor, ti
 }
 
 func (s *TicketService) DeletePendingAttachment(ctx context.Context, actor TicketActor, attachmentID int64) error {
-	if err := s.authorize(ctx, actor); err != nil {
+	if _, err := s.authorize(ctx, actor); err != nil {
 		return err
 	}
 	if attachmentID <= 0 {

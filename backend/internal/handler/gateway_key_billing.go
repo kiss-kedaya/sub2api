@@ -57,8 +57,31 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 		return
 	}
 
+	baseGroupRate := apiKey.Group.RateMultiplier
+	if h.apiKeyService != nil && h.apiKeyService.SubsiteService() != nil {
+		var userSubsiteID *int64
+		if apiKey.User != nil {
+			userSubsiteID = apiKey.User.SubsiteID
+		}
+		if userSubsiteID != nil || apiKey.User == nil {
+			proj := h.apiKeyService.SubsiteService().ProjectSubsiteGroupForUser(
+				c.Request.Context(),
+				apiKey.UserID,
+				userSubsiteID,
+				*apiKey.GroupID,
+				apiKey.Group.Name,
+				apiKey.Group.Description,
+				apiKey.Group.RateMultiplier,
+			)
+			if proj.Applied {
+				baseGroupRate = proj.L1Rate
+				resolvedRate = proj.EffectiveRate
+			}
+		}
+	}
+
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, buildKeyBillingInfo(apiKey, resolvedRate, timezone.Now()))
+	c.JSON(http.StatusOK, buildKeyBillingInfoWithBaseRate(apiKey, baseGroupRate, resolvedRate, timezone.Now()))
 }
 
 func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.APIKey) (float64, bool) {
@@ -78,7 +101,10 @@ func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.A
 }
 
 func buildKeyBillingInfo(apiKey *service.APIKey, resolvedRate float64, now time.Time) keyBillingInfoResponse {
-	groupRate := apiKey.Group.RateMultiplier
+	return buildKeyBillingInfoWithBaseRate(apiKey, apiKey.Group.RateMultiplier, resolvedRate, now)
+}
+
+func buildKeyBillingInfoWithBaseRate(apiKey *service.APIKey, groupRate, resolvedRate float64, now time.Time) keyBillingInfoResponse {
 	var userRate *float64
 	if resolvedRate != groupRate {
 		userRate = &resolvedRate

@@ -13,6 +13,7 @@ import {
   localizeStepUpErrorCode,
   stepUpMarkerOf,
 } from '@/utils/stepUpErrors'
+import { localizeTicketMinBalanceError } from '@/utils/ticketErrors'
 import { isStepUpHostAvailable, retryWithGlobalStepUp } from '@/composables/useStepUpGate'
 import { recordStepUpSkip } from '@/composables/useStepUpSkip'
 import {
@@ -80,6 +81,13 @@ const stepUpVerificationPath = (url: string): boolean =>
  */
 function localizeStepUpMessage(marker: string, fallback?: string): string {
   return localizeStepUpErrorCode(marker) ?? fallback ?? marker
+}
+
+function localizeDomainErrorMessage(
+  payload: { code?: unknown; reason?: unknown; metadata?: unknown },
+  fallback: string,
+): string {
+  return localizeTicketMinBalanceError(payload) ?? fallback
 }
 
 // ==================== Request Interceptor ====================
@@ -193,7 +201,10 @@ apiClient.interceptors.response.use(
         return Promise.reject({
           status: response.status,
           code: apiResponse.code,
-          message: apiResponse.message || 'Unknown error',
+          message: localizeDomainErrorMessage(
+            { code: apiResponse.code, reason: resp.reason, metadata: resp.metadata },
+            apiResponse.message || 'Unknown error',
+          ),
           reason: resp.reason,
           metadata: resp.metadata,
         })
@@ -362,7 +373,11 @@ apiClient.interceptors.response.use(
       // The BFF owns HttpOnly session rotation; browser cookie expiry is handled above.
       if (typeof window === 'undefined' || cookieSession) {
         return Promise.reject({ status, ...(retryAfter ? { retryAfter } : {}), code: apiData.code, reason: apiData.reason,
-          error: apiData.error, message: apiData.message || apiData.detail || error.message,
+          error: apiData.error,
+          message: localizeDomainErrorMessage(
+            { code: apiData.code, reason: apiData.reason, metadata: apiData.metadata },
+            apiData.message || apiData.detail || error.message,
+          ),
           metadata: apiData.metadata })
       }
 
@@ -480,7 +495,10 @@ apiClient.interceptors.response.use(
         code: apiData.code,
         reason: apiData.reason,
         error: apiData.error,
-        message: apiData.message || apiData.detail || error.message,
+        message: localizeDomainErrorMessage(
+          { code: apiData.code, reason: apiData.reason, metadata: apiData.metadata },
+          apiData.message || apiData.detail || error.message,
+        ),
         metadata: apiData.metadata,
       })
     }
