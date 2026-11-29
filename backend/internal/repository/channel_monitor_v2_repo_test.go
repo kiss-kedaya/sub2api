@@ -699,8 +699,8 @@ func TestChannelMonitorV2GetRouteQualityRowsSkipsBucketsAndDurationHistograms(t 
 
 	mock.ExpectQuery(`SELECT m\.platform,m\.group_id,m\.model,SUM\(m\.success_requests\)::bigint.*FROM channel_monitor_v2_metrics_rollup m .* AND m\.group_id > 0 GROUP BY m\.platform,m\.group_id,m\.model`).
 		WithArgs(start, end, pq.Array([]string{"anthropic"}), 300).
-		WillReturnRows(sqlmock.NewRows([]string{"platform", "group_id", "model", "success", "errors", "input", "cache_create", "cache_read", "ttft_sum", "ttft_count"}).
-			AddRow("anthropic", int64(42), "claude-opus-5", int64(90), int64(10), int64(100), int64(0), int64(300), int64(90000), int64(100)))
+		WillReturnRows(sqlmock.NewRows([]string{"platform", "group_id", "model", "success", "errors", "input", "cache_create", "cache_read", "cache_filtered_read", "cache_filtered_total", "ttft_sum", "ttft_count"}).
+			AddRow("anthropic", int64(42), "claude-opus-5", int64(90), int64(10), int64(100), int64(0), int64(300), int64(340), int64(400), int64(90000), int64(100)))
 
 	mock.ExpectQuery(`SELECT h\.platform,h\.group_id,h\.model,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 AND h\.group_id > 0 AND h\.metric = 'ttft' GROUP BY h\.platform,h\.group_id,h\.model,h\.upper_bound_ms`).
 		WithArgs(start, end, pq.Array([]string{"anthropic"}), 300).
@@ -716,7 +716,7 @@ func TestChannelMonitorV2GetRouteQualityRowsSkipsBucketsAndDurationHistograms(t 
 	require.Equal(t, "claude-opus-5", rows[0].Model)
 	require.Equal(t, int64(100), rows[0].Metrics.RequestCount)
 	require.InDelta(t, 0.9, rows[0].Metrics.SuccessRate, 1e-9)
-	require.InDelta(t, 0.75, rows[0].Metrics.CacheRate, 1e-9)
+	require.InDelta(t, 0.85, rows[0].Metrics.CacheRate, 1e-9)
 	require.NotNil(t, rows[0].Metrics.TTFT.P50Ms)
 	require.Equal(t, int64(750), *rows[0].Metrics.TTFT.P50Ms)
 	require.Empty(t, rows[0].Buckets)
@@ -746,10 +746,10 @@ func TestChannelMonitorV2GetSnapshotAndMatrixStreamHistogramsWithTimeBucketKeys(
 		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m LEFT JOIN groups g`).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"bucket", "platform", "group_id", "group_name", "model",
-				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "ts", "tc", "ds", "dc",
+				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "cfr", "cft", "ts", "tc", "ds", "dc",
 			}).
-				AddRow(b2.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(25000), int64(50), int64(50000), int64(50)).
-				AddRow(b1.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(10000), int64(50), int64(20000), int64(50)))
+				AddRow(b2.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(100), int64(200), int64(25000), int64(50), int64(50000), int64(50)).
+				AddRow(b1.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(100), int64(200), int64(10000), int64(50), int64(20000), int64(50)))
 		mock.ExpectQuery(`SELECT h\.bucket_start,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 GROUP BY h\.bucket_start,h\.metric,h\.upper_bound_ms`).
 			WillReturnRows(sqlmock.NewRows([]string{"bucket", "metric", "upper_bound_ms", "sample_count"}).
 				AddRow(b1, "ttft", int64(200), int64(50)).
@@ -785,8 +785,8 @@ func TestChannelMonitorV2GetSnapshotAndMatrixStreamHistogramsWithTimeBucketKeys(
 		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m LEFT JOIN groups g`).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"bucket", "platform", "group_id", "group_name", "model",
-				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "ts", "tc", "ds", "dc",
-			}).AddRow(b1.In(plus8), "openai", int64(7), "vip", "gpt-5", int64(100), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(0), int64(40000), int64(100), int64(80000), int64(100)))
+				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "cfr", "cft", "ts", "tc", "ds", "dc",
+			}).AddRow(b1.In(plus8), "openai", int64(7), "vip", "gpt-5", int64(100), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(0), int64(0), int64(100), int64(40000), int64(100), int64(80000), int64(100)))
 		mock.ExpectQuery(`SELECT id, COALESCE\(name, ''\)`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform"}).AddRow(int64(7), "vip", "openai"))
 		mock.ExpectQuery(`SELECT h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 AND h\.group_id > 0 GROUP BY h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms`).
@@ -827,12 +827,12 @@ func TestChannelMonitorV2GetRouteQualityRowsDeterministicOrderAndInvalidMetricFa
 			mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m`).
 				WillReturnRows(sqlmock.NewRows([]string{
 					"platform", "group_id", "model",
-					"success", "errors", "input", "cache_create", "cache_read", "ttft_sum", "ttft_count",
+					"success", "errors", "input", "cache_create", "cache_read", "cache_filtered_read", "cache_filtered_total", "ttft_sum", "ttft_count",
 				}).
-					AddRow("openai", int64(2), "gpt-5", int64(50), int64(0), int64(100), int64(0), int64(50), int64(50000), int64(50)).
-					AddRow("openai", int64(2), "GPT-5", int64(50), int64(0), int64(100), int64(0), int64(50), int64(25000), int64(50)).
-					AddRow("anthropic", int64(3), "claude-sonnet-5", int64(80), int64(0), int64(100), int64(0), int64(50), int64(40000), int64(80)).
-					AddRow("anthropic", int64(1), "claude-opus-5", int64(80), int64(0), int64(100), int64(0), int64(50), int64(40000), int64(80)))
+					AddRow("openai", int64(2), "gpt-5", int64(50), int64(0), int64(100), int64(0), int64(50), int64(50), int64(150), int64(50000), int64(50)).
+					AddRow("openai", int64(2), "GPT-5", int64(50), int64(0), int64(100), int64(0), int64(50), int64(50), int64(150), int64(25000), int64(50)).
+					AddRow("anthropic", int64(3), "claude-sonnet-5", int64(80), int64(0), int64(100), int64(0), int64(50), int64(50), int64(150), int64(40000), int64(80)).
+					AddRow("anthropic", int64(1), "claude-opus-5", int64(80), int64(0), int64(100), int64(0), int64(50), int64(50), int64(150), int64(40000), int64(80)))
 			mock.ExpectQuery(`FROM channel_monitor_v2_latency_histograms_rollup h`).
 				WillReturnRows(sqlmock.NewRows([]string{"platform", "group_id", "model", "upper_bound_ms", "sample_count"}))
 
@@ -871,5 +871,166 @@ func TestChannelMonitorV2GetRouteQualityRowsDeterministicOrderAndInvalidMetricFa
 		})
 		require.Contains(t, q, "SELECT h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
 		require.NotContains(t, q, "invalid_metric")
+	})
+}
+
+func TestChannelMonitorV2OutlierFilteredCacheRatePreservesRawTokensAndFallbacks(t *testing.T) {
+	// Case 1: Filtered rollup totals exclude low-cache outlier users from CacheRate
+	// while keeping raw CacheReadTokens / TokenCount / TPM exact.
+	acc := newMetricAccumulator()
+	acc.addFact(channelMonitorV2Fact{
+		Success:            20,
+		Input:              100_000,
+		Output:             10_000,
+		CacheCreation:      200_000,
+		CacheRead:          700_000, // raw 70% (dragged down by 1-2 outlier users)
+		CacheFilteredRead:  680_000, // filtered 85%
+		CacheFilteredTotal: 800_000,
+	})
+	m := acc.metric(5, false)
+	require.Equal(t, int64(700_000), m.CacheReadTokens)
+	require.Equal(t, int64(1_010_000), m.TokenCount)
+	require.InDelta(t, 1_010_000.0/5.0, m.TPM, 1e-6)
+	require.Equal(t, int64(680_000), m.CacheRateNumerator)
+	require.Equal(t, int64(800_000), m.CacheRateDenominator)
+	require.InDelta(t, 0.85, m.CacheRate, 1e-9)
+
+	// Case 2: Mixed multi-model accumulation where a rare model had only outlier users
+	// (CacheFilteredRead=0, CacheFilteredTotal=0): excluded from group total without corrupting raw tokens.
+	acc.addFact(channelMonitorV2Fact{
+		Success:            2,
+		Input:              50_000,
+		Output:             5_000,
+		CacheCreation:      150_000,
+		CacheRead:          0,
+		CacheFilteredRead:  0,
+		CacheFilteredTotal: 0,
+	})
+	mMixed := acc.metric(5, false)
+	require.Equal(t, int64(1_215_000), mMixed.TokenCount)
+	require.Equal(t, int64(680_000), mMixed.CacheRateNumerator)
+	require.Equal(t, int64(800_000), mMixed.CacheRateDenominator)
+	require.InDelta(t, 0.85, mMixed.CacheRate, 1e-9)
+
+	// Case 3: Single-model / legacy / 1m view where CacheFilteredTotal == 0 falls back
+	// to raw CacheRead / (Input + CacheCreation + CacheRead) instead of showing 0%.
+	fallbackAcc := newMetricAccumulator()
+	fallbackAcc.addFact(channelMonitorV2Fact{
+		Success:            10,
+		Input:              20_000,
+		CacheCreation:      30_000,
+		CacheRead:          50_000,
+		CacheFilteredRead:  0,
+		CacheFilteredTotal: 0,
+	})
+	mFallback := fallbackAcc.metric(5, false)
+	require.Equal(t, int64(50_000), mFallback.CacheRateNumerator)
+	require.Equal(t, int64(100_000), mFallback.CacheRateDenominator)
+	require.InDelta(t, 0.50, mFallback.CacheRate, 1e-9)
+
+	// Case 4: Clamp CacheFilteredRead <= CacheFilteredTotal defensively.
+	clampAcc := newMetricAccumulator()
+	clampAcc.addFact(channelMonitorV2Fact{
+		Success:            1,
+		Input:              10_000,
+		CacheRead:          90_000,
+		CacheFilteredRead:  120_000,
+		CacheFilteredTotal: 100_000,
+	})
+	mClamp := clampAcc.metric(1, false)
+	require.Equal(t, int64(100_000), mClamp.CacheRateNumerator)
+	require.Equal(t, int64(100_000), mClamp.CacheRateDenominator)
+	require.InDelta(t, 1.0, mClamp.CacheRate, 1e-9)
+}
+
+func TestChannelMonitorV2MetricsRollupSQLContainsOutlierFilterGuards(t *testing.T) {
+	sql := channelMonitorV2MetricsRollupSQL
+	for _, fragment := range []string{
+		"channel_monitor_v2_user_metrics_1m",
+		"u.group_id > 0",
+		"COUNT(*) >= 4",
+		"PERCENTILE_CONT(0.50)",
+		"PERCENTILE_CONT(0.75)",
+		">= 0.50",
+		"rate < q3 - 0.35",
+		"rate < med - 0.15",
+		"FLOOR(n_u * 0.40)",
+		"cache_filtered_read_tokens",
+		"cache_filtered_total_tokens",
+	} {
+		require.Contains(t, sql, fragment)
+	}
+}
+
+func TestChannelMonitorV2LoadFactsUsesCoalesceForRollupsAndZeroFor1m(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	end := start.Add(90 * time.Minute)
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "anthropic", Enabled: true}},
+		GroupIDs:  []int64{118},
+	}
+
+	t.Run("rollup_5m_reads_coalesced_filtered_columns", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(channelMonitorV2ContainsMatcher()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		repo := &channelMonitorV2Repository{db: db}
+
+		rows := sqlmock.NewRows([]string{
+			"bucket_start", "platform", "group_id", "group_name", "model",
+			"success", "errors", "upstream_affected", "upstream_attempts",
+			"input", "output", "cache_creation", "cache_read",
+			"cache_filtered_read", "cache_filtered_total",
+			"ttft_sum", "ttft_count", "duration_sum", "duration_count",
+		}).AddRow(
+			start, "anthropic", int64(118), "Claude 混合号池", "claude-sonnet-4",
+			int64(25), int64(0), int64(0), int64(0),
+			int64(100_000), int64(20_000), int64(200_000), int64(700_000),
+			int64(680_000), int64(760_000),
+			int64(12_500), int64(25), int64(100_000), int64(25),
+		)
+		mock.ExpectQuery("SUM(COALESCE(m.cache_filtered_read_tokens,m.cache_read_tokens)),SUM(COALESCE(m.cache_filtered_total_tokens,m.input_tokens+m.cache_creation_tokens+m.cache_read_tokens))").
+			WillReturnRows(rows)
+
+		facts, err := repo.loadFacts(context.Background(), service.ChannelMonitorV2Filter{
+			Start: start, End: end, Bucket: 5 * time.Minute,
+		}, cfg, true)
+		require.NoError(t, err)
+		require.Len(t, facts, 1)
+		require.Equal(t, int64(680_000), facts[0].CacheFilteredRead)
+		require.Equal(t, int64(760_000), facts[0].CacheFilteredTotal)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("1m_table_selects_zero_filtered_columns", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(channelMonitorV2ContainsMatcher()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		repo := &channelMonitorV2Repository{db: db}
+
+		rows := sqlmock.NewRows([]string{
+			"bucket_start", "platform", "group_id", "group_name", "model",
+			"success", "errors", "upstream_affected", "upstream_attempts",
+			"input", "output", "cache_creation", "cache_read",
+			"cache_filtered_read", "cache_filtered_total",
+			"ttft_sum", "ttft_count", "duration_sum", "duration_count",
+		}).AddRow(
+			start, "anthropic", int64(118), "Claude 混合号池", "claude-sonnet-4",
+			int64(5), int64(0), int64(0), int64(0),
+			int64(10_000), int64(2_000), int64(20_000), int64(70_000),
+			int64(0), int64(0),
+			int64(2_500), int64(5), int64(20_000), int64(5),
+		)
+		mock.ExpectQuery("0::bigint,0::bigint").
+			WillReturnRows(rows)
+
+		facts, err := repo.loadFacts(context.Background(), service.ChannelMonitorV2Filter{
+			Start: start, End: end, Bucket: time.Minute,
+		}, cfg, true)
+		require.NoError(t, err)
+		require.Len(t, facts, 1)
+		require.Equal(t, int64(0), facts[0].CacheFilteredRead)
+		require.Equal(t, int64(0), facts[0].CacheFilteredTotal)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

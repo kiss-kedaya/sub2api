@@ -600,18 +600,101 @@ const channelMonitorV2FixedRollupBoundsCTE = `bounds AS (
 // The rollup aggregations are plain SELECTs over the 1m tables, one row per
 // rollup primary key; sums are cast back to bigint (SUM of bigint is numeric) so
 // they compare and store as the column type.
+//
+// channelMonitorV2MetricsRollupSQL also precomputes outlier-filtered cache token
+// totals from 1m user facts: in any (bucket, platform, group_id > 0) with at
+// least 4 active users and a healthy upper quartile (Q3 >= 50%), users whose
+// cache rate sits far below both Q3 (-35pp) and the group median (-15pp) —
+// capped at 40% of active users — are excluded from cache_filtered_{read,total}
+// so 1–2 abnormal low-cache users do not drag down a healthy group's cache rate
+// while genuine channel-wide cache drops remain unmasked. Raw token columns stay
+// untouched for exact TPM/TokenCount accounting.
 const channelMonitorV2MetricsRollupSQL = `
-SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start, $2::integer AS bucket_seconds,
-       platform, group_id, model,
-       SUM(success_requests)::bigint AS success_requests, SUM(error_requests)::bigint AS error_requests,
-       SUM(upstream_affected_requests)::bigint AS upstream_affected_requests, SUM(upstream_attempt_count)::bigint AS upstream_attempt_count,
-       SUM(input_tokens)::bigint AS input_tokens, SUM(output_tokens)::bigint AS output_tokens,
-       SUM(cache_creation_tokens)::bigint AS cache_creation_tokens, SUM(cache_read_tokens)::bigint AS cache_read_tokens,
-       SUM(ttft_sum_ms)::bigint AS ttft_sum_ms, SUM(ttft_count)::bigint AS ttft_count,
-       SUM(duration_sum_ms)::bigint AS duration_sum_ms, SUM(duration_count)::bigint AS duration_count
-FROM channel_monitor_v2_metrics_1m m, bounds
-WHERE m.bucket_start >= bounds.start_at AND m.bucket_start < bounds.end_at
-GROUP BY 1, 2, 3, 4, 5`
+WITH raw_m AS (
+  SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
+         $2::integer AS bucket_seconds,
+         m.platform, m.group_id, m.model,
+         SUM(m.success_requests)::bigint AS success_requests,
+         SUM(m.error_requests)::bigint AS error_requests,
+         SUM(m.upstream_affected_requests)::bigint AS upstream_affected_requests,
+         SUM(m.upstream_attempt_count)::bigint AS upstream_attempt_count,
+         SUM(m.input_tokens)::bigint AS input_tokens,
+         SUM(m.output_tokens)::bigint AS output_tokens,
+         SUM(m.cache_creation_tokens)::bigint AS cache_creation_tokens,
+         SUM(m.cache_read_tokens)::bigint AS cache_read_tokens,
+         SUM(m.ttft_sum_ms)::bigint AS ttft_sum_ms,
+         SUM(m.ttft_count)::bigint AS ttft_count,
+         SUM(m.duration_sum_ms)::bigint AS duration_sum_ms,
+         SUM(m.duration_count)::bigint AS duration_count
+  FROM channel_monitor_v2_metrics_1m m, bounds
+  WHERE m.bucket_start >= bounds.start_at AND m.bucket_start < bounds.end_at
+  GROUP BY 1, 2, 3, 4, 5
+), u_model AS MATERIALIZED (
+  SELECT date_bin($1::interval, u.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
+         u.platform, u.group_id, u.model, u.user_id,
+         SUM(u.cache_read_tokens)::bigint AS cr,
+         SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens)::bigint AS denom
+  FROM channel_monitor_v2_user_metrics_1m u, bounds
+  WHERE u.bucket_start >= bounds.start_at AND u.bucket_start < bounds.end_at
+    AND u.group_id > 0
+  GROUP BY 1, 2, 3, 4, 5
+  HAVING SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens) > 0
+), u_group AS (
+  SELECT bucket_start, platform, group_id, user_id,
+         SUM(denom)::double precision AS denom,
+         SUM(cr)::double precision / NULLIF(SUM(denom)::double precision, 0) AS rate
+  FROM u_model
+  GROUP BY 1, 2, 3, 4
+), g_stats AS (
+  SELECT bucket_start, platform, group_id,
+         COUNT(*) AS n_u,
+         PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY rate) AS med,
+         PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY rate) AS q3
+  FROM u_group
+  GROUP BY 1, 2, 3
+  HAVING COUNT(*) >= 4
+     AND PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY rate) >= 0.50
+), u_ranked AS (
+  SELECT ug.bucket_start, ug.platform, ug.group_id, ug.user_id, ug.rate,
+         gs.n_u, gs.med, gs.q3,
+         ROW_NUMBER() OVER (
+           PARTITION BY ug.bucket_start, ug.platform, ug.group_id
+           ORDER BY ug.rate ASC, ug.denom DESC, ug.user_id ASC
+         ) AS rn
+  FROM u_group ug
+  JOIN g_stats gs USING (bucket_start, platform, group_id)
+), u_outliers AS (
+  SELECT bucket_start, platform, group_id, user_id
+  FROM u_ranked
+  WHERE rate < q3 - 0.35
+    AND rate < med - 0.15
+    AND rn <= GREATEST(1, FLOOR(n_u * 0.40))
+), outliers_m AS (
+  SELECT um.bucket_start, um.platform, um.group_id, um.model,
+         SUM(um.cr)::bigint AS outlier_read_tokens,
+         SUM(um.denom)::bigint AS outlier_total_tokens
+  FROM u_model um
+  JOIN u_outliers uo USING (bucket_start, platform, group_id, user_id)
+  GROUP BY 1, 2, 3, 4
+)
+SELECT rm.bucket_start, rm.bucket_seconds, rm.platform, rm.group_id, rm.model,
+       rm.success_requests, rm.error_requests,
+       rm.upstream_affected_requests, rm.upstream_attempt_count,
+       rm.input_tokens, rm.output_tokens,
+       rm.cache_creation_tokens, rm.cache_read_tokens,
+       rm.ttft_sum_ms, rm.ttft_count,
+       rm.duration_sum_ms, rm.duration_count,
+       LEAST(
+         GREATEST(0::bigint, rm.cache_read_tokens - COALESCE(om.outlier_read_tokens, 0::bigint)),
+         GREATEST(0::bigint, (rm.input_tokens + rm.cache_creation_tokens + rm.cache_read_tokens) - COALESCE(om.outlier_total_tokens, 0::bigint))
+       )::bigint AS cache_filtered_read_tokens,
+       GREATEST(0::bigint, (rm.input_tokens + rm.cache_creation_tokens + rm.cache_read_tokens) - COALESCE(om.outlier_total_tokens, 0::bigint))::bigint AS cache_filtered_total_tokens
+FROM raw_m rm
+LEFT JOIN outliers_m om
+  ON om.bucket_start = rm.bucket_start
+ AND om.platform = rm.platform
+ AND om.group_id = rm.group_id
+ AND om.model = rm.model`
 
 const channelMonitorV2UserMetricsRollupSQL = `
 SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start, $2::integer AS bucket_seconds,
