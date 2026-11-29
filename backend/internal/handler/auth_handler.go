@@ -997,6 +997,8 @@ func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
 type currentUserResponse struct {
 	userProfileResponse
 	RunMode        string `json:"run_mode"`
+	SubsiteID      *int64 `json:"subsite_id,omitempty"`
+	IsSubsiteUser  bool   `json:"is_subsite_user"`
 	OwnsSubsite    *bool  `json:"owns_subsite,omitempty"`
 	OwnedSubsiteID *int64 `json:"owned_subsite_id,omitempty"`
 }
@@ -1049,6 +1051,11 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	payload := &currentUserResponse{
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
+	}
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		sid := *user.SubsiteID
+		payload.SubsiteID = &sid
+		payload.IsSubsiteUser = true
 	}
 	if h.subsiteService != nil {
 		if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(c.Request.Context(), subject.UserID); subErr == nil {

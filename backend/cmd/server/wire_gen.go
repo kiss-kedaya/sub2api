@@ -387,7 +387,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	ipWhitelistAssistRepository := repository.NewIPWhitelistAssistRepository(db)
 	ipWhitelistAssistService := service.NewIPWhitelistAssistService(ipWhitelistAssistRepository)
 	ipWhitelistAssistHandler := handler.NewIPWhitelistAssistHandler(ipWhitelistAssistService)
-	handlerSubsiteHandler := handler.NewSubsiteHandler(subsiteService, configConfig)
+	handlerSubsiteHandler := handler.ProvideSubsiteHandler(subsiteService, configConfig, subsiteConsoleService)
 	subsiteAdminHandler := handler.NewSubsiteAdminHandler(subsiteConsoleService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
 	openAIQuotaAutoResetService := service.ProvideOpenAIQuotaAutoResetService(accountRepository, openAIQuotaService, rateLimitService, idempotencyCoordinator, auditLogService, settingService, leaderLockCache)

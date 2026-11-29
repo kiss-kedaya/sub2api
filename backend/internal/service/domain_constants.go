@@ -781,3 +781,16 @@ const SettingKeyAllowUserViewErrorRequests = "allow_user_view_error_requests"
 // SettingKeySubsiteCnameTarget stores the platform-wide CNAME target domain for
 // custom subsite domains. Empty value falls back to cfg.Subsite.CnameTarget.
 const SettingKeySubsiteCnameTarget = "subsite_cname_target"
+
+// Subsite self-application configuration keys and defaults.
+const (
+	SettingKeySubsiteSelfApplyEnabled       = "subsite_self_apply_enabled"
+	SettingKeySubsiteApplyMinTotalRecharged = "subsite_apply_min_total_recharged"
+	SettingKeySubsiteApplyBalanceFee        = "subsite_apply_balance_fee"
+)
+
+const (
+	SubsiteDefaultSelfApplyEnabled       = true
+	SubsiteDefaultApplyMinTotalRecharged = 1000.0
+	SubsiteDefaultApplyBalanceFee        = 188.0
+)

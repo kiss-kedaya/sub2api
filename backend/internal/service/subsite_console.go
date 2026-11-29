@@ -1611,6 +1611,11 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 	if owner == nil {
 		return nil, ErrUserNotFound
 	}
+	if app, appErr := repo.GetLatestApplicationByUserID(ctx, owner.ID); appErr == nil && app != nil && app.Status == SubsiteApplicationStatusPending {
+		return nil, ErrSubsiteApplicationPending
+	} else if appErr != nil && !errors.Is(appErr, ErrSubsiteApplicationNotFound) {
+		return nil, appErr
+	}
 
 	cleanName := SanitizeSubsitePlainText(input.SiteName, 120)
 	if cleanName == "" {
@@ -1955,6 +1960,230 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 		}
 	}
 	return repo.ListAllGroupsForSubsiteAdmin(ctx)
+}
+
+// --- Self-service Subsite Application (R3 / PR2) ---
+
+func (s *SubsiteConsoleService) GetMySubsiteApplicationStatus(ctx context.Context, userID int64) (*SubsiteApplicationStatusView, error) {
+	repo := s.repo()
+	if repo == nil || s.userRepo == nil || s.subsiteService == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if userID <= 0 {
+		return nil, ErrUserNotFound
+	}
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, ErrUserNotFound
+	}
+	cfg, err := s.subsiteService.ResolveSelfApplyConfigStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var ownedSubsite *Subsite
+	if sub, subErr := repo.GetSubsiteByOwnerUserID(ctx, userID); subErr == nil && sub != nil {
+		ownedSubsite = sub
+	} else if subErr != nil && !errors.Is(subErr, ErrSubsiteNotFound) {
+		return nil, subErr
+	}
+
+	var latestApp *SubsiteApplication
+	if app, appErr := repo.GetLatestApplicationByUserID(ctx, userID); appErr == nil && app != nil {
+		latestApp = app
+	} else if appErr != nil && !errors.Is(appErr, ErrSubsiteApplicationNotFound) {
+		return nil, appErr
+	}
+
+	spendableDec := decimal.NewFromFloat(user.Balance).Sub(decimal.NewFromFloat(user.FrozenBalance)).Truncate(8)
+	if spendableDec.IsNegative() {
+		spendableDec = decimal.Zero
+	}
+	spendableFloat, _ := spendableDec.Float64()
+
+	totalRechargedDec := decimal.NewFromFloat(user.TotalRecharged).Truncate(8)
+	minThresholdDec := decimal.NewFromFloat(cfg.MinTotalRecharged).Truncate(8)
+	balanceFeeDec := decimal.NewFromFloat(cfg.BalanceFee).Truncate(8)
+
+	qualMode := SubsiteQualificationBalanceFee
+	if totalRechargedDec.GreaterThanOrEqual(minThresholdDec) {
+		qualMode = SubsiteQualificationCumulativeRecharge
+	}
+
+	canApply := true
+	blockReason := ""
+	switch {
+	case user.Status != StatusActive:
+		canApply = false
+		blockReason = "user_inactive"
+	case user.SubsiteID != nil && *user.SubsiteID > 0:
+		canApply = false
+		blockReason = "subsite_downstream_user"
+	case ownedSubsite != nil:
+		canApply = false
+		blockReason = "already_owns_subsite"
+	case latestApp != nil && latestApp.Status == SubsiteApplicationStatusPending:
+		canApply = false
+		blockReason = "pending_application"
+	case !cfg.SelfApplyEnabled:
+		canApply = false
+		blockReason = "self_apply_disabled"
+	case qualMode == SubsiteQualificationBalanceFee && balanceFeeDec.IsPositive() && spendableDec.LessThan(balanceFeeDec):
+		canApply = false
+		blockReason = "insufficient_balance"
+	}
+
+	view := &SubsiteApplicationStatusView{
+		SelfApplyEnabled:  cfg.SelfApplyEnabled,
+		MinTotalRecharged: cfg.MinTotalRecharged,
+		BalanceFee:        cfg.BalanceFee,
+		TotalRecharged:    user.TotalRecharged,
+		SpendableBalance:  spendableFloat,
+		QualificationMode: qualMode,
+		CanApply:          canApply,
+		BlockReason:       blockReason,
+		Application:       latestApp,
+	}
+	if ownedSubsite != nil {
+		id := ownedSubsite.ID
+		view.OwnsSubsite = true
+		view.OwnedSubsiteID = &id
+		view.OwnedSubsiteStatus = ownedSubsite.Status
+	}
+	return view, nil
+}
+
+func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, userID int64, siteName, applyReason string) (*SubsiteApplicationStatusView, error) {
+	repo := s.repo()
+	if repo == nil || s.userRepo == nil || s.subsiteService == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if userID <= 0 {
+		return nil, ErrUserNotFound
+	}
+	cfg, err := s.subsiteService.ResolveSelfApplyConfigStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.SelfApplyEnabled {
+		return nil, ErrSubsiteSelfApplyDisabled
+	}
+
+	cleanName := SanitizeSubsitePlainText(siteName, 120)
+	if cleanName == "" {
+		return nil, infraerrors.BadRequest("SUBSITE_NAME_REQUIRED", "site_name is required")
+	}
+	cleanReason := SanitizeSubsitePlainText(applyReason, 1000)
+	if cleanReason == "" {
+		return nil, infraerrors.BadRequest("SUBSITE_APPLY_REASON_REQUIRED", "apply_reason is required")
+	}
+
+	feeRefID := fmt.Sprintf("subsite-app-fee:%d:%s", userID, subsiteRandomHex(8))
+	app, err := repo.CreateSubsiteApplicationAtomic(ctx, SubmitSubsiteApplicationAtomicInput{
+		UserID:            userID,
+		SiteName:          cleanName,
+		ApplyReason:       cleanReason,
+		MinTotalRecharged: decimal.NewFromFloat(cfg.MinTotalRecharged).Truncate(8),
+		BalanceFee:        decimal.NewFromFloat(cfg.BalanceFee).Truncate(8),
+		FeeRefID:          feeRefID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if app != nil && app.FeeAmount > 0 {
+		ref := app.FeeRefID
+		if ref == "" {
+			ref = feeRefID
+		}
+		syncCommittedLiveBalanceAdjustment(s.billingCache, userID, ref, -app.FeeAmount)
+		s.invalidateAuthCache(ctx, userID)
+	}
+
+	view, viewErr := s.GetMySubsiteApplicationStatus(ctx, userID)
+	if viewErr == nil && view != nil {
+		return view, nil
+	}
+	return &SubsiteApplicationStatusView{
+		SelfApplyEnabled:  cfg.SelfApplyEnabled,
+		MinTotalRecharged: cfg.MinTotalRecharged,
+		BalanceFee:        cfg.BalanceFee,
+		TotalRecharged:    app.TotalRechargedSnapshot,
+		QualificationMode: app.QualificationType,
+		CanApply:          false,
+		BlockReason:       "pending_application",
+		Application:       app,
+	}, nil
+}
+
+func (s *SubsiteConsoleService) AdminListSubsiteApplications(ctx context.Context, filter SubsiteApplicationFilter) ([]SubsiteApplication, *pagination.PaginationResult, error) {
+	repo := s.repo()
+	if repo == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	return repo.ListApplications(ctx, filter)
+}
+
+func (s *SubsiteConsoleService) AdminApproveSubsiteApplication(ctx context.Context, appID, adminUserID int64, note string) (*SubsiteApplication, *AdminSubsiteDetailView, error) {
+	repo := s.repo()
+	if repo == nil || s.subsiteService == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	if appID <= 0 {
+		return nil, nil, ErrSubsiteApplicationNotFound
+	}
+	cleanNote := SanitizeSubsitePlainText(note, 500)
+	app, sub, err := repo.ApproveApplicationAtomic(ctx, appID, adminUserID, cleanNote, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.subsiteService.InvalidateCaches(ctx)
+	s.invalidateAuthCache(ctx, app.UserID)
+
+	view, viewErr := s.AdminGetSubsite(ctx, sub.ID)
+	if viewErr != nil || view == nil {
+		view = &AdminSubsiteDetailView{
+			Subsite: *sub,
+			Domains: []SubsiteDomain{},
+		}
+	}
+	return app, view, nil
+}
+
+func (s *SubsiteConsoleService) AdminRejectSubsiteApplication(ctx context.Context, appID, adminUserID int64, reason string) (*SubsiteApplication, error) {
+	return s.adminRejectOrCloseApplication(ctx, appID, adminUserID, SubsiteApplicationStatusRejected, reason, "REJECT_REASON_REQUIRED")
+}
+
+func (s *SubsiteConsoleService) AdminCloseSubsiteApplication(ctx context.Context, appID, adminUserID int64, reason string) (*SubsiteApplication, error) {
+	return s.adminRejectOrCloseApplication(ctx, appID, adminUserID, SubsiteApplicationStatusClosed, reason, "CLOSE_REASON_REQUIRED")
+}
+
+func (s *SubsiteConsoleService) adminRejectOrCloseApplication(ctx context.Context, appID, adminUserID int64, targetStatus, reason, emptyErrCode string) (*SubsiteApplication, error) {
+	repo := s.repo()
+	if repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if appID <= 0 {
+		return nil, ErrSubsiteApplicationNotFound
+	}
+	cleanReason := SanitizeSubsitePlainText(reason, 500)
+	if cleanReason == "" {
+		return nil, infraerrors.BadRequest(emptyErrCode, "reason is required")
+	}
+	refundRefID := fmt.Sprintf("subsite-app-refund:%d", appID)
+	app, refundedDec, err := repo.RejectOrCloseApplicationAtomic(ctx, appID, adminUserID, targetStatus, cleanReason, refundRefID)
+	if err != nil {
+		return nil, err
+	}
+	if refundedDec.IsPositive() {
+		refundedFloat, _ := refundedDec.Float64()
+		syncCommittedLiveBalanceAdjustment(s.billingCache, app.UserID, refundRefID, refundedFloat)
+		s.invalidateAuthCache(ctx, app.UserID)
+	}
+	return app, nil
 }
 
 // --- Internal helpers ---

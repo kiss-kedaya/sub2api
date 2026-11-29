@@ -266,6 +266,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyRiskControlEnabled,
 		SettingKeyAllowUserViewErrorRequests,
 		SettingKeyCryptoConfig,
+		SettingKeySubsiteSelfApplyEnabled,
 	}
 	keys = append(keys, siteThemeSettingKeys()...)
 
@@ -408,6 +409,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 		AllowUserViewErrorRequests: settings[SettingKeyAllowUserViewErrorRequests] == "true",
 
+		SubsiteSelfApplyEnabled: !isFalseSettingValue(settings[SettingKeySubsiteSelfApplyEnabled]),
+
 		SiteTheme: parseSiteThemeSettings(settings),
 	}
 
@@ -421,6 +424,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.PasskeyEnabled = false
 		// B-6: Hide main-site affiliate entry and clear main-site branding/link fallbacks on subsite domains.
 		pub.AffiliateEnabled = false
+		pub.SubsiteSelfApplyEnabled = false
 		pub.DocURL = ""
 		pub.HomeContent = ""
 		pub.CustomMenuItems = ""
@@ -715,11 +719,12 @@ type PublicSettingsInjectionPayload struct {
 	ThemeFont        string  `json:"theme_font"`
 	ThemeDefaultMode string  `json:"theme_default_mode"`
 
-	SubsiteID         *int64 `json:"subsite_id,omitempty"`
-	SubsiteDomain     string `json:"subsite_domain,omitempty"`
-	OAuthBrokerOrigin string `json:"oauth_broker_origin,omitempty"`
-	SubsiteFooterText string `json:"subsite_footer_text,omitempty"`
-	SubsiteContactURL string `json:"subsite_contact_url,omitempty"`
+	SubsiteID               *int64 `json:"subsite_id,omitempty"`
+	SubsiteDomain           string `json:"subsite_domain,omitempty"`
+	OAuthBrokerOrigin       string `json:"oauth_broker_origin,omitempty"`
+	SubsiteFooterText       string `json:"subsite_footer_text,omitempty"`
+	SubsiteContactURL       string `json:"subsite_contact_url,omitempty"`
+	SubsiteSelfApplyEnabled bool   `json:"subsite_self_apply_enabled"`
 }
 
 // GetPublicSettingsForInjection returns public settings in a format suitable for HTML injection.
@@ -811,11 +816,12 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ThemeFont:        settings.SiteTheme.Font,
 		ThemeDefaultMode: settings.SiteTheme.DefaultMode,
 
-		SubsiteID:         settings.SubsiteID,
-		SubsiteDomain:     settings.SubsiteDomain,
-		OAuthBrokerOrigin: settings.OAuthBrokerOrigin,
-		SubsiteFooterText: settings.SubsiteFooterText,
-		SubsiteContactURL: settings.SubsiteContactURL,
+		SubsiteID:               settings.SubsiteID,
+		SubsiteDomain:           settings.SubsiteDomain,
+		OAuthBrokerOrigin:       settings.OAuthBrokerOrigin,
+		SubsiteFooterText:       settings.SubsiteFooterText,
+		SubsiteContactURL:       settings.SubsiteContactURL,
+		SubsiteSelfApplyEnabled: settings.SubsiteSelfApplyEnabled,
 	}, nil
 }
 
