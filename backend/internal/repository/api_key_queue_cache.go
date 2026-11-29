@@ -3,10 +3,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
+
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
-	"time"
 )
 
 const (
@@ -327,7 +329,105 @@ var refreshAPIKeySlotScript = redis.NewScript(`
 	return 1
 `)
 
+const apiKeySlotRefreshBatchChunkSize = 200
+
+var _ service.APIKeySlotBatchRefreshCache = (*concurrencyCache)(nil)
+
 func (c *concurrencyCache) RefreshAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) (bool, error) {
 	n, err := refreshAPIKeySlotScript.Run(ctx, c.rdb, []string{apiKeySlotKey(apiKeyID)}, c.slotTTLSeconds, requestID).Int()
 	return n == 1, err
+}
+
+// RefreshAPIKeySlotsBatch pipelines refreshAPIKeySlotScript in bounded chunks
+// using EvalSha with targeted NOSCRIPT fallback to Eval. Each slot preserves
+// exact ZSCORE + ZADD XX semantics so externally removed members are never
+// recreated, and one key's Redis error does not affect healthy peers.
+func (c *concurrencyCache) RefreshAPIKeySlotsBatch(ctx context.Context, targets []service.APIKeySlotRefreshTarget) ([]service.APIKeySlotRefreshResult, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	if c == nil || c.rdb == nil {
+		err := errors.New("concurrency cache unavailable")
+		results := make([]service.APIKeySlotRefreshResult, len(targets))
+		for i := range results {
+			results[i].Err = err
+		}
+		return results, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	results := make([]service.APIKeySlotRefreshResult, len(targets))
+	for start := 0; start < len(targets); start += apiKeySlotRefreshBatchChunkSize {
+		if err := ctx.Err(); err != nil {
+			for j := start; j < len(targets); j++ {
+				results[j].Err = err
+			}
+			return results, err
+		}
+		end := min(start+apiKeySlotRefreshBatchChunkSize, len(targets))
+		chunk := targets[start:end]
+
+		pipe := c.rdb.Pipeline()
+		cmds := make([]*redis.Cmd, len(chunk))
+		for i, target := range chunk {
+			cmds[i] = refreshAPIKeySlotScript.EvalSha(
+				ctx,
+				pipe,
+				[]string{apiKeySlotKey(target.APIKeyID)},
+				c.slotTTLSeconds,
+				target.RequestID,
+			)
+		}
+		_, pipeErr := pipe.Exec(ctx)
+
+		hasNoScript := false
+		if ctx.Err() == nil {
+			for i, cmd := range cmds {
+				if redis.HasErrorPrefix(cmd.Err(), "NOSCRIPT") {
+					hasNoScript = true
+					target := chunk[i]
+					cmds[i] = refreshAPIKeySlotScript.Eval(
+						ctx,
+						pipe,
+						[]string{apiKeySlotKey(target.APIKeyID)},
+						c.slotTTLSeconds,
+						target.RequestID,
+					)
+				}
+			}
+			if hasNoScript {
+				_, pipeErr = pipe.Exec(ctx)
+			}
+		}
+
+		ctxErr := ctx.Err()
+		allFailed := true
+		for i, cmd := range cmds {
+			n, err := cmd.Int()
+			if err != nil {
+				if ctxErr != nil && redis.HasErrorPrefix(err, "NOSCRIPT") {
+					err = ctxErr
+				}
+				results[start+i] = service.APIKeySlotRefreshResult{Err: err}
+				continue
+			}
+			allFailed = false
+			results[start+i] = service.APIKeySlotRefreshResult{Exists: n == 1}
+		}
+		if ctxErr != nil {
+			for j := end; j < len(targets); j++ {
+				results[j].Err = ctxErr
+			}
+			return results, ctxErr
+		}
+		var redisErr redis.Error
+		if allFailed && pipeErr != nil && !errors.As(pipeErr, &redisErr) {
+			for j := end; j < len(targets); j++ {
+				results[j].Err = pipeErr
+			}
+			return results, pipeErr
+		}
+	}
+	return results, nil
 }

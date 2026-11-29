@@ -246,6 +246,7 @@ type ConcurrencyService struct {
 	accountLoadGroup    singleflight.Group
 	apiKeyQueuePolicy   atomic.Pointer[APIKeyQueuePolicy]
 	apiKeyQueueStop     *apiKeyQueueStopState
+	apiKeySlotRenewer   apiKeySlotRenewer
 }
 
 type cachedAccountLoadBatch struct {
@@ -462,8 +463,17 @@ func (s *ConcurrencyService) TrackAPIKeySlotOwned(ctx context.Context, apiKeyID 
 		logger.LegacyPrintf("service.concurrency", "Warning: failed to track api key slot for %d (req=%s): %v", apiKeyID, requestID, err)
 	}
 
-	release, pause := keepAPIKeySlotState(ctx, cache, apiKeyID, requestID)
+	release, pause := s.apiKeySlotRenewer.track(ctx, cache, apiKeyID, requestID)
 	return requestID, release, pause
+}
+
+// StopAPIKeySlotRenewer halts the shared stats-only API key slot renewer and
+// waits for its background sweeper goroutine to exit.
+func (s *ConcurrencyService) StopAPIKeySlotRenewer() {
+	if s == nil {
+		return
+	}
+	s.apiKeySlotRenewer.Stop()
 }
 
 // GetAPIKeyConcurrencyBatch gets real-time active request counts for API keys.
