@@ -1416,6 +1416,7 @@
                       :label="t('common.edit')"
                       icon="edit"
                       tone="primary"
+                      :disabled="batchSavingGroups"
                       :data-testid="`edit-group-${row.group_id}`"
                       @click="openGroupEditModal(row)"
                     />
@@ -2157,7 +2158,7 @@
             form="subsite-group-form"
             color="primary"
             :loading="savingGroup"
-            :disabled="Boolean(groupRateError) || !groupForm.display_name.trim()"
+            :disabled="savingGroup || batchSavingGroups || Boolean(groupRateError) || !groupForm.display_name.trim()"
             :label="t('common.save')"
             data-testid="edit-group-save-btn"
           />
@@ -3620,6 +3621,7 @@ async function loadGroups() {
 }
 
 function openGroupEditModal(group: SubsiteGroupConfig) {
+  if (batchSavingGroups.value) return
   editingGroup.value = group
   groupForm.enabled = group.enabled
   groupForm.display_name = group.display_name || group.group_name
@@ -3669,7 +3671,9 @@ function clampSubsiteGroupRate(raw: number, floor: number, cap: number): { rate:
 const ownerQuickClampedCount = computed(() => {
   if (!groups.value.length) return 0
   if (ownerQuickSetup.pricingMode === 'percent') {
-    const pct = Number(String(ownerQuickSetup.percentInput ?? '').trim())
+    const raw = String(ownerQuickSetup.percentInput ?? '').trim()
+    if (raw === '') return 0
+    const pct = Number(raw)
     if (!Number.isFinite(pct) || pct < 0) return 0
     return groups.value.reduce((acc, g) => {
       const { clamped } = clampSubsiteGroupRate(
@@ -3681,7 +3685,9 @@ const ownerQuickClampedCount = computed(() => {
     }, 0)
   }
   if (ownerQuickSetup.pricingMode === 'fixed_delta') {
-    const delta = Number(String(ownerQuickSetup.deltaInput ?? '').trim())
+    const raw = String(ownerQuickSetup.deltaInput ?? '').trim()
+    if (raw === '') return 0
+    const delta = Number(raw)
     if (!Number.isFinite(delta) || delta < 0) return 0
     return groups.value.reduce((acc, g) => {
       const { clamped } = clampSubsiteGroupRate(
@@ -3696,7 +3702,7 @@ const ownerQuickClampedCount = computed(() => {
 })
 
 async function handleQuickApplyGroups() {
-  if (!groups.value.length) return
+  if (!groups.value.length || batchSavingGroups.value || savingGroup.value) return
   if (ownerQuickSetup.visibility === 'keep' && ownerQuickSetup.pricingMode === 'keep') {
     appStore.showError(t('subsiteAdmin.pricing.quickSetup.nothingToApply'))
     return
@@ -3705,15 +3711,17 @@ async function handleQuickApplyGroups() {
   let percentValue = 0
   let deltaValue = 0
   if (ownerQuickSetup.pricingMode === 'percent') {
-    const parsed = Number(String(ownerQuickSetup.percentInput ?? '').trim())
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    const raw = String(ownerQuickSetup.percentInput ?? '').trim()
+    const parsed = Number(raw)
+    if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
       appStore.showError(t('subsiteAdmin.pricing.quickSetup.invalidPercent'))
       return
     }
     percentValue = parsed
   } else if (ownerQuickSetup.pricingMode === 'fixed_delta') {
-    const parsed = Number(String(ownerQuickSetup.deltaInput ?? '').trim())
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    const raw = String(ownerQuickSetup.deltaInput ?? '').trim()
+    const parsed = Number(raw)
+    if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
       appStore.showError(t('subsiteAdmin.pricing.quickSetup.invalidDelta'))
       return
     }
@@ -3758,6 +3766,9 @@ async function handleQuickApplyGroups() {
     }
   })
 
+  // Close any open single-group editor before bulk update so stale pre-batch rates cannot
+  // overwrite newly committed bulk pricing.
+  editingGroup.value = null
   batchSavingGroups.value = true
   try {
     const res = await subsiteAdminAPI.batchUpdateGroups(payload)
@@ -3766,6 +3777,7 @@ async function handleQuickApplyGroups() {
     } else {
       await loadGroups()
     }
+    editingGroup.value = null
     appStore.showSuccess(t('subsiteAdmin.pricing.quickSetup.batchSuccess', { count: res.updated_count || payload.length }))
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
@@ -3776,7 +3788,7 @@ async function handleQuickApplyGroups() {
 
 async function handleSaveGroup() {
   const g = editingGroup.value
-  if (!g || groupRateError.value) return
+  if (!g || groupRateError.value || batchSavingGroups.value) return
   const displayName = groupForm.display_name.trim()
   if (!displayName) {
     appStore.showError(t('subsiteAdmin.pricing.displayNameRequired'))

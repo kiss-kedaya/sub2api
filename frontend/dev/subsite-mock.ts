@@ -701,6 +701,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           target.display_name = String(row.display_name || target.group_name).trim()
           target.description = String(row.description || '').trim()
           target.rate_multiplier = rate
+          if (row.sort_order !== undefined && Number.isFinite(Number(row.sort_order))) {
+            target.sort_order = Number(row.sort_order)
+          }
           target.updated_at = now
         }
         recordAudit(s.id, 'subsite.group.batch_update', 'group', 'batch', { updated_count: validated.length })

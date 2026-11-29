@@ -746,16 +746,18 @@ describe('local custom usage fixtures', () => {
     const ownerGroups = (api.handle('GET', '/api/v1/subsite-admin/groups', query()) as { items: Array<{ group_id: number; group_name: string; floor_rate_multiplier: number }> }).items
     expect(
       api.handle('PUT', '/api/v1/subsite-admin/groups/batch', query(), {
-        items: ownerGroups.slice(0, 2).map((g) => ({
+        items: ownerGroups.slice(0, 2).map((g, idx) => ({
           group_id: g.group_id,
           enabled: true,
           display_name: g.group_name,
           description: '',
           rate_multiplier: g.floor_rate_multiplier,
-          sort_order: 0,
+          sort_order: idx === 0 ? 7 : 0,
         })),
       }),
     ).toMatchObject({ updated_count: Math.min(2, ownerGroups.length) })
+    const refreshedOwnerGroups = (api.handle('GET', '/api/v1/subsite-admin/groups', query()) as { items: Array<{ group_id: number; sort_order: number }> }).items
+    expect(refreshedOwnerGroups.find((g) => g.group_id === ownerGroups[0].group_id)?.sort_order).toBe(7)
     expect(api.handle('GET', '/api/v1/admin/subsites/ledger', query('search=demo-req-802'))).toMatchObject({ total: 1 })
     expect(api.handle('GET', '/api/v1/admin/subsites/audit-logs', query('search=subsite.ticket.create'))).toMatchObject({ total: 1 })
   })

@@ -843,7 +843,17 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 		})
 		groupIDs = append(groupIDs, it.GroupID)
 	}
-	views, err := h.consoleSvc.BatchUpdateOwnerGroups(c.Request.Context(), subsite, inputs)
+	if err := h.consoleSvc.BatchUpdateOwnerGroups(c.Request.Context(), subsite, inputs); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	// Record batch audit right after persistence commits, before any response refresh read
+	// so a transient read failure on ListOwnerGroups never drops the audit trail.
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.batch_update", "group", "batch", map[string]any{
+		"updated_count": len(inputs),
+		"group_ids":     groupIDs,
+	}, ip.GetClientIP(c))
+	views, err := h.consoleSvc.ListOwnerGroups(c.Request.Context(), subsite)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -852,10 +862,6 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	for _, v := range views {
 		items = append(items, toSubsiteGroupConfigDTO(v))
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.batch_update", "group", "batch", map[string]any{
-		"updated_count": len(inputs),
-		"group_ids":     groupIDs,
-	}, ip.GetClientIP(c))
 	response.Success(c, gin.H{
 		"items":            items,
 		"updated_count":    len(inputs),

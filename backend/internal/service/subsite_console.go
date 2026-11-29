@@ -502,21 +502,21 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	}, nil
 }
 
-func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subsite *Subsite, items []SubsiteOwnerGroupBatchUpdateItem) ([]SubsiteOwnerGroupView, error) {
+func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subsite *Subsite, items []SubsiteOwnerGroupBatchUpdateItem) error {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
-		return nil, ErrServiceUnavailable
+		return ErrServiceUnavailable
 	}
 	if len(items) == 0 {
-		return nil, infraerrors.BadRequest("EMPTY_BATCH", "items must not be empty")
+		return infraerrors.BadRequest("EMPTY_BATCH", "items must not be empty")
 	}
 	if len(items) > subsiteMaxGroupBatchSize {
-		return nil, infraerrors.BadRequest("BATCH_TOO_LARGE", fmt.Sprintf("items count exceeds maximum %d", subsiteMaxGroupBatchSize))
+		return infraerrors.BadRequest("BATCH_TOO_LARGE", fmt.Sprintf("items count exceeds maximum %d", subsiteMaxGroupBatchSize))
 	}
 
 	distGroups, err := repo.ListDistributableGroups(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	distByID := make(map[int64]SubsiteDistributableGroup, len(distGroups))
 	for _, g := range distGroups {
@@ -532,22 +532,22 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 	cfgs := make([]*SubsiteGroupConfig, 0, len(items))
 	for _, item := range items {
 		if item.GroupID <= 0 {
-			return nil, ErrSubsiteGroupNotDistributable
+			return ErrSubsiteGroupNotDistributable
 		}
 		if _, dup := seen[item.GroupID]; dup {
-			return nil, infraerrors.BadRequest("DUPLICATE_GROUP_ID", fmt.Sprintf("duplicate group_id %d in batch", item.GroupID))
+			return infraerrors.BadRequest("DUPLICATE_GROUP_ID", fmt.Sprintf("duplicate group_id %d in batch", item.GroupID))
 		}
 		seen[item.GroupID] = struct{}{}
 
 		target, ok := distByID[item.GroupID]
 		if !ok {
-			return nil, ErrSubsiteGroupNotDistributable
+			return ErrSubsiteGroupNotDistributable
 		}
 		floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
 		maxRate := floor * maxMarkup
 		if math.IsNaN(item.RateMultiplier) || math.IsInf(item.RateMultiplier, 0) ||
 			item.RateMultiplier < floor-1e-9 || item.RateMultiplier > maxRate+1e-9 || item.RateMultiplier <= 0 {
-			return nil, ErrSubsiteRateOutOfBounds
+			return ErrSubsiteRateOutOfBounds
 		}
 		cfgs = append(cfgs, &SubsiteGroupConfig{
 			SubsiteID:      subsite.ID,
@@ -562,17 +562,17 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 
 	if batchRepo, ok := repo.(subsiteBatchGroupRepository); ok {
 		if err := batchRepo.BatchUpsertGroupConfigs(ctx, cfgs); err != nil {
-			return nil, err
+			return err
 		}
 	} else {
 		for _, cfg := range cfgs {
 			if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	s.subsiteService.InvalidateCaches(ctx)
-	return s.ListOwnerGroups(ctx, subsite)
+	return nil
 }
 
 // --- Owner Announcements (strictly scoped to subsite_id) ---

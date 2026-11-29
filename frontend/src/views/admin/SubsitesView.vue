@@ -468,6 +468,7 @@
               <template #cell-subsite_distributable="{ row }">
                 <USwitch
                   :model-value="Boolean(groupDrafts[row.group_id]?.subsite_distributable)"
+                  :disabled="batchSavingGroups"
                   :data-testid="`group-distributable-${row.group_id}`"
                   @update:model-value="updateGroupDistributable(row.group_id, Boolean($event))"
                 />
@@ -481,6 +482,7 @@
                   step="0.01"
                   size="sm"
                   class="w-40"
+                  :disabled="batchSavingGroups"
                   :placeholder="t('admin.subsites.groups.floorPlaceholder')"
                   :data-testid="`group-floor-input-${row.group_id}`"
                   @update:model-value="updateGroupFloorInput(row.group_id, $event)"
@@ -499,7 +501,7 @@
                     :label="t('admin.subsites.groups.save')"
                     icon="check"
                     tone="primary"
-                    :disabled="savingGroupId === row.group_id"
+                    :disabled="savingGroupId === row.group_id || batchSavingGroups"
                     :data-testid="`save-distributable-group-${row.group_id}`"
                     @click="handleSaveDistributableGroup(row)"
                   >
@@ -1626,12 +1628,14 @@ async function loadDistributableGroups() {
 }
 
 function updateGroupDistributable(groupId: number, enabled: boolean) {
+  if (batchSavingGroups.value) return
   const draft = groupDrafts[groupId]
   if (!draft) return
   draft.subsite_distributable = enabled
 }
 
 function updateGroupFloorInput(groupId: number, val: unknown) {
+  if (batchSavingGroups.value) return
   const draft = groupDrafts[groupId]
   if (!draft) return
   draft.floor_input = val == null ? '' : String(val)
@@ -1645,6 +1649,7 @@ function effectiveFloorPreview(row: AdminDistributableGroup): number {
 }
 
 async function handleSaveDistributableGroup(row: AdminDistributableGroup) {
+  if (batchSavingGroups.value) return
   const draft = groupDrafts[row.group_id]
   if (!draft) return
   const rawFloor = String(draft.floor_input ?? '').trim()
@@ -1730,26 +1735,30 @@ async function handleQuickApplyDistributableGroups() {
   let deltaValue = 0
   let uniformValue = 0
   if (adminQuickSetup.floorMode === 'percent') {
-    const parsed = Number(String(adminQuickSetup.percentInput ?? '').trim())
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    const raw = String(adminQuickSetup.percentInput ?? '').trim()
+    const parsed = Number(raw)
+    if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
       appStore.showError(t('admin.subsites.groups.quickSetup.invalidPercent'))
       return
     }
     percentValue = parsed
   } else if (adminQuickSetup.floorMode === 'fixed_delta') {
-    const parsed = Number(String(adminQuickSetup.deltaInput ?? '').trim())
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    const raw = String(adminQuickSetup.deltaInput ?? '').trim()
+    const parsed = Number(raw)
+    if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
       appStore.showError(t('admin.subsites.groups.quickSetup.invalidDelta'))
       return
     }
     deltaValue = parsed
   } else if (adminQuickSetup.floorMode === 'uniform') {
-    const parsed = Number(String(adminQuickSetup.uniformInput ?? '').trim())
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    const raw = String(adminQuickSetup.uniformInput ?? '').trim()
+    const parsed = Number(raw)
+    const roundedUniform = roundSubsiteRate(parsed)
+    if (raw === '' || !Number.isFinite(parsed) || !Number.isFinite(roundedUniform) || roundedUniform <= 0) {
       appStore.showError(t('admin.subsites.groups.quickSetup.invalidUniform'))
       return
     }
-    uniformValue = parsed
+    uniformValue = roundedUniform
   }
 
   const payload: BatchDistributableGroupItem[] = []
@@ -1767,10 +1776,18 @@ async function handleQuickApplyDistributableGroups() {
       floorValue = null
     } else if (adminQuickSetup.floorMode === 'percent') {
       floorValue = roundSubsiteRate(row.rate_multiplier * (1 + percentValue / 100))
+      if (!Number.isFinite(floorValue) || floorValue <= 0) {
+        appStore.showError(t('admin.subsites.groups.invalidFloor'))
+        return
+      }
     } else if (adminQuickSetup.floorMode === 'fixed_delta') {
       floorValue = roundSubsiteRate(row.rate_multiplier + deltaValue)
+      if (!Number.isFinite(floorValue) || floorValue <= 0) {
+        appStore.showError(t('admin.subsites.groups.invalidFloor'))
+        return
+      }
     } else if (adminQuickSetup.floorMode === 'uniform') {
-      floorValue = roundSubsiteRate(uniformValue)
+      floorValue = uniformValue
     } else {
       const rawFloor = String(draft?.floor_input ?? '').trim()
       if (rawFloor !== '') {
