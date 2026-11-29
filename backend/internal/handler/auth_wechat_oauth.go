@@ -442,7 +442,6 @@ func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 	if tenant := h.readValidatedSubsiteOriginCookie(c, wechatPaymentOAuthSubsiteOrigin, false); tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.Domain) != "" {
 		frontendCallback = "https://" + strings.TrimSpace(tenant.Domain) + wechatPaymentOAuthFrontendCB
 	}
-	defer wechatPaymentClearCookie(c, wechatPaymentOAuthSubsiteOrigin, secureCookie)
 
 	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
 		redirectOAuthError(c, frontendCallback, "provider_error", providerErr, c.Query("error_description"))
@@ -461,6 +460,7 @@ func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 		wechatPaymentClearCookie(c, wechatPaymentOAuthRedirect, secureCookie)
 		wechatPaymentClearCookie(c, wechatPaymentOAuthContextName, secureCookie)
 		wechatPaymentClearCookie(c, wechatPaymentOAuthScope, secureCookie)
+		wechatPaymentClearCookie(c, wechatPaymentOAuthSubsiteOrigin, secureCookie)
 	}()
 
 	expectedState, err := readCookieDecoded(c, wechatPaymentOAuthStateName)

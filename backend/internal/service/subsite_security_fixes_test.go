@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -636,11 +637,19 @@ func (r *failingSubsiteLookupRepo) GetUserSubsiteID(_ context.Context, _ int64) 
 
 // 9. H-5 + H-3 + N-10 + M-5: DeleteDomain ban bypass, owner membership detachment,
 // subscription group rejection + auth cache invalidation, and numeric bounds.
+type h5DistUpdateCall struct {
+	groupID       int64
+	distributable bool
+}
+
 type h5SubsiteRepoStub struct {
 	advSubsiteRepo
-	deletedDomains []int64
-	clearedUsers   []int64
-	allGroups      []SubsiteDistributableGroup
+	deletedDomains   []int64
+	clearedUsers     []int64
+	allGroups        []SubsiteDistributableGroup
+	singleDistCalls  []h5DistUpdateCall
+	batchDistCalls   [][]SubsiteDistributableGroupBatchUpdateItem
+	revokeUsersByGrp map[int64][]int64
 }
 
 func (r *h5SubsiteRepoStub) GetDomainByID(_ context.Context, id int64) (*SubsiteDomain, error) {
@@ -664,11 +673,50 @@ func (r *h5SubsiteRepoStub) ClearUserSubsiteID(_ context.Context, userID int64) 
 }
 
 func (r *h5SubsiteRepoStub) ListAllGroupsForSubsiteAdmin(_ context.Context) ([]SubsiteDistributableGroup, error) {
-	return append([]SubsiteDistributableGroup(nil), r.allGroups...), nil
+	out := make([]SubsiteDistributableGroup, 0, len(r.allGroups))
+	for _, g := range r.allGroups {
+		if strings.EqualFold(g.SubscriptionType, SubscriptionTypeSubscription) && !g.SubsiteDistributable {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out, nil
 }
 
-func (r *h5SubsiteRepoStub) UpdateGroupSubsiteDistribution(_ context.Context, _ int64, _ bool, _ *float64) error {
+func (r *h5SubsiteRepoStub) applyDistUpdate(groupID int64, dist bool, minRate *float64) []int64 {
+	var revoked []int64
+	for i := range r.allGroups {
+		if r.allGroups[i].ID == groupID {
+			if r.allGroups[i].SubsiteDistributable && !dist {
+				revoked = append(revoked, r.revokeUsersByGrp[groupID]...)
+			}
+			r.allGroups[i].SubsiteDistributable = dist
+			r.allGroups[i].SubsiteMinRateMultiplier = minRate
+			r.allGroups[i].FloorRateMultiplier = ComputeSubsiteFloorRate(r.allGroups[i].RateMultiplier, minRate)
+		}
+	}
+	return revoked
+}
+
+func (r *h5SubsiteRepoStub) UpdateGroupSubsiteDistribution(_ context.Context, groupID int64, dist bool, minRate *float64) error {
+	r.singleDistCalls = append(r.singleDistCalls, h5DistUpdateCall{groupID: groupID, distributable: dist})
+	r.applyDistUpdate(groupID, dist, minRate)
 	return nil
+}
+
+func (r *h5SubsiteRepoStub) UpdateGroupSubsiteDistributionWithRevoke(_ context.Context, groupID int64, dist bool, minRate *float64) ([]int64, error) {
+	r.singleDistCalls = append(r.singleDistCalls, h5DistUpdateCall{groupID: groupID, distributable: dist})
+	return r.applyDistUpdate(groupID, dist, minRate), nil
+}
+
+func (r *h5SubsiteRepoStub) BatchUpdateGroupSubsiteDistributionWithRevoke(_ context.Context, items []SubsiteDistributableGroupBatchUpdateItem) ([]int64, error) {
+	cp := append([]SubsiteDistributableGroupBatchUpdateItem(nil), items...)
+	r.batchDistCalls = append(r.batchDistCalls, cp)
+	var revoked []int64
+	for _, it := range items {
+		revoked = append(revoked, r.applyDistUpdate(it.GroupID, it.SubsiteDistributable, it.SubsiteMinRateMultiplier)...)
+	}
+	return revoked, nil
 }
 
 type fakeAuthCacheInvalidator struct {
@@ -705,7 +753,12 @@ func TestSubsiteSecurity_H5_H3_N10_M5_DomainDeleteAndAdminGuards(t *testing.T) {
 		},
 		allGroups: []SubsiteDistributableGroup{
 			{ID: 50, Name: "StdGroup", SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.0},
-			{ID: 51, Name: "SubGroup", SubscriptionType: SubscriptionTypeSubscription, RateMultiplier: 1.0},
+			{ID: 51, Name: "SubGroup", SubscriptionType: SubscriptionTypeSubscription, RateMultiplier: 1.0, SubsiteDistributable: true},
+			{ID: 52, Name: "SubGroupBatch", SubscriptionType: SubscriptionTypeSubscription, RateMultiplier: 1.0, SubsiteDistributable: true},
+		},
+		revokeUsersByGrp: map[int64][]int64{
+			51: {701},
+			52: {702},
 		},
 	}
 	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
@@ -743,17 +796,26 @@ func TestSubsiteSecurity_H5_H3_N10_M5_DomainDeleteAndAdminGuards(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, disabledSub)
 	require.False(t, disabledSub.SubsiteDistributable)
+	require.Contains(t, repo.singleDistCalls, h5DistUpdateCall{groupID: 51, distributable: false})
+	require.Contains(t, authCache.invalidatedUserIDs, int64(701))
 
 	_, err = consoleSvc.AdminBatchUpdateDistributableGroups(ctx, []SubsiteDistributableGroupBatchUpdateItem{
-		{GroupID: 51, SubsiteDistributable: true},
+		{GroupID: 52, SubsiteDistributable: true},
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE")
 
-	_, err = consoleSvc.AdminBatchUpdateDistributableGroups(ctx, []SubsiteDistributableGroupBatchUpdateItem{
-		{GroupID: 51, SubsiteDistributable: false},
+	remainingGroups, err := consoleSvc.AdminBatchUpdateDistributableGroups(ctx, []SubsiteDistributableGroupBatchUpdateItem{
+		{GroupID: 52, SubsiteDistributable: false},
 	})
 	require.NoError(t, err)
+	require.Len(t, repo.batchDistCalls, 1)
+	require.Equal(t, int64(52), repo.batchDistCalls[0][0].GroupID)
+	require.False(t, repo.batchDistCalls[0][0].SubsiteDistributable)
+	require.Contains(t, authCache.invalidatedUserIDs, int64(702))
+	for _, g := range remainingGroups {
+		require.NotEqual(t, int64(52), g.ID, "cleaned-up subscription group must no longer appear in admin distribution list")
+	}
 
 	minRate := 1.5
 	_, err = consoleSvc.AdminUpdateDistributableGroup(ctx, 50, true, &minRate)

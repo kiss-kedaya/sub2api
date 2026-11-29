@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"regexp"
 	"strings"
 	"testing"
@@ -606,12 +607,57 @@ func TestSubsiteRepo_N3_SetSubsiteUserAllowedGroupsPreservesNonDistributableExcl
 	mock.ExpectExec(regexp.QuoteMeta(`AND is_exclusive = TRUE`)).
 		WithArgs(int64(101)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO user_allowed_groups (user_id, group_id)`)).
+	mock.ExpectExec(regexp.QuoteMeta(`FOR SHARE`)).
 		WithArgs(int64(101), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	require.NoError(t, repo.SetSubsiteUserAllowedGroups(context.Background(), 3, 101, []int64{10, 10, 0}, true))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepo_CumulativeRatioAtomicReversal(t *testing.T) {
+	// Two 25% refunds on a 100 order with 8 spread:
+	// First at cumulativeRatio=0.25 -> 2.00; second at cumulativeRatio=0.50 seeing live 6.00 unreversed + 2.00 prior -> 2.00 (total 4.00, not 4.67).
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewSubsiteRepository(db).(*subsiteRepository)
+
+	// Refund #2 runs after Refund #1 already reversed 2.00 out of 8.00 spread on order 99.
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_commission_ledger WHERE source_type = $1 AND source_ref_id = $2`)).
+		WithArgs(service.SubsiteLedgerSourceRefundReversal, "ref-cum-2").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, spread_amount::text, reversed_amount::text`)).
+		WithArgs(int64(7), int64(88)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status", "spread_amount", "reversed_amount"}).
+			AddRow(int64(501), service.SubsiteLedgerStatusFrozen, "8.00000000", "2.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(SUM(reversed_amount), 0)::text`)).
+		WithArgs(int64(7), int64(88), int64(99), service.SubsiteLedgerSourceRefundReversal).
+		WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("2.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
+		WithArgs(int64(7), service.SubsiteLedgerSourceRefundReversal, "ref-cum-2", int64(88), int64(99), "-2.00000000", "2.00000000", service.SubsiteLedgerStatusReversed, "order #99").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(602)))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_commission_ledger SET reversed_amount = $1, status = $2 WHERE id = $3`)).
+		WithArgs("4.00000000", service.SubsiteLedgerStatusFrozen, int64(501)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+		WithArgs(int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"frozen", "avail", "debt"}).AddRow("6.00000000", "0.00000000", "0.00000000"))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets SET frozen_commission = $1, available_commission = $2, debt_balance = $3, updated_at = NOW() WHERE subsite_id = $4`)).
+		WithArgs("4.00000000", "0.00000000", "0.00000000", int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	reversed, err := repo.ReverseCommissionForUserOrderByCumulativeRatioAtomic(
+		context.Background(), 7, 88, 99, decimal.RequireFromString("0.5"), decimal.NewFromInt(25), time.Time{}, "ref-cum-2", "order #99",
+	)
+	require.NoError(t, err)
+	require.True(t, reversed.Equal(decimal.NewFromInt(2)), "cumulative 50% after prior 2.00 must reverse 2.00, not 2.67")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

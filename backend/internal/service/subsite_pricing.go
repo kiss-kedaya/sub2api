@@ -852,6 +852,75 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 	return val, nil
 }
 
+type subsiteCumulativeReversalRepository interface {
+	ReverseCommissionForUserOrderByCumulativeRatioAtomic(
+		ctx context.Context,
+		subsiteID, userID, orderID int64,
+		cumulativeRatio decimal.Decimal,
+		refundCap decimal.Decimal,
+		since time.Time,
+		refID, note string,
+	) (decimal.Decimal, error)
+}
+
+// ReverseCommissionForRefundOrderCumulative computes and applies a subsite
+// commission reversal under the same ledger row lock when supported by the
+// repository (using cumulativeRatio so concurrent overlapping refunds match
+// sequential refunds), falling back to ReverseCommissionForRefundOrder for
+// repositories that only implement fixed-amount reversals.
+func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
+	ctx context.Context,
+	userID int64,
+	orderSubsiteID *int64,
+	orderID int64,
+	cumulativeRatio float64,
+	remainingRatio float64,
+	refundAmount float64,
+	orderCreatedAt time.Time,
+	refID string,
+	note string,
+) (float64, error) {
+	if s == nil || s.repo == nil || userID <= 0 || orderID <= 0 || cumulativeRatio <= 0 || refundAmount <= 0 {
+		return 0, nil
+	}
+	if math.IsNaN(cumulativeRatio) || math.IsInf(cumulativeRatio, 0) || math.IsNaN(refundAmount) || math.IsInf(refundAmount, 0) {
+		return 0, nil
+	}
+	if cumulativeRatio > 1 {
+		cumulativeRatio = 1
+	}
+	if atomicRepo, ok := s.repo.(subsiteCumulativeReversalRepository); ok {
+		subsiteID := cloneInt64Pointer(orderSubsiteID)
+		if subsiteID == nil {
+			var err error
+			subsiteID, err = s.GetUserSubsiteIDCached(ctx, userID)
+			if err != nil {
+				return 0, err
+			}
+		}
+		if subsiteID == nil || *subsiteID <= 0 {
+			return 0, nil
+		}
+		reversed, err := atomicRepo.ReverseCommissionForUserOrderByCumulativeRatioAtomic(
+			ctx,
+			*subsiteID,
+			userID,
+			orderID,
+			decimal.NewFromFloat(cumulativeRatio).Truncate(8),
+			decimal.NewFromFloat(refundAmount).Truncate(8),
+			orderCreatedAt,
+			refID,
+			note,
+		)
+		if err != nil {
+			return 0, err
+		}
+		val, _ := reversed.Float64()
+		return val, nil
+	}
+	return s.ReverseCommissionForRefundOrder(ctx, userID, orderSubsiteID, orderID, remainingRatio, refundAmount, orderCreatedAt, refID, note)
+}
+
 // IsGroupAllowedForSubsiteUser enforces subsite group visibility & authorization
 // for users attributed to an active subsite. Owner-managed AllowedGroups cannot
 // bypass subsite_distributable=false or disabled subsite_group_configs (N-3/N-4).

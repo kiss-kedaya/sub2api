@@ -578,6 +578,16 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 	require.Contains(t, wCB.Header().Get("Location"), "https://pay.sub.example.com"+wechatPaymentOAuthFrontendCB)
 	require.NotContains(t, wCB.Header().Get("Location"), "other.sub.example.com")
 
+	// Incomplete callback (missing code/state) MUST NOT clear the payment-specific origin cookie.
+	wIncomplete := httptest.NewRecorder()
+	cIncomplete, _ := gin.CreateTestContext(wIncomplete)
+	reqIncomplete := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/payment/callback", nil)
+	reqIncomplete.AddCookie(originCookie)
+	cIncomplete.Request = reqIncomplete
+	authH.WeChatPaymentOAuthCallback(cIncomplete)
+	require.Equal(t, http.StatusFound, wIncomplete.Code)
+	require.Nil(t, findCookie(wIncomplete.Result().Cookies(), wechatPaymentOAuthSubsiteOrigin), "incomplete callback must preserve payment origin cookie")
+
 	// Main-site payment (no payment origin cookie) MUST ignore subsite B's shared oauth_subsite_origin cookie.
 	wCBMain := httptest.NewRecorder()
 	cCBMain, _ := gin.CreateTestContext(wCBMain)
