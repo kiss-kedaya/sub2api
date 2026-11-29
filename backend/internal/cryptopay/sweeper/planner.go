@@ -12,9 +12,16 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+)
+
+const (
+	defaultSweepConcurrency = 4
+	minSweepConcurrency     = 1
+	maxSweepConcurrency     = 8
 )
 
 // Config carries the sweep thresholds (admin-configurable).
@@ -28,11 +35,30 @@ type Config struct {
 	// Execution fails closed when a chain is missing or zero. Wire from the
 	// same confirmation configuration used by the deposit scanner.
 	Confirmations map[string]uint64
+	// SweepConcurrency bounds per-chain parallel sweep workers (1..8, default 4
+	// when wired by Service; 0 keeps legacy single-threaded ordering in unit tests).
+	SweepConcurrency int
+	// MaxInFlightGas bounds unconfirmed gas top-up transactions pipelined per chain.
+	MaxInFlightGas int
 	// StalePendingAge and StalePendingRebroadcastDelay tune the recovery of a
 	// signed transaction that no node can see. Zero values use the production
 	// defaults (45 minutes, 2 seconds); tests set them explicitly.
 	StalePendingAge              time.Duration
 	StalePendingRebroadcastDelay time.Duration
+}
+
+// EffectiveSweepConcurrency returns the clamped worker count (1..8, default 4).
+func (c Config) EffectiveSweepConcurrency() int {
+	if c.SweepConcurrency <= 0 {
+		return defaultSweepConcurrency
+	}
+	if c.SweepConcurrency < minSweepConcurrency {
+		return minSweepConcurrency
+	}
+	if c.SweepConcurrency > maxSweepConcurrency {
+		return maxSweepConcurrency
+	}
+	return c.SweepConcurrency
 }
 
 // PlanEntry is one address to sweep.
@@ -170,10 +196,12 @@ func (p *Planner) BuildManualPlan(ctx context.Context) (*Plan, error) {
 }
 
 // BuildPlan evaluates thresholds and returns the sweep plan for one run.
-// Nothing is executed here; dry-run is implicit (execution is separate).
+// Chains are planned concurrently and each chain's gas estimates run in a
+// bounded worker pool. Nothing is executed here; dry-run is implicit.
 func (p *Planner) BuildPlan(ctx context.Context) (*Plan, error) {
 	plan := &Plan{DryRun: true}
-	for chain, minAmount := range p.config.MinPerAddress {
+	var chains []string
+	for chain := range p.config.MinPerAddress {
 		if !p.allowsChain(chain) {
 			continue
 		}
@@ -186,53 +214,36 @@ func (p *Planner) BuildPlan(ctx context.Context) (*Plan, error) {
 				"chain", chain, "error", err.Error())
 			continue
 		}
-		balances, err := p.reader.UnsweptBalances(ctx, chain)
-		if err != nil {
-			return nil, fmt.Errorf("unswept balances %s: %w", chain, err)
+		chains = append(chains, chain)
+	}
+	sort.Strings(chains)
+	if len(chains) == 0 {
+		return plan, nil
+	}
+
+	type chainPlanResult struct {
+		entries  []PlanEntry
+		totalUSD float64
+		err      error
+	}
+	results := make([]chainPlanResult, len(chains))
+	var wg sync.WaitGroup
+	for idx, chain := range chains {
+		wg.Add(1)
+		go func(i int, ch string) {
+			defer wg.Done()
+			entries, totalUSD, err := p.buildChainPlan(ctx, ch, p.config.MinPerAddress[ch])
+			results[i] = chainPlanResult{entries: entries, totalUSD: totalUSD, err: err}
+		}(idx, chain)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		if res.err != nil {
+			return nil, res.err
 		}
-		// One gas quote per chain per run: asking the node once per address
-		// burns the public RPC budget and is what made whole runs fail with
-		// "all rpc endpoints failed". A failed quote is not retried per address.
-		var gasPrice *big.Int
-		if pool := p.pools[chain]; pool != nil {
-			if quote, err := pool.GasPrice(ctx); err == nil {
-				gasPrice = quote
-			}
-		}
-		for _, balance := range balances {
-			if balance.Raw == nil || balance.Raw.Sign() <= 0 {
-				continue
-			}
-			amountDecimal := toDecimal(balance.Raw, balance.Decimals)
-			if amountDecimal < minAmount {
-				continue
-			}
-			if isNativeToken(balance.Token) {
-				// A native sweep must leave the fee behind, so anything at or
-				// below that reserve cannot be swept at all. Planning it would
-				// create a job that defers forever (and, with a zero minimum,
-				// one per run).
-				if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserve(gasPrice)) <= 0 {
-					continue
-				}
-			}
-			entry := PlanEntry{
-				Chain:           chain,
-				Address:         balance.Address,
-				DerivationIndex: balance.DerivationIndex,
-				Token:           balance.Token,
-				RawAmount:       new(big.Int).Set(balance.Raw),
-				AmountDecimal:   amountDecimal,
-				Decimals:        balance.Decimals,
-			}
-			p.estimateGas(ctx, chain, &entry, gasPrice)
-			plan.Entries = append(plan.Entries, entry)
-			// Native coin is not USD-pegged and there is no price oracle here,
-			// so it counts 1:1 towards the global trigger exactly like one unit
-			// of stablecoin. The per-address minimum is the operator's real
-			// control over how much native coin is worth a sweep.
-			plan.TotalUSD += amountDecimal // stablecoin ~= USD
-		}
+		plan.Entries = append(plan.Entries, res.entries...)
+		plan.TotalUSD += res.totalUSD
 	}
 	// Sweep the mainnet coin last: its balance is the gas that pays for the
 	// token transfers at the same address, and only the remainder (minus the
@@ -246,6 +257,81 @@ func (p *Planner) BuildPlan(ctx context.Context) (*Plan, error) {
 	return plan, nil
 }
 
+func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount float64) ([]PlanEntry, float64, error) {
+	balances, err := p.reader.UnsweptBalances(ctx, chain)
+	if err != nil {
+		return nil, 0, fmt.Errorf("unswept balances %s: %w", chain, err)
+	}
+	// One gas quote per chain per run: asking the node once per address
+	// burns the public RPC budget and is what made whole runs fail with
+	// "all rpc endpoints failed". A failed quote is not retried per address.
+	var gasPrice *big.Int
+	if pool := p.pools[chain]; pool != nil {
+		if quote, err := pool.GasPrice(ctx); err == nil {
+			gasPrice = quote
+		}
+	}
+	var entries []PlanEntry
+	var totalUSD float64
+	for _, balance := range balances {
+		if balance.Raw == nil || balance.Raw.Sign() <= 0 {
+			continue
+		}
+		amountDecimal := toDecimal(balance.Raw, balance.Decimals)
+		if amountDecimal < minAmount {
+			continue
+		}
+		if isNativeToken(balance.Token) {
+			// A native sweep must leave the fee behind, so anything at or
+			// below that reserve cannot be swept at all. Planning it would
+			// create a job that defers forever (and, with a zero minimum,
+			// one per run).
+			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserve(gasPrice)) <= 0 {
+				continue
+			}
+		}
+		entries = append(entries, PlanEntry{
+			Chain:           chain,
+			Address:         balance.Address,
+			DerivationIndex: balance.DerivationIndex,
+			Token:           balance.Token,
+			RawAmount:       new(big.Int).Set(balance.Raw),
+			AmountDecimal:   amountDecimal,
+			Decimals:        balance.Decimals,
+		})
+		totalUSD += amountDecimal // stablecoin ~= USD
+	}
+	if len(entries) > 0 && p.pools[chain] != nil && gasPrice != nil {
+		workers := min(p.config.EffectiveSweepConcurrency(), len(entries))
+		if workers <= 1 {
+			for i := range entries {
+				p.estimateGas(ctx, chain, &entries[i], gasPrice)
+			}
+		} else {
+			jobs := make(chan int, len(entries))
+			for i := range entries {
+				jobs <- i
+			}
+			close(jobs)
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						if ctx.Err() != nil {
+							return
+						}
+						p.estimateGas(ctx, chain, &entries[i], gasPrice)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+	}
+	return entries, totalUSD, nil
+}
+
 // estimateGas fills NeedsGasTopUp/GasTopUpAmount without moving funds: it
 // asks the chain for the child's native balance and the current gas price,
 // then uses the same budget rule as the executor. A chain that cannot be
@@ -256,7 +342,7 @@ func (p *Planner) estimateGas(ctx context.Context, chain string, entry *PlanEntr
 	if pool == nil || gasPrice == nil {
 		return
 	}
-	budget := transferGasBudget(gasPrice)
+	budget := transferGasBudgetForChain(chain, gasPrice, 0)
 	native, err := pool.Balance(ctx, entry.Address)
 	if err != nil {
 		return

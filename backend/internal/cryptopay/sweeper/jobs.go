@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
@@ -114,6 +115,47 @@ type sweepJob struct {
 	SweepNonce    string
 	SweepRaw      string
 	SweepHash     string
+	// gasJustBroadcast is an in-memory per-call hint set by GasSequencer when
+	// it already broadcast GasRaw under the chain lock so settle skips a
+	// redundant immediate eth_sendRawTransaction.
+	gasJustBroadcast bool
+	// preFundGas marks a job created by deposit-triggered auto-gas pre-funding
+	// (persisted via preFundGasPrefix on Error while SweepRaw is empty) so
+	// scheduled sweeps reconcile gas receipts without bypassing GlobalThreshold.
+	preFundGas bool
+}
+
+func (j *sweepJob) isPreFundGas() bool {
+	return j != nil && (j.preFundGas || strings.HasPrefix(strings.TrimSpace(j.Error), preFundGasPrefix))
+}
+
+func (j *sweepJob) decorateError(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	if j.isPreFundGas() && j.SweepRaw == "" && j.SweepHash == "" && j.Status != "swept" && j.Status != "failed" {
+		if trimmed == "" {
+			if j.GasConfirmed {
+				return preFundGasPrefix + reasonPreFundedGasReady
+			}
+			return preFundGasPrefix + reasonAwaitingReceipt
+		}
+		if !strings.HasPrefix(trimmed, preFundGasPrefix) {
+			return preFundGasPrefix + trimmed
+		}
+	}
+	return trimmed
+}
+
+func (j *sweepJob) promoteFromPreFund() {
+	if j == nil {
+		return
+	}
+	j.preFundGas = false
+	trimmed := strings.TrimPrefix(strings.TrimSpace(j.Error), preFundGasPrefix)
+	if trimmed == reasonPreFundedGasReady || trimmed == reasonAwaitingReceipt {
+		j.Error = ""
+		return
+	}
+	j.Error = trimmed
 }
 
 func (j *sweepJob) outcome() SweepEntry {
@@ -173,6 +215,7 @@ func (e *Executor) loadUnfinished(ctx context.Context) ([]*sweepJob, error) {
 				return nil, fmt.Errorf("invalid immutable amount for sweep job %d", j.ID)
 			}
 		}
+		j.preFundGas = strings.HasPrefix(strings.TrimSpace(j.Error), preFundGasPrefix)
 		jobs = append(jobs, j)
 	}
 	return jobs, rows.Err()
@@ -196,6 +239,38 @@ func (e *Executor) createJob(ctx context.Context, entry PlanEntry) (*sweepJob, e
 		// The guard matched: another job still reserves this address. Returning
 		// a persistence error here made Run treat back-pressure as a broken
 		// database, so a handful of reserved addresses aborted the whole run.
+		return nil, fmt.Errorf("%w (chain %s)", errAddressReserved, entry.Chain)
+	}
+	if err != nil {
+		return nil, &persistenceError{err}
+	}
+	return j, nil
+}
+
+// createPreFundJob inserts a planned row with preFundGasPrefix already
+// persisted in the durable error column so a crash or failed first gas write
+// can never leave an ordinary planned row that bypasses GlobalThreshold.
+func (e *Executor) createPreFundJob(ctx context.Context, entry PlanEntry) (*sweepJob, error) {
+	initialErr := preFundGasPrefix + reasonGasBroadcastUnconfirmed
+	j := &sweepJob{
+		PlanEntry:     entry,
+		Version:       1,
+		Destination:   e.config.HotWalletEVM,
+		Status:        "planned",
+		Error:         initialErr,
+		Confirmations: e.config.Confirmations[entry.Chain],
+		preFundGas:    true,
+	}
+	err := e.queries().QueryRowContext(ctx, `INSERT INTO sweep_records
+		(chain, from_address, to_address, token, amount, raw_amount, token_decimals,
+		 derivation_index, status, error, job_version, confirmations_required)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,1,$10
+		WHERE NOT EXISTS (SELECT 1 FROM sweep_records WHERE chain=$1
+		 AND lower(from_address)=lower($2) AND (`+reservedPredicate+`)) RETURNING id`,
+		entry.Chain, entry.Address, j.Destination, entry.Token, amountString(entry.RawAmount, entry.Decimals),
+		entry.RawAmount.String(), entry.Decimals, int64(entry.DerivationIndex), initialErr,
+		strconv.FormatUint(j.Confirmations, 10)).Scan(&j.ID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w (chain %s)", errAddressReserved, entry.Chain)
 	}
 	if err != nil {

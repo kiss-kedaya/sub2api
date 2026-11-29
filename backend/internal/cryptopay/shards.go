@@ -332,6 +332,9 @@ func (s *Service) unsealForRun(ctx context.Context, manual bool, share string) (
 		return nil, err
 	}
 	if !locked {
+		if manager, mgrErr := s.walletManager(); mgrErr == nil {
+			manager.ExtendSignerLease()
+		}
 		return func() {}, nil
 	}
 	manager, err := s.walletManager()
@@ -353,6 +356,34 @@ func (s *Service) unsealForRun(ctx context.Context, manual bool, share string) (
 		}
 	}
 	detail := map[string]any{"source": source}
+	if deadline, ok := manager.SignerLeaseDeadline(); ok {
+		detail["lease_expires_at"] = deadline.Format(time.RFC3339)
+	}
+	s.NotifyEvent(ctx, EventSignerUnlock, detail)
+	return manager.LockSigner, nil
+}
+
+// unsealForAutoGas prepares the signer for a deposit-triggered automatic gas
+// pre-top-up. Unlike unsealForRun, it NEVER extends an operator's manual v3
+// signer unlock window: an external deposit cannot move a manual lease
+// deadline. When the vault is locked it unlocks strictly through the sealed
+// automatic share and locks back on cleanup.
+func (s *Service) unsealForAutoGas(ctx context.Context) (func(), error) {
+	locked, err := s.signerNeedsUnlock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !locked {
+		return func() {}, nil
+	}
+	manager, err := s.walletManager()
+	if err != nil {
+		return nil, err
+	}
+	if err := manager.UnlockAutoSigner(ctx); err != nil {
+		return nil, err
+	}
+	detail := map[string]any{"source": "auto_share"}
 	if deadline, ok := manager.SignerLeaseDeadline(); ok {
 		detail["lease_expires_at"] = deadline.Format(time.RFC3339)
 	}

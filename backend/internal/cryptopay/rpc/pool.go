@@ -130,11 +130,17 @@ func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 	if len(endpoints) == 0 {
 		return 0, fmt.Errorf("no rpc endpoints configured")
 	}
+	health := p.healthTracker()
+	candidates := health.eligible(endpoints)
 	var best uint64
 	var lastErr error
-	for _, endpoint := range endpoints {
+	for _, endpoint := range candidates {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		result, err := p.callOne(ctx, endpoint, "eth_blockNumber", nil)
 		if err != nil {
+			health.fail(endpoint, err)
 			lastErr = err
 			continue
 		}
@@ -148,6 +154,7 @@ func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 			lastErr = err
 			continue
 		}
+		health.succeed(endpoint)
 		if head > best {
 			best = head
 		}
@@ -179,12 +186,18 @@ func (p *Pool) MaxBlockTagHeight(ctx context.Context, tag string) (uint64, bool,
 	if len(endpoints) == 0 {
 		return 0, false, &Failure{Kind: "request"}
 	}
+	health := p.healthTracker()
+	candidates := health.eligible(endpoints)
 	var best uint64
 	var answered bool
 	var failure *Failure
-	for _, endpoint := range endpoints {
+	for _, endpoint := range candidates {
+		if ctx.Err() != nil {
+			return 0, false, NewTransportFailure(ctx.Err())
+		}
 		result, err := p.callOne(ctx, endpoint, "eth_getBlockByNumber", []any{tag, false})
 		if err != nil {
+			health.fail(endpoint, err)
 			var observed *Failure
 			if errors.As(err, &observed) && failure == nil {
 				failure = observed
@@ -213,6 +226,7 @@ func (p *Pool) MaxBlockTagHeight(ctx context.Context, tag string) (uint64, bool,
 			}
 			continue
 		}
+		health.succeed(endpoint)
 		answered = true
 		if height > best {
 			best = height
@@ -747,6 +761,33 @@ func (p *Pool) GasPrice(ctx context.Context) (*big.Int, error) {
 	price := clampGasPrice(quote, floor)
 	p.storeGasPrice(price)
 	return price, nil
+}
+
+// EstimateGas estimates the EVM execution + L1 calldata gas limit for a transaction.
+func (p *Pool) EstimateGas(ctx context.Context, from, to string, data []byte, value *big.Int) (uint64, error) {
+	call := map[string]string{"to": to}
+	if strings.TrimSpace(from) != "" {
+		call["from"] = from
+	}
+	if len(data) > 0 {
+		call["data"] = hexutil.Encode(data)
+	}
+	if value != nil && value.Sign() > 0 {
+		call["value"] = hexutil.EncodeBig(value)
+	}
+	result, err := p.Call(ctx, "eth_estimateGas", []any{call})
+	if err != nil {
+		return 0, err
+	}
+	var hexStr string
+	if err := json.Unmarshal(result, &hexStr); err != nil {
+		return 0, &Failure{Kind: "response"}
+	}
+	gas, err := hexutil.DecodeUint64(hexStr)
+	if err != nil || gas == 0 {
+		return 0, &Failure{Kind: "response"}
+	}
+	return gas, nil
 }
 
 // SendRawTransaction broadcasts a signed transaction and returns its hash.

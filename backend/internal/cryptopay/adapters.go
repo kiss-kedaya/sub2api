@@ -168,7 +168,7 @@ func (b *balanceReader) CurrentBalance(ctx context.Context, chain, address, toke
 	var index sql.NullInt64
 	err := b.db.QueryRowContext(ctx, `SELECT
 		COALESCE((SELECT SUM(d.amount) FROM deposit_transactions d
-		 WHERE d.chain=$1 AND d.to_address=$2 AND lower(d.token)=lower($3)
+		 WHERE d.chain=$1 AND lower(d.to_address)=lower($2) AND lower(d.token)=lower($3)
 		 AND d.status='credited'), 0)
 		- COALESCE((SELECT SUM(s.amount) FROM sweep_records s
 		 WHERE s.chain=$1 AND lower(s.from_address)=lower($2)

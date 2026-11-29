@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -192,8 +193,11 @@ func FailureCategory(err error) string {
 // Reasons a pending job reports while it only waits for the chain. They are not
 // failures: no alert, and a manual drain does not count them as a stall.
 const (
-	reasonAwaitingReceipt  = "awaiting canonical receipt and required confirmations"
-	reasonAwaitingGasPayer = "awaiting gas payer transaction confirmation"
+	reasonAwaitingReceipt         = "awaiting canonical receipt and required confirmations"
+	reasonAwaitingGasPayer        = "awaiting gas payer transaction confirmation"
+	reasonGasBroadcastUnconfirmed = "gas broadcast awaiting rpc confirmation"
+	reasonPreFundedGasReady       = "gas top-up confirmed; awaiting sweep threshold"
+	preFundGasPrefix              = "gas_prefund: "
 )
 
 // Waiting reports a pending job that only waits for the chain: its own
@@ -203,8 +207,8 @@ func (e SweepEntry) Waiting() bool {
 	if e.Status != "pending" {
 		return false
 	}
-	reason := rpc.SafeRecordedError(e.Error)
-	return reason == reasonAwaitingReceipt || reason == reasonAwaitingGasPayer
+	reason := strings.TrimPrefix(rpc.SafeRecordedError(e.Error), preFundGasPrefix)
+	return reason == reasonAwaitingReceipt || reason == reasonAwaitingGasPayer || reason == reasonPreFundedGasReady
 }
 
 // NeedsAttention reports whether an entry is something an operator should look
@@ -215,7 +219,8 @@ func (e SweepEntry) NeedsAttention() bool {
 	case "failed", "manual_review":
 		return true
 	case "pending":
-		return rpc.SafeRecordedError(e.Error) != "" && !e.Waiting()
+		reason := strings.TrimPrefix(rpc.SafeRecordedError(e.Error), preFundGasPrefix)
+		return reason != "" && !e.Waiting()
 	}
 	return false
 }

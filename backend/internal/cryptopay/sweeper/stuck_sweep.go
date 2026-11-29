@@ -56,7 +56,11 @@ func (e *Executor) refreshUnderpricedSweep(ctx context.Context, pool *rpc.Pool, 
 		return nil
 	}
 	oldCap, ok := feeCapOf(j.SweepRaw)
-	if !ok || oldCap.Cmp(quote) >= 0 {
+	if !ok {
+		return nil
+	}
+	forceBump := isFeeRejectionError(j.Error)
+	if !forceBump && oldCap.Cmp(quote) >= 0 {
 		return nil
 	}
 	price := replacementPrice(oldCap, quote)
@@ -65,16 +69,35 @@ func (e *Executor) refreshUnderpricedSweep(ctx context.Context, pool *rpc.Pool, 
 	if floor := rpc.GasPriceFloor(uint64(ChainIDs[j.Chain])); price.Cmp(floor) < 0 {
 		price = floor
 	}
+	feeCap := gasFeeCapWithHeadroom(price)
+	if feeCap.Cmp(price) < 0 {
+		feeCap = new(big.Int).Set(price)
+	}
 	// Keep the exact limit the old bytes were signed with: raising it as well
 	// would make the fee comparison meaningless and could exceed the balance.
 	gasLimit := signedGasLimit(j.SweepRaw)
 	if gasLimit == 0 {
 		gasLimit = e.sweepGasLimitFor(j.Chain, j.Token)
 	}
+	// Bound replacement fees by the operator's per-chain gas budget just like
+	// the initial sweep path so an elevated quote cannot drain the child's
+	// native balance above the configured cap.
+	feeNeeded := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
+	if l1 := opStackL1FeeReserve(j.Chain); l1.Sign() > 0 {
+		feeNeeded.Add(feeNeeded, l1)
+	}
+	if budget := configuredGasBudget(e.config, j.Chain); budget.Sign() <= 0 || feeNeeded.Cmp(budget) > 0 {
+		slog.Warn("[cryptopay] underpriced sweep not replaced: replacement fee exceeds configured gas budget",
+			"job_id", j.ID, "chain", j.Chain)
+		if forceBump {
+			return errGasQuoteExceedsBudget
+		}
+		return nil
+	}
 	// The deposit address pays this fee out of the balance the sweep empties, so
 	// the higher fee has to fit too. Signing bytes it cannot fund would replace
 	// one unmineable transaction with another.
-	needed := new(big.Int).Mul(price, new(big.Int).SetUint64(gasLimit))
+	needed := new(big.Int).Set(feeNeeded)
 	if e.isNativeSweep(j.Chain, j.Token) {
 		needed.Add(needed, j.RawAmount)
 	}
@@ -86,6 +109,9 @@ func (e *Executor) refreshUnderpricedSweep(ctx context.Context, pool *rpc.Pool, 
 		slog.Warn("[cryptopay] underpriced sweep not replaced: the address cannot cover the higher fee",
 			"job_id", j.ID, "chain", j.Chain, "nonce", nonce,
 			"shortfall_wei", new(big.Int).Sub(needed, balance).String())
+		if forceBump {
+			return errGasBudgetInsufficient
+		}
 		return nil
 	}
 	if e.wallet == nil {
@@ -93,7 +119,7 @@ func (e *Executor) refreshUnderpricedSweep(ctx context.Context, pool *rpc.Pool, 
 	}
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: j.DerivationIndex, Kind: "sweep",
 		ChainID: ChainIDs[j.Chain], Token: j.Token, To: j.Destination, Amount: j.RawAmount.String(),
-		Nonce: nonce, GasPrice: price.String(), GasLimit: gasLimit})
+		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: gasLimit})
 	if err != nil {
 		return err
 	}
@@ -102,15 +128,15 @@ func (e *Executor) refreshUnderpricedSweep(ctx context.Context, pool *rpc.Pool, 
 		return err
 	}
 	// Persist before anything is sent, like every other signed transaction.
-	oldRaw, oldHash := j.SweepRaw, j.SweepHash
-	j.SweepRaw, j.SweepHash = raw, hash
+	oldRaw, oldHash, oldErr := j.SweepRaw, j.SweepHash, j.Error
+	j.SweepRaw, j.SweepHash, j.Error = raw, hash, ""
 	if err := e.saveJob(ctx, j); err != nil {
-		j.SweepRaw, j.SweepHash = oldRaw, oldHash
+		j.SweepRaw, j.SweepHash, j.Error = oldRaw, oldHash, oldErr
 		return err
 	}
 	slog.Error("[cryptopay] stuck sweep transaction replaced with a higher fee at the same nonce",
 		"job_id", j.ID, "chain", j.Chain, "nonce", nonce,
-		"old_fee_cap_wei", oldCap.String(), "new_fee_cap_wei", price.String())
+		"old_fee_cap_wei", oldCap.String(), "new_fee_cap_wei", feeCap.String())
 	return nil
 }
 

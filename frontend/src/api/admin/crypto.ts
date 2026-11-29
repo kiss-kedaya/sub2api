@@ -17,6 +17,8 @@ export interface CryptoConfig {
   hot_wallet_solana: string
   hot_index: 0
   sweep_auto: boolean
+  auto_gas_on_deposit?: boolean
+  sweep_concurrency?: number
   confirmations: Record<string, number>
   scan_range: Record<string, number>
   scan_concurrency: Record<string, number>
@@ -294,6 +296,18 @@ export async function runSweep(dryRun: boolean, verification?: CryptoVerificatio
   return data.data
 }
 
+export interface SweepRunProgress {
+  round: number
+  max_rounds: number
+  planned: number
+  swept: number
+  failed: number
+  pending: number
+  gas_topups: number
+  advanced: number
+  updated_at: string
+}
+
 export interface SweepRun {
   id: string
   dry_run: boolean
@@ -302,7 +316,10 @@ export interface SweepRun {
   finished: boolean
   error?: string
   summary?: SweepSummary
+  progress?: SweepRunProgress | null
 }
+
+export type SweepRunState = SweepRun
 
 // A 202 response means the run was accepted, not that the transfer finished.
 // `chains` reuses the existing repeated ?chain= scope of the run endpoint; an

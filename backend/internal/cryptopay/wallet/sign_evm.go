@@ -100,8 +100,12 @@ func (m *Manager) SignEVM(ctx context.Context, req EVMSignRequest) (string, erro
 		data = append(data, common.LeftPadBytes(common.HexToAddress(req.To).Bytes(), 32)...)
 		data = append(data, common.LeftPadBytes(amount.Bytes(), 32)...)
 	}
+	feeCap, err := evmFeeCap(req, price)
+	if err != nil {
+		return deny(err)
+	}
 	tx := types.NewTx(&types.DynamicFeeTx{ChainID: big.NewInt(req.ChainID), Nonce: req.Nonce,
-		GasTipCap: price, GasFeeCap: price, Gas: req.GasLimit, To: &to, Value: value, Data: data})
+		GasTipCap: price, GasFeeCap: feeCap, Gas: req.GasLimit, To: &to, Value: value, Data: data})
 	signed, err := types.SignTx(tx, types.LatestSignerForChainID(big.NewInt(req.ChainID)), key)
 	if err != nil {
 		return deny(errors.New("wallet signing failed"))
@@ -142,6 +146,20 @@ func positiveUint(raw string) (*big.Int, error) {
 	return v, nil
 }
 
+func evmFeeCap(req EVMSignRequest, tipPrice *big.Int) (*big.Int, error) {
+	if strings.TrimSpace(req.GasFeeCap) == "" {
+		return tipPrice, nil
+	}
+	feeCap, err := positiveUint(req.GasFeeCap)
+	if err != nil {
+		return nil, errors.New("invalid uint256 gas fee cap")
+	}
+	if feeCap.Cmp(tipPrice) < 0 {
+		return nil, errors.New("gas fee cap below gas price")
+	}
+	return feeCap, nil
+}
+
 // These are the old signer's basic transaction checks, without its policy or
 // local SQLite budgets. Fee caps serialized below are exactly those checked.
 func validateEVMRequest(req EVMSignRequest) (*big.Int, *big.Int, error) {
@@ -170,28 +188,43 @@ func validateEVMRequest(req EVMSignRequest) (*big.Int, *big.Int, error) {
 	if err != nil {
 		return nil, nil, errors.New("invalid uint256 gas price")
 	}
+	feeCap, err := evmFeeCap(req, price)
+	if err != nil {
+		return nil, nil, err
+	}
 	if req.GasLimit < 21_000 || req.GasLimit > 1_000_000 {
 		return nil, nil, errors.New("invalid gas limit")
 	}
-	// Gas top-ups keep the exact intrinsic limit. ERC20 sweeps need headroom:
-	// the first transfer to a fresh recipient can need ~70-80k, so the legacy
-	// 65k floor is kept for bytes signed earlier while current callers may ask
-	// for more. A native coin sweep is a value transfer with no calldata, so it
-	// keeps the intrinsic limit exactly. The ceiling stays well below a
-	// pathological limit.
+	// Gas top-ups and native sweeps keep the exact 21,000 intrinsic limit on
+	// standard chains. Arbitrum charges L1 calldata/poster costs in L2 gas units
+	// even for plain ETH transfers, so ChainID 42161 permits up to 1,000,000 gas
+	// for both native transfers and ERC-20 sweeps. Other chains stay capped at
+	// 200,000 for ERC-20 sweeps.
+	maxERC20Gas := uint64(200_000)
+	if req.ChainID == 42161 {
+		maxERC20Gas = 1_000_000
+	}
 	switch {
 	case req.Kind == "gas":
-		if req.GasLimit != 21_000 {
+		if req.ChainID == 42161 {
+			if req.GasLimit < 21_000 || req.GasLimit > maxERC20Gas {
+				return nil, nil, errors.New("gas limit does not match wallet transaction kind")
+			}
+		} else if req.GasLimit != 21_000 {
 			return nil, nil, errors.New("gas limit does not match wallet transaction kind")
 		}
 	case isEVMNative(req.Token) && req.Kind == "sweep":
-		if req.GasLimit != 21_000 {
+		if req.ChainID == 42161 {
+			if req.GasLimit < 21_000 || req.GasLimit > maxERC20Gas {
+				return nil, nil, errors.New("gas limit does not match wallet transaction kind")
+			}
+		} else if req.GasLimit != 21_000 {
 			return nil, nil, errors.New("gas limit does not match wallet transaction kind")
 		}
-	case req.GasLimit < 65_000 || req.GasLimit > 200_000:
+	case req.GasLimit < 65_000 || req.GasLimit > maxERC20Gas:
 		return nil, nil, errors.New("gas limit does not match wallet transaction kind")
 	}
-	fee := new(big.Int).Mul(new(big.Int).SetUint64(req.GasLimit), price)
+	fee := new(big.Int).Mul(new(big.Int).SetUint64(req.GasLimit), feeCap)
 	if fee.BitLen() > 256 {
 		return nil, nil, errors.New("uint256 fee overflow")
 	}

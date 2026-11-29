@@ -95,6 +95,10 @@ type Ledger struct {
 	// could not be credited (too small, or the address is unassigned).
 	// Operators need this: it is usually a mistyped deposit or a probe.
 	onUnmatched func(ctx context.Context, t scanner.Transfer, reason string)
+	// onCredited is invoked after a deposit transitions from pending to credited
+	// (once per deposit, whether provisional or final). Implementations must be
+	// non-blocking so deposit scanning never stalls.
+	onCredited func(ctx context.Context, t scanner.Transfer, decimals int, userID int64, creditUSDT float64, provisional bool)
 }
 
 // balanceScale is the internal balance precision (payment orders and the
@@ -140,6 +144,12 @@ func (l *Ledger) SetUnmatchedNotifier(fn func(ctx context.Context, t scanner.Tra
 	l.onUnmatched = fn
 }
 
+// SetCreditedNotifier registers an optional callback fired after a deposit is
+// credited. Callbacks must return quickly without blocking deposit scanning.
+func (l *Ledger) SetCreditedNotifier(fn func(ctx context.Context, t scanner.Transfer, decimals int, userID int64, creditUSDT float64, provisional bool)) {
+	l.onCredited = fn
+}
+
 // SetNativePricer wires the market feed native deposits are settled against.
 // Without one, native deposits stay pending rather than being credited at a
 // guessed price; stablecoin crediting is unaffected.
@@ -173,6 +183,13 @@ func (l *Ledger) notifyUnmatched(ctx context.Context, t scanner.Transfer, reason
 		return
 	}
 	l.onUnmatched(ctx, t, reason)
+}
+
+func (l *Ledger) notifyCredited(ctx context.Context, t scanner.Transfer, decimals int, userID int64, creditUSDT float64, provisional bool) {
+	if l.onCredited == nil {
+		return
+	}
+	l.onCredited(ctx, t, decimals, userID, creditUSDT, provisional)
 }
 
 // Process handles one observed transfer. Returns credited=true when a
@@ -598,6 +615,7 @@ func (l *Ledger) credit(ctx context.Context, t scanner.Transfer, decimals int, u
 			"user_id", userID, "current_status", status)
 		return false, fmt.Errorf("fulfilled deposit is %q; manual reconciliation required", status)
 	}
+	l.notifyCredited(ctx, t, decimals, userID, creditUSDT, provisional)
 	return true, nil
 }
 

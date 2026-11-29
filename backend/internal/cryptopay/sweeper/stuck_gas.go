@@ -12,9 +12,14 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
-// supersededGasError is stored on a job whose gas top-up can no longer be mined.
-// rpc.SafeRecordedError lists the same sentence; a test keeps the two in step.
-const supersededGasError = "gas top-up superseded by another transaction at the same nonce; the address will be funded again"
+const (
+	// supersededGasError is stored on a job whose gas top-up can no longer be mined.
+	// rpc.SafeRecordedError lists the same sentence; a test keeps the two in step.
+	supersededGasError = "gas top-up superseded by another transaction at the same nonce; the address will be funded again"
+	// feeBumpDeferredPrefix preserves the forced same-nonce fee replacement trigger
+	// when a fee-rejected transaction is temporarily deferred for funding or budget.
+	feeBumpDeferredPrefix = "fee replacement deferred: "
+)
 
 // refreshStuckGas looks at a gas top-up that was signed earlier and has no
 // receipt, before settle re-sends the same bytes. Re-sending cannot help when:
@@ -57,8 +62,24 @@ func (e *Executor) releaseSupersededGas(ctx context.Context, j *sweepJob) error 
 		"job_id", j.ID, "chain", j.Chain)
 	j.GasPayer, j.GasAmount, j.GasNonce, j.GasRaw, j.GasHash = "", "", "", "", ""
 	j.GasConfirmed = false
+	if j.isPreFundGas() {
+		// Release superseded pre-funded gas rows directly to failed in a single
+		// durable write so a crash or failed follow-up update can never leave an
+		// ordinary planned row that bypasses GlobalThreshold.
+		j.Status = "failed"
+		j.Error = "stale pending released: pre-funded gas top-up superseded before sweep threshold"
+		return e.saveJob(ctx, j)
+	}
 	j.Status, j.Error = "planned", supersededGasError
 	return e.saveJob(ctx, j)
+}
+
+func isFeeRejectionError(errText string) bool {
+	lowered := strings.ToLower(errText)
+	return strings.Contains(lowered, "fee cap below base fee") ||
+		strings.Contains(lowered, "transaction underpriced") ||
+		strings.Contains(lowered, "replacement transaction underpriced") ||
+		strings.Contains(lowered, feeBumpDeferredPrefix)
 }
 
 func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, nonce uint64) error {
@@ -67,14 +88,25 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 		return nil
 	}
 	oldCap, ok := feeCapOf(j.GasRaw)
-	if !ok || oldCap.Cmp(quote) >= 0 {
+	if !ok {
+		return nil
+	}
+	forceBump := isFeeRejectionError(j.Error)
+	if !forceBump && oldCap.Cmp(quote) >= 0 {
 		return nil
 	}
 	price := replacementPrice(oldCap, quote)
+	feeCap := gasFeeCapWithHeadroom(price)
+	if feeCap.Cmp(price) < 0 {
+		feeCap = new(big.Int).Set(price)
+	}
 	// The operator's native-coin budget bounds this fee like any other.
-	if budget := configuredGasBudget(e.config, j.Chain); budget.Sign() <= 0 || transferGasBudget(price).Cmp(budget) > 0 {
+	if budget := configuredGasBudget(e.config, j.Chain); budget.Sign() <= 0 || transferGasBudgetForChain(j.Chain, price, 0).Cmp(budget) > 0 {
 		slog.Error("[cryptopay] stuck gas top-up not replaced: current gas quote exceeds the configured funding budget",
 			"job_id", j.ID, "chain", j.Chain)
+		if forceBump {
+			return errGasQuoteExceedsBudget
+		}
 		return nil
 	}
 	if e.wallet == nil {
@@ -95,32 +127,42 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 	if err != nil {
 		return nil
 	}
-	required := new(big.Int).Add(amount, new(big.Int).Mul(price, big.NewInt(21000)))
+	gasLimit := signedGasLimit(j.GasRaw)
+	if gasLimit == 0 {
+		gasLimit = nativeTopUpGasLimitForChain(j.Chain)
+	}
+	required := new(big.Int).Add(amount, payerNativeTransferFeeForChainWithLimit(j.Chain, feeCap, gasLimit))
 	if balance.Cmp(required) < 0 {
 		slog.Warn("[cryptopay] stuck gas top-up not replaced: gas wallet cannot cover the higher fee",
 			"job_id", j.ID, "chain", j.Chain)
+		if forceBump {
+			return errGasPayerUnderfunded
+		}
 		return nil
 	}
 	idx := j.DerivationIndex
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: hot.Index, Kind: "gas", GasIndex: &idx,
 		ChainID: ChainIDs[j.Chain], Token: "native", To: j.Address, Amount: amount.String(),
-		Nonce: nonce, GasPrice: price.String(), GasLimit: 21000})
+		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: gasLimit})
 	if err != nil {
 		return err
 	}
-	hash, err := validateSigned(raw, j.Chain, j.GasPayer, j.Address, "native", amount, nonce, 21000, price)
+	hash, err := validateSigned(raw, j.Chain, j.GasPayer, j.Address, "native", amount, nonce, gasLimit, price)
 	if err != nil {
 		return err
 	}
-	// Persist before anything is sent, like every other signed transaction.
-	oldRaw, oldHash := j.GasRaw, j.GasHash
+	// Persist before anything is sent, keeping the blocking sentinel until
+	// settle confirms RPC acceptance so concurrent gas workers cannot allocate
+	// nonce N+1 ahead of an unaccepted replacement at nonce N.
+	oldRaw, oldHash, oldErr := j.GasRaw, j.GasHash, j.Error
 	j.GasRaw, j.GasHash = raw, hash
+	j.Error = j.decorateError(reasonGasBroadcastUnconfirmed)
 	if err := e.saveJob(ctx, j); err != nil {
-		j.GasRaw, j.GasHash = oldRaw, oldHash
+		j.GasRaw, j.GasHash, j.Error = oldRaw, oldHash, oldErr
 		return err
 	}
 	slog.Error("[cryptopay] stuck gas top-up replaced with a higher fee at the same nonce",
-		"job_id", j.ID, "chain", j.Chain, "old_fee_cap_wei", oldCap.String(), "new_fee_cap_wei", price.String())
+		"job_id", j.ID, "chain", j.Chain, "old_fee_cap_wei", oldCap.String(), "new_fee_cap_wei", feeCap.String())
 	return nil
 }
 

@@ -615,6 +615,8 @@ func safeRecordedBase(message string) string {
 	case "RPC request is invalid", "RPC response is invalid", "RPC connection failed", "RPC request failed",
 		"awaiting canonical receipt and required confirmations",
 		"awaiting gas payer transaction confirmation",
+		"gas broadcast awaiting rpc confirmation",
+		"gas top-up confirmed; awaiting sweep threshold",
 		"confirmed transaction reverted; automatic replacement/funding refused",
 		"confirmed gas top-up reverted; automatic replacement/funding refused",
 		"legacy or ambiguous transaction; reconcile hashes manually before releasing address",
@@ -644,6 +646,12 @@ func safeRecordedBase(message string) string {
 		"cryptopay is read-only in CRYPTO_ADMIN_TEST_MODE":
 		return message
 	default:
+		if rest, ok := strings.CutPrefix(message, "gas_prefund: "); ok && rest != "" {
+			return "gas_prefund: " + safeRecordedBase(rest)
+		}
+		if rest, ok := strings.CutPrefix(message, "fee replacement deferred: "); ok && rest != "" {
+			return "fee replacement deferred: " + safeRecordedBase(rest)
+		}
 		if prefix, rest, ok := cutSweepStep(message); ok {
 			return prefix + safeRecordedBase(rest)
 		}

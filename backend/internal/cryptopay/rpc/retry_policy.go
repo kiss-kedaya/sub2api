@@ -33,6 +33,7 @@ var readOnlyMethods = map[string]struct{}{
 	"eth_getTransactionByHash":  {},
 	"eth_getTransactionReceipt": {},
 	"eth_call":                  {},
+	"eth_estimateGas":           {},
 }
 
 func isReadOnlyMethod(method string) bool {

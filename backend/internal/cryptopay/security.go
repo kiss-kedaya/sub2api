@@ -625,7 +625,12 @@ func (s *Service) Close() {
 	}
 	w := s.worker
 	s.worker = nil
+	autoGas := s.autoGas
+	s.autoGas = nil
 	s.mu.Unlock()
+	if autoGas != nil {
+		autoGas.Stop()
+	}
 	if w != nil {
 		w.Stop()
 	}

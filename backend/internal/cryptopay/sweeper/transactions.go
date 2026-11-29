@@ -11,6 +11,8 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common"
@@ -18,7 +20,10 @@ import (
 )
 
 var (
-	errGasPayerPending = errors.New("gas payer has an unresolved transaction; funding deferred")
+	// ErrGasPayerPending indicates the per-chain gas payer is at its in-flight
+	// cap or waiting on an unconfirmed/blocked earlier nonce.
+	ErrGasPayerPending = errors.New("gas payer has an unresolved transaction; funding deferred")
+	errGasPayerPending = ErrGasPayerPending
 	// errGasBudgetInsufficient marks a top-up the operator's native budget
 	// cannot cover right now. Waiting for a cheaper quote or a raised budget is
 	// not a failed payment, so the caller defers instead of spending an attempt.
@@ -35,6 +40,9 @@ var (
 )
 
 func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, amount, price *big.Int) error {
+	if e.gasSequencer != nil || e.config.MaxInFlightGas > 1 {
+		return e.prepareAndBroadcastGasSequenced(ctx, pool, j, amount, price)
+	}
 	// A zero (or negative) top-up cannot help the child and would only produce a
 	// signature that validation must reject. Treat it as unfunded, not failed.
 	if amount == nil || amount.Sign() <= 0 || price == nil || price.Sign() <= 0 {
@@ -57,14 +65,17 @@ func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, 
 	if busy {
 		return errGasPayerPending
 	}
-	// The payer also pays the 21000-gas fee of this transfer. Check it here,
-	// before anything is signed or persisted, so a drained gas wallet defers
+	// The payer also pays its own transfer fee (21,000 gas on standard chains,
+	// Arbitrum L1-in-L2 estimated gas on Arbitrum, plus OP-Stack L1 fee on
+	// Base/XLayer). Check it before signing so a drained gas wallet defers
 	// instead of leaving an unmineable reservation behind.
+	feeCap := gasFeeCapWithHeadroom(price)
+	gasLimit := e.estimateGasTopUpLimit(ctx, pool, j.Chain, hot.EVM, j.Address, amount)
 	balance, err := pool.Balance(ctx, hot.EVM)
 	if err != nil {
 		return atStep(StepBalanceRead, err)
 	}
-	required := new(big.Int).Add(amount, new(big.Int).Mul(price, big.NewInt(21000)))
+	required := new(big.Int).Add(amount, payerNativeTransferFeeForChainWithLimit(j.Chain, feeCap, gasLimit))
 	if balance.Cmp(required) < 0 {
 		slog.Warn("[cryptopay] gas wallet cannot cover the top-up",
 			"job_id", j.ID, "chain", j.Chain,
@@ -79,11 +90,11 @@ func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, 
 	idx := j.DerivationIndex
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: hot.Index, Kind: "gas", GasIndex: &idx,
 		ChainID: ChainIDs[j.Chain], Token: "native", To: j.Address, Amount: amount.String(),
-		Nonce: nonce, GasPrice: price.String(), GasLimit: 21000})
+		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: gasLimit})
 	if err != nil {
 		return atStep(StepSign, err)
 	}
-	hash, err := validateSigned(raw, j.Chain, hot.EVM, j.Address, "native", amount, nonce, 21000, price)
+	hash, err := validateSigned(raw, j.Chain, hot.EVM, j.Address, "native", amount, nonce, gasLimit, price)
 	if err != nil {
 		return atStep(StepSign, err)
 	}
@@ -92,7 +103,59 @@ func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, 
 	return e.saveJob(ctx, j) // autocommit; broadcast is only in settle
 }
 
-func (e *Executor) prepareSweep(ctx context.Context, pool *rpc.Pool, j *sweepJob, price *big.Int) error {
+func (e *Executor) estimateGasTopUpLimit(ctx context.Context, pool *rpc.Pool, chain, from, to string, amount *big.Int) uint64 {
+	if chain != "arbitrum" {
+		return nativeSweepGasLimit
+	}
+	fallback := arbitrumNativeTopUpGasLimit
+	if pool == nil {
+		return fallback
+	}
+	est, err := pool.EstimateGas(ctx, from, to, nil, amount)
+	if err != nil || est == 0 {
+		return fallback
+	}
+	buffered := est + est/4
+	if buffered < arbitrumNativeTopUpGasLimit {
+		buffered = arbitrumNativeTopUpGasLimit
+	}
+	if buffered > arbitrumMaxSweepGasLimit {
+		buffered = arbitrumMaxSweepGasLimit
+	}
+	return buffered
+}
+
+func erc20TransferCalldata(to string, amount *big.Int) []byte {
+	data := common.FromHex("0xa9059cbb")
+	data = append(data, common.LeftPadBytes(common.HexToAddress(to).Bytes(), 32)...)
+	data = append(data, common.LeftPadBytes(amount.Bytes(), 32)...)
+	return data
+}
+
+func (e *Executor) estimateSweepGasLimit(ctx context.Context, pool *rpc.Pool, j *sweepJob) uint64 {
+	if e.isNativeSweep(j.Chain, j.Token) {
+		return nativeSweepGasLimit
+	}
+	fallback := defaultTransferGasLimitForChain(j.Chain)
+	if pool == nil || j.RawAmount == nil || j.RawAmount.Sign() <= 0 {
+		return fallback
+	}
+	est, err := pool.EstimateGas(ctx, j.Address, j.Token, erc20TransferCalldata(j.Destination, j.RawAmount), nil)
+	if err != nil || est == 0 {
+		return fallback
+	}
+	buffered := est + est/4
+	if buffered < transferGasLimit {
+		buffered = transferGasLimit
+	}
+	maxLimit := maxSweepGasLimitForChain(j.Chain)
+	if buffered > maxLimit {
+		buffered = maxLimit
+	}
+	return buffered
+}
+
+func (e *Executor) prepareSweepWithGasLimit(ctx context.Context, pool *rpc.Pool, j *sweepJob, price *big.Int, gasLimit uint64) error {
 	if e.wallet == nil {
 		return atStep(StepValidate, fmt.Errorf("wallet is not initialized"))
 	}
@@ -100,12 +163,13 @@ func (e *Executor) prepareSweep(ctx context.Context, pool *rpc.Pool, j *sweepJob
 	if err != nil {
 		return atStep(StepNonce, err)
 	}
-	// A native coin sweep is a plain value transfer: intrinsic gas only, no
-	// calldata. An ERC-20 sweep needs the larger contract-call budget.
-	gasLimit := e.sweepGasLimitFor(j.Chain, j.Token)
+	if gasLimit == 0 {
+		gasLimit = e.estimateSweepGasLimit(ctx, pool, j)
+	}
+	feeCap := gasFeeCapWithHeadroom(price)
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: j.DerivationIndex, Kind: "sweep",
 		ChainID: ChainIDs[j.Chain], Token: j.Token, To: j.Destination, Amount: j.RawAmount.String(),
-		Nonce: nonce, GasPrice: price.String(), GasLimit: gasLimit})
+		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: gasLimit})
 	if err != nil {
 		return atStep(StepSign, err)
 	}
@@ -116,6 +180,7 @@ func (e *Executor) prepareSweep(ctx context.Context, pool *rpc.Pool, j *sweepJob
 	}
 	j.SweepNonce, j.SweepRaw, j.SweepHash = strconv.FormatUint(nonce, 10), raw, hash
 	j.Status, j.Error = "sweep_pending", ""
+	j.preFundGas = false
 	return e.saveJob(ctx, j)
 }
 
@@ -132,7 +197,7 @@ func validateSigned(raw, chain, from, to, token string, amount *big.Int, nonce, 
 	}
 	chainID := ChainIDs[chain]
 	if chainID <= 0 || tx.ChainId().Cmp(big.NewInt(chainID)) != 0 ||
-		tx.Nonce() != nonce || !gasLimitMatches(tx.Gas(), gas) || tx.To() == nil ||
+		tx.Nonce() != nonce || !gasLimitMatchesForAsset(chain, token, tx.Gas(), gas) || tx.To() == nil ||
 		!common.IsHexAddress(from) || !common.IsHexAddress(to) || amount == nil || amount.Sign() <= 0 ||
 		(tx.Type() != types.DynamicFeeTxType && tx.Type() != types.LegacyTxType) {
 		return "", fmt.Errorf("signed transaction does not match reserved chain/nonce/gas")
@@ -141,8 +206,9 @@ func validateSigned(raw, chain, from, to, token string, amount *big.Int, nonce, 
 	if err != nil || sender != common.HexToAddress(from) {
 		return "", fmt.Errorf("signed transaction sender does not match reserved payer")
 	}
+	maxFeeCap := gasFeeCapWithHeadroom(price)
 	if tx.GasFeeCap().Sign() <= 0 || tx.GasTipCap().Cmp(tx.GasFeeCap()) > 0 ||
-		(price != nil && tx.GasFeeCap().Cmp(price) != 0) {
+		(price != nil && (tx.GasFeeCap().Cmp(price) < 0 || tx.GasFeeCap().Cmp(maxFeeCap) > 0)) {
 		return "", fmt.Errorf("signed transaction fee does not match request")
 	}
 	if token == "native" {
@@ -316,9 +382,89 @@ func canonicalBlock(ctx context.Context, pool *rpc.Pool, chain, hash string, rec
 	return false, nil
 }
 
+type runBlockCache struct {
+	mu    sync.Mutex
+	ttl   time.Duration
+	heads map[string]cachedHead
+	tags  map[string]cachedTagHeight
+}
+
+type cachedHead struct {
+	height uint64
+	at     time.Time
+}
+
+type cachedTagHeight struct {
+	height uint64
+	ok     bool
+	at     time.Time
+}
+
+func newRunBlockCache(ttl time.Duration) *runBlockCache {
+	if ttl <= 0 {
+		return nil
+	}
+	return &runBlockCache{
+		ttl:   ttl,
+		heads: make(map[string]cachedHead),
+		tags:  make(map[string]cachedTagHeight),
+	}
+}
+
+func (c *runBlockCache) maxBlockNumber(ctx context.Context, pool *rpc.Pool, chain string) (uint64, error) {
+	if c == nil {
+		return pool.MaxBlockNumber(ctx)
+	}
+	now := time.Now()
+	c.mu.Lock()
+	if entry, ok := c.heads[chain]; ok && now.Sub(entry.at) <= c.ttl {
+		c.mu.Unlock()
+		return entry.height, nil
+	}
+	c.mu.Unlock()
+	head, err := pool.MaxBlockNumber(ctx)
+	if err != nil {
+		return 0, err
+	}
+	c.mu.Lock()
+	c.heads[chain] = cachedHead{height: head, at: time.Now()}
+	c.mu.Unlock()
+	return head, nil
+}
+
+func (c *runBlockCache) maxBlockTagHeight(ctx context.Context, pool *rpc.Pool, chain, tag string) (uint64, bool, error) {
+	if c == nil {
+		return pool.MaxBlockTagHeight(ctx, tag)
+	}
+	key := chain + "|" + tag
+	now := time.Now()
+	c.mu.Lock()
+	if entry, ok := c.tags[key]; ok && now.Sub(entry.at) <= c.ttl {
+		c.mu.Unlock()
+		return entry.height, entry.ok, nil
+	}
+	c.mu.Unlock()
+	height, ok, err := pool.MaxBlockTagHeight(ctx, tag)
+	if err != nil {
+		return 0, false, err
+	}
+	c.mu.Lock()
+	c.tags[key] = cachedTagHeight{height: height, ok: ok, at: time.Now()}
+	c.mu.Unlock()
+	return height, ok, nil
+}
+
+func (e *Executor) checkReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string, required uint64) (receiptState, error) {
+	return checkReceiptWithCache(ctx, e.blockCache, pool, chain, hash, required)
+}
+
 // No polling loops: a pending job returns control to the rest of the group.
 // Missing confirmation policy permits observation, never finalization.
 func checkReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string, required uint64) (receiptState, error) {
+	return checkReceiptWithCache(ctx, nil, pool, chain, hash, required)
+}
+
+func checkReceiptWithCache(ctx context.Context, cache *runBlockCache, pool *rpc.Pool, chain, hash string, required uint64) (receiptState, error) {
 	receipt, found, absent, err := readReceipt(ctx, pool, chain, hash)
 	if err != nil {
 		logRPCFailure(chain, hash, reasonRPCFailure, err)
@@ -353,7 +499,7 @@ func checkReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string, requi
 		logRPCFailure(chain, hash, reasonCanonicalUnread, fmt.Errorf("no canonical header for block"))
 		return receiptWaiting, errReceiptIncomplete
 	}
-	head, err := pool.MaxBlockNumber(ctx)
+	head, err := cache.maxBlockNumber(ctx, pool, chain)
 	if err != nil {
 		logRPCFailure(chain, hash, reasonRPCFailure, err)
 		return receiptWaiting, err
@@ -367,8 +513,27 @@ func checkReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string, requi
 	// finality. When the chain exposes a finality tag the mined block must also
 	// be behind it; a chain or endpoint that cannot serve a tag keeps the depth
 	// rule instead of failing the confirmation for ever.
-	finality := blockIsFinal(ctx, pool, chain, block)
+	finality := blockIsFinalWithCache(ctx, cache, pool, chain, block)
 	if !finality.Available {
+		// When confirmation relies solely on depth (no finality tag available),
+		// refresh the live head instead of trusting a cached head that could
+		// predate a chain reorg.
+		if cache != nil {
+			freshHead, hErr := pool.MaxBlockNumber(ctx)
+			if hErr != nil {
+				logRPCFailure(chain, hash, reasonRPCFailure, hErr)
+				return receiptWaiting, hErr
+			}
+			head = freshHead
+			cache.mu.Lock()
+			cache.heads[chain] = cachedHead{height: freshHead, at: time.Now()}
+			cache.mu.Unlock()
+			if head < block || head-block < required {
+				observeTransaction(chain, hash, reasonDepthShort, "block", block,
+					"head", head, "depth", depthOf(head, block), "required", required)
+				return receiptWaiting, nil
+			}
+		}
 		observeTransaction(chain, hash, reasonFinalityMissing, "block", block,
 			"head", head, "depth", depthOf(head, block), "required", required,
 			"finality_tags", strings.Join(finalityTags(chain), ","))
@@ -430,9 +595,14 @@ type finalityOutcome struct {
 // record redacted to one sentence and the job never advanced: on 2026-11-13 a
 // BSC sweep stayed at sweep_pending for five hours and 13,182 confirmations.
 func blockIsFinal(ctx context.Context, pool *rpc.Pool, chain string, block uint64) finalityOutcome {
+	return blockIsFinalWithCache(ctx, nil, pool, chain, block)
+}
+
+func blockIsFinalWithCache(ctx context.Context, cache *runBlockCache, pool *rpc.Pool, chain string, block uint64) finalityOutcome {
 	tags := finalityTags(chain)
+	var lastPending finalityOutcome
 	for _, tag := range tags {
-		height, ok, err := pool.MaxBlockTagHeight(ctx, tag)
+		height, ok, err := cache.maxBlockTagHeight(ctx, pool, chain, tag)
 		if err != nil {
 			// An endpoint that cannot serve the tag is not a verdict on the
 			// payment. Keep the reason for the log and try the next tag.
@@ -443,10 +613,32 @@ func blockIsFinal(ctx context.Context, pool *rpc.Pool, chain string, block uint6
 			continue
 		}
 		if ok {
-			return finalityOutcome{Final: block <= height, Available: true, Tag: tag, Height: height}
+			if block <= height {
+				return finalityOutcome{Final: true, Available: true, Tag: tag, Height: height}
+			}
+			// On non-BSC chains where finalized lags behind safe (e.g. L1
+			// finality takes 12-20m), fall back to "safe" instead of stalling.
+			lastPending = finalityOutcome{Final: false, Available: true, Tag: tag, Height: height}
 		}
 	}
+	if lastPending.Available {
+		return lastPending
+	}
 	return finalityOutcome{Final: true}
+}
+
+func (e *Executor) broadcastSigned(ctx context.Context, pool *rpc.Pool, raw string) (string, error) {
+	if guard, ok := e.wallet.(interface {
+		GuardSweepBroadcast(context.Context, func() (string, error)) (string, error)
+	}); ok {
+		return guard.GuardSweepBroadcast(ctx, func() (string, error) { return pool.SendRawTransaction(ctx, raw) })
+	}
+	if guard, ok := e.wallet.(interface{ ValidateSweepAuthorization(context.Context) error }); ok {
+		if guardErr := guard.ValidateSweepAuthorization(ctx); guardErr != nil {
+			return "", guardErr
+		}
+	}
+	return pool.SendRawTransaction(ctx, raw)
 }
 
 // settle only rebroadcasts identical persisted bytes, and only after a
@@ -462,7 +654,11 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 	}
 	if gas {
 		raw, hash, nonceStr = j.GasRaw, j.GasHash, j.GasNonce
-		from, to, token, limit = j.GasPayer, j.Address, "native", 21000
+		from, to, token, limit = j.GasPayer, j.Address, "native", nativeSweepGasLimit
+		if j.Chain == "arbitrum" {
+			// Arbitrum native top-ups carry dynamic L1-in-L2 gas limits.
+			limit = 0
+		}
 		amount, _ = new(big.Int).SetString(j.GasAmount, 10)
 	}
 	nonce, err := strconv.ParseUint(nonceStr, 10, 64)
@@ -479,22 +675,11 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 		return false, saveErr
 	}
 	step := StepReceipt
-	state, err := checkReceipt(ctx, pool, j.Chain, hash, required)
-	if err == nil && state == receiptAbsent {
+	state, err := e.checkReceipt(ctx, pool, j.Chain, hash, required)
+	if err == nil && state == receiptAbsent && (!gas || !j.gasJustBroadcast) {
 		step = StepBroadcast
 		var returned string
-		if guard, ok := e.wallet.(interface {
-			GuardSweepBroadcast(context.Context, func() (string, error)) (string, error)
-		}); ok {
-			returned, err = guard.GuardSweepBroadcast(ctx, func() (string, error) { return pool.SendRawTransaction(ctx, raw) })
-		} else {
-			if guard, ok := e.wallet.(interface{ ValidateSweepAuthorization(context.Context) error }); ok {
-				if guardErr := guard.ValidateSweepAuthorization(ctx); guardErr != nil {
-					return false, atStep(StepBroadcast, guardErr)
-				}
-			}
-			returned, err = pool.SendRawTransaction(ctx, raw)
-		}
+		returned, err = e.broadcastSigned(ctx, pool, raw)
 		if rpc.IsAlreadyKnown(err) {
 			// The node holds these exact bytes already: same outcome as a send.
 			returned, err = hash, nil
@@ -504,15 +689,18 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 		}
 		if err == nil {
 			step = StepReceipt
-			state, err = checkReceipt(ctx, pool, j.Chain, hash, required)
+			state, err = e.checkReceipt(ctx, pool, j.Chain, hash, required)
 		}
+	}
+	if gas {
+		j.gasJustBroadcast = false
 	}
 	if err == nil {
 		state, err = e.waitForReceipt(ctx, pool, j.Chain, hash, required, state)
 	}
 	if err != nil {
 		err = atStep(step, err)
-		j.Error = rpc.SafeError(err)
+		j.Error = j.decorateError(rpc.SafeError(err))
 		// A timeout is persisted as an observation, never as a status change:
 		// saveJob only bumps the revision here, so a transport failure cannot
 		// move the job to failed by itself.
@@ -533,14 +721,20 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 		return false, e.saveJob(ctx, j)
 	}
 	if state != receiptConfirmed {
-		j.Error = reasonAwaitingReceipt
+		j.Error = j.decorateError(reasonAwaitingReceipt)
 		return false, e.saveJob(ctx, j)
 	}
-	j.Error = ""
 	if gas {
 		j.GasConfirmed, j.Status = true, "gas_confirmed"
+		if j.isPreFundGas() {
+			j.Error = preFundGasPrefix + reasonPreFundedGasReady
+		} else {
+			j.Error = ""
+		}
 	} else {
 		j.Status = "swept"
+		j.Error = ""
+		j.preFundGas = false
 	}
 	if err := e.saveJob(ctx, j); err != nil {
 		return false, err
@@ -553,7 +747,17 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 // signed before the limit was raised); every other caller keeps exact equality.
 func gasLimitMatches(actual, expected uint64) bool {
 	if expected == 0 {
-		return actual == legacyTransferGasLimit || actual == transferGasLimit
+		return actual >= legacyTransferGasLimit && actual <= defaultMaxSweepGasLimit
+	}
+	return actual == expected
+}
+
+func gasLimitMatchesForAsset(chain, token string, actual, expected uint64) bool {
+	if expected == 0 {
+		if token == "native" {
+			return actual >= nativeSweepGasLimit && actual <= maxSweepGasLimitForChain(chain)
+		}
+		return actual >= legacyTransferGasLimit && actual <= maxSweepGasLimitForChain(chain)
 	}
 	return actual == expected
 }

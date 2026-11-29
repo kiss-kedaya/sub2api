@@ -9,9 +9,21 @@ afterEach(() => vi.useRealTimers())
 
 describe('asynchronous sweep contract', () => {
   it('starts once with the verification grant and polls until a confirmed task result', async () => {
-    const finished = { ...initial, finished: true, summary: { planned: 1, swept: 0, failed: 0, pending: 1, gas_topups: 0, dry_run: true, entries: [] } }
+    const midProgress = {
+      round: 2,
+      max_rounds: 60,
+      planned: 8,
+      swept: 3,
+      failed: 0,
+      pending: 5,
+      gas_topups: 4,
+      advanced: 3,
+      updated_at: '2026-11-30T03:00:00Z'
+    }
+    const polling = { ...initial, progress: midProgress }
+    const finished = { ...initial, finished: true, progress: { ...midProgress, round: 3, swept: 8, pending: 0 }, summary: { planned: 8, swept: 8, failed: 0, pending: 0, gas_topups: 4, dry_run: true, entries: [] } }
     client.post.mockResolvedValue({ data: { data: initial }, status: 202 })
-    client.get.mockResolvedValueOnce({ data: { data: initial } }).mockResolvedValueOnce({ data: { data: finished } })
+    client.get.mockResolvedValueOnce({ data: { data: polling } }).mockResolvedValueOnce({ data: { data: finished } })
     const started = await startSweep(true, { credential: 'test-payment-grant' })
     const update = vi.fn()
     const result = waitForSweepRun(started, new AbortController().signal, update)
@@ -23,6 +35,9 @@ describe('asynchronous sweep contract', () => {
     }))
     expect(client.get).toHaveBeenCalledTimes(2)
     expect(update.mock.calls.map(([run]) => run.finished)).toEqual([false, false, true])
+    expect(update.mock.calls[0][0].progress).toBeUndefined()
+    expect(update.mock.calls[1][0].progress).toEqual(midProgress)
+    expect(update.mock.calls[2][0].progress?.swept).toBe(8)
   })
 
   it('leaving the page cancels only polling without submitting or canceling a sweep', async () => {

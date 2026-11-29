@@ -29,16 +29,17 @@ type HotAddress struct {
 // EVMSignRequest is the shared sweep/gas transaction contract. Amount and
 // GasPrice are positive integers in base units; Token empty or native means gas.
 type EVMSignRequest struct {
-	Index    uint32  `json:"index"`
-	Kind     string  `json:"kind,omitempty"`
-	GasIndex *uint32 `json:"gas_index,omitempty"`
-	ChainID  int64   `json:"chain_id"`
-	Token    string  `json:"token"`
-	To       string  `json:"to"`
-	Amount   string  `json:"amount"`
-	Nonce    uint64  `json:"nonce"`
-	GasPrice string  `json:"gas_price"`
-	GasLimit uint64  `json:"gas_limit"`
+	Index     uint32  `json:"index"`
+	Kind      string  `json:"kind,omitempty"`
+	GasIndex  *uint32 `json:"gas_index,omitempty"`
+	ChainID   int64   `json:"chain_id"`
+	Token     string  `json:"token"`
+	To        string  `json:"to"`
+	Amount    string  `json:"amount"`
+	Nonce     uint64  `json:"nonce"`
+	GasPrice  string  `json:"gas_price"`
+	GasFeeCap string  `json:"gas_fee_cap,omitempty"`
+	GasLimit  uint64  `json:"gas_limit"`
 }
 
 // MnemonicExport is plaintext for this explicit authenticated response only.

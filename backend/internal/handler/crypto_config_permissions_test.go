@@ -144,6 +144,8 @@ func TestCryptoConfigSensitiveChangesVerifyBeforeNotificationAndPersistence(t *t
 		`{"confirmations":{"bsc":4}}`,
 		`{"credit_multiplier":7}`,
 		`{"sweep_auto":true}`,
+		`{"auto_gas_on_deposit":false}`,
+		`{"sweep_concurrency":6}`,
 		`{"credit_min_amount":0.01,"rpc":{"bsc":"https://new.example.test"}}`,
 	} {
 		for _, failure := range []struct {
