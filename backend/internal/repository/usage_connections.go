@@ -630,16 +630,17 @@ func (r *usageLogRepository) StopConnectionDiagnostics() {
 }
 
 // Retention windows and pruning budgets for the two high-volume diagnostic
-// tables. Traces run ~10 GB/day and traffic events ~3 GB/day, so both windows
-// stay at 7 days; small ctid batches keep lock and WAL spikes bounded while
-// enough passes per hour still outpace ingestion (~612k rows/hour at 170/s).
+// tables. Traces run ~20-25 GB/day at 9k+ RPM so they keep a 3-day window,
+// while traffic events run ~3 GB/day and stay at 7 days; small ctid batches
+// keep lock and WAL spikes bounded while enough passes per hour still outpace
+// ingestion (~612k rows/hour at 170/s).
 // Delivered live_balance_adjustment_outbox cleanup lives exclusively in
 // LiveBalanceAdjustmentOutboxWorker (every 5 minutes) to avoid duplicate locks.
 const (
 	diagnosticRetentionLockKey     int64 = 0x5355423244524554 // "SUB2DRET"
 	connectionRetentionLockTimeout       = 5 * time.Second
 
-	connectionTraceRetentionDays = 7
+	connectionTraceRetentionDays = 3
 	connectionTracePruneBatch    = 10000
 	connectionTracePrunePasses   = 400
 
