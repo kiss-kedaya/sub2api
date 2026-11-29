@@ -3295,7 +3295,7 @@ func normalizeOpenAIReasoningEffort(raw string) string {
 	}
 
 	// Normalize separators for "x-high"/"x_high" variants.
-	value = strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
+	value = reasoningEffortSeparatorReplacer.Replace(value)
 
 	switch value {
 	case "none", "minimal":
