@@ -1049,7 +1049,13 @@ export function createMockApi(now = new Date()) {
               : undefined,
           })
         }
-        if (['/api/v1/auth/me', '/api/v1/user/profile'].includes(path)) return { ...data.user, run_mode: 'standard' }
+        if (['/api/v1/auth/me', '/api/v1/user/profile'].includes(path)) {
+          return {
+            ...data.user,
+            run_mode: 'standard',
+            is_subsite_user: Boolean(data.user.subsite_id && data.user.subsite_id > 0),
+          }
+        }
         if (path === '/api/v1/admin/compliance') return {
           required: false, version: 'local-preview', document_path_zh: '', document_path_en: '',
           document_url_zh: '', document_url_en: '', ack_phrase_zh: '', ack_phrase_en: '',

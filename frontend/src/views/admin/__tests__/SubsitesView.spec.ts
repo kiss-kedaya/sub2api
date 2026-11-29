@@ -23,6 +23,10 @@ const { apiMock, searchUsersMock, showSuccessMock, showErrorMock } = vi.hoisted(
     batchUpdateDistributableGroups: vi.fn(),
     listLedger: vi.fn(),
     listAuditLogs: vi.fn(),
+    listApplications: vi.fn(),
+    approveApplication: vi.fn(),
+    rejectApplication: vi.fn(),
+    closeApplication: vi.fn(),
   },
   searchUsersMock: vi.fn(),
   showSuccessMock: vi.fn(),
@@ -203,6 +207,44 @@ describe('Admin SubsitesView', () => {
     ])
     apiMock.listLedger.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
     apiMock.listAuditLogs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.listApplications.mockResolvedValue({
+      items: [
+        {
+          id: 3003,
+          user_id: 900303,
+          user_email: 'nebula@example.test',
+          user_username: 'NebulaUser',
+          site_name: 'Nebula Relay',
+          apply_reason: 'Dedicated enterprise relay deployment plan',
+          status: 'pending',
+          qualification_type: 'balance_fee',
+          threshold_snapshot: 1000,
+          total_recharged_snapshot: 240,
+          fee_amount: 188,
+          created_at: '2026-11-29T08:00:00Z',
+          updated_at: '2026-11-29T08:00:00Z',
+        },
+        {
+          id: 3004,
+          user_id: 900304,
+          user_email: 'free@example.test',
+          user_username: 'FreeUser',
+          site_name: 'Free Tier Subsite',
+          apply_reason: 'Met 1000 recharge threshold',
+          status: 'pending',
+          qualification_type: 'cumulative_recharge',
+          threshold_snapshot: 1000,
+          total_recharged_snapshot: 1500,
+          fee_amount: 0,
+          created_at: '2026-11-29T09:00:00Z',
+          updated_at: '2026-11-29T09:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
   })
 
   it('approves pending subsite, activates domain, updates policy, and suspends with reason', async () => {
@@ -690,6 +732,103 @@ describe('Admin SubsitesView', () => {
       101,
       expect.objectContaining({ site_name: 'Partner Alpha Pro' }),
     )
+    wrapper.unmount()
+  })
+
+  it('saves self-apply threshold config and validates negative inputs', async () => {
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+    })
+    apiMock.updateConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: false,
+      min_total_recharged: 2000,
+      balance_fee: 288,
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="admin-subsite-apply-config-card"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="admin-self-apply-min-recharged-input"]').setValue('-5')
+    await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+    expect(apiMock.updateConfig).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.validationError')
+
+    await wrapper.get('[data-testid="admin-self-apply-enabled-switch"]').trigger('click')
+    await wrapper.get('[data-testid="admin-self-apply-min-recharged-input"]').setValue('2000')
+    await wrapper.get('[data-testid="admin-self-apply-balance-fee-input"]').setValue('288')
+    await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateConfig).toHaveBeenCalledWith({
+      self_apply_enabled: false,
+      min_total_recharged: 2000,
+      balance_fee: 288,
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.saveSuccess')
+    wrapper.unmount()
+  })
+
+  it('lists applications, inspects reason, approves, and rejects/closes with refund notice', async () => {
+    apiMock.approveApplication.mockResolvedValue({
+      application: { id: 3004, status: 'approved' },
+      subsite: { id: 105, status: 'active' },
+    })
+    apiMock.rejectApplication.mockResolvedValue({
+      id: 3003,
+      status: 'rejected',
+      fee_refunded_at: '2026-11-29T10:00:00Z',
+    })
+    apiMock.closeApplication.mockResolvedValue({
+      id: 3003,
+      status: 'closed',
+      fee_refunded_at: '2026-11-29T10:00:00Z',
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.applications')
+    expect(apiMock.listApplications).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Nebula Relay')
+    expect(wrapper.text()).toContain('Dedicated enterprise relay deployment plan')
+
+    // Inspect detail modal
+    await wrapper.get('[data-testid="view-application-3003"]').trigger('click')
+    expect(wrapper.find('[data-testid="application-detail-dialog"]').exists()).toBe(true)
+
+    // Approve free-tier application 3004 with note
+    await wrapper.get('[data-testid="approve-application-3004"]').trigger('click')
+    await wrapper.get('[data-testid="approve-application-note-input"]').setValue('Welcome aboard')
+    await wrapper.get('#admin-approve-application-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.approveApplication).toHaveBeenCalledWith(3004, { note: 'Welcome aboard' })
+
+    // Reject fee-paid application 3003 shows refund notice and requires reason
+    expect(wrapper.text()).toContain('¥188')
+    await wrapper.get('[data-testid="reject-application-3003"]').trigger('click')
+    expect(wrapper.get('[data-testid="application-refund-notice"]').text()).toContain(
+      'admin.subsites.applications.refundNotice',
+    )
+    await wrapper.get('[data-testid="review-application-reason-input"]').setValue('Insufficient details')
+    await wrapper.get('#admin-review-application-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.rejectApplication).toHaveBeenCalledWith(3003, { reason: 'Insufficient details' })
+
+    // Close fee-paid application 3003
+    await wrapper.get('[data-testid="close-application-3003"]').trigger('click')
+    await wrapper.get('[data-testid="review-application-reason-input"]').setValue('Duplicate request')
+    await wrapper.get('#admin-review-application-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.closeApplication).toHaveBeenCalledWith(3003, { reason: 'Duplicate request' })
     wrapper.unmount()
   })
 })

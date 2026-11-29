@@ -100,6 +100,7 @@ export interface User {
   balance_notify_extra_emails: NotifyEmailEntry[]
   subscriptions?: UserSubscription[] // User's active subscriptions
   subsite_id?: number | null
+  is_subsite_user?: boolean
   owns_subsite?: boolean
   owned_subsite_id?: number | null
   last_active_at?: string | null
@@ -336,6 +337,7 @@ export interface PublicSettings {
   oauth_broker_origin?: string
   subsite_footer_text?: string
   subsite_contact_url?: string
+  subsite_self_apply_enabled?: boolean
 }
 
 export interface AuthResponse {

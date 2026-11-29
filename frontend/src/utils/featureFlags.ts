@@ -134,6 +134,11 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Affiliate',
   }),
+  subsiteSelfApply: defineFlag({
+    key: 'subsite_self_apply_enabled',
+    mode: 'opt-out',
+    label: 'Subsite Self Apply',
+  }),
 } as const
 
 export type RegisteredFeatureFlag = keyof typeof FeatureFlags

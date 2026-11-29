@@ -12,6 +12,7 @@ import type {
   SubsiteRebateMode,
   SubsiteStatus,
 } from '../subsiteAdmin'
+import type { SubsiteApplication } from '../subsiteApplication'
 
 export interface AdminSubsiteConfig {
   cname_target: string
@@ -19,6 +20,28 @@ export interface AdminSubsiteConfig {
   env_cname_target: string
   awaiting_domains_count?: number
   edge_secret_configured?: boolean
+  self_apply_enabled?: boolean
+  min_total_recharged?: number
+  balance_fee?: number
+}
+
+export interface UpdateAdminSubsiteConfigRequest {
+  cname_target?: string
+  self_apply_enabled?: boolean
+  min_total_recharged?: number
+  balance_fee?: number
+}
+
+export interface AdminSubsiteApplicationsParams {
+  page?: number
+  page_size?: number
+  status?: string
+  search?: string
+}
+
+export interface AdminApproveSubsiteApplicationResponse {
+  application: SubsiteApplication
+  subsite: AdminSubsiteItem
 }
 
 export interface AdminSubsiteItem {
@@ -119,10 +142,11 @@ export async function getSubsiteConfig(): Promise<AdminSubsiteConfig> {
   return data
 }
 
-export async function updateSubsiteConfig(cnameTarget: string): Promise<AdminSubsiteConfig> {
-  const { data } = await apiClient.put<AdminSubsiteConfig>('/admin/subsites/config', {
-    cname_target: cnameTarget,
-  })
+export async function updateSubsiteConfig(
+  payload: string | UpdateAdminSubsiteConfigRequest,
+): Promise<AdminSubsiteConfig> {
+  const body = typeof payload === 'string' ? { cname_target: payload } : payload
+  const { data } = await apiClient.put<AdminSubsiteConfig>('/admin/subsites/config', body)
   return data
 }
 
@@ -255,6 +279,49 @@ export async function listSubsiteAuditLogs(
   return data
 }
 
+export async function listSubsiteApplications(
+  params?: AdminSubsiteApplicationsParams,
+): Promise<PaginatedResponse<SubsiteApplication>> {
+  const { data } = await apiClient.get<PaginatedResponse<SubsiteApplication>>(
+    '/admin/subsites/applications',
+    { params },
+  )
+  return data
+}
+
+export async function approveSubsiteApplication(
+  id: number,
+  payload?: { note?: string },
+): Promise<AdminApproveSubsiteApplicationResponse> {
+  const { data } = await apiClient.post<AdminApproveSubsiteApplicationResponse>(
+    `/admin/subsites/applications/${id}/approve`,
+    payload ?? {},
+  )
+  return data
+}
+
+export async function rejectSubsiteApplication(
+  id: number,
+  payload: { reason: string },
+): Promise<SubsiteApplication> {
+  const { data } = await apiClient.post<SubsiteApplication>(
+    `/admin/subsites/applications/${id}/reject`,
+    payload,
+  )
+  return data
+}
+
+export async function closeSubsiteApplication(
+  id: number,
+  payload: { reason: string },
+): Promise<SubsiteApplication> {
+  const { data } = await apiClient.post<SubsiteApplication>(
+    `/admin/subsites/applications/${id}/close`,
+    payload,
+  )
+  return data
+}
+
 export const subsitesAPI = {
   getConfig: getSubsiteConfig,
   updateConfig: updateSubsiteConfig,
@@ -274,6 +341,10 @@ export const subsitesAPI = {
   batchUpdateDistributableGroups,
   listLedger: listSubsiteLedger,
   listAuditLogs: listSubsiteAuditLogs,
+  listApplications: listSubsiteApplications,
+  approveApplication: approveSubsiteApplication,
+  rejectApplication: rejectSubsiteApplication,
+  closeApplication: closeSubsiteApplication,
 }
 
 export default subsitesAPI

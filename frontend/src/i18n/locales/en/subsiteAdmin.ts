@@ -616,6 +616,17 @@ export default {
     SUBSITE_USER_NOT_MEMBER: 'User does not belong to this subsite.',
     API_KEY_DISABLED_BY_ADMIN: 'This API key was disabled by an administrator and cannot be re-enabled.',
     API_KEY_DISABLED: 'This API key is disabled.',
-    REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code cannot be used on this site or account.'
+    REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code cannot be used on this site or account.',
+    SUBSITE_SELF_APPLY_DISABLED: 'Self-service subsite application is currently disabled.',
+    SUBSITE_DOWNSTREAM_USER_FORBIDDEN: 'Subsite downstream users cannot apply for a subsite.',
+    SUBSITE_MAIN_SITE_ONLY: 'Subsite self-application is only available on the main site.',
+    SUBSITE_APPLICATION_PENDING: 'You already have a pending subsite application.',
+    SUBSITE_APPLICATION_NOT_FOUND: 'Subsite application not found.',
+    SUBSITE_APPLICATION_NOT_PENDING: 'This subsite application is no longer pending.',
+    SUBSITE_APPLY_REASON_REQUIRED: 'Application reason is required.',
+    REJECT_REASON_REQUIRED: 'Rejection reason is required.',
+    INVALID_MIN_TOTAL_RECHARGED: 'Invalid cumulative recharge threshold.',
+    INVALID_BALANCE_FEE: 'Invalid balance fee amount.',
+    USER_INACTIVE: 'User account is inactive.'
   }
 }

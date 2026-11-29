@@ -194,6 +194,8 @@ export default {
     affiliateRebateRecords: 'Rebate Records',
     affiliateTransferRecords: 'Transfer Records',
     subsiteAdmin: 'Subsite Console',
+    openSubsite: 'Open Subsite',
+    subsitePendingBadge: 'Pending',
     subsiteManagement: 'Subsites',
     profile: 'Profile',
     users: 'Users',

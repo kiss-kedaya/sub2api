@@ -132,6 +132,76 @@
           </div>
         </div>
 
+        <!-- Self-Service Application Config Card -->
+        <div class="surface-card space-y-3 p-4" data-testid="admin-subsite-apply-config-card">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-semibold text-highlighted">{{ t('admin.subsites.selfApplyConfig.title') }}</span>
+              <UBadge
+                :color="selfApplyForm.self_apply_enabled ? 'success' : 'neutral'"
+                variant="subtle"
+                size="xs"
+                data-testid="admin-self-apply-status-badge"
+              >
+                {{ selfApplyForm.self_apply_enabled ? t('common.enabled') : t('common.disabled') }}
+              </UBadge>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.enabledLabel') }}</span>
+              <USwitch
+                v-model="selfApplyForm.self_apply_enabled"
+                data-testid="admin-self-apply-enabled-switch"
+              />
+            </div>
+          </div>
+
+          <p class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.description') }}</p>
+
+          <form
+            class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end"
+            @submit.prevent="handleSaveSelfApplyConfig"
+          >
+            <UFormField :label="t('admin.subsites.selfApplyConfig.minTotalRechargedLabel')">
+              <UInput
+                v-model="selfApplyForm.min_total_recharged"
+                type="number"
+                min="0"
+                step="any"
+                class="w-full"
+                data-testid="admin-self-apply-min-recharged-input"
+              >
+                <template #leading>
+                  <span class="text-xs text-muted">¥</span>
+                </template>
+              </UInput>
+            </UFormField>
+
+            <UFormField :label="t('admin.subsites.selfApplyConfig.balanceFeeLabel')">
+              <UInput
+                v-model="selfApplyForm.balance_fee"
+                type="number"
+                min="0"
+                step="any"
+                class="w-full"
+                data-testid="admin-self-apply-balance-fee-input"
+              >
+                <template #leading>
+                  <span class="text-xs text-muted">¥</span>
+                </template>
+              </UInput>
+            </UFormField>
+
+            <UButton
+              type="submit"
+              color="primary"
+              class="shrink-0 justify-center"
+              :loading="savingSelfApplyConfig"
+              :label="t('admin.subsites.selfApplyConfig.save')"
+              data-testid="admin-self-apply-config-save"
+            />
+          </form>
+        </div>
+
         <!-- Summary KPI Strip -->
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <div class="surface-card p-4 sm:p-5">
@@ -372,7 +442,172 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 2: DISTRIBUTABLE GROUPS & FLOOR RATES ==================== -->
+      <!-- ==================== TAB 2: SELF-SERVICE APPLICATIONS ==================== -->
+      <section v-show="activeTab === 'applications'" class="space-y-4" data-testid="admin-panel-applications">
+        <div class="surface-card overflow-hidden">
+          <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
+            <SearchInput
+              v-model="applicationsQuery.search"
+              class="min-w-0 flex-1"
+              :placeholder="t('admin.subsites.applications.searchPlaceholder')"
+              data-testid="admin-applications-search"
+              @search="handleApplicationsSearch"
+            />
+            <div class="w-full sm:w-44">
+              <Select
+                v-model="applicationsQuery.status"
+                size="sm"
+                :options="applicationStatusFilterOptions"
+                :searchable="false"
+                data-testid="admin-applications-status-filter"
+                @update:model-value="handleApplicationsSearch"
+              />
+            </div>
+            <UButton
+              color="neutral"
+              variant="outline"
+              class="shrink-0 justify-center"
+              :label="t('common.search')"
+              @click="handleApplicationsSearch"
+            />
+          </div>
+
+          <div class="max-md:p-3">
+            <DataTable
+              :columns="applicationsColumns"
+              :data="applications"
+              :loading="applicationsLoading"
+              row-key="id"
+            >
+              <template #cell-applicant="{ row }">
+                <div class="min-w-0 max-w-40 whitespace-normal break-words">
+                  <div class="truncate text-highlighted" :title="row.user_email || t('admin.subsites.ownerUserFallback', { id: row.user_id })">
+                    {{ row.user_email || t('admin.subsites.ownerUserFallback', { id: row.user_id }) }}
+                  </div>
+                  <div class="truncate text-xs text-muted">{{ row.user_username || '—' }} · #{{ row.user_id }}</div>
+                </div>
+              </template>
+
+              <template #cell-site_name="{ row }">
+                <div class="min-w-0 max-w-36 whitespace-normal break-words">
+                  <div class="font-semibold text-highlighted wrap-anywhere">{{ row.site_name }}</div>
+                  <div class="font-mono text-xs tabular-nums text-muted">#{{ row.id }}</div>
+                </div>
+              </template>
+
+              <template #cell-apply_reason="{ row }">
+                <div class="min-w-0 max-w-52 space-y-1 whitespace-normal break-words">
+                  <p class="line-clamp-2 text-xs leading-relaxed text-default wrap-anywhere">{{ row.apply_reason }}</p>
+                  <button
+                    type="button"
+                    class="text-xs font-medium text-primary hover:underline"
+                    :data-testid="`view-application-${row.id}`"
+                    @click="applicationDetailTarget = row"
+                  >
+                    {{ t('admin.subsites.applications.inspectDetail') }}
+                  </button>
+                </div>
+              </template>
+
+              <template #cell-qualification="{ row }">
+                <div class="space-y-1 whitespace-normal break-words text-xs">
+                  <div class="flex flex-wrap items-center gap-1">
+                    <UBadge
+                      :color="row.qualification_type === 'cumulative_recharge' ? 'success' : 'primary'"
+                      variant="subtle"
+                      size="xs"
+                    >
+                      {{
+                        row.qualification_type === 'cumulative_recharge'
+                          ? t('subsiteApply.qualification.cumulative_recharge')
+                          : t('subsiteApply.qualification.balance_fee')
+                      }}
+                    </UBadge>
+                    <span v-if="row.fee_amount > 0" class="font-semibold tabular-nums text-highlighted">
+                      {{ formatSubsiteCny(row.fee_amount) }}
+                    </span>
+                    <UBadge v-if="row.fee_refunded_at" color="success" variant="outline" size="xs">
+                      {{ t('admin.subsites.applications.refundedBadge') }}
+                    </UBadge>
+                  </div>
+                  <div class="tabular-nums text-muted">
+                    {{
+                      t('admin.subsites.applications.rechargeSnapshot', {
+                        recharged: formatSubsiteCny(row.total_recharged_snapshot),
+                        threshold: formatSubsiteCny(row.threshold_snapshot),
+                      })
+                    }}
+                  </div>
+                </div>
+              </template>
+
+              <template #cell-status="{ row }">
+                <UBadge :color="subsiteApplicationStatusColor(row.status)" variant="subtle" size="sm">
+                  {{ t(`subsiteApply.status.${row.status}`) }}
+                </UBadge>
+              </template>
+
+              <template #cell-created_at="{ row }">
+                <span class="block whitespace-normal text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
+              </template>
+
+              <template #cell-actions="{ row }">
+                <div class="flex items-center justify-end gap-0.5">
+                  <AdminRowAction
+                    :label="t('common.view')"
+                    icon="eye"
+                    tone="neutral"
+                    :data-testid="`detail-application-${row.id}`"
+                    @click="applicationDetailTarget = row"
+                  />
+                  <AdminRowAction
+                    v-if="row.status === 'pending'"
+                    :label="t('admin.subsites.applications.actions.approve')"
+                    icon="checkCircle"
+                    tone="success"
+                    :disabled="applicationActionBusyId === row.id"
+                    :data-testid="`approve-application-${row.id}`"
+                    @click="openApproveApplicationDialog(row)"
+                  />
+                  <AdminRowAction
+                    v-if="row.status === 'pending'"
+                    :label="t('admin.subsites.applications.actions.reject')"
+                    icon="xCircle"
+                    tone="danger"
+                    :disabled="applicationActionBusyId === row.id"
+                    :data-testid="`reject-application-${row.id}`"
+                    @click="openRejectOrCloseApplicationDialog(row, 'reject')"
+                  />
+                  <AdminRowAction
+                    v-if="row.status === 'pending'"
+                    :label="t('admin.subsites.applications.actions.close')"
+                    icon="ban"
+                    tone="warning"
+                    :disabled="applicationActionBusyId === row.id"
+                    :data-testid="`close-application-${row.id}`"
+                    @click="openRejectOrCloseApplicationDialog(row, 'close')"
+                  />
+                </div>
+              </template>
+
+              <template #empty>
+                <EmptyState icon="i-lucide-file-check-2" :title="t('admin.subsites.applications.empty')" />
+              </template>
+            </DataTable>
+          </div>
+
+          <Pagination
+            v-if="applicationsTotal > 0"
+            :page="applicationsQuery.page"
+            :total="applicationsTotal"
+            :page-size="applicationsQuery.page_size"
+            @update:page="handleApplicationsPageChange"
+            @update:pageSize="handleApplicationsPageSizeChange"
+          />
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: DISTRIBUTABLE GROUPS & FLOOR RATES ==================== -->
       <section v-show="activeTab === 'groups'" class="space-y-4" data-testid="admin-panel-groups">
         <UAlert color="primary" variant="subtle" icon="i-lucide-layers" :title="t('admin.subsites.groups.description')" />
 
@@ -604,7 +839,7 @@
               row-key="id"
             >
               <template #cell-created_at="{ row }">
-                <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
+                <span class="block whitespace-normal text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
               </template>
 
               <template #cell-subsite="{ row }">
@@ -701,7 +936,7 @@
               row-key="id"
             >
               <template #cell-created_at="{ row }">
-                <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
+                <span class="block whitespace-normal text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
               </template>
 
               <template #cell-subsite="{ row }">
@@ -1173,6 +1408,197 @@
       @confirm="confirmBatchDistributableGroups"
       @cancel="pendingBatchGroupsConfirm = null"
     />
+
+    <!-- Application Detail Dialog -->
+    <BaseDialog
+      :show="Boolean(applicationDetailTarget)"
+      width="normal"
+      :title="applicationDetailTarget ? t('admin.subsites.applications.detailDialog.title', { name: applicationDetailTarget.site_name }) : ''"
+      @close="applicationDetailTarget = null"
+    >
+      <div v-if="applicationDetailTarget" class="space-y-4 text-sm" data-testid="application-detail-dialog">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div class="rounded-xl border border-default bg-muted/30 p-3">
+            <p class="text-xs text-muted">{{ t('admin.subsites.applications.columns.applicant') }}</p>
+            <p class="mt-1 font-medium text-highlighted wrap-anywhere">
+              {{ applicationDetailTarget.user_email || t('admin.subsites.ownerUserFallback', { id: applicationDetailTarget.user_id }) }}
+            </p>
+            <p class="text-xs text-muted">{{ applicationDetailTarget.user_username || '—' }} · #{{ applicationDetailTarget.user_id }}</p>
+          </div>
+          <div class="rounded-xl border border-default bg-muted/30 p-3">
+            <p class="text-xs text-muted">{{ t('admin.subsites.applications.columns.qualification') }}</p>
+            <div class="mt-1 flex flex-wrap items-center gap-1.5">
+              <UBadge
+                :color="applicationDetailTarget.qualification_type === 'cumulative_recharge' ? 'success' : 'primary'"
+                variant="subtle"
+                size="xs"
+              >
+                {{
+                  applicationDetailTarget.qualification_type === 'cumulative_recharge'
+                    ? t('subsiteApply.qualification.cumulative_recharge')
+                    : t('subsiteApply.qualification.balance_fee')
+                }}
+              </UBadge>
+              <span class="font-semibold tabular-nums text-highlighted">
+                {{ formatSubsiteCny(applicationDetailTarget.fee_amount) }}
+              </span>
+              <UBadge v-if="applicationDetailTarget.fee_refunded_at" color="success" variant="outline" size="xs">
+                {{ t('admin.subsites.applications.refundedBadge') }}
+              </UBadge>
+            </div>
+            <p class="mt-1 text-xs tabular-nums text-muted">
+              {{
+                t('admin.subsites.applications.rechargeSnapshot', {
+                  recharged: formatSubsiteCny(applicationDetailTarget.total_recharged_snapshot),
+                  threshold: formatSubsiteCny(applicationDetailTarget.threshold_snapshot),
+                })
+              }}
+            </p>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-default bg-muted/20 p-3.5">
+          <p class="text-xs font-medium text-muted">{{ t('admin.subsites.applications.columns.reason') }}</p>
+          <p class="mt-1.5 whitespace-pre-wrap leading-relaxed text-default wrap-anywhere">
+            {{ applicationDetailTarget.apply_reason }}
+          </p>
+        </div>
+
+        <div v-if="applicationDetailTarget.review_note" class="rounded-xl border border-default bg-muted/30 p-3.5">
+          <p class="text-xs font-medium text-muted">{{ t('admin.subsites.applications.detailDialog.reviewNote') }}</p>
+          <p class="mt-1 whitespace-pre-wrap text-default wrap-anywhere">{{ applicationDetailTarget.review_note }}</p>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.close')" @click="applicationDetailTarget = null" />
+          <template v-if="applicationDetailTarget?.status === 'pending'">
+            <UButton
+              color="error"
+              variant="soft"
+              :label="t('admin.subsites.applications.actions.reject')"
+              @click="openRejectFromDetail('reject')"
+            />
+            <UButton
+              color="warning"
+              variant="soft"
+              :label="t('admin.subsites.applications.actions.close')"
+              @click="openRejectFromDetail('close')"
+            />
+            <UButton
+              color="primary"
+              :label="t('admin.subsites.applications.actions.approve')"
+              @click="openApproveFromDetail"
+            />
+          </template>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Approve Application Dialog -->
+    <BaseDialog
+      :show="Boolean(approveAppTarget)"
+      width="normal"
+      :title="approveAppTarget ? t('admin.subsites.applications.approveDialog.title', { name: approveAppTarget.site_name }) : ''"
+      @close="approveAppTarget = null"
+    >
+      <form v-if="approveAppTarget" id="admin-approve-application-form" class="space-y-4" @submit.prevent="handleApproveApplication">
+        <div class="rounded-xl border border-default bg-muted/30 p-3.5 text-sm">
+          <p class="text-xs text-muted">{{ t('admin.subsites.applications.columns.applicant') }}: {{ approveAppTarget.user_email || `#${approveAppTarget.user_id}` }}</p>
+          <p class="mt-2 whitespace-pre-wrap text-default wrap-anywhere">{{ approveAppTarget.apply_reason }}</p>
+        </div>
+        <UFormField :label="t('admin.subsites.applications.approveDialog.noteLabel')">
+          <UTextarea
+            v-model.trim="approveAppNote"
+            :rows="2"
+            class="w-full"
+            maxlength="500"
+            :placeholder="t('admin.subsites.applications.approveDialog.notePlaceholder')"
+            data-testid="approve-application-note-input"
+          />
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="approveAppTarget = null" />
+          <UButton
+            type="submit"
+            form="admin-approve-application-form"
+            color="primary"
+            :loading="applicationActionBusyId === approveAppTarget?.id"
+            :label="t('admin.subsites.applications.approveDialog.confirm')"
+            data-testid="approve-application-confirm-btn"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Reject / Close Application Dialog -->
+    <BaseDialog
+      :show="Boolean(rejectOrCloseTarget)"
+      width="normal"
+      :title="
+        rejectOrCloseTarget
+          ? rejectOrCloseTarget.mode === 'reject'
+            ? t('admin.subsites.applications.rejectDialog.title', { name: rejectOrCloseTarget.app.site_name })
+            : t('admin.subsites.applications.closeDialog.title', { name: rejectOrCloseTarget.app.site_name })
+          : ''
+      "
+      @close="rejectOrCloseTarget = null"
+    >
+      <form
+        v-if="rejectOrCloseTarget"
+        id="admin-review-application-form"
+        class="space-y-4"
+        @submit.prevent="handleRejectOrCloseApplication"
+      >
+        <UAlert
+          v-if="rejectOrCloseTarget.app.fee_amount > 0"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-rotate-ccw"
+          :title="
+            t('admin.subsites.applications.refundNotice', {
+              fee: formatSubsiteCny(rejectOrCloseTarget.app.fee_amount),
+            })
+          "
+          data-testid="application-refund-notice"
+        />
+        <div class="rounded-xl border border-default bg-muted/30 p-3.5 text-sm">
+          <p class="text-xs text-muted">{{ t('admin.subsites.applications.columns.reason') }}</p>
+          <p class="mt-1 whitespace-pre-wrap text-default wrap-anywhere">{{ rejectOrCloseTarget.app.apply_reason }}</p>
+        </div>
+        <UFormField :label="t('admin.subsites.applications.reviewReasonLabel')" required>
+          <UTextarea
+            v-model.trim="reviewAppReason"
+            :rows="3"
+            class="w-full"
+            maxlength="500"
+            required
+            :placeholder="t('admin.subsites.applications.reviewReasonPlaceholder')"
+            data-testid="review-application-reason-input"
+          />
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="rejectOrCloseTarget = null" />
+          <UButton
+            type="submit"
+            form="admin-review-application-form"
+            :color="rejectOrCloseTarget?.mode === 'reject' ? 'error' : 'warning'"
+            :loading="applicationActionBusyId === rejectOrCloseTarget?.app.id"
+            :disabled="!reviewAppReason.trim()"
+            :label="
+              rejectOrCloseTarget?.mode === 'reject'
+                ? t('admin.subsites.applications.rejectDialog.confirm')
+                : t('admin.subsites.applications.closeDialog.confirm')
+            "
+            data-testid="review-application-confirm-btn"
+          />
+        </div>
+      </template>
+    </BaseDialog>
   </AppLayout>
 </template>
 
@@ -1209,13 +1635,16 @@ import type {
   SubsiteDomain,
   SubsiteRebateMode,
 } from '@/api/subsiteAdmin'
+import type { SubsiteApplication } from '@/api/subsiteApplication'
 import {
   extractSubsiteErrorMessage,
+  formatSubsiteCny,
   formatSubsiteDateTime,
   formatSubsiteDomainCertError,
   formatSubsiteRate,
   formatSubsiteUsd,
   normalizeAndValidateSubsiteDomain,
+  subsiteApplicationStatusColor,
   subsiteCertStatusColor,
   subsiteCommissionStatusColor,
   subsiteDomainStatusColor,
@@ -1225,7 +1654,7 @@ import {
   toGroupPlatform,
 } from '@/utils/subsiteFormat'
 
-type AdminTab = 'subsites' | 'groups' | 'ledger' | 'audit'
+type AdminTab = 'subsites' | 'applications' | 'groups' | 'ledger' | 'audit'
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
@@ -1256,9 +1685,18 @@ const refreshing = ref(false)
 
 const tabItems = computed(() => [
   { label: t('admin.subsites.tabs.subsites'), value: 'subsites', icon: 'i-lucide-network' },
+  { label: t('admin.subsites.tabs.applications'), value: 'applications', icon: 'i-lucide-file-check-2' },
   { label: t('admin.subsites.tabs.groups'), value: 'groups', icon: 'i-lucide-layers' },
   { label: t('admin.subsites.tabs.ledger'), value: 'ledger', icon: 'i-lucide-book-open-text' },
   { label: t('admin.subsites.tabs.audit'), value: 'audit', icon: 'i-lucide-scroll-text' },
+])
+
+const applicationStatusFilterOptions = computed(() => [
+  { value: '', label: t('admin.subsites.filters.statusAll') },
+  { value: 'pending', label: t('subsiteApply.status.pending') },
+  { value: 'approved', label: t('subsiteApply.status.approved') },
+  { value: 'rejected', label: t('subsiteApply.status.rejected') },
+  { value: 'closed', label: t('subsiteApply.status.closed') },
 ])
 
 const subsiteStatusFilterOptions = computed(() => [
@@ -1310,6 +1748,16 @@ const subsitesColumns = computed<Column[]>(() => [
   { key: 'actions', label: t('admin.subsites.columns.actions'), class: 'text-right' },
 ])
 
+const applicationsColumns = computed<Column[]>(() => [
+  { key: 'applicant', label: t('admin.subsites.applications.columns.applicant') },
+  { key: 'site_name', label: t('admin.subsites.applications.columns.siteName') },
+  { key: 'apply_reason', label: t('admin.subsites.applications.columns.reason') },
+  { key: 'qualification', label: t('admin.subsites.applications.columns.qualification') },
+  { key: 'status', label: t('admin.subsites.applications.columns.status') },
+  { key: 'created_at', label: t('admin.subsites.applications.columns.createdAt') },
+  { key: 'actions', label: t('admin.subsites.columns.actions'), class: 'text-right' },
+])
+
 const distributableGroupColumns = computed<Column[]>(() => [
   { key: 'group', label: t('admin.subsites.groups.columns.group') },
   { key: 'platform', label: t('admin.subsites.groups.columns.platform') },
@@ -1347,6 +1795,7 @@ const cnameConfigLoaded = ref(false)
 const cnameGuideOpen = ref(false)
 const confirmClearCnameOpen = ref(false)
 const savingCnameConfig = ref(false)
+const savingSelfApplyConfig = ref(false)
 const cnameTargetInput = ref('')
 const cnameConfig = reactive<AdminSubsiteConfig>({
   cname_target: '',
@@ -1354,7 +1803,32 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   env_cname_target: '',
   awaiting_domains_count: undefined,
   edge_secret_configured: undefined,
+  self_apply_enabled: true,
+  min_total_recharged: 1000,
+  balance_fee: 188,
 })
+
+const selfApplyForm = reactive({
+  self_apply_enabled: true,
+  min_total_recharged: '1000',
+  balance_fee: '188',
+})
+
+function syncSelfApplyState(cfg: AdminSubsiteConfig) {
+  const enabled = typeof cfg.self_apply_enabled === 'boolean' ? cfg.self_apply_enabled : true
+  const minRecharged = typeof cfg.min_total_recharged === 'number' && Number.isFinite(cfg.min_total_recharged)
+    ? cfg.min_total_recharged
+    : 1000
+  const fee = typeof cfg.balance_fee === 'number' && Number.isFinite(cfg.balance_fee)
+    ? cfg.balance_fee
+    : 188
+  cnameConfig.self_apply_enabled = enabled
+  cnameConfig.min_total_recharged = minRecharged
+  cnameConfig.balance_fee = fee
+  selfApplyForm.self_apply_enabled = enabled
+  selfApplyForm.min_total_recharged = String(minRecharged)
+  selfApplyForm.balance_fee = String(fee)
+}
 
 async function loadSubsiteConfig() {
   try {
@@ -1367,10 +1841,42 @@ async function loadSubsiteConfig() {
     cnameConfig.edge_secret_configured =
       typeof cfg.edge_secret_configured === 'boolean' ? cfg.edge_secret_configured : undefined
     cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
+    syncSelfApplyState(cfg)
     cnameConfigLoaded.value = true
   } catch (error) {
     // Do NOT mark cnameConfigLoaded = true on failure; avoids flashing a false-positive unset warning banner.
     appStore.showError(extractSubsiteErrorMessage(error, t('admin.subsites.cnameConfig.loadError'), t))
+  }
+}
+
+async function handleSaveSelfApplyConfig() {
+  const minRecharged = Number(String(selfApplyForm.min_total_recharged ?? '').trim())
+  const fee = Number(String(selfApplyForm.balance_fee ?? '').trim())
+  if (
+    !Number.isFinite(minRecharged) ||
+    minRecharged < 0 ||
+    minRecharged > 1e9 ||
+    !Number.isFinite(fee) ||
+    fee < 0 ||
+    fee > 1e9
+  ) {
+    appStore.showError(t('admin.subsites.selfApplyConfig.validationError'))
+    return
+  }
+  savingSelfApplyConfig.value = true
+  try {
+    const cfg = await subsitesAPI.updateConfig({
+      self_apply_enabled: selfApplyForm.self_apply_enabled,
+      min_total_recharged: minRecharged,
+      balance_fee: fee,
+    })
+    syncSelfApplyState(cfg)
+    appStore.showSuccess(t('admin.subsites.selfApplyConfig.saveSuccess'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingSelfApplyConfig.value = false
   }
 }
 
@@ -2318,10 +2824,125 @@ function handleAuditPageSizeChange(pageSize: number) {
   void loadAuditLogs()
 }
 
+// ==================== Tab 2: Self-Service Applications ====================
+const applications = ref<SubsiteApplication[]>([])
+const applicationsTotal = ref(0)
+const applicationsLoading = ref(false)
+const applicationsLoaded = ref(false)
+const applicationActionBusyId = ref<number | null>(null)
+const applicationsQuery = reactive({ page: 1, page_size: 20, status: '', search: '' })
+const applicationDetailTarget = ref<SubsiteApplication | null>(null)
+const approveAppTarget = ref<SubsiteApplication | null>(null)
+const approveAppNote = ref('')
+const rejectOrCloseTarget = ref<{ app: SubsiteApplication; mode: 'reject' | 'close' } | null>(null)
+const reviewAppReason = ref('')
+
+async function loadApplications() {
+  applicationsLoading.value = true
+  try {
+    const search = applicationsQuery.search.trim()
+    const res = await subsitesAPI.listApplications({
+      page: applicationsQuery.page,
+      page_size: applicationsQuery.page_size,
+      ...(applicationsQuery.status ? { status: applicationsQuery.status } : {}),
+      ...(search ? { search } : {}),
+    })
+    applications.value = res.items || []
+    applicationsTotal.value = res.total ?? applications.value.length
+    applicationsLoaded.value = true
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    applicationsLoading.value = false
+  }
+}
+
+function handleApplicationsSearch() {
+  applicationsQuery.page = 1
+  void loadApplications()
+}
+
+function handleApplicationsPageChange(page: number) {
+  applicationsQuery.page = page
+  void loadApplications()
+}
+
+function handleApplicationsPageSizeChange(pageSize: number) {
+  applicationsQuery.page_size = pageSize
+  applicationsQuery.page = 1
+  void loadApplications()
+}
+
+function openApproveApplicationDialog(app: SubsiteApplication) {
+  approveAppTarget.value = app
+  approveAppNote.value = ''
+}
+
+function openRejectOrCloseApplicationDialog(app: SubsiteApplication, mode: 'reject' | 'close') {
+  rejectOrCloseTarget.value = { app, mode }
+  reviewAppReason.value = ''
+}
+
+function openApproveFromDetail() {
+  if (!applicationDetailTarget.value) return
+  const target = applicationDetailTarget.value
+  applicationDetailTarget.value = null
+  openApproveApplicationDialog(target)
+}
+
+function openRejectFromDetail(mode: 'reject' | 'close') {
+  if (!applicationDetailTarget.value) return
+  const target = applicationDetailTarget.value
+  applicationDetailTarget.value = null
+  openRejectOrCloseApplicationDialog(target, mode)
+}
+
+async function handleApproveApplication() {
+  if (!approveAppTarget.value) return
+  const id = approveAppTarget.value.id
+  applicationActionBusyId.value = id
+  try {
+    const note = approveAppNote.value.trim()
+    await subsitesAPI.approveApplication(id, note ? { note } : {})
+    approveAppTarget.value = null
+    appStore.showSuccess(t('admin.subsites.applications.approveSuccess'))
+    await Promise.all([loadApplications(), loadSubsites()])
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    applicationActionBusyId.value = null
+  }
+}
+
+async function handleRejectOrCloseApplication() {
+  if (!rejectOrCloseTarget.value || !reviewAppReason.value.trim()) return
+  const { app, mode } = rejectOrCloseTarget.value
+  const reason = reviewAppReason.value.trim()
+  applicationActionBusyId.value = app.id
+  try {
+    if (mode === 'reject') {
+      await subsitesAPI.rejectApplication(app.id, { reason })
+      appStore.showSuccess(t('admin.subsites.applications.rejectSuccess'))
+    } else {
+      await subsitesAPI.closeApplication(app.id, { reason })
+      appStore.showSuccess(t('admin.subsites.applications.closeSuccess'))
+    }
+    rejectOrCloseTarget.value = null
+    await loadApplications()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    applicationActionBusyId.value = null
+  }
+}
+
 async function refreshActiveTab() {
   refreshing.value = true
   try {
     if (activeTab.value === 'subsites') await Promise.all([loadSubsiteConfig(), loadSubsites()])
+    else if (activeTab.value === 'applications') await loadApplications()
     else if (activeTab.value === 'groups') await loadDistributableGroups()
     else if (activeTab.value === 'ledger') await loadLedger()
     else if (activeTab.value === 'audit') await loadAuditLogs()
@@ -2331,7 +2952,8 @@ async function refreshActiveTab() {
 }
 
 watch(activeTab, (tab) => {
-  if (tab === 'groups' && !groupsLoaded.value) void loadDistributableGroups()
+  if (tab === 'applications' && !applicationsLoaded.value) void loadApplications()
+  else if (tab === 'groups' && !groupsLoaded.value) void loadDistributableGroups()
   else if (tab === 'ledger' && !ledgerLoaded.value) void loadLedger()
   else if (tab === 'audit' && !auditLoaded.value) void loadAuditLogs()
 })

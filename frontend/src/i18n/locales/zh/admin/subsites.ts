@@ -4,9 +4,20 @@ export default {
     description: '分站审核、域名接入、分销底价与分润总账',
     tabs: {
       subsites: '分站与域名',
+      applications: '开通申请',
       groups: '分销分组',
       ledger: '分润总账',
       audit: '操作审计'
+    },
+    selfApplyConfig: {
+      title: '自助开通申请门槛配置',
+      description: '配置主站用户自助申请开通分站的开关及「累充免开通费 / 余额付费开通」二选一门槛。',
+      enabledLabel: '允许主站自助申请',
+      minTotalRechargedLabel: '累充免开通费门槛 (¥)',
+      balanceFeeLabel: '未达标余额开通费 (¥)',
+      save: '保存门槛配置',
+      saveSuccess: '自助开通配置已更新',
+      validationError: '累充门槛与余额开通费须为 0 至 1000000000 之间的有效数字'
     },
     cnameConfig: {
       title: '接入 CNAME 目标',
@@ -201,7 +212,7 @@ export default {
         thawAt: '解冻时间'
       }
     },
-    audit: {
+      audit: {
       empty: '暂无审计日志',
       columns: {
         time: '时间',
@@ -211,6 +222,50 @@ export default {
         target: '对象',
         ip: 'IP',
         detail: '详情'
+      }
+    },
+    applications: {
+      empty: '暂无分站开通申请记录',
+      searchPlaceholder: '搜索站名、申请理由、用户邮箱或用户名...',
+      inspectDetail: '查看详情',
+      refundedBadge: '已退费',
+      rechargeSnapshot: '累充 {recharged} / 门槛 {threshold}',
+      refundNotice: '驳回或关闭后将原子全额退回开通费 {fee} 至申请人余额。',
+      reviewReasonLabel: '审核原因（必填）',
+      reviewReasonPlaceholder: '请填写驳回或关闭理由（用户可见）',
+      approveSuccess: '申请已审核通过并开通分站',
+      rejectSuccess: '申请已驳回',
+      closeSuccess: '申请已关闭',
+      columns: {
+        applicant: '申请人',
+        siteName: '分站名称',
+        reason: '申请理由',
+        qualification: '资格与费用',
+        status: '状态',
+        createdAt: '提交时间'
+      },
+      actions: {
+        approve: '通过开通',
+        reject: '驳回',
+        close: '关闭'
+      },
+      detailDialog: {
+        title: '申请详情：{name}',
+        reviewNote: '审核说明'
+      },
+      approveDialog: {
+        title: '通过开通：{name}',
+        noteLabel: '审核备注（可选）',
+        notePlaceholder: '可填写欢迎说明或内部备注',
+        confirm: '确认通过并开通'
+      },
+      rejectDialog: {
+        title: '驳回申请：{name}',
+        confirm: '确认驳回'
+      },
+      closeDialog: {
+        title: '关闭申请：{name}',
+        confirm: '确认关闭'
       }
     }
   }

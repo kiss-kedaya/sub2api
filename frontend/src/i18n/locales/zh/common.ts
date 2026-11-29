@@ -194,6 +194,8 @@ export default {
     affiliateRebateRecords: '返利记录',
     affiliateTransferRecords: '提取记录',
     subsiteAdmin: '分站后台',
+    openSubsite: '开通分站',
+    subsitePendingBadge: '待审核',
     subsiteManagement: '分站管理',
     profile: '个人资料',
     users: '用户管理',
