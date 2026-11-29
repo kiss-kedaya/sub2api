@@ -208,10 +208,7 @@ type Group struct {
 	AudioSttPricePerHour         *float64 `json:"audio_stt_price_per_hour"`
 
 	// Claude Code 客户端限制
-	ClaudeCodeOnly  bool   `json:"claude_code_only"`
-	FallbackGroupID *int64 `json:"fallback_group_id"`
-	// 无效请求兜底分组
-	FallbackGroupIDOnInvalidRequest *int64 `json:"fallback_group_id_on_invalid_request"`
+	ClaudeCodeOnly bool `json:"claude_code_only"`
 
 	// OpenAI Messages 调度开关（用户侧需要此字段判断是否展示 Claude Code 教程）
 	AllowMessagesDispatch bool `json:"allow_messages_dispatch"`
@@ -220,18 +217,12 @@ type Group struct {
 	// OpenAI Live 接口开关
 	AllowLive bool `json:"allow_live"`
 
-	// 账号过滤控制（仅 OpenAI/Antigravity 平台有效）
-	RequireOAuthOnly  bool `json:"require_oauth_only"`
-	RequirePrivacySet bool `json:"require_privacy_set"`
-
 	// RPMLimit 分组级每分钟请求数上限（0 = 不限制），设置后覆盖用户级 rpm_limit。
 	RPMLimit int `json:"rpm_limit"`
 	// MaxReasoningEffort Anthropic/OpenAI 请求的推理强度上限，空字符串表示不限制。
 	MaxReasoningEffort string `json:"max_reasoning_effort"`
 	// MaxReasoningEffortOverLimit 超过上限时的访问控制：downgrade（默认）或 deny。
 	MaxReasoningEffortOverLimit string `json:"max_reasoning_effort_over_limit"`
-	// ReasoningEffortMappings Anthropic/OpenAI 推理强度映射，可按模型精确名、前缀或后缀限定。
-	ReasoningEffortMappings []domain.ReasoningEffortMapping `json:"reasoning_effort_mappings"`
 
 	// Display hints for the viewer, filled only by GET /groups/available. They
 	// never affect pricing. recent_rate_change is the latest base rate edit of
@@ -259,6 +250,12 @@ type GroupRecentRateChange struct {
 // 注意：普通用户接口不得返回 model_routing/account_count/account_groups 等内部信息。
 type AdminGroup struct {
 	Group
+	// 内部故障转移与账号过滤调度策略（仅管理端可见，不下发到普通用户分组目录）。
+	FallbackGroupID                 *int64                          `json:"fallback_group_id"`
+	FallbackGroupIDOnInvalidRequest *int64                          `json:"fallback_group_id_on_invalid_request"`
+	RequireOAuthOnly                bool                            `json:"require_oauth_only"`
+	RequirePrivacySet               bool                            `json:"require_privacy_set"`
+	ReasoningEffortMappings         []domain.ReasoningEffortMapping `json:"reasoning_effort_mappings"`
 	// ReturnRequestedModel controls response model metadata for this group.
 	ReturnRequestedModel bool `json:"return_requested_model"`
 	// SaveResponseMsgID controls persisting Claude/Anthropic response message IDs on usage logs.
@@ -715,12 +712,11 @@ type BatchUpdateRedeemCodesRequest struct {
 	Fields BatchUpdateRedeemCodeFields `json:"fields" binding:"required"`
 }
 
-// UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。
+// UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段与上游账号 ID）。
 type UsageLog struct {
 	ID        int64  `json:"id"`
 	UserID    int64  `json:"user_id"`
 	APIKeyID  int64  `json:"api_key_id"`
-	AccountID int64  `json:"account_id"`
 	RequestID string `json:"request_id"`
 	// ResponseRequestID is the final X-Request-Id response header returned to the client.
 	ResponseRequestID *string `json:"response_request_id,omitempty"`
@@ -852,9 +848,12 @@ type UsageSubscriptionSummary struct {
 	Status  string `json:"status"`
 }
 
-// AdminUsageLog 是管理员接口使用的 usage log DTO（包含管理员字段）。
+// AdminUsageLog 是管理员接口使用的 usage log DTO（包含管理员字段与上游账号 ID）。
 type AdminUsageLog struct {
 	UsageLog
+
+	// AccountID 上游调度账号 ID（仅管理员/观察者可见，普通用户接口不暴露号池结构）。
+	AccountID int64 `json:"account_id"`
 
 	// UpstreamModel is the actual model sent to the upstream provider after mapping.
 	// Omitted when no mapping was applied (requested model was used as-is).

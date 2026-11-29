@@ -70,6 +70,11 @@ func jwtAuthWithPersonalKey(
 	personalKeyGuard personalAPIKeyInvalidAttemptGuard,
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 若同时携带互不相同的 X-API-Key (uak_) 与 Authorization 凭据，直接拒绝避免静默身份遮蔽。
+		if hasConflictingPersonalAPIKeyHeaders(c) {
+			AbortWithError(c, 401, "CONFLICTING_AUTH_HEADERS", "Conflicting authentication credentials in X-API-Key and Authorization headers")
+			return
+		}
 		// 优先识别用户个人接口密钥（X-API-Key: uak_... 或 Authorization: Bearer uak_...），
 		// 走 SHA-256 哈希鉴权 + IP 无效尝试防爆破，免浏览器会话指纹绑定。
 		if rawKey, isPersonal := extractPersonalAPIKeyFromRequest(c); isPersonal {

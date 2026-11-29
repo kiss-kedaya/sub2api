@@ -9,12 +9,12 @@ import (
 func TestObserverUsageCannotSerializeCustomerOrUpstreamSecrets(t *testing.T) {
 	secret := "fixture-private-personal-value"
 	groupID := int64(4)
-	log := AdminUsageLog{UsageLog: UsageLog{ID: 99, UserID: 2, APIKeyID: 3, AccountID: 4, GroupID: &groupID,
+	log := AdminUsageLog{UsageLog: UsageLog{ID: 99, UserID: 2, APIKeyID: 3, GroupID: &groupID,
 		Model: "public-model", InputTokens: 123, ActualCost: 1.25, UserAgent: &secret, IPAddress: &secret, SessionID: &secret, RequestID: secret,
 		User:   &User{ID: 2, Email: secret, Username: secret, Balance: 500},
 		APIKey: &APIKey{ID: 3, Name: secret, KeyMasked: secret},
 		Group:  &Group{ID: 4, Name: secret},
-	}, IPAddress: &secret, Account: &AccountSummary{ID: 4, Name: secret}, UpstreamRequestID: &secret, ModelMappingChain: &secret}
+	}, AccountID: 4, IPAddress: &secret, Account: &AccountSummary{ID: 4, Name: secret}, UpstreamRequestID: &secret, ModelMappingChain: &secret}
 	encoded, err := json.Marshal(UsageLogForObserver(log))
 	if err != nil {
 		t.Fatal(err)

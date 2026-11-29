@@ -24,11 +24,11 @@ func TestUsageLogFromInflightDisplayAndAccountPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), row.AccountName) || strings.Contains(string(encoded), `"account":`) {
+	if strings.Contains(string(encoded), row.AccountName) || strings.Contains(string(encoded), `"account":`) || strings.Contains(string(encoded), `"account_id":`) {
 		t.Fatalf("user response exposes upstream details: %s", encoded)
 	}
 	admin := AdminUsageLogFromInflight(row, now)
-	if admin.Account == nil || admin.Account.ID != 8 || admin.Account.Name != row.AccountName {
+	if admin.AccountID != 8 || admin.Account == nil || admin.Account.ID != 8 || admin.Account.Name != row.AccountName {
 		t.Fatalf("admin inflight account missing: %+v", admin.Account)
 	}
 	observer, err := json.Marshal(UsageLogForObserver(admin))

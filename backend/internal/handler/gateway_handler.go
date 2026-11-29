@@ -1970,7 +1970,22 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 	}
 	if statsCtx.Err() == nil && h.usageService != nil {
 		if stats, err := h.usageService.GetAPIKeyModelStats(statsCtx, apiKey.ID, startTime, endTime); err == nil && len(stats) > 0 {
-			modelStats = stats
+			// Project to userModelStat so internal upstream AccountCost is never exposed via /v1/usage.
+			projected := make([]userModelStat, 0, len(stats))
+			for _, st := range stats {
+				projected = append(projected, userModelStat{
+					Model:               st.Model,
+					Requests:            st.Requests,
+					InputTokens:         st.InputTokens,
+					OutputTokens:        st.OutputTokens,
+					CacheCreationTokens: st.CacheCreationTokens,
+					CacheReadTokens:     st.CacheReadTokens,
+					TotalTokens:         st.TotalTokens,
+					Cost:                st.Cost,
+					ActualCost:          st.ActualCost,
+				})
+			}
+			modelStats = projected
 		}
 	}
 
@@ -2081,9 +2096,10 @@ func (h *GatewayHandler) buildAPIKeyDailyUsage(ctx context.Context, userID, apiK
 
 // usageQuotaLimited 处理 quota_limited 模式的响应
 func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, apiKey *service.APIKey, usageData gin.H, dailyUsage any, modelStats any) {
+	isValid := apiKey.Status == service.StatusAPIKeyActive && !apiKey.IsQuotaExhausted() && !apiKey.IsExpired()
 	resp := gin.H{
 		"mode":    "quota_limited",
-		"isValid": apiKey.Status == service.StatusAPIKeyActive || apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.Status == service.StatusAPIKeyExpired,
+		"isValid": isValid,
 		"status":  apiKey.Status,
 	}
 
@@ -2174,11 +2190,15 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
 func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, latestUser *service.User, usageData gin.H, dailyUsage any, modelStats any) {
+	isValid := !apiKey.IsExpired() && !apiKey.IsQuotaExhausted() &&
+		apiKey.Status != service.StatusAPIKeyExpired &&
+		apiKey.Status != service.StatusAPIKeyQuotaExhausted &&
+		(apiKey.Status == "" || apiKey.Status == service.StatusAPIKeyActive)
 	// 订阅模式
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
 		resp := gin.H{
 			"mode":     "unrestricted",
-			"isValid":  true,
+			"isValid":  isValid,
 			"planName": apiKey.Group.Name,
 			"unit":     "USD",
 		}
@@ -2222,7 +2242,7 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 
 	resp := gin.H{
 		"mode":      "unrestricted",
-		"isValid":   true,
+		"isValid":   isValid,
 		"planName":  "钱包余额",
 		"remaining": latestUser.Balance,
 		"unit":      "USD",

@@ -4,28 +4,41 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-// profitControlJSONFields 是分组利润控制的三个 JSON 字段。它们与同响应中的
-// rate_multiplier 相乘即可反推出运营方的上游采购成本上限，属于内部经营信息，
-// 只能出现在管理员 DTO 中。
+// profitControlJSONFields 是分组利润控制与内部调度策略字段，仅能出现在管理员 DTO 中。
 var profitControlJSONFields = []string{
 	"profit_control_enabled",
 	"profit_min_margin",
 	"profit_safety_buffer",
+	"fallback_group_id",
+	"fallback_group_id_on_invalid_request",
+	"require_oauth_only",
+	"require_privacy_set",
+	"reasoning_effort_mappings",
 }
 
 func profitControlServiceGroup() *service.Group {
+	fb1 := int64(11)
+	fb2 := int64(12)
 	return &service.Group{
-		ID:                   7,
-		Name:                 "profit-gated",
-		Platform:             service.PlatformAnthropic,
-		RateMultiplier:       2.0,
-		Status:               service.StatusActive,
-		ProfitControlEnabled: true,
-		ProfitMinMargin:      0.3,
-		ProfitSafetyBuffer:   0.05,
+		ID:                              7,
+		Name:                            "profit-gated",
+		Platform:                        service.PlatformAnthropic,
+		RateMultiplier:                  2.0,
+		Status:                          service.StatusActive,
+		ProfitControlEnabled:            true,
+		ProfitMinMargin:                 0.3,
+		ProfitSafetyBuffer:              0.05,
+		FallbackGroupID:                 &fb1,
+		FallbackGroupIDOnInvalidRequest: &fb2,
+		RequireOAuthOnly:                true,
+		RequirePrivacySet:               true,
+		ReasoningEffortMappings: []domain.ReasoningEffortMapping{
+			{Model: "gpt-5", MatchType: "prefix", From: "high", To: "medium"},
+		},
 	}
 }
 
