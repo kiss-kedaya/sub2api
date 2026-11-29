@@ -171,7 +171,7 @@
                 data-testid="admin-self-apply-min-recharged-input"
               >
                 <template #leading>
-                  <span class="text-xs text-muted">¥</span>
+                  <span class="text-xs text-muted">$</span>
                 </template>
               </UInput>
             </UFormField>
@@ -186,7 +186,7 @@
                 data-testid="admin-self-apply-balance-fee-input"
               >
                 <template #leading>
-                  <span class="text-xs text-muted">¥</span>
+                  <span class="text-xs text-muted">$</span>
                 </template>
               </UInput>
             </UFormField>
@@ -524,7 +524,7 @@
                       }}
                     </UBadge>
                     <span v-if="row.fee_amount > 0" class="font-semibold tabular-nums text-highlighted">
-                      {{ formatSubsiteCny(row.fee_amount) }}
+                      {{ formatSubsiteUsd(row.fee_amount) }}
                     </span>
                     <UBadge v-if="row.fee_refunded_at" color="success" variant="outline" size="xs">
                       {{ t('admin.subsites.applications.refundedBadge') }}
@@ -533,8 +533,8 @@
                   <div class="tabular-nums text-muted">
                     {{
                       t('admin.subsites.applications.rechargeSnapshot', {
-                        recharged: formatSubsiteCny(row.total_recharged_snapshot),
-                        threshold: formatSubsiteCny(row.threshold_snapshot),
+                        recharged: formatSubsiteUsd(row.total_recharged_snapshot),
+                        threshold: formatSubsiteUsd(row.threshold_snapshot),
                       })
                     }}
                   </div>
@@ -1440,7 +1440,7 @@
                 }}
               </UBadge>
               <span class="font-semibold tabular-nums text-highlighted">
-                {{ formatSubsiteCny(applicationDetailTarget.fee_amount) }}
+                {{ formatSubsiteUsd(applicationDetailTarget.fee_amount) }}
               </span>
               <UBadge v-if="applicationDetailTarget.fee_refunded_at" color="success" variant="outline" size="xs">
                 {{ t('admin.subsites.applications.refundedBadge') }}
@@ -1449,8 +1449,8 @@
             <p class="mt-1 text-xs tabular-nums text-muted">
               {{
                 t('admin.subsites.applications.rechargeSnapshot', {
-                  recharged: formatSubsiteCny(applicationDetailTarget.total_recharged_snapshot),
-                  threshold: formatSubsiteCny(applicationDetailTarget.threshold_snapshot),
+                  recharged: formatSubsiteUsd(applicationDetailTarget.total_recharged_snapshot),
+                  threshold: formatSubsiteUsd(applicationDetailTarget.threshold_snapshot),
                 })
               }}
             </p>
@@ -1559,7 +1559,7 @@
           icon="i-lucide-rotate-ccw"
           :title="
             t('admin.subsites.applications.refundNotice', {
-              fee: formatSubsiteCny(rejectOrCloseTarget.app.fee_amount),
+              fee: formatSubsiteUsd(rejectOrCloseTarget.app.fee_amount),
             })
           "
           data-testid="application-refund-notice"
@@ -1638,7 +1638,6 @@ import type {
 import type { SubsiteApplication } from '@/api/subsiteApplication'
 import {
   extractSubsiteErrorMessage,
-  formatSubsiteCny,
   formatSubsiteDateTime,
   formatSubsiteDomainCertError,
   formatSubsiteRate,
@@ -2842,8 +2841,11 @@ const approveAppTarget = ref<SubsiteApplication | null>(null)
 const approveAppNote = ref('')
 const rejectOrCloseTarget = ref<{ app: SubsiteApplication; mode: 'reject' | 'close' } | null>(null)
 const reviewAppReason = ref('')
+let applicationsRequestId = 0
+let applicationReviewOpId = 0
 
 async function loadApplications() {
+  const reqId = ++applicationsRequestId
   applicationsLoading.value = true
   try {
     const search = applicationsQuery.search.trim()
@@ -2853,13 +2855,18 @@ async function loadApplications() {
       ...(applicationsQuery.status ? { status: applicationsQuery.status } : {}),
       ...(search ? { search } : {}),
     })
+    if (reqId !== applicationsRequestId) return
     applications.value = res.items || []
     applicationsTotal.value = res.total ?? applications.value.length
     applicationsLoaded.value = true
   } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    if (reqId === applicationsRequestId) {
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
   } finally {
-    applicationsLoading.value = false
+    if (reqId === applicationsRequestId) {
+      applicationsLoading.value = false
+    }
   }
 }
 
@@ -2905,26 +2912,34 @@ function openRejectFromDetail(mode: 'reject' | 'close') {
 
 async function handleApproveApplication() {
   if (!approveAppTarget.value) return
-  const id = approveAppTarget.value.id
+  const target = approveAppTarget.value
+  const id = target.id
+  const opId = ++applicationReviewOpId
   applicationActionBusyId.value = id
   try {
     const note = approveAppNote.value.trim()
     await subsitesAPI.approveApplication(id, note ? { note } : {})
-    approveAppTarget.value = null
+    if (approveAppTarget.value === target) {
+      approveAppTarget.value = null
+    }
     appStore.showSuccess(t('admin.subsites.applications.approveSuccess'))
     await Promise.all([loadApplications(), loadSubsites()])
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    applicationActionBusyId.value = null
+    if (opId === applicationReviewOpId && applicationActionBusyId.value === id) {
+      applicationActionBusyId.value = null
+    }
   }
 }
 
 async function handleRejectOrCloseApplication() {
   if (!rejectOrCloseTarget.value || !reviewAppReason.value.trim()) return
-  const { app, mode } = rejectOrCloseTarget.value
+  const target = rejectOrCloseTarget.value
+  const { app, mode } = target
   const reason = reviewAppReason.value.trim()
+  const opId = ++applicationReviewOpId
   applicationActionBusyId.value = app.id
   try {
     if (mode === 'reject') {
@@ -2934,13 +2949,17 @@ async function handleRejectOrCloseApplication() {
       await subsitesAPI.closeApplication(app.id, { reason })
       appStore.showSuccess(t('admin.subsites.applications.closeSuccess'))
     }
-    rejectOrCloseTarget.value = null
+    if (rejectOrCloseTarget.value === target) {
+      rejectOrCloseTarget.value = null
+    }
     await loadApplications()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    applicationActionBusyId.value = null
+    if (opId === applicationReviewOpId && applicationActionBusyId.value === app.id) {
+      applicationActionBusyId.value = null
+    }
   }
 }
 

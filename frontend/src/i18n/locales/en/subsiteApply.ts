@@ -54,7 +54,7 @@ export default {
   form: {
     title: 'Application Details',
     subtitle: 'Provide a clear subsite name and operating reason for faster review.',
-    freeSubmitNote: 'Your cumulative recharge meets the waiver threshold — ¥0 will be deducted.',
+    freeSubmitNote: 'Your cumulative recharge meets the waiver threshold — $0.00 will be deducted.',
     feeSubmitNote: 'Submitting will deduct {fee} from your spendable balance (fully refunded if not approved).'
   },
   fields: {

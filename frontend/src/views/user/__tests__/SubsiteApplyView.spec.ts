@@ -181,7 +181,7 @@ describe('SubsiteApplyView', () => {
     const card = wrapper.get('[data-testid="subsite-apply-pending"]')
     expect(card.text()).toContain('Nebula Relay')
     expect(card.text()).toContain('Operating AI relay for team')
-    expect(card.text()).toContain('¥188')
+    expect(card.text()).toContain('$188.00')
     expect(wrapper.find('[data-testid="subsite-apply-form"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -226,8 +226,8 @@ describe('SubsiteApplyView', () => {
     const wrapper = mountApplyView()
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="subsite-apply-threshold-card"]').text()).toContain('¥1000')
-    expect(wrapper.get('[data-testid="subsite-apply-threshold-card"]').text()).toContain('¥1280')
+    expect(wrapper.get('[data-testid="subsite-apply-threshold-card"]').text()).toContain('$1000.00')
+    expect(wrapper.get('[data-testid="subsite-apply-threshold-card"]').text()).toContain('$1280.00')
     expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('subsiteApply.actions.submitFree')
 
     await wrapper.get('[data-testid="subsite-apply-site-name"]').setValue('  Starlight AI  ')
@@ -238,6 +238,7 @@ describe('SubsiteApplyView', () => {
     expect(submitSubsiteApplicationMock).toHaveBeenCalledWith({
       site_name: 'Starlight AI',
       apply_reason: 'High recharge customer launch',
+      max_fee_amount: 0,
     })
     expect(refreshUserMock).toHaveBeenCalledWith({ force: true })
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteApply.alerts.submitSuccess')
@@ -278,9 +279,9 @@ describe('SubsiteApplyView', () => {
 
     const prior = wrapper.get('[data-testid="subsite-apply-prior-result"]')
     expect(prior.text()).toContain('Please elaborate on domain and traffic plan')
-    expect(wrapper.get('[data-testid="subsite-apply-refund-badge"]').text()).toContain('¥188')
+    expect(wrapper.get('[data-testid="subsite-apply-refund-badge"]').text()).toContain('$188.00')
     expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('subsiteApply.actions.submitWithFee')
-    expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('¥188')
+    expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('$188.00')
     expect(wrapper.find('[data-testid="subsite-apply-form"]').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -302,6 +303,123 @@ describe('SubsiteApplyView', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="subsite-apply-insufficient-alert"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="subsite-apply-submit"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('ignores stale loadStatus responses after successful submission and sends confirmed max_fee_amount', async () => {
+    const eligibleView = {
+      self_apply_enabled: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      total_recharged: 100,
+      spendable_balance: 300,
+      qualification_mode: 'balance_fee',
+      can_apply: true,
+      block_reason: '',
+      owns_subsite: false,
+    }
+    const pendingView = {
+      ...eligibleView,
+      spendable_balance: 112,
+      can_apply: false,
+      block_reason: 'pending_application',
+      application: {
+        id: 99,
+        user_id: 900001,
+        site_name: 'RaceGuard AI',
+        apply_reason: 'Long term relay',
+        status: 'pending',
+        qualification_type: 'balance_fee',
+        threshold_snapshot: 1000,
+        total_recharged_snapshot: 100,
+        fee_amount: 188,
+        created_at: '2026-11-29T12:00:00Z',
+        updated_at: '2026-11-29T12:00:00Z',
+      },
+    }
+
+    let resolveStaleRefresh!: (value: typeof eligibleView) => void
+    getMySubsiteApplicationMock
+      .mockResolvedValueOnce(eligibleView)
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveStaleRefresh = resolve
+      }))
+    submitSubsiteApplicationMock.mockResolvedValueOnce(pendingView)
+
+    const wrapper = mountApplyView()
+    await flushPromises()
+
+    // Trigger a refresh that stays in-flight while user submits
+    await wrapper.get('[data-testid="subsite-apply-refresh"]').trigger('click')
+    await wrapper.get('[data-testid="subsite-apply-site-name"]').setValue('RaceGuard AI')
+    await wrapper.get('[data-testid="subsite-apply-reason"]').setValue('Long term relay')
+    await wrapper.get('[data-testid="subsite-apply-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(submitSubsiteApplicationMock).toHaveBeenCalledWith({
+      site_name: 'RaceGuard AI',
+      apply_reason: 'Long term relay',
+      max_fee_amount: 188,
+    })
+    expect(wrapper.find('[data-testid="subsite-apply-pending"]').exists()).toBe(true)
+
+    // Now resolve the older refresh; pending state must remain intact
+    resolveStaleRefresh(eligibleView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-apply-pending"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-apply-form"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('refreshes terms and shows localized error when SUBSITE_APPLY_TERMS_CHANGED is returned', async () => {
+    const initialView = {
+      self_apply_enabled: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      total_recharged: 1200,
+      spendable_balance: 500,
+      qualification_mode: 'cumulative_recharge',
+      can_apply: true,
+      block_reason: '',
+      owns_subsite: false,
+    }
+    const updatedView = {
+      self_apply_enabled: true,
+      min_total_recharged: 1500,
+      balance_fee: 260,
+      total_recharged: 1200,
+      spendable_balance: 500,
+      qualification_mode: 'balance_fee',
+      can_apply: true,
+      block_reason: '',
+      owns_subsite: false,
+    }
+    getMySubsiteApplicationMock
+      .mockResolvedValueOnce(initialView)
+      .mockResolvedValueOnce(updatedView)
+    submitSubsiteApplicationMock.mockRejectedValueOnce({
+      response: { data: { code: 'SUBSITE_APPLY_TERMS_CHANGED', message: 'terms changed' } },
+    })
+
+    const wrapper = mountApplyView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('subsiteApply.actions.submitFree')
+
+    await wrapper.get('[data-testid="subsite-apply-site-name"]').setValue('Terms Race')
+    await wrapper.get('[data-testid="subsite-apply-reason"]').setValue('Need dedicated relay')
+    await wrapper.get('[data-testid="subsite-apply-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(submitSubsiteApplicationMock).toHaveBeenCalledWith({
+      site_name: 'Terms Race',
+      apply_reason: 'Need dedicated relay',
+      max_fee_amount: 0,
+    })
+    expect(showErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining('subsiteAdmin.errors.SUBSITE_APPLY_TERMS_CHANGED'),
+    )
+    expect(getMySubsiteApplicationMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('$260.00')
     wrapper.unmount()
   })
 })

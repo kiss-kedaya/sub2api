@@ -94,14 +94,15 @@ func (h *SubsiteHandler) SubmitMyApplication(c *gin.Context) {
 		return
 	}
 	var req struct {
-		SiteName    string `json:"site_name" binding:"required"`
-		ApplyReason string `json:"apply_reason" binding:"required"`
+		SiteName     string   `json:"site_name" binding:"required"`
+		ApplyReason  string   `json:"apply_reason" binding:"required"`
+		MaxFeeAmount *float64 `json:"max_fee_amount"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	view, err := h.consoleSvc.SubmitSubsiteApplication(c.Request.Context(), userID, req.SiteName, req.ApplyReason)
+	view, err := h.consoleSvc.SubmitSubsiteApplication(c.Request.Context(), userID, req.SiteName, req.ApplyReason, req.MaxFeeAmount)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

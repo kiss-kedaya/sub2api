@@ -156,7 +156,7 @@
                 <span class="text-sm font-semibold tabular-nums text-highlighted">
                   {{
                     status.application.fee_amount > 0
-                      ? t('subsiteApply.pending.feePaid', { fee: formatSubsiteCny(status.application.fee_amount) })
+                      ? t('subsiteApply.pending.feePaid', { fee: formatSubsiteUsd(status.application.fee_amount) })
                       : t('subsiteApply.pending.feeWaived')
                   }}
                 </span>
@@ -176,7 +176,7 @@
             color="primary"
             variant="subtle"
             icon="i-lucide-shield-check"
-            :title="t('subsiteApply.pending.refundGuarantee', { fee: formatSubsiteCny(status.application.fee_amount) })"
+            :title="t('subsiteApply.pending.refundGuarantee', { fee: formatSubsiteUsd(status.application.fee_amount) })"
           />
         </div>
 
@@ -213,7 +213,7 @@
                   size="xs"
                   data-testid="subsite-apply-refund-badge"
                 >
-                  {{ t('subsiteApply.prior.feeRefundedBadge', { fee: formatSubsiteCny(status.application.fee_amount) }) }}
+                  {{ t('subsiteApply.prior.feeRefundedBadge', { fee: formatSubsiteUsd(status.application.fee_amount) }) }}
                 </UBadge>
               </div>
               <span v-if="status.application.reviewed_at" class="text-xs tabular-nums text-muted">
@@ -240,7 +240,7 @@
               <div class="flex items-center gap-2 rounded-xl border border-default bg-muted/30 px-3 py-1.5" data-testid="subsite-apply-spendable-balance">
                 <span class="text-xs text-muted">{{ t('subsiteApply.threshold.spendableBalance') }}</span>
                 <span class="text-sm font-semibold tabular-nums text-highlighted">
-                  {{ formatSubsiteCny(status.spendable_balance) }}
+                  {{ formatSubsiteUsd(status.spendable_balance) }}
                 </span>
               </div>
             </div>
@@ -277,7 +277,7 @@
                   <p class="text-xs leading-relaxed text-muted">
                     {{
                       t('subsiteApply.threshold.freeDesc', {
-                        threshold: formatSubsiteCny(status.min_total_recharged),
+                        threshold: formatSubsiteUsd(status.min_total_recharged),
                       })
                     }}
                   </p>
@@ -287,7 +287,7 @@
                   <div class="flex items-center justify-between text-xs tabular-nums">
                     <span class="text-muted">{{ t('subsiteApply.threshold.currentRecharge') }}</span>
                     <span class="font-semibold text-highlighted">
-                      {{ formatSubsiteCny(status.total_recharged) }} / {{ formatSubsiteCny(status.min_total_recharged) }}
+                      {{ formatSubsiteUsd(status.total_recharged) }} / {{ formatSubsiteUsd(status.min_total_recharged) }}
                     </span>
                   </div>
                   <div class="h-1.5 w-full overflow-hidden rounded-full bg-default">
@@ -316,7 +316,7 @@
                       <UIcon name="i-lucide-wallet" class="size-4 text-primary" />
                       {{
                         t('subsiteApply.threshold.feeTitle', {
-                          fee: formatSubsiteCny(status.balance_fee),
+                          fee: formatSubsiteUsd(status.balance_fee),
                         })
                       }}
                     </span>
@@ -335,7 +335,7 @@
                   <p class="text-xs leading-relaxed text-muted">
                     {{
                       t('subsiteApply.threshold.feeDesc', {
-                        fee: formatSubsiteCny(status.balance_fee),
+                        fee: formatSubsiteUsd(status.balance_fee),
                       })
                     }}
                   </p>
@@ -346,8 +346,8 @@
                   <span class="font-semibold tabular-nums text-highlighted">
                     {{
                       status.qualification_mode === 'cumulative_recharge'
-                        ? '¥0'
-                        : formatSubsiteCny(status.balance_fee)
+                        ? formatSubsiteUsd(0)
+                        : formatSubsiteUsd(status.balance_fee)
                     }}
                   </span>
                 </div>
@@ -378,8 +378,8 @@
               icon="i-lucide-triangle-alert"
               :title="
                 t('subsiteApply.alerts.insufficientBalance', {
-                  fee: formatSubsiteCny(status.balance_fee),
-                  balance: formatSubsiteCny(status.spendable_balance),
+                  fee: formatSubsiteUsd(status.balance_fee),
+                  balance: formatSubsiteUsd(status.spendable_balance),
                 })
               "
               data-testid="subsite-apply-insufficient-alert"
@@ -436,7 +436,7 @@
                 {{
                   status.qualification_mode === 'cumulative_recharge'
                     ? t('subsiteApply.form.freeSubmitNote')
-                    : t('subsiteApply.form.feeSubmitNote', { fee: formatSubsiteCny(status.balance_fee) })
+                    : t('subsiteApply.form.feeSubmitNote', { fee: formatSubsiteUsd(status.balance_fee) })
                 }}
               </p>
               <UButton
@@ -474,8 +474,8 @@ import {
 import { setSubsiteApplicationStatusCache } from '@/composables/useSubsiteApplicationAccess'
 import {
   extractSubsiteErrorMessage,
-  formatSubsiteCny,
   formatSubsiteDateTime,
+  formatSubsiteUsd,
   subsiteApplicationStatusColor,
   subsiteStatusColor,
 } from '@/utils/subsiteFormat'
@@ -488,6 +488,7 @@ const loading = ref(false)
 const submitting = ref(false)
 const loadError = ref('')
 const status = ref<SubsiteApplicationStatusView | null>(null)
+let statusRequestId = 0
 
 const form = reactive({
   site_name: '',
@@ -522,7 +523,7 @@ const submitButtonLabel = computed(() => {
     return t('subsiteApply.actions.submitFree')
   }
   return t('subsiteApply.actions.submitWithFee', {
-    fee: formatSubsiteCny(status.value.balance_fee),
+    fee: formatSubsiteUsd(status.value.balance_fee),
   })
 })
 
@@ -530,27 +531,40 @@ async function loadStatus() {
   if (appStore.subsiteId > 0 || authStore.isSubsiteUser) {
     return
   }
+  const requestId = ++statusRequestId
   loading.value = true
   loadError.value = ''
   try {
     const view = await getMySubsiteApplication()
+    if (requestId !== statusRequestId) return
     status.value = view
     setSubsiteApplicationStatusCache(authStore.user?.id ?? null, view)
   } catch (error) {
-    loadError.value = extractSubsiteErrorMessage(error, t('subsiteApply.alerts.loadFailed'), t)
+    if (requestId === statusRequestId) {
+      loadError.value = extractSubsiteErrorMessage(error, t('subsiteApply.alerts.loadFailed'), t)
+    }
   } finally {
-    loading.value = false
+    if (requestId === statusRequestId) {
+      loading.value = false
+    }
   }
 }
 
 async function handleSubmit() {
-  if (!canSubmit.value) return
+  if (!canSubmit.value || !status.value) return
   submitting.value = true
+  const maxFeeAmount =
+    status.value.qualification_mode === 'cumulative_recharge'
+      ? 0
+      : Math.max(0, Number(status.value.balance_fee || 0))
   try {
     const nextView = await submitSubsiteApplication({
       site_name: form.site_name.trim(),
       apply_reason: form.apply_reason.trim(),
+      max_fee_amount: maxFeeAmount,
     })
+    statusRequestId += 1
+    loading.value = false
     status.value = nextView
     setSubsiteApplicationStatusCache(authStore.user?.id ?? null, nextView)
     form.site_name = ''

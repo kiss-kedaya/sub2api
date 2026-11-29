@@ -766,16 +766,23 @@ describe('local custom usage fixtures', () => {
     expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: true })
     expect(
       api.handle('PUT', '/api/v1/admin/subsites/config', query(), {
-        self_apply_enabled: true,
+        self_apply_enabled: false,
         min_total_recharged: 1200,
         balance_fee: 150,
       }),
     ).toMatchObject({
       cname_target: 'edge.example.test',
-      self_apply_enabled: true,
+      self_apply_enabled: false,
       min_total_recharged: 1200,
       balance_fee: 150,
     })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: false })
+    expect(
+      api.handle('PUT', '/api/v1/admin/subsites/config', query(), {
+        self_apply_enabled: true,
+      }),
+    ).toMatchObject({ self_apply_enabled: true })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: true })
     expect(api.handle('GET', '/api/v1/admin/subsites/applications', query('status=pending'))).toMatchObject({
       total: 1,
     })

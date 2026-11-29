@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -329,26 +331,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	subSvc := h.consoleSvc.SubsiteService()
-	var (
-		effective, dbVal, envVal string
-		err                      error
-	)
-	if req.CnameTarget != nil {
-		effective, dbVal, envVal, err = subSvc.UpdateCnameTarget(ctx, *req.CnameTarget)
-	} else {
-		effective, dbVal, envVal, err = subSvc.ResolveCnameTargetStrict(ctx)
-	}
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	var selfApplyCfg service.SubsiteSelfApplyConfig
-	if hasSelfApplyUpdate {
-		selfApplyCfg, err = subSvc.UpdateSelfApplyConfig(ctx, selfApplyUpdate)
-	} else {
-		selfApplyCfg, err = subSvc.ResolveSelfApplyConfigStrict(ctx)
-	}
+	updated, err := subSvc.UpdateAdminSubsiteConfig(ctx, req.CnameTarget, selfApplyUpdate)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -356,14 +339,14 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 
 	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:          effective,
-		DBCnameTarget:        dbVal,
-		EnvCnameTarget:       envVal,
+		CnameTarget:          updated.EffectiveCnameTarget,
+		DBCnameTarget:        updated.DBCnameTarget,
+		EnvCnameTarget:       updated.EnvCnameTarget,
 		EdgeSecretConfigured: subSvc.EdgeSecretConfigured(),
 		AwaitingDomainsCount: awaitingCount,
-		SelfApplyEnabled:     selfApplyCfg.SelfApplyEnabled,
-		MinTotalRecharged:    selfApplyCfg.MinTotalRecharged,
-		BalanceFee:           selfApplyCfg.BalanceFee,
+		SelfApplyEnabled:     updated.SelfApplyConfig.SelfApplyEnabled,
+		MinTotalRecharged:    updated.SelfApplyConfig.MinTotalRecharged,
+		BalanceFee:           updated.SelfApplyConfig.BalanceFee,
 	})
 }
 
@@ -920,7 +903,12 @@ func (h *SubsiteHandler) ApproveApplication(c *gin.Context) {
 	var req struct {
 		Note string `json:"note"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
 	actorID := adminActorID(c)
 	app, view, err := h.consoleSvc.AdminApproveSubsiteApplication(c.Request.Context(), id, actorID, req.Note)
 	if err != nil {

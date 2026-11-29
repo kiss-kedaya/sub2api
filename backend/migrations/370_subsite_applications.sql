@@ -1,5 +1,5 @@
--- 自助分站开通申请表（独立新表，不锁定任何既有热表）
 SET LOCAL lock_timeout = '5s';
+-- 自助分站开通申请表（新建独立表，不修改既有热表；外键引用 users / subsites 会在建表期间短暂获取 SHARE ROW EXCLUSIVE 锁，由首行 lock_timeout 限制等待上限）
 
 CREATE TABLE IF NOT EXISTS subsite_applications (
     id BIGSERIAL PRIMARY KEY,
@@ -39,8 +39,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_subsite_applications_refund_ref
     ON subsite_applications (refund_ref_id)
     WHERE refund_ref_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_subsite_applications_user_created
-    ON subsite_applications (user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_subsite_applications_user_id
+    ON subsite_applications (user_id, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_subsite_applications_status_created
     ON subsite_applications (status, created_at DESC, id DESC);

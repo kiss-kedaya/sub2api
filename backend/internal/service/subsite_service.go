@@ -501,7 +501,15 @@ type SubmitSubsiteApplicationAtomicInput struct {
 	ApplyReason       string
 	MinTotalRecharged decimal.Decimal
 	BalanceFee        decimal.Decimal
+	MaxFeeAmount      *decimal.Decimal
 	FeeRefID          string
+}
+
+type AdminSubsiteConfigResult struct {
+	EffectiveCnameTarget string
+	DBCnameTarget        string
+	EnvCnameTarget       string
+	SelfApplyConfig      SubsiteSelfApplyConfig
 }
 
 // subsiteOwnerMembershipCleaner is an optional SubsiteRepository extension
@@ -978,33 +986,90 @@ func ValidateSelfApplyConfigUpdate(input SubsiteSelfApplyConfigUpdate) error {
 	return nil
 }
 
-// UpdateSelfApplyConfig validates and persists self-application toggles and thresholds.
+// UpdateSelfApplyConfig validates and persists self-application toggles and thresholds atomically.
 func (s *SubsiteService) UpdateSelfApplyConfig(ctx context.Context, input SubsiteSelfApplyConfigUpdate) (SubsiteSelfApplyConfig, error) {
-	if s == nil || s.settingService == nil {
-		return SubsiteSelfApplyConfig{}, ErrServiceUnavailable
-	}
-	if err := ValidateSelfApplyConfigUpdate(input); err != nil {
+	res, err := s.UpdateAdminSubsiteConfig(ctx, nil, input)
+	if err != nil {
 		return SubsiteSelfApplyConfig{}, err
 	}
-	if input.SelfApplyEnabled != nil {
-		if err := s.settingService.SetRawSetting(ctx, SettingKeySubsiteSelfApplyEnabled, strconv.FormatBool(*input.SelfApplyEnabled)); err != nil {
-			return SubsiteSelfApplyConfig{}, err
+	return res.SelfApplyConfig, nil
+}
+
+// UpdateAdminSubsiteConfig validates and persists CNAME target and self-application
+// settings in one atomic batch write without any post-write fallible read.
+func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarget *string, selfApply SubsiteSelfApplyConfigUpdate) (AdminSubsiteConfigResult, error) {
+	if s == nil || s.settingService == nil {
+		return AdminSubsiteConfigResult{}, ErrServiceUnavailable
+	}
+	if err := ValidateSelfApplyConfigUpdate(selfApply); err != nil {
+		return AdminSubsiteConfigResult{}, err
+	}
+
+	updates := make(map[string]string, 4)
+	envVal := s.envCnameTarget()
+	var effective, dbVal string
+
+	if cnameTarget != nil {
+		trimmed := strings.TrimSpace(*cnameTarget)
+		normalized := ""
+		if trimmed != "" {
+			norm, normErr := NormalizeSubsiteDomain(trimmed)
+			if normErr != nil {
+				return AdminSubsiteConfigResult{}, normErr
+			}
+			normalized = norm
+		}
+		updates[SettingKeySubsiteCnameTarget] = normalized
+		dbVal = normalized
+		effective = dbVal
+		if effective == "" {
+			effective = envVal
+		}
+	} else {
+		var err error
+		effective, dbVal, envVal, err = s.ResolveCnameTargetStrict(ctx)
+		if err != nil {
+			return AdminSubsiteConfigResult{}, err
 		}
 	}
-	if input.MinTotalRecharged != nil {
-		val := decimal.NewFromFloat(*input.MinTotalRecharged).Truncate(8).String()
-		if err := s.settingService.SetRawSetting(ctx, SettingKeySubsiteApplyMinTotalRecharged, val); err != nil {
-			return SubsiteSelfApplyConfig{}, err
+
+	var selfApplyCfg SubsiteSelfApplyConfig
+	if selfApply.SelfApplyEnabled == nil || selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil {
+		var err error
+		selfApplyCfg, err = s.ResolveSelfApplyConfigStrict(ctx)
+		if err != nil {
+			return AdminSubsiteConfigResult{}, err
 		}
 	}
-	if input.BalanceFee != nil {
-		val := decimal.NewFromFloat(*input.BalanceFee).Truncate(8).String()
-		if err := s.settingService.SetRawSetting(ctx, SettingKeySubsiteApplyBalanceFee, val); err != nil {
-			return SubsiteSelfApplyConfig{}, err
-		}
+
+	if selfApply.SelfApplyEnabled != nil {
+		selfApplyCfg.SelfApplyEnabled = *selfApply.SelfApplyEnabled
+		updates[SettingKeySubsiteSelfApplyEnabled] = strconv.FormatBool(*selfApply.SelfApplyEnabled)
 	}
-	s.InvalidateCaches(ctx)
-	return s.ResolveSelfApplyConfigStrict(ctx)
+	if selfApply.MinTotalRecharged != nil {
+		dec := decimal.NewFromFloat(*selfApply.MinTotalRecharged).Truncate(8)
+		selfApplyCfg.MinTotalRecharged, _ = dec.Float64()
+		updates[SettingKeySubsiteApplyMinTotalRecharged] = dec.String()
+	}
+	if selfApply.BalanceFee != nil {
+		dec := decimal.NewFromFloat(*selfApply.BalanceFee).Truncate(8)
+		selfApplyCfg.BalanceFee, _ = dec.Float64()
+		updates[SettingKeySubsiteApplyBalanceFee] = dec.String()
+	}
+
+	if len(updates) > 0 {
+		if err := s.settingService.SetRawSettings(ctx, updates); err != nil {
+			return AdminSubsiteConfigResult{}, err
+		}
+		s.InvalidateCaches(ctx)
+	}
+
+	return AdminSubsiteConfigResult{
+		EffectiveCnameTarget: effective,
+		DBCnameTarget:        dbVal,
+		EnvCnameTarget:       envVal,
+		SelfApplyConfig:      selfApplyCfg,
+	}, nil
 }
 
 var errSubsiteHTTPSRedirectBlocked = errors.New("subsite https probe redirect blocked")

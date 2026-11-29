@@ -1090,7 +1090,40 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("unique index conflict maps to ErrSubsiteApplicationPending", func(t *testing.T) {
+	t.Run("max fee exceeded rejects with ErrSubsiteApplyTermsChanged before debiting", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text`)).
+			WithArgs(int64(14)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged"}).
+				AddRow(int64(14), service.StatusActive, nil, "500.00000000", "0.00000000", "900.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
+			WithArgs(int64(14)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
+			WithArgs(int64(14)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectRollback()
+
+		zeroMax := decimal.Zero
+		_, err = repo.CreateSubsiteApplicationAtomic(context.Background(), service.SubmitSubsiteApplicationAtomicInput{
+			UserID:            14,
+			SiteName:          "FeeRaised",
+			ApplyReason:       "Expected free",
+			MinTotalRecharged: decimal.NewFromInt(1000),
+			BalanceFee:        decimal.NewFromInt(188),
+			MaxFeeAmount:      &zeroMax,
+			FeeRefID:          "subsite-app-fee:14:xyz",
+		})
+		require.ErrorIs(t, err, service.ErrSubsiteApplyTermsChanged)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("unique index conflict maps to ErrSubsiteApplicationPending and rolls back fee debit", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
@@ -1100,13 +1133,16 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text`)).
 			WithArgs(int64(13)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged"}).
-				AddRow(int64(13), service.StatusActive, nil, "0.00000000", "0.00000000", "1500.00000000"))
+				AddRow(int64(13), service.StatusActive, nil, "500.00000000", "0.00000000", "100.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
 			WithArgs(int64(13)).
 			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(13)).
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`)).
+			WithArgs("188.00000000", int64(13)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_applications`)).
 			WillReturnError(&pq.Error{Code: "23505"})
 		mock.ExpectRollback()
@@ -1117,6 +1153,7 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 			ApplyReason:       "Dup",
 			MinTotalRecharged: decimal.NewFromInt(1000),
 			BalanceFee:        decimal.NewFromInt(188),
+			FeeRefID:          "subsite-app-fee:13:dup",
 		})
 		require.ErrorIs(t, err, service.ErrSubsiteApplicationPending)
 		require.NoError(t, mock.ExpectationsWereMet())

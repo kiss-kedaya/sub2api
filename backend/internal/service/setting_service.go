@@ -646,6 +646,23 @@ func (s *SettingService) SetRawSetting(ctx context.Context, key, value string) e
 	return nil
 }
 
+// SetRawSettings atomically persists multiple settings keys in one repository
+// call and notifies local/distributed caches once after commit.
+func (s *SettingService) SetRawSettings(ctx context.Context, updates map[string]string) error {
+	if s == nil || s.settingRepo == nil {
+		return fmt.Errorf("setting service unavailable")
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
+		return err
+	}
+	s.notifySettingsChanged()
+	s.broadcastSettingsChanged(ctx)
+	return nil
+}
+
 // SubscribeChannelMonitorRuntime registers a listener that is invoked after
 // settings are successfully persisted (and process caches refreshed).
 // Used by ChannelMonitorRunner / ChannelMonitorV2Aggregator for immediate

@@ -13,8 +13,8 @@ export default {
       title: '自助开通申请门槛配置',
       description: '配置主站用户自助申请开通分站的开关及「累充免开通费 / 余额付费开通」二选一门槛。',
       enabledLabel: '允许主站自助申请',
-      minTotalRechargedLabel: '累充免开通费门槛 (¥)',
-      balanceFeeLabel: '未达标余额开通费 (¥)',
+      minTotalRechargedLabel: '累充免开通费门槛 ($)',
+      balanceFeeLabel: '未达标余额开通费 ($)',
       save: '保存门槛配置',
       saveSuccess: '自助开通配置已更新',
       validationError: '累充门槛与余额开通费须为 0 至 1000000000 之间的有效数字'

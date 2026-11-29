@@ -623,6 +623,7 @@ export default {
     SUBSITE_APPLICATION_PENDING: 'You already have a pending subsite application.',
     SUBSITE_APPLICATION_NOT_FOUND: 'Subsite application not found.',
     SUBSITE_APPLICATION_NOT_PENDING: 'This subsite application is no longer pending.',
+    SUBSITE_APPLY_TERMS_CHANGED: 'Application fee terms changed. The latest terms have been loaded; please review and submit again.',
     SUBSITE_APPLY_REASON_REQUIRED: 'Application reason is required.',
     REJECT_REASON_REQUIRED: 'Rejection reason is required.',
     INVALID_MIN_TOTAL_RECHARGED: 'Invalid cumulative recharge threshold.',

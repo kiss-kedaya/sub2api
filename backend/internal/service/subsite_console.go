@@ -2056,13 +2056,19 @@ func (s *SubsiteConsoleService) GetMySubsiteApplicationStatus(ctx context.Contex
 	return view, nil
 }
 
-func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, userID int64, siteName, applyReason string) (*SubsiteApplicationStatusView, error) {
+func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, userID int64, siteName, applyReason string, maxFeeAmount *float64) (*SubsiteApplicationStatusView, error) {
 	repo := s.repo()
 	if repo == nil || s.userRepo == nil || s.subsiteService == nil {
 		return nil, ErrServiceUnavailable
 	}
 	if userID <= 0 {
 		return nil, ErrUserNotFound
+	}
+	if maxFeeAmount != nil {
+		v := *maxFeeAmount
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return nil, infraerrors.BadRequest("INVALID_REQUEST", "max_fee_amount must be non-negative")
+		}
 	}
 	cfg, err := s.subsiteService.ResolveSelfApplyConfigStrict(ctx)
 	if err != nil {
@@ -2081,6 +2087,12 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 		return nil, infraerrors.BadRequest("SUBSITE_APPLY_REASON_REQUIRED", "apply_reason is required")
 	}
 
+	var maxFeeDec *decimal.Decimal
+	if maxFeeAmount != nil {
+		d := decimal.NewFromFloat(*maxFeeAmount).Truncate(8)
+		maxFeeDec = &d
+	}
+
 	feeRefID := fmt.Sprintf("subsite-app-fee:%d:%s", userID, subsiteRandomHex(8))
 	app, err := repo.CreateSubsiteApplicationAtomic(ctx, SubmitSubsiteApplicationAtomicInput{
 		UserID:            userID,
@@ -2088,6 +2100,7 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 		ApplyReason:       cleanReason,
 		MinTotalRecharged: decimal.NewFromFloat(cfg.MinTotalRecharged).Truncate(8),
 		BalanceFee:        decimal.NewFromFloat(cfg.BalanceFee).Truncate(8),
+		MaxFeeAmount:      maxFeeDec,
 		FeeRefID:          feeRefID,
 	})
 	if err != nil {

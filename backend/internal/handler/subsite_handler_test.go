@@ -731,17 +731,20 @@ func (r *stubSelfApplySubsiteRepo) CreateSubsiteApplicationAtomic(_ context.Cont
 	if totalRecharged.LessThan(input.MinTotalRecharged) {
 		qual = service.SubsiteQualificationBalanceFee
 		feeDec = input.BalanceFee.Truncate(8)
-		if feeDec.IsPositive() {
-			spendable := decimal.NewFromFloat(u.Balance).Sub(decimal.NewFromFloat(u.FrozenBalance))
-			if spendable.LessThan(feeDec) {
-				return nil, service.ErrSubsiteInsufficientBalance
-			}
-			newBal, _ := decimal.NewFromFloat(u.Balance).Sub(feeDec).Float64()
-			u.Balance = newBal
-			t := now
-			feePaidAt = &t
-			feeRef = input.FeeRefID
+	}
+	if input.MaxFeeAmount != nil && feeDec.GreaterThan(input.MaxFeeAmount.Truncate(8)) {
+		return nil, service.ErrSubsiteApplyTermsChanged
+	}
+	if qual == service.SubsiteQualificationBalanceFee && feeDec.IsPositive() {
+		spendable := decimal.NewFromFloat(u.Balance).Sub(decimal.NewFromFloat(u.FrozenBalance))
+		if spendable.LessThan(feeDec) {
+			return nil, service.ErrSubsiteInsufficientBalance
 		}
+		newBal, _ := decimal.NewFromFloat(u.Balance).Sub(feeDec).Float64()
+		u.Balance = newBal
+		t := now
+		feePaidAt = &t
+		feeRef = input.FeeRefID
 	}
 	r.nextID++
 	thresh, _ := input.MinTotalRecharged.Float64()
@@ -873,10 +876,23 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	require.Contains(t, w.Body.String(), "SUBSITE_DOWNSTREAM_USER_FORBIDDEN")
 
 	// 5. Main-site JWT user GET & POST strips XSS, debits 188, and updates spendable_balance.
+	// First verify max_fee_amount guard rejects higher fee without debiting.
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/user/subsite-application",
-		bytes.NewBufferString(`{"site_name":"<img src=x onerror=alert(1)>极光云","apply_reason":"<b>团队长期推广</b>"}`))
+		bytes.NewBufferString(`{"site_name":"极光云","apply_reason":"团队长期推广","max_fee_amount":0}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("auth_method", service.AuditAuthMethodJWT)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 10})
+	h.SubmitMyApplication(c)
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_APPLY_TERMS_CHANGED")
+	require.InDelta(t, 300.0, userRepo.users[10].Balance, 1e-9)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/user/subsite-application",
+		bytes.NewBufferString(`{"site_name":"<img src=x onerror=alert(1)>极光云","apply_reason":"<b>团队长期推广</b>","max_fee_amount":188}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("auth_method", service.AuditAuthMethodJWT)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 10})

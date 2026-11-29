@@ -623,6 +623,7 @@ export default {
     SUBSITE_APPLICATION_PENDING: '当前已有待审核的分站开通申请，请勿重复提交',
     SUBSITE_APPLICATION_NOT_FOUND: '未找到对应的分站开通申请记录',
     SUBSITE_APPLICATION_NOT_PENDING: '该申请已审核完毕，无法重复操作',
+    SUBSITE_APPLY_TERMS_CHANGED: '开通门槛或费用配置已更新，已刷新最新条款，请核对后重新提交',
     SUBSITE_APPLY_REASON_REQUIRED: '请填写分站申请理由',
     REJECT_REASON_REQUIRED: '请填写驳回原因',
     INVALID_MIN_TOTAL_RECHARGED: '累充免开通费门槛数值无效',

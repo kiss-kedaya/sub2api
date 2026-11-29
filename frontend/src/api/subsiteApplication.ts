@@ -58,6 +58,7 @@ export interface SubsiteApplicationStatusView {
 export interface SubmitSubsiteApplicationRequest {
   site_name: string
   apply_reason: string
+  max_fee_amount?: number
 }
 
 export async function getMySubsiteApplication(): Promise<SubsiteApplicationStatusView> {

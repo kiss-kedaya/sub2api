@@ -261,7 +261,14 @@ export function consolePreviewPlugin(): Plugin {
                 'x-goog-api-key': typeof req.headers['x-goog-api-key'] === 'string' ? req.headers['x-goog-api-key'] : '',
               })
             }
-            if (path === '/api/v1/settings/public') result = { ...settings, ...previewTheme, api_base_url: `http://${host}` }
+            if (path === '/api/v1/settings/public') {
+              result = {
+                ...settings,
+                ...(result && typeof result === 'object' ? (result as Record<string, unknown>) : {}),
+                ...previewTheme,
+                api_base_url: `http://${host}`,
+              }
+            }
             const raw = path === '/setup/status' || path.startsWith('/v1/') || path.startsWith('/v1beta/')
             send(res, 200, raw ? result : { code: 0, message: '本地演示数据', data: result })
           } catch (error) {

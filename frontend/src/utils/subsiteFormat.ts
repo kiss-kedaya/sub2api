@@ -149,13 +149,6 @@ export function formatSubsiteDateTime(value: string | null | undefined): string 
   return parsed.toLocaleString()
 }
 
-export function formatSubsiteCny(value: number | null | undefined): string {
-  const num = Number(value ?? 0)
-  if (!Number.isFinite(num)) return '¥0'
-  if (Number.isInteger(num)) return `¥${num}`
-  return `¥${Number(num.toFixed(2))}`
-}
-
 export function subsiteApplicationStatusColor(status: string): UiBadgeColor {
   switch (status) {
     case 'approved':

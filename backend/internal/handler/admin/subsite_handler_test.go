@@ -535,9 +535,10 @@ func TestAdminSubsiteHandler_CreateCloseAndDistributableGroups(t *testing.T) {
 
 type fakeAdminSettingRepo struct {
 	service.SettingRepository
-	mu      sync.Mutex
-	values  map[string]string
-	readErr error
+	mu       sync.Mutex
+	values   map[string]string
+	readErr  error
+	writeErr error
 }
 
 func (r *fakeAdminSettingRepo) GetValue(_ context.Context, key string) (string, error) {
@@ -555,6 +556,9 @@ func (r *fakeAdminSettingRepo) GetValue(_ context.Context, key string) (string, 
 func (r *fakeAdminSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.readErr != nil {
+		return nil, r.readErr
+	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
 		if v, ok := r.values[k]; ok {
@@ -567,10 +571,28 @@ func (r *fakeAdminSettingRepo) GetMultiple(_ context.Context, keys []string) (ma
 func (r *fakeAdminSettingRepo) Set(_ context.Context, key, value string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.writeErr != nil {
+		return r.writeErr
+	}
 	if r.values == nil {
 		r.values = map[string]string{}
 	}
 	r.values[key] = value
+	return nil
+}
+
+func (r *fakeAdminSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.writeErr != nil {
+		return r.writeErr
+	}
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	for k, v := range settings {
+		r.values[k] = v
+	}
 	return nil
 }
 
@@ -850,7 +872,14 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 	require.InDelta(t, 208.0, userRepo.users[89].Balance, 1e-9)
 	require.Empty(t, repo.auditLogs)
 
-	// 7. Approve creates active subsite and writes subsite_audit_logs with real subsite_id > 0.
+	// 7. Approve rejects malformed JSON body without mutating application or creating subsite.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/3/approve", bytes.NewBufferString(`{"note":{}}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "INVALID_REQUEST")
+	require.Empty(t, repo.subsites)
+
+	// Valid approve creates active subsite and writes subsite_audit_logs with real subsite_id > 0.
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/3/approve", bytes.NewBufferString(`{"note":"欢迎"}`)))
 	require.Equal(t, http.StatusOK, w.Code)
@@ -865,4 +894,15 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Contains(t, w.Body.String(), "USER_NOT_ACTIVE")
 	require.Len(t, repo.subsites, 1)
+
+	// 9. PUT /config write error leaves all fields unchanged (atomic SetMultiple).
+	settingRepo.mu.Lock()
+	settingRepo.writeErr = errors.New("write failed")
+	settingRepo.mu.Unlock()
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"cname_target":"new-edge.example.test","self_apply_enabled":true,"balance_fee":300}`)))
+	require.NotEqual(t, http.StatusOK, w.Code)
+	require.Equal(t, "edge.example.test", settingRepo.values[service.SettingKeySubsiteCnameTarget])
+	require.Equal(t, "false", settingRepo.values[service.SettingKeySubsiteSelfApplyEnabled])
+	require.Equal(t, "99", settingRepo.values[service.SettingKeySubsiteApplyBalanceFee])
 }

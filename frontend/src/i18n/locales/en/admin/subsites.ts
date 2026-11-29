@@ -13,8 +13,8 @@ export default {
       title: 'Self-Service Application Rules',
       description: 'Configure main-site subsite self-application toggle and the either-or threshold (cumulative recharge waiver vs balance fee).',
       enabledLabel: 'Allow Self-Application',
-      minTotalRechargedLabel: 'Free Threshold (Cumulative Recharge ¥)',
-      balanceFeeLabel: 'Fallback Balance Fee (¥)',
+      minTotalRechargedLabel: 'Free Threshold (Cumulative Recharge $)',
+      balanceFeeLabel: 'Fallback Balance Fee ($)',
       save: 'Save Rules',
       saveSuccess: 'Self-application rules updated',
       validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000'

@@ -17,6 +17,9 @@ export function setSubsiteApplicationStatusCache(
   userId: number | null,
   view: SubsiteApplicationStatusView | null,
 ): void {
+  requestId += 1
+  loading.value = false
+  pendingLoad = null
   cacheUserId.value = userId
   statusView.value = view
   loaded.value = Boolean(view)

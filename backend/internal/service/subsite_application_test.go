@@ -177,18 +177,21 @@ func (r *appTestSubsiteRepo) CreateSubsiteApplicationAtomic(_ context.Context, i
 	if totalRecharged.LessThan(minThreshold) {
 		qualType = SubsiteQualificationBalanceFee
 		feeDec = input.BalanceFee.Truncate(8)
-		if feeDec.IsPositive() {
-			spendable := decimal.NewFromFloat(u.Balance).Sub(decimal.NewFromFloat(u.FrozenBalance))
-			if spendable.LessThan(feeDec) {
-				return nil, ErrSubsiteInsufficientBalance
-			}
-			newBal, _ := decimal.NewFromFloat(u.Balance).Sub(feeDec).Float64()
-			u.Balance = newBal
-			atomic.AddInt64(&r.debitCount, 1)
-			t := now
-			feePaidAt = &t
-			feeRefID = input.FeeRefID
+	}
+	if input.MaxFeeAmount != nil && feeDec.GreaterThan(input.MaxFeeAmount.Truncate(8)) {
+		return nil, ErrSubsiteApplyTermsChanged
+	}
+	if qualType == SubsiteQualificationBalanceFee && feeDec.IsPositive() {
+		spendable := decimal.NewFromFloat(u.Balance).Sub(decimal.NewFromFloat(u.FrozenBalance))
+		if spendable.LessThan(feeDec) {
+			return nil, ErrSubsiteInsufficientBalance
 		}
+		newBal, _ := decimal.NewFromFloat(u.Balance).Sub(feeDec).Float64()
+		u.Balance = newBal
+		atomic.AddInt64(&r.debitCount, 1)
+		t := now
+		feePaidAt = &t
+		feeRefID = input.FeeRefID
 	}
 
 	r.nextAppID++
@@ -416,7 +419,7 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	require.Equal(t, SubsiteQualificationCumulativeRecharge, status101.QualificationMode)
 	require.True(t, status101.CanApply)
 
-	res101, err := consoleSvc.SubmitSubsiteApplication(ctx, 101, "  <b>VIP分站</b> ", "  <script>x</script>日均高并发接入  ")
+	res101, err := consoleSvc.SubmitSubsiteApplication(ctx, 101, "  <b>VIP分站</b> ", "  <script>x</script>日均高并发接入  ", appTestPtrFloat64(0))
 	require.NoError(t, err)
 	require.NotNil(t, res101.Application)
 	require.Equal(t, SubsiteQualificationCumulativeRecharge, res101.Application.QualificationType)
@@ -430,12 +433,12 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	require.ErrorIs(t, err, ErrSubsiteApplicationPending)
 
 	// 2. Insufficient spendable balance (200 - 50 = 150 < 188) fails closed without overdraft.
-	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 103, "PoorSite", "Need subsite")
+	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 103, "PoorSite", "Need subsite", appTestPtrFloat64(188))
 	require.ErrorIs(t, err, ErrSubsiteInsufficientBalance)
 	require.InDelta(t, 200.0, userRepo.users[103].Balance, 1e-9)
 
 	// 3. Downstream subsite user (subsite_id != nil) is blocked.
-	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 104, "SubUser", "Need subsite")
+	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 104, "SubUser", "Need subsite", nil)
 	require.ErrorIs(t, err, ErrSubsiteDownstreamUserForbidden)
 
 	// 4. Concurrent double-submit on balance-fee user 102 -> strictly 1 pending row & 1 debit.
@@ -448,7 +451,7 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	for i := 0; i < submitWorkers; i++ {
 		go func() {
 			defer wg.Done()
-			_, sErr := consoleSvc.SubmitSubsiteApplication(ctx, 102, "ConcurrentSite", "Long term partner")
+			_, sErr := consoleSvc.SubmitSubsiteApplication(ctx, 102, "ConcurrentSite", "Long term partner", appTestPtrFloat64(188))
 			if sErr == nil {
 				atomic.AddInt64(&submitOK, 1)
 			} else {
@@ -512,7 +515,7 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	billingCacheRaw.mu.Unlock()
 
 	// 6. Re-apply after rejected/closed succeeds cleanly and can then be approved.
-	reapplyView, err := consoleSvc.SubmitSubsiteApplication(ctx, 102, "ReappliedSite", "补充完整业务说明")
+	reapplyView, err := consoleSvc.SubmitSubsiteApplication(ctx, 102, "ReappliedSite", "补充完整业务说明", appTestPtrFloat64(188))
 	require.NoError(t, err)
 	require.NotNil(t, reapplyView.Application)
 	require.Equal(t, SubsiteApplicationStatusPending, reapplyView.Application.Status)
@@ -528,13 +531,26 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	userRepo.mu.Lock()
 	userRepo.users[105] = &User{ID: 105, Email: "ban@example.test", Username: "ban", Status: StatusActive, Balance: 500, TotalRecharged: 2000}
 	userRepo.mu.Unlock()
-	banView, err := consoleSvc.SubmitSubsiteApplication(ctx, 105, "BanLater", "Active at submit")
+	banView, err := consoleSvc.SubmitSubsiteApplication(ctx, 105, "BanLater", "Active at submit", appTestPtrFloat64(0))
 	require.NoError(t, err)
 	userRepo.mu.Lock()
 	userRepo.users[105].Status = StatusDisabled
 	userRepo.mu.Unlock()
 	_, _, err = consoleSvc.AdminApproveSubsiteApplication(ctx, banView.Application.ID, 1, "should fail")
 	require.ErrorIs(t, err, ErrUserNotActive)
+
+	// 8. Fee-terms confirmation guard rejects silent fee increase (e.g. user saw Free / $0, admin raised threshold).
+	userRepo.mu.Lock()
+	userRepo.users[106] = &User{ID: 106, Email: "terms@example.test", Username: "terms", Status: StatusActive, Balance: 500, TotalRecharged: 900}
+	userRepo.mu.Unlock()
+	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 106, "TermsSite", "Expected free", appTestPtrFloat64(0))
+	require.ErrorIs(t, err, ErrSubsiteApplyTermsChanged)
+	require.InDelta(t, 500.0, userRepo.users[106].Balance, 1e-9)
+	// Confirming >= actual fee (or zero-fee/lowered fee) succeeds.
+	okTerms, err := consoleSvc.SubmitSubsiteApplication(ctx, 106, "TermsSite", "Confirmed fee", appTestPtrFloat64(188))
+	require.NoError(t, err)
+	require.InDelta(t, 312.0, userRepo.users[106].Balance, 1e-9)
+	require.NotNil(t, okTerms.Application)
 }
 
 func appTestPtrFloat64(v float64) *float64 { return &v }

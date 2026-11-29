@@ -827,7 +827,7 @@ describe('Admin SubsitesView', () => {
     expect(apiMock.approveApplication).toHaveBeenCalledWith(3004, { note: 'Welcome aboard' })
 
     // Reject fee-paid application 3003 shows refund notice and requires reason
-    expect(wrapper.text()).toContain('¥188')
+    expect(wrapper.text()).toContain('$188.00')
     await wrapper.get('[data-testid="reject-application-3003"]').trigger('click')
     expect(wrapper.get('[data-testid="application-refund-notice"]').text()).toContain(
       'admin.subsites.applications.refundNotice',

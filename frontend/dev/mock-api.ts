@@ -1012,7 +1012,9 @@ export function createMockApi(now = new Date()) {
         const operations = operationsPreviewRead(path, query, now.toISOString())
         if (operations !== undefined) return operations
         if (path === '/setup/status') return { needs_setup: false, step: 'complete' }
-        if (path === '/api/v1/settings/public') return settings
+        if (path === '/api/v1/settings/public') {
+          return { ...settings, subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled() }
+        }
         if (path === '/api/v1/announcements/summary') return { total: 0, unread: 0 }
         if (path === '/api/v1/announcements/popups') return []
         if (path === '/api/v1/tickets/stats' || path === '/api/v1/admin/tickets/stats') {

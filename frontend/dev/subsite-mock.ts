@@ -530,7 +530,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     }
   }
 
-  const ownerSubsite = () => subsites[0]
+  const ownerSubsite = () => subsites.find((s) => s.owner_user_id === ownerUser.id) ?? subsites[0]
 
   function buildOverview(): SubsiteOverview {
     const s = ownerSubsite()
@@ -679,6 +679,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (!siteName) throw new PreviewError(400, '请输入分站名称', 'SUBSITE_NAME_REQUIRED')
         if (!applyReason) throw new PreviewError(400, '请填写申请理由', 'SUBSITE_APPLY_REASON_REQUIRED')
         const fee = status.qualification_mode === 'cumulative_recharge' ? 0 : balanceFee
+        if (typeof body.max_fee_amount === 'number' && Number.isFinite(body.max_fee_amount) && fee > body.max_fee_amount) {
+          throw new PreviewError(409, '开通门槛或费用配置已更新，请核对后重新提交', 'SUBSITE_APPLY_TERMS_CHANGED')
+        }
         if (fee > 0 && status.spendable_balance < fee) {
           throw new PreviewError(400, '可用余额不足', 'SUBSITE_INSUFFICIENT_BALANCE')
         }
@@ -1539,5 +1542,5 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     return undefined
   }
 
-  return { handle }
+  return { handle, getSelfApplyEnabled: () => selfApplyEnabled }
 }

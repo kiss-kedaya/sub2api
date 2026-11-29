@@ -4146,27 +4146,30 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 	} else {
 		qualType = service.SubsiteQualificationBalanceFee
 		feeDec = balanceFee
-		if feeDec.IsPositive() {
-			spendable := subsiteParseDecimal(balRaw).Sub(subsiteParseDecimal(frozenRaw))
-			if spendable.LessThan(feeDec) {
-				return nil, service.ErrSubsiteInsufficientBalance
-			}
-			res, updErr := tx.ExecContext(ctx,
-				`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`,
-				feeDec.StringFixed(8), input.UserID,
-			)
-			if updErr != nil {
-				return nil, fmt.Errorf("debit subsite application fee: %w", updErr)
-			}
-			if n, _ := res.RowsAffected(); n != 1 {
-				return nil, service.ErrUserNotFound
-			}
-			now := time.Now().UTC()
-			ref := strings.TrimSpace(input.FeeRefID)
-			feePaidAt = &now
-			if ref != "" {
-				feeRefID = &ref
-			}
+	}
+	if input.MaxFeeAmount != nil && feeDec.GreaterThan(subsiteTrunc8(*input.MaxFeeAmount)) {
+		return nil, service.ErrSubsiteApplyTermsChanged
+	}
+	if qualType == service.SubsiteQualificationBalanceFee && feeDec.IsPositive() {
+		spendable := subsiteParseDecimal(balRaw).Sub(subsiteParseDecimal(frozenRaw))
+		if spendable.LessThan(feeDec) {
+			return nil, service.ErrSubsiteInsufficientBalance
+		}
+		res, updErr := tx.ExecContext(ctx,
+			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`,
+			feeDec.StringFixed(8), input.UserID,
+		)
+		if updErr != nil {
+			return nil, fmt.Errorf("debit subsite application fee: %w", updErr)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return nil, service.ErrUserNotFound
+		}
+		now := time.Now().UTC()
+		ref := strings.TrimSpace(input.FeeRefID)
+		feePaidAt = &now
+		if ref != "" {
+			feeRefID = &ref
 		}
 	}
 
@@ -4203,7 +4206,7 @@ func (r *subsiteRepository) GetLatestApplicationByUserID(ctx context.Context, us
 		return nil, service.ErrSubsiteApplicationNotFound
 	}
 	return scanSubsiteApplicationRow(r.db.QueryRowContext(ctx,
-		subsiteApplicationSelectCols+` WHERE a.user_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 1`,
+		subsiteApplicationSelectCols+` WHERE a.user_id = $1 ORDER BY a.id DESC LIMIT 1`,
 		userID,
 	))
 }
