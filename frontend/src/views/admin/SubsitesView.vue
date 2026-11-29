@@ -1850,8 +1850,14 @@ async function loadSubsiteConfig() {
 }
 
 async function handleSaveSelfApplyConfig() {
-  const minRecharged = Number(String(selfApplyForm.min_total_recharged ?? '').trim())
-  const fee = Number(String(selfApplyForm.balance_fee ?? '').trim())
+  const rawMin = String(selfApplyForm.min_total_recharged ?? '').trim()
+  const rawFee = String(selfApplyForm.balance_fee ?? '').trim()
+  if (rawMin === '' || rawFee === '') {
+    appStore.showError(t('admin.subsites.selfApplyConfig.validationError'))
+    return
+  }
+  const minRecharged = Number(rawMin)
+  const fee = Number(rawFee)
   if (
     !Number.isFinite(minRecharged) ||
     minRecharged < 0 ||

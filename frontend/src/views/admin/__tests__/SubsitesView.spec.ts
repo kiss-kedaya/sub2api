@@ -762,6 +762,20 @@ describe('Admin SubsitesView', () => {
     expect(apiMock.updateConfig).not.toHaveBeenCalled()
     expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.validationError')
 
+    // Cleared / empty inputs must NOT coerce "" to 0
+    showErrorMock.mockReset()
+    await wrapper.get('[data-testid="admin-self-apply-min-recharged-input"]').setValue('')
+    await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+    expect(apiMock.updateConfig).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.validationError')
+
+    showErrorMock.mockReset()
+    await wrapper.get('[data-testid="admin-self-apply-min-recharged-input"]').setValue('1000')
+    await wrapper.get('[data-testid="admin-self-apply-balance-fee-input"]').setValue('')
+    await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+    expect(apiMock.updateConfig).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.validationError')
+
     await wrapper.get('[data-testid="admin-self-apply-enabled-switch"]').trigger('click')
     await wrapper.get('[data-testid="admin-self-apply-min-recharged-input"]').setValue('2000')
     await wrapper.get('[data-testid="admin-self-apply-balance-fee-input"]').setValue('288')

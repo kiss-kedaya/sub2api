@@ -1122,20 +1122,27 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("RejectOrCloseApplicationAtomic atomically refunds fee once and rejects repeat", func(t *testing.T) {
+	t.Run("RejectOrCloseApplicationAtomic aligns users->subsite_applications lock order, refunds fee once, and rejects repeat", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
+		mock.MatchExpectationsInOrder(true)
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, status, fee_amount::text, fee_refunded_at`)).
+		// 1. Unlocked user_id lookup (must NOT contain FOR UPDATE).
+		mock.ExpectQuery(`^SELECT user_id FROM subsite_applications WHERE id = \$1$`).
 			WithArgs(int64(72)).
-			WillReturnRows(sqlmock.NewRows([]string{"user_id", "status", "fee_amount", "fee_refunded_at"}).
-				AddRow(int64(11), service.SubsiteApplicationStatusPending, "188.00000000", nil))
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(11)))
+		// 2. Lock users BEFORE locking subsite_applications FOR UPDATE.
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(11)))
+		// 3. Lock subsite_applications FOR UPDATE.
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, status, fee_amount::text, fee_refunded_at FROM subsite_applications WHERE id = $1 FOR UPDATE`)).
+			WithArgs(int64(72)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "status", "fee_amount", "fee_refunded_at"}).
+				AddRow(int64(11), service.SubsiteApplicationStatusPending, "188.00000000", nil))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_applications`)).
 			WithArgs(int64(72), service.SubsiteApplicationStatusRejected, "subsite-app-refund:72", int64(1), "资料不符合").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1158,9 +1165,15 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		require.Equal(t, service.SubsiteApplicationStatusRejected, app.Status)
 		require.NotNil(t, app.FeeRefundedAt)
 
-		// Second attempt sees status != pending and returns ErrSubsiteApplicationNotPending without touching users.
+		// Second attempt sees status != pending and returns ErrSubsiteApplicationNotPending without mutating users.
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, status, fee_amount::text, fee_refunded_at`)).
+		mock.ExpectQuery(`^SELECT user_id FROM subsite_applications WHERE id = \$1$`).
+			WithArgs(int64(72)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(11)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(11)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, status, fee_amount::text, fee_refunded_at FROM subsite_applications WHERE id = $1 FOR UPDATE`)).
 			WithArgs(int64(72)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "status", "fee_amount", "fee_refunded_at"}).
 				AddRow(int64(11), service.SubsiteApplicationStatusRejected, "188.00000000", &now))
@@ -1169,6 +1182,70 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		_, refunded2, err := repo.RejectOrCloseApplicationAtomic(context.Background(), 72, 1, service.SubsiteApplicationStatusClosed, "重复关闭", "subsite-app-refund:72")
 		require.ErrorIs(t, err, service.ErrSubsiteApplicationNotPending)
 		require.True(t, refunded2.IsZero())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ApproveApplicationAtomic aligns users->subsite_applications->subsites lock order and rejects disabled user", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.MatchExpectationsInOrder(true)
+		repo := NewSubsiteRepository(db)
+
+		// 1. Disabled user is rejected with ErrUserNotActive before locking subsite_applications/subsites.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`^SELECT user_id FROM subsite_applications WHERE id = \$1$`).
+			WithArgs(int64(73)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(15)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(15)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(15), service.StatusDisabled))
+		mock.ExpectRollback()
+
+		_, _, err = repo.ApproveApplicationAtomic(context.Background(), 73, 1, "disabled check", nil)
+		require.ErrorIs(t, err, service.ErrUserNotActive)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// 2. Active user follows strict lock order: unlocked lookup -> users FOR UPDATE -> subsite_applications FOR UPDATE -> subsites FOR UPDATE.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`^SELECT user_id FROM subsite_applications WHERE id = \$1$`).
+			WithArgs(int64(74)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(16)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(16)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(16), service.StatusActive))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, site_name, status FROM subsite_applications WHERE id = $1 FOR UPDATE`)).
+			WithArgs(int64(74)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "site_name", "status"}).
+				AddRow(int64(16), "Active Partner", service.SubsiteApplicationStatusPending))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
+			WithArgs(int64(16)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsites`)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(201), now, now))
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(201)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`)).
+			WithArgs(int64(16)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_applications`)).
+			WithArgs(int64(74), service.SubsiteApplicationStatusApproved, int64(201), int64(1), "welcome").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_applications a`)).
+			WithArgs(int64(74)).
+			WillReturnRows(sqlmock.NewRows(appCols).AddRow(
+				int64(74), int64(16), "active@example.test", "active16", "Active Partner", "Growth plan",
+				service.SubsiteApplicationStatusApproved, service.SubsiteQualificationCumulativeRecharge,
+				1000.0, 1500.0, 0.0, nil, "", nil, "", int64(201), int64(1), &now, "welcome", now, now,
+			))
+		mock.ExpectCommit()
+
+		approvedApp, createdSub, err := repo.ApproveApplicationAtomic(context.Background(), 74, 1, "welcome", nil)
+		require.NoError(t, err)
+		require.Equal(t, service.SubsiteApplicationStatusApproved, approvedApp.Status)
+		require.Equal(t, int64(201), createdSub.ID)
+		require.Equal(t, service.SubsiteStatusActive, createdSub.Status)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 

@@ -262,9 +262,18 @@ func (r *appTestSubsiteRepo) ListApplications(_ context.Context, filter SubsiteA
 func (r *appTestSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, adminUserID int64, note string, _ *AdminCreateSubsiteInput) (*SubsiteApplication, *Subsite, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.userRepo.mu.Lock()
+	defer r.userRepo.mu.Unlock()
 	a, ok := r.apps[appID]
 	if !ok {
 		return nil, nil, ErrSubsiteApplicationNotFound
+	}
+	u, uok := r.userRepo.users[a.UserID]
+	if !uok {
+		return nil, nil, ErrUserNotFound
+	}
+	if u.Status != StatusActive {
+		return nil, nil, ErrUserNotActive
 	}
 	if a.Status != SubsiteApplicationStatusPending {
 		return nil, nil, ErrSubsiteApplicationNotPending
@@ -514,6 +523,18 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	require.Equal(t, SubsiteApplicationStatusApproved, approvedApp.Status)
 	require.NotNil(t, approvedApp.SubsiteID)
 	require.Equal(t, "ReappliedSite", subView.Subsite.SiteName)
+
+	// 7. Disabled user cannot be approved even if application was pending.
+	userRepo.mu.Lock()
+	userRepo.users[105] = &User{ID: 105, Email: "ban@example.test", Username: "ban", Status: StatusActive, Balance: 500, TotalRecharged: 2000}
+	userRepo.mu.Unlock()
+	banView, err := consoleSvc.SubmitSubsiteApplication(ctx, 105, "BanLater", "Active at submit")
+	require.NoError(t, err)
+	userRepo.mu.Lock()
+	userRepo.users[105].Status = StatusDisabled
+	userRepo.mu.Unlock()
+	_, _, err = consoleSvc.AdminApproveSubsiteApplication(ctx, banView.Application.ID, 1, "should fail")
+	require.ErrorIs(t, err, ErrUserNotActive)
 }
 
 func appTestPtrFloat64(v float64) *float64 { return &v }

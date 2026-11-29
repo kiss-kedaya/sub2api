@@ -366,6 +366,15 @@ func (r *fakeAdminSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID
 	if !ok {
 		return nil, nil, service.ErrSubsiteApplicationNotFound
 	}
+	if r.userRepo != nil {
+		u, uok := r.userRepo.users[a.UserID]
+		if !uok {
+			return nil, nil, service.ErrUserNotFound
+		}
+		if u.Status != "" && u.Status != service.StatusActive {
+			return nil, nil, service.ErrUserNotActive
+		}
+	}
 	if a.Status != service.SubsiteApplicationStatusPending {
 		return nil, nil, service.ErrSubsiteApplicationNotPending
 	}
@@ -744,9 +753,10 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 	now := time.Now().UTC()
 	userRepo := &fakeAdminUserRepo{
 		users: map[int64]*service.User{
-			88: {ID: 88, Email: "owner88@example.test", Balance: 112},
-			89: {ID: 89, Email: "owner89@example.test", Balance: 20},
-			90: {ID: 90, Email: "owner90@example.test", Balance: 12},
+			88: {ID: 88, Email: "owner88@example.test", Status: service.StatusActive, Balance: 112},
+			89: {ID: 89, Email: "owner89@example.test", Status: service.StatusActive, Balance: 20},
+			90: {ID: 90, Email: "owner90@example.test", Status: service.StatusActive, Balance: 12},
+			91: {ID: 91, Email: "owner91@example.test", Status: service.StatusDisabled, Balance: 12},
 		},
 	}
 	repo := &fakeAdminSubsiteRepo{
@@ -759,6 +769,7 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 			1: {ID: 1, UserID: 88, UserEmail: "owner88@example.test", SiteName: "AppOne", ApplyReason: "Reason 1", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationBalanceFee, FeeAmount: 188, CreatedAt: now, UpdatedAt: now},
 			2: {ID: 2, UserID: 89, UserEmail: "owner89@example.test", SiteName: "AppTwo", ApplyReason: "Reason 2", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationBalanceFee, FeeAmount: 188, CreatedAt: now, UpdatedAt: now},
 			3: {ID: 3, UserID: 90, UserEmail: "owner90@example.test", SiteName: "AppThree", ApplyReason: "Reason 3", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationCumulativeRecharge, FeeAmount: 0, CreatedAt: now, UpdatedAt: now},
+			4: {ID: 4, UserID: 91, UserEmail: "owner91@example.test", SiteName: "AppFour", ApplyReason: "Reason 4", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationCumulativeRecharge, FeeAmount: 0, CreatedAt: now, UpdatedAt: now},
 		},
 	}
 	settingRepo := &fakeAdminSettingRepo{values: map[string]string{
@@ -847,4 +858,11 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 	require.Len(t, repo.auditLogs, 1)
 	require.Greater(t, repo.auditLogs[0].SubsiteID, int64(0))
 	require.Equal(t, "admin.subsite_application.approve", repo.auditLogs[0].Action)
+
+	// 8. Approve for disabled user returns 403 USER_NOT_ACTIVE without creating subsite.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/4/approve", bytes.NewBufferString(`{"note":"deny"}`)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Contains(t, w.Body.String(), "USER_NOT_ACTIVE")
+	require.Len(t, repo.subsites, 1)
 }

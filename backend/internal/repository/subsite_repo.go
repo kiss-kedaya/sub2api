@@ -4285,10 +4285,41 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var applicantID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT user_id
+		   FROM subsite_applications
+		  WHERE id = $1`,
+		appID,
+	).Scan(&applicantID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, service.ErrSubsiteApplicationNotFound
+		}
+		return nil, nil, fmt.Errorf("lookup subsite application applicant: %w", err)
+	}
+
 	var (
-		applicantID int64
-		siteName    string
-		appStatus   string
+		lockedUID  int64
+		userStatus string
+	)
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		applicantID,
+	).Scan(&lockedUID, &userStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, service.ErrUserNotFound
+		}
+		return nil, nil, fmt.Errorf("lock applicant user on approve: %w", err)
+	}
+	if userStatus != service.StatusActive {
+		return nil, nil, service.ErrUserNotActive
+	}
+
+	var (
+		lockedAppUserID int64
+		siteName        string
+		appStatus       string
 	)
 	err = tx.QueryRowContext(ctx,
 		`SELECT user_id, site_name, status
@@ -4296,7 +4327,7 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		  WHERE id = $1
 		  FOR UPDATE`,
 		appID,
-	).Scan(&applicantID, &siteName, &appStatus)
+	).Scan(&lockedAppUserID, &siteName, &appStatus)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, service.ErrSubsiteApplicationNotFound
@@ -4305,17 +4336,6 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 	}
 	if appStatus != service.SubsiteApplicationStatusPending {
 		return nil, nil, service.ErrSubsiteApplicationNotPending
-	}
-
-	var lockedUID int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-		applicantID,
-	).Scan(&lockedUID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, service.ErrUserNotFound
-		}
-		return nil, nil, fmt.Errorf("lock applicant user on approve: %w", err)
 	}
 
 	var existingSubsiteID int64
@@ -4445,11 +4465,39 @@ func (r *subsiteRepository) RejectOrCloseApplicationAtomic(ctx context.Context, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var applicantID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT user_id
+		   FROM subsite_applications
+		  WHERE id = $1`,
+		appID,
+	).Scan(&applicantID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, decimal.Zero, service.ErrSubsiteApplicationNotFound
+		}
+		return nil, decimal.Zero, fmt.Errorf("lookup subsite application applicant on reject/close: %w", err)
+	}
+
 	var (
-		applicantID   int64
-		appStatus     string
-		feeRaw        string
-		feeRefundedAt sql.NullTime
+		lockedUID  int64
+		userExists bool
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		applicantID,
+	).Scan(&lockedUID)
+	if err == nil {
+		userExists = true
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, decimal.Zero, fmt.Errorf("lock applicant user on reject/close: %w", err)
+	}
+
+	var (
+		lockedAppUserID int64
+		appStatus       string
+		feeRaw          string
+		feeRefundedAt   sql.NullTime
 	)
 	err = tx.QueryRowContext(ctx,
 		`SELECT user_id, status, fee_amount::text, fee_refunded_at
@@ -4457,7 +4505,7 @@ func (r *subsiteRepository) RejectOrCloseApplicationAtomic(ctx context.Context, 
 		  WHERE id = $1
 		  FOR UPDATE`,
 		appID,
-	).Scan(&applicantID, &appStatus, &feeRaw, &feeRefundedAt)
+	).Scan(&lockedAppUserID, &appStatus, &feeRaw, &feeRefundedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, decimal.Zero, service.ErrSubsiteApplicationNotFound
@@ -4472,15 +4520,8 @@ func (r *subsiteRepository) RejectOrCloseApplicationAtomic(ctx context.Context, 
 	refundedDec := decimal.Zero
 
 	if feeDec.IsPositive() && !feeRefundedAt.Valid {
-		var lockedUID int64
-		if err := tx.QueryRowContext(ctx,
-			`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-			applicantID,
-		).Scan(&lockedUID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, decimal.Zero, service.ErrUserNotFound
-			}
-			return nil, decimal.Zero, fmt.Errorf("lock user for application fee refund: %w", err)
+		if !userExists {
+			return nil, decimal.Zero, service.ErrUserNotFound
 		}
 
 		var refVal *string
