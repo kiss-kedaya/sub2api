@@ -1,6 +1,7 @@
 import type {
   SubsiteCertStatus,
   SubsiteCommissionStatus,
+  SubsiteDomain,
   SubsiteDomainStatus,
   SubsiteStatus,
 } from '@/api/subsiteAdmin'
@@ -8,6 +9,56 @@ import type { GroupPlatform } from '@/types'
 import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl } from './url'
 
 export type UiBadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'
+export type SubsiteDnsProvider = 'cloudflare' | 'aliyun' | 'dnspod' | 'other'
+export type SubsiteDnsHostMode = 'prefix' | 'full'
+
+const MULTI_LEVEL_PUBLIC_SUFFIX_SLDS = new Set([
+  'co',
+  'com',
+  'net',
+  'org',
+  'edu',
+  'gov',
+  'ac',
+  'mil',
+  'or',
+  'ne',
+  'gr',
+])
+
+export function extractSubsiteDnsHostPrefix(fqdn: string): string {
+  const clean = (fqdn || '').trim().toLowerCase().replace(/\.$/, '')
+  if (!clean) return '@'
+  const labels = clean.split('.').filter(Boolean)
+  if (labels.length <= 2) return '@'
+  const last = labels[labels.length - 1]
+  const secondLast = labels[labels.length - 2]
+  const rootLabelCount =
+    last.length === 2 && MULTI_LEVEL_PUBLIC_SUFFIX_SLDS.has(secondLast) && labels.length >= 3 ? 3 : 2
+  if (labels.length <= rootLabelCount) return '@'
+  return labels.slice(0, labels.length - rootLabelCount).join('.')
+}
+
+export function formatSubsiteDnsHost(fqdn: string, mode: SubsiteDnsHostMode): string {
+  const clean = (fqdn || '').trim().toLowerCase().replace(/\.$/, '')
+  if (!clean) return ''
+  return mode === 'prefix' ? extractSubsiteDnsHostPrefix(clean) : clean
+}
+
+export function defaultDnsHostModeForProvider(provider: SubsiteDnsProvider): SubsiteDnsHostMode {
+  return provider === 'cloudflare' ? 'full' : 'prefix'
+}
+
+export function domainWizardStepForState(dom: SubsiteDomain): 2 | 3 | 4 {
+  if (dom.status === 'pending') return 2
+  if (dom.status === 'dns_verified') return 3
+  return 4
+}
+
+export function domainNeedsOnboardingWizard(dom: SubsiteDomain): boolean {
+  if (dom.status === 'pending' || dom.status === 'dns_verified') return true
+  return dom.status === 'active' && dom.cert_status !== 'active'
+}
 
 export function toGroupPlatform(platform: string | null | undefined): GroupPlatform {
   return ((platform || '').trim().toLowerCase() || 'anthropic') as GroupPlatform

@@ -5,6 +5,8 @@ import SubsitesView from '@/views/admin/SubsitesView.vue'
 
 const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   apiMock: {
+    getConfig: vi.fn(),
+    updateConfig: vi.fn(),
     list: vi.fn(),
     getById: vi.fn(),
     create: vi.fn(),
@@ -100,6 +102,17 @@ describe('Admin SubsitesView', () => {
     Object.values(apiMock).forEach((fn) => fn.mockReset())
     showSuccessMock.mockReset()
     showErrorMock.mockReset()
+
+    apiMock.getConfig.mockResolvedValue({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+    })
+    apiMock.updateConfig.mockResolvedValue({
+      cname_target: 'edge.example.test',
+      db_cname_target: 'edge.example.test',
+      env_cname_target: '',
+    })
 
     apiMock.list.mockResolvedValue({
       items: [
@@ -267,6 +280,36 @@ describe('Admin SubsitesView', () => {
       reason: 'Partner requested closure',
       user_migration_policy: 'fallback_main_standard',
     })
+    wrapper.unmount()
+  })
+
+  it('warns when CNAME target is unset, saves new CNAME target, and supports 1-click quick-activate for dns_verified domains', async () => {
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: '',
+      db_cname_target: '',
+      env_cname_target: '',
+    })
+    apiMock.activateDomain.mockResolvedValue({ id: 201, status: 'active', cert_status: 'pending_cert' })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="admin-cname-unset-alert"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="admin-kpi-awaiting-domains"]').text()).toContain('1')
+
+    await wrapper.get('[data-testid="admin-cname-target-input"]').setValue('edge.example.test')
+    await wrapper.get('[data-testid="admin-cname-config-card"] form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateConfig).toHaveBeenCalledWith('edge.example.test')
+    expect(wrapper.find('[data-testid="admin-cname-unset-alert"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="filter-awaiting-domains"]').trigger('click')
+    expect(wrapper.text()).toContain('Partner Alpha')
+    expect(wrapper.text()).not.toContain('Partner Beta')
+
+    await wrapper.get('[data-testid="quick-activate-domain-201"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.activateDomain).toHaveBeenCalledWith(101, 201)
     wrapper.unmount()
   })
 })

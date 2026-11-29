@@ -116,6 +116,23 @@ type subsiteDomainDTO struct {
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
+type subsiteDomainCNAMECheckDTO struct {
+	Domain           subsiteDomainDTO `json:"domain"`
+	Matched          bool             `json:"matched"`
+	CnameTarget      string           `json:"cname_target"`
+	ResolvedCname    string           `json:"resolved_cname"`
+	TargetConfigured bool             `json:"target_configured"`
+	Message          string           `json:"message"`
+}
+
+type subsiteDomainHTTPSCheckDTO struct {
+	Domain     subsiteDomainDTO `json:"domain"`
+	Reachable  bool             `json:"reachable"`
+	StatusCode int              `json:"status_code"`
+	CertStatus string           `json:"cert_status"`
+	Message    string           `json:"message"`
+}
+
 type subsiteGroupConfigDTO struct {
 	GroupID             int64      `json:"group_id"`
 	GroupName           string     `json:"group_name"`
@@ -588,7 +605,7 @@ func (h *SubsiteAdminHandler) ListDomains(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	cnameTarget := h.consoleSvc.SubsiteService().CnameTarget()
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
 	items := make([]subsiteDomainDTO, 0, len(domains))
 	for _, dom := range domains {
 		items = append(items, toSubsiteDomainDTO(dom, cnameTarget))
@@ -623,7 +640,8 @@ func (h *SubsiteAdminHandler) AddDomain(c *gin.Context) {
 		"is_primary": dom.IsPrimary,
 	}, ip.GetClientIP(c))
 
-	response.Success(c, toSubsiteDomainDTO(*dom, h.consoleSvc.SubsiteService().CnameTarget()))
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	response.Success(c, toSubsiteDomainDTO(*dom, cnameTarget))
 }
 
 // VerifyDomainDNS POST /api/v1/subsite-admin/domains/:id/verify-dns
@@ -646,10 +664,68 @@ func (h *SubsiteAdminHandler) VerifyDomainDNS(c *gin.Context) {
 		"verified": verified,
 	}, ip.GetClientIP(c))
 
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
 	response.Success(c, gin.H{
-		"domain":   toSubsiteDomainDTO(*dom, h.consoleSvc.SubsiteService().CnameTarget()),
+		"domain":   toSubsiteDomainDTO(*dom, cnameTarget),
 		"verified": verified,
 		"message":  msg,
+	})
+}
+
+// CheckDomainCNAME POST /api/v1/subsite-admin/domains/:id/check-cname
+func (h *SubsiteAdminHandler) CheckDomainCNAME(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	domainID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	middleware2.SkipAudit(c)
+	res, err := h.consoleSvc.CheckOwnerDomainCNAME(c.Request.Context(), subsite, domainID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, subsiteDomainCNAMECheckDTO{
+		Domain:           toSubsiteDomainDTO(*res.Domain, res.CnameTarget),
+		Matched:          res.Matched,
+		CnameTarget:      res.CnameTarget,
+		ResolvedCname:    res.ResolvedCname,
+		TargetConfigured: res.TargetConfigured,
+		Message:          res.Message,
+	})
+}
+
+// CheckDomainHTTPS POST /api/v1/subsite-admin/domains/:id/check-https
+func (h *SubsiteAdminHandler) CheckDomainHTTPS(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	domainID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	res, err := h.consoleSvc.CheckOwnerDomainHTTPS(c.Request.Context(), subsite, domainID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.domain.check_https", "domain", strconv.FormatInt(domainID, 10), map[string]any{
+		"domain":      res.Domain.Domain,
+		"reachable":   res.Reachable,
+		"cert_status": res.CertStatus,
+		"status_code": res.StatusCode,
+	}, ip.GetClientIP(c))
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	response.Success(c, subsiteDomainHTTPSCheckDTO{
+		Domain:     toSubsiteDomainDTO(*res.Domain, cnameTarget),
+		Reachable:  res.Reachable,
+		StatusCode: res.StatusCode,
+		CertStatus: res.CertStatus,
+		Message:    res.Message,
 	})
 }
 

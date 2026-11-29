@@ -1091,6 +1091,8 @@ func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		subsites.GET("", h.Admin.Subsite.List)
 		subsites.POST("", h.Admin.Subsite.Create)
+		subsites.GET("/config", h.Admin.Subsite.GetConfig)
+		subsites.PUT("/config", h.Admin.Subsite.UpdateConfig)
 		subsites.GET("/distributable-groups", h.Admin.Subsite.ListDistributableGroups)
 		subsites.PUT("/distributable-groups/:group_id", h.Admin.Subsite.UpdateDistributableGroup)
 		subsites.GET("/ledger", h.Admin.Subsite.ListLedger)

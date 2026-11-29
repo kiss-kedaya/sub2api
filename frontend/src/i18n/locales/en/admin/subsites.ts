@@ -1,18 +1,29 @@
 export default {
   subsites: {
-    title: 'Subsite Management',
-    description: 'Approve subsites & custom domains, configure distributable group floor rates, inspect global spread ledgers and owner audit logs',
+    title: 'Subsites',
+    description: 'Approve subsites, configure CNAME target, domains, floor rates, and ledgers',
     tabs: {
       subsites: 'Subsites & Domains',
-      groups: 'Distributable Groups',
-      ledger: 'Global Ledger',
+      groups: 'Groups',
+      ledger: 'Ledger',
       audit: 'Audit Logs'
     },
+    cnameConfig: {
+      title: 'CNAME Target',
+      placeholder: 'e.g. edge.example.com (empty clears DB override)',
+      unsetWarning: 'CNAME target is unset. Subsite owners cannot complete CNAME setup until configured.',
+      currentHint: 'Active: {target}',
+      envFallbackHint: 'Env default: {target}',
+      save: 'Save',
+      saveSuccess: 'CNAME target updated',
+      invalidTarget: 'Enter a valid domain (no IP, scheme, or path)'
+    },
     kpi: {
-      totalSubsites: 'Total Subsites',
-      activeSubsites: 'Active Subsites',
-      pendingSubsites: 'Pending Approval',
-      activeDomains: 'Active Domains'
+      totalSubsites: 'Total',
+      activeSubsites: 'Active',
+      pendingSubsites: 'Pending',
+      activeDomains: 'Active Domains',
+      awaitingDomains: 'Awaiting Activation'
     },
     actions: {
       create: 'Create Subsite',
@@ -23,13 +34,15 @@ export default {
       resume: 'Resume',
       close: 'Close',
       activateDomain: 'Activate',
+      quickActivate: 'Activate',
       disableDomain: 'Disable',
       deleteDomain: 'Delete'
     },
     filters: {
-      searchPlaceholder: 'Search site name, owner email, domain, or ID...',
+      searchPlaceholder: 'Search site, email, domain, or ID...',
       statusAll: 'All Statuses',
-      subsiteIdPlaceholder: 'Subsite ID (optional)',
+      awaitingDomainsOnly: 'Awaiting Activation ({count})',
+      subsiteIdPlaceholder: 'Subsite ID',
       ledgerStatusAll: 'All Statuses',
       auditActionPlaceholder: 'Filter action...'
     },
@@ -37,109 +50,111 @@ export default {
       subsite: 'Subsite',
       owner: 'Owner',
       status: 'Status',
-      domains: 'Domains & TLS',
-      policy: 'Guardrails',
-      wallet: 'Commission Wallet',
+      domains: 'Domains',
+      policy: 'Policy',
+      wallet: 'Wallet',
       users: 'Users',
       actions: 'Actions'
     },
     createDialog: {
       title: 'Create Subsite',
       ownerUserIdLabel: 'Owner User ID',
-      ownerUserIdPlaceholder: 'Numeric ID of an existing user',
+      ownerUserIdPlaceholder: 'User ID',
       siteNameLabel: 'Site Name',
-      siteNamePlaceholder: 'e.g. Partner AI Cloud',
+      siteNamePlaceholder: 'e.g. Partner AI',
       initialDomainLabel: 'Initial Domain (optional)',
       initialDomainPlaceholder: 'e.g. sub.partner.example.com',
       rebateModeLabel: 'Rebate Mode',
-      maxMarkupLabel: 'Max Markup Ratio (vs platform floor)',
-      freezeDaysLabel: 'Commission Freeze Window (days)',
-      submit: 'Create Subsite',
-      success: 'Subsite created successfully',
-      validationError: 'Provide a valid owner user ID, site name, and guardrail values'
+      maxMarkupLabel: 'Max Markup Ratio',
+      freezeDaysLabel: 'Freeze Days',
+      submit: 'Create',
+      success: 'Subsite created',
+      validationError: 'Enter valid user ID, site name, and policy values'
     },
     policyDialog: {
-      title: 'Subsite Policy & Guardrails: {name}',
-      rebateModeLabel: 'Rebate / Spread Mode',
-      maxMarkupLabel: 'Max Markup Ratio (floor × N)',
-      freezeDaysLabel: 'Commission Freeze Window (days)',
-      autoApproveDomainsLabel: 'Auto-activate domains after DNS verification passes',
-      save: 'Save Policy',
-      success: 'Subsite policy updated',
-      validationError: 'Max markup ratio must be between 1 and 20, and freeze window must be an integer between 0 and 90 days'
+      title: 'Subsite Policy: {name}',
+      rebateModeLabel: 'Rebate Mode',
+      maxMarkupLabel: 'Max Markup Ratio',
+      freezeDaysLabel: 'Freeze Days',
+      autoApproveDomainsLabel: 'Auto-activate domains after TXT verification',
+      save: 'Save',
+      success: 'Policy updated',
+      validationError: 'Ratio must be 1–20 and freeze days 0–90'
     },
     domainsDialog: {
-      title: 'Subsite Domain Approval & Controls: {name}',
-      empty: 'No custom domains submitted for this subsite yet.',
+      title: 'Domains: {name}',
+      empty: 'No custom domains submitted.',
       verifyToken: 'TXT Token',
-      activateSuccess: 'Domain activated; edge gateway can now issue Auto-TLS',
+      awaitingHighlight: 'TXT verified · ready to activate',
+      txtRequiredHint: 'TXT verification required first',
+      activateSuccess: 'Domain activated',
       disableSuccess: 'Domain disabled',
-      deleteConfirm: 'Permanently delete domain {domain}?',
+      deleteConfirm: 'Delete {domain}?',
       deleteSuccess: 'Domain deleted'
     },
     suspendDialog: {
-      title: 'Suspend Subsite: {name}',
-      hint: 'Suspended domains return a neutral maintenance notice and block owner write operations.',
-      reasonLabel: 'Suspension Reason (required, audit logged)',
-      reasonPlaceholder: 'Explain why this subsite is being suspended',
-      confirm: 'Suspend Subsite',
+      title: 'Suspend: {name}',
+      hint: 'Suspends subsite access and write actions.',
+      reasonLabel: 'Reason (required)',
+      reasonPlaceholder: 'Enter reason',
+      confirm: 'Suspend',
       success: 'Subsite suspended'
     },
     resumeDialog: {
-      title: 'Resume Subsite: {name}',
-      reasonLabel: 'Resume Note (optional)',
-      confirm: 'Resume Subsite',
+      title: 'Resume: {name}',
+      reasonLabel: 'Note (optional)',
+      confirm: 'Resume',
       success: 'Subsite resumed'
     },
     closeDialog: {
-      title: 'Permanently Close Subsite: {name}',
-      hint: 'Closing a subsite is permanent. Choose how bound downstream users are handled (default preserves balances & orders under main-site standard rates).',
-      migrationLabel: 'Downstream User Policy',
+      title: 'Close Subsite: {name}',
+      hint: 'Permanent action. Choose how downstream users are handled.',
+      migrationLabel: 'User Policy',
       migrationPolicies: {
-        fallback_main_standard: 'Preserve balances & orders; fall back to main-site standard pricing',
-        keep_disabled: 'Close subsite and freeze bound downstream accounts'
+        fallback_main_standard: 'Keep balances & switch to main-site pricing',
+        keep_disabled: 'Freeze downstream accounts'
       },
-      reasonLabel: 'Closure Reason (required)',
+      reasonLabel: 'Reason (required)',
       confirm: 'Close Permanently',
-      success: 'Subsite permanently closed'
+      success: 'Subsite closed'
     },
-    approveSuccess: 'Subsite approved and activated',
+    approveSuccess: 'Subsite approved',
     ownerUserFallback: 'User #{id}',
-    empty: 'No subsites yet. Click "Create Subsite" to onboard your first partner subsite.',
+    empty: 'No subsites yet.',
     groups: {
-      description: 'Control which platform groups are distributable to subsites and enforce floor rate multipliers (empty inherits base group rate).',
-      empty: 'No platform groups available.',
+      description: 'Manage distributable groups and floor multipliers.',
+      empty: 'No groups available.',
       columns: {
         group: 'Group',
         platform: 'Platform',
         baseRate: 'Base Rate',
         distributable: 'Distributable',
-        floorRate: 'Floor Rate Override',
+        floorRate: 'Floor Override',
         effectiveFloor: 'Effective Floor',
         actions: 'Actions'
       },
-      floorPlaceholder: 'Empty = inherit base rate',
+      floorPlaceholder: 'Inherit base rate',
       save: 'Save',
-      saveSuccess: 'Distributable group floor rate updated',
-      invalidFloor: 'Floor rate multiplier must be greater than 0'
+      saveSuccess: 'Group updated',
+      invalidFloor: 'Floor multiplier must be > 0'
     },
     ledger: {
-      empty: 'No global subsite commission ledger entries yet.',
+      empty: 'No ledger entries yet.',
       columns: {
         time: 'Time',
         subsite: 'Subsite',
-        ref: 'Source Ref',
+        ref: 'Ref',
         user: 'User',
         group: 'Group',
         billed: 'Billed',
-        platformCost: 'Platform Floor',
+        platformCost: 'Floor',
         spread: 'Spread',
         status: 'Status',
         thawAt: 'Thaw Date'
       }
     },
     audit: {
-      empty: 'No subsite audit logs recorded yet.',
+      empty: 'No audit logs yet.',
       columns: {
         time: 'Time',
         subsite: 'Subsite',

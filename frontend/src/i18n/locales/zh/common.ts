@@ -482,14 +482,14 @@ export default {
     requestNewResetLink: '请求新的重置链接',
     invalidOrExpiredToken: '密码重置链接无效或已过期。请重新请求一个新链接。',
     subsiteCallback: {
-      pageTitle: '分站安全登录回跳',
-      processingTitle: '正在完成安全登录...',
-      processingHint: '正在核验一次性登录票据并建立当前分站会话，请稍候。',
-      errorTitle: '无法完成分站登录',
-      invalidTicketHint: '登录票据无效或已过期，请返回登录页重新授权。',
-      missingTicket: '未检测到登录票据，请重新从登录页发起授权。',
-      missingSession: '服务端未返回有效登录会话，请重试。',
-      exchangeFailed: '票据兑换失败或已过期，请返回登录页重试。'
+      pageTitle: '分站登录',
+      processingTitle: '正在登录...',
+      processingHint: '正在验证登录会话，请稍候。',
+      errorTitle: '登录失败',
+      invalidTicketHint: '登录凭据已失效，请重新登录。',
+      missingTicket: '未检测到登录凭据，请重新登录。',
+      missingSession: '未获取到有效会话，请重试。',
+      exchangeFailed: '登录凭据无效或已过期，请重试。'
     }
   },
 

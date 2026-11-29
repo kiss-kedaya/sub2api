@@ -662,7 +662,26 @@ describe('local custom usage fixtures', () => {
     const addedDomain = api.handle('POST', '/api/v1/subsite-admin/domains', query(), { domain: 'extra.example.test' }) as { id: number }
     expect(api.handle('POST', `/api/v1/subsite-admin/domains/${addedDomain.id}/verify-dns`, query(), {})).toMatchObject({
       verified: true,
+      domain: { status: 'dns_verified', cert_status: 'pending_dns' },
     })
+    expect(api.handle('POST', `/api/v1/subsite-admin/domains/${addedDomain.id}/check-cname`, query(), {})).toMatchObject({
+      matched: true,
+      target_configured: true,
+      cname_target: 'cname.example.test',
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/domains/205/check-https', query(), {})).toMatchObject({
+      reachable: true,
+      cert_status: 'active',
+    })
+    expect(api.handle('GET', '/api/v1/admin/subsites/config', query())).toMatchObject({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+    })
+    expect(api.handle('PUT', '/api/v1/admin/subsites/config', query(), { cname_target: 'edge.example.test' })).toMatchObject({
+      cname_target: 'edge.example.test',
+      db_cname_target: 'edge.example.test',
+    })
+    expect(() => api.handle('PUT', '/api/v1/admin/subsites/config', query(), { cname_target: '127.0.0.1' })).toThrow(PreviewError)
     expect(api.handle('GET', '/api/v1/subsite-admin/groups', query())).toMatchObject({ items: expect.any(Array) })
     expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 2 })
     expect(api.handle('GET', '/api/v1/subsite-admin/tickets', query())).toMatchObject({ total: 1 })
@@ -683,7 +702,24 @@ describe('local custom usage fixtures', () => {
       codes: expect.any(Array),
     })
 
-    expect(api.handle('GET', '/api/v1/admin/subsites', query())).toMatchObject({ total: 2 })
+    expect(api.handle('GET', '/api/v1/admin/subsites', query())).toMatchObject({
+      total: 2,
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: 101, dns_verified_domains_count: 2 }),
+        expect.objectContaining({ id: 102, dns_verified_domains_count: 1 }),
+      ]),
+    })
+    api.handle('PUT', '/api/v1/admin/subsites/101/policy', query(), {
+      rebate_mode: 'spread_only',
+      max_markup_ratio: 3,
+      commission_freeze_days: 7,
+      auto_approve_domains: true,
+    })
+    const autoDomain = api.handle('POST', '/api/v1/subsite-admin/domains', query(), { domain: 'auto.example.test' }) as { id: number }
+    expect(api.handle('POST', `/api/v1/subsite-admin/domains/${autoDomain.id}/verify-dns`, query(), {})).toMatchObject({
+      verified: true,
+      domain: { status: 'active', cert_status: 'pending_cert' },
+    })
     expect(api.handle('POST', '/api/v1/admin/subsites/102/approve', query(), {})).toMatchObject({ status: 'active' })
     expect(api.handle('GET', '/api/v1/admin/subsites/distributable-groups', query())).toMatchObject({ items: expect.any(Array) })
     expect(api.handle('GET', '/api/v1/admin/subsites/ledger', query('search=demo-req-802'))).toMatchObject({ total: 1 })

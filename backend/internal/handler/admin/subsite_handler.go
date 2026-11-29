@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -42,27 +43,34 @@ type adminSubsiteDomainDTO struct {
 }
 
 type adminSubsiteItemDTO struct {
-	ID                   int64                   `json:"id"`
-	OwnerUserID          int64                   `json:"owner_user_id"`
-	OwnerEmail           string                  `json:"owner_email,omitempty"`
-	OwnerUsername        string                  `json:"owner_username,omitempty"`
-	Status               string                  `json:"status"`
-	SiteName             string                  `json:"site_name"`
-	LogoURL              string                  `json:"logo_url,omitempty"`
-	ContactURL           string                  `json:"contact_url,omitempty"`
-	FooterText           string                  `json:"footer_text,omitempty"`
-	RebateMode           string                  `json:"rebate_mode"`
-	MaxMarkupRatio       float64                 `json:"max_markup_ratio"`
-	CommissionFreezeDays int                     `json:"commission_freeze_days"`
-	AutoApproveDomains   bool                    `json:"auto_approve_domains"`
-	Domains              []adminSubsiteDomainDTO `json:"domains"`
-	DownstreamUsersCount int64                   `json:"downstream_users_count"`
-	AvailableCommission  float64                 `json:"available_commission"`
-	FrozenCommission     float64                 `json:"frozen_commission"`
-	TotalEarned          float64                 `json:"total_earned"`
-	DebtBalance          float64                 `json:"debt_balance"`
-	CreatedAt            time.Time               `json:"created_at"`
-	UpdatedAt            time.Time               `json:"updated_at"`
+	ID                      int64                   `json:"id"`
+	OwnerUserID             int64                   `json:"owner_user_id"`
+	OwnerEmail              string                  `json:"owner_email,omitempty"`
+	OwnerUsername           string                  `json:"owner_username,omitempty"`
+	Status                  string                  `json:"status"`
+	SiteName                string                  `json:"site_name"`
+	LogoURL                 string                  `json:"logo_url,omitempty"`
+	ContactURL              string                  `json:"contact_url,omitempty"`
+	FooterText              string                  `json:"footer_text,omitempty"`
+	RebateMode              string                  `json:"rebate_mode"`
+	MaxMarkupRatio          float64                 `json:"max_markup_ratio"`
+	CommissionFreezeDays    int                     `json:"commission_freeze_days"`
+	AutoApproveDomains      bool                    `json:"auto_approve_domains"`
+	Domains                 []adminSubsiteDomainDTO `json:"domains"`
+	DNSVerifiedDomainsCount int                     `json:"dns_verified_domains_count"`
+	DownstreamUsersCount    int64                   `json:"downstream_users_count"`
+	AvailableCommission     float64                 `json:"available_commission"`
+	FrozenCommission        float64                 `json:"frozen_commission"`
+	TotalEarned             float64                 `json:"total_earned"`
+	DebtBalance             float64                 `json:"debt_balance"`
+	CreatedAt               time.Time               `json:"created_at"`
+	UpdatedAt               time.Time               `json:"updated_at"`
+}
+
+type adminSubsiteConfigDTO struct {
+	CnameTarget    string `json:"cname_target"`
+	DBCnameTarget  string `json:"db_cname_target"`
+	EnvCnameTarget string `json:"env_cname_target"`
 }
 
 type adminDistributableGroupDTO struct {
@@ -144,37 +152,42 @@ func toAdminSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) adminS
 	}
 }
 
-func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView) adminSubsiteItemDTO {
+func (h *SubsiteHandler) toAdminSubsiteItemDTO(ctx context.Context, v service.AdminSubsiteDetailView) adminSubsiteItemDTO {
 	cnameTarget := ""
 	if h != nil && h.consoleSvc != nil && h.consoleSvc.SubsiteService() != nil {
-		cnameTarget = h.consoleSvc.SubsiteService().CnameTarget()
+		cnameTarget, _, _ = h.consoleSvc.SubsiteService().ResolveCnameTarget(ctx)
 	}
 	domains := make([]adminSubsiteDomainDTO, 0, len(v.Domains))
+	dnsVerifiedCount := 0
 	for _, dom := range v.Domains {
+		if dom.Status == service.SubsiteDomainStatusDNSVerified {
+			dnsVerifiedCount++
+		}
 		domains = append(domains, toAdminSubsiteDomainDTO(dom, cnameTarget))
 	}
 	return adminSubsiteItemDTO{
-		ID:                   v.Subsite.ID,
-		OwnerUserID:          v.Subsite.OwnerUserID,
-		OwnerEmail:           v.Subsite.OwnerEmail,
-		OwnerUsername:        v.Subsite.OwnerUsername,
-		Status:               v.Subsite.Status,
-		SiteName:             v.Subsite.SiteName,
-		LogoURL:              v.Subsite.LogoURL,
-		ContactURL:           v.Subsite.ContactURL,
-		FooterText:           v.Subsite.FooterText,
-		RebateMode:           v.Subsite.RebateMode,
-		MaxMarkupRatio:       v.Subsite.MaxMarkupRatio,
-		CommissionFreezeDays: v.Subsite.CommissionFreezeDays,
-		AutoApproveDomains:   v.Subsite.AutoApproveDomains,
-		Domains:              domains,
-		DownstreamUsersCount: v.DownstreamUsersCount,
-		AvailableCommission:  v.Wallet.AvailableCommission,
-		FrozenCommission:     v.Wallet.FrozenCommission,
-		TotalEarned:          v.Wallet.TotalEarned,
-		DebtBalance:          v.Wallet.DebtBalance,
-		CreatedAt:            v.Subsite.CreatedAt,
-		UpdatedAt:            v.Subsite.UpdatedAt,
+		ID:                      v.Subsite.ID,
+		OwnerUserID:             v.Subsite.OwnerUserID,
+		OwnerEmail:              v.Subsite.OwnerEmail,
+		OwnerUsername:           v.Subsite.OwnerUsername,
+		Status:                  v.Subsite.Status,
+		SiteName:                v.Subsite.SiteName,
+		LogoURL:                 v.Subsite.LogoURL,
+		ContactURL:              v.Subsite.ContactURL,
+		FooterText:              v.Subsite.FooterText,
+		RebateMode:              v.Subsite.RebateMode,
+		MaxMarkupRatio:          v.Subsite.MaxMarkupRatio,
+		CommissionFreezeDays:    v.Subsite.CommissionFreezeDays,
+		AutoApproveDomains:      v.Subsite.AutoApproveDomains,
+		Domains:                 domains,
+		DNSVerifiedDomainsCount: dnsVerifiedCount,
+		DownstreamUsersCount:    v.DownstreamUsersCount,
+		AvailableCommission:     v.Wallet.AvailableCommission,
+		FrozenCommission:        v.Wallet.FrozenCommission,
+		TotalEarned:             v.Wallet.TotalEarned,
+		DebtBalance:             v.Wallet.DebtBalance,
+		CreatedAt:               v.Subsite.CreatedAt,
+		UpdatedAt:               v.Subsite.UpdatedAt,
 	}
 }
 
@@ -229,6 +242,49 @@ func parseAdminAuditDetail(detail map[string]any) any {
 
 // --- Endpoints ---
 
+// GetConfig GET /api/v1/admin/subsites/config
+func (h *SubsiteHandler) GetConfig(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil || h.consoleSvc.SubsiteService() == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	effective, dbVal, envVal := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	response.Success(c, adminSubsiteConfigDTO{
+		CnameTarget:    effective,
+		DBCnameTarget:  dbVal,
+		EnvCnameTarget: envVal,
+	})
+}
+
+// UpdateConfig PUT /api/v1/admin/subsites/config
+func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil || h.consoleSvc.SubsiteService() == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req struct {
+		CnameTarget *string `json:"cname_target"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if req.CnameTarget == nil {
+		response.BadRequest(c, "cname_target is required")
+		return
+	}
+	effective, dbVal, envVal, err := h.consoleSvc.SubsiteService().UpdateCnameTarget(c.Request.Context(), *req.CnameTarget)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, adminSubsiteConfigDTO{
+		CnameTarget:    effective,
+		DBCnameTarget:  dbVal,
+		EnvCnameTarget: envVal,
+	})
+}
+
 // List GET /api/v1/admin/subsites
 func (h *SubsiteHandler) List(c *gin.Context) {
 	if h == nil || h.consoleSvc == nil {
@@ -247,7 +303,7 @@ func (h *SubsiteHandler) List(c *gin.Context) {
 	}
 	out := make([]adminSubsiteItemDTO, 0, len(views))
 	for _, v := range views {
-		out = append(out, h.toAdminSubsiteItemDTO(v))
+		out = append(out, h.toAdminSubsiteItemDTO(c.Request.Context(), v))
 	}
 	var total int64
 	if pageRes != nil {
@@ -271,7 +327,7 @@ func (h *SubsiteHandler) Get(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(*view))
+	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
 }
 
 // Create POST /api/v1/admin/subsites
@@ -310,7 +366,7 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		"site_name":     view.Subsite.SiteName,
 		"rebate_mode":   view.Subsite.RebateMode,
 	}, ip.GetClientIP(c))
-	response.Success(c, h.toAdminSubsiteItemDTO(*view))
+	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
 }
 
 // Approve POST /api/v1/admin/subsites/:id/approve
@@ -340,7 +396,7 @@ func (h *SubsiteHandler) Approve(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(*view))
+	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
 }
 
 // Suspend POST /api/v1/admin/subsites/:id/suspend
@@ -373,7 +429,7 @@ func (h *SubsiteHandler) Suspend(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(*view))
+	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
 }
 
 // Resume POST /api/v1/admin/subsites/:id/resume
@@ -399,7 +455,7 @@ func (h *SubsiteHandler) Resume(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), id, actorID, "admin.subsite.resume", "subsite", strconv.FormatInt(id, 10), map[string]any{
 		"reason": req.Reason,
 	}, ip.GetClientIP(c))
-	response.Success(c, h.toAdminSubsiteItemDTO(*view))
+	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
 }
 
 // Close POST /api/v1/admin/subsites/:id/close
@@ -430,7 +486,7 @@ func (h *SubsiteHandler) Close(c *gin.Context) {
 		"reason":                req.Reason,
 		"user_migration_policy": req.UserMigrationPolicy,
 	}, ip.GetClientIP(c))
-	response.Success(c, h.toAdminSubsiteItemDTO(*view))
+	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
 }
 
 // UpdatePolicy PUT /api/v1/admin/subsites/:id/policy
@@ -476,7 +532,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.toAdminSubsiteItemDTO(*view))
+	response.Success(c, h.toAdminSubsiteItemDTO(c.Request.Context(), *view))
 }
 
 // ActivateDomain POST /api/v1/admin/subsites/:id/domains/:domain_id/activate
@@ -501,7 +557,8 @@ func (h *SubsiteHandler) ActivateDomain(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsiteID, adminActorID(c), "admin.subsite.domain.activate", "domain", strconv.FormatInt(domainID, 10), map[string]any{
 		"domain": dom.Domain,
 	}, ip.GetClientIP(c))
-	response.Success(c, toAdminSubsiteDomainDTO(*dom, h.consoleSvc.SubsiteService().CnameTarget()))
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	response.Success(c, toAdminSubsiteDomainDTO(*dom, cnameTarget))
 }
 
 // DisableDomain POST /api/v1/admin/subsites/:id/domains/:domain_id/disable
@@ -531,7 +588,8 @@ func (h *SubsiteHandler) DisableDomain(c *gin.Context) {
 		"domain": dom.Domain,
 		"reason": req.Reason,
 	}, ip.GetClientIP(c))
-	response.Success(c, toAdminSubsiteDomainDTO(*dom, h.consoleSvc.SubsiteService().CnameTarget()))
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	response.Success(c, toAdminSubsiteDomainDTO(*dom, cnameTarget))
 }
 
 // DeleteDomain DELETE /api/v1/admin/subsites/:id/domains/:domain_id

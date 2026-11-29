@@ -483,14 +483,14 @@ export default {
     requestNewResetLink: 'Request New Reset Link',
     invalidOrExpiredToken: 'The password reset link is invalid or has expired. Please request a new one.',
     subsiteCallback: {
-      pageTitle: 'Subsite Sign-In Callback',
-      processingTitle: 'Completing secure sign-in...',
-      processingHint: 'Verifying your one-time sign-in ticket and establishing your subsite session.',
-      errorTitle: 'Could not complete sign-in',
-      invalidTicketHint: 'This sign-in ticket is invalid or has expired. Please return to sign in again.',
-      missingTicket: 'Missing sign-in ticket. Please start sign-in again from the login page.',
-      missingSession: 'The server did not return a valid session. Please try again.',
-      exchangeFailed: 'Failed to exchange sign-in ticket. It may have expired.'
+      pageTitle: 'Subsite Sign-In',
+      processingTitle: 'Signing in...',
+      processingHint: 'Verifying your sign-in session.',
+      errorTitle: 'Sign-In Failed',
+      invalidTicketHint: 'Sign-in ticket expired. Please sign in again.',
+      missingTicket: 'Missing sign-in ticket. Please sign in again.',
+      missingSession: 'No valid session returned. Please try again.',
+      exchangeFailed: 'Sign-in ticket is invalid or expired.'
     }
   },
 

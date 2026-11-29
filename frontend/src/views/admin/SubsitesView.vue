@@ -48,8 +48,55 @@
 
       <!-- ==================== TAB 1: SUBSITES & DOMAINS ==================== -->
       <section v-show="activeTab === 'subsites'" class="space-y-5" data-testid="admin-panel-subsites">
+        <!-- CNAME Unset Warning -->
+        <UAlert
+          v-if="cnameConfigLoaded && !cnameConfig.cname_target"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :title="t('admin.subsites.cnameConfig.unsetWarning')"
+          data-testid="admin-cname-unset-alert"
+        />
+
+        <!-- Configurable CNAME Target Bar -->
+        <div class="surface-card p-4" data-testid="admin-cname-config-card">
+          <form class="flex flex-col gap-3 sm:flex-row sm:items-center" @submit.prevent="handleSaveCnameConfig">
+            <div class="min-w-0 shrink-0 space-y-0.5 sm:w-56">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-semibold text-highlighted">{{ t('admin.subsites.cnameConfig.title') }}</span>
+                <UBadge
+                  :color="cnameConfig.cname_target ? 'success' : 'warning'"
+                  variant="subtle"
+                  size="xs"
+                  data-testid="admin-cname-status-badge"
+                >
+                  {{ cnameConfig.cname_target || t('subsiteAdmin.overview.noPrimaryDomain') }}
+                </UBadge>
+              </div>
+              <p v-if="cnameConfig.env_cname_target && !cnameConfig.db_cname_target" class="text-xs text-muted wrap-anywhere">
+                {{ t('admin.subsites.cnameConfig.envFallbackHint', { target: cnameConfig.env_cname_target }) }}
+              </p>
+            </div>
+            <UInput
+              v-model.trim="cnameTargetInput"
+              class="min-w-0 flex-1"
+              icon="i-lucide-link-2"
+              :placeholder="t('admin.subsites.cnameConfig.placeholder')"
+              data-testid="admin-cname-target-input"
+            />
+            <UButton
+              type="submit"
+              color="primary"
+              class="shrink-0 justify-center"
+              :loading="savingCnameConfig"
+              :label="t('admin.subsites.cnameConfig.save')"
+              data-testid="admin-cname-target-save"
+            />
+          </form>
+        </div>
+
         <!-- Summary KPI Strip -->
-        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <div class="surface-card p-4 sm:p-5">
             <p class="text-xs font-medium uppercase text-muted">{{ t('admin.subsites.kpi.totalSubsites') }}</p>
             <p class="mt-1.5 text-2xl font-semibold tabular-nums text-highlighted">{{ subsitesTotal }}</p>
@@ -66,10 +113,22 @@
             <p class="text-xs font-medium uppercase text-muted">{{ t('admin.subsites.kpi.activeDomains') }}</p>
             <p class="mt-1.5 text-2xl font-semibold tabular-nums text-primary">{{ activeDomainsCount }}</p>
           </div>
+          <div
+            :class="[
+              'surface-card col-span-2 p-4 sm:col-span-1 sm:p-5',
+              awaitingDomainsCount > 0 ? 'ring-1 ring-inset ring-primary/35' : ''
+            ]"
+            data-testid="admin-kpi-awaiting-domains"
+          >
+            <p class="text-xs font-medium uppercase text-muted">{{ t('admin.subsites.kpi.awaitingDomains') }}</p>
+            <p :class="['mt-1.5 text-2xl font-semibold tabular-nums', awaitingDomainsCount > 0 ? 'text-primary' : 'text-highlighted']">
+              {{ awaitingDomainsCount }}
+            </p>
+          </div>
         </div>
 
         <div class="surface-card overflow-hidden">
-          <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center">
+          <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
             <SearchInput
               v-model="subsitesQuery.search"
               class="min-w-0 flex-1"
@@ -86,6 +145,17 @@
               />
             </div>
             <UButton
+              v-if="awaitingDomainsCount > 0"
+              size="sm"
+              :color="awaitingDomainsOnly ? 'primary' : 'neutral'"
+              :variant="awaitingDomainsOnly ? 'solid' : 'soft'"
+              icon="i-lucide-sparkles"
+              class="shrink-0 justify-center"
+              :label="t('admin.subsites.filters.awaitingDomainsOnly', { count: awaitingDomainsCount })"
+              data-testid="filter-awaiting-domains"
+              @click="awaitingDomainsOnly = !awaitingDomainsOnly"
+            />
+            <UButton
               color="neutral"
               variant="outline"
               class="shrink-0 justify-center"
@@ -97,7 +167,7 @@
           <div class="max-md:p-3">
             <DataTable
               :columns="subsitesColumns"
-              :data="subsites"
+              :data="displayedSubsites"
               :loading="subsitesLoading"
               row-key="id"
             >
@@ -109,11 +179,11 @@
               </template>
 
               <template #cell-owner="{ row }">
-                <div class="min-w-0">
-                  <div class="text-default wrap-anywhere">
+                <div class="min-w-0 max-w-44">
+                  <div class="truncate text-default" :title="row.owner_email || t('admin.subsites.ownerUserFallback', { id: row.owner_user_id })">
                     {{ row.owner_email || t('admin.subsites.ownerUserFallback', { id: row.owner_user_id }) }}
                   </div>
-                  <div class="text-xs text-muted">{{ row.owner_username || '—' }} · #{{ row.owner_user_id }}</div>
+                  <div class="truncate text-xs text-muted">{{ row.owner_username || '—' }} · #{{ row.owner_user_id }}</div>
                 </div>
               </template>
 
@@ -125,17 +195,41 @@
 
               <template #cell-domains="{ row }">
                 <div v-if="!row.domains?.length" class="text-xs text-muted">—</div>
-                <div v-else class="max-w-60 space-y-1">
-                  <div v-for="dom in row.domains.slice(0, 2)" :key="dom.id" class="flex flex-wrap items-center gap-1.5 text-xs">
-                    <code class="font-mono text-highlighted">{{ dom.domain }}</code>
-                    <UBadge :color="subsiteDomainStatusColor(dom.status)" variant="subtle" size="xs">
-                      {{ t(`subsiteAdmin.domains.domainStatus.${dom.status}`) }}
-                    </UBadge>
-                    <UBadge :color="subsiteCertStatusColor(dom.cert_status)" variant="outline" size="xs">
-                      {{ t(`subsiteAdmin.domains.certStatus.${dom.cert_status}`) }}
-                    </UBadge>
+                <div v-else class="max-w-56 space-y-1.5">
+                  <div
+                    v-for="dom in sortedDomains(row.domains).slice(0, 3)"
+                    :key="dom.id"
+                    :class="[
+                      'flex flex-col items-start gap-1 text-xs',
+                      dom.status === 'dns_verified' ? 'rounded-md bg-primary/5 px-1.5 py-1 ring-1 ring-inset ring-primary/20' : ''
+                    ]"
+                  >
+                    <code class="max-w-full truncate font-mono text-highlighted" :title="dom.domain">{{ dom.domain }}</code>
+                    <div class="flex flex-wrap items-center gap-1">
+                      <UBadge :color="subsiteDomainStatusColor(dom.status)" variant="subtle" size="xs">
+                        {{ t(`subsiteAdmin.domains.domainStatus.${dom.status}`) }}
+                      </UBadge>
+                      <UBadge
+                        v-if="dom.status === 'active'"
+                        :color="subsiteCertStatusColor(dom.cert_status)"
+                        variant="outline"
+                        size="xs"
+                      >
+                        {{ t(`subsiteAdmin.domains.certStatus.${dom.cert_status}`) }}
+                      </UBadge>
+                      <UButton
+                        v-if="dom.status === 'dns_verified'"
+                        size="xs"
+                        color="success"
+                        variant="soft"
+                        :loading="domainBusyId === dom.id"
+                        :label="t('admin.subsites.actions.quickActivate')"
+                        :data-testid="`quick-activate-domain-${dom.id}`"
+                        @click="handleActivateDomain(row.id, dom)"
+                      />
+                    </div>
                   </div>
-                  <span v-if="row.domains.length > 2" class="text-[11px] text-muted">+{{ row.domains.length - 2 }}</span>
+                  <span v-if="row.domains.length > 3" class="text-[11px] text-muted">+{{ row.domains.length - 3 }}</span>
                 </div>
               </template>
 
@@ -623,11 +717,14 @@
           icon="i-lucide-globe"
           :title="t('admin.subsites.domainsDialog.empty')"
         />
-        <ul v-else class="record-divide rounded-xl border border-default">
+        <ul v-else class="record-divide rounded-xl border border-default overflow-hidden">
           <li
-            v-for="dom in domainsTarget.domains"
+            v-for="dom in sortedDomains(domainsTarget.domains)"
             :key="dom.id"
-            class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+            :class="[
+              'flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between',
+              dom.status === 'dns_verified' ? 'bg-primary/5' : ''
+            ]"
           >
             <div class="min-w-0 space-y-1">
               <div class="flex flex-wrap items-center gap-2">
@@ -635,26 +732,42 @@
                 <UBadge :color="subsiteDomainStatusColor(dom.status)" variant="subtle" size="xs">
                   {{ t(`subsiteAdmin.domains.domainStatus.${dom.status}`) }}
                 </UBadge>
-                <UBadge :color="subsiteCertStatusColor(dom.cert_status)" variant="outline" size="xs">
+                <UBadge
+                  v-if="dom.status === 'active'"
+                  :color="subsiteCertStatusColor(dom.cert_status)"
+                  variant="outline"
+                  size="xs"
+                >
                   {{ t(`subsiteAdmin.domains.certStatus.${dom.cert_status}`) }}
                 </UBadge>
+                <UBadge
+                  v-if="dom.status === 'dns_verified'"
+                  color="primary"
+                  variant="soft"
+                  size="xs"
+                >
+                  {{ t('admin.subsites.domainsDialog.awaitingHighlight') }}
+                </UBadge>
               </div>
-              <p class="text-xs text-muted">
+              <p class="text-xs text-muted wrap-anywhere">
                 {{ t('admin.subsites.domainsDialog.verifyToken') }}:
                 <code class="font-mono">{{ dom.verify_token }}</code>
               </p>
             </div>
             <div class="flex shrink-0 flex-wrap items-center gap-1.5">
               <UButton
-                v-if="dom.status !== 'active'"
+                v-if="dom.status === 'dns_verified' || dom.status === 'disabled'"
                 size="xs"
                 color="success"
-                variant="soft"
+                :variant="dom.status === 'dns_verified' ? 'solid' : 'soft'"
                 :loading="domainBusyId === dom.id"
                 :label="t('admin.subsites.actions.activateDomain')"
                 :data-testid="`admin-activate-domain-${dom.id}`"
                 @click="handleActivateDomain(domainsTarget.id, dom)"
               />
+              <span v-else-if="dom.status === 'pending'" class="text-xs text-muted">
+                {{ t('admin.subsites.domainsDialog.txtRequiredHint') }}
+              </span>
               <UButton
                 v-if="dom.status !== 'disabled'"
                 size="xs"
@@ -819,6 +932,7 @@ import { useAppStore } from '@/stores'
 import {
   subsitesAPI,
   type AdminDistributableGroup,
+  type AdminSubsiteConfig,
   type AdminSubsiteItem,
 } from '@/api/admin/subsites'
 import type {
@@ -938,11 +1052,61 @@ const auditColumns = computed<Column[]>(() => [
   { key: 'detail', label: t('admin.subsites.audit.columns.detail') },
 ])
 
-// ==================== Tab 1: Subsites ====================
+// ==================== Tab 1: Subsites & Config ====================
+const cnameConfigLoaded = ref(false)
+const savingCnameConfig = ref(false)
+const cnameTargetInput = ref('')
+const cnameConfig = reactive<AdminSubsiteConfig>({
+  cname_target: '',
+  db_cname_target: '',
+  env_cname_target: '',
+})
+
+async function loadSubsiteConfig() {
+  try {
+    const cfg = await subsitesAPI.getConfig()
+    cnameConfig.cname_target = cfg.cname_target || ''
+    cnameConfig.db_cname_target = cfg.db_cname_target || ''
+    cnameConfig.env_cname_target = cfg.env_cname_target || ''
+    cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
+    cnameConfigLoaded.value = true
+  } catch (error) {
+    cnameConfigLoaded.value = true
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
+  }
+}
+
+async function handleSaveCnameConfig() {
+  const raw = cnameTargetInput.value.trim()
+  if (raw) {
+    const normalized = normalizeAndValidateSubsiteDomain(raw)
+    if (!normalized) {
+      appStore.showError(t('admin.subsites.cnameConfig.invalidTarget'))
+      return
+    }
+    cnameTargetInput.value = normalized
+  }
+  savingCnameConfig.value = true
+  try {
+    const cfg = await subsitesAPI.updateConfig(cnameTargetInput.value.trim())
+    cnameConfig.cname_target = cfg.cname_target || ''
+    cnameConfig.db_cname_target = cfg.db_cname_target || ''
+    cnameConfig.env_cname_target = cfg.env_cname_target || ''
+    cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
+    appStore.showSuccess(t('admin.subsites.cnameConfig.saveSuccess'))
+    await loadSubsites()
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
+  } finally {
+    savingCnameConfig.value = false
+  }
+}
+
 const subsites = ref<AdminSubsiteItem[]>([])
 const subsitesTotal = ref(0)
 const subsitesLoading = ref(false)
 const actionBusyId = ref<number | null>(null)
+const awaitingDomainsOnly = ref(false)
 const subsitesQuery = reactive({ page: 1, page_size: 20, search: '', status: '' })
 
 const activeSubsitesCount = computed(() => subsites.value.filter((s) => s.status === 'active').length)
@@ -950,6 +1114,28 @@ const pendingSubsitesCount = computed(() => subsites.value.filter((s) => s.statu
 const activeDomainsCount = computed(() =>
   subsites.value.reduce((sum, s) => sum + (s.domains || []).filter((d) => d.status === 'active').length, 0),
 )
+const awaitingDomainsCount = computed(() =>
+  subsites.value.reduce(
+    (sum, s) =>
+      sum +
+      (typeof s.dns_verified_domains_count === 'number'
+        ? s.dns_verified_domains_count
+        : (s.domains || []).filter((d) => d.status === 'dns_verified').length),
+    0,
+  ),
+)
+const displayedSubsites = computed(() => {
+  if (!awaitingDomainsOnly.value) return subsites.value
+  return subsites.value.filter((s) => (s.domains || []).some((d) => d.status === 'dns_verified'))
+})
+
+function sortedDomains(list: SubsiteDomain[] | undefined): SubsiteDomain[] {
+  if (!list?.length) return []
+  return [...list].sort((a, b) => {
+    const rank = (s: string) => (s === 'dns_verified' ? 0 : s === 'pending' ? 1 : s === 'active' ? 2 : 3)
+    return rank(a.status) - rank(b.status)
+  })
+}
 
 async function loadSubsites() {
   subsitesLoading.value = true
@@ -1432,7 +1618,7 @@ function handleAuditPageSizeChange(pageSize: number) {
 async function refreshActiveTab() {
   refreshing.value = true
   try {
-    if (activeTab.value === 'subsites') await loadSubsites()
+    if (activeTab.value === 'subsites') await Promise.all([loadSubsiteConfig(), loadSubsites()])
     else if (activeTab.value === 'groups') await loadDistributableGroups()
     else if (activeTab.value === 'ledger') await loadLedger()
     else if (activeTab.value === 'audit') await loadAuditLogs()
@@ -1448,6 +1634,6 @@ watch(activeTab, (tab) => {
 })
 
 onMounted(() => {
-  void loadSubsites()
+  void Promise.all([loadSubsiteConfig(), loadSubsites()])
 })
 </script>

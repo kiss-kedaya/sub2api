@@ -5,12 +5,17 @@ package service
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -927,4 +932,391 @@ func TestSubsiteService_ApproveSubsite_PropagatesErrorsAndRetriesIdempotently(t 
 	require.Equal(t, SubsiteStatusActive, sub.Status)
 	require.Equal(t, SubsiteDomainStatusActive, repo.domainsByName["retry.example.com"].Status)
 	require.True(t, repo.domainsByName["retry.example.com"].IsPrimary)
+}
+
+func (r *stubSubsiteRepo) CreateDomain(_ context.Context, dom *SubsiteDomain) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.domainsByName[dom.Domain]; exists {
+		return ErrSubsiteDomainExists
+	}
+	dom.ID = int64(len(r.domainsByName) + 100)
+	dom.CreatedAt = time.Now().UTC()
+	dom.UpdatedAt = dom.CreatedAt
+	cp := *dom
+	r.domainsByName[dom.Domain] = &cp
+	return nil
+}
+
+type stubSubsiteAtomicSettingRepo struct {
+	SettingRepository
+	mu           sync.Mutex
+	values       map[string]string
+	uncachedHits int
+}
+
+func (r *stubSubsiteAtomicSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
+	v, err := r.GetValue(context.Background(), key)
+	if err != nil {
+		return nil, err
+	}
+	return &Setting{Key: key, Value: v}, nil
+}
+
+func (r *stubSubsiteAtomicSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", ErrSettingNotFound
+}
+
+func (r *stubSubsiteAtomicSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (r *stubSubsiteAtomicSettingRepo) GetValueUncached(_ context.Context, key string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.uncachedHits++
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", ErrSettingNotFound
+}
+
+func (r *stubSubsiteAtomicSettingRepo) Set(_ context.Context, key, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	r.values[key] = value
+	return nil
+}
+
+func (r *stubSubsiteAtomicSettingRepo) CompareAndSwapValue(_ context.Context, _ string, _ *string, _ string) (bool, error) {
+	return false, nil
+}
+
+func TestSubsiteService_ResolveAndUpdateCnameTarget_DBFallbackValidationAndCache(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[10] = &Subsite{ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive, SiteName: "Alpha"}
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{}}
+	cfg := &config.Config{
+		Subsite: config.SubsiteConfig{
+			CnameTarget: "env-cname.example.com",
+		},
+	}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	svc := NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+
+	// 1. Initial unset DB -> falls back to env default
+	eff, dbVal, envVal := svc.ResolveCnameTarget(ctx)
+	require.Equal(t, "env-cname.example.com", eff)
+	require.Equal(t, "", dbVal)
+	require.Equal(t, "env-cname.example.com", envVal)
+	require.Equal(t, 1, settingRepo.uncachedHits)
+
+	// Cached on second read
+	eff, _, _ = svc.ResolveCnameTarget(ctx)
+	require.Equal(t, "env-cname.example.com", eff)
+	require.Equal(t, 1, settingRepo.uncachedHits)
+
+	// 2. Rejects invalid CNAME targets (IP, scheme, path, wildcard, control char, non-canonical IP)
+	for _, invalid := range []string{
+		"127.0.0.1",
+		"https://cname.example.com",
+		"cname.example.com/path",
+		"*.cname.example.com",
+		"cname.example.com\r\n",
+		"2130706433",
+		"localhost",
+	} {
+		_, _, _, err := svc.UpdateCnameTarget(ctx, invalid)
+		require.ErrorIs(t, err, ErrSubsiteDomainInvalid, "expected %q to be rejected", invalid)
+	}
+
+	// 3. Valid DB override takes precedence over env default and invalidates cache
+	eff, dbVal, envVal, err := svc.UpdateCnameTarget(ctx, "  DB-Edge.Example.COM. ")
+	require.NoError(t, err)
+	require.Equal(t, "db-edge.example.com", eff)
+	require.Equal(t, "db-edge.example.com", dbVal)
+	require.Equal(t, "env-cname.example.com", envVal)
+
+	eff, dbVal, envVal = svc.ResolveCnameTarget(ctx)
+	require.Equal(t, "db-edge.example.com", eff)
+	require.Equal(t, "db-edge.example.com", dbVal)
+	require.Equal(t, "env-cname.example.com", envVal)
+	require.Equal(t, 2, settingRepo.uncachedHits)
+
+	// 4. Reserved domain protection blocks DB-configured CNAME target and its subdomains
+	_, err = svc.AddDomain(ctx, 10, "db-edge.example.com")
+	require.ErrorIs(t, err, ErrSubsiteDomainReserved)
+	_, err = svc.AddDomain(ctx, 10, "sub.db-edge.example.com")
+	require.ErrorIs(t, err, ErrSubsiteDomainReserved)
+
+	// 5. Empty string clears DB override and reverts to env fallback
+	eff, dbVal, envVal, err = svc.UpdateCnameTarget(ctx, "")
+	require.NoError(t, err)
+	require.Equal(t, "env-cname.example.com", eff)
+	require.Equal(t, "", dbVal)
+	require.Equal(t, "env-cname.example.com", envVal)
+	eff, dbVal, _ = svc.ResolveCnameTarget(ctx)
+	require.Equal(t, "env-cname.example.com", eff)
+	require.Equal(t, "", dbVal)
+}
+
+func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[10] = &Subsite{
+		ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive, SiteName: "AutoSub", AutoApproveDomains: true,
+	}
+	repo.subsitesByID[11] = &Subsite{
+		ID: 11, OwnerUserID: 101, Status: SubsiteStatusActive, SiteName: "ManualSub", AutoApproveDomains: false,
+	}
+	repo.subsitesByID[12] = &Subsite{
+		ID: 12, OwnerUserID: 102, Status: SubsiteStatusPending, SiteName: "PendingSub", AutoApproveDomains: true,
+	}
+	repo.domainsByName["auto.example.com"] = &SubsiteDomain{
+		ID: 1, SubsiteID: 10, Domain: "auto.example.com", VerifyToken: "kv-auto", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
+	}
+	repo.domainsByName["manual.example.com"] = &SubsiteDomain{
+		ID: 2, SubsiteID: 11, Domain: "manual.example.com", VerifyToken: "kv-manual", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
+	}
+	repo.domainsByName["pending-sub.example.com"] = &SubsiteDomain{
+		ID: 3, SubsiteID: 12, Domain: "pending-sub.example.com", VerifyToken: "kv-pend", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
+	}
+	repo.domainsByName["cname-only.example.com"] = &SubsiteDomain{
+		ID: 4, SubsiteID: 10, Domain: "cname-only.example.com", VerifyToken: "kv-cname-only", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
+	}
+
+	dns := &stubSubsiteDNSResolver{
+		txtRecords: map[string][]string{
+			"_kedaya-verify.auto.example.com":        {"kv-auto"},
+			"_kedaya-verify.manual.example.com":      {"kv-manual"},
+			"_kedaya-verify.pending-sub.example.com": {"kv-pend"},
+		},
+		cname: map[string]string{
+			"cname-only.example.com": "edge.example.com.",
+		},
+	}
+	cfg := &config.Config{Subsite: config.SubsiteConfig{CnameTarget: "edge.example.com"}}
+	svc := NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+	svc.SetDNSResolver(dns)
+	consoleSvc := NewSubsiteConsoleService(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	// CWE-863: CNAME alone without TXT never passes VerifyDomainDNS and cannot be activated
+	_, _, err := svc.VerifyDomainDNS(ctx, 10, 4)
+	require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
+	_, err = consoleSvc.AdminActivateDomain(ctx, 10, 4)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "DNS ownership must be verified")
+
+	// auto_approve_domains=true + active subsite -> promotes dns_verified -> active + pending_cert + primary
+	updatedAuto, method, err := svc.VerifyDomainDNS(ctx, 10, 1)
+	require.NoError(t, err)
+	require.Equal(t, "txt", method)
+	require.Equal(t, SubsiteDomainStatusActive, updatedAuto.Status)
+	require.Equal(t, SubsiteCertStatusPendingCert, updatedAuto.CertStatus)
+	require.NotNil(t, updatedAuto.DNSVerifiedAt)
+	require.True(t, updatedAuto.IsPrimary)
+
+	// auto_approve_domains=false -> stays dns_verified awaiting admin activation
+	updatedManual, method, err := svc.VerifyDomainDNS(ctx, 11, 2)
+	require.NoError(t, err)
+	require.Equal(t, "txt", method)
+	require.Equal(t, SubsiteDomainStatusDNSVerified, updatedManual.Status)
+	require.Equal(t, SubsiteCertStatusPendingDNS, updatedManual.CertStatus)
+	require.NotNil(t, updatedManual.DNSVerifiedAt)
+
+	// AdminActivateDomain succeeds after TXT verification
+	activatedManual, err := consoleSvc.AdminActivateDomain(ctx, 11, 2)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusActive, activatedManual.Status)
+	require.Equal(t, SubsiteCertStatusPendingCert, activatedManual.CertStatus)
+
+	// auto_approve_domains=true on pending subsite stays dns_verified until subsite approval
+	updatedPendSub, _, err := svc.VerifyDomainDNS(ctx, 12, 3)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusDNSVerified, updatedPendSub.Status)
+}
+
+func TestSubsiteService_CheckDomainCNAME(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[10] = &Subsite{ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive}
+	repo.domainsByName["ok.example.com"] = &SubsiteDomain{
+		ID: 1, SubsiteID: 10, Domain: "ok.example.com", Status: SubsiteDomainStatusPendingDNS, VerifyToken: "kv-1",
+	}
+	repo.domainsByName["wrong.example.com"] = &SubsiteDomain{
+		ID: 2, SubsiteID: 10, Domain: "wrong.example.com", Status: SubsiteDomainStatusDNSVerified, VerifyToken: "kv-2",
+	}
+	repo.domainsByName["self.example.com"] = &SubsiteDomain{
+		ID: 3, SubsiteID: 10, Domain: "self.example.com", Status: SubsiteDomainStatusDNSVerified, VerifyToken: "kv-3",
+	}
+	repo.domainsByName["disabled.example.com"] = &SubsiteDomain{
+		ID: 4, SubsiteID: 10, Domain: "disabled.example.com", Status: SubsiteDomainStatusDisabled, VerifyToken: "kv-4",
+	}
+
+	dns := &stubSubsiteDNSResolver{
+		cname: map[string]string{
+			"ok.example.com":    "EDGE.CNAME.EXAMPLE.COM.",
+			"wrong.example.com": "other-host.example.com.",
+			"self.example.com":  "self.example.com.",
+		},
+	}
+
+	// 1. Unconfigured CNAME target returns target_configured=false without error
+	svcUnset := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	svcUnset.SetDNSResolver(dns)
+	resUnset, err := svcUnset.CheckDomainCNAME(ctx, 10, 1)
+	require.NoError(t, err)
+	require.False(t, resUnset.TargetConfigured)
+	require.False(t, resUnset.Matched)
+	require.Equal(t, "", resUnset.CnameTarget)
+
+	// 2. Configured target: matched, mismatched, self-canonical, disabled, cross-subsite IDOR
+	cfg := &config.Config{Subsite: config.SubsiteConfig{CnameTarget: "edge.cname.example.com"}}
+	svc := NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+	svc.SetDNSResolver(dns)
+
+	resOK, err := svc.CheckDomainCNAME(ctx, 10, 1)
+	require.NoError(t, err)
+	require.True(t, resOK.TargetConfigured)
+	require.True(t, resOK.Matched)
+	require.Equal(t, "edge.cname.example.com", resOK.ResolvedCname)
+	// Must NOT mutate status or bypass TXT verification
+	require.Equal(t, SubsiteDomainStatusPendingDNS, repo.domainsByName["ok.example.com"].Status)
+	require.Nil(t, repo.domainsByName["ok.example.com"].DNSVerifiedAt)
+
+	resWrong, err := svc.CheckDomainCNAME(ctx, 10, 2)
+	require.NoError(t, err)
+	require.True(t, resWrong.TargetConfigured)
+	require.False(t, resWrong.Matched)
+	require.Equal(t, "other-host.example.com", resWrong.ResolvedCname)
+
+	resSelf, err := svc.CheckDomainCNAME(ctx, 10, 3)
+	require.NoError(t, err)
+	require.False(t, resSelf.Matched)
+	require.Equal(t, "", resSelf.ResolvedCname)
+
+	_, err = svc.CheckDomainCNAME(ctx, 10, 4)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "disabled")
+
+	_, err = svc.CheckDomainCNAME(ctx, 999, 1)
+	require.ErrorIs(t, err, ErrSubsiteDomainNotFound)
+}
+
+func TestSubsiteService_CheckDomainHTTPS(t *testing.T) {
+	ctx := context.Background()
+	verifiedAt := time.Now().UTC()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[10] = &Subsite{ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive}
+	repo.subsitesByID[11] = &Subsite{ID: 11, OwnerUserID: 101, Status: SubsiteStatusPending}
+	repo.domainsByName["live.example.com"] = &SubsiteDomain{
+		ID: 1, SubsiteID: 10, Domain: "live.example.com", Status: SubsiteDomainStatusActive, CertStatus: SubsiteCertStatusPendingCert, DNSVerifiedAt: &verifiedAt,
+	}
+	repo.domainsByName["inactive.example.com"] = &SubsiteDomain{
+		ID: 2, SubsiteID: 10, Domain: "inactive.example.com", Status: SubsiteDomainStatusDNSVerified, CertStatus: SubsiteCertStatusPendingDNS, DNSVerifiedAt: &verifiedAt,
+	}
+	repo.domainsByName["pend-sub.example.com"] = &SubsiteDomain{
+		ID: 3, SubsiteID: 11, Domain: "pend-sub.example.com", Status: SubsiteDomainStatusActive, CertStatus: SubsiteCertStatusPendingCert, DNSVerifiedAt: &verifiedAt,
+	}
+
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+
+	// 1. Inactive domain & pending subsite rejected
+	_, err := svc.CheckDomainHTTPS(ctx, 10, 2)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "must be active")
+	_, err = svc.CheckDomainHTTPS(ctx, 11, 3)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "must be active")
+
+	// 2. Real pooled SafeHTTPClient blocks DNS rebinding to private/loopback IP without leaking IP
+	ssrfCtx := urlvalidator.WithResolver(ctx, func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	})
+	resSSRF, err := svc.CheckDomainHTTPS(ssrfCtx, 10, 1)
+	require.NoError(t, err)
+	require.False(t, resSSRF.Reachable)
+	require.Equal(t, SubsiteCertStatusError, resSSRF.CertStatus)
+	require.NotContains(t, resSSRF.Message, "127.0.0.1")
+	require.NotContains(t, strings.ToLower(resSSRF.Message), "caddy")
+
+	// 3. Test against local TLS server via custom dialer on client
+	mode := "ok"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "downgrade":
+			http.Redirect(w, r, "http://live.example.com/health", http.StatusFound)
+		case "cross_origin":
+			http.Redirect(w, r, "https://evil.example.com/health", http.StatusFound)
+		case "502":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}
+	}))
+	defer srv.Close()
+
+	testClient := srv.Client()
+	if tr, ok := testClient.Transport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.DialContext = func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(dialCtx, network, srv.Listener.Addr().String())
+		}
+		testClient.Transport = cloned
+	}
+	svc.SetHTTPSProbeClient(testClient)
+
+	// HTTP downgrade redirect blocked
+	mode = "downgrade"
+	resDowngrade, err := svc.CheckDomainHTTPS(ctx, 10, 1)
+	require.NoError(t, err)
+	require.False(t, resDowngrade.Reachable)
+	require.Equal(t, SubsiteCertStatusError, resDowngrade.CertStatus)
+	require.Contains(t, resDowngrade.Message, "disallowed")
+
+	// Cross-origin redirect blocked
+	mode = "cross_origin"
+	resCross, err := svc.CheckDomainHTTPS(ctx, 10, 1)
+	require.NoError(t, err)
+	require.False(t, resCross.Reachable)
+	require.Equal(t, SubsiteCertStatusError, resCross.CertStatus)
+	require.Contains(t, resCross.Message, "disallowed")
+
+	// 502 status sets cert_status=error with safe message
+	mode = "502"
+	res502, err := svc.CheckDomainHTTPS(ctx, 10, 1)
+	require.NoError(t, err)
+	require.False(t, res502.Reachable)
+	require.Equal(t, http.StatusBadGateway, res502.StatusCode)
+	require.Equal(t, SubsiteCertStatusError, res502.CertStatus)
+	require.NotContains(t, strings.ToLower(res502.Message), "caddy")
+
+	// 200 OK promotes cert_status to active and clears cert_error
+	mode = "ok"
+	resOK, err := svc.CheckDomainHTTPS(ctx, 10, 1)
+	require.NoError(t, err)
+	require.True(t, resOK.Reachable)
+	require.Equal(t, http.StatusOK, resOK.StatusCode)
+	require.Equal(t, SubsiteCertStatusActive, resOK.CertStatus)
+	require.Equal(t, SubsiteCertStatusActive, repo.domainsByName["live.example.com"].CertStatus)
+	require.Equal(t, "", repo.domainsByName["live.example.com"].CertLastError)
 }

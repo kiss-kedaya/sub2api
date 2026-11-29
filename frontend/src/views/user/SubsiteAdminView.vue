@@ -119,6 +119,73 @@
 
         <!-- ==================== TAB 1: OVERVIEW & WALLET ==================== -->
         <section v-show="activeTab === 'overview'" class="space-y-5" data-testid="subsite-panel-overview">
+          <!-- Self-Hiding Onboarding Checklist -->
+          <div
+            v-if="showOnboardingChecklist"
+            class="surface-card space-y-3 p-4 sm:p-5"
+            data-testid="subsite-onboarding-checklist"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h2 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.overview.onboarding.title') }}</h2>
+                <UBadge color="primary" variant="subtle" size="xs">
+                  {{ t('subsiteAdmin.overview.onboarding.progress', { done: onboardingDoneCount }) }}
+                </UBadge>
+              </div>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                :label="t('subsiteAdmin.overview.onboarding.dismiss')"
+                data-testid="onboarding-dismiss-btn"
+                @click="dismissOnboardingChecklist"
+              />
+            </div>
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              <div
+                v-for="item in onboardingSteps"
+                :key="item.key"
+                :class="[
+                  'flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 transition-colors',
+                  item.done
+                    ? 'border-success/30 bg-success/5'
+                    : 'border-default bg-muted/30 hover:border-primary/40'
+                ]"
+                :data-testid="`onboarding-step-${item.key}`"
+              >
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  @click="handleOnboardingStepClick(item.key)"
+                >
+                  <UIcon
+                    :name="item.done ? 'i-lucide-check-circle-2' : 'i-lucide-circle'"
+                    :class="['size-4 shrink-0', item.done ? 'text-success' : 'text-muted']"
+                  />
+                  <span :class="['truncate text-xs font-medium', item.done ? 'text-muted line-through' : 'text-highlighted']">
+                    {{ item.label }}
+                  </span>
+                </button>
+                <UButton
+                  v-if="item.key === 'share' && onboardingShareUrl"
+                  size="xs"
+                  color="primary"
+                  variant="soft"
+                  icon="i-lucide-copy"
+                  class="shrink-0"
+                  :label="t('subsiteAdmin.overview.onboarding.copyLink')"
+                  data-testid="onboarding-copy-share-btn"
+                  @click.stop="copyOnboardingShareLink"
+                />
+                <UIcon
+                  v-else
+                  name="i-lucide-chevron-right"
+                  class="size-3.5 shrink-0 text-muted"
+                />
+              </div>
+            </div>
+          </div>
+
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div class="surface-card flex flex-col justify-between p-5">
               <p class="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted">
@@ -305,35 +372,74 @@
           </div>
         </section>
 
-        <!-- ==================== TAB 2: DOMAINS & AUTO-TLS ==================== -->
+        <!-- ==================== TAB 2: DOMAINS & HTTPS ==================== -->
         <section v-show="activeTab === 'domains'" class="space-y-5" data-testid="subsite-panel-domains">
-          <div class="surface-card space-y-4 p-5">
-            <div>
-              <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.domains.guideTitle') }}</h2>
-              <p class="mt-1 text-sm text-muted">{{ t('subsiteAdmin.domains.guideDescription') }}</p>
+          <!-- Inline Step-by-Step Domain Binding Wizard -->
+          <div class="surface-card space-y-4 p-4 sm:p-5" data-testid="domain-wizard-card">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.domains.wizardTitle') }}</h2>
+                <UBadge v-if="activeWizardDomain" color="primary" variant="subtle" size="xs">
+                  {{ activeWizardDomain.domain }}
+                </UBadge>
+              </div>
+              <UButton
+                v-if="wizardStep > 1 || activeWizardDomainId !== null"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                icon="i-lucide-plus"
+                :label="t('subsiteAdmin.domains.newDomainReset')"
+                data-testid="wizard-reset-btn"
+                @click="resetWizardToStep1"
+              />
             </div>
-            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div class="rounded-lg border border-default bg-muted/40 p-4">
-                <p class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.domains.step1Title') }}</p>
-                <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.domains.step1Desc') }}</p>
-              </div>
-              <div class="rounded-lg border border-default bg-muted/40 p-4">
-                <p class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.domains.step2Title') }}</p>
-                <p class="mt-1 text-xs leading-5 text-muted wrap-anywhere">
-                  {{ t('subsiteAdmin.domains.step2Desc', { target: resolvedDomainCnameTarget }) }}
-                </p>
-              </div>
-              <div class="rounded-lg border border-default bg-muted/40 p-4">
-                <p class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.domains.step3Title') }}</p>
-                <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.domains.step3Desc') }}</p>
-              </div>
-            </div>
-          </div>
 
-          <div class="surface-card overflow-hidden">
-            <div class="space-y-3 border-b border-default p-5">
-              <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.domains.addTitle') }}</h3>
-              <form class="flex flex-col gap-3 sm:flex-row sm:items-center" @submit.prevent="handleAddDomain">
+            <QuietStepHead
+              :current="wizardStep"
+              :total="4"
+              :label="t('auth.stepProgress', { current: wizardStep, total: 4 })"
+              data-testid="domain-wizard-steps"
+            />
+
+            <!-- Unsaved Draft Resume / Discard Banner -->
+            <UAlert
+              v-if="pendingDraftBanner"
+              color="primary"
+              variant="subtle"
+              icon="i-lucide-file-clock"
+              :title="t('subsiteAdmin.domains.draftBanner', { domain: pendingDraftBanner.domain })"
+              data-testid="domain-draft-banner"
+            >
+              <template #actions>
+                <div class="flex flex-wrap items-center gap-2">
+                  <UButton
+                    size="xs"
+                    color="primary"
+                    :label="t('subsiteAdmin.domains.resumeDraft')"
+                    data-testid="resume-domain-draft-btn"
+                    @click="resumePendingDraft"
+                  />
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="ghost"
+                    :label="t('subsiteAdmin.domains.discardDraft')"
+                    data-testid="discard-domain-draft-btn"
+                    @click="discardPendingDraft"
+                  />
+                </div>
+              </template>
+            </UAlert>
+
+            <!-- Step 1: Domain Input & DNS Provider Cards -->
+            <form
+              v-show="wizardStep === 1"
+              class="space-y-4"
+              data-testid="domain-wizard-step-1"
+              @submit.prevent="handleAddDomain"
+            >
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <UInput
                   v-model.trim="newDomainInput"
                   class="min-w-0 flex-1"
@@ -347,18 +453,424 @@
                 >
                   <USwitch v-model="newDomainPrimary" />
                 </UFormField>
+              </div>
+
+              <fieldset>
+                <legend class="mb-2 text-xs font-medium text-muted">{{ t('subsiteAdmin.domains.providerLabel') }}</legend>
+                <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <label
+                    v-for="provider in dnsProviderOptions"
+                    :key="provider.value"
+                    class="relative min-w-0"
+                  >
+                    <input
+                      type="radio"
+                      name="subsite-dns-provider"
+                      :value="provider.value"
+                      :checked="wizardProvider === provider.value"
+                      class="peer sr-only"
+                      :data-testid="`dns-provider-${provider.value}`"
+                      @change="selectDnsProvider(provider.value)"
+                    />
+                    <span class="flex min-h-18 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-default bg-default px-2.5 py-2.5 text-center transition-colors hover:border-primary/60 peer-checked:border-primary peer-checked:bg-primary/5 peer-checked:ring-1 peer-checked:ring-primary">
+                      <span class="flex items-center gap-1.5 text-xs font-semibold text-highlighted">
+                        <UIcon :name="provider.icon" class="size-4 text-primary" />
+                        <span class="wrap-anywhere">{{ provider.label }}</span>
+                      </span>
+                      <span class="text-[11px] text-muted wrap-anywhere">{{ provider.hint }}</span>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div class="flex justify-end">
                 <UButton
                   type="submit"
                   color="primary"
-                  class="shrink-0 justify-center"
+                  class="w-full justify-center sm:w-auto"
                   :loading="addingDomain"
                   :disabled="!newDomainInput.trim()"
-                  :label="t('subsiteAdmin.domains.addButton')"
+                  :label="t('subsiteAdmin.domains.nextGenerateTxt')"
                   data-testid="add-domain-submit"
                 />
-              </form>
+              </div>
+            </form>
+
+            <!-- Step 2: Add TXT Record & Verify Ownership -->
+            <div v-if="wizardStep === 2 && activeWizardDomain" class="space-y-4" data-testid="domain-wizard-step-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.domains.step2Title') }}</p>
+                <div class="inline-flex items-center gap-1 rounded-lg bg-elevated p-0.5 ring-1 ring-inset ring-default">
+                  <UButton
+                    size="xs"
+                    :color="dnsHostMode === 'prefix' ? 'primary' : 'neutral'"
+                    :variant="dnsHostMode === 'prefix' ? 'solid' : 'ghost'"
+                    :label="t('subsiteAdmin.domains.hostModePrefix')"
+                    data-testid="dns-host-mode-prefix"
+                    @click="dnsHostMode = 'prefix'"
+                  />
+                  <UButton
+                    size="xs"
+                    :color="dnsHostMode === 'full' ? 'primary' : 'neutral'"
+                    :variant="dnsHostMode === 'full' ? 'solid' : 'ghost'"
+                    :label="t('subsiteAdmin.domains.hostModeFull')"
+                    data-testid="dns-host-mode-full"
+                    @click="dnsHostMode = 'full'"
+                  />
+                </div>
+              </div>
+
+              <!-- Desktop Table -->
+              <div class="hidden overflow-x-auto rounded-xl border border-default sm:block">
+                <table class="min-w-full divide-y divide-default text-left text-xs">
+                  <thead class="bg-elevated/60 text-muted">
+                    <tr>
+                      <th class="px-3 py-2 font-medium">{{ t('subsiteAdmin.domains.tableHeaders.type') }}</th>
+                      <th class="px-3 py-2 font-medium">{{ t('subsiteAdmin.domains.tableHeaders.name') }}</th>
+                      <th class="px-3 py-2 font-medium">{{ t('subsiteAdmin.domains.tableHeaders.value') }}</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-default bg-default">
+                    <tr>
+                      <td class="px-3 py-2.5 align-top">
+                        <UBadge color="neutral" variant="subtle" size="xs">TXT</UBadge>
+                      </td>
+                      <td class="px-3 py-2.5 align-top">
+                        <div class="flex items-center gap-1.5">
+                          <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-highlighted wrap-anywhere" data-testid="wizard-txt-host">
+                            {{ formatSubsiteDnsHost(txtRecordFqdn(activeWizardDomain), dnsHostMode) }}
+                          </code>
+                          <UButton
+                            size="xs"
+                            color="neutral"
+                            variant="ghost"
+                            square
+                            :icon="copiedFieldKey === `txt-host-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                            :class="copiedFieldKey === `txt-host-${activeWizardDomain.id}` ? 'text-success' : ''"
+                            :aria-label="t('common.copy')"
+                            data-testid="copy-txt-host-btn"
+                            @click="copyDnsField(`txt-host-${activeWizardDomain.id}`, formatSubsiteDnsHost(txtRecordFqdn(activeWizardDomain), dnsHostMode))"
+                          />
+                        </div>
+                      </td>
+                      <td class="px-3 py-2.5 align-top">
+                        <div class="flex items-center gap-1.5">
+                          <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-highlighted wrap-anywhere" data-testid="wizard-txt-value">
+                            {{ activeWizardDomain.verify_token }}
+                          </code>
+                          <UButton
+                            size="xs"
+                            color="neutral"
+                            variant="ghost"
+                            square
+                            :icon="copiedFieldKey === `txt-val-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                            :class="copiedFieldKey === `txt-val-${activeWizardDomain.id}` ? 'text-success' : ''"
+                            :aria-label="t('common.copy')"
+                            data-testid="copy-txt-value-btn"
+                            @click="copyDnsField(`txt-val-${activeWizardDomain.id}`, activeWizardDomain.verify_token)"
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Mobile Stacked Card -->
+              <div class="space-y-2.5 rounded-xl border border-default bg-default p-3 text-xs sm:hidden">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-muted">{{ t('subsiteAdmin.domains.tableHeaders.type') }}</span>
+                  <UBadge color="neutral" variant="subtle" size="xs">TXT</UBadge>
+                </div>
+                <div class="space-y-1">
+                  <span class="text-muted">{{ t('subsiteAdmin.domains.tableHeaders.name') }}</span>
+                  <div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5">
+                    <code class="min-w-0 font-mono text-highlighted wrap-anywhere">
+                      {{ formatSubsiteDnsHost(txtRecordFqdn(activeWizardDomain), dnsHostMode) }}
+                    </code>
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      square
+                      class="shrink-0"
+                      :icon="copiedFieldKey === `txt-host-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :class="copiedFieldKey === `txt-host-${activeWizardDomain.id}` ? 'text-success' : ''"
+                      :aria-label="t('common.copy')"
+                      @click="copyDnsField(`txt-host-${activeWizardDomain.id}`, formatSubsiteDnsHost(txtRecordFqdn(activeWizardDomain), dnsHostMode))"
+                    />
+                  </div>
+                </div>
+                <div class="space-y-1">
+                  <span class="text-muted">{{ t('subsiteAdmin.domains.tableHeaders.value') }}</span>
+                  <div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5">
+                    <code class="min-w-0 font-mono text-highlighted wrap-anywhere">
+                      {{ activeWizardDomain.verify_token }}
+                    </code>
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      square
+                      class="shrink-0"
+                      :icon="copiedFieldKey === `txt-val-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :class="copiedFieldKey === `txt-val-${activeWizardDomain.id}` ? 'text-success' : ''"
+                      :aria-label="t('common.copy')"
+                      @click="copyDnsField(`txt-val-${activeWizardDomain.id}`, activeWizardDomain.verify_token)"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <details class="rounded-lg border border-default bg-muted/30 px-3 py-2 text-xs text-muted">
+                <summary class="cursor-pointer font-medium text-highlighted select-none">
+                  {{ t('subsiteAdmin.domains.cheatSheetToggle') }} · {{ t(`subsiteAdmin.domains.providers.${wizardProvider}`) }}
+                </summary>
+                <p class="mt-1.5 leading-5">{{ t(`subsiteAdmin.domains.cheatSheet.${wizardProvider}`) }}</p>
+              </details>
+
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <UButton
+                  size="sm"
+                  color="neutral"
+                  variant="ghost"
+                  :label="t('subsiteAdmin.domains.backStep')"
+                  @click="wizardStep = 1"
+                />
+                <UButton
+                  color="primary"
+                  :loading="verifyingDomainId === activeWizardDomain.id"
+                  :label="t('subsiteAdmin.domains.verifyTxt')"
+                  data-testid="wizard-verify-txt-btn"
+                  @click="handleVerifyDomain(activeWizardDomain)"
+                />
+              </div>
             </div>
 
+            <!-- Step 3: Configure CNAME & Await Activation -->
+            <div v-if="wizardStep === 3 && activeWizardDomain" class="space-y-4" data-testid="domain-wizard-step-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <p class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.domains.step3Title') }}</p>
+                  <UBadge color="success" variant="subtle" size="xs" data-testid="wizard-txt-verified-badge">
+                    {{ t('subsiteAdmin.domains.txtVerifiedBadge') }}
+                  </UBadge>
+                </div>
+                <div class="inline-flex items-center gap-1 rounded-lg bg-elevated p-0.5 ring-1 ring-inset ring-default">
+                  <UButton
+                    size="xs"
+                    :color="dnsHostMode === 'prefix' ? 'primary' : 'neutral'"
+                    :variant="dnsHostMode === 'prefix' ? 'solid' : 'ghost'"
+                    :label="t('subsiteAdmin.domains.hostModePrefix')"
+                    @click="dnsHostMode = 'prefix'"
+                  />
+                  <UButton
+                    size="xs"
+                    :color="dnsHostMode === 'full' ? 'primary' : 'neutral'"
+                    :variant="dnsHostMode === 'full' ? 'solid' : 'ghost'"
+                    :label="t('subsiteAdmin.domains.hostModeFull')"
+                    @click="dnsHostMode = 'full'"
+                  />
+                </div>
+              </div>
+
+              <UAlert
+                v-if="!effectiveWizardCnameTarget(activeWizardDomain)"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                :title="t('subsiteAdmin.domains.cnameUnsetHint')"
+                data-testid="wizard-cname-unset-alert"
+              />
+
+              <!-- Desktop Table -->
+              <div class="hidden overflow-x-auto rounded-xl border border-default sm:block">
+                <table class="min-w-full divide-y divide-default text-left text-xs">
+                  <thead class="bg-elevated/60 text-muted">
+                    <tr>
+                      <th class="px-3 py-2 font-medium">{{ t('subsiteAdmin.domains.tableHeaders.type') }}</th>
+                      <th class="px-3 py-2 font-medium">{{ t('subsiteAdmin.domains.tableHeaders.name') }}</th>
+                      <th class="px-3 py-2 font-medium">{{ t('subsiteAdmin.domains.tableHeaders.value') }}</th>
+                      <th class="px-3 py-2 font-medium">{{ t('subsiteAdmin.domains.tableHeaders.proxy') }}</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-default bg-default">
+                    <tr>
+                      <td class="px-3 py-2.5 align-top">
+                        <UBadge color="primary" variant="subtle" size="xs">CNAME</UBadge>
+                      </td>
+                      <td class="px-3 py-2.5 align-top">
+                        <div class="flex items-center gap-1.5">
+                          <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-highlighted wrap-anywhere" data-testid="wizard-cname-host">
+                            {{ formatSubsiteDnsHost(activeWizardDomain.domain, dnsHostMode) }}
+                          </code>
+                          <UButton
+                            size="xs"
+                            color="neutral"
+                            variant="ghost"
+                            square
+                            :icon="copiedFieldKey === `cname-host-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                            :class="copiedFieldKey === `cname-host-${activeWizardDomain.id}` ? 'text-success' : ''"
+                            :aria-label="t('common.copy')"
+                            data-testid="copy-cname-host-btn"
+                            @click="copyDnsField(`cname-host-${activeWizardDomain.id}`, formatSubsiteDnsHost(activeWizardDomain.domain, dnsHostMode))"
+                          />
+                        </div>
+                      </td>
+                      <td class="px-3 py-2.5 align-top">
+                        <div class="flex items-center gap-1.5">
+                          <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-highlighted wrap-anywhere" data-testid="wizard-cname-value">
+                            {{ effectiveWizardCnameTarget(activeWizardDomain) || t('subsiteAdmin.domains.cnamePending') }}
+                          </code>
+                          <UButton
+                            v-if="effectiveWizardCnameTarget(activeWizardDomain)"
+                            size="xs"
+                            color="neutral"
+                            variant="ghost"
+                            square
+                            :icon="copiedFieldKey === `cname-val-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                            :class="copiedFieldKey === `cname-val-${activeWizardDomain.id}` ? 'text-success' : ''"
+                            :aria-label="t('common.copy')"
+                            data-testid="copy-cname-value-btn"
+                            @click="copyDnsField(`cname-val-${activeWizardDomain.id}`, effectiveWizardCnameTarget(activeWizardDomain))"
+                          />
+                        </div>
+                      </td>
+                      <td class="px-3 py-2.5 align-top">
+                        <UBadge color="warning" variant="subtle" size="xs" data-testid="cname-proxy-off-badge">
+                          {{ t('subsiteAdmin.domains.proxyOffBadge') }}
+                        </UBadge>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Mobile Stacked Card -->
+              <div class="space-y-2.5 rounded-xl border border-default bg-default p-3 text-xs sm:hidden">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <UBadge color="primary" variant="subtle" size="xs">CNAME</UBadge>
+                  <UBadge color="warning" variant="subtle" size="xs">
+                    {{ t('subsiteAdmin.domains.proxyOffBadge') }}
+                  </UBadge>
+                </div>
+                <div class="space-y-1">
+                  <span class="text-muted">{{ t('subsiteAdmin.domains.tableHeaders.name') }}</span>
+                  <div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5">
+                    <code class="min-w-0 font-mono text-highlighted wrap-anywhere">
+                      {{ formatSubsiteDnsHost(activeWizardDomain.domain, dnsHostMode) }}
+                    </code>
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      square
+                      class="shrink-0"
+                      :icon="copiedFieldKey === `cname-host-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :class="copiedFieldKey === `cname-host-${activeWizardDomain.id}` ? 'text-success' : ''"
+                      :aria-label="t('common.copy')"
+                      @click="copyDnsField(`cname-host-${activeWizardDomain.id}`, formatSubsiteDnsHost(activeWizardDomain.domain, dnsHostMode))"
+                    />
+                  </div>
+                </div>
+                <div class="space-y-1">
+                  <span class="text-muted">{{ t('subsiteAdmin.domains.tableHeaders.value') }}</span>
+                  <div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5">
+                    <code class="min-w-0 font-mono text-highlighted wrap-anywhere">
+                      {{ effectiveWizardCnameTarget(activeWizardDomain) || t('subsiteAdmin.domains.cnamePending') }}
+                    </code>
+                    <UButton
+                      v-if="effectiveWizardCnameTarget(activeWizardDomain)"
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      square
+                      class="shrink-0"
+                      :icon="copiedFieldKey === `cname-val-${activeWizardDomain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :class="copiedFieldKey === `cname-val-${activeWizardDomain.id}` ? 'text-success' : ''"
+                      :aria-label="t('common.copy')"
+                      @click="copyDnsField(`cname-val-${activeWizardDomain.id}`, effectiveWizardCnameTarget(activeWizardDomain))"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <UAlert
+                v-if="cnameCheckResults[activeWizardDomain.id]"
+                :color="cnameCheckResults[activeWizardDomain.id].matched ? 'success' : 'warning'"
+                variant="subtle"
+                :icon="cnameCheckResults[activeWizardDomain.id].matched ? 'i-lucide-check-circle-2' : 'i-lucide-info'"
+                :title="cnameCheckResultTitle(cnameCheckResults[activeWizardDomain.id])"
+                data-testid="wizard-cname-check-result"
+              />
+
+              <p v-if="activeWizardDomain.status === 'dns_verified'" class="text-xs text-muted">
+                {{ t('subsiteAdmin.domains.awaitingAdminActivate') }}
+              </p>
+
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <UButton
+                  size="sm"
+                  color="neutral"
+                  variant="ghost"
+                  :label="t('subsiteAdmin.domains.backStep')"
+                  @click="wizardStep = 2"
+                />
+                <UButton
+                  color="primary"
+                  :loading="checkingCnameDomainId === activeWizardDomain.id"
+                  :label="t('subsiteAdmin.domains.checkCname')"
+                  data-testid="wizard-check-cname-btn"
+                  @click="handleCheckCname(activeWizardDomain)"
+                />
+              </div>
+            </div>
+
+            <!-- Step 4: Active & HTTPS Verification -->
+            <div v-if="wizardStep === 4 && activeWizardDomain" class="space-y-4" data-testid="domain-wizard-step-4">
+              <UAlert
+                :color="activeWizardDomain.cert_status === 'active' ? 'success' : activeWizardDomain.cert_status === 'error' ? 'error' : 'primary'"
+                variant="subtle"
+                :icon="activeWizardDomain.cert_status === 'active' ? 'i-lucide-shield-check' : 'i-lucide-globe'"
+                :title="activeWizardDomain.cert_status === 'active' ? t('subsiteAdmin.domains.httpsLiveDesc') : t('subsiteAdmin.domains.httpsPendingDesc')"
+                :description="activeWizardDomain.cert_status === 'error' && activeWizardDomain.cert_error ? activeWizardDomain.cert_error : undefined"
+              />
+
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <a
+                    :href="`https://${activeWizardDomain.domain}`"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-default bg-default px-3 text-xs font-medium text-primary hover:bg-elevated"
+                    data-testid="wizard-visit-https-link"
+                  >
+                    <UIcon name="i-lucide-external-link" class="size-3.5" />
+                    {{ t('subsiteAdmin.domains.visitHttps') }}
+                  </a>
+                  <UButton
+                    v-if="activeWizardDomain.cert_status !== 'active'"
+                    size="sm"
+                    color="primary"
+                    :loading="checkingHttpsDomainId === activeWizardDomain.id"
+                    :label="t('subsiteAdmin.domains.checkHttps')"
+                    data-testid="wizard-check-https-btn"
+                    @click="handleCheckHttps(activeWizardDomain)"
+                  />
+                </div>
+                <UButton
+                  size="sm"
+                  color="neutral"
+                  variant="ghost"
+                  :label="t('subsiteAdmin.domains.newDomainReset')"
+                  @click="resetWizardToStep1"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Domains Lifecycle Table -->
+          <div class="surface-card overflow-hidden">
             <div class="max-md:p-3">
               <DataTable
                 :columns="domainColumns"
@@ -368,7 +880,17 @@
               >
                 <template #cell-domain="{ row }">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <code class="font-mono text-sm font-semibold text-highlighted wrap-anywhere">{{ row.domain }}</code>
+                    <a
+                      v-if="row.status === 'active'"
+                      :href="`https://${row.domain}`"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="font-mono text-sm font-semibold text-primary hover:underline wrap-anywhere"
+                      :data-testid="`domain-link-${row.id}`"
+                    >
+                      {{ row.domain }}
+                    </a>
+                    <code v-else class="font-mono text-sm font-semibold text-highlighted wrap-anywhere">{{ row.domain }}</code>
                     <UBadge v-if="row.is_primary" color="primary" variant="subtle" size="xs">
                       {{ t('subsiteAdmin.domains.primaryBadge') }}
                     </UBadge>
@@ -376,66 +898,164 @@
                 </template>
 
                 <template #cell-dnsRecord="{ row }">
-                  <div class="space-y-1.5 text-xs">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="font-medium text-muted">TXT:</span>
-                      <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-default wrap-anywhere">
-                        {{ row.txt_record_host || `_kedaya-verify.${row.domain}` }} = {{ row.verify_token }}
-                      </code>
+                  <div class="max-w-52 space-y-2 text-xs">
+                    <div class="flex items-center gap-1.5">
                       <UButton
                         size="xs"
                         color="neutral"
                         variant="ghost"
-                        square
-                        icon="i-lucide-copy"
-                        :aria-label="t('common.copy')"
-                        @click="copyValue(row.verify_token)"
+                        class="shrink-0"
+                        :icon="isDomainDnsExpanded(row.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                        :label="isDomainDnsExpanded(row.id) ? t('subsiteAdmin.domains.hideDns') : t('subsiteAdmin.domains.viewDns')"
+                        :data-testid="`toggle-dns-domain-${row.id}`"
+                        @click="toggleDomainDnsDetails(row.id)"
                       />
+                      <span
+                        v-if="!isDomainDnsExpanded(row.id) && row.status !== 'active'"
+                        class="min-w-0 truncate font-mono text-muted"
+                        :title="row.status === 'pending' ? formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode) : (effectiveWizardCnameTarget(row) || t('subsiteAdmin.domains.cnamePending'))"
+                      >
+                        {{ row.status === 'pending' ? formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode) : (effectiveWizardCnameTarget(row) || t('subsiteAdmin.domains.cnamePending')) }}
+                      </span>
                     </div>
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="font-medium text-muted">CNAME:</span>
-                      <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-default">
-                        {{ row.cname_target || resolvedDomainCnameTarget }}
-                      </code>
-                      <UButton
-                        v-if="row.cname_target || domainCnameTarget"
-                        size="xs"
-                        color="neutral"
-                        variant="ghost"
-                        square
-                        icon="i-lucide-copy"
-                        :aria-label="t('common.copy')"
-                        @click="copyValue(row.cname_target || domainCnameTarget)"
-                      />
+
+                    <div
+                      v-if="isDomainDnsExpanded(row.id)"
+                      class="space-y-1.5 rounded-lg border border-default bg-muted/30 p-2.5"
+                      :data-testid="`domain-dns-details-${row.id}`"
+                    >
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <UBadge color="neutral" variant="subtle" size="xs">TXT</UBadge>
+                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
+                          {{ formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode) }}
+                        </code>
+                        <UButton
+                          size="xs"
+                          color="neutral"
+                          variant="ghost"
+                          square
+                          :icon="copiedFieldKey === `row-txt-host-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                          :class="copiedFieldKey === `row-txt-host-${row.id}` ? 'text-success' : ''"
+                          :aria-label="t('common.copy')"
+                          @click="copyDnsField(`row-txt-host-${row.id}`, formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode))"
+                        />
+                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
+                          {{ row.verify_token }}
+                        </code>
+                        <UButton
+                          size="xs"
+                          color="neutral"
+                          variant="ghost"
+                          square
+                          :icon="copiedFieldKey === `row-txt-val-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                          :class="copiedFieldKey === `row-txt-val-${row.id}` ? 'text-success' : ''"
+                          :aria-label="t('common.copy')"
+                          @click="copyDnsField(`row-txt-val-${row.id}`, row.verify_token)"
+                        />
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <UBadge color="primary" variant="subtle" size="xs">CNAME</UBadge>
+                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
+                          {{ formatSubsiteDnsHost(row.domain, dnsHostMode) }}
+                        </code>
+                        <span class="text-muted">→</span>
+                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
+                          {{ effectiveWizardCnameTarget(row) || t('subsiteAdmin.domains.cnamePending') }}
+                        </code>
+                        <UButton
+                          v-if="effectiveWizardCnameTarget(row)"
+                          size="xs"
+                          color="neutral"
+                          variant="ghost"
+                          square
+                          :icon="copiedFieldKey === `row-cname-val-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                          :class="copiedFieldKey === `row-cname-val-${row.id}` ? 'text-success' : ''"
+                          :aria-label="t('common.copy')"
+                          @click="copyDnsField(`row-cname-val-${row.id}`, effectiveWizardCnameTarget(row))"
+                        />
+                        <UBadge color="warning" variant="subtle" size="xs">
+                          {{ t('subsiteAdmin.domains.proxyOffBadge') }}
+                        </UBadge>
+                      </div>
                     </div>
                   </div>
                 </template>
 
                 <template #cell-status="{ row }">
-                  <UBadge :color="subsiteDomainStatusColor(row.status)" variant="subtle" size="sm">
+                  <UBadge :color="subsiteDomainStatusColor(row.status)" variant="subtle" size="sm" :data-testid="`domain-status-${row.id}`">
                     {{ t(`subsiteAdmin.domains.domainStatus.${row.status}`) }}
                   </UBadge>
                 </template>
 
                 <template #cell-cert_status="{ row }">
-                  <div class="space-y-1">
-                    <UBadge :color="subsiteCertStatusColor(row.cert_status)" variant="subtle" size="sm">
+                  <div class="max-w-44 space-y-1">
+                    <UBadge
+                      v-if="row.status === 'active'"
+                      :color="subsiteCertStatusColor(row.cert_status)"
+                      variant="subtle"
+                      size="sm"
+                      class="whitespace-normal text-left leading-snug"
+                      :data-testid="`domain-cert-status-${row.id}`"
+                    >
                       {{ t(`subsiteAdmin.domains.certStatus.${row.cert_status}`) }}
                     </UBadge>
+                    <span v-else class="text-xs text-muted">
+                      {{ row.status === 'dns_verified' ? t('subsiteAdmin.domains.certStatus.pending_dns') : '—' }}
+                    </span>
                     <p v-if="row.cert_error" class="max-w-xs text-xs text-error wrap-anywhere">{{ row.cert_error }}</p>
                   </div>
                 </template>
 
                 <template #cell-actions="{ row }">
-                  <div class="flex items-center justify-end gap-1">
+                  <div class="flex items-center justify-end gap-1 whitespace-nowrap">
                     <UButton
+                      v-if="row.status === 'pending'"
                       size="xs"
                       color="primary"
                       variant="soft"
                       :loading="verifyingDomainId === row.id"
-                      :label="t('subsiteAdmin.domains.verifyDns')"
+                      :label="t('subsiteAdmin.domains.verifyTxt')"
                       :data-testid="`verify-domain-${row.id}`"
                       @click="handleVerifyDomain(row)"
+                    />
+                    <UButton
+                      v-else-if="row.status === 'dns_verified'"
+                      size="xs"
+                      color="primary"
+                      variant="soft"
+                      :loading="checkingCnameDomainId === row.id"
+                      :label="t('subsiteAdmin.domains.checkCname')"
+                      :data-testid="`check-cname-domain-${row.id}`"
+                      @click="handleCheckCname(row)"
+                    />
+                    <template v-else-if="row.status === 'active' && row.cert_status !== 'active'">
+                      <a
+                        :href="`https://${row.domain}`"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex h-7 items-center gap-1 rounded-md border border-default px-2 text-xs font-medium text-primary hover:bg-elevated"
+                        :data-testid="`visit-domain-${row.id}`"
+                      >
+                        {{ t('subsiteAdmin.domains.visitHttps') }}
+                      </a>
+                      <UButton
+                        size="xs"
+                        color="primary"
+                        variant="soft"
+                        :loading="checkingHttpsDomainId === row.id"
+                        :label="t('subsiteAdmin.domains.checkHttps')"
+                        :data-testid="`check-https-domain-${row.id}`"
+                        @click="handleCheckHttps(row)"
+                      />
+                    </template>
+                    <UButton
+                      v-if="domainNeedsOnboardingWizard(row)"
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      :label="t('subsiteAdmin.domains.resumeConfig')"
+                      :data-testid="`resume-domain-${row.id}`"
+                      @click="resumeDomainInWizard(row)"
                     />
                     <AdminRowAction
                       :label="t('common.delete')"
@@ -615,7 +1235,7 @@
           </div>
         </section>
 
-        <!-- ==================== TAB 4: GROUP PRICING & MARKUP GUARDRAILS ==================== -->
+        <!-- ==================== TAB 4: GROUP PRICING ==================== -->
         <section v-show="activeTab === 'pricing'" class="space-y-5" data-testid="subsite-panel-pricing">
           <UAlert
             color="primary"
@@ -924,10 +1544,10 @@
             />
           </div>
 
-          <!-- Sub-panel A: Redeem Codes & Atomic Balance Transfer -->
+          <!-- Sub-panel A: Redeem Codes & Balance Transfer -->
           <div v-if="financeSubtab === 'codesAndTransfer'" class="space-y-5">
             <div class="grid grid-cols-1 gap-5 lg:grid-cols-5">
-              <!-- Atomic Balance Transfer -->
+              <!-- Balance Transfer -->
               <div class="surface-card space-y-4 p-5 lg:col-span-2">
                 <div>
                   <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.transferTitle') }}</h3>
@@ -1873,7 +2493,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
@@ -1886,6 +2506,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
+import QuietStepHead from '@/components/common/QuietStepHead.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
@@ -1900,6 +2521,7 @@ import {
   type SubsiteBrandConfig,
   type SubsiteCommissionLedgerItem,
   type SubsiteDomain,
+  type SubsiteDomainCNAMECheckResult,
   type SubsiteDownstreamUser,
   type SubsiteDownstreamUserApiKey,
   type SubsiteGroupConfig,
@@ -1910,8 +2532,12 @@ import {
   type SubsiteTicketSummary,
 } from '@/api/subsiteAdmin'
 import {
+  defaultDnsHostModeForProvider,
+  domainNeedsOnboardingWizard,
+  domainWizardStepForState,
   extractSubsiteErrorMessage,
   formatSubsiteDateTime,
+  formatSubsiteDnsHost,
   formatSubsiteRate,
   formatSubsiteUsd,
   isForbiddenSvgUrl,
@@ -1925,6 +2551,8 @@ import {
   subsiteStatusColor,
   summarizeAuditDetail,
   toGroupPlatform,
+  type SubsiteDnsHostMode,
+  type SubsiteDnsProvider,
 } from '@/utils/subsiteFormat'
 
 type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'users' | 'tickets' | 'finance'
@@ -2108,27 +2736,412 @@ async function handleTransferCommission() {
   }
 }
 
-// ==================== Domains ====================
+// ==================== Onboarding Checklist ====================
+const onboardingDismissed = ref(false)
+const onboardingLinkShared = ref(false)
+
+function readLocalStorageFlag(key: string): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeLocalStorageFlag(key: string, val: boolean) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (val) localStorage.setItem(key, '1')
+    else localStorage.removeItem(key)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function hydrateOnboardingFlags(subsiteId: number) {
+  onboardingDismissed.value = readLocalStorageFlag(`subsite_onboarding_dismissed:${subsiteId}`)
+  onboardingLinkShared.value = readLocalStorageFlag(`subsite_onboarding_shared:${subsiteId}`)
+}
+
+const onboardingShareUrl = computed(() => {
+  const activeDom = domains.value.find((d) => d.status === 'active' && d.is_primary)?.domain
+    || domains.value.find((d) => d.status === 'active')?.domain
+    || overview.value?.primary_domain
+    || ''
+  return activeDom ? `https://${activeDom}` : ''
+})
+
+const onboardingSteps = computed(() => {
+  const ov = overview.value
+  const domainDone = Boolean(ov?.primary_domain) || domains.value.some((d) => d.status === 'active')
+  const brandDone = Boolean(
+    ov?.subsite.site_name?.trim() &&
+      (ov.subsite.logo_url?.trim() || ov.subsite.contact_url?.trim() || ov.subsite.footer_text?.trim()),
+  )
+  const pricingDone = (ov?.active_groups_count ?? 0) > 0 || groups.value.some((g) => g.enabled)
+  const shareDone = Boolean(domainDone && onboardingLinkShared.value)
+  return [
+    { key: 'domains' as const, label: t('subsiteAdmin.overview.onboarding.step1'), done: domainDone },
+    { key: 'brand' as const, label: t('subsiteAdmin.overview.onboarding.step2'), done: brandDone },
+    { key: 'pricing' as const, label: t('subsiteAdmin.overview.onboarding.step3'), done: pricingDone },
+    { key: 'share' as const, label: t('subsiteAdmin.overview.onboarding.step4'), done: shareDone },
+  ]
+})
+
+const onboardingDoneCount = computed(() => onboardingSteps.value.filter((s) => s.done).length)
+const showOnboardingChecklist = computed(
+  () => Boolean(overview.value) && !onboardingDismissed.value && onboardingDoneCount.value < onboardingSteps.value.length,
+)
+
+function handleOnboardingStepClick(stepKey: 'domains' | 'brand' | 'pricing' | 'share') {
+  if (stepKey === 'domains') activeTab.value = 'domains'
+  else if (stepKey === 'brand') activeTab.value = 'brand'
+  else if (stepKey === 'pricing') activeTab.value = 'pricing'
+  else if (onboardingShareUrl.value) copyOnboardingShareLink()
+  else activeTab.value = 'domains'
+}
+
+function copyOnboardingShareLink() {
+  if (!onboardingShareUrl.value) return
+  void copyToClipboard(onboardingShareUrl.value, t('subsiteAdmin.overview.onboarding.linkCopied'))
+  onboardingLinkShared.value = true
+  if (overview.value?.subsite.id) {
+    writeLocalStorageFlag(`subsite_onboarding_shared:${overview.value.subsite.id}`, true)
+  }
+}
+
+function dismissOnboardingChecklist() {
+  onboardingDismissed.value = true
+  if (overview.value?.subsite.id) {
+    writeLocalStorageFlag(`subsite_onboarding_dismissed:${overview.value.subsite.id}`, true)
+  }
+}
+
+// ==================== Domains & Guided Wizard ====================
+interface SubsiteDomainDraft {
+  version: 1
+  domain: string
+  provider: SubsiteDnsProvider
+  is_primary: boolean
+  step: 1 | 2 | 3 | 4
+  activeDomainId: number | null
+  updatedAt: number
+}
+
 const domains = ref<SubsiteDomain[]>([])
 const domainsLoading = ref(false)
 const domainsLoaded = ref(false)
 const domainCnameTarget = ref('')
-const resolvedDomainCnameTarget = computed(
-  () => domainCnameTarget.value || t('subsiteAdmin.domains.cnamePending'),
-)
 const newDomainInput = ref('')
 const newDomainPrimary = ref(false)
+const wizardStep = ref<1 | 2 | 3 | 4>(1)
+const wizardProvider = ref<SubsiteDnsProvider>('cloudflare')
+const dnsHostMode = ref<SubsiteDnsHostMode>('full')
+const activeWizardDomainId = ref<number | null>(null)
+const pendingDraftBanner = ref<SubsiteDomainDraft | null>(null)
+const hydratingDraft = ref(false)
 const addingDomain = ref(false)
 const verifyingDomainId = ref<number | null>(null)
+const checkingCnameDomainId = ref<number | null>(null)
+const checkingHttpsDomainId = ref<number | null>(null)
+const cnameCheckResults = reactive<Record<number, SubsiteDomainCNAMECheckResult>>({})
+const expandedDnsDomainIds = ref<number[]>([])
+const copiedFieldKey = ref<string | null>(null)
+let copiedFieldTimer: ReturnType<typeof setTimeout> | null = null
 const pendingDeleteDomain = ref<SubsiteDomain | null>(null)
+
+const dnsProviderOptions = computed(() => [
+  {
+    value: 'cloudflare' as const,
+    label: t('subsiteAdmin.domains.providers.cloudflare'),
+    hint: t('subsiteAdmin.domains.providerHints.cloudflare'),
+    icon: 'i-lucide-cloud',
+  },
+  {
+    value: 'aliyun' as const,
+    label: t('subsiteAdmin.domains.providers.aliyun'),
+    hint: t('subsiteAdmin.domains.providerHints.aliyun'),
+    icon: 'i-lucide-server',
+  },
+  {
+    value: 'dnspod' as const,
+    label: t('subsiteAdmin.domains.providers.dnspod'),
+    hint: t('subsiteAdmin.domains.providerHints.dnspod'),
+    icon: 'i-lucide-network',
+  },
+  {
+    value: 'other' as const,
+    label: t('subsiteAdmin.domains.providers.other'),
+    hint: t('subsiteAdmin.domains.providerHints.other'),
+    icon: 'i-lucide-globe',
+  },
+])
+
+const activeWizardDomain = computed(() =>
+  activeWizardDomainId.value != null
+    ? domains.value.find((d) => d.id === activeWizardDomainId.value) ?? null
+    : null,
+)
+
+function draftStorageKey(subsiteId: number): string {
+  return `subsite_domain_wizard_draft:${subsiteId}`
+}
+
+function providerMapStorageKey(subsiteId: number): string {
+  return `subsite_domain_provider:${subsiteId}`
+}
+
+function readDomainDraft(subsiteId: number): SubsiteDomainDraft | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(draftStorageKey(subsiteId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SubsiteDomainDraft>
+    if (parsed?.version !== 1) return null
+    const provider: SubsiteDnsProvider =
+      parsed.provider === 'aliyun' || parsed.provider === 'dnspod' || parsed.provider === 'other'
+        ? parsed.provider
+        : 'cloudflare'
+    const step: 1 | 2 | 3 | 4 =
+      parsed.step === 2 || parsed.step === 3 || parsed.step === 4 ? parsed.step : 1
+    return {
+      version: 1,
+      domain: typeof parsed.domain === 'string' ? parsed.domain : '',
+      provider,
+      is_primary: Boolean(parsed.is_primary),
+      step,
+      activeDomainId: typeof parsed.activeDomainId === 'number' ? parsed.activeDomainId : null,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeDomainDraft(subsiteId: number) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (!newDomainInput.value.trim() && activeWizardDomainId.value === null && wizardStep.value === 1) {
+      localStorage.removeItem(draftStorageKey(subsiteId))
+      return
+    }
+    const payload: SubsiteDomainDraft = {
+      version: 1,
+      domain: newDomainInput.value.trim(),
+      provider: wizardProvider.value,
+      is_primary: newDomainPrimary.value,
+      step: wizardStep.value,
+      activeDomainId: activeWizardDomainId.value,
+      updatedAt: Date.now(),
+    }
+    localStorage.setItem(draftStorageKey(subsiteId), JSON.stringify(payload))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearDomainDraft(subsiteId: number) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(draftStorageKey(subsiteId))
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function readDomainProviderMap(subsiteId: number): Record<number, SubsiteDnsProvider> {
+  try {
+    if (typeof localStorage === 'undefined') return {}
+    const raw = localStorage.getItem(providerMapStorageKey(subsiteId))
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, SubsiteDnsProvider>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveDomainProvider(subsiteId: number, domainId: number, provider: SubsiteDnsProvider) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const map = readDomainProviderMap(subsiteId)
+    map[domainId] = provider
+    localStorage.setItem(providerMapStorageKey(subsiteId), JSON.stringify(map))
+  } catch {
+    // ignore
+  }
+}
+
+function selectDnsProvider(provider: SubsiteDnsProvider) {
+  wizardProvider.value = provider
+  dnsHostMode.value = defaultDnsHostModeForProvider(provider)
+  if (overview.value?.subsite.id && activeWizardDomainId.value != null) {
+    saveDomainProvider(overview.value.subsite.id, activeWizardDomainId.value, provider)
+  }
+}
+
+function txtRecordFqdn(dom: SubsiteDomain): string {
+  return dom.txt_record_host || `_kedaya-verify.${dom.domain}`
+}
+
+function effectiveWizardCnameTarget(dom: SubsiteDomain): string {
+  return dom.cname_target || domainCnameTarget.value || ''
+}
+
+function isDomainDnsExpanded(domainId: number): boolean {
+  return expandedDnsDomainIds.value.includes(domainId)
+}
+
+function toggleDomainDnsDetails(domainId: number) {
+  if (isDomainDnsExpanded(domainId)) {
+    expandedDnsDomainIds.value = expandedDnsDomainIds.value.filter((id) => id !== domainId)
+  } else {
+    expandedDnsDomainIds.value = [...expandedDnsDomainIds.value, domainId]
+  }
+}
+
+function copyDnsField(key: string, value: string) {
+  if (!value) return
+  void copyToClipboard(value)
+  copiedFieldKey.value = key
+  if (copiedFieldTimer) clearTimeout(copiedFieldTimer)
+  copiedFieldTimer = setTimeout(() => {
+    if (copiedFieldKey.value === key) copiedFieldKey.value = null
+  }, 2000)
+}
+
+function cnameCheckResultTitle(res: SubsiteDomainCNAMECheckResult): string {
+  if (!res.target_configured) return res.message || t('subsiteAdmin.domains.cnameUnsetHint')
+  if (res.matched) {
+    return t('subsiteAdmin.domains.cnameMatched', { resolved: res.resolved_cname || res.cname_target })
+  }
+  return res.resolved_cname
+    ? t('subsiteAdmin.domains.cnameMismatch', {
+        resolved: res.resolved_cname,
+        target: res.cname_target,
+      })
+    : res.message
+}
+
+function resumePendingDraft() {
+  const draft = pendingDraftBanner.value
+  if (!draft) return
+  hydratingDraft.value = true
+  newDomainInput.value = draft.domain
+  newDomainPrimary.value = draft.is_primary
+  wizardProvider.value = draft.provider
+  dnsHostMode.value = defaultDnsHostModeForProvider(draft.provider)
+  wizardStep.value = 1
+  activeWizardDomainId.value = null
+  pendingDraftBanner.value = null
+  hydratingDraft.value = false
+}
+
+function discardPendingDraft() {
+  pendingDraftBanner.value = null
+  if (overview.value?.subsite.id) {
+    clearDomainDraft(overview.value.subsite.id)
+  }
+}
+
+function resumeDomainInWizard(dom: SubsiteDomain) {
+  const subsiteId = overview.value?.subsite.id
+  hydratingDraft.value = true
+  activeWizardDomainId.value = dom.id
+  newDomainInput.value = dom.domain
+  newDomainPrimary.value = dom.is_primary
+  if (subsiteId) {
+    const providerMap = readDomainProviderMap(subsiteId)
+    if (providerMap[dom.id]) {
+      wizardProvider.value = providerMap[dom.id]
+      dnsHostMode.value = defaultDnsHostModeForProvider(wizardProvider.value)
+    }
+  }
+  wizardStep.value = domainWizardStepForState(dom)
+  pendingDraftBanner.value = null
+  hydratingDraft.value = false
+}
+
+function resetWizardToStep1() {
+  hydratingDraft.value = true
+  activeWizardDomainId.value = null
+  newDomainInput.value = ''
+  newDomainPrimary.value = false
+  wizardStep.value = 1
+  pendingDraftBanner.value = null
+  hydratingDraft.value = false
+  if (overview.value?.subsite.id) {
+    clearDomainDraft(overview.value.subsite.id)
+  }
+}
+
+function syncWizardStateWithServerDomains() {
+  const subsiteId = overview.value?.subsite.id
+  if (!subsiteId) return
+  hydratingDraft.value = true
+  try {
+    const draft = readDomainDraft(subsiteId)
+    const providerMap = readDomainProviderMap(subsiteId)
+
+    if (draft && draft.activeDomainId == null && draft.domain.trim() !== '') {
+      pendingDraftBanner.value = draft
+      return
+    }
+
+    if (draft?.activeDomainId != null) {
+      const matched = domains.value.find((d) => d.id === draft.activeDomainId)
+      if (matched && domainNeedsOnboardingWizard(matched)) {
+        activeWizardDomainId.value = matched.id
+        newDomainInput.value = matched.domain
+        newDomainPrimary.value = matched.is_primary
+        wizardProvider.value = providerMap[matched.id] || draft.provider
+        dnsHostMode.value = defaultDnsHostModeForProvider(wizardProvider.value)
+        wizardStep.value = domainWizardStepForState(matched)
+        return
+      }
+      if (matched && matched.status === 'active' && matched.cert_status === 'active') {
+        activeWizardDomainId.value = matched.id
+        wizardStep.value = 4
+        return
+      }
+      clearDomainDraft(subsiteId)
+    }
+
+    const inProgress = domains.value.find((d) => domainNeedsOnboardingWizard(d))
+    if (inProgress && activeWizardDomainId.value === null && !newDomainInput.value.trim()) {
+      activeWizardDomainId.value = inProgress.id
+      newDomainInput.value = inProgress.domain
+      newDomainPrimary.value = inProgress.is_primary
+      if (providerMap[inProgress.id]) {
+        wizardProvider.value = providerMap[inProgress.id]
+        dnsHostMode.value = defaultDnsHostModeForProvider(wizardProvider.value)
+      }
+      wizardStep.value = domainWizardStepForState(inProgress)
+    }
+  } finally {
+    hydratingDraft.value = false
+  }
+}
+
+watch(
+  [newDomainInput, newDomainPrimary, wizardProvider, wizardStep, activeWizardDomainId],
+  () => {
+    if (hydratingDraft.value) return
+    const subsiteId = overview.value?.subsite.id
+    if (!subsiteId) return
+    writeDomainDraft(subsiteId)
+  },
+)
 
 async function loadDomains() {
   domainsLoading.value = true
   try {
     const res = await subsiteAdminAPI.listDomains()
     domains.value = res.items
-    if (res.cname_target) domainCnameTarget.value = res.cname_target
+    domainCnameTarget.value = res.cname_target || ''
     domainsLoaded.value = true
+    syncWizardStateWithServerDomains()
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
   } finally {
@@ -2144,9 +3157,18 @@ async function handleAddDomain() {
   }
   addingDomain.value = true
   try {
-    await subsiteAdminAPI.addDomain({ domain: normalized, is_primary: newDomainPrimary.value })
-    newDomainInput.value = ''
-    newDomainPrimary.value = false
+    const created = await subsiteAdminAPI.addDomain({
+      domain: normalized,
+      is_primary: newDomainPrimary.value,
+    })
+    const subsiteId = overview.value?.subsite.id
+    if (subsiteId) {
+      saveDomainProvider(subsiteId, created.id, wizardProvider.value)
+    }
+    pendingDraftBanner.value = null
+    activeWizardDomainId.value = created.id
+    newDomainInput.value = created.domain
+    wizardStep.value = 2
     appStore.showSuccess(t('subsiteAdmin.domains.addSuccess'))
     await loadDomains()
   } catch (error) {
@@ -2162,6 +3184,8 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
     const res = await subsiteAdminAPI.verifyDomainDNS(dom.id)
     if (res.verified) {
       appStore.showSuccess(res.message || t('subsiteAdmin.domains.verifySuccess'))
+      activeWizardDomainId.value = dom.id
+      wizardStep.value = res.domain?.status === 'active' ? 4 : 3
     } else {
       appStore.showWarning(res.message || t('subsiteAdmin.domains.verifyPending'))
     }
@@ -2173,12 +3197,51 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
   }
 }
 
+async function handleCheckCname(dom: SubsiteDomain) {
+  checkingCnameDomainId.value = dom.id
+  try {
+    const res = await subsiteAdminAPI.checkDomainCNAME(dom.id)
+    cnameCheckResults[dom.id] = res
+    if (res.matched) {
+      appStore.showSuccess(res.message || t('subsiteAdmin.domains.cnameMatched', { resolved: res.resolved_cname }))
+    } else if (!res.target_configured) {
+      appStore.showWarning(res.message || t('subsiteAdmin.domains.cnameUnsetHint'))
+    } else {
+      appStore.showWarning(res.message || t('subsiteAdmin.domains.verifyPending'))
+    }
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
+  } finally {
+    checkingCnameDomainId.value = null
+  }
+}
+
+async function handleCheckHttps(dom: SubsiteDomain) {
+  checkingHttpsDomainId.value = dom.id
+  try {
+    const res = await subsiteAdminAPI.checkDomainHTTPS(dom.id)
+    if (res.reachable) {
+      appStore.showSuccess(res.message || t('subsiteAdmin.domains.httpsLiveDesc'))
+    } else {
+      appStore.showWarning(res.message || t('subsiteAdmin.domains.certStatus.error'))
+    }
+    await loadDomains()
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
+  } finally {
+    checkingHttpsDomainId.value = null
+  }
+}
+
 async function confirmDeleteDomain() {
   const target = pendingDeleteDomain.value
   if (!target) return
   pendingDeleteDomain.value = null
   try {
     await subsiteAdminAPI.deleteDomain(target.id)
+    if (activeWizardDomainId.value === target.id) {
+      resetWizardToStep1()
+    }
     appStore.showSuccess(t('subsiteAdmin.domains.deleteSuccess'))
     await loadDomains()
   } catch (error) {
@@ -3125,6 +4188,7 @@ async function loadOverview() {
     const data = await subsiteAdminAPI.getOverview()
     overview.value = data
     if (data.cname_target) domainCnameTarget.value = data.cname_target
+    if (data.subsite?.id) hydrateOnboardingFlags(data.subsite.id)
   } catch (error) {
     const errObj = error as { status?: number; code?: string }
     const status = errObj?.status
@@ -3175,5 +4239,12 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
   void loadOverview()
+})
+
+onUnmounted(() => {
+  if (copiedFieldTimer) {
+    clearTimeout(copiedFieldTimer)
+    copiedFieldTimer = null
+  }
 })
 </script>
