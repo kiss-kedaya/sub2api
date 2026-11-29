@@ -238,7 +238,19 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 
 	activeGroupsCount := 0
 	if cfgs, cfgErr := repo.ListEnabledGroupConfigsBySubsiteID(ctx, subsite.ID); cfgErr == nil {
-		activeGroupsCount = len(cfgs)
+		if authGroups, agErr := s.listOwnerAuthorizedDistributableGroups(ctx, subsite); agErr == nil {
+			authSet := make(map[int64]struct{}, len(authGroups))
+			for _, g := range authGroups {
+				authSet[g.ID] = struct{}{}
+			}
+			for _, cfg := range cfgs {
+				if _, ok := authSet[cfg.GroupID]; ok {
+					activeGroupsCount++
+				}
+			}
+		} else {
+			activeGroupsCount = len(cfgs)
+		}
 	}
 
 	openTicketsCount, _ := repo.CountOpenSubsiteTickets(ctx, subsite.ID)
@@ -351,12 +363,149 @@ type SubsiteOwnerGroupView struct {
 	UpdatedAt           *time.Time
 }
 
-func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Subsite) ([]SubsiteOwnerGroupView, error) {
+// listOwnerAuthorizedDistributableGroups returns active distributable groups visible
+// to this subsite owner. Exclusive groups (is_exclusive=true) are strictly filtered
+// to those explicitly granted to subsite.OwnerUserID in user_allowed_groups (fail-closed).
+func (s *SubsiteConsoleService) listOwnerAuthorizedDistributableGroups(ctx context.Context, subsite *Subsite) ([]SubsiteDistributableGroup, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
 	distGroups, err := repo.ListDistributableGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hasExclusive := false
+	for _, g := range distGroups {
+		if g.IsExclusive {
+			hasExclusive = true
+			break
+		}
+	}
+	if !hasExclusive {
+		return distGroups, nil
+	}
+
+	var ownerAllowedSet map[int64]struct{}
+	if reader, ok := repo.(subsiteOwnerAllowedGroupsReader); ok {
+		gids, allowErr := reader.GetUserAllowedGroupIDs(ctx, subsite.OwnerUserID)
+		if allowErr != nil {
+			return nil, allowErr
+		}
+		ownerAllowedSet = make(map[int64]struct{}, len(gids))
+		for _, gid := range gids {
+			if gid > 0 {
+				ownerAllowedSet[gid] = struct{}{}
+			}
+		}
+	} else if s.userRepo != nil {
+		owner, ownerErr := s.userRepo.GetByID(ctx, subsite.OwnerUserID)
+		if ownerErr != nil {
+			return nil, ownerErr
+		}
+		if owner != nil {
+			ownerAllowedSet = make(map[int64]struct{}, len(owner.AllowedGroups))
+			for _, gid := range owner.AllowedGroups {
+				if gid > 0 {
+					ownerAllowedSet[gid] = struct{}{}
+				}
+			}
+		}
+	}
+
+	filtered := make([]SubsiteDistributableGroup, 0, len(distGroups))
+	for _, g := range distGroups {
+		if g.IsExclusive {
+			if ownerAllowedSet == nil {
+				continue
+			}
+			if _, ok := ownerAllowedSet[g.ID]; !ok {
+				continue
+			}
+		}
+		filtered = append(filtered, g)
+	}
+	return filtered, nil
+}
+
+func filterSubsiteUserSummaryAuthorizedGroups(u *SubsiteUserSummary, authorizedSet map[int64]struct{}) {
+	if u == nil {
+		return
+	}
+	if len(u.AllowedGroups) > 0 {
+		filtered := make([]int64, 0, len(u.AllowedGroups))
+		for _, gid := range u.AllowedGroups {
+			if _, ok := authorizedSet[gid]; ok {
+				filtered = append(filtered, gid)
+			}
+		}
+		u.AllowedGroups = filtered
+	}
+	if len(u.GroupRates) > 0 {
+		filteredRates := make(map[int64]float64, len(u.GroupRates))
+		for gid, rate := range u.GroupRates {
+			if _, ok := authorizedSet[gid]; ok {
+				filteredRates[gid] = rate
+			}
+		}
+		u.GroupRates = filteredRates
+	}
+}
+
+func (s *SubsiteConsoleService) ownerAuthorizedGroupIDSet(ctx context.Context, subsite *Subsite) (map[int64]struct{}, error) {
+	groups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[int64]struct{}, len(groups))
+	for _, g := range groups {
+		set[g.ID] = struct{}{}
+	}
+	return set, nil
+}
+
+func (s *SubsiteConsoleService) ListOwnerUsers(ctx context.Context, subsite *Subsite, filter SubsiteUserFilter) ([]SubsiteUserSummary, *pagination.PaginationResult, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	authSet, err := s.ownerAuthorizedGroupIDSet(ctx, subsite)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, pageRes, err := repo.ListSubsiteUsers(ctx, subsite.ID, filter)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range items {
+		filterSubsiteUserSummaryAuthorizedGroups(&items[i], authSet)
+	}
+	return items, pageRes, nil
+}
+
+func (s *SubsiteConsoleService) GetOwnerUser(ctx context.Context, subsite *Subsite, targetUserID int64) (*SubsiteUserSummary, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	authSet, err := s.ownerAuthorizedGroupIDSet(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	u, err := repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	filterSubsiteUserSummaryAuthorizedGroups(u, authSet)
+	return u, nil
+}
+
+func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Subsite) ([]SubsiteOwnerGroupView, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +593,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	distGroups, err := repo.ListDistributableGroups(ctx)
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +669,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 		return infraerrors.BadRequest("BATCH_TOO_LARGE", fmt.Sprintf("items count exceeds maximum %d", subsiteMaxGroupBatchSize))
 	}
 
-	distGroups, err := repo.ListDistributableGroups(ctx)
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 	if err != nil {
 		return err
 	}
@@ -716,7 +865,7 @@ func (s *SubsiteConsoleService) UpdateOwnerUserStatus(ctx context.Context, subsi
 	} else {
 		s.invalidateAuthCache(ctx, targetUserID)
 	}
-	return repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID)
+	return s.GetOwnerUser(ctx, subsite, targetUserID)
 }
 
 func (s *SubsiteConsoleService) UpdateOwnerUserAllowedGroups(ctx context.Context, subsite *Subsite, targetUserID int64, allowedGroups *[]int64) (*SubsiteUserSummary, error) {
@@ -731,7 +880,7 @@ func (s *SubsiteConsoleService) UpdateOwnerUserAllowedGroups(ctx context.Context
 	restrictPublic := false
 	if allowedGroups != nil {
 		restrictPublic = true
-		distGroups, err := repo.ListDistributableGroups(ctx)
+		distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 		if err != nil {
 			return nil, err
 		}
@@ -755,7 +904,7 @@ func (s *SubsiteConsoleService) UpdateOwnerUserAllowedGroups(ctx context.Context
 		return nil, err
 	}
 	s.invalidateAuthCache(ctx, targetUserID)
-	return repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID)
+	return s.GetOwnerUser(ctx, subsite, targetUserID)
 }
 
 func (s *SubsiteConsoleService) SetOwnerUserGroupRate(ctx context.Context, subsite *Subsite, targetUserID, groupID int64, rateMultiplier float64) (*SubsiteUserGroupRate, error) {
@@ -769,7 +918,7 @@ func (s *SubsiteConsoleService) SetOwnerUserGroupRate(ctx context.Context, subsi
 	if _, err := repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID); err != nil {
 		return nil, err
 	}
-	distGroups, err := repo.ListDistributableGroups(ctx)
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 	if err != nil {
 		return nil, err
 	}

@@ -808,6 +808,32 @@ describe('useAuthStore', () => {
 
         expect(store.userSyncState).toBe('fresh')
       })
+
+      it('passes fresh=true on force refresh and does not coalesce onto a stale non-forced inflight request', async () => {
+        const store = await signIn()
+        let resolveStale!: (value: unknown) => void
+        let resolveFresh!: (value: unknown) => void
+        mockGetCurrentUser
+          .mockReturnValueOnce(new Promise((resolve) => { resolveStale = resolve }))
+          .mockReturnValueOnce(new Promise((resolve) => { resolveFresh = resolve }))
+
+        const staleReq = store.refreshUser()
+        const freshReq = store.refreshUser({ force: true })
+
+        expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+        expect(mockGetCurrentUser).toHaveBeenNthCalledWith(1)
+        expect(mockGetCurrentUser).toHaveBeenNthCalledWith(2, { fresh: true })
+
+        // Fresh response completes first with new balance=10, then stale response resolves later with 0
+        resolveFresh({ data: { ...fakeUser, balance: 10 } })
+        const freshUser = await freshReq
+        expect(freshUser.balance).toBe(10)
+        expect(store.user?.balance).toBe(10)
+
+        resolveStale({ data: { ...fakeUser, balance: 0 } })
+        await staleReq
+        expect(store.user?.balance).toBe(10)
+      })
     })
   })
 

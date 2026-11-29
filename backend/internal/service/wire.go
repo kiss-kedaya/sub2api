@@ -1154,7 +1154,7 @@ var ProviderSet = wire.NewSet(
 	ProvideBillingCacheService,
 	ProvideAnnouncementService,
 	ProvideTicketService,
-	NewAdminService,
+	ProvideAdminService,
 	ProvideGatewayService,
 	ProvideOpenAIGatewayService,
 	ProvideImageStorageSettingService,
@@ -1445,6 +1445,68 @@ func ProvideChannelMonitorV2Service(repo ChannelMonitorV2Repository, settingServ
 	// Smart routing consumes this cache when several groups can serve the same
 	// model; the monitor remains the single source of truth for the signals.
 	SetDefaultGroupRouteQualityCache(NewGroupRouteQualityCache(NewChannelMonitorRouteQualitySource(svc)))
+	return svc
+}
+
+// ProvideAdminService wraps NewAdminService and wires SubsiteService so platform
+// admin updates to user allowed_groups or group exclusivity immediately sync
+// subsite exclusive-group permissions and caches.
+func ProvideAdminService(
+	cfg *config.Config,
+	userRepo UserRepository,
+	groupRepo AdminGroupRepository,
+	accountRepo AdminAccountRepository,
+	proxyRepo ProxyRepository,
+	apiKeyRepo APIKeyRepository,
+	redeemCodeRepo RedeemCodeRepository,
+	userGroupRateRepo UserGroupRateRepository,
+	userRPMCache UserRPMCache,
+	billingCacheService *BillingCacheService,
+	proxyProber ProxyExitInfoProber,
+	proxyLatencyCache ProxyLatencyCache,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	entClient *dbent.Client,
+	settingService *SettingService,
+	defaultSubAssigner DefaultSubscriptionAssigner,
+	userSubRepo UserSubscriptionRepository,
+	privacyClientFactory PrivacyClientFactory,
+	runtimeBlocker AccountRuntimeBlocker,
+	affiliateService *AffiliateService,
+	compositeRouteRepo CompositeModelRouteRepository,
+	compositeResolver *CompositeRouteResolver,
+	channelCacheInvalidator ChannelCacheInvalidator,
+	subsiteService *SubsiteService,
+) AdminService {
+	svc := NewAdminService(
+		cfg,
+		userRepo,
+		groupRepo,
+		accountRepo,
+		proxyRepo,
+		apiKeyRepo,
+		redeemCodeRepo,
+		userGroupRateRepo,
+		userRPMCache,
+		billingCacheService,
+		proxyProber,
+		proxyLatencyCache,
+		authCacheInvalidator,
+		entClient,
+		settingService,
+		defaultSubAssigner,
+		userSubRepo,
+		privacyClientFactory,
+		runtimeBlocker,
+		affiliateService,
+		compositeRouteRepo,
+		compositeResolver,
+		channelCacheInvalidator,
+	)
+	if setter, ok := svc.(interface {
+		SetSubsiteService(*SubsiteService)
+	}); ok {
+		setter.SetSubsiteService(subsiteService)
+	}
 	return svc
 }
 

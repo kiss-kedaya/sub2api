@@ -2685,6 +2685,30 @@ func (r *subsiteRepository) UpdateSubsiteUserStatus(ctx context.Context, subsite
 	return nil
 }
 
+func (r *subsiteRepository) GetUserAllowedGroupIDs(ctx context.Context, userID int64) ([]int64, error) {
+	if r == nil || r.db == nil || userID <= 0 {
+		return []int64{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT group_id FROM user_allowed_groups WHERE user_id = $1 ORDER BY group_id ASC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]int64, 0)
+	for rows.Next() {
+		var gid int64
+		if err := rows.Scan(&gid); err != nil {
+			return nil, err
+		}
+		out = append(out, gid)
+	}
+	return out, rows.Err()
+}
+
 func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, subsiteID, userID int64, groupIDs []int64, restrictPublicGroups bool) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2703,18 +2727,26 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 	if n, _ := res.RowsAffected(); n == 0 {
 		return service.ErrSubsiteUserNotMember
 	}
-	// N-3: Only replace distributable groups managed by the subsite owner; preserve
-	// any non-distributable exclusive groups granted directly by platform admins.
+	// N-3: Only replace distributable groups manageable by this subsite owner; preserve
+	// exclusive groups that are either non-distributable or not authorized for this owner.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM user_allowed_groups
 		  WHERE user_id = $1
 		    AND group_id NOT IN (
-		        SELECT id FROM groups
-		         WHERE deleted_at IS NULL
-		           AND is_exclusive = TRUE
-		           AND subsite_distributable = FALSE
+		        SELECT g.id FROM groups g
+		         WHERE g.deleted_at IS NULL
+		           AND g.is_exclusive = TRUE
+		           AND (
+		               g.subsite_distributable = FALSE
+		               OR NOT EXISTS (
+		                   SELECT 1 FROM subsites s
+		                   JOIN user_allowed_groups owner_uag
+		                     ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
+		                  WHERE s.id = $2
+		               )
+		           )
 		    )`,
-		userID,
+		userID, subsiteID,
 	); err != nil {
 		return err
 	}
@@ -2728,7 +2760,7 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 		}
 		seen[gid] = struct{}{}
 		// Lock the matching group row with FOR SHARE so this insert serializes with
-		// distribution revocation's FOR UPDATE lock and cannot outlive a concurrent revoke.
+		// distribution/exclusive revocation's FOR UPDATE lock and cannot outlive a concurrent revoke.
 		if _, err := tx.ExecContext(ctx,
 			`WITH locked_group AS (
 				SELECT g.id
@@ -2738,12 +2770,21 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 				   AND g.status = 'active'
 				   AND g.subsite_distributable = TRUE
 				   AND COALESCE(g.subscription_type, '') <> 'subscription'
-				 FOR SHARE
+				   AND (
+				       g.is_exclusive = FALSE
+				       OR EXISTS (
+				           SELECT 1 FROM subsites s
+				           JOIN user_allowed_groups owner_uag
+				             ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
+				          WHERE s.id = $3
+				       )
+				   )
+				 FOR SHARE OF g
 			)
 			INSERT INTO user_allowed_groups (user_id, group_id)
 			SELECT $1, id FROM locked_group
 			ON CONFLICT DO NOTHING`,
-			userID, gid,
+			userID, gid, subsiteID,
 		); err != nil {
 			return err
 		}
@@ -2754,7 +2795,7 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 func (r *subsiteRepository) ListDistributableGroups(ctx context.Context) ([]service.SubsiteDistributableGroup, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT id, name, COALESCE(description, ''), platform, status, COALESCE(subscription_type, ''),
-		        rate_multiplier::double precision, subsite_distributable,
+		        rate_multiplier::double precision, subsite_distributable, is_exclusive,
 		        subsite_min_rate_multiplier::double precision
 		   FROM groups
 		  WHERE deleted_at IS NULL AND status = 'active' AND subsite_distributable = TRUE
@@ -2770,7 +2811,7 @@ func (r *subsiteRepository) ListDistributableGroups(ctx context.Context) ([]serv
 	for rows.Next() {
 		var g service.SubsiteDistributableGroup
 		var minRate sql.NullFloat64
-		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Platform, &g.Status, &g.SubscriptionType, &g.RateMultiplier, &g.SubsiteDistributable, &minRate); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Platform, &g.Status, &g.SubscriptionType, &g.RateMultiplier, &g.SubsiteDistributable, &g.IsExclusive, &minRate); err != nil {
 			return nil, err
 		}
 		g.FloorRateMultiplier = g.RateMultiplier
@@ -2789,12 +2830,22 @@ func (r *subsiteRepository) ListDistributableGroups(ctx context.Context) ([]serv
 func (r *subsiteRepository) ListAllGroupsForSubsiteAdmin(ctx context.Context) ([]service.SubsiteDistributableGroup, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT g.id, g.name, COALESCE(g.description, ''), g.platform, g.status, COALESCE(g.subscription_type, ''),
-		        g.rate_multiplier::double precision, g.subsite_distributable,
+		        g.rate_multiplier::double precision, g.subsite_distributable, g.is_exclusive,
 		        g.subsite_min_rate_multiplier::double precision,
 		        (SELECT COUNT(*)
 		           FROM subsite_group_configs sgc
 		           JOIN subsites s ON s.id = sgc.subsite_id
-		          WHERE sgc.group_id = g.id AND sgc.enabled = TRUE AND s.status = 'active') AS active_subsites_count
+		          WHERE sgc.group_id = g.id
+		            AND sgc.enabled = TRUE
+		            AND s.status = 'active'
+		            AND (
+		                g.is_exclusive = FALSE
+		                OR EXISTS (
+		                    SELECT 1 FROM user_allowed_groups owner_uag
+		                     WHERE owner_uag.user_id = s.owner_user_id
+		                       AND owner_uag.group_id = g.id
+		                )
+		            )) AS active_subsites_count
 		   FROM groups g
 		  WHERE g.deleted_at IS NULL
 		    AND (COALESCE(g.subscription_type, '') <> 'subscription' OR g.subsite_distributable = TRUE)
@@ -2809,7 +2860,7 @@ func (r *subsiteRepository) ListAllGroupsForSubsiteAdmin(ctx context.Context) ([
 	for rows.Next() {
 		var g service.SubsiteDistributableGroup
 		var minRate sql.NullFloat64
-		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Platform, &g.Status, &g.SubscriptionType, &g.RateMultiplier, &g.SubsiteDistributable, &minRate, &g.ActiveSubsitesCount); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Platform, &g.Status, &g.SubscriptionType, &g.RateMultiplier, &g.SubsiteDistributable, &g.IsExclusive, &minRate, &g.ActiveSubsitesCount); err != nil {
 			return nil, err
 		}
 		g.FloorRateMultiplier = g.RateMultiplier
@@ -2823,6 +2874,199 @@ func (r *subsiteRepository) ListAllGroupsForSubsiteAdmin(ctx context.Context) ([
 		out = append(out, g)
 	}
 	return out, rows.Err()
+}
+
+func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupsForSubsite(ctx context.Context, subsiteID int64, groupIDs []int64) ([]int64, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 || len(groupIDs) == 0 {
+		return nil, nil
+	}
+	cleaned := make([]int64, 0, len(groupIDs))
+	seen := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			continue
+		}
+		if _, dup := seen[gid]; dup {
+			continue
+		}
+		seen[gid] = struct{}{}
+		cleaned = append(cleaned, gid)
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Lock matching exclusive groups in ascending ID order so concurrent
+	// SetSubsiteUserAllowedGroups (FOR SHARE OF g) serializes cleanly.
+	lockRows, err := tx.QueryContext(ctx,
+		`SELECT g.id
+		   FROM groups g
+		  WHERE g.id = ANY($1)
+		    AND g.deleted_at IS NULL
+		    AND g.is_exclusive = TRUE
+		    AND NOT EXISTS (
+		        SELECT 1 FROM subsites s
+		        JOIN user_allowed_groups owner_uag
+		          ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
+		       WHERE s.id = $2
+		    )
+		  ORDER BY g.id ASC
+		  FOR UPDATE OF g`,
+		pq.Array(cleaned), subsiteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	unauthorizedIDs := make([]int64, 0, len(cleaned))
+	for lockRows.Next() {
+		var gid int64
+		if scanErr := lockRows.Scan(&gid); scanErr != nil {
+			_ = lockRows.Close()
+			return nil, scanErr
+		}
+		unauthorizedIDs = append(unauthorizedIDs, gid)
+	}
+	if rErr := lockRows.Err(); rErr != nil {
+		_ = lockRows.Close()
+		return nil, rErr
+	}
+	_ = lockRows.Close()
+
+	if len(unauthorizedIDs) == 0 {
+		return nil, tx.Commit()
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_group_configs
+		    SET enabled = FALSE, updated_at = NOW()
+		  WHERE subsite_id = $1 AND group_id = ANY($2) AND enabled = TRUE`,
+		subsiteID, pq.Array(unauthorizedIDs),
+	); err != nil {
+		return nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`DELETE FROM user_allowed_groups uag
+		  USING users u
+		  WHERE uag.user_id = u.id
+		    AND u.subsite_id = $1
+		    AND u.restrict_public_groups = TRUE
+		    AND uag.group_id = ANY($2)
+		 RETURNING uag.user_id`,
+		subsiteID, pq.Array(unauthorizedIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	revoked := make([]int64, 0)
+	revokedSeen := make(map[int64]struct{})
+	for rows.Next() {
+		var uid int64
+		if scanErr := rows.Scan(&uid); scanErr != nil {
+			return nil, scanErr
+		}
+		if _, dup := revokedSeen[uid]; !dup {
+			revokedSeen[uid] = struct{}{}
+			revoked = append(revoked, uid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return revoked, nil
+}
+
+func (r *subsiteRepository) RevokeUnauthorizedExclusiveGroupOnSubsites(ctx context.Context, groupID int64) ([]int64, error) {
+	if r == nil || r.db == nil || groupID <= 0 {
+		return nil, nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var isExclusive bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT is_exclusive FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		groupID,
+	).Scan(&isExclusive); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, tx.Commit()
+		}
+		return nil, err
+	}
+	if !isExclusive {
+		return nil, tx.Commit()
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_group_configs sgc
+		    SET enabled = FALSE, updated_at = NOW()
+		   FROM subsites s
+		  WHERE sgc.subsite_id = s.id
+		    AND sgc.group_id = $1
+		    AND sgc.enabled = TRUE
+		    AND NOT EXISTS (
+		        SELECT 1 FROM user_allowed_groups owner_uag
+		         WHERE owner_uag.user_id = s.owner_user_id
+		           AND owner_uag.group_id = $1
+		    )`,
+		groupID,
+	); err != nil {
+		return nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`DELETE FROM user_allowed_groups uag
+		  USING users u, subsites s
+		  WHERE uag.user_id = u.id
+		    AND u.subsite_id = s.id
+		    AND u.restrict_public_groups = TRUE
+		    AND uag.group_id = $1
+		    AND NOT EXISTS (
+		        SELECT 1 FROM user_allowed_groups owner_uag
+		         WHERE owner_uag.user_id = s.owner_user_id
+		           AND owner_uag.group_id = $1
+		    )
+		 RETURNING uag.user_id`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	revoked := make([]int64, 0)
+	revokedSeen := make(map[int64]struct{})
+	for rows.Next() {
+		var uid int64
+		if scanErr := rows.Scan(&uid); scanErr != nil {
+			return nil, scanErr
+		}
+		if _, dup := revokedSeen[uid]; !dup {
+			revokedSeen[uid] = struct{}{}
+			revoked = append(revoked, uid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return revoked, nil
 }
 
 func updateGroupSubsiteDistributionTx(

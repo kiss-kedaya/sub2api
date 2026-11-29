@@ -344,11 +344,23 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 		}
 	}
 
+	allowedGroupsChanged := !sameInt64Set(user.AllowedGroups, oldAllowedGroups)
 	if s.authCacheInvalidator != nil {
 		// RPMLimit 直接参与 billing_cache_service.checkRPM 的三级级联，
 		// allowed_groups 参与 API Key 专属分组授权判断；不失效缓存会让修改在一个 L2 TTL 内失去效果。
-		if user.Concurrency != oldConcurrency || user.Status != oldStatus || user.Role != oldRole || user.RPMLimit != oldRPMLimit || user.RestrictPublicGroups != oldRestrictPublicGroups || !sameInt64Set(user.AllowedGroups, oldAllowedGroups) {
+		if user.Concurrency != oldConcurrency || user.Status != oldStatus || user.Role != oldRole || user.RPMLimit != oldRPMLimit || user.RestrictPublicGroups != oldRestrictPublicGroups || allowedGroupsChanged {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, user.ID)
+		}
+	}
+	if allowedGroupsChanged && s.subsiteService != nil {
+		removed := diffInt64Set(oldAllowedGroups, user.AllowedGroups)
+		revokedUsers, revokeErr := s.subsiteService.RevokeUnauthorizedExclusiveGroupsForOwner(ctx, user.ID, removed)
+		if revokeErr != nil {
+			logger.LegacyPrintf("service.admin", "failed to sync subsite exclusive groups for owner: owner_user_id=%d err=%v", user.ID, revokeErr)
+		} else if s.authCacheInvalidator != nil {
+			for _, uid := range revokedUsers {
+				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
+			}
 		}
 	}
 
@@ -394,6 +406,29 @@ func sameInt64Set(a, b []int64) bool {
 		counts[v]--
 	}
 	return true
+}
+
+func diffInt64Set(oldVals, newVals []int64) []int64 {
+	if len(oldVals) == 0 {
+		return nil
+	}
+	present := make(map[int64]struct{}, len(newVals))
+	for _, v := range newVals {
+		present[v] = struct{}{}
+	}
+	var removed []int64
+	seen := make(map[int64]struct{})
+	for _, v := range oldVals {
+		if _, ok := present[v]; ok {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		removed = append(removed, v)
+	}
+	return removed
 }
 
 func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {

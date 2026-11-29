@@ -132,3 +132,66 @@ func TestCurrentUserResponseKeepsRunMode(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"run_mode":"standard"`)
 }
+
+// Fresh query (?fresh=1) and Cache-Control: no-cache must bypass the 5s local
+// cache so post-redeem / post-topup balance refreshes immediately reflect the
+// new database total and refresh the cached payload for subsequent normal polls.
+func TestGetCurrentUserFreshBypassAndCacheRefresh(t *testing.T) {
+	repo := &userHandlerRepoStub{
+		user: &service.User{
+			ID:       31,
+			Email:    "me@example.com",
+			Username: "fresh-user",
+			Role:     service.RoleUser,
+			Status:   service.StatusActive,
+			Balance:  0,
+		},
+	}
+	handler := &AuthHandler{userService: service.NewUserService(repo, nil, nil, nil)}
+	now := time.Date(2026, 11, 30, 2, 11, 40, 0, time.UTC)
+	handler.currentUserCache.now = func() time.Time { return now }
+
+	// Initial poll populates cache with balance=0
+	c1, r1 := newCurrentUserContext(t)
+	handler.GetCurrentUser(c1)
+	require.Equal(t, http.StatusOK, r1.Code)
+	require.Contains(t, r1.Body.String(), `"balance":0`)
+	callsAfterFirst := repo.getByIDCalls
+
+	// Simulate $10 redeem committed 1s later
+	repo.user.Balance = 10
+	now = now.Add(time.Second)
+
+	// Regular poll inside TTL still reuses cached payload
+	cCached, rCached := newCurrentUserContext(t)
+	handler.GetCurrentUser(cCached)
+	require.Equal(t, http.StatusOK, rCached.Code)
+	require.Equal(t, callsAfterFirst, repo.getByIDCalls)
+	require.Contains(t, rCached.Body.String(), `"balance":0`)
+
+	// ?fresh=1 bypasses cache, queries DB, returns 10, and updates cache
+	cFresh, rFresh := newCurrentUserContext(t)
+	cFresh.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me?fresh=1", nil)
+	handler.GetCurrentUser(cFresh)
+	require.Equal(t, http.StatusOK, rFresh.Code)
+	require.Greater(t, repo.getByIDCalls, callsAfterFirst)
+	require.Contains(t, rFresh.Body.String(), `"balance":10`)
+	callsAfterFresh := repo.getByIDCalls
+
+	// Subsequent normal poll inside TTL now sees refreshed balance=10 without hitting DB
+	cAfter, rAfter := newCurrentUserContext(t)
+	handler.GetCurrentUser(cAfter)
+	require.Equal(t, http.StatusOK, rAfter.Code)
+	require.Equal(t, callsAfterFresh, repo.getByIDCalls)
+	require.Contains(t, rAfter.Body.String(), `"balance":10`)
+
+	// Cache-Control: no-cache also bypasses cache
+	repo.user.Balance = 25
+	cNoCache, rNoCache := newCurrentUserContext(t)
+	cNoCache.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	cNoCache.Request.Header.Set("Cache-Control", "no-cache")
+	handler.GetCurrentUser(cNoCache)
+	require.Equal(t, http.StatusOK, rNoCache.Code)
+	require.Greater(t, repo.getByIDCalls, callsAfterFresh)
+	require.Contains(t, rNoCache.Body.String(), `"balance":25`)
+}

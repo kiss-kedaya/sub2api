@@ -2211,6 +2211,8 @@ export interface RedeemCode {
   notes?: string
   group_id?: number | null // 订阅类型专用
   validity_days?: number // 订阅类型专用
+  new_balance?: number // 余额兑换后后端权威账户余额
+  new_concurrency?: number // 并发兑换后后端权威账户并发
   user?: User
   group?: Group // 关联的分组
 }

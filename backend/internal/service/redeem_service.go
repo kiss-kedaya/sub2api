@@ -22,7 +22,7 @@ var (
 	ErrInsufficientBalance       = infraerrors.BadRequest("INSUFFICIENT_BALANCE", "insufficient balance")
 	ErrRedeemRateLimited         = infraerrors.TooManyRequests("REDEEM_RATE_LIMITED", "too many failed attempts, please try again later")
 	ErrRedeemCodeLocked          = infraerrors.Conflict("REDEEM_CODE_LOCKED", "redeem code is being processed, please try again")
-	ErrRedeemCodeSubsiteMismatch = infraerrors.Forbidden("REDEEM_CODE_SUBSITE_MISMATCH", "this redeem code is restricted to its issuing subsite")
+	ErrRedeemCodeSubsiteMismatch = infraerrors.Forbidden("REDEEM_CODE_SUBSITE_MISMATCH", "this redeem code is restricted to its issuing site")
 )
 
 const (
@@ -445,12 +445,31 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 		return nil, fmt.Errorf("get redeem code: %w", err)
 	}
 
-	// 分站卡密归属隔离校验：在暴露过期/已用状态前先做硬隔离（主站码不触发额外查库）。
+	// 双向租户硬隔离（在暴露过期/已用状态前执行，零 status oracle 与跨站探测泄露）：
+	//  1. 分站域名请求上下文（reqSubsiteID > 0）下，严禁核销主站码或其它分站码（即使操作人是分站长/主站账号）；
+	//  2. 分站码（redeemCode.SubsiteID != nil）仅限所属分站下级用户核销；
+	//  3. 主站公开兑换码（redeemCode.SubsiteID == nil，排除在线支付履约与超管代发）严禁分站用户核销，
+	//     阻断主站码跨分站核销及借道刷取邀请返利的边缘漏洞。
+	reqTenant, hasReqTenant := SubsiteTenantFromContext(ctx)
+	var reqSubsiteID int64
+	if hasReqTenant && reqTenant != nil && reqTenant.ID > 0 {
+		reqSubsiteID = reqTenant.ID
+	}
+	if reqSubsiteID > 0 && rateLimitPolicy != paymentFulfillmentRedeem {
+		if redeemCode.SubsiteID == nil || *redeemCode.SubsiteID != reqSubsiteID {
+			if rateLimitPolicy == enforceRedeemRateLimit {
+				s.incrementRedeemErrorCount(ctx, userID)
+			}
+			return nil, ErrRedeemCodeSubsiteMismatch
+		}
+	}
+	var user *User
 	if redeemCode.SubsiteID != nil {
 		if s.userRepo == nil {
 			return nil, ErrRedeemCodeSubsiteMismatch
 		}
-		user, userErr := s.userRepo.GetByID(ctx, userID)
+		var userErr error
+		user, userErr = s.userRepo.GetByID(ctx, userID)
 		if userErr != nil {
 			return nil, fmt.Errorf("get user: %w", userErr)
 		}
@@ -459,6 +478,19 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 				s.incrementRedeemErrorCount(ctx, userID)
 			}
 			return nil, ErrRedeemCodeSubsiteMismatch
+		}
+	} else if rateLimitPolicy == enforceRedeemRateLimit && s.userRepo != nil {
+		fetchedUser, userErr := s.userRepo.GetByID(ctx, userID)
+		if userErr != nil {
+			if !errors.Is(userErr, ErrUserNotFound) {
+				return nil, fmt.Errorf("get user: %w", userErr)
+			}
+		} else {
+			user = fetchedUser
+			if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+				s.incrementRedeemErrorCount(ctx, userID)
+				return nil, ErrRedeemCodeSubsiteMismatch
+			}
 		}
 	}
 
@@ -609,8 +641,16 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	s.invalidateRedeemCaches(ctx, userID, redeemCode)
 
 	// 余额类正数兑换码触发邀请返利（best-effort，失败不影响兑换结果）。
-	// 分站长自发卡密（subsite_id != nil）严禁触发邀请返利，避免站长用自有余额自刷套利循环。
-	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil {
+	// 严禁分站自发卡密（subsite_id != nil）、分站用户（user.SubsiteID != nil）或分站域名上下文
+	// 经由兑换码触发邀请返利，避免分站之间或站长与下级互相使用兑换码套利刷返利。
+	isSubsiteUser := user != nil && user.SubsiteID != nil && *user.SubsiteID > 0
+	if !isSubsiteUser && user == nil && s.userRepo != nil &&
+		redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil && reqSubsiteID == 0 {
+		if fetchedUser, fetchErr := s.userRepo.GetByID(ctx, userID); fetchErr == nil && fetchedUser != nil && fetchedUser.SubsiteID != nil && *fetchedUser.SubsiteID > 0 {
+			isSubsiteUser = true
+		}
+	}
+	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil && reqSubsiteID == 0 && !isSubsiteUser {
 		s.tryAccrueAffiliateRebateForRedeem(ctx, userID, redeemCode.Value)
 	}
 
@@ -618,6 +658,19 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	redeemCode, err = s.redeemRepo.GetByID(ctx, redeemCode.ID)
 	if err != nil {
 		return nil, fmt.Errorf("get updated redeem code: %w", err)
+	}
+
+	// 回填本次兑换提交后的权威余额/并发，避免前端紧接着轮询 /auth/me 命中 5s 进程缓存而展示旧值。
+	if s.userRepo != nil && (isBalanceRedeemType(redeemCode.Type) || redeemCode.Type == RedeemTypeConcurrency) {
+		if refreshedUser, uErr := s.userRepo.GetByID(ctx, userID); uErr == nil && refreshedUser != nil {
+			if isBalanceRedeemType(redeemCode.Type) {
+				bal := refreshedUser.Balance
+				redeemCode.NewBalance = &bal
+			} else if redeemCode.Type == RedeemTypeConcurrency {
+				conc := refreshedUser.Concurrency
+				redeemCode.NewConcurrency = &conc
+			}
+		}
 	}
 
 	return redeemCode, nil

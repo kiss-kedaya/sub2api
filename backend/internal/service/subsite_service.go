@@ -248,6 +248,7 @@ type SubsiteDistributableGroup struct {
 	Platform                 string   `json:"platform"`
 	Status                   string   `json:"status"`
 	SubscriptionType         string   `json:"subscription_type,omitempty"`
+	IsExclusive              bool     `json:"is_exclusive"`
 	RateMultiplier           float64  `json:"rate_multiplier"`
 	SubsiteDistributable     bool     `json:"subsite_distributable"`
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
@@ -441,6 +442,22 @@ type SubsiteDomainHTTPSCheckResult struct {
 // another subsite owner can never retain control over them (H-3).
 type subsiteOwnerMembershipCleaner interface {
 	ClearUserSubsiteID(ctx context.Context, userID int64) error
+}
+
+// subsiteOwnerAllowedGroupsReader is an optional SubsiteRepository extension
+// that reads a user's user_allowed_groups bindings so exclusive distributable
+// groups stay strictly restricted to authorized subsite owners.
+type subsiteOwnerAllowedGroupsReader interface {
+	GetUserAllowedGroupIDs(ctx context.Context, userID int64) ([]int64, error)
+}
+
+// subsiteExclusiveRevokeRepository is an optional SubsiteRepository extension
+// used when a platform admin revokes an owner's exclusive-group access or flips
+// a distributable group to exclusive so stale subsite configs and owner-managed
+// downstream grants are cleaned up atomically.
+type subsiteExclusiveRevokeRepository interface {
+	RevokeUnauthorizedExclusiveGroupsForSubsite(ctx context.Context, subsiteID int64, groupIDs []int64) ([]int64, error)
+	RevokeUnauthorizedExclusiveGroupOnSubsites(ctx context.Context, groupID int64) ([]int64, error)
 }
 
 // --- Infrastructure Ports (depguard-safe) ---
@@ -1818,7 +1835,44 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 
 	rawCname, lookupErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(normalizedDomain))
 	resolvedCname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawCname), "."))
-	if lookupErr != nil || resolvedCname == "" || resolvedCname == normalizedDomain {
+	matchCNAME := func(candidate string) bool {
+		if candidate == "" || candidate == normalizedDomain {
+			return false
+		}
+		if candidate == cnameTarget {
+			return true
+		}
+		// net.Resolver.LookupCNAME follows the entire CNAME chain to the final canonical name.
+		// If the platform CNAME target itself is an alias (e.g. edge.platform.com -> lb.provider.net),
+		// compare against the target's canonical name as well.
+		targetRaw, targetErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(cnameTarget))
+		targetCanonical := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetRaw), "."))
+		return targetErr == nil && targetCanonical != "" && targetCanonical != cnameTarget && candidate == targetCanonical
+	}
+
+	matched := lookupErr == nil && matchCNAME(resolvedCname)
+	if !matched {
+		if fallback, ok := resolver.(subsiteFallbackDNSResolver); ok {
+			if fbCnames, fbErr := fallback.LookupCNAMEFallback(ctx, ensureAbsoluteDNSName(normalizedDomain)); fbErr == nil {
+				for _, raw := range fbCnames {
+					cand := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+					if cand == "" || cand == normalizedDomain {
+						continue
+					}
+					if resolvedCname == "" || resolvedCname == normalizedDomain {
+						resolvedCname = cand
+					}
+					if matchCNAME(cand) {
+						resolvedCname = cand
+						matched = true
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if !matched && (resolvedCname == "" || resolvedCname == normalizedDomain) {
 		return &SubsiteDomainCNAMECheckResult{
 			Domain:           dom,
 			Matched:          false,
@@ -1828,18 +1882,6 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 			ReasonCode:       "cname_not_detected",
 			Message:          "CNAME record not detected yet; confirm DNS propagation and disable CDN proxy if enabled",
 		}, nil
-	}
-
-	matched := resolvedCname == cnameTarget
-	if !matched {
-		// net.Resolver.LookupCNAME follows the entire CNAME chain to the final canonical name.
-		// If the platform CNAME target itself is an alias (e.g. edge.platform.com -> lb.provider.net),
-		// compare against the target's canonical name as well.
-		targetRaw, targetErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(cnameTarget))
-		targetCanonical := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetRaw), "."))
-		if targetErr == nil && targetCanonical != "" && targetCanonical != cnameTarget && resolvedCname == targetCanonical {
-			matched = true
-		}
 	}
 
 	if matched {

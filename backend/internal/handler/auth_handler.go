@@ -1001,6 +1001,18 @@ type currentUserResponse struct {
 	OwnedSubsiteID *int64 `json:"owned_subsite_id,omitempty"`
 }
 
+func shouldBypassCurrentUserCache(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	fresh := strings.TrimSpace(c.Query("fresh"))
+	if fresh == "1" || strings.EqualFold(fresh, "true") {
+		return true
+	}
+	cc := strings.ToLower(c.GetHeader("Cache-Control"))
+	return strings.Contains(cc, "no-cache") || strings.Contains(cc, "no-store")
+}
+
 // GetCurrentUser handles getting current authenticated user
 // GET /api/v1/auth/me
 func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
@@ -1010,9 +1022,11 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	if cached, ok := h.currentUserCache.get(subject.UserID); ok {
-		response.Success(c, cached)
-		return
+	if !shouldBypassCurrentUserCache(c) {
+		if cached, ok := h.currentUserCache.get(subject.UserID); ok {
+			response.Success(c, cached)
+			return
+		}
 	}
 
 	user, err := h.userService.GetByID(c.Request.Context(), subject.UserID)

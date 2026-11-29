@@ -85,6 +85,7 @@ type adminDistributableGroupDTO struct {
 	GroupName                string   `json:"group_name"`
 	Platform                 string   `json:"platform"`
 	Status                   string   `json:"status"`
+	IsExclusive              bool     `json:"is_exclusive"`
 	RateMultiplier           float64  `json:"rate_multiplier"`
 	SubsiteDistributable     bool     `json:"subsite_distributable"`
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier"`
@@ -213,6 +214,7 @@ func toAdminDistributableGroupDTO(g service.SubsiteDistributableGroup) adminDist
 		GroupName:                g.Name,
 		Platform:                 g.Platform,
 		Status:                   g.Status,
+		IsExclusive:              g.IsExclusive,
 		RateMultiplier:           g.RateMultiplier,
 		SubsiteDistributable:     g.SubsiteDistributable,
 		SubsiteMinRateMultiplier: g.SubsiteMinRateMultiplier,
