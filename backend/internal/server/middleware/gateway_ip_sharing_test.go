@@ -392,3 +392,32 @@ func TestGatewayIPSharingYoungKeysTouchNothing(t *testing.T) {
 	}
 	require.Empty(t, settings.GatewayIPNoticeSnapshot().AutoEntries)
 }
+
+// TestGatewayIPSharingTrustedProxyEgressTouchesNothing verifies that a gateway
+// peer or proxy listed in SERVER_TRUSTED_PROXIES can never trigger auto-disable
+// or auto-listing even if a private-link bounce temporarily falls back to its
+// public datacenter address without X-Forwarded-For.
+func TestGatewayIPSharingTrustedProxyEgressTouchesNothing(t *testing.T) {
+	settings := noticeTestSettings(t)
+	setKeyDisable(t, settings, true)
+	detector := newSharingDetector(t, settings).WithTrustedProxies([]string{"203.0.113.88/32"})
+	keysByUser := map[int64]*service.APIKey{}
+	var keys []*service.APIKey
+	for _, userID := range []int64{91, 92, 93, 94, 95} {
+		key := sharedEgressKey(userID, sharingTestKeyCreatedAt)
+		keysByUser[userID] = key
+		keys = append(keys, key)
+	}
+	keysSvc, repo := newSharingKeyService(t, keys)
+	router := newSharingRouter(t, settings, detector, keysSvc, keysByUser)
+
+	for _, userID := range []int64{91, 92, 93, 94, 95} {
+		require.Equal(t, http.StatusOK, callSharing(router, userID))
+	}
+
+	require.Zero(t, repo.updates, "trusted proxy IP must never auto-disable customer keys")
+	for id := range keysByUser {
+		require.Equal(t, service.StatusActive, repo.keys[id].Status, "key %d must stay active", id)
+	}
+	require.Empty(t, settings.GatewayIPNoticeSnapshot().AutoEntries)
+}

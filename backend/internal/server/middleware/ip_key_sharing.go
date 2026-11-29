@@ -149,9 +149,10 @@ func (h IPKeySharingHit) AutoEntry() ipnotice.AutoEntry {
 // It only observes: it never blocks a request, never touches users, keys or
 // accounts, and any Redis failure degrades to "not detected".
 type IPKeySharingDetector struct {
-	settings *service.SettingService
-	redis    *redis.Client
-	now      func() time.Time
+	settings       *service.SettingService
+	redis          *redis.Client
+	trustedProxies *ipnotice.IPPrefixSet
+	now            func() time.Time
 }
 
 // NewIPKeySharingDetector builds the detector used by the gateway routes. A nil
@@ -159,6 +160,22 @@ type IPKeySharingDetector struct {
 // the manual list).
 func NewIPKeySharingDetector(settings *service.SettingService, redisClient *redis.Client) *IPKeySharingDetector {
 	return &IPKeySharingDetector{settings: settings, redis: redisClient, now: time.Now}
+}
+
+// WithTrustedProxies configures proxy CIDRs/IPs that must never be counted as a
+// shared external client egress (for example peer gateway public IPs during a
+// private-link failover when X-Forwarded-For is absent or unparsed).
+func (d *IPKeySharingDetector) WithTrustedProxies(proxies []string) *IPKeySharingDetector {
+	if d == nil {
+		return nil
+	}
+	set := ipnotice.NewIPPrefixSet(proxies)
+	if !set.Empty() {
+		d.trustedProxies = set
+	} else {
+		d.trustedProxies = nil
+	}
+	return d
 }
 
 // Observe records that an authenticated account called the gateway from ip with
@@ -213,6 +230,11 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	if reason, excluded := ipnotice.ExcludedSourceIP(ip); excluded {
 		slog.Debug("gateway IP sharing skipped: source address excluded",
 			"ip", ip, "reason", reason, "user_id", userID)
+		return IPKeySharingHit{}, false
+	}
+	if d.trustedProxies != nil && d.trustedProxies.Contains(addr.Unmap()) {
+		slog.Debug("gateway IP sharing skipped: source address is a trusted proxy",
+			"ip", ip, "reason", ipnotice.SourceExclusionTrustedProxy, "user_id", userID)
 		return IPKeySharingHit{}, false
 	}
 

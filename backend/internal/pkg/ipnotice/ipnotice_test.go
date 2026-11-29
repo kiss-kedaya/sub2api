@@ -2,6 +2,8 @@ package ipnotice
 
 import (
 	"encoding/json"
+	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -129,4 +131,56 @@ func TestGatewayIPNoticeAnthropicThinkingToolIndices(t *testing.T) {
 	require.Len(t, frames, 1)
 	require.Equal(t, int64(1), gjson.GetBytes(frames[0], "index").Int())
 	require.Equal(t, gjson.GetBytes(tool, "content_block").Raw, gjson.GetBytes(frames[0], "content_block").Raw)
+}
+
+func TestExcludedSourceIPRejectsLocalHostAndPrefixSetMatches(t *testing.T) {
+	prevLookup := localHostAddrLookup
+	prevAddrs := localHostAddrs.Load()
+	localHostLookupMu.Lock()
+	localHostAddrLookup = func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("198.51.100.42"), Mask: net.CIDRMask(32, 32)},
+			&net.IPAddr{IP: net.ParseIP("2001:db8::42")},
+			&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+		}, nil
+	}
+	localHostLookupMu.Unlock()
+	RefreshLocalHostIPs()
+	t.Cleanup(func() {
+		localHostLookupMu.Lock()
+		localHostAddrLookup = prevLookup
+		localHostLookupMu.Unlock()
+		localHostAddrs.Store(prevAddrs)
+	})
+
+	reason, excluded := ExcludedSourceIP("198.51.100.42")
+	require.True(t, excluded)
+	require.Equal(t, SourceExclusionLocalHost, reason)
+
+	reason, excluded = ExcludedSourceIP("::ffff:198.51.100.42")
+	require.True(t, excluded)
+	require.Equal(t, SourceExclusionLocalHost, reason)
+
+	reason, excluded = ExcludedSourceIP("2001:db8::42")
+	require.True(t, excluded)
+	require.Equal(t, SourceExclusionLocalHost, reason)
+
+	// Loopback still reports non_public before local_host.
+	reason, excluded = ExcludedSourceIP("127.0.0.1")
+	require.True(t, excluded)
+	require.Equal(t, SourceExclusionPrivate, reason)
+
+	// External public IP is not excluded.
+	reason, excluded = ExcludedSourceIP("203.0.113.88")
+	require.False(t, excluded)
+	require.Empty(t, reason)
+
+	// IPPrefixSet handles both CIDR prefixes, bare IPs, and IPv4-mapped IPv6 addresses.
+	set := NewIPPrefixSet([]string{"198.51.100.83/32", "203.0.113.99", "2001:db8:1::/48", "invalid"})
+	require.False(t, set.Empty())
+	require.True(t, set.Contains(netip.MustParseAddr("198.51.100.83")))
+	require.True(t, set.Contains(netip.MustParseAddr("::ffff:198.51.100.83")))
+	require.True(t, set.Contains(netip.MustParseAddr("203.0.113.99")))
+	require.True(t, set.Contains(netip.MustParseAddr("2001:db8:1::abcd")))
+	require.False(t, set.Contains(netip.MustParseAddr("203.0.113.88")))
 }
