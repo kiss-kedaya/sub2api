@@ -191,7 +191,7 @@ func TestLiveBalanceAdjustmentOutboxClaimPlanSurvivesEmptyPendingStats(t *testin
 		var encoded []byte
 		require.NoError(t, tx.QueryRowContext(claimCtx,
 			"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+liveBalanceOutboxClaimSQL,
-			"plan-empty", service.LiveBalanceOutboxMaxBatchSize, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize).
+			"plan-empty", service.LiveBalanceOutboxMaxBatchSize, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize, int64(0)).
 			Scan(&encoded))
 		var plans []map[string]any
 		require.NoError(t, json.Unmarshal(encoded, &plans))
@@ -265,7 +265,7 @@ func TestLiveBalanceAdjustmentOutboxClaimPlanSurvivesEmptyPendingStats(t *testin
 			started := time.Now()
 			require.NoError(t, tx.QueryRowContext(claimCtx,
 				"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+liveBalanceOutboxClaimSQL,
-				"plan-test", service.LiveBalanceOutboxMaxBatchSize, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize).
+				"plan-test", service.LiveBalanceOutboxMaxBatchSize, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize, int64(0)).
 				Scan(&encoded))
 			require.Less(t, time.Since(started), 5*time.Second)
 			var plans []map[string]any

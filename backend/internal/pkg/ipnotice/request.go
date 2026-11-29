@@ -159,22 +159,68 @@ func InjectRequest(body []byte, protocol Protocol, notice string) ([]byte, error
 // hasReplayMarker reports whether body holds any of the three strings that mark a
 // gateway-written notice: the notice fence as UTF-8, the same fence as JSON escapes, or
 // a gateway notice message id. Its truth value is that of the three bytes.Contains calls
-// it stands for. Almost every request holds none of them, so each needle is gated by a
-// rare 2-byte-pair pivot that keeps Go's SIMD bytes.Index from tripping on common '\' or
-// '_' characters in JSON/code bodies and falling back to Rabin-Karp.
+// it stands for. Almost every request holds none of them, so each needle uses an adaptive
+// two-anchor AVX2 bytes.IndexByte scan that starts on an anchor absent from base64/prose
+// (0xA3, '\\', '_') and immediately switches to a complementary rare anchor (0xE2, '6', 'w')
+// whenever the active anchor trips densely (e.g. CJK continuations, escaped code, snake_case).
 func hasReplayMarker(body []byte) bool {
-	return (bytes.Contains(body, replayFencePivot) && bytes.Contains(body, replayFence)) ||
-		(bytes.Contains(body, replayEscapedFencePivot) && bytes.Contains(body, replayEscapedFence)) ||
-		(bytes.Contains(body, replayNoticeIDPivot) && bytes.Contains(body, replayNoticeID))
+	if len(body) < len(replayFence) {
+		return false
+	}
+	return containsAdaptive(body, replayFence, 2, 0) ||
+		containsAdaptive(body, replayEscapedFence, 6, 4) ||
+		containsAdaptive(body, replayNoticeID, 11, 8)
+}
+
+// containsAdaptive reports whether needle occurs in body by scanning with
+// bytes.IndexByte on anchor offset offA and swapping to offB whenever false
+// stops arrive too densely (< minStridePerFail bytes apart on average).
+func containsAdaptive(body, needle []byte, offA, offB int) bool {
+	nLen := len(needle)
+	if len(body) < nLen {
+		return false
+	}
+	maxStart := len(body) - nLen
+	pos := 0
+	off := offA
+	ch := needle[offA]
+	altOff := offB
+	altCh := needle[offB]
+
+	const (
+		switchCheckFails = 8
+		minStridePerFail = 128
+	)
+	fails := 0
+	windowStart := 0
+
+	for pos <= maxStart {
+		idx := bytes.IndexByte(body[pos+off:maxStart+off+1], ch)
+		if idx < 0 {
+			return false
+		}
+		start := pos + idx
+		if body[start+altOff] == altCh && bytes.Equal(body[start:start+nLen], needle) {
+			return true
+		}
+		pos = start + 1
+		fails++
+		if fails == switchCheckFails {
+			if pos-windowStart < switchCheckFails*minStridePerFail {
+				off, altOff = altOff, off
+				ch, altCh = altCh, ch
+			}
+			fails = 0
+			windowStart = pos
+		}
+	}
+	return false
 }
 
 var (
-	replayFence             = []byte(noticeFence)
-	replayFencePivot        = []byte{0x81, 0xA3, 0xE2, 0x81}
-	replayEscapedFence      = []byte(`\u2063\u2063`)
-	replayEscapedFencePivot = []byte(`3\u20`)
-	replayNoticeID          = []byte("msg_gateway_notice_")
-	replayNoticeIDPivot     = []byte("y_not")
+	replayFence        = []byte(noticeFence)
+	replayEscapedFence = []byte(`\u2063\u2063`)
+	replayNoticeID     = []byte("msg_gateway_notice_")
 )
 
 // NormalizeReplay reverses only gateway-created assistant/model notice blocks.

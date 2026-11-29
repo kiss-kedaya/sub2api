@@ -43,10 +43,10 @@ func NormalizeCompactionTriggerInputOrderCtx(c *gin.Context, body []byte) ([]byt
 		return body, false, nil
 	}
 	// Fast path: requests without a compaction trigger never change anything.
-	// Every character in "compaction_trigger" is ASCII (0x5F..0x74), so only
-	// \u00XX escapes can spell it; checking \u00 avoids false triggers on CJK
-	// or punctuation \uXXXX escapes.
-	if !bytes.Contains(body, []byte("compaction_trigger")) && !bytes.Contains(body, []byte(`\u00`)) {
+	// Single-pass scan for literal "compaction_trigger" or \u00XX escapes that
+	// can spell its ASCII bytes (0x5f, 0x61..0x74), avoiding redundant scans and
+	// false triggers on HTML (\u003c/\u003e/\u0026) or control (\u0000..\u001f) escapes.
+	if !bodyMayHaveCompactionTrigger(body) {
 		return body, false, nil
 	}
 	if !top.Valid() && !json.Valid(body) {
@@ -68,8 +68,7 @@ func NormalizeCompactionTriggerInputOrderCtx(c *gin.Context, body []byte) ([]byt
 			itemCount++
 			isTrigger := false
 			if body[elemStart] == '{' {
-				elem := jsonView(body[elemStart:elemEnd])
-				if strings.Contains(elem, "compaction_trigger") || strings.Contains(elem, `\u`) {
+				if bodyMayHaveCompactionTrigger(body[elemStart:elemEnd]) {
 					var typeRaw string
 					var hasType bool
 					memberOK := jsonForEachMemberSpan(body, elemStart, elemEnd, func(key string, valStart, valEnd, _, _ int) bool {
@@ -257,16 +256,17 @@ func HasCompactionTriggerInInput(body []byte) bool {
 }
 
 // HasCompactionTriggerInInputCtx detects an input item with
-// type="compaction_trigger", reusing the request-scoped BodyTop /
-// responsesInputIndex when available.
+// type="compaction_trigger", reusing (or populating once per request) the
+// request-scoped BodyTop / responsesInputIndex when available so repeated
+// handler checks and downstream Responses input passes share a single walk.
 func HasCompactionTriggerInInputCtx(c *gin.Context, body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	if idx := RequestBodyTop(c, body).cachedResponsesInput(); idx != nil && idx.usable {
+	if idx := RequestBodyTop(c, body).responsesInput(); idx != nil && idx.usable {
 		return idx.hasCompactionTrigger
 	}
-	if !bytes.Contains(body, []byte("compaction_trigger")) && !bytes.Contains(body, []byte(`\u00`)) {
+	if !bodyMayHaveCompactionTrigger(body) {
 		return false
 	}
 	inputStart, inputEnd, isArray, ok := locateJSONInputArraySpan(c, body)
@@ -294,7 +294,7 @@ func HasCompactionTriggerInInputCtx(c *gin.Context, body []byte) bool {
 			return true
 		}
 		elem := jsonView(body[elemStart:elemEnd])
-		if !strings.Contains(elem, "compaction_trigger") && !strings.Contains(elem, `\u`) {
+		if !bodyMayHaveCompactionTrigger(body[elemStart:elemEnd]) {
 			return true
 		}
 		var typeRaw string
@@ -331,4 +331,109 @@ func HasCompactionTriggerInInputCtx(c *gin.Context, body []byte) bool {
 		return true
 	})
 	return found
+}
+
+var compactionTriggerLiteral = []byte("compaction_trigger")
+
+// bodyMayHaveCompactionTrigger checks whether body can possibly contain a JSON
+// string unescaping to "compaction_trigger", either verbatim or via \u00XX
+// escapes for its ASCII characters (0x5f '_', 0x61..0x74 lowercase letters).
+// Uses adaptive two-anchor AVX2 bytes.IndexByte scans to avoid IndexByte
+// false-stop storms on common 'c'/'\\' bytes and skips non-trigger escapes
+// like HTML \u003c/\u003e/\u0026 or control \u0000..\u001f.
+func bodyMayHaveCompactionTrigger(body []byte) bool {
+	if len(body) < len(compactionTriggerLiteral) {
+		return false
+	}
+	return containsCompactionTriggerLiteral(body) || hasCompactionTriggerUnicodeEscape(body)
+}
+
+func containsCompactionTriggerLiteral(body []byte) bool {
+	nLen := len(compactionTriggerLiteral)
+	if len(body) < nLen {
+		return false
+	}
+	maxStart := len(body) - nLen
+	pos := 0
+	// Anchor A: '_' (offset 10, absent from base64/prose); Anchor B: 'g' (offset 14, rare in JSON/code).
+	off, ch := 10, byte('_')
+	altOff, altCh := 14, byte('g')
+
+	const (
+		switchCheckFails = 8
+		minStridePerFail = 128
+	)
+	fails := 0
+	windowStart := 0
+
+	for pos <= maxStart {
+		idx := bytes.IndexByte(body[pos+off:maxStart+off+1], ch)
+		if idx < 0 {
+			return false
+		}
+		start := pos + idx
+		if body[start+altOff] == altCh && body[start+15] == 'g' && bytes.Equal(body[start:start+nLen], compactionTriggerLiteral) {
+			return true
+		}
+		pos = start + 1
+		fails++
+		if fails == switchCheckFails {
+			if pos-windowStart < switchCheckFails*minStridePerFail {
+				off, altOff = altOff, off
+				ch, altCh = altCh, ch
+			}
+			fails = 0
+			windowStart = pos
+		}
+	}
+	return false
+}
+
+func hasCompactionTriggerUnicodeEscape(body []byte) bool {
+	if len(body) < 6 {
+		return false
+	}
+	maxStart := len(body) - 6
+	pos := 0
+	// Anchor A: '\\' (offset 0, absent from base64/prose); Anchor B: '0' (offset 2, rarer than '\\' in escaped code).
+	off, ch := 0, byte('\\')
+	altOff, altCh := 2, byte('0')
+
+	const (
+		switchCheckFails = 8
+		minStridePerFail = 128
+	)
+	fails := 0
+	windowStart := 0
+
+	for pos <= maxStart {
+		idx := bytes.IndexByte(body[pos+off:maxStart+off+1], ch)
+		if idx < 0 {
+			return false
+		}
+		start := pos + idx
+		if body[start+altOff] == altCh &&
+			body[start] == '\\' && body[start+1] == 'u' &&
+			body[start+2] == '0' && body[start+3] == '0' {
+			h1, h2 := body[start+4], body[start+5]
+			if isCompactionHexDigit(h2) && (h1 == '6' || h1 == '7' || (h1 == '5' && (h2 == 'f' || h2 == 'F'))) {
+				return true
+			}
+		}
+		pos = start + 1
+		fails++
+		if fails == switchCheckFails {
+			if pos-windowStart < switchCheckFails*minStridePerFail {
+				off, altOff = altOff, off
+				ch, altCh = altCh, ch
+			}
+			fails = 0
+			windowStart = pos
+		}
+	}
+	return false
+}
+
+func isCompactionHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }

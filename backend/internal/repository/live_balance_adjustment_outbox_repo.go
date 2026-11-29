@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -15,10 +16,16 @@ import (
 
 const liveBalanceOutboxClaimLockKey int64 = 0x535542324f555442
 
+const (
+	liveBalanceOutboxActiveUserLimit = 8
+	liveBalanceOutboxScanWindowLimit = 512
+)
+
 const liveBalanceOutboxClaimPlannerSQL = `SET LOCAL enable_sort = off; SET LOCAL jit = off`
 
 type liveBalanceAdjustmentOutboxRepository struct {
-	db *sql.DB
+	db           *sql.DB
+	cursorUserID atomic.Int64
 }
 
 func NewLiveBalanceAdjustmentOutboxRepository(db *sql.DB) service.LiveBalanceAdjustmentOutboxRepository {
@@ -69,10 +76,150 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 		return nil, fmt.Errorf("configure live balance adjustment claim planner: %w", err)
 	}
 
-	rows, err := tx.QueryContext(ctx, liveBalanceOutboxClaimSQL,
-		workerID, limit, leaseSeconds, service.LiveBalanceOutboxPerUserMaxBatchSize)
+	startCursor := r.cursorUserID.Load()
+	if startCursor < 0 {
+		startCursor = 0
+	}
+
+	var (
+		nextCursor        int64
+		cursorReady       bool
+		activeStartCursor = startCursor
+	)
+	events, err := queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, activeStartCursor)
 	if err != nil {
 		rollback()
+		return nil, err
+	}
+	if len(events) == 0 {
+		scannedCount, scannedMaxUserID, scanErr := queryLiveBalanceOutboxScanWindow(ctx, tx, activeStartCursor)
+		if scanErr != nil {
+			rollback()
+			return nil, scanErr
+		}
+		if scannedCount >= liveBalanceOutboxScanWindowLimit && scannedMaxUserID > activeStartCursor {
+			// The 512-user scan window was full of backed-off/ineligible users;
+			// advance the cursor past this window so the next poll reaches higher
+			// user IDs instead of rescanning the same blocked prefix indefinitely.
+			nextCursor = scannedMaxUserID
+			cursorReady = true
+		} else if activeStartCursor > 0 {
+			activeStartCursor = 0
+			events, err = queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, 0)
+			if err != nil {
+				rollback()
+				return nil, err
+			}
+			if len(events) == 0 {
+				wrapCount, wrapMaxUserID, wrapErr := queryLiveBalanceOutboxScanWindow(ctx, tx, 0)
+				if wrapErr != nil {
+					rollback()
+					return nil, wrapErr
+				}
+				if wrapCount >= liveBalanceOutboxScanWindowLimit && wrapMaxUserID > 0 {
+					nextCursor = wrapMaxUserID
+					cursorReady = true
+				}
+			}
+		}
+	}
+	if !cursorReady && len(events) > 0 {
+		expectedFullUserBatch := liveBalanceOutboxActiveUserLimit
+		if limit < expectedFullUserBatch {
+			expectedFullUserBatch = limit
+		}
+		seenUsers := make(map[int64]struct{}, expectedFullUserBatch)
+		var maxUserID int64
+		for i := range events {
+			uid := events[i].UserID
+			seenUsers[uid] = struct{}{}
+			if uid > maxUserID {
+				maxUserID = uid
+			}
+		}
+		if len(seenUsers) >= expectedFullUserBatch {
+			// Full active-user batch claimed: advance past the highest claimed
+			// user ID so continuous low-ID traffic cannot starve higher IDs.
+			nextCursor = maxUserID
+			cursorReady = true
+		} else {
+			// Fewer than expectedFullUserBatch distinct users were eligible.
+			// Check whether traversal actually exhausted the 512-user scan window
+			// (e.g., 1 ready user + 511 backed-off users) before resetting to 0.
+			scannedCount, scannedMaxUserID, scanErr := queryLiveBalanceOutboxScanWindow(ctx, tx, activeStartCursor)
+			if scanErr != nil {
+				rollback()
+				return nil, scanErr
+			}
+			if scannedCount >= liveBalanceOutboxScanWindowLimit && scannedMaxUserID > activeStartCursor {
+				nextCursor = scannedMaxUserID
+				cursorReady = true
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	if cursorReady {
+		r.cursorUserID.Store(nextCursor)
+	} else {
+		r.cursorUserID.Store(0)
+	}
+
+	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
+	return events, nil
+}
+
+func queryLiveBalanceOutboxScanWindow(
+	ctx context.Context,
+	tx *sql.Tx,
+	startUserID int64,
+) (int, int64, error) {
+	var count int
+	var maxUserID int64
+	if err := tx.QueryRowContext(ctx, liveBalanceOutboxScanWindowSQL, startUserID).Scan(&count, &maxUserID); err != nil {
+		return 0, 0, err
+	}
+	return count, maxUserID, nil
+}
+
+const liveBalanceOutboxScanWindowSQL = `
+	WITH RECURSIVE pending_users (user_id, depth) AS (
+		(
+			SELECT o.user_id, 1
+			FROM live_balance_adjustment_outbox AS o
+			WHERE o.delivered_at IS NULL AND o.user_id > $1
+			ORDER BY o.user_id, o.id
+			LIMIT 1
+		)
+		UNION ALL
+		SELECT (
+			SELECT o.user_id
+			FROM live_balance_adjustment_outbox AS o
+			WHERE o.delivered_at IS NULL AND o.user_id > p.user_id
+			ORDER BY o.user_id, o.id
+			LIMIT 1
+		), p.depth + 1
+		FROM pending_users AS p
+		WHERE p.user_id IS NOT NULL AND p.depth < 512
+	)
+	SELECT COUNT(user_id), COALESCE(MAX(user_id), 0)
+	FROM pending_users
+	WHERE user_id IS NOT NULL
+`
+
+func queryLiveBalanceOutboxClaim(
+	ctx context.Context,
+	tx *sql.Tx,
+	workerID string,
+	limit int,
+	leaseSeconds int64,
+	startUserID int64,
+) ([]service.LiveBalanceAdjustmentEvent, error) {
+	rows, err := tx.QueryContext(ctx, liveBalanceOutboxClaimSQL,
+		workerID, limit, leaseSeconds, service.LiveBalanceOutboxPerUserMaxBatchSize, startUserID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -89,13 +236,11 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 			&event.CreatedAt,
 		); err != nil {
 			_ = rows.Close()
-			rollback()
 			return nil, err
 		}
 		delta, err := decimal.NewFromString(deltaText)
 		if err != nil {
 			_ = rows.Close()
-			rollback()
 			return nil, fmt.Errorf("parse live balance adjustment %d: %w", event.ID, err)
 		}
 		deltaUnits := delta.Shift(liveBalanceMoneyScale)
@@ -103,38 +248,35 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 			deltaUnits.GreaterThan(decimal.NewFromInt(maxExactLuaInteger)) ||
 			deltaUnits.LessThan(decimal.NewFromInt(-maxExactLuaInteger)) {
 			_ = rows.Close()
-			rollback()
 			return nil, fmt.Errorf("live balance adjustment %d exceeds exact Redis money range", event.ID)
 		}
 		event.DeltaUnits = deltaUnits.IntPart()
 		events = append(events, event)
 	}
 	if err := rows.Close(); err != nil {
-		rollback()
 		return nil, err
 	}
 	if err := rows.Err(); err != nil {
-		rollback()
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
 	return events, nil
 }
 
 const liveBalanceOutboxClaimSQL = `
-	WITH RECURSIVE pending_users (user_id) AS (
+	WITH RECURSIVE pending_users (user_id, depth) AS (
 		-- Loose index scan over idx_live_balance_adjustment_outbox_user_order
-		-- (user_id, id) WHERE delivered_at IS NULL. When no rows are pending
-		-- this ends after one empty index lookup instead of probing every row
-		-- in live_balance_adjustment_heads; a deep per-user backlog is skipped
-		-- in a single B-tree seek via user_id > p.user_id.
+		-- (user_id, id) WHERE delivered_at IS NULL, starting past the rotating
+		-- cursor ($5). When no rows are pending this ends after one empty index
+		-- lookup instead of probing every row in live_balance_adjustment_heads;
+		-- a deep per-user backlog is skipped in a single B-tree seek via
+		-- user_id > p.user_id. Because active_users applies LIMIT 8 without a
+		-- global Sort, PostgreSQL pulls from this CTE lazily and stops once 8
+		-- eligible users are found; p.depth < 512 bounds worst-case scans when
+		-- hundreds of low-ID users are simultaneously backed off.
 		(
-			SELECT o.user_id
+			SELECT o.user_id, 1
 			FROM live_balance_adjustment_outbox AS o
-			WHERE o.delivered_at IS NULL AND o.user_id > 0
+			WHERE o.delivered_at IS NULL AND o.user_id > $5
 			ORDER BY o.user_id, o.id
 			LIMIT 1
 		)
@@ -145,9 +287,9 @@ const liveBalanceOutboxClaimSQL = `
 			WHERE o.delivered_at IS NULL AND o.user_id > p.user_id
 			ORDER BY o.user_id, o.id
 			LIMIT 1
-		)
+		), p.depth + 1
 		FROM pending_users AS p
-		WHERE p.user_id IS NOT NULL
+		WHERE p.user_id IS NOT NULL AND p.depth < 512
 	), active_users AS (
 		SELECT p.user_id, first_event.id AS first_id, first_event.available_at, first_event.predecessor_id
 		FROM pending_users AS p
@@ -168,7 +310,6 @@ const liveBalanceOutboxClaimSQL = `
 				FROM live_balance_adjustment_outbox AS predecessor
 				WHERE predecessor.id = first_event.predecessor_id
 			), TRUE))
-		ORDER BY first_event.available_at, first_event.id
 		LIMIT 8
 	), user_pages AS (
 		SELECT active.user_id, page.id, page.predecessor_id, page.available_at, page.claimed_at,

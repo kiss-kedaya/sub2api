@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -519,9 +520,7 @@ func NormalizeLenientJSONRequestBody(body []byte, maxNormalizedBytes int64) ([]b
 	}
 	// Most compact requests need no repair. Skip string-state tracking when
 	// there are no raw control bytes; strict JSON validation stays with callers.
-	const controlBytes = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f" +
-		"\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
-	if !bytes.ContainsAny(body, controlBytes) {
+	if !containsJSONControlByte(body) {
 		return body, nil
 	}
 
@@ -577,6 +576,52 @@ func trimUTF8BOM(body []byte) []byte {
 
 func isJSONControlByte(b byte) bool {
 	return b < 0x20 || b == 0x7f
+}
+
+// containsJSONControlByte reports whether b contains any byte matching
+// isJSONControlByte (< 0x20 || == 0x7f). Uses 64-bit SWAR (unrolled 4x) to
+// scan 32 bytes per iteration with zero allocations and exact per-byte match
+// semantics across all 0x00..0xff values.
+func containsJSONControlByte(b []byte) bool {
+	const (
+		lo20 = 0x2020202020202020
+		lo01 = 0x0101010101010101
+		hi80 = 0x8080808080808080
+		x7f  = 0x7f7f7f7f7f7f7f7f
+	)
+	for len(b) >= 32 {
+		_ = b[31]
+		w0 := binary.LittleEndian.Uint64(b[0:8])
+		w1 := binary.LittleEndian.Uint64(b[8:16])
+		w2 := binary.LittleEndian.Uint64(b[16:24])
+		w3 := binary.LittleEndian.Uint64(b[24:32])
+		d0 := w0 ^ x7f
+		d1 := w1 ^ x7f
+		d2 := w2 ^ x7f
+		d3 := w3 ^ x7f
+		m := ((w0 - lo20) &^ w0) | ((d0 - lo01) &^ d0) |
+			((w1 - lo20) &^ w1) | ((d1 - lo01) &^ d1) |
+			((w2 - lo20) &^ w2) | ((d2 - lo01) &^ d2) |
+			((w3 - lo20) &^ w3) | ((d3 - lo01) &^ d3)
+		if m&hi80 != 0 {
+			return true
+		}
+		b = b[32:]
+	}
+	for len(b) >= 8 {
+		w := binary.LittleEndian.Uint64(b[:8])
+		d := w ^ x7f
+		if (((w-lo20)&^w)|((d-lo01)&^d))&hi80 != 0 {
+			return true
+		}
+		b = b[8:]
+	}
+	for _, c := range b {
+		if isJSONControlByte(c) {
+			return true
+		}
+	}
+	return false
 }
 
 func appendJSONUnicodeEscape(dst []byte, b byte) []byte {

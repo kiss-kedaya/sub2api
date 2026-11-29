@@ -205,3 +205,43 @@ func TestNormalizeLenientJSONRequestBody_rejects_expansion_past_limit(t *testing
 		t.Fatalf("limit mismatch: got %d want %d", maxErr.Limit, len(body)+5)
 	}
 }
+
+func TestContainsJSONControlByte_ExhaustiveSWAR(t *testing.T) {
+	const controlBytes = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f" +
+		"\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
+
+	// Every byte value 0x00..0xff at every offset in a 64-byte buffer exercises
+	// the 32-byte unrolled loop, 8-byte loop, tail loop, and all SWAR lanes.
+	buf := bytes.Repeat([]byte{'a'}, 64)
+	for b := 0; b <= 0xff; b++ {
+		want := b < 0x20 || b == 0x7f
+		for pos := 0; pos < len(buf); pos++ {
+			buf[pos] = byte(b)
+			got := containsJSONControlByte(buf)
+			if got != want {
+				t.Fatalf("byte 0x%02x at pos %d: got %v want %v", b, pos, got, want)
+			}
+			buf[pos] = 'a'
+		}
+	}
+
+	// Verify tail lengths 0..40 and borrow-boundary byte pairs (e.g. 0x20/0x80/0x7e/0xff).
+	cleanPool := []byte{0x20, 0x21, 0x7e, 0x80, 0x81, 0xbf, 0xe4, 0xfe, 0xff}
+	for n := 0; n <= 40; n++ {
+		sample := make([]byte, n)
+		for i := range sample {
+			sample[i] = cleanPool[i%len(cleanPool)]
+		}
+		if containsJSONControlByte(sample) {
+			t.Fatalf("clean slice len=%d falsely reported control byte: %x", n, sample)
+		}
+		if n > 0 {
+			for _, ctrl := range []byte{0x00, 0x0a, 0x1f, 0x7f} {
+				sample[n-1] = ctrl
+				if got, want := containsJSONControlByte(sample), bytes.ContainsAny(sample, controlBytes); got != want {
+					t.Fatalf("tail ctrl 0x%02x len=%d: got %v want %v", ctrl, n, got, want)
+				}
+			}
+		}
+	}
+}
