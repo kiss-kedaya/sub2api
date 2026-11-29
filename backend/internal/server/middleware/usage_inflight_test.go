@@ -2,9 +2,11 @@ package middleware
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -345,5 +347,428 @@ func TestIsSSEKeepaliveComment(t *testing.T) {
 		if got := isSSEKeepaliveComment([]byte(input)); got != want {
 			t.Errorf("isSSEKeepaliveComment([]byte(%q)) = %v, want %v", input, got, want)
 		}
+	}
+}
+
+type spyUsageInflightBatchStore struct {
+	mu          sync.Mutex
+	rows        map[service.UsageInflightKey]service.UsageInflightSnapshot
+	tombstones  map[service.UsageInflightKey]bool
+	saveCalls   int
+	deleteCalls []service.UsageInflightKey
+	onSaveBatch func(snaps []service.UsageInflightSnapshot)
+	onDelete    func(keys []service.UsageInflightKey)
+}
+
+func newSpyUsageInflightBatchStore() *spyUsageInflightBatchStore {
+	return &spyUsageInflightBatchStore{
+		rows:       make(map[service.UsageInflightKey]service.UsageInflightSnapshot),
+		tombstones: make(map[service.UsageInflightKey]bool),
+	}
+}
+
+func (s *spyUsageInflightBatchStore) Save(_ context.Context, snap service.UsageInflightSnapshot) error {
+	return s.SaveBatch(context.Background(), []service.UsageInflightSnapshot{snap})
+}
+
+func (s *spyUsageInflightBatchStore) Delete(_ context.Context, userID int64, requestID string) error {
+	return s.DeleteBatch(context.Background(), []service.UsageInflightKey{{UserID: userID, RequestID: requestID}})
+}
+
+func (s *spyUsageInflightBatchStore) ListUser(_ context.Context, userID int64) ([]service.UsageInflightSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []service.UsageInflightSnapshot
+	for _, snap := range s.rows {
+		if snap.UserID == userID {
+			out = append(out, snap)
+		}
+	}
+	return out, nil
+}
+
+func (s *spyUsageInflightBatchStore) ListAll(_ context.Context) ([]service.UsageInflightSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]service.UsageInflightSnapshot, 0, len(s.rows))
+	for _, snap := range s.rows {
+		out = append(out, snap)
+	}
+	return out, nil
+}
+
+func (s *spyUsageInflightBatchStore) SaveBatch(_ context.Context, snaps []service.UsageInflightSnapshot) error {
+	s.mu.Lock()
+	hook := s.onSaveBatch
+	s.mu.Unlock()
+	if hook != nil {
+		hook(snaps)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saveCalls++
+	for _, snap := range snaps {
+		k := service.UsageInflightKey{UserID: snap.UserID, RequestID: snap.RequestID}
+		if s.tombstones[k] {
+			continue
+		}
+		s.rows[k] = snap
+	}
+	return nil
+}
+
+func (s *spyUsageInflightBatchStore) DeleteBatch(_ context.Context, keys []service.UsageInflightKey) error {
+	s.mu.Lock()
+	for _, k := range keys {
+		s.deleteCalls = append(s.deleteCalls, k)
+		s.tombstones[k] = true
+		delete(s.rows, k)
+	}
+	hook := s.onDelete
+	s.mu.Unlock()
+	if hook != nil {
+		hook(keys)
+	}
+	return nil
+}
+
+type legacyOnlyUsageInflightStore struct {
+	mu      sync.Mutex
+	saved   []service.UsageInflightSnapshot
+	deleted []service.UsageInflightKey
+}
+
+func (s *legacyOnlyUsageInflightStore) Save(_ context.Context, snap service.UsageInflightSnapshot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saved = append(s.saved, snap)
+	return nil
+}
+
+func (s *legacyOnlyUsageInflightStore) Delete(_ context.Context, userID int64, requestID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleted = append(s.deleted, service.UsageInflightKey{UserID: userID, RequestID: requestID})
+	return nil
+}
+
+func (s *legacyOnlyUsageInflightStore) ListUser(context.Context, int64) ([]service.UsageInflightSnapshot, error) {
+	return nil, nil
+}
+
+func (s *legacyOnlyUsageInflightStore) ListAll(context.Context) ([]service.UsageInflightSnapshot, error) {
+	return nil, nil
+}
+
+func waitForSweeperIdle(t *testing.T, sw *usageInflightSweeper, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		sw.mu.Lock()
+		idle := !sw.running && len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0
+		sw.mu.Unlock()
+		if idle {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("usage inflight sweeper did not exit cleanly after draining")
+}
+
+func TestTrackUsageInflightCancelAndStopDeletesOnceAndExitsSweeper(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	spy := newSpyUsageInflightBatchStore()
+	savedCh := make(chan struct{}, 1)
+	spy.onSaveBatch = func(_ []service.UsageInflightSnapshot) {
+		select {
+		case savedCh <- struct{}{}:
+		default:
+		}
+	}
+	service.SetUsageInflightStore(spy)
+	t.Cleanup(func() {
+		service.SetUsageInflightStore(nil)
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+	})
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	reqCtx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxkey.ClientRequestID, "req-single-delete"))
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+	c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 4, UserID: 88})
+
+	stop := trackUsageInflight(c)
+	select {
+	case <-savedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial persist")
+	}
+
+	// Simulate first byte arriving AFTER persist: note() must mark dirty and flush promptly without waiting 15s.
+	firstByteSaved := make(chan struct{}, 1)
+	spy.mu.Lock()
+	spy.onSaveBatch = func(snaps []service.UsageInflightSnapshot) {
+		for _, snap := range snaps {
+			if snap.RequestID == "req-single-delete" && snap.FirstTokenMs != nil {
+				select {
+				case firstByteSaved <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
+	spy.mu.Unlock()
+	if _, err := c.Writer.Write([]byte("hello world!!!!")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstByteSaved:
+	case <-time.After(time.Second):
+		t.Fatal("first byte after persist did not wake sweeper promptly")
+	}
+
+	// Cancel and stop: must trigger exactly ONE delete (no cancel+exit double delete).
+	cancel()
+	stop()
+	stop()
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+
+	spy.mu.Lock()
+	deletes := append([]service.UsageInflightKey(nil), spy.deleteCalls...)
+	spy.mu.Unlock()
+	if len(deletes) != 1 || deletes[0] != (service.UsageInflightKey{UserID: 88, RequestID: "req-single-delete"}) {
+		t.Fatalf("expected exactly one delete, got %+v", deletes)
+	}
+}
+
+// 防幽灵行复活硬红线：SaveBatch 在途期间请求结束，即使写入落盘后，
+// sweeper 逐条重检 state.closed 也必须补入删除队列并清理干净。
+func TestTrackUsageInflightPostSaveClosedPreventsGhostRow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// Intentionally disable tombstone blocking in this spy so ONLY a post-SaveBatch
+	// follow-up DeleteBatch can erase a snapshot that landed after close().
+	var (
+		mu          sync.Mutex
+		rows        = make(map[service.UsageInflightKey]service.UsageInflightSnapshot)
+		deleteCount int
+	)
+	enteredSave := make(chan struct{}, 1)
+	releaseSave := make(chan struct{})
+	store := &ghostRowTestStore{
+		saveFn: func(snaps []service.UsageInflightSnapshot) {
+			select {
+			case enteredSave <- struct{}{}:
+			default:
+			}
+			<-releaseSave
+			mu.Lock()
+			for _, snap := range snaps {
+				rows[service.UsageInflightKey{UserID: snap.UserID, RequestID: snap.RequestID}] = snap
+			}
+			mu.Unlock()
+		},
+		delFn: func(keys []service.UsageInflightKey) {
+			mu.Lock()
+			for _, k := range keys {
+				delete(rows, k)
+				deleteCount++
+			}
+			mu.Unlock()
+		},
+	}
+	service.SetUsageInflightStore(store)
+	t.Cleanup(func() {
+		service.SetUsageInflightStore(nil)
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+	})
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	reqCtx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "req-ghost-check")
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+	c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 5, UserID: 99})
+
+	stop := trackUsageInflight(c)
+	select {
+	case <-enteredSave:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SaveBatch entry")
+	}
+
+	// Close the request WHILE SaveBatch is still in-flight (before it writes to store).
+	stop()
+	// Now let SaveBatch finish writing the stale snapshot into rows.
+	close(releaseSave)
+
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+
+	mu.Lock()
+	remaining := len(rows)
+	dels := deleteCount
+	mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("ghost row survived after SaveBatch + close race: remaining=%d deletes=%d", remaining, dels)
+	}
+	if dels == 0 {
+		t.Fatal("expected follow-up DeleteBatch after post-save closed recheck")
+	}
+}
+
+type ghostRowTestStore struct {
+	saveFn func([]service.UsageInflightSnapshot)
+	delFn  func([]service.UsageInflightKey)
+}
+
+func (s *ghostRowTestStore) Save(_ context.Context, snap service.UsageInflightSnapshot) error {
+	s.saveFn([]service.UsageInflightSnapshot{snap})
+	return nil
+}
+func (s *ghostRowTestStore) Delete(_ context.Context, userID int64, requestID string) error {
+	s.delFn([]service.UsageInflightKey{{UserID: userID, RequestID: requestID}})
+	return nil
+}
+func (s *ghostRowTestStore) ListUser(context.Context, int64) ([]service.UsageInflightSnapshot, error) {
+	return nil, nil
+}
+func (s *ghostRowTestStore) ListAll(context.Context) ([]service.UsageInflightSnapshot, error) {
+	return nil, nil
+}
+func (s *ghostRowTestStore) SaveBatch(_ context.Context, snaps []service.UsageInflightSnapshot) error {
+	s.saveFn(snaps)
+	return nil
+}
+func (s *ghostRowTestStore) DeleteBatch(_ context.Context, keys []service.UsageInflightKey) error {
+	s.delFn(keys)
+	return nil
+}
+
+// Gin Context 复用安全硬红线：close() 必须先持 state.mu 再置 closed=true; ginCtx=nil，
+// 并发取消与 defer stop() 后立即覆写 gin.Context.Keys 不得产生竞态。
+func TestTrackUsageInflightCloseHappensBeforeGinReuse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	spy := newSpyUsageInflightBatchStore()
+	service.SetUsageInflightStore(spy)
+	t.Cleanup(func() {
+		service.SetUsageInflightStore(nil)
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+	})
+
+	sw := newUsageInflightSweeper()
+	const iterations = 64
+	var wg sync.WaitGroup
+	for i := 0; i < iterations; i++ {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		reqCtx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxkey.ClientRequestID, fmt.Sprintf("req-reuse-%d", i)))
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+		c.Set("_gateway_inbound_endpoint", "/v1/responses")
+
+		state := &usageInflightWriteState{
+			ginCtx:      c,
+			requestCtx:  reqCtx,
+			userID:      7,
+			requestID:   fmt.Sprintf("req-reuse-%d", i),
+			snap:        service.UsageInflightSnapshot{UserID: 7, RequestID: fmt.Sprintf("req-reuse-%d", i), StartedAt: time.Now().Add(-2 * time.Second)},
+			done:        make(chan struct{}),
+			nextFlushAt: time.Now().Add(-time.Second),
+			sweeper:     sw,
+		}
+		sw.register(state, state.nextFlushAt)
+		closeState := func() {
+			state.mu.Lock()
+			alreadyClosed := state.closed
+			state.closed = true
+			state.ginCtx = nil
+			persisted := state.persisted
+			key := service.UsageInflightKey{UserID: state.userID, RequestID: state.requestID}
+			state.mu.Unlock()
+			state.doneOnce.Do(func() { close(state.done) })
+			if !alreadyClosed {
+				sw.unregister(state, key, persisted)
+			}
+		}
+		stopAF := context.AfterFunc(reqCtx, closeState)
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cancel()
+		}()
+		stopAF()
+		closeState()
+		// Simulate Gin engine immediately resetting & reusing c.Keys without locking after stop() returns.
+		c.Keys = nil
+		c.Keys = map[string]any{"_gateway_inbound_endpoint": "/reused"}
+	}
+	wg.Wait()
+	waitForSweeperIdle(t, sw, 2*time.Second)
+}
+
+func TestTrackUsageInflightLegacyNonBatchStoreFallback(t *testing.T) {
+	legacy := &legacyOnlyUsageInflightStore{}
+	service.SetUsageInflightStore(legacy)
+	t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+
+	snaps := []service.UsageInflightSnapshot{
+		{UserID: 11, RequestID: "r1"},
+		{UserID: 12, RequestID: "r2"},
+		{UserID: 0, RequestID: "invalid"},
+	}
+	if err := service.SaveUsageInflightBatch(context.Background(), snaps); err != nil {
+		t.Fatalf("SaveUsageInflightBatch fallback failed: %v", err)
+	}
+	keys := []service.UsageInflightKey{
+		{UserID: 11, RequestID: "r1"},
+		{UserID: 12, RequestID: "r2"},
+		{UserID: 12, RequestID: "   "},
+	}
+	if err := service.DeleteUsageInflightBatch(context.Background(), keys); err != nil {
+		t.Fatalf("DeleteUsageInflightBatch fallback failed: %v", err)
+	}
+	legacy.mu.Lock()
+	defer legacy.mu.Unlock()
+	if len(legacy.saved) != 2 || len(legacy.deleted) != 2 {
+		t.Fatalf("unexpected fallback counts saved=%d deleted=%d", len(legacy.saved), len(legacy.deleted))
+	}
+}
+
+func TestUsageInflightSweeperDeleteQueueBoundedAndDrains(t *testing.T) {
+	sw := newUsageInflightSweeper()
+	sw.mu.Lock()
+	dropped := 0
+	for i := 0; i < usageInflightDeleteQueueCap+50; i++ {
+		if sw.enqueueDeleteLocked(service.UsageInflightKey{UserID: 1, RequestID: fmt.Sprintf("k-%d", i)}) {
+			dropped++
+		}
+	}
+	// Duplicate enqueue while pending must not drop or duplicate.
+	if sw.enqueueDeleteLocked(service.UsageInflightKey{UserID: 1, RequestID: "k-0"}) {
+		t.Fatal("duplicate pending key should not count as overflow drop")
+	}
+	pending := sw.pendingDeleteCountLocked()
+	sw.mu.Unlock()
+
+	if pending != usageInflightDeleteQueueCap {
+		t.Fatalf("expected queue capped at %d, got %d", usageInflightDeleteQueueCap, pending)
+	}
+	if dropped != 50 {
+		t.Fatalf("expected 50 overflow drops, got %d", dropped)
+	}
+
+	totalPopped := 0
+	for {
+		batch := sw.popDeleteBatch(usageInflightBatchLimit)
+		if len(batch) == 0 {
+			break
+		}
+		if len(batch) > usageInflightBatchLimit {
+			t.Fatalf("batch exceeded limit: %d", len(batch))
+		}
+		totalPopped += len(batch)
+	}
+	if totalPopped != usageInflightDeleteQueueCap {
+		t.Fatalf("expected %d popped keys, got %d", usageInflightDeleteQueueCap, totalPopped)
+	}
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.deleteQueue != nil || sw.deleteSet != nil || sw.deleteHead != 0 {
+		t.Fatalf("expected drained queue storage released, got len=%d head=%d set=%d", len(sw.deleteQueue), sw.deleteHead, len(sw.deleteSet))
 	}
 }

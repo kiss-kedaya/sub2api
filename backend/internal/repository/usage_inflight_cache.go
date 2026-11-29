@@ -19,15 +19,19 @@ import (
 //
 // ponytail: 管理员一次最多展开 500 个用户。超过再改成按用户分页，不要 SCAN。
 const (
-	usageInflightUsersKey = "usage:inflight:users"
-	usageInflightTTL      = time.Hour
-	usageInflightDoneTTL  = 2 * time.Minute
-	usageInflightUserCap  = 500
+	usageInflightUsersKey       = "usage:inflight:users"
+	usageInflightTTL            = time.Hour
+	usageInflightDoneTTL        = 2 * time.Minute
+	usageInflightUserCap        = 500
+	usageInflightBatchChunkSize = 200
 )
 
 type usageInflightCache struct {
 	rdb *redis.Client
 }
+
+var _ service.UsageInflightStore = (*usageInflightCache)(nil)
+var _ service.UsageInflightBatchStore = (*usageInflightCache)(nil)
 
 func NewUsageInflightCache(rdb *redis.Client) service.UsageInflightStore {
 	return &usageInflightCache{rdb: rdb}
@@ -90,6 +94,139 @@ func (c *usageInflightCache) Delete(ctx context.Context, userID int64, requestID
 		return err
 	}
 	return c.rdb.SRem(ctx, usageInflightUsersKey, strconv.FormatInt(userID, 10)).Err()
+}
+
+func (c *usageInflightCache) SaveBatch(ctx context.Context, snaps []service.UsageInflightSnapshot) error {
+	if c == nil || c.rdb == nil || len(snaps) == 0 {
+		return nil
+	}
+	valid := make([]service.UsageInflightSnapshot, 0, len(snaps))
+	for _, snap := range snaps {
+		if snap.UserID > 0 && snap.RequestID != "" {
+			valid = append(valid, snap)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	var firstErr error
+	for start := 0; start < len(valid); start += usageInflightBatchChunkSize {
+		end := min(start+usageInflightBatchChunkSize, len(valid))
+		chunk := valid[start:end]
+
+		doneKeys := make([]string, len(chunk))
+		for i, snap := range chunk {
+			doneKeys[i] = usageInflightDoneKey(snap.UserID, snap.RequestID)
+		}
+		doneVals, err := c.rdb.MGet(ctx, doneKeys...).Result()
+		if err != nil {
+			return err
+		}
+
+		expiresAtMs := time.Now().Add(usageInflightTTL).UnixMilli()
+		pipe := c.rdb.Pipeline()
+		seenUsers := make(map[int64]struct{}, len(chunk))
+		uniqueUsers := make([]int64, 0, len(chunk))
+		written := 0
+		for i, snap := range chunk {
+			if i < len(doneVals) && doneVals[i] != nil {
+				continue
+			}
+			snap.ExpiresAtMs = expiresAtMs
+			payload, marshalErr := json.Marshal(snap)
+			if marshalErr != nil {
+				if firstErr == nil {
+					firstErr = marshalErr
+				}
+				continue
+			}
+			pipe.HSet(ctx, usageInflightHashKey(snap.UserID), snap.RequestID, payload)
+			written++
+			if _, ok := seenUsers[snap.UserID]; !ok {
+				seenUsers[snap.UserID] = struct{}{}
+				uniqueUsers = append(uniqueUsers, snap.UserID)
+			}
+		}
+		if written == 0 {
+			continue
+		}
+		userMembers := make([]any, 0, len(uniqueUsers))
+		for _, userID := range uniqueUsers {
+			pipe.PExpire(ctx, usageInflightHashKey(userID), usageInflightTTL)
+			userMembers = append(userMembers, strconv.FormatInt(userID, 10))
+		}
+		pipe.SAdd(ctx, usageInflightUsersKey, userMembers...)
+		if _, err := pipe.Exec(ctx); err != nil {
+			return err
+		}
+	}
+	return firstErr
+}
+
+func (c *usageInflightCache) DeleteBatch(ctx context.Context, keys []service.UsageInflightKey) error {
+	if c == nil || c.rdb == nil || len(keys) == 0 {
+		return nil
+	}
+	valid := make([]service.UsageInflightKey, 0, len(keys))
+	for _, key := range keys {
+		if key.UserID > 0 && key.RequestID != "" {
+			valid = append(valid, key)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	type userHLenCmd struct {
+		userID int64
+		cmd    *redis.IntCmd
+	}
+	for start := 0; start < len(valid); start += usageInflightBatchChunkSize {
+		end := min(start+usageInflightBatchChunkSize, len(valid))
+		chunk := valid[start:end]
+
+		seenKey := make(map[service.UsageInflightKey]struct{}, len(chunk))
+		userOrder := make([]int64, 0, len(chunk))
+		userFields := make(map[int64][]string, len(chunk))
+
+		pipe := c.rdb.Pipeline()
+		for _, key := range chunk {
+			if _, dup := seenKey[key]; dup {
+				continue
+			}
+			seenKey[key] = struct{}{}
+			pipe.Set(ctx, usageInflightDoneKey(key.UserID, key.RequestID), "1", usageInflightDoneTTL)
+			if _, exists := userFields[key.UserID]; !exists {
+				userOrder = append(userOrder, key.UserID)
+			}
+			userFields[key.UserID] = append(userFields[key.UserID], key.RequestID)
+		}
+		hlenCmds := make([]userHLenCmd, 0, len(userOrder))
+		for _, userID := range userOrder {
+			hashKey := usageInflightHashKey(userID)
+			pipe.HDel(ctx, hashKey, userFields[userID]...)
+			hlenCmds = append(hlenCmds, userHLenCmd{
+				userID: userID,
+				cmd:    pipe.HLen(ctx, hashKey),
+			})
+		}
+		if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+			return err
+		}
+
+		emptyUsers := make([]any, 0, len(hlenCmds))
+		for _, item := range hlenCmds {
+			left, cmdErr := item.cmd.Result()
+			if cmdErr == nil && left == 0 {
+				emptyUsers = append(emptyUsers, strconv.FormatInt(item.userID, 10))
+			}
+		}
+		if len(emptyUsers) > 0 {
+			if err := c.rdb.SRem(ctx, usageInflightUsersKey, emptyUsers...).Err(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (c *usageInflightCache) ListUser(ctx context.Context, userID int64) ([]service.UsageInflightSnapshot, error) {

@@ -10,8 +10,18 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+)
+
+const (
+	usageInflightInitialDelay    = time.Second
+	usageInflightRefreshInterval = 15 * time.Second
+	usageInflightDeleteQueueCap  = 8192
+	usageInflightBatchLimit      = 200
+	usageInflightWarnInterval    = 30 * time.Second
 )
 
 // proceedAuthenticated 鉴权已经通过。包一层在途记录，再进入后面的处理。
@@ -33,15 +43,17 @@ func trackUsageInflight(c *gin.Context) func() {
 	if userID <= 0 {
 		return noop
 	}
-	requestID, _ := c.Request.Context().Value(ctxkey.ClientRequestID).(string)
+	reqCtx := c.Request.Context()
+	requestID, _ := reqCtx.Value(ctxkey.ClientRequestID).(string)
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
-		requestID, _ = c.Request.Context().Value(ctxkey.RequestID).(string)
+		requestID, _ = reqCtx.Value(ctxkey.RequestID).(string)
 		requestID = strings.TrimSpace(requestID)
 	}
 	if requestID == "" {
 		return noop
 	}
+	now := time.Now()
 	path := c.Request.URL.Path
 	snap := service.UsageInflightSnapshot{
 		RequestID:   requestID,
@@ -49,76 +61,60 @@ func trackUsageInflight(c *gin.Context) func() {
 		APIKeyID:    apiKeyID,
 		GroupID:     groupID,
 		Email:       email,
-		Model:       usageInflightModel(c.Request.Context()),
+		Model:       usageInflightModel(reqCtx),
 		Stream:      usageInflightStream(c),
 		WebSocket:   strings.EqualFold(c.GetHeader("Upgrade"), "websocket") || strings.Contains(path, "/realtime/"),
-		StartedAt:   time.Now(),
+		StartedAt:   now,
 		InputTokens: usageInflightInputTokens(c),
 	}
-	if accountID, ok := c.Request.Context().Value(ctxkey.AccountID).(int64); ok {
+	if accountID, ok := reqCtx.Value(ctxkey.AccountID).(int64); ok {
 		snap.AccountID = accountID
 	}
-	snap.ReservedAmount = service.InflightReservationFromContext(c.Request.Context()).Amount()
+	snap.ReservedAmount = service.InflightReservationFromContext(reqCtx).Amount()
 	fillUsageInflightDisplay(c, &snap)
 
-	state := &usageInflightWriteState{ginCtx: c, requestCtx: c.Request.Context(), snap: snap, done: make(chan struct{})}
+	state := &usageInflightWriteState{
+		ginCtx:      c,
+		requestCtx:  reqCtx,
+		userID:      userID,
+		requestID:   requestID,
+		snap:        snap,
+		done:        make(chan struct{}),
+		nextFlushAt: now.Add(usageInflightInitialDelay),
+	}
 	c.Writer = &usageInflightWriter{ResponseWriter: c.Writer, state: state}
-	// ponytail: 满 1 秒写一次。首字若在这次之后才到，再补写一次。页面自己刷新才变。
-	timer := time.AfterFunc(time.Second, func() {
+
+	// 即使未配置 store 也必须挂 writer 与 AfterFunc，确保取消时关闭 state.done。
+	if service.HasUsageInflightStore() && reqCtx.Err() == nil {
+		state.sweeper = defaultUsageInflightSweeper
+		defaultUsageInflightSweeper.register(state, state.nextFlushAt)
+	}
+
+	// closeState 无条件先拿 state.mu.Lock() 再置 closed=true; ginCtx=nil，
+	// 严禁无锁短路，确保与 sweeper 的 snapshotLocked() 构成严格 happens-before，
+	// 防止 defer stop() 返回后 Gin 复用 *gin.Context 时发生竞态。
+	closeState := func() {
 		state.mu.Lock()
-		if state.closed {
-			state.mu.Unlock()
-			return
-		}
-		state.persisted = true
-		state.mu.Unlock()
-		state.refresh()
-	})
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-state.done:
-				return
-			case <-ticker.C:
-				state.mu.Lock()
-				closed := state.closed || !state.persisted
-				state.mu.Unlock()
-				if !closed {
-					state.refresh()
-				}
-			}
-		}
-	}()
-	reqCtx := c.Request.Context()
-	go func() {
-		select {
-		case <-reqCtx.Done():
-			timer.Stop()
-			state.mu.Lock()
-			state.closed = true
-			persisted := state.persisted
-			state.gen.Add(1)
-			state.mu.Unlock()
-			state.doneOnce.Do(func() { close(state.done) })
-			if persisted {
-				service.DeleteUsageInflight(context.Background(), userID, requestID)
-			}
-		case <-state.done:
-		}
-	}()
-	return func() {
-		timer.Stop()
-		state.mu.Lock()
+		alreadyClosed := state.closed
 		state.closed = true
+		state.ginCtx = nil
 		persisted := state.persisted
-		state.gen.Add(1)
+		sweeper := state.sweeper
+		key := service.UsageInflightKey{UserID: state.userID, RequestID: state.requestID}
 		state.mu.Unlock()
 		state.doneOnce.Do(func() { close(state.done) })
-		if persisted {
-			go service.DeleteUsageInflight(context.Background(), userID, requestID)
+		if alreadyClosed {
+			return
 		}
+		if sweeper != nil {
+			sweeper.unregister(state, key, persisted)
+		}
+	}
+
+	stopAfterFunc := context.AfterFunc(reqCtx, closeState)
+	return func() {
+		stopAfterFunc()
+		closeState()
 	}
 }
 
@@ -192,21 +188,24 @@ func usageInflightInputTokens(c *gin.Context) int {
 }
 
 type usageInflightWriteState struct {
-	ginCtx     *gin.Context
-	requestCtx context.Context
-	snap       service.UsageInflightSnapshot
-	bytes      int
-	first      *int
-	done       chan struct{}
-	doneOnce   sync.Once
-	closed     bool
-	persisted  bool
-	gen        atomic.Int64
-	pending    atomic.Bool
-	mu         sync.Mutex
+	ginCtx      *gin.Context
+	requestCtx  context.Context
+	userID      int64
+	requestID   string
+	snap        service.UsageInflightSnapshot
+	bytes       int
+	first       *int
+	done        chan struct{}
+	doneOnce    sync.Once
+	closed      bool
+	persisted   bool
+	dirty       bool
+	nextFlushAt time.Time
+	sweeper     *usageInflightSweeper
+	mu          sync.Mutex
 }
 
-// note 只在请求 goroutine 里调。header 也只能在这里读：定时器 goroutine 读它，
+// note 只在请求 goroutine 里调。header 也只能在这里读：后台扫表 goroutine 读它，
 // 会和 handler 的 Header().Set 撞成 fatal error: concurrent map read and map write，进程直接重启。
 //
 // padding 为真表示这次写的是网关自己的 SSE 注释心跳（见 isSSEKeepaliveComment）。
@@ -217,28 +216,36 @@ func (s *usageInflightWriteState) note(n int, header http.Header, padding bool) 
 		return
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	if padding {
 		s.snap.Stream = true
 		s.mu.Unlock()
 		return
 	}
 	now := time.Now()
-	flushFirst := false
+	wakeSweeper := false
 	if s.first == nil {
 		ms := int(now.Sub(s.snap.StartedAt).Milliseconds())
 		if ms < 0 {
 			ms = 0
 		}
 		s.first = &ms
-		flushFirst = s.persisted
+		if s.persisted {
+			s.dirty = true
+			wakeSweeper = true
+		}
 		if strings.Contains(strings.ToLower(header.Get("Content-Type")), "text/event-stream") {
 			s.snap.Stream = true
 		}
 	}
 	s.bytes += n
+	sweeper := s.sweeper
 	s.mu.Unlock()
-	if flushFirst {
-		s.refresh()
+	if wakeSweeper && sweeper != nil {
+		sweeper.wake()
 	}
 }
 
@@ -271,38 +278,308 @@ func (s *usageInflightWriteState) snapshotLocked() service.UsageInflightSnapshot
 	return snap
 }
 
-func (s *usageInflightWriteState) refresh() {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	snap := s.snapshotLocked()
-	gen := s.gen.Load()
-	s.mu.Unlock()
-	s.flush(snap, gen)
+type usageInflightFlushItem struct {
+	state *usageInflightWriteState
+	snap  service.UsageInflightSnapshot
 }
 
-func (s *usageInflightWriteState) flush(snap service.UsageInflightSnapshot, gen int64) {
-	if !s.pending.CompareAndSwap(false, true) {
+// usageInflightSweeper 共享懒启停扫表器：0->1 自动启动，active 为空且删除队列排空时自动退出。
+type usageInflightSweeper struct {
+	mu              sync.Mutex
+	active          map[*usageInflightWriteState]struct{}
+	deleteQueue     []service.UsageInflightKey
+	deleteHead      int
+	deleteSet       map[service.UsageInflightKey]struct{}
+	running         bool
+	scheduledWakeAt time.Time
+	wakeCh          chan struct{}
+	lastWarnAt      atomic.Int64
+}
+
+var defaultUsageInflightSweeper = newUsageInflightSweeper()
+
+func newUsageInflightSweeper() *usageInflightSweeper {
+	return &usageInflightSweeper{
+		wakeCh: make(chan struct{}, 1),
+	}
+}
+
+func (sw *usageInflightSweeper) wake() {
+	select {
+	case sw.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (sw *usageInflightSweeper) ensureStartedLocked() bool {
+	if sw.running {
+		return false
+	}
+	sw.running = true
+	go sw.run()
+	return true
+}
+
+func (sw *usageInflightSweeper) register(state *usageInflightWriteState, nextFlushAt time.Time) {
+	sw.mu.Lock()
+	if sw.active == nil {
+		sw.active = make(map[*usageInflightWriteState]struct{})
+	}
+	sw.active[state] = struct{}{}
+	startedNow := sw.ensureStartedLocked()
+	needWake := !startedNow && (sw.scheduledWakeAt.IsZero() || nextFlushAt.Before(sw.scheduledWakeAt))
+	sw.mu.Unlock()
+	if needWake {
+		sw.wake()
+	}
+}
+
+func (sw *usageInflightSweeper) unregister(state *usageInflightWriteState, key service.UsageInflightKey, enqueueDelete bool) {
+	sw.mu.Lock()
+	delete(sw.active, state)
+	becameEmpty := len(sw.active) == 0
+	if becameEmpty {
+		sw.active = nil
+	}
+	dropped := false
+	needWake := becameEmpty
+	if enqueueDelete {
+		dropped = sw.enqueueDeleteLocked(key)
+		startedNow := sw.ensureStartedLocked()
+		needWake = !startedNow
+	}
+	sw.mu.Unlock()
+	if dropped {
+		sw.warnThrottled("delete_queue_full", nil)
+	}
+	if needWake {
+		sw.wake()
+	}
+}
+
+func (sw *usageInflightSweeper) enqueueDeletes(keys []service.UsageInflightKey) {
+	if len(keys) == 0 {
 		return
 	}
-	go func() {
-		defer s.pending.Store(false)
+	sw.mu.Lock()
+	dropped := false
+	for _, key := range keys {
+		if sw.enqueueDeleteLocked(key) {
+			dropped = true
+		}
+	}
+	startedNow := sw.ensureStartedLocked()
+	sw.mu.Unlock()
+	if dropped {
+		sw.warnThrottled("delete_queue_full", nil)
+	}
+	if !startedNow {
+		sw.wake()
+	}
+}
+
+func (sw *usageInflightSweeper) pendingDeleteCountLocked() int {
+	return len(sw.deleteQueue) - sw.deleteHead
+}
+
+func (sw *usageInflightSweeper) enqueueDeleteLocked(key service.UsageInflightKey) bool {
+	if key.UserID <= 0 || key.RequestID == "" {
+		return false
+	}
+	if sw.deleteSet != nil {
+		if _, dup := sw.deleteSet[key]; dup {
+			return false
+		}
+	}
+	if sw.pendingDeleteCountLocked() >= usageInflightDeleteQueueCap {
+		return true
+	}
+	if sw.deleteSet == nil {
+		sw.deleteSet = make(map[service.UsageInflightKey]struct{})
+	}
+	sw.deleteSet[key] = struct{}{}
+	sw.deleteQueue = append(sw.deleteQueue, key)
+	return false
+}
+
+func (sw *usageInflightSweeper) popDeleteBatch(limit int) []service.UsageInflightKey {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	pending := sw.pendingDeleteCountLocked()
+	if pending <= 0 {
+		return nil
+	}
+	n := min(pending, limit)
+	batch := make([]service.UsageInflightKey, n)
+	copy(batch, sw.deleteQueue[sw.deleteHead:sw.deleteHead+n])
+	for _, key := range batch {
+		delete(sw.deleteSet, key)
+	}
+	clear(sw.deleteQueue[sw.deleteHead : sw.deleteHead+n])
+	sw.deleteHead += n
+	if sw.deleteHead >= len(sw.deleteQueue) {
+		sw.deleteQueue = nil
+		sw.deleteHead = 0
+		sw.deleteSet = nil
+	} else if sw.deleteHead >= usageInflightBatchLimit && sw.deleteHead*2 >= len(sw.deleteQueue) {
+		rem := len(sw.deleteQueue) - sw.deleteHead
+		copy(sw.deleteQueue[:rem], sw.deleteQueue[sw.deleteHead:])
+		clear(sw.deleteQueue[rem:])
+		sw.deleteQueue = sw.deleteQueue[:rem]
+		sw.deleteHead = 0
+	}
+	return batch
+}
+
+func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageInflightFlushItem, time.Time, bool) {
+	sw.mu.Lock()
+	sw.scheduledWakeAt = time.Time{}
+	if len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0 {
+		sw.running = false
+		sw.mu.Unlock()
+		return nil, time.Time{}, true
+	}
+	if len(sw.active) == 0 {
+		sw.mu.Unlock()
+		return nil, now, false
+	}
+	states := make([]*usageInflightWriteState, 0, len(sw.active))
+	for s := range sw.active {
+		states = append(states, s)
+	}
+	sw.mu.Unlock()
+
+	var toSave []usageInflightFlushItem
+	var nextWake time.Time
+	hasMore := false
+	for _, s := range states {
 		s.mu.Lock()
-		closed := s.closed || s.gen.Load() != gen
+		if s.closed {
+			s.mu.Unlock()
+			continue
+		}
+		due := (!s.persisted && !now.Before(s.nextFlushAt)) || (s.persisted && (s.dirty || !now.Before(s.nextFlushAt)))
+		if due {
+			if len(toSave) >= usageInflightBatchLimit {
+				hasMore = true
+				s.mu.Unlock()
+				break
+			}
+			s.persisted = true
+			s.dirty = false
+			s.nextFlushAt = now.Add(usageInflightRefreshInterval)
+			snap := s.snapshotLocked()
+			s.mu.Unlock()
+			toSave = append(toSave, usageInflightFlushItem{state: s, snap: snap})
+			continue
+		}
+		if nextWake.IsZero() || s.nextFlushAt.Before(nextWake) {
+			nextWake = s.nextFlushAt
+		}
 		s.mu.Unlock()
-		if closed {
+	}
+	if hasMore {
+		return toSave, now, false
+	}
+	if len(toSave) == 0 && !nextWake.IsZero() {
+		sw.mu.Lock()
+		if sw.pendingDeleteCountLocked() > 0 || len(sw.active) == 0 {
+			sw.mu.Unlock()
+			return nil, now, false
+		}
+		sw.scheduledWakeAt = nextWake
+		sw.mu.Unlock()
+	}
+	return toSave, nextWake, false
+}
+
+func (sw *usageInflightSweeper) run() {
+	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+	}
+	defer stopTimer()
+
+	for {
+		if keys := sw.popDeleteBatch(usageInflightBatchLimit); len(keys) > 0 {
+			if err := service.DeleteUsageInflightBatch(context.Background(), keys); err != nil {
+				sw.warnThrottled("delete_batch", err)
+			}
+			continue
+		}
+
+		toSave, nextWake, shouldExit := sw.collectDueAndCheckExit(time.Now())
+		if shouldExit {
 			return
 		}
-		service.SaveUsageInflight(context.Background(), snap)
-		s.mu.Lock()
-		closed = s.closed || s.gen.Load() != gen
-		s.mu.Unlock()
-		if closed {
-			service.DeleteUsageInflight(context.Background(), snap.UserID, snap.RequestID)
+
+		if len(toSave) > 0 {
+			snaps := make([]service.UsageInflightSnapshot, len(toSave))
+			for i, item := range toSave {
+				snaps[i] = item.snap
+			}
+			if err := service.SaveUsageInflightBatch(context.Background(), snaps); err != nil {
+				sw.warnThrottled("save_batch", err)
+			}
+			// 防幽灵行复活硬红线：SaveBatch 返回后逐条加锁重检 state.closed，
+			// 已关闭者补入删除队列（独立于 closeState 的防双删逻辑）。
+			var closedAfterSave []service.UsageInflightKey
+			for _, item := range toSave {
+				item.state.mu.Lock()
+				closed := item.state.closed
+				item.state.mu.Unlock()
+				if closed {
+					closedAfterSave = append(closedAfterSave, service.UsageInflightKey{
+						UserID:    item.snap.UserID,
+						RequestID: item.snap.RequestID,
+					})
+				}
+			}
+			if len(closedAfterSave) > 0 {
+				sw.enqueueDeletes(closedAfterSave)
+			}
+			continue
 		}
-	}()
+
+		wait := time.Until(nextWake)
+		if wait <= 0 {
+			continue
+		}
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			stopTimer()
+			timer.Reset(wait)
+		}
+		select {
+		case <-timer.C:
+		case <-sw.wakeCh:
+			stopTimer()
+		}
+	}
+}
+
+func (sw *usageInflightSweeper) warnThrottled(op string, err error) {
+	now := time.Now().UnixNano()
+	last := sw.lastWarnAt.Load()
+	if now-last < int64(usageInflightWarnInterval) {
+		return
+	}
+	if !sw.lastWarnAt.CompareAndSwap(last, now) {
+		return
+	}
+	fields := []zap.Field{zap.String("op", op)}
+	if err != nil {
+		fields = append(fields, zap.Error(err))
+	}
+	logger.L().Warn("usage_inflight_sweeper_warning", fields...)
 }
 
 type usageInflightWriter struct {
