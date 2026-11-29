@@ -314,3 +314,149 @@ func TestDashboardAggregationService_TriggerBackfill_TooLarge(t *testing.T) {
 	require.ErrorIs(t, err, ErrDashboardBackfillTooLarge)
 	require.Equal(t, 0, repo.aggregateCalls)
 }
+
+type boundedDashboardAggregationRepoTestStub struct {
+	*dashboardAggregationRepoTestStub
+	aggCalls            int
+	usageBoundedCalls   int
+	dedupBoundedCalls   int
+	usageMaxBatchesSeen []int
+	dedupMaxBatchesSeen []int
+	usageMoreByCall     []bool
+	dedupMoreByCall     []bool
+	usageBoundedErr     error
+	dedupBoundedErr     error
+}
+
+func (s *boundedDashboardAggregationRepoTestStub) CleanupAggregates(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
+	s.aggCalls++
+	return s.dashboardAggregationRepoTestStub.CleanupAggregates(ctx, hourlyCutoff, dailyCutoff)
+}
+
+func (s *boundedDashboardAggregationRepoTestStub) CleanupUsageLogsBounded(_ context.Context, _ time.Time, maxBatches int) (bool, error) {
+	s.usageBoundedCalls++
+	s.usageMaxBatchesSeen = append(s.usageMaxBatchesSeen, maxBatches)
+	if s.usageBoundedErr != nil {
+		return true, s.usageBoundedErr
+	}
+	idx := s.usageBoundedCalls - 1
+	if idx < len(s.usageMoreByCall) {
+		return s.usageMoreByCall[idx], nil
+	}
+	return false, nil
+}
+
+func (s *boundedDashboardAggregationRepoTestStub) CleanupUsageBillingDedupBounded(_ context.Context, _ time.Time, maxBatches int) (bool, error) {
+	s.dedupBoundedCalls++
+	s.dedupMaxBatchesSeen = append(s.dedupMaxBatchesSeen, maxBatches)
+	if s.dedupBoundedErr != nil {
+		return true, s.dedupBoundedErr
+	}
+	idx := s.dedupBoundedCalls - 1
+	if idx < len(s.dedupMoreByCall) {
+		return s.dedupMoreByCall[idx], nil
+	}
+	return false, nil
+}
+
+func TestDashboardAggregationService_CleanupRetentionBacklogDoesNotSleepSixHours(t *testing.T) {
+	repo := &boundedDashboardAggregationRepoTestStub{
+		dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{},
+		usageMoreByCall:                  []bool{false, false},
+		dedupMoreByCall:                  []bool{true, true, false, false},
+	}
+	svc := &DashboardAggregationService{
+		repo: repo,
+		cfg: config.DashboardAggregationConfig{
+			Retention: config.DashboardAggregationRetentionConfig{
+				UsageLogsDays:         1,
+				UsageBillingDedupDays: 2,
+				HourlyDays:            1,
+				DailyDays:             1,
+			},
+		},
+	}
+
+	t0 := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+
+	// Tick 1 (t=0): aggregates & usage_logs drain and enter 6h cooldown; dedup has backlog (more=true).
+	svc.maybeCleanupRetention(context.Background(), t0)
+	require.Equal(t, 1, repo.aggCalls)
+	require.Equal(t, 1, repo.usageBoundedCalls)
+	require.Equal(t, 1, repo.dedupBoundedCalls)
+	require.Equal(t, []int{defaultDashboardRetentionMaxBatches}, repo.dedupMaxBatchesSeen)
+	require.Nil(t, svc.lastRetentionCleanup.Load(), "must not mark whole retention cooled while dedup still has backlog")
+
+	// Tick 2 (t=+1m): dedup continues draining on next 1m tick; aggregates & usage_logs are NOT re-triggered.
+	svc.maybeCleanupRetention(context.Background(), t0.Add(time.Minute))
+	require.Equal(t, 1, repo.aggCalls)
+	require.Equal(t, 1, repo.usageBoundedCalls)
+	require.Equal(t, 2, repo.dedupBoundedCalls)
+	require.Nil(t, svc.lastRetentionCleanup.Load())
+
+	// Tick 3 (t=+2m): dedup finally drains (more=false) and now enters its 6h cooldown.
+	svc.maybeCleanupRetention(context.Background(), t0.Add(2*time.Minute))
+	require.Equal(t, 1, repo.aggCalls)
+	require.Equal(t, 1, repo.usageBoundedCalls)
+	require.Equal(t, 3, repo.dedupBoundedCalls)
+	require.NotNil(t, svc.lastRetentionCleanup.Load())
+
+	// Tick 4 (t=+3m): all three items are drained and in cooldown — nothing runs.
+	svc.maybeCleanupRetention(context.Background(), t0.Add(3*time.Minute))
+	require.Equal(t, 1, repo.aggCalls)
+	require.Equal(t, 1, repo.usageBoundedCalls)
+	require.Equal(t, 3, repo.dedupBoundedCalls)
+
+	// Tick 5 (t=+6h): aggregates & usage_logs cooldown expired, while dedup (drained at +2m) stays in cooldown.
+	svc.maybeCleanupRetention(context.Background(), t0.Add(dashboardAggregationRetentionInterval))
+	require.Equal(t, 2, repo.aggCalls)
+	require.Equal(t, 2, repo.usageBoundedCalls)
+	require.Equal(t, 3, repo.dedupBoundedCalls)
+
+	// Tick 6 (t=+6h2m): dedup's own 6h cooldown expires; aggregates & usage_logs stay in cooldown.
+	svc.maybeCleanupRetention(context.Background(), t0.Add(dashboardAggregationRetentionInterval+2*time.Minute))
+	require.Equal(t, 2, repo.aggCalls)
+	require.Equal(t, 2, repo.usageBoundedCalls)
+	require.Equal(t, 4, repo.dedupBoundedCalls)
+}
+
+func TestDashboardAggregationService_CleanupUsageLogsBacklogDecoupledFromOtherItems(t *testing.T) {
+	repo := &boundedDashboardAggregationRepoTestStub{
+		dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{},
+		usageMoreByCall:                  []bool{true, false},
+		dedupMoreByCall:                  []bool{false},
+	}
+	svc := &DashboardAggregationService{
+		repo: repo,
+		cfg: config.DashboardAggregationConfig{
+			Retention: config.DashboardAggregationRetentionConfig{
+				UsageLogsDays:         1,
+				UsageBillingDedupDays: 2,
+				HourlyDays:            1,
+				DailyDays:             1,
+			},
+		},
+	}
+
+	t0 := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+
+	svc.maybeCleanupRetention(context.Background(), t0)
+	require.Equal(t, 1, repo.aggCalls)
+	require.Equal(t, 1, repo.usageBoundedCalls)
+	require.Equal(t, 1, repo.dedupBoundedCalls)
+	require.Equal(t, []int{defaultDashboardRetentionMaxBatches}, repo.usageMaxBatchesSeen)
+	require.Nil(t, svc.lastRetentionCleanup.Load())
+
+	// Next 1m tick only continues draining usage_logs.
+	svc.maybeCleanupRetention(context.Background(), t0.Add(time.Minute))
+	require.Equal(t, 1, repo.aggCalls)
+	require.Equal(t, 2, repo.usageBoundedCalls)
+	require.Equal(t, 1, repo.dedupBoundedCalls)
+	require.NotNil(t, svc.lastRetentionCleanup.Load())
+
+	// After draining, usage_logs enters 6h cooldown too.
+	svc.maybeCleanupRetention(context.Background(), t0.Add(2*time.Minute))
+	require.Equal(t, 1, repo.aggCalls)
+	require.Equal(t, 2, repo.usageBoundedCalls)
+	require.Equal(t, 1, repo.dedupBoundedCalls)
+}

@@ -19,6 +19,9 @@ const (
 	// Allow a 5-minute group-rollup statement plus lock/transaction overhead.
 	defaultDashboardGroupUsageSyncTimeout = 6 * time.Minute
 	dashboardAggregationRetentionInterval = 6 * time.Hour
+	// 每轮 1m 调度最多执行 2 批 × 10,000 行 = 20,000 行有界清理（日产能 2,880 万行 ≥ 3× 日增 960 万行），
+	// 单轮耗时可控且平滑分散 IOPS；未排空时不进入 6h 冷却，下个 1m tick 继续平滑推进。
+	defaultDashboardRetentionMaxBatches = 2
 
 	// 迟到行自愈：每小时把最近 3 小时重新聚合一遍。
 	//
@@ -71,14 +74,24 @@ type DashboardAggregationRepository interface {
 	EnsureUsageLogsPartitions(ctx context.Context, now time.Time) error
 }
 
+// boundedRetentionCleanupRepository 是 DashboardAggregationRepository 的可选扩展接口，
+// 支持按有界批数执行过期清理并返回是否仍有剩余积压，避免单轮长事务与 6h 冷却卡住积压排空。
+type boundedRetentionCleanupRepository interface {
+	CleanupUsageLogsBounded(ctx context.Context, cutoff time.Time, maxBatches int) (moreRemaining bool, err error)
+	CleanupUsageBillingDedupBounded(ctx context.Context, cutoff time.Time, maxBatches int) (moreRemaining bool, err error)
+}
+
 // DashboardAggregationService 负责定时聚合与回填。
 type DashboardAggregationService struct {
-	repo                 DashboardAggregationRepository
-	timingWheel          *TimingWheelService
-	cfg                  config.DashboardAggregationConfig
-	running              int32
-	lastRetentionCleanup atomic.Value // time.Time
-	lastSelfHeal         atomic.Value // time.Time，最近一次自愈开始的时间（成功或失败都记）
+	repo                         DashboardAggregationRepository
+	timingWheel                  *TimingWheelService
+	cfg                          config.DashboardAggregationConfig
+	running                      int32
+	lastRetentionCleanup         atomic.Value // time.Time（三项全部排空后的最早完成时间，兼容旧观测）
+	lastAggregatesCleanup        atomic.Value // time.Time
+	lastUsageLogsCleanup         atomic.Value // time.Time
+	lastUsageBillingDedupCleanup atomic.Value // time.Time
+	lastSelfHeal                 atomic.Value // time.Time，最近一次自愈开始的时间（成功或失败都记）
 
 	lockCache  LeaderLockCache
 	db         *sql.DB
@@ -516,10 +529,34 @@ func (s *DashboardAggregationService) aggregateRange(ctx context.Context, start,
 	return s.repo.AggregateRange(ctx, start, end)
 }
 
+func loadRetentionCleanupTime(slot *atomic.Value) (time.Time, bool) {
+	if slot == nil {
+		return time.Time{}, false
+	}
+	lastAny := slot.Load()
+	if lastAny == nil {
+		return time.Time{}, false
+	}
+	last, ok := lastAny.(time.Time)
+	return last, ok && !last.IsZero()
+}
+
+func retentionCleanupInCooldown(slot *atomic.Value, now time.Time) (time.Time, bool) {
+	last, ok := loadRetentionCleanupTime(slot)
+	if !ok {
+		return time.Time{}, false
+	}
+	return last, now.Sub(last) < dashboardAggregationRetentionInterval
+}
+
 func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context, now time.Time) {
-	lastAny := s.lastRetentionCleanup.Load()
-	if lastAny != nil {
-		if last, ok := lastAny.(time.Time); ok && now.Sub(last) < dashboardAggregationRetentionInterval {
+	aggAt, aggCooling := retentionCleanupInCooldown(&s.lastAggregatesCleanup, now)
+	usageAt, usageCooling := retentionCleanupInCooldown(&s.lastUsageLogsCleanup, now)
+	dedupAt, dedupCooling := retentionCleanupInCooldown(&s.lastUsageBillingDedupCleanup, now)
+
+	// 兼容直接预设 lastRetentionCleanup 的旧调用方：仅当分项水位均为空时退回整组冷却判定。
+	if aggAt.IsZero() && usageAt.IsZero() && dedupAt.IsZero() {
+		if _, allCooling := retentionCleanupInCooldown(&s.lastRetentionCleanup, now); allCooling {
 			return
 		}
 	}
@@ -529,20 +566,62 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 	usageCutoff := now.AddDate(0, 0, -s.cfg.Retention.UsageLogsDays)
 	dedupCutoff := now.AddDate(0, 0, -s.cfg.Retention.UsageBillingDedupDays)
 
-	aggErr := s.repo.CleanupAggregates(ctx, hourlyCutoff, dailyCutoff)
-	if aggErr != nil {
-		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 聚合保留清理失败: %v", aggErr)
+	boundedRepo, hasBounded := s.repo.(boundedRetentionCleanupRepository)
+
+	if !aggCooling {
+		if aggErr := s.repo.CleanupAggregates(ctx, hourlyCutoff, dailyCutoff); aggErr != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 聚合保留清理失败: %v", aggErr)
+		} else {
+			s.lastAggregatesCleanup.Store(now)
+			aggAt, aggCooling = now, true
+		}
 	}
-	usageErr := s.repo.CleanupUsageLogs(ctx, usageCutoff)
-	if usageErr != nil {
-		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_logs 保留清理失败: %v", usageErr)
+
+	if !usageCooling {
+		var (
+			usageMore bool
+			usageErr  error
+		)
+		if hasBounded {
+			usageMore, usageErr = boundedRepo.CleanupUsageLogsBounded(ctx, usageCutoff, defaultDashboardRetentionMaxBatches)
+		} else {
+			usageErr = s.repo.CleanupUsageLogs(ctx, usageCutoff)
+		}
+		if usageErr != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_logs 保留清理失败: %v", usageErr)
+		} else if !usageMore {
+			s.lastUsageLogsCleanup.Store(now)
+			usageAt, usageCooling = now, true
+		}
 	}
-	dedupErr := s.repo.CleanupUsageBillingDedup(ctx, dedupCutoff)
-	if dedupErr != nil {
-		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_billing_dedup 保留清理失败: %v", dedupErr)
+
+	if !dedupCooling {
+		var (
+			dedupMore bool
+			dedupErr  error
+		)
+		if hasBounded {
+			dedupMore, dedupErr = boundedRepo.CleanupUsageBillingDedupBounded(ctx, dedupCutoff, defaultDashboardRetentionMaxBatches)
+		} else {
+			dedupErr = s.repo.CleanupUsageBillingDedup(ctx, dedupCutoff)
+		}
+		if dedupErr != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_billing_dedup 保留清理失败: %v", dedupErr)
+		} else if !dedupMore {
+			s.lastUsageBillingDedupCleanup.Store(now)
+			dedupAt, dedupCooling = now, true
+		}
 	}
-	if aggErr == nil && usageErr == nil && dedupErr == nil {
-		s.lastRetentionCleanup.Store(now)
+
+	if aggCooling && usageCooling && dedupCooling {
+		earliest := aggAt
+		if usageAt.Before(earliest) {
+			earliest = usageAt
+		}
+		if dedupAt.Before(earliest) {
+			earliest = dedupAt
+		}
+		s.lastRetentionCleanup.Store(earliest)
 	}
 }
 

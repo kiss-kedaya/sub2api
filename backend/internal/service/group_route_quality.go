@@ -16,6 +16,7 @@ const (
 	groupRouteQualityNeutralScore = 0.5
 	groupRouteQualityTTL          = 2 * time.Minute
 	groupRouteQualityWindow       = time.Hour
+	groupRouteQualityBucket       = 5 * time.Minute
 	groupRouteQualityMinSamples   = int64(20)
 	groupRouteQualityTTFTTargetMs = 5000.0
 )
@@ -167,36 +168,45 @@ func (c *GroupRouteQualityCache) ensureAsync(ctx context.Context) {
 	go func() { _ = c.Refresh(fetchCtx) }()
 }
 
-// channelMonitorRouteQualitySource adapts the channel-monitor matrix into the
-// cache's snapshot type.
+// channelMonitorRouteQualitySource adapts the channel-monitor quality rows into
+// the cache's snapshot type.
 type channelMonitorRouteQualitySource struct {
 	monitor *ChannelMonitorV2Service
+	now     func() time.Time
 }
 
 func NewChannelMonitorRouteQualitySource(monitor *ChannelMonitorV2Service) GroupRouteQualitySource {
-	return &channelMonitorRouteQualitySource{monitor: monitor}
+	return &channelMonitorRouteQualitySource{monitor: monitor, now: time.Now}
+}
+
+func (s *channelMonitorRouteQualitySource) clock() time.Time {
+	if s != nil && s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (s *channelMonitorRouteQualitySource) Snapshot(ctx context.Context) (map[int64]GroupRouteQualitySnapshot, error) {
 	if s == nil || s.monitor == nil {
 		return map[int64]GroupRouteQualitySnapshot{}, nil
 	}
-	now := time.Now()
+	// Align the 1h window to whole 5m rollup buckets (including the active live bucket),
+	// matching ParseFilter semantics so rollup queries stay boundary-aligned.
+	end := s.clock().Truncate(groupRouteQualityBucket).Add(groupRouteQualityBucket)
 	filter := ChannelMonitorV2Filter{
-		Start:  now.Add(-groupRouteQualityWindow),
-		End:    now,
-		Bucket: 5 * time.Minute,
+		Start:  end.Add(-groupRouteQualityWindow),
+		End:    end,
+		Bucket: groupRouteQualityBucket,
 	}
-	// One query at group x model granularity; the group-wide numbers are derived
-	// from the same rows, so this costs the same as the group-only query did.
-	matrix, err := s.monitor.Matrix(ctx, filter, ChannelMonitorV2GroupByPlatformGroupModel, true)
+	// Lightweight unbucketed, TTFT-only group x model query: avoids 12 buckets x 2 metrics (24x).
+	rows, err := s.monitor.RouteQualityRows(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
-	if matrix == nil {
+	if len(rows) == 0 {
 		return map[int64]GroupRouteQualitySnapshot{}, nil
 	}
-	return aggregateRouteQualityRows(matrix.Items), nil
+	return aggregateRouteQualityRows(rows), nil
 }
 
 // aggregateRouteQualityRows turns group x model monitor rows into per-group

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -323,7 +326,7 @@ type ChannelMonitorV2Repository interface {
 	// GetErrors loads category rates. When includeAdmin is false, implementations
 	// must omit error Details (no ops_error_logs sample scan) for privacy.
 	GetErrors(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config, includeAdmin bool) (*ChannelMonitorV2List[ChannelMonitorV2ErrorRow], error)
-	GetUsers(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config, includeAdmin bool) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], error)
+	GetUsers(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config, viewerID int64, includeAdmin bool) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], error)
 	// GetAggregationWatermark loads durable backfill / coverage cursors for the
 	// passive aggregator (and bootstrap progress). Missing row → zero value, nil error.
 	GetAggregationWatermark(ctx context.Context) (*ChannelMonitorV2AggregationWatermark, error)
@@ -413,15 +416,113 @@ func ChannelMonitorV2BootstrapProgress(now, coveredFrom time.Time, hasData bool)
 	}
 }
 
+const (
+	channelMonitorV2ReadCacheTTL         = 20 * time.Second
+	channelMonitorV2ReadCacheMaxEntries  = 512
+	channelMonitorV2ReadCacheLoadTimeout = 30 * time.Second
+)
+
+// channelMonitorV2RouteQualityRepository 是 ChannelMonitorV2Repository 的可选轻量化扩展接口：
+// 供智能路由质量缓存直接读取无分桶且仅含 ttft 的分组×模型汇总行，避免拉取分桶矩阵与 duration 直方图。
+type channelMonitorV2RouteQualityRepository interface {
+	GetRouteQualityRows(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config) ([]ChannelMonitorV2MatrixRow, error)
+}
+
+type channelMonitorV2CacheEntry struct {
+	value     any
+	expiresAt time.Time
+}
+
+type channelMonitorV2ReadCache struct {
+	mu      sync.RWMutex
+	entries map[string]channelMonitorV2CacheEntry
+	sf      singleflight.Group
+}
+
+func (c *channelMonitorV2ReadCache) get(key string, now time.Time) (any, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.value, true
+}
+
+func (c *channelMonitorV2ReadCache) set(key string, value any, now time.Time, ttl time.Duration) {
+	expiresAt := now.Add(ttl)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]channelMonitorV2CacheEntry, 32)
+	}
+	if len(c.entries) >= channelMonitorV2ReadCacheMaxEntries {
+		if _, exists := c.entries[key]; !exists {
+			for k, e := range c.entries {
+				if !now.Before(e.expiresAt) {
+					delete(c.entries, k)
+				}
+			}
+			if len(c.entries) >= channelMonitorV2ReadCacheMaxEntries {
+				var oldestKey string
+				var oldestExp time.Time
+				for k, e := range c.entries {
+					if oldestKey == "" || e.expiresAt.Before(oldestExp) {
+						oldestKey = k
+						oldestExp = e.expiresAt
+					}
+				}
+				if oldestKey != "" {
+					delete(c.entries, oldestKey)
+				}
+			}
+		}
+	}
+	c.entries[key] = channelMonitorV2CacheEntry{value: value, expiresAt: expiresAt}
+}
+
+func (c *channelMonitorV2ReadCache) clear() {
+	c.mu.Lock()
+	c.entries = nil
+	c.mu.Unlock()
+}
+
 type ChannelMonitorV2Service struct {
-	repo     ChannelMonitorV2Repository
-	settings channelMonitorRuntimeReader
-	quality  *GroupQualityCheckService
-	now      func() time.Time
+	repo          ChannelMonitorV2Repository
+	settings      channelMonitorRuntimeReader
+	quality       *GroupQualityCheckService
+	now           func() time.Time
+	readCache     channelMonitorV2ReadCache
+	userReadCache channelMonitorV2ReadCache
+	readCacheTTL  time.Duration
 }
 
 func NewChannelMonitorV2Service(repo ChannelMonitorV2Repository) *ChannelMonitorV2Service {
-	return &ChannelMonitorV2Service{repo: repo, now: func() time.Time { return time.Now().UTC() }}
+	return &ChannelMonitorV2Service{
+		repo:         repo,
+		now:          func() time.Time { return time.Now().UTC() },
+		readCacheTTL: channelMonitorV2ReadCacheTTL,
+	}
+}
+
+func (s *ChannelMonitorV2Service) clock() time.Time {
+	if s != nil && s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *ChannelMonitorV2Service) cacheTTL() time.Duration {
+	if s == nil {
+		return 0
+	}
+	if s.readCacheTTL < 0 {
+		return 0
+	}
+	if s.readCacheTTL == 0 {
+		return channelMonitorV2ReadCacheTTL
+	}
+	return s.readCacheTTL
 }
 
 // SetRuntimeReader wires optional settings for privacy flags (hide throughput).
@@ -491,7 +592,12 @@ func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelM
 		return nil, err
 	}
 	cfg.UpdatedBy = &actorID
-	return s.repo.UpdateConfig(ctx, cfg, expectedVersion)
+	updated, err := s.repo.UpdateConfig(ctx, cfg, expectedVersion)
+	if err == nil {
+		s.readCache.clear()
+		s.userReadCache.clear()
+	}
+	return updated, err
 }
 
 func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, models []string, groupIDs []int64) (ChannelMonitorV2Filter, error) {
@@ -528,7 +634,10 @@ func (s *ChannelMonitorV2Service) Dimensions(ctx context.Context, filter Channel
 	if err != nil {
 		return nil, err
 	}
-	dims, err := s.repo.GetDimensions(ctx, filter, *cfg)
+	key := buildChannelMonitorV2DimensionsCacheKey(filter, *cfg)
+	dims, err := channelMonitorV2LoadCached(ctx, s, key, cloneChannelMonitorV2Dimensions, func(loadCtx context.Context) (*ChannelMonitorV2Dimensions, error) {
+		return s.repo.GetDimensions(loadCtx, filter, *cfg)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +652,10 @@ func (s *ChannelMonitorV2Service) Snapshot(ctx context.Context, filter ChannelMo
 	if err != nil {
 		return nil, err
 	}
-	snap, err := s.repo.GetSnapshot(ctx, filter, *cfg, admin)
+	key := buildChannelMonitorV2CacheKey("snapshot", admin, filter, *cfg, "", 0)
+	snap, err := channelMonitorV2LoadCached(ctx, s, key, cloneChannelMonitorV2Snapshot, func(loadCtx context.Context) (*ChannelMonitorV2Snapshot, error) {
+		return s.repo.GetSnapshot(loadCtx, filter, *cfg, admin)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -558,7 +670,10 @@ func (s *ChannelMonitorV2Service) Models(ctx context.Context, filter ChannelMoni
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.repo.GetModels(ctx, filter, *cfg, admin)
+	key := buildChannelMonitorV2CacheKey("models", admin, filter, *cfg, "", 0)
+	list, err := channelMonitorV2LoadCached(ctx, s, key, cloneChannelMonitorV2ModelList, func(loadCtx context.Context) (*ChannelMonitorV2List[ChannelMonitorV2ModelRow], error) {
+		return s.repo.GetModels(loadCtx, filter, *cfg, admin)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +694,15 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 	if err != nil {
 		return nil, err
 	}
-	matrix, err := s.repo.GetMatrix(ctx, filter, *cfg, groupBy, admin)
+	key := buildChannelMonitorV2CacheKey("matrix", admin, filter, *cfg, groupBy, 0)
+	matrix, err := channelMonitorV2LoadCachedFrom(ctx, s, &s.readCache, key, cloneChannelMonitorV2Matrix, func(loadCtx context.Context) (*ChannelMonitorV2Matrix, bool, error) {
+		loaded, loadErr := s.repo.GetMatrix(loadCtx, filter, *cfg, groupBy, admin)
+		if loadErr != nil {
+			return nil, false, loadErr
+		}
+		qualityOK := s.attachQualityBuckets(loadCtx, loaded, filter)
+		return loaded, qualityOK, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -592,17 +715,37 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 			}
 		}
 	}
-	s.attachQualityBuckets(ctx, matrix, filter)
 	return matrix, nil
+}
+
+// RouteQualityRows loads unbucketed group x model quality metrics (TTFT-only)
+// for smart-routing snapshots, avoiding per-bucket matrix + duration histogram work.
+func (s *ChannelMonitorV2Service) RouteQualityRows(ctx context.Context, filter ChannelMonitorV2Filter) ([]ChannelMonitorV2MatrixRow, error) {
+	cfg, err := s.getEnabledConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if lightRepo, ok := s.repo.(channelMonitorV2RouteQualityRepository); ok {
+		return lightRepo.GetRouteQualityRows(ctx, filter, *cfg)
+	}
+	matrix, err := s.Matrix(ctx, filter, ChannelMonitorV2GroupByPlatformGroupModel, true)
+	if err != nil {
+		return nil, err
+	}
+	if matrix == nil {
+		return []ChannelMonitorV2MatrixRow{}, nil
+	}
+	return matrix.Items, nil
 }
 
 // attachQualityBuckets decorates group-scoped matrix rows with each group's
 // degradation history. The probes come from the group accounts' scheduled test
 // plans, so this is a read-only join; groups without detection enabled get no
-// buckets and the UI omits the strip.
-func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matrix *ChannelMonitorV2Matrix, filter ChannelMonitorV2Filter) {
+// buckets and the UI omits the strip. Returns false when the probe lookup failed
+// so callers can degrade gracefully without caching an incomplete matrix.
+func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matrix *ChannelMonitorV2Matrix, filter ChannelMonitorV2Filter) bool {
 	if s == nil || s.quality == nil || matrix == nil || len(matrix.Items) == 0 || filter.Bucket <= 0 {
-		return
+		return true
 	}
 	groupIDs := make([]int64, 0, len(matrix.Items))
 	for i := range matrix.Items {
@@ -611,12 +754,12 @@ func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matr
 		}
 	}
 	if len(groupIDs) == 0 {
-		return
+		return true
 	}
 	series, err := s.quality.ListGroupSeries(ctx, groupIDs, filter.Start, int64(filter.Bucket.Seconds()))
 	if err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] quality buckets load failed: %v", err)
-		return
+		return false
 	}
 	for i := range matrix.Items {
 		id := matrix.Items[i].GroupID
@@ -637,6 +780,7 @@ func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matr
 		}
 		matrix.Items[i].QualityBuckets = buckets
 	}
+	return true
 }
 
 func ParseChannelMonitorV2GroupBy(value string) (ChannelMonitorV2GroupBy, error) {
@@ -672,7 +816,10 @@ func (s *ChannelMonitorV2Service) ErrorsForViewer(ctx context.Context, filter Ch
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.repo.GetErrors(ctx, filter, *cfg, admin)
+	key := buildChannelMonitorV2CacheKey("errors", admin, filter, *cfg, "", 0)
+	list, err := channelMonitorV2LoadCached(ctx, s, key, cloneChannelMonitorV2ErrorList, func(loadCtx context.Context) (*ChannelMonitorV2List[ChannelMonitorV2ErrorRow], error) {
+		return s.repo.GetErrors(loadCtx, filter, *cfg, admin)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -765,37 +912,23 @@ func (s *ChannelMonitorV2Service) Users(ctx context.Context, filter ChannelMonit
 	if s.hideUserRankingForViewer(ctx, admin) {
 		return &ChannelMonitorV2List[ChannelMonitorV2UserRow]{Items: []ChannelMonitorV2UserRow{}}, nil
 	}
-	result, err := s.repo.GetUsers(ctx, filter, *cfg, admin)
+	key := buildChannelMonitorV2CacheKey("users", admin, filter, *cfg, "", viewerID)
+	result, err := channelMonitorV2LoadCachedFrom(ctx, s, &s.userReadCache, key, cloneChannelMonitorV2UserList, func(loadCtx context.Context) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], bool, error) {
+		loaded, loadErr := s.repo.GetUsers(loadCtx, filter, *cfg, viewerID, admin)
+		if loadErr != nil {
+			return nil, false, loadErr
+		}
+		// Compute global ranks, append missing viewer row, and trim to Top 10 + self
+		// BEFORE storing in the per-viewer cache so cached entries stay bounded (<=11 rows)
+		// and preserve true global rank on cache hits.
+		return trimChannelMonitorV2UsersForViewer(loaded, viewerID), true, nil
+	})
 	if err != nil {
 		return nil, err
 	}
 	if result == nil {
 		result = &ChannelMonitorV2List[ChannelMonitorV2UserRow]{}
 	}
-	selfIndex := -1
-	for i := range result.Items {
-		result.Items[i].Rank = i + 1
-		if result.Items[i].UserID != nil && *result.Items[i].UserID == viewerID {
-			selfIndex = i
-			result.Items[i].IsSelf = true
-		}
-	}
-	// Viewer with no traffic in this window is still shown (and highlighted) so
-	// ranking always answers "where am I?" — not only when already in the top list.
-	if selfIndex < 0 && viewerID > 0 {
-		id := viewerID
-		selfRow := ChannelMonitorV2UserRow{
-			UserID:       &id,
-			Rank:         0, // unranked / no traffic in window
-			IsSelf:       true,
-			CanDrilldown: true,
-			DisplayLabel: "Me",
-			Metrics:      ChannelMonitorV2Metric{},
-		}
-		result.Items = append(result.Items, selfRow)
-		selfIndex = len(result.Items) - 1
-	}
-	result.Items = channelMonitorV2TopUsersWithSelf(result.Items, selfIndex, 10)
 	hideTP := s.hideThroughputForViewer(ctx, admin)
 	if admin {
 		// Keep identity for admin; still mark self for UI highlight.
@@ -829,6 +962,51 @@ func (s *ChannelMonitorV2Service) Users(ctx context.Context, filter ChannelMonit
 		row.DisplayLabel = fmt.Sprintf("Other user #%d", i+1)
 	}
 	return result, nil
+}
+
+func trimChannelMonitorV2UsersForViewer(raw *ChannelMonitorV2List[ChannelMonitorV2UserRow], viewerID int64) *ChannelMonitorV2List[ChannelMonitorV2UserRow] {
+	if raw == nil {
+		raw = &ChannelMonitorV2List[ChannelMonitorV2UserRow]{}
+	}
+	const topLimit = 10
+	selfIndex := -1
+	for i := range raw.Items {
+		if raw.Items[i].UserID != nil && *raw.Items[i].UserID == viewerID {
+			selfIndex = i
+			break
+		}
+	}
+	selected := channelMonitorV2TopUsersWithSelf(raw.Items, selfIndex, topLimit)
+	items := make([]ChannelMonitorV2UserRow, 0, len(selected)+1)
+	for i := range selected {
+		row := cloneChannelMonitorV2UserRow(selected[i])
+		if i < topLimit {
+			row.Rank = i + 1
+		} else {
+			row.Rank = selfIndex + 1
+		}
+		if row.UserID != nil && *row.UserID == viewerID {
+			row.IsSelf = true
+		}
+		items = append(items, row)
+	}
+	if selfIndex < 0 && viewerID > 0 {
+		// Viewer with no traffic in this window is still shown (and highlighted) so
+		// ranking always answers "where am I?" — not only when already in the top list.
+		id := viewerID
+		items = append(items, ChannelMonitorV2UserRow{
+			UserID:       &id,
+			Rank:         0, // unranked / no traffic in window
+			IsSelf:       true,
+			CanDrilldown: true,
+			DisplayLabel: "Me",
+			Metrics:      ChannelMonitorV2Metric{},
+		})
+	}
+	return &ChannelMonitorV2List[ChannelMonitorV2UserRow]{
+		Coverage: cloneChannelMonitorV2Coverage(raw.Coverage),
+		Items:    items,
+	}
 }
 
 func channelMonitorV2TopUsersWithSelf(items []ChannelMonitorV2UserRow, selfIndex int, limit int) []ChannelMonitorV2UserRow {
@@ -1261,4 +1439,430 @@ func (s *ChannelMonitorV2Service) QualityArtwork(ctx context.Context, groupID, r
 		return "", errors.New("quality check service unavailable")
 	}
 	return s.quality.GetGroupEventArtwork(ctx, groupID, resultID)
+}
+
+func channelMonitorV2LoadCached[T any](
+	ctx context.Context,
+	s *ChannelMonitorV2Service,
+	key string,
+	cloneFn func(T) T,
+	loadFn func(context.Context) (T, error),
+) (T, error) {
+	return channelMonitorV2LoadCachedFrom(ctx, s, &s.readCache, key, cloneFn, func(loadCtx context.Context) (T, bool, error) {
+		val, err := loadFn(loadCtx)
+		return val, err == nil, err
+	})
+}
+
+func channelMonitorV2LoadCachedFrom[T any](
+	ctx context.Context,
+	s *ChannelMonitorV2Service,
+	cache *channelMonitorV2ReadCache,
+	key string,
+	cloneFn func(T) T,
+	loadFn func(context.Context) (T, bool, error),
+) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	ttl := s.cacheTTL()
+	if ttl <= 0 || cache == nil {
+		val, _, err := loadFn(ctx)
+		return val, err
+	}
+	if cached, ok := cache.get(key, s.clock()); ok {
+		if val, ok := cached.(T); ok {
+			return cloneFn(val), nil
+		}
+	}
+	ch := cache.sf.DoChan(key, func() (any, error) {
+		if cached, ok := cache.get(key, s.clock()); ok {
+			if val, ok := cached.(T); ok {
+				return cloneFn(val), nil
+			}
+		}
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelMonitorV2ReadCacheLoadTimeout)
+		defer cancel()
+		val, cacheable, err := loadFn(loadCtx)
+		if err != nil {
+			return nil, err
+		}
+		if cacheable {
+			// 缓存内始终存放深拷贝副本，确保后续原地脱敏/分站改名绝不污染缓存。
+			cache.set(key, cloneFn(val), s.clock(), ttl)
+		}
+		return val, nil
+	})
+	select {
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return zero, res.Err
+		}
+		val, ok := res.Val.(T)
+		if !ok {
+			return zero, nil
+		}
+		if res.Shared {
+			return cloneFn(val), nil
+		}
+		return val, nil
+	}
+}
+
+// buildChannelMonitorV2DimensionsCacheKey mirrors repo.GetDimensions scope semantics:
+//  1. When RestrictGroups is set and the full picker intersection is empty, GetDimensions
+//     short-circuits to an empty catalog -> keep a dedicated empty-scope key.
+//  2. Otherwise GetDimensions clears multi-select picker filters (Platforms/GroupIDs/Models)
+//     and queries by (RestrictGroups, AllowedGroupIDs ∩ cfg.GroupIDs), so the cache key MUST
+//     reflect the viewer's allowed scope rather than the picker intersection (preventing
+//     cross-viewer private group leakage when two restricted viewers share a picker selection).
+func buildChannelMonitorV2DimensionsCacheKey(filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config) string {
+	if filter.RestrictGroups {
+		if _, restrictedEmpty := channelMonitorV2CanonicalScopedGroups(filter, cfg); restrictedEmpty {
+			emptyFilter := ChannelMonitorV2Filter{
+				RestrictGroups: true,
+				Start:          filter.Start,
+				End:            filter.End,
+				Bucket:         filter.Bucket,
+			}
+			return buildChannelMonitorV2CacheKey("dimensions", false, emptyFilter, cfg, "", 0)
+		}
+	}
+	catalogFilter := ChannelMonitorV2Filter{
+		RestrictGroups:  filter.RestrictGroups,
+		AllowedGroupIDs: filter.AllowedGroupIDs,
+		Start:           filter.Start,
+		End:             filter.End,
+		Bucket:          filter.Bucket,
+	}
+	return buildChannelMonitorV2CacheKey("dimensions", false, catalogFilter, cfg, "", 0)
+}
+
+func intersectSortedInt64(a, b []int64) []int64 {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, min(len(a), len(b)))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i] < b[j]:
+			i++
+		case a[i] > b[j]:
+			j++
+		default:
+			out = append(out, a[i])
+			i++
+			j++
+		}
+	}
+	return out
+}
+
+func channelMonitorV2CanonicalScopedGroups(filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config) ([]int64, bool) {
+	groups := normalizeInt64Set(cfg.GroupIDs)
+	if filter.RestrictGroups {
+		allowed := normalizeInt64Set(filter.AllowedGroupIDs)
+		if len(groups) > 0 {
+			groups = intersectSortedInt64(groups, allowed)
+		} else {
+			groups = allowed
+		}
+		if len(groups) == 0 {
+			return nil, true
+		}
+	}
+	if len(filter.GroupIDs) > 0 {
+		requested := normalizeInt64Set(filter.GroupIDs)
+		if len(groups) > 0 {
+			groups = intersectSortedInt64(groups, requested)
+		} else {
+			groups = requested
+		}
+		if len(groups) == 0 {
+			return nil, true
+		}
+	}
+	return groups, false
+}
+
+func buildChannelMonitorV2CacheKey(
+	method string,
+	admin bool,
+	filter ChannelMonitorV2Filter,
+	cfg ChannelMonitorV2Config,
+	groupBy ChannelMonitorV2GroupBy,
+	viewerID int64,
+) string {
+	scopedGroups, emptyScope := channelMonitorV2CanonicalScopedGroups(filter, cfg)
+	platforms := normalizeStringSet(filter.Platforms)
+	models := normalizeStringSet(filter.Models)
+	buf := make([]byte, 0, 128)
+	buf = append(buf, method...)
+	buf = append(buf, '|')
+	if admin {
+		buf = append(buf, '1')
+	} else {
+		buf = append(buf, '0')
+	}
+	buf = append(buf, '|')
+	if filter.RestrictGroups {
+		buf = append(buf, '1')
+	} else {
+		buf = append(buf, '0')
+	}
+	buf = append(buf, '|')
+	if emptyScope {
+		buf = append(buf, '1')
+	} else {
+		buf = append(buf, '0')
+	}
+	buf = append(buf, '|')
+	buf = strconv.AppendInt(buf, int64(cfg.Version), 10)
+	buf = append(buf, '|')
+	buf = strconv.AppendInt(buf, filter.Start.UTC().UnixNano(), 10)
+	buf = append(buf, '|')
+	buf = strconv.AppendInt(buf, filter.End.UTC().UnixNano(), 10)
+	buf = append(buf, '|')
+	buf = strconv.AppendInt(buf, int64(filter.Bucket), 10)
+	buf = append(buf, '|')
+	buf = append(buf, groupBy...)
+	buf = append(buf, '|')
+	buf = strconv.AppendInt(buf, viewerID, 10)
+	buf = append(buf, "|g:"...)
+	for i, id := range scopedGroups {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		buf = strconv.AppendInt(buf, id, 10)
+	}
+	buf = append(buf, "|p:"...)
+	for _, p := range platforms {
+		buf = strconv.AppendInt(buf, int64(len(p)), 10)
+		buf = append(buf, ':')
+		buf = append(buf, p...)
+		buf = append(buf, ';')
+	}
+	buf = append(buf, "|m:"...)
+	for _, m := range models {
+		buf = strconv.AppendInt(buf, int64(len(m)), 10)
+		buf = append(buf, ':')
+		buf = append(buf, m...)
+		buf = append(buf, ';')
+	}
+	return string(buf)
+}
+
+func cloneChannelMonitorV2StringSlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneChannelMonitorV2Int64Slice(in []int64) []int64 {
+	if in == nil {
+		return nil
+	}
+	out := make([]int64, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneChannelMonitorV2Latency(in ChannelMonitorV2Latency) ChannelMonitorV2Latency {
+	in.P50Ms = cloneInt64Ptr(in.P50Ms)
+	in.P90Ms = cloneInt64Ptr(in.P90Ms)
+	in.P95Ms = cloneInt64Ptr(in.P95Ms)
+	in.AvgMs = cloneFloat64Ptr(in.AvgMs)
+	return in
+}
+
+func cloneChannelMonitorV2Metric(in ChannelMonitorV2Metric) ChannelMonitorV2Metric {
+	in.TTFT = cloneChannelMonitorV2Latency(in.TTFT)
+	in.Duration = cloneChannelMonitorV2Latency(in.Duration)
+	in.UpstreamAffectedRequests = cloneInt64Ptr(in.UpstreamAffectedRequests)
+	in.UpstreamAttemptCount = cloneInt64Ptr(in.UpstreamAttemptCount)
+	return in
+}
+
+func cloneChannelMonitorV2Health(in ChannelMonitorV2Health) ChannelMonitorV2Health {
+	in.Score = cloneFloat64Ptr(in.Score)
+	in.ErrorRateScore = cloneFloat64Ptr(in.ErrorRateScore)
+	in.TTFTScore = cloneFloat64Ptr(in.TTFTScore)
+	in.CacheScore = cloneFloat64Ptr(in.CacheScore)
+	return in
+}
+
+func cloneChannelMonitorV2Coverage(in ChannelMonitorV2Coverage) ChannelMonitorV2Coverage {
+	if in.Bootstrap != nil {
+		cp := *in.Bootstrap
+		in.Bootstrap = &cp
+	}
+	return in
+}
+
+func cloneChannelMonitorV2Config(in ChannelMonitorV2Config) ChannelMonitorV2Config {
+	if in.Platforms != nil {
+		platforms := make([]ChannelMonitorV2PlatformConfig, len(in.Platforms))
+		for i := range in.Platforms {
+			platforms[i] = in.Platforms[i]
+			platforms[i].Models = cloneChannelMonitorV2StringSlice(in.Platforms[i].Models)
+		}
+		in.Platforms = platforms
+	}
+	in.GroupIDs = cloneChannelMonitorV2Int64Slice(in.GroupIDs)
+	in.IgnoredErrorCategories = cloneChannelMonitorV2StringSlice(in.IgnoredErrorCategories)
+	in.UpdatedBy = cloneInt64Ptr(in.UpdatedBy)
+	return in
+}
+
+func cloneChannelMonitorV2TrendPoints(in []ChannelMonitorV2TrendPoint) []ChannelMonitorV2TrendPoint {
+	if in == nil {
+		return nil
+	}
+	out := make([]ChannelMonitorV2TrendPoint, len(in))
+	for i := range in {
+		out[i] = ChannelMonitorV2TrendPoint{
+			BucketStart: in[i].BucketStart,
+			Metrics:     cloneChannelMonitorV2Metric(in[i].Metrics),
+			Health:      cloneChannelMonitorV2Health(in[i].Health),
+		}
+	}
+	return out
+}
+
+func cloneChannelMonitorV2Snapshot(in *ChannelMonitorV2Snapshot) *ChannelMonitorV2Snapshot {
+	if in == nil {
+		return nil
+	}
+	return &ChannelMonitorV2Snapshot{
+		Config:   cloneChannelMonitorV2Config(in.Config),
+		Coverage: cloneChannelMonitorV2Coverage(in.Coverage),
+		Metrics:  cloneChannelMonitorV2Metric(in.Metrics),
+		Health:   cloneChannelMonitorV2Health(in.Health),
+		Trend:    cloneChannelMonitorV2TrendPoints(in.Trend),
+	}
+}
+
+func cloneChannelMonitorV2Dimensions(in *ChannelMonitorV2Dimensions) *ChannelMonitorV2Dimensions {
+	if in == nil {
+		return nil
+	}
+	out := &ChannelMonitorV2Dimensions{}
+	if in.Platforms != nil {
+		out.Platforms = make([]ChannelMonitorV2Dimension, len(in.Platforms))
+		copy(out.Platforms, in.Platforms)
+	}
+	if in.Groups != nil {
+		out.Groups = make([]ChannelMonitorV2GroupDimension, len(in.Groups))
+		copy(out.Groups, in.Groups)
+	}
+	if in.Models != nil {
+		out.Models = make([]ChannelMonitorV2Dimension, len(in.Models))
+		copy(out.Models, in.Models)
+	}
+	return out
+}
+
+func cloneChannelMonitorV2ModelList(in *ChannelMonitorV2List[ChannelMonitorV2ModelRow]) *ChannelMonitorV2List[ChannelMonitorV2ModelRow] {
+	if in == nil {
+		return nil
+	}
+	out := &ChannelMonitorV2List[ChannelMonitorV2ModelRow]{
+		Coverage: cloneChannelMonitorV2Coverage(in.Coverage),
+	}
+	if in.Items != nil {
+		out.Items = make([]ChannelMonitorV2ModelRow, len(in.Items))
+		for i := range in.Items {
+			out.Items[i] = ChannelMonitorV2ModelRow{
+				Platform: in.Items[i].Platform,
+				Model:    in.Items[i].Model,
+				Metrics:  cloneChannelMonitorV2Metric(in.Items[i].Metrics),
+				Health:   cloneChannelMonitorV2Health(in.Items[i].Health),
+			}
+		}
+	}
+	return out
+}
+
+func cloneChannelMonitorV2Matrix(in *ChannelMonitorV2Matrix) *ChannelMonitorV2Matrix {
+	if in == nil {
+		return nil
+	}
+	out := &ChannelMonitorV2Matrix{
+		GroupBy:  in.GroupBy,
+		Coverage: cloneChannelMonitorV2Coverage(in.Coverage),
+	}
+	if in.Items != nil {
+		out.Items = make([]ChannelMonitorV2MatrixRow, len(in.Items))
+		for i := range in.Items {
+			row := in.Items[i]
+			var qualityBuckets []ChannelMonitorV2QualityBucket
+			if row.QualityBuckets != nil {
+				qualityBuckets = make([]ChannelMonitorV2QualityBucket, len(row.QualityBuckets))
+				copy(qualityBuckets, row.QualityBuckets)
+			}
+			out.Items[i] = ChannelMonitorV2MatrixRow{
+				Platform:       row.Platform,
+				GroupID:        cloneInt64Ptr(row.GroupID),
+				GroupName:      row.GroupName,
+				Model:          row.Model,
+				Metrics:        cloneChannelMonitorV2Metric(row.Metrics),
+				Health:         cloneChannelMonitorV2Health(row.Health),
+				Buckets:        cloneChannelMonitorV2TrendPoints(row.Buckets),
+				QualityBuckets: qualityBuckets,
+				QualityEnabled: row.QualityEnabled,
+			}
+		}
+	}
+	return out
+}
+
+func cloneChannelMonitorV2ErrorList(in *ChannelMonitorV2List[ChannelMonitorV2ErrorRow]) *ChannelMonitorV2List[ChannelMonitorV2ErrorRow] {
+	if in == nil {
+		return nil
+	}
+	out := &ChannelMonitorV2List[ChannelMonitorV2ErrorRow]{
+		Coverage: cloneChannelMonitorV2Coverage(in.Coverage),
+	}
+	if in.Items != nil {
+		out.Items = make([]ChannelMonitorV2ErrorRow, len(in.Items))
+		for i := range in.Items {
+			row := in.Items[i]
+			if row.Details != nil {
+				details := make([]ChannelMonitorV2ErrorDetail, len(row.Details))
+				copy(details, row.Details)
+				row.Details = details
+			}
+			out.Items[i] = row
+		}
+	}
+	return out
+}
+
+func cloneChannelMonitorV2UserRow(row ChannelMonitorV2UserRow) ChannelMonitorV2UserRow {
+	row.UserID = cloneInt64Ptr(row.UserID)
+	row.Metrics = cloneChannelMonitorV2Metric(row.Metrics)
+	return row
+}
+
+func cloneChannelMonitorV2UserList(in *ChannelMonitorV2List[ChannelMonitorV2UserRow]) *ChannelMonitorV2List[ChannelMonitorV2UserRow] {
+	if in == nil {
+		return nil
+	}
+	out := &ChannelMonitorV2List[ChannelMonitorV2UserRow]{
+		Coverage: cloneChannelMonitorV2Coverage(in.Coverage),
+	}
+	if in.Items != nil {
+		out.Items = make([]ChannelMonitorV2UserRow, len(in.Items))
+		for i := range in.Items {
+			out.Items[i] = cloneChannelMonitorV2UserRow(in.Items[i])
+		}
+	}
+	return out
 }
