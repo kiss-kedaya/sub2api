@@ -867,9 +867,9 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
 
 html.dark .console-sidebar [data-slot='link'][aria-current='page'],
 html.dark .console-sidebar [data-slot='link'][data-active] {
-  background-color: #22252e !important;
-  color: #f4f6fa !important;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), inset 0 0 0 1px rgb(255 255 255 / 0.05);
+  background-color: var(--signal-nav-active, var(--ui-bg-elevated)) !important;
+  color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.045), inset 0 0 0 1px rgb(255 255 255 / 0.04);
 }
 
 .console-sidebar [data-slot='link'][aria-current='page']::before,

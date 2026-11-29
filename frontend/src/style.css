@@ -261,17 +261,17 @@ html[data-theme-switching]::view-transition-new(root) {
   --color-accent-900: #0f172a;
   --color-accent-950: #020617;
 
-  --color-dark-50: #f4f6fa;
-  --color-dark-100: #e4e7ee;
-  --color-dark-200: #cdd2dc;
-  --color-dark-300: #b0b6c4;
-  --color-dark-400: #8e96a8;
-  --color-dark-500: #6d7588;
-  --color-dark-600: #4c5264;
-  --color-dark-700: #2c303a;
-  --color-dark-800: #21242d;
-  --color-dark-900: #16181d;
-  --color-dark-950: #0f1014;
+  --color-dark-50: #d9dfe9;
+  --color-dark-100: #c4cbd7;
+  --color-dark-200: #b2bac8;
+  --color-dark-300: #9fa8ba;
+  --color-dark-400: #8791a4;
+  --color-dark-500: #697285;
+  --color-dark-600: #4d5669;
+  --color-dark-700: #2b313e;
+  --color-dark-800: #212631;
+  --color-dark-900: #1c2029;
+  --color-dark-950: #15181f;
 
   --font-sans:
     system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto,

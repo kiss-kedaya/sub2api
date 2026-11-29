@@ -20,40 +20,40 @@ const SITE_THEME_STYLE_ID = 'site-theme-vars'
 
 // Slots 0-11 fall back to the palette the charts used before, so stored expectations stay valid.
 const CATEGORICAL: Token[] = [
-  token('var(--ui-info)', '#3b82f6'),
-  token('var(--ui-success)', '#10b981'),
-  token('var(--ui-warning)', '#f59e0b'),
-  token('var(--ui-error)', '#ef4444'),
-  token('var(--ui-primary)', '#155dfc', '#51a2ff'),
-  token(mix('--ui-info', '--ui-bg', 55), '#0ea5e9'),
-  token(mix('--ui-success', '--ui-bg', 55), '#14b8a6'),
-  token(mix('--ui-warning', '--ui-bg', 55), '#f97316'),
-  token(mix('--ui-error', '--ui-bg', 55), '#6366f1'),
-  token(mix('--ui-primary', '--ui-bg', 55), '#84cc16'),
-  token(mix('--ui-info', '--ui-text-highlighted', 62), '#06b6d4'),
-  token(mix('--ui-success', '--ui-text-highlighted', 62), '#a855f7'),
-  token(mix('--ui-warning', '--ui-text-highlighted', 62), '#0ea5e9'),
-  token(mix('--ui-error', '--ui-text-highlighted', 62), '#22c55e'),
-  token(mix('--ui-primary', '--ui-text-highlighted', 62), '#eab308')
+  token('var(--ui-info)', '#2f63cf', '#6eb4e2'),
+  token('var(--ui-success)', '#247650', '#65c19a'),
+  token('var(--ui-warning)', '#995a19', '#ddb565'),
+  token('var(--ui-error)', '#bc3b3b', '#df8b8b'),
+  token('var(--ui-primary)', '#2f63cf', '#61a3f5'),
+  token(mix('--ui-info', '--ui-bg', 55), '#4e89cf'),
+  token(mix('--ui-success', '--ui-bg', 55), '#499d7a'),
+  token(mix('--ui-warning', '--ui-bg', 55), '#c78c44'),
+  token(mix('--ui-error', '--ui-bg', 55), '#7d82cf'),
+  token(mix('--ui-primary', '--ui-bg', 55), '#7ea448'),
+  token(mix('--ui-info', '--ui-text-highlighted', 62), '#3797ad'),
+  token(mix('--ui-success', '--ui-text-highlighted', 62), '#916ac7'),
+  token(mix('--ui-warning', '--ui-text-highlighted', 62), '#4e89cf'),
+  token(mix('--ui-error', '--ui-text-highlighted', 62), '#4a9e67'),
+  token(mix('--ui-primary', '--ui-text-highlighted', 62), '#bfa13b')
 ]
 
 const TOKENS = {
   /** Axis ticks, legend labels and the default single-series line. */
-  text: token('var(--ui-text-muted)', '#374151', '#e5e7eb'),
-  grid: token('var(--ui-border-muted)', '#e5e7eb', '#374151'),
-  surface: token('var(--ui-bg)', '#ffffff', '#16181d'),
-  tooltipBg: token('var(--ui-bg)', '#ffffff', '#16181d'),
-  tooltipTitle: token('var(--ui-text-highlighted)', '#111827', '#ffffff'),
-  tooltipBody: token('var(--ui-text-muted)', '#4b5563', '#d1d5db'),
-  tooltipBorder: token('var(--ui-border)', '#e5e7eb', '#2a2e38'),
+  text: token('var(--ui-text-muted)', '#636d80', '#9fa8ba'),
+  grid: token('var(--ui-border-muted)', '#eceff5', '#232833'),
+  surface: token('var(--ui-bg)', '#fbfcfd', '#1c2029'),
+  tooltipBg: token('var(--ui-bg)', '#fbfcfd', '#1c2029'),
+  tooltipTitle: token('var(--ui-text-highlighted)', '#262b35', '#d9dfe9'),
+  tooltipBody: token('var(--ui-text-muted)', '#636d80', '#9fa8ba'),
+  tooltipBorder: token('var(--ui-border)', '#e3e6ee', '#2b313e'),
   /** The "others" slice of a ranking. */
-  other: token('var(--ui-text-dimmed)', '#94a3b8'),
-  primary: token('var(--ui-primary)', '#155dfc', '#51a2ff'),
-  input: token('var(--ui-info)', '#3b82f6'),
-  output: token('var(--ui-success)', '#10b981'),
-  cacheCreation: token('var(--ui-warning)', '#f59e0b'),
-  cacheRead: token(mix('--ui-info', '--ui-bg', 55), '#06b6d4'),
-  cacheHitRate: token('var(--ui-primary)', '#155dfc', '#51a2ff')
+  other: token('var(--ui-text-dimmed)', '#737d8f', '#96a0b2'),
+  primary: token('var(--ui-primary)', '#2f63cf', '#61a3f5'),
+  input: token('var(--ui-info)', '#2f63cf', '#6eb4e2'),
+  output: token('var(--ui-success)', '#247650', '#65c19a'),
+  cacheCreation: token('var(--ui-warning)', '#995a19', '#ddb565'),
+  cacheRead: token(mix('--ui-info', '--ui-bg', 55), '#4e89cf', '#6eb4e2'),
+  cacheHitRate: token('var(--ui-primary)', '#2f63cf', '#61a3f5')
 } as const
 
 export type ChartTheme = { [K in keyof typeof TOKENS]: string } & { categorical: string[] }

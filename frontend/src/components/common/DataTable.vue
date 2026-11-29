@@ -1180,6 +1180,10 @@ defineExpose({
   box-shadow: -10px 0 18px -12px rgb(0 0 0 / 0.24), inset 1px 0 0 var(--ui-border);
 }
 
+html.dark [data-data-table][data-hidden-end] > table > * > tr > .data-table-pin-end {
+  box-shadow: -12px 0 20px -10px rgb(0 0 0 / 0.62), inset 1px 0 0 var(--ui-border-accented);
+}
+
 /* Inside a card (the table page layout and other card wrappers) the card already draws the
    outline, so the header row runs flush: no side borders or rounded ends of its own. */
 :is(.card, .surface-card, .table-scroll-container) [data-data-table] > table > thead > tr > th {

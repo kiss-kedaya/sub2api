@@ -375,13 +375,16 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
 
     const themeCss = readCss('src/styles/nuxt-ui-theme.css')
     for (const decl of [
-      '--ui-text-dimmed: #52525b;',
-      '--ui-text-muted: #3f3f46;',
-      '--ui-success: #166534;',
-      '--ui-warning: #92400e;',
-      '--ui-error: #b91c1c;',
-      '--ui-info: #1d4ed8;',
-      '--app-amount-positive: #166534;',
+      '--ui-text-dimmed: color-mix(in oklab, var(--ui-color-neutral-600) 14%, var(--ui-color-neutral-500));',
+      '--ui-text-muted: color-mix(in oklab, var(--ui-color-neutral-600) 36%, var(--ui-color-neutral-500));',
+      '--ui-text-highlighted: color-mix(in oklab, var(--ui-color-neutral-800) 88%, var(--ui-color-neutral-700));',
+      '--ui-bg: color-mix(in oklab, var(--ui-color-neutral-50) 50%, #ffffff);',
+      '--app-page-bg: color-mix(in oklab, var(--ui-color-neutral-100) 86%, #ffffff);',
+      '--ui-success: #247650;',
+      '--ui-warning: #995a19;',
+      '--ui-error: #bc3b3b;',
+      '--ui-info: #2f63cf;',
+      '--app-amount-positive: #247650;',
     ]) {
       expect(themeCss).toContain(decl)
     }

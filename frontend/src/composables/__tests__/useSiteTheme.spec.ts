@@ -16,7 +16,7 @@ import {
   useSiteColorMode,
   useSiteTheme
 } from '../useSiteTheme'
-import { paletteColor, paletteHex, paletteRgbChannels } from '@/theme/palettes'
+import { paletteColor, paletteRgbChannels } from '@/theme/palettes'
 import { THEME_SWITCHING_ATTR } from '@/theme/switching'
 
 function css(): string {
@@ -59,25 +59,26 @@ describe('useSiteTheme', () => {
     const light = block(out, 'html:root:not(.dark){')
     const dark = block(out, 'html:root.dark{')
     expect(light.startsWith(`html:root:not(.dark){--ui-color-primary-50:${paletteColor('blue', 50)};`)).toBe(true)
-    expect(light).toContain('--ui-primary:var(--ui-color-primary-600);')
+    expect(light).toContain('--ui-primary:color-mix(in oklab, var(--ui-color-primary-600) 84%, var(--ui-color-neutral-600));')
     expect(dark).toContain(`--ui-color-neutral-950:${paletteColor('neutral', 950)};`)
     expect(dark).toContain(`--ui-color-primary-400:${paletteColor('blue', 400)};`)
+    expect(dark).toContain('--ui-primary:color-mix(in oklab, var(--ui-color-primary-400) 84%, var(--ui-color-neutral-400));')
     for (const token of ['--ui-radius', '--font-sans', 'font-family']) {
       expect(out).not.toContain(token)
     }
     expectNoFontDownload(out)
   })
 
-  it('keeps black primary monochrome in both light and dark modes', () => {
+  it('keeps black primary monochrome and glare-free in both light and dark modes', () => {
     const out = buildSiteThemeCss({ ...DEFAULT_SITE_THEME, theme_primary: 'black', theme_neutral: 'zinc' })
     const light = block(out, 'html:root:not(.dark){')
     const dark = block(out, 'html:root.dark{')
-    expect(light).toContain(`--ui-primary:${paletteColor('zinc', 900)};`)
-    expect(dark).toContain(`--ui-primary:${paletteColor('zinc', 50)};`)
-    expect(block(out, 'html:root.dark :is(.console-signal,')).toContain('--signal-accent:#f4f6fa;')
+    expect(light).toContain(`--ui-primary:${paletteColor('zinc', 800)};`)
+    expect(dark).toContain('--ui-primary:#cfd6e2;')
+    expect(block(out, 'html:root.dark :is(.console-signal,')).toContain('--signal-accent:#cfd6e2;')
   })
 
-  it('keeps night text readable across distinct raised surfaces without overriding custom accents', () => {
+  it('keeps night text readable across distinct raised surfaces within ergonomic glare bounds', () => {
     const stylesheet = readFileSync(resolve(process.cwd(), 'src/styles/nuxt-ui-theme.css'), 'utf8')
     const dark = block(stylesheet, '.dark {')
     const hex = (name: string) => {
@@ -98,11 +99,13 @@ describe('useSiteTheme', () => {
     }
     for (const foreground of ['--ui-text-dimmed', '--ui-text-muted', '--ui-text-toned', '--ui-text', '--ui-text-highlighted']) {
       for (const background of [...surfaces, hex('--app-page-bg'), hex('--app-sidebar-bg')]) {
-        expect((luminance(hex(foreground)) + 0.05) / (luminance(background) + 0.05), `${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5)
+        const ratio = (luminance(hex(foreground)) + 0.05) / (luminance(background) + 0.05)
+        expect(ratio, `${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5)
+        expect(ratio, `${foreground} glare cap on ${background}`).toBeLessThanOrEqual(14.0)
       }
     }
     expect(luminance(hex('--app-sidebar-bg'))).toBeGreaterThan(0.01)
-    expect(hex('--ui-primary')).toBe('#51a2ff')
+    expect(hex('--ui-primary')).toBe('#61a3f5')
     expect(buildSiteThemeCss({ ...DEFAULT_SITE_THEME, theme_primary: 'green' })).toContain(`--ui-color-primary-400:${paletteColor('green', 400)};`)
   })
 
@@ -110,15 +113,15 @@ describe('useSiteTheme', () => {
     const out = buildSiteThemeCss({ ...DEFAULT_SITE_THEME, theme_primary: 'sakura', theme_neutral: 'zinc' })
     const light = block(out, 'html:root:not(.dark){')
     const dark = block(out, 'html:root.dark{')
-    expect(light).toContain('--ui-primary:var(--ui-color-primary-600);')
-    expect(dark).toContain('--ui-primary:var(--ui-color-primary-400);')
+    expect(light).toContain('--ui-primary:color-mix(in oklab, var(--ui-color-primary-600) 84%, var(--ui-color-neutral-600));')
+    expect(dark).toContain('--ui-primary:color-mix(in oklab, var(--ui-color-primary-400) 84%, var(--ui-color-neutral-400));')
     for (const rule of [light, dark]) {
       expect(rule).toContain(`--ui-color-primary-400:${paletteColor('sakura', 400)};`)
       expect(rule).toContain(`--ui-color-neutral-500:${paletteColor('zinc', 500)};`)
       expect(rule).toContain(`--c-primary-600:${paletteRgbChannels('sakura', 600)};`)
     }
-    expect(block(out, 'html:root:not(.dark) :is(.console-signal,')).toContain(`--signal-accent:${paletteHex('sakura', 600)};`)
-    expect(block(out, 'html:root.dark :is(.console-signal,')).toContain(`--signal-accent:${paletteHex('sakura', 400)};`)
+    expect(block(out, 'html:root:not(.dark) :is(.console-signal,')).toContain('--signal-accent:color-mix(in oklab, var(--ui-color-primary-600) 84%, var(--ui-color-neutral-600));')
+    expect(block(out, 'html:root.dark :is(.console-signal,')).toContain('--signal-accent:color-mix(in oklab, var(--ui-color-primary-400) 84%, var(--ui-color-neutral-400));')
   })
 
   it('writes radius and a font stack only when they differ from the default, without downloading fonts', () => {
@@ -253,8 +256,8 @@ describe('theme-color meta', () => {
   const root = document.documentElement
   const tags = () => Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'))
   // jsdom loads no stylesheet, so --app-page-bg resolves to '' and the built-in fallbacks apply.
-  const LIGHT = '#ffffff'
-  const DARK = '#0f1014'
+  const LIGHT = '#f6f6f7'
+  const DARK = '#15181f'
 
   // Earlier suites leave the module's class observer on <html>. Removing `.dark` queues one more
   // sync, which would re-create the tag after it was cleared, so let that run before clearing.

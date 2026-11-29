@@ -143,9 +143,9 @@ function swatch(palette: PaletteName, lightShade: PaletteShade, darkShade: Palet
   return { '--swatch-light': paletteHex(palette, lightShade), '--swatch-dark': paletteHex(palette, darkShade) }
 }
 
-// Neutral monochrome primary: crisp ink black in light, crisp white in dark.
+// Neutral monochrome primary: refined charcoal in light, calm moonlit silver in dark.
 function primarySwatch(value: ThemePrimary): Record<string, string> {
-  if (value === 'black') return { '--swatch-light': paletteHex(draft.value.theme_neutral, 900), '--swatch-dark': '#f4f6fa' }
+  if (value === 'black') return { '--swatch-light': paletteHex(draft.value.theme_neutral, 800), '--swatch-dark': '#cfd6e2' }
   return swatch(value, 600, 400)
 }
 
@@ -328,7 +328,7 @@ onBeforeUnmount(() => {
   color: var(--ui-text, #404040);
 }
 .dark .site-theme-preview-text {
-  color: var(--ui-text, #e4e7ee);
+  color: var(--ui-text, #c4cbd7);
 }
 .site-theme-preview-button,
 .site-theme-preview-badge {
@@ -340,21 +340,21 @@ onBeforeUnmount(() => {
 .site-theme-preview-button {
   padding: 0.375rem 0.75rem;
   font-size: 0.875rem;
-  background: var(--ui-primary, #155dfc);
-  color: var(--ui-text-inverted, #ffffff);
+  background: var(--ui-primary, #2f63cf);
+  color: var(--ui-text-inverted, #f7f8fa);
 }
 .dark .site-theme-preview-button {
-  background: var(--ui-primary, #51a2ff);
-  color: var(--ui-text-inverted, #111217);
+  background: var(--ui-primary, #61a3f5);
+  color: var(--ui-text-inverted, #15181f);
 }
 .site-theme-preview-badge {
   padding: 0.125rem 0.5rem;
   font-size: 0.75rem;
-  background: color-mix(in oklab, var(--ui-primary, #155dfc) 12%, transparent);
-  color: var(--ui-primary, #155dfc);
+  background: color-mix(in oklab, var(--ui-primary, #2f63cf) 12%, transparent);
+  color: var(--ui-primary, #2f63cf);
 }
 .dark .site-theme-preview-badge {
-  background: color-mix(in oklab, var(--ui-primary, #51a2ff) 16%, transparent);
-  color: var(--ui-primary, #51a2ff);
+  background: color-mix(in oklab, var(--ui-primary, #61a3f5) 15%, transparent);
+  color: var(--ui-primary, #61a3f5);
 }
 </style>
