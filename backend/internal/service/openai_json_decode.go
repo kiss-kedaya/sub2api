@@ -18,6 +18,10 @@ func decodeOpenAIJSONUseNumber(data []byte, dst any) error {
 			if m, isNull, ok := p.parseRootObjectOrNull(); ok {
 				if isNull {
 					*out = nil
+				} else if *out != nil {
+					for k, v := range m {
+						(*out)[k] = v
+					}
 				} else {
 					*out = m
 				}

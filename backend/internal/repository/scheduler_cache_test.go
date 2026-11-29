@@ -251,9 +251,15 @@ func TestDecodeCachedAccountCacheHitIsolationAndContentInvalidation(t *testing.T
 	first, err := decodeCachedAccount(rawStr)
 	require.NoError(t, err)
 	first.Credentials["api_key"] = "mutated-key"
-	first.Credentials["openai_capabilities"].(map[string]any)["chat_completions"] = false
+	firstCaps, ok := first.Credentials["openai_capabilities"].(map[string]any)
+	require.True(t, ok)
+	firstCaps["chat_completions"] = false
 	first.Extra["quota_used"] = 999.0
-	first.Extra["nested"].(map[string]any)["tags"].([]any)[0] = "mutated"
+	firstNested, ok := first.Extra["nested"].(map[string]any)
+	require.True(t, ok)
+	firstTags, ok := firstNested["tags"].([]any)
+	require.True(t, ok)
+	firstTags[0] = "mutated"
 	*first.RateMultiplier = 9.0
 	*first.LoadFactor = 99
 	later := now.Add(time.Hour)
@@ -267,9 +273,15 @@ func TestDecodeCachedAccountCacheHitIsolationAndContentInvalidation(t *testing.T
 		second, decodeErr := decodeCachedAccount(input)
 		require.NoError(t, decodeErr)
 		require.Equal(t, "test-key-must-not-leak", second.Credentials["api_key"])
-		require.Equal(t, true, second.Credentials["openai_capabilities"].(map[string]any)["chat_completions"])
+		secondCaps, capsOK := second.Credentials["openai_capabilities"].(map[string]any)
+		require.True(t, capsOK)
+		require.Equal(t, true, secondCaps["chat_completions"])
 		require.Equal(t, 1.25, second.Extra["quota_used"])
-		require.Equal(t, "a", second.Extra["nested"].(map[string]any)["tags"].([]any)[0])
+		secondNested, nestedOK := second.Extra["nested"].(map[string]any)
+		require.True(t, nestedOK)
+		secondTags, tagsOK := secondNested["tags"].([]any)
+		require.True(t, tagsOK)
+		require.Equal(t, "a", secondTags[0])
 		require.Equal(t, 1.5, *second.RateMultiplier)
 		require.Equal(t, 8, *second.LoadFactor)
 		require.Equal(t, now, *second.LastUsedAt)

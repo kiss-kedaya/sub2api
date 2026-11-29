@@ -119,13 +119,24 @@ func TestDecodeOpenAIJSONUseNumberDetachesStringsFromInputSlice(t *testing.T) {
 	base := uintptr(unsafe.Pointer(unsafe.SliceData(body)))
 	end := base + uintptr(len(body))
 
-	model := decoded["model"].(string)
+	model, ok := decoded["model"].(string)
+	require.True(t, ok)
 	modelPtr := uintptr(unsafe.Pointer(unsafe.StringData(model)))
 	require.False(t, modelPtr >= base && modelPtr < end, "decoded string must not pin input body backing array")
 
-	seq := string(decoded["seq"].(json.Number))
+	seqNum, ok := decoded["seq"].(json.Number)
+	require.True(t, ok)
+	seq := string(seqNum)
 	seqPtr := uintptr(unsafe.Pointer(unsafe.StringData(seq)))
 	require.False(t, seqPtr >= base && seqPtr < end, "decoded json.Number must not pin input body backing array")
+}
+
+func TestDecodeOpenAIJSONUseNumberPreservesPreallocatedMapAlias(t *testing.T) {
+	dst := make(map[string]any)
+	alias := dst
+	require.NoError(t, decodeOpenAIJSONUseNumber([]byte(`{"x":1,"model":"gpt-5.5"}`), &dst))
+	require.Equal(t, json.Number("1"), alias["x"])
+	require.Equal(t, "gpt-5.5", alias["model"])
 }
 
 func BenchmarkDecodeOpenAIJSONUseNumber(b *testing.B) {

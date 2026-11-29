@@ -443,7 +443,9 @@ func chatChunkStartsResponsesOutput(chunk *apicompat.ChatCompletionsChunk) bool 
 }
 
 // responsesReasoningCacheTTL 是 reasoning 缓存（按 reasoning item id）的过期时间。
-// 收敛为 12 小时，大幅降低 reasoning_content:* 对 Redis 内存/Swap 的占用；活跃多轮会话会在输入回放时刷新缓存。
+// 收敛为 12 小时，大幅降低 reasoning_content:* 对 Redis 内存/Swap 的占用；
+// 仅当客户端输入回放包含明文 reasoning summary 时由 recacheReasoningItemsFromInput 刷新 TTL，
+// 纯密文回放沿用该 12 小时窗口（不额外增加 Redis 写 RTT）。
 const responsesReasoningCacheTTL = 12 * time.Hour
 
 // reasoningContentByID 按 reasoning item id 回查缓存的 reasoning 全文，供

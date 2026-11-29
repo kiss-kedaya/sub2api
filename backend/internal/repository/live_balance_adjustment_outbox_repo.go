@@ -14,9 +14,11 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+const liveBalanceOutboxClaimLockKey int64 = 0x535542324f555442
+
 const (
-	liveBalanceOutboxClaimLockKey    int64 = 0x535542324f555442
-	liveBalanceOutboxActiveUserLimit       = 8
+	liveBalanceOutboxActiveUserLimit = 8
+	liveBalanceOutboxScanWindowLimit = 512
 )
 
 const liveBalanceOutboxClaimPlannerSQL = `SET LOCAL enable_sort = off; SET LOCAL jit = off`
@@ -79,48 +81,118 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 		startCursor = 0
 	}
 
+	var (
+		nextCursor  int64
+		cursorReady bool
+	)
 	events, err := queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, startCursor)
 	if err != nil {
 		rollback()
 		return nil, err
 	}
-	if len(events) == 0 && startCursor > 0 {
-		events, err = queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, 0)
-		if err != nil {
+	if len(events) == 0 {
+		scannedCount, scannedMaxUserID, scanErr := queryLiveBalanceOutboxScanWindow(ctx, tx, startCursor)
+		if scanErr != nil {
 			rollback()
-			return nil, err
+			return nil, scanErr
+		}
+		if scannedCount >= liveBalanceOutboxScanWindowLimit && scannedMaxUserID > startCursor {
+			// The 512-user scan window was full of backed-off/ineligible users;
+			// advance the cursor past this window so the next poll reaches higher
+			// user IDs instead of rescanning the same blocked prefix indefinitely.
+			nextCursor = scannedMaxUserID
+			cursorReady = true
+		} else if startCursor > 0 {
+			events, err = queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, 0)
+			if err != nil {
+				rollback()
+				return nil, err
+			}
+			if len(events) == 0 {
+				wrapCount, wrapMaxUserID, wrapErr := queryLiveBalanceOutboxScanWindow(ctx, tx, 0)
+				if wrapErr != nil {
+					rollback()
+					return nil, wrapErr
+				}
+				if wrapCount >= liveBalanceOutboxScanWindowLimit && wrapMaxUserID > 0 {
+					nextCursor = wrapMaxUserID
+					cursorReady = true
+				}
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
-	// Advance the rotating cursor when a full active-user batch was claimed so
-	// continuous low-ID balance traffic cannot starve higher user IDs; reset to
-	// 0 once fewer than liveBalanceOutboxActiveUserLimit distinct users remain.
-	var (
-		seenUsers map[int64]struct{}
-		maxUserID int64
-	)
-	if len(events) >= liveBalanceOutboxActiveUserLimit {
-		seenUsers = make(map[int64]struct{}, liveBalanceOutboxActiveUserLimit)
-		for i := range events {
-			uid := events[i].UserID
-			seenUsers[uid] = struct{}{}
-			if uid > maxUserID {
-				maxUserID = uid
+	if cursorReady {
+		r.cursorUserID.Store(nextCursor)
+	} else {
+		// Advance the rotating cursor when a full active-user batch was claimed so
+		// continuous low-ID balance traffic cannot starve higher user IDs; reset to
+		// 0 once fewer than liveBalanceOutboxActiveUserLimit distinct users remain.
+		var (
+			seenUsers map[int64]struct{}
+			maxUserID int64
+		)
+		if len(events) >= liveBalanceOutboxActiveUserLimit {
+			seenUsers = make(map[int64]struct{}, liveBalanceOutboxActiveUserLimit)
+			for i := range events {
+				uid := events[i].UserID
+				seenUsers[uid] = struct{}{}
+				if uid > maxUserID {
+					maxUserID = uid
+				}
 			}
 		}
-	}
-	if len(seenUsers) >= liveBalanceOutboxActiveUserLimit {
-		r.cursorUserID.Store(maxUserID)
-	} else {
-		r.cursorUserID.Store(0)
+		if len(seenUsers) >= liveBalanceOutboxActiveUserLimit {
+			r.cursorUserID.Store(maxUserID)
+		} else {
+			r.cursorUserID.Store(0)
+		}
 	}
 
 	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
 	return events, nil
 }
+
+func queryLiveBalanceOutboxScanWindow(
+	ctx context.Context,
+	tx *sql.Tx,
+	startUserID int64,
+) (int, int64, error) {
+	var count int
+	var maxUserID int64
+	if err := tx.QueryRowContext(ctx, liveBalanceOutboxScanWindowSQL, startUserID).Scan(&count, &maxUserID); err != nil {
+		return 0, 0, err
+	}
+	return count, maxUserID, nil
+}
+
+const liveBalanceOutboxScanWindowSQL = `
+	WITH RECURSIVE pending_users (user_id, depth) AS (
+		(
+			SELECT o.user_id, 1
+			FROM live_balance_adjustment_outbox AS o
+			WHERE o.delivered_at IS NULL AND o.user_id > $1
+			ORDER BY o.user_id, o.id
+			LIMIT 1
+		)
+		UNION ALL
+		SELECT (
+			SELECT o.user_id
+			FROM live_balance_adjustment_outbox AS o
+			WHERE o.delivered_at IS NULL AND o.user_id > p.user_id
+			ORDER BY o.user_id, o.id
+			LIMIT 1
+		), p.depth + 1
+		FROM pending_users AS p
+		WHERE p.user_id IS NOT NULL AND p.depth < 512
+	)
+	SELECT COUNT(user_id), COALESCE(MAX(user_id), 0)
+	FROM pending_users
+	WHERE user_id IS NOT NULL
+`
 
 func queryLiveBalanceOutboxClaim(
 	ctx context.Context,
