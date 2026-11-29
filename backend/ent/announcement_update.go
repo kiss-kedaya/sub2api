@@ -200,6 +200,47 @@ func (_u *AnnouncementUpdate) ClearUpdatedBy() *AnnouncementUpdate {
 	return _u
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_u *AnnouncementUpdate) SetSubsiteID(v int64) *AnnouncementUpdate {
+	_u.mutation.ResetSubsiteID()
+	_u.mutation.SetSubsiteID(v)
+	return _u
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_u *AnnouncementUpdate) SetNillableSubsiteID(v *int64) *AnnouncementUpdate {
+	if v != nil {
+		_u.SetSubsiteID(*v)
+	}
+	return _u
+}
+
+// AddSubsiteID adds value to the "subsite_id" field.
+func (_u *AnnouncementUpdate) AddSubsiteID(v int64) *AnnouncementUpdate {
+	_u.mutation.AddSubsiteID(v)
+	return _u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (_u *AnnouncementUpdate) ClearSubsiteID() *AnnouncementUpdate {
+	_u.mutation.ClearSubsiteID()
+	return _u
+}
+
+// SetShowOnSubsites sets the "show_on_subsites" field.
+func (_u *AnnouncementUpdate) SetShowOnSubsites(v bool) *AnnouncementUpdate {
+	_u.mutation.SetShowOnSubsites(v)
+	return _u
+}
+
+// SetNillableShowOnSubsites sets the "show_on_subsites" field if the given value is not nil.
+func (_u *AnnouncementUpdate) SetNillableShowOnSubsites(v *bool) *AnnouncementUpdate {
+	if v != nil {
+		_u.SetShowOnSubsites(*v)
+	}
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *AnnouncementUpdate) SetUpdatedAt(v time.Time) *AnnouncementUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -367,6 +408,18 @@ func (_u *AnnouncementUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.UpdatedByCleared() {
 		_spec.ClearField(announcement.FieldUpdatedBy, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.SubsiteID(); ok {
+		_spec.SetField(announcement.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteID(); ok {
+		_spec.AddField(announcement.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if _u.mutation.SubsiteIDCleared() {
+		_spec.ClearField(announcement.FieldSubsiteID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.ShowOnSubsites(); ok {
+		_spec.SetField(announcement.FieldShowOnSubsites, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(announcement.FieldUpdatedAt, field.TypeTime, value)
@@ -606,6 +659,47 @@ func (_u *AnnouncementUpdateOne) ClearUpdatedBy() *AnnouncementUpdateOne {
 	return _u
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_u *AnnouncementUpdateOne) SetSubsiteID(v int64) *AnnouncementUpdateOne {
+	_u.mutation.ResetSubsiteID()
+	_u.mutation.SetSubsiteID(v)
+	return _u
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_u *AnnouncementUpdateOne) SetNillableSubsiteID(v *int64) *AnnouncementUpdateOne {
+	if v != nil {
+		_u.SetSubsiteID(*v)
+	}
+	return _u
+}
+
+// AddSubsiteID adds value to the "subsite_id" field.
+func (_u *AnnouncementUpdateOne) AddSubsiteID(v int64) *AnnouncementUpdateOne {
+	_u.mutation.AddSubsiteID(v)
+	return _u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (_u *AnnouncementUpdateOne) ClearSubsiteID() *AnnouncementUpdateOne {
+	_u.mutation.ClearSubsiteID()
+	return _u
+}
+
+// SetShowOnSubsites sets the "show_on_subsites" field.
+func (_u *AnnouncementUpdateOne) SetShowOnSubsites(v bool) *AnnouncementUpdateOne {
+	_u.mutation.SetShowOnSubsites(v)
+	return _u
+}
+
+// SetNillableShowOnSubsites sets the "show_on_subsites" field if the given value is not nil.
+func (_u *AnnouncementUpdateOne) SetNillableShowOnSubsites(v *bool) *AnnouncementUpdateOne {
+	if v != nil {
+		_u.SetShowOnSubsites(*v)
+	}
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *AnnouncementUpdateOne) SetUpdatedAt(v time.Time) *AnnouncementUpdateOne {
 	_u.mutation.SetUpdatedAt(v)
@@ -803,6 +897,18 @@ func (_u *AnnouncementUpdateOne) sqlSave(ctx context.Context) (_node *Announceme
 	}
 	if _u.mutation.UpdatedByCleared() {
 		_spec.ClearField(announcement.FieldUpdatedBy, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.SubsiteID(); ok {
+		_spec.SetField(announcement.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteID(); ok {
+		_spec.AddField(announcement.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if _u.mutation.SubsiteIDCleared() {
+		_spec.ClearField(announcement.FieldSubsiteID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.ShowOnSubsites(); ok {
+		_spec.SetField(announcement.FieldShowOnSubsites, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(announcement.FieldUpdatedAt, field.TypeTime, value)

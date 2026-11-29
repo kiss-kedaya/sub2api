@@ -184,6 +184,16 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/auth/subsite-callback',
+    name: 'SubsiteOAuthCallback',
+    component: () => import('@/views/auth/SubsiteCallbackView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: 'Subsite Sign-In Callback',
+      titleKey: 'auth.subsiteCallback.pageTitle'
+    }
+  },
+  {
     path: '/forgot-password',
     name: 'ForgotPassword',
     component: () => import('@/views/auth/ForgotPasswordView.vue'),
@@ -323,6 +333,18 @@ export const routes: RouteRecordRaw[] = [
       title: 'Affiliate',
       titleKey: 'affiliate.title',
       descriptionKey: 'affiliate.description'
+    }
+  },
+  {
+    path: '/subsite-admin',
+    name: 'SubsiteAdmin',
+    component: () => import('@/views/user/SubsiteAdminView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Subsite Console',
+      titleKey: 'subsiteAdmin.title',
+      descriptionKey: 'subsiteAdmin.description'
     }
   },
   {
@@ -906,6 +928,18 @@ export const routes: RouteRecordRaw[] = [
       title: 'Affiliate Transfer Records',
       titleKey: 'nav.affiliateTransferRecords',
       descriptionKey: 'admin.affiliates.transfersDescription'
+    }
+  },
+  {
+    path: '/admin/subsites',
+    name: 'AdminSubsites',
+    component: () => import('@/views/admin/SubsitesView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Subsite Management',
+      titleKey: 'admin.subsites.title',
+      descriptionKey: 'admin.subsites.description'
     }
   },
 

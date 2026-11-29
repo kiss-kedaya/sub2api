@@ -126,17 +126,19 @@ type OrderListParams struct {
 }
 
 type RefundPlan struct {
-	OrderID         int64
-	Order           *dbent.PaymentOrder
-	RefundAmount    float64
-	GatewayAmount   float64
-	Reason          string
-	Force           bool
-	DeductBalance   bool
-	DeductionType   string
-	BalanceToDeduct float64
-	SubDaysToDeduct int
-	SubscriptionID  int64
+	OrderID             int64
+	Order               *dbent.PaymentOrder
+	RefundAmount        float64
+	PriorRefundedAmount float64
+	RefundEventID       string
+	GatewayAmount       float64
+	Reason              string
+	Force               bool
+	DeductBalance       bool
+	DeductionType       string
+	BalanceToDeduct     float64
+	SubDaysToDeduct     int
+	SubscriptionID      int64
 }
 
 type RefundResult struct {
@@ -202,6 +204,7 @@ type PaymentService struct {
 	resumeService            *PaymentResumeService
 	affiliateService         *AffiliateService
 	notificationEmailService *NotificationEmailService
+	subsiteService           *SubsiteService
 	cfg                      *config.Config
 	// depositAddressResolver supplies the per-user on-chain address for the
 	// built-in crypto channel. Nil for deployments without that channel.
@@ -231,6 +234,10 @@ func (s *PaymentService) SetNotificationEmailService(notificationEmailService *N
 
 func (s *PaymentService) SetConfig(cfg *config.Config) {
 	s.cfg = cfg
+}
+
+func (s *PaymentService) SetSubsiteService(subsiteService *SubsiteService) {
+	s.subsiteService = subsiteService
 }
 
 // --- Provider Registry ---

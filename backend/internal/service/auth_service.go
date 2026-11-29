@@ -134,6 +134,7 @@ type AuthService struct {
 	billingCacheService   *BillingCacheService
 	personalAPIKeyRevoker PersonalAPIKeyRevoker
 	loginTwoFactorPolicy  LoginTwoFactorPolicy
+	subsiteService        *SubsiteService
 
 	// stats 是登录会话的进程内计数（refresh 结果、会话绑定、登录发令牌兜底），按需创建。
 	statsOnce sync.Once
@@ -235,6 +236,66 @@ func (s *AuthService) SetLoginTwoFactorPolicy(policy LoginTwoFactorPolicy) {
 		return
 	}
 	s.loginTwoFactorPolicy = policy
+}
+
+func (s *AuthService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
+}
+
+// applySubsiteAttributionOnNewUser sets user.SubsiteID before persisting a brand-new user
+// when the request context carries an active subsite tenant.
+func applySubsiteAttributionOnNewUser(ctx context.Context, user *User) {
+	if user == nil || user.SubsiteID != nil {
+		return
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		id := tenant.ID
+		user.SubsiteID = &id
+	}
+}
+
+// bindSubsitePostRegistration finalizes subsite user attribution (daily counter + affiliate inviter)
+// without ever overwriting existing user attribution. Returns true if subsite attribution took precedence.
+func (s *AuthService) bindSubsitePostRegistration(ctx context.Context, user *User) bool {
+	if s == nil || user == nil || user.ID <= 0 {
+		return false
+	}
+	tenant, ok := SubsiteTenantFromContext(ctx)
+	if !ok || tenant == nil || !tenant.IsActive() {
+		return false
+	}
+	if tenant.OwnerUserID == user.ID {
+		return false
+	}
+	// If user.SubsiteID was already persisted atomically during userRepo.Create, record stats & affiliate inviter;
+	// otherwise fall back to BindUserToSubsiteIfEmpty (which atomically enforces WHERE subsite_id IS NULL).
+	if user.SubsiteID != nil && *user.SubsiteID == tenant.ID {
+		if s.subsiteService != nil {
+			if repo := s.subsiteService.Repository(); repo != nil {
+				_ = repo.IncrementDailyNewUsers(ctx, tenant.ID, time.Now().UTC(), 1)
+			}
+			s.subsiteService.BindAffiliateInviterForSubsite(ctx, user.ID, tenant.OwnerUserID)
+		} else if s.affiliateService != nil {
+			_, _ = s.affiliateService.BindInviterIfEmpty(ctx, user.ID, tenant.OwnerUserID)
+		}
+		return true
+	}
+	if s.subsiteService != nil {
+		bound, err := s.subsiteService.BindUserToSubsiteIfEmpty(ctx, user.ID, tenant.ID)
+		if err != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to bind user %d to subsite %d: %v", user.ID, tenant.ID, err)
+			return false
+		}
+		if bound {
+			id := tenant.ID
+			user.SubsiteID = &id
+			return true
+		}
+	}
+	return false
 }
 
 // RevokePersonalAPIKeyQuietly 尽力吊销目标用户的个人接口密钥（uak_），失败仅记录日志不回滚已完成的安全状态变更。
@@ -365,6 +426,8 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		if _, err := s.affiliateService.EnsureUserAffiliate(ctx, user.ID); err != nil {
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", user.ID, err)
 		}
+	}
+	if !s.bindSubsitePostRegistration(ctx, user) && s.affiliateService != nil {
 		if code := strings.TrimSpace(affiliateCode); code != "" {
 			if err := s.affiliateService.BindInviterByCode(ctx, user.ID, code); err != nil {
 				// 邀请返利码绑定失败不影响注册，只记录日志
@@ -736,6 +799,7 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 				SignupSource: signupSource,
 			}
 
+			applySubsiteAttributionOnNewUser(ctx, newUser)
 			if err := s.userRepo.Create(ctx, newUser); err != nil {
 				if errors.Is(err, ErrEmailExists) {
 					// 并发场景：GetByEmail 与 Create 之间用户被创建。
@@ -755,6 +819,7 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 				s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
 				// snapshot user × platform quota（fail-open）
 				_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
+				s.bindSubsitePostRegistration(ctx, user)
 			}
 		} else {
 			logger.LegacyPrintf("service.auth", "[Auth] Database error during oauth login: %v", err)
@@ -939,7 +1004,7 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 					s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
 					// snapshot user × platform quota（fail-open）
 					_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-					s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
+					s.bindOAuthAffiliate(ctx, user, affiliateCode)
 				}
 			} else {
 				if err := s.createOAuthRegisteredUser(ctx, newUser); err != nil {
@@ -960,7 +1025,7 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 					s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
 					// snapshot user × platform quota（fail-open）
 					_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-					s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
+					s.bindOAuthAffiliate(ctx, user, affiliateCode)
 					if invitationRedeemCode != nil {
 						if err := s.redeemRepo.Use(ctx, invitationRedeemCode.ID, user.ID); err != nil {
 							return nil, nil, ErrInvitationCodeInvalid
@@ -1119,18 +1184,26 @@ func authSourceSignupSettings(defaults *AuthSourceDefaultSettings, signupSource 
 	}
 }
 
-// bindOAuthAffiliate initializes the affiliate profile and binds the inviter
-// for an OAuth-registered user. Failures are logged but never block registration.
-func (s *AuthService) bindOAuthAffiliate(ctx context.Context, userID int64, affiliateCode string) {
-	if s.affiliateService == nil || userID <= 0 {
+// bindOAuthAffiliate initializes the affiliate profile and binds subsite attribution /
+// inviter for an OAuth-registered user. Failures are logged but never block registration.
+func (s *AuthService) bindOAuthAffiliate(ctx context.Context, user *User, affiliateCode string) {
+	if user == nil || user.ID <= 0 {
 		return
 	}
-	if _, err := s.affiliateService.EnsureUserAffiliate(ctx, userID); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", userID, err)
+	if s.affiliateService != nil {
+		if _, err := s.affiliateService.EnsureUserAffiliate(ctx, user.ID); err != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", user.ID, err)
+		}
+	}
+	if s.bindSubsitePostRegistration(ctx, user) {
+		return
+	}
+	if s.affiliateService == nil {
+		return
 	}
 	if code := strings.TrimSpace(affiliateCode); code != "" {
-		if err := s.affiliateService.BindInviterByCode(ctx, userID, code); err != nil {
-			logger.LegacyPrintf("service.auth", "[Auth] Failed to bind affiliate inviter for user %d: %v", userID, err)
+		if err := s.affiliateService.BindInviterByCode(ctx, user.ID, code); err != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to bind affiliate inviter for user %d: %v", user.ID, err)
 		}
 	}
 }
@@ -1378,6 +1451,7 @@ func (s *AuthService) createOAuthRegisteredUser(ctx context.Context, user *User)
 	if user == nil {
 		return ErrServiceUnavailable
 	}
+	applySubsiteAttributionOnNewUser(ctx, user)
 	if isReservedEmail(user.Email) {
 		return s.userRepo.Create(ctx, user)
 	}
@@ -1388,6 +1462,7 @@ func (s *AuthService) createUserWithRegistrationEmailGuard(ctx context.Context, 
 	if s == nil || s.userRepo == nil {
 		return ErrServiceUnavailable
 	}
+	applySubsiteAttributionOnNewUser(ctx, user)
 	whitelist := []string{}
 	if s.settingService != nil {
 		whitelist = s.settingService.GetRegistrationEmailSuffixWhitelist(ctx)
@@ -1741,14 +1816,28 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 		return "", "", false
 	}
 
-	// Get site name
+	// Get site name and reset URL base; ONLY resolve the user's own active subsite
+	// brand/origin for non-admin subsite-attributed users. Never trust the incoming
+	// request tenant context so main-site users and admins cannot receive a reset
+	// link pointing to another tenant's domain.
 	siteName := "Sub2API"
 	if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
 	}
+	effectiveBaseURL := strings.TrimSuffix(strings.TrimSpace(frontendBaseURL), "/")
+	if user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() && s.subsiteService != nil {
+		if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *user.SubsiteID); ok && tenant != nil {
+			if dom := strings.TrimSpace(tenant.Domain); dom != "" {
+				effectiveBaseURL = "https://" + dom
+				if name := strings.TrimSpace(tenant.SiteName); name != "" {
+					siteName = name
+				}
+			}
+		}
+	}
 
 	// Build reset URL base
-	resetURL := fmt.Sprintf("%s/reset-password", strings.TrimSuffix(frontendBaseURL, "/"))
+	resetURL := fmt.Sprintf("%s/reset-password", effectiveBaseURL)
 
 	return siteName, resetURL, true
 }

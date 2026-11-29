@@ -297,6 +297,7 @@ func matchPersonalAPIKeyForbiddenPath(method, target string) bool {
 		"/api/v1/user/aff/transfer",
 		"/api/v1/auth/revoke-all-sessions",
 		"/api/v1/auth/oauth/bind-token",
+		"/api/v1/subsite-admin",
 	}
 	for _, prefix := range forbiddenPrefixes {
 		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {

@@ -225,7 +225,12 @@ import {
   loadOAuthAffiliateCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { consumeOAuthFragment } from '@/utils/oauthCallback'
+import {
+  completeSubsiteHandoffIfNeeded,
+  consumeOAuthFragment,
+  maybePerformSubsiteHandoff,
+  type SubsiteHandoffPayload
+} from '@/utils/oauthCallback'
 import { sanitizeInternalRedirectPath } from '@/utils/url'
 
 const route = useRoute()
@@ -255,6 +260,7 @@ const passkeySessionToken = ref('')
 const passkeyOptions = ref<{ publicKey: Record<string, unknown> } | undefined>(undefined)
 const passkeyVerifying = ref(false)
 const passkeySupported = computed(() => passkeyAPI.isSupported())
+const pendingSubsiteDomain = ref('')
 const invalidCallback = ref(false)
 const callbackError = ref('')
 const EMAIL_OAUTH_PENDING_PROVIDER_KEY = 'email_oauth_pending_provider'
@@ -345,7 +351,11 @@ function applyTotpChallenge(completion: {
   passkey_options?: { publicKey: Record<string, unknown> }
   provider?: string
   redirect?: string
+  subsite_domain?: string
 }): boolean {
+  if (completion.subsite_domain?.trim()) {
+    pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+  }
   if (completion.requires_2fa !== true || !completion.temp_token) return false
   const required = completion.required_factors?.length ? completion.required_factors : ['totp']
   const passed = completion.passed_factors ?? []
@@ -382,6 +392,26 @@ async function handleSubmitTotpChallenge() {
       window.sessionStorage.removeItem(EMAIL_OAUTH_PENDING_PROVIDER_KEY)
     }
     clearAllAffiliateReferralCodes()
+    if (pendingSubsiteDomain.value) {
+      try {
+        if (
+          await completeSubsiteHandoffIfNeeded(response as SubsiteHandoffPayload, {
+            fallbackSubsiteDomain: pendingSubsiteDomain.value,
+            redirect: redirectTo.value
+          })
+        ) {
+          if (typeof authStore.clearAuth === 'function') {
+            authStore.clearAuth({ preservePendingAuthSession: true })
+          }
+          return
+        }
+      } catch (handoffErr) {
+        if (typeof authStore.clearAuth === 'function') {
+          authStore.clearAuth({ preservePendingAuthSession: true })
+        }
+        throw handoffErr
+      }
+    }
     appStore.showSuccess(t('auth.loginSuccess'))
     await router.replace(sanitizeRedirectPath(redirectTo.value))
   } catch (e: unknown) {
@@ -441,6 +471,18 @@ function redirectProviderCallbackToBackend(provider: 'github' | 'google'): void 
 }
 
 async function finalizeTokenResponse(tokenResponse: OAuthTokenResponse, redirect: string) {
+  if (
+    await completeSubsiteHandoffIfNeeded(tokenResponse, {
+      fallbackSubsiteDomain: pendingSubsiteDomain.value,
+      redirect
+    })
+  ) {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(EMAIL_OAUTH_PENDING_PROVIDER_KEY)
+    }
+    clearAllAffiliateReferralCodes()
+    return
+  }
   persistOAuthTokenContext(tokenResponse)
   if (tokenResponse.session_managed) await authStore.adoptCookieSession()
   else await authStore.setToken(tokenResponse.access_token)
@@ -460,12 +502,22 @@ async function resumePendingEmailOAuth() {
   isProcessing.value = true
   try {
     const completion = await exchangePendingOAuthCompletion() as EmailOAuthPendingCompletion
+    if (completion.subsite_domain?.trim()) {
+      pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+    }
     const completionRedirect = completion.redirect || '/dashboard'
     if (applyTotpChallenge(completion)) {
       return
     }
     if (hasOAuthTokenResponse(completion)) {
       await finalizeTokenResponse(completion, completionRedirect)
+      return
+    }
+    if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.removeItem(EMAIL_OAUTH_PENDING_PROVIDER_KEY)
+      }
+      clearAllAffiliateReferralCodes()
       return
     }
 
@@ -561,7 +613,8 @@ onMounted(async () => {
         : undefined,
       next_factor: params.get('next_factor') || undefined,
       provider: params.get('provider') || '',
-      redirect: params.get('redirect') || ''
+      redirect: params.get('redirect') || '',
+      subsite_domain: params.get('subsite_domain') || ''
     })
   ) {
     return
@@ -589,7 +642,10 @@ onMounted(async () => {
           access_token: exchanged.access_token,
           refresh_token: exchanged.refresh_token,
           expires_in: exchanged.expires_in,
-          token_type: exchanged.token_type
+          token_type: exchanged.token_type,
+          subsite_handoff_url: exchanged.subsite_handoff_url,
+          subsite_callback_url: exchanged.subsite_callback_url,
+          subsite_domain: exchanged.subsite_domain
         },
         exchanged.redirect || params.get('redirect') || '/dashboard'
       )

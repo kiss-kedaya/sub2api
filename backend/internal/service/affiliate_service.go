@@ -260,6 +260,16 @@ type AffiliateService struct {
 	settingService       *SettingService
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	billingCacheService  *BillingCacheService
+	subsiteService       *SubsiteService
+}
+
+// SetSubsiteService attaches SubsiteService for anti-arbitrage mutual exclusion
+// (suppressing recharge affiliate rebates when a subsite is in spread_only mode).
+func (s *AffiliateService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
 }
 
 // affiliateUserSettingsAtomic is implemented by the SQL repository so the
@@ -385,6 +395,30 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 	return nil
 }
 
+// BindInviterIfEmpty atomically binds inviterID for userID only if the user has
+// no existing inviter. Used by subsite registration attribution so new subsite
+// users are locked to the subsite owner without ever stealing existing users.
+func (s *AffiliateService) BindInviterIfEmpty(ctx context.Context, userID, inviterID int64) (bool, error) {
+	if s == nil || s.repo == nil || userID <= 0 || inviterID <= 0 || userID == inviterID {
+		return false, nil
+	}
+	selfSummary, err := s.repo.EnsureUserAffiliate(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if selfSummary != nil && selfSummary.InviterID != nil {
+		return false, nil
+	}
+	inviterSummary, err := s.repo.EnsureUserAffiliate(ctx, inviterID)
+	if err != nil {
+		return false, err
+	}
+	if inviterSummary == nil || strings.TrimSpace(inviterSummary.AffCode) == "" {
+		return false, nil
+	}
+	return s.repo.BindInviter(ctx, userID, inviterID, inviterSummary.AffCode)
+}
+
 // affiliateRebateReverser is the optional repository capability used by
 // refunds to claw back a rebate. Repositories without it are a no-op.
 type affiliateRebateReverser interface {
@@ -426,6 +460,11 @@ func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, invit
 	}
 	// 总开关关闭时，新充值不再产生返利
 	if !s.IsEnabled(ctx) {
+		return 0, nil
+	}
+	// 防套利互斥：分站默认 spread_only 模式仅结算消费差价分润，屏蔽充值邀请返利，
+	// 仅在超管显式配置为 hybrid 时才允许双轨叠加。
+	if s.subsiteService != nil && s.subsiteService.ShouldSuppressAffiliateRebate(ctx, inviteeUserID) {
 		return 0, nil
 	}
 

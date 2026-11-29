@@ -6,7 +6,7 @@
         <PlatformIcon :platform="platform" size="xs" />
         <span>{{ platformLabel }}</span>
       </span>
-      <span :class="['inline-flex items-center gap-1 px-1.5 py-1', typeClass]">
+      <span v-if="type" :class="['inline-flex items-center gap-1 px-1.5 py-1', typeClass]">
         <!-- OAuth icon -->
         <svg
           v-if="type === 'oauth'"
@@ -67,7 +67,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AccountPlatform, AccountType } from '@/types'
+import type { AccountPlatform, AccountType, GroupPlatform } from '@/types'
 import { platformLabel as sharedPlatformLabel } from '@/utils/platformColors'
 import { normalizePlanType, openAIPlanTypeLabel } from '@/utils/planType'
 import GrokFreeIcon from './GrokFreeIcon.vue'
@@ -77,8 +77,8 @@ import Icon from '@/components/icons/Icon.vue'
 const { t } = useI18n()
 
 interface Props {
-  platform: AccountPlatform
-  type: AccountType
+  platform: AccountPlatform | GroupPlatform
+  type?: AccountType
   authMode?: string
   planType?: string
   privacyMode?: string
@@ -94,6 +94,7 @@ const normalizedAuthMode = computed(() =>
 )
 
 const typeLabel = computed(() => {
+  if (!props.type) return ''
   if (props.platform === 'openai' && props.type === 'oauth') {
     if (normalizedAuthMode.value === 'agentidentity') return 'Agent Identity'
     if (normalizedAuthMode.value === 'personalaccesstoken') return 'PAT'
@@ -202,6 +203,9 @@ const platformClass = computed(() => {
   if (props.platform === 'minimax') {
     return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
   }
+  if (props.platform === 'composite') {
+    return 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300'
+  }
   return 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
 })
 
@@ -229,6 +233,9 @@ const typeClass = computed(() => {
   }
   if (props.platform === 'minimax') {
     return 'bg-rose-100 text-rose-800 dark:bg-rose-900/30 dark:text-rose-300'
+  }
+  if (props.platform === 'composite') {
+    return 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/30 dark:text-cyan-300'
   }
   return 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
 })

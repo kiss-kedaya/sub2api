@@ -247,7 +247,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	if rr == "" {
 		rr = fmt.Sprintf("refund order:%d", o.ID)
 	}
-	p := &RefundPlan{OrderID: oid, Order: o, RefundAmount: amt, GatewayAmount: ga, Reason: rr, Force: force, DeductBalance: deduct, DeductionType: payment.DeductionTypeNone}
+	p := &RefundPlan{OrderID: oid, Order: o, RefundAmount: amt, PriorRefundedAmount: o.RefundAmount, GatewayAmount: ga, Reason: rr, Force: force, DeductBalance: deduct, DeductionType: payment.DeductionTypeNone}
 	if deduct {
 		if er := s.prepDeduct(ctx, o, p, force); er != nil {
 			return nil, er, nil
@@ -476,6 +476,9 @@ func (s *PaymentService) finishRefund(ctx context.Context, p *RefundPlan, resp *
 	}
 	switch strings.TrimSpace(resp.Status) {
 	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
+		if rid := refundResponseID(resp); rid != "" {
+			p.RefundEventID = rid
+		}
 		return s.markRefundOk(ctx, p)
 	case payment.ProviderStatusPending:
 		return s.markRefundPending(ctx, p, resp)
@@ -579,6 +582,7 @@ func (s *PaymentService) finalizePendingRefundSuccessWithDeduction(ctx context.C
 		return nil, fmt.Errorf("commit refund finalization: %w", err)
 	}
 	s.reverseAffiliateRebateForRefund(ctx, p)
+	s.reverseSubsiteCommissionForRefund(ctx, p)
 	if deductAtFinalization && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
 		syncCommittedLiveBalanceAdjustment(
 			s.liveBalanceBillingCache(),
@@ -819,12 +823,16 @@ func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*Refu
 		fs = OrderStatusPartiallyRefunded
 	}
 	now := time.Now()
+	if strings.TrimSpace(p.RefundEventID) == "" {
+		p.RefundEventID = strconv.FormatInt(now.UnixNano(), 10)
+	}
 	_, err := s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
 	}
 	s.writeAuditLog(ctx, p.OrderID, "REFUND_SUCCESS", "admin", map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force})
 	s.reverseAffiliateRebateForRefund(ctx, p)
+	s.reverseSubsiteCommissionForRefund(ctx, p)
 	return &RefundResult{Success: true, BalanceDeducted: p.BalanceToDeduct, SubDaysDeducted: p.SubDaysToDeduct}, nil
 }
 
@@ -834,6 +842,9 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 		fs = OrderStatusPartiallyRefunded
 	}
 	now := time.Now()
+	if strings.TrimSpace(p.RefundEventID) == "" {
+		p.RefundEventID = strconv.FormatInt(now.UnixNano(), 10)
+	}
 	_, err := client.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
@@ -925,6 +936,53 @@ func (s *PaymentService) reverseAffiliateRebateForRefund(ctx context.Context, p 
 	if reversed > 0 {
 		s.writeAuditLog(ctx, p.OrderID, "AFFILIATE_REBATE_REVERSED", "system", map[string]any{"amount": reversed, "ratio": ratio})
 	}
+}
+
+// reverseSubsiteCommissionForRefund proportionally claws back frozen (or thawed -> debt)
+// subsite spread commission when a subsite user's recharge order is refunded.
+func (s *PaymentService) reverseSubsiteCommissionForRefund(ctx context.Context, p *RefundPlan) {
+	if s == nil || s.subsiteService == nil || p == nil || p.Order == nil || p.Order.Amount <= 0 || p.RefundAmount <= 0 {
+		return
+	}
+	ratio := p.RefundAmount / p.Order.Amount
+	if ratio <= 0 {
+		return
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	// Build a refund-event-unique idempotency key so two equal-amount partial refunds
+	// on the same order never collide on uq_subsite_commission_ledger_source, while
+	// replaying the exact same refund event remains idempotent.
+	refID := buildSubsiteRefundReversalRefID(p)
+	note := fmt.Sprintf("payment refund order #%d", p.OrderID)
+	reversed, err := s.subsiteService.ReverseCommissionForRefundOrder(
+		ctx, p.Order.UserID, p.Order.SubsiteID, p.OrderID, ratio, p.RefundAmount, p.Order.CreatedAt, refID, note,
+	)
+	if err != nil {
+		s.writeAuditLog(ctx, p.OrderID, "SUBSITE_COMMISSION_REVERSAL_FAILED", "system", map[string]any{"error": psErrMsg(err), "ratio": ratio})
+		return
+	}
+	if reversed > 0 {
+		s.writeAuditLog(ctx, p.OrderID, "SUBSITE_COMMISSION_REVERSED", "system", map[string]any{"amount": reversed, "ratio": ratio})
+		if invalidator := s.provisionalRevokeAuthCacheInvalidator(); invalidator != nil {
+			cacheCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+			invalidator.InvalidateAuthCacheByUserID(cacheCtx, p.Order.UserID)
+			cancel()
+		}
+	}
+}
+
+func buildSubsiteRefundReversalRefID(p *RefundPlan) string {
+	deltaStr := strconv.FormatFloat(p.RefundAmount, 'f', 4, 64)
+	if eventID := strings.TrimSpace(p.RefundEventID); eventID != "" {
+		return fmt.Sprintf("refund:order:%d:ev:%s:delta:%s", p.OrderID, eventID, deltaStr)
+	}
+	if p.Order != nil && p.Order.RefundAt != nil && !p.Order.RefundAt.IsZero() {
+		return fmt.Sprintf("refund:order:%d:at:%d:delta:%s", p.OrderID, p.Order.RefundAt.UnixNano(), deltaStr)
+	}
+	cumRefunded := p.PriorRefundedAmount + p.RefundAmount
+	return fmt.Sprintf("refund:order:%d:cum:%s:delta:%s", p.OrderID, strconv.FormatFloat(cumRefunded, 'f', 4, 64), deltaStr)
 }
 
 func refundResponseID(resp *payment.RefundResponse) string {

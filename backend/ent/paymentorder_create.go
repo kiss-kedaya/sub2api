@@ -445,6 +445,20 @@ func (_c *PaymentOrderCreate) SetNillableSrcURL(v *string) *PaymentOrderCreate {
 	return _c
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_c *PaymentOrderCreate) SetSubsiteID(v int64) *PaymentOrderCreate {
+	_c.mutation.SetSubsiteID(v)
+	return _c
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_c *PaymentOrderCreate) SetNillableSubsiteID(v *int64) *PaymentOrderCreate {
+	if v != nil {
+		_c.SetSubsiteID(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *PaymentOrderCreate) SetCreatedAt(v time.Time) *PaymentOrderCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -844,6 +858,10 @@ func (_c *PaymentOrderCreate) createSpec() (*PaymentOrder, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.SrcURL(); ok {
 		_spec.SetField(paymentorder.FieldSrcURL, field.TypeString, value)
 		_node.SrcURL = &value
+	}
+	if value, ok := _c.mutation.SubsiteID(); ok {
+		_spec.SetField(paymentorder.FieldSubsiteID, field.TypeInt64, value)
+		_node.SubsiteID = &value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(paymentorder.FieldCreatedAt, field.TypeTime, value)
@@ -1525,6 +1543,30 @@ func (u *PaymentOrderUpsert) UpdateSrcURL() *PaymentOrderUpsert {
 // ClearSrcURL clears the value of the "src_url" field.
 func (u *PaymentOrderUpsert) ClearSrcURL() *PaymentOrderUpsert {
 	u.SetNull(paymentorder.FieldSrcURL)
+	return u
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *PaymentOrderUpsert) SetSubsiteID(v int64) *PaymentOrderUpsert {
+	u.Set(paymentorder.FieldSubsiteID, v)
+	return u
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *PaymentOrderUpsert) UpdateSubsiteID() *PaymentOrderUpsert {
+	u.SetExcluded(paymentorder.FieldSubsiteID)
+	return u
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *PaymentOrderUpsert) AddSubsiteID(v int64) *PaymentOrderUpsert {
+	u.Add(paymentorder.FieldSubsiteID, v)
+	return u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *PaymentOrderUpsert) ClearSubsiteID() *PaymentOrderUpsert {
+	u.SetNull(paymentorder.FieldSubsiteID)
 	return u
 }
 
@@ -2289,6 +2331,34 @@ func (u *PaymentOrderUpsertOne) UpdateSrcURL() *PaymentOrderUpsertOne {
 func (u *PaymentOrderUpsertOne) ClearSrcURL() *PaymentOrderUpsertOne {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.ClearSrcURL()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *PaymentOrderUpsertOne) SetSubsiteID(v int64) *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *PaymentOrderUpsertOne) AddSubsiteID(v int64) *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *PaymentOrderUpsertOne) UpdateSubsiteID() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *PaymentOrderUpsertOne) ClearSubsiteID() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.ClearSubsiteID()
 	})
 }
 
@@ -3221,6 +3291,34 @@ func (u *PaymentOrderUpsertBulk) UpdateSrcURL() *PaymentOrderUpsertBulk {
 func (u *PaymentOrderUpsertBulk) ClearSrcURL() *PaymentOrderUpsertBulk {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.ClearSrcURL()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *PaymentOrderUpsertBulk) SetSubsiteID(v int64) *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *PaymentOrderUpsertBulk) AddSubsiteID(v int64) *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *PaymentOrderUpsertBulk) UpdateSubsiteID() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *PaymentOrderUpsertBulk) ClearSubsiteID() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.ClearSubsiteID()
 	})
 }
 

@@ -69,6 +69,11 @@ type APIKeyAuthUserSnapshot struct {
 	// failed lookup. Without this bit, every cached key with no override would
 	// trigger a PostgreSQL lookup on every /v1 request.
 	UserGroupRPMOverrideLoaded bool `json:"user_group_rpm_override_loaded"`
+
+	// SubsiteID preserves permanent user->subsite attribution on cached gateway
+	// requests so multi-tenant rate resolution and spread billing never fall
+	// back to PostgreSQL or miss subsite billing on main-site requests.
+	SubsiteID *int64 `json:"subsite_id,omitempty"`
 }
 
 // APIKeyAuthGroupSnapshot 分组快照
@@ -183,6 +188,10 @@ type APIKeyAuthGroupSnapshot struct {
 	SearchProviderBaseURL      *string `json:"search_provider_base_url,omitempty"`
 	SearchProviderAPIKey       *string `json:"search_provider_api_key,omitempty"`
 	SearchProviderConfigLoaded bool    `json:"search_provider_config_loaded,omitempty"`
+
+	// Subsite distribution metadata for zero-PG-query rate clamping.
+	SubsiteDistributable     bool     `json:"subsite_distributable,omitempty"`
+	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
 }
 
 // APIKeyAuthCacheEntry 缓存条目，支持负缓存

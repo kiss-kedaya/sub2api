@@ -884,6 +884,7 @@ type GatewayService struct {
 	tlsFPProfileService   *TLSFingerprintProfileService
 	balanceNotifyService  *BalanceNotifyService
 	userPlatformQuotaRepo UserPlatformQuotaRepository
+	subsiteService        *SubsiteService
 
 	// windowCostPrefetchSF coalesces identical usage-log window lookups across
 	// concurrent gateway requests. windowCostQuerySlots adds a process-wide

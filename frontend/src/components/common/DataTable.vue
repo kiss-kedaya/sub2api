@@ -1182,7 +1182,7 @@ defineExpose({
 
 /* Inside a card (the table page layout and other card wrappers) the card already draws the
    outline, so the header row runs flush: no side borders or rounded ends of its own. */
-:is(.card, .table-scroll-container) [data-data-table] > table > thead > tr > th {
+:is(.card, .surface-card, .table-scroll-container) [data-data-table] > table > thead > tr > th {
   border-top-width: 0;
   border-inline-width: 0;
   border-radius: 0;

@@ -306,7 +306,8 @@ import {
   isTotp2FARequired,
   isWeChatWebOAuthEnabled,
   startOAuthLogin,
-  type OAuthLoginStart
+  type OAuthLoginStart,
+  type SubsiteOAuthBrokerContext
 } from '@/api/auth'
 import type {
   ActionCaptchaRequestProof,
@@ -360,6 +361,7 @@ const githubOAuthEnabled = ref<boolean>(false)
 const googleOAuthEnabled = ref<boolean>(false)
 const passwordResetEnabled = ref<boolean>(false)
 const passkeyEnabled = ref<boolean>(false)
+const subsiteBroker = ref<SubsiteOAuthBrokerContext | undefined>(undefined)
 const loginAgreementEnabled = ref<boolean>(false)
 const loginAgreementMode = ref<'modal' | 'checkbox' | string>('modal')
 const loginAgreementUpdatedAt = ref<string>('')
@@ -615,6 +617,13 @@ onMounted(async () => {
     backendModeEnabled.value = settings.backend_mode_enabled
     passwordResetEnabled.value = settings.password_reset_enabled
     passkeyEnabled.value = settings.passkey_enabled === true
+    if (settings.subsite_id && settings.subsite_id > 0 && settings.oauth_broker_origin) {
+      subsiteBroker.value = {
+        subsite_id: settings.subsite_id,
+        subsite_domain: settings.subsite_domain,
+        oauth_broker_origin: settings.oauth_broker_origin
+      }
+    }
     applyLoginAgreementSettings(settings)
   } catch (error) {
     console.error('Failed to load public settings:', error)
@@ -905,11 +914,28 @@ async function handlePasskeyLogin(): Promise<void> {
   }
 }
 
+function activeSubsiteBroker(): SubsiteOAuthBrokerContext | undefined {
+  const fromLocal = subsiteBroker.value
+  if (fromLocal?.subsite_id && fromLocal.subsite_id > 0 && fromLocal.oauth_broker_origin) {
+    return fromLocal
+  }
+  const fromStore = appStore.cachedPublicSettings
+  if (fromStore?.subsite_id && fromStore.subsite_id > 0 && fromStore.oauth_broker_origin) {
+    return {
+      subsite_id: fromStore.subsite_id,
+      subsite_domain: fromStore.subsite_domain,
+      oauth_broker_origin: fromStore.oauth_broker_origin
+    }
+  }
+  return undefined
+}
+
 async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
   if (authActionDisabled.value) return
+  const broker = activeSubsiteBroker()
 
   if (!actionCaptchaEnabled.value) {
-    window.location.href = buildOAuthLoginStartURL(request)
+    window.location.href = broker ? buildOAuthLoginStartURL(request, broker) : buildOAuthLoginStartURL(request)
     return
   }
 
@@ -918,15 +944,15 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
     const proof = await turnstileRef.value?.verifyAction()
     if (!proof) return
 
-    const result = await startOAuthLogin(
-      request,
-      tencentCaptchaEnabled.value
-        ? {
-            tencent_captcha_ticket: proof.token,
-            tencent_captcha_randstr: proof.randstr
-          }
-        : { turnstile_token: proof.token }
-    )
+    const proofPayload = tencentCaptchaEnabled.value
+      ? {
+          tencent_captcha_ticket: proof.token,
+          tencent_captcha_randstr: proof.randstr
+        }
+      : { turnstile_token: proof.token }
+    const result = broker
+      ? await startOAuthLogin(request, proofPayload, broker)
+      : await startOAuthLogin(request, proofPayload)
     window.location.href = result.authorize_url
   } catch (error: unknown) {
     errorMessage.value = extractI18nErrorMessage(

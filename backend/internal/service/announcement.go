@@ -63,8 +63,15 @@ type AnnouncementCondition = domain.AnnouncementCondition
 type Announcement = domain.Announcement
 
 type AnnouncementListFilters struct {
-	Status string
-	Search string
+	Status    string
+	Search    string
+	SubsiteID *int64
+	MainOnly  bool
+}
+
+type AnnouncementActiveScope struct {
+	SubsiteID             int64
+	ShowMainAnnouncements bool
 }
 
 type AnnouncementRepository interface {
@@ -75,6 +82,7 @@ type AnnouncementRepository interface {
 
 	List(ctx context.Context, params pagination.PaginationParams, filters AnnouncementListFilters) ([]Announcement, *pagination.PaginationResult, error)
 	ListActive(ctx context.Context, now time.Time) ([]Announcement, error)
+	ListActiveForScope(ctx context.Context, now time.Time, scope AnnouncementActiveScope) ([]Announcement, error)
 }
 
 type AnnouncementReadRepository interface {

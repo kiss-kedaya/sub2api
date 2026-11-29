@@ -1240,6 +1240,7 @@ func userEntityToService(u *dbent.User) *service.User {
 		BalanceNotifyPrimaryEmailDisabled: u.BalanceNotifyPrimaryEmailDisabled,
 		TotalRecharged:                    u.TotalRecharged,
 		RPMLimit:                          u.RpmLimit,
+		SubsiteID:                         u.SubsiteID,
 		CreatedAt:                         u.CreatedAt,
 		UpdatedAt:                         u.UpdatedAt,
 		DeletedAt:                         u.DeletedAt,
@@ -1343,6 +1344,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		ProfitControlEnabled:            g.ProfitControlEnabled,
 		ProfitMinMargin:                 g.ProfitMinMargin,
 		ProfitSafetyBuffer:              g.ProfitSafetyBuffer,
+		SubsiteDistributable:            g.SubsiteDistributable,
+		SubsiteMinRateMultiplier:        g.SubsiteMinRateMultiplier,
 		CreatedAt:                       g.CreatedAt,
 		UpdatedAt:                       g.UpdatedAt,
 	}

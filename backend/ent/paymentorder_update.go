@@ -708,6 +708,33 @@ func (_u *PaymentOrderUpdate) ClearSrcURL() *PaymentOrderUpdate {
 	return _u
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_u *PaymentOrderUpdate) SetSubsiteID(v int64) *PaymentOrderUpdate {
+	_u.mutation.ResetSubsiteID()
+	_u.mutation.SetSubsiteID(v)
+	return _u
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableSubsiteID(v *int64) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetSubsiteID(*v)
+	}
+	return _u
+}
+
+// AddSubsiteID adds value to the "subsite_id" field.
+func (_u *PaymentOrderUpdate) AddSubsiteID(v int64) *PaymentOrderUpdate {
+	_u.mutation.AddSubsiteID(v)
+	return _u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (_u *PaymentOrderUpdate) ClearSubsiteID() *PaymentOrderUpdate {
+	_u.mutation.ClearSubsiteID()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *PaymentOrderUpdate) SetUpdatedAt(v time.Time) *PaymentOrderUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -1039,6 +1066,15 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.SrcURLCleared() {
 		_spec.ClearField(paymentorder.FieldSrcURL, field.TypeString)
+	}
+	if value, ok := _u.mutation.SubsiteID(); ok {
+		_spec.SetField(paymentorder.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteID(); ok {
+		_spec.AddField(paymentorder.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if _u.mutation.SubsiteIDCleared() {
+		_spec.ClearField(paymentorder.FieldSubsiteID, field.TypeInt64)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(paymentorder.FieldUpdatedAt, field.TypeTime, value)
@@ -1771,6 +1807,33 @@ func (_u *PaymentOrderUpdateOne) ClearSrcURL() *PaymentOrderUpdateOne {
 	return _u
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_u *PaymentOrderUpdateOne) SetSubsiteID(v int64) *PaymentOrderUpdateOne {
+	_u.mutation.ResetSubsiteID()
+	_u.mutation.SetSubsiteID(v)
+	return _u
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableSubsiteID(v *int64) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetSubsiteID(*v)
+	}
+	return _u
+}
+
+// AddSubsiteID adds value to the "subsite_id" field.
+func (_u *PaymentOrderUpdateOne) AddSubsiteID(v int64) *PaymentOrderUpdateOne {
+	_u.mutation.AddSubsiteID(v)
+	return _u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (_u *PaymentOrderUpdateOne) ClearSubsiteID() *PaymentOrderUpdateOne {
+	_u.mutation.ClearSubsiteID()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *PaymentOrderUpdateOne) SetUpdatedAt(v time.Time) *PaymentOrderUpdateOne {
 	_u.mutation.SetUpdatedAt(v)
@@ -2132,6 +2195,15 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	}
 	if _u.mutation.SrcURLCleared() {
 		_spec.ClearField(paymentorder.FieldSrcURL, field.TypeString)
+	}
+	if value, ok := _u.mutation.SubsiteID(); ok {
+		_spec.SetField(paymentorder.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteID(); ok {
+		_spec.AddField(paymentorder.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if _u.mutation.SubsiteIDCleared() {
+		_spec.ClearField(paymentorder.FieldSubsiteID, field.TypeInt64)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(paymentorder.FieldUpdatedAt, field.TypeTime, value)

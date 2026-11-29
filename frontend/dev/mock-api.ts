@@ -71,6 +71,7 @@ const qualityDemoEvents = [
   created_at: new Date(Date.now() - entry.minutesAgo * 60_000).toISOString(),
 }))
 import { createSmallRetentionDemo } from './small-retention'
+import { createSubsiteMock } from './subsite-mock'
 import { createFixtures, makeKey, settings } from './fixtures'
 import { createUsageDraft, supportsCustomUsage, usagePayload, usageTemplate, validateUsageDraft } from '../src/utils/customUsage'
 import type { CustomUsageConfig, CustomUsageResult, CustomUsageTemplate } from '../src/api/admin/customUsage'
@@ -149,6 +150,7 @@ function buckets<T extends UsageLog>(rows: T[], key: (row: T) => string) {
 export function createMockApi(now = new Date()) {
   const data = createFixtures(now)
   const smallRetention = createSmallRetentionDemo(now)
+  const subsiteMock = createSubsiteMock(now, data.user, data.groups)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
   const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
@@ -969,6 +971,8 @@ export function createMockApi(now = new Date()) {
           return [String(id), copy(customUsageCache.get(id) ?? { enabled: config.enabled, configured: !!config.configured, interval_minutes: config.interval_minutes, unit: '' })]
         })) }
       }
+      const subsiteResult = subsiteMock.handle(method, path, query, body)
+      if (subsiteResult !== undefined) return subsiteResult
       if (method === 'GET') {
         const operations = operationsPreviewRead(path, query, now.toISOString())
         if (operations !== undefined) return operations

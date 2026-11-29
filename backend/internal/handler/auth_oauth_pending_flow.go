@@ -253,11 +253,21 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 		return err
 	}
 
+	completionResponse := clonePendingMap(payload.CompletionResponse)
+	if completionResponse == nil {
+		completionResponse = map[string]any{}
+	}
 	localFlowState := map[string]any{
-		oauthCompletionResponseKey: payload.CompletionResponse,
+		oauthCompletionResponseKey: completionResponse,
 	}
 	if promoCode := readOAuthPromoCode(c); promoCode != "" {
 		localFlowState[oauthPromoCodeStateKey] = promoCode
+	}
+	// 以十进制字符串落库 subsite_id，遵循 64-bit JSONB 不截断约束。
+	if subsiteTenant := h.readValidatedOAuthSubsiteOrigin(c); subsiteTenant != nil && subsiteTenant.IsActive() {
+		localFlowState[oauthSubsiteIDStateKey] = strconv.FormatInt(subsiteTenant.ID, 10)
+		localFlowState[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
+		completionResponse[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
 	}
 	// 以十进制字符串落库，避免 63 位 resolvedTokenVersion 经 JSON/JSONB 读回 map[string]any 时
 	// 被 encoding/json 解码成 float64（仅 53 位尾数精度）而静默截断，导致正常用户绑定被误判 TOKEN_REVOKED。
@@ -1821,15 +1831,6 @@ func (h *AuthHandler) transitionPendingOAuthAccountToChoiceState(
 	return session, nil
 }
 
-func writeOAuthTokenPairResponse(c *gin.Context, tokenPair *service.TokenPair) {
-	c.JSON(http.StatusOK, gin.H{
-		"access_token":  tokenPair.AccessToken,
-		"refresh_token": tokenPair.RefreshToken,
-		"expires_in":    tokenPair.ExpiresIn,
-		"token_type":    "Bearer",
-	})
-}
-
 func pendingSessionInt64Value(values map[string]any, key string) (int64, bool) {
 	if len(values) == 0 {
 		return 0, false
@@ -1972,6 +1973,9 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 			response.ErrorFrom(c, service.ErrTwoFactorPasskeyUnavailable)
 			return
 		}
+		if subsiteTenant := h.pendingOAuthSubsiteTenant(c.Request.Context(), session); subsiteTenant != nil && subsiteTenant.IsActive() {
+			h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+		}
 		// 审计：OAuth 绑定登录被 2FA 拦下（挑战下发，未签发会话）。
 		markAuthAuditChallenge(c, user.ID, user.Email)
 		h.respondLoginFactorChallenge(c, tempToken, user, user.Email, factors, nil, factors)
@@ -2000,7 +2004,7 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 	}
 
 	clearCookies()
-	writeOAuthTokenPairResponse(c, tokenPair)
+	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair)
 }
 
 func respondPendingOAuthBindingApplyError(c *gin.Context, err error) {
@@ -2073,8 +2077,9 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 
+	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
 	tokenPair, user, err := h.authService.RegisterOAuthEmailAccount(
-		c.Request.Context(),
+		regCtx,
 		email,
 		req.Password,
 		strings.TrimSpace(req.VerifyCode),
@@ -2128,7 +2133,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 
-	tx, err := client.Tx(c.Request.Context())
+	tx, err := client.Tx(regCtx)
 	if err != nil {
 		if rollbackCreatedUser(err) {
 			return
@@ -2137,7 +2142,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	txCtx := dbent.NewTxContext(c.Request.Context(), tx)
+	txCtx := dbent.NewTxContext(regCtx, tx)
 
 	if err := applyPendingOAuthBinding(txCtx, client, h.authService, h.userService, session, decision, &user.ID, true, false); err != nil {
 		_ = tx.Rollback()
@@ -2198,7 +2203,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 	// createPendingOAuthAccount = 注册新账户，需要把钉钉昵称同步到 users.username 作为初始值
 	h.maybeSyncDingTalkAfterRegistration(c.Request.Context(), session, user.ID)
 	clearCookies()
-	writeOAuthTokenPairResponse(c, tokenPair)
+	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair)
 }
 
 // ExchangePendingOAuthCompletion redeems a pending OAuth browser session into a frontend-safe payload.
@@ -2312,6 +2317,9 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 				clearCookies()
 				response.ErrorFrom(c, infraerrors.InternalServer("TWO_FACTOR_SESSION_FAILED", "failed to create two-factor session"))
 				return
+			}
+			if subsiteTenant := h.pendingOAuthSubsiteTenant(c.Request.Context(), session); subsiteTenant != nil && subsiteTenant.IsActive() {
+				h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
 			}
 			next := factors[0]
 			if next == service.FactorPasskey {
@@ -2526,6 +2534,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		payload["expires_in"] = tokenPair.ExpiresIn
 		payload["token_type"] = "Bearer"
 		markAuthAuditSuccess(c, loginUser.ID, loginUser.Email)
+		h.attachSubsiteHandoffToPayload(c.Request.Context(), session, loginUser.ID, session.RedirectTo, session.ProviderType, payload)
 	} else {
 		markAuthAuditPending(c, "binding_applied")
 	}

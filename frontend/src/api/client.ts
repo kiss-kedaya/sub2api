@@ -35,6 +35,11 @@ declare module 'axios' {
      * a degraded placeholder instead (see src/api/silentStepUp.ts).
      */
     silentStepUp?: boolean
+    /**
+     * Prevents attaching localStorage Bearer token on cross-origin public calls
+     * (e.g. subsite OAuth broker start).
+     */
+    skipAuthHeader?: boolean
   }
 }
 
@@ -105,10 +110,10 @@ apiClient.interceptors.request.use(
       config.timeout = Math.max(config.timeout ?? 0, LONG_RUNNING_REPORT_TIMEOUT_MS)
     }
 
-    // Attach token from localStorage
-    const token = !runtime?.cookieSession && typeof localStorage !== 'undefined'
+    // Attach token from localStorage unless explicitly suppressed or caller supplied one
+    const token = !runtime?.cookieSession && !config.skipAuthHeader && typeof localStorage !== 'undefined'
       ? localStorage.getItem('auth_token') : null
-    if (token && config.headers) {
+    if (token && config.headers && !config.headers.Authorization && !config.headers.authorization) {
       config.headers.Authorization = `Bearer ${token}`
     }
 
@@ -341,8 +346,16 @@ apiClient.interceptors.response.use(
         : undefined
       const retryAfter = typeof rawRetryAfter === 'string' || typeof rawRetryAfter === 'number' ? String(rawRetryAfter) : undefined
       if (cookieSession && status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('auth-session-expired'))
-        if (!window.location.pathname.includes('/login')) window.location.href = '/login'
+        const isSubsiteExchange = url.includes('/auth/subsite-exchange')
+        if (!isSubsiteExchange) {
+          window.dispatchEvent(new CustomEvent('auth-session-expired'))
+        }
+        if (
+          !window.location.pathname.includes('/login') &&
+          !window.location.pathname.startsWith('/auth/subsite-callback')
+        ) {
+          window.location.href = '/login'
+        }
       }
 
       // Server rendering must never touch browser storage or redirect a global window.
@@ -358,7 +371,10 @@ apiClient.interceptors.response.use(
       if (status === 401 && !originalRequest._retry) {
         const refreshToken = localStorage.getItem('refresh_token')
         const isAuthEndpoint =
-          url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh')
+          url.includes('/auth/login') ||
+          url.includes('/auth/register') ||
+          url.includes('/auth/refresh') ||
+          url.includes('/auth/subsite-exchange')
 
         // If we have a refresh token and this is not an auth endpoint, try to refresh
         if (refreshToken && !isAuthEndpoint) {
@@ -429,6 +445,7 @@ apiClient.interceptors.response.use(
         }
 
         // No refresh token or is auth endpoint - clear auth and redirect
+        const isSubsiteExchange = url.includes('/auth/subsite-exchange')
         const hasToken = !!localStorage.getItem('auth_token')
         const headers = error.config?.headers as Record<string, unknown> | undefined
         const authHeader = headers?.Authorization ?? headers?.authorization
@@ -439,15 +456,20 @@ apiClient.interceptors.response.use(
               ? authHeader.length > 0
               : !!authHeader
 
-        localStorage.removeItem('auth_token')
-        localStorage.removeItem('refresh_token')
-        localStorage.removeItem('auth_user')
-        localStorage.removeItem('token_expires_at')
+        if (!isSubsiteExchange) {
+          localStorage.removeItem('auth_token')
+          localStorage.removeItem('refresh_token')
+          localStorage.removeItem('auth_user')
+          localStorage.removeItem('token_expires_at')
+        }
         if ((hasToken || sentAuth) && !isAuthEndpoint) {
           sessionStorage.setItem('auth_expired', '1')
         }
-        // Only redirect if not already on login page
-        if (!window.location.pathname.includes('/login')) {
+        // Only redirect if not already on login page or subsite callback error flow
+        if (
+          !window.location.pathname.includes('/login') &&
+          !window.location.pathname.startsWith('/auth/subsite-callback')
+        ) {
           window.location.href = '/login'
         }
       }

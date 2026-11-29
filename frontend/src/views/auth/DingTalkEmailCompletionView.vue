@@ -37,6 +37,7 @@ import {
   type PendingOAuthExchangeResponse
 } from '@/api/auth'
 import { clearAllAffiliateReferralCodes } from '@/utils/oauthAffiliate'
+import { completeSubsiteHandoffIfNeeded } from '@/utils/oauthCallback'
 import { sanitizeInternalRedirectPath } from '@/utils/url'
 
 const route = useRoute()
@@ -50,6 +51,8 @@ const isSubmitting = ref(false)
 const accountActionError = ref('')
 
 const initialEmail = (route.query.email as string | undefined) || ''
+const fallbackSubsiteDomain =
+  typeof route.query.subsite_domain === 'string' ? route.query.subsite_domain.trim() : ''
 
 function sanitizeRedirectPath(path: unknown): string {
   return sanitizeInternalRedirectPath(path, '/dashboard')
@@ -91,6 +94,11 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
 
     const redirect = sanitizeRedirectPath(data.redirect || route.query.redirect)
 
+    if (await completeSubsiteHandoffIfNeeded(data, { fallbackSubsiteDomain, redirect })) {
+      clearAllAffiliateReferralCodes()
+      return
+    }
+
     if (data.access_token) {
       persistOAuthTokenContext(data)
       await authStore.setToken(data.access_token)
@@ -126,6 +134,7 @@ function navigateToBindLogin(email: string) {
   if (email) query.email = email
   const safeRedirect = sanitizeInternalRedirectPath(route.query.redirect, '')
   if (safeRedirect) query.redirect = safeRedirect
+  if (fallbackSubsiteDomain) query.subsite_domain = fallbackSubsiteDomain
   router.replace({ path: '/auth/dingtalk/callback', query })
 }
 

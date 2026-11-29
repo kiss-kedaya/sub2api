@@ -11,11 +11,19 @@ import (
 )
 
 type userGroupRateResolver struct {
-	repo         UserGroupRateRepository
-	cache        *gocache.Cache
-	cacheTTL     time.Duration
-	sf           *singleflight.Group
-	logComponent string
+	repo           UserGroupRateRepository
+	cache          *gocache.Cache
+	cacheTTL       time.Duration
+	sf             *singleflight.Group
+	logComponent   string
+	subsiteService *SubsiteService
+}
+
+func (r *userGroupRateResolver) SetSubsiteService(subsiteService *SubsiteService) {
+	if r == nil {
+		return
+	}
+	r.subsiteService = subsiteService
 }
 
 func newUserGroupRateResolver(repo UserGroupRateRepository, cache *gocache.Cache, cacheTTL time.Duration, sf *singleflight.Group, logComponent string) *userGroupRateResolver {
@@ -42,8 +50,28 @@ func newUserGroupRateResolver(repo UserGroupRateRepository, cache *gocache.Cache
 }
 
 func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	rate, _ := r.ResolveWithSubsiteMeta(ctx, nil, nil, userID, groupID, groupDefaultMultiplier)
+	return rate
+}
+
+// ResolveWithSubsiteMeta resolves the authoritative rate multiplier together with
+// any frozen subsite pricing resolution so billing settlement never re-reads live
+// subsite markups and loaded main-site users short-circuit without PG lookups.
+func (r *userGroupRateResolver) ResolveWithSubsiteMeta(ctx context.Context, user *User, group *Group, userID, groupID int64, groupDefaultMultiplier float64) (float64, SubsiteRateResolution) {
+	fallback := SubsiteRateResolution{
+		Applied:       false,
+		EffectiveRate: groupDefaultMultiplier,
+		FloorRate:     groupDefaultMultiplier,
+	}
 	if r == nil || userID <= 0 || groupID <= 0 {
-		return groupDefaultMultiplier
+		return groupDefaultMultiplier, fallback
+	}
+
+	if r.subsiteService != nil {
+		res := r.subsiteService.ResolveSubsiteRate(ctx, user, group, userID, groupID, groupDefaultMultiplier)
+		if res.Applied {
+			return res.EffectiveRate, res
+		}
 	}
 
 	key := fmt.Sprintf("%d:%d", userID, groupID)
@@ -51,12 +79,12 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 		if cached, ok := r.cache.Get(key); ok {
 			if multiplier, castOK := cached.(float64); castOK {
 				userGroupRateCacheHitTotal.Add(1)
-				return multiplier
+				return multiplier, SubsiteRateResolution{EffectiveRate: multiplier, FloorRate: multiplier}
 			}
 		}
 	}
 	if r.repo == nil {
-		return groupDefaultMultiplier
+		return groupDefaultMultiplier, fallback
 	}
 	userGroupRateCacheMissTotal.Add(1)
 
@@ -91,15 +119,15 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	if err != nil {
 		userGroupRateCacheFallbackTotal.Add(1)
 		logger.LegacyPrintf(r.logComponent, "get user group rate failed, fallback to group default: user=%d group=%d err=%v", userID, groupID, err)
-		return groupDefaultMultiplier
+		return groupDefaultMultiplier, fallback
 	}
 
 	multiplier, ok := value.(float64)
 	if !ok {
 		userGroupRateCacheFallbackTotal.Add(1)
-		return groupDefaultMultiplier
+		return groupDefaultMultiplier, fallback
 	}
-	return multiplier
+	return multiplier, SubsiteRateResolution{EffectiveRate: multiplier, FloorRate: multiplier}
 }
 
 // ResolveSnapshotOnly returns a user-specific multiplier only when it is
@@ -112,6 +140,11 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 func (r *userGroupRateResolver) ResolveSnapshotOnly(userID, groupID int64, groupDefaultMultiplier float64) float64 {
 	if r == nil || userID <= 0 || groupID <= 0 {
 		return groupDefaultMultiplier
+	}
+	if r.subsiteService != nil {
+		if rate, applied := r.subsiteService.ResolveSubsiteRateSnapshotOnly(userID, groupID, groupDefaultMultiplier); applied {
+			return rate
+		}
 	}
 	key := fmt.Sprintf("%d:%d", userID, groupID)
 	if r.cache != nil {

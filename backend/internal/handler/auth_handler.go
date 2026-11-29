@@ -46,6 +46,9 @@ type AuthHandler struct {
 	dingTalkClientInstance *DingTalkClient
 	dingTalkClientMu       sync.Mutex
 
+	subsiteService     *service.SubsiteService
+	subsiteOAuthBroker *service.SubsiteOAuthBrokerService
+
 	// currentUserCache reuses one /auth/me payload for a few seconds; the route
 	// is the busiest API call in the product.
 	currentUserCache authCurrentUserCache
@@ -127,11 +130,15 @@ func captchaProof(turnstileToken, tencentTicket, tencentRandstr string) service.
 
 // AuthResponse 认证响应格式（匹配前端期望）
 type AuthResponse struct {
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token,omitempty"` // 新增：Refresh Token
-	ExpiresIn    int       `json:"expires_in,omitempty"`    // 新增：Access Token有效期（秒）
-	TokenType    string    `json:"token_type"`
-	User         *dto.User `json:"user"`
+	AccessToken        string    `json:"access_token"`
+	RefreshToken       string    `json:"refresh_token,omitempty"` // 新增：Refresh Token
+	ExpiresIn          int       `json:"expires_in,omitempty"`    // 新增：Access Token有效期（秒）
+	TokenType          string    `json:"token_type"`
+	User               *dto.User `json:"user"`
+	SubsiteDomain      string    `json:"subsite_domain,omitempty"`
+	SubsiteTicket      string    `json:"subsite_ticket,omitempty"`
+	SubsiteCallbackURL string    `json:"subsite_callback_url,omitempty"`
+	SubsiteHandoffURL  string    `json:"subsite_handoff_url,omitempty"`
 }
 
 func ensureLoginUserActive(user *service.User) error {
@@ -175,7 +182,16 @@ func (h *AuthHandler) SetBindLoginRateLimiter(limiter OAuthBindLoginRateLimitFun
 // respondWithTokenPair 生成 Token 对并返回认证响应。
 // Token 对生成失败时先短退避重试一次；仍失败才回退到只返回 Access Token（向后兼容，会计数并留限频 ERROR）。
 func (h *AuthHandler) respondWithTokenPair(c *gin.Context, user *service.User) {
-	respondWithTokenPair(c, h.authService, user)
+	h.respondWithTokenPairAndSubsiteHandoff(c, user, nil)
+}
+
+func (h *AuthHandler) respondWithTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) {
+	resp, ok := buildTokenPairAuthResponse(c, h.authService, user)
+	if !ok {
+		return
+	}
+	h.populateAuthResponseSubsiteHandoff(c.Request.Context(), user, handoff, &resp)
+	response.Success(c, resp)
 }
 
 // loginTokenPairRetryBackoff 是登录发令牌失败后、重试一次之前的短退避（测试里可调小）。
@@ -204,10 +220,10 @@ func generateLoginTokenPair(ctx context.Context, authService *service.AuthServic
 	return pair, nil
 }
 
-func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user *service.User) {
+func buildTokenPairAuthResponse(c *gin.Context, authService *service.AuthService, user *service.User) (AuthResponse, bool) {
 	if err := ensureLoginUserActive(user); err != nil {
 		response.ErrorFrom(c, err)
-		return
+		return AuthResponse{}, false
 	}
 
 	tokenPair, err := generateLoginTokenPair(c.Request.Context(), authService, user)
@@ -218,22 +234,29 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 		token, tokenErr := authService.GenerateToken(c.Request.Context(), user)
 		if tokenErr != nil {
 			response.InternalError(c, "Failed to generate token")
-			return
+			return AuthResponse{}, false
 		}
-		response.Success(c, AuthResponse{
+		return AuthResponse{
 			AccessToken: token,
 			TokenType:   "Bearer",
 			User:        dto.UserFromService(user),
-		})
-		return
+		}, true
 	}
-	response.Success(c, AuthResponse{
+	return AuthResponse{
 		AccessToken:  tokenPair.AccessToken,
 		RefreshToken: tokenPair.RefreshToken,
 		ExpiresIn:    tokenPair.ExpiresIn,
 		TokenType:    "Bearer",
 		User:         dto.UserFromService(user),
-	})
+	}, true
+}
+
+func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user *service.User) {
+	resp, ok := buildTokenPairAuthResponse(c, authService, user)
+	if !ok {
+		return
+	}
+	response.Success(c, resp)
 }
 
 func (h *AuthHandler) ensureBackendModeAllowsUser(ctx context.Context, user *service.User) error {
@@ -755,7 +778,7 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 
 	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
 	h.recordSuccessfulLogin(c, user.ID)
-	h.respondWithTokenPair(c, user)
+	h.respondWithTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
 }
 
 func (h *AuthHandler) validatePendingOAuthBindSession(c *gin.Context, bind *service.PendingOAuthBindLoginSession) bool {
@@ -957,7 +980,7 @@ func (h *AuthHandler) Login2FAPasskeyFinish(c *gin.Context) {
 	issueTwoFactorGrant(c, h.totpService, user.ID, service.TwoFactorGrantScopeLogin, service.FactorPasskey)
 	middleware2.SetAuditAction(c, service.AuditActionLogin2FA)
 	h.recordSuccessfulLogin(c, user.ID)
-	h.respondWithTokenPair(c, user)
+	h.respondWithTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
 }
 
 func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
@@ -973,7 +996,9 @@ func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
 // reuse window can cache it without re-marshalling on every poll.
 type currentUserResponse struct {
 	userProfileResponse
-	RunMode string `json:"run_mode"`
+	RunMode        string `json:"run_mode"`
+	OwnsSubsite    *bool  `json:"owns_subsite,omitempty"`
+	OwnedSubsiteID *int64 `json:"owned_subsite_id,omitempty"`
 }
 
 // GetCurrentUser handles getting current authenticated user
@@ -1010,6 +1035,16 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	payload := &currentUserResponse{
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
+	}
+	if h.subsiteService != nil {
+		if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(c.Request.Context(), subject.UserID); subErr == nil {
+			owns := ownedID != nil && *ownedID > 0
+			payload.OwnsSubsite = &owns
+			if owns {
+				idCopy := *ownedID
+				payload.OwnedSubsiteID = &idCopy
+			}
+		}
 	}
 	h.currentUserCache.put(subject.UserID, payload)
 	response.Success(c, payload)

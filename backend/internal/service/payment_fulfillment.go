@@ -508,6 +508,13 @@ func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrde
 			"creditedAmount": o.Amount,
 			"payAmount":      o.PayAmount,
 		})
+		if s.subsiteService != nil && o.Amount > 0 {
+			paidAt := now
+			if o.PaidAt != nil && !o.PaidAt.IsZero() {
+				paidAt = *o.PaidAt
+			}
+			s.subsiteService.RecordRechargeRollup(ctx, o.UserID, o.SubsiteID, o.Amount, paidAt)
+		}
 		s.dispatchPaymentFulfillmentNotification(o, auditAction)
 	}
 	return nil

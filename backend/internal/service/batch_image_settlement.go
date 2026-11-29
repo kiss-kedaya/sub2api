@@ -61,7 +61,9 @@ type BatchImageSettlementService struct {
 	Pricing            BatchImagePricingResolver
 	BillingCache       *BillingCacheService
 	APIKeyQuotaUpdater BatchImageAPIKeyQuotaUpdater
+	APIKeyRepo         APIKeyRepository
 	AuthCache          APIKeyAuthCacheInvalidator
+	SubsiteService     *SubsiteService
 	Config             *config.Config
 }
 
@@ -186,6 +188,40 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, err
 	}
 	s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
+	if captured && s.SubsiteService != nil {
+		baseCost := actualCost
+		if effRate := job.GroupRateMultiplier * job.BatchDiscountMultiplier; effRate > 0 {
+			baseCost = actualCost / effRate
+		}
+		var groupID *int64
+		if s.APIKeyRepo != nil && job.APIKeyID != nil && *job.APIKeyID > 0 {
+			if key, keyErr := s.APIKeyRepo.GetByID(ctx, *job.APIKeyID); keyErr == nil && key != nil && key.GroupID != nil && *key.GroupID > 0 {
+				gid := *key.GroupID
+				groupID = &gid
+			}
+		}
+		settleInput := SubsiteSpreadSettlementInput{
+			UserID:          job.UserID,
+			GroupID:         groupID,
+			SourceType:      SubsiteLedgerSourceBatchImage,
+			SourceRefID:     result.RequestID,
+			BaseCostUSD:     baseCost,
+			BilledAmountUSD: actualCost,
+			OccurredAt:      now,
+			IsSubscription:  false,
+		}
+		if job.SubsiteSpreadEligible != nil {
+			settleInput.HasFrozenRates = true
+			settleInput.AppliedEffectiveRate = job.GroupRateMultiplier
+			if job.SubsiteFloorRate != nil {
+				settleInput.AppliedFloorRate = *job.SubsiteFloorRate
+			} else {
+				settleInput.AppliedFloorRate = job.GroupRateMultiplier
+			}
+			settleInput.SpreadEligible = *job.SubsiteSpreadEligible
+		}
+		s.SubsiteService.SettleConsumptionSpread(ctx, settleInput)
+	}
 
 	return result, nil
 }

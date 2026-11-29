@@ -193,6 +193,8 @@ export default {
     affiliateInviteRecords: 'Invite Records',
     affiliateRebateRecords: 'Rebate Records',
     affiliateTransferRecords: 'Transfer Records',
+    subsiteAdmin: 'Subsite Console',
+    subsiteManagement: 'Subsites',
     profile: 'Profile',
     users: 'Users',
     groups: 'Groups',
@@ -479,7 +481,17 @@ export default {
     invalidResetLink: 'Invalid Reset Link',
     invalidResetLinkHint: 'This password reset link is invalid or has expired. Please request a new one.',
     requestNewResetLink: 'Request New Reset Link',
-    invalidOrExpiredToken: 'The password reset link is invalid or has expired. Please request a new one.'
+    invalidOrExpiredToken: 'The password reset link is invalid or has expired. Please request a new one.',
+    subsiteCallback: {
+      pageTitle: 'Subsite Sign-In Callback',
+      processingTitle: 'Completing secure sign-in...',
+      processingHint: 'Verifying your one-time sign-in ticket and establishing your subsite session.',
+      errorTitle: 'Could not complete sign-in',
+      invalidTicketHint: 'This sign-in ticket is invalid or has expired. Please return to sign in again.',
+      missingTicket: 'Missing sign-in ticket. Please start sign-in again from the login page.',
+      missingSession: 'The server did not return a valid session. Please try again.',
+      exchangeFailed: 'Failed to exchange sign-in ticket. It may have expired.'
+    }
   },
 
   // Step-up (sudo) 2FA prompt

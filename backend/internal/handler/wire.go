@@ -48,6 +48,7 @@ func ProvideAdminHandlers(
 	complianceHandler *admin.ComplianceHandler,
 	auditLogHandler *admin.AuditLogHandler,
 	groupQualityCheckHandler *admin.GroupQualityCheckHandler,
+	subsiteHandler *admin.SubsiteHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	settingService *service.SettingService,
@@ -112,6 +113,7 @@ func ProvideAdminHandlers(
 		Compliance:             complianceHandler,
 		AuditLog:               auditLogHandler,
 		GroupQualityCheck:      groupQualityCheckHandler,
+		Subsite:                subsiteHandler,
 	}
 }
 
@@ -276,6 +278,8 @@ func ProvideHandlers(
 	barkHandler *UserBarkHandler,
 	keyRotationHandler *KeyRotationHandler,
 	ipWhitelistAssistHandler *IPWhitelistAssistHandler,
+	subsiteHandler *SubsiteHandler,
+	subsiteAdminHandler *SubsiteAdminHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -309,6 +313,8 @@ func ProvideHandlers(
 		Bark:              barkHandler,
 		KeyRotation:       keyRotationHandler,
 		IPWhitelistAssist: ipWhitelistAssistHandler,
+		Subsite:           subsiteHandler,
+		SubsiteAdmin:      subsiteAdminHandler,
 	}
 }
 
@@ -343,9 +349,12 @@ func ProvideAuthHandler(
 	totpService *service.TotpService,
 	userAttributeService *service.UserAttributeService,
 	passkeys *service.PasskeyService,
+	subsiteService *service.SubsiteService,
+	subsiteOAuthBroker *service.SubsiteOAuthBrokerService,
 ) *AuthHandler {
 	h := NewAuthHandler(cfg, authService, userService, settingService, promoService, redeemService, totpService, userAttributeService)
 	h.SetPasskeyService(passkeys)
+	h.SetSubsiteServices(subsiteService, subsiteOAuthBroker)
 	return h
 }
 
@@ -438,6 +447,8 @@ var ProviderSet = wire.NewSet(
 	NewModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
+	NewSubsiteHandler,
+	NewSubsiteAdminHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,
@@ -481,6 +492,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewComplianceHandler,
 	admin.NewAuditLogHandler,
 	admin.NewGroupQualityCheckHandler,
+	admin.NewSubsiteHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

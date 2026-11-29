@@ -627,4 +627,66 @@ describe('local custom usage fixtures', () => {
       resolved_email: 'preview@example.test',
     })
   })
+
+  it('serves subsite auth ticket/exchange, owner console APIs, and super-admin subsite APIs', () => {
+    const api = createMockApi(date)
+
+    expect(
+      api.handle('POST', '/api/v1/auth/subsite-ticket', query(), {
+        subsite_domain: 'partner.example.test',
+        redirect: '/keys',
+      }),
+    ).toMatchObject({
+      ticket: expect.any(String),
+      subsite_domain: 'partner.example.test',
+      callback_url: expect.stringContaining('https://partner.example.test/auth/subsite-callback#ticket='),
+    })
+    expect(() =>
+      api.handle('POST', '/api/v1/auth/subsite-ticket', query(), { subsite_domain: 'unknown.example.test' }),
+    ).toThrow(PreviewError)
+
+    expect(api.handle('POST', '/api/v1/auth/subsite-exchange', query(), { ticket: 'demo-ticket' })).toMatchObject({
+      access_token: expect.any(String),
+      user: expect.objectContaining({ owns_subsite: true }),
+    })
+    expect(() => api.handle('POST', '/api/v1/auth/subsite-exchange', query(), { ticket: 'expired' })).toThrow(PreviewError)
+
+    expect(api.handle('GET', '/api/v1/subsite-admin/overview', query())).toMatchObject({
+      subsite: expect.objectContaining({ id: 101, status: 'active' }),
+      wallet: expect.objectContaining({ available_commission: expect.any(Number) }),
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/domains', query())).toMatchObject({
+      items: expect.any(Array),
+      cname_target: 'cname.example.test',
+    })
+    const addedDomain = api.handle('POST', '/api/v1/subsite-admin/domains', query(), { domain: 'extra.example.test' }) as { id: number }
+    expect(api.handle('POST', `/api/v1/subsite-admin/domains/${addedDomain.id}/verify-dns`, query(), {})).toMatchObject({
+      verified: true,
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/groups', query())).toMatchObject({ items: expect.any(Array) })
+    expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 2 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/tickets', query())).toMatchObject({ total: 1 })
+    expect(
+      api.handle('POST', '/api/v1/subsite-admin/tickets', query(), {
+        subject: '申请调整分站额度',
+        content: '请协助核验新域名证书状态',
+      }),
+    ).toMatchObject({
+      subject: '申请调整分站额度',
+      status: 'open',
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/tickets', query('search=申请调整'))).toMatchObject({ total: 1 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/tickets', query('search=no-match-xyz'))).toMatchObject({ total: 0 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/commission-ledger', query('search=demo-req-801'))).toMatchObject({ total: 1 })
+    expect(api.handle('POST', '/api/v1/subsite-admin/redeem-codes', query(), { value: 5, count: 2, funding_source: 'balance' })).toMatchObject({
+      total_deducted: 10,
+      codes: expect.any(Array),
+    })
+
+    expect(api.handle('GET', '/api/v1/admin/subsites', query())).toMatchObject({ total: 2 })
+    expect(api.handle('POST', '/api/v1/admin/subsites/102/approve', query(), {})).toMatchObject({ status: 'active' })
+    expect(api.handle('GET', '/api/v1/admin/subsites/distributable-groups', query())).toMatchObject({ items: expect.any(Array) })
+    expect(api.handle('GET', '/api/v1/admin/subsites/ledger', query('search=demo-req-802'))).toMatchObject({ total: 1 })
+    expect(api.handle('GET', '/api/v1/admin/subsites/audit-logs', query('search=subsite.ticket.create'))).toMatchObject({ total: 1 })
+  })
 })

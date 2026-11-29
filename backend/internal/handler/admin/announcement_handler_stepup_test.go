@@ -58,6 +58,10 @@ func (r *announcementStepUpRepo) ListActive(context.Context, time.Time) ([]servi
 	return nil, nil
 }
 
+func (r *announcementStepUpRepo) ListActiveForScope(context.Context, time.Time, service.AnnouncementActiveScope) ([]service.Announcement, error) {
+	return nil, nil
+}
+
 type announcementStepUpHarness struct {
 	stepUpEnabled bool
 	actorTotp     bool

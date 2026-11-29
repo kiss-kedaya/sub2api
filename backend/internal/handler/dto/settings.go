@@ -457,6 +457,12 @@ type PublicSettings struct {
 	ThemeRadius      float64 `json:"theme_radius"`
 	ThemeFont        string  `json:"theme_font"`
 	ThemeDefaultMode string  `json:"theme_default_mode"`
+
+	SubsiteID         *int64 `json:"subsite_id,omitempty"`
+	SubsiteDomain     string `json:"subsite_domain,omitempty"`
+	OAuthBrokerOrigin string `json:"oauth_broker_origin,omitempty"`
+	SubsiteFooterText string `json:"subsite_footer_text,omitempty"`
+	SubsiteContactURL string `json:"subsite_contact_url,omitempty"`
 }
 
 type LoginAgreementDocument struct {

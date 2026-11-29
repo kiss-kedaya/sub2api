@@ -134,6 +134,34 @@ func (_c *AnnouncementCreate) SetNillableUpdatedBy(v *int64) *AnnouncementCreate
 	return _c
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_c *AnnouncementCreate) SetSubsiteID(v int64) *AnnouncementCreate {
+	_c.mutation.SetSubsiteID(v)
+	return _c
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_c *AnnouncementCreate) SetNillableSubsiteID(v *int64) *AnnouncementCreate {
+	if v != nil {
+		_c.SetSubsiteID(*v)
+	}
+	return _c
+}
+
+// SetShowOnSubsites sets the "show_on_subsites" field.
+func (_c *AnnouncementCreate) SetShowOnSubsites(v bool) *AnnouncementCreate {
+	_c.mutation.SetShowOnSubsites(v)
+	return _c
+}
+
+// SetNillableShowOnSubsites sets the "show_on_subsites" field if the given value is not nil.
+func (_c *AnnouncementCreate) SetNillableShowOnSubsites(v *bool) *AnnouncementCreate {
+	if v != nil {
+		_c.SetShowOnSubsites(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *AnnouncementCreate) SetCreatedAt(v time.Time) *AnnouncementCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -220,6 +248,10 @@ func (_c *AnnouncementCreate) defaults() {
 		v := announcement.DefaultNotifyMode
 		_c.mutation.SetNotifyMode(v)
 	}
+	if _, ok := _c.mutation.ShowOnSubsites(); !ok {
+		v := announcement.DefaultShowOnSubsites
+		_c.mutation.SetShowOnSubsites(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := announcement.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -263,6 +295,9 @@ func (_c *AnnouncementCreate) check() error {
 		if err := announcement.NotifyModeValidator(v); err != nil {
 			return &ValidationError{Name: "notify_mode", err: fmt.Errorf(`ent: validator failed for field "Announcement.notify_mode": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.ShowOnSubsites(); !ok {
+		return &ValidationError{Name: "show_on_subsites", err: errors.New(`ent: missing required field "Announcement.show_on_subsites"`)}
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "Announcement.created_at"`)}
@@ -332,6 +367,14 @@ func (_c *AnnouncementCreate) createSpec() (*Announcement, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.UpdatedBy(); ok {
 		_spec.SetField(announcement.FieldUpdatedBy, field.TypeInt64, value)
 		_node.UpdatedBy = &value
+	}
+	if value, ok := _c.mutation.SubsiteID(); ok {
+		_spec.SetField(announcement.FieldSubsiteID, field.TypeInt64, value)
+		_node.SubsiteID = &value
+	}
+	if value, ok := _c.mutation.ShowOnSubsites(); ok {
+		_spec.SetField(announcement.FieldShowOnSubsites, field.TypeBool, value)
+		_node.ShowOnSubsites = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(announcement.FieldCreatedAt, field.TypeTime, value)
@@ -556,6 +599,42 @@ func (u *AnnouncementUpsert) AddUpdatedBy(v int64) *AnnouncementUpsert {
 // ClearUpdatedBy clears the value of the "updated_by" field.
 func (u *AnnouncementUpsert) ClearUpdatedBy() *AnnouncementUpsert {
 	u.SetNull(announcement.FieldUpdatedBy)
+	return u
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *AnnouncementUpsert) SetSubsiteID(v int64) *AnnouncementUpsert {
+	u.Set(announcement.FieldSubsiteID, v)
+	return u
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *AnnouncementUpsert) UpdateSubsiteID() *AnnouncementUpsert {
+	u.SetExcluded(announcement.FieldSubsiteID)
+	return u
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *AnnouncementUpsert) AddSubsiteID(v int64) *AnnouncementUpsert {
+	u.Add(announcement.FieldSubsiteID, v)
+	return u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *AnnouncementUpsert) ClearSubsiteID() *AnnouncementUpsert {
+	u.SetNull(announcement.FieldSubsiteID)
+	return u
+}
+
+// SetShowOnSubsites sets the "show_on_subsites" field.
+func (u *AnnouncementUpsert) SetShowOnSubsites(v bool) *AnnouncementUpsert {
+	u.Set(announcement.FieldShowOnSubsites, v)
+	return u
+}
+
+// UpdateShowOnSubsites sets the "show_on_subsites" field to the value that was provided on create.
+func (u *AnnouncementUpsert) UpdateShowOnSubsites() *AnnouncementUpsert {
+	u.SetExcluded(announcement.FieldShowOnSubsites)
 	return u
 }
 
@@ -788,6 +867,48 @@ func (u *AnnouncementUpsertOne) UpdateUpdatedBy() *AnnouncementUpsertOne {
 func (u *AnnouncementUpsertOne) ClearUpdatedBy() *AnnouncementUpsertOne {
 	return u.Update(func(s *AnnouncementUpsert) {
 		s.ClearUpdatedBy()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *AnnouncementUpsertOne) SetSubsiteID(v int64) *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *AnnouncementUpsertOne) AddSubsiteID(v int64) *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *AnnouncementUpsertOne) UpdateSubsiteID() *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *AnnouncementUpsertOne) ClearSubsiteID() *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.ClearSubsiteID()
+	})
+}
+
+// SetShowOnSubsites sets the "show_on_subsites" field.
+func (u *AnnouncementUpsertOne) SetShowOnSubsites(v bool) *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.SetShowOnSubsites(v)
+	})
+}
+
+// UpdateShowOnSubsites sets the "show_on_subsites" field to the value that was provided on create.
+func (u *AnnouncementUpsertOne) UpdateShowOnSubsites() *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.UpdateShowOnSubsites()
 	})
 }
 
@@ -1188,6 +1309,48 @@ func (u *AnnouncementUpsertBulk) UpdateUpdatedBy() *AnnouncementUpsertBulk {
 func (u *AnnouncementUpsertBulk) ClearUpdatedBy() *AnnouncementUpsertBulk {
 	return u.Update(func(s *AnnouncementUpsert) {
 		s.ClearUpdatedBy()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *AnnouncementUpsertBulk) SetSubsiteID(v int64) *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *AnnouncementUpsertBulk) AddSubsiteID(v int64) *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *AnnouncementUpsertBulk) UpdateSubsiteID() *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *AnnouncementUpsertBulk) ClearSubsiteID() *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.ClearSubsiteID()
+	})
+}
+
+// SetShowOnSubsites sets the "show_on_subsites" field.
+func (u *AnnouncementUpsertBulk) SetShowOnSubsites(v bool) *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.SetShowOnSubsites(v)
+	})
+}
+
+// UpdateShowOnSubsites sets the "show_on_subsites" field to the value that was provided on create.
+func (u *AnnouncementUpsertBulk) UpdateShowOnSubsites() *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.UpdateShowOnSubsites()
 	})
 }
 

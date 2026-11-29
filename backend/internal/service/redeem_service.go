@@ -16,12 +16,13 @@ import (
 )
 
 var (
-	ErrRedeemCodeNotFound  = infraerrors.NotFound("REDEEM_CODE_NOT_FOUND", "redeem code not found")
-	ErrRedeemCodeUsed      = infraerrors.Conflict("REDEEM_CODE_USED", "redeem code already used")
-	ErrRedeemCodeExpired   = infraerrors.Conflict("REDEEM_CODE_EXPIRED", "redeem code expired")
-	ErrInsufficientBalance = infraerrors.BadRequest("INSUFFICIENT_BALANCE", "insufficient balance")
-	ErrRedeemRateLimited   = infraerrors.TooManyRequests("REDEEM_RATE_LIMITED", "too many failed attempts, please try again later")
-	ErrRedeemCodeLocked    = infraerrors.Conflict("REDEEM_CODE_LOCKED", "redeem code is being processed, please try again")
+	ErrRedeemCodeNotFound        = infraerrors.NotFound("REDEEM_CODE_NOT_FOUND", "redeem code not found")
+	ErrRedeemCodeUsed            = infraerrors.Conflict("REDEEM_CODE_USED", "redeem code already used")
+	ErrRedeemCodeExpired         = infraerrors.Conflict("REDEEM_CODE_EXPIRED", "redeem code expired")
+	ErrInsufficientBalance       = infraerrors.BadRequest("INSUFFICIENT_BALANCE", "insufficient balance")
+	ErrRedeemRateLimited         = infraerrors.TooManyRequests("REDEEM_RATE_LIMITED", "too many failed attempts, please try again later")
+	ErrRedeemCodeLocked          = infraerrors.Conflict("REDEEM_CODE_LOCKED", "redeem code is being processed, please try again")
+	ErrRedeemCodeSubsiteMismatch = infraerrors.Forbidden("REDEEM_CODE_SUBSITE_MISMATCH", "this redeem code is restricted to its issuing subsite")
 )
 
 const (
@@ -444,6 +445,23 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 		return nil, fmt.Errorf("get redeem code: %w", err)
 	}
 
+	// 分站卡密归属隔离校验：在暴露过期/已用状态前先做硬隔离（主站码不触发额外查库）。
+	if redeemCode.SubsiteID != nil {
+		if s.userRepo == nil {
+			return nil, ErrRedeemCodeSubsiteMismatch
+		}
+		user, userErr := s.userRepo.GetByID(ctx, userID)
+		if userErr != nil {
+			return nil, fmt.Errorf("get user: %w", userErr)
+		}
+		if user == nil || user.SubsiteID == nil || *user.SubsiteID != *redeemCode.SubsiteID {
+			if rateLimitPolicy == enforceRedeemRateLimit {
+				s.incrementRedeemErrorCount(ctx, userID)
+			}
+			return nil, ErrRedeemCodeSubsiteMismatch
+		}
+	}
+
 	// 检查兑换码状态和码本身的过期时间
 	if redeemCode.IsExpired() {
 		if rateLimitPolicy == enforceRedeemRateLimit {
@@ -481,12 +499,6 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 		}
 	default:
 		return nil, unsupportedRedeemTypeError(redeemCode.Type)
-	}
-
-	// 获取用户信息
-	_, err = s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("get user: %w", err)
 	}
 
 	// 使用数据库事务保证兑换码标记与权益发放的原子性
@@ -596,8 +608,9 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	// 事务提交成功后失效缓存
 	s.invalidateRedeemCaches(ctx, userID, redeemCode)
 
-	// 余额类正数兑换码触发邀请返利（best-effort，失败不影响兑换结果）
-	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 {
+	// 余额类正数兑换码触发邀请返利（best-effort，失败不影响兑换结果）。
+	// 分站长自发卡密（subsite_id != nil）严禁触发邀请返利，避免站长用自有余额自刷套利循环。
+	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil {
 		s.tryAccrueAffiliateRebateForRedeem(ctx, userID, redeemCode.Value)
 	}
 

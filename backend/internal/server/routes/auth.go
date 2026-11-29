@@ -77,6 +77,10 @@ func RegisterAuthRoutes(
 		auth.POST("/oauth/exchange", rateLimiter.LimitWithOptions("oauth-code-exchange", 10, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
 		}), h.Auth.OAuthCodeExchange)
+		// 分站跨域名 OAuth 一次性票据兑换（30 秒有效、严格校验目标分站域名与单次消费）
+		auth.POST("/subsite-exchange", rateLimiter.LimitWithOptions("subsite-oauth-exchange", 10, time.Minute, middleware.RateLimitOptions{
+			FailureMode: middleware.RateLimitFailClose,
+		}), h.Auth.ExchangeSubsiteOAuthTicket)
 		// 优惠码验证接口添加速率限制：每分钟最多 10 次（Redis 故障时 fail-close）
 		auth.POST("/validate-promo-code", rateLimiter.LimitWithOptions("validate-promo", 10, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
@@ -294,5 +298,9 @@ func RegisterAuthRoutes(
 		// 撤销所有会话（需要认证）
 		authenticated.POST("/auth/revoke-all-sessions", h.Auth.RevokeAllSessions)
 		authenticated.POST("/auth/oauth/bind-token", h.Auth.PrepareOAuthBindAccessTokenCookie)
+		// 主站登录/2FA 完成后为目标活跃分站签发 30s 一次性跨域名登录票据
+		authenticated.POST("/auth/subsite-ticket", rateLimiter.LimitWithOptions("subsite-oauth-ticket", 20, time.Minute, middleware.RateLimitOptions{
+			FailureMode: middleware.RateLimitFailClose,
+		}), h.Auth.IssueSubsiteOAuthTicket)
 	}
 }

@@ -14,9 +14,26 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 )
 
-func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+// SetSubsiteService attaches the optional SubsiteService for multi-tenant rate
+// resolution and consumption spread commission settlement.
+func (s *GatewayService) SetSubsiteService(subsiteService *SubsiteService) {
 	if s == nil {
-		return groupDefaultMultiplier
+		return
+	}
+	s.subsiteService = subsiteService
+	if s.userGroupRateResolver != nil {
+		s.userGroupRateResolver.SetSubsiteService(subsiteService)
+	}
+}
+
+func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	rate, _ := s.resolveUserGroupRateWithSubsite(ctx, nil, nil, userID, groupID, groupDefaultMultiplier)
+	return rate
+}
+
+func (s *GatewayService) resolveUserGroupRateWithSubsite(ctx context.Context, user *User, group *Group, userID, groupID int64, groupDefaultMultiplier float64) (float64, SubsiteRateResolution) {
+	if s == nil {
+		return groupDefaultMultiplier, SubsiteRateResolution{EffectiveRate: groupDefaultMultiplier, FloorRate: groupDefaultMultiplier}
 	}
 	resolver := s.userGroupRateResolver
 	if resolver == nil {
@@ -27,8 +44,9 @@ func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID,
 			&s.userGroupRateSF,
 			"service.gateway",
 		)
+		resolver.SetSubsiteService(s.subsiteService)
 	}
-	return resolver.Resolve(ctx, userID, groupID, groupDefaultMultiplier)
+	return resolver.ResolveWithSubsiteMeta(ctx, user, group, userID, groupID, groupDefaultMultiplier)
 }
 
 // getUserGroupRateMultiplierSnapshotOnly is used by request admission code
@@ -49,6 +67,7 @@ func (s *GatewayService) getUserGroupRateMultiplierSnapshotOnly(userID, groupID 
 			&s.userGroupRateSF,
 			"service.gateway",
 		)
+		resolver.SetSubsiteService(s.subsiteService)
 	}
 	return resolver.ResolveSnapshotOnly(userID, groupID, groupDefaultMultiplier)
 }
@@ -107,6 +126,10 @@ type postUsageBillingParams struct {
 	AccountRateMultiplier float64
 	APIKeyService         APIKeyQuotaUpdater
 	Platform              string // 来自 APIKey 关联 Group 的平台标识
+	SubsiteHasFrozenRates bool
+	SubsiteEffectiveRate  float64
+	SubsiteFloorRate      float64
+	SubsiteSpreadEligible bool
 }
 
 // PlatformFromAPIKey 从 APIKey 关联的 Group 推导 platform 名称。
@@ -480,6 +503,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 			return false, balancePreauthorizationUnavailable(errors.New("guarded usage billing repository is unavailable"))
 		}
 		postUsageBilling(ctx, p, deps)
+		settleSubsiteSpreadForUsage(ctx, requestID, usageLog, p, deps)
 		return true, nil
 	}
 
@@ -511,7 +535,61 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
+	settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
 	return true, nil
+}
+
+func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps) {
+	if deps == nil || deps.subsiteService == nil || p == nil || p.User == nil {
+		return
+	}
+	sourceType := SubsiteLedgerSourceUsage
+	var tokens int64
+	var groupID *int64
+	var occurredAt time.Time
+	if usageLog != nil {
+		tokens = int64(usageLog.TotalTokens())
+		groupID = usageLog.GroupID
+		occurredAt = usageLog.CreatedAt
+		if usageLog.OpenAIWSMode {
+			sourceType = SubsiteLedgerSourceWS
+		} else if usageLog.VideoCount > 0 {
+			sourceType = SubsiteLedgerSourceVideo
+		} else if usageLog.ImageCount > 0 {
+			sourceType = SubsiteLedgerSourceMedia
+		} else if usageLog.BillingMode != nil && *usageLog.BillingMode == string(BillingModePerRequest) {
+			sourceType = SubsiteLedgerSourceTool
+		}
+	}
+	var group *Group
+	if p.APIKey != nil {
+		group = p.APIKey.Group
+		if groupID == nil {
+			groupID = p.APIKey.GroupID
+		}
+	}
+	var baseUSD, billedUSD float64
+	if p.Cost != nil {
+		baseUSD = p.Cost.TotalCost
+		billedUSD = p.Cost.ActualCost
+	}
+	deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		User:                 p.User,
+		UserID:               p.User.ID,
+		Group:                group,
+		GroupID:              groupID,
+		SourceType:           sourceType,
+		SourceRefID:          requestID,
+		BaseCostUSD:          baseUSD,
+		BilledAmountUSD:      billedUSD,
+		Tokens:               tokens,
+		OccurredAt:           occurredAt,
+		IsSubscription:       p.IsSubscriptionBill,
+		HasFrozenRates:       p.SubsiteHasFrozenRates,
+		AppliedEffectiveRate: p.SubsiteEffectiveRate,
+		AppliedFloorRate:     p.SubsiteFloorRate,
+		SpreadEligible:       p.SubsiteSpreadEligible,
+	})
 }
 
 func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult, balancePreauthorized bool) {
@@ -728,6 +806,7 @@ type billingDeps struct {
 	deferredService       *DeferredService
 	balanceNotifyService  *BalanceNotifyService
 	userPlatformQuotaRepo UserPlatformQuotaRepository
+	subsiteService        *SubsiteService
 	cfg                   *config.Config
 }
 
@@ -749,6 +828,7 @@ func (s *GatewayService) billingDeps() *billingDeps {
 		deferredService:       s.deferredService,
 		balanceNotifyService:  s.balanceNotifyService,
 		userPlatformQuotaRepo: s.userPlatformQuotaRepo,
+		subsiteService:        s.subsiteService,
 		cfg:                   s.cfg,
 	}
 }
@@ -940,12 +1020,21 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// 避免把 grok/CN 供应商的折扣率（如 0.12）套到 Claude 上。
 	// 仅当 ctx 已钉住计费锚点或主组确实存在跨目录错配时生效；正常场景逐位一致。
 	billingGroup, billingGroupID, claudeFallback := s.resolveClaudeBillingAnchor(ctx, apiKey, forwardResultBillingModel(result.Model, result.UpstreamModel))
+	var subsiteRes SubsiteRateResolution
 	if apiKey.GroupID != nil && apiKey.Group != nil {
 		groupDefault := apiKey.Group.RateMultiplier
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, groupDefault)
+		multiplier, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, apiKey.Group, user.ID, *apiKey.GroupID, groupDefault)
 	}
 	if claudeFallback {
+		origMultiplier := multiplier
 		multiplier = s.adjustClaudeFallbackMultiplier(ctx, user.ID, apiKey, billingGroup, multiplier)
+		if multiplier != origMultiplier {
+			if billingGroup != nil && billingGroup.ID > 0 {
+				_, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, billingGroup, user.ID, billingGroup.ID, billingGroup.RateMultiplier)
+			} else {
+				subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: multiplier, FloorRate: multiplier, EligibleForSpread: false}
+			}
+		}
 	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。高峰因子按请求时刻现算，
 	// 不并入上面的 getUserGroupRateMultiplier，以免污染 user:group 倍率缓存。
@@ -1085,7 +1174,17 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
 
-	if capturePreparedCachedContentCharge(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling) {
+	subsiteFrozen := subsiteRes.Applied
+	subsiteEff := subsiteRes.EffectiveRate
+	subsiteFloor := subsiteRes.FloorRate
+	subsiteEligible := subsiteRes.EligibleForSpread
+	if result.ForcedBillingCost > 0 ||
+		(result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group != nil && apiKey.Group.ImageRateIndependent) ||
+		((result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) {
+		subsiteEligible = false
+	}
+
+	if capturePreparedCachedContentCharge(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible) {
 		return nil
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
@@ -1118,6 +1217,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		AccountRateMultiplier: accountRateMultiplier,
 		APIKeyService:         input.APIKeyService,
 		Platform:              quotaPlatform,
+		SubsiteHasFrozenRates: subsiteFrozen,
+		SubsiteEffectiveRate:  subsiteEff,
+		SubsiteFloorRate:      subsiteFloor,
+		SubsiteSpreadEligible: subsiteEligible,
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {

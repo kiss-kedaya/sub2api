@@ -95,6 +95,7 @@ type BatchImagePublicService struct {
 	BillingCache            *BillingCacheService
 	BalancePreauthorization *BalancePreauthorizationService
 	AuthCache               APIKeyAuthCacheInvalidator
+	SubsiteService          *SubsiteService
 	Config                  *config.Config
 }
 
@@ -106,6 +107,8 @@ type BatchImagePricingSnapshot struct {
 	HoldMultiplier          float64
 	BillableUnitPrice       float64
 	HoldUnitPrice           float64
+	SubsiteFloorRate        *float64
+	SubsiteSpreadEligible   *bool
 	EstimatedCost           float64
 	HoldAmount              float64
 }
@@ -309,6 +312,8 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 		HoldMultiplier:          pricingSnapshot.HoldMultiplier,
 		BillableUnitPrice:       pricingSnapshot.BillableUnitPrice,
 		HoldUnitPrice:           pricingSnapshot.HoldUnitPrice,
+		SubsiteFloorRate:        pricingSnapshot.SubsiteFloorRate,
+		SubsiteSpreadEligible:   pricingSnapshot.SubsiteSpreadEligible,
 		PricingSnapshotVersion:  1,
 		Currency:                "USD",
 		HoldID:                  &holdID,
@@ -1087,6 +1092,8 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	groupMultiplier := 1.0
 	discountMultiplier := defaultBatchImageDiscountMultiplier
 	holdMultiplier := defaultBatchImageHoldMultiplier
+	var subsiteFloorRate *float64
+	var subsiteSpreadEligible *bool
 	if owner.GroupID != nil && *owner.GroupID > 0 {
 		if s.GroupRepo == nil {
 			return nil, ErrBatchImageSettlementPricingMissing
@@ -1103,7 +1110,19 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			groupDefaultMultiplier = 0
 		}
 		effectiveGroupMultiplier := groupDefaultMultiplier
-		if s.UserGroupRateRepo != nil {
+		subsiteApplied := false
+		if s.SubsiteService != nil {
+			subRes := s.SubsiteService.ResolveSubsiteRate(ctx, nil, group, owner.UserID, group.ID, groupDefaultMultiplier)
+			if subRes.Applied {
+				subsiteApplied = true
+				effectiveGroupMultiplier = subRes.EffectiveRate
+				fl := subRes.FloorRate
+				el := subRes.EligibleForSpread
+				subsiteFloorRate = &fl
+				subsiteSpreadEligible = &el
+			}
+		}
+		if !subsiteApplied && s.UserGroupRateRepo != nil {
 			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
 			if rateErr != nil {
 				return nil, ErrBatchImageSettlementPricingMissing
@@ -1115,9 +1134,22 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		groupMultiplier = effectiveGroupMultiplier
 		if group.ImageRateIndependent {
 			groupMultiplier = group.ImageRateMultiplier
+			// Independent image rate overrides group/subsite markup completely:
+			// explicitly freeze spread eligibility as false so settlement mints 0 spread.
+			el := false
+			subsiteSpreadEligible = &el
+			subsiteFloorRate = nil
 		}
 		if groupMultiplier < 0 {
 			groupMultiplier = 0
+		}
+		if subsiteSpreadEligible == nil {
+			el := false
+			subsiteSpreadEligible = &el
+		}
+		if subsiteFloorRate == nil {
+			fl := groupMultiplier
+			subsiteFloorRate = &fl
 		}
 		discountMultiplier = group.BatchImageDiscountMultiplier
 		if discountMultiplier < 0 {
@@ -1160,6 +1192,14 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	standardUnitPrice := unit * groupMultiplier * accountMultiplier
 	billableUnitPrice := standardUnitPrice * discountMultiplier
 	holdUnitPrice := standardUnitPrice * holdMultiplier
+	if subsiteSpreadEligible == nil {
+		el := false
+		subsiteSpreadEligible = &el
+	}
+	if subsiteFloorRate == nil {
+		fl := groupMultiplier
+		subsiteFloorRate = &fl
+	}
 	return &BatchImagePricingSnapshot{
 		BaseUnitPrice:           unit,
 		GroupRateMultiplier:     groupMultiplier,
@@ -1168,6 +1208,8 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		HoldMultiplier:          holdMultiplier,
 		BillableUnitPrice:       billableUnitPrice,
 		HoldUnitPrice:           holdUnitPrice,
+		SubsiteFloorRate:        subsiteFloorRate,
+		SubsiteSpreadEligible:   subsiteSpreadEligible,
 		EstimatedCost:           billableUnitPrice * float64(len(req.Items)),
 		HoldAmount:              holdUnitPrice * float64(len(req.Items)),
 	}, nil

@@ -91,6 +91,7 @@ func ProvideAuthService(
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	billingCacheService *BillingCacheService,
 	personalAPIKeyService *UserPersonalAPIKeyService,
+	subsiteService *SubsiteService,
 ) *AuthService {
 	svc := NewAuthService(
 		entClient,
@@ -111,6 +112,7 @@ func ProvideAuthService(
 	svc.SetAliyunCaptchaService(aliyunCaptchaService)
 	svc.SetBillingCacheService(billingCacheService)
 	svc.SetPersonalAPIKeyRevoker(personalAPIKeyService)
+	svc.SetSubsiteService(subsiteService)
 	return svc
 }
 
@@ -133,10 +135,12 @@ func ProvideBatchImagePublicService(
 	billingRepo UsageBillingRepository,
 	authCache APIKeyAuthCacheInvalidator,
 	balancePreauthorization *BalancePreauthorizationService,
+	subsiteService *SubsiteService,
 	cfg *config.Config,
 ) *BatchImagePublicService {
 	svc := NewBatchImagePublicService(repo, accountRepo, groupRepo, userGroupRateRepo, queue, pricing, billingRepo, authCache, cfg)
 	svc.BalancePreauthorization = balancePreauthorization
+	svc.SubsiteService = subsiteService
 	return svc
 }
 
@@ -164,6 +168,7 @@ func ProvideOpenAIGatewayService(
 	settingService *SettingService,
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	balancePreauthorization *BalancePreauthorizationService,
+	subsiteService *SubsiteService,
 ) *OpenAIGatewayService {
 	svc := NewOpenAIGatewayService(
 		accountRepo,
@@ -190,6 +195,74 @@ func ProvideOpenAIGatewayService(
 		userPlatformQuotaRepo,
 	)
 	svc.SetBalancePreauthorizationService(balancePreauthorization)
+	svc.SetSubsiteService(subsiteService)
+	return svc
+}
+
+// ProvideGatewayService wraps NewGatewayService and wires SubsiteService for
+// multi-tenant rate resolution and consumption spread settlement.
+func ProvideGatewayService(
+	accountRepo AccountRepository,
+	groupRepo GroupRepository,
+	usageLogRepo UsageLogRepository,
+	usageBillingRepo UsageBillingRepository,
+	userRepo UserRepository,
+	userSubRepo UserSubscriptionRepository,
+	userGroupRateRepo UserGroupRateRepository,
+	cache GatewayCache,
+	cfg *config.Config,
+	schedulerSnapshot *SchedulerSnapshotService,
+	concurrencyService *ConcurrencyService,
+	billingService *BillingService,
+	rateLimitService *RateLimitService,
+	billingCacheService *BillingCacheService,
+	identityService *IdentityService,
+	httpUpstream HTTPUpstream,
+	deferredService *DeferredService,
+	claudeTokenProvider *ClaudeTokenProvider,
+	sessionLimitCache SessionLimitCache,
+	rpmCache RPMCache,
+	digestStore *DigestSessionStore,
+	settingService *SettingService,
+	tlsFPProfileService *TLSFingerprintProfileService,
+	channelService *ChannelService,
+	resolver *ModelPricingResolver,
+	compositeResolver *CompositeRouteResolver,
+	balanceNotifyService *BalanceNotifyService,
+	userPlatformQuotaRepo UserPlatformQuotaRepository,
+	subsiteService *SubsiteService,
+) *GatewayService {
+	svc := NewGatewayService(
+		accountRepo,
+		groupRepo,
+		usageLogRepo,
+		usageBillingRepo,
+		userRepo,
+		userSubRepo,
+		userGroupRateRepo,
+		cache,
+		cfg,
+		schedulerSnapshot,
+		concurrencyService,
+		billingService,
+		rateLimitService,
+		billingCacheService,
+		identityService,
+		httpUpstream,
+		deferredService,
+		claudeTokenProvider,
+		sessionLimitCache,
+		rpmCache,
+		digestStore,
+		settingService,
+		tlsFPProfileService,
+		channelService,
+		resolver,
+		compositeResolver,
+		balanceNotifyService,
+		userPlatformQuotaRepo,
+	)
+	svc.SetSubsiteService(subsiteService)
 	return svc
 }
 
@@ -1079,10 +1152,10 @@ var ProviderSet = wire.NewSet(
 	ProvidePricingService,
 	NewBillingService,
 	ProvideBillingCacheService,
-	NewAnnouncementService,
+	ProvideAnnouncementService,
 	ProvideTicketService,
 	NewAdminService,
-	NewGatewayService,
+	ProvideGatewayService,
 	ProvideOpenAIGatewayService,
 	ProvideImageStorageSettingService,
 	ProvideImageTaskService,
@@ -1135,11 +1208,15 @@ var ProviderSet = wire.NewSet(
 	ProvideOpsCleanupService,
 	ProvideOpsScheduledReportService,
 	NewEmailService,
-	NewNotificationEmailService,
+	ProvideNotificationEmailService,
 	ProvideEmailQueueService,
-	NewTurnstileService,
+	ProvideTurnstileService,
 	NewTencentCaptchaService,
 	NewAliyunCaptchaService,
+	ProvideSubsiteService,
+	NewSubsiteConsoleService,
+	ProvideSubsiteCommissionThawWorker,
+	NewSubsiteOAuthBrokerService,
 	NewSubscriptionService,
 	wire.Bind(new(DefaultSubscriptionAssigner), new(*SubscriptionService)),
 	ProvideConcurrencyService,
@@ -1240,10 +1317,77 @@ func ProvideUsageBalanceSettlementWorker(repo UsageBalanceSettlementRepository, 
 	return NewUsageBalanceSettlementWorkerWithOptions(repo, opts)
 }
 
+// ProvideSubsiteService builds SubsiteService and starts its Redis Pub/Sub cache invalidation subscriber.
+func ProvideSubsiteService(
+	repo SubsiteRepository,
+	cfg *config.Config,
+	settingService *SettingService,
+	cacheBus SubsiteCacheBus,
+	tlsRateLimiter SubsiteTLSRateLimiter,
+	affiliateService *AffiliateService,
+	apiKeyService *APIKeyService,
+) *SubsiteService {
+	svc := NewSubsiteService(repo, cfg, settingService, cacheBus, tlsRateLimiter, affiliateService)
+	if affiliateService != nil {
+		// Wire back-reference without creating a Wire dependency cycle so
+		// recharge affiliate rebates enforce subsite rebate_mode anti-arbitrage.
+		affiliateService.SetSubsiteService(svc)
+	}
+	if apiKeyService != nil {
+		// Wire back-reference without creating a Wire dependency cycle so
+		// group visibility/overlays respect subsite distribution & pricing.
+		apiKeyService.SetSubsiteService(svc)
+	}
+	startBackgroundJob(svc.StartInvalidationSubscriber)
+	return svc
+}
+
+// ProvideSubsiteCommissionThawWorker builds and starts the leader-locked worker
+// that periodically thaws matured frozen subsite commissions.
+func ProvideSubsiteCommissionThawWorker(
+	repo SubsiteRepository,
+	lockCache LeaderLockCache,
+	db *sql.DB,
+) *SubsiteCommissionThawWorker {
+	worker := NewSubsiteCommissionThawWorker(repo, 0)
+	worker.SetLeaderLock(lockCache, db)
+	startBackgroundJob(worker.Start)
+	return worker
+}
+
+// ProvideAnnouncementService creates AnnouncementService and attaches SubsiteService
+// so per-subsite show_main_announcements preferences are honored across all entrypoints.
+func ProvideAnnouncementService(
+	announcementRepo AnnouncementRepository,
+	readRepo AnnouncementReadRepository,
+	userRepo UserRepository,
+	userSubRepo UserSubscriptionRepository,
+	subsiteService *SubsiteService,
+) *AnnouncementService {
+	svc := NewAnnouncementService(announcementRepo, readRepo, userRepo, userSubRepo)
+	svc.SetSubsiteService(subsiteService)
+	return svc
+}
+
+// ProvideTurnstileService attaches active-subsite domain verification to TurnstileService.
+func ProvideTurnstileService(settingService *SettingService, verifier TurnstileVerifier, subsiteService *SubsiteService) *TurnstileService {
+	svc := NewTurnstileService(settingService, verifier)
+	svc.SetSubsiteDomainChecker(subsiteService)
+	return svc
+}
+
+// ProvideNotificationEmailService attaches active-subsite branding/origin resolution to notification emails.
+func ProvideNotificationEmailService(settingRepo SettingRepository, emailService *EmailService, subsiteService *SubsiteService) *NotificationEmailService {
+	svc := NewNotificationEmailService(settingRepo, emailService)
+	svc.SetSubsiteService(subsiteService)
+	return svc
+}
+
 // ProvidePaymentService creates PaymentService and attaches notification email delivery.
-func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, loadBalancer payment.LoadBalancer, redeemService *RedeemService, subscriptionSvc *SubscriptionService, configService *PaymentConfigService, userRepo UserRepository, groupRepo GroupRepository, affiliateService *AffiliateService, notificationEmailService *NotificationEmailService, cfg *config.Config) *PaymentService {
+func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, loadBalancer payment.LoadBalancer, redeemService *RedeemService, subscriptionSvc *SubscriptionService, configService *PaymentConfigService, userRepo UserRepository, groupRepo GroupRepository, affiliateService *AffiliateService, notificationEmailService *NotificationEmailService, subsiteService *SubsiteService, cfg *config.Config) *PaymentService {
 	svc := NewPaymentService(entClient, registry, loadBalancer, redeemService, subscriptionSvc, configService, userRepo, groupRepo, affiliateService)
 	svc.SetNotificationEmailService(notificationEmailService)
+	svc.SetSubsiteService(subsiteService)
 	svc.SetConfig(cfg)
 	return svc
 }

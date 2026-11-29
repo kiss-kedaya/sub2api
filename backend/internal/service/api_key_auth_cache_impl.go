@@ -384,6 +384,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			BalanceNotifyPrimaryEmailDisabled: apiKey.User.BalanceNotifyPrimaryEmailDisabled,
 			TotalRecharged:                    apiKey.User.TotalRecharged,
 			RPMLimit:                          apiKey.User.RPMLimit,
+			SubsiteID:                         cloneInt64Pointer(apiKey.User.SubsiteID),
 		},
 	}
 
@@ -477,6 +478,8 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ProfitControlEnabled:            apiKey.Group.ProfitControlEnabled,
 			ProfitMinMargin:                 apiKey.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              apiKey.Group.ProfitSafetyBuffer,
+			SubsiteDistributable:            apiKey.Group.SubsiteDistributable,
+			SubsiteMinRateMultiplier:        cloneGroupValuePointer(apiKey.Group.SubsiteMinRateMultiplier),
 		}
 	}
 	return snapshot
@@ -529,6 +532,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			RPMLimit:                          snapshot.User.RPMLimit,
 			UserGroupRPMOverride:              snapshot.User.UserGroupRPMOverride,
 			UserGroupRPMOverrideLoaded:        snapshot.User.UserGroupRPMOverrideLoaded,
+			SubsiteID:                         cloneInt64Pointer(snapshot.User.SubsiteID),
 		},
 	}
 	if snapshot.Group != nil {
@@ -602,6 +606,8 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ProfitControlEnabled:            snapshot.Group.ProfitControlEnabled,
 			ProfitMinMargin:                 snapshot.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              snapshot.Group.ProfitSafetyBuffer,
+			SubsiteDistributable:            snapshot.Group.SubsiteDistributable,
+			SubsiteMinRateMultiplier:        cloneGroupValuePointer(snapshot.Group.SubsiteMinRateMultiplier),
 		}
 	}
 	s.compileAPIKeyIPRules(apiKey)

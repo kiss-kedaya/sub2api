@@ -1,0 +1,1033 @@
+import type { Group, PaginatedResponse, User } from '../src/types'
+import type {
+  SubsiteAnnouncement,
+  SubsiteAuditLogItem,
+  SubsiteCommissionLedgerItem,
+  SubsiteDomain,
+  SubsiteDownstreamUser,
+  SubsiteDownstreamUserApiKey,
+  SubsiteGroupConfig,
+  SubsiteOrderItem,
+  SubsiteOverview,
+  SubsiteRedeemCode,
+  SubsiteTicketDetail,
+} from '../src/api/subsiteAdmin'
+import type { AdminDistributableGroup, AdminSubsiteItem } from '../src/api/admin/subsites'
+import { PreviewError } from './mock-api'
+
+const DAY = 86_400_000
+
+function paginate<T>(items: T[], query: URLSearchParams): PaginatedResponse<T> {
+  const page = Math.max(1, Number(query.get('page') || 1) || 1)
+  const pageSize = Math.min(100, Math.max(1, Number(query.get('page_size') || 20) || 20))
+  return {
+    items: items.slice((page - 1) * pageSize, page * pageSize),
+    total: items.length,
+    page,
+    page_size: pageSize,
+    pages: Math.max(1, Math.ceil(items.length / pageSize)),
+  }
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
+  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString()
+  let nextId = 5000
+
+  const cnameTarget = 'cname.example.test'
+
+  const subsites: AdminSubsiteItem[] = [
+    {
+      id: 101,
+      owner_user_id: ownerUser.id,
+      owner_email: ownerUser.email,
+      owner_username: ownerUser.username,
+      status: 'active',
+      site_name: 'Partner Demo AI',
+      logo_url: '',
+      contact_url: 'https://support.example.test',
+      footer_text: 'Powered by Partner Demo AI',
+      rebate_mode: 'spread_only',
+      max_markup_ratio: 3.0,
+      commission_freeze_days: 7,
+      auto_approve_domains: false,
+      domains: [
+        {
+          id: 201,
+          subsite_id: 101,
+          domain: 'partner.example.test',
+          verify_token: 'verify-demo-token-201',
+          txt_record_host: '_kedaya-verify.partner.example.test',
+          cname_target: cnameTarget,
+          dns_verified_at: at(-10 * DAY),
+          cert_status: 'active',
+          cert_checked_at: at(-3600_000),
+          is_primary: true,
+          status: 'active',
+          created_at: at(-12 * DAY),
+          updated_at: at(-3600_000),
+        },
+        {
+          id: 202,
+          subsite_id: 101,
+          domain: 'staging.partner.example.test',
+          verify_token: 'verify-demo-token-202',
+          txt_record_host: '_kedaya-verify.staging.partner.example.test',
+          cname_target: cnameTarget,
+          dns_verified_at: null,
+          cert_status: 'pending_dns',
+          cert_checked_at: null,
+          is_primary: false,
+          status: 'pending',
+          created_at: at(-2 * DAY),
+          updated_at: at(-2 * DAY),
+        },
+      ],
+      downstream_users_count: 2,
+      available_commission: 42.35,
+      frozen_commission: 18.6,
+      total_earned: 168.45,
+      debt_balance: 0,
+      created_at: at(-25 * DAY),
+      updated_at: at(-1800_000),
+    },
+    {
+      id: 102,
+      owner_user_id: 900202,
+      owner_email: 'pending-partner@example.test',
+      owner_username: '待审分站长',
+      status: 'pending',
+      site_name: 'Beta Relay Demo',
+      logo_url: '',
+      contact_url: '',
+      footer_text: '',
+      rebate_mode: 'spread_only',
+      max_markup_ratio: 2.5,
+      commission_freeze_days: 7,
+      auto_approve_domains: false,
+      domains: [
+        {
+          id: 203,
+          subsite_id: 102,
+          domain: 'beta.example.test',
+          verify_token: 'verify-demo-token-203',
+          txt_record_host: '_kedaya-verify.beta.example.test',
+          cname_target: cnameTarget,
+          dns_verified_at: at(-DAY),
+          cert_status: 'pending_cert',
+          cert_checked_at: at(-1800_000),
+          is_primary: true,
+          status: 'dns_verified',
+          created_at: at(-3 * DAY),
+          updated_at: at(-1800_000),
+        },
+      ],
+      downstream_users_count: 0,
+      available_commission: 0,
+      frozen_commission: 0,
+      total_earned: 0,
+      debt_balance: 0,
+      created_at: at(-3 * DAY),
+      updated_at: at(-1800_000),
+    },
+  ]
+
+  const distributableGroups: AdminDistributableGroup[] = groups.map((g, idx) => ({
+    group_id: g.id,
+    group_name: g.name,
+    platform: g.platform,
+    status: g.status,
+    rate_multiplier: g.rate_multiplier,
+    subsite_distributable: idx < 4,
+    subsite_min_rate_multiplier: idx === 0 ? 1.1 : null,
+    effective_floor_rate: idx === 0 ? 1.1 : g.rate_multiplier,
+    active_subsites_count: idx < 4 ? 1 : 0,
+  }))
+
+  const subsiteGroups: SubsiteGroupConfig[] = distributableGroups
+    .filter((g) => g.subsite_distributable)
+    .map((g, idx) => ({
+      group_id: g.group_id,
+      group_name: g.group_name,
+      platform: g.platform,
+      floor_rate_multiplier: g.effective_floor_rate,
+      max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
+      rate_multiplier: Number((g.effective_floor_rate * 1.25).toFixed(4)),
+      enabled: true,
+      display_name: g.group_name.replace('演示', '分站通道'),
+      description: '本地演示分站分组定价',
+      sort_order: idx + 1,
+      updated_at: at(-DAY),
+    }))
+
+  const announcements: SubsiteAnnouncement[] = [
+    {
+      id: 301,
+      subsite_id: 101,
+      title: '欢迎使用演示分站服务',
+      content: '所有分组均支持原生流式输出，如需协助请通过工单联系分站长。',
+      status: 'active',
+      notify_mode: 'silent',
+      created_at: at(-5 * DAY),
+      updated_at: at(-2 * DAY),
+    },
+  ]
+
+  const downstreamUsers: SubsiteDownstreamUser[] = [
+    {
+      id: 910001,
+      email: 'sub-user-1@example.test',
+      username: '分站下级一',
+      status: 'active',
+      balance: 64.5,
+      total_spent: 120.4,
+      total_recharged: 185.0,
+      total_requests: 842,
+      allowed_groups: null,
+      group_rates: { [subsiteGroups[0]?.group_id ?? 1]: 1.2 },
+      api_keys_count: 1,
+      last_active_at: at(-1800_000),
+      created_at: at(-14 * DAY),
+    },
+    {
+      id: 910002,
+      email: 'sub-user-2@example.test',
+      username: '分站下级二',
+      status: 'active',
+      balance: 18.2,
+      total_spent: 45.8,
+      total_recharged: 64.0,
+      total_requests: 310,
+      allowed_groups: [subsiteGroups[0]?.group_id ?? 1],
+      group_rates: {},
+      api_keys_count: 1,
+      last_active_at: at(-7200_000),
+      created_at: at(-6 * DAY),
+    },
+  ]
+
+  const userApiKeys = new Map<number, SubsiteDownstreamUserApiKey[]>([
+    [
+      910001,
+      [
+        {
+          id: 401,
+          name: '生产应用密钥',
+          key_prefix: 'demo-key-',
+          key_masked: 'demo-key-****1001',
+          status: 'active',
+          group_id: subsiteGroups[0]?.group_id ?? 1,
+          group_name: subsiteGroups[0]?.display_name ?? 'Claude',
+          quota: 100,
+          quota_used: 34.2,
+          last_used_at: at(-900_000),
+          created_at: at(-10 * DAY),
+        },
+      ],
+    ],
+    [
+      910002,
+      [
+        {
+          id: 402,
+          name: '开发测试密钥',
+          key_prefix: 'demo-key-',
+          key_masked: 'demo-key-****2002',
+          status: 'active',
+          group_id: subsiteGroups[0]?.group_id ?? 1,
+          group_name: subsiteGroups[0]?.display_name ?? 'Claude',
+          quota: 50,
+          quota_used: 12.6,
+          last_used_at: at(-3600_000),
+          created_at: at(-5 * DAY),
+        },
+      ],
+    ],
+  ])
+
+  const orders: SubsiteOrderItem[] = [
+    {
+      id: 701,
+      out_trade_no: 'SUB-DEMO-2026-001',
+      user_id: 910001,
+      user_email: 'sub-user-1@example.test',
+      amount: 100,
+      pay_amount: 100,
+      currency: 'CNY',
+      payment_type: 'alipay',
+      status: 'COMPLETED',
+      created_at: at(-3 * DAY),
+      paid_at: at(-3 * DAY + 120_000),
+    },
+  ]
+
+  const ledger: Array<SubsiteCommissionLedgerItem & { subsite_name?: string }> = [
+    {
+      id: 801,
+      subsite_id: 101,
+      subsite_name: 'Partner Demo AI',
+      source_type: 'usage',
+      source_ref_id: 'usage:demo-req-801',
+      user_id: 910001,
+      user_email: 'sub-user-1@example.test',
+      group_id: subsiteGroups[0]?.group_id ?? 1,
+      group_name: subsiteGroups[0]?.display_name ?? 'Claude',
+      billed_amount: 1.375,
+      platform_cost: 1.1,
+      spread_amount: 0.275,
+      status: 'frozen',
+      thaw_at: at(6 * DAY),
+      created_at: at(-DAY),
+    },
+    {
+      id: 802,
+      subsite_id: 101,
+      subsite_name: 'Partner Demo AI',
+      source_type: 'usage',
+      source_ref_id: 'usage:demo-req-802',
+      user_id: 910002,
+      user_email: 'sub-user-2@example.test',
+      group_id: subsiteGroups[0]?.group_id ?? 1,
+      group_name: subsiteGroups[0]?.display_name ?? 'Claude',
+      billed_amount: 2.5,
+      platform_cost: 2.0,
+      spread_amount: 0.5,
+      status: 'thawed',
+      thaw_at: at(-2 * DAY),
+      created_at: at(-9 * DAY),
+    },
+  ]
+
+  const redeemCodes: SubsiteRedeemCode[] = [
+    {
+      id: 901,
+      code: 'SUB-DEMO-CODE-901',
+      value: 10,
+      status: 'unused',
+      notes: '演示活动码',
+      expires_at: at(20 * DAY),
+      created_at: at(-2 * DAY),
+    },
+  ]
+
+  const tickets: SubsiteTicketDetail[] = [
+    {
+      id: 1001,
+      user_id: 910001,
+      user_email: 'sub-user-1@example.test',
+      subject: '咨询分站分组倍率与并发额度',
+      status: 'open',
+      priority: 'normal',
+      unread_count: 1,
+      last_reply_at: at(-3600_000),
+      created_at: at(-4 * 3600_000),
+      updated_at: at(-3600_000),
+      messages: [
+        {
+          id: 1101,
+          sender_id: 910001,
+          sender_role: 'user',
+          sender_name: '分站下级一',
+          content: '您好，请问如何查看当前账号在不同分组下的专属倍率？',
+          created_at: at(-4 * 3600_000),
+        },
+      ],
+    },
+  ]
+
+  const auditLogs: Array<SubsiteAuditLogItem & { subsite_name?: string }> = [
+    {
+      id: 1201,
+      subsite_id: 101,
+      subsite_name: 'Partner Demo AI',
+      actor_user_id: ownerUser.id,
+      actor_email: ownerUser.email,
+      action: 'subsite.group.update',
+      target_type: 'group',
+      target_id: String(subsiteGroups[0]?.group_id ?? 1),
+      detail_json: { rate_multiplier: subsiteGroups[0]?.rate_multiplier ?? 1.375 },
+      ip: '192.0.2.42',
+      created_at: at(-5 * 3600_000),
+    },
+  ]
+
+  const ownerSubsite = () => subsites[0]
+
+  function buildOverview(): SubsiteOverview {
+    const s = ownerSubsite()
+    const dailyTrend = Array.from({ length: 7 }, (_, i) => {
+      const date = new Date(now.getTime() - (6 - i) * DAY).toISOString().slice(0, 10)
+      const billed = Number((18 + i * 3.4).toFixed(2))
+      const spread = Number((billed * 0.2).toFixed(4))
+      return {
+        date,
+        requests: 120 + i * 24,
+        tokens: (120 + i * 24) * 1450,
+        billed_amount: billed,
+        spread_amount: spread,
+        recharge_amount: i % 2 === 0 ? 50 : 0,
+      }
+    })
+    return {
+      subsite: {
+        id: s.id,
+        owner_user_id: s.owner_user_id,
+        status: s.status,
+        site_name: s.site_name,
+        logo_url: s.logo_url || '',
+        contact_url: s.contact_url || '',
+        footer_text: s.footer_text || '',
+        show_main_announcements: true,
+        rebate_mode: s.rebate_mode,
+        max_markup_ratio: s.max_markup_ratio,
+        commission_freeze_days: s.commission_freeze_days,
+        created_at: s.created_at,
+        updated_at: s.updated_at,
+      },
+      wallet: {
+        frozen_commission: s.frozen_commission,
+        available_commission: s.available_commission,
+        total_earned: s.total_earned,
+        debt_balance: s.debt_balance,
+        owner_balance: ownerUser.balance,
+      },
+      stats: {
+        total_users: downstreamUsers.length,
+        active_users: downstreamUsers.filter((u) => u.status === 'active').length,
+        today_requests: 264,
+        today_tokens: 382800,
+        today_billed: 38.4,
+        today_spread: 7.68,
+        today_recharge: 50,
+        d7_requests: 1344,
+        d7_billed: 197.4,
+        d7_spread: 39.48,
+        d7_recharge: 200,
+        d30_requests: 5120,
+        d30_billed: 782.5,
+        d30_spread: 156.5,
+        d30_recharge: 920,
+      },
+      daily_trend: dailyTrend,
+      primary_domain: s.domains.find((d) => d.is_primary)?.domain || s.domains[0]?.domain,
+      cname_target: cnameTarget,
+      domains_count: s.domains.length,
+      active_groups_count: subsiteGroups.filter((g) => g.enabled).length,
+      open_tickets_count: tickets.filter((tk) => tk.status === 'open').length,
+      two_factor_enabled: true,
+    }
+  }
+
+  function recordAudit(subsiteId: number, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>) {
+    const sub = subsites.find((item) => item.id === subsiteId)
+    auditLogs.unshift({
+      id: nextId++,
+      subsite_id: subsiteId,
+      subsite_name: sub?.site_name,
+      actor_user_id: ownerUser.id,
+      actor_email: ownerUser.email,
+      action,
+      target_type: targetType,
+      target_id: targetId,
+      detail_json: detail ?? null,
+      ip: '192.0.2.42',
+      created_at: new Date().toISOString(),
+    })
+  }
+
+  function handle(
+    method: string,
+    path: string,
+    query: URLSearchParams,
+    body: Record<string, unknown>,
+  ): unknown | undefined {
+    // M2 Auth Subsite Ticket & Exchange
+    if (method === 'POST' && path === '/api/v1/auth/subsite-ticket') {
+      const domain = typeof body.subsite_domain === 'string' ? body.subsite_domain.trim().toLowerCase() : ''
+      const redirect = typeof body.redirect === 'string' && body.redirect.startsWith('/') ? body.redirect : '/dashboard'
+      const matched = subsites.find(
+        (sub) => sub.status === 'active' && sub.domains.some((d) => d.domain === domain && d.status === 'active'),
+      )
+      if (!domain || !matched) {
+        throw new PreviewError(400, '分站域名未启用或不存在')
+      }
+      const ticket = `sub-demo-ticket-${nextId++}`
+      const hash = new URLSearchParams({ ticket, redirect }).toString()
+      return {
+        ticket,
+        subsite_domain: domain,
+        callback_url: `https://${domain}/auth/subsite-callback#${hash}`,
+        redirect,
+        expires_in: 60,
+      }
+    }
+    if (method === 'POST' && path === '/api/v1/auth/subsite-exchange') {
+      const ticket = typeof body.ticket === 'string' ? body.ticket.trim() : ''
+      if (!ticket || ticket === 'expired') {
+        throw new PreviewError(401, '无效或已过期的分站登录票据')
+      }
+      return {
+        access_token: 'local-console-demo-not-a-real-token',
+        refresh_token: 'local-console-demo-refresh',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: clone(ownerUser),
+      }
+    }
+
+    // ==================== Subsite Owner Console (`/api/v1/subsite-admin/*`) ====================
+    if (path.startsWith('/api/v1/subsite-admin')) {
+      const s = ownerSubsite()
+
+      if (method === 'GET' && path === '/api/v1/subsite-admin/overview') {
+        return clone(buildOverview())
+      }
+      if (path === '/api/v1/subsite-admin/brand') {
+        if (method === 'GET') {
+          return {
+            site_name: s.site_name,
+            logo_url: s.logo_url || '',
+            contact_url: s.contact_url || '',
+            footer_text: s.footer_text || '',
+            show_main_announcements: true,
+          }
+        }
+        if (method === 'PUT') {
+          s.site_name = String(body.site_name || s.site_name).trim()
+          s.logo_url = String(body.logo_url || '').trim()
+          s.contact_url = String(body.contact_url || '').trim()
+          s.footer_text = String(body.footer_text || '').trim()
+          s.updated_at = new Date().toISOString()
+          recordAudit(s.id, 'subsite.brand.update', 'subsite', String(s.id))
+          return {
+            site_name: s.site_name,
+            logo_url: s.logo_url,
+            contact_url: s.contact_url,
+            footer_text: s.footer_text,
+            show_main_announcements: body.show_main_announcements !== false,
+          }
+        }
+      }
+      if (path === '/api/v1/subsite-admin/domains') {
+        if (method === 'GET') return { items: clone(s.domains), cname_target: cnameTarget }
+        if (method === 'POST') {
+          const domain = String(body.domain || '').trim().toLowerCase()
+          if (!domain || s.domains.some((d) => d.domain === domain)) {
+            throw new PreviewError(422, '域名无效或已存在')
+          }
+          const id = nextId++
+          const isPrimary = body.is_primary === true
+          if (isPrimary) s.domains.forEach((d) => { d.is_primary = false })
+          const created: SubsiteDomain = {
+            id,
+            subsite_id: s.id,
+            domain,
+            verify_token: `verify-demo-${id}`,
+            txt_record_host: `_kedaya-verify.${domain}`,
+            cname_target: cnameTarget,
+            dns_verified_at: null,
+            cert_status: 'pending_dns',
+            cert_checked_at: null,
+            is_primary: isPrimary,
+            status: 'pending',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }
+          s.domains.push(created)
+          recordAudit(s.id, 'subsite.domain.add', 'domain', String(id), { domain })
+          return clone(created)
+        }
+      }
+      const verifyDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)\/verify-dns$/)
+      if (method === 'POST' && verifyDom) {
+        const dom = s.domains.find((d) => d.id === Number(verifyDom[1]))
+        if (!dom) throw new PreviewError(404, '域名不存在')
+        dom.dns_verified_at = new Date().toISOString()
+        dom.status = 'dns_verified'
+        dom.cert_status = 'pending_cert'
+        dom.updated_at = new Date().toISOString()
+        return { domain: clone(dom), verified: true, message: 'DNS 验证已通过' }
+      }
+      const delDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)$/)
+      if (method === 'DELETE' && delDom) {
+        const idx = s.domains.findIndex((d) => d.id === Number(delDom[1]))
+        if (idx < 0) throw new PreviewError(404, '域名不存在')
+        s.domains.splice(idx, 1)
+        return { message: 'deleted' }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/groups') {
+        return { items: clone(subsiteGroups), max_markup_ratio: s.max_markup_ratio }
+      }
+      const putGroup = path.match(/^\/api\/v1\/subsite-admin\/groups\/(\d+)$/)
+      if (method === 'PUT' && putGroup) {
+        const target = subsiteGroups.find((g) => g.group_id === Number(putGroup[1]))
+        if (!target) throw new PreviewError(404, '分组不存在')
+        const rate = Number(body.rate_multiplier)
+        if (!Number.isFinite(rate) || rate < target.floor_rate_multiplier || rate > target.max_rate_multiplier) {
+          throw new PreviewError(422, '倍率超出平台护栏范围')
+        }
+        target.enabled = body.enabled !== false
+        target.display_name = String(body.display_name || target.group_name).trim()
+        target.description = String(body.description || '').trim()
+        target.rate_multiplier = rate
+        target.updated_at = new Date().toISOString()
+        recordAudit(s.id, 'subsite.group.update', 'group', String(target.group_id), { rate_multiplier: rate })
+        return clone(target)
+      }
+      if (path === '/api/v1/subsite-admin/announcements') {
+        if (method === 'GET') return paginate(clone(announcements), query)
+        if (method === 'POST') {
+          const item: SubsiteAnnouncement = {
+            id: nextId++,
+            subsite_id: s.id,
+            title: String(body.title || '').trim(),
+            content: String(body.content || '').trim(),
+            status: (body.status as SubsiteAnnouncement['status']) || 'active',
+            notify_mode: (body.notify_mode as SubsiteAnnouncement['notify_mode']) || 'silent',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }
+          announcements.unshift(item)
+          return clone(item)
+        }
+      }
+      const annItem = path.match(/^\/api\/v1\/subsite-admin\/announcements\/(\d+)$/)
+      if (annItem) {
+        const idx = announcements.findIndex((a) => a.id === Number(annItem[1]))
+        if (idx < 0) throw new PreviewError(404, '公告不存在')
+        if (method === 'PUT') {
+          announcements[idx] = {
+            ...announcements[idx],
+            title: String(body.title || announcements[idx].title).trim(),
+            content: String(body.content || announcements[idx].content).trim(),
+            status: (body.status as SubsiteAnnouncement['status']) || announcements[idx].status,
+            notify_mode: (body.notify_mode as SubsiteAnnouncement['notify_mode']) || announcements[idx].notify_mode,
+            updated_at: new Date().toISOString(),
+          }
+          return clone(announcements[idx])
+        }
+        if (method === 'DELETE') {
+          announcements.splice(idx, 1)
+          return { message: 'deleted' }
+        }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/users') {
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const status = query.get('status') || ''
+        const filtered = downstreamUsers.filter((u) => {
+          if (status && u.status !== status) return false
+          if (search && !`${u.email} ${u.username} ${u.id}`.toLowerCase().includes(search)) return false
+          return true
+        })
+        return paginate(clone(filtered), query)
+      }
+      const userDetail = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)$/)
+      if (method === 'GET' && userDetail) {
+        const u = downstreamUsers.find((item) => item.id === Number(userDetail[1]))
+        if (!u) throw new PreviewError(404, '下级用户不存在')
+        return clone(u)
+      }
+      const userStatus = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/status$/)
+      if (method === 'PUT' && userStatus) {
+        const u = downstreamUsers.find((item) => item.id === Number(userStatus[1]))
+        if (!u) throw new PreviewError(404, '下级用户不存在')
+        u.status = body.status === 'disabled' ? 'disabled' : 'active'
+        recordAudit(s.id, 'subsite.user.status', 'user', String(u.id), { status: u.status })
+        return clone(u)
+      }
+      const userAllowedGroups = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/allowed-groups$/)
+      if (method === 'PUT' && userAllowedGroups) {
+        const u = downstreamUsers.find((item) => item.id === Number(userAllowedGroups[1]))
+        if (!u) throw new PreviewError(404, '下级用户不存在')
+        u.allowed_groups = Array.isArray(body.allowed_groups) ? body.allowed_groups.map(Number) : null
+        return clone(u)
+      }
+      const userRate = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/group-rates\/(\d+)$/)
+      if (userRate) {
+        const u = downstreamUsers.find((item) => item.id === Number(userRate[1]))
+        if (!u) throw new PreviewError(404, '下级用户不存在')
+        const groupId = Number(userRate[2])
+        if (method === 'PUT') {
+          const rate = Number(body.rate_multiplier)
+          u.group_rates = { ...(u.group_rates || {}), [groupId]: rate }
+          return { group_id: groupId, rate_multiplier: rate }
+        }
+        if (method === 'DELETE') {
+          if (u.group_rates) delete u.group_rates[groupId]
+          return { message: 'deleted' }
+        }
+      }
+      const userResetPw = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/reset-password$/)
+      if (method === 'POST' && userResetPw) {
+        const u = downstreamUsers.find((item) => item.id === Number(userResetPw[1]))
+        if (!u) throw new PreviewError(404, '下级用户不存在')
+        const mode = body.mode === 'temp_password' ? 'temp_password' : 'reset_link'
+        recordAudit(s.id, 'subsite.user.reset_password', 'user', String(u.id), { mode })
+        return {
+          message: '密码重置已执行',
+          ...(mode === 'temp_password'
+            ? { temp_password: 'DemoTemp#2026' }
+            : { reset_url: 'https://partner.example.test/reset-password?token=demo-once' }),
+          email_sent: true,
+          sessions_revoked: true,
+        }
+      }
+      const userKeysPath = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/api-keys$/)
+      if (method === 'GET' && userKeysPath) {
+        return { items: clone(userApiKeys.get(Number(userKeysPath[1])) || []) }
+      }
+      const disableKeyPath = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/api-keys\/(\d+)\/disable$/)
+      if (method === 'POST' && disableKeyPath) {
+        const list = userApiKeys.get(Number(disableKeyPath[1])) || []
+        const key = list.find((k) => k.id === Number(disableKeyPath[2]))
+        if (!key) throw new PreviewError(404, 'API Key 不存在')
+        key.status = 'disabled'
+        recordAudit(s.id, 'subsite.user.disable_api_key', 'api_key', String(key.id))
+        return { message: 'disabled' }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/orders') {
+        return paginate(clone(orders), query)
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/commission-ledger') {
+        const status = query.get('status') || ''
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const filtered = ledger.filter((row) => {
+          if (row.subsite_id !== s.id) return false
+          if (status && row.status !== status) return false
+          if (search) {
+            const haystack = `${row.source_ref_id} ${row.user_email || ''} ${row.user_id} ${row.group_name || ''}`.toLowerCase()
+            if (!haystack.includes(search)) return false
+          }
+          return true
+        })
+        return paginate(clone(filtered), query)
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/commission/transfer-to-balance') {
+        const amount = Number(body.amount ?? s.available_commission)
+        if (!Number.isFinite(amount) || amount <= 0 || amount > s.available_commission) {
+          throw new PreviewError(422, '可划转分润不足')
+        }
+        s.available_commission = Number((s.available_commission - amount).toFixed(4))
+        ownerUser.balance = Number((ownerUser.balance + amount).toFixed(4))
+        recordAudit(s.id, 'subsite.commission.transfer', 'wallet', String(s.id), { amount })
+        return {
+          transferred_amount: amount,
+          available_commission: s.available_commission,
+          owner_balance: ownerUser.balance,
+        }
+      }
+      if (path === '/api/v1/subsite-admin/redeem-codes') {
+        if (method === 'GET') return paginate(clone(redeemCodes), query)
+        if (method === 'POST') {
+          const value = Number(body.value)
+          const count = Number(body.count)
+          const totalCost = Number((value * count).toFixed(4))
+          const funding = body.funding_source === 'commission' ? 'commission' : 'balance'
+          if (funding === 'commission') {
+            if (s.available_commission < totalCost) throw new PreviewError(422, '可划转分润不足')
+            s.available_commission = Number((s.available_commission - totalCost).toFixed(4))
+          } else {
+            if (ownerUser.balance < totalCost) throw new PreviewError(422, '站长余额不足')
+            ownerUser.balance = Number((ownerUser.balance - totalCost).toFixed(4))
+          }
+          const created: SubsiteRedeemCode[] = Array.from({ length: count }, () => {
+            const id = nextId++
+            return {
+              id,
+              code: `SUB-DEMO-${id}`,
+              value,
+              status: 'unused',
+              notes: typeof body.notes === 'string' ? body.notes : '',
+              created_at: new Date().toISOString(),
+            }
+          })
+          redeemCodes.unshift(...created)
+          recordAudit(s.id, 'subsite.redeem.create', 'redeem_batch', String(created[0]?.id ?? 0), { count, totalCost })
+          return {
+            codes: clone(created),
+            total_deducted: totalCost,
+            funding_source: funding,
+            remaining_owner_balance: ownerUser.balance,
+            remaining_available_commission: s.available_commission,
+          }
+        }
+      }
+      const revokeRedeem = path.match(/^\/api\/v1\/subsite-admin\/redeem-codes\/(\d+)\/revoke$/)
+      if (method === 'POST' && revokeRedeem) {
+        const code = redeemCodes.find((c) => c.id === Number(revokeRedeem[1]))
+        if (!code || code.status !== 'unused') throw new PreviewError(404, '未找到可作废兑换码')
+        code.status = 'revoked'
+        ownerUser.balance = Number((ownerUser.balance + code.value).toFixed(4))
+        return { message: 'revoked', refunded_amount: code.value }
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/balance-transfers') {
+        const userId = Number(body.user_id)
+        const amount = Number(body.amount)
+        const target = downstreamUsers.find((u) => u.id === userId)
+        if (!target) throw new PreviewError(404, '下级用户不存在')
+        if (!Number.isFinite(amount) || amount <= 0) throw new PreviewError(422, '划转金额无效')
+        if (body.funding_source === 'commission') {
+          if (s.available_commission < amount) throw new PreviewError(422, '可划转分润不足')
+          s.available_commission = Number((s.available_commission - amount).toFixed(4))
+        } else {
+          if (ownerUser.balance < amount) throw new PreviewError(422, '站长余额不足')
+          ownerUser.balance = Number((ownerUser.balance - amount).toFixed(4))
+        }
+        target.balance = Number((target.balance + amount).toFixed(4))
+        recordAudit(s.id, 'subsite.balance.transfer', 'user', String(userId), { amount })
+        return {
+          transfer_id: nextId++,
+          user_id: userId,
+          amount,
+          user_balance_after: target.balance,
+          owner_balance_after: ownerUser.balance,
+          available_commission_after: s.available_commission,
+        }
+      }
+      if (path === '/api/v1/subsite-admin/tickets') {
+        if (method === 'GET') {
+          const status = query.get('status') || ''
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const filtered = tickets.filter((tk) => {
+            if (status && tk.status !== status) return false
+            if (search) {
+              const haystack = `${tk.id} ${tk.subject} ${tk.user_email || ''}`.toLowerCase()
+              if (!haystack.includes(search)) return false
+            }
+            return true
+          })
+          return paginate(clone(filtered), query)
+        }
+        if (method === 'POST') {
+          const subject = String(body.subject || '').trim()
+          const content = String(body.content || '').trim()
+          if (!subject || !content) throw new PreviewError(422, '请填写工单主题与内容')
+          const nowIso = new Date().toISOString()
+          const id = nextId++
+          const created: SubsiteTicketDetail = {
+            id,
+            user_id: ownerUser.id,
+            user_email: ownerUser.email,
+            subject,
+            status: 'open',
+            priority: 'normal',
+            unread_count: 0,
+            last_reply_at: nowIso,
+            created_at: nowIso,
+            updated_at: nowIso,
+            messages: [
+              {
+                id: nextId++,
+                sender_id: ownerUser.id,
+                sender_role: 'subsite_owner',
+                sender_name: s.site_name,
+                content,
+                created_at: nowIso,
+              },
+            ],
+          }
+          tickets.unshift(created)
+          recordAudit(s.id, 'subsite.ticket.create', 'ticket', String(id), { subject })
+          return clone(created)
+        }
+      }
+      const ticketGet = path.match(/^\/api\/v1\/subsite-admin\/tickets\/(\d+)$/)
+      if (method === 'GET' && ticketGet) {
+        const tk = tickets.find((item) => item.id === Number(ticketGet[1]))
+        if (!tk) throw new PreviewError(404, '工单不存在')
+        return clone(tk)
+      }
+      const ticketReply = path.match(/^\/api\/v1\/subsite-admin\/tickets\/(\d+)\/reply$/)
+      if (method === 'POST' && ticketReply) {
+        const tk = tickets.find((item) => item.id === Number(ticketReply[1]))
+        if (!tk) throw new PreviewError(404, '工单不存在')
+        const msg = {
+          id: nextId++,
+          sender_id: ownerUser.id,
+          sender_role: 'subsite_owner',
+          sender_name: s.site_name,
+          content: String(body.content || '').trim(),
+          created_at: new Date().toISOString(),
+        }
+        tk.messages.push(msg)
+        tk.updated_at = msg.created_at
+        return clone(msg)
+      }
+      const ticketStatus = path.match(/^\/api\/v1\/subsite-admin\/tickets\/(\d+)\/status$/)
+      if (method === 'PUT' && ticketStatus) {
+        const tk = tickets.find((item) => item.id === Number(ticketStatus[1]))
+        if (!tk) throw new PreviewError(404, '工单不存在')
+        tk.status = String(body.status || tk.status)
+        tk.updated_at = new Date().toISOString()
+        return clone(tk)
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/audit-logs') {
+        return paginate(clone(auditLogs.filter((l) => l.subsite_id === s.id)), query)
+      }
+    }
+
+    // ==================== Super-Admin Subsites (`/api/v1/admin/subsites*`) ====================
+    if (path.startsWith('/api/v1/admin/subsites')) {
+      if (path === '/api/v1/admin/subsites') {
+        if (method === 'GET') {
+          const status = query.get('status') || ''
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const filtered = subsites.filter((item) => {
+            if (status && item.status !== status) return false
+            if (search) {
+              const haystack = `${item.id} ${item.site_name} ${item.owner_email || ''} ${item.domains.map((d) => d.domain).join(' ')}`.toLowerCase()
+              if (!haystack.includes(search)) return false
+            }
+            return true
+          })
+          return paginate(clone(filtered), query)
+        }
+        if (method === 'POST') {
+          const id = nextId++
+          const domainStr = typeof body.initial_domain === 'string' ? body.initial_domain.trim().toLowerCase() : ''
+          const created: AdminSubsiteItem = {
+            id,
+            owner_user_id: Number(body.owner_user_id),
+            owner_email: `owner-${body.owner_user_id}@example.test`,
+            owner_username: `Partner #${body.owner_user_id}`,
+            status: 'active',
+            site_name: String(body.site_name || `Subsite ${id}`).trim(),
+            rebate_mode: body.rebate_mode === 'hybrid' ? 'hybrid' : 'spread_only',
+            max_markup_ratio: Number(body.max_markup_ratio || 3),
+            commission_freeze_days: Number(body.commission_freeze_days ?? 7),
+            auto_approve_domains: false,
+            domains: domainStr
+              ? [
+                  {
+                    id: nextId++,
+                    subsite_id: id,
+                    domain: domainStr,
+                    verify_token: `verify-demo-${id}`,
+                    txt_record_host: `_kedaya-verify.${domainStr}`,
+                    cname_target: cnameTarget,
+                    dns_verified_at: null,
+                    cert_status: 'pending_dns',
+                    is_primary: true,
+                    status: 'pending',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                  },
+                ]
+              : [],
+            downstream_users_count: 0,
+            available_commission: 0,
+            frozen_commission: 0,
+            total_earned: 0,
+            debt_balance: 0,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }
+          subsites.unshift(created)
+          return clone(created)
+        }
+      }
+      if (method === 'GET' && path === '/api/v1/admin/subsites/distributable-groups') {
+        return { items: clone(distributableGroups) }
+      }
+      const distGroup = path.match(/^\/api\/v1\/admin\/subsites\/distributable-groups\/(\d+)$/)
+      if (method === 'PUT' && distGroup) {
+        const target = distributableGroups.find((g) => g.group_id === Number(distGroup[1]))
+        if (!target) throw new PreviewError(404, '分组不存在')
+        target.subsite_distributable = Boolean(body.subsite_distributable)
+        target.subsite_min_rate_multiplier =
+          body.subsite_min_rate_multiplier == null ? null : Number(body.subsite_min_rate_multiplier)
+        target.effective_floor_rate = target.subsite_min_rate_multiplier ?? target.rate_multiplier
+        return clone(target)
+      }
+      if (method === 'GET' && path === '/api/v1/admin/subsites/ledger') {
+        const subsiteId = Number(query.get('subsite_id') || 0)
+        const status = query.get('status') || ''
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const filtered = ledger.filter((row) => {
+          if (subsiteId && row.subsite_id !== subsiteId) return false
+          if (status && row.status !== status) return false
+          if (search) {
+            const haystack = `${row.source_ref_id} ${row.subsite_name || ''} ${row.user_email || ''} ${row.user_id}`.toLowerCase()
+            if (!haystack.includes(search)) return false
+          }
+          return true
+        })
+        return paginate(clone(filtered), query)
+      }
+      if (method === 'GET' && path === '/api/v1/admin/subsites/audit-logs') {
+        const subsiteId = Number(query.get('subsite_id') || 0)
+        const action = (query.get('action') || '').trim().toLowerCase()
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const filtered = auditLogs.filter((row) => {
+          if (subsiteId && row.subsite_id !== subsiteId) return false
+          if (action && !row.action.toLowerCase().includes(action)) return false
+          if (search) {
+            const haystack = `${row.action} ${row.subsite_name || ''} ${row.actor_email || ''} ${row.target_type}#${row.target_id} ${row.ip || ''}`.toLowerCase()
+            if (!haystack.includes(search)) return false
+          }
+          return true
+        })
+        return paginate(clone(filtered), query)
+      }
+      const getById = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)$/)
+      if (method === 'GET' && getById) {
+        const item = subsites.find((s) => s.id === Number(getById[1]))
+        if (!item) throw new PreviewError(404, '分站不存在')
+        return clone(item)
+      }
+      const statusAction = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/(approve|suspend|resume|close)$/)
+      if (method === 'POST' && statusAction) {
+        const item = subsites.find((s) => s.id === Number(statusAction[1]))
+        if (!item) throw new PreviewError(404, '分站不存在')
+        const op = statusAction[2]
+        if (op === 'approve' || op === 'resume') item.status = 'active'
+        else if (op === 'suspend') item.status = 'suspended'
+        else if (op === 'close') item.status = 'closed'
+        item.updated_at = new Date().toISOString()
+        recordAudit(item.id, `admin.subsite.${op}`, 'subsite', String(item.id))
+        return clone(item)
+      }
+      const policyPath = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/policy$/)
+      if (method === 'PUT' && policyPath) {
+        const item = subsites.find((s) => s.id === Number(policyPath[1]))
+        if (!item) throw new PreviewError(404, '分站不存在')
+        item.rebate_mode = body.rebate_mode === 'hybrid' ? 'hybrid' : 'spread_only'
+        item.max_markup_ratio = Number(body.max_markup_ratio || item.max_markup_ratio)
+        item.commission_freeze_days = Number(body.commission_freeze_days ?? item.commission_freeze_days)
+        item.auto_approve_domains = Boolean(body.auto_approve_domains)
+        item.updated_at = new Date().toISOString()
+        return clone(item)
+      }
+      const domAction = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/domains\/(\d+)\/(activate|disable)$/)
+      if (method === 'POST' && domAction) {
+        const item = subsites.find((s) => s.id === Number(domAction[1]))
+        const dom = item?.domains.find((d) => d.id === Number(domAction[2]))
+        if (!item || !dom) throw new PreviewError(404, '域名不存在')
+        if (domAction[3] === 'activate') {
+          dom.status = 'active'
+          dom.cert_status = 'active'
+        } else {
+          dom.status = 'disabled'
+        }
+        dom.updated_at = new Date().toISOString()
+        return clone(dom)
+      }
+      const domDelete = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/domains\/(\d+)$/)
+      if (method === 'DELETE' && domDelete) {
+        const item = subsites.find((s) => s.id === Number(domDelete[1]))
+        if (!item) throw new PreviewError(404, '分站不存在')
+        const idx = item.domains.findIndex((d) => d.id === Number(domDelete[2]))
+        if (idx < 0) throw new PreviewError(404, '域名不存在')
+        item.domains.splice(idx, 1)
+        return { message: 'deleted' }
+      }
+    }
+
+    return undefined
+  }
+
+  return { handle }
+}

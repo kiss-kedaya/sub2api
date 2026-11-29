@@ -163,11 +163,19 @@ func cryptoConfigEnabled(raw string) bool {
 
 // GetFrontendURL 获取前端基础URL（数据库优先，fallback 到配置文件）
 func (s *SettingService) GetFrontendURL(ctx context.Context) string {
-	val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
-	if err == nil && strings.TrimSpace(val) != "" {
-		return strings.TrimSpace(val)
+	if s == nil {
+		return ""
 	}
-	return s.cfg.Server.FrontendURL
+	if s.settingRepo != nil {
+		val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
+		if err == nil && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
+		}
+	}
+	if s.cfg != nil {
+		return s.cfg.Server.FrontendURL
+	}
+	return ""
 }
 
 // GetPublicSettings 获取公开设置（无需登录）
@@ -316,7 +324,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		balanceLowNotifyThreshold = v
 	}
 
-	return &PublicSettings{
+	pub := &PublicSettings{
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
 		EmailVerifyEnabled:                  emailVerifyEnabled,
 		ForceEmailOnThirdPartySignup:        settings[SettingKeyForceEmailOnThirdPartySignup] == "true",
@@ -401,7 +409,35 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AllowUserViewErrorRequests: settings[SettingKeyAllowUserViewErrorRequests] == "true",
 
 		SiteTheme: parseSiteThemeSettings(settings),
-	}, nil
+	}
+
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		id := tenant.ID
+		pub.SubsiteID = &id
+		pub.SubsiteDomain = tenant.Domain
+		pub.SubsiteFooterText = tenant.FooterText
+		pub.SubsiteContactURL = tenant.ContactURL
+		if brokerOrigin := extractOriginFromURL(s.GetFrontendURL(ctx)); brokerOrigin != "" {
+			pub.OAuthBrokerOrigin = brokerOrigin
+		}
+		if name := strings.TrimSpace(tenant.SiteName); name != "" {
+			pub.SiteName = name
+		}
+		if subtitle := strings.TrimSpace(tenant.SiteSubtitle); subtitle != "" {
+			pub.SiteSubtitle = subtitle
+		}
+		if logo := strings.TrimSpace(tenant.LogoURL); logo != "" {
+			pub.SiteLogo = logo
+		}
+		if contact := strings.TrimSpace(tenant.ContactURL); contact != "" {
+			pub.ContactInfo = contact
+		}
+		if tenant.Domain != "" {
+			pub.APIBaseURL = "https://" + tenant.Domain
+		}
+	}
+
+	return pub, nil
 }
 
 // channelMonitorIntervalMin / channelMonitorIntervalMax bound the default interval
@@ -674,6 +710,12 @@ type PublicSettingsInjectionPayload struct {
 	ThemeRadius      float64 `json:"theme_radius"`
 	ThemeFont        string  `json:"theme_font"`
 	ThemeDefaultMode string  `json:"theme_default_mode"`
+
+	SubsiteID         *int64 `json:"subsite_id,omitempty"`
+	SubsiteDomain     string `json:"subsite_domain,omitempty"`
+	OAuthBrokerOrigin string `json:"oauth_broker_origin,omitempty"`
+	SubsiteFooterText string `json:"subsite_footer_text,omitempty"`
+	SubsiteContactURL string `json:"subsite_contact_url,omitempty"`
 }
 
 // GetPublicSettingsForInjection returns public settings in a format suitable for HTML injection.
@@ -764,6 +806,12 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ThemeRadius:      settings.SiteTheme.Radius,
 		ThemeFont:        settings.SiteTheme.Font,
 		ThemeDefaultMode: settings.SiteTheme.DefaultMode,
+
+		SubsiteID:         settings.SubsiteID,
+		SubsiteDomain:     settings.SubsiteDomain,
+		OAuthBrokerOrigin: settings.OAuthBrokerOrigin,
+		SubsiteFooterText: settings.SubsiteFooterText,
+		SubsiteContactURL: settings.SubsiteContactURL,
 	}, nil
 }
 

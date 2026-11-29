@@ -1,0 +1,150 @@
+# =============================================================================
+# Sub2API Multi-Tenant Subsite Edge — Caddy Plan B Template
+# =============================================================================
+# Architecture (Plan B: single-IP Nginx Stream SNI Router + Local Caddy):
+#   Internet :443 -> Nginx stream (ssl_preread on)
+#     ├─ known main domains  -> SafeLine WAF (existing main-site chain)
+#     └─ unknown SNI domains -> Caddy 127.0.0.1:10443 (PROXY protocol)
+#          ├─ On-Demand TLS ask -> http://127.0.0.1:8445/internal/subsites/tls-ask
+#          └─ Reverse proxy     -> http://127.0.0.1:8447 (internal Nginx -> sub2api upstream)
+#   Internet :80  -> /.well-known/acme-challenge/ -> Caddy 127.0.0.1:10080
+#
+# Required environment variables (in systemd EnvironmentFile, chmod 600):
+#   SUBSITE_EDGE_SECRET=<32+ byte random secret matching sub2api SUBSITE_EDGE_SECRET>
+#   SUBSITE_ACME_EMAIL=ops@example.com
+#   SUBSITE_ZEROSSL_API_KEY=<optional ZeroSSL EAB/API key if using ZeroSSL fallback>
+#
+# Security invariants:
+#   - Caddy binds ONLY to 127.0.0.1 (never exposed directly on 0.0.0.0).
+#   - On-Demand TLS MUST NOT omit `ask`; sub2api enforces 4-gate validation + Redis rate caps.
+#   - `flush_interval -1` and `compression off` preserve AI gateway SSE streaming.
+#   - Client-supplied `X-Forwarded-Host` is stripped; only verified `X-Subsite-Host` +
+#     `X-Subsite-Edge-Secret` are forwarded to the internal upstream.
+# =============================================================================
+
+{
+	email {$SUBSITE_ACME_EMAIL:ops@example.com}
+
+	# Keep Caddy's admin API strictly loopback-only (or disable if not needed).
+	admin 127.0.0.1:2019
+
+	# Bind HTTP/HTTPS listeners on internal loopback ports fronted by Nginx stream/:80.
+	http_port 10080
+	https_port 10443
+
+	on_demand_tls {
+		# Internal loopback Nginx endpoint proxying to the active blue-green sub2api pool
+		# and attaching X-Subsite-Edge-Secret. Must return HTTP 200 (allow) or 403 (deny).
+		ask http://127.0.0.1:8445/internal/subsites/tls-ask
+	}
+
+	servers 127.0.0.1:10443 {
+		max_header_size 64KB
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+		# Decode PROXY protocol headers emitted by local Nginx stream on 127.0.0.1
+		# (requires Caddy >= 2.9 built-in proxy_protocol listener wrapper).
+		# Remove the proxy_protocol block ONLY if Nginx stream runs without `proxy_protocol on`.
+		listener_wrappers {
+			proxy_protocol {
+				timeout 5s
+				allow 127.0.0.1/32 ::1/128
+			}
+			tls
+		}
+	}
+
+	servers 127.0.0.1:10080 {
+		max_header_size 32KB
+		timeouts {
+			read_header 10s
+			idle 30s
+		}
+	}
+}
+
+# HTTP-01 ACME challenge listener + HTTPS redirect for verified subsite domains.
+http://:10080 {
+	bind 127.0.0.1
+	# Caddy automatically intercepts /.well-known/acme-challenge/* before handlers run.
+	redir https://{host}{uri} 308
+}
+
+# Catch-all HTTPS virtual host for On-Demand TLS custom subsite domains.
+https://:10443 {
+	bind 127.0.0.1
+
+	tls {
+		on_demand
+		protocols tls1.2 tls1.3
+		# Primary issuer: Let's Encrypt; secondary automatic fallback: ZeroSSL.
+		issuer acme
+		issuer zerossl
+	}
+
+	request_body {
+		max_size 256MB
+	}
+
+	# Never compress text/event-stream so SSE chunks stream immediately.
+	encode {
+		zstd
+		gzip 6
+		minimum_length 256
+		match {
+			header Content-Type text/css*
+			header Content-Type text/csv*
+			header Content-Type text/html*
+			header Content-Type text/javascript*
+			header Content-Type text/markdown*
+			header Content-Type text/plain*
+			header Content-Type text/xml*
+			header Content-Type application/json*
+			header Content-Type application/javascript*
+			header Content-Type application/xml*
+		}
+	}
+
+	# Never proxy internal endpoints (such as Caddy On-Demand TLS ask) from public traffic.
+	handle /internal/* {
+		respond 403
+	}
+
+	handle {
+		reverse_proxy http://127.0.0.1:8447 {
+			# Disable response buffering for AI gateway SSE / streaming endpoints.
+			flush_interval -1
+
+			# Trusted subsite tenant headers validated in constant time by sub2api middleware.
+			header_up Host {host}
+			header_up X-Subsite-Host {host}
+			header_up X-Subsite-Edge-Secret {$SUBSITE_EDGE_SECRET}
+
+			# Strip spoofable forwarding headers and emit peer-derived client IP.
+			header_up -X-Forwarded-Host
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto https
+
+			transport http {
+				keepalive 120s
+				keepalive_idle_conns 256
+				read_buffer 16KB
+				write_buffer 16KB
+				compression off
+			}
+		}
+	}
+
+	log {
+		output file /var/log/caddy/subsite-edge.log {
+			roll_size 50mb
+			roll_keep 10
+			roll_keep_for 720h
+		}
+		format json
+		level INFO
+	}
+}

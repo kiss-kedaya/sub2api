@@ -116,16 +116,34 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 	}
 }
 
+// SetSubsiteService attaches the optional SubsiteService for multi-tenant rate
+// resolution and consumption spread commission settlement.
+func (s *OpenAIGatewayService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
+	if s.userGroupRateResolver != nil {
+		s.userGroupRateResolver.SetSubsiteService(subsiteService)
+	}
+}
+
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by OpenAI usage billing.
 func (s *OpenAIGatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	rate, _ := s.resolveUserGroupRateWithSubsite(ctx, nil, nil, userID, groupID, groupDefaultMultiplier)
+	return rate
+}
+
+func (s *OpenAIGatewayService) resolveUserGroupRateWithSubsite(ctx context.Context, user *User, group *Group, userID, groupID int64, groupDefaultMultiplier float64) (float64, SubsiteRateResolution) {
 	if s == nil {
-		return groupDefaultMultiplier
+		return groupDefaultMultiplier, SubsiteRateResolution{EffectiveRate: groupDefaultMultiplier, FloorRate: groupDefaultMultiplier}
 	}
 	resolver := s.userGroupRateResolver
 	if resolver == nil {
 		resolver = newUserGroupRateResolver(nil, nil, resolveUserGroupRateCacheTTL(s.cfg), nil, "service.openai_gateway")
+		resolver.SetSubsiteService(s.subsiteService)
 	}
-	return resolver.Resolve(ctx, userID, groupID, groupDefaultMultiplier)
+	return resolver.ResolveWithSubsiteMeta(ctx, user, group, userID, groupID, groupDefaultMultiplier)
 }
 
 // resolveUserGroupRateMultiplierSnapshotOnly reads only a warm local override
@@ -139,6 +157,7 @@ func (s *OpenAIGatewayService) resolveUserGroupRateMultiplierSnapshotOnly(userID
 	resolver := s.userGroupRateResolver
 	if resolver == nil {
 		resolver = newUserGroupRateResolver(nil, nil, resolveUserGroupRateCacheTTL(s.cfg), nil, "service.openai_gateway")
+		resolver.SetSubsiteService(s.subsiteService)
 	}
 	return resolver.ResolveSnapshotOnly(userID, groupID, groupDefaultMultiplier)
 }
@@ -244,8 +263,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
+	var subsiteRes SubsiteRateResolution
 	if apiKey.GroupID != nil && apiKey.Group != nil {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		multiplier, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, apiKey.Group, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
 	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。
 	// 高峰因子按请求级 PricingAt 现算（与利润门 D 同源同刻，跨峰谷请求不中途
@@ -301,6 +321,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			billingMultiplier, imageMultiplier = computePeakAwareMultipliers(apiKey, rebased, pricingAt)
 			billingBaseMultiplier = rebased
 			toolMultiplier = resolveToolRateMultiplier(apiKey, rebased)
+			if claudeGroup.ID > 0 {
+				_, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, claudeGroup, user.ID, claudeGroup.ID, claudeGroup.RateMultiplier)
+			} else {
+				subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: rebased, FloorRate: rebased, EligibleForSpread: false}
+			}
 		}
 	}
 	cost, err = s.calculateOpenAIRecordUsageCost(
@@ -604,7 +629,23 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		)
 	}
 
-	if capturePreparedMediaUsage(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling) {
+	subsiteFrozen := subsiteRes.Applied
+	subsiteEff := subsiteRes.EffectiveRate
+	subsiteFloor := subsiteRes.FloorRate
+	subsiteEligible := subsiteRes.EligibleForSpread
+	if apiKey.Group != nil {
+		if isDeepSeekToolOnlyCharge && apiKey.Group.ToolRateIndependent {
+			subsiteEligible = false
+		} else if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.VideoRateIndependent {
+			subsiteEligible = false
+		} else if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.ImageRateIndependent {
+			subsiteEligible = false
+		} else if (result.WebSearchCalls > 0 || result.OCRPages > 0) && apiKey.Group.ToolRateIndependent {
+			subsiteEligible = false
+		}
+	}
+
+	if capturePreparedMediaUsage(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible) {
 		return nil
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
@@ -634,6 +675,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			AccountRateMultiplier: accountRateMultiplier,
 			APIKeyService:         input.APIKeyService,
 			Platform:              quotaPlatform,
+			SubsiteHasFrozenRates: subsiteFrozen,
+			SubsiteEffectiveRate:  subsiteEff,
+			SubsiteFloorRate:      subsiteFloor,
+			SubsiteSpreadEligible: subsiteEligible,
 		}, s.billingDeps(), s.usageBillingRepo)
 		return err
 	}()

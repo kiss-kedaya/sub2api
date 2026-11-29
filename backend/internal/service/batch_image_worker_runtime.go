@@ -24,11 +24,13 @@ func NewBatchImageWorkerRuntime(worker *BatchImageWorker, cfg *config.Config) *B
 func ProvideBatchImageWorkerRuntime(
 	repo BatchImageRepository,
 	accountRepo AccountRepository,
+	apiKeyRepo APIKeyRepository,
 	queue BatchImageQueue,
 	billingRepo UsageBillingRepository,
 	usageLogRepo UsageLogRepository,
 	pricing *BatchImageModelPricingResolver,
 	authCache APIKeyAuthCacheInvalidator,
+	subsiteService *SubsiteService,
 	cfg *config.Config,
 ) *BatchImageWorkerRuntime {
 	billingCache := resolveBatchImageBillingCache(nil, authCache)
@@ -48,7 +50,9 @@ func ProvideBatchImageWorkerRuntime(
 			Pricing:            pricing,
 			BillingCache:       billingCache,
 			APIKeyQuotaUpdater: resolveBatchImageAPIKeyQuotaUpdater(nil, authCache),
+			APIKeyRepo:         apiKeyRepo,
 			AuthCache:          authCache,
+			SubsiteService:     subsiteService,
 			Config:             cfg,
 		},
 	}

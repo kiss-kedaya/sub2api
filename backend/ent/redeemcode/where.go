@@ -125,6 +125,11 @@ func ValidityDays(v int) predicate.RedeemCode {
 	return predicate.RedeemCode(sql.FieldEQ(FieldValidityDays, v))
 }
 
+// SubsiteID applies equality check predicate on the "subsite_id" field. It's identical to SubsiteIDEQ.
+func SubsiteID(v int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldEQ(FieldSubsiteID, v))
+}
+
 // CodeEQ applies the EQ predicate on the "code" field.
 func CodeEQ(v string) predicate.RedeemCode {
 	return predicate.RedeemCode(sql.FieldEQ(FieldCode, v))
@@ -908,6 +913,56 @@ func ValidityDaysLT(v int) predicate.RedeemCode {
 // ValidityDaysLTE applies the LTE predicate on the "validity_days" field.
 func ValidityDaysLTE(v int) predicate.RedeemCode {
 	return predicate.RedeemCode(sql.FieldLTE(FieldValidityDays, v))
+}
+
+// SubsiteIDEQ applies the EQ predicate on the "subsite_id" field.
+func SubsiteIDEQ(v int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDNEQ applies the NEQ predicate on the "subsite_id" field.
+func SubsiteIDNEQ(v int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldNEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDIn applies the In predicate on the "subsite_id" field.
+func SubsiteIDIn(vs ...int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDNotIn applies the NotIn predicate on the "subsite_id" field.
+func SubsiteIDNotIn(vs ...int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldNotIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDGT applies the GT predicate on the "subsite_id" field.
+func SubsiteIDGT(v int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldGT(FieldSubsiteID, v))
+}
+
+// SubsiteIDGTE applies the GTE predicate on the "subsite_id" field.
+func SubsiteIDGTE(v int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldGTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDLT applies the LT predicate on the "subsite_id" field.
+func SubsiteIDLT(v int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldLT(FieldSubsiteID, v))
+}
+
+// SubsiteIDLTE applies the LTE predicate on the "subsite_id" field.
+func SubsiteIDLTE(v int64) predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldLTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDIsNil applies the IsNil predicate on the "subsite_id" field.
+func SubsiteIDIsNil() predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldIsNull(FieldSubsiteID))
+}
+
+// SubsiteIDNotNil applies the NotNil predicate on the "subsite_id" field.
+func SubsiteIDNotNil() predicate.RedeemCode {
+	return predicate.RedeemCode(sql.FieldNotNull(FieldSubsiteID))
 }
 
 // HasUser applies the HasEdge predicate on the "user" edge.

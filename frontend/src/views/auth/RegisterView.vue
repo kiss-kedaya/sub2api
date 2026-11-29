@@ -422,6 +422,7 @@ import {
   isWeChatWebOAuthEnabled,
   startOAuthLogin,
   type OAuthLoginStart,
+  type SubsiteOAuthBrokerContext,
   validatePromoCode,
   validateInvitationCode
 } from '@/api/auth'
@@ -483,6 +484,7 @@ const promoCodeEnabled = ref<boolean>(
 const invitationCodeEnabled = ref<boolean>(false)
 const affiliateEnabled = ref<boolean>(false)
 const turnstileEnabled = ref<boolean>(false)
+const subsiteBroker = ref<SubsiteOAuthBrokerContext | undefined>(undefined)
 const turnstileSiteKey = ref<string>('')
 const tencentCaptchaEnabled = ref<boolean>(false)
 const tencentCaptchaAppId = ref<string>('')
@@ -813,6 +815,13 @@ onMounted(async () => {
     )
     emailDomainQuotaEnabled.value = settings.registration_email_domain_quota_enabled === true
     emailAliasBlockEnabled.value = settings.registration_email_alias_block_enabled === true
+    if (settings.subsite_id && settings.subsite_id > 0 && settings.oauth_broker_origin) {
+      subsiteBroker.value = {
+        subsite_id: settings.subsite_id,
+        subsite_domain: settings.subsite_domain,
+        oauth_broker_origin: settings.oauth_broker_origin
+      }
+    }
     applyLoginAgreementSettings(settings)
 
     // Read promo code from URL parameter only if promo code is enabled
@@ -1100,11 +1109,28 @@ async function acquireActionProof(): Promise<boolean> {
   return true
 }
 
+function activeSubsiteBroker(): SubsiteOAuthBrokerContext | undefined {
+  const fromLocal = subsiteBroker.value
+  if (fromLocal?.subsite_id && fromLocal.subsite_id > 0 && fromLocal.oauth_broker_origin) {
+    return fromLocal
+  }
+  const fromStore = appStore.cachedPublicSettings
+  if (fromStore?.subsite_id && fromStore.subsite_id > 0 && fromStore.oauth_broker_origin) {
+    return {
+      subsite_id: fromStore.subsite_id,
+      subsite_domain: fromStore.subsite_domain,
+      oauth_broker_origin: fromStore.oauth_broker_origin
+    }
+  }
+  return undefined
+}
+
 async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
   if (registrationActionDisabled.value) return
+  const broker = activeSubsiteBroker()
 
   if (!actionCaptchaEnabled.value) {
-    window.location.href = buildOAuthLoginStartURL(request)
+    window.location.href = broker ? buildOAuthLoginStartURL(request, broker) : buildOAuthLoginStartURL(request)
     return
   }
 
@@ -1113,15 +1139,15 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
     const proof = await turnstileRef.value?.verifyAction()
     if (!proof) return
 
-    const result = await startOAuthLogin(
-      request,
-      tencentCaptchaEnabled.value
-        ? {
-            tencent_captcha_ticket: proof.token,
-            tencent_captcha_randstr: proof.randstr
-          }
-        : { turnstile_token: proof.token }
-    )
+    const proofPayload = tencentCaptchaEnabled.value
+      ? {
+          tencent_captcha_ticket: proof.token,
+          tencent_captcha_randstr: proof.randstr
+        }
+      : { turnstile_token: proof.token }
+    const result = broker
+      ? await startOAuthLogin(request, proofPayload, broker)
+      : await startOAuthLogin(request, proofPayload)
     window.location.href = result.authorize_url
   } catch (error: unknown) {
     errorMessage.value = extractI18nErrorMessage(

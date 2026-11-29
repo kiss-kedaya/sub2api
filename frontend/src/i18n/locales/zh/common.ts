@@ -193,6 +193,8 @@ export default {
     affiliateInviteRecords: '邀请记录',
     affiliateRebateRecords: '返利记录',
     affiliateTransferRecords: '提取记录',
+    subsiteAdmin: '分站后台',
+    subsiteManagement: '分站管理',
     profile: '个人资料',
     users: '用户管理',
     groups: '分组管理',
@@ -478,7 +480,17 @@ export default {
     invalidResetLink: '无效的重置链接',
     invalidResetLinkHint: '此密码重置链接无效或已过期。请重新请求一个新链接。',
     requestNewResetLink: '请求新的重置链接',
-    invalidOrExpiredToken: '密码重置链接无效或已过期。请重新请求一个新链接。'
+    invalidOrExpiredToken: '密码重置链接无效或已过期。请重新请求一个新链接。',
+    subsiteCallback: {
+      pageTitle: '分站安全登录回跳',
+      processingTitle: '正在完成安全登录...',
+      processingHint: '正在核验一次性登录票据并建立当前分站会话，请稍候。',
+      errorTitle: '无法完成分站登录',
+      invalidTicketHint: '登录票据无效或已过期，请返回登录页重新授权。',
+      missingTicket: '未检测到登录票据，请重新从登录页发起授权。',
+      missingSession: '服务端未返回有效登录会话，请重试。',
+      exchangeFailed: '票据兑换失败或已过期，请返回登录页重试。'
+    }
   },
 
   // Step-up（敏感操作二次验证）

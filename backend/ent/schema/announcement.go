@@ -67,6 +67,13 @@ func (Announcement) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Comment("更新人用户ID（管理员）"),
+		field.Int64("subsite_id").
+			Optional().
+			Nillable().
+			Comment("所属分站ID（NULL 为主站全局公告）"),
+		field.Bool("show_on_subsites").
+			Default(false).
+			Comment("主站公告是否同时向分站下级展示"),
 		field.Time("created_at").
 			Immutable().
 			Default(time.Now).

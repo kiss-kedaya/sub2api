@@ -41,7 +41,7 @@ func (s *OpenAIGatewayService) IsImageTaskBillingComplete(ctx context.Context, t
 
 type preparedMediaUsage struct{ intent *MediaBillingIntent }
 
-func capturePreparedMediaUsage(ctx context.Context, usage *UsageLog, input *OpenAIRecordUsageInput, cost *CostBreakdown, accountRate float64, subscriptionBill bool) bool {
+func capturePreparedMediaUsage(ctx context.Context, usage *UsageLog, input *OpenAIRecordUsageInput, cost *CostBreakdown, accountRate float64, subscriptionBill bool, subsiteFrozen bool, subsiteEff, subsiteFloor float64, subsiteEligible bool) bool {
 	if ctx == nil {
 		return false
 	}
@@ -57,7 +57,15 @@ func capturePreparedMediaUsage(ctx context.Context, usage *UsageLog, input *Open
 	})
 	if command != nil {
 		_, command.BalancePreauthorized = BalancePreauthorizationGuardFromContext(ctx)
-		capture.intent = &MediaBillingIntent{Command: *command, Usage: *usage, QuotaPlatform: input.QuotaPlatform}
+		capture.intent = &MediaBillingIntent{
+			Command:               *command,
+			Usage:                 *usage,
+			QuotaPlatform:         input.QuotaPlatform,
+			SubsiteHasFrozenRates: subsiteFrozen,
+			SubsiteEffectiveRate:  subsiteEff,
+			SubsiteFloorRate:      subsiteFloor,
+			SubsiteSpreadEligible: subsiteEligible,
+		}
 		capture.intent.Usage.User = nil
 		capture.intent.Usage.APIKey = nil
 		capture.intent.Usage.Account = nil
@@ -174,6 +182,34 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 				params.APIKey.RateLimit5h = 0
 			}
 			finalizePostUsageBilling(ctx, params, s.billingDeps(), result, true)
+		}
+		if s.subsiteService != nil {
+			sourceType := SubsiteLedgerSourceMedia
+			if job.Kind == MediaBillingKindGrokVideo {
+				sourceType = SubsiteLedgerSourceVideo
+			}
+			var gidPtr *int64
+			if intent.Usage.GroupID != nil {
+				gidPtr = intent.Usage.GroupID
+			} else if job.GroupID > 0 {
+				g := job.GroupID
+				gidPtr = &g
+			}
+			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+				UserID:               cmd.UserID,
+				GroupID:              gidPtr,
+				SourceType:           sourceType,
+				SourceRefID:          cmd.RequestID,
+				BaseCostUSD:          intent.Usage.TotalCost,
+				BilledAmountUSD:      intent.Usage.ActualCost,
+				Tokens:               int64(intent.Usage.TotalTokens()),
+				OccurredAt:           intent.Usage.CreatedAt,
+				IsSubscription:       cmd.SubscriptionID != nil,
+				HasFrozenRates:       intent.SubsiteHasFrozenRates,
+				AppliedEffectiveRate: intent.SubsiteEffectiveRate,
+				AppliedFloorRate:     intent.SubsiteFloorRate,
+				SpreadEligible:       intent.SubsiteSpreadEligible,
+			})
 		}
 	}
 	if cmd.BalancePreauthorized {

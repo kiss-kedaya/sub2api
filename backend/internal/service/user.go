@@ -60,6 +60,9 @@ type User struct {
 	// 且该 (用户, 分组) 无 rpm_override 时作为全局兜底生效，计数键 rpm:u:{userID}:{min}。
 	RPMLimit int
 
+	// SubsiteID 用户注册归属分站 ID（NULL 为主站用户；一旦非空不可变）。
+	SubsiteID *int64
+
 	// UserGroupRPMOverride 来自 auth cache snapshot 的 (user, group) RPM 覆盖值。
 	// nil = 该 API Key 对应的 (user, group) 无 override；非 nil 时 checkRPM 直接使用。
 	// UserGroupRPMOverrideLoaded 为 true 时，nil 也表示已确认没有 override，

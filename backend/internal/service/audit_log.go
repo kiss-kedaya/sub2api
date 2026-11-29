@@ -234,8 +234,9 @@ var auditBodySensitiveExactKeys = func() map[string]struct{} {
 		"code", "codes", "pin", "cvv",
 		"authorization", "cookie", "x-api-key",
 		"key",
-		// OAuth 一次性凭证：授权码 / 状态 / nonce / PKCE verifier 均不得入库。
+		// OAuth 一次性凭证：授权码 / 状态 / nonce / PKCE verifier / 子站跨站票据均不得入库。
 		"state", "nonce", "verifier", "code_verifier", "code_challenge", "email_code", "verify_code",
+		"ticket", "subsite_ticket",
 		// 字符串值内嵌完整凭证的字段：
 		// proxy_key 为 protocol|host|port|username|password 拼接，
 		// custom_key 为用户自设的平台 API Key 明文，

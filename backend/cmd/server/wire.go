@@ -148,6 +148,8 @@ func provideCleanup(
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
+	subsiteService *service.SubsiteService,
+	subsiteThawWorker *service.SubsiteCommissionThawWorker,
 ) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -474,6 +476,18 @@ func provideCleanup(
 			{"OllamaCloudUsageService", func() error {
 				if ollamaCloudUsage != nil {
 					ollamaCloudUsage.Stop()
+				}
+				return nil
+			}},
+			{"SubsiteService", func() error {
+				if subsiteService != nil {
+					subsiteService.Stop()
+				}
+				return nil
+			}},
+			{"SubsiteCommissionThawWorker", func() error {
+				if subsiteThawWorker != nil {
+					subsiteThawWorker.Stop()
 				}
 				return nil
 			}},

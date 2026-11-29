@@ -99,6 +99,9 @@ export interface User {
   balance_notify_threshold: number | null
   balance_notify_extra_emails: NotifyEmailEntry[]
   subscriptions?: UserSubscription[] // User's active subscriptions
+  subsite_id?: number | null
+  owns_subsite?: boolean
+  owned_subsite_id?: number | null
   last_active_at?: string | null
   created_at: string
   updated_at: string
@@ -328,6 +331,11 @@ export interface PublicSettings {
   theme_radius?: number
   theme_font?: string
   theme_default_mode?: 'system' | 'light' | 'dark' | string
+  subsite_id?: number
+  subsite_domain?: string
+  oauth_broker_origin?: string
+  subsite_footer_text?: string
+  subsite_contact_url?: string
 }
 
 export interface AuthResponse {
@@ -336,6 +344,10 @@ export interface AuthResponse {
   expires_in?: number     // New: Access Token expiry time in seconds
   token_type: string
   user: User & { run_mode?: 'standard' | 'simple' }
+  subsite_handoff_url?: string
+  subsite_callback_url?: string
+  subsite_domain?: string
+  subsite_ticket?: string
 }
 
 export interface CurrentUserResponse extends User {

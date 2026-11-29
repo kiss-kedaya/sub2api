@@ -37,6 +37,7 @@ import adminComplianceAPI from './compliance'
 import auditAPI from './audit'
 import pluginsAPI from './plugins'
 import qualityCheckAPI from './qualityCheck'
+import subsitesAPI from './subsites'
 
 /**
  * Unified admin API object for convenient access
@@ -75,7 +76,8 @@ export const adminAPI = {
   compliance: adminComplianceAPI,
   audit: auditAPI,
   plugins: pluginsAPI,
-  qualityCheck: qualityCheckAPI
+  qualityCheck: qualityCheckAPI,
+  subsites: subsitesAPI
 }
 
 export {
@@ -112,7 +114,8 @@ export {
   adminComplianceAPI,
   auditAPI,
   pluginsAPI,
-  qualityCheckAPI
+  qualityCheckAPI,
+  subsitesAPI
 }
 
 export default adminAPI

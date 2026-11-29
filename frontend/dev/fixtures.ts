@@ -47,7 +47,8 @@ export function createFixtures(now = new Date()) {
     id: DEMO_USER_ID, username: '演示用户', email: 'console-preview@example.test',
     role: 'user', status: 'active', balance: 128.64, concurrency: 8,
     allowed_groups: null, balance_notify_enabled: false, balance_notify_threshold: null,
-    balance_notify_extra_emails: [], created_at: timestamp, updated_at: timestamp,
+    balance_notify_extra_emails: [], owns_subsite: true, owned_subsite_id: 101,
+    created_at: timestamp, updated_at: timestamp,
   }
   const groups: Group[] = [
     ['Claude · 演示', 'anthropic'], ['GPT · 演示', 'openai'],

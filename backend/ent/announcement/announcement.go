@@ -32,6 +32,10 @@ const (
 	FieldCreatedBy = "created_by"
 	// FieldUpdatedBy holds the string denoting the updated_by field in the database.
 	FieldUpdatedBy = "updated_by"
+	// FieldSubsiteID holds the string denoting the subsite_id field in the database.
+	FieldSubsiteID = "subsite_id"
+	// FieldShowOnSubsites holds the string denoting the show_on_subsites field in the database.
+	FieldShowOnSubsites = "show_on_subsites"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -61,6 +65,8 @@ var Columns = []string{
 	FieldEndsAt,
 	FieldCreatedBy,
 	FieldUpdatedBy,
+	FieldSubsiteID,
+	FieldShowOnSubsites,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 }
@@ -88,6 +94,8 @@ var (
 	DefaultNotifyMode string
 	// NotifyModeValidator is a validator for the "notify_mode" field. It is called by the builders before save.
 	NotifyModeValidator func(string) error
+	// DefaultShowOnSubsites holds the default value on creation for the "show_on_subsites" field.
+	DefaultShowOnSubsites bool
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
@@ -142,6 +150,16 @@ func ByCreatedBy(opts ...sql.OrderTermOption) OrderOption {
 // ByUpdatedBy orders the results by the updated_by field.
 func ByUpdatedBy(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUpdatedBy, opts...).ToFunc()
+}
+
+// BySubsiteID orders the results by the subsite_id field.
+func BySubsiteID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteID, opts...).ToFunc()
+}
+
+// ByShowOnSubsites orders the results by the show_on_subsites field.
+func ByShowOnSubsites(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldShowOnSubsites, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

@@ -1,0 +1,610 @@
+//go:build unit
+
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/pquerna/otp/totp"
+	"github.com/stretchr/testify/require"
+)
+
+type stubHandlerSubsiteRepo struct {
+	service.SubsiteRepository
+	subsites map[int64]*service.Subsite
+	domains  map[string]*service.SubsiteDomain
+}
+
+func (r *stubHandlerSubsiteRepo) GetTenantByDomain(_ context.Context, domain string) (*service.SubsiteTenant, error) {
+	d, ok := r.domains[domain]
+	if !ok {
+		return nil, service.ErrSubsiteDomainNotFound
+	}
+	s, ok := r.subsites[d.SubsiteID]
+	if !ok {
+		return nil, service.ErrSubsiteNotFound
+	}
+	return s.ToTenant(d.Domain, d.Status), nil
+}
+
+func (r *stubHandlerSubsiteRepo) GetDomainByName(_ context.Context, domain string) (*service.SubsiteDomain, error) {
+	d, ok := r.domains[domain]
+	if !ok {
+		return nil, service.ErrSubsiteDomainNotFound
+	}
+	dc := *d
+	return &dc, nil
+}
+
+func (r *stubHandlerSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*service.Subsite, error) {
+	s, ok := r.subsites[id]
+	if !ok {
+		return nil, service.ErrSubsiteNotFound
+	}
+	sc := *s
+	return &sc, nil
+}
+
+func (r *stubHandlerSubsiteRepo) GetDomainWithSubsiteByDomain(_ context.Context, domain string) (*service.SubsiteDomain, *service.Subsite, error) {
+	d, ok := r.domains[domain]
+	if !ok {
+		return nil, nil, service.ErrSubsiteDomainNotFound
+	}
+	s, ok := r.subsites[d.SubsiteID]
+	if !ok {
+		return nil, nil, service.ErrSubsiteNotFound
+	}
+	dc := *d
+	sc := *s
+	return &dc, &sc, nil
+}
+
+type stubHandlerDNS struct {
+	txt           map[string][]string
+	lastTXTLookup string
+}
+
+func (d *stubHandlerDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	d.lastTXTLookup = name
+	if vals, ok := d.txt[name]; ok {
+		return vals, nil
+	}
+	return d.txt[strings.ToLower(strings.TrimSuffix(name, "."))], nil
+}
+
+func (d *stubHandlerDNS) LookupCNAME(_ context.Context, _ string) (string, error) {
+	return "", nil
+}
+
+type stubHandlerTLSRateLimiter struct {
+	allowed bool
+}
+
+func (l *stubHandlerTLSRateLimiter) AllowTLSAsk(_ context.Context, _ string, _, _ int) (bool, error) {
+	return l.allowed, nil
+}
+
+type stubHandlerTicketStore struct {
+	mu      sync.Mutex
+	tickets map[string]*service.SubsiteOAuthTicket
+}
+
+func (s *stubHandlerTicketStore) StoreSubsiteOAuthTicket(_ context.Context, h string, t *service.SubsiteOAuthTicket, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *t
+	s.tickets[h] = &cp
+	return nil
+}
+
+func (s *stubHandlerTicketStore) ConsumeSubsiteOAuthTicket(_ context.Context, h string) (*service.SubsiteOAuthTicket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tickets[h]
+	if !ok {
+		return nil, service.ErrSubsiteOAuthTicketInvalid
+	}
+	delete(s.tickets, h)
+	cp := *t
+	return &cp, nil
+}
+
+type stubHandlerUserRepo struct {
+	service.UserRepository
+	users map[int64]*service.User
+}
+
+func (r *stubHandlerUserRepo) GetByID(_ context.Context, id int64) (*service.User, error) {
+	u, ok := r.users[id]
+	if !ok {
+		return nil, service.ErrUserNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (r *stubHandlerUserRepo) UpdateLastLoginAt(_ context.Context, _ int64, _ time.Time) error {
+	return nil
+}
+
+func (r *stubHandlerUserRepo) GetUserAvatar(_ context.Context, _ int64) (*service.UserAvatar, error) {
+	return nil, nil
+}
+
+type stubHandlerRefreshTokenCache struct {
+	service.RefreshTokenCache
+	mu                 sync.Mutex
+	deletedTokenHashes []string
+}
+
+func (c *stubHandlerRefreshTokenCache) StoreRefreshToken(_ context.Context, _ string, _ *service.RefreshTokenData, _ time.Duration) error {
+	return nil
+}
+
+func (c *stubHandlerRefreshTokenCache) GetRefreshToken(_ context.Context, _ string) (*service.RefreshTokenData, error) {
+	return nil, service.ErrRefreshTokenNotFound
+}
+
+func (c *stubHandlerRefreshTokenCache) DeleteRefreshToken(_ context.Context, tokenHash string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deletedTokenHashes = append(c.deletedTokenHashes, tokenHash)
+	return nil
+}
+
+func (c *stubHandlerRefreshTokenCache) AddToUserTokenSet(_ context.Context, _ int64, _ string, _ time.Duration) error {
+	return nil
+}
+
+func (c *stubHandlerRefreshTokenCache) AddToFamilyTokenSet(_ context.Context, _ string, _ string, _ time.Duration) error {
+	return nil
+}
+
+func TestSubsiteHandler_TLSAskAuthAndDecision(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	verifiedAt := time.Now().UTC()
+	repo := &stubHandlerSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "SubA"},
+		},
+		domains: map[string]*service.SubsiteDomain{
+			"sub-a.example.com": {ID: 1, SubsiteID: 1, Domain: "sub-a.example.com", Status: service.SubsiteDomainStatusDNSVerified, VerifyToken: "verify-tok", DNSVerifiedAt: &verifiedAt},
+		},
+	}
+	cfg := &config.Config{
+		Subsite: config.SubsiteConfig{
+			EdgeSecret:                 "edge-secret-test-1234",
+			TLSCertRatePerDomainPerDay: 5,
+			TLSCertGlobalPerMinute:     10,
+		},
+	}
+	subSvc := service.NewSubsiteService(repo, cfg, nil, nil, &stubHandlerTLSRateLimiter{allowed: true}, nil)
+	subSvc.SetDNSResolver(&stubHandlerDNS{txt: map[string][]string{"_kedaya-verify.sub-a.example.com": {"verify-tok"}}})
+
+	h := NewSubsiteHandler(subSvc, cfg)
+	r := gin.New()
+	r.GET("/internal/subsites/tls-ask", h.TLSAsk)
+
+	// 1. Remote non-loopback peer without secret MUST be denied even with spoofed X-Forwarded-For
+	req := httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+	req.RemoteAddr = "198.51.100.25:55555"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusForbidden, w.Code)
+
+	// 1b. RED-TEAM: Loopback peer (e.g. main-site Nginx stripping X-Subsite-Edge-Secret) WITHOUT secret
+	// MUST be denied whenever SUBSITE_EDGE_SECRET is configured!
+	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+	req.RemoteAddr = "127.0.0.1:44444"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusForbidden, w.Code)
+
+	// 2. Wrong secret even on loopback MUST be denied
+	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+	req.RemoteAddr = "127.0.0.1:44444"
+	req.Header.Set(middleware2.SubsiteEdgeSecretHeader, "wrong-secret")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusForbidden, w.Code)
+
+	// 3. Matching secret passes valid domain, denies unknown domain
+	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+	req.RemoteAddr = "198.51.100.25:55555"
+	req.Header.Set(middleware2.SubsiteEdgeSecretHeader, "edge-secret-test-1234")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=unknown.example.com", nil)
+	req.RemoteAddr = "127.0.0.1:44444"
+	req.Header.Set(middleware2.SubsiteEdgeSecretHeader, "edge-secret-test-1234")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusForbidden, w.Code)
+
+	// 4. Dev fallback when EdgeSecret is empty: direct loopback allowed, remote peer denied
+	devCfg := &config.Config{
+		Subsite: config.SubsiteConfig{
+			TLSCertRatePerDomainPerDay: 5,
+			TLSCertGlobalPerMinute:     10,
+		},
+	}
+	devH := NewSubsiteHandler(subSvc, devCfg)
+	devR := gin.New()
+	devR.GET("/internal/subsites/tls-ask", devH.TLSAsk)
+
+	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+	req.RemoteAddr = "127.0.0.1:44444"
+	w = httptest.NewRecorder()
+	devR.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+	req.RemoteAddr = "198.51.100.25:55555"
+	w = httptest.NewRecorder()
+	devR.ServeHTTP(w, req)
+	require.Equal(t, http.StatusForbidden, w.Code)
+}
+
+func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &stubHandlerSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "SubA"},
+			2: {ID: 2, OwnerUserID: 20, Status: service.SubsiteStatusActive, SiteName: "SubB"},
+		},
+		domains: map[string]*service.SubsiteDomain{
+			"sub-a.example.com": {ID: 1, SubsiteID: 1, Domain: "sub-a.example.com", Status: service.SubsiteDomainStatusActive},
+			"sub-b.example.com": {ID: 2, SubsiteID: 2, Domain: "sub-b.example.com", Status: service.SubsiteDomainStatusActive},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{
+			Secret:     "unit-test-jwt-secret-value-123456",
+			ExpireHour: 1,
+		},
+	}
+	subSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+	ticketStore := &stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}
+	broker := service.NewSubsiteOAuthBrokerService(ticketStore, subSvc)
+
+	userRepo := &stubHandlerUserRepo{
+		users: map[int64]*service.User{
+			88: {ID: 88, Email: "alice@example.com", Role: service.RoleUser, Status: service.StatusActive},
+		},
+	}
+	authSvc := service.NewAuthService(nil, userRepo, nil, &stubHandlerRefreshTokenCache{}, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	authHandler := NewAuthHandler(cfg, authSvc, nil, nil, nil, nil, nil, nil)
+	authHandler.SetSubsiteServices(subSvc, broker)
+
+	// 1. captureOAuthSubsiteOrigin rejects untrusted subsite_domain with 400
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/start?subsite_domain=evil.example.com", nil)
+	require.False(t, authHandler.captureOAuthSubsiteOrigin(c, true))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	// 2. captureOAuthSubsiteOrigin accepts active subsite_domain and sets signed cookie
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/start?subsite_domain=sub-a.example.com", nil)
+	require.True(t, authHandler.captureOAuthSubsiteOrigin(c, true))
+	require.NotEmpty(t, w.Result().Cookies())
+
+	// 3. POST /subsite-ticket rejects personal API key (uak_) with 403
+	body := bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-ticket", body)
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("auth_method", service.AuditAuthMethodUserAPIKey)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 88})
+	authHandler.IssueSubsiteOAuthTicket(c)
+	require.Equal(t, http.StatusForbidden, w.Code)
+
+	// 4. POST /subsite-ticket mints 30s opaque ticket for interactive JWT user
+	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-ticket", body)
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 88})
+	authHandler.IssueSubsiteOAuthTicket(c)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var ticketEnvelope struct {
+		Data SubsiteOAuthTicketResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ticketEnvelope))
+	require.NotEmpty(t, ticketEnvelope.Data.Ticket)
+	require.Equal(t, "sub-a.example.com", ticketEnvelope.Data.SubsiteDomain)
+	require.Contains(t, ticketEnvelope.Data.CallbackURL, "https://sub-a.example.com/auth/subsite-callback#")
+
+	// 5. POST /subsite-exchange without active SubsiteTenant context fails (401)
+	exBody := bytes.NewBufferString(`{"ticket":"` + ticketEnvelope.Data.Ticket + `"}`)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-exchange", exBody)
+	c.Request.Header.Set("Content-Type", "application/json")
+	authHandler.ExchangeSubsiteOAuthTicket(c)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+
+	// 6. POST /subsite-exchange on matching subsite tenant succeeds once and returns AuthResponse
+	exBody = bytes.NewBufferString(`{"ticket":"` + ticketEnvelope.Data.Ticket + `"}`)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-exchange", exBody)
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(service.WithSubsiteTenant(req.Context(), &service.SubsiteTenant{
+		ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub-a.example.com", DomainStatus: service.SubsiteDomainStatusActive,
+	}))
+	c.Request = req
+	authHandler.ExchangeSubsiteOAuthTicket(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"access_token"`)
+	require.Contains(t, w.Body.String(), `"redirect":"/keys"`)
+
+	// 7. Replay on same ticket fails (401)
+	exBody = bytes.NewBufferString(`{"ticket":"` + ticketEnvelope.Data.Ticket + `"}`)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-exchange", exBody)
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(service.WithSubsiteTenant(req.Context(), &service.SubsiteTenant{
+		ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub-a.example.com", DomainStatus: service.SubsiteDomainStatusActive,
+	}))
+	c.Request = req
+	authHandler.ExchangeSubsiteOAuthTicket(c)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+
+	// 8. Signed origin cookie fails closed when secret is empty
+	require.Empty(t, buildSubsiteOriginCookieValue(1, "sub-a.example.com", ""))
+	_, _, ok := parseSubsiteOriginCookieValue("1:sub-a.example.com", "")
+	require.False(t, ok)
+}
+
+type stubHandlerTotpCache struct {
+	mu       sync.Mutex
+	sessions map[string]*service.TotpLoginSession
+	used     map[string]bool
+}
+
+func (c *stubHandlerTotpCache) GetSetupSession(context.Context, int64) (*service.TotpSetupSession, error) {
+	return nil, nil
+}
+func (c *stubHandlerTotpCache) SetSetupSession(context.Context, int64, *service.TotpSetupSession, time.Duration) error {
+	return nil
+}
+func (c *stubHandlerTotpCache) DeleteSetupSession(context.Context, int64) error { return nil }
+func (c *stubHandlerTotpCache) GetLoginSession(_ context.Context, tempToken string) (*service.TotpLoginSession, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessions[tempToken]
+	if s == nil {
+		return nil, nil
+	}
+	cp := *s
+	return &cp, nil
+}
+func (c *stubHandlerTotpCache) SetLoginSession(_ context.Context, tempToken string, session *service.TotpLoginSession, _ time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cp := *session
+	c.sessions[tempToken] = &cp
+	return nil
+}
+func (c *stubHandlerTotpCache) DeleteLoginSession(_ context.Context, tempToken string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.sessions, tempToken)
+	return nil
+}
+func (c *stubHandlerTotpCache) IncrementVerifyAttempts(context.Context, int64) (int, error) {
+	return 1, nil
+}
+func (c *stubHandlerTotpCache) GetVerifyAttempts(context.Context, int64) (int, error) {
+	return 0, nil
+}
+func (c *stubHandlerTotpCache) ClearVerifyAttempts(context.Context, int64) error { return nil }
+func (c *stubHandlerTotpCache) SetStepUpGrant(context.Context, int64, string, service.Factor, time.Duration) error {
+	return nil
+}
+func (c *stubHandlerTotpCache) HasStepUpGrant(context.Context, int64, string, service.Factor) (bool, error) {
+	return false, nil
+}
+func (c *stubHandlerTotpCache) StepUpGrantRemaining(context.Context, int64, string, service.Factor) (time.Duration, bool, error) {
+	return 0, false, nil
+}
+func (c *stubHandlerTotpCache) MarkLoginCodeUsed(_ context.Context, _ int64, digest string, _ time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.used[digest] {
+		return false, nil
+	}
+	c.used[digest] = true
+	return true, nil
+}
+
+type stubHandlerEncryptor struct{}
+
+func (e *stubHandlerEncryptor) Encrypt(p string) (string, error) { return p, nil }
+func (e *stubHandlerEncryptor) Decrypt(c string) (string, error) { return c, nil }
+
+func TestAuthHandler_Login2FA_SubsiteHandoffAndDualFactorGate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+
+	totpSecret := "JBSWY3DPEHPK3PXP"
+	repo := &stubHandlerSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "SubA"},
+		},
+		domains: map[string]*service.SubsiteDomain{
+			"sub-a.example.com": {ID: 1, SubsiteID: 1, Domain: "sub-a.example.com", Status: service.SubsiteDomainStatusActive},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{
+			Secret:     "unit-test-jwt-secret-value-123456",
+			ExpireHour: 1,
+		},
+	}
+	subSvc := service.NewSubsiteService(repo, cfg, nil, nil, &stubHandlerTLSRateLimiter{allowed: true}, nil)
+	ticketStore := &stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}
+	broker := service.NewSubsiteOAuthBrokerService(ticketStore, subSvc)
+
+	userRepo := &stubHandlerUserRepo{
+		users: map[int64]*service.User{
+			88: {
+				ID:                  88,
+				Email:               "alice@example.com",
+				Role:                service.RoleUser,
+				Status:              service.StatusActive,
+				TotpEnabled:         true,
+				TotpSecretEncrypted: &totpSecret,
+			},
+		},
+	}
+	totpCache := &stubHandlerTotpCache{
+		sessions: map[string]*service.TotpLoginSession{},
+		used:     map[string]bool{},
+	}
+	totpSvc := service.NewTotpService(userRepo, &stubHandlerEncryptor{}, totpCache, nil, nil, nil)
+	userSvc := service.NewUserService(userRepo, nil, nil, nil)
+	authSvc := service.NewAuthService(nil, userRepo, nil, &stubHandlerRefreshTokenCache{}, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	authHandler := NewAuthHandler(cfg, authSvc, userSvc, nil, nil, nil, totpSvc, nil)
+	authHandler.SetSubsiteServices(subSvc, broker)
+
+	tenant := &service.SubsiteTenant{
+		ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub-a.example.com", DomainStatus: service.SubsiteDomainStatusActive,
+	}
+
+	// 1. Single-factor TOTP session with subsite handoff mints ticket ONLY after valid TOTP passes.
+	tempToken, err := totpSvc.CreateLoginSessionForFactors(ctx, 88, "alice@example.com", []service.Factor{service.FactorTOTP}, nil)
+	require.NoError(t, err)
+	authHandler.attachTotpLoginSubsiteHandoff(ctx, tempToken, tenant, "/keys", "github")
+
+	code, err := totp.GenerateCode(totpSecret, time.Now())
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/2fa",
+		bytes.NewBufferString(`{"temp_token":"`+tempToken+`","totp_code":"`+code+`"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	authHandler.Login2FA(c)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var env struct {
+		Data AuthResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+	require.NotEmpty(t, env.Data.AccessToken)
+	require.Equal(t, "sub-a.example.com", env.Data.SubsiteDomain)
+	require.NotEmpty(t, env.Data.SubsiteTicket)
+	require.Contains(t, env.Data.SubsiteCallbackURL, "https://sub-a.example.com/auth/subsite-callback#")
+	require.Equal(t, env.Data.SubsiteCallbackURL, env.Data.SubsiteHandoffURL)
+
+	// Ticket minted by Login2FA exchanges cleanly once on the target subsite domain
+	ticketData, err := broker.ConsumeTicket(ctx, env.Data.SubsiteTicket, "sub-a.example.com")
+	require.NoError(t, err)
+	require.Equal(t, int64(88), ticketData.UserID)
+	require.Equal(t, "/keys", ticketData.RedirectTo)
+
+	// 2. Dual-factor [TOTP, Passkey]: passing TOTP via Login2FA returns next-factor challenge,
+	// preserves SubsiteHandoff across MarkLoginFactorPassed, and MUST NOT mint a subsite ticket early.
+	dualToken, err := totpSvc.CreateLoginSessionForFactors(ctx, 88, "alice@example.com", []service.Factor{service.FactorTOTP, service.FactorPasskey}, nil)
+	require.NoError(t, err)
+	authHandler.attachTotpLoginSubsiteHandoff(ctx, dualToken, tenant, "/billing", "oidc")
+	totpCache.used = map[string]bool{} // allow fresh TOTP verification for second login session
+
+	wDual := httptest.NewRecorder()
+	cDual, _ := gin.CreateTestContext(wDual)
+	cDual.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/2fa",
+		bytes.NewBufferString(`{"temp_token":"`+dualToken+`","totp_code":"`+code+`"}`))
+	cDual.Request.Header.Set("Content-Type", "application/json")
+	authHandler.Login2FA(cDual)
+	// h.passkeys is nil in this test harness: Login2FA MUST fail-closed on the remaining passkey factor,
+	// NEVER issue tokens or mint a subsite ticket early, and MUST preserve SubsiteHandoff on the session.
+	require.Equal(t, http.StatusForbidden, wDual.Code)
+	require.NotContains(t, wDual.Body.String(), `"access_token"`)
+	require.NotContains(t, wDual.Body.String(), `"subsite_ticket"`)
+	require.Empty(t, ticketStore.tickets)
+
+	updated, err := totpSvc.GetLoginSession(ctx, dualToken)
+	require.NoError(t, err)
+	require.NotNil(t, updated.SubsiteHandoff)
+	require.Equal(t, "sub-a.example.com", updated.SubsiteHandoff.Domain)
+	require.Equal(t, "/billing", updated.SubsiteHandoff.RedirectTo)
+	require.Equal(t, []service.Factor{service.FactorPasskey}, service.LoginSessionMissingFactors(updated))
+}
+
+type stubHandlerSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *stubHandlerSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *stubHandlerSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func TestAuthHandler_ForgotPassword_DoesNotOverrideMainURLFromSubsiteHost(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// When main-site frontend_url is empty, ForgotPassword MUST NOT substitute the incoming
+	// request's SubsiteTenant domain (otherwise an attacker's subsite host could take over
+	// password reset links for main-site users and admins).
+	cfg := &config.Config{
+		Server: config.ServerConfig{FrontendURL: ""},
+	}
+	settingSvc := service.NewSettingService(&stubHandlerSettingRepo{values: map[string]string{}}, cfg)
+	authSvc := service.NewAuthService(nil, nil, nil, nil, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+	authHandler := NewAuthHandler(cfg, authSvc, nil, settingSvc, nil, nil, nil, nil)
+
+	tenant := &service.SubsiteTenant{
+		ID:           10,
+		OwnerUserID:  100,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "evil-sub.example.com",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Evil Subsite",
+	}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password",
+		bytes.NewBufferString(`{"email":"admin@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+	c.Set(middleware2.SubsiteTenantContextKey, tenant)
+
+	authHandler.ForgotPassword(c)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.Contains(t, w.Body.String(), "Password reset is not configured")
+}

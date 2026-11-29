@@ -1,0 +1,330 @@
+//go:build unit
+
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type fakeAdminSubsiteRepo struct {
+	service.SubsiteRepository
+	mu              sync.Mutex
+	subsites        map[int64]*service.Subsite
+	domains         map[int64]*service.SubsiteDomain
+	wallets         map[int64]service.SubsiteWallet
+	userCounts      map[int64]int64
+	allGroups       []service.SubsiteDistributableGroup
+	disabledDomains bool
+	disabledUsers   []int64
+	auditLogs       []service.SubsiteAuditLog
+	nextSubsiteID   int64
+	nextDomainID    int64
+}
+
+func (r *fakeAdminSubsiteRepo) CreateSubsite(_ context.Context, sub *service.Subsite) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextSubsiteID++
+	sub.ID = r.nextSubsiteID
+	sub.CreatedAt = time.Now().UTC()
+	sub.UpdatedAt = sub.CreatedAt
+	cp := *sub
+	r.subsites[sub.ID] = &cp
+	return nil
+}
+
+func (r *fakeAdminSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.subsites[id]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
+func (r *fakeAdminSubsiteRepo) UpdateSubsiteStatus(_ context.Context, id int64, status string, _ *int64, note *string) (*service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.subsites[id]
+	if !ok {
+		return nil, service.ErrSubsiteNotFound
+	}
+	s.Status = status
+	if note != nil {
+		s.AdminNote = *note
+	}
+	cp := *s
+	return &cp, nil
+}
+
+func (r *fakeAdminSubsiteRepo) ListSubsites(_ context.Context, filter service.SubsiteListFilter) ([]service.Subsite, *pagination.PaginationResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]service.Subsite, 0, len(r.subsites))
+	for _, s := range r.subsites {
+		out = append(out, *s)
+	}
+	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: filter.Page, PageSize: filter.PageSize, Pages: 1}, nil
+}
+
+func (r *fakeAdminSubsiteRepo) CreateDomain(_ context.Context, dom *service.SubsiteDomain) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextDomainID++
+	dom.ID = r.nextDomainID
+	cp := *dom
+	r.domains[dom.ID] = &cp
+	return nil
+}
+
+func (r *fakeAdminSubsiteRepo) GetDomainByName(_ context.Context, normalizedDomain string) (*service.SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domains {
+		if d.Domain == normalizedDomain {
+			cp := *d
+			return &cp, nil
+		}
+	}
+	return nil, service.ErrSubsiteDomainNotFound
+}
+
+func (r *fakeAdminSubsiteRepo) GetDomainByID(_ context.Context, id int64) (*service.SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[id]; ok {
+		cp := *d
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteDomainNotFound
+}
+
+func (r *fakeAdminSubsiteRepo) UpdateSubsiteAdminConfig(_ context.Context, id int64, input service.SubsiteAdminConfigUpdateInput) (*service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.subsites[id]
+	if !ok {
+		return nil, service.ErrSubsiteNotFound
+	}
+	if input.RebateMode != nil {
+		s.RebateMode = *input.RebateMode
+	}
+	if input.MaxMarkupRatio != nil {
+		s.MaxMarkupRatio = *input.MaxMarkupRatio
+	}
+	if input.CommissionFreezeDays != nil {
+		s.CommissionFreezeDays = *input.CommissionFreezeDays
+	}
+	if input.DailyTransferLimit != nil {
+		s.DailyTransferLimit = *input.DailyTransferLimit
+	}
+	if input.AutoApproveDomains != nil {
+		s.AutoApproveDomains = *input.AutoApproveDomains
+	}
+	cp := *s
+	return &cp, nil
+}
+
+func (r *fakeAdminSubsiteRepo) ListDomainsBySubsiteID(_ context.Context, subsiteID int64) ([]service.SubsiteDomain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []service.SubsiteDomain
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID {
+			out = append(out, *d)
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeAdminSubsiteRepo) ListDomainsBySubsiteIDs(ctx context.Context, ids []int64) (map[int64][]service.SubsiteDomain, error) {
+	res := map[int64][]service.SubsiteDomain{}
+	for _, id := range ids {
+		list, _ := r.ListDomainsBySubsiteID(ctx, id)
+		res[id] = list
+	}
+	return res, nil
+}
+
+func (r *fakeAdminSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID {
+			d.IsPrimary = d.ID == domainID
+		}
+	}
+	return nil
+}
+
+func (r *fakeAdminSubsiteRepo) CountUsersBySubsiteIDs(_ context.Context, _ []int64) (map[int64]int64, error) {
+	return r.userCounts, nil
+}
+
+func (r *fakeAdminSubsiteRepo) EnsureWallet(_ context.Context, subsiteID int64) (*service.SubsiteWallet, error) {
+	w := r.wallets[subsiteID]
+	w.SubsiteID = subsiteID
+	return &w, nil
+}
+
+func (r *fakeAdminSubsiteRepo) GetWalletsBySubsiteIDs(_ context.Context, _ []int64) (map[int64]service.SubsiteWallet, error) {
+	return r.wallets, nil
+}
+
+func (r *fakeAdminSubsiteRepo) DisableAllDomainsForSubsite(_ context.Context, subsiteID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.disabledDomains = true
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID {
+			d.Status = service.SubsiteDomainStatusDisabled
+		}
+	}
+	return nil
+}
+
+func (r *fakeAdminSubsiteRepo) DisableAllUsersForSubsite(_ context.Context, _ int64) ([]int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.disabledUsers = []int64{501, 502}
+	return r.disabledUsers, nil
+}
+
+func (r *fakeAdminSubsiteRepo) CloseSubsiteAtomic(_ context.Context, subsiteID, _ int64, adminNote string, disableUsers bool) (*service.Subsite, []int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.subsites[subsiteID]
+	if !ok {
+		return nil, nil, service.ErrSubsiteNotFound
+	}
+	s.Status = service.SubsiteStatusClosed
+	s.AdminNote = adminNote
+	r.disabledDomains = true
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID {
+			d.Status = service.SubsiteDomainStatusDisabled
+			d.IsPrimary = false
+		}
+	}
+	var disabled []int64
+	if disableUsers {
+		r.disabledUsers = []int64{501, 502}
+		disabled = append([]int64(nil), r.disabledUsers...)
+	}
+	cp := *s
+	return &cp, disabled, nil
+}
+
+func (r *fakeAdminSubsiteRepo) ListAllGroupsForSubsiteAdmin(_ context.Context) ([]service.SubsiteDistributableGroup, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]service.SubsiteDistributableGroup(nil), r.allGroups...), nil
+}
+
+func (r *fakeAdminSubsiteRepo) UpdateGroupSubsiteDistribution(_ context.Context, groupID int64, dist bool, minRate *float64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.allGroups {
+		if r.allGroups[i].ID == groupID {
+			r.allGroups[i].SubsiteDistributable = dist
+			r.allGroups[i].SubsiteMinRateMultiplier = minRate
+		}
+	}
+	return nil
+}
+
+func (r *fakeAdminSubsiteRepo) CreateAuditLog(_ context.Context, entry *service.SubsiteAuditLog) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.auditLogs = append(r.auditLogs, *entry)
+	return nil
+}
+
+type fakeAdminUserRepo struct {
+	service.UserRepository
+	users map[int64]*service.User
+}
+
+func (r *fakeAdminUserRepo) GetByID(_ context.Context, id int64) (*service.User, error) {
+	if u, ok := r.users[id]; ok {
+		cp := *u
+		return &cp, nil
+	}
+	return nil, service.ErrUserNotFound
+}
+
+func TestAdminSubsiteHandler_CreateCloseAndDistributableGroups(t *testing.T) {
+	repo := &fakeAdminSubsiteRepo{
+		subsites:   map[int64]*service.Subsite{},
+		domains:    map[int64]*service.SubsiteDomain{},
+		wallets:    map[int64]service.SubsiteWallet{1: {SubsiteID: 1, AvailableCommission: 15.5, FrozenCommission: 4.5, TotalEarned: 20}},
+		userCounts: map[int64]int64{1: 42},
+		allGroups: []service.SubsiteDistributableGroup{
+			{ID: 7, Name: "OpenAI Plus", Platform: "openai", Status: "active", RateMultiplier: 1.0, SubsiteDistributable: false},
+		},
+	}
+	userRepo := &fakeAdminUserRepo{
+		users: map[int64]*service.User{
+			88: {ID: 88, Email: "reseller@example.test", Username: "reseller"},
+		},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteHandler(consoleSvc)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/admin/subsites", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Next()
+	})
+	g.GET("", h.List)
+	g.POST("", h.Create)
+	g.POST("/:id/close", h.Close)
+	g.GET("/distributable-groups", h.ListDistributableGroups)
+	g.PUT("/distributable-groups/:group_id", h.UpdateDistributableGroup)
+
+	// 1. POST /admin/subsites
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites", bytes.NewBufferString(`{"owner_user_id":88,"site_name":"Beta Partner","initial_domain":"beta.example.test","max_markup_ratio":4.0,"commission_freeze_days":14}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"site_name":"Beta Partner"`)
+	require.Contains(t, w.Body.String(), `"domain":"beta.example.test"`)
+	require.Contains(t, w.Body.String(), `"downstream_users_count":42`)
+
+	// 2. POST /admin/subsites/1/close with keep_disabled
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/1/close", bytes.NewBufferString(`{"reason":"policy violation","user_migration_policy":"keep_disabled"}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.True(t, repo.disabledDomains)
+	require.Equal(t, []int64{501, 502}, repo.disabledUsers)
+	require.Contains(t, w.Body.String(), `"status":"closed"`)
+
+	// 3. PUT /admin/subsites/distributable-groups/7 sets floor = max(1.0, 1.5) = 1.5
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/distributable-groups/7", bytes.NewBufferString(`{"subsite_distributable":true,"subsite_min_rate_multiplier":1.5}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp struct {
+		Data struct {
+			GroupID            int64   `json:"group_id"`
+			EffectiveFloorRate float64 `json:"effective_floor_rate"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Equal(t, int64(7), resp.Data.GroupID)
+	require.InDelta(t, 1.5, resp.Data.EffectiveFloorRate, 1e-9)
+}

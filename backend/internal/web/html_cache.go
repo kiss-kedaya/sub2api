@@ -14,20 +14,25 @@ import (
 // is lost: the next request after expiry re-reads settings from the database.
 const defaultInjectedHTMLCacheTTL = 45 * time.Second
 
-// HTMLCache manages the cached index.html with injected settings.
-//
-// The entry is keyed on the settings version supplied by the settings service
-// and additionally expires after ttl. Before this change the cache was only
-// invalidated by a write handled *in this process*, so a replica that never
-// wrote kept serving its own window.__APP_CONFIG__ forever.
-type HTMLCache struct {
-	mu              sync.RWMutex
+const (
+	defaultHTMLCacheTenantKey = "main"
+	maxHTMLCacheTenantEntries = 4096
+)
+
+type htmlCacheEntry struct {
 	cachedHTML      []byte
 	etag            string
-	baseHTMLHash    string // Hash of the original index.html (immutable after build)
-	renderedVersion uint64 // Settings version the cached HTML was rendered for
+	renderedVersion uint64
 	expiresAt       time.Time
-	ttl             time.Duration
+}
+
+// HTMLCache manages the cached index.html with injected settings, partitioned by
+// tenant key ("main" or "subsite:<id>") so subsite branding never leaks across hosts.
+type HTMLCache struct {
+	mu           sync.RWMutex
+	entries      map[string]*htmlCacheEntry
+	baseHTMLHash string // Hash of the original index.html (immutable after build)
+	ttl          time.Duration
 }
 
 // CachedHTML represents the cache state
@@ -48,7 +53,10 @@ func NewHTMLCacheWithTTL(ttl time.Duration) *HTMLCache {
 	if ttl <= 0 {
 		ttl = defaultInjectedHTMLCacheTTL
 	}
-	return &HTMLCache{ttl: ttl}
+	return &HTMLCache{
+		entries: make(map[string]*htmlCacheEntry, 4),
+		ttl:     ttl,
+	}
 }
 
 // SetBaseHTML initializes the cache with the base HTML template
@@ -60,81 +68,147 @@ func (c *HTMLCache) SetBaseHTML(baseHTML []byte) {
 	c.baseHTMLHash = hex.EncodeToString(hash[:8]) // First 8 bytes for brevity
 }
 
-// Invalidate marks the cache as stale
+// Invalidate marks all cached tenant entries as stale.
 func (c *HTMLCache) Invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.cachedHTML = nil
-	c.etag = ""
-	c.renderedVersion = 0
-	c.expiresAt = time.Time{}
+	c.entries = make(map[string]*htmlCacheEntry, 4)
 }
 
-// Get returns the cached HTML or nil when absent/expired.
+// InvalidateKey removes a single tenant entry from the cache.
+func (c *HTMLCache) InvalidateKey(tenantKey string) {
+	if tenantKey == "" {
+		tenantKey = defaultHTMLCacheTenantKey
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, tenantKey)
+}
+
+// Get returns the cached main-site HTML or nil when absent/expired.
 func (c *HTMLCache) Get() *CachedHTML {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.getLocked(0, false)
+	return c.getLocked(defaultHTMLCacheTenantKey, 0, false)
 }
 
-// GetForVersion returns the cached HTML only when it was rendered for the given
-// settings version and has not outlived its TTL. A nil result means the caller
-// must re-read settings and re-render.
+// GetForVersion returns the cached main-site HTML only when it was rendered for
+// the given settings version and has not outlived its TTL.
 func (c *HTMLCache) GetForVersion(version uint64) *CachedHTML {
+	return c.GetForKeyAndVersion(defaultHTMLCacheTenantKey, version)
+}
+
+// GetForKeyAndVersion returns the cached HTML for tenantKey only when it was
+// rendered for the given settings version and has not outlived its TTL.
+func (c *HTMLCache) GetForKeyAndVersion(tenantKey string, version uint64) *CachedHTML {
+	if tenantKey == "" {
+		tenantKey = defaultHTMLCacheTenantKey
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.getLocked(version, true)
+	return c.getLocked(tenantKey, version, true)
 }
 
-func (c *HTMLCache) getLocked(version uint64, checkVersion bool) *CachedHTML {
-	if c.cachedHTML == nil {
+func (c *HTMLCache) getLocked(tenantKey string, version uint64, checkVersion bool) *CachedHTML {
+	if c.entries == nil {
 		return nil
 	}
-	if !c.expiresAt.IsZero() && !time.Now().Before(c.expiresAt) {
+	entry, ok := c.entries[tenantKey]
+	if !ok || entry == nil || entry.cachedHTML == nil {
 		return nil
 	}
-	if checkVersion && c.renderedVersion != version {
+	if !entry.expiresAt.IsZero() && !time.Now().Before(entry.expiresAt) {
+		return nil
+	}
+	if checkVersion && entry.renderedVersion != version {
 		return nil
 	}
 	return &CachedHTML{
-		Content: c.cachedHTML,
-		ETag:    c.etag,
+		Content: entry.cachedHTML,
+		ETag:    entry.etag,
 	}
 }
 
-// ETag returns the ETag of the currently cached HTML, if any.
+// ETag returns the ETag of the currently cached main-site HTML, if any.
 func (c *HTMLCache) ETag() string {
+	return c.ETagForKey(defaultHTMLCacheTenantKey)
+}
+
+// ETagForKey returns the ETag of the cached HTML for tenantKey, if any.
+func (c *HTMLCache) ETagForKey(tenantKey string) string {
+	if tenantKey == "" {
+		tenantKey = defaultHTMLCacheTenantKey
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.cachedHTML == nil {
+	if c.entries == nil {
 		return ""
 	}
-	return c.etag
+	entry := c.entries[tenantKey]
+	if entry == nil || entry.cachedHTML == nil {
+		return ""
+	}
+	return entry.etag
 }
 
-// Set updates the cache with new rendered HTML using the current settings
-// version (0 means "unversioned"; GetForVersion(0) still matches).
+// Set updates the main-site cache entry with version 0.
 func (c *HTMLCache) Set(html []byte, settingsJSON []byte) {
 	c.SetForVersion(html, settingsJSON, 0)
 }
 
-// SetForVersion stores rendered HTML together with the settings version it was
-// produced from, and restarts the TTL window.
+// SetForVersion stores rendered main-site HTML together with its settings version.
 func (c *HTMLCache) SetForVersion(html []byte, settingsJSON []byte, version uint64) {
+	c.SetForKeyAndVersion(defaultHTMLCacheTenantKey, html, settingsJSON, version)
+}
+
+// SetForKeyAndVersion stores rendered HTML for tenantKey with settings version and
+// restarts its TTL window. Returns the generated ETag.
+func (c *HTMLCache) SetForKeyAndVersion(tenantKey string, html []byte, settingsJSON []byte, version uint64) string {
+	if tenantKey == "" {
+		tenantKey = defaultHTMLCacheTenantKey
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.cachedHTML = html
-	c.renderedVersion = version
-	c.etag = c.generateETag(settingsJSON)
-	c.expiresAt = time.Now().Add(c.ttl)
+	if c.entries == nil {
+		c.entries = make(map[string]*htmlCacheEntry, 4)
+	}
+	if _, exists := c.entries[tenantKey]; !exists && len(c.entries) >= maxHTMLCacheTenantEntries {
+		now := time.Now()
+		for k, v := range c.entries {
+			if k != defaultHTMLCacheTenantKey && (v == nil || !now.Before(v.expiresAt)) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxHTMLCacheTenantEntries {
+			for k := range c.entries {
+				if k != defaultHTMLCacheTenantKey {
+					delete(c.entries, k)
+					break
+				}
+			}
+		}
+	}
+
+	etag := c.generateETag(tenantKey, settingsJSON)
+	c.entries[tenantKey] = &htmlCacheEntry{
+		cachedHTML:      html,
+		renderedVersion: version,
+		etag:            etag,
+		expiresAt:       time.Now().Add(c.ttl),
+	}
+	return etag
 }
 
-// generateETag creates an ETag from base HTML hash + settings hash
-func (c *HTMLCache) generateETag(settingsJSON []byte) string {
-	settingsHash := sha256.Sum256(settingsJSON)
-	return `"` + c.baseHTMLHash + "-" + hex.EncodeToString(settingsHash[:8]) + `"`
+// generateETag creates an ETag from base HTML hash + tenant key + settings hash.
+func (c *HTMLCache) generateETag(tenantKey string, settingsJSON []byte) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(tenantKey))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(settingsJSON)
+	sum := h.Sum(nil)
+	return `"` + c.baseHTMLHash + "-" + hex.EncodeToString(sum[:8]) + `"`
 }

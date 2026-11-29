@@ -103,8 +103,16 @@ var (
 )
 
 type NotificationEmailService struct {
-	settingRepo  SettingRepository
-	emailService *EmailService
+	settingRepo    SettingRepository
+	emailService   *EmailService
+	subsiteService *SubsiteService
+}
+
+func (s *NotificationEmailService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
 }
 
 type NotificationEmailEventInfo struct {
@@ -626,17 +634,62 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 			}
 		}
 	}
-	variables["site_name"] = s.siteName(ctx)
+	subsiteName, subsiteOrigin := s.resolveSubsiteEmailBrand(ctx, input.UserID)
+	siteName := s.siteName(ctx)
+	if subsiteName != "" {
+		siteName = subsiteName
+	}
+	variables["site_name"] = siteName
 	variables["recipient_email"] = input.RecipientEmail
 	if strings.TrimSpace(input.RecipientName) != "" {
 		variables["recipient_name"] = input.RecipientName
 	}
+	if subsiteOrigin != "" {
+		mainBaseURL := s.baseURL(ctx)
+		for _, urlKey := range []string{"recharge_url", "ticket_url", "channel_status_url", "rebind_url", "reset_url"} {
+			if rawLink := strings.TrimSpace(variables[urlKey]); rawLink != "" {
+				variables[urlKey] = rewriteURLOriginForSubsite(rawLink, mainBaseURL, subsiteOrigin)
+			}
+		}
+	}
 	if notificationEmailEventDefinitions[event].Optional {
-		if unsubscribeURL, err := s.buildUnsubscribeURL(ctx, input.RecipientEmail, event); err == nil {
+		if unsubscribeURL, err := s.buildUnsubscribeURLWithBase(ctx, input.RecipientEmail, event, subsiteOrigin); err == nil {
 			variables["unsubscribe_url"] = unsubscribeURL
 		}
 	}
 	return variables
+}
+
+func (s *NotificationEmailService) resolveSubsiteEmailBrand(ctx context.Context, userID int64) (siteName string, origin string) {
+	if s != nil && s.subsiteService != nil && userID > 0 {
+		if name, orig, ok := s.subsiteService.ResolveActiveBrandByUserID(ctx, userID); ok {
+			return name, orig
+		}
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		orig := ""
+		if strings.TrimSpace(tenant.Domain) != "" {
+			orig = "https://" + tenant.Domain
+		}
+		return strings.TrimSpace(tenant.SiteName), orig
+	}
+	return "", ""
+}
+
+func rewriteURLOriginForSubsite(rawLink, mainBaseURL, subsiteOrigin string) string {
+	subsiteOrigin = strings.TrimRight(strings.TrimSpace(subsiteOrigin), "/")
+	if subsiteOrigin == "" || rawLink == "" {
+		return rawLink
+	}
+	if strings.HasPrefix(rawLink, "/") && !strings.HasPrefix(rawLink, "//") {
+		return subsiteOrigin + rawLink
+	}
+	if mainOrigin := extractOriginFromURL(mainBaseURL); mainOrigin != "" {
+		if linkOrigin := extractOriginFromURL(rawLink); linkOrigin != "" && strings.EqualFold(linkOrigin, mainOrigin) {
+			return subsiteOrigin + rawLink[len(linkOrigin):]
+		}
+	}
+	return rawLink
 }
 
 func (s *NotificationEmailService) siteName(ctx context.Context) string {
@@ -663,13 +716,16 @@ func (s *NotificationEmailService) baseURL(ctx context.Context) string {
 	return ""
 }
 
-func (s *NotificationEmailService) buildUnsubscribeURL(ctx context.Context, email, event string) (string, error) {
+func (s *NotificationEmailService) buildUnsubscribeURLWithBase(ctx context.Context, email, event, overrideOrigin string) (string, error) {
 	token, err := s.createUnsubscribeToken(ctx, email, event)
 	if err != nil {
 		return "", err
 	}
 	path := "/api/v1/settings/email-unsubscribe?token=" + url.QueryEscape(token)
-	baseURL := s.baseURL(ctx)
+	baseURL := strings.TrimRight(strings.TrimSpace(overrideOrigin), "/")
+	if baseURL == "" {
+		baseURL = s.baseURL(ctx)
+	}
 	if baseURL == "" {
 		return path, nil
 	}

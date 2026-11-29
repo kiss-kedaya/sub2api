@@ -386,7 +386,7 @@ import {
   loadOAuthAffiliateCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { consumeOAuthFragment } from '@/utils/oauthCallback'
+import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
 
 const route = useRoute()
 const router = useRouter()
@@ -426,6 +426,7 @@ const passkeySessionToken = ref('')
 const passkeyOptions = ref<{ publicKey: Record<string, unknown> } | undefined>(undefined)
 const passkeyVerifying = ref(false)
 const passkeySupported = computed(() => passkeyAPI.isSupported())
+const pendingSubsiteDomain = ref('')
 const bindCaptchaRef = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
 const bindCaptchaSettingsLoaded = ref(false)
 const bindTurnstileEnabled = ref(false)
@@ -872,6 +873,9 @@ function applyPendingAccountAction(completion: PendingWeChatCompletion) {
 }
 
 function applyTotpChallenge(completion: PendingWeChatCompletion): boolean {
+  if (completion.subsite_domain?.trim()) {
+    pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+  }
   if (completion.requires_2fa !== true || !completion.temp_token) {
     return false
   }
@@ -940,7 +944,15 @@ function isCreateAccountRecoveryError(error: unknown): boolean {
 }
 
 async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redirect: string) {
+  if (completion.subsite_domain?.trim()) {
+    pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+  }
   if (getOAuthCompletionKind(completion) === 'bind') {
+    if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
+      clearPendingAuthSession()
+      clearAllAffiliateReferralCodes()
+      return
+    }
     const bindRedirect = sanitizeRedirectPath(completion.redirect || '/profile')
     clearPendingAuthSession()
     clearAllAffiliateReferralCodes()
@@ -953,6 +965,17 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
     throw new Error(t('auth.oidc.callbackMissingToken'))
   }
 
+  if (
+    await completeSubsiteHandoffIfNeeded(completion, {
+      fallbackSubsiteDomain: pendingSubsiteDomain.value,
+      redirect
+    })
+  ) {
+    clearPendingAuthSession()
+    clearAllAffiliateReferralCodes()
+    return
+  }
+
   persistOAuthTokenContext(completion)
   await authStore.setToken(completion.access_token)
   clearAllAffiliateReferralCodes()
@@ -961,6 +984,9 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
 }
 
 async function finalizePendingAccountResponse(completion: PendingWeChatCompletion) {
+  if (completion.subsite_domain?.trim()) {
+    pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
+  }
   applyAdoptionSuggestionState(completion)
   const redirect = sanitizeRedirectPath(completion.redirect || redirectTo.value)
 
@@ -1143,6 +1169,16 @@ async function handleSubmitTotpChallenge() {
       return
     }
     const completion = completionResponse
+    if (
+      await completeSubsiteHandoffIfNeeded(completion, {
+        fallbackSubsiteDomain: pendingSubsiteDomain.value,
+        redirect: redirectTo.value
+      })
+    ) {
+      clearPendingAuthSession()
+      clearAllAffiliateReferralCodes()
+      return
+    }
     persistOAuthTokenContext(completion)
     await authStore.setToken(completion.access_token)
     clearPendingAuthSession()
@@ -1175,6 +1211,16 @@ async function handlePasskeyFactorVerify() {
       session_token: passkeySessionToken.value,
       credential
     })
+    if (
+      await completeSubsiteHandoffIfNeeded(completion, {
+        fallbackSubsiteDomain: pendingSubsiteDomain.value,
+        redirect: redirectTo.value
+      })
+    ) {
+      clearPendingAuthSession()
+      clearAllAffiliateReferralCodes()
+      return
+    }
     persistOAuthTokenContext(completion)
     await authStore.setToken(completion.access_token)
     clearPendingAuthSession()
@@ -1231,6 +1277,10 @@ onMounted(async () => {
   }
 
   const params = parseFragmentParams()
+  const fragmentSubsiteDomain = params.get('subsite_domain')?.trim() || ''
+  if (fragmentSubsiteDomain) {
+    pendingSubsiteDomain.value = fragmentSubsiteDomain
+  }
   const legacyLogin = readLegacyFragmentLogin(params)
   const oneTimeCode = params.get('code')?.trim() || ''
   const legacyPendingToken = params.get('pending_oauth_token')?.trim() || ''
@@ -1260,6 +1310,16 @@ onMounted(async () => {
 
     if (oneTimeCode) {
       const exchanged = await exchangeOAuthLoginCode(oneTimeCode)
+      if (
+        await completeSubsiteHandoffIfNeeded(exchanged, {
+          fallbackSubsiteDomain: pendingSubsiteDomain.value,
+          redirect: sanitizeRedirectPath(exchanged.redirect || redirect)
+        })
+      ) {
+        clearPendingAuthSession()
+        clearAllAffiliateReferralCodes()
+        return
+      }
       persistOAuthTokenContext(exchanged)
       await authStore.setToken(exchanged.access_token)
       clearAllAffiliateReferralCodes()

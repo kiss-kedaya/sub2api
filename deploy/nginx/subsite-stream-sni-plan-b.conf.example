@@ -1,0 +1,178 @@
+# =============================================================================
+# Sub2API Multi-Tenant Subsite Edge — Nginx Stream SNI Router (Plan B Template)
+# =============================================================================
+# Purpose:
+#   Shares a single public IPv4/IPv6 :443 and :80 between:
+#     1) Known main-site domains (passed through untouched to SafeLine WAF), and
+#     2) Dynamic custom subsite domains (routed by SNI to local Caddy On-Demand TLS).
+#
+# Deployment prerequisites:
+#   - nginx compiled with `--with-stream` and `--with-stream_ssl_preread_module`.
+#   - Replace all `example.com` hostnames and `REPLACE_WITH_SUBSITE_EDGE_SECRET`
+#     with environment-specific values stored only on the server (never in git).
+#   - SafeLine tengine moves its HTTPS listener to internal `127.0.0.1:18443`
+#     (with `proxy_protocol` enabled so real client IPs are preserved on main site).
+#     If SafeLine cannot enable `proxy_protocol`, see Option B2 note below.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# PART 1: Top-level `stream { ... }` block (include in /etc/nginx/nginx.conf)
+# -----------------------------------------------------------------------------
+stream {
+    map_hash_bucket_size 128;
+
+    # Route known main-site hostnames to SafeLine WAF; all other SNI values go to
+    # local Caddy, where On-Demand TLS `ask` immediately rejects unknown domains
+    # before issuing any certificate.
+    map $ssl_preread_server_name $subsite_sni_backend {
+        hostnames;
+
+        # Main site & official aliases (replace with actual main domains on server)
+        main.example.com        safeline_https_backend;
+        api.example.com         safeline_https_backend;
+        www.example.com         safeline_https_backend;
+        *.main.example.com      safeline_https_backend;
+
+        # Missing SNI -> main site fallback (never trigger On-Demand TLS for bare IP)
+        ""                      safeline_https_backend;
+
+        # Candidate subsite custom domains -> local Caddy On-Demand TLS
+        default                 subsite_caddy_https;
+    }
+
+    upstream safeline_https_backend {
+        # SafeLine WAF internal TLS listener (configured with `proxy_protocol` enabled).
+        server 127.0.0.1:18443 max_fails=0;
+    }
+
+    upstream subsite_caddy_https {
+        # Local Caddy Plan B HTTPS listener (configured with `proxy_protocol` wrapper).
+        server 127.0.0.1:10443 max_fails=0;
+    }
+
+    server {
+        listen 443 reuseport;
+        listen [::]:443 reuseport;
+
+        ssl_preread on;
+        proxy_connect_timeout 5s;
+        proxy_timeout 10m;
+
+        # Preserves real client IP across L4 SNI pass-through for both SafeLine and Caddy.
+        # Option B2 (if SafeLine cannot accept PROXY protocol): omit `proxy_protocol on;`
+        # here and remove the `proxy_protocol` listener_wrapper in Caddyfile.subsite.example
+        # (tradeoff: Caddy sees 127.0.0.1 unless routed via a dedicated public IP).
+        proxy_protocol on;
+        proxy_pass $subsite_sni_backend;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# PART 2: `http { ... }` server blocks (include in /etc/nginx/sites-enabled/)
+# -----------------------------------------------------------------------------
+# NOTE: Replace `sub2api_backend` with your active blue-green upstream name.
+
+# 2A. Public :80 catch-all for subsite ACME HTTP-01 challenges & HTTPS redirect.
+#     Main-site :80 server blocks with explicit `server_name main.example.com;`
+#     take precedence and remain completely unaffected.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    # Forward ACME HTTP-01 validation tokens to local Caddy.
+    location ^~ /.well-known/acme-challenge/ {
+        proxy_pass http://127.0.0.1:10080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Subsite-Edge-Secret "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 15s;
+    }
+
+    location / {
+        return 308 https://$host$request_uri;
+    }
+}
+
+# 2B. Loopback-only internal ingress for Caddy -> sub2api blue-green upstream.
+server {
+    listen 127.0.0.1:8447;
+    server_name _;
+
+    # Reject any local caller that failed to attach the matching edge secret.
+    if ($http_x_subsite_edge_secret != "REPLACE_WITH_SUBSITE_EDGE_SECRET") {
+        return 403;
+    }
+
+    client_max_body_size 256m;
+
+    # Never expose internal endpoints (such as /internal/subsites/tls-ask) on public subsite traffic.
+    location ^~ /internal/ {
+        return 403;
+    }
+
+    location / {
+        proxy_pass http://sub2api_backend;
+        proxy_http_version 1.1;
+
+        # Preserve WebSocket & SSE streaming without buffering.
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+
+        # Pass verified subsite edge headers; strip raw X-Forwarded-Host.
+        proxy_set_header Host $http_x_subsite_host;
+        proxy_set_header X-Subsite-Host $http_x_subsite_host;
+        proxy_set_header X-Subsite-Edge-Secret $http_x_subsite_edge_secret;
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Real-IP $http_x_real_ip;
+        proxy_set_header X-Forwarded-For $http_x_real_ip;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+
+# 2C. Loopback-only TLS ask proxy so Caddy always reaches the active blue-green
+#     sub2api upstream without hardcoding a release port.
+server {
+    listen 127.0.0.1:8445;
+    server_name _;
+
+    location = /internal/subsites/tls-ask {
+        proxy_pass http://sub2api_backend/internal/subsites/tls-ask$is_args$args;
+        proxy_http_version 1.1;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header X-Subsite-Edge-Secret "REPLACE_WITH_SUBSITE_EDGE_SECRET";
+        proxy_set_header X-Subsite-Host "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 5s;
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# PART 3: Main-site Nginx vhost hardening snippet (MANDATORY)
+# -----------------------------------------------------------------------------
+# 1) Block external callers from reaching the internal Caddy TLS ask endpoint:
+#
+#   location ^~ /internal/subsites/ {
+#       return 403;
+#   }
+#
+# 2) Add these three directives to EVERY main-site location block proxying to sub2api
+#    so untrusted clients cannot spoof subsite tenant headers on the main domain:
+#
+#   proxy_set_header X-Subsite-Edge-Secret "";
+#   proxy_set_header X-Subsite-Host "";
+#   proxy_set_header X-Forwarded-Host "";

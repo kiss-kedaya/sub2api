@@ -160,6 +160,10 @@ func (PaymentOrder) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "text"}),
+		field.Int64("subsite_id").
+			Optional().
+			Nillable().
+			Comment("归属/来源分站ID"),
 
 		// 时间戳
 		field.Time("created_at").

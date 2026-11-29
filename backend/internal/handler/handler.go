@@ -55,6 +55,7 @@ type AdminHandlers struct {
 	Compliance             *admin.ComplianceHandler
 	AuditLog               *admin.AuditLogHandler
 	GroupQualityCheck      *admin.GroupQualityCheckHandler
+	Subsite                *admin.SubsiteHandler
 }
 
 // Handlers contains all HTTP handlers
@@ -87,6 +88,8 @@ type Handlers struct {
 	Bark              *UserBarkHandler
 	KeyRotation       *KeyRotationHandler
 	IPWhitelistAssist *IPWhitelistAssistHandler
+	Subsite           *SubsiteHandler
+	SubsiteAdmin      *SubsiteAdminHandler
 }
 
 // BuildInfo contains build-time information
