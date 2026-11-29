@@ -7,12 +7,96 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 )
 
+const (
+	// arbitrumDefaultTransferGasLimit covers Arbitrum's L1 calldata gas units
+	// (billed in L2 gas) when eth_estimateGas is unavailable.
+	arbitrumDefaultTransferGasLimit uint64 = 300_000
+	// arbitrumMaxSweepGasLimit caps Arbitrum ERC-20 transfer gas limits.
+	arbitrumMaxSweepGasLimit uint64 = 1_000_000
+	// defaultMaxSweepGasLimit caps non-Arbitrum ERC-20 transfer gas limits.
+	defaultMaxSweepGasLimit uint64 = 200_000
+
+	// Conservative L1 data fee reserves for OP-Stack L2 chains so child gas
+	// top-ups cover both L2 execution gas and the L1 calldata/blob posting fee.
+	baseL1DataFeeReserveWei   int64 = 50_000_000_000_000  // 0.00005 ETH
+	xlayerL1DataFeeReserveWei int64 = 100_000_000_000_000 // 0.0001 OKB
+)
+
 // chainGasPriceFloor is the lowest gas price, in wei, that the RPC pool may
 // sign with on chain (rpc.GasPriceFloor). It is exported from the rpc package
 // because the pool is what signs; the sweeper only needs it to prove that the
 // operator's native budget can still pay for one transfer.
 func chainGasPriceFloor(chain string) *big.Int {
 	return rpc.GasPriceFloor(uint64(ChainIDs[chain]))
+}
+
+// gasFeeCapWithHeadroom adds a 25% EIP-1559 maxFeePerGas headroom above the
+// quoted gas price so a +12.5% block baseFee increase does not reject or stall
+// pending transactions.
+func gasFeeCapWithHeadroom(price *big.Int) *big.Int {
+	if price == nil || price.Sign() <= 0 {
+		return new(big.Int)
+	}
+	headroom := new(big.Int).Div(price, big.NewInt(4))
+	if headroom.Sign() == 0 {
+		headroom.SetInt64(1)
+	}
+	return new(big.Int).Add(price, headroom)
+}
+
+func defaultTransferGasLimitForChain(chain string) uint64 {
+	if chain == "arbitrum" {
+		return arbitrumDefaultTransferGasLimit
+	}
+	return transferGasLimit
+}
+
+func maxSweepGasLimitForChain(chain string) uint64 {
+	if chain == "arbitrum" {
+		return arbitrumMaxSweepGasLimit
+	}
+	return defaultMaxSweepGasLimit
+}
+
+func opStackL1FeeReserve(chain string) *big.Int {
+	switch chain {
+	case "base":
+		return big.NewInt(baseL1DataFeeReserveWei)
+	case "xlayer":
+		return big.NewInt(xlayerL1DataFeeReserveWei)
+	default:
+		return new(big.Int)
+	}
+}
+
+// transferGasBudgetForChain computes the buffered native-coin gas budget for a
+// token transfer on chain, accounting for Arbitrum L1-in-L2 gas units and
+// OP-Stack L1 data fees.
+func transferGasBudgetForChain(chain string, gasPrice *big.Int, gasLimit uint64) *big.Int {
+	if gasPrice == nil || gasPrice.Sign() <= 0 {
+		return new(big.Int)
+	}
+	if gasLimit == 0 {
+		gasLimit = defaultTransferGasLimitForChain(chain)
+	}
+	budget := new(big.Int).Mul(gasPrice, new(big.Int).SetUint64(gasLimit))
+	budget = budget.Div(budget.Mul(budget, big.NewInt(3)), big.NewInt(2))
+	if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+		budget.Add(budget, l1)
+	}
+	return budget
+}
+
+// GasWalletRequirementForChain estimates one unfunded child's buffered token fee
+// (including L2/L1 data fee reserves) plus the gas wallet's own native transfer
+// fee (with EIP-1559 fee headroom).
+func GasWalletRequirementForChain(chain string, gasPrice *big.Int) *big.Int {
+	child := transferGasBudgetForChain(chain, gasPrice, 0)
+	if gasPrice == nil || gasPrice.Sign() <= 0 {
+		return child
+	}
+	payerFee := new(big.Int).Mul(gasFeeCapWithHeadroom(gasPrice), big.NewInt(21000))
+	return new(big.Int).Add(child, payerFee)
 }
 
 // GasBudgetCoversGasFloor reports the configuration defect the fee floor can
@@ -33,7 +117,7 @@ func GasBudgetCoversGasFloor(config Config, chain string) error {
 		return nil
 	}
 	floor := chainGasPriceFloor(chain)
-	need := transferGasBudget(floor)
+	need := transferGasBudgetForChain(chain, floor, 0)
 	if need.Cmp(budget) <= 0 {
 		return nil
 	}

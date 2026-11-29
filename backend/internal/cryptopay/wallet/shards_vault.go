@@ -44,8 +44,9 @@ const (
 
 	// dataKeyLease bounds how long one reconstructed data key stays resident.
 	// The caller is expected to call LockSigner as soon as its operation ends;
-	// the lease is a hard upper bound, not a session.
-	dataKeyLease = 15 * time.Minute
+	// the lease is a hard upper bound, not a session, sized above the 30-minute
+	// manual sweep deadline so long sweeps never fail mid-queue.
+	dataKeyLease = 35 * time.Minute
 
 	shareFailureLimit  = 5
 	shareFailureWindow = 15 * time.Minute
@@ -448,6 +449,19 @@ func (m *Manager) SignerLeaseDeadline() (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return m.dataKeyDeadline.UTC(), true
+}
+
+// ExtendSignerLease renews the active data-key lease while an authorized sweep
+// run is in progress so a 30-minute sweep never expires a partially-elapsed
+// UnlockSignerWindow lease mid-run. It never unseals a locked vault.
+func (m *Manager) ExtendSignerLease() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.dataKeyUsable() {
+		return false
+	}
+	m.dataKeyDeadline = time.Now().Add(dataKeyLease)
+	return true
 }
 
 // Unseal runs fn with the data key available. The key and cached seeds are

@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"log/slog"
 	"math"
 	"math/big"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -91,15 +93,28 @@ type Executor struct {
 	tokens   map[string]TokenSpec
 	reader   BalanceReader
 	hotIndex uint32 // constructor compatibility; the local wallet supplies its gas index
-	store    jobDB  // Run's exclusive autocommit connection
+	store    jobDB  // test injection seam; Run keeps queries on e.db
 	// Only an explicitly authorized RunAndWait opts into bounded receipt
 	// polling. The nonblocking Run contract remains available to observers.
 	confirmationDeadline time.Time
+	confirmationTimeout  time.Duration
 	confirmationInterval time.Duration
 	// chains is an optional allowlist mirrored from the planner. It is checked
 	// again per entry right before signing, so a planner bug can never move
 	// funds on a chain the operator did not name.
 	chains []string
+	// gasSequencer coordinates per-chain gas payer nonces across concurrent
+	// sweep workers and deposit auto-gas dispatchers.
+	gasSequencer *GasSequencer
+	// Run-scoped caches (initialized in Run, nil outside Run).
+	boundMu    *sync.Mutex
+	boundPools map[string]*rpc.Pool
+	blockCache *runBlockCache
+}
+
+// SetGasSequencer attaches a shared per-chain gas payer nonce sequencer.
+func (e *Executor) SetGasSequencer(seq *GasSequencer) {
+	e.gasSequencer = seq
 }
 
 // WithChains restricts this executor to the given chains. Empty keeps the
@@ -211,13 +226,34 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 			"error", rpc.SafeError(err))
 	}()
 	if !dryRun {
-		conn, release, lockErr := e.lock(ctx)
+		lockConn, release, lockErr := e.lock(ctx)
 		if lockErr != nil {
 			return summary, lockErr
 		}
 		defer func() { err = joinErrors(err, release()) }()
-		run := *e // concurrent runs must not replace each other's connection
-		run.store = conn
+		// When running concurrently (SweepConcurrency > 1), keep lockConn
+		// strictly for the CRYPTOSW advisory lock and run queries on e.db's
+		// connection pool so workers never serialize on a single *sql.Conn.
+		run := *e
+		if run.config.SweepConcurrency > 1 && run.db != nil {
+			run.store = nil
+		} else {
+			run.store = lockConn
+		}
+		run.boundMu = &sync.Mutex{}
+		run.boundPools = make(map[string]*rpc.Pool)
+		if run.confirmationInterval >= time.Second {
+			ttl := run.confirmationInterval
+			if ttl > 3*time.Second {
+				ttl = 3 * time.Second
+			}
+			run.blockCache = newRunBlockCache(ttl)
+		}
+		e = &run
+	} else {
+		run := *e
+		run.boundMu = &sync.Mutex{}
+		run.boundPools = make(map[string]*rpc.Pool)
 		e = &run
 	}
 	// A stale balance reader must not re-plan the same address/token just
@@ -227,6 +263,7 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 	blocked := make(map[string]bool)
 	var runErrors error
 	storageFailures := 0
+	var jobs []*sweepJob
 	if !dryRun {
 		// Prove already-mined rows first: a record whose transaction is buried
 		// behind the configured depth is a chain fact, and writing it costs one
@@ -241,7 +278,8 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		if recovered > 0 {
 			slog.Warn("[cryptopay] mined sweep records recovered", "count", recovered)
 		}
-		jobs, loadErr := e.loadUnfinished(ctx)
+		var loadErr error
+		jobs, loadErr = e.loadUnfinished(ctx)
 		if loadErr != nil {
 			slog.Error("[cryptopay] sweep could not load unfinished jobs", "error", rpc.SafeError(loadErr))
 			return summary, loadErr
@@ -249,37 +287,42 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		if len(jobs) > 0 {
 			slog.Info("[cryptopay] resuming unfinished sweep jobs", "count", len(jobs))
 		}
-		for _, job := range jobs {
-			key := addressKey(job.Chain, job.Address)
-			seen[key+"|"+strings.ToLower(job.Token)] = true
-			before := markOf(job)
-			out, resumeErr := e.resume(ctx, job)
-			if out.Status != "swept" {
-				blocked[key] = true
-			}
-			summary.add(out)
-			if !hasStorageFailure(resumeErr) && before.advancedTo(markOf(job)) {
-				summary.Advanced++
-			}
-			if resumeErr != nil {
-				runErrors = joinErrors(runErrors, resumeErr)
-				var storage *persistenceError
-				if errors.As(resumeErr, &storage) {
-					// One job whose state could not be persisted must not stop the
-					// other chains; it stays reserved and is observed again next run.
-					// Only a run of consecutive storage failures means the database
-					// itself is unusable.
-					storageFailures++
-					if storageFailures >= maxConsecutiveStorageFailures {
-						return summary, runErrors
-					}
-					continue
-				}
-				storageFailures = 0
-				if ctx.Err() != nil {
+	}
+	if e.config.SweepConcurrency > 1 && !dryRun {
+		return e.runConcurrent(ctx, summary, jobs, runErrors)
+	}
+	for _, job := range jobs {
+		key := addressKey(job.Chain, job.Address)
+		seen[key+"|"+strings.ToLower(job.Token)] = true
+		before := markOf(job)
+		out, resumeErr := e.resume(ctx, job)
+		if out.Status != "swept" {
+			blocked[key] = true
+		}
+		summary.add(out)
+		if !hasStorageFailure(resumeErr) && before.advancedTo(markOf(job)) {
+			summary.Advanced++
+		}
+		if resumeErr != nil {
+			runErrors = joinErrors(runErrors, resumeErr)
+			var storage *persistenceError
+			if errors.As(resumeErr, &storage) {
+				// One job whose state could not be persisted must not stop the
+				// other chains; it stays reserved and is observed again next run.
+				// Only a run of consecutive storage failures means the database
+				// itself is unusable.
+				storageFailures++
+				if storageFailures >= maxConsecutiveStorageFailures {
 					return summary, runErrors
 				}
+				continue
 			}
+			storageFailures = 0
+			if ctx.Err() != nil {
+				return summary, runErrors
+			}
+		} else {
+			storageFailures = 0
 		}
 	}
 	plan, err := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains).BuildPlan(ctx)
@@ -330,8 +373,171 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 			if ctx.Err() != nil {
 				return summary, runErrors
 			}
+		} else {
+			storageFailures = 0
 		}
 	}
+	return summary, runErrors
+}
+
+type sweepWorkItem struct {
+	job   *sweepJob
+	entry *PlanEntry
+}
+
+func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*sweepJob, runErrors error) (*Summary, error) {
+	plan, err := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains).BuildPlan(ctx)
+	if err != nil {
+		return summary, joinErrors(runErrors, err)
+	}
+	summary.Planned = len(plan.Entries)
+
+	seen := make(map[string]bool)
+	chainLanes := make(map[string]map[string][]sweepWorkItem)
+	chainLaneOrder := make(map[string][]string)
+	addItem := func(chain, address string, item sweepWorkItem) {
+		lanes := chainLanes[chain]
+		if lanes == nil {
+			lanes = make(map[string][]sweepWorkItem)
+			chainLanes[chain] = lanes
+		}
+		addrKey := strings.ToLower(address)
+		if _, exists := lanes[addrKey]; !exists {
+			chainLaneOrder[chain] = append(chainLaneOrder[chain], addrKey)
+		}
+		lanes[addrKey] = append(lanes[addrKey], item)
+	}
+
+	for _, job := range jobs {
+		pair := addressKey(job.Chain, job.Address) + "|" + strings.ToLower(job.Token)
+		seen[pair] = true
+		addItem(job.Chain, job.Address, sweepWorkItem{job: job})
+	}
+	for i := range plan.Entries {
+		entry := plan.Entries[i]
+		pair := addressKey(entry.Chain, entry.Address) + "|" + strings.ToLower(entry.Token)
+		if seen[pair] {
+			slog.Info("[cryptopay] sweep entry skipped",
+				"chain", entry.Chain, "address", entry.Address,
+				"token", entry.Token, "amount", entry.AmountDecimal,
+				"reason", "already handled this run")
+			continue
+		}
+		seen[pair] = true
+		entryCopy := entry
+		addItem(entry.Chain, entry.Address, sweepWorkItem{entry: &entryCopy})
+	}
+
+	chains := make([]string, 0, len(chainLanes))
+	for chain := range chainLanes {
+		chains = append(chains, chain)
+	}
+	sort.Strings(chains)
+	if len(chains) == 0 {
+		return summary, runErrors
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	var (
+		mu              sync.Mutex
+		storageFailures int
+		chainWG         sync.WaitGroup
+	)
+	recordOutcome := func(out SweepEntry, itemErr error, advanced bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		summary.add(out)
+		if advanced {
+			summary.Advanced++
+		}
+		if itemErr != nil {
+			runErrors = joinErrors(runErrors, itemErr)
+			var storage *persistenceError
+			if errors.As(itemErr, &storage) {
+				storageFailures++
+				if storageFailures >= maxConsecutiveStorageFailures {
+					cancelRun()
+				}
+				return
+			}
+		}
+		storageFailures = 0
+	}
+
+	workerCount := e.config.EffectiveSweepConcurrency()
+	for _, chain := range chains {
+		chainWG.Add(1)
+		go func(ch string) {
+			defer chainWG.Done()
+			// Pre-verify RPC pool once per chain before spawning per-address workers.
+			if p := e.pools[ch]; p != nil {
+				_, _ = e.verifiedPool(runCtx, ch)
+			}
+			order := chainLaneOrder[ch]
+			lanes := chainLanes[ch]
+			laneCh := make(chan []sweepWorkItem, len(order))
+			for _, addrKey := range order {
+				laneCh <- lanes[addrKey]
+			}
+			close(laneCh)
+
+			nWorkers := min(workerCount, len(order))
+			if nWorkers < 1 {
+				nWorkers = 1
+			}
+			var workerWG sync.WaitGroup
+			for w := 0; w < nWorkers; w++ {
+				workerWG.Add(1)
+				go func() {
+					defer workerWG.Done()
+					for lane := range laneCh {
+						if runCtx.Err() != nil {
+							return
+						}
+						addrBlocked := false
+						for _, item := range lane {
+							if runCtx.Err() != nil {
+								return
+							}
+							if item.job != nil {
+								before := markOf(item.job)
+								out, resumeErr := e.resume(runCtx, item.job)
+								if out.Status != "swept" {
+									addrBlocked = true
+								}
+								adv := !hasStorageFailure(resumeErr) && before.advancedTo(markOf(item.job))
+								recordOutcome(out, resumeErr, adv)
+								continue
+							}
+							entry := *item.entry
+							if addrBlocked {
+								slog.Info("[cryptopay] sweep entry skipped",
+									"chain", entry.Chain, "address", entry.Address,
+									"token", entry.Token, "amount", entry.AmountDecimal,
+									"reason", "address blocked by an earlier failure")
+								continue
+							}
+							out, sweepErr := e.sweepOne(runCtx, entry, false)
+							slog.Info("[cryptopay] sweep entry result",
+								"chain", out.Chain, "address", out.Address, "job_id", out.JobID,
+								"amount", out.Amount, "status", out.Status,
+								"gas_tx", out.GasTxHash, "sweep_tx", out.SweepTxHash,
+								"error", out.Error)
+							if out.Status != "swept" {
+								addrBlocked = true
+							}
+							adv := !hasStorageFailure(sweepErr) && (out.Status == "swept" || out.GasTxHash != "" || out.SweepTxHash != "")
+							recordOutcome(out, sweepErr, adv)
+						}
+					}
+				}()
+			}
+			workerWG.Wait()
+		}(chain)
+	}
+	chainWG.Wait()
 	return summary, runErrors
 }
 
@@ -431,6 +637,35 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 	return e.resume(ctx, job)
 }
 
+func (e *Executor) verifiedPool(ctx context.Context, chain string) (*rpc.Pool, error) {
+	base := e.pools[chain]
+	if base == nil {
+		return nil, fmt.Errorf("no RPC pool for %s", chain)
+	}
+	if e.boundMu != nil && e.boundPools != nil {
+		e.boundMu.Lock()
+		cached := e.boundPools[chain]
+		e.boundMu.Unlock()
+		if cached != nil {
+			return cached, nil
+		}
+	}
+	verified, err := base.ForChain(ctx, uint64(ChainIDs[chain]))
+	if err != nil {
+		return nil, err
+	}
+	if e.boundMu != nil && e.boundPools != nil {
+		e.boundMu.Lock()
+		if existing := e.boundPools[chain]; existing != nil {
+			verified = existing
+		} else {
+			e.boundPools[chain] = verified
+		}
+		e.boundMu.Unlock()
+	}
+	return verified, nil
+}
+
 func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error) {
 	out := job.outcome()
 	// A reverted transaction consumed its nonce and moved no tokens; keeping
@@ -463,11 +698,10 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 	}
 	// Existing hashes are observed using persisted metadata, even when the
 	// current token/chain/destination configuration no longer permits new work.
-	pool := e.pools[job.Chain]
-	if pool == nil {
+	if e.pools[job.Chain] == nil {
 		return e.jobError(ctx, job, atStep(StepValidate, fmt.Errorf("unfinished job %d needs an RPC pool for %s", job.ID, job.Chain)))
 	}
-	pool, err := pool.ForChain(ctx, uint64(ChainIDs[job.Chain]))
+	pool, err := e.verifiedPool(ctx, job.Chain)
 	if err != nil {
 		if ctx.Err() == nil {
 			err = errChainUnverified
@@ -478,9 +712,9 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 	if required == 0 {
 		var observeErr error
 		if job.SweepHash != "" {
-			_, observeErr = checkReceipt(ctx, pool, job.Chain, job.SweepHash, 0)
+			_, observeErr = e.checkReceipt(ctx, pool, job.Chain, job.SweepHash, 0)
 		} else if job.GasHash != "" {
-			_, observeErr = checkReceipt(ctx, pool, job.Chain, job.GasHash, 0)
+			_, observeErr = e.checkReceipt(ctx, pool, job.Chain, job.GasHash, 0)
 		}
 		return e.jobError(ctx, job, atStep(StepValidate, joinErrors(fmt.Errorf("confirmation depth is not configured for %s", job.Chain), observeErr)))
 	}
@@ -513,13 +747,14 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		}
 	}
 	if job.SweepRaw == "" && job.SweepHash == "" {
-		// Gas-confirmed rows that made no token progress for half an hour are
-		// stuck (old finality tag, lost persist); release the reservation so the
-		// planner can create a fresh job from the current balance in this run.
+		// Gas-confirmed rows that have had no activity for over 2 hours with
+		// no active retry/deferral reason are stale; do NOT kill gas_confirmed
+		// jobs at 30m when they are actively retrying transient errors or
+		// deferred for gas price.
 		stuckGas := false
-		if job.Status == "gas_confirmed" {
+		if job.Status == "gas_confirmed" && job.Error == "" {
 			var updated time.Time
-			if err := e.queries().QueryRowContext(ctx, `SELECT updated_at FROM sweep_records WHERE id=$1`, job.ID).Scan(&updated); err == nil && !updated.IsZero() && time.Since(updated) > 30*time.Minute {
+			if err := e.queries().QueryRowContext(ctx, `SELECT updated_at FROM sweep_records WHERE id=$1`, job.ID).Scan(&updated); err == nil && !updated.IsZero() && time.Since(updated) > 2*time.Hour {
 				stuckGas = true
 			}
 		}
@@ -547,6 +782,9 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 			// record is released. Replace the fee at the same nonce first, so
 			// the release path only ever sees bytes that can still land.
 			if err := e.refreshUnderpricedSweep(ctx, pool, job); err != nil {
+				if errors.Is(err, errGasBudgetInsufficient) {
+					return e.deferJob(ctx, job, atStep(StepGasFund, err))
+				}
 				return pendingError(job, atStep(StepSign, err))
 			}
 			released, err := e.releaseStaleTransaction(ctx, pool, job, false, true)
@@ -564,6 +802,9 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		// A top-up signed earlier that can never be mined must not hold the
 		// payer for every other address on the chain.
 		if err := e.refreshStuckGas(ctx, pool, job); err != nil {
+			if errors.Is(err, errGasQuoteExceedsBudget) || errors.Is(err, errGasPayerUnderfunded) {
+				return e.deferJob(ctx, job, atStep(StepGasFund, err))
+			}
 			return pendingError(job, atStep(StepSign, err))
 		}
 		// refreshStuckGas either re-funds (planned) or signs a replacement at the
@@ -628,7 +869,8 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 			"error", err.Error())
 		return e.deferJob(ctx, job, atStep(StepGasFund, err))
 	}
-	if transferGasBudget(price).Cmp(cap) > 0 {
+	requiredBudget := transferGasBudgetForChain(job.Chain, price, 0)
+	if requiredBudget.Cmp(cap) > 0 {
 		slog.Warn("[cryptopay] sweep deferred: gas quote above the configured budget",
 			"job_id", job.ID, "chain", job.Chain)
 		return e.deferJob(ctx, job, atStep(StepGasPrice, errGasQuoteExceedsBudget))
@@ -637,14 +879,14 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 	if err != nil {
 		return e.jobError(ctx, job, atStep(StepBalanceRead, err))
 	}
-	if native.Cmp(transferGasBudget(price)) < 0 {
+	if native.Cmp(requiredBudget) < 0 {
 		// A confirmed top-up that no longer covers the budget is not a reason to
 		// stop. The previous top-up was sized against the gas price at that
 		// moment; the price moved. Refusing to fund again left the job retrying
 		// the same failing check forever — the record never advanced and the
 		// chain silently lost this address. Top up the difference like any other
 		// shortfall; prepareGas already caps the amount by the operator budget.
-		amount := e.gasTopUpAmount(job.Chain, transferGasBudget(price), native)
+		amount := e.gasTopUpAmount(job.Chain, requiredBudget, native)
 		if amount.Sign() <= 0 {
 			return e.deferJob(ctx, job, atStep(StepGasFund, errGasBudgetInsufficient))
 		}

@@ -274,9 +274,21 @@
                   </UFormField>
                   <template v-for="chain in config.chains" :key="`scan-limits-${chain}`">
                     <USeparator />
-                    <div class="crypto-view__network-limits grid gap-4 sm:grid-cols-3">
+                    <div class="crypto-view__network-limits grid gap-4 sm:grid-cols-2">
                       <UFormField :label="`${chain} · ${t('admin.crypto.sweepMinPerAddress')}`">
                         <UInput v-model.number="config.sweep_min_per_address[chain]" :data-testid="`crypto-sweep-min-${chain}`" type="number" min="0" step="0.001" class="mt-1 w-full" />
+                      </UFormField>
+                      <UFormField :label="`${chain} · ${t('admin.crypto.gasTopup')}`">
+                        <UInput
+                          v-model.number="config.gas_topup[chain]"
+                          :data-testid="`crypto-gas-topup-${chain}`"
+                          type="number"
+                          min="0"
+                          step="0.0001"
+                          :placeholder="gasTopupPlaceholder(chain)"
+                          class="mt-1 w-full"
+                        />
+                        <p class="mt-1 text-xs text-muted">{{ t('admin.crypto.gasTopupHint') }}</p>
                       </UFormField>
                       <UFormField :label="`${chain} · ${t('admin.crypto.scanRange')}`">
                         <UInput v-model.number="config.scan_range[chain]" :data-testid="`crypto-scan-range-${chain}`" type="number" min="1" step="1" class="mt-1 w-full" />
@@ -314,6 +326,30 @@
                   <USeparator />
                   <UFormField :label="t('admin.crypto.sweepAuto')" :description="t('admin.crypto.sweepAutoHint')" class="flex items-center justify-between gap-4">
                     <Toggle :model-value="config.sweep_auto" @update:model-value="confirmSweepAutoToggle" />
+                  </UFormField>
+                  <USeparator />
+                  <UFormField :label="t('admin.crypto.autoGasOnDeposit')" :description="t('admin.crypto.autoGasOnDepositHint')" class="flex items-center justify-between gap-4">
+                    <USwitch
+                      :model-value="config.auto_gas_on_deposit ?? true"
+                      data-testid="crypto-auto-gas-on-deposit"
+                      :aria-label="t('admin.crypto.autoGasOnDeposit')"
+                      :ui="{ base: 'cursor-pointer' }"
+                      @update:model-value="setAutoGasOnDeposit"
+                    />
+                  </UFormField>
+                  <USeparator />
+                  <UFormField :label="t('admin.crypto.sweepConcurrency')" :description="t('admin.crypto.sweepConcurrencyHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                    <UInput
+                      v-model.number="config.sweep_concurrency"
+                      data-testid="crypto-sweep-concurrency"
+                      type="number"
+                      min="1"
+                      max="8"
+                      step="1"
+                      placeholder="4"
+                      class="w-40"
+                      @blur="clampSweepConcurrencyInput"
+                    />
                   </UFormField>
                 </UPageCard>
               </section>
@@ -503,7 +539,34 @@
               data-testid="crypto-sweep-unlock-window"
             />
             <CryptoGasWalletPanel class="crypto-view__gas-funding" :available="walletCanDerive" :chains="loadedSnapshot?.chains ?? []" :revision="gasWalletRevision" />
-            <UAlert v-if="activeSweep && !activeSweep.finished" color="info" variant="subtle" icon="i-lucide-loader-circle" :title="t('admin.crypto.sweepRunning')" :description="t('admin.crypto.sweepRunningHint')" />
+            <UAlert
+              v-if="activeSweep && !activeSweep.finished"
+              color="info"
+              variant="subtle"
+              icon="i-lucide-loader-circle"
+              :title="t('admin.crypto.sweepRunning')"
+              data-testid="crypto-sweep-running"
+            >
+              <template #description>
+                <div class="space-y-1.5">
+                  <p>{{ t('admin.crypto.sweepRunningHint') }}</p>
+                  <div
+                    v-if="activeSweep.progress"
+                    data-testid="crypto-sweep-progress"
+                    class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-highlighted tabular-nums"
+                  >
+                    <UBadge color="info" variant="outline" size="sm">
+                      {{ t('admin.crypto.sweepProgressRound', { round: activeSweep.progress.round, max: activeSweep.progress.max_rounds }) }}
+                    </UBadge>
+                    <span>{{ t('admin.crypto.planned') }}: {{ activeSweep.progress.planned }}</span>
+                    <span>{{ t('admin.crypto.swept') }}: {{ activeSweep.progress.swept }}</span>
+                    <span>{{ t('admin.crypto.pending') }}: {{ activeSweep.progress.pending }}</span>
+                    <span>{{ t('admin.crypto.sweepProgressGasTopups', { count: activeSweep.progress.gas_topups }) }}</span>
+                    <span>{{ t('admin.crypto.failed') }}: {{ activeSweep.progress.failed }}</span>
+                  </div>
+                </div>
+              </template>
+            </UAlert>
             <UAlert v-if="sweepRunError" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="sweepRunError" />
 
             <section v-if="blockedSweeps.length" class="crypto-view__blocked space-y-3">
@@ -1623,6 +1686,47 @@ function switchTab(id: string) {
   }
 }
 
+const GAS_TOPUP_DEFAULT_PLACEHOLDERS: Record<string, string> = {
+  bsc: '0.002',
+  ethereum: '0.008',
+  polygon: '0.5',
+  plasma: '0.005',
+  arbitrum: '0.0008',
+  base: '0.0008',
+  xlayer: '0.002'
+}
+
+function gasTopupPlaceholder(chain: string): string {
+  return GAS_TOPUP_DEFAULT_PLACEHOLDERS[chain] ?? '0.002'
+}
+
+function normalizeSweepConcurrency(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(num) || num <= 0) return 4
+  return Math.min(8, Math.max(1, Math.trunc(num)))
+}
+
+function sanitizeNonNegativeMap(source: Record<string, number> | undefined): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [chain, raw] of Object.entries(source ?? {})) {
+    if (raw === null || raw === undefined || (raw as unknown) === '') continue
+    const num = typeof raw === 'number' ? raw : Number(raw)
+    if (!Number.isFinite(num)) continue
+    out[chain] = Math.max(0, num)
+  }
+  return out
+}
+
+function clampSweepConcurrencyInput() {
+  if (!config.value) return
+  config.value.sweep_concurrency = normalizeSweepConcurrency(config.value.sweep_concurrency)
+}
+
+function setAutoGasOnDeposit(value: boolean) {
+  if (!config.value) return
+  config.value.auto_gas_on_deposit = value === true
+}
+
 async function loadConfig() {
   if (loadingConfig.value) return
   loadingConfig.value = true
@@ -1648,7 +1752,9 @@ async function loadConfig() {
       credit_min_amount: loaded.credit_min_amount ?? 0.001,
       credit_max_amount: loaded.credit_max_amount ?? 10000,
       native_price_url: loaded.native_price_url ?? '',
-      sweep_auto: loaded.sweep_auto ?? false
+      sweep_auto: loaded.sweep_auto ?? false,
+      auto_gas_on_deposit: loaded.auto_gas_on_deposit ?? true,
+      sweep_concurrency: normalizeSweepConcurrency(loaded.sweep_concurrency)
     }
     configuredRPCChains.value = [...(loaded.rpc_configured ?? [])]
     rpcUnlocked.value = false
@@ -1698,6 +1804,8 @@ const RISKY_FIELDS: Array<{ key: keyof CryptoConfig; label: string }> = [
   { key: 'hot_wallet_evm', label: 'admin.crypto.hotWalletEvm' },
   { key: 'hot_wallet_solana', label: 'admin.crypto.hotWalletSolana' },
   { key: 'sweep_auto', label: 'admin.crypto.sweepAuto' },
+  { key: 'auto_gas_on_deposit', label: 'admin.crypto.autoGasOnDeposit' },
+  { key: 'sweep_concurrency', label: 'admin.crypto.sweepConcurrency' },
   { key: 'credit_multiplier', label: 'admin.crypto.creditMultiplier' },
   { key: 'native_price_url', label: 'admin.crypto.nativePriceUrl' },
   { key: 'chains', label: 'admin.crypto.chains' },
@@ -1714,8 +1822,16 @@ const riskyChanges = computed<string[]>(() => {
   if (!before || !after) return []
   const out: string[] = []
   for (const field of RISKY_FIELDS) {
-    const a = before[field.key]
-    const b = after[field.key]
+    const a = field.key === 'sweep_concurrency'
+      ? normalizeSweepConcurrency(before[field.key])
+      : field.key === 'gas_topup'
+        ? sanitizeNonNegativeMap(before[field.key])
+        : before[field.key]
+    const b = field.key === 'sweep_concurrency'
+      ? normalizeSweepConcurrency(after[field.key])
+      : field.key === 'gas_topup'
+        ? sanitizeNonNegativeMap(after[field.key])
+        : after[field.key]
     if (JSON.stringify(a) === JSON.stringify(b)) continue
     if (field.key === 'rpc') {
       out.push(t('admin.crypto.rpcChanged'))
@@ -1747,8 +1863,9 @@ async function saveConfig() {
     if (activeTab.value !== operationTab) return
     // Send only the fields that actually changed. The backend patch applies
     // pointers onto the stored config, so posting the whole object used to
-    // rewrite maps the UI never renders (rpc, gas_topup, confirmations,
-    // scan_range, per-chain thresholds) — a null map could blank them.
+    // rewrite maps the UI never renders (locked rpc, confirmations) — a null
+    // map could blank them. `gas_topup` is rendered per-chain and sanitized
+    // before diffing/submission.
     const save = async (verification?: CryptoVerification) => {
       let result: CryptoConfigSaveResult
       try {
@@ -1758,6 +1875,14 @@ async function saveConfig() {
         // and only been slow to answer. Say that instead of "check your connection".
         if (isCryptoNoResponseError(err)) throw new Error(t('admin.crypto.saveNoResponse'))
         throw err
+      }
+      if ('gas_topup' in patch && patch.gas_topup) {
+        snapshot.gas_topup = { ...patch.gas_topup }
+        if (config.value) config.value.gas_topup = { ...patch.gas_topup }
+      }
+      if ('sweep_concurrency' in patch && patch.sweep_concurrency !== undefined) {
+        snapshot.sweep_concurrency = patch.sweep_concurrency
+        if (config.value) config.value.sweep_concurrency = patch.sweep_concurrency
       }
       loadedSnapshot.value = snapshot
       if (rpcUnlocked.value) configuredRPCChains.value = Object.keys(snapshot.rpc).filter(chain => snapshot.rpc[chain]?.trim())
@@ -1787,8 +1912,18 @@ function buildConfigPatch(): CryptoConfigPatch {
     // Metadata is read-only; a hidden public RPC placeholder cannot erase
     // configured endpoints when another setting is saved.
     if (key === 'hot_index' || key === 'rpc_configured' || (key === 'rpc' && !rpcUnlocked.value)) continue
-    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
-      patch[key] = after[key]
+    const nextVal = key === 'sweep_concurrency'
+      ? normalizeSweepConcurrency(after[key])
+      : key === 'gas_topup'
+        ? sanitizeNonNegativeMap(after[key])
+        : after[key]
+    const prevVal = key === 'sweep_concurrency'
+      ? normalizeSweepConcurrency(before[key])
+      : key === 'gas_topup'
+        ? sanitizeNonNegativeMap(before[key])
+        : before[key]
+    if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+      patch[key] = nextVal
     }
   }
   return patch as CryptoConfigPatch

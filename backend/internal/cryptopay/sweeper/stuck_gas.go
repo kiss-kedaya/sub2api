@@ -61,20 +61,38 @@ func (e *Executor) releaseSupersededGas(ctx context.Context, j *sweepJob) error 
 	return e.saveJob(ctx, j)
 }
 
+func isFeeRejectionError(errText string) bool {
+	lowered := strings.ToLower(errText)
+	return strings.Contains(lowered, "fee cap below base fee") ||
+		strings.Contains(lowered, "transaction underpriced") ||
+		strings.Contains(lowered, "replacement transaction underpriced")
+}
+
 func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, nonce uint64) error {
 	quote, err := pool.GasPrice(ctx)
 	if err != nil {
 		return nil
 	}
 	oldCap, ok := feeCapOf(j.GasRaw)
-	if !ok || oldCap.Cmp(quote) >= 0 {
+	if !ok {
+		return nil
+	}
+	forceBump := isFeeRejectionError(j.Error)
+	if !forceBump && oldCap.Cmp(quote) >= 0 {
 		return nil
 	}
 	price := replacementPrice(oldCap, quote)
+	feeCap := gasFeeCapWithHeadroom(price)
+	if feeCap.Cmp(price) < 0 {
+		feeCap = new(big.Int).Set(price)
+	}
 	// The operator's native-coin budget bounds this fee like any other.
-	if budget := configuredGasBudget(e.config, j.Chain); budget.Sign() <= 0 || transferGasBudget(price).Cmp(budget) > 0 {
+	if budget := configuredGasBudget(e.config, j.Chain); budget.Sign() <= 0 || transferGasBudgetForChain(j.Chain, price, 0).Cmp(budget) > 0 {
 		slog.Error("[cryptopay] stuck gas top-up not replaced: current gas quote exceeds the configured funding budget",
 			"job_id", j.ID, "chain", j.Chain)
+		if forceBump {
+			return errGasQuoteExceedsBudget
+		}
 		return nil
 	}
 	if e.wallet == nil {
@@ -95,16 +113,19 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 	if err != nil {
 		return nil
 	}
-	required := new(big.Int).Add(amount, new(big.Int).Mul(price, big.NewInt(21000)))
+	required := new(big.Int).Add(amount, new(big.Int).Mul(feeCap, big.NewInt(21000)))
 	if balance.Cmp(required) < 0 {
 		slog.Warn("[cryptopay] stuck gas top-up not replaced: gas wallet cannot cover the higher fee",
 			"job_id", j.ID, "chain", j.Chain)
+		if forceBump {
+			return errGasPayerUnderfunded
+		}
 		return nil
 	}
 	idx := j.DerivationIndex
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: hot.Index, Kind: "gas", GasIndex: &idx,
 		ChainID: ChainIDs[j.Chain], Token: "native", To: j.Address, Amount: amount.String(),
-		Nonce: nonce, GasPrice: price.String(), GasLimit: 21000})
+		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: 21000})
 	if err != nil {
 		return err
 	}
@@ -113,14 +134,14 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 		return err
 	}
 	// Persist before anything is sent, like every other signed transaction.
-	oldRaw, oldHash := j.GasRaw, j.GasHash
-	j.GasRaw, j.GasHash = raw, hash
+	oldRaw, oldHash, oldErr := j.GasRaw, j.GasHash, j.Error
+	j.GasRaw, j.GasHash, j.Error = raw, hash, ""
 	if err := e.saveJob(ctx, j); err != nil {
-		j.GasRaw, j.GasHash = oldRaw, oldHash
+		j.GasRaw, j.GasHash, j.Error = oldRaw, oldHash, oldErr
 		return err
 	}
 	slog.Error("[cryptopay] stuck gas top-up replaced with a higher fee at the same nonce",
-		"job_id", j.ID, "chain", j.Chain, "old_fee_cap_wei", oldCap.String(), "new_fee_cap_wei", price.String())
+		"job_id", j.ID, "chain", j.Chain, "old_fee_cap_wei", oldCap.String(), "new_fee_cap_wei", feeCap.String())
 	return nil
 }
 

@@ -114,6 +114,10 @@ type sweepJob struct {
 	SweepNonce    string
 	SweepRaw      string
 	SweepHash     string
+	// gasJustBroadcast is an in-memory per-call hint set by GasSequencer when
+	// it already broadcast GasRaw under the chain lock so settle skips a
+	// redundant immediate eth_sendRawTransaction.
+	gasJustBroadcast bool
 }
 
 func (j *sweepJob) outcome() SweepEntry {

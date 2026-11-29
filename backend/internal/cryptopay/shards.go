@@ -332,6 +332,9 @@ func (s *Service) unsealForRun(ctx context.Context, manual bool, share string) (
 		return nil, err
 	}
 	if !locked {
+		if manager, mgrErr := s.walletManager(); mgrErr == nil {
+			manager.ExtendSignerLease()
+		}
 		return func() {}, nil
 	}
 	manager, err := s.walletManager()

@@ -356,6 +356,8 @@ type Service struct {
 	// on-demand ticker). Read-only; the zero value is ready to use.
 	chainMon             chainMonitor
 	depositNetworkStatus *depositNetworkMonitor
+	gasSequencer         *sweeper.GasSequencer
+	autoGas              *autoGasDispatcher
 }
 
 // NewService builds the facade and starts the scan worker when enabled.
@@ -372,12 +374,13 @@ func NewService(
 		masterKey = appConfig.Totp.EncryptionKey
 	}
 	s := &Service{
-		db:        db,
-		settings:  settings,
-		creditor:  creditor,
-		pools:     map[string]*rpc.Pool{},
-		wallet:    wallet.New(db, masterKey),
-		addresses: addressSvc,
+		db:           db,
+		settings:     settings,
+		creditor:     creditor,
+		pools:        map[string]*rpc.Pool{},
+		wallet:       wallet.New(db, masterKey),
+		addresses:    addressSvc,
+		gasSequencer: sweeper.NewGasSequencer(4),
 	}
 	if len(statusRedis) > 0 && statusRedis[0] != nil {
 		s.depositNetworkStatus = newDepositNetworkMonitor(redisNetworkStatusStore{rdb: statusRedis[0].WithTimeout(depositNetworkIOTimeout)}, time.Now)
@@ -497,6 +500,8 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// wait with mu held. sweepMu continues to serialize reloads and sweeps.
 	oldWorker := s.worker
 	s.worker = nil
+	oldAutoGas := s.autoGas
+	s.autoGas = nil
 	discoveryCancel, nativeCancel, maintCancel := s.discoveryCancel, s.nativeCancel, s.maintCancel
 	s.discoveryCancel, s.nativeCancel, s.maintCancel = nil, nil, nil
 	s.reloadFailed = true // An interrupted replacement must retry the same config.
@@ -508,6 +513,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	}
 	if oldWorker != nil {
 		oldWorker.Stop()
+	}
+	if oldAutoGas != nil {
+		oldAutoGas.Stop()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -599,6 +607,12 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 			"deposit"); err != nil {
 			slog.Warn("[cryptopay] unmatched deposit push failed", "error", err)
 		}
+	})
+	led.SetCreditedNotifier(func(_ context.Context, t scanner.Transfer, decimals int, userID int64, _ float64, _ bool) {
+		s.mu.RLock()
+		disp := s.autoGas
+		s.mu.RUnlock()
+		disp.Enqueue(t, decimals, userID)
 	})
 	addressLister := func(ctx context.Context, chain string) ([]string, error) {
 		family, err := addresses.FamilyForChain(chain)
@@ -725,12 +739,15 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		}
 		sweepConfirmations[chain] = uint64(depth)
 	}
+	sweepConc := cfg.EffectiveSweepConcurrency()
 	s.planner = sweeper.NewPlanner(s.db, newBalanceReader(s.db, sweepDecimals), sweeper.Config{
-		GlobalThreshold: cfg.SweepGlobalThreshold,
-		MinPerAddress:   sweepMin,
-		GasTopUp:        cfg.GasTopUp,
-		HotWalletEVM:    cfg.HotWalletEVM,
-		HotWalletSolana: cfg.HotWalletSolana,
+		GlobalThreshold:  cfg.SweepGlobalThreshold,
+		MinPerAddress:    sweepMin,
+		GasTopUp:         cfg.GasTopUp,
+		HotWalletEVM:     cfg.HotWalletEVM,
+		HotWalletSolana:  cfg.HotWalletSolana,
+		SweepConcurrency: sweepConc,
+		MaxInFlightGas:   4,
 	}, pools)
 	// The executor keys specs by chain|contract: one address may hold both
 	// USDT and USDC, and each needs its own transfer spec. The Native flag is
@@ -738,12 +755,24 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// transfer, so it must be carried through here.
 	sweepTokens := sweepTokenSpecs()
 	s.executor = sweeper.NewExecutor(s.db, pools, s.wallet, sweeper.Config{
-		Confirmations:   sweepConfirmations,
-		GlobalThreshold: cfg.SweepGlobalThreshold,
-		MinPerAddress:   sweepMin,
-		GasTopUp:        cfg.GasTopUp,
-		HotWalletEVM:    cfg.HotWalletEVM,
+		Confirmations:    sweepConfirmations,
+		GlobalThreshold:  cfg.SweepGlobalThreshold,
+		MinPerAddress:    sweepMin,
+		GasTopUp:         cfg.GasTopUp,
+		HotWalletEVM:     cfg.HotWalletEVM,
+		SweepConcurrency: sweepConc,
+		MaxInFlightGas:   4,
 	}, sweepTokens, newBalanceReader(s.db, sweepDecimals), cfg.HotIndex)
+	if s.gasSequencer == nil {
+		s.gasSequencer = sweeper.NewGasSequencer(4)
+	}
+	s.executor.SetGasSequencer(s.gasSequencer)
+
+	if cryptoWorkersAllowed() && cfg.AutoGasOnDepositOn() {
+		disp := newAutoGasDispatcher(s, autoGasWorkerCount)
+		disp.Start(context.Background())
+		s.autoGas = disp
+	}
 
 	if cryptoWorkersAllowed() {
 		maintCtx, maintCancel := context.WithCancel(context.Background())
@@ -782,25 +811,11 @@ func (s *Service) maintenance(ctx context.Context) {
 				continue
 			}
 			maintCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-			// A data-key vault only sweeps automatically when the operator
-			// explicitly stored the sealed automatic-sweep share.
-			if s.wallet != nil {
-				if locked, lockErr := s.wallet.SignerLocked(maintCtx); lockErr == nil && locked {
-					if unsealErr := s.wallet.UnlockAutoSigner(maintCtx); unsealErr != nil {
-						slog.Warn("[cryptopay] scheduled sweep paused: signer locked and no automatic share", "error", unsealErr)
-						cancel()
-						continue
-					}
-				}
-			}
-			summary, err := s.runSweep(maintCtx, false, false, nil, "")
-			if err == nil {
-				s.topUpAddressPoolIfUnlocked(maintCtx)
-			}
-			if s.wallet != nil {
-				s.wallet.LockSigner()
-			}
+			summary, err, paused := s.runScheduledSweep(maintCtx)
 			cancel()
+			if paused {
+				continue
+			}
 			if err != nil {
 				slog.Warn("[cryptopay] scheduled sweep failed", "error", err)
 				continue
@@ -811,6 +826,27 @@ func (s *Service) maintenance(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (s *Service) runScheduledSweep(ctx context.Context) (summary *sweeper.Summary, err error, paused bool) {
+	s.sweepMu.Lock()
+	defer s.sweepMu.Unlock()
+	// A data-key vault only sweeps automatically when the operator
+	// explicitly stored the sealed automatic-sweep share.
+	if s.wallet != nil {
+		if locked, lockErr := s.wallet.SignerLocked(ctx); lockErr == nil && locked {
+			if unsealErr := s.wallet.UnlockAutoSigner(ctx); unsealErr != nil {
+				slog.Warn("[cryptopay] scheduled sweep paused: signer locked and no automatic share", "error", unsealErr)
+				return nil, nil, true
+			}
+		}
+		defer s.wallet.LockSigner()
+	}
+	summary, err = s.runSweepLocked(ctx, false, false, nil, "")
+	if err == nil {
+		s.topUpAddressPoolIfUnlocked(ctx)
+	}
+	return summary, err, false
 }
 
 // auditRecentSweeps re-reads the receipts of recently swept jobs against the
@@ -1063,6 +1099,10 @@ func (s *Service) runSweep(ctx context.Context, dryRun, manual bool, chains []st
 // runSweepLocked is shared by synchronous and asynchronous runs. Its caller
 // owns sweepMu; acquiring it again would deadlock every asynchronous run.
 func (s *Service) runSweepLocked(ctx context.Context, dryRun, manual bool, chains []string, share string) (summary *sweeper.Summary, err error) {
+	return s.runSweepLockedWithProgress(ctx, dryRun, manual, chains, share, nil)
+}
+
+func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual bool, chains []string, share string, onProgress func(SweepRunProgress)) (summary *sweeper.Summary, err error) {
 	if !dryRun {
 		// Notify on the common result path: manual runs, scheduled sweeps and
 		// resumption of already-signed jobs must report the same failures.
@@ -1123,10 +1163,24 @@ func (s *Service) runSweepLocked(ctx context.Context, dryRun, manual bool, chain
 	if manual && !dryRun {
 		// A single click must clear the whole queue, and one failing job must not
 		// keep the rest of it waiting (see drainManualSweep).
-		return drainManualSweep(ctx, exec, defaultSweepDrain)
+		return drainSweepWithProgress(ctx, exec, defaultSweepDrain, func(p SweepRunProgress) {
+			if s.wallet != nil {
+				s.wallet.ExtendSignerLease()
+			}
+			if onProgress != nil {
+				onProgress(p)
+			}
+		})
 	}
 	if manual {
 		return exec.RunManualAndWait(ctx, dryRun)
+	}
+	if !dryRun {
+		return drainSweepWithProgress(ctx, scheduledPassRunner{exec: exec}, scheduledSweepDrain, func(_ SweepRunProgress) {
+			if s.wallet != nil {
+				s.wallet.ExtendSignerLease()
+			}
+		})
 	}
 	return exec.RunAndWait(ctx, dryRun)
 }
@@ -1139,13 +1193,14 @@ func (s *Service) runSweepLocked(ctx context.Context, dryRun, manual bool, chain
 // it describes one process's current work, not durable history — the durable
 // record is sweep_records, which every job writes as it goes.
 type SweepRunState struct {
-	ID        string           `json:"id"`
-	DryRun    bool             `json:"dry_run"`
-	Chains    []string         `json:"chains"`
-	StartedAt time.Time        `json:"started_at"`
-	Finished  bool             `json:"finished"`
-	Error     string           `json:"error,omitempty"`
-	Summary   *sweeper.Summary `json:"summary,omitempty"`
+	ID        string            `json:"id"`
+	DryRun    bool              `json:"dry_run"`
+	Chains    []string          `json:"chains"`
+	StartedAt time.Time         `json:"started_at"`
+	Finished  bool              `json:"finished"`
+	Error     string            `json:"error,omitempty"`
+	Summary   *sweeper.Summary  `json:"summary,omitempty"`
+	Progress  *SweepRunProgress `json:"progress,omitempty"`
 }
 
 var (
@@ -1233,7 +1288,12 @@ func (s *Service) startSweepAsync(dryRun bool, chains []string, share string) (*
 		// Detached from any request: a browser leaving must not cancel the run.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
-		summary, err := s.runSweepLocked(ctx, dryRun, true, state.Chains, "")
+		summary, err := s.runSweepLockedWithProgress(ctx, dryRun, true, state.Chains, "", func(p SweepRunProgress) {
+			sweepRunsMu.Lock()
+			cp := p
+			state.Progress = &cp
+			sweepRunsMu.Unlock()
+		})
 		sweepRunsMu.Lock()
 		state.Finished = true
 		state.Summary = summary
@@ -1259,6 +1319,10 @@ func (s *Service) SweepRun(id string) *SweepRunState {
 	}
 	snapshot := *run
 	snapshot.Chains = slices.Clone(run.Chains)
+	if run.Progress != nil {
+		cp := *run.Progress
+		snapshot.Progress = &cp
+	}
 	return &snapshot
 }
 
@@ -1270,6 +1334,10 @@ func (s *Service) SweepRuns() []*SweepRunState {
 	for _, run := range sweepRuns {
 		snapshot := *run
 		snapshot.Chains = slices.Clone(run.Chains)
+		if run.Progress != nil {
+			cp := *run.Progress
+			snapshot.Progress = &cp
+		}
 		out = append(out, &snapshot)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })

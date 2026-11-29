@@ -156,6 +156,13 @@ type CryptoConfig struct {
 
 	// SweepAuto enables the scheduled sweep run (still manual by default).
 	SweepAuto bool `json:"sweep_auto"`
+	// AutoGasOnDeposit triggers non-blocking gas pre-top-up when a user deposit
+	// credits an address whose unswept token balance reaches the sweep threshold.
+	// Pointer-typed so configs stored before this field default to ON.
+	AutoGasOnDeposit *bool `json:"auto_gas_on_deposit,omitempty"`
+	// SweepConcurrency sets the bounded per-chain worker pool size for sweep runs.
+	// Nil/0 defaults to 4; normalized to 1..8.
+	SweepConcurrency *int `json:"sweep_concurrency,omitempty"`
 
 	// NativeScan selects how native-coin (ETH/BNB) deposits are discovered.
 	// "blocks" (default) keeps the per-block eth_getBlockByNumber scan: one
@@ -221,9 +228,11 @@ func DefaultCryptoConfig() CryptoConfig {
 			ChainSolana: 1,
 		},
 		GasTopUp: map[string]float64{
-			ChainBSC: 0.002, ChainEthereum: 0.002, ChainPolygon: 0.5, ChainPlasma: 0.002,
-			ChainArbitrum: 0.0002, ChainBase: 0.0002, ChainXLayer: 0.002,
+			ChainBSC: 0.002, ChainEthereum: 0.008, ChainPolygon: 0.5, ChainPlasma: 0.005,
+			ChainArbitrum: 0.0008, ChainBase: 0.0008, ChainXLayer: 0.002,
 		},
+		AutoGasOnDeposit: boolPtr(true),
+		SweepConcurrency: intPtr(defaultSweepConcurrency),
 		Confirmations: map[string]int{
 			ChainBSC: 3, ChainEthereum: 64, ChainPolygon: 5, ChainPlasma: 5,
 			ChainArbitrum: 5, ChainBase: 5, ChainXLayer: 5,
@@ -257,14 +266,37 @@ func DefaultCryptoConfig() CryptoConfig {
 	}
 }
 
+const (
+	defaultSweepConcurrency = 4
+	minSweepConcurrency     = 1
+	maxSweepConcurrency     = 8
+)
+
 // boolPtr returns a pointer to v; used for tri-state config switches whose
 // zero value must be distinguishable from "not configured".
 func boolPtr(v bool) *bool { return &v }
+
+func intPtr(v int) *int { return &v }
 
 // InstantCreditOn reports whether deposits are credited before finality. A
 // config that predates the switch (nil) reads as ON, matching the default.
 func (cfg CryptoConfig) InstantCreditOn() bool {
 	return cfg.InstantCreditEnabled == nil || *cfg.InstantCreditEnabled
+}
+
+// AutoGasOnDepositOn reports whether deposit credits enqueue non-blocking gas
+// pre-top-ups. A nil pointer (pre-feature stored config) reads as ON.
+func (cfg CryptoConfig) AutoGasOnDepositOn() bool {
+	return cfg.AutoGasOnDeposit == nil || *cfg.AutoGasOnDeposit
+}
+
+// EffectiveSweepConcurrency returns the bounded per-chain worker pool size
+// (default 4, clamped to 1..8).
+func (cfg CryptoConfig) EffectiveSweepConcurrency() int {
+	if cfg.SweepConcurrency == nil || *cfg.SweepConcurrency <= 0 {
+		return defaultSweepConcurrency
+	}
+	return clampInt(*cfg.SweepConcurrency, minSweepConcurrency, maxSweepConcurrency)
 }
 
 // DefaultExplorerAPIURLs returns the Etherscan v2 account-API roots. Both
@@ -559,6 +591,16 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if cfg.InstantCreditEnabled == nil {
 		cfg.InstantCreditEnabled = def.InstantCreditEnabled
 	}
+	if cfg.AutoGasOnDeposit == nil {
+		cfg.AutoGasOnDeposit = boolPtr(true)
+	} else {
+		cfg.AutoGasOnDeposit = boolPtr(*cfg.AutoGasOnDeposit)
+	}
+	if cfg.SweepConcurrency == nil || *cfg.SweepConcurrency <= 0 {
+		cfg.SweepConcurrency = intPtr(defaultSweepConcurrency)
+	} else {
+		cfg.SweepConcurrency = intPtr(clampInt(*cfg.SweepConcurrency, minSweepConcurrency, maxSweepConcurrency))
+	}
 	if cfg.InstantCreditMinAmount < 0 || math.IsNaN(cfg.InstantCreditMinAmount) || math.IsInf(cfg.InstantCreditMinAmount, 0) {
 		// A negative / non-finite floor is a typo, not "credit nothing": it
 		// would otherwise block every deposit and stall the whole channel.
@@ -784,6 +826,8 @@ type CryptoConfigPatch struct {
 	NativePriceURL         *string                       `json:"native_price_url"`
 	HotIndex               *uint32                       `json:"hot_index"`
 	SweepAuto              *bool                         `json:"sweep_auto"`
+	AutoGasOnDeposit       *bool                         `json:"auto_gas_on_deposit"`
+	SweepConcurrency       *int                          `json:"sweep_concurrency"`
 	NativeScan             *string                       `json:"native_scan"`
 	NativePollSeconds      *int                          `json:"native_poll_seconds"`
 	ExplorerAPIKey         *string                       `json:"explorer_api_key"`
@@ -866,6 +910,12 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.SweepAuto != nil {
 		out.SweepAuto = *p.SweepAuto
+	}
+	if p.AutoGasOnDeposit != nil {
+		out.AutoGasOnDeposit = boolPtr(*p.AutoGasOnDeposit)
+	}
+	if p.SweepConcurrency != nil {
+		out.SweepConcurrency = intPtr(*p.SweepConcurrency)
 	}
 	if p.NativeScan != nil {
 		out.NativeScan = *p.NativeScan

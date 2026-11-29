@@ -46,13 +46,52 @@ type sweepPassRunner interface {
 }
 
 type sweepDrainConfig struct {
-	maxRounds   int
-	stallRounds int
-	pause       time.Duration
+	maxRounds       int
+	stallRounds     int
+	waitStallRounds int
+	pause           time.Duration
+	skipReset       bool
 }
 
 var defaultSweepDrain = sweepDrainConfig{
-	maxRounds: sweepDrainMaxRounds, stallRounds: sweepDrainStallRounds, pause: sweepDrainPause,
+	maxRounds:       sweepDrainMaxRounds,
+	stallRounds:     sweepDrainStallRounds,
+	waitStallRounds: 6,
+	pause:           sweepDrainPause,
+}
+
+var scheduledSweepDrain = sweepDrainConfig{
+	maxRounds:       10,
+	stallRounds:     sweepDrainStallRounds,
+	waitStallRounds: 6,
+	pause:           sweepDrainPause,
+	skipReset:       true,
+}
+
+// SweepRunProgress reports additive live round/count progress for an active
+// asynchronous sweep run.
+type SweepRunProgress struct {
+	Round     int       `json:"round"`
+	MaxRounds int       `json:"max_rounds"`
+	Planned   int       `json:"planned"`
+	Swept     int       `json:"swept"`
+	Failed    int       `json:"failed"`
+	Pending   int       `json:"pending"`
+	GasTopUps int       `json:"gas_topups"`
+	Advanced  int       `json:"advanced"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type scheduledPassRunner struct {
+	exec *sweeper.Executor
+}
+
+func (r scheduledPassRunner) ResetRetryableFailures(context.Context, int) (int, error) {
+	return 0, nil
+}
+
+func (r scheduledPassRunner) RunManualAndWait(ctx context.Context, dryRun bool) (*sweeper.Summary, error) {
+	return r.exec.RunAndWait(ctx, dryRun)
 }
 
 // drainManualSweep runs passes until the queue is empty, nothing has moved for
@@ -70,20 +109,28 @@ var defaultSweepDrain = sweepDrainConfig{
 // own alerts. It is an aggregate error only when nothing advanced and
 // something is still failing.
 func drainManualSweep(ctx context.Context, run sweepPassRunner, cfg sweepDrainConfig) (*sweeper.Summary, error) {
+	return drainSweepWithProgress(ctx, run, cfg, nil)
+}
+
+func drainSweepWithProgress(ctx context.Context, run sweepPassRunner, cfg sweepDrainConfig, onProgress func(SweepRunProgress)) (*sweeper.Summary, error) {
 	// First put back failures that never produced a transaction (safe: nothing
 	// was broadcast). Broadcast failures stay untouched: retrying those needs an
 	// on-chain check, not a guess.
-	if _, err := run.ResetRetryableFailures(ctx, sweepDrainResetLimit); err != nil {
-		return nil, err
+	if !cfg.skipReset {
+		if _, err := run.ResetRetryableFailures(ctx, sweepDrainResetLimit); err != nil {
+			return nil, err
+		}
 	}
 	d := newSweepDrain()
 	stalled := 0
 	for round := 0; round < cfg.maxRounds; round++ {
 		reset := 0
 		if round > 0 {
-			var err error
-			if reset, err = run.ResetRetryableFailures(ctx, sweepDrainResetLimit); err != nil {
-				return d.finish("reset_failed", err)
+			if !cfg.skipReset {
+				var err error
+				if reset, err = run.ResetRetryableFailures(ctx, sweepDrainResetLimit); err != nil {
+					return d.finish("reset_failed", err)
+				}
 			}
 			select {
 			case <-time.After(cfg.pause):
@@ -93,6 +140,9 @@ func drainManualSweep(ctx context.Context, run sweepPassRunner, cfg sweepDrainCo
 		}
 		pass, perr := run.RunManualAndWait(ctx, false)
 		moved, waiting, failing := d.observe(pass, perr)
+		if onProgress != nil {
+			onProgress(d.progressSnapshot(round+1, cfg.maxRounds, pass))
+		}
 		// A clean pass that leaves nothing pending or planned ends the drain, even
 		// if the run's context ran out a moment later: the work is done. A pass
 		// that returned an error may have stopped early, so its counts do not prove
@@ -111,19 +161,58 @@ func drainManualSweep(ctx context.Context, run sweepPassRunner, cfg sweepDrainCo
 			return d.finish("fatal", perr)
 		}
 		// A round stalls when nothing advanced and either something failed or
-		// nothing is merely waiting for the chain. A wait does not excuse a
-		// failure: a job that fails every round while another one waits would
-		// otherwise be retried until the round cap.
+		// nothing is merely waiting for the chain. Active waiting transactions
+		// get a larger waitStallRounds allowance so one transient error does not
+		// abort while in-flight transactions are confirming.
+		stallLimit := cfg.stallRounds
+		if waiting && cfg.waitStallRounds > stallLimit {
+			stallLimit = cfg.waitStallRounds
+		}
 		if moved {
+			stalled = 0
+		} else if waiting && !failing {
 			stalled = 0
 		} else if failing || !waiting {
 			stalled++
 		}
-		if stalled >= cfg.stallRounds {
+		if stalled >= stallLimit {
 			return d.finish("stalled", nil)
 		}
 	}
 	return d.finish("round_cap", nil)
+}
+
+func (d *sweepDrain) progressSnapshot(round, maxRounds int, pass *sweeper.Summary) SweepRunProgress {
+	swept := 0
+	pending := 0
+	for _, e := range d.entries {
+		switch e.Status {
+		case "swept":
+			swept++
+		case "failed", "manual_review":
+			// Terminal or operator-attention items are not active pending work.
+		default:
+			pending++
+		}
+	}
+	gasTopUps := 0
+	if pass != nil {
+		gasTopUps = pass.GasTopUp
+		if d.planned == 0 {
+			d.planned = pass.Planned
+		}
+	}
+	return SweepRunProgress{
+		Round:     round,
+		MaxRounds: maxRounds,
+		Planned:   d.planned,
+		Swept:     swept,
+		Failed:    len(d.failures),
+		Pending:   pending,
+		GasTopUps: gasTopUps,
+		Advanced:  d.advanced,
+		UpdatedAt: time.Now().UTC(),
+	}
 }
 
 // sweepDrain accumulates the rounds of one drain into a single summary: the
