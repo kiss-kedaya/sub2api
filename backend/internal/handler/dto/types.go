@@ -628,6 +628,10 @@ type RedeemCode struct {
 
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`
+
+	// Authoritative post-redemption balance/concurrency returned by POST /api/v1/redeem.
+	NewBalance     *float64 `json:"new_balance,omitempty"`
+	NewConcurrency *int     `json:"new_concurrency,omitempty"`
 }
 
 // GeneratedRedeemCode 是「生成卡密」接口的一次性响应元素。

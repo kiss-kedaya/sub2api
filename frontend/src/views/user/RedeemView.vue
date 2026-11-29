@@ -439,7 +439,7 @@ const formatSignedNumber = (value: number) => `${value >= 0 ? '+' : ''}${value}`
 // cached user would double count if an automatic profile refresh already saw it.
 const refreshAccountAfterRedeem = async (type: RedeemCode['type']) => {
   try {
-    const refreshed = await authStore.refreshUser({ force: true })
+    const refreshed = await authStore.refreshUser({ force: true, bypassInflight: true })
     if (type === 'balance' && Number.isFinite(refreshed.balance)) redeemBalanceAfter.value = refreshed.balance
     if (type === 'concurrency' && Number.isFinite(refreshed.concurrency)) redeemConcurrencyAfter.value = refreshed.concurrency
   } catch (error) {
@@ -518,9 +518,16 @@ const handleRedeem = async () => {
     return
   }
 
-  // The code is consumed now: show the server-confirmed result immediately. Follow-up reads
-  // update only the relevant stores and history; their failures must never turn success into error.
+  // The code is consumed now: show the server-confirmed result immediately. Use
+  // authoritative post-redeem totals from POST /redeem when present so the modal
+  // never shows a stale cached balance while /auth/me?fresh=1 reconciles store state.
   redeemResult.value = result
+  if (result.type === 'balance' && typeof result.new_balance === 'number' && Number.isFinite(result.new_balance)) {
+    redeemBalanceAfter.value = result.new_balance
+  }
+  if (result.type === 'concurrency' && typeof result.new_concurrency === 'number' && Number.isFinite(result.new_concurrency)) {
+    redeemConcurrencyAfter.value = result.new_concurrency
+  }
   redeemCode.value = ''
   showRedeemResult.value = true
   appStore.showSuccess(t('redeem.codeRedeemSuccess'))

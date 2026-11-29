@@ -1233,7 +1233,7 @@ export default {
     subscriptionRefreshFailed: '兑换成功，但订阅状态刷新失败。',
     pleaseEnterCode: '请输入兑换码',
     errors: {
-      REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码仅限对应分站用户核销，请前往所属分站使用。'
+      REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请前往对应主站或所属分站核销。'
     }
   },
 

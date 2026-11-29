@@ -1053,7 +1053,7 @@ func (h *SubsiteAdminHandler) ListUsers(c *gin.Context) {
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
-	items, pageRes, err := h.consoleSvc.SubsiteService().Repository().ListSubsiteUsers(c.Request.Context(), subsite.ID, service.SubsiteUserFilter{
+	items, pageRes, err := h.consoleSvc.ListOwnerUsers(c.Request.Context(), subsite, service.SubsiteUserFilter{
 		Search:           strings.TrimSpace(c.Query("search")),
 		Status:           strings.TrimSpace(c.Query("status")),
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
@@ -1083,7 +1083,7 @@ func (h *SubsiteAdminHandler) GetUser(c *gin.Context) {
 	if !valid {
 		return
 	}
-	u, err := h.consoleSvc.SubsiteService().Repository().GetSubsiteUserByID(c.Request.Context(), subsite.ID, userID)
+	u, err := h.consoleSvc.GetOwnerUser(c.Request.Context(), subsite, userID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

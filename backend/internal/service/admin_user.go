@@ -344,11 +344,25 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 		}
 	}
 
+	allowedGroupsChanged := !sameInt64Set(user.AllowedGroups, oldAllowedGroups)
 	if s.authCacheInvalidator != nil {
 		// RPMLimit 直接参与 billing_cache_service.checkRPM 的三级级联，
 		// allowed_groups 参与 API Key 专属分组授权判断；不失效缓存会让修改在一个 L2 TTL 内失去效果。
-		if user.Concurrency != oldConcurrency || user.Status != oldStatus || user.Role != oldRole || user.RPMLimit != oldRPMLimit || user.RestrictPublicGroups != oldRestrictPublicGroups || !sameInt64Set(user.AllowedGroups, oldAllowedGroups) {
+		if user.Concurrency != oldConcurrency || user.Status != oldStatus || user.Role != oldRole || user.RPMLimit != oldRPMLimit || user.RestrictPublicGroups != oldRestrictPublicGroups || allowedGroupsChanged {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, user.ID)
+		}
+	}
+	if fields.AllowedGroups && s.subsiteService != nil {
+		// Reconcile every distributable exclusive group the owner no longer holds
+		// directly against persisted user_allowed_groups rather than diffing the
+		// pre-write snapshot, preventing concurrent updates from escaping revocation.
+		revokedUsers, revokeErr := s.subsiteService.RevokeUnauthorizedExclusiveGroupsForOwner(ctx, user.ID, nil)
+		if revokeErr != nil {
+			logger.LegacyPrintf("service.admin", "failed to sync subsite exclusive groups for owner: owner_user_id=%d err=%v", user.ID, revokeErr)
+		} else if s.authCacheInvalidator != nil {
+			for _, uid := range revokedUsers {
+				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
+			}
 		}
 	}
 

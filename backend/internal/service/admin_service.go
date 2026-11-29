@@ -766,6 +766,8 @@ type adminServiceImpl struct {
 	channelCacheInvalidator ChannelCacheInvalidator
 	// 分组改价后异步通知订阅该分组的用户；可为 nil
 	groupPriceChangeNotifier GroupPriceChangeNotifier
+	// 专属分组权限/属性变更后联动分站授权回收与缓存失效；可为 nil
+	subsiteService *SubsiteService
 }
 
 // SetGroupPriceChangeNotifier wires optional group price-change watch notifications.
@@ -774,6 +776,15 @@ func (s *adminServiceImpl) SetGroupPriceChangeNotifier(n GroupPriceChangeNotifie
 		return
 	}
 	s.groupPriceChangeNotifier = n
+}
+
+// SetSubsiteService wires optional subsite permission synchronization when platform
+// admins mutate user allowed_groups or group exclusivity.
+func (s *adminServiceImpl) SetSubsiteService(svc *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = svc
 }
 
 // ChannelCacheInvalidator 失效渠道缓存。

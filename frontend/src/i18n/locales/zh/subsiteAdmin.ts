@@ -616,6 +616,6 @@ export default {
     SUBSITE_USER_NOT_MEMBER: '该用户不属于本分站，无法操作',
     API_KEY_DISABLED_BY_ADMIN: '该密钥已被管理员禁用，用户无法自行重新启用',
     API_KEY_DISABLED: '该密钥已被禁用',
-    REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码仅限对应分站用户核销'
+    REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用'
   }
 }

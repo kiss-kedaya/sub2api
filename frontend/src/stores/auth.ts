@@ -145,6 +145,8 @@ export const useAuthStore = defineStore('auth', () => {
   const userRefreshFailed = ref(false)
   let lastRefreshAt = 0
   let inflightRefresh: Promise<User> | null = null
+  let inflightRefreshForced = false
+  let refreshGeneration = 0
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
 
   // Dialog drafts are keyed by user id so one account never reads another's half-typed
@@ -474,6 +476,9 @@ export const useAuthStore = defineStore('auth', () => {
     // belonged to the previous session.
     lastRefreshAt = 0
     inflightRefresh = null
+    inflightRefreshForced = false
+    userRefreshing.value = false
+    refreshGeneration += 1
     if (getAppRuntimeContext()?.cookieSession) {
       cookieSession.value = true
       token.value = null
@@ -669,23 +674,31 @@ export const useAuthStore = defineStore('auth', () => {
    * @returns Promise resolving to the updated user
    * @throws Error if not authenticated or request fails
    */
-  async function refreshUser(options?: { force?: boolean }): Promise<User> {
+  async function refreshUser(options?: { force?: boolean; bypassInflight?: boolean }): Promise<User> {
     if (!token.value && !cookieSession.value) {
       throw new Error('Not authenticated')
     }
 
-    const force = options?.force === true
+    const bypassInflight = options?.bypassInflight === true
+    const force = options?.force === true || bypassInflight
     if (!force && lastRefreshAt > 0 && Date.now() - lastRefreshAt < AUTH_REFRESH_MIN_INTERVAL && user.value) {
       return user.value
     }
-    if (inflightRefresh) {
+    if (inflightRefresh && !bypassInflight && (!force || inflightRefreshForced)) {
       return inflightRefresh
     }
 
-    inflightRefresh = (async () => {
+    const gen = ++refreshGeneration
+    inflightRefreshForced = force
+    const request = (async () => {
       userRefreshing.value = true
       try {
-        const response = await authAPI.getCurrentUser()
+        const response = force
+          ? await authAPI.getCurrentUser({ fresh: true })
+          : await authAPI.getCurrentUser()
+        if (gen !== refreshGeneration || (!token.value && !cookieSession.value)) {
+          return user.value ?? response.data
+        }
         if (response.data.run_mode) {
           runMode.value = response.data.run_mode
         }
@@ -701,20 +714,26 @@ export const useAuthStore = defineStore('auth', () => {
 
         return userData
       } catch (error) {
-        // If refresh fails with 401, clear auth state
-        if ((error as { status?: number }).status === 401) {
-          clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-        } else {
-          userRefreshFailed.value = true
+        if (gen === refreshGeneration) {
+          // If refresh fails with 401, clear auth state
+          if ((error as { status?: number }).status === 401) {
+            clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+          } else {
+            userRefreshFailed.value = true
+          }
         }
         throw error
       } finally {
-        userRefreshing.value = false
-        inflightRefresh = null
+        if (gen === refreshGeneration) {
+          userRefreshing.value = false
+          inflightRefresh = null
+          inflightRefreshForced = false
+        }
       }
     })()
 
-    return inflightRefresh
+    inflightRefresh = request
+    return request
   }
 
   /**
@@ -724,6 +743,8 @@ export const useAuthStore = defineStore('auth', () => {
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
     lastRefreshAt = 0
     inflightRefresh = null
+    inflightRefreshForced = false
+    refreshGeneration += 1
     userRefreshing.value = false
     userRefreshFailed.value = false
     // A key-rotation block belongs to one account; never carry it to the next user.

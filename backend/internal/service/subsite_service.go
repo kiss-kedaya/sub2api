@@ -248,6 +248,7 @@ type SubsiteDistributableGroup struct {
 	Platform                 string   `json:"platform"`
 	Status                   string   `json:"status"`
 	SubscriptionType         string   `json:"subscription_type,omitempty"`
+	IsExclusive              bool     `json:"is_exclusive"`
 	RateMultiplier           float64  `json:"rate_multiplier"`
 	SubsiteDistributable     bool     `json:"subsite_distributable"`
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
@@ -443,6 +444,22 @@ type subsiteOwnerMembershipCleaner interface {
 	ClearUserSubsiteID(ctx context.Context, userID int64) error
 }
 
+// subsiteOwnerAllowedGroupsReader is an optional SubsiteRepository extension
+// that reads a user's user_allowed_groups bindings so exclusive distributable
+// groups stay strictly restricted to authorized subsite owners.
+type subsiteOwnerAllowedGroupsReader interface {
+	GetUserAllowedGroupIDs(ctx context.Context, userID int64) ([]int64, error)
+}
+
+// subsiteExclusiveRevokeRepository is an optional SubsiteRepository extension
+// used when a platform admin revokes an owner's exclusive-group access or flips
+// a distributable group to exclusive so stale subsite configs and owner-managed
+// downstream grants are cleaned up atomically.
+type subsiteExclusiveRevokeRepository interface {
+	RevokeUnauthorizedExclusiveGroupsForSubsite(ctx context.Context, subsiteID int64, groupIDs []int64) ([]int64, error)
+	RevokeUnauthorizedExclusiveGroupOnSubsites(ctx context.Context, groupID int64) ([]int64, error)
+}
+
 // --- Infrastructure Ports (depguard-safe) ---
 
 // SubsiteCacheBus broadcasts subsite / domain mutations across instances.
@@ -587,6 +604,7 @@ type SubsiteService struct {
 	tenantByIDCache     *gocache.Cache
 	userBrandCache      *gocache.Cache
 	pricingCache        *gocache.Cache
+	pricingCacheGen     atomic.Uint64
 	userSubsiteIDCache  *gocache.Cache
 	distGroupsCache     *gocache.Cache
 	ownerSubsiteCache   *gocache.Cache
@@ -910,6 +928,7 @@ func (s *SubsiteService) InvalidateLocalCaches() {
 	if s.userBrandCache != nil {
 		s.userBrandCache.Flush()
 	}
+	s.pricingCacheGen.Add(1)
 	if s.pricingCache != nil {
 		s.pricingCache.Flush()
 	}
@@ -1818,7 +1837,84 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 
 	rawCname, lookupErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(normalizedDomain))
 	resolvedCname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawCname), "."))
-	if lookupErr != nil || resolvedCname == "" || resolvedCname == normalizedDomain {
+	var targetCanonicals []string
+	targetPrimaryChecked := false
+	targetFallbackChecked := false
+	addTargetCanonical := func(raw string) {
+		c := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if c == "" || c == cnameTarget {
+			return
+		}
+		for _, existing := range targetCanonicals {
+			if existing == c {
+				return
+			}
+		}
+		targetCanonicals = append(targetCanonicals, c)
+	}
+	matchCNAME := func(candidate string, allowFallbackTarget bool) bool {
+		if candidate == "" || candidate == normalizedDomain {
+			return false
+		}
+		if candidate == cnameTarget {
+			return true
+		}
+		// net.Resolver.LookupCNAME follows the entire CNAME chain to the final canonical name.
+		// If the platform CNAME target itself is an alias (e.g. edge.platform.com -> lb.provider.net),
+		// compare against the target's canonical name as well using a fresh bounded context.
+		if !targetPrimaryChecked {
+			targetPrimaryChecked = true
+			targetCtx, targetCancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
+			targetRaw, targetErr := resolver.LookupCNAME(targetCtx, ensureAbsoluteDNSName(cnameTarget))
+			targetCancel()
+			if targetErr == nil {
+				addTargetCanonical(targetRaw)
+			}
+		}
+		if len(targetCanonicals) == 0 && allowFallbackTarget && !targetFallbackChecked {
+			targetFallbackChecked = true
+			if fallback, ok := resolver.(subsiteFallbackDNSResolver); ok {
+				fbTargetCtx, fbTargetCancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
+				fbTargets, fbErr := fallback.LookupCNAMEFallback(fbTargetCtx, ensureAbsoluteDNSName(cnameTarget))
+				fbTargetCancel()
+				if fbErr == nil {
+					for _, rawTarget := range fbTargets {
+						addTargetCanonical(rawTarget)
+					}
+				}
+			}
+		}
+		for _, tc := range targetCanonicals {
+			if candidate == tc {
+				return true
+			}
+		}
+		return false
+	}
+
+	matched := lookupErr == nil && matchCNAME(resolvedCname, false)
+	if !matched {
+		if fallback, ok := resolver.(subsiteFallbackDNSResolver); ok {
+			if fbCnames, fbErr := fallback.LookupCNAMEFallback(ctx, ensureAbsoluteDNSName(normalizedDomain)); fbErr == nil {
+				for _, raw := range fbCnames {
+					cand := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+					if cand == "" || cand == normalizedDomain {
+						continue
+					}
+					if resolvedCname == "" || resolvedCname == normalizedDomain {
+						resolvedCname = cand
+					}
+					if matchCNAME(cand, true) {
+						resolvedCname = cand
+						matched = true
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if !matched && (resolvedCname == "" || resolvedCname == normalizedDomain) {
 		return &SubsiteDomainCNAMECheckResult{
 			Domain:           dom,
 			Matched:          false,
@@ -1828,18 +1924,6 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 			ReasonCode:       "cname_not_detected",
 			Message:          "CNAME record not detected yet; confirm DNS propagation and disable CDN proxy if enabled",
 		}, nil
-	}
-
-	matched := resolvedCname == cnameTarget
-	if !matched {
-		// net.Resolver.LookupCNAME follows the entire CNAME chain to the final canonical name.
-		// If the platform CNAME target itself is an alias (e.g. edge.platform.com -> lb.provider.net),
-		// compare against the target's canonical name as well.
-		targetRaw, targetErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(cnameTarget))
-		targetCanonical := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetRaw), "."))
-		if targetErr == nil && targetCanonical != "" && targetCanonical != cnameTarget && resolvedCname == targetCanonical {
-			matched = true
-		}
 	}
 
 	if matched {

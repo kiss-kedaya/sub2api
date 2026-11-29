@@ -278,7 +278,10 @@ export async function register(userData: RegisterRequest): Promise<AuthResponse>
  * Get current authenticated user
  * @returns User profile data
  */
-export async function getCurrentUser() {
+export async function getCurrentUser(options?: { fresh?: boolean }) {
+  if (options?.fresh === true) {
+    return apiClient.get<CurrentUserResponse>('/auth/me', { params: { fresh: '1' } })
+  }
   return apiClient.get<CurrentUserResponse>('/auth/me')
 }
 

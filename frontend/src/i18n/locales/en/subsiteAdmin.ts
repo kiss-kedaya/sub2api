@@ -616,6 +616,6 @@ export default {
     SUBSITE_USER_NOT_MEMBER: 'User does not belong to this subsite.',
     API_KEY_DISABLED_BY_ADMIN: 'This API key was disabled by an administrator and cannot be re-enabled.',
     API_KEY_DISABLED: 'This API key is disabled.',
-    REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code can only be used on its issuing subsite.'
+    REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code cannot be used on this site or account.'
   }
 }
