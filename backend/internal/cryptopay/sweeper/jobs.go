@@ -247,6 +247,38 @@ func (e *Executor) createJob(ctx context.Context, entry PlanEntry) (*sweepJob, e
 	return j, nil
 }
 
+// createPreFundJob inserts a planned row with preFundGasPrefix already
+// persisted in the durable error column so a crash or failed first gas write
+// can never leave an ordinary planned row that bypasses GlobalThreshold.
+func (e *Executor) createPreFundJob(ctx context.Context, entry PlanEntry) (*sweepJob, error) {
+	initialErr := preFundGasPrefix + reasonGasBroadcastUnconfirmed
+	j := &sweepJob{
+		PlanEntry:     entry,
+		Version:       1,
+		Destination:   e.config.HotWalletEVM,
+		Status:        "planned",
+		Error:         initialErr,
+		Confirmations: e.config.Confirmations[entry.Chain],
+		preFundGas:    true,
+	}
+	err := e.queries().QueryRowContext(ctx, `INSERT INTO sweep_records
+		(chain, from_address, to_address, token, amount, raw_amount, token_decimals,
+		 derivation_index, status, error, job_version, confirmations_required)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,1,$10
+		WHERE NOT EXISTS (SELECT 1 FROM sweep_records WHERE chain=$1
+		 AND lower(from_address)=lower($2) AND (`+reservedPredicate+`)) RETURNING id`,
+		entry.Chain, entry.Address, j.Destination, entry.Token, amountString(entry.RawAmount, entry.Decimals),
+		entry.RawAmount.String(), entry.Decimals, int64(entry.DerivationIndex), initialErr,
+		strconv.FormatUint(j.Confirmations, 10)).Scan(&j.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w (chain %s)", errAddressReserved, entry.Chain)
+	}
+	if err != nil {
+		return nil, &persistenceError{err}
+	}
+	return j, nil
+}
+
 // Every state change checks its revision, including the final ledger write.
 // Amount refreshes have a separate CAS that refuses an existing token signature.
 func (e *Executor) saveJob(ctx context.Context, j *sweepJob) error {

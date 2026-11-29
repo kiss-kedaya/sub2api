@@ -79,13 +79,25 @@ func (e *Executor) refreshUnderpricedSweep(ctx context.Context, pool *rpc.Pool, 
 	if gasLimit == 0 {
 		gasLimit = e.sweepGasLimitFor(j.Chain, j.Token)
 	}
+	// Bound replacement fees by the operator's per-chain gas budget just like
+	// the initial sweep path so an elevated quote cannot drain the child's
+	// native balance above the configured cap.
+	feeNeeded := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
+	if l1 := opStackL1FeeReserve(j.Chain); l1.Sign() > 0 {
+		feeNeeded.Add(feeNeeded, l1)
+	}
+	if budget := configuredGasBudget(e.config, j.Chain); budget.Sign() <= 0 || feeNeeded.Cmp(budget) > 0 {
+		slog.Warn("[cryptopay] underpriced sweep not replaced: replacement fee exceeds configured gas budget",
+			"job_id", j.ID, "chain", j.Chain)
+		if forceBump {
+			return errGasQuoteExceedsBudget
+		}
+		return nil
+	}
 	// The deposit address pays this fee out of the balance the sweep empties, so
 	// the higher fee has to fit too. Signing bytes it cannot fund would replace
 	// one unmineable transaction with another.
-	needed := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
-	if l1 := opStackL1FeeReserve(j.Chain); l1.Sign() > 0 {
-		needed.Add(needed, l1)
-	}
+	needed := new(big.Int).Set(feeNeeded)
 	if e.isNativeSweep(j.Chain, j.Token) {
 		needed.Add(needed, j.RawAmount)
 	}

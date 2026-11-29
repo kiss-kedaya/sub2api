@@ -65,15 +65,17 @@ func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, 
 	if busy {
 		return errGasPayerPending
 	}
-	// The payer also pays the 21000-gas fee of this transfer. Check it here,
-	// before anything is signed or persisted, so a drained gas wallet defers
+	// The payer also pays its own transfer fee (21,000 gas on standard chains,
+	// Arbitrum L1-in-L2 estimated gas on Arbitrum, plus OP-Stack L1 fee on
+	// Base/XLayer). Check it before signing so a drained gas wallet defers
 	// instead of leaving an unmineable reservation behind.
 	feeCap := gasFeeCapWithHeadroom(price)
+	gasLimit := e.estimateGasTopUpLimit(ctx, pool, j.Chain, hot.EVM, j.Address, amount)
 	balance, err := pool.Balance(ctx, hot.EVM)
 	if err != nil {
 		return atStep(StepBalanceRead, err)
 	}
-	required := new(big.Int).Add(amount, payerNativeTransferFeeForChain(j.Chain, feeCap))
+	required := new(big.Int).Add(amount, payerNativeTransferFeeForChainWithLimit(j.Chain, feeCap, gasLimit))
 	if balance.Cmp(required) < 0 {
 		slog.Warn("[cryptopay] gas wallet cannot cover the top-up",
 			"job_id", j.ID, "chain", j.Chain,
@@ -88,17 +90,39 @@ func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, 
 	idx := j.DerivationIndex
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: hot.Index, Kind: "gas", GasIndex: &idx,
 		ChainID: ChainIDs[j.Chain], Token: "native", To: j.Address, Amount: amount.String(),
-		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: 21000})
+		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: gasLimit})
 	if err != nil {
 		return atStep(StepSign, err)
 	}
-	hash, err := validateSigned(raw, j.Chain, hot.EVM, j.Address, "native", amount, nonce, 21000, price)
+	hash, err := validateSigned(raw, j.Chain, hot.EVM, j.Address, "native", amount, nonce, gasLimit, price)
 	if err != nil {
 		return atStep(StepSign, err)
 	}
 	j.GasPayer, j.GasAmount, j.GasNonce = hot.EVM, amount.String(), strconv.FormatUint(nonce, 10)
 	j.GasRaw, j.GasHash, j.Status, j.Error = raw, hash, "gas_pending", ""
 	return e.saveJob(ctx, j) // autocommit; broadcast is only in settle
+}
+
+func (e *Executor) estimateGasTopUpLimit(ctx context.Context, pool *rpc.Pool, chain, from, to string, amount *big.Int) uint64 {
+	if chain != "arbitrum" {
+		return nativeSweepGasLimit
+	}
+	fallback := arbitrumNativeTopUpGasLimit
+	if pool == nil {
+		return fallback
+	}
+	est, err := pool.EstimateGas(ctx, from, to, nil, amount)
+	if err != nil || est == 0 {
+		return fallback
+	}
+	buffered := est + est/4
+	if buffered < arbitrumNativeTopUpGasLimit {
+		buffered = arbitrumNativeTopUpGasLimit
+	}
+	if buffered > arbitrumMaxSweepGasLimit {
+		buffered = arbitrumMaxSweepGasLimit
+	}
+	return buffered
 }
 
 func erc20TransferCalldata(to string, amount *big.Int) []byte {
@@ -173,7 +197,7 @@ func validateSigned(raw, chain, from, to, token string, amount *big.Int, nonce, 
 	}
 	chainID := ChainIDs[chain]
 	if chainID <= 0 || tx.ChainId().Cmp(big.NewInt(chainID)) != 0 ||
-		tx.Nonce() != nonce || !gasLimitMatchesForChain(chain, tx.Gas(), gas) || tx.To() == nil ||
+		tx.Nonce() != nonce || !gasLimitMatchesForAsset(chain, token, tx.Gas(), gas) || tx.To() == nil ||
 		!common.IsHexAddress(from) || !common.IsHexAddress(to) || amount == nil || amount.Sign() <= 0 ||
 		(tx.Type() != types.DynamicFeeTxType && tx.Type() != types.LegacyTxType) {
 		return "", fmt.Errorf("signed transaction does not match reserved chain/nonce/gas")
@@ -491,6 +515,25 @@ func checkReceiptWithCache(ctx context.Context, cache *runBlockCache, pool *rpc.
 	// rule instead of failing the confirmation for ever.
 	finality := blockIsFinalWithCache(ctx, cache, pool, chain, block)
 	if !finality.Available {
+		// When confirmation relies solely on depth (no finality tag available),
+		// refresh the live head instead of trusting a cached head that could
+		// predate a chain reorg.
+		if cache != nil {
+			freshHead, hErr := pool.MaxBlockNumber(ctx)
+			if hErr != nil {
+				logRPCFailure(chain, hash, reasonRPCFailure, hErr)
+				return receiptWaiting, hErr
+			}
+			head = freshHead
+			cache.mu.Lock()
+			cache.heads[chain] = cachedHead{height: freshHead, at: time.Now()}
+			cache.mu.Unlock()
+			if head < block || head-block < required {
+				observeTransaction(chain, hash, reasonDepthShort, "block", block,
+					"head", head, "depth", depthOf(head, block), "required", required)
+				return receiptWaiting, nil
+			}
+		}
 		observeTransaction(chain, hash, reasonFinalityMissing, "block", block,
 			"head", head, "depth", depthOf(head, block), "required", required,
 			"finality_tags", strings.Join(finalityTags(chain), ","))
@@ -611,7 +654,11 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 	}
 	if gas {
 		raw, hash, nonceStr = j.GasRaw, j.GasHash, j.GasNonce
-		from, to, token, limit = j.GasPayer, j.Address, "native", 21000
+		from, to, token, limit = j.GasPayer, j.Address, "native", nativeSweepGasLimit
+		if j.Chain == "arbitrum" {
+			// Arbitrum native top-ups carry dynamic L1-in-L2 gas limits.
+			limit = 0
+		}
 		amount, _ = new(big.Int).SetString(j.GasAmount, 10)
 	}
 	nonce, err := strconv.ParseUint(nonceStr, 10, 64)
@@ -705,8 +752,11 @@ func gasLimitMatches(actual, expected uint64) bool {
 	return actual == expected
 }
 
-func gasLimitMatchesForChain(chain string, actual, expected uint64) bool {
+func gasLimitMatchesForAsset(chain, token string, actual, expected uint64) bool {
 	if expected == 0 {
+		if token == "native" {
+			return actual >= nativeSweepGasLimit && actual <= maxSweepGasLimitForChain(chain)
+		}
 		return actual >= legacyTransferGasLimit && actual <= maxSweepGasLimitForChain(chain)
 	}
 	return actual == expected

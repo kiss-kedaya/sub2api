@@ -62,6 +62,14 @@ func (e *Executor) releaseSupersededGas(ctx context.Context, j *sweepJob) error 
 		"job_id", j.ID, "chain", j.Chain)
 	j.GasPayer, j.GasAmount, j.GasNonce, j.GasRaw, j.GasHash = "", "", "", "", ""
 	j.GasConfirmed = false
+	if j.isPreFundGas() {
+		// Release superseded pre-funded gas rows directly to failed in a single
+		// durable write so a crash or failed follow-up update can never leave an
+		// ordinary planned row that bypasses GlobalThreshold.
+		j.Status = "failed"
+		j.Error = "stale pending released: pre-funded gas top-up superseded before sweep threshold"
+		return e.saveJob(ctx, j)
+	}
 	j.Status, j.Error = "planned", supersededGasError
 	return e.saveJob(ctx, j)
 }
@@ -119,7 +127,11 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 	if err != nil {
 		return nil
 	}
-	required := new(big.Int).Add(amount, payerNativeTransferFeeForChain(j.Chain, feeCap))
+	gasLimit := signedGasLimit(j.GasRaw)
+	if gasLimit == 0 {
+		gasLimit = nativeTopUpGasLimitForChain(j.Chain)
+	}
+	required := new(big.Int).Add(amount, payerNativeTransferFeeForChainWithLimit(j.Chain, feeCap, gasLimit))
 	if balance.Cmp(required) < 0 {
 		slog.Warn("[cryptopay] stuck gas top-up not replaced: gas wallet cannot cover the higher fee",
 			"job_id", j.ID, "chain", j.Chain)
@@ -131,22 +143,20 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 	idx := j.DerivationIndex
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: hot.Index, Kind: "gas", GasIndex: &idx,
 		ChainID: ChainIDs[j.Chain], Token: "native", To: j.Address, Amount: amount.String(),
-		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: 21000})
+		Nonce: nonce, GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: gasLimit})
 	if err != nil {
 		return err
 	}
-	hash, err := validateSigned(raw, j.Chain, j.GasPayer, j.Address, "native", amount, nonce, 21000, price)
+	hash, err := validateSigned(raw, j.Chain, j.GasPayer, j.Address, "native", amount, nonce, gasLimit, price)
 	if err != nil {
 		return err
 	}
-	// Persist before anything is sent, like every other signed transaction.
+	// Persist before anything is sent, keeping the blocking sentinel until
+	// settle confirms RPC acceptance so concurrent gas workers cannot allocate
+	// nonce N+1 ahead of an unaccepted replacement at nonce N.
 	oldRaw, oldHash, oldErr := j.GasRaw, j.GasHash, j.Error
 	j.GasRaw, j.GasHash = raw, hash
-	if j.isPreFundGas() {
-		j.Error = preFundGasPrefix + reasonGasBroadcastUnconfirmed
-	} else {
-		j.Error = ""
-	}
+	j.Error = j.decorateError(reasonGasBroadcastUnconfirmed)
 	if err := e.saveJob(ctx, j); err != nil {
 		j.GasRaw, j.GasHash, j.Error = oldRaw, oldHash, oldErr
 		return err

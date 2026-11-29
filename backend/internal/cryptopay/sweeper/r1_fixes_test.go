@@ -242,7 +242,8 @@ func TestFeeRejectedGasAndSweepReSignAtSameNonce(t *testing.T) {
 	require.NoError(t, e.replaceUnderpricedGas(t.Context(), pool, gasJob, 7))
 	require.NotEqual(t, oldGasRaw, gasJob.GasRaw)
 	require.NotEqual(t, oldGasHash, gasJob.GasHash)
-	require.Empty(t, gasJob.Error)
+	require.Equal(t, reasonGasBroadcastUnconfirmed, gasJob.Error)
+	require.True(t, isGasPipelineBlocker(gasJob.Error), "replacement gas tx must block later nonces until RPC accepts it")
 	var gasTx types.Transaction
 	require.NoError(t, gasTx.UnmarshalBinary(common.FromHex(gasJob.GasRaw)))
 	require.Equal(t, uint64(7), gasTx.Nonce())

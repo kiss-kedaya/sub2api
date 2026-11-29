@@ -230,16 +230,54 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		if lockErr != nil {
 			return summary, lockErr
 		}
-		defer func() { err = joinErrors(err, release()) }()
 		// When running concurrently (SweepConcurrency > 1), keep lockConn
 		// strictly for the CRYPTOSW advisory lock and run queries on e.db's
 		// connection pool so workers never serialize on a single *sql.Conn.
+		// Keep the lock session active (well below the 3-minute idle reclaim
+		// window in lock()) and abort the run if the lock session drops.
 		run := *e
+		var stopKeepalive func()
 		if run.config.SweepConcurrency > 1 && run.db != nil {
 			run.store = nil
+			var cancelLock context.CancelFunc
+			ctx, cancelLock = context.WithCancel(ctx)
+			kaCtx, kaCancel := context.WithCancel(ctx)
+			kaDone := make(chan struct{})
+			go func() {
+				defer close(kaDone)
+				ticker := time.NewTicker(time.Minute)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-kaCtx.Done():
+						return
+					case <-ticker.C:
+						pingCtx, pingCancel := context.WithTimeout(kaCtx, 5*time.Second)
+						_, pingErr := lockConn.ExecContext(pingCtx, `SELECT 1`)
+						pingCancel()
+						if pingErr != nil && kaCtx.Err() == nil {
+							slog.Error("[cryptopay] sweep advisory lock session lost; canceling concurrent run",
+								"error", rpc.SafeError(pingErr))
+							cancelLock()
+							return
+						}
+					}
+				}
+			}()
+			stopKeepalive = func() {
+				kaCancel()
+				<-kaDone
+				cancelLock()
+			}
 		} else {
 			run.store = lockConn
 		}
+		defer func() {
+			if stopKeepalive != nil {
+				stopKeepalive()
+			}
+			err = joinErrors(err, release())
+		}()
 		run.boundMu = &sync.Mutex{}
 		run.boundPools = make(map[string]*rpc.Pool)
 		if run.confirmationInterval >= time.Second {
@@ -294,6 +332,11 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 	var preFundDeferred []*sweepJob
 	for _, job := range jobs {
 		if job.isPreFundGas() && job.SweepRaw == "" && job.SweepHash == "" {
+			if !e.allowsChain(job.Chain) {
+				// Never promote or sign gas/sweep transactions on chains outside
+				// the operator's selected chain scope.
+				continue
+			}
 			if e.config.GlobalThreshold > 0 {
 				// Reconcile or promote after BuildPlan confirms whether the
 				// scheduled GlobalThreshold is met. Already-signed sweeps
@@ -481,6 +524,10 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 		pair := addressKey(job.Chain, job.Address) + "|" + strings.ToLower(job.Token)
 		seen[pair] = true
 		if job.isPreFundGas() && job.SweepRaw == "" && job.SweepHash == "" {
+			if !e.allowsChain(job.Chain) {
+				// Never promote or sign on chains outside the operator's scope.
+				continue
+			}
 			if e.config.GlobalThreshold > 0 && !plannedPairs[pair] {
 				addItem(job.Chain, job.Address, sweepWorkItem{job: job, reconcileGasOnly: true})
 				continue
@@ -812,15 +859,9 @@ func (e *Executor) reconcilePreFundedGas(ctx context.Context, job *sweepJob) (Sw
 		out, perr := pendingError(job, atStep(StepSign, err))
 		return out, false, perr
 	}
-	if job.Status == "planned" && job.GasRaw == "" {
-		// Superseded before sweep threshold: release as failed rather than
-		// leaving an unsigned planned row that would bypass GlobalThreshold.
-		job.Status = "failed"
-		job.Error = "stale pending released: pre-funded gas top-up superseded before sweep threshold"
-		if _, err := e.queries().ExecContext(ctx, `UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW() WHERE id=$1`, job.ID, job.Error); err != nil {
-			out, perr := pendingError(job, atStep(StepPersist, err))
-			return out, false, perr
-		}
+	if job.Status == "failed" {
+		// releaseSupersededGas already released this pre-funded job to failed
+		// in one atomic durable write.
 		out := job.outcome()
 		out.Status = "failed"
 		out.Error = job.Error
@@ -964,7 +1005,7 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 			// record is released. Replace the fee at the same nonce first, so
 			// the release path only ever sees bytes that can still land.
 			if err := e.refreshUnderpricedSweep(ctx, pool, job); err != nil {
-				if errors.Is(err, errGasBudgetInsufficient) {
+				if errors.Is(err, errGasBudgetInsufficient) || errors.Is(err, errGasQuoteExceedsBudget) {
 					return e.deferJob(ctx, job, atStep(StepGasFund, err))
 				}
 				return pendingError(job, atStep(StepSign, err))

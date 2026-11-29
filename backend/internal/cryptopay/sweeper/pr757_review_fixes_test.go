@@ -118,7 +118,8 @@ func TestDeferJobPreservesFeeRejectionTriggerForGasAndSweep(t *testing.T) {
 	expectWriteID(m, 10, "gas_pending", nil, nil)
 	require.NoError(t, e.replaceUnderpricedGas(t.Context(), pool, gasJob, 7))
 	require.NotEqual(t, oldGasRaw, gasJob.GasRaw, "fee-rejected gas tx must be replaced once payer is funded")
-	require.Empty(t, gasJob.Error)
+	require.Equal(t, reasonGasBroadcastUnconfirmed, gasJob.Error)
+	require.True(t, isGasPipelineBlocker(gasJob.Error))
 
 	// 2) Sweep path: fee-rejected sweep_pending -> child underfunded -> deferJob -> fund child -> next pass MUST bump.
 	oldSweepRaw := c.signed(EVMSignRequest{Kind: "sweep", ChainID: 56, Token: testToken, To: testDestination, Amount: entry.RawAmount.String(), Nonce: 3, GasPrice: "1000000000", GasLimit: transferGasLimit})
@@ -241,15 +242,29 @@ func TestGasSequencerPersistsBlockingStateBeforeBroadcastAndBlocksOnSaveFailure(
 
 	// Case 2: RPC accepts broadcast, but post-accept clear write fails -> returns persistenceError while row stays blocked.
 	rejectSend.Store(false)
+	var storedCase2Error string
 	m.ExpectQuery("SELECT id, gas_nonce, gas_amount, gas_raw_tx, error").
 		WithArgs("bsc", int64(2), hotAddr).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "gas_nonce", "gas_amount", "gas_raw_tx", "error"}))
-	m.ExpectExec("UPDATE sweep_records SET").WillReturnResult(sqlmock.NewResult(0, 1))
+	m.ExpectExec("UPDATE sweep_records SET").WithArgs(
+		int64(2), "gas_pending",
+		captureArg{func(v driver.Value) bool {
+			s, ok := v.(string)
+			if ok {
+				storedCase2Error = s
+			}
+			return ok && s == reasonGasBroadcastUnconfirmed
+		}},
+		sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "8",
+		sqlmock.AnyArg(), sqlmock.AnyArg(), false, "", "", "", int64(1),
+	).WillReturnResult(sqlmock.NewResult(0, 1))
 	m.ExpectExec("UPDATE sweep_records SET").WillReturnError(errors.New("clear failed"))
 
 	err = e.prepareAndBroadcastGasSequenced(t.Context(), pool, j2, big.NewInt(1_000_000_000_000_000), big.NewInt(1_000_000_000))
 	require.Error(t, err)
 	require.True(t, hasStorageFailure(err))
+	require.Equal(t, reasonGasBroadcastUnconfirmed, storedCase2Error)
+	require.True(t, isGasPipelineBlocker(storedCase2Error), "failed post-accept clear must leave pre-broadcast blocker in DB")
 	require.NoError(t, m.ExpectationsWereMet())
 }
 
@@ -670,4 +685,211 @@ func jobColumnNames() []string {
 		"confirmations_required", "gas_payer", "gas_amount", "gas_nonce", "gas_raw_tx",
 		"gas_tx_hash", "gas_confirmed", "sweep_nonce", "sweep_raw_tx", "sweep_tx_hash",
 	}
+}
+
+// TestChainScopedManualRunDoesNotPromoteOutOfScopePreFundedJob verifies that a
+// manual run scoped via WithChains(["bsc"]) never promotes or signs an unsigned
+// pre-funded job on another chain (e.g. ethereum).
+func TestChainScopedManualRunDoesNotPromoteOutOfScopePreFundedJob(t *testing.T) {
+	c := newTestLocalChain()
+	c.chainID = "0x1"
+	c.mined = true
+	c.head = 105
+	srv := httptest.NewServer(http.HandlerFunc(c.serve))
+	defer srv.Close()
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	db.SetMaxOpenConns(8)
+	t.Cleanup(func() { _ = db.Close() })
+
+	gasRaw := c.signed(EVMSignRequest{Kind: "gas", ChainID: 1, Token: "native", To: c.address, Amount: "135000000000000", Nonce: 7, GasPrice: "5000000000", GasLimit: 21000})
+	gasHash := rawHash(gasRaw)
+	c.signs = nil
+
+	cfg := Config{
+		Confirmations:    map[string]uint64{"bsc": 2, "ethereum": 2},
+		MinPerAddress:    map[string]float64{"bsc": 3, "ethereum": 3},
+		GlobalThreshold:  1000,
+		GasTopUp:         map[string]float64{"bsc": 0.002, "ethereum": 0.008},
+		HotWalletEVM:     testDestination,
+		SweepConcurrency: 4,
+		MaxInFlightGas:   4,
+	}
+	e := NewExecutor(db, map[string]*rpc.Pool{"ethereum": pool}, &fixtureWallet{chain: c}, cfg,
+		map[string]TokenSpec{"ethereum|" + strings.ToLower(testToken): {Contract: testToken, Decimals: 6}},
+		&fakeReader{}, 0).WithChains([]string{"bsc"})
+
+	ethPreFund := &sweepJob{
+		ID: 1, Version: 1, Revision: 2, Destination: testDestination, Status: "gas_confirmed",
+		Confirmations: 2, GasPayer: c.payer, GasAmount: "135000000000000", GasNonce: "7",
+		GasRaw: gasRaw, GasHash: gasHash, GasConfirmed: true,
+		Error:     preFundGasPrefix + reasonPreFundedGasReady,
+		PlanEntry: PlanEntry{Chain: "ethereum", Address: c.address, Token: testToken, RawAmount: big.NewInt(5_000_000), Decimals: 6},
+	}
+	expectRunStart(m, ethPreFund)
+	expectUnlock(m)
+
+	summary, err := e.RunManualAndWait(t.Context(), false)
+	require.NoError(t, err)
+	require.Equal(t, 0, summary.Swept)
+	require.Empty(t, c.signs, "bsc-scoped manual run must NEVER sign an ethereum pre-funded job")
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+// TestSupersededPreFundedGasReleasedAtomicallyToFailed verifies that when a
+// pre-funded gas top-up's nonce is superseded, releaseSupersededGas writes
+// status='failed' directly in ONE durable save rather than transitioning
+// through an ordinary 'planned' row.
+func TestSupersededPreFundedGasReleasedAtomicallyToFailed(t *testing.T) {
+	e, m, c, entry := setupExecutor(t)
+	j := signedJob(c, entry, true)
+	j.preFundGas = true
+	j.Error = preFundGasPrefix + reasonAwaitingReceipt
+
+	expectWriteID(m, j.ID, "failed", nil, nil)
+	require.NoError(t, e.releaseSupersededGas(t.Context(), j))
+	require.Equal(t, "failed", j.Status)
+	require.Empty(t, j.GasRaw)
+	require.Contains(t, j.Error, "stale pending released:")
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+// TestCreatePreFundJobPersistsMarkerOnInsert verifies that DispatchGasTopUp's
+// planned row persists preFundGasPrefix on the initial INSERT itself.
+func TestCreatePreFundJobPersistsMarkerOnInsert(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	e := &Executor{
+		db:     db,
+		config: Config{HotWalletEVM: testDestination, Confirmations: map[string]uint64{"bsc": 2}},
+	}
+	entry := PlanEntry{
+		Chain: "bsc", Address: "0x0000000000000000000000000000000000000777",
+		DerivationIndex: 9, Token: testToken, RawAmount: big.NewInt(5_000_000), Decimals: 6,
+	}
+	var insertedErr string
+	m.ExpectQuery(`INSERT INTO sweep_records`).WithArgs(
+		"bsc", entry.Address, testDestination, testToken, "5", "5000000", 6, int64(9),
+		captureArg{func(v driver.Value) bool {
+			s, ok := v.(string)
+			if ok {
+				insertedErr = s
+			}
+			return ok && strings.HasPrefix(s, preFundGasPrefix)
+		}},
+		"2",
+	).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(42)))
+
+	job, err := e.createPreFundJob(t.Context(), entry)
+	require.NoError(t, err)
+	require.Equal(t, int64(42), job.ID)
+	require.True(t, job.isPreFundGas())
+	require.Equal(t, preFundGasPrefix+reasonGasBroadcastUnconfirmed, insertedErr)
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+// TestArbitrumNativeTopUpUsesArbitrumGasLimit verifies that Arbitrum native
+// gas top-ups use the Arbitrum L1-in-L2 gas limit (>= 100,000, or 1.25x
+// eth_estimateGas) across GasWalletRequirementForChain, signing, and settle
+// validation.
+func TestArbitrumNativeTopUpUsesArbitrumGasLimit(t *testing.T) {
+	price := big.NewInt(100_000_000) // 0.1 gwei
+	feeCap := gasFeeCapWithHeadroom(price)
+	require.Equal(t, arbitrumNativeTopUpGasLimit, nativeTopUpGasLimitForChain("arbitrum"))
+	require.Equal(t, new(big.Int).Mul(feeCap, big.NewInt(int64(arbitrumNativeTopUpGasLimit))), payerNativeTransferFeeForChain("arbitrum", feeCap))
+	require.Equal(t, new(big.Int).Mul(feeCap, big.NewInt(21000)), payerNativeTransferFeeForChain("bsc", feeCap))
+
+	hotKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	hotAddr := crypto.PubkeyToAddress(hotKey.PublicKey).Hex()
+	childAddr := "0x0000000000000000000000000000000000000888"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var res any
+		switch req.Method {
+		case "eth_chainId":
+			res = "0xa4b1" // 42161
+		case "eth_estimateGas":
+			res = fmt.Sprintf("0x%x", 120_000) // 1.25x -> 150,000
+		case "eth_getTransactionCount":
+			res = "0x2"
+		case "eth_getBalance":
+			res = "0x8ac7230489e80000"
+		case "eth_sendRawTransaction":
+			var raw string
+			_ = json.Unmarshal(req.Params[0], &raw)
+			res = rawHash(raw)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	}))
+	defer srv.Close()
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	wlt := &parallelFixtureWallet{hotAddr: hotAddr, hotKey: hotKey}
+	e := &Executor{
+		db: db, pools: map[string]*rpc.Pool{"arbitrum": pool}, wallet: wlt,
+		config: Config{MaxInFlightGas: 4}, gasSequencer: NewGasSequencer(4),
+	}
+	m.ExpectQuery("SELECT id, gas_nonce, gas_amount, gas_raw_tx, error").
+		WithArgs("arbitrum", int64(9), hotAddr).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "gas_nonce", "gas_amount", "gas_raw_tx", "error"}))
+	m.ExpectExec("UPDATE sweep_records SET").WillReturnResult(sqlmock.NewResult(0, 1))
+	m.ExpectExec("UPDATE sweep_records SET").WillReturnResult(sqlmock.NewResult(0, 1))
+
+	j := &sweepJob{
+		ID: 9, Version: 1, Revision: 1, Destination: testDestination, Status: "planned",
+		PlanEntry: PlanEntry{Chain: "arbitrum", Address: childAddr, Token: testToken, RawAmount: big.NewInt(10_000_000), Decimals: 6},
+	}
+	require.NoError(t, e.prepareAndBroadcastGasSequenced(t.Context(), pool, j, big.NewInt(100_000_000_000_000), price))
+	require.Equal(t, uint64(150_000), signedGasLimit(j.GasRaw), "Arbitrum gas top-up must sign with buffered estimated gas limit")
+
+	// Settle validation (limit=0 for arbitrum native gas) must accept the signed 150k gas tx.
+	_, valErr := validateSigned(j.GasRaw, "arbitrum", hotAddr, childAddr, "native", big.NewInt(100_000_000_000_000), 2, 0, nil)
+	require.NoError(t, valErr)
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+// TestRefreshUnderpricedSweepRespectsConfiguredGasBudget verifies that a sweep
+// replacement whose fee exceeds configuredGasBudget is not signed even if the
+// child address holds enough native balance, and defers with errGasQuoteExceedsBudget
+// when forceBump is active.
+func TestRefreshUnderpricedSweepRespectsConfiguredGasBudget(t *testing.T) {
+	e, _, c, entry := setupExecutor(t)
+	pool := e.pools["bsc"]
+	// Quote = 30 gwei -> feeCap = 37.5 gwei -> 90k * 37.5 gwei = 0.003375 BNB > 0.002 BNB budget!
+	c.gasPrice = "0x6fc23ac00"
+	c.native = 10_000_000_000_000_000 // 0.01 BNB on child (enough balance, but over operator budget)
+
+	oldRaw := c.signed(EVMSignRequest{Kind: "sweep", ChainID: 56, Token: testToken, To: testDestination, Amount: entry.RawAmount.String(), Nonce: 3, GasPrice: "1000000000", GasLimit: transferGasLimit})
+	c.signs = nil
+
+	// 1) With forceBump (fee rejection): returns errGasQuoteExceedsBudget without signing.
+	forcedJob := &sweepJob{
+		ID: 12, PlanEntry: entry, Version: 1, Revision: 2, Confirmations: 2, Destination: testDestination, Status: "sweep_pending",
+		GasConfirmed: true, SweepNonce: "3", SweepRaw: oldRaw, SweepHash: rawHash(oldRaw),
+		Error: "broadcast: RPC node rejected request (code -32000): transaction underpriced",
+	}
+	err := e.refreshUnderpricedSweep(t.Context(), pool, forcedJob)
+	require.ErrorIs(t, err, errGasQuoteExceedsBudget)
+	require.Empty(t, c.signs)
+
+	// 2) Without forceBump: returns nil without signing over budget.
+	normalJob := *forcedJob
+	normalJob.Error = ""
+	require.NoError(t, e.refreshUnderpricedSweep(t.Context(), pool, &normalJob))
+	require.Empty(t, c.signs)
 }

@@ -218,8 +218,8 @@ func TestAutoGasIntegrationWithLedgerAndSequencer(t *testing.T) {
 	require.True(t, credited)
 
 	require.Eventually(t, func() bool {
-		return broadcasts.Load() == 1
-	}, 3*time.Second, 10*time.Millisecond, "autoGasDispatcher should broadcast gas top-up asynchronously")
+		return broadcasts.Load() == 1 && mock.ExpectationsWereMet() == nil
+	}, 3*time.Second, 10*time.Millisecond, "autoGasDispatcher should broadcast gas top-up and persist post-RPC state")
 
 	rawBroadcast, ok := lastRaw.Load().(string)
 	require.True(t, ok)
@@ -781,8 +781,8 @@ func TestAutoGasRetriesWhenGasPayerAtCap(t *testing.T) {
 
 	require.True(t, disp.Enqueue(scanner.Transfer{Chain: ChainBSC, To: depositAddr, Token: testUSDTBSC}, 18, 42))
 	require.Eventually(t, func() bool {
-		return broadcasts.Load() == 1
-	}, 3*time.Second, 10*time.Millisecond, "autoGasDispatcher must retry deferred ErrGasPayerPending items")
+		return broadcasts.Load() == 1 && mock.ExpectationsWereMet() == nil
+	}, 3*time.Second, 10*time.Millisecond, "autoGasDispatcher must retry deferred ErrGasPayerPending items and persist post-RPC state")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

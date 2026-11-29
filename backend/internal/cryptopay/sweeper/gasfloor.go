@@ -11,6 +11,9 @@ const (
 	// arbitrumDefaultTransferGasLimit covers Arbitrum's L1 calldata gas units
 	// (billed in L2 gas) when eth_estimateGas is unavailable.
 	arbitrumDefaultTransferGasLimit uint64 = 300_000
+	// arbitrumNativeTopUpGasLimit covers L2 intrinsic gas (21,000) plus
+	// Arbitrum's L1 poster gas units for a plain ETH transfer.
+	arbitrumNativeTopUpGasLimit uint64 = 100_000
 	// arbitrumMaxSweepGasLimit caps Arbitrum ERC-20 transfer gas limits.
 	arbitrumMaxSweepGasLimit uint64 = 1_000_000
 	// defaultMaxSweepGasLimit caps non-Arbitrum ERC-20 transfer gas limits.
@@ -69,14 +72,28 @@ func opStackL1FeeReserve(chain string) *big.Int {
 	}
 }
 
+func nativeTopUpGasLimitForChain(chain string) uint64 {
+	if chain == "arbitrum" {
+		return arbitrumNativeTopUpGasLimit
+	}
+	return nativeSweepGasLimit
+}
+
 // payerNativeTransferFeeForChain computes the gas wallet's worst-case native
-// transfer fee (21,000 gas at feeCap) plus any OP-Stack L1 security fee
-// charged on plain native transfers (e.g. Base, XLayer). Chains without a
-// separate L1 security fee keep the execution-only calculation.
+// transfer fee at feeCap using the chain's baseline native top-up gas limit
+// (100,000 on Arbitrum for L1 poster gas units; 21,000 elsewhere) plus any
+// OP-Stack L1 security fee charged on plain native transfers (Base, XLayer).
 func payerNativeTransferFeeForChain(chain string, feeCap *big.Int) *big.Int {
+	return payerNativeTransferFeeForChainWithLimit(chain, feeCap, nativeTopUpGasLimitForChain(chain))
+}
+
+func payerNativeTransferFeeForChainWithLimit(chain string, feeCap *big.Int, gasLimit uint64) *big.Int {
+	if gasLimit == 0 {
+		gasLimit = nativeTopUpGasLimitForChain(chain)
+	}
 	fee := new(big.Int)
 	if feeCap != nil && feeCap.Sign() > 0 {
-		fee.Mul(feeCap, big.NewInt(21000))
+		fee.Mul(feeCap, new(big.Int).SetUint64(gasLimit))
 	}
 	if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
 		fee.Add(fee, l1)

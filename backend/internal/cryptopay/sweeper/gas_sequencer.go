@@ -95,7 +95,8 @@ func queryInFlightGasRows(ctx context.Context, db jobDB, chain string, excludeJo
 			cost.Add(cost, amt)
 		}
 		if feeCap, ok := feeCapOf(rawTx); ok && feeCap.Sign() > 0 {
-			cost.Add(cost, payerNativeTransferFeeForChain(chain, feeCap))
+			gasLimit := signedGasLimit(rawTx)
+			cost.Add(cost, payerNativeTransferFeeForChainWithLimit(chain, feeCap, gasLimit))
 		} else if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
 			cost.Add(cost, l1)
 		}
@@ -185,11 +186,12 @@ func (e *Executor) prepareAndBroadcastGasSequenced(ctx context.Context, pool *rp
 	}
 
 	feeCap := gasFeeCapWithHeadroom(price)
+	gasLimit := e.estimateGasTopUpLimit(ctx, pool, j.Chain, hot.EVM, j.Address, amount)
 	balance, err := pool.Balance(ctx, hot.EVM)
 	if err != nil {
 		return atStep(StepBalanceRead, err)
 	}
-	thisCost := new(big.Int).Add(amount, payerNativeTransferFeeForChain(j.Chain, feeCap))
+	thisCost := new(big.Int).Add(amount, payerNativeTransferFeeForChainWithLimit(j.Chain, feeCap, gasLimit))
 	totalRequired := new(big.Int).Add(reservedCost, thisCost)
 	if balance.Cmp(totalRequired) < 0 {
 		slog.Warn("[cryptopay] gas wallet cannot cover the top-up",
@@ -203,12 +205,12 @@ func (e *Executor) prepareAndBroadcastGasSequenced(ctx context.Context, pool *rp
 		Index: hot.Index, Kind: "gas", GasIndex: &idx,
 		ChainID: ChainIDs[j.Chain], Token: "native", To: j.Address,
 		Amount: amount.String(), Nonce: nonce,
-		GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: 21000,
+		GasPrice: price.String(), GasFeeCap: feeCap.String(), GasLimit: gasLimit,
 	})
 	if err != nil {
 		return atStep(StepSign, err)
 	}
-	hash, err := validateSigned(raw, j.Chain, hot.EVM, j.Address, "native", amount, nonce, 21000, price)
+	hash, err := validateSigned(raw, j.Chain, hot.EVM, j.Address, "native", amount, nonce, gasLimit, price)
 	if err != nil {
 		return atStep(StepSign, err)
 	}
@@ -440,14 +442,13 @@ func (e *Executor) DispatchGasTopUp(ctx context.Context, entry PlanEntry) (bool,
 	if amount.Sign() <= 0 {
 		return false, errGasBudgetInsufficient
 	}
-	job, err := e.createJob(ctx, entry)
+	job, err := e.createPreFundJob(ctx, entry)
 	if err != nil {
 		if errors.Is(err, errAddressReserved) {
 			return false, nil
 		}
 		return false, err
 	}
-	job.preFundGas = true
 	if err := e.prepareAndBroadcastGasSequenced(ctx, pool, job, amount, price); err != nil {
 		if errors.Is(err, ErrGasPayerPending) {
 			if freed, recErr := e.ReconcilePendingGasTopUps(ctx, entry.Chain); recErr == nil && freed > 0 {
