@@ -189,8 +189,9 @@ func (d *sweepDrain) progressSnapshot(round, maxRounds int, pass *sweeper.Summar
 		switch e.Status {
 		case "swept":
 			swept++
-		case "failed", "manual_review":
-			// Terminal or operator-attention items are not active pending work.
+		case "failed", "manual_review", "gas_confirmed":
+			// Terminal, operator-attention, or threshold-waiting gas items are
+			// not active pending work.
 		default:
 			pending++
 		}

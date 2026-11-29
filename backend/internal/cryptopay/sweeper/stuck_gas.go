@@ -12,9 +12,14 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
-// supersededGasError is stored on a job whose gas top-up can no longer be mined.
-// rpc.SafeRecordedError lists the same sentence; a test keeps the two in step.
-const supersededGasError = "gas top-up superseded by another transaction at the same nonce; the address will be funded again"
+const (
+	// supersededGasError is stored on a job whose gas top-up can no longer be mined.
+	// rpc.SafeRecordedError lists the same sentence; a test keeps the two in step.
+	supersededGasError = "gas top-up superseded by another transaction at the same nonce; the address will be funded again"
+	// feeBumpDeferredPrefix preserves the forced same-nonce fee replacement trigger
+	// when a fee-rejected transaction is temporarily deferred for funding or budget.
+	feeBumpDeferredPrefix = "fee replacement deferred: "
+)
 
 // refreshStuckGas looks at a gas top-up that was signed earlier and has no
 // receipt, before settle re-sends the same bytes. Re-sending cannot help when:
@@ -65,7 +70,8 @@ func isFeeRejectionError(errText string) bool {
 	lowered := strings.ToLower(errText)
 	return strings.Contains(lowered, "fee cap below base fee") ||
 		strings.Contains(lowered, "transaction underpriced") ||
-		strings.Contains(lowered, "replacement transaction underpriced")
+		strings.Contains(lowered, "replacement transaction underpriced") ||
+		strings.Contains(lowered, feeBumpDeferredPrefix)
 }
 
 func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, nonce uint64) error {
@@ -113,7 +119,7 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 	if err != nil {
 		return nil
 	}
-	required := new(big.Int).Add(amount, new(big.Int).Mul(feeCap, big.NewInt(21000)))
+	required := new(big.Int).Add(amount, payerNativeTransferFeeForChain(j.Chain, feeCap))
 	if balance.Cmp(required) < 0 {
 		slog.Warn("[cryptopay] stuck gas top-up not replaced: gas wallet cannot cover the higher fee",
 			"job_id", j.ID, "chain", j.Chain)
@@ -135,7 +141,12 @@ func (e *Executor) replaceUnderpricedGas(ctx context.Context, pool *rpc.Pool, j 
 	}
 	// Persist before anything is sent, like every other signed transaction.
 	oldRaw, oldHash, oldErr := j.GasRaw, j.GasHash, j.Error
-	j.GasRaw, j.GasHash, j.Error = raw, hash, ""
+	j.GasRaw, j.GasHash = raw, hash
+	if j.isPreFundGas() {
+		j.Error = preFundGasPrefix + reasonGasBroadcastUnconfirmed
+	} else {
+		j.Error = ""
+	}
 	if err := e.saveJob(ctx, j); err != nil {
 		j.GasRaw, j.GasHash, j.Error = oldRaw, oldHash, oldErr
 		return err

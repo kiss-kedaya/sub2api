@@ -1706,10 +1706,13 @@ function normalizeSweepConcurrency(value: unknown): number {
   return Math.min(8, Math.max(1, Math.trunc(num)))
 }
 
-function sanitizeNonNegativeMap(source: Record<string, number> | undefined): Record<string, number> {
+function sanitizeNonNegativeMap(source: Record<string, number> | undefined, blankAsZero = false): Record<string, number> {
   const out: Record<string, number> = {}
   for (const [chain, raw] of Object.entries(source ?? {})) {
-    if (raw === null || raw === undefined || (raw as unknown) === '') continue
+    if (raw === null || raw === undefined || (raw as unknown) === '') {
+      if (blankAsZero) out[chain] = 0
+      continue
+    }
     const num = typeof raw === 'number' ? raw : Number(raw)
     if (!Number.isFinite(num)) continue
     out[chain] = Math.max(0, num)
@@ -1825,12 +1828,12 @@ const riskyChanges = computed<string[]>(() => {
     const a = field.key === 'sweep_concurrency'
       ? normalizeSweepConcurrency(before[field.key])
       : field.key === 'gas_topup'
-        ? sanitizeNonNegativeMap(before[field.key])
+        ? sanitizeNonNegativeMap(before[field.key], true)
         : before[field.key]
     const b = field.key === 'sweep_concurrency'
       ? normalizeSweepConcurrency(after[field.key])
       : field.key === 'gas_topup'
-        ? sanitizeNonNegativeMap(after[field.key])
+        ? sanitizeNonNegativeMap(after[field.key], true)
         : after[field.key]
     if (JSON.stringify(a) === JSON.stringify(b)) continue
     if (field.key === 'rpc') {
@@ -1915,12 +1918,12 @@ function buildConfigPatch(): CryptoConfigPatch {
     const nextVal = key === 'sweep_concurrency'
       ? normalizeSweepConcurrency(after[key])
       : key === 'gas_topup'
-        ? sanitizeNonNegativeMap(after[key])
+        ? sanitizeNonNegativeMap(after[key], true)
         : after[key]
     const prevVal = key === 'sweep_concurrency'
       ? normalizeSweepConcurrency(before[key])
       : key === 'gas_topup'
-        ? sanitizeNonNegativeMap(before[key])
+        ? sanitizeNonNegativeMap(before[key], true)
         : before[key]
     if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
       patch[key] = nextVal

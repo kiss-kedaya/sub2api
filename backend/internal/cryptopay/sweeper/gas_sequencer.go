@@ -2,6 +2,7 @@ package sweeper
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -93,7 +95,9 @@ func queryInFlightGasRows(ctx context.Context, db jobDB, chain string, excludeJo
 			cost.Add(cost, amt)
 		}
 		if feeCap, ok := feeCapOf(rawTx); ok && feeCap.Sign() > 0 {
-			cost.Add(cost, new(big.Int).Mul(feeCap, big.NewInt(21000)))
+			cost.Add(cost, payerNativeTransferFeeForChain(chain, feeCap))
+		} else if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+			cost.Add(cost, l1)
 		}
 		r.cost = cost
 		out = append(out, r)
@@ -102,7 +106,7 @@ func queryInFlightGasRows(ctx context.Context, db jobDB, chain string, excludeJo
 }
 
 func isGasPipelineBlocker(errMsg string) bool {
-	trimmed := strings.TrimSpace(errMsg)
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(errMsg), preFundGasPrefix))
 	return trimmed != "" && trimmed != reasonAwaitingReceipt
 }
 
@@ -185,7 +189,7 @@ func (e *Executor) prepareAndBroadcastGasSequenced(ctx context.Context, pool *rp
 	if err != nil {
 		return atStep(StepBalanceRead, err)
 	}
-	thisCost := new(big.Int).Add(amount, new(big.Int).Mul(feeCap, big.NewInt(21000)))
+	thisCost := new(big.Int).Add(amount, payerNativeTransferFeeForChain(j.Chain, feeCap))
 	totalRequired := new(big.Int).Add(reservedCost, thisCost)
 	if balance.Cmp(totalRequired) < 0 {
 		slog.Warn("[cryptopay] gas wallet cannot cover the top-up",
@@ -208,8 +212,13 @@ func (e *Executor) prepareAndBroadcastGasSequenced(ctx context.Context, pool *rp
 	if err != nil {
 		return atStep(StepSign, err)
 	}
+	// Persist a blocking sentinel together with the signed bytes BEFORE sending
+	// so that if RPC rejects AND the follow-up error write fails (or the process
+	// crashes), later workers cannot allocate nonce N+1 ahead of an unaccepted
+	// nonce N. Only RPC acceptance or on-chain reconciliation clears this state.
 	j.GasPayer, j.GasAmount, j.GasNonce = hot.EVM, amount.String(), strconv.FormatUint(nonce, 10)
-	j.GasRaw, j.GasHash, j.Status, j.Error = raw, hash, "gas_pending", ""
+	j.GasRaw, j.GasHash, j.Status = raw, hash, "gas_pending"
+	j.Error = j.decorateError(reasonGasBroadcastUnconfirmed)
 	if err := e.saveJob(ctx, j); err != nil {
 		return err
 	}
@@ -228,14 +237,146 @@ func (e *Executor) prepareAndBroadcastGasSequenced(ctx context.Context, pool *rp
 	}
 	if sendErr != nil {
 		wrapped := atStep(StepBroadcast, sendErr)
-		j.Error = rpc.SafeError(wrapped)
+		j.Error = j.decorateError(rpc.SafeError(wrapped))
 		if saveErr := e.saveJob(ctx, j); saveErr != nil {
 			return errors.Join(wrapped, saveErr)
 		}
 		return wrapped
 	}
+	// RPC accepted the transaction: clear the blocking sentinel so later nonces
+	// may pipeline. If this clear fails, keep the durable row blocked so
+	// reconciliation verifies it on-chain rather than allocating ahead of it.
+	if j.isPreFundGas() {
+		j.Error = preFundGasPrefix + reasonAwaitingReceipt
+	} else {
+		j.Error = ""
+	}
+	if saveErr := e.saveJob(ctx, j); saveErr != nil {
+		return saveErr
+	}
 	j.gasJustBroadcast = true
 	return nil
+}
+
+// ReconcilePendingGasTopUps observes on-chain receipts for pending gas top-ups
+// independently of token sweeps (including when SweepAuto is false). Confirmed
+// top-ups move to gas_confirmed (releasing gas-payer capacity), reverted ones
+// move to manual_review, mined-but-unconfirmed rows clear the unconfirmed
+// broadcast blocker, and unresolved transactions stay reserved. It signs and
+// broadcasts nothing.
+func (e *Executor) ReconcilePendingGasTopUps(ctx context.Context, chainFilter string) (int, error) {
+	if e == nil || (e.db == nil && e.store == nil) {
+		return 0, fmt.Errorf("sweep executor is not initialized")
+	}
+	if err := mode.CheckWritable(); err != nil {
+		return 0, err
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	chainFilter = strings.ToLower(strings.TrimSpace(chainFilter))
+	if chainFilter != "" {
+		rows, err = e.queries().QueryContext(ctx, `SELECT `+jobColumns+` FROM sweep_records
+			WHERE chain=$1 AND job_version=1 AND status='gas_pending'
+			  AND gas_tx_hash<>'' AND NOT gas_confirmed AND sweep_raw_tx=''
+			ORDER BY id LIMIT 100`, chainFilter)
+	} else {
+		rows, err = e.queries().QueryContext(ctx, `SELECT `+jobColumns+` FROM sweep_records
+			WHERE job_version=1 AND status='gas_pending'
+			  AND gas_tx_hash<>'' AND NOT gas_confirmed AND sweep_raw_tx=''
+			ORDER BY id LIMIT 100`)
+	}
+	if err != nil {
+		return 0, err
+	}
+	var pending []*sweepJob
+	for rows.Next() {
+		j := &sweepJob{}
+		var raw string
+		if scanErr := rows.Scan(&j.ID, &j.Chain, &j.Address, &j.Destination, &j.Token, &raw,
+			&j.Decimals, &j.DerivationIndex, &j.Status, &j.Error, &j.Version, &j.Revision,
+			&j.Confirmations, &j.GasPayer, &j.GasAmount, &j.GasNonce, &j.GasRaw,
+			&j.GasHash, &j.GasConfirmed, &j.SweepNonce, &j.SweepRaw, &j.SweepHash); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		if v, ok := new(big.Int).SetString(raw, 10); ok && v.Sign() > 0 {
+			j.RawAmount = v
+		}
+		j.preFundGas = strings.HasPrefix(strings.TrimSpace(j.Error), preFundGasPrefix)
+		pending = append(pending, j)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	reconciled := 0
+	bound := make(map[string]*rpc.Pool)
+	broken := make(map[string]bool)
+	var errs []error
+	for _, j := range pending {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if j.GasRaw == "" || j.GasHash == "" || broken[j.Chain] {
+			continue
+		}
+		required := e.config.Confirmations[j.Chain]
+		if required < j.Confirmations {
+			required = j.Confirmations
+		}
+		if required == 0 {
+			continue
+		}
+		pool, ok := bound[j.Chain]
+		if !ok {
+			verified, vErr := e.verifiedPool(ctx, j.Chain)
+			if vErr != nil {
+				broken[j.Chain] = true
+				errs = append(errs, vErr)
+				continue
+			}
+			pool = verified
+			bound[j.Chain] = pool
+		}
+		state, rErr := checkReceipt(ctx, pool, j.Chain, j.GasHash, required)
+		if rErr != nil {
+			continue
+		}
+		switch state {
+		case receiptConfirmed:
+			j.GasConfirmed = true
+			j.Status = "gas_confirmed"
+			if j.isPreFundGas() {
+				j.Error = preFundGasPrefix + reasonPreFundedGasReady
+			} else {
+				j.Error = ""
+			}
+			if saveErr := e.saveJob(ctx, j); saveErr == nil {
+				reconciled++
+			}
+		case receiptReverted:
+			j.Status = "manual_review"
+			j.Error = "confirmed gas top-up reverted; automatic replacement/funding refused"
+			if saveErr := e.saveJob(ctx, j); saveErr == nil {
+				reconciled++
+			}
+		case receiptWaiting:
+			// Receipt is mined and awaiting confirmation depth: safe to clear
+			// the pre-broadcast blocker so subsequent nonces can proceed.
+			if strings.TrimPrefix(strings.TrimSpace(j.Error), preFundGasPrefix) == reasonGasBroadcastUnconfirmed {
+				j.Error = j.decorateError(reasonAwaitingReceipt)
+				if saveErr := e.saveJob(ctx, j); saveErr == nil {
+					reconciled++
+				}
+			}
+		}
+	}
+	return reconciled, errors.Join(errs...)
 }
 
 // DispatchGasTopUp creates (or skips if already reserved / funded) a
@@ -283,7 +424,8 @@ func (e *Executor) DispatchGasTopUp(ctx context.Context, entry PlanEntry) (bool,
 	if err != nil {
 		return false, atStep(StepGasPrice, err)
 	}
-	requiredBudget := transferGasBudgetForChain(entry.Chain, price, 0)
+	gasLimit := e.estimateSweepGasLimit(ctx, pool, &sweepJob{PlanEntry: entry, Destination: e.config.HotWalletEVM})
+	requiredBudget := sweepRequiredGasBudgetForChain(entry.Chain, price, gasLimit)
 	if requiredBudget.Cmp(budgetCap) > 0 {
 		return false, errGasQuoteExceedsBudget
 	}
@@ -305,12 +447,20 @@ func (e *Executor) DispatchGasTopUp(ctx context.Context, entry PlanEntry) (bool,
 		}
 		return false, err
 	}
+	job.preFundGas = true
 	if err := e.prepareAndBroadcastGasSequenced(ctx, pool, job, amount, price); err != nil {
-		if job.Status == "planned" && job.GasRaw == "" && job.GasHash == "" &&
-			job.SweepRaw == "" && job.SweepHash == "" {
-			e.deleteEmptyPlannedJob(ctx, job.ID)
+		if errors.Is(err, ErrGasPayerPending) {
+			if freed, recErr := e.ReconcilePendingGasTopUps(ctx, entry.Chain); recErr == nil && freed > 0 {
+				err = e.prepareAndBroadcastGasSequenced(ctx, pool, job, amount, price)
+			}
 		}
-		return false, err
+		if err != nil {
+			if job.Status == "planned" && job.GasRaw == "" && job.GasHash == "" &&
+				job.SweepRaw == "" && job.SweepHash == "" {
+				e.deleteEmptyPlannedJob(ctx, job.ID)
+			}
+			return false, err
+		}
 	}
 	return true, nil
 }

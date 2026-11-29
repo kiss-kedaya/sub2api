@@ -202,7 +202,9 @@ func TestAutoGasIntegrationWithLedgerAndSequencer(t *testing.T) {
 	mock.ExpectQuery(`SELECT id, gas_nonce, gas_amount, gas_raw_tx, error`).
 		WithArgs(ChainBSC, int64(77), hotAddr).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "gas_nonce", "gas_amount", "gas_raw_tx", "error"}))
-	// saveJob gas_pending before broadcast
+	// saveJob gas_pending (pre-broadcast blocker) + post-RPC-accept clear.
+	mock.ExpectExec(`UPDATE sweep_records SET`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -441,6 +443,8 @@ func TestAutoGasV3LockSignerCoordinationUnderSweepMu(t *testing.T) {
 	inFlightEntered := make(chan struct{})
 	releaseNonceRead := make(chan struct{})
 	var enteredOnce sync.Once
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseNonceRead) }) }
 	var broadcasts atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -484,6 +488,9 @@ func TestAutoGasV3LockSignerCoordinationUnderSweepMu(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
 	}))
 	defer srv.Close()
+	// LIFO: release runs BEFORE srv.Close() on every exit path so a failed test
+	// never leaves the HTTP handler blocked on releaseNonceRead.
+	defer release()
 
 	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
 	cfg := DefaultCryptoConfig()
@@ -534,16 +541,37 @@ func TestAutoGasV3LockSignerCoordinationUnderSweepMu(t *testing.T) {
 	mock.ExpectQuery(`SELECT id, gas_nonce, gas_amount, gas_raw_tx, error`).
 		WithArgs(ChainBSC, int64(99), hot.EVM).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "gas_nonce", "gas_amount", "gas_raw_tx", "error"}))
+	// Pre-broadcast blocking persist + post-RPC-accept clear.
+	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 
-	var wg sync.WaitGroup
-	wg.Add(1)
+	// Capture manual lease deadline before autoGas runs: autoGas MUST NOT extend it (CWE-613).
+	leaseBefore, leaseOK := v3Mgr.SignerLeaseDeadline()
+	require.True(t, leaseOK)
+	time.Sleep(15 * time.Millisecond)
+
+	workerDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(workerDone)
 		disp.processItem(t.Context(), autoGasItem{Chain: ChainBSC, Address: depositAddr, Token: testUSDTBSC, Decimals: 18})
 	}()
+	defer func() {
+		release()
+		<-workerDone
+	}()
 
-	<-inFlightEntered
+	select {
+	case <-inFlightEntered:
+	case <-workerDone:
+		t.Fatal("processItem exited before reaching eth_getTransactionCount")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for processItem to reach eth_getTransactionCount")
+	}
+
+	leaseDuring, leaseDuringOK := v3Mgr.SignerLeaseDeadline()
+	require.True(t, leaseDuringOK)
+	require.True(t, leaseDuring.Equal(leaseBefore),
+		"auto-gas deposit check must NEVER extend an operator's manual v3 signer lease (before=%v after=%v)", leaseBefore, leaseDuring)
 
 	// Subtest 1: Concurrent caller wanting LockSigner() under sweepMu MUST block
 	// until processItem finishes SignEVM and releases sweepMu.
@@ -568,9 +596,13 @@ func TestAutoGasV3LockSignerCoordinationUnderSweepMu(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"amount", "derivation_index"}).AddRow("5", int64(3)))
 	disp.processItem(t.Context(), autoGasItem{Chain: ChainBSC, Address: depositAddr, Token: testUSDTBSC, Decimals: 18})
 
-	close(releaseNonceRead)
-	wg.Wait()
-	<-lockDone
+	release()
+	<-workerDone
+	select {
+	case <-lockDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for LockSigner goroutine to complete")
+	}
 	require.Equal(t, int32(1), broadcasts.Load(), "in-flight auto-gas must sign and broadcast before LockSigner runs")
 
 	// Subtest 3: runScheduledSweep holds sweepMu across UnlockAutoSigner -> LockSigner,
@@ -605,6 +637,152 @@ func TestAutoGasV3LockSignerCoordinationUnderSweepMu(t *testing.T) {
 	lockedAfter, err := v3Mgr.SignerLocked(t.Context())
 	require.NoError(t, err)
 	require.True(t, lockedAfter, "runScheduledSweep must lock the v3 signer before releasing sweepMu")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestAutoGasRetriesWhenGasPayerAtCap verifies that when a deposit check hits
+// ErrGasPayerPending (all in-flight gas slots still unconfirmed), the
+// autoGasDispatcher retries with bounded backoff and dispatches once a slot
+// clears.
+func TestAutoGasRetriesWhenGasPayerAtCap(t *testing.T) {
+	hotKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	hotAddr := crypto.PubkeyToAddress(hotKey.PublicKey).Hex()
+	depositAddr := "0x0000000000000000000000000000000000000def"
+	destAddr := "0x2222222222222222222222222222222222222222"
+
+	var broadcasts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		param := func(i int) string {
+			if i >= len(req.Params) {
+				return ""
+			}
+			var s string
+			_ = json.Unmarshal(req.Params[i], &s)
+			return s
+		}
+		var res any
+		switch req.Method {
+		case "eth_chainId":
+			res = "0x38"
+		case "eth_gasPrice":
+			res = "0x3b9aca00"
+		case "eth_getBalance":
+			if strings.EqualFold(param(0), hotAddr) {
+				res = "0x8ac7230489e80000"
+			} else {
+				res = "0x0"
+			}
+		case "eth_getTransactionCount":
+			res = "0x5"
+		case "eth_sendRawTransaction":
+			broadcasts.Add(1)
+			raw := param(0)
+			var tx types.Transaction
+			_ = tx.UnmarshalBinary(common.FromHex(raw))
+			res = tx.Hash().Hex()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	}))
+	defer srv.Close()
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	db.SetMaxOpenConns(8)
+	t.Cleanup(func() { _ = db.Close() })
+
+	addrStore := &autoGasAddrStore{
+		assigns: map[string]*addresses.Assignment{
+			"evm|" + strings.ToLower(depositAddr): {ID: 1, UserID: 42, Family: addresses.FamilyEVM, Address: depositAddr, DerivationIndex: 3, Status: "active"},
+		},
+	}
+	addrSvc := addresses.NewService(addrStore, nil)
+
+	cfg := DefaultCryptoConfig()
+	cfg.Enabled = true
+	cfg.Chains = []string{ChainBSC}
+	cfg.HotWalletEVM = destAddr
+	cfg.SweepMinPerAddress = map[string]float64{ChainBSC: 3}
+	cfg.GasTopUp = map[string]float64{ChainBSC: 0.002}
+	cfg.Confirmations = map[string]int{ChainBSC: 3}
+
+	seq := sweeper.NewGasSequencer(1)
+	wlt := &autoGasTestWallet{hotAddr: hotAddr, hotKey: hotKey}
+	exec := sweeper.NewExecutor(db, map[string]*rpc.Pool{ChainBSC: pool}, wlt, sweeper.Config{
+		Confirmations:    map[string]uint64{ChainBSC: 3},
+		MinPerAddress:    map[string]float64{ChainBSC: 3},
+		GlobalThreshold:  1000,
+		GasTopUp:         cfg.GasTopUp,
+		HotWalletEVM:     destAddr,
+		SweepConcurrency: 4,
+		MaxInFlightGas:   1,
+	}, sweepTokenSpecs(), newBalanceReader(db, sweepDecimalsByAsset()), 0)
+	exec.SetGasSequencer(seq)
+
+	svc := &Service{
+		db:           db,
+		config:       cfg,
+		pools:        map[string]*rpc.Pool{ChainBSC: pool},
+		addresses:    addrSvc,
+		executor:     exec,
+		gasSequencer: seq,
+	}
+	disp := newAutoGasDispatcher(svc, 1)
+	disp.retryBaseDelay = 20 * time.Millisecond
+	disp.Start(t.Context())
+	defer disp.Stop()
+
+	// Attempt 1: cap (1) is full and reconciliation finds nothing confirmed -> deletes planned row and schedules retry.
+	mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT SUM\(d\.amount\)`).
+		WithArgs(ChainBSC, depositAddr, testUSDTBSC).
+		WillReturnRows(sqlmock.NewRows([]string{"amount", "derivation_index"}).AddRow("5", int64(3)))
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM sweep_records`).
+		WithArgs(ChainBSC, depositAddr).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`INSERT INTO sweep_records`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(81)))
+	mock.ExpectQuery(`SELECT id, gas_nonce, gas_amount, gas_raw_tx, error`).
+		WithArgs(ChainBSC, int64(81), hotAddr).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "gas_nonce", "gas_amount", "gas_raw_tx", "error"}).
+			AddRow(int64(1), "4", "135000000000000", "", "gas_prefund: awaiting canonical receipt and required confirmations"))
+	mock.ExpectQuery(`SELECT id, chain, from_address.*status='gas_pending'`).
+		WithArgs(ChainBSC).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "chain", "from_address", "to_address", "token", "raw_amount",
+			"token_decimals", "derivation_index", "status", "error", "job_version", "revision",
+			"confirmations_required", "gas_payer", "gas_amount", "gas_nonce", "gas_raw_tx",
+			"gas_tx_hash", "gas_confirmed", "sweep_nonce", "sweep_raw_tx", "sweep_tx_hash",
+		}))
+	mock.ExpectExec(`DELETE FROM sweep_records WHERE id=\$1`).
+		WithArgs(int64(81)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	// Attempt 2 (automatic retry after 20ms): slot cleared -> dispatches top-up!
+	mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT SUM\(d\.amount\)`).
+		WithArgs(ChainBSC, depositAddr, testUSDTBSC).
+		WillReturnRows(sqlmock.NewRows([]string{"amount", "derivation_index"}).AddRow("5", int64(3)))
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM sweep_records`).
+		WithArgs(ChainBSC, depositAddr).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`INSERT INTO sweep_records`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(82)))
+	mock.ExpectQuery(`SELECT id, gas_nonce, gas_amount, gas_raw_tx, error`).
+		WithArgs(ChainBSC, int64(82), hotAddr).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "gas_nonce", "gas_amount", "gas_raw_tx", "error"}))
+	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.True(t, disp.Enqueue(scanner.Transfer{Chain: ChainBSC, To: depositAddr, Token: testUSDTBSC}, 18, 42))
+	require.Eventually(t, func() bool {
+		return broadcasts.Load() == 1
+	}, 3*time.Second, 10*time.Millisecond, "autoGasDispatcher must retry deferred ErrGasPayerPending items")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

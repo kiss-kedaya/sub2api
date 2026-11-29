@@ -20,7 +20,10 @@ import (
 )
 
 var (
-	errGasPayerPending = errors.New("gas payer has an unresolved transaction; funding deferred")
+	// ErrGasPayerPending indicates the per-chain gas payer is at its in-flight
+	// cap or waiting on an unconfirmed/blocked earlier nonce.
+	ErrGasPayerPending = errors.New("gas payer has an unresolved transaction; funding deferred")
+	errGasPayerPending = ErrGasPayerPending
 	// errGasBudgetInsufficient marks a top-up the operator's native budget
 	// cannot cover right now. Waiting for a cheaper quote or a raised budget is
 	// not a failed payment, so the caller defers instead of spending an attempt.
@@ -70,7 +73,7 @@ func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, 
 	if err != nil {
 		return atStep(StepBalanceRead, err)
 	}
-	required := new(big.Int).Add(amount, new(big.Int).Mul(feeCap, big.NewInt(21000)))
+	required := new(big.Int).Add(amount, payerNativeTransferFeeForChain(j.Chain, feeCap))
 	if balance.Cmp(required) < 0 {
 		slog.Warn("[cryptopay] gas wallet cannot cover the top-up",
 			"job_id", j.ID, "chain", j.Chain,
@@ -128,7 +131,7 @@ func (e *Executor) estimateSweepGasLimit(ctx context.Context, pool *rpc.Pool, j 
 	return buffered
 }
 
-func (e *Executor) prepareSweep(ctx context.Context, pool *rpc.Pool, j *sweepJob, price *big.Int) error {
+func (e *Executor) prepareSweepWithGasLimit(ctx context.Context, pool *rpc.Pool, j *sweepJob, price *big.Int, gasLimit uint64) error {
 	if e.wallet == nil {
 		return atStep(StepValidate, fmt.Errorf("wallet is not initialized"))
 	}
@@ -136,10 +139,9 @@ func (e *Executor) prepareSweep(ctx context.Context, pool *rpc.Pool, j *sweepJob
 	if err != nil {
 		return atStep(StepNonce, err)
 	}
-	// A native coin sweep is a plain value transfer: intrinsic gas only, no
-	// calldata. An ERC-20 sweep uses eth_estimateGas with a 1.25x buffer and
-	// chain-aware floor/ceiling, falling back cleanly if estimation fails.
-	gasLimit := e.estimateSweepGasLimit(ctx, pool, j)
+	if gasLimit == 0 {
+		gasLimit = e.estimateSweepGasLimit(ctx, pool, j)
+	}
 	feeCap := gasFeeCapWithHeadroom(price)
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: j.DerivationIndex, Kind: "sweep",
 		ChainID: ChainIDs[j.Chain], Token: j.Token, To: j.Destination, Amount: j.RawAmount.String(),
@@ -154,6 +156,7 @@ func (e *Executor) prepareSweep(ctx context.Context, pool *rpc.Pool, j *sweepJob
 	}
 	j.SweepNonce, j.SweepRaw, j.SweepHash = strconv.FormatUint(nonce, 10), raw, hash
 	j.Status, j.Error = "sweep_pending", ""
+	j.preFundGas = false
 	return e.saveJob(ctx, j)
 }
 
@@ -650,7 +653,7 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 	}
 	if err != nil {
 		err = atStep(step, err)
-		j.Error = rpc.SafeError(err)
+		j.Error = j.decorateError(rpc.SafeError(err))
 		// A timeout is persisted as an observation, never as a status change:
 		// saveJob only bumps the revision here, so a transport failure cannot
 		// move the job to failed by itself.
@@ -671,14 +674,20 @@ func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas 
 		return false, e.saveJob(ctx, j)
 	}
 	if state != receiptConfirmed {
-		j.Error = reasonAwaitingReceipt
+		j.Error = j.decorateError(reasonAwaitingReceipt)
 		return false, e.saveJob(ctx, j)
 	}
-	j.Error = ""
 	if gas {
 		j.GasConfirmed, j.Status = true, "gas_confirmed"
+		if j.isPreFundGas() {
+			j.Error = preFundGasPrefix + reasonPreFundedGasReady
+		} else {
+			j.Error = ""
+		}
 	} else {
 		j.Status = "swept"
+		j.Error = ""
+		j.preFundGas = false
 	}
 	if err := e.saveJob(ctx, j); err != nil {
 		return false, err

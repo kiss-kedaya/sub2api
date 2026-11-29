@@ -83,6 +83,9 @@ func (e *Executor) refreshUnderpricedSweep(ctx context.Context, pool *rpc.Pool, 
 	// the higher fee has to fit too. Signing bytes it cannot fund would replace
 	// one unmineable transaction with another.
 	needed := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
+	if l1 := opStackL1FeeReserve(j.Chain); l1.Sign() > 0 {
+		needed.Add(needed, l1)
+	}
 	if e.isNativeSweep(j.Chain, j.Token) {
 		needed.Add(needed, j.RawAmount)
 	}

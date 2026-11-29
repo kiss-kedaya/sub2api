@@ -789,6 +789,11 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 func (s *Service) maintenance(ctx context.Context) {
 	poolTicker := time.NewTicker(10 * time.Minute)
 	defer poolTicker.Stop()
+	// Reconcile pending gas top-up receipts independently of SweepAuto so
+	// gas-payer capacity is released once top-ups confirm even when scheduled
+	// sweeps are disabled.
+	gasReconcileTicker := time.NewTicker(time.Minute)
+	defer gasReconcileTicker.Stop()
 	// Sweeps move money: check rarely and only on the hour, so a fork that
 	// enables it never sees more than one automatic run per sweep cycle.
 	sweepTicker := time.NewTicker(time.Hour)
@@ -797,6 +802,8 @@ func (s *Service) maintenance(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-gasReconcileTicker.C:
+			s.reconcilePendingGasTopUps(ctx)
 		case <-poolTicker.C:
 			if err := s.addresses.EnsurePool(ctx); err != nil {
 				slog.Warn("[cryptopay] pool top-up failed", "error", err)
@@ -807,6 +814,7 @@ func (s *Service) maintenance(ctx context.Context) {
 			// manual run's rollback is just as real, and this is the only place
 			// that would notice it.
 			s.auditRecentSweeps(ctx)
+			s.reconcilePendingGasTopUps(ctx)
 			if !s.Config().SweepAuto {
 				continue
 			}
@@ -870,6 +878,26 @@ func (s *Service) auditRecentSweeps(ctx context.Context) {
 	if rolledBack > 0 {
 		slog.Error("[cryptopay] swept audit found rolled back jobs", "audited", audited,
 			"rolled_back", rolledBack)
+	}
+}
+
+func (s *Service) reconcilePendingGasTopUps(ctx context.Context) {
+	s.mu.RLock()
+	exec := s.executor
+	s.mu.RUnlock()
+	if exec == nil {
+		return
+	}
+	recCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	reconciled, err := exec.ReconcilePendingGasTopUps(recCtx, "")
+	if err != nil {
+		slog.Warn("[cryptopay] pending gas top-up reconciliation incomplete",
+			"reconciled", reconciled, "error", rpc.SafeError(err))
+		return
+	}
+	if reconciled > 0 {
+		slog.Info("[cryptopay] reconciled pending gas top-ups", "reconciled", reconciled)
 	}
 }
 
@@ -1049,7 +1077,7 @@ func (s *Service) HotWalletStatuses(ctx context.Context) ([]HotWalletStatus, err
 			continue
 		}
 		st.RPCReady = true
-		st.Enough = raw.Cmp(sweeper.GasWalletRequirement(price)) >= 0
+		st.Enough = raw.Cmp(sweeper.GasWalletRequirementForChain(chain, price)) >= 0
 		out = append(out, st)
 	}
 	return out, nil

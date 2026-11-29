@@ -170,6 +170,27 @@ describe('CryptoView per-chain gas_topup, auto_gas_on_deposit, sweep_concurrency
     )
   })
 
+  it('submits explicit zero when clearing a per-chain gas_topup input so defaults are not restored', async () => {
+    const wrapper = await render()
+    await openTab(wrapper, 'admin.crypto.tabConfig')
+
+    await wrapper.get('[data-testid="crypto-gas-topup-bsc"]').setValue('')
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.put).not.toHaveBeenCalled()
+    expect(wrapper.find('#crypto-security-code').exists()).toBe(true)
+    expect(wrapper.text()).toContain('admin.crypto.gasTopup')
+
+    await verify(wrapper, '123456')
+    expect(mocks.put).toHaveBeenCalledOnce()
+    expect(mocks.put).toHaveBeenCalledWith(
+      '/admin/crypto/config',
+      { gas_topup: { bsc: 0, ethereum: 0.008 } },
+      expect.objectContaining({ headers: { 'X-Crypto-Grant': grantCredential } })
+    )
+  })
+
   it('requires 2FA verification to toggle auto_gas_on_deposit and change sweep_concurrency', async () => {
     const wrapper = await render()
     await openTab(wrapper, 'admin.crypto.tabConfig')

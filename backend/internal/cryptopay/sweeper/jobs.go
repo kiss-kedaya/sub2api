@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
@@ -118,6 +119,43 @@ type sweepJob struct {
 	// it already broadcast GasRaw under the chain lock so settle skips a
 	// redundant immediate eth_sendRawTransaction.
 	gasJustBroadcast bool
+	// preFundGas marks a job created by deposit-triggered auto-gas pre-funding
+	// (persisted via preFundGasPrefix on Error while SweepRaw is empty) so
+	// scheduled sweeps reconcile gas receipts without bypassing GlobalThreshold.
+	preFundGas bool
+}
+
+func (j *sweepJob) isPreFundGas() bool {
+	return j != nil && (j.preFundGas || strings.HasPrefix(strings.TrimSpace(j.Error), preFundGasPrefix))
+}
+
+func (j *sweepJob) decorateError(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	if j.isPreFundGas() && j.SweepRaw == "" && j.SweepHash == "" && j.Status != "swept" && j.Status != "failed" {
+		if trimmed == "" {
+			if j.GasConfirmed {
+				return preFundGasPrefix + reasonPreFundedGasReady
+			}
+			return preFundGasPrefix + reasonAwaitingReceipt
+		}
+		if !strings.HasPrefix(trimmed, preFundGasPrefix) {
+			return preFundGasPrefix + trimmed
+		}
+	}
+	return trimmed
+}
+
+func (j *sweepJob) promoteFromPreFund() {
+	if j == nil {
+		return
+	}
+	j.preFundGas = false
+	trimmed := strings.TrimPrefix(strings.TrimSpace(j.Error), preFundGasPrefix)
+	if trimmed == reasonPreFundedGasReady || trimmed == reasonAwaitingReceipt {
+		j.Error = ""
+		return
+	}
+	j.Error = trimmed
 }
 
 func (j *sweepJob) outcome() SweepEntry {
@@ -177,6 +215,7 @@ func (e *Executor) loadUnfinished(ctx context.Context) ([]*sweepJob, error) {
 				return nil, fmt.Errorf("invalid immutable amount for sweep job %d", j.ID)
 			}
 		}
+		j.preFundGas = strings.HasPrefix(strings.TrimSpace(j.Error), preFundGasPrefix)
 		jobs = append(jobs, j)
 	}
 	return jobs, rows.Err()

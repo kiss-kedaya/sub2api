@@ -69,6 +69,21 @@ func opStackL1FeeReserve(chain string) *big.Int {
 	}
 }
 
+// payerNativeTransferFeeForChain computes the gas wallet's worst-case native
+// transfer fee (21,000 gas at feeCap) plus any OP-Stack L1 security fee
+// charged on plain native transfers (e.g. Base, XLayer). Chains without a
+// separate L1 security fee keep the execution-only calculation.
+func payerNativeTransferFeeForChain(chain string, feeCap *big.Int) *big.Int {
+	fee := new(big.Int)
+	if feeCap != nil && feeCap.Sign() > 0 {
+		fee.Mul(feeCap, big.NewInt(21000))
+	}
+	if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+		fee.Add(fee, l1)
+	}
+	return fee
+}
+
 // transferGasBudgetForChain computes the buffered native-coin gas budget for a
 // token transfer on chain, accounting for Arbitrum L1-in-L2 gas units and
 // OP-Stack L1 data fees.
@@ -87,15 +102,39 @@ func transferGasBudgetForChain(chain string, gasPrice *big.Int, gasLimit uint64)
 	return budget
 }
 
+// sweepRequiredGasBudgetForChain returns the native balance a child address
+// must hold before signing a sweep with gasLimit at gasFeeCapWithHeadroom(gasPrice).
+// It covers at least both the chain's baseline buffered transfer budget and the
+// exact worst-case signed cost (gasLimit * feeCap + L1 reserve) so the node
+// never rejects the broadcast for insufficient funds.
+func sweepRequiredGasBudgetForChain(chain string, gasPrice *big.Int, gasLimit uint64) *big.Int {
+	budget := transferGasBudgetForChain(chain, gasPrice, 0)
+	if gasPrice == nil || gasPrice.Sign() <= 0 {
+		return budget
+	}
+	if gasLimit == 0 {
+		gasLimit = defaultTransferGasLimitForChain(chain)
+	}
+	feeCap := gasFeeCapWithHeadroom(gasPrice)
+	signedMax := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
+	if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+		signedMax.Add(signedMax, l1)
+	}
+	if signedMax.Cmp(budget) > 0 {
+		return signedMax
+	}
+	return budget
+}
+
 // GasWalletRequirementForChain estimates one unfunded child's buffered token fee
 // (including L2/L1 data fee reserves) plus the gas wallet's own native transfer
-// fee (with EIP-1559 fee headroom).
+// fee (with EIP-1559 fee headroom and OP-Stack L1 security fee where applicable).
 func GasWalletRequirementForChain(chain string, gasPrice *big.Int) *big.Int {
 	child := transferGasBudgetForChain(chain, gasPrice, 0)
 	if gasPrice == nil || gasPrice.Sign() <= 0 {
 		return child
 	}
-	payerFee := new(big.Int).Mul(gasFeeCapWithHeadroom(gasPrice), big.NewInt(21000))
+	payerFee := payerNativeTransferFeeForChain(chain, gasFeeCapWithHeadroom(gasPrice))
 	return new(big.Int).Add(child, payerFee)
 }
 

@@ -300,6 +300,9 @@ func TestExecutorSameChainMultiAddressParallelWithGasSequencerRace(t *testing.T)
 			mSeq.ExpectQuery("SELECT id, gas_nonce, gas_amount, gas_raw_tx, error").
 				WithArgs("bsc", sqlmock.AnyArg(), hotAddr).
 				WillReturnRows(inFlightRows)
+			// Pre-broadcast blocking persist + post-RPC-accept clear.
+			mSeq.ExpectExec("UPDATE sweep_records SET").
+				WillReturnResult(sqlmock.NewResult(0, 1))
 			mSeq.ExpectExec("UPDATE sweep_records SET").
 				WillReturnResult(sqlmock.NewResult(0, 1))
 		} else {
@@ -482,6 +485,8 @@ func TestGasSequencerTransientBroadcastFailureBlocksNextNonce(t *testing.T) {
 		WithArgs("bsc", int64(2), hotAddr).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "gas_nonce", "gas_amount", "gas_raw_tx", "error"}).
 			AddRow(int64(1), j1.GasNonce, j1.GasAmount, j1.GasRaw, reasonAwaitingReceipt))
+	// Pre-broadcast blocking persist + post-RPC-accept clear.
+	m.ExpectExec("UPDATE sweep_records SET").WillReturnResult(sqlmock.NewResult(0, 1))
 	m.ExpectExec("UPDATE sweep_records SET").WillReturnResult(sqlmock.NewResult(0, 1))
 
 	err = e.prepareAndBroadcastGasSequenced(t.Context(), pool, j2, big.NewInt(1_000_000_000_000_000), big.NewInt(1_000_000_000))

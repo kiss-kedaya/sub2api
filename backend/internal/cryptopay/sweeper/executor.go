@@ -291,7 +291,18 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 	if e.config.SweepConcurrency > 1 && !dryRun {
 		return e.runConcurrent(ctx, summary, jobs, runErrors)
 	}
+	var preFundDeferred []*sweepJob
 	for _, job := range jobs {
+		if job.isPreFundGas() && job.SweepRaw == "" && job.SweepHash == "" {
+			if e.config.GlobalThreshold > 0 {
+				// Reconcile or promote after BuildPlan confirms whether the
+				// scheduled GlobalThreshold is met. Already-signed sweeps
+				// (SweepRaw != "") never take this path.
+				preFundDeferred = append(preFundDeferred, job)
+				continue
+			}
+			job.promoteFromPreFund()
+		}
 		key := addressKey(job.Chain, job.Address)
 		seen[key+"|"+strings.ToLower(job.Token)] = true
 		before := markOf(job)
@@ -325,9 +336,58 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 			storageFailures = 0
 		}
 	}
-	plan, err := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains).BuildPlan(ctx)
-	if err != nil {
-		return summary, joinErrors(runErrors, err)
+	plan, planErr := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains).BuildPlan(ctx)
+	plannedPairs := make(map[string]bool)
+	if planErr == nil && plan != nil {
+		for _, entry := range plan.Entries {
+			plannedPairs[addressKey(entry.Chain, entry.Address)+"|"+strings.ToLower(entry.Token)] = true
+		}
+	}
+	for _, job := range preFundDeferred {
+		key := addressKey(job.Chain, job.Address)
+		pair := key + "|" + strings.ToLower(job.Token)
+		seen[pair] = true
+		before := markOf(job)
+		var (
+			out       SweepEntry
+			skipped   bool
+			resumeErr error
+		)
+		if planErr == nil && plannedPairs[pair] {
+			job.promoteFromPreFund()
+			out, resumeErr = e.resume(ctx, job)
+		} else {
+			out, skipped, resumeErr = e.reconcilePreFundedGas(ctx, job)
+		}
+		if !skipped {
+			if out.Status != "swept" && out.Status != "gas_confirmed" {
+				blocked[key] = true
+			}
+			summary.add(out)
+			if !hasStorageFailure(resumeErr) && before.advancedTo(markOf(job)) {
+				summary.Advanced++
+			}
+		}
+		if resumeErr != nil {
+			runErrors = joinErrors(runErrors, resumeErr)
+			var storage *persistenceError
+			if errors.As(resumeErr, &storage) {
+				storageFailures++
+				if storageFailures >= maxConsecutiveStorageFailures {
+					return summary, joinErrors(runErrors, planErr)
+				}
+				continue
+			}
+			storageFailures = 0
+			if ctx.Err() != nil {
+				return summary, joinErrors(runErrors, planErr)
+			}
+		} else {
+			storageFailures = 0
+		}
+	}
+	if planErr != nil {
+		return summary, joinErrors(runErrors, planErr)
 	}
 	summary.Planned = len(plan.Entries)
 	for _, entry := range plan.Entries {
@@ -381,16 +441,25 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 }
 
 type sweepWorkItem struct {
-	job   *sweepJob
-	entry *PlanEntry
+	job              *sweepJob
+	entry            *PlanEntry
+	reconcileGasOnly bool
 }
 
 func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*sweepJob, runErrors error) (*Summary, error) {
 	plan, err := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains).BuildPlan(ctx)
 	if err != nil {
-		return summary, joinErrors(runErrors, err)
+		// Still resume all unfinished jobs even if planning failed, then return
+		// the planning error alongside the resume results.
+		runErrors = joinErrors(runErrors, err)
+		plan = &Plan{}
 	}
 	summary.Planned = len(plan.Entries)
+
+	plannedPairs := make(map[string]bool, len(plan.Entries))
+	for _, entry := range plan.Entries {
+		plannedPairs[addressKey(entry.Chain, entry.Address)+"|"+strings.ToLower(entry.Token)] = true
+	}
 
 	seen := make(map[string]bool)
 	chainLanes := make(map[string]map[string][]sweepWorkItem)
@@ -411,6 +480,13 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 	for _, job := range jobs {
 		pair := addressKey(job.Chain, job.Address) + "|" + strings.ToLower(job.Token)
 		seen[pair] = true
+		if job.isPreFundGas() && job.SweepRaw == "" && job.SweepHash == "" {
+			if e.config.GlobalThreshold > 0 && !plannedPairs[pair] {
+				addItem(job.Chain, job.Address, sweepWorkItem{job: job, reconcileGasOnly: true})
+				continue
+			}
+			job.promoteFromPreFund()
+		}
 		addItem(job.Chain, job.Address, sweepWorkItem{job: job})
 	}
 	for i := range plan.Entries {
@@ -503,6 +579,17 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 							}
 							if item.job != nil {
 								before := markOf(item.job)
+								if item.reconcileGasOnly {
+									out, skipped, recErr := e.reconcilePreFundedGas(runCtx, item.job)
+									if !skipped {
+										if out.Status != "swept" && out.Status != "gas_confirmed" {
+											addrBlocked = true
+										}
+										adv := !hasStorageFailure(recErr) && before.advancedTo(markOf(item.job))
+										recordOutcome(out, recErr, adv)
+									}
+									continue
+								}
 								out, resumeErr := e.resume(runCtx, item.job)
 								if out.Status != "swept" {
 									addrBlocked = true
@@ -664,6 +751,101 @@ func (e *Executor) verifiedPool(ctx context.Context, chain string) (*rpc.Pool, e
 		e.boundMu.Unlock()
 	}
 	return verified, nil
+}
+
+// reconcilePreFundedGas settles a deposit-triggered gas top-up job without
+// signing or broadcasting a token sweep when the scheduled GlobalThreshold is
+// not met. Confirmed pre-funded jobs are skipped cleanly until promoted by a
+// threshold-meeting plan or an explicit manual sweep.
+func (e *Executor) reconcilePreFundedGas(ctx context.Context, job *sweepJob) (SweepEntry, bool, error) {
+	if job.GasConfirmed {
+		return SweepEntry{}, true, nil
+	}
+	if job.Status == "manual_review" {
+		return job.outcome(), false, nil
+	}
+	if job.GasRaw == "" || job.GasHash == "" {
+		job.Status = "failed"
+		job.Error = "stale pending released: empty pre-funded gas job"
+		if _, err := e.queries().ExecContext(ctx, `UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW() WHERE id=$1`, job.ID, job.Error); err != nil {
+			out, perr := pendingError(job, atStep(StepPersist, err))
+			return out, false, perr
+		}
+		out := job.outcome()
+		out.Status = "failed"
+		out.Error = job.Error
+		return out, false, nil
+	}
+	if e.pools[job.Chain] == nil {
+		out, err := e.jobError(ctx, job, atStep(StepValidate, fmt.Errorf("unfinished job %d needs an RPC pool for %s", job.ID, job.Chain)))
+		return out, false, err
+	}
+	pool, err := e.verifiedPool(ctx, job.Chain)
+	if err != nil {
+		if ctx.Err() == nil {
+			err = errChainUnverified
+		}
+		out, jerr := e.jobError(ctx, job, atStep(StepValidate, err))
+		return out, false, jerr
+	}
+	required := e.config.Confirmations[job.Chain]
+	if required == 0 {
+		_, observeErr := e.checkReceipt(ctx, pool, job.Chain, job.GasHash, 0)
+		out, jerr := e.jobError(ctx, job, atStep(StepValidate, joinErrors(fmt.Errorf("confirmation depth is not configured for %s", job.Chain), observeErr)))
+		return out, false, jerr
+	}
+	if required < job.Confirmations {
+		required = job.Confirmations
+	} else if required > job.Confirmations {
+		job.Confirmations = required
+		if err := e.saveJob(ctx, job); err != nil {
+			out, perr := pendingError(job, err)
+			return out, false, perr
+		}
+	}
+	beforeHash := job.GasHash
+	if err := e.refreshStuckGas(ctx, pool, job); err != nil {
+		if errors.Is(err, errGasQuoteExceedsBudget) || errors.Is(err, errGasPayerUnderfunded) {
+			out, derr := e.deferJob(ctx, job, atStep(StepGasFund, err))
+			return out, false, derr
+		}
+		out, perr := pendingError(job, atStep(StepSign, err))
+		return out, false, perr
+	}
+	if job.Status == "planned" && job.GasRaw == "" {
+		// Superseded before sweep threshold: release as failed rather than
+		// leaving an unsigned planned row that would bypass GlobalThreshold.
+		job.Status = "failed"
+		job.Error = "stale pending released: pre-funded gas top-up superseded before sweep threshold"
+		if _, err := e.queries().ExecContext(ctx, `UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW() WHERE id=$1`, job.ID, job.Error); err != nil {
+			out, perr := pendingError(job, atStep(StepPersist, err))
+			return out, false, perr
+		}
+		out := job.outcome()
+		out.Status = "failed"
+		out.Error = job.Error
+		return out, false, nil
+	}
+	if job.Status == "gas_pending" && job.GasHash == beforeHash {
+		released, err := e.releaseStaleTransaction(ctx, pool, job, true, true)
+		if err != nil {
+			out, perr := pendingError(job, atStep(StepReceipt, err))
+			return out, false, perr
+		}
+		if released {
+			return job.outcome(), false, nil
+		}
+	}
+	confirmed, err := e.settle(ctx, pool, job, true, required)
+	if err != nil {
+		out, perr := pendingError(job, atStep(StepReceipt, err))
+		return out, false, perr
+	}
+	out := job.outcome()
+	if confirmed {
+		out.Status = "gas_confirmed"
+	}
+	return out, false, nil
 }
 
 func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error) {
@@ -869,7 +1051,8 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 			"error", err.Error())
 		return e.deferJob(ctx, job, atStep(StepGasFund, err))
 	}
-	requiredBudget := transferGasBudgetForChain(job.Chain, price, 0)
+	gasLimit := e.estimateSweepGasLimit(ctx, pool, job)
+	requiredBudget := sweepRequiredGasBudgetForChain(job.Chain, price, gasLimit)
 	if requiredBudget.Cmp(cap) > 0 {
 		slog.Warn("[cryptopay] sweep deferred: gas quote above the configured budget",
 			"job_id", job.ID, "chain", job.Chain)
@@ -936,7 +1119,7 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 			return e.jobError(ctx, job, atStep(StepBalanceRead, err))
 		}
 	}
-	if err := e.prepareSweep(ctx, pool, job, price); err != nil {
+	if err := e.prepareSweepWithGasLimit(ctx, pool, job, price, gasLimit); err != nil {
 		return e.jobError(ctx, job, atStep(StepSign, err))
 	}
 	return e.finishSweep(ctx, pool, job, required)
@@ -1011,11 +1194,15 @@ func (e *Executor) jobError(ctx context.Context, job *sweepJob, cause error) (Sw
 // how long the job has been stuck) and no status change. It is diagnostics only;
 // when the write fails or the row has moved on, nothing about the payment changes.
 func (e *Executor) recordFailureReason(ctx context.Context, job *sweepJob, cause error) {
+	preserveFeeTrigger := isFeeRejectionError(job.Error)
 	reason := rpc.SafeError(cause)
 	if step := stepOf(cause); step != "" {
 		reason = step + ": " + reason
 	}
-	reason = rpc.SafeRecordedError(reason)
+	if preserveFeeTrigger && !isFeeRejectionError(reason) {
+		reason = feeBumpDeferredPrefix + reason
+	}
+	reason = rpc.SafeRecordedError(job.decorateError(reason))
 	if reason == job.Error {
 		return
 	}
@@ -1036,7 +1223,12 @@ func (e *Executor) recordFailureReason(ctx context.Context, job *sweepJob, cause
 // that was never wrong. Only the readable reason is updated; the durable
 // transaction state is left exactly as it was.
 func (e *Executor) deferJob(ctx context.Context, job *sweepJob, cause error) (SweepEntry, error) {
-	job.Error = rpc.SafeError(cause)
+	preserveFeeTrigger := isFeeRejectionError(job.Error)
+	reason := rpc.SafeError(cause)
+	if preserveFeeTrigger && !isFeeRejectionError(reason) {
+		reason = feeBumpDeferredPrefix + reason
+	}
+	job.Error = rpc.SafeRecordedError(job.decorateError(reason))
 	if _, err := e.queries().ExecContext(ctx, `UPDATE sweep_records SET error=$2, updated_at=NOW()
 		WHERE id=$1 AND job_version=1 AND revision=$3`, job.ID, job.Error, job.Revision); err != nil {
 		// The reason is diagnostics; the payment state is untouched either way.
