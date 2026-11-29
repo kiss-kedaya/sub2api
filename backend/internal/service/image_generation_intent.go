@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 
@@ -295,12 +296,19 @@ func openAIJSONInputContainsImageGenTool(input gjson.Result) bool {
 }
 
 func openAIRequestBodyHasImageGenerationDeclaration(body []byte) bool {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 {
 		return false
 	}
-	return openAIJSONToolsContainImageGeneration(gjson.GetBytes(body, "tools")) ||
-		openAIJSONInputContainsImageGenTool(gjson.GetBytes(body, "input")) ||
-		openAIJSONToolChoiceSelectsImageGeneration(gjson.GetBytes(body, "tool_choice"))
+	if !bytes.Contains(body, []byte("image_gen")) && !bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
+	if !gjson.ValidBytes(body) {
+		return false
+	}
+	view := jsonView(body)
+	return openAIJSONToolsContainImageGeneration(gjson.Get(view, "tools")) ||
+		openAIJSONInputContainsImageGenTool(gjson.Get(view, "input")) ||
+		openAIJSONToolChoiceSelectsImageGeneration(gjson.Get(view, "tool_choice"))
 }
 
 func openAIRequestBodyImageGenerationToolNeedsNormalization(c *gin.Context, body []byte) bool {

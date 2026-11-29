@@ -50,17 +50,20 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	inForwardHTTPStream := false
 	estimatedInputTokens := 0
 	hasEstimatedInputTokens := false
-	ctx, releaseForwardSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
-		if inForwardHTTPStream && !hasEstimatedInputTokens && len(body) > 0 {
-			estimatedInputTokens, _ = estimateIncompleteResponsesInput(body)
-			hasEstimatedInputTokens = true
-		}
+	clearForwardOwnedBodies := func() {
 		body = nil
 		canonicalImageIntentBody = nil
 		originalBody = nil
 		requestView = openAIRequestView{}
 		reqBody = nil
 		lineageEntryBody = nil
+	}
+	ctx, releaseForwardSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
+		if inForwardHTTPStream && !hasEstimatedInputTokens && len(body) > 0 {
+			estimatedInputTokens, _ = estimateIncompleteResponsesInput(body)
+			hasEstimatedInputTokens = true
+		}
+		clearForwardOwnedBodies()
 	})
 	defer releaseForwardSvc()
 
@@ -86,7 +89,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		copilotTop := RequestBodyTop(c, body)
 		model := strings.TrimSpace(copilotTop.Get("model").String())
 		stream := copilotTop.Get("stream").Bool()
-		result, err := s.forwardOpenAIPassthrough(ctx, c, account, body, body, model, false, nil, stream, startTime)
+		delegateBody := body
+		clearForwardOwnedBodies()
+		result, err := s.forwardOpenAIPassthrough(ctx, c, account, delegateBody, delegateBody, model, false, nil, stream, startTime)
 		if result != nil {
 			SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
 			result.UpstreamEndpoint = "/v1/responses"
@@ -225,7 +230,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	originalModel := reqModel
 
 	if account.Platform == PlatformGrok {
-		return s.forwardGrokResponses(ctx, c, account, body, originalModel, reqStream, startTime)
+		delegateBody := body
+		clearForwardOwnedBodies()
+		return s.forwardGrokResponses(ctx, c, account, delegateBody, originalModel, reqStream, startTime)
 	}
 
 	// CN 供应商 anthropic 协议账号：/v1/responses 入站是交叉协议组合
@@ -239,7 +246,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			writeResponsesError(c, http.StatusBadRequest, crossProtocolDisabledCode, crossProtocolDisabledMessage)
 			return nil, CrossProtocolConversionError{}
 		}
-		return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, reqModel)
+		delegateBody := body
+		clearForwardOwnedBodies()
+		return s.forwardResponsesViaNativeAnthropic(ctx, c, account, delegateBody, reqModel)
 	}
 	if account.IsCommandCode() {
 		switch commandCodeResponsesProtocol(reqModel) {
@@ -248,9 +257,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				writeResponsesError(c, http.StatusBadRequest, crossProtocolDisabledCode, crossProtocolDisabledMessage)
 				return nil, CrossProtocolConversionError{}
 			}
-			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, reqModel)
+			delegateBody := body
+			clearForwardOwnedBodies()
+			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, delegateBody, reqModel)
 		case APIProtocolChatCompletions:
-			return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body)
+			delegateBody := body
+			clearForwardOwnedBodies()
+			return s.forwardResponsesViaRawChatCompletions(ctx, c, account, delegateBody)
 		}
 	}
 	if account.IsOpenAIApiKey() {
@@ -272,7 +285,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 
 	if shouldPreemptivelyConvertInboundResponsesToChat(account) {
-		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body)
+		delegateBody := body
+		clearForwardOwnedBodies()
+		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, delegateBody)
 	}
 	if account.IsOpenAI() && (account.IsOpenAIApiKey() || account.IsOpenAIOAuthLike()) {
 		normalizedReasoningBody, reasoningChanged, reasoningErr := normalizeOpenAIResponsesReasoningContentReplayCtx(c, body)
@@ -355,12 +370,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		reasoningEffort := extractOpenAIReasoningEffortFromBody(c, body, mappedModel)
 		// 国产模型默认 effort 补充：也要用 mappedModel 判定是否是 passback-required 上游。
 		reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, mappedModel)
+		delegateBody := originalBody
+		delegateCanonicalBody := canonicalImageIntentBody
+		clearForwardOwnedBodies()
 		return s.forwardOpenAIPassthrough(
 			ctx,
 			c,
 			account,
-			originalBody,
-			canonicalImageIntentBody,
+			delegateBody,
+			delegateCanonicalBody,
 			reqModel,
 			attemptImageIntentInvalidated,
 			reasoningEffort,
@@ -893,6 +911,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if err != nil {
 			return nil, err
 		}
+		originalBody = nil
+		EvictStaleBodyTopSlots(c, body)
+		var forwardBody []byte
+		wsCtx, releaseWSForward := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
+			wsReqBody = nil
+			forwardBody = nil
+		})
+		defer releaseWSForward()
 		_, hasPreviousResponseID := wsReqBody["previous_response_id"]
 		logOpenAIWSModeDebug(
 			"forward_start account_id=%d account_type=%s model=%s stream=%v has_previous_response_id=%v",
@@ -991,7 +1017,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	wsRetryLoop:
 		for attempt := 1; attempt <= maxAttempts; attempt++ {
 			wsAttempts = attempt
-			forwardBody := body
+			forwardBody = body
 			if wsRetryBodyDirty {
 				// Recovery callbacks update wsReqBody in place. Re-encode only retry
 				// attempts so the first, overwhelmingly common request keeps the raw
@@ -1003,7 +1029,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 			}
 			wsResult, wsErr = s.forwardOpenAIWSV2(
-				ctx,
+				wsCtx,
 				c,
 				account,
 				wsReqBody,
@@ -1150,6 +1176,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return nil, wsErr
 	}
 
+	// Non-passthrough HTTP path no longer needs the pre-transform originalBody
+	// or the decoded map before waiting for upstream TTFB (the rare
+	// invalid_encrypted_content retry re-decodes lazily via ensureReqBody).
+	originalBody = nil
+	reqBody = nil
+
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(c, body, upstreamModel, billingModel, originalModel)
 	// 国产模型默认 effort 补充：此处 reqModel 已被 mapping 重写为 billingModel。
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
@@ -1213,6 +1245,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		// Send request
+		reqBody = nil
+		EvictStaleBodyTopSlots(c, body)
 		upstreamStart := time.Now()
 		resp, err := s.doOpenAIUpstreamWithHeaderCancel(clientCtx, upstreamReq, proxyURL, account)
 		releaseUpstreamRequestPayload(upstreamReq, resp)
@@ -1321,6 +1355,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					if err != nil {
 						return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
 					}
+					requestView = newOpenAIRequestView(body)
+					reqBody = nil
 					if len(invalidDigests) > 0 {
 						if lineageSessionHash == "" {
 							lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
@@ -1368,7 +1404,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					account.Name, resp.StatusCode,
 				)
 				SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
-				return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body)
+				delegateBody := body
+				clearForwardOwnedBodies()
+				return s.forwardResponsesViaRawChatCompletions(ctx, c, account, delegateBody)
 			}
 			if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 				upstreamDetail := ""

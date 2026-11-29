@@ -148,7 +148,7 @@ func deleteJSONPathBytes(body []byte, path string) ([]byte, bool) {
 // 注入关闭时它是客户端的缓存意图，两种情形都没有删它的理由。
 // 4 块上限属于上游硬约束，由 enforceCacheControlLimit 在各条出口兜底。
 func normalizeClaudeOAuthSystemBody(body []byte) ([]byte, bool) {
-	sys := gjson.GetBytes(body, "system")
+	sys := gjson.Get(jsonView(body), "system")
 	if !sys.Exists() {
 		return body, false
 	}
@@ -195,7 +195,7 @@ func ensureClaudeOAuthMetadataUserID(body []byte, userID string) ([]byte, bool) 
 		return body, false
 	}
 
-	metadata := gjson.GetBytes(body, "metadata")
+	metadata := gjson.Get(jsonView(body), "metadata")
 	if !metadata.Exists() || metadata.Type == gjson.Null {
 		raw, err := marshalAnthropicMetadata(userID)
 		if err != nil {
@@ -233,7 +233,7 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 		modified = true
 	}
 
-	rawModel := gjson.GetBytes(out, "model")
+	rawModel := gjson.Get(jsonView(out), "model")
 	if rawModel.Exists() && rawModel.Type == gjson.String {
 		normalized := claude.NormalizeModelID(rawModel.String())
 		if normalized != rawModel.String() {
@@ -241,12 +241,12 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 				out = next
 				modified = true
 			}
-			modelID = normalized
+			modelID = strings.Clone(normalized)
 		}
 	}
 
 	// 确保 tools 字段存在（即使为空数组）
-	if !gjson.GetBytes(out, "tools").Exists() {
+	if !gjson.Get(jsonView(out), "tools").Exists() {
 		if next, ok := setJSONRawBytes(out, "tools", []byte("[]")); ok {
 			out = next
 			modified = true
@@ -263,7 +263,7 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 	// temperature：真实 Claude Code CLI 总是发送 temperature（默认 1，客户端可覆盖）。
 	// 之前的实现直接 delete 会导致 payload 缺字段，与真实 CLI 字节级不一致。
 	// 策略：客户端传了什么就透传；没传则补默认 1。
-	if !gjson.GetBytes(out, "temperature").Exists() {
+	if !gjson.Get(jsonView(out), "temperature").Exists() {
 		if next, ok := setJSONValueBytes(out, "temperature", 1); ok {
 			out = next
 			modified = true
@@ -271,7 +271,7 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 	}
 
 	// max_tokens：真实 CLI 的默认值是 128000。缺失时补齐以对齐指纹。
-	if !gjson.GetBytes(out, "max_tokens").Exists() {
+	if !gjson.Get(jsonView(out), "max_tokens").Exists() {
 		if next, ok := setJSONValueBytes(out, "max_tokens", 128000); ok {
 			out = next
 			modified = true
@@ -287,8 +287,8 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 	// 对称约束由 sanitizeAnthropicBodyForBetaTokens 在 buildUpstreamRequest /
 	// buildCountTokensRequest 层统一执行，与 Bedrock 路径的
 	// sanitizeBedrockFieldsForBetaTokens 对称。
-	if !gjson.GetBytes(out, "context_management").Exists() {
-		thinkingType := gjson.GetBytes(out, "thinking.type").String()
+	if !gjson.Get(jsonView(out), "context_management").Exists() {
+		thinkingType := gjson.Get(jsonView(out), "thinking.type").String()
 		if thinkingType == "enabled" || thinkingType == "adaptive" {
 			const cmDefault = `{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}`
 			if next, ok := setJSONRawBytes(out, "context_management", []byte(cmDefault)); ok {
@@ -303,8 +303,16 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 	//   applyToolNameRewriteToBody 同步映射为假名
 	// - 其他形态（auto/any/none）原样透传
 	// 如果 body 里完全没有 tools（空数组），tool_choice 没意义时才删除
-	if !gjson.GetBytes(out, "tools").IsArray() || len(gjson.GetBytes(out, "tools").Array()) == 0 {
-		if gjson.GetBytes(out, "tool_choice").Exists() {
+	toolsVal := gjson.Get(jsonView(out), "tools")
+	hasTools := false
+	if toolsVal.IsArray() {
+		toolsVal.ForEach(func(_, _ gjson.Result) bool {
+			hasTools = true
+			return false
+		})
+	}
+	if !hasTools {
+		if gjson.Get(jsonView(out), "tool_choice").Exists() {
 			if next, ok := deleteJSONPathBytes(out, "tool_choice"); ok {
 				out = next
 				modified = true
@@ -448,7 +456,7 @@ func (s *GatewayService) buildOAuthMetadataUserIDFromBody(
 	if account == nil {
 		return ""
 	}
-	if existing := gjson.GetBytes(body, "metadata.user_id").String(); existing != "" {
+	if existing := gjson.Get(jsonView(body), "metadata.user_id").String(); existing != "" {
 		return ""
 	}
 
@@ -609,7 +617,7 @@ func injectClaudeCodePrompt(body []byte, system any) []byte {
 		items = make([][]byte, 0, len(v)+1)
 		items = append(items, claudeCodeBlock)
 		prefixedNext := false
-		systemResult := gjson.GetBytes(body, "system")
+		systemResult := gjson.Get(jsonView(body), "system")
 		if systemResult.IsArray() {
 			systemResult.ForEach(func(_, item gjson.Result) bool {
 				textResult := item.Get("text")
@@ -964,7 +972,7 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 
 		// 重建 messages 数组：[instruction, ack, ...originalMessages]
 		items := [][]byte{instrMsg, ackMsg}
-		messagesResult := gjson.GetBytes(out, "messages")
+		messagesResult := gjson.Get(jsonView(out), "messages")
 		if messagesResult.IsArray() {
 			messagesResult.ForEach(func(_, msg gjson.Result) bool {
 				items = append(items, []byte(msg.Raw))
@@ -986,7 +994,8 @@ type cacheControlPath struct {
 }
 
 func collectCacheControlPaths(body []byte) (invalidThinking []cacheControlPath, messagePaths []string, toolPaths []string, systemPaths []string) {
-	system := gjson.GetBytes(body, "system")
+	view := jsonView(body)
+	system := gjson.Get(view, "system")
 	if system.IsArray() {
 		sysIndex := 0
 		system.ForEach(func(_, item gjson.Result) bool {
@@ -1006,7 +1015,7 @@ func collectCacheControlPaths(body []byte) (invalidThinking []cacheControlPath, 
 		})
 	}
 
-	messages := gjson.GetBytes(body, "messages")
+	messages := gjson.Get(view, "messages")
 	if messages.IsArray() {
 		msgIndex := 0
 		messages.ForEach(func(_, msg gjson.Result) bool {
@@ -1034,7 +1043,7 @@ func collectCacheControlPaths(body []byte) (invalidThinking []cacheControlPath, 
 		})
 	}
 
-	tools := gjson.GetBytes(body, "tools")
+	tools := gjson.Get(view, "tools")
 	if tools.IsArray() {
 		toolIndex := 0
 		tools.ForEach(func(_, tool gjson.Result) bool {
@@ -1062,7 +1071,7 @@ func enforceCacheControlLimit(body []byte) []byte {
 
 	// 先清理 thinking 块中的非法 cache_control（thinking 块不支持该字段）
 	for _, item := range invalidThinking {
-		if !gjson.GetBytes(out, item.path).Exists() {
+		if !gjson.Get(jsonView(out), item.path).Exists() {
 			continue
 		}
 		next, ok := deleteJSONPathBytes(out, item.path)
@@ -1078,7 +1087,7 @@ func enforceCacheControlLimit(body []byte) []byte {
 	// before retaining explicit markers, otherwise four markers plus automatic
 	// caching can turn an otherwise valid converted request into an upstream 400.
 	limit := maxCacheControlBlocks
-	if gjson.GetBytes(body, "cache_control").IsObject() {
+	if gjson.Get(jsonView(body), "cache_control").IsObject() {
 		limit--
 	}
 	count := len(messagePaths) + len(toolPaths) + len(systemPaths)
@@ -1093,7 +1102,7 @@ func enforceCacheControlLimit(body []byte) []byte {
 	remaining := count - limit
 	for i := len(toolPaths) - 1; i >= 0 && remaining > 0; i-- {
 		path := toolPaths[i]
-		if !gjson.GetBytes(out, path).Exists() {
+		if !gjson.Get(jsonView(out), path).Exists() {
 			continue
 		}
 		next, ok := deleteJSONPathBytes(out, path)
@@ -1109,7 +1118,7 @@ func enforceCacheControlLimit(body []byte) []byte {
 		if remaining <= 0 {
 			break
 		}
-		if !gjson.GetBytes(out, path).Exists() {
+		if !gjson.Get(jsonView(out), path).Exists() {
 			continue
 		}
 		next, ok := deleteJSONPathBytes(out, path)
@@ -1123,7 +1132,7 @@ func enforceCacheControlLimit(body []byte) []byte {
 
 	for i := len(systemPaths) - 1; i >= 0 && remaining > 0; i-- {
 		path := systemPaths[i]
-		if !gjson.GetBytes(out, path).Exists() {
+		if !gjson.Get(jsonView(out), path).Exists() {
 			continue
 		}
 		next, ok := deleteJSONPathBytes(out, path)
@@ -1167,7 +1176,7 @@ func normalizeCacheControlTTLOrder(body []byte) []byte {
 	// Automatic caching targets the final eligible block. A final explicit 1h
 	// marker and a top-level default/5m marker conflict even though their order
 	// is valid. Preserve the requested 1h duration instead of sending a 400.
-	if automatic := gjson.GetBytes(body, "cache_control"); automatic.Get("type").String() == "ephemeral" && automatic.Get("ttl").String() != cacheTTLTarget1h {
+	if automatic := gjson.Get(jsonView(body), "cache_control"); automatic.Get("type").String() == "ephemeral" && automatic.Get("ttl").String() != cacheTTLTarget1h {
 		last := lastAnthropicCacheableBlock(body).Get("cache_control")
 		if last.Get("type").String() == "ephemeral" && last.Get("ttl").String() == cacheTTLTarget1h {
 			if next, err := sjson.SetBytes(body, "cache_control.ttl", cacheTTLTarget1h); err == nil {
@@ -1205,13 +1214,14 @@ func normalizeCacheControlTTLOrder(body []byte) []byte {
 		})
 	}
 
-	scanArray(gjson.GetBytes(body, "tools"), func(i int) string {
+	view := jsonView(body)
+	scanArray(gjson.Get(view, "tools"), func(i int) string {
 		return fmt.Sprintf("tools.%d.cache_control", i)
 	})
-	scanArray(gjson.GetBytes(body, "system"), func(i int) string {
+	scanArray(gjson.Get(view, "system"), func(i int) string {
 		return fmt.Sprintf("system.%d.cache_control", i)
 	})
-	if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
+	if messages := gjson.Get(view, "messages"); messages.IsArray() {
 		msgIdx := -1
 		messages.ForEach(func(_, msg gjson.Result) bool {
 			msgIdx++
@@ -1231,7 +1241,7 @@ func normalizeCacheControlTTLOrder(body []byte) []byte {
 		})
 	}
 	// 顶层 cache_control 排在最后（见 godoc 说明）。
-	addCacheControl("cache_control", gjson.GetBytes(body, "cache_control"))
+	addCacheControl("cache_control", gjson.Get(view, "cache_control"))
 
 	last1h := -1
 	for i := range entries {
@@ -1286,16 +1296,17 @@ func lastAnthropicCacheableBlock(body []byte) gjson.Result {
 		}
 		return gjson.Result{}, false
 	}
-	messages := gjson.GetBytes(body, "messages").Array()
+	view := jsonView(body)
+	messages := gjson.Get(view, "messages").Array()
 	for i := len(messages) - 1; i >= 0; i-- {
 		if block, ok := find(messages[i].Get("content")); ok {
 			return block
 		}
 	}
-	if block, ok := find(gjson.GetBytes(body, "system")); ok {
+	if block, ok := find(gjson.Get(view, "system")); ok {
 		return block
 	}
-	tools := gjson.GetBytes(body, "tools").Array()
+	tools := gjson.Get(view, "tools").Array()
 	if len(tools) > 0 {
 		return tools[len(tools)-1]
 	}
@@ -1325,11 +1336,12 @@ func forceEphemeralCacheControlTTL(body []byte, ttl string) []byte {
 		paths = append(paths, path+".cache_control.ttl")
 	}
 
-	if topCC := gjson.GetBytes(body, "cache_control"); topCC.Exists() && topCC.Get("type").String() == "ephemeral" && topCC.Get("ttl").String() != ttl {
+	view := jsonView(body)
+	if topCC := gjson.Get(view, "cache_control"); topCC.Exists() && topCC.Get("type").String() == "ephemeral" && topCC.Get("ttl").String() != ttl {
 		paths = append(paths, "cache_control.ttl")
 	}
 
-	system := gjson.GetBytes(body, "system")
+	system := gjson.Get(view, "system")
 	if system.IsArray() {
 		idx := -1
 		system.ForEach(func(_, block gjson.Result) bool {
@@ -1339,7 +1351,7 @@ func forceEphemeralCacheControlTTL(body []byte, ttl string) []byte {
 		})
 	}
 
-	messages := gjson.GetBytes(body, "messages")
+	messages := gjson.Get(view, "messages")
 	if messages.IsArray() {
 		msgIdx := -1
 		messages.ForEach(func(_, msg gjson.Result) bool {
@@ -1358,7 +1370,7 @@ func forceEphemeralCacheControlTTL(body []byte, ttl string) []byte {
 		})
 	}
 
-	tools := gjson.GetBytes(body, "tools")
+	tools := gjson.Get(view, "tools")
 	if tools.IsArray() {
 		idx := -1
 		tools.ForEach(func(_, tool gjson.Result) bool {
@@ -1424,7 +1436,7 @@ func (s *GatewayService) claudeOAuthSystemPromptInjectionSettings(ctx context.Co
 // 为 Go-http-client，但 body 保留了完整的客户端特征。如果不识别这类请求而走 mimicry
 // 重写 system，会破坏 Anthropic prompt cache 的前缀一致性，导致 messages 级缓存永不命中。
 func systemHasBillingAttributionBlock(body []byte) bool {
-	system := gjson.GetBytes(body, "system")
+	system := gjson.Get(jsonView(body), "system")
 	if !system.IsArray() {
 		return false
 	}

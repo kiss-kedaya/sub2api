@@ -37,10 +37,22 @@ func applyIncompleteOpenAIWSTurnUsage(
 	requestBody []byte,
 	turn incompleteOpenAIWSTurn,
 ) {
+	applyIncompleteOpenAIWSTurnUsageWithEstimate(account, usage, output, requestBody, 0, false, turn)
+}
+
+func applyIncompleteOpenAIWSTurnUsageWithEstimate(
+	account *Account,
+	usage *OpenAIUsage,
+	output *apicompat.BufferedResponseAccumulator,
+	requestBody []byte,
+	precomputedInputTokens int,
+	hasPrecomputed bool,
+	turn incompleteOpenAIWSTurn,
+) {
 	if usage == nil {
 		return
 	}
-	outputTokens, inputTokens := fillIncompleteStreamUsage(usage, estimateIncompleteStreamOutputTokens(output), requestBody)
+	outputTokens, inputTokens := fillIncompleteStreamUsageWithEstimate(usage, estimateIncompleteStreamOutputTokens(output), requestBody, precomputedInputTokens, hasPrecomputed, false)
 	if outputTokens == 0 && inputTokens == 0 {
 		return
 	}

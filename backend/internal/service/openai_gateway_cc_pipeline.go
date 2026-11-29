@@ -34,12 +34,25 @@ import (
 
 // newUpstreamSSEScanner bounds line growth while allowing media SSE events.
 func (s *OpenAIGatewayService) newUpstreamSSEScanner(r io.Reader) *bufio.Scanner {
+	return s.newUpstreamSSEScannerWithBuffer(r, nil)
+}
+
+// newUpstreamSSEScannerPooled attaches a pooled 64 KiB initial buffer for
+// synchronous SSE scan loops. Callers must invoke the returned release function
+// only after scanning has completely stopped.
+func (s *OpenAIGatewayService) newUpstreamSSEScannerPooled(r io.Reader) (*bufio.Scanner, func()) {
+	scanBuf := getSSEScannerBuf64K()
+	scanner := s.newUpstreamSSEScannerWithBuffer(r, scanBuf[:])
+	return scanner, func() { putSSEScannerBuf64K(scanBuf) }
+}
+
+func (s *OpenAIGatewayService) newUpstreamSSEScannerWithBuffer(r io.Reader, scratch []byte) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
 	}
-	attachSSEScannerBuffer(scanner, nil, maxLineSize)
+	attachSSEScannerBuffer(scanner, scratch, maxLineSize)
 	observeOpenAIStreamSilence(scanner, r, nil)
 	return scanner
 }
@@ -318,7 +331,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 	sawSuccessfulFinish := false
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 
-	scanner := s.newUpstreamSSEScanner(resp.Body)
+	scanner, releaseScannerBuf := s.newUpstreamSSEScannerPooled(resp.Body)
+	defer releaseScannerBuf()
+	streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK := ParseMSHCacheWriteBuckets(resp.Header)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
@@ -355,7 +370,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 			}
 			return true
 		})
-		if u := extractCCStreamUsageFromRoot(root, resp.Header); u != nil {
+		if u := extractCCStreamUsageFromRootWithBuckets(root, streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK); u != nil {
 			st.Usage = *u
 			if (sawSuccessfulFinish || chunkHasFinish) && u.OutputTokens > 0 {
 				st.SawFinalOutput = true

@@ -440,6 +440,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		upstreamStart := time.Now()
+		EvictStaleBodyTopSlots(c, body)
 		resp, err = s.doOpenAIUpstreamWithHeaderCancel(clientCtx, upstreamReq, proxyURL, account)
 		releaseUpstreamRequestPayload(upstreamReq, resp)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -568,10 +569,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 		serviceTier = extractOpenAIServiceTierFromBody(c, body)
 
+		compactFallbackArmed := isExplicitOpenAICompactContext(c) && !compactModelFallbackRetried
 		if reqStream {
 			streamCtx := ctx
-			if isExplicitOpenAICompactContext(c) && !compactModelFallbackRetried {
+			if compactFallbackArmed {
 				streamCtx = WithCompactFallbackPossible(streamCtx)
+			}
+			if !isCompactFallbackPossible(streamCtx) {
+				releaseOpenAIResponsesRejectedFieldRetryBodies(c)
 			}
 			inPassthroughStream = true
 			result, handleErr := s.handleStreamingResponsePassthrough(streamCtx, resp, c, account, startTime, reqModel, upstreamPassthroughModel)
@@ -621,6 +626,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			nonBillableUpstreamError = result.nonBillableUpstreamError
 			clientDisconnect = result.clientDisconnect
 		} else {
+			if !compactFallbackArmed && !isCompactFallbackPossible(ctx) {
+				releaseOpenAIResponsesRejectedFieldRetryBodies(c)
+			}
 			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, upstreamPassthroughModel)
 			if handleErr != nil {
 				if result != nil && (result.balanceAborted || isBalanceHoldTopUpError(handleErr)) {

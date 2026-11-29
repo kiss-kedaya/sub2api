@@ -53,11 +53,11 @@ func (o *upstreamResponseModelObserver) Observe(model string, terminal bool) {
 		o.conflict = true
 	}
 	if terminal {
-		o.terminal = model
+		o.terminal = strings.Clone(model)
 		return
 	}
 	if o.first == "" {
-		o.first = model
+		o.first = strings.Clone(model)
 	}
 }
 
@@ -204,11 +204,15 @@ func (o *upstreamResponseModelObserver) ServiceTier() string {
 // onto the billing vocabulary. "auto" never describes a processing tier and
 // unknown values are ignored rather than guessed at.
 func normalizeObservedOpenAIServiceTier(raw string) string {
-	switch value := strings.ToLower(strings.TrimSpace(raw)); value {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "priority", "fast":
 		return OpenAIFastTierPriority
-	case "default", "flex", "scale":
-		return value
+	case "default":
+		return "default"
+	case "flex":
+		return "flex"
+	case "scale":
+		return "scale"
 	default:
 		return ""
 	}
@@ -217,9 +221,11 @@ func normalizeObservedOpenAIServiceTier(raw string) string {
 // normalizeObservedAnthropicSpeed maps Anthropic usage.speed onto the billing
 // vocabulary: "fast" is the billable fast-mode tier, "standard" the base rate.
 func normalizeObservedAnthropicSpeed(raw string) string {
-	switch value := strings.ToLower(strings.TrimSpace(raw)); value {
-	case "fast", "standard":
-		return value
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "fast":
+		return "fast"
+	case "standard":
+		return "standard"
 	default:
 		return ""
 	}

@@ -100,7 +100,7 @@ func InjectChatCompletionCacheCreationIntoSSELine(line string, fiveMinute, oneHo
 		return line
 	}
 	payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-	if payload == "" || payload == "[DONE]" || !gjson.Valid(payload) {
+	if payload == "" || payload == "[DONE]" || !jsonMayContainText(payload, "usage") || !gjson.Valid(payload) {
 		return line
 	}
 	if !gjson.Get(payload, "usage").IsObject() || gjson.Get(payload, "usage.cache_creation").IsObject() {

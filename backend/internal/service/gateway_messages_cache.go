@@ -18,7 +18,7 @@ import (
 // 变成中间某条，cache_control 还挂着就导致"前缀签名变化"，破坏缓存命中。
 // 统一由代理重新打断点（addMessageCacheBreakpoints）才能在多轮间稳定。
 func stripMessageCacheControl(body []byte) []byte {
-	messages := gjson.GetBytes(body, "messages")
+	messages := gjson.Get(jsonView(body), "messages")
 	if !messages.IsArray() {
 		return body
 	}
@@ -59,7 +59,7 @@ func stripMessageCacheControl(body []byte) []byte {
 //
 // 调用前应先 stripMessageCacheControl 以保证幂等和稳定。
 func addMessageCacheBreakpoints(body []byte) []byte {
-	messages := gjson.GetBytes(body, "messages")
+	messages := gjson.Get(jsonView(body), "messages")
 	if !messages.IsArray() {
 		return body
 	}

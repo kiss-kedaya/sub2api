@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"unsafe"
+	"weak"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -30,6 +31,31 @@ func openAINativeSearchBillingApplies(account *Account) bool {
 	return account != nil
 }
 
+type openAINativeSearchBodyIdentity struct {
+	ptr    weak.Pointer[byte]
+	length int
+}
+
+func makeOpenAINativeSearchBodyIdentity(body []byte) openAINativeSearchBodyIdentity {
+	if len(body) == 0 {
+		return openAINativeSearchBodyIdentity{}
+	}
+	return openAINativeSearchBodyIdentity{
+		ptr:    weak.Make(unsafe.SliceData(body)),
+		length: len(body),
+	}
+}
+
+func (id openAINativeSearchBodyIdentity) matches(body []byte) bool {
+	if id.length != len(body) {
+		return false
+	}
+	if id.length == 0 {
+		return true
+	}
+	return id.ptr.Value() == unsafe.SliceData(body)
+}
+
 // rememberOpenAINativeSearchSkipFunctionTools 记录客户端在请求里自己声明的函数
 // 工具名（小写）。上游回包里的同名 function_call 属于客户端工具调用，不能算成
 // 上游内置工具，否则会和客户端自己的实现重复收费。
@@ -38,7 +64,7 @@ func rememberOpenAINativeSearchSkipFunctionTools(c *gin.Context, body []byte) {
 		return
 	}
 	if prev, ok := c.Get(openAINativeSearchSkipFunctionToolsBodyKey); ok {
-		if prevBody, ok := prev.([]byte); ok && len(prevBody) == len(body) && unsafe.SliceData(prevBody) == unsafe.SliceData(body) {
+		if prevID, ok := prev.(openAINativeSearchBodyIdentity); ok && prevID.matches(body) {
 			return
 		}
 	}
@@ -48,7 +74,7 @@ func rememberOpenAINativeSearchSkipFunctionTools(c *gin.Context, body []byte) {
 	} else {
 		c.Set(openAINativeSearchSkipFunctionToolsContextKey, names)
 	}
-	c.Set(openAINativeSearchSkipFunctionToolsBodyKey, body)
+	c.Set(openAINativeSearchSkipFunctionToolsBodyKey, makeOpenAINativeSearchBodyIdentity(body))
 }
 
 // openAINativeSearchSkipFunctionTools 取回 rememberOpenAINativeSearchSkipFunctionTools
