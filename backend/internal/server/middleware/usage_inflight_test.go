@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,8 +25,12 @@ func TestTrackUsageInflightSkipsRedisForFastRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	server := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
 	service.SetUsageInflightStore(repository.NewUsageInflightCache(rdb))
-	t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+	t.Cleanup(func() {
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+		service.SetUsageInflightStore(nil)
+	})
 
 	router := gin.New()
 	router.Use(ClientRequestID())
@@ -48,8 +53,13 @@ func TestTrackUsageInflightSkipsRedisForFastRequests(t *testing.T) {
 func TestTrackUsageInflightRecordsFirstByteThenDeletes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	server := miniredis.RunT(t)
-	service.SetUsageInflightStore(repository.NewUsageInflightCache(redis.NewClient(&redis.Options{Addr: server.Addr()})))
-	t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	service.SetUsageInflightStore(repository.NewUsageInflightCache(rdb))
+	t.Cleanup(func() {
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+		service.SetUsageInflightStore(nil)
+	})
 
 	seen := make(chan service.UsageInflightSnapshot, 1)
 	router := gin.New()
@@ -120,8 +130,13 @@ func (w *headerSpyWriter) Header() http.Header {
 func TestTrackUsageInflightTimerLeavesResponseHeaderAlone(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	server := miniredis.RunT(t)
-	service.SetUsageInflightStore(repository.NewUsageInflightCache(redis.NewClient(&redis.Options{Addr: server.Addr()})))
-	t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	service.SetUsageInflightStore(repository.NewUsageInflightCache(rdb))
+	t.Cleanup(func() {
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+		service.SetUsageInflightStore(nil)
+	})
 
 	var spy *headerSpyWriter
 	seen := make(chan service.UsageInflightSnapshot, 1)
@@ -179,8 +194,13 @@ func TestTrackUsageInflightHeartbeatFirstByte(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			server := miniredis.RunT(t)
-			service.SetUsageInflightStore(repository.NewUsageInflightCache(redis.NewClient(&redis.Options{Addr: server.Addr()})))
-			t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+			rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			t.Cleanup(func() { _ = rdb.Close() })
+			service.SetUsageInflightStore(repository.NewUsageInflightCache(rdb))
+			t.Cleanup(func() {
+				waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+				service.SetUsageInflightStore(nil)
+			})
 
 			router := gin.New()
 			router.Use(ClientRequestID())
@@ -477,6 +497,7 @@ func waitForSweeperIdle(t *testing.T, sw *usageInflightSweeper, timeout time.Dur
 
 func TestTrackUsageInflightCancelAndStopDeletesOnceAndExitsSweeper(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
 	spy := newSpyUsageInflightBatchStore()
 	savedCh := make(chan struct{}, 1)
 	spy.onSaveBatch = func(_ []service.UsageInflightSnapshot) {
@@ -544,6 +565,7 @@ func TestTrackUsageInflightCancelAndStopDeletesOnceAndExitsSweeper(t *testing.T)
 // sweeper 逐条重检 state.closed 也必须补入删除队列并清理干净。
 func TestTrackUsageInflightPostSaveClosedPreventsGhostRow(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
 	// Intentionally disable tombstone blocking in this spy so ONLY a post-SaveBatch
 	// follow-up DeleteBatch can erase a snapshot that landed after close().
 	var (
@@ -640,8 +662,8 @@ func (s *ghostRowTestStore) DeleteBatch(_ context.Context, keys []service.UsageI
 	return nil
 }
 
-// Gin Context 复用安全硬红线：close() 必须先持 state.mu 再置 closed=true; ginCtx=nil，
-// 并发取消与 defer stop() 后立即覆写 gin.Context.Keys 不得产生竞态。
+// Gin Context 复用安全硬红线：真实 trackUsageInflight 的 close() 必须先持 state.mu 再置 closed=true; ginCtx=nil，
+// 并发取消与 defer stop() 返回后立即覆写 gin.Context.Keys 不得与 sweeper.snapshotLocked() 产生数据竞态。
 func TestTrackUsageInflightCloseHappensBeforeGinReuse(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	spy := newSpyUsageInflightBatchStore()
@@ -651,54 +673,37 @@ func TestTrackUsageInflightCloseHappensBeforeGinReuse(t *testing.T) {
 		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
 	})
 
-	sw := newUsageInflightSweeper()
-	const iterations = 64
+	const concurrency = 32
 	var wg sync.WaitGroup
-	for i := 0; i < iterations; i++ {
-		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		reqCtx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxkey.ClientRequestID, fmt.Sprintf("req-reuse-%d", i)))
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
-		c.Set("_gateway_inbound_endpoint", "/v1/responses")
-
-		state := &usageInflightWriteState{
-			ginCtx:      c,
-			requestCtx:  reqCtx,
-			userID:      7,
-			requestID:   fmt.Sprintf("req-reuse-%d", i),
-			snap:        service.UsageInflightSnapshot{UserID: 7, RequestID: fmt.Sprintf("req-reuse-%d", i), StartedAt: time.Now().Add(-2 * time.Second)},
-			done:        make(chan struct{}),
-			nextFlushAt: time.Now().Add(-time.Second),
-			sweeper:     sw,
-		}
-		sw.register(state, state.nextFlushAt)
-		closeState := func() {
-			state.mu.Lock()
-			alreadyClosed := state.closed
-			state.closed = true
-			state.ginCtx = nil
-			persisted := state.persisted
-			key := service.UsageInflightKey{UserID: state.userID, RequestID: state.requestID}
-			state.mu.Unlock()
-			state.doneOnce.Do(func() { close(state.done) })
-			if !alreadyClosed {
-				sw.unregister(state, key, persisted)
-			}
-		}
-		stopAF := context.AfterFunc(reqCtx, closeState)
-
-		wg.Add(1)
-		go func() {
+	wg.Add(concurrency)
+	for i := 0; i < concurrency; i++ {
+		go func(idx int) {
 			defer wg.Done()
-			cancel()
-		}()
-		stopAF()
-		closeState()
-		// Simulate Gin engine immediately resetting & reusing c.Keys without locking after stop() returns.
-		c.Keys = nil
-		c.Keys = map[string]any{"_gateway_inbound_endpoint": "/reused"}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			reqCtx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxkey.ClientRequestID, fmt.Sprintf("req-reuse-%d", idx)))
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+			c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 4, UserID: int64(100 + idx)})
+			c.Set("_gateway_inbound_endpoint", "/v1/responses")
+
+			stop := trackUsageInflight(c)
+			// Stagger exits right across the 1s initial flush window so snapshotLocked() races with cancel()+stop().
+			time.Sleep(time.Duration(990+(idx%25)) * time.Millisecond)
+
+			var cancelWG sync.WaitGroup
+			cancelWG.Add(1)
+			go func() {
+				defer cancelWG.Done()
+				cancel()
+			}()
+			stop()
+			// Simulate Gin engine immediately resetting & reusing c.Keys without locking after defer stop() returns.
+			c.Keys = nil
+			c.Keys = map[string]any{"_gateway_inbound_endpoint": "/reused"}
+			cancelWG.Wait()
+		}(i)
 	}
 	wg.Wait()
-	waitForSweeperIdle(t, sw, 2*time.Second)
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
 }
 
 func TestTrackUsageInflightLegacyNonBatchStoreFallback(t *testing.T) {
@@ -754,7 +759,7 @@ func TestUsageInflightSweeperDeleteQueueBoundedAndDrains(t *testing.T) {
 
 	totalPopped := 0
 	for {
-		batch := sw.popDeleteBatch(usageInflightBatchLimit)
+		batch := sw.popDeleteBatch(time.Now(), usageInflightBatchLimit)
 		if len(batch) == 0 {
 			break
 		}
@@ -771,4 +776,166 @@ func TestUsageInflightSweeperDeleteQueueBoundedAndDrains(t *testing.T) {
 	if sw.deleteQueue != nil || sw.deleteSet != nil || sw.deleteHead != 0 {
 		t.Fatalf("expected drained queue storage released, got len=%d head=%d set=%d", len(sw.deleteQueue), sw.deleteHead, len(sw.deleteSet))
 	}
+}
+
+func TestUsageInflightSweeperPrunesClosedStatesWithoutSpin(t *testing.T) {
+	sw := newUsageInflightSweeper()
+	s := &usageInflightWriteState{
+		userID:      1,
+		requestID:   "closed-not-unregistered",
+		closed:      true,
+		nextFlushAt: time.Now().Add(time.Minute),
+	}
+	sw.mu.Lock()
+	sw.active = map[*usageInflightWriteState]struct{}{s: {}}
+	sw.running = true
+	sw.mu.Unlock()
+
+	toSave, nextWake, shouldExit := sw.collectDueAndCheckExit(time.Now())
+	if len(toSave) != 0 || !nextWake.IsZero() || !shouldExit {
+		t.Fatalf("expected closed-only active map to prune and exit cleanly without spinning, got toSave=%d nextWake=%v shouldExit=%v", len(toSave), nextWake, shouldExit)
+	}
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.running || len(sw.active) != 0 {
+		t.Fatalf("expected sweeper stopped with empty active map, running=%v active=%d", sw.running, len(sw.active))
+	}
+}
+
+type flakyDeleteUsageInflightStore struct {
+	mu           sync.Mutex
+	failDeletes  int
+	deleteCalls  int
+	savedCount   int
+	order        []string
+	onOrderEvent func(event string)
+}
+
+func (s *flakyDeleteUsageInflightStore) Save(ctx context.Context, snap service.UsageInflightSnapshot) error {
+	return s.SaveBatch(ctx, []service.UsageInflightSnapshot{snap})
+}
+func (s *flakyDeleteUsageInflightStore) Delete(ctx context.Context, userID int64, requestID string) error {
+	return s.DeleteBatch(ctx, []service.UsageInflightKey{{UserID: userID, RequestID: requestID}})
+}
+func (s *flakyDeleteUsageInflightStore) ListUser(context.Context, int64) ([]service.UsageInflightSnapshot, error) {
+	return nil, nil
+}
+func (s *flakyDeleteUsageInflightStore) ListAll(context.Context) ([]service.UsageInflightSnapshot, error) {
+	return nil, nil
+}
+func (s *flakyDeleteUsageInflightStore) SaveBatch(_ context.Context, snaps []service.UsageInflightSnapshot) error {
+	s.mu.Lock()
+	s.savedCount += len(snaps)
+	s.order = append(s.order, "save")
+	cb := s.onOrderEvent
+	s.mu.Unlock()
+	if cb != nil {
+		cb("save")
+	}
+	return nil
+}
+func (s *flakyDeleteUsageInflightStore) DeleteBatch(_ context.Context, _ []service.UsageInflightKey) error {
+	s.mu.Lock()
+	s.deleteCalls++
+	s.order = append(s.order, "delete")
+	shouldFail := s.deleteCalls <= s.failDeletes
+	cb := s.onOrderEvent
+	s.mu.Unlock()
+	if cb != nil {
+		cb("delete")
+	}
+	if shouldFail {
+		return errors.New("transient redis delete error")
+	}
+	return nil
+}
+
+func TestUsageInflightSweeperRetriesFailedDeletesAndDoesNotStarveSaves(t *testing.T) {
+	t.Run("transient delete failure retries and succeeds within bounded attempts", func(t *testing.T) {
+		store := &flakyDeleteUsageInflightStore{failDeletes: 1}
+		service.SetUsageInflightStore(store)
+		t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+
+		sw := newUsageInflightSweeper()
+		sw.enqueueDeletes([]service.UsageInflightKey{{UserID: 1, RequestID: "retry-ok"}})
+		waitForSweeperIdle(t, sw, 2*time.Second)
+
+		store.mu.Lock()
+		calls := store.deleteCalls
+		store.mu.Unlock()
+		if calls != 2 {
+			t.Fatalf("expected 1 failed + 1 retry delete call, got %d", calls)
+		}
+	})
+
+	t.Run("permanent delete failure stops at bounded max attempts and exits cleanly", func(t *testing.T) {
+		store := &flakyDeleteUsageInflightStore{failDeletes: 100}
+		service.SetUsageInflightStore(store)
+		t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+
+		sw := newUsageInflightSweeper()
+		sw.enqueueDeletes([]service.UsageInflightKey{{UserID: 1, RequestID: "retry-cap"}})
+		waitForSweeperIdle(t, sw, 2*time.Second)
+
+		store.mu.Lock()
+		calls := store.deleteCalls
+		store.mu.Unlock()
+		if calls != usageInflightDeleteMaxAttempts {
+			t.Fatalf("expected exactly %d bounded delete attempts, got %d", usageInflightDeleteMaxAttempts, calls)
+		}
+	})
+
+	t.Run("delete backlog does not starve due saves in same sweep iteration", func(t *testing.T) {
+		savedCh := make(chan struct{}, 1)
+		store := &flakyDeleteUsageInflightStore{
+			onOrderEvent: func(event string) {
+				if event == "save" {
+					select {
+					case savedCh <- struct{}{}:
+					default:
+					}
+				}
+			},
+		}
+		service.SetUsageInflightStore(store)
+		t.Cleanup(func() { service.SetUsageInflightStore(nil) })
+
+		sw := newUsageInflightSweeper()
+		dueState := &usageInflightWriteState{
+			userID:      7,
+			requestID:   "due-save",
+			snap:        service.UsageInflightSnapshot{UserID: 7, RequestID: "due-save", StartedAt: time.Now().Add(-2 * time.Second)},
+			nextFlushAt: time.Now().Add(-time.Second),
+			sweeper:     sw,
+		}
+		// Preload >2 full delete batches plus 1 due save before starting sweeper.
+		sw.mu.Lock()
+		sw.active = map[*usageInflightWriteState]struct{}{dueState: {}}
+		for i := 0; i < usageInflightBatchLimit*2+10; i++ {
+			sw.enqueueDeleteLocked(service.UsageInflightKey{UserID: 1, RequestID: fmt.Sprintf("del-%d", i)})
+		}
+		sw.ensureStartedLocked()
+		sw.mu.Unlock()
+
+		select {
+		case <-savedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("due save was starved by pending delete backlog")
+		}
+
+		// Close dueState so sweeper drains and exits cleanly.
+		dueState.mu.Lock()
+		dueState.closed = true
+		dueState.mu.Unlock()
+		sw.unregister(dueState, service.UsageInflightKey{UserID: 7, RequestID: "due-save"}, false)
+		waitForSweeperIdle(t, sw, 2*time.Second)
+
+		store.mu.Lock()
+		order := append([]string(nil), store.order...)
+		store.mu.Unlock()
+		// Expected order: delete (batch 1), save (dueState), delete (batch 2), delete (batch 3)...
+		if len(order) < 2 || order[0] != "delete" || order[1] != "save" {
+			t.Fatalf("expected save to interleave immediately after first delete batch without starvation, got order=%v", order)
+		}
+	})
 }

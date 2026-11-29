@@ -491,3 +491,272 @@ func TestAPIKeySlotLifecycleStopExitsCleanlyAndZeroValueUsable(t *testing.T) {
 		synctest.Wait()
 	})
 }
+
+type nonComparableAPIKeyRefreshCache struct {
+	*stubConcurrencyCacheForTest
+	tags      []string // intentionally non-comparable
+	refreshes *int64
+	mu        *sync.Mutex
+}
+
+func (c nonComparableAPIKeyRefreshCache) TrackAPIKeySlot(_ context.Context, _ int64, _ string) error {
+	return nil
+}
+func (c nonComparableAPIKeyRefreshCache) ReleaseAPIKeySlot(_ context.Context, _ int64, _ string) error {
+	return nil
+}
+func (c nonComparableAPIKeyRefreshCache) APIKeySlotRefreshInterval() time.Duration {
+	return time.Second
+}
+func (c nonComparableAPIKeyRefreshCache) RefreshAPIKeySlot(_ context.Context, _ int64, _ string) (bool, error) {
+	c.mu.Lock()
+	*c.refreshes++
+	c.mu.Unlock()
+	return true, nil
+}
+
+func TestAPIKeySlotLifecycleNonComparableRefreshCacheDoesNotPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var refreshes int64
+		cache := nonComparableAPIKeyRefreshCache{
+			stubConcurrencyCacheForTest: &stubConcurrencyCacheForTest{},
+			tags:                        []string{"a"},
+			refreshes:                   &refreshes,
+			mu:                          &mu,
+		}
+		svc := NewConcurrencyService(cache)
+		rel1 := svc.TrackAPIKeySlot(context.Background(), 1)
+		rel2 := svc.TrackAPIKeySlot(context.Background(), 2)
+		synctest.Wait()
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		mu.Lock()
+		got := refreshes
+		mu.Unlock()
+		require.GreaterOrEqual(t, got, int64(2))
+
+		rel1()
+		rel2()
+		synctest.Wait()
+	})
+}
+
+type shortResultBatchRefreshCache struct {
+	apiKeyBatchLifecycleCache
+}
+
+func (c *shortResultBatchRefreshCache) RefreshAPIKeySlotsBatch(_ context.Context, targets []APIKeySlotRefreshTarget) ([]APIKeySlotRefreshResult, error) {
+	c.mu.Lock()
+	c.batchCalls++
+	c.mu.Unlock()
+	// Intentionally return a truncated slice with nil error.
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	return []APIKeySlotRefreshResult{{Exists: true}}, nil
+}
+
+func TestAPIKeySlotLifecycleShortBatchResultNeverDeletesLiveSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &shortResultBatchRefreshCache{
+			apiKeyBatchLifecycleCache: *newAPIKeyBatchLifecycleCache(),
+		}
+		svc := NewConcurrencyService(cache)
+		rel1 := svc.TrackAPIKeySlot(context.Background(), 1)
+		rel2 := svc.TrackAPIKeySlot(context.Background(), 2)
+		synctest.Wait()
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		cache.mu.Lock()
+		require.Equal(t, 1, cache.batchCalls)
+		require.Empty(t, cache.releases, "missing batch result element must be treated as error, never !Exists")
+		cache.mu.Unlock()
+
+		// Both slots must still be tracked and refreshed on the next cycle.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		cache.mu.Lock()
+		require.Equal(t, 2, cache.batchCalls)
+		require.Empty(t, cache.releases)
+		cache.mu.Unlock()
+
+		rel1()
+		rel2()
+		synctest.Wait()
+	})
+}
+
+func TestAPIKeySlotLifecycleMissingMemberPauseAndStopJoinAsyncDelete(t *testing.T) {
+	t.Run("pause waits for async deleteOnce launched by missing member", func(t *testing.T) {
+		cache := newAPIKeyBatchLifecycleCache()
+		cache.interval = 20 * time.Millisecond
+		releaseStarted := make(chan struct{})
+		releaseGate := make(chan struct{})
+		cache.onRelease = func(_ string) {
+			close(releaseStarted)
+			<-releaseGate
+		}
+
+		svc := NewConcurrencyService(cache)
+		t.Cleanup(svc.StopAPIKeySlotRenewer)
+		id, _, pause := svc.TrackAPIKeySlotOwned(context.Background(), 8)
+
+		cache.mu.Lock()
+		delete(cache.slots, id)
+		cache.mu.Unlock()
+
+		select {
+		case <-releaseStarted:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for async deleteOnce on missing member")
+		}
+
+		pauseDone := make(chan struct{})
+		go func() {
+			defer close(pauseDone)
+			pause()
+		}()
+
+		select {
+		case <-pauseDone:
+			t.Fatal("pause() returned while async deleteOnce was still running")
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		close(releaseGate)
+		select {
+		case <-pauseDone:
+		case <-time.After(time.Second):
+			t.Fatal("pause() did not unblock after async deleteOnce finished")
+		}
+	})
+
+	t.Run("Stop waits for retrying async deleteOnce without leaking goroutines", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cache := newAPIKeyBatchLifecycleCache()
+			releaseStarted := make(chan struct{})
+			var startedOnce sync.Once
+			cache.onRelease = func(_ string) {
+				startedOnce.Do(func() { close(releaseStarted) })
+			}
+			retrying := &retryingBatchReleaseCache{
+				apiKeyBatchLifecycleCache: cache,
+				failFirst:                 2,
+			}
+			svc := NewConcurrencyService(retrying)
+			id, _, _ := svc.TrackAPIKeySlotOwned(context.Background(), 8)
+			synctest.Wait()
+
+			cache.mu.Lock()
+			delete(cache.slots, id) // simulate administrative removal
+			cache.mu.Unlock()
+
+			// Wait until refresh returns !Exists and async deleteOnce begins its first (failing) attempt.
+			<-releaseStarted
+			// Stop while async deleteOnce is in its 100ms+200ms retry backoff:
+			// Stop must wait for deleteWG so all 3 attempts finish and synctest sees zero leaked goroutines.
+			svc.StopAPIKeySlotRenewer()
+
+			cache.mu.Lock()
+			require.Len(t, cache.releases, 3, "Stop must join async deleteOnce retries to completion")
+			cache.mu.Unlock()
+		})
+	})
+}
+
+type retryingBatchReleaseCache struct {
+	*apiKeyBatchLifecycleCache
+	failFirst int
+}
+
+func (c *retryingBatchReleaseCache) ReleaseAPIKeySlot(ctx context.Context, apiKeyID int64, id string) error {
+	_ = c.apiKeyBatchLifecycleCache.ReleaseAPIKeySlot(ctx, apiKeyID, id)
+	c.mu.Lock()
+	attempts := len(c.releases)
+	c.mu.Unlock()
+	if attempts <= c.failFirst {
+		return errors.New("transient release failure")
+	}
+	return nil
+}
+
+type partialErrorBatchRefreshCache struct {
+	*apiKeyBatchLifecycleCache
+	fn func(targets []APIKeySlotRefreshTarget) ([]APIKeySlotRefreshResult, error)
+}
+
+func (c *partialErrorBatchRefreshCache) RefreshAPIKeySlotsBatch(_ context.Context, targets []APIKeySlotRefreshTarget) ([]APIKeySlotRefreshResult, error) {
+	c.mu.Lock()
+	c.batchCalls++
+	c.mu.Unlock()
+	return c.fn(targets)
+}
+
+func TestAPIKeySlotLifecyclePartialBatchErrorKeepsExplicitMissingResult(t *testing.T) {
+	t.Run("explicit !Exists is cleaned up even when sibling returns batch error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			base := newAPIKeyBatchLifecycleCache()
+			cache := &partialErrorBatchRefreshCache{
+				apiKeyBatchLifecycleCache: base,
+				fn: func(targets []APIKeySlotRefreshTarget) ([]APIKeySlotRefreshResult, error) {
+					res := make([]APIKeySlotRefreshResult, len(targets))
+					for i, tgt := range targets {
+						if tgt.APIKeyID == 1 {
+							res[i] = APIKeySlotRefreshResult{Exists: false, Err: nil}
+						} else {
+							res[i] = APIKeySlotRefreshResult{Exists: false, Err: context.Canceled}
+						}
+					}
+					return res, context.Canceled
+				},
+			}
+			svc := NewConcurrencyService(cache)
+			id1, rel1, _ := svc.TrackAPIKeySlotOwned(context.Background(), 1)
+			_, rel2, _ := svc.TrackAPIKeySlotOwned(context.Background(), 2)
+			synctest.Wait()
+
+			time.Sleep(time.Second)
+			synctest.Wait()
+
+			base.mu.Lock()
+			require.Equal(t, []string{id1}, base.releases, "explicitly missing slot must be cleaned up while errored peer stays alive")
+			base.mu.Unlock()
+
+			rel1()
+			rel2()
+			synctest.Wait()
+		})
+	})
+
+	t.Run("all-zero results with non-nil batchErr fails closed without deleting slots", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			base := newAPIKeyBatchLifecycleCache()
+			cache := &partialErrorBatchRefreshCache{
+				apiKeyBatchLifecycleCache: base,
+				fn: func(targets []APIKeySlotRefreshTarget) ([]APIKeySlotRefreshResult, error) {
+					return make([]APIKeySlotRefreshResult, len(targets)), context.Canceled
+				},
+			}
+			svc := NewConcurrencyService(cache)
+			rel1 := svc.TrackAPIKeySlot(context.Background(), 1)
+			rel2 := svc.TrackAPIKeySlot(context.Background(), 2)
+			synctest.Wait()
+
+			time.Sleep(time.Second)
+			synctest.Wait()
+
+			base.mu.Lock()
+			require.Empty(t, base.releases, "unpopulated zero-value results with batchErr must never delete live slots")
+			base.mu.Unlock()
+
+			rel1()
+			rel2()
+			synctest.Wait()
+		})
+	})
+}

@@ -17,11 +17,13 @@ import (
 )
 
 const (
-	usageInflightInitialDelay    = time.Second
-	usageInflightRefreshInterval = 15 * time.Second
-	usageInflightDeleteQueueCap  = 8192
-	usageInflightBatchLimit      = 200
-	usageInflightWarnInterval    = 30 * time.Second
+	usageInflightInitialDelay      = time.Second
+	usageInflightRefreshInterval   = 15 * time.Second
+	usageInflightDeleteQueueCap    = 8192
+	usageInflightBatchLimit        = 200
+	usageInflightWarnInterval      = 30 * time.Second
+	usageInflightDeleteMaxAttempts = 3
+	usageInflightDeleteRetryBase   = 100 * time.Millisecond
 )
 
 // proceedAuthenticated 鉴权已经通过。包一层在途记录，再进入后面的处理。
@@ -283,12 +285,20 @@ type usageInflightFlushItem struct {
 	snap  service.UsageInflightSnapshot
 }
 
+type usageInflightDeleteItem struct {
+	key      service.UsageInflightKey
+	attempts int
+	readyAt  time.Time
+}
+
 // usageInflightSweeper 共享懒启停扫表器：0->1 自动启动，active 为空且删除队列排空时自动退出。
 type usageInflightSweeper struct {
 	mu              sync.Mutex
 	active          map[*usageInflightWriteState]struct{}
+	activeGen       uint64
 	deleteQueue     []service.UsageInflightKey
 	deleteHead      int
+	retryDeletes    []usageInflightDeleteItem
 	deleteSet       map[service.UsageInflightKey]struct{}
 	running         bool
 	scheduledWakeAt time.Time
@@ -326,6 +336,7 @@ func (sw *usageInflightSweeper) register(state *usageInflightWriteState, nextFlu
 		sw.active = make(map[*usageInflightWriteState]struct{})
 	}
 	sw.active[state] = struct{}{}
+	sw.activeGen++
 	startedNow := sw.ensureStartedLocked()
 	needWake := !startedNow && (sw.scheduledWakeAt.IsZero() || nextFlushAt.Before(sw.scheduledWakeAt))
 	sw.mu.Unlock()
@@ -379,7 +390,7 @@ func (sw *usageInflightSweeper) enqueueDeletes(keys []service.UsageInflightKey) 
 }
 
 func (sw *usageInflightSweeper) pendingDeleteCountLocked() int {
-	return len(sw.deleteQueue) - sw.deleteHead
+	return (len(sw.deleteQueue) - sw.deleteHead) + len(sw.retryDeletes)
 }
 
 func (sw *usageInflightSweeper) enqueueDeleteLocked(key service.UsageInflightKey) bool {
@@ -402,31 +413,113 @@ func (sw *usageInflightSweeper) enqueueDeleteLocked(key service.UsageInflightKey
 	return false
 }
 
-func (sw *usageInflightSweeper) popDeleteBatch(limit int) []service.UsageInflightKey {
+func (sw *usageInflightSweeper) requeueFailedDeletes(items []usageInflightDeleteItem, now time.Time) {
+	if len(items) == 0 {
+		return
+	}
+	sw.mu.Lock()
+	dropped := false
+	for _, item := range items {
+		nextAttempts := item.attempts + 1
+		if nextAttempts >= usageInflightDeleteMaxAttempts {
+			continue
+		}
+		if item.key.UserID <= 0 || item.key.RequestID == "" {
+			continue
+		}
+		if sw.deleteSet != nil {
+			if _, dup := sw.deleteSet[item.key]; dup {
+				continue
+			}
+		}
+		if sw.pendingDeleteCountLocked() >= usageInflightDeleteQueueCap {
+			dropped = true
+			continue
+		}
+		if sw.deleteSet == nil {
+			sw.deleteSet = make(map[service.UsageInflightKey]struct{})
+		}
+		sw.deleteSet[item.key] = struct{}{}
+		sw.retryDeletes = append(sw.retryDeletes, usageInflightDeleteItem{
+			key:      item.key,
+			attempts: nextAttempts,
+			readyAt:  now.Add(time.Duration(nextAttempts) * usageInflightDeleteRetryBase),
+		})
+	}
+	sw.mu.Unlock()
+	if dropped {
+		sw.warnThrottled("delete_queue_full", nil)
+	}
+}
+
+func (sw *usageInflightSweeper) nextDeleteWakeLocked(now time.Time) (time.Time, bool) {
+	if len(sw.deleteQueue)-sw.deleteHead > 0 {
+		return now, true
+	}
+	if len(sw.retryDeletes) == 0 {
+		return time.Time{}, false
+	}
+	earliest := sw.retryDeletes[0].readyAt
+	for _, item := range sw.retryDeletes[1:] {
+		if item.readyAt.Before(earliest) {
+			earliest = item.readyAt
+		}
+	}
+	if !earliest.After(now) {
+		return now, true
+	}
+	return earliest, true
+}
+
+func (sw *usageInflightSweeper) popDeleteBatch(now time.Time, limit int) []usageInflightDeleteItem {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	pending := sw.pendingDeleteCountLocked()
-	if pending <= 0 {
+	if limit <= 0 || sw.pendingDeleteCountLocked() <= 0 {
 		return nil
 	}
-	n := min(pending, limit)
-	batch := make([]service.UsageInflightKey, n)
-	copy(batch, sw.deleteQueue[sw.deleteHead:sw.deleteHead+n])
-	for _, key := range batch {
-		delete(sw.deleteSet, key)
+	var batch []usageInflightDeleteItem
+	if len(sw.retryDeletes) > 0 {
+		kept := sw.retryDeletes[:0]
+		for _, item := range sw.retryDeletes {
+			if len(batch) < limit && !item.readyAt.After(now) {
+				batch = append(batch, item)
+				delete(sw.deleteSet, item.key)
+				continue
+			}
+			kept = append(kept, item)
+		}
+		clear(sw.retryDeletes[len(kept):])
+		if len(kept) == 0 {
+			sw.retryDeletes = nil
+		} else {
+			sw.retryDeletes = kept
+		}
 	}
-	clear(sw.deleteQueue[sw.deleteHead : sw.deleteHead+n])
-	sw.deleteHead += n
-	if sw.deleteHead >= len(sw.deleteQueue) {
-		sw.deleteQueue = nil
-		sw.deleteHead = 0
+	freshPending := len(sw.deleteQueue) - sw.deleteHead
+	if remLimit := limit - len(batch); remLimit > 0 && freshPending > 0 {
+		n := min(freshPending, remLimit)
+		if batch == nil {
+			batch = make([]usageInflightDeleteItem, 0, n)
+		}
+		for _, key := range sw.deleteQueue[sw.deleteHead : sw.deleteHead+n] {
+			batch = append(batch, usageInflightDeleteItem{key: key})
+			delete(sw.deleteSet, key)
+		}
+		clear(sw.deleteQueue[sw.deleteHead : sw.deleteHead+n])
+		sw.deleteHead += n
+		if sw.deleteHead >= len(sw.deleteQueue) {
+			sw.deleteQueue = nil
+			sw.deleteHead = 0
+		} else if sw.deleteHead >= usageInflightBatchLimit && sw.deleteHead*2 >= len(sw.deleteQueue) {
+			rem := len(sw.deleteQueue) - sw.deleteHead
+			copy(sw.deleteQueue[:rem], sw.deleteQueue[sw.deleteHead:])
+			clear(sw.deleteQueue[rem:])
+			sw.deleteQueue = sw.deleteQueue[:rem]
+			sw.deleteHead = 0
+		}
+	}
+	if sw.pendingDeleteCountLocked() == 0 {
 		sw.deleteSet = nil
-	} else if sw.deleteHead >= usageInflightBatchLimit && sw.deleteHead*2 >= len(sw.deleteQueue) {
-		rem := len(sw.deleteQueue) - sw.deleteHead
-		copy(sw.deleteQueue[:rem], sw.deleteQueue[sw.deleteHead:])
-		clear(sw.deleteQueue[rem:])
-		sw.deleteQueue = sw.deleteQueue[:rem]
-		sw.deleteHead = 0
 	}
 	return batch
 }
@@ -440,9 +533,16 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		return nil, time.Time{}, true
 	}
 	if len(sw.active) == 0 {
+		delWake, hasDel := sw.nextDeleteWakeLocked(now)
+		if hasDel && delWake.After(now) {
+			sw.scheduledWakeAt = delWake
+			sw.mu.Unlock()
+			return nil, delWake, false
+		}
 		sw.mu.Unlock()
 		return nil, now, false
 	}
+	gen := sw.activeGen
 	states := make([]*usageInflightWriteState, 0, len(sw.active))
 	for s := range sw.active {
 		states = append(states, s)
@@ -450,12 +550,14 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 	sw.mu.Unlock()
 
 	var toSave []usageInflightFlushItem
+	var closedStates []*usageInflightWriteState
 	var nextWake time.Time
 	hasMore := false
 	for _, s := range states {
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
+			closedStates = append(closedStates, s)
 			continue
 		}
 		due := (!s.persisted && !now.Before(s.nextFlushAt)) || (s.persisted && (s.dirty || !now.Before(s.nextFlushAt)))
@@ -478,17 +580,45 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		}
 		s.mu.Unlock()
 	}
+	if len(closedStates) > 0 || (len(toSave) == 0 && !hasMore) {
+		sw.mu.Lock()
+		for _, s := range closedStates {
+			delete(sw.active, s)
+		}
+		if len(sw.active) == 0 {
+			sw.active = nil
+		}
+		if len(toSave) == 0 && !hasMore {
+			if len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0 {
+				sw.running = false
+				sw.mu.Unlock()
+				return nil, time.Time{}, true
+			}
+			delWake, hasDel := sw.nextDeleteWakeLocked(now)
+			if hasDel && !delWake.After(now) {
+				sw.mu.Unlock()
+				return nil, now, false
+			}
+			if sw.activeGen != gen {
+				sw.mu.Unlock()
+				return nil, now, false
+			}
+			wake := nextWake
+			if hasDel && (wake.IsZero() || delWake.Before(wake)) {
+				wake = delWake
+			}
+			if wake.IsZero() {
+				sw.mu.Unlock()
+				return nil, now, false
+			}
+			sw.scheduledWakeAt = wake
+			sw.mu.Unlock()
+			return nil, wake, false
+		}
+		sw.mu.Unlock()
+	}
 	if hasMore {
 		return toSave, now, false
-	}
-	if len(toSave) == 0 && !nextWake.IsZero() {
-		sw.mu.Lock()
-		if sw.pendingDeleteCountLocked() > 0 || len(sw.active) == 0 {
-			sw.mu.Unlock()
-			return nil, now, false
-		}
-		sw.scheduledWakeAt = nextWake
-		sw.mu.Unlock()
 	}
 	return toSave, nextWake, false
 }
@@ -508,11 +638,15 @@ func (sw *usageInflightSweeper) run() {
 	defer stopTimer()
 
 	for {
-		if keys := sw.popDeleteBatch(usageInflightBatchLimit); len(keys) > 0 {
+		if batch := sw.popDeleteBatch(time.Now(), usageInflightBatchLimit); len(batch) > 0 {
+			keys := make([]service.UsageInflightKey, len(batch))
+			for i, item := range batch {
+				keys[i] = item.key
+			}
 			if err := service.DeleteUsageInflightBatch(context.Background(), keys); err != nil {
 				sw.warnThrottled("delete_batch", err)
+				sw.requeueFailedDeletes(batch, time.Now())
 			}
-			continue
 		}
 
 		toSave, nextWake, shouldExit := sw.collectDueAndCheckExit(time.Now())

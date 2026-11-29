@@ -3,6 +3,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"sync"
 	"time"
 
@@ -13,6 +15,8 @@ const (
 	apiKeySlotRefreshBatchSize = 200
 	apiKeySlotRefreshOpTimeout = 2 * time.Second
 )
+
+var errIncompleteAPIKeySlotBatchRefresh = errors.New("incomplete API key slot batch refresh result")
 
 // APIKeySlotRefreshCache is optional so stats-only cache implementations remain
 // compatible. The cache owns TTL units and chooses a cadence below its expiry.
@@ -61,6 +65,7 @@ type apiKeySlotEntry struct {
 	stopped       bool
 	inFlightRound *apiKeySlotRefreshRound
 	countedInRnd  bool
+	deleteDone    chan struct{}
 }
 
 // apiKeySlotRenewer is a zero-value-ready shared lazy sweeper for stats-only
@@ -75,6 +80,7 @@ type apiKeySlotRenewer struct {
 	wakeCh          chan struct{}
 	doneCh          chan struct{}
 	activeRound     *apiKeySlotRefreshRound
+	deleteWG        sync.WaitGroup
 }
 
 // track returns the full stop+delete release and a stop-only pause used by the
@@ -90,11 +96,11 @@ func (r *apiKeySlotRenewer) track(ctx context.Context, cache APIKeyConcurrencyCa
 	})
 	refresh, ok := cache.(APIKeySlotRefreshCache)
 	if !ok {
-		return sync.OnceFunc(deleteOnce), func() {}
+		return deleteOnce, func() {}
 	}
 	interval := refresh.APIKeySlotRefreshInterval()
 	if interval <= 0 || ctx.Err() != nil {
-		return sync.OnceFunc(deleteOnce), func() {}
+		return deleteOnce, func() {}
 	}
 
 	e := &apiKeySlotEntry{
@@ -124,7 +130,7 @@ func (r *apiKeySlotRenewer) track(ctx context.Context, cache APIKeyConcurrencyCa
 	if r.stopped || e.stopped {
 		r.mu.Unlock()
 		stopAfterFunc()
-		return sync.OnceFunc(deleteOnce), func() {}
+		return deleteOnce, func() {}
 	}
 	e.stopAfterFunc = stopAfterFunc
 	if r.entries == nil {
@@ -153,12 +159,19 @@ func (r *apiKeySlotRenewer) track(ctx context.Context, cache APIKeyConcurrencyCa
 		r.removeEntryLocked(e)
 		roundCancel := r.decrementLiveInRoundLocked(e)
 		round := e.inFlightRound
+		delDone := e.deleteDone
 		r.mu.Unlock()
 		if roundCancel != nil {
 			roundCancel()
 		}
 		if round != nil {
 			<-round.done
+			r.mu.Lock()
+			delDone = e.deleteDone
+			r.mu.Unlock()
+		}
+		if delDone != nil {
+			<-delDone
 		}
 	})
 	release = sync.OnceFunc(func() {
@@ -169,7 +182,7 @@ func (r *apiKeySlotRenewer) track(ctx context.Context, cache APIKeyConcurrencyCa
 }
 
 // Stop halts the shared renewer, cancels any in-flight refresh round, and waits
-// for the sweeper goroutine to exit.
+// for the sweeper goroutine and any spawned missing-member cleanups to exit.
 func (r *apiKeySlotRenewer) Stop() {
 	r.mu.Lock()
 	r.stopped = true
@@ -200,6 +213,7 @@ func (r *apiKeySlotRenewer) Stop() {
 	if doneCh != nil {
 		<-doneCh
 	}
+	r.deleteWG.Wait()
 }
 
 func (r *apiKeySlotRenewer) wakeLocked() {
@@ -312,13 +326,24 @@ func (r *apiKeySlotRenewer) run(wakeCh <-chan struct{}, doneCh chan struct{}) {
 	}
 }
 
+func sameRefreshCache(a, b APIKeySlotRefreshCache) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
 func (r *apiKeySlotRenewer) refreshDueEntries(due []*apiKeySlotEntry) {
 	// Entries on a ConcurrencyService share one cache; group by refresh cache
 	// defensively so mixed caches (if ever injected) never mix batches.
 	for i := 0; i < len(due); {
 		refresh := due[i].refresh
 		j := i + 1
-		for j < len(due) && due[j].refresh == refresh {
+		for j < len(due) && sameRefreshCache(due[j].refresh, refresh) {
 			j++
 		}
 		group := due[i:j]
@@ -411,8 +436,20 @@ func (r *apiKeySlotRenewer) executeSingleRound(e *apiKeySlotEntry) bool {
 
 func (r *apiKeySlotRenewer) completeRound(round *apiKeySlotRefreshRound, live []*apiKeySlotEntry, results []APIKeySlotRefreshResult, batchErr error) {
 	doneNow := time.Now()
-	var asyncDeletes []func()
+	type asyncDelete struct {
+		fn   func()
+		done chan struct{}
+	}
+	var asyncDeletes []asyncDelete
 	var stopAfterFuncs []func() bool
+
+	allZeroResults := len(results) > 0
+	for _, r := range results {
+		if r.Exists || r.Err != nil {
+			allZeroResults = false
+			break
+		}
+	}
 
 	r.mu.Lock()
 	if r.activeRound == round {
@@ -432,9 +469,13 @@ func (r *apiKeySlotRenewer) completeRound(round *apiKeySlotRefreshRound, live []
 		var res APIKeySlotRefreshResult
 		if i < len(results) {
 			res = results[i]
-		}
-		if res.Err == nil && !res.Exists && batchErr != nil {
+			if batchErr != nil && allZeroResults {
+				res.Err = batchErr
+			}
+		} else if batchErr != nil {
 			res.Err = batchErr
+		} else {
+			res.Err = errIncompleteAPIKeySlotBatchRefresh
 		}
 		if res.Err != nil {
 			logger.LegacyPrintf("service.concurrency", "Warning: failed to refresh api key slot for %d (req=%s): %v", e.apiKeyID, e.requestID, res.Err)
@@ -450,7 +491,10 @@ func (r *apiKeySlotRenewer) completeRound(round *apiKeySlotRefreshRound, live []
 			if e.stopAfterFunc != nil {
 				stopAfterFuncs = append(stopAfterFuncs, e.stopAfterFunc)
 			}
-			asyncDeletes = append(asyncDeletes, e.deleteOnce)
+			delDone := make(chan struct{})
+			e.deleteDone = delDone
+			r.deleteWG.Add(1)
+			asyncDeletes = append(asyncDeletes, asyncDelete{fn: e.deleteOnce, done: delDone})
 			continue
 		}
 		if doneNow.After(e.nextRefreshAt) {
@@ -463,8 +507,12 @@ func (r *apiKeySlotRenewer) completeRound(round *apiKeySlotRefreshRound, live []
 	for _, stopAF := range stopAfterFuncs {
 		stopAF()
 	}
-	for _, del := range asyncDeletes {
-		go del()
+	for _, item := range asyncDeletes {
+		go func(del asyncDelete) {
+			defer r.deleteWG.Done()
+			defer close(del.done)
+			del.fn()
+		}(item)
 	}
 	close(round.done)
 }

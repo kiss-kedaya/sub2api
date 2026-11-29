@@ -346,6 +346,14 @@ func (c *concurrencyCache) RefreshAPIKeySlotsBatch(ctx context.Context, targets 
 	if len(targets) == 0 {
 		return nil, nil
 	}
+	if c == nil || c.rdb == nil {
+		err := errors.New("concurrency cache unavailable")
+		results := make([]service.APIKeySlotRefreshResult, len(targets))
+		for i := range results {
+			results[i].Err = err
+		}
+		return results, err
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -372,46 +380,46 @@ func (c *concurrencyCache) RefreshAPIKeySlotsBatch(ctx context.Context, targets 
 			)
 		}
 		_, pipeErr := pipe.Exec(ctx)
-		if err := ctx.Err(); err != nil {
-			for j := start; j < len(targets); j++ {
-				results[j].Err = err
-			}
-			return results, err
-		}
 
 		hasNoScript := false
-		for i, cmd := range cmds {
-			if redis.HasErrorPrefix(cmd.Err(), "NOSCRIPT") {
-				hasNoScript = true
-				target := chunk[i]
-				cmds[i] = refreshAPIKeySlotScript.Eval(
-					ctx,
-					pipe,
-					[]string{apiKeySlotKey(target.APIKeyID)},
-					c.slotTTLSeconds,
-					target.RequestID,
-				)
-			}
-		}
-		if hasNoScript {
-			_, pipeErr = pipe.Exec(ctx)
-			if err := ctx.Err(); err != nil {
-				for j := start; j < len(targets); j++ {
-					results[j].Err = err
+		if ctx.Err() == nil {
+			for i, cmd := range cmds {
+				if redis.HasErrorPrefix(cmd.Err(), "NOSCRIPT") {
+					hasNoScript = true
+					target := chunk[i]
+					cmds[i] = refreshAPIKeySlotScript.Eval(
+						ctx,
+						pipe,
+						[]string{apiKeySlotKey(target.APIKeyID)},
+						c.slotTTLSeconds,
+						target.RequestID,
+					)
 				}
-				return results, err
+			}
+			if hasNoScript {
+				_, pipeErr = pipe.Exec(ctx)
 			}
 		}
 
+		ctxErr := ctx.Err()
 		allFailed := true
 		for i, cmd := range cmds {
 			n, err := cmd.Int()
 			if err != nil {
+				if ctxErr != nil && redis.HasErrorPrefix(err, "NOSCRIPT") {
+					err = ctxErr
+				}
 				results[start+i] = service.APIKeySlotRefreshResult{Err: err}
 				continue
 			}
 			allFailed = false
 			results[start+i] = service.APIKeySlotRefreshResult{Exists: n == 1}
+		}
+		if ctxErr != nil {
+			for j := end; j < len(targets); j++ {
+				results[j].Err = ctxErr
+			}
+			return results, ctxErr
 		}
 		var redisErr redis.Error
 		if allFailed && pipeErr != nil && !errors.As(pipeErr, &redisErr) {

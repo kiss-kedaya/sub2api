@@ -127,4 +127,22 @@ func TestAPIKeySlotRefreshBatchPipelineChunkingAndNoScriptFallback(t *testing.T)
 	for _, res := range canceledResults {
 		require.ErrorIs(t, res.Err, context.Canceled)
 	}
+
+	// Nil receiver or nil redis client must return an error on every target without panicking.
+	var nilCache *concurrencyCache
+	nilRes, err := nilCache.RefreshAPIKeySlotsBatch(ctx, targets[:2])
+	require.Error(t, err)
+	require.Len(t, nilRes, 2)
+	for _, res := range nilRes {
+		require.Error(t, res.Err)
+		require.False(t, res.Exists)
+	}
+	emptyCache := &concurrencyCache{}
+	emptyRes, err := emptyCache.RefreshAPIKeySlotsBatch(ctx, targets[:2])
+	require.Error(t, err)
+	require.Len(t, emptyRes, 2)
+	for _, res := range emptyRes {
+		require.Error(t, res.Err)
+		require.False(t, res.Exists)
+	}
 }

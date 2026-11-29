@@ -166,3 +166,109 @@ func TestUsageInflightCacheBatchSaveAndDelete(t *testing.T) {
 		t.Fatalf("expected tombstones to block all rewrites, got %d rows", len(after))
 	}
 }
+
+func TestUsageInflightCacheBatchIsolatesCorruptKeyErrors(t *testing.T) {
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	store := NewUsageInflightCache(rdb)
+	batchStore, ok := store.(service.UsageInflightBatchStore)
+	if !ok {
+		t.Fatal("usageInflightCache must implement UsageInflightBatchStore")
+	}
+	ctx := context.Background()
+
+	// Corrupt user 999's inflight hash key to trigger WRONGTYPE inside batch pipelines.
+	if err := rdb.Set(ctx, usageInflightHashKey(999), "wrong-type", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	// Build >200 snapshots with user 999 in chunk 0 and healthy users in both chunk 0 and chunk 1.
+	snaps := make([]service.UsageInflightSnapshot, 0, 210)
+	snaps = append(snaps, service.UsageInflightSnapshot{
+		RequestID: "corrupt-req", UserID: 999, Model: "claude", StartedAt: now, UpdatedAt: now,
+	})
+	for i := 0; i < 205; i++ {
+		uid := int64(1 + (i % 4))
+		snaps = append(snaps, service.UsageInflightSnapshot{
+			RequestID: "healthy-" + time.Duration(i).String(), UserID: uid, Model: "gpt-5", StartedAt: now, UpdatedAt: now,
+		})
+	}
+	if err := batchStore.SaveBatch(ctx, snaps); err == nil {
+		t.Fatal("expected SaveBatch to report WRONGTYPE error for corrupt user key")
+	}
+	// Healthy users in BOTH chunk 0 and chunk 1 must still have been saved.
+	totalSaved := 0
+	for uid := int64(1); uid <= 4; uid++ {
+		rows, err := store.ListUser(ctx, uid)
+		if err != nil {
+			t.Fatalf("ListUser(%d) failed: %v", uid, err)
+		}
+		totalSaved += len(rows)
+	}
+	if totalSaved != 205 {
+		t.Fatalf("expected all 205 healthy rows across chunks to be saved despite one corrupt key, got %d", totalSaved)
+	}
+
+	// DeleteBatch with corrupt user 999 + all 205 healthy keys (>200 -> 2 chunks):
+	// healthy users must still be removed from usage:inflight:users and chunk 1 must still run.
+	delKeys := make([]service.UsageInflightKey, 0, 206)
+	delKeys = append(delKeys, service.UsageInflightKey{UserID: 999, RequestID: "corrupt-req"})
+	for i := 0; i < 205; i++ {
+		delKeys = append(delKeys, service.UsageInflightKey{
+			UserID:    int64(1 + (i % 4)),
+			RequestID: "healthy-" + time.Duration(i).String(),
+		})
+	}
+	if err := batchStore.DeleteBatch(ctx, delKeys); err == nil {
+		t.Fatal("expected DeleteBatch to report WRONGTYPE error for corrupt user key")
+	}
+	for uid := int64(1); uid <= 4; uid++ {
+		isMember, err := rdb.SIsMember(ctx, usageInflightUsersKey, string(rune('0'+uid))).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if isMember {
+			t.Fatalf("healthy user %d remained orphaned in usage:inflight:users after DeleteBatch with one corrupt key", uid)
+		}
+		rows, err := store.ListUser(ctx, uid)
+		if err != nil {
+			t.Fatalf("ListUser(%d) after DeleteBatch failed: %v", uid, err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("expected all healthy rows for user %d deleted across all chunks, got %d", uid, len(rows))
+		}
+	}
+}
+
+func TestUsageInflightCacheAtomicRemoveEmptyUsersPreservesConcurrentSave(t *testing.T) {
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cache := &usageInflightCache{rdb: rdb}
+	ctx := context.Background()
+
+	now := time.Now()
+	// User 1 has an active inflight row (simulating a concurrent Save between HLEN==0 and SREM).
+	if err := cache.Save(ctx, service.UsageInflightSnapshot{
+		RequestID: "concurrent-new", UserID: 1, Model: "gpt-5", StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// User 2 has an empty hash (stale member in usage:inflight:users).
+	if err := rdb.SAdd(ctx, usageInflightUsersKey, "2").Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cache.removeEmptyUsers(ctx, []int64{1, 2}); err != nil {
+		t.Fatalf("removeEmptyUsers failed: %v", err)
+	}
+	u1Member, err := rdb.SIsMember(ctx, usageInflightUsersKey, "1").Result()
+	if err != nil || !u1Member {
+		t.Fatalf("user 1 with active hash must NOT be evicted from usage:inflight:users, isMember=%v err=%v", u1Member, err)
+	}
+	u2Member, err := rdb.SIsMember(ctx, usageInflightUsersKey, "2").Result()
+	if err != nil || u2Member {
+		t.Fatalf("user 2 with empty hash must be removed from usage:inflight:users, isMember=%v err=%v", u2Member, err)
+	}
+}

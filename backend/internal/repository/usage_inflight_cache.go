@@ -3,8 +3,10 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -80,6 +82,35 @@ func (c *usageInflightCache) Save(ctx context.Context, snap service.UsageInfligh
 	return c.rdb.SAdd(ctx, usageInflightUsersKey, strconv.FormatInt(snap.UserID, 10)).Err()
 }
 
+// sremIfUsageInflightHashEmptyScript atomically verifies HLEN == 0 before
+// removing each user from usage:inflight:users, preventing a concurrent Save
+// from having its newly registered user evicted by a stale HLEN read.
+var sremIfUsageInflightHashEmptyScript = redis.NewScript(`
+local usersKey = KEYS[1]
+local removed = 0
+for i = 2, #KEYS do
+	local ok, n = pcall(redis.call, 'HLEN', KEYS[i])
+	if ok and n == 0 then
+		removed = removed + redis.call('SREM', usersKey, ARGV[i-1])
+	end
+end
+return removed
+`)
+
+func (c *usageInflightCache) removeEmptyUsers(ctx context.Context, userIDs []int64) error {
+	if len(userIDs) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(userIDs)+1)
+	keys = append(keys, usageInflightUsersKey)
+	args := make([]any, 0, len(userIDs))
+	for _, userID := range userIDs {
+		keys = append(keys, usageInflightHashKey(userID))
+		args = append(args, strconv.FormatInt(userID, 10))
+	}
+	return sremIfUsageInflightHashEmptyScript.Run(ctx, c.rdb, keys, args...).Err()
+}
+
 func (c *usageInflightCache) Delete(ctx context.Context, userID int64, requestID string) error {
 	if c == nil || c.rdb == nil || userID <= 0 || requestID == "" {
 		return nil
@@ -93,7 +124,7 @@ func (c *usageInflightCache) Delete(ctx context.Context, userID int64, requestID
 	if err != nil || left > 0 {
 		return err
 	}
-	return c.rdb.SRem(ctx, usageInflightUsersKey, strconv.FormatInt(userID, 10)).Err()
+	return c.removeEmptyUsers(ctx, []int64{userID})
 }
 
 func (c *usageInflightCache) SaveBatch(ctx context.Context, snaps []service.UsageInflightSnapshot) error {
@@ -102,7 +133,7 @@ func (c *usageInflightCache) SaveBatch(ctx context.Context, snaps []service.Usag
 	}
 	valid := make([]service.UsageInflightSnapshot, 0, len(snaps))
 	for _, snap := range snaps {
-		if snap.UserID > 0 && snap.RequestID != "" {
+		if snap.UserID > 0 && strings.TrimSpace(snap.RequestID) != "" {
 			valid = append(valid, snap)
 		}
 	}
@@ -157,7 +188,13 @@ func (c *usageInflightCache) SaveBatch(ctx context.Context, snaps []service.Usag
 		}
 		pipe.SAdd(ctx, usageInflightUsersKey, userMembers...)
 		if _, err := pipe.Exec(ctx); err != nil {
-			return err
+			var redisErr redis.Error
+			if !errors.As(err, &redisErr) {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	return firstErr
@@ -169,7 +206,7 @@ func (c *usageInflightCache) DeleteBatch(ctx context.Context, keys []service.Usa
 	}
 	valid := make([]service.UsageInflightKey, 0, len(keys))
 	for _, key := range keys {
-		if key.UserID > 0 && key.RequestID != "" {
+		if key.UserID > 0 && strings.TrimSpace(key.RequestID) != "" {
 			valid = append(valid, key)
 		}
 	}
@@ -180,6 +217,7 @@ func (c *usageInflightCache) DeleteBatch(ctx context.Context, keys []service.Usa
 		userID int64
 		cmd    *redis.IntCmd
 	}
+	var firstErr error
 	for start := 0; start < len(valid); start += usageInflightBatchChunkSize {
 		end := min(start+usageInflightBatchChunkSize, len(valid))
 		chunk := valid[start:end]
@@ -210,23 +248,35 @@ func (c *usageInflightCache) DeleteBatch(ctx context.Context, keys []service.Usa
 			})
 		}
 		if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
-			return err
+			var redisErr redis.Error
+			if !errors.As(err, &redisErr) {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 
-		emptyUsers := make([]any, 0, len(hlenCmds))
+		emptyUsers := make([]int64, 0, len(hlenCmds))
 		for _, item := range hlenCmds {
 			left, cmdErr := item.cmd.Result()
 			if cmdErr == nil && left == 0 {
-				emptyUsers = append(emptyUsers, strconv.FormatInt(item.userID, 10))
+				emptyUsers = append(emptyUsers, item.userID)
 			}
 		}
 		if len(emptyUsers) > 0 {
-			if err := c.rdb.SRem(ctx, usageInflightUsersKey, emptyUsers...).Err(); err != nil {
-				return err
+			if err := c.removeEmptyUsers(ctx, emptyUsers); err != nil {
+				var redisErr redis.Error
+				if !errors.As(err, &redisErr) {
+					return err
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func (c *usageInflightCache) ListUser(ctx context.Context, userID int64) ([]service.UsageInflightSnapshot, error) {
