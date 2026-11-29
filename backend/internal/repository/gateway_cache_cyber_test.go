@@ -18,6 +18,7 @@ type cyberRedisCommandHook struct {
 	mgetKeyCounts []int
 	setBatchSizes []int
 	evalCalls     int
+	getCalls      int
 }
 
 func (h *cyberRedisCommandHook) DialHook(next redis.DialHook) redis.DialHook { return next }
@@ -32,6 +33,10 @@ func (h *cyberRedisCommandHook) ProcessHook(next redis.ProcessHook) redis.Proces
 		case "eval", "evalsha":
 			h.mu.Lock()
 			h.evalCalls++
+			h.mu.Unlock()
+		case "get":
+			h.mu.Lock()
+			h.getCalls++
 			h.mu.Unlock()
 		}
 		return next(ctx, cmd)
@@ -111,7 +116,8 @@ func TestGatewayCacheCyberFirstTurnScopeCacheAndLocalInvalidation(t *testing.T) 
 
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	var nowMu sync.Mutex
-	rawCache := NewGatewayCache(client).(*gatewayCache)
+	rawCache, ok := NewGatewayCache(client).(*gatewayCache)
+	require.True(t, ok)
 	rawCache.nowFunc = func() time.Time {
 		nowMu.Lock()
 		defer nowMu.Unlock()
@@ -126,15 +132,15 @@ func TestGatewayCacheCyberFirstTurnScopeCacheAndLocalInvalidation(t *testing.T) 
 	ctx := context.Background()
 	scope := "grok-moderation-user:3076"
 
-	// Initial miss hits Redis once and caches negative result for 5s.
+	// Initial miss hits Redis once (plain GET) and caches negative result for 5s.
 	state, err := rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
 	require.False(t, state.Active)
 	require.False(t, state.HasCompleteFirstTurnSet)
-	firstEvals := hook.evalCalls
-	require.GreaterOrEqual(t, firstEvals, 1)
+	firstGets := hook.getCalls
+	require.Equal(t, 1, firstGets)
 
-	// Repeated checks within 5s must be served purely from in-process cache.
+	// Repeated checks within 5s must be served purely from in-process negative cache.
 	for i := 0; i < 10; i++ {
 		state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 		require.NoError(t, err)
@@ -143,44 +149,69 @@ func TestGatewayCacheCyberFirstTurnScopeCacheAndLocalInvalidation(t *testing.T) 
 		require.NoError(t, activeErr)
 		require.False(t, active)
 	}
-	require.Equal(t, firstEvals, hook.evalCalls, "negative cache must absorb repeated reads within TTL")
+	require.Equal(t, firstGets, hook.getCalls, "negative cache must absorb repeated reads within TTL")
 
 	// After TTL elapses, read refreshes from Redis.
 	advance(cyberSessionScopeCacheTTL + time.Millisecond)
 	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
 	require.False(t, state.Active)
-	require.Greater(t, hook.evalCalls, firstEvals)
+	require.Equal(t, firstGets+1, hook.getCalls)
 
-	// Local write with first-turn fingerprint must invalidate negative cache immediately.
+	// Local write stores both first-turn fingerprint and exact block key inside the single scope key.
 	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"block-a"}, "fp-1", 24*time.Hour))
+	require.False(t, server.Exists(cyberSessionBlockPrefix+"block-a"), "v2 single-key write must not create separate exact block keys")
+	require.Greater(t, server.TTL(cyberSessionScopePrefix+scope), time.Duration(0))
+
 	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
 	require.True(t, state.Active)
 	require.True(t, state.HasCompleteFirstTurnSet)
 	require.Contains(t, state.FirstTurns, "fp-1")
-	require.Greater(t, server.TTL(cyberSessionScopePrefix+scope), time.Duration(0))
-	require.Greater(t, server.TTL(cyberSessionFirstTurnsPrefix+scope), time.Duration(0))
+	require.Contains(t, state.ExactKeys, "block-a")
 
-	// Positive cache absorbs subsequent reads within 5s.
-	evalsAfterPos := hook.evalCalls
-	for i := 0; i < 5; i++ {
-		state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
-		require.NoError(t, err)
-		require.True(t, state.Active)
-		require.True(t, state.HasCompleteFirstTurnSet)
-		require.Contains(t, state.FirstTurns, "fp-1")
-	}
-	require.Equal(t, evalsAfterPos, hook.evalCalls, "positive cache must absorb repeated reads within TTL")
-
-	// Second local write invalidates positive cache immediately and merges fp-2.
-	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"block-b"}, "fp-2", 24*time.Hour))
+	// Active scopes are NOT cached in-process so remote writes from another node are visible immediately.
+	remoteCache, ok := NewGatewayCache(client).(*gatewayCache)
+	require.True(t, ok)
+	require.NoError(t, remoteCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"block-b"}, "fp-2", 24*time.Hour))
 	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
 	require.True(t, state.Active)
 	require.True(t, state.HasCompleteFirstTurnSet)
 	require.Contains(t, state.FirstTurns, "fp-1")
 	require.Contains(t, state.FirstTurns, "fp-2")
+	require.Contains(t, state.ExactKeys, "block-a")
+	require.Contains(t, state.ExactKeys, "block-b")
+
+	// Evicting the single scope key leaves zero orphaned exact blocks; recreating v2 starts cleanly.
+	server.Del(cyberSessionScopePrefix + scope)
+	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"block-c"}, "fp-3", 24*time.Hour))
+	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
+	require.NoError(t, err)
+	require.True(t, state.Active)
+	require.True(t, state.HasCompleteFirstTurnSet)
+	require.Equal(t, map[string]struct{}{"fp-3": {}}, state.FirstTurns)
+	require.Equal(t, map[string]struct{}{"block-c": {}}, state.ExactKeys)
+}
+
+func TestGatewayCacheCyberScopeCacheGenerationPreventsStaleNegativeStore(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	rawCache, ok := NewGatewayCache(client).(*gatewayCache)
+	require.True(t, ok)
+	now := time.Now()
+	scope := "grok-moderation-user:gen-race"
+
+	// Simulate a read capturing gen before a concurrent local write commits and invalidates.
+	genBeforeWrite, hit := rawCache.loadCyberSessionScopeNegativeCache(scope, now)
+	require.False(t, hit)
+	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(context.Background(), scope, []string{"b1"}, "fp-1", time.Hour))
+
+	// Stale pre-write miss must NOT poison the negative cache after invalidation bumped gen.
+	rawCache.storeCyberSessionScopeNegativeCache(scope, genBeforeWrite, now)
+	_, hitAfter := rawCache.loadCyberSessionScopeNegativeCache(scope, now)
+	require.False(t, hitAfter, "pre-write miss must not overwrite cache after concurrent invalidation")
 }
 
 func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
@@ -190,10 +221,11 @@ func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
 		server := miniredis.RunT(t)
 		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
-		store := NewGatewayCache(client).(service.CyberSessionFirstTurnBlockStore)
+		store, ok := NewGatewayCache(client).(service.CyberSessionFirstTurnBlockStore)
+		require.True(t, ok)
 		scope := "grok-moderation-user:7055"
 
-		// Old v2.4.11 node writes scope="1" without a first-turn set.
+		// Old v2.4.11 node writes scope="1" without a first-turn index.
 		require.NoError(t, server.Set(cyberSessionBlockPrefix+"legacy-block", "1"))
 		require.NoError(t, server.Set(cyberSessionScopePrefix+scope, "1"))
 
@@ -202,12 +234,14 @@ func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
 		require.True(t, state.Active)
 		require.False(t, state.HasCompleteFirstTurnSet, "legacy scope must force full fallback")
 
-		// New node records a second refusal for the same user while legacy scope is active:
-		// must NOT upgrade scope to "2" and hide the legacy refusal.
+		// New node records a second refusal while legacy scope is active:
+		// must stay legacy ("1") and persist new-block as a legacy exact key.
 		require.NoError(t, store.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"new-block"}, "fp-new", 24*time.Hour))
 		val, getErr := server.Get(cyberSessionScopePrefix + scope)
 		require.NoError(t, getErr)
 		require.Equal(t, "1", val)
+		require.True(t, server.Exists(cyberSessionBlockPrefix+"new-block"))
+		require.True(t, server.Exists(cyberSessionBlockPrefix+"legacy-block"))
 
 		state, err = store.GetCyberSessionScopeState(ctx, scope)
 		require.NoError(t, err)
@@ -215,11 +249,12 @@ func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
 		require.False(t, state.HasCompleteFirstTurnSet, "must remain in full fallback until legacy TTL expires")
 	})
 
-	t.Run("new write followed by old v2.4.11 write downgrades safely", func(t *testing.T) {
+	t.Run("new write followed by legacy write migrates inline v2 keys safely", func(t *testing.T) {
 		server := miniredis.RunT(t)
 		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
-		store := NewGatewayCache(client).(service.CyberSessionFirstTurnBlockStore)
+		store, ok := NewGatewayCache(client).(service.CyberSessionFirstTurnBlockStore)
+		require.True(t, ok)
 		scope := "grok-moderation-user:7056"
 
 		require.NoError(t, store.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"b1"}, "fp-1", 24*time.Hour))
@@ -228,43 +263,47 @@ func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
 		require.True(t, state.Active)
 		require.True(t, state.HasCompleteFirstTurnSet)
 
-		// Old v2.4.11 write uses SetCyberSessionBlocked (sets scope="1").
+		// Legacy write downgrades scope to "1" and migrates inline b1 into cyber_session_block:b1.
 		require.NoError(t, store.SetCyberSessionBlocked(ctx, scope, []string{"b2"}, 24*time.Hour))
 		state, err = store.GetCyberSessionScopeState(ctx, scope)
 		require.NoError(t, err)
 		require.True(t, state.Active)
 		require.False(t, state.HasCompleteFirstTurnSet)
+		matched, findErr := store.FindCyberSessionBlocked(ctx, []string{"b1"})
+		require.NoError(t, findErr)
+		require.Equal(t, "b1", matched, "inline v2 exact key must survive legacy downgrade")
+		matched, findErr = store.FindCyberSessionBlocked(ctx, []string{"b2"})
+		require.NoError(t, findErr)
+		require.Equal(t, "b2", matched)
 	})
 
-	t.Run("evicted first-turn set with scope=2 falls back safely and downgrades on next write", func(t *testing.T) {
+	t.Run("corrupted non-v2 scope value falls back safely and downgrades on next write", func(t *testing.T) {
 		server := miniredis.RunT(t)
 		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
-		now := time.Now()
-		rawCache := NewGatewayCache(client).(*gatewayCache)
-		rawCache.nowFunc = func() time.Time { return now }
+		rawCache, ok := NewGatewayCache(client).(*gatewayCache)
+		require.True(t, ok)
 		scope := "grok-moderation-user:7057"
 
-		require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"b1"}, "fp-1", 24*time.Hour))
-		server.Del(cyberSessionFirstTurnsPrefix + scope)
-		now = now.Add(cyberSessionScopeCacheTTL + time.Second)
-
+		require.NoError(t, server.Set(cyberSessionScopePrefix+scope, "v2\n"))
 		state, err := rawCache.GetCyberSessionScopeState(ctx, scope)
 		require.NoError(t, err)
 		require.True(t, state.Active)
-		require.False(t, state.HasCompleteFirstTurnSet, "missing set key must fail safe to full lookup")
+		require.False(t, state.HasCompleteFirstTurnSet, "malformed v2 payload must fail safe to full lookup")
 
 		require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"b2"}, "fp-2", 24*time.Hour))
 		val, getErr := server.Get(cyberSessionScopePrefix + scope)
 		require.NoError(t, getErr)
-		require.Equal(t, "1", val, "write seeing scope=2 with empty set must downgrade to legacy mode")
+		require.Equal(t, "1", val, "write seeing corrupted scope must downgrade to legacy mode")
+		require.True(t, server.Exists(cyberSessionBlockPrefix+"b2"))
 	})
 
-	t.Run("empty first-turn fingerprint downgrades safely", func(t *testing.T) {
+	t.Run("empty first-turn fingerprint migrates inline keys and downgrades safely", func(t *testing.T) {
 		server := miniredis.RunT(t)
 		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
-		store := NewGatewayCache(client).(service.CyberSessionFirstTurnBlockStore)
+		store, ok := NewGatewayCache(client).(service.CyberSessionFirstTurnBlockStore)
+		require.True(t, ok)
 		scope := "grok-moderation-user:7058"
 
 		require.NoError(t, store.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"b1"}, "fp-1", 24*time.Hour))
@@ -274,6 +313,12 @@ func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, state.Active)
 		require.False(t, state.HasCompleteFirstTurnSet)
+		matched, findErr := store.FindCyberSessionBlocked(ctx, []string{"b1"})
+		require.NoError(t, findErr)
+		require.Equal(t, "b1", matched)
+		matched, findErr = store.FindCyberSessionBlocked(ctx, []string{"b2"})
+		require.NoError(t, findErr)
+		require.Equal(t, "b2", matched)
 	})
 }
 
@@ -281,7 +326,8 @@ func TestGatewayCacheCyberFirstTurnSetBoundedAndConcurrentSafe(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	rawCache := NewGatewayCache(client).(*gatewayCache)
+	rawCache, ok := NewGatewayCache(client).(*gatewayCache)
+	require.True(t, ok)
 	ctx := context.Background()
 	scope := "grok-moderation-user:cap"
 
@@ -295,19 +341,23 @@ func TestGatewayCacheCyberFirstTurnSetBoundedAndConcurrentSafe(t *testing.T) {
 	require.True(t, state.Active)
 	require.True(t, state.HasCompleteFirstTurnSet)
 	require.Len(t, state.FirstTurns, cyberSessionFirstTurnsMaxEntries)
+	require.Contains(t, state.ExactKeys, "b-dup")
 
-	// One more distinct fingerprint exceeds cap -> deletes set and downgrades to legacy full lookup.
+	// One more distinct fingerprint exceeds cap -> migrates all inline keys and downgrades to legacy mode.
 	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"b-over"}, "fp-overflow", time.Hour))
 	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
 	require.True(t, state.Active)
 	require.False(t, state.HasCompleteFirstTurnSet)
-	require.False(t, server.Exists(cyberSessionFirstTurnsPrefix+scope))
+	require.True(t, server.Exists(cyberSessionBlockPrefix+"b-0"))
+	require.True(t, server.Exists(cyberSessionBlockPrefix+"b-dup"))
+	require.True(t, server.Exists(cyberSessionBlockPrefix+"b-over"))
 
-	// In-process cache size remains bounded under high cardinality.
+	// In-process negative cache size remains bounded under high cardinality.
 	now := time.Now()
+	gen, _ := rawCache.loadCyberSessionScopeNegativeCache("scope-card-0", now)
 	for i := 0; i < cyberSessionScopeCacheMaxEntries+500; i++ {
-		rawCache.storeCyberSessionScopeCache("scope-card-"+strconv.Itoa(i), service.CyberSessionScopeState{Active: false}, now)
+		rawCache.storeCyberSessionScopeNegativeCache("scope-card-"+strconv.Itoa(i), gen, now)
 	}
 	rawCache.scopeCacheMu.RLock()
 	cacheLen := len(rawCache.scopeCache)
@@ -328,6 +378,7 @@ func TestGatewayCacheCyberFirstTurnSetBoundedAndConcurrentSafe(t *testing.T) {
 					st, stErr := rawCache.GetCyberSessionScopeState(ctx, sc)
 					if stErr == nil && st.HasCompleteFirstTurnSet {
 						_ = st.FirstTurns["fp-0"]
+						_ = st.ExactKeys["k-0"]
 					}
 					_, _ = rawCache.IsCyberSessionScopeActive(ctx, sc)
 				}
