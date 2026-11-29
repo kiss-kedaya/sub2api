@@ -261,10 +261,6 @@ type CyberSessionScopeState struct {
 	// FirstTurns is read-only after construction and safe to share across
 	// concurrent lookups without copying.
 	FirstTurns map[string]struct{}
-	// ExactKeys, when non-empty alongside HasCompleteFirstTurnSet, holds the
-	// authoritative set of blocked transcript keys stored inline inside the
-	// single scope record so callers can match in-memory without an extra MGET.
-	ExactKeys map[string]struct{}
 }
 
 // CyberSessionFirstTurnBlockStore is an optional extension of
@@ -417,14 +413,6 @@ func (s *OpenAIGatewayService) GrokModerationRefusedRequestBlocked(ctx context.C
 				if _, hit := state.FirstTurns[fp]; !hit {
 					return false
 				}
-			}
-			if len(state.ExactKeys) > 0 {
-				for _, candidate := range grokModerationTranscriptKeys(apiKey, body, false) {
-					if _, hit := state.ExactKeys[candidate]; hit {
-						return true
-					}
-				}
-				return false
 			}
 		}
 	} else {

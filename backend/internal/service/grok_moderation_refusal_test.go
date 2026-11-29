@@ -402,35 +402,6 @@ func TestGrokModerationFirstTurnNonStandardPrefixesAndLegacyFallbackNeverBypass(
 		require.Equal(t, 1, store.findCalls)
 	})
 
-	t.Run("inline exact keys match in memory without calling FindCyberSessionBlocked", func(t *testing.T) {
-		store := &fakeFirstTurnBlockStore{}
-		svc := &OpenAIGatewayService{cache: store}
-		refused := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"inline seed"},{"role":"assistant","content":"ok"},{"role":"user","content":"bad turn"}]}`)
-		continuation := []byte(`{"model":"gpt-5.6-sol","messages":[{"role":"user","content":"inline seed"},{"role":"assistant","content":"ok"},{"role":"user","content":"bad turn"},{"role":"user","content":"more"}]}`)
-		otherWithSameSeed := []byte(`{"model":"gpt-5.6-sol","messages":[{"role":"user","content":"inline seed"},{"role":"assistant","content":"different"},{"role":"user","content":"safe"}]}`)
-
-		keys, fp := grokModerationWritePlan(key, refused)
-		require.NotEmpty(t, keys)
-		require.NotEmpty(t, fp)
-		exactSet := make(map[string]struct{}, len(keys))
-		for _, k := range keys {
-			exactSet[k] = struct{}{}
-		}
-		store.scopeStates = map[string]CyberSessionScopeState{
-			grokModerationTranscriptScope(key): {
-				Active:                  true,
-				HasCompleteFirstTurnSet: true,
-				FirstTurns:              map[string]struct{}{fp: {}},
-				ExactKeys:               exactSet,
-			},
-		}
-
-		require.True(t, svc.GrokModerationRefusedRequestBlocked(ctx, nil, key, refused))
-		require.True(t, svc.GrokModerationRefusedRequestBlocked(ctx, nil, key, continuation))
-		require.False(t, svc.GrokModerationRefusedRequestBlocked(ctx, nil, key, otherWithSameSeed))
-		require.Equal(t, 0, store.findCalls, "inline ExactKeys must resolve matches without MGET")
-	})
-
 	t.Run("first-turn fingerprint parity across envelopes, escaped keys, and key reordering", func(t *testing.T) {
 		prevMin := bodyTopMinBytes.Swap(1)
 		t.Cleanup(func() { bodyTopMinBytes.Store(prevMin) })

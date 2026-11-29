@@ -158,21 +158,26 @@ func TestGatewayCacheCyberFirstTurnScopeCacheAndLocalInvalidation(t *testing.T) 
 	require.False(t, state.Active)
 	require.Equal(t, firstGets+1, hook.getCalls)
 
-	// Local write stores both first-turn fingerprint and exact block key inside the single scope key.
+	// Local write atomically stores both the v2 first-turn index and the exact block key
+	// so older nodes can immediately match via MGET.
 	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"block-a"}, "fp-1", 24*time.Hour))
-	require.False(t, server.Exists(cyberSessionBlockPrefix+"block-a"), "v2 single-key write must not create separate exact block keys")
+	require.True(t, server.Exists(cyberSessionBlockPrefix+"block-a"), "exact block key must be written for mixed-version compatibility")
 	require.Greater(t, server.TTL(cyberSessionScopePrefix+scope), time.Duration(0))
+	require.Greater(t, server.TTL(cyberSessionBlockPrefix+"block-a"), time.Duration(0))
 
 	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
 	require.True(t, state.Active)
 	require.True(t, state.HasCompleteFirstTurnSet)
 	require.Contains(t, state.FirstTurns, "fp-1")
-	require.Contains(t, state.ExactKeys, "block-a")
+	matched, findErr := rawCache.FindCyberSessionBlocked(ctx, []string{"block-a"})
+	require.NoError(t, findErr)
+	require.Equal(t, "block-a", matched)
 
 	// Active scopes are NOT cached in-process so remote writes from another node are visible immediately.
 	remoteCache, ok := NewGatewayCache(client).(*gatewayCache)
 	require.True(t, ok)
+	remoteCache.nowFunc = rawCache.nowFunc
 	require.NoError(t, remoteCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"block-b"}, "fp-2", 24*time.Hour))
 	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
@@ -180,18 +185,32 @@ func TestGatewayCacheCyberFirstTurnScopeCacheAndLocalInvalidation(t *testing.T) 
 	require.True(t, state.HasCompleteFirstTurnSet)
 	require.Contains(t, state.FirstTurns, "fp-1")
 	require.Contains(t, state.FirstTurns, "fp-2")
-	require.Contains(t, state.ExactKeys, "block-a")
-	require.Contains(t, state.ExactKeys, "block-b")
+	matched, findErr = rawCache.FindCyberSessionBlocked(ctx, []string{"block-b"})
+	require.NoError(t, findErr)
+	require.Equal(t, "block-b", matched)
 
-	// Evicting the single scope key leaves zero orphaned exact blocks; recreating v2 starts cleanly.
-	server.Del(cyberSessionScopePrefix + scope)
-	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"block-c"}, "fp-3", 24*time.Hour))
-	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
+	// Per-key and per-fingerprint TTL independence: recording a longer refusal must not extend
+	// an earlier refusal's exact block TTL or first-turn entry expiry.
+	ttlScope := "grok-moderation-user:independent-ttl"
+	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, ttlScope, []string{"short-block"}, "fp-short", 10*time.Second))
+	advance(5 * time.Second)
+	server.FastForward(5 * time.Second)
+	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, ttlScope, []string{"long-block"}, "fp-long", time.Hour))
+	advance(6 * time.Second)
+	server.FastForward(6 * time.Second)
+
+	state, err = rawCache.GetCyberSessionScopeState(ctx, ttlScope)
 	require.NoError(t, err)
 	require.True(t, state.Active)
 	require.True(t, state.HasCompleteFirstTurnSet)
-	require.Equal(t, map[string]struct{}{"fp-3": {}}, state.FirstTurns)
-	require.Equal(t, map[string]struct{}{"block-c": {}}, state.ExactKeys)
+	require.NotContains(t, state.FirstTurns, "fp-short", "expired first-turn entry must not be extended by a newer refusal")
+	require.Contains(t, state.FirstTurns, "fp-long")
+	matched, findErr = rawCache.FindCyberSessionBlocked(ctx, []string{"short-block"})
+	require.NoError(t, findErr)
+	require.Empty(t, matched, "short-lived exact block must expire on its own TTL")
+	matched, findErr = rawCache.FindCyberSessionBlocked(ctx, []string{"long-block"})
+	require.NoError(t, findErr)
+	require.Equal(t, "long-block", matched)
 }
 
 func TestGatewayCacheCyberScopeCacheGenerationPreventsStaleNegativeStore(t *testing.T) {
@@ -249,7 +268,7 @@ func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
 		require.False(t, state.HasCompleteFirstTurnSet, "must remain in full fallback until legacy TTL expires")
 	})
 
-	t.Run("new write followed by legacy write migrates inline v2 keys safely", func(t *testing.T) {
+	t.Run("old v2.4.11 node reads and overwrites scope without losing new node blocks", func(t *testing.T) {
 		server := miniredis.RunT(t)
 		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
@@ -257,21 +276,26 @@ func TestGatewayCacheCyberFirstTurnRollingUpgradeCompatibility(t *testing.T) {
 		require.True(t, ok)
 		scope := "grok-moderation-user:7056"
 
+		// New node records refusal b1 (writes both v2 scope and exact key cyber_session_block:b1).
 		require.NoError(t, store.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"b1"}, "fp-1", 24*time.Hour))
-		state, err := store.GetCyberSessionScopeState(ctx, scope)
-		require.NoError(t, err)
-		require.True(t, state.Active)
-		require.True(t, state.HasCompleteFirstTurnSet)
+		// Simulated old v2.4.11 node checks EXISTS scope + MGET cyber_session_block:b1.
+		require.True(t, server.Exists(cyberSessionScopePrefix+scope))
+		oldMatched, findErr := store.FindCyberSessionBlocked(ctx, []string{"b1"})
+		require.NoError(t, findErr)
+		require.Equal(t, "b1", oldMatched, "old node must see new node block immediately during canary")
 
-		// Legacy write downgrades scope to "1" and migrates inline b1 into cyber_session_block:b1.
-		require.NoError(t, store.SetCyberSessionBlocked(ctx, scope, []string{"b2"}, 24*time.Hour))
-		state, err = store.GetCyberSessionScopeState(ctx, scope)
+		// Simulated old v2.4.11 node records another refusal by setting cyber_session_block:b2 and overwriting scope="1".
+		require.NoError(t, server.Set(cyberSessionBlockPrefix+"b2", "1"))
+		require.NoError(t, server.Set(cyberSessionScopePrefix+scope, "1"))
+
+		// New node sees scope="1" -> falls back safely to MGET and preserves both b1 and b2.
+		state, err := store.GetCyberSessionScopeState(ctx, scope)
 		require.NoError(t, err)
 		require.True(t, state.Active)
 		require.False(t, state.HasCompleteFirstTurnSet)
 		matched, findErr := store.FindCyberSessionBlocked(ctx, []string{"b1"})
 		require.NoError(t, findErr)
-		require.Equal(t, "b1", matched, "inline v2 exact key must survive legacy downgrade")
+		require.Equal(t, "b1", matched, "new node block must survive old node scope overwrite")
 		matched, findErr = store.FindCyberSessionBlocked(ctx, []string{"b2"})
 		require.NoError(t, findErr)
 		require.Equal(t, "b2", matched)
@@ -341,9 +365,9 @@ func TestGatewayCacheCyberFirstTurnSetBoundedAndConcurrentSafe(t *testing.T) {
 	require.True(t, state.Active)
 	require.True(t, state.HasCompleteFirstTurnSet)
 	require.Len(t, state.FirstTurns, cyberSessionFirstTurnsMaxEntries)
-	require.Contains(t, state.ExactKeys, "b-dup")
+	require.True(t, server.Exists(cyberSessionBlockPrefix+"b-dup"))
 
-	// One more distinct fingerprint exceeds cap -> migrates all inline keys and downgrades to legacy mode.
+	// One more distinct fingerprint exceeds cap -> downgrades scope to legacy mode while keeping all exact blocks.
 	require.NoError(t, rawCache.SetCyberSessionBlockedWithFirstTurn(ctx, scope, []string{"b-over"}, "fp-overflow", time.Hour))
 	state, err = rawCache.GetCyberSessionScopeState(ctx, scope)
 	require.NoError(t, err)
@@ -378,7 +402,6 @@ func TestGatewayCacheCyberFirstTurnSetBoundedAndConcurrentSafe(t *testing.T) {
 					st, stErr := rawCache.GetCyberSessionScopeState(ctx, sc)
 					if stErr == nil && st.HasCompleteFirstTurnSet {
 						_ = st.FirstTurns["fp-0"]
-						_ = st.ExactKeys["k-0"]
 					}
 					_, _ = rawCache.IsCyberSessionScopeActive(ctx, sc)
 				}
