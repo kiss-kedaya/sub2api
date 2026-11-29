@@ -29,6 +29,9 @@ func TestLiveBalanceAdjustmentOutboxClaimUsesLeasedOrderedSkipLockedBatch(t *tes
 		WithArgs("worker-1", 1024, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize, int64(0)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "predecessor_id", "delta", "attempts", "created_at"}).
 			AddRow(17, 42, 11, "-1.25000000", 2, createdAt))
+	mock.ExpectQuery(`(?s)SELECT COUNT\(user_id\), COALESCE\(MAX\(user_id\), 0\)`).
+		WithArgs(int64(0)).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max_user_id"}).AddRow(1, int64(42)))
 	mock.ExpectCommit()
 
 	repo := &liveBalanceAdjustmentOutboxRepository{db: db}
@@ -202,6 +205,9 @@ func TestLiveBalanceAdjustmentOutboxClaimClampsLimitAndLeaseAndSortsByID(t *test
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "predecessor_id", "delta", "attempts", "created_at"}).
 			AddRow(25, 9, 20, "0.50000000", 0, createdAt).
 			AddRow(12, 3, 0, "-2.00000000", 1, createdAt))
+	mock.ExpectQuery(`(?s)SELECT COUNT\(user_id\), COALESCE\(MAX\(user_id\), 0\)`).
+		WithArgs(int64(0)).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max_user_id"}).AddRow(2, int64(9)))
 	mock.ExpectCommit()
 
 	events, err := (&liveBalanceAdjustmentOutboxRepository{db: db}).Claim(
@@ -287,6 +293,9 @@ func TestLiveBalanceAdjustmentOutboxClaimRotatesCursorAndWrapsAround(t *testing.
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "predecessor_id", "delta", "attempts", "created_at"}).
 			AddRow(201, 5, 0, "-1.00000000", 0, createdAt).
 			AddRow(202, 15, 0, "-2.00000000", 0, createdAt))
+	mock.ExpectQuery(`(?s)SELECT COUNT\(user_id\), COALESCE\(MAX\(user_id\), 0\)`).
+		WithArgs(int64(0)).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max_user_id"}).AddRow(2, int64(15)))
 	mock.ExpectCommit()
 
 	events, err = repo.Claim(context.Background(), "worker-rot", 64, 30*time.Second)
@@ -336,11 +345,71 @@ func TestLiveBalanceAdjustmentOutboxClaimAdvancesCursorPastFullBlockedWindow(t *
 		WithArgs("worker-blk", 64, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize, int64(512)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "predecessor_id", "delta", "attempts", "created_at"}).
 			AddRow(5130, 513, 0, "-0.25000000", 0, createdAt))
+	mock.ExpectQuery(`(?s)SELECT COUNT\(user_id\), COALESCE\(MAX\(user_id\), 0\)`).
+		WithArgs(int64(512)).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max_user_id"}).AddRow(1, int64(513)))
 	mock.ExpectCommit()
 
 	events, err = repo.Claim(context.Background(), "worker-blk", 64, 30*time.Second)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	require.Equal(t, int64(513), events[0].UserID)
+	require.Equal(t, int64(0), repo.cursorUserID.Load())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestLiveBalanceAdjustmentOutboxClaimAdvancesCursorPastPartialBlockedWindow(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	repo := &liveBalanceAdjustmentOutboxRepository{db: db}
+	createdAt := time.Now().UTC()
+
+	// Poll 1: user 1 is ready while users 2..512 are backed off and user 513 is ready.
+	// Claim returns 1 user (< 8), so scan-window probe checks traversal exhaustion:
+	// 512 pending users up to 512 -> cursor must advance to 512 instead of resetting to 0.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT pg_try_advisory_xact_lock\(\$1::bigint\)`).
+		WithArgs(liveBalanceOutboxClaimLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"acquired"}).AddRow(true))
+	mock.ExpectExec(`SET LOCAL enable_sort = off; SET LOCAL jit = off`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)WITH RECURSIVE pending_users`).
+		WithArgs("worker-partial", 64, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize, int64(0)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "predecessor_id", "delta", "attempts", "created_at"}).
+			AddRow(101, 1, 0, "-0.50000000", 0, createdAt))
+	mock.ExpectQuery(`(?s)SELECT COUNT\(user_id\), COALESCE\(MAX\(user_id\), 0\)`).
+		WithArgs(int64(0)).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max_user_id"}).AddRow(liveBalanceOutboxScanWindowLimit, int64(512)))
+	mock.ExpectCommit()
+
+	events, err := repo.Claim(context.Background(), "worker-partial", 64, 30*time.Second)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, int64(1), events[0].UserID)
+	require.Equal(t, int64(512), repo.cursorUserID.Load())
+
+	// Poll 2: even if user 1 received a fresh event, cursor is at 512 so user 513 is claimed next.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT pg_try_advisory_xact_lock\(\$1::bigint\)`).
+		WithArgs(liveBalanceOutboxClaimLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"acquired"}).AddRow(true))
+	mock.ExpectExec(`SET LOCAL enable_sort = off; SET LOCAL jit = off`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)WITH RECURSIVE pending_users`).
+		WithArgs("worker-partial", 64, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize, int64(512)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "predecessor_id", "delta", "attempts", "created_at"}).
+			AddRow(5131, 513, 0, "-1.00000000", 0, createdAt))
+	mock.ExpectQuery(`(?s)SELECT COUNT\(user_id\), COALESCE\(MAX\(user_id\), 0\)`).
+		WithArgs(int64(512)).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max_user_id"}).AddRow(1, int64(513)))
+	mock.ExpectCommit()
+
+	events, err = repo.Claim(context.Background(), "worker-partial", 64, 30*time.Second)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, int64(513), events[0].UserID)
+	require.Equal(t, int64(0), repo.cursorUserID.Load())
 	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -82,27 +82,29 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 	}
 
 	var (
-		nextCursor  int64
-		cursorReady bool
+		nextCursor        int64
+		cursorReady       bool
+		activeStartCursor = startCursor
 	)
-	events, err := queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, startCursor)
+	events, err := queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, activeStartCursor)
 	if err != nil {
 		rollback()
 		return nil, err
 	}
 	if len(events) == 0 {
-		scannedCount, scannedMaxUserID, scanErr := queryLiveBalanceOutboxScanWindow(ctx, tx, startCursor)
+		scannedCount, scannedMaxUserID, scanErr := queryLiveBalanceOutboxScanWindow(ctx, tx, activeStartCursor)
 		if scanErr != nil {
 			rollback()
 			return nil, scanErr
 		}
-		if scannedCount >= liveBalanceOutboxScanWindowLimit && scannedMaxUserID > startCursor {
+		if scannedCount >= liveBalanceOutboxScanWindowLimit && scannedMaxUserID > activeStartCursor {
 			// The 512-user scan window was full of backed-off/ineligible users;
 			// advance the cursor past this window so the next poll reaches higher
 			// user IDs instead of rescanning the same blocked prefix indefinitely.
 			nextCursor = scannedMaxUserID
 			cursorReady = true
-		} else if startCursor > 0 {
+		} else if activeStartCursor > 0 {
+			activeStartCursor = 0
 			events, err = queryLiveBalanceOutboxClaim(ctx, tx, workerID, limit, leaseSeconds, 0)
 			if err != nil {
 				rollback()
@@ -121,6 +123,40 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 			}
 		}
 	}
+	if !cursorReady && len(events) > 0 {
+		expectedFullUserBatch := liveBalanceOutboxActiveUserLimit
+		if limit < expectedFullUserBatch {
+			expectedFullUserBatch = limit
+		}
+		seenUsers := make(map[int64]struct{}, expectedFullUserBatch)
+		var maxUserID int64
+		for i := range events {
+			uid := events[i].UserID
+			seenUsers[uid] = struct{}{}
+			if uid > maxUserID {
+				maxUserID = uid
+			}
+		}
+		if len(seenUsers) >= expectedFullUserBatch {
+			// Full active-user batch claimed: advance past the highest claimed
+			// user ID so continuous low-ID traffic cannot starve higher IDs.
+			nextCursor = maxUserID
+			cursorReady = true
+		} else {
+			// Fewer than expectedFullUserBatch distinct users were eligible.
+			// Check whether traversal actually exhausted the 512-user scan window
+			// (e.g., 1 ready user + 511 backed-off users) before resetting to 0.
+			scannedCount, scannedMaxUserID, scanErr := queryLiveBalanceOutboxScanWindow(ctx, tx, activeStartCursor)
+			if scanErr != nil {
+				rollback()
+				return nil, scanErr
+			}
+			if scannedCount >= liveBalanceOutboxScanWindowLimit && scannedMaxUserID > activeStartCursor {
+				nextCursor = scannedMaxUserID
+				cursorReady = true
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -128,28 +164,7 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 	if cursorReady {
 		r.cursorUserID.Store(nextCursor)
 	} else {
-		// Advance the rotating cursor when a full active-user batch was claimed so
-		// continuous low-ID balance traffic cannot starve higher user IDs; reset to
-		// 0 once fewer than liveBalanceOutboxActiveUserLimit distinct users remain.
-		var (
-			seenUsers map[int64]struct{}
-			maxUserID int64
-		)
-		if len(events) >= liveBalanceOutboxActiveUserLimit {
-			seenUsers = make(map[int64]struct{}, liveBalanceOutboxActiveUserLimit)
-			for i := range events {
-				uid := events[i].UserID
-				seenUsers[uid] = struct{}{}
-				if uid > maxUserID {
-					maxUserID = uid
-				}
-			}
-		}
-		if len(seenUsers) >= liveBalanceOutboxActiveUserLimit {
-			r.cursorUserID.Store(maxUserID)
-		} else {
-			r.cursorUserID.Store(0)
-		}
+		r.cursorUserID.Store(0)
 	}
 
 	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
