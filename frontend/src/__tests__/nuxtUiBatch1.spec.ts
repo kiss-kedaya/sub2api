@@ -67,10 +67,10 @@ describe('Nuxt UI 迁移 batch1 范围守卫', () => {
     expect(adminSide.length).toBeGreaterThan(0)
   })
 
-  it('夜间主题给 USwitch 旋钮单独定义反色，关闭态在墨色轨道上不丢对比', () => {
-    const css = readFrontendFile('src/styles/nuxt-ui-theme.css')
+  it('夜间主题给 USwitch 旋钮单独定义反色，关闭态在墨色轨道上不丢对比，开启态切回深色旋钮不与浅色/黑白主色轨道撞色', () => {
+    const css = readFrontendFile('src/styles/nuxt-ui-theme.css').replace(/\/\*[\s\S]*?\*\//g, '')
 
-    expect(css).toMatch(/\.dark\s+\[role='switch'\]\s+\[data-slot='thumb'\]/)
-    expect(css).toMatch(/\[data-slot='thumb'\]\s*\{[^}]*var\(--ui-bg-inverted\)/)
+    expect(css).toMatch(/\.dark\s+\[role='switch'\]\s+\[data-slot='thumb'\]\s*\{[^}]*background-color\s*:\s*var\(--ui-bg-inverted\)\s*;?/)
+    expect(css).toMatch(/\.dark\s+\[role='switch'\]\[data-state='checked'\]\s+\[data-slot='thumb'\]\s*\{[^}]*background-color\s*:\s*var\(--ui-bg\)\s*;?/)
   })
 })

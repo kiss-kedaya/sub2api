@@ -366,6 +366,7 @@ func TestAdminSubsiteHandler_CreateCloseAndDistributableGroups(t *testing.T) {
 	g.POST("", h.Create)
 	g.POST("/:id/close", h.Close)
 	g.GET("/distributable-groups", h.ListDistributableGroups)
+	g.PUT("/distributable-groups/batch", h.BatchUpdateDistributableGroups)
 	g.PUT("/distributable-groups/:group_id", h.UpdateDistributableGroup)
 
 	// 1. POST /admin/subsites
@@ -397,6 +398,27 @@ func TestAdminSubsiteHandler_CreateCloseAndDistributableGroups(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Equal(t, int64(7), resp.Data.GroupID)
 	require.InDelta(t, 1.5, resp.Data.EffectiveFloorRate, 1e-9)
+
+	// 4. PUT /admin/subsites/distributable-groups/batch validates all items before writing
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/distributable-groups/batch", bytes.NewBufferString(`{"items":[]}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/distributable-groups/batch", bytes.NewBufferString(`{"items":[{"group_id":7,"subsite_distributable":false,"subsite_min_rate_multiplier":-1}]}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.True(t, repo.allGroups[0].SubsiteDistributable, "invalid batch must not partially mutate group 7")
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/distributable-groups/batch", bytes.NewBufferString(`{"items":[{"group_id":7,"subsite_distributable":false,"subsite_min_rate_multiplier":null},{"group_id":999,"subsite_distributable":true,"subsite_min_rate_multiplier":null}]}`)))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.True(t, repo.allGroups[0].SubsiteDistributable, "missing group in batch must reject without mutating earlier items")
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/distributable-groups/batch", bytes.NewBufferString(`{"items":[{"group_id":7,"subsite_distributable":true,"subsite_min_rate_multiplier":null}]}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"updated_count":1`)
+	require.Nil(t, repo.allGroups[0].SubsiteMinRateMultiplier)
 }
 
 type fakeAdminSettingRepo struct {

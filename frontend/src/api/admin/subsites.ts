@@ -86,6 +86,15 @@ export interface UpdateDistributableGroupRequest {
   subsite_min_rate_multiplier: number | null
 }
 
+export interface BatchDistributableGroupItem extends UpdateDistributableGroupRequest {
+  group_id: number
+}
+
+export interface BatchUpdateDistributableGroupsResponse {
+  items: AdminDistributableGroup[]
+  updated_count: number
+}
+
 export interface AdminSubsiteLedgerParams {
   page?: number
   page_size?: number
@@ -212,6 +221,19 @@ export async function updateDistributableGroup(
   return data
 }
 
+export async function batchUpdateDistributableGroups(
+  items: BatchDistributableGroupItem[],
+): Promise<BatchUpdateDistributableGroupsResponse> {
+  const { data } = await apiClient.put<BatchUpdateDistributableGroupsResponse>(
+    '/admin/subsites/distributable-groups/batch',
+    { items },
+  )
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    updated_count: Number(data?.updated_count ?? items.length),
+  }
+}
+
 export async function listSubsiteLedger(
   params?: AdminSubsiteLedgerParams,
 ): Promise<PaginatedResponse<SubsiteCommissionLedgerItem & { subsite_name?: string }>> {
@@ -246,6 +268,7 @@ export const subsitesAPI = {
   deleteDomain: deleteSubsiteDomain,
   listDistributableGroups,
   updateDistributableGroup,
+  batchUpdateDistributableGroups,
   listLedger: listSubsiteLedger,
   listAuditLogs: listSubsiteAuditLogs,
 }

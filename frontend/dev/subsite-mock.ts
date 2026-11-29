@@ -674,6 +674,41 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'GET' && path === '/api/v1/subsite-admin/groups') {
         return { items: clone(subsiteGroups), max_markup_ratio: s.max_markup_ratio }
       }
+      if (method === 'PUT' && path === '/api/v1/subsite-admin/groups/batch') {
+        const items = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : []
+        if (!items.length) throw new PreviewError(400, '批量更新列表不能为空')
+        const seen = new Set<number>()
+        const validated: Array<{ target: SubsiteGroupConfig; row: Record<string, unknown>; rate: number }> = []
+        for (const row of items) {
+          const gid = Number(row.group_id)
+          if (seen.has(gid)) throw new PreviewError(400, '存在重复分组 ID')
+          seen.add(gid)
+          const target = subsiteGroups.find((g) => g.group_id === gid)
+          if (!target) throw new PreviewError(404, '分组不存在')
+          const rate = Number(row.rate_multiplier)
+          if (
+            !Number.isFinite(rate) ||
+            rate < target.floor_rate_multiplier - 1e-9 ||
+            rate > target.max_rate_multiplier + 1e-9
+          ) {
+            throw new PreviewError(422, '倍率超出平台护栏范围')
+          }
+          validated.push({ target, row, rate })
+        }
+        const now = new Date().toISOString()
+        for (const { target, row, rate } of validated) {
+          target.enabled = row.enabled !== false
+          target.display_name = String(row.display_name || target.group_name).trim()
+          target.description = String(row.description || '').trim()
+          target.rate_multiplier = rate
+          if (row.sort_order !== undefined && Number.isFinite(Number(row.sort_order))) {
+            target.sort_order = Number(row.sort_order)
+          }
+          target.updated_at = now
+        }
+        recordAudit(s.id, 'subsite.group.batch_update', 'group', 'batch', { updated_count: validated.length })
+        return { items: clone(subsiteGroups), updated_count: validated.length, max_markup_ratio: s.max_markup_ratio }
+      }
       const putGroup = path.match(/^\/api\/v1\/subsite-admin\/groups\/(\d+)$/)
       if (method === 'PUT' && putGroup) {
         const target = subsiteGroups.find((g) => g.group_id === Number(putGroup[1]))
@@ -1064,6 +1099,30 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       if (method === 'GET' && path === '/api/v1/admin/subsites/distributable-groups') {
         return { items: clone(distributableGroups) }
+      }
+      if (method === 'PUT' && path === '/api/v1/admin/subsites/distributable-groups/batch') {
+        const items = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : []
+        if (!items.length) throw new PreviewError(400, '批量更新列表不能为空')
+        const seen = new Set<number>()
+        const validated: Array<{ target: AdminDistributableGroup; dist: boolean; minRate: number | null }> = []
+        for (const row of items) {
+          const gid = Number(row.group_id)
+          if (seen.has(gid)) throw new PreviewError(400, '存在重复分组 ID')
+          seen.add(gid)
+          const target = distributableGroups.find((g) => g.group_id === gid)
+          if (!target) throw new PreviewError(404, '分组不存在')
+          const minRate = row.subsite_min_rate_multiplier == null ? null : Number(row.subsite_min_rate_multiplier)
+          if (minRate != null && (!Number.isFinite(minRate) || minRate <= 0)) {
+            throw new PreviewError(400, '底价倍率须大于 0')
+          }
+          validated.push({ target, dist: Boolean(row.subsite_distributable), minRate })
+        }
+        for (const { target, dist, minRate } of validated) {
+          target.subsite_distributable = dist
+          target.subsite_min_rate_multiplier = minRate
+          target.effective_floor_rate = minRate ?? target.rate_multiplier
+        }
+        return { items: clone(distributableGroups), updated_count: validated.length }
       }
       const distGroup = path.match(/^\/api\/v1\/admin\/subsites\/distributable-groups\/(\d+)$/)
       if (method === 'PUT' && distGroup) {

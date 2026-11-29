@@ -234,7 +234,28 @@ export default {
       actions: 'Actions'
     },
     visible: 'Visible',
-    hidden: 'Hidden'
+    hidden: 'Hidden',
+    quickSetup: {
+      title: 'Quick Bulk Setup',
+      visibilityLabel: 'Visibility',
+      visibilityShowAll: 'Show all',
+      visibilityHideAll: 'Hide all',
+      visibilityKeep: 'Keep current',
+      pricingStrategyLabel: 'Pricing Strategy',
+      pricingPercent: 'Markup over floor (%)',
+      pricingFixedDelta: 'Add fixed spread (+x)',
+      pricingResetFloor: 'Reset to floor rate',
+      pricingKeep: 'Keep current rate',
+      percentPlaceholder: 'e.g. 20',
+      deltaPlaceholder: 'e.g. 0.05',
+      applyButton: 'Apply to All ({count})',
+      hint: 'Auto-clamped between platform floor and {maxRatio}x cap',
+      clampedNotice: ' ({count} clamped to cap)',
+      nothingToApply: 'Select visibility or pricing strategy to apply',
+      invalidPercent: 'Markup percent must be >= 0',
+      invalidDelta: 'Fixed spread must be >= 0',
+      batchSuccess: 'Updated pricing for {count} groups'
+    }
   },
   users: {
     searchPlaceholder: 'Search email, username, or ID...',

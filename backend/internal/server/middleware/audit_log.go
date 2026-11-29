@@ -309,6 +309,7 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/prompt-audit/events/delete-preview":   "admin.prompt_audit.events.delete_preview",
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter": "admin.prompt_audit.events.filter_delete",
 	"PUT /api/v1/admin/subsites/config":                       "admin.subsite.config.update",
+	"PUT /api/v1/admin/subsites/distributable-groups/batch":   "admin.subsite.distributable_groups.batch_update",
 	// 浏览器端封存密文的写操作：只留「存/删了哪把 Key」，请求体（含密文与 salt）
 	// 整体不入审计库，见 auditBodyOmittedRoutes。
 	"PUT /api/v1/user/api-keys/:id/secret-seal":    service.AuditActionAPIKeySecretSeal,

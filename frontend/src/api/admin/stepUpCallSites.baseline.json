@@ -272,6 +272,7 @@
     "POST /admin/subscriptions/${id}/revoke :: src/api/admin/subscriptions.ts#revoke",
     "POST /admin/subsites/${subsiteId}/domains/${domainId}/activate :: src/api/admin/subsites.ts#activateSubsiteDomain",
     "POST /admin/subsites/${id}/approve :: src/api/admin/subsites.ts#approveSubsite",
+    "PUT /admin/subsites/distributable-groups/batch :: src/api/admin/subsites.ts#batchUpdateDistributableGroups",
     "POST /admin/subsites/${id}/close :: src/api/admin/subsites.ts#closeSubsite",
     "POST /admin/subsites :: src/api/admin/subsites.ts#createSubsite",
     "DELETE /admin/subsites/${subsiteId}/domains/${domainId} :: src/api/admin/subsites.ts#deleteSubsiteDomain",

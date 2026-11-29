@@ -675,6 +675,46 @@ func (h *SubsiteHandler) UpdateDistributableGroup(c *gin.Context) {
 	response.Success(c, toAdminDistributableGroupDTO(*updated))
 }
 
+// BatchUpdateDistributableGroups PUT /api/v1/admin/subsites/distributable-groups/batch
+func (h *SubsiteHandler) BatchUpdateDistributableGroups(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req struct {
+		Items []struct {
+			GroupID                  int64    `json:"group_id" binding:"required"`
+			SubsiteDistributable     bool     `json:"subsite_distributable"`
+			SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier"`
+		} `json:"items" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	inputs := make([]service.SubsiteDistributableGroupBatchUpdateItem, 0, len(req.Items))
+	for _, it := range req.Items {
+		inputs = append(inputs, service.SubsiteDistributableGroupBatchUpdateItem{
+			GroupID:                  it.GroupID,
+			SubsiteDistributable:     it.SubsiteDistributable,
+			SubsiteMinRateMultiplier: it.SubsiteMinRateMultiplier,
+		})
+	}
+	groups, err := h.consoleSvc.AdminBatchUpdateDistributableGroups(c.Request.Context(), inputs)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	out := make([]adminDistributableGroupDTO, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, toAdminDistributableGroupDTO(g))
+	}
+	response.Success(c, gin.H{
+		"items":         out,
+		"updated_count": len(inputs),
+	})
+}
+
 // ListLedger GET /api/v1/admin/subsites/ledger
 func (h *SubsiteHandler) ListLedger(c *gin.Context) {
 	if h == nil || h.consoleSvc == nil || h.consoleSvc.SubsiteService() == nil {

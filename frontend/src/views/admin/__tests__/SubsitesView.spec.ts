@@ -20,6 +20,7 @@ const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
     deleteDomain: vi.fn(),
     listDistributableGroups: vi.fn(),
     updateDistributableGroup: vi.fn(),
+    batchUpdateDistributableGroups: vi.fn(),
     listLedger: vi.fn(),
     listAuditLogs: vi.fn(),
   },
@@ -246,6 +247,45 @@ describe('Admin SubsitesView', () => {
       subsite_distributable: true,
       subsite_min_rate_multiplier: 1.25,
     })
+
+    // One-click quick apply enables all groups and resets floor overrides to inherit base rate
+    apiMock.batchUpdateDistributableGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 1,
+          group_name: 'Claude Pro',
+          platform: 'anthropic',
+          status: 'active',
+          rate_multiplier: 1.0,
+          subsite_distributable: true,
+          subsite_min_rate_multiplier: null,
+          effective_floor_rate: 1.0,
+        },
+      ],
+      updated_count: 1,
+    })
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateDistributableGroups).toHaveBeenCalledWith([
+      {
+        group_id: 1,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: null,
+      },
+    ])
+
+    // Editing a row reveals Save Modified button and submits only dirty rows via batch endpoint
+    await wrapper.get('[data-testid="group-floor-input-1"]').setValue('1.35')
+    expect(wrapper.find('[data-testid="admin-save-dirty-groups-btn"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="admin-save-dirty-groups-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateDistributableGroups).toHaveBeenLastCalledWith([
+      {
+        group_id: 1,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: 1.35,
+      },
+    ])
     wrapper.unmount()
   })
 
