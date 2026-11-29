@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -81,16 +82,78 @@ var nonPublicSourceRanges = []string{
 // sourceExclusionCloudflare and friends are the reasons ExcludedSourceIP
 // reports. They are stable strings so logs and tests can assert on them.
 const (
-	SourceExclusionCloudflare = "cloudflare_edge"
-	SourceExclusionPrivate    = "non_public"
-	SourceExclusionInvalid    = "invalid"
+	SourceExclusionCloudflare   = "cloudflare_edge"
+	SourceExclusionPrivate      = "non_public"
+	SourceExclusionLocalHost    = "local_host"
+	SourceExclusionTrustedProxy = "trusted_proxy"
+	SourceExclusionInvalid      = "invalid"
 )
 
-type prefixSet struct {
+// IPPrefixSet holds parsed IPv4/IPv6 prefixes for fast lock-free containment checks.
+type IPPrefixSet struct {
 	v4    []netip.Prefix
 	v6    []netip.Prefix
 	count int
 }
+
+// NewIPPrefixSet parses CIDR prefixes and plain IP addresses (treated as /32 or
+// /128) into an immutable IPPrefixSet. Invalid entries are skipped.
+func NewIPPrefixSet(raw []string) *IPPrefixSet {
+	set := &IPPrefixSet{}
+	for _, value := range raw {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		var prefix netip.Prefix
+		if p, err := netip.ParsePrefix(trimmed); err == nil {
+			unmapped := p.Addr().Unmap()
+			bits := p.Bits()
+			if p.Addr().Is4In6() && bits >= 96 {
+				bits -= 96
+			}
+			prefix = netip.PrefixFrom(unmapped, bits).Masked()
+		} else if addr, err := netip.ParseAddr(trimmed); err == nil && addr.Zone() == "" {
+			unmapped := addr.Unmap()
+			prefix = netip.PrefixFrom(unmapped, unmapped.BitLen())
+		} else {
+			continue
+		}
+		if prefix.Addr().Is4() {
+			set.v4 = append(set.v4, prefix)
+		} else {
+			set.v6 = append(set.v6, prefix)
+		}
+	}
+	set.count = len(set.v4) + len(set.v6)
+	return set
+}
+
+// Contains reports whether addr falls inside the set. Addresses are compared in
+// unmapped form so an IPv4-mapped IPv6 source still matches IPv4 entries.
+func (s *IPPrefixSet) Contains(addr netip.Addr) bool {
+	if s == nil || !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	candidates := s.v4
+	if addr.Is6() {
+		candidates = s.v6
+	}
+	for _, prefix := range candidates {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// Empty reports whether the set contains zero valid entries.
+func (s *IPPrefixSet) Empty() bool {
+	return s == nil || s.count == 0
+}
+
+type prefixSet = IPPrefixSet
 
 func parsePrefixSet(raw []string) *prefixSet {
 	set := &prefixSet{}
@@ -109,27 +172,17 @@ func parsePrefixSet(raw []string) *prefixSet {
 	return set
 }
 
-// contains reports whether addr falls inside the set. Addresses are compared in
-// unmapped form so an IPv4-mapped IPv6 source still matches the IPv4 ranges.
 func (s *prefixSet) contains(addr netip.Addr) bool {
-	if s == nil || !addr.IsValid() {
-		return false
-	}
-	candidates := s.v4
-	if addr.Is6() {
-		candidates = s.v6
-	}
-	for _, prefix := range candidates {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return s.Contains(addr)
 }
 
 var (
 	cloudflareRanges    atomic.Pointer[prefixSet]
 	nonPublicRanges     = parsePrefixSet(nonPublicSourceRanges)
+	localHostAddrs      atomic.Pointer[map[netip.Addr]struct{}]
+	localHostInitOnce   sync.Once
+	localHostLookupMu   sync.RWMutex
+	localHostAddrLookup = net.InterfaceAddrs
 	cloudflareFetchOnce sync.Once
 	// cloudflareHTTPClient is a package variable so tests can substitute a stub
 	// transport instead of reaching the network.
@@ -138,6 +191,54 @@ var (
 
 func init() {
 	cloudflareRanges.Store(parsePrefixSet(defaultCloudflareRanges))
+}
+
+// RefreshLocalHostIPs snapshots all IP addresses assigned to the host's local
+// network interfaces so that a local proxy fallback onto a public host IP can
+// never be mistaken for a shared external client egress.
+func RefreshLocalHostIPs() {
+	localHostLookupMu.RLock()
+	lookup := localHostAddrLookup
+	localHostLookupMu.RUnlock()
+	if lookup == nil {
+		return
+	}
+	addrs, err := lookup()
+	if err != nil {
+		return
+	}
+	next := make(map[netip.Addr]struct{}, len(addrs))
+	for _, raw := range addrs {
+		var stdIP net.IP
+		switch v := raw.(type) {
+		case *net.IPNet:
+			stdIP = v.IP
+		case *net.IPAddr:
+			stdIP = v.IP
+		default:
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(stdIP); ok {
+			next[addr.Unmap()] = struct{}{}
+		}
+	}
+	localHostAddrs.Store(&next)
+}
+
+// IsLocalHostIP reports whether raw matches an address currently assigned to
+// one of this host's own network interfaces.
+func IsLocalHostIP(raw string) bool {
+	addr, ok := parseSourceAddr(raw)
+	if !ok {
+		return false
+	}
+	localHostInitOnce.Do(RefreshLocalHostIPs)
+	cur := localHostAddrs.Load()
+	if cur == nil {
+		return false
+	}
+	_, found := (*cur)[addr]
+	return found
 }
 
 // parseSourceAddr canonicalizes a client address for range comparison. It
@@ -199,6 +300,9 @@ func ExcludedSourceIP(raw string) (string, bool) {
 	}
 	if IsNonPublicIP(raw) {
 		return SourceExclusionPrivate, true
+	}
+	if IsLocalHostIP(raw) {
+		return SourceExclusionLocalHost, true
 	}
 	return "", false
 }
@@ -297,6 +401,7 @@ func StartCloudflareRangesRefresher() {
 	cloudflareFetchOnce.Do(func() {
 		go func() {
 			refresh := func() {
+				RefreshLocalHostIPs()
 				ctx, cancel := context.WithTimeout(context.Background(), 2*cloudflareRangeFetchTimeout)
 				defer cancel()
 				if err := RefreshCloudflareRanges(ctx, cloudflareHTTPClient); err != nil {

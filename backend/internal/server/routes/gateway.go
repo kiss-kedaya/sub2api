@@ -55,7 +55,11 @@ func RegisterGatewayRoutes(
 	}
 	// Distinct-user IP sharing detection runs before the notice middleware so an
 	// IP that is appended by this very request is throttled immediately.
-	ipSharing := middleware.GatewayIPSharing(settingService, middleware.NewIPKeySharingDetector(settingService, redisClient), apiKeyService)
+	ipSharingDetector := middleware.NewIPKeySharingDetector(settingService, redisClient)
+	if cfg != nil && cfg.Server.TrustedProxiesConfigured && len(cfg.Server.TrustedProxies) > 0 {
+		ipSharingDetector.WithTrustedProxies(cfg.Server.TrustedProxies)
+	}
+	ipSharing := middleware.GatewayIPSharing(settingService, ipSharingDetector, apiKeyService)
 	regional := func(c *gin.Context) { c.Next() }
 	if h.Admin != nil && h.Admin.Serverless != nil {
 		regional = func(c *gin.Context) {
