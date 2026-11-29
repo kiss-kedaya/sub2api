@@ -385,10 +385,14 @@ func TestParseOpenAISSEDataFrame_ZeroCopyMatchesGJSONEdgeCases(t *testing.T) {
 
 type sseFlushCountingWriter struct {
 	gin.ResponseWriter
-	mu         sync.Mutex
-	buf        bytes.Buffer
-	flushCount atomic.Int64
-	notify     chan struct{}
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	flushedLen   int
+	flushCount   atomic.Int64
+	notify       chan struct{}
+	blockFlush   int64
+	flushBlocked chan struct{}
+	releaseFlush <-chan struct{}
 }
 
 func newSSEFlushCountingWriter() *sseFlushCountingWriter {
@@ -412,11 +416,20 @@ func (w *sseFlushCountingWriter) WriteString(s string) (int, error) {
 }
 
 func (w *sseFlushCountingWriter) Flush() {
-	w.flushCount.Add(1)
+	w.mu.Lock()
+	w.flushedLen = w.buf.Len()
+	w.mu.Unlock()
+	count := w.flushCount.Add(1)
 	w.ResponseWriter.Flush()
 	select {
 	case w.notify <- struct{}{}:
 	default:
+	}
+	if count == w.blockFlush && w.flushBlocked != nil {
+		close(w.flushBlocked)
+		if w.releaseFlush != nil {
+			<-w.releaseFlush
+		}
 	}
 }
 
@@ -426,39 +439,71 @@ func (w *sseFlushCountingWriter) Body() string {
 	return w.buf.String()
 }
 
+func (w *sseFlushCountingWriter) FlushedBody() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()[:w.flushedLen]
+}
+
 func TestHandleStreamingResponse_BatchFlushesBurstAndFlushesTrickleImmediately(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	t.Run("burst_batches_flushes", func(t *testing.T) {
+		first := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_burst\"}}\n\n" +
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"tok\"}\n\n"
 		var sb strings.Builder
-		sb.WriteString("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_burst\"}}\n\n")
-		const deltaCount = 200
-		for i := 0; i < deltaCount; i++ {
-			sb.WriteString("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"tok\"}\n\n")
+		const burstDeltas = 4
+		for i := 0; i < burstDeltas; i++ {
+			_, _ = sb.WriteString("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"tok\"}\n\n")
 		}
-		sb.WriteString("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_burst\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":200}}}\n\n")
+		_, _ = sb.WriteString("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_burst\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n")
+		burst := sb.String()
 
+		allowBurst := make(chan struct{})
+		eofReached := make(chan struct{})
+		reader := &stagedOpenAISSEReadCloser{
+			segments:   [][]byte{[]byte(first), []byte(burst)},
+			gates:      []<-chan struct{}{nil, allowBurst},
+			eofReached: eofReached,
+		}
+		releaseFirstFlush := make(chan struct{})
 		fw := newSSEFlushCountingWriter()
+		fw.blockFlush = 1
+		fw.flushBlocked = make(chan struct{})
+		fw.releaseFlush = releaseFirstFlush
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Writer = fw
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 		resp := &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       io.NopCloser(strings.NewReader(sb.String())),
+			Body:       reader,
 		}
 		svc := &OpenAIGatewayService{
-			cfg:           &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			cfg:           &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 30}},
 			toolCorrector: NewCodexToolCorrector(),
 		}
 
-		res, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "gpt-5", "gpt-5")
-		require.NoError(t, err)
+		resCh := make(chan *openaiStreamingResult, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			res, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "gpt-5", "gpt-5")
+			resCh <- res
+			errCh <- err
+		}()
+
+		waitOpenAIResponseFlushSignal(t, fw.flushBlocked)
+		close(allowBurst)
+		waitOpenAIResponseFlushSignal(t, eofReached)
+		close(releaseFirstFlush)
+
+		require.NoError(t, <-errCh)
+		res := <-resCh
 		require.NotNil(t, res)
 		require.Equal(t, 10, res.usage.InputTokens)
-		require.Equal(t, 200, res.usage.OutputTokens)
-		require.Equal(t, deltaCount, strings.Count(fw.Body(), `"delta":"tok"`))
-		require.Less(t, fw.flushCount.Load(), int64(deltaCount/2), "burst stream should batch flushes instead of flushing every event")
+		require.Equal(t, 5, res.usage.OutputTokens)
+		require.Equal(t, burstDeltas+1, strings.Count(fw.FlushedBody(), `"delta":"tok"`))
+		require.Equal(t, int64(2), fw.flushCount.Load(), "queued burst should flush once after the initial token flush")
 	})
 
 	t.Run("trickle_flushes_every_event_without_delay", func(t *testing.T) {
@@ -485,17 +530,18 @@ func TestHandleStreamingResponse_BatchFlushesBurstAndFlushesTrickleImmediately(t
 			done <- err
 		}()
 
-		for _, tok := range []string{"alpha", "beta", "gamma"} {
+		for idx, tok := range []string{"alpha", "beta", "gamma"} {
 			_, err := io.WriteString(pw, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\""+tok+"\"}\n\n")
 			require.NoError(t, err)
 			deadline := time.After(2 * time.Second)
-			for !strings.Contains(fw.Body(), `"`+tok+`"`) {
+			for !strings.Contains(fw.FlushedBody(), `"`+tok+`"`) {
 				select {
 				case <-fw.notify:
 				case <-deadline:
 					t.Fatalf("trickled token %q was not flushed promptly", tok)
 				}
 			}
+			require.Equal(t, int64(idx+1), fw.flushCount.Load(), "each trickled token must trigger its own flush before the next arrives")
 		}
 		_, err := io.WriteString(pw, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_trickle\",\"status\":\"completed\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n")
 		require.NoError(t, err)
@@ -507,7 +553,7 @@ func TestHandleStreamingResponse_BatchFlushesBurstAndFlushesTrickleImmediately(t
 		case <-time.After(3 * time.Second):
 			t.Fatal("trickle stream did not finish")
 		}
-		require.GreaterOrEqual(t, fw.flushCount.Load(), int64(3))
+		require.Equal(t, int64(4), fw.flushCount.Load())
 	})
 
 	t.Run("large_lines_after_semantic_output_preserve_backpressure", func(t *testing.T) {
@@ -543,12 +589,11 @@ func TestHandleStreamingResponse_BatchFlushesBurstAndFlushesTrickleImmediately(t
 }
 
 type mockStreamOutcomeReporter struct {
-	mu          sync.Mutex
-	enabled     bool
-	disabled    bool
-	textMarks   int
-	terminals   []string
-	flushBefore int
+	mu        sync.Mutex
+	enabled   bool
+	disabled  bool
+	textMarks int
+	terminals []string
 }
 
 func (m *mockStreamOutcomeReporter) EnableDirectStreamOutcome() bool {
@@ -683,5 +728,20 @@ func TestHandleStreamingResponse_DirectStreamOutcomeReporting(t *testing.T) {
 		require.Equal(t, 1, rep.textMarks)
 		require.Equal(t, []string{"completed"}, rep.terminals)
 		require.Equal(t, "completed", snap.Terminal)
+	})
+
+	t.Run("text_delta_with_failed_status_without_error_field", func(t *testing.T) {
+		body := strings.Join([]string{
+			`data: {"type":"response.output_text.delta","delta":"hi","status":"failed"}`,
+			"",
+			`data: [DONE]`,
+			"",
+		}, "\n")
+		rep, snap, err := runCase(t, PlatformOpenAI, body)
+		require.NoError(t, err)
+		require.True(t, rep.enabled)
+		require.Equal(t, 0, rep.textMarks, "failed text delta must not mark successful text")
+		require.Equal(t, []string{"failed"}, rep.terminals)
+		require.Equal(t, "failed", snap.Terminal)
 	})
 }

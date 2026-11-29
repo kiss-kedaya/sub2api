@@ -144,12 +144,26 @@ func TestOpenAIResponseFlush_SlowEventsFlushOnceAtBoundaries(t *testing.T) {
 		`data: [DONE]`,
 	}
 	body := strings.Join(events, "\n\n") + "\n\n"
+	segments := make([][]byte, len(events))
+	gates := make([]<-chan struct{}, len(events))
+	gateChans := make([]chan struct{}, len(events))
+	for i, ev := range events {
+		segments[i] = []byte(ev + "\n\n")
+		if i > 0 {
+			gateChans[i] = make(chan struct{})
+			gates[i] = gateChans[i]
+		}
+	}
+	reader := &stagedOpenAISSEReadCloser{segments: segments, gates: gates}
 	recorder := newOpenAIResponseFlushRecorder()
+	resultCh, errCh := runOpenAIResponseFlushTestAsync(recorder, reader, config.GatewayConfig{StreamDataIntervalTimeout: 30})
+	for i := 1; i < len(events); i++ {
+		waitOpenAIResponseFlushCount(t, recorder, i)
+		close(gateChans[i])
+	}
 
-	result, err := runOpenAIResponseFlushTest(recorder, io.NopCloser(strings.NewReader(body)), config.GatewayConfig{})
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
+	require.NoError(t, <-errCh)
+	require.NotNil(t, <-resultCh)
 	gotBody, flushes := recorder.snapshot()
 	require.Equal(t, body, gotBody)
 	require.Len(t, flushes, len(events))
@@ -162,6 +176,14 @@ func TestOpenAIResponseFlush_DataQueuedButBlankDrainsFlushesOnce(t *testing.T) {
 	first := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"first\"}\n\n"
 	second := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"second\"}\n\n"
 	terminal := "data: [DONE]\n\n"
+	allowSecond := make(chan struct{})
+	allowTerminal := make(chan struct{})
+	terminalWaiting := make(chan struct{})
+	reader := &stagedOpenAISSEReadCloser{
+		segments: [][]byte{[]byte(first), []byte(second), []byte(terminal)},
+		gates:    []<-chan struct{}{nil, allowSecond, allowTerminal},
+		waiting:  []chan struct{}{nil, nil, terminalWaiting},
+	}
 	releaseFirstFlush := make(chan struct{})
 	recorder := newOpenAIResponseFlushRecorder()
 	recorder.blockFlush = 1
@@ -169,12 +191,16 @@ func TestOpenAIResponseFlush_DataQueuedButBlankDrainsFlushesOnce(t *testing.T) {
 	recorder.releaseFlush = releaseFirstFlush
 	resultCh, errCh := runOpenAIResponseFlushTestAsync(
 		recorder,
-		io.NopCloser(strings.NewReader(first+second+terminal)),
+		reader,
 		config.GatewayConfig{StreamDataIntervalTimeout: 30},
 	)
 
 	waitOpenAIResponseFlushSignal(t, recorder.flushBlocked)
+	close(allowSecond)
+	waitOpenAIResponseFlushSignal(t, terminalWaiting)
 	close(releaseFirstFlush)
+	waitOpenAIResponseFlushCount(t, recorder, 2)
+	close(allowTerminal)
 
 	require.NoError(t, <-errCh)
 	require.NotNil(t, <-resultCh)
@@ -182,7 +208,7 @@ func TestOpenAIResponseFlush_DataQueuedButBlankDrainsFlushesOnce(t *testing.T) {
 	require.Equal(t, first+second+terminal, gotBody)
 	require.Len(t, flushes, 3)
 	require.Equal(t, first, flushes[0])
-	require.Equal(t, first+second, flushes[1])
+	require.Equal(t, first+second, flushes[1], "blank line that drains the queue must flush the complete event exactly once")
 	require.Equal(t, first+second+terminal, flushes[2])
 }
 
@@ -193,6 +219,13 @@ func TestOpenAIResponseFlush_BurstDoesNotIncreaseFlushes(t *testing.T) {
 		`data: {"type":"response.output_text.delta","delta":"third"}`,
 		`data: [DONE]`,
 	}, "\n\n") + "\n\n"
+	allowBurst := make(chan struct{})
+	eofReached := make(chan struct{})
+	reader := &stagedOpenAISSEReadCloser{
+		segments:   [][]byte{[]byte(first), []byte(burst)},
+		gates:      []<-chan struct{}{nil, allowBurst},
+		eofReached: eofReached,
+	}
 	releaseFirstFlush := make(chan struct{})
 	recorder := newOpenAIResponseFlushRecorder()
 	recorder.blockFlush = 1
@@ -200,32 +233,44 @@ func TestOpenAIResponseFlush_BurstDoesNotIncreaseFlushes(t *testing.T) {
 	recorder.releaseFlush = releaseFirstFlush
 	resultCh, errCh := runOpenAIResponseFlushTestAsync(
 		recorder,
-		io.NopCloser(strings.NewReader(first+burst)),
+		reader,
 		config.GatewayConfig{StreamDataIntervalTimeout: 30},
 	)
 
 	waitOpenAIResponseFlushSignal(t, recorder.flushBlocked)
+	close(allowBurst)
+	waitOpenAIResponseFlushSignal(t, eofReached)
 	close(releaseFirstFlush)
 
 	require.NoError(t, <-errCh)
 	require.NotNil(t, <-resultCh)
 	gotBody, flushes := recorder.snapshot()
 	require.Equal(t, first+burst, gotBody)
-	require.Len(t, flushes, 4, "backpressure flushes each complete event after a blocked flush instead of queueing a burst")
+	require.Len(t, flushes, 2, "queued burst must remain batched until its drained event boundary")
 	require.Equal(t, first, flushes[0])
-	require.Equal(t, first+burst, flushes[len(flushes)-1])
+	require.Equal(t, first+burst, flushes[1])
 }
 
 func TestOpenAIResponseFlush_CommentAndEOFOnlyFlushCompleteResidual(t *testing.T) {
-	body := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"a\"}\n\n" +
-		": upstream-comment\n\n" +
-		"data: [DONE]\n"
+	seg1 := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"a\"}\n\n"
+	seg2 := ": upstream-comment\n\n"
+	seg3 := "data: [DONE]\n"
+	body := seg1 + seg2 + seg3
+	allowComment := make(chan struct{})
+	allowDone := make(chan struct{})
+	reader := &stagedOpenAISSEReadCloser{
+		segments: [][]byte{[]byte(seg1), []byte(seg2), []byte(seg3)},
+		gates:    []<-chan struct{}{nil, allowComment, allowDone},
+	}
 	recorder := newOpenAIResponseFlushRecorder()
+	resultCh, errCh := runOpenAIResponseFlushTestAsync(recorder, reader, config.GatewayConfig{StreamDataIntervalTimeout: 30})
+	waitOpenAIResponseFlushCount(t, recorder, 1)
+	close(allowComment)
+	waitOpenAIResponseFlushCount(t, recorder, 2)
+	close(allowDone)
 
-	result, err := runOpenAIResponseFlushTest(recorder, io.NopCloser(strings.NewReader(body)), config.GatewayConfig{})
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
+	require.NoError(t, <-errCh)
+	require.NotNil(t, <-resultCh)
 	gotBody, flushes := recorder.snapshot()
 	require.Equal(t, body, gotBody)
 	require.Len(t, flushes, 3)

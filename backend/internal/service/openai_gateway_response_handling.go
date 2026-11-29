@@ -661,7 +661,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		completedExpectsTerminal := eventExpectsTerminal
 		completedSawCompleted := eventSawCompleted
 		completedSawFailed := eventSawFailed
-		shouldFlush := eventShouldFlush || (queueDrained && clientOutputStarted)
+		shouldFlush := eventShouldFlush || (queueDrained && (clientOutputStarted || completedProgressEvent)) || (!clientOutputStarted && completedProgressEvent)
 		eventInProgress = false
 		// Measure the complete upstream event before downstream backpressure.
 		if completedTTFTEvent && firstTokenMs == nil {
@@ -1288,8 +1288,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			} else if firstTokenMs == nil {
 				startsTTFTOutput = forceFlushFailedEvent || openAIStreamFrameStartsSemanticTTFT(frame)
 			}
+			eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
 			if stageFirstOutput {
-				eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
 				eventStartsTTFTOutput = eventStartsTTFTOutput || startsTTFTOutput
 				if startsClientOutput {
 					firstOutputScanGuard.Store(false)
@@ -1332,7 +1332,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					switch frame.payloadEventType {
 					case "response.output_text.delta":
 						eventExpectsTerminal = true
-						if bytes.Contains(frame.trimmed, []byte(`"error"`)) && openAIStreamFrameStatusOrErrorFailed(frame.root) {
+						if (bytes.Contains(frame.trimmed, []byte(`"error"`)) || bytes.Contains(frame.trimmed, []byte(`"status"`))) &&
+							openAIStreamFrameStatusOrErrorFailed(frame.root) {
 							frameFailed = true
 						} else if !directTextReported && !eventHasTextDelta {
 							if d := frame.root.Get("delta"); d.Type == gjson.String && d.Str != "" {
@@ -1477,6 +1478,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				suppressCurrentEvent = false
 				terminalFailurePending = false
 				eventInProgress = false
+				eventStartsClientOutput = false
 				eventShouldFlush = false
 				eventHasTextDelta = false
 				eventExpectsTerminal = false
@@ -1484,7 +1486,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				eventSawFailed = false
 				return
 			}
-			shouldFlush = eventShouldFlush || (queueDrained && clientOutputStarted)
+			completedProgressEvent := eventStartsClientOutput
+			eventStartsClientOutput = false
+			shouldFlush = eventShouldFlush || (queueDrained && (clientOutputStarted || completedProgressEvent)) || (!clientOutputStarted && completedProgressEvent)
 			eventShouldFlush = false
 			if failureDelivered {
 				terminalFailurePending = false
@@ -1730,13 +1734,21 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				continue
 			}
-			if err := flushBuffered(); err != nil {
+			if err := commitBuffered(); err != nil {
 				handlePendingWriteError(err)
 				if streamEarlyErr != nil {
 					return resultWithUsage(), streamEarlyErr
 				}
 				continue
 			}
+			if stagedHasTextDelta || stagedExpectsTerminal || stagedSawCompleted || stagedSawFailed {
+				commitDirectEventOutcome(stagedHasTextDelta, stagedExpectsTerminal, stagedSawCompleted, stagedSawFailed)
+				stagedHasTextDelta = false
+				stagedExpectsTerminal = false
+				stagedSawCompleted = false
+				stagedSawFailed = false
+			}
+			flusher.Flush()
 			lastDownstreamWriteAt = time.Now()
 		}
 	}

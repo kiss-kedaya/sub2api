@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -86,7 +87,11 @@ func (b *openAIResponsesRejectedFieldRetryBudget) trackState(c *gin.Context, sta
 	}
 	b.states = append(b.states[:n], weak.Make(state))
 	if !b.hookRegistered && c != nil {
-		if existing := lookupRequestBodyReleaseHook(nil, c); existing != nil {
+		reqCtx := context.Background()
+		if c.Request != nil && c.Request.Context() != nil {
+			reqCtx = c.Request.Context()
+		}
+		if existing := lookupRequestBodyReleaseHook(reqCtx, c); existing != nil {
 			b.hookRegistered = true
 			hook = existing
 		}
