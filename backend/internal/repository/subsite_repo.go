@@ -301,6 +301,9 @@ func (r *subsiteRepository) ListSubsites(ctx context.Context, filter service.Sub
 		p := len(args)
 		where = append(where, fmt.Sprintf(`(s.site_name ILIKE $%d ESCAPE '\' OR COALESCE(u.email, '') ILIKE $%d ESCAPE '\' OR COALESCE(u.username, '') ILIKE $%d ESCAPE '\' OR EXISTS (SELECT 1 FROM subsite_domains d WHERE d.subsite_id = s.id AND d.domain ILIKE $%d ESCAPE '\'))`, p, p, p, p))
 	}
+	if filter.AwaitingDomainsOnly {
+		where = append(where, `EXISTS (SELECT 1 FROM subsite_domains d WHERE d.subsite_id = s.id AND d.status = 'dns_verified')`)
+	}
 	whereSQL := strings.Join(where, " AND ")
 
 	var total int64
@@ -529,6 +532,31 @@ func (r *subsiteRepository) UpdateDomainCertStatus(ctx context.Context, domainID
 		return service.ErrSubsiteDomainNotFound
 	}
 	return nil
+}
+
+func (r *subsiteRepository) UpdateDomainCertStatusIfActive(ctx context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE subsite_domains
+		    SET cert_status = $1, cert_last_error = $2, cert_checked_at = $3, updated_at = NOW()
+		  WHERE id = $4 AND status = 'active'`,
+		certStatus, lastError, checkedAt, domainID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (r *subsiteRepository) CountDomainsByStatus(ctx context.Context, status string) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, nil
+	}
+	var count int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM subsite_domains WHERE status = $1`, strings.TrimSpace(status)).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count domains by status: %w", err)
+	}
+	return count, nil
 }
 
 func (r *subsiteRepository) UpdateDomainStatus(ctx context.Context, domainID int64, status string) error {

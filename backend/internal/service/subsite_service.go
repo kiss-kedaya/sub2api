@@ -3,18 +3,25 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
@@ -291,8 +298,9 @@ type SubsiteTicketDetail struct {
 }
 
 type SubsiteListFilter struct {
-	Status string
-	Search string
+	Status              string
+	Search              string
+	AwaitingDomainsOnly bool
 	pagination.PaginationParams
 }
 
@@ -406,6 +414,23 @@ type SubsiteThawResult struct {
 	DebtOffset   decimal.Decimal
 }
 
+type SubsiteDomainCNAMECheckResult struct {
+	Domain           *SubsiteDomain
+	Matched          bool
+	CnameTarget      string
+	ResolvedCname    string
+	TargetConfigured bool
+	Message          string
+}
+
+type SubsiteDomainHTTPSCheckResult struct {
+	Domain     *SubsiteDomain
+	Reachable  bool
+	StatusCode int
+	CertStatus string
+	Message    string
+}
+
 // --- Infrastructure Ports (depguard-safe) ---
 
 // SubsiteCacheBus broadcasts subsite / domain mutations across instances.
@@ -445,7 +470,9 @@ type SubsiteRepository interface {
 	GetTenantByDomain(ctx context.Context, normalizedDomain string) (*SubsiteTenant, error)
 	UpdateDomainDNSVerified(ctx context.Context, domainID int64, verifiedAt time.Time, status string) error
 	UpdateDomainCertStatus(ctx context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time, status string) error
+	UpdateDomainCertStatusIfActive(ctx context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error)
 	UpdateDomainStatus(ctx context.Context, domainID int64, status string) error
+	CountDomainsByStatus(ctx context.Context, status string) (int64, error)
 	SetPrimaryDomain(ctx context.Context, subsiteID, domainID int64) error
 	DeleteDomain(ctx context.Context, subsiteID, domainID int64) error
 
@@ -551,7 +578,13 @@ type SubsiteService struct {
 	userSubsiteIDCache  *gocache.Cache
 	distGroupsCache     *gocache.Cache
 	ownerSubsiteCache   *gocache.Cache
+	cnameTargetCache    *gocache.Cache
+	cnameCacheGen       atomic.Uint64
 	sf                  singleflight.Group
+
+	httpsClientOnce sync.Once
+	httpsClientMu   sync.RWMutex
+	httpsClient     *http.Client
 
 	callbacksMu     sync.RWMutex
 	onInvalidateFns []func()
@@ -584,6 +617,8 @@ func NewSubsiteService(
 		userSubsiteIDCache:  gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
 		distGroupsCache:     gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
 		ownerSubsiteCache:   gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
+		cnameTargetCache:    gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
+		httpsClient:         newSubsiteHTTPSProbeClient(),
 	}
 }
 
@@ -621,10 +656,221 @@ func (s *SubsiteService) Repository() SubsiteRepository {
 
 // CnameTarget returns the configured CNAME target for custom subsite domains.
 func (s *SubsiteService) CnameTarget() string {
+	effective, _, _ := s.ResolveCnameTarget(context.Background())
+	return effective
+}
+
+func (s *SubsiteService) envCnameTarget() string {
 	if s == nil || s.cfg == nil {
 		return ""
 	}
-	return strings.TrimSpace(s.cfg.Subsite.CnameTarget)
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.cfg.Subsite.CnameTarget), "."))
+}
+
+// ResolveCnameTargetStrict resolves the effective CNAME target (non-empty DB override first,
+// then cfg.Subsite.CnameTarget env fallback) and returns settings-store read errors instead
+// of masking them as an absent override.
+func (s *SubsiteService) ResolveCnameTargetStrict(ctx context.Context) (effective string, dbValue string, envDefault string, err error) {
+	envDefault = s.envCnameTarget()
+	if s == nil {
+		return "", "", "", nil
+	}
+	if s.settingService == nil {
+		return envDefault, "", envDefault, nil
+	}
+	const cacheKey = "cname_target"
+	if s.cnameTargetCache != nil {
+		if cached, hit := s.cnameTargetCache.Get(cacheKey); hit {
+			if val, ok := cached.(string); ok {
+				if val != "" {
+					return val, val, envDefault, nil
+				}
+				return envDefault, "", envDefault, nil
+			}
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	val, sfErr, _ := s.sf.Do("setting:cname_target", func() (any, error) {
+		if s.cnameTargetCache != nil {
+			if cached, hit := s.cnameTargetCache.Get(cacheKey); hit {
+				if v, ok := cached.(string); ok {
+					return v, nil
+				}
+			}
+		}
+		gen := s.cnameCacheGen.Load()
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		raw, readErr := s.settingService.GetRawSettingUncached(sfCtx, SettingKeySubsiteCnameTarget)
+		if errors.Is(readErr, ErrAtomicSettingUnavailable) {
+			raw, readErr = s.settingService.GetRawSetting(sfCtx, SettingKeySubsiteCnameTarget)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, ErrSettingNotFound) {
+				if s.cnameTargetCache != nil && s.cnameCacheGen.Load() == gen {
+					s.cnameTargetCache.Set(cacheKey, "", subsiteTenantCachePositiveTTL)
+				}
+				return "", nil
+			}
+			return "", readErr
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			if s.cnameTargetCache != nil && s.cnameCacheGen.Load() == gen {
+				s.cnameTargetCache.Set(cacheKey, "", subsiteTenantCachePositiveTTL)
+			}
+			return "", nil
+		}
+		norm, normErr := NormalizeSubsiteDomain(trimmed)
+		if normErr != nil {
+			slog.Warn("subsite cname_target setting invalid; ignoring", "error", normErr)
+			return "", nil
+		}
+		if s.cnameTargetCache != nil && s.cnameCacheGen.Load() == gen {
+			s.cnameTargetCache.Set(cacheKey, norm, subsiteTenantCachePositiveTTL)
+		}
+		return norm, nil
+	})
+	if sfErr != nil {
+		return envDefault, "", envDefault, sfErr
+	}
+	dbValue, _ = val.(string)
+	if dbValue != "" {
+		return dbValue, dbValue, envDefault, nil
+	}
+	return envDefault, "", envDefault, nil
+}
+
+// ResolveCnameTarget returns the effective CNAME target (non-empty DB override first,
+// then cfg.Subsite.CnameTarget env fallback), along with the raw DB override and env default.
+func (s *SubsiteService) ResolveCnameTarget(ctx context.Context) (effective string, dbValue string, envDefault string) {
+	effective, dbValue, envDefault, err := s.ResolveCnameTargetStrict(ctx)
+	if err != nil {
+		slog.Warn("subsite resolve cname_target failed; falling back to env", "error", err)
+		return envDefault, "", envDefault
+	}
+	return effective, dbValue, envDefault
+}
+
+// CountAwaitingDomains returns the total number of dns_verified domains awaiting admin activation.
+func (s *SubsiteService) CountAwaitingDomains(ctx context.Context) (int64, error) {
+	if s == nil || s.repo == nil {
+		return 0, nil
+	}
+	return s.repo.CountDomainsByStatus(ctx, SubsiteDomainStatusDNSVerified)
+}
+
+// UpdateCnameTarget validates and persists SettingKeySubsiteCnameTarget in DB settings,
+// invalidates subsite caches, and returns the resolved effective/db/env values.
+// An empty string clears the DB override so env fallback takes effect.
+func (s *SubsiteService) UpdateCnameTarget(ctx context.Context, raw string) (effective string, dbValue string, envDefault string, err error) {
+	if s == nil || s.settingService == nil {
+		return "", "", "", ErrServiceUnavailable
+	}
+	if hasUnsafeSubsiteChars(raw) {
+		return "", "", "", ErrSubsiteDomainInvalid
+	}
+	trimmed := strings.TrimSpace(raw)
+	normalized := ""
+	if trimmed != "" {
+		norm, normErr := NormalizeSubsiteDomain(trimmed)
+		if normErr != nil {
+			return "", "", "", normErr
+		}
+		normalized = norm
+	}
+	if err := s.settingService.SetRawSetting(ctx, SettingKeySubsiteCnameTarget, normalized); err != nil {
+		return "", "", "", err
+	}
+	s.InvalidateCaches(ctx)
+	envDefault = s.envCnameTarget()
+	dbValue = normalized
+	effective = dbValue
+	if effective == "" {
+		effective = envDefault
+	}
+	return effective, dbValue, envDefault, nil
+}
+
+var errSubsiteHTTPSRedirectBlocked = errors.New("subsite https probe redirect blocked")
+
+func subsiteHTTPSRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return errSubsiteHTTPSRedirectBlocked
+	}
+	if req == nil || req.URL == nil || len(via) == 0 || via[0] == nil || via[0].URL == nil {
+		return errSubsiteHTTPSRedirectBlocked
+	}
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		return errSubsiteHTTPSRedirectBlocked
+	}
+	if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		return errSubsiteHTTPSRedirectBlocked
+	}
+	if err := urlvalidator.ValidateOutboundHost(req.Context(), req.URL.Hostname(), false); err != nil {
+		return err
+	}
+	return nil
+}
+
+func newSubsiteHTTPSProbeClient() *http.Client {
+	client := urlvalidator.NewSafeHTTPClient(
+		urlvalidator.OutboundPolicy{
+			AllowPrivate:      false,
+			AllowInsecureHTTP: false,
+		},
+		urlvalidator.HTTPClientOptions{
+			Timeout:               8 * time.Second,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 5 * time.Second,
+			MaxIdleConns:          32,
+			MaxIdleConnsPerHost:   4,
+		},
+	)
+	client.CheckRedirect = subsiteHTTPSRedirectPolicy
+	return client
+}
+
+// SetHTTPSProbeClient overrides the pooled HTTPS probe client (intended for unit tests).
+func (s *SubsiteService) SetHTTPSProbeClient(client *http.Client) {
+	if s == nil {
+		return
+	}
+	s.httpsClientMu.Lock()
+	defer s.httpsClientMu.Unlock()
+	if client == nil {
+		s.httpsClient = newSubsiteHTTPSProbeClient()
+		return
+	}
+	if client.CheckRedirect == nil {
+		client.CheckRedirect = subsiteHTTPSRedirectPolicy
+	}
+	s.httpsClient = client
+}
+
+func (s *SubsiteService) getHTTPSProbeClient() *http.Client {
+	if s == nil {
+		return newSubsiteHTTPSProbeClient()
+	}
+	s.httpsClientMu.RLock()
+	client := s.httpsClient
+	s.httpsClientMu.RUnlock()
+	if client != nil {
+		return client
+	}
+	s.httpsClientOnce.Do(func() {
+		s.httpsClientMu.Lock()
+		if s.httpsClient == nil {
+			s.httpsClient = newSubsiteHTTPSProbeClient()
+		}
+		s.httpsClientMu.Unlock()
+	})
+	s.httpsClientMu.RLock()
+	client = s.httpsClient
+	s.httpsClientMu.RUnlock()
+	return client
 }
 
 // OnInvalidate registers a listener notified whenever subsite caches invalidate
@@ -664,6 +910,11 @@ func (s *SubsiteService) InvalidateLocalCaches() {
 	if s.ownerSubsiteCache != nil {
 		s.ownerSubsiteCache.Flush()
 	}
+	s.cnameCacheGen.Add(1)
+	if s.cnameTargetCache != nil {
+		s.cnameTargetCache.Flush()
+	}
+	s.sf.Forget("setting:cname_target")
 
 	s.callbacksMu.RLock()
 	fns := append([]func(){}, s.onInvalidateFns...)
@@ -1002,10 +1253,7 @@ func (s *SubsiteService) CheckTLSAsk(ctx context.Context, rawDomain string) erro
 	if dom.DNSVerifiedAt == nil {
 		return ErrSubsiteTLSAskDenied
 	}
-	cnameTarget := ""
-	if s.cfg != nil {
-		cnameTarget = s.cfg.Subsite.CnameTarget
-	}
+	cnameTarget, _, _ := s.ResolveCnameTarget(ctx)
 	_, verified, dnsErr := VerifySubsiteDomainDNS(ctx, s.dnsResolver, domain, dom.VerifyToken, cnameTarget)
 	if dnsErr != nil || !verified {
 		return ErrSubsiteTLSAskDenied
@@ -1063,9 +1311,9 @@ func (s *SubsiteService) isReservedDomain(ctx context.Context, normalizedDomain 
 		if host := extractHostFromURLString(s.cfg.Server.FrontendURL); host != "" && checkHost(host) {
 			return true
 		}
-		if s.cfg.Subsite.CnameTarget != "" && checkHost(s.cfg.Subsite.CnameTarget) {
-			return true
-		}
+	}
+	if cnameTarget, _, _ := s.ResolveCnameTarget(ctx); cnameTarget != "" && checkHost(cnameTarget) {
+		return true
 	}
 	if s.settingService != nil {
 		if host := extractHostFromURLString(s.settingService.GetFrontendURL(ctx)); host != "" && checkHost(host) {
@@ -1379,10 +1627,7 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 	if dom.Status == SubsiteDomainStatusRevoked || dom.Status == SubsiteDomainStatusDisabled {
 		return nil, "", ErrSubsiteDomainNotVerified
 	}
-	cnameTarget := ""
-	if s.cfg != nil {
-		cnameTarget = s.cfg.Subsite.CnameTarget
-	}
+	cnameTarget, _, _ := s.ResolveCnameTarget(ctx)
 	method, verified, dnsErr := VerifySubsiteDomainDNS(ctx, s.dnsResolver, dom.Domain, dom.VerifyToken, cnameTarget)
 	if dnsErr != nil || !verified {
 		return nil, "", ErrSubsiteDomainNotVerified
@@ -1399,6 +1644,8 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 	// preserve already-active domains on re-verification without downgrading their status or cert_status.
 	sub, subErr := s.repo.GetSubsiteByID(ctx, subsiteID)
 	if subErr == nil && sub != nil && sub.Status == SubsiteStatusActive && (sub.AutoApproveDomains || dom.Status == SubsiteDomainStatusActive) {
+		currentPrimary, pErr := s.repo.GetPrimaryActiveDomain(ctx, subsiteID)
+		needsPrimary := !dom.IsPrimary && (pErr != nil || currentPrimary == "")
 		nextCertStatus := SubsiteCertStatusPendingCert
 		if dom.CertStatus == SubsiteCertStatusActive {
 			nextCertStatus = SubsiteCertStatusActive
@@ -1407,7 +1654,7 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 			return nil, "", err
 		}
 		// If this is the subsite's first verified/active domain, promote it to primary.
-		if currentPrimary, pErr := s.repo.GetPrimaryActiveDomain(ctx, subsiteID); pErr != nil || currentPrimary == "" {
+		if needsPrimary {
 			if err := s.repo.SetPrimaryDomain(ctx, subsiteID, dom.ID); err != nil {
 				slog.Warn("subsite verify domain: failed to set primary domain", "subsite_id", subsiteID, "domain_id", dom.ID, "error", err)
 			}
@@ -1459,4 +1706,231 @@ func (s *SubsiteService) AdminRevokeDomain(ctx context.Context, domainID int64) 
 	}
 	s.InvalidateCaches(ctx)
 	return nil
+}
+
+// CheckDomainCNAME performs a bounded live DNS CNAME lookup for a subsite domain
+// without mutating domain status or bypassing TXT ownership verification.
+func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domainID int64) (*SubsiteDomainCNAMECheckResult, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	dom, err := s.repo.GetDomainByID(ctx, domainID)
+	if err != nil {
+		return nil, err
+	}
+	if dom == nil || dom.SubsiteID != subsiteID {
+		return nil, ErrSubsiteDomainNotFound
+	}
+	if dom.Status == SubsiteDomainStatusDisabled || dom.Status == SubsiteDomainStatusRevoked {
+		return nil, infraerrors.BadRequest("SUBSITE_DOMAIN_DISABLED", "domain is disabled")
+	}
+	normalizedDomain, normErr := NormalizeSubsiteDomain(dom.Domain)
+	if normErr != nil {
+		return nil, normErr
+	}
+
+	cnameTarget, _, _ := s.ResolveCnameTarget(ctx)
+	cnameTarget = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cnameTarget), "."))
+	if cnameTarget == "" {
+		return &SubsiteDomainCNAMECheckResult{
+			Domain:           dom,
+			Matched:          false,
+			CnameTarget:      "",
+			ResolvedCname:    "",
+			TargetConfigured: false,
+			Message:          "Platform CNAME target is not configured yet",
+		}, nil
+	}
+
+	resolver := s.dnsResolver
+	if resolver == nil {
+		resolver = NewDefaultSubsiteDNSResolver()
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
+	defer cancel()
+
+	rawCname, lookupErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(normalizedDomain))
+	resolvedCname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawCname), "."))
+	if lookupErr != nil || resolvedCname == "" || resolvedCname == normalizedDomain {
+		return &SubsiteDomainCNAMECheckResult{
+			Domain:           dom,
+			Matched:          false,
+			CnameTarget:      cnameTarget,
+			ResolvedCname:    "",
+			TargetConfigured: true,
+			Message:          "CNAME record not detected yet; confirm DNS propagation and disable CDN proxy if enabled",
+		}, nil
+	}
+
+	matched := resolvedCname == cnameTarget
+	if !matched {
+		// net.Resolver.LookupCNAME follows the entire CNAME chain to the final canonical name.
+		// If the platform CNAME target itself is an alias (e.g. edge.platform.com -> lb.provider.net),
+		// compare against the target's canonical name as well.
+		targetRaw, targetErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(cnameTarget))
+		targetCanonical := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetRaw), "."))
+		if targetErr == nil && targetCanonical != "" && targetCanonical != cnameTarget && resolvedCname == targetCanonical {
+			matched = true
+		}
+	}
+
+	if matched {
+		return &SubsiteDomainCNAMECheckResult{
+			Domain:           dom,
+			Matched:          true,
+			CnameTarget:      cnameTarget,
+			ResolvedCname:    resolvedCname,
+			TargetConfigured: true,
+			Message:          "CNAME record matches platform target",
+		}, nil
+	}
+
+	return &SubsiteDomainCNAMECheckResult{
+		Domain:           dom,
+		Matched:          false,
+		CnameTarget:      cnameTarget,
+		ResolvedCname:    resolvedCname,
+		TargetConfigured: true,
+		Message:          "CNAME record does not match platform target",
+	}, nil
+}
+
+// CheckDomainHTTPS probes https://<domain>/health via a pooled SSRF-safe HTTP client
+// and updates cert_status to active on valid TLS + 2xx/3xx reachability, or error with
+// a sanitized user-facing message on failure.
+func (s *SubsiteService) CheckDomainHTTPS(ctx context.Context, subsiteID, domainID int64) (*SubsiteDomainHTTPSCheckResult, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	dom, err := s.repo.GetDomainByID(ctx, domainID)
+	if err != nil {
+		return nil, err
+	}
+	if dom == nil || dom.SubsiteID != subsiteID {
+		return nil, ErrSubsiteDomainNotFound
+	}
+	sub, subErr := s.repo.GetSubsiteByID(ctx, subsiteID)
+	if subErr != nil {
+		return nil, subErr
+	}
+	if dom.Status != SubsiteDomainStatusActive || sub == nil || sub.Status != SubsiteStatusActive {
+		return nil, infraerrors.BadRequest("SUBSITE_DOMAIN_NOT_ACTIVE", "domain and subsite must be active before checking HTTPS")
+	}
+
+	normalizedDomain, normErr := NormalizeSubsiteDomain(dom.Domain)
+	if normErr != nil {
+		return nil, normErr
+	}
+	if s.isReservedDomain(ctx, normalizedDomain) {
+		return nil, ErrSubsiteDomainReserved
+	}
+
+	probeURL := "https://" + normalizedDomain + "/health"
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	req, reqErr := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
+	if reqErr != nil {
+		return nil, ErrSubsiteDomainInvalid
+	}
+	req.Header.Set("User-Agent", "Sub2API-Domain-Check/1.0")
+
+	client := s.getHTTPSProbeClient()
+	resp, probeErr := client.Do(req)
+	statusCode := 0
+	if resp != nil {
+		statusCode = resp.StatusCode
+		if resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+	}
+
+	now := time.Now().UTC()
+	if probeErr == nil && resp != nil && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 && resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		applied, updErr := s.repo.UpdateDomainCertStatusIfActive(ctx, dom.ID, SubsiteCertStatusActive, "", now)
+		if updErr != nil {
+			return nil, updErr
+		}
+		if !applied {
+			return nil, infraerrors.Conflict("SUBSITE_DOMAIN_NOT_ACTIVE", "domain is no longer active")
+		}
+		s.InvalidateCaches(ctx)
+		updated, getErr := s.repo.GetDomainByID(ctx, dom.ID)
+		if getErr != nil || updated == nil {
+			cp := *dom
+			cp.CertStatus = SubsiteCertStatusActive
+			cp.CertLastError = ""
+			cp.CertCheckedAt = &now
+			updated = &cp
+		}
+		return &SubsiteDomainHTTPSCheckResult{
+			Domain:     updated,
+			Reachable:  true,
+			StatusCode: statusCode,
+			CertStatus: SubsiteCertStatusActive,
+			Message:    "HTTPS is active and reachable",
+		}, nil
+	}
+
+	safeMsg := sanitizeSubsiteHTTPSProbeError(probeErr, resp)
+	applied, updErr := s.repo.UpdateDomainCertStatusIfActive(ctx, dom.ID, SubsiteCertStatusError, safeMsg, now)
+	if updErr != nil {
+		return nil, updErr
+	}
+	if !applied {
+		return nil, infraerrors.Conflict("SUBSITE_DOMAIN_NOT_ACTIVE", "domain is no longer active")
+	}
+	s.InvalidateCaches(ctx)
+	updated, getErr := s.repo.GetDomainByID(ctx, dom.ID)
+	if getErr != nil || updated == nil {
+		cp := *dom
+		cp.CertStatus = SubsiteCertStatusError
+		cp.CertLastError = safeMsg
+		cp.CertCheckedAt = &now
+		updated = &cp
+	}
+	return &SubsiteDomainHTTPSCheckResult{
+		Domain:     updated,
+		Reachable:  false,
+		StatusCode: statusCode,
+		CertStatus: SubsiteCertStatusError,
+		Message:    safeMsg,
+	}, nil
+}
+
+func sanitizeSubsiteHTTPSProbeError(probeErr error, resp *http.Response) string {
+	if probeErr != nil {
+		if urlvalidator.IsOutboundTargetRejected(probeErr) || errors.Is(probeErr, errSubsiteHTTPSRedirectBlocked) {
+			return "Domain resolved to a disallowed address or unsafe redirect"
+		}
+		var netErr net.Error
+		if errors.Is(probeErr, context.DeadlineExceeded) || (errors.As(probeErr, &netErr) && netErr.Timeout()) {
+			return "HTTPS probe timed out; verify CNAME propagation and disable CDN proxy if needed"
+		}
+		var certInvalid x509.CertificateInvalidError
+		var unknownAuth x509.UnknownAuthorityError
+		var hostErr x509.HostnameError
+		var recordErr tls.RecordHeaderError
+		if errors.As(probeErr, &certInvalid) ||
+			errors.As(probeErr, &unknownAuth) ||
+			errors.As(probeErr, &hostErr) ||
+			errors.As(probeErr, &recordErr) {
+			return "HTTPS certificate is not ready or invalid; wait briefly and retry"
+		}
+		lower := strings.ToLower(probeErr.Error())
+		if strings.Contains(lower, "tls") || strings.Contains(lower, "x509") || strings.Contains(lower, "certificate") {
+			return "HTTPS certificate is not ready or invalid; wait briefly and retry"
+		}
+		return "HTTPS connection failed; verify CNAME propagation and wait briefly for certificate issuance"
+	}
+	if resp != nil {
+		if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+			return "HTTPS connection did not present a valid TLS certificate"
+		}
+		if resp.StatusCode >= 400 {
+			return fmt.Sprintf("HTTPS endpoint returned status %d", resp.StatusCode)
+		}
+	}
+	return "HTTPS probe failed"
 }

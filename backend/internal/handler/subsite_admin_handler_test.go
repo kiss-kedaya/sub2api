@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,6 +138,34 @@ func (r *fakeConsoleSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domai
 		d.Status = status
 	}
 	return nil
+}
+
+func (r *fakeConsoleSubsiteRepo) UpdateDomainCertStatusIfActive(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[domainID]; ok {
+		if d.Status != service.SubsiteDomainStatusActive {
+			return false, nil
+		}
+		t := checkedAt
+		d.CertStatus = certStatus
+		d.CertLastError = lastError
+		d.CertCheckedAt = &t
+		return true, nil
+	}
+	return false, nil
+}
+
+func (r *fakeConsoleSubsiteRepo) CountDomainsByStatus(_ context.Context, status string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, d := range r.domains {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (r *fakeConsoleSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
@@ -295,7 +324,8 @@ func (r *fakeConsoleAnnouncementRepo) Delete(_ context.Context, id int64) error 
 }
 
 type fakeConsoleDNSResolver struct {
-	txt map[string][]string
+	txt   map[string][]string
+	cname map[string]string
 }
 
 func (d *fakeConsoleDNSResolver) LookupTXT(_ context.Context, host string) ([]string, error) {
@@ -305,8 +335,11 @@ func (d *fakeConsoleDNSResolver) LookupTXT(_ context.Context, host string) ([]st
 	return d.txt[strings.ToLower(strings.TrimSuffix(host, "."))], nil
 }
 
-func (d *fakeConsoleDNSResolver) LookupCNAME(_ context.Context, _ string) (string, error) {
-	return "", nil
+func (d *fakeConsoleDNSResolver) LookupCNAME(_ context.Context, host string) (string, error) {
+	if val, ok := d.cname[host]; ok {
+		return val, nil
+	}
+	return d.cname[strings.ToLower(strings.TrimSuffix(host, "."))], nil
 }
 
 func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsite) *gin.Engine {
@@ -318,7 +351,10 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 		c.Next()
 	})
 	g.GET("/overview", h.GetOverview)
+	g.GET("/domains", h.ListDomains)
 	g.POST("/domains/:id/verify-dns", h.VerifyDomainDNS)
+	g.POST("/domains/:id/check-cname", h.CheckDomainCNAME)
+	g.POST("/domains/:id/check-https", h.CheckDomainHTTPS)
 	g.PUT("/groups/:group_id", h.UpdateGroup)
 	g.GET("/users/:id/api-keys", h.ListUserAPIKeys)
 	g.POST("/users/:id/reset-password", h.ResetUserPassword)
@@ -507,4 +543,156 @@ func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPassword
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/subsite-admin/announcements/92", nil))
 	require.Equal(t, http.StatusOK, w.Code)
+}
+
+type fakeConsoleSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *fakeConsoleSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *fakeConsoleSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func TestSubsiteAdminHandler_CheckCNAMECheckHTTPSAndDBCnameTarget(t *testing.T) {
+	subID := int64(10)
+	otherSubID := int64(20)
+	verifiedAt := time.Now().UTC()
+	sub := &service.Subsite{
+		ID:                   subID,
+		OwnerUserID:          100,
+		Status:               service.SubsiteStatusActive,
+		SiteName:             "Alpha Relay",
+		RebateMode:           service.SubsiteRebateModeSpreadOnly,
+		MaxMarkupRatio:       3.0,
+		CommissionFreezeDays: 7,
+		DailyTransferLimit:   1000,
+	}
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		domains: map[int64]*service.SubsiteDomain{
+			1: {
+				ID:            1,
+				SubsiteID:     subID,
+				Domain:        "verified.example.test",
+				VerifyToken:   "kv-1",
+				DNSVerifiedAt: &verifiedAt,
+				CertStatus:    service.SubsiteCertStatusPendingDNS,
+				Status:        service.SubsiteDomainStatusDNSVerified,
+			},
+			2: {
+				ID:            2,
+				SubsiteID:     subID,
+				Domain:        "live.example.com",
+				VerifyToken:   "kv-2",
+				DNSVerifiedAt: &verifiedAt,
+				CertStatus:    service.SubsiteCertStatusPendingCert,
+				Status:        service.SubsiteDomainStatusActive,
+			},
+			3: {
+				ID:        3,
+				SubsiteID: otherSubID,
+				Domain:    "other.example.test",
+				Status:    service.SubsiteDomainStatusActive,
+			},
+		},
+		wallets: map[int64]*service.SubsiteWallet{subID: {SubsiteID: subID}},
+	}
+	settingRepo := &fakeConsoleSettingRepo{
+		values: map[string]string{
+			service.SettingKeySubsiteCnameTarget: "db-cname.example.test",
+		},
+	}
+	cfg := &config.Config{Subsite: config.SubsiteConfig{CnameTarget: "env-cname.example.test"}}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	dns := &fakeConsoleDNSResolver{
+		cname: map[string]string{
+			"verified.example.test": "db-cname.example.test.",
+		},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	subsiteSvc.SetDNSResolver(dns)
+
+	mode := "ok"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if mode == "fail" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	testClient := srv.Client()
+	if tr, ok := testClient.Transport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.DialContext = func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(dialCtx, network, srv.Listener.Addr().String())
+		}
+		testClient.Transport = cloned
+	}
+	subsiteSvc.SetHTTPSProbeClient(testClient)
+
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	// 1. GET /domains reflects DB subsite_cname_target override
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/domains", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"cname_target":"db-cname.example.test"`)
+
+	// 2. POST /domains/1/check-cname -> matched=true against DB target, status stays dns_verified
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/1/check-cname", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"matched":true`)
+	require.Contains(t, w.Body.String(), `"target_configured":true`)
+	require.Contains(t, w.Body.String(), `"resolved_cname":"db-cname.example.test"`)
+	require.Equal(t, service.SubsiteDomainStatusDNSVerified, repo.domains[1].Status)
+
+	// 3. Cross-subsite IDOR blocked on check-cname & check-https
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/3/check-cname", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/3/check-https", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+
+	// 4. Inactive domain rejected on check-https (400 SUBSITE_DOMAIN_NOT_ACTIVE)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/1/check-https", nil))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_DOMAIN_NOT_ACTIVE")
+
+	// 5. check-https failure sets cert_status=error; success promotes cert_status=active
+	mode = "fail"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/2/check-https", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"reachable":false`)
+	require.Contains(t, w.Body.String(), `"cert_status":"error"`)
+
+	mode = "ok"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/2/check-https", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"reachable":true`)
+	require.Contains(t, w.Body.String(), `"cert_status":"active"`)
+	require.Equal(t, service.SubsiteCertStatusActive, repo.domains[2].CertStatus)
 }

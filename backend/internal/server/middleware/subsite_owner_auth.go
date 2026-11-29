@@ -49,11 +49,18 @@ func isPendingSubsiteAllowedMutation(method, fullPath, rawPath string) bool {
 			return true
 		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains/:id/verify-dns":
 			return true
+		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains/:id/check-cname":
+			return true
 		case method == http.MethodDelete && p == "/api/v1/subsite-admin/domains/:id":
 			return true
 		}
 		if method == http.MethodPost && strings.HasPrefix(p, "/api/v1/subsite-admin/domains/") && strings.HasSuffix(p, "/verify-dns") {
-			return true
+			rest := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/subsite-admin/domains/"), "/verify-dns")
+			return rest != "" && !strings.Contains(rest, "/")
+		}
+		if method == http.MethodPost && strings.HasPrefix(p, "/api/v1/subsite-admin/domains/") && strings.HasSuffix(p, "/check-cname") {
+			rest := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/subsite-admin/domains/"), "/check-cname")
+			return rest != "" && !strings.Contains(rest, "/")
 		}
 		if method == http.MethodDelete && strings.HasPrefix(p, "/api/v1/subsite-admin/domains/") {
 			rest := strings.TrimPrefix(p, "/api/v1/subsite-admin/domains/")

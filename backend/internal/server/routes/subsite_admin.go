@@ -52,6 +52,8 @@ func RegisterSubsiteAdminRoutes(
 	group.GET("/domains", h.SubsiteAdmin.ListDomains)
 	group.POST("/domains", h.SubsiteAdmin.AddDomain)
 	group.POST("/domains/:id/verify-dns", h.SubsiteAdmin.VerifyDomainDNS)
+	group.POST("/domains/:id/check-cname", h.SubsiteAdmin.CheckDomainCNAME)
+	group.POST("/domains/:id/check-https", h.SubsiteAdmin.CheckDomainHTTPS)
 	group.DELETE("/domains/:id", h.SubsiteAdmin.DeleteDomain)
 
 	// Distributable Groups & L1 Pricing

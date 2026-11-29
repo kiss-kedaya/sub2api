@@ -13,6 +13,13 @@ import type {
   SubsiteStatus,
 } from '../subsiteAdmin'
 
+export interface AdminSubsiteConfig {
+  cname_target: string
+  db_cname_target: string
+  env_cname_target: string
+  awaiting_domains_count?: number
+}
+
 export interface AdminSubsiteItem {
   id: number
   owner_user_id: number
@@ -28,6 +35,7 @@ export interface AdminSubsiteItem {
   commission_freeze_days: number
   auto_approve_domains?: boolean
   domains: SubsiteDomain[]
+  dns_verified_domains_count?: number
   downstream_users_count: number
   available_commission: number
   frozen_commission: number
@@ -42,6 +50,7 @@ export interface AdminSubsiteListParams {
   page_size?: number
   search?: string
   status?: string
+  awaiting_domains?: boolean
 }
 
 export interface CreateAdminSubsiteRequest {
@@ -91,6 +100,18 @@ export interface AdminSubsiteAuditParams {
   subsite_id?: number
   action?: string
   search?: string
+}
+
+export async function getSubsiteConfig(): Promise<AdminSubsiteConfig> {
+  const { data } = await apiClient.get<AdminSubsiteConfig>('/admin/subsites/config')
+  return data
+}
+
+export async function updateSubsiteConfig(cnameTarget: string): Promise<AdminSubsiteConfig> {
+  const { data } = await apiClient.put<AdminSubsiteConfig>('/admin/subsites/config', {
+    cname_target: cnameTarget,
+  })
+  return data
 }
 
 export async function listSubsites(
@@ -210,6 +231,8 @@ export async function listSubsiteAuditLogs(
 }
 
 export const subsitesAPI = {
+  getConfig: getSubsiteConfig,
+  updateConfig: updateSubsiteConfig,
   list: listSubsites,
   getById: getSubsite,
   create: createSubsite,

@@ -217,10 +217,16 @@ func TestAdminAdminAPIKeyRoutesAreSensitive(t *testing.T) {
 		{http.MethodDelete, "/api/v1/admin/settings/admin-api-keys/x"},
 		{http.MethodPut, "/api/v1/admin/settings"},
 		{http.MethodDelete, "/api/v1/admin/settings/admin-api-key"},
+		{http.MethodPut, "/api/v1/admin/subsites/config"},
 	} {
 		resolved, ok := adminroutepolicy.Resolve(route.method, route.path)
 		require.True(t, ok, "%s %s 未归类", route.method, route.path)
 		require.Equal(t, adminroutepolicy.ClassStepUpRequired, resolved.Class,
 			"%s %s 必须要求 step-up", route.method, route.path)
 	}
+
+	resolvedGetConfig, ok := adminroutepolicy.Resolve(http.MethodGet, "/api/v1/admin/subsites/config")
+	require.True(t, ok)
+	require.Equal(t, adminroutepolicy.ClassSecretFree, resolvedGetConfig.Class)
+	require.Equal(t, "free:subsites", resolvedGetConfig.Rule)
 }

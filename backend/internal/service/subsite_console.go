@@ -258,6 +258,7 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 		}
 	}
 
+	cnameTarget, _, _ := s.subsiteService.ResolveCnameTarget(ctx)
 	return &SubsiteOverviewResult{
 		Subsite:           subsite,
 		Wallet:            wallet,
@@ -265,7 +266,7 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 		Summary:           summary,
 		DailyTrend:        trend,
 		PrimaryDomain:     primaryDomain,
-		CnameTarget:       s.subsiteService.CnameTarget(),
+		CnameTarget:       cnameTarget,
 		DomainsCount:      len(domains),
 		ActiveGroupsCount: activeGroupsCount,
 		OpenTicketsCount:  openTicketsCount,
@@ -317,6 +318,20 @@ func (s *SubsiteConsoleService) VerifyOwnerDomainDNS(ctx context.Context, subsit
 		return dom, false, "DNS record not matched yet; please confirm TXT record propagation and retry", nil
 	}
 	return nil, false, "", err
+}
+
+func (s *SubsiteConsoleService) CheckOwnerDomainCNAME(ctx context.Context, subsite *Subsite, domainID int64) (*SubsiteDomainCNAMECheckResult, error) {
+	if s == nil || s.subsiteService == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	return s.subsiteService.CheckDomainCNAME(ctx, subsite.ID, domainID)
+}
+
+func (s *SubsiteConsoleService) CheckOwnerDomainHTTPS(ctx context.Context, subsite *Subsite, domainID int64) (*SubsiteDomainHTTPSCheckResult, error) {
+	if s == nil || s.subsiteService == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	return s.subsiteService.CheckDomainHTTPS(ctx, subsite.ID, domainID)
 }
 
 // --- Owner Group Pricing ---
@@ -1461,6 +1476,8 @@ func (s *SubsiteConsoleService) AdminActivateDomain(ctx context.Context, subsite
 	if dom.DNSVerifiedAt == nil {
 		return nil, infraerrors.BadRequest("SUBSITE_DOMAIN_DNS_NOT_VERIFIED", "domain DNS ownership must be verified before activation")
 	}
+	currentPrimary, pErr := repo.GetPrimaryActiveDomain(ctx, subsiteID)
+	needsPrimary := !dom.IsPrimary && (pErr != nil || currentPrimary == "")
 	now := time.Now().UTC()
 	nextCert := dom.CertStatus
 	if nextCert == "" || nextCert == SubsiteCertStatusPendingDNS || nextCert == SubsiteCertStatusError {
@@ -1469,7 +1486,7 @@ func (s *SubsiteConsoleService) AdminActivateDomain(ctx context.Context, subsite
 	if err := repo.UpdateDomainCertStatus(ctx, dom.ID, nextCert, "", now, SubsiteDomainStatusActive); err != nil {
 		return nil, err
 	}
-	if primary, pErr := repo.GetPrimaryActiveDomain(ctx, subsiteID); pErr != nil || primary == "" {
+	if needsPrimary {
 		_ = repo.SetPrimaryDomain(ctx, subsiteID, dom.ID)
 	}
 	s.subsiteService.InvalidateCaches(ctx)

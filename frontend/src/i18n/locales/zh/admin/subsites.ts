@@ -1,150 +1,165 @@
 export default {
   subsites: {
     title: '分站管理',
-    description: '审核与管控分站资格、自定义域名证书、分销分组底价、全站分润总账与分站长操作审计',
+    description: '分站审核、域名接入、分销底价与分润总账',
     tabs: {
-      subsites: '分站与域名审核',
-      groups: '分销分组与底价',
-      ledger: '全站分润总账',
-      audit: '分站审计日志'
+      subsites: '分站与域名',
+      groups: '分销分组',
+      ledger: '分润总账',
+      audit: '操作审计'
+    },
+    cnameConfig: {
+      title: '接入 CNAME 目标',
+      placeholder: '例如：edge.example.com（留空则清除数据库配置）',
+      unsetWarning: '未配置接入 CNAME 目标，分站长将无法完成域名解析。',
+      currentHint: '当前生效：{target}',
+      envFallbackHint: '环境默认：{target}',
+      save: '保存',
+      saveSuccess: 'CNAME 目标已更新',
+      invalidTarget: '请输入合法的域名（禁 IP、协议或路径）'
     },
     kpi: {
       totalSubsites: '分站总数',
-      activeSubsites: '运行中分站',
-      pendingSubsites: '待审核分站',
-      activeDomains: '已生效域名'
+      activeSubsites: '运行中',
+      pendingSubsites: '待审核',
+      activeDomains: '已生效域名',
+      awaitingDomains: '待启用域名'
     },
     actions: {
       create: '新建分站',
-      approve: '审核通过',
-      policy: '分润策略',
-      domains: '域名管理',
-      suspend: '暂停冻结',
-      resume: '恢复运行',
-      close: '永久关闭',
-      activateDomain: '激活域名',
-      disableDomain: '停用域名',
-      deleteDomain: '删除域名'
+      approve: '通过',
+      policy: '策略',
+      domains: '域名',
+      suspend: '暂停',
+      resume: '恢复',
+      close: '关闭',
+      activateDomain: '启用域名',
+      quickActivate: '一键启用',
+      disableDomain: '停用',
+      deleteDomain: '删除'
     },
     filters: {
-      searchPlaceholder: '搜索分站名、站长邮箱、域名或 ID...',
+      searchPlaceholder: '搜索站名、邮箱、域名或 ID...',
       statusAll: '全部状态',
-      subsiteIdPlaceholder: '分站 ID（可选）',
+      awaitingDomainsOnly: '仅看待启用域名 ({count})',
+      subsiteIdPlaceholder: '分站 ID',
       ledgerStatusAll: '全部状态',
-      auditActionPlaceholder: '筛选操作类型...'
+      auditActionPlaceholder: '筛选操作...'
     },
     columns: {
       subsite: '分站',
       owner: '分站长',
       status: '状态',
-      domains: '绑定域名与证书',
-      policy: '策略护栏',
+      domains: '域名状态',
+      policy: '分润规则',
       wallet: '分润钱包',
-      users: '下级数',
+      users: '用户数',
       actions: '操作'
     },
     createDialog: {
       title: '新建分站',
       ownerUserIdLabel: '分站长用户 ID',
-      ownerUserIdPlaceholder: '输入已有用户的数字 ID',
+      ownerUserIdPlaceholder: '输入用户数字 ID',
       siteNameLabel: '分站名称',
-      siteNamePlaceholder: '例如：星河 AI 分站',
+      siteNamePlaceholder: '例如：星河 AI',
       initialDomainLabel: '初始域名（可选）',
       initialDomainPlaceholder: '例如：sub.partner.example.com',
       rebateModeLabel: '分润模式',
-      maxMarkupLabel: '最高允许加价倍数（相对平台底价）',
-      freezeDaysLabel: '分润冻结解冻周期（天）',
-      submit: '创建分站',
-      success: '分站创建成功',
-      validationError: '请填写有效的分站长用户 ID、站名与合法策略参数'
+      maxMarkupLabel: '加价上限倍数',
+      freezeDaysLabel: '冻结周期（天）',
+      submit: '创建',
+      success: '分站已创建',
+      validationError: '请填写有效的用户 ID、站名与策略参数'
     },
     policyDialog: {
-      title: '分润与风控策略：{name}',
-      rebateModeLabel: '返利 / 分润模式',
-      maxMarkupLabel: '加价上限倍数（底价 × N）',
-      freezeDaysLabel: '分润冻结周期（天）',
-      autoApproveDomainsLabel: 'DNS 核验通过后自动激活域名签发证书',
-      save: '保存策略',
-      success: '分站策略已更新',
-      validationError: '加价上限倍数须在 1–20 之间，冻结周期须为 0–90 之间的整数天数'
+      title: '分润策略：{name}',
+      rebateModeLabel: '分润模式',
+      maxMarkupLabel: '加价上限倍数',
+      freezeDaysLabel: '冻结周期（天）',
+      autoApproveDomainsLabel: 'TXT 验证通过后自动启用域名',
+      save: '保存',
+      success: '策略已更新',
+      validationError: '上限倍数须为 1–20，冻结天数须为 0–90 整数'
     },
     domainsDialog: {
-      title: '分站域名审核与管控：{name}',
-      empty: '该分站暂未提交自定义域名。',
-      verifyToken: '验证令牌',
-      activateSuccess: '域名已激活，边缘网关可自动签发 TLS 证书',
+      title: '域名管理：{name}',
+      empty: '暂无自定义域名',
+      verifyToken: 'TXT 令牌',
+      awaitingHighlight: 'TXT 已验证，可一键启用',
+      txtRequiredHint: '需先完成 TXT 验证',
+      activateSuccess: '域名已启用',
       disableSuccess: '域名已停用',
-      deleteConfirm: '确定永久删除分站域名 {domain}？',
+      deleteConfirm: '确定删除 {domain}？',
       deleteSuccess: '域名已删除'
     },
     suspendDialog: {
-      title: '暂停冻结分站：{name}',
-      hint: '暂停后，访问该分站域名将返回中性停服页，分站长将无法执行写操作。',
-      reasonLabel: '暂停原因（必填，写入审计）',
-      reasonPlaceholder: '请说明冻结原因，例如：涉嫌异常引流或违规宣传',
+      title: '暂停分站：{name}',
+      hint: '暂停后分站将暂停服务并限制写操作。',
+      reasonLabel: '原因（必填）',
+      reasonPlaceholder: '填写暂停原因',
       confirm: '确认暂停',
-      success: '分站已暂停冻结'
+      success: '已暂停'
     },
     resumeDialog: {
-      title: '恢复分站运行：{name}',
-      reasonLabel: '恢复说明（可选）',
+      title: '恢复分站：{name}',
+      reasonLabel: '说明（可选）',
       confirm: '确认恢复',
-      success: '分站已恢复运行'
+      success: '已恢复'
     },
     closeDialog: {
-      title: '永久关闭清退分站：{name}',
-      hint: '关闭后不可逆，请确认下级用户的善后策略（默认保留余额与订单并回退主站标准定价）。',
-      migrationLabel: '下级用户处理策略',
+      title: '永久关闭：{name}',
+      hint: '关闭后不可逆，请确认下级用户处理方式。',
+      migrationLabel: '用户处理方式',
       migrationPolicies: {
-        fallback_main_standard: '保留下级余额与历史订单，回退主站标准计费',
-        keep_disabled: '停用分站并保持已有下级只读冻结'
+        fallback_main_standard: '保留余额与订单，回退主站标准计费',
+        keep_disabled: '停用分站并冻结下级账号'
       },
-      reasonLabel: '清退原因（必填）',
-      confirm: '确认永久关闭',
-      success: '分站已永久关闭'
+      reasonLabel: '原因（必填）',
+      confirm: '确认关闭',
+      success: '已关闭'
     },
-    approveSuccess: '已审核通过并激活分站',
+    approveSuccess: '已审核通过',
     ownerUserFallback: '用户 #{id}',
-    empty: '暂无分站记录，可点击右上角「新建分站」开通首个合作分站。',
+    empty: '暂无分站记录',
     groups: {
-      description: '控制哪些分组对分站开放分销以及平台底价倍率（留空则沿用分组基础倍率）。',
-      empty: '暂无平台分组数据。',
+      description: '配置可分销分组及平台底价倍率。',
+      empty: '暂无分组',
       columns: {
         group: '分组',
         platform: '平台',
         baseRate: '基础倍率',
         distributable: '开放分销',
-        floorRate: '平台分销底价倍率',
+        floorRate: '底价倍率',
         effectiveFloor: '生效底价',
         actions: '操作'
       },
       floorPlaceholder: '留空沿用基础倍率',
       save: '保存',
-      saveSuccess: '分组分销底价配置已更新',
-      invalidFloor: '底价倍率必须为大于 0 的数值'
+      saveSuccess: '分组配置已更新',
+      invalidFloor: '底价倍率须大于 0'
     },
     ledger: {
-      empty: '暂无全站分站分润流水。',
+      empty: '暂无分润流水',
       columns: {
         time: '时间',
-        subsite: '所属分站',
-        ref: '来源单号',
-        user: '下级用户',
+        subsite: '分站',
+        ref: '单号',
+        user: '用户',
         group: '分组',
-        billed: '对外标价',
-        platformCost: '平台底价',
-        spread: '差额分润',
+        billed: '标价',
+        platformCost: '底价',
+        spread: '分润',
         status: '状态',
         thawAt: '解冻时间'
       }
     },
     audit: {
-      empty: '暂无分站相关审计日志。',
+      empty: '暂无审计日志',
       columns: {
         time: '时间',
-        subsite: '所属分站',
+        subsite: '分站',
         actor: '操作人',
-        action: '操作类型',
+        action: '操作',
         target: '对象',
         ip: 'IP',
         detail: '详情'

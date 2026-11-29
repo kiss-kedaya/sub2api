@@ -54,6 +54,8 @@ func newTestSubsiteOwnerEngine(subsiteSvc *service.SubsiteService, userID int64,
 	g.PUT("/brand", okHandler)
 	g.POST("/domains", okHandler)
 	g.POST("/domains/:id/verify-dns", okHandler)
+	g.POST("/domains/:id/check-cname", okHandler)
+	g.POST("/domains/:id/check-https", okHandler)
 	g.DELETE("/domains/:id", okHandler)
 	g.PUT("/groups/:group_id", okHandler)
 	g.POST("/redeem-codes", okHandler)
@@ -116,6 +118,7 @@ func TestSubsiteOwnerAuth_PendingStatusAllowsBrandAndDomainWritesOnly(t *testing
 		{http.MethodPut, "/api/v1/subsite-admin/brand"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains/1/verify-dns"},
+		{http.MethodPost, "/api/v1/subsite-admin/domains/1/check-cname"},
 		{http.MethodDelete, "/api/v1/subsite-admin/domains/1"},
 	}
 	for _, tc := range allowed {
@@ -125,6 +128,7 @@ func TestSubsiteOwnerAuth_PendingStatusAllowsBrandAndDomainWritesOnly(t *testing
 	}
 
 	blocked := []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/subsite-admin/domains/1/check-https"},
 		{http.MethodPut, "/api/v1/subsite-admin/groups/1"},
 		{http.MethodPost, "/api/v1/subsite-admin/redeem-codes"},
 		{http.MethodPost, "/api/v1/subsite-admin/balance-transfers"},

@@ -108,6 +108,23 @@ export interface VerifySubsiteDomainResponse {
   message?: string
 }
 
+export interface SubsiteDomainCNAMECheckResult {
+  domain: SubsiteDomain
+  matched: boolean
+  cname_target: string
+  resolved_cname: string
+  target_configured: boolean
+  message: string
+}
+
+export interface SubsiteDomainHTTPSCheckResult {
+  domain: SubsiteDomain
+  reachable: boolean
+  status_code: number
+  cert_status: SubsiteCertStatus
+  message: string
+}
+
 export interface SubsiteGroupConfig {
   group_id: number
   group_name: string
@@ -369,6 +386,16 @@ export async function addDomain(payload: { domain: string; is_primary?: boolean 
 
 export async function verifyDomainDNS(id: number): Promise<VerifySubsiteDomainResponse> {
   const { data } = await apiClient.post<VerifySubsiteDomainResponse>(`/subsite-admin/domains/${id}/verify-dns`)
+  return data
+}
+
+export async function checkDomainCNAME(id: number): Promise<SubsiteDomainCNAMECheckResult> {
+  const { data } = await apiClient.post<SubsiteDomainCNAMECheckResult>(`/subsite-admin/domains/${id}/check-cname`)
+  return data
+}
+
+export async function checkDomainHTTPS(id: number): Promise<SubsiteDomainHTTPSCheckResult> {
+  const { data } = await apiClient.post<SubsiteDomainHTTPSCheckResult>(`/subsite-admin/domains/${id}/check-https`)
   return data
 }
 
@@ -634,6 +661,8 @@ export const subsiteAdminAPI = {
   listDomains,
   addDomain,
   verifyDomainDNS,
+  checkDomainCNAME,
+  checkDomainHTTPS,
   deleteDomain,
   listGroups,
   updateGroup,

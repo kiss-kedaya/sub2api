@@ -5,6 +5,8 @@ import SubsitesView from '@/views/admin/SubsitesView.vue'
 
 const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   apiMock: {
+    getConfig: vi.fn(),
+    updateConfig: vi.fn(),
     list: vi.fn(),
     getById: vi.fn(),
     create: vi.fn(),
@@ -100,6 +102,17 @@ describe('Admin SubsitesView', () => {
     Object.values(apiMock).forEach((fn) => fn.mockReset())
     showSuccessMock.mockReset()
     showErrorMock.mockReset()
+
+    apiMock.getConfig.mockResolvedValue({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+    })
+    apiMock.updateConfig.mockResolvedValue({
+      cname_target: 'edge.example.test',
+      db_cname_target: 'edge.example.test',
+      env_cname_target: '',
+    })
 
     apiMock.list.mockResolvedValue({
       items: [
@@ -267,6 +280,91 @@ describe('Admin SubsitesView', () => {
       reason: 'Partner requested closure',
       user_migration_policy: 'fallback_main_standard',
     })
+    wrapper.unmount()
+  })
+
+  it('warns when CNAME target is unset, saves new CNAME target, and supports 1-click quick-activate for dns_verified domains', async () => {
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: '',
+      db_cname_target: '',
+      env_cname_target: '',
+      awaiting_domains_count: 1,
+    })
+    apiMock.activateDomain.mockResolvedValue({ id: 201, status: 'active', cert_status: 'pending_cert' })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="admin-cname-unset-alert"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="admin-kpi-awaiting-domains"]').text()).toContain('1')
+
+    await wrapper.get('[data-testid="admin-cname-target-input"]').setValue('edge.example.test')
+    await wrapper.get('[data-testid="admin-cname-config-card"] form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateConfig).toHaveBeenCalledWith('edge.example.test')
+    expect(wrapper.find('[data-testid="admin-cname-unset-alert"]').exists()).toBe(false)
+
+    // Server-side awaiting_domains filter sends query param before pagination
+    apiMock.list.mockResolvedValueOnce({
+      items: [
+        {
+          id: 101,
+          owner_user_id: 900001,
+          owner_email: 'owner1@example.test',
+          owner_username: 'Owner 1',
+          status: 'active',
+          site_name: 'Partner Alpha',
+          rebate_mode: 'spread_only',
+          max_markup_ratio: 3,
+          commission_freeze_days: 7,
+          domains: [
+            {
+              id: 201,
+              subsite_id: 101,
+              domain: 'alpha.example.test',
+              verify_token: 'tok-201',
+              cert_status: 'pending_dns',
+              is_primary: true,
+              status: 'dns_verified',
+              created_at: '2026-10-01T00:00:00Z',
+              updated_at: '2026-10-01T00:00:00Z',
+            },
+          ],
+          dns_verified_domains_count: 1,
+          downstream_users_count: 5,
+          available_commission: 12,
+          frozen_commission: 4,
+          total_earned: 40,
+          debt_balance: 0,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await wrapper.get('[data-testid="filter-awaiting-domains"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, page_size: 20, awaiting_domains: true }),
+    )
+    expect(wrapper.text()).toContain('Partner Alpha')
+    expect(wrapper.text()).not.toContain('Partner Beta')
+
+    // After activating the last awaiting domain, count drops to 0 but active filter toggle stays visible so admin can clear it
+    apiMock.list.mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: 'edge.example.test',
+      db_cname_target: 'edge.example.test',
+      env_cname_target: '',
+      awaiting_domains_count: 0,
+    })
+    await wrapper.get('[data-testid="quick-activate-domain-201"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.activateDomain).toHaveBeenCalledWith(101, 201)
+    expect(wrapper.find('[data-testid="filter-awaiting-domains"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

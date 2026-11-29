@@ -199,6 +199,32 @@ func (r *rtSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int64
 	return nil
 }
 
+func (r *rtSubsiteRepo) UpdateDomainCertStatusIfActive(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.domains[domainID]
+	if !ok || d.Status != service.SubsiteDomainStatusActive {
+		return false, nil
+	}
+	t := checkedAt
+	d.CertStatus = certStatus
+	d.CertLastError = lastError
+	d.CertCheckedAt = &t
+	return true, nil
+}
+
+func (r *rtSubsiteRepo) CountDomainsByStatus(_ context.Context, status string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, d := range r.domains {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (r *rtSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

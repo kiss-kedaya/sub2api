@@ -12,7 +12,8 @@ import type {
   SubsiteRedeemCode,
   SubsiteTicketDetail,
 } from '../src/api/subsiteAdmin'
-import type { AdminDistributableGroup, AdminSubsiteItem } from '../src/api/admin/subsites'
+import type { AdminDistributableGroup, AdminSubsiteConfig, AdminSubsiteItem } from '../src/api/admin/subsites'
+import { normalizeAndValidateSubsiteDomain } from '../src/utils/subsiteFormat'
 import { PreviewError } from './mock-api'
 
 const DAY = 86_400_000
@@ -37,7 +38,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString()
   let nextId = 5000
 
-  const cnameTarget = 'cname.example.test'
+  let dbCnameTarget = 'cname.example.test'
+  const envCnameTarget = ''
+  const effectiveCnameTarget = () => dbCnameTarget || envCnameTarget
+  const buildAdminConfig = (): AdminSubsiteConfig => ({
+    cname_target: effectiveCnameTarget(),
+    db_cname_target: dbCnameTarget,
+    env_cname_target: envCnameTarget,
+    awaiting_domains_count: subsites.reduce(
+      (sum, item) => sum + item.domains.filter((d) => d.status === 'dns_verified').length,
+      0,
+    ),
+  })
 
   const subsites: AdminSubsiteItem[] = [
     {
@@ -61,7 +73,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           domain: 'partner.example.test',
           verify_token: 'verify-demo-token-201',
           txt_record_host: '_kedaya-verify.partner.example.test',
-          cname_target: cnameTarget,
+          cname_target: effectiveCnameTarget(),
           dns_verified_at: at(-10 * DAY),
           cert_status: 'active',
           cert_checked_at: at(-3600_000),
@@ -76,7 +88,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           domain: 'staging.partner.example.test',
           verify_token: 'verify-demo-token-202',
           txt_record_host: '_kedaya-verify.staging.partner.example.test',
-          cname_target: cnameTarget,
+          cname_target: effectiveCnameTarget(),
           dns_verified_at: null,
           cert_status: 'pending_dns',
           cert_checked_at: null,
@@ -84,6 +96,36 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           status: 'pending',
           created_at: at(-2 * DAY),
           updated_at: at(-2 * DAY),
+        },
+        {
+          id: 204,
+          subsite_id: 101,
+          domain: 'api-eu.partner.example.test',
+          verify_token: 'verify-demo-token-204',
+          txt_record_host: '_kedaya-verify.api-eu.partner.example.test',
+          cname_target: effectiveCnameTarget(),
+          dns_verified_at: at(-7200_000),
+          cert_status: 'pending_dns',
+          cert_checked_at: null,
+          is_primary: false,
+          status: 'dns_verified',
+          created_at: at(-3 * DAY),
+          updated_at: at(-7200_000),
+        },
+        {
+          id: 205,
+          subsite_id: 101,
+          domain: 'edge.partner.example.test',
+          verify_token: 'verify-demo-token-205',
+          txt_record_host: '_kedaya-verify.edge.partner.example.test',
+          cname_target: effectiveCnameTarget(),
+          dns_verified_at: at(-10800_000),
+          cert_status: 'pending_cert',
+          cert_checked_at: null,
+          is_primary: false,
+          status: 'active',
+          created_at: at(-4 * DAY),
+          updated_at: at(-3600_000),
         },
       ],
       downstream_users_count: 2,
@@ -115,10 +157,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           domain: 'beta.example.test',
           verify_token: 'verify-demo-token-203',
           txt_record_host: '_kedaya-verify.beta.example.test',
-          cname_target: cnameTarget,
+          cname_target: effectiveCnameTarget(),
           dns_verified_at: at(-DAY),
-          cert_status: 'pending_cert',
-          cert_checked_at: at(-1800_000),
+          cert_status: 'pending_dns',
+          cert_checked_at: null,
           is_primary: true,
           status: 'dns_verified',
           created_at: at(-3 * DAY),
@@ -134,6 +176,19 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       updated_at: at(-1800_000),
     },
   ]
+
+  function serializeAdminSubsite(item: AdminSubsiteItem): AdminSubsiteItem {
+    const target = effectiveCnameTarget()
+    const domains = item.domains.map((dom) => ({
+      ...clone(dom),
+      cname_target: target,
+    }))
+    return {
+      ...clone(item),
+      domains,
+      dns_verified_domains_count: domains.filter((d) => d.status === 'dns_verified').length,
+    }
+  }
 
   const distributableGroups: AdminDistributableGroup[] = groups.map((g, idx) => ({
     group_id: g.id,
@@ -413,7 +468,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       },
       daily_trend: dailyTrend,
       primary_domain: s.domains.find((d) => d.is_primary)?.domain || s.domains[0]?.domain,
-      cname_target: cnameTarget,
+      cname_target: effectiveCnameTarget(),
       domains_count: s.domains.length,
       active_groups_count: subsiteGroups.filter((g) => g.enabled).length,
       open_tickets_count: tickets.filter((tk) => tk.status === 'open').length,
@@ -512,7 +567,13 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         }
       }
       if (path === '/api/v1/subsite-admin/domains') {
-        if (method === 'GET') return { items: clone(s.domains), cname_target: cnameTarget }
+        if (method === 'GET') {
+          const target = effectiveCnameTarget()
+          return {
+            items: s.domains.map((dom) => ({ ...clone(dom), cname_target: target })),
+            cname_target: target,
+          }
+        }
         if (method === 'POST') {
           const domain = String(body.domain || '').trim().toLowerCase()
           if (!domain || s.domains.some((d) => d.domain === domain)) {
@@ -527,7 +588,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             domain,
             verify_token: `verify-demo-${id}`,
             txt_record_host: `_kedaya-verify.${domain}`,
-            cname_target: cnameTarget,
+            cname_target: effectiveCnameTarget(),
             dns_verified_at: null,
             cert_status: 'pending_dns',
             cert_checked_at: null,
@@ -546,10 +607,62 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const dom = s.domains.find((d) => d.id === Number(verifyDom[1]))
         if (!dom) throw new PreviewError(404, '域名不存在')
         dom.dns_verified_at = new Date().toISOString()
-        dom.status = 'dns_verified'
-        dom.cert_status = 'pending_cert'
+        if (dom.status === 'active' || (s.auto_approve_domains && s.status === 'active')) {
+          dom.status = 'active'
+          dom.cert_status = dom.cert_status === 'active' ? 'active' : 'pending_cert'
+        } else {
+          dom.status = 'dns_verified'
+          dom.cert_status = 'pending_dns'
+        }
+        dom.cname_target = effectiveCnameTarget()
         dom.updated_at = new Date().toISOString()
-        return { domain: clone(dom), verified: true, message: 'DNS 验证已通过' }
+        return { domain: clone(dom), verified: true, message: 'TXT 归属验证已通过' }
+      }
+      const checkCnameDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)\/check-cname$/)
+      if (method === 'POST' && checkCnameDom) {
+        const dom = s.domains.find((d) => d.id === Number(checkCnameDom[1]))
+        if (!dom) throw new PreviewError(404, '域名不存在')
+        if (dom.status === 'disabled') throw new PreviewError(400, '域名已停用')
+        const target = effectiveCnameTarget()
+        dom.cname_target = target
+        if (!target) {
+          return {
+            domain: clone(dom),
+            matched: false,
+            cname_target: '',
+            resolved_cname: '',
+            target_configured: false,
+            message: '平台尚未配置接入 CNAME 目标',
+          }
+        }
+        return {
+          domain: clone(dom),
+          matched: true,
+          cname_target: target,
+          resolved_cname: target,
+          target_configured: true,
+          message: 'CNAME 记录已生效并指向平台目标',
+        }
+      }
+      const checkHttpsDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)\/check-https$/)
+      if (method === 'POST' && checkHttpsDom) {
+        const dom = s.domains.find((d) => d.id === Number(checkHttpsDom[1]))
+        if (!dom) throw new PreviewError(404, '域名不存在')
+        if (dom.status !== 'active' || s.status !== 'active') {
+          throw new PreviewError(400, '域名尚未启用，请先等待管理员启用')
+        }
+        dom.cert_status = 'active'
+        dom.cert_error = ''
+        dom.cert_checked_at = new Date().toISOString()
+        dom.updated_at = dom.cert_checked_at
+        recordAudit(s.id, 'subsite.domain.check_https', 'domain', String(dom.id), { reachable: true })
+        return {
+          domain: clone(dom),
+          reachable: true,
+          status_code: 200,
+          cert_status: 'active',
+          message: 'HTTPS 访问正常',
+        }
       }
       const delDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)$/)
       if (method === 'DELETE' && delDom) {
@@ -871,19 +984,39 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
 
     // ==================== Super-Admin Subsites (`/api/v1/admin/subsites*`) ====================
     if (path.startsWith('/api/v1/admin/subsites')) {
+      if (path === '/api/v1/admin/subsites/config') {
+        if (method === 'GET') {
+          return buildAdminConfig()
+        }
+        if (method === 'PUT') {
+          const raw = typeof body.cname_target === 'string' ? body.cname_target.trim() : ''
+          if (!raw) {
+            dbCnameTarget = ''
+            return buildAdminConfig()
+          }
+          const normalized = normalizeAndValidateSubsiteDomain(raw)
+          if (!normalized) {
+            throw new PreviewError(400, '请输入合法的 CNAME 目标域名')
+          }
+          dbCnameTarget = normalized
+          return buildAdminConfig()
+        }
+      }
       if (path === '/api/v1/admin/subsites') {
         if (method === 'GET') {
           const status = query.get('status') || ''
           const search = (query.get('search') || '').trim().toLowerCase()
+          const awaitingOnly = query.get('awaiting_domains') === 'true' || query.get('awaiting_domains') === '1'
           const filtered = subsites.filter((item) => {
             if (status && item.status !== status) return false
+            if (awaitingOnly && !item.domains.some((d) => d.status === 'dns_verified')) return false
             if (search) {
               const haystack = `${item.id} ${item.site_name} ${item.owner_email || ''} ${item.domains.map((d) => d.domain).join(' ')}`.toLowerCase()
               if (!haystack.includes(search)) return false
             }
             return true
           })
-          return paginate(clone(filtered), query)
+          return paginate(filtered.map(serializeAdminSubsite), query)
         }
         if (method === 'POST') {
           const id = nextId++
@@ -907,7 +1040,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
                     domain: domainStr,
                     verify_token: `verify-demo-${id}`,
                     txt_record_host: `_kedaya-verify.${domainStr}`,
-                    cname_target: cnameTarget,
+                    cname_target: effectiveCnameTarget(),
                     dns_verified_at: null,
                     cert_status: 'pending_dns',
                     is_primary: true,
@@ -926,7 +1059,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             updated_at: new Date().toISOString(),
           }
           subsites.unshift(created)
-          return clone(created)
+          return serializeAdminSubsite(created)
         }
       }
       if (method === 'GET' && path === '/api/v1/admin/subsites/distributable-groups') {
@@ -976,7 +1109,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'GET' && getById) {
         const item = subsites.find((s) => s.id === Number(getById[1]))
         if (!item) throw new PreviewError(404, '分站不存在')
-        return clone(item)
+        return serializeAdminSubsite(item)
       }
       const statusAction = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/(approve|suspend|resume|close)$/)
       if (method === 'POST' && statusAction) {
@@ -988,7 +1121,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         else if (op === 'close') item.status = 'closed'
         item.updated_at = new Date().toISOString()
         recordAudit(item.id, `admin.subsite.${op}`, 'subsite', String(item.id))
-        return clone(item)
+        return serializeAdminSubsite(item)
       }
       const policyPath = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/policy$/)
       if (method === 'PUT' && policyPath) {
@@ -999,7 +1132,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         item.commission_freeze_days = Number(body.commission_freeze_days ?? item.commission_freeze_days)
         item.auto_approve_domains = Boolean(body.auto_approve_domains)
         item.updated_at = new Date().toISOString()
-        return clone(item)
+        return serializeAdminSubsite(item)
       }
       const domAction = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/domains\/(\d+)\/(activate|disable)$/)
       if (method === 'POST' && domAction) {
@@ -1007,8 +1140,14 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const dom = item?.domains.find((d) => d.id === Number(domAction[2]))
         if (!item || !dom) throw new PreviewError(404, '域名不存在')
         if (domAction[3] === 'activate') {
+          if (!dom.dns_verified_at) {
+            throw new PreviewError(400, '请先完成域名 TXT 归属核验后再启用')
+          }
           dom.status = 'active'
-          dom.cert_status = 'active'
+          dom.cert_status = 'pending_cert'
+          if (!item.domains.some((d) => d.id !== dom.id && d.is_primary && d.status === 'active')) {
+            dom.is_primary = true
+          }
         } else {
           dom.status = 'disabled'
         }

@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -76,6 +78,21 @@ func (r *fakeAdminSubsiteRepo) ListSubsites(_ context.Context, filter service.Su
 	defer r.mu.Unlock()
 	out := make([]service.Subsite, 0, len(r.subsites))
 	for _, s := range r.subsites {
+		if filter.Status != "" && s.Status != filter.Status {
+			continue
+		}
+		if filter.AwaitingDomainsOnly {
+			hasAwaiting := false
+			for _, d := range r.domains {
+				if d.SubsiteID == s.ID && d.Status == service.SubsiteDomainStatusDNSVerified {
+					hasAwaiting = true
+					break
+				}
+			}
+			if !hasAwaiting {
+				continue
+			}
+		}
 		out = append(out, *s)
 	}
 	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: filter.Page, PageSize: filter.PageSize, Pages: 1}, nil
@@ -111,6 +128,59 @@ func (r *fakeAdminSubsiteRepo) GetDomainByID(_ context.Context, id int64) (*serv
 		return &cp, nil
 	}
 	return nil, service.ErrSubsiteDomainNotFound
+}
+
+func (r *fakeAdminSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[domainID]; ok {
+		t := checkedAt
+		d.CertStatus = certStatus
+		d.CertLastError = lastError
+		d.CertCheckedAt = &t
+		d.Status = status
+		return nil
+	}
+	return service.ErrSubsiteDomainNotFound
+}
+
+func (r *fakeAdminSubsiteRepo) UpdateDomainCertStatusIfActive(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d, ok := r.domains[domainID]; ok {
+		if d.Status != service.SubsiteDomainStatusActive {
+			return false, nil
+		}
+		t := checkedAt
+		d.CertStatus = certStatus
+		d.CertLastError = lastError
+		d.CertCheckedAt = &t
+		return true, nil
+	}
+	return false, nil
+}
+
+func (r *fakeAdminSubsiteRepo) CountDomainsByStatus(_ context.Context, status string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, d := range r.domains {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *fakeAdminSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domains {
+		if d.SubsiteID == subsiteID && d.Status == service.SubsiteDomainStatusActive && d.IsPrimary {
+			return d.Domain, nil
+		}
+	}
+	return "", service.ErrSubsiteDomainNotFound
 }
 
 func (r *fakeAdminSubsiteRepo) UpdateSubsiteAdminConfig(_ context.Context, id int64, input service.SubsiteAdminConfigUpdateInput) (*service.Subsite, error) {
@@ -327,4 +397,163 @@ func TestAdminSubsiteHandler_CreateCloseAndDistributableGroups(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Equal(t, int64(7), resp.Data.GroupID)
 	require.InDelta(t, 1.5, resp.Data.EffectiveFloorRate, 1e-9)
+}
+
+type fakeAdminSettingRepo struct {
+	service.SettingRepository
+	mu      sync.Mutex
+	values  map[string]string
+	readErr error
+}
+
+func (r *fakeAdminSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.readErr != nil {
+		return "", r.readErr
+	}
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *fakeAdminSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeAdminSettingRepo) Set(_ context.Context, key, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	r.values[key] = value
+	return nil
+}
+
+func TestAdminSubsiteHandler_ConfigListCountAndActivateDomain(t *testing.T) {
+	verifiedAt := time.Now().UTC()
+	repo := &fakeAdminSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 88, Status: service.SubsiteStatusActive, SiteName: "Beta"},
+		},
+		domains: map[int64]*service.SubsiteDomain{
+			10: {ID: 10, SubsiteID: 1, Domain: "unverified.example.test", Status: service.SubsiteDomainStatusPendingDNS, CertStatus: service.SubsiteCertStatusPendingDNS},
+			11: {ID: 11, SubsiteID: 1, Domain: "verified.example.test", Status: service.SubsiteDomainStatusDNSVerified, CertStatus: service.SubsiteCertStatusPendingDNS, DNSVerifiedAt: &verifiedAt},
+		},
+		wallets:    map[int64]service.SubsiteWallet{1: {SubsiteID: 1}},
+		userCounts: map[int64]int64{1: 5},
+	}
+	settingRepo := &fakeAdminSettingRepo{values: map[string]string{}}
+	cfg := &config.Config{Subsite: config.SubsiteConfig{CnameTarget: "env.cname.example.test"}}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	subsiteSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	h := NewSubsiteHandler(consoleSvc)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/admin/subsites", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Next()
+	})
+	g.GET("", h.List)
+	g.GET("/:id", h.Get)
+	g.GET("/config", h.GetConfig)
+	g.PUT("/config", h.UpdateConfig)
+	g.POST("/:id/domains/:domain_id/activate", h.ActivateDomain)
+
+	// 1. GET /config initially falls back to env default
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"cname_target":"env.cname.example.test"`)
+	require.Contains(t, w.Body.String(), `"db_cname_target":""`)
+	require.Contains(t, w.Body.String(), `"env_cname_target":"env.cname.example.test"`)
+
+	// 2. PUT /config rejects invalid payloads (missing field, IP, scheme, wildcard, control chars)
+	for _, badBody := range []string{
+		`{}`,
+		`{"cname_target":"127.0.0.1"}`,
+		`{"cname_target":"https://edge.example.test"}`,
+		`{"cname_target":"*.edge.example.test"}`,
+		`{"cname_target":"edge.example.test/path"}`,
+	} {
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(badBody)))
+		require.Equal(t, http.StatusBadRequest, w.Code, "expected 400 for %s", badBody)
+	}
+
+	// 3. PUT /config persists normalized DB override & reflects in GET /config and List/Get
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"cname_target":"  DB-Edge.Example.Test. "}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"cname_target":"db-edge.example.test"`)
+	require.Contains(t, w.Body.String(), `"db_cname_target":"db-edge.example.test"`)
+	require.Contains(t, w.Body.String(), `"env_cname_target":"env.cname.example.test"`)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"dns_verified_domains_count":1`)
+	require.Contains(t, w.Body.String(), `"cname_target":"db-edge.example.test"`)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/1", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"dns_verified_domains_count":1`)
+	require.Contains(t, w.Body.String(), `"cname_target":"db-edge.example.test"`)
+
+	// 4. PUT /config with "" clears DB override and reverts to env fallback
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"cname_target":""}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"cname_target":"env.cname.example.test"`)
+	require.Contains(t, w.Body.String(), `"db_cname_target":""`)
+
+	// 5. CWE-863: ActivateDomain rejects unverified domain 10, activates dns_verified domain 11
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/1/domains/10/activate", nil))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_DOMAIN_DNS_NOT_VERIFIED")
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/1/domains/11/activate", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"status":"active"`)
+	require.Contains(t, w.Body.String(), `"cert_status":"pending_cert"`)
+
+	// 6. Server-side awaiting_domains filter and GetConfig awaiting_domains_count
+	repo.subsites[2] = &service.Subsite{ID: 2, OwnerUserID: 89, Status: service.SubsiteStatusActive, SiteName: "Gamma"}
+	repo.wallets[2] = service.SubsiteWallet{SubsiteID: 2}
+	repo.domains[12] = &service.SubsiteDomain{ID: 12, SubsiteID: 2, Domain: "gamma.example.test", Status: service.SubsiteDomainStatusDNSVerified, CertStatus: service.SubsiteCertStatusPendingDNS, DNSVerifiedAt: &verifiedAt}
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"awaiting_domains_count":1`)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites?awaiting_domains=true", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"site_name":"Gamma"`)
+	require.NotContains(t, w.Body.String(), `"site_name":"Beta"`)
+
+	// 7. GetConfig returns error instead of HTTP 200 empty db_cname_target when settings store fails
+	subsiteSvc.InvalidateLocalCaches()
+	settingRepo.mu.Lock()
+	settingRepo.readErr = errors.New("db timeout")
+	settingRepo.mu.Unlock()
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.NotEqual(t, http.StatusOK, w.Code)
 }
