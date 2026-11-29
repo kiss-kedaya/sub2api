@@ -16,11 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 诊断类表的保留窗口统一 7 天。写死断言是刻意的：这两张表按 GB/天 增长，
-// 谁把窗口改大都会立刻体现在磁盘上，测试先拦住。
-func TestDiagnosticRetentionWindowsAreSevenDays(t *testing.T) {
-	if connectionTraceRetentionDays != 7 {
-		t.Fatalf("request_connection_traces retention = %d days, want 7", connectionTraceRetentionDays)
+// 诊断类表的保留窗口：request_connection_traces 收紧为 3 天，user_traffic_events 保持 7 天。
+// 写死断言是刻意的：这两张表按 GB/天 增长，谁把窗口改大都会立刻体现在磁盘上，测试先拦住。
+func TestDiagnosticRetentionWindows(t *testing.T) {
+	if connectionTraceRetentionDays != 3 {
+		t.Fatalf("request_connection_traces retention = %d days, want 3", connectionTraceRetentionDays)
 	}
 	if userTrafficEventRetentionDays != 7 {
 		t.Fatalf("user_traffic_events retention = %d days, want 7", userTrafficEventRetentionDays)
@@ -36,7 +36,7 @@ func TestDiagnosticRetentionWindowsAreSevenDays(t *testing.T) {
 	}
 
 	traceSQL := connectionTracePruneSQL()
-	require.Contains(t, traceSQL, "WHERE ctid IN (SELECT ctid FROM request_connection_traces WHERE started_at < NOW() - INTERVAL '7 days' LIMIT 10000)")
+	require.Contains(t, traceSQL, "WHERE ctid IN (SELECT ctid FROM request_connection_traces WHERE started_at < NOW() - INTERVAL '3 days' LIMIT 10000)")
 	require.NotContains(t, traceSQL, "WHERE trace_id IN")
 
 	trafficSQL := userTrafficEventPruneSQL()
