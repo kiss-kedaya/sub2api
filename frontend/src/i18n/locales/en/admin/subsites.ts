@@ -136,7 +136,30 @@ export default {
       floorPlaceholder: 'Inherit base rate',
       save: 'Save',
       saveSuccess: 'Group updated',
-      invalidFloor: 'Floor multiplier must be > 0'
+      invalidFloor: 'Floor multiplier must be > 0',
+      quickSetup: {
+        title: 'Quick Bulk Setup',
+        distributionLabel: 'Distribution',
+        distributionKeep: 'Keep current',
+        distributionEnableAll: 'Enable all',
+        distributionDisableAll: 'Disable all',
+        floorStrategyLabel: 'Floor Strategy',
+        floorKeep: 'Keep current',
+        floorInherit: 'Inherit base rate',
+        floorPercent: 'Markup base rate (%)',
+        floorFixedDelta: 'Add to base rate (+x)',
+        floorUniform: 'Uniform floor rate (x)',
+        percentPlaceholder: 'e.g. 10',
+        deltaPlaceholder: 'e.g. 0.05',
+        uniformPlaceholder: 'e.g. 0.5',
+        applyButton: 'Apply to All ({count})',
+        saveDirtyButton: 'Save Modified ({count})',
+        nothingToApply: 'Select at least one change to apply',
+        invalidPercent: 'Markup percent must be >= 0',
+        invalidDelta: 'Rate delta must be >= 0',
+        invalidUniform: 'Uniform floor rate must be > 0',
+        batchSuccess: 'Updated {count} groups'
+      }
     },
     ledger: {
       empty: 'No ledger entries yet.',

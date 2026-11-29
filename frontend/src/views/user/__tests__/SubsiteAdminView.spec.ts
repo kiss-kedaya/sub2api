@@ -16,6 +16,7 @@ const { apiMock, showSuccessMock, showErrorMock, showWarningMock, copyToClipboar
     deleteDomain: vi.fn(),
     listGroups: vi.fn(),
     updateGroup: vi.fn(),
+    batchUpdateGroups: vi.fn(),
     listAnnouncements: vi.fn(),
     createAnnouncement: vi.fn(),
     updateAnnouncement: vi.fn(),
@@ -737,6 +738,104 @@ describe('SubsiteAdminView', () => {
     await wrapper.get('#create-redeem-form').trigger('submit')
     expect(apiMock.createRedeemCodes).not.toHaveBeenCalled()
     expect(showErrorMock).toHaveBeenCalledWith('subsiteAdmin.finance.insufficientFunds')
+    wrapper.unmount()
+  })
+
+  it('applies one-click bulk pricing setup with guardrail clamping in a single batch call', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 10,
+          group_name: 'DeepSeek Official',
+          platform: 'deepseek',
+          floor_rate_multiplier: 0.3,
+          max_rate_multiplier: 0.9,
+          rate_multiplier: 0.3,
+          enabled: false,
+          display_name: 'DeepSeek Official',
+          description: '',
+          sort_order: 0,
+        },
+        {
+          group_id: 11,
+          group_name: 'Team Stable',
+          platform: 'openai',
+          floor_rate_multiplier: 0.02,
+          max_rate_multiplier: 0.06,
+          rate_multiplier: 0.02,
+          enabled: false,
+          display_name: 'Team Stable',
+          description: 'Fast',
+          sort_order: 2,
+        },
+      ],
+      max_markup_ratio: 3,
+    })
+    apiMock.batchUpdateGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 10,
+          group_name: 'DeepSeek Official',
+          platform: 'deepseek',
+          floor_rate_multiplier: 0.3,
+          max_rate_multiplier: 0.9,
+          rate_multiplier: 0.9,
+          enabled: true,
+          display_name: 'DeepSeek Official',
+          description: '',
+          sort_order: 0,
+        },
+        {
+          group_id: 11,
+          group_name: 'Team Stable',
+          platform: 'openai',
+          floor_rate_multiplier: 0.02,
+          max_rate_multiplier: 0.06,
+          rate_multiplier: 0.06,
+          enabled: true,
+          display_name: 'Team Stable',
+          description: 'Fast',
+          sort_order: 2,
+        },
+      ],
+      updated_count: 2,
+      max_markup_ratio: 3,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // Default: show_all + 20% over floor -> 0.36 and 0.024
+    await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateGroups).toHaveBeenCalledWith([
+      {
+        group_id: 10,
+        enabled: true,
+        display_name: 'DeepSeek Official',
+        description: '',
+        rate_multiplier: 0.36,
+        sort_order: 0,
+      },
+      {
+        group_id: 11,
+        enabled: true,
+        display_name: 'Team Stable',
+        description: 'Fast',
+        rate_multiplier: 0.024,
+        sort_order: 2,
+      },
+    ])
+
+    // Setting 500% markup auto-clamps safely to each group's 3x ceiling (0.9 and 0.06)
+    await wrapper.get('[data-testid="owner-quick-pricing-value"]').setValue('500')
+    await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateGroups).toHaveBeenLastCalledWith([
+      expect.objectContaining({ group_id: 10, enabled: true, rate_multiplier: 0.9 }),
+      expect.objectContaining({ group_id: 11, enabled: true, rate_multiplier: 0.06 }),
+    ])
     wrapper.unmount()
   })
 })

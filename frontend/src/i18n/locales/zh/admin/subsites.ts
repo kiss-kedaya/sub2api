@@ -136,7 +136,30 @@ export default {
       floorPlaceholder: '留空沿用基础倍率',
       save: '保存',
       saveSuccess: '分组配置已更新',
-      invalidFloor: '底价倍率须大于 0'
+      invalidFloor: '底价倍率须大于 0',
+      quickSetup: {
+        title: '一键设置',
+        distributionLabel: '分销开关',
+        distributionKeep: '保持当前开关',
+        distributionEnableAll: '全部开放分销',
+        distributionDisableAll: '全部关闭分销',
+        floorStrategyLabel: '底价策略',
+        floorKeep: '保持当前底价',
+        floorInherit: '全部沿用基础倍率',
+        floorPercent: '按基础倍率上浮 (%)',
+        floorFixedDelta: '按基础倍率加固定值 (+x)',
+        floorUniform: '统一固定底价 (x)',
+        percentPlaceholder: '如 10',
+        deltaPlaceholder: '如 0.05',
+        uniformPlaceholder: '如 0.5',
+        applyButton: '一键应用 ({count})',
+        saveDirtyButton: '保存已修改 ({count})',
+        nothingToApply: '请先选择至少一项变更',
+        invalidPercent: '上浮比例须为非负数字',
+        invalidDelta: '固定加价须为非负数字',
+        invalidUniform: '统一底价倍率须大于 0',
+        batchSuccess: '已一键更新 {count} 个分组'
+      }
     },
     ledger: {
       empty: '暂无分润流水',

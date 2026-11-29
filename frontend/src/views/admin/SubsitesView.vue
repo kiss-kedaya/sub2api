@@ -339,6 +339,110 @@
         <UAlert color="primary" variant="subtle" icon="i-lucide-layers" :title="t('admin.subsites.groups.description')" />
 
         <div class="surface-card overflow-hidden">
+          <div
+            v-if="distributableGroups.length > 0"
+            class="flex flex-col gap-3 border-b border-default bg-elevated/40 px-4 py-3 lg:flex-row lg:items-center lg:justify-between"
+            data-testid="admin-groups-quick-setup"
+          >
+            <div class="flex flex-wrap items-center gap-2.5">
+              <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
+                <UIcon name="i-lucide-sparkles" class="h-3.5 w-3.5 text-primary" />
+                {{ t('admin.subsites.groups.quickSetup.title') }}
+              </span>
+
+              <Select
+                v-model="adminQuickSetup.distribution"
+                :options="adminQuickDistributionOptions"
+                size="sm"
+                class="w-40"
+                :aria-label="t('admin.subsites.groups.quickSetup.distributionLabel')"
+                data-testid="admin-quick-distribution"
+              />
+
+              <Select
+                v-model="adminQuickSetup.floorMode"
+                :options="adminQuickFloorOptions"
+                size="sm"
+                class="w-48"
+                :aria-label="t('admin.subsites.groups.quickSetup.floorStrategyLabel')"
+                data-testid="admin-quick-floor-mode"
+              />
+
+              <UInput
+                v-if="adminQuickSetup.floorMode === 'percent'"
+                v-model="adminQuickSetup.percentInput"
+                type="number"
+                min="0"
+                step="1"
+                size="sm"
+                class="w-28"
+                :placeholder="t('admin.subsites.groups.quickSetup.percentPlaceholder')"
+                data-testid="admin-quick-floor-value"
+              >
+                <template #trailing>
+                  <span class="text-xs text-muted">%</span>
+                </template>
+              </UInput>
+
+              <UInput
+                v-else-if="adminQuickSetup.floorMode === 'fixed_delta'"
+                v-model="adminQuickSetup.deltaInput"
+                type="number"
+                min="0"
+                step="0.01"
+                size="sm"
+                class="w-28"
+                :placeholder="t('admin.subsites.groups.quickSetup.deltaPlaceholder')"
+                data-testid="admin-quick-floor-value"
+              >
+                <template #trailing>
+                  <span class="text-xs text-muted">+x</span>
+                </template>
+              </UInput>
+
+              <UInput
+                v-else-if="adminQuickSetup.floorMode === 'uniform'"
+                v-model="adminQuickSetup.uniformInput"
+                type="number"
+                min="0.01"
+                step="0.01"
+                size="sm"
+                class="w-28"
+                :placeholder="t('admin.subsites.groups.quickSetup.uniformPlaceholder')"
+                data-testid="admin-quick-floor-value"
+              >
+                <template #trailing>
+                  <span class="text-xs text-muted">x</span>
+                </template>
+              </UInput>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                v-if="dirtyDistributableGroups.length > 0"
+                color="neutral"
+                variant="outline"
+                size="sm"
+                icon="i-lucide-save"
+                :loading="batchSavingGroups"
+                :disabled="savingGroupId !== null || batchSavingGroups"
+                :label="t('admin.subsites.groups.quickSetup.saveDirtyButton', { count: dirtyDistributableGroups.length })"
+                data-testid="admin-save-dirty-groups-btn"
+                @click="handleSaveDirtyDistributableGroups"
+              />
+              <UButton
+                color="primary"
+                size="sm"
+                icon="i-lucide-wand-sparkles"
+                :loading="batchSavingGroups"
+                :disabled="savingGroupId !== null || batchSavingGroups"
+                :label="t('admin.subsites.groups.quickSetup.applyButton', { count: distributableGroups.length })"
+                data-testid="admin-quick-apply-groups-btn"
+                @click="handleQuickApplyDistributableGroups"
+              />
+            </div>
+          </div>
+
           <div class="max-md:p-3">
             <DataTable
               :columns="distributableGroupColumns"
@@ -934,6 +1038,7 @@ import {
   type AdminDistributableGroup,
   type AdminSubsiteConfig,
   type AdminSubsiteItem,
+  type BatchDistributableGroupItem,
 } from '@/api/admin/subsites'
 import type {
   SubsiteAuditLogItem,
@@ -1448,23 +1553,68 @@ async function handleCloseSubsite() {
 }
 
 // ==================== Tab 2: Distributable Groups & Floor Rates ====================
+type AdminQuickDistributionMode = 'enable_all' | 'disable_all' | 'keep'
+type AdminQuickFloorMode = 'inherit' | 'percent' | 'fixed_delta' | 'uniform' | 'keep'
+
 const distributableGroups = ref<AdminDistributableGroup[]>([])
 const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const savingGroupId = ref<number | null>(null)
+const batchSavingGroups = ref(false)
 const groupDrafts = reactive<Record<number, { subsite_distributable: boolean; floor_input: string }>>({})
+const adminQuickSetup = reactive({
+  distribution: 'enable_all' as AdminQuickDistributionMode,
+  floorMode: 'inherit' as AdminQuickFloorMode,
+  percentInput: '10',
+  deltaInput: '0.05',
+  uniformInput: '1',
+})
+
+const adminQuickDistributionOptions = computed(() => [
+  { value: 'enable_all', label: t('admin.subsites.groups.quickSetup.distributionEnableAll') },
+  { value: 'disable_all', label: t('admin.subsites.groups.quickSetup.distributionDisableAll') },
+  { value: 'keep', label: t('admin.subsites.groups.quickSetup.distributionKeep') },
+])
+
+const adminQuickFloorOptions = computed(() => [
+  { value: 'inherit', label: t('admin.subsites.groups.quickSetup.floorInherit') },
+  { value: 'percent', label: t('admin.subsites.groups.quickSetup.floorPercent') },
+  { value: 'fixed_delta', label: t('admin.subsites.groups.quickSetup.floorFixedDelta') },
+  { value: 'uniform', label: t('admin.subsites.groups.quickSetup.floorUniform') },
+  { value: 'keep', label: t('admin.subsites.groups.quickSetup.floorKeep') },
+])
+
+function roundSubsiteRate(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+function syncDistributableGroupDrafts(items: AdminDistributableGroup[]) {
+  for (const row of items) {
+    groupDrafts[row.group_id] = {
+      subsite_distributable: Boolean(row.subsite_distributable),
+      floor_input: row.subsite_min_rate_multiplier != null ? String(row.subsite_min_rate_multiplier) : '',
+    }
+  }
+  distributableGroups.value = items
+}
+
+const dirtyDistributableGroups = computed(() =>
+  distributableGroups.value.filter((row) => {
+    const draft = groupDrafts[row.group_id]
+    if (!draft) return false
+    if (Boolean(draft.subsite_distributable) !== Boolean(row.subsite_distributable)) {
+      return true
+    }
+    const savedFloor = row.subsite_min_rate_multiplier != null ? String(row.subsite_min_rate_multiplier) : ''
+    return String(draft.floor_input ?? '').trim() !== savedFloor
+  }),
+)
 
 async function loadDistributableGroups() {
   groupsLoading.value = true
   try {
     const items = await subsitesAPI.listDistributableGroups()
-    for (const row of items) {
-      groupDrafts[row.group_id] = {
-        subsite_distributable: Boolean(row.subsite_distributable),
-        floor_input: row.subsite_min_rate_multiplier != null ? String(row.subsite_min_rate_multiplier) : '',
-      }
-    }
-    distributableGroups.value = items
+    syncDistributableGroupDrafts(items)
     groupsLoaded.value = true
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
@@ -1521,6 +1671,125 @@ async function handleSaveDistributableGroup(row: AdminDistributableGroup) {
   } finally {
     savingGroupId.value = null
   }
+}
+
+async function submitBatchDistributableGroups(items: BatchDistributableGroupItem[]) {
+  if (!items.length) return
+  batchSavingGroups.value = true
+  try {
+    const res = await subsitesAPI.batchUpdateDistributableGroups(items)
+    if (res.items.length > 0) {
+      syncDistributableGroupDrafts(res.items)
+    } else {
+      await loadDistributableGroups()
+    }
+    appStore.showSuccess(t('admin.subsites.groups.quickSetup.batchSuccess', { count: res.updated_count || items.length }))
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
+  } finally {
+    batchSavingGroups.value = false
+  }
+}
+
+async function handleSaveDirtyDistributableGroups() {
+  const dirty = dirtyDistributableGroups.value
+  if (!dirty.length) return
+  const payload: BatchDistributableGroupItem[] = []
+  for (const row of dirty) {
+    const draft = groupDrafts[row.group_id]
+    if (!draft) continue
+    const rawFloor = String(draft.floor_input ?? '').trim()
+    let floorValue: number | null = null
+    if (rawFloor !== '') {
+      const parsed = Number(rawFloor)
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        appStore.showError(t('admin.subsites.groups.invalidFloor'))
+        return
+      }
+      floorValue = parsed
+    }
+    payload.push({
+      group_id: row.group_id,
+      subsite_distributable: Boolean(draft.subsite_distributable),
+      subsite_min_rate_multiplier: floorValue,
+    })
+  }
+  await submitBatchDistributableGroups(payload)
+}
+
+async function handleQuickApplyDistributableGroups() {
+  if (!distributableGroups.value.length) return
+  if (adminQuickSetup.distribution === 'keep' && adminQuickSetup.floorMode === 'keep') {
+    appStore.showError(t('admin.subsites.groups.quickSetup.nothingToApply'))
+    return
+  }
+
+  let percentValue = 0
+  let deltaValue = 0
+  let uniformValue = 0
+  if (adminQuickSetup.floorMode === 'percent') {
+    const parsed = Number(String(adminQuickSetup.percentInput ?? '').trim())
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      appStore.showError(t('admin.subsites.groups.quickSetup.invalidPercent'))
+      return
+    }
+    percentValue = parsed
+  } else if (adminQuickSetup.floorMode === 'fixed_delta') {
+    const parsed = Number(String(adminQuickSetup.deltaInput ?? '').trim())
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      appStore.showError(t('admin.subsites.groups.quickSetup.invalidDelta'))
+      return
+    }
+    deltaValue = parsed
+  } else if (adminQuickSetup.floorMode === 'uniform') {
+    const parsed = Number(String(adminQuickSetup.uniformInput ?? '').trim())
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      appStore.showError(t('admin.subsites.groups.quickSetup.invalidUniform'))
+      return
+    }
+    uniformValue = parsed
+  }
+
+  const payload: BatchDistributableGroupItem[] = []
+  for (const row of distributableGroups.value) {
+    const draft = groupDrafts[row.group_id]
+    const distributable =
+      adminQuickSetup.distribution === 'enable_all'
+        ? true
+        : adminQuickSetup.distribution === 'disable_all'
+          ? false
+          : Boolean(draft ? draft.subsite_distributable : row.subsite_distributable)
+
+    let floorValue: number | null = null
+    if (adminQuickSetup.floorMode === 'inherit') {
+      floorValue = null
+    } else if (adminQuickSetup.floorMode === 'percent') {
+      floorValue = roundSubsiteRate(row.rate_multiplier * (1 + percentValue / 100))
+    } else if (adminQuickSetup.floorMode === 'fixed_delta') {
+      floorValue = roundSubsiteRate(row.rate_multiplier + deltaValue)
+    } else if (adminQuickSetup.floorMode === 'uniform') {
+      floorValue = roundSubsiteRate(uniformValue)
+    } else {
+      const rawFloor = String(draft?.floor_input ?? '').trim()
+      if (rawFloor !== '') {
+        const parsed = Number(rawFloor)
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          appStore.showError(t('admin.subsites.groups.invalidFloor'))
+          return
+        }
+        floorValue = parsed
+      } else {
+        floorValue = null
+      }
+    }
+
+    payload.push({
+      group_id: row.group_id,
+      subsite_distributable: distributable,
+      subsite_min_rate_multiplier: floorValue,
+    })
+  }
+  await submitBatchDistributableGroups(payload)
 }
 
 // ==================== Tab 3: Global Commission Ledger ====================

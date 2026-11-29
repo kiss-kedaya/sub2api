@@ -58,6 +58,7 @@ func RegisterSubsiteAdminRoutes(
 
 	// Distributable Groups & L1 Pricing
 	group.GET("/groups", h.SubsiteAdmin.ListGroups)
+	group.PUT("/groups/batch", h.SubsiteAdmin.BatchUpdateGroups)
 	group.PUT("/groups/:group_id", h.SubsiteAdmin.UpdateGroup)
 
 	// Subsite Announcements (strictly scoped to subsite_id)

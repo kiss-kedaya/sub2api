@@ -218,6 +218,7 @@ func TestAdminAdminAPIKeyRoutesAreSensitive(t *testing.T) {
 		{http.MethodPut, "/api/v1/admin/settings"},
 		{http.MethodDelete, "/api/v1/admin/settings/admin-api-key"},
 		{http.MethodPut, "/api/v1/admin/subsites/config"},
+		{http.MethodPut, "/api/v1/admin/subsites/distributable-groups/batch"},
 	} {
 		resolved, ok := adminroutepolicy.Resolve(route.method, route.path)
 		require.True(t, ok, "%s %s 未归类", route.method, route.path)

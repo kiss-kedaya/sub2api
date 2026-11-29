@@ -355,6 +355,7 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	g.POST("/domains/:id/verify-dns", h.VerifyDomainDNS)
 	g.POST("/domains/:id/check-cname", h.CheckDomainCNAME)
 	g.POST("/domains/:id/check-https", h.CheckDomainHTTPS)
+	g.PUT("/groups/batch", h.BatchUpdateGroups)
 	g.PUT("/groups/:group_id", h.UpdateGroup)
 	g.GET("/users/:id/api-keys", h.ListUserAPIKeys)
 	g.POST("/users/:id/reset-password", h.ResetUserPassword)
@@ -480,6 +481,25 @@ func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPassword
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":2.0}`)))
 	require.Equal(t, http.StatusOK, w.Code)
+
+	// 3b. PUT /groups/batch enforces floor/ceiling + distributable guardrails atomically
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[]}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[{"group_id":5,"enabled":true,"display_name":"Pro","rate_multiplier":2.4},{"group_id":99,"enabled":true,"display_name":"NonDist","rate_multiplier":1.5}]}`)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[{"group_id":5,"enabled":true,"display_name":"Pro","rate_multiplier":3.9}]}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[{"group_id":5,"enabled":true,"display_name":"Pro Bulk","description":"Fast","rate_multiplier":2.4,"sort_order":1}]}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"updated_count":1`)
+	require.Contains(t, w.Body.String(), `"display_name":"Pro Bulk"`)
 
 	// 4. GET /users/:id/api-keys masks keys & blocks cross-subsite IDOR
 	w = httptest.NewRecorder()

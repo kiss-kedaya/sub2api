@@ -810,6 +810,59 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 	response.Success(c, toSubsiteGroupConfigDTO(*updated))
 }
 
+// BatchUpdateGroups PUT /api/v1/subsite-admin/groups/batch
+func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Items []struct {
+			GroupID        int64   `json:"group_id" binding:"required"`
+			Enabled        bool    `json:"enabled"`
+			DisplayName    string  `json:"display_name"`
+			Description    string  `json:"description"`
+			RateMultiplier float64 `json:"rate_multiplier" binding:"required"`
+			SortOrder      int     `json:"sort_order"`
+		} `json:"items" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	inputs := make([]service.SubsiteOwnerGroupBatchUpdateItem, 0, len(req.Items))
+	groupIDs := make([]int64, 0, len(req.Items))
+	for _, it := range req.Items {
+		inputs = append(inputs, service.SubsiteOwnerGroupBatchUpdateItem{
+			GroupID:        it.GroupID,
+			Enabled:        it.Enabled,
+			DisplayName:    it.DisplayName,
+			Description:    it.Description,
+			RateMultiplier: it.RateMultiplier,
+			SortOrder:      it.SortOrder,
+		})
+		groupIDs = append(groupIDs, it.GroupID)
+	}
+	views, err := h.consoleSvc.BatchUpdateOwnerGroups(c.Request.Context(), subsite, inputs)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	items := make([]subsiteGroupConfigDTO, 0, len(views))
+	for _, v := range views {
+		items = append(items, toSubsiteGroupConfigDTO(v))
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.batch_update", "group", "batch", map[string]any{
+		"updated_count": len(inputs),
+		"group_ids":     groupIDs,
+	}, ip.GetClientIP(c))
+	response.Success(c, gin.H{
+		"items":            items,
+		"updated_count":    len(inputs),
+		"max_markup_ratio": subsite.MaxMarkupRatio,
+	})
+}
+
 // --- 4. Announcements ---
 
 // ListAnnouncements GET /api/v1/subsite-admin/announcements

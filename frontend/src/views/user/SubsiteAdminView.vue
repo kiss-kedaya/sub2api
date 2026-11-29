@@ -1278,6 +1278,89 @@
           />
 
           <div class="surface-card overflow-hidden">
+            <div
+              v-if="groups.length > 0"
+              class="flex flex-col gap-3 border-b border-default bg-elevated/40 px-4 py-3.5"
+              data-testid="owner-pricing-quick-setup"
+            >
+              <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
+                    <UIcon name="i-lucide-sparkles" class="h-3.5 w-3.5 text-primary" />
+                    {{ t('subsiteAdmin.pricing.quickSetup.title') }}
+                  </span>
+
+                  <Select
+                    v-model="ownerQuickSetup.visibility"
+                    :options="ownerQuickVisibilityOptions"
+                    size="sm"
+                    class="w-40"
+                    :aria-label="t('subsiteAdmin.pricing.quickSetup.visibilityLabel')"
+                    data-testid="owner-quick-visibility"
+                  />
+
+                  <Select
+                    v-model="ownerQuickSetup.pricingMode"
+                    :options="ownerQuickPricingOptions"
+                    size="sm"
+                    class="w-48"
+                    :aria-label="t('subsiteAdmin.pricing.quickSetup.pricingStrategyLabel')"
+                    data-testid="owner-quick-pricing-mode"
+                  />
+
+                  <UInput
+                    v-if="ownerQuickSetup.pricingMode === 'percent'"
+                    v-model="ownerQuickSetup.percentInput"
+                    type="number"
+                    min="0"
+                    step="1"
+                    size="sm"
+                    class="w-28"
+                    :placeholder="t('subsiteAdmin.pricing.quickSetup.percentPlaceholder')"
+                    data-testid="owner-quick-pricing-value"
+                  >
+                    <template #trailing>
+                      <span class="text-xs text-muted">%</span>
+                    </template>
+                  </UInput>
+
+                  <UInput
+                    v-else-if="ownerQuickSetup.pricingMode === 'fixed_delta'"
+                    v-model="ownerQuickSetup.deltaInput"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    size="sm"
+                    class="w-28"
+                    :placeholder="t('subsiteAdmin.pricing.quickSetup.deltaPlaceholder')"
+                    data-testid="owner-quick-pricing-value"
+                  >
+                    <template #trailing>
+                      <span class="text-xs text-muted">+x</span>
+                    </template>
+                  </UInput>
+                </div>
+
+                <UButton
+                  color="primary"
+                  size="sm"
+                  icon="i-lucide-wand-sparkles"
+                  :loading="batchSavingGroups"
+                  :disabled="savingGroup || batchSavingGroups"
+                  :label="t('subsiteAdmin.pricing.quickSetup.applyButton', { count: groups.length })"
+                  data-testid="owner-quick-apply-groups-btn"
+                  @click="handleQuickApplyGroups"
+                />
+              </div>
+
+              <p class="text-xs text-muted">
+                {{ t('subsiteAdmin.pricing.quickSetup.hint', { maxRatio: overview.subsite.max_markup_ratio }) }}
+                <span v-if="ownerQuickClampedCount > 0" class="text-warning">
+                  {{ t('subsiteAdmin.pricing.quickSetup.clampedNotice', { count: ownerQuickClampedCount }) }}
+                </span>
+              </p>
+            </div>
+
             <div class="max-md:p-3">
               <DataTable
                 :columns="groupColumns"
@@ -2544,6 +2627,7 @@ import { useAppStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
 import {
   subsiteAdminAPI,
+  type BatchSubsiteGroupItem,
   type ResetSubsiteUserPasswordResponse,
   type SubsiteAnnouncement,
   type SubsiteAuditLogItem,
@@ -3542,6 +3626,152 @@ function openGroupEditModal(group: SubsiteGroupConfig) {
   groupForm.description = group.description || ''
   groupForm.rate_multiplier = group.rate_multiplier
   groupForm.sort_order = group.sort_order ?? 0
+}
+
+type OwnerQuickVisibilityMode = 'show_all' | 'hide_all' | 'keep'
+type OwnerQuickPricingMode = 'percent' | 'fixed_delta' | 'reset_floor' | 'keep'
+
+const batchSavingGroups = ref(false)
+const ownerQuickSetup = reactive({
+  visibility: 'show_all' as OwnerQuickVisibilityMode,
+  pricingMode: 'percent' as OwnerQuickPricingMode,
+  percentInput: '20',
+  deltaInput: '0.05',
+})
+
+const ownerQuickVisibilityOptions = computed(() => [
+  { value: 'show_all', label: t('subsiteAdmin.pricing.quickSetup.visibilityShowAll') },
+  { value: 'hide_all', label: t('subsiteAdmin.pricing.quickSetup.visibilityHideAll') },
+  { value: 'keep', label: t('subsiteAdmin.pricing.quickSetup.visibilityKeep') },
+])
+
+const ownerQuickPricingOptions = computed(() => [
+  { value: 'percent', label: t('subsiteAdmin.pricing.quickSetup.pricingPercent') },
+  { value: 'fixed_delta', label: t('subsiteAdmin.pricing.quickSetup.pricingFixedDelta') },
+  { value: 'reset_floor', label: t('subsiteAdmin.pricing.quickSetup.pricingResetFloor') },
+  { value: 'keep', label: t('subsiteAdmin.pricing.quickSetup.pricingKeep') },
+])
+
+function clampSubsiteGroupRate(raw: number, floor: number, cap: number): { rate: number; clamped: boolean } {
+  const safeCap = Math.max(floor, cap)
+  const clamped = raw > safeCap + 1e-9 || raw < floor - 1e-9
+  const bounded = Math.min(safeCap, Math.max(floor, raw))
+  let rounded = Math.round(bounded * 10000) / 10000
+  if (rounded > safeCap) {
+    rounded = Math.max(floor, Math.floor(safeCap * 10000) / 10000)
+  }
+  if (rounded < floor) {
+    rounded = floor
+  }
+  return { rate: rounded, clamped }
+}
+
+const ownerQuickClampedCount = computed(() => {
+  if (!groups.value.length) return 0
+  if (ownerQuickSetup.pricingMode === 'percent') {
+    const pct = Number(String(ownerQuickSetup.percentInput ?? '').trim())
+    if (!Number.isFinite(pct) || pct < 0) return 0
+    return groups.value.reduce((acc, g) => {
+      const { clamped } = clampSubsiteGroupRate(
+        g.floor_rate_multiplier * (1 + pct / 100),
+        g.floor_rate_multiplier,
+        effectiveMaxRate(g),
+      )
+      return acc + (clamped ? 1 : 0)
+    }, 0)
+  }
+  if (ownerQuickSetup.pricingMode === 'fixed_delta') {
+    const delta = Number(String(ownerQuickSetup.deltaInput ?? '').trim())
+    if (!Number.isFinite(delta) || delta < 0) return 0
+    return groups.value.reduce((acc, g) => {
+      const { clamped } = clampSubsiteGroupRate(
+        g.floor_rate_multiplier + delta,
+        g.floor_rate_multiplier,
+        effectiveMaxRate(g),
+      )
+      return acc + (clamped ? 1 : 0)
+    }, 0)
+  }
+  return 0
+})
+
+async function handleQuickApplyGroups() {
+  if (!groups.value.length) return
+  if (ownerQuickSetup.visibility === 'keep' && ownerQuickSetup.pricingMode === 'keep') {
+    appStore.showError(t('subsiteAdmin.pricing.quickSetup.nothingToApply'))
+    return
+  }
+
+  let percentValue = 0
+  let deltaValue = 0
+  if (ownerQuickSetup.pricingMode === 'percent') {
+    const parsed = Number(String(ownerQuickSetup.percentInput ?? '').trim())
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      appStore.showError(t('subsiteAdmin.pricing.quickSetup.invalidPercent'))
+      return
+    }
+    percentValue = parsed
+  } else if (ownerQuickSetup.pricingMode === 'fixed_delta') {
+    const parsed = Number(String(ownerQuickSetup.deltaInput ?? '').trim())
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      appStore.showError(t('subsiteAdmin.pricing.quickSetup.invalidDelta'))
+      return
+    }
+    deltaValue = parsed
+  }
+
+  const payload: BatchSubsiteGroupItem[] = groups.value.map((g) => {
+    const enabled =
+      ownerQuickSetup.visibility === 'show_all'
+        ? true
+        : ownerQuickSetup.visibility === 'hide_all'
+          ? false
+          : g.enabled
+
+    const cap = effectiveMaxRate(g)
+    let rate = g.rate_multiplier
+    if (ownerQuickSetup.pricingMode === 'percent') {
+      rate = clampSubsiteGroupRate(
+        g.floor_rate_multiplier * (1 + percentValue / 100),
+        g.floor_rate_multiplier,
+        cap,
+      ).rate
+    } else if (ownerQuickSetup.pricingMode === 'fixed_delta') {
+      rate = clampSubsiteGroupRate(
+        g.floor_rate_multiplier + deltaValue,
+        g.floor_rate_multiplier,
+        cap,
+      ).rate
+    } else if (ownerQuickSetup.pricingMode === 'reset_floor') {
+      rate = g.floor_rate_multiplier
+    } else {
+      rate = clampSubsiteGroupRate(g.rate_multiplier, g.floor_rate_multiplier, cap).rate
+    }
+
+    return {
+      group_id: g.group_id,
+      enabled,
+      display_name: (g.display_name || g.group_name).trim() || g.group_name,
+      description: g.description || '',
+      rate_multiplier: rate,
+      sort_order: g.sort_order ?? 0,
+    }
+  })
+
+  batchSavingGroups.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateGroups(payload)
+    if (res.items.length > 0) {
+      groups.value = res.items
+    } else {
+      await loadGroups()
+    }
+    appStore.showSuccess(t('subsiteAdmin.pricing.quickSetup.batchSuccess', { count: res.updated_count || payload.length }))
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError')))
+  } finally {
+    batchSavingGroups.value = false
+  }
 }
 
 async function handleSaveGroup() {

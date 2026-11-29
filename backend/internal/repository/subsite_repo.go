@@ -641,6 +641,43 @@ func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.
 	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt)
 }
 
+func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []*service.SubsiteGroupConfig) error {
+	if len(cfgs) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
+		     enabled = EXCLUDED.enabled,
+		     display_name = EXCLUDED.display_name,
+		     description = EXCLUDED.description,
+		     rate_multiplier = EXCLUDED.rate_multiplier,
+		     sort_order = EXCLUDED.sort_order,
+		     updated_at = NOW()
+		 RETURNING id, created_at, updated_at`,
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	for _, cfg := range cfgs {
+		if err := stmt.QueryRowContext(ctx,
+			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.RateMultiplier, cfg.SortOrder,
+		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, groupID int64) (*service.SubsiteGroupConfig, error) {
 	var c service.SubsiteGroupConfig
 	err := r.db.QueryRowContext(ctx,
@@ -2443,6 +2480,38 @@ func (r *subsiteRepository) UpdateGroupSubsiteDistribution(ctx context.Context, 
 		return service.ErrGroupNotFound
 	}
 	return nil
+}
+
+func (r *subsiteRepository) BatchUpdateGroupSubsiteDistribution(ctx context.Context, items []service.SubsiteDistributableGroupBatchUpdateItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx,
+		`UPDATE groups
+		    SET subsite_distributable = $1, subsite_min_rate_multiplier = $2, updated_at = NOW()
+		  WHERE id = $3 AND deleted_at IS NULL`,
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	for _, item := range items {
+		res, err := stmt.ExecContext(ctx, item.SubsiteDistributable, item.SubsiteMinRateMultiplier, item.GroupID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return service.ErrGroupNotFound
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *subsiteRepository) ListSubsiteAnnouncements(ctx context.Context, subsiteID int64, params pagination.PaginationParams) ([]service.Announcement, *pagination.PaginationResult, error) {

@@ -147,6 +147,16 @@ export interface UpdateSubsiteGroupRequest {
   sort_order?: number
 }
 
+export interface BatchSubsiteGroupItem extends UpdateSubsiteGroupRequest {
+  group_id: number
+}
+
+export interface BatchUpdateSubsiteGroupsResponse {
+  items: SubsiteGroupConfig[]
+  updated_count: number
+  max_markup_ratio?: number
+}
+
 export interface SubsiteAnnouncement {
   id: number
   subsite_id?: number
@@ -425,6 +435,19 @@ export async function updateGroup(
   return data
 }
 
+export async function batchUpdateGroups(
+  items: BatchSubsiteGroupItem[],
+): Promise<BatchUpdateSubsiteGroupsResponse> {
+  const { data } = await apiClient.put<BatchUpdateSubsiteGroupsResponse>('/subsite-admin/groups/batch', {
+    items,
+  })
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    updated_count: Number(data?.updated_count ?? items.length),
+    max_markup_ratio: data?.max_markup_ratio,
+  }
+}
+
 export async function listAnnouncements(
   params?: SubsiteListQuery,
 ): Promise<PaginatedResponse<SubsiteAnnouncement>> {
@@ -666,6 +689,7 @@ export const subsiteAdminAPI = {
   deleteDomain,
   listGroups,
   updateGroup,
+  batchUpdateGroups,
   listAnnouncements,
   createAnnouncement,
   updateAnnouncement,

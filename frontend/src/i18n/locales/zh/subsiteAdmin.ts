@@ -234,7 +234,28 @@ export default {
       actions: '操作'
     },
     visible: '展示中',
-    hidden: '已隐藏'
+    hidden: '已隐藏',
+    quickSetup: {
+      title: '一键设置',
+      visibilityLabel: '展示状态',
+      visibilityShowAll: '全部展示（上架）',
+      visibilityHideAll: '全部隐藏',
+      visibilityKeep: '保持当前状态',
+      pricingStrategyLabel: '标价策略',
+      pricingPercent: '按底价上浮 (%)',
+      pricingFixedDelta: '按底价加固定差额 (+x)',
+      pricingResetFloor: '重置为平台底价',
+      pricingKeep: '保持当前标价',
+      percentPlaceholder: '如 20',
+      deltaPlaceholder: '如 0.05',
+      applyButton: '一键应用 ({count})',
+      hint: '自动钳制在平台底价 ~ 底价×{maxRatio}x 区间内',
+      clampedNotice: '（{count} 个分组已按上限自动截断）',
+      nothingToApply: '请先选择展示状态或标价策略',
+      invalidPercent: '上浮比例须为非负数字',
+      invalidDelta: '加价差额须为非负数字',
+      batchSuccess: '已一键更新 {count} 个分组定价'
+    }
   },
   users: {
     searchPlaceholder: '搜索邮箱、用户名或 ID...',
