@@ -195,22 +195,30 @@ func validateEVMRequest(req EVMSignRequest) (*big.Int, *big.Int, error) {
 	if req.GasLimit < 21_000 || req.GasLimit > 1_000_000 {
 		return nil, nil, errors.New("invalid gas limit")
 	}
-	// Gas top-ups keep the exact intrinsic limit. ERC20 sweeps need headroom:
-	// the first transfer to a fresh recipient can need ~70-80k, so the legacy
-	// 65k floor is kept for bytes signed earlier while current callers may ask
-	// for more. Arbitrum charges L1 calldata in L2 gas units (often > 200k), so
-	// it allows up to 1,000,000 gas; other chains stay capped at 200,000.
+	// Gas top-ups and native sweeps keep the exact 21,000 intrinsic limit on
+	// standard chains. Arbitrum charges L1 calldata/poster costs in L2 gas units
+	// even for plain ETH transfers, so ChainID 42161 permits up to 1,000,000 gas
+	// for both native transfers and ERC-20 sweeps. Other chains stay capped at
+	// 200,000 for ERC-20 sweeps.
 	maxERC20Gas := uint64(200_000)
 	if req.ChainID == 42161 {
 		maxERC20Gas = 1_000_000
 	}
 	switch {
 	case req.Kind == "gas":
-		if req.GasLimit != 21_000 {
+		if req.ChainID == 42161 {
+			if req.GasLimit < 21_000 || req.GasLimit > maxERC20Gas {
+				return nil, nil, errors.New("gas limit does not match wallet transaction kind")
+			}
+		} else if req.GasLimit != 21_000 {
 			return nil, nil, errors.New("gas limit does not match wallet transaction kind")
 		}
 	case isEVMNative(req.Token) && req.Kind == "sweep":
-		if req.GasLimit != 21_000 {
+		if req.ChainID == 42161 {
+			if req.GasLimit < 21_000 || req.GasLimit > maxERC20Gas {
+				return nil, nil, errors.New("gas limit does not match wallet transaction kind")
+			}
+		} else if req.GasLimit != 21_000 {
 			return nil, nil, errors.New("gas limit does not match wallet transaction kind")
 		}
 	case req.GasLimit < 65_000 || req.GasLimit > maxERC20Gas:

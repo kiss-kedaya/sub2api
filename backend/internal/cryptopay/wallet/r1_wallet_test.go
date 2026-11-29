@@ -32,6 +32,23 @@ func TestSignEVMArbitrumGasLimitCeilingAndFeeCapHeadroom(t *testing.T) {
 	_, err = m.SignEVM(t.Context(), bscReq)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "gas limit")
+
+	// Arbitrum (42161) permits native gas top-ups above 21,000 (for L1 poster gas),
+	// while non-Arbitrum chains still enforce exact 21,000 for Kind="gas".
+	gasIdx := uint32(0)
+	arbGasReq := EVMSignRequest{
+		Index: 0, Kind: "gas", GasIndex: &gasIdx, ChainID: 42161,
+		Token: "native", To: req.To, Amount: "100000000000000", Nonce: 1,
+		GasPrice: "100000000", GasFeeCap: "125000000", GasLimit: 150_000,
+	}
+	_, _, err = validateEVMRequest(arbGasReq)
+	require.NoError(t, err)
+
+	bscGasReq := arbGasReq
+	bscGasReq.ChainID = 56
+	_, _, err = validateEVMRequest(bscGasReq)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "gas limit")
 }
 
 func TestV3DataKeyLeaseDurationAndExtendSignerLease(t *testing.T) {
