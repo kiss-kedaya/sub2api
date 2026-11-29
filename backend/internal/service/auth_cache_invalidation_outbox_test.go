@@ -216,6 +216,93 @@ func TestAuthInvalidationRetryDelayIsBoundedAndJittered(t *testing.T) {
 	}
 }
 
+func TestAuthInvalidationIdlePollBackoffProgressionAndReset(t *testing.T) {
+	base := authInvalidationPollInterval
+	maxWait := authInvalidationMaxPollInterval
+	require.Equal(t, 500*time.Millisecond, base)
+	require.Equal(t, 2*time.Second, maxWait)
+	// Max idle backoff must remain far below HealthySLA (35s).
+	require.Less(t, maxWait, authInvalidationSafetyDelay+5*time.Second)
+
+	wait := base
+	wait = nextAuthInvalidationPollWait(wait, base, maxWait, 0)
+	require.Equal(t, time.Second, wait)
+	wait = nextAuthInvalidationPollWait(wait, base, maxWait, 0)
+	require.Equal(t, 2*time.Second, wait)
+	wait = nextAuthInvalidationPollWait(wait, base, maxWait, 0)
+	require.Equal(t, 2*time.Second, wait, "backoff caps at maxWait")
+
+	// Any claimed event resets polling wait immediately back to base.
+	wait = nextAuthInvalidationPollWait(wait, base, maxWait, 1)
+	require.Equal(t, base, wait)
+}
+
+type authInvalidationBackoffRepoStub struct {
+	authInvalidationRepoStub
+	claimFn func(call int) ([]AuthCacheInvalidationEvent, error)
+	calls   int
+}
+
+func (r *authInvalidationBackoffRepoStub) Claim(_ context.Context, _ string, limit int, _ time.Duration) ([]AuthCacheInvalidationEvent, error) {
+	r.mu.Lock()
+	r.claimLimit = limit
+	r.calls++
+	call := r.calls
+	fn := r.claimFn
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(call)
+	}
+	return nil, nil
+}
+
+func TestAuthCacheInvalidationWorker_IdleBackoffAndImmediateResetOnWork(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		times []time.Time
+		done  = make(chan struct{})
+	)
+	repo := &authInvalidationBackoffRepoStub{
+		claimFn: func(call int) ([]AuthCacheInvalidationEvent, error) {
+			mu.Lock()
+			times = append(times, time.Now())
+			if call == 6 {
+				close(done)
+			}
+			mu.Unlock()
+			// Calls 1..4 idle -> backoff 25ms -> 50ms -> 100ms -> 100ms.
+			// Call 5 returns an event -> wait resets immediately to 25ms before call 6.
+			if call == 5 {
+				return []AuthCacheInvalidationEvent{{ID: 1, CacheKey: "hash", Stage: 1}}, nil
+			}
+			return nil, nil
+		},
+	}
+	worker := NewAuthCacheInvalidationWorker(repo, &authInvalidationCacheStub{})
+	worker.pollInterval = 25 * time.Millisecond
+	worker.maxPollInterval = 100 * time.Millisecond
+	worker.Start()
+	defer worker.Stop()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not complete backoff and reset sequence")
+	}
+
+	mu.Lock()
+	captured := append([]time.Time(nil), times...)
+	mu.Unlock()
+	require.GreaterOrEqual(t, len(captured), 6)
+
+	// Gap between call 3 and call 4 should reflect backed-off interval (~100ms).
+	backedOffGap := captured[3].Sub(captured[2])
+	// Gap between call 5 (which claimed an event) and call 6 should reset back toward ~25ms.
+	resetGap := captured[5].Sub(captured[4])
+	require.GreaterOrEqual(t, backedOffGap, 70*time.Millisecond, "expected idle polling to back off toward maxPollInterval")
+	require.Less(t, resetGap, backedOffGap, "expected work to reset poll interval below backed-off interval")
+}
+
 func TestAuthCacheInvalidationSubscriber_RetriesInitialFailureAndStops(t *testing.T) {
 	ready := make(chan struct{})
 	var calls int

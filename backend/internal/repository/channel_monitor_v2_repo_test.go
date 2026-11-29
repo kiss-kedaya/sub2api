@@ -536,3 +536,271 @@ func TestChannelMonitorV2CatalogFilterClearsMultiSelectDimensions(t *testing.T) 
 	require.Equal(t, []int64{3, 4}, configuredChannelMonitorV2GroupIDs(catalog, cfg))
 	require.Equal(t, []int64{3}, configuredChannelMonitorV2GroupIDs(filter, cfg))
 }
+
+func TestChannelMonitorV2BuildHistogramQueryPushdowns(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 11, 29, 11, 30, 0, 0, time.UTC)
+	baseFilter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "anthropic", Enabled: true}},
+	}
+	repo := &channelMonitorV2Repository{}
+
+	t.Run("snapshot_without_model_filter_trims_dimensions_and_uses_literal_zero_user_id", func(t *testing.T) {
+		q, args := repo.buildHistogramQuery(baseFilter, cfg, channelMonitorV2HistogramQuery{byBucket: true})
+		require.Contains(t, q, "SELECT h.bucket_start,h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
+		require.Contains(t, q, "AND h.user_id = 0")
+		require.NotContains(t, q, "h.user_id = $")
+		require.Contains(t, q, "GROUP BY h.bucket_start,h.metric,h.upper_bound_ms")
+		require.NotContains(t, q, "h.platform,")
+		require.NotContains(t, q, "h.group_id")
+		require.NotContains(t, q, "h.model")
+		require.Len(t, args, 4) // start, end, platforms, bucket_seconds
+	})
+
+	t.Run("snapshot_with_model_filter_retains_platform_and_model_for_other_semantics", func(t *testing.T) {
+		q, _ := repo.buildHistogramQuery(baseFilter, cfg, channelMonitorV2HistogramQuery{
+			byBucket:     true,
+			withPlatform: true,
+			withModel:    true,
+		})
+		require.Contains(t, q, "SELECT h.bucket_start,h.platform,h.model,h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
+		require.Contains(t, q, "AND h.user_id = 0")
+		require.NotContains(t, q, "h.group_id")
+	})
+
+	t.Run("matrix_platform_group_drops_model_and_pushes_group_id_gt_zero", func(t *testing.T) {
+		q, _ := repo.buildHistogramQuery(baseFilter, cfg, channelMonitorV2HistogramQuery{
+			byBucket:       true,
+			withPlatform:   true,
+			withGroupID:    true,
+			requireGroupID: true,
+		})
+		require.Contains(t, q, "SELECT h.bucket_start,h.platform,h.group_id,h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
+		require.Contains(t, q, "AND h.user_id = 0 AND h.group_id > 0")
+		require.NotContains(t, q, "h.model")
+	})
+
+	t.Run("models_drops_bucket_and_group_id", func(t *testing.T) {
+		q, _ := repo.buildHistogramQuery(baseFilter, cfg, channelMonitorV2HistogramQuery{
+			withPlatform: true,
+			withModel:    true,
+		})
+		require.Contains(t, q, "SELECT h.platform,h.model,h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
+		require.Contains(t, q, "AND h.user_id = 0")
+		require.NotContains(t, q, "h.bucket_start,")
+		require.NotContains(t, q, "h.group_id")
+	})
+
+	t.Run("route_quality_is_unbucketed_and_ttft_only", func(t *testing.T) {
+		q, _ := repo.buildHistogramQuery(baseFilter, cfg, channelMonitorV2HistogramQuery{
+			withPlatform:   true,
+			withGroupID:    true,
+			withModel:      true,
+			requireGroupID: true,
+			metricFilter:   "ttft",
+		})
+		require.Contains(t, q, "SELECT h.platform,h.group_id,h.model,h.upper_bound_ms,SUM(h.sample_count)::bigint")
+		require.Contains(t, q, "AND h.user_id = 0 AND h.group_id > 0 AND h.metric = 'ttft'")
+		require.NotContains(t, q, "h.bucket_start,")
+		require.NotContains(t, q, "h.metric,")
+	})
+
+	t.Run("users_filters_specific_user_ids_without_bucket_or_group", func(t *testing.T) {
+		q, args := repo.buildHistogramQuery(baseFilter, cfg, channelMonitorV2HistogramQuery{
+			withUserID: true,
+			userIDs:    []int64{1, 2, 99},
+		})
+		require.Contains(t, q, "SELECT h.user_id,h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
+		require.Contains(t, q, "AND h.user_id = ANY($5)")
+		require.NotContains(t, q, "h.user_id = 0")
+		require.NotContains(t, q, "h.bucket_start,")
+		require.NotContains(t, q, "h.group_id")
+		require.Len(t, args, 5)
+		require.Equal(t, pq.Array([]int64{1, 2, 99}), args[4])
+	})
+}
+
+func TestChannelMonitorV2GetUsersQueriesHistogramsOnlyForTop10AndViewerWhileKeepingFullRanking(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 11, 29, 11, 30, 0, 0, time.UTC)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+	cfg := service.ChannelMonitorV2Config{
+		Enabled:   true,
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "anthropic", Enabled: true}},
+	}
+	viewerID := int64(12)
+
+	// 1. Watermark query
+	mock.ExpectQuery(`SELECT usage_coverage_start, error_coverage_start, data_through`).
+		WillReturnRows(sqlmock.NewRows([]string{"usage_coverage_start", "error_coverage_start", "data_through", "last_successful_at", "backfill_cursor"}).
+			AddRow(start, start, end, end, start))
+
+	// 2. Full user_metrics query: 13 users (UIDs 1..13) with descending request counts.
+	// Viewer (UID=12) is rank 12 (outside top 10).
+	userRows := sqlmock.NewRows([]string{
+		"user_id", "email", "username", "platform", "model",
+		"success", "errors", "input", "output", "cache_create", "cache_read",
+		"ttft_sum", "ttft_count", "dur_sum", "dur_count",
+	})
+	for uid := int64(1); uid <= 13; uid++ {
+		reqs := 200 - uid*10
+		userRows.AddRow(uid, "u@example.com", "u", "anthropic", "claude-sonnet-5",
+			reqs, int64(1), int64(100), int64(100), int64(0), int64(0),
+			int64(500), int64(1), int64(1000), int64(1))
+	}
+	mock.ExpectQuery(`FROM channel_monitor_v2_user_metrics_rollup m LEFT JOIN users u`).
+		WillReturnRows(userRows)
+
+	// 3. Histogram query MUST only request Top 10 (1..10) + viewerID (12), excluding 11 & 13!
+	expectedUserIDs := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12}
+	mock.ExpectQuery(`SELECT h\.user_id,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = ANY\(\$5\) GROUP BY h\.user_id,h\.metric,h\.upper_bound_ms`).
+		WithArgs(start, end, pq.Array([]string{"anthropic"}), 300, pq.Array(expectedUserIDs)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "metric", "upper_bound_ms", "sample_count"}).
+			AddRow(int64(1), "ttft", int64(300), int64(10)).
+			AddRow(int64(12), "ttft", int64(800), int64(5)))
+
+	repo := &channelMonitorV2Repository{db: db}
+	list, err := repo.GetUsers(context.Background(), filter, cfg, viewerID, false)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// All 13 users are still returned so service.Users computes viewer rank = 12 accurately.
+	require.Len(t, list.Items, 13)
+	require.Equal(t, int64(1), *list.Items[0].UserID)
+	require.NotNil(t, list.Items[0].Metrics.TTFT.P50Ms)
+	require.Equal(t, int64(300), *list.Items[0].Metrics.TTFT.P50Ms)
+
+	require.Equal(t, int64(12), *list.Items[11].UserID)
+	require.NotNil(t, list.Items[11].Metrics.TTFT.P50Ms)
+	require.Equal(t, int64(800), *list.Items[11].Metrics.TTFT.P50Ms)
+}
+
+func TestChannelMonitorV2GetRouteQualityRowsSkipsBucketsAndDurationHistograms(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	start := time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+	cfg := service.ChannelMonitorV2Config{
+		Enabled:   true,
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "anthropic", Enabled: true}},
+	}
+
+	mock.ExpectQuery(`SELECT usage_coverage_start, error_coverage_start, data_through`).
+		WillReturnRows(sqlmock.NewRows([]string{"usage_coverage_start", "error_coverage_start", "data_through", "last_successful_at", "backfill_cursor"}).
+			AddRow(start, start, end, end, start))
+
+	mock.ExpectQuery(`SELECT m\.platform,m\.group_id,m\.model,SUM\(m\.success_requests\)::bigint.*FROM channel_monitor_v2_metrics_rollup m .* AND m\.group_id > 0 GROUP BY m\.platform,m\.group_id,m\.model`).
+		WithArgs(start, end, pq.Array([]string{"anthropic"}), 300).
+		WillReturnRows(sqlmock.NewRows([]string{"platform", "group_id", "model", "success", "errors", "input", "cache_create", "cache_read", "ttft_sum", "ttft_count"}).
+			AddRow("anthropic", int64(42), "claude-opus-5", int64(90), int64(10), int64(100), int64(0), int64(300), int64(90000), int64(100)))
+
+	mock.ExpectQuery(`SELECT h\.platform,h\.group_id,h\.model,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 AND h\.group_id > 0 AND h\.metric = 'ttft' GROUP BY h\.platform,h\.group_id,h\.model,h\.upper_bound_ms`).
+		WithArgs(start, end, pq.Array([]string{"anthropic"}), 300).
+		WillReturnRows(sqlmock.NewRows([]string{"platform", "group_id", "model", "upper_bound_ms", "sample_count"}).
+			AddRow("anthropic", int64(42), "claude-opus-5", int64(750), int64(100)))
+
+	repo := &channelMonitorV2Repository{db: db}
+	rows, err := repo.GetRouteQualityRows(context.Background(), filter, cfg)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(42), *rows[0].GroupID)
+	require.Equal(t, "claude-opus-5", rows[0].Model)
+	require.Equal(t, int64(100), rows[0].Metrics.RequestCount)
+	require.InDelta(t, 0.9, rows[0].Metrics.SuccessRate, 1e-9)
+	require.InDelta(t, 0.75, rows[0].Metrics.CacheRate, 1e-9)
+	require.NotNil(t, rows[0].Metrics.TTFT.P50Ms)
+	require.Equal(t, int64(750), *rows[0].Metrics.TTFT.P50Ms)
+	require.Empty(t, rows[0].Buckets)
+}
+
+func TestChannelMonitorV2GetSnapshotAndMatrixStreamHistogramsWithTimeBucketKeys(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	b1 := start
+	b2 := start.Add(5 * time.Minute)
+	end := start.Add(10 * time.Minute)
+	// Return non-UTC FixedZone timestamps from SQL to prove UTC().Round(0) bucket key parity.
+	plus8 := time.FixedZone("UTC+8", 8*3600)
+
+	t.Run("snapshot_without_models_merges_buckets_and_total", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+
+		filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+		cfg := service.ChannelMonitorV2Config{
+			Enabled:   true,
+			Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "anthropic", Enabled: true}},
+		}
+
+		mock.ExpectQuery(`SELECT usage_coverage_start`).
+			WillReturnRows(sqlmock.NewRows([]string{"u", "e", "d", "l", "b"}).AddRow(start, start, end, end, start))
+		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m LEFT JOIN groups g`).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"bucket", "platform", "group_id", "group_name", "model",
+				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "ts", "tc", "ds", "dc",
+			}).
+				AddRow(b2.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(25000), int64(50), int64(50000), int64(50)).
+				AddRow(b1.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(10000), int64(50), int64(20000), int64(50)))
+		mock.ExpectQuery(`SELECT h\.bucket_start,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 GROUP BY h\.bucket_start,h\.metric,h\.upper_bound_ms`).
+			WillReturnRows(sqlmock.NewRows([]string{"bucket", "metric", "upper_bound_ms", "sample_count"}).
+				AddRow(b1, "ttft", int64(200), int64(50)).
+				AddRow(b2, "ttft", int64(500), int64(50)))
+
+		repo := &channelMonitorV2Repository{db: db}
+		snap, err := repo.GetSnapshot(context.Background(), filter, cfg, true)
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Len(t, snap.Trend, 2)
+		require.Equal(t, b1, snap.Trend[0].BucketStart)
+		require.Equal(t, b2, snap.Trend[1].BucketStart)
+		require.Equal(t, int64(200), *snap.Trend[0].Metrics.TTFT.P50Ms)
+		require.Equal(t, int64(500), *snap.Trend[1].Metrics.TTFT.P50Ms)
+		require.Equal(t, int64(200), *snap.Metrics.TTFT.P50Ms)
+		require.Equal(t, int64(500), *snap.Metrics.TTFT.P95Ms)
+	})
+
+	t.Run("matrix_platform_group_pushes_group_id_gt_zero_and_drops_model", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+
+		filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute, GroupIDs: []int64{7}}
+		cfg := service.ChannelMonitorV2Config{
+			Enabled:   true,
+			Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+			GroupIDs:  []int64{7},
+		}
+
+		mock.ExpectQuery(`SELECT usage_coverage_start`).
+			WillReturnRows(sqlmock.NewRows([]string{"u", "e", "d", "l", "b"}).AddRow(start, start, end, end, start))
+		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m LEFT JOIN groups g`).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"bucket", "platform", "group_id", "group_name", "model",
+				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "ts", "tc", "ds", "dc",
+			}).AddRow(b1.In(plus8), "openai", int64(7), "vip", "gpt-5", int64(100), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(0), int64(40000), int64(100), int64(80000), int64(100)))
+		mock.ExpectQuery(`SELECT id, COALESCE\(name, ''\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform"}).AddRow(int64(7), "vip", "openai"))
+		mock.ExpectQuery(`SELECT h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 AND h\.group_id > 0 GROUP BY h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms`).
+			WillReturnRows(sqlmock.NewRows([]string{"bucket", "platform", "group_id", "metric", "upper_bound_ms", "sample_count"}).
+				AddRow(b1, "openai", int64(7), "ttft", int64(400), int64(100)))
+
+		repo := &channelMonitorV2Repository{db: db}
+		matrix, err := repo.GetMatrix(context.Background(), filter, cfg, service.ChannelMonitorV2GroupByPlatformGroup, true)
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Len(t, matrix.Items, 1)
+		require.Equal(t, int64(400), *matrix.Items[0].Metrics.TTFT.P50Ms)
+		require.Len(t, matrix.Items[0].Buckets, 1)
+		require.Equal(t, b1, matrix.Items[0].Buckets[0].BucketStart)
+		require.Equal(t, int64(400), *matrix.Items[0].Buckets[0].Metrics.TTFT.P50Ms)
+	})
+}

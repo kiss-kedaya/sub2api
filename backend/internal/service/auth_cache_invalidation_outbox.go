@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	authInvalidationBatchSize    = 100
-	authInvalidationPollInterval = 500 * time.Millisecond
-	authInvalidationLease        = 30 * time.Second
-	authInvalidationRedisTimeout = 2 * time.Second
-	authInvalidationSafetyDelay  = 30 * time.Second
-	authInvalidationConcurrency  = 16
+	authInvalidationBatchSize       = 100
+	authInvalidationPollInterval    = 500 * time.Millisecond
+	authInvalidationMaxPollInterval = 2 * time.Second
+	authInvalidationLease           = 30 * time.Second
+	authInvalidationRedisTimeout    = 2 * time.Second
+	authInvalidationSafetyDelay     = 30 * time.Second
+	authInvalidationConcurrency     = 16
 )
 
 type AuthCacheInvalidationEvent struct {
@@ -83,19 +84,21 @@ func (s *OpsService) GetAuthCacheInvalidationHealth(ctx context.Context) OpsAuth
 }
 
 type AuthCacheInvalidationWorker struct {
-	repo      AuthCacheInvalidationOutboxRepository
-	cache     APIKeyCache
-	local     *APIKeyService
-	workerID  string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	start     sync.Once
-	stop      sync.Once
-	running   atomic.Bool
-	processed atomic.Uint64
-	failures  atomic.Uint64
-	lastError atomic.Value
+	repo            AuthCacheInvalidationOutboxRepository
+	cache           APIKeyCache
+	local           *APIKeyService
+	workerID        string
+	pollInterval    time.Duration
+	maxPollInterval time.Duration
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	start           sync.Once
+	stop            sync.Once
+	running         atomic.Bool
+	processed       atomic.Uint64
+	failures        atomic.Uint64
+	lastError       atomic.Value
 }
 
 func NewAuthCacheInvalidationWorker(repo AuthCacheInvalidationOutboxRepository, cache APIKeyCache, local ...*APIKeyService) *AuthCacheInvalidationWorker {
@@ -135,27 +138,99 @@ func (w *AuthCacheInvalidationWorker) Stop() {
 	})
 }
 
+func (w *AuthCacheInvalidationWorker) basePollInterval() time.Duration {
+	if w != nil && w.pollInterval > 0 {
+		return w.pollInterval
+	}
+	return authInvalidationPollInterval
+}
+
+func (w *AuthCacheInvalidationWorker) maxPollWait() time.Duration {
+	base := w.basePollInterval()
+	maxWait := authInvalidationMaxPollInterval
+	if w != nil && w.maxPollInterval > 0 {
+		maxWait = w.maxPollInterval
+	}
+	if maxWait < base {
+		return base
+	}
+	return maxWait
+}
+
+func nextAuthInvalidationPollWait(current, base, maxWait time.Duration, claimed int) time.Duration {
+	if base <= 0 {
+		base = authInvalidationPollInterval
+	}
+	if maxWait < base {
+		maxWait = base
+	}
+	if claimed > 0 {
+		return base
+	}
+	if current < base {
+		return base
+	}
+	next := current * 2
+	if next > maxWait {
+		return maxWait
+	}
+	return next
+}
+
 func (w *AuthCacheInvalidationWorker) run() {
 	defer w.wg.Done()
 	defer w.running.Store(false)
-	ticker := time.NewTicker(authInvalidationPollInterval)
-	defer ticker.Stop()
+	base := w.basePollInterval()
+	maxWait := w.maxPollWait()
+	wait := base
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
-		if err := w.processBatch(w.ctx); err != nil && w.ctx.Err() == nil {
+		claimed, err := w.processBatchCount(w.ctx)
+		if err != nil && w.ctx.Err() == nil {
 			w.recordFailure(err)
+		}
+		if claimed > 0 {
+			wait = base
+		}
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(wait)
 		}
 		select {
 		case <-w.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+		}
+		if claimed == 0 {
+			wait = nextAuthInvalidationPollWait(wait, base, maxWait, 0)
 		}
 	}
 }
 
 func (w *AuthCacheInvalidationWorker) processBatch(ctx context.Context) error {
+	_, err := w.processBatchCount(ctx)
+	return err
+}
+
+func (w *AuthCacheInvalidationWorker) processBatchCount(ctx context.Context) (int, error) {
 	events, err := w.repo.Claim(ctx, w.workerID, authInvalidationBatchSize, authInvalidationLease)
 	if err != nil {
-		return fmt.Errorf("claim auth cache invalidations: %w", err)
+		return 0, fmt.Errorf("claim auth cache invalidations: %w", err)
+	}
+	if len(events) == 0 {
+		return 0, nil
 	}
 	semaphore := make(chan struct{}, authInvalidationConcurrency)
 	var wg sync.WaitGroup
@@ -163,7 +238,7 @@ func (w *AuthCacheInvalidationWorker) processBatch(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			wg.Wait()
-			return ctx.Err()
+			return len(events), ctx.Err()
 		case semaphore <- struct{}{}:
 		}
 		wg.Add(1)
@@ -174,7 +249,7 @@ func (w *AuthCacheInvalidationWorker) processBatch(ctx context.Context) error {
 		}(events[i])
 	}
 	wg.Wait()
-	return nil
+	return len(events), nil
 }
 
 func (w *AuthCacheInvalidationWorker) processEvent(parent context.Context, event AuthCacheInvalidationEvent) {

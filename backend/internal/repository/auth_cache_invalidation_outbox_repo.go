@@ -31,14 +31,30 @@ func (r *authCacheInvalidationOutboxRepository) Claim(ctx context.Context, worke
 		leaseSeconds = 30
 	}
 	rows, err := r.db.QueryContext(ctx, `
-		WITH candidates AS (
+		WITH ready AS (
 			SELECT id
 			FROM auth_cache_invalidation_outbox
-			WHERE available_at <= NOW()
-			  AND (claimed_at IS NULL OR claimed_at < NOW() - ($3 * INTERVAL '1 second'))
-			ORDER BY id ASC
+			WHERE claimed_at IS NULL
+			  AND available_at <= NOW()
+			ORDER BY available_at, id
 			LIMIT $2
 			FOR UPDATE SKIP LOCKED
+		),
+		expired AS (
+			SELECT id
+			FROM auth_cache_invalidation_outbox
+			WHERE claimed_at IS NOT NULL
+			  AND claimed_at < NOW() - ($3 * INTERVAL '1 second')
+			  AND available_at <= NOW()
+			ORDER BY claimed_at
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		),
+		candidates AS (
+			SELECT id FROM ready
+			UNION ALL
+			SELECT id FROM expired
+			LIMIT $2
 		)
 		UPDATE auth_cache_invalidation_outbox AS o
 		SET claimed_at = NOW(), claimed_by = $1

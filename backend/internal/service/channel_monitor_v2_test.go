@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,7 +81,7 @@ func (s *channelMonitorV2RepoStub) GetErrors(_ context.Context, filter ChannelMo
 	}
 	return nil, nil
 }
-func (s *channelMonitorV2RepoStub) GetUsers(_ context.Context, filter ChannelMonitorV2Filter, _ ChannelMonitorV2Config, _ bool) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], error) {
+func (s *channelMonitorV2RepoStub) GetUsers(_ context.Context, filter ChannelMonitorV2Filter, _ ChannelMonitorV2Config, _ int64, _ bool) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], error) {
 	s.filter = filter
 	return s.users, nil
 }
@@ -611,4 +613,292 @@ func TestChannelMonitorV2HealthCacheThirtyPercentStaysScored(t *testing.T) {
 		CacheRateDenominator: 100,
 	}, ChannelMonitorV2HealthThresholds{WarningCacheRate: 0.85, CriticalCacheRate: 0.6})
 	require.NotEqual(t, "critical", health.Overall)
+}
+
+type channelMonitorV2CountingRepoStub struct {
+	channelMonitorV2RepoStub
+	mu           sync.Mutex
+	snapCalls    atomic.Int32
+	matrixCalls  atomic.Int32
+	modelsCalls  atomic.Int32
+	dimCalls     atomic.Int32
+	usersCalls   atomic.Int32
+	lastViewerID int64
+	gate         chan struct{}
+	dims         *ChannelMonitorV2Dimensions
+	models       *ChannelMonitorV2List[ChannelMonitorV2ModelRow]
+}
+
+func (s *channelMonitorV2CountingRepoStub) GetConfig(context.Context) (*ChannelMonitorV2Config, error) {
+	s.mu.Lock()
+	cfg := ChannelMonitorV2Config(s.config)
+	s.mu.Unlock()
+	return &cfg, nil
+}
+
+func (s *channelMonitorV2CountingRepoStub) GetSnapshot(ctx context.Context, filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config, admin bool) (*ChannelMonitorV2Snapshot, error) {
+	if s.gate != nil {
+		<-s.gate
+	}
+	s.snapCalls.Add(1)
+	s.mu.Lock()
+	snap := cloneChannelMonitorV2Snapshot(s.snap)
+	s.mu.Unlock()
+	return snap, nil
+}
+
+func (s *channelMonitorV2CountingRepoStub) GetMatrix(ctx context.Context, filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config, groupBy ChannelMonitorV2GroupBy, admin bool) (*ChannelMonitorV2Matrix, error) {
+	if s.gate != nil {
+		<-s.gate
+	}
+	s.matrixCalls.Add(1)
+	s.mu.Lock()
+	matrix := cloneChannelMonitorV2Matrix(s.matrix)
+	s.mu.Unlock()
+	return matrix, nil
+}
+
+func (s *channelMonitorV2CountingRepoStub) GetModels(ctx context.Context, filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config, admin bool) (*ChannelMonitorV2List[ChannelMonitorV2ModelRow], error) {
+	s.modelsCalls.Add(1)
+	s.mu.Lock()
+	out := cloneChannelMonitorV2ModelList(s.models)
+	s.mu.Unlock()
+	return out, nil
+}
+
+func (s *channelMonitorV2CountingRepoStub) GetDimensions(ctx context.Context, filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config) (*ChannelMonitorV2Dimensions, error) {
+	s.dimCalls.Add(1)
+	s.mu.Lock()
+	out := cloneChannelMonitorV2Dimensions(s.dims)
+	s.mu.Unlock()
+	return out, nil
+}
+
+func (s *channelMonitorV2CountingRepoStub) GetUsers(ctx context.Context, filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config, viewerID int64, admin bool) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], error) {
+	s.usersCalls.Add(1)
+	s.mu.Lock()
+	s.lastViewerID = viewerID
+	out := cloneChannelMonitorV2UserList(s.users)
+	s.mu.Unlock()
+	return out, nil
+}
+
+func TestChannelMonitorV2ServiceCacheCanonicalKeyAndTTLAndVersionInvalidation(t *testing.T) {
+	p50 := int64(420)
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	repo := &channelMonitorV2CountingRepoStub{
+		channelMonitorV2RepoStub: channelMonitorV2RepoStub{
+			config: ChannelMonitorV2Config{Version: 1, Enabled: true, GroupIDs: []int64{10, 20, 30}},
+			snap: &ChannelMonitorV2Snapshot{
+				Config: ChannelMonitorV2Config{Version: 1, Enabled: true, GroupIDs: []int64{10, 20, 30}},
+				Metrics: ChannelMonitorV2Metric{
+					RequestCount: 200,
+					SuccessRate:  0.95,
+					TTFT:         ChannelMonitorV2Latency{SampleCount: 200, P50Ms: &p50},
+				},
+			},
+		},
+	}
+	svc := NewChannelMonitorV2Service(repo)
+	svc.now = func() time.Time { return now }
+
+	f1 := ChannelMonitorV2Filter{
+		RestrictGroups:  true,
+		AllowedGroupIDs: []int64{20, 10, 20},
+		Platforms:       []string{"openai", "anthropic", "openai"},
+		Models:          []string{"gpt-5", "claude-sonnet-5"},
+		Start:           now.Add(-90 * time.Minute),
+		End:             now,
+		Bucket:          5 * time.Minute,
+	}
+	// Reordered + duplicated filter values must hit the exact same canonical cache key.
+	f2 := ChannelMonitorV2Filter{
+		RestrictGroups:  true,
+		AllowedGroupIDs: []int64{10, 20},
+		Platforms:       []string{"anthropic", "openai"},
+		Models:          []string{"claude-sonnet-5", "gpt-5", "gpt-5"},
+		Start:           now.Add(-90 * time.Minute),
+		End:             now,
+		Bucket:          5 * time.Minute,
+	}
+
+	_, err := svc.Snapshot(context.Background(), f1, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.snapCalls.Load())
+
+	_, err = svc.Snapshot(context.Background(), f2, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.snapCalls.Load(), "canonicalized duplicate/reordered filters must hit cache")
+
+	// Different group scope must miss cache (no cross-scope leakage).
+	f3 := f2
+	f3.AllowedGroupIDs = []int64{30}
+	_, err = svc.Snapshot(context.Background(), f3, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), repo.snapCalls.Load())
+
+	// Config version bump must invalidate cached key immediately.
+	repo.mu.Lock()
+	repo.config.Version = 2
+	repo.mu.Unlock()
+	_, err = svc.Snapshot(context.Background(), f2, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(3), repo.snapCalls.Load())
+
+	// Advancing clock past TTL must expire the entry.
+	now = now.Add(channelMonitorV2ReadCacheTTL + time.Second)
+	_, err = svc.Snapshot(context.Background(), f2, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(4), repo.snapCalls.Load())
+}
+
+func TestChannelMonitorV2ServiceCacheDeepClonePreventsConcurrentInPlacePollution(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	gid := int64(7)
+	p50 := int64(250)
+	score := 98.5
+	updatedBy := int64(1)
+	upstreamAffected := int64(4)
+	gate := make(chan struct{})
+
+	repo := &channelMonitorV2CountingRepoStub{
+		gate: gate,
+		channelMonitorV2RepoStub: channelMonitorV2RepoStub{
+			config: ChannelMonitorV2Config{Version: 5, Enabled: true},
+			snap: &ChannelMonitorV2Snapshot{
+				Config: ChannelMonitorV2Config{
+					Version: 5,
+					Enabled: true,
+					Platforms: []ChannelMonitorV2PlatformConfig{
+						{Platform: "anthropic", Enabled: true, Models: []string{"claude-opus-5"}},
+					},
+					GroupIDs:               []int64{7},
+					IgnoredErrorCategories: []string{"timeout"},
+					UpdatedBy:              &updatedBy,
+				},
+				Metrics: ChannelMonitorV2Metric{
+					RequestCount:             500,
+					RPM:                      25,
+					TPM:                      10000,
+					ErrorRate:                0.02,
+					SuccessRate:              0.98,
+					TTFT:                     ChannelMonitorV2Latency{SampleCount: 500, P50Ms: &p50},
+					UpstreamAffectedRequests: &upstreamAffected,
+				},
+				Health: ChannelMonitorV2Health{Overall: "healthy", Score: &score},
+				Trend: []ChannelMonitorV2TrendPoint{{
+					BucketStart: now.Add(-5 * time.Minute),
+					Metrics:     ChannelMonitorV2Metric{RequestCount: 100, RPM: 20, TTFT: ChannelMonitorV2Latency{SampleCount: 100, P50Ms: &p50}},
+					Health:      ChannelMonitorV2Health{Overall: "healthy", Score: &score},
+				}},
+			},
+			matrix: &ChannelMonitorV2Matrix{
+				GroupBy: ChannelMonitorV2GroupByPlatformGroup,
+				Items: []ChannelMonitorV2MatrixRow{{
+					Platform:  "anthropic",
+					GroupID:   &gid,
+					GroupName: "canonical-group-name",
+					Metrics: ChannelMonitorV2Metric{
+						RequestCount: 500,
+						RPM:          25,
+						ErrorRate:    0.02,
+						TTFT:         ChannelMonitorV2Latency{SampleCount: 500, P50Ms: &p50},
+					},
+					Buckets: []ChannelMonitorV2TrendPoint{{
+						BucketStart: now.Add(-5 * time.Minute),
+						Metrics:     ChannelMonitorV2Metric{RequestCount: 100, TTFT: ChannelMonitorV2Latency{SampleCount: 100, P50Ms: &p50}},
+					}},
+					QualityBuckets: []ChannelMonitorV2QualityBucket{{BucketStart: now.Add(-5 * time.Minute), Checked: 10, Degraded: 1}},
+					QualityEnabled: true,
+				}},
+			},
+		},
+	}
+
+	svc := NewChannelMonitorV2Service(repo)
+	svc.now = func() time.Time { return now }
+	// Toggle runtime settings reader: hide throughput OFF initially so RPM is preserved in non-admin call if requested.
+	svc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: false}})
+
+	filter := ChannelMonitorV2Filter{
+		RestrictGroups:  true,
+		AllowedGroupIDs: []int64{7},
+		Start:           now.Add(-90 * time.Minute),
+		End:             now,
+		Bucket:          5 * time.Minute,
+	}
+
+	// Phase 1: Concurrent singleflight coalescing + aggressive concurrent in-place mutation.
+	const workers = 12
+	var wg sync.WaitGroup
+	wg.Add(workers * 2)
+	for i := 0; i < workers; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			snap, err := svc.Snapshot(context.Background(), filter, false)
+			require.NoError(t, err)
+			require.NotNil(t, snap)
+			require.InDelta(t, 25.0, snap.Metrics.RPM, 1e-6)
+			require.NotNil(t, snap.Metrics.TTFT.P50Ms)
+			require.Equal(t, int64(250), *snap.Metrics.TTFT.P50Ms)
+			require.Equal(t, "anthropic", snap.Config.Platforms[0].Platform)
+			// Mutate every nested pointer and slice in-place aggressively!
+			*snap.Metrics.TTFT.P50Ms = int64(9999 + idx)
+			*snap.Health.Score = 0
+			snap.Metrics.RPM = -1
+			snap.Config.Platforms[0].Platform = fmt.Sprintf("mutated-%d", idx)
+			snap.Trend[0].Metrics.RPM = -99
+		}()
+		go func() {
+			defer wg.Done()
+			matrix, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, false)
+			require.NoError(t, err)
+			require.NotNil(t, matrix)
+			require.Len(t, matrix.Items, 1)
+			require.Equal(t, "canonical-group-name", matrix.Items[0].GroupName)
+			require.NotNil(t, matrix.Items[0].GroupID)
+			require.Equal(t, int64(7), *matrix.Items[0].GroupID)
+			require.Equal(t, int64(250), *matrix.Items[0].Metrics.TTFT.P50Ms)
+			// Simulate subsite overlayChannelMonitorV2MatrixNames + in-place corruption.
+			matrix.Items[0].GroupName = fmt.Sprintf("subsite-overlay-%d", idx)
+			*matrix.Items[0].GroupID = int64(800 + idx)
+			*matrix.Items[0].Metrics.TTFT.P50Ms = int64(7777 + idx)
+			matrix.Items[0].QualityBuckets[0].Degraded = 999
+		}()
+	}
+
+	// Wait briefly so goroutines pile into singleflight, then release gate.
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	require.Equal(t, int32(1), repo.snapCalls.Load(), "concurrent snapshot callers must coalesce via singleflight")
+	require.Equal(t, int32(1), repo.matrixCalls.Load(), "concurrent matrix callers must coalesce via singleflight")
+
+	// Phase 2: Subsequent cache hits must return completely unpolluted canonical values.
+	snapAfter, err := svc.Snapshot(context.Background(), filter, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.snapCalls.Load())
+	require.Equal(t, "anthropic", snapAfter.Config.Platforms[0].Platform)
+	require.InDelta(t, 25.0, snapAfter.Metrics.RPM, 1e-6)
+	require.Equal(t, int64(250), *snapAfter.Metrics.TTFT.P50Ms)
+	require.InDelta(t, 98.5, *snapAfter.Health.Score, 1e-6)
+	require.InDelta(t, 20.0, snapAfter.Trend[0].Metrics.RPM, 1e-6)
+
+	// Switching HideThroughput dynamically must work on the same cached master copy!
+	svc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: true}})
+	snapHidden, err := svc.Snapshot(context.Background(), filter, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.snapCalls.Load())
+	require.Zero(t, snapHidden.Metrics.RPM)
+	require.Zero(t, snapHidden.Metrics.TPM)
+
+	matrixAfter, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), repo.matrixCalls.Load())
+	require.Equal(t, "canonical-group-name", matrixAfter.Items[0].GroupName)
+	require.Equal(t, int64(7), *matrixAfter.Items[0].GroupID)
+	require.Equal(t, int64(250), *matrixAfter.Items[0].Metrics.TTFT.P50Ms)
+	require.Equal(t, 1, matrixAfter.Items[0].QualityBuckets[0].Degraded)
 }

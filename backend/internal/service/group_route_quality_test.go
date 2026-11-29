@@ -146,3 +146,52 @@ func TestGatewayRouteQualityCachePrefersTheInstalledOne(t *testing.T) {
 	svc.SetRouteQualityCache(installed)
 	require.Same(t, installed, svc.groupRouteQualityCache())
 }
+
+type routeQualityLightRepoStub struct {
+	channelMonitorV2RepoStub
+	routeQualityCalls int
+	matrixCalls       int
+	capturedFilter    ChannelMonitorV2Filter
+	rows              []ChannelMonitorV2MatrixRow
+}
+
+func (s *routeQualityLightRepoStub) GetRouteQualityRows(_ context.Context, filter ChannelMonitorV2Filter, _ ChannelMonitorV2Config) ([]ChannelMonitorV2MatrixRow, error) {
+	s.routeQualityCalls++
+	s.capturedFilter = filter
+	return s.rows, nil
+}
+
+func (s *routeQualityLightRepoStub) GetMatrix(_ context.Context, filter ChannelMonitorV2Filter, _ ChannelMonitorV2Config, _ ChannelMonitorV2GroupBy, _ bool) (*ChannelMonitorV2Matrix, error) {
+	s.matrixCalls++
+	s.capturedFilter = filter
+	return s.matrix, nil
+}
+
+func TestChannelMonitorRouteQualitySourceAlignsFiveMinuteWindowAndUsesLightweightQuery(t *testing.T) {
+	repo := &routeQualityLightRepoStub{
+		channelMonitorV2RepoStub: channelMonitorV2RepoStub{
+			config: ChannelMonitorV2Config{Enabled: true},
+		},
+		rows: []ChannelMonitorV2MatrixRow{
+			monitorRow(11, "claude-opus-5", 120, 0.95, 0.80, 900),
+		},
+	}
+	monitor := NewChannelMonitorV2Service(repo)
+	src := &channelMonitorRouteQualitySource{
+		monitor: monitor,
+		now: func() time.Time {
+			return time.Date(2026, 11, 29, 12, 3, 47, 123456789, time.UTC)
+		},
+	}
+
+	snapshot, err := src.Snapshot(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.routeQualityCalls, "must use lightweight GetRouteQualityRows")
+	require.Zero(t, repo.matrixCalls, "must not call heavy GetMatrix when lightweight repo is available")
+	require.Equal(t, 5*time.Minute, repo.capturedFilter.Bucket)
+	require.Equal(t, time.Date(2026, 11, 29, 11, 5, 0, 0, time.UTC), repo.capturedFilter.Start)
+	require.Equal(t, time.Date(2026, 11, 29, 12, 5, 0, 0, time.UTC), repo.capturedFilter.End)
+	require.Equal(t, groupRouteQualityWindow, repo.capturedFilter.End.Sub(repo.capturedFilter.Start))
+	require.InDelta(t, 900.0, snapshot[11].Overall.TTFTMs, 1e-9)
+	require.InDelta(t, 0.95, snapshot[11].Overall.SuccessRate, 1e-9)
+}

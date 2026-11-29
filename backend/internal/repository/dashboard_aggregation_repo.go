@@ -18,11 +18,17 @@ import (
 type dashboardAggregationRepository struct {
 	sql                     sqlExecutor
 	clock                   func() time.Time
+	cleanupBatchPause       time.Duration
+	cleanupSleepFn          func(context.Context, time.Duration) error
 	dimensionRollupsEnabled atomic.Bool
 }
 
-const usageLogsCleanupBatchSize = 10000
-const usageBillingDedupCleanupBatchSize = 10000
+const (
+	usageLogsCleanupBatchSize         = 10000
+	usageBillingDedupCleanupBatchSize = 10000
+	defaultRetentionCleanupMaxBatches = 2
+	defaultRetentionCleanupBatchPause = 300 * time.Millisecond
+)
 
 // NewDashboardAggregationRepository 创建仪表盘预聚合仓储。
 func NewDashboardAggregationRepository(sqlDB *sql.DB) service.DashboardAggregationRepository {
@@ -37,7 +43,32 @@ func NewDashboardAggregationRepository(sqlDB *sql.DB) service.DashboardAggregati
 }
 
 func newDashboardAggregationRepositoryWithSQL(sqlq sqlExecutor) *dashboardAggregationRepository {
-	return &dashboardAggregationRepository{sql: sqlq, clock: time.Now}
+	return &dashboardAggregationRepository{
+		sql:               sqlq,
+		clock:             time.Now,
+		cleanupBatchPause: defaultRetentionCleanupBatchPause,
+	}
+}
+
+func (r *dashboardAggregationRepository) sleepBetweenCleanupBatches(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	pause := r.cleanupBatchPause
+	if pause <= 0 {
+		return ctx.Err()
+	}
+	if r.cleanupSleepFn != nil {
+		return r.cleanupSleepFn(ctx, pause)
+	}
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (r *dashboardAggregationRepository) SetDashboardDimensionRollupsEnabled(enabled bool) {
@@ -283,54 +314,88 @@ func (r *dashboardAggregationRepository) CleanupAggregates(ctx context.Context, 
 }
 
 func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, cutoff time.Time) error {
+	_, err := r.cleanupUsageLogs(ctx, cutoff, 0)
+	return err
+}
+
+// CleanupUsageLogsBounded 最多执行 maxBatches 批（默认 2 批 × 10,000 行）usage_logs 过期清理，
+// 批间按 cleanupBatchPause 休眠并响应 ctx.Done()。返回 moreRemaining 表示是否仍有未排空积压。
+func (r *dashboardAggregationRepository) CleanupUsageLogsBounded(ctx context.Context, cutoff time.Time, maxBatches int) (bool, error) {
+	if maxBatches <= 0 {
+		maxBatches = defaultRetentionCleanupMaxBatches
+	}
+	return r.cleanupUsageLogs(ctx, cutoff, maxBatches)
+}
+
+func (r *dashboardAggregationRepository) cleanupUsageLogs(ctx context.Context, cutoff time.Time, maxBatches int) (bool, error) {
 	isPartitioned, err := r.isUsageLogsPartitioned(ctx)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if isPartitioned {
 		if err := r.dropUsageLogsPartitions(ctx, cutoff); err != nil {
-			return err
+			return true, err
 		}
-	} else if err := r.cleanupUsageLogsBatches(ctx, cutoff); err != nil {
-		return err
+	} else {
+		moreRemaining, err := r.cleanupUsageLogsBatches(ctx, cutoff, maxBatches)
+		if err != nil {
+			return true, err
+		}
+		if moreRemaining {
+			return true, nil
+		}
 	}
-	return r.SyncGroupUsageRollups(ctx, service.GroupUsageTodayStart(r.now()))
+	if err := r.SyncGroupUsageRollups(ctx, service.GroupUsageTodayStart(r.now())); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
-func (r *dashboardAggregationRepository) cleanupUsageLogsBatches(ctx context.Context, cutoff time.Time) error {
+func (r *dashboardAggregationRepository) cleanupUsageLogsBatches(ctx context.Context, cutoff time.Time, maxBatches int) (bool, error) {
 	db, transactional := r.sql.(*sql.DB)
+	batchesDone := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		var (
+			affected int64
+			err      error
+		)
 		if transactional {
-			affected, err := cleanupUsageLogsBatchWithRollupInvalidation(ctx, db, cutoff)
+			affected, err = cleanupUsageLogsBatchWithRollupInvalidation(ctx, db, cutoff)
 			if err != nil {
-				return err
+				return true, err
 			}
-			if affected < usageLogsCleanupBatchSize {
-				return nil
+		} else {
+			res, execErr := r.sql.ExecContext(ctx, `
+				WITH victims AS (
+					SELECT ctid
+					FROM usage_logs
+					WHERE created_at < $1
+					ORDER BY created_at ASC, id ASC
+					LIMIT $2
+				)
+				DELETE FROM usage_logs
+				WHERE ctid IN (SELECT ctid FROM victims)
+			`, cutoff.UTC(), usageLogsCleanupBatchSize)
+			if execErr != nil {
+				return true, execErr
 			}
-			continue
-		}
-
-		res, err := r.sql.ExecContext(ctx, `
-			WITH victims AS (
-				SELECT ctid
-				FROM usage_logs
-				WHERE created_at < $1
-				ORDER BY created_at ASC, id ASC
-				LIMIT $2
-			)
-			DELETE FROM usage_logs
-			WHERE ctid IN (SELECT ctid FROM victims)
-		`, cutoff.UTC(), usageLogsCleanupBatchSize)
-		if err != nil {
-			return err
-		}
-		affected, err := res.RowsAffected()
-		if err != nil {
-			return err
+			affected, err = res.RowsAffected()
+			if err != nil {
+				return true, err
+			}
 		}
 		if affected < usageLogsCleanupBatchSize {
-			return nil
+			return false, nil
+		}
+		batchesDone++
+		if maxBatches > 0 && batchesDone >= maxBatches {
+			return true, nil
+		}
+		if err := r.sleepBetweenCleanupBatches(ctx); err != nil {
+			return true, err
 		}
 	}
 }
@@ -393,8 +458,26 @@ const usageBillingDedupCleanupHeadSQL = `
 `
 
 func (r *dashboardAggregationRepository) CleanupUsageBillingDedup(ctx context.Context, cutoff time.Time) error {
+	_, err := r.cleanupUsageBillingDedupBatches(ctx, cutoff, 0)
+	return err
+}
+
+// CleanupUsageBillingDedupBounded 最多执行 maxBatches 批（默认 2 批 × 10,000 行）原子归档+删除，
+// 批间按 cleanupBatchPause 休眠并响应 ctx.Done()。返回 moreRemaining 表示是否仍有未排空积压。
+func (r *dashboardAggregationRepository) CleanupUsageBillingDedupBounded(ctx context.Context, cutoff time.Time, maxBatches int) (bool, error) {
+	if maxBatches <= 0 {
+		maxBatches = defaultRetentionCleanupMaxBatches
+	}
+	return r.cleanupUsageBillingDedupBatches(ctx, cutoff, maxBatches)
+}
+
+func (r *dashboardAggregationRepository) cleanupUsageBillingDedupBatches(ctx context.Context, cutoff time.Time, maxBatches int) (bool, error) {
 	var cursor int64
+	batchesDone := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
 		var affected, nextCursor int64
 		// Bound the primary-key head before filtering expiry: a sparse expired tail
 		// must not scan the whole hot table or stale BRIN ranges to fill a batch.
@@ -414,12 +497,19 @@ func (r *dashboardAggregationRepository) CleanupUsageBillingDedup(ctx context.Co
 			SELECT COUNT(*), COALESCE(MAX(id), $1) FROM deleted
 		`, []any{cursor, usageBillingDedupCleanupBatchSize, cutoff.UTC()}, &affected, &nextCursor)
 		if err != nil {
-			return err
+			return true, err
 		}
 		// A fresh row ends this pass. Restart at zero next time so locally
 		// out-of-order timestamps are reconsidered without persisting a watermark.
 		if affected < usageBillingDedupCleanupBatchSize {
-			return nil
+			return false, nil
+		}
+		batchesDone++
+		if maxBatches > 0 && batchesDone >= maxBatches {
+			return true, nil
+		}
+		if err := r.sleepBetweenCleanupBatches(ctx); err != nil {
+			return true, err
 		}
 		cursor = nextCursor
 	}
