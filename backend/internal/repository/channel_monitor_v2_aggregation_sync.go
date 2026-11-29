@@ -136,6 +136,10 @@ var (
 		"input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
 		"ttft_sum_ms", "ttft_count", "duration_sum_ms", "duration_count",
 	}
+	channelMonitorV2MetricsRollupValueCols = append(
+		append([]string(nil), channelMonitorV2MetricValueCols...),
+		"cache_filtered_read_tokens", "cache_filtered_total_tokens",
+	)
 	channelMonitorV2UserMetricValueCols = []string{
 		"success_requests", "error_requests",
 		"input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
@@ -176,7 +180,7 @@ var (
 	channelMonitorV2MetricsRollupTable = channelMonitorV2SyncTable{
 		name:       "channel_monitor_v2_metrics_rollup",
 		keys:       []string{"bucket_seconds", "bucket_start", "platform", "group_id", "model"},
-		values:     channelMonitorV2MetricValueCols,
+		values:     channelMonitorV2MetricsRollupValueCols,
 		computedAt: true,
 	}
 	channelMonitorV2UserMetricsRollupTable = channelMonitorV2SyncTable{

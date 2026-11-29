@@ -136,7 +136,7 @@ func newCMV2Side(t *testing.T, name, timeZone string, build func(db *sql.DB) (cm
 		_, err = db.ExecContext(ctx, ddl)
 		require.NoError(t, err, ddl)
 	}
-	for _, name := range []string{"194_channel_monitor_v2.sql", "199_channel_monitor_v2_fixed_rollups.sql"} {
+	for _, name := range []string{"194_channel_monitor_v2.sql", "199_channel_monitor_v2_fixed_rollups.sql", "369_channel_monitor_v2_cache_outlier_filter.sql"} {
 		ddl, readErr := migrations.FS.ReadFile(name)
 		require.NoError(t, readErr)
 		_, err = db.ExecContext(ctx, string(ddl))

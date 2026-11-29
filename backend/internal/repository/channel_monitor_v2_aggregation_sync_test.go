@@ -28,9 +28,10 @@ func allChannelMonitorV2SyncTables() []channelMonitorV2SyncTable {
 }
 
 // channelMonitorV2DDLColumns returns the column names and primary key of a table
-// as the migrations that created it declare them.
+// as the migrations that created and evolved it declare them.
 func channelMonitorV2DDLColumns(t *testing.T, table string) (columns, primaryKey []string) {
 	t.Helper()
+	var found bool
 	for _, file := range []string{"194_channel_monitor_v2.sql", "199_channel_monitor_v2_fixed_rollups.sql"} {
 		raw, err := migrations.FS.ReadFile(file)
 		require.NoError(t, err)
@@ -55,10 +56,27 @@ func channelMonitorV2DDLColumns(t *testing.T, table string) (columns, primaryKey
 				columns = append(columns, strings.Fields(line)[0])
 			}
 		}
-		return columns, primaryKey
+		found = true
+		break
 	}
-	t.Fatalf("table %s is not created by the channel monitor v2 migrations", table)
-	return nil, nil
+	if !found {
+		t.Fatalf("table %s is not created by the channel monitor v2 migrations", table)
+		return nil, nil
+	}
+	alterPattern := regexp.MustCompile(`(?i)\bADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`)
+	for _, file := range []string{"369_channel_monitor_v2_cache_outlier_filter.sql"} {
+		raw, err := migrations.FS.ReadFile(file)
+		require.NoError(t, err)
+		for _, stmt := range strings.Split(string(raw), ";") {
+			if !strings.Contains(stmt, "ALTER TABLE "+table) {
+				continue
+			}
+			for _, match := range alterPattern.FindAllStringSubmatch(stmt, -1) {
+				columns = append(columns, match[1])
+			}
+		}
+	}
+	return columns, primaryKey
 }
 
 // The sync lists columns explicitly. A column the descriptor does not know would
