@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -496,9 +497,11 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 	repo := &stubHandlerSubsiteRepo{
 		subsites: map[int64]*service.Subsite{
 			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "PaySub"},
+			2: {ID: 2, OwnerUserID: 20, Status: service.SubsiteStatusActive, SiteName: "OtherSub"},
 		},
 		domains: map[string]*service.SubsiteDomain{
-			"pay.sub.example.com": {ID: 1, SubsiteID: 1, Domain: "pay.sub.example.com", Status: service.SubsiteDomainStatusActive},
+			"pay.sub.example.com":   {ID: 1, SubsiteID: 1, Domain: "pay.sub.example.com", Status: service.SubsiteDomainStatusActive},
+			"other.sub.example.com": {ID: 2, SubsiteID: 2, Domain: "other.sub.example.com", Status: service.SubsiteDomainStatusActive},
 		},
 	}
 	subSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
@@ -540,25 +543,49 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 	require.Contains(t, hopLocation, "payment_type=wxpay")
 	require.Contains(t, hopLocation, "amount=25")
 
-	// Broker host receives the hopped start URL -> 302 redirect to WeChat + subsite origin & state cookies set on broker host
+	// Broker host receives the hopped start URL -> 302 redirect to WeChat + payment-specific subsite origin & state cookies set on broker host
 	wOK := httptest.NewRecorder()
 	cOK, _ := gin.CreateTestContext(wOK)
 	cOK.Request = httptest.NewRequest(http.MethodGet, hopLocation, nil)
 	authH.WeChatPaymentOAuthStart(cOK)
 	require.Equal(t, http.StatusFound, wOK.Code)
 	require.Contains(t, wOK.Header().Get("Location"), "https://open.weixin.qq.com/connect/oauth2/authorize?")
-	originCookie := findCookie(wOK.Result().Cookies(), oauthSubsiteOriginCookieName)
+	originCookie := findCookie(wOK.Result().Cookies(), wechatPaymentOAuthSubsiteOrigin)
 	require.NotNil(t, originCookie)
+	require.Nil(t, findCookie(wOK.Result().Cookies(), oauthSubsiteOriginCookieName), "payment start must not write shared login origin cookie")
 	stateCookie := findCookie(wOK.Result().Cookies(), wechatPaymentOAuthStateName)
 	require.NotNil(t, stateCookie)
 
-	// Callback on broker host with signed origin cookie redirects back to https://pay.sub.example.com/auth/wechat/payment/callback...
+	// Simulate another subsite's login OAuth start running while subsite A's payment is pending:
+	// it overwrites the shared oauth_subsite_origin cookie with other.sub.example.com.
+	wLoginOther := httptest.NewRecorder()
+	cLoginOther, _ := gin.CreateTestContext(wLoginOther)
+	cLoginOther.Request = httptest.NewRequest(http.MethodGet, "https://main.example.com/api/v1/auth/oauth/wechat/start?subsite_domain=other.sub.example.com", nil)
+	require.True(t, authH.captureOAuthSubsiteOrigin(cLoginOther, true))
+	otherLoginCookie := findCookie(wLoginOther.Result().Cookies(), oauthSubsiteOriginCookieName)
+	require.NotNil(t, otherLoginCookie)
+
+	// Callback on broker host carrying BOTH subsite A's payment origin cookie AND subsite B's login origin cookie
+	// MUST redirect ONLY to subsite A (pay.sub.example.com), never to subsite B (other.sub.example.com).
 	wCB := httptest.NewRecorder()
 	cCB, _ := gin.CreateTestContext(wCB)
 	reqCB := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/payment/callback?error=access_denied", nil)
 	reqCB.AddCookie(originCookie)
+	reqCB.AddCookie(otherLoginCookie)
 	cCB.Request = reqCB
 	authH.WeChatPaymentOAuthCallback(cCB)
 	require.Equal(t, http.StatusFound, wCB.Code)
 	require.Contains(t, wCB.Header().Get("Location"), "https://pay.sub.example.com"+wechatPaymentOAuthFrontendCB)
+	require.NotContains(t, wCB.Header().Get("Location"), "other.sub.example.com")
+
+	// Main-site payment (no payment origin cookie) MUST ignore subsite B's shared oauth_subsite_origin cookie.
+	wCBMain := httptest.NewRecorder()
+	cCBMain, _ := gin.CreateTestContext(wCBMain)
+	reqCBMain := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/payment/callback?error=access_denied", nil)
+	reqCBMain.AddCookie(otherLoginCookie)
+	cCBMain.Request = reqCBMain
+	authH.WeChatPaymentOAuthCallback(cCBMain)
+	require.Equal(t, http.StatusFound, wCBMain.Code)
+	require.True(t, strings.HasPrefix(wCBMain.Header().Get("Location"), wechatPaymentOAuthFrontendCB+"#"), "main-site payment callback must stay on main site")
+	require.NotContains(t, wCBMain.Header().Get("Location"), "other.sub.example.com")
 }

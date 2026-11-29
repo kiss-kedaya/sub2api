@@ -126,19 +126,23 @@ type OrderListParams struct {
 }
 
 type RefundPlan struct {
-	OrderID             int64
-	Order               *dbent.PaymentOrder
-	RefundAmount        float64
-	PriorRefundedAmount float64
-	RefundEventID       string
-	GatewayAmount       float64
-	Reason              string
-	Force               bool
-	DeductBalance       bool
-	DeductionType       string
-	BalanceToDeduct     float64
-	SubDaysToDeduct     int
-	SubscriptionID      int64
+	OrderID                 int64
+	Order                   *dbent.PaymentOrder
+	RefundAmount            float64
+	PriorRefundedAmount     float64
+	RefundEventID           string
+	InstallmentID           string
+	ConsumedRollbackMarker  string
+	RetainedBalanceDeducted float64
+	RetainedSubDaysDeducted int
+	GatewayAmount           float64
+	Reason                  string
+	Force                   bool
+	DeductBalance           bool
+	DeductionType           string
+	BalanceToDeduct         float64
+	SubDaysToDeduct         int
+	SubscriptionID          int64
 }
 
 type RefundResult struct {

@@ -226,6 +226,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 					user.FieldLastLoginAt,
 					user.FieldLastActiveAt,
 					user.FieldRpmLimit,
+					user.FieldSubsiteID,
 				)
 				q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
 					gq.Select(group.FieldID)
@@ -306,6 +307,8 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 					group.FieldProfitControlEnabled,
 					group.FieldProfitMinMargin,
 					group.FieldProfitSafetyBuffer,
+					group.FieldSubsiteDistributable,
+					group.FieldSubsiteMinRateMultiplier,
 				)
 			})
 	})

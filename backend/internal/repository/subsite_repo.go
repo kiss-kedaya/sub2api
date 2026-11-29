@@ -642,6 +642,37 @@ func (r *subsiteRepository) DeleteDomain(ctx context.Context, subsiteID, domainI
 	return nil
 }
 
+// DeleteOwnerDomainAtomic atomically deletes a subsite domain only if its current status is
+// neither disabled nor revoked, closing the TOCTOU window between status check and delete.
+func (r *subsiteRepository) DeleteOwnerDomainAtomic(ctx context.Context, subsiteID, domainID int64) error {
+	res, err := r.db.ExecContext(ctx,
+		`DELETE FROM subsite_domains
+		  WHERE id = $1 AND subsite_id = $2 AND status NOT IN ($3, $4)`,
+		domainID, subsiteID, service.SubsiteDomainStatusDisabled, service.SubsiteDomainStatusRevoked,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	var status string
+	err = r.db.QueryRowContext(ctx,
+		`SELECT status FROM subsite_domains WHERE id = $1 AND subsite_id = $2`,
+		domainID, subsiteID,
+	).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrSubsiteDomainNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == service.SubsiteDomainStatusDisabled || status == service.SubsiteDomainStatusRevoked {
+		return service.ErrSubsiteDomainDisabledCannotDelete
+	}
+	return service.ErrSubsiteDomainNotFound
+}
+
 // --- L1 / L2 Pricing Configs (M3) ---
 
 func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.SubsiteGroupConfig) error {
@@ -1331,6 +1362,11 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 	availOffset := decimal.Min(avail, reversedFromThawed)
 	avail = avail.Sub(availOffset)
 	debt := subsiteParseDecimal(debtRaw).Add(reversedFromThawed.Sub(availOffset))
+	if avail.GreaterThan(decimal.Zero) && debt.GreaterThan(decimal.Zero) {
+		settle := decimal.Min(avail, debt)
+		avail = avail.Sub(settle)
+		debt = debt.Sub(settle)
+	}
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE subsite_wallets SET frozen_commission = $1, available_commission = $2, debt_balance = $3, updated_at = NOW() WHERE subsite_id = $4`,
@@ -1725,11 +1761,18 @@ func (r *subsiteRepository) RevokeUnusedSubsiteRedeemCodeAtomic(ctx context.Cont
 		).Scan(&availRaw, &withdrawnRaw, &debtRaw); err != nil {
 			return decimal.Zero, err
 		}
-		// M-1: Offset outstanding debt_balance first before crediting available_commission.
+		// M-1: Offset outstanding debt_balance first before crediting available_commission,
+		// and clear any remaining positive debt against remaining positive available_commission
+		// so net funds stay spendable without waiting for a thaw run.
 		debt := subsiteParseDecimal(debtRaw)
 		debtOffset := decimal.Min(debt, refundAmt)
 		newDebt := subsiteTrunc8(debt.Sub(debtOffset))
 		newAvail := subsiteTrunc8(subsiteParseDecimal(availRaw).Add(refundAmt.Sub(debtOffset)))
+		if newAvail.GreaterThan(decimal.Zero) && newDebt.GreaterThan(decimal.Zero) {
+			settle := decimal.Min(newAvail, newDebt)
+			newAvail = subsiteTrunc8(newAvail.Sub(settle))
+			newDebt = subsiteTrunc8(newDebt.Sub(settle))
+		}
 		newWithdrawn := subsiteTrunc8(decimal.Max(decimal.Zero, subsiteParseDecimal(withdrawnRaw).Sub(refundAmt)))
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE subsite_wallets
@@ -2443,8 +2486,18 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 			continue
 		}
 		seen[gid] = struct{}{}
+		// Gate the insert against live group distributability so a concurrent admin
+		// distribution revocation cannot be re-inserted by an in-flight owner request.
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO user_allowed_groups (user_id, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			`INSERT INTO user_allowed_groups (user_id, group_id)
+			 SELECT $1, g.id
+			   FROM groups g
+			  WHERE g.id = $2
+			    AND g.deleted_at IS NULL
+			    AND g.status = 'active'
+			    AND g.subsite_distributable = TRUE
+			    AND COALESCE(g.subscription_type, '') <> 'subscription'
+			 ON CONFLICT DO NOTHING`,
 			userID, gid,
 		); err != nil {
 			return err
@@ -2499,7 +2552,7 @@ func (r *subsiteRepository) ListAllGroupsForSubsiteAdmin(ctx context.Context) ([
 		          WHERE sgc.group_id = g.id AND sgc.enabled = TRUE AND s.status = 'active') AS active_subsites_count
 		   FROM groups g
 		  WHERE g.deleted_at IS NULL
-		    AND COALESCE(g.subscription_type, '') <> 'subscription'
+		    AND (COALESCE(g.subscription_type, '') <> 'subscription' OR g.subsite_distributable = TRUE)
 		  ORDER BY g.sort_order ASC, g.id ASC`,
 	)
 	if err != nil {
@@ -2527,52 +2580,130 @@ func (r *subsiteRepository) ListAllGroupsForSubsiteAdmin(ctx context.Context) ([
 	return out, rows.Err()
 }
 
-func (r *subsiteRepository) UpdateGroupSubsiteDistribution(ctx context.Context, groupID int64, distributable bool, minRateMultiplier *float64) error {
-	res, err := r.db.ExecContext(ctx,
+func updateGroupSubsiteDistributionTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	groupID int64,
+	distributable bool,
+	minRateMultiplier *float64,
+) ([]int64, error) {
+	var wasDistributable bool
+	var subscriptionType string
+	err := tx.QueryRowContext(ctx,
+		`SELECT subsite_distributable, COALESCE(subscription_type, '')
+		   FROM groups
+		  WHERE id = $1 AND deleted_at IS NULL
+		  FOR UPDATE`,
+		groupID,
+	).Scan(&wasDistributable, &subscriptionType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrGroupNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if distributable && strings.EqualFold(strings.TrimSpace(subscriptionType), service.SubscriptionTypeSubscription) {
+		return nil, service.ErrGroupNotFound
+	}
+	res, err := tx.ExecContext(ctx,
 		`UPDATE groups
 		    SET subsite_distributable = $1, subsite_min_rate_multiplier = $2, updated_at = NOW()
-		  WHERE id = $3 AND deleted_at IS NULL AND COALESCE(subscription_type, '') <> 'subscription'`,
+		  WHERE id = $3 AND deleted_at IS NULL AND (NOT $1 OR COALESCE(subscription_type, '') <> 'subscription')`,
 		distributable, minRateMultiplier, groupID,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return service.ErrGroupNotFound
+		return nil, service.ErrGroupNotFound
 	}
-	return nil
+	if !wasDistributable || distributable {
+		return nil, nil
+	}
+	// Revoke owner-managed allowlist grants (subsite users with restrict_public_groups=true)
+	// when disabling distribution on a previously distributable group so owner-created grants
+	// on distributable exclusive groups cannot survive revocation. Direct platform-admin grants
+	// on never-distributable exclusive groups or unrestricted subsite users are preserved.
+	rows, err := tx.QueryContext(ctx,
+		`DELETE FROM user_allowed_groups uag
+		  USING users u
+		  WHERE uag.user_id = u.id
+		    AND uag.group_id = $1
+		    AND u.subsite_id IS NOT NULL
+		    AND u.restrict_public_groups = TRUE
+		 RETURNING uag.user_id`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var revoked []int64
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		revoked = append(revoked, uid)
+	}
+	return revoked, rows.Err()
 }
 
-func (r *subsiteRepository) BatchUpdateGroupSubsiteDistribution(ctx context.Context, items []service.SubsiteDistributableGroupBatchUpdateItem) error {
-	if len(items) == 0 {
-		return nil
-	}
+func (r *subsiteRepository) UpdateGroupSubsiteDistribution(ctx context.Context, groupID int64, distributable bool, minRateMultiplier *float64) error {
+	_, err := r.UpdateGroupSubsiteDistributionWithRevoke(ctx, groupID, distributable, minRateMultiplier)
+	return err
+}
+
+func (r *subsiteRepository) UpdateGroupSubsiteDistributionWithRevoke(ctx context.Context, groupID int64, distributable bool, minRateMultiplier *float64) ([]int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.PrepareContext(ctx,
-		`UPDATE groups
-		    SET subsite_distributable = $1, subsite_min_rate_multiplier = $2, updated_at = NOW()
-		  WHERE id = $3 AND deleted_at IS NULL AND COALESCE(subscription_type, '') <> 'subscription'`,
-	)
+	revoked, err := updateGroupSubsiteDistributionTx(ctx, tx, groupID, distributable, minRateMultiplier)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = stmt.Close() }()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return revoked, nil
+}
 
+func (r *subsiteRepository) BatchUpdateGroupSubsiteDistribution(ctx context.Context, items []service.SubsiteDistributableGroupBatchUpdateItem) error {
+	_, err := r.BatchUpdateGroupSubsiteDistributionWithRevoke(ctx, items)
+	return err
+}
+
+func (r *subsiteRepository) BatchUpdateGroupSubsiteDistributionWithRevoke(ctx context.Context, items []service.SubsiteDistributableGroupBatchUpdateItem) ([]int64, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	seen := make(map[int64]struct{})
+	var allRevoked []int64
 	for _, item := range items {
-		res, err := stmt.ExecContext(ctx, item.SubsiteDistributable, item.SubsiteMinRateMultiplier, item.GroupID)
+		revoked, err := updateGroupSubsiteDistributionTx(ctx, tx, item.GroupID, item.SubsiteDistributable, item.SubsiteMinRateMultiplier)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return service.ErrGroupNotFound
+		for _, uid := range revoked {
+			if _, ok := seen[uid]; !ok {
+				seen[uid] = struct{}{}
+				allRevoked = append(allRevoked, uid)
+			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return allRevoked, nil
 }
 
 func (r *subsiteRepository) ListSubsiteAnnouncements(ctx context.Context, subsiteID int64, params pagination.PaginationParams) ([]service.Announcement, *pagination.PaginationResult, error) {

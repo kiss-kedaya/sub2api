@@ -885,9 +885,11 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 	}
 	if !distributable {
 		// Preserve direct platform-admin grants for non-distributable groups that were
-		// never managed as subsite groups (exclusive groups or unrestricted direct admin grants),
-		// while blocking owner-managed allowlists (RestrictPublicGroups=true or previously
-		// configured in subsite_group_configs) from bypassing subsite_distributable=false.
+		// never managed as subsite groups (exclusive groups or unrestricted direct admin grants).
+		// Owner-created allowlist grants on previously distributable groups (including exclusive
+		// ones) are atomically revoked from user_allowed_groups when subsite_distributable
+		// transitions true -> false, and SetSubsiteUserAllowedGroups only inserts active
+		// distributable groups.
 		if !hasCfg && slices.Contains(user.AllowedGroups, group.ID) && (group.IsExclusive || !user.RestrictPublicGroups) {
 			return true
 		}

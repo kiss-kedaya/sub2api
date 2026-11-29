@@ -27,24 +27,25 @@ import (
 )
 
 const (
-	wechatOAuthCookiePath         = "/api/v1/auth/oauth/wechat"
-	wechatOAuthCookieMaxAgeSec    = 10 * 60
-	wechatOAuthStateCookieName    = "wechat_oauth_state"
-	wechatOAuthRedirectCookieName = "wechat_oauth_redirect"
-	wechatOAuthIntentCookieName   = "wechat_oauth_intent"
-	wechatOAuthModeCookieName     = "wechat_oauth_mode"
-	wechatOAuthBindUserCookieName = "wechat_oauth_bind_user"
-	wechatOAuthDefaultRedirectTo  = "/dashboard"
-	wechatOAuthDefaultFrontendCB  = "/auth/wechat/callback"
-	wechatOAuthProviderKey        = "wechat-main"
-	wechatOAuthLegacyProviderKey  = "wechat"
-	wechatPaymentOAuthCookiePath  = "/api/v1/auth/oauth/wechat/payment"
-	wechatPaymentOAuthStateName   = "wechat_payment_oauth_state"
-	wechatPaymentOAuthRedirect    = "wechat_payment_oauth_redirect"
-	wechatPaymentOAuthContextName = "wechat_payment_oauth_context"
-	wechatPaymentOAuthScope       = "wechat_payment_oauth_scope"
-	wechatPaymentOAuthDefaultTo   = "/purchase"
-	wechatPaymentOAuthFrontendCB  = "/auth/wechat/payment/callback"
+	wechatOAuthCookiePath           = "/api/v1/auth/oauth/wechat"
+	wechatOAuthCookieMaxAgeSec      = 10 * 60
+	wechatOAuthStateCookieName      = "wechat_oauth_state"
+	wechatOAuthRedirectCookieName   = "wechat_oauth_redirect"
+	wechatOAuthIntentCookieName     = "wechat_oauth_intent"
+	wechatOAuthModeCookieName       = "wechat_oauth_mode"
+	wechatOAuthBindUserCookieName   = "wechat_oauth_bind_user"
+	wechatOAuthDefaultRedirectTo    = "/dashboard"
+	wechatOAuthDefaultFrontendCB    = "/auth/wechat/callback"
+	wechatOAuthProviderKey          = "wechat-main"
+	wechatOAuthLegacyProviderKey    = "wechat"
+	wechatPaymentOAuthCookiePath    = "/api/v1/auth/oauth/wechat/payment"
+	wechatPaymentOAuthStateName     = "wechat_payment_oauth_state"
+	wechatPaymentOAuthRedirect      = "wechat_payment_oauth_redirect"
+	wechatPaymentOAuthContextName   = "wechat_payment_oauth_context"
+	wechatPaymentOAuthScope         = "wechat_payment_oauth_scope"
+	wechatPaymentOAuthSubsiteOrigin = "wechat_payment_oauth_subsite_origin"
+	wechatPaymentOAuthDefaultTo     = "/purchase"
+	wechatPaymentOAuthFrontendCB    = "/auth/wechat/payment/callback"
 
 	wechatOAuthIntentLogin      = "login"
 	wechatOAuthIntentBind       = "bind_current_user"
@@ -411,10 +412,10 @@ func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
 	}
 
 	secureCookie := h.isRequestHTTPS(c)
-	// N-7: Capture & validate optional subsite origin (from ?subsite_domain= or active
-	// SubsiteTenant context) into the HMAC-signed origin cookie so payment OAuth callback
-	// redirects back to the subsite instead of losing tenant origin on main site.
-	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+	// N-7: Bind optional subsite origin to a payment-specific signed cookie so an
+	// unrelated login OAuth start on another subsite cannot overwrite the payment
+	// callback destination and hijack wechat_resume_token across tenants.
+	if !h.captureSubsiteOriginCookie(c, wechatPaymentOAuthSubsiteOrigin, wechatPaymentOAuthCookiePath, wechatOAuthCookieMaxAgeSec, secureCookie) {
 		return
 	}
 	wechatPaymentSetCookie(c, wechatPaymentOAuthStateName, encodeCookieValue(state), wechatOAuthCookieMaxAgeSec, secureCookie)
@@ -438,10 +439,10 @@ func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
 func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 	frontendCallback := wechatPaymentOAuthFrontendCB
 	secureCookie := h.isRequestHTTPS(c)
-	if tenant := h.readValidatedOAuthSubsiteOrigin(c); tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.Domain) != "" {
+	if tenant := h.readValidatedSubsiteOriginCookie(c, wechatPaymentOAuthSubsiteOrigin, false); tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.Domain) != "" {
 		frontendCallback = "https://" + strings.TrimSpace(tenant.Domain) + wechatPaymentOAuthFrontendCB
 	}
-	defer clearOAuthSubsiteOriginCookie(c, secureCookie)
+	defer wechatPaymentClearCookie(c, wechatPaymentOAuthSubsiteOrigin, secureCookie)
 
 	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
 		redirectOAuthError(c, frontendCallback, "provider_error", providerErr, c.Query("error_description"))

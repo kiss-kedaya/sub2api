@@ -592,14 +592,46 @@ func TestSubsiteSecurity_H4_M4_GroupWatchSuppressesWholesaleAndOverlaysSubsiteNa
 	require.NotContains(t, user20Notifs[0].Metadata, "new_rate")
 
 	// Verify /monitor URL rewrite for subsite user
-	_, subURL, ok := svc.customizeEventForSubsiteSubscriber(ctx, 20, groupWatchDispatchEvent{
+	_, subURL, ok, custErr := svc.customizeEventForSubsiteSubscriber(ctx, 20, groupWatchDispatchEvent{
 		GroupID:   gid,
 		GroupName: "Platform Raw Group",
 		EventType: GroupWatchEventStatusBlack,
 		Title:     "分组不可用（黑）：Platform Raw Group",
 	}, "https://main.example.com/monitor")
+	require.NoError(t, custErr)
 	require.True(t, ok)
 	require.Equal(t, "https://watch.sub.example.com/monitor", subURL)
+
+	// Lookup error MUST fail closed: suppress persistence & delivery and return false (retryable)
+	// so unfiltered wholesale pricing metadata never leaks to subsite subscribers.
+	failSubRepo := &failingSubsiteLookupRepo{}
+	failSubSvc := NewSubsiteService(failSubRepo, nil, nil, nil, nil, nil)
+	failGWRepo := newMemoryGroupWatchRepo()
+	failGWRepo.subscribers[gid] = []GroupWatchSubscriber{
+		{UserID: 20, Role: RoleUser, Email: "subuser@example.com"},
+	}
+	failGWSvc := NewGroupWatchService(failGWRepo, nil, authz, nil, nil)
+	failGWSvc.SetSubsiteService(failSubSvc)
+	failGWSvc.syncDispatch = true
+	delivered := failGWSvc.deliverEventToSubscribers(ctx, groupWatchDispatchEvent{
+		GroupID:   gid,
+		GroupName: "Platform Raw Group",
+		EventType: GroupWatchEventPriceChanged,
+		Title:     "分组改价：Platform Raw Group",
+		Content:   "基础倍率从 1x 调整为 1.35x",
+		Metadata:  map[string]string{"old_rate": "1", "new_rate": "1.35"},
+		Changes:   []GroupPriceChangeItem{{Field: "rate_multiplier", Summary: "基础倍率 1x -> 1.35x"}},
+	})
+	require.False(t, delivered, "lookup error must defer delivery for retry")
+	require.Empty(t, failGWRepo.notifications, "lookup error must not persist unfiltered wholesale notification")
+}
+
+type failingSubsiteLookupRepo struct {
+	advSubsiteRepo
+}
+
+func (r *failingSubsiteLookupRepo) GetUserSubsiteID(_ context.Context, _ int64) (*int64, error) {
+	return nil, errors.New("db timeout")
 }
 
 // 9. H-5 + H-3 + N-10 + M-5: DeleteDomain ban bypass, owner membership detachment,
@@ -700,15 +732,33 @@ func TestSubsiteSecurity_H5_H3_N10_M5_DomainDeleteAndAdminGuards(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "active")
 
-	// N-10 + N-4: AdminUpdateDistributableGroup rejects subscription group 51, allows standard group 50 & invalidates auth cache!
+	// N-10 + N-4: AdminUpdateDistributableGroup rejects ENABLING subscription group 51,
+	// allows DISABLING already-distributable subscription group 51 for cleanup (both single & batch),
+	// allows standard group 50, and invalidates auth cache!
 	_, err = consoleSvc.AdminUpdateDistributableGroup(ctx, 51, true, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE")
 
+	disabledSub, err := consoleSvc.AdminUpdateDistributableGroup(ctx, 51, false, nil)
+	require.NoError(t, err)
+	require.NotNil(t, disabledSub)
+	require.False(t, disabledSub.SubsiteDistributable)
+
+	_, err = consoleSvc.AdminBatchUpdateDistributableGroups(ctx, []SubsiteDistributableGroupBatchUpdateItem{
+		{GroupID: 51, SubsiteDistributable: true},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE")
+
+	_, err = consoleSvc.AdminBatchUpdateDistributableGroups(ctx, []SubsiteDistributableGroupBatchUpdateItem{
+		{GroupID: 51, SubsiteDistributable: false},
+	})
+	require.NoError(t, err)
+
 	minRate := 1.5
 	_, err = consoleSvc.AdminUpdateDistributableGroup(ctx, 50, true, &minRate)
 	require.NoError(t, err)
-	require.Equal(t, []int64{50}, authCache.invalidatedGroupIDs)
+	require.Contains(t, authCache.invalidatedGroupIDs, int64(50))
 
 	// M-5: Reject NaN / Inf / oversized bounds on monetary & multiplier inputs.
 	nanVal := math.NaN()

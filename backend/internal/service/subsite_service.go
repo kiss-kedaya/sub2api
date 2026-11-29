@@ -1717,9 +1717,22 @@ func (s *SubsiteService) SetPrimaryDomain(ctx context.Context, subsiteID, domain
 	return nil
 }
 
+type subsiteOwnerDomainDeleter interface {
+	DeleteOwnerDomainAtomic(ctx context.Context, subsiteID, domainID int64) error
+}
+
 func (s *SubsiteService) DeleteDomain(ctx context.Context, subsiteID, domainID int64) error {
 	if s == nil || s.repo == nil {
 		return ErrServiceUnavailable
+	}
+	// H-5: Atomically prevent subsite owners from bypassing an admin domain ban by
+	// deleting and re-adding the domain (eliminates TOCTOU with concurrent admin disable).
+	if atomicDeleter, ok := s.repo.(subsiteOwnerDomainDeleter); ok {
+		if err := atomicDeleter.DeleteOwnerDomainAtomic(ctx, subsiteID, domainID); err != nil {
+			return err
+		}
+		s.InvalidateCaches(ctx)
+		return nil
 	}
 	dom, err := s.repo.GetDomainByID(ctx, domainID)
 	if err != nil {
@@ -1728,7 +1741,6 @@ func (s *SubsiteService) DeleteDomain(ctx context.Context, subsiteID, domainID i
 	if dom == nil || dom.SubsiteID != subsiteID {
 		return ErrSubsiteDomainNotFound
 	}
-	// H-5: Prevent subsite owners from bypassing an admin domain ban by deleting and re-adding the domain.
 	if dom.Status == SubsiteDomainStatusDisabled || dom.Status == SubsiteDomainStatusRevoked {
 		return ErrSubsiteDomainDisabledCannotDelete
 	}

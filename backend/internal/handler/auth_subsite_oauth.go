@@ -115,14 +115,14 @@ func parseSubsiteOriginCookieValue(raw, secret string) (int64, string, bool) {
 	return id, domain, true
 }
 
-func clearOAuthSubsiteOriginCookie(c *gin.Context, secure bool) {
+func clearSubsiteOriginCookie(c *gin.Context, cookieName, cookiePath string, secure bool) {
 	if c == nil || c.Writer == nil {
 		return
 	}
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     oauthSubsiteOriginCookieName,
+		Name:     cookieName,
 		Value:    "",
-		Path:     oauthSubsiteOriginCookiePath,
+		Path:     cookiePath,
 		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   secure,
@@ -130,11 +130,19 @@ func clearOAuthSubsiteOriginCookie(c *gin.Context, secure bool) {
 	})
 }
 
+func clearOAuthSubsiteOriginCookie(c *gin.Context, secure bool) {
+	clearSubsiteOriginCookie(c, oauthSubsiteOriginCookieName, oauthSubsiteOriginCookiePath, secure)
+}
+
 // captureOAuthSubsiteOrigin validates an optional ?subsite_domain=... query parameter
 // (or the current request's active SubsiteTenant context) on OAuth start endpoints
 // and stores it in a short-lived HttpOnly cookie bound to the OAuth flow.
 // Returns false after writing a 400 error if an explicit subsite_domain is invalid/inactive.
 func (h *AuthHandler) captureOAuthSubsiteOrigin(c *gin.Context, secure bool) bool {
+	return h.captureSubsiteOriginCookie(c, oauthSubsiteOriginCookieName, oauthSubsiteOriginCookiePath, oauthPendingCookieMaxAgeSec, secure)
+}
+
+func (h *AuthHandler) captureSubsiteOriginCookie(c *gin.Context, cookieName, cookiePath string, maxAge int, secure bool) bool {
 	if c == nil {
 		return true
 	}
@@ -142,13 +150,13 @@ func (h *AuthHandler) captureOAuthSubsiteOrigin(c *gin.Context, secure bool) boo
 	var tenant *service.SubsiteTenant
 	if rawDomain != "" {
 		if h == nil || h.subsiteService == nil {
-			clearOAuthSubsiteOriginCookie(c, secure)
+			clearSubsiteOriginCookie(c, cookieName, cookiePath, secure)
 			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
 			return false
 		}
 		resolved, err := h.subsiteService.ResolveActiveTenantByDomain(c.Request.Context(), rawDomain)
 		if err != nil || resolved == nil || !resolved.IsActive() {
-			clearOAuthSubsiteOriginCookie(c, secure)
+			clearSubsiteOriginCookie(c, cookieName, cookiePath, secure)
 			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
 			return false
 		}
@@ -158,21 +166,21 @@ func (h *AuthHandler) captureOAuthSubsiteOrigin(c *gin.Context, secure bool) boo
 	}
 
 	if tenant == nil {
-		clearOAuthSubsiteOriginCookie(c, secure)
+		clearSubsiteOriginCookie(c, cookieName, cookiePath, secure)
 		return true
 	}
 
 	value := buildSubsiteOriginCookieValue(tenant.ID, tenant.Domain, h.oauthBindCookieSecret())
 	if value == "" {
-		clearOAuthSubsiteOriginCookie(c, secure)
+		clearSubsiteOriginCookie(c, cookieName, cookiePath, secure)
 		response.ErrorFrom(c, service.ErrSubsiteOAuthUnavailable)
 		return false
 	}
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     oauthSubsiteOriginCookieName,
+		Name:     cookieName,
 		Value:    encodeCookieValue(value),
-		Path:     oauthSubsiteOriginCookiePath,
-		MaxAge:   oauthPendingCookieMaxAgeSec,
+		Path:     cookiePath,
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
@@ -184,10 +192,14 @@ func (h *AuthHandler) captureOAuthSubsiteOrigin(c *gin.Context, secure bool) boo
 // request tenant context) and re-validates that the target subsite and domain are
 // still active.
 func (h *AuthHandler) readValidatedOAuthSubsiteOrigin(c *gin.Context) *service.SubsiteTenant {
+	return h.readValidatedSubsiteOriginCookie(c, oauthSubsiteOriginCookieName, true)
+}
+
+func (h *AuthHandler) readValidatedSubsiteOriginCookie(c *gin.Context, cookieName string, fallbackToContext bool) *service.SubsiteTenant {
 	if c == nil {
 		return nil
 	}
-	if raw, err := readCookieDecoded(c, oauthSubsiteOriginCookieName); err == nil && strings.TrimSpace(raw) != "" {
+	if raw, err := readCookieDecoded(c, cookieName); err == nil && strings.TrimSpace(raw) != "" {
 		subsiteID, domain, ok := parseSubsiteOriginCookieValue(raw, h.oauthBindCookieSecret())
 		if !ok || h == nil || h.subsiteService == nil {
 			return nil
@@ -198,8 +210,10 @@ func (h *AuthHandler) readValidatedOAuthSubsiteOrigin(c *gin.Context) *service.S
 		}
 		return tenant
 	}
-	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
-		return ctxTenant
+	if fallbackToContext {
+		if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
+			return ctxTenant
+		}
 	}
 	return nil
 }

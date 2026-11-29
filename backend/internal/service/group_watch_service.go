@@ -1199,7 +1199,12 @@ func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event
 			continue
 		}
 
-		subEvent, subStatusURL, shouldDeliver := s.customizeEventForSubsiteSubscriber(ctx, sub.UserID, event, statusURL)
+		subEvent, subStatusURL, shouldDeliver, customizeErr := s.customizeEventForSubsiteSubscriber(ctx, sub.UserID, event, statusURL)
+		if customizeErr != nil {
+			logger.LegacyPrintf("service.group_watch", "[GroupWatch] subsite lookup failed user=%d group=%d: %v", sub.UserID, event.GroupID, customizeErr)
+			hadRetryableErr.Store(true)
+			continue
+		}
 		if !shouldDeliver {
 			continue
 		}
@@ -1268,14 +1273,19 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 	userID int64,
 	event groupWatchDispatchEvent,
 	statusURL string,
-) (groupWatchDispatchEvent, string, bool) {
+) (groupWatchDispatchEvent, string, bool, error) {
 	subsiteSvc := s.resolveSubsiteService()
 	if subsiteSvc == nil || userID <= 0 {
-		return event, statusURL, true
+		return event, statusURL, true, nil
 	}
 	subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
-	if err != nil || subsiteID == nil || *subsiteID <= 0 {
-		return event, statusURL, true
+	if err != nil {
+		// Fail closed so transient lookup errors never persist or deliver unfiltered
+		// platform wholesale pricing to subsite subscribers; caller defers for retry.
+		return event, statusURL, false, err
+	}
+	if subsiteID == nil || *subsiteID <= 0 {
+		return event, statusURL, true, nil
 	}
 
 	userStatusURL := statusURL
@@ -1320,7 +1330,7 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 			filtered = append(filtered, ch)
 		}
 		if len(filtered) == 0 {
-			return cloned, userStatusURL, false
+			return cloned, userStatusURL, false, nil
 		}
 		summaries := make([]string, 0, len(filtered))
 		fields := make([]string, 0, len(filtered))
@@ -1345,7 +1355,7 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 		if cloned.EmailVariables != nil {
 			cloned.EmailVariables["price_change_summary"] = summaryText
 		}
-		return cloned, userStatusURL, true
+		return cloned, userStatusURL, true, nil
 	}
 
 	// Overlay subsite display name in status transition alerts.
@@ -1354,7 +1364,7 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 		cloned.Content = strings.ReplaceAll(event.Content, event.GroupName, displayName)
 		cloned.BarkBody = strings.ReplaceAll(event.BarkBody, event.GroupName, displayName)
 	}
-	return cloned, userStatusURL, true
+	return cloned, userStatusURL, true, nil
 }
 
 // collectGroupWatchEmailRecipients returns the deduplicated list of email

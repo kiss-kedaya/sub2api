@@ -434,6 +434,11 @@ type subsiteBatchGroupRepository interface {
 	BatchUpdateGroupSubsiteDistribution(ctx context.Context, items []SubsiteDistributableGroupBatchUpdateItem) error
 }
 
+type subsiteDistributionRevokeRepository interface {
+	UpdateGroupSubsiteDistributionWithRevoke(ctx context.Context, groupID int64, distributable bool, minRateMultiplier *float64) ([]int64, error)
+	BatchUpdateGroupSubsiteDistributionWithRevoke(ctx context.Context, items []SubsiteDistributableGroupBatchUpdateItem) ([]int64, error)
+}
+
 func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *Subsite, groupID int64, input SubsiteOwnerGroupUpdateInput) (*SubsiteOwnerGroupView, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
@@ -1671,17 +1676,20 @@ func (s *SubsiteConsoleService) AdminUpdateDistributableGroup(ctx context.Contex
 	if minRateMultiplier != nil && (math.IsNaN(*minRateMultiplier) || math.IsInf(*minRateMultiplier, 0) || *minRateMultiplier <= 0 || *minRateMultiplier > SubsiteMaxRateMultiplier) {
 		return nil, infraerrors.BadRequest("INVALID_MIN_RATE", "subsite_min_rate_multiplier must be positive and within allowed bounds")
 	}
-	// N-10: Reject subscription-type groups from subsite distribution.
+	// N-10: Reject enabling distribution on subscription-type groups, while allowing
+	// distributable=false so admins can clean up any previously marked subscription groups.
 	preGroups, preErr := repo.ListAllGroupsForSubsiteAdmin(ctx)
 	if preErr != nil {
 		return nil, preErr
 	}
+	var matchedGroup SubsiteDistributableGroup
 	foundGroup := false
 	for _, g := range preGroups {
 		if g.ID == groupID {
-			if strings.EqualFold(strings.TrimSpace(g.SubscriptionType), SubscriptionTypeSubscription) {
+			if distributable && strings.EqualFold(strings.TrimSpace(g.SubscriptionType), SubscriptionTypeSubscription) {
 				return nil, infraerrors.BadRequest("SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE", "subscription groups cannot be distributed to subsites")
 			}
+			matchedGroup = g
 			foundGroup = true
 			break
 		}
@@ -1689,13 +1697,23 @@ func (s *SubsiteConsoleService) AdminUpdateDistributableGroup(ctx context.Contex
 	if !foundGroup {
 		return nil, ErrGroupNotFound
 	}
-	if err := repo.UpdateGroupSubsiteDistribution(ctx, groupID, distributable, minRateMultiplier); err != nil {
+	var revokedUserIDs []int64
+	if revokeRepo, ok := repo.(subsiteDistributionRevokeRepository); ok {
+		var err error
+		revokedUserIDs, err = revokeRepo.UpdateGroupSubsiteDistributionWithRevoke(ctx, groupID, distributable, minRateMultiplier)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := repo.UpdateGroupSubsiteDistribution(ctx, groupID, distributable, minRateMultiplier); err != nil {
 		return nil, err
 	}
 	s.subsiteService.InvalidateCaches(ctx)
-	// N-4: Invalidate cached APIKey group snapshots for this group immediately.
+	// N-4: Invalidate cached APIKey group snapshots for this group and any revoked users immediately.
 	if s.authCache != nil {
 		s.authCache.InvalidateAuthCacheByGroupID(ctx, groupID)
+		for _, uid := range revokedUserIDs {
+			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
+		}
 	}
 	all, err := repo.ListAllGroupsForSubsiteAdmin(ctx)
 	if err != nil {
@@ -1705,6 +1723,14 @@ func (s *SubsiteConsoleService) AdminUpdateDistributableGroup(ctx context.Contex
 		if all[i].ID == groupID {
 			return &all[i], nil
 		}
+	}
+	// If a previously distributable subscription group was just disabled for cleanup,
+	// ListAllGroupsForSubsiteAdmin intentionally hides it; return its updated state.
+	if !distributable && strings.EqualFold(strings.TrimSpace(matchedGroup.SubscriptionType), SubscriptionTypeSubscription) {
+		matchedGroup.SubsiteDistributable = false
+		matchedGroup.SubsiteMinRateMultiplier = minRateMultiplier
+		matchedGroup.FloorRateMultiplier = ComputeSubsiteFloorRate(matchedGroup.RateMultiplier, minRateMultiplier)
+		return &matchedGroup, nil
 	}
 	return nil, ErrGroupNotFound
 }
@@ -1743,7 +1769,7 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 		if !ok {
 			return nil, ErrGroupNotFound
 		}
-		if strings.EqualFold(strings.TrimSpace(g.SubscriptionType), SubscriptionTypeSubscription) {
+		if item.SubsiteDistributable && strings.EqualFold(strings.TrimSpace(g.SubscriptionType), SubscriptionTypeSubscription) {
 			return nil, infraerrors.BadRequest("SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE", "subscription groups cannot be distributed to subsites")
 		}
 		if item.SubsiteMinRateMultiplier != nil &&
@@ -1752,7 +1778,13 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 		}
 	}
 
-	if batchRepo, ok := repo.(subsiteBatchGroupRepository); ok {
+	var revokedUserIDs []int64
+	if revokeRepo, ok := repo.(subsiteDistributionRevokeRepository); ok {
+		revokedUserIDs, err = revokeRepo.BatchUpdateGroupSubsiteDistributionWithRevoke(ctx, items)
+		if err != nil {
+			return nil, err
+		}
+	} else if batchRepo, ok := repo.(subsiteBatchGroupRepository); ok {
 		if err := batchRepo.BatchUpdateGroupSubsiteDistribution(ctx, items); err != nil {
 			return nil, err
 		}
@@ -1764,10 +1796,13 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 		}
 	}
 	s.subsiteService.InvalidateCaches(ctx)
-	// N-4: Invalidate cached APIKey group snapshots for all mutated groups.
+	// N-4: Invalidate cached APIKey group snapshots for all mutated groups and revoked users.
 	if s.authCache != nil {
 		for _, item := range items {
 			s.authCache.InvalidateAuthCacheByGroupID(ctx, item.GroupID)
+		}
+		for _, uid := range revokedUserIDs {
+			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
 		}
 	}
 	return repo.ListAllGroupsForSubsiteAdmin(ctx)

@@ -64,7 +64,7 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesMessagesDispatchModelConfig_S
 
 	key := &service.APIKey{
 		UserID:  user.ID,
-		Key:     "sk-getbykey-auth-dispatch-unit",
+		Key:     "test-getbykey-auth-dispatch-unit",
 		Name:    "Dispatch Key Unit",
 		GroupID: &group.ID,
 		Status:  service.StatusActive,
@@ -76,4 +76,49 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesMessagesDispatchModelConfig_S
 	require.Equal(t, key.Name, got.Name)
 	require.NotNil(t, got.Group)
 	require.Equal(t, group.MessagesDispatchModelConfig, got.Group.MessagesDispatchModelConfig)
+}
+
+func TestAPIKeyRepository_GetByKeyForAuth_PreservesSubsiteAttributionAndDistribution_SQLite(t *testing.T) {
+	repo, client := newAPIKeyRepoSQLite(t)
+	ctx := context.Background()
+	subsiteID := int64(42)
+	u, err := client.User.Create().
+		SetEmail("getbykey-auth-subsite-unit@test.com").
+		SetPasswordHash("hash").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		SetConcurrency(5).
+		SetSubsiteID(subsiteID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	group, err := client.Group.Create().
+		SetName("g-auth-subsite-unit").
+		SetPlatform(service.PlatformOpenAI).
+		SetStatus(service.StatusActive).
+		SetSubscriptionType(service.SubscriptionTypeStandard).
+		SetRateMultiplier(1.0).
+		SetSubsiteDistributable(true).
+		SetSubsiteMinRateMultiplier(1.5).
+		Save(ctx)
+	require.NoError(t, err)
+
+	key := &service.APIKey{
+		UserID:  u.ID,
+		Key:     "test-key-auth-subsite-proj",
+		Name:    "Subsite Auth Key",
+		GroupID: &group.ID,
+		Status:  service.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, key))
+
+	got, err := repo.GetByKeyForAuth(ctx, key.Key)
+	require.NoError(t, err)
+	require.NotNil(t, got.User)
+	require.NotNil(t, got.User.SubsiteID, "GetByKeyForAuth must project user.FieldSubsiteID")
+	require.Equal(t, subsiteID, *got.User.SubsiteID)
+	require.NotNil(t, got.Group)
+	require.True(t, got.Group.SubsiteDistributable)
+	require.NotNil(t, got.Group.SubsiteMinRateMultiplier)
+	require.InDelta(t, 1.5, *got.Group.SubsiteMinRateMultiplier, 1e-9)
 }
