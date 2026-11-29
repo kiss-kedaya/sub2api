@@ -1940,7 +1940,8 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 		changed = true
 	}
 	// Only remove the input-item field, never same-named user content.
-	if !bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough")) {
+	if !bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough")) &&
+		!bytes.Contains(normalized, []byte(`\u`)) {
 		return normalized, changed, nil
 	}
 	input := gjson.Get(jsonView(normalized), "input")

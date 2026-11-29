@@ -262,7 +262,7 @@ func WriteOpenAIStreamSSEHeartbeat(c *gin.Context, payload []byte) (written int,
 
 // Stop 停止心跳；幂等，可与写回路径并发调用。
 func (k *openAICompactSSEKeepalive) Stop() {
-	if k.stoppedAtomic.Load() {
+	if k == nil || k.stoppedAtomic.Load() {
 		return
 	}
 	k.mu.Lock()

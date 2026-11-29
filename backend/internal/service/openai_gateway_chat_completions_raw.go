@@ -500,6 +500,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		writeBuf = append(writeBuf[:0], line...)
 		writeBuf = append(writeBuf, '\n')
 		_, err := c.Writer.Write(writeBuf)
+		if cap(writeBuf) > 64*1024 {
+			writeBuf = nil
+		}
 		return err
 	}
 
@@ -572,8 +575,11 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 						MarkResponseCommitted(c)
 						writeBuf = append(writeBuf[:0], lineView...)
 						writeBuf = append(writeBuf, '\n', '\n')
-						_, _ = c.Writer.Write(writeBuf)
-						if directOutcomeEnabled {
+						written, _ := c.Writer.Write(writeBuf)
+						if cap(writeBuf) > 64*1024 {
+							writeBuf = nil
+						}
+						if directOutcomeEnabled && written > 0 {
 							directSawFailed = true
 							directExpectsTerminal = true
 						}

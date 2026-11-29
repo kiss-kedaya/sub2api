@@ -382,10 +382,13 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	// release payload once downstream output commits past all fallback paths.
 	reqBody = nil
 	rawBody = nil
+	usage := &OpenAIUsage{}
 	estimatedInputTokens := 0
 	hasEstimatedInputTokens := false
 	wsReleaseCtx, releaseWSBody := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
-		if !hasEstimatedInputTokens && len(payload) > 0 {
+		if !hasEstimatedInputTokens && len(payload) > 0 &&
+			usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
+			usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
 			estimatedInputTokens, _ = estimateIncompleteResponsesInput(payload)
 			hasEstimatedInputTokens = true
 		}
@@ -395,7 +398,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	})
 	defer releaseWSBody()
 
-	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
 	// 内置检索按次计费（issue #491）：WebSocket Responses 通道同样是 Codex/GPT
 	// 家族主要出流路径，必须与 SSE 通道同一口径统计。
