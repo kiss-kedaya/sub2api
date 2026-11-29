@@ -1849,9 +1849,14 @@ export function createMockApi(now = new Date()) {
           return { ...summarize(rows), total_account_cost: rows.reduce((sum, row) => sum + (row.account_stats_cost ?? row.total_cost), 0), endpoints, upstream_endpoints: [], endpoint_paths: [] }
         }
         if (path === '/api/v1/admin/usage/search-users') {
-          const keyword = query.get('q')?.toLowerCase() ?? ''
-          return data.adminUsers.filter(user => !keyword || user.email.toLowerCase().includes(keyword)).slice(0, 30)
-            .map(user => ({ id: user.id, email: user.email, deleted: Boolean(user.deleted_at) }))
+          const keyword = (query.get('q') ?? '').trim().toLowerCase()
+          return data.adminUsers.filter(user =>
+            !keyword ||
+            user.email.toLowerCase().includes(keyword) ||
+            (user.username || '').toLowerCase().includes(keyword) ||
+            String(user.id) === keyword
+          ).slice(0, 30)
+            .map(user => ({ id: user.id, email: user.email, username: user.username || '', deleted: Boolean(user.deleted_at) }))
         }
         if (path === '/api/v1/admin/usage/search-api-keys') {
           const exactId = query.get('api_key_id') ? Number(query.get('api_key_id')) : null

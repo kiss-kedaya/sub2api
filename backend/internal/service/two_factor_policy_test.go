@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,6 +50,38 @@ func (r *factorPolicySettingRepo) GetValue(_ context.Context, key string) (strin
 	return "", ErrSettingNotFound
 }
 
+func newFactorPolicyTestWebAuthnConfig() *config.Config {
+	return &config.Config{
+		WebAuthn: config.WebAuthnConfig{
+			Enabled:       true,
+			RPDisplayName: "Sub2API",
+			RPID:          "example.com",
+			RPOrigins:     []string{"https://example.com"},
+		},
+	}
+}
+
+func newFactorPolicyServiceWithConfig(
+	user *User,
+	userErr error,
+	records []PasskeyCredentialRecord,
+	passkeyErr error,
+	settings map[string]string,
+	cfg *config.Config,
+) *TotpService {
+	repo := &factorPolicyUserRepo{user: user, err: userErr}
+	var passkeys PasskeyRepository
+	if passkeyErr != nil || records != nil {
+		passkeys = &factorPolicyPasskeyRepo{records: records, err: passkeyErr}
+	}
+	settingSvc := NewSettingService(&factorPolicySettingRepo{values: settings}, cfg)
+	svc := NewTotpService(repo, nil, newTwoFactorGrantTestCache(), settingSvc, nil, nil)
+	if passkeys != nil {
+		svc.SetPasskeyRepository(passkeys)
+	}
+	return svc
+}
+
 func newFactorPolicyService(
 	user *User,
 	userErr error,
@@ -56,17 +89,7 @@ func newFactorPolicyService(
 	passkeyErr error,
 	settings map[string]string,
 ) *TotpService {
-	repo := &factorPolicyUserRepo{user: user, err: userErr}
-	var passkeys PasskeyRepository
-	if passkeyErr != nil || records != nil {
-		passkeys = &factorPolicyPasskeyRepo{records: records, err: passkeyErr}
-	}
-	settingSvc := NewSettingService(&factorPolicySettingRepo{values: settings}, nil)
-	svc := NewTotpService(repo, nil, newTwoFactorGrantTestCache(), settingSvc, nil, nil)
-	if passkeys != nil {
-		svc.SetPasskeyRepository(passkeys)
-	}
-	return svc
+	return newFactorPolicyServiceWithConfig(user, userErr, records, passkeyErr, settings, newFactorPolicyTestWebAuthnConfig())
 }
 
 // 因子矩阵：只绑 TOTP / 只绑 Passkey / 两者都绑 / 都没有。
@@ -262,5 +285,322 @@ func TestStepUpAnyOneRuleDoesNotRelaxLogin(t *testing.T) {
 		verified := []Factor{only}
 		require.NotEmpty(t, MissingFactors(login, verified), "登录只验证了 %s：还缺另一个因子，不得签发令牌", only)
 		require.Equal(t, verified, StepUpSatisfiedFactors(bound, verified), "step-up 验证其一即满足")
+	}
+}
+
+func TestStepUpFactorPolicyEnvironmentFallbackAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	both := &User{ID: 1, TotpEnabled: true}
+	passkeyOnly := &User{ID: 2, TotpEnabled: false}
+	records := []PasskeyCredentialRecord{{ID: 9, UserID: 1}}
+
+	t.Run("dual bound + passkey usable keeps both", func(t *testing.T) {
+		svc := newFactorPolicyService(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "true",
+		})
+		bound, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "https://example.com", both.ID)
+		require.NoError(t, err)
+		require.True(t, usable)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, bound)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, effective)
+	})
+
+	t.Run("dual bound + passkey disabled falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		bound, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, bound)
+		require.Equal(t, []Factor{FactorTOTP}, effective)
+	})
+
+	t.Run("dual bound + webauthn unconfigured falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, records, nil, nil, &config.Config{})
+		_, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorTOTP}, effective)
+	})
+
+	t.Run("dual bound + non-RP subsite domain falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyService(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "true",
+		})
+		subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+			ID:           10,
+			Status:       SubsiteStatusActive,
+			Domain:       "partner.custom.test",
+			DomainStatus: SubsiteDomainStatusActive,
+		})
+		_, effective, usable, err := svc.StepUpFactorPolicy(subCtx, "partner.custom.test", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorTOTP}, effective)
+	})
+
+	t.Run("dual bound + host outside RPID or Origin outside RPOrigins falls back to totp only", func(t *testing.T) {
+		svc := newFactorPolicyService(both, nil, records, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "true",
+		})
+		_, effHost, usableHost, err := svc.StepUpFactorPolicy(ctx, "other-domain.test", "", both.ID)
+		require.NoError(t, err)
+		require.False(t, usableHost)
+		require.Equal(t, []Factor{FactorTOTP}, effHost)
+
+		_, effOrigin, usableOrigin, err := svc.StepUpFactorPolicy(ctx, "example.com", "https://sub.example.com", both.ID)
+		require.NoError(t, err)
+		require.False(t, usableOrigin)
+		require.Equal(t, []Factor{FactorTOTP}, effOrigin)
+	})
+
+	t.Run("passkey only + passkey disabled stays passkey (fail-closed, never empty)", func(t *testing.T) {
+		pkRecords := []PasskeyCredentialRecord{{ID: 10, UserID: passkeyOnly.ID}}
+		svc := newFactorPolicyServiceWithConfig(passkeyOnly, nil, pkRecords, nil, map[string]string{
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		bound, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", passkeyOnly.ID)
+		require.NoError(t, err)
+		require.False(t, usable)
+		require.Equal(t, []Factor{FactorPasskey}, bound)
+		require.Equal(t, []Factor{FactorPasskey}, effective)
+	})
+
+	t.Run("settings DB error fails closed", func(t *testing.T) {
+		settingSvc := NewSettingService(&factorPolicySettingRepo{err: errors.New("db error")}, newFactorPolicyTestWebAuthnConfig())
+		svc := NewTotpService(&factorPolicyUserRepo{user: both}, nil, newTwoFactorGrantTestCache(), settingSvc, nil, nil)
+		svc.SetPasskeyRepository(&factorPolicyPasskeyRepo{records: records})
+		_, effective, usable, err := svc.StepUpFactorPolicy(ctx, "example.com", "", both.ID)
+		require.Error(t, err)
+		require.False(t, usable)
+		require.Nil(t, effective)
+	})
+}
+
+func TestLoginRequiredFactorsPasskeyDisabledFallbackAndBoundaries(t *testing.T) {
+	ctx := context.Background()
+	both := &User{ID: 1, Role: RoleUser, TotpEnabled: true}
+	admin := &User{ID: 2, Role: RoleAdmin, TotpEnabled: true}
+	passkeyOnly := &User{ID: 3, Role: RoleUser, TotpEnabled: false}
+	recordsBoth := []PasskeyCredentialRecord{{ID: 9, UserID: 1}}
+	recordsAdmin := []PasskeyCredentialRecord{{ID: 10, UserID: 2}}
+	recordsPKOnly := []PasskeyCredentialRecord{{ID: 11, UserID: 3}}
+
+	t.Run("dual bound + passkey disabled globally + login totp enabled falls back to totp", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, recordsBoth, nil, map[string]string{
+			SettingKeyTotpEnabled:    "true",
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		factors, err := svc.LoginRequiredFactors(ctx, both)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorTOTP}, factors)
+	})
+
+	t.Run("dual bound + passkey disabled globally + login totp disabled keeps passkey (fail-closed)", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(both, nil, recordsBoth, nil, map[string]string{
+			SettingKeyTotpEnabled:    "false",
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		factors, err := svc.LoginRequiredFactors(ctx, both)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorPasskey}, factors)
+	})
+
+	t.Run("passkey only + passkey disabled globally stays passkey (fail-closed)", func(t *testing.T) {
+		svc := newFactorPolicyServiceWithConfig(passkeyOnly, nil, recordsPKOnly, nil, map[string]string{
+			SettingKeyTotpEnabled:    "true",
+			SettingKeyPasskeyEnabled: "false",
+		}, newFactorPolicyTestWebAuthnConfig())
+		factors, err := svc.LoginRequiredFactors(ctx, passkeyOnly)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorPasskey}, factors)
+	})
+
+	t.Run("platform admin on untrusted subsite domain with passkey globally enabled does NOT downgrade", func(t *testing.T) {
+		svc := newFactorPolicyService(admin, nil, recordsAdmin, nil, map[string]string{
+			SettingKeyTotpEnabled:    "true",
+			SettingKeyPasskeyEnabled: "true",
+		})
+		subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+			ID:           77,
+			Status:       SubsiteStatusActive,
+			Domain:       "untrusted.subsite.test",
+			DomainStatus: SubsiteDomainStatusActive,
+		})
+		factors, err := svc.LoginRequiredFactors(subCtx, admin)
+		require.NoError(t, err)
+		require.Equal(t, []Factor{FactorTOTP, FactorPasskey}, factors)
+	})
+}
+
+func TestPasskeyUsableForRequest_OriginlessPortAndHostValidation(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name      string
+		rpID      string
+		rpOrigins []string
+		host      string
+		origin    string
+		subDomain string
+		want      bool
+	}{
+		{
+			name:      "https default origin without explicit port allows bare host",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com"},
+			host:      "example.com",
+			want:      true,
+		},
+		{
+			name:      "https default origin without explicit port allows explicit 443",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com"},
+			host:      "example.com:443",
+			want:      true,
+		},
+		{
+			name:      "https explicit 443 origin allows bare host",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:443"},
+			host:      "example.com",
+			want:      true,
+		},
+		{
+			name:      "https default origin rejects non-default host port 8443 on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com"},
+			host:      "example.com:8443",
+			want:      false,
+		},
+		{
+			name:      "https non-default origin 8443 rejects bare host (implicit 443) on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:8443"},
+			host:      "example.com",
+			want:      false,
+		},
+		{
+			name:      "https non-default origin 8443 rejects explicit 443 on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:8443"},
+			host:      "example.com:443",
+			want:      false,
+		},
+		{
+			name:      "https non-default origin 8443 allows matching host port 8443 on originless GET",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://example.com:8443"},
+			host:      "example.com:8443",
+			want:      true,
+		},
+		{
+			name:      "https non-default origin 8443 with subsite domain (no port in DB) still works when Host matches 8443",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://sub.example.com:8443"},
+			host:      "sub.example.com:8443",
+			subDomain: "sub.example.com",
+			want:      true,
+		},
+		{
+			name:      "https non-default origin 8443 with subsite domain rejects bare Host 443",
+			rpID:      "example.com",
+			rpOrigins: []string{"https://sub.example.com:8443"},
+			host:      "sub.example.com",
+			subDomain: "sub.example.com",
+			want:      false,
+		},
+		{
+			name:      "localhost http dev port 4317 allows matching host port",
+			rpID:      "localhost",
+			rpOrigins: []string{"http://localhost:4317"},
+			host:      "localhost:4317",
+			want:      true,
+		},
+		{
+			name:      "localhost http dev port 4317 rejects bare localhost",
+			rpID:      "localhost",
+			rpOrigins: []string{"http://localhost:4317"},
+			host:      "localhost",
+			want:      false,
+		},
+		{
+			name:      "ipv4 http dev port 4317 allows matching host port",
+			rpID:      "127.0.0.1",
+			rpOrigins: []string{"http://127.0.0.1:4317"},
+			host:      "127.0.0.1:4317",
+			want:      true,
+		},
+		{
+			name:      "ipv6 http dev port 4317 allows matching bracketed host port",
+			rpID:      "::1",
+			rpOrigins: []string{"http://[::1]:4317"},
+			host:      "[::1]:4317",
+			want:      true,
+		},
+		{
+			name:      "ipv6 http dev port 4317 rejects bracketed ipv6 without port",
+			rpID:      "::1",
+			rpOrigins: []string{"http://[::1]:4317"},
+			host:      "[::1]",
+			want:      false,
+		},
+		{
+			name:      "ipv6 https default origin allows bare bracketed and unbracketed ipv6",
+			rpID:      "::1",
+			rpOrigins: []string{"https://[::1]"},
+			host:      "[::1]",
+			want:      true,
+		},
+		{
+			name:      "RPOrigins empty (RPID-only) allows subdomain and custom port",
+			rpID:      "example.com",
+			rpOrigins: nil,
+			host:      "app.example.com:8443",
+			want:      true,
+		},
+		{
+			name:      "RPOrigins empty still rejects non-matching RPID",
+			rpID:      "example.com",
+			rpOrigins: nil,
+			host:      "evil.test:8443",
+			want:      false,
+		},
+		{
+			name:      "malformed non-numeric port in Host fails closed",
+			rpID:      "example.com",
+			rpOrigins: nil,
+			host:      "example.com:notaport",
+			want:      false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				WebAuthn: config.WebAuthnConfig{
+					Enabled:       true,
+					RPDisplayName: "Sub2API",
+					RPID:          tc.rpID,
+					RPOrigins:     tc.rpOrigins,
+				},
+			}
+			settingSvc := NewSettingService(&factorPolicySettingRepo{
+				values: map[string]string{SettingKeyPasskeyEnabled: "true"},
+			}, cfg)
+			runCtx := ctx
+			if tc.subDomain != "" {
+				runCtx = WithSubsiteTenant(ctx, &SubsiteTenant{
+					ID:           101,
+					Status:       SubsiteStatusActive,
+					Domain:       tc.subDomain,
+					DomainStatus: SubsiteDomainStatusActive,
+				})
+			}
+			usable, err := settingSvc.PasskeyUsableForRequest(runCtx, tc.host, tc.origin)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, usable)
+		})
 	}
 }

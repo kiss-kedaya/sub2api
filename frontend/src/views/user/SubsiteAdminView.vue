@@ -964,7 +964,12 @@
                 </template>
 
                 <template #cell-dnsRecord="{ row }">
-                  <div class="max-w-44 space-y-2 whitespace-normal break-words text-xs">
+                  <div
+                    :class="[
+                      'space-y-2 whitespace-normal break-words text-xs',
+                      isDomainDnsExpanded(row.id) ? 'w-full min-w-[290px] sm:min-w-[340px] max-w-[420px]' : 'max-w-48',
+                    ]"
+                  >
                     <div class="flex items-center gap-1.5">
                       <UButton
                         size="xs"
@@ -987,61 +992,107 @@
 
                     <div
                       v-if="isDomainDnsExpanded(row.id)"
-                      class="space-y-1.5 rounded-lg border border-default bg-muted/30 p-2.5"
+                      class="divide-y divide-default/80 overflow-hidden rounded-xl border border-default bg-elevated/40"
                       :data-testid="`domain-dns-details-${row.id}`"
                     >
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <UBadge color="neutral" variant="subtle" size="xs">TXT</UBadge>
-                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
-                          {{ formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode) }}
-                        </code>
-                        <UButton
-                          size="xs"
-                          color="neutral"
-                          variant="ghost"
-                          square
-                          :icon="copiedFieldKey === `row-txt-host-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
-                          :class="copiedFieldKey === `row-txt-host-${row.id}` ? 'text-success' : ''"
-                          :aria-label="t('common.copy')"
-                          @click="copyDnsField(`row-txt-host-${row.id}`, formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode))"
-                        />
-                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
-                          {{ row.verify_token }}
-                        </code>
-                        <UButton
-                          size="xs"
-                          color="neutral"
-                          variant="ghost"
-                          square
-                          :icon="copiedFieldKey === `row-txt-val-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
-                          :class="copiedFieldKey === `row-txt-val-${row.id}` ? 'text-success' : ''"
-                          :aria-label="t('common.copy')"
-                          @click="copyDnsField(`row-txt-val-${row.id}`, row.verify_token)"
-                        />
+                      <!-- TXT Record Block -->
+                      <div class="space-y-2 p-3">
+                        <div class="flex items-center justify-between gap-2">
+                          <UBadge color="neutral" variant="subtle" size="xs">TXT</UBadge>
+                          <span class="text-[11px] text-muted">{{ t('subsiteAdmin.domains.tableHeaders.name') }} / {{ t('subsiteAdmin.domains.tableHeaders.value') }}</span>
+                        </div>
+                        <div class="space-y-1.5">
+                          <div class="flex items-center justify-between gap-2 rounded-lg border border-default/70 bg-default px-2.5 py-1.5">
+                            <code
+                              class="min-w-0 flex-1 select-all truncate font-mono text-[11px] text-highlighted"
+                              :title="formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode)"
+                            >
+                              {{ formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode) }}
+                            </code>
+                            <UButton
+                              size="xs"
+                              color="neutral"
+                              variant="ghost"
+                              square
+                              class="shrink-0"
+                              :icon="copiedFieldKey === `row-txt-host-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                              :class="copiedFieldKey === `row-txt-host-${row.id}` ? 'text-success' : ''"
+                              :aria-label="t('common.copy')"
+                              @click="copyDnsField(`row-txt-host-${row.id}`, formatSubsiteDnsHost(txtRecordFqdn(row), dnsHostMode))"
+                            />
+                          </div>
+                          <div class="flex items-center justify-between gap-2 rounded-lg border border-default/70 bg-default px-2.5 py-1.5">
+                            <code
+                              class="min-w-0 flex-1 select-all break-all font-mono text-[11px] text-highlighted"
+                              :title="row.verify_token"
+                            >
+                              {{ row.verify_token }}
+                            </code>
+                            <UButton
+                              size="xs"
+                              color="neutral"
+                              variant="ghost"
+                              square
+                              class="shrink-0"
+                              :icon="copiedFieldKey === `row-txt-val-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                              :class="copiedFieldKey === `row-txt-val-${row.id}` ? 'text-success' : ''"
+                              :aria-label="t('common.copy')"
+                              @click="copyDnsField(`row-txt-val-${row.id}`, row.verify_token)"
+                            />
+                          </div>
+                        </div>
                       </div>
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <UBadge color="primary" variant="subtle" size="xs">CNAME</UBadge>
-                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
-                          {{ formatSubsiteDnsHost(row.domain, dnsHostMode) }}
-                        </code>
-                        <span class="text-muted">→</span>
-                        <code class="rounded bg-default px-1.5 py-0.5 font-mono text-default wrap-anywhere">
-                          {{ effectiveWizardCnameTarget(row) || t('subsiteAdmin.domains.cnamePending') }}
-                        </code>
-                        <UButton
-                          v-if="effectiveWizardCnameTarget(row)"
-                          size="xs"
-                          color="neutral"
-                          variant="ghost"
-                          square
-                          :icon="copiedFieldKey === `row-cname-val-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
-                          :class="copiedFieldKey === `row-cname-val-${row.id}` ? 'text-success' : ''"
-                          :aria-label="t('common.copy')"
-                          @click="copyDnsField(`row-cname-val-${row.id}`, effectiveWizardCnameTarget(row))"
-                        />
-                        <UBadge color="warning" variant="subtle" size="xs">
-                          {{ t('subsiteAdmin.domains.proxyOffBadge') }}
-                        </UBadge>
+
+                      <!-- CNAME Record Block -->
+                      <div class="space-y-2 p-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <UBadge color="primary" variant="subtle" size="xs">CNAME</UBadge>
+                          <UBadge color="warning" variant="subtle" size="xs">
+                            {{ t('subsiteAdmin.domains.proxyOffBadge') }}
+                          </UBadge>
+                        </div>
+                        <div class="space-y-1.5">
+                          <div class="flex items-center justify-between gap-2 rounded-lg border border-default/70 bg-default px-2.5 py-1.5">
+                            <code
+                              class="min-w-0 flex-1 select-all truncate font-mono text-[11px] text-highlighted"
+                              :title="formatSubsiteDnsHost(row.domain, dnsHostMode)"
+                            >
+                              {{ formatSubsiteDnsHost(row.domain, dnsHostMode) }}
+                            </code>
+                            <UButton
+                              size="xs"
+                              color="neutral"
+                              variant="ghost"
+                              square
+                              class="shrink-0"
+                              :icon="copiedFieldKey === `row-cname-host-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                              :class="copiedFieldKey === `row-cname-host-${row.id}` ? 'text-success' : ''"
+                              :aria-label="t('common.copy')"
+                              @click="copyDnsField(`row-cname-host-${row.id}`, formatSubsiteDnsHost(row.domain, dnsHostMode))"
+                            />
+                          </div>
+                          <div class="flex items-center justify-between gap-2 rounded-lg border border-default/70 bg-default px-2.5 py-1.5">
+                            <span class="shrink-0 font-mono text-[11px] text-muted">→</span>
+                            <code
+                              class="min-w-0 flex-1 select-all truncate font-mono text-[11px] text-highlighted"
+                              :title="effectiveWizardCnameTarget(row) || t('subsiteAdmin.domains.cnamePending')"
+                            >
+                              {{ effectiveWizardCnameTarget(row) || t('subsiteAdmin.domains.cnamePending') }}
+                            </code>
+                            <UButton
+                              v-if="effectiveWizardCnameTarget(row)"
+                              size="xs"
+                              color="neutral"
+                              variant="ghost"
+                              square
+                              class="shrink-0"
+                              :icon="copiedFieldKey === `row-cname-val-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                              :class="copiedFieldKey === `row-cname-val-${row.id}` ? 'text-success' : ''"
+                              :aria-label="t('common.copy')"
+                              @click="copyDnsField(`row-cname-val-${row.id}`, effectiveWizardCnameTarget(row))"
+                            />
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>

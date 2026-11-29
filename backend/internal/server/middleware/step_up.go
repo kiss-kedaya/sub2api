@@ -45,6 +45,10 @@ type stepUpFactorReader interface {
 	RequiredFactors(ctx context.Context, userID int64) ([]service.Factor, error)
 }
 
+type stepUpRequestFactorReader interface {
+	StepUpRequiredFactors(ctx context.Context, host, origin string, userID int64) ([]service.Factor, error)
+}
+
 // stepUpUserReader 抽象用户读取能力（检查 TOTP 是否启用）。
 type stepUpUserReader interface {
 	GetByID(ctx context.Context, id int64) (*service.User, error)
@@ -334,6 +338,14 @@ func abortStepUpRequired(c *gin.Context, bound []service.Factor, message string)
 // requiredStepUpFactors 读取用户已绑定的因子（step-up 任选其一满足，见 service.StepUpSatisfiedFactors）。
 // 读取失败返回错误（调用方 fail-closed）。
 func requiredStepUpFactors(c *gin.Context, grantChecker stepUpGrantChecker, user *service.User) ([]service.Factor, error) {
+	if reader, ok := grantChecker.(stepUpRequestFactorReader); ok {
+		var host, origin string
+		if c != nil && c.Request != nil {
+			host = c.Request.Host
+			origin = c.GetHeader("Origin")
+		}
+		return reader.StepUpRequiredFactors(c.Request.Context(), host, origin, user.ID)
+	}
 	if reader, ok := grantChecker.(stepUpFactorReader); ok {
 		return reader.RequiredFactors(c.Request.Context(), user.ID)
 	}

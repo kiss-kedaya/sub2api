@@ -45,7 +45,9 @@ func newAnyFactorGate(t *testing.T, totpBound, passkeyBound bool, passkeyErr err
 }
 
 func (g *anyFactorGate) request() (*gin.Context, *httptest.ResponseRecorder) {
-	return newPasskeyAuthenticatedContext(g.user.ID, http.MethodPost, "/api/v1/users/me/password", `{}`, nil)
+	c, rec := newPasskeyAuthenticatedContext(g.user.ID, http.MethodPost, "/api/v1/users/me/password", `{}`, nil)
+	c.Request.Host = "example.com"
+	return c, rec
 }
 
 // grantToken 为 userID 的 factor 因子签发一枚 5 分钟凭证（绑定 c 这次请求的 IP/UA），返回 Cookie 值。
@@ -219,6 +221,66 @@ func TestPasskeyDeleteWithBothFactorsBoundAcceptsEitherFactorGrant(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestPasswordVerificationGatePasskeyUnavailableFallbackAndFailClosed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("dual bound + passkey disabled emits totp only and accepts totp grant", func(t *testing.T) {
+		user, _, encryptor := newTwoFactorGrantTestUser(t, 8, "correct-password", true)
+		userRepo := &twoFactorGrantUserRepo{user: user}
+		cache := newTwoFactorGrantCacheStub()
+		settings := newTwoFactorGrantTestSettings(map[string]string{
+			service.SettingKeyTotpEnabled:    "true",
+			service.SettingKeyPasskeyEnabled: "false",
+		})
+		totpSvc := service.NewTotpService(userRepo, encryptor, cache, settings, nil, nil)
+		totpSvc.SetPasskeyRepository(&factorLoginPasskeyRepo{
+			records: []service.PasskeyCredentialRecord{{ID: 1, UserID: user.ID}},
+		})
+		gate := &anyFactorGate{totp: totpSvc, user: user, cache: cache}
+
+		c, rec := gate.request()
+		require.False(t, requirePasswordVerificationGrant(c, gate.totp, gate.user))
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		var body struct {
+			Reason   string            `json:"reason"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.Equal(t, "STEP_UP_REQUIRED", body.Reason)
+		require.Equal(t, "totp", body.Metadata["factors"])
+
+		c2, rec2 := gate.request()
+		presentGrant(c2, service.FactorTOTP, gate.grantToken(t, c2, user.ID, service.FactorTOTP))
+		require.True(t, requirePasswordVerificationGrant(c2, gate.totp, gate.user), rec2.Body.String())
+	})
+
+	t.Run("passkey only + passkey disabled keeps passkey (fail-closed)", func(t *testing.T) {
+		user, _, encryptor := newTwoFactorGrantTestUser(t, 9, "correct-password", false)
+		userRepo := &twoFactorGrantUserRepo{user: user}
+		cache := newTwoFactorGrantCacheStub()
+		settings := newTwoFactorGrantTestSettings(map[string]string{
+			service.SettingKeyTotpEnabled:    "true",
+			service.SettingKeyPasskeyEnabled: "false",
+		})
+		totpSvc := service.NewTotpService(userRepo, encryptor, cache, settings, nil, nil)
+		totpSvc.SetPasskeyRepository(&factorLoginPasskeyRepo{
+			records: []service.PasskeyCredentialRecord{{ID: 2, UserID: user.ID}},
+		})
+		gate := &anyFactorGate{totp: totpSvc, user: user, cache: cache}
+
+		c, rec := gate.request()
+		require.False(t, requirePasswordVerificationGrant(c, gate.totp, gate.user))
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		var body struct {
+			Reason   string            `json:"reason"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.Equal(t, "STEP_UP_REQUIRED", body.Reason)
+		require.Equal(t, "passkey", body.Metadata["factors"])
+	})
 }
 
 func factorPtr(factor service.Factor) *service.Factor { return &factor }

@@ -295,25 +295,35 @@ func TestLogin2FAPasskeyFinishRejectsSessionWithoutPasskeyFactor(t *testing.T) {
 // step-up 任选其一即可；单因子/无因子账号取值也是 any（规则一致，只是选项只有一个或没有）。
 func TestTwoFactorPolicyEndpointMatrix(t *testing.T) {
 	cases := []struct {
-		name     string
-		totp     bool
-		passkey  bool
-		required []string
+		name           string
+		totp           bool
+		passkey        bool
+		passkeySetting string
+		subsiteDomain  string
+		required       []string
+		passkeyEnabled bool
 	}{
-		{name: "none", required: []string{}},
-		{name: "totp only", totp: true, required: []string{"totp"}},
-		{name: "passkey only", passkey: true, required: []string{"passkey"}},
-		{name: "both", totp: true, passkey: true, required: []string{"totp", "passkey"}},
+		{name: "none", required: []string{}, passkeyEnabled: true},
+		{name: "totp only", totp: true, required: []string{"totp"}, passkeyEnabled: true},
+		{name: "passkey only", passkey: true, required: []string{"passkey"}, passkeyEnabled: true},
+		{name: "both", totp: true, passkey: true, required: []string{"totp", "passkey"}, passkeyEnabled: true},
+		{name: "both + passkey disabled falls back to totp", totp: true, passkey: true, passkeySetting: "false", required: []string{"totp"}, passkeyEnabled: false},
+		{name: "both + non-RP subsite domain falls back to totp", totp: true, passkey: true, subsiteDomain: "partner.custom.test", required: []string{"totp"}, passkeyEnabled: false},
+		{name: "passkey only + passkey disabled stays passkey (fail-closed)", passkey: true, passkeySetting: "false", required: []string{"passkey"}, passkeyEnabled: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			user, _, encryptor := newTwoFactorGrantTestUser(t, 21, "correct-password", tc.totp)
 			repo := &twoFactorGrantUserRepo{user: user}
 			cache := newTwoFactorGrantCacheStub()
-			settingSvc := newTwoFactorGrantTestSettings(map[string]string{
+			values := map[string]string{
 				service.SettingKeyTotpEnabled:   "true",
 				service.SettingKeyStepUpEnabled: "true",
-			})
+			}
+			if tc.passkeySetting != "" {
+				values[service.SettingKeyPasskeyEnabled] = tc.passkeySetting
+			}
+			settingSvc := newTwoFactorGrantTestSettings(values)
 			totpSvc := service.NewTotpService(repo, encryptor, cache, settingSvc, nil, nil)
 			if tc.passkey {
 				totpSvc.SetPasskeyRepository(newFactorLoginTestPasskeyRepo(user.ID))
@@ -323,10 +333,22 @@ func TestTwoFactorPolicyEndpointMatrix(t *testing.T) {
 			gin.SetMode(gin.TestMode)
 			r := gin.New()
 			r.GET("/api/v1/user/2fa/policy", func(c *gin.Context) {
+				if tc.subsiteDomain != "" {
+					ctx := service.WithSubsiteTenant(c.Request.Context(), &service.SubsiteTenant{
+						ID:           55,
+						Status:       service.SubsiteStatusActive,
+						Domain:       tc.subsiteDomain,
+						DomainStatus: service.SubsiteDomainStatusActive,
+					})
+					c.Request = c.Request.WithContext(ctx)
+				}
 				c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID})
 				handler.GetPolicy(c)
 			})
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/user/2fa/policy", nil)
+			if tc.subsiteDomain != "" {
+				req.Host = tc.subsiteDomain
+			}
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -336,6 +358,7 @@ func TestTwoFactorPolicyEndpointMatrix(t *testing.T) {
 					RequiredFactors []string `json:"required_factors"`
 					TotpEnabled     bool     `json:"totp_enabled"`
 					PasskeyBound    bool     `json:"passkey_bound"`
+					PasskeyEnabled  bool     `json:"passkey_enabled"`
 					StepUpEnabled   bool     `json:"step_up_enabled"`
 					StepUpMode      string   `json:"step_up_mode"`
 				} `json:"data"`
@@ -344,6 +367,7 @@ func TestTwoFactorPolicyEndpointMatrix(t *testing.T) {
 			require.Equal(t, tc.required, envelope.Data.RequiredFactors)
 			require.Equal(t, tc.totp, envelope.Data.TotpEnabled)
 			require.Equal(t, tc.passkey, envelope.Data.PasskeyBound)
+			require.Equal(t, tc.passkeyEnabled, envelope.Data.PasskeyEnabled)
 			require.True(t, envelope.Data.StepUpEnabled)
 			require.Equal(t, "any", envelope.Data.StepUpMode)
 		})

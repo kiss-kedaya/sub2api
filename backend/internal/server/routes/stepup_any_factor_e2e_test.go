@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -47,7 +48,14 @@ func TestStepUpAnyFactorEndToEndWithTheRealGrantCache(t *testing.T) {
 	harness := newCryptoRouteHarness(t, user)
 	settings := service.NewSettingService(&cryptoRouteSettingsRepo{values: map[string]string{
 		service.SettingKeyStepUpEnabled: "true",
-	}}, nil)
+	}}, &config.Config{
+		WebAuthn: config.WebAuthnConfig{
+			Enabled:       true,
+			RPDisplayName: "Sub2API",
+			RPID:          "example.com",
+			RPOrigins:     []string{"https://example.com"},
+		},
+	})
 	userRepo := anyFactorE2EUserRepo{&cryptoRouteUserRepo{user: user}}
 	totpSvc := service.NewTotpService(userRepo, cryptoRouteEncryptor{}, repository.NewTotpCache(harness.redis), settings, nil, nil)
 	totpSvc.SetPasskeyRepository(anyFactorE2EPasskeyRepo{bound: true})
@@ -131,4 +139,71 @@ func TestStepUpAnyFactorEndToEndWithTheRealGrantCache(t *testing.T) {
 	rec = sensitive("session-c")
 	require.Equal(t, http.StatusForbidden, rec.Code, "已解绑因子的残留授权不得放行")
 	require.Contains(t, rec.Body.String(), `"factors":"totp"`)
+}
+
+func TestStepUpPasskeyUnavailableFallbackAndFailClosedEndToEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		totpEnabled        bool
+		wantFactors        string
+		wantPolicyContains string
+	}{
+		{
+			name:               "dual bound + passkey disabled falls back to totp only",
+			totpEnabled:        true,
+			wantFactors:        `"factors":"totp"`,
+			wantPolicyContains: `"required_factors":["totp"],"totp_enabled":true,"passkey_bound":true,"passkey_enabled":false`,
+		},
+		{
+			name:               "passkey only + passkey disabled stays passkey (fail-closed)",
+			totpEnabled:        false,
+			wantFactors:        `"factors":"passkey"`,
+			wantPolicyContains: `"required_factors":["passkey"],"totp_enabled":false,"passkey_bound":true,"passkey_enabled":false`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := activeCryptoAdmin()
+			user.TotpEnabled = tc.totpEnabled
+			harness := newCryptoRouteHarness(t, user)
+			settings := service.NewSettingService(&cryptoRouteSettingsRepo{values: map[string]string{
+				service.SettingKeyStepUpEnabled:  "true",
+				service.SettingKeyPasskeyEnabled: "false",
+			}}, &config.Config{
+				WebAuthn: config.WebAuthnConfig{
+					Enabled:       true,
+					RPDisplayName: "Sub2API",
+					RPID:          "example.com",
+					RPOrigins:     []string{"https://example.com"},
+				},
+			})
+			userRepo := anyFactorE2EUserRepo{&cryptoRouteUserRepo{user: user}}
+			totpSvc := service.NewTotpService(userRepo, cryptoRouteEncryptor{}, repository.NewTotpCache(harness.redis), settings, nil, nil)
+			totpSvc.SetPasskeyRepository(anyFactorE2EPasskeyRepo{bound: true})
+			userSvc := service.NewUserService(userRepo, nil, nil, nil)
+
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			asUser := func(c *gin.Context) {
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: user.ID})
+				c.Set(middleware.ContextKeySessionID, "session-e2e")
+				c.Next()
+			}
+			totpHandler := handler.NewTotpHandler(totpSvc)
+			router.GET("/api/v1/user/2fa/policy", asUser, totpHandler.GetPolicy)
+			router.PUT("/api/v1/admin/settings", asUser,
+				gin.HandlerFunc(middleware.NewStepUpAuthMiddleware(totpSvc, userSvc, settings)),
+				func(c *gin.Context) { c.Status(http.StatusNoContent) })
+
+			policyRec := httptest.NewRecorder()
+			router.ServeHTTP(policyRec, httptest.NewRequest(http.MethodGet, "/api/v1/user/2fa/policy", nil))
+			require.Equal(t, http.StatusOK, policyRec.Code, policyRec.Body.String())
+			require.Contains(t, policyRec.Body.String(), tc.wantPolicyContains)
+
+			stepUpRec := httptest.NewRecorder()
+			router.ServeHTTP(stepUpRec, httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings", nil))
+			require.Equal(t, http.StatusForbidden, stepUpRec.Code, stepUpRec.Body.String())
+			require.Contains(t, stepUpRec.Body.String(), `"code":"STEP_UP_REQUIRED"`)
+			require.Contains(t, stepUpRec.Body.String(), tc.wantFactors)
+		})
+	}
 }

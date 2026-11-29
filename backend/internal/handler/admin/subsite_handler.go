@@ -536,6 +536,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 		return
 	}
 	var req struct {
+		SiteName             *string  `json:"site_name"`
 		RebateMode           *string  `json:"rebate_mode"`
 		MaxMarkupRatio       *float64 `json:"max_markup_ratio"`
 		CommissionFreezeDays *int     `json:"commission_freeze_days"`
@@ -547,23 +548,29 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 		return
 	}
 	actorID := adminActorID(c)
-	if _, err := h.consoleSvc.SubsiteService().AdminUpdateSubsiteConfig(c.Request.Context(), id, service.SubsiteAdminConfigUpdateInput{
+	updated, err := h.consoleSvc.SubsiteService().AdminUpdateSubsiteConfig(c.Request.Context(), id, service.SubsiteAdminConfigUpdateInput{
+		SiteName:             req.SiteName,
 		RebateMode:           req.RebateMode,
 		MaxMarkupRatio:       req.MaxMarkupRatio,
 		CommissionFreezeDays: req.CommissionFreezeDays,
 		DailyTransferLimit:   req.DailyTransferLimit,
 		AutoApproveDomains:   req.AutoApproveDomains,
-	}); err != nil {
+	})
+	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), id, actorID, "admin.subsite.policy.update", "subsite", strconv.FormatInt(id, 10), map[string]any{
+	auditDetail := map[string]any{
 		"rebate_mode":            req.RebateMode,
 		"max_markup_ratio":       req.MaxMarkupRatio,
 		"commission_freeze_days": req.CommissionFreezeDays,
 		"daily_transfer_limit":   req.DailyTransferLimit,
 		"auto_approve_domains":   req.AutoApproveDomains,
-	}, ip.GetClientIP(c))
+	}
+	if req.SiteName != nil && updated != nil {
+		auditDetail["site_name"] = updated.SiteName
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), id, actorID, "admin.subsite.policy.update", "subsite", strconv.FormatInt(id, 10), auditDetail, ip.GetClientIP(c))
 	view, err := h.consoleSvc.AdminGetSubsite(c.Request.Context(), id)
 	if err != nil {
 		response.ErrorFrom(c, err)

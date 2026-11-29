@@ -524,10 +524,22 @@ export default {
     passkeyVerify: '验证 Passkey',
     passkeyVerifying: '正在等待 Passkey 验证...',
     passkeyUnsupported: '当前浏览器或设备不支持 Passkey，无法完成本次二次验证。',
+    passkeyDisabled: '当前站点或环境未启用 Passkey，无法使用 Passkey 完成此次验证。',
+    passkeyFallbackToTotp: '当前环境暂不支持 Passkey，已自动切换为动态验证码验证。',
     passkeyCancelled: '已取消 Passkey 验证，操作未执行。',
     anyOneFactorHint: '该账号同时绑定了 TOTP 与 Passkey：任选其一验证即可。',
     usePasskey: '用 Passkey 验证',
     useTotp: '用 TOTP 验证',
+  },
+
+  passkeyErrors: {
+    PASSKEY_DISABLED: '当前环境或站点未启用 Passkey 验证，请联系管理员或改用其他验证方式。',
+    PASSKEY_CHALLENGE_EXPIRED: '本次 Passkey 验证已过期或已使用，请重试。',
+    PASSKEY_SESSION_INVALID: '本次 Passkey 验证会话已失效，请重试。',
+    PASSKEY_CHALLENGE_MISMATCH: 'Passkey 校验数据不匹配，请重试。',
+    PASSKEY_ORIGIN_MISMATCH: '当前站点域名不在 WebAuthn 允许列表中，暂无法使用 Passkey。',
+    PASSKEY_RP_ID_MISMATCH: '当前域名与 Passkey 绑定的域名（RP ID）不一致，请使用注册时的域名访问。',
+    PASSKEY_VERIFICATION_FAILED: 'Passkey 校验失败，请重试；若持续失败请联系管理员。',
   },
 
   // 建议开启 2FA（可关闭提示，非强制）

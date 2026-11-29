@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -415,7 +416,15 @@ func freshGrant(userID int64, session string, factor service.Factor) (string, ti
 
 func (w anyFactorWorld) services() (*service.TotpService, *service.UserService, *service.SettingService) {
 	user := &service.User{ID: 3, TotpEnabled: w.totpBound, Role: service.RoleAdmin, Status: service.StatusActive}
-	settings := service.NewSettingService(anyFactorSettingRepo{}, nil)
+	cfg := &config.Config{
+		WebAuthn: config.WebAuthnConfig{
+			Enabled:       true,
+			RPDisplayName: "Sub2API",
+			RPID:          "example.com",
+			RPOrigins:     []string{"https://example.com"},
+		},
+	}
+	settings := service.NewSettingService(anyFactorSettingRepo{}, cfg)
 	totpSvc := service.NewTotpService(anyFactorUserRepo{user: user}, nil, &anyFactorGrantCache{grants: w.grants}, settings, nil, nil)
 	if w.passkeyBound || w.passkeyErr != nil {
 		repo := anyFactorPasskeyRepo{err: w.passkeyErr}
@@ -495,4 +504,64 @@ func TestStepUpAnyFactorThroughTheExportedEntryPointsWithARealTotpService(t *tes
 			})
 		}
 	}
+}
+
+func TestStepUpMiddlewarePasskeyUnavailableFallbackAndFailClosed(t *testing.T) {
+	totpAndPasskey := anyFactorWorld{totpBound: true, passkeyBound: true, grants: map[string]time.Duration{}}
+	passkeyOnly := anyFactorWorld{passkeyBound: true, grants: map[string]time.Duration{}}
+
+	t.Run("dual bound + passkey disabled emits totp only in STEP_UP_REQUIRED", func(t *testing.T) {
+		totpSvc, users, _ := totpAndPasskey.services()
+		// Reconstruct with WebAuthn disabled
+		disabledSettings := service.NewSettingService(anyFactorSettingRepo{}, &config.Config{})
+		user := &service.User{ID: 3, TotpEnabled: true, Role: service.RoleAdmin, Status: service.StatusActive}
+		svcDisabled := service.NewTotpService(anyFactorUserRepo{user: user}, nil, &anyFactorGrantCache{grants: map[string]time.Duration{}}, disabledSettings, nil, nil)
+		svcDisabled.SetPasskeyRepository(anyFactorPasskeyRepo{records: []service.PasskeyCredentialRecord{{ID: 9, UserID: 3}}})
+		_ = totpSvc
+
+		c, rec := newStepUpTestContext(t)
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 3})
+		c.Set(ContextKeySessionID, "session-a")
+		ok := EnforceStepUp(c, svcDisabled, users, disabledSettings)
+		require.False(t, ok)
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Contains(t, rec.Body.String(), `"factors":"totp"`)
+	})
+
+	t.Run("dual bound + non-RP subsite domain emits totp only in STEP_UP_REQUIRED", func(t *testing.T) {
+		totpSvc, users, settings := totpAndPasskey.services()
+		c, rec := newStepUpTestContext(t)
+		subCtx := service.WithSubsiteTenant(c.Request.Context(), &service.SubsiteTenant{
+			ID:           10,
+			Status:       service.SubsiteStatusActive,
+			Domain:       "partner.custom.test",
+			DomainStatus: service.SubsiteDomainStatusActive,
+		})
+		c.Request = c.Request.WithContext(subCtx)
+		c.Request.Host = "partner.custom.test"
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 3})
+		c.Set(ContextKeySessionID, "session-a")
+
+		ok := EnforceStepUp(c, totpSvc, users, settings)
+		require.False(t, ok)
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Contains(t, rec.Body.String(), `"factors":"totp"`)
+	})
+
+	t.Run("passkey only + passkey disabled stays passkey (fail-closed, never empty)", func(t *testing.T) {
+		_, users, _ := passkeyOnly.services()
+		disabledSettings := service.NewSettingService(anyFactorSettingRepo{}, &config.Config{})
+		user := &service.User{ID: 3, TotpEnabled: false, Role: service.RoleAdmin, Status: service.StatusActive}
+		svcDisabled := service.NewTotpService(anyFactorUserRepo{user: user}, nil, &anyFactorGrantCache{grants: map[string]time.Duration{}}, disabledSettings, nil, nil)
+		svcDisabled.SetPasskeyRepository(anyFactorPasskeyRepo{records: []service.PasskeyCredentialRecord{{ID: 9, UserID: 3}}})
+
+		c, rec := newStepUpTestContext(t)
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 3})
+		c.Set(ContextKeySessionID, "session-a")
+		ok := EnforceStepUp(c, svcDisabled, users, disabledSettings)
+		require.False(t, ok)
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Contains(t, rec.Body.String(), `"code":"STEP_UP_REQUIRED"`)
+		require.Contains(t, rec.Body.String(), `"factors":"passkey"`)
+	})
 }

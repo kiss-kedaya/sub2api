@@ -910,3 +910,50 @@ func TestSubsiteRepo_DeleteOwnerDomainAtomicAndDistributionRevoke(t *testing.T) 
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestSubsiteRepo_UpdateSubsiteAdminConfig_UpdatesSiteName(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewSubsiteRepository(db)
+
+	now := time.Now().UTC()
+	newName := "Updated Subsite"
+	mode := service.SubsiteRebateModeHybrid
+	autoApprove := true
+
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsites SET updated_at = NOW(), site_name = $1, rebate_mode = $2, auto_approve_domains = $3 WHERE id = $4`)).
+		WithArgs(newName, mode, autoApprove, int64(9)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM subsites s`)).
+		WithArgs(int64(9)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "owner_user_id", "email", "username", "status",
+			"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
+			"show_main_announcements", "auto_approve_domains",
+			"rebate_mode", "max_markup_ratio", "commission_freeze_days",
+			"daily_transfer_limit", "admin_note",
+			"approved_at", "approved_by", "suspended_at", "closed_at",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(9), int64(42), "owner@example.test", "owner42", service.SubsiteStatusActive,
+			newName, "", "", "", "",
+			true, autoApprove,
+			mode, 3.0, 7,
+			1000.0, "",
+			nil, nil, nil, nil,
+			now, now,
+		))
+
+	updated, err := repo.UpdateSubsiteAdminConfig(context.Background(), 9, service.SubsiteAdminConfigUpdateInput{
+		SiteName:           &newName,
+		RebateMode:         &mode,
+		AutoApproveDomains: &autoApprove,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	require.Equal(t, newName, updated.SiteName)
+	require.Equal(t, mode, updated.RebateMode)
+	require.True(t, updated.AutoApproveDomains)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

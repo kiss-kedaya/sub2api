@@ -272,6 +272,9 @@ func (r *subsiteRepository) UpdateSubsiteAdminConfig(ctx context.Context, id int
 		args = append(args, val)
 		sets = append(sets, fmt.Sprintf("%s = $%d", col, len(args)))
 	}
+	if input.SiteName != nil {
+		add("site_name", *input.SiteName)
+	}
 	if input.RebateMode != nil {
 		add("rebate_mode", *input.RebateMode)
 	}

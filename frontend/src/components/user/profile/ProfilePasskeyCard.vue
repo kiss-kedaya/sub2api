@@ -241,6 +241,16 @@ import { passkeyAPI, totpAPI, type PasskeyCredentialSummary } from '@/api'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { Icon } from '@/components/icons'
 import { useAppStore } from '@/stores/app'
+import {
+  PASSKEY_CHALLENGE_EXPIRED,
+  PASSKEY_CHALLENGE_MISMATCH,
+  PASSKEY_DISABLED,
+  PASSKEY_ORIGIN_MISMATCH,
+  PASSKEY_RP_ID_MISMATCH,
+  PASSKEY_SESSION_INVALID,
+  PASSKEY_VERIFICATION_FAILED,
+  passkeyMarkerOf,
+} from '@/utils/passkeyErrors'
 
 const props = defineProps<{ enabled: boolean }>()
 
@@ -264,12 +274,13 @@ const credentials = ref<PasskeyCredentialSummary[]>([])
 // 后端 WebAuthn 错误码 → 用户能看懂的文案。其余错误回退到 message/通用文案，
 // 绝不静默：老板实测过「手机提示保存成功、页面没任何反馈」的那种失败必须可见。
 const PASSKEY_ERROR_KEYS: Record<string, string> = {
-  PASSKEY_CHALLENGE_EXPIRED: 'profile.passkey.challengeExpired',
-  PASSKEY_SESSION_INVALID: 'profile.passkey.challengeExpired',
-  PASSKEY_CHALLENGE_MISMATCH: 'profile.passkey.challengeMismatch',
-  PASSKEY_ORIGIN_MISMATCH: 'profile.passkey.originMismatch',
-  PASSKEY_RP_ID_MISMATCH: 'profile.passkey.rpIdMismatch',
-  PASSKEY_VERIFICATION_FAILED: 'profile.passkey.verificationFailed',
+  [PASSKEY_DISABLED]: 'profile.passkey.featureDisabled',
+  [PASSKEY_CHALLENGE_EXPIRED]: 'profile.passkey.challengeExpired',
+  [PASSKEY_SESSION_INVALID]: 'profile.passkey.challengeExpired',
+  [PASSKEY_CHALLENGE_MISMATCH]: 'profile.passkey.challengeMismatch',
+  [PASSKEY_ORIGIN_MISMATCH]: 'profile.passkey.originMismatch',
+  [PASSKEY_RP_ID_MISMATCH]: 'profile.passkey.rpIdMismatch',
+  [PASSKEY_VERIFICATION_FAILED]: 'profile.passkey.verificationFailed',
   PASSWORD_REQUIRED: 'profile.passkey.passwordRequired',
   PASSWORD_INCORRECT: 'profile.passkey.passwordIncorrect',
   STEP_UP_REQUIRED: 'profile.passkey.stepUpRequired',
@@ -314,8 +325,7 @@ async function loadCredentials(): Promise<void> {
     credentials.value = await passkeyAPI.list()
   } catch (error) {
     // 设置变更竞态下后端仍可能返回 PASSKEY_DISABLED，按空列表静默处理
-    const reason = (error as PasskeyErrorLike | null)?.reason
-    if (reason === 'PASSKEY_DISABLED') {
+    if (passkeyMarkerOf(error) === PASSKEY_DISABLED) {
       credentials.value = []
       return
     }

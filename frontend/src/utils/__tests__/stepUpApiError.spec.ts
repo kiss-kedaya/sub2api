@@ -14,6 +14,7 @@ import enCommon from '@/i18n/locales/en/common'
 import {
   extractApiErrorMessage,
   extractI18nErrorMessage,
+  localizePasskeyErrorCode,
   localizeStepUpErrorCode,
 } from '../apiError'
 import { StepUpCancelledError } from '@/composables/useStepUp'
@@ -58,5 +59,34 @@ describe('step-up error localization', () => {
     expect(extractI18nErrorMessage({ status: 500, message: 'boom' }, (key) => key, 'x', 'fallback')).toBe(
       'boom',
     )
+  })
+})
+
+describe('passkey error localization (zh and en)', () => {
+  it.each([
+    ['PASSKEY_DISABLED', enCommon.passkeyErrors.PASSKEY_DISABLED, zhCommon.passkeyErrors.PASSKEY_DISABLED],
+    ['PASSKEY_CHALLENGE_EXPIRED', enCommon.passkeyErrors.PASSKEY_CHALLENGE_EXPIRED, zhCommon.passkeyErrors.PASSKEY_CHALLENGE_EXPIRED],
+    ['PASSKEY_SESSION_INVALID', enCommon.passkeyErrors.PASSKEY_SESSION_INVALID, zhCommon.passkeyErrors.PASSKEY_SESSION_INVALID],
+    ['PASSKEY_CHALLENGE_MISMATCH', enCommon.passkeyErrors.PASSKEY_CHALLENGE_MISMATCH, zhCommon.passkeyErrors.PASSKEY_CHALLENGE_MISMATCH],
+    ['PASSKEY_ORIGIN_MISMATCH', enCommon.passkeyErrors.PASSKEY_ORIGIN_MISMATCH, zhCommon.passkeyErrors.PASSKEY_ORIGIN_MISMATCH],
+    ['PASSKEY_RP_ID_MISMATCH', enCommon.passkeyErrors.PASSKEY_RP_ID_MISMATCH, zhCommon.passkeyErrors.PASSKEY_RP_ID_MISMATCH],
+    ['PASSKEY_VERIFICATION_FAILED', enCommon.passkeyErrors.PASSKEY_VERIFICATION_FAILED, zhCommon.passkeyErrors.PASSKEY_VERIFICATION_FAILED],
+  ])('maps %s without leaking raw backend English', (code, expectedEn, expectedZh) => {
+    const rawBackend = 'passkey authentication is not enabled'
+    const err = { status: 403, code, reason: code, message: rawBackend }
+    const t = (key: string) => key
+
+    i18n.global.locale.value = 'en'
+    expect(localizePasskeyErrorCode(code)).toBe(expectedEn)
+    expect(extractApiErrorMessage(err)).toBe(expectedEn)
+    expect(extractI18nErrorMessage(err, t, 'common', 'fallback')).toBe(expectedEn)
+    expect(extractApiErrorMessage(err)).not.toBe(rawBackend)
+
+    i18n.global.locale.value = 'zh'
+    expect(localizePasskeyErrorCode(code)).toBe(expectedZh)
+    expect(extractApiErrorMessage(err)).toBe(expectedZh)
+    expect(extractApiErrorMessage(err)).not.toBe(rawBackend)
+
+    i18n.global.locale.value = 'en'
   })
 })

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -233,6 +235,9 @@ func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 	if !s.passkeyConfigured() {
 		return false, nil
 	}
+	if s.settingRepo == nil {
+		return true, nil
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyPasskeyEnabled)
 	if errors.Is(err, ErrSettingNotFound) {
 		return true, nil // configured deployments default to enabled until the admin persists the switch
@@ -241,6 +246,157 @@ func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read passkey setting: %w", err)
 	}
 	return value == "true", nil
+}
+
+// PasskeyUsableForRequest reports whether Passkeys are enabled globally AND usable
+// for the current request environment (active subsite domain, request Host, and
+// Origin header against configured WebAuthn RPID / RPOrigins).
+// Storage read errors are returned so security gates can fail closed.
+func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, origin string) (bool, error) {
+	enabled, err := s.PasskeyEnabled(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !enabled {
+		return false, nil
+	}
+	_, rpID, rpOrigins := s.PasskeyConfiguration()
+	rpID = strings.ToLower(strings.TrimSpace(rpID))
+	if rpID == "" {
+		return false, nil
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		domain, domainPort := parseWebAuthnHostCandidate(tenant.Domain)
+		if domain == "" || !isWebAuthnHostAllowed(domain, domainPort, rpID, rpOrigins, domainPort != "") {
+			return false, nil
+		}
+	}
+	if trimmedOrigin := strings.TrimSpace(origin); trimmedOrigin != "" {
+		if !isWebAuthnOriginAllowed(trimmedOrigin, rpID, rpOrigins) {
+			return false, nil
+		}
+	}
+	if strings.TrimSpace(host) != "" {
+		reqHost, reqPort := parseWebAuthnHostCandidate(host)
+		if reqHost == "" || !isWebAuthnHostAllowed(reqHost, reqPort, rpID, rpOrigins, true) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func parseWebAuthnHostCandidate(raw string) (host, port string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", ""
+		}
+		raw = u.Hostname()
+		port = u.Port()
+	} else if h, p, err := net.SplitHostPort(raw); err == nil {
+		raw = h
+		port = p
+	}
+	host = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.Trim(raw, "[]"), ".")))
+	port = strings.TrimSpace(port)
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", ""
+		}
+		port = strconv.Itoa(n)
+	}
+	return host, port
+}
+
+func webAuthnDefaultPortForScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func isWebAuthnPortCompatible(allowedScheme, allowedPort, reqPort string) bool {
+	defaultPort := webAuthnDefaultPortForScheme(allowedScheme)
+	effectiveAllowed := strings.TrimSpace(allowedPort)
+	if effectiveAllowed == "" {
+		effectiveAllowed = defaultPort
+	}
+	effectiveReq := strings.TrimSpace(reqPort)
+	if effectiveReq == "" {
+		effectiveReq = defaultPort
+	}
+	return effectiveAllowed != "" && effectiveAllowed == effectiveReq
+}
+
+func hostMatchesWebAuthnRPID(host, rpID string) bool {
+	if host == "" || rpID == "" {
+		return false
+	}
+	return host == rpID || strings.HasSuffix(host, "."+rpID)
+}
+
+func isWebAuthnHostAllowed(host, port, rpID string, rpOrigins []string, checkPort bool) bool {
+	if !hostMatchesWebAuthnRPID(host, rpID) {
+		return false
+	}
+	if len(rpOrigins) == 0 {
+		return true
+	}
+	for _, allowed := range rpOrigins {
+		u, err := url.Parse(strings.TrimSpace(allowed))
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) != host {
+			continue
+		}
+		if checkPort && !isWebAuthnPortCompatible(u.Scheme, u.Port(), port) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isWebAuthnOriginAllowed(rawOrigin, rpID string, rpOrigins []string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawOrigin))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	originHost := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !hostMatchesWebAuthnRPID(originHost, rpID) {
+		return false
+	}
+	if scheme != "https" {
+		localDevelopment := originHost == "localhost" || originHost == "127.0.0.1" || originHost == "::1"
+		if scheme != "http" || !localDevelopment {
+			return false
+		}
+	}
+	if len(rpOrigins) == 0 {
+		return true
+	}
+	normalizedOrigin := scheme + "://" + strings.ToLower(u.Host)
+	for _, allowed := range rpOrigins {
+		au, aerr := url.Parse(strings.TrimSpace(allowed))
+		if aerr != nil || au.Scheme == "" || au.Host == "" {
+			continue
+		}
+		if normalizedOrigin == strings.ToLower(au.Scheme)+"://"+strings.ToLower(au.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 // PasskeyConfiguration returns non-secret relying-party configuration for the

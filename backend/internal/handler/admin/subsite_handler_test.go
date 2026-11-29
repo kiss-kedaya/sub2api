@@ -190,6 +190,9 @@ func (r *fakeAdminSubsiteRepo) UpdateSubsiteAdminConfig(_ context.Context, id in
 	if !ok {
 		return nil, service.ErrSubsiteNotFound
 	}
+	if input.SiteName != nil {
+		s.SiteName = *input.SiteName
+	}
 	if input.RebateMode != nil {
 		s.RebateMode = *input.RebateMode
 	}
@@ -578,4 +581,61 @@ func TestAdminSubsiteHandler_ConfigListCountAndActivateDomain(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
 	require.NotEqual(t, http.StatusOK, w.Code)
+}
+
+func TestAdminSubsiteHandler_UpdatePolicy_SiteNameUpdateAndValidation(t *testing.T) {
+	repo := &fakeAdminSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {
+				ID:                   1,
+				OwnerUserID:          88,
+				Status:               service.SubsiteStatusActive,
+				SiteName:             "Initial Name",
+				RebateMode:           service.SubsiteRebateModeSpreadOnly,
+				MaxMarkupRatio:       3.0,
+				CommissionFreezeDays: 7,
+			},
+		},
+		domains:    map[int64]*service.SubsiteDomain{},
+		wallets:    map[int64]service.SubsiteWallet{1: {SubsiteID: 1}},
+		userCounts: map[int64]int64{1: 0},
+	}
+
+	subsiteSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteHandler(consoleSvc)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/admin/subsites", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Next()
+	})
+	g.PUT("/:id/policy", h.UpdatePolicy)
+
+	// 1. Omitting site_name keeps the existing name intact
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/1/policy", bytes.NewBufferString(`{"rebate_mode":"hybrid","max_markup_ratio":4,"commission_freeze_days":10}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"site_name":"Initial Name"`)
+	require.Contains(t, w.Body.String(), `"rebate_mode":"hybrid"`)
+
+	// 2. Providing whitespace-only or HTML-only site_name is rejected
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/1/policy", bytes.NewBufferString(`{"site_name":"   "}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_NAME_REQUIRED")
+	require.Equal(t, "Initial Name", repo.subsites[1].SiteName)
+
+	// 3. Providing a valid site_name trims/sanitizes, persists, and records audit detail
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/1/policy", bytes.NewBufferString(`{"site_name":"  <b>星河分站</b>  ","rebate_mode":"spread_only","max_markup_ratio":3.5,"commission_freeze_days":5,"auto_approve_domains":true}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"site_name":"星河分站"`)
+	require.Equal(t, "星河分站", repo.subsites[1].SiteName)
+	require.True(t, repo.subsites[1].AutoApproveDomains)
+	require.NotEmpty(t, repo.auditLogs)
+	lastAudit := repo.auditLogs[len(repo.auditLogs)-1]
+	require.Equal(t, "admin.subsite.policy.update", lastAudit.Action)
+	require.Equal(t, "星河分站", lastAudit.DetailJSON["site_name"])
 }

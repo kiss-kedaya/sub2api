@@ -174,6 +174,12 @@ func newTwoFactorGrantTestConfig() *config.Config {
 	cfg.JWT.Secret = "two-factor-grant-test-secret-at-least-32-bytes"
 	cfg.JWT.AccessTokenExpireMinutes = 60
 	cfg.JWT.RefreshTokenExpireDays = 7
+	cfg.WebAuthn = config.WebAuthnConfig{
+		Enabled:       true,
+		RPDisplayName: "Sub2API",
+		RPID:          "example.com",
+		RPOrigins:     []string{"https://example.com"},
+	}
 	return cfg
 }
 
@@ -206,7 +212,7 @@ func newTwoFactorGrantTestUser(t *testing.T, id int64, password string, totpEnab
 }
 
 func newTwoFactorGrantTestSettings(values map[string]string) *service.SettingService {
-	return service.NewSettingService(&loginTOTPSettingRepo{values: values}, nil)
+	return service.NewSettingService(&loginTOTPSettingRepo{values: values}, newTwoFactorGrantTestConfig())
 }
 
 func newTwoFactorGrantAuthHandler(

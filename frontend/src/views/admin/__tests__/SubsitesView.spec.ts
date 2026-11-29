@@ -3,7 +3,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SubsitesView from '@/views/admin/SubsitesView.vue'
 
-const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+const { apiMock, searchUsersMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   apiMock: {
     getConfig: vi.fn(),
     updateConfig: vi.fn(),
@@ -24,6 +24,7 @@ const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
     listLedger: vi.fn(),
     listAuditLogs: vi.fn(),
   },
+  searchUsersMock: vi.fn(),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
 }))
@@ -51,6 +52,18 @@ vi.mock('@/api/admin/subsites', () => ({
   default: apiMock,
   subsitesAPI: apiMock,
 }))
+
+vi.mock('@/api/admin/usage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/admin/usage')>()
+  return {
+    ...actual,
+    searchUsers: (...args: unknown[]) => searchUsersMock(...args),
+    default: {
+      ...actual.default,
+      searchUsers: (...args: unknown[]) => searchUsersMock(...args),
+    },
+  }
+})
 
 function mountAdminView() {
   const router = createRouter({
@@ -101,6 +114,8 @@ async function clickAdminTab(wrapper: ReturnType<typeof mountAdminView>, label: 
 describe('Admin SubsitesView', () => {
   beforeEach(() => {
     Object.values(apiMock).forEach((fn) => fn.mockReset())
+    searchUsersMock.mockReset()
+    searchUsersMock.mockResolvedValue([])
     showSuccessMock.mockReset()
     showErrorMock.mockReset()
 
@@ -576,6 +591,105 @@ describe('Admin SubsitesView', () => {
         subsite_min_rate_multiplier: null,
       },
     ])
+    wrapper.unmount()
+  })
+
+  it('supports debounced owner search in createDialog (filters deleted, selects, clears, numeric fallback, no-match)', async () => {
+    vi.useFakeTimers()
+    try {
+      apiMock.create.mockResolvedValue({ id: 103, site_name: 'Partner Gamma', status: 'active' })
+      searchUsersMock
+        .mockResolvedValueOnce([
+          { id: 900010, email: 'deleted@example.test', username: 'DeletedUser', deleted: true },
+          { id: 900011, email: 'alice@example.test', username: 'AliceOps', deleted: false },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+
+      const wrapper = mountAdminView()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="admin-subsites-create-btn"]').trigger('click')
+      await flushPromises()
+
+      // Debounced search filters out deleted: true and shows email/username/#id
+      const ownerInput = wrapper.get('[data-testid="create-subsite-owner-id"]')
+      await ownerInput.setValue('alice')
+      expect(searchUsersMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      expect(searchUsersMock).toHaveBeenCalledWith('alice')
+      expect(wrapper.find('[data-testid="create-subsite-owner-option-900010"]').exists()).toBe(false)
+      const aliceOption = wrapper.get('[data-testid="create-subsite-owner-option-900011"]')
+      expect(aliceOption.text()).toContain('alice@example.test')
+      expect(aliceOption.text()).toContain('AliceOps')
+      expect(aliceOption.text()).toContain('#900011')
+
+      // Selecting populates owner_user_id and shows selected hint
+      await aliceOption.trigger('click')
+      await flushPromises()
+      expect((ownerInput.element as HTMLInputElement).value).toBe('alice@example.test')
+      expect(wrapper.get('[data-testid="create-subsite-owner-selected"]').text()).toContain(
+        'admin.subsites.createDialog.ownerSelectedHint',
+      )
+      expect(wrapper.get('[data-testid="create-subsite-owner-selected"]').text()).toContain('AliceOps')
+
+      // Clear button resets selection and input
+      await wrapper.get('[data-testid="create-subsite-clear-owner"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="create-subsite-owner-selected"]').exists()).toBe(false)
+      expect((ownerInput.element as HTMLInputElement).value).toBe('')
+
+      // Non-numeric no-match renders empty message
+      await ownerInput.setValue('missing-user')
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="create-subsite-owner-empty"]').text()).toContain(
+        'admin.subsites.createDialog.ownerNoMatch',
+      )
+
+      // Numeric ID direct entry works even when search returns empty
+      await ownerInput.setValue('900123')
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      await wrapper.get('[data-testid="create-subsite-name"]').setValue('Partner Gamma')
+      await wrapper.get('#admin-create-subsite-form').trigger('submit')
+      await flushPromises()
+      expect(apiMock.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          owner_user_id: 900123,
+          site_name: 'Partner Gamma',
+        }),
+      )
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('prefills site_name in policyDialog, rejects whitespace-only site_name, and submits trimmed site_name', async () => {
+    apiMock.updatePolicy.mockResolvedValue({ id: 101, site_name: 'Partner Alpha Pro' })
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="policy-subsite-101"]').trigger('click')
+    await flushPromises()
+
+    const siteNameInput = wrapper.get('[data-testid="policy-site-name-input"]')
+    expect((siteNameInput.element as HTMLInputElement).value).toBe('Partner Alpha')
+
+    await siteNameInput.setValue('   ')
+    await wrapper.get('#admin-subsite-policy-form').trigger('submit')
+    expect(apiMock.updatePolicy).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.policyDialog.validationError')
+
+    await siteNameInput.setValue('  Partner Alpha Pro  ')
+    await wrapper.get('#admin-subsite-policy-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updatePolicy).toHaveBeenCalledWith(
+      101,
+      expect.objectContaining({ site_name: 'Partner Alpha Pro' }),
+    )
     wrapper.unmount()
   })
 })

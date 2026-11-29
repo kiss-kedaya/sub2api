@@ -42,7 +42,7 @@ export default {
     actions: {
       create: 'Create Subsite',
       approve: 'Approve',
-      policy: 'Policy',
+      policy: 'Edit',
       domains: 'Domains',
       suspend: 'Suspend',
       resume: 'Resume',
@@ -72,8 +72,11 @@ export default {
     },
     createDialog: {
       title: 'Create Subsite',
-      ownerUserIdLabel: 'Owner User ID',
-      ownerUserIdPlaceholder: 'User ID',
+      ownerUserIdLabel: 'Subsite Owner',
+      ownerUserIdPlaceholder: 'Search by email or username (or enter user ID)',
+      ownerNoMatch: 'No matching active users found',
+      clearOwner: 'Clear selected user',
+      ownerSelectedHint: 'Selected: {email} (#{id})',
       siteNameLabel: 'Site Name',
       siteNamePlaceholder: 'e.g. Partner AI',
       initialDomainLabel: 'Initial Domain (optional)',
@@ -83,17 +86,19 @@ export default {
       freezeDaysLabel: 'Freeze Days',
       submit: 'Create',
       success: 'Subsite created',
-      validationError: 'Enter valid user ID, site name, and policy values'
+      validationError: 'Select a valid owner user and enter site name and policy values'
     },
     policyDialog: {
-      title: 'Subsite Policy: {name}',
+      title: 'Edit Subsite: {name}',
+      siteNameLabel: 'Site Name',
+      siteNamePlaceholder: 'e.g. Partner AI',
       rebateModeLabel: 'Rebate Mode',
       maxMarkupLabel: 'Max Markup Ratio',
       freezeDaysLabel: 'Freeze Days',
       autoApproveDomainsLabel: 'Auto-activate domains after TXT verification',
       save: 'Save',
-      success: 'Policy updated',
-      validationError: 'Ratio must be 1–20 and freeze days 0–90'
+      success: 'Subsite updated',
+      validationError: 'Site name is required, ratio must be 1–20, and freeze days 0–90'
     },
     domainsDialog: {
       title: 'Domains: {name}',

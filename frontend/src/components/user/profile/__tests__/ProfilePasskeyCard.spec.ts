@@ -187,6 +187,7 @@ describe('ProfilePasskeyCard 创建 Passkey', () => {
   })
 
   it.each([
+    ['PASSKEY_DISABLED', 'profile.passkey.featureDisabled'],
     ['PASSKEY_ORIGIN_MISMATCH', 'profile.passkey.originMismatch'],
     ['PASSKEY_RP_ID_MISMATCH', 'profile.passkey.rpIdMismatch'],
     ['PASSKEY_CHALLENGE_EXPIRED', 'profile.passkey.challengeExpired'],

@@ -2523,6 +2523,7 @@ type oauthPendingFlowTestHandlerOptions struct {
 	affiliateFactory   func(*dbent.Client, *service.SettingService) *service.AffiliateService
 	totpCache          service.TotpCache
 	totpEncryptor      service.SecretEncryptor
+	webAuthn           *config.WebAuthnConfig
 	userRepoOptions    oauthPendingFlowUserRepoOptions
 	// refreshTokenCache optionally replaces the default empty stub; tests that
 	// need a Redis-backed capability (e.g. one-time OAuth login codes) inject
@@ -2600,6 +2601,9 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 			UserBalance:     0,
 			UserConcurrency: 1,
 		},
+	}
+	if options.webAuthn != nil {
+		cfg.WebAuthn = *options.webAuthn
 	}
 	settingValues := map[string]string{
 		service.SettingKeyRegistrationEnabled:              "true",

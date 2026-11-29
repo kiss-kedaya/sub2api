@@ -406,7 +406,14 @@ func TestSubsiteSecurity_H7_B6_PublicSettingsAndSubsitePasskey2FA(t *testing.T) 
 			SettingKeyAffiliateEnabled:            "true",
 		},
 	}
-	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	settingSvc := NewSettingService(settingRepo, &config.Config{
+		WebAuthn: config.WebAuthnConfig{
+			Enabled:       true,
+			RPDisplayName: "Main Platform",
+			RPID:          "main.example.com",
+			RPOrigins:     []string{"https://main.example.com"},
+		},
+	})
 
 	tenant := &SubsiteTenant{
 		ID:           10,
