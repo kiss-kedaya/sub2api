@@ -401,3 +401,32 @@ func openAIConcatenatedJSONTestEvents(t *testing.T) (string, string, string) {
 	require.Equal(t, int64(javascriptErrorPosition+1), syntaxErr.Offset)
 	return largeInProgress, outputItemAdded, completed
 }
+
+func TestOpenAISSEJSONDocumentScannerBytesMatchesText(t *testing.T) {
+	input := strings.Join([]string{
+		"event: response.created",
+		`data: {"type":"response.created","response":{"id":"r1"}}`,
+		"",
+		`data: {"type":"response.in_progress","sequence_number":1}{"type":"response.completed","sequence_number":2}`,
+		"",
+	}, "\n")
+
+	scanBytes := newOpenAISSEJSONDocumentScanner(bufio.NewScanner(strings.NewReader(input)))
+	scanText := newOpenAISSEJSONDocumentScanner(bufio.NewScanner(strings.NewReader(input)))
+
+	var gotBytes, gotText []string
+	for scanBytes.Scan() {
+		gotBytes = append(gotBytes, string(scanBytes.Bytes()))
+	}
+	require.NoError(t, scanBytes.Err())
+
+	for scanText.Scan() {
+		gotText = append(gotText, scanText.Text())
+	}
+	require.NoError(t, scanText.Err())
+
+	require.Equal(t, gotText, gotBytes)
+	require.Contains(t, gotBytes, "event: response.completed")
+	require.Contains(t, gotBytes, `data: {"type":"response.in_progress","sequence_number":1}`)
+	require.Contains(t, gotBytes, `data: {"type":"response.completed","sequence_number":2}`)
+}

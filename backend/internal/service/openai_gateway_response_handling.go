@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -37,7 +38,191 @@ const (
 	// scanner's read fails at once; this bound keeps the loop from waiting on a body
 	// whose Close does not unblock Read.
 	openAIStreamDisconnectCloseGrace = time.Second
+
+	// Bounded async SSE line queue: restores multi-event batch flushing when
+	// upstream delivers multiple lines per Read while keeping unconsumed memory
+	// strictly bounded (lines above openAIStreamAsyncAckLineBytes fall back to
+	// 1-in-flight ack backpressure, as does the pre-output firstOutputScanGuard).
+	openAIStreamEventQueueSize    = 16
+	openAIStreamAsyncAckLineBytes = 4 * 1024
+	openAISSELineSlabSize         = 4 * 1024
+	openAISSELineSlabMaxItem      = 1024
+
+	streamOutcomeReporterContextKey = "sub2api.stream_outcome_reporter"
 )
+
+var (
+	sseNewlineBytes = []byte("\n")
+
+	sseEventLineCreated                   = []byte("event: response.created")
+	sseEventLineInProgress                = []byte("event: response.in_progress")
+	sseEventLineCompleted                 = []byte("event: response.completed")
+	sseEventLineDone                      = []byte("event: response.done")
+	sseEventLineFailed                    = []byte("event: response.failed")
+	sseEventLineIncomplete                = []byte("event: response.incomplete")
+	sseEventLineOutputItemAdded           = []byte("event: response.output_item.added")
+	sseEventLineOutputItemDone            = []byte("event: response.output_item.done")
+	sseEventLineContentPartAdded          = []byte("event: response.content_part.added")
+	sseEventLineContentPartDone           = []byte("event: response.content_part.done")
+	sseEventLineOutputTextDelta           = []byte("event: response.output_text.delta")
+	sseEventLineOutputTextDone            = []byte("event: response.output_text.done")
+	sseEventLineReasoningSummaryPartAdded = []byte("event: response.reasoning_summary_part.added")
+	sseEventLineReasoningSummaryPartDone  = []byte("event: response.reasoning_summary_part.done")
+	sseEventLineReasoningSummaryTextDelta = []byte("event: response.reasoning_summary_text.delta")
+	sseEventLineReasoningSummaryTextDone  = []byte("event: response.reasoning_summary_text.done")
+	sseEventLineReasoningTextDelta        = []byte("event: response.reasoning_text.delta")
+	sseEventLineReasoningTextDone         = []byte("event: response.reasoning_text.done")
+	sseEventLineFuncCallArgsDelta         = []byte("event: response.function_call_arguments.delta")
+	sseEventLineFuncCallArgsDone          = []byte("event: response.function_call_arguments.done")
+	sseEventLineCustomToolCallInputDelta  = []byte("event: response.custom_tool_call_input.delta")
+	sseEventLineCustomToolCallInputDone   = []byte("event: response.custom_tool_call_input.done")
+	sseEventLineRefusalDelta              = []byte("event: response.refusal.delta")
+	sseEventLineRefusalDone               = []byte("event: response.refusal.done")
+	sseEventLineError                     = []byte("event: error")
+)
+
+// StreamOutcomeReporter lets streaming handlers that already parse SSE frames
+// report text-delta and terminal outcomes directly to the RequestTiming
+// middleware, allowing it to bypass per-byte OutcomeObserver re-parsing.
+type StreamOutcomeReporter interface {
+	EnableDirectStreamOutcome() bool
+	DisableDirectStreamOutcome()
+	MarkStreamTextDelta()
+	ReportStreamTerminal(terminal string)
+}
+
+// SetStreamOutcomeReporter attaches a request-scoped StreamOutcomeReporter to c.
+func SetStreamOutcomeReporter(c *gin.Context, reporter StreamOutcomeReporter) {
+	if c == nil || reporter == nil {
+		return
+	}
+	c.Set(streamOutcomeReporterContextKey, reporter)
+}
+
+// ClearStreamOutcomeReporter detaches any StreamOutcomeReporter from c before
+// the Gin context returns to the pool.
+func ClearStreamOutcomeReporter(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	if _, ok := c.Get(streamOutcomeReporterContextKey); ok {
+		c.Set(streamOutcomeReporterContextKey, (StreamOutcomeReporter)(nil))
+	}
+}
+
+func streamOutcomeReporterFromContext(c *gin.Context) StreamOutcomeReporter {
+	if c == nil {
+		return nil
+	}
+	v, ok := c.Get(streamOutcomeReporterContextKey)
+	if !ok {
+		return nil
+	}
+	reporter, _ := v.(StreamOutcomeReporter)
+	return reporter
+}
+
+func canonicalOpenAISSEEventLineBytes(raw []byte) []byte {
+	switch string(raw) {
+	case "event: response.output_text.delta":
+		return sseEventLineOutputTextDelta
+	case "event: response.output_text.done":
+		return sseEventLineOutputTextDone
+	case "event: response.reasoning_summary_text.delta":
+		return sseEventLineReasoningSummaryTextDelta
+	case "event: response.reasoning_summary_text.done":
+		return sseEventLineReasoningSummaryTextDone
+	case "event: response.reasoning_text.delta":
+		return sseEventLineReasoningTextDelta
+	case "event: response.reasoning_text.done":
+		return sseEventLineReasoningTextDone
+	case "event: response.function_call_arguments.delta":
+		return sseEventLineFuncCallArgsDelta
+	case "event: response.function_call_arguments.done":
+		return sseEventLineFuncCallArgsDone
+	case "event: response.custom_tool_call_input.delta":
+		return sseEventLineCustomToolCallInputDelta
+	case "event: response.custom_tool_call_input.done":
+		return sseEventLineCustomToolCallInputDone
+	case "event: response.created":
+		return sseEventLineCreated
+	case "event: response.in_progress":
+		return sseEventLineInProgress
+	case "event: response.completed":
+		return sseEventLineCompleted
+	case "event: response.done":
+		return sseEventLineDone
+	case "event: response.failed":
+		return sseEventLineFailed
+	case "event: response.incomplete":
+		return sseEventLineIncomplete
+	case "event: response.output_item.added":
+		return sseEventLineOutputItemAdded
+	case "event: response.output_item.done":
+		return sseEventLineOutputItemDone
+	case "event: response.content_part.added":
+		return sseEventLineContentPartAdded
+	case "event: response.content_part.done":
+		return sseEventLineContentPartDone
+	case "event: response.reasoning_summary_part.added":
+		return sseEventLineReasoningSummaryPartAdded
+	case "event: response.reasoning_summary_part.done":
+		return sseEventLineReasoningSummaryPartDone
+	case "event: response.refusal.delta":
+		return sseEventLineRefusalDelta
+	case "event: response.refusal.done":
+		return sseEventLineRefusalDone
+	case "event: error":
+		return sseEventLineError
+	default:
+		return nil
+	}
+}
+
+func prependSSEDataPrefix(payload []byte) []byte {
+	out := make([]byte, len("data: ")+len(payload))
+	copy(out, "data: ")
+	copy(out[len("data: "):], payload)
+	return out
+}
+
+func openAIStreamFrameStatusOrErrorFailed(root gjson.Result) bool {
+	if !root.IsObject() {
+		return false
+	}
+	for _, path := range []string{"status", "response.status"} {
+		switch root.Get(path).String() {
+		case "failed", "incomplete", "cancelled", "canceled":
+			return true
+		}
+	}
+	for _, path := range []string{"error", "response.error"} {
+		errVal := root.Get(path)
+		if !errVal.Exists() || errVal.Type == gjson.Null || errVal.Type == gjson.False {
+			continue
+		}
+		switch errVal.Type {
+		case gjson.True:
+			return true
+		case gjson.String:
+			if errVal.Str != "" {
+				return true
+			}
+		case gjson.JSON:
+			if errVal.IsObject() {
+				hasKey := false
+				errVal.ForEach(func(_, _ gjson.Result) bool {
+					hasKey = true
+					return false
+				})
+				if hasKey {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 // openaiStreamingResult streaming response result
 type openaiStreamingResult struct {
@@ -78,6 +263,7 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel, reasoningEffort string) (*openaiStreamingResult, error) {
+	releaseOpenAIResponsesRejectedFieldRetryBodies(c)
 	nativeReasoning := s.newDeepSeekNativeReasoningRecorder(c, account)
 	// detachUpstreamContext deliberately keeps billing/failover work independent.
 	// When the client leaves, the upstream connection is closed at once; whatever
@@ -220,6 +406,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		return bufferedWriter.WriteString(value)
 	}
+	writePendingBytes := func(value []byte) (int, error) {
+		if firstOutputStage != nil && !firstOutputStage.closed {
+			return firstOutputStage.Write(value)
+		}
+		return bufferedWriter.Write(value)
+	}
 	pendingBytes := func() int64 {
 		if firstOutputStage != nil && !firstOutputStage.closed {
 			return firstOutputStage.Buffered()
@@ -356,6 +548,93 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	eventStartsClientOutput := false
 	eventStartsTTFTOutput := false
 	eventShouldFlush := false
+
+	// Direct requesttiming / StreamOutcomeReporter wiring so RequestTiming can
+	// skip redundant per-byte OutcomeObserver re-parsing while keeping identical
+	// TTFT, first_output_flush, Terminal, and TerminalFlushed telemetry.
+	timingCtx := ctx
+	if c != nil && c.Request != nil && requesttiming.From(c.Request.Context()) != nil {
+		timingCtx = c.Request.Context()
+	}
+	timingCtx = requesttiming.ResponseContext(timingCtx, resp)
+	outcomeReporter := streamOutcomeReporterFromContext(c)
+	directOutcomeEnabled := outcomeReporter != nil && outcomeReporter.EnableDirectStreamOutcome()
+	directSemanticReported := false
+	directVisibleReported := false
+	directTextReported := false
+	directExpectsTerminal := false
+	directSawCompleted := false
+	directSawFailed := false
+	directTerminalReported := false
+	stagedHasTextDelta := false
+	stagedExpectsTerminal := false
+	stagedSawCompleted := false
+	stagedSawFailed := false
+	eventHasTextDelta := false
+	eventExpectsTerminal := false
+	eventSawCompleted := false
+	eventSawFailed := false
+	resolveDirectTerminal := func() string {
+		switch {
+		case directSawFailed:
+			return "failed"
+		case directSawCompleted:
+			return "completed"
+		case directExpectsTerminal:
+			return "incomplete"
+		default:
+			return ""
+		}
+	}
+	commitDirectEventOutcome := func(hasText, expectsTerm, sawComp, sawFail bool) {
+		if expectsTerm {
+			directExpectsTerminal = true
+		}
+		if sawComp {
+			directSawCompleted = true
+		}
+		if sawFail {
+			directSawFailed = true
+		}
+		if hasText && !directTextReported && directOutcomeEnabled {
+			outcomeReporter.MarkStreamTextDelta()
+			directTextReported = true
+		}
+	}
+	reportDirectTerminalOnce := func() {
+		if directTerminalReported {
+			return
+		}
+		terminal := resolveDirectTerminal()
+		if terminal == "" {
+			return
+		}
+		directTerminalReported = true
+		requesttiming.Output(timingCtx, false, false, terminal)
+		if directOutcomeEnabled {
+			outcomeReporter.ReportStreamTerminal(terminal)
+		}
+	}
+	disableDirectOutcome := func() {
+		if !directOutcomeEnabled {
+			return
+		}
+		outcomeReporter.DisableDirectStreamOutcome()
+		directOutcomeEnabled = false
+	}
+	defer func() {
+		if !directOutcomeEnabled {
+			return
+		}
+		if directSawFailed || directSawCompleted || directExpectsTerminal {
+			reportDirectTerminalOnce()
+			return
+		}
+		if !clientOutputStarted && !failureDelivered {
+			outcomeReporter.DisableDirectStreamOutcome()
+		}
+	}()
+
 	handlePendingWriteError := func(err error) {
 		if errors.Is(err, errOpenAIFirstOutputClientWrite) {
 			onClientDisconnect()
@@ -378,7 +657,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	completeGuardedEvent := func(queueDrained bool) {
 		completedProgressEvent := eventStartsClientOutput
 		completedTTFTEvent := eventStartsTTFTOutput
-		shouldFlush := eventShouldFlush || (queueDrained && clientOutputStarted)
+		completedHasTextDelta := eventHasTextDelta
+		completedExpectsTerminal := eventExpectsTerminal
+		completedSawCompleted := eventSawCompleted
+		completedSawFailed := eventSawFailed
+		shouldFlush := eventShouldFlush || (queueDrained && (clientOutputStarted || completedProgressEvent)) || (!clientOutputStarted && completedProgressEvent)
 		eventInProgress = false
 		// Measure the complete upstream event before downstream backpressure.
 		if completedTTFTEvent && firstTokenMs == nil {
@@ -393,6 +676,16 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if err := commitBuffered(); err != nil {
 					handlePendingWriteError(err)
 				} else {
+					commitDirectEventOutcome(
+						stagedHasTextDelta || completedHasTextDelta,
+						stagedExpectsTerminal || completedExpectsTerminal,
+						stagedSawCompleted || completedSawCompleted,
+						stagedSawFailed || completedSawFailed,
+					)
+					stagedHasTextDelta = false
+					stagedExpectsTerminal = false
+					stagedSawCompleted = false
+					stagedSawFailed = false
 					if !clientOutputStarted {
 						TriggerRequestBodyRelease(ctx, c, account)
 					}
@@ -400,6 +693,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					clientOutputStarted = true
 					lastDownstreamWriteAt = time.Now()
 				}
+			} else {
+				stagedHasTextDelta = stagedHasTextDelta || completedHasTextDelta
+				stagedExpectsTerminal = stagedExpectsTerminal || completedExpectsTerminal
+				stagedSawCompleted = stagedSawCompleted || completedSawCompleted
+				stagedSawFailed = stagedSawFailed || completedSawFailed
 			}
 		}
 		if completedProgressEvent && !firstOutputProgressObserved {
@@ -410,6 +708,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		eventStartsClientOutput = false
 		eventStartsTTFTOutput = false
 		eventShouldFlush = false
+		eventHasTextDelta = false
+		eventExpectsTerminal = false
+		eventSawCompleted = false
+		eventSawFailed = false
 	}
 	sendErrorEvent := func(reason string) {
 		if errorEventSent || clientDisconnected || failureDelivered {
@@ -430,6 +732,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			onClientDisconnect()
 			return
 		}
+		commitDirectEventOutcome(stagedHasTextDelta, true, stagedSawCompleted, true)
+		stagedHasTextDelta = false
+		stagedExpectsTerminal = false
+		stagedSawCompleted = false
+		stagedSawFailed = false
 		if !clientOutputStarted {
 			TriggerRequestBodyRelease(ctx, c, account)
 		}
@@ -439,6 +746,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 
 	needModelReplace := originalModel != mappedModel
+	mappedModelBytes := []byte(mappedModel)
 	var deepSeekPass deepSeekPassthrough
 	rewriteDeepSeek := account != nil && account.Platform == PlatformDeepseek && s.deepSeekResponseCompatEnabled()
 	streamOutputAccumulator := apicompat.NewBufferedResponseAccumulator()
@@ -485,6 +793,20 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			logger.LegacyPrintf("service.openai_gateway", "%s", disconnectMessage)
 			return
 		}
+		commitDirectEventOutcome(
+			stagedHasTextDelta || eventHasTextDelta,
+			stagedExpectsTerminal || eventExpectsTerminal,
+			stagedSawCompleted || eventSawCompleted,
+			stagedSawFailed || eventSawFailed,
+		)
+		stagedHasTextDelta = false
+		stagedExpectsTerminal = false
+		stagedSawCompleted = false
+		stagedSawFailed = false
+		eventHasTextDelta = false
+		eventExpectsTerminal = false
+		eventSawCompleted = false
+		eventSawFailed = false
 		if !clientOutputStarted {
 			TriggerRequestBodyRelease(ctx, c, account)
 		}
@@ -526,6 +848,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			bareErrorAccountSideEffectsPending = false
 		}
 		if codexFailureTerminal && sawBareError && !sawResponseFailed && !clientDisconnected {
+			if IsUpstreamFinancialError(0, bareErrorPayload) {
+				disableDirectOutcome()
+			}
 			if WriteUpstreamFinancialError(c, 0, bareErrorPayload) {
 				failureDelivered = true
 				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
@@ -534,6 +859,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, bareErrorPayload, failedMessage)); err != nil {
 				handlePendingWriteError(err)
 			} else {
+				stagedSawFailed = true
+				stagedExpectsTerminal = true
 				failureDelivered = true
 			}
 		}
@@ -616,6 +943,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			flushPending("Client disconnected during silence-limit flush")
 			if !clientDisconnected {
 				writeOpenAIStreamSilenceError(c, true)
+				directSawFailed = true
+				directExpectsTerminal = true
 			}
 			return resultWithUsage(), openAIStreamSilenceError(scanErr), true
 		}
@@ -648,19 +977,18 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		sendErrorEvent("stream_read_error")
 		return resultWithUsage(), fmt.Errorf("stream read error: %w", scanErr), true
 	}
-	processSSELine := func(line string, queueDrained bool) {
+	processSSELine := func(line []byte, queueDrained bool) {
 		observeClientCancellation()
 		if streamEarlyErr != nil {
 			return
 		}
-		if eventType, ok := extractOpenAISSEEventLine(line); ok {
+		if eventTypeBytes, ok := extractOpenAISSEEventLineBytes(line); ok {
+			eventType := canonicalOpenAISSEEventTypeBytes(eventTypeBytes)
 			pendingSSEEventType = eventType
-			eventType = strings.TrimSpace(eventType)
 			suppressCurrentEvent = codexFailureTerminal && (eventType == "error" || (sawBareError && !sawResponseFailed && eventType != "response.failed" && eventType != "response.completed" && eventType != "response.done"))
 		}
 		// Extract data from SSE line (supports both "data: " and "data:" formats)
-		if data, ok := extractOpenAISSEDataLine(line); ok {
-			dataBytes := []byte(data)
+		if dataBytes, ok := extractOpenAISSEDataLineBytes(line); ok {
 			frame := parseOpenAISSEDataFrame(dataBytes, pendingSSEEventType)
 			// Reuse the parsed envelope; untyped error frames are provider failures too.
 			if frame.eventType == "" && openAIExplicitUpstreamError(frame.root, "") {
@@ -695,15 +1023,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			observer.ObserveOpenAIFrame(frame)
 			// 初始上游 data 的 type 只解析一次：原始值保持终止事件的精确匹配，规范化值供后续分支复用。
-			if openAIStreamEventIsTerminalWithType(data, eventType) {
+			if openAIStreamEventIsTerminalWithType(jsonView(dataBytes), eventType) {
 				sawTerminalEvent = true
 				terminalEventType = eventType
-				if strings.TrimSpace(data) == "[DONE]" {
+				if frame.isDone() {
 					terminalEventType = "[DONE]"
 				}
 			}
 			if responseID == "" {
-				responseID = extractOpenAIResponseIDFromSSEFrame(frame)
+				responseID = strings.Clone(extractOpenAIResponseIDFromSSEFrame(frame))
 			}
 			if refusalErr := grokModerationRefusalProtocolError(account, dataBytes); refusalErr != nil &&
 				(eventType == "response.failed" || eventType == "error") {
@@ -715,10 +1043,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				s.markOpenAIStreamFinalFailure(c, account, false, upstreamRequestID, true)
 				if !clientDisconnected {
 					applyAttemptResponseHeaders()
-					if _, err := writePendingString(line + "\n\n"); err != nil {
+					if _, err := writePendingBytes(line); err != nil {
+						handlePendingWriteError(err)
+					} else if _, err := writePendingString("\n\n"); err != nil {
 						handlePendingWriteError(err)
 					} else if err := flushBuffered(); err != nil {
 						handlePendingWriteError(err)
+					} else {
+						directSawFailed = true
+						directExpectsTerminal = true
 					}
 				}
 				streamEarlyErr = refusalErr
@@ -801,6 +1134,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					}
 					if eventType == "response.failed" && IsUpstreamFinancialError(0, dataBytes) {
 						s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_failed", dataBytes, failedMessage)
+						disableDirectOutcome()
 						WriteUpstreamFinancialError(c, 0, dataBytes)
 						failureDelivered = true
 						streamEarlyErr = fmt.Errorf("upstream response failed: %s", failedMessage)
@@ -812,6 +1146,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 							// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 							s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "http_error", dataBytes, failedMessage)
+							disableDirectOutcome()
 							MarkResponseCommitted(c)
 							c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 							c.JSON(status, gin.H{
@@ -834,8 +1169,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			if normalizedData, normalized := normalizeCompletedImageGenerationStatusFrame(frame); normalized {
 				dataBytes = normalizedData
-				data = string(normalizedData)
-				line = "data: " + data
+				line = prependSSEDataPrefix(normalizedData)
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 			}
 			if openAISSEFrameMayContainImageOutput(frame) {
@@ -848,8 +1182,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// Correct Codex tool calls if needed (apply_patch -> edit, etc.)
 			if correctedData, corrected := s.toolCorrector.CorrectToolCallsInSSEBytes(dataBytes); corrected {
 				dataBytes = correctedData
-				data = string(correctedData)
-				line = "data: " + data
+				line = prependSSEDataPrefix(correctedData)
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				eventType = frame.eventType
 			}
@@ -864,8 +1197,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			if normalizedData, normalized := normalizeResponsesStreamingTerminalFrameOutput(frame, streamOutputAccumulator, streamDoneItems, streamImageOutputs); normalized {
 				dataBytes = normalizedData
-				data = string(normalizedData)
-				line = "data: " + data
+				line = prependSSEDataPrefix(normalizedData)
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				eventType = frame.eventType
 			}
@@ -878,6 +1210,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							return false
 						}
 						eventShouldFlush = true
+						eventExpectsTerminal = true
 					}
 					return true
 				}
@@ -890,16 +1223,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				if next != nil {
 					dataBytes = next
-					data = string(next)
-					line = "data: " + data
+					line = prependSSEDataPrefix(next)
 					frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				}
 				if len(after) > 0 {
-					if _, err := writePendingString(line); err != nil {
+					if _, err := writePendingBytes(line); err != nil {
 						handlePendingWriteError(err)
 						return
 					}
-					if _, err := writePendingString("\n"); err != nil {
+					if _, err := writePendingBytes(sseNewlineBytes); err != nil {
 						handlePendingWriteError(err)
 						return
 					}
@@ -927,8 +1259,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			restoredData = restoreCodexToolNamesFromSSEFrame(c, frame)
 			if !bytes.Equal(restoredData, dataBytes) {
 				dataBytes = restoredData
-				data = string(restoredData)
-				line = "data: " + data
+				line = prependSSEDataPrefix(restoredData)
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				eventType = frame.eventType
 			}
@@ -938,20 +1269,27 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				openAIStreamClientOutputStarted(c, clientOutputStarted),
 			); sanitized {
 				dataBytes = sanitizedData
-				data = string(sanitizedData)
-				line = "data: " + data
+				line = prependSSEDataPrefix(sanitizedData)
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 			}
 			// Replace model in response if needed.
 			// Fast path: most events do not contain model field values.
-			if needModelReplace && mappedModel != "" && strings.Contains(line, mappedModel) {
-				line = s.replaceModelInSSELine(line, mappedModel, originalModel)
+			if needModelReplace && len(mappedModelBytes) > 0 && bytes.Contains(line, mappedModelBytes) {
+				line = []byte(s.replaceModelInSSELine(jsonView(line), mappedModel, originalModel))
 			}
 			startsClientOutput := forceFlushFailedEvent || openAIStreamFrameStartsClientOutput(frame)
-			startsVisibleOutput := openAIStreamFrameStartsVisibleOutput(frame)
-			startsTTFTOutput := openAIStreamFrameStartsTTFT(frame, forceFlushFailedEvent, ttftMode)
+			startsVisibleOutput := false
+			if firstTokenMs == nil || !directVisibleReported {
+				startsVisibleOutput = openAIStreamFrameStartsVisibleOutput(frame)
+			}
+			var startsTTFTOutput bool
+			if ttftMode == OpenAITTFTModeVisible {
+				startsTTFTOutput = startsVisibleOutput
+			} else if firstTokenMs == nil {
+				startsTTFTOutput = forceFlushFailedEvent || openAIStreamFrameStartsSemanticTTFT(frame)
+			}
+			eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
 			if stageFirstOutput {
-				eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
 				eventStartsTTFTOutput = eventStartsTTFTOutput || startsTTFTOutput
 				if startsClientOutput {
 					firstOutputScanGuard.Store(false)
@@ -972,18 +1310,72 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				streamEarlyErr = newOpenAIResponsesEmptyCompletedFailoverError(c, account, upstreamRequestID)
 				return
 			}
+			needSemanticTiming := startsClientOutput && !directSemanticReported
+			needVisibleTiming := startsVisibleOutput && !directVisibleReported
+			if needSemanticTiming || needVisibleTiming {
+				if needSemanticTiming {
+					directSemanticReported = true
+				}
+				if needVisibleTiming {
+					directVisibleReported = true
+				}
+				requesttiming.Output(timingCtx, needSemanticTiming, needVisibleTiming, "")
+			}
 
 			// 写入客户端（客户端断开后继续 drain 上游）
 			if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
+				if frame.isDone() {
+					eventExpectsTerminal = true
+					eventSawCompleted = true
+				} else if frame.validJSON {
+					frameFailed := false
+					switch frame.payloadEventType {
+					case "response.output_text.delta":
+						eventExpectsTerminal = true
+						if (bytes.Contains(frame.trimmed, []byte(`"error"`)) || bytes.Contains(frame.trimmed, []byte(`"status"`))) &&
+							openAIStreamFrameStatusOrErrorFailed(frame.root) {
+							frameFailed = true
+						} else if !directTextReported && !eventHasTextDelta {
+							if d := frame.root.Get("delta"); d.Type == gjson.String && d.Str != "" {
+								eventHasTextDelta = true
+							}
+						}
+					case "response.completed", "response.done":
+						eventExpectsTerminal = true
+						eventSawCompleted = true
+						if openAIStreamFrameStatusOrErrorFailed(frame.root) {
+							frameFailed = true
+						}
+					case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
+						eventExpectsTerminal = true
+						frameFailed = true
+					case "message_start", "message_delta":
+						eventExpectsTerminal = true
+					case "message_stop":
+						eventExpectsTerminal = true
+						eventSawCompleted = true
+					default:
+						if strings.HasPrefix(frame.payloadEventType, "response.") {
+							eventExpectsTerminal = true
+						}
+						if openAIStreamFrameStatusOrErrorFailed(frame.root) {
+							frameFailed = true
+						}
+					}
+					if frameFailed {
+						eventSawFailed = true
+						eventHasTextDelta = false
+					}
+				}
 				shouldFlush := queueDrained && (clientOutputStarted || startsClientOutput)
-				if firstTokenMs == nil && startsVisibleOutput {
-					// 保证首个 token 事件尽快出站，避免影响 TTFT。
+				if (firstTokenMs == nil && startsVisibleOutput) || sawTerminalEvent {
+					// 保证首个 token 事件与终止事件尽快出站，避免影响 TTFT 或延迟尾帧提交。
 					shouldFlush = true
 				}
 				eventShouldFlush = eventShouldFlush || shouldFlush
-				if _, err := writePendingString(line); err != nil {
+				if _, err := writePendingBytes(line); err != nil {
 					handlePendingWriteError(err)
-				} else if _, err := writePendingString("\n"); err != nil {
+				} else if _, err := writePendingBytes(sseNewlineBytes); err != nil {
 					handlePendingWriteError(err)
 				} else {
 					eventInProgress = true
@@ -997,7 +1389,23 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamBalanceGuardCtx, observedBytes); topUpErr != nil {
 								terminateOpenEvent()
 								if !clientDisconnected {
-									_ = flushBuffered()
+									if err := commitBuffered(); err == nil {
+										commitDirectEventOutcome(
+											stagedHasTextDelta || eventHasTextDelta,
+											stagedExpectsTerminal || eventExpectsTerminal,
+											stagedSawCompleted || eventSawCompleted,
+											stagedSawFailed || eventSawFailed,
+										)
+										stagedHasTextDelta = false
+										stagedExpectsTerminal = false
+										stagedSawCompleted = false
+										stagedSawFailed = false
+										eventHasTextDelta = false
+										eventExpectsTerminal = false
+										eventSawCompleted = false
+										eventSawFailed = false
+										flusher.Flush()
+									}
 								}
 								nonBillableUpstreamError = false
 								sawTerminalEvent = false
@@ -1020,7 +1428,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 
 		// A blank line dispatches a guarded event from the attempt-local stage.
-		if stageFirstOutput && line == "" {
+		if stageFirstOutput && len(line) == 0 {
 			pendingSSEEventType = ""
 			if suppressCurrentEvent {
 				suppressCurrentEvent = false
@@ -1029,6 +1437,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				eventStartsClientOutput = false
 				eventStartsTTFTOutput = false
 				eventShouldFlush = false
+				eventHasTextDelta = false
+				eventExpectsTerminal = false
+				eventSawCompleted = false
+				eventSawFailed = false
 				return
 			}
 			if failureDelivered {
@@ -1037,10 +1449,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				eventStartsClientOutput = false
 				eventStartsTTFTOutput = false
 				eventShouldFlush = false
+				eventHasTextDelta = false
+				eventExpectsTerminal = false
+				eventSawCompleted = false
+				eventSawFailed = false
 				return
 			}
 			if !clientDisconnected {
-				if _, err := writePendingString("\n"); err != nil {
+				if _, err := writePendingBytes(sseNewlineBytes); err != nil {
 					handlePendingWriteError(err)
 				}
 			}
@@ -1056,32 +1472,54 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		// Non-guarded streams retain upstream's event-boundary flushing: a keepalive
 		// or queue-drain flush must never split an open SSE event.
 		shouldFlush := false
-		if line == "" {
+		if len(line) == 0 {
 			pendingSSEEventType = ""
 			if suppressCurrentEvent {
 				suppressCurrentEvent = false
 				terminalFailurePending = false
 				eventInProgress = false
+				eventStartsClientOutput = false
 				eventShouldFlush = false
+				eventHasTextDelta = false
+				eventExpectsTerminal = false
+				eventSawCompleted = false
+				eventSawFailed = false
 				return
 			}
-			shouldFlush = eventShouldFlush || (queueDrained && clientOutputStarted)
+			completedProgressEvent := eventStartsClientOutput
+			eventStartsClientOutput = false
+			shouldFlush = eventShouldFlush || (queueDrained && (clientOutputStarted || completedProgressEvent)) || (!clientOutputStarted && completedProgressEvent)
 			eventShouldFlush = false
 			if failureDelivered {
 				terminalFailurePending = false
 			}
 		}
 		if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
-			if _, err := writePendingString(line); err != nil {
+			if _, err := writePendingBytes(line); err != nil {
 				handlePendingWriteError(err)
-			} else if _, err := writePendingString("\n"); err != nil {
+			} else if _, err := writePendingBytes(sseNewlineBytes); err != nil {
 				handlePendingWriteError(err)
 			} else {
-				eventInProgress = line != ""
+				eventInProgress = len(line) != 0
+				if len(line) == 0 {
+					stagedHasTextDelta = stagedHasTextDelta || eventHasTextDelta
+					stagedExpectsTerminal = stagedExpectsTerminal || eventExpectsTerminal
+					stagedSawCompleted = stagedSawCompleted || eventSawCompleted
+					stagedSawFailed = stagedSawFailed || eventSawFailed
+					eventHasTextDelta = false
+					eventExpectsTerminal = false
+					eventSawCompleted = false
+					eventSawFailed = false
+				}
 				if shouldFlush {
 					if err := commitBuffered(); err != nil {
 						handlePendingWriteError(err)
 					} else {
+						commitDirectEventOutcome(stagedHasTextDelta, stagedExpectsTerminal, stagedSawCompleted, stagedSawFailed)
+						stagedHasTextDelta = false
+						stagedExpectsTerminal = false
+						stagedSawCompleted = false
+						stagedSawFailed = false
 						if !clientOutputStarted {
 							TriggerRequestBodyRelease(ctx, c, account)
 						}
@@ -1091,7 +1529,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					}
 				}
 			}
-			if line == "" && terminalFailurePending && streamEarlyErr == nil {
+			if len(line) == 0 && terminalFailurePending && streamEarlyErr == nil {
 				terminalFailurePending = false
 				failureDelivered = true
 			}
@@ -1099,14 +1537,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 
 	type scanEvent struct {
-		line string
-		err  error
+		line    []byte
+		err     error
+		needAck bool
 	}
 	// 独立 goroutine 读上游，好发 keepalive / 做超时。
-	// 旧实现队列深 16 且不等待下游处理：scanner.Text() 每行一份拷贝，
-	// 高峰等于把十几份 SSE 正文堆在内存里。无缓冲 events + 复用单个 buffered ack
-	// 保持严格背压（处理完再读下一行），同时消除原先每行现建 make(chan struct{}) 的堆分配。
-	events := make(chan scanEvent)
+	// 有界通道（cap=16）让多帧同批到达时 len(events) > 0 真正生效，恢复批量 flush；
+	// 首包守卫阶段与单行超 4KB 走单帧 ack 背压，把未消费内存封顶在几十 KB 内并保持边界语义精确。
+	events := make(chan scanEvent, openAIStreamEventQueueSize)
 	ack := make(chan struct{}, 1)
 	done := make(chan struct{})
 	sendEvent := func(ev scanEvent) bool {
@@ -1114,6 +1552,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		case events <- ev:
 		case <-done:
 			return false
+		}
+		if !ev.needAck {
+			return true
 		}
 		select {
 		case <-ack:
@@ -1136,14 +1577,34 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		defer close(scanDone)
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		var lineSlab []byte
+		copyLine := func(raw []byte) []byte {
+			if len(raw) == 0 {
+				return nil
+			}
+			if staticLine := canonicalOpenAISSEEventLineBytes(raw); staticLine != nil {
+				return staticLine
+			}
+			if len(raw) > openAISSELineSlabMaxItem {
+				return append([]byte(nil), raw...)
+			}
+			if len(raw) > cap(lineSlab)-len(lineSlab) {
+				lineSlab = make([]byte, 0, openAISSELineSlabSize)
+			}
+			start := len(lineSlab)
+			lineSlab = append(lineSlab, raw...)
+			return lineSlab[start:len(lineSlab):len(lineSlab)]
+		}
 		for documentScanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: documentScanner.Text()}) {
+			raw := documentScanner.Bytes()
+			needAck := firstOutputScanGuard.Load() || len(raw) > openAIStreamAsyncAckLineBytes
+			if !sendEvent(scanEvent{line: copyLine(raw), needAck: needAck}) {
 				return
 			}
 		}
 		if err := documentScanner.Err(); err != nil {
-			_ = sendEvent(scanEvent{err: err})
+			_ = sendEvent(scanEvent{err: err, needAck: true})
 		}
 	}(scanBuf)
 	defer close(done)
@@ -1177,11 +1638,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			// Terminal event already carries final usage. Do not hold the slot
 			// or skip billing while the upstream keeps the body open.
-			if sawTerminalEvent && terminalEventType != "error" && ev.line == "" {
+			if sawTerminalEvent && terminalEventType != "error" && len(ev.line) == 0 {
+				reportDirectTerminalOnce()
 				_ = resp.Body.Close()
 				return finalizeStream()
 			}
-			markEventProcessed()
+			if ev.needAck {
+				markEventProcessed()
+			}
 
 		case <-intervalCh:
 			observeClientCancellation()
@@ -1270,13 +1734,21 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				continue
 			}
-			if err := flushBuffered(); err != nil {
+			if err := commitBuffered(); err != nil {
 				handlePendingWriteError(err)
 				if streamEarlyErr != nil {
 					return resultWithUsage(), streamEarlyErr
 				}
 				continue
 			}
+			if stagedHasTextDelta || stagedExpectsTerminal || stagedSawCompleted || stagedSawFailed {
+				commitDirectEventOutcome(stagedHasTextDelta, stagedExpectsTerminal, stagedSawCompleted, stagedSawFailed)
+				stagedHasTextDelta = false
+				stagedExpectsTerminal = false
+				stagedSawCompleted = false
+				stagedSawFailed = false
+			}
+			flusher.Flush()
 			lastDownstreamWriteAt = time.Now()
 		}
 	}
@@ -1311,6 +1783,34 @@ func extractOpenAISSEEventLine(line string) (string, bool) {
 		start++
 	}
 	return strings.TrimSpace(line[start:]), true
+}
+
+func extractOpenAISSEDataLineBytes(line []byte) ([]byte, bool) {
+	if len(line) < len("data:") || string(line[:len("data:")]) != "data:" {
+		return nil, false
+	}
+	start := len("data:")
+	for start < len(line) {
+		if line[start] != ' ' && line[start] != '\t' {
+			break
+		}
+		start++
+	}
+	return line[start:], true
+}
+
+func extractOpenAISSEEventLineBytes(line []byte) ([]byte, bool) {
+	if len(line) < len("event:") || string(line[:len("event:")]) != "event:" {
+		return nil, false
+	}
+	start := len("event:")
+	for start < len(line) {
+		if line[start] != ' ' && line[start] != '\t' {
+			break
+		}
+		start++
+	}
+	return bytes.TrimSpace(line[start:]), true
 }
 
 type openAICompatSSEFrame struct {
@@ -3023,7 +3523,7 @@ func extractImageGenerationOutputFromSSEFrame(frame openAISSEDataFrame, seen map
 		if _, exists := seen[key]; exists {
 			return nil, false
 		}
-		seen[key] = struct{}{}
+		seen[strings.Clone(key)] = struct{}{}
 	}
 	return json.RawMessage(item.Raw), true
 }

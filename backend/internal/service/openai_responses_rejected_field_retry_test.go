@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"weak"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
@@ -748,4 +751,86 @@ func TestNormalizeOpenAIResponsesRejectedFieldRetryBodyClearsUntypedStatusAtInde
 	require.True(t, changed)
 	require.Equal(t, "keep_a", gjson.GetBytes(retryBody, "input.0.status").String())
 	require.False(t, gjson.GetBytes(retryBody, "input.1.status").Exists())
+}
+
+func TestOpenAIResponsesRejectedFieldRetryStateLazyHashingAndBodyRelease(t *testing.T) {
+	t.Run("lazy_hash_on_first_allow_and_clears_references", func(t *testing.T) {
+		initial := []byte(`{"model":"gpt-5.5","input":"initial"}`)
+		remembered := []byte(`{"model":"gpt-5.5","input":"remembered"}`)
+		next := []byte(`{"model":"gpt-5.5","input":"next"}`)
+
+		state := newOpenAIResponsesRejectedFieldRetryState(initial)
+		require.Nil(t, state.seenBodyHashes, "must not allocate hash map or hash eagerly before first Allow")
+		require.NotNil(t, state.initialBody)
+
+		state.remember(remembered)
+		require.Nil(t, state.seenBodyHashes, "remember before first Allow stays lazy")
+
+		require.False(t, state.Allow(initial), "initial body must be recognized as already seen")
+		require.NotNil(t, state.seenBodyHashes)
+		require.Nil(t, state.initialBody, "initial body reference must be cleared once hashed")
+		require.Nil(t, state.extraBodies, "extra body references must be cleared once hashed")
+		require.False(t, state.Allow(remembered), "lazily remembered body must be recognized as already seen")
+		require.True(t, state.Allow(next))
+		require.False(t, state.Allow(next))
+	})
+
+	t.Run("release_on_stream_start_allows_gc", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+		var state *openAIResponsesRejectedFieldRetryState
+		wp := func() weak.Pointer[byte] {
+			body := []byte(`{"model":"gpt-5.5","input":"` + strings.Repeat("x", 256<<10) + `"}`)
+			state = openAIResponsesRejectedFieldRetryStateForRequest(c, body)
+			return weak.Make(&body[0])
+		}()
+		defer runtime.KeepAlive(state)
+		defer runtime.KeepAlive(c)
+
+		releaseOpenAIResponsesRejectedFieldRetryBodies(c)
+		require.Eventually(t, func() bool {
+			runtime.GC()
+			return wp.Value() == nil
+		}, 2*time.Second, 5*time.Millisecond, "request body must be collectible after releaseOpenAIResponsesRejectedFieldRetryBodies")
+		runtime.KeepAlive(state)
+		runtime.KeepAlive(c)
+	})
+
+	t.Run("release_hook_clears_body_without_explicit_stream_call", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		hookCtx, hook := WithRequestBodyReleaseHook(context.Background(), c, nil)
+		defer hook.Clear(c)
+
+		var state *openAIResponsesRejectedFieldRetryState
+		wp := func() weak.Pointer[byte] {
+			body := []byte(`{"model":"gpt-5.5","input":"` + strings.Repeat("y", 256<<10) + `"}`)
+			state = openAIResponsesRejectedFieldRetryStateForRequest(c, body)
+			return weak.Make(&body[0])
+		}()
+		defer runtime.KeepAlive(state)
+		defer runtime.KeepAlive(c)
+
+		TriggerRequestBodyRelease(hookCtx, c, nil)
+		require.Eventually(t, func() bool {
+			runtime.GC()
+			return wp.Value() == nil
+		}, 2*time.Second, 5*time.Millisecond, "request body must be collectible after TriggerRequestBodyRelease")
+		runtime.KeepAlive(state)
+		runtime.KeepAlive(c)
+	})
+}
+
+func BenchmarkOpenAIResponsesRejectedFieldRetryStateInit(b *testing.B) {
+	body := []byte(`{"model":"gpt-5.5","input":"` + strings.Repeat("a", 256<<10) + `"}`)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		state := newOpenAIResponsesRejectedFieldRetryState(body)
+		if state == nil {
+			b.Fatal("nil state")
+		}
+	}
 }

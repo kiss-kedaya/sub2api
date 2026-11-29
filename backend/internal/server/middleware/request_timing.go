@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -39,12 +40,23 @@ func RequestTiming(recorders ...ConnectionTraceRecorder) gin.HandlerFunc {
 			skipOutcome:    geminiPath != "" || len(recorders) == 0 || recorders[0] == nil,
 		}
 		c.Writer = writer
+		if !writer.skipOutcome {
+			service.SetStreamOutcomeReporter(c, writer)
+		}
 		finish := func() {
+			service.ClearStreamOutcomeReporter(c)
 			writer.mu.Lock()
-			if writer.outcome != nil {
+			if writer.directOutcome.Load() {
+				if terminal := writer.directTerminal; terminal != "" {
+					requesttiming.Output(c.Request.Context(), false, false, terminal)
+					if writer.flushed && writer.flushAt == writer.writes.Load() {
+						requesttiming.TerminalFlushed(c.Request.Context(), terminal)
+					}
+				}
+			} else if writer.outcome != nil {
 				terminal := writer.outcome.Finish()
 				requesttiming.Output(c.Request.Context(), false, false, terminal)
-				if writer.flushed && writer.flushAt == writer.writes {
+				if writer.flushed && writer.flushAt == writer.writes.Load() {
 					requesttiming.TerminalFlushed(c.Request.Context(), terminal)
 				}
 			}
@@ -165,10 +177,13 @@ func geminiGenerationTracePath(route, modelAction string) (string, bool) {
 }
 
 type timingWriter struct {
-	skipOutcome bool
-	mu          sync.Mutex
-	writes      int64
-	flushAt     int64
+	skipOutcome    bool
+	directOutcome  atomic.Bool
+	directTextSeen atomic.Bool
+	directTerminal string
+	mu             sync.Mutex
+	writes         atomic.Int64
+	flushAt        int64
 	gin.ResponseWriter
 	collector   *requesttiming.Collector
 	textFlushed bool
@@ -176,15 +191,72 @@ type timingWriter struct {
 	flushed     bool
 }
 
+// EnableDirectStreamOutcome opts a streaming handler that already parses SSE
+// frames into direct TTFT/terminal reporting, bypassing the per-byte
+// OutcomeObserver on Write/WriteString.
+func (w *timingWriter) EnableDirectStreamOutcome() bool {
+	if w == nil || w.skipOutcome {
+		return false
+	}
+	w.mu.Lock()
+	w.directOutcome.Store(true)
+	w.outcome = nil
+	w.mu.Unlock()
+	return true
+}
+
+// DisableDirectStreamOutcome restores OutcomeObserver parsing when a streaming
+// attempt exits before committing stream output (for example, pre-output
+// failover or an early JSON error response).
+func (w *timingWriter) DisableDirectStreamOutcome() {
+	if w == nil || w.skipOutcome {
+		return
+	}
+	w.mu.Lock()
+	if w.directTerminal == "" {
+		w.directOutcome.Store(false)
+		w.directTextSeen.Store(false)
+	}
+	w.mu.Unlock()
+}
+
+// MarkStreamTextDelta records that a complete nonempty Responses text delta
+// frame has been produced so the next successful Flush records
+// first_output_flush.
+func (w *timingWriter) MarkStreamTextDelta() {
+	if w == nil || !w.directOutcome.Load() {
+		return
+	}
+	w.directTextSeen.Store(true)
+}
+
+// ReportStreamTerminal records the terminal outcome reported directly by the
+// streaming handler.
+func (w *timingWriter) ReportStreamTerminal(terminal string) {
+	if w == nil || !w.directOutcome.Load() || terminal == "" {
+		return
+	}
+	w.mu.Lock()
+	w.directTerminal = terminal
+	w.mu.Unlock()
+}
+
 func (w *timingWriter) Write(p []byte) (int, error) {
 	start := time.Now()
 	n, err := w.ResponseWriter.Write(p)
 	w.collector.Written(start, n, err, false)
-	if w.skipOutcome || n <= 0 {
+	if n <= 0 {
+		return n, err
+	}
+	if w.directOutcome.Load() {
+		w.writes.Add(1)
+		return n, err
+	}
+	if w.skipOutcome {
 		return n, err
 	}
 	w.mu.Lock()
-	w.writes++
+	w.writes.Add(1)
 	if w.outcome == nil {
 		w.outcome = requestcapture.NewOutcomeObserver(w.Header().Get("Content-Type"))
 	}
@@ -196,11 +268,18 @@ func (w *timingWriter) WriteString(s string) (int, error) {
 	start := time.Now()
 	n, err := w.ResponseWriter.WriteString(s)
 	w.collector.Written(start, n, err, false)
-	if w.skipOutcome || n <= 0 {
+	if n <= 0 {
+		return n, err
+	}
+	if w.directOutcome.Load() {
+		w.writes.Add(1)
+		return n, err
+	}
+	if w.skipOutcome {
 		return n, err
 	}
 	w.mu.Lock()
-	w.writes++
+	w.writes.Add(1)
 	if w.outcome == nil {
 		w.outcome = requestcapture.NewOutcomeObserver(w.Header().Get("Content-Type"))
 	}
@@ -211,9 +290,9 @@ func (w *timingWriter) WriteString(s string) (int, error) {
 func (w *timingWriter) Flush() { _ = w.FlushError() }
 func (w *timingWriter) FlushError() error {
 	start := time.Now()
+	writes := w.writes.Load()
 	w.mu.Lock()
-	writes := w.writes
-	hasText := !w.textFlushed && w.outcome != nil && w.outcome.TextDeltaSeen()
+	hasText := !w.textFlushed && ((w.outcome != nil && w.outcome.TextDeltaSeen()) || w.directTextSeen.Load())
 	w.mu.Unlock()
 
 	err := http.NewResponseController(w.ResponseWriter).Flush()

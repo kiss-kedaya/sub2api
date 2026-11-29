@@ -27,6 +27,7 @@ const (
 
 var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var anthropicReasoningEffortValues = []string{"low", "medium", "high", "xhigh", "max"}
+var reasoningEffortSeparatorReplacer = strings.NewReplacer("-", "", "_", "", " ", "")
 
 func normalizeReasoningEffortMappingSource(raw string) string {
 	if strings.EqualFold(strings.TrimSpace(raw), "none") {
@@ -115,7 +116,7 @@ func IsReasoningEffortPolicyDenied(err error) bool {
 // Empty means that the group does not impose a ceiling.
 func NormalizeMaxReasoningEffort(raw string) string {
 	value := strings.ToLower(strings.TrimSpace(raw))
-	value = strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
+	value = reasoningEffortSeparatorReplacer.Replace(value)
 	switch value {
 	case "":
 		return ""

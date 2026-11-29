@@ -34,11 +34,13 @@ func BenchmarkTimingWriterWriteString(b *testing.B) {
 		name     string
 		frames   [][]byte
 		recorder ConnectionTraceRecorder
+		direct   bool
 	}{
-		{"responses_1000/with_recorder", ssefixture.ResponsesStream(1000), noopTimingRecorder{}},
-		{"responses_1000/no_recorder", ssefixture.ResponsesStream(1000), nil},
-		{"chat_1000/with_recorder", ssefixture.ChatStream(1000), noopTimingRecorder{}},
-		{"chat_1000/no_recorder", ssefixture.ChatStream(1000), nil},
+		{"responses_1000/with_recorder", ssefixture.ResponsesStream(1000), noopTimingRecorder{}, false},
+		{"responses_1000/with_recorder_direct", ssefixture.ResponsesStream(1000), noopTimingRecorder{}, true},
+		{"responses_1000/no_recorder", ssefixture.ResponsesStream(1000), nil, false},
+		{"chat_1000/with_recorder", ssefixture.ChatStream(1000), noopTimingRecorder{}, false},
+		{"chat_1000/no_recorder", ssefixture.ChatStream(1000), nil, false},
 	} {
 		rawLines := ssefixture.Lines(tc.frames)
 		lines := make([]string, len(rawLines))
@@ -53,10 +55,24 @@ func BenchmarkTimingWriterWriteString(b *testing.B) {
 		} else {
 			router.Use(RequestTiming())
 		}
+		direct := tc.direct
 		router.POST("/v1/responses", func(c *gin.Context) {
+			if direct {
+				if tw, ok := c.Writer.(*timingWriter); ok {
+					tw.EnableDirectStreamOutcome()
+					defer func() {
+						tw.ReportStreamTerminal("completed")
+					}()
+				}
+			}
 			c.Header("Content-Type", "text/event-stream")
 			for _, line := range lines {
 				_, _ = c.Writer.WriteString(line)
+			}
+			if direct {
+				if tw, ok := c.Writer.(*timingWriter); ok {
+					tw.MarkStreamTextDelta()
+				}
 			}
 			c.Writer.Flush()
 		})

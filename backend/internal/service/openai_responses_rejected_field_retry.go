@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"weak"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -32,12 +34,16 @@ var (
 type openAIResponsesRejectedFieldRetryState struct {
 	mu             sync.Mutex
 	budget         *openAIResponsesRejectedFieldRetryBudget
+	initialBody    []byte
+	extraBodies    [][]byte
 	seenBodyHashes map[[sha256.Size]byte]struct{}
 }
 
 type openAIResponsesRejectedFieldRetryBudget struct {
-	mu       sync.Mutex
-	attempts int
+	mu             sync.Mutex
+	attempts       int
+	hookRegistered bool
+	states         []weak.Pointer[openAIResponsesRejectedFieldRetryState]
 }
 
 const openAIResponsesRejectedFieldRetryBudgetContextKey = "openai_responses_rejected_field_retry_budget"
@@ -59,7 +65,79 @@ func openAIResponsesRejectedFieldRetryStateForRequest(c *gin.Context, initialBod
 			c.Set(openAIResponsesRejectedFieldRetryBudgetContextKey, budget)
 		}
 	}
-	return newOpenAIResponsesRejectedFieldRetryStateWithBudget(initialBody, budget)
+	state := newOpenAIResponsesRejectedFieldRetryStateWithBudget(initialBody, budget)
+	if c != nil {
+		budget.trackState(c, state)
+	}
+	return state
+}
+
+func (b *openAIResponsesRejectedFieldRetryBudget) trackState(c *gin.Context, state *openAIResponsesRejectedFieldRetryState) {
+	if b == nil || state == nil {
+		return
+	}
+	var hook *RequestBodyReleaseHook
+	b.mu.Lock()
+	n := 0
+	for _, wp := range b.states {
+		if wp.Value() != nil {
+			b.states[n] = wp
+			n++
+		}
+	}
+	b.states = append(b.states[:n], weak.Make(state))
+	if !b.hookRegistered && c != nil {
+		reqCtx := context.Background()
+		if c.Request != nil && c.Request.Context() != nil {
+			reqCtx = c.Request.Context()
+		}
+		if existing := lookupRequestBodyReleaseHook(reqCtx, c); existing != nil {
+			b.hookRegistered = true
+			hook = existing
+		}
+	}
+	b.mu.Unlock()
+	if hook != nil {
+		hook.mu.Lock()
+		hook.nextID++
+		hook.serviceFns = append(hook.serviceFns, serviceBodyReleaseEntry{
+			id: hook.nextID,
+			fn: func(_ *Account) {
+				b.releasePendingBodies()
+			},
+		})
+		hook.mu.Unlock()
+	}
+}
+
+func (b *openAIResponsesRejectedFieldRetryBudget) releasePendingBodies() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	states := b.states
+	b.states = nil
+	b.mu.Unlock()
+	for _, wp := range states {
+		if st := wp.Value(); st != nil {
+			st.releasePendingBodies()
+		}
+	}
+}
+
+// releaseOpenAIResponsesRejectedFieldRetryBodies clears lazily retained request
+// body slice references once the attempt starts streaming and can no longer
+// perform a 400 rejected-field retry.
+func releaseOpenAIResponsesRejectedFieldRetryBodies(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	existing, ok := c.Get(openAIResponsesRejectedFieldRetryBudgetContextKey)
+	if !ok {
+		return
+	}
+	budget, _ := existing.(*openAIResponsesRejectedFieldRetryBudget)
+	budget.releasePendingBodies()
 }
 
 func newOpenAIResponsesRejectedFieldRetryState(initialBody []byte) *openAIResponsesRejectedFieldRetryState {
@@ -67,12 +145,10 @@ func newOpenAIResponsesRejectedFieldRetryState(initialBody []byte) *openAIRespon
 }
 
 func newOpenAIResponsesRejectedFieldRetryStateWithBudget(initialBody []byte, budget *openAIResponsesRejectedFieldRetryBudget) *openAIResponsesRejectedFieldRetryState {
-	state := &openAIResponsesRejectedFieldRetryState{
-		budget:         budget,
-		seenBodyHashes: make(map[[sha256.Size]byte]struct{}, maxOpenAIResponsesRejectedFieldRetries+1),
+	return &openAIResponsesRejectedFieldRetryState{
+		budget:      budget,
+		initialBody: initialBody,
 	}
-	state.remember(initialBody)
-	return state
 }
 
 func (s *openAIResponsesRejectedFieldRetryState) Allow(nextBody []byte) bool {
@@ -81,6 +157,7 @@ func (s *openAIResponsesRejectedFieldRetryState) Allow(nextBody []byte) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.materializeHashesLocked()
 	bodyHash := sha256.Sum256(nextBody)
 	if _, seen := s.seenBodyHashes[bodyHash]; seen {
 		return false
@@ -101,14 +178,43 @@ func (s *openAIResponsesRejectedFieldRetryState) remember(body []byte) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rememberLocked(body)
+	if s.seenBodyHashes != nil {
+		s.seenBodyHashes[sha256.Sum256(body)] = struct{}{}
+		return
+	}
+	if len(s.initialBody) == 0 {
+		s.initialBody = body
+		return
+	}
+	s.extraBodies = append(s.extraBodies, body)
 }
 
-func (s *openAIResponsesRejectedFieldRetryState) rememberLocked(body []byte) {
+func (s *openAIResponsesRejectedFieldRetryState) materializeHashesLocked() {
 	if s.seenBodyHashes == nil {
 		s.seenBodyHashes = make(map[[sha256.Size]byte]struct{}, maxOpenAIResponsesRejectedFieldRetries+1)
 	}
-	s.seenBodyHashes[sha256.Sum256(body)] = struct{}{}
+	if len(s.initialBody) > 0 {
+		s.seenBodyHashes[sha256.Sum256(s.initialBody)] = struct{}{}
+		s.initialBody = nil
+	}
+	if len(s.extraBodies) > 0 {
+		for _, b := range s.extraBodies {
+			if len(b) > 0 {
+				s.seenBodyHashes[sha256.Sum256(b)] = struct{}{}
+			}
+		}
+		s.extraBodies = nil
+	}
+}
+
+func (s *openAIResponsesRejectedFieldRetryState) releasePendingBodies() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.initialBody = nil
+	s.extraBodies = nil
+	s.mu.Unlock()
 }
 
 func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, responseBody []byte) ([]byte, string, bool, error) {
