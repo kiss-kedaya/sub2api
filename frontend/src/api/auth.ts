@@ -6,6 +6,7 @@
 import { apiClient } from './client'
 import { getAppRuntimeContext } from '@runtime/context'
 import { refreshAuthTokens, type RefreshTokenResponse } from './tokenRefresh'
+import { hasSubsiteHandoffTarget } from '@/utils/oauthCallback'
 import { sanitizeOAuthBrokerOrigin } from '@/utils/url'
 export type { RefreshTokenResponse } from './tokenRefresh'
 import type {
@@ -212,9 +213,12 @@ export async function login(credentials: LoginRequest): Promise<LoginResponse> {
  * @param request - Temp token and TOTP code
  * @returns Authentication response with token and user data
  */
-export async function login2FA(request: TotpLogin2FARequest): Promise<LoginResponse> {
+export async function login2FA(
+  request: TotpLogin2FARequest,
+  options?: { skipPersist?: boolean }
+): Promise<LoginResponse> {
   const { data } = await apiClient.post<LoginResponse>('/auth/login/2fa', request)
-  if (!isTotp2FARequired(data)) {
+  if (!isTotp2FARequired(data) && !options?.skipPersist && !hasSubsiteHandoffTarget(data)) {
     persistAuthData(data)
   }
   return data
@@ -227,10 +231,13 @@ export async function login2FA(request: TotpLogin2FARequest): Promise<LoginRespo
  * TOTP+Passkey，且 TOTP 已通过）。全部因子完成后服务端才签发令牌。
  */
 export async function login2FAPasskeyFinish(
-  request: TotpLogin2FAPasskeyFinishRequest
+  request: TotpLogin2FAPasskeyFinishRequest,
+  options?: { skipPersist?: boolean }
 ): Promise<AuthResponse> {
   const { data } = await apiClient.post<AuthResponse>('/auth/login/2fa/passkey/finish', request)
-  persistAuthData(data)
+  if (!options?.skipPersist && !hasSubsiteHandoffTarget(data)) {
+    persistAuthData(data)
+  }
   return data
 }
 

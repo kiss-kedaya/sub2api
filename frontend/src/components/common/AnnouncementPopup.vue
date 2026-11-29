@@ -57,14 +57,16 @@
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import { useAppStore } from '@/stores/app'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeWithDateTime } from '@/utils/format'
+import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import type { Announcement, UserAnnouncement } from '@/types'
 import '@/styles/announcement-markdown.css'
 
 type PreviewAnnouncement = Pick<Announcement | UserAnnouncement, 'title' | 'content' | 'created_at'> & {
   id?: number
+  subsite_id?: number | null
 }
 
 const props = withDefaults(defineProps<{
@@ -80,6 +82,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 const announcementStore = useAnnouncementStore()
 const displayedAnnouncement = computed(() => (
   props.preview ? props.announcement : announcementStore.currentPopup
@@ -130,11 +133,16 @@ function retryBody() {
   if (id) void announcementStore.fetchDetail(id, true)
 }
 
+const isSubsiteAnnouncement = computed(() => {
+  const current = displayedAnnouncement.value as { subsite_id?: number | null } | null
+  return Boolean(current?.subsite_id && current.subsite_id > 0) || appStore.subsiteId > 0
+})
+
 const renderedContent = computed(() => {
   const content = resolvedContent.value
   if (!content) return ''
   const html = marked.parse(content) as string
-  return DOMPurify.sanitize(html)
+  return sanitizeMarkdownHtml(html, { forbidExternalImages: isSubsiteAnnouncement.value })
 })
 
 function handleDismiss() {

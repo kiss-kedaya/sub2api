@@ -334,8 +334,9 @@ import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 import { formatDateTime } from '@/utils/format'
+import { extractApiErrorCode, localizeStepUpErrorCode } from '@/utils/apiError'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 const subscriptionStore = useSubscriptionStore()
@@ -496,8 +497,24 @@ const handleRedeem = async () => {
     // 403 KEY_ROTATION_REQUIRED：页面已展示整改卡片（由全局事件驱动），
     // 不再弹“兑换失败”，否则会把安全要求说成业务错误。
     if (isKeyRotationRequiredError(error)) return
-    errorMessage.value = error.response?.data?.detail || t('redeem.failedToRedeem')
-    appStore.showError(t('redeem.redeemFailed'))
+    const errorCode = extractApiErrorCode(error)
+    const stepUpMsg = localizeStepUpErrorCode(errorCode)
+    const codeKey = errorCode ? `redeem.errors.${errorCode}` : ''
+    let localizedCodeMessage = stepUpMsg || ''
+    if (!localizedCodeMessage && errorCode) {
+      if (te?.(codeKey) || errorCode === 'REDEEM_CODE_SUBSITE_MISMATCH') {
+        localizedCodeMessage = t(codeKey)
+      } else {
+        const candidate = t(codeKey)
+        if (candidate !== codeKey) localizedCodeMessage = candidate
+      }
+    }
+    errorMessage.value =
+      localizedCodeMessage ||
+      error?.response?.data?.detail ||
+      error?.detail ||
+      t('redeem.failedToRedeem')
+    appStore.showError(localizedCodeMessage || t('redeem.redeemFailed'))
     return
   }
 

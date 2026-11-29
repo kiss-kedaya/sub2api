@@ -30,7 +30,7 @@ func (s *OpenAIGatewayService) PrepareDeepSeekToolsRouting(ctx context.Context, 
 			return nil, nil, err
 		}
 		routed, err := s.hydrateAPIKeyGroup(ctx, key, groupID)
-		if err != nil || !apiKeyRouteGroupAllowed(routed) || routed.Group.Platform != PlatformDeepseek {
+		if err != nil || !apiKeyRouteGroupAllowedForSubsite(ctx, s.subsiteService, routed) || routed.Group.Platform != PlatformDeepseek {
 			continue
 		}
 		allowedIDs = append(allowedIDs, groupID)

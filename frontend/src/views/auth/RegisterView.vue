@@ -440,7 +440,7 @@ import {
   loadAffiliateReferralCode,
   resolveAffiliateReferralCode
 } from '@/utils/oauthAffiliate'
-import { sanitizeInternalRedirectPath } from '@/utils/url'
+import { sanitizeInternalRedirectPath, sanitizeOAuthAuthorizeUrl } from '@/utils/url'
 import type { LoginAgreementDocument, RegisterRequest } from '@/types'
 
 const { t, locale } = useI18n()
@@ -1148,7 +1148,11 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
     const result = broker
       ? await startOAuthLogin(request, proofPayload, broker)
       : await startOAuthLogin(request, proofPayload)
-    window.location.href = result.authorize_url
+    const safeAuthorizeUrl = sanitizeOAuthAuthorizeUrl(result?.authorize_url)
+    if (!safeAuthorizeUrl) {
+      throw new Error(t('auth.invalidAuthorizeUrl'))
+    }
+    window.location.href = safeAuthorizeUrl
   } catch (error: unknown) {
     errorMessage.value = extractI18nErrorMessage(
       error,

@@ -20,7 +20,7 @@ describe('doc_url sanitization', () => {
   })
 
   it('HomeView imports sanitizeUrl', () => {
-    expect(homeViewSource).toContain("import { sanitizeUrl } from '@/utils/url'")
+    expect(homeViewSource).toMatch(/import\s*\{[^}]*\bsanitizeUrl\b[^}]*\}\s*from\s*'@\/utils\/url'/)
   })
 
   it('HomeView resolves configured docs without hiding the internal fallback', () => {
@@ -28,7 +28,7 @@ describe('doc_url sanitization', () => {
   })
 
   it('KeyUsageView imports sanitizeUrl', () => {
-    expect(keyUsageViewSource).toContain("import { sanitizeUrl } from '@/utils/url'")
+    expect(keyUsageViewSource).toMatch(/import\s*\{[^}]*\bsanitizeUrl\b[^}]*\}\s*from\s*'@\/utils\/url'/)
   })
 
   it('KeyUsageView resolves configured docs without hiding the internal fallback', () => {

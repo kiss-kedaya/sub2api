@@ -89,7 +89,7 @@
             :data-field="column.key"
             class="flex min-w-0 items-start justify-between gap-4"
           >
-            <span class="text-xs font-medium text-muted">
+            <span class="shrink-0 whitespace-nowrap text-xs font-medium text-muted">
               {{ column.label }}
             </span>
             <div class="min-w-0 max-w-full wrap-anywhere text-right text-sm text-default">

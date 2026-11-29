@@ -77,7 +77,12 @@ import { createUsageDraft, supportsCustomUsage, usagePayload, usageTemplate, val
 import type { CustomUsageConfig, CustomUsageResult, CustomUsageTemplate } from '../src/api/admin/customUsage'
 
 export class PreviewError extends Error {
-  constructor(public status: number, message: string, public reason?: string) { super(message) }
+  constructor(
+    public status: number,
+    message: string,
+    public reason?: string,
+    public metadata?: Record<string, unknown>,
+  ) { super(message) }
 }
 
 function integer(value: string | null, fallback: number, max: number) {
@@ -822,7 +827,8 @@ export function createMockApi(now = new Date()) {
       ],
     },
   ]
-  function ticketStatsSnapshot() {
+  const TICKET_MIN_CREATE_BALANCE = 20
+  function ticketStatsSnapshot(admin = false) {
     const counts: Record<string, number> = {
       total: demoTickets.length,
       unread: 0,
@@ -837,7 +843,18 @@ export function createMockApi(now = new Date()) {
       if (st in counts) counts[st] += 1
       if (Number(entry.ticket.unread_count || 0) > 0) counts.unread += 1
     }
-    return { ...counts, can_create: true }
+    if (admin) {
+      return { ...counts, can_create: true }
+    }
+    const currentBalance = Number(data.user.balance || 0)
+    const balanceInsufficient = data.user.role !== 'admin' && currentBalance < TICKET_MIN_CREATE_BALANCE
+    return {
+      ...counts,
+      can_create: !balanceInsufficient,
+      min_create_balance: TICKET_MIN_CREATE_BALANCE,
+      current_balance: currentBalance,
+      balance_insufficient: balanceInsufficient,
+    }
   }
   function resolveCleanupWindow(payload: Record<string, unknown>) {
     const startRaw = typeof payload.start_date === 'string' && payload.start_date.trim()
@@ -884,6 +901,24 @@ export function createMockApi(now = new Date()) {
     },
     unregisterTicketAttachment(id: number) {
       demoTicketAttachmentMeta.delete(id)
+    },
+    assertCanUploadTicketAttachment(admin = false) {
+      if (admin || data.user.role === 'admin') return
+      const currentBalance = Number(data.user.balance || 0)
+      const userTicketCount = demoTickets.filter(
+        (item) => Number(item.ticket.user_id) === Number(data.user.id),
+      ).length
+      if (userTicketCount === 0 && currentBalance < TICKET_MIN_CREATE_BALANCE) {
+        throw new PreviewError(
+          403,
+          `账户余额满 ${TICKET_MIN_CREATE_BALANCE} 元才可发起工单，请先充值后再提交`,
+          'TICKET_MIN_BALANCE_REQUIRED',
+          {
+            min_balance: String(TICKET_MIN_CREATE_BALANCE),
+            current_balance: currentBalance.toFixed(2),
+          },
+        )
+      }
     },
     handle(
       method: string,
@@ -981,7 +1016,7 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/announcements/summary') return { total: 0, unread: 0 }
         if (path === '/api/v1/announcements/popups') return []
         if (path === '/api/v1/tickets/stats' || path === '/api/v1/admin/tickets/stats') {
-          return ticketStatsSnapshot()
+          return ticketStatsSnapshot(path.startsWith('/api/v1/admin/'))
         }
         if (path === '/api/v1/tickets' || path === '/api/v1/admin/tickets') {
           const status = query.get('status') || ''
@@ -2548,6 +2583,20 @@ export function createMockApi(now = new Date()) {
       }
       if (method === 'POST' && (path === '/api/v1/tickets' || path === '/api/v1/admin/tickets')) {
         const isAdminRoute = path.startsWith('/api/v1/admin/')
+        if (!isAdminRoute && data.user.role !== 'admin') {
+          const currentBalance = Number(data.user.balance || 0)
+          if (currentBalance < TICKET_MIN_CREATE_BALANCE) {
+            throw new PreviewError(
+              403,
+              `账户余额满 ${TICKET_MIN_CREATE_BALANCE} 元才可发起工单，请先充值后再提交`,
+              'TICKET_MIN_BALANCE_REQUIRED',
+              {
+                min_balance: String(TICKET_MIN_CREATE_BALANCE),
+                current_balance: currentBalance.toFixed(2),
+              },
+            )
+          }
+        }
         const attachmentIds = Array.isArray(body.attachment_ids) ? body.attachment_ids.map(Number).filter(n => Number.isSafeInteger(n) && n > 0) : []
         const content = typeof body.content === 'string' && body.content.trim() ? body.content.trim() : (attachmentIds.length > 0 ? '[图片]' : '')
         const ticketId = nextTicketId++

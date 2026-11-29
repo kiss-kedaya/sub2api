@@ -167,16 +167,17 @@ export function buildOAuthBindingStartURL(
 export async function startOAuthBinding(
   provider: BindableOAuthProvider,
   options: BuildOAuthBindingStartURLOptions = {}
-): Promise<void> {
+): Promise<boolean> {
   if (typeof window === 'undefined') {
-    return
+    return false
   }
   const startURL = buildOAuthBindingStartURL(provider, options)
   if (!startURL) {
-    return
+    return false
   }
   await prepareOAuthBindAccessTokenCookie()
   window.location.href = startURL
+  return true
 }
 
 export async function getAffiliateDetail(): Promise<UserAffiliateDetail> {

@@ -72,6 +72,18 @@ func (r *advSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*Subsite, 
 	return nil, ErrSubsiteNotFound
 }
 
+func (r *advSubsiteRepo) GetSubsiteByOwnerUserID(_ context.Context, ownerUserID int64) (*Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.subsites {
+		if s.OwnerUserID == ownerUserID {
+			cp := *s
+			return &cp, nil
+		}
+	}
+	return nil, ErrSubsiteNotFound
+}
+
 func (r *advSubsiteRepo) GetTenantByDomain(_ context.Context, domain string) (*SubsiteTenant, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -255,6 +255,18 @@ func (s *TotpService) LoginRequiredFactors(ctx context.Context, user *User) ([]F
 	if !HasFactor(factors, FactorTOTP) {
 		return factors, nil
 	}
+	// H-7: On a custom subsite domain where Passkey WebAuthn RPID cannot match the
+	// subsite hostname, non-admin downstream users belonging to THAT subsite who have
+	// BOTH TOTP and Passkey enrolled can sign in using TOTP (preserving strong 2FA
+	// without locking them out). Platform admins, main-site users, cross-subsite users,
+	// Passkey-only users, and main-site / OAuth logins NEVER lose Passkey enforcement.
+	if HasFactor(factors, FactorPasskey) && !user.IsAdmin() && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && *user.SubsiteID == tenant.ID {
+			if s.settingService == nil || s.settingService.LoginRequiresTOTP(ctx, user) {
+				return []Factor{FactorTOTP}, nil
+			}
+		}
+	}
 	if s.settingService == nil {
 		return factors, nil
 	}

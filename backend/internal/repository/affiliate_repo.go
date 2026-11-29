@@ -304,13 +304,26 @@ VALUES ($1, 'accrue', $2, $3, $4, NOW(), NOW())`, inviterID, accrueAmount, invit
 // Multiple partial refunds deduct only the incremental delta beyond prior
 // reversals, and repeating the same cumulative ratio is idempotent (returns 0).
 func (r *affiliateRepository) ReverseQuotaForOrder(ctx context.Context, sourceOrderID int64, ratio float64) (float64, error) {
+	detail, err := r.ReverseQuotaForOrderDetailed(ctx, sourceOrderID, ratio)
+	if err != nil {
+		return 0, err
+	}
+	return detail.TotalReversed, nil
+}
+
+// ReverseQuotaForOrderDetailed claws back the rebate accrued for one payment
+// order across (1) this order's still-frozen affiliate quota, (2) the inviter's
+// available affiliate quota, (3) other orders' frozen affiliate quota, and (4)
+// the inviter's main users.balance (when the rebate was already transferred to
+// balance; users.balance has no >= 0 constraint so debt is recorded accurately).
+func (r *affiliateRepository) ReverseQuotaForOrderDetailed(ctx context.Context, sourceOrderID int64, ratio float64) (service.AffiliateRebateReversalDetail, error) {
 	if sourceOrderID <= 0 || ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
-		return 0, nil
+		return service.AffiliateRebateReversalDetail{}, nil
 	}
 	if ratio > 1 {
 		ratio = 1
 	}
-	var reversed float64
+	var detail service.AffiliateRebateReversalDetail
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		var inviterID, inviteeID int64
 		rows, err := txClient.QueryContext(txCtx, `
@@ -339,18 +352,20 @@ LIMIT 1`, sourceOrderID)
 		if !hasOwner || inviterID <= 0 {
 			return nil
 		}
+		detail.InviterID = inviterID
 
 		// Lock the inviter row first to serialize with accruals, transfers, and thaws.
+		// Lock order matches TransferQuotaToBalance: user_affiliates -> users.
 		lockRows, err := txClient.QueryContext(txCtx,
-			`SELECT aff_quota::double precision, aff_frozen_quota::double precision FROM user_affiliates WHERE user_id = $1 FOR UPDATE`,
+			`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = $1 FOR UPDATE`,
 			inviterID)
 		if err != nil {
 			return fmt.Errorf("lock affiliate quota: %w", err)
 		}
-		var available, frozenQuota float64
+		var available, frozenQuota, historyQuota float64
 		hasAffiliate := lockRows.Next()
 		if hasAffiliate {
-			if err := lockRows.Scan(&available, &frozenQuota); err != nil {
+			if err := lockRows.Scan(&available, &frozenQuota, &historyQuota); err != nil {
 				_ = lockRows.Close()
 				return fmt.Errorf("scan affiliate quota: %w", err)
 			}
@@ -407,6 +422,7 @@ FOR UPDATE`, sourceOrderID, inviterID)
 		}
 		accrued = roundAffiliateQuota(accrued)
 		frozenAccrued = roundAffiliateQuota(frozenAccrued)
+		detail.Accrued = accrued
 		if accrued <= 0 {
 			return nil
 		}
@@ -434,6 +450,7 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 			return fmt.Errorf("close prior affiliate reversal rows: %w", err)
 		}
 		alreadyReversed = roundAffiliateQuota(alreadyReversed)
+		detail.AlreadyReversed = alreadyReversed
 
 		targetTotal := math.Min(accrued, roundAffiliateQuota(accrued*ratio))
 		delta := roundAffiliateQuota(targetTotal - alreadyReversed)
@@ -452,20 +469,88 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 
 		otherFrozenTake := roundAffiliateQuota(math.Min(remaining, math.Max(roundAffiliateQuota(frozenQuota-orderFrozenTake), 0)))
 		frozenTake := roundAffiliateQuota(orderFrozenTake + otherFrozenTake)
+		remaining = roundAffiliateQuota(remaining - otherFrozenTake)
 
-		reversed = roundAffiliateQuota(availableTake + frozenTake)
-		if reversed <= 0 {
+		// If the inviter already transferred the rebate to users.balance (so
+		// aff_quota and aff_frozen_quota cannot cover delta), claw back the
+		// remainder directly from users.balance inside this same transaction.
+		balanceTake := 0.0
+		var balanceAfter sql.NullFloat64
+		if remaining > 0 {
+			userRows, err := txClient.QueryContext(txCtx,
+				`SELECT balance::double precision FROM users WHERE id = $1 FOR UPDATE`,
+				inviterID)
+			if err != nil {
+				return fmt.Errorf("lock affiliate inviter balance: %w", err)
+			}
+			hasUser := userRows.Next()
+			if hasUser {
+				var currentBal float64
+				if err := userRows.Scan(&currentBal); err != nil {
+					_ = userRows.Close()
+					return fmt.Errorf("scan affiliate inviter balance: %w", err)
+				}
+			}
+			if err := userRows.Err(); err != nil {
+				_ = userRows.Close()
+				return fmt.Errorf("lock affiliate inviter balance: %w", err)
+			}
+			if err := userRows.Close(); err != nil {
+				return fmt.Errorf("close affiliate inviter balance rows: %w", err)
+			}
+			if hasUser {
+				updRows, err := txClient.QueryContext(txCtx, `
+UPDATE users
+SET balance = balance - $1, updated_at = NOW()
+WHERE id = $2
+RETURNING balance::double precision`,
+					remaining, inviterID)
+				if err != nil {
+					return fmt.Errorf("deduct affiliate inviter balance: %w", err)
+				}
+				if updRows.Next() {
+					var nextBal float64
+					if err := updRows.Scan(&nextBal); err != nil {
+						_ = updRows.Close()
+						return fmt.Errorf("scan deducted affiliate inviter balance: %w", err)
+					}
+					balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
+					balanceTake = remaining
+				}
+				if err := updRows.Err(); err != nil {
+					_ = updRows.Close()
+					return fmt.Errorf("deduct affiliate inviter balance: %w", err)
+				}
+				if err := updRows.Close(); err != nil {
+					return fmt.Errorf("close deducted affiliate inviter balance rows: %w", err)
+				}
+			}
+		}
+
+		totalReversed := roundAffiliateQuota(availableTake + frozenTake + balanceTake)
+		if totalReversed <= 0 {
 			return nil
+		}
+
+		if !balanceAfter.Valid {
+			bal, balErr := queryUserBalance(txCtx, txClient, inviterID)
+			if balErr != nil && !errors.Is(balErr, service.ErrUserNotFound) {
+				return fmt.Errorf("query affiliate inviter balance snapshot: %w", balErr)
+			}
+			if balErr == nil {
+				balanceAfter = sql.NullFloat64{Float64: bal, Valid: true}
+			}
 		}
 
 		nextAvailable := roundAffiliateQuota(math.Max(available-availableTake, 0))
 		nextFrozen := roundAffiliateQuota(math.Max(frozenQuota-frozenTake, 0))
+		nextHistory := roundAffiliateQuota(math.Max(historyQuota-totalReversed, 0))
 		if _, err := txClient.ExecContext(txCtx, `
 UPDATE user_affiliates
 SET aff_quota = $2, aff_frozen_quota = $3,
     aff_history_quota = GREATEST(aff_history_quota - $4, 0), updated_at = NOW()
 WHERE user_id = $1`,
-			inviterID, nextAvailable, nextFrozen, reversed); err != nil {
+			inviterID, nextAvailable, nextFrozen, totalReversed); err != nil {
 			return fmt.Errorf("deduct affiliate quota: %w", err)
 		}
 
@@ -473,16 +558,32 @@ WHERE user_id = $1`,
 		if inviteeID > 0 {
 			sourceUserArg = inviteeID
 		}
+		var balanceAfterArg any
+		if balanceAfter.Valid {
+			balanceAfterArg = balanceAfter.Float64
+		}
 		if _, err := txClient.ExecContext(txCtx, `
-INSERT INTO user_affiliate_ledger (user_id, action, amount, source_user_id, source_order_id, created_at, updated_at)
-VALUES ($1, 'refund_reversal', $2, $3, $4, NOW(), NOW())`,
-			inviterID, -reversed, sourceUserArg, sourceOrderID); err != nil {
+INSERT INTO user_affiliate_ledger (
+    user_id,
+    action,
+    amount,
+    source_user_id,
+    source_order_id,
+    balance_after,
+    aff_quota_after,
+    aff_frozen_quota_after,
+    aff_history_quota_after,
+    created_at,
+    updated_at
+)
+VALUES ($1, 'refund_reversal', $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
+			inviterID, -totalReversed, sourceUserArg, sourceOrderID, balanceAfterArg, nextAvailable, nextFrozen, nextHistory); err != nil {
 			return fmt.Errorf("insert affiliate reversal ledger: %w", err)
 		}
 
 		// Once this order's entire frozen accrual has been clawed back, clear
 		// frozen_until immediately so the row can never be thawed again.
-		if frozenAccrued > 0 && roundAffiliateQuota(alreadyReversed+reversed) >= roundAffiliateQuota(frozenAccrued)-1e-9 {
+		if frozenAccrued > 0 && roundAffiliateQuota(alreadyReversed+totalReversed) >= roundAffiliateQuota(frozenAccrued)-1e-9 {
 			if _, err := txClient.ExecContext(txCtx, `
 UPDATE user_affiliate_ledger
 SET frozen_until = NULL, updated_at = NOW()
@@ -491,12 +592,17 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_unt
 				return fmt.Errorf("clear reversed frozen accrual: %w", err)
 			}
 		}
+
+		detail.TotalReversed = totalReversed
+		detail.QuotaDeducted = availableTake
+		detail.FrozenDeducted = frozenTake
+		detail.BalanceDeducted = balanceTake
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return service.AffiliateRebateReversalDetail{}, err
 	}
-	return reversed, nil
+	return detail, nil
 }
 
 func (r *affiliateRepository) GetAccruedRebateFromInvitee(ctx context.Context, inviterID, inviteeUserID int64) (float64, error) {

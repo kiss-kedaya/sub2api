@@ -179,7 +179,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if abortIfAPIKeyGroupUnavailable(c, apiKey) {
 			return
 		}
-		if abortIfAPIKeyGroupNotAllowed(c, apiKey) {
+		if abortIfAPIKeyGroupNotAllowed(c, apiKeyService, apiKey) {
 			return
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
@@ -507,14 +507,21 @@ func abortIfAPIKeyGroupUnavailable(c *gin.Context, apiKey *service.APIKey) bool 
 	return true
 }
 
-func abortIfAPIKeyGroupNotAllowed(c *gin.Context, apiKey *service.APIKey) bool {
-	if validateAPIKeyGroupAllowed(apiKey) {
+func abortIfAPIKeyGroupNotAllowed(c *gin.Context, apiKeyService *service.APIKeyService, apiKey *service.APIKey) bool {
+	if validateAPIKeyGroupAllowed(apiKey) && validateAPIKeyGroupAllowedForSubsite(c.Request.Context(), apiKeyService, apiKey) {
 		return false
 	}
 	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable)
 	MarkIngressRejected(c, IngressRejectGroupNotAllowed)
 	AbortWithError(c, 403, "GROUP_NOT_ALLOWED", "API Key 所属专属分组不再允许当前用户使用")
 	return true
+}
+
+func validateAPIKeyGroupAllowedForSubsite(ctx context.Context, apiKeyService *service.APIKeyService, apiKey *service.APIKey) bool {
+	if apiKeyService == nil || apiKey == nil || apiKey.GroupID == nil || apiKey.User == nil || apiKey.Group == nil {
+		return true
+	}
+	return apiKeyService.IsGroupAllowedForSubsiteAPIKey(ctx, apiKey, apiKey.Group)
 }
 
 func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {

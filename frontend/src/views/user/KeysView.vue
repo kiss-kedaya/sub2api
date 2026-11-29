@@ -246,8 +246,8 @@
                 <button
                   type="button"
                   class="key-risk-rotate"
-                  :disabled="rotatingKeyId === row.id"
-                  :title="t('keys.riskRotateHint')"
+                  :disabled="rotatingKeyId === row.id || row.status === 'disabled'"
+                  :title="row.status === 'disabled' ? t('keys.disabledByAdminHint') : t('keys.riskRotateHint')"
                   data-test="key-needs-rotation-rotate"
                   @click="rotateKeyValue(row)"
                 >
@@ -278,8 +278,8 @@
                 <button
                   type="button"
                   class="key-risk-rotate"
-                  :disabled="rotatingKeyId === row.id"
-                  :title="t('keys.riskRotateHint')"
+                  :disabled="rotatingKeyId === row.id || row.status === 'disabled'"
+                  :title="row.status === 'disabled' ? t('keys.disabledByAdminHint') : t('keys.riskRotateHint')"
                   @click="rotateKeyValue(row)"
                 >
                   <UIcon
@@ -492,7 +492,7 @@
               'badge',
               value === 'active' ? 'badge-success' :
               value === 'quota_exhausted' ? 'badge-warning' :
-              value === 'expired' ? 'badge-danger' :
+              value === 'expired' || value === 'disabled' ? 'badge-danger' :
               'badge-gray'
             ]">
               {{ t('keys.status.' + value) }}
@@ -522,7 +522,13 @@
               <!-- 明文 key 只在创建/轮换当次可见，"使用密钥 / 导入 CCS"入口移到
                    明文回执弹窗里，避免让用户以为列表可以随时复制完整 key。 -->
               <!-- Toggle Status Button -->
-              <button type="button" class="key-row-action rounded-md" @click="toggleKeyStatus(row)">
+              <button
+                type="button"
+                class="key-row-action rounded-md disabled:cursor-not-allowed disabled:opacity-50"
+                :disabled="row.status === 'disabled'"
+                :title="row.status === 'disabled' ? t('keys.disabledByAdminHint') : undefined"
+                @click="toggleKeyStatus(row)"
+              >
                 <UIcon v-if="row.status === 'active'" name="i-lucide-ban" class="size-4" />
                 <UIcon v-else name="i-lucide-circle-check" class="size-4" />
                 <span>{{ row.status === 'active' ? t('keys.disable') : t('keys.enable') }}</span>
@@ -900,10 +906,16 @@
           </UFormField>
         </div>
 
-        <UFormField v-if="showEditModal" :label="t('keys.statusLabel')" size="lg">
+        <UFormField
+          v-if="showEditModal"
+          :label="t('keys.statusLabel')"
+          :help="selectedKey?.status === 'disabled' ? t('keys.disabledByAdminHint') : undefined"
+          size="lg"
+        >
           <Select
             v-model="formData.status"
             :options="statusOptions"
+            :disabled="selectedKey?.status === 'disabled'"
             :placeholder="t('keys.selectStatus')"
           />
         </UFormField>
@@ -1779,6 +1791,7 @@ import { formatDateTime } from '@/utils/format'
 import { accountLacksLoginPassword } from '@/utils/accountPassword'
 import { rateLimitWindows, RATE_LIMIT_BAR_CLASS, RATE_LIMIT_TEXT_CLASS } from '@/utils/keyRateLimits'
 import { platformBadgeLightClass } from '@/utils/platformColors'
+import { extractApiErrorCode } from '@/utils/apiError'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -2347,6 +2360,9 @@ const statusOptions = computed(() => [
 ])
 
 const shouldSubmitEditStatus = (key: ApiKey, status: 'active' | 'inactive') => {
+  if (key.status === 'disabled') {
+    return false
+  }
   if (key.status === 'quota_exhausted' || key.status === 'expired') {
     return status === 'active'
   }
@@ -2364,6 +2380,7 @@ const statusFilterOptions = computed(() => [
   { value: '', label: t('keys.allStatus') },
   { value: 'active', label: t('keys.status.active') },
   { value: 'inactive', label: t('keys.status.inactive') },
+  { value: 'disabled', label: t('keys.status.disabled') },
   { value: 'quota_exhausted', label: t('keys.status.quota_exhausted') },
   { value: 'expired', label: t('keys.status.expired') }
 ])
@@ -2903,7 +2920,7 @@ const editKey = (key: ApiKey) => {
     group_id: key.group_id,
     group_ids: key.group_ids && key.group_ids.length > 0 ? [...key.group_ids] : (key.group_id ? [key.group_id] : []),
     smart_routing: !!(key.group_ids && key.group_ids.length > 1),
-    status: key.status === 'quota_exhausted' || key.status === 'expired' ? 'inactive' : key.status,
+    status: key.status === 'quota_exhausted' || key.status === 'expired' || key.status === 'disabled' ? 'inactive' : key.status,
     use_custom_key: false,
     custom_key: '',
     enable_ip_restriction: hasIPRestriction,
@@ -2931,6 +2948,10 @@ const editKey = (key: ApiKey) => {
 // 风控停用的 key（risk_disabled）和待整改的 key（needs_rotation）共用这条路径。
 // 轮换与创建同级会下发明文，所以账号有可用因子时先过三选一身份校验。
 const rotateKeyValue = async (key: ApiKey) => {
+  if (key.status === 'disabled') {
+    appStore.showError(t('keys.disabledByAdminHint'))
+    return
+  }
   if (rotatingKeyId.value !== null) return
   rotatingKeyId.value = key.id
   try {
@@ -2955,9 +2976,12 @@ const rotateKeyValue = async (key: ApiKey) => {
     // 轮换即整改：角标就地消失，门禁汇总数量同步减少。
     await syncRotationRemediation()
   } catch (error: any) {
-    const detail = error?.reason
-      ? createVerificationErrorText(error.reason)
-      : t('keys.riskRotateFailed')
+    const code = extractApiErrorCode(error)
+    const detail = code === 'API_KEY_DISABLED_BY_ADMIN'
+      ? t('keys.errors.API_KEY_DISABLED_BY_ADMIN')
+      : error?.reason
+        ? createVerificationErrorText(error.reason)
+        : t('keys.riskRotateFailed')
     appStore.showError(detail)
   } finally {
     rotatingKeyId.value = null
@@ -2998,6 +3022,10 @@ const cancelRotateVerification = () => {
 }
 
 const toggleKeyStatus = async (key: ApiKey) => {
+  if (key.status === 'disabled') {
+    appStore.showError(t('keys.disabledByAdminHint'))
+    return
+  }
   const newStatus = key.status === 'active' ? 'inactive' : 'active'
   try {
     const updated = await keysAPI.toggleStatus(key.id, newStatus)
@@ -3014,7 +3042,12 @@ const toggleKeyStatus = async (key: ApiKey) => {
     // 启用/停用会改变这把 Key 是否参与门禁，汇总数量随之刷新。
     void syncRotationRemediation()
   } catch (error) {
-    appStore.showError(t('keys.failedToUpdateStatus'))
+    const code = extractApiErrorCode(error)
+    appStore.showError(
+      code === 'API_KEY_DISABLED_BY_ADMIN'
+        ? t('keys.errors.API_KEY_DISABLED_BY_ADMIN')
+        : t('keys.failedToUpdateStatus')
+    )
   }
 }
 
@@ -3484,7 +3517,7 @@ const handleSubmit = async () => {
   } catch (error: any) {
     // 身份校验失败要显示具体原因（密码不正确 / 验证码错误 / Passkey 失败），
     // 不能笼统提示「保存失败」让用户猜。
-    const reason = error?.reason
+    const reason = error?.reason || extractApiErrorCode(error)
     const verifiedReason = reason === 'VERIFY_PASSWORD_INVALID' || reason === 'VERIFY_TOTP_INVALID'
       || reason === 'VERIFY_PASSKEY_FAILED' || reason === 'VERIFY_FACTOR_UNAVAILABLE'
       || reason === 'VERIFY_REQUIRED' || reason === 'VERIFY_PASSWORD_RATE_LIMITED'
@@ -3495,7 +3528,9 @@ const handleSubmit = async () => {
         : reason === 'API_KEY_GROUP_REQUIRED'
           // 实例里已有可分配分组（但当前账号没拿到）：明确告诉用户去要分组，别以为是前端坏了。
           ? t('keys.groupRequiredByServer')
-          : error.response?.data?.detail || t('keys.failedToSave')
+          : reason === 'API_KEY_DISABLED_BY_ADMIN'
+            ? t('keys.errors.API_KEY_DISABLED_BY_ADMIN')
+            : error.response?.data?.detail || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {
@@ -3624,9 +3659,12 @@ const handleBatchRotate = async () => {
     await loadApiKeys()
     void syncRotationRemediation()
   } catch (error: any) {
-    const detail = error?.reason
-      ? createVerificationErrorText(error.reason)
-      : error?.response?.data?.detail || t('keys.batchRotate.failed')
+    const code = extractApiErrorCode(error)
+    const detail = code === 'API_KEY_DISABLED_BY_ADMIN'
+      ? t('keys.errors.API_KEY_DISABLED_BY_ADMIN')
+      : error?.reason
+        ? createVerificationErrorText(error.reason)
+        : error?.response?.data?.detail || t('keys.batchRotate.failed')
     appStore.showError(detail)
   } finally {
     batchRotateRunning.value = false

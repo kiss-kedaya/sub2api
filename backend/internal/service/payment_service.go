@@ -126,19 +126,25 @@ type OrderListParams struct {
 }
 
 type RefundPlan struct {
-	OrderID             int64
-	Order               *dbent.PaymentOrder
-	RefundAmount        float64
-	PriorRefundedAmount float64
-	RefundEventID       string
-	GatewayAmount       float64
-	Reason              string
-	Force               bool
-	DeductBalance       bool
-	DeductionType       string
-	BalanceToDeduct     float64
-	SubDaysToDeduct     int
-	SubscriptionID      int64
+	OrderID                  int64
+	Order                    *dbent.PaymentOrder
+	RefundAmount             float64
+	PriorRefundedAmount      float64
+	RefundEventID            string
+	InstallmentID            string
+	PendingAuditID           int64
+	RequirePendingAuditMatch bool
+	ConsumedRollbackMarker   string
+	RetainedBalanceDeducted  float64
+	RetainedSubDaysDeducted  int
+	GatewayAmount            float64
+	Reason                   string
+	Force                    bool
+	DeductBalance            bool
+	DeductionType            string
+	BalanceToDeduct          float64
+	SubDaysToDeduct          int
+	SubscriptionID           int64
 }
 
 type RefundResult struct {
@@ -238,6 +244,13 @@ func (s *PaymentService) SetConfig(cfg *config.Config) {
 
 func (s *PaymentService) SetSubsiteService(subsiteService *SubsiteService) {
 	s.subsiteService = subsiteService
+}
+
+func (s *PaymentService) SubsiteService() *SubsiteService {
+	if s == nil {
+		return nil
+	}
+	return s.subsiteService
 }
 
 // --- Provider Registry ---

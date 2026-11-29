@@ -609,6 +609,47 @@ describe('API Client', () => {
     })
   })
 
+  // --- 领域错误本地化 ---
+
+  describe('领域错误本地化', () => {
+    it('403 TICKET_MIN_BALANCE_REQUIRED 在拦截器中返回本地化文案并保留 reason 与 metadata', async () => {
+      const { registerGlobalErrorTranslator } = await import('@/utils/apiError')
+      registerGlobalErrorTranslator((key, params) => {
+        if (key === 'tickets.errors.TICKET_MIN_BALANCE_REQUIRED') {
+          return `账户余额满 ${params?.min_balance} 元才可发起工单，请先充值后再提交`
+        }
+        return undefined
+      })
+      try {
+        const adapter = vi.fn().mockRejectedValue({
+          response: {
+            status: 403,
+            data: {
+              code: 403,
+              reason: 'TICKET_MIN_BALANCE_REQUIRED',
+              message: 'raw english backend error',
+              metadata: { min_balance: '20.00', current_balance: '5.50' },
+            },
+            headers: {},
+          },
+          config: { url: '/tickets' },
+        })
+        apiClient.defaults.adapter = adapter
+
+        await expect(apiClient.post('/tickets', {})).rejects.toEqual(
+          expect.objectContaining({
+            status: 403,
+            reason: 'TICKET_MIN_BALANCE_REQUIRED',
+            message: '账户余额满 20 元才可发起工单，请先充值后再提交',
+            metadata: { min_balance: '20.00', current_balance: '5.50' },
+          }),
+        )
+      } finally {
+        registerGlobalErrorTranslator(null)
+      }
+    })
+  })
+
   // --- 请求取消 ---
 
   describe('请求取消', () => {

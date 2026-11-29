@@ -54,7 +54,8 @@ var (
 	ErrAPIKeyAuthOverloaded = infraerrors.ServiceUnavailable("API_KEY_AUTH_OVERLOADED", "api key authentication is temporarily overloaded")
 	ErrInvalidIPPattern     = infraerrors.BadRequest("INVALID_IP_PATTERN", "invalid IP or CIDR pattern")
 	// ErrAPIKeyExpired        = infraerrors.Forbidden("API_KEY_EXPIRED", "api key has expired")
-	ErrAPIKeyExpired = infraerrors.Forbidden("API_KEY_EXPIRED", "api key 已过期")
+	ErrAPIKeyExpired         = infraerrors.Forbidden("API_KEY_EXPIRED", "api key 已过期")
+	ErrAPIKeyDisabledByAdmin = infraerrors.Forbidden("API_KEY_DISABLED_BY_ADMIN", "API key was disabled by administrator and cannot be reactivated or regenerated")
 	// ErrAPIKeyQuotaExhausted = infraerrors.TooManyRequests("API_KEY_QUOTA_EXHAUSTED", "api key quota exhausted")
 	ErrAPIKeyQuotaExhausted = infraerrors.TooManyRequests("API_KEY_QUOTA_EXHAUSTED", "api key 额度已用完")
 
@@ -482,6 +483,196 @@ func (s *APIKeyService) SetSubsiteService(subsiteService *SubsiteService) {
 	s.subsiteService = subsiteService
 }
 
+// SubsiteService returns the wired SubsiteService when available.
+func (s *APIKeyService) SubsiteService() *SubsiteService {
+	if s == nil {
+		return nil
+	}
+	return s.subsiteService
+}
+
+// IsGroupAllowedForSubsiteAPIKey enforces runtime subsite group authorization
+// on gateway paths using cached subsite snapshots (zero extra PG round trips when warm).
+func (s *APIKeyService) IsGroupAllowedForSubsiteAPIKey(ctx context.Context, apiKey *APIKey, group *Group) bool {
+	if s == nil || s.subsiteService == nil || apiKey == nil || apiKey.User == nil || group == nil {
+		return true
+	}
+	if group.IsSubscriptionType() {
+		return true
+	}
+	return s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, apiKey.User, group)
+}
+
+// OverlaySubsiteGroupForAPIKey overlays subsite DisplayName, Description, and
+// L1 retail RateMultiplier on a cloned Group copy attached to a user-facing APIKey.
+func (s *APIKeyService) OverlaySubsiteGroupForAPIKey(ctx context.Context, key *APIKey) {
+	if s == nil || key == nil {
+		return
+	}
+	s.overlaySubsiteGroupForUser(ctx, key.User, key)
+}
+
+func (s *APIKeyService) overlaySubsiteGroupForUser(ctx context.Context, user *User, key *APIKey) {
+	if s == nil || s.subsiteService == nil || key == nil || key.Group == nil {
+		return
+	}
+	if user == nil && key.User != nil {
+		user = key.User
+	}
+	var userID int64
+	var subsiteID *int64
+	if user != nil {
+		userID = user.ID
+		subsiteID = user.SubsiteID
+		if subsiteID == nil && (user.Email != "" || user.Role != "") {
+			return
+		}
+	} else {
+		userID = key.UserID
+	}
+	if userID <= 0 {
+		return
+	}
+	proj := s.subsiteService.ProjectSubsiteGroupForUser(ctx, userID, subsiteID, key.Group.ID, key.Group.Name, key.Group.Description, key.Group.RateMultiplier)
+	if !proj.Applied {
+		return
+	}
+	cloned := *key.Group
+	if cloned.OriginalName == "" && proj.DisplayName != cloned.Name {
+		cloned.OriginalName = cloned.Name
+	}
+	cloned.Name = proj.DisplayName
+	cloned.Description = proj.Description
+	cloned.RateMultiplier = proj.L1Rate
+	key.Group = &cloned
+}
+
+func (s *APIKeyService) overlaySubsiteGroupsForUser(ctx context.Context, userID int64, keys []APIKey) {
+	if s == nil || s.subsiteService == nil || userID <= 0 || len(keys) == 0 {
+		return
+	}
+	subsiteID, err := s.subsiteService.GetUserSubsiteIDCached(ctx, userID)
+	if err != nil || subsiteID == nil || *subsiteID <= 0 {
+		return
+	}
+	stubUser := &User{ID: userID, SubsiteID: subsiteID}
+	for i := range keys {
+		if keys[i].Group != nil {
+			s.overlaySubsiteGroupForUser(ctx, stubUser, &keys[i])
+		}
+	}
+}
+
+// FilterAndOverlaySubsitePlazaGroups filters Model Plaza groups by subsite
+// authorization and overlays subsite DisplayName, Description, and retail rate
+// multipliers so subsite users and anonymous subsite visitors never see raw
+// platform group names, disallowed groups, or wholesale floor rates.
+func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
+	ctx context.Context,
+	userID int64,
+	tenant *SubsiteTenant,
+	groups []PlazaGroup,
+	allowedGroups map[int64]struct{},
+	userRates map[int64]float64,
+) ([]PlazaGroup, map[int64]float64) {
+	if s == nil || s.subsiteService == nil {
+		return groups, userRates
+	}
+
+	if userID > 0 && s.userRepo != nil {
+		user, err := s.userRepo.GetByID(ctx, userID)
+		if err != nil || user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
+			return groups, userRates
+		}
+		var subscribedIDs map[int64]bool
+		if s.userSubRepo != nil {
+			if subs, sErr := s.userSubRepo.ListActiveByUserID(ctx, userID); sErr == nil {
+				subscribedIDs = make(map[int64]bool, len(subs))
+				for _, sub := range subs {
+					subscribedIDs[sub.GroupID] = true
+				}
+			}
+		}
+		out := make([]PlazaGroup, 0, len(groups))
+		overlaidUserRates := make(map[int64]float64)
+		for i := range groups {
+			pg := groups[i]
+			if pg.SubscriptionType == SubscriptionTypeSubscription {
+				if !subscribedIDs[pg.ID] {
+					continue
+				}
+				out = append(out, pg)
+				continue
+			}
+			grp := Group{
+				ID:               pg.ID,
+				Name:             pg.Name,
+				Description:      pg.Description,
+				SubscriptionType: pg.SubscriptionType,
+				RateMultiplier:   pg.RateMultiplier,
+				IsExclusive:      pg.IsExclusive,
+			}
+			if !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, user, &grp) {
+				continue
+			}
+			proj := s.subsiteService.ProjectSubsiteGroupForUser(ctx, user.ID, user.SubsiteID, pg.ID, pg.Name, pg.Description, pg.RateMultiplier)
+			if proj.Applied {
+				pg.Name = proj.DisplayName
+				pg.Description = proj.Description
+				pg.RateMultiplier = proj.L1Rate
+				if proj.EffectiveRate != proj.L1Rate {
+					overlaidUserRates[pg.ID] = proj.EffectiveRate
+				}
+			} else if r, ok := userRates[pg.ID]; ok {
+				overlaidUserRates[pg.ID] = r
+			}
+			out = append(out, pg)
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].RateMultiplier != out[j].RateMultiplier {
+				return out[i].RateMultiplier < out[j].RateMultiplier
+			}
+			return out[i].Name < out[j].Name
+		})
+		return out, overlaidUserRates
+	}
+
+	if tenant != nil && tenant.IsActive() {
+		out := make([]PlazaGroup, 0, len(groups))
+		for i := range groups {
+			pg := groups[i]
+			if pg.SubscriptionType == SubscriptionTypeSubscription {
+				continue
+			}
+			overlaid, allowed := s.subsiteService.OverlaySubsiteGroupForTenant(ctx, tenant, Group{
+				ID:               pg.ID,
+				Name:             pg.Name,
+				Description:      pg.Description,
+				SubscriptionType: pg.SubscriptionType,
+				RateMultiplier:   pg.RateMultiplier,
+				IsExclusive:      pg.IsExclusive,
+			})
+			if !allowed {
+				continue
+			}
+			pg.Name = overlaid.Name
+			pg.Description = overlaid.Description
+			pg.RateMultiplier = overlaid.RateMultiplier
+			out = append(out, pg)
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].RateMultiplier != out[j].RateMultiplier {
+				return out[i].RateMultiplier < out[j].RateMultiplier
+			}
+			return out[i].Name < out[j].Name
+		})
+		return out, nil
+	}
+
+	_ = allowedGroups
+	return groups, userRates
+}
+
 // SetLastUsedScheduler routes authentication activity timestamps to the
 // process-wide deferred batcher. It is intentionally a narrow callback so the
 // API-key service does not depend on the DeferredService concrete type.
@@ -773,6 +964,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 	s.compileAPIKeyIPRules(apiKey)
+	s.overlaySubsiteGroupForUser(ctx, user, apiKey)
 
 	return apiKey, nil
 }
@@ -815,6 +1007,7 @@ func (s *APIKeyService) List(ctx context.Context, userID int64, params paginatio
 		return nil, nil, fmt.Errorf("list api keys: %w", err)
 	}
 	s.fillCurrentConcurrency(ctx, keys)
+	s.overlaySubsiteGroupsForUser(ctx, userID, keys)
 	return keys, pagination, nil
 }
 
@@ -870,7 +1063,9 @@ func (s *APIKeyService) listByCurrentConcurrency(ctx context.Context, userID int
 	}
 	s.fillCurrentConcurrency(ctx, keys)
 	sortAPIKeysByCurrentConcurrency(keys, params.NormalizedSortOrder(pagination.SortOrderDesc))
-	return paginateAPIKeys(keys, params), apiKeyPaginationResult(int64(len(keys)), params), nil
+	paged := paginateAPIKeys(keys, params)
+	s.overlaySubsiteGroupsForUser(ctx, userID, paged)
+	return paged, apiKeyPaginationResult(int64(len(keys)), params), nil
 }
 
 func normalizedAPIKeySortBy(sortBy string) string {
@@ -1085,6 +1280,18 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 所以用原始值比对来决定是否写 status，而不是只看 req.Status。
 	originalStatus := apiKey.Status
 
+	// N-5 & B-4: Keys disabled by platform admin or subsite owner (StatusAPIKeyDisabled)
+	// cannot be self-reactivated or rotated by regular users. User-paused and
+	// risk-auto-disabled keys use StatusAPIKeyInactive and remain self-serviceable.
+	if originalStatus == StatusAPIKeyDisabled {
+		if req.RegenerateKey {
+			return nil, ErrAPIKeyDisabledByAdmin
+		}
+		if req.Status != nil && *req.Status != StatusAPIKeyDisabled {
+			return nil, ErrAPIKeyDisabledByAdmin
+		}
+	}
+
 	// 轮换密钥：只换凭据值，旧 key 立刻失效；key 行、分组、配额和上游账号
 	// 都不动。因风控被停用的 key 轮换后恢复可用——用户已经用新密钥自救。
 	rotatedFrom := ""
@@ -1273,6 +1480,8 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	if resetRateLimit && s.rateLimitCacheInvalid != nil {
 		_ = s.rateLimitCacheInvalid.InvalidateAPIKeyRateLimit(ctx, apiKey.ID)
 	}
+
+	s.overlaySubsiteGroupForUser(ctx, nil, apiKey)
 
 	return apiKey, nil
 }
@@ -1523,6 +1732,7 @@ func (s *APIKeyService) SearchAPIKeys(ctx context.Context, userID int64, keyword
 	if err != nil {
 		return nil, fmt.Errorf("search api keys: %w", err)
 	}
+	s.overlaySubsiteGroupsForUser(ctx, userID, keys)
 	return keys, nil
 }
 
@@ -1556,7 +1766,10 @@ func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (ma
 	if s.subsiteService != nil && s.userRepo != nil && s.groupRepo != nil {
 		if user, err := s.userRepo.GetByID(ctx, userID); err == nil && user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
 			if groups, gErr := s.groupRepo.ListActive(ctx); gErr == nil {
-				if subRates := s.subsiteService.ResolveUserSubsiteGroupRates(ctx, user, groups); len(subRates) > 0 {
+				// Non-nil map means the user belongs to a non-closed subsite: return
+				// strictly the authorized subsite retail rates (even when empty) and
+				// never fall back to platform-side userGroupRateRepo overrides.
+				if subRates := s.subsiteService.ResolveUserSubsiteGroupRates(ctx, user, groups); subRates != nil {
 					return subRates, nil
 				}
 			}

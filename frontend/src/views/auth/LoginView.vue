@@ -317,7 +317,7 @@ import type {
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { clearAllAffiliateReferralCodes } from '@/utils/oauthAffiliate'
 import { isChunkLoadError, pushOrReload, recoverFromChunkLoadError } from '@/utils/chunkLoadError'
-import { sanitizeInternalRedirectPath } from '@/utils/url'
+import { sanitizeInternalRedirectPath, sanitizeOAuthAuthorizeUrl } from '@/utils/url'
 
 const { t } = useI18n()
 const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
@@ -953,7 +953,11 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
     const result = broker
       ? await startOAuthLogin(request, proofPayload, broker)
       : await startOAuthLogin(request, proofPayload)
-    window.location.href = result.authorize_url
+    const safeAuthorizeUrl = sanitizeOAuthAuthorizeUrl(result?.authorize_url)
+    if (!safeAuthorizeUrl) {
+      throw new Error(t('auth.invalidAuthorizeUrl'))
+    }
+    window.location.href = safeAuthorizeUrl
   } catch (error: unknown) {
     errorMessage.value = extractI18nErrorMessage(
       error,

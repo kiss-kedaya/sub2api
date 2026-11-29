@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -45,6 +46,8 @@ type ticketRepoStub struct {
 	attachmentContent    *TicketAttachmentContent
 	attachmentErr        error
 	deletedAttachmentID  int64
+	stats                *TicketStats
+	statsErr             error
 }
 
 func (r *ticketRepoStub) Create(_ context.Context, _ TicketActor, in CreateTicketInput, hash string) (int64, error) {
@@ -95,6 +98,16 @@ func (r *ticketRepoStub) DeletePendingAttachment(_ context.Context, _ TicketActo
 	r.deletedAttachmentID = attachmentID
 	return nil
 }
+func (r *ticketRepoStub) Stats(_ context.Context, _ TicketActor) (*TicketStats, error) {
+	if r.statsErr != nil {
+		return nil, r.statsErr
+	}
+	if r.stats != nil {
+		cp := *r.stats
+		return &cp, nil
+	}
+	return &TicketStats{CanCreate: true}, nil
+}
 
 func supportTicketTestService(admin bool) (*TicketService, *ticketRepoStub, TicketActor) {
 	role := RoleUser
@@ -102,7 +115,7 @@ func supportTicketTestService(admin bool) (*TicketService, *ticketRepoStub, Tick
 		role = RoleAdmin
 	}
 	repo := &ticketRepoStub{ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"}}
-	s := NewTicketService(repo, &ticketUsersStub{user: &User{ID: 7, Status: StatusActive, Role: role}})
+	s := NewTicketService(repo, &ticketUsersStub{user: &User{ID: 7, Status: StatusActive, Role: role, Balance: 100}})
 	return s, repo, TicketActor{UserID: 7, Admin: admin}
 }
 
@@ -546,4 +559,246 @@ func TestTicketAttachmentsCreateReplyAndProactive(t *testing.T) {
 	}
 	_, err = s.GetAttachment(context.Background(), actor, 10, 1)
 	require.ErrorIs(t, err, ErrTicketAttachmentNotFound)
+}
+
+type ticketSettingRepoStub struct {
+	SettingRepository
+	values map[string]string
+}
+
+func (r *ticketSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", ErrSettingNotFound
+}
+
+func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
+	ctx := context.Background()
+	validInput := CreateTicketInput{
+		Subject:  "Need billing help",
+		Content:  "Please check my invoice",
+		Category: "billing",
+		Priority: "normal",
+		ClientID: ticketTestUUID,
+	}
+	validPNG := ticketTestImageBytes(t, "png", 8, 8)
+
+	t.Run("balance_below_20_blocks_create_with_metadata_and_truncates_subcent", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			balance     float64
+			wantCurrent string
+		}{
+			{"zero", 0, "0.00"},
+			{"negative", -5.259, "-5.25"},
+			{"just_below", 19.99, "19.99"},
+			{"subcent_below_20_never_rounds_up", 19.999, "19.99"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo := &ticketRepoStub{
+					ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+					stats:  &TicketStats{Total: 0, CanCreate: true},
+				}
+				svc := NewTicketService(repo, &ticketUsersStub{
+					user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: tc.balance},
+				})
+				actor := TicketActor{UserID: 7}
+
+				_, err := svc.Create(ctx, actor, validInput)
+				require.Error(t, err)
+				require.Equal(t, 403, infraerrors.Code(err))
+				require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))
+				var appErr *infraerrors.ApplicationError
+				require.ErrorAs(t, err, &appErr)
+				require.Equal(t, "20", appErr.Metadata["min_balance"])
+				require.Equal(t, tc.wantCurrent, appErr.Metadata["current_balance"])
+				require.Nil(t, repo.created, "repo.Create must not be invoked when balance is below minimum")
+
+				// Stats reports balance_insufficient=true, can_create=false, and explicitly serializes current_balance (even 0).
+				stats, err := svc.Stats(ctx, actor)
+				require.NoError(t, err)
+				require.True(t, stats.BalanceInsufficient)
+				require.False(t, stats.CanCreate)
+				require.InDelta(t, 20.0, stats.MinCreateBalance, 1e-9)
+				require.NotNil(t, stats.CurrentBalance)
+				require.InDelta(t, tc.balance, *stats.CurrentBalance, 1e-9)
+
+				rawJSON, err := json.Marshal(stats)
+				require.NoError(t, err)
+				var decoded map[string]any
+				require.NoError(t, json.Unmarshal(rawJSON, &decoded))
+				require.Equal(t, true, decoded["balance_insufficient"])
+				require.Equal(t, false, decoded["can_create"])
+				require.Equal(t, float64(20), decoded["min_create_balance"])
+				_, hasCurrent := decoded["current_balance"]
+				require.True(t, hasCurrent, "current_balance must be present in JSON even when balance is 0")
+			})
+		}
+	})
+
+	t.Run("balance_exactly_20_allows_create_and_clears_balance_insufficient", func(t *testing.T) {
+		repo := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 0, CanCreate: true},
+		}
+		svc := NewTicketService(repo, &ticketUsersStub{
+			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 20.0},
+		})
+		actor := TicketActor{UserID: 7}
+
+		detail, err := svc.Create(ctx, actor, validInput)
+		require.NoError(t, err)
+		require.NotNil(t, detail)
+		require.NotNil(t, repo.created)
+
+		stats, err := svc.Stats(ctx, actor)
+		require.NoError(t, err)
+		require.False(t, stats.BalanceInsufficient)
+		require.True(t, stats.CanCreate)
+		require.InDelta(t, 20.0, stats.MinCreateBalance, 1e-9)
+		require.NotNil(t, stats.CurrentBalance)
+		require.InDelta(t, 20.0, *stats.CurrentBalance, 1e-9)
+	})
+
+	t.Run("admin_exempt_on_user_create_stats_and_create_for_user", func(t *testing.T) {
+		repo := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 1, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 0, CanCreate: true},
+		}
+		svc := NewTicketService(repo, &ticketUsersStub{
+			user: &User{ID: 1, Status: StatusActive, Role: RoleAdmin, Balance: 0},
+		})
+		// Admin using user route is exempt even with 0 balance.
+		_, err := svc.Create(ctx, TicketActor{UserID: 1, Admin: false}, validInput)
+		require.NoError(t, err)
+		require.NotNil(t, repo.created)
+
+		userRouteStats, err := svc.Stats(ctx, TicketActor{UserID: 1, Admin: false})
+		require.NoError(t, err)
+		require.False(t, userRouteStats.BalanceInsufficient)
+		require.True(t, userRouteStats.CanCreate)
+
+		// Admin stats route omits user balance gate fields completely.
+		adminRouteStats, err := svc.Stats(ctx, TicketActor{UserID: 1, Admin: true})
+		require.NoError(t, err)
+		require.Zero(t, adminRouteStats.MinCreateBalance)
+		require.Nil(t, adminRouteStats.CurrentBalance)
+		require.False(t, adminRouteStats.BalanceInsufficient)
+
+		// Admin CreateForUser works for a 0-balance target user.
+		_, err = svc.CreateForUser(ctx, TicketActor{UserID: 1, Admin: true}, AdminCreateTicketInput{
+			UserID:  7,
+			Subject: "Support outreach",
+			Content: "We noticed an issue",
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("reply_and_attachment_rules_for_low_balance_users", func(t *testing.T) {
+		// Low-balance user with existing ticket (Total > 0): Reply AND UploadAttachment both succeed!
+		repoWithExisting := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 1, Open: 1, CanCreate: true},
+		}
+		svcWithExisting := NewTicketService(repoWithExisting, &ticketUsersStub{
+			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 0},
+		})
+		actor := TicketActor{UserID: 7}
+
+		_, err := svcWithExisting.Reply(ctx, actor, 10, ReplyTicketInput{Content: "follow-up", ClientID: ticketTestUUID})
+		require.NoError(t, err)
+		require.True(t, repoWithExisting.mutated)
+
+		att, err := svcWithExisting.UploadAttachment(ctx, actor, UploadTicketAttachmentInput{FileName: "proof.png", Data: validPNG})
+		require.NoError(t, err)
+		require.NotNil(t, att)
+
+		// Low-balance bot with 0 existing tickets (Total == 0): UploadAttachment blocked BEFORE image decode.
+		repoZeroTickets := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 0, CanCreate: true},
+		}
+		svcZeroTickets := NewTicketService(repoZeroTickets, &ticketUsersStub{
+			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 5.5},
+		})
+		_, err = svcZeroTickets.UploadAttachment(ctx, actor, UploadTicketAttachmentInput{FileName: "spam.png", Data: []byte("not-even-decoded")})
+		require.Error(t, err)
+		require.Equal(t, 403, infraerrors.Code(err))
+		require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))
+		require.Nil(t, repoZeroTickets.uploadedRecord)
+
+		// Admin with 0 balance and 0 tickets can still upload attachments.
+		svcAdminZero := NewTicketService(repoZeroTickets, &ticketUsersStub{
+			user: &User{ID: 1, Status: StatusActive, Role: RoleAdmin, Balance: 0},
+		})
+		attAdmin, err := svcAdminZero.UploadAttachment(ctx, TicketActor{UserID: 1, Admin: true}, UploadTicketAttachmentInput{FileName: "admin.png", Data: validPNG})
+		require.NoError(t, err)
+		require.NotNil(t, attAdmin)
+
+		// Stats lookup error fails closed (does not bypass attachment gate).
+		repoStatsErr := &ticketRepoStub{
+			ticket:   Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+			statsErr: errors.New("stats db error"),
+		}
+		svcStatsErr := NewTicketService(repoStatsErr, &ticketUsersStub{
+			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 0},
+		})
+		_, err = svcStatsErr.UploadAttachment(ctx, actor, UploadTicketAttachmentInput{FileName: "a.png", Data: validPNG})
+		require.EqualError(t, err, "stats db error")
+		require.Nil(t, repoStatsErr.uploadedRecord)
+	})
+
+	t.Run("setting_override_disables_or_adjusts_threshold", func(t *testing.T) {
+		repo := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 0, CanCreate: true},
+		}
+		svc := NewTicketService(repo, &ticketUsersStub{
+			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 0},
+		})
+		settings := &ticketSettingRepoStub{values: map[string]string{SettingKeyTicketMinBalance: "0"}}
+		svc.SetSettingRepository(settings)
+
+		_, err := svc.Create(ctx, TicketActor{UserID: 7}, validInput)
+		require.NoError(t, err, "ticket_min_balance=0 must disable the balance gate")
+
+		// Negative threshold also disables the balance gate.
+		settings.values[SettingKeyTicketMinBalance] = "-5"
+		_, err = svc.Create(ctx, TicketActor{UserID: 7}, validInput)
+		require.NoError(t, err, "negative ticket_min_balance must disable the balance gate")
+
+		// Invalid / NaN / Inf values fall back safely to DefaultTicketMinCreateBalance (20).
+		for _, bad := range []string{"abc", "NaN", "Inf", "-Inf", "   "} {
+			settings.values[SettingKeyTicketMinBalance] = bad
+			svc.users = &ticketUsersStub{user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 19}}
+			_, err = svc.Create(ctx, TicketActor{UserID: 7}, validInput)
+			require.Equal(t, 403, infraerrors.Code(err), "raw=%q", bad)
+			var appErr *infraerrors.ApplicationError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, "20", appErr.Metadata["min_balance"], "raw=%q", bad)
+		}
+
+		// Fractional setting value formats cleanly without rounding down to 20.
+		settings.values[SettingKeyTicketMinBalance] = " 20.5 "
+		svc.users = &ticketUsersStub{user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 20.25}}
+		_, err = svc.Create(ctx, TicketActor{UserID: 7}, validInput)
+		require.Equal(t, 403, infraerrors.Code(err))
+		var fracErr *infraerrors.ApplicationError
+		require.ErrorAs(t, err, &fracErr)
+		require.Equal(t, "20.5", fracErr.Metadata["min_balance"])
+		require.Equal(t, "20.25", fracErr.Metadata["current_balance"])
+
+		// ProvideTicketService inherits settingRepo from NotificationEmailService.
+		settings.values[SettingKeyTicketMinBalance] = "50"
+		wired := ProvideTicketService(repo, &ticketUsersStub{
+			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 30},
+		}, nil, NewNotificationEmailService(settings, nil))
+		_, err = wired.Create(ctx, TicketActor{UserID: 7}, validInput)
+		require.Equal(t, 403, infraerrors.Code(err))
+		require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))
+		var appErr *infraerrors.ApplicationError
+		require.ErrorAs(t, err, &appErr)
+		require.Equal(t, "50", appErr.Metadata["min_balance"])
+	})
 }

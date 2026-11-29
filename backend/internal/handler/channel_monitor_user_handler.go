@@ -46,31 +46,43 @@ func NewChannelMonitorUserHandler(
 	}
 }
 
-func (h *ChannelMonitorUserHandler) resolveAllowedGroups(c *gin.Context) (map[string]struct{}, bool, bool) {
+func (h *ChannelMonitorUserHandler) resolveAllowedGroups(c *gin.Context) (map[string]struct{}, map[string]string, bool, bool) {
 	if middleware.IsPrimaryAdmin(c) {
-		return nil, true, true
+		return nil, nil, true, true
 	}
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "user not found in context")
-		return nil, false, false
+		return nil, nil, false, false
 	}
 	if h.apiKeyService == nil {
 		response.Error(c, http.StatusInternalServerError, "channel monitor group authorization unavailable")
-		return nil, false, false
+		return nil, nil, false, false
 	}
 	groups, err := h.apiKeyService.GetAvailableGroups(c.Request.Context(), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return nil, false, false
+		return nil, nil, false, false
 	}
 	allowed := make(map[string]struct{}, len(groups))
+	displayByCanonical := make(map[string]string, len(groups))
 	for i := range groups {
-		if name := strings.TrimSpace(groups[i].Name); name != "" {
-			allowed[name] = struct{}{}
+		// H-1: Always authorize against canonical platform group name (OriginalName
+		// when overlaid by a subsite), never owner-controlled DisplayName, preventing
+		// DisplayName spoofing IDOR against other groups' monitors.
+		canonical := strings.TrimSpace(groups[i].OriginalName)
+		if canonical == "" {
+			canonical = strings.TrimSpace(groups[i].Name)
+		}
+		if canonical == "" {
+			continue
+		}
+		allowed[canonical] = struct{}{}
+		if display := strings.TrimSpace(groups[i].Name); display != "" && display != canonical {
+			displayByCanonical[canonical] = display
 		}
 	}
-	return allowed, false, true
+	return allowed, displayByCanonical, false, true
 }
 
 // featureEnabled 返回当前渠道监控功能是否开启。
@@ -205,7 +217,7 @@ func (h *ChannelMonitorUserHandler) List(c *gin.Context) {
 		response.Success(c, gin.H{"items": []channelMonitorUserListItem{}})
 		return
 	}
-	allowedGroups, unrestricted, ok := h.resolveAllowedGroups(c)
+	allowedGroups, displayByCanonical, unrestricted, ok := h.resolveAllowedGroups(c)
 	if !ok {
 		return
 	}
@@ -217,7 +229,11 @@ func (h *ChannelMonitorUserHandler) List(c *gin.Context) {
 	includeQuota := h.quotaVisible(c)
 	items := make([]channelMonitorUserListItem, 0, len(views))
 	for _, v := range views {
-		items = append(items, userMonitorViewToItem(v, includeQuota))
+		item := userMonitorViewToItem(v, includeQuota)
+		if disp, ok := displayByCanonical[item.GroupName]; ok && disp != "" {
+			item.GroupName = disp
+		}
+		items = append(items, item)
 	}
 	response.Success(c, gin.H{"items": items})
 }
@@ -228,7 +244,7 @@ func (h *ChannelMonitorUserHandler) GetStatus(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrChannelMonitorNotFound)
 		return
 	}
-	allowedGroups, unrestricted, ok := h.resolveAllowedGroups(c)
+	allowedGroups, displayByCanonical, unrestricted, ok := h.resolveAllowedGroups(c)
 	if !ok {
 		return
 	}
@@ -242,5 +258,9 @@ func (h *ChannelMonitorUserHandler) GetStatus(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, userMonitorDetailToResponse(detail))
+	resp := userMonitorDetailToResponse(detail)
+	if disp, ok := displayByCanonical[resp.GroupName]; ok && disp != "" {
+		resp.GroupName = disp
+	}
+	response.Success(c, resp)
 }

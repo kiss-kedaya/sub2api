@@ -813,15 +813,15 @@ func TestNotificationEmailService_SubsiteBrandingResolution(t *testing.T) {
 	// URL rewrite helper replaces main-site origin cleanly without touching external hosts
 	require.Equal(t,
 		"https://mail.example.com/purchase?tab=balance",
-		rewriteURLOriginForSubsite("https://main.example.com/purchase?tab=balance", "https://main.example.com", "https://mail.example.com"),
+		rewriteURLOriginForSubsiteCandidates("https://main.example.com/purchase?tab=balance", []string{"https://main.example.com"}, "https://mail.example.com"),
 	)
 	require.Equal(t,
 		"https://mail.example.com/tickets/42",
-		rewriteURLOriginForSubsite("/tickets/42", "https://main.example.com", "https://mail.example.com"),
+		rewriteURLOriginForSubsiteCandidates("/tickets/42", []string{"https://main.example.com"}, "https://mail.example.com"),
 	)
 	require.Equal(t,
 		"https://other.example.com/external",
-		rewriteURLOriginForSubsite("https://other.example.com/external", "https://main.example.com", "https://mail.example.com"),
+		rewriteURLOriginForSubsiteCandidates("https://other.example.com/external", []string{"https://main.example.com"}, "https://mail.example.com"),
 	)
 }
 

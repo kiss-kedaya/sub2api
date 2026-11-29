@@ -761,4 +761,66 @@ describe('local custom usage fixtures', () => {
     expect(api.handle('GET', '/api/v1/admin/subsites/ledger', query('search=demo-req-802'))).toMatchObject({ total: 1 })
     expect(api.handle('GET', '/api/v1/admin/subsites/audit-logs', query('search=subsite.ticket.create'))).toMatchObject({ total: 1 })
   })
+
+  it('exposes ticket minimum balance gate in stats and enforces 403 TICKET_MIN_BALANCE_REQUIRED on low-balance user create', () => {
+    const api = createMockApi(date)
+    expect(api.handle('GET', '/api/v1/tickets/stats', query())).toMatchObject({
+      can_create: true,
+      min_create_balance: 20,
+      current_balance: api.user.balance,
+      balance_insufficient: false,
+    })
+
+    api.user.balance = 12.5
+    expect(api.handle('GET', '/api/v1/tickets/stats', query())).toMatchObject({
+      can_create: false,
+      min_create_balance: 20,
+      current_balance: 12.5,
+      balance_insufficient: true,
+    })
+    expect(api.handle('GET', '/api/v1/admin/tickets/stats', query())).toMatchObject({
+      can_create: true,
+    })
+
+    let caught: unknown
+    try {
+      api.handle('POST', '/api/v1/tickets', query(), { subject: 'Help', content: 'Blocked' })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(PreviewError)
+    expect(caught).toMatchObject({
+      status: 403,
+      reason: 'TICKET_MIN_BALANCE_REQUIRED',
+      metadata: { min_balance: '20', current_balance: '12.50' },
+    })
+
+    // Admin proactive ticket creation stays allowed.
+    expect(
+      api.handle('POST', '/api/v1/admin/tickets', query(), {
+        user_id: api.user.id,
+        subject: 'Admin message',
+        content: 'Proactive outreach',
+      }),
+    ).toMatchObject({ ticket: { subject: 'Admin message' } })
+
+    // Existing-ticket user with low balance can still upload reply attachments.
+    expect(() => api.assertCanUploadTicketAttachment(false)).not.toThrow()
+
+    // 0-ticket low-balance non-admin user is blocked on attachment upload; admin route remains allowed.
+    api.user.id = 999999
+    let uploadCaught: unknown
+    try {
+      api.assertCanUploadTicketAttachment(false)
+    } catch (error) {
+      uploadCaught = error
+    }
+    expect(uploadCaught).toBeInstanceOf(PreviewError)
+    expect(uploadCaught).toMatchObject({
+      status: 403,
+      reason: 'TICKET_MIN_BALANCE_REQUIRED',
+      metadata: { min_balance: '20', current_balance: '12.50' },
+    })
+    expect(() => api.assertCanUploadTicketAttachment(true)).not.toThrow()
+  })
 })

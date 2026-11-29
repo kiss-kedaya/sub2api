@@ -482,6 +482,8 @@ export default {
     invalidResetLinkHint: 'This password reset link is invalid or has expired. Please request a new one.',
     requestNewResetLink: 'Request New Reset Link',
     invalidOrExpiredToken: 'The password reset link is invalid or has expired. Please request a new one.',
+    defaultSubtitle: 'Subscription to API Conversion Platform',
+    invalidAuthorizeUrl: 'Invalid OAuth authorization URL. Please try again.',
     subsiteCallback: {
       pageTitle: 'Subsite Sign-In',
       processingTitle: 'Signing in...',
@@ -490,7 +492,17 @@ export default {
       invalidTicketHint: 'Sign-in ticket expired. Please sign in again.',
       missingTicket: 'Missing sign-in ticket. Please sign in again.',
       missingSession: 'No valid session returned. Please try again.',
-      exchangeFailed: 'Sign-in ticket is invalid or expired.'
+      exchangeFailed: 'Sign-in ticket is invalid or expired.',
+      errors: {
+        accessDenied: 'Authorization was cancelled. Please try again.',
+        invalidTicket: 'Sign-in ticket is invalid. Please sign in again.',
+        expiredTicket: 'Sign-in ticket expired. Please sign in again.',
+        invalidState: 'Sign-in state verification failed. Please start again.',
+        oauthFailed: 'Third-party sign-in failed. Please try again.',
+        subsiteUnavailable: 'This subsite is currently unavailable. Contact the subsite owner.',
+        userDisabled: 'Your account has been disabled. Contact support.',
+        handoffFailed: 'Subsite sign-in handoff failed. Please return to login and try again.'
+      }
     }
   },
 

@@ -1,3 +1,4 @@
+import { getActivePinia } from 'pinia'
 import { apiClient } from '@/api/client'
 import { sanitizeInternalRedirectPath, sanitizeSubsiteHandoffUrl } from './url'
 
@@ -16,10 +17,25 @@ export function consumeOAuthFragment(): URLSearchParams {
 }
 
 /**
- * Removes main-site browser auth storage keys before redirecting the browser
- * back to a subsite custom domain so no stray main-site session persists.
+ * Removes main-site browser auth storage keys AND resets the active Pinia auth store
+ * before redirecting the browser back to a subsite custom domain so no stray main-site
+ * session persists in memory or localStorage.
  */
 export function clearLocalAuthTokensForHandoff(): void {
+  const activePinia = getActivePinia() as
+    | {
+        _s?: Map<
+          string,
+          {
+            clearAuth?: (options?: { preservePendingAuthSession?: boolean }) => void
+          }
+        >
+      }
+    | undefined
+  const authStoreInstance = activePinia?._s?.get('auth')
+  if (typeof authStoreInstance?.clearAuth === 'function') {
+    authStoreInstance.clearAuth({ preservePendingAuthSession: true })
+  }
   if (typeof localStorage === 'undefined') return
   localStorage.removeItem('auth_token')
   localStorage.removeItem('refresh_token')
@@ -34,6 +50,17 @@ export interface SubsiteHandoffPayload {
   subsite_domain?: string | null
   access_token?: string | null
   redirect?: string | null
+}
+
+/** Returns true when an auth payload carries any subsite handoff signal. */
+export function hasSubsiteHandoffTarget(payload: SubsiteHandoffPayload | null | undefined): boolean {
+  if (!payload || typeof payload !== 'object') return false
+  return Boolean(
+    payload.subsite_domain?.trim() ||
+      payload.subsite_handoff_url?.trim() ||
+      payload.subsite_callback_url?.trim() ||
+      payload.callback_url?.trim(),
+  )
 }
 
 /**

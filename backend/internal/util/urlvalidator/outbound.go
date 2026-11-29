@@ -30,6 +30,11 @@ import (
 // 对外只给一句固定文案，细节不外露。
 var ErrOutboundTargetNotAllowed = errors.New("outbound target is not allowed")
 
+// ErrOutboundDNSLookupFailed 表示目标域名 DNS 解析失败（NXDOMAIN / SERVFAIL / 空结果）。
+// 始终与 ErrOutboundTargetNotAllowed 一同包装返回，保证既有 SSRF 守卫仍按拒绝处理，
+// 同时允许上层调用方区分「域名尚未解析」与「解析到禁止的私网/保留地址」。
+var ErrOutboundDNSLookupFailed = errors.New("outbound dns lookup failed")
+
 // OutboundPolicy 描述一次出站校验的放行范围。
 type OutboundPolicy struct {
 	// AllowPrivate 显式允许私网/环回目标。默认 false；只有管理员显式打开
@@ -181,8 +186,9 @@ func validateResolvedHostAllowed(ctx context.Context, host string) error {
 	defer cancel()
 	addrs, err := contextResolver(ctx, host)
 	if err != nil || len(addrs) == 0 {
-		// 解析失败、超时、空结果一律拒绝，且不区分原因。
-		return ErrOutboundTargetNotAllowed
+		// 解析失败、超时、空结果仍包装 ErrOutboundTargetNotAllowed 保持 SSRF 拒绝语义，
+		// 同时挂接 ErrOutboundDNSLookupFailed 供上层诊断接口区分 DNS 未解析与私网拦截。
+		return fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
 	}
 	for _, addr := range addrs {
 		if !IsPublicResolvedIP(addr) {
@@ -288,7 +294,7 @@ func safeOutboundDialContext(dialer *net.Dialer) func(ctx context.Context, netwo
 		}
 		ips, err := contextResolver(ctx, host)
 		if err != nil || len(ips) == 0 {
-			return nil, ErrOutboundTargetNotAllowed
+			return nil, fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
 		}
 		var lastErr error
 		for _, ip := range ips {
@@ -325,7 +331,7 @@ func RedirectGuardOnlyClient(transport http.RoundTripper, policy OutboundPolicy)
 // IsOutboundTargetRejected 判断错误是否来自出站安全策略，
 // 调用方据此映射成固定的对外文案。
 func IsOutboundTargetRejected(err error) bool {
-	return errors.Is(err, ErrOutboundTargetNotAllowed)
+	return errors.Is(err, ErrOutboundTargetNotAllowed) || errors.Is(err, ErrOutboundDNSLookupFailed)
 }
 
 // WrapOutboundRejection 把内部错误压成统一的固定文案错误；

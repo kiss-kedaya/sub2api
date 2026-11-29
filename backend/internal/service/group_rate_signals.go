@@ -177,22 +177,46 @@ func (s *APIKeyService) GetGroupSignals(ctx context.Context, userID int64, group
 		ids = append(ids, groups[i].ID)
 	}
 
-	personal, err := s.GetUserGroupRates(ctx, userID)
-	personalUnknown := err != nil
-	if personalUnknown {
-		logger.LegacyPrintf("service.api_key", "[GroupSignals] load personal rates failed: user=%d err=%v", userID, err)
+	isSubsiteViewer := false
+	if s.subsiteService != nil && userID > 0 {
+		sid, sidErr := s.subsiteService.GetUserSubsiteIDCached(ctx, userID)
+		if sidErr != nil {
+			// Fail closed on subsite lookup failure so platform wholesale rate history is never exposed.
+			isSubsiteViewer = true
+		} else if sid != nil && *sid > 0 {
+			snap, snapErr := s.subsiteService.loadPricingSnapshot(ctx, *sid)
+			if snapErr != nil || (snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status != SubsiteStatusClosed) {
+				isSubsiteViewer = true
+			}
+		}
 	}
 
-	historyByGroup := make(map[int64][]GroupRateChange, len(groups))
-	historyUnavailable := true
-	if reader, ok := s.groupRepo.(GroupRateHistoryReader); ok {
-		rows, readErr := reader.ListGroupRateChangesSince(ctx, ids, now.Add(-GroupRateChangeWindow))
-		if readErr != nil {
-			logger.LegacyPrintf("service.api_key", "[GroupSignals] load rate history failed: groups=%d err=%v", len(ids), readErr)
-		} else {
-			historyUnavailable = false
-			for _, row := range rows {
-				historyByGroup[row.GroupID] = append(historyByGroup[row.GroupID], row)
+	var (
+		personal           map[int64]float64
+		personalUnknown    bool
+		historyByGroup     map[int64][]GroupRateChange
+		historyUnavailable = true
+	)
+	if isSubsiteViewer {
+		personalUnknown = true
+	} else {
+		var err error
+		personal, err = s.GetUserGroupRates(ctx, userID)
+		personalUnknown = err != nil
+		if personalUnknown {
+			logger.LegacyPrintf("service.api_key", "[GroupSignals] load personal rates failed: user=%d err=%v", userID, err)
+		}
+
+		historyByGroup = make(map[int64][]GroupRateChange, len(groups))
+		if reader, ok := s.groupRepo.(GroupRateHistoryReader); ok {
+			rows, readErr := reader.ListGroupRateChangesSince(ctx, ids, now.Add(-GroupRateChangeWindow))
+			if readErr != nil {
+				logger.LegacyPrintf("service.api_key", "[GroupSignals] load rate history failed: groups=%d err=%v", len(ids), readErr)
+			} else {
+				historyUnavailable = false
+				for _, row := range rows {
+					historyByGroup[row.GroupID] = append(historyByGroup[row.GroupID], row)
+				}
 			}
 		}
 	}

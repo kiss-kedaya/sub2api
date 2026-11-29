@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -245,6 +247,7 @@ type SubsiteDistributableGroup struct {
 	Description              string   `json:"description"`
 	Platform                 string   `json:"platform"`
 	Status                   string   `json:"status"`
+	SubscriptionType         string   `json:"subscription_type,omitempty"`
 	RateMultiplier           float64  `json:"rate_multiplier"`
 	SubsiteDistributable     bool     `json:"subsite_distributable"`
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
@@ -420,6 +423,7 @@ type SubsiteDomainCNAMECheckResult struct {
 	CnameTarget      string
 	ResolvedCname    string
 	TargetConfigured bool
+	ReasonCode       string
 	Message          string
 }
 
@@ -428,7 +432,15 @@ type SubsiteDomainHTTPSCheckResult struct {
 	Reachable  bool
 	StatusCode int
 	CertStatus string
+	ReasonCode string
 	Message    string
+}
+
+// subsiteOwnerMembershipCleaner is an optional SubsiteRepository extension
+// used to clear a newly created/approved subsite owner's prior subsite_id so
+// another subsite owner can never retain control over them (H-3).
+type subsiteOwnerMembershipCleaner interface {
+	ClearUserSubsiteID(ctx context.Context, userID int64) error
 }
 
 // --- Infrastructure Ports (depguard-safe) ---
@@ -1426,8 +1438,26 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 	if err := s.repo.CreateSubsite(ctx, sub); err != nil {
 		return nil, err
 	}
+	s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID)
 	s.InvalidateCaches(ctx)
 	return sub, nil
+}
+
+// EdgeSecretConfigured reports whether SUBSITE_EDGE_SECRET is non-empty.
+// Never exposes the secret value itself.
+func (s *SubsiteService) EdgeSecretConfigured() bool {
+	return s != nil && s.cfg != nil && strings.TrimSpace(s.cfg.Subsite.EdgeSecret) != ""
+}
+
+func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, ownerUserID int64) {
+	if s == nil || s.repo == nil || ownerUserID <= 0 {
+		return
+	}
+	if cleaner, ok := s.repo.(subsiteOwnerMembershipCleaner); ok {
+		if err := cleaner.ClearUserSubsiteID(ctx, ownerUserID); err != nil {
+			slog.Warn("subsite: failed to clear prior owner subsite_id", "owner_user_id", ownerUserID, "error", err)
+		}
+	}
 }
 
 func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUserID int64, note string) (*Subsite, error) {
@@ -1439,6 +1469,7 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 	if err != nil {
 		return nil, err
 	}
+	s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID)
 	// Always invalidate caches once subsite status has been persisted, even if a
 	// subsequent domain-promotion step fails and needs to be retried idempotently.
 	defer s.InvalidateCaches(ctx)
@@ -1563,14 +1594,14 @@ func (s *SubsiteService) AdminUpdateSubsiteConfig(ctx context.Context, subsiteID
 		}
 		input.RebateMode = &m
 	}
-	if input.MaxMarkupRatio != nil && (*input.MaxMarkupRatio < 1.0 || *input.MaxMarkupRatio > 20.0) {
+	if input.MaxMarkupRatio != nil && (math.IsNaN(*input.MaxMarkupRatio) || math.IsInf(*input.MaxMarkupRatio, 0) || *input.MaxMarkupRatio < 1.0 || *input.MaxMarkupRatio > 20.0) {
 		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be between 1.0 and 20.0")
 	}
 	if input.CommissionFreezeDays != nil && (*input.CommissionFreezeDays < 0 || *input.CommissionFreezeDays > 365) {
 		return nil, infraerrors.BadRequest("INVALID_FREEZE_DAYS", "commission_freeze_days must be between 0 and 365")
 	}
-	if input.DailyTransferLimit != nil && *input.DailyTransferLimit < 0 {
-		return nil, infraerrors.BadRequest("INVALID_TRANSFER_LIMIT", "daily_transfer_limit must be non-negative")
+	if input.DailyTransferLimit != nil && (math.IsNaN(*input.DailyTransferLimit) || math.IsInf(*input.DailyTransferLimit, 0) || *input.DailyTransferLimit < 0 || *input.DailyTransferLimit > SubsiteMaxMonetaryAmount) {
+		return nil, infraerrors.BadRequest("INVALID_TRANSFER_LIMIT", "daily_transfer_limit must be between 0 and 1000000000")
 	}
 	if input.AdminNote != nil {
 		v := SanitizeSubsitePlainText(*input.AdminNote, 500)
@@ -1686,7 +1717,42 @@ func (s *SubsiteService) SetPrimaryDomain(ctx context.Context, subsiteID, domain
 	return nil
 }
 
+type subsiteOwnerDomainDeleter interface {
+	DeleteOwnerDomainAtomic(ctx context.Context, subsiteID, domainID int64) error
+}
+
 func (s *SubsiteService) DeleteDomain(ctx context.Context, subsiteID, domainID int64) error {
+	if s == nil || s.repo == nil {
+		return ErrServiceUnavailable
+	}
+	// H-5: Atomically prevent subsite owners from bypassing an admin domain ban by
+	// deleting and re-adding the domain (eliminates TOCTOU with concurrent admin disable).
+	if atomicDeleter, ok := s.repo.(subsiteOwnerDomainDeleter); ok {
+		if err := atomicDeleter.DeleteOwnerDomainAtomic(ctx, subsiteID, domainID); err != nil {
+			return err
+		}
+		s.InvalidateCaches(ctx)
+		return nil
+	}
+	dom, err := s.repo.GetDomainByID(ctx, domainID)
+	if err != nil {
+		return err
+	}
+	if dom == nil || dom.SubsiteID != subsiteID {
+		return ErrSubsiteDomainNotFound
+	}
+	if dom.Status == SubsiteDomainStatusDisabled || dom.Status == SubsiteDomainStatusRevoked {
+		return ErrSubsiteDomainDisabledCannotDelete
+	}
+	if err := s.repo.DeleteDomain(ctx, subsiteID, domainID); err != nil {
+		return err
+	}
+	s.InvalidateCaches(ctx)
+	return nil
+}
+
+// AdminDeleteDomain allows a platform administrator to delete any domain (including disabled/revoked).
+func (s *SubsiteService) AdminDeleteDomain(ctx context.Context, subsiteID, domainID int64) error {
 	if s == nil || s.repo == nil {
 		return ErrServiceUnavailable
 	}
@@ -1738,6 +1804,7 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 			CnameTarget:      "",
 			ResolvedCname:    "",
 			TargetConfigured: false,
+			ReasonCode:       "target_not_configured",
 			Message:          "Platform CNAME target is not configured yet",
 		}, nil
 	}
@@ -1758,6 +1825,7 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 			CnameTarget:      cnameTarget,
 			ResolvedCname:    "",
 			TargetConfigured: true,
+			ReasonCode:       "cname_not_detected",
 			Message:          "CNAME record not detected yet; confirm DNS propagation and disable CDN proxy if enabled",
 		}, nil
 	}
@@ -1781,6 +1849,7 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 			CnameTarget:      cnameTarget,
 			ResolvedCname:    resolvedCname,
 			TargetConfigured: true,
+			ReasonCode:       "cname_matched",
 			Message:          "CNAME record matches platform target",
 		}, nil
 	}
@@ -1791,6 +1860,7 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 		CnameTarget:      cnameTarget,
 		ResolvedCname:    resolvedCname,
 		TargetConfigured: true,
+		ReasonCode:       "cname_mismatch",
 		Message:          "CNAME record does not match platform target",
 	}, nil
 }
@@ -1869,11 +1939,12 @@ func (s *SubsiteService) CheckDomainHTTPS(ctx context.Context, subsiteID, domain
 			Reachable:  true,
 			StatusCode: statusCode,
 			CertStatus: SubsiteCertStatusActive,
+			ReasonCode: "https_live",
 			Message:    "HTTPS is active and reachable",
 		}, nil
 	}
 
-	safeMsg := sanitizeSubsiteHTTPSProbeError(probeErr, resp)
+	reasonCode, safeMsg := sanitizeSubsiteHTTPSProbeError(probeErr, resp)
 	applied, updErr := s.repo.UpdateDomainCertStatusIfActive(ctx, dom.ID, SubsiteCertStatusError, safeMsg, now)
 	if updErr != nil {
 		return nil, updErr
@@ -1895,18 +1966,73 @@ func (s *SubsiteService) CheckDomainHTTPS(ctx context.Context, subsiteID, domain
 		Reachable:  false,
 		StatusCode: statusCode,
 		CertStatus: SubsiteCertStatusError,
+		ReasonCode: reasonCode,
 		Message:    safeMsg,
 	}, nil
 }
 
-func sanitizeSubsiteHTTPSProbeError(probeErr error, resp *http.Response) string {
+// ClassifySubsiteCertError maps both new and legacy persisted cert_last_error strings
+// to canonical machine-readable codes (and HTTP status when code == "http_status_error").
+func ClassifySubsiteCertError(raw string) (code string, status int) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", 0
+	}
+	lower := strings.ToLower(trimmed)
+	const statusPrefix = "https endpoint returned status "
+	if strings.HasPrefix(lower, statusPrefix) {
+		rest := strings.TrimSpace(lower[len(statusPrefix):])
+		if sp := strings.IndexByte(rest, ' '); sp > 0 {
+			rest = rest[:sp]
+		}
+		if parsed, err := strconv.Atoi(rest); err == nil && parsed > 0 {
+			return "http_status_error", parsed
+		}
+		return "http_status_error", 0
+	}
+	if strings.Contains(lower, "dns") &&
+		(strings.Contains(lower, "not resolved") ||
+			strings.Contains(lower, "unresolved") ||
+			strings.Contains(lower, "not resolvable") ||
+			strings.Contains(lower, "nxdomain") ||
+			strings.Contains(lower, "no such host")) {
+		return "dns_not_resolved", 0
+	}
+	if strings.Contains(lower, "disallowed address") {
+		return "disallowed_address", 0
+	}
+	if strings.Contains(lower, "unsafe redirect") {
+		return "unsafe_redirect", 0
+	}
+	if strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout") {
+		return "timeout", 0
+	}
+	if strings.Contains(lower, "did not present a valid tls certificate") || strings.Contains(lower, "no tls cert") {
+		return "no_tls_cert", 0
+	}
+	if strings.Contains(lower, "connection failed") {
+		return "connection_failed", 0
+	}
+	if strings.Contains(lower, "certificate is not ready") || strings.Contains(lower, "certificate") || strings.Contains(lower, "x509") || strings.Contains(lower, "tls") {
+		return "tls_cert_not_ready", 0
+	}
+	return "probe_failed", 0
+}
+
+func sanitizeSubsiteHTTPSProbeError(probeErr error, resp *http.Response) (string, string) {
 	if probeErr != nil {
-		if urlvalidator.IsOutboundTargetRejected(probeErr) || errors.Is(probeErr, errSubsiteHTTPSRedirectBlocked) {
-			return "Domain resolved to a disallowed address or unsafe redirect"
+		if errors.Is(probeErr, urlvalidator.ErrOutboundDNSLookupFailed) {
+			return "dns_not_resolved", "Domain DNS is not resolved yet; verify CNAME record propagation and retry"
+		}
+		if errors.Is(probeErr, errSubsiteHTTPSRedirectBlocked) {
+			return "unsafe_redirect", "HTTPS endpoint returned a disallowed unsafe redirect"
+		}
+		if urlvalidator.IsOutboundTargetRejected(probeErr) {
+			return "disallowed_address", "Domain resolved to a disallowed address"
 		}
 		var netErr net.Error
 		if errors.Is(probeErr, context.DeadlineExceeded) || (errors.As(probeErr, &netErr) && netErr.Timeout()) {
-			return "HTTPS probe timed out; verify CNAME propagation and disable CDN proxy if needed"
+			return "timeout", "HTTPS probe timed out; verify CNAME propagation and disable CDN proxy if needed"
 		}
 		var certInvalid x509.CertificateInvalidError
 		var unknownAuth x509.UnknownAuthorityError
@@ -1916,21 +2042,21 @@ func sanitizeSubsiteHTTPSProbeError(probeErr error, resp *http.Response) string 
 			errors.As(probeErr, &unknownAuth) ||
 			errors.As(probeErr, &hostErr) ||
 			errors.As(probeErr, &recordErr) {
-			return "HTTPS certificate is not ready or invalid; wait briefly and retry"
+			return "tls_cert_not_ready", "HTTPS certificate is not ready or invalid; wait briefly and retry"
 		}
 		lower := strings.ToLower(probeErr.Error())
 		if strings.Contains(lower, "tls") || strings.Contains(lower, "x509") || strings.Contains(lower, "certificate") {
-			return "HTTPS certificate is not ready or invalid; wait briefly and retry"
+			return "tls_cert_not_ready", "HTTPS certificate is not ready or invalid; wait briefly and retry"
 		}
-		return "HTTPS connection failed; verify CNAME propagation and wait briefly for certificate issuance"
+		return "connection_failed", "HTTPS connection failed; verify CNAME propagation and wait briefly for certificate issuance"
 	}
 	if resp != nil {
 		if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
-			return "HTTPS connection did not present a valid TLS certificate"
+			return "no_tls_cert", "HTTPS connection did not present a valid TLS certificate"
 		}
 		if resp.StatusCode >= 400 {
-			return fmt.Sprintf("HTTPS endpoint returned status %d", resp.StatusCode)
+			return "http_status_error", fmt.Sprintf("HTTPS endpoint returned status %d", resp.StatusCode)
 		}
 	}
-	return "HTTPS probe failed"
+	return "probe_failed", "HTTPS probe failed"
 }

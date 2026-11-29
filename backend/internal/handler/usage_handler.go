@@ -294,6 +294,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 			out = append(head, out...)
 		}
 	}
+	h.overlaySubsiteUsageLogs(c.Request.Context(), parsed.Filters.UserID, out)
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
 
@@ -438,7 +439,11 @@ func (h *UsageHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.UsageLogFromService(record))
+	out := dto.UsageLogFromService(record)
+	if out != nil {
+		h.overlaySubsiteUsageLog(c.Request.Context(), subject.UserID, out)
+	}
+	response.Success(c, out)
 }
 
 // Stats handles getting usage statistics
@@ -614,7 +619,9 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		resp["groups"] = userGroupStatsFromUsageStats(groups)
+		groupStats := userGroupStatsFromUsageStats(groups)
+		h.overlaySubsiteGroupStats(c.Request.Context(), parsed.Filters.UserID, groupStats)
+		resp["groups"] = groupStats
 	}
 
 	response.Success(c, resp)
@@ -1026,7 +1033,86 @@ func (h *UsageHandler) writeUserInflightOnly(c *gin.Context, filters usagestats.
 	for _, row := range pageRows {
 		out = append(out, dto.UsageLogFromInflight(row, now))
 	}
+	h.overlaySubsiteUsageLogs(c.Request.Context(), filters.UserID, out)
 	response.Paginated(c, out, int64(total), page, 10)
+}
+
+func (h *UsageHandler) overlaySubsiteUsageLogs(ctx context.Context, userID int64, logs []dto.UsageLog) {
+	if h == nil || h.apiKeyService == nil || userID <= 0 || len(logs) == 0 {
+		return
+	}
+	subsiteSvc := h.apiKeyService.SubsiteService()
+	if subsiteSvc == nil {
+		return
+	}
+	subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+	if err != nil || subsiteID == nil || *subsiteID <= 0 {
+		return
+	}
+	for i := range logs {
+		overlaySubsiteUsageLogDTO(ctx, subsiteSvc, userID, subsiteID, &logs[i])
+	}
+}
+
+func (h *UsageHandler) overlaySubsiteUsageLog(ctx context.Context, userID int64, item *dto.UsageLog) {
+	if h == nil || h.apiKeyService == nil || userID <= 0 || item == nil {
+		return
+	}
+	subsiteSvc := h.apiKeyService.SubsiteService()
+	if subsiteSvc == nil {
+		return
+	}
+	subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+	if err != nil || subsiteID == nil || *subsiteID <= 0 {
+		return
+	}
+	overlaySubsiteUsageLogDTO(ctx, subsiteSvc, userID, subsiteID, item)
+}
+
+func (h *UsageHandler) overlaySubsiteGroupStats(ctx context.Context, userID int64, stats []userGroupStat) {
+	if h == nil || h.apiKeyService == nil || userID <= 0 || len(stats) == 0 {
+		return
+	}
+	subsiteSvc := h.apiKeyService.SubsiteService()
+	if subsiteSvc == nil {
+		return
+	}
+	subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+	if err != nil || subsiteID == nil || *subsiteID <= 0 {
+		return
+	}
+	for i := range stats {
+		if stats[i].GroupID > 0 {
+			stats[i].GroupName = subsiteSvc.GroupDisplayNameForUser(ctx, userID, subsiteID, stats[i].GroupID, stats[i].GroupName)
+		}
+	}
+}
+
+func overlaySubsiteUsageLogDTO(ctx context.Context, subsiteSvc *service.SubsiteService, userID int64, subsiteID *int64, item *dto.UsageLog) {
+	if item == nil || subsiteSvc == nil {
+		return
+	}
+	overlayGroup := func(g *dto.Group) {
+		if g == nil || g.ID <= 0 {
+			return
+		}
+		proj := subsiteSvc.ProjectSubsiteGroupForUser(ctx, userID, subsiteID, g.ID, g.Name, g.Description, g.RateMultiplier)
+		if proj.Applied {
+			g.Name = proj.DisplayName
+			g.Description = proj.Description
+			g.RateMultiplier = proj.L1Rate
+		}
+	}
+	overlayGroup(item.Group)
+	if item.GroupSummary != nil && item.GroupSummary.ID > 0 {
+		item.GroupSummary.Name = subsiteSvc.GroupDisplayNameForUser(ctx, userID, subsiteID, item.GroupSummary.ID, item.GroupSummary.Name)
+	}
+	if item.APIKey != nil {
+		overlayGroup(item.APIKey.Group)
+	}
+	if item.Subscription != nil {
+		overlayGroup(item.Subscription.Group)
+	}
 }
 
 func visibleUserUsageInflight(ctx context.Context, filters usagestats.UsageLogFilters, finished map[string]struct{}) []service.UsageInflightSnapshot {

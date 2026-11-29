@@ -1180,7 +1180,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	subsiteEligible := subsiteRes.EligibleForSpread
 	if result.ForcedBillingCost > 0 ||
 		(result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group != nil && apiKey.Group.ImageRateIndependent) ||
-		((result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) {
+		((result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) ||
+		(result.AudioUsage != nil && result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) {
 		subsiteEligible = false
 	}
 

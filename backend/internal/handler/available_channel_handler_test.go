@@ -34,9 +34,12 @@ func TestFilterUserVisibleGroups_IntersectionOnly(t *testing.T) {
 		{ID: 2, Name: "g2", Platform: "anthropic"},
 		{ID: 3, Name: "g3", Platform: "openai"},
 	}
-	allowed := map[int64]struct{}{1: {}, 3: {}}
+	allowed := map[int64]service.Group{
+		1: {ID: 1, Name: "g1", Platform: "anthropic"},
+		3: {ID: 3, Name: "g3", Platform: "openai"},
+	}
 
-	visible := filterUserVisibleGroups(groups, allowed)
+	visible := filterUserVisibleGroupsOverlay(groups, allowed)
 	require.Len(t, visible, 2)
 	ids := []int64{visible[0].ID, visible[1].ID}
 	require.ElementsMatch(t, []int64{1, 3}, ids)

@@ -608,3 +608,41 @@ func TestAuthHandler_ForgotPassword_DoesNotOverrideMainURLFromSubsiteHost(t *tes
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 	require.Contains(t, w.Body.String(), "Password reset is not configured")
 }
+
+func TestSubsiteHandler_TLSAskFailsClosedInReleaseModeWhenEdgeSecretEmpty(t *testing.T) {
+	// N-13: In production/release mode, empty SUBSITE_EDGE_SECRET MUST fail closed (403)
+	// even for 127.0.0.1 loopback requests.
+	prevMode := gin.Mode()
+	t.Cleanup(func() { gin.SetMode(prevMode) })
+
+	verifiedAt := time.Now().UTC()
+	repo := &stubHandlerSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "SubA"},
+		},
+		domains: map[string]*service.SubsiteDomain{
+			"sub-a.example.com": {ID: 1, SubsiteID: 1, Domain: "sub-a.example.com", Status: service.SubsiteDomainStatusDNSVerified, VerifyToken: "verify-tok", DNSVerifiedAt: &verifiedAt},
+		},
+	}
+	releaseCfg := &config.Config{
+		Server: config.ServerConfig{Mode: "release"},
+		Subsite: config.SubsiteConfig{
+			EdgeSecret:                 "",
+			TLSCertRatePerDomainPerDay: 5,
+			TLSCertGlobalPerMinute:     10,
+		},
+	}
+	subSvc := service.NewSubsiteService(repo, releaseCfg, nil, nil, &stubHandlerTLSRateLimiter{allowed: true}, nil)
+	subSvc.SetDNSResolver(&stubHandlerDNS{txt: map[string][]string{"_kedaya-verify.sub-a.example.com": {"verify-tok"}}})
+
+	gin.SetMode(gin.ReleaseMode)
+	h := NewSubsiteHandler(subSvc, releaseCfg)
+	r := gin.New()
+	r.GET("/internal/subsites/tls-ask", h.TLSAsk)
+
+	req := httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+	req.RemoteAddr = "127.0.0.1:44444"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusForbidden, w.Code)
+}

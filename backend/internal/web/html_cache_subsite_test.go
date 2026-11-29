@@ -120,3 +120,14 @@ func TestFrontendServer_MultiTenantAndMultiDomainIsolation(t *testing.T) {
 	// /internal/subsites/* must bypass embedded frontend.
 	require.True(t, shouldBypassEmbeddedFrontend("/internal/subsites/tls-ask"))
 }
+
+func TestReplaceNoncePlaceholder_DoesNotReflectIntoAppConfigJSON(t *testing.T) {
+	// N-12: A subsite owner setting site_name or site_subtitle to "__CSP_NONCE_VALUE__"
+	// MUST NOT cause the server to reflect the real per-request CSP nonce into JSON text.
+	rawHTML := []byte(`<!DOCTYPE html><html><head><script nonce="__CSP_NONCE_VALUE__">window.__APP_CONFIG__={"site_name":"hello __CSP_NONCE_VALUE__ world","site_subtitle":"__CSP_NONCE_VALUE__"};</script></head><body></body></html>`)
+	got := string(replaceNoncePlaceholder(rawHTML, "secret-req-nonce-42"))
+	require.Contains(t, got, `<script nonce="secret-req-nonce-42">`)
+	require.Contains(t, got, `"site_name":"hello __CSP_NONCE_VALUE__ world"`)
+	require.Contains(t, got, `"site_subtitle":"__CSP_NONCE_VALUE__"`)
+	require.NotContains(t, got, `"site_name":"hello secret-req-nonce-42 world"`)
+}

@@ -194,4 +194,33 @@ describe('AnnouncementBell', () => {
     expect(groupWatchApi.markNotificationRead).toHaveBeenCalledWith(101)
     expect(store.groupWatchUnreadCount).toBe(0)
   })
+
+  it('hardens subsite announcement detail HTML against forms, javascript links, and external images', async () => {
+    listResponse.value = [
+      {
+        id: 77,
+        subsite_id: 101,
+        title: 'Partner update',
+        content:
+          '<form><input type="text"></form><a href="https://partner.example.test/docs">Docs</a><a href="javascript:alert(1)">Bad</a><img src="https://evil.example/track.png">',
+        notify_mode: 'silent',
+        read_at: '2026-10-31T12:00:00Z',
+        created_at: '2026-10-31T12:00:00Z',
+        updated_at: '2026-10-31T12:00:00Z',
+      },
+    ]
+    await open()
+
+    await bodyFindAll('[data-test="announcement-row"]')[0].trigger('click')
+    await flushPromises()
+
+    const body = document.body.querySelector('.markdown-body')
+    expect(body?.querySelector('form')).toBeNull()
+    expect(body?.querySelector('input')).toBeNull()
+    expect(body?.querySelector('img')).toBeNull()
+    const links = [...(body?.querySelectorAll('a') ?? [])]
+    expect(links[0]?.getAttribute('href')).toBe('https://partner.example.test/docs')
+    expect(links[0]?.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(links[1]?.getAttribute('href')).toBeNull()
+  })
 })

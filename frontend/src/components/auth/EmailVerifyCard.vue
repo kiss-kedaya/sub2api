@@ -225,6 +225,10 @@ type PendingOAuthCreateAccountResponse = {
   token_type?: string
   provider?: string
   redirect?: string
+  subsite_domain?: string
+  subsite_callback_url?: string
+  subsite_handoff_url?: string
+  callback_url?: string
 }
 
 const email = ref<string>('')
@@ -238,6 +242,7 @@ const pendingAuthToken = ref<string>('')
 const pendingAuthTokenField = ref<PendingAuthTokenField>('pending_auth_token')
 const pendingProvider = ref<string>('')
 const pendingRedirect = ref<string>('')
+const pendingSubsiteDomain = ref<string>('')
 const pendingAdoptionDecision = ref<{
   adoptDisplayName?: boolean
   adoptAvatar?: boolean
@@ -357,6 +362,8 @@ async function loadRegistrationState(): Promise<void> {
         registerData.pending_provider || activePendingSession?.provider || ''
       pendingRedirect.value =
         registerData.pending_redirect || activePendingSession?.redirect || ''
+      pendingSubsiteDomain.value =
+        (typeof registerData.subsite_domain === 'string' ? registerData.subsite_domain.trim().toLowerCase() : '') || ''
       pendingAdoptionDecision.value = registerData.pending_adoption_decision
         ? {
             adoptDisplayName: registerData.pending_adoption_decision.adopt_display_name === true,
@@ -781,7 +788,12 @@ async function handleVerify(): Promise<void> {
       if (!isOAuthLoginCompletion(data)) {
         throw new Error(t('auth.verifyFailed'))
       }
-      if (await completeSubsiteHandoffIfNeeded(data, { redirect: pendingRedirect.value })) {
+      if (
+        await completeSubsiteHandoffIfNeeded(data, {
+          fallbackSubsiteDomain: pendingSubsiteDomain.value || undefined,
+          redirect: pendingRedirect.value,
+        })
+      ) {
         sessionStorage.removeItem('register_data')
         clearAllAffiliateReferralCodes()
         authStore.clearPendingAuthSession?.()

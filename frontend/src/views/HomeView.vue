@@ -120,6 +120,20 @@
 
     <footer class="min-w-0 border-t border-default px-4 py-5 text-center text-sm text-muted wrap-anywhere sm:px-6">
       <p class="mx-auto max-w-3xl text-xs leading-6">{{ t('home.footer.riskStrip') }}</p>
+      <p v-if="subsiteFooterText" data-testid="home-subsite-footer" class="mx-auto mt-2 max-w-3xl text-xs leading-6 wrap-anywhere">
+        {{ subsiteFooterText }}
+      </p>
+      <p v-if="subsiteContactUrl" class="mt-2 text-xs">
+        <a
+          :href="subsiteContactUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="home-subsite-contact"
+          class="font-medium text-primary transition-colors hover:text-primary/80"
+        >
+          {{ t('common.contactSupport') }}
+        </a>
+      </p>
       <p class="mt-3">&copy; {{ currentYear }} {{ siteName }}</p>
       <div class="mt-3">
         <LegalFooterLinks />
@@ -500,11 +514,24 @@
         <p class="max-w-3xl text-xs leading-6 text-muted">
           {{ t('home.footer.riskStrip') }}
         </p>
+        <p v-if="subsiteFooterText" data-testid="home-subsite-footer" class="max-w-3xl text-xs leading-6 text-muted wrap-anywhere">
+          {{ subsiteFooterText }}
+        </p>
         <LegalFooterLinks />
         <p class="text-xs text-muted">
           &copy; {{ currentYear }} {{ siteName }}. {{ t('home.footer.allRightsReserved') }}
         </p>
-        <div class="flex items-center gap-4">
+        <div class="flex flex-wrap items-center justify-center gap-4">
+          <a
+            v-if="subsiteContactUrl"
+            :href="subsiteContactUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="home-subsite-contact"
+            class="inline-flex min-h-11 items-center rounded-sm px-1 text-xs text-muted transition-colors hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0"
+          >
+            {{ t('common.contactSupport') }}
+          </a>
           <router-link
             v-if="docUrl && !docsLink.external"
             :to="docsLink.to"
@@ -522,6 +549,7 @@
             {{ t('home.docs') }}
           </a>
           <a
+            v-if="!isSubsite"
             :href="githubUrl"
             target="_blank"
             rel="noopener noreferrer"
@@ -546,7 +574,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
-import { sanitizeUrl } from '@/utils/url'
+import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
 import { resolveDocsUrl } from '@/utils/docsUrl'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
@@ -567,8 +595,11 @@ const appStore = useAppStore()
 // Site settings - directly from appStore (already initialized from injected config)
 const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
 const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
-const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'AI API Gateway Platform')
+const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || t('auth.defaultSubtitle'))
 const docUrl = computed(() => resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl))
+const isSubsite = computed(() => appStore.subsiteId > 0)
+const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
+const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)

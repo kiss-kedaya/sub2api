@@ -474,9 +474,15 @@ func injectSiteTitle(html, settingsJSON []byte) []byte {
 	return buf.Bytes()
 }
 
-// replaceNoncePlaceholder replaces the nonce placeholder with actual nonce value
+// replaceNoncePlaceholder replaces only the HTML attribute nonce="__CSP_NONCE_VALUE__"
+// so tenant-controlled text/JSON (e.g. subsite brand fields inside window.__APP_CONFIG__)
+// can never reflect the per-request CSP nonce.
 func replaceNoncePlaceholder(html []byte, nonce string) []byte {
-	return bytes.ReplaceAll(html, []byte(NonceHTMLPlaceholder), []byte(nonce))
+	return bytes.ReplaceAll(
+		html,
+		[]byte(`nonce="`+NonceHTMLPlaceholder+`"`),
+		[]byte(`nonce="`+nonce+`"`),
+	)
 }
 
 // ServeEmbeddedFrontend returns a middleware for serving embedded frontend

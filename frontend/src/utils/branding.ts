@@ -5,6 +5,7 @@ export function updateFavicon(logoUrl: string): void {
   const sanitizedLogoUrl = sanitizeUrl(logoUrl, {
     allowRelative: true,
     allowDataUrl: true,
+    forbidSvg: true,
   })
   if (!sanitizedLogoUrl) {
     return
@@ -17,6 +18,6 @@ export function updateFavicon(logoUrl: string): void {
     document.head.appendChild(link)
   }
 
-  link.type = sanitizedLogoUrl.endsWith('.svg') ? 'image/svg+xml' : 'image/x-icon'
+  link.type = 'image/x-icon'
   link.href = sanitizedLogoUrl
 }

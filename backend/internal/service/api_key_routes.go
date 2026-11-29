@@ -471,6 +471,16 @@ func apiKeyRouteGroupAllowed(key *APIKey) bool {
 	return key.Group.IsSubscriptionType() || key.User.CanBindGroup(key.Group.ID, key.Group.IsExclusive)
 }
 
+func apiKeyRouteGroupAllowedForSubsite(ctx context.Context, subsiteSvc *SubsiteService, key *APIKey) bool {
+	if !apiKeyRouteGroupAllowed(key) {
+		return false
+	}
+	if subsiteSvc == nil || key == nil || key.User == nil || key.Group == nil || key.Group.IsSubscriptionType() {
+		return true
+	}
+	return subsiteSvc.IsGroupAllowedForSubsiteUser(ctx, key.User, key.Group)
+}
+
 type apiKeyRouteCandidate struct {
 	key      *APIKey
 	catalog  groupModelsCatalog
@@ -485,6 +495,7 @@ type apiKeyRouteCandidate struct {
 type apiKeyRouteIterator struct {
 	ctx               context.Context
 	apiKey            *APIKey
+	subsiteService    *SubsiteService
 	groupIDs          []int64
 	requestedModel    string
 	hydrate           func(context.Context, *APIKey, int64) (*APIKey, error)
@@ -609,7 +620,7 @@ func (r *apiKeyRouteIterator) loadNext() bool {
 		// Route authorization applies to the API-key-bound candidate. A Claude
 		// fallback is an official group-level redirect and must not be rejected
 		// again as if it were directly bound to the key.
-		if !apiKeyRouteGroupAllowed(routed) {
+		if !apiKeyRouteGroupAllowedForSubsite(r.ctx, r.subsiteService, routed) {
 			r.recordSkip(keyRouteSkipUnauthorized)
 			if securityPenaltyConstraint(r.ctx) != nil {
 				r.err = ErrSecurityPenaltyGroupRestricted

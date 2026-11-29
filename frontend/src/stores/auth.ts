@@ -10,6 +10,7 @@ import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/ap
 import { clearUserDialogDrafts, setDialogDraftUserIdResolver } from '@/composables/useDialogDraft'
 import { resetKeyRotationGate } from '@/composables/useKeyRotationGate'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { hasSubsiteHandoffTarget } from '@/utils/oauthCallback'
 import type {
   User,
   LoginRequest,
@@ -31,7 +32,7 @@ const AUTO_REFRESH_MAX_DELAY = 10 * 60 * 1000
 // Every localStorage key that carries auth / OAuth state. Sign-out sweeps all of
 // them (plus the auth_* / oauth_* prefixes) so a shared browser never inherits a
 // half-authenticated state from the previous session.
-const AUTH_STORAGE_KEY_PREFIXES = ['auth_', 'oauth_']
+const AUTH_STORAGE_KEY_PREFIXES = ['auth_', 'oauth_', 'subsite_']
 const AUTH_SESSION_STORAGE_KEYS = ['email_oauth_pending_provider', 'auth_expired', 'register_data']
 // /auth/me is the busiest API call in the app (about a quarter of API traffic),
 // and several views call refreshUser() on mount. One backend answer may be
@@ -395,20 +396,27 @@ export const useAuthStore = defineStore('auth', () => {
     tempToken: string,
     totpCode: string,
     email?: string,
-    password?: string
+    password?: string,
+    options?: { skipPersist?: boolean }
   ): Promise<LoginResponse> {
     try {
-      const response = await authAPI.login2FA({
+      const payload = {
         temp_token: tempToken,
         totp_code: totpCode,
         ...(email ? { email } : {}),
         ...(password ? { password } : {})
-      })
+      }
+      const response =
+        options !== undefined
+          ? await authAPI.login2FA(payload, options)
+          : await authAPI.login2FA(payload)
       // 双因子：TOTP 通过后若还要求 Passkey，服务端继续返回挑战、不签发令牌。
       if (isTotp2FARequired(response)) {
         return response
       }
-      setAuthFromResponse(response)
+      if (!options?.skipPersist && !hasSubsiteHandoffTarget(response)) {
+        setAuthFromResponse(response)
+      }
       return response
     } catch (error) {
       clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
@@ -423,16 +431,23 @@ export const useAuthStore = defineStore('auth', () => {
   async function login2FAPasskeyFinish(
     tempToken: string,
     passkeySessionToken: string,
-    credential: Record<string, unknown>
+    credential: Record<string, unknown>,
+    options?: { skipPersist?: boolean }
   ): Promise<User> {
     try {
-      const response = await authAPI.login2FAPasskeyFinish({
+      const payload = {
         temp_token: tempToken,
         session_token: passkeySessionToken,
         credential
-      })
-      setAuthFromResponse(response)
-      return user.value!
+      }
+      const response =
+        options !== undefined
+          ? await authAPI.login2FAPasskeyFinish(payload, options)
+          : await authAPI.login2FAPasskeyFinish(payload)
+      if (!options?.skipPersist && !hasSubsiteHandoffTarget(response)) {
+        setAuthFromResponse(response)
+      }
+      return user.value ?? response.user
     } catch (error) {
       clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       throw error

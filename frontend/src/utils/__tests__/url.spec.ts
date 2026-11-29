@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { sanitizeInternalRedirectPath, sanitizeRedirectPath, sanitizeUrl } from '../url'
+import {
+  isForbiddenSvgUrl,
+  sanitizeInternalRedirectPath,
+  sanitizeOAuthAuthorizeUrl,
+  sanitizeRedirectPath,
+  sanitizeSubsiteHandoffUrl,
+  sanitizeUrl,
+} from '../url'
 
 describe('sanitizeRedirectPath', () => {
   it('preserves safe internal relative paths with query parameters', () => {
@@ -25,6 +32,10 @@ describe('url sanitization helpers', () => {
   it.each([
     '//evil.example/phish',
     '/\\evil.example/phish',
+    '/%5c/evil.example/phish',
+    '/%255c/evil.example/phish',
+    '/dashboard%0d%0aSet-Cookie:a=1',
+    '/dashboard%00',
     '/\t/evil.example/phish',
     '/\n/evil.example/phish',
     '/\r/evil.example/phish',
@@ -70,5 +81,49 @@ describe('url sanitization helpers', () => {
   it('sanitizeUrl accepts safe relative and absolute URLs', () => {
     expect(sanitizeUrl('/assets/logo.png', { allowRelative: true })).toBe('/assets/logo.png')
     expect(sanitizeUrl('https://app.example.com/docs')).toBe('https://app.example.com/docs')
+  })
+
+  it('blocks SVG in all encodings/query parameters and rejects non-raster data URLs', () => {
+    for (const evil of [
+      'data:image/svg+xml;base64,PHN2Zz4=',
+      'https://cdn.example.test/icon.svg',
+      'https://cdn.example.test/icon.svgz',
+      'https://cdn.example.test/icon.svg;v=1',
+      'https://cdn.example.test/icon.%73vg',
+      'https://cdn.example.test/icon.%2573vg',
+      'https://cdn.example.test/icon.%252573vg',
+      'https://cdn.example.test/img?format=svg',
+      'https://cdn.example.test/img?ext=svg',
+      'https://cdn.example.test/img?type=image/svg+xml',
+    ]) {
+      expect(isForbiddenSvgUrl(evil), evil).toBe(true)
+      expect(sanitizeUrl(evil, { allowRelative: true, allowDataUrl: true }), evil).toBe('')
+    }
+
+    expect(sanitizeUrl('data:image/png;base64,iVBORw0KGgo=', { allowDataUrl: true })).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    )
+    expect(sanitizeUrl('data:text/html,<script>alert(1)</script>', { allowDataUrl: true })).toBe('')
+    expect(sanitizeUrl('\nhttps://cdn.example.test/logo.png', { allowRelative: true })).toBe('')
+    expect(sanitizeUrl('https://cdn.example.test/a\\b.png')).toBe('')
+  })
+
+  it('requires non-empty expectedDomain in sanitizeSubsiteHandoffUrl and validates OAuth authorize URLs', () => {
+    const validHandoff =
+      'https://partner.example.test/auth/subsite-callback#ticket=once-123&redirect=%2Fkeys'
+    expect(sanitizeSubsiteHandoffUrl(validHandoff)).toBe('')
+    expect(sanitizeSubsiteHandoffUrl(validHandoff, '')).toBe('')
+    expect(sanitizeSubsiteHandoffUrl(validHandoff, 'partner.example.test')).toBe(validHandoff)
+    expect(sanitizeSubsiteHandoffUrl(validHandoff, 'other.example.test')).toBe('')
+
+    expect(sanitizeOAuthAuthorizeUrl('https://accounts.google.com/o/oauth2/v2/auth?state=1')).toBe(
+      'https://accounts.google.com/o/oauth2/v2/auth?state=1',
+    )
+    expect(sanitizeOAuthAuthorizeUrl('javascript:alert(1)')).toBe('')
+    expect(sanitizeOAuthAuthorizeUrl('http://evil.example/oauth')).toBe('')
+    expect(sanitizeOAuthAuthorizeUrl('https://user:pass@accounts.google.com/auth')).toBe('')
+    expect(sanitizeOAuthAuthorizeUrl('http://127.0.0.1:8080/oauth/authorize')).toBe(
+      'http://127.0.0.1:8080/oauth/authorize',
+    )
   })
 })

@@ -584,6 +584,15 @@ describe('OAuthCallbackView', () => {
         headers: { Authorization: 'Bearer test-2fa-tok' },
       }),
     )
+    expect(login2FAMock).toHaveBeenCalledWith('temp-subsite-2fa', '654321', undefined, undefined, { skipPersist: true })
+    expect(login2FAPasskeyFinishMock).toHaveBeenCalledWith(
+      {
+        temp_token: 'temp-subsite-2fa',
+        session_token: 'pk-sess-subsite',
+        credential: { id: 'cred-sub', type: 'public-key' },
+      },
+      { skipPersist: true },
+    )
     expect(replaceMock).toHaveBeenCalledWith(
       'https://partner.example.test/auth/subsite-callback#ticket=subsite-2fa-ticket&redirect=%2Fkeys',
     )

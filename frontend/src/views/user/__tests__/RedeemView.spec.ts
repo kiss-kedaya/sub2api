@@ -582,4 +582,19 @@ describe('RedeemView balance history and negative balance', () => {
     // The synthetic ledger row has no redeem code; never render a bare mask.
     expect(history.text()).not.toContain('****')
   })
+
+  it('localizes REDEEM_CODE_SUBSITE_MISMATCH from API interceptor error reason', async () => {
+    redeem.mockRejectedValueOnce({
+      status: 400,
+      code: 400,
+      reason: 'REDEEM_CODE_SUBSITE_MISMATCH',
+      message: 'Redeem code belongs to another subsite',
+    })
+    const wrapper = await submitCode()
+
+    expect(wrapper.text()).toContain('redeem.errors.REDEEM_CODE_SUBSITE_MISMATCH')
+    expect(wrapper.text()).not.toContain('Redeem code belongs to another subsite')
+    expect(showError).toHaveBeenCalledWith('redeem.errors.REDEEM_CODE_SUBSITE_MISMATCH')
+    wrapper.unmount()
+  })
 })

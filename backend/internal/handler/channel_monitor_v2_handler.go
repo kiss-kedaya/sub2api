@@ -78,7 +78,8 @@ func (h *ChannelMonitorV2Handler) Dimensions(c *gin.Context) {
 		return
 	}
 	admin := channelMonitorV2IsAdmin(c)
-	if !h.scopeFilter(c, &filter, admin) {
+	displayNames, ok := h.scopeFilterWithDisplayNames(c, &filter, admin)
+	if !ok {
 		return
 	}
 	result, err := h.service.Dimensions(c.Request.Context(), filter)
@@ -86,9 +87,11 @@ func (h *ChannelMonitorV2Handler) Dimensions(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	// Admin and user share this handler; only non-admin responses strip volume.
+	// Admin and user share this handler; only non-admin responses strip volume
+	// and apply subsite DisplayName overlays.
 	if !admin {
 		service.RedactChannelMonitorV2Dimensions(result)
+		overlayChannelMonitorV2DimensionNames(result, displayNames)
 	}
 	response.Success(c, result)
 }
@@ -144,13 +147,17 @@ func (h *ChannelMonitorV2Handler) matrix(c *gin.Context, admin bool) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	if !h.scopeFilter(c, &filter, admin) {
+	displayNames, ok := h.scopeFilterWithDisplayNames(c, &filter, admin)
+	if !ok {
 		return
 	}
 	result, err := h.service.Matrix(c.Request.Context(), filter, groupBy, admin)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if !admin {
+		overlayChannelMonitorV2MatrixNames(result, displayNames)
 	}
 	response.Success(c, result)
 }
@@ -288,29 +295,62 @@ func (h *ChannelMonitorV2Handler) users(c *gin.Context, admin bool) {
 // every read endpoint. Administrators retain the complete configured scope;
 // ordinary viewers fail closed when the authorization dependency is absent.
 func (h *ChannelMonitorV2Handler) scopeFilter(c *gin.Context, filter *service.ChannelMonitorV2Filter, admin bool) bool {
+	_, ok := h.scopeFilterWithDisplayNames(c, filter, admin)
+	return ok
+}
+
+func (h *ChannelMonitorV2Handler) scopeFilterWithDisplayNames(c *gin.Context, filter *service.ChannelMonitorV2Filter, admin bool) (map[int64]string, bool) {
 	if admin {
-		return true
+		return nil, true
 	}
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "user not found in context")
-		return false
+		return nil, false
 	}
 	if h.apiKeyService == nil {
 		response.Error(c, http.StatusInternalServerError, "channel monitor group authorization unavailable")
-		return false
+		return nil, false
 	}
 	groups, err := h.apiKeyService.GetAvailableGroups(c.Request.Context(), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return false
+		return nil, false
 	}
 	filter.RestrictGroups = true
 	filter.AllowedGroupIDs = make([]int64, 0, len(groups))
+	displayNames := make(map[int64]string, len(groups))
 	for i := range groups {
 		filter.AllowedGroupIDs = append(filter.AllowedGroupIDs, groups[i].ID)
+		if name := strings.TrimSpace(groups[i].Name); name != "" {
+			displayNames[groups[i].ID] = name
+		}
 	}
-	return true
+	return displayNames, true
+}
+
+func overlayChannelMonitorV2DimensionNames(result *service.ChannelMonitorV2Dimensions, displayNames map[int64]string) {
+	if result == nil || len(displayNames) == 0 {
+		return
+	}
+	for i := range result.Groups {
+		if name, ok := displayNames[result.Groups[i].ID]; ok && name != "" {
+			result.Groups[i].Name = name
+		}
+	}
+}
+
+func overlayChannelMonitorV2MatrixNames(result *service.ChannelMonitorV2Matrix, displayNames map[int64]string) {
+	if result == nil || len(displayNames) == 0 {
+		return
+	}
+	for i := range result.Items {
+		if result.Items[i].GroupID != nil {
+			if name, ok := displayNames[*result.Items[i].GroupID]; ok && name != "" {
+				result.Items[i].GroupName = name
+			}
+		}
+	}
 }
 
 func (h *ChannelMonitorV2Handler) parseFilter(c *gin.Context) (service.ChannelMonitorV2Filter, bool) {

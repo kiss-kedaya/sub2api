@@ -18,6 +18,7 @@ export interface AdminSubsiteConfig {
   db_cname_target: string
   env_cname_target: string
   awaiting_domains_count?: number
+  edge_secret_configured?: boolean
 }
 
 export interface AdminSubsiteItem {
@@ -27,6 +28,7 @@ export interface AdminSubsiteItem {
   owner_username?: string
   status: SubsiteStatus
   site_name: string
+  site_subtitle?: string
   logo_url?: string
   contact_url?: string
   footer_text?: string

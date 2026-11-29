@@ -387,6 +387,7 @@ import {
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
 import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
+import { isStepUpCancelled } from '@/utils/stepUpErrors'
 
 const route = useRoute()
 const router = useRouter()
@@ -539,11 +540,11 @@ watch(totpError, value => {
   }
 })
 
-watch(errorMessage, value => {
-  if (value) {
-    appStore.showError(value)
-  }
-})
+function reportCallbackError(message: string) {
+  if (!message) return
+  errorMessage.value = message
+  appStore.showError(message)
+}
 
 type PendingWeChatCompletion = PendingOAuthExchangeResponse & {
   step?: string
@@ -739,13 +740,33 @@ function serializeAdoptionDecision(decision: OAuthAdoptionDecision): Record<stri
 }
 
 async function handleBindCurrentAccount() {
+  const brokerOrigin = appStore.oauthBrokerOrigin
+  let currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : ''
+  if (!currentOrigin && typeof window !== 'undefined' && window.location?.href) {
+    try {
+      currentOrigin = new URL(window.location.href).origin
+    } catch {
+      currentOrigin = ''
+    }
+  }
+  const isCrossOriginSubsite =
+    appStore.subsiteId > 0 &&
+    Boolean(brokerOrigin) &&
+    (!currentOrigin || brokerOrigin !== currentOrigin)
+  if (isCrossOriginSubsite) {
+    reportCallbackError(t('profile.authBindings.subsiteBindUnsupported'))
+    isProcessing.value = false
+    return
+  }
+
   const unavailableMessage = resolveConfiguredWeChatOAuthMode() === null
     ? resolveWeChatOAuthUnavailableMessage()
     : ''
 
   const startURL = resolveWeChatStartURL('bind_current_user')
   if (!startURL) {
-    errorMessage.value = unavailableMessage || resolveWeChatOAuthUnavailableMessage()
+    reportCallbackError(unavailableMessage || resolveWeChatOAuthUnavailableMessage())
+    isProcessing.value = false
     return
   }
 
@@ -753,7 +774,9 @@ async function handleBindCurrentAccount() {
     await prepareOAuthBindAccessTokenCookie()
     window.location.href = startURL
   } catch (e: unknown) {
-    errorMessage.value = getRequestErrorMessage(e, t('auth.loginFailed'))
+    isProcessing.value = false
+    if (isStepUpCancelled(e)) return
+    reportCallbackError(getRequestErrorMessage(e, t('auth.loginFailed')))
   }
 }
 
@@ -765,7 +788,7 @@ async function handleExistingAccountBinding() {
 
   const resumePath = buildExistingAccountResumePath()
   if (!resumePath) {
-    errorMessage.value = resolveWeChatOAuthUnavailableMessage()
+    reportCallbackError(resolveWeChatOAuthUnavailableMessage())
     return
   }
 
@@ -1060,7 +1083,7 @@ async function handleContinueLogin() {
     const completion = await exchangePendingOAuthCompletion(currentAdoptionDecision()) as PendingWeChatCompletion
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
-    errorMessage.value = getRequestErrorMessage(e, t('auth.loginFailed'))
+    reportCallbackError(getRequestErrorMessage(e, t('auth.loginFailed')))
     needsAdoptionConfirmation.value = false
   } finally {
     isSubmitting.value = false
@@ -1160,10 +1183,13 @@ async function handleSubmitTotpChallenge() {
 
   isSubmitting.value = true
   try {
-    const completionResponse = await login2FA({
+    const loginRequest = {
       temp_token: totpTempToken.value,
       totp_code: code
-    })
+    }
+    const completionResponse = pendingSubsiteDomain.value
+      ? await login2FA(loginRequest, { skipPersist: true })
+      : await login2FA(loginRequest)
     if (isTotp2FARequired(completionResponse)) {
       applyTotpChallenge(completionResponse as PendingWeChatCompletion)
       return
@@ -1206,11 +1232,14 @@ async function handlePasskeyFactorVerify() {
   passkeyVerifying.value = true
   try {
     const credential = await passkeyAPI.acceptLoginChallenge(passkeyOptions.value)
-    const completion = await login2FAPasskeyFinish({
+    const passkeyRequest = {
       temp_token: totpTempToken.value,
       session_token: passkeySessionToken.value,
       credential
-    })
+    }
+    const completion = pendingSubsiteDomain.value
+      ? await login2FAPasskeyFinish(passkeyRequest, { skipPersist: true })
+      : await login2FAPasskeyFinish(passkeyRequest)
     if (
       await completeSubsiteHandoffIfNeeded(completion, {
         fallbackSubsiteDomain: pendingSubsiteDomain.value,
@@ -1260,7 +1289,7 @@ onMounted(async () => {
 
     const resumePath = buildExistingAccountResumePath()
     if (!resumePath) {
-      errorMessage.value = resolveWeChatOAuthUnavailableMessage()
+      reportCallbackError(resolveWeChatOAuthUnavailableMessage())
       isProcessing.value = false
       return
     }
@@ -1277,7 +1306,7 @@ onMounted(async () => {
   }
 
   const params = parseFragmentParams()
-  const fragmentSubsiteDomain = params.get('subsite_domain')?.trim() || ''
+  const fragmentSubsiteDomain = params.get('subsite_domain')?.trim().toLowerCase() || ''
   if (fragmentSubsiteDomain) {
     pendingSubsiteDomain.value = fragmentSubsiteDomain
   }
@@ -1346,7 +1375,7 @@ onMounted(async () => {
     }
 
     if (error) {
-      errorMessage.value = errorDesc || error
+      reportCallbackError(errorDesc || error)
       isProcessing.value = false
       return
     }
@@ -1387,7 +1416,7 @@ onMounted(async () => {
     await finalizeCompletion(completion, completionRedirect)
   } catch (e: unknown) {
     clearPendingAuthSession()
-    errorMessage.value = getRequestErrorMessage(e, t('auth.loginFailed'))
+    reportCallbackError(getRequestErrorMessage(e, t('auth.loginFailed')))
     isProcessing.value = false
   }
 })

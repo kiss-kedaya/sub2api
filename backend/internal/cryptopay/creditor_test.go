@@ -220,3 +220,18 @@ func TestCreditKeepsExistingUsername(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "real-user", order.UserName)
 }
+
+// M-3: Crypto deposits from a subsite user MUST propagate users.subsite_id onto payment_orders.subsite_id.
+func TestCreditDepositPropagatesUserSubsiteID(t *testing.T) {
+	creditor, req := newCreditTest(t)
+	ctx := t.Context()
+	subID := int64(42)
+
+	require.NoError(t, creditor.entClient.User.UpdateOneID(req.UserID).SetSubsiteID(subID).Exec(ctx))
+	require.NoError(t, creditor.CreditDeposit(ctx, req))
+
+	order, err := creditor.entClient.PaymentOrder.Query().Only(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, order.SubsiteID)
+	require.Equal(t, subID, *order.SubsiteID)
+}

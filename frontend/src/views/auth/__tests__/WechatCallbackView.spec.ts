@@ -59,6 +59,8 @@ const {
   appStoreState: {
     cachedPublicSettings: null as null | Record<string, unknown>,
     publicSettingsLoaded: false,
+    subsiteId: 0,
+    oauthBrokerOrigin: '',
   },
 }))
 
@@ -189,6 +191,8 @@ describe('WechatCallbackView', () => {
     routeState.query = {}
     appStoreState.cachedPublicSettings = null
     appStoreState.publicSettingsLoaded = false
+    appStoreState.subsiteId = 0
+    appStoreState.oauthBrokerOrigin = ''
     localStorage.clear()
     sessionStorage.clear()
     locationState.current = {
@@ -1189,5 +1193,96 @@ describe('WechatCallbackView', () => {
     })
     expect(setTokenMock).toHaveBeenCalledWith('wx-dual-token')
     expect(replaceMock).toHaveBeenCalledWith('/dashboard')
+  })
+
+  it('blocks cross-origin subsite bind recovery with localized error and clears processing state', async () => {
+    routeState.query = {
+      wechat_bind_existing: '1',
+      mode: 'open',
+      redirect: '/profile',
+    }
+    appStoreState.subsiteId = 42
+    appStoreState.oauthBrokerOrigin = 'https://main.example.com'
+    locationState.current.href = 'https://partner.example.test/auth/wechat/callback'
+    getAuthTokenMock.mockReturnValue('current-auth-token')
+
+    const wrapper = mount(WechatCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(prepareOAuthBindAccessTokenCookieMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+    expect(wrapper.text()).toContain('Callback hint')
+    expect(locationState.current.href).toBe('https://partner.example.test/auth/wechat/callback')
+  })
+
+  it('silences STEP_UP_CANCELLED during bind cookie preparation without showing an error toast', async () => {
+    routeState.query = {
+      wechat_bind_existing: '1',
+      mode: 'open',
+      redirect: '/profile',
+    }
+    getAuthTokenMock.mockReturnValue('current-auth-token')
+    prepareOAuthBindAccessTokenCookieMock.mockRejectedValueOnce({ code: 'STEP_UP_CANCELLED' })
+
+    const wrapper = mount(WechatCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(prepareOAuthBindAccessTokenCookieMock).toHaveBeenCalledTimes(1)
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Callback hint')
+  })
+
+  it('re-shows the cross-origin subsite bind error toast on repeated clicks of bind current account', async () => {
+    exchangePendingOAuthCompletionMock.mockResolvedValue({
+      step: 'bind_login_required',
+      redirect: '/profile',
+      email: 'existing@example.com',
+    })
+    appStoreState.subsiteId = 42
+    appStoreState.oauthBrokerOrigin = 'https://main.example.com'
+    locationState.current.href = 'https://partner.example.test/auth/wechat/callback'
+    getAuthTokenMock.mockReturnValue('current-auth-token')
+
+    const wrapper = mount(WechatCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    const bindBtn = wrapper.get('[data-testid="existing-account-submit"]')
+    await bindBtn.trigger('click')
+    await flushPromises()
+    await bindBtn.trigger('click')
+    await flushPromises()
+
+    expect(prepareOAuthBindAccessTokenCookieMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledTimes(2)
+    expect(showErrorMock).toHaveBeenNthCalledWith(1, 'profile.authBindings.subsiteBindUnsupported')
+    expect(showErrorMock).toHaveBeenNthCalledWith(2, 'profile.authBindings.subsiteBindUnsupported')
+    expect(locationState.current.href).toBe('https://partner.example.test/auth/wechat/callback')
   })
 })

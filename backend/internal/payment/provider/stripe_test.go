@@ -68,3 +68,44 @@ func TestStripeRefundUsesStableAmountSpecificIdempotencyKey(t *testing.T) {
 	require.Equal(t, "re-sub2_order_456-1235", *backend.params[2].IdempotencyKey)
 	require.NotEqual(t, *backend.params[0].IdempotencyKey, *backend.params[2].IdempotencyKey)
 }
+
+func TestStripeRefundUsesCustomInstallmentIdempotencyKey(t *testing.T) {
+	backend := &stripeRefundBackend{}
+	client := stripe.NewClient("sk_test", stripe.WithBackends(&stripe.Backends{API: backend}))
+	provider := &Stripe{
+		config:      map[string]string{"currency": "CNY"},
+		initialized: true,
+		sc:          client,
+	}
+
+	// Same amount (50.00) with distinct persisted installment keys -> distinct Stripe idempotency keys.
+	_, err := provider.Refund(context.Background(), payment.RefundRequest{
+		TradeNo:        "pi_789",
+		OrderID:        "sub2_order_789",
+		Amount:         "50.00",
+		IdempotencyKey: "rf-789-inst1",
+	})
+	require.NoError(t, err)
+	// Retry of installment 1 -> identical Stripe idempotency key.
+	_, err = provider.Refund(context.Background(), payment.RefundRequest{
+		TradeNo:        "pi_789",
+		OrderID:        "sub2_order_789",
+		Amount:         "50.00",
+		IdempotencyKey: "rf-789-inst1",
+	})
+	require.NoError(t, err)
+	// Second 50.00 installment -> new Stripe idempotency key.
+	_, err = provider.Refund(context.Background(), payment.RefundRequest{
+		TradeNo:        "pi_789",
+		OrderID:        "sub2_order_789",
+		Amount:         "50.00",
+		IdempotencyKey: "rf-789-inst2",
+	})
+	require.NoError(t, err)
+
+	require.Len(t, backend.params, 3)
+	require.Equal(t, "re-rf-789-inst1", *backend.params[0].IdempotencyKey)
+	require.Equal(t, *backend.params[0].IdempotencyKey, *backend.params[1].IdempotencyKey)
+	require.Equal(t, "re-rf-789-inst2", *backend.params[2].IdempotencyKey)
+	require.NotEqual(t, *backend.params[0].IdempotencyKey, *backend.params[2].IdempotencyKey)
+}

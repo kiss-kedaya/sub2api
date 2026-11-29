@@ -173,6 +173,7 @@ export function consolePreviewPlugin(): Plugin {
         if (req.method === 'POST' && /^\/api\/v1\/(?:admin\/)?tickets\/attachments$/.test(path)) {
           void (async () => {
             try {
+              api.assertCanUploadTicketAttachment(path.startsWith('/api/v1/admin/'))
               const ct = String(req.headers['content-type'] || '')
               if (!ct.toLowerCase().startsWith('multipart/form-data')) {
                 throw new PreviewError(415, '图片上传仅接受 multipart/form-data')
@@ -203,7 +204,17 @@ export function consolePreviewPlugin(): Plugin {
               send(res, 200, { code: 0, message: '本地演示数据', data: meta })
             } catch (error) {
               const status = error instanceof PreviewError ? error.status : 500
-              send(res, status, { code: status, message: error instanceof PreviewError ? error.message : '演示图片上传失败' })
+              const payload: Record<string, unknown> = {
+                code: status,
+                message: error instanceof PreviewError ? error.message : '演示图片上传失败',
+              }
+              if (error instanceof PreviewError && error.reason) {
+                payload.reason = error.reason
+              }
+              if (error instanceof PreviewError && error.metadata) {
+                payload.metadata = error.metadata
+              }
+              send(res, status, payload)
             }
           })()
           return
@@ -261,6 +272,9 @@ export function consolePreviewPlugin(): Plugin {
             }
             if (error instanceof PreviewError && error.reason) {
               payload.reason = error.reason
+            }
+            if (error instanceof PreviewError && error.metadata) {
+              payload.metadata = error.metadata
             }
             send(res, status, payload)
           }

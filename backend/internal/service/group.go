@@ -16,8 +16,11 @@ type GroupCodexModelsManifestConfig = domain.GroupCodexModelsManifestConfig
 type ReasoningEffortMapping = domain.ReasoningEffortMapping
 
 type Group struct {
-	ID             int64
-	Name           string
+	ID   int64
+	Name string
+	// OriginalName preserves the canonical platform group name when Name has been
+	// overlaid with a subsite's custom DisplayName (never serialized to JSON).
+	OriginalName   string `json:"-"`
 	Description    string
 	Platform       string
 	RateMultiplier float64

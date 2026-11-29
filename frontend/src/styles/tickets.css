@@ -24,12 +24,18 @@
 .ticket-icon-button:active:not(:disabled), .ticket-button:active:not(:disabled):not(.ticket-button-primary) { background: var(--signal-hover); }
 .ticket-button-primary:active:not(:disabled) { filter: brightness(.95); }
 .ticket-text-button:active:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
-.tickets-page :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--signal-accent); outline-offset: 2px; }
+.tickets-page :is(a, button, input, select, textarea):focus-visible { outline: 2px solid var(--signal-accent); outline-offset: 2px; }
 .tickets-page :is(button, select):disabled { cursor: not-allowed; opacity: .48; }
 .tickets-quota { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--signal-muted); font-size: 12px; margin: -3px 0 17px; }
 .tickets-quota > svg { flex-shrink: 0; }
 .tickets-quota time { margin-left: auto; }
 .tickets-quota-used { color: var(--signal-amber); }
+.tickets-quota-balance { padding: 10px 12px; border: 1px solid color-mix(in oklab, var(--signal-amber) 32%, var(--signal-line)); border-radius: 8px; background: color-mix(in oklab, var(--signal-amber) 8%, var(--signal-surface)); color: var(--signal-text); gap: 8px 12px; }
+.tickets-quota-balance-body { display: flex; align-items: flex-start; gap: 8px; flex: 1 1 16rem; min-width: 0; line-height: 1.5; }
+.tickets-quota-balance-body > svg { color: var(--signal-amber); flex-shrink: 0; margin-top: 2px; }
+.tickets-quota-balance-text { min-width: 0; overflow-wrap: anywhere; }
+.tickets-quota-balance-meta { color: var(--signal-muted); font-variant-numeric: tabular-nums; }
+.tickets-quota-action { margin-left: auto; text-decoration: none; white-space: nowrap; flex-shrink: 0; }
 .tickets-status-tabs { display: flex; gap: 22px; overflow-x: auto; border-bottom: 1px solid var(--signal-line); scrollbar-width: none; }
 .tickets-status-tabs button { display: flex; align-items: center; gap: 8px; flex-shrink: 0; border-bottom: 2px solid transparent; padding: 10px 0 13px; color: var(--signal-muted); font-size: 13px; white-space: nowrap; }
 @media (hover: hover) and (pointer: fine) {
@@ -131,6 +137,7 @@
 .ticket-create-form label { display: flex; flex-direction: column; gap: 7px; font-size: 13px; font-weight: 500; }
 .ticket-create-form textarea { resize: vertical; max-height: 360px; }
 .ticket-create-note { display: flex; align-items: center; gap: 7px; color: var(--signal-muted); font-size: 12px; }
+.ticket-create-note-warning { padding: 8px 10px; border: 1px solid color-mix(in oklab, var(--signal-amber) 32%, var(--signal-line)); border-radius: 6px; background: color-mix(in oklab, var(--signal-amber) 8%, var(--signal-surface)); color: var(--signal-text); flex-wrap: wrap; gap: 6px 12px; }
 .tickets-list-skeleton > div { display: grid; gap: 10px; padding: 24px 16px; border-bottom: 1px solid var(--signal-line); }
 .tickets-list-skeleton span { display: block; height: 10px; background: var(--signal-hover); border-radius: 3px; animation: ticket-pulse 1.4s ease-in-out infinite; }
 .tickets-list-skeleton span:first-child { width: 30%; }
@@ -163,6 +170,8 @@
   .tickets-status-tabs { gap: 20px; }
   .tickets-quota { font-size: 11px; margin: 0 0 12px; }
   .tickets-quota time { width: 100%; margin-left: 24px; }
+  .tickets-quota-balance { gap: 4px 12px; }
+  .tickets-quota-action { margin-left: 24px; }
   .tickets-workspace { min-height: 540px; }
   .tickets-detail-open .tickets-workspace { height: calc(100dvh - 96px); min-height: 450px; }
   .tickets-detail-open .tickets-heading, .tickets-detail-open .tickets-status-tabs { display: none; }

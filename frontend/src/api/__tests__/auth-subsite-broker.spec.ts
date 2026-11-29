@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { apiClient } from '@/api/client'
 import {
   buildOAuthLoginStartURL,
   startOAuthLogin,
   type OAuthLoginProvider,
 } from '@/api/auth'
+import { useAuthStore } from '@/stores/auth'
 import {
   sanitizeHttpsUrl,
   sanitizeInternalRedirectPath,
@@ -17,6 +19,7 @@ import {
   sanitizeSubsiteLogoUrl,
 } from '@/utils/subsiteFormat'
 import {
+  clearLocalAuthTokensForHandoff,
   completeSubsiteHandoffIfNeeded,
   maybePerformSubsiteHandoff,
 } from '@/utils/oauthCallback'
@@ -141,27 +144,32 @@ describe('Subsite OAuth Broker URL & Handoff Security', () => {
     expect(normalizeAndValidateSubsiteDomain('sub.example.test\n')).toBeNull()
     expect(normalizeAndValidateSubsiteDomain('Sub.Partner.Example.Test')).toBe('sub.partner.example.test')
 
-    // Logo URLs must forbid SVG (including percent-encoded), http:// downgrade, and embedded credentials
+    // Logo URLs must forbid SVG (including percent-encoded), relative paths, http:// downgrade, and embedded credentials
     expect(isForbiddenSvgUrl('https://cdn.example.test/logo.%73vg')).toBe(true)
     expect(isForbiddenSvgUrl('https://cdn.example.test/logo.svg%00.png')).toBe(true)
     expect(sanitizeSubsiteLogoUrl('http://cdn.example.test/logo.png')).toBe('')
     expect(sanitizeSubsiteLogoUrl('https://user:pass@cdn.example.test/logo.png')).toBe('')
     expect(sanitizeSubsiteLogoUrl('https://cdn.example.test/logo.%73vg')).toBe('')
     expect(sanitizeSubsiteLogoUrl('https://cdn.example.test/logo.png')).toBe('https://cdn.example.test/logo.png')
-    expect(sanitizeSubsiteLogoUrl('/assets/brand.webp')).toBe('/assets/brand.webp')
+    expect(sanitizeSubsiteLogoUrl('/assets/brand.webp')).toBe('')
   })
 
-  it('strictly validates subsite_handoff_url (including #ticket & expectedDomain) and handles post-2FA subsite-ticket handoff fail-closed', async () => {
-    expect(sanitizeSubsiteHandoffUrl('https://evil.example/dashboard#ticket=1')).toBe('')
-    expect(sanitizeSubsiteHandoffUrl('https://partner.example.test/auth/subsite-callback')).toBe('')
-    expect(sanitizeSubsiteHandoffUrl('https://partner.example.test/auth/subsite-callback#redirect=%2Fkeys')).toBe('')
-    expect(sanitizeSubsiteHandoffUrl('http://evil.example/auth/subsite-callback#ticket=1')).toBe('')
-    expect(sanitizeSubsiteHandoffUrl('javascript:alert(1)')).toBe('')
-    expect(sanitizeSubsiteHandoffUrl('https://user:pass@sub.example.test/auth/subsite-callback#ticket=1')).toBe('')
-    expect(sanitizeSubsiteHandoffUrl('https://sub.example.test/auth/subsite-callback\n#ticket=1')).toBe('')
+  it('strictly validates subsite_handoff_url (including #ticket & required expectedDomain) and handles post-2FA subsite-ticket handoff fail-closed', async () => {
+    setActivePinia(createPinia())
+    const authStore = useAuthStore()
+    authStore.token = 'stale-pinia-token'
+
+    expect(sanitizeSubsiteHandoffUrl('https://evil.example/dashboard#ticket=1', 'evil.example')).toBe('')
+    expect(sanitizeSubsiteHandoffUrl('https://partner.example.test/auth/subsite-callback', 'partner.example.test')).toBe('')
+    expect(sanitizeSubsiteHandoffUrl('https://partner.example.test/auth/subsite-callback#redirect=%2Fkeys', 'partner.example.test')).toBe('')
+    expect(sanitizeSubsiteHandoffUrl('http://evil.example/auth/subsite-callback#ticket=1', 'evil.example')).toBe('')
+    expect(sanitizeSubsiteHandoffUrl('javascript:alert(1)', 'partner.example.test')).toBe('')
+    expect(sanitizeSubsiteHandoffUrl('https://user:pass@sub.example.test/auth/subsite-callback#ticket=1', 'sub.example.test')).toBe('')
+    expect(sanitizeSubsiteHandoffUrl('https://sub.example.test/auth/subsite-callback\n#ticket=1', 'sub.example.test')).toBe('')
 
     const valid = 'https://partner.example.test/auth/subsite-callback#ticket=once-123&redirect=%2Fdashboard'
-    expect(sanitizeSubsiteHandoffUrl(valid)).toBe(valid)
+    // Missing expectedDomain must fail closed
+    expect(sanitizeSubsiteHandoffUrl(valid)).toBe('')
     expect(sanitizeSubsiteHandoffUrl(valid, 'partner.example.test')).toBe(valid)
     expect(sanitizeSubsiteHandoffUrl(valid, 'other.example.test')).toBe('')
 
@@ -172,19 +180,30 @@ describe('Subsite OAuth Broker URL & Handoff Security', () => {
       value: { ...originalLocation, replace: replaceMock },
     })
     try {
-      expect(maybePerformSubsiteHandoff({ subsite_handoff_url: 'https://evil.example/phish' })).toBe(false)
+      expect(maybePerformSubsiteHandoff({ subsite_handoff_url: 'https://evil.example/phish', subsite_domain: 'partner.example.test' })).toBe(false)
       expect(replaceMock).not.toHaveBeenCalled()
 
-      expect(maybePerformSubsiteHandoff({ subsite_handoff_url: valid })).toBe(true)
+      // Missing subsite_domain fails closed even for well-formed callback URL
+      expect(maybePerformSubsiteHandoff({ subsite_handoff_url: valid })).toBe(false)
+      expect(replaceMock).not.toHaveBeenCalled()
+
+      expect(maybePerformSubsiteHandoff({ subsite_handoff_url: valid, subsite_domain: 'partner.example.test' })).toBe(true)
       expect(replaceMock).toHaveBeenCalledWith(valid)
 
       replaceMock.mockClear()
-      expect(maybePerformSubsiteHandoff({ subsite_callback_url: valid })).toBe(true)
+      expect(maybePerformSubsiteHandoff({ subsite_callback_url: valid, subsite_domain: 'partner.example.test' })).toBe(true)
       expect(replaceMock).toHaveBeenCalledWith(valid)
 
       replaceMock.mockClear()
-      expect(maybePerformSubsiteHandoff({ subsite_callback_url: 'https://evil.example/evil' })).toBe(false)
+      expect(maybePerformSubsiteHandoff({ subsite_callback_url: 'https://evil.example/evil', subsite_domain: 'partner.example.test' })).toBe(false)
       expect(replaceMock).not.toHaveBeenCalled()
+
+      // clearLocalAuthTokensForHandoff resets both localStorage and active Pinia auth store
+      localStorage.setItem('auth_token', 'stale-storage-token')
+      authStore.token = 'stale-pinia-token'
+      clearLocalAuthTokensForHandoff()
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(authStore.token).toBeNull()
 
       // Post-2FA session on main site: mints one-time ticket via POST /auth/subsite-ticket and scrubs local tokens
       replaceMock.mockClear()

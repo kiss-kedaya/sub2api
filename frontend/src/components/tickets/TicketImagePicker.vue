@@ -6,7 +6,7 @@
       class="sr-only"
       :accept="TICKET_IMAGE_ACCEPT"
       multiple
-      :disabled="disabled || items.length >= maxCount"
+      :disabled="disabled || uploadDisabled || items.length >= maxCount"
       @change="onFileChange"
     />
 
@@ -43,7 +43,7 @@
       <button
         type="button"
         class="ticket-button ticket-picker-button"
-        :disabled="disabled || items.length >= maxCount"
+        :disabled="disabled || uploadDisabled || items.length >= maxCount"
         @click="openPicker"
       >
         <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -65,10 +65,12 @@ import { TICKET_IMAGE_ACCEPT, TICKET_IMAGE_MAX_COUNT, type PendingTicketImage } 
 withDefaults(defineProps<{
   items: PendingTicketImage[]
   disabled?: boolean
+  uploadDisabled?: boolean
   maxCount?: number
   showTrigger?: boolean
 }>(), {
   disabled: false,
+  uploadDisabled: false,
   maxCount: TICKET_IMAGE_MAX_COUNT,
   showTrigger: true
 })

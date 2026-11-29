@@ -419,10 +419,29 @@ func (s *AffiliateService) BindInviterIfEmpty(ctx context.Context, userID, invit
 	return s.repo.BindInviter(ctx, userID, inviterID, inviterSummary.AffCode)
 }
 
+// AffiliateRebateReversalDetail reports the breakdown of a single order rebate
+// clawback across affiliate frozen quota, available quota, and inviter balance.
+type AffiliateRebateReversalDetail struct {
+	InviterID       int64
+	Accrued         float64
+	AlreadyReversed float64
+	TotalReversed   float64
+	QuotaDeducted   float64
+	FrozenDeducted  float64
+	BalanceDeducted float64
+}
+
 // affiliateRebateReverser is the optional repository capability used by
 // refunds to claw back a rebate. Repositories without it are a no-op.
 type affiliateRebateReverser interface {
 	ReverseQuotaForOrder(ctx context.Context, sourceOrderID int64, ratio float64) (float64, error)
+}
+
+// affiliateRebateDetailedReverser extends affiliateRebateReverser with inviter
+// and balance-deduction breakdown so the service can synchronize live balance
+// caches and auth caches when the clawback hits users.balance.
+type affiliateRebateDetailedReverser interface {
+	ReverseQuotaForOrderDetailed(ctx context.Context, sourceOrderID int64, ratio float64) (AffiliateRebateReversalDetail, error)
 }
 
 // affiliateQuotaCappedAccruer is implemented by the SQL repository so the
@@ -437,14 +456,50 @@ type affiliateQuotaCappedAccruer interface {
 // because previously accrued rebates from a refunded order must still be
 // clawed back.
 func (s *AffiliateService) ReverseInviteRebateForOrder(ctx context.Context, sourceOrderID int64, ratio float64) (float64, error) {
+	detail, err := s.ReverseInviteRebateForOrderDetailed(ctx, sourceOrderID, ratio)
+	if err != nil {
+		return 0, err
+	}
+	return detail.TotalReversed, nil
+}
+
+// ReverseInviteRebateForOrderDetailed reverses the rebate accrued for a refunded
+// order and synchronizes inviter live balance + auth caches whenever the
+// clawback had to deduct from users.balance (e.g. after transfer to balance).
+func (s *AffiliateService) ReverseInviteRebateForOrderDetailed(ctx context.Context, sourceOrderID int64, ratio float64) (AffiliateRebateReversalDetail, error) {
 	if s == nil || s.repo == nil || sourceOrderID <= 0 || ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
-		return 0, nil
+		return AffiliateRebateReversalDetail{}, nil
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	if detailed, ok := s.repo.(affiliateRebateDetailedReverser); ok {
+		detail, err := detailed.ReverseQuotaForOrderDetailed(ctx, sourceOrderID, ratio)
+		if err != nil {
+			return AffiliateRebateReversalDetail{}, err
+		}
+		if detail.InviterID > 0 && detail.BalanceDeducted > 0 {
+			syncCommittedLiveBalanceAdjustment(
+				s.billingCacheService,
+				detail.InviterID,
+				newLiveBalanceAdjustmentEventID("affiliate-refund-reversal"),
+				-detail.BalanceDeducted,
+			)
+			cacheCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+			s.invalidateAffiliateCaches(cacheCtx, detail.InviterID)
+			cancel()
+		}
+		return detail, nil
 	}
 	reverser, ok := s.repo.(affiliateRebateReverser)
 	if !ok {
-		return 0, nil
+		return AffiliateRebateReversalDetail{}, nil
 	}
-	return reverser.ReverseQuotaForOrder(ctx, sourceOrderID, ratio)
+	reversed, err := reverser.ReverseQuotaForOrder(ctx, sourceOrderID, ratio)
+	if err != nil {
+		return AffiliateRebateReversalDetail{}, err
+	}
+	return AffiliateRebateReversalDetail{TotalReversed: reversed}, nil
 }
 
 func (s *AffiliateService) AccrueInviteRebate(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64) (float64, error) {

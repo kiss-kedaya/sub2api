@@ -40,6 +40,10 @@ const (
 	SubsiteDefaultCommissionFreezeDay = 7
 	SubsiteDefaultDailyTransferLimit  = 1000.0
 
+	// Safe upper bounds preventing PostgreSQL NUMERIC(20,8) overflow errors (M-5).
+	SubsiteMaxMonetaryAmount = 1e9
+	SubsiteMaxRateMultiplier = 1000.0
+
 	SubsiteLedgerSourceUsage             = "usage"
 	SubsiteLedgerSourceMedia             = "media"
 	SubsiteLedgerSourceBatchImage        = "batch_image"
@@ -61,23 +65,26 @@ const (
 )
 
 var (
-	ErrSubsiteNotFound              = infraerrors.NotFound("SUBSITE_NOT_FOUND", "subsite not found")
-	ErrSubsiteAlreadyExists         = infraerrors.Conflict("SUBSITE_ALREADY_EXISTS", "user already owns a subsite")
-	ErrSubsiteInactive              = infraerrors.Forbidden("SUBSITE_INACTIVE", "subsite is not active")
-	ErrSubsiteDomainInvalid         = infraerrors.BadRequest("SUBSITE_DOMAIN_INVALID", "invalid subsite domain")
-	ErrSubsiteDomainReserved        = infraerrors.BadRequest("SUBSITE_DOMAIN_RESERVED", "domain is reserved")
-	ErrSubsiteDomainExists          = infraerrors.Conflict("SUBSITE_DOMAIN_EXISTS", "domain is already registered")
-	ErrSubsiteDomainNotFound        = infraerrors.NotFound("SUBSITE_DOMAIN_NOT_FOUND", "subsite domain not found")
-	ErrSubsiteDomainNotVerified     = infraerrors.Forbidden("SUBSITE_DOMAIN_NOT_VERIFIED", "subsite domain dns ownership is not verified")
-	ErrSubsiteTLSAskDenied          = infraerrors.Forbidden("SUBSITE_TLS_ASK_DENIED", "tls certificate issuance denied")
-	ErrSubsiteBrandURLInvalid       = infraerrors.BadRequest("SUBSITE_BRAND_URL_INVALID", "invalid subsite brand url")
-	ErrSubsiteOAuthTicketInvalid    = infraerrors.Unauthorized("SUBSITE_OAUTH_TICKET_INVALID", "subsite oauth exchange ticket is invalid or expired")
-	ErrSubsiteOAuthUnavailable      = infraerrors.ServiceUnavailable("SUBSITE_OAUTH_UNAVAILABLE", "subsite oauth broker is unavailable")
-	ErrSubsiteInsufficientBalance   = infraerrors.BadRequest("SUBSITE_INSUFFICIENT_BALANCE", "insufficient available balance or commission")
-	ErrSubsiteDailyTransferLimit    = infraerrors.BadRequest("SUBSITE_DAILY_TRANSFER_LIMIT", "daily subsite transfer limit exceeded")
-	ErrSubsiteUserNotMember         = infraerrors.NotFound("SUBSITE_USER_NOT_MEMBER", "user does not belong to this subsite")
-	ErrSubsiteRateOutOfBounds       = infraerrors.BadRequest("SUBSITE_RATE_OUT_OF_BOUNDS", "rate multiplier violates platform floor or markup cap")
-	ErrSubsiteGroupNotDistributable = infraerrors.Forbidden("SUBSITE_GROUP_NOT_DISTRIBUTABLE", "group is not open for subsite distribution")
+	ErrSubsiteNotFound                   = infraerrors.NotFound("SUBSITE_NOT_FOUND", "subsite not found")
+	ErrSubsiteAlreadyExists              = infraerrors.Conflict("SUBSITE_ALREADY_EXISTS", "user already owns a subsite")
+	ErrSubsiteInactive                   = infraerrors.Forbidden("SUBSITE_INACTIVE", "subsite is not active")
+	ErrSubsiteDomainInvalid              = infraerrors.BadRequest("SUBSITE_DOMAIN_INVALID", "invalid subsite domain")
+	ErrSubsiteDomainReserved             = infraerrors.BadRequest("SUBSITE_DOMAIN_RESERVED", "domain is reserved")
+	ErrSubsiteDomainExists               = infraerrors.Conflict("SUBSITE_DOMAIN_EXISTS", "domain is already registered")
+	ErrSubsiteDomainNotFound             = infraerrors.NotFound("SUBSITE_DOMAIN_NOT_FOUND", "subsite domain not found")
+	ErrSubsiteDomainNotVerified          = infraerrors.Forbidden("SUBSITE_DOMAIN_NOT_VERIFIED", "subsite domain dns ownership is not verified")
+	ErrSubsiteTLSAskDenied               = infraerrors.Forbidden("SUBSITE_TLS_ASK_DENIED", "tls certificate issuance denied")
+	ErrSubsiteBrandURLInvalid            = infraerrors.BadRequest("SUBSITE_BRAND_URL_INVALID", "invalid subsite brand url")
+	ErrSubsiteOAuthTicketInvalid         = infraerrors.Unauthorized("SUBSITE_OAUTH_TICKET_INVALID", "subsite oauth exchange ticket is invalid or expired")
+	ErrSubsiteOAuthUnavailable           = infraerrors.ServiceUnavailable("SUBSITE_OAUTH_UNAVAILABLE", "subsite oauth broker is unavailable")
+	ErrSubsiteInsufficientBalance        = infraerrors.BadRequest("SUBSITE_INSUFFICIENT_BALANCE", "insufficient available balance or commission")
+	ErrSubsiteDailyTransferLimit         = infraerrors.BadRequest("SUBSITE_DAILY_TRANSFER_LIMIT", "daily subsite transfer limit exceeded")
+	ErrSubsiteUserNotMember              = infraerrors.NotFound("SUBSITE_USER_NOT_MEMBER", "user does not belong to this subsite")
+	ErrSubsiteRateOutOfBounds            = infraerrors.BadRequest("SUBSITE_RATE_OUT_OF_BOUNDS", "rate multiplier violates platform floor or markup cap")
+	ErrSubsiteGroupNotDistributable      = infraerrors.Forbidden("SUBSITE_GROUP_NOT_DISTRIBUTABLE", "group is not open for subsite distribution")
+	ErrSubsiteDomainDisabledCannotDelete = infraerrors.Forbidden("SUBSITE_DOMAIN_DISABLED_CANNOT_DELETE", "disabled domain cannot be deleted")
+	ErrSubsiteTicketClosed               = infraerrors.BadRequest("SUBSITE_TICKET_CLOSED", "closed ticket cannot be replied to")
+	ErrSubsitePasswordResetCooldown      = infraerrors.TooManyRequests("SUBSITE_PASSWORD_RESET_COOLDOWN", "password reset email was recently sent; please wait before retrying")
 )
 
 // SubsiteTenant represents the immutable resolved tenant context attached to a request.

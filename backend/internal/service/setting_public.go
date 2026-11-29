@@ -417,21 +417,25 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.SubsiteDomain = tenant.Domain
 		pub.SubsiteFooterText = tenant.FooterText
 		pub.SubsiteContactURL = tenant.ContactURL
+		// H-7: WebAuthn Passkey RPID is bound to the main domain; disable Passkey UI on custom subsite domains.
+		pub.PasskeyEnabled = false
+		// B-6: Hide main-site affiliate entry and clear main-site branding/link fallbacks on subsite domains.
+		pub.AffiliateEnabled = false
+		pub.DocURL = ""
+		pub.HomeContent = ""
+		pub.CustomMenuItems = ""
+		pub.PurchaseSubscriptionEnabled = false
+		pub.PurchaseSubscriptionURL = ""
+		pub.BalanceLowNotifyRechargeURL = ""
 		if brokerOrigin := extractOriginFromURL(s.GetFrontendURL(ctx)); brokerOrigin != "" {
 			pub.OAuthBrokerOrigin = brokerOrigin
 		}
 		if name := strings.TrimSpace(tenant.SiteName); name != "" {
 			pub.SiteName = name
 		}
-		if subtitle := strings.TrimSpace(tenant.SiteSubtitle); subtitle != "" {
-			pub.SiteSubtitle = subtitle
-		}
-		if logo := strings.TrimSpace(tenant.LogoURL); logo != "" {
-			pub.SiteLogo = logo
-		}
-		if contact := strings.TrimSpace(tenant.ContactURL); contact != "" {
-			pub.ContactInfo = contact
-		}
+		pub.SiteSubtitle = strings.TrimSpace(tenant.SiteSubtitle)
+		pub.SiteLogo = strings.TrimSpace(tenant.LogoURL)
+		pub.ContactInfo = strings.TrimSpace(tenant.ContactURL)
 		if tenant.Domain != "" {
 			pub.APIBaseURL = "https://" + tenant.Domain
 		}

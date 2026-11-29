@@ -627,3 +627,105 @@ VALUES ($1, 100, 100, $2, NOW() + interval '1 hour') RETURNING id`,
 	require.NoError(t, err)
 	require.Zero(t, thawedD)
 }
+
+func TestAffiliateRepository_ReverseQuotaForOrderDetailed_BalanceClawback(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	txCtx := dbent.NewTxContext(ctx, tx)
+	client := tx.Client()
+
+	inviter := mustCreateUser(t, client, &service.User{
+		Email:        fmt.Sprintf("affiliate-bal-inviter-%d@example.com", time.Now().UnixNano()),
+		PasswordHash: "hash",
+		Role:         service.RoleUser,
+		Status:       service.StatusActive,
+		Balance:      0,
+		Concurrency:  5,
+	})
+	invitee := mustCreateUser(t, client, &service.User{
+		Email:        fmt.Sprintf("affiliate-bal-invitee-%d@example.com", time.Now().UnixNano()+1),
+		PasswordHash: "hash",
+		Role:         service.RoleUser,
+		Status:       service.StatusActive,
+		Concurrency:  5,
+	})
+
+	repo := NewAffiliateRepository(client, integrationDB)
+	_, err := repo.EnsureUserAffiliate(txCtx, inviter.ID)
+	require.NoError(t, err)
+	_, err = repo.EnsureUserAffiliate(txCtx, invitee.ID)
+	require.NoError(t, err)
+	_, err = repo.BindInviter(txCtx, invitee.ID, inviter.ID, "")
+	require.NoError(t, err)
+
+	rows, err := client.QueryContext(txCtx, `
+INSERT INTO payment_orders(user_id, amount, pay_amount, out_trade_no, expires_at)
+VALUES ($1, 100, 100, $2, NOW() + interval '1 hour') RETURNING id`,
+		invitee.ID, fmt.Sprintf("aff-bal-clawback-%d", time.Now().UnixNano()))
+	require.NoError(t, err)
+	require.True(t, rows.Next())
+	var orderID int64
+	require.NoError(t, rows.Scan(&orderID))
+	require.NoError(t, rows.Close())
+
+	// 1. Accrue 2.0 rebate (freezeHours=0), transfer to balance, then spend 1.5 so only 0.5 remains.
+	applied, err := repo.AccrueQuota(txCtx, inviter.ID, invitee.ID, 2.0, 0, &orderID)
+	require.NoError(t, err)
+	require.True(t, applied)
+	transferred, newBal, err := repo.TransferQuotaToBalance(txCtx, inviter.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 2.0, transferred, 1e-9)
+	require.InDelta(t, 2.0, newBal, 1e-9)
+
+	_, err = client.ExecContext(txCtx, `UPDATE users SET balance = balance - 1.5 WHERE id = $1`, inviter.ID)
+	require.NoError(t, err)
+
+	detailed := repo.(interface {
+		ReverseQuotaForOrderDetailed(context.Context, int64, float64) (service.AffiliateRebateReversalDetail, error)
+	})
+
+	// 2. Partial refund 50% -> claws back 1.0 from users.balance (0.5 -> -0.5), aff_history_quota (2.0 -> 1.0).
+	d1, err := detailed.ReverseQuotaForOrderDetailed(txCtx, orderID, 0.5)
+	require.NoError(t, err)
+	require.Equal(t, inviter.ID, d1.InviterID)
+	require.InDelta(t, 1.0, d1.TotalReversed, 1e-9)
+	require.InDelta(t, 1.0, d1.BalanceDeducted, 1e-9)
+	require.Zero(t, d1.QuotaDeducted)
+	require.Zero(t, d1.FrozenDeducted)
+	require.InDelta(t, -0.5, querySingleFloat(t, txCtx, client,
+		"SELECT balance::double precision FROM users WHERE id = $1", inviter.ID), 1e-9)
+	require.InDelta(t, 1.0, querySingleFloat(t, txCtx, client,
+		"SELECT aff_history_quota::double precision FROM user_affiliates WHERE user_id = $1", inviter.ID), 1e-9)
+
+	// 3. Second partial refund (cumulative 100%) -> claws back remaining 1.0 (-0.5 -> -1.5), aff_history_quota -> 0.
+	d2, err := detailed.ReverseQuotaForOrderDetailed(txCtx, orderID, 1.0)
+	require.NoError(t, err)
+	require.InDelta(t, 1.0, d2.TotalReversed, 1e-9)
+	require.InDelta(t, 1.0, d2.BalanceDeducted, 1e-9)
+	require.InDelta(t, -1.5, querySingleFloat(t, txCtx, client,
+		"SELECT balance::double precision FROM users WHERE id = $1", inviter.ID), 1e-9)
+	require.InDelta(t, 0.0, querySingleFloat(t, txCtx, client,
+		"SELECT aff_history_quota::double precision FROM user_affiliates WHERE user_id = $1", inviter.ID), 1e-9)
+
+	// 4. Verify latest refund_reversal ledger row populated all four *_after snapshot columns.
+	ledgerRows, err := client.QueryContext(txCtx, `
+SELECT amount::double precision,
+       balance_after::double precision,
+       aff_quota_after::double precision,
+       aff_frozen_quota_after::double precision,
+       aff_history_quota_after::double precision
+FROM user_affiliate_ledger
+WHERE source_order_id = $1 AND action = 'refund_reversal'
+ORDER BY id DESC
+LIMIT 1`, orderID)
+	require.NoError(t, err)
+	defer func() { _ = ledgerRows.Close() }()
+	require.True(t, ledgerRows.Next())
+	var amt, balAfter, quotaAfter, frozenAfter, historyAfter float64
+	require.NoError(t, ledgerRows.Scan(&amt, &balAfter, &quotaAfter, &frozenAfter, &historyAfter))
+	require.InDelta(t, -1.0, amt, 1e-9)
+	require.InDelta(t, -1.5, balAfter, 1e-9)
+	require.Zero(t, quotaAfter)
+	require.Zero(t, frozenAfter)
+	require.Zero(t, historyAfter)
+}

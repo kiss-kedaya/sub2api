@@ -260,6 +260,7 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 		return
 	}
 
+	h.apiKeyService.OverlaySubsiteGroupForAPIKey(c.Request.Context(), key)
 	h.apiKeyService.AnnotateKeyRotation(key)
 	out := dto.APIKeyFromService(key)
 	h.annotateSealedSecretPresence(c.Request.Context(), subject.UserID, key.ID, out)

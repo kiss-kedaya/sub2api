@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { subsiteAdminAPI } from '@/api/subsiteAdmin'
 import { useAuthStore } from '@/stores/auth'
+import { extractApiErrorCode } from '@/utils/apiError'
 
 const loaded = ref(false)
 const loading = ref(false)
@@ -8,6 +9,22 @@ const probedOwnsSubsite = ref(false)
 const cacheUserId = ref<number | null>(null)
 let requestId = 0
 let pendingLoad: Promise<boolean> | null = null
+
+function isDefinitiveNonOwnerError(error: unknown): boolean {
+  const code = extractApiErrorCode(error)
+  if (code === 'SUBSITE_NOT_OWNER') return true
+  if (
+    code &&
+    (code.startsWith('STEP_UP_') ||
+      code === 'KEY_ROTATION_REQUIRED' ||
+      code === 'SUBSITE_UNAVAILABLE')
+  ) {
+    return false
+  }
+  const status = (error as { status?: number; response?: { status?: number } } | null)?.status ??
+    (error as { response?: { status?: number } } | null)?.response?.status
+  return status === 403 || status === 404
+}
 
 async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
   const authStore = useAuthStore()
@@ -63,10 +80,12 @@ async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
       loaded.value = true
       return owns
     })
-    .catch(() => {
+    .catch((error: unknown) => {
       if (!isCurrentLoad()) return false
       probedOwnsSubsite.value = false
-      loaded.value = true
+      // Only cache negative ownership on definitive 403/404/SUBSITE_NOT_OWNER responses;
+      // transient network / 5xx errors stay unloaded so subsequent navigations can retry.
+      loaded.value = isDefinitiveNonOwnerError(error)
       return false
     })
     .finally(() => {
@@ -86,8 +105,8 @@ export function useSubsiteOwnerAccess() {
 
   const ownsSubsite = computed(() => {
     if (!authStore.isAuthenticated) return false
-    if (isCurrentUser.value && loaded.value) return probedOwnsSubsite.value
     if (authStore.ownsSubsite) return true
+    if (isCurrentUser.value && loaded.value) return probedOwnsSubsite.value
     if (authStore.user?.owns_subsite === false) return false
     return false
   })

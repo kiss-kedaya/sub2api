@@ -45,6 +45,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     cname_target: effectiveCnameTarget(),
     db_cname_target: dbCnameTarget,
     env_cname_target: envCnameTarget,
+    edge_secret_configured: true,
     awaiting_domains_count: subsites.reduce(
       (sum, item) => sum + item.domains.filter((d) => d.status === 'dns_verified').length,
       0,
@@ -59,6 +60,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       owner_username: ownerUser.username,
       status: 'active',
       site_name: 'Partner Demo AI',
+      site_subtitle: 'AI API 中转演示分站',
       logo_url: '',
       contact_url: 'https://support.example.test',
       footer_text: 'Powered by Partner Demo AI',
@@ -432,6 +434,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         owner_user_id: s.owner_user_id,
         status: s.status,
         site_name: s.site_name,
+        site_subtitle: s.site_subtitle || '',
         logo_url: s.logo_url || '',
         contact_url: s.contact_url || '',
         footer_text: s.footer_text || '',
@@ -544,6 +547,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (method === 'GET') {
           return {
             site_name: s.site_name,
+            site_subtitle: s.site_subtitle || '',
             logo_url: s.logo_url || '',
             contact_url: s.contact_url || '',
             footer_text: s.footer_text || '',
@@ -552,6 +556,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         }
         if (method === 'PUT') {
           s.site_name = String(body.site_name || s.site_name).trim()
+          s.site_subtitle = typeof body.site_subtitle === 'string' ? body.site_subtitle.trim() : (s.site_subtitle || '')
           s.logo_url = String(body.logo_url || '').trim()
           s.contact_url = String(body.contact_url || '').trim()
           s.footer_text = String(body.footer_text || '').trim()
@@ -559,6 +564,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           recordAudit(s.id, 'subsite.brand.update', 'subsite', String(s.id))
           return {
             site_name: s.site_name,
+            site_subtitle: s.site_subtitle,
             logo_url: s.logo_url,
             contact_url: s.contact_url,
             footer_text: s.footer_text,
@@ -606,6 +612,14 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'POST' && verifyDom) {
         const dom = s.domains.find((d) => d.id === Number(verifyDom[1]))
         if (!dom) throw new PreviewError(404, '域名不存在')
+        if (dom.status === 'disabled') {
+          return {
+            domain: clone(dom),
+            verified: false,
+            reason_code: 'domain_disabled',
+            message: 'Domain is disabled',
+          }
+        }
         dom.dns_verified_at = new Date().toISOString()
         if (dom.status === 'active' || (s.auto_approve_domains && s.status === 'active')) {
           dom.status = 'active'
@@ -616,7 +630,12 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         }
         dom.cname_target = effectiveCnameTarget()
         dom.updated_at = new Date().toISOString()
-        return { domain: clone(dom), verified: true, message: 'TXT 归属验证已通过' }
+        return {
+          domain: clone(dom),
+          verified: true,
+          reason_code: 'verified',
+          message: 'TXT ownership verification passed',
+        }
       }
       const checkCnameDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)\/check-cname$/)
       if (method === 'POST' && checkCnameDom) {
@@ -632,7 +651,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             cname_target: '',
             resolved_cname: '',
             target_configured: false,
-            message: '平台尚未配置接入 CNAME 目标',
+            reason_code: 'target_not_configured',
+            message: 'Platform CNAME target is not configured yet',
           }
         }
         return {
@@ -641,7 +661,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           cname_target: target,
           resolved_cname: target,
           target_configured: true,
-          message: 'CNAME 记录已生效并指向平台目标',
+          reason_code: 'cname_matched',
+          message: 'CNAME record matches platform target',
         }
       }
       const checkHttpsDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)\/check-https$/)
@@ -653,6 +674,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         }
         dom.cert_status = 'active'
         dom.cert_error = ''
+        dom.cert_error_code = ''
+        dom.cert_error_status = 0
         dom.cert_checked_at = new Date().toISOString()
         dom.updated_at = dom.cert_checked_at
         recordAudit(s.id, 'subsite.domain.check_https', 'domain', String(dom.id), { reachable: true })
@@ -661,7 +684,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           reachable: true,
           status_code: 200,
           cert_status: 'active',
-          message: 'HTTPS 访问正常',
+          reason_code: 'https_live',
+          message: 'HTTPS endpoint is reachable',
         }
       }
       const delDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)$/)
@@ -815,10 +839,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const mode = body.mode === 'temp_password' ? 'temp_password' : 'reset_link'
         recordAudit(s.id, 'subsite.user.reset_password', 'user', String(u.id), { mode })
         return {
-          message: '密码重置已执行',
-          ...(mode === 'temp_password'
-            ? { temp_password: 'DemoTemp#2026' }
-            : { reset_url: 'https://partner.example.test/reset-password?token=demo-once' }),
+          message: mode === 'temp_password' ? 'Temporary password issued' : 'Password reset email sent',
+          ...(mode === 'temp_password' ? { temp_password: 'DemoTemp#2026' } : {}),
           email_sent: true,
           sessions_revoked: true,
         }

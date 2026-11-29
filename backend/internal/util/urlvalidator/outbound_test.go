@@ -194,3 +194,30 @@ func isConnRefused(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &opErr)
 }
+
+func TestOutboundDNSLookupFailedDistinctFromPrivateAddress(t *testing.T) {
+	t.Parallel()
+
+	// DNS resolution failure wraps BOTH ErrOutboundDNSLookupFailed and ErrOutboundTargetNotAllowed
+	// so callers can distinguish NXDOMAIN/timeout from private IP while SSRF guards remain fail-closed.
+	_, dnsErr := ValidateOutboundURL(failingResolverContext(t), "https://nxdomain.example.com/", OutboundPolicy{})
+	require.Error(t, dnsErr)
+	require.ErrorIs(t, dnsErr, ErrOutboundDNSLookupFailed)
+	require.ErrorIs(t, dnsErr, ErrOutboundTargetNotAllowed)
+	require.True(t, IsOutboundTargetRejected(dnsErr))
+
+	// SafeDialContext also preserves ErrOutboundDNSLookupFailed when DNS lookup fails.
+	dial := NewSafeDialContext(OutboundPolicy{})
+	_, dialErr := dial(failingResolverContext(t), "tcp", "nxdomain.example.com:443")
+	require.Error(t, dialErr)
+	require.ErrorIs(t, dialErr, ErrOutboundDNSLookupFailed)
+	require.ErrorIs(t, dialErr, ErrOutboundTargetNotAllowed)
+	require.True(t, IsOutboundTargetRejected(dialErr))
+
+	// Private IP rejection MUST NOT be misclassified as DNS failure.
+	_, privErr := ValidateOutboundURL(fakeResolverContext(t, "10.0.0.5"), "https://internal.example.com/", OutboundPolicy{})
+	require.Error(t, privErr)
+	require.ErrorIs(t, privErr, ErrOutboundTargetNotAllowed)
+	require.NotErrorIs(t, privErr, ErrOutboundDNSLookupFailed)
+	require.True(t, IsOutboundTargetRejected(privErr))
+}

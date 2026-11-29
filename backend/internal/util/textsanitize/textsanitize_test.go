@@ -192,6 +192,9 @@ func TestPlainTextIsIdempotent(t *testing.T) {
 		`<img src=x onerror=alert(1)>你好`,
 		`javascript:alert(1)`,
 		`&lt;svg onload=alert(1)&gt;`,
+		`<<x>form action="https://evil.test">login<</x>/form>`,
+		`<<script>script>alert(1)<</script>/script>`,
+		`<<<a<b>c>img src=x onerror=alert(1)>ok`,
 		"第一行\n第二行",
 	}
 	for _, input := range inputs {
@@ -199,6 +202,46 @@ func TestPlainTextIsIdempotent(t *testing.T) {
 		if twice := PlainText(once); twice != once {
 			t.Fatalf("not idempotent for %q: %q -> %q", input, once, twice)
 		}
+	}
+}
+
+func TestPlainTextStripsNestedSmuggledTags(t *testing.T) {
+	cases := []struct {
+		name      string
+		input     string
+		forbidden []string
+	}{
+		{
+			name:      "nested form tag smuggling",
+			input:     `公告：<<x>form action="https://evil.test">请输入密码<</x>/form>`,
+			forbidden: []string{"<form", "</form", "action="},
+		},
+		{
+			name:      "nested script smuggling",
+			input:     `<<script>script>alert(1)<</script>/script>正常文字`,
+			forbidden: []string{"<script", "</script"},
+		},
+		{
+			name:      "deeply nested img smuggling",
+			input:     `<<<a<b>c>img src=x onerror=alert(1)>正文`,
+			forbidden: []string{"<img", "onerror="},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := PlainText(tc.input)
+			lower := strings.ToLower(got)
+			for _, bad := range tc.forbidden {
+				if strings.Contains(lower, bad) {
+					t.Fatalf("PlainText(%q) = %q, still contains forbidden %q", tc.input, got, bad)
+				}
+			}
+			assertNoMarkup(t, got)
+		})
+	}
+	// Normal mathematical comparisons must still survive intact.
+	if got := PlainText(`a < b 且 c > d`); got != `a < b 且 c > d` {
+		t.Fatalf("comparison text corrupted: %q", got)
 	}
 }
 

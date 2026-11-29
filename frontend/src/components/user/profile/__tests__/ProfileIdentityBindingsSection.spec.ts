@@ -795,4 +795,54 @@ describe('ProfileIdentityBindingsSection', () => {
     expect(Array.from(standaloneTitleRow?.classList ?? [])).toContain('min-h-11')
     expect(Array.from(standaloneActionsRow?.classList ?? [])).toContain('sm:min-h-11')
   })
+
+  it('shows warning toast instead of navigating on cross-origin subsite bind click', async () => {
+    const appStore = useAppStore()
+    appStore.cachedPublicSettings = {
+      subsite_id: 101,
+      subsite_domain: 'partner.example.test',
+      oauth_broker_origin: 'https://broker.example.test',
+    } as any
+    const warnSpy = vi.spyOn(appStore, 'showWarning')
+
+    const wrapper = mount(ProfileIdentityBindingsSection, {
+      global: { plugins: [pinia] },
+      props: {
+        user: createUser(),
+        githubEnabled: true,
+      },
+    })
+
+    await wrapper.get('[data-testid="profile-binding-github-action"]').trigger('click')
+    expect(warnSpy).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+    expect(locationState.current.href).toBe('http://localhost/profile')
+  })
+
+  it('silently ignores STEP_UP_CANCELLED on unbind and reports non-cancelled unbind errors', async () => {
+    const appStore = useAppStore()
+    const errorSpy = vi.spyOn(appStore, 'showError')
+
+    const wrapper = mount(ProfileIdentityBindingsSection, {
+      global: { plugins: [pinia] },
+      props: {
+        user: createUser({
+          auth_bindings: {
+            email: { bound: true },
+            github: { bound: true, can_unbind: true },
+          },
+        }),
+        githubEnabled: true,
+      },
+    })
+
+    userApiMocks.unbindAuthIdentity.mockRejectedValueOnce({ status: 403, code: 'STEP_UP_CANCELLED' })
+    await wrapper.get('[data-testid="profile-binding-github-unbind"]').trigger('click')
+    await vi.dynamicImportSettled()
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    userApiMocks.unbindAuthIdentity.mockRejectedValueOnce({ status: 500, message: 'Server error' })
+    await wrapper.get('[data-testid="profile-binding-github-unbind"]').trigger('click')
+    await vi.dynamicImportSettled()
+    expect(errorSpy).toHaveBeenCalled()
+  })
 })

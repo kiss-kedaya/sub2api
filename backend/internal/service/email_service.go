@@ -660,6 +660,74 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 	return nil
 }
 
+// SendPasswordResetLinkForSubsiteUser mints a one-time password reset token,
+// enforces the password reset email cooldown, and delivers the reset link ONLY
+// via email (passing RecipientUserID so subsite email branding applies).
+// It never returns the plaintext reset URL to callers.
+func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
+	ctx context.Context,
+	userID int64,
+	email, siteName, resetURLBase string,
+	locale ...string,
+) error {
+	if s == nil || s.cache == nil {
+		return ErrServiceUnavailable
+	}
+	if s.cache.IsPasswordResetEmailInCooldown(ctx, email) {
+		return ErrSubsitePasswordResetCooldown
+	}
+	token, err := s.GeneratePasswordResetToken()
+	if err != nil {
+		return fmt.Errorf("generate token: %w", err)
+	}
+	data := &PasswordResetTokenData{
+		Token:     token,
+		CreatedAt: time.Now(),
+	}
+	if err := s.cache.SetPasswordResetToken(ctx, email, data, passwordResetTokenTTL); err != nil {
+		return fmt.Errorf("save reset token: %w", err)
+	}
+
+	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
+
+	var sendErr error
+	if s.notificationEmailService != nil {
+		sendErr = s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
+			Event:          NotificationEmailEventAuthPasswordReset,
+			Locale:         firstEmailLocale(locale),
+			UserID:         userID,
+			RecipientEmail: email,
+			RecipientName:  emailRecipientName(email),
+			Variables: map[string]string{
+				"reset_url":          fullResetURL,
+				"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
+			},
+		})
+		if sendErr == nil {
+			if cdErr := s.cache.SetPasswordResetEmailCooldown(ctx, email, passwordResetEmailCooldown); cdErr != nil {
+				slog.Error("failed to set password reset cooldown", "email", logredact.MaskEmail(email), "error", cdErr)
+			}
+			return nil
+		}
+		if !shouldFallbackNotificationEmail(sendErr) {
+			_ = s.cache.DeletePasswordResetToken(ctx, email)
+			return sendErr
+		}
+		slog.Warn("subsite password reset templated email failed, falling back to legacy template", "recipient_hash", notificationEmailHash(email), "error", sendErr)
+	}
+
+	subject := fmt.Sprintf("[%s] 密码重置通知", siteName)
+	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
+	if sendErr = s.SendEmail(ctx, email, subject, body); sendErr != nil {
+		_ = s.cache.DeletePasswordResetToken(ctx, email)
+		return fmt.Errorf("send password reset email: %w", sendErr)
+	}
+	if cdErr := s.cache.SetPasswordResetEmailCooldown(ctx, email, passwordResetEmailCooldown); cdErr != nil {
+		slog.Error("failed to set password reset cooldown", "email", logredact.MaskEmail(email), "error", cdErr)
+	}
+	return nil
+}
+
 // IssuePasswordResetLink always mints a fresh one-time password reset token,
 // persists it in EmailCache, builds the full reset URL, and attempts to send
 // the notification email (best-effort). Used by subsite owner assisted resets.

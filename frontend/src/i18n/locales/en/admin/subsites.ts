@@ -10,20 +10,34 @@ export default {
     },
     cnameConfig: {
       title: 'CNAME Target',
+      unconfigured: 'Unconfigured',
       placeholder: 'e.g. edge.example.com (empty clears DB override)',
       unsetWarning: 'CNAME target is unset. Subsite owners cannot complete CNAME setup until configured.',
       currentHint: 'Active: {target}',
       envFallbackHint: 'Env default: {target}',
       save: 'Save',
       saveSuccess: 'CNAME target updated',
-      invalidTarget: 'Enter a valid domain (no IP, scheme, or path)'
+      invalidTarget: 'Enter a valid domain (no IP, scheme, or path)',
+      loadError: 'Failed to load CNAME configuration. Please retry.',
+      edgeSecretReady: 'Edge Secret Ready',
+      edgeSecretUnconfigured: 'Edge Secret Unset',
+      edgeSecretTooltip: 'Caddy On-Demand TLS edge nodes must share the SUBSITE_EDGE_SECRET env var with the main API to authorize custom domain certificates.',
+      guideToggle: 'Setup Guide',
+      guideHide: 'Hide Guide',
+      guideTitle: '3-Step Subsite CNAME Setup',
+      guideStep1: '1. Prepare the subsite edge node: run Caddy with On-Demand TLS on a dedicated public IP and set matching SUBSITE_EDGE_SECRET on both API and edge.',
+      guideStep2: '2. Point DNS for your target host (e.g. edge.example.com): add an A record to that edge IP with proxy disabled (Cloudflare DNS Only / grey cloud).',
+      guideStep3: '3. Enter the bare hostname here (no scheme or path) and save — it will immediately populate every subsite owner’s domain wizard.',
+      clearConfirmTitle: 'Clear CNAME Target?',
+      clearConfirmMessage: 'Database target "{target}" is currently active. Clearing it without an env fallback prevents subsite owners from completing CNAME setup. Continue?'
     },
     kpi: {
       totalSubsites: 'Total',
-      activeSubsites: 'Active',
-      pendingSubsites: 'Pending',
-      activeDomains: 'Active Domains',
-      awaitingDomains: 'Awaiting Activation'
+      activeSubsites: 'Active (Page)',
+      pendingSubsites: 'Pending (Page)',
+      activeDomains: 'Active Domains (Page)',
+      awaitingDomains: 'Awaiting Activation',
+      pageScopeHint: 'Current page'
     },
     actions: {
       create: 'Create Subsite',
@@ -85,6 +99,7 @@ export default {
       title: 'Domains: {name}',
       empty: 'No custom domains submitted.',
       verifyToken: 'TXT Token',
+      certErrorLabel: 'HTTPS / Certificate Error',
       awaitingHighlight: 'TXT verified · ready to activate',
       txtRequiredHint: 'TXT verification required first',
       activateSuccess: 'Domain activated',
@@ -120,6 +135,7 @@ export default {
     },
     approveSuccess: 'Subsite approved',
     ownerUserFallback: 'User #{id}',
+    policyDaysFormat: '{days}d',
     empty: 'No subsites yet.',
     groups: {
       description: 'Manage distributable groups and floor multipliers.',
@@ -158,7 +174,11 @@ export default {
         invalidPercent: 'Markup percent must be >= 0',
         invalidDelta: 'Rate delta must be >= 0',
         invalidUniform: 'Uniform floor rate must be > 0',
-        batchSuccess: 'Updated {count} groups'
+        batchSuccess: 'Updated {count} groups',
+        confirmTitle: 'Confirm Bulk Group Update',
+        confirmMessage: 'Update {count} groups ({summary}). Continue?',
+        saveDirtyConfirmTitle: 'Confirm Saving Modified Groups',
+        saveDirtyConfirmMessage: 'Save changes for {count} modified distributable groups?'
       }
     },
     ledger: {

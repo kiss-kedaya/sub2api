@@ -13,6 +13,7 @@ import {
   type ReleaseInfo
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
+import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeUrl } from '@/utils/url'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -350,7 +351,13 @@ export const useAppStore = defineStore('app', () => {
 
   function normalizeSiteLogo(value: string | undefined): string {
     const trimmed = value?.trim() || ''
-    return /^data:image\//i.test(trimmed) ? '/site-logo' : trimmed
+    if (!trimmed || hasUnsafeControlOrBackslash(trimmed) || isForbiddenSvgUrl(trimmed)) {
+      return ''
+    }
+    if (/^data:image\//i.test(trimmed)) {
+      return sanitizeUrl(trimmed, { allowDataUrl: true, forbidSvg: true }) ? '/site-logo' : ''
+    }
+    return sanitizeUrl(trimmed, { allowRelative: true, allowDataUrl: false, forbidSvg: true })
   }
 
   /**

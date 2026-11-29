@@ -262,7 +262,7 @@
         <div
           v-else-if="detailContent"
           class="markdown-body prose prose-sm max-w-none dark:prose-invert"
-          v-html="renderMarkdown(detailContent)"
+          v-html="renderMarkdown(detailContent, selectedAnnouncement)"
         ></div>
         <p v-else class="py-8 text-center text-sm text-muted">{{ t('announcements.empty') }}</p>
       </template>
@@ -291,10 +291,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { marked } from 'marked'
-import DOMPurify from 'dompurify'
 import { useAppStore } from '@/stores/app'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeTime, formatRelativeWithDateTime } from '@/utils/format'
+import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import type { AnnouncementListItem } from '@/api/announcements'
 import type { GroupWatchEventType, GroupWatchNotification } from '@/api/groupWatch'
 import EmptyState from './EmptyState.vue'
@@ -355,22 +355,26 @@ const detailContent = computed(() => {
 })
 
 // Methods
-function renderMarkdown(content: string): string {
+function renderMarkdown(
+  content: string,
+  item?: Pick<AnnouncementListItem, 'subsite_id'> | null,
+): string {
   if (!content) return ''
   const html = marked.parse(content) as string
-  return DOMPurify.sanitize(html)
+  const isSubsiteScoped = Boolean(item?.subsite_id && item.subsite_id > 0) || appStore.subsiteId > 0
+  return sanitizeMarkdownHtml(html, { forbidExternalImages: isSubsiteScoped })
 }
 
 // One line of plain text under each title, like the template's notification rows.
 // The list endpoint already ships an excerpt; older payloads fall back to the body.
 function rowExcerpt(item: AnnouncementListItem): string {
   if (item.excerpt) return item.excerpt
-  return excerpt(item.content || '')
+  return excerpt(item.content || '', item)
 }
 
-function excerpt(content: string): string {
+function excerpt(content: string, item?: Pick<AnnouncementListItem, 'subsite_id'> | null): string {
   if (!content) return ''
-  const html = renderMarkdown(content)
+  const html = renderMarkdown(content, item)
   const text = new DOMParser().parseFromString(html, 'text/html').body.textContent || ''
   return text.replace(/\s+/g, ' ').trim().slice(0, 140)
 }

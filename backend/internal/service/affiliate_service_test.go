@@ -340,6 +340,86 @@ func TestReverseInviteRebateForOrderRunsEvenWhenAffiliateDisabled(t *testing.T) 
 	require.Equal(t, 1, repo.reverseCalls)
 }
 
+type detailedReversalRecordingAffiliateRepo struct {
+	*paymentFulfillmentAffiliateRepoStub
+	calls     int
+	lastOrder int64
+	lastRatio float64
+	result    AffiliateRebateReversalDetail
+	err       error
+}
+
+func (r *detailedReversalRecordingAffiliateRepo) ReverseQuotaForOrderDetailed(_ context.Context, sourceOrderID int64, ratio float64) (AffiliateRebateReversalDetail, error) {
+	r.calls++
+	r.lastOrder = sourceOrderID
+	r.lastRatio = ratio
+	return r.result, r.err
+}
+
+type recordingAffiliateBillingCache struct {
+	BillingCache
+	invalidatedUsers []int64
+}
+
+func (c *recordingAffiliateBillingCache) InvalidateUserBalance(_ context.Context, userID int64) error {
+	c.invalidatedUsers = append(c.invalidatedUsers, userID)
+	return nil
+}
+
+func TestReverseInviteRebateForOrderDetailedSyncsBalanceAndAuthCacheOnlyOnBalanceDeduction(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deducted_from_balance_invalidates_billing_and_auth_caches", func(t *testing.T) {
+		repo := &detailedReversalRecordingAffiliateRepo{
+			paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+			result: AffiliateRebateReversalDetail{
+				InviterID:       77,
+				Accrued:         2.0,
+				TotalReversed:   2.0,
+				BalanceDeducted: 2.0,
+			},
+		}
+		billingCacheStub := &recordingAffiliateBillingCache{}
+		billingSvc := &BillingCacheService{cache: billingCacheStub}
+		authInvalidator := &fakeAuthCacheInvalidator{}
+		svc := NewAffiliateService(repo, nil, authInvalidator, billingSvc)
+
+		detail, err := svc.ReverseInviteRebateForOrderDetailed(ctx, 501, 1.5)
+		require.NoError(t, err)
+		require.Equal(t, int64(77), detail.InviterID)
+		require.InDelta(t, 2.0, detail.TotalReversed, 1e-9)
+		require.InDelta(t, 2.0, detail.BalanceDeducted, 1e-9)
+		require.Equal(t, 1, repo.calls)
+		require.Equal(t, int64(501), repo.lastOrder)
+		require.InDelta(t, 1.0, repo.lastRatio, 1e-9, "ratio must clamp to 1.0")
+		require.Equal(t, []int64{77}, billingCacheStub.invalidatedUsers)
+		require.Equal(t, []int64{77}, authInvalidator.invalidatedUserIDs)
+	})
+
+	t.Run("deducted_only_from_affiliate_quota_skips_balance_cache_invalidation", func(t *testing.T) {
+		repo := &detailedReversalRecordingAffiliateRepo{
+			paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+			result: AffiliateRebateReversalDetail{
+				InviterID:      88,
+				Accrued:        2.0,
+				TotalReversed:  2.0,
+				QuotaDeducted:  2.0,
+				FrozenDeducted: 0,
+			},
+		}
+		billingCacheStub := &recordingAffiliateBillingCache{}
+		billingSvc := &BillingCacheService{cache: billingCacheStub}
+		authInvalidator := &fakeAuthCacheInvalidator{}
+		svc := NewAffiliateService(repo, nil, authInvalidator, billingSvc)
+
+		reversed, err := svc.ReverseInviteRebateForOrder(ctx, 502, 0.5)
+		require.NoError(t, err)
+		require.InDelta(t, 2.0, reversed, 1e-9)
+		require.Empty(t, billingCacheStub.invalidatedUsers)
+		require.Empty(t, authInvalidator.invalidatedUserIDs)
+	})
+}
+
 type stubSettingsMapRepo struct {
 	values map[string]string
 }

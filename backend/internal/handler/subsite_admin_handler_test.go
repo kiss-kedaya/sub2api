@@ -50,6 +50,18 @@ func (r *fakeConsoleSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*s
 	return nil, service.ErrSubsiteNotFound
 }
 
+func (r *fakeConsoleSubsiteRepo) GetSubsiteByOwnerUserID(_ context.Context, ownerUserID int64) (*service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.subsites {
+		if s.OwnerUserID == ownerUserID {
+			cp := *s
+			return &cp, nil
+		}
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
 func (r *fakeConsoleSubsiteRepo) EnsureWallet(_ context.Context, subsiteID int64) (*service.SubsiteWallet, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -316,6 +328,12 @@ func (r *fakeConsoleAnnouncementRepo) GetByID(_ context.Context, id int64) (*ser
 		return &cp, nil
 	}
 	return nil, service.ErrAnnouncementNotFound
+}
+
+func (r *fakeConsoleAnnouncementRepo) Update(_ context.Context, a *service.Announcement) error {
+	cp := *a
+	r.items[a.ID] = &cp
+	return nil
 }
 
 func (r *fakeConsoleAnnouncementRepo) Delete(_ context.Context, id int64) error {
