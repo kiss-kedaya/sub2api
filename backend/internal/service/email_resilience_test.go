@@ -983,6 +983,43 @@ func TestEmailResilience_CodeRabbitEdgeCases(t *testing.T) {
 	freshCfg, err := genSvc.GetPrimarySMTPConfig(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, "new.example.com", freshCfg.Host, "stale in-flight read must not repopulate invalidated cache")
+
+	// 8. Malformed recipient must fail locally BEFORE reserving slots or tripping relay cooldowns,
+	// and display-name recipient echoes must classify against the bare SMTP envelope address.
+	valPrimarySrv, valPrimaryPort := startProgrammableSMTPServer(t, "", "550 5.1.1 policy-user@example.com: User unknown", "250 ok")
+	valBackupSrv, valBackupPort := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
+	valJSON, err := json.Marshal([]SMTPRelayConfig{
+		{
+			ID: "val1", Name: "primary", Enabled: true, Priority: 1, Weight: 1,
+			Host: "127.0.0.1", Port: valPrimaryPort, Username: "u1", Password: "p1",
+			From: "a@example.com", UseTLS: false,
+		},
+		{
+			ID: "val2", Name: "backup", Enabled: true, Priority: 2, Weight: 1,
+			Host: "127.0.0.1", Port: valBackupPort, Username: "u2", Password: "p2",
+			From: "a@example.com", UseTLS: false,
+		},
+	})
+	require.NoError(t, err)
+	valSvc := NewEmailService(&countingSMTPSettingRepo{values: map[string]string{
+		SettingKeySMTPRelays: string(valJSON),
+	}}, nil)
+	require.Error(t, valSvc.SendEmail(context.Background(), "not-a-valid-email", "sub", "body"))
+	require.Error(t, valSvc.SendEmail(context.Background(), "a@example.com\r\nBcc:evil@example.com", "sub", "body"))
+	require.Equal(t, int64(0), valPrimarySrv.conns.Load(), "malformed recipient must not dial primary relay")
+	require.Equal(t, int64(0), valBackupSrv.conns.Load(), "malformed recipient must not dial backup relay")
+	for _, st := range valSvc.GetSMTPRelayStatuses(context.Background()) {
+		require.Equal(t, 0, st.ConsecutiveFailures, "malformed recipient must not penalize relay %s", st.ID)
+		require.True(t, st.Healthy, "malformed recipient must keep relay %s healthy", st.ID)
+	}
+	// Display-name recipient whose bare envelope address contains "policy" must stop without failover or cooldown.
+	require.Error(t, valSvc.SendEmail(context.Background(), "Example User <policy-user@example.com>", "sub", "body"))
+	require.Equal(t, int64(1), valPrimarySrv.conns.Load())
+	require.Equal(t, int64(0), valBackupSrv.conns.Load(), "permanent recipient rejection with display-name form must not fail over")
+	for _, st := range valSvc.GetSMTPRelayStatuses(context.Background()) {
+		require.Equal(t, 0, st.ConsecutiveFailures)
+		require.True(t, st.Healthy)
+	}
 }
 
 type blockingSMTPSettingRepo struct {

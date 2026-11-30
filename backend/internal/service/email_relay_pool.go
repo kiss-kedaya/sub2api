@@ -911,6 +911,16 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 	if len(effective) == 0 {
 		return ErrEmailNotConfigured
 	}
+	// Validate the recipient once up front so a malformed/header-injection recipient
+	// never consumes relay slots or trips health cooldowns across the whole pool.
+	if containsSMTPUnsafeChars(to) {
+		return fmt.Errorf("invalid SMTP recipient address: contains a line break")
+	}
+	recipientAddress, err := parseSMTPAddress(to, "recipient")
+	if err != nil {
+		return err
+	}
+	envelopeTo := recipientAddress.Address
 
 	pool := s.ensureRelayPool()
 	transactional := isTransactionalEmailContext(ctx)
@@ -975,7 +985,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				)
 				return sendErr
 			}
-			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, to)
+			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, envelopeTo)
 			if recipientOnly {
 				pool.releaseSlot(relay)
 				return sendErr
@@ -1035,7 +1045,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				)
 				return sendErr
 			}
-			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, to)
+			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, envelopeTo)
 			if recipientOnly {
 				pool.releaseSlot(cand.relay)
 				return sendErr
