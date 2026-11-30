@@ -1129,7 +1129,7 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
 	listQ := q.Clone().Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps)
-	if dbent.TxFromContext(ctx) != nil {
+	if !canParallelizePaymentClient(ctx, s.entClient) {
 		total, err := q.Clone().Count(ctx)
 		if err != nil {
 			return nil, 0, fmt.Errorf("count user orders: %w", err)
@@ -1200,7 +1200,7 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
 	listQ := q.Clone().Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps)
-	if dbent.TxFromContext(ctx) != nil {
+	if !canParallelizePaymentClient(ctx, s.entClient) {
 		total, err := q.Clone().Count(ctx)
 		if err != nil {
 			return nil, 0, fmt.Errorf("count admin orders: %w", err)

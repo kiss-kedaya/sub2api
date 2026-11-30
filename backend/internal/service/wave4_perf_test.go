@@ -96,6 +96,45 @@ func TestRecoverMediaBillingJobsWithMode_SplitsHotAndColdPolling(t *testing.T) {
 	require.Equal(t, MediaBillingFailed, stored.Status)
 }
 
+func TestRecoverMediaBillingJobs_ReservesRecoveryBudgetUnderActiveBacklog(t *testing.T) {
+	t.Parallel()
+
+	svc, memRepo, input, pending := newMediaBillingServiceTest(t)
+	stub := &splitMediaBillingJobRepoStub{mediaJobMemoryRepo: memRepo}
+	svc.mediaBillingJobs = stub
+
+	ctx := context.Background()
+	staleJob, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+	require.NoError(t, err)
+	memRepo.jobs[staleJob.ID].CreatedAt = time.Now().Add(-mediaBillingCreatingGrace - time.Minute)
+	memRepo.jobs[staleJob.ID].AvailableAt = time.Now().Add(-time.Second)
+
+	// Add 18 ready active jobs exceeding the 16-job pass cap so recovery would be
+	// starved without a reserved budget slice.
+	for i := 0; i < 18; i++ {
+		id := staleJob.ID + "-active-" + string(rune('a'+i))
+		memRepo.jobs[id] = &MediaBillingJob{
+			ID:          id,
+			Kind:        MediaBillingKindGrokVideo,
+			UserID:      staleJob.UserID,
+			APIKeyID:    staleJob.APIKeyID,
+			AccountID:   staleJob.AccountID,
+			GroupID:     staleJob.GroupID,
+			Status:      MediaBillingSubmitted,
+			CreatedAt:   time.Now().Add(-grokVideoAutomaticPollMaxAge - time.Minute),
+			AvailableAt: time.Now().Add(-time.Second),
+		}
+	}
+
+	svc.recoverMediaBillingJobs(ctx)
+
+	stored, err := memRepo.GetMediaBillingJobByID(ctx, staleJob.ID)
+	require.NoError(t, err)
+	require.Equal(t, MediaBillingFailed, stored.Status, "recovery pass must reserve budget and drain stale creating jobs even under active backlog")
+	// 12 initial active + 1 recovery + 3 leftover active = 16 jobs processed.
+	require.LessOrEqual(t, stub.activeCalls.Load()+stub.recoveryCalls.Load(), int32(mediaBillingMaxJobsPerPass+1))
+}
+
 func TestPaymentServiceDashboardAndListOrders_NarrowSelectAndParallel(t *testing.T) {
 	t.Parallel()
 

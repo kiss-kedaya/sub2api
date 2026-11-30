@@ -395,7 +395,7 @@ func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination
 		proxies []*dbent.Proxy
 		err     error
 	)
-	if dbent.TxFromContext(ctx) != nil {
+	if !canParallelizeEntClient(ctx, r.client) {
 		total, err = q.Clone().Count(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -466,7 +466,8 @@ func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, pa
 		counts  map[int64]int64
 		err     error
 	)
-	if dbent.TxFromContext(ctx) != nil {
+	_, sqlIsPool := r.sql.(*sql.DB)
+	if !canParallelizeEntClient(ctx, r.client) || !sqlIsPool {
 		total, err = q.Clone().Count(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -510,7 +511,8 @@ func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 		counts  map[int64]int64
 		err     error
 	)
-	if dbent.TxFromContext(ctx) != nil {
+	_, sqlIsPool := r.sql.(*sql.DB)
+	if !canParallelizeEntClient(ctx, r.client) || !sqlIsPool {
 		proxies, err = q.Order(dbent.Desc(proxy.FieldID)).All(ctx)
 		if err != nil {
 			return nil, nil, err

@@ -127,4 +127,17 @@ func TestWave4AdminListRepos_ParallelCountAndRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), allSubsPage.Total)
 	require.Len(t, allSubs, 1)
+
+	require.True(t, canParallelizeEntClient(ctx, client))
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.False(t, canParallelizeEntClient(ctx, tx.Client()))
+	require.False(t, canParallelizeEntClient(dbent.NewTxContext(ctx, tx), client))
+
+	txProxyRepo := newProxyRepositoryWithSQL(tx.Client(), tx)
+	txProxies, txPage, err := txProxyRepo.ListWithFiltersAndAccountCount(ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "http", service.StatusActive, "")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), txPage.Total)
+	require.Len(t, txProxies, 2)
 }

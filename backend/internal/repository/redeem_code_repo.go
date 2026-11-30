@@ -249,7 +249,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 		codes []*dbent.RedeemCode
 		err   error
 	)
-	if dbent.TxFromContext(ctx) != nil {
+	if !canParallelizeEntClient(ctx, r.client) {
 		total, err = q.Clone().Count(ctx)
 		if err != nil {
 			return nil, nil, err

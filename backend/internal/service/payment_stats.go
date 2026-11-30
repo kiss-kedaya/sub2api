@@ -10,11 +10,25 @@ import (
 	"strconv"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"golang.org/x/sync/errgroup"
 )
+
+func canParallelizePaymentClient(ctx context.Context, client *dbent.Client) bool {
+	if client == nil || dbent.TxFromContext(ctx) != nil {
+		return false
+	}
+	drv := client.Driver()
+	if dbg, ok := drv.(*dialect.DebugDriver); ok {
+		drv = dbg.Driver
+	}
+	_, ok := drv.(*entsql.Driver)
+	return ok
+}
 
 // --- Dashboard & Analytics ---
 
@@ -59,7 +73,7 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 		pendingOrders int
 		err           error
 	)
-	if dbent.TxFromContext(ctx) != nil {
+	if !canParallelizePaymentClient(ctx, s.entClient) {
 		orders, err = fetchPaidOrders(ctx)
 		if err != nil {
 			return nil, err

@@ -262,7 +262,7 @@ func (r *userSubscriptionRepository) ListByGroupID(ctx context.Context, groupID 
 		subs  []*dbent.UserSubscription
 		err   error
 	)
-	if dbent.TxFromContext(ctx) != nil {
+	if !canParallelizeEntClient(ctx, client) {
 		total, err = q.Clone().Count(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -377,7 +377,7 @@ func (r *userSubscriptionRepository) List(ctx context.Context, params pagination
 		subs  []*dbent.UserSubscription
 		err   error
 	)
-	if dbent.TxFromContext(queryCtx) != nil {
+	if !canParallelizeEntClient(queryCtx, client) {
 		total, err = q.Clone().Count(queryCtx)
 		if err != nil {
 			return nil, nil, err

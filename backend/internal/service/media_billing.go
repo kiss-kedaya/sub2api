@@ -679,7 +679,11 @@ func runGrokMediaBeforePublish(ctx context.Context, result *OpenAIForwardResult)
 	return nil
 }
 
-const mediaBillingRecoveryPollEveryTicks = 12
+const (
+	mediaBillingRecoveryPollEveryTicks = 12
+	mediaBillingMaxJobsPerPass         = 16
+	mediaBillingRecoveryReservedJobs   = 4
+)
 
 func (s *OpenAIGatewayService) StartMediaBillingWorker() {
 	if BackgroundJobsDisabled() {
@@ -702,7 +706,11 @@ func (s *OpenAIGatewayService) StartMediaBillingWorker() {
 				return
 			case <-ticker.C:
 			}
-			s.recoverMediaBillingJobsWithMode(ctx, tickCount%mediaBillingRecoveryPollEveryTicks == 0)
+			if tickCount%mediaBillingRecoveryPollEveryTicks == 0 {
+				s.recoverMediaBillingJobs(ctx)
+			} else {
+				s.recoverMediaBillingJobsWithMode(ctx, false)
+			}
 			tickCount++
 		}
 	}()
@@ -715,15 +723,23 @@ func (s *OpenAIGatewayService) recoverMediaBillingJobs(ctx context.Context) {
 func (s *OpenAIGatewayService) recoverMediaBillingJobsWithMode(ctx context.Context, includeRecovery bool) {
 	// Acquire each lease just before processing so slower jobs cannot exhaust
 	// the leases of other jobs waiting in the same batch.
-	const maxJobsPerPass = 16
 	if splitter, ok := s.mediaBillingJobs.(MediaBillingSplitJobLister); ok {
-		processed := s.drainMediaBillingJobs(ctx, maxJobsPerPass, splitter.ListActiveMediaBillingJobs)
-		if includeRecovery && processed < maxJobsPerPass && ctx.Err() == nil {
-			s.drainMediaBillingJobs(ctx, maxJobsPerPass-processed, splitter.ListRecoveryMediaBillingJobs)
+		if !includeRecovery {
+			s.drainMediaBillingJobs(ctx, mediaBillingMaxJobsPerPass, splitter.ListActiveMediaBillingJobs)
+			return
+		}
+		activeBudget := mediaBillingMaxJobsPerPass - mediaBillingRecoveryReservedJobs
+		activeProcessed := s.drainMediaBillingJobs(ctx, activeBudget, splitter.ListActiveMediaBillingJobs)
+		if ctx.Err() != nil {
+			return
+		}
+		recoveryProcessed := s.drainMediaBillingJobs(ctx, mediaBillingMaxJobsPerPass-activeProcessed, splitter.ListRecoveryMediaBillingJobs)
+		if activeProcessed == activeBudget && activeProcessed+recoveryProcessed < mediaBillingMaxJobsPerPass && ctx.Err() == nil {
+			s.drainMediaBillingJobs(ctx, mediaBillingMaxJobsPerPass-activeProcessed-recoveryProcessed, splitter.ListActiveMediaBillingJobs)
 		}
 		return
 	}
-	s.drainMediaBillingJobs(ctx, maxJobsPerPass, s.mediaBillingJobs.ListMediaBillingJobs)
+	s.drainMediaBillingJobs(ctx, mediaBillingMaxJobsPerPass, s.mediaBillingJobs.ListMediaBillingJobs)
 }
 
 func (s *OpenAIGatewayService) drainMediaBillingJobs(

@@ -475,8 +475,8 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 		}
 	}
 
-	if item.Account != nil && item.Account.ParentAccountID != nil && h.adminService != nil {
-		parentID := *item.Account.ParentAccountID
+	if item.Account != nil && item.ParentAccountID != nil && h.adminService != nil {
+		parentID := *item.ParentAccountID
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -566,16 +566,6 @@ func (h *AccountHandler) fetchOpenAIAccountLoadMap(ctx context.Context, openAIAc
 		loadMap = batchLoad
 	}
 	return loadMap
-}
-
-func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
-	ctx context.Context,
-	accounts []service.Account,
-	filterPool []service.Account,
-) (map[int64]*AccountSchedulerScore, map[int64][]AccountSchedulerGroupScore) {
-	return h.buildOpenAIAccountSchedulerScoresWithLoader(ctx, accounts, func(context.Context) []service.Account {
-		return filterPool
-	})
 }
 
 func (h *AccountHandler) buildOpenAIAccountSchedulerScoresWithLoader(
