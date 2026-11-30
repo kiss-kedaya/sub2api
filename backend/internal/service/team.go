@@ -339,7 +339,7 @@ type TeamRepository interface {
 
 	DepositToTeamAtomic(ctx context.Context, teamID, actorUserID int64, amount decimal.Decimal, refID, note string) (*TeamWalletTransferResult, error)
 	WithdrawFromTeamAtomic(ctx context.Context, teamID, ownerUserID int64, amount decimal.Decimal, refID, note string) (*TeamWalletTransferResult, error)
-	ListWalletLedger(ctx context.Context, teamID int64, params pagination.PaginationParams) ([]TeamWalletLedgerEntry, *pagination.PaginationResult, error)
+	ListWalletLedger(ctx context.Context, teamID int64, viewerUserID *int64, params pagination.PaginationParams) ([]TeamWalletLedgerEntry, *pagination.PaginationResult, error)
 
 	ListMembers(ctx context.Context, teamID int64) ([]TeamMember, error)
 	UpdateMemberAtomic(ctx context.Context, teamID, actorUserID, targetUserID int64, input TeamMemberUpdateInput, deactivateHook TeamTxHook) (*TeamMember, bool, error)

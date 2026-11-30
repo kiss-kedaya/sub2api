@@ -371,6 +371,32 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 	return r.updateFields(ctx, clientFromContext(ctx, r.client), key, fields)
 }
 
+func (r *apiKeyRepository) UpdateWithGroupRoutes(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields, groupIDs []int64) error {
+	if fields.Key {
+		key.KeyHash = service.HashAPIKey(key.Key)
+		key.KeyPrefix = service.APIKeyPrefixFromPlaintext(key.Key)
+	}
+	return r.withTx(ctx, func(exec *dbent.Client) error {
+		if !fields.IsEmpty() {
+			if err := r.updateFields(ctx, exec, key, fields); err != nil {
+				return err
+			}
+			if fields.Key {
+				if err := r.upsertAPIKeyHash(ctx, exec, key.ID, key.KeyHash, key.KeyPrefix); err != nil {
+					return err
+				}
+				if err := deleteAPIKeySecretRow(ctx, exec, key.ID); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := exec.ExecContext(ctx, "DELETE FROM api_key_group_routes WHERE api_key_id = $1", key.ID); err != nil {
+			return err
+		}
+		return insertAPIKeyGroupRoutes(ctx, exec, key.ID, groupIDs)
+	})
+}
+
 // updateFields 只写 fields 中显式声明的列，其余列保持库里当前值。
 func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Client, key *service.APIKey, fields service.APIKeyUpdateFields) error {
 	// 使用原子操作：将软删除检查与更新合并到同一语句，避免竞态条件。
@@ -1754,7 +1780,7 @@ func (r *apiKeyRepository) DisableTeamKeysByTeamIDTx(ctx context.Context, tx *sq
 	if teamID <= 0 {
 		return nil
 	}
-	var exec sqlExecutor = r.sql
+	exec := r.sql
 	if tx != nil {
 		exec = tx
 	}
@@ -1782,7 +1808,7 @@ func (r *apiKeyRepository) DisableTeamKeysByTeamAndUserIDTx(ctx context.Context,
 	if teamID <= 0 || userID <= 0 {
 		return nil
 	}
-	var exec sqlExecutor = r.sql
+	exec := r.sql
 	if tx != nil {
 		exec = tx
 	}

@@ -87,6 +87,15 @@ func (r *stubAdminTeamRepo) AdminGetTeamDetail(_ context.Context, teamID int64) 
 	}, nil
 }
 
+func (r *stubAdminTeamRepo) GetTeamByID(_ context.Context, teamID int64) (*service.Team, error) {
+	t, ok := r.teams[teamID]
+	if !ok {
+		return nil, service.ErrTeamNotFound
+	}
+	cp := *t
+	return &cp, nil
+}
+
 func (r *stubAdminTeamRepo) ListMembers(_ context.Context, teamID int64) ([]service.TeamMember, error) {
 	members := make([]service.TeamMember, 0)
 	for _, m := range r.members[teamID] {
@@ -95,7 +104,7 @@ func (r *stubAdminTeamRepo) ListMembers(_ context.Context, teamID int64) ([]serv
 	return members, nil
 }
 
-func (r *stubAdminTeamRepo) ListWalletLedger(_ context.Context, teamID int64, _ pagination.PaginationParams) ([]service.TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
+func (r *stubAdminTeamRepo) ListWalletLedger(_ context.Context, teamID int64, _ *int64, _ pagination.PaginationParams) ([]service.TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
 	entries := r.ledger[teamID]
 	return entries, &pagination.PaginationResult{Total: int64(len(entries)), Page: 1, PageSize: 20, Pages: 1}, nil
 }
@@ -209,7 +218,6 @@ func (r *stubAdminUsageRepo) ListWithFilters(_ context.Context, params paginatio
 }
 
 func TestAdminTeamHandlerEndpoints(t *testing.T) {
-	t.Parallel()
 	gin.SetMode(gin.TestMode)
 
 	repo := newStubAdminTeamRepo()

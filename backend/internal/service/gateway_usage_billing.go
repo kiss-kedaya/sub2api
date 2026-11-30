@@ -529,6 +529,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		if balancePreauthorized {
 			return false, balancePreauthorizationUnavailable(errors.New("guarded usage billing repository is unavailable"))
 		}
+		if cmd != nil && cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 {
+			return false, errors.New("team balance usage billing requires usage billing repository")
+		}
 		postUsageBilling(ctx, p, deps)
 		settleSubsiteSpreadForUsage(ctx, requestID, usageLog, p, deps)
 		return true, nil
@@ -538,6 +541,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	defer cancel()
 
 	result, applyErr := repo.Apply(billingCtx, cmd)
+	if applyErr == nil && result != nil {
+		evictExhaustedUsageAuthCaches(billingCtx, p, result)
+	}
 	if balancePreauthorized {
 		// Finalize even when Apply reports a duplicate. A prior worker may have
 		// committed finalization_pending and crashed before settling the Redis
@@ -555,33 +561,49 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		return false, nil
 	}
 
+	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
+	settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
+	recordTeamUsageDailyBestEffort(billingCtx, deps.teamUsageRecorder, usageLog)
+	return true, nil
+}
+
+func evictExhaustedUsageAuthCaches(ctx context.Context, p *postUsageBillingParams, result *UsageBillingApplyResult) {
+	if p == nil || result == nil {
+		return
+	}
+	// On a duplicate retry (Applied=false) of a team-scoped charge whose original
+	// worker may have crashed after DB commit before evicting cache, re-evict the
+	// key/team/member cache entries conservatively so an exhausted state cannot linger.
+	if !result.Applied {
+		if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+			if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
+				invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
+			}
+		}
+		return
+	}
 	if result.APIKeyQuotaExhausted {
 		if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok && p.APIKey != nil {
-			invalidator.InvalidateAuthCacheForAPIKey(billingCtx, p.APIKey)
+			invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
 		}
 	}
 	if result.TeamBudgetExhausted && p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
 		if teamInv, ok := p.APIKeyService.(interface {
 			InvalidateAuthCacheByTeamID(context.Context, int64)
 		}); ok {
-			teamInv.InvalidateAuthCacheByTeamID(billingCtx, *p.APIKey.TeamID)
+			teamInv.InvalidateAuthCacheByTeamID(ctx, *p.APIKey.TeamID)
 		} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
-			invalidator.InvalidateAuthCacheForAPIKey(billingCtx, p.APIKey)
+			invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
 		}
 	} else if result.TeamMemberQuotaExhausted && p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
 		if memberInv, ok := p.APIKeyService.(interface {
 			InvalidateAuthCacheByTeamAndUserID(context.Context, int64, int64)
 		}); ok {
-			memberInv.InvalidateAuthCacheByTeamAndUserID(billingCtx, *p.APIKey.TeamID, p.User.ID)
+			memberInv.InvalidateAuthCacheByTeamAndUserID(ctx, *p.APIKey.TeamID, p.User.ID)
 		} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
-			invalidator.InvalidateAuthCacheForAPIKey(billingCtx, p.APIKey)
+			invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
 		}
 	}
-
-	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
-	settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
-	recordTeamUsageDailyBestEffort(billingCtx, deps.teamUsageRecorder, usageLog)
-	return true, nil
 }
 
 func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps) {

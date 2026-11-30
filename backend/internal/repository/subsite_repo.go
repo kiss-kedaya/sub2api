@@ -182,7 +182,7 @@ func detachUserFromSubsiteTeamsTx(ctx context.Context, tx *sql.Tx, userID int64)
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE team_members tm
-		    SET status = 'removed', updated_at = NOW()
+		    SET status = 'removed', deleted_at = NOW(), updated_at = NOW()
 		   FROM teams t
 		  WHERE tm.team_id = t.id
 		    AND tm.user_id = $1
@@ -340,10 +340,41 @@ func (r *subsiteRepository) UpdateSubsiteStatus(ctx context.Context, id int64, s
 		sets = append(sets, fmt.Sprintf("admin_note = $%d", len(args)))
 	}
 	args = append(args, id)
-	res, err := r.db.ExecContext(ctx,
-		fmt.Sprintf(`UPDATE subsites SET %s WHERE id = $%d`, strings.Join(sets, ", "), len(args)),
-		args...,
-	)
+	updateQuery := fmt.Sprintf(`UPDATE subsites SET %s WHERE id = $%d`, strings.Join(sets, ", "), len(args))
+
+	if status == service.SubsiteStatusActive {
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("begin activate subsite tx: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		var ownerUserID int64
+		if err := tx.QueryRowContext(ctx, `SELECT owner_user_id FROM subsites WHERE id = $1 FOR UPDATE`, id).Scan(&ownerUserID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrSubsiteNotFound
+			}
+			return nil, fmt.Errorf("lock subsite for activation: %w", err)
+		}
+		if err := detachUserFromSubsiteTeamsTx(ctx, tx, ownerUserID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
+			ownerUserID,
+		); err != nil {
+			return nil, fmt.Errorf("clear owner prior subsite_id on activate: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, updateQuery, args...); err != nil {
+			return nil, fmt.Errorf("update subsite status: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit activate subsite: %w", err)
+		}
+		return r.GetSubsiteByID(ctx, id)
+	}
+
+	res, err := r.db.ExecContext(ctx, updateQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("update subsite status: %w", err)
 	}

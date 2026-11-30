@@ -201,9 +201,7 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, err
 	}
 	usageLog := s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
-	if captured {
-		recordTeamUsageDailyBestEffort(ctx, s.TeamUsageRecorder, usageLog)
-	}
+	recordTeamUsageDailyBestEffort(ctx, s.TeamUsageRecorder, usageLog)
 	if captured && s.SubsiteService != nil {
 		baseCost := actualCost
 		if effRate := job.GroupRateMultiplier * job.BatchDiscountMultiplier; effRate > 0 {

@@ -226,6 +226,12 @@ func TestTeamRepo_DissolveTeamAtomic_ChecksFrozenAndRefundsOwner(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "15.00000000", "0.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM billing_balance_settlements`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM media_billing_jobs`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(11)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(11)))
@@ -355,12 +361,9 @@ func TestTeamRepo_AcceptInvitationByTokenHashAtomic_SuccessAndMemberCap(t *testi
 	future := now.Add(24 * time.Hour)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, inviter_user_id, invitee_user_id, invitee_email`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT team_id FROM team_invitations WHERE token_hash = $1`)).
 		WithArgs("hash-abc").
-		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "team_id", "inviter_user_id", "invitee_user_id", "invitee_email",
-			"invite_type", "role", "max_uses", "used_count", "status", "expires_at",
-		}).AddRow(int64(77), int64(5), int64(11), nil, "", service.TeamInviteTypeLink, service.TeamRoleMember, 5, 1, service.TeamInviteStatusPending, future))
+		WillReturnRows(sqlmock.NewRows([]string{"team_id"}).AddRow(int64(5)))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT `)).
 		WithArgs(int64(5)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -373,6 +376,12 @@ func TestTeamRepo_AcceptInvitationByTokenHashAtomic_SuccessAndMemberCap(t *testi
 			int64(5), "TeamA", "", int64(11), nil, service.TeamStatusActive,
 			0.0, 0.0, 2, 50, true, nil, 0.0, nil, nil, 0.0, nil, now, now, nil,
 		))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, inviter_user_id, invitee_user_id, invitee_email`)).
+		WithArgs("hash-abc").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "team_id", "inviter_user_id", "invitee_user_id", "invitee_email",
+			"invite_type", "role", "max_uses", "used_count", "status", "expires_at",
+		}).AddRow(int64(77), int64(5), int64(11), nil, "", service.TeamInviteTypeLink, service.TeamRoleMember, 5, 1, service.TeamInviteStatusPending, future))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(5), int64(33)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))

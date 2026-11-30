@@ -101,7 +101,7 @@ var (
 	ErrSubsiteApplicationNotPending      = infraerrors.Conflict("SUBSITE_APPLICATION_NOT_PENDING", "subsite application is no longer pending")
 	ErrSubsiteApplyTermsChanged          = infraerrors.Conflict("SUBSITE_APPLY_TERMS_CHANGED", "subsite application fee terms changed; please review updated terms and submit again")
 	ErrAdminSubsiteLoginForbidden        = infraerrors.Forbidden("ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
-	ErrSubsiteOwnerInSubsiteTeam         = infraerrors.Conflict("SUBSITE_OWNER_IN_SUBSITE_TEAM", "user owns an active subsite-scoped team and must dissolve or transfer it first")
+	ErrSubsiteOwnerInSubsiteTeam         = infraerrors.Conflict("SUBSITE_OWNER_IN_SUBSITE_TEAM", "user owns a subsite-scoped team and must dissolve or transfer it first")
 )
 
 // EnsureSubsiteAllowsUser forbids platform administrators (user.IsAdmin()) from

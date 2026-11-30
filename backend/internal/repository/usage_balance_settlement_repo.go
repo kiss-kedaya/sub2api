@@ -191,11 +191,18 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	counts := make(map[int64]int)
 
 	teamTotals := make(map[int64]decimal.Decimal)
+	teamPreappliedTotals := make(map[int64]decimal.Decimal)
+	teamUnappliedTotals := make(map[int64]decimal.Decimal)
 	teamCounts := make(map[int64]int)
 	for _, item := range pending {
 		if item.teamID > 0 {
 			teamTotals[item.teamID] = teamTotals[item.teamID].Add(item.amount)
 			teamCounts[item.teamID]++
+			if item.walletPreapplied {
+				teamPreappliedTotals[item.teamID] = teamPreappliedTotals[item.teamID].Add(item.amount)
+			} else {
+				teamUnappliedTotals[item.teamID] = teamUnappliedTotals[item.teamID].Add(item.amount)
+			}
 			continue
 		}
 		totals[item.userID] = totals[item.userID].Add(item.amount)
@@ -211,21 +218,32 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	if err != nil {
 		return nil, err
 	}
-	if len(preappliedTotals) > 0 {
+	newTeamBalances, err := applyTeamUsageBalanceSettlementTotals(ctx, tx, teamUnappliedTotals)
+	if err != nil {
+		return nil, err
+	}
+	if len(preappliedTotals) > 0 || len(teamPreappliedTotals) > 0 {
 		if err := skipLiveBalanceAdjustmentOutbox(ctx, tx); err != nil {
 			return nil, err
 		}
-		preappliedBalances, err := applyUsageBalanceSettlementTotals(ctx, tx, preappliedTotals)
-		if err != nil {
-			return nil, err
+		if len(preappliedTotals) > 0 {
+			preappliedBalances, err := applyUsageBalanceSettlementTotals(ctx, tx, preappliedTotals)
+			if err != nil {
+				return nil, err
+			}
+			for userID, settled := range preappliedBalances {
+				newBalances[userID] = settled
+			}
 		}
-		for userID, settled := range preappliedBalances {
-			newBalances[userID] = settled
+		if len(teamPreappliedTotals) > 0 {
+			preappliedTeamBalances, err := applyTeamUsageBalanceSettlementTotals(ctx, tx, teamPreappliedTotals)
+			if err != nil {
+				return nil, err
+			}
+			for teamID, settled := range preappliedTeamBalances {
+				newTeamBalances[teamID] = settled
+			}
 		}
-	}
-	newTeamBalances, err := applyTeamUsageBalanceSettlementTotals(ctx, tx, teamTotals)
-	if err != nil {
-		return nil, err
 	}
 	validIDs := make([]int64, 0, len(pending))
 	invalidIDs := make([]int64, 0)

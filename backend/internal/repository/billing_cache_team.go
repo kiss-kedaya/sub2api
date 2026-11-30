@@ -11,12 +11,75 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const billingTeamBalanceKeyPrefix = "billing:team_balance:"
+const (
+	billingTeamBalanceKeyPrefix    = "billing:team_balance:"
+	billingTeamBalanceGenKeyPrefix = "billing:team_balance_gen:"
+)
 
-var _ service.TeamBalanceCache = (*billingCache)(nil)
+var (
+	_ service.TeamBalanceCache           = (*billingCache)(nil)
+	_ service.TeamBalanceGenerationCache = (*billingCache)(nil)
+)
+
+var setTeamBalanceIfAbsentAtGenScript = redis.NewScript(`
+local current_gen = redis.call('GET', KEYS[2])
+if current_gen == false then
+  current_gen = '0'
+end
+if current_gen ~= ARGV[3] then
+  return 0
+end
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1
+`)
 
 func billingTeamBalanceKey(teamID int64) string {
 	return fmt.Sprintf("%s%d", billingTeamBalanceKeyPrefix, teamID)
+}
+
+func billingTeamBalanceGenKey(teamID int64) string {
+	return fmt.Sprintf("%s%d", billingTeamBalanceGenKeyPrefix, teamID)
+}
+
+func (c *billingCache) GetTeamBalanceGeneration(ctx context.Context, teamID int64) (int64, error) {
+	if teamID <= 0 {
+		return 0, nil
+	}
+	val, err := c.rdb.Get(ctx, billingTeamBalanceGenKey(teamID)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	return val, err
+}
+
+func (c *billingCache) BumpTeamBalanceGeneration(ctx context.Context, teamID int64) error {
+	if teamID <= 0 {
+		return nil
+	}
+	genKey := billingTeamBalanceGenKey(teamID)
+	pipe := c.rdb.Pipeline()
+	pipe.Incr(ctx, genKey)
+	pipe.Expire(ctx, genKey, jitteredTTL())
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+func (c *billingCache) SetTeamBalanceIfAbsentAtGeneration(ctx context.Context, teamID int64, balance float64, expectedGen int64) error {
+	if teamID <= 0 {
+		return nil
+	}
+	_, err := setTeamBalanceIfAbsentAtGenScript.Run(
+		ctx,
+		c.rdb,
+		[]string{billingTeamBalanceKey(teamID), billingTeamBalanceGenKey(teamID)},
+		balance,
+		int(jitteredTTL().Seconds()),
+		strconv.FormatInt(expectedGen, 10),
+	).Result()
+	return err
 }
 
 func (c *billingCache) GetTeamBalance(ctx context.Context, teamID int64) (float64, error) {
@@ -36,6 +99,7 @@ func (c *billingCache) SetTeamBalance(ctx context.Context, teamID int64, balance
 		return nil
 	}
 	key := billingTeamBalanceKey(teamID)
+	_ = c.BumpTeamBalanceGeneration(ctx, teamID)
 	return c.rdb.Set(ctx, key, balance, jitteredTTL()).Err()
 }
 
@@ -53,6 +117,7 @@ func (c *billingCache) SetTeamBalanceAtMost(ctx context.Context, teamID int64, b
 		return nil
 	}
 	key := billingTeamBalanceKey(teamID)
+	_ = c.BumpTeamBalanceGeneration(ctx, teamID)
 	_, err := setUserBalanceIfLowerScript.Run(ctx, c.rdb, []string{key}, balance, int(jitteredTTL().Seconds())).Result()
 	return err
 }
@@ -62,6 +127,7 @@ func (c *billingCache) DeductTeamBalance(ctx context.Context, teamID int64, amou
 		return nil
 	}
 	key := billingTeamBalanceKey(teamID)
+	_ = c.BumpTeamBalanceGeneration(ctx, teamID)
 	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key}, amount, int(jitteredTTL().Seconds())).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		log.Printf("Warning: deduct team balance cache failed for team %d: %v", teamID, err)
@@ -75,5 +141,6 @@ func (c *billingCache) InvalidateTeamBalance(ctx context.Context, teamID int64) 
 		return nil
 	}
 	key := billingTeamBalanceKey(teamID)
+	_ = c.BumpTeamBalanceGeneration(ctx, teamID)
 	return c.rdb.Del(ctx, key).Err()
 }

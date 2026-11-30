@@ -18,9 +18,11 @@ import (
 // balance changes to Redis. Every instance may run a worker; leased SKIP LOCKED
 // claims distribute work, while stable Redis event IDs make retries idempotent.
 type LiveBalanceAdjustmentOutboxWorker struct {
-	repo     LiveBalanceAdjustmentOutboxRepository
-	applier  liveBalanceAdjustmentApplier
-	workerID string
+	repo        LiveBalanceAdjustmentOutboxRepository
+	teamRepo    TeamLiveBalanceAdjustmentOutboxRepository
+	applier     liveBalanceAdjustmentApplier
+	teamApplier teamLiveBalanceAdjustmentApplier
+	workerID    string
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -41,7 +43,11 @@ func NewLiveBalanceAdjustmentOutboxWorker(
 	repo LiveBalanceAdjustmentOutboxRepository,
 	cache *BillingCacheService,
 ) *LiveBalanceAdjustmentOutboxWorker {
-	return newLiveBalanceAdjustmentOutboxWorker(repo, cache)
+	worker := newLiveBalanceAdjustmentOutboxWorker(repo, cache)
+	if cache != nil {
+		worker.teamApplier = cache
+	}
+	return worker
 }
 
 // ProvideLiveBalanceAdjustmentOutboxWorker starts durable Redis delivery. A
@@ -53,8 +59,11 @@ func ProvideLiveBalanceAdjustmentOutboxWorker(
 	billingRepo UsageBillingRepository,
 ) *LiveBalanceAdjustmentOutboxWorker {
 	snapshotReader, _ := billingRepo.(balancePreauthorizationSnapshotReader)
+	teamSnapshotReader, _ := billingRepo.(TeamLiveBalanceSnapshotReader)
 	applier := newRecoveringLiveBalanceAdjustmentApplier(cache, snapshotReader)
+	teamApplier := newRecoveringTeamLiveBalanceAdjustmentApplier(cache, teamSnapshotReader)
 	worker := newLiveBalanceAdjustmentOutboxWorker(repo, applier)
+	worker.teamApplier = teamApplier
 	startBackgroundJob(worker.Start)
 	return worker
 }
@@ -64,8 +73,12 @@ func newLiveBalanceAdjustmentOutboxWorker(
 	applier liveBalanceAdjustmentApplier,
 ) *LiveBalanceAdjustmentOutboxWorker {
 	ctx, cancel := context.WithCancel(context.Background())
+	teamRepo, _ := repo.(TeamLiveBalanceAdjustmentOutboxRepository)
 	worker := &LiveBalanceAdjustmentOutboxWorker{
-		repo: repo, applier: applier, workerID: uuid.NewString(), ctx: ctx, cancel: cancel,
+		repo: repo, teamRepo: teamRepo, applier: applier, workerID: uuid.NewString(), ctx: ctx, cancel: cancel,
+	}
+	if typed, ok := applier.(teamLiveBalanceAdjustmentApplier); ok {
+		worker.teamApplier = typed
 	}
 	worker.lastError.Store("")
 	return worker
@@ -139,6 +152,26 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processBatchWithResult(ctx context.C
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) processBatchLimit(ctx context.Context, batchSize int) (int, error) {
+	if batchSize <= 0 {
+		batchSize = liveBalanceOutboxBatchSize
+	}
+	userCount, userErr := w.processUserBatchLimit(ctx, batchSize)
+	teamCount := 0
+	var teamErr error
+	if w.teamRepo != nil && w.teamApplier != nil && ctx.Err() == nil {
+		teamCount, teamErr = w.processTeamBatchLimit(ctx, batchSize)
+	}
+	total := userCount + teamCount
+	if userErr != nil {
+		return total, userErr
+	}
+	if teamErr != nil {
+		return total, teamErr
+	}
+	return total, nil
+}
+
+func (w *LiveBalanceAdjustmentOutboxWorker) processUserBatchLimit(ctx context.Context, batchSize int) (int, error) {
 	if batchSize <= 0 {
 		batchSize = liveBalanceOutboxBatchSize
 	}
@@ -347,14 +380,30 @@ func (w *LiveBalanceAdjustmentOutboxWorker) cleanup(parent context.Context) {
 		deleted, err := w.repo.DeleteDelivered(ctx, before, liveBalanceOutboxCleanupBatch)
 		if err != nil {
 			w.recordFailure("cleanup", 0, err)
-			return
+			break
 		}
 		if deleted <= 0 {
-			return
+			break
 		}
 		w.cleaned.Add(uint64(deleted))
 		if deleted < int64(liveBalanceOutboxCleanupBatch) {
-			return
+			break
+		}
+	}
+	if w.teamRepo != nil && ctx.Err() == nil {
+		for i := 0; i < liveBalanceOutboxCleanupMaxBatches; i++ {
+			deleted, err := w.teamRepo.DeleteTeamDelivered(ctx, before, liveBalanceOutboxCleanupBatch)
+			if err != nil {
+				w.recordFailure("cleanup_team", 0, err)
+				break
+			}
+			if deleted <= 0 {
+				break
+			}
+			w.cleaned.Add(uint64(deleted))
+			if deleted < int64(liveBalanceOutboxCleanupBatch) {
+				break
+			}
 		}
 	}
 }
@@ -386,8 +435,13 @@ func (w *LiveBalanceAdjustmentOutboxWorker) Health(ctx context.Context) LiveBala
 	health.Cleaned = w.cleaned.Load()
 	if provider, ok := w.applier.(liveBalanceRecoveryStatsProvider); ok {
 		recovery := provider.RecoveryStats()
-		health.Healed = recovery.Healed
-		health.HealFailures = recovery.HealFailures
+		health.Healed += recovery.Healed
+		health.HealFailures += recovery.HealFailures
+	}
+	if provider, ok := w.teamApplier.(liveBalanceRecoveryStatsProvider); ok {
+		recovery := provider.RecoveryStats()
+		health.Healed += recovery.Healed
+		health.HealFailures += recovery.HealFailures
 	}
 	if value := w.lastError.Load(); value != nil {
 		health.LastError, _ = value.(string)
@@ -410,6 +464,31 @@ func (w *LiveBalanceAdjustmentOutboxWorker) Health(ctx context.Context) LiveBala
 		health.OldestLag = time.Since(*stats.OldestCreatedAt)
 		if health.OldestLag < 0 {
 			health.OldestLag = 0
+		}
+	}
+	if w.teamRepo != nil {
+		if teamStats, teamErr := w.teamRepo.TeamStats(ctx); teamErr != nil {
+			if health.StatsError == "" {
+				health.StatsError = boundedLiveBalanceOutboxError(teamErr)
+			}
+		} else {
+			health.Pending += teamStats.Pending
+			health.Delivered += teamStats.Delivered
+			if teamStats.MaxAttempts > health.MaxAttempts {
+				health.MaxAttempts = teamStats.MaxAttempts
+			}
+			if health.LastError == "" {
+				health.LastError = teamStats.LastError
+			}
+			if teamStats.OldestCreatedAt != nil {
+				teamLag := time.Since(*teamStats.OldestCreatedAt)
+				if teamLag < 0 {
+					teamLag = 0
+				}
+				if teamLag > health.OldestLag {
+					health.OldestLag = teamLag
+				}
+			}
 		}
 	}
 	return health

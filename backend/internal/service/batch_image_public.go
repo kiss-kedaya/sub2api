@@ -295,6 +295,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 	job, err := s.Repo.CreateBatchImageJob(ctx, CreateBatchImageJobParams{
 		BatchID:                 batchID,
 		UserID:                  owner.UserID,
+		TeamID:                  batchImageOwnerTeamID(owner),
 		APIKeyID:                &apiKeyID,
 		AccountID:               &accountID,
 		Provider:                provider.Name(),
@@ -500,7 +501,7 @@ func (s *BatchImagePublicService) releaseFailedSubmitHold(ctx context.Context, j
 		s.enqueueBillingRetry(ctx, job.BatchID)
 		return ErrBatchImageBillingHoldFailed
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
+	invalidateBatchImageBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, job.UserID, job.TeamID)
 	return nil
 }
 

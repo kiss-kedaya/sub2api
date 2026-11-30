@@ -101,6 +101,20 @@ func (s *TeamService) ResolveTeamUsageScope(ctx context.Context, teamID, callerU
 	return &uid, nil
 }
 
+// EnsureTeamMember verifies that targetUserID is a non-deleted member of teamID.
+func (s *TeamService) EnsureTeamMember(ctx context.Context, teamID, targetUserID int64) error {
+	if err := s.ensureEnabled(ctx); err != nil {
+		return err
+	}
+	if targetUserID <= 0 {
+		return ErrTeamNotMember
+	}
+	if _, err := s.teamRepo.GetMember(ctx, teamID, targetUserID); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *TeamService) AdminListTeams(ctx context.Context, filters TeamAdminListFilters) ([]TeamAdminListItem, *pagination.PaginationResult, error) {
 	repo, err := s.adminRepo()
 	if err != nil {
@@ -125,43 +139,32 @@ func (s *TeamService) AdminGetTeamDetail(ctx context.Context, teamID int64) (*Te
 	return repo.AdminGetTeamDetail(ctx, teamID)
 }
 
-func (s *TeamService) AdminListMembers(ctx context.Context, teamID int64) ([]TeamMember, error) {
-	repo, err := s.adminRepo()
-	if err != nil {
+func (s *TeamService) AdminEnsureTeamExists(ctx context.Context, teamID int64) (*Team, error) {
+	if _, err := s.adminRepo(); err != nil {
 		return nil, err
 	}
 	if teamID <= 0 {
 		return nil, ErrTeamNotFound
 	}
-	if _, err := repo.AdminGetTeamDetail(ctx, teamID); err != nil {
+	return s.teamRepo.GetTeamByID(ctx, teamID)
+}
+
+func (s *TeamService) AdminListMembers(ctx context.Context, teamID int64) ([]TeamMember, error) {
+	if _, err := s.AdminEnsureTeamExists(ctx, teamID); err != nil {
 		return nil, err
 	}
 	return s.teamRepo.ListMembers(ctx, teamID)
 }
 
 func (s *TeamService) AdminListWalletLedger(ctx context.Context, teamID int64, params pagination.PaginationParams) ([]TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
-	repo, err := s.adminRepo()
-	if err != nil {
+	if _, err := s.AdminEnsureTeamExists(ctx, teamID); err != nil {
 		return nil, nil, err
 	}
-	if teamID <= 0 {
-		return nil, nil, ErrTeamNotFound
-	}
-	if _, err := repo.AdminGetTeamDetail(ctx, teamID); err != nil {
-		return nil, nil, err
-	}
-	return s.teamRepo.ListWalletLedger(ctx, teamID, params)
+	return s.teamRepo.ListWalletLedger(ctx, teamID, nil, params)
 }
 
 func (s *TeamService) AdminGetTeamUsageSummary(ctx context.Context, teamID int64, startDate, endDate time.Time) (*TeamUsageSummary, error) {
-	repo, err := s.adminRepo()
-	if err != nil {
-		return nil, err
-	}
-	if teamID <= 0 {
-		return nil, ErrTeamNotFound
-	}
-	if _, err := repo.AdminGetTeamDetail(ctx, teamID); err != nil {
+	if _, err := s.AdminEnsureTeamExists(ctx, teamID); err != nil {
 		return nil, err
 	}
 	normStart, normEnd, err := normalizeTeamUsageWindow(startDate, endDate)

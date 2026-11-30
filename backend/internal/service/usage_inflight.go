@@ -20,6 +20,7 @@ const UsageInflightRequestContextKey = "usage_inflight_request_context"
 type UsageInflightSnapshot struct {
 	RequestID        string    `json:"request_id"`
 	UserID           int64     `json:"user_id"`
+	TeamID           int64     `json:"team_id,omitempty"`
 	APIKeyID         int64     `json:"api_key_id"`
 	GroupID          int64     `json:"group_id,omitempty"`
 	AccountID        int64     `json:"account_id,omitempty"`
@@ -274,6 +275,12 @@ func filterUsageInflight(rows []UsageInflightSnapshot, filters usagestats.UsageL
 			continue
 		}
 		if requestID != "" && !strings.Contains(strings.ToLower(row.RequestID), strings.ToLower(requestID)) {
+			continue
+		}
+		if filters.TeamID != nil && row.TeamID != *filters.TeamID {
+			continue
+		}
+		if filters.UserID > 0 && row.UserID != filters.UserID {
 			continue
 		}
 		if filters.APIKeyID != 0 && row.APIKeyID != filters.APIKeyID {

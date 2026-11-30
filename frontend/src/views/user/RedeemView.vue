@@ -357,11 +357,17 @@ const appStore = useAppStore()
 const subscriptionStore = useSubscriptionStore()
 const teamsStore = getActivePinia() ? useTeamsStore() : null
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
-const showTeamBillingNote = computed(() => teamsEnabled.value && (teamsStore?.myTeams.length ?? 0) > 0)
-const teamBillingTarget = computed(() => {
-  const active = teamsStore?.activeTeam ?? teamsStore?.myTeams[0]
-  return active ? `/teams/${active.id}?tab=billing` : '/teams'
+const isBillingEligibleTeam = (team: { my_role?: string } | null | undefined): boolean =>
+  team?.my_role === 'owner' || team?.my_role === 'admin'
+const billingEligibleTeam = computed(() => {
+  const active = teamsStore?.activeTeam
+  if (isBillingEligibleTeam(active)) return active!
+  return teamsStore?.myTeams.find((team) => isBillingEligibleTeam(team)) ?? null
 })
+const showTeamBillingNote = computed(() => teamsEnabled.value && billingEligibleTeam.value !== null)
+const teamBillingTarget = computed(() =>
+  billingEligibleTeam.value ? `/teams/${billingEligibleTeam.value.id}?tab=billing` : '/teams'
+)
 const { required: keyRotationRequired, status: keyRotationStatus } = useKeyRotationGate()
 const riskAckActive = computed(
   () => !keyRotationRequired.value && Boolean(keyRotationStatus.value?.risk_ack_expires_at)

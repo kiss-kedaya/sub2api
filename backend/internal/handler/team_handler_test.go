@@ -193,8 +193,17 @@ func (r *stubHandlerTeamRepo) WithdrawFromTeamAtomic(_ context.Context, teamID, 
 		UserBalanceDelta: amtF,
 	}, nil
 }
-func (r *stubHandlerTeamRepo) ListWalletLedger(_ context.Context, teamID int64, params pagination.PaginationParams) ([]service.TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
-	return r.ledger[teamID], &pagination.PaginationResult{Total: 0, Page: 1, PageSize: 20, Pages: 0}, nil
+func (r *stubHandlerTeamRepo) ListWalletLedger(_ context.Context, teamID int64, viewerUserID *int64, params pagination.PaginationParams) ([]service.TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
+	out := make([]service.TeamWalletLedgerEntry, len(r.ledger[teamID]))
+	copy(out, r.ledger[teamID])
+	if viewerUserID != nil {
+		for i := range out {
+			if out[i].ActorUserID != *viewerUserID {
+				out[i].UserBalanceAfter = nil
+			}
+		}
+	}
+	return out, &pagination.PaginationResult{Total: 0, Page: 1, PageSize: 20, Pages: 0}, nil
 }
 func (r *stubHandlerTeamRepo) ListMembers(_ context.Context, teamID int64) ([]service.TeamMember, error) {
 	out := make([]service.TeamMember, 0, len(r.members[teamID]))

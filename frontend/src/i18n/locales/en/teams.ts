@@ -240,6 +240,7 @@ export default {
     updated: 'Team API key updated',
     saveFailed: 'Failed to save team API key',
     useAction: 'Use Key',
+    useUnavailableHint: 'Full key secret is only available immediately after creation or rotation. Rotate the key to use it again.',
     regenerateAction: 'Rotate Key',
     regenerateTitle: 'Rotate Team API Key',
     regenerateHint: 'Rotating "{name}" immediately invalidates the old secret and generates a new key.',

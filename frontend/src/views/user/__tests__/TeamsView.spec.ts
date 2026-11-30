@@ -98,6 +98,9 @@ vi.mock('@/stores/teams', () => ({
     },
     fetchMyTeams: mockFetchMyTeams,
     fetchMyInvitations: mockFetchMyInvitations,
+    removeInvitation: (id: number) => {
+      mockTeamsStoreState.pendingInvites = mockTeamsStoreState.pendingInvites.filter((i) => i.id !== id)
+    },
     setActiveTeamId: mockSetActiveTeamId,
   }),
 }))
@@ -106,6 +109,8 @@ const mockCreateTeam = vi.fn()
 const mockAcceptInvitationById = vi.fn()
 const mockDeclineInvitation = vi.fn()
 const mockGetTeamDetail = vi.fn()
+const mockUpdateTeam = vi.fn()
+const mockLeaveTeam = vi.fn()
 const mockGetTeamMembers = vi.fn()
 const mockGetTeamInvitations = vi.fn()
 const mockCreateTeamInvitation = vi.fn()
@@ -114,6 +119,7 @@ const mockGetTeamWalletLedger = vi.fn()
 const mockGetTeamUsageSummary = vi.fn()
 const mockGetTeamUsageLogs = vi.fn()
 const mockGetTeamAPIKeys = vi.fn()
+const mockUpdateTeamAPIKey = vi.fn()
 
 vi.mock('@/api/teams', () => ({
   teamsAPI: {
@@ -121,6 +127,8 @@ vi.mock('@/api/teams', () => ({
     acceptInvitationById: (...args: unknown[]) => mockAcceptInvitationById(...args),
     declineInvitation: (...args: unknown[]) => mockDeclineInvitation(...args),
     getTeamDetail: (...args: unknown[]) => mockGetTeamDetail(...args),
+    updateTeam: (...args: unknown[]) => mockUpdateTeam(...args),
+    leaveTeam: (...args: unknown[]) => mockLeaveTeam(...args),
     listMembers: (...args: unknown[]) => mockGetTeamMembers(...args),
     listTeamInvitations: (...args: unknown[]) => mockGetTeamInvitations(...args),
     createInvitation: (...args: unknown[]) => mockCreateTeamInvitation(...args),
@@ -130,6 +138,7 @@ vi.mock('@/api/teams', () => ({
     getTeamMemberUsageBreakdown: vi.fn().mockResolvedValue([]),
     getTeamUsage: (...args: unknown[]) => mockGetTeamUsageLogs(...args),
     listTeamAPIKeys: (...args: unknown[]) => mockGetTeamAPIKeys(...args),
+    updateTeamAPIKey: (...args: unknown[]) => mockUpdateTeamAPIKey(...args),
   },
 }))
 
@@ -186,6 +195,28 @@ const BaseDialogStub = defineComponent({
         ? h('div', { class: 'dialog-stub', 'data-title': props.title }, [
             slots.default?.(),
             slots.footer?.(),
+          ])
+        : null
+  },
+})
+
+const ConfirmDialogStub = defineComponent({
+  props: {
+    show: { type: Boolean, default: false },
+    title: { type: String, default: '' },
+    message: { type: String, default: '' },
+  },
+  emits: ['confirm', 'cancel'],
+  setup(props, { emit }) {
+    return () =>
+      props.show
+        ? h('div', { class: 'confirm-dialog-stub', 'data-title': props.title }, [
+            h('p', props.message),
+            h(
+              'button',
+              { type: 'button', class: 'confirm-btn', onClick: () => emit('confirm') },
+              'confirm',
+            ),
           ])
         : null
   },
@@ -276,7 +307,7 @@ const commonStubs = {
   AppLayout: PassThroughSlotStub,
   UserPageHeader: PageHeaderStub,
   BaseDialog: BaseDialogStub,
-  ConfirmDialog: BaseDialogStub,
+  ConfirmDialog: ConfirmDialogStub,
   DataTable: DataTableStub,
   ConsoleTabs: ConsoleTabsStub,
   Select: SelectStub,
@@ -418,6 +449,14 @@ describe('TeamsView (User)', () => {
   })
 
   it('accepts and declines pending direct invitations', async () => {
+    const secondInvite: TeamInvitation = {
+      ...samplePendingInvite,
+      id: 78,
+      team_id: 9,
+      team_name: 'Gamma Guild',
+    }
+    mockTeamsStoreState.pendingInvites = [samplePendingInvite, secondInvite]
+
     const joinedMember: TeamMember = {
       id: 5,
       team_id: 9,
@@ -440,11 +479,67 @@ describe('TeamsView (User)', () => {
     await wrapper.find('[data-testid="decline-invite-77"]').trigger('click')
     await flushPromises()
     expect(mockDeclineInvitation).toHaveBeenCalledWith(77)
+    expect(wrapper.find('[data-testid="pending-invite-77"]').exists()).toBe(false)
 
-    await wrapper.find('[data-testid="accept-invite-77"]').trigger('click')
+    await wrapper.find('[data-testid="accept-invite-78"]').trigger('click')
     await flushPromises()
-    expect(mockAcceptInvitationById).toHaveBeenCalledWith(77)
+    expect(mockAcceptInvitationById).toHaveBeenCalledWith(78)
     expect(mockPush).toHaveBeenCalledWith('/teams/9')
+  })
+
+  it('shows invitation load error even when myTeams is non-empty and handles decline refresh failure cleanly', async () => {
+    mockFetchMyInvitations.mockRejectedValueOnce(new Error('invites down'))
+
+    const wrapper = mount(TeamsView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="team-card-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="teams-invitations-error-alert"]').exists()).toBe(true)
+
+    mockDeclineInvitation.mockResolvedValueOnce({ message: 'declined' })
+    mockFetchMyInvitations.mockRejectedValueOnce(new Error('refresh failed'))
+    await wrapper.find('[data-testid="decline-invite-77"]').trigger('click')
+    await flushPromises()
+
+    expect(mockShowSuccess).toHaveBeenCalledWith('teams.invitationsInbox.declined')
+    expect(wrapper.find('[data-testid="pending-invite-77"]').exists()).toBe(false)
+    expect(mockShowError).not.toHaveBeenCalledWith('teams.invitationsInbox.declineFailed')
+  })
+
+  it('still navigates to created workspace when fetchMyTeams refresh fails', async () => {
+    const createdTeam: Team = {
+      id: 43,
+      name: 'Delta Ops',
+      description: '',
+      owner_user_id: 10,
+      status: 'active',
+      balance: 0,
+      frozen_balance: 0,
+      max_members: 20,
+      max_api_keys: 50,
+      allow_member_key_creation: true,
+      daily_usage_usd: 0,
+      monthly_usage_usd: 0,
+      created_at: '2026-11-30T00:00:00Z',
+      updated_at: '2026-11-30T00:00:00Z',
+    }
+    mockCreateTeam.mockResolvedValue(createdTeam)
+
+    const wrapper = mount(TeamsView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    mockFetchMyTeams.mockRejectedValueOnce(new Error('list refresh timeout'))
+    await wrapper.find('[data-testid="create-team-btn"]').trigger('click')
+    await wrapper.find('[data-testid="create-team-name-input"]').setValue('Delta Ops')
+    await wrapper.find('[data-testid="create-team-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(mockShowSuccess).toHaveBeenCalledWith('teams.messages.created')
+    expect(mockPush).toHaveBeenCalledWith('/teams/43')
   })
 })
 
@@ -600,5 +695,73 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     expect(mockGetTeamUsageSummary).toHaveBeenCalledWith(1, expect.any(Object))
     expect(mockGetTeamUsageLogs).toHaveBeenCalledWith(1, expect.any(Object))
     expect(mockGetTeamWalletLedger).toHaveBeenCalledWith(1, expect.any(Object))
+  })
+
+  it('disables Use button without session plaintext, preserves admin-disabled status on rename, and navigates on leave even if refresh fails', async () => {
+    mockGetTeamAPIKeys.mockResolvedValue({
+      items: [
+        {
+          id: 410,
+          user_id: 10,
+          team_id: 1,
+          key_prefix: 'sub2_team_',
+          key_masked: 'sub2_team_****0410',
+          name: 'Disabled Key',
+          group_id: 1,
+          status: 'disabled',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          last_used_at: null,
+          last_used_ip: null,
+          quota: 0,
+          quota_used: 0,
+          expires_at: null,
+          created_at: '2026-11-30T00:00:00Z',
+          updated_at: '2026-11-30T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    mockUpdateTeamAPIKey.mockResolvedValue({ id: 410, name: 'Renamed Key', status: 'disabled' })
+    mockGetTeamDetail.mockResolvedValue({ ...sampleDetail, my_role: 'admin' })
+    mockLeaveTeam.mockResolvedValue({ message: 'left' })
+
+    const wrapper = mount(TeamWorkspaceView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-keys"]').trigger('click')
+    await flushPromises()
+
+    const useBtn = wrapper.find('[data-testid="use-team-key-410"]')
+    expect(useBtn.attributes('disabled')).toBeDefined()
+
+    await wrapper.find('[data-testid="edit-team-key-410"]').trigger('click')
+    await wrapper.find('[data-testid="team-key-name-input"]').setValue('Renamed Key')
+    await wrapper.find('#team-api-key-form').trigger('submit')
+    await flushPromises()
+
+    expect(mockUpdateTeamAPIKey).toHaveBeenCalledWith(
+      1,
+      410,
+      expect.not.objectContaining({ status: expect.anything() }),
+    )
+
+    mockFetchMyTeams.mockRejectedValueOnce(new Error('refresh failed'))
+    await wrapper.find('[data-testid="tab-settings"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="leave-team-btn"]').trigger('click')
+    await wrapper.find('[data-title="teams.settings.leaveTitle"] .confirm-btn').trigger('click')
+    await flushPromises()
+
+    expect(mockLeaveTeam).toHaveBeenCalledWith(1)
+    expect(mockShowSuccess).toHaveBeenCalledWith('teams.settings.leftSuccess')
+    expect(mockPush).toHaveBeenCalledWith('/teams')
+    expect(mockShowError).not.toHaveBeenCalledWith('teams.settings.leaveFailed')
+    wrapper.unmount()
   })
 })

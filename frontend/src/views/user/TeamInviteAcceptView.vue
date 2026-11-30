@@ -153,7 +153,7 @@
               data-testid="invite-open-team-btn"
             />
             <UButton
-              v-else-if="preview.valid"
+              v-else-if="preview.valid && previewToken === token"
               color="primary"
               class="min-h-11 justify-center sm:min-h-0"
               :loading="accepting"
@@ -169,7 +169,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -198,6 +198,8 @@ const accepting = ref(false)
 const loadError = ref('')
 const acceptError = ref('')
 const preview = ref<TeamInvitationPreview | null>(null)
+const previewToken = ref('')
+let previewRequestSeq = 0
 
 const token = computed(() => {
   const paramToken = typeof route.params.token === 'string' ? route.params.token.trim() : ''
@@ -214,7 +216,12 @@ const loginRedirectTo = computed(() => `/login?redirect=${redirectTarget.value}`
 const registerRedirectTo = computed(() => `/register?redirect=${redirectTarget.value}`)
 
 async function loadPreview(): Promise<void> {
-  if (!token.value) {
+  const targetToken = token.value
+  const reqSeq = ++previewRequestSeq
+  preview.value = null
+  previewToken.value = ''
+  acceptError.value = ''
+  if (!targetToken) {
     loading.value = false
     loadError.value = t('teams.invitePage.missingToken')
     return
@@ -222,20 +229,27 @@ async function loadPreview(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    preview.value = await teamsAPI.getInvitationPreview(token.value)
+    const result = await teamsAPI.getInvitationPreview(targetToken)
+    if (reqSeq !== previewRequestSeq || token.value !== targetToken) return
+    preview.value = result
+    previewToken.value = targetToken
   } catch (err) {
+    if (reqSeq !== previewRequestSeq || token.value !== targetToken) return
     loadError.value = extractTeamErrorMessage(err, t('teams.invitePage.loadFailed'))
   } finally {
-    loading.value = false
+    if (reqSeq === previewRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
 async function handleAccept(): Promise<void> {
-  if (!token.value || accepting.value) return
+  const targetToken = token.value
+  if (!targetToken || accepting.value || !preview.value || previewToken.value !== targetToken) return
   accepting.value = true
   acceptError.value = ''
   try {
-    const member = await teamsAPI.acceptInvitationByToken(token.value)
+    const member = await teamsAPI.acceptInvitationByToken(targetToken)
     appStore.showSuccess(t('teams.invitePage.joinedSuccess'))
     teamsStore.setActiveTeamId(member.team_id)
     await teamsStore.fetchMyTeams(true).catch(() => {})
@@ -249,7 +263,11 @@ async function handleAccept(): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void loadPreview()
-})
+watch(
+  token,
+  () => {
+    void loadPreview()
+  },
+  { immediate: true },
+)
 </script>

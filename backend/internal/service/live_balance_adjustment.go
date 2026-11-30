@@ -281,19 +281,20 @@ func syncCommittedTeamLiveBalanceAdjustment(cache *BillingCacheService, teamID i
 	if cache == nil || teamID <= 0 || delta == 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
 		return
 	}
+	if cache.mergeSettlementEnabled() && delta < 0 {
+		syncCommittedLiveBalanceAdjustmentWith(
+			func(ctx context.Context) error {
+				return cache.DeductTeamBalanceCache(ctx, teamID, -delta)
+			},
+			teamID,
+			eventID,
+			delta,
+		)
+		return
+	}
 	syncCommittedLiveBalanceAdjustmentWith(
 		func(ctx context.Context) error {
-			_ = cache.InvalidateTeamBalance(ctx, teamID)
-			if teamWallet, ok := cache.cache.(TeamLiveBalanceWallet); ok && cache.cache != nil {
-				res, err := teamWallet.AdjustTeamLiveBalance(ctx, teamID, eventID, delta)
-				if err != nil {
-					return err
-				}
-				if res.Outcome == LiveBalanceOutcomeConflict {
-					_ = teamWallet.InvalidateTeamLiveBalance(ctx, teamID)
-				}
-			}
-			return nil
+			return cache.InvalidateTeamBalance(ctx, teamID)
 		},
 		teamID,
 		eventID,

@@ -25,11 +25,11 @@ func TestPrepareBalancePreauthorizationCreatesPreparedRecord(t *testing.T) {
 	expiresAt := time.Now().UTC().Add(time.Hour)
 	updatedAt := time.Now().UTC()
 	mock.ExpectQuery(prepareBalancePreauthorizationSQL).
-		WithArgs("request-1", int64(7), "auth-fingerprint", int64(42), 0.12345679, int16(0), expiresAt, int16(0), int16(1)).
+		WithArgs("request-1", int64(7), "auth-fingerprint", int64(42), sql.NullInt64{}, 0.12345679, int16(0), expiresAt, int16(0), int16(1)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"request_id", "api_key_id", "user_id", "request_fingerprint", "authorization_fingerprint",
+			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
 			"hold_usd", "amount_usd", "status", "expires_at", "updated_at",
-		}).AddRow("request-1", 7, 42, "", "auth-fingerprint", "0.12345679", "0", 0, expiresAt, updatedAt))
+		}).AddRow("request-1", 7, 42, nil, "", "auth-fingerprint", "0.12345679", "0", 0, expiresAt, updatedAt))
 
 	repo := &usageBillingRepository{db: db}
 	record, err := repo.PrepareBalancePreauthorization(context.Background(), &service.BalancePreauthorizationCommand{
@@ -56,11 +56,11 @@ func TestPrepareBalancePreauthorizationReturnsExistingFinalState(t *testing.T) {
 	expiresAt := time.Now().UTC().Add(time.Hour)
 	updatedAt := time.Now().UTC()
 	mock.ExpectQuery(prepareBalancePreauthorizationSQL).
-		WithArgs("request-2", int64(8), "same", int64(43), 0.25, int16(0), expiresAt, int16(0), int16(1)).
+		WithArgs("request-2", int64(8), "same", int64(43), sql.NullInt64{}, 0.25, int16(0), expiresAt, int16(0), int16(1)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"request_id", "api_key_id", "user_id", "request_fingerprint", "authorization_fingerprint",
+			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
 			"hold_usd", "amount_usd", "status", "expires_at", "updated_at",
-		}).AddRow("request-2", 8, 43, "", "same", "0.25", "0", service.BalanceSettlementRefunded, expiresAt, updatedAt))
+		}).AddRow("request-2", 8, 43, nil, "", "same", "0.25", "0", service.BalanceSettlementRefunded, expiresAt, updatedAt))
 
 	repo := &usageBillingRepository{db: db}
 	record, err := repo.PrepareBalancePreauthorization(context.Background(), &service.BalancePreauthorizationCommand{
@@ -84,11 +84,11 @@ func TestPrepareBalancePreauthorizationAllowsZeroPricedHold(t *testing.T) {
 	expiresAt := time.Now().UTC().Add(time.Hour)
 	updatedAt := time.Now().UTC()
 	mock.ExpectQuery(prepareBalancePreauthorizationSQL).
-		WithArgs("request-free", int64(10), "free-fingerprint", int64(45), 0.0, int16(0), expiresAt, int16(0), int16(1)).
+		WithArgs("request-free", int64(10), "free-fingerprint", int64(45), sql.NullInt64{}, 0.0, int16(0), expiresAt, int16(0), int16(1)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"request_id", "api_key_id", "user_id", "request_fingerprint", "authorization_fingerprint",
+			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
 			"hold_usd", "amount_usd", "status", "expires_at", "updated_at",
-		}).AddRow("request-free", 10, 45, "", "free-fingerprint", "0", "0", 0, expiresAt, updatedAt))
+		}).AddRow("request-free", 10, 45, nil, "", "free-fingerprint", "0", "0", 0, expiresAt, updatedAt))
 
 	repo := &usageBillingRepository{db: db}
 	record, err := repo.PrepareBalancePreauthorization(context.Background(), &service.BalancePreauthorizationCommand{
@@ -111,7 +111,7 @@ func TestPrepareBalancePreauthorizationRejectsConflictOrAlreadyBilledRequest(t *
 
 	expiresAt := time.Now().UTC().Add(time.Hour)
 	mock.ExpectQuery(prepareBalancePreauthorizationSQL).
-		WithArgs("request-3", int64(9), "different", int64(44), 0.5, int16(0), expiresAt, int16(0), int16(1)).
+		WithArgs("request-3", int64(9), "different", int64(44), sql.NullInt64{}, 0.5, int16(0), expiresAt, int16(0), int16(1)).
 		WillReturnError(sql.ErrNoRows)
 
 	repo := &usageBillingRepository{db: db}

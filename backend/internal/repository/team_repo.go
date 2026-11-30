@@ -428,21 +428,13 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 	}
 
 	var dailyLimitArg any
-	if input.ClearDailyLimit {
-		dailyLimitArg = nil
-	} else if input.DailyLimitUSD != nil {
+	if input.DailyLimitUSD != nil {
 		dailyLimitArg = teamTrunc8(*input.DailyLimitUSD).StringFixed(8)
-	} else if existing.DailyLimitUSD != nil {
-		dailyLimitArg = decimal.NewFromFloat(*existing.DailyLimitUSD).Truncate(8).StringFixed(8)
 	}
 
 	var monthlyLimitArg any
-	if input.ClearMonthlyLimit {
-		monthlyLimitArg = nil
-	} else if input.MonthlyLimitUSD != nil {
+	if input.MonthlyLimitUSD != nil {
 		monthlyLimitArg = teamTrunc8(*input.MonthlyLimitUSD).StringFixed(8)
-	} else if existing.MonthlyLimitUSD != nil {
-		monthlyLimitArg = decimal.NewFromFloat(*existing.MonthlyLimitUSD).Truncate(8).StringFixed(8)
 	}
 
 	updated, err := scanTeamRow(tx.QueryRowContext(ctx,
@@ -452,14 +444,14 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 		        max_members = $3,
 		        max_api_keys = $4,
 		        allow_member_key_creation = $5,
-		        daily_limit_usd = $6,
-		        monthly_limit_usd = $7,
+		        daily_limit_usd = CASE WHEN $10 THEN NULL WHEN $6::numeric IS NOT NULL THEN $6::numeric ELSE daily_limit_usd END,
+		        monthly_limit_usd = CASE WHEN $11 THEN NULL WHEN $7::numeric IS NOT NULL THEN $7::numeric ELSE monthly_limit_usd END,
 		        status = $8,
 		        updated_at = NOW()
 		  WHERE id = $9 AND deleted_at IS NULL
 		  RETURNING `+teamSelectColumns,
 		name, desc, maxMembers, maxAPIKeys, allowMemberKeys,
-		dailyLimitArg, monthlyLimitArg, status, teamID,
+		dailyLimitArg, monthlyLimitArg, status, teamID, input.ClearDailyLimit, input.ClearMonthlyLimit,
 	))
 	if err != nil {
 		return nil, false, fmt.Errorf("update team row: %w", err)
@@ -469,6 +461,39 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 		return nil, false, fmt.Errorf("commit update team: %w", err)
 	}
 	return updated, statusChanged, nil
+}
+
+func ensureNoUnsettledTeamBillingTx(ctx context.Context, tx *sql.Tx, teamID int64) error {
+	var marker int
+	err := tx.QueryRowContext(ctx,
+		`SELECT 1 FROM billing_balance_settlements
+		  WHERE team_id = $1 AND status IN (0, 1, 2, 3)
+		  LIMIT 1`,
+		teamID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamFrozenBalanceNonZero
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check unsettled team balance settlements: %w", err)
+	}
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM media_billing_jobs j
+		   INNER JOIN api_keys k ON k.id = j.api_key_id
+		  WHERE k.team_id = $1
+		    AND j.status IN ('creating', 'submitted', 'reconciliation', 'ready', 'billed')
+		  LIMIT 1`,
+		teamID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamFrozenBalanceNonZero
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check unsettled team media billing jobs: %w", err)
+	}
+	return nil
 }
 
 func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUserID int64, refID string, txHook service.TeamTxHook) (*service.TeamDissolveResult, error) {
@@ -502,6 +527,9 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 	frozenDec := teamTrunc8(teamParseDecimal(frozenRaw))
 	if !frozenDec.IsZero() {
 		return nil, service.ErrTeamFrozenBalanceNonZero
+	}
+	if err := ensureNoUnsettledTeamBillingTx(ctx, tx, teamID); err != nil {
+		return nil, err
 	}
 
 	balDec := teamTrunc8(teamParseDecimal(balRaw))
@@ -941,6 +969,7 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 func (r *teamRepository) ListWalletLedger(
 	ctx context.Context,
 	teamID int64,
+	viewerUserID *int64,
 	params pagination.PaginationParams,
 ) ([]service.TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
 	page, pageSize := normalizeTeamPagination(params)
@@ -1063,11 +1092,11 @@ func (r *teamRepository) UpdateMemberAtomic(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var teamIDLocked int64
+	var maxMembers int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT max_members FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		teamID,
-	).Scan(&teamIDLocked); err != nil {
+	).Scan(&maxMembers); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, service.ErrTeamNotFound
 		}
@@ -1136,10 +1165,22 @@ func (r *teamRepository) UpdateMemberAtomic(
 		if target.Status == service.TeamMemberStatusActive && newStatus != service.TeamMemberStatusActive {
 			deactivated = true
 		}
+		if target.Status != service.TeamMemberStatusActive && newStatus == service.TeamMemberStatusActive {
+			var activeMembers int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM team_members WHERE team_id = $1 AND status = $2 AND deleted_at IS NULL`,
+				teamID, service.TeamMemberStatusActive,
+			).Scan(&activeMembers); err != nil {
+				return nil, false, fmt.Errorf("count active members on reactivate: %w", err)
+			}
+			if activeMembers >= maxMembers {
+				return nil, false, service.ErrTeamMemberLimitReached
+			}
+		}
 	}
-	newQuotaLimitStr := decimal.NewFromFloat(curQuotaLimit).Truncate(8).StringFixed(8)
+	var newQuotaLimitArg any
 	if input.QuotaLimit != nil {
-		newQuotaLimitStr = teamTrunc8(*input.QuotaLimit).StringFixed(8)
+		newQuotaLimitArg = teamTrunc8(*input.QuotaLimit).StringFixed(8)
 	}
 
 	var updatedQuotaLimit, updatedQuotaUsed float64
@@ -1147,11 +1188,11 @@ func (r *teamRepository) UpdateMemberAtomic(
 		`UPDATE team_members
 		    SET role = $1,
 		        status = $2,
-		        quota_limit = $3,
+		        quota_limit = COALESCE($3::numeric, quota_limit),
 		        updated_at = NOW()
 		  WHERE id = $4 AND deleted_at IS NULL
 		  RETURNING role, status, quota_limit::double precision, quota_used::double precision, updated_at`,
-		newRole, newStatus, newQuotaLimitStr, target.ID,
+		newRole, newStatus, newQuotaLimitArg, target.ID,
 	).Scan(&target.Role, &target.Status, &updatedQuotaLimit, &updatedQuotaUsed, &target.UpdatedAt); err != nil {
 		return nil, false, fmt.Errorf("update team member row: %w", err)
 	}
@@ -1609,7 +1650,7 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 	}
 
 	var inv service.TeamInvitation
-	var inviteeUID sql.NullInt64
+	var inviterUID, inviteeUID sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO team_invitations (
 			team_id, inviter_user_id, invitee_user_id, invitee_email,
@@ -1621,11 +1662,14 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 		input.InviteType, input.Role, input.TokenHash, input.TokenPrefix,
 		input.MaxUses, service.TeamInviteStatusPending, input.ExpiresAt,
 	).Scan(
-		&inv.ID, &inv.TeamID, &inv.InviterUserID, &inviteeUID, &inv.InviteeEmail,
+		&inv.ID, &inv.TeamID, &inviterUID, &inviteeUID, &inv.InviteeEmail,
 		&inv.InviteType, &inv.Role, &inv.TokenPrefix, &inv.MaxUses, &inv.UsedCount,
 		&inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.UpdatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("insert team invitation: %w", err)
+	}
+	if inviterUID.Valid {
+		inv.InviterUserID = inviterUID.Int64
 	}
 	if inviteeUID.Valid {
 		v := inviteeUID.Int64
@@ -1676,15 +1720,18 @@ func (r *teamRepository) ListTeamInvitations(
 	items := make([]service.TeamInvitation, 0)
 	for rows.Next() {
 		var inv service.TeamInvitation
-		var inviteeUID, acceptedBy sql.NullInt64
+		var inviterUID, inviteeUID, acceptedBy sql.NullInt64
 		var acceptedAt sql.NullTime
 		if err := rows.Scan(
-			&inv.ID, &inv.TeamID, &inv.TeamName, &inv.InviterUserID, &inv.InviterName,
+			&inv.ID, &inv.TeamID, &inv.TeamName, &inviterUID, &inv.InviterName,
 			&inviteeUID, &inv.InviteeEmail, &inv.InviteType, &inv.Role, &inv.TokenPrefix,
 			&inv.MaxUses, &inv.UsedCount, &inv.Status, &inv.ExpiresAt, &acceptedBy, &acceptedAt,
 			&inv.CreatedAt, &inv.UpdatedAt,
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan team invitation: %w", err)
+		}
+		if inviterUID.Valid {
+			inv.InviterUserID = inviterUID.Int64
 		}
 		if inviteeUID.Valid {
 			v := inviteeUID.Int64
@@ -1808,13 +1855,16 @@ func (r *teamRepository) ListMyInvitations(ctx context.Context, userID int64, us
 	items := make([]service.TeamInvitation, 0)
 	for rows.Next() {
 		var inv service.TeamInvitation
-		var inviteeUID sql.NullInt64
+		var inviterUID, inviteeUID sql.NullInt64
 		if err := rows.Scan(
-			&inv.ID, &inv.TeamID, &inv.TeamName, &inv.InviterUserID, &inv.InviterName,
+			&inv.ID, &inv.TeamID, &inv.TeamName, &inviterUID, &inv.InviterName,
 			&inviteeUID, &inv.InviteeEmail, &inv.InviteType, &inv.Role, &inv.TokenPrefix,
 			&inv.MaxUses, &inv.UsedCount, &inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan my invitation: %w", err)
+		}
+		if inviterUID.Valid {
+			inv.InviterUserID = inviterUID.Int64
 		}
 		if inviteeUID.Valid {
 			v := inviteeUID.Int64
@@ -1923,14 +1973,14 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 }
 
 func (r *teamRepository) AcceptInvitationByTokenHashAtomic(ctx context.Context, tokenHash string, userID int64) (*service.TeamMember, error) {
-	return r.acceptInvitationAtomic(ctx, `WHERE token_hash = $1`, tokenHash, userID)
+	return r.acceptInvitationAtomic(ctx, `WHERE token_hash = $1`, tokenHash, userID, false)
 }
 
 func (r *teamRepository) AcceptInvitationByIDAtomic(ctx context.Context, inviteID, userID int64) (*service.TeamMember, error) {
-	return r.acceptInvitationAtomic(ctx, `WHERE id = $1`, inviteID, userID)
+	return r.acceptInvitationAtomic(ctx, `WHERE id = $1`, inviteID, userID, true)
 }
 
-func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause string, arg any, userID int64) (*service.TeamMember, error) {
+func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause string, arg any, userID int64, directOnly bool) (*service.TeamMember, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("team repository unavailable")
 	}
@@ -1940,25 +1990,20 @@ func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var invID, teamID, inviterID int64
-	var inviteeUID sql.NullInt64
-	var inviteeEmail, inviteType, role, invStatus string
-	var maxUses, usedCount int
-	var expiresAt time.Time
-	query := `SELECT id, team_id, inviter_user_id, invitee_user_id, invitee_email,
-	                 invite_type, role, max_uses, used_count, status, expires_at
-	            FROM team_invitations ` + whereClause + ` FOR UPDATE`
-	if err := tx.QueryRowContext(ctx, query, arg).Scan(
-		&invID, &teamID, &inviterID, &inviteeUID, &inviteeEmail,
-		&inviteType, &role, &maxUses, &usedCount, &invStatus, &expiresAt,
-	); err != nil {
+	// Look up team_id first without locking so we acquire teams -> team_invitations
+	// in the global lock order and avoid deadlocks with concurrent team mutations.
+	var teamID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT team_id FROM team_invitations `+whereClause,
+		arg,
+	).Scan(&teamID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrTeamInvitationNotFound
 		}
-		return nil, fmt.Errorf("lock invitation for accept: %w", err)
+		return nil, fmt.Errorf("lookup invitation team for accept: %w", err)
 	}
 
-	// Lock team -> member check -> user to match global lock ordering.
+	// Lock team -> invitation -> member check -> user to match global lock ordering.
 	team, err := scanTeamRow(tx.QueryRowContext(ctx,
 		`SELECT `+teamSelectColumns+` FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		teamID,
@@ -1971,6 +2016,30 @@ func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause
 	}
 	if team.Status != service.TeamStatusActive {
 		return nil, service.ErrTeamDisabled
+	}
+
+	var invID, lockedTeamID int64
+	var inviterUID, inviteeUID sql.NullInt64
+	var inviteeEmail, inviteType, role, invStatus string
+	var maxUses, usedCount int
+	var expiresAt time.Time
+	query := `SELECT id, team_id, inviter_user_id, invitee_user_id, invitee_email,
+	                 invite_type, role, max_uses, used_count, status, expires_at
+	            FROM team_invitations ` + whereClause + ` FOR UPDATE`
+	if err := tx.QueryRowContext(ctx, query, arg).Scan(
+		&invID, &lockedTeamID, &inviterUID, &inviteeUID, &inviteeEmail,
+		&inviteType, &role, &maxUses, &usedCount, &invStatus, &expiresAt,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrTeamInvitationNotFound
+		}
+		return nil, fmt.Errorf("lock invitation for accept: %w", err)
+	}
+	if lockedTeamID != team.ID {
+		return nil, service.ErrTeamInvitationNotFound
+	}
+	if directOnly && inviteType != service.TeamInviteTypeDirect {
+		return nil, service.ErrTeamInvitationInvalid
 	}
 
 	if invStatus != service.TeamInviteStatusPending || usedCount >= maxUses || !expiresAt.After(time.Now()) {
@@ -2039,7 +2108,7 @@ func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause
 		`INSERT INTO team_members (team_id, user_id, role, status, quota_limit, quota_used, invited_by)
 		 VALUES ($1, $2, $3, $4, 0, 0, $5)
 		 RETURNING id, team_id, user_id, role, status, quota_limit::double precision, quota_used::double precision, invited_by, joined_at, created_at, updated_at`,
-		teamID, userID, role, service.TeamMemberStatusActive, inviterID,
+		teamID, userID, role, service.TeamMemberStatusActive, inviterUID,
 	).Scan(
 		&member.ID, &member.TeamID, &member.UserID, &member.Role, &member.Status,
 		&quotaLimit, &quotaUsed, &invitedByOut, &member.JoinedAt, &member.CreatedAt, &member.UpdatedAt,

@@ -455,12 +455,14 @@ func ProvideUsageHandler(
 func ProvideTeamHandler(
 	teamService *service.TeamService,
 	usageService *service.UsageService,
+	subsiteService *service.SubsiteService,
 	verificationService *service.APIKeyVerificationService,
 	totpService *service.TotpService,
 	userService *service.UserService,
 ) *TeamHandler {
 	h := NewTeamHandler(teamService)
 	h.SetUsageService(usageService)
+	h.SetSubsiteService(subsiteService)
 	h.SetSecurityDependencies(verificationService, totpService, userService)
 	return h
 }

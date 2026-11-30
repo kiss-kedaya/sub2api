@@ -165,6 +165,7 @@ type BatchImageJob struct {
 type CreateBatchImageJobParams struct {
 	BatchID           string
 	UserID            int64
+	TeamID            *int64
 	APIKeyID          *int64
 	AccountID         *int64
 	Provider          string

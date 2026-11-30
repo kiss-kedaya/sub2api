@@ -470,11 +470,17 @@ const paymentStore = usePaymentStore()
 const subscriptionStore = useSubscriptionStore()
 const appStore = useAppStore()
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
-const showTeamBillingNote = computed(() => teamsEnabled.value && (teamsStore?.myTeams.length ?? 0) > 0)
-const teamBillingTarget = computed(() => {
-  const active = teamsStore?.activeTeam ?? teamsStore?.myTeams[0]
-  return active ? `/teams/${active.id}?tab=billing` : '/teams'
+const isBillingEligibleTeam = (team: { my_role?: string } | null | undefined): boolean =>
+  team?.my_role === 'owner' || team?.my_role === 'admin'
+const billingEligibleTeam = computed(() => {
+  const active = teamsStore?.activeTeam
+  if (isBillingEligibleTeam(active)) return active!
+  return teamsStore?.myTeams.find((team) => isBillingEligibleTeam(team)) ?? null
 })
+const showTeamBillingNote = computed(() => teamsEnabled.value && billingEligibleTeam.value !== null)
+const teamBillingTarget = computed(() =>
+  billingEligibleTeam.value ? `/teams/${billingEligibleTeam.value.id}?tab=billing` : '/teams'
+)
 // 密钥轮换门禁：未完成整改时充值中心与订阅购买整体替换为整改卡片。
 const { required: keyRotationRequired, status: keyRotationStatus } = useKeyRotationGate()
 const riskAckActive = computed(

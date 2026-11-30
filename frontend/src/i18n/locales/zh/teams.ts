@@ -240,6 +240,7 @@ export default {
     updated: '团队密钥已更新',
     saveFailed: '保存团队密钥失败',
     useAction: '使用密钥',
+    useUnavailableHint: '完整密钥仅在创建或轮换当次可用，如需再次使用配置向导请先轮换密钥',
     regenerateAction: '轮换密钥',
     regenerateTitle: '轮换团队 API 密钥',
     regenerateHint: '轮换「{name}」将立即使旧密钥失效并生成新密钥。',

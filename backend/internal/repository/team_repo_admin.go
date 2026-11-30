@@ -300,21 +300,13 @@ func (r *teamRepository) AdminUpdateTeamAtomic(ctx context.Context, teamID int64
 	}
 
 	var dailyLimitArg any
-	if input.ClearDailyLimit {
-		dailyLimitArg = nil
-	} else if input.DailyLimitUSD != nil {
+	if input.DailyLimitUSD != nil {
 		dailyLimitArg = teamTrunc8(*input.DailyLimitUSD).StringFixed(8)
-	} else if existing.DailyLimitUSD != nil {
-		dailyLimitArg = decimal.NewFromFloat(*existing.DailyLimitUSD).Truncate(8).StringFixed(8)
 	}
 
 	var monthlyLimitArg any
-	if input.ClearMonthlyLimit {
-		monthlyLimitArg = nil
-	} else if input.MonthlyLimitUSD != nil {
+	if input.MonthlyLimitUSD != nil {
 		monthlyLimitArg = teamTrunc8(*input.MonthlyLimitUSD).StringFixed(8)
-	} else if existing.MonthlyLimitUSD != nil {
-		monthlyLimitArg = decimal.NewFromFloat(*existing.MonthlyLimitUSD).Truncate(8).StringFixed(8)
 	}
 
 	updated, err := scanTeamRow(tx.QueryRowContext(ctx,
@@ -324,14 +316,14 @@ func (r *teamRepository) AdminUpdateTeamAtomic(ctx context.Context, teamID int64
 		        max_members = $3,
 		        max_api_keys = $4,
 		        allow_member_key_creation = $5,
-		        daily_limit_usd = $6,
-		        monthly_limit_usd = $7,
+		        daily_limit_usd = CASE WHEN $10 THEN NULL WHEN $6::numeric IS NOT NULL THEN $6::numeric ELSE daily_limit_usd END,
+		        monthly_limit_usd = CASE WHEN $11 THEN NULL WHEN $7::numeric IS NOT NULL THEN $7::numeric ELSE monthly_limit_usd END,
 		        status = $8,
 		        updated_at = NOW()
 		  WHERE id = $9 AND deleted_at IS NULL
 		  RETURNING `+teamSelectColumns,
 		name, desc, maxMembers, maxAPIKeys, allowMemberKeys,
-		dailyLimitArg, monthlyLimitArg, status, teamID,
+		dailyLimitArg, monthlyLimitArg, status, teamID, input.ClearDailyLimit, input.ClearMonthlyLimit,
 	))
 	if err != nil {
 		return nil, false, fmt.Errorf("admin update team row: %w", err)
@@ -416,7 +408,7 @@ func (r *teamRepository) AdminAdjustTeamBalanceAtomic(
 	if existing, existingAmt, err := r.findExistingLedgerByRefTx(ctx, tx, teamID, refID); err != nil {
 		return nil, fmt.Errorf("check admin adjust ref_id: %w", err)
 	} else if existing != nil {
-		if existing.Action != service.TeamWalletActionAdminAdjust || !existingAmt.Equal(delta) {
+		if existing.Action != service.TeamWalletActionAdminAdjust || existing.ActorUserID != adminUserID || !existingAmt.Equal(delta) {
 			return nil, service.ErrTeamRefIDConflict
 		}
 		return &service.TeamWalletTransferResult{
@@ -568,6 +560,9 @@ func (r *teamRepository) AdminDissolveTeamAtomic(
 	frozenDec := teamTrunc8(teamParseDecimal(frozenRaw))
 	if !frozenDec.IsZero() {
 		return nil, service.ErrTeamFrozenBalanceNonZero
+	}
+	if err := ensureNoUnsettledTeamBillingTx(ctx, tx, teamID); err != nil {
+		return nil, err
 	}
 
 	balDec := teamTrunc8(teamParseDecimal(balRaw))

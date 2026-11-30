@@ -16,6 +16,14 @@ type TeamBalanceCache interface {
 	InvalidateTeamBalance(ctx context.Context, teamID int64) error
 }
 
+// TeamBalanceGenerationCache extends TeamBalanceCache with a monotonic generation
+// token so delayed read-through cache fills cannot resurrect a stale pre-invalidation balance.
+type TeamBalanceGenerationCache interface {
+	GetTeamBalanceGeneration(ctx context.Context, teamID int64) (int64, error)
+	BumpTeamBalanceGeneration(ctx context.Context, teamID int64) error
+	SetTeamBalanceIfAbsentAtGeneration(ctx context.Context, teamID int64, balance float64, expectedGen int64) error
+}
+
 // TeamInflightBalanceReservationCache reserves, releases, and renews in-flight balance holds keyed by team ID.
 type TeamInflightBalanceReservationCache interface {
 	ReserveTeamInflightBalance(ctx context.Context, teamID int64, requestID string, amount, availableBalance float64, ttl time.Duration) (allowed bool, currentInflight float64, err error)

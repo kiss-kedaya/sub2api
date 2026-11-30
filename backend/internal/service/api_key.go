@@ -44,7 +44,7 @@ type APIKey struct {
 	// KeyHash 是落库的 sha256 摘要，鉴权只按它查询；从库里读出来一定带值。
 	KeyHash string
 	// KeyPrefix 是落库的展示前缀（前 8 位），供列表/日志/脱敏展示使用。
-	KeyPrefix string
+	KeyPrefix  string
 	Name       string
 	GroupID    *int64
 	TeamID     *int64

@@ -422,8 +422,47 @@ describe('TeamsView (Admin)', () => {
     expect(mockStepUpRun).toHaveBeenCalledTimes(1)
     expect(mockAdminAdjustBalance).toHaveBeenCalledWith(
       12,
-      expect.objectContaining({ amount: 50 }),
+      expect.objectContaining({
+        amount: 50,
+        ref_id: expect.stringMatching(/^adm-adj-12-/),
+      }),
     )
+    expect(mockShowSuccess).toHaveBeenCalledWith('admin.teams.messages.balanceAdjusted')
+  })
+
+  it('reuses the same client ref_id across balance adjustment retries', async () => {
+    mockAdminAdjustBalance
+      .mockRejectedValueOnce(new Error('network lost'))
+      .mockResolvedValueOnce({ ledger: null, team_balance: 300, user_balance: 0 } satisfies TeamWalletTransferResult)
+
+    const wrapper = mount(AdminTeamsView, {
+      global: { stubs: adminStubs },
+    })
+    await flushPromises()
+
+    const adjustBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('admin.teams.actions.adjustBalance'))
+    await adjustBtn!.trigger('click')
+
+    const balanceDialog = wrapper.find('[data-title="admin.teams.balanceDialog.title"]')
+    await balanceDialog.find('input[type="number"]').setValue('25')
+    const submitBtn = balanceDialog
+      .findAll('button')
+      .find((btn) => btn.text().includes('admin.teams.balanceDialog.submit'))
+
+    await submitBtn!.trigger('click')
+    await flushPromises()
+    expect(mockShowError).toHaveBeenCalled()
+
+    await submitBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mockAdminAdjustBalance).toHaveBeenCalledTimes(2)
+    const firstRefId = mockAdminAdjustBalance.mock.calls[0][1].ref_id
+    const secondRefId = mockAdminAdjustBalance.mock.calls[1][1].ref_id
+    expect(firstRefId).toBeTruthy()
+    expect(secondRefId).toBe(firstRefId)
     expect(mockShowSuccess).toHaveBeenCalledWith('admin.teams.messages.balanceAdjusted')
   })
 

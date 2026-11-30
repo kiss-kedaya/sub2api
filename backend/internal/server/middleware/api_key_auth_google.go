@@ -152,6 +152,9 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				return
 			}
 			ctx := context.WithValue(c.Request.Context(), ctxkey.TeamID, *apiKey.TeamID)
+			if apiKey.Team != nil && apiKey.Team.SubsiteID != nil && *apiKey.Team.SubsiteID > 0 {
+				ctx = context.WithValue(ctx, ctxkey.TeamSubsiteID, *apiKey.Team.SubsiteID)
+			}
 			c.Request = c.Request.WithContext(ctx)
 			c.Set(string(ContextKeyTeamID), *apiKey.TeamID)
 		}

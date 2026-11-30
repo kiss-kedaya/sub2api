@@ -203,6 +203,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
 			ctx = context.WithValue(ctx, ctxkey.TeamID, *apiKey.TeamID)
+			if apiKey.Team != nil && apiKey.Team.SubsiteID != nil && *apiKey.Team.SubsiteID > 0 {
+				ctx = context.WithValue(ctx, ctxkey.TeamSubsiteID, *apiKey.Team.SubsiteID)
+			}
 			c.Set(string(ContextKeyTeamID), *apiKey.TeamID)
 		}
 		c.Request = c.Request.WithContext(ctx)

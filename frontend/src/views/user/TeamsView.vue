@@ -64,12 +64,12 @@
 
       <!-- Load Failure Retry Banner -->
       <UAlert
-        v-else-if="loadError && myTeams.length === 0 && pendingInvitations.length === 0"
+        v-else-if="teamsLoadError && myTeams.length === 0 && pendingInvitations.length === 0"
         color="error"
         variant="subtle"
         icon="i-lucide-circle-alert"
         :title="t('teams.states.loadFailed')"
-        :description="loadError"
+        :description="teamsLoadError"
         data-testid="teams-error-alert"
       >
         <template #actions>
@@ -85,6 +85,48 @@
       </UAlert>
 
       <template v-else>
+        <UAlert
+          v-if="teamsLoadError"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          :title="t('teams.states.loadFailed')"
+          :description="teamsLoadError"
+          data-testid="teams-error-alert"
+        >
+          <template #actions>
+            <UButton
+              color="error"
+              variant="soft"
+              size="sm"
+              :label="t('common.tryAgain')"
+              data-testid="teams-retry-btn"
+              @click="loadAll(true)"
+            />
+          </template>
+        </UAlert>
+
+        <UAlert
+          v-if="invitesLoadError"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          :title="t('teams.invitations.loadFailed')"
+          :description="invitesLoadError"
+          data-testid="teams-invitations-error-alert"
+        >
+          <template #actions>
+            <UButton
+              color="error"
+              variant="soft"
+              size="sm"
+              :label="t('common.tryAgain')"
+              data-testid="teams-invitations-retry-btn"
+              @click="retryInvitations"
+            />
+          </template>
+        </UAlert>
+
         <!-- Pending Direct Invitations Inbox -->
         <section
           v-if="pendingInvitations.length > 0"
@@ -289,7 +331,7 @@
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('teams.fields.maxMembers')">
             <UInput
-              v-model="createForm.max_members"
+              v-model.number="createForm.max_members"
               type="number"
               min="1"
               max="10000"
@@ -300,7 +342,7 @@
           </UFormField>
           <UFormField :label="t('teams.fields.maxApiKeys')">
             <UInput
-              v-model="createForm.max_api_keys"
+              v-model.number="createForm.max_api_keys"
               type="number"
               min="1"
               max="10000"
@@ -314,7 +356,7 @@
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('teams.fields.dailyLimitUsd')" :hint="t('common.optional')">
             <UInput
-              v-model="createForm.daily_limit_usd"
+              v-model.number="createForm.daily_limit_usd"
               type="number"
               min="0"
               step="any"
@@ -329,7 +371,7 @@
           </UFormField>
           <UFormField :label="t('teams.fields.monthlyLimitUsd')" :hint="t('common.optional')">
             <UInput
-              v-model="createForm.monthly_limit_usd"
+              v-model.number="createForm.monthly_limit_usd"
               type="number"
               min="0"
               step="any"
@@ -400,7 +442,8 @@ const teamsStore = useTeamsStore()
 
 const loading = ref(false)
 const loaded = ref(false)
-const loadError = ref('')
+const teamsLoadError = ref('')
+const invitesLoadError = ref('')
 
 const inviteBusyId = ref<number | null>(null)
 const inviteBusyAction = ref<'accept' | 'decline' | null>(null)
@@ -408,7 +451,15 @@ const inviteBusyAction = ref<'accept' | 'decline' | null>(null)
 const createDialogOpen = ref(false)
 const creating = ref(false)
 const createAttempted = ref(false)
-const createForm = reactive({
+const createForm = reactive<{
+  name: string
+  description: string
+  max_members: string | number
+  max_api_keys: string | number
+  daily_limit_usd: string | number
+  monthly_limit_usd: string | number
+  allow_member_key_creation: boolean
+}>({
   name: '',
   description: '',
   max_members: '20',
@@ -431,17 +482,32 @@ const createNameError = computed(() => {
 
 async function loadAll(force = false): Promise<void> {
   loading.value = true
-  loadError.value = ''
+  teamsLoadError.value = ''
+  invitesLoadError.value = ''
   try {
-    await Promise.all([
+    const [teamsRes, invitesRes] = await Promise.allSettled([
       teamsStore.fetchMyTeams(force),
       teamsStore.fetchMyInvitations(),
     ])
-    loaded.value = true
-  } catch (err) {
-    loadError.value = extractTeamErrorMessage(err, t('teams.states.loadFailed'))
+    if (teamsRes.status === 'rejected') {
+      teamsLoadError.value = extractTeamErrorMessage(teamsRes.reason, t('teams.states.loadFailed'))
+    } else {
+      loaded.value = true
+    }
+    if (invitesRes.status === 'rejected') {
+      invitesLoadError.value = extractTeamErrorMessage(invitesRes.reason, t('teams.invitations.loadFailed'))
+    }
   } finally {
     loading.value = false
+  }
+}
+
+async function retryInvitations(): Promise<void> {
+  invitesLoadError.value = ''
+  try {
+    await teamsStore.fetchMyInvitations()
+  } catch (err) {
+    invitesLoadError.value = extractTeamErrorMessage(err, t('teams.invitations.loadFailed'))
   }
 }
 
@@ -462,14 +528,14 @@ function closeCreateDialog(): void {
   createDialogOpen.value = false
 }
 
-function parsePositiveInt(raw: string): number | undefined {
+function parsePositiveInt(raw: string | number): number | undefined {
   const trimmed = String(raw ?? '').trim()
   if (!trimmed) return undefined
   const num = Number.parseInt(trimmed, 10)
   return Number.isFinite(num) && num > 0 ? num : undefined
 }
 
-function parseOptionalNonNegativeFloat(raw: string): number | undefined {
+function parseOptionalNonNegativeFloat(raw: string | number): number | undefined {
   const trimmed = String(raw ?? '').trim()
   if (!trimmed) return undefined
   const num = Number.parseFloat(trimmed)
@@ -496,7 +562,11 @@ async function handleCreateTeam(): Promise<void> {
     createDialogOpen.value = false
     appStore.showSuccess(t('teams.messages.created'))
     teamsStore.setActiveTeamId(created.id)
-    await teamsStore.fetchMyTeams(true)
+    try {
+      await teamsStore.fetchMyTeams(true)
+    } catch (refreshErr) {
+      appStore.showError(extractTeamErrorMessage(refreshErr, t('teams.states.loadFailed')))
+    }
     await router.push(`/teams/${created.id}`)
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.messages.createFailed')))
@@ -513,9 +583,11 @@ async function handleAcceptInvitation(inv: TeamInvitation): Promise<void> {
     const member = await teamsAPI.acceptInvitationById(inv.id)
     appStore.showSuccess(t('teams.invitationsInbox.accepted'))
     teamsStore.setActiveTeamId(member.team_id)
-    await Promise.all([
-      teamsStore.fetchMyTeams(true),
-      teamsStore.fetchMyInvitations(),
+    await Promise.allSettled([
+      teamsStore.fetchMyTeams(true).catch((refreshErr) => {
+        appStore.showError(extractTeamErrorMessage(refreshErr, t('teams.states.loadFailed')))
+      }),
+      teamsStore.fetchMyInvitations().catch(() => {}),
     ])
     await router.push(`/teams/${member.team_id}`)
   } catch (err) {
@@ -532,8 +604,21 @@ async function handleDeclineInvitation(inv: TeamInvitation): Promise<void> {
   inviteBusyAction.value = 'decline'
   try {
     await teamsAPI.declineInvitation(inv.id)
+    if (typeof teamsStore.removeInvitation === 'function') {
+      teamsStore.removeInvitation(inv.id)
+    } else {
+      const idx = teamsStore.pendingInvites.findIndex((item) => item.id === inv.id)
+      if (idx >= 0) teamsStore.pendingInvites.splice(idx, 1)
+    }
     appStore.showSuccess(t('teams.invitationsInbox.declined'))
-    await teamsStore.fetchMyInvitations()
+    try {
+      await teamsStore.fetchMyInvitations()
+      invitesLoadError.value = ''
+    } catch (refreshErr) {
+      const msg = extractTeamErrorMessage(refreshErr, t('teams.invitations.loadFailed'))
+      invitesLoadError.value = msg
+      appStore.showError(msg)
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.invitationsInbox.declineFailed')))
   } finally {

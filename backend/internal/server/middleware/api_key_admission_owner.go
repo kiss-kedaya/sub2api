@@ -97,6 +97,29 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 		if latest.User == nil || !latest.User.IsActive() {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("USER_INACTIVE", "User account is not active"))
 		}
+		if latest.TeamID != nil && *latest.TeamID > 0 {
+			if latest.Team == nil || !latest.Team.IsActive() {
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_DISABLED", "Team is disabled or unavailable"))
+			}
+			if latest.TeamMember == nil || !latest.TeamMember.IsActive() {
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_MEMBER_INACTIVE", "User is not an active member of this team"))
+			}
+			if !teamInt64PtrEqual(latest.Team.SubsiteID, latest.User.SubsiteID) {
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SUBSITE_MISMATCH", "User subsite does not match team subsite"))
+			}
+			if latest.Group != nil && latest.Group.IsSubscriptionType() {
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys"))
+			}
+			if latest.TeamMember.IsQuotaExhausted() {
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted"))
+			}
+			if latest.Team.IsBudgetExhausted() {
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded"))
+			}
+			if latest.Team.Balance <= 0 {
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("INSUFFICIENT_TEAM_BALANCE", "Insufficient team balance"))
+			}
+		}
 		if code, message, ok := validateAPIKeyGroupAvailable(latest); !ok {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden(code, message))
 		}
@@ -140,6 +163,7 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 type apiKeyQueueInitialIdentity struct {
 	keyID              int64
 	userID             int64
+	teamID             *int64
 	groupID            *int64
 	platform           string
 	subscriptionType   string
@@ -157,6 +181,10 @@ func captureAPIKeyQueueIdentity(initial *service.APIKey) apiKeyQueueInitialIdent
 	}
 	identity.keyID = initial.ID
 	identity.userID = initial.UserID
+	if initial.TeamID != nil {
+		teamID := *initial.TeamID
+		identity.teamID = &teamID
+	}
 	identity.routeGroupIDs = append([]int64(nil), initial.CandidateGroupIDs()...)
 	if initial.GroupID != nil {
 		groupID := *initial.GroupID
@@ -182,6 +210,9 @@ func apiKeyQueueCoreIdentityChanged(initial apiKeyQueueInitialIdentity, latest *
 		return true
 	}
 	if initial.userID != 0 && latest.UserID != initial.userID {
+		return true
+	}
+	if !teamInt64PtrEqual(initial.teamID, latest.TeamID) {
 		return true
 	}
 	if (initial.groupID == nil) != (latest.GroupID == nil) {

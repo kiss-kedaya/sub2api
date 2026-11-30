@@ -29,15 +29,17 @@ func (r *usageBillingRepository) LoadLiveTeamBalanceInitializationSnapshot(
 	var balanceText string
 	err := r.db.QueryRowContext(ctx, `
 		SELECT t.balance::text,
+			COALESCE(h.last_event_id, 0),
 			EXISTS (
 				SELECT 1
 				FROM billing_balance_settlements AS pending
 				WHERE pending.team_id = t.id
-					AND pending.status IN (1, 2, 3)
+					AND (pending.status IN (1, 2, 3) OR (pending.status = 0 AND pending.expires_at > NOW()))
 			)
 		FROM teams AS t
+		LEFT JOIN live_team_balance_adjustment_heads AS h ON h.team_id = t.id
 		WHERE t.id = $1 AND t.deleted_at IS NULL
-	`, teamID).Scan(&balanceText, &snapshot.HasUnsettled)
+	`, teamID).Scan(&balanceText, &snapshot.Watermark, &snapshot.HasUnsettled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return snapshot, service.ErrTeamNotFound
 	}
@@ -49,6 +51,5 @@ func (r *usageBillingRepository) LoadLiveTeamBalanceInitializationSnapshot(
 		return snapshot, fmt.Errorf("parse live team balance initialization snapshot: %w", err)
 	}
 	snapshot.Balance, _ = balance.Float64()
-	snapshot.Watermark = 0
 	return snapshot, nil
 }

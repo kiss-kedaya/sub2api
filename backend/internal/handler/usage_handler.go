@@ -118,6 +118,10 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 					response.BadRequest(c, "Invalid user_id")
 					return nil, false
 				}
+				if err := h.teamService.EnsureTeamMember(c.Request.Context(), tid, uid); err != nil {
+					response.ErrorFrom(c, err)
+					return nil, false
+				}
 				filterUserID = uid
 			}
 		}
@@ -327,7 +331,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	}
 
 	if queryInflightOnly(c) {
-		h.writeUserInflightOnly(c, parsed.Filters)
+		h.writeUserInflightOnly(c, parsed.ViewerUserID, parsed.Filters)
 		return
 	}
 
@@ -341,7 +345,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	for i := range records {
 		out = append(out, *dto.UsageLogFromService(&records[i]))
 	}
-	if page == 1 && parsed.Filters.TeamID == nil && (service.QueryIncludesUsageInflight(c.Query("include_inflight")) || parsed.Filters.RequestID != "") {
+	if page == 1 && (service.QueryIncludesUsageInflight(c.Query("include_inflight")) || parsed.Filters.RequestID != "") {
 		finished := make(map[string]struct{}, len(out))
 		for i := range out {
 			if out[i].RequestID != "" {
@@ -1120,7 +1124,7 @@ func queryInflightOnly(c *gin.Context) bool {
 	return err == nil && value
 }
 
-func (h *UsageHandler) writeUserInflightOnly(c *gin.Context, filters usagestats.UsageLogFilters) {
+func (h *UsageHandler) writeUserInflightOnly(c *gin.Context, viewerUserID int64, filters usagestats.UsageLogFilters) {
 	page, pageSize := response.ParsePagination(c)
 	now := time.Now()
 	live := visibleUserUsageInflight(c.Request.Context(), filters, nil)
@@ -1129,7 +1133,10 @@ func (h *UsageHandler) writeUserInflightOnly(c *gin.Context, filters usagestats.
 	for _, row := range pageRows {
 		out = append(out, dto.UsageLogFromInflight(row, now))
 	}
-	h.overlaySubsiteUsageLogs(c.Request.Context(), filters.UserID, out)
+	if viewerUserID <= 0 {
+		viewerUserID = filters.UserID
+	}
+	h.overlaySubsiteUsageLogs(c.Request.Context(), viewerUserID, out)
 	response.Paginated(c, out, int64(total), page, 10)
 }
 

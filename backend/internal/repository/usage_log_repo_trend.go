@@ -401,15 +401,19 @@ func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, 
 				return trend, nil
 			}
 		}
-		return r.getUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
+		return r.getUsageTrendWithTeamFilters(ctx, startTime, endTime, granularity, filters.TeamID, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
 	})
 }
 
 func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []TrendDataPoint, err error) {
+	return r.getUsageTrendWithTeamFilters(ctx, startTime, endTime, granularity, nil, userID, apiKeyID, accountID, groupID, model, modelSource, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2)
+}
+
+func (r *usageLogRepository) getUsageTrendWithTeamFilters(ctx context.Context, startTime, endTime time.Time, granularity string, teamID *int64, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []TrendDataPoint, err error) {
 	// When dimension rollup reads are enabled, a coverage miss must fall back to
 	// the raw query. The legacy hourly aggregate has no watermark/tail contract
 	// and could otherwise return stale data for unsupported filters.
-	if !r.rollupReadEnabled.Load() && wholeUsageTrendBuckets(startTime, endTime, granularity) && shouldUsePreaggregatedTrend(granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2) {
+	if teamID == nil && !r.rollupReadEnabled.Load() && wholeUsageTrendBuckets(startTime, endTime, granularity) && shouldUsePreaggregatedTrend(granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2) {
 		aggregated, aggregatedErr := r.getUsageTrendFromAggregates(ctx, startTime, endTime, granularity)
 		if aggregatedErr == nil && len(aggregated) > 0 {
 			return aggregated, nil
@@ -434,6 +438,10 @@ func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, start
 	`, dateFormat)
 
 	args := []any{startTime, endTime}
+	if teamID != nil && *teamID > 0 {
+		query += fmt.Sprintf(" AND team_id = $%d", len(args)+1)
+		args = append(args, *teamID)
+	}
 	if userID > 0 {
 		query += fmt.Sprintf(" AND user_id = $%d", len(args)+1)
 		args = append(args, userID)
@@ -641,7 +649,7 @@ func (r *usageLogRepository) getModelStatsWithUsageFiltersBySourceResolved(ctx c
 			return stats, nil
 		}
 	}
-	return r.getModelStatsWithFiltersBySourceWithOptions(ctx, startTime, endTime, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
+	return r.getModelStatsWithTeamFilters(ctx, startTime, endTime, filters.TeamID, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
 }
 
 func (r *usageLogRepository) getModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, source string, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []ModelStat, err error) {
@@ -649,6 +657,10 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySource(ctx context.Contex
 }
 
 func (r *usageLogRepository) getModelStatsWithFiltersBySourceWithOptions(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, source string, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool, omitAccountCost bool) (results []ModelStat, err error) {
+	return r.getModelStatsWithTeamFilters(ctx, startTime, endTime, nil, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, source, billingMode, upstreamModelMismatch, nativeCompactionV2, omitAccountCost)
+}
+
+func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, startTime, endTime time.Time, teamID *int64, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, source string, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool, omitAccountCost bool) (results []ModelStat, err error) {
 	actualCostExpr := "COALESCE(SUM(actual_cost), 0) as actual_cost"
 	// 当仅按 account_id 聚合时，实际费用使用账号倍率（total_cost * account_rate_multiplier）。
 	if accountID > 0 && userID == 0 && apiKeyID == 0 {
@@ -677,6 +689,10 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySourceWithOptions(ctx con
 	`, modelExpr, actualCostExpr, accountCostExpr)
 
 	args := []any{startTime, endTime}
+	if teamID != nil && *teamID > 0 {
+		query += fmt.Sprintf(" AND team_id = $%d", len(args)+1)
+		args = append(args, *teamID)
+	}
 	if userID > 0 {
 		query += fmt.Sprintf(" AND user_id = $%d", len(args)+1)
 		args = append(args, userID)
@@ -753,7 +769,7 @@ func (r *usageLogRepository) GetGroupStatsWithUsageFilters(ctx context.Context, 
 				return stats, nil
 			}
 		}
-		return r.getGroupStatsWithFilters(ctx, startTime, endTime, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
+		return r.getGroupStatsWithTeamFilters(ctx, startTime, endTime, filters.TeamID, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
 	})
 }
 
@@ -762,6 +778,10 @@ func (r *usageLogRepository) GetGroupStatsWithUsageFilters(ctx context.Context, 
 // needs from the row, so for user/group/time scopes PostgreSQL can answer it from idx_usage_logs_user_created_dims
 // without a heap fetch per row. Measured on production data: 4.3 s with the expression, 0.14 s without.
 func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool, omitAccountCost bool) (results []usagestats.GroupStat, err error) {
+	return r.getGroupStatsWithTeamFilters(ctx, startTime, endTime, nil, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2, omitAccountCost)
+}
+
+func (r *usageLogRepository) getGroupStatsWithTeamFilters(ctx context.Context, startTime, endTime time.Time, teamID *int64, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool, omitAccountCost bool) (results []usagestats.GroupStat, err error) {
 	accountCostExpr := "COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)), 0) as account_cost"
 	if omitAccountCost {
 		accountCostExpr = "0::double precision as account_cost"
@@ -781,6 +801,10 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 	`
 
 	args := []any{startTime, endTime}
+	if teamID != nil && *teamID > 0 {
+		query += fmt.Sprintf(" AND ul.team_id = $%d", len(args)+1)
+		args = append(args, *teamID)
+	}
 	if userID > 0 {
 		query += fmt.Sprintf(" AND ul.user_id = $%d", len(args)+1)
 		args = append(args, userID)

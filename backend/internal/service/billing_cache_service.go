@@ -97,6 +97,9 @@ type cacheWriteTask struct {
 	balance          float64
 	amount           float64
 	authoritative    bool
+	localTeamBalGen  int64
+	redisTeamBalGen  int64
+	hasRedisTeamGen  bool
 	subscriptionData *subscriptionCacheData
 }
 
@@ -134,6 +137,7 @@ type BillingCacheService struct {
 	stopped            atomic.Bool
 	balanceLoadSF      singleflight.Group
 	teamBalanceLoadSF  singleflight.Group
+	teamBalanceGen     sync.Map
 	rateLimitLoadSF    singleflight.Group
 	subscriptionLoadSF singleflight.Group
 	quotaLoadSF        singleflight.Group
@@ -271,6 +275,8 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 		case cacheWriteSetTeamBalance:
 			if task.authoritative {
 				s.setTeamBalanceCacheAtMost(ctx, task.teamID, task.balance)
+			} else if task.hasRedisTeamGen || task.localTeamBalGen != 0 {
+				s.setTeamBalanceCacheIfAbsentAtGeneration(ctx, task.teamID, task.balance, task.localTeamBalGen, task.redisTeamBalGen, task.hasRedisTeamGen)
 			} else {
 				s.setTeamBalanceCacheIfAbsent(ctx, task.teamID, task.balance)
 			}

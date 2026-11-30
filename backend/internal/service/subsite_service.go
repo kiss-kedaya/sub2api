@@ -1718,7 +1718,9 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 	if err := s.repo.CreateSubsite(ctx, sub); err != nil {
 		return nil, err
 	}
-	s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID)
+	if err := s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID); err != nil {
+		return nil, err
+	}
 	s.InvalidateCaches(ctx)
 	return sub, nil
 }
@@ -1729,15 +1731,19 @@ func (s *SubsiteService) EdgeSecretConfigured() bool {
 	return s != nil && s.cfg != nil && strings.TrimSpace(s.cfg.Subsite.EdgeSecret) != ""
 }
 
-func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, ownerUserID int64) {
+func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, ownerUserID int64) error {
 	if s == nil || s.repo == nil || ownerUserID <= 0 {
-		return
+		return nil
 	}
 	if cleaner, ok := s.repo.(subsiteOwnerMembershipCleaner); ok {
 		if err := cleaner.ClearUserSubsiteID(ctx, ownerUserID); err != nil {
+			if errors.Is(err, ErrSubsiteOwnerInSubsiteTeam) {
+				return err
+			}
 			slog.Warn("subsite: failed to clear prior owner subsite_id", "owner_user_id", ownerUserID, "error", err)
 		}
 	}
+	return nil
 }
 
 func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUserID int64, note string) (*Subsite, error) {
@@ -1749,7 +1755,9 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 	if err != nil {
 		return nil, err
 	}
-	s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID)
+	if err := s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID); err != nil {
+		return nil, err
+	}
 	// Always invalidate caches once subsite status has been persisted, even if a
 	// subsequent domain-promotion step fails and needs to be retried idempotently.
 	defer s.InvalidateCaches(ctx)

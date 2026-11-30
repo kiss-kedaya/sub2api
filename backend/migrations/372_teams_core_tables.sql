@@ -96,7 +96,7 @@ CREATE INDEX IF NOT EXISTS idx_team_members_user_status
 CREATE TABLE IF NOT EXISTS team_invitations (
     id BIGSERIAL PRIMARY KEY,
     team_id BIGINT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-    inviter_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    inviter_user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL,
     invitee_user_id BIGINT NULL REFERENCES users(id) ON DELETE CASCADE,
     invitee_email VARCHAR(255) NOT NULL DEFAULT '',
     invite_type VARCHAR(16) NOT NULL

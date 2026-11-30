@@ -340,6 +340,9 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 		(!group.SearchProviderConfigLoaded || !group.ToolPricingConfigLoaded) {
 		return nil, false, nil
 	}
+	if !entry.Snapshot.TeamIdentityLoaded {
+		return nil, false, nil
+	}
 	if entry.Snapshot.TeamID != nil && *entry.Snapshot.TeamID > 0 && entry.Snapshot.Team == nil {
 		return nil, false, nil
 	}
@@ -351,22 +354,23 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		return nil
 	}
 	snapshot := &APIKeyAuthSnapshot{
-		Version:       apiKeyAuthSnapshotVersion,
-		APIKeyID:      apiKey.ID,
-		UserID:        apiKey.UserID,
-		GroupID:       apiKey.GroupID,
-		TeamID:        cloneInt64Pointer(apiKey.TeamID),
-		RouteGroupIDs: apiKey.RouteGroupIDs,
-		Name:          apiKey.Name,
-		Status:        apiKey.Status,
-		IPWhitelist:   apiKey.IPWhitelist,
-		IPBlacklist:   apiKey.IPBlacklist,
-		Quota:         apiKey.Quota,
-		QuotaUsed:     apiKey.QuotaUsed,
-		ExpiresAt:     apiKey.ExpiresAt,
-		RateLimit5h:   apiKey.RateLimit5h,
-		RateLimit1d:   apiKey.RateLimit1d,
-		RateLimit7d:   apiKey.RateLimit7d,
+		Version:            apiKeyAuthSnapshotVersion,
+		APIKeyID:           apiKey.ID,
+		UserID:             apiKey.UserID,
+		GroupID:            apiKey.GroupID,
+		TeamID:             cloneInt64Pointer(apiKey.TeamID),
+		TeamIdentityLoaded: true,
+		RouteGroupIDs:      apiKey.RouteGroupIDs,
+		Name:               apiKey.Name,
+		Status:             apiKey.Status,
+		IPWhitelist:        apiKey.IPWhitelist,
+		IPBlacklist:        apiKey.IPBlacklist,
+		Quota:              apiKey.Quota,
+		QuotaUsed:          apiKey.QuotaUsed,
+		ExpiresAt:          apiKey.ExpiresAt,
+		RateLimit5h:        apiKey.RateLimit5h,
+		RateLimit1d:        apiKey.RateLimit1d,
+		RateLimit7d:        apiKey.RateLimit7d,
 
 		AnthropicCacheTTLMode:        NormalizeAnthropicCacheTTLMode(apiKey.AnthropicCacheTTLMode),
 		DeepSeekToolInjectionEnabled: apiKey.DeepSeekToolInjectionEnabled,

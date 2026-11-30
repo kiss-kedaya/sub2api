@@ -13,6 +13,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
 	"github.com/shopspring/decimal"
 )
@@ -528,7 +529,16 @@ func (s *TeamService) ListWalletLedger(
 	if member.Role != TeamRoleOwner && member.Role != TeamRoleAdmin {
 		return nil, nil, ErrTeamForbidden
 	}
-	return s.teamRepo.ListWalletLedger(ctx, teamID, params)
+	items, pageRes, err := s.teamRepo.ListWalletLedger(ctx, teamID, &callerUserID, params)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range items {
+		if items[i].ActorUserID != callerUserID {
+			items[i].UserBalanceAfter = nil
+		}
+	}
+	return items, pageRes, nil
 }
 
 func (s *TeamService) ListMembers(ctx context.Context, teamID, callerUserID int64) ([]TeamMember, error) {
@@ -879,17 +889,23 @@ func (s *TeamService) DeclineInvitation(ctx context.Context, inviteID, userID in
 }
 
 func normalizeTeamUsageWindow(startDate, endDate time.Time) (time.Time, time.Time, error) {
-	now := time.Now().UTC()
+	now := timezone.Now()
+	loc := timezone.Location()
+	if loc == nil {
+		loc = time.UTC
+	}
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	if endDate.IsZero() {
 		endDate = today
 	} else {
-		endDate = time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, time.UTC)
+		d := endDate.In(loc)
+		endDate = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
 	}
 	if startDate.IsZero() {
 		startDate = endDate.AddDate(0, 0, -29)
 	} else {
-		startDate = time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, time.UTC)
+		d := startDate.In(loc)
+		startDate = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
 	}
 	if startDate.After(endDate) {
 		return time.Time{}, time.Time{}, teamInvalidInput("start_date cannot be after end_date")

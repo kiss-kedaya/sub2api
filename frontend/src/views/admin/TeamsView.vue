@@ -634,7 +634,7 @@
 
             <UFormField :label="t('admin.teams.fields.maxMembers')">
               <UInput
-                v-model="settingsForm.maxMembers"
+                v-model.number="settingsForm.maxMembers"
                 type="number"
                 min="1"
                 :disabled="Boolean(teamDetail.team.deleted_at)"
@@ -644,7 +644,7 @@
 
             <UFormField :label="t('admin.teams.fields.maxApiKeys')">
               <UInput
-                v-model="settingsForm.maxApiKeys"
+                v-model.number="settingsForm.maxApiKeys"
                 type="number"
                 min="1"
                 :disabled="Boolean(teamDetail.team.deleted_at)"
@@ -654,7 +654,7 @@
 
             <UFormField :label="t('admin.teams.fields.dailyLimitUsd')">
               <UInput
-                v-model="settingsForm.dailyLimitUsd"
+                v-model.number="settingsForm.dailyLimitUsd"
                 type="number"
                 min="0"
                 step="0.01"
@@ -666,7 +666,7 @@
 
             <UFormField :label="t('admin.teams.fields.monthlyLimitUsd')">
               <UInput
-                v-model="settingsForm.monthlyLimitUsd"
+                v-model.number="settingsForm.monthlyLimitUsd"
                 type="number"
                 min="0"
                 step="0.01"
@@ -753,7 +753,7 @@
           required
         >
           <UInput
-            v-model="balanceForm.amount"
+            v-model.number="balanceForm.amount"
             type="number"
             step="0.01"
             :placeholder="t('admin.teams.balanceDialog.amountPlaceholder')"
@@ -990,6 +990,9 @@ const detailLoading = ref(false)
 const detailError = ref('')
 const teamDetail = ref<TeamAdminDetail | null>(null)
 const detailTab = ref<'members' | 'usage' | 'ledger' | 'settings'>('members')
+let detailRequestSeq = 0
+let usageRequestSeq = 0
+let ledgerRequestSeq = 0
 
 const usageLoading = ref(false)
 const usageSummary = ref<TeamUsageSummary | null>(null)
@@ -1013,10 +1016,10 @@ const settingsForm = reactive<{
   name: string
   description: string
   status: TeamStatus
-  maxMembers: string
-  maxApiKeys: string
-  dailyLimitUsd: string
-  monthlyLimitUsd: string
+  maxMembers: string | number
+  maxApiKeys: string | number
+  dailyLimitUsd: string | number
+  monthlyLimitUsd: string | number
   allowMemberKeyCreation: boolean
 }>({
   name: '',
@@ -1064,20 +1067,26 @@ function syncSettingsForm(detail: TeamAdminDetail) {
 }
 
 async function fetchTeamDetail(teamId: number) {
+  const reqSeq = ++detailRequestSeq
   detailLoading.value = true
   detailError.value = ''
   try {
     const detail = await adminTeamsAPI.getById(teamId)
+    if (reqSeq !== detailRequestSeq || selectedTeamId.value !== teamId) return
     teamDetail.value = detail
     syncSettingsForm(detail)
   } catch (err) {
+    if (reqSeq !== detailRequestSeq || selectedTeamId.value !== teamId) return
     detailError.value = extractTeamErrorMessage(err, t('admin.teams.detail.loadFailed'))
   } finally {
-    detailLoading.value = false
+    if (reqSeq === detailRequestSeq && selectedTeamId.value === teamId) {
+      detailLoading.value = false
+    }
   }
 }
 
 async function fetchTeamUsage(teamId: number) {
+  const reqSeq = ++usageRequestSeq
   usageLoading.value = true
   try {
     const [summaryRes, logsRes] = await Promise.all([
@@ -1092,34 +1101,51 @@ async function fetchTeamUsage(teamId: number) {
         end_date: usageFilters.endDate || undefined,
       }),
     ])
+    if (reqSeq !== usageRequestSeq || selectedTeamId.value !== teamId) return
     usageSummary.value = summaryRes
     usageLogs.value = logsRes.items ?? []
     usageTotal.value = logsRes.total ?? 0
   } catch (err) {
+    if (reqSeq !== usageRequestSeq || selectedTeamId.value !== teamId) return
     appStore.showError(extractTeamErrorMessage(err, t('admin.teams.detail.usageLoadFailed')))
   } finally {
-    usageLoading.value = false
+    if (reqSeq === usageRequestSeq && selectedTeamId.value === teamId) {
+      usageLoading.value = false
+    }
   }
 }
 
 async function fetchTeamLedger(teamId: number) {
+  const reqSeq = ++ledgerRequestSeq
   ledgerLoading.value = true
   try {
     const res = await adminTeamsAPI.listLedger(teamId, {
       page: ledgerPage.value,
       page_size: ledgerPageSize.value,
     })
+    if (reqSeq !== ledgerRequestSeq || selectedTeamId.value !== teamId) return
     ledgerItems.value = res.items ?? []
     ledgerTotal.value = res.total ?? 0
   } catch (err) {
+    if (reqSeq !== ledgerRequestSeq || selectedTeamId.value !== teamId) return
     appStore.showError(extractTeamErrorMessage(err, t('admin.teams.detail.ledgerLoadFailed')))
   } finally {
-    ledgerLoading.value = false
+    if (reqSeq === ledgerRequestSeq && selectedTeamId.value === teamId) {
+      ledgerLoading.value = false
+    }
   }
 }
 
 function openDetailDialog(row: TeamAdminListItem) {
+  detailRequestSeq += 1
+  usageRequestSeq += 1
+  ledgerRequestSeq += 1
   selectedTeamId.value = row.id
+  detailLoading.value = false
+  usageLoading.value = false
+  ledgerLoading.value = false
+  detailError.value = ''
+  teamDetail.value = null
   detailTab.value = 'members'
   usagePage.value = 1
   ledgerPage.value = 1
@@ -1127,15 +1153,23 @@ function openDetailDialog(row: TeamAdminListItem) {
   usageFilters.endDate = ''
   usageSummary.value = null
   usageLogs.value = []
+  usageTotal.value = 0
   ledgerItems.value = []
+  ledgerTotal.value = 0
   showDetailDialog.value = true
   void fetchTeamDetail(row.id)
 }
 
 function closeDetailDialog() {
+  detailRequestSeq += 1
+  usageRequestSeq += 1
+  ledgerRequestSeq += 1
   showDetailDialog.value = false
   selectedTeamId.value = null
   teamDetail.value = null
+  detailLoading.value = false
+  usageLoading.value = false
+  ledgerLoading.value = false
 }
 
 function handleDetailTabChange(tab: string) {
@@ -1203,7 +1237,7 @@ async function saveTeamSettings() {
     payload.max_api_keys = Math.trunc(maxApiKeys)
   }
 
-  const dailyStr = settingsForm.dailyLimitUsd.trim()
+  const dailyStr = String(settingsForm.dailyLimitUsd ?? '').trim()
   if (dailyStr === '') {
     payload.clear_daily_limit = true
   } else {
@@ -1213,7 +1247,7 @@ async function saveTeamSettings() {
     }
   }
 
-  const monthlyStr = settingsForm.monthlyLimitUsd.trim()
+  const monthlyStr = String(settingsForm.monthlyLimitUsd ?? '').trim()
   if (monthlyStr === '') {
     payload.clear_monthly_limit = true
   } else {
@@ -1271,23 +1305,37 @@ async function confirmRemoveMember() {
 const showBalanceDialog = ref(false)
 const balanceSubmitting = ref(false)
 const balanceTarget = ref<TeamAdminListItem | null>(null)
-const balanceForm = reactive({
+const balanceAutoRefId = ref('')
+const balanceForm = reactive<{
+  amount: string | number
+  refId: string
+  note: string
+}>({
   amount: '',
   refId: '',
   note: '',
 })
+
+function createBalanceRefId(teamId: number): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `adm-adj-${teamId}-${crypto.randomUUID()}`
+  }
+  return `adm-adj-${teamId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 function openBalanceDialog(row: TeamAdminListItem) {
   balanceTarget.value = row
   balanceForm.amount = ''
   balanceForm.refId = ''
   balanceForm.note = ''
+  balanceAutoRefId.value = createBalanceRefId(row.id)
   showBalanceDialog.value = true
 }
 
 function closeBalanceDialog() {
   showBalanceDialog.value = false
   balanceTarget.value = null
+  balanceAutoRefId.value = ''
 }
 
 async function submitBalanceAdjust() {
@@ -1299,12 +1347,17 @@ async function submitBalanceAdjust() {
     return
   }
 
+  if (!balanceAutoRefId.value) {
+    balanceAutoRefId.value = createBalanceRefId(target.id)
+  }
+  const refId = balanceForm.refId.trim() || balanceAutoRefId.value
+
   balanceSubmitting.value = true
   try {
     await stepUp.run(() =>
       adminTeamsAPI.adjustBalance(target.id, {
         amount,
-        ref_id: balanceForm.refId.trim() || undefined,
+        ref_id: refId,
         note: balanceForm.note.trim() || undefined,
       })
     )

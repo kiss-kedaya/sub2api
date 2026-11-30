@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -99,15 +101,66 @@ func (h *GatewayHandler) KeyAccount(c *gin.Context) {
 		emptySubs := []keyAccountSubscription{}
 		resp.Subscriptions = &emptySubs
 
-		if summary, err := h.apiKeyService.GetTeamDayUsageSummary(ctx, *apiKey.TeamID, dayStart.In(frame.Loc)); err == nil && summary != nil {
-			resp.Today = &keyUsageBlock{
-				Label:              "today",
-				Start:              dayStart.In(frame.Loc).Format("2006-01-02"),
-				End:                dayEnd.AddDate(0, 0, -1).In(frame.Loc).Format("2006-01-02"),
-				APIKeyUsageSummary: *summary,
+		serverLoc := timezone.Location()
+		serverTZName := ""
+		if serverLoc != nil {
+			serverTZName = serverLoc.String()
+		}
+		serverDayStart := timezone.StartOfDayInUserLocation(frame.Now, serverTZName)
+		if dayStart.Equal(serverDayStart) && dayEnd.Equal(serverDayStart.AddDate(0, 0, 1)) {
+			if summary, err := h.apiKeyService.GetTeamDayUsageSummary(ctx, *apiKey.TeamID, dayStart.In(frame.Loc)); err == nil && summary != nil {
+				resp.Today = &keyUsageBlock{
+					Label:              "today",
+					Start:              dayStart.In(frame.Loc).Format("2006-01-02"),
+					End:                dayEnd.AddDate(0, 0, -1).In(frame.Loc).Format("2006-01-02"),
+					APIKeyUsageSummary: *summary,
+				}
+			} else {
+				partial = append(partial, "today")
+			}
+		} else if h.usageService != nil {
+			teamIDCopy := *apiKey.TeamID
+			if stats, err := h.usageService.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{
+				TeamID:          &teamIDCopy,
+				StartTime:       &dayStart,
+				EndTime:         &dayEnd,
+				OmitAccountCost: true,
+				StatsScope:      usagestats.StatsScopeSummary,
+			}); err == nil && stats != nil {
+				resp.Today = &keyUsageBlock{
+					Label: "today",
+					Start: dayStart.In(frame.Loc).Format("2006-01-02"),
+					End:   dayEnd.AddDate(0, 0, -1).In(frame.Loc).Format("2006-01-02"),
+					APIKeyUsageSummary: usagestats.APIKeyUsageSummary{
+						Requests:         stats.TotalRequests,
+						InputTokens:      stats.TotalInputTokens,
+						OutputTokens:     stats.TotalOutputTokens,
+						CacheReadTokens:  stats.TotalCacheReadTokens,
+						CacheWriteTokens: stats.TotalCacheCreationTokens,
+						TotalTokens:      stats.TotalTokens,
+						Cost:             stats.TotalCost,
+						ActualCost:       stats.TotalActualCost,
+					},
+				}
+			} else {
+				partial = append(partial, "today")
 			}
 		} else {
-			partial = append(partial, "today")
+			if summary, err := h.apiKeyService.GetTeamDayUsageSummary(ctx, *apiKey.TeamID, frame.Now); err == nil && summary != nil {
+				labelLoc := frame.Loc
+				if serverLoc != nil {
+					labelLoc = serverLoc
+				}
+				dayStr := frame.Now.In(labelLoc).Format("2006-01-02")
+				resp.Today = &keyUsageBlock{
+					Label:              "today",
+					Start:              dayStr,
+					End:                dayStr,
+					APIKeyUsageSummary: *summary,
+				}
+			} else {
+				partial = append(partial, "today")
+			}
 		}
 	} else {
 		if wallet, err := h.apiKeyService.GetAccountWallet(ctx, apiKey.UserID); err == nil && wallet != nil {

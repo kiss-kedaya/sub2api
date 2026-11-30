@@ -102,7 +102,13 @@ func (s *SettingService) IsTeamsEnabled(ctx context.Context) bool {
 		return TeamsEnabledDefault
 	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyTeamsEnabled)
-	if err != nil || strings.TrimSpace(value) == "" {
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return TeamsEnabledDefault
+		}
+		return false
+	}
+	if strings.TrimSpace(value) == "" {
 		return TeamsEnabledDefault
 	}
 	return !isFalseSettingValue(value)

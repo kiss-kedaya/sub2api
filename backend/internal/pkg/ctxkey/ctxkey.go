@@ -75,6 +75,9 @@ const (
 	// TeamID 认证后的团队 ID（仅团队 API Key 有值），由 API Key 认证中间件设置。
 	TeamID Key = "ctx_team_id"
 
+	// TeamSubsiteID 认证后的团队所属分站 ID（仅分站团队 API Key 有值），由 API Key 认证中间件设置。
+	TeamSubsiteID Key = "ctx_team_subsite_id"
+
 	// IsMaxTokensOneHaikuRequest 标识当前请求是否为 max_tokens=1 + haiku 模型的探测请求
 	// 用于 ClaudeCodeOnly 验证绕过（绕过 system prompt 检查，但仍需验证 User-Agent）
 	IsMaxTokensOneHaikuRequest Key = "ctx_is_max_tokens_one_haiku"

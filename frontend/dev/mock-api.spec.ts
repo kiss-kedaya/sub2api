@@ -1031,6 +1031,22 @@ describe('local custom usage fixtures', () => {
     const deposit = api.handle('POST', `/api/v1/teams/${createdTeam.id}/wallet/deposit`, query(), { amount: 10 }) as { team_balance: number }
     expect(deposit.team_balance).toBe(10)
 
+    const createdKey = api.handle('POST', `/api/v1/teams/${createdTeam.id}/api-keys`, query(), {
+      name: 'Fresh Team Key',
+      quota: 1,
+    }) as { id: number; quota_used: number; usage_1d: number; usage_7d: number; last_used_at: string | null }
+    expect(createdKey.id).toBeGreaterThan(403)
+    expect(createdKey.quota_used).toBe(0)
+    expect(createdKey.usage_1d).toBe(0)
+    expect(createdKey.usage_7d).toBe(0)
+    expect(createdKey.last_used_at).toBeNull()
+
+    const createdInvite = api.handle('POST', `/api/v1/teams/${createdTeam.id}/invitations`, query(), {
+      invite_type: 'link',
+      role: 'member',
+    }) as { invitation: { id: number } }
+    expect(createdInvite.invitation.id).toBeGreaterThan(302)
+
     const teamUsage = api.handle('GET', '/api/v1/usage', query('team_id=1')) as PaginatedResponse<UsageLog & { team_id?: number }>
     expect(teamUsage.total).toBeGreaterThan(0)
     expect(teamUsage.items.every(row => row.team_id === 1)).toBe(true)

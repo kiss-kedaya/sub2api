@@ -342,3 +342,87 @@ func TestInvalidateTeamBalanceAndReserveTeamInflight(t *testing.T) {
 	_, err = svc.reserveAdmission(ctx, user, apiKey, nil, nil, 2.0, false)
 	require.ErrorIs(t, err, ErrInsufficientTeamBalance)
 }
+
+type teamBalanceGenCacheStub struct {
+	*teamBillingCacheStub
+	gens map[int64]int64
+}
+
+func newTeamBalanceGenCacheStub() *teamBalanceGenCacheStub {
+	return &teamBalanceGenCacheStub{
+		teamBillingCacheStub: newTeamBillingCacheStub(),
+		gens:                 make(map[int64]int64),
+	}
+}
+
+func (s *teamBalanceGenCacheStub) GetTeamBalanceGeneration(_ context.Context, teamID int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gens[teamID], nil
+}
+
+func (s *teamBalanceGenCacheStub) BumpTeamBalanceGeneration(_ context.Context, teamID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gens[teamID]++
+	return nil
+}
+
+func (s *teamBalanceGenCacheStub) SetTeamBalanceIfAbsentAtGeneration(_ context.Context, teamID int64, balance float64, expectedGen int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gens[teamID] != expectedGen {
+		return nil
+	}
+	if _, exists := s.teamBalances[teamID]; !exists {
+		s.teamBalances[teamID] = balance
+	}
+	return nil
+}
+
+func (s *teamBalanceGenCacheStub) InvalidateTeamBalance(_ context.Context, teamID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gens[teamID]++
+	delete(s.teamBalances, teamID)
+	s.teamInvalid = append(s.teamInvalid, teamID)
+	return nil
+}
+
+func TestBillingCacheService_TeamBalanceSeedRaceProtectedByGeneration(t *testing.T) {
+	t.Parallel()
+
+	cacheStub := newTeamBalanceGenCacheStub()
+	svc := NewBillingCacheService(cacheStub, nil, nil, nil, nil, nil, &config.Config{
+		RunMode: config.RunModeStandard,
+	}, nil)
+	defer svc.Stop()
+
+	ctx := context.Background()
+	const teamID = int64(77)
+
+	// 1. Local invalidation after slow DB load started prevents writing stale balance.
+	localGen := svc.currentLocalTeamBalanceGen(teamID)
+	require.NoError(t, svc.InvalidateTeamBalance(ctx, teamID))
+	svc.setTeamBalanceCacheIfAbsentAtGeneration(ctx, teamID, 12.34, localGen, 0, true)
+	_, err := cacheStub.GetTeamBalance(ctx, teamID)
+	require.Error(t, err, "stale read-through write must be dropped after local invalidation")
+
+	// 2. Remote generation bump (another instance invalidated Redis) prevents writing stale balance.
+	localGen = svc.currentLocalTeamBalanceGen(teamID)
+	redisGen, err := cacheStub.GetTeamBalanceGeneration(ctx, teamID)
+	require.NoError(t, err)
+	require.NoError(t, cacheStub.BumpTeamBalanceGeneration(ctx, teamID))
+	svc.setTeamBalanceCacheIfAbsentAtGeneration(ctx, teamID, 56.78, localGen, redisGen, true)
+	_, err = cacheStub.GetTeamBalance(ctx, teamID)
+	require.Error(t, err, "stale read-through write must be dropped after Redis generation bump")
+
+	// 3. Matching local and Redis generation allows initial seed.
+	localGen = svc.currentLocalTeamBalanceGen(teamID)
+	redisGen, err = cacheStub.GetTeamBalanceGeneration(ctx, teamID)
+	require.NoError(t, err)
+	svc.setTeamBalanceCacheIfAbsentAtGeneration(ctx, teamID, 99.5, localGen, redisGen, true)
+	got, err := cacheStub.GetTeamBalance(ctx, teamID)
+	require.NoError(t, err)
+	require.InDelta(t, 99.5, got, 1e-9)
+}

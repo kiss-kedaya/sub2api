@@ -64,6 +64,7 @@ func (h *TeamHandler) List(c *gin.Context) {
 		response.InternalError(c, "Team service not available")
 		return
 	}
+
 	page, pageSize := response.ParsePagination(c)
 	filters := service.TeamAdminListFilters{
 		Pagination: pagination.PaginationParams{
@@ -276,7 +277,7 @@ func (h *TeamHandler) ListUsage(c *gin.Context) {
 		response.InternalError(c, "Usage service not available")
 		return
 	}
-	if _, err := h.teamService.AdminGetTeamDetail(c.Request.Context(), teamID); err != nil {
+	if _, err := h.teamService.AdminEnsureTeamExists(c.Request.Context(), teamID); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -324,6 +325,14 @@ func (h *TeamHandler) ListUsage(c *gin.Context) {
 			return
 		}
 		end := t.AddDate(0, 0, 1)
+		endPtr = &end
+	}
+
+	if endPtr == nil && startPtr == nil {
+		now := time.Now()
+		end := timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
+		start := end.AddDate(0, 0, -30)
+		startPtr = &start
 		endPtr = &end
 	}
 
@@ -391,6 +400,7 @@ func (h *TeamHandler) ListLedger(c *gin.Context) {
 	if !ok {
 		return
 	}
+
 	page, pageSize := response.ParsePagination(c)
 	params := pagination.PaginationParams{
 		Page:     page,

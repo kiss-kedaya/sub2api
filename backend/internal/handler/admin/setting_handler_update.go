@@ -548,6 +548,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if stepUpEnabled == previousSettings.StepUpEnabled {
 		omitted[service.SettingKeyStepUpEnabled] = struct{}{}
 	}
+	if req.TeamsEnabled == nil {
+		omitted[service.SettingKeyTeamsEnabled] = struct{}{}
+	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
 	if req.PasskeyEnabled != nil {
 		passkeyEnabled = *req.PasskeyEnabled

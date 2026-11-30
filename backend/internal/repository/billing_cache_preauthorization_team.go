@@ -15,7 +15,7 @@ import (
 const liveTeamBalanceWalletKeyPrefix = "billing:live_team_wallet:"
 
 var (
-	errInvalidLiveBalanceTeamID = errors.New("live balance team id must be positive")
+	errInvalidLiveBalanceTeamID                               = errors.New("live balance team id must be positive")
 	_                           service.TeamLiveBalanceWallet = (*billingCache)(nil)
 )
 
@@ -167,6 +167,160 @@ func (c *billingCache) InvalidateTeamLiveBalance(ctx context.Context, teamID int
 		return errInvalidLiveBalanceTeamID
 	}
 	return c.rdb.Del(ctx, liveTeamBalanceWalletKey(teamID), liveTeamBalanceWatermarkKey(teamID)).Err()
+}
+
+func (c *billingCache) AdjustTeamLiveBalanceAtWatermark(
+	ctx context.Context,
+	teamID int64,
+	eventID string,
+	eventWatermark int64,
+	predecessorWatermark int64,
+	deltaUnits int64,
+) (service.LiveBalanceResult, error) {
+	if err := validateTeamLiveBalanceIdentity(teamID, eventID); err != nil {
+		return service.LiveBalanceResult{}, err
+	}
+	if eventWatermark <= 0 || predecessorWatermark < 0 || eventWatermark > maxExactLuaInteger {
+		return service.LiveBalanceResult{}, errors.New("team live balance event watermark is invalid")
+	}
+	if deltaUnits == 0 || deltaUnits > maxExactLuaInteger || deltaUnits < -maxExactLuaInteger {
+		return service.LiveBalanceResult{}, errInvalidLiveBalanceMoney
+	}
+
+	raw, err := adjustLiveBalanceAtWatermarkScript.Run(ctx, c.rdb, []string{
+		liveTeamBalanceWalletKey(teamID),
+		liveTeamBalanceWatermarkKey(teamID),
+		liveTeamBalanceAdjustmentKey(teamID, eventID),
+	}, deltaUnits, int(liveBalanceAdjustmentEventTTL.Seconds()), eventWatermark, predecessorWatermark).Result()
+	if err != nil {
+		return service.LiveBalanceResult{}, fmt.Errorf("adjust team live balance at watermark: %w", err)
+	}
+	return parseLiveBalanceResult(raw)
+}
+
+func (c *billingCache) AdjustTeamLiveBalanceAtWatermarkBatch(
+	ctx context.Context,
+	teamID int64,
+	events []service.TeamLiveBalanceAdjustmentEvent,
+) (service.LiveBalanceResult, error) {
+	if teamID <= 0 {
+		return service.LiveBalanceResult{}, errInvalidLiveBalanceTeamID
+	}
+	if len(events) == 0 {
+		return service.LiveBalanceResult{Outcome: service.LiveBalanceOutcomeIdempotent}, nil
+	}
+	args := make([]any, 0, 2+len(events)*3)
+	args = append(args, int(liveBalanceAdjustmentEventTTL.Seconds()), len(events))
+	for i, event := range events {
+		if event.TeamID != teamID || event.ID <= 0 || event.PredecessorID < 0 ||
+			event.ID > maxExactLuaInteger || event.DeltaUnits == 0 ||
+			event.DeltaUnits > maxExactLuaInteger || event.DeltaUnits < -maxExactLuaInteger {
+			return service.LiveBalanceResult{}, fmt.Errorf("invalid team live balance outbox event at index %d", i)
+		}
+		if i > 0 && (event.ID <= events[i-1].ID || event.PredecessorID != events[i-1].ID) {
+			return service.LiveBalanceResult{}, fmt.Errorf("non-contiguous team live balance outbox batch at index %d", i)
+		}
+		args = append(args, event.ID, event.PredecessorID, event.DeltaUnits)
+	}
+	raw, err := adjustLiveBalanceAtWatermarkBatchScript.Run(ctx, c.rdb, []string{
+		liveTeamBalanceWalletKey(teamID),
+		liveTeamBalanceWatermarkKey(teamID),
+	}, args...).Result()
+	if err != nil {
+		return service.LiveBalanceResult{}, fmt.Errorf("adjust team live balance at watermark batch: %w", err)
+	}
+	return parseLiveBalanceResult(raw)
+}
+
+func (c *billingCache) InitializeTeamLiveBalanceAtWatermark(
+	ctx context.Context,
+	teamID int64,
+	balance float64,
+	watermark int64,
+) (service.LiveBalanceResult, error) {
+	if teamID <= 0 {
+		return service.LiveBalanceResult{}, errInvalidLiveBalanceTeamID
+	}
+	if watermark < 0 || watermark > maxExactLuaInteger {
+		return service.LiveBalanceResult{}, errors.New("team live balance initialization watermark is invalid")
+	}
+	balanceUnits, err := liveBalanceMoneyToUnits(balance, false)
+	if err != nil {
+		return service.LiveBalanceResult{}, fmt.Errorf("team live balance initialization: %w", err)
+	}
+
+	raw, err := initializeLiveBalanceAtWatermarkScript.Run(ctx, c.rdb, []string{
+		liveTeamBalanceWalletKey(teamID),
+		liveTeamBalanceWatermarkKey(teamID),
+	}, balanceUnits, watermark).Result()
+	if err != nil {
+		return service.LiveBalanceResult{}, fmt.Errorf("initialize team live balance at watermark: %w", err)
+	}
+	return parseLiveBalanceResult(raw)
+}
+
+func (c *billingCache) LoadTeamLiveBalanceWatermarkState(
+	ctx context.Context,
+	teamID int64,
+) (service.LiveBalanceWatermarkState, error) {
+	var state service.LiveBalanceWatermarkState
+	if teamID <= 0 {
+		return state, errInvalidLiveBalanceTeamID
+	}
+	values, err := c.rdb.MGet(ctx, liveTeamBalanceWalletKey(teamID), liveTeamBalanceWatermarkKey(teamID)).Result()
+	if err != nil {
+		return state, fmt.Errorf("load team live balance watermark state: %w", err)
+	}
+	if len(values) != 2 {
+		return state, fmt.Errorf("load team live balance watermark state: unexpected reply length %d", len(values))
+	}
+	if raw, ok := values[0].(string); ok {
+		state.WalletValue = raw
+		state.WalletExists = true
+	}
+	if raw, ok := values[1].(string); ok {
+		state.WatermarkValue = raw
+		state.WatermarkExists = true
+	}
+	return state, nil
+}
+
+func (c *billingCache) RebuildTeamLiveBalanceAtWatermark(
+	ctx context.Context,
+	teamID int64,
+	expected service.LiveBalanceWatermarkState,
+	balance float64,
+	watermark int64,
+) (service.LiveBalanceResult, error) {
+	if teamID <= 0 {
+		return service.LiveBalanceResult{}, errInvalidLiveBalanceTeamID
+	}
+	if watermark < 0 || watermark > maxExactLuaInteger {
+		return service.LiveBalanceResult{}, errors.New("team live balance rebuild watermark is invalid")
+	}
+	balanceUnits, err := liveBalanceMoneyToUnits(balance, false)
+	if err != nil {
+		return service.LiveBalanceResult{}, fmt.Errorf("team live balance rebuild: %w", err)
+	}
+	args := []any{strconv.FormatInt(balanceUnits, 10), strconv.FormatInt(watermark, 10)}
+	if expected.WalletExists {
+		args = append(args, expected.WalletValue, "0")
+	} else {
+		args = append(args, "", "1")
+	}
+	if expected.WatermarkExists {
+		args = append(args, expected.WatermarkValue, "0")
+	} else {
+		args = append(args, "", "1")
+	}
+	raw, err := rebuildLiveBalanceAtWatermarkScript.Run(ctx, c.rdb, []string{
+		liveTeamBalanceWalletKey(teamID),
+		liveTeamBalanceWatermarkKey(teamID),
+	}, args...).Result()
+	if err != nil {
+		return service.LiveBalanceResult{}, fmt.Errorf("rebuild team live balance watermark: %w", err)
+	}
+	return parseLiveBalanceResult(raw)
 }
 
 func (c *billingCache) runTeamLiveBalanceScript(ctx context.Context, script *redis.Script, teamID int64, attemptID string, args ...any) (service.LiveBalanceResult, error) {

@@ -60,17 +60,25 @@ export function createTeamsMock(
 ) {
   const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString()
   let nextTeamId = 3
-  let nextMemberId = 200
-  let nextInviteId = 300
-  let nextKeyId = 400
-  let nextLedgerId = 500
+  let nextMemberId = 204
+  let nextInviteId = 302
+  let nextKeyId = 403
+  let nextLedgerId = 503
   let nextUsageId = 80000
 
   const standardGroups = groups.filter((g) => g.subscription_type !== 'subscription')
   const primaryGroup = standardGroups[0] ?? groups[0]
   const secondaryGroup = standardGroups[1] ?? groups[1] ?? primaryGroup
 
-  const makeMockTeamKey = (id: number, teamId: number, userId: number, name: string, group: Group, offsetMs: number): TeamAPIKey => {
+  const makeMockTeamKey = (
+    id: number,
+    teamId: number,
+    userId: number,
+    name: string,
+    group: Group,
+    offsetMs: number,
+    fresh = false,
+  ): TeamAPIKey => {
     const code = String(id).padStart(4, '0')
     return {
       id,
@@ -85,26 +93,26 @@ export function createTeamsMock(
       status: 'active',
       ip_whitelist: [],
       ip_blacklist: [],
-      last_used_at: at(offsetMs),
-      last_used_ip: '192.0.2.25',
-      quota: 50,
-      quota_used: 6.42,
+      last_used_at: fresh ? null : at(offsetMs),
+      last_used_ip: fresh ? null : '192.0.2.25',
+      quota: fresh ? 0 : 50,
+      quota_used: fresh ? 0 : 6.42,
       expires_at: null,
-      created_at: at(-10 * DAY),
+      created_at: fresh ? at(offsetMs) : at(-10 * DAY),
       updated_at: at(offsetMs),
       current_concurrency: 0,
       rate_limit_5h: 0,
-      rate_limit_1d: 25,
+      rate_limit_1d: fresh ? 0 : 25,
       rate_limit_7d: 0,
       usage_5h: 0,
-      usage_1d: 2.15,
-      usage_7d: 6.42,
+      usage_1d: fresh ? 0 : 2.15,
+      usage_7d: fresh ? 0 : 6.42,
       window_5h_start: null,
-      window_1d_start: at(-4 * 3600_000),
-      window_7d_start: at(-3 * DAY),
+      window_1d_start: fresh ? null : at(-4 * 3600_000),
+      window_7d_start: fresh ? null : at(-3 * DAY),
       reset_5h_at: null,
-      reset_1d_at: at(20 * 3600_000),
-      reset_7d_at: at(4 * DAY),
+      reset_1d_at: fresh ? null : at(20 * 3600_000),
+      reset_7d_at: fresh ? null : at(4 * DAY),
     }
   }
 
@@ -992,7 +1000,7 @@ export function createTeamsMock(
           throw new PreviewError(400, 'TEAM_SUBSCRIPTION_NOT_SUPPORTED')
         }
         const id = ++nextKeyId
-        const created = makeMockTeamKey(id, state.team.id, currentUser.id, name, group, 0)
+        const created = makeMockTeamKey(id, state.team.id, currentUser.id, name, group, 0, true)
         if (body.quota !== undefined) created.quota = Math.max(0, Number(body.quota) || 0)
         if (body.concurrency_limit !== undefined) created.concurrency_limit = Math.max(0, Number(body.concurrency_limit) || 0)
         if (body.rate_limit_5h !== undefined) created.rate_limit_5h = Math.max(0, Number(body.rate_limit_5h) || 0)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -51,15 +52,28 @@ func (s *BillingCacheService) GetTeamBalance(ctx context.Context, teamID int64) 
 		loadCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
 		defer cancel()
 
+		localGen := s.currentLocalTeamBalanceGen(teamID)
+		var redisGen int64
+		var hasRedisGen bool
+		if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok && s.cache != nil {
+			if g, genErr := genCache.GetTeamBalanceGeneration(loadCtx, teamID); genErr == nil {
+				redisGen = g
+				hasRedisGen = true
+			}
+		}
+
 		balance, err := s.getTeamBalanceFromDB(loadCtx, teamID)
 		if err != nil {
 			return nil, err
 		}
 
 		_ = s.enqueueCacheWrite(cacheWriteTask{
-			kind:    cacheWriteSetTeamBalance,
-			teamID:  teamID,
-			balance: balance,
+			kind:            cacheWriteSetTeamBalance,
+			teamID:          teamID,
+			balance:         balance,
+			localTeamBalGen: localGen,
+			redisTeamBalGen: redisGen,
+			hasRedisTeamGen: hasRedisGen,
 		})
 		return balance, nil
 	})
@@ -84,13 +98,28 @@ func (s *BillingCacheService) getTeamBalanceFromDB(ctx context.Context, teamID i
 	return team.Balance, nil
 }
 
-func (s *BillingCacheService) setTeamBalanceCache(ctx context.Context, teamID int64, balance float64) {
-	teamCache, ok := s.cache.(TeamBalanceCache)
-	if !ok || s.cache == nil {
+func (s *BillingCacheService) currentLocalTeamBalanceGen(teamID int64) int64 {
+	if s == nil || teamID <= 0 {
+		return 0
+	}
+	v, ok := s.teamBalanceGen.Load(teamID)
+	if !ok {
+		return 0
+	}
+	counter, ok := v.(*atomic.Int64)
+	if !ok || counter == nil {
+		return 0
+	}
+	return counter.Load()
+}
+
+func (s *BillingCacheService) bumpLocalTeamBalanceGen(teamID int64) {
+	if s == nil || teamID <= 0 {
 		return
 	}
-	if err := teamCache.SetTeamBalance(ctx, teamID, balance); err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: set team balance cache failed for team %d: %v", teamID, err)
+	v, _ := s.teamBalanceGen.LoadOrStore(teamID, &atomic.Int64{})
+	if counter, ok := v.(*atomic.Int64); ok && counter != nil {
+		counter.Add(1)
 	}
 }
 
@@ -104,7 +133,28 @@ func (s *BillingCacheService) setTeamBalanceCacheIfAbsent(ctx context.Context, t
 	}
 }
 
+func (s *BillingCacheService) setTeamBalanceCacheIfAbsentAtGeneration(
+	ctx context.Context,
+	teamID int64,
+	balance float64,
+	localGen int64,
+	redisGen int64,
+	hasRedisGen bool,
+) {
+	if s.currentLocalTeamBalanceGen(teamID) != localGen {
+		return
+	}
+	if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok && s.cache != nil && hasRedisGen {
+		if err := genCache.SetTeamBalanceIfAbsentAtGeneration(ctx, teamID, balance, redisGen); err != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: generation-guarded team balance cache update failed for team %d: %v", teamID, err)
+		}
+		return
+	}
+	s.setTeamBalanceCacheIfAbsent(ctx, teamID, balance)
+}
+
 func (s *BillingCacheService) setTeamBalanceCacheAtMost(ctx context.Context, teamID int64, balance float64) {
+	s.bumpLocalTeamBalanceGen(teamID)
 	teamCache, ok := s.cache.(TeamBalanceCache)
 	if !ok || s.cache == nil {
 		return
@@ -119,6 +169,7 @@ func (s *BillingCacheService) QueueSetTeamBalance(teamID int64, balance float64)
 	if s == nil || teamID <= 0 || s.cache == nil {
 		return
 	}
+	s.bumpLocalTeamBalanceGen(teamID)
 	if s.enqueueCacheWrite(cacheWriteTask{
 		kind:          cacheWriteSetTeamBalance,
 		teamID:        teamID,
@@ -137,6 +188,7 @@ func (s *BillingCacheService) DeductTeamBalanceCache(ctx context.Context, teamID
 	if s == nil || teamID <= 0 || s.cache == nil {
 		return nil
 	}
+	s.bumpLocalTeamBalanceGen(teamID)
 	teamCache, ok := s.cache.(TeamBalanceCache)
 	if !ok {
 		return nil
@@ -149,6 +201,7 @@ func (s *BillingCacheService) QueueDeductTeamBalance(teamID int64, amount float6
 	if s == nil || teamID <= 0 || s.cache == nil {
 		return
 	}
+	s.bumpLocalTeamBalanceGen(teamID)
 	if s.enqueueCacheWrite(cacheWriteTask{
 		kind:   cacheWriteDeductTeamBalance,
 		teamID: teamID,
@@ -182,6 +235,7 @@ func (s *BillingCacheService) InvalidateTeamBalance(ctx context.Context, teamID 
 	if s == nil || teamID <= 0 || s.cache == nil {
 		return nil
 	}
+	s.bumpLocalTeamBalanceGen(teamID)
 	teamCache, ok := s.cache.(TeamBalanceCache)
 	if !ok {
 		return nil

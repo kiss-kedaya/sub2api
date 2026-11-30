@@ -124,12 +124,14 @@ vi.mock('@/features/channel-monitor-v2/groupStatusDot', () => ({
   loadGroupStatusClasses: vi.fn().mockResolvedValue({}),
 }))
 
+const mockAppSettings = reactive({
+  teams_enabled: true,
+  allow_user_view_error_requests: false,
+})
+
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
-    cachedPublicSettings: {
-      teams_enabled: true,
-      allow_user_view_error_requests: false,
-    },
+    cachedPublicSettings: mockAppSettings,
     showSuccess,
     showError,
     showWarning,
@@ -169,7 +171,7 @@ const RouterLinkStub = {
 }
 
 const SelectHarnessStub = defineComponent({
-  name: 'Select',
+  name: 'SelectHarnessStub',
   props: {
     modelValue: { type: [String, Number, Boolean, Object], default: null },
     options: { type: Array, default: () => [] },
@@ -222,6 +224,12 @@ describe('R3 Teams Console Adapters & Invite Acceptance', () => {
     pinia = createPinia()
     setActivePinia(pinia)
     vi.clearAllMocks()
+    mockAppSettings.teams_enabled = true
+    mockAppSettings.allow_user_view_error_requests = false
+    mockRoute.path = '/teams/invite/demo-invite-token-2'
+    mockRoute.fullPath = '/teams/invite/demo-invite-token-2'
+    mockRoute.params = { token: 'demo-invite-token-2' }
+    mockRoute.query = {}
 
     listMyTeams.mockResolvedValue(sampleTeams)
     listKeys.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
@@ -282,7 +290,9 @@ describe('R3 Teams Console Adapters & Invite Acceptance', () => {
           TablePageLayout: {
             template: '<div><slot name="filters" /><slot name="actions" /><slot name="table" /><slot name="pagination" /></div>',
           },
-          UserPageHeader: PassThroughStub,
+          UserPageHeader: {
+            template: '<div><slot name="badge" /><slot name="actions" /><slot /></div>',
+          },
           TwoFactorSuggestionBanner: true,
           EndpointPopover: true,
           SearchInput: true,
@@ -329,6 +339,190 @@ describe('R3 Teams Console Adapters & Invite Acceptance', () => {
     )
     expect(wrapper.text()).toContain('Team Prod Key')
     expect(wrapper.find('[data-test="keys-open-team-workspace"]').exists()).toBe(true)
+    expect(wrapper.find('[data-tour="keys-create-btn"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('KeysView keeps team scope read-only, shows unavailable usage as placeholder, and clears stale rows on failed switch', async () => {
+    listKeys.mockResolvedValueOnce({
+      items: [
+        {
+          id: 10,
+          user_id: 1,
+          key_prefix: 'sub2_pers_',
+          key_masked: 'sub2_pers_****0010',
+          name: 'Personal Key Ten',
+          group_id: 1,
+          status: 'active',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          last_used_at: null,
+          last_used_ip: null,
+          quota: 0,
+          quota_used: 0,
+          expires_at: null,
+          created_at: '2026-11-28T00:00:00Z',
+          updated_at: '2026-11-28T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const RichDataTableStub = defineComponent({
+      props: {
+        data: { type: Array, default: () => [] },
+      },
+      setup(props, { slots }) {
+        return () =>
+          h(
+            'div',
+            { 'data-test': 'keys-table' },
+            (props.data as Array<Record<string, unknown>>).map((row) =>
+              h('div', { key: String(row.id) }, [
+                slots['cell-name']?.({ row, value: row.name }),
+                slots['cell-usage']?.({ row }),
+                slots['cell-overview']?.({ row }),
+                slots['cell-actions']?.({ row }),
+              ]),
+            ),
+          )
+      },
+    })
+
+    const wrapper = mount(KeysView, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          AppLayout: PassThroughStub,
+          TablePageLayout: {
+            template: '<div><slot name="filters" /><slot name="actions" /><slot name="table" /><slot name="pagination" /></div>',
+          },
+          UserPageHeader: {
+            template: '<div><slot name="badge" /><slot name="actions" /><slot /></div>',
+          },
+          TwoFactorSuggestionBanner: true,
+          EndpointPopover: true,
+          SearchInput: true,
+          DataTable: RichDataTableStub,
+          Pagination: true,
+          BaseDialog: true,
+          ConfirmDialog: true,
+          KeyUsageDialog: true,
+          UseKeyModal: true,
+          ApiKeySecretDialog: true,
+          RevealApiKeyDialog: true,
+          CcsImportModal: true,
+          EphemeralKeyBanner: true,
+          BulkEditKeysModal: true,
+          Select: SelectHarnessStub,
+          RouterLink: RouterLinkStub,
+          UIcon: true,
+          UButton: {
+            props: ['to'],
+            template: '<a v-if="to" :href="to"><slot /></a><button v-else type="button"><slot /></button>',
+          },
+          UBadge: PassThroughStub,
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('Personal Key Ten')
+
+    // Switch to team scope: succeeds and renders read-only actions + '—' usage placeholders
+    const scopeSelect = wrapper.get('[data-test="keys-team-scope-strip"] select')
+    await scopeSelect.setValue('7')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-test="key-usage-today"]').text()).toBe('—')
+    expect(wrapper.find('[data-test="key-overview-calls"]').text()).toBe('—')
+    expect(wrapper.find('[data-test="team-key-open-workspace"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="key-usage-details"]').exists()).toBe(false)
+
+    // Switch back to personal with a populated row, then fail team switch: must clear personal rows instead of retaining them
+    listKeys.mockResolvedValueOnce({
+      items: [
+        {
+          id: 10,
+          user_id: 1,
+          key_prefix: 'sub2_pers_',
+          key_masked: 'sub2_pers_****0010',
+          name: 'Personal Key Ten',
+          group_id: 1,
+          status: 'active',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          last_used_at: null,
+          last_used_ip: null,
+          quota: 0,
+          quota_used: 0,
+          expires_at: null,
+          created_at: '2026-11-28T00:00:00Z',
+          updated_at: '2026-11-28T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await scopeSelect.setValue('')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Personal Key Ten')
+
+    listTeamAPIKeys.mockRejectedValueOnce(new Error('team keys failed'))
+    await scopeSelect.setValue('7')
+    await flushPromises()
+    await nextTick()
+
+    expect(showError).toHaveBeenCalledWith('keys.failedToLoad')
+    expect(wrapper.find('[data-test="key-count"]').text()).toBe('0')
+    expect(wrapper.find('[data-test="keys-table"]').text()).not.toContain('Personal Key Ten')
+    wrapper.unmount()
+  })
+
+  it('UsageView hides team scope selector on the errors tab', async () => {
+    mockAppSettings.allow_user_view_error_requests = true
+    const wrapper = mount(UsageView, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          AppLayout: PassThroughStub,
+          UserPageHeader: PassThroughStub,
+          Pagination: true,
+          DateRangePicker: true,
+          UsageStatsCards: true,
+          UsageTable: true,
+          UserErrorRequestsTable: true,
+          InflightUsagePanel: true,
+          ModelDistributionChart: true,
+          GroupDistributionChart: true,
+          EndpointDistributionChart: true,
+          TokenUsageTrend: true,
+          Select: SelectHarnessStub,
+          UIcon: true,
+          UCard: PassThroughStub,
+          UFormField: PassThroughStub,
+          UInput: true,
+          UButton: { template: '<button type="button"><slot /></button>' },
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-test="usage-team-scope"]').exists()).toBe(true)
+
+    const tabs = wrapper.findAll('button[role="tab"]')
+    expect(tabs.length).toBeGreaterThanOrEqual(2)
+    await tabs[1].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="usage-team-scope"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -430,6 +624,71 @@ describe('R3 Teams Console Adapters & Invite Acceptance', () => {
     expect(acceptInvitationByToken).toHaveBeenCalledWith('demo-invite-token-2')
     expect(showSuccess).toHaveBeenCalledWith('teams.invitePage.joinedSuccess')
     expect(routerPush).toHaveBeenCalledWith('/teams/2')
+    wrapper.unmount()
+  })
+
+  it('TeamInviteAcceptView reloads preview when route token changes', async () => {
+    getInvitationPreview
+      .mockResolvedValueOnce({
+        team_id: 2,
+        team_name: 'First Team',
+        team_description: '',
+        team_status: 'active',
+        role: 'member',
+        invite_type: 'link',
+        inviter_name: 'alice',
+        expires_at: '2026-12-05T00:00:00Z',
+        valid: true,
+        already_member: false,
+      })
+      .mockResolvedValueOnce({
+        team_id: 3,
+        team_name: 'Second Team',
+        team_description: '',
+        team_status: 'active',
+        role: 'admin',
+        invite_type: 'direct',
+        inviter_name: 'bob',
+        expires_at: '2026-12-05T00:00:00Z',
+        valid: true,
+        already_member: false,
+      })
+    acceptInvitationByToken.mockResolvedValue({
+      id: 211,
+      team_id: 3,
+      user_id: 1,
+      username: 'demo-user',
+      role: 'admin',
+      status: 'active',
+      joined_at: '2026-11-30T00:00:00Z',
+      created_at: '2026-11-30T00:00:00Z',
+      updated_at: '2026-11-30T00:00:00Z',
+    })
+
+    const wrapper = mount(TeamInviteAcceptView, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          AppLayout: PassThroughStub,
+          AuthLayout: PassThroughStub,
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="invite-preview-card"]').text()).toContain('First Team')
+
+    mockRoute.params.token = 'demo-invite-token-3'
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    expect(getInvitationPreview).toHaveBeenCalledWith('demo-invite-token-3')
+    expect(wrapper.find('[data-testid="invite-preview-card"]').text()).toContain('Second Team')
+
+    await wrapper.get('[data-testid="accept-invite-btn"]').trigger('click')
+    await flushPromises()
+    expect(acceptInvitationByToken).toHaveBeenCalledWith('demo-invite-token-3')
     wrapper.unmount()
   })
 })

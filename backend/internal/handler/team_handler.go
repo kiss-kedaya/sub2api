@@ -24,6 +24,7 @@ const teamSensitiveBodyMaxBytes = 16 << 10
 type TeamHandler struct {
 	teamService         *service.TeamService
 	usageService        *service.UsageService
+	subsiteService      *service.SubsiteService
 	verificationService *service.APIKeyVerificationService
 	totpService         *service.TotpService
 	userService         *service.UserService
@@ -39,6 +40,14 @@ func (h *TeamHandler) SetUsageService(usageService *service.UsageService) {
 		return
 	}
 	h.usageService = usageService
+}
+
+// SetSubsiteService attaches SubsiteService for subsite usage rate/group overlays.
+func (h *TeamHandler) SetSubsiteService(subsiteService *service.SubsiteService) {
+	if h == nil {
+		return
+	}
+	h.subsiteService = subsiteService
 }
 
 // SetSecurityDependencies attaches identity verification and 2FA step-up dependencies
@@ -808,6 +817,10 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 			response.Forbidden(c, "Members can only view their own team usage")
 			return
 		}
+		if err := h.teamService.EnsureTeamMember(c.Request.Context(), teamID, uid); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 		filterUserID = uid
 	}
 	if onlyUserID != nil {
@@ -909,6 +922,13 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 	out := make([]dto.UsageLog, 0, len(records))
 	for i := range records {
 		out = append(out, *dto.UsageLogFromService(&records[i]))
+	}
+	if h.subsiteService != nil && len(out) > 0 {
+		if subsiteID, err := h.subsiteService.GetUserSubsiteIDCached(c.Request.Context(), userID); err == nil && subsiteID != nil && *subsiteID > 0 {
+			for i := range out {
+				overlaySubsiteUsageLogDTO(c.Request.Context(), h.subsiteService, userID, subsiteID, &out[i])
+			}
+		}
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }

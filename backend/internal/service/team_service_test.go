@@ -279,10 +279,12 @@ func (r *memTeamRepo) DissolveTeamAtomic(ctx context.Context, teamID, ownerUserI
 	}
 	u := r.users[ownerUserID]
 	refunded := t.Balance
+	stagedUserBal := u.Balance
+	var stagedEntry *TeamWalletLedgerEntry
 	if refunded > 0 {
-		u.Balance = u.Balance.Add(decimal.NewFromFloat(refunded)).Truncate(8)
-		uBal, _ := u.Balance.Float64()
-		r.ledger[teamID] = append(r.ledger[teamID], TeamWalletLedgerEntry{
+		stagedUserBal = u.Balance.Add(decimal.NewFromFloat(refunded)).Truncate(8)
+		uBal, _ := stagedUserBal.Float64()
+		stagedEntry = &TeamWalletLedgerEntry{
 			ID:               r.nextLedgerID,
 			TeamID:           teamID,
 			ActorUserID:      ownerUserID,
@@ -293,13 +295,17 @@ func (r *memTeamRepo) DissolveTeamAtomic(ctx context.Context, teamID, ownerUserI
 			RefID:            refID,
 			Note:             "team dissolved refund",
 			CreatedAt:        time.Now().UTC(),
-		})
-		r.nextLedgerID++
+		}
 	}
 	if txHook != nil {
 		if err := txHook(ctx, nil); err != nil {
 			return nil, err
 		}
+	}
+	if stagedEntry != nil {
+		u.Balance = stagedUserBal
+		r.ledger[teamID] = append(r.ledger[teamID], *stagedEntry)
+		r.nextLedgerID++
 	}
 	now := time.Now().UTC()
 	t.Status = TeamStatusDisabled
@@ -386,6 +392,26 @@ func (r *memTeamRepo) WithdrawFromTeamAtomic(_ context.Context, teamID, ownerUse
 	if t.OwnerUserID != ownerUserID {
 		return nil, ErrTeamForbidden
 	}
+	if refID != "" {
+		for i := range r.ledger[teamID] {
+			e := r.ledger[teamID][i]
+			if e.RefID == refID {
+				existingAmt := decimal.NewFromFloat(e.Amount).Neg().Truncate(8)
+				if e.Action != TeamWalletActionWithdraw || e.ActorUserID != ownerUserID || !existingAmt.Equal(amount.Truncate(8)) {
+					return nil, ErrTeamRefIDConflict
+				}
+				u := r.users[ownerUserID]
+				uBal, _ := u.Balance.Float64()
+				cp := e
+				return &TeamWalletTransferResult{
+					Ledger:           &cp,
+					TeamBalance:      cp.TeamBalanceAfter,
+					UserBalance:      uBal,
+					IdempotentReplay: true,
+				}, nil
+			}
+		}
+	}
 	avail := decimal.NewFromFloat(t.Balance).Sub(decimal.NewFromFloat(t.FrozenBalance))
 	if avail.LessThan(amount) {
 		return nil, ErrTeamInsufficientBalance
@@ -418,8 +444,17 @@ func (r *memTeamRepo) WithdrawFromTeamAtomic(_ context.Context, teamID, ownerUse
 	}, nil
 }
 
-func (r *memTeamRepo) ListWalletLedger(_ context.Context, teamID int64, params pagination.PaginationParams) ([]TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
-	items := r.ledger[teamID]
+func (r *memTeamRepo) ListWalletLedger(_ context.Context, teamID int64, viewerUserID *int64, params pagination.PaginationParams) ([]TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
+	raw := r.ledger[teamID]
+	items := make([]TeamWalletLedgerEntry, len(raw))
+	copy(items, raw)
+	if viewerUserID != nil {
+		for i := range items {
+			if items[i].ActorUserID != *viewerUserID {
+				items[i].UserBalanceAfter = nil
+			}
+		}
+	}
 	return items, &pagination.PaginationResult{Total: int64(len(items)), Page: params.Page, PageSize: params.Limit(), Pages: 1}, nil
 }
 
@@ -455,26 +490,28 @@ func (r *memTeamRepo) UpdateMemberAtomic(ctx context.Context, teamID, actorUserI
 	if input.Role != nil && actor.Role != TeamRoleOwner {
 		return nil, false, ErrTeamForbidden
 	}
+	staged := *target
 	deactivated := false
 	if input.Role != nil {
-		target.Role = *input.Role
+		staged.Role = *input.Role
 	}
 	if input.Status != nil {
 		if target.Status == TeamMemberStatusActive && *input.Status != TeamMemberStatusActive {
 			deactivated = true
 		}
-		target.Status = *input.Status
+		staged.Status = *input.Status
 	}
 	if input.QuotaLimit != nil {
 		v, _ := input.QuotaLimit.Float64()
-		target.QuotaLimit = &v
+		staged.QuotaLimit = &v
 	}
 	if deactivated && deactivateHook != nil {
 		if err := deactivateHook(ctx, nil); err != nil {
 			return nil, false, err
 		}
 	}
-	cp := *target
+	*target = staged
+	cp := staged
 	return &cp, deactivated, nil
 }
 
@@ -511,10 +548,12 @@ func (r *memTeamRepo) RemoveMemberAtomic(ctx context.Context, teamID, actorUserI
 	if actor.Role == TeamRoleAdmin && target.Role != TeamRoleMember {
 		return ErrTeamForbidden
 	}
-	delete(r.members[teamID], targetUserID)
 	if deactivateHook != nil {
-		return deactivateHook(ctx, nil)
+		if err := deactivateHook(ctx, nil); err != nil {
+			return err
+		}
 	}
+	delete(r.members[teamID], targetUserID)
 	return nil
 }
 
@@ -526,10 +565,12 @@ func (r *memTeamRepo) LeaveTeamAtomic(ctx context.Context, teamID, userID int64,
 	if m.Role == TeamRoleOwner {
 		return ErrTeamOwnerCannotLeave
 	}
-	delete(r.members[teamID], userID)
 	if deactivateHook != nil {
-		return deactivateHook(ctx, nil)
+		if err := deactivateHook(ctx, nil); err != nil {
+			return err
+		}
 	}
+	delete(r.members[teamID], userID)
 	return nil
 }
 

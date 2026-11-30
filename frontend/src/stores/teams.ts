@@ -41,6 +41,8 @@ export const useTeamsStore = defineStore('teams', () => {
   const loading = ref(false)
   const invitesLoading = ref(false)
   const loaded = ref(false)
+  let teamsFetchSeq = 0
+  let invitesFetchSeq = 0
 
   const pendingInvitesCount = computed(
     () => pendingInvites.value.filter((invite) => invite.status === 'pending').length,
@@ -60,9 +62,11 @@ export const useTeamsStore = defineStore('teams', () => {
     if (loaded.value && !force && !loading.value) {
       return myTeams.value
     }
+    const seq = ++teamsFetchSeq
     loading.value = true
     try {
       const items = await teamsAPI.listMyTeams()
+      if (seq !== teamsFetchSeq) return myTeams.value
       myTeams.value = Array.isArray(items) ? items : []
       loaded.value = true
       if (activeTeamId.value && !myTeams.value.some((team) => team.id === activeTeamId.value)) {
@@ -70,22 +74,34 @@ export const useTeamsStore = defineStore('teams', () => {
       }
       return myTeams.value
     } finally {
-      loading.value = false
+      if (seq === teamsFetchSeq) {
+        loading.value = false
+      }
     }
   }
 
   async function fetchMyInvitations(): Promise<TeamInvitation[]> {
+    const seq = ++invitesFetchSeq
     invitesLoading.value = true
     try {
       const items = await teamsAPI.listMyInvitations()
+      if (seq !== invitesFetchSeq) return pendingInvites.value
       pendingInvites.value = Array.isArray(items) ? items : []
       return pendingInvites.value
     } finally {
-      invitesLoading.value = false
+      if (seq === invitesFetchSeq) {
+        invitesLoading.value = false
+      }
     }
   }
 
+  function removeInvitation(inviteId: number): void {
+    pendingInvites.value = pendingInvites.value.filter((invite) => invite.id !== inviteId)
+  }
+
   function clear(): void {
+    teamsFetchSeq += 1
+    invitesFetchSeq += 1
     myTeams.value = []
     pendingInvites.value = []
     loaded.value = false
@@ -105,6 +121,7 @@ export const useTeamsStore = defineStore('teams', () => {
     loaded,
     fetchMyTeams,
     fetchMyInvitations,
+    removeInvitation,
     setActiveTeamId,
     clear,
   }

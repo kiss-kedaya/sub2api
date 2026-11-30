@@ -653,8 +653,10 @@
                     variant="ghost"
                     size="xs"
                     icon="i-lucide-square-terminal"
-                    :title="t('teams.keys.useAction')"
-                    :aria-label="t('teams.keys.useAction')"
+                    :disabled="!sessionPlaintexts[row.id]"
+                    :title="sessionPlaintexts[row.id] ? t('teams.keys.useAction') : t('teams.keys.useUnavailableHint')"
+                    :aria-label="sessionPlaintexts[row.id] ? t('teams.keys.useAction') : t('teams.keys.useUnavailableHint')"
+                    :data-testid="`use-team-key-${row.id}`"
                     @click="openUseTeamKey(row)"
                   />
                   <UButton
@@ -728,7 +730,7 @@
                 v-model="usageFilter.start_date"
                 type="date"
                 class="w-full sm:w-40"
-                @change="loadUsageTab"
+                @change="() => { usagePage = 1; loadUsageTab() }"
               />
             </UFormField>
             <UFormField :label="t('teams.usage.endDate')">
@@ -736,7 +738,7 @@
                 v-model="usageFilter.end_date"
                 type="date"
                 class="w-full sm:w-40"
-                @change="loadUsageTab"
+                @change="() => { usagePage = 1; loadUsageTab() }"
               />
             </UFormField>
             <UFormField v-if="isAdminOrOwner" :label="t('teams.usage.memberFilter')" class="min-w-44">
@@ -1035,17 +1037,17 @@
 
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <UFormField :label="t('teams.fields.maxMembers')">
-                <UInput v-model="settingsForm.max_members" type="number" min="1" max="10000" step="1" class="w-full" />
+                <UInput v-model.number="settingsForm.max_members" type="number" min="1" max="10000" step="1" class="w-full" />
               </UFormField>
               <UFormField :label="t('teams.fields.maxApiKeys')">
-                <UInput v-model="settingsForm.max_api_keys" type="number" min="1" max="10000" step="1" class="w-full" />
+                <UInput v-model.number="settingsForm.max_api_keys" type="number" min="1" max="10000" step="1" class="w-full" />
               </UFormField>
             </div>
 
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <UFormField :label="t('teams.fields.dailyLimitUsd')">
                 <UInput
-                  v-model="settingsForm.daily_limit_usd"
+                  v-model.number="settingsForm.daily_limit_usd"
                   type="number"
                   min="0"
                   step="any"
@@ -1059,7 +1061,7 @@
               </UFormField>
               <UFormField :label="t('teams.fields.monthlyLimitUsd')">
                 <UInput
-                  v-model="settingsForm.monthly_limit_usd"
+                  v-model.number="settingsForm.monthly_limit_usd"
                   type="number"
                   min="0"
                   step="any"
@@ -1166,7 +1168,7 @@
           <Select v-model="memberEditForm.status" :options="memberStatusOptions" :searchable="false" />
         </UFormField>
         <UFormField :label="t('teams.members.quotaLimitLabel')" :hint="t('teams.members.quotaLimitHint')">
-          <UInput v-model="memberEditForm.quota_limit" type="number" min="0" step="any" class="w-full">
+          <UInput v-model.number="memberEditForm.quota_limit" type="number" min="0" step="any" class="w-full">
             <template #leading>
               <span class="text-xs text-muted">$</span>
             </template>
@@ -1251,12 +1253,12 @@
             <Select v-model="inviteForm.role" :options="inviteRoleOptions" :searchable="false" />
           </UFormField>
           <UFormField :label="t('teams.invitations.expiresHoursLabel')">
-            <UInput v-model="inviteForm.expires_in_hours" type="number" min="1" max="720" step="1" class="w-full" />
+            <UInput v-model.number="inviteForm.expires_in_hours" type="number" min="1" max="720" step="1" class="w-full" />
           </UFormField>
         </div>
 
         <UFormField v-if="inviteForm.invite_type === 'link'" :label="t('teams.invitations.maxUsesLabel')">
-          <UInput v-model="inviteForm.max_uses" type="number" min="1" max="1000" step="1" class="w-full" />
+          <UInput v-model.number="inviteForm.max_uses" type="number" min="1" max="1000" step="1" class="w-full" />
         </UFormField>
       </form>
 
@@ -1311,27 +1313,27 @@
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('teams.keys.quotaLabel')">
-            <UInput v-model="keyForm.quota" type="number" min="0" step="any" class="w-full" placeholder="0" />
+            <UInput v-model.number="keyForm.quota" type="number" min="0" step="any" class="w-full" placeholder="0" />
           </UFormField>
           <UFormField :label="t('teams.keys.concurrencyLabel')">
-            <UInput v-model="keyForm.concurrency_limit" type="number" min="0" step="1" class="w-full" placeholder="0" />
+            <UInput v-model.number="keyForm.concurrency_limit" type="number" min="0" step="1" class="w-full" placeholder="0" />
           </UFormField>
         </div>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <UFormField :label="t('teams.keys.rate5hLabel')">
-            <UInput v-model="keyForm.rate_limit_5h" type="number" min="0" step="any" class="w-full" placeholder="0" />
+            <UInput v-model.number="keyForm.rate_limit_5h" type="number" min="0" step="any" class="w-full" placeholder="0" />
           </UFormField>
           <UFormField :label="t('teams.keys.rate1dLabel')">
-            <UInput v-model="keyForm.rate_limit_1d" type="number" min="0" step="any" class="w-full" placeholder="0" />
+            <UInput v-model.number="keyForm.rate_limit_1d" type="number" min="0" step="any" class="w-full" placeholder="0" />
           </UFormField>
           <UFormField :label="t('teams.keys.rate7dLabel')">
-            <UInput v-model="keyForm.rate_limit_7d" type="number" min="0" step="any" class="w-full" placeholder="0" />
+            <UInput v-model.number="keyForm.rate_limit_7d" type="number" min="0" step="any" class="w-full" placeholder="0" />
           </UFormField>
         </div>
 
         <UFormField v-if="!editingKey" :label="t('teams.keys.expiresDaysLabel')" :hint="t('common.optional')">
-          <UInput v-model="keyForm.expires_in_days" type="number" min="1" step="1" class="w-full" />
+          <UInput v-model.number="keyForm.expires_in_days" type="number" min="1" step="1" class="w-full" />
         </UFormField>
 
         <UFormField v-else :label="t('teams.keys.statusLabel')">
@@ -1419,7 +1421,7 @@
       <form id="team-deposit-form" class="space-y-4" @submit.prevent="handleDeposit">
         <UFormField :label="t('teams.billing.amountLabel')" required>
           <UInput
-            v-model="depositForm.amount"
+            v-model.number="depositForm.amount"
             type="number"
             min="0.0001"
             step="any"
@@ -1462,7 +1464,7 @@
       <form id="team-withdraw-form" class="space-y-4" @submit.prevent="handleWithdraw">
         <UFormField :label="t('teams.billing.amountLabel')" required>
           <UInput
-            v-model="withdrawForm.amount"
+            v-model.number="withdrawForm.amount"
             type="number"
             min="0.0001"
             step="any"
@@ -1682,10 +1684,12 @@ import { teamsAPI } from '@/api/teams'
 import { useClipboard } from '@/composables/useClipboard'
 import { needsKeyVerification } from '@/utils/apiKeyVerification'
 import type {
+  ApiKey,
   ApiKeyVerificationFactors,
   ApiKeyVerificationPayload,
   Group,
   GroupPlatform,
+  UpdateApiKeyRequest,
 } from '@/types'
 import type {
   TeamAPIKey,
@@ -1809,11 +1813,15 @@ const keyGroupFilterOptions = computed<SelectOption[]>(() => [
   ...bindableGroups.value.map((g) => ({ value: g.id, label: g.name })),
 ])
 
+let auxReqSeq = 0
+
 async function loadAuxiliaryData(): Promise<void> {
+  const seq = ++auxReqSeq
   const [factorsRes, groupsRes] = await Promise.allSettled([
     keysAPI.getVerificationFactors(),
     userGroupsAPI.getAvailable(),
   ])
+  if (seq !== auxReqSeq) return
   if (factorsRes.status === 'fulfilled') {
     verificationFactors.value = factorsRes.value
   }
@@ -1826,12 +1834,14 @@ async function loadAuxiliaryData(): Promise<void> {
 const members = ref<TeamMember[]>([])
 const membersLoading = ref(false)
 const membersLoaded = ref(false)
+let membersReqSeq = 0
 
 const invitations = ref<TeamInvitation[]>([])
 const invitationsLoading = ref(false)
 const invitationsTotal = ref(0)
 const invitationsPage = ref(1)
 const invitationsPageSize = ref(10)
+let invitationsReqSeq = 0
 
 const memberColumns = computed<Column[]>(() => [
   { key: 'member', label: t('teams.members.columns.member') },
@@ -1864,38 +1874,51 @@ function quotaPercent(used: number, limit: number): number {
 }
 
 async function loadMembers(): Promise<void> {
-  if (!teamId.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId) return
+  const seq = ++membersReqSeq
   membersLoading.value = true
   try {
-    members.value = await teamsAPI.listMembers(teamId.value)
+    const items = await teamsAPI.listMembers(targetTeamId)
+    if (seq !== membersReqSeq || teamId.value !== targetTeamId) return
+    members.value = items
     membersLoaded.value = true
   } catch (err) {
+    if (seq !== membersReqSeq || teamId.value !== targetTeamId) return
     appStore.showError(extractTeamErrorMessage(err, t('teams.members.loadFailed')))
   } finally {
-    membersLoading.value = false
+    if (seq === membersReqSeq) {
+      membersLoading.value = false
+    }
   }
 }
 
 async function loadTeamInvitations(): Promise<void> {
-  if (!teamId.value || !isAdminOrOwner.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId || !isAdminOrOwner.value) return
+  const seq = ++invitationsReqSeq
   invitationsLoading.value = true
   try {
-    const res = await teamsAPI.listTeamInvitations(teamId.value, {
+    const res = await teamsAPI.listTeamInvitations(targetTeamId, {
       page: invitationsPage.value,
       page_size: invitationsPageSize.value,
     })
+    if (seq !== invitationsReqSeq || teamId.value !== targetTeamId) return
     invitations.value = Array.isArray(res?.items) ? res.items : []
     invitationsTotal.value = Number(res?.total ?? 0)
   } catch (err) {
+    if (seq !== invitationsReqSeq || teamId.value !== targetTeamId) return
     appStore.showError(extractTeamErrorMessage(err, t('teams.invitations.loadFailed')))
   } finally {
-    invitationsLoading.value = false
+    if (seq === invitationsReqSeq) {
+      invitationsLoading.value = false
+    }
   }
 }
 
 const editingMember = ref<TeamMember | null>(null)
 const savingMember = ref(false)
-const memberEditForm = reactive<{ role: 'admin' | 'member'; status: 'active' | 'suspended'; quota_limit: string }>({
+const memberEditForm = reactive<{ role: 'admin' | 'member'; status: 'active' | 'suspended'; quota_limit: string | number }>({
   role: 'member',
   status: 'active',
   quota_limit: '0',
@@ -1922,7 +1945,7 @@ async function handleSaveMember(): Promise<void> {
   if (!editingMember.value || savingMember.value) return
   savingMember.value = true
   try {
-    const parsedQuota = Number.parseFloat(memberEditForm.quota_limit)
+    const parsedQuota = Number.parseFloat(String(memberEditForm.quota_limit ?? '').trim())
     await teamsAPI.updateMember(teamId.value, editingMember.value.user_id, {
       role: memberEditForm.role,
       status: memberEditForm.status,
@@ -1969,8 +1992,8 @@ const inviteForm = reactive<{
   invite_type: 'direct' | 'link'
   invitee_email: string
   role: 'admin' | 'member'
-  max_uses: string
-  expires_in_hours: string
+  max_uses: string | number
+  expires_in_hours: string | number
 }>({
   invite_type: 'direct',
   invitee_email: '',
@@ -2010,8 +2033,8 @@ async function handleCreateInvitation(): Promise<void> {
   if (creatingInvite.value) return
   creatingInvite.value = true
   try {
-    const expires = Number.parseInt(inviteForm.expires_in_hours, 10)
-    const maxUses = Number.parseInt(inviteForm.max_uses, 10)
+    const expires = Number.parseInt(String(inviteForm.expires_in_hours ?? '').trim(), 10)
+    const maxUses = Number.parseInt(String(inviteForm.max_uses ?? '').trim(), 10)
     const created = await teamsAPI.createInvitation(teamId.value, {
       invite_type: inviteForm.invite_type,
       invitee_email: inviteForm.invite_type === 'direct' ? inviteForm.invitee_email.trim() : undefined,
@@ -2056,6 +2079,7 @@ const keysFilterSearch = ref('')
 const keysFilterStatus = ref('')
 const keysFilterGroupId = ref<number | string>('')
 const sessionPlaintexts = reactive<Record<number, string>>({})
+let keysReqSeq = 0
 
 const keyStatusOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('teams.keys.allStatus') },
@@ -2063,10 +2087,21 @@ const keyStatusOptions = computed<SelectOption[]>(() => [
   { value: 'inactive', label: t('common.inactive') },
 ])
 
-const keyEditStatusOptions = computed<SelectOption[]>(() => [
-  { value: 'active', label: t('common.active') },
-  { value: 'inactive', label: t('common.inactive') },
-])
+const keyEditStatusOptions = computed<SelectOption[]>(() => {
+  const options: SelectOption[] = [
+    { value: 'active', label: t('common.active') },
+    { value: 'inactive', label: t('common.inactive') },
+  ]
+  const currentStatus = editingKey.value?.status
+  if (currentStatus && currentStatus !== 'active' && currentStatus !== 'inactive') {
+    options.unshift({
+      value: currentStatus,
+      label: t(`keys.status.${currentStatus}`),
+      disabled: true,
+    })
+  }
+  return options
+})
 
 const keyColumns = computed<Column[]>(() => [
   { key: 'name', label: t('common.name') },
@@ -2079,22 +2114,28 @@ const keyColumns = computed<Column[]>(() => [
 ])
 
 async function loadTeamKeys(): Promise<void> {
-  if (!teamId.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId) return
+  const seq = ++keysReqSeq
   keysLoading.value = true
   try {
-    const res = await teamsAPI.listTeamAPIKeys(teamId.value, {
+    const res = await teamsAPI.listTeamAPIKeys(targetTeamId, {
       page: keysPage.value,
       page_size: keysPageSize.value,
       search: keysFilterSearch.value || undefined,
       status: keysFilterStatus.value || undefined,
       group_id: keysFilterGroupId.value || undefined,
     })
+    if (seq !== keysReqSeq || teamId.value !== targetTeamId) return
     teamKeys.value = Array.isArray(res?.items) ? res.items : []
     keysTotal.value = Number(res?.total ?? 0)
   } catch (err) {
+    if (seq !== keysReqSeq || teamId.value !== targetTeamId) return
     appStore.showError(extractTeamErrorMessage(err, t('teams.keys.loadFailed')))
   } finally {
-    keysLoading.value = false
+    if (seq === keysReqSeq) {
+      keysLoading.value = false
+    }
   }
 }
 
@@ -2107,7 +2148,18 @@ const keyModalOpen = ref(false)
 const editingKey = ref<TeamAPIKey | null>(null)
 const savingKey = ref(false)
 const createKeyVerificationRef = ref<FactorRef>(null)
-const keyForm = reactive({
+const keyForm = reactive<{
+  name: string
+  group_id: number | null
+  quota: string | number
+  concurrency_limit: string | number
+  rate_limit_5h: string | number
+  rate_limit_1d: string | number
+  rate_limit_7d: string | number
+  expires_in_days: string | number
+  status: ApiKey['status']
+  ip_whitelist: string
+}>({
   name: '',
   group_id: null as number | null,
   quota: '0',
@@ -2116,7 +2168,7 @@ const keyForm = reactive({
   rate_limit_1d: '0',
   rate_limit_7d: '0',
   expires_in_days: '',
-  status: 'active' as 'active' | 'inactive',
+  status: 'active',
   ip_whitelist: '',
 })
 
@@ -2145,7 +2197,7 @@ function openEditKeyModal(row: TeamAPIKey): void {
   keyForm.rate_limit_1d = String(row.rate_limit_1d ?? 0)
   keyForm.rate_limit_7d = String(row.rate_limit_7d ?? 0)
   keyForm.expires_in_days = ''
-  keyForm.status = row.status === 'inactive' ? 'inactive' : 'active'
+  keyForm.status = row.status
   keyForm.ip_whitelist = (row.ip_whitelist ?? []).join('\n')
   keyModalOpen.value = true
 }
@@ -2163,8 +2215,8 @@ function parseIpList(raw: string): string[] {
     .filter(Boolean)
 }
 
-function parseNonNegNum(raw: string): number {
-  const num = Number.parseFloat(raw)
+function parseNonNegNum(raw: string | number): number {
+  const num = Number.parseFloat(String(raw ?? '').trim())
   return Number.isFinite(num) && num >= 0 ? num : 0
 }
 
@@ -2187,20 +2239,26 @@ async function handleSaveTeamKey(): Promise<void> {
   try {
     const ipWhitelist = parseIpList(keyForm.ip_whitelist)
     if (editingKey.value) {
-      await teamsAPI.updateTeamAPIKey(teamId.value, editingKey.value.id, {
+      const payload: UpdateApiKeyRequest = {
         name,
         group_id: keyForm.group_id,
-        status: keyForm.status,
         quota: parseNonNegNum(keyForm.quota),
         concurrency_limit: Math.floor(parseNonNegNum(keyForm.concurrency_limit)),
         rate_limit_5h: parseNonNegNum(keyForm.rate_limit_5h),
         rate_limit_1d: parseNonNegNum(keyForm.rate_limit_1d),
         rate_limit_7d: parseNonNegNum(keyForm.rate_limit_7d),
         ip_whitelist: ipWhitelist,
-      })
+      }
+      if (
+        keyForm.status !== editingKey.value.status &&
+        (keyForm.status === 'active' || keyForm.status === 'inactive')
+      ) {
+        payload.status = keyForm.status
+      }
+      await teamsAPI.updateTeamAPIKey(teamId.value, editingKey.value.id, payload)
       appStore.showSuccess(t('teams.keys.updated'))
     } else {
-      const expiresDays = Number.parseInt(keyForm.expires_in_days, 10)
+      const expiresDays = Number.parseInt(String(keyForm.expires_in_days ?? '').trim(), 10)
       const created = await teamsAPI.createTeamAPIKey(teamId.value, {
         name,
         group_id: keyForm.group_id,
@@ -2292,9 +2350,14 @@ const useKeyModalState = ref<{
 } | null>(null)
 
 function openUseTeamKey(row: TeamAPIKey): void {
+  const secret = sessionPlaintexts[row.id]
+  if (!secret) {
+    appStore.showInfo(t('teams.keys.useUnavailableHint'))
+    return
+  }
   useKeyModalState.value = {
     key: row,
-    secret: sessionPlaintexts[row.id] || row.key_masked,
+    secret,
     platform: row.group?.platform ?? null,
     allowMessagesDispatch: row.group?.allow_messages_dispatch,
   }
@@ -2325,6 +2388,8 @@ const usageLogsLoading = ref(false)
 const usageLogsTotal = ref(0)
 const usagePage = ref(1)
 const usagePageSize = ref(20)
+let usageSummaryReqSeq = 0
+let usageLogsReqSeq = 0
 
 const usageFilter = reactive<{
   start_date: string
@@ -2369,27 +2434,35 @@ const usageLogColumns = computed<Column[]>(() => [
 ])
 
 async function loadUsageSummary(): Promise<void> {
-  if (!teamId.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId) return
+  const seq = ++usageSummaryReqSeq
   usageSummaryLoading.value = true
   try {
-    const summary = await teamsAPI.getTeamUsageSummary(teamId.value, {
+    const summary = await teamsAPI.getTeamUsageSummary(targetTeamId, {
       start_date: usageFilter.start_date || undefined,
       end_date: usageFilter.end_date || undefined,
     })
+    if (seq !== usageSummaryReqSeq || teamId.value !== targetTeamId) return
     usageSummary.value = summary
     memberBreakdown.value = Array.isArray(summary?.members) ? summary.members : []
   } catch (err) {
+    if (seq !== usageSummaryReqSeq || teamId.value !== targetTeamId) return
     appStore.showError(extractTeamErrorMessage(err, t('teams.usage.loadFailed')))
   } finally {
-    usageSummaryLoading.value = false
+    if (seq === usageSummaryReqSeq) {
+      usageSummaryLoading.value = false
+    }
   }
 }
 
 async function loadUsageLogs(): Promise<void> {
-  if (!teamId.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId) return
+  const seq = ++usageLogsReqSeq
   usageLogsLoading.value = true
   try {
-    const res = await teamsAPI.getTeamUsage(teamId.value, {
+    const res = await teamsAPI.getTeamUsage(targetTeamId, {
       page: usagePage.value,
       page_size: usagePageSize.value,
       user_id: usageFilter.user_id ?? undefined,
@@ -2397,12 +2470,16 @@ async function loadUsageLogs(): Promise<void> {
       start_date: usageFilter.start_date || undefined,
       end_date: usageFilter.end_date || undefined,
     })
+    if (seq !== usageLogsReqSeq || teamId.value !== targetTeamId) return
     usageLogs.value = Array.isArray(res?.items) ? res.items : []
     usageLogsTotal.value = Number(res?.total ?? 0)
   } catch (err) {
+    if (seq !== usageLogsReqSeq || teamId.value !== targetTeamId) return
     appStore.showError(extractTeamErrorMessage(err, t('teams.usage.loadFailed')))
   } finally {
-    usageLogsLoading.value = false
+    if (seq === usageLogsReqSeq) {
+      usageLogsLoading.value = false
+    }
   }
 }
 
@@ -2420,6 +2497,7 @@ const ledgerLoading = ref(false)
 const ledgerTotal = ref(0)
 const ledgerPage = ref(1)
 const ledgerPageSize = ref(20)
+let ledgerReqSeq = 0
 
 const ledgerColumns = computed<Column[]>(() => [
   { key: 'created_at', label: t('teams.billing.columns.time') },
@@ -2431,36 +2509,46 @@ const ledgerColumns = computed<Column[]>(() => [
 ])
 
 async function loadWalletLedger(): Promise<void> {
-  if (!teamId.value || !isAdminOrOwner.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId || !isAdminOrOwner.value) return
+  const seq = ++ledgerReqSeq
   ledgerLoading.value = true
   try {
-    const res = await teamsAPI.listWalletLedger(teamId.value, {
+    const res = await teamsAPI.listWalletLedger(targetTeamId, {
       page: ledgerPage.value,
       page_size: ledgerPageSize.value,
     })
+    if (seq !== ledgerReqSeq || teamId.value !== targetTeamId) return
     ledgerItems.value = Array.isArray(res?.items) ? res.items : []
     ledgerTotal.value = Number(res?.total ?? 0)
   } catch (err) {
+    if (seq !== ledgerReqSeq || teamId.value !== targetTeamId) return
     appStore.showError(extractTeamErrorMessage(err, t('teams.billing.loadLedgerFailed')))
   } finally {
-    ledgerLoading.value = false
+    if (seq === ledgerReqSeq) {
+      ledgerLoading.value = false
+    }
   }
 }
 
 const depositDialogOpen = ref(false)
 const withdrawDialogOpen = ref(false)
+const depositDialogTeamId = ref<number | null>(null)
+const withdrawDialogTeamId = ref<number | null>(null)
 const transferringFunds = ref(false)
-const depositForm = reactive({ amount: '', note: '' })
-const withdrawForm = reactive({ amount: '', note: '', password: '' })
+const depositForm = reactive<{ amount: string | number; note: string }>({ amount: '', note: '' })
+const withdrawForm = reactive<{ amount: string | number; note: string; password: string }>({ amount: '', note: '', password: '' })
 const withdrawVerificationRef = ref<FactorRef>(null)
 
 function openDepositDialog(): void {
+  depositDialogTeamId.value = teamId.value
   depositForm.amount = ''
   depositForm.note = ''
   depositDialogOpen.value = true
 }
 
 function openWithdrawDialog(): void {
+  withdrawDialogTeamId.value = teamId.value
   withdrawForm.amount = ''
   withdrawForm.note = ''
   withdrawForm.password = ''
@@ -2468,21 +2556,31 @@ function openWithdrawDialog(): void {
 }
 
 async function handleDeposit(): Promise<void> {
-  const amount = Number.parseFloat(depositForm.amount)
+  const targetTeamId = depositDialogTeamId.value
+  if (!targetTeamId || targetTeamId !== teamId.value) {
+    depositDialogOpen.value = false
+    return
+  }
+  const amount = Number.parseFloat(String(depositForm.amount ?? '').trim())
   if (!Number.isFinite(amount) || amount <= 0 || transferringFunds.value) return
   transferringFunds.value = true
   try {
-    await teamsAPI.depositToTeam(teamId.value, {
+    await teamsAPI.depositToTeam(targetTeamId, {
       amount,
       note: depositForm.note.trim() || undefined,
     })
     depositDialogOpen.value = false
+    depositDialogTeamId.value = null
     appStore.showSuccess(t('teams.billing.depositSuccess'))
-    await Promise.all([
-      loadTeamDetailOnly(),
-      loadWalletLedger(),
-      authStore.refreshUser({ force: true }).catch(() => {}),
-    ])
+    if (teamId.value === targetTeamId) {
+      await Promise.allSettled([
+        loadTeamDetailOnly(targetTeamId),
+        loadWalletLedger(),
+        authStore.refreshUser({ force: true }),
+      ])
+    } else {
+      await authStore.refreshUser({ force: true }).catch(() => {})
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.billing.depositFailed')))
   } finally {
@@ -2491,7 +2589,12 @@ async function handleDeposit(): Promise<void> {
 }
 
 async function handleWithdraw(): Promise<void> {
-  const amount = Number.parseFloat(withdrawForm.amount)
+  const targetTeamId = withdrawDialogTeamId.value
+  if (!targetTeamId || targetTeamId !== teamId.value) {
+    withdrawDialogOpen.value = false
+    return
+  }
+  const amount = Number.parseFloat(String(withdrawForm.amount ?? '').trim())
   if (!Number.isFinite(amount) || amount <= 0 || transferringFunds.value) return
 
   let verification: ApiKeyVerificationPayload | undefined
@@ -2503,19 +2606,24 @@ async function handleWithdraw(): Promise<void> {
 
   transferringFunds.value = true
   try {
-    await teamsAPI.withdrawFromTeam(teamId.value, {
+    await teamsAPI.withdrawFromTeam(targetTeamId, {
       amount,
       note: withdrawForm.note.trim() || undefined,
       password: !verification && withdrawForm.password ? withdrawForm.password : undefined,
       verification,
     })
     withdrawDialogOpen.value = false
+    withdrawDialogTeamId.value = null
     appStore.showSuccess(t('teams.billing.withdrawSuccess'))
-    await Promise.all([
-      loadTeamDetailOnly(),
-      loadWalletLedger(),
-      authStore.refreshUser({ force: true }).catch(() => {}),
-    ])
+    if (teamId.value === targetTeamId) {
+      await Promise.allSettled([
+        loadTeamDetailOnly(targetTeamId),
+        loadWalletLedger(),
+        authStore.refreshUser({ force: true }),
+      ])
+    } else {
+      await authStore.refreshUser({ force: true }).catch(() => {})
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.billing.withdrawFailed')))
   } finally {
@@ -2525,7 +2633,16 @@ async function handleWithdraw(): Promise<void> {
 
 // ==================== Settings & Lifecycle ====================
 const savingSettings = ref(false)
-const settingsForm = reactive({
+const settingsForm = reactive<{
+  name: string
+  description: string
+  max_members: string | number
+  max_api_keys: string | number
+  daily_limit_usd: string | number
+  monthly_limit_usd: string | number
+  allow_member_key_creation: boolean
+  status: TeamStatus
+}>({
   name: '',
   description: '',
   max_members: '20',
@@ -2533,7 +2650,7 @@ const settingsForm = reactive({
   daily_limit_usd: '',
   monthly_limit_usd: '',
   allow_member_key_creation: true,
-  status: 'active' as TeamStatus,
+  status: 'active',
 })
 
 const teamStatusOptions = computed<SelectOption[]>(() => [
@@ -2554,6 +2671,7 @@ function syncSettingsForm(detail: TeamDetail): void {
 
 async function handleSaveSettings(): Promise<void> {
   if (!team.value || savingSettings.value) return
+  const targetTeamId = teamId.value
   const name = settingsForm.name.trim()
   if (!name) return
   savingSettings.value = true
@@ -2561,21 +2679,21 @@ async function handleSaveSettings(): Promise<void> {
     const payload: UpdateTeamRequest = {
       name,
       description: settingsForm.description.trim(),
-      max_members: Number.parseInt(settingsForm.max_members, 10) || undefined,
-      max_api_keys: Number.parseInt(settingsForm.max_api_keys, 10) || undefined,
+      max_members: Number.parseInt(String(settingsForm.max_members ?? '').trim(), 10) || undefined,
+      max_api_keys: Number.parseInt(String(settingsForm.max_api_keys ?? '').trim(), 10) || undefined,
       allow_member_key_creation: settingsForm.allow_member_key_creation,
     }
     if (isOwner.value) {
       payload.status = settingsForm.status
     }
-    const dailyRaw = settingsForm.daily_limit_usd.trim()
+    const dailyRaw = String(settingsForm.daily_limit_usd ?? '').trim()
     if (!dailyRaw) {
       payload.clear_daily_limit = true
     } else {
       const val = Number.parseFloat(dailyRaw)
       if (Number.isFinite(val) && val >= 0) payload.daily_limit_usd = val
     }
-    const monthlyRaw = settingsForm.monthly_limit_usd.trim()
+    const monthlyRaw = String(settingsForm.monthly_limit_usd ?? '').trim()
     if (!monthlyRaw) {
       payload.clear_monthly_limit = true
     } else {
@@ -2583,9 +2701,12 @@ async function handleSaveSettings(): Promise<void> {
       if (Number.isFinite(val) && val >= 0) payload.monthly_limit_usd = val
     }
 
-    await teamsAPI.updateTeam(teamId.value, payload)
+    await teamsAPI.updateTeam(targetTeamId, payload)
     appStore.showSuccess(t('teams.settings.saved'))
-    await Promise.all([loadTeamDetailOnly(), teamsStore.fetchMyTeams(true)])
+    await Promise.allSettled([
+      loadTeamDetailOnly(targetTeamId),
+      teamsStore.fetchMyTeams(true),
+    ])
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.settings.saveFailed')))
   } finally {
@@ -2599,7 +2720,7 @@ async function handleLeaveTeam(): Promise<void> {
     await teamsAPI.leaveTeam(teamId.value)
     appStore.showSuccess(t('teams.settings.leftSuccess'))
     confirmLeaveOpen.value = false
-    await teamsStore.fetchMyTeams(true)
+    await teamsStore.fetchMyTeams(true).catch(() => {})
     await router.push('/teams')
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.settings.leaveFailed')))
@@ -2632,6 +2753,7 @@ function openTransferDialog(): void {
 
 async function handleTransferOwnership(): Promise<void> {
   if (!transferForm.target_user_id || transferringOwnership.value) return
+  const targetTeamId = teamId.value
   let verification: ApiKeyVerificationPayload | undefined
   if (hasAnyVerificationFactor.value) {
     const built = transferVerificationRef.value?.buildVerification()
@@ -2640,14 +2762,18 @@ async function handleTransferOwnership(): Promise<void> {
   }
   transferringOwnership.value = true
   try {
-    await teamsAPI.transferOwnership(teamId.value, {
+    await teamsAPI.transferOwnership(targetTeamId, {
       target_user_id: transferForm.target_user_id,
       password: !verification && transferForm.password ? transferForm.password : undefined,
       verification,
     })
     transferDialogOpen.value = false
     appStore.showSuccess(t('teams.settings.transferSuccess'))
-    await Promise.all([loadTeamDetailOnly(), loadMembers(), teamsStore.fetchMyTeams(true)])
+    await Promise.allSettled([
+      loadTeamDetailOnly(targetTeamId),
+      loadMembers(),
+      teamsStore.fetchMyTeams(true),
+    ])
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.settings.transferFailed')))
   } finally {
@@ -2681,9 +2807,9 @@ async function handleDissolveTeam(): Promise<void> {
     })
     dissolveDialogOpen.value = false
     appStore.showSuccess(t('teams.settings.dissolvedSuccess'))
-    await Promise.all([
+    await Promise.allSettled([
       teamsStore.fetchMyTeams(true),
-      authStore.refreshUser({ force: true }).catch(() => {}),
+      authStore.refreshUser({ force: true }),
     ])
     await router.push('/teams')
   } catch (err) {
@@ -2694,9 +2820,14 @@ async function handleDissolveTeam(): Promise<void> {
 }
 
 // ==================== Orchestration ====================
-async function loadTeamDetailOnly(): Promise<void> {
-  if (!teamId.value) return
-  const detail = await teamsAPI.getTeamDetail(teamId.value)
+let detailReqSeq = 0
+let loadTeamDataReqSeq = 0
+
+async function loadTeamDetailOnly(targetTeamId = teamId.value): Promise<void> {
+  if (!targetTeamId) return
+  const seq = ++detailReqSeq
+  const detail = await teamsAPI.getTeamDetail(targetTeamId)
+  if (seq !== detailReqSeq || teamId.value !== targetTeamId) return
   team.value = detail
   syncSettingsForm(detail)
   teamsStore.setActiveTeamId(detail.id)
@@ -2720,7 +2851,9 @@ async function ensureTabLoaded(tab: WorkspaceTab): Promise<void> {
 }
 
 async function loadTeamData(): Promise<void> {
-  if (!teamId.value) {
+  const targetTeamId = teamId.value
+  const seq = ++loadTeamDataReqSeq
+  if (!targetTeamId) {
     loading.value = false
     loadError.value = t('teams.workspace.invalidId')
     return
@@ -2729,38 +2862,123 @@ async function loadTeamData(): Promise<void> {
   loadError.value = ''
   try {
     await Promise.all([
-      loadTeamDetailOnly(),
+      loadTeamDetailOnly(targetTeamId),
       teamsStore.fetchMyTeams().catch(() => []),
       loadAuxiliaryData(),
     ])
+    if (seq !== loadTeamDataReqSeq || teamId.value !== targetTeamId) return
     activeTab.value = normalizeTab(route.query.tab)
     await ensureTabLoaded(activeTab.value)
   } catch (err) {
+    if (seq !== loadTeamDataReqSeq || teamId.value !== targetTeamId) return
     loadError.value = extractTeamErrorMessage(err, t('teams.workspace.loadFailed'))
   } finally {
-    loading.value = false
+    if (seq === loadTeamDataReqSeq) {
+      loading.value = false
+    }
   }
 }
 
 async function refreshAll(): Promise<void> {
-  if (refreshing.value || !teamId.value) return
+  const targetTeamId = teamId.value
+  if (refreshing.value || !targetTeamId) return
   refreshing.value = true
   try {
-    await loadTeamDetailOnly()
+    await loadTeamDetailOnly(targetTeamId)
+    if (teamId.value !== targetTeamId) return
     await ensureTabLoaded(activeTab.value)
   } catch (err) {
-    appStore.showError(extractTeamErrorMessage(err, t('teams.workspace.loadFailed')))
+    if (teamId.value === targetTeamId) {
+      appStore.showError(extractTeamErrorMessage(err, t('teams.workspace.loadFailed')))
+    }
   } finally {
     refreshing.value = false
   }
+}
+
+function resetWorkspaceStateForTeamSwitch(): void {
+  detailReqSeq += 1
+  loadTeamDataReqSeq += 1
+  membersReqSeq += 1
+  invitationsReqSeq += 1
+  keysReqSeq += 1
+  usageSummaryReqSeq += 1
+  usageLogsReqSeq += 1
+  ledgerReqSeq += 1
+
+  team.value = null
+  loadError.value = ''
+  refreshing.value = false
+
+  members.value = []
+  membersLoaded.value = false
+  membersLoading.value = false
+
+  invitations.value = []
+  invitationsTotal.value = 0
+  invitationsPage.value = 1
+  invitationsLoading.value = false
+
+  teamKeys.value = []
+  keysTotal.value = 0
+  keysPage.value = 1
+  keysLoading.value = false
+  keysFilterSearch.value = ''
+  keysFilterStatus.value = ''
+  keysFilterGroupId.value = ''
+  for (const keyId of Object.keys(sessionPlaintexts)) {
+    delete sessionPlaintexts[Number(keyId)]
+  }
+
+  usageSummary.value = null
+  memberBreakdown.value = []
+  usageSummaryLoading.value = false
+  usageLogs.value = []
+  usageLogsTotal.value = 0
+  usagePage.value = 1
+  usageLogsLoading.value = false
+  usageFilter.start_date = ''
+  usageFilter.end_date = ''
+  usageFilter.user_id = null
+  usageFilter.model = ''
+
+  ledgerItems.value = []
+  ledgerTotal.value = 0
+  ledgerPage.value = 1
+  ledgerLoading.value = false
+
+  depositDialogOpen.value = false
+  withdrawDialogOpen.value = false
+  depositDialogTeamId.value = null
+  withdrawDialogTeamId.value = null
+  depositForm.amount = ''
+  depositForm.note = ''
+  withdrawForm.amount = ''
+  withdrawForm.note = ''
+  withdrawForm.password = ''
+
+  editingMember.value = null
+  confirmRemoveMember.value = null
+  inviteDialogOpen.value = false
+  createdInviteToken.value = ''
+  confirmRevokeInvite.value = null
+  keyModalOpen.value = false
+  editingKey.value = null
+  regenerateTargetKey.value = null
+  confirmDeleteKey.value = null
+  secretDialogKey.value = null
+  secretDialogPlaintext.value = ''
+  useKeyModalState.value = null
+  confirmLeaveOpen.value = false
+  transferDialogOpen.value = false
+  dissolveDialogOpen.value = false
 }
 
 watch(
   () => route.params.id,
   (nextId, prevId) => {
     if (nextId !== prevId) {
-      team.value = null
-      membersLoaded.value = false
+      resetWorkspaceStateForTeamSwitch()
       void loadTeamData()
     }
   },

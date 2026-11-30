@@ -342,17 +342,32 @@ func TestAPIKeyAuthSnapshot_TeamProjectionAndCacheMissOnMissingTeam(t *testing.T
 	// Legacy/corrupt cache entry with TeamID set but Team == nil must be treated as miss.
 	_, hit, entryErr := svc.applyAuthCacheEntry("test-key-must-not-leak", &APIKeyAuthCacheEntry{
 		Snapshot: &APIKeyAuthSnapshot{
-			Version:  apiKeyAuthSnapshotVersion,
-			APIKeyID: 10,
-			UserID:   5,
-			TeamID:   &teamID,
-			Status:   StatusActive,
-			User:     APIKeyAuthUserSnapshot{ID: 5, Status: StatusActive},
-			Team:     nil,
+			Version:            apiKeyAuthSnapshotVersion,
+			APIKeyID:           10,
+			UserID:             5,
+			TeamID:             &teamID,
+			TeamIdentityLoaded: true,
+			Status:             StatusActive,
+			User:               APIKeyAuthUserSnapshot{ID: 5, Status: StatusActive},
+			Team:               nil,
 		},
 	})
 	require.NoError(t, entryErr)
 	require.False(t, hit)
+
+	// Legacy snapshot written without TeamIdentityLoaded marker must fail as cache miss.
+	_, hitLegacy, errLegacy := svc.applyAuthCacheEntry("test-key-must-not-leak", &APIKeyAuthCacheEntry{
+		Snapshot: &APIKeyAuthSnapshot{
+			Version:            apiKeyAuthSnapshotVersion,
+			APIKeyID:           11,
+			UserID:             5,
+			TeamIdentityLoaded: false,
+			Status:             StatusActive,
+			User:               APIKeyAuthUserSnapshot{ID: 5, Status: StatusActive},
+		},
+	})
+	require.NoError(t, errLegacy)
+	require.False(t, hitLegacy)
 }
 
 func TestTeamPlatformHooks_DissolveDeactivateAndBalanceInvalidation(t *testing.T) {

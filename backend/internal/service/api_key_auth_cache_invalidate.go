@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
 // InvalidateAuthCacheByKey 清除指定明文 API Key 的认证缓存。
@@ -93,6 +95,17 @@ func (s *APIKeyService) InvalidateAuthCacheByTeamID(ctx context.Context, teamID 
 	}
 	hashes, err := repo.ListKeyHashesByTeamID(ctx, teamID)
 	if err != nil {
+		// Retry once against a non-cancelled short-timeout context so transient
+		// request cancellations do not leave stale team snapshots in L1/L2 cache
+		// while DB outbox rows drain.
+		retryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+		defer cancel()
+		hashes, err = repo.ListKeyHashesByTeamID(retryCtx, teamID)
+		if err != nil {
+			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list team %d key hashes for cache invalidation failed: %v", teamID, err)
+			return
+		}
+		s.deleteAuthCacheByHashes(retryCtx, hashes)
 		return
 	}
 	s.deleteAuthCacheByHashes(ctx, hashes)
@@ -109,6 +122,15 @@ func (s *APIKeyService) InvalidateAuthCacheByTeamAndUserID(ctx context.Context, 
 	}
 	hashes, err := repo.ListKeyHashesByTeamAndUserID(ctx, teamID, userID)
 	if err != nil {
+		retryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+		defer cancel()
+		hashes, err = repo.ListKeyHashesByTeamAndUserID(retryCtx, teamID, userID)
+		if err != nil {
+			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list team %d user %d key hashes failed, falling back to user-wide invalidation: %v", teamID, userID, err)
+			s.InvalidateAuthCacheByUserID(retryCtx, userID)
+			return
+		}
+		s.deleteAuthCacheByHashes(retryCtx, hashes)
 		return
 	}
 	s.deleteAuthCacheByHashes(ctx, hashes)
