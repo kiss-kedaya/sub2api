@@ -14,7 +14,6 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	gocache "github.com/patrickmn/go-cache"
-	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -47,9 +46,7 @@ const (
 	SubsiteSecurityAdminActionReset   = "reset"
 	SubsiteSecurityAdminActionDisable = "disable"
 
-	subsiteSecurityCacheTTL         = 60 * time.Second
-	subsiteSecurityVersionKeyPrefix = "subsite:security:ver:"
-	subsiteSecurityVersionTTL       = 7 * 24 * time.Hour
+	subsiteSecurityCacheTTL = 60 * time.Second
 )
 
 var subsiteOAuthProviderOrder = []string{
@@ -346,17 +343,25 @@ type SubsiteSecurityReader interface {
 	GetSMTPConfig(ctx context.Context, subsiteID int64) (mode string, cfg *SMTPConfig, adminDisabled bool, err error)
 }
 
+// SubsiteSecurityVersionStore tracks cross-instance security config cache versions.
+type SubsiteSecurityVersionStore interface {
+	GetVersion(ctx context.Context, subsiteID int64) (string, bool)
+	BumpVersion(ctx context.Context, subsiteID int64) error
+}
+
 type SubsiteSecurityService struct {
 	repo                 SubsiteSecurityRepository
 	subsiteService       *SubsiteService
 	turnstileService     *TurnstileService
 	aliyunCaptchaService *AliyunCaptchaService
 	emailService         *EmailService
-	rdb                  *redis.Client
+	versionStore         SubsiteSecurityVersionStore
 
-	cache   *gocache.Cache
-	sf      singleflight.Group
-	writeMu sync.Mutex
+	cache    *gocache.Cache
+	cacheMu  sync.Mutex
+	localGen uint64
+	sf       singleflight.Group
+	writeMu  sync.Mutex
 }
 
 type cachedSubsiteSecurityEntry struct {
@@ -385,68 +390,65 @@ func NewSubsiteSecurityService(
 	return svc
 }
 
-func (s *SubsiteSecurityService) SetRedisClient(rdb *redis.Client) {
+func (s *SubsiteSecurityService) SetVersionStore(store SubsiteSecurityVersionStore) {
 	if s == nil {
 		return
 	}
-	s.rdb = rdb
+	s.versionStore = store
 }
 
 func (s *SubsiteSecurityService) InvalidateLocalCache() {
 	if s == nil {
 		return
 	}
+	s.cacheMu.Lock()
+	s.localGen++
 	if s.cache != nil {
 		s.cache.Flush()
 	}
+	s.cacheMu.Unlock()
 }
 
-func subsiteSecurityVersionKey(subsiteID int64) string {
-	return subsiteSecurityVersionKeyPrefix + strconv.FormatInt(subsiteID, 10)
+func (s *SubsiteSecurityService) currentLocalGen() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	return s.localGen
 }
 
-func (s *SubsiteSecurityService) readRedisVersion(ctx context.Context, subsiteID int64) (string, bool) {
-	if s == nil || s.rdb == nil || subsiteID <= 0 {
-		return "", false
-	}
-	baseCtx := context.Background()
-	if ctx != nil {
-		baseCtx = context.WithoutCancel(ctx)
-	}
-	rCtx, cancel := context.WithTimeout(baseCtx, 500*time.Millisecond)
-	defer cancel()
-	ver, err := s.rdb.Get(rCtx, subsiteSecurityVersionKey(subsiteID)).Result()
-	if err == nil {
-		return ver, true
-	}
-	if errors.Is(err, redis.Nil) {
-		return "0", true
-	}
-	return "", false
-}
-
-func (s *SubsiteSecurityService) bumpRedisVersion(ctx context.Context, subsiteID int64) {
-	if s == nil || s.rdb == nil || subsiteID <= 0 {
+func (s *SubsiteSecurityService) publishCache(cacheKey string, entry *cachedSubsiteSecurityEntry, startGen uint64) {
+	if s == nil || s.cache == nil || entry == nil {
 		return
 	}
-	baseCtx := context.Background()
-	if ctx != nil {
-		baseCtx = context.WithoutCancel(ctx)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.localGen != startGen {
+		return
 	}
-	rCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
-	defer cancel()
-	key := subsiteSecurityVersionKey(subsiteID)
-	pipe := s.rdb.Pipeline()
-	pipe.Incr(rCtx, key)
-	pipe.Expire(rCtx, key, subsiteSecurityVersionTTL)
-	_, _ = pipe.Exec(rCtx)
+	s.cache.Set(cacheKey, entry, subsiteSecurityCacheTTL)
+}
+
+func (s *SubsiteSecurityService) readVersion(ctx context.Context, subsiteID int64) (string, bool) {
+	if s == nil || s.versionStore == nil || subsiteID <= 0 {
+		return "", false
+	}
+	return s.versionStore.GetVersion(ctx, subsiteID)
+}
+
+func (s *SubsiteSecurityService) bumpVersion(ctx context.Context, subsiteID int64) {
+	if s == nil || s.versionStore == nil || subsiteID <= 0 {
+		return
+	}
+	_ = s.versionStore.BumpVersion(ctx, subsiteID)
 }
 
 func (s *SubsiteSecurityService) invalidateSubsite(ctx context.Context, subsiteID int64) {
 	if s == nil {
 		return
 	}
-	s.bumpRedisVersion(ctx, subsiteID)
+	s.bumpVersion(ctx, subsiteID)
 	if s.cache != nil && subsiteID > 0 {
 		s.cache.Delete(fmt.Sprintf("sec:%d", subsiteID))
 	}
@@ -560,7 +562,7 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 		return defaultSubsiteSecurityConfig(subsiteID), nil
 	}
 	cacheKey := fmt.Sprintf("sec:%d", subsiteID)
-	redisVer, hasRedisVer := s.readRedisVersion(ctx, subsiteID)
+	redisVer, hasRedisVer := s.readVersion(ctx, subsiteID)
 	if s.cache != nil {
 		if cached, hit := s.cache.Get(cacheKey); hit {
 			if entry, ok := cached.(*cachedSubsiteSecurityEntry); ok && entry != nil && entry.cfg != nil {
@@ -579,7 +581,8 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 	val, err, _ := s.sf.Do(sfKey, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		fetchVer, fetchHasVer := s.readRedisVersion(sfCtx, subsiteID)
+		startGen := s.currentLocalGen()
+		fetchVer, fetchHasVer := s.readVersion(sfCtx, subsiteID)
 		if !fetchHasVer {
 			fetchVer = redisVer
 		}
@@ -587,33 +590,27 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 		if repoErr != nil {
 			if errors.Is(repoErr, ErrSubsiteSecurityNotFound) {
 				def := defaultSubsiteSecurityConfig(subsiteID)
-				if s.cache != nil {
-					s.cache.Set(cacheKey, &cachedSubsiteSecurityEntry{
-						cfg:     CloneSubsiteSecurityConfig(def),
-						version: fetchVer,
-					}, subsiteSecurityCacheTTL)
-				}
+				s.publishCache(cacheKey, &cachedSubsiteSecurityEntry{
+					cfg:     CloneSubsiteSecurityConfig(def),
+					version: fetchVer,
+				}, startGen)
 				return def, nil
 			}
 			return nil, repoErr
 		}
 		if cfg == nil {
 			def := defaultSubsiteSecurityConfig(subsiteID)
-			if s.cache != nil {
-				s.cache.Set(cacheKey, &cachedSubsiteSecurityEntry{
-					cfg:     CloneSubsiteSecurityConfig(def),
-					version: fetchVer,
-				}, subsiteSecurityCacheTTL)
-			}
+			s.publishCache(cacheKey, &cachedSubsiteSecurityEntry{
+				cfg:     CloneSubsiteSecurityConfig(def),
+				version: fetchVer,
+			}, startGen)
 			return def, nil
 		}
 		normalizeLoadedSubsiteSecurityConfig(cfg)
-		if s.cache != nil {
-			s.cache.Set(cacheKey, &cachedSubsiteSecurityEntry{
-				cfg:     CloneSubsiteSecurityConfig(cfg),
-				version: fetchVer,
-			}, subsiteSecurityCacheTTL)
-		}
+		s.publishCache(cacheKey, &cachedSubsiteSecurityEntry{
+			cfg:     CloneSubsiteSecurityConfig(cfg),
+			version: fetchVer,
+		}, startGen)
 		return cfg, nil
 	})
 	if err != nil {

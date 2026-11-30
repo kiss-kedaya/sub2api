@@ -120,3 +120,42 @@ func TestSubsiteCacheBus_PublishSubscribe(t *testing.T) {
 	}
 	cancel()
 }
+
+func TestSubsiteSecurityVersionStore_Miniredis(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	require.Nil(t, NewSubsiteSecurityVersionStore(nil))
+
+	store := NewSubsiteSecurityVersionStore(rdb)
+	ctx := context.Background()
+
+	// Missing key returns ("0", true)
+	ver, ok := store.GetVersion(ctx, 7)
+	require.True(t, ok)
+	require.Equal(t, "0", ver)
+
+	// Invalid subsiteID returns ("", false)
+	ver, ok = store.GetVersion(ctx, 0)
+	require.False(t, ok)
+	require.Empty(t, ver)
+
+	// BumpVersion increments version and sets TTL
+	require.NoError(t, store.BumpVersion(ctx, 7))
+	ver, ok = store.GetVersion(ctx, 7)
+	require.True(t, ok)
+	require.Equal(t, "1", ver)
+	require.Greater(t, mr.TTL("subsite:security:ver:7"), time.Duration(0))
+
+	require.NoError(t, store.BumpVersion(ctx, 7))
+	ver, ok = store.GetVersion(ctx, 7)
+	require.True(t, ok)
+	require.Equal(t, "2", ver)
+
+	// Redis outage degrades gracefully (returns "", false)
+	mr.Close()
+	ver, ok = store.GetVersion(ctx, 7)
+	require.False(t, ok)
+	require.Empty(t, ver)
+}

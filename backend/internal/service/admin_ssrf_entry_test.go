@@ -4,9 +4,11 @@ package service
 
 import (
 	"context"
+	"net"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -155,6 +157,23 @@ func TestContentModerationTestAPIKeysRejectsOutboundTargets(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, result.Items)
 	})
+}
+
+func smtpCheckDialAddr(address string) error {
+	if smtpAllowPrivateTargets.Load() {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if err := urlvalidator.ValidateOutboundHost(context.Background(), host, false); err != nil {
+		if urlvalidator.IsOutboundTargetRejected(err) {
+			return ErrSMTPTargetBlocked
+		}
+		return err
+	}
+	return nil
 }
 
 func TestSMTPDialPolicyRejectsPrivateMetadataAndCGNAT(t *testing.T) {

@@ -7,14 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -535,17 +534,42 @@ func TestSubsiteSecurityService_TestSMTPConfigEmptyPayloadUsesSavedConfig(t *tes
 	require.ErrorIs(t, err, ErrSubsiteSecurityAdminDisabled)
 }
 
+type stubSubsiteSecurityVersionStore struct {
+	mu       sync.Mutex
+	versions map[int64]int64
+}
+
+func newStubSubsiteSecurityVersionStore() *stubSubsiteSecurityVersionStore {
+	return &stubSubsiteSecurityVersionStore{versions: make(map[int64]int64)}
+}
+
+func (s *stubSubsiteSecurityVersionStore) GetVersion(_ context.Context, subsiteID int64) (string, bool) {
+	if s == nil || subsiteID <= 0 {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strconv.FormatInt(s.versions[subsiteID], 10), true
+}
+
+func (s *stubSubsiteSecurityVersionStore) BumpVersion(_ context.Context, subsiteID int64) error {
+	if s == nil || subsiteID <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.versions[subsiteID]++
+	return nil
+}
+
 func TestSubsiteSecurityService_MultiInstanceRedisInvalidation(t *testing.T) {
 	ctx := context.Background()
-	mini := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mini.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
-
+	sharedStore := newStubSubsiteSecurityVersionStore()
 	sharedRepo := newStubSubsiteSecurityRepo()
 	nodeA := NewSubsiteSecurityService(sharedRepo, nil, nil, nil, nil)
-	nodeA.SetRedisClient(rdb)
+	nodeA.SetVersionStore(sharedStore)
 	nodeB := NewSubsiteSecurityService(sharedRepo, nil, nil, nil, nil)
-	nodeB.SetRedisClient(rdb)
+	nodeB.SetVersionStore(sharedStore)
 
 	// Node A saves Turnstile config; Node B loads and caches it.
 	_, err := nodeA.UpdateCaptchaConfig(ctx, 7, 70, SubsiteCaptchaUpdateInput{
@@ -697,6 +721,61 @@ func TestSubsiteSecurityService_UpdateCaptchaValidatesOutsideAtomicLock(t *testi
 	}, "203.0.113.5")
 	require.NoError(t, err)
 	require.True(t, aVerifier.called)
+}
+
+type blockingReadSecurityRepo struct {
+	*stubSubsiteSecurityRepo
+	readStarted chan struct{}
+	releaseRead chan struct{}
+	gateOnce    sync.Once
+}
+
+func (r *blockingReadSecurityRepo) GetBySubsiteID(ctx context.Context, subsiteID int64) (*SubsiteSecurityConfig, error) {
+	cfg, err := r.stubSubsiteSecurityRepo.GetBySubsiteID(ctx, subsiteID)
+	r.gateOnce.Do(func() {
+		close(r.readStarted)
+		<-r.releaseRead
+	})
+	return cfg, err
+}
+
+func TestSubsiteSecurityService_ConcurrentInvalidatePreventsStaleCacheBackfill(t *testing.T) {
+	ctx := context.Background()
+	baseRepo := newStubSubsiteSecurityRepo()
+	baseRepo.configs[9] = &SubsiteSecurityConfig{
+		SubsiteID:       9,
+		CaptchaProvider: SubsiteCaptchaProviderTurnstile,
+		CaptchaPublic:   SubsiteCaptchaPublicConfig{TurnstileSiteKey: "stale-site-key"},
+		CaptchaSecrets:  SubsiteCaptchaSecrets{TurnstileSecretKey: "stale-secret"},
+	}
+	repo := &blockingReadSecurityRepo{
+		stubSubsiteSecurityRepo: baseRepo,
+		readStarted:             make(chan struct{}),
+		releaseRead:             make(chan struct{}),
+	}
+	// No Redis version store configured (Redis-unavailable path)
+	secSvc := NewSubsiteSecurityService(repo, nil, nil, nil, nil)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := secSvc.GetCaptchaConfig(ctx, 9)
+		errCh <- err
+	}()
+
+	<-repo.readStarted
+
+	// Admin disables captcha concurrently while the stale DB read is in flight.
+	_, err := secSvc.AdminResetOrDisableSecurity(ctx, 9, 1, SubsiteSecurityScopeCaptcha, SubsiteSecurityAdminActionDisable, "disable while reading", "198.51.100.1")
+	require.NoError(t, err)
+
+	// Release the stale in-flight read; it MUST NOT overwrite local cache with stale enabled config.
+	close(repo.releaseRead)
+	require.NoError(t, <-errCh)
+
+	got, err := secSvc.GetCaptchaConfig(ctx, 9)
+	require.NoError(t, err)
+	require.False(t, got.TurnstileEnabled)
+	require.Empty(t, got.TurnstileSecretKey)
 }
 
 var _ = errors.New

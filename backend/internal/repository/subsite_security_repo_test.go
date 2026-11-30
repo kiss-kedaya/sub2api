@@ -215,15 +215,21 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableWipesSecretsInTx(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	smtpEnc, err := encryptor.Encrypt("old-smtp-pass")
-	require.NoError(t, err)
-
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_security_configs (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 		WithArgs(int64(7)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id, captcha_provider`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`)).
 		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
+		WithArgs(
+			int64(7),
+			"abuse",
+			int64(1),
+			service.SubsiteSMTPModeInheritPlatform,
+			true, // admin_disabled_smtp
+		).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
@@ -233,41 +239,108 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableWipesSecretsInTx(t *testing.T) {
 		}).AddRow(
 			int64(7), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeCustom, "smtp.evil.com", 587, "u", "a@b.com", "Mail", true, smtpEnc,
-			false, false, false, "", nil,
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			false, false, true, "abuse", int64(1),
 			now, now,
 		))
-	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
-		WithArgs(
-			int64(7),
-			service.SubsiteCaptchaProviderTurnstile, // captcha preserved when scope=smtp
-			sqlmock.AnyArg(),
-			"",
-			sqlmock.AnyArg(),
-			"",
-			service.SubsiteSMTPModeInheritPlatform,
-			"",
-			587,
-			"",
-			"",
-			"",
-			true,
-			"", // wiped smtp_password_enc
-			false,
-			false,
-			true, // admin_disabled_smtp
-			"abuse",
-			int64(1),
-		).
-		WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).AddRow(now, now))
 	mock.ExpectCommit()
 
 	res, err := repo.AdminResetOrDisable(ctx, 7, 1, service.SubsiteSecurityScopeSMTP, service.SubsiteSecurityAdminActionDisable, "abuse")
 	require.NoError(t, err)
 	require.True(t, res.AdminDisabledSMTP)
 	require.False(t, res.AdminDisabledCaptcha)
+	require.Equal(t, service.SubsiteCaptchaProviderTurnstile, res.CaptchaProvider)
 	require.Empty(t, res.SMTPPassword)
 	require.Equal(t, service.SubsiteSMTPModeInheritPlatform, res.SMTPMode)
 	require.Equal(t, "abuse", res.AdminResetReason)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteSecurityRepo_AdminResetOrDisableSucceedsWhenCiphertextCorrupt(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	encryptor := newTestAESEncryptor(t)
+	repo := NewSubsiteSecurityRepository(db, encryptor)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// scope=smtp succeeds even if unrelated captcha_secrets_enc is corrupt and untouched.
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_security_configs (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+		WithArgs(int64(8)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
+		WithArgs(
+			int64(8),
+			"clear bad smtp",
+			int64(1),
+			service.SubsiteSMTPModeInheritPlatform,
+			false,
+		).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(8), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "corrupt-captcha-ciphertext!!!",
+			[]byte(`{}`), "",
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			false, false, false, "clear bad smtp", int64(1),
+			now, now,
+		))
+	mock.ExpectCommit()
+
+	res, err := repo.AdminResetOrDisable(ctx, 8, 1, service.SubsiteSecurityScopeSMTP, service.SubsiteSecurityAdminActionReset, "clear bad smtp")
+	require.NoError(t, err)
+	require.Equal(t, service.SubsiteCaptchaProviderTurnstile, res.CaptchaProvider)
+	require.Equal(t, service.SubsiteSMTPModeInheritPlatform, res.SMTPMode)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// scope=all wipes all corrupt encrypted columns without failing.
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_security_configs (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+		WithArgs(int64(8)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
+		WithArgs(
+			int64(8),
+			"emergency wipe",
+			int64(1),
+			service.SubsiteCaptchaProviderDisabled,
+			true,
+			true,
+			service.SubsiteSMTPModeInheritPlatform,
+			true,
+		).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(8), service.SubsiteCaptchaProviderDisabled, []byte(`{}`), "",
+			[]byte(`{}`), "",
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			true, true, true, "emergency wipe", int64(1),
+			now, now,
+		))
+	mock.ExpectCommit()
+
+	resAll, err := repo.AdminResetOrDisable(ctx, 8, 1, service.SubsiteSecurityScopeAll, service.SubsiteSecurityAdminActionDisable, "emergency wipe")
+	require.NoError(t, err)
+	require.True(t, resAll.AdminDisabledCaptcha)
+	require.True(t, resAll.AdminDisabledOAuth)
+	require.True(t, resAll.AdminDisabledSMTP)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

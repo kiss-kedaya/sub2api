@@ -190,7 +190,13 @@ func (h *AuthHandler) respondWithTokenPairAndSubsiteHandoff(c *gin.Context, user
 	if !ok {
 		return
 	}
-	h.populateAuthResponseSubsiteHandoff(c.Request.Context(), user, handoff, &resp)
+	if err := h.populateAuthResponseSubsiteHandoff(c.Request.Context(), user, handoff, &resp); err != nil {
+		if h.authService != nil && strings.TrimSpace(resp.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), resp.RefreshToken)
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
 	response.Success(c, resp)
 }
 

@@ -1354,10 +1354,10 @@ func ProvideSubsiteSecurityService(
 	emailService *EmailService,
 	turnstileService *TurnstileService,
 	aliyunCaptchaService *AliyunCaptchaService,
-	redisClient *redis.Client,
+	versionStore SubsiteSecurityVersionStore,
 ) *SubsiteSecurityService {
 	svc := NewSubsiteSecurityService(repo, subsiteService, turnstileService, aliyunCaptchaService, emailService)
-	svc.SetRedisClient(redisClient)
+	svc.SetVersionStore(versionStore)
 	if settingService != nil {
 		settingService.SetSubsiteSecurityReader(svc)
 	}

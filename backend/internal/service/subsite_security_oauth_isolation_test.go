@@ -4,7 +4,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -422,4 +425,78 @@ func TestEnsureSubsiteAllowsUser_ForbidsAdminOnSubsiteAndAllowsRegularOrMainSite
 	authSvc := NewAuthService(nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	_, err = authSvc.GenerateTokenPairForSession(subCtx, admin, "sid-1", time.Now())
 	require.ErrorIs(t, err, ErrAdminSubsiteLoginForbidden)
+}
+
+func TestSubsiteOIDC_ValidateIDTokenFalseResolvesUserInfoOrRejects(t *testing.T) {
+	ctx := context.Background()
+	restore := SetAdminOutboundAllowPrivateForTest(true)
+	defer restore()
+
+	var includeUserInfo bool
+	idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/openid-configuration" {
+			meta := map[string]string{
+				"authorization_endpoint": "https://idp.example.test/authorize",
+				"token_endpoint":         "https://idp.example.test/token",
+			}
+			if includeUserInfo {
+				meta["userinfo_endpoint"] = "https://idp.example.test/userinfo"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(meta)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer idpSrv.Close()
+
+	cfg := &config.Config{
+		Totp: config.TotpConfig{
+			EncryptionKey:           "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			EncryptionKeyConfigured: true,
+		},
+	}
+	secRepo := newStubSubsiteSecurityRepo()
+	subRepo := &secAuditCaptureRepo{
+		subsites: map[int64]*Subsite{21: {ID: 21, OwnerUserID: 601, Status: SubsiteStatusActive, SiteName: "Sub21"}},
+		domains:  map[int64]string{21: "sub21.example.test"},
+	}
+	subSvc := NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
+	secSvc := NewSubsiteSecurityService(secRepo, subSvc, nil, nil, nil)
+	settingSvc := NewSettingService(&settingRepoStub{values: map[string]string{}}, cfg)
+	settingSvc.SetSubsiteSecurityReader(secSvc)
+
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID: 21, OwnerUserID: 601, Status: SubsiteStatusActive, Domain: "sub21.example.test", DomainStatus: SubsiteDomainStatusActive,
+	})
+	validateIDToken := false
+
+	_, err := secSvc.UpdateOAuthConfig(ctx, 21, 601, map[string]SubsiteOAuthProviderUpdateInput{
+		SubsiteOAuthProviderOIDC: {
+			Mode:            SubsiteOAuthModeCustom,
+			ClientID:        "oidc-21",
+			ClientSecret:    "sec-21",
+			IssuerURL:       idpSrv.URL,
+			DiscoveryURL:    idpSrv.URL + "/.well-known/openid-configuration",
+			AuthorizeURL:    idpSrv.URL + "/authorize",
+			TokenURL:        idpSrv.URL + "/token",
+			ValidateIDToken: &validateIDToken,
+		},
+	}, "198.51.100.1")
+	require.NoError(t, err)
+
+	// 1. Discovery returns empty userinfo_endpoint while ValidateIDToken=false -> MUST reject before login.
+	includeUserInfo = false
+	secSvc.InvalidateLocalCache()
+	_, err = settingSvc.GetOIDCConnectOAuthConfig(subCtx)
+	require.Error(t, err)
+	require.Equal(t, "OAUTH_CONFIG_INVALID", infraerrors.Reason(err))
+	require.Contains(t, err.Error(), "userinfo")
+
+	// 2. Discovery returns userinfo_endpoint while ValidateIDToken=false -> resolves UserInfoURL and succeeds.
+	includeUserInfo = true
+	secSvc.InvalidateLocalCache()
+	resolved, err := settingSvc.GetOIDCConnectOAuthConfig(subCtx)
+	require.NoError(t, err)
+	require.Equal(t, "https://idp.example.test/userinfo", resolved.UserInfoURL)
 }

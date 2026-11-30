@@ -1425,7 +1425,7 @@ func TestRedTeamSubsite_OAuthBrokerAttacks(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/start?subsite_domain=sub-a.example.test", nil)
-		require.False(t, emptyHandler.captureOAuthSubsiteOrigin(c, true))
+		require.False(t, emptyHandler.captureOAuthSubsiteOriginForProvider(c, "github", true))
 		require.Equal(t, http.StatusServiceUnavailable, w.Code)
 
 		// Forged cookie signed with empty HMAC key MUST be rejected
@@ -1641,13 +1641,15 @@ func TestRedTeamSubsite_P1_3_And_P2_6_Regressions(t *testing.T) {
 			AccessToken:  "access-temp-2fa",
 			RefreshToken: "rt_temp_2fa_refresh_token_abc",
 		}
-		authHandler.populateAuthResponseSubsiteHandoff(
+		require.NoError(t, authHandler.populateAuthResponseSubsiteHandoff(
 			context.Background(),
 			&service.User{ID: 88},
 			&service.SubsiteOAuthHandoffSession{SubsiteID: 1, Domain: "sub-a.example.test", RedirectTo: "/keys", Provider: "github"},
 			resp,
-		)
+		))
 		require.NotEmpty(t, resp.SubsiteTicket)
+		require.Empty(t, resp.AccessToken, "2FA handoff MUST clear platform access_token")
+		require.Empty(t, resp.RefreshToken, "2FA handoff MUST clear platform refresh_token")
 		require.Len(t, rtCache.deletedTokenHashes, 1, "2FA handoff MUST revoke main-site temp refresh token")
 
 		// Case B: Pending OAuth handoff (writeOAuthTokenPairWithSubsiteHandoff) revokes newly minted main-site refresh token

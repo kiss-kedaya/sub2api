@@ -3250,7 +3250,10 @@ const securityModeOptions = computed(() => [
   { value: 'disable', label: t('admin.subsites.securityDialog.modes.disable') },
 ])
 
+let securityDialogRequestToken = 0
+
 async function openSecurityDialog(row: AdminSubsiteItem) {
+  const requestToken = ++securityDialogRequestToken
   securityDialogTarget.value = row
   securityStatus.value = null
   securityStatusLoading.value = true
@@ -3258,20 +3261,27 @@ async function openSecurityDialog(row: AdminSubsiteItem) {
   securityResetForm.mode = 'reset'
   securityResetForm.reason = ''
   try {
-    securityStatus.value = await subsitesAPI.getSecurityStatus(row.id)
+    const status = await subsitesAPI.getSecurityStatus(row.id)
+    if (requestToken !== securityDialogRequestToken) return
+    securityStatus.value = status
   } catch (error) {
+    if (requestToken !== securityDialogRequestToken) return
     if (!isStepUpCancelled(error)) {
       appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
     }
     securityDialogTarget.value = null
   } finally {
-    securityStatusLoading.value = false
+    if (requestToken === securityDialogRequestToken) {
+      securityStatusLoading.value = false
+    }
   }
 }
 
 function closeSecurityDialog() {
+  securityDialogRequestToken += 1
   securityDialogTarget.value = null
   securityStatus.value = null
+  securityStatusLoading.value = false
 }
 
 async function handleResetSubsiteSecurity() {

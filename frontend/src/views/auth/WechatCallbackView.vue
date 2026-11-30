@@ -746,6 +746,23 @@ function serializeAdoptionDecision(decision: OAuthAdoptionDecision): Record<stri
   return payload
 }
 
+function isCrossOriginURL(targetURL: string, currentOrigin: string): boolean {
+  if (!targetURL) {
+    return false
+  }
+  if (targetURL.startsWith('/') && !targetURL.startsWith('//')) {
+    return false
+  }
+  if (!currentOrigin) {
+    return true
+  }
+  try {
+    return new URL(targetURL, currentOrigin).origin !== currentOrigin
+  } catch {
+    return true
+  }
+}
+
 async function handleBindCurrentAccount() {
   const brokerOrigin = appStore.oauthBrokerOrigin
   let currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : ''
@@ -756,26 +773,27 @@ async function handleBindCurrentAccount() {
       currentOrigin = ''
     }
   }
+  const unavailableMessage = resolveConfiguredWeChatOAuthMode() === null
+    ? resolveWeChatOAuthUnavailableMessage()
+    : ''
+  const startURL = resolveWeChatStartURL('bind_current_user')
+  const startIsCrossOrigin = startURL ? isCrossOriginURL(startURL, currentOrigin) : false
+
   const isCustomSubsiteProvider = isSubsiteCustomOAuthProvider('wechat', {
     subsite_id: appStore.subsiteId,
     oauth_custom_providers: appStore.cachedPublicSettings?.oauth_custom_providers
   })
+  const allowCustomSameOrigin = isCustomSubsiteProvider && !startIsCrossOrigin
   const isCrossOriginSubsite =
-    !isCustomSubsiteProvider &&
+    !allowCustomSameOrigin &&
     appStore.subsiteId > 0 &&
-    Boolean(brokerOrigin) &&
-    (!currentOrigin || brokerOrigin !== currentOrigin)
+    (startIsCrossOrigin || (Boolean(brokerOrigin) && (!currentOrigin || brokerOrigin !== currentOrigin)))
   if (isCrossOriginSubsite) {
     reportCallbackError(t('profile.authBindings.subsiteBindUnsupported'))
     isProcessing.value = false
     return
   }
 
-  const unavailableMessage = resolveConfiguredWeChatOAuthMode() === null
-    ? resolveWeChatOAuthUnavailableMessage()
-    : ''
-
-  const startURL = resolveWeChatStartURL('bind_current_user')
   if (!startURL) {
     reportCallbackError(unavailableMessage || resolveWeChatOAuthUnavailableMessage())
     isProcessing.value = false

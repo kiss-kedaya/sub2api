@@ -1162,6 +1162,7 @@ func validateAndResolveOIDCConnectConfig(ctx context.Context, effective config.O
 
 	needsDiscovery := strings.TrimSpace(effective.AuthorizeURL) == "" ||
 		strings.TrimSpace(effective.TokenURL) == "" ||
+		(!effective.ValidateIDToken && strings.TrimSpace(effective.UserInfoURL) == "") ||
 		(effective.ValidateIDToken && strings.TrimSpace(effective.JWKSURL) == "")
 	if needsDiscovery && discoveryURL != "" {
 		metadata, resolveErr := oidcResolveProviderMetadata(ctx, discoveryURL)
@@ -1206,6 +1207,8 @@ func validateAndResolveOIDCConnectConfig(ctx context.Context, effective config.O
 		if strings.TrimSpace(effective.AllowedSigningAlgs) == "" {
 			return config.OIDCConnectConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "oauth signing algs not configured")
 		}
+	} else if strings.TrimSpace(effective.UserInfoURL) == "" {
+		return config.OIDCConnectConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "oauth userinfo url not configured")
 	}
 	if v := strings.TrimSpace(effective.JWKSURL); v != "" {
 		if _, err := ValidateOIDCOutboundURL(ctx, v); err != nil {
@@ -1347,12 +1350,31 @@ func NewOIDCOutboundHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
+type httpsOnlyRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (rt httpsOnlyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil || !strings.EqualFold(strings.TrimSpace(req.URL.Scheme), "https") {
+		return nil, urlvalidator.ErrOutboundTargetNotAllowed
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func oidcCredentialOutboundTransport(policy urlvalidator.OutboundPolicy) http.RoundTripper {
+	tr := getOIDCOutboundTransport(policy)
+	if policy.AllowPrivate {
+		return tr
+	}
+	return httpsOnlyRoundTripper{base: tr}
+}
+
 // NewOIDCNoRedirectOutboundHTTPClient 构造禁止任何 3xx 重定向的 OIDC 安全出站客户端，
 // 用于携带 client_secret / authorization code 的 Token 交换 POST 请求，防止 307/308 重放泄露凭据。
 func NewOIDCNoRedirectOutboundHTTPClient(timeout time.Duration) *http.Client {
 	policy := oidcOutboundPolicy()
 	return &http.Client{
-		Transport: getOIDCOutboundTransport(policy),
+		Transport: oidcCredentialOutboundTransport(policy),
 		Timeout:   timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return urlvalidator.ErrOutboundTargetNotAllowed
@@ -1370,7 +1392,7 @@ func NewOAuthNoRedirectOutboundHTTPClient(timeout time.Duration) *http.Client {
 func NewOIDCSameOriginOutboundHTTPClient(timeout time.Duration) *http.Client {
 	policy := oidcOutboundPolicy()
 	return &http.Client{
-		Transport: getOIDCOutboundTransport(policy),
+		Transport: oidcCredentialOutboundTransport(policy),
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) == 0 || len(via) >= oidcMaxRedirects || req == nil || req.URL == nil {

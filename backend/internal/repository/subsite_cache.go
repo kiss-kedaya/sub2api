@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,12 +15,14 @@ import (
 )
 
 const (
-	subsiteChangedChannel         = "subsite:changed"
-	subsiteOAuthTicketKeyPrefix   = "subsite:oauth:ticket:"
-	subsiteTLSAskDomainKeyPrefix  = "subsite:tls_ask:domain:"
-	subsiteTLSAskGlobalKeyPrefix  = "subsite:tls_ask:global:"
-	subsiteTLSAskDomainWindowSecs = 24 * 60 * 60
-	subsiteTLSAskGlobalWindowSecs = 60
+	subsiteChangedChannel           = "subsite:changed"
+	subsiteOAuthTicketKeyPrefix     = "subsite:oauth:ticket:"
+	subsiteTLSAskDomainKeyPrefix    = "subsite:tls_ask:domain:"
+	subsiteTLSAskGlobalKeyPrefix    = "subsite:tls_ask:global:"
+	subsiteTLSAskDomainWindowSecs   = 24 * 60 * 60
+	subsiteTLSAskGlobalWindowSecs   = 60
+	subsiteSecurityVersionKeyPrefix = "subsite:security:ver:"
+	subsiteSecurityVersionTTL       = 7 * 24 * time.Hour
 )
 
 // Hoisted package-level Lua script so we never send raw EVAL per call (AGENTS.md invariant).
@@ -173,4 +176,55 @@ func (s *subsiteOAuthTicketStore) ConsumeSubsiteOAuthTicket(ctx context.Context,
 		return nil, service.ErrSubsiteOAuthTicketInvalid
 	}
 	return &ticket, nil
+}
+
+type subsiteSecurityVersionStore struct {
+	rdb *redis.Client
+}
+
+// NewSubsiteSecurityVersionStore builds the Redis-backed cross-instance version store
+// for subsite security config cache invalidation.
+func NewSubsiteSecurityVersionStore(rdb *redis.Client) service.SubsiteSecurityVersionStore {
+	if rdb == nil {
+		return nil
+	}
+	return &subsiteSecurityVersionStore{rdb: rdb}
+}
+
+func (s *subsiteSecurityVersionStore) GetVersion(ctx context.Context, subsiteID int64) (string, bool) {
+	if s == nil || s.rdb == nil || subsiteID <= 0 {
+		return "", false
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	rCtx, cancel := context.WithTimeout(baseCtx, 500*time.Millisecond)
+	defer cancel()
+	ver, err := s.rdb.Get(rCtx, subsiteSecurityVersionKeyPrefix+strconv.FormatInt(subsiteID, 10)).Result()
+	if err == nil {
+		return ver, true
+	}
+	if errors.Is(err, redis.Nil) {
+		return "0", true
+	}
+	return "", false
+}
+
+func (s *subsiteSecurityVersionStore) BumpVersion(ctx context.Context, subsiteID int64) error {
+	if s == nil || s.rdb == nil || subsiteID <= 0 {
+		return nil
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	rCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+	defer cancel()
+	key := subsiteSecurityVersionKeyPrefix + strconv.FormatInt(subsiteID, 10)
+	pipe := s.rdb.Pipeline()
+	pipe.Incr(rCtx, key)
+	pipe.Expire(rCtx, key, subsiteSecurityVersionTTL)
+	_, err := pipe.Exec(rCtx)
+	return err
 }

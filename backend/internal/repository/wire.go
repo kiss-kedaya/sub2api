@@ -133,6 +133,7 @@ var ProviderSet = wire.NewSet(
 	NewSubsiteCacheBus,
 	NewSubsiteTLSRateLimiter,
 	NewSubsiteOAuthTicketStore,
+	NewSubsiteSecurityVersionStore,
 	NewTempUnschedCache,
 	NewTimeoutCounterCache,
 	NewOpenAI403CounterCache,

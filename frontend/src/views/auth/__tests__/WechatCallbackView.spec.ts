@@ -1323,6 +1323,45 @@ describe('WechatCallbackView', () => {
     )
   })
 
+  it('blocks custom WeChat existing-account binding when VITE_API_BASE_URL is a cross-origin platform URL', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', 'https://main.example.com/api/v1')
+    try {
+      routeState.query = {
+        wechat_bind_existing: '1',
+        mode: 'open',
+        redirect: '/profile',
+      }
+      appStoreState.subsiteId = 42
+      appStoreState.oauthBrokerOrigin = 'https://main.example.com'
+      appStoreState.cachedPublicSettings = {
+        wechat_oauth_enabled: true,
+        wechat_oauth_mode: 'open',
+        oauth_custom_providers: ['wechat'],
+      }
+      appStoreState.publicSettingsLoaded = true
+      locationState.current.href = 'https://partner.example.test/auth/wechat/callback'
+      getAuthTokenMock.mockReturnValue('current-auth-token')
+
+      mount(WechatCallbackView, {
+        global: {
+          stubs: {
+            AuthLayout: { template: '<div><slot /></div>' },
+            Icon: true,
+            RouterLink: { template: '<a><slot /></a>' },
+            transition: false,
+          },
+        },
+      })
+      await flushPromises()
+
+      expect(prepareOAuthBindAccessTokenCookieMock).not.toHaveBeenCalled()
+      expect(showErrorMock).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+      expect(locationState.current.href).toBe('https://partner.example.test/auth/wechat/callback')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('performs subsite handoff when pending exchange omits access_token and fails closed on invalid target', async () => {
     const handoffUrl =
       'https://partner.example.test/auth/subsite-callback#ticket=wx-ticket-1&redirect=%2Fkeys'

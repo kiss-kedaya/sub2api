@@ -1802,14 +1802,9 @@ func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 	return s.settingService.IsPasswordResetEnabled(ctx)
 }
 
-// preparePasswordReset validates the password reset request and returns necessary data
-// Returns (siteName, resetURL, shouldProceed)
+// preparePasswordResetWithSubsite validates the password reset request and returns necessary data
+// Returns (siteName, resetURL, subsiteTenant, shouldProceed)
 // shouldProceed is false when we should silently return success (to prevent enumeration)
-func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, bool) {
-	siteName, resetURL, _, shouldProceed := s.preparePasswordResetWithSubsite(ctx, email, frontendBaseURL)
-	return siteName, resetURL, shouldProceed
-}
-
 func (s *AuthService) preparePasswordResetWithSubsite(ctx context.Context, email, frontendBaseURL string) (string, string, *SubsiteTenant, bool) {
 	// Check if user exists (but don't reveal this to the caller)
 	user, err := s.userRepo.GetByEmail(ctx, email)

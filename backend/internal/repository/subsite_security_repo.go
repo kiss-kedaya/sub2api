@@ -81,6 +81,10 @@ func oauthSecretsEmpty(m map[string]service.SubsiteOAuthProviderSecret) bool {
 }
 
 func (r *subsiteSecurityRepository) scanRow(scanner interface{ Scan(...any) error }) (*service.SubsiteSecurityConfig, error) {
+	return r.scanRowInternal(scanner, false)
+}
+
+func (r *subsiteSecurityRepository) scanRowInternal(scanner interface{ Scan(...any) error }, ignoreCorruptSecrets bool) (*service.SubsiteSecurityConfig, error) {
 	var cfg service.SubsiteSecurityConfig
 	var captchaPubRaw, oauthCfgRaw []byte
 	var captchaSecretsEnc, oauthSecretsEnc, smtpPasswordEnc string
@@ -137,23 +141,33 @@ func (r *subsiteSecurityRepository) scanRow(scanner interface{ Scan(...any) erro
 	cfg.OAuthSecrets = make(map[string]service.SubsiteOAuthProviderSecret)
 
 	if plain, err := r.unsealString(captchaSecretsEnc); err != nil {
-		return nil, err
+		if !ignoreCorruptSecrets {
+			return nil, err
+		}
 	} else if plain != "" {
 		if err := json.Unmarshal([]byte(plain), &cfg.CaptchaSecrets); err != nil {
-			return nil, fmt.Errorf("unmarshal captcha_secrets: %w", err)
+			if !ignoreCorruptSecrets {
+				return nil, fmt.Errorf("unmarshal captcha_secrets: %w", err)
+			}
 		}
 	}
 
 	if plain, err := r.unsealString(oauthSecretsEnc); err != nil {
-		return nil, err
+		if !ignoreCorruptSecrets {
+			return nil, err
+		}
 	} else if plain != "" {
 		if err := json.Unmarshal([]byte(plain), &cfg.OAuthSecrets); err != nil {
-			return nil, fmt.Errorf("unmarshal oauth_secrets: %w", err)
+			if !ignoreCorruptSecrets {
+				return nil, fmt.Errorf("unmarshal oauth_secrets: %w", err)
+			}
 		}
 	}
 
 	if plain, err := r.unsealString(smtpPasswordEnc); err != nil {
-		return nil, err
+		if !ignoreCorruptSecrets {
+			return nil, err
+		}
 	} else {
 		cfg.SMTPPassword = plain
 	}
@@ -355,32 +369,85 @@ func (r *subsiteSecurityRepository) AdminResetOrDisable(
 	touchOAuth := scope == service.SubsiteSecurityScopeAll || scope == service.SubsiteSecurityScopeOAuth
 	touchSMTP := scope == service.SubsiteSecurityScopeAll || scope == service.SubsiteSecurityScopeSMTP
 
-	return r.UpsertScopeAtomic(ctx, subsiteID, func(cur *service.SubsiteSecurityConfig) error {
-		if touchCaptcha {
-			cur.CaptchaProvider = service.SubsiteCaptchaProviderDisabled
-			cur.CaptchaPublic = service.SubsiteCaptchaPublicConfig{}
-			cur.CaptchaSecrets = service.SubsiteCaptchaSecrets{}
-			cur.AdminDisabledCaptcha = disableFlag
-		}
-		if touchOAuth {
-			cur.OAuthConfigs = map[string]service.SubsiteOAuthProviderConfig{}
-			cur.OAuthSecrets = map[string]service.SubsiteOAuthProviderSecret{}
-			cur.AdminDisabledOAuth = disableFlag
-		}
-		if touchSMTP {
-			cur.SMTPMode = service.SubsiteSMTPModeInheritPlatform
-			cur.SMTPHost = ""
-			cur.SMTPPort = 587
-			cur.SMTPUsername = ""
-			cur.SMTPFromEmail = ""
-			cur.SMTPFromName = ""
-			cur.SMTPUseTLS = true
-			cur.SMTPPassword = ""
-			cur.AdminDisabledSMTP = disableFlag
-		}
-		cur.AdminResetReason = reason
-		aid := adminUserID
-		cur.AdminUpdatedBy = &aid
-		return nil
-	})
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin subsite security admin reset tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_security_configs (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+		subsiteID,
+	); err != nil {
+		return nil, fmt.Errorf("ensure subsite security row: %w", err)
+	}
+
+	var locked int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`,
+		subsiteID,
+	).Scan(&locked); err != nil {
+		return nil, fmt.Errorf("lock subsite security row: %w", err)
+	}
+
+	setClauses := []string{
+		"admin_reset_reason = $2",
+		"admin_updated_by = $3",
+		"updated_at = NOW()",
+	}
+	args := []any{subsiteID, reason, adminUserID}
+	nextArg := 4
+
+	if touchCaptcha {
+		setClauses = append(setClauses,
+			fmt.Sprintf("captcha_provider = $%d", nextArg),
+			"captcha_public_json = '{}'::jsonb",
+			"captcha_secrets_enc = ''",
+			fmt.Sprintf("admin_disabled_captcha = $%d", nextArg+1),
+		)
+		args = append(args, service.SubsiteCaptchaProviderDisabled, disableFlag)
+		nextArg += 2
+	}
+	if touchOAuth {
+		setClauses = append(setClauses,
+			"oauth_configs_json = '{}'::jsonb",
+			"oauth_secrets_enc = ''",
+			fmt.Sprintf("admin_disabled_oauth = $%d", nextArg),
+		)
+		args = append(args, disableFlag)
+		nextArg++
+	}
+	if touchSMTP {
+		setClauses = append(setClauses,
+			fmt.Sprintf("smtp_mode = $%d", nextArg),
+			"smtp_host = ''",
+			"smtp_port = 587",
+			"smtp_username = ''",
+			"smtp_from_email = ''",
+			"smtp_from_name = ''",
+			"smtp_use_tls = TRUE",
+			"smtp_password_enc = ''",
+			fmt.Sprintf("admin_disabled_smtp = $%d", nextArg+1),
+		)
+		args = append(args, service.SubsiteSMTPModeInheritPlatform, disableFlag)
+	}
+
+	query := `
+		UPDATE subsite_security_configs SET
+			` + strings.Join(setClauses, ",\n\t\t\t") + `
+		WHERE subsite_id = $1
+		RETURNING subsite_id, captcha_provider, captcha_public_json, captcha_secrets_enc,
+		          oauth_configs_json, oauth_secrets_enc,
+		          smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc,
+		          admin_disabled_captcha, admin_disabled_oauth, admin_disabled_smtp, admin_reset_reason, admin_updated_by,
+		          created_at, updated_at`
+
+	cur, err := r.scanRowInternal(tx.QueryRowContext(ctx, query, args...), true)
+	if err != nil {
+		return nil, fmt.Errorf("admin reset subsite security config: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit subsite security admin reset tx: %w", err)
+	}
+	return cur, nil
 }

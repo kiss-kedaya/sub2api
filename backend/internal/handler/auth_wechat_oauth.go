@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -238,8 +239,9 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 		return
 	}
 
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
 	username := firstNonEmpty(userInfo.Nickname, wechatFallbackUsername(providerSubject))
-	email := wechatSyntheticEmail(providerSubject)
+	email := wechatSyntheticEmailForContext(oauthCtx, providerSubject)
 	upstreamClaims := map[string]any{
 		"email":                  email,
 		"username":               username,
@@ -253,7 +255,6 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 		"suggested_display_name": strings.TrimSpace(userInfo.Nickname),
 		"suggested_avatar_url":   strings.TrimSpace(userInfo.HeadImgURL),
 	}
-	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
 	providerKey := scopedWeChatProviderKey(oauthCtx)
 	identityRef := service.PendingAuthIdentityKey{
 		ProviderType:    "wechat",
@@ -1318,7 +1319,22 @@ func exchangeWeChatOAuthCode(ctx context.Context, cfg wechatOAuthConfig, code st
 	client := service.NewOAuthNoRedirectOutboundHTTPClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request wechat access token: %w", err)
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr != nil {
+			redactedURL := ""
+			if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+				q := parsed.Query()
+				if q.Has("secret") {
+					q.Set("secret", "[REDACTED]")
+					parsed.RawQuery = q.Encode()
+				}
+				redactedURL = parsed.String()
+			}
+			slog.Warn("wechat access token request failed", "op", urlErr.Op, "url", redactedURL, "error", urlErr.Err)
+		} else {
+			slog.Warn("wechat access token request failed", "error", err)
+		}
+		return nil, fmt.Errorf("request wechat access token failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1394,6 +1410,17 @@ func wechatSyntheticEmail(subject string) string {
 		return ""
 	}
 	return "wechat-" + subject + service.WeChatConnectSyntheticEmailDomain
+}
+
+func wechatSyntheticEmailForContext(ctx context.Context, subject string) string {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return ""
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return fmt.Sprintf("wechat-sub%d-%s%s", tenant.ID, subject, service.WeChatConnectSyntheticEmailDomain)
+	}
+	return wechatSyntheticEmail(subject)
 }
 
 func wechatFallbackUsername(subject string) string {

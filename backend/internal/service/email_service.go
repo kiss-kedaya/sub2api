@@ -355,32 +355,21 @@ func smtpSafeDial(ctx context.Context, addr string) (net.Conn, error) {
 	return conn, nil
 }
 
-// smtpCheckDialAddr validates an outbound host:port via urlvalidator.ValidateOutboundHost.
-func smtpCheckDialAddr(address string) error {
-	if smtpAllowPrivateTargets.Load() {
-		return nil
-	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
-	}
-	if err := urlvalidator.ValidateOutboundHost(context.Background(), host, false); err != nil {
-		if urlvalidator.IsOutboundTargetRejected(err) {
-			return ErrSMTPTargetBlocked
-		}
-		return err
-	}
-	return nil
-}
-
 // smtpDialTLS 做隐式 TLS（465 语义）。先通过 urlvalidator.NewSafeDialContext 建底层连接，再手工握手。
 func smtpDialTLS(ctx context.Context, addr, host string, tlsConfig *tls.Config) (net.Conn, error) {
 	conn, err := smtpSafeDial(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
+	_ = conn.SetDeadline(time.Now().Add(smtpDialTimeout))
 	tlsConn := tls.Client(conn, tlsConfig)
-	if err := tlsConn.Handshake(); err != nil {
+	hsCtx := ctx
+	if hsCtx == nil {
+		hsCtx = context.Background()
+	}
+	hsCtx, cancel := context.WithTimeout(hsCtx, smtpDialTimeout)
+	defer cancel()
+	if err := tlsConn.HandshakeContext(hsCtx); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
