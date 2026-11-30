@@ -1312,7 +1312,18 @@ describe('SubsiteAdminView', () => {
         },
         google: { provider: 'google', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
         linuxdo: { provider: 'linuxdo', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
-        oidc: { provider: 'oidc', mode: 'disabled' as const, client_id: '', client_secret_configured: false, scopes: 'openid profile email' },
+        oidc: {
+          provider: 'oidc',
+          mode: 'custom' as const,
+          client_id: 'oidc-client-101',
+          client_secret_configured: true,
+          scopes: 'openid profile email',
+          issuer_url: 'https://idp.example.test',
+          token_auth_method: 'client_secret_post',
+          userinfo_email_path: 'attributes.email',
+          userinfo_id_path: 'attributes.uid',
+          userinfo_username_path: 'attributes.login',
+        },
         wechat: { provider: 'wechat', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
         dingtalk: { provider: 'dingtalk', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
       },
@@ -1389,6 +1400,12 @@ describe('SubsiteAdminView', () => {
     )
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.security.captcha.saveSuccess')
 
+    // OIDC custom userinfo_*_path fields are hydrated and preserved/updated on save
+    expect((wrapper.get('[data-testid="security-oauth-oidc-userinfo-email-path"]').element as HTMLInputElement).value).toBe('attributes.email')
+    expect((wrapper.get('[data-testid="security-oauth-oidc-userinfo-id-path"]').element as HTMLInputElement).value).toBe('attributes.uid')
+    expect((wrapper.get('[data-testid="security-oauth-oidc-userinfo-username-path"]').element as HTMLInputElement).value).toBe('attributes.login')
+    await wrapper.get('[data-testid="security-oauth-oidc-userinfo-email-path"]').setValue('profile.mail')
+
     // Save OAuth & SMTP + Test SMTP
     await wrapper.get('[data-testid="security-oauth-card"]').trigger('submit')
     await flushPromises()
@@ -1397,7 +1414,13 @@ describe('SubsiteAdminView', () => {
         oauth_providers: expect.objectContaining({
           github: expect.objectContaining({ mode: 'custom', client_id: 'gh-client-101' }),
           google: { mode: 'inherit_platform' },
-          oidc: { mode: 'disabled' },
+          oidc: expect.objectContaining({
+            mode: 'custom',
+            client_id: 'oidc-client-101',
+            userinfo_email_path: 'profile.mail',
+            userinfo_id_path: 'attributes.uid',
+            userinfo_username_path: 'attributes.login',
+          }),
         }),
       }),
     )

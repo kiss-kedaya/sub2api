@@ -1346,7 +1346,7 @@ func ProvideSubsiteService(
 }
 
 // ProvideSubsiteSecurityService wires SubsiteSecurityService into SettingService,
-// EmailService, and SubsiteService cache invalidation callbacks.
+// EmailService, and Redis cross-instance cache invalidation.
 func ProvideSubsiteSecurityService(
 	repo SubsiteSecurityRepository,
 	subsiteService *SubsiteService,
@@ -1354,16 +1354,15 @@ func ProvideSubsiteSecurityService(
 	emailService *EmailService,
 	turnstileService *TurnstileService,
 	aliyunCaptchaService *AliyunCaptchaService,
+	redisClient *redis.Client,
 ) *SubsiteSecurityService {
 	svc := NewSubsiteSecurityService(repo, subsiteService, turnstileService, aliyunCaptchaService, emailService)
+	svc.SetRedisClient(redisClient)
 	if settingService != nil {
 		settingService.SetSubsiteSecurityReader(svc)
 	}
 	if emailService != nil {
 		emailService.SetSubsiteSecurityReader(svc)
-	}
-	if subsiteService != nil {
-		subsiteService.OnInvalidate(svc.InvalidateLocalCache)
 	}
 	return svc
 }

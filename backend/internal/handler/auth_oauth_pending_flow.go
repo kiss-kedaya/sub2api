@@ -725,7 +725,8 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
-	result, err := h.authService.SendPendingOAuthVerifyCode(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
+	sendCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	result, err := h.authService.SendPendingOAuthVerifyCode(sendCtx, req.Email, c.GetHeader("Accept-Language"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2549,6 +2550,15 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		payload["token_type"] = "Bearer"
 		markAuthAuditSuccess(c, loginUser.ID, loginUser.Email)
 		h.attachSubsiteHandoffToPayload(c.Request.Context(), session, loginUser.ID, session.RedirectTo, session.ProviderType, payload)
+		if _, issued := payload["subsite_ticket"]; issued {
+			if h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+				_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+			}
+			delete(payload, "access_token")
+			delete(payload, "refresh_token")
+			delete(payload, "expires_in")
+			delete(payload, "token_type")
+		}
 	} else {
 		markAuthAuditPending(c, "binding_applied")
 	}

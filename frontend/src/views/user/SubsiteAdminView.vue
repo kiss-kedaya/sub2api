@@ -2671,6 +2671,33 @@
                         <UFormField :label="t('subsiteAdmin.security.oauth.oidcJwksUrl')">
                           <UInput v-model.trim="oauthForms.oidc.jwks_url" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
                         </UFormField>
+                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcUserInfoEmailPath')">
+                          <UInput
+                            v-model.trim="oauthForms.oidc.userinfo_email_path"
+                            class="w-full"
+                            placeholder="email"
+                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
+                            data-testid="security-oauth-oidc-userinfo-email-path"
+                          />
+                        </UFormField>
+                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcUserInfoIdPath')">
+                          <UInput
+                            v-model.trim="oauthForms.oidc.userinfo_id_path"
+                            class="w-full"
+                            placeholder="sub"
+                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
+                            data-testid="security-oauth-oidc-userinfo-id-path"
+                          />
+                        </UFormField>
+                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcUserInfoUsernamePath')">
+                          <UInput
+                            v-model.trim="oauthForms.oidc.userinfo_username_path"
+                            class="w-full"
+                            placeholder="preferred_username"
+                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
+                            data-testid="security-oauth-oidc-userinfo-username-path"
+                          />
+                        </UFormField>
                         <UFormField :label="t('subsiteAdmin.security.oauth.oidcAllowedSigningAlgs')">
                           <UInput v-model.trim="oauthForms.oidc.allowed_signing_algs" class="w-full" placeholder="RS256,ES256" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
                         </UFormField>
@@ -5883,6 +5910,9 @@ interface SubsiteOAuthFormState {
   allowed_signing_algs: string
   clock_skew_seconds: number
   require_email_verified: boolean
+  userinfo_email_path: string
+  userinfo_id_path: string
+  userinfo_username_path: string
   open_enabled: boolean
   open_app_id: string
   open_app_secret: string
@@ -5912,6 +5942,9 @@ function defaultOAuthFormState(provider: SubsiteOAuthProviderKey): SubsiteOAuthF
     allowed_signing_algs: '',
     clock_skew_seconds: 60,
     require_email_verified: false,
+    userinfo_email_path: '',
+    userinfo_id_path: '',
+    userinfo_username_path: '',
     open_enabled: true,
     open_app_id: '',
     open_app_secret: '',
@@ -5981,6 +6014,9 @@ function hydrateSecurityForm(dto: SubsiteSecurityConfigDTO) {
     target.allowed_signing_algs = src?.allowed_signing_algs || ''
     target.clock_skew_seconds = typeof src?.clock_skew_seconds === 'number' && src.clock_skew_seconds >= 0 ? src.clock_skew_seconds : 60
     target.require_email_verified = Boolean(src?.require_email_verified)
+    target.userinfo_email_path = src?.userinfo_email_path || ''
+    target.userinfo_id_path = src?.userinfo_id_path || ''
+    target.userinfo_username_path = src?.userinfo_username_path || ''
     target.open_enabled = src?.open_enabled ?? (key === 'wechat' ? true : false)
     target.open_app_id = src?.open_app_id || ''
     target.open_app_secret = ''
@@ -6082,6 +6118,9 @@ async function handleSaveSecurityOAuth() {
           allowed_signing_algs: f.allowed_signing_algs,
           clock_skew_seconds: Number(f.clock_skew_seconds || 0),
           require_email_verified: f.require_email_verified,
+          userinfo_email_path: f.userinfo_email_path,
+          userinfo_id_path: f.userinfo_id_path,
+          userinfo_username_path: f.userinfo_username_path,
         }
       } else {
         oauthProviders[key] = {

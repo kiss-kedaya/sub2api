@@ -397,6 +397,151 @@ func TestEmailQueueAndNotification_SubsiteSMTPPropagation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, platSrv.sawCommand("DATA"))
 	require.Equal(t, prevSubConns, subSrv.conns.Load())
+
+	// 5. NotificationEmailService.Send with ambient subCtx + mainUserID MUST use platform SMTP!
+	prevPlatConns := platSrv.conns.Load()
+	prevSubConns = subSrv.conns.Load()
+	err = notifSvc.Send(subCtx, NotificationEmailSendInput{
+		Event:          NotificationEmailEventBalanceLow,
+		UserID:         mainUserID,
+		RecipientEmail: "mainuser@example.com",
+		RecipientName:  "MainUser",
+		Variables:      map[string]string{"balance": "1.00", "threshold": "5.00"},
+	})
+	require.NoError(t, err)
+	require.Greater(t, platSrv.conns.Load(), prevPlatConns)
+	require.Equal(t, prevSubConns, subSrv.conns.Load())
+
+	// 6. NotificationEmailService.Send with ambient subCtx + UserID=0 (TicketAdminNotify) MUST use platform SMTP!
+	prevPlatConns = platSrv.conns.Load()
+	prevSubConns = subSrv.conns.Load()
+	err = notifSvc.Send(subCtx, NotificationEmailSendInput{
+		Event:          NotificationEmailEventTicketAdminNotify,
+		UserID:         0,
+		RecipientEmail: "admin@platform.example",
+		RecipientName:  "PlatformAdmin",
+		Variables:      map[string]string{"ticket_id": "101", "ticket_subject": "Help"},
+	})
+	require.NoError(t, err)
+	require.Greater(t, platSrv.conns.Load(), prevPlatConns)
+	require.Equal(t, prevSubConns, subSrv.conns.Load())
+
+	// 7. NotificationEmailService.Send with subCtx + UserID=0 for AuthVerifyCode MUST still use subsite SMTP!
+	prevPlatConns = platSrv.conns.Load()
+	prevSubConns = subSrv.conns.Load()
+	err = notifSvc.Send(subCtx, NotificationEmailSendInput{
+		Event:          NotificationEmailEventAuthVerifyCode,
+		UserID:         0,
+		RecipientEmail: "signup@sub21.example.test",
+		RecipientName:  "Signup",
+		Variables:      map[string]string{"verification_code": "123456", "expires_in_minutes": "10"},
+	})
+	require.NoError(t, err)
+	require.Greater(t, subSrv.conns.Load(), prevSubConns)
+	require.Equal(t, prevPlatConns, platSrv.conns.Load())
+}
+
+type resetTempPassSubsiteRepo struct {
+	*subsiteEmailTestRepo
+}
+
+func (r *resetTempPassSubsiteRepo) GetSubsiteByOwnerUserID(_ context.Context, ownerUserID int64) (*Subsite, error) {
+	for _, s := range r.subsites {
+		if s != nil && s.OwnerUserID == ownerUserID {
+			cp := *s
+			return &cp, nil
+		}
+	}
+	return nil, ErrSubsiteNotFound
+}
+
+func (r *resetTempPassSubsiteRepo) GetSubsiteUserByID(_ context.Context, subsiteID, userID int64) (*SubsiteUserSummary, error) {
+	if sid, ok := r.userSubsite[userID]; ok && sid != nil && *sid == subsiteID {
+		return &SubsiteUserSummary{ID: userID, SubsiteID: subsiteID}, nil
+	}
+	return nil, ErrSubsiteUserNotMember
+}
+
+type resetTempPassUserRepo struct {
+	userRepoStub
+	users map[int64]*User
+}
+
+func (r *resetTempPassUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
+	if u, ok := r.users[id]; ok {
+		cp := *u
+		return &cp, nil
+	}
+	return nil, ErrUserNotFound
+}
+
+func (r *resetTempPassUserRepo) Update(_ context.Context, u *User, _ UserUpdateFields) error {
+	cp := *u
+	r.users[u.ID] = &cp
+	return nil
+}
+
+func TestResetOwnerUserPassword_TempPasswordUsesSubsiteSMTP(t *testing.T) {
+	ctx := context.Background()
+	SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(false) })
+	platSrv, platPort := startFakeSMTPServer(t, false, false)
+	subSrv, subPort := startFakeSMTPServer(t, false, false)
+
+	platformSettings := map[string]string{
+		SettingKeySMTPHost:     "127.0.0.1",
+		SettingKeySMTPPort:     itoaForTest(platPort),
+		SettingKeySMTPUsername: "plat-user",
+		SettingKeySMTPPassword: "plat-pass",
+		SettingKeySMTPFrom:     "noreply@platform.example",
+		SettingKeySMTPUseTLS:   "false",
+	}
+
+	subID := int64(21)
+	subUserID := int64(210)
+	subsite := &Subsite{ID: subID, OwnerUserID: 900, Status: SubsiteStatusActive, SiteName: "Sub21"}
+	subRepo := &resetTempPassSubsiteRepo{
+		subsiteEmailTestRepo: &subsiteEmailTestRepo{
+			m3StubSubsiteRepo: &m3StubSubsiteRepo{
+				subsites:    map[int64]*Subsite{subID: subsite},
+				userSubsite: map[int64]*int64{subUserID: &subID},
+			},
+		},
+	}
+	subSvc := NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+	secRepo := newStubSubsiteSecurityRepo()
+	secSvc := NewSubsiteSecurityService(secRepo, subSvc, nil, nil, nil)
+	_, err := secSvc.UpdateSMTPConfig(ctx, subID, 900, SubsiteSMTPUpdateInput{
+		SMTPMode:      SubsiteSMTPModeCustom,
+		SMTPHost:      "127.0.0.1",
+		SMTPPort:      subPort,
+		SMTPUsername:  "sub21-user",
+		SMTPFromEmail: "noreply@sub21.example",
+		SMTPFromName:  "Sub21",
+		SMTPUseTLS:    false,
+		SMTPPassword:  "sub21-pass",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+
+	settingRepo := &subsiteEmailSettingRepo{values: platformSettings}
+	emailSvc := NewEmailService(settingRepo, &subsiteEmailTestCache{})
+	emailSvc.SetSubsiteSecurityReader(secSvc)
+
+	userRepo := &resetTempPassUserRepo{
+		users: map[int64]*User{
+			subUserID: {ID: subUserID, Email: "subuser@example.com", Status: StatusActive, Role: RoleUser, SubsiteID: &subID},
+		},
+	}
+	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, emailSvc, nil, nil, nil, NewSettingService(settingRepo, &config.Config{}))
+
+	// Invoked from main-site owner console (plain ctx without SubsiteTenant) MUST still use subsite SMTP!
+	res, err := consoleSvc.ResetOwnerUserPassword(ctx, subsite, subUserID, "temp_password", "user lost 2FA", "en")
+	require.NoError(t, err)
+	require.True(t, res.EmailSent)
+	require.NotEmpty(t, res.TempPassword)
+	require.GreaterOrEqual(t, subSrv.conns.Load(), int64(1))
+	require.True(t, subSrv.sawCommand("DATA"))
+	require.Equal(t, int64(0), platSrv.conns.Load())
 }
 
 func itoaForTest(n int) string {

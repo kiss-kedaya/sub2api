@@ -445,7 +445,20 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 	if err != nil {
 		return notificationEmailTemplateErr(err)
 	}
-	variables := s.runtimeVariables(ctx, normalizedEvent, locale, input)
+	sendCtx := ctx
+	if input.UserID > 0 {
+		if s.subsiteService != nil {
+			if tenant, ok := s.subsiteService.ResolveActiveTenantByUserID(ctx, input.UserID); ok && tenant != nil {
+				sendCtx = WithSubsiteTenant(ctx, tenant)
+			} else {
+				sendCtx = WithoutSubsiteTenant(ctx)
+			}
+		}
+	} else if normalizedEvent != NotificationEmailEventAuthVerifyCode && normalizedEvent != NotificationEmailEventAuthPasswordReset {
+		sendCtx = WithoutSubsiteTenant(ctx)
+	}
+
+	variables := s.runtimeVariables(sendCtx, normalizedEvent, locale, input)
 	rendered, err := renderNotificationEmail(normalizedEvent, tmpl.Subject, tmpl.HTML, variables, input.RawHTMLVariables)
 	if err != nil {
 		return notificationEmailTemplateErr(err)
@@ -464,12 +477,6 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 
 	if s.emailService == nil {
 		return notificationEmailConfigErr(errors.New("email service is not configured"))
-	}
-	sendCtx := ctx
-	if _, hasTenant := SubsiteTenantFromContext(ctx); !hasTenant && input.UserID > 0 && s.subsiteService != nil {
-		if tenant, ok := s.subsiteService.ResolveActiveTenantByUserID(ctx, input.UserID); ok && tenant != nil {
-			sendCtx = WithSubsiteTenant(ctx, tenant)
-		}
 	}
 	if err := s.emailService.SendEmail(sendCtx, recipient, rendered.Subject, rendered.HTML); err != nil {
 		return notificationEmailDeliveryErr(err)
@@ -671,6 +678,7 @@ func (s *NotificationEmailService) resolveSubsiteEmailBrand(ctx context.Context,
 		if name, orig, ok := s.subsiteService.ResolveActiveBrandByUserID(ctx, userID); ok {
 			return name, orig
 		}
+		return "", ""
 	}
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		orig := ""

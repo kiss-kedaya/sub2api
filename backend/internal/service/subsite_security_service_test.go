@@ -13,6 +13,8 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -427,6 +429,16 @@ func TestSubsiteSecurityService_SMTPOriginChangeAndTestHostMismatchRefusesSavedP
 	})
 	require.ErrorIs(t, err, ErrSubsiteSMTPPasswordRequired)
 
+	// Switching SMTPUseTLS (true -> false) without supplying password MUST refuse saved password!
+	err = secSvc.TestSMTPConfig(ctx, 1, SubsiteSMTPTestInput{
+		SMTPHost:      "smtp.good.example",
+		SMTPPort:      587,
+		SMTPUsername:  "mailer",
+		SMTPFromEmail: "noreply@sub1.example.test",
+		SMTPUseTLS:    false,
+	})
+	require.ErrorIs(t, err, ErrSubsiteSMTPPasswordRequired)
+
 	// Switching away from custom wipes stored password.
 	_, err = secSvc.UpdateSMTPConfig(ctx, 1, 100, SubsiteSMTPUpdateInput{
 		SMTPMode: SubsiteSMTPModeInheritPlatform,
@@ -476,6 +488,215 @@ func TestSubsiteSecurityService_AdminResetAndDisableLocksOwnerAndInvalidatesCach
 		TurnstileSecretKey: "turnstile-secret-2",
 	}, "203.0.113.5")
 	require.NoError(t, err)
+}
+
+func TestSubsiteSecurityService_TestSMTPConfigEmptyPayloadUsesSavedConfig(t *testing.T) {
+	ctx := context.Background()
+	SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(false) })
+	subSrv, subPort := startFakeSMTPServer(t, false, false)
+
+	secRepo := newStubSubsiteSecurityRepo()
+	emailSvc := NewEmailService(nil, nil)
+	secSvc := NewSubsiteSecurityService(secRepo, nil, nil, nil, emailSvc)
+
+	// Empty payload when custom SMTP is not configured fails cleanly.
+	err := secSvc.TestSMTPConfig(ctx, 1, SubsiteSMTPTestInput{})
+	require.ErrorIs(t, err, ErrSubsiteSMTPHostInvalid)
+
+	_, err = secSvc.UpdateSMTPConfig(ctx, 1, 100, SubsiteSMTPUpdateInput{
+		SMTPMode:      SubsiteSMTPModeCustom,
+		SMTPHost:      "127.0.0.1",
+		SMTPPort:      subPort,
+		SMTPUsername:  "saved-user",
+		SMTPFromEmail: "noreply@sub1.example.test",
+		SMTPFromName:  "Sub One",
+		SMTPUseTLS:    false,
+		SMTPPassword:  "saved-pass",
+	}, "203.0.113.5")
+	require.NoError(t, err)
+
+	// Empty payload ({}) tests the saved DB SMTP config (including saved SMTPUseTLS).
+	err = secSvc.TestSMTPConfig(ctx, 1, SubsiteSMTPTestInput{})
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, subSrv.conns.Load(), int64(1))
+
+	// Empty payload with ToEmail sends test email via saved SMTP config.
+	prevConns := subSrv.conns.Load()
+	err = secSvc.TestSMTPConfig(ctx, 1, SubsiteSMTPTestInput{ToEmail: "qa@sub1.example.test"})
+	require.NoError(t, err)
+	require.Greater(t, subSrv.conns.Load(), prevConns)
+	require.True(t, subSrv.sawCommand("DATA"))
+
+	// AdminDisabledSMTP still blocks empty-payload test.
+	_, err = secSvc.AdminResetOrDisableSecurity(ctx, 1, 999, SubsiteSecurityScopeSMTP, SubsiteSecurityAdminActionDisable, "abuse", "203.0.113.5")
+	require.NoError(t, err)
+	err = secSvc.TestSMTPConfig(ctx, 1, SubsiteSMTPTestInput{})
+	require.ErrorIs(t, err, ErrSubsiteSecurityAdminDisabled)
+}
+
+func TestSubsiteSecurityService_MultiInstanceRedisInvalidation(t *testing.T) {
+	ctx := context.Background()
+	mini := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	sharedRepo := newStubSubsiteSecurityRepo()
+	nodeA := NewSubsiteSecurityService(sharedRepo, nil, nil, nil, nil)
+	nodeA.SetRedisClient(rdb)
+	nodeB := NewSubsiteSecurityService(sharedRepo, nil, nil, nil, nil)
+	nodeB.SetRedisClient(rdb)
+
+	// Node A saves Turnstile config; Node B loads and caches it.
+	_, err := nodeA.UpdateCaptchaConfig(ctx, 7, 70, SubsiteCaptchaUpdateInput{
+		CaptchaProvider:    SubsiteCaptchaProviderTurnstile,
+		TurnstileSiteKey:   "site-key-nodeA",
+		TurnstileSecretKey: "secret-nodeA",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+
+	cfgB, err := nodeB.GetCaptchaConfig(ctx, 7)
+	require.NoError(t, err)
+	require.True(t, cfgB.TurnstileEnabled)
+	require.Equal(t, "secret-nodeA", cfgB.TurnstileSecretKey)
+
+	// Admin disables captcha on Node A -> Node B MUST observe disabled immediately without waiting 60s.
+	_, err = nodeA.AdminResetOrDisableSecurity(ctx, 7, 1, SubsiteSecurityScopeCaptcha, SubsiteSecurityAdminActionDisable, "emergency disable", "198.51.100.2")
+	require.NoError(t, err)
+
+	cfgBAfterDisable, err := nodeB.GetCaptchaConfig(ctx, 7)
+	require.NoError(t, err)
+	require.False(t, cfgBAfterDisable.TurnstileEnabled)
+	require.Empty(t, cfgBAfterDisable.TurnstileSecretKey)
+
+	// Re-reset and update on Node B -> Node A MUST observe immediately too.
+	_, err = nodeB.AdminResetOrDisableSecurity(ctx, 7, 1, SubsiteSecurityScopeCaptcha, SubsiteSecurityAdminActionReset, "restore", "198.51.100.2")
+	require.NoError(t, err)
+	_, err = nodeB.UpdateCaptchaConfig(ctx, 7, 70, SubsiteCaptchaUpdateInput{
+		CaptchaProvider:    SubsiteCaptchaProviderTurnstile,
+		TurnstileSiteKey:   "site-key-nodeB",
+		TurnstileSecretKey: "secret-nodeB",
+	}, "198.51.100.3")
+	require.NoError(t, err)
+
+	cfgA, err := nodeA.GetCaptchaConfig(ctx, 7)
+	require.NoError(t, err)
+	require.True(t, cfgA.TurnstileEnabled)
+	require.Equal(t, "secret-nodeB", cfgA.TurnstileSecretKey)
+}
+
+func TestSubsiteSecurityService_OIDCSwitchToNoneWipesClientSecret(t *testing.T) {
+	ctx := context.Background()
+	secSvc, secRepo, _, _ := newTestSubsiteSecurityService()
+
+	_, err := secSvc.UpdateOAuthConfig(ctx, 1, 100, map[string]SubsiteOAuthProviderUpdateInput{
+		SubsiteOAuthProviderOIDC: {
+			Mode:            SubsiteOAuthModeCustom,
+			ClientID:        "oidc-client-1",
+			ClientSecret:    "oidc-confidential-secret",
+			IssuerURL:       "https://idp.example.test",
+			TokenAuthMethod: "client_secret_post",
+			Scopes:          "openid profile email",
+		},
+	}, "203.0.113.5")
+	require.NoError(t, err)
+	require.Equal(t, "oidc-confidential-secret", secRepo.configs[1].OAuthSecrets[SubsiteOAuthProviderOIDC].ClientSecret)
+
+	// Switching token_auth_method to "none" on the same origin MUST wipe ClientSecret.
+	dto, err := secSvc.UpdateOAuthConfig(ctx, 1, 100, map[string]SubsiteOAuthProviderUpdateInput{
+		SubsiteOAuthProviderOIDC: {
+			Mode:            SubsiteOAuthModeCustom,
+			ClientID:        "oidc-client-1",
+			IssuerURL:       "https://idp.example.test",
+			TokenAuthMethod: "none",
+			Scopes:          "openid profile email",
+		},
+	}, "203.0.113.5")
+	require.NoError(t, err)
+	require.False(t, dto.OAuthProviders[SubsiteOAuthProviderOIDC].ClientSecretConfigured)
+	require.Empty(t, secRepo.configs[1].OAuthSecrets[SubsiteOAuthProviderOIDC].ClientSecret)
+
+	resolved, err := secSvc.GetOAuthProviderConfig(ctx, 1, SubsiteOAuthProviderOIDC)
+	require.NoError(t, err)
+	require.Empty(t, resolved.Secret.ClientSecret)
+}
+
+type atomicLockTrackingSecurityRepo struct {
+	*stubSubsiteSecurityRepo
+	inLock bool
+}
+
+func (r *atomicLockTrackingSecurityRepo) UpsertScopeAtomic(ctx context.Context, subsiteID int64, mutate func(current *SubsiteSecurityConfig) error) (*SubsiteSecurityConfig, error) {
+	r.inLock = true
+	defer func() { r.inLock = false }()
+	cur, err := r.GetBySubsiteID(ctx, subsiteID)
+	if errors.Is(err, ErrSubsiteSecurityNotFound) {
+		cur = defaultSubsiteSecurityConfig(subsiteID)
+	} else if err != nil {
+		return nil, err
+	}
+	if err := mutate(cur); err != nil {
+		return nil, err
+	}
+	if err := r.Upsert(ctx, cur); err != nil {
+		return nil, err
+	}
+	return CloneSubsiteSecurityConfig(cur), nil
+}
+
+type lockAssertingTurnstileVerifier struct {
+	repo   *atomicLockTrackingSecurityRepo
+	called bool
+}
+
+func (v *lockAssertingTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*TurnstileVerifyResponse, error) {
+	if v.repo.inLock {
+		return nil, errors.New("turnstile verifier called inside FOR UPDATE transaction")
+	}
+	v.called = true
+	return &TurnstileVerifyResponse{Success: false, ErrorCodes: []string{"invalid-input-response"}}, nil
+}
+
+type lockAssertingAliyunVerifier struct {
+	repo   *atomicLockTrackingSecurityRepo
+	called bool
+}
+
+func (v *lockAssertingAliyunVerifier) VerifyCaptcha(_ context.Context, _ AliyunCaptchaCredentials, _ string) (*AliyunCaptchaVerifyResult, error) {
+	if v.repo.inLock {
+		return nil, errors.New("aliyun verifier called inside FOR UPDATE transaction")
+	}
+	v.called = true
+	return &AliyunCaptchaVerifyResult{VerifyResult: false, VerifyCode: "F001"}, nil
+}
+
+func TestSubsiteSecurityService_UpdateCaptchaValidatesOutsideAtomicLock(t *testing.T) {
+	ctx := context.Background()
+	repo := &atomicLockTrackingSecurityRepo{stubSubsiteSecurityRepo: newStubSubsiteSecurityRepo()}
+	tVerifier := &lockAssertingTurnstileVerifier{repo: repo}
+	aVerifier := &lockAssertingAliyunVerifier{repo: repo}
+	turnstileSvc := NewTurnstileService(nil, tVerifier)
+	aliyunSvc := NewAliyunCaptchaService(nil, aVerifier)
+	secSvc := NewSubsiteSecurityService(repo, nil, turnstileSvc, aliyunSvc, nil)
+
+	_, err := secSvc.UpdateCaptchaConfig(ctx, 1, 100, SubsiteCaptchaUpdateInput{
+		CaptchaProvider:    SubsiteCaptchaProviderTurnstile,
+		TurnstileSiteKey:   "site-key-1",
+		TurnstileSecretKey: "secret-1",
+	}, "203.0.113.5")
+	require.NoError(t, err)
+	require.True(t, tVerifier.called)
+
+	_, err = secSvc.UpdateCaptchaConfig(ctx, 1, 100, SubsiteCaptchaUpdateInput{
+		CaptchaProvider:       SubsiteCaptchaProviderAliyun,
+		AliyunSceneID:         "scene-1",
+		AliyunPrefix:          "prefix-1",
+		AliyunRegion:          AliyunCaptchaRegionCN,
+		AliyunAccessKeyID:     "ak-1",
+		AliyunAccessKeySecret: "sk-1",
+	}, "203.0.113.5")
+	require.NoError(t, err)
+	require.True(t, aVerifier.called)
 }
 
 var _ = errors.New

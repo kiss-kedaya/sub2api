@@ -14,6 +14,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	gocache "github.com/patrickmn/go-cache"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -46,7 +47,9 @@ const (
 	SubsiteSecurityAdminActionReset   = "reset"
 	SubsiteSecurityAdminActionDisable = "disable"
 
-	subsiteSecurityCacheTTL = 60 * time.Second
+	subsiteSecurityCacheTTL         = 60 * time.Second
+	subsiteSecurityVersionKeyPrefix = "subsite:security:ver:"
+	subsiteSecurityVersionTTL       = 7 * 24 * time.Hour
 )
 
 var subsiteOAuthProviderOrder = []string{
@@ -349,10 +352,16 @@ type SubsiteSecurityService struct {
 	turnstileService     *TurnstileService
 	aliyunCaptchaService *AliyunCaptchaService
 	emailService         *EmailService
+	rdb                  *redis.Client
 
 	cache   *gocache.Cache
 	sf      singleflight.Group
 	writeMu sync.Mutex
+}
+
+type cachedSubsiteSecurityEntry struct {
+	cfg     *SubsiteSecurityConfig
+	version string
 }
 
 func NewSubsiteSecurityService(
@@ -362,7 +371,7 @@ func NewSubsiteSecurityService(
 	aliyunCaptchaService *AliyunCaptchaService,
 	emailService *EmailService,
 ) *SubsiteSecurityService {
-	return &SubsiteSecurityService{
+	svc := &SubsiteSecurityService{
 		repo:                 repo,
 		subsiteService:       subsiteService,
 		turnstileService:     turnstileService,
@@ -370,6 +379,17 @@ func NewSubsiteSecurityService(
 		emailService:         emailService,
 		cache:                gocache.New(subsiteSecurityCacheTTL, subsiteCacheCleanupInterval),
 	}
+	if subsiteService != nil {
+		subsiteService.OnInvalidate(svc.InvalidateLocalCache)
+	}
+	return svc
+}
+
+func (s *SubsiteSecurityService) SetRedisClient(rdb *redis.Client) {
+	if s == nil {
+		return
+	}
+	s.rdb = rdb
 }
 
 func (s *SubsiteSecurityService) InvalidateLocalCache() {
@@ -381,9 +401,54 @@ func (s *SubsiteSecurityService) InvalidateLocalCache() {
 	}
 }
 
-func (s *SubsiteSecurityService) invalidateAll(ctx context.Context) {
+func subsiteSecurityVersionKey(subsiteID int64) string {
+	return subsiteSecurityVersionKeyPrefix + strconv.FormatInt(subsiteID, 10)
+}
+
+func (s *SubsiteSecurityService) readRedisVersion(ctx context.Context, subsiteID int64) (string, bool) {
+	if s == nil || s.rdb == nil || subsiteID <= 0 {
+		return "", false
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	rCtx, cancel := context.WithTimeout(baseCtx, 500*time.Millisecond)
+	defer cancel()
+	ver, err := s.rdb.Get(rCtx, subsiteSecurityVersionKey(subsiteID)).Result()
+	if err == nil {
+		return ver, true
+	}
+	if errors.Is(err, redis.Nil) {
+		return "0", true
+	}
+	return "", false
+}
+
+func (s *SubsiteSecurityService) bumpRedisVersion(ctx context.Context, subsiteID int64) {
+	if s == nil || s.rdb == nil || subsiteID <= 0 {
+		return
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	rCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+	defer cancel()
+	key := subsiteSecurityVersionKey(subsiteID)
+	pipe := s.rdb.Pipeline()
+	pipe.Incr(rCtx, key)
+	pipe.Expire(rCtx, key, subsiteSecurityVersionTTL)
+	_, _ = pipe.Exec(rCtx)
+}
+
+func (s *SubsiteSecurityService) invalidateSubsite(ctx context.Context, subsiteID int64) {
 	if s == nil {
 		return
+	}
+	s.bumpRedisVersion(ctx, subsiteID)
+	if s.cache != nil && subsiteID > 0 {
+		s.cache.Delete(fmt.Sprintf("sec:%d", subsiteID))
 	}
 	s.InvalidateLocalCache()
 	if s.subsiteService != nil {
@@ -495,23 +560,38 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 		return defaultSubsiteSecurityConfig(subsiteID), nil
 	}
 	cacheKey := fmt.Sprintf("sec:%d", subsiteID)
+	redisVer, hasRedisVer := s.readRedisVersion(ctx, subsiteID)
 	if s.cache != nil {
 		if cached, hit := s.cache.Get(cacheKey); hit {
-			if cfg, ok := cached.(*SubsiteSecurityConfig); ok && cfg != nil {
-				return CloneSubsiteSecurityConfig(cfg), nil
+			if entry, ok := cached.(*cachedSubsiteSecurityEntry); ok && entry != nil && entry.cfg != nil {
+				if !hasRedisVer || entry.version == redisVer {
+					return CloneSubsiteSecurityConfig(entry.cfg), nil
+				}
+				s.cache.Delete(cacheKey)
 			}
 		}
 	}
 
-	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
+	sfKey := cacheKey
+	if hasRedisVer {
+		sfKey = fmt.Sprintf("%s:%s", cacheKey, redisVer)
+	}
+	val, err, _ := s.sf.Do(sfKey, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+		fetchVer, fetchHasVer := s.readRedisVersion(sfCtx, subsiteID)
+		if !fetchHasVer {
+			fetchVer = redisVer
+		}
 		cfg, repoErr := s.repo.GetBySubsiteID(sfCtx, subsiteID)
 		if repoErr != nil {
 			if errors.Is(repoErr, ErrSubsiteSecurityNotFound) {
 				def := defaultSubsiteSecurityConfig(subsiteID)
 				if s.cache != nil {
-					s.cache.Set(cacheKey, CloneSubsiteSecurityConfig(def), subsiteSecurityCacheTTL)
+					s.cache.Set(cacheKey, &cachedSubsiteSecurityEntry{
+						cfg:     CloneSubsiteSecurityConfig(def),
+						version: fetchVer,
+					}, subsiteSecurityCacheTTL)
 				}
 				return def, nil
 			}
@@ -520,13 +600,19 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 		if cfg == nil {
 			def := defaultSubsiteSecurityConfig(subsiteID)
 			if s.cache != nil {
-				s.cache.Set(cacheKey, CloneSubsiteSecurityConfig(def), subsiteSecurityCacheTTL)
+				s.cache.Set(cacheKey, &cachedSubsiteSecurityEntry{
+					cfg:     CloneSubsiteSecurityConfig(def),
+					version: fetchVer,
+				}, subsiteSecurityCacheTTL)
 			}
 			return def, nil
 		}
 		normalizeLoadedSubsiteSecurityConfig(cfg)
 		if s.cache != nil {
-			s.cache.Set(cacheKey, CloneSubsiteSecurityConfig(cfg), subsiteSecurityCacheTTL)
+			s.cache.Set(cacheKey, &cachedSubsiteSecurityEntry{
+				cfg:     CloneSubsiteSecurityConfig(cfg),
+				version: fetchVer,
+			}, subsiteSecurityCacheTTL)
 		}
 		return cfg, nil
 	})
@@ -572,7 +658,7 @@ func (s *SubsiteSecurityService) mutateConfig(ctx context.Context, subsiteID int
 			return nil, err
 		}
 		normalizeLoadedSubsiteSecurityConfig(updated)
-		s.invalidateAll(ctx)
+		s.invalidateSubsite(ctx, subsiteID)
 		return CloneSubsiteSecurityConfig(updated), nil
 	}
 
@@ -597,7 +683,7 @@ func (s *SubsiteSecurityService) mutateConfig(ctx context.Context, subsiteID int
 	if err := s.repo.Upsert(ctx, cur); err != nil {
 		return nil, err
 	}
-	s.invalidateAll(ctx)
+	s.invalidateSubsite(ctx, subsiteID)
 	return CloneSubsiteSecurityConfig(cur), nil
 }
 
@@ -921,8 +1007,92 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 		return nil, ErrSubsiteCaptchaConfigInvalid
 	}
 
-	var validationSecret string
-	var aliyunCheck *AliyunCaptchaConfig
+	// Pre-validate external Captcha credentials OUTSIDE UpsertScopeAtomic's FOR UPDATE
+	// DB transaction so outbound HTTPS latency never holds PostgreSQL row locks.
+	var validatedTurnstileSecret string
+	var validatedAliyunAK, validatedAliyunSK string
+	switch rawProv {
+	case SubsiteCaptchaProviderTurnstile:
+		siteKey := strings.TrimSpace(input.TurnstileSiteKey)
+		newSecret := strings.TrimSpace(input.TurnstileSecretKey)
+		if hasUnsafeSubsiteChars(siteKey) || hasUnsafeSubsiteChars(newSecret) || siteKey == "" {
+			return nil, ErrSubsiteCaptchaConfigInvalid
+		}
+		if newSecret != "" {
+			curCfg, loadErr := s.loadConfig(ctx, subsiteID)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			if curCfg != nil && curCfg.AdminDisabledCaptcha {
+				return nil, ErrSubsiteSecurityAdminDisabled
+			}
+			if s.turnstileService != nil && s.turnstileService.verifier != nil {
+				if err := s.turnstileService.ValidateSecretKey(ctx, newSecret); err != nil {
+					return nil, err
+				}
+			}
+			validatedTurnstileSecret = newSecret
+		}
+
+	case SubsiteCaptchaProviderAliyun:
+		sceneID := strings.TrimSpace(input.AliyunSceneID)
+		prefix := strings.TrimSpace(input.AliyunPrefix)
+		rawRegion := strings.TrimSpace(input.AliyunRegion)
+		if rawRegion != "" && rawRegion != AliyunCaptchaRegionCN && rawRegion != AliyunCaptchaRegionSGP {
+			return nil, ErrSubsiteCaptchaConfigInvalid
+		}
+		region := normalizeAliyunCaptchaRegion(rawRegion)
+		newAK := strings.TrimSpace(input.AliyunAccessKeyID)
+		newSK := strings.TrimSpace(input.AliyunAccessKeySecret)
+		if hasUnsafeSubsiteChars(sceneID) || hasUnsafeSubsiteChars(prefix) || hasUnsafeSubsiteChars(newAK) || hasUnsafeSubsiteChars(newSK) {
+			return nil, ErrSubsiteCaptchaConfigInvalid
+		}
+		if sceneID == "" || prefix == "" {
+			return nil, ErrSubsiteCaptchaConfigInvalid
+		}
+		curCfg, loadErr := s.loadConfig(ctx, subsiteID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if curCfg == nil {
+			curCfg = defaultSubsiteSecurityConfig(subsiteID)
+		}
+		if curCfg.AdminDisabledCaptcha {
+			return nil, ErrSubsiteSecurityAdminDisabled
+		}
+		prevProv := normalizeSubsiteCaptchaProvider(curCfg.CaptchaProvider)
+		sceneOrRegionChanged := prevProv != SubsiteCaptchaProviderAliyun ||
+			sceneID != strings.TrimSpace(curCfg.CaptchaPublic.AliyunSceneID) ||
+			region != normalizeAliyunCaptchaRegion(curCfg.CaptchaPublic.AliyunRegion)
+		prefixChanged := prefix != strings.TrimSpace(curCfg.CaptchaPublic.AliyunPrefix)
+
+		ak := ""
+		if !sceneOrRegionChanged {
+			ak = strings.TrimSpace(curCfg.CaptchaSecrets.AliyunAccessKeyID)
+		}
+		if newAK != "" {
+			ak = newAK
+		}
+		akChanged := ak != strings.TrimSpace(curCfg.CaptchaSecrets.AliyunAccessKeyID)
+
+		sk := ""
+		if !sceneOrRegionChanged && !prefixChanged && !akChanged {
+			sk = strings.TrimSpace(curCfg.CaptchaSecrets.AliyunAccessKeySecret)
+		}
+		if newSK != "" {
+			sk = newSK
+		}
+		if ak == "" || sk == "" {
+			return nil, ErrSubsiteCaptchaConfigInvalid
+		}
+		if s.aliyunCaptchaService != nil && s.aliyunCaptchaService.verifier != nil {
+			if err := s.aliyunCaptchaService.ValidateCredentials(ctx, ak, sk, sceneID, region); err != nil {
+				return nil, err
+			}
+		}
+		validatedAliyunAK = ak
+		validatedAliyunSK = sk
+	}
 
 	updated, err := s.mutateConfig(ctx, subsiteID, func(cfg *SubsiteSecurityConfig) error {
 		if cfg.AdminDisabledCaptcha {
@@ -952,18 +1122,13 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 				secret = strings.TrimSpace(cfg.CaptchaSecrets.TurnstileSecretKey)
 			}
 			if newSecret != "" {
-				secret = newSecret
+				secret = validatedTurnstileSecret
+				if secret == "" {
+					secret = newSecret
+				}
 			}
 			if secret == "" {
 				return ErrSubsiteCaptchaConfigInvalid
-			}
-			if newSecret != "" || providerChanged || siteKey != strings.TrimSpace(cfg.CaptchaPublic.TurnstileSiteKey) {
-				validationSecret = secret
-			}
-			if validationSecret != "" && s.turnstileService != nil && s.turnstileService.verifier != nil {
-				if err := s.turnstileService.ValidateSecretKey(ctx, validationSecret); err != nil {
-					return err
-				}
 			}
 			cfg.CaptchaProvider = SubsiteCaptchaProviderTurnstile
 			cfg.CaptchaPublic = SubsiteCaptchaPublicConfig{
@@ -1080,17 +1245,10 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 			if ak == "" || sk == "" {
 				return ErrSubsiteCaptchaConfigInvalid
 			}
-
+			// Guard against a concurrent rotation between pre-read validation and FOR UPDATE lock.
 			if s.aliyunCaptchaService != nil && s.aliyunCaptchaService.verifier != nil {
-				aliyunCheck = &AliyunCaptchaConfig{
-					Enabled:         true,
-					AccessKeyID:     ak,
-					AccessKeySecret: sk,
-					SceneID:         sceneID,
-					Region:          region,
-				}
-				if err := s.aliyunCaptchaService.ValidateCredentials(ctx, aliyunCheck.AccessKeyID, aliyunCheck.AccessKeySecret, aliyunCheck.SceneID, aliyunCheck.Region); err != nil {
-					return err
+				if ak != validatedAliyunAK || sk != validatedAliyunSK {
+					return ErrSubsiteCaptchaConfigInvalid
 				}
 			}
 
@@ -1181,7 +1339,8 @@ func (s *SubsiteSecurityService) UpdateOAuthConfig(
 				}
 				tokenAuthMethod := strings.ToLower(strings.TrimSpace(in.TokenAuthMethod))
 				if p == SubsiteOAuthProviderLinuxDo && tokenAuthMethod == "none" {
-					// PKCE / public client without secret allowed if explicitly "none"
+					// PKCE / public client without secret allowed if explicitly "none"; wipe any stale secret.
+					secret = ""
 				} else {
 					tokenAuthMethod = ""
 					if secret == "" {
@@ -1282,14 +1441,16 @@ func (s *SubsiteSecurityService) UpdateOAuthConfig(
 					jwksURL != strings.TrimSpace(prevCfg.JWKSURL)
 
 				secret := ""
-				if !originChanged {
-					secret = strings.TrimSpace(prevSecret.ClientSecret)
-				}
-				if newSecret != "" {
-					secret = newSecret
-				}
-				if tokenAuthMethod != "none" && secret == "" {
-					return ErrSubsiteOAuthConfigInvalid
+				if tokenAuthMethod != "none" {
+					if !originChanged {
+						secret = strings.TrimSpace(prevSecret.ClientSecret)
+					}
+					if newSecret != "" {
+						secret = newSecret
+					}
+					if secret == "" {
+						return ErrSubsiteOAuthConfigInvalid
+					}
 				}
 
 				var usePKCE *bool
@@ -1548,48 +1709,92 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 		return ErrSubsiteSecurityAdminDisabled
 	}
 
-	host, hostErr := validateSubsiteSMTPHost(input.SMTPHost)
-	if hostErr != nil {
-		return hostErr
-	}
-	if input.SMTPPort < 1 || input.SMTPPort > 65535 {
-		return ErrSubsiteSMTPHostInvalid
-	}
-	fromEmail := strings.TrimSpace(input.SMTPFromEmail)
-	if _, err := parseSMTPAddress(fromEmail, "from"); err != nil {
-		return ErrSubsiteSMTPHostInvalid
-	}
 	toEmail := strings.TrimSpace(input.ToEmail)
 	if toEmail != "" {
 		if _, err := parseSMTPAddress(toEmail, "recipient"); err != nil {
 			return ErrSubsiteSMTPHostInvalid
 		}
 	}
-	username := strings.TrimSpace(input.SMTPUsername)
-	fromName := SanitizeSubsitePlainText(input.SMTPFromName, 120)
 
-	password := input.SMTPPassword
-	if strings.TrimSpace(password) == "" {
-		savedHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.SMTPHost), "."))
-		canReuseSaved := normalizeSubsiteSMTPMode(cfg.SMTPMode) == SubsiteSMTPModeCustom &&
-			host == savedHost &&
-			input.SMTPPort == cfg.SMTPPort &&
-			username == strings.TrimSpace(cfg.SMTPUsername) &&
-			strings.TrimSpace(cfg.SMTPPassword) != ""
-		if !canReuseSaved {
+	isEmptyPayload := strings.TrimSpace(input.SMTPHost) == "" &&
+		input.SMTPPort == 0 &&
+		strings.TrimSpace(input.SMTPFromEmail) == "" &&
+		strings.TrimSpace(input.SMTPUsername) == "" &&
+		strings.TrimSpace(input.SMTPPassword) == ""
+
+	var smtpCfg *SMTPConfig
+	if isEmptyPayload {
+		if normalizeSubsiteSMTPMode(cfg.SMTPMode) != SubsiteSMTPModeCustom {
+			return ErrSubsiteSMTPHostInvalid
+		}
+		if err := ValidateSMTPNoCRLF(cfg.SMTPHost, cfg.SMTPUsername, cfg.SMTPFromEmail, cfg.SMTPFromName, toEmail, ""); err != nil {
+			return err
+		}
+		if containsSMTPUnsafeChars(cfg.SMTPPassword) {
+			return ErrSubsiteSMTPHeaderInjection
+		}
+		host, hostErr := validateSubsiteSMTPHost(cfg.SMTPHost)
+		if hostErr != nil {
+			return hostErr
+		}
+		if cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 {
+			return ErrSubsiteSMTPHostInvalid
+		}
+		fromEmail := strings.TrimSpace(cfg.SMTPFromEmail)
+		if _, err := parseSMTPAddress(fromEmail, "from"); err != nil {
+			return ErrSubsiteSMTPHostInvalid
+		}
+		if strings.TrimSpace(cfg.SMTPPassword) == "" {
 			return ErrSubsiteSMTPPasswordRequired
 		}
-		password = cfg.SMTPPassword
-	}
+		smtpCfg = &SMTPConfig{
+			Host:     host,
+			Port:     cfg.SMTPPort,
+			Username: strings.TrimSpace(cfg.SMTPUsername),
+			Password: cfg.SMTPPassword,
+			From:     fromEmail,
+			FromName: SanitizeSubsitePlainText(cfg.SMTPFromName, 120),
+			UseTLS:   cfg.SMTPUseTLS,
+		}
+	} else {
+		host, hostErr := validateSubsiteSMTPHost(input.SMTPHost)
+		if hostErr != nil {
+			return hostErr
+		}
+		if input.SMTPPort < 1 || input.SMTPPort > 65535 {
+			return ErrSubsiteSMTPHostInvalid
+		}
+		fromEmail := strings.TrimSpace(input.SMTPFromEmail)
+		if _, err := parseSMTPAddress(fromEmail, "from"); err != nil {
+			return ErrSubsiteSMTPHostInvalid
+		}
+		username := strings.TrimSpace(input.SMTPUsername)
+		fromName := SanitizeSubsitePlainText(input.SMTPFromName, 120)
 
-	smtpCfg := &SMTPConfig{
-		Host:     host,
-		Port:     input.SMTPPort,
-		Username: username,
-		Password: password,
-		From:     fromEmail,
-		FromName: fromName,
-		UseTLS:   input.SMTPUseTLS,
+		password := input.SMTPPassword
+		if strings.TrimSpace(password) == "" {
+			savedHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.SMTPHost), "."))
+			canReuseSaved := normalizeSubsiteSMTPMode(cfg.SMTPMode) == SubsiteSMTPModeCustom &&
+				host == savedHost &&
+				input.SMTPPort == cfg.SMTPPort &&
+				username == strings.TrimSpace(cfg.SMTPUsername) &&
+				input.SMTPUseTLS == cfg.SMTPUseTLS &&
+				strings.TrimSpace(cfg.SMTPPassword) != ""
+			if !canReuseSaved {
+				return ErrSubsiteSMTPPasswordRequired
+			}
+			password = cfg.SMTPPassword
+		}
+
+		smtpCfg = &SMTPConfig{
+			Host:     host,
+			Port:     input.SMTPPort,
+			Username: username,
+			Password: password,
+			From:     fromEmail,
+			FromName: fromName,
+			UseTLS:   input.SMTPUseTLS,
+		}
 	}
 
 	if toEmail != "" {
@@ -1635,7 +1840,7 @@ func (s *SubsiteSecurityService) AdminResetOrDisableSecurity(
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateAll(ctx)
+	s.invalidateSubsite(ctx, subsiteID)
 
 	dto := s.toDTO(ctx, updated)
 	s.recordAudit(ctx, subsiteID, adminUserID, "admin.subsite.security."+normMode, strconv.FormatInt(subsiteID, 10), map[string]any{

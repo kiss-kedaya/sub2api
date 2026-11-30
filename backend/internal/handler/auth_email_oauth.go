@@ -211,7 +211,8 @@ func (h *AuthHandler) emailOAuthCallbackBindWithProfile(
 	clearOAuthPendingSessionCookie(c, secureCookie)
 
 	email := strings.TrimSpace(strings.ToLower(profile.Email))
-	providerKey := scopedOAuthProviderKey(c.Request.Context(), provider)
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
+	providerKey := scopedOAuthProviderKey(oauthCtx, provider)
 	upstreamClaims := map[string]any{
 		"email":            email,
 		"email_verified":   profile.EmailVerified,

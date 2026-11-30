@@ -310,7 +310,12 @@ import {
   loadOAuthAffiliateCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
+import {
+  completeSubsiteHandoffIfNeeded,
+  consumeOAuthFragment,
+  hasSubsiteHandoffTarget,
+  maybePerformSubsiteHandoff
+} from '@/utils/oauthCallback'
 import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 
 const route = useRoute()
@@ -735,11 +740,14 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
   if (completion.subsite_domain?.trim()) {
     pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
   }
+  if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
+    clearPendingAuthSession()
+    clearAllAffiliateReferralCodes()
+    return
+  }
   if (getOAuthCompletionKind(completion) === 'bind') {
-    if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
-      clearPendingAuthSession()
-      clearAllAffiliateReferralCodes()
-      return
+    if (hasSubsiteHandoffTarget(completion) && completion.binding !== true) {
+      throw new Error(t('auth.oidc.callbackMissingToken'))
     }
     const bindRedirect = sanitizeRedirectPath(completion.redirect || '/profile')
     clearPendingAuthSession()

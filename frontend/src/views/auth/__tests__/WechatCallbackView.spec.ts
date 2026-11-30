@@ -1285,4 +1285,41 @@ describe('WechatCallbackView', () => {
     expect(showErrorMock).toHaveBeenNthCalledWith(2, 'profile.authBindings.subsiteBindUnsupported')
     expect(locationState.current.href).toBe('https://partner.example.test/auth/wechat/callback')
   })
+
+  it('allows custom WeChat existing-account binding on a mixed-mode subsite when oauth_broker_origin is non-empty', async () => {
+    routeState.query = {
+      wechat_bind_existing: '1',
+      mode: 'open',
+      redirect: '/profile',
+    }
+    appStoreState.subsiteId = 42
+    appStoreState.oauthBrokerOrigin = 'https://main.example.com'
+    appStoreState.cachedPublicSettings = {
+      wechat_oauth_enabled: true,
+      wechat_oauth_mode: 'open',
+      oauth_custom_providers: ['wechat'],
+    }
+    appStoreState.publicSettingsLoaded = true
+    locationState.current.href = 'https://partner.example.test/auth/wechat/callback'
+    getAuthTokenMock.mockReturnValue('current-auth-token')
+    prepareOAuthBindAccessTokenCookieMock.mockResolvedValueOnce(undefined)
+
+    mount(WechatCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(prepareOAuthBindAccessTokenCookieMock).toHaveBeenCalledTimes(1)
+    expect(locationState.current.href).toBe(
+      '/api/v1/auth/oauth/wechat/bind/start?mode=open&redirect=%2Fprofile&intent=bind_current_user',
+    )
+  })
 })

@@ -531,8 +531,14 @@ func (h *AuthHandler) writeOAuthTokenPairWithSubsiteHandoff(
 	if session != nil && user != nil {
 		h.attachSubsiteHandoffToPayload(c.Request.Context(), session, user.ID, session.RedirectTo, provider, body)
 	}
-	if _, issued := body["subsite_ticket"]; issued && tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
-		_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+	if _, issued := body["subsite_ticket"]; issued {
+		if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		delete(body, "access_token")
+		delete(body, "refresh_token")
+		delete(body, "expires_in")
+		delete(body, "token_type")
 	}
 	c.Header("Cache-Control", "no-store")
 	c.Header("Pragma", "no-cache")

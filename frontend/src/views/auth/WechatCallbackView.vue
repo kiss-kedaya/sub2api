@@ -370,6 +370,7 @@ import {
   hasExplicitWeChatOAuthCapabilities,
   getOAuthCompletionKind,
   isOAuthLoginCompletion,
+  isSubsiteCustomOAuthProvider,
   isTotp2FARequired,
   login2FA,
   login2FAPasskeyFinish,
@@ -386,7 +387,12 @@ import {
   loadOAuthAffiliateCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
+import {
+  completeSubsiteHandoffIfNeeded,
+  consumeOAuthFragment,
+  hasSubsiteHandoffTarget,
+  maybePerformSubsiteHandoff
+} from '@/utils/oauthCallback'
 import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 
@@ -750,7 +756,12 @@ async function handleBindCurrentAccount() {
       currentOrigin = ''
     }
   }
+  const isCustomSubsiteProvider = isSubsiteCustomOAuthProvider('wechat', {
+    subsite_id: appStore.subsiteId,
+    oauth_custom_providers: appStore.cachedPublicSettings?.oauth_custom_providers
+  })
   const isCrossOriginSubsite =
+    !isCustomSubsiteProvider &&
     appStore.subsiteId > 0 &&
     Boolean(brokerOrigin) &&
     (!currentOrigin || brokerOrigin !== currentOrigin)
@@ -971,11 +982,14 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
   if (completion.subsite_domain?.trim()) {
     pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
   }
+  if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
+    clearPendingAuthSession()
+    clearAllAffiliateReferralCodes()
+    return
+  }
   if (getOAuthCompletionKind(completion) === 'bind') {
-    if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
-      clearPendingAuthSession()
-      clearAllAffiliateReferralCodes()
-      return
+    if (hasSubsiteHandoffTarget(completion) && completion.binding !== true) {
+      throw new Error(t('auth.oidc.callbackMissingToken'))
     }
     const bindRedirect = sanitizeRedirectPath(completion.redirect || '/profile')
     clearPendingAuthSession()

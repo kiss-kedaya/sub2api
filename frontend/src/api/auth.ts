@@ -358,6 +358,7 @@ export interface OAuthTokenResponse {
 
 export interface PendingOAuthBindLoginResponse extends Partial<OAuthTokenResponse> {
   auth_result?: string
+  binding?: boolean
   redirect?: string
   error?: string
   requires_2fa?: boolean

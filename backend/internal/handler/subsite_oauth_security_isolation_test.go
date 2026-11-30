@@ -3,13 +3,17 @@
 package handler
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -924,7 +928,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
 
 	// 8. AuthHandler.OAuthCodeExchange on active subsite rejects admin user
-	oauthCode, err := authSvc.CreateOAuthLoginCode(ctx, adminUser.ID, "github", "/dashboard")
+	oauthCode, err := authSvc.CreateOAuthLoginCode(service.WithSubsiteTenant(ctx, sub1Tenant), adminUser.ID, "github", "/dashboard")
 	require.NoError(t, err)
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
@@ -997,4 +1001,524 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	require.Equal(t, http.StatusFound, wCB.Code)
 	frag := parseOAuthRedirectFragment(t, wCB.Header().Get("Location"))
 	require.Equal(t, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", frag.Get("error"))
+}
+
+func TestSubsiteOAuth_EmailOAuthBindWithProfileScopesProviderKey(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	subTenant := &service.SubsiteTenant{
+		ID:           42,
+		OwnerUserID:  10,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "sub42.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Sub42",
+	}
+	subRepo := &handlerSecuritySubsiteRepo{
+		stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				42: {ID: 42, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub42"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"sub42.example.test": {ID: 42, SubsiteID: 42, Domain: "sub42.example.test", Status: service.SubsiteDomainStatusActive, IsPrimary: true},
+			},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "bind-scope-test-secret-1234567890", ExpireHour: 1},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, &rtTLSRateLimiter{allowed: true}, nil)
+	ticketStore := &stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}
+	broker := service.NewSubsiteOAuthBrokerService(ticketStore, subSvc)
+
+	authH, client := newOAuthPendingFlowTestHandler(t, false)
+	t.Cleanup(func() { _ = client.Close() })
+	authH.cfg = cfg
+	authH.SetSubsiteServices(subSvc, broker)
+
+	entUser, err := client.User.Create().
+		SetEmail("sub42-bind@example.test").
+		SetUsername("sub42_bind").
+		SetPasswordHash("x").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		SetSubsiteID(42).
+		Save(ctx)
+	require.NoError(t, err)
+
+	bindCookieVal, err := buildOAuthBindUserCookieValue(entUser.ID, authH.oauthBindCookieSecret())
+	require.NoError(t, err)
+	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
+	require.NotEmpty(t, subCookieVal)
+
+	// Main-site broker bind with signed oauth_subsite_origin cookie MUST scope ProviderKey to github:subsite:42
+	wCB := httptest.NewRecorder()
+	cCB, _ := gin.CreateTestContext(wCB)
+	reqCB := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/callback", nil)
+	reqCB.Host = "main.example.test"
+	reqCB.AddCookie(encodedCookie(emailOAuthBindUserCookie, bindCookieVal))
+	reqCB.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
+	cCB.Request = reqCB
+
+	authH.emailOAuthCallbackBindWithProfile(cCB, "github", "/auth/callback", "/profile", &emailOAuthProfile{
+		Subject:       "gh-bind-sub42",
+		Email:         entUser.Email,
+		EmailVerified: true,
+		Username:      "gh_user",
+	})
+	require.Equal(t, http.StatusFound, wCB.Code)
+	require.Equal(t, "/auth/callback", wCB.Header().Get("Location"))
+	var sessCK, browsCK *http.Cookie
+	for _, ck := range wCB.Result().Cookies() {
+		if ck.Name == oauthPendingSessionCookieName && ck.Value != "" {
+			sessCK = ck
+		}
+		if ck.Name == oauthPendingBrowserCookieName && ck.Value != "" {
+			browsCK = ck
+		}
+	}
+	require.NotNil(t, sessCK)
+	require.NotNil(t, browsCK)
+
+	wEx := httptest.NewRecorder()
+	cEx, _ := gin.CreateTestContext(wEx)
+	reqEx := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	reqEx.Host = "main.example.test"
+	reqEx.AddCookie(sessCK)
+	reqEx.AddCookie(browsCK)
+	cEx.Request = reqEx
+	authH.ExchangePendingOAuthCompletion(cEx)
+	require.Equal(t, http.StatusOK, wEx.Code, wEx.Body.String())
+
+	scopedCount, err := client.AuthIdentity.Query().
+		Where(
+			authidentity.UserIDEQ(entUser.ID),
+			authidentity.ProviderTypeEQ("github"),
+			authidentity.ProviderKeyEQ("github:subsite:42"),
+		).
+		Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, scopedCount, "bind must persist ProviderKey == github:subsite:42")
+
+	unscopedCount, err := client.AuthIdentity.Query().
+		Where(
+			authidentity.UserIDEQ(entUser.ID),
+			authidentity.ProviderTypeEQ("github"),
+			authidentity.ProviderKeyEQ("github"),
+		).
+		Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, unscopedCount, "bind must NOT persist unscoped platform ProviderKey")
+}
+
+func TestSubsiteOAuth_PendingExchangeSubsiteHandoffRevokesAndOmitsMainTokens(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	subTenant := &service.SubsiteTenant{
+		ID:           42,
+		OwnerUserID:  10,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "sub42.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Sub42",
+	}
+	subRepo := &handlerSecuritySubsiteRepo{
+		stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				42: {ID: 42, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub42"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"sub42.example.test": {ID: 42, SubsiteID: 42, Domain: "sub42.example.test", Status: service.SubsiteDomainStatusActive, IsPrimary: true},
+			},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "pending-handoff-revoke-secret-123456", ExpireHour: 1},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, &rtTLSRateLimiter{allowed: true}, nil)
+	ticketStore := &stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}
+	broker := service.NewSubsiteOAuthBrokerService(ticketStore, subSvc)
+	rtCache := &handlerStatefulRefreshTokenCache{tokens: make(map[string]*service.RefreshTokenData)}
+
+	authH, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		refreshTokenCache: rtCache,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+	authH.cfg = cfg
+	authH.SetSubsiteServices(subSvc, broker)
+
+	entUser, err := client.User.Create().
+		SetEmail("sub42-login@example.test").
+		SetUsername("sub42_login").
+		SetPasswordHash("x").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		SetSubsiteID(42).
+		Save(ctx)
+	require.NoError(t, err)
+
+	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
+	require.NotEmpty(t, subCookieVal)
+
+	// Case A: Cross-origin main-site broker ExchangePendingOAuthCompletion MUST return subsite_ticket/handoff URLs,
+	// omit main-site access_token/refresh_token/expires_in/token_type, and revoke the minted refresh token.
+	wSetup := httptest.NewRecorder()
+	cSetup, _ := gin.CreateTestContext(wSetup)
+	reqSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/callback", nil)
+	reqSetup.Host = "main.example.test"
+	reqSetup.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
+	cSetup.Request = reqSetup
+
+	require.NoError(t, authH.createOAuthPendingSession(cSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "github", ProviderKey: "github:subsite:42", ProviderSubject: "gh-sub42-1"},
+		TargetUserID:      &entUser.ID,
+		ResolvedEmail:     entUser.Email,
+		RedirectTo:        "/keys",
+		BrowserSessionKey: "browser-key-handoff-1",
+		UpstreamIdentityClaims: map[string]any{
+			"email":          entUser.Email,
+			"email_verified": true,
+		},
+	}))
+	sessCK := findCookie(wSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sessCK)
+
+	wEx := httptest.NewRecorder()
+	cEx, _ := gin.CreateTestContext(wEx)
+	reqEx := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	reqEx.Host = "main.example.test"
+	reqEx.AddCookie(sessCK)
+	reqEx.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-handoff-1"))
+	cEx.Request = reqEx
+	authH.ExchangePendingOAuthCompletion(cEx)
+	require.Equal(t, http.StatusOK, wEx.Code, wEx.Body.String())
+
+	var exResp struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wEx.Body.Bytes(), &exResp))
+	require.NotEmpty(t, exResp.Data["subsite_ticket"])
+	require.NotEmpty(t, exResp.Data["subsite_handoff_url"])
+	require.NotEmpty(t, exResp.Data["subsite_callback_url"])
+	require.Equal(t, "sub42.example.test", exResp.Data["subsite_domain"])
+	require.NotContains(t, exResp.Data, "access_token")
+	require.NotContains(t, exResp.Data, "refresh_token")
+	require.NotContains(t, exResp.Data, "expires_in")
+	require.NotContains(t, exResp.Data, "token_type")
+	require.Empty(t, rtCache.tokens, "all temp refresh tokens MUST be revoked on cross-origin subsite handoff")
+
+	// Case B: Same-origin custom OAuth (SubsiteTenantFromContext matches tenant.ID) MUST return token pair normally.
+	wSameSetup := httptest.NewRecorder()
+	cSameSetup, _ := gin.CreateTestContext(wSameSetup)
+	reqSameSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/callback", nil)
+	reqSameSetup.Host = "sub42.example.test"
+	reqSameSetup.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
+	cSameSetup.Request = reqSameSetup.WithContext(service.WithSubsiteTenant(reqSameSetup.Context(), subTenant))
+
+	require.NoError(t, authH.createOAuthPendingSession(cSameSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "github", ProviderKey: "github:subsite:42", ProviderSubject: "gh-sub42-2"},
+		TargetUserID:      &entUser.ID,
+		ResolvedEmail:     entUser.Email,
+		RedirectTo:        "/keys",
+		BrowserSessionKey: "browser-key-same-origin-1",
+		UpstreamIdentityClaims: map[string]any{
+			"email":          entUser.Email,
+			"email_verified": true,
+		},
+	}))
+	sameSessCK := findCookie(wSameSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sameSessCK)
+
+	wSameEx := httptest.NewRecorder()
+	cSameEx, _ := gin.CreateTestContext(wSameEx)
+	reqSameEx := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	reqSameEx.Host = "sub42.example.test"
+	reqSameEx.AddCookie(sameSessCK)
+	reqSameEx.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-same-origin-1"))
+	cSameEx.Request = reqSameEx.WithContext(service.WithSubsiteTenant(reqSameEx.Context(), subTenant))
+	authH.ExchangePendingOAuthCompletion(cSameEx)
+	require.Equal(t, http.StatusOK, wSameEx.Code, wSameEx.Body.String())
+
+	var sameResp struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wSameEx.Body.Bytes(), &sameResp))
+	require.NotEmpty(t, sameResp.Data["access_token"])
+	require.NotEmpty(t, sameResp.Data["refresh_token"])
+	require.NotContains(t, sameResp.Data, "subsite_ticket")
+	require.Len(t, rtCache.tokens, 1)
+
+	// Verify RefreshToken on main site fails with 401 when refresh token was revoked or invalid
+	wRef := httptest.NewRecorder()
+	cRef, _ := gin.CreateTestContext(wRef)
+	reqRef := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refresh_token":"rt_revoked_or_missing"}`))
+	reqRef.Header.Set("Content-Type", "application/json")
+	cRef.Request = reqRef
+	authH.RefreshToken(cRef)
+	require.Equal(t, http.StatusUnauthorized, wRef.Code)
+}
+
+func TestSubsiteOAuth_OAuthCodeExchangeTenantIsolation(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	authH, client, _ := newOAuthCodeExchangeTestHandler(t)
+	t.Cleanup(func() { _ = client.Close() })
+
+	sub1Tenant := &service.SubsiteTenant{ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub1.example.test", DomainStatus: service.SubsiteDomainStatusActive}
+	sub2Tenant := &service.SubsiteTenant{ID: 2, OwnerUserID: 20, Status: service.SubsiteStatusActive, Domain: "sub2.example.test", DomainStatus: service.SubsiteDomainStatusActive}
+
+	sub1ID := sub1Tenant.ID
+	entUser, err := client.User.Create().
+		SetEmail("code-sub1@example.test").
+		SetUsername("code_sub1").
+		SetPasswordHash("x").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		SetSubsiteID(sub1ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 1. Code minted on sub1 MUST be rejected on sub2 and on main site.
+	codeSub1, err := authH.authService.CreateOAuthLoginCode(service.WithSubsiteTenant(ctx, sub1Tenant), entUser.ID, "github", "/dashboard")
+	require.NoError(t, err)
+
+	wCross := httptest.NewRecorder()
+	cCross, _ := gin.CreateTestContext(wCross)
+	reqCross := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/exchange", bytes.NewBufferString(`{"code":"`+codeSub1+`"}`))
+	reqCross.Header.Set("Content-Type", "application/json")
+	cCross.Request = reqCross.WithContext(service.WithSubsiteTenant(reqCross.Context(), sub2Tenant))
+	authH.OAuthCodeExchange(cCross)
+	require.Equal(t, http.StatusUnauthorized, wCross.Code)
+	require.Contains(t, wCross.Body.String(), "OAUTH_CODE_INVALID")
+
+	codeSub1Main, err := authH.authService.CreateOAuthLoginCode(service.WithSubsiteTenant(ctx, sub1Tenant), entUser.ID, "github", "/dashboard")
+	require.NoError(t, err)
+	wMain := httptest.NewRecorder()
+	cMain, _ := gin.CreateTestContext(wMain)
+	reqMain := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/exchange", bytes.NewBufferString(`{"code":"`+codeSub1Main+`"}`))
+	reqMain.Header.Set("Content-Type", "application/json")
+	cMain.Request = reqMain
+	authH.OAuthCodeExchange(cMain)
+	require.Equal(t, http.StatusUnauthorized, wMain.Code)
+	require.Contains(t, wMain.Body.String(), "OAUTH_CODE_INVALID")
+
+	// 2. Code minted on sub1 MUST succeed when redeemed on sub1.
+	codeSub1OK, err := authH.authService.CreateOAuthLoginCode(service.WithSubsiteTenant(ctx, sub1Tenant), entUser.ID, "github", "/dashboard")
+	require.NoError(t, err)
+	wOK := httptest.NewRecorder()
+	cOK, _ := gin.CreateTestContext(wOK)
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/exchange", bytes.NewBufferString(`{"code":"`+codeSub1OK+`"}`))
+	reqOK.Header.Set("Content-Type", "application/json")
+	cOK.Request = reqOK.WithContext(service.WithSubsiteTenant(reqOK.Context(), sub1Tenant))
+	authH.OAuthCodeExchange(cOK)
+	require.Equal(t, http.StatusOK, wOK.Code, wOK.Body.String())
+	require.Contains(t, wOK.Body.String(), `"access_token"`)
+}
+
+type handlerTestEmailCache struct {
+	service.EmailCache
+}
+
+func (c *handlerTestEmailCache) GetVerificationCode(context.Context, string) (*service.VerificationCodeData, error) {
+	return nil, nil
+}
+
+func (c *handlerTestEmailCache) SetVerificationCode(context.Context, string, *service.VerificationCodeData, time.Duration) error {
+	return nil
+}
+
+func (c *handlerTestEmailCache) DeleteVerificationCode(context.Context, string) error {
+	return nil
+}
+
+func startHandlerFakeSMTPServer(t *testing.T) (port int, conns *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	var counter atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			counter.Add(1)
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				r := bufio.NewReader(c)
+				w := bufio.NewWriter(c)
+				_, _ = w.WriteString("220 fake-smtp ESMTP\r\n")
+				_ = w.Flush()
+				inData := false
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if inData {
+						if strings.TrimSpace(line) == "." {
+							inData = false
+							_, _ = w.WriteString("250 OK\r\n")
+							_ = w.Flush()
+						}
+						continue
+					}
+					upper := strings.ToUpper(strings.TrimSpace(line))
+					switch {
+					case strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO"):
+						_, _ = w.WriteString("250-fake-smtp\r\n250 AUTH PLAIN LOGIN\r\n")
+					case strings.HasPrefix(upper, "AUTH"):
+						_, _ = w.WriteString("235 Authentication succeeded\r\n")
+					case strings.HasPrefix(upper, "MAIL FROM"):
+						_, _ = w.WriteString("250 OK\r\n")
+					case strings.HasPrefix(upper, "RCPT TO"):
+						_, _ = w.WriteString("250 OK\r\n")
+					case upper == "DATA":
+						inData = true
+						_, _ = w.WriteString("354 Start mail input\r\n")
+					case upper == "QUIT":
+						_, _ = w.WriteString("221 Bye\r\n")
+						_ = w.Flush()
+						return
+					default:
+						_, _ = w.WriteString("250 OK\r\n")
+					}
+					_ = w.Flush()
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, &counter
+}
+
+func TestSubsiteOAuth_SendPendingOAuthVerifyCodeUsesSubsiteSMTP(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+	service.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+
+	platPort, platConns := startHandlerFakeSMTPServer(t)
+	subPort, subConns := startHandlerFakeSMTPServer(t)
+
+	subTenant := &service.SubsiteTenant{
+		ID:           42,
+		OwnerUserID:  10,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "sub42.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Sub42",
+	}
+	subRepo := &handlerSecuritySubsiteRepo{
+		stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				42: {ID: 42, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub42"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"sub42.example.test": {ID: 42, SubsiteID: 42, Domain: "sub42.example.test", Status: service.SubsiteDomainStatusActive, IsPrimary: true},
+			},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "pending-smtp-test-secret-1234567890", ExpireHour: 1},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, &rtTLSRateLimiter{allowed: true}, nil)
+	secRepo := newHandlerStubSubsiteSecurityRepo()
+	secSvc := service.NewSubsiteSecurityService(secRepo, subSvc, nil, nil, nil)
+	_, err := secSvc.UpdateSMTPConfig(ctx, 42, 10, service.SubsiteSMTPUpdateInput{
+		SMTPMode:      service.SubsiteSMTPModeCustom,
+		SMTPHost:      "127.0.0.1",
+		SMTPPort:      subPort,
+		SMTPUsername:  "sub42-user",
+		SMTPFromEmail: "noreply@sub42.example.test",
+		SMTPFromName:  "Sub42",
+		SMTPUseTLS:    false,
+		SMTPPassword:  "sub42-pass",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+
+	settingRepo := &oauthPendingFlowSettingRepoStub{
+		values: map[string]string{
+			service.SettingKeyRegistrationEnabled: "true",
+			service.SettingKeyEmailVerifyEnabled:  "true",
+			service.SettingKeySMTPHost:            "127.0.0.1",
+			service.SettingKeySMTPPort:            strconv.Itoa(platPort),
+			service.SettingKeySMTPUsername:        "plat-user",
+			service.SettingKeySMTPPassword:        "plat-pass",
+			service.SettingKeySMTPFrom:            "noreply@platform.example.test",
+			service.SettingKeySMTPUseTLS:          "false",
+		},
+	}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	emailSvc := service.NewEmailService(settingRepo, &handlerTestEmailCache{})
+	emailSvc.SetSubsiteSecurityReader(secSvc)
+
+	authH, client := newOAuthPendingFlowTestHandler(t, true)
+	t.Cleanup(func() { _ = client.Close() })
+	userRepo := &oauthPendingFlowUserRepo{client: client}
+	authSvc := service.NewAuthService(client, userRepo, nil, nil, cfg, settingSvc, emailSvc, nil, nil, nil, nil, nil, nil)
+	authSvc.SetSubsiteService(subSvc)
+	authH.authService = authSvc
+	authH.settingSvc = settingSvc
+	authH.cfg = cfg
+	authH.SetSubsiteServices(subSvc, nil)
+
+	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
+	wSetup := httptest.NewRecorder()
+	cSetup, _ := gin.CreateTestContext(wSetup)
+	reqSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/callback", nil)
+	reqSetup.Host = "main.example.test"
+	reqSetup.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
+	cSetup.Request = reqSetup
+
+	require.NoError(t, authH.createOAuthPendingSession(cSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:42:https://idp.example.test", ProviderSubject: "sub42-reg"},
+		RedirectTo:        "/dashboard",
+		BrowserSessionKey: "browser-key-verify-smtp",
+		CompletionResponse: map[string]any{
+			"auth_result": "complete_registration_required",
+		},
+	}))
+	sessCK := findCookie(wSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sessCK)
+
+	// Main-site broker SendPendingOAuthVerifyCode for subsite 42 MUST route via subsite 42's custom SMTP!
+	wSend := httptest.NewRecorder()
+	cSend, _ := gin.CreateTestContext(wSend)
+	reqSend := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"newsubuser@example.test"}`))
+	reqSend.Host = "main.example.test"
+	reqSend.Header.Set("Content-Type", "application/json")
+	reqSend.AddCookie(sessCK)
+	reqSend.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-verify-smtp"))
+	cSend.Request = reqSend
+	authH.SendPendingOAuthVerifyCode(cSend)
+	require.Equal(t, http.StatusOK, wSend.Code, wSend.Body.String())
+	require.Equal(t, int32(1), subConns.Load())
+	require.Equal(t, int32(0), platConns.Load())
+
+	// When subsite 42 disables SMTP, SendPendingOAuthVerifyCode MUST respect disabled SMTP (never leak to platform SMTP)!
+	_, err = secSvc.UpdateSMTPConfig(ctx, 42, 10, service.SubsiteSMTPUpdateInput{
+		SMTPMode: service.SubsiteSMTPModeDisabled,
+	}, "198.51.100.1")
+	require.NoError(t, err)
+
+	wDisabled := httptest.NewRecorder()
+	cDisabled, _ := gin.CreateTestContext(wDisabled)
+	reqDisabled := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"newsubuser2@example.test"}`))
+	reqDisabled.Host = "main.example.test"
+	reqDisabled.Header.Set("Content-Type", "application/json")
+	reqDisabled.AddCookie(sessCK)
+	reqDisabled.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-verify-smtp"))
+	cDisabled.Request = reqDisabled
+	authH.SendPendingOAuthVerifyCode(cDisabled)
+	require.NotEqual(t, http.StatusOK, wDisabled.Code)
+	require.Equal(t, int32(0), platConns.Load())
 }
