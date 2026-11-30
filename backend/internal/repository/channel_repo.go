@@ -83,6 +83,10 @@ func (r *channelRepository) Create(ctx context.Context, channel *service.Channel
 }
 
 func (r *channelRepository) GetByID(ctx context.Context, id int64) (*service.Channel, error) {
+	return r.getByIDWithMode(ctx, id, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelRepository) getByIDWithMode(ctx context.Context, id int64, parallel bool) (*service.Channel, error) {
 	ch := &service.Channel{}
 	var modelMappingJSON, featuresConfigJSON []byte
 	err := r.db.QueryRowContext(ctx,
@@ -98,22 +102,32 @@ func (r *channelRepository) GetByID(ctx context.Context, id int64) (*service.Cha
 	ch.ModelMapping = unmarshalModelMapping(modelMappingJSON)
 	ch.FeaturesConfig = unmarshalFeaturesConfig(featuresConfigJSON)
 
-	groupIDs, err := r.GetGroupIDs(ctx, id)
-	if err != nil {
+	var (
+		groupIDs          []int64
+		pricing           []service.ChannelModelPricing
+		statsPricingRules []service.AccountStatsPricingRule
+	)
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var taskErr error
+			groupIDs, taskErr = r.GetGroupIDs(taskCtx, id)
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			pricing, taskErr = r.ListModelPricing(taskCtx, id)
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			statsPricingRules, taskErr = r.loadAccountStatsPricingRules(taskCtx, id)
+			return taskErr
+		},
+	); err != nil {
 		return nil, err
 	}
 	ch.GroupIDs = groupIDs
-
-	pricing, err := r.ListModelPricing(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	ch.ModelPricing = pricing
-
-	statsPricingRules, err := r.loadAccountStatsPricingRules(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	ch.AccountStatsPricingRules = statsPricingRules
 
 	return ch, nil
@@ -183,6 +197,10 @@ func (r *channelRepository) Delete(ctx context.Context, id int64) error {
 }
 
 func (r *channelRepository) List(ctx context.Context, params pagination.PaginationParams, status, search string) ([]service.Channel, *pagination.PaginationResult, error) {
+	return r.listWithMode(ctx, params, status, search, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelRepository) listWithMode(ctx context.Context, params pagination.PaginationParams, status, search string, parallel bool) ([]service.Channel, *pagination.PaginationResult, error) {
 	where := []string{"1=1"}
 	args := []any{}
 	argIdx := 1
@@ -200,13 +218,6 @@ func (r *channelRepository) List(ctx context.Context, params pagination.Paginati
 
 	whereClause := strings.Join(where, " AND ")
 
-	// 计数
-	var total int64
-	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM channels c WHERE %s", whereClause)
-	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, nil, fmt.Errorf("count channels: %w", err)
-	}
-
 	pageSize := params.Limit() // 约束在 [1, 100]
 	page := params.Page
 	if page < 1 {
@@ -214,55 +225,63 @@ func (r *channelRepository) List(ctx context.Context, params pagination.Paginati
 	}
 	offset := (page - 1) * pageSize
 
-	// 查询 channel 列表
+	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM channels c WHERE %s", whereClause)
+	countArgs := append([]any(nil), args...)
+
 	dataQuery := fmt.Sprintf(
 		`SELECT c.id, c.name, c.description, c.status, c.model_mapping, c.billing_model_source, c.restrict_models, c.features, c.features_config, c.apply_pricing_to_account_stats, c.created_at, c.updated_at
 		 FROM channels c WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
 		whereClause, channelListOrderBy(params), argIdx, argIdx+1,
 	)
-	args = append(args, pageSize, offset)
+	dataArgs := append(append([]any(nil), args...), pageSize, offset)
 
-	rows, err := r.db.QueryContext(ctx, dataQuery, args...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("query channels: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
+	var (
+		total      int64
+		channels   []service.Channel
+		channelIDs []int64
+	)
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			if err := r.db.QueryRowContext(taskCtx, countQuery, countArgs...).Scan(&total); err != nil {
+				return fmt.Errorf("count channels: %w", err)
+			}
+			return nil
+		},
+		func(taskCtx context.Context) error {
+			rows, err := r.db.QueryContext(taskCtx, dataQuery, dataArgs...)
+			if err != nil {
+				return fmt.Errorf("query channels: %w", err)
+			}
+			defer func() { _ = rows.Close() }()
 
-	var channels []service.Channel
-	var channelIDs []int64
-	for rows.Next() {
-		var ch service.Channel
-		var modelMappingJSON, featuresConfigJSON []byte
-		if err := rows.Scan(&ch.ID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
-			return nil, nil, fmt.Errorf("scan channel: %w", err)
-		}
-		ch.ModelMapping = unmarshalModelMapping(modelMappingJSON)
-		ch.FeaturesConfig = unmarshalFeaturesConfig(featuresConfigJSON)
-		channels = append(channels, ch)
-		channelIDs = append(channelIDs, ch.ID)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("iterate channels: %w", err)
+			var list []service.Channel
+			var ids []int64
+			for rows.Next() {
+				var ch service.Channel
+				var modelMappingJSON, featuresConfigJSON []byte
+				if err := rows.Scan(&ch.ID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+					return fmt.Errorf("scan channel: %w", err)
+				}
+				ch.ModelMapping = unmarshalModelMapping(modelMappingJSON)
+				ch.FeaturesConfig = unmarshalFeaturesConfig(featuresConfigJSON)
+				list = append(list, ch)
+				ids = append(ids, ch.ID)
+			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("iterate channels: %w", err)
+			}
+			channels = list
+			channelIDs = ids
+			return nil
+		},
+	); err != nil {
+		return nil, nil, err
 	}
 
 	// 批量加载分组 ID 和模型定价（避免 N+1）
 	if len(channelIDs) > 0 {
-		groupMap, err := r.batchLoadGroupIDs(ctx, channelIDs)
-		if err != nil {
+		if err := r.hydrateChannelRelations(ctx, channels, channelIDs, parallel); err != nil {
 			return nil, nil, err
-		}
-		pricingMap, err := r.batchLoadModelPricing(ctx, channelIDs)
-		if err != nil {
-			return nil, nil, err
-		}
-		statsRulesMap, err := r.batchLoadAccountStatsPricingRules(ctx, channelIDs)
-		if err != nil {
-			return nil, nil, err
-		}
-		for i := range channels {
-			channels[i].GroupIDs = groupMap[channels[i].ID]
-			channels[i].ModelPricing = pricingMap[channels[i].ID]
-			channels[i].AccountStatsPricingRules = statsRulesMap[channels[i].ID]
 		}
 	}
 
@@ -279,6 +298,39 @@ func (r *channelRepository) List(ctx context.Context, params pagination.Paginati
 	}
 
 	return channels, paginationResult, nil
+}
+
+func (r *channelRepository) hydrateChannelRelations(ctx context.Context, channels []service.Channel, channelIDs []int64, parallel bool) error {
+	var (
+		groupMap      map[int64][]int64
+		pricingMap    map[int64][]service.ChannelModelPricing
+		statsRulesMap map[int64][]service.AccountStatsPricingRule
+	)
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var err error
+			groupMap, err = r.batchLoadGroupIDs(taskCtx, channelIDs)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			pricingMap, err = r.batchLoadModelPricing(taskCtx, channelIDs)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			statsRulesMap, err = r.batchLoadAccountStatsPricingRules(taskCtx, channelIDs)
+			return err
+		},
+	); err != nil {
+		return err
+	}
+	for i := range channels {
+		channels[i].GroupIDs = groupMap[channels[i].ID]
+		channels[i].ModelPricing = pricingMap[channels[i].ID]
+		channels[i].AccountStatsPricingRules = statsRulesMap[channels[i].ID]
+	}
+	return nil
 }
 
 func channelListOrderBy(params pagination.PaginationParams) string {
@@ -307,6 +359,10 @@ func channelListOrderBy(params pagination.PaginationParams) string {
 }
 
 func (r *channelRepository) ListAll(ctx context.Context) ([]service.Channel, error) {
+	return r.listAllWithMode(ctx, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelRepository) listAllWithMode(ctx context.Context, parallel bool) ([]service.Channel, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, created_at, updated_at FROM channels ORDER BY id`,
 	)
@@ -336,28 +392,8 @@ func (r *channelRepository) ListAll(ctx context.Context) ([]service.Channel, err
 		return channels, nil
 	}
 
-	// 批量加载分组 ID
-	groupMap, err := r.batchLoadGroupIDs(ctx, channelIDs)
-	if err != nil {
+	if err := r.hydrateChannelRelations(ctx, channels, channelIDs, parallel); err != nil {
 		return nil, err
-	}
-
-	// 批量加载模型定价
-	pricingMap, err := r.batchLoadModelPricing(ctx, channelIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	// 批量加载账号统计定价规则
-	statsRulesMap, err := r.batchLoadAccountStatsPricingRules(ctx, channelIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	for i := range channels {
-		channels[i].GroupIDs = groupMap[channels[i].ID]
-		channels[i].ModelPricing = pricingMap[channels[i].ID]
-		channels[i].AccountStatsPricingRules = statsRulesMap[channels[i].ID]
 	}
 
 	return channels, nil
