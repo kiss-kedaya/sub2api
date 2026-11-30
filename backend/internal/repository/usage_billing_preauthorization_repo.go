@@ -102,6 +102,16 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 		if _, lockErr := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(teamID.Int64)); lockErr != nil {
 			return nil, lockErr
 		}
+		var teamStatus string
+		if teamErr := tx.QueryRowContext(ctx, `SELECT status FROM teams WHERE id = $1 AND deleted_at IS NULL`, teamID.Int64).Scan(&teamStatus); teamErr != nil {
+			if errors.Is(teamErr, sql.ErrNoRows) {
+				return nil, service.ErrTeamNotFound
+			}
+			return nil, teamErr
+		}
+		if teamStatus != service.TeamStatusActive {
+			return nil, service.ErrTeamDisabled
+		}
 		row = tx.QueryRowContext(ctx, prepareSQL,
 			requestID, cmd.APIKeyID, fingerprint, cmd.UserID, teamID, holdAmount,
 			service.BalanceSettlementPrepared,

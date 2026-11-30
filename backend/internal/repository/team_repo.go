@@ -555,6 +555,14 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Serialize team dissolution against every team billing settlement writer
+	// (which takes pg_advisory_xact_lock_shared on the same per-team key) so no
+	// charge or preauthorization can be inserted between ensureNoUnsettledTeamBillingTx
+	// and the soft-delete commit.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, teamBalanceWithdrawLockKey(teamID)); err != nil {
+		return nil, fmt.Errorf("lock team dissolution settlement gate: %w", err)
+	}
+
 	var lockedOwnerID int64
 	var balRaw, frozenRaw string
 	if err := tx.QueryRowContext(ctx,

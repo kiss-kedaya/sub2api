@@ -448,6 +448,13 @@ func enqueueUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.Us
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(*cmd.TeamID)); err != nil {
 			return err
 		}
+		exists, existsErr := teamExistsForBilling(ctx, tx, *cmd.TeamID)
+		if existsErr != nil {
+			return existsErr
+		}
+		if !exists {
+			return service.ErrTeamNotFound
+		}
 	}
 	var status int16
 	err := tx.QueryRowContext(ctx, `

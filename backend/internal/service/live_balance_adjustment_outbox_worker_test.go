@@ -665,12 +665,17 @@ type teamReconcileCacheStub struct {
 	BillingCache
 	mu                  sync.Mutex
 	watermarkState      LiveBalanceWatermarkState
+	watermarkErr        error
 	rebuildErr          error
 	rebuildCalls        int
 	lastRebuildBalance  float64
 	lastRebuildWM       int64
 	teamInvalid         []int64
 	liveInvalidatedTeam []int64
+	fencedTeams         []int64
+	retireErr           error
+	retireOutcome       LiveBalanceOutcome
+	retireCalls         int
 }
 
 func (c *teamReconcileCacheStub) GetTeamBalance(_ context.Context, _ int64) (float64, error) {
@@ -698,6 +703,9 @@ func (c *teamReconcileCacheStub) InvalidateTeamBalance(_ context.Context, teamID
 func (c *teamReconcileCacheStub) LoadTeamLiveBalanceWatermarkState(_ context.Context, _ int64) (LiveBalanceWatermarkState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.watermarkErr != nil {
+		return LiveBalanceWatermarkState{}, c.watermarkErr
+	}
 	return c.watermarkState, nil
 }
 
@@ -746,12 +754,35 @@ func (c *teamReconcileCacheStub) InvalidateTeamLiveBalance(_ context.Context, te
 	c.liveInvalidatedTeam = append(c.liveInvalidatedTeam, teamID)
 	return nil
 }
+func (c *teamReconcileCacheStub) FenceTeamLiveBalance(_ context.Context, teamID int64, _ int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.fencedTeams = append(c.fencedTeams, teamID)
+	return nil
+}
+func (c *teamReconcileCacheStub) RetireTeamLiveBalanceIfIdle(_ context.Context, _ int64) (LiveBalanceResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retireCalls++
+	if c.retireErr != nil {
+		return LiveBalanceResult{}, c.retireErr
+	}
+	outcome := c.retireOutcome
+	if outcome == 0 {
+		outcome = LiveBalanceOutcomeApplied
+	}
+	return LiveBalanceResult{Outcome: outcome}, nil
+}
 
 type teamOutboxSnapshotStub struct {
 	snap LiveBalanceInitializationSnapshot
+	err  error
 }
 
 func (s *teamOutboxSnapshotStub) LoadLiveTeamBalanceInitializationSnapshot(_ context.Context, _ int64) (LiveBalanceInitializationSnapshot, error) {
+	if s.err != nil {
+		return LiveBalanceInitializationSnapshot{}, s.err
+	}
 	return s.snap, nil
 }
 
@@ -803,9 +834,29 @@ func TestRecoveringTeamLiveBalanceApplier_ReconcilesUndecodableDeltaAndEvictsUnr
 	require.Empty(t, repo2.teamMarked, "unrepresentable balance must NEVER be silently marked delivered")
 	require.Equal(t, []int64{201}, repo2.teamRetriedIDs)
 	require.Equal(t, [][]int64{{202}}, repo2.teamReleasedBatches)
-	require.Equal(t, []int64{20}, cache2.liveInvalidatedTeam, "stale live Redis wallet must be proactively evicted")
+	require.Equal(t, []int64{20}, cache2.fencedTeams, "stale live Redis wallet must be fenced before rebuild/fallback")
+	require.Empty(t, cache2.liveInvalidatedTeam, "recovery fallback must NOT blindly delete wallet/watermark that active holds depend on")
 	require.Contains(t, cache2.teamInvalid, int64(20), "legacy team balance cache must be invalidated")
 	require.Equal(t, uint64(1), applier2.RecoveryStats().HealFailures)
+
+	// Case 3: Unsettled billing or watermark read error still fences the wallet before returning.
+	cache3 := &teamReconcileCacheStub{watermarkErr: errors.New("redis timeout")}
+	bc3 := NewBillingCacheService(cache3, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	defer bc3.Stop()
+	applier3 := newRecoveringTeamLiveBalanceAdjustmentApplier(bc3, &teamOutboxSnapshotStub{snap: LiveBalanceInitializationSnapshot{HasUnsettled: true}})
+	err := applier3.ApplyExternalTeamBalanceOutboxAdjustment(ctx, TeamLiveBalanceAdjustmentEvent{ID: 301, TeamID: 30, RequiresReconcile: true, DecodeError: "overflow"})
+	require.Error(t, err)
+	require.Equal(t, []int64{30}, cache3.fencedTeams, "wallet must be fenced even when watermark read errors")
+
+	// Case 4: ErrTeamNotFound with retirement failure must NOT abandon the outbox event.
+	cache4 := &teamReconcileCacheStub{retireErr: errors.New("redis down")}
+	bc4 := NewBillingCacheService(cache4, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	defer bc4.Stop()
+	applier4 := newRecoveringTeamLiveBalanceAdjustmentApplier(bc4, &teamOutboxSnapshotStub{err: ErrTeamNotFound})
+	err = applier4.ApplyExternalTeamBalanceOutboxAdjustment(ctx, TeamLiveBalanceAdjustmentEvent{ID: 401, TeamID: 40, RequiresReconcile: true})
+	require.Error(t, err)
+	require.False(t, errors.Is(err, errLiveBalanceAdjustmentTeamGone), "retirement failure must stay retryable and never abandon outbox row")
+	require.Equal(t, 1, cache4.retireCalls)
 }
 
 type blockingUserClaimOutboxRepoStub struct {

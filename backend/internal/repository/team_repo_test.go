@@ -239,6 +239,9 @@ func TestTeamRepo_DissolveTeamAtomic_ChecksFrozenAndRefundsOwner(t *testing.T) {
 
 	// 1. Non-zero frozen_balance blocked
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+		WithArgs(teamBalanceWithdrawLockKey(8)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "15.00000000", "2.50000000"))
@@ -251,6 +254,9 @@ func TestTeamRepo_DissolveTeamAtomic_ChecksFrozenAndRefundsOwner(t *testing.T) {
 	// 2. Zero frozen_balance refunds remaining balance + invokes txHook
 	hookCalled := false
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+		WithArgs(teamBalanceWithdrawLockKey(8)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "15.00000000", "0.00000000"))

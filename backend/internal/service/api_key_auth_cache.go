@@ -15,6 +15,8 @@ type APIKeyAuthSnapshot struct {
 	GroupID            *int64                        `json:"group_id,omitempty"`
 	TeamID             *int64                        `json:"team_id,omitempty"`
 	TeamIdentityLoaded bool                          `json:"team_identity_loaded"`
+	TeamAuthEpoch      int64                         `json:"team_auth_epoch,omitempty"`
+	teamLocalAuthGen   int64                         `json:"-"`
 	RouteGroupIDs      []int64                       `json:"route_group_ids,omitempty"`
 	Name               string                        `json:"name"`
 	Status             string                        `json:"status"`

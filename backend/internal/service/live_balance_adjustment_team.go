@@ -80,6 +80,14 @@ type teamLiveBalanceWatermarkHealer interface {
 	) (LiveBalanceResult, error)
 }
 
+type teamLiveBalanceFencer interface {
+	FenceTeamLiveBalance(ctx context.Context, teamID int64, minWatermark int64) error
+}
+
+type teamLiveBalanceRetirer interface {
+	RetireTeamLiveBalanceIfIdle(ctx context.Context, teamID int64) (LiveBalanceResult, error)
+}
+
 type teamLiveBalanceAdjustmentApplier interface {
 	ApplyExternalTeamBalanceOutboxAdjustment(ctx context.Context, event TeamLiveBalanceAdjustmentEvent) error
 }
@@ -109,9 +117,13 @@ func (s *BillingCacheService) ApplyExternalTeamBalanceOutboxAdjustment(
 		return errors.New("live balance cache is unavailable")
 	}
 	if event.RequiresReconcile {
-		_ = s.InvalidateTeamBalance(ctx, event.TeamID)
-		if liveWallet, ok := s.cache.(TeamLiveBalanceWallet); ok {
-			_ = liveWallet.InvalidateTeamLiveBalance(ctx, event.TeamID)
+		if err := s.InvalidateTeamBalance(ctx, event.TeamID); err != nil {
+			return fmt.Errorf("invalidate legacy team balance cache: %w", err)
+		}
+		if fencer, ok := s.cache.(teamLiveBalanceFencer); ok {
+			if err := fencer.FenceTeamLiveBalance(ctx, event.TeamID, event.ID); err != nil {
+				return fmt.Errorf("fence team live balance wallet: %w", err)
+			}
 		}
 		if event.DecodeError != "" {
 			return fmt.Errorf("%w: %s", errLiveBalanceOutboxRequiresReconcile, event.DecodeError)
@@ -274,11 +286,16 @@ func (a *recoveringTeamLiveBalanceAdjustmentApplier) ApplyExternalTeamBalanceOut
 }
 
 // reconcileUndecodableTeamEvent reconciles a team wallet whose outbox delta could
-// not be applied incrementally (e.g., > 2^53-1 scaled units). It marks the event
-// deliverable only after Redis matches the authoritative PostgreSQL balance. If
-// the authoritative balance itself cannot be represented in Redis, it evicts the
-// stale Redis live wallet & legacy cache so stale funds can never be spent, while
-// returning an error so the failure remains visible and isolated to this team.
+// not be applied incrementally (e.g., > 2^53-1 scaled units).
+//
+// Before checking watermark state or PostgreSQL unsettled billing, it installs a
+// persistent reconcile fence in Redis so new authorizations and top-ups fail
+// closed immediately without deleting wallet/attempt state needed to settle or
+// refund active holds. Once all active holds settle, RebuildTeamLiveBalanceAtWatermark
+// atomically verifies the observed wallet/watermark/generation and active_holds==0,
+// restores the authoritative balance, and lifts the fence. Any failure or
+// out-of-range authoritative balance leaves the fence armed and keeps the outbox
+// event pending until reconciliation succeeds.
 func (a *recoveringTeamLiveBalanceAdjustmentApplier) reconcileUndecodableTeamEvent(
 	ctx context.Context,
 	event TeamLiveBalanceAdjustmentEvent,
@@ -286,15 +303,37 @@ func (a *recoveringTeamLiveBalanceAdjustmentApplier) reconcileUndecodableTeamEve
 	if err := a.cache.InvalidateTeamBalance(ctx, event.TeamID); err != nil {
 		return fmt.Errorf("invalidate legacy team balance cache during reconciliation: %w", err)
 	}
-	evictStaleLiveWallet := func() {
-		if a.cache != nil && a.cache.cache != nil {
-			if liveWallet, ok := a.cache.cache.(TeamLiveBalanceWallet); ok {
-				_ = liveWallet.InvalidateTeamLiveBalance(ctx, event.TeamID)
+	if a.cache != nil && a.cache.cache != nil {
+		if fencer, ok := a.cache.cache.(teamLiveBalanceFencer); ok {
+			if err := fencer.FenceTeamLiveBalance(ctx, event.TeamID, event.ID); err != nil {
+				a.healFailures.Add(1)
+				return fmt.Errorf("fence team live balance wallet for reconciliation: %w", err)
 			}
 		}
 	}
+	retireLiveWalletIfIdle := func() error {
+		if a.cache == nil || a.cache.cache == nil {
+			return nil
+		}
+		if retirer, ok := a.cache.cache.(teamLiveBalanceRetirer); ok {
+			res, err := retirer.RetireTeamLiveBalanceIfIdle(ctx, event.TeamID)
+			if err != nil {
+				return fmt.Errorf("retire team live balance wallet: %w", err)
+			}
+			if res.Outcome != LiveBalanceOutcomeApplied && res.Outcome != LiveBalanceOutcomeIdempotent {
+				return fmt.Errorf("retire team live balance wallet conflict: team_id=%d outcome=%d", event.TeamID, res.Outcome)
+			}
+			return nil
+		}
+		if liveWallet, ok := a.cache.cache.(TeamLiveBalanceWallet); ok {
+			if err := liveWallet.InvalidateTeamLiveBalance(ctx, event.TeamID); err != nil {
+				return fmt.Errorf("invalidate team live balance wallet: %w", err)
+			}
+		}
+		return nil
+	}
 	if a.snapshotReader == nil || a.healer == nil {
-		evictStaleLiveWallet()
+		a.healFailures.Add(1)
 		return fmt.Errorf("reconcile team live balance event %d: recovery dependencies unavailable (%s)", event.ID, event.DecodeError)
 	}
 	state, err := a.healer.LoadTeamLiveBalanceWatermarkState(ctx, event.TeamID)
@@ -305,7 +344,10 @@ func (a *recoveringTeamLiveBalanceAdjustmentApplier) reconcileUndecodableTeamEve
 	snapshot, err := a.snapshotReader.LoadLiveTeamBalanceInitializationSnapshot(ctx, event.TeamID)
 	if err != nil {
 		if errors.Is(err, ErrTeamNotFound) {
-			evictStaleLiveWallet()
+			if retireErr := retireLiveWalletIfIdle(); retireErr != nil {
+				a.healFailures.Add(1)
+				return fmt.Errorf("reconcile deleted team %d live balance wallet retirement failed: %w", event.TeamID, retireErr)
+			}
 		}
 		return a.wrapTeamSnapshotError("load team live balance reconciliation snapshot", event.TeamID, err)
 	}
@@ -314,9 +356,8 @@ func (a *recoveringTeamLiveBalanceAdjustmentApplier) reconcileUndecodableTeamEve
 		return fmt.Errorf("reconcile team live balance event %d: team_id=%d has unsettled billing", event.ID, event.TeamID)
 	}
 
-	// If no live Redis wallet currently exists and the authoritative balance is
-	// representable, initialize it directly; otherwise CAS-rebuild the existing
-	// wallet to the authoritative PostgreSQL balance and latest watermark.
+	// Atomically CAS-rebuild the wallet/watermark/generation when zero active
+	// holds remain, which also lifts the reconcile fence once watermark >= event.ID.
 	targetWatermark := snapshot.Watermark
 	if targetWatermark < event.ID {
 		targetWatermark = event.ID
@@ -330,10 +371,10 @@ func (a *recoveringTeamLiveBalanceAdjustmentApplier) reconcileUndecodableTeamEve
 	)
 	if err != nil {
 		a.healFailures.Add(1)
-		// If the authoritative balance itself cannot be represented in Redis (or
-		// rebuild fails), proactively evict any stale Redis live wallet so billing
-		// cannot keep reading stale pre-event funds.
-		evictStaleLiveWallet()
+		// Never delete wallet/watermark blindly here: a hold may have raced in before
+		// the fence or while the balance was unrepresentable. The reconcile fence is
+		// already armed so new authorizations/top-ups fail closed while active holds
+		// can still finalize/refund cleanly, and the outbox event stays pending.
 		return fmt.Errorf("reconcile team live balance event %d (%s): %w", event.ID, event.DecodeError, err)
 	}
 	switch result.Outcome {

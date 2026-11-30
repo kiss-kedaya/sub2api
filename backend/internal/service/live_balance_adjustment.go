@@ -40,10 +40,12 @@ var (
 // the repair a compare-and-swap: a concurrent authorization or outbox write
 // aborts the rebuild instead of overwriting a newer wallet.
 type LiveBalanceWatermarkState struct {
-	WalletValue     string
-	WalletExists    bool
-	WatermarkValue  string
-	WatermarkExists bool
+	WalletValue      string
+	WalletExists     bool
+	WatermarkValue   string
+	WatermarkExists  bool
+	GenerationValue  string
+	GenerationExists bool
 }
 
 type liveBalanceWatermarkHealer interface {

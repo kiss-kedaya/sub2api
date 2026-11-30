@@ -393,6 +393,9 @@ type APIKeyService struct {
 	authInvalidationWG        sync.WaitGroup
 	authInvalidationConnected atomic.Bool
 	authInvalidationFailures  atomic.Uint64
+	teamAuthLocalGen          sync.Map // teamID(int64) -> *atomic.Int64
+	teamAuthMinEpoch          sync.Map // teamID(int64) -> *atomic.Int64
+	teamInvalidationSeq       atomic.Int64
 	lastUsedTouchL1           sync.Map // keyID -> nextAllowedAt(time.Time)
 	lastUsedTouchSF           singleflight.Group
 	// lastUsedScheduler is installed by the production wiring after the shared

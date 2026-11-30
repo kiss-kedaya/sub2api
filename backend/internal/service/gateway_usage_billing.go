@@ -1133,12 +1133,13 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		multiplier, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, apiKey.Group, user.ID, *apiKey.GroupID, groupDefault)
 	}
 	if claudeFallback {
-		origMultiplier := multiplier
-		multiplier = s.adjustClaudeFallbackMultiplier(ctx, user.ID, apiKey, billingGroup, multiplier)
-		if billingGroup != nil && billingGroup.ID > 0 {
-			_, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, billingGroup, user.ID, billingGroup.ID, billingGroup.RateMultiplier)
-		} else if multiplier != origMultiplier {
-			subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: multiplier, FloorRate: multiplier, EligibleForSpread: false}
+		var replaced bool
+		multiplier, subsiteRes, replaced = s.adjustClaudeFallbackMultiplierWithSubsite(ctx, user, apiKey, billingGroup, multiplier, subsiteRes)
+		if !replaced && billingGroup != nil && billingGroup.ID > 0 && (apiKey.Group == nil || billingGroup.ID != apiKey.Group.ID) {
+			bgRate, bgSubsiteRes := s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, billingGroup, user.ID, billingGroup.ID, billingGroup.RateMultiplier)
+			if bgRate == multiplier {
+				subsiteRes = bgSubsiteRes
+			}
 		}
 	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。高峰因子按请求时刻现算，

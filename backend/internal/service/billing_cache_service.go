@@ -139,6 +139,7 @@ type BillingCacheService struct {
 	teamRetryStopCh    chan struct{}
 	teamRetryWakeCh    chan struct{}
 	teamRetryMu        sync.Mutex
+	teamRetryNextRev   uint64
 	teamRetryPending   map[int64]teamBalanceInvalidationRetry
 	balanceLoadSF      singleflight.Group
 	teamBalanceLoadSF  singleflight.Group
@@ -241,7 +242,7 @@ func (s *BillingCacheService) enqueueCacheWrite(task cacheWriteTask) (enqueued b
 	s.cacheWriteMu.RLock()
 	defer s.cacheWriteMu.RUnlock()
 
-	if s.cacheWriteChan == nil {
+	if s.stopped.Load() || s.cacheWriteChan == nil {
 		s.logCacheWriteDrop(task, "closed")
 		return false
 	}

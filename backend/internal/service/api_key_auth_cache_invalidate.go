@@ -101,8 +101,30 @@ func (s *APIKeyService) InvalidateAuthCacheByGroupID(ctx context.Context, groupI
 }
 
 // InvalidateAuthCacheByTeamID 清除团队下全部 API Key 的认证缓存。
+// 先推进本地与共享 Redis 团队级 auth epoch 并广播团队失效事件，确保即便
+// ListKeyHashesByTeamID 两次查库均失败，所有网关实例的 L1/L2 缓存也会立刻拒绝旧团队快照。
 func (s *APIKeyService) InvalidateAuthCacheByTeamID(ctx context.Context, teamID int64) {
-	if s == nil || s.apiKeyRepo == nil || teamID <= 0 {
+	if s == nil || teamID <= 0 {
+		return
+	}
+	s.bumpLocalTeamAuthGen(teamID)
+	if s.cache != nil {
+		epochCtx, epochCancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+		var newEpoch int64
+		if epochCache, ok := s.cache.(TeamAuthEpochCache); ok {
+			if bumped, err := epochCache.BumpTeamAuthEpoch(epochCtx, teamID); err == nil && bumped > 0 {
+				newEpoch = bumped
+				s.advanceLocalTeamAuthEpoch(teamID, bumped)
+			} else if err != nil {
+				logger.LegacyPrintf("service.api_key_auth_cache", "Warning: bump team %d auth epoch failed: %v", teamID, err)
+			}
+		}
+		if err := s.cache.PublishAuthCacheInvalidation(epochCtx, formatTeamAuthCacheInvalidation(teamID, newEpoch)); err != nil {
+			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: publish team %d auth invalidation failed: %v", teamID, err)
+		}
+		epochCancel()
+	}
+	if s.apiKeyRepo == nil {
 		return
 	}
 	repo, ok := s.apiKeyRepo.(TeamAPIKeyRepository)
@@ -118,7 +140,7 @@ func (s *APIKeyService) InvalidateAuthCacheByTeamID(ctx context.Context, teamID 
 		defer cancel()
 		hashes, err = repo.ListKeyHashesByTeamID(retryCtx, teamID)
 		if err != nil {
-			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list team %d key hashes for cache invalidation failed: %v", teamID, err)
+			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list team %d key hashes for cache invalidation failed (team epoch already bumped): %v", teamID, err)
 			return
 		}
 		s.deleteAuthCacheByHashes(retryCtx, hashes)

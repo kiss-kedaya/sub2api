@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -17,8 +18,18 @@ const (
 	apiKeyRateLimitDuration     = 24 * time.Hour
 	apiKeyCreateCountKeyPrefix  = "apikey:create_count:"
 	apiKeyAuthCacheLegacyPrefix = "apikey:auth:"
+	apiKeyAuthTeamEpochPrefix   = "apikey:auth:team_gen:"
+	apiKeyAuthTeamEpochTTL      = 24 * time.Hour
 	authCacheInvalidateChannel  = "auth:cache:invalidate"
 )
+
+var _ service.TeamAuthEpochCache = (*apiKeyCache)(nil)
+
+var bumpTeamAuthEpochScript = redis.NewScript(`
+local next_epoch = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+return next_epoch
+`)
 
 // apiKeyRateLimitKey generates the Redis key for API key creation rate limiting.
 func apiKeyRateLimitKey(userID int64) string {
@@ -109,6 +120,33 @@ func (c *apiKeyCache) DeleteAuthCache(ctx context.Context, key string) error {
 	return c.rdb.Del(ctx, apiKeyAuthCacheKey(key), apiKeyAuthCacheLegacyPrefix+key).Err()
 }
 
+func apiKeyAuthTeamEpochKey(teamID int64) string {
+	return fmt.Sprintf("%s%d", apiKeyAuthTeamEpochPrefix, teamID)
+}
+
+func (c *apiKeyCache) GetTeamAuthEpoch(ctx context.Context, teamID int64) (int64, error) {
+	if teamID <= 0 {
+		return 0, nil
+	}
+	epoch, err := c.rdb.Get(ctx, apiKeyAuthTeamEpochKey(teamID)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	return epoch, err
+}
+
+func (c *apiKeyCache) BumpTeamAuthEpoch(ctx context.Context, teamID int64) (int64, error) {
+	if teamID <= 0 {
+		return 0, nil
+	}
+	return bumpTeamAuthEpochScript.Run(
+		ctx,
+		c.rdb,
+		[]string{apiKeyAuthTeamEpochKey(teamID)},
+		int(apiKeyAuthTeamEpochTTL.Seconds()),
+	).Int64()
+}
+
 // PublishAuthCacheInvalidation publishes a cache invalidation message to all instances
 func (c *apiKeyCache) PublishAuthCacheInvalidation(ctx context.Context, cacheKey string) error {
 	return c.rdb.Publish(ctx, authCacheInvalidateChannel, cacheKey).Err()
@@ -142,6 +180,10 @@ func (c *apiKeyCache) SubscribeAuthCacheInvalidation(ctx context.Context, handle
 				return errors.New("auth cache invalidation pubsub channel closed")
 			}
 			if msg != nil {
+				if strings.HasPrefix(msg.Payload, service.AuthCacheTeamInvalidationPrefix) {
+					handler(msg.Payload)
+					continue
+				}
 				// Keep the wire message as the shared key hash. An old binary
 				// publishes exactly this payload, so every current-version peer
 				// must evict its own L2 namespace even when it has no L1 cache.

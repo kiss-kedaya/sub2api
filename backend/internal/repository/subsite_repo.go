@@ -69,6 +69,10 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 		subsite.CommissionFreezeDays = service.SubsiteDefaultCommissionFreezeDay
 	}
 
+	if err := lockUserSubsiteTeamsForDetachTx(ctx, tx, subsite.OwnerUserID); err != nil {
+		return err
+	}
+
 	var lockedUID int64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
@@ -435,6 +439,9 @@ func (r *subsiteRepository) UpdateSubsiteStatus(ctx context.Context, id int64, s
 				return nil, service.ErrSubsiteNotFound
 			}
 			return nil, fmt.Errorf("lock subsite for activation: %w", err)
+		}
+		if err := lockUserSubsiteTeamsForDetachTx(ctx, tx, ownerUserID); err != nil {
+			return nil, err
 		}
 		if err := detachUserFromSubsiteTeamsTx(ctx, tx, ownerUserID); err != nil {
 			return nil, err

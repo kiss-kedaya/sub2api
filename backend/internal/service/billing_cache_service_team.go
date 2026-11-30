@@ -18,8 +18,14 @@ const (
 )
 
 type teamBalanceInvalidationRetry struct {
+	rev           uint64
 	attempts      int
 	nextAttemptAt time.Time
+}
+
+type teamBalanceInvalidationDueItem struct {
+	teamID int64
+	rev    uint64
 }
 
 // SetTeamRepository injects TeamRepository after NewBillingCacheService construction
@@ -393,10 +399,6 @@ func (s *BillingCacheService) scheduleTeamBalanceReconcileInvalidation(teamID in
 	}
 }
 
-func (s *BillingCacheService) queueInvalidateTeamBalance(teamID int64) {
-	s.scheduleTeamBalanceReconcileInvalidation(teamID)
-}
-
 func teamBalanceInvalidationRetryDelay(attempts int) time.Duration {
 	if attempts <= 1 {
 		return teamBalanceInvalidationRetryInitialBackoff
@@ -423,7 +425,9 @@ func (s *BillingCacheService) markTeamBalanceInvalidationRetry(teamID int64) {
 	if s.teamRetryPending == nil {
 		s.teamRetryPending = make(map[int64]teamBalanceInvalidationRetry)
 	}
+	s.teamRetryNextRev++
 	entry := s.teamRetryPending[teamID]
+	entry.rev = s.teamRetryNextRev
 	entry.attempts = 1
 	entry.nextAttemptAt = now.Add(teamBalanceInvalidationRetryDelay(1))
 	s.teamRetryPending[teamID] = entry
@@ -437,12 +441,14 @@ func (s *BillingCacheService) markTeamBalanceInvalidationRetry(teamID int64) {
 	}
 }
 
-func (s *BillingCacheService) clearTeamBalanceInvalidationRetry(teamID int64) {
-	if s == nil || teamID <= 0 {
+func (s *BillingCacheService) clearTeamBalanceInvalidationRetry(teamID int64, rev uint64) {
+	if s == nil || teamID <= 0 || rev == 0 {
 		return
 	}
 	s.teamRetryMu.Lock()
-	delete(s.teamRetryPending, teamID)
+	if entry, ok := s.teamRetryPending[teamID]; ok && entry.rev == rev {
+		delete(s.teamRetryPending, teamID)
+	}
 	s.teamRetryMu.Unlock()
 }
 
@@ -463,20 +469,20 @@ func (s *BillingCacheService) teamBalanceInvalidationReconciler(stopCh <-chan st
 	defer stopTimer()
 
 	for {
-		due, nextWait := s.collectDueTeamBalanceInvalidations(time.Now())
-		for _, teamID := range due {
+		due, _ := s.collectDueTeamBalanceInvalidations(time.Now())
+		for _, item := range due {
 			if s.stopped.Load() {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
-			err := s.InvalidateTeamBalance(ctx, teamID)
+			err := s.invalidateTeamBalanceAtRevision(ctx, item.teamID, item.rev)
 			cancel()
 			if err != nil {
-				s.rescheduleTeamBalanceInvalidationRetry(teamID, err)
+				s.rescheduleTeamBalanceInvalidationRetry(item.teamID, item.rev, err)
 			}
 		}
 
-		_, nextWait = s.collectDueTeamBalanceInvalidations(time.Now())
+		_, nextWait := s.collectDueTeamBalanceInvalidations(time.Now())
 		stopTimer()
 		if nextWait < 0 {
 			select {
@@ -504,17 +510,17 @@ func (s *BillingCacheService) teamBalanceInvalidationReconciler(stopCh <-chan st
 	}
 }
 
-func (s *BillingCacheService) collectDueTeamBalanceInvalidations(now time.Time) ([]int64, time.Duration) {
+func (s *BillingCacheService) collectDueTeamBalanceInvalidations(now time.Time) ([]teamBalanceInvalidationDueItem, time.Duration) {
 	s.teamRetryMu.Lock()
 	defer s.teamRetryMu.Unlock()
 	if len(s.teamRetryPending) == 0 {
 		return nil, -1
 	}
-	var due []int64
+	var due []teamBalanceInvalidationDueItem
 	var minWait time.Duration = -1
 	for teamID, entry := range s.teamRetryPending {
 		if !entry.nextAttemptAt.After(now) {
-			due = append(due, teamID)
+			due = append(due, teamBalanceInvalidationDueItem{teamID: teamID, rev: entry.rev})
 			continue
 		}
 		wait := entry.nextAttemptAt.Sub(now)
@@ -528,12 +534,12 @@ func (s *BillingCacheService) collectDueTeamBalanceInvalidations(now time.Time) 
 	return nil, minWait
 }
 
-func (s *BillingCacheService) rescheduleTeamBalanceInvalidationRetry(teamID int64, cause error) {
+func (s *BillingCacheService) rescheduleTeamBalanceInvalidationRetry(teamID int64, rev uint64, cause error) {
 	now := time.Now()
 	s.teamRetryMu.Lock()
 	defer s.teamRetryMu.Unlock()
 	entry, exists := s.teamRetryPending[teamID]
-	if !exists {
+	if !exists || entry.rev != rev {
 		return
 	}
 	entry.attempts++
@@ -620,6 +626,22 @@ func (s *BillingCacheService) InvalidateTeamBalance(ctx context.Context, teamID 
 	if s == nil || teamID <= 0 || s.cache == nil {
 		return nil
 	}
+	// Snapshot the currently pending retry revision BEFORE hitting Redis so a
+	// newer invalidation retry registered concurrently while this call is in flight
+	// can never be cleared when this earlier attempt finishes.
+	var capturedRev uint64
+	s.teamRetryMu.Lock()
+	if entry, ok := s.teamRetryPending[teamID]; ok {
+		capturedRev = entry.rev
+	}
+	s.teamRetryMu.Unlock()
+	return s.invalidateTeamBalanceAtRevision(ctx, teamID, capturedRev)
+}
+
+func (s *BillingCacheService) invalidateTeamBalanceAtRevision(ctx context.Context, teamID int64, ownedRev uint64) error {
+	if s == nil || teamID <= 0 || s.cache == nil {
+		return nil
+	}
 	s.bumpLocalTeamBalanceGen(teamID)
 	teamCache, ok := s.cache.(TeamBalanceCache)
 	if !ok {
@@ -629,7 +651,9 @@ func (s *BillingCacheService) InvalidateTeamBalance(ctx context.Context, teamID 
 		logger.LegacyPrintf("service.billing_cache", "Warning: invalidate team balance cache failed for team %d: %v", teamID, err)
 		return err
 	}
-	s.clearTeamBalanceInvalidationRetry(teamID)
+	if ownedRev > 0 {
+		s.clearTeamBalanceInvalidationRetry(teamID, ownedRev)
+	}
 	return nil
 }
 

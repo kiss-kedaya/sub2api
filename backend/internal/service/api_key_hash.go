@@ -14,10 +14,13 @@ const (
 	// （sk-xxxxx），与 #464 的 key_prefix DTO 语义一致。
 	APIKeyDisplayPrefixLen = 8
 	// teamAPIKeyHashDomainPrefix domain-separates team API key hashes from plain
-	// sha256(key) personal hashes. Gateways running the pre-team base revision only
-	// query key_hash = sha256(key) and Redis L2 auth cache under sha256(key), so
-	// they can never accidentally recognize a team key as a personal credential.
-	teamAPIKeyHashDomainPrefix = "sub2api:team_key:v1:"
+	// sha256(key) personal hashes. Its length (> MaxAPIKeyCredentialBytes=128)
+	// and embedded NUL/CRLF bytes guarantee that no credential accepted by a
+	// pre-team gateway (which caps presented keys at 128 bytes and rejects header
+	// control characters) can ever hash to a stored team key_hash digest.
+	teamAPIKeyHashDomainPrefix = "sub2api:team_key:v2:\x00\r\n" +
+		"0000000000000000000000000000000000000000000000000000000000000000" +
+		"0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 // HashAPIKey 返回个人 API Key 明文的 SHA-256 小写 hex 摘要。

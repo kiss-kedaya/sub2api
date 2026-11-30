@@ -93,6 +93,20 @@ func (r *usageBillingRepository) CreateMediaBillingJob(ctx context.Context, inpu
 		}
 	}()
 
+	if job.Intent != nil && job.Intent.Command.TeamID != nil && *job.Intent.Command.TeamID > 0 {
+		tid := *job.Intent.Command.TeamID
+		if _, lockErr := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(tid)); lockErr != nil {
+			return nil, lockErr
+		}
+		exists, existsErr := teamExistsForBilling(ctx, tx, tid)
+		if existsErr != nil {
+			return nil, existsErr
+		}
+		if !exists {
+			return nil, service.ErrTeamNotFound
+		}
+	}
+
 	created, err := scanMediaBillingJob(tx.QueryRowContext(ctx, `
 		INSERT INTO media_billing_jobs (
 			id, kind, user_id, api_key_id, account_id, group_id, subscription_id,

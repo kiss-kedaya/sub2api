@@ -340,18 +340,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if claudeGroup != nil {
 		model := firstUsageBillingModel(billingModels)
 		billingCtx = withClaudeFallbackPricingGroup(ctx, claudeGroup, model, true)
-		// 单价已经换成 Claude 真价：倍率也必须按承载 Claude 的 Anthropic 分组
-		// 解析，否则真价 × 供应商折扣率仍会低计。
-		rebased := s.adjustClaudeFallbackMultiplier(ctx, user.ID, apiKey, claudeGroup, baseMultiplier)
-		if rebased != baseMultiplier {
-			billingMultiplier, imageMultiplier = computePeakAwareMultipliers(apiKey, rebased, pricingAt)
-			billingBaseMultiplier = rebased
-			toolMultiplier = resolveToolRateMultiplier(apiKey, rebased)
-		}
-		if claudeGroup.ID > 0 {
-			_, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, claudeGroup, user.ID, claudeGroup.ID, claudeGroup.RateMultiplier)
-		} else if rebased != baseMultiplier {
-			subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: rebased, FloorRate: rebased, EligibleForSpread: false}
+		// 单价已经换成 Claude 真价：倍率与分站差价元数据也必须成对按承载 Claude 的
+		// Anthropic 分组解析，否则真价 × 供应商折扣率仍会低计或错算分站差价。
+		rebased, rebasedSubsite, replaced := s.adjustClaudeFallbackMultiplierWithSubsite(ctx, user, apiKey, claudeGroup, baseMultiplier, subsiteRes)
+		if replaced {
+			subsiteRes = rebasedSubsite
+			if rebased != baseMultiplier {
+				billingMultiplier, imageMultiplier = computePeakAwareMultipliers(apiKey, rebased, pricingAt)
+				billingBaseMultiplier = rebased
+				toolMultiplier = resolveToolRateMultiplier(apiKey, rebased)
+			}
 		}
 	}
 	cost, err = s.calculateOpenAIRecordUsageCost(

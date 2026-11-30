@@ -1721,10 +1721,10 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 		CommissionFreezeDays:  SubsiteDefaultCommissionFreezeDay,
 		DailyTransferLimit:    SubsiteDefaultDailyTransferLimit,
 	}
-	if err := s.repo.CreateSubsite(ctx, sub); err != nil {
+	if err := s.clearOwnerPriorSubsiteMembership(ctx, ownerUserID); err != nil {
 		return nil, err
 	}
-	if err := s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID); err != nil {
+	if err := s.repo.CreateSubsite(ctx, sub); err != nil {
 		return nil, err
 	}
 	s.InvalidateCaches(ctx)
@@ -1756,12 +1756,16 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 	if s == nil || s.repo == nil {
 		return nil, ErrServiceUnavailable
 	}
-	cleanNote := SanitizeSubsitePlainText(note, 500)
-	sub, err := s.repo.UpdateSubsiteStatus(ctx, subsiteID, SubsiteStatusActive, &adminUserID, &cleanNote)
+	existing, err := s.repo.GetSubsiteByID(ctx, subsiteID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID); err != nil {
+	if err := s.clearOwnerPriorSubsiteMembership(ctx, existing.OwnerUserID); err != nil {
+		return nil, err
+	}
+	cleanNote := SanitizeSubsitePlainText(note, 500)
+	sub, err := s.repo.UpdateSubsiteStatus(ctx, subsiteID, SubsiteStatusActive, &adminUserID, &cleanNote)
+	if err != nil {
 		return nil, err
 	}
 	// Always invalidate caches once subsite status has been persisted, even if a
