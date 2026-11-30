@@ -40,7 +40,16 @@ type endpointHealth struct {
 	// a node that refuses wide queries is healthy for narrow ones.
 	maxSpan   uint64
 	spanUntil time.Time
+	// lastHead caches the most recent eth_blockNumber observed directly from
+	// this endpoint so pass-level syncWitness checks do not repeat redundant
+	// eth_blockNumber probes within a short window.
+	lastHead uint64
+	headAt   time.Time
 }
+
+// endpointHeadRetainTTL caps how long an observed endpoint head stays cached
+// on the shared health tracker.
+const endpointHeadRetainTTL = time.Minute
 
 // learnedSpanTTL bounds how long a node's stated block-range limit is trusted.
 // Operators upgrade plans, so a limit must expire rather than pin a node to a
@@ -256,13 +265,58 @@ func (t *endpointHealthTracker) succeed(endpoint string) {
 	if state == nil {
 		return
 	}
-	// Recovery clears the failure streak only. A stated block-range limit is a
-	// capability, not a fault, and one narrow success must not erase it.
+	// Recovery clears the failure streak only. A stated block-range limit or a
+	// recent observed head is not a fault, and one narrow success must not erase it.
 	state.failures = 0
 	state.until = time.Time{}
-	if state.maxSpan == 0 || !nowFunc().Before(state.spanUntil) {
+	now := nowFunc()
+	hasSpan := state.maxSpan != 0 && now.Before(state.spanUntil)
+	hasHead := !state.headAt.IsZero() && now.Sub(state.headAt) < endpointHeadRetainTTL
+	if !hasSpan && !hasHead {
 		delete(t.states, endpoint)
 	}
+}
+
+// noteHead records a valid block height directly observed from endpoint.
+// Blockchain heights are monotonic for synced nodes, so a fresher observation
+// updates both the height and timestamp.
+func (t *endpointHealthTracker) noteHead(endpoint string, head uint64) {
+	if endpoint == "" {
+		return
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	state.lastHead = head
+	state.headAt = now
+}
+
+// cachedHead returns the last height observed directly from endpoint if it is
+// no older than maxAge.
+func (t *endpointHealthTracker) cachedHead(endpoint string, maxAge time.Duration) (uint64, bool) {
+	if endpoint == "" || maxAge <= 0 {
+		return 0, false
+	}
+	if maxAge > endpointHeadRetainTTL {
+		maxAge = endpointHeadRetainTTL
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil || state.headAt.IsZero() {
+		return 0, false
+	}
+	age := now.Sub(state.headAt)
+	if age < 0 || age >= maxAge {
+		return 0, false
+	}
+	return state.lastHead, true
 }
 
 // learnSpan records the block span an endpoint said it accepts.

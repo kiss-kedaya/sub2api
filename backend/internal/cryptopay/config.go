@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
@@ -70,6 +71,47 @@ const (
 	maxRPCRatePerSec = rpc.MaxRatePerSec
 	maxRPCBlocks     = 100_000
 	maxRPCAddresses  = 10_000
+
+	// Scanner & RPC tuning defaults and validation bounds.
+	DefaultScanIntervalSeconds           = 5
+	minScanIntervalSeconds               = 1
+	maxScanIntervalSeconds               = 3600
+	DefaultObserveHeadIntervalSeconds    = 5
+	minObserveHeadIntervalSeconds        = 1
+	maxObserveHeadIntervalSeconds        = 3600
+	DefaultRecentReplayIntervalSeconds   = 20
+	minRecentReplayIntervalSeconds       = 1
+	maxRecentReplayIntervalSeconds       = 86400
+	DefaultRecentReplayWindow            = 2000
+	minRecentReplayWindow                = 1
+	maxRecentReplayWindow                = 100_000
+	DefaultRecentReplayBatchBlocks       = 500
+	minRecentReplayBatchBlocks           = 1
+	maxRecentReplayBatchBlocks           = 100_000
+	DefaultGetLogsAddressBatchSize       = 200
+	minGetLogsAddressBatchSize           = 1
+	maxGetLogsAddressBatchSize           = 10_000
+	DefaultCreditedRecheckIntervalSec    = 60
+	minCreditedRecheckIntervalSec        = 1
+	maxCreditedRecheckIntervalSec        = 3600
+	DefaultProvisionalRecheckIntervalSec = 10
+	minProvisionalRecheckIntervalSec     = 1
+	maxProvisionalRecheckIntervalSec     = 3600
+	DefaultCreditedRecheckWindowMinutes  = 60
+	minCreditedRecheckWindowMinutes      = 1
+	maxCreditedRecheckWindowMinutes      = 1440
+	DefaultIdleGuardIntervalSeconds      = 5
+	minIdleGuardIntervalSeconds          = 1
+	maxIdleGuardIntervalSeconds          = 3600
+	DefaultChainProofTTLSeconds          = 300
+	minChainProofTTLSeconds              = 10
+	maxChainProofTTLSeconds              = 86400
+	DefaultNodeStatusTickSeconds         = 15
+	minNodeStatusTickSeconds             = 5
+	maxNodeStatusTickSeconds             = 3600
+	DefaultNodeStatusCacheTTLSeconds     = 5
+	minNodeStatusCacheTTLSeconds         = 1
+	maxNodeStatusCacheTTLSeconds         = 300
 )
 
 // CryptoConfig is the persisted configuration (JSON in settings).
@@ -137,6 +179,24 @@ type CryptoConfig struct {
 	// ScanConcurrency overrides the log-batch and native-block worker count per
 	// chain. Missing or zero keeps the automatic public-node limit; 1..64 is explicit.
 	ScanConcurrency map[string]int `json:"scan_concurrency"`
+
+	// Scanner polling, replay, recheck, guard and node-status cadence tuning.
+	// Zero/nil retains the shipped backward-compatible default.
+	ScanIntervalSeconds               int            `json:"scan_interval_seconds,omitempty"`
+	ScanIntervalByChain               map[string]int `json:"scan_interval_by_chain"`
+	ObserveHeadEnabled                *bool          `json:"observe_head_enabled,omitempty"`
+	ObserveHeadIntervalSeconds        int            `json:"observe_head_interval_seconds,omitempty"`
+	RecentReplayIntervalSeconds       int            `json:"recent_replay_interval_seconds,omitempty"`
+	RecentReplayWindow                int            `json:"recent_replay_window,omitempty"`
+	RecentReplayBatchBlocks           int            `json:"recent_replay_batch_blocks,omitempty"`
+	GetLogsAddressBatchSize           int            `json:"get_logs_address_batch_size,omitempty"`
+	CreditedRecheckIntervalSeconds    int            `json:"credited_recheck_interval_seconds,omitempty"`
+	ProvisionalRecheckIntervalSeconds int            `json:"provisional_recheck_interval_seconds,omitempty"`
+	CreditedRecheckWindowMinutes      int            `json:"credited_recheck_window_minutes,omitempty"`
+	IdleGuardIntervalSeconds          int            `json:"idle_guard_interval_seconds,omitempty"`
+	ChainProofTTLSeconds              int            `json:"chain_proof_ttl_seconds,omitempty"`
+	NodeStatusTickSeconds             int            `json:"node_status_tick_seconds,omitempty"`
+	NodeStatusCacheTTLSeconds         int            `json:"node_status_cache_ttl_seconds,omitempty"`
 
 	// Crediting.
 	CreditMinAmount  float64 `json:"credit_min_amount"`
@@ -249,7 +309,22 @@ func DefaultCryptoConfig() CryptoConfig {
 			ChainBSC: 2000, ChainEthereum: 2000, ChainPolygon: 2000, ChainPlasma: 2000,
 			ChainArbitrum: 2000, ChainBase: 2000, ChainXLayer: 100,
 		},
-		ScanConcurrency: map[string]int{},
+		ScanConcurrency:                   map[string]int{},
+		ScanIntervalSeconds:               DefaultScanIntervalSeconds,
+		ScanIntervalByChain:               map[string]int{},
+		ObserveHeadEnabled:                boolPtr(true),
+		ObserveHeadIntervalSeconds:        DefaultObserveHeadIntervalSeconds,
+		RecentReplayIntervalSeconds:       DefaultRecentReplayIntervalSeconds,
+		RecentReplayWindow:                DefaultRecentReplayWindow,
+		RecentReplayBatchBlocks:           DefaultRecentReplayBatchBlocks,
+		GetLogsAddressBatchSize:           DefaultGetLogsAddressBatchSize,
+		CreditedRecheckIntervalSeconds:    DefaultCreditedRecheckIntervalSec,
+		ProvisionalRecheckIntervalSeconds: DefaultProvisionalRecheckIntervalSec,
+		CreditedRecheckWindowMinutes:      DefaultCreditedRecheckWindowMinutes,
+		IdleGuardIntervalSeconds:          DefaultIdleGuardIntervalSeconds,
+		ChainProofTTLSeconds:              DefaultChainProofTTLSeconds,
+		NodeStatusTickSeconds:             DefaultNodeStatusTickSeconds,
+		NodeStatusCacheTTLSeconds:         DefaultNodeStatusCacheTTLSeconds,
 		// 0.001 keeps probe deposits creditable; 10000 caps one transfer so a
 		// fat-fingered amount cannot mint an absurd balance in one go.
 		CreditMinAmount: 0.001,
@@ -288,6 +363,43 @@ func (cfg CryptoConfig) InstantCreditOn() bool {
 // pre-top-ups. A nil pointer (pre-feature stored config) reads as ON.
 func (cfg CryptoConfig) AutoGasOnDepositOn() bool {
 	return cfg.AutoGasOnDeposit == nil || *cfg.AutoGasOnDeposit
+}
+
+// ObserveHeadOn reports whether unconfirmed head observation is enabled.
+// A nil pointer (pre-feature stored config) reads as ON.
+func (cfg CryptoConfig) ObserveHeadOn() bool {
+	return cfg.ObserveHeadEnabled == nil || *cfg.ObserveHeadEnabled
+}
+
+// EffectiveScanIntervalSeconds returns the periodic scan interval for chain,
+// honouring a per-chain override when positive and falling back to the global
+// scan_interval_seconds (or DefaultScanIntervalSeconds).
+func (cfg CryptoConfig) EffectiveScanIntervalSeconds(chain string) int {
+	if v := cfg.ScanIntervalByChain[chain]; v > 0 {
+		return v
+	}
+	if cfg.ScanIntervalSeconds > 0 {
+		return cfg.ScanIntervalSeconds
+	}
+	return DefaultScanIntervalSeconds
+}
+
+// MinWorkerScanInterval returns the base ticker interval needed to satisfy
+// both the global scan interval and every enabled chain's override.
+func (cfg CryptoConfig) MinWorkerScanInterval() time.Duration {
+	best := cfg.ScanIntervalSeconds
+	if best <= 0 {
+		best = DefaultScanIntervalSeconds
+	}
+	for _, chain := range cfg.Chains {
+		if !IsEVMChain(chain) {
+			continue
+		}
+		if sec := cfg.EffectiveScanIntervalSeconds(chain); sec > 0 && sec < best {
+			best = sec
+		}
+	}
+	return time.Duration(best) * time.Second
 }
 
 // EffectiveSweepConcurrency returns the bounded per-chain worker pool size
@@ -389,6 +501,63 @@ func normalizeNativeScan(cfg *CryptoConfig, def CryptoConfig) error {
 		urls[key] = strings.TrimSuffix(root, "/")
 	}
 	cfg.ExplorerAPIURL = urls
+	return nil
+}
+
+func validateBoundedInt(name string, value *int, defVal, low, high int) error {
+	if *value == 0 {
+		*value = defVal
+		return nil
+	}
+	if *value < low || *value > high {
+		return fmt.Errorf("crypto config: %s must be between %d and %d", name, low, high)
+	}
+	return nil
+}
+
+func normalizeScanTuning(cfg *CryptoConfig, def CryptoConfig) error {
+	checks := []struct {
+		name      string
+		target    *int
+		defVal    int
+		low, high int
+	}{
+		{"scan_interval_seconds", &cfg.ScanIntervalSeconds, def.ScanIntervalSeconds, minScanIntervalSeconds, maxScanIntervalSeconds},
+		{"observe_head_interval_seconds", &cfg.ObserveHeadIntervalSeconds, def.ObserveHeadIntervalSeconds, minObserveHeadIntervalSeconds, maxObserveHeadIntervalSeconds},
+		{"recent_replay_interval_seconds", &cfg.RecentReplayIntervalSeconds, def.RecentReplayIntervalSeconds, minRecentReplayIntervalSeconds, maxRecentReplayIntervalSeconds},
+		{"recent_replay_window", &cfg.RecentReplayWindow, def.RecentReplayWindow, minRecentReplayWindow, maxRecentReplayWindow},
+		{"recent_replay_batch_blocks", &cfg.RecentReplayBatchBlocks, def.RecentReplayBatchBlocks, minRecentReplayBatchBlocks, maxRecentReplayBatchBlocks},
+		{"get_logs_address_batch_size", &cfg.GetLogsAddressBatchSize, def.GetLogsAddressBatchSize, minGetLogsAddressBatchSize, maxGetLogsAddressBatchSize},
+		{"credited_recheck_interval_seconds", &cfg.CreditedRecheckIntervalSeconds, def.CreditedRecheckIntervalSeconds, minCreditedRecheckIntervalSec, maxCreditedRecheckIntervalSec},
+		{"provisional_recheck_interval_seconds", &cfg.ProvisionalRecheckIntervalSeconds, def.ProvisionalRecheckIntervalSeconds, minProvisionalRecheckIntervalSec, maxProvisionalRecheckIntervalSec},
+		{"credited_recheck_window_minutes", &cfg.CreditedRecheckWindowMinutes, def.CreditedRecheckWindowMinutes, minCreditedRecheckWindowMinutes, maxCreditedRecheckWindowMinutes},
+		{"idle_guard_interval_seconds", &cfg.IdleGuardIntervalSeconds, def.IdleGuardIntervalSeconds, minIdleGuardIntervalSeconds, maxIdleGuardIntervalSeconds},
+		{"chain_proof_ttl_seconds", &cfg.ChainProofTTLSeconds, def.ChainProofTTLSeconds, minChainProofTTLSeconds, maxChainProofTTLSeconds},
+		{"node_status_tick_seconds", &cfg.NodeStatusTickSeconds, def.NodeStatusTickSeconds, minNodeStatusTickSeconds, maxNodeStatusTickSeconds},
+		{"node_status_cache_ttl_seconds", &cfg.NodeStatusCacheTTLSeconds, def.NodeStatusCacheTTLSeconds, minNodeStatusCacheTTLSeconds, maxNodeStatusCacheTTLSeconds},
+	}
+	for _, check := range checks {
+		if err := validateBoundedInt(check.name, check.target, check.defVal, check.low, check.high); err != nil {
+			return err
+		}
+	}
+	if cfg.ObserveHeadEnabled == nil {
+		cfg.ObserveHeadEnabled = boolPtr(true)
+	} else {
+		cfg.ObserveHeadEnabled = boolPtr(*cfg.ObserveHeadEnabled)
+	}
+	byChain := make(map[string]int, len(cfg.ScanIntervalByChain))
+	for chain, sec := range cfg.ScanIntervalByChain {
+		key := strings.ToLower(strings.TrimSpace(chain))
+		if !IsEVMChain(key) {
+			return fmt.Errorf("crypto config: scan_interval_by_chain has unsupported chain %q", chain)
+		}
+		if sec < 0 || sec > maxScanIntervalSeconds {
+			return fmt.Errorf("crypto config: scan_interval_by_chain for chain %q must be between 0 and %d", key, maxScanIntervalSeconds)
+		}
+		byChain[key] = sec
+	}
+	cfg.ScanIntervalByChain = byChain
 	return nil
 }
 
@@ -510,6 +679,7 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	cfg.Confirmations = maps.Clone(cfg.Confirmations)
 	cfg.ScanRange = maps.Clone(cfg.ScanRange)
 	cfg.ScanConcurrency = maps.Clone(cfg.ScanConcurrency)
+	cfg.ScanIntervalByChain = maps.Clone(cfg.ScanIntervalByChain)
 	cfg.SweepMinPerAddress = maps.Clone(cfg.SweepMinPerAddress)
 	cfg.GasTopUp = maps.Clone(cfg.GasTopUp)
 	def := DefaultCryptoConfig()
@@ -531,6 +701,9 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 		return cfg, err
 	}
 	if err := normalizeNativeScan(&cfg, def); err != nil {
+		return cfg, err
+	}
+	if err := normalizeScanTuning(&cfg, def); err != nil {
 		return cfg, err
 	}
 	seen := make(map[string]bool, len(cfg.Chains))
@@ -804,34 +977,49 @@ func SaveConfig(ctx context.Context, store SettingStore, cfg CryptoConfig) error
 // sent" (keep the stored value) from "sent as empty" (clear it), so a client
 // that omits keys can never zero the configuration by accident.
 type CryptoConfigPatch struct {
-	Enabled                *bool                         `json:"enabled"`
-	Chains                 *[]string                     `json:"chains"`
-	RPC                    *map[string]string            `json:"rpc"`
-	RPCLimits              *map[string]RPCEndpointLimits `json:"rpc_limits"`
-	RPCThrottleMs          *int                          `json:"rpc_throttle_ms"`
-	RPCRatePerSec          *int                          `json:"rpc_rate_per_sec"`
-	SweepGlobalThreshold   *float64                      `json:"sweep_global_threshold"`
-	SweepMinPerAddress     *map[string]float64           `json:"sweep_min_per_address"`
-	GasTopUp               *map[string]float64           `json:"gas_topup"`
-	HotWalletEVM           *string                       `json:"hot_wallet_evm"`
-	HotWalletSolana        *string                       `json:"hot_wallet_solana"`
-	Confirmations          *map[string]int               `json:"confirmations"`
-	InstantCreditEnabled   *bool                         `json:"instant_credit_enabled"`
-	InstantCreditMinAmount *float64                      `json:"instant_credit_min_amount"`
-	ScanRange              *map[string]int               `json:"scan_range"`
-	ScanConcurrency        *map[string]int               `json:"scan_concurrency"`
-	CreditMinAmount        *float64                      `json:"credit_min_amount"`
-	CreditMaxAmount        *float64                      `json:"credit_max_amount"`
-	CreditMultiplier       *float64                      `json:"credit_multiplier"`
-	NativePriceURL         *string                       `json:"native_price_url"`
-	HotIndex               *uint32                       `json:"hot_index"`
-	SweepAuto              *bool                         `json:"sweep_auto"`
-	AutoGasOnDeposit       *bool                         `json:"auto_gas_on_deposit"`
-	SweepConcurrency       *int                          `json:"sweep_concurrency"`
-	NativeScan             *string                       `json:"native_scan"`
-	NativePollSeconds      *int                          `json:"native_poll_seconds"`
-	ExplorerAPIKey         *string                       `json:"explorer_api_key"`
-	ExplorerAPIURL         *map[string]string            `json:"explorer_api_url"`
+	Enabled                           *bool                         `json:"enabled"`
+	Chains                            *[]string                     `json:"chains"`
+	RPC                               *map[string]string            `json:"rpc"`
+	RPCLimits                         *map[string]RPCEndpointLimits `json:"rpc_limits"`
+	RPCThrottleMs                     *int                          `json:"rpc_throttle_ms"`
+	RPCRatePerSec                     *int                          `json:"rpc_rate_per_sec"`
+	SweepGlobalThreshold              *float64                      `json:"sweep_global_threshold"`
+	SweepMinPerAddress                *map[string]float64           `json:"sweep_min_per_address"`
+	GasTopUp                          *map[string]float64           `json:"gas_topup"`
+	HotWalletEVM                      *string                       `json:"hot_wallet_evm"`
+	HotWalletSolana                   *string                       `json:"hot_wallet_solana"`
+	Confirmations                     *map[string]int               `json:"confirmations"`
+	InstantCreditEnabled              *bool                         `json:"instant_credit_enabled"`
+	InstantCreditMinAmount            *float64                      `json:"instant_credit_min_amount"`
+	ScanRange                         *map[string]int               `json:"scan_range"`
+	ScanConcurrency                   *map[string]int               `json:"scan_concurrency"`
+	ScanIntervalSeconds               *int                          `json:"scan_interval_seconds"`
+	ScanIntervalByChain               *map[string]int               `json:"scan_interval_by_chain"`
+	ObserveHeadEnabled                *bool                         `json:"observe_head_enabled"`
+	ObserveHeadIntervalSeconds        *int                          `json:"observe_head_interval_seconds"`
+	RecentReplayIntervalSeconds       *int                          `json:"recent_replay_interval_seconds"`
+	RecentReplayWindow                *int                          `json:"recent_replay_window"`
+	RecentReplayBatchBlocks           *int                          `json:"recent_replay_batch_blocks"`
+	GetLogsAddressBatchSize           *int                          `json:"get_logs_address_batch_size"`
+	CreditedRecheckIntervalSeconds    *int                          `json:"credited_recheck_interval_seconds"`
+	ProvisionalRecheckIntervalSeconds *int                          `json:"provisional_recheck_interval_seconds"`
+	CreditedRecheckWindowMinutes      *int                          `json:"credited_recheck_window_minutes"`
+	IdleGuardIntervalSeconds          *int                          `json:"idle_guard_interval_seconds"`
+	ChainProofTTLSeconds              *int                          `json:"chain_proof_ttl_seconds"`
+	NodeStatusTickSeconds             *int                          `json:"node_status_tick_seconds"`
+	NodeStatusCacheTTLSeconds         *int                          `json:"node_status_cache_ttl_seconds"`
+	CreditMinAmount                   *float64                      `json:"credit_min_amount"`
+	CreditMaxAmount                   *float64                      `json:"credit_max_amount"`
+	CreditMultiplier                  *float64                      `json:"credit_multiplier"`
+	NativePriceURL                    *string                       `json:"native_price_url"`
+	HotIndex                          *uint32                       `json:"hot_index"`
+	SweepAuto                         *bool                         `json:"sweep_auto"`
+	AutoGasOnDeposit                  *bool                         `json:"auto_gas_on_deposit"`
+	SweepConcurrency                  *int                          `json:"sweep_concurrency"`
+	NativeScan                        *string                       `json:"native_scan"`
+	NativePollSeconds                 *int                          `json:"native_poll_seconds"`
+	ExplorerAPIKey                    *string                       `json:"explorer_api_key"`
+	ExplorerAPIURL                    *map[string]string            `json:"explorer_api_url"`
 	// Notify replaces the whole notification channel set when present. The
 	// webhook URL is a bearer secret (it embeds the Bark device key), so the
 	// public config view returns it blank; the console must send only changed
@@ -892,6 +1080,51 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.ScanConcurrency != nil {
 		out.ScanConcurrency = *p.ScanConcurrency
+	}
+	if p.ScanIntervalSeconds != nil {
+		out.ScanIntervalSeconds = *p.ScanIntervalSeconds
+	}
+	if p.ScanIntervalByChain != nil {
+		out.ScanIntervalByChain = maps.Clone(*p.ScanIntervalByChain)
+	}
+	if p.ObserveHeadEnabled != nil {
+		out.ObserveHeadEnabled = boolPtr(*p.ObserveHeadEnabled)
+	}
+	if p.ObserveHeadIntervalSeconds != nil {
+		out.ObserveHeadIntervalSeconds = *p.ObserveHeadIntervalSeconds
+	}
+	if p.RecentReplayIntervalSeconds != nil {
+		out.RecentReplayIntervalSeconds = *p.RecentReplayIntervalSeconds
+	}
+	if p.RecentReplayWindow != nil {
+		out.RecentReplayWindow = *p.RecentReplayWindow
+	}
+	if p.RecentReplayBatchBlocks != nil {
+		out.RecentReplayBatchBlocks = *p.RecentReplayBatchBlocks
+	}
+	if p.GetLogsAddressBatchSize != nil {
+		out.GetLogsAddressBatchSize = *p.GetLogsAddressBatchSize
+	}
+	if p.CreditedRecheckIntervalSeconds != nil {
+		out.CreditedRecheckIntervalSeconds = *p.CreditedRecheckIntervalSeconds
+	}
+	if p.ProvisionalRecheckIntervalSeconds != nil {
+		out.ProvisionalRecheckIntervalSeconds = *p.ProvisionalRecheckIntervalSeconds
+	}
+	if p.CreditedRecheckWindowMinutes != nil {
+		out.CreditedRecheckWindowMinutes = *p.CreditedRecheckWindowMinutes
+	}
+	if p.IdleGuardIntervalSeconds != nil {
+		out.IdleGuardIntervalSeconds = *p.IdleGuardIntervalSeconds
+	}
+	if p.ChainProofTTLSeconds != nil {
+		out.ChainProofTTLSeconds = *p.ChainProofTTLSeconds
+	}
+	if p.NodeStatusTickSeconds != nil {
+		out.NodeStatusTickSeconds = *p.NodeStatusTickSeconds
+	}
+	if p.NodeStatusCacheTTLSeconds != nil {
+		out.NodeStatusCacheTTLSeconds = *p.NodeStatusCacheTTLSeconds
 	}
 	if p.CreditMinAmount != nil {
 		out.CreditMinAmount = *p.CreditMinAmount

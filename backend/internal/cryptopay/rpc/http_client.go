@@ -73,6 +73,8 @@ type callHint struct {
 	// the default (limiterMaxWait). Pool sets a short one while another endpoint is
 	// left to try, so a busy endpoint is skipped instead of waited for.
 	maxWait time.Duration
+	// method is the JSON-RPC method name, used for method-level traffic accounting.
+	method string
 }
 
 type callHintKey struct{}
@@ -215,7 +217,7 @@ func (t *publicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if err := endpoint.acquire(ctx, hint.maxWait); err != nil {
 			return nil, err
 		}
-		endpoint.sent(hint.staleRetry)
+		endpoint.sentMethod(hint.staleRetry, hint.method)
 	}
 	base := t.pooled
 	if hint.fresh {

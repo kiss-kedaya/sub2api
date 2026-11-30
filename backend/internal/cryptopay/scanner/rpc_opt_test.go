@@ -1,0 +1,970 @@
+package scanner
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	_ "modernc.org/sqlite"
+)
+
+func TestHeadChangeGatingSkipsDuplicateObserveAndSecurityWindow(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.logs = []evmLog{}
+	fixture.head = "0x6e" // 110
+
+	w, mock, _ := workerFixture(t, fixture)
+	w.liveProgress = true
+	w.recentReplay = false
+	w.interval = 5 * time.Second
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+
+	var secRanges [][2]uint64
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, from, to uint64) error {
+		secRanges = append(secRanges, [2]uint64{from, to})
+		return nil
+	})
+
+	runPass := func(cursor uint64) {
+		t.Helper()
+		w.replayMu.Lock()
+		w.coverage = make(map[string]*chainCoverage)
+		w.replayMu.Unlock()
+		mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+			WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(cursor))
+		if err := w.scanChain(t.Context(), w.chains[0]); err != nil {
+			t.Fatalf("scanChain failed: %v", err)
+		}
+	}
+
+	// Pass 1 (T0, head=110): runs full head security window [1,110] and observeHead [106,110].
+	runPass(105)
+	if len(secRanges) != 1 || secRanges[0] != [2]uint64{1, 110} {
+		t.Fatalf("pass 1 security ranges = %v, want [[1 110]]", secRanges)
+	}
+	logsAfterPass1 := fixture.callCount("eth_getLogs")
+	if logsAfterPass1 != 1 {
+		t.Fatalf("pass 1 eth_getLogs = %d, want 1", logsAfterPass1)
+	}
+
+	// Pass 2 (T0+5s, head=110 unchanged): skips both head security window and observeHead,
+	// while carrying forward securityCovered for pending credit checks.
+	now = now.Add(5 * time.Second)
+	runPass(105)
+	if len(secRanges) != 1 {
+		t.Fatalf("head-unchanged pass re-ran securityRange: %v", secRanges)
+	}
+	if got := fixture.callCount("eth_getLogs"); got != logsAfterPass1 {
+		t.Fatalf("head-unchanged pass issued %d extra eth_getLogs calls (want 0)", got-logsAfterPass1)
+	}
+	if !w.securityCovered("bsc", 110) {
+		t.Fatal("head-unchanged pass did not carry forward securityCovered(110)")
+	}
+
+	// Pass 3 (T0+10s, head=112): head advanced by 2 blocks -> incremental security scan [111,112]
+	// and observeHead runs for 112.
+	now = now.Add(5 * time.Second)
+	fixture.mu.Lock()
+	fixture.head = "0x70" // 112
+	fixture.mu.Unlock()
+	runPass(107) // cursor already at confirmed=107 so only head security + observeHead run
+	if len(secRanges) != 2 || secRanges[1] != [2]uint64{111, 112} {
+		t.Fatalf("head-advance pass security ranges = %v, want incremental [111 112]", secRanges)
+	}
+	if !w.securityCovered("bsc", 110) || !w.securityCovered("bsc", 112) {
+		t.Fatal("head-advance pass did not cover both carried and newly scanned blocks")
+	}
+	logsAfterPass3 := fixture.callCount("eth_getLogs")
+	if logsAfterPass3 != logsAfterPass1+1 {
+		t.Fatalf("head-advance pass eth_getLogs = %d, want %d", logsAfterPass3, logsAfterPass1+1)
+	}
+
+	// Seed native cache to prove head regression invalidates it.
+	w.nativeBlockCache().put("bsc", cachedNativeBlock{
+		number: 112, hash: "0x" + strings.Repeat("aa", 32), fetchedAt: now,
+	})
+
+	// Pass 4 (T0+15s, head=109 regressed): forces full security window [1,109],
+	// runs observeHead, and invalidates nativeBlockCache for "bsc".
+	now = now.Add(5 * time.Second)
+	fixture.mu.Lock()
+	fixture.head = "0x6d" // 109
+	fixture.mu.Unlock()
+	runPass(104)
+	if len(secRanges) != 3 || secRanges[2] != [2]uint64{1, 109} {
+		t.Fatalf("head-regression pass security ranges = %v, want full [1 109]", secRanges)
+	}
+	if _, ok := w.nativeBlockCache().get("bsc", 112); ok {
+		t.Fatal("head regression did not invalidate nativeBlockCache")
+	}
+	logsAfterPass4 := fixture.callCount("eth_getLogs")
+	if logsAfterPass4 != logsAfterPass3+1 {
+		t.Fatalf("head-regression pass did not run observeHead: logs=%d", logsAfterPass4)
+	}
+
+	// Pass 5 (T0+50s, head=109 unchanged, past defaultHeadRefreshInterval 30s):
+	// forced refresh re-scans full head security window and re-observes head.
+	now = now.Add(35 * time.Second)
+	runPass(104)
+	if len(secRanges) != 4 || secRanges[3] != [2]uint64{1, 109} {
+		t.Fatalf("forced-refresh pass security ranges = %v, want full [1 109]", secRanges)
+	}
+	if got := fixture.callCount("eth_getLogs"); got != logsAfterPass4+1 {
+		t.Fatalf("forced-refresh pass did not re-observe head: logs=%d", got)
+	}
+}
+
+func TestObserveHeadDisableAndIntervalControls(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.logs = []evmLog{}
+	fixture.head = "0x6e" // 110
+
+	w, mock, _ := workerFixture(t, fixture)
+	w.liveProgress = true
+	w.recentReplay = false
+	w.interval = 5 * time.Second
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+
+	// Disabled observeHead never calls eth_getLogs even as head advances.
+	disabled := w.chains[0]
+	disabled.DisableObserveHead = true
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	if err := w.scanChain(t.Context(), disabled); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixture.callCount("eth_getLogs"); got != 0 {
+		t.Fatalf("DisableObserveHead=true still issued %d eth_getLogs", got)
+	}
+
+	// ObserveHeadInterval=20s throttles head advances until 20s elapse,
+	// but head regression still observes immediately for reorg safety.
+	throttled := w.chains[0]
+	throttled.ObserveHeadInterval = 20 * time.Second
+	run := func(headHex string, cursor uint64) {
+		t.Helper()
+		fixture.mu.Lock()
+		fixture.head = headHex
+		fixture.mu.Unlock()
+		mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+			WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(cursor))
+		if err := w.scanChain(t.Context(), throttled); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run("0x6e", 105) // T0: first run observes
+	if got := fixture.callCount("eth_getLogs"); got != 1 {
+		t.Fatalf("initial observe expected 1 getLogs, got %d", got)
+	}
+	now = now.Add(5 * time.Second)
+	run("0x70", 107) // T0+5s, head advanced to 112: throttled by 20s interval
+	if got := fixture.callCount("eth_getLogs"); got != 1 {
+		t.Fatalf("throttled observe expected 1 getLogs, got %d", got)
+	}
+	now = now.Add(15 * time.Second)
+	run("0x73", 110) // T0+20s, head=115: due -> observes
+	if got := fixture.callCount("eth_getLogs"); got != 2 {
+		t.Fatalf("due observe expected 2 getLogs, got %d", got)
+	}
+	now = now.Add(5 * time.Second)
+	run("0x6f", 106) // T0+25s, head regressed 115->111: immediate observe for reorg safety
+	if got := fixture.callCount("eth_getLogs"); got != 3 {
+		t.Fatalf("regressed observe expected 3 getLogs, got %d", got)
+	}
+}
+
+func TestPerChainScanIntervalGatingInPeriodicPasses(t *testing.T) {
+	bscFix := newRPCFixture(testTransfer())
+	bscFix.logs = []evmLog{}
+	bscFix.head = "0x6e" // 110
+	bscFix.chainID = "0x38"
+
+	ethTr := testTransfer()
+	ethTr.Chain = "ethereum"
+	ethFix := newRPCFixture(ethTr)
+	ethFix.logs = []evmLog{}
+	ethFix.head = "0x6e" // 110
+	ethFix.chainID = "0x1"
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+	})
+	db.SetMaxOpenConns(2)
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	w := NewWorker(
+		db,
+		map[string]*rpc.Pool{"bsc": bscFix.pool(t), "ethereum": ethFix.pool(t)},
+		[]ChainConfig{
+			{Chain: "bsc", Tokens: []string{ethTr.Token}, Confirmations: 5, Decimals: map[string]int{ethTr.Token: 6}, ScanInterval: 5 * time.Second},
+			{Chain: "ethereum", Tokens: []string{ethTr.Token}, Confirmations: 5, Decimals: map[string]int{ethTr.Token: 6}, ScanInterval: 30 * time.Second},
+		},
+		NewCursorStore(db),
+		&recordingHandler{},
+		func(context.Context, string) ([]string, error) { return []string{ethTr.To}, nil },
+		5*time.Second,
+		2000,
+	)
+	w.recentReplay = false
+	w.liveProgress = false
+	w.clock = func() time.Time { return now }
+
+	expectPassSQL := func(chains ...string) {
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		for _, ch := range chains {
+			mock.ExpectQuery(`SELECT last_block`).WithArgs(ch).
+				WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+		}
+		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	}
+
+	periodicCtx := context.WithValue(t.Context(), periodicPassKey{}, true)
+
+	// Pass 1 (T0): both bsc and ethereum are due.
+	expectPassSQL("bsc", "ethereum")
+	if err := w.RunOnce(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	if bscFix.callCount("eth_blockNumber") != 1 || ethFix.callCount("eth_blockNumber") != 1 {
+		t.Fatalf("pass 1 heads: bsc=%d eth=%d, want 1,1", bscFix.callCount("eth_blockNumber"), ethFix.callCount("eth_blockNumber"))
+	}
+
+	// Pass 2 (T0+5s, periodic): bsc runs, ethereum (30s) is skipped completely.
+	now = now.Add(5 * time.Second)
+	expectPassSQL("bsc")
+	if err := w.RunOnce(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	if bscFix.callCount("eth_blockNumber") != 2 || ethFix.callCount("eth_blockNumber") != 1 {
+		t.Fatalf("pass 2 heads: bsc=%d eth=%d, want 2,1", bscFix.callCount("eth_blockNumber"), ethFix.callCount("eth_blockNumber"))
+	}
+
+	// Manual pass at T0+6s (no periodicPassKey): ignores per-chain periodic interval and scans both.
+	now = now.Add(1 * time.Second)
+	expectPassSQL("bsc", "ethereum")
+	if err := w.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if bscFix.callCount("eth_blockNumber") != 3 || ethFix.callCount("eth_blockNumber") != 2 {
+		t.Fatalf("manual pass heads: bsc=%d eth=%d, want 3,2", bscFix.callCount("eth_blockNumber"), ethFix.callCount("eth_blockNumber"))
+	}
+
+	// Pass 3 (T0+30s, periodic): ethereum is due again (30s since T0).
+	now = now.Add(24 * time.Second)
+	expectPassSQL("bsc", "ethereum")
+	if err := w.RunOnce(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	if ethFix.callCount("eth_blockNumber") != 3 {
+		t.Fatalf("pass 3 eth heads=%d, want 3", ethFix.callCount("eth_blockNumber"))
+	}
+}
+
+func TestNativeBlockCacheReducesRPCsAndInvalidatesOnTTLAndReorg(t *testing.T) {
+	hashOf := func(tag string, n uint64) string {
+		return fmt.Sprintf("0x%064x", new(big.Int).SetBytes([]byte(fmt.Sprintf("%s-%d", tag, n))))
+	}
+	type mockBlock struct {
+		hash       string
+		parentHash string
+		txs        []map[string]any
+	}
+	var mu sync.Mutex
+	blocks := make(map[uint64]mockBlock)
+	var blockCalls atomic.Int64
+
+	recipient1 := "0x1111111111111111111111111111111111111111"
+	recipient2 := "0x2222222222222222222222222222222222222222"
+	sender := "0x3333333333333333333333333333333333333333"
+	txOld164 := "0x" + strings.Repeat("a1", 32)
+	txNew164 := "0x" + strings.Repeat("b2", 32)
+	txRecip2 := "0x" + strings.Repeat("c3", 32)
+
+	for n := uint64(100); n <= 164; n++ {
+		var txs []map[string]any
+		if n == 105 {
+			txs = append(txs, nativeTxEntry(txRecip2, sender, recipient2, false, big.NewInt(700)))
+		}
+		if n == 164 {
+			txs = append(txs, nativeTxEntry(txOld164, sender, recipient1, false, big.NewInt(500)))
+		}
+		blocks[n] = mockBlock{
+			hash:       hashOf("canon-a", n),
+			parentHash: hashOf("canon-a", n-1),
+			txs:        txs,
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.Method != "eth_getBlockByNumber" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var tag string
+		_ = json.Unmarshal(req.Params[0], &tag)
+		num, err := hexQuantity(tag)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		blockCalls.Add(1)
+		mu.Lock()
+		blk, ok := blocks[num]
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !ok {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":null}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"result": map[string]any{
+				"number":       fmt.Sprintf("0x%x", num),
+				"hash":         blk.hash,
+				"parentHash":   blk.parentHash,
+				"transactions": blk.txs,
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	cache := newNativeBlockCache(30*time.Second, 512, func() time.Time { return now })
+	pool := rpc.NewPoolWithHTTPClient(server.URL, server.Client())
+	sc := NewEVMScanner(pool).withNativeCache(cache)
+
+	// Scan 1: 64-block window [100, 163] populates cache -> 64 RPCs.
+	transfers, err := sc.ScanNativeRange(t.Context(), "ethereum", 100, 163, []string{recipient1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transfers) != 0 {
+		t.Fatalf("unexpected transfers in scan 1: %v", transfers)
+	}
+	if got := blockCalls.Load(); got != 64 {
+		t.Fatalf("scan 1 block calls = %d, want 64", got)
+	}
+
+	// Scan 2 (T0+5s): window slides by 1 block [101, 164] AND recipient2 is newly added.
+	// Only block 164 is fetched from RPC (1 call vs 64 = 98.4% reduction), yet block 105's
+	// cached transactions still match the newly added recipient2!
+	now = now.Add(5 * time.Second)
+	blockCalls.Store(0)
+	transfers, err = sc.ScanNativeRange(t.Context(), "ethereum", 101, 164, []string{recipient1, recipient2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := blockCalls.Load(); got != 1 {
+		t.Fatalf("sliding-window scan 2 issued %d block RPCs, want 1 (98.4%% reduction)", got)
+	}
+	if len(transfers) != 2 || transfers[0].TxHash != txRecip2 || transfers[1].TxHash != txOld164 {
+		t.Fatalf("scan 2 transfers = %+v, want [txRecip2, txOld164]", transfers)
+	}
+
+	// Reorg: replace block 164 and append block 165 whose parentHash points to the new 164.
+	mu.Lock()
+	blocks[164] = mockBlock{
+		hash:       hashOf("canon-b", 164),
+		parentHash: hashOf("canon-a", 163),
+		txs:        []map[string]any{nativeTxEntry(txNew164, sender, recipient1, false, big.NewInt(900))},
+	}
+	blocks[165] = mockBlock{
+		hash:       hashOf("canon-b", 165),
+		parentHash: hashOf("canon-b", 164),
+		txs:        nil,
+	}
+	mu.Unlock()
+
+	now = now.Add(5 * time.Second)
+	blockCalls.Store(0)
+	transfers, err = sc.ScanNativeRange(t.Context(), "ethereum", 163, 165, []string{recipient1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transfers) != 1 || transfers[0].TxHash != txNew164 || transfers[0].BlockHash != hashOf("canon-b", 164) {
+		t.Fatalf("reorg did not re-fetch replaced block 164: got %+v", transfers)
+	}
+	if blockCalls.Load() < 3 {
+		t.Fatalf("reorg should have re-fetched cached predecessors, got only %d RPCs", blockCalls.Load())
+	}
+
+	// Forward-link reorg check: putting block N whose hash != cached (N+1).parentHash evicts chain.
+	fwdCache := newNativeBlockCache(30*time.Second, 16, func() time.Time { return now })
+	fwdCache.put("ethereum", cachedNativeBlock{number: 201, hash: hashOf("x", 201), parentHash: hashOf("old", 200), fetchedAt: now})
+	if !fwdCache.put("ethereum", cachedNativeBlock{number: 200, hash: hashOf("new", 200), parentHash: hashOf("old", 199), fetchedAt: now}) {
+		t.Fatal("forward-link parentHash mismatch did not signal reorg")
+	}
+	if _, ok := fwdCache.get("ethereum", 201); ok {
+		t.Fatal("forward-link reorg did not evict stale successor 201")
+	}
+
+	// TTL expiry re-fetches blocks after 30s.
+	now = now.Add(31 * time.Second)
+	blockCalls.Store(0)
+	if _, err := sc.ScanNativeRange(t.Context(), "ethereum", 164, 165, []string{recipient1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := blockCalls.Load(); got != 2 {
+		t.Fatalf("post-TTL scan expected 2 RPCs, got %d", got)
+	}
+
+	// Bounded capacity evicts the oldest entry.
+	bounded := newNativeBlockCache(30*time.Second, 3, func() time.Time { return now })
+	for i := uint64(1); i <= 4; i++ {
+		now = now.Add(time.Second)
+		bounded.put("bsc", cachedNativeBlock{number: i, hash: hashOf("b", i), parentHash: hashOf("b", i-1), fetchedAt: now})
+	}
+	if _, ok := bounded.get("bsc", 1); ok {
+		t.Fatal("bounded cache did not evict oldest entry")
+	}
+	if _, ok := bounded.get("bsc", 4); !ok {
+		t.Fatal("bounded cache lost newest entry")
+	}
+}
+
+func TestRecentReplayConfigWindowBatchIntervalAndSecuritySkip(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.logs = []evmLog{}
+	fixture.head = "0xbc2" // 3010 (confirmed=3005)
+
+	w, mock, _ := workerFixture(t, fixture)
+	w.recentReplay = true
+	w.liveProgress = false
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+	w.SetRecentReplayConfig(60*time.Second, 2000, 500)
+
+	if got := w.recentReplayBatchSpan(100); got != 100 {
+		t.Fatalf("recentReplayBatchSpan(100) = %d, want clamped 100", got)
+	}
+	if got := w.recentReplayBatchSpan(2000); got != 500 {
+		t.Fatalf("recentReplayBatchSpan(2000) = %d, want 500", got)
+	}
+
+	replaySecurityCalls := 0
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, from, to uint64) error {
+		if to <= 3000 {
+			replaySecurityCalls++
+		}
+		return nil
+	})
+
+	// Pass 1: cursor=3005 (caught up to confirmed=3005), replay window [1006, 3005] (2000 blocks)
+	// finishes in 4 eth_getLogs batches (500 blocks each vs 40 batches with legacy 50-block span),
+	// and skips securityRange because cursor=3005 already covers [1006, 3005].
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(3005))
+	expectReplayLoad(t, mock, nil, time.Time{})
+	expectReplaySave(mock, recentReplayState{Through: 3005, Next: 1006, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectReplaySave(mock, recentReplayState{Through: 3005, Next: 1506, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectReplaySave(mock, recentReplayState{Through: 3005, Next: 2006, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectReplaySave(mock, recentReplayState{Through: 3005, Next: 2506, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectReplaySave(mock, recentReplayState{Through: 3005, Next: 3006, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+
+	if err := w.scanChain(t.Context(), w.chains[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixture.callCount("eth_getLogs"); got != 4 {
+		t.Fatalf("2000-block replay with batch=500 expected 4 eth_getLogs calls (10x reduction vs 40), got %d", got)
+	}
+	if replaySecurityCalls != 0 {
+		t.Fatalf("replay re-ran securityRange %d times on range covered by cursor", replaySecurityCalls)
+	}
+
+	// Pass 2 at T0+30s (< configured 60s interval): replay is skipped (no DB query or RPC).
+	now = now.Add(30 * time.Second)
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(3005))
+	if err := w.scanChain(t.Context(), w.chains[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixture.callCount("eth_getLogs"); got != 4 {
+		t.Fatalf("replay ran before 60s cooldown elapsed: getLogs=%d", got)
+	}
+
+	// Uncovered range: direct replayRecentRange without coverage MUST still call securityRange.
+	w.replayMu.Lock()
+	w.coverage = make(map[string]*chainCoverage)
+	w.replayMu.Unlock()
+	uncoveredSecurity := 0
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, from, to uint64) error {
+		uncoveredSecurity++
+		return nil
+	})
+	expectReplaySave(mock, recentReplayState{Through: 500, Next: 501, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+	state := &recentReplayState{Through: 500, Next: 1, After: -1}
+	if err := w.replayRecentRange(t.Context(), w.chains[0].evmScanner(w.pools["bsc"]), w.pools["bsc"], w.chains[0], state, 2000, []string{tr.To}); err != nil {
+		t.Fatal(err)
+	}
+	if uncoveredSecurity != 1 {
+		t.Fatalf("uncovered replay range expected 1 securityRange call, got %d", uncoveredSecurity)
+	}
+}
+
+func TestRecheckCreditedIntervalsAndBatchHeaderCache(t *testing.T) {
+	// Part A: verify SQLite evaluation of custom credited/provisional intervals & window.
+	var capturedSQL string
+	sqlDB, sqlMock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		capturedSQL = actual
+		return nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	sqlMock.ExpectQuery("capture").WillReturnRows(observationRows())
+	captureWorker := &Worker{db: sqlDB}
+	captureWorker.SetRecheckConfig(60*time.Second, 10*time.Second, 30)
+	if err := captureWorker.recheckCredited(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(capturedSQL, "INTERVAL '30 minutes'") ||
+		!strings.Contains(capturedSQL, "INTERVAL '10 seconds'") ||
+		!strings.Contains(capturedSQL, "INTERVAL '60 seconds'") {
+		t.Fatalf("unexpected recheck SQL:\n%s", capturedSQL)
+	}
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	stamp := func(v time.Time) string { return v.Format("2006-01-02 15:04:05") }
+	sqliteQuery := strings.NewReplacer(
+		"d.amount::text", "CAST(d.amount AS TEXT)",
+		"NOW() - INTERVAL '30 minutes'", fmt.Sprintf("'%s'", stamp(now.Add(-30*time.Minute))),
+		"NOW() -\n\t\t       CASE\n\t\t           WHEN d.provisional OR d.reason LIKE 'reorg_missing_receipt:%' THEN INTERVAL '10 seconds'\n\t\t           ELSE INTERVAL '60 seconds'\n\t\t       END",
+		fmt.Sprintf("CASE WHEN d.provisional OR d.reason LIKE 'reorg_missing_receipt:%%' THEN '%s' ELSE '%s' END",
+			stamp(now.Add(-10*time.Second)), stamp(now.Add(-60*time.Second))),
+	).Replace(capturedSQL)
+
+	sqliteDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqliteDB.Close() })
+	sqliteDB.SetMaxOpenConns(1)
+	for _, stmt := range []string{
+		`CREATE TABLE payment_orders (id INTEGER PRIMARY KEY, completed_at TEXT, created_at TEXT)`,
+		`CREATE TABLE deposit_transactions (
+			id INTEGER PRIMARY KEY, chain TEXT DEFAULT 'bsc', tx_hash TEXT, log_index INTEGER DEFAULT 0,
+			from_address TEXT DEFAULT 'f', to_address TEXT DEFAULT 't', token TEXT DEFAULT 'tok',
+			amount TEXT DEFAULT '1', block_number INTEGER DEFAULT 101, block_hash TEXT DEFAULT 'bh',
+			reason TEXT DEFAULT '', status TEXT DEFAULT 'credited', created_at TEXT, last_attempt_at TEXT,
+			order_id INTEGER, provisional INTEGER NOT NULL DEFAULT 0)`,
+	} {
+		if _, err := sqliteDB.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		txHash      string
+		provisional int
+		reason      string
+		completedAt time.Time
+		lastAttempt *time.Time
+		want        bool
+	}{
+		{"finalized_fresh_30s", 0, "", now.Add(-5 * time.Minute), timePtr(now.Add(-30 * time.Second)), false},
+		{"finalized_due_65s", 0, "", now.Add(-5 * time.Minute), timePtr(now.Add(-65 * time.Second)), true},
+		{"finalized_never_checked", 0, "", now.Add(-5 * time.Minute), nil, true},
+		{"provisional_fresh_5s", 1, "", now.Add(-5 * time.Minute), timePtr(now.Add(-5 * time.Second)), false},
+		{"provisional_due_15s", 1, "", now.Add(-5 * time.Minute), timePtr(now.Add(-15 * time.Second)), true},
+		{"missing_receipt_due_15s", 0, "reorg_missing_receipt:1", now.Add(-2 * time.Hour), timePtr(now.Add(-15 * time.Second)), true},
+		{"expired_40m_window_30m", 0, "", now.Add(-40 * time.Minute), timePtr(now.Add(-2 * time.Minute)), false},
+	}
+	for i, tc := range cases {
+		oid := i + 1
+		if _, err := sqliteDB.ExecContext(t.Context(), `INSERT INTO payment_orders(id, completed_at, created_at) VALUES(?,?,?)`,
+			oid, stamp(tc.completedAt), stamp(tc.completedAt)); err != nil {
+			t.Fatal(err)
+		}
+		var attempt any
+		if tc.lastAttempt != nil {
+			attempt = stamp(*tc.lastAttempt)
+		}
+		if _, err := sqliteDB.ExecContext(t.Context(),
+			`INSERT INTO deposit_transactions(id, tx_hash, reason, status, created_at, last_attempt_at, order_id, provisional) VALUES(?,?,?,'credited',?,?,?,?)`,
+			oid, tc.txHash, tc.reason, stamp(tc.completedAt), attempt, oid, tc.provisional); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := sqliteDB.QueryContext(t.Context(), sqliteQuery)
+	if err != nil {
+		t.Fatalf("sqlite recheck query failed: %v\nSQL:\n%s", err, sqliteQuery)
+	}
+	selected, err := readObservations(rows, "credited")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSet := make(map[string]bool, len(selected))
+	for _, obs := range selected {
+		gotSet[obs.txHash] = true
+	}
+	for _, tc := range cases {
+		if gotSet[tc.txHash] != tc.want {
+			t.Fatalf("case %s: selected=%v, want %v (all=%v)", tc.txHash, gotSet[tc.txHash], tc.want, gotSet)
+		}
+	}
+
+	// Part B: intra-batch header cache deduplicates eth_blockNumber, safe/finalized,
+	// and canonical block header lookups across multiple orders in one reconcile batch.
+	type chainCounters struct {
+		headCalls      atomic.Int64
+		safeCalls      atomic.Int64
+		finalizedCalls atomic.Int64
+		canonicalCalls atomic.Int64
+		receiptCalls   atomic.Int64
+		failFirstSafe  atomic.Bool
+	}
+	token := "0x" + strings.Repeat("11", 20)
+	fromAddr := "0x" + strings.Repeat("22", 20)
+	toAddr := "0x" + strings.Repeat("33", 20)
+	makeChainServer := func(chainIDHex string, blockHashes map[uint64]string, receipts map[string]map[string]any, ctr *chainCounters) *rpc.Pool {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			var result any
+			switch req.Method {
+			case "eth_chainId":
+				result = chainIDHex
+			case "eth_blockNumber":
+				ctr.headCalls.Add(1)
+				result = "0x3e8" // 1000
+			case "eth_getTransactionReceipt":
+				ctr.receiptCalls.Add(1)
+				var txHash string
+				_ = json.Unmarshal(req.Params[0], &txHash)
+				result = receipts[strings.ToLower(txHash)]
+			case "eth_getBlockByNumber":
+				var tag string
+				_ = json.Unmarshal(req.Params[0], &tag)
+				switch tag {
+				case "safe":
+					ctr.safeCalls.Add(1)
+					if ctr.failFirstSafe.CompareAndSwap(true, false) {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"jsonrpc": "2.0", "id": 1,
+							"error": map[string]any{"code": -32000, "message": "temporary safe error"},
+						})
+						return
+					}
+					result = map[string]any{"number": "0x3e8"}
+				case "finalized":
+					ctr.finalizedCalls.Add(1)
+					result = map[string]any{"number": "0x3e8"}
+				default:
+					ctr.canonicalCalls.Add(1)
+					num, _ := hexQuantity(tag)
+					result = map[string]any{"number": tag, "hash": blockHashes[num]}
+				}
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+		}))
+		t.Cleanup(srv.Close)
+		return rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	}
+
+	ethHashes := map[uint64]string{
+		101: "0x" + strings.Repeat("51", 32),
+		102: "0x" + strings.Repeat("52", 32),
+	}
+	bscHashes := map[uint64]string{
+		201: "0x" + strings.Repeat("61", 32),
+	}
+	ethReceipts := map[string]map[string]any{}
+	bscReceipts := map[string]map[string]any{}
+	var observations []depositObservation
+
+	reconcileDB, reconcileMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reconcileDB.Close() })
+	t.Cleanup(func() {
+		if err := reconcileMock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	// 10 provisional ethereum observations (6 in block 101, 4 in block 102)
+	for i := 0; i < 10; i++ {
+		blk := uint64(101)
+		if i >= 6 {
+			blk = 102
+		}
+		txHash := fmt.Sprintf("0x%064x", 0x1000+i)
+		tr := Transfer{
+			Chain: "ethereum", TxHash: txHash, LogIndex: 0,
+			From: fromAddr, To: toAddr, Token: token, Amount: big.NewInt(1_000_000),
+			BlockNumber: blk, BlockHash: ethHashes[blk],
+		}
+		ethReceipts[txHash] = map[string]any{
+			"status": "0x1", "blockNumber": fmt.Sprintf("0x%x", blk),
+			"blockHash": ethHashes[blk], "transactionHash": txHash, "logs": []evmLog{logFor(tr)},
+		}
+		observations = append(observations, depositObservation{
+			chain: "ethereum", txHash: txHash, logIndex: 0, from: fromAddr, to: toAddr, token: token,
+			amount: "1", blockNumber: blk, blockHash: ethHashes[blk], status: "credited", provisional: true,
+		})
+		reconcileMock.ExpectExec(`UPDATE deposit_transactions\s+SET provisional = FALSE`).
+			WithArgs("ethereum", txHash, 0, int64(64)).WillReturnResult(sqlmock.NewResult(0, 1))
+		reconcileMock.ExpectExec(`UPDATE deposit_transactions\s+SET status = \$1, reason = \$2, last_attempt_at = NOW\(\)`).
+			WithArgs("credited", "", "ethereum", txHash, 0, "credited", "").WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	// 5 provisional bsc observations (all in block 201)
+	for i := 0; i < 5; i++ {
+		txHash := fmt.Sprintf("0x%064x", 0x2000+i)
+		tr := Transfer{
+			Chain: "bsc", TxHash: txHash, LogIndex: 0,
+			From: fromAddr, To: toAddr, Token: token, Amount: big.NewInt(1_000_000),
+			BlockNumber: 201, BlockHash: bscHashes[201],
+		}
+		bscReceipts[txHash] = map[string]any{
+			"status": "0x1", "blockNumber": "0xc9",
+			"blockHash": bscHashes[201], "transactionHash": txHash, "logs": []evmLog{logFor(tr)},
+		}
+		observations = append(observations, depositObservation{
+			chain: "bsc", txHash: txHash, logIndex: 0, from: fromAddr, to: toAddr, token: token,
+			amount: "1", blockNumber: 201, blockHash: bscHashes[201], status: "credited", provisional: true,
+		})
+		reconcileMock.ExpectExec(`UPDATE deposit_transactions\s+SET provisional = FALSE`).
+			WithArgs("bsc", txHash, 0, int64(3)).WillReturnResult(sqlmock.NewResult(0, 1))
+		reconcileMock.ExpectExec(`UPDATE deposit_transactions\s+SET status = \$1, reason = \$2, last_attempt_at = NOW\(\)`).
+			WithArgs("credited", "", "bsc", txHash, 0, "credited", "").WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+
+	ethCtr := &chainCounters{}
+	bscCtr := &chainCounters{}
+	ethPool := makeChainServer("0x1", ethHashes, ethReceipts, ethCtr)
+	bscPool := makeChainServer("0x38", bscHashes, bscReceipts, bscCtr)
+
+	rw := &Worker{
+		db:    reconcileDB,
+		pools: map[string]*rpc.Pool{"ethereum": ethPool, "bsc": bscPool},
+		chains: []ChainConfig{
+			{Chain: "ethereum", Tokens: []string{token}, Confirmations: 64, Decimals: map[string]int{token: 6}},
+			{Chain: "bsc", Tokens: []string{token}, Confirmations: 3, Decimals: map[string]int{token: 6}},
+		},
+	}
+	if err := rw.reconcile(t.Context(), observations); err != nil {
+		t.Fatal(err)
+	}
+	// 10 ethereum + 5 bsc rows -> 1 head + 1 safe (eth), 1 head + 1 finalized (bsc),
+	// 2 canonical blocks (eth: 101 & 102), 1 canonical block (bsc: 201).
+	if ethCtr.headCalls.Load() != 1 || ethCtr.safeCalls.Load() != 1 || ethCtr.canonicalCalls.Load() != 2 {
+		t.Fatalf("eth batch cache counts: head=%d safe=%d canonical=%d, want 1,1,2",
+			ethCtr.headCalls.Load(), ethCtr.safeCalls.Load(), ethCtr.canonicalCalls.Load())
+	}
+	if bscCtr.headCalls.Load() != 1 || bscCtr.finalizedCalls.Load() != 1 || bscCtr.canonicalCalls.Load() != 1 {
+		t.Fatalf("bsc batch cache counts: head=%d finalized=%d canonical=%d, want 1,1,1",
+			bscCtr.headCalls.Load(), bscCtr.finalizedCalls.Load(), bscCtr.canonicalCalls.Load())
+	}
+
+	// Verify errors are NOT cached in reconcileBatchCache: first safe fails, second succeeds.
+	errCtr := &chainCounters{}
+	errCtr.failFirstSafe.Store(true)
+	errPool := makeChainServer("0x1", ethHashes, ethReceipts, errCtr)
+	bc := newReconcileBatchCache()
+	final1, err1 := transactionIsFinalForChainCached(t.Context(), errPool, "ethereum", 101, 64, bc)
+	if err1 != nil || !final1 {
+		// Safe failure falls back to depth check on non-independent pool without caching safe.
+		t.Fatalf("fallback finality failed: final=%v err=%v", final1, err1)
+	}
+	final2, err2 := transactionIsFinalForChainCached(t.Context(), errPool, "ethereum", 101, 64, bc)
+	if err2 != nil || !final2 {
+		t.Fatalf("second finality check failed: final=%v err=%v", final2, err2)
+	}
+	if errCtr.safeCalls.Load() != 2 {
+		t.Fatalf("safe error was cached instead of retried: safeCalls=%d, want 2", errCtr.safeCalls.Load())
+	}
+}
+
+func timePtr(v time.Time) *time.Time { return &v }
+
+func TestPassLevelSyncWitnessReusesObservedHeadAndHistoricalCache(t *testing.T) {
+	// Single-node full pass with Head security + observeHead + forward scan + recentReplay,
+	// all returning empty logs -> exactly 1 eth_blockNumber call for the entire pass!
+	node := newSyncNode(t, 500, nil)
+	pool := nodePool(node)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	tr := testTransfer()
+	w := NewWorker(
+		db,
+		map[string]*rpc.Pool{"bsc": pool},
+		[]ChainConfig{{Chain: "bsc", Tokens: []string{tr.Token}, Confirmations: 5, Decimals: map[string]int{tr.Token: 6}}},
+		NewCursorStore(db),
+		&recordingHandler{},
+		func(context.Context, string) ([]string, error) { return []string{tr.To}, nil },
+		5*time.Second,
+		2000,
+	)
+	w.liveProgress = true
+	w.recentReplay = true
+	w.SetRecentReplayConfig(20*time.Second, 200, 500)
+	w.SetSecurityGuards(nil, func(ctx context.Context, sc *EVMScanner, _ *rpc.Pool, chain ChainConfig, from, to uint64) error {
+		_, err := sc.ScanOutgoingRange(ctx, chain.Chain, from, to, chain.Tokens, []string{tr.From})
+		return err
+	})
+
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(490))
+	expectReplayLoad(t, mock, nil, time.Time{})
+	expectReplaySave(mock, recentReplayState{Through: 490, Next: 291, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).WithArgs("bsc", int64(495)).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectReplaySave(mock, recentReplayState{Through: 490, Next: 491, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
+
+	if err := w.scanChain(t.Context(), w.chains[0]); err != nil {
+		t.Fatal(err)
+	}
+	// Phases that ran eth_getLogs returning []:
+	// 1. Head security [301..500]
+	// 2. observeHead [496..500]
+	// 3. Forward security [491..495]
+	// 4. Forward deposits [491..495]
+	// 5. Recent replay [291..490]
+	if got := node.logCalls.Load(); got != 5 {
+		t.Fatalf("expected 5 empty eth_getLogs phases, got %d", got)
+	}
+	if got := node.headCalls.Load(); got != 1 {
+		t.Fatalf("pass-level syncWitness issued %d eth_blockNumber calls across 5 empty-log phases, want 1", got)
+	}
+
+	// Safety check: a behind peer endpoint NOT seeded by BlockNumberEndpoint is still rejected.
+	synced := newSyncNode(t, 500, nil)
+	behind := newSyncNode(t, 100, nil)
+	twoPool := nodePool(synced, behind)
+	witness := newSyncWitness(twoPool)
+	head, ep, err := twoPool.BlockNumberEndpoint(t.Context())
+	if err != nil || head != 500 || ep != synced.server.URL {
+		t.Fatalf("unexpected seed: head=%d ep=%q err=%v", head, ep, err)
+	}
+	witness.record(ep, head)
+	// Next eth_getLogs rotates to behind (index 1); witness must probe behind and reject it!
+	if _, err := NewEVMScanner(twoPool).withWitness(witness).ScanRange(t.Context(), "bsc", 490, 500, []string{splitToken}, syncRecipients(1)); err == nil {
+		t.Fatal("pass witness failed to reject a behind peer endpoint")
+	}
+	if behind.headCalls.Load() != 1 {
+		t.Fatalf("behind peer expected 1 witness probe, got %d", behind.headCalls.Load())
+	}
+}
+
+func TestGetLogsAddressBatchSizeAndRPCLimitsClamp(t *testing.T) {
+	node := newSyncNode(t, 0xffffffff, nil)
+	pool := nodePool(node)
+	recipients := splitRecipients(500)
+
+	// Default batchSize=200 -> 3 eth_getLogs calls.
+	if _, err := NewEVMScanner(pool).ScanRange(t.Context(), "bsc", 100, 110, []string{splitToken}, recipients); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.logCalls.Load(); got != 3 {
+		t.Fatalf("default batch=200 for 500 addrs expected 3 getLogs, got %d", got)
+	}
+
+	// Configured AddressBatchSize=500 -> 1 eth_getLogs call (66.7% reduction).
+	node.logCalls.Store(0)
+	cfg := ChainConfig{Chain: "bsc", AddressBatchSize: 500}
+	if _, err := cfg.evmScanner(pool).ScanRange(t.Context(), "bsc", 100, 110, []string{splitToken}, recipients); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.logCalls.Load(); got != 1 {
+		t.Fatalf("batch=500 for 500 addrs expected 1 getLogs, got %d", got)
+	}
+
+	// Clamped by rpc_limits.max_addresses=100 -> 5 eth_getLogs calls.
+	rpc.ReplaceEndpointLimits(map[string]rpc.EndpointLimits{
+		node.server.URL: {MaxAddresses: 100},
+	})
+	t.Cleanup(func() { rpc.ReplaceEndpointLimits(nil) })
+	node.logCalls.Store(0)
+	if _, err := cfg.evmScanner(pool).ScanRange(t.Context(), "bsc", 100, 110, []string{splitToken}, recipients); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.logCalls.Load(); got != 5 {
+		t.Fatalf("clamped max_addresses=100 for 500 addrs expected 5 getLogs, got %d", got)
+	}
+}
+
+func TestSetChainProofTTLCustomDuration(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	withProofClock(t, func() time.Time { return now })
+	SetChainProofTTL(20 * time.Minute)
+	t.Cleanup(func() { SetChainProofTTL(0) })
+
+	fixture := newRPCFixture(testTransfer())
+	fixture.chainID = "0x38"
+	pool := fixture.pool(t)
+
+	if _, err := verifiedChainPool(t.Context(), pool, "bsc"); err != nil {
+		t.Fatal(err)
+	}
+	first := fixture.callCount("eth_chainId")
+	now = now.Add(10 * time.Minute) // past default 5m, within custom 20m
+	if _, err := verifiedChainPool(t.Context(), pool, "bsc"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixture.callCount("eth_chainId"); got != first {
+		t.Fatalf("custom 20m chain proof expired early at 10m: %d -> %d", first, got)
+	}
+	now = now.Add(11 * time.Minute) // 21m total -> expired
+	if _, err := verifiedChainPool(t.Context(), pool, "bsc"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixture.callCount("eth_chainId"); got <= first {
+		t.Fatal("custom 20m chain proof did not expire at 21m")
+	}
+}
