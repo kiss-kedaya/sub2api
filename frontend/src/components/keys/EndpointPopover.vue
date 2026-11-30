@@ -146,11 +146,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="allEndpoints.length > 0" class="flex flex-wrap gap-2">
+  <div v-if="allEndpoints.length > 0" class="flex min-w-0 max-w-full flex-wrap gap-2">
     <div
       v-for="(item, index) in allEndpoints"
       :key="index"
-      class="flex items-center gap-1.5 rounded-md border border-default bg-default px-2.5 py-1.5 text-xs shadow-xs transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
+      class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-md border border-default bg-default px-2.5 py-1.5 text-xs shadow-xs transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
     >
       <span class="font-medium text-toned">{{ item.name }}</span>
       <span
@@ -161,7 +161,7 @@ onBeforeUnmount(() => {
       <span class="text-dimmed">|</span>
 
       <div
-        class="relative flex items-center gap-1.5"
+        class="relative flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
         data-test="endpoint-trigger"
         @mouseenter="onTriggerMouseEnter(index, $event)"
         @mouseleave="closeTooltip(index)"
@@ -169,7 +169,7 @@ onBeforeUnmount(() => {
         @focusout="onTriggerFocusOut(index, $event)"
       >
         <code
-          class="cursor-pointer rounded-xs font-mono text-muted decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
+          class="min-w-0 max-w-full cursor-pointer wrap-anywhere rounded-xs font-mono text-muted decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
           role="button"
           tabindex="0"
           @click="copy(item.endpoint)"

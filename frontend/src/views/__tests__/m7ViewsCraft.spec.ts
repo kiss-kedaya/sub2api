@@ -17,6 +17,7 @@ const M7_VIEWS = [
   'views/auth/ResetPasswordView.vue',
   'views/auth/WechatCallbackView.vue',
   'views/auth/WechatPaymentCallbackView.vue',
+  'views/public/DocsView.vue',
   'views/public/LegalDocumentView.vue',
   'views/setup/SetupWizardView.vue',
   'views/HomeView.vue',

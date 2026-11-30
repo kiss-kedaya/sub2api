@@ -44,7 +44,7 @@
         <div v-else-if="loadError" class="card deposit-view__empty" role="alert">
           <strong>{{ t('deposit.loadFailed') }}</strong>
           <p>{{ t('deposit.loadFailedHint') }}</p>
-          <button type="button" class="btn btn-secondary" @click="load">{{ t('deposit.retry') }}</button>
+          <UButton color="neutral" variant="outline" @click="load">{{ t('deposit.retry') }}</UButton>
         </div>
         <div v-else-if="!info?.enabled" class="card deposit-view__empty">
           <Icon name="wallet" size="md" />
@@ -56,25 +56,27 @@
             <div class="deposit-view__section-head deposit-view__section-head--network">
               <span class="deposit-view__step">01</span>
               <h2>{{ t('deposit.chooseNetwork') }}</h2>
-              <button v-if="current" type="button" class="btn btn-secondary btn-sm deposit-view__network-refresh"
+              <UButton v-if="current" color="neutral" variant="outline" size="sm" class="deposit-view__network-refresh"
                 :disabled="networkStatusRequest !== null" @click="refreshNetworkStatuses">
                 {{ t('deposit.refreshNetworkStatus') }}
-              </button>
+              </UButton>
             </div>
             <div class="deposit-view__chains" :aria-label="t('deposit.chain')">
-              <button v-for="c in chainOptions" :key="c.chain" type="button" class="deposit-view__chain"
+              <UButton v-for="c in chainOptions" :key="c.chain" color="neutral" variant="ghost" class="deposit-view__chain"
                 :class="{ 'deposit-view__chain--active': selectedChain === c.chain }"
                 :aria-pressed="selectedChain === c.chain" @click="selectChain(c.chain)">
-                <span class="deposit-view__chain-head">
-                  <span class="deposit-view__network-dot" aria-hidden="true"></span>
-                  {{ c.label }}
-                  <UBadge class="deposit-view__network-status" size="xs" variant="subtle"
-                    :color="c.badge.color">
-                    {{ c.badge.text }}
-                  </UBadge>
+                <span class="flex flex-col items-start gap-[0.3rem] text-left">
+                  <span class="deposit-view__chain-head">
+                    <span class="deposit-view__network-dot" aria-hidden="true"></span>
+                    {{ c.label }}
+                    <UBadge class="deposit-view__network-status" size="xs" variant="subtle"
+                      :color="c.badge.color">
+                      {{ c.badge.text }}
+                    </UBadge>
+                  </span>
+                  <span v-if="c.eta" class="deposit-view__chain-eta">{{ c.eta }}</span>
                 </span>
-                <span v-if="c.eta" class="deposit-view__chain-eta">{{ c.eta }}</span>
-              </button>
+              </UButton>
             </div>
             <div v-if="current && etaNotice" class="deposit-view__eta-notice rounded-lg" role="status">
               <span class="deposit-view__eta-mark" aria-hidden="true">i</span>
@@ -84,14 +86,14 @@
               <span class="deposit-view__notice-mark" aria-hidden="true">!</span>
               <p>{{ t('deposit.networkStatusHint.' + selectedNetworkNotice, { network: chainLabel(current.chain) }) }}</p>
             </div>
-            <div v-if="currentAssets.length > 1" class="deposit-view__assets" role="radiogroup"
+            <div v-if="currentAssets.length > 1" class="deposit-view__assets" role="group"
               :aria-label="t('deposit.chooseAsset')">
-              <button v-for="asset in currentAssets" :key="asset.symbol" type="button" class="deposit-view__asset"
+              <UButton v-for="asset in currentAssets" :key="asset.symbol" color="neutral" variant="ghost" class="deposit-view__asset"
                 :class="{ 'deposit-view__asset--active': selectedSymbol === asset.symbol }"
-                :aria-checked="selectedSymbol === asset.symbol" role="radio"
+                :aria-pressed="selectedSymbol === asset.symbol"
                 @click="selectedAsset = asset.symbol">
                 {{ assetLabel(asset) }}
-              </button>
+              </UButton>
             </div>
             <template v-if="current && !networkTransferBlocked">
               <div class="deposit-view__section-head deposit-view__section-head--address">
@@ -110,9 +112,9 @@
                 <div class="deposit-view__address-info">
                   <span class="deposit-view__label">{{ t('deposit.yourAddress') }} · {{ chainLabel(current.chain) }}</span>
                   <code class="deposit-view__address rounded-md">{{ current.address }}</code>
-                  <button type="button" class="btn btn-primary deposit-view__copy" @click="copyAddress">
+                  <UButton class="deposit-view__copy justify-center" @click="copyAddress">
                     {{ copied ? t('deposit.copied') : t('deposit.copyAddress') }}
-                  </button>
+                  </UButton>
                   <p class="deposit-view__copy-status" role="status" aria-live="polite">{{ copyError ? t('deposit.copyFailed') : t('deposit.exclusiveNotice') }}</p>
                 </div>
               </div>
@@ -241,8 +243,8 @@
                   <a v-if="supportLink" :href="supportLink" target="_blank" rel="noopener noreferrer"
                     class="deposit-view__support-action" data-testid="deposit-support-link">{{ t('deposit.revokedSupportAction') }}</a>
                   <template v-else-if="contactInfo">
-                    <button type="button" class="deposit-view__support-action" data-testid="deposit-support-copy"
-                      @click="copySupportContact">{{ t('deposit.revokedSupportAction') }}</button>
+                    <UButton variant="link" size="xs" class="deposit-view__support-action p-0" data-testid="deposit-support-copy"
+                      @click="copySupportContact">{{ t('deposit.revokedSupportAction') }}</UButton>
                     <span class="deposit-view__support-contact">{{ contactInfo }}</span>
                     <span v-if="supportCopied" class="deposit-view__support-copied" role="status"
                       data-testid="deposit-support-copied">{{ t('deposit.supportCopied') }}</span>
@@ -1073,7 +1075,7 @@ onUnmounted(() => {
 .deposit-view__token { padding: .15rem .5rem; border-radius: .375rem; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 28%, transparent); background: color-mix(in oklab, var(--app-amount-positive) 12%, transparent); color: var(--app-amount-positive); font-size: .6875rem; font-weight: 600; }
 .deposit-view__address-block { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr); gap: 1.25rem; align-items: start; }
 .deposit-view__qr-wrap { text-align: center; }
-.deposit-view__qr { width: 12.5rem; min-height: 12.5rem; display: grid; place-items: center; border: 1px solid #e5e5e5; border-radius: 8px; background: white; color: #334155; overflow: hidden; }
+.deposit-view__qr { width: 12.5rem; min-height: 12.5rem; display: grid; place-items: center; border: 1px solid var(--ui-border); border-radius: 8px; background: white; color: #334155; overflow: hidden; }
 .deposit-view__qr canvas { display: block; max-width: 100%; height: auto !important; }
 .deposit-view__qr-wrap p { margin-top: .625rem; font-size: .75rem; color: var(--signal-muted, var(--ui-text-muted)); }
 .deposit-view__label { display: block; margin: .2rem 0 .625rem; font-size: .75rem; color: var(--signal-muted, var(--ui-text-muted)); }

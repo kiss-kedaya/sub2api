@@ -190,6 +190,7 @@
           :selected-keys="selectedIds"
           :selection-label="getUserSelectionLabel"
           :actions-count="3"
+          :sticky-actions-column="false"
           :server-side-sort="true"
           default-sort-key="created_at"
           default-sort-order="desc"

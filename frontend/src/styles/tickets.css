@@ -46,7 +46,7 @@
 .tickets-status-tabs button span { background: var(--signal-hover); min-width: 21px; padding: 1px 5px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .tickets-status-tabs button.active span { background: var(--signal-accent-soft); }
 .tickets-status-tabs button span.tab-badge-unread { background: var(--signal-accent); color: var(--signal-on-accent); font-weight: 600; }
-.tickets-workspace { display: grid; grid-template-columns: minmax(250px, 30%) minmax(0, 1fr); min-height: 620px; height: calc(100dvh - 247px); max-height: 1100px; border-bottom: 1px solid var(--signal-line); }
+.tickets-workspace { display: grid; grid-template-columns: minmax(250px, 30%) minmax(0, 1fr); min-height: max(360px, min(620px, calc(100dvh - 247px))); height: max(360px, calc(100dvh - 247px)); max-height: 1100px; border-bottom: 1px solid var(--signal-line); }
 .tickets-inbox { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--signal-line); background: var(--signal-surface); }
 .tickets-list-tools { padding: 16px 14px 12px; border-bottom: 1px solid var(--signal-line); }
 .tickets-search { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; color: var(--signal-muted); border: 1px solid var(--signal-control-line); border-radius: 6px; padding: 0 10px; }
@@ -115,7 +115,7 @@
 .ticket-character-count { font-size: 10px; color: var(--signal-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ticket-modal-attachments { display: flex; flex-direction: column; gap: 8px; }
 .ticket-modal-attachments-label { font-size: 13px; font-weight: 500; }
-.ticket-lightbox { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 24px; background: rgba(15, 23, 42, 0.82); backdrop-filter: blur(2px); }
+.ticket-lightbox { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; background: rgba(15, 23, 42, 0.82); backdrop-filter: blur(2px); }
 .ticket-lightbox-inner { display: flex; flex-direction: column; gap: 10px; max-width: min(92vw, 1100px); max-height: 90dvh; }
 .ticket-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #f8fafc; font-size: 13px; }
 .ticket-lightbox-caption { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

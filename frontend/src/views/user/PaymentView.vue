@@ -1,8 +1,19 @@
 <template>
   <AppLayout>
     <div :class="['signal-payment mx-auto w-full', activeTab === 'rechargeCenter' ? 'max-w-[1440px]' : 'max-w-5xl']">
-      <div v-if="loading" class="flex items-center justify-center py-20">
-        <div class="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent motion-reduce:animate-none"></div>
+      <div
+        v-if="loading"
+        class="space-y-4 py-2"
+        role="status"
+        aria-busy="true"
+        :aria-label="t('common.loading')"
+        data-testid="payment-skeleton"
+      >
+        <div class="h-10 w-56 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        <div class="pay-layout">
+          <div class="h-96 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+          <div class="h-80 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        </div>
       </div>
       <!-- 密钥轮换门禁：后端对 /payment/orders* 全部返回 403 KEY_ROTATION_REQUIRED -->
       <template v-else-if="keyRotationRequired">
@@ -133,13 +144,15 @@
                 </p>
                 <div class="pay-action">
                 <span class="pay-action__mobile-total"><small>{{ t('payment.actualPay') }}</small><strong>{{ formatSelectedPaymentAmount(totalAmount) }}</strong></span>
-                <button :class="['btn pay-submit w-full py-3 text-base font-medium', paymentButtonClass]" :disabled="!canSubmit || submitting" @click="handleSubmitRecharge">
-                  <span v-if="submitting" class="flex items-center justify-center gap-2">
-                    <span class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent motion-reduce:animate-none"></span>
-                    {{ t('common.processing') }}
-                  </span>
+                <UButton
+                  :class="['pay-submit w-full justify-center py-3 text-base font-medium', paymentButtonClass]"
+                  :loading="submitting"
+                  :disabled="!canSubmit || submitting"
+                  @click="handleSubmitRecharge"
+                >
+                  <span v-if="submitting">{{ t('common.processing') }}</span>
                   <span v-else>{{ t('payment.createOrder') }} <span class="pay-submit__amount">{{ formatSelectedPaymentAmount(totalAmount) }}</span></span>
-                </button>
+                </UButton>
                 </div>
               </aside>
             </div>
@@ -155,15 +168,17 @@
                   <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ t('payment.rechargeCenterNetworkHint') }}</p>
                 </div>
                 <div v-if="rechargeCenterUrl" class="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
+                  <UButton
+                    color="neutral"
+                    variant="outline"
+                    size="sm"
+                    :icon="isRechargeCenterFullscreen ? 'i-lucide-minimize-2' : 'i-lucide-maximize-2'"
                     class="signal-tool-button rounded-md"
                     :aria-label="isRechargeCenterFullscreen ? t('payment.rechargeCenterExitFullscreen') : t('payment.rechargeCenterFullscreen')"
                     @click="toggleRechargeCenterFullscreen"
                   >
-                    <UIcon :name="isRechargeCenterFullscreen ? 'i-lucide-minimize-2' : 'i-lucide-maximize-2'" class="size-4" aria-hidden="true" />
-                    <span>{{ isRechargeCenterFullscreen ? t('payment.rechargeCenterExitFullscreen') : t('payment.rechargeCenterFullscreen') }}</span>
-                  </button>
+                    {{ isRechargeCenterFullscreen ? t('payment.rechargeCenterExitFullscreen') : t('payment.rechargeCenterFullscreen') }}
+                  </UButton>
                   <a
                     :href="rechargeCenterUrl"
                     target="_blank"
@@ -194,7 +209,7 @@
                   ref="rechargeCenterIframeRef"
                   :src="rechargeCenterUrl"
                   title="Recharge Center"
-                  class="h-[clamp(720px,calc(100dvh-210px),1080px)] min-h-[720px] w-full rounded-md border-0 bg-white"
+                  class="h-[clamp(520px,calc(100dvh-210px),1080px)] min-h-[480px] w-full rounded-md border border-default bg-default sm:min-h-[640px]"
                   allow="payment *; clipboard-write"
                   allowfullscreen
                   @load="onRechargeCenterLoad"
@@ -285,14 +300,15 @@
                   </div>
                 </div>
               </div>
-              <button :class="['btn pay-submit w-full py-3 text-base font-medium', paymentButtonClass]" :disabled="!canSubmitSubscription || submitting" @click="confirmSubscribe">
-                <span v-if="submitting" class="flex items-center justify-center gap-2">
-                  <span class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent motion-reduce:animate-none"></span>
-                  {{ t('common.processing') }}
-                </span>
-                <span v-else>{{ t('payment.createOrder') }} {{ formatSelectedPaymentAmount(subTotalAmount) }}</span>
-              </button>
-              <button class="btn btn-secondary w-full" @click="selectedPlan = null">{{ t('common.cancel') }}</button>
+              <UButton
+                :class="['pay-submit w-full justify-center py-3 text-base font-medium', paymentButtonClass]"
+                :loading="submitting"
+                :disabled="!canSubmitSubscription || submitting"
+                @click="confirmSubscribe"
+              >
+                {{ submitting ? t('common.processing') : `${t('payment.createOrder')} ${formatSelectedPaymentAmount(subTotalAmount)}` }}
+              </UButton>
+              <UButton color="neutral" variant="outline" class="w-full justify-center" @click="selectedPlan = null">{{ t('common.cancel') }}</UButton>
             </template>
             <!-- Plan list -->
             <template v-else>
@@ -323,7 +339,7 @@
                         <span v-else>{{ t('userSubscriptions.noExpiration') }}</span>
                       </div>
                     </div>
-                    <span class="badge badge-success shrink-0 text-[10px]">{{ t('userSubscriptions.status.active') }}</span>
+                    <UBadge color="success" variant="subtle" size="xs" class="shrink-0">{{ t('userSubscriptions.status.active') }}</UBadge>
                   </div>
                 </div>
               </div>
@@ -332,54 +348,46 @@
         </template>
         <div v-if="(checkout.help_text || checkout.help_image_url) && paymentPhase === 'select' && !selectedPlan" class="pay-card rounded-lg p-4 sm:p-5">
           <div class="flex flex-col items-center gap-3">
-            <button
+            <UButton
               v-if="checkout.help_image_url"
-              type="button"
-              class="block cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              variant="ghost"
+              color="neutral"
+              class="block h-auto cursor-zoom-in rounded-lg p-0"
               :aria-label="t('batchImage.imagePreview.title')"
               @click="previewImage = checkout.help_image_url"
             >
               <img :src="checkout.help_image_url" alt=""
-                class="h-40 max-w-full rounded-md object-contain transition-opacity hover:opacity-80" />
-            </button>
+                class="h-40 max-w-full rounded-md object-contain transition-opacity [@media(hover:hover)_and_(pointer:fine)]:hover:opacity-80" />
+            </UButton>
             <div v-if="checkout.help_text" class="markdown-body w-full overflow-x-auto wrap-break-word" v-html="renderedHelpText"></div>
           </div>
         </div>
       </template>
     </div>
     <!-- Renewal Plan Selection Modal -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div v-if="showRenewalModal" role="dialog" aria-modal="true" tabindex="-1" class="fixed inset-0 z-50 flex items-center justify-center bg-elevated/75 p-4 dark:bg-black/65" @click.self="closeRenewalModal" @keydown.escape="closeRenewalModal">
-          <div class="relative flex max-h-[95dvh] w-full max-w-lg flex-col rounded-xl bg-default p-6 shadow-(--app-shadow-dialog) ring ring-default sm:max-h-[90dvh]">
-            <!-- Close button -->
-            <button type="button" class="absolute right-3 top-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-dimmed transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:right-4 sm:top-4 sm:min-h-8 sm:min-w-8" :aria-label="t('common.close')" @click="closeRenewalModal">
-              <UIcon name="i-lucide-x" class="size-5" />
-            </button>
-            <h3 class="mb-4 shrink-0 text-lg font-semibold text-highlighted">{{ t('payment.selectPlan') }}</h3>
-            <div class="min-h-0 space-y-4 overflow-y-auto">
-              <SubscriptionPlanCard v-for="plan in renewalPlans" :key="plan.id" :plan="plan" :active-subscriptions="activeSubscriptions" @select="selectPlanFromModal" />
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <BaseDialog
+      :show="showRenewalModal"
+      :title="t('payment.selectPlan')"
+      width="normal"
+      :close-on-click-outside="true"
+      @close="closeRenewalModal"
+    >
+      <div class="space-y-4">
+        <SubscriptionPlanCard v-for="plan in renewalPlans" :key="plan.id" :plan="plan" :active-subscriptions="activeSubscriptions" @select="selectPlanFromModal" />
+      </div>
+    </BaseDialog>
     <!-- Image Preview Overlay -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div v-if="previewImage" role="dialog" aria-modal="true" :aria-label="t('batchImage.imagePreview.title')" tabindex="-1" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" @click.self="previewImage = ''" @keydown.escape="previewImage = ''">
-          <button
-            type="button"
-            class="absolute right-3 top-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-black/60 text-white transition-colors hover:bg-black/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:right-4 sm:top-4 sm:min-h-9 sm:min-w-9"
-            :aria-label="t('common.close')"
-            @click="previewImage = ''"
-          >
-            <UIcon name="i-lucide-x" class="size-5" />
-          </button>
-          <img :src="previewImage" alt="" class="max-h-[85dvh] max-w-[90vw] rounded-xl object-contain shadow-(--app-shadow-dialog)" />
-        </div>
-      </Transition>
-    </Teleport>
+    <BaseDialog
+      :show="!!previewImage"
+      :title="t('batchImage.imagePreview.title')"
+      width="extra-wide"
+      :close-on-click-outside="true"
+      @close="previewImage = ''"
+    >
+      <div class="flex items-center justify-center rounded-lg bg-muted p-4">
+        <img v-if="previewImage" :src="previewImage" alt="" class="max-h-[75dvh] max-w-full rounded-xl object-contain" />
+      </div>
+    </BaseDialog>
   </AppLayout>
     <TotpStepUpDialog :controller="stepUp" />
 </template>
@@ -404,6 +412,7 @@ import type { SubscriptionPlan, CheckoutInfoResponse, CreateOrderResult, OrderTy
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AmountInput from '@/components/payment/AmountInput.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
 import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'
 import { METHOD_ORDER, getPaymentPopupFeatures, isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/components/payment/providerConfig'
@@ -1044,12 +1053,12 @@ watch([() => validAmount.value, () => selectedMethod.value] as const, ([amt, met
 // Payment button class: follows selected payment method color
 const paymentButtonClass = computed(() => {
   const m = selectedMethod.value
-  if (!m) return 'btn-primary'
+  if (!m) return ''
   if (isBuiltInAlipayMethod(m)) return 'btn-alipay'
   if (isBuiltInWxpayMethod(m)) return 'btn-wxpay'
   if (m === 'stripe') return 'btn-stripe'
   if (m === 'airwallex') return 'btn-airwallex'
-  return 'btn-primary'
+  return ''
 })
 
 // Subscription confirm: platform accent colors (clean card, no gradient)
@@ -1441,22 +1450,8 @@ async function resumeWechatPaymentFromQuery() {
   }
 }
 
-function handleGlobalKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  if (previewImage.value) {
-    previewImage.value = ''
-    return
-  }
-  if (showRenewalModal.value) {
-    closeRenewalModal()
-  }
-}
-
 onMounted(async () => {
   document.addEventListener('fullscreenchange', handleRechargeCenterFullscreenChange)
-  if (typeof window !== 'undefined') {
-    window.addEventListener('keydown', handleGlobalKeydown)
-  }
   try {
     const res = await paymentAPI.getCheckoutInfo()
     checkout.value = res.data
@@ -1531,9 +1526,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', handleRechargeCenterFullscreenChange)
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('keydown', handleGlobalKeydown)
-  }
   clearRechargeCenterLoadTimer()
 })
 </script>
@@ -1608,7 +1600,7 @@ onUnmounted(() => {
 @media (hover: hover) and (pointer: fine) {
   .signal-tool-button:hover { background: var(--ui-bg-elevated); }
 }
-.recharge-center-frame { padding: 8px; background: var(--payment-muted-bg); }
+.recharge-center-frame { padding: 8px; background: var(--payment-muted-bg); border-top: 1px solid var(--ui-border); }
 .recharge-center-fallback { display: flex; min-height: 320px; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px; text-align: center; background: var(--payment-muted-bg); }
 
 .signal-payment :deep(.payment-amount-input),
@@ -1645,7 +1637,7 @@ onUnmounted(() => {
   .pay-summary { position: static; overflow: visible; }
   .signal-payment:has(.pay-action) { padding-bottom: 98px; }
   .pay-action { position: fixed; bottom: 0; left: 0; right: 0; z-index: 25; display: flex; align-items: center; gap: 16px; padding: 14px 16px max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-border); background: var(--ui-bg); box-shadow: 0 -6px 24px #0000000a; }
-  .pay-action > .btn { flex: 1; min-width: 0; width: auto; font-size: 14px; }
+  .pay-action > .pay-submit { flex: 1; min-width: 0; width: auto; font-size: 14px; }
   .pay-action__mobile-total { display: grid; flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
   .pay-action__mobile-total small { font-size: 11px; color: var(--ui-text-muted); }
   .pay-action__mobile-total strong { font-size: 22px; overflow-wrap: anywhere; }

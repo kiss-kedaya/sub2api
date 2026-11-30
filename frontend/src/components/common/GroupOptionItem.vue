@@ -16,7 +16,7 @@
       <!-- Row 2: description with top spacing -->
       <span
         v-if="description"
-        class="mt-1.5 w-full whitespace-pre-line wrap-anywhere text-left text-xs leading-relaxed text-gray-500 dark:text-gray-400 line-clamp-3"
+        class="mt-1.5 w-full whitespace-pre-line wrap-anywhere text-left text-xs leading-relaxed text-muted line-clamp-3"
       >
         {{ description }}
       </span>
@@ -44,7 +44,7 @@
           -->
           <span
             v-if="statusClass"
-            class="size-1.5 shrink-0 rounded-full ring-2 ring-white/70 dark:ring-dark-900/70"
+            class="size-1.5 shrink-0 rounded-full ring-2 ring-(--ui-bg)/80"
             :class="statusClass"
             :title="statusTitle || undefined"
             :aria-label="statusTitle || undefined"

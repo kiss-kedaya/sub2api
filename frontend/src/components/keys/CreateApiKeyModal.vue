@@ -59,7 +59,7 @@
                 class="peer sr-only"
                 @change="selectKeyProvider(provider.value)"
               />
-              <span class="flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-lg border border-accented bg-default px-2 py-2.5 text-xs font-semibold text-highlighted transition-colors peer-enabled:cursor-pointer hover:peer-enabled:border-inverted peer-checked:border-inverted peer-checked:bg-elevated peer-checked:ring-1 peer-checked:ring-inverted peer-disabled:cursor-not-allowed peer-disabled:opacity-40 dark:border-dark-500 dark:bg-transparent dark:text-gray-100 dark:peer-checked:border-primary dark:peer-checked:bg-primary/10 dark:peer-checked:ring-primary">
+              <span class="flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-lg border border-accented bg-default px-2 py-2.5 text-xs font-semibold text-highlighted transition-colors peer-enabled:cursor-pointer hover:peer-enabled:border-inverted peer-checked:border-inverted peer-checked:bg-elevated peer-checked:ring-1 peer-checked:ring-inverted peer-disabled:cursor-not-allowed peer-disabled:opacity-40 dark:peer-checked:border-primary dark:peer-checked:bg-primary/10 dark:peer-checked:ring-primary">
                 <span class="flex h-7 items-center justify-center gap-1" aria-hidden="true">
                   <span
                     v-for="platform in provider.icons"
@@ -351,7 +351,7 @@
       <div v-if="isCreateVerificationStep" class="key-step-pane space-y-3" data-test="key-create-verification">
         <div
           v-if="verificationFactorsLoading"
-          class="rounded-lg bg-gray-50 p-3 text-xs text-muted ring ring-inset ring-default dark:bg-dark-900"
+          class="rounded-lg bg-muted p-3 text-xs text-muted ring ring-inset ring-default"
           data-test="key-create-factors-loading"
         >
           {{ t('keys.reveal.factorsLoading') }}

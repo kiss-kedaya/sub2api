@@ -236,9 +236,17 @@ export default {
     channelStatus: 'Channel Status',
     riskControl: 'Risk Control',
     securityAudit: 'Security Audit',
+    securityRecords: 'Security records',
+    ipRisk: 'IP policies',
+    ipAudit: 'IP audit',
+    securityPenalties: 'Layered API restrictions',
     contentModeration: 'Content Moderation',
     promptAudit: 'Prompt Audit',
     auditLogs: 'Audit Logs',
+    sectionWorkspace: 'Workspace',
+    sectionTools: 'AI Tools',
+    sectionBilling: 'Billing & Quotas',
+    sectionAccount: 'Account & Support',
   },
 
   // Auth

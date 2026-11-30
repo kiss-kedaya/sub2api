@@ -277,6 +277,16 @@ async function mountSubscriptionConfirm(options: Parameters<typeof checkoutInfoW
         AppLayout: {
           template: '<div><slot /></div>',
         },
+        UButton: {
+          template: '<button type="button"><slot /></button>',
+        },
+        Button: {
+          template: '<button type="button"><slot /></button>',
+        },
+        BaseDialog: {
+          props: ['show'],
+          template: '<div v-if="show"><slot /><slot name="footer" /></div>',
+        },
         Teleport: true,
         Transition: false,
       },
@@ -317,6 +327,16 @@ async function mountSubscriptionPlanList(planCount: number) {
         AppLayout: {
           template: '<div><slot /></div>',
         },
+        UButton: {
+          template: '<button type="button"><slot /></button>',
+        },
+        Button: {
+          template: '<button type="button"><slot /></button>',
+        },
+        BaseDialog: {
+          props: ['show'],
+          template: '<div v-if="show"><slot /><slot name="footer" /></div>',
+        },
         Teleport: true,
         Transition: false,
       },
@@ -342,6 +362,9 @@ describe('PaymentView help text', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
           Teleport: true,
           Transition: false,
         },
@@ -786,6 +809,9 @@ describe('PaymentView recharge rate preview', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
           Teleport: true,
           Transition: false,
         },
@@ -1252,6 +1278,9 @@ describe('PaymentView instance recharge terms', () => {
           AppLayout: {
             template: '<div><slot /></div>',
           },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
           Teleport: true,
           Transition: false,
         },
@@ -1332,6 +1361,9 @@ describe('PaymentView key rotation gate', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
           Teleport: true,
           Transition: false,
         },

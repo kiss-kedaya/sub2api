@@ -39,12 +39,18 @@
 
         <!-- Client Tabs -->
         <div v-if="clientTabs.length" class="overflow-x-auto border-b border-default">
-          <nav class="-mb-px flex min-w-max gap-4 sm:gap-6" aria-label="Client">
+          <nav ref="clientTablistRef" class="-mb-px flex min-w-max gap-4 sm:gap-6" role="tablist" aria-label="Client">
             <button
-              v-for="tab in clientTabs"
+              v-for="(tab, index) in clientTabs"
               :key="tab.id"
+              :id="`use-key-client-tab-${tab.id}`"
               type="button"
+              role="tab"
+              :aria-selected="activeClientTab === tab.id ? 'true' : 'false'"
+              aria-controls="use-key-client-panel"
+              :tabindex="activeClientTab === tab.id ? 0 : -1"
               @click="activeClientTab = tab.id"
+              @keydown="onClientTabKeydown($event, index)"
               :class="[
                 'whitespace-nowrap border-b-2 px-1 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(pointer:coarse)]:min-h-11',
                 activeClientTab === tab.id
@@ -60,6 +66,12 @@
           </nav>
         </div>
 
+        <div
+          id="use-key-client-panel"
+          role="tabpanel"
+          :aria-labelledby="`use-key-client-tab-${activeClientTab}`"
+          class="space-y-4"
+        >
         <!-- Codex Authentication Mode -->
         <div
           v-if="showCodexAuthMode"
@@ -121,12 +133,18 @@
 
         <!-- OS/Shell Tabs -->
         <div v-if="showShellTabs" class="overflow-x-auto border-b border-default">
-          <nav class="-mb-px flex min-w-max gap-4" aria-label="Tabs">
+          <nav ref="shellTablistRef" class="-mb-px flex min-w-max gap-4" role="tablist" aria-label="Tabs">
             <button
-              v-for="tab in currentTabs"
+              v-for="(tab, index) in currentTabs"
               :key="tab.id"
+              :id="`use-key-shell-tab-${tab.id}`"
               type="button"
+              role="tab"
+              :aria-selected="activeTab === tab.id ? 'true' : 'false'"
+              aria-controls="use-key-shell-panel"
+              :tabindex="activeTab === tab.id ? 0 : -1"
               @click="activeTab = tab.id"
+              @keydown="onShellTabKeydown($event, index)"
               :class="[
                 'whitespace-nowrap border-b-2 px-1 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(pointer:coarse)]:min-h-11',
                 activeTab === tab.id
@@ -143,7 +161,12 @@
         </div>
 
         <!-- Code Blocks (Stacked for multi-file platforms) -->
-        <div class="space-y-4">
+        <div
+          :id="showShellTabs ? 'use-key-shell-panel' : undefined"
+          :role="showShellTabs ? 'tabpanel' : undefined"
+          :aria-labelledby="showShellTabs ? `use-key-shell-tab-${activeTab}` : undefined"
+          class="space-y-4"
+        >
           <div
             v-for="(file, index) in currentFiles"
             :key="index"
@@ -154,17 +177,17 @@
               <Icon name="exclamationCircle" size="sm" class="shrink-0" />
               {{ file.hint }}
             </p>
-            <div class="overflow-hidden rounded-lg bg-neutral-900">
+            <div class="overflow-hidden rounded-xl border border-default bg-muted/60 shadow-2xs dark:bg-(--app-page-bg)">
               <!-- Code Header -->
-              <div class="flex items-center justify-between border-b border-neutral-700 bg-neutral-800 px-4 py-2">
-                <span class="min-w-0 truncate text-xs text-neutral-400 font-mono">{{ file.path }}</span>
+              <div class="flex items-center justify-between gap-2 border-b border-default bg-elevated/70 px-4 py-2 dark:bg-(--ui-bg-muted)">
+                <span class="min-w-0 truncate font-mono text-xs text-muted">{{ file.path }}</span>
                 <button
                   type="button"
                   @click="copyContent(file.content, index)"
                   class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                   :class="copiedIndex === index
-                    ? 'bg-emerald-500/20 text-emerald-400'
-                    : 'bg-neutral-700 text-neutral-300 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-neutral-600 [@media(hover:hover)_and_(pointer:fine)]:hover:text-white'"
+                    ? 'bg-success/15 text-success'
+                    : 'bg-default text-toned ring-1 ring-inset ring-default [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
                 >
                   <svg v-if="copiedIndex === index" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
@@ -176,7 +199,7 @@
                 </button>
               </div>
               <!-- Code Content -->
-              <pre class="p-4 text-sm font-mono text-neutral-100 overflow-x-auto"><code v-if="file.highlighted" v-html="file.highlighted"></code><code v-else v-text="file.content"></code></pre>
+              <pre class="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-highlighted"><code v-if="file.highlighted" v-html="file.highlighted"></code><code v-else v-text="file.content"></code></pre>
             </div>
           </div>
         </div>
@@ -261,6 +284,7 @@
             {{ platformNote }}
           </p>
         </div>
+        </div>
       </template>
     </div>
 
@@ -290,7 +314,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, h, watch, type Component } from 'vue'
+import { ref, computed, h, nextTick, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -344,6 +368,40 @@ const { copyToClipboard: clipboardCopy } = useClipboard()
 const copiedIndex = ref<number | null>(null)
 const activeTab = ref<string>('unix')
 const activeClientTab = ref<string>('claude')
+const clientTablistRef = ref<HTMLElement | null>(null)
+const shellTablistRef = ref<HTMLElement | null>(null)
+
+function moveTabSelection(
+  event: KeyboardEvent,
+  index: number,
+  tabs: TabConfig[],
+  container: HTMLElement | null,
+  onSelect: (id: string) => void
+) {
+  if (!tabs.length) return
+  const last = tabs.length - 1
+  const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
+    : event.key === 'ArrowLeft' ? (index + last) % tabs.length
+      : event.key === 'Home' ? 0
+        : event.key === 'End' ? last
+          : -1
+  if (next < 0) return
+  event.preventDefault()
+  onSelect(tabs[next].id)
+  void nextTick(() => container?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus())
+}
+
+function onClientTabKeydown(event: KeyboardEvent, index: number) {
+  moveTabSelection(event, index, clientTabs.value, clientTablistRef.value, (id) => {
+    activeClientTab.value = id
+  })
+}
+
+function onShellTabKeydown(event: KeyboardEvent, index: number) {
+  moveTabSelection(event, index, currentTabs.value, shellTablistRef.value, (id) => {
+    activeTab.value = id
+  })
+}
 type CodexAuthMode = 'legacy' | 'api-key'
 const codexAuthMode = ref<CodexAuthMode>('legacy')
 type CodexModelManifestState = 'idle' | 'loading' | 'ready' | 'error'
@@ -543,6 +601,15 @@ const clientTabs = computed((): TabConfig[] => {
         { id: 'codex', label: t('keys.useKeyModal.cliTabs.codexCli'), icon: TerminalIcon },
         { id: 'opencode', label: t('keys.useKeyModal.cliTabs.opencode'), icon: TerminalIcon }
       ]
+  }
+})
+
+watch(clientTabs, (tabs) => {
+  if (!tabs.length) return
+  if (!tabs.some((tab) => tab.id === activeClientTab.value)) {
+    activeClientTab.value = tabs.some((tab) => tab.id === defaultClientTab.value)
+      ? defaultClientTab.value
+      : tabs[0].id
   }
 })
 
@@ -750,11 +817,11 @@ const escapeHtml = (value: string) => value
 const wrapToken = (className: string, value: string) =>
   `<span class="${className}">${escapeHtml(value)}</span>`
 
-const keyword = (value: string) => wrapToken('text-emerald-300', value)
-const variable = (value: string) => wrapToken('text-sky-200', value)
-const operator = (value: string) => wrapToken('text-neutral-400', value)
-const string = (value: string) => wrapToken('text-amber-200', value)
-const comment = (value: string) => wrapToken('text-neutral-500', value)
+const keyword = (value: string) => wrapToken('font-medium text-emerald-700 dark:text-emerald-300', value)
+const variable = (value: string) => wrapToken('text-sky-700 dark:text-sky-300', value)
+const operator = (value: string) => wrapToken('text-muted', value)
+const string = (value: string) => wrapToken('text-amber-700 dark:text-amber-200', value)
+const comment = (value: string) => wrapToken('italic text-dimmed', value)
 
 // Syntax highlighting helpers
 // Generate file configs based on platform and active tab

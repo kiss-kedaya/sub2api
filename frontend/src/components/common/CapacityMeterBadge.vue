@@ -58,9 +58,9 @@ const toneClass = computed(() => {
     case 'active':
       return 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
     case 'unknown':
-      return 'bg-elevated text-dimmed dark:bg-gray-800 dark:text-gray-500'
+      return 'bg-elevated text-dimmed'
     default:
-      return 'bg-elevated text-muted dark:bg-gray-800 dark:text-gray-400'
+      return 'bg-elevated text-muted'
   }
 })
 

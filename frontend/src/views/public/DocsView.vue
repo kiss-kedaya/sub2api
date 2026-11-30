@@ -1,10 +1,10 @@
 <template>
-  <div class="api-docs min-h-screen bg-white text-slate-900 dark:bg-dark-950 dark:text-slate-100">
-    <a href="#docs-content" class="sr-only z-60 rounded-md bg-blue-600 px-4 py-3 text-sm text-white focus:not-sr-only focus:fixed focus:left-4 focus:top-4">{{ t('docs.skipToContent') }}</a>
-    <header class="docs-header sticky top-0 z-40 border-b border-slate-200/90 bg-white/88 backdrop-blur-md backdrop-saturate-150 dark:border-dark-700/90 dark:bg-dark-950/85">
+  <div class="api-docs min-h-dvh bg-default text-default">
+    <a href="#docs-content" class="sr-only z-60 rounded-md bg-primary px-4 py-3 text-sm text-inverted focus:not-sr-only focus:fixed focus:left-4 focus:top-4">{{ t('docs.skipToContent') }}</a>
+    <header class="docs-header sticky top-0 z-40 border-b border-default bg-default/90 backdrop-blur-md backdrop-saturate-150">
       <div class="flex h-14 items-center justify-between gap-4 px-5 sm:px-7">
         <div class="flex min-w-0 items-center gap-4">
-          <router-link to="/home" class="flex min-w-0 items-center gap-2.5 font-semibold tracking-tight">
+          <router-link to="/home" class="flex min-w-0 items-center gap-2.5 font-semibold tracking-tight text-highlighted">
             <img :src="siteLogo || '/logo.svg'" alt="" class="h-7 w-7 shrink-0 object-contain" />
             <span class="truncate">{{ siteName }}</span>
           </router-link>
@@ -13,14 +13,14 @@
           <button
             type="button"
             data-testid="docs-search-trigger"
-            class="hidden h-9 min-w-[200px] items-center justify-between gap-3 rounded-xl border border-slate-200/90 bg-slate-50/85 px-3 text-[13px] text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-800 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-dark-700 dark:bg-dark-900/90 dark:text-slate-400 dark:hover:border-dark-600 dark:hover:text-slate-200 md:inline-flex"
+            class="hidden h-9 min-w-[200px] items-center justify-between gap-3 rounded-xl border border-default bg-muted/70 px-3 text-[13px] text-muted transition hover:border-accented hover:bg-default hover:text-highlighted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary md:inline-flex"
             @click="searchModalOpen = true"
           >
             <span class="inline-flex items-center gap-2">
-              <Icon name="search" size="xs" class="text-slate-400" />
+              <Icon name="search" size="xs" class="text-dimmed" />
               <span>{{ t('docs.searchTrigger') }}</span>
             </span>
-            <kbd class="rounded-md border border-slate-200/90 bg-white px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-400 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-500">
+            <kbd class="rounded-md border border-default bg-default px-1.5 py-0.5 font-mono text-[11px] font-medium text-dimmed">
               {{ shortcutLabel }}
             </kbd>
           </button>
@@ -30,37 +30,37 @@
           <button
             type="button"
             data-testid="docs-search-trigger-mobile"
-            class="rounded-full p-2 text-slate-500 hover:bg-slate-100 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500 dark:hover:bg-dark-800 md:hidden"
+            class="rounded-full p-2 text-muted hover:bg-elevated hover:text-highlighted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary md:hidden"
             :aria-label="t('docs.searchModalTitle')"
             @click="searchModalOpen = true"
           >
             <Icon name="search" size="sm" />
           </button>
-          <router-link :to="consolePath" class="hidden text-slate-500 transition-colors hover:text-slate-900 dark:hover:text-white sm:block">{{ t('docs.api') }}</router-link>
-          <router-link v-if="showModels" :to="modelsPath" class="hidden text-slate-500 transition-colors hover:text-slate-900 dark:hover:text-white sm:block">{{ t('docs.models') }}</router-link>
-          <span class="hidden font-medium sm:block" aria-current="page">{{ t('nav.docs') }}</span>
+          <router-link :to="consolePath" class="hidden text-muted transition-colors hover:text-highlighted sm:block">{{ t('docs.api') }}</router-link>
+          <router-link v-if="showModels" :to="modelsPath" class="hidden text-muted transition-colors hover:text-highlighted sm:block">{{ t('docs.models') }}</router-link>
+          <span class="hidden font-medium text-highlighted sm:block" aria-current="page">{{ t('nav.docs') }}</span>
           <LocaleSwitcher />
-          <button type="button" class="rounded-full p-2 text-slate-500 hover:bg-slate-100 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500 dark:hover:bg-dark-800" :aria-label="t('docs.theme')" @click="toggleTheme">
+          <button type="button" class="rounded-full p-2 text-muted hover:bg-elevated hover:text-highlighted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary" :aria-label="t('docs.theme')" @click="toggleTheme">
             <Icon :name="isDark ? 'sun' : 'moon'" size="sm" />
           </button>
         </nav>
       </div>
-      <div class="flex h-12 items-center gap-6 overflow-x-auto border-t border-slate-100 px-5 text-[14px] dark:border-dark-800 sm:px-7">
-        <button type="button" class="inline-flex shrink-0 items-center gap-2 font-semibold lg:pointer-events-none" :aria-expanded="mobileOpen" aria-controls="docs-sidebar" :aria-label="mobileOpen ? t('docs.closeNavigation') : t('docs.openNavigation')" @click="mobileOpen = !mobileOpen">
+      <div class="flex h-12 items-center gap-6 overflow-x-auto border-t border-muted px-5 text-[14px] sm:px-7">
+        <button type="button" class="inline-flex shrink-0 items-center gap-2 font-semibold text-highlighted lg:pointer-events-none" :aria-expanded="mobileOpen" aria-controls="docs-sidebar" :aria-label="mobileOpen ? t('docs.closeNavigation') : t('docs.openNavigation')" @click="mobileOpen = !mobileOpen">
           <Icon name="menu" size="sm" class="lg:hidden" />
-          <Icon name="book" size="sm" class="hidden text-blue-600 lg:block" />
+          <Icon name="book" size="sm" class="hidden text-primary lg:block" />
           <span>{{ t('docs.title') }}</span>
         </button>
-        <router-link v-for="category in categories" :key="category" :to="docLocation(firstInCategory(category))" class="docs-category flex h-full shrink-0 items-center border-b-2 px-0.5 transition-colors" :class="page.category === category ? 'border-blue-600 font-medium text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'" :aria-current="page.category === category ? 'page' : undefined" @click="openCategoryForTab(category)">
+        <router-link v-for="category in categories" :key="category" :to="docLocation(firstInCategory(category))" class="docs-category flex h-full shrink-0 items-center border-b-2 px-0.5 transition-colors" :class="page.category === category ? 'border-primary font-medium text-primary' : 'border-transparent text-muted hover:text-highlighted'" :aria-current="page.category === category ? 'page' : undefined" @click="openCategoryForTab(category)">
           {{ t(`docs.category.${category}`) }}
         </router-link>
       </div>
     </header>
 
-    <button v-if="mobileOpen" class="fixed inset-0 z-40 bg-slate-900/30 lg:hidden" :aria-label="t('docs.closeNavigation')" @click="mobileOpen = false"></button>
-    <aside id="docs-sidebar" class="docs-sidebar fixed bottom-0 left-0 top-[105px] z-50 flex w-[272px] flex-col border-r border-slate-200 bg-white px-4 py-6 transition-transform dark:border-dark-700 dark:bg-dark-950 lg:z-30 lg:translate-x-0" :class="mobileOpen ? 'translate-x-0' : '-translate-x-full'" :inert="!mobileOpen && !wideLayout" :aria-label="t('docs.navigation')">
+    <button v-if="mobileOpen" class="fixed inset-0 z-40 bg-black/35 dark:bg-black/55 lg:hidden" :aria-label="t('docs.closeNavigation')" @click="mobileOpen = false"></button>
+    <aside id="docs-sidebar" class="docs-sidebar fixed bottom-0 left-0 top-[105px] z-50 flex w-[272px] flex-col border-r border-default bg-default px-4 py-6 transition-transform lg:z-30 lg:translate-x-0" :class="mobileOpen ? 'translate-x-0' : '-translate-x-full'" :inert="!mobileOpen && !wideLayout" :aria-label="t('docs.navigation')">
       <label class="relative block">
-        <Icon name="search" size="sm" class="pointer-events-none absolute left-3.5 top-3 text-slate-400" />
+        <Icon name="search" size="sm" class="pointer-events-none absolute left-3.5 top-3 text-dimmed" />
         <input
           v-model="search"
           data-testid="docs-search"
@@ -75,7 +75,7 @@
           data-bwignore="true"
           data-form-type="other"
           :readonly="!sidebarSearchUnlocked"
-          class="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-4 text-[13.5px] outline-hidden transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100 dark:border-dark-700 dark:bg-dark-900 dark:focus:bg-dark-950 dark:focus:ring-blue-900/30"
+          class="w-full rounded-xl border border-default bg-muted/70 py-2.5 pl-10 pr-4 text-[13.5px] text-default placeholder:text-dimmed outline-hidden transition focus:border-primary focus:bg-default focus:ring-2 focus:ring-primary/20"
           :placeholder="t('docs.search')"
           :aria-label="t('docs.search')"
           @pointerdown="unlockSidebarSearch"
@@ -93,27 +93,27 @@
               :data-testid="`docs-group-toggle-${group.category}`"
               :aria-expanded="isCategoryExpanded(group.category)"
               :aria-controls="`docs-group-list-${group.category}`"
-              class="docs-group-toggle flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold tracking-wide transition-colors focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500"
+              class="docs-group-toggle flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold tracking-wide transition-colors focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary"
               :class="group.category === page.category
-                ? 'text-slate-950 hover:bg-slate-100/80 dark:text-slate-100 dark:hover:bg-dark-900'
-                : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-dark-900 dark:hover:text-slate-100'"
+                ? 'text-highlighted hover:bg-elevated/80'
+                : 'text-toned hover:bg-elevated/80 hover:text-highlighted'"
               @click="toggleCategory(group.category)"
             >
               <span class="flex min-w-0 items-center gap-2">
                 <span class="truncate">{{ t(`docs.category.${group.category}`) }}</span>
                 <span
                   v-if="group.category === page.category && !isCategoryExpanded(group.category)"
-                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600 dark:bg-blue-400"
+                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
                   aria-hidden="true"
                 />
               </span>
               <span class="flex shrink-0 items-center gap-1.5">
-                <span class="text-[11px] font-medium tabular-nums text-slate-400 dark:text-slate-500">{{ group.pages.length }}</span>
+                <span class="text-[11px] font-medium tabular-nums text-dimmed">{{ group.pages.length }}</span>
                 <Icon
                   name="chevronRight"
                   size="xs"
-                  class="docs-group-chevron text-slate-400 dark:text-slate-500"
-                  :class="{ 'rotate-90 text-blue-600 dark:text-blue-400': isCategoryExpanded(group.category) }"
+                  class="docs-group-chevron text-dimmed"
+                  :class="{ 'rotate-90 text-primary': isCategoryExpanded(group.category) }"
                 />
               </span>
             </button>
@@ -132,15 +132,15 @@
               :id="`docs-group-list-${group.category}`"
               :data-testid="`docs-group-list-${group.category}`"
             >
-              <div class="ml-3 mt-1 space-y-0.5 border-l border-slate-200/85 pb-2 pl-2.5 dark:border-dark-800">
-                <router-link v-for="entry in group.pages" :key="entry.id" :to="docLocation(entry.id)" class="flex min-h-9 items-center rounded-xl px-3 py-2 text-[14px] leading-5 transition-colors" :class="entry.id === page.id ? 'bg-blue-50/90 font-medium text-blue-600 dark:bg-blue-500/12 dark:text-blue-400' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-dark-900 dark:hover:text-white'" :aria-current="entry.id === page.id ? 'page' : undefined" @click="mobileOpen = false">
+              <div class="ml-3 mt-1 space-y-0.5 border-l border-default pb-2 pl-2.5">
+                <router-link v-for="entry in group.pages" :key="entry.id" :to="docLocation(entry.id)" class="flex min-h-9 items-center rounded-xl px-3 py-2 text-[14px] leading-5 transition-colors" :class="entry.id === page.id ? 'bg-primary/10 font-medium text-primary' : 'text-toned hover:bg-elevated/60 hover:text-highlighted'" :aria-current="entry.id === page.id ? 'page' : undefined" @click="mobileOpen = false">
                   {{ entry.title }}
                 </router-link>
               </div>
             </div>
           </Transition>
         </div>
-        <p v-if="!navigationGroups.length" class="px-3 text-sm text-slate-500">{{ t('docs.noResults') }}</p>
+        <p v-if="!navigationGroups.length" class="px-3 text-sm text-muted">{{ t('docs.noResults') }}</p>
       </nav>
       </div>
     </aside>
@@ -183,16 +183,16 @@
             :reading-minutes="estimatedReadingMinutes"
           />
 
-          <div class="mb-10 border-b border-slate-200/85 pb-8 dark:border-dark-800">
-            <h1 class="text-[32px] font-semibold leading-[1.16] tracking-[-0.028em] text-slate-950 dark:text-slate-50 sm:text-[38px]">{{ page.title }}</h1>
-            <p class="mt-4 max-w-3xl text-[16px] leading-8 text-slate-600 dark:text-slate-300 sm:text-[17px]">{{ page.description }}</p>
+          <div class="mb-10 border-b border-default pb-8">
+            <h1 class="text-[32px] font-semibold leading-[1.16] tracking-[-0.028em] text-highlighted sm:text-[38px]">{{ page.title }}</h1>
+            <p class="mt-4 max-w-3xl text-[16px] leading-8 text-toned sm:text-[17px]">{{ page.description }}</p>
             <div v-if="page.quickActions?.length" class="mt-6 flex flex-wrap items-center gap-3" data-testid="docs-quick-actions">
               <router-link
                 v-for="(action, idx) in page.quickActions"
                 :key="`${action.kind}-${action.page || idx}`"
                 :to="quickActionTo(action)"
                 :data-testid="quickActionTestId(action)"
-                class="docs-quick-action inline-flex min-h-10 items-center gap-2 rounded-full text-[14px] font-medium transition focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+                class="docs-quick-action inline-flex min-h-10 items-center gap-2 rounded-full text-[14px] font-medium transition focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 :class="quickActionClass(action.variant)"
               >
                 <Icon v-if="action.kind === 'createKey'" name="plus" size="xs" />
@@ -209,43 +209,43 @@
               :key="card.sectionId"
               :href="`#${card.sectionId}`"
               :data-testid="`docs-summary-card-${card.sectionId}`"
-              class="docs-summary-card group flex flex-col justify-between rounded-2xl border border-slate-200/90 bg-slate-50/55 p-4.5 text-left transition hover:border-blue-300/90 hover:bg-white hover:shadow-xs focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-dark-700/90 dark:bg-dark-900/65 dark:hover:border-blue-500/45 dark:hover:bg-dark-900"
+              class="docs-summary-card group flex flex-col justify-between rounded-2xl border border-default bg-muted/55 p-4.5 text-left transition hover:border-primary/50 hover:bg-default hover:shadow-(--app-shadow-card) focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary"
               @click.prevent="jumpTo(card.sectionId)"
             >
               <div>
                 <div class="flex items-start justify-between gap-2.5">
-                  <span class="text-[15px] font-semibold leading-snug text-slate-900 transition-colors group-hover:text-blue-600 dark:text-slate-100 dark:group-hover:text-blue-400">{{ card.title }}</span>
+                  <span class="text-[15px] font-semibold leading-snug text-highlighted transition-colors group-hover:text-primary">{{ card.title }}</span>
                   <span v-if="card.badge" class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset" :class="summaryBadgeClass(card.badgeTone)">{{ card.badge }}</span>
                 </div>
                 <div v-if="card.method || card.path" class="mt-2.5 flex items-center justify-between gap-2">
                   <div class="flex min-w-0 flex-1 items-center gap-1.5">
                     <span v-if="card.method" class="shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold" :class="methodClass(card.method)">{{ card.method }}</span>
-                    <code v-if="card.path" :title="card.path" class="min-w-0 truncate font-mono text-[12px] text-slate-600 dark:text-slate-300">{{ card.path }}</code>
+                    <code v-if="card.path" :title="card.path" class="min-w-0 truncate font-mono text-[12px] text-toned">{{ card.path }}</code>
                   </div>
-                  <Icon name="arrowRight" size="xs" class="shrink-0 text-slate-400 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-blue-600 dark:text-slate-500 dark:group-hover:text-blue-400" />
+                  <Icon name="arrowRight" size="xs" class="shrink-0 text-dimmed transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-primary" />
                 </div>
-                <p class="mt-2 text-[13.5px] leading-6 text-slate-600 dark:text-slate-400">{{ card.subtitle }}</p>
+                <p class="mt-2 text-[13.5px] leading-6 text-muted">{{ card.subtitle }}</p>
               </div>
             </a>
           </div>
 
-          <div :class="page.stepped ? 'docs-steps relative space-y-11 border-l border-slate-200/90 pl-7 dark:border-dark-700/90 sm:pl-9' : 'space-y-12'">
+          <div :class="page.stepped ? 'docs-steps relative space-y-11 border-l border-default pl-7 sm:pl-9' : 'space-y-12'">
           <section v-for="(section, sectionIdx) in page.sections" :id="section.id" :key="section.id" class="docs-section relative scroll-mt-36">
             <span
               v-if="page.stepped"
               aria-hidden="true"
-              class="absolute -left-[43px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-blue-200 bg-blue-50 font-mono text-xs font-semibold text-blue-700 dark:border-blue-500/40 dark:bg-blue-500/15 dark:text-blue-300 sm:-left-[51px]"
+              class="absolute -left-[43px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-primary/30 bg-primary/10 font-mono text-xs font-semibold text-primary sm:-left-[51px]"
             >
               {{ sectionIdx + 1 }}
             </span>
 
-            <h2 class="mb-4 text-[21px] font-semibold tracking-[-0.02em] text-slate-950 dark:text-slate-50 sm:text-[23px]">
-              <a :href="`#${section.id}`" class="group inline-flex items-center" @click.prevent="jumpTo(section.id)">{{ section.title }}<span class="ml-2 text-blue-400 opacity-0 transition group-hover:opacity-100" aria-hidden="true">#</span></a>
+            <h2 class="mb-4 text-[21px] font-semibold tracking-[-0.02em] text-highlighted sm:text-[23px]">
+              <a :href="`#${section.id}`" class="group inline-flex items-center" @click.prevent="jumpTo(section.id)">{{ section.title }}<span class="ml-2 text-primary/60 opacity-0 transition group-hover:opacity-100" aria-hidden="true">#</span></a>
             </h2>
 
-            <div v-if="section.endpoint" class="docs-endpoint mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/85 bg-slate-50/75 px-3 py-2 dark:border-dark-700/85 dark:bg-dark-900/75" :data-testid="`docs-endpoint-${section.id}`">
+            <div v-if="section.endpoint" class="docs-endpoint mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-default bg-muted/75 px-3 py-2" :data-testid="`docs-endpoint-${section.id}`">
               <span class="rounded-md px-2.5 py-1 font-mono text-xs font-semibold" :class="methodClass(section.endpoint.method)">{{ section.endpoint.method }}</span>
-              <code class="min-w-0 break-all rounded-md bg-white px-2.5 py-1 font-mono text-[13px] text-slate-800 ring-1 ring-inset ring-slate-200/80 dark:bg-dark-950 dark:text-slate-100 dark:ring-dark-700">{{ section.endpoint.path }}</code>
+              <code class="min-w-0 wrap-anywhere rounded-md bg-default px-2.5 py-1 font-mono text-[13px] text-highlighted ring-1 ring-inset ring-default">{{ section.endpoint.path }}</code>
               <span
                 class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset"
                 :class="section.endpoint.auth === 'apiKey'
@@ -254,19 +254,23 @@
               >
                 <Icon :name="section.endpoint.auth === 'apiKey' ? 'key' : 'user'" size="xs" />{{ section.endpoint.auth === 'apiKey' ? t('docs.authApiKey') : t('docs.authSession') }}
               </span>
-              <button
+              <UButton
                 type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                square
                 :data-testid="`docs-copy-endpoint-${section.id}`"
-                class="ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white hover:text-slate-900 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-slate-500 dark:hover:bg-dark-800 dark:hover:text-white"
+                class="ml-auto shrink-0 text-dimmed hover:text-highlighted"
                 :title="t('docs.copyEndpoint')"
                 :aria-label="t('docs.copyEndpoint')"
                 @click="copyEndpoint(section)"
               >
                 <Icon :name="copiedEndpoint === section.id ? 'check' : 'copy'" size="xs" />
-              </button>
+              </UButton>
             </div>
 
-            <p v-for="paragraph in section.paragraphs" :key="paragraph" class="my-3.5 text-[15px] leading-8 text-slate-600 dark:text-slate-300">{{ paragraph }}</p>
+            <p v-for="paragraph in section.paragraphs" :key="paragraph" class="my-3.5 text-[15px] leading-8 text-toned">{{ paragraph }}</p>
 
             <!-- Starlight / VitePress / Docusaurus style semantic callout -->
             <DocsCallout
@@ -281,16 +285,16 @@
             <div
               v-if="section.action"
               :data-testid="`docs-section-action-card-${section.id}`"
-              class="my-6 flex flex-col justify-between gap-4 rounded-2xl border border-blue-200/85 bg-linear-to-br from-blue-50/75 to-white p-5 dark:border-blue-500/25 dark:from-blue-500/10 dark:to-dark-900/80 sm:flex-row sm:items-center"
+              class="my-6 flex flex-col justify-between gap-4 rounded-2xl border border-primary/25 bg-linear-to-br from-primary/8 to-default p-5 sm:flex-row sm:items-center"
             >
               <div class="min-w-0">
-                <p class="text-[15px] font-semibold text-slate-900 dark:text-slate-100">{{ section.action.title }}</p>
-                <p class="mt-1 text-[14px] leading-6 text-slate-600 dark:text-slate-300">{{ section.action.description }}</p>
+                <p class="text-[15px] font-semibold text-highlighted">{{ section.action.title }}</p>
+                <p class="mt-1 text-[14px] leading-6 text-toned">{{ section.action.description }}</p>
               </div>
               <router-link
                 :to="quickActionTo(section.action)"
                 :data-testid="`docs-section-action-${section.id}`"
-                class="docs-quick-action inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-blue-600 px-5 py-2 text-[14px] font-medium text-white shadow-xs transition hover:bg-blue-700 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400"
+                class="docs-quick-action inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-5 py-2 text-[14px] font-medium text-inverted shadow-xs transition hover:opacity-90 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 <Icon v-if="section.action.kind === 'createKey'" name="plus" size="xs" />
                 <Icon v-else-if="section.action.kind === 'manageKeys'" name="key" size="xs" />
@@ -298,15 +302,15 @@
               </router-link>
             </div>
 
-            <div v-if="section.fields" class="my-6 overflow-x-auto rounded-2xl border border-slate-200 dark:border-dark-700">
+            <div v-if="section.fields" class="my-6 overflow-x-auto rounded-2xl border border-default bg-default">
               <table class="w-full border-collapse text-left text-[14px]">
-                <thead class="bg-slate-50/90 text-xs text-slate-500 dark:bg-dark-900/90"><tr><th class="min-w-[168px] px-5 py-3.5 font-medium sm:w-[30%]">{{ t('docs.field') }}</th><th class="px-5 py-3.5 font-medium">{{ t('docs.description') }}</th></tr></thead>
+                <thead class="bg-muted/80 text-xs text-muted"><tr><th class="min-w-[168px] px-5 py-3.5 font-medium sm:w-[30%]">{{ t('docs.field') }}</th><th class="px-5 py-3.5 font-medium">{{ t('docs.description') }}</th></tr></thead>
                 <tbody>
-                  <tr v-for="field in section.fields" :key="field.name" class="group border-t border-slate-200 align-top transition-colors hover:bg-slate-50/60 dark:border-dark-700 dark:hover:bg-dark-900/50">
+                  <tr v-for="field in section.fields" :key="field.name" class="group border-t border-default align-top transition-colors hover:bg-muted/50">
                     <td class="px-5 py-4">
                       <button
                         type="button"
-                        class="inline-flex max-w-full items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-left font-mono text-[13px] leading-5 tabular-nums text-slate-800 transition hover:bg-blue-50 hover:text-blue-700 dark:bg-dark-800 dark:text-slate-100 dark:hover:bg-blue-500/15 dark:hover:text-blue-300"
+                        class="inline-flex max-w-full items-center gap-1.5 rounded-md bg-elevated px-2 py-1 text-left font-mono text-[13px] leading-5 tabular-nums text-highlighted transition hover:bg-primary/10 hover:text-primary"
                         :title="t('docs.copyFieldName')"
                         @click="copyFieldName(`${section.id}:${field.name}`, field.name)"
                       >
@@ -315,12 +319,12 @@
                           :name="copiedField === `${section.id}:${field.name}` ? 'check' : 'copy'"
                           size="xs"
                           class="shrink-0 transition-opacity"
-                          :class="copiedField === `${section.id}:${field.name}` ? 'text-emerald-600 opacity-100 dark:text-emerald-400' : 'text-slate-400 opacity-0 group-hover:opacity-100'"
+                          :class="copiedField === `${section.id}:${field.name}` ? 'text-success opacity-100' : 'text-dimmed opacity-0 group-hover:opacity-100'"
                         />
                       </button>
-                      <div class="mt-2 text-xs text-slate-400">{{ field.type }}<span v-if="field.required" class="ml-1.5 font-medium text-rose-500">{{ t('docs.required') }}</span></div>
+                      <div class="mt-2 text-xs text-dimmed">{{ field.type }}<span v-if="field.required" class="ml-1.5 font-medium text-error">{{ t('docs.required') }}</span></div>
                     </td>
-                    <td class="wrap-break-word px-5 py-4 leading-7 text-slate-600 dark:text-slate-300">{{ field.description }}</td>
+                    <td class="wrap-break-word px-5 py-4 leading-7 text-toned">{{ field.description }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -342,8 +346,8 @@
 
             <div v-if="section.links?.length" class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
               <template v-for="(link, index) in section.links" :key="link.page || link.href || index">
-                <router-link v-if="link.page" :to="docLocation(link.page)" class="inline-flex items-center gap-1.5 text-[15px] text-blue-600 underline decoration-blue-200 underline-offset-4 hover:decoration-blue-600 dark:text-blue-400">{{ link.label }}<Icon name="arrowRight" size="xs" /></router-link>
-                <a v-else-if="link.href" :href="link.href" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-[15px] text-blue-600 underline decoration-blue-200 underline-offset-4 hover:decoration-blue-600 dark:text-blue-400">{{ link.label }}<Icon name="externalLink" size="xs" /></a>
+                <router-link v-if="link.page" :to="docLocation(link.page)" class="inline-flex items-center gap-1.5 text-[15px] text-primary underline decoration-primary/35 underline-offset-4 hover:decoration-primary">{{ link.label }}<Icon name="arrowRight" size="xs" /></router-link>
+                <a v-else-if="link.href" :href="link.href" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-[15px] text-primary underline decoration-primary/35 underline-offset-4 hover:decoration-primary">{{ link.label }}<Icon name="externalLink" size="xs" /></a>
               </template>
             </div>
           </section>
@@ -351,52 +355,55 @@
           </template>
 
           <!-- VitePress / Starlight style Previous / Next pagination cards -->
-          <nav class="mt-14 grid grid-cols-1 gap-4 border-t border-slate-200 pt-7 dark:border-dark-700 sm:grid-cols-2" :aria-label="t('docs.navigation')">
-            <router-link v-if="previousPage" :to="docLocation(previousPage.id)" class="group flex flex-col justify-between rounded-2xl border border-slate-200/95 p-5 transition hover:border-blue-300 hover:bg-blue-50/35 dark:border-dark-700 dark:hover:border-blue-500/45 dark:hover:bg-blue-500/[0.06]">
-              <span class="mb-1.5 inline-flex items-center gap-1 text-xs text-slate-400">
+          <nav class="mt-14 grid grid-cols-1 gap-4 border-t border-default pt-7 sm:grid-cols-2" :aria-label="t('docs.navigation')">
+            <router-link v-if="previousPage" :to="docLocation(previousPage.id)" class="group flex flex-col justify-between rounded-2xl border border-default p-5 transition hover:border-primary/50 hover:bg-primary/5">
+              <span class="mb-1.5 inline-flex items-center gap-1 text-xs text-dimmed">
                 <Icon name="arrowLeft" size="xs" class="transition-transform group-hover:-translate-x-0.5" />
                 <span>{{ t('docs.previous') }}</span>
               </span>
-              <span class="text-[15px] font-semibold text-slate-900 transition-colors group-hover:text-blue-600 dark:text-slate-100 dark:group-hover:text-blue-400">{{ previousPage.title }}</span>
+              <span class="text-[15px] font-semibold text-highlighted transition-colors group-hover:text-primary">{{ previousPage.title }}</span>
             </router-link><span v-else></span>
-            <router-link v-if="nextPage" :to="docLocation(nextPage.id)" class="group flex flex-col items-end justify-between rounded-2xl border border-slate-200/95 p-5 text-right transition hover:border-blue-300 hover:bg-blue-50/35 dark:border-dark-700 dark:hover:border-blue-500/45 dark:hover:bg-blue-500/[0.06]">
-              <span class="mb-1.5 inline-flex items-center gap-1 text-xs text-slate-400">
+            <router-link v-if="nextPage" :to="docLocation(nextPage.id)" class="group flex flex-col items-end justify-between rounded-2xl border border-default p-5 text-right transition hover:border-primary/50 hover:bg-primary/5">
+              <span class="mb-1.5 inline-flex items-center gap-1 text-xs text-dimmed">
                 <span>{{ t('docs.next') }}</span>
                 <Icon name="arrowRight" size="xs" class="transition-transform group-hover:translate-x-0.5" />
               </span>
-              <span class="text-[15px] font-semibold text-slate-900 transition-colors group-hover:text-blue-600 dark:text-slate-100 dark:group-hover:text-blue-400">{{ nextPage.title }}</span>
+              <span class="text-[15px] font-semibold text-highlighted transition-colors group-hover:text-primary">{{ nextPage.title }}</span>
             </router-link>
           </nav>
-          <footer class="mt-10 flex flex-wrap items-center justify-between gap-3 pb-4 text-xs text-slate-400"><span>{{ siteName }} · {{ t('docs.title') }}</span><span class="font-mono">{{ agentSetupOrigin }}</span></footer>
+          <footer class="mt-10 flex flex-wrap items-center justify-between gap-3 pb-4 text-xs text-dimmed"><span>{{ siteName }} · {{ t('docs.title') }}</span><span class="font-mono">{{ agentSetupOrigin }}</span></footer>
         </article>
 
         <!-- VitePress style desktop On-This-Page outline with active left indicator & Back to top -->
         <aside class="hidden xl:block">
           <nav class="sticky top-36 text-[13px]" :aria-label="t('docs.onThisPage')">
-            <p class="mb-3.5 text-[12px] font-semibold uppercase tracking-[0.05em] text-slate-400 dark:text-slate-500">{{ t('docs.onThisPage') }}</p>
-            <div class="relative border-l border-slate-200 dark:border-dark-700">
+            <p class="mb-3.5 text-[12px] font-semibold uppercase tracking-[0.05em] text-dimmed">{{ t('docs.onThisPage') }}</p>
+            <div class="relative border-l border-default">
               <a
                 v-for="section in tocSections"
                 :key="section.id"
                 :href="`#${section.id}`"
                 class="-ml-px block border-l-2 py-1.5 pl-4 leading-5.5 transition-colors"
                 :class="activeSection === section.id
-                  ? 'border-blue-600 font-medium text-blue-600 dark:border-blue-400 dark:text-blue-400'
-                  : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-blue-600 dark:text-slate-400 dark:hover:border-dark-600 dark:hover:text-blue-400'"
+                  ? 'border-primary font-medium text-blue-600 dark:text-primary'
+                  : 'border-transparent text-muted hover:border-accented hover:text-primary'"
                 :aria-current="activeSection === section.id ? 'location' : undefined"
                 @click.prevent="jumpTo(section.id)"
               >{{ section.title }}</a>
             </div>
-            <button
+            <UButton
               v-if="showBackToTop"
               type="button"
+              color="neutral"
+              variant="outline"
+              size="xs"
               data-testid="docs-back-to-top"
-              class="mt-6 inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50/75 px-3 py-1.5 text-xs font-medium text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-900 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-400 dark:hover:text-slate-100"
+              class="mt-6 rounded-full"
               @click="scrollToTop"
             >
               <Icon name="arrowUp" size="xs" />
               <span>{{ t('docs.backToTop') }}</span>
-            </button>
+            </UButton>
           </nav>
         </aside>
       </main>
@@ -644,10 +651,10 @@ function toggleTheme() {
 function methodClass(method: string): string {
   switch (method) {
     case 'GET': return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
-    case 'POST': return 'bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300'
+    case 'POST': return 'bg-primary/10 text-primary'
     case 'PUT': return 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'
     case 'DELETE': return 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300'
-    default: return 'bg-slate-100 text-slate-700 dark:bg-dark-800 dark:text-slate-200'
+    default: return 'bg-elevated text-default'
   }
 }
 
@@ -681,11 +688,11 @@ function quickActionTestId(action: DocsQuickAction): string {
 function quickActionClass(variant?: DocsQuickAction['variant']): string {
   switch (variant) {
     case 'primary':
-      return 'bg-blue-600 px-5 py-2 text-white shadow-xs hover:bg-blue-700 dark:bg-blue-500 dark:text-white dark:hover:bg-blue-400'
+      return 'bg-primary px-5 py-2 text-inverted shadow-xs hover:opacity-90'
     case 'secondary':
-      return 'border border-slate-200/90 bg-white px-4.5 py-2 text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-200 dark:hover:border-dark-600 dark:hover:bg-dark-800 dark:hover:text-white'
+      return 'border border-default bg-default px-4.5 py-2 text-default hover:border-accented hover:bg-elevated hover:text-highlighted'
     default:
-      return 'px-3.5 py-2 text-slate-600 hover:bg-slate-100/80 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800/80 dark:hover:text-white'
+      return 'px-3.5 py-2 text-toned hover:bg-elevated/80 hover:text-highlighted'
   }
 }
 
@@ -693,8 +700,8 @@ function summaryBadgeClass(tone?: DocsSummaryCard['badgeTone']): string {
   switch (tone) {
     case 'emerald': return 'bg-emerald-50 text-emerald-700 ring-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/25'
     case 'amber': return 'bg-amber-50 text-amber-700 ring-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25'
-    case 'blue': return 'bg-blue-50 text-blue-700 ring-blue-200/80 dark:bg-blue-500/10 dark:text-blue-300 dark:ring-blue-500/25'
-    default: return 'bg-slate-100 text-slate-600 ring-slate-200/80 dark:bg-dark-800 dark:text-slate-300 dark:ring-dark-700'
+    case 'blue': return 'bg-primary/10 text-primary ring-primary/25'
+    default: return 'bg-elevated text-toned ring-default'
   }
 }
 
@@ -904,9 +911,9 @@ onBeforeUnmount(() => {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in oklab, var(--docs-sidebar-bg, #fff) 38%, transparent) 45%,
-    color-mix(in oklab, var(--docs-sidebar-bg, #fff) 82%, transparent) 78%,
-    var(--docs-sidebar-bg, #fff) 100%
+    color-mix(in oklab, var(--ui-bg) 38%, transparent) 45%,
+    color-mix(in oklab, var(--ui-bg) 82%, transparent) 78%,
+    var(--ui-bg) 100%
   );
   opacity: 0;
   transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -934,7 +941,7 @@ onBeforeUnmount(() => {
 }
 @media (prefers-reduced-transparency: reduce) {
   .docs-header {
-    background-color: #fff;
+    background-color: var(--ui-bg);
     backdrop-filter: none;
   }
 }
@@ -945,16 +952,5 @@ onBeforeUnmount(() => {
   .docs-nav-wrap::after { transition: none; }
   .api-docs :is(button, .docs-category, .docs-quick-action):active,
   .docs-summary-card:active { transform: none; }
-}
-</style>
-
-<style>
-.dark .api-docs .docs-nav-wrap {
-  --docs-sidebar-bg: var(--color-dark-950);
-}
-@media (prefers-reduced-transparency: reduce) {
-  .dark .api-docs .docs-header {
-    background-color: var(--color-dark-950);
-  }
 }
 </style>

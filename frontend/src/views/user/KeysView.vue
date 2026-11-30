@@ -183,6 +183,7 @@
           :data="tableRows"
           :loading="loading || rotationOnlyLoading"
           :server-side-sort="true"
+          :sticky-actions-column="false"
           :selectable="true"
           :row-key="keyRowId"
           v-model:selected-keys="selectedKeyIds"
