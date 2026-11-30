@@ -1338,4 +1338,42 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		require.InDelta(t, 0.24, adminGroups[0].FloorRateMultiplier, 1e-9)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("ActivateDomainIfNotDisabled rejects disabled/revoked and distinguishes missing rows", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
+
+		checkedAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+		// 1. Active/dns_verified domain activates atomically
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
+			WithArgs(service.SubsiteCertStatusPendingCert, "", checkedAt, int64(301)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, repo.ActivateDomainIfNotDisabled(context.Background(), 301, service.SubsiteCertStatusPendingCert, "", checkedAt))
+
+		// 2. Concurrently disabled domain returns ErrSubsiteDomainNotVerified without reactivating
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
+			WithArgs(service.SubsiteCertStatusPendingCert, "", checkedAt, int64(302)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsite_domains WHERE id = $1`)).
+			WithArgs(int64(302)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteDomainStatusDisabled))
+		err = repo.ActivateDomainIfNotDisabled(context.Background(), 302, service.SubsiteCertStatusPendingCert, "", checkedAt)
+		require.ErrorIs(t, err, service.ErrSubsiteDomainNotVerified)
+
+		// 3. Missing domain row returns ErrSubsiteDomainNotFound
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
+			WithArgs(service.SubsiteCertStatusPendingCert, "", checkedAt, int64(303)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsite_domains WHERE id = $1`)).
+			WithArgs(int64(303)).
+			WillReturnError(sql.ErrNoRows)
+		err = repo.ActivateDomainIfNotDisabled(context.Background(), 303, service.SubsiteCertStatusPendingCert, "", checkedAt)
+		require.ErrorIs(t, err, service.ErrSubsiteDomainNotFound)
+
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

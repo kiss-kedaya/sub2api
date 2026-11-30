@@ -577,6 +577,97 @@ func TestNotificationEmailSubsiteApplicationApproved_TemplatesAndIdempotency(t *
 	require.Equal(t, int64(1), smtpServer.messageCount())
 }
 
+func TestNotificationEmailSubsiteApplicationApproved_FallbackLocaleAndLedgerDeduplication(t *testing.T) {
+	ctx := context.Background()
+	repo := newNotificationEmailMemorySettingRepo()
+	smtpServer := startNotificationEmailTestSMTPServer(t)
+	require.NoError(t, repo.SetMultiple(ctx, smtpServer.settings()))
+	require.NoError(t, repo.Set(ctx, SettingKeySiteName, "Kedaya Main"))
+	require.NoError(t, repo.Set(ctx, SettingKeyFrontendURL, "https://main.example.com"))
+
+	// Poison the stored English template so NotificationEmailService.Send fails during rendering
+	// before its ledger check and falls back to the built-in template.
+	require.NoError(t, repo.Set(ctx,
+		notificationEmailTemplateKey(NotificationEmailEventSubsiteApplicationApproved, "en"),
+		`{"subject":"Broken {{unsupported_key}}","html":"<p>{{unsupported_key}}</p>"}`,
+	))
+
+	emailSvc := NewEmailService(repo, nil)
+	svc := NewNotificationEmailService(repo, emailSvc)
+	svc.RememberRecipientLocale(ctx, 99, "en-owner@example.com", "en-US")
+
+	// 1. Empty input.Locale preserves remembered English locale in fallback and records delivery key
+	ok1 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  501,
+		UserID:         99,
+		RecipientEmail: "en-owner@example.com",
+		RecipientName:  "Bob",
+		SubsiteName:    "Alpha Partner",
+		ReviewNote:     "Welcome aboard",
+	})
+	require.True(t, ok1)
+	require.Equal(t, int64(1), smtpServer.messageCount())
+	body := smtpServer.lastMessageBody(t)
+	require.Contains(t, body, "has been approved")
+	require.NotContains(t, body, "开通申请已通过")
+
+	// 2. Retrying the same application ID while template stays invalid is deduplicated by the ledger
+	ok2 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  501,
+		UserID:         99,
+		RecipientEmail: "en-owner@example.com",
+		RecipientName:  "Bob",
+		SubsiteName:    "Alpha Partner",
+	})
+	require.True(t, ok2)
+	require.Equal(t, int64(1), smtpServer.messageCount())
+
+	// 3. Legacy delivery key also prevents duplicate fallback sends
+	legacyKey := legacyNotificationEmailDeliveryKey(
+		NotificationEmailEventSubsiteApplicationApproved,
+		"subsite_application_approved",
+		"502",
+		"en-owner@example.com",
+		"",
+	)
+	require.NoError(t, repo.Set(ctx, legacyKey, "sent"))
+	ok3 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  502,
+		UserID:         99,
+		RecipientEmail: "en-owner@example.com",
+		RecipientName:  "Bob",
+		SubsiteName:    "Legacy Partner",
+	})
+	require.True(t, ok3)
+	require.Equal(t, int64(1), smtpServer.messageCount())
+
+	// 4. Receipt recording failure after SMTP succeeds still returns true without failing delivery
+	failWriteRepo := &failReceiptSettingRepo{SettingRepository: repo, failPrefix: notificationEmailDeliveryKeyPrefix}
+	failEmailSvc := NewEmailService(failWriteRepo, nil)
+	_ = NewNotificationEmailService(failWriteRepo, failEmailSvc)
+	ok4 := failEmailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  503,
+		UserID:         99,
+		RecipientEmail: "en-owner@example.com",
+		RecipientName:  "Bob",
+		SubsiteName:    "ReceiptFail Partner",
+	})
+	require.True(t, ok4)
+	require.Equal(t, int64(2), smtpServer.messageCount())
+}
+
+type failReceiptSettingRepo struct {
+	SettingRepository
+	failPrefix string
+}
+
+func (r *failReceiptSettingRepo) Set(ctx context.Context, key, value string) error {
+	if strings.HasPrefix(key, r.failPrefix) {
+		return errors.New("simulated receipt write failure")
+	}
+	return r.SettingRepository.Set(ctx, key, value)
+}
+
 type notificationEmailMemorySettingRepo struct {
 	mu     sync.RWMutex
 	values map[string]string

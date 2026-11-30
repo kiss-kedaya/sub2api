@@ -32,6 +32,8 @@ type stubSubsiteRepo struct {
 	bindErr             error
 	listDomainsErr      error
 	updateDomainCertErr error
+	onAfterDNSVerified  func(domainID int64)
+	setPrimaryCalls     int
 }
 
 func newStubSubsiteRepo() *stubSubsiteRepo {
@@ -113,16 +115,30 @@ func (r *stubSubsiteRepo) GetDomainByID(_ context.Context, domainID int64) (*Sub
 
 func (r *stubSubsiteRepo) UpdateDomainDNSVerified(_ context.Context, domainID int64, verifiedAt time.Time, status string) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var hook func(int64)
+	found := false
 	for _, d := range r.domainsByName {
 		if d.ID == domainID {
+			if d.Status == SubsiteDomainStatusDisabled || d.Status == SubsiteDomainStatusRevoked {
+				r.mu.Unlock()
+				return ErrSubsiteDomainNotVerified
+			}
 			t := verifiedAt
 			d.DNSVerifiedAt = &t
 			d.Status = status
-			return nil
+			hook = r.onAfterDNSVerified
+			found = true
+			break
 		}
 	}
-	return ErrSubsiteDomainNotFound
+	r.mu.Unlock()
+	if !found {
+		return ErrSubsiteDomainNotFound
+	}
+	if hook != nil {
+		hook(domainID)
+	}
+	return nil
 }
 
 func (r *stubSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time, status string) error {
@@ -138,6 +154,28 @@ func (r *stubSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int
 			d.CertLastError = lastError
 			d.CertCheckedAt = &t
 			d.Status = status
+			return nil
+		}
+	}
+	return ErrSubsiteDomainNotFound
+}
+
+func (r *stubSubsiteRepo) ActivateDomainIfNotDisabled(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.updateDomainCertErr != nil {
+		return r.updateDomainCertErr
+	}
+	for _, d := range r.domainsByName {
+		if d.ID == domainID {
+			if d.Status == SubsiteDomainStatusDisabled || d.Status == SubsiteDomainStatusRevoked {
+				return ErrSubsiteDomainNotVerified
+			}
+			t := checkedAt
+			d.CertStatus = certStatus
+			d.CertLastError = lastError
+			d.CertCheckedAt = &t
+			d.Status = SubsiteDomainStatusActive
 			return nil
 		}
 	}
@@ -203,6 +241,7 @@ func (r *stubSubsiteRepo) UpdateDomainStatus(_ context.Context, domainID int64, 
 func (r *stubSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.setPrimaryCalls++
 	for _, d := range r.domainsByName {
 		if d.SubsiteID == subsiteID {
 			d.IsPrimary = d.ID == domainID
@@ -1273,6 +1312,39 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 	appliedSub, err := svc.ApplySubsite(ctx, 200, "FreshSub", "", "", "")
 	require.NoError(t, err)
 	require.True(t, appliedSub.AutoApproveDomains)
+}
+
+func TestSubsiteService_VerifyDomainDNS_ConcurrentAdminDisablePreventsReactivation(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[20] = &Subsite{ID: 20, OwnerUserID: 200, Status: SubsiteStatusActive, AutoApproveDomains: true}
+	repo.domainsByName["race.example.com"] = &SubsiteDomain{
+		ID: 201, SubsiteID: 20, Domain: "race.example.com",
+		Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS, VerifyToken: "tok-race",
+	}
+	resolver := &stubSubsiteDNSResolver{
+		txtRecords: map[string][]string{
+			"_kedaya-verify.race.example.com": {"tok-race"},
+		},
+	}
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	svc.SetDNSResolver(resolver)
+	consoleSvc := NewSubsiteConsoleService(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	// Simulate an admin disabling the domain right after UpdateDomainDNSVerified succeeds
+	// and before auto-activation runs (CWE-367 TOCTOU window).
+	repo.onAfterDNSVerified = func(domainID int64) {
+		_, disableErr := consoleSvc.AdminDisableDomain(ctx, 20, domainID)
+		require.NoError(t, disableErr)
+	}
+
+	_, _, err := svc.VerifyDomainDNS(ctx, 20, 201)
+	require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
+	dom, getErr := repo.GetDomainByID(ctx, 201)
+	require.NoError(t, getErr)
+	require.Equal(t, SubsiteDomainStatusDisabled, dom.Status)
+	require.False(t, dom.IsPrimary)
+	require.Equal(t, 0, repo.setPrimaryCalls)
 }
 
 func TestSubsitePricing_DiscountedWholesaleFloorAndSafetyGuard(t *testing.T) {

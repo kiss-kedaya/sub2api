@@ -1018,8 +1018,21 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (s.status === 'active') {
           dom.status = 'active'
           dom.cert_status = dom.cert_status === 'active' ? 'active' : 'pending_cert'
-          if (!dom.is_primary && !s.domains.some((d) => d.status === 'active' && d.is_primary)) {
-            dom.is_primary = true
+          const hasOtherActivePrimary = s.domains.some(
+            (d) => d.id !== dom.id && d.status === 'active' && d.is_primary,
+          )
+          if (dom.is_primary) {
+            if (hasOtherActivePrimary) {
+              dom.is_primary = false
+            } else {
+              for (const d of s.domains) {
+                if (d.id !== dom.id) d.is_primary = false
+              }
+            }
+          } else if (!hasOtherActivePrimary) {
+            for (const d of s.domains) {
+              d.is_primary = d.id === dom.id
+            }
           }
         } else {
           dom.status = 'dns_verified'

@@ -966,4 +966,48 @@ describe('local custom usage fixtures', () => {
       }),
     ).toThrow(PreviewError)
   })
+
+  it('keeps strictly one primary domain across verify-dns promotions', () => {
+    const api = createMockApi(date)
+    const firstPending = api.handle('POST', '/api/v1/subsite-admin/domains', query(), {
+      domain: 'alpha-pending.example.test',
+      is_primary: false,
+    }) as { id: number }
+    const secondPrimaryPending = api.handle('POST', '/api/v1/subsite-admin/domains', query(), {
+      domain: 'beta-primary.example.test',
+      is_primary: true,
+    }) as { id: number }
+
+    // Verifying firstPending while secondPrimaryPending is still pending promotes firstPending
+    // and clears stale is_primary flags on other domains.
+    const verifiedFirst = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/domains/${firstPending.id}/verify-dns`,
+      query(),
+    ) as { domain: { id: number; status: string; is_primary: boolean } }
+    expect(verifiedFirst.domain).toMatchObject({
+      id: firstPending.id,
+      status: 'active',
+      is_primary: true,
+    })
+
+    // Verifying secondPrimaryPending afterwards must not create a second active primary domain.
+    const verifiedSecond = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/domains/${secondPrimaryPending.id}/verify-dns`,
+      query(),
+    ) as { domain: { id: number; status: string; is_primary: boolean } }
+    expect(verifiedSecond.domain).toMatchObject({
+      id: secondPrimaryPending.id,
+      status: 'active',
+      is_primary: false,
+    })
+
+    const listed = api.handle('GET', '/api/v1/subsite-admin/domains', query()) as {
+      items: Array<{ id: number; status: string; is_primary: boolean }>
+    }
+    const primaryDomains = listed.items.filter((d) => d.is_primary)
+    expect(primaryDomains).toHaveLength(1)
+    expect(primaryDomains[0]?.id).toBe(firstPending.id)
+  })
 })

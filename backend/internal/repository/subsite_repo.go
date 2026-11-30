@@ -577,6 +577,32 @@ func (r *subsiteRepository) UpdateDomainCertStatus(ctx context.Context, domainID
 	return nil
 }
 
+// ActivateDomainIfNotDisabled atomically activates a verified domain only when it has not been
+// disabled or revoked by an administrator, preventing TOCTOU reactivation races (CWE-367).
+func (r *subsiteRepository) ActivateDomainIfNotDisabled(ctx context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE subsite_domains
+		    SET cert_status = $1, cert_last_error = $2, cert_checked_at = $3, status = 'active', updated_at = NOW()
+		  WHERE id = $4 AND status NOT IN ('disabled', 'revoked')`,
+		certStatus, lastError, checkedAt, domainID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var currentStatus string
+		scanErr := r.db.QueryRowContext(ctx, `SELECT status FROM subsite_domains WHERE id = $1`, domainID).Scan(&currentStatus)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return service.ErrSubsiteDomainNotFound
+		}
+		if scanErr != nil {
+			return scanErr
+		}
+		return service.ErrSubsiteDomainNotVerified
+	}
+	return nil
+}
+
 func (r *subsiteRepository) UpdateDomainCertStatusIfActive(ctx context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE subsite_domains

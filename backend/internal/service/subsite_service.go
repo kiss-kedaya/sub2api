@@ -1769,7 +1769,7 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 			if dom.CertStatus == SubsiteCertStatusActive {
 				nextCertStatus = SubsiteCertStatusActive
 			}
-			if err := s.repo.UpdateDomainCertStatus(ctx, dom.ID, nextCertStatus, "", now, SubsiteDomainStatusActive); err != nil {
+			if err := s.activateVerifiedDomain(ctx, dom.ID, nextCertStatus, now); err != nil {
 				return nil, fmt.Errorf("promote verified domain %d on approve: %w", dom.ID, err)
 			}
 			dom.Status = SubsiteDomainStatusActive
@@ -1970,7 +1970,7 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 		if dom.CertStatus == SubsiteCertStatusActive {
 			nextCertStatus = SubsiteCertStatusActive
 		}
-		if err := s.repo.UpdateDomainCertStatus(ctx, dom.ID, nextCertStatus, "", now, SubsiteDomainStatusActive); err != nil {
+		if err := s.activateVerifiedDomain(ctx, dom.ID, nextCertStatus, now); err != nil {
 			return nil, "", err
 		}
 		// If this is the subsite's first verified/active domain, promote it to primary.
@@ -1983,6 +1983,27 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 	s.InvalidateCaches(ctx)
 	updated, err := s.repo.GetDomainByID(ctx, dom.ID)
 	return updated, method, err
+}
+
+type subsiteDomainConditionalActivator interface {
+	ActivateDomainIfNotDisabled(ctx context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) error
+}
+
+func (s *SubsiteService) activateVerifiedDomain(ctx context.Context, domainID int64, certStatus string, checkedAt time.Time) error {
+	if activator, ok := s.repo.(subsiteDomainConditionalActivator); ok {
+		return activator.ActivateDomainIfNotDisabled(ctx, domainID, certStatus, "", checkedAt)
+	}
+	latest, err := s.repo.GetDomainByID(ctx, domainID)
+	if err != nil {
+		return err
+	}
+	if latest == nil {
+		return ErrSubsiteDomainNotFound
+	}
+	if latest.Status == SubsiteDomainStatusDisabled || latest.Status == SubsiteDomainStatusRevoked {
+		return ErrSubsiteDomainNotVerified
+	}
+	return s.repo.UpdateDomainCertStatus(ctx, domainID, certStatus, "", checkedAt, SubsiteDomainStatusActive)
 }
 
 func (s *SubsiteService) SetPrimaryDomain(ctx context.Context, subsiteID, domainID int64) error {

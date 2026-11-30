@@ -928,10 +928,15 @@ func (s *EmailService) SendSubsiteApplicationApprovedNotice(ctx context.Context,
 		sourceID = strconv.FormatInt(input.ApplicationID, 10)
 	}
 
+	resolvedLocale := strings.TrimSpace(input.Locale)
+	if resolvedLocale == "" && s.notificationEmailService != nil {
+		resolvedLocale = s.notificationEmailService.ResolveRecipientLocale(mainCtx, input.UserID, recipient)
+	}
+
 	if s.notificationEmailService != nil {
 		err := s.notificationEmailService.Send(mainCtx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventSubsiteApplicationApproved,
-			Locale:         strings.TrimSpace(input.Locale),
+			Locale:         resolvedLocale,
 			RecipientEmail: recipient,
 			RecipientName:  recipientName,
 			UserID:         input.UserID,
@@ -976,6 +981,36 @@ func (s *EmailService) SendSubsiteApplicationApprovedNotice(ctx context.Context,
 		)
 	}
 
+	deliveryKey := notificationEmailDeliveryKey(
+		NotificationEmailEventSubsiteApplicationApproved,
+		"subsite_application_approved",
+		sourceID,
+		recipient,
+		"",
+	)
+	legacyDeliveryKey := legacyNotificationEmailDeliveryKey(
+		NotificationEmailEventSubsiteApplicationApproved,
+		"subsite_application_approved",
+		sourceID,
+		recipient,
+		"",
+	)
+	if deliveryKey != "" && settingRepo != nil {
+		delivered, checkErr := notificationEmailDeliveryExists(mainCtx, settingRepo, deliveryKey, legacyDeliveryKey)
+		if checkErr != nil {
+			slog.Warn("subsite application approved fallback delivery ledger check failed",
+				"application_id", input.ApplicationID,
+				"user_id", input.UserID,
+				"recipient_hash", notificationEmailHash(recipient),
+				"error", checkErr,
+			)
+			return false
+		}
+		if delivered {
+			return true
+		}
+	}
+
 	platformSiteName := defaultSiteName
 	if settingRepo != nil {
 		if name, err := settingRepo.GetValue(mainCtx, SettingKeySiteName); err == nil && strings.TrimSpace(name) != "" {
@@ -983,7 +1018,7 @@ func (s *EmailService) SendSubsiteApplicationApprovedNotice(ctx context.Context,
 		}
 	}
 	subject, body := buildSubsiteApplicationApprovedFallbackEmail(
-		input.Locale,
+		resolvedLocale,
 		platformSiteName,
 		recipientName,
 		subsiteName,
@@ -1000,7 +1035,36 @@ func (s *EmailService) SendSubsiteApplicationApprovedNotice(ctx context.Context,
 		)
 		return false
 	}
+	if deliveryKey != "" && settingRepo != nil {
+		if err := settingRepo.Set(mainCtx, deliveryKey, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			slog.Warn("subsite application approved fallback email delivered without receipt",
+				"application_id", input.ApplicationID,
+				"user_id", input.UserID,
+				"recipient_hash", notificationEmailHash(recipient),
+				"error", err,
+			)
+		}
+	}
 	return true
+}
+
+func notificationEmailDeliveryExists(ctx context.Context, settingRepo SettingRepository, keys ...string) (bool, error) {
+	if settingRepo == nil {
+		return false, nil
+	}
+	for _, key := range keys {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		_, err := settingRepo.GetValue(ctx, key)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, ErrSettingNotFound) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 func buildSubsiteApplicationApprovedFallbackEmail(
