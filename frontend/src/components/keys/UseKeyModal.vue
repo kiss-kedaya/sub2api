@@ -43,9 +43,11 @@
             <button
               v-for="(tab, index) in clientTabs"
               :key="tab.id"
+              :id="`use-key-client-tab-${tab.id}`"
               type="button"
               role="tab"
               :aria-selected="activeClientTab === tab.id ? 'true' : 'false'"
+              aria-controls="use-key-client-panel"
               :tabindex="activeClientTab === tab.id ? 0 : -1"
               @click="activeClientTab = tab.id"
               @keydown="onClientTabKeydown($event, index)"
@@ -64,6 +66,12 @@
           </nav>
         </div>
 
+        <div
+          id="use-key-client-panel"
+          role="tabpanel"
+          :aria-labelledby="`use-key-client-tab-${activeClientTab}`"
+          class="space-y-4"
+        >
         <!-- Codex Authentication Mode -->
         <div
           v-if="showCodexAuthMode"
@@ -129,9 +137,11 @@
             <button
               v-for="(tab, index) in currentTabs"
               :key="tab.id"
+              :id="`use-key-shell-tab-${tab.id}`"
               type="button"
               role="tab"
               :aria-selected="activeTab === tab.id ? 'true' : 'false'"
+              aria-controls="use-key-shell-panel"
               :tabindex="activeTab === tab.id ? 0 : -1"
               @click="activeTab = tab.id"
               @keydown="onShellTabKeydown($event, index)"
@@ -151,7 +161,12 @@
         </div>
 
         <!-- Code Blocks (Stacked for multi-file platforms) -->
-        <div class="space-y-4">
+        <div
+          :id="showShellTabs ? 'use-key-shell-panel' : undefined"
+          :role="showShellTabs ? 'tabpanel' : undefined"
+          :aria-labelledby="showShellTabs ? `use-key-shell-tab-${activeTab}` : undefined"
+          class="space-y-4"
+        >
           <div
             v-for="(file, index) in currentFiles"
             :key="index"
@@ -268,6 +283,7 @@
           <p class="text-sm text-default">
             {{ platformNote }}
           </p>
+        </div>
         </div>
       </template>
     </div>
@@ -585,6 +601,15 @@ const clientTabs = computed((): TabConfig[] => {
         { id: 'codex', label: t('keys.useKeyModal.cliTabs.codexCli'), icon: TerminalIcon },
         { id: 'opencode', label: t('keys.useKeyModal.cliTabs.opencode'), icon: TerminalIcon }
       ]
+  }
+})
+
+watch(clientTabs, (tabs) => {
+  if (!tabs.length) return
+  if (!tabs.some((tab) => tab.id === activeClientTab.value)) {
+    activeClientTab.value = tabs.some((tab) => tab.id === defaultClientTab.value)
+      ? defaultClientTab.value
+      : tabs[0].id
   }
 })
 

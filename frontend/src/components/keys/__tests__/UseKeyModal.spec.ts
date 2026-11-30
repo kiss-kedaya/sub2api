@@ -1251,4 +1251,96 @@ describe('UseKeyModal no-group warning', () => {
     expect(html).toContain('text-muted')
     expect(html).toContain('text-dimmed')
   })
+
+  it('wires ARIA ids, aria-controls, tabpanel, and aria-labelledby for client and shell tabs', async () => {
+    const wrapper = mount(UseKeyModal, {
+      props: {
+        show: true,
+        apiKey: 'test-key-openai-aria',
+        baseUrl: 'https://example.com/v1',
+        platform: 'openai',
+        allowMessagesDispatch: true
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            template: '<div><slot /><slot name="footer" /></div>'
+          },
+          Icon: {
+            template: '<span />'
+          },
+          Select: SelectStub
+        }
+      }
+    })
+
+    const clientPanel = wrapper.get('#use-key-client-panel')
+    expect(clientPanel.attributes('role')).toBe('tabpanel')
+    expect(clientPanel.attributes('aria-labelledby')).toBe('use-key-client-tab-codex')
+
+    const clientTabs = wrapper.findAll('nav[aria-label="Client"] [role="tab"]')
+    expect(clientTabs.length).toBeGreaterThan(0)
+    for (const tab of clientTabs) {
+      expect(tab.attributes('id')).toMatch(/^use-key-client-tab-/)
+      expect(tab.attributes('aria-controls')).toBe('use-key-client-panel')
+    }
+
+    const shellPanel = wrapper.get('#use-key-shell-panel')
+    expect(shellPanel.attributes('role')).toBe('tabpanel')
+    expect(shellPanel.attributes('aria-labelledby')).toBe('use-key-shell-tab-unix')
+
+    const shellTabs = wrapper.findAll('nav[aria-label="Tabs"] [role="tab"]')
+    expect(shellTabs.length).toBe(2)
+    for (const tab of shellTabs) {
+      expect(tab.attributes('id')).toMatch(/^use-key-shell-tab-/)
+      expect(tab.attributes('aria-controls')).toBe('use-key-shell-panel')
+    }
+
+    await wrapper.get('#use-key-shell-tab-windows').trigger('click')
+    await nextTick()
+    expect(wrapper.get('#use-key-shell-panel').attributes('aria-labelledby')).toBe('use-key-shell-tab-windows')
+
+    await wrapper.get('#use-key-client-tab-opencode').trigger('click')
+    await nextTick()
+    expect(wrapper.get('#use-key-client-panel').attributes('aria-labelledby')).toBe('use-key-client-tab-opencode')
+    expect(wrapper.find('#use-key-shell-panel').exists()).toBe(false)
+  })
+
+  it('resets activeClientTab to defaultClientTab when clientTabs removes the active tab', async () => {
+    const wrapper = mount(UseKeyModal, {
+      props: {
+        show: true,
+        apiKey: 'test-key-openai-reset',
+        baseUrl: 'https://example.com/v1',
+        platform: 'openai',
+        allowMessagesDispatch: true
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            template: '<div><slot /><slot name="footer" /></div>'
+          },
+          Icon: {
+            template: '<span />'
+          },
+          Select: SelectStub
+        }
+      }
+    })
+
+    const claudeTab = wrapper.get('#use-key-client-tab-claude')
+    await claudeTab.trigger('click')
+    await nextTick()
+    expect(claudeTab.attributes('aria-selected')).toBe('true')
+    expect(claudeTab.attributes('tabindex')).toBe('0')
+
+    await wrapper.setProps({ allowMessagesDispatch: false })
+    await nextTick()
+
+    expect(wrapper.find('#use-key-client-tab-claude').exists()).toBe(false)
+    const codexTab = wrapper.get('#use-key-client-tab-codex')
+    expect(codexTab.attributes('aria-selected')).toBe('true')
+    expect(codexTab.attributes('tabindex')).toBe('0')
+    expect(wrapper.get('#use-key-client-panel').attributes('aria-labelledby')).toBe('use-key-client-tab-codex')
+  })
 })

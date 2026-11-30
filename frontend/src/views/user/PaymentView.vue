@@ -369,6 +369,7 @@
       :show="showRenewalModal"
       :title="t('payment.selectPlan')"
       width="normal"
+      :close-on-click-outside="true"
       @close="closeRenewalModal"
     >
       <div class="space-y-4">
@@ -380,6 +381,7 @@
       :show="!!previewImage"
       :title="t('batchImage.imagePreview.title')"
       width="extra-wide"
+      :close-on-click-outside="true"
       @close="previewImage = ''"
     >
       <div class="flex items-center justify-center rounded-lg bg-muted p-4">

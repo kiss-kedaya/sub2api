@@ -46,7 +46,7 @@
 .tickets-status-tabs button span { background: var(--signal-hover); min-width: 21px; padding: 1px 5px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .tickets-status-tabs button.active span { background: var(--signal-accent-soft); }
 .tickets-status-tabs button span.tab-badge-unread { background: var(--signal-accent); color: var(--signal-on-accent); font-weight: 600; }
-.tickets-workspace { display: grid; grid-template-columns: minmax(250px, 30%) minmax(0, 1fr); min-height: min(620px, calc(100dvh - 220px)); height: calc(100dvh - 247px); max-height: 1100px; border-bottom: 1px solid var(--signal-line); }
+.tickets-workspace { display: grid; grid-template-columns: minmax(250px, 30%) minmax(0, 1fr); min-height: max(360px, min(620px, calc(100dvh - 247px))); height: max(360px, calc(100dvh - 247px)); max-height: 1100px; border-bottom: 1px solid var(--signal-line); }
 .tickets-inbox { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--signal-line); background: var(--signal-surface); }
 .tickets-list-tools { padding: 16px 14px 12px; border-bottom: 1px solid var(--signal-line); }
 .tickets-search { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; color: var(--signal-muted); border: 1px solid var(--signal-control-line); border-radius: 6px; padding: 0 10px; }
