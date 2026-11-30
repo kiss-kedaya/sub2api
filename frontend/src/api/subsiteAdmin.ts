@@ -694,6 +694,200 @@ export async function listAuditLogs(
   return data
 }
 
+export type SubsiteCaptchaProvider = 'disabled' | 'turnstile' | 'tencent' | 'aliyun'
+export type SubsiteOAuthMode = 'disabled' | 'inherit_platform' | 'custom'
+export type SubsiteOAuthProviderKey =
+  | 'github'
+  | 'google'
+  | 'linuxdo'
+  | 'oidc'
+  | 'wechat'
+  | 'dingtalk'
+export type SubsiteSMTPMode = 'inherit_platform' | 'custom' | 'disabled'
+
+export interface SubsiteOAuthProviderConfigDTO {
+  provider: SubsiteOAuthProviderKey | string
+  mode: SubsiteOAuthMode
+  client_id: string
+  client_secret_configured: boolean
+  scopes: string
+  callback_url?: string
+  provider_name?: string
+  issuer_url?: string
+  discovery_url?: string
+  authorize_url?: string
+  token_url?: string
+  userinfo_url?: string
+  jwks_url?: string
+  token_auth_method?: string
+  use_pkce?: boolean
+  validate_id_token?: boolean
+  allowed_signing_algs?: string
+  clock_skew_seconds?: number
+  require_email_verified?: boolean
+  userinfo_email_path?: string
+  userinfo_id_path?: string
+  userinfo_username_path?: string
+  open_enabled?: boolean
+  open_app_id?: string
+  open_app_secret_configured?: boolean
+  mp_enabled?: boolean
+  mp_app_id?: string
+  mp_app_secret_configured?: boolean
+  corp_restriction_policy?: string
+  internal_corp_id?: string
+}
+
+export interface SubsiteSecurityConfigDTO {
+  subsite_id: number
+  captcha_provider: SubsiteCaptchaProvider
+  turnstile_site_key: string
+  turnstile_secret_key_configured: boolean
+  tencent_app_id: string
+  tencent_region: string
+  tencent_app_secret_key_configured: boolean
+  tencent_cloud_secret_id_configured: boolean
+  tencent_cloud_secret_key_configured: boolean
+  aliyun_scene_id: string
+  aliyun_prefix: string
+  aliyun_region: string
+  aliyun_access_key_id_configured: boolean
+  aliyun_access_key_secret_configured: boolean
+  oauth_providers: Record<string, SubsiteOAuthProviderConfigDTO>
+  smtp_mode: SubsiteSMTPMode
+  smtp_host: string
+  smtp_port: number
+  smtp_username: string
+  smtp_from_email: string
+  smtp_from_name: string
+  smtp_use_tls: boolean
+  smtp_password_configured: boolean
+  admin_disabled_captcha: boolean
+  admin_disabled_oauth: boolean
+  admin_disabled_smtp: boolean
+  admin_reset_reason: string
+  admin_updated_by?: number | null
+  updated_at?: string | null
+}
+
+export interface UpdateSubsiteCaptchaSecurityRequest {
+  captcha_provider: SubsiteCaptchaProvider
+  turnstile_site_key?: string
+  turnstile_secret_key?: string
+  tencent_app_id?: string
+  tencent_region?: string
+  tencent_app_secret_key?: string
+  tencent_cloud_secret_id?: string
+  tencent_cloud_secret_key?: string
+  aliyun_scene_id?: string
+  aliyun_prefix?: string
+  aliyun_region?: string
+  aliyun_access_key_id?: string
+  aliyun_access_key_secret?: string
+}
+
+export interface UpdateSubsiteOAuthProviderItem {
+  mode: SubsiteOAuthMode
+  client_id?: string
+  client_secret?: string
+  scopes?: string
+  provider_name?: string
+  issuer_url?: string
+  discovery_url?: string
+  authorize_url?: string
+  token_url?: string
+  userinfo_url?: string
+  jwks_url?: string
+  token_auth_method?: string
+  use_pkce?: boolean
+  validate_id_token?: boolean
+  allowed_signing_algs?: string
+  clock_skew_seconds?: number
+  require_email_verified?: boolean
+  userinfo_email_path?: string
+  userinfo_id_path?: string
+  userinfo_username_path?: string
+  open_enabled?: boolean
+  open_app_id?: string
+  open_app_secret?: string
+  mp_enabled?: boolean
+  mp_app_id?: string
+  mp_app_secret?: string
+  corp_restriction_policy?: string
+  internal_corp_id?: string
+}
+
+export interface UpdateSubsiteOAuthSecurityRequest {
+  oauth_providers: Record<string, UpdateSubsiteOAuthProviderItem>
+}
+
+export interface UpdateSubsiteSMTPSecurityRequest {
+  smtp_mode: SubsiteSMTPMode
+  smtp_host?: string
+  smtp_port?: number
+  smtp_username?: string
+  smtp_from_email?: string
+  smtp_from_name?: string
+  smtp_use_tls?: boolean
+  smtp_password?: string
+}
+
+export interface TestSubsiteSMTPSecurityRequest {
+  smtp_host: string
+  smtp_port: number
+  smtp_username?: string
+  smtp_from_email: string
+  smtp_from_name?: string
+  smtp_use_tls: boolean
+  smtp_password?: string
+  to_email?: string
+}
+
+export async function getSecurityConfig(): Promise<SubsiteSecurityConfigDTO> {
+  const { data } = await apiClient.get<SubsiteSecurityConfigDTO>('/subsite-admin/security')
+  return data
+}
+
+export async function updateSecurityCaptcha(
+  payload: UpdateSubsiteCaptchaSecurityRequest,
+): Promise<SubsiteSecurityConfigDTO> {
+  const { data } = await apiClient.put<SubsiteSecurityConfigDTO>(
+    '/subsite-admin/security/captcha',
+    payload,
+  )
+  return data
+}
+
+export async function updateSecurityOAuth(
+  payload: UpdateSubsiteOAuthSecurityRequest,
+): Promise<SubsiteSecurityConfigDTO> {
+  const { data } = await apiClient.put<SubsiteSecurityConfigDTO>(
+    '/subsite-admin/security/oauth',
+    payload,
+  )
+  return data
+}
+
+export async function updateSecuritySMTP(
+  payload: UpdateSubsiteSMTPSecurityRequest,
+): Promise<SubsiteSecurityConfigDTO> {
+  const { data } = await apiClient.put<SubsiteSecurityConfigDTO>(
+    '/subsite-admin/security/smtp',
+    payload,
+  )
+  return data
+}
+
+export async function testSecuritySMTP(
+  payload: TestSubsiteSMTPSecurityRequest,
+): Promise<{ ok: boolean }> {
+  const { data } = await apiClient.post<{ ok: boolean }>(
+    '/subsite-admin/security/smtp/test',
+    payload,
+  )
+  return data
+}
+
 export const subsiteAdminAPI = {
   getOverview,
   getBrand,
@@ -733,6 +927,11 @@ export const subsiteAdminAPI = {
   replyTicket,
   updateTicketStatus,
   listAuditLogs,
+  getSecurityConfig,
+  updateSecurityCaptcha,
+  updateSecurityOAuth,
+  updateSecuritySMTP,
+  testSecuritySMTP,
 }
 
 export default subsiteAdminAPI

@@ -78,6 +78,7 @@ export const useAppStore = defineStore('app', () => {
   const subsiteId = computed(() => cachedPublicSettings.value?.subsite_id ?? 0)
   const subsiteDomain = computed(() => cachedPublicSettings.value?.subsite_domain ?? '')
   const oauthBrokerOrigin = computed(() => cachedPublicSettings.value?.oauth_broker_origin ?? '')
+  const oauthCustomProviders = computed(() => cachedPublicSettings.value?.oauth_custom_providers ?? [])
   const subsiteFooterText = computed(() => cachedPublicSettings.value?.subsite_footer_text ?? '')
   const subsiteContactUrl = computed(() => cachedPublicSettings.value?.subsite_contact_url ?? '')
 
@@ -665,6 +666,7 @@ export const useAppStore = defineStore('app', () => {
     subsiteId,
     subsiteDomain,
     oauthBrokerOrigin,
+    oauthCustomProviders,
     subsiteFooterText,
     subsiteContactUrl,
 

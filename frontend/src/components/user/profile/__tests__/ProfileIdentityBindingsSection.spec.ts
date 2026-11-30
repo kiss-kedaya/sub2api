@@ -818,6 +818,35 @@ describe('ProfileIdentityBindingsSection', () => {
     expect(locationState.current.href).toBe('http://localhost/profile')
   })
 
+  it('allows same-origin OAuth bind on subsite when provider is in oauth_custom_providers', async () => {
+    const appStore = useAppStore()
+    appStore.cachedPublicSettings = {
+      subsite_id: 101,
+      subsite_domain: 'partner.example.test',
+      oauth_broker_origin: 'https://broker.example.test',
+      oauth_custom_providers: ['github'],
+    } as any
+    const warnSpy = vi.spyOn(appStore, 'showWarning')
+
+    const wrapper = mount(ProfileIdentityBindingsSection, {
+      global: { plugins: [pinia] },
+      props: {
+        user: createUser(),
+        githubEnabled: true,
+        googleEnabled: true,
+      },
+    })
+
+    await wrapper.get('[data-testid="profile-binding-github-action"]').trigger('click')
+    await vi.dynamicImportSettled()
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(locationState.current.href).toContain('/api/v1/auth/oauth/github/bind/start?')
+    expect(locationState.current.href).toContain('intent=bind_current_user')
+
+    await wrapper.get('[data-testid="profile-binding-google-action"]').trigger('click')
+    expect(warnSpy).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+  })
+
   it('silently ignores STEP_UP_CANCELLED on unbind and reports non-cancelled unbind errors', async () => {
     const appStore = useAppStore()
     const errorSpy = vi.spyOn(appStore, 'showError')

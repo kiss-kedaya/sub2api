@@ -15,6 +15,7 @@ import {
 } from '@/utils/stepUpErrors'
 import { localizeTicketMinBalanceError } from '@/utils/ticketErrors'
 import { localizePasskeyError } from '@/utils/passkeyErrors'
+import { localizeSubsiteSecurityError } from '@/utils/subsiteSecurityErrors'
 import { isStepUpHostAvailable, retryWithGlobalStepUp } from '@/composables/useStepUpGate'
 import { recordStepUpSkip } from '@/composables/useStepUpSkip'
 import {
@@ -88,7 +89,12 @@ function localizeDomainErrorMessage(
   payload: { code?: unknown; reason?: unknown; metadata?: unknown },
   fallback: string,
 ): string {
-  return localizeTicketMinBalanceError(payload) ?? localizePasskeyError(payload) ?? fallback
+  return (
+    localizeTicketMinBalanceError(payload) ??
+    localizePasskeyError(payload) ??
+    localizeSubsiteSecurityError(payload) ??
+    fallback
+  )
 }
 
 // ==================== Request Interceptor ====================

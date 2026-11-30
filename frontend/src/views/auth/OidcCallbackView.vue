@@ -311,6 +311,7 @@ import {
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
 import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
+import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 
 const route = useRoute()
 const router = useRouter()
@@ -1105,7 +1106,8 @@ onMounted(async () => {
     }
 
     if (error) {
-      errorMessage.value = errorDesc || error
+      errorMessage.value =
+        resolveOAuthFragmentSecurityError(error, errorDesc, t) || errorDesc || error
       isProcessing.value = false
       return
     }

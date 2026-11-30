@@ -10,6 +10,7 @@ import type {
   SubsiteOrderItem,
   SubsiteOverview,
   SubsiteRedeemCode,
+  SubsiteSecurityConfigDTO,
   SubsiteTicketDetail,
 } from '../src/api/subsiteAdmin'
 import type { AdminDistributableGroup, AdminSubsiteConfig, AdminSubsiteItem } from '../src/api/admin/subsites'
@@ -612,6 +613,218 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       detail_json: detail ?? null,
       ip: '192.0.2.42',
       created_at: new Date().toISOString(),
+    })
+  }
+
+  interface MockOAuthState {
+    mode: 'disabled' | 'inherit_platform' | 'custom'
+    client_id?: string
+    client_secret?: string
+    scopes?: string
+    provider_name?: string
+    issuer_url?: string
+    discovery_url?: string
+    authorize_url?: string
+    token_url?: string
+    userinfo_url?: string
+    jwks_url?: string
+    token_auth_method?: string
+    use_pkce?: boolean
+    validate_id_token?: boolean
+    allowed_signing_algs?: string
+    clock_skew_seconds?: number
+    require_email_verified?: boolean
+    open_enabled?: boolean
+    open_app_id?: string
+    open_app_secret?: string
+    mp_enabled?: boolean
+    mp_app_id?: string
+    mp_app_secret?: string
+    corp_restriction_policy?: string
+    internal_corp_id?: string
+  }
+
+  interface MockSecurityRecord {
+    captcha_provider: 'disabled' | 'turnstile' | 'tencent' | 'aliyun'
+    turnstile_site_key: string
+    turnstile_secret_key: string
+    tencent_app_id: string
+    tencent_region: string
+    tencent_app_secret_key: string
+    tencent_cloud_secret_id: string
+    tencent_cloud_secret_key: string
+    aliyun_scene_id: string
+    aliyun_prefix: string
+    aliyun_region: string
+    aliyun_access_key_id: string
+    aliyun_access_key_secret: string
+    oauth: Record<string, MockOAuthState>
+    smtp_mode: 'inherit_platform' | 'custom' | 'disabled'
+    smtp_host: string
+    smtp_port: number
+    smtp_username: string
+    smtp_from_email: string
+    smtp_from_name: string
+    smtp_use_tls: boolean
+    smtp_password: string
+    admin_disabled_captcha: boolean
+    admin_disabled_oauth: boolean
+    admin_disabled_smtp: boolean
+    admin_reset_reason: string
+    admin_updated_by: number | null
+    updated_at: string
+  }
+
+  const defaultSecurityRecord = (): MockSecurityRecord => ({
+    captcha_provider: 'disabled',
+    turnstile_site_key: '',
+    turnstile_secret_key: '',
+    tencent_app_id: '',
+    tencent_region: 'cn',
+    tencent_app_secret_key: '',
+    tencent_cloud_secret_id: '',
+    tencent_cloud_secret_key: '',
+    aliyun_scene_id: '',
+    aliyun_prefix: '',
+    aliyun_region: 'cn',
+    aliyun_access_key_id: '',
+    aliyun_access_key_secret: '',
+    oauth: {
+      github: { mode: 'inherit_platform' },
+      google: { mode: 'inherit_platform' },
+      linuxdo: { mode: 'inherit_platform' },
+      oidc: { mode: 'disabled' },
+      wechat: { mode: 'inherit_platform' },
+      dingtalk: { mode: 'inherit_platform' },
+    },
+    smtp_mode: 'inherit_platform',
+    smtp_host: '',
+    smtp_port: 587,
+    smtp_username: '',
+    smtp_from_email: '',
+    smtp_from_name: '',
+    smtp_use_tls: true,
+    smtp_password: '',
+    admin_disabled_captcha: false,
+    admin_disabled_oauth: false,
+    admin_disabled_smtp: false,
+    admin_reset_reason: '',
+    admin_updated_by: null,
+    updated_at: at(-3600_000),
+  })
+
+  const securityRecords = new Map<number, MockSecurityRecord>([
+    [
+      101,
+      {
+        ...defaultSecurityRecord(),
+        captcha_provider: 'turnstile',
+        turnstile_site_key: '0x4AAAAAAADemoTurnstileSiteKey',
+        turnstile_secret_key: 'demo-turnstile-sealed',
+        oauth: {
+          github: {
+            mode: 'custom',
+            client_id: 'gh-demo-client-101',
+            client_secret: 'demo-gh-secret',
+            scopes: 'user:email',
+          },
+          google: { mode: 'inherit_platform' },
+          linuxdo: { mode: 'inherit_platform' },
+          oidc: { mode: 'disabled' },
+          wechat: { mode: 'inherit_platform' },
+          dingtalk: { mode: 'inherit_platform' },
+        },
+        smtp_mode: 'custom',
+        smtp_host: 'smtp.partner.example.test',
+        smtp_port: 587,
+        smtp_username: 'mailer@partner.example.test',
+        smtp_from_email: 'noreply@partner.example.test',
+        smtp_from_name: 'Partner Demo AI',
+        smtp_use_tls: true,
+        smtp_password: 'demo-smtp-password',
+      },
+    ],
+  ])
+
+  function getSecurityRecord(subsiteId: number): MockSecurityRecord {
+    let rec = securityRecords.get(subsiteId)
+    if (!rec) {
+      rec = defaultSecurityRecord()
+      securityRecords.set(subsiteId, rec)
+    }
+    return rec
+  }
+
+  function toSecurityDTO(subsiteId: number): SubsiteSecurityConfigDTO {
+    const rec = getSecurityRecord(subsiteId)
+    const sub = subsites.find((item) => item.id === subsiteId)
+    const primaryDomain =
+      sub?.domains.find((d) => d.status === 'active' && d.is_primary)?.domain ||
+      sub?.domains.find((d) => d.status === 'active')?.domain ||
+      ''
+    const oauthProviders: SubsiteSecurityConfigDTO['oauth_providers'] = {}
+    for (const p of ['github', 'google', 'linuxdo', 'oidc', 'wechat', 'dingtalk']) {
+      const entry = rec.oauth[p] ?? { mode: 'inherit_platform' as const }
+      oauthProviders[p] = {
+        provider: p,
+        mode: entry.mode,
+        client_id: entry.client_id || '',
+        client_secret_configured: Boolean(entry.client_secret),
+        scopes: entry.scopes || '',
+        ...(primaryDomain ? { callback_url: `https://${primaryDomain}/api/v1/auth/oauth/${p}/callback` } : {}),
+        ...(entry.provider_name ? { provider_name: entry.provider_name } : {}),
+        ...(entry.issuer_url ? { issuer_url: entry.issuer_url } : {}),
+        ...(entry.discovery_url ? { discovery_url: entry.discovery_url } : {}),
+        ...(entry.authorize_url ? { authorize_url: entry.authorize_url } : {}),
+        ...(entry.token_url ? { token_url: entry.token_url } : {}),
+        ...(entry.userinfo_url ? { userinfo_url: entry.userinfo_url } : {}),
+        ...(entry.jwks_url ? { jwks_url: entry.jwks_url } : {}),
+        ...(entry.token_auth_method ? { token_auth_method: entry.token_auth_method } : {}),
+        ...(entry.use_pkce !== undefined ? { use_pkce: entry.use_pkce } : {}),
+        ...(entry.validate_id_token !== undefined ? { validate_id_token: entry.validate_id_token } : {}),
+        ...(entry.allowed_signing_algs ? { allowed_signing_algs: entry.allowed_signing_algs } : {}),
+        ...(entry.clock_skew_seconds !== undefined ? { clock_skew_seconds: entry.clock_skew_seconds } : {}),
+        ...(entry.require_email_verified ? { require_email_verified: entry.require_email_verified } : {}),
+        ...(entry.open_enabled !== undefined ? { open_enabled: entry.open_enabled } : {}),
+        ...(entry.open_app_id ? { open_app_id: entry.open_app_id } : {}),
+        open_app_secret_configured: Boolean(entry.open_app_secret),
+        ...(entry.mp_enabled !== undefined ? { mp_enabled: entry.mp_enabled } : {}),
+        ...(entry.mp_app_id ? { mp_app_id: entry.mp_app_id } : {}),
+        mp_app_secret_configured: Boolean(entry.mp_app_secret),
+        ...(entry.corp_restriction_policy ? { corp_restriction_policy: entry.corp_restriction_policy } : {}),
+        ...(entry.internal_corp_id ? { internal_corp_id: entry.internal_corp_id } : {}),
+      }
+    }
+    return clone({
+      subsite_id: subsiteId,
+      captcha_provider: rec.captcha_provider,
+      turnstile_site_key: rec.turnstile_site_key,
+      turnstile_secret_key_configured: Boolean(rec.turnstile_secret_key),
+      tencent_app_id: rec.tencent_app_id,
+      tencent_region: rec.tencent_region,
+      tencent_app_secret_key_configured: Boolean(rec.tencent_app_secret_key),
+      tencent_cloud_secret_id_configured: Boolean(rec.tencent_cloud_secret_id),
+      tencent_cloud_secret_key_configured: Boolean(rec.tencent_cloud_secret_key),
+      aliyun_scene_id: rec.aliyun_scene_id,
+      aliyun_prefix: rec.aliyun_prefix,
+      aliyun_region: rec.aliyun_region,
+      aliyun_access_key_id_configured: Boolean(rec.aliyun_access_key_id),
+      aliyun_access_key_secret_configured: Boolean(rec.aliyun_access_key_secret),
+      oauth_providers: oauthProviders,
+      smtp_mode: rec.smtp_mode,
+      smtp_host: rec.smtp_host,
+      smtp_port: rec.smtp_port,
+      smtp_username: rec.smtp_username,
+      smtp_from_email: rec.smtp_from_email,
+      smtp_from_name: rec.smtp_from_name,
+      smtp_use_tls: rec.smtp_use_tls,
+      smtp_password_configured: Boolean(rec.smtp_password),
+      admin_disabled_captcha: rec.admin_disabled_captcha,
+      admin_disabled_oauth: rec.admin_disabled_oauth,
+      admin_disabled_smtp: rec.admin_disabled_smtp,
+      admin_reset_reason: rec.admin_reset_reason,
+      admin_updated_by: rec.admin_updated_by,
+      updated_at: rec.updated_at,
     })
   }
 
@@ -1218,6 +1431,284 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'GET' && path === '/api/v1/subsite-admin/audit-logs') {
         return paginate(clone(auditLogs.filter((l) => l.subsite_id === s.id)), query)
       }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/security') {
+        return toSecurityDTO(s.id)
+      }
+      if (method === 'PUT' && path === '/api/v1/subsite-admin/security/captcha') {
+        const rec = getSecurityRecord(s.id)
+        if (rec.admin_disabled_captcha) {
+          throw new PreviewError(403, '该安全配置已被平台管理员禁用', 'SUBSITE_SECURITY_ADMIN_DISABLED')
+        }
+        const nextProv = String(body.captcha_provider || 'disabled').trim().toLowerCase()
+        if (!['disabled', 'turnstile', 'tencent', 'aliyun'].includes(nextProv)) {
+          throw new PreviewError(400, '验证码配置无效', 'SUBSITE_CAPTCHA_CONFIG_INVALID')
+        }
+        const prevProv = rec.captcha_provider
+        const provChanged = nextProv !== prevProv
+        if (nextProv === 'disabled') {
+          rec.captcha_provider = 'disabled'
+          rec.turnstile_site_key = ''
+          rec.turnstile_secret_key = ''
+          rec.tencent_app_id = ''
+          rec.tencent_app_secret_key = ''
+          rec.tencent_cloud_secret_id = ''
+          rec.tencent_cloud_secret_key = ''
+          rec.aliyun_scene_id = ''
+          rec.aliyun_prefix = ''
+          rec.aliyun_access_key_id = ''
+          rec.aliyun_access_key_secret = ''
+        } else if (nextProv === 'turnstile') {
+          const siteKey = String(body.turnstile_site_key || '').trim()
+          const newSecret = String(body.turnstile_secret_key || '').trim()
+          const prevSecret = !provChanged && siteKey === rec.turnstile_site_key ? rec.turnstile_secret_key : ''
+          const secret = newSecret || prevSecret
+          if (!siteKey || !secret) {
+            throw new PreviewError(400, 'Turnstile Site Key 与 Secret Key 不能为空', 'SUBSITE_CAPTCHA_CONFIG_INVALID')
+          }
+          rec.captcha_provider = 'turnstile'
+          rec.turnstile_site_key = siteKey
+          rec.turnstile_secret_key = secret
+        } else if (nextProv === 'tencent') {
+          const appId = String(body.tencent_app_id || '').trim()
+          const region = String(body.tencent_region || 'cn').trim() || 'cn'
+          const originChanged = provChanged || appId !== rec.tencent_app_id || region !== rec.tencent_region
+          const appSecret = String(body.tencent_app_secret_key || '').trim() || (!originChanged ? rec.tencent_app_secret_key : '')
+          const cloudId = String(body.tencent_cloud_secret_id || '').trim() || (!originChanged ? rec.tencent_cloud_secret_id : '')
+          const cloudKey = String(body.tencent_cloud_secret_key || '').trim() || (!originChanged && cloudId === rec.tencent_cloud_secret_id ? rec.tencent_cloud_secret_key : '')
+          if (!appId || !appSecret || !cloudId || !cloudKey) {
+            throw new PreviewError(400, '腾讯天御验证码参数不完整', 'SUBSITE_CAPTCHA_CONFIG_INVALID')
+          }
+          rec.captcha_provider = 'tencent'
+          rec.tencent_app_id = appId
+          rec.tencent_region = region
+          rec.tencent_app_secret_key = appSecret
+          rec.tencent_cloud_secret_id = cloudId
+          rec.tencent_cloud_secret_key = cloudKey
+        } else {
+          const sceneId = String(body.aliyun_scene_id || '').trim()
+          const prefix = String(body.aliyun_prefix || '').trim()
+          const region = String(body.aliyun_region || 'cn').trim() || 'cn'
+          const originChanged = provChanged || sceneId !== rec.aliyun_scene_id || region !== rec.aliyun_region
+          const ak = String(body.aliyun_access_key_id || '').trim() || (!originChanged ? rec.aliyun_access_key_id : '')
+          const sk = String(body.aliyun_access_key_secret || '').trim() || (!originChanged && prefix === rec.aliyun_prefix && ak === rec.aliyun_access_key_id ? rec.aliyun_access_key_secret : '')
+          if (!sceneId || !prefix || !ak || !sk) {
+            throw new PreviewError(400, '阿里云验证码参数不完整', 'SUBSITE_CAPTCHA_CONFIG_INVALID')
+          }
+          rec.captcha_provider = 'aliyun'
+          rec.aliyun_scene_id = sceneId
+          rec.aliyun_prefix = prefix
+          rec.aliyun_region = region
+          rec.aliyun_access_key_id = ak
+          rec.aliyun_access_key_secret = sk
+        }
+        rec.updated_at = new Date().toISOString()
+        recordAudit(s.id, 'subsite.security.captcha.update', 'security_config', String(s.id), {
+          captcha_provider: rec.captcha_provider,
+        })
+        return toSecurityDTO(s.id)
+      }
+      if (method === 'PUT' && path === '/api/v1/subsite-admin/security/oauth') {
+        const rec = getSecurityRecord(s.id)
+        if (rec.admin_disabled_oauth) {
+          throw new PreviewError(403, '该安全配置已被平台管理员禁用', 'SUBSITE_SECURITY_ADMIN_DISABLED')
+        }
+        const providersInput = (body.oauth_providers ?? body.providers) as Record<string, Record<string, unknown>> | undefined
+        if (!providersInput || typeof providersInput !== 'object' || Object.keys(providersInput).length === 0) {
+          throw new PreviewError(400, '第三方登录配置不能为空', 'SUBSITE_OAUTH_CONFIG_INVALID')
+        }
+        for (const [rawKey, rawVal] of Object.entries(providersInput)) {
+          const key = rawKey.trim().toLowerCase()
+          if (!['github', 'google', 'linuxdo', 'oidc', 'wechat', 'dingtalk'].includes(key)) {
+            throw new PreviewError(400, '不支持的第三方登录类型', 'SUBSITE_OAUTH_CONFIG_INVALID')
+          }
+          const mode = String(rawVal?.mode || 'inherit_platform').trim().toLowerCase()
+          if (!['disabled', 'inherit_platform', 'custom'].includes(mode)) {
+            throw new PreviewError(400, '不支持的登录模式', 'SUBSITE_OAUTH_CONFIG_INVALID')
+          }
+          const prev = rec.oauth[key]
+          if (mode !== 'custom') {
+            rec.oauth[key] = { mode: mode as 'disabled' | 'inherit_platform' }
+            continue
+          }
+          if (key === 'wechat') {
+            const openEnabled = Boolean(rawVal.open_enabled)
+            const mpEnabled = Boolean(rawVal.mp_enabled)
+            if (!openEnabled && !mpEnabled) {
+              throw new PreviewError(400, '微信登录需至少开启一种方式', 'SUBSITE_OAUTH_CONFIG_INVALID')
+            }
+            const openAppId = openEnabled ? String(rawVal.open_app_id || '').trim() : ''
+            const openSecret = openEnabled
+              ? (String(rawVal.open_app_secret || '').trim() || (prev?.mode === 'custom' && prev.open_enabled && openAppId === prev.open_app_id ? (prev.open_app_secret || '') : ''))
+              : ''
+            const mpAppId = mpEnabled ? String(rawVal.mp_app_id || '').trim() : ''
+            const mpSecret = mpEnabled
+              ? (String(rawVal.mp_app_secret || '').trim() || (prev?.mode === 'custom' && prev.mp_enabled && mpAppId === prev.mp_app_id ? (prev.mp_app_secret || '') : ''))
+              : ''
+            if ((openEnabled && (!openAppId || !openSecret)) || (mpEnabled && (!mpAppId || !mpSecret))) {
+              throw new PreviewError(400, '微信 AppID 与 AppSecret 不能为空', 'SUBSITE_OAUTH_CONFIG_INVALID')
+            }
+            rec.oauth[key] = {
+              mode: 'custom',
+              open_enabled: openEnabled,
+              open_app_id: openAppId,
+              open_app_secret: openSecret,
+              mp_enabled: mpEnabled,
+              mp_app_id: mpAppId,
+              mp_app_secret: mpSecret,
+              scopes: String(rawVal.scopes || '').trim(),
+            }
+          } else {
+            const clientId = String(rawVal.client_id || '').trim()
+            if (!clientId) {
+              throw new PreviewError(400, 'Client ID 不能为空', 'SUBSITE_OAUTH_CONFIG_INVALID')
+            }
+            const issuerUrl = key === 'oidc' ? String(rawVal.issuer_url || '').trim() : ''
+            if (key === 'oidc' && !issuerUrl) {
+              throw new PreviewError(400, 'OIDC Issuer URL 不能为空', 'SUBSITE_OAUTH_CONFIG_INVALID')
+            }
+            const originChanged =
+              prev?.mode !== 'custom' ||
+              clientId !== (prev?.client_id || '') ||
+              (key === 'oidc' && (
+                issuerUrl !== (prev?.issuer_url || '') ||
+                String(rawVal.discovery_url || '').trim() !== (prev?.discovery_url || '') ||
+                String(rawVal.authorize_url || '').trim() !== (prev?.authorize_url || '') ||
+                String(rawVal.token_url || '').trim() !== (prev?.token_url || '') ||
+                String(rawVal.userinfo_url || '').trim() !== (prev?.userinfo_url || '') ||
+                String(rawVal.jwks_url || '').trim() !== (prev?.jwks_url || '')
+              ))
+            const tokenAuthMethod = String(rawVal.token_auth_method || (key === 'oidc' ? 'client_secret_post' : '')).trim()
+            const newSecret = String(rawVal.client_secret || '').trim()
+            const secret = newSecret || (!originChanged ? (prev?.client_secret || '') : '')
+            if (tokenAuthMethod !== 'none' && !secret) {
+              throw new PreviewError(400, 'Client Secret 不能为空', 'SUBSITE_OAUTH_CONFIG_INVALID')
+            }
+            rec.oauth[key] = {
+              mode: 'custom',
+              client_id: clientId,
+              client_secret: secret,
+              scopes: String(rawVal.scopes || (key === 'oidc' ? 'openid profile email' : '')).trim(),
+              provider_name: key === 'oidc' ? (String(rawVal.provider_name || 'OIDC').trim() || 'OIDC') : undefined,
+              issuer_url: issuerUrl || undefined,
+              discovery_url: String(rawVal.discovery_url || '').trim() || undefined,
+              authorize_url: String(rawVal.authorize_url || '').trim() || undefined,
+              token_url: String(rawVal.token_url || '').trim() || undefined,
+              userinfo_url: String(rawVal.userinfo_url || '').trim() || undefined,
+              jwks_url: String(rawVal.jwks_url || '').trim() || undefined,
+              token_auth_method: tokenAuthMethod || undefined,
+              use_pkce: rawVal.use_pkce !== undefined ? Boolean(rawVal.use_pkce) : undefined,
+              validate_id_token: rawVal.validate_id_token !== undefined ? Boolean(rawVal.validate_id_token) : undefined,
+              allowed_signing_algs: String(rawVal.allowed_signing_algs || '').trim() || undefined,
+              clock_skew_seconds: rawVal.clock_skew_seconds !== undefined ? Number(rawVal.clock_skew_seconds) : undefined,
+              require_email_verified: Boolean(rawVal.require_email_verified),
+              corp_restriction_policy: key === 'dingtalk' ? String(rawVal.corp_restriction_policy || 'none') : undefined,
+              internal_corp_id: key === 'dingtalk' ? String(rawVal.internal_corp_id || '').trim() : undefined,
+            }
+          }
+        }
+        rec.updated_at = new Date().toISOString()
+        recordAudit(s.id, 'subsite.security.oauth.update', 'security_config', String(s.id), {})
+        return toSecurityDTO(s.id)
+      }
+      if (method === 'PUT' && path === '/api/v1/subsite-admin/security/smtp') {
+        const rec = getSecurityRecord(s.id)
+        if (rec.admin_disabled_smtp) {
+          throw new PreviewError(403, '该安全配置已被平台管理员禁用', 'SUBSITE_SECURITY_ADMIN_DISABLED')
+        }
+        const mode = String(body.smtp_mode || 'inherit_platform').trim().toLowerCase()
+        if (!['inherit_platform', 'custom', 'disabled'].includes(mode)) {
+          throw new PreviewError(400, 'SMTP 模式无效', 'SUBSITE_SMTP_HOST_INVALID')
+        }
+        if (mode !== 'custom') {
+          rec.smtp_mode = mode as 'inherit_platform' | 'disabled'
+          rec.smtp_host = ''
+          rec.smtp_port = 587
+          rec.smtp_username = ''
+          rec.smtp_from_email = ''
+          rec.smtp_from_name = ''
+          rec.smtp_use_tls = true
+          rec.smtp_password = ''
+        } else {
+          const host = String(body.smtp_host || '').trim().toLowerCase()
+          const port = Number(body.smtp_port || 0)
+          const username = String(body.smtp_username || '').trim()
+          const fromEmail = String(body.smtp_from_email || '').trim()
+          const fromName = String(body.smtp_from_name || '').trim()
+          const useTls = Boolean(body.smtp_use_tls)
+          const newPw = String(body.smtp_password || '')
+          for (const v of [host, username, fromEmail, fromName, newPw]) {
+            if (/[\r\n\0]/.test(v)) {
+              throw new PreviewError(400, 'SMTP 字段包含控制字符', 'SMTP_HEADER_INJECTION_REJECTED')
+            }
+          }
+          if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !fromEmail.includes('@')) {
+            throw new PreviewError(400, 'SMTP 主机或端口无效', 'SUBSITE_SMTP_HOST_INVALID')
+          }
+          if (/^(127\.|10\.|192\.168\.|169\.254\.|localhost$)/i.test(host)) {
+            throw new PreviewError(400, 'SMTP 目标地址被安全策略拦截', 'SMTP_TARGET_BLOCKED')
+          }
+          const originChanged =
+            rec.smtp_mode !== 'custom' ||
+            host !== rec.smtp_host ||
+            port !== rec.smtp_port ||
+            username !== rec.smtp_username ||
+            useTls !== rec.smtp_use_tls
+          const password = newPw.trim() ? newPw : (!originChanged ? rec.smtp_password : '')
+          if (!password.trim()) {
+            throw new PreviewError(400, '请填写 SMTP 密码', 'SUBSITE_SMTP_PASSWORD_REQUIRED')
+          }
+          rec.smtp_mode = 'custom'
+          rec.smtp_host = host
+          rec.smtp_port = port
+          rec.smtp_username = username
+          rec.smtp_from_email = fromEmail
+          rec.smtp_from_name = fromName
+          rec.smtp_use_tls = useTls
+          rec.smtp_password = password
+        }
+        rec.updated_at = new Date().toISOString()
+        recordAudit(s.id, 'subsite.security.smtp.update', 'security_config', String(s.id), {
+          smtp_mode: rec.smtp_mode,
+          smtp_host: rec.smtp_host,
+        })
+        return toSecurityDTO(s.id)
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/security/smtp/test') {
+        const rec = getSecurityRecord(s.id)
+        if (rec.admin_disabled_smtp) {
+          throw new PreviewError(403, '该安全配置已被平台管理员禁用', 'SUBSITE_SECURITY_ADMIN_DISABLED')
+        }
+        const host = String(body.smtp_host || '').trim().toLowerCase()
+        const port = Number(body.smtp_port || 0)
+        const username = String(body.smtp_username || '').trim()
+        const fromEmail = String(body.smtp_from_email || '').trim()
+        const fromName = String(body.smtp_from_name || '').trim()
+        const toEmail = String(body.to_email || '').trim()
+        const pw = String(body.smtp_password || '')
+        for (const v of [host, username, fromEmail, fromName, toEmail, pw]) {
+          if (/[\r\n\0]/.test(v)) {
+            throw new PreviewError(400, 'SMTP 字段包含控制字符', 'SMTP_HEADER_INJECTION_REJECTED')
+          }
+        }
+        if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !fromEmail.includes('@')) {
+          throw new PreviewError(400, 'SMTP 主机或端口无效', 'SUBSITE_SMTP_HOST_INVALID')
+        }
+        if (/^(127\.|10\.|192\.168\.|169\.254\.|localhost$)/i.test(host)) {
+          throw new PreviewError(400, 'SMTP 目标地址被安全策略拦截', 'SMTP_TARGET_BLOCKED')
+        }
+        if (!pw.trim()) {
+          const canReuse =
+            rec.smtp_mode === 'custom' &&
+            host === rec.smtp_host &&
+            port === rec.smtp_port &&
+            username === rec.smtp_username &&
+            rec.smtp_password.trim() !== ''
+          if (!canReuse) {
+            throw new PreviewError(400, '请填写 SMTP 密码', 'SUBSITE_SMTP_PASSWORD_REQUIRED')
+          }
+        }
+        return { ok: true }
+      }
     }
 
     // ==================== Super-Admin Subsites (`/api/v1/admin/subsites*`) ====================
@@ -1536,6 +2027,68 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (idx < 0) throw new PreviewError(404, '域名不存在')
         item.domains.splice(idx, 1)
         return { message: 'deleted' }
+      }
+      const secGet = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/security$/)
+      if (method === 'GET' && secGet) {
+        const item = subsites.find((s) => s.id === Number(secGet[1]))
+        if (!item) throw new PreviewError(404, '分站不存在', 'SUBSITE_NOT_FOUND')
+        return toSecurityDTO(item.id)
+      }
+      const secReset = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/security\/reset$/)
+      if (method === 'POST' && secReset) {
+        const item = subsites.find((s) => s.id === Number(secReset[1]))
+        if (!item) throw new PreviewError(404, '分站不存在', 'SUBSITE_NOT_FOUND')
+        const scope = String(body.scope || '').trim().toLowerCase()
+        const mode = String(body.mode || '').trim().toLowerCase()
+        const reason = String(body.reason || '').trim()
+        if (!['all', 'captcha', 'oauth', 'smtp'].includes(scope) || !['reset', 'disable'].includes(mode)) {
+          throw new PreviewError(400, '安全操作范围或模式无效', 'SUBSITE_SECURITY_INVALID_SCOPE')
+        }
+        if (!reason) {
+          throw new PreviewError(400, '请填写处置原因', 'SUBSITE_SECURITY_REASON_REQUIRED')
+        }
+        const rec = getSecurityRecord(item.id)
+        const isDisable = mode === 'disable'
+        if (scope === 'all' || scope === 'captcha') {
+          rec.captcha_provider = 'disabled'
+          rec.turnstile_site_key = ''
+          rec.turnstile_secret_key = ''
+          rec.tencent_app_id = ''
+          rec.tencent_app_secret_key = ''
+          rec.tencent_cloud_secret_id = ''
+          rec.tencent_cloud_secret_key = ''
+          rec.aliyun_scene_id = ''
+          rec.aliyun_prefix = ''
+          rec.aliyun_access_key_id = ''
+          rec.aliyun_access_key_secret = ''
+          rec.admin_disabled_captcha = isDisable
+        }
+        if (scope === 'all' || scope === 'oauth') {
+          for (const k of ['github', 'google', 'linuxdo', 'oidc', 'wechat', 'dingtalk']) {
+            rec.oauth[k] = { mode: isDisable ? 'disabled' : 'inherit_platform' }
+          }
+          rec.admin_disabled_oauth = isDisable
+        }
+        if (scope === 'all' || scope === 'smtp') {
+          rec.smtp_mode = 'inherit_platform'
+          rec.smtp_host = ''
+          rec.smtp_port = 587
+          rec.smtp_username = ''
+          rec.smtp_from_email = ''
+          rec.smtp_from_name = ''
+          rec.smtp_use_tls = true
+          rec.smtp_password = ''
+          rec.admin_disabled_smtp = isDisable
+        }
+        rec.admin_reset_reason = reason
+        rec.admin_updated_by = 1
+        rec.updated_at = new Date().toISOString()
+        recordAudit(item.id, `admin.subsite.security.${mode}`, 'security_config', String(item.id), {
+          scope,
+          mode,
+          reason,
+        })
+        return toSecurityDTO(item.id)
       }
     }
 

@@ -387,6 +387,13 @@
                     @click="openDomainsDialog(row)"
                   />
                   <AdminRowAction
+                    :label="t('admin.subsites.actions.security')"
+                    icon="shield"
+                    tone="warning"
+                    :data-testid="`security-subsite-${row.id}`"
+                    @click="openSecurityDialog(row)"
+                  />
+                  <AdminRowAction
                     :label="t('admin.subsites.actions.policy')"
                     icon="cog"
                     tone="neutral"
@@ -1599,6 +1606,247 @@
         </div>
       </template>
     </BaseDialog>
+
+    <!-- Super-Admin Subsite Security Status & Force Reset/Disable Dialog -->
+    <BaseDialog
+      :show="Boolean(securityDialogTarget)"
+      width="wide"
+      :title="securityDialogTarget ? t('admin.subsites.securityDialog.title', { name: securityDialogTarget.site_name }) : ''"
+      @close="closeSecurityDialog"
+    >
+      <div v-if="securityStatusLoading && !securityStatus" class="flex justify-center py-10">
+        <LoadingSpinner />
+      </div>
+      <div v-else-if="securityDialogTarget && securityStatus" class="space-y-4 text-sm" data-testid="admin-subsite-security-dialog">
+        <UAlert
+          color="primary"
+          variant="subtle"
+          icon="i-lucide-shield-check"
+          :title="t('admin.subsites.securityDialog.redactedNotice')"
+        />
+
+        <UAlert
+          v-if="securityStatus.admin_reset_reason"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :title="t('admin.subsites.securityDialog.lastResetReason', { reason: securityStatus.admin_reset_reason })"
+          data-testid="admin-security-reset-reason"
+        />
+
+        <!-- Captcha Status -->
+        <div class="space-y-2 rounded-xl border border-default bg-muted/20 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wide text-muted">
+              {{ t('admin.subsites.securityDialog.captchaSection') }}
+            </span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <UBadge :color="securityStatus.captcha_provider === 'disabled' ? 'neutral' : 'primary'" variant="subtle" size="xs">
+                {{ t(`subsiteAdmin.security.captcha.providers.${securityStatus.captcha_provider}`) }}
+              </UBadge>
+              <UBadge
+                :color="securityStatus.admin_disabled_captcha ? 'error' : 'success'"
+                variant="subtle"
+                size="xs"
+                data-testid="admin-security-captcha-lock-badge"
+              >
+                {{ securityStatus.admin_disabled_captcha ? t('admin.subsites.securityDialog.adminDisabledFlag') : t('admin.subsites.securityDialog.enabledFlag') }}
+              </UBadge>
+            </div>
+          </div>
+          <div v-if="securityStatus.captcha_provider === 'turnstile'" class="flex flex-wrap items-center gap-2 text-xs text-default">
+            <code class="font-mono">{{ securityStatus.turnstile_site_key || '—' }}</code>
+            <UBadge :color="securityStatus.turnstile_secret_key_configured ? 'success' : 'neutral'" variant="outline" size="xs">
+              {{ securityStatus.turnstile_secret_key_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
+            </UBadge>
+          </div>
+          <div v-else-if="securityStatus.captcha_provider === 'tencent'" class="flex flex-wrap items-center gap-2 text-xs text-default">
+            <code class="font-mono">{{ securityStatus.tencent_app_id || '—' }} ({{ securityStatus.tencent_region || 'cn' }})</code>
+            <UBadge
+              :color="securityStatus.tencent_app_secret_key_configured && securityStatus.tencent_cloud_secret_id_configured && securityStatus.tencent_cloud_secret_key_configured ? 'success' : 'neutral'"
+              variant="outline"
+              size="xs"
+            >
+              {{
+                securityStatus.tencent_app_secret_key_configured && securityStatus.tencent_cloud_secret_id_configured && securityStatus.tencent_cloud_secret_key_configured
+                  ? t('subsiteAdmin.security.configuredBadge')
+                  : t('subsiteAdmin.security.notConfiguredBadge')
+              }}
+            </UBadge>
+          </div>
+          <div v-else-if="securityStatus.captcha_provider === 'aliyun'" class="flex flex-wrap items-center gap-2 text-xs text-default">
+            <code class="font-mono">{{ securityStatus.aliyun_scene_id || '—' }} / {{ securityStatus.aliyun_prefix || '—' }} ({{ securityStatus.aliyun_region || 'cn' }})</code>
+            <UBadge
+              :color="securityStatus.aliyun_access_key_id_configured && securityStatus.aliyun_access_key_secret_configured ? 'success' : 'neutral'"
+              variant="outline"
+              size="xs"
+            >
+              {{
+                securityStatus.aliyun_access_key_id_configured && securityStatus.aliyun_access_key_secret_configured
+                  ? t('subsiteAdmin.security.configuredBadge')
+                  : t('subsiteAdmin.security.notConfiguredBadge')
+              }}
+            </UBadge>
+          </div>
+        </div>
+
+        <!-- OAuth 6 Providers Status -->
+        <div class="space-y-2.5 rounded-xl border border-default bg-muted/20 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wide text-muted">
+              {{ t('admin.subsites.securityDialog.oauthSection') }}
+            </span>
+            <UBadge
+              :color="securityStatus.admin_disabled_oauth ? 'error' : 'success'"
+              variant="subtle"
+              size="xs"
+              data-testid="admin-security-oauth-lock-badge"
+            >
+              {{ securityStatus.admin_disabled_oauth ? t('admin.subsites.securityDialog.adminDisabledFlag') : t('admin.subsites.securityDialog.enabledFlag') }}
+            </UBadge>
+          </div>
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div
+              v-for="pKey in ADMIN_SUBSITE_OAUTH_PROVIDERS"
+              :key="pKey"
+              class="flex items-center justify-between gap-2 rounded-lg border border-default bg-default px-3 py-2 text-xs"
+            >
+              <div class="min-w-0">
+                <p class="font-medium text-highlighted">{{ t(`subsiteAdmin.security.oauth.providers.${pKey}`) }}</p>
+                <p
+                  v-if="securityStatus.oauth_providers?.[pKey]?.mode === 'custom'"
+                  class="truncate font-mono text-[11px] text-muted"
+                >
+                  {{
+                    pKey === 'wechat'
+                      ? (securityStatus.oauth_providers.wechat.open_app_id || securityStatus.oauth_providers.wechat.mp_app_id || '—')
+                      : (securityStatus.oauth_providers?.[pKey]?.client_id || '—')
+                  }}
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <UBadge
+                  :color="
+                    securityStatus.oauth_providers?.[pKey]?.mode === 'custom'
+                      ? 'primary'
+                      : securityStatus.oauth_providers?.[pKey]?.mode === 'disabled'
+                        ? 'neutral'
+                        : 'success'
+                  "
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ t(`subsiteAdmin.security.oauth.modes.${securityStatus.oauth_providers?.[pKey]?.mode || 'inherit_platform'}`) }}
+                </UBadge>
+                <UBadge
+                  v-if="securityStatus.oauth_providers?.[pKey]?.mode === 'custom'"
+                  :color="
+                    (pKey === 'wechat'
+                      ? Boolean(securityStatus.oauth_providers.wechat.open_app_secret_configured || securityStatus.oauth_providers.wechat.mp_app_secret_configured)
+                      : Boolean(securityStatus.oauth_providers?.[pKey]?.client_secret_configured))
+                      ? 'success'
+                      : 'neutral'
+                  "
+                  variant="outline"
+                  size="xs"
+                >
+                  {{
+                    (pKey === 'wechat'
+                      ? Boolean(securityStatus.oauth_providers.wechat.open_app_secret_configured || securityStatus.oauth_providers.wechat.mp_app_secret_configured)
+                      : Boolean(securityStatus.oauth_providers?.[pKey]?.client_secret_configured))
+                      ? t('subsiteAdmin.security.configuredBadge')
+                      : t('subsiteAdmin.security.notConfiguredBadge')
+                  }}
+                </UBadge>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SMTP Status -->
+        <div class="space-y-2 rounded-xl border border-default bg-muted/20 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wide text-muted">
+              {{ t('admin.subsites.securityDialog.smtpSection') }}
+            </span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <UBadge :color="securityStatus.smtp_mode === 'custom' ? 'primary' : 'neutral'" variant="subtle" size="xs">
+                {{ t(`subsiteAdmin.security.smtp.modes.${securityStatus.smtp_mode}`) }}
+              </UBadge>
+              <UBadge
+                :color="securityStatus.admin_disabled_smtp ? 'error' : 'success'"
+                variant="subtle"
+                size="xs"
+                data-testid="admin-security-smtp-lock-badge"
+              >
+                {{ securityStatus.admin_disabled_smtp ? t('admin.subsites.securityDialog.adminDisabledFlag') : t('admin.subsites.securityDialog.enabledFlag') }}
+              </UBadge>
+            </div>
+          </div>
+          <div v-if="securityStatus.smtp_mode === 'custom'" class="flex flex-wrap items-center gap-2 text-xs text-default">
+            <code class="font-mono">{{ securityStatus.smtp_host || '—' }}:{{ securityStatus.smtp_port || 587 }}</code>
+            <span class="text-muted">{{ securityStatus.smtp_from_email || '—' }}</span>
+            <UBadge color="neutral" variant="outline" size="xs">
+              {{ t('admin.subsites.securityDialog.smtpUseTls') }}: {{ securityStatus.smtp_use_tls ? 'ON' : 'OFF' }}
+            </UBadge>
+            <UBadge :color="securityStatus.smtp_password_configured ? 'success' : 'neutral'" variant="outline" size="xs">
+              {{ securityStatus.smtp_password_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
+            </UBadge>
+          </div>
+        </div>
+
+        <!-- Reset / Force Disable Form -->
+        <form id="admin-subsite-security-reset-form" class="space-y-3 rounded-xl border border-default p-3.5" @submit.prevent="handleResetSubsiteSecurity">
+          <p class="text-xs font-semibold uppercase tracking-wide text-muted">
+            {{ t('admin.subsites.securityDialog.actionSection') }}
+          </p>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <UFormField :label="t('admin.subsites.securityDialog.scopeLabel')">
+              <Select
+                v-model="securityResetForm.scope"
+                :options="securityScopeOptions"
+                :searchable="false"
+                data-testid="admin-security-scope-select"
+              />
+            </UFormField>
+            <UFormField :label="t('admin.subsites.securityDialog.modeLabel')">
+              <Select
+                v-model="securityResetForm.mode"
+                :options="securityModeOptions"
+                :searchable="false"
+                data-testid="admin-security-mode-select"
+              />
+            </UFormField>
+          </div>
+          <UFormField :label="t('admin.subsites.securityDialog.reasonLabel')" required>
+            <UTextarea
+              v-model.trim="securityResetForm.reason"
+              :rows="2"
+              class="w-full"
+              maxlength="500"
+              required
+              :placeholder="t('admin.subsites.securityDialog.reasonPlaceholder')"
+              data-testid="admin-security-reason-input"
+            />
+          </UFormField>
+        </form>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.close')" @click="closeSecurityDialog" />
+          <UButton
+            v-if="securityStatus"
+            type="submit"
+            form="admin-subsite-security-reset-form"
+            :color="securityResetForm.mode === 'disable' ? 'error' : 'warning'"
+            :loading="securityActionBusy"
+            :disabled="securityActionBusy || !securityResetForm.reason.trim()"
+            :label="t('admin.subsites.securityDialog.submit')"
+            data-testid="admin-security-submit-btn"
+          />
+        </div>
+      </template>
+    </BaseDialog>
   </AppLayout>
 </template>
 
@@ -1627,13 +1875,17 @@ import {
   type AdminDistributableGroup,
   type AdminSubsiteConfig,
   type AdminSubsiteItem,
+  type AdminSubsiteSecurityActionMode,
+  type AdminSubsiteSecurityScope,
   type BatchDistributableGroupItem,
 } from '@/api/admin/subsites'
 import type {
   SubsiteAuditLogItem,
   SubsiteCommissionLedgerItem,
   SubsiteDomain,
+  SubsiteOAuthProviderKey,
   SubsiteRebateMode,
+  SubsiteSecurityConfigDTO,
 } from '@/api/subsiteAdmin'
 import type { SubsiteApplication } from '@/api/subsiteApplication'
 import {
@@ -2960,6 +3212,89 @@ async function handleRejectOrCloseApplication() {
     if (opId === applicationReviewOpId && applicationActionBusyId.value === app.id) {
       applicationActionBusyId.value = null
     }
+  }
+}
+
+// ==================== Subsite Security Isolation Modal ====================
+const ADMIN_SUBSITE_OAUTH_PROVIDERS: SubsiteOAuthProviderKey[] = [
+  'github',
+  'google',
+  'linuxdo',
+  'oidc',
+  'wechat',
+  'dingtalk',
+]
+const securityDialogTarget = ref<AdminSubsiteItem | null>(null)
+const securityStatus = ref<SubsiteSecurityConfigDTO | null>(null)
+const securityStatusLoading = ref(false)
+const securityActionBusy = ref(false)
+const securityResetForm = reactive<{
+  scope: AdminSubsiteSecurityScope
+  mode: AdminSubsiteSecurityActionMode
+  reason: string
+}>({
+  scope: 'all',
+  mode: 'reset',
+  reason: '',
+})
+
+const securityScopeOptions = computed(() => [
+  { value: 'all', label: t('admin.subsites.securityDialog.scopes.all') },
+  { value: 'captcha', label: t('admin.subsites.securityDialog.scopes.captcha') },
+  { value: 'oauth', label: t('admin.subsites.securityDialog.scopes.oauth') },
+  { value: 'smtp', label: t('admin.subsites.securityDialog.scopes.smtp') },
+])
+
+const securityModeOptions = computed(() => [
+  { value: 'reset', label: t('admin.subsites.securityDialog.modes.reset') },
+  { value: 'disable', label: t('admin.subsites.securityDialog.modes.disable') },
+])
+
+async function openSecurityDialog(row: AdminSubsiteItem) {
+  securityDialogTarget.value = row
+  securityStatus.value = null
+  securityStatusLoading.value = true
+  securityResetForm.scope = 'all'
+  securityResetForm.mode = 'reset'
+  securityResetForm.reason = ''
+  try {
+    securityStatus.value = await subsitesAPI.getSecurityStatus(row.id)
+  } catch (error) {
+    if (!isStepUpCancelled(error)) {
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
+    securityDialogTarget.value = null
+  } finally {
+    securityStatusLoading.value = false
+  }
+}
+
+function closeSecurityDialog() {
+  securityDialogTarget.value = null
+  securityStatus.value = null
+}
+
+async function handleResetSubsiteSecurity() {
+  if (!securityDialogTarget.value || !securityResetForm.reason.trim()) return
+  securityActionBusy.value = true
+  try {
+    const updated = await subsitesAPI.resetSecurity(securityDialogTarget.value.id, {
+      scope: securityResetForm.scope,
+      mode: securityResetForm.mode,
+      reason: securityResetForm.reason.trim(),
+    })
+    securityStatus.value = updated
+    securityResetForm.reason = ''
+    appStore.showSuccess(
+      securityResetForm.mode === 'disable'
+        ? t('admin.subsites.securityDialog.disableSuccess')
+        : t('admin.subsites.securityDialog.resetSuccess'),
+    )
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    securityActionBusy.value = false
   }
 }
 

@@ -302,6 +302,7 @@ import {
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
 import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
+import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 
 const route = useRoute()
 const router = useRouter()
@@ -1083,8 +1084,9 @@ onMounted(async () => {
     }
 
     if (error) {
+      const securityLocalized = resolveOAuthFragmentSecurityError(error, errorDesc, t)
       const i18nKey = `auth.dingtalk.error.${error}`
-      errorMessage.value = te(i18nKey) ? t(i18nKey) : (errorDesc || error)
+      errorMessage.value = securityLocalized || (te(i18nKey) ? t(i18nKey) : (errorDesc || error))
       isProcessing.value = false
       return
     }

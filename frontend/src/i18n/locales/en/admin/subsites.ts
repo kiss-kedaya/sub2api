@@ -55,6 +55,7 @@ export default {
       approve: 'Approve',
       policy: 'Edit',
       domains: 'Domains',
+      security: 'Security',
       suspend: 'Suspend',
       resume: 'Resume',
       close: 'Close',
@@ -267,6 +268,35 @@ export default {
         title: 'Close Application: {name}',
         confirm: 'Confirm Close'
       }
+    },
+    securityDialog: {
+      title: 'Security Isolation: {name}',
+      redactedNotice: 'Secrets and passwords are encrypted at rest and never displayed. Only status flags and public fields are shown.',
+      adminDisabledFlag: 'Admin Disabled',
+      enabledFlag: 'Enabled',
+      lastResetReason: 'Last Admin Reason: {reason}',
+      captchaSection: 'Captcha Configuration',
+      oauthSection: 'OAuth Providers (6)',
+      smtpSection: 'Custom SMTP Configuration',
+      smtpUseTls: 'TLS / STARTTLS',
+      actionSection: 'Force Reset / Disable Security Config',
+      scopeLabel: 'Target Scope',
+      scopes: {
+        all: 'All Security Configs (Captcha + OAuth + SMTP)',
+        captcha: 'Captcha Only',
+        oauth: 'OAuth Providers Only',
+        smtp: 'Custom SMTP Only'
+      },
+      modeLabel: 'Action Mode',
+      modes: {
+        reset: 'Reset to Defaults & Wipe Secrets',
+        disable: 'Force Disable & Lock Owner'
+      },
+      reasonLabel: 'Reason (required)',
+      reasonPlaceholder: 'Enter audit reason for resetting or disabling subsite security config',
+      submit: 'Execute Security Action',
+      resetSuccess: 'Subsite security configuration reset',
+      disableSuccess: 'Subsite security configuration disabled'
     }
   }
 }

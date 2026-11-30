@@ -617,11 +617,16 @@ onMounted(async () => {
     backendModeEnabled.value = settings.backend_mode_enabled
     passwordResetEnabled.value = settings.password_reset_enabled
     passkeyEnabled.value = settings.passkey_enabled === true
-    if (settings.subsite_id && settings.subsite_id > 0 && settings.oauth_broker_origin) {
+    if (
+      settings.subsite_id &&
+      settings.subsite_id > 0 &&
+      (settings.oauth_broker_origin || settings.oauth_custom_providers?.length)
+    ) {
       subsiteBroker.value = {
         subsite_id: settings.subsite_id,
         subsite_domain: settings.subsite_domain,
-        oauth_broker_origin: settings.oauth_broker_origin
+        oauth_broker_origin: settings.oauth_broker_origin,
+        oauth_custom_providers: settings.oauth_custom_providers
       }
     }
     applyLoginAgreementSettings(settings)
@@ -916,15 +921,24 @@ async function handlePasskeyLogin(): Promise<void> {
 
 function activeSubsiteBroker(): SubsiteOAuthBrokerContext | undefined {
   const fromLocal = subsiteBroker.value
-  if (fromLocal?.subsite_id && fromLocal.subsite_id > 0 && fromLocal.oauth_broker_origin) {
+  if (
+    fromLocal?.subsite_id &&
+    fromLocal.subsite_id > 0 &&
+    (fromLocal.oauth_broker_origin || fromLocal.oauth_custom_providers?.length)
+  ) {
     return fromLocal
   }
   const fromStore = appStore.cachedPublicSettings
-  if (fromStore?.subsite_id && fromStore.subsite_id > 0 && fromStore.oauth_broker_origin) {
+  if (
+    fromStore?.subsite_id &&
+    fromStore.subsite_id > 0 &&
+    (fromStore.oauth_broker_origin || fromStore.oauth_custom_providers?.length)
+  ) {
     return {
       subsite_id: fromStore.subsite_id,
       subsite_domain: fromStore.subsite_domain,
-      oauth_broker_origin: fromStore.oauth_broker_origin
+      oauth_broker_origin: fromStore.oauth_broker_origin,
+      oauth_custom_providers: fromStore.oauth_custom_providers
     }
   }
   return undefined

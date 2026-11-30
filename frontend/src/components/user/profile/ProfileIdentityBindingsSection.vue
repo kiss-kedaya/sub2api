@@ -223,6 +223,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import {
   hasExplicitWeChatOAuthCapabilities,
+  isSubsiteCustomOAuthProvider,
   resolveWeChatOAuthStartStrict,
   type WeChatOAuthPublicSettings,
 } from '@/api/auth'
@@ -621,7 +622,12 @@ async function startBinding(provider: UserAuthProvider): Promise<void> {
       currentOrigin = ''
     }
   }
+  const isCustomSubsiteProvider = isSubsiteCustomOAuthProvider(provider, {
+    subsite_id: appStore.subsiteId,
+    oauth_custom_providers: appStore.cachedPublicSettings?.oauth_custom_providers,
+  })
   const isCrossOriginSubsite =
+    !isCustomSubsiteProvider &&
     appStore.subsiteId > 0 &&
     Boolean(brokerOrigin) &&
     (!currentOrigin || brokerOrigin !== currentOrigin)

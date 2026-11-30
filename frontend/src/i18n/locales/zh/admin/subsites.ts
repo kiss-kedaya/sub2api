@@ -55,6 +55,7 @@ export default {
       approve: '通过',
       policy: '编辑',
       domains: '域名',
+      security: '安全',
       suspend: '暂停',
       resume: '恢复',
       close: '关闭',
@@ -267,6 +268,35 @@ export default {
         title: '关闭申请：{name}',
         confirm: '确认关闭'
       }
+    },
+    securityDialog: {
+      title: '安全隔离治理：{name}',
+      redactedNotice: '所有密钥与密码均已加密存储且永不回显，此处仅展示脱敏状态与公开配置字段。',
+      adminDisabledFlag: '超管已禁用',
+      enabledFlag: '正常',
+      lastResetReason: '最近处置原因：{reason}',
+      captchaSection: '人机验证状态',
+      oauthSection: '第三方登录状态（6 项）',
+      smtpSection: '自定义 SMTP 状态',
+      smtpUseTls: 'TLS / STARTTLS',
+      actionSection: '强制重置 / 禁用安全配置',
+      scopeLabel: '处置范围',
+      scopes: {
+        all: '全部安全配置（验证码 + OAuth + SMTP）',
+        captcha: '仅人机验证',
+        oauth: '仅第三方登录',
+        smtp: '仅自定义 SMTP'
+      },
+      modeLabel: '处置方式',
+      modes: {
+        reset: '重置为默认并清空密钥',
+        disable: '强制禁用并锁定站长修改'
+      },
+      reasonLabel: '处置原因（必填）',
+      reasonPlaceholder: '请填写重置或强制禁用该分站安全配置的审计原因',
+      submit: '执行安全处置',
+      resetSuccess: '分站安全配置已重置并清空密钥',
+      disableSuccess: '分站安全配置已强制禁用并锁定'
     }
   }
 }
