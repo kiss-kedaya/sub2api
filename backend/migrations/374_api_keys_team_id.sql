@@ -1,5 +1,5 @@
 SET LOCAL lock_timeout = '5s';
--- 为 api_keys 增加团队归属列（单热表 api_keys，索引拆分至 374_api_keys_team_id_index_notx.sql），
+-- 为 api_keys 增加团队归属列（单热表 api_keys，索引拆分至 375_api_keys_team_id_index_notx.sql），
 -- 并更新认证缓存失效触发器以覆盖 team_id 变更以及 teams / team_members 状态与配额变更。
 
 ALTER TABLE api_keys

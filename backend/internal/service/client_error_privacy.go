@@ -3,9 +3,54 @@ package service
 import (
 	"net/http"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
+
+// ContextShouldRedactUpstreamErrors reports whether upstream errors returned to
+// clients should be scrubbed by clientprivacy for the active request group.
+// When no group is bound on the request context, it fails closed (true).
+func ContextShouldRedactUpstreamErrors(c *gin.Context) bool {
+	if c == nil {
+		return true
+	}
+	if c.Request != nil {
+		if group, ok := c.Request.Context().Value(ctxkey.Group).(*Group); ok && group != nil {
+			return group.RedactUpstreamErrors
+		}
+	}
+	if value, ok := c.Get("api_key"); ok {
+		if key, ok := value.(*APIKey); ok && key != nil && key.Group != nil {
+			return key.Group.RedactUpstreamErrors
+		}
+	}
+	return true
+}
+
+func sanitizeClientUpstreamErrorBodyForContext(c *gin.Context, status int, body []byte) []byte {
+	if !ContextShouldRedactUpstreamErrors(c) {
+		return body
+	}
+	return sanitizeClientUpstreamErrorBody(status, body)
+}
+
+func sanitizeClientUpstreamErrorMessageForContext(c *gin.Context, message string) string {
+	if message == "" || !ContextShouldRedactUpstreamErrors(c) {
+		return message
+	}
+	return clientprivacy.Text(message)
+}
+
+// ClientUpstreamErrorMessageForContext removes relay correlation suffixes only
+// when upstream error redaction is enabled for the active group.
+func ClientUpstreamErrorMessageForContext(c *gin.Context, message string) string {
+	if !ContextShouldRedactUpstreamErrors(c) {
+		return message
+	}
+	return ClientUpstreamErrorMessage(message)
+}
 
 // sanitizeClientUpstreamErrorBody is an egress-only boundary. Classifiers,
 // retry decisions and billing must continue to receive the original bytes.

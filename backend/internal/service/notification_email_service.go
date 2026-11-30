@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -104,9 +105,11 @@ var (
 )
 
 type NotificationEmailService struct {
-	settingRepo    SettingRepository
-	emailService   *EmailService
-	subsiteService *SubsiteService
+	settingRepo       SettingRepository
+	emailService      *EmailService
+	subsiteService    *SubsiteService
+	fallbackGuardOnce sync.Once
+	fallbackGuard     *emailRateGuard
 }
 
 func (s *NotificationEmailService) SetSubsiteService(subsiteService *SubsiteService) {
@@ -157,6 +160,8 @@ type NotificationEmailSendInput struct {
 	SourceType       string
 	SourceID         string
 	ReminderKey      string
+	CooldownScope    string
+	CooldownOverride time.Duration
 	Variables        map[string]string
 	RawHTMLVariables map[string]string
 }
@@ -418,23 +423,52 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, rawHTML)
 }
 
+func (s *NotificationEmailService) checkRateGuard(ctx context.Context, input NotificationEmailSendInput) (bool, string) {
+	if s.emailService != nil {
+		return s.emailService.checkEmailRateGuard(ctx, input)
+	}
+	s.fallbackGuardOnce.Do(func() {
+		if s.fallbackGuard == nil {
+			s.fallbackGuard = newEmailRateGuard()
+		}
+	})
+	return s.fallbackGuard.allow(ctx, nil, input)
+}
+
 func (s *NotificationEmailService) Send(ctx context.Context, input NotificationEmailSendInput) error {
+	_, err := s.SendDetailed(ctx, input)
+	return err
+}
+
+// SendDetailed renders and delivers a notification email, returning sent=true only
+// when an email was actually handed off to SMTP. Suppression (unsubscribe,
+// deduplication receipt, synthetic domain fast-skip, cooldown/daily cap) returns
+// (false, nil) so callers never treat suppression as an error or trigger legacy
+// fallbacks.
+func (s *NotificationEmailService) SendDetailed(ctx context.Context, input NotificationEmailSendInput) (bool, error) {
 	info, normalizedEvent, err := s.eventInfo(input.Event)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return false, notificationEmailTemplateErr(err)
 	}
 	recipient := strings.TrimSpace(input.RecipientEmail)
 	if recipient == "" {
-		return nil
+		return false, nil
+	}
+	if !IsTransactionalEmailEvent(normalizedEvent) && isUnroutableSyntheticEmailDomain(recipient) {
+		slog.Info("notification email skipped for synthetic/unroutable domain",
+			"event", normalizedEvent,
+			"recipient_hash", notificationEmailHash(recipient),
+		)
+		return false, nil
 	}
 	if info.Optional {
 		unsubscribed, err := s.IsUnsubscribed(ctx, recipient, normalizedEvent)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if unsubscribed {
 			slog.Info("notification email suppressed by unsubscribe preference", "event", normalizedEvent, "recipient_hash", notificationEmailHash(recipient))
-			return nil
+			return false, nil
 		}
 	}
 
@@ -444,7 +478,7 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 	}
 	tmpl, err := s.GetTemplate(ctx, normalizedEvent, locale)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return false, notificationEmailTemplateErr(err)
 	}
 	sendCtx := ctx
 	if normalizedEvent == NotificationEmailEventSubsiteApplicationApproved {
@@ -466,32 +500,48 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 	variables := s.runtimeVariables(sendCtx, normalizedEvent, locale, input)
 	rendered, err := renderNotificationEmail(normalizedEvent, tmpl.Subject, tmpl.HTML, variables, input.RawHTMLVariables)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return false, notificationEmailTemplateErr(err)
 	}
 
 	deliveryKey := notificationEmailDeliveryKey(normalizedEvent, input.SourceType, input.SourceID, recipient, input.ReminderKey)
 	if deliveryKey != "" {
 		sent, err := s.deliveryExists(ctx, deliveryKey, legacyNotificationEmailDeliveryKey(normalizedEvent, input.SourceType, input.SourceID, recipient, input.ReminderKey))
 		if err != nil {
-			return err
+			return false, err
 		}
 		if sent {
-			return nil
+			return false, nil
 		}
 	}
 
 	if s.emailService == nil {
-		return notificationEmailConfigErr(errors.New("email service is not configured"))
+		return false, notificationEmailConfigErr(errors.New("email service is not configured"))
+	}
+
+	guardInput := input
+	guardInput.Event = normalizedEvent
+	guardInput.RecipientEmail = recipient
+	if allowed, reason := s.checkRateGuard(ctx, guardInput); !allowed {
+		slog.Info("notification email suppressed by frequency guard",
+			"event", normalizedEvent,
+			"reason", reason,
+			"recipient_hash", notificationEmailHash(recipient),
+		)
+		return false, nil
+	}
+
+	if IsTransactionalEmailEvent(normalizedEvent) {
+		sendCtx = WithTransactionalEmail(sendCtx)
 	}
 	if err := s.emailService.SendEmail(sendCtx, recipient, rendered.Subject, rendered.HTML); err != nil {
-		return notificationEmailDeliveryErr(err)
+		return false, notificationEmailDeliveryErr(err)
 	}
 	if deliveryKey != "" {
 		if err := s.settingRepo.Set(ctx, deliveryKey, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-			return notificationEmailReceiptError{Err: err}
+			return true, notificationEmailReceiptError{Err: err}
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, userID int64, email, acceptLanguage string) {

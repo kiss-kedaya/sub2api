@@ -19,76 +19,76 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMigrations375To377AndRunnerRegistration(t *testing.T) {
+func TestMigrations376To383AndRunnerRegistration(t *testing.T) {
 	t.Parallel()
 
-	m375, err := os.ReadFile(filepath.Join("..", "..", "migrations", "375_usage_logs_team_id.sql"))
-	require.NoError(t, err)
-	s375 := string(m375)
-	require.True(t, strings.HasPrefix(strings.TrimSpace(s375), "SET LOCAL lock_timeout = '5s';"))
-	require.Contains(t, s375, "ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS team_id BIGINT NULL;")
-	require.NotContains(t, strings.ToUpper(s375), "REFERENCES")
-
-	m376, err := os.ReadFile(filepath.Join("..", "..", "migrations", "376_usage_logs_team_created_index_notx.sql"))
+	m376, err := os.ReadFile(filepath.Join("..", "..", "migrations", "376_usage_logs_team_id.sql"))
 	require.NoError(t, err)
 	s376 := string(m376)
-	require.Contains(t, s376, "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_logs_team_created")
-	require.Contains(t, s376, "ON usage_logs (team_id, created_at DESC)")
-	require.Contains(t, s376, "WHERE team_id IS NOT NULL")
+	require.True(t, strings.HasPrefix(strings.TrimSpace(s376), "SET LOCAL lock_timeout = '5s';"))
+	require.Contains(t, s376, "ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS team_id BIGINT NULL;")
+	require.NotContains(t, strings.ToUpper(s376), "REFERENCES")
 
-	// Non-transactional runner registration must validate 376_ without error.
+	m377, err := os.ReadFile(filepath.Join("..", "..", "migrations", "377_usage_logs_team_created_index_notx.sql"))
+	require.NoError(t, err)
+	s377 := string(m377)
+	require.Contains(t, s377, "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_logs_team_created")
+	require.Contains(t, s377, "ON usage_logs (team_id, created_at DESC)")
+	require.Contains(t, s377, "WHERE team_id IS NOT NULL")
+
+	// Non-transactional runner registration must validate 377_ without error.
 	dbMig, mockMig, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = dbMig.Close() }()
 	mockMig.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS")).
 		WithArgs(usageLogsTeamCreatedIndex).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	require.NoError(t, prepareNonTransactionalMigration(context.Background(), dbMig, "376_usage_logs_team_created_index_notx.sql"))
+	require.NoError(t, prepareNonTransactionalMigration(context.Background(), dbMig, "377_usage_logs_team_created_index_notx.sql"))
 	require.NoError(t, mockMig.ExpectationsWereMet())
 
-	m377, err := os.ReadFile(filepath.Join("..", "..", "migrations", "377_billing_settlements_team_id.sql"))
-	require.NoError(t, err)
-	s377 := string(m377)
-	require.True(t, strings.HasPrefix(strings.TrimSpace(s377), "SET LOCAL lock_timeout = '5s';"))
-	require.Contains(t, s377, "ALTER TABLE billing_balance_settlements ADD COLUMN IF NOT EXISTS team_id BIGINT NULL;")
-
-	m378, err := os.ReadFile(filepath.Join("..", "..", "migrations", "378_batch_image_jobs_team_id.sql"))
+	m378, err := os.ReadFile(filepath.Join("..", "..", "migrations", "378_billing_settlements_team_id.sql"))
 	require.NoError(t, err)
 	s378 := string(m378)
 	require.True(t, strings.HasPrefix(strings.TrimSpace(s378), "SET LOCAL lock_timeout = '5s';"))
-	require.Contains(t, s378, "ALTER TABLE batch_image_jobs")
-	require.Contains(t, s378, "ADD COLUMN IF NOT EXISTS team_id BIGINT NULL")
-	require.NotContains(t, strings.ToUpper(s378), "CREATE INDEX")
+	require.Contains(t, s378, "ALTER TABLE billing_balance_settlements ADD COLUMN IF NOT EXISTS team_id BIGINT NULL;")
 
-	m380, err := os.ReadFile(filepath.Join("..", "..", "migrations", "380_batch_image_jobs_team_id_index_notx.sql"))
+	m379, err := os.ReadFile(filepath.Join("..", "..", "migrations", "379_batch_image_jobs_team_id.sql"))
 	require.NoError(t, err)
-	s380 := strings.TrimSpace(string(m380))
-	require.Equal(t,
-		"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_batch_image_jobs_team_id ON batch_image_jobs (team_id, created_at DESC) WHERE team_id IS NOT NULL;",
-		s380,
-	)
+	s379 := string(m379)
+	require.True(t, strings.HasPrefix(strings.TrimSpace(s379), "SET LOCAL lock_timeout = '5s';"))
+	require.Contains(t, s379, "ALTER TABLE batch_image_jobs")
+	require.Contains(t, s379, "ADD COLUMN IF NOT EXISTS team_id BIGINT NULL")
+	require.NotContains(t, strings.ToUpper(s379), "CREATE INDEX")
 
-	dbMig380, mockMig380, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = dbMig380.Close() }()
-	mockMig380.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS")).
-		WithArgs(batchImageJobsTeamIDIndex).
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	require.NoError(t, prepareNonTransactionalMigration(context.Background(), dbMig380, batchImageJobsTeamIDIndexMigration))
-	require.NoError(t, mockMig380.ExpectationsWereMet())
-
-	m381, err := os.ReadFile(filepath.Join("..", "..", "migrations", "381_billing_settlements_team_unsettled_index_notx.sql"))
+	m381, err := os.ReadFile(filepath.Join("..", "..", "migrations", "381_batch_image_jobs_team_id_index_notx.sql"))
 	require.NoError(t, err)
 	s381 := strings.TrimSpace(string(m381))
-	require.Contains(t, s381, "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_billing_balance_settlements_team_unsettled")
-	require.Contains(t, s381, "WHERE status IN (0, 1, 2, 3) AND team_id IS NOT NULL")
+	require.Equal(t,
+		"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_batch_image_jobs_team_id ON batch_image_jobs (team_id, created_at DESC) WHERE team_id IS NOT NULL;",
+		s381,
+	)
 
-	m382, err := os.ReadFile(filepath.Join("..", "..", "migrations", "382_subsite_commission_ledger_funding_scope.sql"))
+	dbMig381, mockMig381, err := sqlmock.New()
 	require.NoError(t, err)
-	s382 := string(m382)
-	require.True(t, strings.HasPrefix(strings.TrimSpace(s382), "SET LOCAL lock_timeout = '5s';"))
-	require.Contains(t, s382, "ALTER TABLE subsite_commission_ledger")
-	require.Contains(t, s382, "ADD COLUMN IF NOT EXISTS funding_scope VARCHAR(16) NOT NULL DEFAULT 'personal'")
+	defer func() { _ = dbMig381.Close() }()
+	mockMig381.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS")).
+		WithArgs(batchImageJobsTeamIDIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	require.NoError(t, prepareNonTransactionalMigration(context.Background(), dbMig381, batchImageJobsTeamIDIndexMigration))
+	require.NoError(t, mockMig381.ExpectationsWereMet())
+
+	m382, err := os.ReadFile(filepath.Join("..", "..", "migrations", "382_billing_settlements_team_unsettled_index_notx.sql"))
+	require.NoError(t, err)
+	s382 := strings.TrimSpace(string(m382))
+	require.Contains(t, s382, "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_billing_balance_settlements_team_unsettled")
+	require.Contains(t, s382, "WHERE status IN (0, 1, 2, 3) AND team_id IS NOT NULL")
+
+	m383, err := os.ReadFile(filepath.Join("..", "..", "migrations", "383_subsite_commission_ledger_funding_scope.sql"))
+	require.NoError(t, err)
+	s383 := string(m383)
+	require.True(t, strings.HasPrefix(strings.TrimSpace(s383), "SET LOCAL lock_timeout = '5s';"))
+	require.Contains(t, s383, "ALTER TABLE subsite_commission_ledger")
+	require.Contains(t, s383, "ADD COLUMN IF NOT EXISTS funding_scope VARCHAR(16) NOT NULL DEFAULT 'personal'")
 }
 
 func TestUsageLogInsertAndSelectColumnsIncludeTeamID(t *testing.T) {

@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMigration372_TeamsCoreTables_ValidModeAndLockTimeout(t *testing.T) {
-	raw, err := migrations.FS.ReadFile("372_teams_core_tables.sql")
+func TestMigration373_TeamsCoreTables_ValidModeAndLockTimeout(t *testing.T) {
+	raw, err := migrations.FS.ReadFile("373_teams_core_tables.sql")
 	require.NoError(t, err)
 	content := string(raw)
 
@@ -26,7 +26,7 @@ func TestMigration372_TeamsCoreTables_ValidModeAndLockTimeout(t *testing.T) {
 	require.NotEmpty(t, lines)
 	require.Equal(t, "SET LOCAL lock_timeout = '5s';", strings.TrimSpace(lines[0]))
 
-	nonTx, err := validateMigrationExecutionMode("372_teams_core_tables.sql", content)
+	nonTx, err := validateMigrationExecutionMode("373_teams_core_tables.sql", content)
 	require.NoError(t, err)
 	require.False(t, nonTx)
 

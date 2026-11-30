@@ -514,7 +514,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 		// Keep the upstream event intact for usage, account side effects and
 		// terminal classification; only the bytes written to the client change.
-		if eventType := gjson.GetBytes(message, "type").String(); eventType == "error" || eventType == "response.failed" {
+		if eventType := gjson.GetBytes(message, "type").String(); (eventType == "error" || eventType == "response.failed") && ContextShouldRedactUpstreamErrors(c) {
 			message = clientprivacy.JSON(message)
 		}
 		frame := make([]byte, 0, len(message)+8)
@@ -778,10 +778,16 @@ readLoop:
 						clientErrType = "upstream_error"
 					}
 				}
+				outErrType := clientErrType
+				outErrMsg := errMsg
+				if ContextShouldRedactUpstreamErrors(c) {
+					outErrType = clientprivacy.ErrorType(statusCode, clientprivacy.Text(clientErrType))
+					outErrMsg = ClientUpstreamErrorMessage(clientprivacy.Text(errMsg))
+				}
 				c.JSON(statusCode, gin.H{
 					"error": gin.H{
-						"type":    clientprivacy.ErrorType(statusCode, clientprivacy.Text(clientErrType)),
-						"message": ClientUpstreamErrorMessage(clientprivacy.Text(errMsg)),
+						"type":    outErrType,
+						"message": outErrMsg,
 					},
 				})
 			}
@@ -898,7 +904,7 @@ readLoop:
 		}
 
 		clientResponse := finalResponse
-		if gjson.GetBytes(finalResponse, "status").String() == "failed" || gjson.GetBytes(finalResponse, "error").Exists() && gjson.GetBytes(finalResponse, "error").Type != gjson.Null {
+		if (gjson.GetBytes(finalResponse, "status").String() == "failed" || gjson.GetBytes(finalResponse, "error").Exists() && gjson.GetBytes(finalResponse, "error").Type != gjson.Null) && ContextShouldRedactUpstreamErrors(c) {
 			clientResponse = clientprivacy.JSON(finalResponse)
 		}
 		c.Data(http.StatusOK, "application/json", clientResponse)

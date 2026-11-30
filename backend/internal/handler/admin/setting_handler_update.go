@@ -45,13 +45,15 @@ type UpdateSettingsRequest struct {
 	LoginAgreementDocuments             []dto.LoginAgreementDocument `json:"login_agreement_documents"`
 
 	// 邮件服务设置
-	SMTPHost     string `json:"smtp_host"`
-	SMTPPort     int    `json:"smtp_port"`
-	SMTPUsername string `json:"smtp_username"`
-	SMTPPassword string `json:"smtp_password"`
-	SMTPFrom     string `json:"smtp_from_email"`
-	SMTPFromName string `json:"smtp_from_name"`
-	SMTPUseTLS   bool   `json:"smtp_use_tls"`
+	SMTPHost             string                `json:"smtp_host"`
+	SMTPPort             int                   `json:"smtp_port"`
+	SMTPUsername         string                `json:"smtp_username"`
+	SMTPPassword         string                `json:"smtp_password"`
+	SMTPFrom             string                `json:"smtp_from_email"`
+	SMTPFromName         string                `json:"smtp_from_name"`
+	SMTPUseTLS           bool                  `json:"smtp_use_tls"`
+	SMTPDispatchStrategy *string               `json:"smtp_dispatch_strategy"`
+	SMTPRelays           *[]dto.SMTPRelayInput `json:"smtp_relays"`
 
 	// Cloudflare Turnstile 设置
 	TurnstileEnabled   bool   `json:"turnstile_enabled"`
@@ -489,6 +491,112 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 	return omitted
 }
 
+func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.SMTPRelayConfig) ([]service.SMTPRelayConfig, string) {
+	if len(inputs) > 20 {
+		return nil, "smtp_relays cannot exceed 20 relays"
+	}
+	prevByID := make(map[string]service.SMTPRelayConfig, len(previous))
+	for _, p := range previous {
+		prevByID[strings.ToLower(strings.TrimSpace(p.ID))] = p
+	}
+	seenIDs := make(map[string]struct{}, len(inputs))
+	out := make([]service.SMTPRelayConfig, 0, len(inputs))
+	for idx, in := range inputs {
+		id := strings.TrimSpace(in.ID)
+		if id == "" {
+			id = service.GenerateSMTPRelayID()
+		}
+		idKey := strings.ToLower(id)
+		if idKey == service.SMTPPrimaryRelayID {
+			return nil, "smtp_relays id 'primary' is reserved"
+		}
+		if _, dup := seenIDs[idKey]; dup {
+			return nil, "smtp_relays contains duplicate relay id"
+		}
+		seenIDs[idKey] = struct{}{}
+
+		host := strings.TrimSpace(in.Host)
+		if host == "" {
+			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].host is required"
+		}
+		port := in.Port
+		if port == 0 {
+			port = 587
+		}
+		if port < 1 || port > 65535 {
+			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].port must be between 1 and 65535"
+		}
+		name := strings.TrimSpace(in.Name)
+		username := strings.TrimSpace(in.Username)
+		from := strings.TrimSpace(in.From)
+		fromName := strings.TrimSpace(in.FromName)
+		if err := service.ValidateSMTPNoCRLF(host, username, from, fromName, id, name); err != nil {
+			return nil, "smtp_relays[" + strconv.Itoa(idx) + "] contains invalid control characters"
+		}
+		if from != "" {
+			addr, err := mail.ParseAddress(from)
+			if err != nil || !strings.EqualFold(addr.Address, from) {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].from must be a plain email address"
+			}
+		}
+
+		priority := 10
+		if in.Priority != nil {
+			priority = *in.Priority
+		}
+		if priority < 0 {
+			priority = 0
+		} else if priority > 1000 {
+			priority = 1000
+		}
+		weight := in.Weight
+		if weight <= 0 {
+			weight = 1
+		} else if weight > 100 {
+			weight = 100
+		}
+		maxPerMinute := in.MaxPerMinute
+		if maxPerMinute < 0 {
+			maxPerMinute = 0
+		} else if maxPerMinute > 10000 {
+			maxPerMinute = 10000
+		}
+		maxPerHour := in.MaxPerHour
+		if maxPerHour < 0 {
+			maxPerHour = 0
+		} else if maxPerHour > 100000 {
+			maxPerHour = 100000
+		}
+
+		// 凭据-源绑定：仅当未传新密码且同 ID 中继的 (host, port) 未变更时，才保留已有密码。
+		password := strings.TrimSpace(in.Password)
+		if password == "" {
+			if prev, ok := prevByID[idKey]; ok && prev.Password != "" && service.SameSMTPOrigin(host, port, prev.Host, prev.Port) {
+				password = prev.Password
+			}
+		}
+
+		out = append(out, service.SMTPRelayConfig{
+			ID:                 id,
+			Name:               name,
+			Enabled:            in.Enabled,
+			Priority:           priority,
+			Weight:             weight,
+			Host:               host,
+			Port:               port,
+			Username:           username,
+			Password:           password,
+			PasswordConfigured: password != "",
+			From:               from,
+			FromName:           fromName,
+			UseTLS:             in.UseTLS,
+			MaxPerMinute:       maxPerMinute,
+			MaxPerHour:         maxPerHour,
+		})
+	}
+	return out, ""
+}
+
 func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
 	req.TencentCaptchaAppSecretKey = strings.TrimSpace(req.TencentCaptchaAppSecretKey)
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
@@ -673,7 +781,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
 	req.TencentCaptchaCloudSecretKey = strings.TrimSpace(req.TencentCaptchaCloudSecretKey)
 	if req.SMTPPort <= 0 {
-		req.SMTPPort = 587
+		if _, portSent := sentFields[service.SettingKeySMTPPort]; !portSent && previousSettings.SMTPPort > 0 {
+			req.SMTPPort = previousSettings.SMTPPort
+		} else {
+			req.SMTPPort = 587
+		}
 	}
 	req.DefaultSubscriptions = normalizeDefaultSubscriptions(req.DefaultSubscriptions)
 	req.AuthSourceDefaultEmailSubscriptions = normalizeOptionalDefaultSubscriptions(req.AuthSourceDefaultEmailSubscriptions)
@@ -713,6 +825,39 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				req.SMTPUseTLS = previousSettings.SMTPUseTLS
 			}
 		}
+	}
+
+	// 凭据-源绑定：当主 SMTP 的 host 或 port 变更且未提供新密码时，显式清空旧密码，
+	// 绝不允许把旧 SMTP 密码复用到新的目标主机/端口。
+	clearSMTPPassword := false
+	if previousSettings.SMTPHost != "" && previousSettings.SMTPPassword != "" &&
+		req.SMTPPassword == "" &&
+		!service.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, previousSettings.SMTPHost, previousSettings.SMTPPort) {
+		clearSMTPPassword = true
+		delete(omitted, service.SettingKeySMTPPassword)
+	}
+
+	smtpDispatchStrategy := previousSettings.SMTPDispatchStrategy
+	if req.SMTPDispatchStrategy == nil {
+		omitted[service.SettingKeySMTPDispatchStrategy] = struct{}{}
+	} else {
+		if !service.IsValidSMTPDispatchStrategy(*req.SMTPDispatchStrategy) {
+			response.BadRequest(c, "smtp_dispatch_strategy must be failover or weighted_round_robin")
+			return
+		}
+		smtpDispatchStrategy = service.NormalizeSMTPDispatchStrategy(*req.SMTPDispatchStrategy)
+	}
+
+	smtpRelays := previousSettings.SMTPRelays
+	if req.SMTPRelays == nil {
+		omitted[service.SettingKeySMTPRelays] = struct{}{}
+	} else {
+		mergedRelays, errMsg := mergeAndValidateSMTPRelays(*req.SMTPRelays, previousSettings.SMTPRelays)
+		if errMsg != "" {
+			response.BadRequest(c, errMsg)
+			return
+		}
+		smtpRelays = mergedRelays
 	}
 
 	turnstileEnabled := req.TurnstileEnabled
@@ -1619,9 +1764,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPPort:                            req.SMTPPort,
 		SMTPUsername:                        req.SMTPUsername,
 		SMTPPassword:                        req.SMTPPassword,
+		ClearSMTPPassword:                   clearSMTPPassword,
 		SMTPFrom:                            req.SMTPFrom,
 		SMTPFromName:                        req.SMTPFromName,
 		SMTPUseTLS:                          req.SMTPUseTLS,
+		SMTPDispatchStrategy:                smtpDispatchStrategy,
+		SMTPRelays:                          smtpRelays,
 		TurnstileEnabled:                    req.TurnstileEnabled,
 		TurnstileSiteKey:                    req.TurnstileSiteKey,
 		TurnstileSecretKey:                  req.TurnstileSecretKey,
@@ -2197,6 +2345,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.emailService != nil {
+		h.emailService.InvalidateConfigCache()
+	}
 	if h.opsService != nil {
 		h.opsService.SetMonitoringEnabled(settings.OpsMonitoringEnabled)
 	}
@@ -2311,6 +2462,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPFrom:                                               updatedSettings.SMTPFrom,
 		SMTPFromName:                                           updatedSettings.SMTPFromName,
 		SMTPUseTLS:                                             updatedSettings.SMTPUseTLS,
+		SMTPDispatchStrategy:                                   updatedSettings.SMTPDispatchStrategy,
+		SMTPRelays:                                             smtpRelaysToDTO(updatedSettings.SMTPRelays),
+		SMTPRelayStatuses:                                      h.smtpRelayStatusesToDTO(c),
 		TurnstileEnabled:                                       updatedSettings.TurnstileEnabled,
 		TurnstileSiteKey:                                       updatedSettings.TurnstileSiteKey,
 		TurnstileSecretKeyConfigured:                           updatedSettings.TurnstileSecretKeyConfigured,

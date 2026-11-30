@@ -263,6 +263,8 @@ type SettingService struct {
 
 	channelMonitorRuntimeListenersMu sync.Mutex
 	channelMonitorRuntimeListeners   []func()
+	settingsChangeListenersMu        sync.Mutex
+	settingsChangeListeners          []func()
 	// Package-level forwarding/version caches retain their legacy API. These
 	// gates keep snapshot-only callers non-blocking when those caches expire.
 	gatewayForwardingRefresh settingRefreshBackoff
@@ -712,6 +714,39 @@ func (s *SettingService) notifyChannelMonitorRuntimeListeners() {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					_ = recovered // keep settings path healthy
+				}
+			}()
+			fn()
+		}(l)
+	}
+}
+
+// SubscribeSettingsChange registers a listener invoked whenever settings change
+// locally or via cross-instance Redis pub/sub invalidation (used e.g. by EmailService).
+func (s *SettingService) SubscribeSettingsChange(listener func()) {
+	if s == nil || listener == nil {
+		return
+	}
+	s.settingsChangeListenersMu.Lock()
+	s.settingsChangeListeners = append(s.settingsChangeListeners, listener)
+	s.settingsChangeListenersMu.Unlock()
+}
+
+func (s *SettingService) notifySettingsChangeListeners() {
+	if s == nil {
+		return
+	}
+	s.settingsChangeListenersMu.Lock()
+	listeners := append([]func(){}, s.settingsChangeListeners...)
+	s.settingsChangeListenersMu.Unlock()
+	for _, l := range listeners {
+		if l == nil {
+			continue
+		}
+		func(fn func()) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					_ = recovered
 				}
 			}()
 			fn()

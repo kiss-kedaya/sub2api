@@ -125,7 +125,7 @@ func openAIDeterministicClientErrorType(status int) string {
 // redactAgentIdentitySensitiveBody；这里不重复清洗，也不回落读取原始 body 的
 // message，避免绕开那两道脱敏。
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
-	status, errType, errCode, message := WrapUpstreamErrorForClient(statusCode, body)
+	status, errType, errCode, message := WrapUpstreamErrorForClientWithContext(c, statusCode, body)
 	if strings.TrimSpace(upstreamMsg) != "" {
 		message = strings.TrimSpace(upstreamMsg)
 	} else if message == http.StatusText(status) && status == http.StatusBadRequest {
@@ -134,7 +134,7 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 	if errType == "api_error" && status == http.StatusBadRequest {
 		errType = openAIUpstreamClientErrorFallbackType
 	}
-	errorPayload := gin.H{"type": errType, "message": ClientUpstreamErrorMessage(message)}
+	errorPayload := gin.H{"type": errType, "message": ClientUpstreamErrorMessageForContext(c, message)}
 	if errCode != "" {
 		errorPayload["code"] = errCode
 	}

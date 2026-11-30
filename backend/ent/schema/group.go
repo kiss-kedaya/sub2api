@@ -296,6 +296,9 @@ func (Group) Fields() []ent.Field {
 		field.Bool("save_response_msg_id").
 			Default(false).
 			Comment("是否保存 Claude/Anthropic 响应正文中的消息 ID（msg_...）到使用记录"),
+		field.Bool("redact_upstream_errors").
+			Default(false).
+			Comment("是否对本分组返回给客户端的上游错误执行脱敏打码（仅 OpenAI 分组默认开启）"),
 		field.Bool("allow_live").
 			Default(false).
 			Comment("是否允许此 OpenAI 分组访问 Live 接口"),

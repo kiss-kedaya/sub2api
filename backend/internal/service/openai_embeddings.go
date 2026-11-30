@@ -155,6 +155,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 			}
 			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
 		}
+		defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
 		writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter)
 		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}
@@ -202,7 +203,7 @@ func writeOpenAIEmbeddingsUpstreamResponse(c *gin.Context, resp *http.Response, 
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		setOpsUpstreamError(c, resp.StatusCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)), truncateString(string(body), 2048))
-		body = sanitizeClientUpstreamErrorBody(resp.StatusCode, body)
+		body = sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body)
 	}
 	c.Writer.WriteHeader(resp.StatusCode)
 	_, _ = c.Writer.Write(body)

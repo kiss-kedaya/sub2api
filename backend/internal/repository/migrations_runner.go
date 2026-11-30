@@ -84,13 +84,13 @@ const billingSettlementsUserUnsettledIndexMigration = "354_billing_settlements_u
 const billingSettlementsUserUnsettledIndex = "idx_billing_balance_settlements_user_unsettled"
 const cmv2HistRollupGlobalBucketIndexMigration = "355_cmv2_hist_rollup_global_bucket_index_notx.sql"
 const cmv2HistRollupGlobalBucketIndex = "idx_cmv2_hist_rollup_global_bucket"
-const apiKeysTeamIDIndexMigration = "374_api_keys_team_id_index_notx.sql"
+const apiKeysTeamIDIndexMigration = "375_api_keys_team_id_index_notx.sql"
 const apiKeysTeamIDIndex = "idx_api_keys_team_id"
-const usageLogsTeamCreatedIndexMigration = "376_usage_logs_team_created_index_notx.sql"
+const usageLogsTeamCreatedIndexMigration = "377_usage_logs_team_created_index_notx.sql"
 const usageLogsTeamCreatedIndex = "idx_usage_logs_team_created"
-const batchImageJobsTeamIDIndexMigration = "380_batch_image_jobs_team_id_index_notx.sql"
+const batchImageJobsTeamIDIndexMigration = "381_batch_image_jobs_team_id_index_notx.sql"
 const batchImageJobsTeamIDIndex = "idx_batch_image_jobs_team_id"
-const billingSettlementsTeamUnsettledIndexMigration = "381_billing_settlements_team_unsettled_index_notx.sql"
+const billingSettlementsTeamUnsettledIndexMigration = "382_billing_settlements_team_unsettled_index_notx.sql"
 const billingSettlementsTeamUnsettledIndex = "idx_billing_balance_settlements_team_unsettled"
 
 type migrationChecksumCompatibilityRule struct {

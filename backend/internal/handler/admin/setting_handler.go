@@ -169,6 +169,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		SMTPFrom:                                               settings.SMTPFrom,
 		SMTPFromName:                                           settings.SMTPFromName,
 		SMTPUseTLS:                                             settings.SMTPUseTLS,
+		SMTPDispatchStrategy:                                   settings.SMTPDispatchStrategy,
+		SMTPRelays:                                             smtpRelaysToDTO(settings.SMTPRelays),
+		SMTPRelayStatuses:                                      h.smtpRelayStatusesToDTO(c),
 		TurnstileEnabled:                                       settings.TurnstileEnabled,
 		TurnstileSiteKey:                                       settings.TurnstileSiteKey,
 		TurnstileSecretKeyConfigured:                           settings.TurnstileSecretKeyConfigured,
@@ -462,6 +465,59 @@ func openaiFastPolicySettingsFromDTO(s *dto.OpenAIFastPolicySettings) *service.O
 		rules[i].ServiceTier = tier
 	}
 	return &service.OpenAIFastPolicySettings{Rules: rules}
+}
+
+func smtpRelaysToDTO(items []service.SMTPRelayConfig) []dto.SMTPRelayConfig {
+	result := make([]dto.SMTPRelayConfig, 0, len(items))
+	for _, item := range service.CloneSMTPRelaysMasked(items) {
+		result = append(result, dto.SMTPRelayConfig{
+			ID:                 item.ID,
+			Name:               item.Name,
+			Enabled:            item.Enabled,
+			Priority:           item.Priority,
+			Weight:             item.Weight,
+			Host:               item.Host,
+			Port:               item.Port,
+			Username:           item.Username,
+			PasswordConfigured: item.PasswordConfigured,
+			From:               item.From,
+			FromName:           item.FromName,
+			UseTLS:             item.UseTLS,
+			MaxPerMinute:       item.MaxPerMinute,
+			MaxPerHour:         item.MaxPerHour,
+		})
+	}
+	return result
+}
+
+func (h *SettingHandler) smtpRelayStatusesToDTO(c *gin.Context) []dto.SMTPRelayStatus {
+	if h == nil || h.emailService == nil {
+		return []dto.SMTPRelayStatus{}
+	}
+	statuses := h.emailService.GetSMTPRelayStatuses(c.Request.Context())
+	result := make([]dto.SMTPRelayStatus, 0, len(statuses))
+	for _, st := range statuses {
+		item := dto.SMTPRelayStatus{
+			ID:                  st.ID,
+			Name:                st.Name,
+			Host:                st.Host,
+			Port:                st.Port,
+			Priority:            st.Priority,
+			Weight:              st.Weight,
+			Enabled:             st.Enabled,
+			Healthy:             st.Healthy,
+			ConsecutiveFailures: st.ConsecutiveFailures,
+			LastErrorClass:      st.LastErrorClass,
+			SentLastMinute:      st.SentLastMinute,
+			SentLastHour:        st.SentLastHour,
+			FailedLastHour:      st.FailedLastHour,
+		}
+		if st.CooldownUntil != nil {
+			item.CooldownUntil = st.CooldownUntil.UTC().Format("2006-01-02T15:04:05Z07:00")
+		}
+		result = append(result, item)
+	}
+	return result
 }
 
 func loginAgreementDocumentsToDTO(items []service.LoginAgreementDocument) []dto.LoginAgreementDocument {

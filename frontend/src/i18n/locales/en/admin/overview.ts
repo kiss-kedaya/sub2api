@@ -1350,6 +1350,13 @@ export default {
         label: 'Return the requested model name',
         hint: 'When enabled, response model fields use the model name from the user request, even without a model mapping. Supports JSON, streaming, and Realtime without changing response content. Disabled by default.'
       },
+      redactUpstreamErrors: {
+        label: 'Redact upstream errors',
+        hint: 'When enabled, upstream error payloads and messages returned to clients are scrubbed of private domains, IPs, credentials, and relay fingerprints while keeping official vendor docs links and JSON field paths. Enabled by default for OpenAI groups only.',
+        filterAll: 'All error redaction',
+        filterEnabled: 'Redaction on',
+        filterDisabled: 'Redaction off'
+      },
       openaiLive: {
         title: 'OpenAI Live',
         allow: 'Allow Live access',

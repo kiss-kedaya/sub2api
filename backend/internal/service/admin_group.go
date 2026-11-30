@@ -28,23 +28,54 @@ func (s *adminServiceImpl) ValidateSimpleModeGroupOperation(operation AdminGroup
 }
 
 func (s *adminServiceImpl) ListGroups(ctx context.Context, page, pageSize int, platform, status, search string, isExclusive *bool, sortBy, sortOrder string) ([]Group, int64, error) {
+	return s.ListGroupsWithFilters(ctx, page, pageSize, GroupListFilters{
+		Platform:    platform,
+		Status:      status,
+		Search:      search,
+		IsExclusive: isExclusive,
+	}, sortBy, sortOrder)
+}
+
+func (s *adminServiceImpl) ListGroupsWithFilters(ctx context.Context, page, pageSize int, filters GroupListFilters, sortBy, sortOrder string) ([]Group, int64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}
+	isSimpleMode := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
+	if isSimpleMode {
+		filters.BindableOnly = true
+	}
+	if repo, ok := s.groupRepo.(interface {
+		ListWithGroupFilters(context.Context, pagination.PaginationParams, GroupListFilters) ([]Group, *pagination.PaginationResult, error)
+	}); ok {
+		groups, result, err := repo.ListWithGroupFilters(ctx, params, filters)
+		if err != nil {
+			return nil, 0, err
+		}
+		return groups, result.Total, nil
+	}
 	var groups []Group
 	var result *pagination.PaginationResult
 	var err error
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if isSimpleMode {
 		repo, ok := s.groupRepo.(interface {
 			ListBindableWithFilters(context.Context, pagination.PaginationParams, string, string, string, *bool) ([]Group, *pagination.PaginationResult, error)
 		})
 		if !ok {
 			return nil, 0, errors.New("group repository does not support simple-mode filtering")
 		}
-		groups, result, err = repo.ListBindableWithFilters(ctx, params, platform, status, search, isExclusive)
+		groups, result, err = repo.ListBindableWithFilters(ctx, params, filters.Platform, filters.Status, filters.Search, filters.IsExclusive)
 	} else {
-		groups, result, err = s.groupRepo.ListWithFilters(ctx, params, platform, status, search, isExclusive)
+		groups, result, err = s.groupRepo.ListWithFilters(ctx, params, filters.Platform, filters.Status, filters.Search, filters.IsExclusive)
 	}
 	if err != nil {
 		return nil, 0, err
+	}
+	if filters.RedactUpstreamErrors != nil {
+		filtered := make([]Group, 0, len(groups))
+		for i := range groups {
+			if groups[i].RedactUpstreamErrors == *filters.RedactUpstreamErrors {
+				filtered = append(filtered, groups[i])
+			}
+		}
+		return filtered, int64(len(filtered)), nil
 	}
 	return groups, result.Total, nil
 }
@@ -405,6 +436,13 @@ func normalizeGroupOpenAITierMultiplier(field string, value *float64) (*float64,
 	return &rounded, nil
 }
 
+func resolveCreateGroupRedactUpstreamErrors(platform string, explicit *bool) bool {
+	if explicit != nil {
+		return *explicit
+	}
+	return DefaultRedactUpstreamErrorsForPlatform(platform)
+}
+
 func normalizeCreateGroupInputForSimpleMode(input *CreateGroupInput) {
 	if input == nil {
 		return
@@ -694,6 +732,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		CrossProtocolConversionEnabled:  input.CrossProtocolConversionEnabled,
 		ReturnRequestedModel:            input.ReturnRequestedModel,
 		SaveResponseMsgID:               platform == PlatformAnthropic && input.SaveResponseMsgID,
+		RedactUpstreamErrors:            resolveCreateGroupRedactUpstreamErrors(platform, input.RedactUpstreamErrors),
 		AllowLive:                       input.AllowLive,
 		ForceOpenAIFast:                 input.ForceOpenAIFast,
 		FreeOpenAIFast:                  input.FreeOpenAIFast,
@@ -1205,6 +1244,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		group.SaveResponseMsgID = false
 	} else if input.SaveResponseMsgID != nil {
 		group.SaveResponseMsgID = *input.SaveResponseMsgID
+	}
+	if input.RedactUpstreamErrors != nil {
+		group.RedactUpstreamErrors = *input.RedactUpstreamErrors
 	}
 	if input.AllowLive != nil {
 		group.AllowLive = *input.AllowLive

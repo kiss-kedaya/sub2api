@@ -143,17 +143,20 @@ type APIKeyAuthGroupSnapshot struct {
 	// 快照没有这个字段——必须能和"显式 false"区分开，见 snapshotCrossProtocolEnabled。
 	// 不靠升 apiKeyAuthSnapshotVersion 来区分：缓存键不含版本，升版会让新旧进程在
 	// 灰度期互相把对方的条目判失效，每次 L1 未命中都打到数据库认证查询上。
-	CrossProtocolConversionEnabled *bool                             `json:"cross_protocol_conversion_enabled,omitempty"`
-	ReturnRequestedModel           bool                              `json:"return_requested_model"`
-	SaveResponseMsgID              bool                              `json:"save_response_msg_id"`
-	AllowLive                      bool                              `json:"allow_live"`
-	ForceOpenAIFast                bool                              `json:"force_openai_fast"`
-	FreeOpenAIFast                 bool                              `json:"free_openai_fast"`
-	OpenAIFastMultiplier           *float64                          `json:"openai_fast_multiplier,omitempty"`
-	OpenAIUltrafastMultiplier      *float64                          `json:"openai_ultrafast_multiplier,omitempty"`
-	DefaultMappedModel             string                            `json:"default_mapped_model,omitempty"`
-	MessagesDispatchModelConfig    OpenAIMessagesDispatchModelConfig `json:"messages_dispatch_model_config,omitempty"`
-	ModelAllowlist                 GroupModelAllowlist               `json:"model_allowlist,omitempty"`
+	CrossProtocolConversionEnabled *bool `json:"cross_protocol_conversion_enabled,omitempty"`
+	ReturnRequestedModel           bool  `json:"return_requested_model"`
+	SaveResponseMsgID              bool  `json:"save_response_msg_id"`
+	// RedactUpstreamErrors 分组级上游报错脱敏开关。用指针兼容灰度期旧版进程写入的
+	// 共享 Redis 快照：nil 时按平台默认值解析（仅 OpenAI 默认开启），不升快照版本号。
+	RedactUpstreamErrors        *bool                             `json:"redact_upstream_errors,omitempty"`
+	AllowLive                   bool                              `json:"allow_live"`
+	ForceOpenAIFast             bool                              `json:"force_openai_fast"`
+	FreeOpenAIFast              bool                              `json:"free_openai_fast"`
+	OpenAIFastMultiplier        *float64                          `json:"openai_fast_multiplier,omitempty"`
+	OpenAIUltrafastMultiplier   *float64                          `json:"openai_ultrafast_multiplier,omitempty"`
+	DefaultMappedModel          string                            `json:"default_mapped_model,omitempty"`
+	MessagesDispatchModelConfig OpenAIMessagesDispatchModelConfig `json:"messages_dispatch_model_config,omitempty"`
+	ModelAllowlist              GroupModelAllowlist               `json:"model_allowlist,omitempty"`
 	// CodexModelsManifestConfig 与 ModelAllowlist 一样在认证快照分组里透传，
 	// Codex /models handler 直接读认证分组对象。
 	CodexModelsManifestConfig GroupCodexModelsManifestConfig `json:"codex_models_manifest_config,omitempty"`

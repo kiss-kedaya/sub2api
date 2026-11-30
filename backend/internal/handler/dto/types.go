@@ -261,6 +261,8 @@ type AdminGroup struct {
 	ReturnRequestedModel bool `json:"return_requested_model"`
 	// SaveResponseMsgID controls persisting Claude/Anthropic response message IDs on usage logs.
 	SaveResponseMsgID bool `json:"save_response_msg_id"`
+	// RedactUpstreamErrors controls whether upstream error bodies/messages are redacted for clients.
+	RedactUpstreamErrors bool `json:"redact_upstream_errors"`
 	// 搜索上游配置仅供主管理员读取，普通分组及其嵌套 DTO 不携带。
 	// 密钥本身永不返回，只暴露是否已配置。
 	SearchProviderBaseURL   *string `json:"search_provider_base_url"`

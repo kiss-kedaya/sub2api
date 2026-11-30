@@ -738,6 +738,9 @@ export interface AdminGroup extends Group {
   // Claude 分组保存响应消息 ID（仅 anthropic 平台使用）
   save_response_msg_id?: boolean
 
+  // 上游错误脱敏打码开关（仅 OpenAI 分组默认开启）
+  redact_upstream_errors?: boolean
+
   // MCP XML 协议注入（仅 antigravity 平台使用）
   mcp_xml_inject: boolean
 
@@ -1110,6 +1113,7 @@ export interface CreateGroupRequest {
   profit_safety_buffer?: number
   claude_code_only?: boolean
   save_response_msg_id?: boolean
+  redact_upstream_errors?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean
@@ -1192,6 +1196,7 @@ export interface UpdateGroupRequest {
   profit_safety_buffer?: number
   claude_code_only?: boolean
   save_response_msg_id?: boolean
+  redact_upstream_errors?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean

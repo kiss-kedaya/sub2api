@@ -15,6 +15,7 @@ import (
 
 // TestSMTPRequest 测试SMTP连接请求
 type TestSMTPRequest struct {
+	RelayID      string `json:"relay_id"`
 	SMTPHost     string `json:"smtp_host"`
 	SMTPPort     int    `json:"smtp_port"`
 	SMTPUsername string `json:"smtp_username"`
@@ -29,6 +30,23 @@ func resolveSMTPUseTLS(requested *bool, savedConfig *service.SMTPConfig) bool {
 	return savedConfig != nil && savedConfig.UseTLS
 }
 
+func (h *SettingHandler) loadSavedSMTPConfigForTest(c *gin.Context, relayID string) *service.SMTPConfig {
+	if h == nil || h.emailService == nil {
+		return nil
+	}
+	id := strings.TrimSpace(relayID)
+	if id != "" && !strings.EqualFold(id, service.SMTPPrimaryRelayID) {
+		if cfg, err := h.emailService.GetSavedSMTPRelayByID(c.Request.Context(), id); err == nil && cfg != nil {
+			return cfg
+		}
+		return nil
+	}
+	if cfg, err := h.emailService.GetPrimarySMTPConfig(c.Request.Context()); err == nil && cfg != nil {
+		return cfg
+	}
+	return nil
+}
+
 // TestSMTPConnection 测试SMTP连接
 // POST /api/v1/admin/settings/test-smtp
 func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
@@ -38,13 +56,11 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 		return
 	}
 
+	req.RelayID = strings.TrimSpace(req.RelayID)
 	req.SMTPHost = strings.TrimSpace(req.SMTPHost)
 	req.SMTPUsername = strings.TrimSpace(req.SMTPUsername)
 
-	var savedConfig *service.SMTPConfig
-	if cfg, err := h.emailService.GetSMTPConfig(c.Request.Context()); err == nil && cfg != nil {
-		savedConfig = cfg
-	}
+	savedConfig := h.loadSavedSMTPConfigForTest(c, req.RelayID)
 
 	if req.SMTPHost == "" && savedConfig != nil {
 		req.SMTPHost = savedConfig.Host
@@ -56,22 +72,30 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 			req.SMTPPort = 587
 		}
 	}
-	if req.SMTPUsername == "" && savedConfig != nil {
+	if req.SMTPUsername == "" && savedConfig != nil && service.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, savedConfig.Host, savedConfig.Port) {
 		req.SMTPUsername = savedConfig.Username
 	}
 	password := strings.TrimSpace(req.SMTPPassword)
-	if password == "" && savedConfig != nil {
+	if password == "" && savedConfig != nil && savedConfig.Password != "" {
+		if !service.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, savedConfig.Host, savedConfig.Port) {
+			response.BadRequest(c, "SMTP password is required when changing SMTP host or port")
+			return
+		}
 		password = savedConfig.Password
 	}
 	if req.SMTPHost == "" {
 		response.BadRequest(c, "SMTP host is required")
 		return
 	}
+	if err := service.ValidateSMTPNoCRLF(req.SMTPHost, req.SMTPUsername, "", "", "", ""); err != nil {
+		response.BadRequest(c, "Invalid SMTP configuration")
+		return
+	}
 
 	// 私网/环回/云元数据等出站目标一律拒绝：SMTP 测试等于一个任意 host:port
 	// 的 TCP 探测原语。字面量与域名解析结果都校验，DNS 失败/超时按拒绝处理。
 	if err := urlvalidator.ValidateOutboundHost(c.Request.Context(), req.SMTPHost, false); err != nil {
-		slog.Warn("admin_smtp_target_blocked", "host", req.SMTPHost, "port", req.SMTPPort)
+		slog.Warn("admin_smtp_target_blocked", "host", req.SMTPHost, "port", req.SMTPPort, "relay_id", req.RelayID)
 		response.BadRequest(c, smtpTestPublicMessage(err))
 		return
 	}
@@ -84,13 +108,18 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 		UseTLS:   resolveSMTPUseTLS(req.SMTPUseTLS, savedConfig),
 	}
 
-	err := h.emailService.TestSMTPConnectionWithConfig(config)
+	if h.emailService == nil {
+		response.InternalError(c, "email service is not configured")
+		return
+	}
+
+	err := h.emailService.TestSMTPConnectionWithConfigContext(c.Request.Context(), config)
 	if err != nil {
 		// 不回显原始错误：net/smtp 的错误串含 "<临时源端口>-><目标 host:port>"
 		// 与 refused/timeout 细节，等于把服务端变成一个任意 host:port 的
 		// 端口状态预言机。对外只给分类信息，细节只进服务端日志。
 		slog.Warn("admin_smtp_test_failed",
-			"host", config.Host, "port", config.Port, "error", err)
+			"host", config.Host, "port", config.Port, "relay_id", req.RelayID, "error", err)
 		response.BadRequest(c, smtpTestPublicMessage(err))
 		return
 	}
@@ -108,6 +137,7 @@ func smtpTestPublicMessage(err error) string {
 
 // SendTestEmailRequest 发送测试邮件请求
 type SendTestEmailRequest struct {
+	RelayID      string `json:"relay_id"`
 	Email        string `json:"email" binding:"required,email"`
 	SMTPHost     string `json:"smtp_host"`
 	SMTPPort     int    `json:"smtp_port"`
@@ -127,15 +157,13 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 		return
 	}
 
+	req.RelayID = strings.TrimSpace(req.RelayID)
 	req.SMTPHost = strings.TrimSpace(req.SMTPHost)
 	req.SMTPUsername = strings.TrimSpace(req.SMTPUsername)
 	req.SMTPFrom = strings.TrimSpace(req.SMTPFrom)
 	req.SMTPFromName = strings.TrimSpace(req.SMTPFromName)
 
-	var savedConfig *service.SMTPConfig
-	if cfg, err := h.emailService.GetSMTPConfig(c.Request.Context()); err == nil && cfg != nil {
-		savedConfig = cfg
-	}
+	savedConfig := h.loadSavedSMTPConfigForTest(c, req.RelayID)
 
 	if req.SMTPHost == "" && savedConfig != nil {
 		req.SMTPHost = savedConfig.Host
@@ -147,11 +175,16 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 			req.SMTPPort = 587
 		}
 	}
-	if req.SMTPUsername == "" && savedConfig != nil {
+	sameOrigin := savedConfig != nil && service.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, savedConfig.Host, savedConfig.Port)
+	if req.SMTPUsername == "" && sameOrigin {
 		req.SMTPUsername = savedConfig.Username
 	}
 	password := strings.TrimSpace(req.SMTPPassword)
-	if password == "" && savedConfig != nil {
+	if password == "" && savedConfig != nil && savedConfig.Password != "" {
+		if !sameOrigin {
+			response.BadRequest(c, "SMTP password is required when changing SMTP host or port")
+			return
+		}
 		password = savedConfig.Password
 	}
 	if req.SMTPFrom == "" && savedConfig != nil {
@@ -164,11 +197,15 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 		response.BadRequest(c, "SMTP host is required")
 		return
 	}
+	if err := service.ValidateSMTPNoCRLF(req.SMTPHost, req.SMTPUsername, req.SMTPFrom, req.SMTPFromName, req.Email, ""); err != nil {
+		response.BadRequest(c, "Invalid SMTP configuration")
+		return
+	}
 
 	// 私网/环回/云元数据等出站目标一律拒绝：SMTP 测试等于一个任意 host:port
 	// 的 TCP 探测原语。字面量与域名解析结果都校验，DNS 失败/超时按拒绝处理。
 	if err := urlvalidator.ValidateOutboundHost(c.Request.Context(), req.SMTPHost, false); err != nil {
-		slog.Warn("admin_smtp_target_blocked", "host", req.SMTPHost, "port", req.SMTPPort)
+		slog.Warn("admin_smtp_target_blocked", "host", req.SMTPHost, "port", req.SMTPPort, "relay_id", req.RelayID)
 		response.BadRequest(c, smtpTestPublicMessage(err))
 		return
 	}
@@ -217,8 +254,15 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 </html>
 `
 
-	if err := h.emailService.SendEmailWithConfig(config, req.Email, subject, body); err != nil {
-		response.BadRequest(c, "Failed to send test email: "+err.Error())
+	if h.emailService == nil {
+		response.InternalError(c, "email service is not configured")
+		return
+	}
+
+	if err := h.emailService.SendEmailWithConfigContext(c.Request.Context(), config, req.Email, subject, body); err != nil {
+		slog.Warn("admin_smtp_send_test_email_failed",
+			"host", config.Host, "port", config.Port, "relay_id", req.RelayID, "error", err)
+		response.BadRequest(c, smtpTestPublicMessage(err))
 		return
 	}
 

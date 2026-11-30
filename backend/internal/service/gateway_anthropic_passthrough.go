@@ -586,8 +586,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		}
 		if !clientDisconnected {
 			// Classify the original payload above, then redact only the client
-			// copy. Keep the SSE envelope and never append a second error.
-			wire = clientprivacy.ErrorSSE(wire)
+			// copy when enabled for this group. Keep the SSE envelope and never append a second error.
+			if ContextShouldRedactUpstreamErrors(c) {
+				wire = clientprivacy.ErrorSSE(wire)
+			}
 			n, err := io.WriteString(w, wire)
 			if err != nil || n != len(wire) {
 				clientDisconnected = true
@@ -1443,7 +1445,7 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	if upstreamFinancialFailureEnvelope(body) {
 		defer GuardUpstreamFinancialError(c, 0, body)()
 	}
-	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, body))
+	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	if len(requestedModel) > 0 {
 		s.rateLimitService.observeModelTransientSuccess(ctx, c, account, requestedModel[0], body)
 	}

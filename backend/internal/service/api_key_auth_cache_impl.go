@@ -678,6 +678,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			CrossProtocolConversionEnabled:  boolPtr(apiKey.Group.CrossProtocolConversionEnabled),
 			ReturnRequestedModel:            apiKey.Group.ReturnRequestedModel,
 			SaveResponseMsgID:               apiKey.Group.SaveResponseMsgID,
+			RedactUpstreamErrors:            boolPtr(apiKey.Group.RedactUpstreamErrors),
 			AllowLive:                       apiKey.Group.AllowLive,
 			ForceOpenAIFast:                 apiKey.Group.ForceOpenAIFast,
 			FreeOpenAIFast:                  apiKey.Group.FreeOpenAIFast,
@@ -831,6 +832,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			CrossProtocolConversionEnabled:  snapshotCrossProtocolEnabled(snapshot.Group.CrossProtocolConversionEnabled),
 			ReturnRequestedModel:            snapshot.Group.ReturnRequestedModel,
 			SaveResponseMsgID:               snapshot.Group.SaveResponseMsgID,
+			RedactUpstreamErrors:            snapshotRedactUpstreamErrors(snapshot.Group.Platform, snapshot.Group.RedactUpstreamErrors),
 			AllowLive:                       snapshot.Group.AllowLive,
 			ForceOpenAIFast:                 snapshot.Group.ForceOpenAIFast,
 			FreeOpenAIFast:                  snapshot.Group.FreeOpenAIFast,
@@ -901,4 +903,14 @@ func cloneTimePointer(v *time.Time) *time.Time {
 	}
 	t := *v
 	return &t
+}
+
+// snapshotRedactUpstreamErrors 解析认证快照里的上游报错脱敏开关。
+// nil = 快照由不认识该字段的旧版进程写入：按平台默认策略（仅 OpenAI 开启）回退，
+// 与迁移 372 的回填口径一致；新版写入的快照总是带显式值。
+func snapshotRedactUpstreamErrors(platform string, v *bool) bool {
+	if v == nil {
+		return DefaultRedactUpstreamErrorsForPlatform(platform)
+	}
+	return *v
 }

@@ -452,8 +452,8 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 	logger.LegacyPrintf("service.gateway", "[Forward] Upstream error (non-retryable): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 		account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(body), 1000))
 
-	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
-	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	upstreamMsg := sanitizeUpstreamErrorMessage(rawUpstreamMsg)
 
 	// Print a compact upstream request fingerprint when we hit the Claude Code OAuth
 	// credential scope error. This avoids requiring env-var tweaks in a fixed deploy.
@@ -558,7 +558,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 
 	switch resp.StatusCode {
 	case 400:
-		c.Data(http.StatusBadRequest, "application/json", sanitizeClientUpstreamErrorBody(http.StatusBadRequest, body))
+		c.Data(http.StatusBadRequest, "application/json", sanitizeClientUpstreamErrorBodyForContext(c, http.StatusBadRequest, body))
 		summary := upstreamMsg
 		if summary == "" {
 			summary = truncateForLog(body, 512)
@@ -568,9 +568,13 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		}
 		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, summary)
 	default:
-		statusCode, errType, _, errMsg = WrapUpstreamErrorForClient(resp.StatusCode, body)
-		if strings.TrimSpace(upstreamMsg) != "" {
-			errMsg = upstreamMsg
+		statusCode, errType, _, errMsg = WrapUpstreamErrorForClientWithContext(c, resp.StatusCode, body)
+		if ContextShouldRedactUpstreamErrors(c) {
+			if strings.TrimSpace(upstreamMsg) != "" {
+				errMsg = upstreamMsg
+			}
+		} else if rawUpstreamMsg != "" {
+			errMsg = rawUpstreamMsg
 		}
 	}
 
@@ -578,7 +582,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		"type": "error",
 		"error": gin.H{
 			"type":    errType,
-			"message": ClientUpstreamErrorMessage(errMsg),
+			"message": ClientUpstreamErrorMessageForContext(c, errMsg),
 		},
 	})
 
@@ -1802,7 +1806,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	body = reverseToolNamesIfPresent(c, body)
 
 	// 写入响应
-	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, body))
+	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, mappedModel, body)
 
 	return &anthropicNonStreamingResult{ClaudeUsage: &response.Usage, nonBillableUpstreamError: anthropicNonStreamingUpstreamError(body)}, nil

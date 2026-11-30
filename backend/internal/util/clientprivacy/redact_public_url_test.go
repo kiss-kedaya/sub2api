@@ -24,7 +24,8 @@ const (
 // auditedPublicVendorHosts 与实现里的白名单各写一份：改白名单必须同时改这里，
 // 逼着改动经过审查。
 var auditedPublicVendorHosts = []string{
-	"console.anthropic.com", "docs.anthropic.com", "support.anthropic.com", "status.anthropic.com",
+	"console.anthropic.com", "docs.anthropic.com", "platform.claude.com", "docs.claude.com",
+	"support.anthropic.com", "status.anthropic.com",
 	"www.anthropic.com", "anthropic.com",
 	"platform.openai.com", "help.openai.com", "status.openai.com", "community.openai.com",
 	"www.openai.com", "openai.com",
@@ -48,6 +49,8 @@ func TestTextKeepsPublicVendorURLs(t *testing.T) {
 		{"trailing slash", "https://www.anthropic.com/"},
 		{"uppercase host", "https://CONSOLE.Anthropic.COM/appeal"},
 		{"path charset", "https://docs.anthropic.com/en/docs/a%20b/~c+d_e-f.g"},
+		{"anthropic platform claude docs", "Read https://platform.claude.com/docs/en/build-with-claude/extended-thinking for details."},
+		{"anthropic docs claude", "Read https://docs.claude.com/en/docs/build-with-claude/extended-thinking for details."},
 		{"openai docs sentence", "For more information on this error, read the docs: " + docsURL + "."},
 		{"google docs", "See https://ai.google.dev/gemini-api/docs/troubleshooting for details"},
 		{"cloud console", "enable it at https://console.cloud.google.com/apis/library/cloudaicompanion.googleapis.com"},

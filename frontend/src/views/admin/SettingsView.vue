@@ -6903,6 +6903,14 @@
             </SettingPanel>
           </SettingsSection>
 
+          <!-- Multi-SMTP Relay Pool & Dispatch Strategy -->
+          <SmtpRelaysPanel
+            v-model:strategy="form.smtp_dispatch_strategy"
+            v-model:relays="smtpRelayItems"
+            :statuses="smtpRelayStatuses"
+            :disabled="loadFailed"
+          />
+
           <!-- Send Test Email -->
           <SettingsSection
             id="settings-test-email"
@@ -7187,6 +7195,9 @@ import SettingsSection from "@/views/admin/settings/SettingsSection.vue";
 import GitHubMark from "@/components/auth/GitHubMark.vue";
 import GoogleMark from "@/components/auth/GoogleMark.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
+import SmtpRelaysPanel, {
+  type SmtpRelayFormItem,
+} from "@/views/admin/settings/SmtpRelaysPanel.vue";
 import GatewayIPNoticeSettings from "@/views/admin/settings/GatewayIPNoticeSettings.vue";
 import KeyRotationRiskAckSettings from "@/views/admin/settings/KeyRotationRiskAckSettings.vue";
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
@@ -7355,6 +7366,53 @@ const saving = ref(false);
 const loadedSettingsSnapshot = ref<Record<string, unknown>>({});
 const loadedSettingsPayload = ref<Record<string, unknown>>({});
 const testingSmtp = ref(false);
+const smtpRelayItems = ref<SmtpRelayFormItem[]>([]);
+const smtpRelayStatuses = ref<import("@/api/admin/settings").SmtpRelayStatus[]>([]);
+
+function mapSmtpRelaysToFormItems(
+  relays: import("@/api/admin/settings").SmtpRelayConfig[] | undefined,
+): SmtpRelayFormItem[] {
+  if (!Array.isArray(relays)) return [];
+  return relays.map((r) => ({
+    id: r.id,
+    name: r.name || "",
+    enabled: Boolean(r.enabled),
+    priority: typeof r.priority === "number" ? r.priority : 10,
+    weight: typeof r.weight === "number" && r.weight > 0 ? r.weight : 1,
+    host: r.host || "",
+    port: typeof r.port === "number" && r.port > 0 ? r.port : 587,
+    username: r.username || "",
+    password: "",
+    password_configured: Boolean(r.password_configured),
+    password_dirty: false,
+    saved_host: r.host || "",
+    saved_port: typeof r.port === "number" && r.port > 0 ? r.port : 587,
+    from: r.from || "",
+    from_name: r.from_name || "",
+    use_tls: Boolean(r.use_tls),
+    max_per_minute: typeof r.max_per_minute === "number" ? r.max_per_minute : 0,
+    max_per_hour: typeof r.max_per_hour === "number" ? r.max_per_hour : 0,
+  }));
+}
+
+function serializeSmtpRelaysForSave(): import("@/api/admin/settings").SmtpRelayInput[] {
+  return smtpRelayItems.value.map((r) => ({
+    id: r.id,
+    name: r.name.trim(),
+    enabled: Boolean(r.enabled),
+    priority: Number.isFinite(r.priority) ? r.priority : 10,
+    weight: Number.isFinite(r.weight) && r.weight > 0 ? r.weight : 1,
+    host: r.host.trim(),
+    port: Number.isFinite(r.port) && r.port > 0 ? r.port : 587,
+    username: r.username.trim(),
+    password: r.password_dirty && r.password ? r.password : undefined,
+    from: r.from.trim(),
+    from_name: r.from_name.trim(),
+    use_tls: Boolean(r.use_tls),
+    max_per_minute: Number.isFinite(r.max_per_minute) && r.max_per_minute >= 0 ? r.max_per_minute : 0,
+    max_per_hour: Number.isFinite(r.max_per_hour) && r.max_per_hour >= 0 ? r.max_per_hour : 0,
+  }));
+}
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
 const testEmailAddress = ref("");
@@ -7943,6 +8001,7 @@ type SettingsForm = Omit<
   openai_advanced_scheduler_weight_previous_response: string;
   openai_advanced_scheduler_weight_session_sticky: string;
   teams_enabled: boolean;
+  smtp_dispatch_strategy: "failover" | "weighted_round_robin";
   // 系统全局平台限额 map；form 内始终归一化为全 4 平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
   account_scheduling_thresholds: ReturnType<typeof normalizeAccountSchedulingThresholdsMap>;
@@ -8049,6 +8108,7 @@ const form = reactive<SettingsForm>({
   smtp_from_email: "",
   smtp_from_name: "",
   smtp_use_tls: true,
+  smtp_dispatch_strategy: "failover" as "failover" | "weighted_round_robin",
   // Cloudflare Turnstile
   turnstile_enabled: false,
   turnstile_site_key: "",
@@ -9369,6 +9429,14 @@ async function loadSettings() {
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
     smtpPasswordManuallyEdited.value = false;
+    form.smtp_dispatch_strategy =
+      settings.smtp_dispatch_strategy === "weighted_round_robin"
+        ? "weighted_round_robin"
+        : "failover";
+    smtpRelayItems.value = mapSmtpRelaysToFormItems(settings.smtp_relays);
+    smtpRelayStatuses.value = Array.isArray(settings.smtp_relay_statuses)
+      ? settings.smtp_relay_statuses
+      : [];
     form.turnstile_secret_key = "";
     form.tencent_captcha_app_secret_key = "";
     form.tencent_captcha_cloud_secret_id = "";
@@ -9613,6 +9681,8 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       smtp_from_email: form.smtp_from_email,
       smtp_from_name: form.smtp_from_name,
       smtp_use_tls: form.smtp_use_tls,
+      smtp_dispatch_strategy: form.smtp_dispatch_strategy,
+      smtp_relays: serializeSmtpRelaysForSave(),
       turnstile_enabled: form.turnstile_enabled,
       turnstile_site_key: form.turnstile_site_key,
       turnstile_secret_key: form.turnstile_secret_key || undefined,
@@ -10104,6 +10174,16 @@ async function saveSettings() {
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
     smtpPasswordManuallyEdited.value = false;
+    form.smtp_dispatch_strategy =
+      updated.smtp_dispatch_strategy === "weighted_round_robin"
+        ? "weighted_round_robin"
+        : "failover";
+    if (Array.isArray(updated.smtp_relays)) {
+      smtpRelayItems.value = mapSmtpRelaysToFormItems(updated.smtp_relays);
+    }
+    if (Array.isArray(updated.smtp_relay_statuses)) {
+      smtpRelayStatuses.value = updated.smtp_relay_statuses;
+    }
     form.turnstile_secret_key = "";
     form.aliyun_captcha_access_key_secret = "";
     form.linuxdo_connect_client_secret = "";

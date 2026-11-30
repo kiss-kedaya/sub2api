@@ -35,6 +35,7 @@ export async function list(
     platform?: GroupPlatform
     status?: 'active' | 'inactive'
     is_exclusive?: boolean
+    redact_upstream_errors?: boolean
     search?: string
     sort_by?: string
     sort_order?: 'asc' | 'desc'

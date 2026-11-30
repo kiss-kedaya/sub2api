@@ -1391,6 +1391,9 @@ func ProvideSubsiteSecurityService(
 	}
 	if emailService != nil {
 		emailService.SetSubsiteSecurityReader(svc)
+		if settingService != nil {
+			settingService.SubscribeSettingsChange(emailService.InvalidateConfigCache)
+		}
 	}
 	return svc
 }

@@ -113,7 +113,7 @@ func (s *OpenAIGatewayService) ForwardDeepSeekMedia(ctx context.Context, c *gin.
 				PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, data))
 		}
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		c.Data(resp.StatusCode, firstNonEmpty(resp.Header.Get("Content-Type"), "application/json"), sanitizeClientUpstreamErrorBody(resp.StatusCode, data))
+		c.Data(resp.StatusCode, firstNonEmpty(resp.Header.Get("Content-Type"), "application/json"), sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, data))
 		return nil, nil
 	}
 	result := &OpenAIForwardResult{
@@ -129,7 +129,7 @@ func (s *OpenAIGatewayService) ForwardDeepSeekMedia(ctx context.Context, c *gin.
 			setOpsUpstreamError(c, resp.StatusCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(data)), truncateString(string(data), 2048))
 		}
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		c.Data(resp.StatusCode, firstNonEmpty(resp.Header.Get("Content-Type"), "application/json"), sanitizeClientUpstreamErrorBody(resp.StatusCode, data))
+		c.Data(resp.StatusCode, firstNonEmpty(resp.Header.Get("Content-Type"), "application/json"), sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, data))
 		var payload struct {
 			Text       *string         `json:"text"`
 			DurationMS float64         `json:"duration_ms"`
@@ -264,7 +264,7 @@ func streamDeepSeekOCR(c *gin.Context, reader io.Reader, limit int) (pages int, 
 			if clientPrivacyErrorValue(gjson.GetBytes(data, "error")) {
 				setOpsUpstreamError(c, http.StatusOK, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(data)), truncateString(string(data), 2048))
 			}
-			write(sanitizeClientUpstreamErrorBody(http.StatusOK, data))
+			write(sanitizeClientUpstreamErrorBodyForContext(c, http.StatusOK, data))
 		}
 		var payload struct {
 			Pages int             `json:"page_count"`

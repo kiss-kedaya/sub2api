@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMigration373_APIKeysTeamID_ValidModeAndLockTimeout(t *testing.T) {
-	raw, err := migrations.FS.ReadFile("373_api_keys_team_id.sql")
+func TestMigration374_APIKeysTeamID_ValidModeAndLockTimeout(t *testing.T) {
+	raw, err := migrations.FS.ReadFile("374_api_keys_team_id.sql")
 	require.NoError(t, err)
 	content := string(raw)
 
@@ -25,7 +25,7 @@ func TestMigration373_APIKeysTeamID_ValidModeAndLockTimeout(t *testing.T) {
 	require.NotEmpty(t, lines)
 	require.Equal(t, "SET LOCAL lock_timeout = '5s';", strings.TrimSpace(lines[0]))
 
-	nonTx, err := validateMigrationExecutionMode("373_api_keys_team_id.sql", content)
+	nonTx, err := validateMigrationExecutionMode("374_api_keys_team_id.sql", content)
 	require.NoError(t, err)
 	require.False(t, nonTx)
 
@@ -39,7 +39,7 @@ func TestMigration373_APIKeysTeamID_ValidModeAndLockTimeout(t *testing.T) {
 	require.Contains(t, content, "COALESCE(NULLIF(k.key_hash, ''), encode(sha256(convert_to(k.key, 'UTF8')), 'hex'))")
 }
 
-func TestMigration374_APIKeysTeamIDIndex_NonTransactionalRegistered(t *testing.T) {
+func TestMigration375_APIKeysTeamIDIndex_NonTransactionalRegistered(t *testing.T) {
 	raw, err := migrations.FS.ReadFile(apiKeysTeamIDIndexMigration)
 	require.NoError(t, err)
 	content := string(raw)

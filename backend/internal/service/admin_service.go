@@ -243,6 +243,15 @@ type AdminBoundAuthIdentityChannel struct {
 	UpdatedAt            time.Time      `json:"updated_at"`
 }
 
+type GroupListFilters struct {
+	Platform             string
+	Status               string
+	Search               string
+	IsExclusive          *bool
+	RedactUpstreamErrors *bool
+	BindableOnly         bool
+}
+
 type CreateGroupInput struct {
 	Name                      string
 	Description               string
@@ -309,6 +318,7 @@ type CreateGroupInput struct {
 	CrossProtocolConversionEnabled bool
 	ReturnRequestedModel           bool
 	SaveResponseMsgID              bool
+	RedactUpstreamErrors           *bool
 	AllowLive                      bool
 	ForceOpenAIFast                bool
 	FreeOpenAIFast                 bool
@@ -414,6 +424,7 @@ type UpdateGroupInput struct {
 	CrossProtocolConversionEnabled *bool
 	ReturnRequestedModel           *bool
 	SaveResponseMsgID              *bool
+	RedactUpstreamErrors           *bool
 	AllowLive                      *bool
 	ForceOpenAIFast                *bool
 	FreeOpenAIFast                 *bool
