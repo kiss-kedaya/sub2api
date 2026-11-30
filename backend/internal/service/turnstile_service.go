@@ -122,6 +122,9 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 	}
 	trimmed := strings.TrimSpace(rawHostname)
 	if trimmed == "" {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil {
+			return ErrTurnstileVerificationFailed
+		}
 		return nil
 	}
 	bareHost, ok := StripHostPort(trimmed)
@@ -222,6 +225,9 @@ func (s *TurnstileService) IsEnabled(ctx context.Context) bool {
 
 // ValidateSecretKey 验证 Turnstile Secret Key 是否有效
 func (s *TurnstileService) ValidateSecretKey(ctx context.Context, secretKey string) error {
+	if s == nil || s.verifier == nil {
+		return ErrTurnstileNotConfigured
+	}
 	// 发送一个测试token的验证请求来检查secret_key是否有效
 	result, err := s.verifier.VerifyToken(ctx, secretKey, "test-validation", "")
 	if err != nil {

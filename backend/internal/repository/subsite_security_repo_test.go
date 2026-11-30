@@ -1,0 +1,273 @@
+//go:build unit
+
+package repository
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"regexp"
+	"testing"
+	"time"
+
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
+)
+
+func newTestAESEncryptor(t *testing.T) service.SecretEncryptor {
+	t.Helper()
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	require.NoError(t, err)
+	enc, err := NewAESEncryptor(&config.Config{
+		Totp: config.TotpConfig{
+			EncryptionKey: hex.EncodeToString(key),
+		},
+	})
+	require.NoError(t, err)
+	return enc
+}
+
+func TestSubsiteSecurityRepo_AESGCMRoundtripAndNoPlaintextLeak(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	encryptor := newTestAESEncryptor(t)
+	repo := NewSubsiteSecurityRepository(db, encryptor)
+	ctx := context.Background()
+
+	turnstileSecret := "turnstile-secret-must-be-encrypted"
+	oauthSecret := "oauth-client-secret-must-be-encrypted"
+	smtpPassword := "smtp-password-must-be-encrypted"
+
+	cfg := &service.SubsiteSecurityConfig{
+		SubsiteID:       42,
+		CaptchaProvider: service.SubsiteCaptchaProviderTurnstile,
+		CaptchaPublic: service.SubsiteCaptchaPublicConfig{
+			TurnstileSiteKey: "0xsitekey",
+		},
+		CaptchaSecrets: service.SubsiteCaptchaSecrets{
+			TurnstileSecretKey: turnstileSecret,
+		},
+		OAuthConfigs: map[string]service.SubsiteOAuthProviderConfig{
+			"github": {Mode: service.SubsiteOAuthModeCustom, ClientID: "gh-client-1"},
+		},
+		OAuthSecrets: map[string]service.SubsiteOAuthProviderSecret{
+			"github": {ClientSecret: oauthSecret},
+		},
+		SMTPMode:      service.SubsiteSMTPModeCustom,
+		SMTPHost:      "smtp.example.com",
+		SMTPPort:      587,
+		SMTPUsername:  "mailer",
+		SMTPFromEmail: "noreply@example.com",
+		SMTPFromName:  "Subsite Mail",
+		SMTPUseTLS:    true,
+		SMTPPassword:  smtpPassword,
+	}
+
+	var capturedCaptchaEnc, capturedOAuthEnc, capturedSMTPEnc string
+	var capturedCaptchaPub, capturedOAuthCfg []byte
+	now := time.Now().UTC()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_security_configs`)).
+		WithArgs(
+			int64(42),
+			service.SubsiteCaptchaProviderTurnstile,
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+			service.SubsiteSMTPModeCustom,
+			"smtp.example.com",
+			587,
+			"mailer",
+			"noreply@example.com",
+			"Subsite Mail",
+			true,
+			sqlmock.AnyArg(),
+			false,
+			false,
+			false,
+			"",
+			(*int64)(nil),
+		).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).AddRow(now, now))
+
+	// Intercept arguments cleanly using Query wrapper? Instead, also verify via decrypting ciphertext directly.
+	require.NoError(t, repo.Upsert(ctx, cfg))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Seal directly via concrete repo to verify ciphertext never contains plaintext.
+	concrete := repo.(*subsiteSecurityRepository)
+	var sealErr error
+	capturedCaptchaPub, capturedCaptchaEnc, capturedOAuthCfg, capturedOAuthEnc, capturedSMTPEnc, sealErr = concrete.marshalAndSeal(cfg)
+	require.NoError(t, sealErr)
+	require.NotEmpty(t, capturedCaptchaEnc)
+	require.NotEmpty(t, capturedOAuthEnc)
+	require.NotEmpty(t, capturedSMTPEnc)
+	require.NotContains(t, capturedCaptchaEnc, turnstileSecret)
+	require.NotContains(t, capturedOAuthEnc, oauthSecret)
+	require.NotContains(t, capturedSMTPEnc, smtpPassword)
+	require.NotContains(t, string(capturedCaptchaPub), turnstileSecret)
+	require.NotContains(t, string(capturedOAuthCfg), oauthSecret)
+
+	// Read back from DB and verify decrypted roundtrip.
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id, captcha_provider`)).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(42), service.SubsiteCaptchaProviderTurnstile, capturedCaptchaPub, capturedCaptchaEnc,
+			capturedOAuthCfg, capturedOAuthEnc,
+			service.SubsiteSMTPModeCustom, "smtp.example.com", 587, "mailer", "noreply@example.com", "Subsite Mail", true, capturedSMTPEnc,
+			false, false, false, "", nil,
+			now, now,
+		))
+
+	loaded, err := repo.GetBySubsiteID(ctx, 42)
+	require.NoError(t, err)
+	require.Equal(t, turnstileSecret, loaded.CaptchaSecrets.TurnstileSecretKey)
+	require.Equal(t, oauthSecret, loaded.OAuthSecrets["github"].ClientSecret)
+	require.Equal(t, smtpPassword, loaded.SMTPPassword)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteSecurityRepo_FailsClosedWhenEncryptorNilOrCiphertextCorrupt(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	ctx := context.Background()
+	repoNoEnc := NewSubsiteSecurityRepository(db, nil)
+
+	// Upsert with non-empty secret must fail closed without touching DB.
+	err = repoNoEnc.Upsert(ctx, &service.SubsiteSecurityConfig{
+		SubsiteID:       10,
+		CaptchaProvider: service.SubsiteCaptchaProviderTurnstile,
+		CaptchaSecrets:  service.SubsiteCaptchaSecrets{TurnstileSecretKey: "secret-val"},
+	})
+	require.ErrorIs(t, err, service.ErrSubsiteSecurityEncryptorUnavailable)
+
+	// GetBySubsiteID with encrypted secrets and nil encryptor must fail closed.
+	now := time.Now().UTC()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id, captcha_provider`)).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(10), service.SubsiteCaptchaProviderTurnstile, []byte(`{}`), "ciphertext-present",
+			[]byte(`{}`), "",
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			false, false, false, "", nil,
+			now, now,
+		))
+	_, err = repoNoEnc.GetBySubsiteID(ctx, 10)
+	require.ErrorIs(t, err, service.ErrSubsiteSecurityEncryptorUnavailable)
+
+	// Corrupt ciphertext with real encryptor must fail closed.
+	repoWithEnc := NewSubsiteSecurityRepository(db, newTestAESEncryptor(t))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id, captcha_provider`)).
+		WithArgs(int64(11)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(11), service.SubsiteCaptchaProviderDisabled, []byte(`{}`), "",
+			[]byte(`{}`), "",
+			service.SubsiteSMTPModeCustom, "smtp.example.com", 587, "u", "a@b.com", "", true, "not-valid-base64!!!",
+			false, false, false, "", nil,
+			now, now,
+		))
+	_, err = repoWithEnc.GetBySubsiteID(ctx, 11)
+	require.Error(t, err)
+
+	// sql.ErrNoRows maps to ErrSubsiteSecurityNotFound.
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id, captcha_provider`)).
+		WithArgs(int64(99)).
+		WillReturnError(sql.ErrNoRows)
+	_, err = repoWithEnc.GetBySubsiteID(ctx, 99)
+	require.ErrorIs(t, err, service.ErrSubsiteSecurityNotFound)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteSecurityRepo_AdminResetOrDisableWipesSecretsInTx(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	encryptor := newTestAESEncryptor(t)
+	repo := NewSubsiteSecurityRepository(db, encryptor)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	smtpEnc, err := encryptor.Encrypt("old-smtp-pass")
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_security_configs (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+		WithArgs(int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id, captcha_provider`)).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(7), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "",
+			[]byte(`{}`), "",
+			service.SubsiteSMTPModeCustom, "smtp.evil.com", 587, "u", "a@b.com", "Mail", true, smtpEnc,
+			false, false, false, "", nil,
+			now, now,
+		))
+	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
+		WithArgs(
+			int64(7),
+			service.SubsiteCaptchaProviderTurnstile, // captcha preserved when scope=smtp
+			sqlmock.AnyArg(),
+			"",
+			sqlmock.AnyArg(),
+			"",
+			service.SubsiteSMTPModeInheritPlatform,
+			"",
+			587,
+			"",
+			"",
+			"",
+			true,
+			"", // wiped smtp_password_enc
+			false,
+			false,
+			true, // admin_disabled_smtp
+			"abuse",
+			int64(1),
+		).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).AddRow(now, now))
+	mock.ExpectCommit()
+
+	res, err := repo.AdminResetOrDisable(ctx, 7, 1, service.SubsiteSecurityScopeSMTP, service.SubsiteSecurityAdminActionDisable, "abuse")
+	require.NoError(t, err)
+	require.True(t, res.AdminDisabledSMTP)
+	require.False(t, res.AdminDisabledCaptcha)
+	require.Empty(t, res.SMTPPassword)
+	require.Equal(t, service.SubsiteSMTPModeInheritPlatform, res.SMTPMode)
+	require.Equal(t, "abuse", res.AdminResetReason)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

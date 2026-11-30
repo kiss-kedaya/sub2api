@@ -164,6 +164,15 @@ func WithSubsiteTenant(ctx context.Context, tenant *SubsiteTenant) context.Conte
 	return context.WithValue(ctx, subsiteTenantContextKey{}, &copyTenant)
 }
 
+// WithoutSubsiteTenant clears any SubsiteTenant from ctx so main-site users
+// or platform flows do not inherit an ambient subsite tenant.
+func WithoutSubsiteTenant(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithValue(ctx, subsiteTenantContextKey{}, (*SubsiteTenant)(nil))
+}
+
 // SubsiteTenantFromContext extracts the resolved SubsiteTenant from ctx, if any.
 func SubsiteTenantFromContext(ctx context.Context) (*SubsiteTenant, bool) {
 	if ctx == nil {

@@ -17,20 +17,31 @@ const (
 
 // EmailTask 邮件发送任务
 type EmailTask struct {
-	Email    string
-	SiteName string
-	TaskType string // "verify_code" or "password_reset"
-	ResetURL string // Only used for password_reset task type
-	Locale   string // Optional Accept-Language locale hint
+	Email     string
+	SiteName  string
+	TaskType  string // "verify_code" or "password_reset"
+	ResetURL  string // Only used for password_reset task type
+	Locale    string // Optional Accept-Language locale hint
+	SubsiteID int64  // Active subsite ID for per-subsite SMTP routing
 }
 
 // EmailQueueService 异步邮件队列服务
 type EmailQueueService struct {
-	emailService *EmailService
-	taskChan     chan EmailTask
-	wg           sync.WaitGroup
-	stopChan     chan struct{}
-	workers      int
+	emailService   *EmailService
+	subsiteService *SubsiteService
+	taskChan       chan EmailTask
+	wg             sync.WaitGroup
+	stopChan       chan struct{}
+	workers        int
+}
+
+// SetSubsiteService attaches SubsiteService so queued emails restore active
+// subsite tenant context before resolving SMTP configuration.
+func (s *EmailQueueService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
 }
 
 // NewEmailQueueService 创建邮件队列服务
@@ -80,6 +91,11 @@ func (s *EmailQueueService) worker(id int) {
 func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if task.SubsiteID > 0 && s.subsiteService != nil {
+		if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, task.SubsiteID); ok && tenant != nil {
+			ctx = WithSubsiteTenant(ctx, tenant)
+		}
+	}
 
 	switch task.TaskType {
 	case TaskTypeVerifyCode:
@@ -101,11 +117,17 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 
 // EnqueueVerifyCode 将验证码发送任务加入队列
 func (s *EmailQueueService) EnqueueVerifyCode(email, siteName string, locale ...string) error {
+	return s.EnqueueVerifyCodeWithSubsite(0, email, siteName, locale...)
+}
+
+// EnqueueVerifyCodeWithSubsite 将验证码发送任务加入队列并携带分站上下文 ID
+func (s *EmailQueueService) EnqueueVerifyCodeWithSubsite(subsiteID int64, email, siteName string, locale ...string) error {
 	task := EmailTask{
-		Email:    email,
-		SiteName: siteName,
-		TaskType: TaskTypeVerifyCode,
-		Locale:   firstEmailLocale(locale),
+		Email:     email,
+		SiteName:  siteName,
+		TaskType:  TaskTypeVerifyCode,
+		Locale:    firstEmailLocale(locale),
+		SubsiteID: subsiteID,
 	}
 
 	select {
@@ -119,12 +141,18 @@ func (s *EmailQueueService) EnqueueVerifyCode(email, siteName string, locale ...
 
 // EnqueuePasswordReset 将密码重置邮件任务加入队列
 func (s *EmailQueueService) EnqueuePasswordReset(email, siteName, resetURL string, locale ...string) error {
+	return s.EnqueuePasswordResetWithSubsite(0, email, siteName, resetURL, locale...)
+}
+
+// EnqueuePasswordResetWithSubsite 将密码重置邮件任务加入队列并携带分站上下文 ID
+func (s *EmailQueueService) EnqueuePasswordResetWithSubsite(subsiteID int64, email, siteName, resetURL string, locale ...string) error {
 	task := EmailTask{
-		Email:    email,
-		SiteName: siteName,
-		TaskType: TaskTypePasswordReset,
-		ResetURL: resetURL,
-		Locale:   firstEmailLocale(locale),
+		Email:     email,
+		SiteName:  siteName,
+		TaskType:  TaskTypePasswordReset,
+		ResetURL:  resetURL,
+		Locale:    firstEmailLocale(locale),
+		SubsiteID: subsiteID,
 	}
 
 	select {

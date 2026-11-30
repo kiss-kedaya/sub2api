@@ -115,7 +115,33 @@ func (p *PanelRateLimiter) SecretSealWrite() gin.HandlerFunc {
 const (
 	admin2FAResetPerMinute = 3
 	admin2FAResetPerHour   = 20
+	subsiteSMTPTestRPM     = 5
 )
+
+// SubsiteSMTPTest enforces a fixed 5 req/min rate limit per user and per owned
+// subsite on custom SMTP test-send requests.
+func (p *PanelRateLimiter) SubsiteSMTPTest() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if p == nil || p.limiter == nil {
+			c.Next()
+			return
+		}
+		if !p.fixedUserAllow(c, "subsite_smtp_test", subsiteSMTPTestRPM, panelRateLimitWindow, nil) {
+			return
+		}
+		if subsite, ok := GetOwnedSubsiteFromContext(c); ok && subsite != nil && subsite.ID > 0 {
+			key := "panel:subsite_smtp_test:subsite:" + strconv.FormatInt(subsite.ID, 10)
+			result, err := p.limiter.Allow(c.Request.Context(), key, subsiteSMTPTestRPM, panelRateLimitWindow)
+			if err != nil {
+				slog.Warn("panel subsite smtp test rate limit check failed, allowing request", "subsite_id", subsite.ID, "error", err)
+			} else if !result.Allowed {
+				abortPanelRateLimited(c, result.RetryAfter)
+				return
+			}
+		}
+		c.Next()
+	}
+}
 
 // Admin2FAReset 是破玻璃重置他人 2FA 的固定档按管理员限流（每分钟 3 次 + 每小时 20 次，
 // 两档都要过）。与面板限流设置无关：这是安全护栏，始终存在；底层 Redis 出错时 fail-open

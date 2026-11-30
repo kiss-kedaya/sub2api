@@ -443,6 +443,45 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		if tenant.Domain != "" {
 			pub.APIBaseURL = "https://" + tenant.Domain
 		}
+
+		// Subsite captcha isolation: always zero platform captcha keys first so
+		// subsites default to captcha-off and never inherit main-site Turnstile keys.
+		pub.TurnstileEnabled = false
+		pub.TurnstileSiteKey = ""
+		pub.TencentCaptchaEnabled = false
+		pub.TencentCaptchaAppID = ""
+		pub.TencentCaptchaRegion = TencentCaptchaRegionCN
+		pub.AliyunCaptchaEnabled = false
+		pub.AliyunCaptchaSceneID = ""
+		pub.AliyunCaptchaPrefix = ""
+		pub.AliyunCaptchaRegion = AliyunCaptchaRegionCN
+
+		if s.subsiteSecurityReader != nil {
+			if sec, secErr := s.subsiteSecurityReader.GetPublicSecurity(ctx, tenant.ID); secErr == nil && sec != nil && !sec.AdminDisabledCaptcha {
+				switch sec.CaptchaProvider {
+				case SubsiteCaptchaProviderTurnstile:
+					if strings.TrimSpace(sec.TurnstileSiteKey) != "" {
+						pub.TurnstileEnabled = true
+						pub.TurnstileSiteKey = strings.TrimSpace(sec.TurnstileSiteKey)
+					}
+				case SubsiteCaptchaProviderTencent:
+					if strings.TrimSpace(sec.TencentAppID) != "" {
+						pub.TencentCaptchaEnabled = true
+						pub.TencentCaptchaAppID = strings.TrimSpace(sec.TencentAppID)
+						pub.TencentCaptchaRegion = normalizeTencentCaptchaRegion(sec.TencentRegion)
+					}
+				case SubsiteCaptchaProviderAliyun:
+					if strings.TrimSpace(sec.AliyunSceneID) != "" && strings.TrimSpace(sec.AliyunPrefix) != "" {
+						pub.AliyunCaptchaEnabled = true
+						pub.AliyunCaptchaSceneID = strings.TrimSpace(sec.AliyunSceneID)
+						pub.AliyunCaptchaPrefix = strings.TrimSpace(sec.AliyunPrefix)
+						pub.AliyunCaptchaRegion = normalizeAliyunCaptchaRegion(sec.AliyunRegion)
+					}
+				}
+			} else if secErr != nil {
+				slog.Warn("failed to load subsite public security settings", "subsite_id", tenant.ID, "error", secErr)
+			}
+		}
 	}
 
 	return pub, nil

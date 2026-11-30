@@ -18,6 +18,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"363_redeem_codes_subsite_id.sql",
 		"368_batch_image_jobs_subsite_rates.sql",
 		"370_subsite_applications.sql",
+		"371_subsite_security_configs.sql",
 	}
 
 	for _, name := range txFiles {
@@ -207,6 +208,27 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Contains(t, sql, "reviewed_by")
 		require.Contains(t, sql, "reviewed_at")
 		require.Contains(t, sql, "review_note")
+		require.NotContains(t, strings.ToUpper(sql), "ALTER TABLE")
+	})
+
+	t.Run("371_subsite_security_configs", func(t *testing.T) {
+		raw, err := FS.ReadFile("371_subsite_security_configs.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		require.Contains(t, sql, "CREATE TABLE IF NOT EXISTS subsite_security_configs")
+		require.Contains(t, sql, "subsite_id BIGINT PRIMARY KEY REFERENCES subsites(id) ON DELETE CASCADE")
+		require.Contains(t, sql, "captcha_provider VARCHAR(24) NOT NULL DEFAULT 'disabled'")
+		require.Contains(t, sql, "captcha_public_json JSONB NOT NULL DEFAULT '{}'::jsonb")
+		require.Contains(t, sql, "captcha_secrets_enc TEXT NOT NULL DEFAULT ''")
+		require.Contains(t, sql, "oauth_configs_json JSONB NOT NULL DEFAULT '{}'::jsonb")
+		require.Contains(t, sql, "oauth_secrets_enc TEXT NOT NULL DEFAULT ''")
+		require.Contains(t, sql, "smtp_mode VARCHAR(24) NOT NULL DEFAULT 'inherit_platform'")
+		require.Contains(t, sql, "smtp_password_enc TEXT NOT NULL DEFAULT ''")
+		require.Contains(t, sql, "admin_disabled_captcha BOOLEAN NOT NULL DEFAULT FALSE")
+		require.Contains(t, sql, "admin_disabled_oauth BOOLEAN NOT NULL DEFAULT FALSE")
+		require.Contains(t, sql, "admin_disabled_smtp BOOLEAN NOT NULL DEFAULT FALSE")
+		require.Contains(t, sql, "admin_reset_reason VARCHAR(500) NOT NULL DEFAULT ''")
+		require.Contains(t, sql, "admin_updated_by BIGINT NULL REFERENCES users(id) ON DELETE SET NULL")
 		require.NotContains(t, strings.ToUpper(sql), "ALTER TABLE")
 	})
 }

@@ -724,6 +724,10 @@ func (s *SettingService) UpdateAuthSourceDefaultSettings(ctx context.Context, se
 
 // IsTurnstileEnabled 检查是否启用 Turnstile 验证
 func (s *SettingService) IsTurnstileEnabled(ctx context.Context) bool {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		cfg, err := s.GetCaptchaProviderConfig(ctx)
+		return err == nil && cfg.TurnstileEnabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyTurnstileEnabled)
 	if err != nil {
 		return false
@@ -733,6 +737,13 @@ func (s *SettingService) IsTurnstileEnabled(ctx context.Context) bool {
 
 // GetTurnstileSecretKey 获取 Turnstile Secret Key
 func (s *SettingService) GetTurnstileSecretKey(ctx context.Context) string {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		cfg, err := s.GetCaptchaProviderConfig(ctx)
+		if err != nil || !cfg.TurnstileEnabled {
+			return ""
+		}
+		return cfg.TurnstileSecretKey
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyTurnstileSecretKey)
 	if err != nil {
 		return ""
@@ -769,6 +780,12 @@ type CaptchaProviderConfig struct {
 }
 
 func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaProviderConfig, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if s == nil || s.subsiteSecurityReader == nil {
+			return CaptchaProviderConfig{}, nil
+		}
+		return s.subsiteSecurityReader.GetCaptchaConfig(ctx, tenant.ID)
+	}
 	values, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingKeyTurnstileEnabled,
 		SettingKeyTurnstileSecretKey,
@@ -809,6 +826,10 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 }
 
 func (s *SettingService) IsTencentCaptchaEnabled(ctx context.Context) bool {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		cfg, err := s.GetCaptchaProviderConfig(ctx)
+		return err == nil && cfg.Tencent.Enabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyTencentCaptchaEnabled)
 	return err == nil && value == "true"
 }

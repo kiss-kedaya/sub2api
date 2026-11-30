@@ -554,8 +554,12 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 	}
 
 	// 异步发送
+	var subsiteID int64
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		subsiteID = tenant.ID
+	}
 	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", logredact.MaskEmail(email))
-	if err := s.emailQueueService.EnqueueVerifyCode(email, siteName, firstEmailLocale(locale)); err != nil {
+	if err := s.emailQueueService.EnqueueVerifyCodeWithSubsite(subsiteID, email, siteName, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue: %v", err)
 		return nil, fmt.Errorf("enqueue verify code: %w", err)
 	}
@@ -578,7 +582,11 @@ func (s *AuthService) VerifyCaptchaForRegister(ctx context.Context, proof Captch
 }
 
 func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string) error {
-	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
+	isSubsite := false
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		isSubsite = true
+	}
+	required := !isSubsite && s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if s.settingService == nil {
 		if required {
 			return ErrTurnstileNotConfigured
@@ -1798,22 +1806,27 @@ func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 // Returns (siteName, resetURL, shouldProceed)
 // shouldProceed is false when we should silently return success (to prevent enumeration)
 func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, bool) {
+	siteName, resetURL, _, shouldProceed := s.preparePasswordResetWithSubsite(ctx, email, frontendBaseURL)
+	return siteName, resetURL, shouldProceed
+}
+
+func (s *AuthService) preparePasswordResetWithSubsite(ctx context.Context, email, frontendBaseURL string) (string, string, *SubsiteTenant, bool) {
 	// Check if user exists (but don't reveal this to the caller)
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// Security: Log but don't reveal that user doesn't exist
 			logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for non-existent email: %s", logredact.MaskEmail(email))
-			return "", "", false
+			return "", "", nil, false
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email for password reset: %v", err)
-		return "", "", false
+		return "", "", nil, false
 	}
 
 	// Check if user is active
 	if !user.IsActive() {
 		logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for inactive user: %s", email)
-		return "", "", false
+		return "", "", nil, false
 	}
 
 	// Get site name and reset URL base; ONLY resolve the user's own active subsite
@@ -1825,13 +1838,15 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 		siteName = s.settingService.GetSiteName(ctx)
 	}
 	effectiveBaseURL := strings.TrimSuffix(strings.TrimSpace(frontendBaseURL), "/")
+	var subsiteTenant *SubsiteTenant
 	if user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() && s.subsiteService != nil {
 		if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *user.SubsiteID); ok && tenant != nil {
+			subsiteTenant = tenant
 			if dom := strings.TrimSpace(tenant.Domain); dom != "" {
 				effectiveBaseURL = "https://" + dom
-				if name := strings.TrimSpace(tenant.SiteName); name != "" {
-					siteName = name
-				}
+			}
+			if name := strings.TrimSpace(tenant.SiteName); name != "" {
+				siteName = name
 			}
 		}
 	}
@@ -1839,7 +1854,7 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 	// Build reset URL base
 	resetURL := fmt.Sprintf("%s/reset-password", effectiveBaseURL)
 
-	return siteName, resetURL, true
+	return siteName, resetURL, subsiteTenant, true
 }
 
 // RequestPasswordReset 请求密码重置（同步发送）
@@ -1852,12 +1867,19 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email, frontendB
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
+	siteName, resetURL, subsiteTenant, shouldProceed := s.preparePasswordResetWithSubsite(ctx, email, frontendBaseURL)
 	if !shouldProceed {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailService.SendPasswordResetEmail(ctx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	sendCtx := ctx
+	if subsiteTenant != nil {
+		sendCtx = WithSubsiteTenant(ctx, subsiteTenant)
+	} else if _, hasTenant := SubsiteTenantFromContext(ctx); hasTenant {
+		sendCtx = WithoutSubsiteTenant(ctx)
+	}
+
+	if err := s.emailService.SendPasswordResetEmail(sendCtx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to send password reset email to %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}
@@ -1876,12 +1898,17 @@ func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, fron
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
+	siteName, resetURL, subsiteTenant, shouldProceed := s.preparePasswordResetWithSubsite(ctx, email, frontendBaseURL)
 	if !shouldProceed {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailQueueService.EnqueuePasswordReset(email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	var subsiteID int64
+	if subsiteTenant != nil {
+		subsiteID = subsiteTenant.ID
+	}
+
+	if err := s.emailQueueService.EnqueuePasswordResetWithSubsite(subsiteID, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}

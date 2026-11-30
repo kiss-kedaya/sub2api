@@ -44,6 +44,7 @@ type SubsiteConsoleService struct {
 	billingCache    *BillingCacheService
 	authCache       APIKeyAuthCacheInvalidator
 	settingService  *SettingService
+	securityService *SubsiteSecurityService
 }
 
 func NewSubsiteConsoleService(
@@ -77,6 +78,20 @@ func (s *SubsiteConsoleService) SubsiteService() *SubsiteService {
 		return nil
 	}
 	return s.subsiteService
+}
+
+func (s *SubsiteConsoleService) SetSecurityService(svc *SubsiteSecurityService) {
+	if s == nil {
+		return
+	}
+	s.securityService = svc
+}
+
+func (s *SubsiteConsoleService) SecurityService() *SubsiteSecurityService {
+	if s == nil {
+		return nil
+	}
+	return s.securityService
 }
 
 func (s *SubsiteConsoleService) repo() SubsiteRepository {
