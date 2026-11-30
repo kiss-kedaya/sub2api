@@ -673,13 +673,37 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, lookupErr)
 		return
 	}
-	if existingEmailUser != nil && (!entUserMatchesSubsiteContext(regCtx, existingEmailUser) || isWeChatSyntheticEmail(email)) {
-		response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account already belongs to another user or tenant"))
-		return
+	if existingEmailUser != nil {
+		if !entUserMatchesSubsiteContext(regCtx, existingEmailUser) {
+			response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account already belongs to another user or tenant"))
+			return
+		}
+		if isWeChatSyntheticEmail(email) {
+			if strings.EqualFold(strings.TrimSpace(existingEmailUser.Role), service.RoleAdmin) {
+				response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account already belongs to another user or tenant"))
+				return
+			}
+			hasIdentity, idErr := client.AuthIdentity.Query().
+				Where(authidentity.UserIDEQ(existingEmailUser.ID)).
+				Exist(regCtx)
+			if idErr != nil {
+				response.ErrorFrom(c, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect user auth identities").WithCause(idErr))
+				return
+			}
+			if hasIdentity {
+				response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account already belongs to another user or tenant"))
+				return
+			}
+		}
+	}
+	createdNewUser := existingEmailUser == nil
+	loginEmail := email
+	if existingEmailUser != nil {
+		loginEmail = existingEmailUser.Email
 	}
 	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
 		regCtx,
-		email,
+		loginEmail,
 		username,
 		req.InvitationCode,
 		req.AffCode,
@@ -690,6 +714,27 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	rollbackNewUserIfUnbound := func() {
+		if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		if !createdNewUser || user == nil || user.ID <= 0 || h.authService == nil {
+			return
+		}
+		hasIdentity, idErr := client.AuthIdentity.Query().
+			Where(authidentity.UserIDEQ(user.ID)).
+			Exist(c.Request.Context())
+		if idErr != nil || hasIdentity {
+			return
+		}
+		if rollbackErr := h.authService.RollbackOAuthEmailAccountCreation(
+			c.Request.Context(),
+			user.ID,
+			strings.TrimSpace(req.InvitationCode),
+		); rollbackErr != nil {
+			slog.Warn("failed to rollback wechat oauth user creation", "user_id", user.ID, "error", rollbackErr)
+		}
+	}
 	if !serviceUserMatchesSubsiteContext(regCtx, user) {
 		if tokenPair != nil {
 			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
@@ -698,9 +743,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		return
 	}
 	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
-		if tokenPair != nil {
-			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
-		}
+		rollbackNewUserIfUnbound()
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -711,6 +754,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 				errors.Is(err, service.ErrPendingAuthSessionNotFound) {
 				clearPendingCookies()
 			}
+			rollbackNewUserIfUnbound()
 			respondPendingOAuthBindingApplyError(c, err)
 			return
 		}
@@ -726,6 +770,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 			errors.Is(err, service.ErrPendingAuthSessionNotFound) {
 			clearPendingCookies()
 		}
+		rollbackNewUserIfUnbound()
 		respondPendingOAuthBindingApplyError(c, err)
 		return
 	}
