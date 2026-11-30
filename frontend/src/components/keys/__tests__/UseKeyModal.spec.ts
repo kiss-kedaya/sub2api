@@ -1244,11 +1244,11 @@ describe('UseKeyModal no-group warning', () => {
     expect(wrapper.find('[data-test="use-key-assign-group"]').exists()).toBe(false)
   })
 
-  it('uses neutral-400/500 tokens rather than slate-* in highlighted code blocks', () => {
+  it('uses semantic dual-theme tokens rather than slate-* in highlighted code blocks', () => {
     const wrapper = mountModal('gemini')
     const html = wrapper.find('pre code').html()
     expect(html).not.toContain('text-slate-')
-    expect(html).toContain('text-neutral-400')
-    expect(html).toContain('text-neutral-500')
+    expect(html).toContain('text-muted')
+    expect(html).toContain('text-dimmed')
   })
 })

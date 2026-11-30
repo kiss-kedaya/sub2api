@@ -162,7 +162,7 @@ interface NavItem {
   featureFlag?: () => boolean | undefined
 }
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 const route = useRoute()
 const appStore = useAppStore()
@@ -209,45 +209,82 @@ const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
-const flagSubsiteOwner = () => ownsSubsite.value
+const flagSubsiteOwner = () => ownsSubsite.value && !showSubsiteSecondaryEntry.value
 
 // This custom menu is embedded into /purchase and should not appear as a second sidebar entry.
 const RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
 
+interface NavSection {
+  id: string
+  label: string
+  items: NavItem[]
+}
+
 // buildSelfNavItems 构造用户自己的导航项（用户端主菜单和管理员的"我的账户"子菜单共享这组声明）。
 // withDashboard=true 时包含仪表盘（用户端），false 时不含（管理员的个人区已经有独立仪表盘入口）。
 //
-// 条目顺序：密钥 → 用量 → 可用渠道 → 渠道状态 → 支付 → 兑换/资料。
-// 可用渠道紧挨渠道状态之上，让用户"先看自己能用什么、再看对应状态"。
+// 分组结构：工作台 → AI 工具与渠道 → 计费与额度 → 账户与支持；
+// 精简模式或折叠栏下隐藏分组标题，保持导航简洁。
 function buildSelfNavItems(withDashboard: boolean): NavItem[] {
-  const items: NavItem[] = []
-  if (withDashboard) {
-    items.push({ path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' })
+  const sections: NavSection[] = [
+    {
+      id: '#section-workspace',
+      label: t('nav.sectionWorkspace'),
+      items: [
+        ...(withDashboard ? [{ path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' }] : []),
+        { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' },
+        { path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', hideInSimpleMode: true },
+      ],
+    },
+    {
+      id: '#section-tools',
+      label: t('nav.sectionTools'),
+      items: [
+        { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame' },
+        { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
+        { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
+        { path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', featureFlag: flagChannelMonitor },
+      ],
+    },
+    {
+      id: '#section-billing',
+      label: t('nav.sectionBilling'),
+      items: [
+        { path: '/deposit', label: t('nav.cryptoDeposit'), icon: 'i-lucide-wallet', featureFlag: flagCrypto },
+        { path: '/purchase', label: t('nav.buySubscription'), icon: 'i-lucide-circle-dollar-sign', hideInSimpleMode: true, featureFlag: flagPayment },
+        { path: '/orders', label: t('nav.myOrders'), icon: 'i-lucide-receipt-text', hideInSimpleMode: true, featureFlag: flagPayment },
+        { path: '/redeem', label: t('nav.redeem'), icon: 'i-lucide-gift', hideInSimpleMode: true },
+        { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
+      ],
+    },
+    {
+      id: '#section-account',
+      label: t('nav.sectionAccount'),
+      items: [
+        { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
+        { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
+        { path: '/security', label: t('nav.securityRecords'), icon: 'i-lucide-shield-check' },
+        ...customMenuItemsForUser.value.map((item): NavItem => ({
+          path: `/custom/${item.id}`,
+          label: item.label,
+          icon: 'i-lucide-file-text',
+          iconSvg: item.icon_svg,
+        })),
+      ],
+    },
+  ]
+
+  if (authStore.isSimpleMode) {
+    return finalizeNav(sections.flatMap(section => section.items))
   }
-  items.push(
-    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' },
-    { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame' },
-    { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
-    { path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', hideInSimpleMode: true },
-    { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
-    { path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', featureFlag: flagChannelMonitor },
-    { path: '/deposit', label: t('nav.cryptoDeposit'), icon: 'i-lucide-wallet', featureFlag: flagCrypto },
-    { path: '/purchase', label: t('nav.buySubscription'), icon: 'i-lucide-circle-dollar-sign', hideInSimpleMode: true, featureFlag: flagPayment },
-    { path: '/orders', label: t('nav.myOrders'), icon: 'i-lucide-receipt-text', hideInSimpleMode: true, featureFlag: flagPayment },
-    { path: '/redeem', label: t('nav.redeem'), icon: 'i-lucide-gift', hideInSimpleMode: true },
-    { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
-    { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
-    { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
-    { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
-    { path: '/security', label: locale.value === 'zh' ? '安全记录' : 'Security records', icon: 'i-lucide-shield-check' },
-    ...customMenuItemsForUser.value.map((item): NavItem => ({
-      path: `/custom/${item.id}`,
-      label: item.label,
-      icon: 'i-lucide-file-text',
-      iconSvg: item.icon_svg,
-    })),
-  )
-  return items
+
+  return sections.flatMap((section, index) => {
+    const visible = finalizeNav(section.items)
+    if (visible.length === 0) return []
+    if (!withDashboard && index === 0) return visible
+    return [{ path: section.id, label: section.label, section: true }, ...visible]
+  })
 }
 
 // finalizeNav 合并三重过滤：featureFlag 过滤 + simple 模式过滤。
@@ -257,12 +294,12 @@ function finalizeNav(items: NavItem[]): NavItem[] {
 }
 
 // User navigation items (for regular users)
-const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(true)))
+const userNavItems = computed((): NavItem[] => buildSelfNavItems(true))
 
 // Personal navigation items (for admin's "My Account" section, without Dashboard).
 // Admins access 可用渠道 from this section just like regular users — there is no
 // separate admin entry, since the page is purely a user-facing view.
-const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false)))
+const personalNavItems = computed((): NavItem[] => buildSelfNavItems(false))
 
 // Custom menu items filtered by visibility
 const customMenuItemsForUser = computed(() => {
@@ -313,10 +350,10 @@ const adminNavItems = computed((): NavItem[] => {
       featureFlag: flagRiskControl,
       children: [
         { path: '/admin/risk-control', label: t('nav.contentModeration') },
-        { path: '/admin/ip-risk', label: locale.value === 'zh' ? 'IP风控' : 'IP policies' },
-        { path: '/admin/ip-audit', label: locale.value === 'zh' ? 'IP审计' : 'IP audit' },
+        { path: '/admin/ip-risk', label: t('nav.ipRisk') },
+        { path: '/admin/ip-audit', label: t('nav.ipAudit') },
         { path: '/admin/prompt-audit', label: t('nav.promptAudit') },
-        { path: '/admin/security-penalties', label: locale.value === 'zh' ? '分层安全限制' : 'Layered API restrictions' },
+        { path: '/admin/security-penalties', label: t('nav.securityPenalties') },
       ],
     },
     { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: 'i-lucide-ticket', hideInSimpleMode: true },
@@ -440,7 +477,9 @@ function tourAttrs(path: string): Record<string, string> {
 
 /** Maps our nav declarations onto UNavigationMenu items (the declarations stay the source). */
 function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[] {
-  return items.map((item): NavigationMenuItem => {
+  return items
+    .filter(item => !(collapsed && item.section))
+    .map((item): NavigationMenuItem => {
     if (item.section) {
       return { type: 'label', label: item.label, value: item.path, class: 'sidebar-section-label' }
     }

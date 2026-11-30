@@ -28,6 +28,15 @@ const NUXT_UI_SCOPE: Array<{ path: string; components: string[] }> = [
   { path: 'src/components/channels/SupportedModelChip.vue', components: ['<UTooltip'] },
 ]
 
+const BATCH2_SCOPE: Array<{ path: string; components: string[] }> = [
+  { path: 'src/views/user/AffiliateView.vue', components: ['<UButton', '<UInput', '<UBadge', '<UAlert'] },
+  { path: 'src/views/user/UserOrdersView.vue', components: ['<UButton', '<UTextarea', '<UFormField', '<UBadge'] },
+  { path: 'src/views/user/PaymentView.vue', components: ['<UButton'] },
+  { path: 'src/views/user/DepositView.vue', components: ['<UButton', '<UBadge'] },
+  { path: 'src/views/user/AvailableChannelsView.vue', components: ['<UButton', '<UInput', '<UBadge'] },
+  { path: 'src/views/user/BatchImageGuideView.vue', components: ['<UButton', '<UInput', '<UTextarea', '<UCheckbox', '<UBadge'] },
+]
+
 /** 手写 UI 的源码特征：「出现即失败」。 */
 const HANDWRITTEN_UI: Array<{ label: string; pattern: RegExp }> = [
   { label: '手写 <button>', pattern: /<button[\s>]/ },
@@ -72,5 +81,22 @@ describe('Nuxt UI 迁移 batch1 范围守卫', () => {
 
     expect(css).toMatch(/\.dark\s+\[role='switch'\]\s+\[data-slot='thumb'\]\s*\{[^}]*background-color\s*:\s*var\(--ui-bg-inverted\)\s*;?/)
     expect(css).toMatch(/\.dark\s+\[role='switch'\]\[data-state='checked'\]\s+\[data-slot='thumb'\]\s*\{[^}]*background-color\s*:\s*var\(--ui-bg\)\s*;?/)
+  })
+})
+
+describe('Nuxt UI 迁移 batch2 范围守卫', () => {
+  it.each(BATCH2_SCOPE)('$path 已全部换成 Nuxt UI 组件，无手写控件残留', ({ path, components }) => {
+    const source = readFrontendFile(path)
+
+    for (const { label, pattern } of HANDWRITTEN_UI) {
+      expect(source, `${path} 仍残留${label}`).not.toMatch(pattern)
+    }
+    for (const component of components) {
+      expect(source, `${path} 缺少预期的 ${component}>`).toContain(component)
+    }
+  })
+
+  it('batch2 清单覆盖 6 个用户侧核心页面', () => {
+    expect(BATCH2_SCOPE.length).toBeGreaterThanOrEqual(6)
   })
 })

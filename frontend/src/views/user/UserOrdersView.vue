@@ -21,14 +21,28 @@
       <OrderTable :orders="orders" :loading="loading">
         <template #actions="{ row }">
           <div class="flex items-center gap-2">
-            <button v-if="row.status === 'PENDING'" type="button" @click="handleCancel(row.id)" class="signal-order-action signal-order-action--warning">
-              <Icon name="x" size="sm" />
-              <span>{{ t('payment.orders.cancel') }}</span>
-            </button>
-            <button v-if="canRequestRefund(row)" type="button" @click="openRefundDialog(row)" class="signal-order-action">
-              <Icon name="dollar" size="sm" />
-              <span>{{ t('payment.orders.requestRefund') }}</span>
-            </button>
+            <UButton
+              v-if="row.status === 'PENDING'"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              icon="i-lucide-x"
+              class="signal-order-action signal-order-action--warning"
+              @click="handleCancel(row.id)"
+            >
+              {{ t('payment.orders.cancel') }}
+            </UButton>
+            <UButton
+              v-if="canRequestRefund(row)"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              icon="i-lucide-circle-dollar-sign"
+              class="signal-order-action"
+              @click="openRefundDialog(row)"
+            >
+              {{ t('payment.orders.requestRefund') }}
+            </UButton>
           </div>
         </template>
       </OrderTable>
@@ -49,8 +63,8 @@
       <p class="text-sm text-muted">{{ t('payment.confirmCancel') }}</p>
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button type="button" class="btn btn-secondary" @click="cancelTargetId = null">{{ t('common.cancel') }}</button>
-          <button type="button" class="btn btn-danger" :disabled="actionLoading" @click="confirmCancel">{{ actionLoading ? t('common.processing') : t('payment.orders.cancel') }}</button>
+          <UButton color="neutral" variant="outline" @click="cancelTargetId = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="error" :loading="actionLoading" :disabled="actionLoading" @click="confirmCancel">{{ actionLoading ? t('common.processing') : t('payment.orders.cancel') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -68,15 +82,14 @@
             <span class="tabular-nums text-highlighted">${{ refundTarget.amount.toFixed(2) }}</span>
           </div>
         </div>
-        <div>
-          <label class="input-label">{{ t('payment.refundReason') }}</label>
-          <textarea v-model="refundReason" rows="3" class="input mt-1 w-full" :placeholder="t('payment.refundReasonPlaceholder')" />
-        </div>
+        <UFormField :label="t('payment.refundReason')">
+          <UTextarea v-model="refundReason" :rows="3" class="w-full" :placeholder="t('payment.refundReasonPlaceholder')" />
+        </UFormField>
       </div>
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button type="button" class="btn btn-secondary" @click="refundTarget = null">{{ t('common.cancel') }}</button>
-          <button type="button" class="btn btn-primary" :disabled="actionLoading || !refundReason.trim()" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</button>
+          <UButton color="neutral" variant="outline" @click="refundTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton :loading="actionLoading" :disabled="actionLoading || !refundReason.trim()" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -96,7 +109,6 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
-import Icon from '@/components/icons/Icon.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
 
 const { t } = useI18n()

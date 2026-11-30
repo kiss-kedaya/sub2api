@@ -13,34 +13,30 @@
         <template #filters>
           <div class="signal-channel-filterbar flex items-center justify-between gap-3 lg:items-start">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-              <div class="relative w-full sm:w-80">
-                <Icon
-                  name="search"
-                  size="md"
-                  class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-dimmed"
-                />
-                <input
-                  v-model="searchQuery"
-                  type="text"
-                  autocapitalize="none"
-                  enterkeyhint="search"
-                  :placeholder="t('availableChannels.searchPlaceholder')"
-                  class="input pl-10"
-                />
-              </div>
+              <UInput
+                v-model="searchQuery"
+                type="text"
+                icon="i-lucide-search"
+                autocapitalize="none"
+                enterkeyhint="search"
+                :placeholder="t('availableChannels.searchPlaceholder')"
+                class="w-full sm:w-80"
+              />
             </div>
 
             <div class="flex shrink-0 items-center justify-end gap-3">
-              <button
-                type="button"
-                @click="loadChannels"
+              <UButton
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-refresh-cw"
+                square
+                class="min-h-11 min-w-11 justify-center sm:min-h-0 sm:min-w-0"
+                :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
                 :disabled="loading"
-                class="btn btn-secondary min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
                 :title="t('common.refresh', 'Refresh')"
                 :aria-label="t('common.refresh', 'Refresh')"
-              >
-                <Icon name="refresh" size="md" :class="loading ? 'animate-spin motion-reduce:animate-none' : ''" />
-              </button>
+                @click="loadChannels"
+              />
             </div>
           </div>
         </template>
@@ -70,7 +66,6 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
-import Icon from '@/components/icons/Icon.vue'
 import AvailableChannelsTable from '@/components/channels/AvailableChannelsTable.vue'
 import userChannelsAPI, { type UserAvailableChannel } from '@/api/channels'
 import userGroupsAPI from '@/api/groups'

@@ -41,10 +41,10 @@
       <label class="block">{{ t('adminAccessKeys.description') }}<textarea v-model="draft.description" class="input mt-1" maxlength="1000" /></label>
       <label class="block">{{ t('adminAccessKeys.expiration') }}<input v-model="expiration" type="datetime-local" class="input mt-1" /></label>
       <label class="block">{{ t('adminAccessKeys.allowedIps') }}<textarea v-model="ips" class="input mt-1" placeholder="192.0.2.1&#10;2001:db8::/32" /></label>
-      <label class="flex gap-2"><input v-model="draft.enabled" type="checkbox" />{{ t('adminAccessKeys.enabled') }}</label>
+      <USwitch v-model="draft.enabled" :label="t('adminAccessKeys.enabled')" />
       <fieldset v-for="(rule, index) in draft.policy.rules" :key="index" class="space-y-3 rounded-lg border border-default p-3">
         <legend>{{ t('adminAccessKeys.ruleLegend', { index: index + 1 }) }}</legend>
-        <label class="flex gap-2"><input v-model="rule.all_groups" type="checkbox" />{{ t('adminAccessKeys.allGroups') }}</label>
+        <UCheckbox v-model="rule.all_groups" :label="t('adminAccessKeys.allGroups')" />
         <div class="block">
           <label :for="`groups-${index}`" class="block text-sm font-medium">{{ t('adminAccessKeys.groups') }}</label>
           <Select
@@ -61,8 +61,20 @@
             :data-test="`groups-${index}`"
           />
         </div>
-        <label class="flex gap-2"><input v-model="rule.include_ungrouped" type="checkbox" />{{ t('adminAccessKeys.includeUngrouped') }}</label>
-        <div>{{ t('adminAccessKeys.accountTypes') }}<div class="flex flex-wrap gap-4"><label v-for="type in accountTypes" :key="type" class="flex gap-2"><input v-model="rule.account_types" type="checkbox" :value="type" />{{ type }}</label></div></div>
+        <UCheckbox v-model="rule.include_ungrouped" :label="t('adminAccessKeys.includeUngrouped')" />
+        <div>
+          <p class="mb-2 text-sm font-medium">{{ t('adminAccessKeys.accountTypes') }}</p>
+          <div class="flex flex-wrap gap-4">
+            <UCheckbox
+              v-for="type in accountTypes"
+              :key="type"
+              :model-value="hasListItem(rule.account_types, type)"
+              :value="type"
+              :label="type"
+              @update:model-value="setListItem(rule.account_types, type, $event)"
+            />
+          </div>
+        </div>
         <div class="block">
           <label :for="`platforms-${index}`" class="block text-sm font-medium">{{ t('adminAccessKeys.platforms') }}</label>
           <Select
@@ -77,11 +89,38 @@
             :data-test="`platforms-${index}`"
           />
         </div>
-        <div>{{ t('adminAccessKeys.accountOperations') }}<div class="grid gap-2 sm:grid-cols-2"><label v-for="permission in accountPermissions" :key="permission.id" class="flex gap-2"><input v-model="rule.permissions" type="checkbox" :value="permission.id" />{{ permission.label }} <span class="text-xs text-muted">{{ permission.id }}</span></label></div></div>
+        <div>
+          <p class="mb-2 text-sm font-medium">{{ t('adminAccessKeys.accountOperations') }}</p>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <UCheckbox
+              v-for="permission in accountPermissions"
+              :key="permission.id"
+              :model-value="hasListItem(rule.permissions, permission.id)"
+              :value="permission.id"
+              @update:model-value="setListItem(rule.permissions, permission.id, $event)"
+            >
+              <template #label>
+                <span>{{ permission.label }} <span class="text-xs text-muted">{{ permission.id }}</span></span>
+              </template>
+            </UCheckbox>
+          </div>
+        </div>
         <div v-if="groupPermissions.length" class="space-y-2 rounded border border-amber-300 p-3">
           <p>{{ t('adminAccessKeys.groupOperations') }}</p>
           <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.modelAllowlistHint') }}</p>
-          <div class="grid gap-2 sm:grid-cols-2"><label v-for="permission in groupPermissions" :key="permission.id" class="flex gap-2"><input v-model="rule.permissions" type="checkbox" :value="permission.id" />{{ permission.label }} <span class="text-xs text-muted">{{ permission.id }}</span></label></div>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <UCheckbox
+              v-for="permission in groupPermissions"
+              :key="permission.id"
+              :model-value="hasListItem(rule.permissions, permission.id)"
+              :value="permission.id"
+              @update:model-value="setListItem(rule.permissions, permission.id, $event)"
+            >
+              <template #label>
+                <span>{{ permission.label }} <span class="text-xs text-muted">{{ permission.id }}</span></span>
+              </template>
+            </UCheckbox>
+          </div>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" @click="draft.policy.rules.splice(index, 1)">{{ t('adminAccessKeys.removeRule') }}</button>
       </fieldset>
@@ -90,7 +129,17 @@
         <legend>{{ t('adminAccessKeys.globalPermissions') }}</legend>
         <fieldset v-for="category in globalCategories" :key="category.name" class="space-y-2 rounded border border-default p-3">
           <legend class="text-sm font-medium">{{ category.name }}</legend>
-          <label v-for="permission in category.permissions" :key="permission.id" class="flex gap-2"><input v-model="draft.policy.global_permissions" type="checkbox" :value="permission.id" />{{ permission.label }} <span class="text-xs text-muted">{{ permission.id }}</span></label>
+          <UCheckbox
+            v-for="permission in category.permissions"
+            :key="permission.id"
+            :model-value="hasListItem(draft.policy.global_permissions, permission.id)"
+            :value="permission.id"
+            @update:model-value="setListItem(draft.policy.global_permissions, permission.id, $event)"
+          >
+            <template #label>
+              <span>{{ permission.label }} <span class="text-xs text-muted">{{ permission.id }}</span></span>
+            </template>
+          </UCheckbox>
         </fieldset>
       </fieldset>
       <div class="flex gap-2"><button type="button" data-test="save" class="btn btn-primary" :disabled="busy" @click="save">{{ busy ? t('adminAccessKeys.processing') : t('adminAccessKeys.save') }}</button><button type="button" class="btn btn-secondary" :disabled="busy" @click="draft = null">{{ t('adminAccessKeys.cancel') }}</button></div>
@@ -156,6 +205,15 @@ function ruleSummary(rule: AccessRule): string {
   return t('adminAccessKeys.ruleSummary', { groups: groupLabel, types, platforms, count: rule.permissions.length })
 }
 function emptyRule(): AccessRule { return { permissions: [], group_ids: [], all_groups: false, include_ungrouped: false, account_types: [], platforms: [] } }
+function hasListItem(list: string[], id: string): boolean { return list.includes(id) }
+function setListItem(list: string[], id: string, checked: boolean | 'indeterminate') {
+  const index = list.indexOf(id)
+  if (checked === true) {
+    if (index === -1) list.push(id)
+  } else if (index !== -1) {
+    list.splice(index, 1)
+  }
+}
 function report(e: unknown) { if (!isStepUpCancelled(e)) error.value = (e as { message?: string })?.message || t('adminAccessKeys.operationFailed') }
 async function load() {
   loading.value = true

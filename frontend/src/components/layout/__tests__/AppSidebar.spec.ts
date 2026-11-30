@@ -373,6 +373,8 @@ describe('AppSidebar secondary subsite application entry', () => {
     sidebarOwnerState.ownsSubsite = true
     const wrapperOwner = mountSidebar()
     await flushPromises()
+    const mainMenu = wrapperOwner.findAll('[data-testid="nav-menu"]')[0]
+    expect(mainMenu.find('[data-to="/subsite-admin"]').exists()).toBe(false)
     const ownerMenu = wrapperOwner.findAll('[data-testid="nav-menu"]')[1]
     const ownerEntry = ownerMenu.find('[data-label="nav.subsiteAdmin"]')
     expect(ownerEntry.attributes('data-to')).toBe('/subsite-admin')

@@ -16,8 +16,20 @@
       />
 
       <!-- Loading State -->
-      <div v-if="loading && !stats" class="flex items-center justify-center py-12">
-        <LoadingSpinner />
+      <div
+        v-if="loading && !stats"
+        class="flex flex-col gap-4 sm:gap-6"
+        role="status"
+        aria-busy="true"
+        :aria-label="t('common.loading')"
+        data-testid="admin-dashboard-skeleton"
+      >
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div v-for="i in 8" :key="i" class="h-28 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        </div>
+        <div class="h-14 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        <div class="h-72 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        <div class="h-64 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
       </div>
 
       <div v-else-if="dashboardError" class="flex flex-col items-center justify-center gap-4 py-12 text-sm text-muted">
@@ -113,9 +125,7 @@
           :value="userTrendLoading || userTrendError ? '-' : formatTokens(userTrendTotalTokens)"
         >
           <div class="h-64 px-2 pb-2 pt-4 sm:px-4">
-            <div v-if="userTrendLoading" class="flex h-full items-center justify-center">
-              <LoadingSpinner size="md" />
-            </div>
+            <div v-if="userTrendLoading" class="h-full w-full animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default" role="status" :aria-label="t('common.loading')"></div>
             <p v-else-if="userTrendError" role="alert" class="flex h-full items-center justify-center text-sm text-muted">
               {{ t('admin.dashboard.failedToLoad') }}
             </p>
@@ -145,7 +155,6 @@ import type {
   UserSpendingRankingItem
 } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import DashboardToolbar from '@/components/dashboard/DashboardToolbar.vue'

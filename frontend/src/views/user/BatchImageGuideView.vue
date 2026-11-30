@@ -15,7 +15,7 @@
                仅保存在页面内存里，刷新即消失，不落 localStorage。 -->
           <div class="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 sm:flex-row sm:items-center">
             <p class="text-xs text-warning">{{ t('batchImage.keyPanel.hint') }}</p>
-            <input
+            <UInput
               v-model="manualApiKey"
               type="text"
               name="batch-image-api-key"
@@ -27,7 +27,8 @@
               data-1p-ignore="true"
               data-bwignore="true"
               data-form-type="other"
-              class="secret-mask-input input h-10 rounded-xl sm:ml-auto sm:w-96"
+              class="sm:ml-auto sm:w-96"
+              :ui="{ base: 'secret-mask-input h-10 rounded-xl' }"
               :placeholder="t('batchImage.keyPanel.placeholder')"
               :aria-label="t('batchImage.keyPanel.placeholder')"
             />
@@ -70,24 +71,28 @@
               </template>
             </i18n-t>
             <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                class="btn btn-secondary btn-sm"
+              <UButton
+                color="neutral"
+                variant="outline"
+                size="sm"
+                icon="i-lucide-download"
+                :loading="bulkDownloading"
                 :disabled="bulkDownloading || selectedDownloadableRows.length === 0"
                 @click="downloadSelectedJobs"
               >
-                <Icon :name="bulkDownloading ? 'refresh' : 'download'" size="sm" class="mr-1.5" :class="bulkDownloading ? 'animate-spin motion-reduce:animate-none' : ''" />
                 {{ t('batchImage.actions.downloadSelected') }}
-              </button>
-              <button
-                type="button"
-                class="btn btn-secondary btn-sm text-error"
+              </UButton>
+              <UButton
+                color="error"
+                variant="outline"
+                size="sm"
+                icon="i-lucide-trash-2"
+                :loading="bulkDeleting"
                 :disabled="bulkDeleting"
                 @click="deleteSelectedJobs"
               >
-                <Icon :name="bulkDeleting ? 'refresh' : 'trash'" size="sm" class="mr-1.5" :class="bulkDeleting ? 'animate-spin motion-reduce:animate-none' : ''" />
                 {{ t('batchImage.actions.deleteRecords') }}
-              </button>
+              </UButton>
             </div>
           </div>
         </div>
@@ -102,54 +107,60 @@
           row-key="id"
         >
           <template #header-select>
-            <input
-              type="checkbox"
-              class="h-4 w-4 rounded-sm border-accented text-primary focus:ring-primary"
-              :checked="allVisibleSelected"
-              :indeterminate="someVisibleSelected"
-              @change="toggleAllVisible(($event.target as HTMLInputElement).checked)"
-            />
+            <div class="flex justify-center">
+              <UCheckbox
+                :model-value="allVisibleSelected ? true : (someVisibleSelected ? 'indeterminate' : false)"
+                :aria-label="t('common.selectAll')"
+                @update:model-value="toggleAllVisible(Boolean($event))"
+              />
+            </div>
           </template>
 
           <template #cell-select="{ row }">
-            <input
-              type="checkbox"
-              class="h-4 w-4 rounded-sm border-accented text-primary focus:ring-primary"
-              :checked="selectedJobIds.has(row.id)"
-              @change="toggleJobSelection(row.id, ($event.target as HTMLInputElement).checked)"
-              @click.stop
-            />
+            <div class="flex justify-center">
+              <UCheckbox
+                :model-value="selectedJobIds.has(row.id)"
+                :aria-label="row.task_name || defaultTaskName(row.created_at)"
+                @update:model-value="toggleJobSelection(row.id, Boolean($event))"
+                @click.stop
+              />
+            </div>
           </template>
 
           <template #cell-id="{ row }">
 	            <div class="flex w-[220px] items-start gap-1" :class="row.is_child ? 'pl-6' : ''">
-	              <button
+	              <UButton
 	                v-if="row.child_count > 0 && !row.is_child"
-	                type="button"
-	                class="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+	                color="neutral"
+	                variant="ghost"
+	                size="xs"
+	                square
+	                :icon="expandedParentIds.has(row.id) ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+	                class="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
 	                :title="expandedParentIds.has(row.id) ? t('batchImage.list.collapseChildren') : t('batchImage.list.expandChildren', { n: row.child_count }, row.child_count)"
+	                :aria-label="expandedParentIds.has(row.id) ? t('batchImage.list.collapseChildren') : t('batchImage.list.expandChildren', { n: row.child_count }, row.child_count)"
 	                @click.stop="toggleChildRows(row.id)"
-	              >
-	                <Icon :name="expandedParentIds.has(row.id) ? 'chevronDown' : 'chevronRight'" size="xs" />
-	              </button>
+	              />
 	              <span v-else class="w-6 shrink-0" />
-	              <button type="button" class="min-w-0 flex-1 rounded-lg py-1 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(pointer:coarse)]:min-h-11" @click="selectJob(row.id)">
-	                <span
-	                  class="flex min-w-0 items-center gap-2 text-sm font-medium"
-	                  :class="row.task_name ? 'text-highlighted' : 'text-muted'"
-                >
-                  <span class="min-w-0 truncate">{{ row.task_name || defaultTaskName(row.created_at) }}</span>
-                  <span v-if="row.child_count > 0 && !row.is_child" class="shrink-0 rounded-full bg-elevated px-2 py-0.5 text-xs font-normal tabular-nums text-toned">
-                    {{ t('batchImage.list.childCount', { n: row.child_count }, row.child_count) }}
-                  </span>
-                  <span v-if="row.is_child" class="shrink-0 rounded-full bg-warning/10 px-2 py-0.5 text-xs font-normal text-warning">
-                    {{ t('batchImage.list.childBadge') }}
-                  </span>
+	              <UButton color="neutral" variant="ghost" class="min-w-0 flex-1 justify-start rounded-lg px-1 py-1 text-left font-normal [@media(pointer:coarse)]:min-h-11" @click="selectJob(row.id)">
+	                <span class="min-w-0 flex-1 text-left">
+	                  <span
+	                    class="flex min-w-0 items-center gap-2 text-sm font-medium"
+	                    :class="row.task_name ? 'text-highlighted' : 'text-muted'"
+	                  >
+	                    <span class="min-w-0 truncate">{{ row.task_name || defaultTaskName(row.created_at) }}</span>
+	                    <span v-if="row.child_count > 0 && !row.is_child" class="shrink-0 rounded-full bg-elevated px-2 py-0.5 text-xs font-normal tabular-nums text-toned">
+	                      {{ t('batchImage.list.childCount', { n: row.child_count }, row.child_count) }}
+	                    </span>
+	                    <span v-if="row.is_child" class="shrink-0 rounded-full bg-warning/10 px-2 py-0.5 text-xs font-normal text-warning">
+	                      {{ t('batchImage.list.childBadge') }}
+	                    </span>
+	                  </span>
+	                  <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-muted">
+	                    <span>{{ formatDate(row.created_at) }}</span>
+	                  </span>
 	                </span>
-	                <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-muted">
-	                  <span>{{ formatDate(row.created_at) }}</span>
-	                </span>
-	              </button>
+	              </UButton>
 	            </div>
 	          </template>
 
@@ -167,9 +178,9 @@
 
           <template #cell-status="{ row }">
             <div class="flex justify-center">
-              <span :class="statusBadgeClass(displayJob(row))" class="badge">
+              <UBadge :color="statusBadgeColor(displayJob(row))" variant="subtle">
                 {{ statusLabel(displayJob(row)) }}
-              </span>
+              </UBadge>
             </div>
           </template>
 
@@ -196,41 +207,44 @@
 
 	          <template #cell-actions="{ row }">
 	            <div class="flex items-center justify-center gap-1">
-              <button
-                type="button"
-                class="batch-row-action flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-eye"
+                class="batch-row-action rounded-lg p-1.5 text-muted [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                 :title="t('batchImage.actions.viewDetail')"
                 @click="selectJob(row.id)"
               >
-                <Icon name="eye" size="sm" />
                 <span class="text-xs">{{ t('common.view') }}</span>
-              </button>
-              <button
-                type="button"
-                class="batch-row-action flex flex-col items-center gap-0.5 rounded-lg p-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-                :class="canDownload(row) ? 'text-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-success/10 [@media(hover:hover)_and_(pointer:fine)]:hover:text-success' : 'text-dimmed opacity-50'"
+              </UButton>
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :icon="isDownloadingJob(row.id) ? 'i-lucide-refresh-cw' : 'i-lucide-download'"
+                class="batch-row-action rounded-lg p-1.5 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                :class="canDownload(row) ? 'text-muted' : 'text-dimmed opacity-50'"
+                :ui="{ leadingIcon: isDownloadingJob(row.id) ? 'animate-spin motion-reduce:animate-none' : '' }"
                 :disabled="!canDownload(row) || downloading"
                 :title="t('batchImage.actions.downloadZip')"
                 @click="downloadJob(row)"
               >
-                <Icon
-                  :name="isDownloadingJob(row.id) ? 'refresh' : 'download'"
-	                  size="sm"
-	                  :class="isDownloadingJob(row.id) ? 'animate-spin motion-reduce:animate-none' : ''"
-	                />
                 <span class="text-xs">{{ t('batchImage.actions.download') }}</span>
-	              </button>
+              </UButton>
               <div v-if="canRetry(row) || canDeleteRecord(row)">
-                <button
-                  type="button"
-                  class="batch-row-action flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  icon="i-lucide-ellipsis"
+                  class="batch-row-action rounded-lg p-1.5 text-muted [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                   :class="{ 'bg-elevated text-highlighted': openMoreJobId === row.id }"
                   :title="t('batchImage.actions.moreActions')"
                   @click.stop="toggleMoreMenu(row, $event)"
                 >
-                  <Icon name="more" size="sm" />
                   <span class="text-xs">{{ t('common.more') }}</span>
-                </button>
+                </UButton>
               </div>
 	            </div>
 	          </template>
@@ -274,24 +288,28 @@
             </div>
           </div>
           <div class="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm min-h-11 sm:min-h-9"
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="sm"
+              icon="i-lucide-chevron-left"
+              class="min-h-11 sm:min-h-9"
               :disabled="pagination.page <= 1 || loadingJobs"
               @click="handlePageChange(pagination.page - 1)"
             >
-              <Icon name="chevronLeft" size="sm" class="mr-1" />
               {{ t('pagination.previous') }}
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm min-h-11 sm:min-h-9"
+            </UButton>
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="sm"
+              trailing-icon="i-lucide-chevron-right"
+              class="min-h-11 sm:min-h-9"
               :disabled="!pagination.has_more || loadingJobs"
               @click="handlePageChange(pagination.page + 1)"
             >
               {{ t('pagination.next') }}
-              <Icon name="chevronRight" size="sm" class="ml-1" />
-            </button>
+            </UButton>
           </div>
         </div>
       </template>
@@ -307,26 +325,30 @@
       >
         <template v-for="job in batchJobs" :key="job.id">
           <template v-if="job.id === openMoreJobId">
-            <button
+            <UButton
               v-if="canRetry(job)"
-              type="button"
-              class="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-default transition-colors disabled:opacity-60 sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-warning/10 [@media(hover:hover)_and_(pointer:fine)]:hover:text-warning"
+              color="neutral"
+              variant="ghost"
+              icon="i-lucide-refresh-cw"
+              class="min-h-11 w-full justify-start rounded-none px-3 py-2 text-left sm:min-h-0"
+              :loading="retryingBatchId === job.id"
               :disabled="retryingBatchId === job.id"
               @click="retryFailedJob(job)"
             >
-              <Icon name="refresh" size="sm" :class="retryingBatchId === job.id ? 'animate-spin motion-reduce:animate-none' : ''" />
               {{ t('batchImage.actions.retryFailedItems') }}
-            </button>
-            <button
+            </UButton>
+            <UButton
               v-if="canDeleteRecord(job)"
-              type="button"
-              class="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-error transition-colors disabled:opacity-60 sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-error/10"
+              color="error"
+              variant="ghost"
+              icon="i-lucide-trash-2"
+              class="min-h-11 w-full justify-start rounded-none px-3 py-2 text-left sm:min-h-0"
+              :loading="deletingBatchId === job.id"
               :disabled="deletingBatchId === job.id"
               @click="deleteJob(job)"
             >
-              <Icon :name="deletingBatchId === job.id ? 'refresh' : 'trash'" size="sm" :class="deletingBatchId === job.id ? 'animate-spin motion-reduce:animate-none' : ''" />
               {{ t('batchImage.actions.deleteRecords') }}
-            </button>
+            </UButton>
           </template>
         </template>
       </div>
@@ -343,13 +365,15 @@
       >
         <div class="mb-2 flex shrink-0 items-center justify-between gap-3">
           <span class="text-xs font-medium text-muted">{{ t('batchImage.promptPopover.title') }}</span>
-          <button
-            type="button"
-            class="rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/10 [@media(pointer:coarse)]:min-h-11"
+          <UButton
+            color="primary"
+            variant="ghost"
+            size="xs"
+            class="[@media(pointer:coarse)]:min-h-11"
             @click="copyPromptPopover"
           >
             {{ t('common.copy') }}
-          </button>
+          </UButton>
         </div>
         <p class="min-h-0 max-h-48 flex-1 overflow-y-auto whitespace-pre-wrap wrap-anywhere leading-6 selection:bg-primary/20 selection:text-highlighted">
           {{ promptPopover.text }}
@@ -364,9 +388,9 @@
             <div class="min-w-0 text-center">
               <p class="text-xs text-muted">{{ t('common.status') }}</p>
               <div class="mt-1 flex justify-center">
-                <span :class="statusBadgeClass(currentDisplayJob || currentJob)" class="badge whitespace-nowrap">
+                <UBadge :color="statusBadgeColor(currentDisplayJob || currentJob)" variant="subtle" class="whitespace-nowrap">
                   {{ statusLabel(currentDisplayJob || currentJob) }}
-                </span>
+                </UBadge>
               </div>
             </div>
             <div class="min-w-0 text-center">
@@ -392,10 +416,9 @@
 
         <div class="flex flex-wrap items-center justify-between gap-3">
           <h3 class="text-sm font-semibold text-highlighted">{{ t('batchImage.detail.items') }}</h3>
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="refreshing || loadingItems" @click="refreshDetail">
-            <Icon name="refresh" size="sm" class="mr-1.5" :class="refreshing || loadingItems ? 'animate-spin motion-reduce:animate-none' : ''" />
+          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" :loading="refreshing || loadingItems" :disabled="refreshing || loadingItems" @click="refreshDetail">
             {{ t('common.refresh') }}
-          </button>
+          </UButton>
         </div>
 
         <div v-if="items.length" class="overflow-x-auto rounded-lg border border-default bg-default">
@@ -449,16 +472,17 @@
                   </div>
                 </td>
                 <td class="px-3 py-2.5 text-center">
-                  <span :class="itemDisplayStatusBadgeClass(item)" class="badge max-w-full truncate whitespace-nowrap" :title="itemDisplayStatusLabel(item)">
+                  <UBadge :color="itemDisplayStatusBadgeColor(item)" variant="subtle" class="max-w-full truncate whitespace-nowrap" :title="itemDisplayStatusLabel(item)">
                     {{ itemDisplayStatusLabel(item) }}
-                  </span>
+                  </UBadge>
                 </td>
                 <td class="px-3 py-2.5 text-center">
                   <div class="mx-auto h-12 w-12 overflow-hidden rounded-md border border-default bg-muted">
-                    <button
+                    <UButton
                       v-if="itemPreviewUrls[itemPreviewKey(item)] && !previewErrorIds.has(itemPreviewKey(item))"
-                      type="button"
-                      class="block h-full w-full overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      color="neutral"
+                      variant="ghost"
+                      class="block h-full w-full overflow-hidden rounded-none p-0"
                       :title="t('batchImage.detail.previewZoom', { id: item.custom_id })"
                       @click="openImagePreview(item)"
                     >
@@ -468,17 +492,19 @@
                         alt=""
                         @error="handlePreviewError(itemPreviewKey(item))"
                       />
-                    </button>
-                    <button
+                    </UButton>
+                    <UButton
                       v-else-if="canLoadItemPreview(item)"
-                      type="button"
-                      class="flex h-full w-full items-center justify-center text-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-wait disabled:opacity-70 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary"
+                      color="neutral"
+                      variant="ghost"
+                      square
+                      :icon="previewLoadingIds.has(itemPreviewKey(item)) ? 'i-lucide-refresh-cw' : 'i-lucide-eye'"
+                      class="flex h-full w-full items-center justify-center rounded-none text-muted disabled:cursor-wait disabled:opacity-70"
+                      :ui="{ leadingIcon: previewLoadingIds.has(itemPreviewKey(item)) ? 'animate-spin motion-reduce:animate-none' : '' }"
                       :disabled="previewLoadingIds.has(itemPreviewKey(item))"
                       :title="previewErrorIds.has(itemPreviewKey(item)) ? t('batchImage.detail.previewReload') : t('batchImage.detail.previewLoad')"
                       @click="loadItemPreview(item)"
-                    >
-                      <Icon :name="previewLoadingIds.has(itemPreviewKey(item)) ? 'refresh' : 'eye'" size="sm" :class="previewLoadingIds.has(itemPreviewKey(item)) ? 'animate-spin motion-reduce:animate-none' : ''" />
-                    </button>
+                    />
                     <div v-else class="flex h-full w-full items-center justify-center text-dimmed" :title="item.image_count > 0 ? t('batchImage.detail.previewUnavailable') : t('batchImage.detail.noImage')">
                       <Icon name="document" size="sm" />
                     </div>
@@ -510,34 +536,30 @@
 
       <template #footer>
         <div class="flex justify-end gap-3">
-	          <button type="button" class="btn btn-secondary" :disabled="!currentJob || !canCancel(currentJob) || cancelling" @click="cancelSelected">
-	            <Icon v-if="cancelling" name="refresh" size="sm" class="mr-2 animate-spin motion-reduce:animate-none" />
-	            {{ t('batchImage.actions.cancelJob') }}
-	          </button>
-	          <button
-	            v-if="currentJob && currentDisplayJob && canRetry(currentDisplayJob)"
-	            type="button"
-	            class="btn btn-secondary inline-flex min-w-[116px] items-center justify-center"
-	            :disabled="retryingBatchId === currentJob.id"
-	            @click="retrySelected"
-	          >
-	            <Icon name="refresh" size="sm" class="mr-2" :class="currentJob && retryingBatchId === currentJob.id ? 'animate-spin motion-reduce:animate-none' : ''" />
-	            {{ t('batchImage.actions.retryFailedItems') }}
-	          </button>
-	          <button
-            type="button"
-            class="btn btn-primary inline-flex min-w-[112px] items-center justify-center"
+          <UButton color="neutral" variant="outline" :loading="cancelling" :disabled="!currentJob || !canCancel(currentJob) || cancelling" @click="cancelSelected">
+            {{ t('batchImage.actions.cancelJob') }}
+          </UButton>
+          <UButton
+            v-if="currentJob && currentDisplayJob && canRetry(currentDisplayJob)"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-refresh-cw"
+            class="min-w-[116px] justify-center"
+            :loading="retryingBatchId === currentJob.id"
+            :disabled="retryingBatchId === currentJob.id"
+            @click="retrySelected"
+          >
+            {{ t('batchImage.actions.retryFailedItems') }}
+          </UButton>
+          <UButton
+            icon="i-lucide-download"
+            class="min-w-[112px] justify-center"
+            :loading="Boolean(currentJob && isDownloadingJob(currentJob.id))"
             :disabled="!currentJob || !canDownload(currentJob) || downloading"
             @click="downloadSelected"
           >
-            <Icon
-              :name="currentJob && isDownloadingJob(currentJob.id) ? 'refresh' : 'download'"
-              size="sm"
-              class="mr-2"
-              :class="currentJob && isDownloadingJob(currentJob.id) ? 'animate-spin motion-reduce:animate-none' : ''"
-            />
             {{ t('batchImage.actions.downloadZip') }}
-          </button>
+          </UButton>
         </div>
       </template>
     </BaseDialog>
@@ -563,11 +585,11 @@
         <div class="grid gap-4 md:grid-cols-2">
           <div class="md:col-span-2">
             <label class="input-label">{{ t('batchImage.create.taskName') }}</label>
-            <input
+            <UInput
               v-model="form.taskName"
               type="text"
               maxlength="255"
-              class="input"
+              class="w-full"
               :placeholder="t('batchImage.create.taskNamePlaceholder')"
             />
           </div>
@@ -585,7 +607,7 @@
               {{ t('batchImage.create.noKeysHint') }}
             </p>
             <label class="input-label mt-3">{{ t('batchImage.create.pasteKeyLabel') }}</label>
-            <input
+            <UInput
               v-model="manualApiKey"
               type="text"
               name="batch-image-modal-api-key"
@@ -597,7 +619,8 @@
               data-1p-ignore="true"
               data-bwignore="true"
               data-form-type="other"
-              class="secret-mask-input input"
+              class="w-full"
+              :ui="{ base: 'secret-mask-input' }"
               :placeholder="t('batchImage.create.pasteKeyPlaceholder')"
             />
             <p class="input-hint text-warning">{{ t('batchImage.create.pasteKeyHint') }}</p>
@@ -623,7 +646,7 @@
 
           <div>
             <label class="input-label">{{ t('batchImage.create.imageSize') }}</label>
-            <div class="input flex items-center bg-muted text-toned">
+            <div class="flex h-10 w-full items-center rounded-md border border-accented bg-muted px-3 text-sm text-toned">
               1K
             </div>
             <p class="input-hint">{{ t('batchImage.create.imageSizeHint') }}</p>
@@ -642,7 +665,7 @@
 
           <div>
             <label class="input-label">{{ t('batchImage.create.estimatedOutput') }}</label>
-            <div class="input flex items-center tabular-nums bg-muted text-toned">
+            <div class="flex h-10 w-full items-center rounded-md border border-accented bg-muted px-3 text-sm tabular-nums text-toned">
               {{ t('batchImage.create.estimatedOutputValue', { images: estimatedOutputCount, prompts: promptRows.length }) }}
             </div>
           </div>
@@ -654,18 +677,19 @@
             <span class="text-xs tabular-nums text-muted">{{ t('batchImage.create.promptAdded', { count: promptRows.length }) }}</span>
           </div>
           <div class="rounded-lg border border-default p-3">
-            <textarea
+            <UTextarea
               v-model="promptDraft"
-              rows="3"
-              class="h-[76px] w-full resize-y rounded-md border border-accented bg-default px-3 py-2 text-sm leading-5 text-highlighted outline-hidden focus:border-primary focus:ring-2 focus:ring-primary/20"
+              :rows="3"
+              class="w-full"
               :placeholder="t('batchImage.create.promptPlaceholder')"
             />
             <div class="mt-2 grid gap-2 md:grid-cols-[minmax(0,1fr)_112px_132px_112px] md:items-center">
-              <input
+              <UInput
                 v-model="customIdDraft"
                 type="text"
                 maxlength="255"
-                class="input h-10 rounded-xl text-sm"
+                class="w-full"
+                :ui="{ base: 'h-10 rounded-xl text-sm' }"
                 :placeholder="t('batchImage.create.customIdPlaceholder')"
               />
               <Select
@@ -675,13 +699,9 @@
                 :aria-label="t('batchImage.create.outputCountPerPrompt')"
                 @update:model-value="outputCountDraft = Number($event ?? 1)"
               />
-              <label
-                class="btn btn-secondary h-10 cursor-pointer justify-center rounded-xl text-sm"
-                :class="referenceImageDrafts.length >= selectedModelReferenceLimit ? 'pointer-events-none opacity-60' : ''"
-              >
-                <Icon name="upload" size="sm" class="mr-1.5" />
-                {{ t('batchImage.create.referenceImage') }}
-                <input
+              <div>
+                <UInput
+                  ref="referenceFileInput"
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
                   multiple
@@ -689,11 +709,20 @@
                   :disabled="referenceImageDrafts.length >= selectedModelReferenceLimit"
                   @change="handleReferenceImageFiles"
                 />
-              </label>
-              <button type="button" class="btn btn-secondary h-10 justify-center whitespace-nowrap rounded-xl px-4 text-sm" :disabled="!promptDraft.trim()" @click="addPromptRow">
-                <Icon name="plus" size="sm" class="mr-1.5" />
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-upload"
+                  class="h-10 w-full justify-center rounded-xl text-sm"
+                  :disabled="referenceImageDrafts.length >= selectedModelReferenceLimit"
+                  @click="triggerReferenceFilePicker"
+                >
+                  {{ t('batchImage.create.referenceImage') }}
+                </UButton>
+              </div>
+              <UButton color="neutral" variant="outline" icon="i-lucide-plus" class="h-10 justify-center whitespace-nowrap rounded-xl px-4 text-sm" :disabled="!promptDraft.trim()" @click="addPromptRow">
                 {{ t('common.add') }}
-              </button>
+              </UButton>
             </div>
             <div v-if="referenceImageDrafts.length" class="mt-3 flex flex-wrap gap-2">
               <span
@@ -702,14 +731,17 @@
                 class="inline-flex max-w-full items-center gap-1 rounded-md border border-default bg-muted px-2 py-1 text-xs text-default"
               >
                 <span class="max-w-[180px] truncate">{{ ref.name }}</span>
-                <button
-                  type="button"
-                  class="inline-flex items-center justify-center rounded-xs text-dimmed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:text-error [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  square
+                  icon="i-lucide-x"
+                  class="text-dimmed [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                   :title="t('batchImage.create.removeReferenceImage')"
+                  :aria-label="t('batchImage.create.removeReferenceImage')"
                   @click="removeReferenceImageDraft(refIndex)"
-                >
-                  <Icon name="x" size="xs" />
-                </button>
+                />
               </span>
             </div>
             <p class="mt-2 text-xs text-muted">
@@ -730,14 +762,17 @@
               <span v-if="row.reference_images.length" class="shrink-0 text-xs tabular-nums text-muted">
                 {{ t('batchImage.create.referenceCount', { n: row.reference_images.length }, row.reference_images.length) }}
               </span>
-              <button
-                type="button"
-                class="btn-ghost btn-icon min-h-11 min-w-11 shrink-0 text-error focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-9 sm:min-w-9 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-error/10"
+              <UButton
+                color="error"
+                variant="ghost"
+                size="xs"
+                square
+                icon="i-lucide-trash-2"
+                class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-9 sm:min-w-9"
                 :title="t('common.delete')"
+                :aria-label="t('common.delete')"
                 @click="removePromptRow(index)"
-              >
-                <Icon name="trash" size="sm" />
-              </button>
+              />
             </div>
           </div>
           <div v-else class="rounded-lg border border-dashed border-default px-3 py-6 text-center text-sm text-muted">
@@ -755,11 +790,10 @@
 
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button type="button" class="btn btn-secondary" :disabled="submitting" @click="closeCreateModal">{{ t('common.cancel') }}</button>
-	          <button type="button" class="btn btn-primary inline-flex min-w-[120px] justify-center" :disabled="submitting || loadingModels || (parsedItems.length === 0 && !promptDraft.trim()) || !selectedApiKey || !form.model" @click="submitJob">
-            <Icon v-if="submitting" name="refresh" size="sm" class="mr-2 animate-spin motion-reduce:animate-none" />
+          <UButton color="neutral" variant="outline" :disabled="submitting" @click="closeCreateModal">{{ t('common.cancel') }}</UButton>
+	          <UButton class="min-w-[120px] justify-center" :loading="submitting" :disabled="submitting || loadingModels || (parsedItems.length === 0 && !promptDraft.trim()) || !selectedApiKey || !form.model" @click="submitJob">
             {{ submitting ? t('common.submitting') : t('batchImage.actions.submitJob') }}
-          </button>
+          </UButton>
         </div>
       </template>
     </BaseDialog>
@@ -780,20 +814,21 @@
 	            <h3 class="text-sm font-semibold text-highlighted">{{ t('batchImage.guide.skillTitle') }}</h3>
 	            <p class="text-xs text-muted">{{ t('batchImage.guide.skillDesc') }}</p>
 	          </div>
-	        <textarea
-	          :value="agentInstruction"
+	        <UTextarea
+	          :model-value="agentInstruction"
 	          readonly
-	          class="min-h-[420px] w-full resize-y rounded-md border border-accented bg-muted p-4 font-mono text-sm leading-6 text-highlighted outline-hidden focus:border-primary focus:ring-2 focus:ring-primary/20"
+	          :rows="16"
+	          class="w-full font-mono"
+	          :ui="{ base: 'min-h-[420px] bg-muted p-4 text-sm leading-6' }"
 	        />
 	        </section>
 	      </div>
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button type="button" class="btn btn-secondary" @click="showGuideModal = false">{{ t('common.close') }}</button>
-          <button type="button" class="btn btn-primary" @click="copyInstruction">
-            <Icon name="copy" size="sm" class="mr-2" />
+          <UButton color="neutral" variant="outline" @click="showGuideModal = false">{{ t('common.close') }}</UButton>
+          <UButton icon="i-lucide-copy" @click="copyInstruction">
             {{ t('batchImage.actions.copyInstruction') }}
-          </button>
+          </UButton>
         </div>
       </template>
     </BaseDialog>
@@ -1002,6 +1037,7 @@ const openMoreJobId = ref('')
 const moreMenuRef = ref<HTMLElement | null>(null)
 const moreMenuStyle = ref<Record<string, string>>({})
 const promptPopoverRef = ref<HTMLElement | null>(null)
+const referenceFileInput = ref<{ inputRef?: HTMLInputElement | null } | null>(null)
 const promptPopover = reactive({
   visible: false,
   text: '',
@@ -1260,6 +1296,10 @@ function removePromptRow(index: number) {
 
 function removeReferenceImageDraft(index: number) {
   referenceImageDrafts.value = referenceImageDrafts.value.filter((_, currentIndex) => currentIndex !== index)
+}
+
+function triggerReferenceFilePicker() {
+  referenceFileInput.value?.inputRef?.click()
 }
 
 async function handleReferenceImageFiles(event: Event) {
@@ -2491,16 +2531,16 @@ function statusLabel(jobOrStatus: BatchImageStatus | Pick<BatchImageJob, 'status
   return key ? t(`batchImage.status.${key}`) : status
 }
 
-function statusBadgeClass(jobOrStatus: BatchImageStatus | Pick<BatchImageJob, 'status' | 'success_count' | 'fail_count'>) {
+function statusBadgeColor(jobOrStatus: BatchImageStatus | Pick<BatchImageJob, 'status' | 'success_count' | 'fail_count'>): 'primary' | 'success' | 'warning' | 'error' | 'neutral' {
   const status = typeof jobOrStatus === 'string' ? jobOrStatus : jobOrStatus.status
   if (typeof jobOrStatus !== 'string' && status === 'completed' && jobOrStatus.fail_count > 0) {
-    if (jobOrStatus.success_count > 0) return 'badge-warning'
-    return 'badge-danger'
+    if (jobOrStatus.success_count > 0) return 'warning'
+    return 'error'
   }
-  if (status === 'completed') return 'badge-success'
-  if (status === 'failed' || status === 'cancelled') return 'badge-danger'
-  if (status === 'output_deleted') return 'badge-gray'
-  return 'badge-primary'
+  if (status === 'completed') return 'success'
+  if (status === 'failed' || status === 'cancelled') return 'error'
+  if (status === 'output_deleted') return 'neutral'
+  return 'primary'
 }
 
 function itemStatusLabel(status: string) {
@@ -2520,15 +2560,15 @@ function itemDisplayStatusLabel(item: BatchImageDetailItem) {
   return itemStatusLabel(item.status)
 }
 
-function itemStatusBadgeClass(status: string) {
-  if (status === 'succeeded' || status === 'success') return 'badge-success'
-  if (status === 'failed' || status === 'cancelled') return 'badge-danger'
-  return 'badge-primary'
+function itemStatusBadgeColor(status: string): 'primary' | 'success' | 'error' {
+  if (status === 'succeeded' || status === 'success') return 'success'
+  if (status === 'failed' || status === 'cancelled') return 'error'
+  return 'primary'
 }
 
-function itemDisplayStatusBadgeClass(item: BatchImageDetailItem) {
-  if (isRecoveredOriginalFailure(item)) return 'badge-gray'
-  return itemStatusBadgeClass(item.status)
+function itemDisplayStatusBadgeColor(item: BatchImageDetailItem): 'primary' | 'success' | 'error' | 'neutral' {
+  if (isRecoveredOriginalFailure(item)) return 'neutral'
+  return itemStatusBadgeColor(item.status)
 }
 
 function itemResultLabel(item: BatchImageDetailItem) {

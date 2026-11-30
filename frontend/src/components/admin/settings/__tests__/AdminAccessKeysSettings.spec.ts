@@ -56,8 +56,14 @@ describe('管理员受限密钥配置', () => {
     groupSelect.vm.$emit('update:modelValue', [7])
     await flushPromises()
     expect(wrapper.text()).toContain('分组模型白名单会限制分组可调用的模型')
-    await wrapper.get('input[value="groups.models.read"]').setValue(true)
-    await wrapper.get('input[value="groups.models.write"]').setValue(true)
+    const checkPermission = async (id: string) => {
+      const row = wrapper.findAll('[data-slot="root"]').find((node) => node.text().includes(id))
+      if (!row) throw new Error(`Missing checkbox for ${id}`)
+      const checkbox = row.get('button[role="checkbox"]')
+      if (checkbox.attributes('aria-checked') !== 'true') await checkbox.trigger('click')
+    }
+    await checkPermission('groups.models.read')
+    await checkPermission('groups.models.write')
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
     const input = mocks.create.mock.calls[0]![0]

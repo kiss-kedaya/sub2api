@@ -236,9 +236,17 @@ export default {
     channelStatus: '渠道状态',
     riskControl: '风控中心',
     securityAudit: '安全审计',
+    securityRecords: '安全记录',
+    ipRisk: 'IP 风控',
+    ipAudit: 'IP 审计',
+    securityPenalties: '分层安全限制',
     contentModeration: '内容审计',
     promptAudit: '提示词审计',
     auditLogs: '操作日志',
+    sectionWorkspace: '工作台',
+    sectionTools: 'AI 工具',
+    sectionBilling: '计费与额度',
+    sectionAccount: '账户与支持',
   },
 
   // Auth

@@ -58,7 +58,7 @@
       </span>
     </div>
     <!-- Row 3: Subscription expiration (non-free paid accounts only) -->
-    <div v-if="expiresLabel" class="text-[10px] leading-tight text-gray-400 dark:text-gray-500 pl-0.5" :title="subscriptionExpiresAt">
+    <div v-if="expiresLabel" class="pl-0.5 text-[10px] leading-tight text-dimmed" :title="subscriptionExpiresAt">
       {{ expiresLabel }}
     </div>
   </div>
@@ -250,7 +250,7 @@ const planBadgeClass = computed(() => {
     normalizedPlanType.value === 'basic' ||
     normalizedPlanType.value === 'xbasic'
   ) {
-    return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'
+    return 'bg-gray-100 text-highlighted dark:bg-elevated dark:text-toned'
   }
   if (props.platform === 'grok' && normalizedPlanType.value) {
     // Heavy / SuperGrok Heavy → purple

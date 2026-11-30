@@ -2,17 +2,26 @@
   <AppLayout>
     <div class="signal-account-page signal-affiliate space-y-6">
       <UserPageHeader flush :title="t('affiliate.title')" :description="t('affiliate.description')" />
-      <div v-if="loading" class="flex justify-center py-12">
-        <div
-          class="h-8 w-8 animate-spin motion-reduce:animate-none rounded-full border-2 border-primary border-t-transparent"
-        ></div>
+      <div
+        v-if="loading"
+        class="space-y-6"
+        role="status"
+        aria-busy="true"
+        :aria-label="t('common.loading')"
+        data-testid="affiliate-skeleton"
+      >
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div v-for="i in 4" :key="i" class="h-28 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        </div>
+        <div class="h-48 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        <div class="h-56 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
       </div>
 
       <template v-else-if="detail">
         <div class="signal-affiliate-metrics affiliate-metrics grid rounded-lg sm:grid-cols-2 lg:grid-cols-4">
           <div class="surface-card p-5">
             <p class="flex items-center gap-1.5 text-sm text-muted">
-              <Icon name="dollar" size="sm" class="text-primary" />
+              <UIcon name="i-lucide-circle-dollar-sign" class="size-4 text-primary" />
               {{ t('affiliate.stats.rebateRate') }}
             </p>
             <p class="mt-2 text-2xl font-semibold tabular-nums text-primary">
@@ -54,10 +63,16 @@
               </div>
               <div class="mt-auto flex flex-col items-stretch gap-2 rounded-xl border border-default bg-muted px-3 py-2 sm:flex-row sm:items-center">
                 <code class="min-w-0 wrap-anywhere text-sm font-semibold text-highlighted sm:flex-1 sm:truncate">{{ detail.aff_code }}</code>
-                <button class="btn btn-secondary btn-sm min-h-11 w-full sm:min-h-0 sm:w-auto sm:shrink-0" @click="copyCode">
-                  <Icon name="copy" size="sm" />
-                  <span>{{ t('affiliate.copyCode') }}</span>
-                </button>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  icon="i-lucide-copy"
+                  class="min-h-11 w-full justify-center sm:min-h-0 sm:w-auto sm:shrink-0"
+                  @click="copyCode"
+                >
+                  {{ t('affiliate.copyCode') }}
+                </UButton>
               </div>
             </div>
 
@@ -70,10 +85,16 @@
               </div>
               <div class="mt-auto flex flex-col items-stretch gap-2 rounded-xl border border-default bg-muted px-3 py-2 sm:flex-row sm:items-center">
                 <code class="min-w-0 wrap-anywhere text-sm text-default sm:flex-1 sm:truncate">{{ inviteLink }}</code>
-                <button class="btn btn-secondary btn-sm min-h-11 w-full sm:min-h-0 sm:w-auto sm:shrink-0" @click="copyInviteLink">
-                  <Icon name="copy" size="sm" />
-                  <span>{{ t('affiliate.copyLink') }}</span>
-                </button>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  icon="i-lucide-copy"
+                  class="min-h-11 w-full justify-center sm:min-h-0 sm:w-auto sm:shrink-0"
+                  @click="copyInviteLink"
+                >
+                  {{ t('affiliate.copyLink') }}
+                </UButton>
               </div>
             </div>
           </div>
@@ -98,21 +119,33 @@
                 {{ t('affiliate.customCodes.description', { max: customCodeQuota.max }) }}
               </p>
             </div>
-            <span class="badge badge-gray shrink-0 tabular-nums">
+            <UBadge color="neutral" variant="subtle" class="shrink-0 self-start tabular-nums sm:self-auto">
               {{ t('affiliate.customCodes.quota', { used: customCodeQuota.used, max: customCodeQuota.max }) }}
-            </span>
+            </UBadge>
           </div>
 
           <!-- 默认码：只读，锁死不可改 -->
-          <div class="mt-4 flex items-start gap-2 rounded-xl border border-default bg-muted px-3 py-2 sm:items-center">
-            <span class="badge badge-gray shrink-0">{{ t('affiliate.customCodes.defaultBadge') }}</span>
-            <code class="min-w-0 flex-1 wrap-anywhere text-sm font-semibold text-highlighted">{{ detail.aff_code }}</code>
-            <span class="shrink-0 text-xs tabular-nums text-muted">
-              {{ t('affiliate.customCodes.stats', { count: detail.aff_code_invite_count ?? 0, amount: formatCurrency(detail.aff_code_rebate_amount ?? 0) }) }}
-            </span>
-            <button class="btn btn-secondary btn-sm min-h-11 min-w-11 shrink-0 sm:min-h-0 sm:min-w-0" :disabled="copyingId === 'default'" @click="copyAny(detail.aff_code, 'default')">
-              <Icon name="copy" size="sm" />
-            </button>
+          <div class="mt-4 flex flex-wrap items-center gap-x-2 gap-y-2 rounded-xl border border-default bg-muted px-3 py-2 sm:flex-nowrap">
+            <div class="flex min-w-0 flex-1 items-center gap-2">
+              <UBadge color="neutral" variant="subtle" class="shrink-0">{{ t('affiliate.customCodes.defaultBadge') }}</UBadge>
+              <code class="min-w-0 flex-1 wrap-anywhere text-sm font-semibold text-highlighted">{{ detail.aff_code }}</code>
+            </div>
+            <div class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+              <span class="text-xs tabular-nums text-muted">
+                {{ t('affiliate.customCodes.stats', { count: detail.aff_code_invite_count ?? 0, amount: formatCurrency(detail.aff_code_rebate_amount ?? 0) }) }}
+              </span>
+              <UButton
+                color="neutral"
+                variant="outline"
+                size="sm"
+                square
+                icon="i-lucide-copy"
+                class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
+                :disabled="copyingId === 'default'"
+                :aria-label="t('affiliate.customCodes.copy')"
+                @click="copyAny(detail.aff_code, 'default')"
+              />
+            </div>
           </div>
 
           <div v-if="customCodes.length === 0" class="mt-3 rounded-xl border border-dashed border-accented p-5 text-center text-sm text-muted">
@@ -122,44 +155,67 @@
             <li
               v-for="item in customCodes"
               :key="item.code"
-              class="flex items-start gap-2 rounded-xl border border-default px-3 py-2 sm:items-center"
+              class="flex flex-wrap items-center gap-x-2 gap-y-2 rounded-xl border border-default px-3 py-2 sm:flex-nowrap"
             >
-              <span class="badge badge-gray shrink-0">{{ item.created_by_admin ? t('affiliate.customCodes.adminBadge') : t('affiliate.customCodes.customBadge') }}</span>
-              <code class="min-w-0 flex-1 wrap-anywhere text-sm font-semibold text-highlighted">{{ item.code }}</code>
-              <span class="shrink-0 text-xs tabular-nums text-muted">
-                {{ t('affiliate.customCodes.stats', { count: item.invite_count ?? 0, amount: formatCurrency(item.rebate_amount ?? 0) }) }}
-              </span>
-              <span v-if="item.retired" class="badge badge-gray shrink-0">{{ t('affiliate.customCodes.retiredBadge') }}</span>
-              <button class="btn btn-secondary btn-sm min-h-11 min-w-11 shrink-0 sm:min-h-0 sm:min-w-0" :disabled="copyingId === item.code" @click="copyAny(item.code, item.code)">
-                <Icon name="copy" size="sm" />
-              </button>
-              <button
-                v-if="!item.retired"
-                class="btn btn-secondary btn-sm min-h-11 min-w-11 shrink-0 text-error sm:min-h-0 sm:min-w-0"
-                :disabled="deletingId === item.id"
-                @click="removeCode(item)"
-              >
-                <Icon v-if="deletingId === item.id" name="refresh" size="sm" class="animate-spin motion-reduce:animate-none" />
-                <Icon v-else name="trash" size="sm" />
-                <span class="sr-only">{{ t('affiliate.customCodes.remove') }}</span>
-              </button>
+              <div class="flex min-w-0 flex-1 items-center gap-2">
+                <UBadge color="neutral" variant="subtle" class="shrink-0">{{ item.created_by_admin ? t('affiliate.customCodes.adminBadge') : t('affiliate.customCodes.customBadge') }}</UBadge>
+                <code class="min-w-0 flex-1 wrap-anywhere text-sm font-semibold text-highlighted">{{ item.code }}</code>
+              </div>
+              <div class="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:flex-nowrap sm:justify-end">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-xs tabular-nums text-muted">
+                    {{ t('affiliate.customCodes.stats', { count: item.invite_count ?? 0, amount: formatCurrency(item.rebate_amount ?? 0) }) }}
+                  </span>
+                  <UBadge v-if="item.retired" color="neutral" variant="subtle" class="shrink-0">{{ t('affiliate.customCodes.retiredBadge') }}</UBadge>
+                </div>
+                <div class="flex items-center gap-2">
+                  <UButton
+                    color="neutral"
+                    variant="outline"
+                    size="sm"
+                    square
+                    icon="i-lucide-copy"
+                    class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
+                    :disabled="copyingId === item.code"
+                    :aria-label="t('affiliate.customCodes.copy')"
+                    @click="copyAny(item.code, item.code)"
+                  />
+                  <UButton
+                    v-if="!item.retired"
+                    color="error"
+                    variant="outline"
+                    size="sm"
+                    square
+                    icon="i-lucide-trash-2"
+                    class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
+                    :loading="deletingId === item.id"
+                    :disabled="deletingId === item.id"
+                    :aria-label="t('affiliate.customCodes.remove')"
+                    @click="removeCode(item)"
+                  />
+                </div>
+              </div>
             </li>
           </ul>
 
           <div v-if="customCodeQuota.limit > 0" class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <input
+            <UInput
               v-model="newCode"
               type="text"
               maxlength="32"
-              class="input flex-1"
+              class="flex-1"
               :placeholder="t('affiliate.customCodes.addPlaceholder')"
               @keyup.enter="addCode"
             />
-            <button class="btn btn-primary min-h-11 shrink-0 sm:min-h-0" :disabled="adding || !newCode.trim()" @click="addCode">
-              <Icon v-if="adding" name="refresh" size="sm" class="animate-spin motion-reduce:animate-none" />
-              <Icon v-else name="plus" size="sm" />
-              <span>{{ adding ? t('affiliate.customCodes.adding') : t('affiliate.customCodes.addButton') }}</span>
-            </button>
+            <UButton
+              icon="i-lucide-plus"
+              class="min-h-11 shrink-0 justify-center sm:min-h-0"
+              :loading="adding"
+              :disabled="adding || !newCode.trim()"
+              @click="addCode"
+            >
+              {{ adding ? t('affiliate.customCodes.adding') : t('affiliate.customCodes.addButton') }}
+            </UButton>
           </div>
         </section>
 
@@ -169,15 +225,15 @@
               <h2 class="text-base font-semibold text-highlighted">{{ t('affiliate.transfer.title') }}</h2>
               <p class="mt-1 text-sm text-muted">{{ t('affiliate.transfer.description') }}</p>
             </div>
-            <button
-              class="btn btn-primary min-h-11 sm:min-h-0"
+            <UButton
+              icon="i-lucide-circle-dollar-sign"
+              class="min-h-11 shrink-0 justify-center sm:min-h-0"
+              :loading="transferring"
               :disabled="transferring || detail.aff_quota <= 0"
               @click="transferQuota"
             >
-              <Icon v-if="transferring" name="refresh" size="sm" class="animate-spin motion-reduce:animate-none" />
-              <Icon v-else name="dollar" size="sm" />
-              <span>{{ transferring ? t('affiliate.transfer.transferring') : t('affiliate.transfer.button') }}</span>
-            </button>
+              {{ transferring ? t('affiliate.transfer.transferring') : t('affiliate.transfer.button') }}
+            </UButton>
           </div>
           <p v-if="detail.aff_quota <= 0" class="mt-3 text-sm text-warning">
             {{ t('affiliate.transfer.empty') }}
@@ -189,32 +245,47 @@
           <div v-if="detail.invitees.length === 0" class="mt-4 rounded-xl border border-dashed border-accented p-6 text-center text-sm text-muted">
             {{ t('affiliate.invitees.empty') }}
           </div>
-          <div v-else class="mt-4 overflow-x-auto">
-            <table class="w-full min-w-[560px] text-left text-sm">
-              <thead>
-                <tr class="border-b border-default text-muted">
-                  <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.email') }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.username') }}</th>
-                  <th class="px-3 py-2 font-medium text-right">{{ t('affiliate.invitees.columns.rebate') }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.joinedAt') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="item in detail.invitees"
-                  :key="item.user_id"
-                  class="border-b border-muted last:border-b-0"
-                >
-                  <td class="px-3 py-3 text-highlighted">{{ item.email || '-' }}</td>
-                  <td class="px-3 py-3 text-default">{{ item.username || '-' }}</td>
-                  <td class="px-3 py-3 text-right font-medium tabular-nums text-success">{{ formatCurrency(item.total_rebate) }}</td>
-                  <td class="px-3 py-3 tabular-nums text-default">{{ formatDateTime(item.created_at) || '-' }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div v-else class="mt-4">
+            <DataTable
+              :columns="inviteeColumns"
+              :data="detail.invitees"
+              :sticky-first-column="false"
+              :sticky-actions-column="false"
+              row-key="user_id"
+            >
+              <template #cell-email="{ value }">
+                <span class="text-highlighted">{{ value || '-' }}</span>
+              </template>
+              <template #cell-username="{ value }">
+                <span class="text-default">{{ value || '-' }}</span>
+              </template>
+              <template #cell-total_rebate="{ value }">
+                <span class="font-medium tabular-nums text-success">{{ formatCurrency(value) }}</span>
+              </template>
+              <template #cell-created_at="{ value }">
+                <span class="tabular-nums text-default">{{ formatDateTime(value) || '-' }}</span>
+              </template>
+            </DataTable>
           </div>
         </section>
       </template>
+
+      <UAlert
+        v-else-if="loadError"
+        role="alert"
+        color="error"
+        variant="subtle"
+        orientation="horizontal"
+        icon="i-lucide-circle-alert"
+        :title="t('affiliate.loadFailed')"
+        data-testid="affiliate-error"
+      >
+        <template #actions>
+          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="loadAffiliateDetail()">
+            {{ t('common.refresh') }}
+          </UButton>
+        </template>
+      </UAlert>
     </div>
     <ConfirmDialog
       :show="pendingDelete !== null"
@@ -232,8 +303,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
-import Icon from '@/components/icons/Icon.vue'
+import DataTable from '@/components/common/DataTable.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import type { Column } from '@/components/common/types'
 import userAPI from '@/api/user'
 import type { UserAffiliateCode, UserAffiliateDetail } from '@/types'
 import { useAppStore } from '@/stores/app'
@@ -248,6 +320,7 @@ const authStore = useAuthStore()
 const { copyToClipboard } = useClipboard()
 
 const loading = ref(true)
+const loadError = ref(false)
 const transferring = ref(false)
 const detail = ref<UserAffiliateDetail | null>(null)
 const newCode = ref('')
@@ -255,6 +328,13 @@ const adding = ref(false)
 const deletingId = ref<number | null>(null)
 const copyingId = ref<string | null>(null)
 const pendingDelete = ref<UserAffiliateCode | null>(null)
+
+const inviteeColumns = computed<Column[]>(() => [
+  { key: 'email', label: t('affiliate.invitees.columns.email') },
+  { key: 'username', label: t('affiliate.invitees.columns.username') },
+  { key: 'total_rebate', label: t('affiliate.invitees.columns.rebate') },
+  { key: 'created_at', label: t('affiliate.invitees.columns.joinedAt') },
+])
 
 const customCodes = computed<UserAffiliateCode[]>(() => detail.value?.custom_codes ?? [])
 const customCodeQuota = computed(() => detail.value?.custom_code_quota ?? { max: 9, used: 0, limit: 9 })
@@ -281,9 +361,13 @@ async function loadAffiliateDetail(silent = false): Promise<void> {
   if (!silent) {
     loading.value = true
   }
+  loadError.value = false
   try {
     detail.value = await userAPI.getAffiliateDetail()
   } catch (error) {
+    if (!detail.value) {
+      loadError.value = true
+    }
     appStore.showError(extractApiErrorMessage(error, t('affiliate.loadFailed')))
   } finally {
     if (!silent) {

@@ -1500,7 +1500,31 @@ html[data-theme-switching]::view-transition-new(root) {
   .settings-section-highlight,
   .legal-document-content blockquote,
   .legal-brand,
-  .legal-nav-link {
+  .legal-nav-link,
+  /* Batch 2 / scoped-radius non-pill surfaces */
+  .pay-card,
+  .payment-method-selector__option,
+  .payment-amount-input__option,
+  .payment-status-card,
+  .payment-subscription-plan,
+  .signal-orders-toolbar,
+  .signal-order-action,
+  .payment-order-table,
+  .ticket-icon-button,
+  .ticket-button,
+  .signal-subscription-renew,
+  .signal-unlimited-quota,
+  .signal-subscriptions-empty,
+  .deposit-view__funding,
+  .deposit-view__guide,
+  .deposit-view__chain,
+  .deposit-view__asset,
+  .deposit-view__address,
+  .deposit-view__callout,
+  .deposit-view__hash-row,
+  .channel-signal-card,
+  .channel-signal-card__provider,
+  .channel-signal-card__sample {
     corner-shape: squircle;
   }
 

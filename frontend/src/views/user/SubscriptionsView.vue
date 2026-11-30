@@ -3,11 +3,34 @@
     <div class="signal-subscriptions">
       <UserPageHeader flush :title="t('userSubscriptions.title')" :description="t('userSubscriptions.description')" />
       <!-- Loading State -->
-      <div v-if="loading" class="flex justify-center py-12">
-        <div
-          class="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent motion-reduce:animate-none"
-        ></div>
+      <div
+        v-if="loading"
+        class="signal-subscriptions-grid"
+        role="status"
+        aria-busy="true"
+        :aria-label="t('common.loading')"
+        data-testid="subscriptions-skeleton"
+      >
+        <div v-for="i in 2" :key="i" class="h-56 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
       </div>
+
+      <!-- Error State -->
+      <UAlert
+        v-else-if="loadError"
+        role="alert"
+        color="error"
+        variant="subtle"
+        orientation="horizontal"
+        icon="i-lucide-circle-alert"
+        :title="t('userSubscriptions.failedToLoad')"
+        data-testid="subscriptions-error"
+      >
+        <template #actions>
+          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="loadSubscriptions">
+            {{ t('common.refresh') }}
+          </UButton>
+        </template>
+      </UAlert>
 
       <!-- Empty State -->
       <div v-else-if="subscriptions.length === 0" class="signal-subscriptions-empty rounded-lg">
@@ -286,6 +309,7 @@ const appStore = useAppStore()
 
 const subscriptions = ref<UserSubscription[]>([])
 const loading = ref(true)
+const loadError = ref(false)
 
 function subscriptionHasPeakRate(subscription: UserSubscription): boolean {
   return hasPeakRate(subscription.group)
@@ -298,9 +322,11 @@ function subscriptionPeakRateLabel(subscription: UserSubscription): string {
 async function loadSubscriptions() {
   try {
     loading.value = true
+    loadError.value = false
     subscriptions.value = await subscriptionsAPI.getMySubscriptions()
   } catch (error) {
     console.error('Failed to load subscriptions:', error)
+    loadError.value = true
     appStore.showError(t('userSubscriptions.failedToLoad'))
   } finally {
     loading.value = false
