@@ -160,8 +160,14 @@ describe('GroupsView upstream error redaction setting & filter', () => {
     expect(mocks.update.mock.calls[0][1]).toMatchObject({ redact_upstream_errors: true })
   })
 
-  it('filters group list by redact_upstream_errors from toolbar select', async () => {
+  it('filters group list by redact_upstream_errors from toolbar select and resets pagination', async () => {
+    mocks.list.mockResolvedValue({ items: [group()], total: 60, page: 1, page_size: 20, pages: 3 })
     const wrapper = await render()
+    // Simulate navigating to page 3 before changing the filter
+    ;(wrapper.vm as any).handlePageChange(3)
+    await flushPromises()
+    expect(mocks.list).toHaveBeenLastCalledWith(3, 20, expect.any(Object), expect.any(Object))
+
     const filterSelect = wrapper.get('[data-testid="groups-filter-redact-upstream-errors"]')
 
     await filterSelect.setValue('true')
@@ -187,6 +193,32 @@ describe('GroupsView upstream error redaction setting & filter', () => {
       expect.objectContaining({ redact_upstream_errors: undefined }),
       expect.any(Object)
     )
+  })
+
+  it('reloads filtered list when editing a group removes it from active redact filter', async () => {
+    mocks.list.mockResolvedValue({
+      items: [group({ id: 77, platform: 'openai', redact_upstream_errors: true })],
+      total: 1, page: 1, page_size: 20, pages: 1
+    })
+    mocks.update.mockResolvedValue(group({ id: 77, platform: 'openai', redact_upstream_errors: false }))
+    const wrapper = await render()
+
+    const filterSelect = wrapper.get('[data-testid="groups-filter-redact-upstream-errors"]')
+    await filterSelect.setValue('true')
+    await flushPromises()
+    const callsBeforeEdit = mocks.list.mock.calls.length
+
+    const editBtn = wrapper.get('[data-row="77"]').findAll('button').find(b => b.text() === 'common.edit')!
+    await editBtn.trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="edit-redact-upstream-errors"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('#edit-group-form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.update).toHaveBeenCalledOnce()
+    expect(mocks.list.mock.calls.length).toBeGreaterThan(callsBeforeEdit)
   })
 
   it('defines zh and en i18n keys for redactUpstreamErrors', () => {

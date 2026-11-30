@@ -877,7 +877,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 			}
 			applyAttemptResponseHeaders()
-			if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, bareErrorPayload, failedMessage)); err != nil {
+			if _, err := writePendingString(buildOpenAIResponseFailedSSEForContext(c, responseID, originalModel, bareErrorPayload, failedMessage)); err != nil {
 				handlePendingWriteError(err)
 			} else {
 				stagedSawFailed = true
@@ -2882,19 +2882,31 @@ func extractOpenAISSETerminalEvent(body string) (string, []byte, bool) {
 	return "", nil, false
 }
 
-func extractOpenAISSEErrorMessage(payload []byte) string {
+func extractOpenAISSEErrorMessageRaw(payload []byte) string {
 	if len(payload) == 0 {
 		return ""
 	}
 	for _, path := range []string{"response.error.message", "error.message", "message"} {
 		if msg := strings.TrimSpace(gjson.GetBytes(payload, path).String()); msg != "" {
-			return sanitizeUpstreamErrorMessage(msg)
+			return msg
 		}
 	}
-	return sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(payload)))
+	return strings.TrimSpace(extractUpstreamErrorMessage(payload))
+}
+
+func extractOpenAISSEErrorMessage(payload []byte) string {
+	return sanitizeUpstreamErrorMessage(extractOpenAISSEErrorMessageRaw(payload))
 }
 
 func buildOpenAIResponseFailedSSE(responseID, model string, source []byte, fallbackMessage string) string {
+	return buildOpenAIResponseFailedSSEWithRedaction(responseID, model, source, fallbackMessage, true)
+}
+
+func buildOpenAIResponseFailedSSEForContext(c *gin.Context, responseID, model string, source []byte, fallbackMessage string) string {
+	return buildOpenAIResponseFailedSSEWithRedaction(responseID, model, source, fallbackMessage, ContextShouldRedactUpstreamErrors(c))
+}
+
+func buildOpenAIResponseFailedSSEWithRedaction(responseID, model string, source []byte, fallbackMessage string, redact bool) string {
 
 	if IsUpstreamFinancialError(0, source) || upstreamFinancialMessage(fallbackMessage) {
 		source = nil
@@ -2918,7 +2930,12 @@ func buildOpenAIResponseFailedSSE(responseID, model string, source []byte, fallb
 	if code == "" {
 		code = "upstream_error"
 	}
-	message := extractOpenAISSEErrorMessage(source)
+	var message string
+	if redact {
+		message = extractOpenAISSEErrorMessage(source)
+	} else {
+		message = extractOpenAISSEErrorMessageRaw(source)
+	}
 	if openAIStreamHasUpstream524(source) {
 		message = "Upstream request timed out (524)"
 	}
@@ -2952,7 +2969,10 @@ func buildOpenAIResponseFailedSSE(responseID, model string, source []byte, fallb
 		// All values above are JSON primitives, so this is only a defensive fallback.
 		payload = []byte(`{"type":"response.failed","sequence_number":0,"response":{"status":"failed","output":[],"error":{"code":"upstream_error","message":"Upstream response failed"}}}`)
 	}
-	return "event: response.failed\ndata: " + string(clientprivacy.JSON(payload)) + "\n\n"
+	if redact {
+		payload = clientprivacy.JSON(payload)
+	}
+	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {

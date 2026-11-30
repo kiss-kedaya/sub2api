@@ -1549,11 +1549,14 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
-			// Local build error: don't retry.
+			// Local build error: don't retry, and always sanitize before writing
+			// so malformed or private relay base URLs never leak even when the
+			// group disables upstream-error redaction.
+			safeBuildErr := sanitizeUpstreamErrorMessage(err.Error())
 			if strings.Contains(err.Error(), "missing project_id") {
-				return nil, s.writeGoogleError(c, http.StatusBadRequest, err.Error())
+				return nil, s.writeGoogleError(c, http.StatusBadRequest, safeBuildErr)
 			}
-			return nil, s.writeGoogleError(c, http.StatusBadGateway, err.Error())
+			return nil, s.writeGoogleError(c, http.StatusBadGateway, safeBuildErr)
 		}
 		requestIDHeader = idHeader
 

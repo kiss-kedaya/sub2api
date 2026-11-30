@@ -156,6 +156,9 @@ func (s *OpenAIGatewayService) forwardDeepSeekTools(
 	if contentType == "" {
 		contentType = "application/json"
 	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
+	}
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
 	if resp.StatusCode != http.StatusOK || !deepSeekToolsHasBillableResult(path, respBody) {
 		// 官方仅对 200 且有实际结果的请求计费；错误只在下发时脱敏。

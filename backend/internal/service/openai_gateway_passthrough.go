@@ -2473,7 +2473,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if !writePendingLines() || !terminateOpenEvent() {
 			return
 		}
-		if _, err := io.WriteString(w, buildOpenAIResponseFailedSSE(responseID, originalModel, bareErrorPayload, failedMessage)); err != nil {
+		if _, err := io.WriteString(w, buildOpenAIResponseFailedSSEForContext(c, responseID, originalModel, bareErrorPayload, failedMessage)); err != nil {
 			markClientDisconnected()
 			return
 		}

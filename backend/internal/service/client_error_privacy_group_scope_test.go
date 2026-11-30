@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -87,4 +88,128 @@ func TestAnthropicErrorBoundaryHonorsGroupRedactUpstreamErrorsToggle(t *testing.
 		require.Equal(t, "upstream_error", errType)
 		require.Equal(t, UpstreamUnavailableMessage, msg)
 	})
+}
+
+func TestAPIKeyAuthSnapshotRedactUpstreamErrorsRoundTripAndLegacyFallback(t *testing.T) {
+	roundTrip := func(platform string, enabled bool) *APIKey {
+		t.Helper()
+		groupID := int64(71)
+		apiKey := &APIKey{
+			ID: 91, UserID: 41, GroupID: &groupID, Key: "test-key-redact-roundtrip", Status: StatusActive,
+			User: &User{ID: 41, Status: StatusActive},
+			Group: &Group{
+				ID: groupID, Name: "redact-policy", Platform: platform, Status: StatusActive,
+				Hydrated: true, RedactUpstreamErrors: enabled,
+			},
+		}
+		payload, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: (&APIKeyService{}).snapshotFromAPIKey(context.Background(), apiKey)})
+		require.NoError(t, err)
+		var cached APIKeyAuthCacheEntry
+		require.NoError(t, json.Unmarshal(payload, &cached))
+		materialized, used, err := (&APIKeyService{}).applyAuthCacheEntry("test-key-redact-roundtrip", &cached)
+		require.NoError(t, err)
+		require.True(t, used)
+		require.NotNil(t, materialized.Group)
+		return materialized
+	}
+
+	for _, tc := range []struct {
+		platform string
+		enabled  bool
+	}{
+		{PlatformOpenAI, true},
+		{PlatformOpenAI, false},
+		{PlatformAnthropic, false},
+		{PlatformAnthropic, true},
+		{PlatformGemini, false},
+		{PlatformGemini, true},
+	} {
+		got := roundTrip(tc.platform, tc.enabled)
+		require.Equal(t, tc.enabled, got.Group.RedactUpstreamErrors, "platform=%s enabled=%v", tc.platform, tc.enabled)
+	}
+
+	// Legacy snapshots written by older binaries omit redact_upstream_errors:
+	// OpenAI groups must fall back to true while non-OpenAI groups fall back to false.
+	for _, tc := range []struct {
+		platform string
+		want     bool
+	}{
+		{PlatformOpenAI, true},
+		{PlatformAnthropic, false},
+		{PlatformGemini, false},
+	} {
+		groupID := int64(72)
+		apiKey := &APIKey{
+			ID: 92, UserID: 41, GroupID: &groupID, Key: "test-key-redact-legacy", Status: StatusActive,
+			User: &User{ID: 41, Status: StatusActive},
+			Group: &Group{
+				ID: groupID, Name: "redact-legacy", Platform: tc.platform, Status: StatusActive,
+				Hydrated: true, RedactUpstreamErrors: !tc.want,
+			},
+		}
+		payload, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: (&APIKeyService{}).snapshotFromAPIKey(context.Background(), apiKey)})
+		require.NoError(t, err)
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(payload, &raw))
+		snap, ok := raw["snapshot"].(map[string]any)
+		require.True(t, ok)
+		grp, ok := snap["group"].(map[string]any)
+		require.True(t, ok)
+		delete(grp, "redact_upstream_errors")
+		legacyBytes, err := json.Marshal(raw)
+		require.NoError(t, err)
+
+		var cached APIKeyAuthCacheEntry
+		require.NoError(t, json.Unmarshal(legacyBytes, &cached))
+		materialized, used, err := (&APIKeyService{}).applyAuthCacheEntry("test-key-redact-legacy", &cached)
+		require.NoError(t, err)
+		require.True(t, used)
+		require.Equal(t, tc.want, materialized.Group.RedactUpstreamErrors, "legacy platform=%s", tc.platform)
+	}
+}
+
+func TestImagesCompactAndSynthesizedFailedHonorGroupRedaction(t *testing.T) {
+	newCtx := func(redact bool) (*gin.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		req = req.WithContext(context.WithValue(req.Context(), ctxkey.Group, &Group{
+			ID: 9, Platform: PlatformAnthropic, RedactUpstreamErrors: redact,
+		}))
+		c.Request = req
+		return c, rec
+	}
+
+	const rawMsg = `upstream https://private-relay.example.test/v1 failed`
+	rawBody := []byte(`{"error":{"type":"invalid_request_error","message":"` + rawMsg + `"}}`)
+
+	// 1. OpenAI Images HTTP & stream error writers
+	upErr := openAIImagesUpstreamErrorFromHTTP(http.StatusBadRequest, nil, rawBody)
+	require.NotContains(t, upErr.clientMessage(), "private-relay.example.test")
+
+	cOff, recOff := newCtx(false)
+	require.True(t, writeOpenAIImagesUpstreamErrorResponse(cOff, upErr))
+	require.Contains(t, recOff.Body.String(), "private-relay.example.test")
+	require.Contains(t, string(buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(cOff, upErr)), "private-relay.example.test")
+
+	cOn, recOn := newCtx(true)
+	require.True(t, writeOpenAIImagesUpstreamErrorResponse(cOn, upErr))
+	require.NotContains(t, recOn.Body.String(), "private-relay.example.test")
+	require.NotContains(t, string(buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(cOn, upErr)), "private-relay.example.test")
+
+	// 2. Compact SSE failure path
+	cCompactOff, recCompactOff := newCtx(false)
+	writeOpenAICompactSSEFailure(cCompactOff, http.StatusBadRequest, rawBody)
+	require.Contains(t, recCompactOff.Body.String(), "private-relay.example.test")
+
+	cCompactOn, recCompactOn := newCtx(true)
+	writeOpenAICompactSSEFailure(cCompactOn, http.StatusBadRequest, rawBody)
+	require.NotContains(t, recCompactOn.Body.String(), "private-relay.example.test")
+
+	// 3. Synthesized response.failed SSE frame
+	wireOff := buildOpenAIResponseFailedSSEForContext(cOff, "resp_1", "gpt-5", rawBody, "")
+	require.Contains(t, wireOff, "private-relay.example.test")
+
+	wireOn := buildOpenAIResponseFailedSSEForContext(cOn, "resp_1", "gpt-5", rawBody, "")
+	require.NotContains(t, wireOn, "private-relay.example.test")
 }

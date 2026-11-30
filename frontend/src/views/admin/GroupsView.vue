@@ -82,7 +82,7 @@
               :placeholder="t('admin.groups.redactUpstreamErrors.filterAll')"
               data-testid="groups-filter-redact-upstream-errors"
               class="md:w-40"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
           </div>
           <template #right>
@@ -5582,6 +5582,11 @@ const handlePageChange = (page: number) => {
   loadGroups();
 };
 
+const handleFilterChange = () => {
+  pagination.page = 1;
+  loadGroups();
+};
+
 const handlePageSizeChange = (pageSize: number) => {
   pagination.page_size = pageSize;
   pagination.page = 1;
@@ -6728,9 +6733,35 @@ const restoreGroupsOptimistically = (snapshot: GroupDeleteSnapshot) => {
   applyTotalDelta(ordered.length);
 };
 
+const groupMatchesActiveFilters = (group: AdminGroup): boolean => {
+  if (filters.platform && group.platform !== filters.platform) {
+    return false;
+  }
+  if (filters.status && group.status !== filters.status) {
+    return false;
+  }
+  if (
+    !authStore.isSimpleMode &&
+    filters.is_exclusive &&
+    Boolean(group.is_exclusive) !== (filters.is_exclusive === "true")
+  ) {
+    return false;
+  }
+  if (
+    !authStore.isSimpleMode &&
+    filters.redact_upstream_errors &&
+    Boolean(group.redact_upstream_errors) !==
+      (filters.redact_upstream_errors === "true")
+  ) {
+    return false;
+  }
+  return true;
+};
+
 /**
  * Patch a single row with the object the server returned instead of reloading
- * the whole page. Only fall back to a fetch when the row is no longer visible.
+ * the whole page. Reload when the row is no longer visible or no longer matches
+ * active filters.
  */
 const mergeGroupIntoList = (
   id: number,
@@ -6741,7 +6772,12 @@ const mergeGroupIntoList = (
     void loadGroups();
     return;
   }
-  groups.value[index] = { ...groups.value[index], ...updated };
+  const merged = { ...groups.value[index], ...updated };
+  if (!groupMatchesActiveFilters(merged)) {
+    void loadGroups();
+    return;
+  }
+  groups.value[index] = merged;
 };
 
 const confirmDelete = async () => {

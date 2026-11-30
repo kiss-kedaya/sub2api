@@ -25,6 +25,8 @@ func TestTextKeepsAnthropicParameterPaths(t *testing.T) {
 		"messages.0.content.0.unknownfield: Extra inputs are not permitted",
 		"thinking.unknown: Extra inputs are not permitted",
 		"body.messages.0.content.0.foo: Extra inputs are not permitted",
+		"messages.0.content.0.id: Invalid value",
+		"tools.0.name: Invalid tool name",
 		// Anthropic 新文档域名（platform.claude.com / docs.claude.com）必须原样保留。
 		"See https://platform.claude.com/docs/en/build-with-claude/extended-thinking for details.",
 		"See https://docs.claude.com/en/docs/build-with-claude/extended-thinking for details.",
@@ -87,6 +89,26 @@ func TestTextStillRedactsUpstreamDiagnostics(t *testing.T) {
 			name:   "underscore label with real tld",
 			input:  "lookup my_relay.corp.example: no such host",
 			banned: []string{"my_relay.corp.example"},
+		},
+		{
+			name:   "ccTLD hostname disguised under api root in lookup diagnostic",
+			input:  "dial tcp: lookup messages.relay.it: no such host",
+			banned: []string{"messages.relay.it"},
+		},
+		{
+			name:   "ccTLD hostname disguised under api root without lookup keyword",
+			input:  "upstream messages.relay.nl failed",
+			banned: []string{"messages.relay.nl"},
+		},
+		{
+			name:   "ccTLD after array index not in safe leaf list",
+			input:  "upstream messages.0.it failed",
+			banned: []string{"messages.0.it"},
+		},
+		{
+			name:   "indexed leaf name inside DNS lookup diagnostic still redacted",
+			input:  "dial tcp: lookup messages.0.foo: no such host",
+			banned: []string{"messages.0.foo"},
 		},
 	}
 	for _, tc := range cases {
