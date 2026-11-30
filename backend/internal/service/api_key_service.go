@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
 	"github.com/dgraph-io/ristretto"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -976,7 +977,7 @@ func (s *APIKeyService) instanceHasActiveGroups(ctx context.Context) (bool, erro
 		// 裁剪装配/单测里没有分组仓储时保持旧行为，不在创建入口阻断。
 		return false, nil
 	}
-	groups, err := s.groupRepo.ListActive(ctx)
+	groups, err := listActiveGroupsLite(ctx, s.groupRepo)
 	if err != nil {
 		return false, fmt.Errorf("list active groups: %w", err)
 	}
@@ -989,7 +990,7 @@ func (s *APIKeyService) ListActiveGroups(ctx context.Context) ([]Group, error) {
 	if s == nil || s.groupRepo == nil {
 		return nil, nil
 	}
-	groups, err := s.groupRepo.ListActive(ctx)
+	groups, err := listActiveGroupsLite(ctx, s.groupRepo)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
@@ -1006,8 +1007,22 @@ func (s *APIKeyService) List(ctx context.Context, userID int64, params paginatio
 	if err != nil {
 		return nil, nil, fmt.Errorf("list api keys: %w", err)
 	}
-	s.fillCurrentConcurrency(ctx, keys)
-	s.overlaySubsiteGroupsForUser(ctx, userID, keys)
+	if len(keys) > 0 && s.concurrencyService != nil && s.subsiteService != nil {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			s.fillCurrentConcurrency(ctx, keys)
+		}()
+		go func() {
+			defer wg.Done()
+			s.overlaySubsiteGroupsForUser(ctx, userID, keys)
+		}()
+		wg.Wait()
+	} else {
+		s.fillCurrentConcurrency(ctx, keys)
+		s.overlaySubsiteGroupsForUser(ctx, userID, keys)
+	}
 	return keys, pagination, nil
 }
 
@@ -1676,32 +1691,51 @@ func (s *APIKeyService) IncrementUsage(ctx context.Context, keyID int64) error {
 // - 标准类型分组：公开的（非专属）或用户被明确允许的
 // - 订阅类型分组：用户有有效订阅的
 func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([]Group, error) {
-	// 获取用户信息
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("get user: %w", err)
+	if s == nil || s.userRepo == nil || s.groupRepo == nil || s.userSubRepo == nil {
+		return nil, fmt.Errorf("api key service repositories unavailable")
 	}
-
-	// 获取所有活跃分组
-	allGroups, err := s.groupRepo.ListActive(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list active groups: %w", err)
-	}
-
-	// 获取用户的所有有效订阅
-	activeSubscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("list active subscriptions: %w", err)
+	var (
+		user                *User
+		allGroups           []Group
+		activeSubscriptions []UserSubscription
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		u, err := s.userRepo.GetByID(gctx, userID)
+		if err != nil {
+			return fmt.Errorf("get user: %w", err)
+		}
+		user = u
+		return nil
+	})
+	g.Go(func() error {
+		groups, err := listActiveGroupsLite(gctx, s.groupRepo)
+		if err != nil {
+			return fmt.Errorf("list active groups: %w", err)
+		}
+		allGroups = groups
+		return nil
+	})
+	g.Go(func() error {
+		subs, err := s.userSubRepo.ListActiveByUserID(gctx, userID)
+		if err != nil {
+			return fmt.Errorf("list active subscriptions: %w", err)
+		}
+		activeSubscriptions = subs
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	// 构建订阅分组 ID 集合
-	subscribedGroupIDs := make(map[int64]bool)
+	subscribedGroupIDs := make(map[int64]bool, len(activeSubscriptions))
 	for _, sub := range activeSubscriptions {
 		subscribedGroupIDs[sub.GroupID] = true
 	}
 
 	// 过滤出用户有权限的分组
-	availableGroups := make([]Group, 0)
+	availableGroups := make([]Group, 0, len(allGroups))
 	for _, group := range allGroups {
 		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
 			if !group.IsSubscriptionType() && s.subsiteService != nil && !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, user, &group) {
@@ -1742,17 +1776,36 @@ func (s *APIKeyService) SearchAPIKeys(ctx context.Context, userID int64, keyword
 // 与 GetAvailableGroups 的区别：这里保留普通授权分组的「橱窗」语义，不检查
 // 分组是否活跃；有效订阅也授予对应分组的可见性。返回值恒非 nil。
 func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64) (map[int64]struct{}, bool, error) {
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, false, fmt.Errorf("get user: %w", err)
+	if s == nil || s.userRepo == nil || s.userSubRepo == nil {
+		return nil, false, fmt.Errorf("api key service repositories unavailable")
 	}
-	allowed := make(map[int64]struct{}, len(user.AllowedGroups))
+	var (
+		user          *User
+		subscriptions []UserSubscription
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		u, err := s.userRepo.GetByID(gctx, userID)
+		if err != nil {
+			return fmt.Errorf("get user: %w", err)
+		}
+		user = u
+		return nil
+	})
+	g.Go(func() error {
+		subs, err := s.userSubRepo.ListActiveByUserID(gctx, userID)
+		if err != nil {
+			return fmt.Errorf("list active subscriptions: %w", err)
+		}
+		subscriptions = subs
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, false, err
+	}
+	allowed := make(map[int64]struct{}, len(user.AllowedGroups)+len(subscriptions))
 	for _, id := range user.AllowedGroups {
 		allowed[id] = struct{}{}
-	}
-	subscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return nil, false, fmt.Errorf("list active subscriptions: %w", err)
 	}
 	for _, sub := range subscriptions {
 		allowed[sub.GroupID] = struct{}{}
@@ -1765,7 +1818,7 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
 	if s.subsiteService != nil && s.userRepo != nil && s.groupRepo != nil {
 		if user, err := s.userRepo.GetByID(ctx, userID); err == nil && user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
-			if groups, gErr := s.groupRepo.ListActive(ctx); gErr == nil {
+			if groups, gErr := listActiveGroupsLite(ctx, s.groupRepo); gErr == nil {
 				// Non-nil map means the user belongs to a non-closed subsite: return
 				// strictly the authorized subsite retail rates (even when empty) and
 				// never fall back to platform-side userGroupRateRepo overrides.

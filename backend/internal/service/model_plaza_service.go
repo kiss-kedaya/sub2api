@@ -6,6 +6,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // PlazaOfficialPricing 模型广场展示用的参考价（USD per token），与计费同源：
@@ -122,13 +124,32 @@ func NewModelPlazaService(
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
-	channels, err := s.channelRepo.ListAll(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list channels: %w", err)
+	if s == nil || s.channelRepo == nil || s.groupRepo == nil {
+		return nil, fmt.Errorf("model plaza repositories unavailable")
 	}
-	groups, err := s.groupRepo.ListActive(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list active groups: %w", err)
+	var (
+		channels []Channel
+		groups   []Group
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		res, err := s.channelRepo.ListAll(gctx)
+		if err != nil {
+			return fmt.Errorf("list channels: %w", err)
+		}
+		channels = res
+		return nil
+	})
+	g.Go(func() error {
+		res, err := listActiveGroupsLite(gctx, s.groupRepo)
+		if err != nil {
+			return fmt.Errorf("list active groups: %w", err)
+		}
+		groups = res
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	sort.SliceStable(channels, func(i, j int) bool {

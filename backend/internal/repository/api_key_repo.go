@@ -23,6 +23,7 @@ import (
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
+	"golang.org/x/sync/errgroup"
 )
 
 type apiKeyRepository struct {
@@ -621,10 +622,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	for i := range keys {
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
-	if err := r.attachGroupRoutes(ctx, outKeys); err != nil {
-		return nil, nil, err
-	}
-	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
+	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, nil, err
 	}
 
@@ -644,30 +642,46 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 	for i := range keys {
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
-	if err := r.attachGroupRoutes(ctx, outKeys); err != nil {
-		return nil, err
-	}
-	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
+	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err
 	}
 	return outKeys, nil
 }
 
-func (r *apiKeyRepository) attachLastUsedIPs(ctx context.Context, keys []service.APIKey) error {
+func (r *apiKeyRepository) attachRoutesAndLastUsedIPs(ctx context.Context, keys []service.APIKey) error {
 	if len(keys) == 0 || r.sql == nil {
 		return nil
 	}
-
-	apiKeyIDs := make([]int64, 0, len(keys))
+	ids := make([]int64, len(keys))
 	for i := range keys {
-		apiKeyIDs = append(apiKeyIDs, keys[i].ID)
+		ids[i] = keys[i].ID
 	}
-
-	lastUsedIPs, err := r.latestUsageLogIPs(ctx, apiKeyIDs)
-	if err != nil {
+	var (
+		routes      map[int64][]int64
+		lastUsedIPs map[int64]string
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		res, err := r.ListGroupRoutes(gctx, ids)
+		if err != nil {
+			return err
+		}
+		routes = res
+		return nil
+	})
+	g.Go(func() error {
+		res, err := r.latestUsageLogIPs(gctx, ids)
+		if err != nil {
+			return err
+		}
+		lastUsedIPs = res
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		return err
 	}
 	for i := range keys {
+		keys[i].RouteGroupIDs = routes[keys[i].ID]
 		if ip, ok := lastUsedIPs[keys[i].ID]; ok {
 			keys[i].LastUsedIP = &ip
 		}

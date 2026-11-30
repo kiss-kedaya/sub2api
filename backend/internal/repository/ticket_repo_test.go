@@ -304,9 +304,11 @@ func TestTicketRepositoryReplyRollsBackStatusAndEvent(t *testing.T) {
 func TestTicketRepositoryStatsUsesShanghaiDayAndUTCReset(t *testing.T) {
 	for _, canCreate := range []bool{false, true} {
 		r, mock := ticketSQLMock(t)
-		mock.ExpectQuery(`SELECT COUNT\(\*\),.*m.author_role = 'admin'.*FROM support_tickets t WHERE t.user_id = \$1`).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread"}).AddRow(2, 0, 0, 0, 1, 1, 1))
 		midnight := time.Date(2026, 9, 25, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
-		mock.ExpectQuery(`SELECT NOT EXISTS .*creation_day = \(statement_timestamp\(\) AT TIME ZONE 'Asia/Shanghai'\)::date`).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"can_create", "next"}).AddRow(canCreate, midnight))
+		mock.ExpectQuery(`SELECT COUNT\(\*\),.*t\.last_message_id > t\.user_read_id AND EXISTS .*m.author_role = 'admin'.*creation_day = \(statement_timestamp\(\) AT TIME ZONE 'Asia/Shanghai'\)::date.*FROM support_tickets t WHERE t.user_id = \$1`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread", "can_create", "next"}).
+				AddRow(2, 0, 0, 0, 1, 1, 1, canCreate, midnight))
 		stats, err := r.Stats(context.Background(), ticketSQLActor)
 		require.NoError(t, err)
 		require.Equal(t, canCreate, stats.CanCreate)
@@ -387,10 +389,10 @@ func TestTicketRepositoryUnreadListFilterMatchesActorRole(t *testing.T) {
 			r, mock := ticketSQLMock(t)
 			actor := service.TicketActor{UserID: 7, Admin: admin}
 			scope := `t.user_id = \$1`
-			unread := `EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'admin' AND m.id > t.user_read_id\)`
+			unread := `t\.last_message_id > t\.user_read_id AND EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'admin' AND m.id > t.user_read_id\)`
 			if admin {
 				scope = "TRUE"
-				unread = `EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'user' AND m.id > t.admin_read_id\)`
+				unread = `t\.last_message_id > t\.admin_read_id AND EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'user' AND m.id > t.admin_read_id\)`
 			}
 			count := mock.ExpectQuery(`SELECT COUNT\(\*\).*WHERE ` + scope + ` AND ` + unread)
 			list := mock.ExpectQuery(`SELECT t.id,.*WHERE ` + scope + ` AND ` + unread + `.*ORDER BY t.updated_at DESC, t.id DESC LIMIT .* OFFSET`)

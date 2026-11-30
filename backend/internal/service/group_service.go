@@ -38,6 +38,22 @@ type GroupRepository interface {
 	UpdateSortOrders(ctx context.Context, updates []GroupSortOrderUpdate) error
 }
 
+type activeGroupLiteLister interface {
+	ListActiveLite(ctx context.Context) ([]Group, error)
+}
+
+// listActiveGroupsLite fetches active groups without loading admin-only account
+// counts when the backing repository implements ListActiveLite.
+func listActiveGroupsLite(ctx context.Context, repo GroupRepository) ([]Group, error) {
+	if repo == nil {
+		return nil, nil
+	}
+	if lite, ok := repo.(activeGroupLiteLister); ok {
+		return lite.ListActiveLite(ctx)
+	}
+	return repo.ListActive(ctx)
+}
+
 type GroupDuplicateRepository interface {
 	// FindByDuplicateOperationID performs the read-only recovery lookup used
 	// after an ambiguous idempotency-store failure.

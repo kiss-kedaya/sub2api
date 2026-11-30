@@ -212,6 +212,36 @@ func (r *userSubscriptionRepository) ListActiveByUserID(ctx context.Context, use
 	return userSubscriptionEntitiesToService(subs), nil
 }
 
+// ListActiveGroupIDsByUserIDs batch-loads active subscription group IDs for a
+// slice of users in one lightweight query without joining groups.
+func (r *userSubscriptionRepository) ListActiveGroupIDsByUserIDs(ctx context.Context, userIDs []int64) (map[int64]map[int64]struct{}, error) {
+	out := make(map[int64]map[int64]struct{}, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	client := clientFromContext(ctx, r.client)
+	rows, err := client.UserSubscription.Query().
+		Where(
+			usersubscription.UserIDIn(userIDs...),
+			usersubscription.StatusEQ(service.SubscriptionStatusActive),
+			usersubscription.ExpiresAtGT(time.Now()),
+		).
+		Select(usersubscription.FieldUserID, usersubscription.FieldGroupID).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		set := out[row.UserID]
+		if set == nil {
+			set = make(map[int64]struct{})
+			out[row.UserID] = set
+		}
+		set[row.GroupID] = struct{}{}
+	}
+	return out, nil
+}
+
 func (r *userSubscriptionRepository) ListByGroupID(ctx context.Context, groupID int64, params pagination.PaginationParams) ([]service.UserSubscription, *pagination.PaginationResult, error) {
 	client := clientFromContext(ctx, r.client)
 	q := client.UserSubscription.Query().Where(usersubscription.GroupIDEQ(groupID))

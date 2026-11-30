@@ -730,20 +730,14 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 }
 
 func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
-	groups, err := r.client.Group.Query().
-		Where(group.StatusEQ(service.StatusActive)).
-		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
-		All(ctx)
+	outGroups, err := r.ListActiveLite(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	groupIDs := make([]int64, 0, len(groups))
-	outGroups := make([]service.Group, 0, len(groups))
-	for i := range groups {
-		g := groupEntityToService(groups[i])
-		outGroups = append(outGroups, *g)
-		groupIDs = append(groupIDs, g.ID)
+	groupIDs := make([]int64, len(outGroups))
+	for i := range outGroups {
+		groupIDs[i] = outGroups[i].ID
 	}
 
 	counts, err := r.loadAccountCounts(ctx, groupIDs)
@@ -756,6 +750,25 @@ func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, erro
 		}
 	}
 
+	return outGroups, nil
+}
+
+// ListActiveLite returns active groups without running the account_groups JOIN
+// aggregation. Callers that do not expose AccountCount / ActiveAccountCount
+// avoid scanning account_groups and accounts on every request.
+func (r *groupRepository) ListActiveLite(ctx context.Context) ([]service.Group, error) {
+	groups, err := r.client.Group.Query().
+		Where(group.StatusEQ(service.StatusActive)).
+		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	outGroups := make([]service.Group, 0, len(groups))
+	for i := range groups {
+		outGroups = append(outGroups, *groupEntityToService(groups[i]))
+	}
 	return outGroups, nil
 }
 
