@@ -400,7 +400,7 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsWithMode(ctx co
 	if usedRollup {
 		return nil
 	}
-	return r.fillDashboardUsageStatsFromUsageLogsRawWithMode(ctx, stats, startUTC, endUTC, todayUTC, todayEnd, now, parallel)
+	return r.fillDashboardUsageStatsFromUsageLogsRaw(ctx, stats, startUTC, endUTC, todayUTC, todayEnd, now)
 }
 
 func (r *usageLogRepository) fillDashboardUsageStatsFromHourly(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, todayEnd, hourStart time.Time) (bool, error) {
@@ -627,7 +627,7 @@ func (r *usageLogRepository) addDashboardUsageTailFromUsageLogs(ctx context.Cont
 	return nil
 }
 
-func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsRawWithMode(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, todayEnd, now time.Time, parallel bool) error {
+func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsRaw(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, todayEnd, now time.Time) error {
 	combinedStatsQuery := `
 		WITH scoped AS (
 			SELECT
@@ -684,36 +684,34 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsRawWithMode(ctx
 		totalDurationMs                int64
 		activeUsers, hourlyActiveUsers int64
 	)
-	if err := runWave7Tasks(ctx, parallel,
-		func(taskCtx context.Context) error {
-			return scanSingleRow(
-				taskCtx,
-				r.sql,
-				combinedStatsQuery,
-				[]any{startUTC, endUTC, todayUTC, todayEnd},
-				&raw.TotalRequests,
-				&raw.TotalInputTokens,
-				&raw.TotalOutputTokens,
-				&raw.TotalCacheCreationTokens,
-				&raw.TotalCacheReadTokens,
-				&raw.TotalCost,
-				&raw.TotalActualCost,
-				&raw.TotalAccountCost,
-				&totalDurationMs,
-				&raw.TodayRequests,
-				&raw.TodayInputTokens,
-				&raw.TodayOutputTokens,
-				&raw.TodayCacheCreationTokens,
-				&raw.TodayCacheReadTokens,
-				&raw.TodayCost,
-				&raw.TodayActualCost,
-				&raw.TodayAccountCost,
-			)
-		},
-		func(taskCtx context.Context) error {
-			return scanSingleRow(taskCtx, r.sql, activeUsersQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &activeUsers, &hourlyActiveUsers)
-		},
+	// Keep activeUsersQuery strictly after combinedStatsQuery on this append-only path
+	// so raw fallback can never report TodayRequests > 0 with ActiveUsers == 0.
+	if err := scanSingleRow(
+		ctx,
+		r.sql,
+		combinedStatsQuery,
+		[]any{startUTC, endUTC, todayUTC, todayEnd},
+		&raw.TotalRequests,
+		&raw.TotalInputTokens,
+		&raw.TotalOutputTokens,
+		&raw.TotalCacheCreationTokens,
+		&raw.TotalCacheReadTokens,
+		&raw.TotalCost,
+		&raw.TotalActualCost,
+		&raw.TotalAccountCost,
+		&totalDurationMs,
+		&raw.TodayRequests,
+		&raw.TodayInputTokens,
+		&raw.TodayOutputTokens,
+		&raw.TodayCacheCreationTokens,
+		&raw.TodayCacheReadTokens,
+		&raw.TodayCost,
+		&raw.TodayActualCost,
+		&raw.TodayAccountCost,
 	); err != nil {
+		return err
+	}
+	if err := scanSingleRow(ctx, r.sql, activeUsersQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &activeUsers, &hourlyActiveUsers); err != nil {
 		return err
 	}
 
@@ -749,17 +747,31 @@ func (r *usageLogRepository) getUserDashboardStatsWithMode(ctx context.Context, 
 		activeAPIKeys int64
 		usage         *UserDashboardStats
 	)
-	if err := runWave7Tasks(ctx, parallel,
-		func(taskCtx context.Context) error {
+	var keyCountTask func(context.Context) error
+	if parallel {
+		// On PostgreSQL, read both counts in a single atomic statement so a concurrent
+		// soft-delete cannot observe ActiveAPIKeys > TotalAPIKeys.
+		keyCountTask = func(taskCtx context.Context) error {
 			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				"SELECT COUNT(*), COUNT(*) FILTER (WHERE status = $2) FROM api_keys WHERE user_id = $1 AND deleted_at IS NULL",
+				[]any{userID, service.StatusActive},
+				&totalAPIKeys,
+				&activeAPIKeys,
+			)
+		}
+	} else {
+		keyCountTask = func(taskCtx context.Context) error {
+			if err := scanSingleRow(
 				taskCtx,
 				r.sql,
 				"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND deleted_at IS NULL",
 				[]any{userID},
 				&totalAPIKeys,
-			)
-		},
-		func(taskCtx context.Context) error {
+			); err != nil {
+				return err
+			}
 			return scanSingleRow(
 				taskCtx,
 				r.sql,
@@ -767,7 +779,10 @@ func (r *usageLogRepository) getUserDashboardStatsWithMode(ctx context.Context, 
 				[]any{userID, service.StatusActive},
 				&activeAPIKeys,
 			)
-		},
+		}
+	}
+	if err := runWave7Tasks(ctx, parallel,
+		keyCountTask,
 		func(taskCtx context.Context) error {
 			var err error
 			usage, err = r.userDashboardUsageWithMode(taskCtx, userID, now, today, parallel)
