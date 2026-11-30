@@ -657,3 +657,48 @@ func TestOpenGrokRealtime_PreservesHandshakeHeadersOnDialError(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, dialErr.StatusCode)
 	require.Equal(t, "120", dialErr.Headers.Get("Retry-After"))
 }
+
+func TestAntigravityCompatTransportError_Classifies401SwitchAsCredentialRejected(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &AntigravityGatewayService{}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	switchErr := &AntigravityAccountSwitchError{
+		OriginalAccountID: 42,
+		StatusCode:        http.StatusUnauthorized,
+		ResponseBody:      []byte(`{"error":{"message":"invalid token"}}`),
+	}
+
+	err := svc.handleAntigravityCompatTransportError(context.Background(), c, switchErr)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusUnauthorized, failoverErr.StatusCode)
+	require.Equal(t, GatewayFailureStageAccountAuth, failoverErr.Stage)
+	require.Equal(t, GatewayFailureScopeAccount, failoverErr.Scope)
+	require.Equal(t, AntigravityCredentialRejectedReason, failoverErr.Reason)
+	require.Equal(t, NextAccountRetry, failoverErr.NextAccountAction)
+	require.Equal(t, http.StatusBadGateway, failoverErr.ClientStatusCode)
+	require.Equal(t, AntigravityCredentialRejectedClientMessage, failoverErr.ClientMessage)
+}
+
+func TestDoGrokNativeResponsesJSON_InvalidBaseURLIsLocalSkipFailover(t *testing.T) {
+	svc := &GatewayService{cfg: &config.Config{}, httpUpstream: &liveScriptedUpstream{}}
+	account := &Account{
+		ID:       99,
+		Platform: PlatformGrok,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "test-grok-key",
+			"base_url": "http://127.0.0.1/invalid-private-target",
+		},
+	}
+
+	_, err := svc.DoGrokNativeResponsesJSON(context.Background(), account, []byte(`{"model":"grok-4"}`))
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	require.Equal(t, GatewayFailureReason("grok_search_base_url"), failoverErr.Reason)
+	require.True(t, failoverErr.LocalSkipWithoutUpstream)
+}

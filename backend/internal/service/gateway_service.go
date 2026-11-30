@@ -1442,7 +1442,11 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 	}
 	targetURL, err := buildGrokResponsesURL(account, nil, s.settingService)
 	if err != nil {
-		return nil, err
+		return nil, &UpstreamFailoverError{
+			StatusCode:               http.StatusBadGateway,
+			Reason:                   GatewayFailureReason("grok_search_base_url"),
+			LocalSkipWithoutUpstream: true,
+		}
 	}
 	if json.Valid(body) {
 		if model := strings.TrimSpace(gjson.GetBytes(body, "model").String()); model == "" {

@@ -401,7 +401,16 @@ func antigravityCompatProxyURL(account *Account) string {
 
 func (s *AntigravityGatewayService) handleAntigravityCompatTransportError(ctx context.Context, c *gin.Context, err error) error {
 	if switchErr, ok := IsAntigravityAccountSwitchError(err); ok {
-		return switchErr.toUpstreamFailoverError()
+		failoverErr := switchErr.toUpstreamFailoverError()
+		if failoverErr.StatusCode == http.StatusUnauthorized {
+			failoverErr.Stage = GatewayFailureStageAccountAuth
+			failoverErr.Scope = GatewayFailureScopeAccount
+			failoverErr.Reason = AntigravityCredentialRejectedReason
+			failoverErr.NextAccountAction = NextAccountRetry
+			failoverErr.ClientStatusCode = http.StatusBadGateway
+			failoverErr.ClientMessage = AntigravityCredentialRejectedClientMessage
+		}
+		return failoverErr
 	}
 	if geminiClientGoneCtx(ctx, c) {
 		return s.writeAntigravityCompatError(c, http.StatusBadGateway, "client_disconnected", "Client disconnected before upstream response")
