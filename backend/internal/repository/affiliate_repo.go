@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -936,21 +937,22 @@ LIMIT $2`, inviterID, limit)
 
 func (r *affiliateRepository) ListAffiliateInviteRecords(ctx context.Context, filter service.AffiliateRecordFilter) ([]service.AffiliateInviteRecord, int64, error) {
 	client := clientFromContext(ctx, r.client)
+	if client == nil {
+		return nil, 0, errors.New("affiliate repository is not initialized")
+	}
 	where, args := buildAffiliateRecordWhere(filter, "ua.created_at", []string{
 		"inviter.email", "inviter.username", "invitee.email", "invitee.username",
 		"ua.inviter_id::text", "ua.user_id::text", "inviter_aff.aff_code", "ua.invited_via_code",
 	})
 
-	total, err := queryAffiliateRecordCount(ctx, client, `
+	countSQL := `
 SELECT COUNT(*)
 FROM user_affiliates ua
 JOIN users invitee ON invitee.id = ua.user_id
 JOIN users inviter ON inviter.id = ua.inviter_id
 JOIN user_affiliates inviter_aff ON inviter_aff.user_id = ua.inviter_id
-`+where, args...)
-	if err != nil {
-		return nil, 0, err
-	}
+` + where
+	countArgs := append([]any(nil), args...)
 
 	orderBy := buildAffiliateRecordOrderBy(filter, map[string]string{
 		"inviter":      "inviter.email",
@@ -959,8 +961,8 @@ JOIN user_affiliates inviter_aff ON inviter_aff.user_id = ua.inviter_id
 		"total_rebate": "total_rebate",
 		"created_at":   "ua.created_at",
 	}, "ua.created_at")
-	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
-	rows, err := client.QueryContext(ctx, `
+	listArgs := append(append([]any(nil), args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
+	listSQL := `
 SELECT ua.inviter_id,
        COALESCE(inviter.email, ''),
        COALESCE(inviter.username, ''),
@@ -978,41 +980,80 @@ LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = ua.inviter_id
       AND ual.source_user_id = ua.user_id
       AND ual.action = 'accrue'
-`+where+`
+` + where + `
 GROUP BY ua.inviter_id, inviter.email, inviter.username, ua.user_id, invitee.email, invitee.username, ua.invited_via_code, inviter_aff.aff_code, ua.created_at
-`+orderBy+`
-LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
+` + orderBy + `
+LIMIT $` + fmt.Sprint(len(listArgs)-1) + ` OFFSET $` + fmt.Sprint(len(listArgs))
 
-	items := make([]service.AffiliateInviteRecord, 0)
-	for rows.Next() {
-		var item service.AffiliateInviteRecord
-		if err := rows.Scan(
-			&item.InviterID,
-			&item.InviterEmail,
-			&item.InviterUsername,
-			&item.InviteeID,
-			&item.InviteeEmail,
-			&item.InviteeUsername,
-			&item.AffCode,
-			&item.TotalRebate,
-			&item.CreatedAt,
-		); err != nil {
+	fetchRows := func(qctx context.Context) ([]service.AffiliateInviteRecord, error) {
+		rows, err := client.QueryContext(qctx, listSQL, listArgs...)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+
+		items := make([]service.AffiliateInviteRecord, 0)
+		for rows.Next() {
+			var item service.AffiliateInviteRecord
+			if err := rows.Scan(
+				&item.InviterID,
+				&item.InviterEmail,
+				&item.InviterUsername,
+				&item.InviteeID,
+				&item.InviteeEmail,
+				&item.InviteeUsername,
+				&item.AffCode,
+				&item.TotalRebate,
+				&item.CreatedAt,
+			); err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+
+	var (
+		total int64
+		items []service.AffiliateInviteRecord
+		err   error
+	)
+	if !canParallelizeEntQueryClient(ctx, client) {
+		total, err = queryAffiliateRecordCount(ctx, client, countSQL, countArgs...)
+		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		items, err = fetchRows(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = queryAffiliateRecordCount(gctx, client, countSQL, countArgs...)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			items, listErr = fetchRows(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, 0, err
+		}
 	}
 	return items, total, nil
 }
 
 func (r *affiliateRepository) ListAffiliateRebateRecords(ctx context.Context, filter service.AffiliateRecordFilter) ([]service.AffiliateRebateRecord, int64, error) {
 	client := clientFromContext(ctx, r.client)
+	if client == nil {
+		return nil, 0, errors.New("affiliate repository is not initialized")
+	}
 	where, args := buildAffiliateRecordWhere(filter, "ual.created_at", []string{
 		"inviter.email", "inviter.username", "invitee.email", "invitee.username",
 		"po.id::text", "po.out_trade_no", "po.payment_type", "po.status",
@@ -1028,10 +1069,8 @@ WHERE ual.action = 'accrue'
 		where = strings.Replace(where, "WHERE ", " AND ", 1)
 	}
 
-	total, err := queryAffiliateRecordCount(ctx, client, "SELECT COUNT(*) "+baseJoin+where, args...)
-	if err != nil {
-		return nil, 0, err
-	}
+	countSQL := "SELECT COUNT(*) " + baseJoin + where
+	countArgs := append([]any(nil), args...)
 
 	orderBy := buildAffiliateRecordOrderBy(filter, map[string]string{
 		"order":         "po.id",
@@ -1044,8 +1083,8 @@ WHERE ual.action = 'accrue'
 		"order_status":  "po.status",
 		"created_at":    "ual.created_at",
 	}, "ual.created_at")
-	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
-	rows, err := client.QueryContext(ctx, `
+	listArgs := append(append([]any(nil), args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
+	listSQL := `
 SELECT po.id,
        po.out_trade_no,
        ual.user_id,
@@ -1060,45 +1099,84 @@ SELECT po.id,
        po.payment_type,
        po.status,
        ual.created_at
-`+baseJoin+where+`
-`+orderBy+`
-LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
+` + baseJoin + where + `
+` + orderBy + `
+LIMIT $` + fmt.Sprint(len(listArgs)-1) + ` OFFSET $` + fmt.Sprint(len(listArgs))
 
-	items := make([]service.AffiliateRebateRecord, 0)
-	for rows.Next() {
-		var item service.AffiliateRebateRecord
-		if err := rows.Scan(
-			&item.OrderID,
-			&item.OutTradeNo,
-			&item.InviterID,
-			&item.InviterEmail,
-			&item.InviterUsername,
-			&item.InviteeID,
-			&item.InviteeEmail,
-			&item.InviteeUsername,
-			&item.OrderAmount,
-			&item.PayAmount,
-			&item.RebateAmount,
-			&item.PaymentType,
-			&item.OrderStatus,
-			&item.CreatedAt,
-		); err != nil {
+	fetchRows := func(qctx context.Context) ([]service.AffiliateRebateRecord, error) {
+		rows, err := client.QueryContext(qctx, listSQL, listArgs...)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+
+		items := make([]service.AffiliateRebateRecord, 0)
+		for rows.Next() {
+			var item service.AffiliateRebateRecord
+			if err := rows.Scan(
+				&item.OrderID,
+				&item.OutTradeNo,
+				&item.InviterID,
+				&item.InviterEmail,
+				&item.InviterUsername,
+				&item.InviteeID,
+				&item.InviteeEmail,
+				&item.InviteeUsername,
+				&item.OrderAmount,
+				&item.PayAmount,
+				&item.RebateAmount,
+				&item.PaymentType,
+				&item.OrderStatus,
+				&item.CreatedAt,
+			); err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+
+	var (
+		total int64
+		items []service.AffiliateRebateRecord
+		err   error
+	)
+	if !canParallelizeEntQueryClient(ctx, client) {
+		total, err = queryAffiliateRecordCount(ctx, client, countSQL, countArgs...)
+		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		items, err = fetchRows(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = queryAffiliateRecordCount(gctx, client, countSQL, countArgs...)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			items, listErr = fetchRows(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, 0, err
+		}
 	}
 	return items, total, nil
 }
 
 func (r *affiliateRepository) ListAffiliateTransferRecords(ctx context.Context, filter service.AffiliateRecordFilter) ([]service.AffiliateTransferRecord, int64, error) {
 	client := clientFromContext(ctx, r.client)
+	if client == nil {
+		return nil, 0, errors.New("affiliate repository is not initialized")
+	}
 	where, args := buildAffiliateRecordWhere(filter, "ual.created_at", []string{
 		"u.email", "u.username", "u.id::text",
 	})
@@ -1110,10 +1188,8 @@ WHERE ual.action = 'transfer'`
 		where = strings.Replace(where, "WHERE ", " AND ", 1)
 	}
 
-	total, err := queryAffiliateRecordCount(ctx, client, "SELECT COUNT(*) "+baseJoin+where, args...)
-	if err != nil {
-		return nil, 0, err
-	}
+	countSQL := "SELECT COUNT(*) " + baseJoin + where
+	countArgs := append([]any(nil), args...)
 
 	orderBy := buildAffiliateRecordOrderBy(filter, map[string]string{
 		"user":                  "u.email",
@@ -1124,8 +1200,8 @@ WHERE ual.action = 'transfer'`
 		"history_quota_after":   "ual.aff_history_quota_after",
 		"created_at":            "ual.created_at",
 	}, "ual.created_at")
-	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
-	rows, err := client.QueryContext(ctx, `
+	listArgs := append(append([]any(nil), args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
+	listSQL := `
 SELECT ual.id,
        ual.user_id,
        COALESCE(u.email, ''),
@@ -1136,47 +1212,83 @@ SELECT ual.id,
        ual.aff_frozen_quota_after::double precision,
        ual.aff_history_quota_after::double precision,
        ual.created_at
-`+baseJoin+where+`
-`+orderBy+`
-LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
+` + baseJoin + where + `
+` + orderBy + `
+LIMIT $` + fmt.Sprint(len(listArgs)-1) + ` OFFSET $` + fmt.Sprint(len(listArgs))
 
-	items := make([]service.AffiliateTransferRecord, 0)
-	for rows.Next() {
-		var item service.AffiliateTransferRecord
-		var balanceAfter sql.NullFloat64
-		var availableQuotaAfter sql.NullFloat64
-		var frozenQuotaAfter sql.NullFloat64
-		var historyQuotaAfter sql.NullFloat64
-		if err := rows.Scan(
-			&item.LedgerID,
-			&item.UserID,
-			&item.UserEmail,
-			&item.Username,
-			&item.Amount,
-			&balanceAfter,
-			&availableQuotaAfter,
-			&frozenQuotaAfter,
-			&historyQuotaAfter,
-			&item.CreatedAt,
-		); err != nil {
+	fetchRows := func(qctx context.Context) ([]service.AffiliateTransferRecord, error) {
+		rows, err := client.QueryContext(qctx, listSQL, listArgs...)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+
+		items := make([]service.AffiliateTransferRecord, 0)
+		for rows.Next() {
+			var item service.AffiliateTransferRecord
+			var balanceAfter sql.NullFloat64
+			var availableQuotaAfter sql.NullFloat64
+			var frozenQuotaAfter sql.NullFloat64
+			var historyQuotaAfter sql.NullFloat64
+			if err := rows.Scan(
+				&item.LedgerID,
+				&item.UserID,
+				&item.UserEmail,
+				&item.Username,
+				&item.Amount,
+				&balanceAfter,
+				&availableQuotaAfter,
+				&frozenQuotaAfter,
+				&historyQuotaAfter,
+				&item.CreatedAt,
+			); err != nil {
+				return nil, err
+			}
+			item.BalanceAfter = nullableFloat64Ptr(balanceAfter)
+			item.AvailableQuotaAfter = nullableFloat64Ptr(availableQuotaAfter)
+			item.FrozenQuotaAfter = nullableFloat64Ptr(frozenQuotaAfter)
+			item.HistoryQuotaAfter = nullableFloat64Ptr(historyQuotaAfter)
+			item.SnapshotAvailable = balanceAfter.Valid &&
+				availableQuotaAfter.Valid &&
+				frozenQuotaAfter.Valid &&
+				historyQuotaAfter.Valid
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+
+	var (
+		total int64
+		items []service.AffiliateTransferRecord
+		err   error
+	)
+	if !canParallelizeEntQueryClient(ctx, client) {
+		total, err = queryAffiliateRecordCount(ctx, client, countSQL, countArgs...)
+		if err != nil {
 			return nil, 0, err
 		}
-		item.BalanceAfter = nullableFloat64Ptr(balanceAfter)
-		item.AvailableQuotaAfter = nullableFloat64Ptr(availableQuotaAfter)
-		item.FrozenQuotaAfter = nullableFloat64Ptr(frozenQuotaAfter)
-		item.HistoryQuotaAfter = nullableFloat64Ptr(historyQuotaAfter)
-		item.SnapshotAvailable = balanceAfter.Valid &&
-			availableQuotaAfter.Valid &&
-			frozenQuotaAfter.Valid &&
-			historyQuotaAfter.Valid
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		items, err = fetchRows(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = queryAffiliateRecordCount(gctx, client, countSQL, countArgs...)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			items, listErr = fetchRows(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, 0, err
+		}
 	}
 	return items, total, nil
 }
@@ -1857,21 +1969,25 @@ func (r *affiliateRepository) ListUsersWithCustomSettings(ctx context.Context, f
 		pageSize = 20
 	}
 	offset := (page - 1) * pageSize
-	likePattern := "%" + strings.TrimSpace(filter.Search) + "%"
+	search := strings.TrimSpace(filter.Search)
 
-	const baseFrom = `
+	baseFrom := `
 FROM user_affiliates ua
 JOIN users u ON u.id = ua.user_id
-WHERE (ua.aff_code_custom = true OR ua.aff_rebate_rate_percent IS NOT NULL)
+WHERE (ua.aff_code_custom = true OR ua.aff_rebate_rate_percent IS NOT NULL)`
+	var countArgs []any
+	if search != "" {
+		baseFrom += `
   AND (u.email ILIKE $1 OR u.username ILIKE $1)`
-
-	client := clientFromContext(ctx, r.client)
-
-	total, err := scanInt64(ctx, client, "SELECT COUNT(*)"+baseFrom, likePattern)
-	if err != nil {
-		return nil, 0, fmt.Errorf("count affiliate admin entries: %w", err)
+		countArgs = []any{"%" + search + "%"}
 	}
 
+	client := clientFromContext(ctx, r.client)
+	if client == nil {
+		return nil, 0, errors.New("affiliate repository is not initialized")
+	}
+
+	listArgs := append(append([]any(nil), countArgs...), pageSize, offset)
 	listQuery := `
 SELECT ua.user_id,
        COALESCE(u.email, ''),
@@ -1879,32 +1995,69 @@ SELECT ua.user_id,
        ua.aff_code,
        ua.aff_code_custom,
        ua.aff_rebate_rate_percent,
-       ua.aff_count` + baseFrom + `
+       ua.aff_count` + baseFrom + fmt.Sprintf(`
 ORDER BY ua.updated_at DESC
-LIMIT $2 OFFSET $3`
+LIMIT $%d OFFSET $%d`, len(listArgs)-1, len(listArgs))
 
-	rows, err := client.QueryContext(ctx, listQuery, likePattern, pageSize, offset)
-	if err != nil {
-		return nil, 0, fmt.Errorf("list affiliate admin entries: %w", err)
+	fetchRows := func(qctx context.Context) ([]service.AffiliateAdminEntry, error) {
+		rows, err := client.QueryContext(qctx, listQuery, listArgs...)
+		if err != nil {
+			return nil, fmt.Errorf("list affiliate admin entries: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		entries := make([]service.AffiliateAdminEntry, 0)
+		for rows.Next() {
+			var e service.AffiliateAdminEntry
+			var rebate sql.NullFloat64
+			if err := rows.Scan(&e.UserID, &e.Email, &e.Username, &e.AffCode,
+				&e.AffCodeCustom, &rebate, &e.AffCount); err != nil {
+				return nil, err
+			}
+			if rebate.Valid {
+				v := rebate.Float64
+				e.AffRebateRatePercent = &v
+			}
+			entries = append(entries, e)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return entries, nil
 	}
-	defer func() { _ = rows.Close() }()
 
-	entries := make([]service.AffiliateAdminEntry, 0)
-	for rows.Next() {
-		var e service.AffiliateAdminEntry
-		var rebate sql.NullFloat64
-		if err := rows.Scan(&e.UserID, &e.Email, &e.Username, &e.AffCode,
-			&e.AffCodeCustom, &rebate, &e.AffCount); err != nil {
+	var (
+		total   int64
+		entries []service.AffiliateAdminEntry
+		err     error
+	)
+	if !canParallelizeEntQueryClient(ctx, client) {
+		total, err = scanInt64(ctx, client, "SELECT COUNT(*)"+baseFrom, countArgs...)
+		if err != nil {
+			return nil, 0, fmt.Errorf("count affiliate admin entries: %w", err)
+		}
+		entries, err = fetchRows(ctx)
+		if err != nil {
 			return nil, 0, err
 		}
-		if rebate.Valid {
-			v := rebate.Float64
-			e.AffRebateRatePercent = &v
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = scanInt64(gctx, client, "SELECT COUNT(*)"+baseFrom, countArgs...)
+			if countErr != nil {
+				return fmt.Errorf("count affiliate admin entries: %w", countErr)
+			}
+			return nil
+		})
+		g.Go(func() error {
+			var listErr error
+			entries, listErr = fetchRows(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, 0, err
 		}
-		entries = append(entries, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
 	}
 	return entries, total, nil
 }

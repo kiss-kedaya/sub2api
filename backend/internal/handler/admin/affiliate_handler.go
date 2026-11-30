@@ -158,7 +158,13 @@ func (h *AffiliateHandler) LookupUsers(c *gin.Context) {
 		response.Success(c, []AffiliateUserSummary{})
 		return
 	}
-	users, _, err := h.adminService.ListUsers(c.Request.Context(), 1, 20, service.UserListFilters{Search: keyword}, "email", "asc")
+	noExtra := false
+	users, _, err := h.adminService.ListUsers(c.Request.Context(), 1, 20, service.UserListFilters{
+		Search:               keyword,
+		IncludeSubscriptions: &noExtra,
+		IncludeAllowedGroups: &noExtra,
+		IncludeLastUsedAt:    &noExtra,
+	}, "email", "asc")
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

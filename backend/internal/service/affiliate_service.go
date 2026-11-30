@@ -6,10 +6,12 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
 
 var (
@@ -885,23 +887,54 @@ func (s *AffiliateService) AdminGetUserOverview(ctx context.Context, userID int6
 	if s == nil || s.repo == nil {
 		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
 	}
-	overview, err := s.repo.GetAffiliateUserOverview(ctx, userID)
-	if err != nil {
-		return nil, err
+
+	var (
+		overview    *AffiliateUserOverview
+		overviewErr error
+		codes       []UserAffiliateCode
+		quota       UserAffiliateCodeQuota
+		listErr     error
+		codeStats   map[string]AffiliateCodeStat
+		statsErr    error
+		wg          sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		overview, overviewErr = s.repo.GetAffiliateUserOverview(ctx, userID)
+	}()
+	go func() {
+		defer wg.Done()
+		codes, quota, listErr = s.ListUserAffiliateCodes(ctx, userID)
+	}()
+	go func() {
+		defer wg.Done()
+		codeStats, statsErr = s.repo.ListAffiliateCodeStats(ctx, userID)
+	}()
+	wg.Wait()
+
+	if overviewErr != nil {
+		return nil, overviewErr
 	}
 	if overview != nil {
 		if !overview.RebateRateCustom {
 			overview.RebateRatePercent = s.globalRebateRatePercent(ctx)
 		}
 		overview.RebateRatePercent = clampAffiliateRebateRate(overview.RebateRatePercent)
-		codes, quota, listErr := s.ListUserAffiliateCodes(ctx, userID)
 		if listErr == nil {
 			overview.CustomCodes = codes
 			overview.CustomCodeQuota = quota
 		} else {
 			codes = nil
 		}
-		defCount, defRebate, withStats := s.attachAffiliateCodeStats(ctx, userID, overview.AffCode, codes)
+		var defCount int
+		var defRebate float64
+		var withStats []UserAffiliateCode
+		if statsErr == nil {
+			defCount, defRebate, withStats = applyAffiliateCodeStats(overview.AffCode, codes, codeStats)
+		} else {
+			withStats = codes
+		}
 		overview.AffCodeInviteCount = defCount
 		overview.AffCodeRebateAmount = defRebate
 		if listErr == nil {
@@ -994,12 +1027,22 @@ func (s *AffiliateService) ListUserAffiliateCodes(ctx context.Context, userID in
 	if s == nil || s.repo == nil {
 		return nil, UserAffiliateCodeQuota{}, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
 	}
-	items, err := s.repo.ListUserAffiliateCodes(ctx, userID)
-	if err != nil {
-		return nil, UserAffiliateCodeQuota{}, err
-	}
-	used, err := s.repo.CountUserAffiliateCodes(ctx, userID)
-	if err != nil {
+	var (
+		items []UserAffiliateCode
+		used  int
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		items, err = s.repo.ListUserAffiliateCodes(gctx, userID)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		used, err = s.repo.CountUserAffiliateCodes(gctx, userID)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		return nil, UserAffiliateCodeQuota{}, err
 	}
 	return items, UserAffiliateCodeQuota{Max: MaxUserAffiliateCodes, Used: used, Limit: MaxUserAffiliateCodes - used}, nil

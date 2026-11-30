@@ -276,12 +276,16 @@ func (s *OpsService) listAllActiveUsersForOps(ctx context.Context) ([]User, erro
 
 	out := make([]User, 0, 128)
 	page := 1
+	noExtra := false
 	for {
 		users, pageInfo, err := s.userRepo.ListWithFilters(ctx, pagination.PaginationParams{
 			Page:     page,
 			PageSize: opsAccountsPageSize,
 		}, UserListFilters{
-			Status: StatusActive,
+			Status:               StatusActive,
+			IncludeSubscriptions: &noExtra,
+			IncludeAllowedGroups: &noExtra,
+			IncludeLastUsedAt:    &noExtra,
 		})
 		if err != nil {
 			return nil, err

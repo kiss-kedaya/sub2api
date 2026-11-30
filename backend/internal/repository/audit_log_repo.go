@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"golang.org/x/sync/errgroup"
 )
 
 // auditLogRepository 审计日志仓储（raw SQL，append-only）。
@@ -175,6 +176,27 @@ func buildAuditLogsWhere(filter *service.AuditLogFilter) (string, []any) {
 	return "WHERE " + strings.Join(clauses, " AND "), args
 }
 
+// auditLogListSelectColumns omits request_body so list queries never detoast
+// large request payloads that the list response discards.
+const auditLogListSelectColumns = `
+  l.id,
+  l.created_at,
+  l.actor_user_id,
+  COALESCE(l.actor_email, ''),
+  COALESCE(l.actor_role, ''),
+  COALESCE(l.auth_method, ''),
+  COALESCE(l.credential_masked, ''),
+  COALESCE(l.action, ''),
+  COALESCE(l.method, ''),
+  COALESCE(l.path, ''),
+  COALESCE(l.request_id, ''),
+  COALESCE(l.client_ip, ''),
+  COALESCE(l.user_agent, ''),
+  '',
+  l.status_code,
+  l.latency_ms,
+  COALESCE(l.extra::text, '{}')`
+
 const auditLogSelectColumns = `
   l.id,
   l.created_at,
@@ -258,33 +280,43 @@ func (r *auditLogRepository) List(ctx context.Context, filter *service.AuditLogF
 	countCap := boundedListCountLimit(offset, pageSize)
 	countArgs := append(append([]any{}, args...), countCap)
 	countSQL := "SELECT COUNT(*) FROM (SELECT 1 FROM audit_logs l " + where + " LIMIT $" + itoa(len(countArgs)) + ") _c"
-	var total int
-	if err := r.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
-		return nil, err
-	}
 
-	argsWithLimit := append(args, pageSize, offset)
-	query := "SELECT" + auditLogSelectColumns + "\nFROM audit_logs l\n" + where + `
+	argsWithLimit := append(append([]any{}, args...), pageSize, offset)
+	query := "SELECT" + auditLogListSelectColumns + "\nFROM audit_logs l\n" + where + `
 ORDER BY l.created_at DESC, l.id DESC
 LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 
-	rows, err := r.db.QueryContext(ctx, query, argsWithLimit...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	logs := make([]*service.AuditLog, 0, pageSize)
-	for rows.Next() {
-		item, err := scanAuditLogRow(rows.Scan)
+	var (
+		total int
+		logs  []*service.AuditLog
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return r.db.QueryRowContext(gctx, countSQL, countArgs...).Scan(&total)
+	})
+	g.Go(func() error {
+		rows, err := r.db.QueryContext(gctx, query, argsWithLimit...)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		// 列表页不返回 body，降低载荷；详情接口返回完整记录。
-		item.RequestBody = ""
-		logs = append(logs, item)
-	}
-	if err := rows.Err(); err != nil {
+		defer func() { _ = rows.Close() }()
+
+		items := make([]*service.AuditLog, 0, pageSize)
+		for rows.Next() {
+			item, scanErr := scanAuditLogRow(rows.Scan)
+			if scanErr != nil {
+				return scanErr
+			}
+			item.RequestBody = ""
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		logs = items
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 

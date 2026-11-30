@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"golang.org/x/sync/errgroup"
 )
 
 const ingressRejectUpsertChunkSize = 500
@@ -120,39 +121,52 @@ func (r *opsRepository) ListIngressRejects(ctx context.Context, filter *service.
 	}
 	where := "WHERE " + strings.Join(clauses, " AND ")
 
-	var total int
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ops_ingress_reject_aggregates "+where, args...).Scan(&total); err != nil {
-		return nil, err
-	}
-	args = append(args, pageSize, (page-1)*pageSize)
+	countArgs := append([]any(nil), args...)
+	listArgs := append(append([]any(nil), args...), pageSize, (page-1)*pageSize)
 	query := fmt.Sprintf(`SELECT id,bucket_start,reject_reason,route_family,protocol,host(client_ip),user_id,api_key_id,request_count,first_seen,last_seen
-FROM ops_ingress_reject_aggregates %s ORDER BY bucket_start DESC,id DESC LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
-	rows, err := r.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
+FROM ops_ingress_reject_aggregates %s ORDER BY bucket_start DESC,id DESC LIMIT $%d OFFSET $%d`, where, len(listArgs)-1, len(listArgs))
 
-	result := &service.OpsIngressRejectList{
-		Items: make([]*service.OpsIngressRejectAggregate, 0, pageSize), Total: total, Page: page, PageSize: pageSize,
-	}
-	for rows.Next() {
-		item := &service.OpsIngressRejectAggregate{}
-		var userID, apiKeyID int64
-		if err := rows.Scan(&item.ID, &item.BucketStart, &item.RejectReason, &item.RouteFamily, &item.Protocol,
-			&item.ClientIP, &userID, &apiKeyID, &item.RequestCount, &item.FirstSeen, &item.LastSeen); err != nil {
-			return nil, err
+	var (
+		total int
+		items []*service.OpsIngressRejectAggregate
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return r.db.QueryRowContext(gctx, "SELECT COUNT(*) FROM ops_ingress_reject_aggregates "+where, countArgs...).Scan(&total)
+	})
+	g.Go(func() error {
+		rows, err := r.db.QueryContext(gctx, query, listArgs...)
+		if err != nil {
+			return err
 		}
-		if userID > 0 {
-			item.UserID = &userID
+		defer func() { _ = rows.Close() }()
+
+		out := make([]*service.OpsIngressRejectAggregate, 0, pageSize)
+		for rows.Next() {
+			item := &service.OpsIngressRejectAggregate{}
+			var userID, apiKeyID int64
+			if err := rows.Scan(&item.ID, &item.BucketStart, &item.RejectReason, &item.RouteFamily, &item.Protocol,
+				&item.ClientIP, &userID, &apiKeyID, &item.RequestCount, &item.FirstSeen, &item.LastSeen); err != nil {
+				return err
+			}
+			if userID > 0 {
+				item.UserID = &userID
+			}
+			if apiKeyID > 0 {
+				item.APIKeyID = &apiKeyID
+			}
+			out = append(out, item)
 		}
-		if apiKeyID > 0 {
-			item.APIKeyID = &apiKeyID
+		if err := rows.Err(); err != nil {
+			return err
 		}
-		result.Items = append(result.Items, item)
-	}
-	if err := rows.Err(); err != nil {
+		items = out
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	return result, nil
+	return &service.OpsIngressRejectList{
+		Items: items, Total: total, Page: page, PageSize: pageSize,
+	}, nil
 }

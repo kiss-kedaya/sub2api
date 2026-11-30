@@ -239,7 +239,7 @@ func authenticatePersonalAPIKey(
 		return
 	}
 
-	user, err := userService.GetByID(c.Request.Context(), record.UserID)
+	user, err := loadUserForAuth(c.Request.Context(), userService, record.UserID)
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
 			AbortWithError(c, http.StatusUnauthorized, "USER_NOT_FOUND", "User not found")

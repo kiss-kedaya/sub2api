@@ -183,10 +183,15 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 // 注：读取与写入之间存在竞态窗口，极端并发下仍可能双双降级；作为后台低频操作
 // 的兜底保护足够，彻底防护需依赖数据库层约束。
 func (s *adminServiceImpl) ensureNotLastAdmin(ctx context.Context) error {
-	noSubs := false
+	noExtra := false
 	_, result, err := s.userRepo.ListWithFilters(ctx,
 		pagination.PaginationParams{Page: 1, PageSize: 1},
-		UserListFilters{Role: RoleAdmin, IncludeSubscriptions: &noSubs},
+		UserListFilters{
+			Role:                 RoleAdmin,
+			IncludeSubscriptions: &noExtra,
+			IncludeAllowedGroups: &noExtra,
+			IncludeLastUsedAt:    &noExtra,
+		},
 	)
 	if err != nil {
 		return fmt.Errorf("count admin users: %w", err)

@@ -1242,14 +1242,24 @@ func (s *UserService) ChangePassword(ctx context.Context, userID int64, req Chan
 
 // GetByID 根据ID获取用户（管理员功能）
 func (s *UserService) GetByID(ctx context.Context, id int64) (*User, error) {
+	user, err := s.GetByIDForAuth(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.hydrateUserAvatar(ctx, user); err != nil {
+		return nil, fmt.Errorf("get user avatar: %w", err)
+	}
+	return user, nil
+}
+
+// GetByIDForAuth loads the core user record and resolves TokenVersion for
+// authentication and step-up middleware without querying user_avatars.
+func (s *UserService) GetByIDForAuth(ctx context.Context, id int64) (*User, error) {
 	user, err := s.userRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 	normalizeLoadedUserTokenVersion(user)
-	if err := s.hydrateUserAvatar(ctx, user); err != nil {
-		return nil, fmt.Errorf("get user avatar: %w", err)
-	}
 	return user, nil
 }
 
