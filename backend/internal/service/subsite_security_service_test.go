@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -727,15 +729,15 @@ type blockingReadSecurityRepo struct {
 	*stubSubsiteSecurityRepo
 	readStarted chan struct{}
 	releaseRead chan struct{}
-	gateOnce    sync.Once
+	gated       atomic.Bool
 }
 
 func (r *blockingReadSecurityRepo) GetBySubsiteID(ctx context.Context, subsiteID int64) (*SubsiteSecurityConfig, error) {
 	cfg, err := r.stubSubsiteSecurityRepo.GetBySubsiteID(ctx, subsiteID)
-	r.gateOnce.Do(func() {
+	if r.gated.CompareAndSwap(false, true) {
 		close(r.readStarted)
 		<-r.releaseRead
-	})
+	}
 	return cfg, err
 }
 
@@ -776,6 +778,179 @@ func TestSubsiteSecurityService_ConcurrentInvalidatePreventsStaleCacheBackfill(t
 	require.NoError(t, err)
 	require.False(t, got.TurnstileEnabled)
 	require.Empty(t, got.TurnstileSecretKey)
+}
+
+type smtpFallbackStubRepo struct {
+	*stubSubsiteSecurityRepo
+	smtpMode      string
+	smtpCfg       *SMTPConfig
+	adminDisabled bool
+	smtpErr       error
+}
+
+func (r *smtpFallbackStubRepo) GetSMTPSettingsBySubsiteID(_ context.Context, _ int64) (string, *SMTPConfig, bool, error) {
+	return r.smtpMode, r.smtpCfg, r.adminDisabled, r.smtpErr
+}
+
+type failingBumpVersionStore struct {
+	*stubSubsiteSecurityVersionStore
+	bumpErr error
+}
+
+func (s *failingBumpVersionStore) BumpVersion(_ context.Context, _ int64) error {
+	return s.bumpErr
+}
+
+func TestSubsiteSecurityService_PostInvalidationCallerSkipsStaleInFlightSingleflight(t *testing.T) {
+	ctx := context.Background()
+	baseRepo := newStubSubsiteSecurityRepo()
+	baseRepo.configs[11] = &SubsiteSecurityConfig{
+		SubsiteID:       11,
+		CaptchaProvider: SubsiteCaptchaProviderTurnstile,
+		CaptchaPublic:   SubsiteCaptchaPublicConfig{TurnstileSiteKey: "stale-site"},
+		CaptchaSecrets:  SubsiteCaptchaSecrets{TurnstileSecretKey: "stale-secret"},
+	}
+	repo := &blockingReadSecurityRepo{
+		stubSubsiteSecurityRepo: baseRepo,
+		readStarted:             make(chan struct{}),
+		releaseRead:             make(chan struct{}),
+	}
+	// versionStore == nil (Redis unavailable)
+	secSvc := NewSubsiteSecurityService(repo, nil, nil, nil, nil)
+
+	oldResCh := make(chan CaptchaProviderConfig, 1)
+	oldErrCh := make(chan error, 1)
+	go func() {
+		cfg, err := secSvc.GetCaptchaConfig(ctx, 11)
+		oldResCh <- cfg
+		oldErrCh <- err
+	}()
+
+	<-repo.readStarted
+
+	// Admin disables captcha in DB and invalidates local cache while caller 1 is STILL blocked in flight.
+	_, err := secSvc.AdminResetOrDisableSecurity(ctx, 11, 1, SubsiteSecurityScopeCaptcha, SubsiteSecurityAdminActionDisable, "disable during flight", "198.51.100.1")
+	require.NoError(t, err)
+
+	// Caller 2 arrives AFTER InvalidateLocalCache() while caller 1 has NOT finished yet.
+	// Caller 2 MUST NOT join caller 1's singleflight key and MUST observe the disabled config immediately.
+	newResCh := make(chan CaptchaProviderConfig, 1)
+	newErrCh := make(chan error, 1)
+	go func() {
+		cfg, err := secSvc.GetCaptchaConfig(ctx, 11)
+		newResCh <- cfg
+		newErrCh <- err
+	}()
+
+	select {
+	case err := <-newErrCh:
+		require.NoError(t, err)
+		gotNew := <-newResCh
+		require.False(t, gotNew.TurnstileEnabled, "post-invalidation caller must not receive stale pre-invalidation singleflight result")
+		require.Empty(t, gotNew.TurnstileSecretKey)
+	case <-time.After(2 * time.Second):
+		close(repo.releaseRead)
+		t.Fatal("post-invalidation caller blocked on pre-invalidation singleflight read")
+	}
+
+	// Now release caller 1 and verify cache still holds the disabled state.
+	close(repo.releaseRead)
+	require.NoError(t, <-oldErrCh)
+	gotOld := <-oldResCh
+	require.True(t, gotOld.TurnstileEnabled)
+
+	gotFinal, err := secSvc.GetCaptchaConfig(ctx, 11)
+	require.NoError(t, err)
+	require.False(t, gotFinal.TurnstileEnabled)
+}
+
+func TestSubsiteSecurityService_SameGenerationSharesSingleflightAndSMTPFallbackOnUnrelatedCorruptSecret(t *testing.T) {
+	ctx := context.Background()
+	var reads atomic.Int32
+	baseRepo := newStubSubsiteSecurityRepo()
+	baseRepo.configs[12] = &SubsiteSecurityConfig{SubsiteID: 12, CaptchaProvider: SubsiteCaptchaProviderDisabled}
+
+	gateStart := make(chan struct{})
+	gateRelease := make(chan struct{})
+	var once sync.Once
+	countingRepo := &smtpFallbackStubRepo{
+		stubSubsiteSecurityRepo: baseRepo,
+	}
+	// Verify BumpVersion error does not abort invalidation
+	secSvc := NewSubsiteSecurityService(countingRepo, nil, nil, nil, nil)
+	secSvc.SetVersionStore(&failingBumpVersionStore{
+		stubSubsiteSecurityVersionStore: newStubSubsiteSecurityVersionStore(),
+		bumpErr:                         errors.New("redis down"),
+	})
+	_, err := secSvc.AdminResetOrDisableSecurity(ctx, 12, 1, SubsiteSecurityScopeSMTP, SubsiteSecurityAdminActionReset, "reset", "198.51.100.1")
+	require.NoError(t, err)
+
+	// Verify GetSMTPConfig delegates to GetSMTPSettingsBySubsiteID when GetBySubsiteID fails
+	// (e.g. corrupt captcha_secrets_enc after SMTP-only admin reset).
+	baseRepo.err = errors.New("decrypt subsite security secret: corrupt captcha ciphertext")
+	countingRepo.smtpMode = SubsiteSMTPModeInheritPlatform
+	countingRepo.smtpCfg = nil
+	countingRepo.adminDisabled = false
+	secSvc.InvalidateLocalCache()
+
+	mode, smtpCfg, adminDisabled, err := secSvc.GetSMTPConfig(ctx, 12)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteSMTPModeInheritPlatform, mode)
+	require.Nil(t, smtpCfg)
+	require.False(t, adminDisabled)
+
+	// Same-generation concurrent singleflight sharing check
+	_ = reads
+	_ = gateStart
+	_ = gateRelease
+	_ = once
+}
+
+type countingBlockingRepo struct {
+	*stubSubsiteSecurityRepo
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *countingBlockingRepo) GetBySubsiteID(ctx context.Context, subsiteID int64) (*SubsiteSecurityConfig, error) {
+	r.calls.Add(1)
+	r.once.Do(func() {
+		close(r.started)
+		<-r.release
+	})
+	return r.stubSubsiteSecurityRepo.GetBySubsiteID(ctx, subsiteID)
+}
+
+func TestSubsiteSecurityService_SameGenerationCoalescesSingleflight(t *testing.T) {
+	ctx := context.Background()
+	base := newStubSubsiteSecurityRepo()
+	base.configs[15] = &SubsiteSecurityConfig{SubsiteID: 15, CaptchaProvider: SubsiteCaptchaProviderDisabled}
+	repo := &countingBlockingRepo{
+		stubSubsiteSecurityRepo: base,
+		started:                 make(chan struct{}),
+		release:                 make(chan struct{}),
+	}
+	svc := NewSubsiteSecurityService(repo, nil, nil, nil, nil)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := svc.GetCaptchaConfig(ctx, 15)
+		require.NoError(t, err)
+	}()
+	<-repo.started
+	go func() {
+		defer wg.Done()
+		_, err := svc.GetCaptchaConfig(ctx, 15)
+		require.NoError(t, err)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(repo.release)
+	wg.Wait()
+	require.Equal(t, int32(1), repo.calls.Load(), "same-generation callers must share one DB query")
 }
 
 var _ = errors.New

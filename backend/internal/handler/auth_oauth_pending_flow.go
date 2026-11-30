@@ -47,6 +47,7 @@ const (
 	oauthBindTokenIssuedAtStateKey   = "bind_token_iat"
 	oauthBindTokenVersionStateKey    = "bind_token_version"
 	oauthPendingBindAfter2FAStateKey = "pending_bind_after_2fa"
+	oauthSubsiteSameOriginStateKey   = "subsite_same_origin"
 )
 
 var pendingOAuthCreateAccountPreCommitHook func(context.Context, *dbent.PendingAuthSession) error
@@ -273,7 +274,9 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 				isSameOriginSubsite = true
 			}
 		}
-		if !isSameOriginSubsite {
+		if isSameOriginSubsite {
+			localFlowState[oauthSubsiteSameOriginStateKey] = true
+		} else {
 			completionResponse[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
 		}
 	}
@@ -679,6 +682,47 @@ func (h *AuthHandler) CreatePendingOAuthAccount(c *gin.Context) {
 	h.createPendingOAuthAccount(c, "")
 }
 
+func pendingOAuthSessionIsSameOriginSubsite(session *dbent.PendingAuthSession) bool {
+	if session == nil || len(session.LocalFlowState) == 0 {
+		return false
+	}
+	raw, ok := session.LocalFlowState[oauthSubsiteSameOriginStateKey]
+	if !ok {
+		return false
+	}
+	flag, ok := raw.(bool)
+	return ok && flag
+}
+
+// pendingOAuthCaptchaContext selects the CAPTCHA verification context matching
+// the host where the browser rendered public CAPTCHA settings:
+//   - On an active subsite domain (same-origin custom OAuth), pendingCtx (which
+//     matches the request host's subsite tenant) applies so the subsite's CAPTCHA
+//     policy and tenant.Domain Turnstile hostname verification run.
+//   - On a cross-origin main-site broker host (SubsiteTenantFromContext == nil)
+//     for a broker-originated session, the broker page loads getPublicSettings()
+//     and renders widgets (including Turnstile) on the broker hostname, so
+//     VerifyCaptcha runs against c.Request.Context() while pendingCtx remains
+//     subsite-scoped for SMTP/email sending, admin blocks, 2FA, and registration.
+//   - If a session originated on a same-origin subsite, always enforce pendingCtx
+//     to prevent cross-host cookie replay downgrades.
+func (h *AuthHandler) pendingOAuthCaptchaContext(
+	c *gin.Context,
+	session *dbent.PendingAuthSession,
+	pendingCtx context.Context,
+) context.Context {
+	if c == nil || c.Request == nil {
+		return pendingCtx
+	}
+	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		return pendingCtx
+	}
+	if pendingOAuthSessionIsSameOriginSubsite(session) {
+		return pendingCtx
+	}
+	return c.Request.Context()
+}
+
 // SendPendingOAuthVerifyCode sends a verification code for a browser-bound
 // pending OAuth account-creation flow.
 // POST /api/v1/auth/oauth/pending/send-verify-code
@@ -700,8 +744,9 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 	}
 
 	pendingCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	captchaCtx := h.pendingOAuthCaptchaContext(c, session, pendingCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(pendingCtx, proof, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1926,8 +1971,9 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 	}
 
 	pendingCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	captchaCtx := h.pendingOAuthCaptchaContext(c, session, pendingCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(pendingCtx, proof, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -2084,8 +2130,9 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	captchaCtx := h.pendingOAuthCaptchaContext(c, session, regCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(regCtx, proof, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

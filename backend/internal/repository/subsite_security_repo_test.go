@@ -222,7 +222,9 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableWipesSecretsInTx(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`)).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
+	mock.ExpectQuery(
+		`UPDATE subsite_security_configs SET[\s\S]*smtp_mode = \$4[\s\S]*smtp_password_enc = ''[\s\S]*admin_disabled_smtp = \$5`,
+	).
 		WithArgs(
 			int64(7),
 			"abuse",
@@ -274,7 +276,9 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableSucceedsWhenCiphertextCorrupt(t 
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
+	mock.ExpectQuery(
+		`UPDATE subsite_security_configs SET[\s\S]*smtp_mode = \$4[\s\S]*smtp_password_enc = ''[\s\S]*admin_disabled_smtp = \$5`,
+	).
 		WithArgs(
 			int64(8),
 			"clear bad smtp",
@@ -311,7 +315,9 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableSucceedsWhenCiphertextCorrupt(t 
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsite_security_configs SET`)).
+	mock.ExpectQuery(
+		`UPDATE subsite_security_configs SET[\s\S]*captcha_secrets_enc = ''[\s\S]*oauth_secrets_enc = ''[\s\S]*smtp_password_enc = ''`,
+	).
 		WithArgs(
 			int64(8),
 			"emergency wipe",
@@ -342,5 +348,44 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableSucceedsWhenCiphertextCorrupt(t 
 	require.True(t, resAll.AdminDisabledCaptcha)
 	require.True(t, resAll.AdminDisabledOAuth)
 	require.True(t, resAll.AdminDisabledSMTP)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteSecurityRepo_GetSMTPSettingsBySubsiteIDIsolatesSMTPFromUnrelatedCorruption(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	encryptor := newTestAESEncryptor(t)
+	repo := NewSubsiteSecurityRepository(db, encryptor).(*subsiteSecurityRepository)
+	ctx := context.Background()
+
+	// After an SMTP-only admin reset, GetSMTPSettingsBySubsiteID queries only SMTP columns
+	// and succeeds even though captcha_secrets_enc may remain corrupt on the row.
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
+		}).AddRow(
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "", false,
+		))
+
+	mode, cfg, disabled, err := repo.GetSMTPSettingsBySubsiteID(ctx, 8)
+	require.NoError(t, err)
+	require.Equal(t, service.SubsiteSMTPModeInheritPlatform, mode)
+	require.Nil(t, cfg)
+	require.False(t, disabled)
+
+	// Custom SMTP with corrupt smtp_password_enc MUST still fail closed.
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
+		WithArgs(int64(9)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
+		}).AddRow(
+			service.SubsiteSMTPModeCustom, "smtp.example.com", 587, "mailer", "noreply@example.com", "Mail", true, "corrupt-smtp-ciphertext!!!", false,
+		))
+
+	_, _, _, err = repo.GetSMTPSettingsBySubsiteID(ctx, 9)
+	require.Error(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

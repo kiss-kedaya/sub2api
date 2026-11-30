@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -336,6 +337,10 @@ type subsiteSecurityScopedSaver interface {
 	UpsertScopeAtomic(ctx context.Context, subsiteID int64, mutate func(current *SubsiteSecurityConfig) error) (*SubsiteSecurityConfig, error)
 }
 
+type subsiteSecuritySMTPReader interface {
+	GetSMTPSettingsBySubsiteID(ctx context.Context, subsiteID int64) (mode string, cfg *SMTPConfig, adminDisabled bool, err error)
+}
+
 type SubsiteSecurityReader interface {
 	GetPublicSecurity(ctx context.Context, subsiteID int64) (*SubsitePublicSecurity, error)
 	GetCaptchaConfig(ctx context.Context, subsiteID int64) (CaptchaProviderConfig, error)
@@ -441,7 +446,9 @@ func (s *SubsiteSecurityService) bumpVersion(ctx context.Context, subsiteID int6
 	if s == nil || s.versionStore == nil || subsiteID <= 0 {
 		return
 	}
-	_ = s.versionStore.BumpVersion(ctx, subsiteID)
+	if err := s.versionStore.BumpVersion(ctx, subsiteID); err != nil {
+		slog.Warn("subsite security version bump failed", "subsite_id", subsiteID, "error", err)
+	}
 }
 
 func (s *SubsiteSecurityService) invalidateSubsite(ctx context.Context, subsiteID int64) {
@@ -574,14 +581,14 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 		}
 	}
 
-	sfKey := cacheKey
+	startGen := s.currentLocalGen()
+	sfKey := fmt.Sprintf("%s:g:%d", cacheKey, startGen)
 	if hasRedisVer {
-		sfKey = fmt.Sprintf("%s:%s", cacheKey, redisVer)
+		sfKey = fmt.Sprintf("%s:v:%s:g:%d", cacheKey, redisVer, startGen)
 	}
 	val, err, _ := s.sf.Do(sfKey, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		startGen := s.currentLocalGen()
 		fetchVer, fetchHasVer := s.readVersion(sfCtx, subsiteID)
 		if !fetchHasVer {
 			fetchVer = redisVer
@@ -963,6 +970,9 @@ func (s *SubsiteSecurityService) GetOAuthProviderConfig(ctx context.Context, sub
 func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID int64) (string, *SMTPConfig, bool, error) {
 	cfg, err := s.loadConfig(ctx, subsiteID)
 	if err != nil {
+		if smtpReader, ok := s.repo.(subsiteSecuritySMTPReader); ok {
+			return smtpReader.GetSMTPSettingsBySubsiteID(ctx, subsiteID)
+		}
 		return "", nil, false, err
 	}
 	if cfg.AdminDisabledSMTP {

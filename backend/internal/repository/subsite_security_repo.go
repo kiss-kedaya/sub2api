@@ -190,6 +190,82 @@ func (r *subsiteSecurityRepository) GetBySubsiteID(ctx context.Context, subsiteI
 	return r.scanRow(r.db.QueryRowContext(ctx, subsiteSecuritySelectCols+` WHERE subsite_id = $1`, subsiteID))
 }
 
+// GetSMTPSettingsBySubsiteID reads and decrypts only the SMTP columns for a subsite.
+// This keeps tenant email resolution (including platform fallback after an SMTP-only
+// admin reset) operational even when an unrelated column (e.g. captcha_secrets_enc)
+// holds corrupt ciphertext, while still failing closed if smtp_password_enc is corrupt.
+func (r *subsiteSecurityRepository) GetSMTPSettingsBySubsiteID(
+	ctx context.Context,
+	subsiteID int64,
+) (string, *service.SMTPConfig, bool, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 {
+		return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
+	}
+	var (
+		smtpMode        string
+		smtpHost        string
+		smtpPort        int
+		smtpUsername    string
+		smtpFromEmail   string
+		smtpFromName    string
+		smtpUseTLS      bool
+		smtpPasswordEnc string
+		adminDisabled   bool
+	)
+	err := r.db.QueryRowContext(ctx, `
+		SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp
+		  FROM subsite_security_configs
+		 WHERE subsite_id = $1`,
+		subsiteID,
+	).Scan(
+		&smtpMode,
+		&smtpHost,
+		&smtpPort,
+		&smtpUsername,
+		&smtpFromEmail,
+		&smtpFromName,
+		&smtpUseTLS,
+		&smtpPasswordEnc,
+		&adminDisabled,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
+		}
+		return "", nil, false, err
+	}
+	if adminDisabled {
+		return service.SubsiteSMTPModeInheritPlatform, nil, true, nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(smtpMode))
+	switch mode {
+	case service.SubsiteSMTPModeCustom:
+	case service.SubsiteSMTPModeDisabled:
+		return service.SubsiteSMTPModeDisabled, nil, false, nil
+	default:
+		return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
+	}
+	if strings.TrimSpace(smtpHost) == "" {
+		return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
+	}
+	password, err := r.unsealString(smtpPasswordEnc)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if smtpPort <= 0 || smtpPort > 65535 {
+		smtpPort = 587
+	}
+	return service.SubsiteSMTPModeCustom, &service.SMTPConfig{
+		Host:     smtpHost,
+		Port:     smtpPort,
+		Username: smtpUsername,
+		Password: password,
+		From:     smtpFromEmail,
+		FromName: smtpFromName,
+		UseTLS:   smtpUseTLS,
+	}, false, nil
+}
+
 func (r *subsiteSecurityRepository) marshalAndSeal(cfg *service.SubsiteSecurityConfig) (
 	captchaPubJSON []byte,
 	captchaSecretsEnc string,

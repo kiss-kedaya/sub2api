@@ -186,6 +186,10 @@ func (h *AuthHandler) respondWithTokenPair(c *gin.Context, user *service.User) {
 }
 
 func (h *AuthHandler) respondWithTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) {
+	if handoff != nil && user != nil && user.IsAdmin() {
+		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+		return
+	}
 	resp, ok := buildTokenPairAuthResponse(c, h.authService, user)
 	if !ok {
 		return
@@ -205,10 +209,13 @@ var loginTokenPairRetryBackoff = 150 * time.Millisecond
 
 // generateLoginTokenPair 为登录签发 Token 对；失败时短退避后重试一次。
 // Redis 抖动/超时多是瞬时的，一次重试就能避免用户拿到「access token 过期后必须重新登录」的残缺会话。
-// refresh token 存储没配置（配置问题，重试没用）与请求已取消（客户端已经走了）不重试。
+// refresh token 存储没配置（配置问题，重试没用）、管理员禁止登录分站策略错误与请求已取消（客户端已经走了）不重试。
 func generateLoginTokenPair(ctx context.Context, authService *service.AuthService, user *service.User) (*service.TokenPair, error) {
 	pair, err := authService.GenerateTokenPair(ctx, user, "")
-	if err == nil || errors.Is(err, service.ErrRefreshTokenCacheNotConfigured) || ctx.Err() != nil {
+	if err == nil ||
+		errors.Is(err, service.ErrRefreshTokenCacheNotConfigured) ||
+		errors.Is(err, service.ErrAdminSubsiteLoginForbidden) ||
+		ctx.Err() != nil {
 		return pair, err
 	}
 	timer := time.NewTimer(loginTokenPairRetryBackoff)
@@ -234,6 +241,10 @@ func buildTokenPairAuthResponse(c *gin.Context, authService *service.AuthService
 
 	tokenPair, err := generateLoginTokenPair(c.Request.Context(), authService, user)
 	if err != nil {
+		if errors.Is(err, service.ErrAdminSubsiteLoginForbidden) {
+			response.ErrorFrom(c, err)
+			return AuthResponse{}, false
+		}
 		// 重试之后仍然失败：不能让登录因此整体失败，退回只返回 Access Token（向后兼容）。
 		// 这样的会话在 access token 过期后必须重新登录，所以要计数并留一条限频 ERROR。
 		authService.NoteLoginTokenPairFallback(user.ID, err)

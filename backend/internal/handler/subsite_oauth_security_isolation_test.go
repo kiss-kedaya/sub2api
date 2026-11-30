@@ -8,9 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1599,7 +1601,20 @@ func TestSubsiteOAuth_TicketFailureWithholdsTokensAndRevokesRefreshToken(t *test
 	require.Empty(t, rtCache.tokens, "failed cross-origin ticket issuance MUST revoke temp refresh token")
 }
 
-func TestSubsiteOAuth_PendingSendVerifyCodeUsesTenantCaptchaPolicy(t *testing.T) {
+type handlerHostnameTurnstileVerifier struct{}
+
+func (v *handlerHostnameTurnstileVerifier) VerifyToken(_ context.Context, _, token, _ string) (*service.TurnstileVerifyResponse, error) {
+	switch strings.TrimSpace(token) {
+	case "tok-main":
+		return &service.TurnstileVerifyResponse{Success: true, Hostname: "main.example.test"}, nil
+	case "tok-sub43":
+		return &service.TurnstileVerifyResponse{Success: true, Hostname: "sub43.example.test"}, nil
+	default:
+		return &service.TurnstileVerifyResponse{Success: false}, nil
+	}
+}
+
+func TestSubsiteOAuth_PendingVerifyAndCreateCaptchaHostParity(t *testing.T) {
 	ctx := context.Background()
 	gin.SetMode(gin.TestMode)
 
@@ -1618,6 +1633,9 @@ func TestSubsiteOAuth_PendingSendVerifyCodeUsesTenantCaptchaPolicy(t *testing.T)
 	}
 	cfg := &config.Config{
 		JWT: config.JWTConfig{Secret: "sub43-captcha-jwt-secret-1234567890", ExpireHour: 1},
+		Server: config.ServerConfig{
+			FrontendURL: "https://main.example.test",
+		},
 		Turnstile: config.TurnstileConfig{
 			Required: true,
 		},
@@ -1625,7 +1643,8 @@ func TestSubsiteOAuth_PendingSendVerifyCodeUsesTenantCaptchaPolicy(t *testing.T)
 	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
 	secRepo := newHandlerStubSubsiteSecurityRepo()
 
-	platPort, _ := startHandlerFakeSMTPServer(t)
+	platPort, platAccepted := startHandlerFakeSMTPServer(t)
+	subPort, subAccepted := startHandlerFakeSMTPServer(t)
 	service.SetSMTPAllowPrivateTargetsForTest(true)
 	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
 
@@ -1645,11 +1664,24 @@ func TestSubsiteOAuth_PendingSendVerifyCodeUsesTenantCaptchaPolicy(t *testing.T)
 		},
 	}
 	settingSvc := service.NewSettingService(settingRepo, cfg)
-	turnstileSvc := service.NewTurnstileService(settingSvc, &handlerStubTurnstileVerifier{})
+	turnstileSvc := service.NewTurnstileService(settingSvc, &handlerHostnameTurnstileVerifier{})
 	secSvc := service.NewSubsiteSecurityService(secRepo, subSvc, turnstileSvc, nil, nil)
 	settingSvc.SetSubsiteSecurityReader(secSvc)
 
-	emailSvc := service.NewEmailService(settingRepo, &handlerTestEmailCache{})
+	// Configure custom SMTP on subsite 43 so we verify SMTP still routes to sub43 even on main-site broker.
+	_, err := secSvc.UpdateSMTPConfig(ctx, 43, 10, service.SubsiteSMTPUpdateInput{
+		SMTPMode:      service.SubsiteSMTPModeCustom,
+		SMTPHost:      "127.0.0.1",
+		SMTPPort:      subPort,
+		SMTPUsername:  "sub43-user",
+		SMTPPassword:  "sub43-pass",
+		SMTPFromEmail: "noreply@sub43.example.test",
+		SMTPUseTLS:    false,
+	}, "198.51.100.1")
+	require.NoError(t, err)
+
+	emailCache := &handlerTestEmailCache{}
+	emailSvc := service.NewEmailService(settingRepo, emailCache)
 	emailSvc.SetSubsiteSecurityReader(secSvc)
 
 	authH, client := newOAuthPendingFlowTestHandler(t, true)
@@ -1662,41 +1694,59 @@ func TestSubsiteOAuth_PendingSendVerifyCodeUsesTenantCaptchaPolicy(t *testing.T)
 	authH.cfg = cfg
 	authH.SetSubsiteServices(subSvc, nil)
 
+	// 1. Main-site broker pending session (platform Turnstile ON, sub43 captcha OFF).
 	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
-	wSetup := httptest.NewRecorder()
-	cSetup, _ := gin.CreateTestContext(wSetup)
-	reqSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/callback", nil)
-	reqSetup.Host = "main.example.test"
-	reqSetup.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
-	cSetup.Request = reqSetup
-
-	require.NoError(t, authH.createOAuthPendingSession(cSetup, oauthPendingSessionPayload{
+	wBrokerSetup := httptest.NewRecorder()
+	cBrokerSetup, _ := gin.CreateTestContext(wBrokerSetup)
+	reqBrokerSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/callback", nil)
+	reqBrokerSetup.Host = "main.example.test"
+	reqBrokerSetup.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
+	cBrokerSetup.Request = reqBrokerSetup
+	require.NoError(t, authH.createOAuthPendingSession(cBrokerSetup, oauthPendingSessionPayload{
 		Intent:            oauthIntentLogin,
-		Identity:          service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:43:https://idp.example.test", ProviderSubject: "sub43-reg"},
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:43:https://idp.example.test", ProviderSubject: "sub43-broker"},
 		RedirectTo:        "/dashboard",
-		BrowserSessionKey: "browser-key-captcha-tenant",
+		BrowserSessionKey: "browser-key-broker",
 		CompletionResponse: map[string]any{
 			"auth_result": "complete_registration_required",
 		},
 	}))
-	sessCK := findCookie(wSetup.Result().Cookies(), oauthPendingSessionCookieName)
-	require.NotNil(t, sessCK)
+	brokerSessCK := findCookie(wBrokerSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, brokerSessCK)
 
-	// Without captcha token on main-site broker, subsite 43 (captcha disabled) MUST succeed!
-	wSend := httptest.NewRecorder()
-	cSend, _ := gin.CreateTestContext(wSend)
-	reqSend := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
-		bytes.NewBufferString(`{"email":"captcha-sub43@example.test"}`))
-	reqSend.Host = "main.example.test"
-	reqSend.Header.Set("Content-Type", "application/json")
-	reqSend.AddCookie(sessCK)
-	reqSend.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-captcha-tenant"))
-	cSend.Request = reqSend
-	authH.SendPendingOAuthVerifyCode(cSend)
-	require.Equal(t, http.StatusOK, wSend.Code, wSend.Body.String())
+	// Broker page renders main-site Turnstile: missing token fails, tok-main passes,
+	// and verification code email still sends through subsite 43's SMTP server.
+	wBrokerFail := httptest.NewRecorder()
+	cBrokerFail, _ := gin.CreateTestContext(wBrokerFail)
+	reqBrokerFail := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"broker-1@example.test"}`))
+	reqBrokerFail.Host = "main.example.test"
+	reqBrokerFail.Header.Set("Content-Type", "application/json")
+	reqBrokerFail.AddCookie(brokerSessCK)
+	reqBrokerFail.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-broker"))
+	cBrokerFail.Request = reqBrokerFail
+	authH.SendPendingOAuthVerifyCode(cBrokerFail)
+	require.Equal(t, http.StatusBadRequest, wBrokerFail.Code, wBrokerFail.Body.String())
 
-	// Enable Turnstile on subsite 43 -> missing token MUST fail even if platform weren't checked!
-	_, err := secSvc.UpdateCaptchaConfig(ctx, 43, 10, service.SubsiteCaptchaUpdateInput{
+	wBrokerOK := httptest.NewRecorder()
+	cBrokerOK, _ := gin.CreateTestContext(wBrokerOK)
+	reqBrokerOK := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"broker-2@example.test","turnstile_token":"tok-main"}`))
+	reqBrokerOK.Host = "main.example.test"
+	reqBrokerOK.Header.Set("Content-Type", "application/json")
+	reqBrokerOK.AddCookie(brokerSessCK)
+	reqBrokerOK.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-broker"))
+	cBrokerOK.Request = reqBrokerOK
+	authH.SendPendingOAuthVerifyCode(cBrokerOK)
+	require.Equal(t, http.StatusOK, wBrokerOK.Code, wBrokerOK.Body.String())
+	require.Equal(t, int32(1), subAccepted.Load(), "broker verification email must still send via subsite SMTP")
+	require.Equal(t, int32(0), platAccepted.Load(), "broker verification email must not fall back to platform SMTP")
+
+	// When platform disables Turnstile and subsite 43 enables Turnstile, main-site broker
+	// still uses platform CAPTCHA policy (disabled) so broker users aren't locked out by
+	// sub43.example.test hostname pinning.
+	settingRepo.values[service.SettingKeyTurnstileEnabled] = "false"
+	_, err = secSvc.UpdateCaptchaConfig(ctx, 43, 10, service.SubsiteCaptchaUpdateInput{
 		CaptchaProvider:    service.SubsiteCaptchaProviderTurnstile,
 		TurnstileSiteKey:   "sub43-site",
 		TurnstileSecretKey: "sub43-secret",
@@ -1704,17 +1754,112 @@ func TestSubsiteOAuth_PendingSendVerifyCodeUsesTenantCaptchaPolicy(t *testing.T)
 	require.NoError(t, err)
 	secSvc.InvalidateLocalCache()
 
-	wFail := httptest.NewRecorder()
-	cFail, _ := gin.CreateTestContext(wFail)
-	reqFail := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
-		bytes.NewBufferString(`{"email":"captcha-sub43-2@example.test"}`))
-	reqFail.Host = "main.example.test"
-	reqFail.Header.Set("Content-Type", "application/json")
-	reqFail.AddCookie(sessCK)
-	reqFail.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-captcha-tenant"))
-	cFail.Request = reqFail
-	authH.SendPendingOAuthVerifyCode(cFail)
-	require.Equal(t, http.StatusBadRequest, wFail.Code, wFail.Body.String())
+	wBrokerPlatOff := httptest.NewRecorder()
+	cBrokerPlatOff, _ := gin.CreateTestContext(wBrokerPlatOff)
+	reqBrokerPlatOff := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"broker-3@example.test"}`))
+	reqBrokerPlatOff.Host = "main.example.test"
+	reqBrokerPlatOff.Header.Set("Content-Type", "application/json")
+	reqBrokerPlatOff.AddCookie(brokerSessCK)
+	reqBrokerPlatOff.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-broker"))
+	cBrokerPlatOff.Request = reqBrokerPlatOff
+	authH.SendPendingOAuthVerifyCode(cBrokerPlatOff)
+	require.Equal(t, http.StatusOK, wBrokerPlatOff.Code, wBrokerPlatOff.Body.String())
+
+	// 2. Same-origin subsite pending session on sub43.example.test.
+	settingRepo.values[service.SettingKeyTurnstileEnabled] = "true"
+	_, err = secSvc.UpdateCaptchaConfig(ctx, 43, 10, service.SubsiteCaptchaUpdateInput{
+		CaptchaProvider: service.SubsiteCaptchaProviderDisabled,
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	secSvc.InvalidateLocalCache()
+
+	wSameSetup := httptest.NewRecorder()
+	cSameSetup, _ := gin.CreateTestContext(wSameSetup)
+	reqSameSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback", nil)
+	reqSameSetup.Host = "sub43.example.test"
+	reqSameSetup = reqSameSetup.WithContext(service.WithSubsiteTenant(ctx, subTenant))
+	cSameSetup.Request = reqSameSetup
+	require.NoError(t, authH.createOAuthPendingSession(cSameSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:43:https://idp.example.test", ProviderSubject: "sub43-same"},
+		RedirectTo:        "/dashboard",
+		BrowserSessionKey: "browser-key-same",
+		CompletionResponse: map[string]any{
+			"auth_result": "complete_registration_required",
+		},
+	}))
+	sameSessCK := findCookie(wSameSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sameSessCK)
+
+	// Same-origin sub43 with captcha disabled succeeds without token even though platform Turnstile is ON.
+	wSameOK := httptest.NewRecorder()
+	cSameOK, _ := gin.CreateTestContext(wSameOK)
+	reqSameOK := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"same-sub43@example.test"}`))
+	reqSameOK.Host = "sub43.example.test"
+	reqSameOK.Header.Set("Content-Type", "application/json")
+	reqSameOK.AddCookie(sameSessCK)
+	reqSameOK.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-same"))
+	reqSameOK = reqSameOK.WithContext(service.WithSubsiteTenant(ctx, subTenant))
+	cSameOK.Request = reqSameOK
+	authH.SendPendingOAuthVerifyCode(cSameOK)
+	require.Equal(t, http.StatusOK, wSameOK.Code, wSameOK.Body.String())
+
+	// Enable Turnstile on sub43 -> same-origin requires tok-sub43 and rejects tok-main (wrong hostname).
+	_, err = secSvc.UpdateCaptchaConfig(ctx, 43, 10, service.SubsiteCaptchaUpdateInput{
+		CaptchaProvider:    service.SubsiteCaptchaProviderTurnstile,
+		TurnstileSiteKey:   "sub43-site",
+		TurnstileSecretKey: "sub43-secret",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	secSvc.InvalidateLocalCache()
+
+	for _, tc := range []struct {
+		name  string
+		token string
+		code  int
+	}{
+		{name: "missing-token", token: "", code: http.StatusBadRequest},
+		{name: "wrong-host-token", token: "tok-main", code: http.StatusBadRequest},
+		{name: "matching-subsite-token", token: "tok-sub43", code: http.StatusOK},
+	} {
+		t.Run("same-origin-send-code-"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			body := `{"email":"same-sub43-check@example.test","turnstile_token":"` + tc.token + `"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code", bytes.NewBufferString(body))
+			req.Host = "sub43.example.test"
+			req.Header.Set("Content-Type", "application/json")
+			req.AddCookie(sameSessCK)
+			req.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-same"))
+			req = req.WithContext(service.WithSubsiteTenant(ctx, subTenant))
+			c.Request = req
+			authH.SendPendingOAuthVerifyCode(c)
+			require.Equal(t, tc.code, w.Code, w.Body.String())
+		})
+	}
+
+	// Replaying a same-origin sub43 session onto main-site host (with platform captcha OFF)
+	// MUST STILL enforce sub43's Turnstile policy.
+	settingRepo.values[service.SettingKeyTurnstileEnabled] = "false"
+	wReplay := httptest.NewRecorder()
+	cReplay, _ := gin.CreateTestContext(wReplay)
+	reqReplay := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"replay-sub43@example.test"}`))
+	reqReplay.Host = "main.example.test"
+	reqReplay.Header.Set("Content-Type", "application/json")
+	reqReplay.AddCookie(sameSessCK)
+	reqReplay.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-same"))
+	cReplay.Request = reqReplay
+	authH.SendPendingOAuthVerifyCode(cReplay)
+	require.Equal(t, http.StatusBadRequest, wReplay.Code, wReplay.Body.String())
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
 
 func TestWeChatOAuth_SubsiteSyntheticEmailIsolationAndSecretRedaction(t *testing.T) {
@@ -1734,9 +1879,22 @@ func TestWeChatOAuth_SubsiteSyntheticEmailIsolationAndSecretRedaction(t *testing
 	require.NotEqual(t, sub1Email, sub2Email)
 	require.True(t, strings.HasSuffix(sub1Email, service.WeChatConnectSyntheticEmailDomain))
 
-	// exchangeWeChatOAuthCode failure MUST NOT expose appSecret in returned error
-	restorePriv := service.SetAdminOutboundAllowPrivateForTest(false)
-	defer restorePriv()
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	// 1. Deterministic transport failure in exchangeWeChatOAuthCode (no live WeChat call).
+	prevTokenClient := newWeChatTokenHTTPClient
+	newWeChatTokenHTTPClient = func() *http.Client {
+		return &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: errors.New("dial tcp timeout")}
+			}),
+		}
+	}
+	t.Cleanup(func() { newWeChatTokenHTTPClient = prevTokenClient })
+
 	secretVal := "wx-super-secret-value-999"
 	_, err := exchangeWeChatOAuthCode(ctx, wechatOAuthConfig{
 		appID:     "wx-app-1",
@@ -1745,4 +1903,192 @@ func TestWeChatOAuth_SubsiteSyntheticEmailIsolationAndSecretRedaction(t *testing
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), secretVal)
 	require.NotContains(t, err.Error(), "api.weixin.qq.com")
+	require.NotContains(t, logBuf.String(), secretVal)
+	require.Contains(t, logBuf.String(), "REDACTED")
+
+	// 2. Deterministic cross-origin redirect failure in fetchWeChatUserInfo containing access_token in *url.Error.
+	logBuf.Reset()
+	prevUserInfoClient := newWeChatUserInfoHTTPClient
+	newWeChatUserInfoHTTPClient = func() *http.Client {
+		return &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: errors.New("cross-origin redirect rejected")}
+			}),
+		}
+	}
+	t.Cleanup(func() { newWeChatUserInfoHTTPClient = prevUserInfoClient })
+
+	accessTokenVal := "wx-access-token-secret-777"
+	openIDVal := "wx-openid-sensitive-888"
+	_, err = fetchWeChatUserInfo(ctx, &wechatOAuthTokenResponse{
+		AccessToken: accessTokenVal,
+		OpenID:      openIDVal,
+	})
+	require.Error(t, err)
+	require.Equal(t, "request wechat userinfo failed", err.Error())
+	require.NotContains(t, err.Error(), accessTokenVal)
+	require.NotContains(t, err.Error(), openIDVal)
+	require.NotContains(t, err.Error(), "api.weixin.qq.com")
+	require.NotContains(t, logBuf.String(), accessTokenVal)
+	require.NotContains(t, logBuf.String(), openIDVal)
+	require.Contains(t, logBuf.String(), "REDACTED")
+}
+
+type rolePromotingOnSecondGetUserRepo struct {
+	*oauthPendingFlowUserRepo
+	getCalls atomic.Int32
+}
+
+func (r *rolePromotingOnSecondGetUserRepo) GetByID(ctx context.Context, id int64) (*service.User, error) {
+	u, err := r.oauthPendingFlowUserRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if r.getCalls.Add(1) >= 2 {
+		// Simulate role promotion in DB between initial check and finalizePendingOAuthBindOn2FAComplete reload.
+		_, _ = r.oauthPendingFlowUserRepo.client.User.UpdateOneID(id).SetRole(service.RoleAdmin).Save(ctx)
+		u.Role = service.RoleAdmin
+	}
+	return u, nil
+}
+
+func TestAuthHandler_BuildTokenPairAuthResponse_NoFallbackOnAdminSubsiteLoginForbidden(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	subTenant := &service.SubsiteTenant{
+		ID: 55, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub55.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "sub55-admin-fallback-jwt-secret-123456", ExpireHour: 1},
+	}
+	subRepo := &handlerSecuritySubsiteRepo{
+		stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				55: {ID: 55, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub55"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"sub55.example.test": {ID: 1, SubsiteID: 55, Domain: "sub55.example.test", Status: service.SubsiteDomainStatusActive},
+			},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
+
+	// Simulate a user promoted to RoleAdmin between the initial login check and token generation
+	// while signing in on an active subsite domain.
+	authSvc := service.NewAuthService(nil, &rtUserRepo{}, nil, &handlerStatefulRefreshTokenCache{}, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	authSvc.SetSubsiteService(subSvc)
+	authH := NewAuthHandler(cfg, authSvc, nil, nil, nil, nil, nil, nil)
+	authH.SetSubsiteServices(subSvc, nil)
+
+	promotedAdmin := &service.User{
+		ID:     501,
+		Email:  "promoted-admin@example.test",
+		Role:   service.RoleAdmin,
+		Status: service.StatusActive,
+	}
+
+	// 1. Direct buildTokenPairAuthResponse on active subsite MUST return 403 ADMIN_SUBSITE_LOGIN_FORBIDDEN
+	// and MUST NOT fall back to GenerateToken.
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/2fa", nil)
+	req.Host = "sub55.example.test"
+	c.Request = req.WithContext(service.WithSubsiteTenant(ctx, subTenant))
+
+	resp, ok := buildTokenPairAuthResponse(c, authSvc, promotedAdmin)
+	require.False(t, ok)
+	require.Empty(t, resp.AccessToken)
+	require.Empty(t, resp.RefreshToken)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+
+	// 2. End-to-end Login2FA with PendingOAuthBind on active subsite where user is promoted
+	// to RoleAdmin between initial Login2FA check and finalizePendingOAuthBindOn2FAComplete reload:
+	// MUST return 403 ADMIN_SUBSITE_LOGIN_FORBIDDEN and zero tokens.
+	pendingH, client := newOAuthPendingFlowTestHandler(t, false)
+	t.Cleanup(func() { _ = client.Close() })
+	totpSecret := "JBSWY3DPEHPK3PXP"
+	createdUser, err := client.User.Create().
+		SetEmail("promoted-2fa@example.test").
+		SetPasswordHash("$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		SetTotpEnabled(true).
+		SetTotpSecretEncrypted(totpSecret).
+		Save(ctx)
+	require.NoError(t, err)
+
+	baseRepo := &oauthPendingFlowUserRepo{client: client}
+	promotingRepo := &rolePromotingOnSecondGetUserRepo{oauthPendingFlowUserRepo: baseRepo}
+	pendingAuthSvc := service.NewAuthService(client, promotingRepo, nil, &handlerStatefulRefreshTokenCache{}, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	pendingAuthSvc.SetSubsiteService(subSvc)
+	totpCache := &stubHandlerTotpCache{sessions: map[string]*service.TotpLoginSession{}, used: map[string]bool{}}
+	totpSvc := service.NewTotpService(promotingRepo, &stubHandlerEncryptor{}, totpCache, nil, nil, nil)
+	userSvc := service.NewUserService(promotingRepo, nil, nil, nil)
+	pendingH.authService = pendingAuthSvc
+	pendingH.userService = userSvc
+	pendingH.totpService = totpSvc
+	pendingH.SetSubsiteServices(subSvc, nil)
+
+	// Create pending OAuth session for this user on subsite 55.
+	wSetup := httptest.NewRecorder()
+	cSetup, _ := gin.CreateTestContext(wSetup)
+	reqSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback", nil)
+	reqSetup.Host = "sub55.example.test"
+	cSetup.Request = reqSetup.WithContext(service.WithSubsiteTenant(ctx, subTenant))
+	require.NoError(t, pendingH.createOAuthPendingSession(cSetup, oauthPendingSessionPayload{
+		Intent:              oauthIntentLogin,
+		Identity:            service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:55:https://idp.example.test", ProviderSubject: "sub55-prom"},
+		TargetUserID:        &createdUser.ID,
+		ResolvedEmail:       createdUser.Email,
+		RedirectTo:          "/dashboard",
+		BrowserSessionKey:   "browser-prom-55",
+		PendingBindAfter2FA: true,
+	}))
+	sessCK := findCookie(wSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sessCK)
+
+	tempTok, err := totpSvc.CreateLoginSessionForFactors(
+		ctx,
+		createdUser.ID,
+		createdUser.Email,
+		[]service.Factor{service.FactorTOTP},
+		nil,
+		&service.PendingOAuthBindLoginSession{
+			PendingSessionToken: sessCK.Value,
+			BrowserSessionKey:   "browser-prom-55",
+		},
+	)
+	require.NoError(t, err)
+	code, err := totp.GenerateCode(totpSecret, time.Now())
+	require.NoError(t, err)
+
+	w2FA := httptest.NewRecorder()
+	c2FA, _ := gin.CreateTestContext(w2FA)
+	req2FA := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/2fa",
+		bytes.NewBufferString(`{"temp_token":"`+tempTok+`","totp_code":"`+code+`"}`))
+	req2FA.Host = "sub55.example.test"
+	req2FA.Header.Set("Content-Type", "application/json")
+	c2FA.Request = req2FA.WithContext(service.WithSubsiteTenant(ctx, subTenant))
+	pendingH.Login2FA(c2FA)
+	require.Equal(t, http.StatusForbidden, w2FA.Code, w2FA.Body.String())
+	require.Contains(t, w2FA.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.NotContains(t, w2FA.Body.String(), `"access_token"`)
+	require.NotContains(t, w2FA.Body.String(), `"refresh_token"`)
+
+	// 3. Verify respondWithTokenPairAndSubsiteHandoff also blocks cross-origin broker 2FA handoff if user is promoted to admin.
+	w2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(w2)
+	c2.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/2fa", nil)
+	pendingH.respondWithTokenPairAndSubsiteHandoff(c2, promotedAdmin, &service.SubsiteOAuthHandoffSession{
+		SubsiteID:  55,
+		Domain:     "sub55.example.test",
+		RedirectTo: "/dashboard",
+		Provider:   "github",
+	})
+	require.Equal(t, http.StatusForbidden, w2.Code, w2.Body.String())
+	require.Contains(t, w2.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.NotContains(t, w2.Body.String(), `"access_token"`)
+	require.NotContains(t, w2.Body.String(), `"refresh_token"`)
 }

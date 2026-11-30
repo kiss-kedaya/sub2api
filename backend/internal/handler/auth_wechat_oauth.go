@@ -1298,6 +1298,48 @@ func fetchWeChatOAuthIdentity(ctx context.Context, cfg wechatOAuthConfig, code s
 	return tokenResp, userInfo, nil
 }
 
+var (
+	newWeChatTokenHTTPClient = func() *http.Client {
+		return service.NewOAuthNoRedirectOutboundHTTPClient(30 * time.Second)
+	}
+	newWeChatUserInfoHTTPClient = func() *http.Client {
+		return service.NewOAuthSameOriginOutboundHTTPClient(30 * time.Second)
+	}
+)
+
+func redactWeChatOAuthURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	q := parsed.Query()
+	changed := false
+	for _, key := range []string{"secret", "access_token", "refresh_token", "token", "code", "openid"} {
+		if q.Has(key) {
+			q.Set(key, "[REDACTED]")
+			changed = true
+		}
+	}
+	if changed {
+		parsed.RawQuery = q.Encode()
+	}
+	return parsed.String()
+}
+
+func logWeChatOAuthRequestError(action string, err error) {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil {
+		root := urlErr.Err
+		var inner *url.Error
+		for errors.As(root, &inner) && inner != nil && inner.Err != nil {
+			root = inner.Err
+		}
+		slog.Warn(action, "op", urlErr.Op, "url", redactWeChatOAuthURL(urlErr.URL), "error", root)
+		return
+	}
+	slog.Warn(action, "error", err)
+}
+
 func exchangeWeChatOAuthCode(ctx context.Context, cfg wechatOAuthConfig, code string) (*wechatOAuthTokenResponse, error) {
 	endpoint, err := url.Parse(wechatOAuthAccessTokenURL)
 	if err != nil {
@@ -1316,24 +1358,10 @@ func exchangeWeChatOAuthCode(ctx context.Context, cfg wechatOAuthConfig, code st
 		return nil, fmt.Errorf("build wechat access token request: %w", err)
 	}
 
-	client := service.NewOAuthNoRedirectOutboundHTTPClient(30 * time.Second)
+	client := newWeChatTokenHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) && urlErr != nil {
-			redactedURL := ""
-			if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
-				q := parsed.Query()
-				if q.Has("secret") {
-					q.Set("secret", "[REDACTED]")
-					parsed.RawQuery = q.Encode()
-				}
-				redactedURL = parsed.String()
-			}
-			slog.Warn("wechat access token request failed", "op", urlErr.Op, "url", redactedURL, "error", urlErr.Err)
-		} else {
-			slog.Warn("wechat access token request failed", "error", err)
-		}
+		logWeChatOAuthRequestError("wechat access token request failed", err)
 		return nil, fmt.Errorf("request wechat access token failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -1379,10 +1407,11 @@ func fetchWeChatUserInfo(ctx context.Context, tokenResp *wechatOAuthTokenRespons
 		return nil, fmt.Errorf("build wechat userinfo request: %w", err)
 	}
 
-	client := service.NewOAuthSameOriginOutboundHTTPClient(30 * time.Second)
+	client := newWeChatUserInfoHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request wechat userinfo: %w", err)
+		logWeChatOAuthRequestError("wechat userinfo request failed", err)
+		return nil, fmt.Errorf("request wechat userinfo failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 
