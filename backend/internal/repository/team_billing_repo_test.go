@@ -152,6 +152,20 @@ func TestRedisTeamBillingCachesAndInflightWithMiniredis(t *testing.T) {
 
 	// When Redis fails during InvalidateTeamBalance, the error must be surfaced and the cached balance preserved (never deleted unfenced).
 	require.NoError(t, cacheImpl.SetTeamBalance(ctx, teamID, 42.0))
+	genBeforeAtMost, err := cacheImpl.GetTeamBalanceGeneration(ctx, teamID)
+	require.NoError(t, err)
+	// Matching generation allows SetTeamBalanceAtMostAtGeneration to lower cached balance.
+	require.NoError(t, cacheImpl.SetTeamBalanceAtMostAtGeneration(ctx, teamID, 30.0, genBeforeAtMost))
+	got, err = cacheImpl.GetTeamBalance(ctx, teamID)
+	require.NoError(t, err)
+	require.InDelta(t, 30.0, got, 1e-9)
+	// After invalidation advances generation, stale expectedGen must NOT resurrect older balance into empty key.
+	require.NoError(t, cacheImpl.InvalidateTeamBalance(ctx, teamID))
+	require.NoError(t, cacheImpl.SetTeamBalanceAtMostAtGeneration(ctx, teamID, 9.0, genBeforeAtMost))
+	_, err = cacheImpl.GetTeamBalance(ctx, teamID)
+	require.ErrorIs(t, err, redis.Nil)
+
+	require.NoError(t, cacheImpl.SetTeamBalance(ctx, teamID, 42.0))
 	closedClient := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
 	defer func() { _ = closedClient.Close() }()
 	brokenCache := NewBillingCache(closedClient).(*billingCache)
@@ -276,5 +290,23 @@ func TestTeamRepositoryUpsertTeamUsageDaily(t *testing.T) {
 		ActualCost:   0.20,
 	})
 	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTeamRepositoryGetTeamEffectiveBalance(t *testing.T) {
+	t.Parallel()
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := &teamRepository{db: db}
+	mock.ExpectQuery(`(?s)FROM teams AS t`).
+		WithArgs(int64(77)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(80.0))
+
+	bal, err := repo.GetTeamEffectiveBalance(context.Background(), 77)
+	require.NoError(t, err)
+	require.InDelta(t, 80.0, bal, 1e-9)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

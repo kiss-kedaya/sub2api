@@ -1724,11 +1724,6 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 		return nil, err
 	}
 	defer s.subsiteService.InvalidateCaches(ctx)
-	// H-3: Detach the new owner from any prior subsite membership so another subsite
-	// owner can never retain administrative control over this owner.
-	if err := s.subsiteService.clearOwnerPriorSubsiteMembership(ctx, owner.ID); err != nil {
-		return nil, err
-	}
 	s.invalidateAuthCache(ctx, owner.ID)
 
 	if initialDom != "" {

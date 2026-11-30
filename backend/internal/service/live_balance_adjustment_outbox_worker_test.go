@@ -586,7 +586,8 @@ func TestLiveBalanceAdjustmentOutboxWorker_TeamBatchRecordsPartialCountsAndIsola
 	require.Equal(t, uint64(1), worker.processed.Load(), "partial ack must still credit affected items")
 
 	// Head event 201 is on its terminal attempt while 202 has 0 attempts:
-	// failing 201 must abandon 201 alone and retry 202 (preserving 202's retry budget).
+	// transient/conflict failures must retain a durable reconciliation obligation (retry)
+	// rather than abandoning without reconciling, while isolating 201 from 202.
 	repo2 := &teamOutboxWithRepoStub{liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{}}
 	worker2 := newLiveBalanceAdjustmentOutboxWorker(repo2, &liveBalanceOutboxApplierStub{})
 	worker2.teamApplier = &teamRecoveringApplierStub{
@@ -596,6 +597,50 @@ func TestLiveBalanceAdjustmentOutboxWorker_TeamBatchRecordsPartialCountsAndIsola
 		{ID: 201, TeamID: 88, PredecessorID: 200, DeltaUnits: 50, Attempts: liveBalanceOutboxMaxAttempts - 1},
 		{ID: 202, TeamID: 88, PredecessorID: 201, DeltaUnits: 50, Attempts: 0},
 	})
-	require.Equal(t, []int64{201}, repo2.teamAbandoned)
+	require.Empty(t, repo2.teamAbandoned, "exhausted transient/conflict failure must remain recoverable instead of marking delivered")
 	require.Equal(t, [][]int64{{202}}, repo2.teamRetriedBatches)
+	require.Equal(t, uint64(2), worker2.retries.Load())
+
+	// Team-gone errors remain genuinely terminal and abandon only head 301 while retrying tail 302.
+	repo3 := &teamOutboxWithRepoStub{liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{}}
+	worker3 := newLiveBalanceAdjustmentOutboxWorker(repo3, &liveBalanceOutboxApplierStub{})
+	worker3.teamApplier = &teamRecoveringApplierStub{
+		errByTeamID: map[int64]error{89: fmt.Errorf("%w: team_id=89", errLiveBalanceAdjustmentTeamGone)},
+	}
+	worker3.processTeamEventBatch(context.Background(), []TeamLiveBalanceAdjustmentEvent{
+		{ID: 301, TeamID: 89, PredecessorID: 300, DeltaUnits: 50, Attempts: liveBalanceOutboxMaxAttempts - 1},
+		{ID: 302, TeamID: 89, PredecessorID: 301, DeltaUnits: 50, Attempts: 0},
+	})
+	require.Equal(t, []int64{301}, repo3.teamAbandoned)
+	require.Equal(t, [][]int64{{302}}, repo3.teamRetriedBatches)
+}
+
+type failingUserClaimOutboxRepoStub struct {
+	*teamOutboxWithRepoStub
+	userClaimErr error
+}
+
+func (r *failingUserClaimOutboxRepoStub) Claim(_ context.Context, _ string, _ int, _ time.Duration) ([]LiveBalanceAdjustmentEvent, error) {
+	return nil, r.userClaimErr
+}
+
+func TestLiveBalanceAdjustmentOutboxWorker_TeamProgressNotSlowedByUserClaimFailure(t *testing.T) {
+	repo := &failingUserClaimOutboxRepoStub{
+		teamOutboxWithRepoStub: &teamOutboxWithRepoStub{
+			liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{},
+			teamEvents: []TeamLiveBalanceAdjustmentEvent{
+				{ID: 401, TeamID: 77, PredecessorID: 0, DeltaUnits: 100},
+			},
+		},
+		userClaimErr: errors.New("user claim timeout"),
+	}
+	worker := newLiveBalanceAdjustmentOutboxWorker(repo, &liveBalanceOutboxApplierStub{})
+	worker.teamApplier = &teamRecoveringApplierStub{}
+
+	userCount, teamCount, userErr, teamErr := worker.processBatchDetailed(context.Background(), 64)
+	require.Error(t, userErr)
+	require.NoError(t, teamErr)
+	require.Equal(t, 0, userCount)
+	require.Equal(t, 1, teamCount)
+	require.Equal(t, []int64{401}, repo.teamMarked)
 }

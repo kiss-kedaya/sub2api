@@ -433,8 +433,8 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEventBatch(parent context
 		}
 		return
 	}
-	// Isolate a head event's terminal attempt so a poison head row cannot abandon
-	// newer events in the batch before they have used their own retry budgets.
+	// Isolate a head event near/at the attempt cap so a terminal or persistently failing
+	// head row does not burn the retry budget of newer events in the same team batch.
 	if len(events) > 1 && events[0].Attempts+1 >= liveBalanceOutboxMaxAttempts {
 		head := events[0]
 		tail := events[1:]
@@ -489,15 +489,9 @@ func (w *LiveBalanceAdjustmentOutboxWorker) handleTeamApplyFailure(
 		w.recordFailure("abandon_team", head.ID, cause)
 		return
 	}
-	if head.Attempts+1 >= liveBalanceOutboxMaxAttempts {
-		reason := boundedLiveBalanceOutboxError(fmt.Errorf("abandoned after %d attempts: %w", head.Attempts+1, cause))
-		if err := abandon(reason); err != nil {
-			w.recordFailure("abandon_team", head.ID, err)
-			return
-		}
-		w.recordFailure("abandon_team", head.ID, cause)
-		return
-	}
+	// Keep transient failures (Redis unavailable, unsettled-billing blocks, watermark
+	// conflicts awaiting safe heal) recoverable with capped backoff instead of marking
+	// delivered_at without reconciling the persistent live team wallet.
 	retry(cause)
 }
 

@@ -123,11 +123,16 @@ func (w *LiveBalanceAdjustmentOutboxWorker) run() {
 		case <-w.ctx.Done():
 			return
 		case <-pollTimer.C:
-			events, err := w.processBatchWithResult(w.ctx)
-			if err != nil && w.ctx.Err() == nil {
-				w.recordFailure("claim", 0, err)
+			userCount, teamCount, userErr, teamErr := w.processBatchDetailed(w.ctx, liveBalanceOutboxBatchSize)
+			if userErr != nil && w.ctx.Err() == nil {
+				w.recordFailure("claim", 0, userErr)
 			}
-			if err != nil || events == 0 {
+			if teamErr != nil && w.ctx.Err() == nil {
+				w.recordFailure("claim_team", 0, teamErr)
+			}
+			userProgressed := userErr == nil && userCount > 0
+			teamProgressed := teamErr == nil && teamCount > 0
+			if !userProgressed && !teamProgressed {
 				pollDelay *= 2
 				if pollDelay > liveBalanceOutboxPollMaxInterval {
 					pollDelay = liveBalanceOutboxPollMaxInterval
@@ -152,15 +157,7 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processBatchWithResult(ctx context.C
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) processBatchLimit(ctx context.Context, batchSize int) (int, error) {
-	if batchSize <= 0 {
-		batchSize = liveBalanceOutboxBatchSize
-	}
-	userCount, userErr := w.processUserBatchLimit(ctx, batchSize)
-	teamCount := 0
-	var teamErr error
-	if w.teamRepo != nil && w.teamApplier != nil && ctx.Err() == nil {
-		teamCount, teamErr = w.processTeamBatchLimit(ctx, batchSize)
-	}
+	userCount, teamCount, userErr, teamErr := w.processBatchDetailed(ctx, batchSize)
 	total := userCount + teamCount
 	if userErr != nil {
 		return total, userErr
@@ -169,6 +166,17 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processBatchLimit(ctx context.Contex
 		return total, teamErr
 	}
 	return total, nil
+}
+
+func (w *LiveBalanceAdjustmentOutboxWorker) processBatchDetailed(ctx context.Context, batchSize int) (userCount, teamCount int, userErr, teamErr error) {
+	if batchSize <= 0 {
+		batchSize = liveBalanceOutboxBatchSize
+	}
+	userCount, userErr = w.processUserBatchLimit(ctx, batchSize)
+	if w.teamRepo != nil && w.teamApplier != nil && ctx.Err() == nil {
+		teamCount, teamErr = w.processTeamBatchLimit(ctx, batchSize)
+	}
+	return userCount, teamCount, userErr, teamErr
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) processUserBatchLimit(ctx context.Context, batchSize int) (int, error) {
@@ -373,11 +381,10 @@ func (w *LiveBalanceAdjustmentOutboxWorker) retry(event LiveBalanceAdjustmentEve
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) cleanup(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
 	before := time.Now().UTC().Add(-liveBalanceOutboxRetention)
+	userCtx, userCancel := context.WithTimeout(parent, 30*time.Second)
 	for i := 0; i < liveBalanceOutboxCleanupMaxBatches; i++ {
-		deleted, err := w.repo.DeleteDelivered(ctx, before, liveBalanceOutboxCleanupBatch)
+		deleted, err := w.repo.DeleteDelivered(userCtx, before, liveBalanceOutboxCleanupBatch)
 		if err != nil {
 			w.recordFailure("cleanup", 0, err)
 			break
@@ -390,9 +397,12 @@ func (w *LiveBalanceAdjustmentOutboxWorker) cleanup(parent context.Context) {
 			break
 		}
 	}
-	if w.teamRepo != nil && ctx.Err() == nil {
+	userCancel()
+	if w.teamRepo != nil && parent.Err() == nil {
+		teamCtx, teamCancel := context.WithTimeout(parent, 30*time.Second)
+		defer teamCancel()
 		for i := 0; i < liveBalanceOutboxCleanupMaxBatches; i++ {
-			deleted, err := w.teamRepo.DeleteTeamDelivered(ctx, before, liveBalanceOutboxCleanupBatch)
+			deleted, err := w.teamRepo.DeleteTeamDelivered(teamCtx, before, liveBalanceOutboxCleanupBatch)
 			if err != nil {
 				w.recordFailure("cleanup_team", 0, err)
 				break

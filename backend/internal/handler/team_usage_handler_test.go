@@ -101,5 +101,14 @@ func TestTeamUsageAndUserUsageTeamScope(t *testing.T) {
 	require.Equal(t, http.StatusOK, wUserUsageOwner.Code)
 	require.NotNil(t, usageRepo.lastFilters.TeamID)
 	require.Equal(t, int64(5), *usageRepo.lastFilters.TeamID)
+	require.False(t, usageRepo.lastFilters.PersonalOnly)
 	require.Equal(t, int64(0), usageRepo.lastFilters.UserID)
+
+	// Personal scope (omitted team_id) sets PersonalOnly=true with TeamID=nil.
+	wPersonal := httptest.NewRecorder()
+	setupRouter(10).ServeHTTP(wPersonal, httptest.NewRequest(http.MethodGet, "/api/v1/usage", nil))
+	require.Equal(t, http.StatusOK, wPersonal.Code)
+	require.Nil(t, usageRepo.lastFilters.TeamID)
+	require.True(t, usageRepo.lastFilters.PersonalOnly)
+	require.Equal(t, int64(10), usageRepo.lastFilters.UserID)
 }

@@ -352,6 +352,9 @@ const liveTeamBalanceOutboxClaimSQL = `
 		SELECT o.id, c.team_id, c.seq
 		FROM live_team_balance_adjustment_outbox AS o
 		JOIN candidates AS c ON c.id = o.id
+		WHERE o.delivered_at IS NULL
+			AND o.available_at <= NOW()
+			AND (o.claimed_at IS NULL OR o.claimed_at < NOW() - ($3 * INTERVAL '1 second'))
 		FOR UPDATE OF o SKIP LOCKED
 	), claimed AS (
 		SELECT l.id

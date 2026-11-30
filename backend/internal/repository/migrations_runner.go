@@ -90,6 +90,8 @@ const usageLogsTeamCreatedIndexMigration = "376_usage_logs_team_created_index_no
 const usageLogsTeamCreatedIndex = "idx_usage_logs_team_created"
 const batchImageJobsTeamIDIndexMigration = "380_batch_image_jobs_team_id_index_notx.sql"
 const batchImageJobsTeamIDIndex = "idx_batch_image_jobs_team_id"
+const billingSettlementsTeamUnsettledIndexMigration = "381_billing_settlements_team_unsettled_index_notx.sql"
+const billingSettlementsTeamUnsettledIndex = "idx_billing_balance_settlements_team_unsettled"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -538,6 +540,8 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsTeamCreatedIndex)
 	case batchImageJobsTeamIDIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, batchImageJobsTeamIDIndex)
+	case billingSettlementsTeamUnsettledIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, billingSettlementsTeamUnsettledIndex)
 	default:
 		return nil
 	}

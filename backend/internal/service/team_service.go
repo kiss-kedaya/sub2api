@@ -73,7 +73,9 @@ func (s *TeamService) invalidateUserAuthCache(ctx context.Context, userID int64)
 	if s == nil || s.authCache == nil || userID <= 0 {
 		return
 	}
-	s.authCache.InvalidateAuthCacheByUserID(ctx, userID)
+	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+	defer cancel()
+	s.authCache.InvalidateAuthCacheByUserID(invCtx, userID)
 }
 
 func generateTeamRandomHex(numBytes int) (string, error) {
@@ -105,7 +107,7 @@ func validateTeamMonetaryFloat(v float64, allowZero bool) (decimal.Decimal, erro
 	}
 	d := decimal.NewFromFloat(v).Truncate(8)
 	if allowZero {
-		if d.IsNegative() {
+		if d.IsNegative() || (v > 0 && !d.IsPositive()) {
 			return decimal.Zero, ErrTeamInvalidAmount
 		}
 	} else if !d.IsPositive() {
@@ -910,7 +912,7 @@ func normalizeTeamUsageWindow(startDate, endDate time.Time) (time.Time, time.Tim
 	if startDate.After(endDate) {
 		return time.Time{}, time.Time{}, teamInvalidInput("start_date cannot be after end_date")
 	}
-	if endDate.Sub(startDate) > 366*24*time.Hour {
+	if endDate.Sub(startDate) >= 366*24*time.Hour {
 		return time.Time{}, time.Time{}, teamInvalidInput("date range cannot exceed 366 days")
 	}
 	return startDate, endDate, nil

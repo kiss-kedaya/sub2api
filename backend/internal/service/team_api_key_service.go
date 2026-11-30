@@ -326,7 +326,9 @@ func (s *APIKeyService) CreateTeamAPIKey(ctx context.Context, teamID, callerUser
 		return nil, fmt.Errorf("create team api key: %w", err)
 	}
 	if err := s.replaceAPIKeyGroupRoutes(ctx, apiKey.ID, routeIDs); err != nil {
-		if delErr := s.apiKeyRepo.DeleteWithAudit(ctx, apiKey.ID); delErr != nil {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if delErr := s.apiKeyRepo.DeleteWithAudit(rollbackCtx, apiKey.ID); delErr != nil {
 			return nil, fmt.Errorf("%w (also failed to roll back created team api key: %v)", err, delErr)
 		}
 		return nil, err
@@ -447,27 +449,27 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 	if req.Quota != nil {
 		apiKey.Quota = *req.Quota
 		fields.Quota = true
-		if apiKey.Status == StatusAPIKeyQuotaExhausted && (*req.Quota <= 0 || *req.Quota > apiKey.QuotaUsed) {
+		if team.Status == TeamStatusActive && apiKey.Status == StatusAPIKeyQuotaExhausted && (*req.Quota <= 0 || *req.Quota > apiKey.QuotaUsed) {
 			apiKey.Status = StatusActive
 		}
 	}
 	if req.ResetQuota != nil && *req.ResetQuota {
 		apiKey.QuotaUsed = 0
 		fields.QuotaUsed = true
-		if apiKey.Status == StatusAPIKeyQuotaExhausted {
+		if team.Status == TeamStatusActive && apiKey.Status == StatusAPIKeyQuotaExhausted {
 			apiKey.Status = StatusActive
 		}
 	}
 	if req.ClearExpiration {
 		apiKey.ExpiresAt = nil
 		fields.ExpiresAt = true
-		if apiKey.Status == StatusAPIKeyExpired {
+		if team.Status == TeamStatusActive && apiKey.Status == StatusAPIKeyExpired {
 			apiKey.Status = StatusActive
 		}
 	} else if req.ExpiresAt != nil {
 		apiKey.ExpiresAt = req.ExpiresAt
 		fields.ExpiresAt = true
-		if apiKey.Status == StatusAPIKeyExpired && time.Now().Before(*req.ExpiresAt) {
+		if team.Status == TeamStatusActive && apiKey.Status == StatusAPIKeyExpired && time.Now().Before(*req.ExpiresAt) {
 			apiKey.Status = StatusActive
 		}
 	}

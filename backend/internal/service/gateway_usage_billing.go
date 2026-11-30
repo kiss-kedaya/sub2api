@@ -543,6 +543,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	result, applyErr := repo.Apply(billingCtx, cmd)
 	if applyErr == nil && result != nil {
 		evictExhaustedUsageAuthCaches(billingCtx, p, result)
+		if result.Applied {
+			recordTeamUsageDailyBestEffort(billingCtx, deps.teamUsageRecorder, usageLog)
+		}
 	}
 	if balancePreauthorized {
 		// Finalize even when Apply reports a duplicate. A prior worker may have
@@ -563,7 +566,6 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 
 	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
 	settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
-	recordTeamUsageDailyBestEffort(billingCtx, deps.teamUsageRecorder, usageLog)
 	return true, nil
 }
 

@@ -109,6 +109,7 @@ func (h *GatewayHandler) KeyAccount(c *gin.Context) {
 		serverDayStart := timezone.StartOfDayInUserLocation(frame.Now, serverTZName)
 		if dayStart.Equal(serverDayStart) && dayEnd.Equal(serverDayStart.AddDate(0, 0, 1)) {
 			if summary, err := h.apiKeyService.GetTeamDayUsageSummary(ctx, *apiKey.TeamID, dayStart.In(frame.Loc)); err == nil && summary != nil {
+				summary.Date = dayStart.In(frame.Loc).Format("2006-01-02")
 				resp.Today = &keyUsageBlock{
 					Label:              "today",
 					Start:              dayStart.In(frame.Loc).Format("2006-01-02"),
@@ -132,6 +133,7 @@ func (h *GatewayHandler) KeyAccount(c *gin.Context) {
 					Start: dayStart.In(frame.Loc).Format("2006-01-02"),
 					End:   dayEnd.AddDate(0, 0, -1).In(frame.Loc).Format("2006-01-02"),
 					APIKeyUsageSummary: usagestats.APIKeyUsageSummary{
+						Date:             dayStart.In(frame.Loc).Format("2006-01-02"),
 						Requests:         stats.TotalRequests,
 						InputTokens:      stats.TotalInputTokens,
 						OutputTokens:     stats.TotalOutputTokens,

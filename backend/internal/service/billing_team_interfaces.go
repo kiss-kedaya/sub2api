@@ -24,6 +24,13 @@ type TeamBalanceGenerationCache interface {
 	SetTeamBalanceIfAbsentAtGeneration(ctx context.Context, teamID int64, balance float64, expectedGen int64) error
 }
 
+// TeamBalanceAtMostGenerationCache extends TeamBalanceCache with a generation-fenced
+// monotonic lower-bound publish so delayed post-charge writes cannot resurrect a
+// stale pre-deposit balance after invalidation.
+type TeamBalanceAtMostGenerationCache interface {
+	SetTeamBalanceAtMostAtGeneration(ctx context.Context, teamID int64, balance float64, expectedGen int64) error
+}
+
 // TeamInflightBalanceReservationCache reserves, releases, and renews in-flight balance holds keyed by team ID.
 type TeamInflightBalanceReservationCache interface {
 	ReserveTeamInflightBalance(ctx context.Context, teamID int64, requestID string, amount, availableBalance float64, ttl time.Duration) (allowed bool, currentInflight float64, err error)

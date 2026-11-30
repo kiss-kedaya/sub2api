@@ -257,6 +257,40 @@ func (r *teamRepository) GetTeamByID(ctx context.Context, teamID int64) (*servic
 	return team, nil
 }
 
+// GetTeamEffectiveBalance returns teams.balance minus any unsettled billing_balance_settlements
+// charges/holds for teamID so cache reloads never resurrect pending merge-settlement deductions.
+func (r *teamRepository) GetTeamEffectiveBalance(ctx context.Context, teamID int64) (float64, error) {
+	if r == nil || r.db == nil || teamID <= 0 {
+		return 0, service.ErrTeamNotFound
+	}
+	var balance float64
+	err := r.db.QueryRowContext(ctx, `
+		SELECT (
+			t.balance - COALESCE((
+				SELECT SUM(
+					CASE
+						WHEN s.status = 1 AND s.expires_at > NOW() THEN s.hold_usd
+						WHEN s.status IN (2, 3) THEN s.amount_usd
+						ELSE 0
+					END
+				)
+				FROM billing_balance_settlements AS s
+				WHERE s.team_id = t.id
+					AND s.status IN (1, 2, 3)
+			), 0)
+		)::double precision
+		FROM teams AS t
+		WHERE t.id = $1 AND t.deleted_at IS NULL
+	`, teamID).Scan(&balance)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, service.ErrTeamNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("get team effective balance: %w", err)
+	}
+	return balance, nil
+}
+
 func (r *teamRepository) GetMember(ctx context.Context, teamID, userID int64) (*service.TeamMember, error) {
 	if r == nil || r.db == nil || teamID <= 0 || userID <= 0 {
 		return nil, service.ErrTeamNotMember

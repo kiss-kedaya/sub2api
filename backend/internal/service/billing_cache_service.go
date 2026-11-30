@@ -64,6 +64,7 @@ const (
 	cacheWriteUpdateRateLimitUsage
 	cacheWriteSetTeamBalance
 	cacheWriteDeductTeamBalance
+	cacheWriteInvalidateTeamBalance
 )
 
 // 异步缓存写入工作池配置
@@ -274,7 +275,7 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 			}
 		case cacheWriteSetTeamBalance:
 			if task.authoritative {
-				s.setTeamBalanceCacheAtMost(ctx, task.teamID, task.balance)
+				s.setTeamBalanceCacheAtMostFenced(ctx, task.teamID, task.balance, task.localTeamBalGen, task.redisTeamBalGen, task.hasRedisTeamGen)
 			} else {
 				s.setTeamBalanceCacheIfAbsentAtGeneration(ctx, task.teamID, task.balance, task.localTeamBalGen, task.redisTeamBalGen, task.hasRedisTeamGen)
 			}
@@ -282,6 +283,8 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 			if err := s.DeductTeamBalanceCache(ctx, task.teamID, task.amount); err != nil {
 				logger.LegacyPrintf("service.billing_cache", "Warning: deduct team balance cache failed for team %d: %v", task.teamID, err)
 			}
+		case cacheWriteInvalidateTeamBalance:
+			_ = s.InvalidateTeamBalance(ctx, task.teamID)
 		}
 		cancel()
 	}
@@ -304,6 +307,8 @@ func cacheWriteKindName(kind cacheWriteKind) string {
 		return "set_team_balance"
 	case cacheWriteDeductTeamBalance:
 		return "deduct_team_balance"
+	case cacheWriteInvalidateTeamBalance:
+		return "invalidate_team_balance"
 	default:
 		return "unknown"
 	}

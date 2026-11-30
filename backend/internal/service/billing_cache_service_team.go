@@ -93,9 +93,22 @@ func (s *BillingCacheService) GetTeamBalance(ctx context.Context, teamID int64) 
 	return balance, nil
 }
 
+type teamSpendableBalanceReader interface {
+	GetTeamEffectiveBalance(ctx context.Context, teamID int64) (float64, error)
+}
+
 func (s *BillingCacheService) getTeamBalanceFromDB(ctx context.Context, teamID int64) (float64, error) {
 	if s.teamRepo == nil {
 		return 0, fmt.Errorf("team repository unavailable for team %d", teamID)
+	}
+	if s.mergeSettlementEnabled() {
+		if reader, ok := s.teamRepo.(teamSpendableBalanceReader); ok {
+			balance, err := reader.GetTeamEffectiveBalance(ctx, teamID)
+			if err != nil {
+				return 0, fmt.Errorf("get team effective balance: %w", err)
+			}
+			return balance, nil
+		}
 	}
 	team, err := s.teamRepo.GetTeamByID(ctx, teamID)
 	if err != nil {
@@ -165,7 +178,63 @@ func (s *BillingCacheService) setTeamBalanceCacheAtMost(ctx context.Context, tea
 	if !ok || s.cache == nil {
 		return
 	}
-	if err := teamCache.SetTeamBalanceAtMost(ctx, teamID, balance); err != nil {
+	targetBalance := balance
+	if s.teamRepo != nil {
+		dbBalance, err := s.getTeamBalanceFromDB(ctx, teamID)
+		if err != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: skipped team balance monotonic publish for team %d after DB read failure: %v", teamID, err)
+			return
+		}
+		if dbBalance > balance {
+			// A newer deposit/credit raised the ledger balance above our snapshot; never restore the older lower balance.
+			return
+		}
+		targetBalance = dbBalance
+	}
+	if err := teamCache.SetTeamBalanceAtMost(ctx, teamID, targetBalance); err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: monotonic team balance cache update failed for team %d: %v", teamID, err)
+	}
+}
+
+func (s *BillingCacheService) setTeamBalanceCacheAtMostFenced(
+	ctx context.Context,
+	teamID int64,
+	balance float64,
+	localGen int64,
+	redisGen int64,
+	hasRedisGen bool,
+) {
+	if s.currentLocalTeamBalanceGen(teamID) != localGen {
+		return
+	}
+	teamCache, ok := s.cache.(TeamBalanceCache)
+	if !ok || s.cache == nil {
+		return
+	}
+	targetBalance := balance
+	if s.teamRepo != nil {
+		dbBalance, err := s.getTeamBalanceFromDB(ctx, teamID)
+		if err != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: skipped fenced team balance publish for team %d after DB read failure: %v", teamID, err)
+			return
+		}
+		if dbBalance > balance || s.currentLocalTeamBalanceGen(teamID) != localGen {
+			return
+		}
+		targetBalance = dbBalance
+	}
+	if hasRedisGen {
+		if atMostGenCache, ok := s.cache.(TeamBalanceAtMostGenerationCache); ok {
+			if err := atMostGenCache.SetTeamBalanceAtMostAtGeneration(ctx, teamID, targetBalance, redisGen); err != nil {
+				logger.LegacyPrintf("service.billing_cache", "Warning: generation-fenced team balance update failed for team %d: %v", teamID, err)
+			}
+			return
+		}
+	}
+	if s.currentLocalTeamBalanceGen(teamID) != localGen {
+		return
+	}
+	if err := teamCache.SetTeamBalanceAtMost(ctx, teamID, targetBalance); err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: monotonic team balance cache update failed for team %d: %v", teamID, err)
 	}
 }
@@ -176,17 +245,37 @@ func (s *BillingCacheService) QueueSetTeamBalance(teamID int64, balance float64)
 		return
 	}
 	s.bumpLocalTeamBalanceGen(teamID)
+	localGen := s.currentLocalTeamBalanceGen(teamID)
+	var redisGen int64
+	var hasRedisGen bool
+	var genReadFailed bool
+	if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok {
+		genCtx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
+		if g, err := genCache.GetTeamBalanceGeneration(genCtx, teamID); err == nil {
+			redisGen = g
+			hasRedisGen = true
+		} else {
+			genReadFailed = true
+		}
+		cancel()
+	}
+	if genReadFailed {
+		return
+	}
 	if s.enqueueCacheWrite(cacheWriteTask{
-		kind:          cacheWriteSetTeamBalance,
-		teamID:        teamID,
-		balance:       balance,
-		authoritative: true,
+		kind:            cacheWriteSetTeamBalance,
+		teamID:          teamID,
+		balance:         balance,
+		authoritative:   true,
+		localTeamBalGen: localGen,
+		redisTeamBalGen: redisGen,
+		hasRedisTeamGen: hasRedisGen,
 	}) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 	defer cancel()
-	s.setTeamBalanceCacheAtMost(ctx, teamID, balance)
+	s.setTeamBalanceCacheAtMostFenced(ctx, teamID, balance, localGen, redisGen, hasRedisGen)
 }
 
 // DeductTeamBalanceCache synchronously deducts amount from billing:team_balance:{teamID}.
@@ -222,6 +311,22 @@ func (s *BillingCacheService) QueueDeductTeamBalance(teamID int64, amount float6
 	}
 }
 
+func (s *BillingCacheService) queueInvalidateTeamBalance(teamID int64) {
+	if s == nil || teamID <= 0 || s.cache == nil {
+		return
+	}
+	s.bumpLocalTeamBalanceGen(teamID)
+	if s.enqueueCacheWrite(cacheWriteTask{
+		kind:   cacheWriteInvalidateTeamBalance,
+		teamID: teamID,
+	}) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
+	defer cancel()
+	_ = s.InvalidateTeamBalance(ctx, teamID)
+}
+
 func (s *BillingCacheService) deductTeamBalanceCacheRelative(ctx context.Context, teamID int64, amount float64, logTag string) {
 	if s == nil || teamID <= 0 || amount <= 0 {
 		return
@@ -230,7 +335,12 @@ func (s *BillingCacheService) deductTeamBalanceCacheRelative(ctx context.Context
 		if err := s.DeductTeamBalanceCache(ctx, teamID, amount); err == nil {
 			return
 		} else {
-			logger.LegacyPrintf(logTag, "Warning: sync deduct team balance cache failed for team %d, falling back to queue: %v", teamID, err)
+			// DeductTeamBalanceCache is relative: an ambiguous error may have already
+			// deducted Redis, so never retry as another relative deduction. Reconcile
+			// via invalidation instead (preserving unsettled charges on DB reload).
+			logger.LegacyPrintf(logTag, "Warning: sync deduct team balance cache failed for team %d, reconciling via invalidation: %v", teamID, err)
+			s.queueInvalidateTeamBalance(teamID)
+			return
 		}
 	}
 	s.QueueDeductTeamBalance(teamID, amount)

@@ -16,6 +16,24 @@ func TestTeamLiveBalanceAdjustmentOutboxClaimSQLPreservesUnbrokenPrefix(t *testi
 	require.Contains(t, liveTeamBalanceOutboxClaimSQL, "FOR UPDATE OF o SKIP LOCKED")
 	require.Contains(t, liveTeamBalanceOutboxClaimSQL, "missing.seq < l.seq")
 	require.Contains(t, liveTeamBalanceOutboxClaimSQL, "missing.team_id = l.team_id")
+	lockedIdx := indexAfter(liveTeamBalanceOutboxClaimSQL, "locked AS MATERIALIZED")
+	require.Greater(t, lockedIdx, 0)
+	lockedSection := liveTeamBalanceOutboxClaimSQL[lockedIdx:]
+	claimedIdx := indexAfter(lockedSection, "claimed AS")
+	require.Greater(t, claimedIdx, 0)
+	lockedOnly := lockedSection[:claimedIdx]
+	require.Contains(t, lockedOnly, "o.delivered_at IS NULL")
+	require.Contains(t, lockedOnly, "o.available_at <= NOW()")
+	require.Contains(t, lockedOnly, "o.claimed_at IS NULL OR o.claimed_at < NOW()")
+}
+
+func indexAfter(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
 }
 
 func TestTeamLiveBalanceAdjustmentOutboxClaimIsolatesOutOfRangeDelta(t *testing.T) {

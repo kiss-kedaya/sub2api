@@ -526,3 +526,120 @@ func TestSyncCommittedTeamLiveBalanceAdjustment_InvalidatesInsteadOfDoubleDeduct
 	_, err := stub.GetTeamBalance(context.Background(), 33)
 	require.Error(t, err, "team balance cache key must be invalidated after fallback")
 }
+
+type teamAtMostGenCacheStub struct {
+	*teamBalanceGenCacheStub
+}
+
+func (s *teamAtMostGenCacheStub) SetTeamBalanceAtMostAtGeneration(_ context.Context, teamID int64, balance float64, expectedGen int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gens[teamID] != expectedGen {
+		return nil
+	}
+	if cur, exists := s.teamBalances[teamID]; !exists || balance < cur {
+		s.teamBalances[teamID] = balance
+	}
+	return nil
+}
+
+type teamEffectiveBalanceRepoStub struct {
+	*teamRepoBalanceStub
+	effectiveBalances map[int64]float64
+}
+
+func (r *teamEffectiveBalanceRepoStub) GetTeamEffectiveBalance(_ context.Context, teamID int64) (float64, error) {
+	if v, ok := r.effectiveBalances[teamID]; ok {
+		return v, nil
+	}
+	return 0, ErrTeamNotFound
+}
+
+func TestDeductTeamBalanceCacheRelative_InvalidatesInsteadOfDoubleDeductingOnAmbiguousError(t *testing.T) {
+	t.Parallel()
+
+	stub := &teamGenErrorCacheStub{
+		teamBalanceGenCacheStub: newTeamBalanceGenCacheStub(),
+		deductErr:               errors.New("ambiguous redis write timeout"),
+	}
+	stub.teamBalances[41] = 100.0
+	svc := NewBillingCacheService(stub, nil, nil, nil, nil, nil, &config.Config{
+		RunMode: config.RunModeStandard,
+		Billing: config.BillingConfig{
+			InflightReservation:           config.InflightReservationConfig{Enabled: true},
+			BalanceMergeSettlementEnabled: true,
+		},
+	}, nil)
+	defer svc.Stop()
+
+	svc.deductTeamBalanceCacheRelative(context.Background(), 41, 60.0, "service.test")
+
+	require.Eventually(t, func() bool {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		return stub.invalidCalls == 1
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1, stub.deductCalls, "ambiguous sync deduct must never queue another relative deduction")
+	_, err := stub.GetTeamBalance(context.Background(), 41)
+	require.Error(t, err, "team balance cache key must be invalidated to reconcile safely")
+}
+
+func TestQueueSetTeamBalance_FencedAgainstDepositAndStaleDB(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cacheStub := &teamAtMostGenCacheStub{teamBalanceGenCacheStub: newTeamBalanceGenCacheStub()}
+	repoStub := &teamRepoBalanceStub{
+		teams: map[int64]*Team{
+			61: {ID: 61, Status: TeamStatusActive, Balance: 9.0},
+			62: {ID: 62, Status: TeamStatusActive, Balance: 109.0},
+		},
+	}
+	svc := NewBillingCacheService(cacheStub, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	svc.SetTeamRepository(repoStub)
+
+	// Case 1: Remote generation bump before worker flushes must drop queued balance 9.0.
+	svc.QueueSetTeamBalance(61, 9.0)
+	require.NoError(t, cacheStub.BumpTeamBalanceGeneration(ctx, 61))
+	svc.Stop()
+	_, err := cacheStub.GetTeamBalance(ctx, 61)
+	require.Error(t, err, "stale QueueSetTeamBalance must not write into empty key after remote invalidation")
+
+	// Case 2: Deposit raised DB balance to 109 before QueueSetTeamBalance ran -> worker DB reconciliation drops 9.0.
+	cacheStub2 := &teamAtMostGenCacheStub{teamBalanceGenCacheStub: newTeamBalanceGenCacheStub()}
+	svc2 := NewBillingCacheService(cacheStub2, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	svc2.SetTeamRepository(repoStub)
+	svc2.QueueSetTeamBalance(62, 9.0)
+	svc2.Stop()
+	_, err = cacheStub2.GetTeamBalance(ctx, 62)
+	require.Error(t, err, "QueueSetTeamBalance must not overwrite/restore 9.0 when DB balance already rose to 109.0")
+}
+
+func TestGetTeamBalance_MergeSettlementExcludesUnsettledChargesAfterInvalidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cacheStub := newTeamBalanceGenCacheStub()
+	cacheStub.teamBalances[71] = 70.0
+	repoStub := &teamEffectiveBalanceRepoStub{
+		teamRepoBalanceStub: &teamRepoBalanceStub{
+			teams: map[int64]*Team{
+				71: {ID: 71, Status: TeamStatusActive, Balance: 110.0}, // 100 initial + 10 deposit, 30 still unsettled
+			},
+		},
+		effectiveBalances: map[int64]float64{
+			71: 80.0, // 110 - 30 unsettled
+		},
+	}
+	svc := NewBillingCacheService(cacheStub, nil, nil, nil, nil, nil, &config.Config{
+		RunMode: config.RunModeStandard,
+		Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true},
+	}, nil)
+	svc.SetTeamRepository(repoStub)
+	defer svc.Stop()
+
+	syncCommittedTeamLiveBalanceAdjustment(svc, 71, "team_deposit:1", 10.0)
+	bal, err := svc.GetTeamBalance(ctx, 71)
+	require.NoError(t, err)
+	require.InDelta(t, 80.0, bal, 1e-9)
+}

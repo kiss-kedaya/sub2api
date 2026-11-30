@@ -1416,7 +1416,7 @@
       :title="t('teams.billing.depositTitle')"
       :description="t('teams.billing.depositDescription')"
       width="narrow"
-      @close="depositDialogOpen = false"
+      @close="closeDepositDialog"
     >
       <form id="team-deposit-form" class="space-y-4" @submit.prevent="handleDeposit">
         <UFormField :label="t('teams.billing.amountLabel')" required>
@@ -1440,7 +1440,7 @@
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="depositDialogOpen = false" />
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeDepositDialog" />
           <UButton
             type="submit"
             form="team-deposit-form"
@@ -1459,7 +1459,7 @@
       :title="t('teams.billing.withdrawTitle')"
       :description="t('teams.billing.withdrawDescription')"
       width="narrow"
-      @close="withdrawDialogOpen = false"
+      @close="closeWithdrawDialog"
     >
       <form id="team-withdraw-form" class="space-y-4" @submit.prevent="handleWithdraw">
         <UFormField :label="t('teams.billing.amountLabel')" required>
@@ -1494,7 +1494,7 @@
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="withdrawDialogOpen = false" />
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeWithdrawDialog" />
           <UButton
             type="submit"
             form="team-withdraw-form"
@@ -1716,6 +1716,92 @@
             :label="t('teams.keys.detachedReceiptDone')"
             data-testid="detached-secret-receipt-done"
             @click="dismissDetachedReceipt(activeDetachedReceipt.id)"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Detached One-time Invite Receipt Dialog (from a previous team visit) -->
+    <BaseDialog
+      :show="Boolean(activeDetachedInviteReceipt)"
+      :title="t('teams.invitations.detachedReceiptTitle')"
+      :description="activeDetachedInviteReceipt ? t('teams.invitations.detachedReceiptDescription', { team: activeDetachedInviteReceipt.teamName, id: activeDetachedInviteReceipt.teamId }) : ''"
+      width="normal"
+      :close-on-click-outside="false"
+      :close-on-escape="false"
+      @close="activeDetachedInviteReceipt && dismissDetachedInviteReceipt(activeDetachedInviteReceipt.id)"
+    >
+      <div v-if="activeDetachedInviteReceipt" class="space-y-3" data-testid="detached-invite-receipt-dialog">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-muted/30 px-3 py-2 text-xs">
+          <div class="min-w-0">
+            <span class="text-muted">{{ t('teams.invitations.detachedReceiptTeamLabel') }}: </span>
+            <span class="font-semibold text-highlighted" data-testid="detached-invite-receipt-team">
+              {{ activeDetachedInviteReceipt.teamName }} (#{{ activeDetachedInviteReceipt.teamId }})
+            </span>
+          </div>
+          <UBadge color="info" variant="subtle" size="xs">
+            {{ t(`teams.roles.${activeDetachedInviteReceipt.role}`) }}
+          </UBadge>
+        </div>
+
+        <div class="space-y-1.5">
+          <p class="text-xs font-medium text-muted">{{ t('teams.invitations.shareLinkLabel') }}</p>
+          <div class="flex items-start gap-2 rounded-lg bg-muted p-3 ring ring-inset ring-default">
+            <code
+              class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-5 text-highlighted"
+              data-testid="detached-invite-receipt-url"
+            >{{ activeDetachedInviteReceipt.url }}</code>
+            <UButton
+              color="neutral"
+              variant="soft"
+              size="xs"
+              icon="i-lucide-copy"
+              :label="t('common.copy')"
+              class="shrink-0"
+              data-testid="detached-invite-receipt-copy-link"
+              @click="copyInviteLink(activeDetachedInviteReceipt.url)"
+            />
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          <p class="text-xs font-medium text-muted">{{ t('teams.invitations.tokenLabel') }}</p>
+          <div class="flex items-start gap-2 rounded-lg bg-muted/50 p-2.5 ring ring-inset ring-default">
+            <code
+              class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-5 text-default"
+              data-testid="detached-invite-receipt-token"
+            >{{ activeDetachedInviteReceipt.token }}</code>
+            <UButton
+              color="neutral"
+              variant="soft"
+              size="xs"
+              icon="i-lucide-copy"
+              :label="t('common.copy')"
+              class="shrink-0"
+              data-testid="detached-invite-receipt-copy-token"
+              @click="copyToClipboard(activeDetachedInviteReceipt.token, t('teams.invitations.tokenCopied'))"
+            />
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div v-if="activeDetachedInviteReceipt" class="flex flex-wrap items-center justify-between gap-2">
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="sm"
+            icon="i-lucide-arrow-up-right"
+            :label="t('teams.invitations.detachedReceiptOpenTeam')"
+            data-testid="detached-invite-receipt-open-team"
+            @click="openDetachedInviteReceiptTeam(activeDetachedInviteReceipt)"
+          />
+          <UButton
+            color="primary"
+            icon="i-lucide-check"
+            :label="t('teams.invitations.detachedReceiptDone')"
+            data-testid="detached-invite-receipt-done"
+            @click="dismissDetachedInviteReceipt(activeDetachedInviteReceipt.id)"
           />
         </div>
       </template>
@@ -2054,19 +2140,36 @@ const confirmRemoveMember = ref<TeamMember | null>(null)
 async function handleRemoveMember(): Promise<void> {
   if (!confirmRemoveMember.value) return
   const target = confirmRemoveMember.value
+  const targetTeamId = teamId.value
+  const visit = workspaceVisitSeq
   try {
-    await teamsAPI.removeMember(teamId.value, target.user_id)
+    await teamsAPI.removeMember(targetTeamId, target.user_id)
     appStore.showSuccess(t('teams.members.removed'))
-    confirmRemoveMember.value = null
-    await Promise.all([loadTeamDetailOnly(), loadMembers()])
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+      confirmRemoveMember.value = null
+      await Promise.all([loadTeamDetailOnly(targetTeamId, visit), loadMembers()])
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.members.removeFailed')))
   }
 }
 
+interface DetachedInviteReceipt {
+  id: string
+  teamId: number
+  teamName: string
+  token: string
+  url: string
+  inviteType: 'direct' | 'link'
+  role: 'admin' | 'member'
+}
+
 const inviteDialogOpen = ref(false)
 const creatingInvite = ref(false)
 const createdInviteToken = ref('')
+const detachedInviteReceipts = ref<DetachedInviteReceipt[]>([])
+const activeDetachedInviteReceipt = computed(() => detachedInviteReceipts.value[0] ?? null)
+let inviteCreateReqSeq = 0
 const inviteForm = reactive<{
   invite_type: 'direct' | 'link'
   invitee_email: string
@@ -2086,11 +2189,29 @@ const inviteTypeOptions = computed<SelectOption[]>(() => [
   { value: 'link', label: t('teams.inviteTypes.link') },
 ])
 
-const createdInviteUrl = computed(() => {
-  if (!createdInviteToken.value) return ''
+function buildInviteUrl(token: string): string {
+  if (!token) return ''
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  return `${origin}/teams/invite/${encodeURIComponent(createdInviteToken.value)}`
-})
+  return `${origin}/teams/invite/${encodeURIComponent(token)}`
+}
+
+const createdInviteUrl = computed(() => buildInviteUrl(createdInviteToken.value))
+
+function preserveDetachedInviteReceipt(receipt: Omit<DetachedInviteReceipt, 'id'>): void {
+  detachedInviteReceipts.value.push({
+    ...receipt,
+    id: `${receipt.teamId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  })
+}
+
+function dismissDetachedInviteReceipt(id: string): void {
+  detachedInviteReceipts.value = detachedInviteReceipts.value.filter((item) => item.id !== id)
+}
+
+function openDetachedInviteReceiptTeam(receipt: DetachedInviteReceipt): void {
+  teamsStore.setActiveTeamId(receipt.teamId)
+  void router.push({ path: `/teams/${receipt.teamId}`, query: { tab: 'members' } })
+}
 
 function openCreateInviteDialog(): void {
   createdInviteToken.value = ''
@@ -2110,24 +2231,48 @@ function closeInviteDialog(): void {
 
 async function handleCreateInvitation(): Promise<void> {
   if (creatingInvite.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId) return
+  const targetTeamName = team.value?.name || t('teams.fallbackName', { id: targetTeamId })
+  const visit = workspaceVisitSeq
+  const inviteSeq = ++inviteCreateReqSeq
+  const inviteTypeSnapshot = inviteForm.invite_type
+  const inviteRoleSnapshot = inviteForm.role
   creatingInvite.value = true
   try {
     const expires = Number.parseInt(String(inviteForm.expires_in_hours ?? '').trim(), 10)
     const maxUses = Number.parseInt(String(inviteForm.max_uses ?? '').trim(), 10)
-    const created = await teamsAPI.createInvitation(teamId.value, {
-      invite_type: inviteForm.invite_type,
-      invitee_email: inviteForm.invite_type === 'direct' ? inviteForm.invitee_email.trim() : undefined,
-      role: inviteForm.role,
-      max_uses: inviteForm.invite_type === 'link' && Number.isFinite(maxUses) && maxUses > 0 ? maxUses : undefined,
+    const created = await teamsAPI.createInvitation(targetTeamId, {
+      invite_type: inviteTypeSnapshot,
+      invitee_email: inviteTypeSnapshot === 'direct' ? inviteForm.invitee_email.trim() : undefined,
+      role: inviteRoleSnapshot,
+      max_uses: inviteTypeSnapshot === 'link' && Number.isFinite(maxUses) && maxUses > 0 ? maxUses : undefined,
       expires_in_hours: Number.isFinite(expires) && expires > 0 ? expires : undefined,
     })
-    createdInviteToken.value = created.token
+    if (created.token && !isUnmounted) {
+      if (visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+        createdInviteToken.value = created.token
+      } else {
+        preserveDetachedInviteReceipt({
+          teamId: targetTeamId,
+          teamName: targetTeamName,
+          token: created.token,
+          url: buildInviteUrl(created.token),
+          inviteType: inviteTypeSnapshot,
+          role: inviteRoleSnapshot,
+        })
+      }
+    }
     appStore.showSuccess(t('teams.invitations.createdSuccess'))
-    await loadTeamInvitations()
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+      await loadTeamInvitations()
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.invitations.createFailed')))
   } finally {
-    creatingInvite.value = false
+    if (inviteSeq === inviteCreateReqSeq) {
+      creatingInvite.value = false
+    }
   }
 }
 
@@ -2684,46 +2829,87 @@ const depositDialogOpen = ref(false)
 const withdrawDialogOpen = ref(false)
 const depositDialogTeamId = ref<number | null>(null)
 const withdrawDialogTeamId = ref<number | null>(null)
+const depositRefId = ref('')
+const withdrawRefId = ref('')
+let depositDialogSession = 0
+let withdrawDialogSession = 0
+let transferReqSeq = 0
 const transferringFunds = ref(false)
 const depositForm = reactive<{ amount: string | number; note: string }>({ amount: '', note: '' })
 const withdrawForm = reactive<{ amount: string | number; note: string; password: string }>({ amount: '', note: '', password: '' })
 const withdrawVerificationRef = ref<FactorRef>(null)
 
+function createWalletTransferRefId(prefix: 'dep' | 'wd'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
 function openDepositDialog(): void {
+  depositDialogSession += 1
   depositDialogTeamId.value = teamId.value
+  depositRefId.value = createWalletTransferRefId('dep')
   depositForm.amount = ''
   depositForm.note = ''
   depositDialogOpen.value = true
 }
 
+function closeDepositDialog(): void {
+  depositDialogSession += 1
+  depositDialogOpen.value = false
+  depositDialogTeamId.value = null
+  depositRefId.value = ''
+}
+
 function openWithdrawDialog(): void {
+  withdrawDialogSession += 1
   withdrawDialogTeamId.value = teamId.value
+  withdrawRefId.value = createWalletTransferRefId('wd')
   withdrawForm.amount = ''
   withdrawForm.note = ''
   withdrawForm.password = ''
   withdrawDialogOpen.value = true
 }
 
+function closeWithdrawDialog(): void {
+  withdrawDialogSession += 1
+  withdrawDialogOpen.value = false
+  withdrawDialogTeamId.value = null
+  withdrawRefId.value = ''
+}
+
 async function handleDeposit(): Promise<void> {
   const targetTeamId = depositDialogTeamId.value
   if (!targetTeamId || targetTeamId !== teamId.value) {
-    depositDialogOpen.value = false
+    closeDepositDialog()
     return
   }
   const amount = Number.parseFloat(String(depositForm.amount ?? '').trim())
   if (!Number.isFinite(amount) || amount <= 0 || transferringFunds.value) return
+  if (!depositRefId.value) {
+    depositRefId.value = createWalletTransferRefId('dep')
+  }
+  const refId = depositRefId.value
+  const session = depositDialogSession
+  const visit = workspaceVisitSeq
+  const reqSeq = ++transferReqSeq
   transferringFunds.value = true
   try {
     await teamsAPI.depositToTeam(targetTeamId, {
       amount,
       note: depositForm.note.trim() || undefined,
+      ref_id: refId,
     })
-    depositDialogOpen.value = false
-    depositDialogTeamId.value = null
+    if (session === depositDialogSession) {
+      depositDialogOpen.value = false
+      depositDialogTeamId.value = null
+      depositRefId.value = ''
+    }
     appStore.showSuccess(t('teams.billing.depositSuccess'))
-    if (teamId.value === targetTeamId) {
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
       await Promise.allSettled([
-        loadTeamDetailOnly(targetTeamId),
+        loadTeamDetailOnly(targetTeamId, visit),
         loadWalletLedger(),
         authStore.refreshUser({ force: true }),
       ])
@@ -2733,14 +2919,16 @@ async function handleDeposit(): Promise<void> {
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.billing.depositFailed')))
   } finally {
-    transferringFunds.value = false
+    if (reqSeq === transferReqSeq) {
+      transferringFunds.value = false
+    }
   }
 }
 
 async function handleWithdraw(): Promise<void> {
   const targetTeamId = withdrawDialogTeamId.value
   if (!targetTeamId || targetTeamId !== teamId.value) {
-    withdrawDialogOpen.value = false
+    closeWithdrawDialog()
     return
   }
   const amount = Number.parseFloat(String(withdrawForm.amount ?? '').trim())
@@ -2753,20 +2941,31 @@ async function handleWithdraw(): Promise<void> {
     verification = built
   }
 
+  if (!withdrawRefId.value) {
+    withdrawRefId.value = createWalletTransferRefId('wd')
+  }
+  const refId = withdrawRefId.value
+  const session = withdrawDialogSession
+  const visit = workspaceVisitSeq
+  const reqSeq = ++transferReqSeq
   transferringFunds.value = true
   try {
     await teamsAPI.withdrawFromTeam(targetTeamId, {
       amount,
       note: withdrawForm.note.trim() || undefined,
+      ref_id: refId,
       password: !verification && withdrawForm.password ? withdrawForm.password : undefined,
       verification,
     })
-    withdrawDialogOpen.value = false
-    withdrawDialogTeamId.value = null
+    if (session === withdrawDialogSession) {
+      withdrawDialogOpen.value = false
+      withdrawDialogTeamId.value = null
+      withdrawRefId.value = ''
+    }
     appStore.showSuccess(t('teams.billing.withdrawSuccess'))
-    if (teamId.value === targetTeamId) {
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
       await Promise.allSettled([
-        loadTeamDetailOnly(targetTeamId),
+        loadTeamDetailOnly(targetTeamId, visit),
         loadWalletLedger(),
         authStore.refreshUser({ force: true }),
       ])
@@ -2776,7 +2975,9 @@ async function handleWithdraw(): Promise<void> {
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.billing.withdrawFailed')))
   } finally {
-    transferringFunds.value = false
+    if (reqSeq === transferReqSeq) {
+      transferringFunds.value = false
+    }
   }
 }
 
@@ -2818,11 +3019,16 @@ function syncSettingsForm(detail: TeamDetail): void {
   settingsForm.status = detail.status
 }
 
+let settingsSaveReqSeq = 0
+let ownershipTransferReqSeq = 0
+
 async function handleSaveSettings(): Promise<void> {
   if (!team.value || savingSettings.value) return
   const targetTeamId = teamId.value
   const name = settingsForm.name.trim()
   if (!name) return
+  const visit = workspaceVisitSeq
+  const saveSeq = ++settingsSaveReqSeq
   savingSettings.value = true
   try {
     const payload: UpdateTeamRequest = {
@@ -2852,25 +3058,34 @@ async function handleSaveSettings(): Promise<void> {
 
     await teamsAPI.updateTeam(targetTeamId, payload)
     appStore.showSuccess(t('teams.settings.saved'))
-    await Promise.allSettled([
-      loadTeamDetailOnly(targetTeamId),
-      teamsStore.fetchMyTeams(true),
-    ])
+    const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+      followUps.push(loadTeamDetailOnly(targetTeamId, visit))
+    }
+    await Promise.allSettled(followUps)
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.settings.saveFailed')))
   } finally {
-    savingSettings.value = false
+    if (saveSeq === settingsSaveReqSeq) {
+      savingSettings.value = false
+    }
   }
 }
 
 const confirmLeaveOpen = ref(false)
 async function handleLeaveTeam(): Promise<void> {
+  const targetTeamId = teamId.value
+  const visit = workspaceVisitSeq
   try {
-    await teamsAPI.leaveTeam(teamId.value)
+    await teamsAPI.leaveTeam(targetTeamId)
     appStore.showSuccess(t('teams.settings.leftSuccess'))
-    confirmLeaveOpen.value = false
+    if (!isUnmounted && visit === workspaceVisitSeq) {
+      confirmLeaveOpen.value = false
+    }
     await teamsStore.fetchMyTeams(true).catch(() => {})
-    await router.push('/teams')
+    if (!isUnmounted && visit === workspaceVisitSeq) {
+      await router.push('/teams')
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.settings.leaveFailed')))
   }
@@ -2909,6 +3124,8 @@ async function handleTransferOwnership(): Promise<void> {
     if (!built) return
     verification = built
   }
+  const visit = workspaceVisitSeq
+  const transferSeq = ++ownershipTransferReqSeq
   transferringOwnership.value = true
   try {
     await teamsAPI.transferOwnership(targetTeamId, {
@@ -2916,17 +3133,19 @@ async function handleTransferOwnership(): Promise<void> {
       password: !verification && transferForm.password ? transferForm.password : undefined,
       verification,
     })
-    transferDialogOpen.value = false
     appStore.showSuccess(t('teams.settings.transferSuccess'))
-    await Promise.allSettled([
-      loadTeamDetailOnly(targetTeamId),
-      loadMembers(),
-      teamsStore.fetchMyTeams(true),
-    ])
+    const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+      transferDialogOpen.value = false
+      followUps.push(loadTeamDetailOnly(targetTeamId, visit), loadMembers())
+    }
+    await Promise.allSettled(followUps)
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.settings.transferFailed')))
   } finally {
-    transferringOwnership.value = false
+    if (transferSeq === ownershipTransferReqSeq) {
+      transferringOwnership.value = false
+    }
   }
 }
 
@@ -2948,19 +3167,25 @@ async function handleDissolveTeam(): Promise<void> {
     if (!built) return
     verification = built
   }
+  const targetTeamId = teamId.value
+  const visit = workspaceVisitSeq
   dissolving.value = true
   try {
-    await teamsAPI.dissolveTeam(teamId.value, {
+    await teamsAPI.dissolveTeam(targetTeamId, {
       password: !verification && dissolvePassword.value ? dissolvePassword.value : undefined,
       verification,
     })
-    dissolveDialogOpen.value = false
+    if (!isUnmounted && visit === workspaceVisitSeq) {
+      dissolveDialogOpen.value = false
+    }
     appStore.showSuccess(t('teams.settings.dissolvedSuccess'))
     await Promise.allSettled([
       teamsStore.fetchMyTeams(true),
       authStore.refreshUser({ force: true }),
     ])
-    await router.push('/teams')
+    if (!isUnmounted && visit === workspaceVisitSeq) {
+      await router.push('/teams')
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.settings.dissolveFailed')))
   } finally {
@@ -2977,11 +3202,14 @@ let keySaveReqSeq = 0
 let keyRotateReqSeq = 0
 let isUnmounted = false
 
-async function loadTeamDetailOnly(targetTeamId = teamId.value): Promise<void> {
-  if (!targetTeamId || targetTeamId !== teamId.value) return
+async function loadTeamDetailOnly(
+  targetTeamId = teamId.value,
+  expectedVisit = workspaceVisitSeq,
+): Promise<void> {
+  if (!targetTeamId || targetTeamId !== teamId.value || expectedVisit !== workspaceVisitSeq) return
   const seq = ++detailReqSeq
   const detail = await teamsAPI.getTeamDetail(targetTeamId)
-  if (seq !== detailReqSeq || teamId.value !== targetTeamId) return
+  if (isUnmounted || seq !== detailReqSeq || expectedVisit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
   team.value = detail
   syncSettingsForm(detail)
   teamsStore.setActiveTeamId(detail.id)
@@ -3007,6 +3235,7 @@ async function ensureTabLoaded(tab: WorkspaceTab): Promise<void> {
 async function loadTeamData(): Promise<void> {
   const targetTeamId = teamId.value
   const seq = ++loadTeamDataReqSeq
+  const visit = workspaceVisitSeq
   if (!targetTeamId) {
     loading.value = false
     loadError.value = t('teams.workspace.invalidId')
@@ -3016,15 +3245,15 @@ async function loadTeamData(): Promise<void> {
   loadError.value = ''
   try {
     await Promise.all([
-      loadTeamDetailOnly(targetTeamId),
+      loadTeamDetailOnly(targetTeamId, visit),
       teamsStore.fetchMyTeams().catch(() => []),
       loadAuxiliaryData(),
     ])
-    if (seq !== loadTeamDataReqSeq || teamId.value !== targetTeamId) return
+    if (seq !== loadTeamDataReqSeq || visit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
     activeTab.value = normalizeTab(route.query.tab)
     await ensureTabLoaded(activeTab.value)
   } catch (err) {
-    if (seq !== loadTeamDataReqSeq || teamId.value !== targetTeamId) return
+    if (seq !== loadTeamDataReqSeq || visit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
     loadError.value = extractTeamErrorMessage(err, t('teams.workspace.loadFailed'))
   } finally {
     if (seq === loadTeamDataReqSeq) {
@@ -3040,7 +3269,7 @@ async function refreshAll(): Promise<void> {
   const visit = workspaceVisitSeq
   refreshing.value = true
   try {
-    await loadTeamDetailOnly(targetTeamId)
+    await loadTeamDetailOnly(targetTeamId, visit)
     if (seq !== refreshReqSeq || visit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
     await ensureTabLoaded(activeTab.value)
   } catch (err) {
@@ -3061,6 +3290,12 @@ function resetWorkspaceStateForTeamSwitch(): void {
   refreshReqSeq += 1
   keySaveReqSeq += 1
   keyRotateReqSeq += 1
+  inviteCreateReqSeq += 1
+  transferReqSeq += 1
+  settingsSaveReqSeq += 1
+  ownershipTransferReqSeq += 1
+  depositDialogSession += 1
+  withdrawDialogSession += 1
   membersReqSeq += 1
   invitationsReqSeq += 1
   keysReqSeq += 1
@@ -3071,6 +3306,10 @@ function resetWorkspaceStateForTeamSwitch(): void {
   team.value = null
   loadError.value = ''
   refreshing.value = false
+  creatingInvite.value = false
+  transferringFunds.value = false
+  savingSettings.value = false
+  transferringOwnership.value = false
   savingKey.value = false
   regeneratingKey.value = false
 
@@ -3115,6 +3354,8 @@ function resetWorkspaceStateForTeamSwitch(): void {
   withdrawDialogOpen.value = false
   depositDialogTeamId.value = null
   withdrawDialogTeamId.value = null
+  depositRefId.value = ''
+  withdrawRefId.value = ''
   depositForm.amount = ''
   depositForm.note = ''
   withdrawForm.amount = ''
@@ -3170,5 +3411,11 @@ onUnmounted(() => {
   refreshReqSeq += 1
   keySaveReqSeq += 1
   keyRotateReqSeq += 1
+  inviteCreateReqSeq += 1
+  transferReqSeq += 1
+  settingsSaveReqSeq += 1
+  ownershipTransferReqSeq += 1
+  depositDialogSession += 1
+  withdrawDialogSession += 1
 })
 </script>

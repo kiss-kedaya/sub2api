@@ -116,6 +116,7 @@ const mockGetTeamMembers = vi.fn()
 const mockGetTeamInvitations = vi.fn()
 const mockCreateTeamInvitation = vi.fn()
 const mockDepositToTeam = vi.fn()
+const mockWithdrawFromTeam = vi.fn()
 const mockGetTeamWalletLedger = vi.fn()
 const mockGetTeamUsageSummary = vi.fn()
 const mockGetTeamUsageLogs = vi.fn()
@@ -135,6 +136,7 @@ vi.mock('@/api/teams', () => ({
     listTeamInvitations: (...args: unknown[]) => mockGetTeamInvitations(...args),
     createInvitation: (...args: unknown[]) => mockCreateTeamInvitation(...args),
     depositToTeam: (...args: unknown[]) => mockDepositToTeam(...args),
+    withdrawFromTeam: (...args: unknown[]) => mockWithdrawFromTeam(...args),
     listWalletLedger: (...args: unknown[]) => mockGetTeamWalletLedger(...args),
     getTeamUsageSummary: (...args: unknown[]) => mockGetTeamUsageSummary(...args),
     getTeamMemberUsageBreakdown: vi.fn().mockResolvedValue([]),
@@ -946,5 +948,147 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="workspace-refresh-btn"]').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
+  })
+
+  it('preserves one-time invitation token in a team-labeled detached dialog when switching teams mid-flight', async () => {
+    let resolveInvite!: (value: TeamInvitationCreated) => void
+    mockCreateTeamInvitation.mockImplementationOnce(
+      () =>
+        new Promise<TeamInvitationCreated>((resolve) => {
+          resolveInvite = resolve
+        }),
+    )
+
+    const wrapper = mountWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-members"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="create-invite-btn"]').trigger('click')
+    await wrapper.find('[data-testid="invite-email-input"]').setValue('late@example.com')
+    await wrapper.find('#create-team-invite-form').trigger('submit')
+
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, id: 2, name: 'Beta Compute' })
+    mockRoute.params.id = '2'
+    await nextTick()
+    await flushPromises()
+
+    resolveInvite({
+      invitation: {
+        ...samplePendingInvite,
+        id: 99,
+        team_id: 1,
+        invitee_email: 'late@example.com',
+      },
+      token: 'tinv_detached_alpha_only',
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="created-invite-token"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="detached-invite-receipt-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="detached-invite-receipt-team"]').text()).toContain('Alpha Research')
+    expect(wrapper.find('[data-testid="detached-invite-receipt-team"]').text()).toContain('#1')
+    expect(wrapper.find('[data-testid="detached-invite-receipt-token"]').text()).toBe('tinv_detached_alpha_only')
+
+    await wrapper.find('[data-testid="detached-invite-receipt-done"]').trigger('click')
+    expect(wrapper.find('[data-testid="detached-invite-receipt-dialog"]').exists()).toBe(false)
+  })
+
+  it('reuses stable ref_id across failed deposit and withdrawal retries and rotates on fresh submission', async () => {
+    const transferResult: TeamWalletTransferResult = {
+      ledger: {
+        id: 601,
+        team_id: 1,
+        actor_user_id: 10,
+        action: 'deposit',
+        amount: 25,
+        team_balance_after: 125,
+        user_balance_after: 75,
+        ref_id: 'dep_ok',
+        note: '',
+        created_at: '2026-11-30T00:00:00Z',
+      },
+      team_balance: 125,
+      user_balance: 75,
+    }
+    mockDepositToTeam
+      .mockRejectedValueOnce(new Error('network lost'))
+      .mockResolvedValueOnce(transferResult)
+      .mockResolvedValueOnce(transferResult)
+    mockWithdrawFromTeam
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ ...transferResult, ledger: { ...transferResult.ledger, action: 'withdraw' } })
+
+    const wrapper = mountWorkspace()
+    await flushPromises()
+    await wrapper.find('[data-testid="tab-billing"]').trigger('click')
+    await flushPromises()
+
+    // Deposit retry preserves the exact same ref_id; a new dialog generates a fresh ref_id.
+    await wrapper.find('[data-testid="open-deposit-btn"]').trigger('click')
+    await wrapper.find('[data-testid="deposit-amount-input"]').setValue('25')
+    await wrapper.find('#team-deposit-form').trigger('submit')
+    await flushPromises()
+    await wrapper.find('#team-deposit-form').trigger('submit')
+    await flushPromises()
+
+    const firstDepRef = mockDepositToTeam.mock.calls[0][1].ref_id
+    const retryDepRef = mockDepositToTeam.mock.calls[1][1].ref_id
+    expect(firstDepRef).toBeTruthy()
+    expect(retryDepRef).toBe(firstDepRef)
+
+    await wrapper.find('[data-testid="open-deposit-btn"]').trigger('click')
+    await wrapper.find('[data-testid="deposit-amount-input"]').setValue('10')
+    await wrapper.find('#team-deposit-form').trigger('submit')
+    await flushPromises()
+    expect(mockDepositToTeam.mock.calls[2][1].ref_id).toBeTruthy()
+    expect(mockDepositToTeam.mock.calls[2][1].ref_id).not.toBe(firstDepRef)
+
+    // Withdraw retry preserves the exact same ref_id.
+    await wrapper.find('[data-testid="open-withdraw-btn"]').trigger('click')
+    await wrapper.find('[data-testid="withdraw-amount-input"]').setValue('15')
+    await wrapper.find('#team-withdraw-form').trigger('submit')
+    await flushPromises()
+    await wrapper.find('#team-withdraw-form').trigger('submit')
+    await flushPromises()
+
+    const firstWdRef = mockWithdrawFromTeam.mock.calls[0][1].ref_id
+    const retryWdRef = mockWithdrawFromTeam.mock.calls[1][1].ref_id
+    expect(firstWdRef).toBeTruthy()
+    expect(retryWdRef).toBe(firstWdRef)
+  })
+
+  it('prevents settings save from an earlier visit to the same team from calling loadTeamDetailOnly on a newer visit', async () => {
+    let resolveSave!: (value: TeamDetail) => void
+    mockUpdateTeam.mockImplementationOnce(
+      () =>
+        new Promise<TeamDetail>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+
+    const wrapper = mountWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-settings"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="team-settings-form"]').trigger('submit')
+
+    // Switch Team 1 (visit 1) -> Team 2 (visit 2) -> back to Team 1 (visit 3).
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, id: 2, name: 'Beta Compute' })
+    mockRoute.params.id = '2'
+    await nextTick()
+    await flushPromises()
+
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, id: 1, name: 'Alpha Research' })
+    mockRoute.params.id = '1'
+    await nextTick()
+    await flushPromises()
+
+    const detailCallsBeforeResolve = mockGetTeamDetail.mock.calls.length
+    resolveSave({ ...sampleDetail, name: 'Stale Save Alpha' })
+    await flushPromises()
+
+    expect(mockGetTeamDetail.mock.calls.length).toBe(detailCallsBeforeResolve)
   })
 })

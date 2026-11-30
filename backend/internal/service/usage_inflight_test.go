@@ -68,6 +68,35 @@ func TestFilterUsageInflightDropsFinishedBareID(t *testing.T) {
 	}
 }
 
+func TestFilterUsageInflightPersonalOnlyAndCompositeDedupKey(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	teamID := int64(5)
+	rows := []UsageInflightSnapshot{
+		{RequestID: "req-shared", UserID: 1, APIKeyID: 10, TeamID: 0, StartedAt: now},
+		{RequestID: "req-shared", UserID: 1, APIKeyID: 11, TeamID: teamID, StartedAt: now},
+		{RequestID: "req-shared", UserID: 2, APIKeyID: 20, TeamID: teamID, StartedAt: now},
+	}
+
+	// PersonalOnly excludes team-billed in-flight rows while keeping nil+!PersonalOnly unscoped.
+	personal := filterUsageInflight(rows, usagestats.UsageLogFilters{PersonalOnly: true}, nil)
+	if len(personal) != 1 || personal[0].APIKeyID != 10 {
+		t.Fatalf("PersonalOnly expected only key 10, got %+v", personal)
+	}
+	unscoped := filterUsageInflight(rows, usagestats.UsageLogFilters{}, nil)
+	if len(unscoped) != 3 {
+		t.Fatalf("unscoped expected all 3 rows, got %+v", unscoped)
+	}
+
+	// Composite dedup key (APIKeyID, normalized request ID) drops only key 11's copy, not key 20's.
+	finished := map[string]struct{}{
+		UsageInflightDedupKey(11, "client:req-shared"): {},
+	}
+	teamRows := filterUsageInflight(rows, usagestats.UsageLogFilters{TeamID: &teamID}, finished)
+	if len(teamRows) != 1 || teamRows[0].APIKeyID != 20 {
+		t.Fatalf("team dedup expected key 20 to survive, got %+v", teamRows)
+	}
+}
+
 func TestNormalizeUsageRequestIDKey(t *testing.T) {
 	uuid := "fcfb9013-144a-4994-a2e7-f40eb688adc5"
 	for _, tc := range []struct{ in, want string }{

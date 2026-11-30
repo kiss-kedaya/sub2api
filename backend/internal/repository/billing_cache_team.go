@@ -17,8 +17,9 @@ const (
 )
 
 var (
-	_ service.TeamBalanceCache           = (*billingCache)(nil)
-	_ service.TeamBalanceGenerationCache = (*billingCache)(nil)
+	_ service.TeamBalanceCache                 = (*billingCache)(nil)
+	_ service.TeamBalanceGenerationCache       = (*billingCache)(nil)
+	_ service.TeamBalanceAtMostGenerationCache = (*billingCache)(nil)
 )
 
 var setTeamBalanceIfAbsentAtGenScript = redis.NewScript(`
@@ -46,6 +47,22 @@ return 1
 var setTeamBalanceAtMostScript = redis.NewScript(`
 redis.call('INCR', KEYS[2])
 redis.call('EXPIRE', KEYS[2], tonumber(ARGV[2]))
+local current = redis.call('GET', KEYS[1])
+if not current or tonumber(ARGV[1]) < tonumber(current) then
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
+  return 1
+end
+return 0
+`)
+
+var setTeamBalanceAtMostAtGenScript = redis.NewScript(`
+local current_gen = redis.call('GET', KEYS[2])
+if current_gen == false then
+  current_gen = '0'
+end
+if current_gen ~= ARGV[3] then
+  return 0
+end
 local current = redis.call('GET', KEYS[1])
 if not current or tonumber(ARGV[1]) < tonumber(current) then
   redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
@@ -165,6 +182,21 @@ func (c *billingCache) SetTeamBalanceAtMost(ctx context.Context, teamID int64, b
 		[]string{billingTeamBalanceKey(teamID), billingTeamBalanceGenKey(teamID)},
 		balance,
 		int(jitteredTTL().Seconds()),
+	).Result()
+	return err
+}
+
+func (c *billingCache) SetTeamBalanceAtMostAtGeneration(ctx context.Context, teamID int64, balance float64, expectedGen int64) error {
+	if teamID <= 0 {
+		return nil
+	}
+	_, err := setTeamBalanceAtMostAtGenScript.Run(
+		ctx,
+		c.rdb,
+		[]string{billingTeamBalanceKey(teamID), billingTeamBalanceGenKey(teamID)},
+		balance,
+		int(jitteredTTL().Seconds()),
+		strconv.FormatInt(expectedGen, 10),
 	).Result()
 	return err
 }
