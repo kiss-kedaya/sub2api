@@ -5,9 +5,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
-	"io"
 	"math/big"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -108,56 +106,27 @@ func TestRecentReplayInitialCheckpointFailurePreventsForwardProgress(t *testing.
 	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestRecentReplayTimeoutHasAnIndependentBudgetAfterForwardProgress(t *testing.T) {
 	fixture := newRPCFixture(testTransfer())
 	worker, mock, _ := workerFixture(t, fixture)
 	worker.recentReplay = true
 	var forwardDeadline, replayDeadline time.Time
-	replaySecurityCalls := 0
 	worker.SetSecurityGuards(nil, func(ctx context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, from, to uint64) error {
 		if from == 103 {
 			forwardDeadline, _ = ctx.Deadline()
 		}
 		if from == 1 && to == 50 {
-			replaySecurityCalls++
+			replayDeadline, _ = ctx.Deadline()
+			return context.DeadlineExceeded
 		}
 		return nil
 	})
-	basePool := worker.pools["bsc"]
-	endpoint := basePool.Endpoints()[0]
-	transport := http.DefaultTransport
-	client := &http.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.Body != nil {
-				body, err := io.ReadAll(req.Body)
-				if err != nil {
-					return nil, err
-				}
-				req.Body = io.NopCloser(strings.NewReader(string(body)))
-				if strings.Contains(string(body), `"method":"eth_getLogs"`) &&
-					strings.Contains(string(body), `"fromBlock":"0x1"`) &&
-					strings.Contains(string(body), `"toBlock":"0x32"`) {
-					replayDeadline, _ = req.Context().Deadline()
-					return nil, context.DeadlineExceeded
-				}
-			}
-			return transport.RoundTrip(req)
-		}),
-	}
-	worker.pools["bsc"] = rpc.NewPoolWithHTTPClient(endpoint, client)
 	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(102))
 	expectReplayLoad(t, mock, nil, time.Time{})
 	expectReplaySave(mock, recentReplayState{Through: 102, Next: 1, After: -1}).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).WithArgs("bsc", int64(105)).WillReturnResult(sqlmock.NewResult(0, 1))
 	if err := worker.scanChain(t.Context(), worker.chains[0]); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("replay timeout was hidden or prevented forward completion", err)
-	}
-	if replaySecurityCalls != 0 {
-		t.Fatalf("replay re-ran securityRange %d times on range already covered by securityCovered", replaySecurityCalls)
 	}
 	if forwardDeadline.IsZero() || replayDeadline.IsZero() || !replayDeadline.Before(forwardDeadline) {
 		t.Fatal("replay inherited the forward deadline instead of its bounded independent budget")

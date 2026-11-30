@@ -133,7 +133,6 @@ type EVMScanner struct {
 	pool              *rpc.Pool
 	concurrency       int
 	addressBatchSize  int
-	witness           *syncWitness
 	historicalWitness bool
 	nativeCache       *nativeBlockCache
 }
@@ -150,12 +149,6 @@ func (c ChainConfig) evmScanner(pool *rpc.Pool) *EVMScanner {
 
 func NewEVMScanner(pool *rpc.Pool) *EVMScanner {
 	return &EVMScanner{pool: pool}
-}
-
-func (s *EVMScanner) withWitness(w *syncWitness) *EVMScanner {
-	cp := *s
-	cp.witness = w
-	return &cp
 }
 
 func (s *EVMScanner) withHistoricalWitness() *EVMScanner {
@@ -229,12 +222,11 @@ func (s *EVMScanner) scanRange(ctx context.Context, chain string, fromBlock, toB
 
 	// One budget per scanRange, shared by every concurrent batch: a dense or slow
 	// range may be subdivided, but a node failing every request can never turn
-	// one pass into a request storm.
+	// one pass into a request storm. Each scanRange creates its own syncWitness
+	// so near-tip empty logs cannot be validated by a stale pass-start head while
+	// deep ranges still reuse pool.CachedEndpointHead with a regression margin.
 	budget := newGetLogsBudget(maxGetLogsSplitRequests)
-	witness := s.witness
-	if witness == nil {
-		witness = newSyncWitness(s.pool)
-	}
+	witness := newSyncWitness(s.pool)
 	size := s.effectiveBatchSize()
 	results := make([]batchResult, (len(recipients)+size-1)/size)
 	scanBatch := func(index int) {
@@ -504,13 +496,13 @@ type witnessEntry struct {
 	failedHeight uint64 // smallest height that proved stale in this witness; 0 = none
 }
 
-// syncWitness proves, once per scan pass (or scanRange for standalone callers),
-// that the node which answered an eth_getLogs query had already reached the
-// range's last block. An endpoint behind the tip answers only for the blocks it
-// has, and that empty answer is indistinguishable from a complete range without
-// transfers. Heads only grow, so a head observed during this pass stays a valid
-// lower bound for every later requirement in it; sharing one witness across all
-// phases of a pass keeps the proof from repeating eth_blockNumber per stage.
+// syncWitness proves, once per scanRange, that the node which answered an
+// eth_getLogs query had already reached the range's last block. An endpoint
+// behind the tip answers only for the blocks it has, and that empty answer is
+// indistinguishable from a complete range without transfers. One witness per
+// scanRange keeps the proof from repeating eth_blockNumber across address
+// batches, while deep ranges reuse pool.CachedEndpointHead with a conservative
+// regression margin and any live regression lowers the recorded head at once.
 type syncWitness struct {
 	pool    *rpc.Pool
 	mu      sync.Mutex
@@ -521,8 +513,8 @@ func newSyncWitness(pool *rpc.Pool) *syncWitness {
 	return &syncWitness{pool: pool, entries: make(map[string]witnessEntry)}
 }
 
-// record seeds an already-verified height directly observed from endpoint
-// (for example, the pass's initial BlockNumberEndpoint call).
+// record stores an observed height directly verified on endpoint during this
+// witness (for example, after RequireSyncedTo succeeds).
 func (w *syncWitness) record(endpoint string, head uint64) {
 	if w == nil || endpoint == "" {
 		return
@@ -580,10 +572,11 @@ func (w *syncWitness) require(ctx context.Context, endpoint string, height uint6
 				w.entries = make(map[string]witnessEntry)
 			}
 			cur := w.entries[endpoint]
-			if !cur.hasHead || observed > cur.head {
-				cur.head = observed
-				cur.hasHead = true
-			}
+			// Always overwrite cur.head with the fresher live observation: if an
+			// endpoint regressed mid-pass, leaving a stale higher head would let
+			// later near-tip checks in this pass bypass re-verification.
+			cur.head = observed
+			cur.hasHead = true
 			if cur.failedHeight == 0 || height < cur.failedHeight {
 				cur.failedHeight = height
 			}

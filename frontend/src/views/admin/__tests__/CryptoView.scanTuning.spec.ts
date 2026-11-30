@@ -202,10 +202,34 @@ describe('CryptoView advanced scan & RPC tuning section', () => {
     await wrapper.get('[data-testid="crypto-credited-recheck-window-minutes"]').setValue('2')
     await flushPromises()
     expect(creditedInterval.attributes('max')).toBe('119')
+    // Blurring credited_recheck_interval_seconds clamps against the dynamic window bound (119, not 3600).
+    await creditedInterval.setValue('300')
+    await creditedInterval.trigger('blur')
+    await flushPromises()
+    expect((creditedInterval.element as HTMLInputElement).value).toBe('119')
+    // Shrinking window below the current interval does NOT silently rewrite interval,
+    // shows inline validation error, and blocks save BEFORE opening 2FA or calling PUT.
+    await wrapper.get('[data-testid="crypto-credited-recheck-window-minutes"]').setValue('1')
+    await flushPromises()
+    expect((creditedInterval.element as HTMLInputElement).value).toBe('119')
+    expect(wrapper.text()).toContain('admin.crypto.scanTuning.creditedRecheckIntervalWindowError')
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(mocks.showError).toHaveBeenCalledWith('admin.crypto.scanTuning.creditedRecheckIntervalWindowError')
+    expect(wrapper.find('#crypto-security-code').exists()).toBe(false)
+    expect(mocks.put).toHaveBeenCalledTimes(0)
+    // Restoring defaults and saving a valid shortened window (1m) with adjusted interval (59s) succeeds.
+    await creditedInterval.setValue('59')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('admin.crypto.scanTuning.creditedRecheckIntervalWindowError')
+    // Restore valid defaults for the in-flight save test below.
     await wrapper.get('[data-testid="crypto-credited-recheck-window-minutes"]').setValue('60')
+    await creditedInterval.setValue('60')
     await flushPromises()
 
-    // Start saving scan_interval_by_chain: { ethereum: 30 }.
+    // Start saving BOTH scan_interval_seconds: 30 and scan_interval_by_chain: { ethereum: 30 }.
+    const globalScanInterval = wrapper.get('[data-testid="crypto-scan-interval-seconds"]')
+    await globalScanInterval.setValue('30')
     await wrapper.get('[data-testid="crypto-scan-interval-ethereum"]').setValue('30')
     await saveButton(wrapper).trigger('click')
     await flushPromises()
@@ -214,16 +238,22 @@ describe('CryptoView advanced scan & RPC tuning section', () => {
     await flushPromises()
 
     expect(mocks.put).toHaveBeenCalledTimes(1)
-    expect(mocks.put.mock.calls[0][1]).toEqual({ scan_interval_by_chain: { ethereum: 30 } })
+    expect(mocks.put.mock.calls[0][1]).toEqual({
+      scan_interval_seconds: 30,
+      scan_interval_by_chain: { ethereum: 30 }
+    })
 
-    // While the first PUT is still in-flight, the operator edits scan_interval_by_chain.
+    // While the first PUT is still in-flight, the operator edits BOTH scalar scan_interval_seconds
+    // (30 -> 45) and map scan_interval_by_chain.
+    await globalScanInterval.setValue('45')
     await wrapper.get('[data-testid="crypto-scan-interval-bsc"]').setValue('15')
     await wrapper.get('[data-testid="crypto-scan-interval-ethereum"]').setValue('45')
 
-    // Complete the first PUT: snapshot updates to { ethereum: 30 }, while live form keeps in-flight edits.
+    // Complete the first PUT: snapshot updates to submitted values, while live form keeps in-flight edits.
     resolveFirstSave()
     await flushPromises()
 
+    expect((globalScanInterval.element as HTMLInputElement).value).toBe('45')
     expect((wrapper.get('[data-testid="crypto-scan-interval-bsc"]').element as HTMLInputElement).value).toBe('15')
     expect((wrapper.get('[data-testid="crypto-scan-interval-ethereum"]').element as HTMLInputElement).value).toBe('45')
 
@@ -233,7 +263,19 @@ describe('CryptoView advanced scan & RPC tuning section', () => {
 
     expect(mocks.put).toHaveBeenCalledTimes(2)
     expect(mocks.put.mock.calls[1][1]).toEqual({
+      scan_interval_seconds: 45,
       scan_interval_by_chain: { bsc: 15, ethereum: 45 }
+    })
+
+    // Saving a shortened window (1m) together with an adjusted valid interval (59s) succeeds cleanly.
+    await wrapper.get('[data-testid="crypto-credited-recheck-window-minutes"]').setValue('1')
+    await creditedInterval.setValue('59')
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(mocks.put).toHaveBeenCalledTimes(3)
+    expect(mocks.put.mock.calls[2][1]).toEqual({
+      credited_recheck_window_minutes: 1,
+      credited_recheck_interval_seconds: 59
     })
   })
 })

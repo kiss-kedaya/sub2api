@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -80,13 +81,22 @@ type reconcileBatchCache struct {
 }
 
 type chainReconcileCache struct {
-	hasHead      bool
-	head         uint64
-	hasSafe      bool
-	safe         uint64
-	hasFinalized bool
-	finalized    uint64
-	canonical    map[uint64]string
+	hasHead          bool
+	head             uint64
+	hasSafe          bool
+	safe             uint64
+	hasFinalized     bool
+	finalized        uint64
+	canonical        map[uint64]string
+	canonicalParents map[uint64]string
+}
+
+func (e *chainReconcileCache) resetForReorg() {
+	e.canonical = make(map[uint64]string)
+	e.canonicalParents = make(map[uint64]string)
+	e.hasHead = false
+	e.hasSafe = false
+	e.hasFinalized = false
 }
 
 func newReconcileBatchCache() *reconcileBatchCache {
@@ -166,17 +176,37 @@ func cachedHeadHasFinalityMargin(head, blockNumber, confirmations, margin uint64
 	return depth-confirmations >= margin
 }
 
+func fetchBSCFinalizedBlockNumber(ctx context.Context, pool *rpc.Pool) (uint64, error) {
+	raw, err := pool.Call(ctx, "eth_getBlockByNumber", []any{"finalized", false})
+	if err != nil {
+		return 0, fmt.Errorf("BSC finalized block: %w", err)
+	}
+	var block struct {
+		Number string `json:"number"`
+	}
+	if err := json.Unmarshal(raw, &block); err != nil {
+		return 0, fmt.Errorf("decode BSC finalized block: %w", err)
+	}
+	finalized, err := hexQuantity(block.Number)
+	if err != nil {
+		return 0, fmt.Errorf("BSC finalized block unavailable: %w", err)
+	}
+	return finalized, nil
+}
+
 // transactionIsFinalCached enforces configured depth, and additionally safe when
 // available. Only safe-tag errors may fall back to depth; head errors may not.
 // Subtraction avoids overflow on blockNumber+confirmations.
 func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string, blockNumber, confirmations uint64, cache *reconcileBatchCache) (bool, error) {
 	entry := cache.chain(chain)
 	var (
-		safe    uint64
-		safeErr error
+		safe          uint64
+		safeErr       error
+		safeFromCache bool
 	)
 	if entry != nil && entry.hasSafe {
 		safe = entry.safe
+		safeFromCache = true
 	} else {
 		safe, safeErr = fetchSafeBlockNumber(ctx, pool)
 		if safeErr == nil && entry != nil {
@@ -202,8 +232,27 @@ func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string,
 			return false, err
 		}
 		if entry != nil {
+			if entry.hasHead && head < entry.head {
+				// Mid-batch tip regression observed: flush cached headers and
+				// finality heights so later rows cannot trust pre-regression state.
+				entry.resetForReorg()
+			}
 			entry.head = head
 			entry.hasHead = true
+		}
+		if safeFromCache && head < safe {
+			// Live head fell below the cached safe height; re-verify safe live.
+			safe, safeErr = fetchSafeBlockNumber(ctx, pool)
+			if safeErr == nil && entry != nil {
+				entry.safe = safe
+				entry.hasSafe = true
+			}
+			if safeErr != nil && pool.RequiresIndependentVerification() {
+				return false, fmt.Errorf("independent safe block: %w", safeErr)
+			}
+			if safeErr == nil && blockNumber > safe {
+				return false, nil
+			}
 		}
 	}
 	return head >= blockNumber && head-blockNumber >= confirmations, nil
@@ -221,23 +270,18 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 		return transactionIsFinalCached(ctx, pool, chain, blockNumber, confirmations, cache)
 	}
 	entry := cache.chain(chain)
-	var finalized uint64
+	var (
+		finalized          uint64
+		finalizedFromCache bool
+		err                error
+	)
 	if entry != nil && entry.hasFinalized {
 		finalized = entry.finalized
+		finalizedFromCache = true
 	} else {
-		raw, err := pool.Call(ctx, "eth_getBlockByNumber", []any{"finalized", false})
+		finalized, err = fetchBSCFinalizedBlockNumber(ctx, pool)
 		if err != nil {
-			return false, fmt.Errorf("BSC finalized block: %w", err)
-		}
-		var block struct {
-			Number string `json:"number"`
-		}
-		if err := json.Unmarshal(raw, &block); err != nil {
-			return false, fmt.Errorf("decode BSC finalized block: %w", err)
-		}
-		finalized, err = hexQuantity(block.Number)
-		if err != nil {
-			return false, fmt.Errorf("BSC finalized block unavailable: %w", err)
+			return false, err
 		}
 		if entry != nil {
 			entry.finalized = finalized
@@ -247,10 +291,7 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 	if finalized < blockNumber {
 		return false, nil
 	}
-	var (
-		head uint64
-		err  error
-	)
+	var head uint64
 	if entry != nil && entry.hasHead && cachedHeadHasFinalityMargin(entry.head, blockNumber, confirmations, finalityHeadCacheMargin) {
 		head = entry.head
 	} else {
@@ -259,8 +300,24 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 			return false, fmt.Errorf("BSC finality head: %w", err)
 		}
 		if entry != nil {
+			if entry.hasHead && head < entry.head {
+				entry.resetForReorg()
+			}
 			entry.head = head
 			entry.hasHead = true
+		}
+		if finalizedFromCache && head < finalized {
+			finalized, err = fetchBSCFinalizedBlockNumber(ctx, pool)
+			if err != nil {
+				return false, err
+			}
+			if entry != nil {
+				entry.finalized = finalized
+				entry.hasFinalized = true
+			}
+			if finalized < blockNumber {
+				return false, nil
+			}
 		}
 	}
 	return head >= blockNumber && head-blockNumber >= confirmations, nil
@@ -467,28 +524,58 @@ func verifyCanonicalBlock(ctx context.Context, pool *rpc.Pool, receipt *ReceiptC
 
 func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain string, receipt *ReceiptCheck, cache *reconcileBatchCache) error {
 	entry := cache.chain(chain)
+	contested := false
 	if entry != nil && entry.canonical != nil {
-		if hash, ok := entry.canonical[receipt.BlockNumber]; ok && strings.EqualFold(hash, receipt.BlockHash) {
-			return nil
+		if hash, ok := entry.canonical[receipt.BlockNumber]; ok {
+			if strings.EqualFold(hash, receipt.BlockHash) {
+				return nil
+			}
+			contested = true
 		}
 	}
 	header, err := fetchCanonicalBlockHeader(ctx, pool, receipt.BlockNumber)
 	if err != nil {
+		if contested && entry != nil && entry.canonical != nil {
+			// A cached header conflicted with a live receipt and could not be
+			// re-verified; evict the contested entry so later rows must verify live.
+			delete(entry.canonical, receipt.BlockNumber)
+			delete(entry.canonicalParents, receipt.BlockNumber)
+		}
 		return err
 	}
 	if entry != nil {
+		sameHeightConflict := false
 		if prevHash, hadPrev := entry.canonical[receipt.BlockNumber]; hadPrev && !strings.EqualFold(prevHash, header.hash) {
-			// A mid-batch reorg replaced a previously cached canonical block: drop
-			// stale headers and finality heights for this chain before storing the
-			// refreshed header so later rows do not see pre-reorg state.
-			entry.canonical = make(map[uint64]string)
-			entry.hasHead = false
-			entry.hasSafe = false
-			entry.hasFinalized = false
+			sameHeightConflict = true
+		}
+		parentConflict := false
+		if receipt.BlockNumber > 0 && validHash(header.parentHash) {
+			if parentPrev, ok := entry.canonical[receipt.BlockNumber-1]; ok && !strings.EqualFold(parentPrev, header.parentHash) {
+				parentConflict = true
+			}
+		}
+		childConflict := false
+		if receipt.BlockNumber < math.MaxUint64 {
+			if childParent, ok := entry.canonicalParents[receipt.BlockNumber+1]; ok && validHash(childParent) && !strings.EqualFold(childParent, header.hash) {
+				childConflict = true
+			}
+		}
+		if sameHeightConflict || parentConflict || childConflict {
+			// A mid-batch reorg replaced a previously cached canonical block or
+			// contradicted a cached adjacent block: drop stale headers and finality
+			// heights for this chain before storing the refreshed header so later
+			// rows do not see pre-reorg state.
+			entry.resetForReorg()
 		} else if entry.canonical == nil {
 			entry.canonical = make(map[uint64]string)
 		}
 		entry.canonical[receipt.BlockNumber] = header.hash
+		if validHash(header.parentHash) {
+			if entry.canonicalParents == nil {
+				entry.canonicalParents = make(map[uint64]string)
+			}
+			entry.canonicalParents[receipt.BlockNumber] = header.parentHash
+		}
 	}
 	if !strings.EqualFold(header.hash, receipt.BlockHash) {
 		return ErrNonCanonicalBlock

@@ -698,6 +698,7 @@ export default {
       getLogsAddressBatchSizeHint: 'Default 200 (1–10000). Clamped by rpc_limits.max_addresses; larger batches reduce request counts proportionally.',
       creditedRecheckIntervalSeconds: 'Finalized credit recheck interval (seconds)',
       creditedRecheckIntervalSecondsHint: 'Default 60s (1–3600, must be less than the recheck window). Minimum interval between reorg rechecks of finalized credited orders.',
+      creditedRecheckIntervalWindowError: 'Must be less than the recheck window (at most {max}s).',
       provisionalRecheckIntervalSeconds: 'Provisional (instant) credit recheck interval (seconds)',
       provisionalRecheckIntervalSecondsHint: 'Default 10s (1–3600). Controls reorg checks for 0-confirmation provisional credits and suspected missing receipts.',
       creditedRecheckWindowMinutes: 'Credited reorg recheck window (minutes)',

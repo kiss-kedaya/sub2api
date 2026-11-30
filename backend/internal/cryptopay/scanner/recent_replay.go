@@ -167,7 +167,11 @@ func (w *Worker) replayRecentRange(ctx context.Context, scanner *EVMScanner, poo
 	for batch := 0; batch < maxScanBatchesPerChain && state.Next <= state.Through; batch++ {
 		span := w.recentReplayBatchSpan(maxRange)
 		to := state.Next + min(span-1, state.Through-state.Next)
-		if w.securityRange != nil && !w.securityRangeCovered(chain.Chain, state.Next, to) {
+		if w.securityRange != nil {
+			// Always re-run outflow security screening for each replay batch:
+			// neither the durable cursor nor height-only same-pass coverage can
+			// prove that an RPC provider did not index a late outgoing log or
+			// reorg onto replacement blocks since the earlier scan.
 			if err := w.securityRange(ctx, replayScanner, pool, chain, state.Next, to); err != nil {
 				return err
 			}

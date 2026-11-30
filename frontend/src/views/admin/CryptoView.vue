@@ -491,7 +491,7 @@
                       </div>
                       <USeparator />
                       <div class="grid gap-4 sm:grid-cols-3">
-                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')" :error="creditedRecheckIntervalError" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.credited_recheck_interval_seconds"
                             data-testid="crypto-credited-recheck-interval-seconds"
@@ -2017,12 +2017,26 @@ function normalizeScanTuningInt(key: ScanTuningIntKey, value: unknown): number {
 
 function clampScanTuningField(key: ScanTuningIntKey) {
   if (!config.value) return
-  config.value[key] = normalizeScanTuningInt(key, config.value[key])
+  let normalized = normalizeScanTuningInt(key, config.value[key])
+  if (key === 'credited_recheck_interval_seconds') {
+    normalized = Math.min(normalized, creditedRecheckIntervalMax.value)
+  }
+  config.value[key] = normalized
 }
 
 const creditedRecheckIntervalMax = computed(() => {
   const windowMinutes = normalizeScanTuningInt('credited_recheck_window_minutes', config.value?.credited_recheck_window_minutes)
   return Math.min(SCAN_TUNING_INT_BOUNDS.credited_recheck_interval_seconds.max, Math.max(1, windowMinutes * 60 - 1))
+})
+
+const creditedRecheckIntervalError = computed<string | false>(() => {
+  if (!config.value) return false
+  const interval = normalizeScanTuningInt('credited_recheck_interval_seconds', config.value.credited_recheck_interval_seconds)
+  const windowSeconds = normalizeScanTuningInt('credited_recheck_window_minutes', config.value.credited_recheck_window_minutes) * 60
+  if (interval >= windowSeconds) {
+    return t('admin.crypto.scanTuning.creditedRecheckIntervalWindowError', { max: creditedRecheckIntervalMax.value })
+  }
+  return false
 })
 
 function sanitizePositiveIntMap(source: Record<string, number> | undefined, maxVal = 3600): Record<string, number> {
@@ -2210,7 +2224,17 @@ async function saveConfig() {
   if (!config.value || savingConfig.value) return
   const patch = JSON.parse(JSON.stringify(buildConfigPatch())) as CryptoConfigPatch
   if (!Object.keys(patch).length) return
+  if (
+    creditedRecheckIntervalError.value &&
+    ('credited_recheck_interval_seconds' in patch || 'credited_recheck_window_minutes' in patch)
+  ) {
+    appStore.showError(creditedRecheckIntervalError.value)
+    return
+  }
   const snapshot = JSON.parse(JSON.stringify(config.value)) as CryptoConfig
+  const submittedTuningValues = Object.fromEntries(
+    (Object.keys(SCAN_TUNING_INT_BOUNDS) as ScanTuningIntKey[]).map(key => [key, config.value![key]])
+  ) as Record<ScanTuningIntKey, unknown>
   const label = `${t('admin.crypto.saveConfirmMessage', { count: riskyChanges.value.length })}\n${riskyChanges.value.join('\n')}`
   savingConfig.value = true
   configSaved.value = false
@@ -2252,7 +2276,7 @@ async function saveConfig() {
           snapshot[tuningKey] = patch[tuningKey]
           if (
             config.value &&
-            normalizeScanTuningInt(tuningKey, config.value[tuningKey]) === patch[tuningKey]
+            Object.is(config.value[tuningKey], submittedTuningValues[tuningKey])
           ) {
             config.value[tuningKey] = patch[tuningKey]
           }

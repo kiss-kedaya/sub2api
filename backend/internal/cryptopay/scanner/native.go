@@ -275,11 +275,15 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 	blocks := int(toBlock - fromBlock + 1)
 	results := make([]batchResult, blocks)
 	fromCache := make([]bool, blocks)
+	blockHashes := make([]string, blocks)
+	parentHashes := make([]string, blocks)
 	var reorgDetected atomic.Bool
 	scanBlock := func(index int) {
 		block := fromBlock + uint64(index)
-		transfers, cached, reorg, err := s.nativeBlockTransfers(ctx, chain, block, recipientSet)
+		transfers, cached, reorg, hash, parentHash, err := s.nativeBlockTransfers(ctx, chain, block, recipientSet)
 		fromCache[index] = cached
+		blockHashes[index] = hash
+		parentHashes[index] = parentHash
 		if reorg {
 			reorgDetected.Store(true)
 		}
@@ -288,23 +292,65 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 	workers := s.scanWorkers()
 	refetchCachedOnReorg := func(w int) {
 		// If a freshly fetched block revealed a parentHash mismatch against a cached
-		// block, the cache for this chain has been cleared. Invalidate every slot in
-		// this window that came from the pre-reorg cache BEFORE checking ctx.Err() or
-		// starting re-fetch so cancellation or timeout can never return stale
-		// pre-reorg transfers as done with a nil error.
-		for attempt := 0; reorgDetected.Swap(false); attempt++ {
-			var cachedIndices []int
-			for index, wasCached := range fromCache {
-				if wasCached {
-					fromCache[index] = false
-					results[index] = batchResult{}
-					cachedIndices = append(cachedIndices, index)
+		// block (or against an adjacent block fetched in this same window), clear
+		// the chain cache and invalidate every affected slot BEFORE checking
+		// ctx.Err() or starting re-fetch so cancellation, timeout, or repeated
+		// fork splits can never return stale pre-reorg transfers as done with nil err.
+		for attempt := 0; ; attempt++ {
+			reorg := reorgDetected.Swap(false)
+			invalidate := make([]bool, blocks)
+			hasMismatch := false
+			if reorg {
+				for index, wasCached := range fromCache {
+					if wasCached {
+						invalidate[index] = true
+					}
 				}
 			}
-			if len(cachedIndices) == 0 || ctx.Err() != nil || attempt >= 2 {
+			for i := 0; i+1 < blocks; i++ {
+				if !results[i].done || results[i].err != nil || !results[i+1].done || results[i+1].err != nil {
+					continue
+				}
+				if !validHash(blockHashes[i]) || !validHash(parentHashes[i+1]) {
+					continue
+				}
+				if !strings.EqualFold(blockHashes[i], parentHashes[i+1]) {
+					hasMismatch = true
+					break
+				}
+			}
+			if hasMismatch {
+				// Any adjacent parentHash mismatch inside the window leaves the fork
+				// identity of every completed block in this window unproven (whether
+				// it came from cache or RPC). Invalidate all completed slots and
+				// rebuild from scratch (or return an incomplete-range error once the
+				// recovery bound is exhausted).
+				for j := 0; j < blocks; j++ {
+					if results[j].done && results[j].err == nil {
+						invalidate[j] = true
+					}
+				}
+			}
+			if !reorg && !hasMismatch {
 				return
 			}
-			runBatches(ctx, len(cachedIndices), w, func(i int) { scanBlock(cachedIndices[i]) })
+			var refetchIndices []int
+			for index, marked := range invalidate {
+				if marked {
+					fromCache[index] = false
+					blockHashes[index] = ""
+					parentHashes[index] = ""
+					results[index] = batchResult{}
+					refetchIndices = append(refetchIndices, index)
+				}
+			}
+			// Evict the chain cache before re-fetching so an out-of-order stale
+			// put() during a concurrent reorg cannot poison the re-fetch.
+			s.nativeCache.invalidateChain(chain)
+			if len(refetchIndices) == 0 || ctx.Err() != nil || attempt >= 2 {
+				return
+			}
+			runBatches(ctx, len(refetchIndices), w, func(i int) { scanBlock(refetchIndices[i]) })
 		}
 	}
 	runBatches(ctx, blocks, workers, scanBlock)
@@ -373,30 +419,30 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 
 // nativeBlockTransfers reads one block with full transactions and returns the
 // native transfers that paid a watched recipient.
-func (s *EVMScanner) nativeBlockTransfers(ctx context.Context, chain string, block uint64, recipients map[string]struct{}) (transfers []Transfer, fromCache bool, reorgDetected bool, err error) {
+func (s *EVMScanner) nativeBlockTransfers(ctx context.Context, chain string, block uint64, recipients map[string]struct{}) (transfers []Transfer, fromCache bool, reorgDetected bool, blockHash string, parentHash string, err error) {
 	if s.nativeCache != nil {
 		if cached, ok := s.nativeCache.get(chain, block); ok {
-			return filterCachedNativeTransfers(chain, cached, recipients), true, false, nil
+			return filterCachedNativeTransfers(chain, cached, recipients), true, false, cached.hash, cached.parentHash, nil
 		}
 	}
 	raw, _, err := s.pool.CallEndpoint(ctx, "eth_getBlockByNumber", []any{fmt.Sprintf("0x%x", block), true})
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, false, "", "", err
 	}
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		// A node that cannot answer for this height would otherwise be
 		// indistinguishable from a block with no deposits.
-		return nil, false, false, &rpc.Failure{Kind: "response"}
+		return nil, false, false, "", "", &rpc.Failure{Kind: "response"}
 	}
 	var decoded nativeBlock
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return nil, false, false, fmt.Errorf("getBlock decode: %w", err)
+		return nil, false, false, "", "", fmt.Errorf("getBlock decode: %w", err)
 	}
 	// The answer must be the block that was asked for. A lagging or faulty
 	// endpoint must not be able to shift a deposit onto another height.
 	number, err := hexQuantity(decoded.Number)
 	if err != nil || number != block || !validHash(decoded.Hash) {
-		return nil, false, false, &rpc.Failure{Kind: "response"}
+		return nil, false, false, "", "", &rpc.Failure{Kind: "response"}
 	}
 	var parsed []cachedNativeTx
 	if s.nativeCache != nil {
@@ -450,7 +496,7 @@ func (s *EVMScanner) nativeBlockTransfers(ctx context.Context, chain string, blo
 			fetchedAt:  s.nativeCache.now(),
 		})
 	}
-	return out, false, reorgDetected, nil
+	return out, false, reorgDetected, decoded.Hash, decoded.ParentHash, nil
 }
 
 // fetchNativeTransaction loads the mined transaction a native deposit claims

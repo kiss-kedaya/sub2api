@@ -697,6 +697,7 @@ export default {
       getLogsAddressBatchSizeHint: '默认 200（范围 1–10000）。自动受 rpc_limits.max_addresses 约束；节点支持大过滤时调大可成倍减少请求。',
       creditedRecheckIntervalSeconds: '已终局入账复核间隔（秒）',
       creditedRecheckIntervalSecondsHint: '默认 60 秒（范围 1–3600，须小于复核窗口时长）。控制已最终确认订单在风控窗口内的最小复核间隔。',
+      creditedRecheckIntervalWindowError: '须小于复核窗口时长（最多 {max} 秒）。',
       provisionalRecheckIntervalSeconds: '即时入账（临时）复核间隔（秒）',
       provisionalRecheckIntervalSecondsHint: '默认 10 秒（范围 1–3600）。用于 0 确认临时入账与疑似缺失回执订单的高频防重组复核。',
       creditedRecheckWindowMinutes: '已入账风控复核窗口（分钟）',
