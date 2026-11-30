@@ -215,6 +215,8 @@ type PaymentService struct {
 	// depositAddressResolver supplies the per-user on-chain address for the
 	// built-in crypto channel. Nil for deployments without that channel.
 	depositAddressResolver DepositAddressResolver
+	// orderIDGen overrides random payment order ID generation in tests.
+	orderIDGen func() (int64, error)
 }
 
 // DepositAddressResolver returns the user's EVM deposit address. Kept as a

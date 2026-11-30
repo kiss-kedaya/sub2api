@@ -192,7 +192,7 @@ func TestSubsiteRepo_ListSubsitePaymentOrders_EnforcesUserSubsiteJoin(t *testing
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM payment_orders po JOIN users u ON u\.id = po\.user_id WHERE po\.subsite_id = \$1 AND u\.subsite_id = \$1`).
 		WithArgs(int64(9)).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
-	mock.ExpectQuery(`FROM payment_orders po\s+JOIN users u ON u\.id = po\.user_id\s+WHERE po\.subsite_id = \$1 AND u\.subsite_id = \$1`).
+	mock.ExpectQuery(`FROM payment_orders po\s+JOIN users u ON u\.id = po\.user_id\s+WHERE po\.subsite_id = \$1 AND u\.subsite_id = \$1\s+ORDER BY po\.created_at DESC, po\.id DESC`).
 		WithArgs(int64(9), 20, 0).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "user_email", "out_trade_no", "order_type", "payment_type", "currency", "amount", "pay_amount", "status", "paid_at", "created_at"}))
 

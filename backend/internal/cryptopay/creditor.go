@@ -30,9 +30,18 @@ type DepositCreditor struct {
 	db        *sql.DB
 	payments  *service.PaymentService
 	fulfill   func(context.Context, int64) error
+	// orderIDGen overrides random order ID generation in tests.
+	orderIDGen func() (int64, error)
 	// bark is optional: deployments without user notifications leave it nil
 	// and every send is a no-op (the client is nil-safe).
 	bark *notify.UserBarkService
+}
+
+func (c *DepositCreditor) nextOrderID() (int64, error) {
+	if c != nil && c.orderIDGen != nil {
+		return c.orderIDGen()
+	}
+	return payment.GenerateRandomOrderID()
 }
 
 func NewDepositCreditor(entClient *dbent.Client, payments *service.PaymentService, db *sql.DB) *DepositCreditor {
@@ -143,41 +152,63 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 		snapshot["native_price_source"] = req.NativePriceSource
 	}
 	paidToken := decimal.NewFromBigInt(req.Amount, -int32(req.Decimals))
-	order, err = c.entClient.PaymentOrder.Create().
-		SetUserID(req.UserID).
-		SetNillableSubsiteID(user.SubsiteID).
-		SetUserEmail(user.Email).
-		SetUserName(displayName).
-		SetAmount(creditAmount.InexactFloat64()).
-		SetPayAmount(paidToken.Round(3).InexactFloat64()).
-		SetFeeRate(0).
-		SetRechargeCode(rechargeCode).
-		SetOutTradeNo(outTradeNo).
-		SetPaymentType(payment.TypeCrypto).
-		SetPaymentTradeNo(req.TxHash).
-		SetOrderType(payment.OrderTypeBalance).
-		SetProviderKey(payment.TypeCrypto).
-		SetStatus(payment.OrderStatusPaid).
-		SetPaidAt(paidAt).
-		// expires_at is required; the deposit already happened, so the
-		// expiry is moot — anchor it at the paid time.
-		SetExpiresAt(paidAt).
-		// client_ip / src_host are required origin fields. A chain deposit
-		// has no HTTP client, so mark the source as the crypto watcher.
-		SetClientIP("crypto").
-		SetSrcHost("crypto").
-		SetProviderSnapshot(snapshot).
-		Save(ctx)
-	if err != nil {
+	for attempt := 0; attempt < payment.MaxOrderIDAllocationAttempts; attempt++ {
+		orderID, genErr := c.nextOrderID()
+		if genErr != nil {
+			return fmt.Errorf("cryptopay credit: %w", genErr)
+		}
+		order, err = c.entClient.PaymentOrder.Create().
+			SetID(orderID).
+			SetUserID(req.UserID).
+			SetNillableSubsiteID(user.SubsiteID).
+			SetUserEmail(user.Email).
+			SetUserName(displayName).
+			SetAmount(creditAmount.InexactFloat64()).
+			SetPayAmount(paidToken.Round(3).InexactFloat64()).
+			SetFeeRate(0).
+			SetRechargeCode(rechargeCode).
+			SetOutTradeNo(outTradeNo).
+			SetPaymentType(payment.TypeCrypto).
+			SetPaymentTradeNo(req.TxHash).
+			SetOrderType(payment.OrderTypeBalance).
+			SetProviderKey(payment.TypeCrypto).
+			SetStatus(payment.OrderStatusPaid).
+			SetPaidAt(paidAt).
+			// expires_at is required; the deposit already happened, so the
+			// expiry is moot — anchor it at the paid time.
+			SetExpiresAt(paidAt).
+			// client_ip / src_host are required origin fields. A chain deposit
+			// has no HTTP client, so mark the source as the crypto watcher.
+			SetClientIP("crypto").
+			SetSrcHost("crypto").
+			SetProviderSnapshot(snapshot).
+			Save(ctx)
+		if err == nil {
+			break
+		}
 		if !dbent.IsConstraintError(err) {
 			return fmt.Errorf("cryptopay credit: create order: %w", err)
 		}
 		// Another scanner may have created the same order concurrently. Load
 		// that exact identity; never treat an arbitrary constraint as success.
-		order, err = c.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(ctx)
-		if err != nil {
-			return fmt.Errorf("cryptopay credit: reload concurrent order: %w", err)
+		existing, reloadErr := c.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(ctx)
+		if reloadErr == nil {
+			order = existing
+			break
 		}
+		if !dbent.IsNotFound(reloadErr) {
+			return fmt.Errorf("cryptopay credit: reload concurrent order: %w", reloadErr)
+		}
+		// If the constraint error came from a colliding random primary key,
+		// retry with a fresh random ID; otherwise return the constraint error.
+		idExists, idErr := c.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(orderID)).Exist(ctx)
+		if idErr == nil && idExists && attempt+1 < payment.MaxOrderIDAllocationAttempts {
+			continue
+		}
+		return fmt.Errorf("cryptopay credit: create order: %w", err)
+	}
+	if order == nil {
+		return fmt.Errorf("cryptopay credit: create order: exhausted %d order id attempts", payment.MaxOrderIDAllocationAttempts)
 	}
 	return c.resume(ctx, req, order, rechargeCode)
 }
