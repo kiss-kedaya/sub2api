@@ -11,6 +11,8 @@ import "strings"
 var publicVendorHosts = map[string]struct{}{
 	"console.anthropic.com":    {},
 	"docs.anthropic.com":       {},
+	"platform.claude.com":      {},
+	"docs.claude.com":          {},
 	"support.anthropic.com":    {},
 	"status.anthropic.com":     {},
 	"www.anthropic.com":        {},

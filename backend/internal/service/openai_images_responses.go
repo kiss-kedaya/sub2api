@@ -34,10 +34,14 @@ type openAIResponsesImageResult struct {
 }
 
 type OpenAIImagesUpstreamError struct {
-	StatusCode        int
-	ErrorType         string
-	Code              string
-	Message           string
+	StatusCode int
+	ErrorType  string
+	Code       string
+	Message    string
+	// RawMessage retains the unsanitized upstream error message so client-facing
+	// writers can honor the group's RedactUpstreamErrors policy while ops sinks
+	// and Error() continue to use the sanitized Message field.
+	RawMessage        string
 	Param             string
 	UpstreamRequestID string
 
@@ -103,6 +107,16 @@ func (e *OpenAIImagesUpstreamError) clientMessage() string {
 	return "Upstream request failed"
 }
 
+func (e *OpenAIImagesUpstreamError) rawClientMessage() string {
+	if e == nil {
+		return "Upstream request failed"
+	}
+	if trimmed := strings.TrimSpace(e.RawMessage); trimmed != "" {
+		return trimmed
+	}
+	return e.clientMessage()
+}
+
 // IsOpenAIImagesRetryableUpstreamError reports whether an Images error is an
 // upstream server failure that may be retried on another account.
 func IsOpenAIImagesRetryableUpstreamError(err *OpenAIImagesUpstreamError) bool {
@@ -145,7 +159,7 @@ func openAIImagesUpstreamErrorResponseBody(err *OpenAIImagesUpstreamError) []byt
 	}
 	body := []byte(`{"error":{"type":"","message":""}}`)
 	body, _ = sjson.SetBytes(body, "error.type", err.clientErrorType())
-	body, _ = sjson.SetBytes(body, "error.message", err.clientMessage())
+	body, _ = sjson.SetBytes(body, "error.message", err.rawClientMessage())
 	if code := strings.TrimSpace(err.Code); code != "" {
 		body, _ = sjson.SetBytes(body, "error.code", code)
 	}
@@ -752,6 +766,7 @@ func openAIImagesTextFallbackErrorForText(text string) *OpenAIImagesUpstreamErro
 			ErrorType:  "image_generation_user_error",
 			Code:       "content_policy_violation",
 			Message:    sanitizeUpstreamErrorMessage(text),
+			RawMessage: text,
 		}
 	}
 	return &OpenAIImagesUpstreamError{
@@ -918,11 +933,13 @@ func openAIImagesHTTP200Error(body []byte, header http.Header) *OpenAIImagesUpst
 				message := strings.TrimSpace(errorObj.String())
 				if message != "" {
 					status := openAIImagesTextErrorStatus(message)
+					bounded := openAIImagesBoundedErrorMessage(message)
 					return &OpenAIImagesUpstreamError{
 						StatusCode:        status,
 						ErrorType:         openAIImagesTextErrorType(status),
 						Code:              openAIImagesTextErrorCode(message, requestID),
-						Message:           sanitizeUpstreamErrorMessage(openAIImagesBoundedErrorMessage(message)),
+						Message:           sanitizeUpstreamErrorMessage(bounded),
+						RawMessage:        bounded,
 						UpstreamRequestID: requestID,
 					}
 				}
@@ -947,11 +964,13 @@ func openAIImagesHTTP200Error(body []byte, header http.Header) *OpenAIImagesUpst
 				continue
 			}
 			status := openAIImagesTextErrorStatus(message)
+			bounded := openAIImagesBoundedErrorMessage(message)
 			return &OpenAIImagesUpstreamError{
 				StatusCode:        status,
 				ErrorType:         openAIImagesTextErrorType(status),
 				Code:              openAIImagesTextErrorCode(message, requestID),
-				Message:           sanitizeUpstreamErrorMessage(openAIImagesBoundedErrorMessage(message)),
+				Message:           sanitizeUpstreamErrorMessage(bounded),
+				RawMessage:        bounded,
 				UpstreamRequestID: requestID,
 			}
 		}
@@ -963,11 +982,13 @@ func openAIImagesHTTP200Error(body []byte, header http.Header) *OpenAIImagesUpst
 		return nil
 	}
 	status := openAIImagesTextErrorStatus(text)
+	bounded := openAIImagesBoundedErrorMessage(text)
 	return &OpenAIImagesUpstreamError{
 		StatusCode:        status,
 		ErrorType:         openAIImagesTextErrorType(status),
 		Code:              openAIImagesTextErrorCode(text, requestID),
-		Message:           sanitizeUpstreamErrorMessage(openAIImagesBoundedErrorMessage(text)),
+		Message:           sanitizeUpstreamErrorMessage(bounded),
+		RawMessage:        bounded,
 		UpstreamRequestID: requestID,
 	}
 }
@@ -1041,6 +1062,7 @@ func openAIImagesIncompleteUpstreamError(response gjson.Result) *OpenAIImagesUps
 		ErrorType:         errType,
 		Code:              "response_incomplete",
 		Message:           sanitizeUpstreamErrorMessage(message),
+		RawMessage:        message,
 		UpstreamRequestID: strings.TrimSpace(response.Get("id").String()),
 	}
 }
@@ -1062,6 +1084,7 @@ func openAIImagesUpstreamErrorFromGJSON(errorObj gjson.Result, upstreamRequestID
 		ErrorType:         errType,
 		Code:              code,
 		Message:           sanitizeUpstreamErrorMessage(message),
+		RawMessage:        message,
 		Param:             param,
 		UpstreamRequestID: strings.TrimSpace(upstreamRequestID),
 	}
@@ -1081,9 +1104,11 @@ func openAIImagesUpstreamErrorFromHTTP(statusCode int, header http.Header, body 
 	errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String())
 	code := strings.TrimSpace(extractUpstreamErrorCode(body))
 	param := strings.TrimSpace(gjson.GetBytes(body, "error.param").String())
-	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(body)))
+	rawMessage := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	message := sanitizeUpstreamErrorMessage(rawMessage)
 	if message == "" {
-		message = fmt.Sprintf("Upstream request failed (status %d)", statusCode)
+		rawMessage = fmt.Sprintf("Upstream request failed (status %d)", statusCode)
+		message = rawMessage
 	}
 	if errType == "" {
 		errType = openAIImagesErrorTypeForStatus(statusCode)
@@ -1097,6 +1122,7 @@ func openAIImagesUpstreamErrorFromHTTP(statusCode int, header http.Header, body 
 		ErrorType:         errType,
 		Code:              code,
 		Message:           message,
+		RawMessage:        rawMessage,
 		Param:             param,
 		UpstreamRequestID: requestID,
 	}
@@ -1309,10 +1335,18 @@ func buildOpenAIImagesStreamErrorBody(message string) []byte {
 }
 
 func buildOpenAIImagesStreamErrorBodyFromUpstream(err *OpenAIImagesUpstreamError) []byte {
+	return buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(nil, err)
+}
+
+func buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(c *gin.Context, err *OpenAIImagesUpstreamError) []byte {
 	if err == nil {
 		return buildOpenAIImagesStreamErrorBody("")
 	}
-	body := buildOpenAIImagesStreamErrorBody(err.clientMessage())
+	msg := err.rawClientMessage()
+	if ContextShouldRedactUpstreamErrors(c) {
+		msg = err.clientMessage()
+	}
+	body := buildOpenAIImagesStreamErrorBody(msg)
 	if IsUpstreamFinancialError(err.StatusCode, openAIImagesUpstreamErrorResponseBody(err)) {
 		// Keep the original failure for classification at the final write boundary.
 		body, _ = sjson.SetBytes(openAIImagesUpstreamErrorResponseBody(err), "error.status_code", err.StatusCode)
@@ -1337,9 +1371,15 @@ func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUps
 	}
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
 	defer GuardUpstreamFinancialError(c, err.StatusCode, openAIImagesUpstreamErrorResponseBody(err))()
+	errType := err.clientErrorType()
+	errMsg := err.rawClientMessage()
+	if ContextShouldRedactUpstreamErrors(c) {
+		errType = clientprivacy.ErrorType(err.clientStatusCode(), errType)
+		errMsg = ClientUpstreamErrorMessage(err.clientMessage())
+	}
 	errorObj := gin.H{
-		"type":    clientprivacy.ErrorType(err.clientStatusCode(), err.clientErrorType()),
-		"message": ClientUpstreamErrorMessage(err.clientMessage()),
+		"type":    errType,
+		"message": errMsg,
 	}
 	if code := strings.TrimSpace(err.Code); code != "" {
 		errorObj["code"] = code
@@ -1358,7 +1398,7 @@ func (s *OpenAIGatewayService) writeOpenAIImagesStreamEvent(c *gin.Context, flus
 	if eventName == "error" && WriteUpstreamFinancialError(c, 0, payload) {
 		return nil
 	}
-	if eventName == "error" {
+	if eventName == "error" && ContextShouldRedactUpstreamErrors(c) {
 		payload = clientprivacy.JSON(payload)
 	}
 	if strings.TrimSpace(eventName) != "" {
@@ -1784,7 +1824,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 					retryable := IsOpenAIImagesRetryableUpstreamError(textFallbackErr)
 					setOpsUpstreamError(c, textFallbackErr.clientStatusCode(), textFallbackErr.clientMessage(), summarizeOpenAIImagesNoOutputBody(dataBytes))
 					if !retryable && !clientDisconnected {
-						s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBodyFromUpstream(textFallbackErr))
+						s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(c, textFallbackErr))
 					}
 					processDataErr = textFallbackErr
 					processDataDone = true
@@ -1814,7 +1854,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 			if upstreamErr := openAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
 				retryable := IsOpenAIImagesRetryableUpstreamError(upstreamErr)
 				if !clientDisconnected && (!retryable || c.Writer.Size() != writerSizeBeforeResponse) {
-					s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBodyFromUpstream(upstreamErr))
+					s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(c, upstreamErr))
 				}
 				setOpsUpstreamError(c, upstreamErr.clientStatusCode(), upstreamErr.clientMessage(), "")
 				processDataErr = upstreamErr

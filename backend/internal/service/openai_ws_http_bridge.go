@@ -385,7 +385,7 @@ func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, source []byte,
 	if code == "" {
 		code = "upstream_error"
 	}
-	message := extractOpenAISSEErrorMessage(source)
+	message := extractOpenAISSEErrorMessageRaw(source)
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
 	}
@@ -628,7 +628,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			continue
 		}
 
-		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
+		rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
+		upstreamMsg := sanitizeUpstreamErrorMessage(rawUpstreamMsg)
 		if upstreamMsg == "" {
 			upstreamMsg = http.StatusText(resp.StatusCode)
 		}
@@ -645,7 +646,17 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if account.Platform != PlatformGrok && (shouldFailover || shouldCooldownOpenAITransientUpstreamError(resp.StatusCode, respBody)) {
 			s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, actualModel)
 		}
-		clientError := buildOpenAIWSHTTPBridgeErrorEvent(resp.StatusCode, upstreamMsg)
+		clientStatus := resp.StatusCode
+		clientMsg := rawUpstreamMsg
+		if IsUpstreamFinancialError(resp.StatusCode, respBody) || upstreamFinancialMessage(rawUpstreamMsg) {
+			clientStatus = http.StatusBadGateway
+			clientMsg = UpstreamUnavailableMessage
+		} else if ContextShouldRedactUpstreamErrors(c) {
+			clientMsg = upstreamMsg
+		} else if clientMsg == "" {
+			clientMsg = http.StatusText(resp.StatusCode)
+		}
+		clientError := buildOpenAIWSHTTPBridgeErrorEvent(clientStatus, clientMsg)
 		if writeErr := writeClientMessage(clientError); writeErr == nil {
 			markOpenAIWSClientVisibleFailure(c, "error", clientError)
 		}
@@ -769,7 +780,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		} else if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 			clientMessage = rewritten
 		}
-		clientMessage = clientprivacy.JSON(clientMessage)
+		if ContextShouldRedactUpstreamErrors(c) {
+			clientMessage = clientprivacy.JSON(clientMessage)
+		}
 		messages := append(pendingClientMessages, clientMessage)
 		pendingClientMessages = nil
 		pendingClientMessageBytes = 0
@@ -941,7 +954,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			} else if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 				clientMessage = rewritten
 			}
-			clientMessage = clientprivacy.JSON(clientMessage)
+			if ContextShouldRedactUpstreamErrors(c) {
+				clientMessage = clientprivacy.JSON(clientMessage)
+			}
 		}
 		if !clientDisconnected && !suppressClientMessage {
 			stageBeforeSemanticOutput := turn == 1 && account.Platform == PlatformOpenAI && !wroteDownstream

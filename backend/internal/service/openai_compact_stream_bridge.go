@@ -69,7 +69,7 @@ func writeOpenAICompactSSEBridge(c *gin.Context, statusCode int, finalResponse [
 		}
 		return false
 	}
-	payload, ok := buildOpenAICompactSSEPayload(sanitizeClientUpstreamErrorBody(statusCode, finalResponse))
+	payload, ok := buildOpenAICompactSSEPayload(sanitizeClientUpstreamErrorBodyForContext(c, statusCode, finalResponse))
 	if !ok {
 		if committed {
 			writeOpenAICompactSSEFailure(c, http.StatusBadGateway, finalResponse)
@@ -98,7 +98,7 @@ func writeOpenAICompactSSEFailure(c *gin.Context, statusCode int, errorBody []by
 	defer GuardUpstreamFinancialError(c, statusCode, errorBody)()
 	message := ""
 	if len(errorBody) > 0 {
-		message = sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(errorBody)))
+		message = sanitizeClientUpstreamErrorMessageForContext(c, strings.TrimSpace(extractUpstreamErrorMessage(errorBody)))
 	}
 	if message == "" {
 		message = "Upstream compact request failed with HTTP " + strconv.Itoa(statusCode)
@@ -114,7 +114,7 @@ func writeOpenAICompactSSEFailureMessage(c *gin.Context, statusCode int, errType
 	if c == nil {
 		return
 	}
-	MarkOpsStreamError(c, errType, message, statusCode)
+	MarkOpsStreamError(c, errType, sanitizeUpstreamErrorMessage(message), statusCode)
 	payload, err := json.Marshal(map[string]any{
 		"type":            "response.failed",
 		"sequence_number": 0,
@@ -127,8 +127,8 @@ func writeOpenAICompactSSEFailureMessage(c *gin.Context, statusCode int, errType
 			"status":     "failed",
 			"output":     []any{},
 			"error": map[string]any{
-				"code":    sanitizeUpstreamErrorMessage(errType),
-				"message": sanitizeUpstreamErrorMessage(message),
+				"code":    sanitizeClientUpstreamErrorMessageForContext(c, errType),
+				"message": sanitizeClientUpstreamErrorMessageForContext(c, message),
 			},
 		},
 	})

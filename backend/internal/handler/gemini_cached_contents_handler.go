@@ -1183,7 +1183,7 @@ func (h *GatewayHandler) writeGeminiCachedContentUpstreamError(c *gin.Context, u
 		googleError(c, status, message)
 		return
 	}
-	googleError(c, status, geminiCachedContentClientError(message))
+	googleError(c, status, geminiCachedContentClientError(c, message))
 }
 
 func extractGoogleErrorMessage(body []byte) string {
@@ -1227,7 +1227,7 @@ func (h *GatewayHandler) handleGeminiCachedContentFailoverExhausted(c *gin.Conte
 		return
 	}
 	service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
-	googleError(c, failoverErr.StatusCode, geminiCachedContentClientError(service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody)))
+	googleError(c, failoverErr.StatusCode, geminiCachedContentClientError(c, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody)))
 }
 
 func geminiCachedContentConcurrencyError(c *gin.Context, err error, slot string) {
@@ -1237,8 +1237,10 @@ func geminiCachedContentConcurrencyError(c *gin.Context, err error, slot string)
 
 var geminiCachedContentPrivateResource = regexp.MustCompile(`(?i)(?:projects/[a-z0-9_.:-]+/locations/[a-z0-9-]+/(?:publishers/google/models/|cachedContents/)[a-z0-9_.:-]+|cachedContents/[a-z0-9_-]+)`)
 
-func geminiCachedContentClientError(message string) string {
-	message = service.ClientUpstreamErrorMessage(clientprivacy.Text(message))
+func geminiCachedContentClientError(c *gin.Context, message string) string {
+	if service.ContextShouldRedactUpstreamErrors(c) {
+		message = service.ClientUpstreamErrorMessage(clientprivacy.Text(message))
+	}
 	message = geminiCachedContentPrivateResource.ReplaceAllString(message, "[resource]")
 	if strings.TrimSpace(message) == "" {
 		return "Upstream cached content request failed"

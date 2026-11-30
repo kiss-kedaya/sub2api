@@ -779,7 +779,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		if contentType == "" {
 			contentType = "application/json"
 		}
-		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, body))
+		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -794,12 +794,12 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		if contentType == "" {
 			contentType = "application/json"
 		}
-		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, body))
+		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
-	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
-	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	upstreamMsg := sanitizeUpstreamErrorMessage(rawUpstreamMsg)
 	upstreamDetail := ""
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -953,8 +953,12 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 兄弟路径早已这么做：handleCompatErrorResponse（ChatCompletions / Anthropic）
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
+	clientUpstreamMsg := upstreamMsg
+	if !ContextShouldRedactUpstreamErrors(c) {
+		clientUpstreamMsg = rawUpstreamMsg
+	}
 	if clientFailure {
-		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, upstreamMsg)
+		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, clientUpstreamMsg)
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
@@ -962,7 +966,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 
 	// 上游返回什么，就包装成 OpenAI 错误体返回什么。不要把 503 overloaded 改成 502 套话。
-	writeOpenAIUpstreamClientError(c, resp.StatusCode, body, upstreamMsg)
+	writeOpenAIUpstreamClientError(c, resp.StatusCode, body, clientUpstreamMsg)
 
 	if upstreamMsg == "" {
 		return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
@@ -1031,15 +1035,15 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		if contentType == "" {
 			contentType = "application/json"
 		}
-		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, body))
+		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
-	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
-	if upstreamMsg == "" {
-		upstreamMsg = fmt.Sprintf("Upstream error: %d", resp.StatusCode)
+	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	if rawUpstreamMsg == "" {
+		rawUpstreamMsg = fmt.Sprintf("Upstream error: %d", resp.StatusCode)
 	}
-	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+	upstreamMsg := sanitizeUpstreamErrorMessage(rawUpstreamMsg)
 
 	upstreamDetail := ""
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -1137,6 +1141,10 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		errType = "api_error"
 	}
 
-	writeError(c, resp.StatusCode, errType, upstreamMsg)
+	clientUpstreamMsg := upstreamMsg
+	if !ContextShouldRedactUpstreamErrors(c) {
+		clientUpstreamMsg = rawUpstreamMsg
+	}
+	writeError(c, resp.StatusCode, errType, clientUpstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

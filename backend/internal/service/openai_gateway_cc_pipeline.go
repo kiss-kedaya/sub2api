@@ -454,11 +454,16 @@ func openAIParsedErrorPresent(value any) bool {
 
 // writeCompatUpstreamStreamError emits one failure, never a synthetic success.
 func writeCompatUpstreamStreamError(c *gin.Context, protocol, model string, source []byte) error {
-	message := sanitizeUpstreamErrorMessage(extractOpenAISSEErrorMessage(source))
+	rawMessage := extractOpenAISSEErrorMessageRaw(source)
+	message := sanitizeClientUpstreamErrorMessageForContext(c, rawMessage)
+	if IsUpstreamFinancialError(0, source) || upstreamFinancialMessage(rawMessage) {
+		source = nil
+		message = UpstreamUnavailableMessage
+	}
 	if message == "" {
 		message = "Upstream response failed"
 	}
-	wire := buildOpenAIResponseFailedSSE("", model, source, message)
+	wire := buildOpenAIResponseFailedSSEForContext(c, "", model, source, message)
 	switch protocol {
 	case "messages":
 		wire = buildAnthropicStreamErrorSSE("api_error", message)
@@ -470,7 +475,7 @@ func writeCompatUpstreamStreamError(c *gin.Context, protocol, model string, sour
 		c.Writer.Flush()
 	}
 	MarkResponseCommitted(c)
-	return fmt.Errorf("upstream response failed: %s", message)
+	return fmt.Errorf("upstream response failed: %s", sanitizeUpstreamErrorMessage(rawMessage))
 }
 
 // logCCStreamMissingDoneSentinel 记录"上游未发 [DONE] 哨兵即结束"的 debug 日志。
@@ -520,8 +525,8 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	if openAIBufferedUpstreamError(root, "") || len(ccResp.Choices) == 0 &&
 		(strings.EqualFold(root.Get("error.code").String(), "cyber_policy") ||
 			strings.EqualFold(root.Get("response.error.code").String(), "cyber_policy")) {
-		message := extractOpenAISSEErrorMessage(respBody)
-		status, errType, _, clientMessage := WrapUpstreamErrorForClient(openAIStreamFailureStatus(respBody, message), respBody)
+		message := extractOpenAISSEErrorMessageRaw(respBody)
+		status, errType, _, clientMessage := WrapUpstreamErrorForClientWithContext(c, openAIStreamFailureStatus(respBody, message), respBody)
 		writeError(c, status, errType, clientMessage)
 		// The response is complete. Mark it committed and return the error in the
 		// form the handlers recognise as already communicated, or their fallback
@@ -538,7 +543,7 @@ func writeOpenAIResponsesFallbackError(c *gin.Context, statusCode int, errType, 
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,
-			"message": ClientUpstreamErrorMessage(message),
+			"message": ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }

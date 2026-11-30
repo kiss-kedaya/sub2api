@@ -138,6 +138,8 @@ const (
 	FieldReturnRequestedModel = "return_requested_model"
 	// FieldSaveResponseMsgID holds the string denoting the save_response_msg_id field in the database.
 	FieldSaveResponseMsgID = "save_response_msg_id"
+	// FieldRedactUpstreamErrors holds the string denoting the redact_upstream_errors field in the database.
+	FieldRedactUpstreamErrors = "redact_upstream_errors"
 	// FieldAllowLive holds the string denoting the allow_live field in the database.
 	FieldAllowLive = "allow_live"
 	// FieldForceOpenaiFast holds the string denoting the force_openai_fast field in the database.
@@ -314,6 +316,7 @@ var Columns = []string{
 	FieldCrossProtocolConversionEnabled,
 	FieldReturnRequestedModel,
 	FieldSaveResponseMsgID,
+	FieldRedactUpstreamErrors,
 	FieldAllowLive,
 	FieldForceOpenaiFast,
 	FieldFreeOpenaiFast,
@@ -461,6 +464,8 @@ var (
 	DefaultReturnRequestedModel bool
 	// DefaultSaveResponseMsgID holds the default value on creation for the "save_response_msg_id" field.
 	DefaultSaveResponseMsgID bool
+	// DefaultRedactUpstreamErrors holds the default value on creation for the "redact_upstream_errors" field.
+	DefaultRedactUpstreamErrors bool
 	// DefaultAllowLive holds the default value on creation for the "allow_live" field.
 	DefaultAllowLive bool
 	// DefaultForceOpenaiFast holds the default value on creation for the "force_openai_fast" field.
@@ -794,6 +799,11 @@ func ByReturnRequestedModel(opts ...sql.OrderTermOption) OrderOption {
 // BySaveResponseMsgID orders the results by the save_response_msg_id field.
 func BySaveResponseMsgID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSaveResponseMsgID, opts...).ToFunc()
+}
+
+// ByRedactUpstreamErrors orders the results by the redact_upstream_errors field.
+func ByRedactUpstreamErrors(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRedactUpstreamErrors, opts...).ToFunc()
 }
 
 // ByAllowLive orders the results by the allow_live field.

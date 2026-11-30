@@ -23226,6 +23226,7 @@ type GroupMutation struct {
 	cross_protocol_conversion_enabled       *bool
 	return_requested_model                  *bool
 	save_response_msg_id                    *bool
+	redact_upstream_errors                  *bool
 	allow_live                              *bool
 	force_openai_fast                       *bool
 	free_openai_fast                        *bool
@@ -26532,6 +26533,42 @@ func (m *GroupMutation) ResetSaveResponseMsgID() {
 	m.save_response_msg_id = nil
 }
 
+// SetRedactUpstreamErrors sets the "redact_upstream_errors" field.
+func (m *GroupMutation) SetRedactUpstreamErrors(b bool) {
+	m.redact_upstream_errors = &b
+}
+
+// RedactUpstreamErrors returns the value of the "redact_upstream_errors" field in the mutation.
+func (m *GroupMutation) RedactUpstreamErrors() (r bool, exists bool) {
+	v := m.redact_upstream_errors
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRedactUpstreamErrors returns the old "redact_upstream_errors" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldRedactUpstreamErrors(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRedactUpstreamErrors is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRedactUpstreamErrors requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRedactUpstreamErrors: %w", err)
+	}
+	return oldValue.RedactUpstreamErrors, nil
+}
+
+// ResetRedactUpstreamErrors resets all changes to the "redact_upstream_errors" field.
+func (m *GroupMutation) ResetRedactUpstreamErrors() {
+	m.redact_upstream_errors = nil
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (m *GroupMutation) SetAllowLive(b bool) {
 	m.allow_live = &b
@@ -27787,7 +27824,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 81)
+	fields := make([]string, 0, 82)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -27970,6 +28007,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.save_response_msg_id != nil {
 		fields = append(fields, group.FieldSaveResponseMsgID)
+	}
+	if m.redact_upstream_errors != nil {
+		fields = append(fields, group.FieldRedactUpstreamErrors)
 	}
 	if m.allow_live != nil {
 		fields = append(fields, group.FieldAllowLive)
@@ -28161,6 +28201,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.ReturnRequestedModel()
 	case group.FieldSaveResponseMsgID:
 		return m.SaveResponseMsgID()
+	case group.FieldRedactUpstreamErrors:
+		return m.RedactUpstreamErrors()
 	case group.FieldAllowLive:
 		return m.AllowLive()
 	case group.FieldForceOpenaiFast:
@@ -28332,6 +28374,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldReturnRequestedModel(ctx)
 	case group.FieldSaveResponseMsgID:
 		return m.OldSaveResponseMsgID(ctx)
+	case group.FieldRedactUpstreamErrors:
+		return m.OldRedactUpstreamErrors(ctx)
 	case group.FieldAllowLive:
 		return m.OldAllowLive(ctx)
 	case group.FieldForceOpenaiFast:
@@ -28807,6 +28851,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSaveResponseMsgID(v)
+		return nil
+	case group.FieldRedactUpstreamErrors:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRedactUpstreamErrors(v)
 		return nil
 	case group.FieldAllowLive:
 		v, ok := value.(bool)
@@ -29773,6 +29824,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldSaveResponseMsgID:
 		m.ResetSaveResponseMsgID()
+		return nil
+	case group.FieldRedactUpstreamErrors:
+		m.ResetRedactUpstreamErrors()
 		return nil
 	case group.FieldAllowLive:
 		m.ResetAllowLive()

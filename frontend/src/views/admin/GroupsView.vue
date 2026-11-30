@@ -75,6 +75,15 @@
               class="md:w-36"
               @change="loadGroups"
             />
+            <Select
+              v-if="!authStore.isSimpleMode"
+              v-model="filters.redact_upstream_errors"
+              :options="redactUpstreamErrorsFilterOptions"
+              :placeholder="t('admin.groups.redactUpstreamErrors.filterAll')"
+              data-testid="groups-filter-redact-upstream-errors"
+              class="md:w-40"
+              @change="handleFilterChange"
+            />
           </div>
           <template #right>
             <UButton
@@ -1633,6 +1642,22 @@
                     />
                   </UFormField>
                 </div>
+                <div>
+                  <UFormField
+                    :label="t('admin.groups.redactUpstreamErrors.label')"
+                    class="flex items-center justify-between gap-4"
+                    :ui="{ container: 'mt-0 shrink-0' }"
+                  >
+                    <template #description><span id="create-redact-upstream-errors-hint">{{ t("admin.groups.redactUpstreamErrors.hint") }}</span></template>
+                    <Toggle
+                      data-testid="create-redact-upstream-errors"
+                      :aria-label="t('admin.groups.redactUpstreamErrors.label')"
+                      aria-describedby="create-redact-upstream-errors-hint"
+                      :model-value="createForm.redact_upstream_errors"
+                      @update:model-value="onCreateRedactUpstreamErrorsToggle"
+                    />
+                  </UFormField>
+                </div>
                 <!-- Codex Live 开关（OpenAI 与 Composite 平台） -->
                 <div
                   v-if="supportsLivePlatform(createForm.platform)"
@@ -3126,6 +3151,21 @@
                     />
                   </UFormField>
                 </div>
+                <div>
+                  <UFormField
+                    :label="t('admin.groups.redactUpstreamErrors.label')"
+                    class="flex items-center justify-between gap-4"
+                    :ui="{ container: 'mt-0 shrink-0' }"
+                  >
+                    <template #description><span id="edit-redact-upstream-errors-hint">{{ t("admin.groups.redactUpstreamErrors.hint") }}</span></template>
+                    <Toggle
+                      data-testid="edit-redact-upstream-errors"
+                      :aria-label="t('admin.groups.redactUpstreamErrors.label')"
+                      aria-describedby="edit-redact-upstream-errors-hint"
+                      v-model="editForm.redact_upstream_errors"
+                    />
+                  </UFormField>
+                </div>
                 <!-- Codex Live 开关（OpenAI 与 Composite 平台） -->
                 <div
                   v-if="supportsLivePlatform(editForm.platform)"
@@ -4149,6 +4189,12 @@ const exclusiveOptions = computed(() => [
   { value: "false", label: t("admin.groups.nonExclusive") },
 ]);
 
+const redactUpstreamErrorsFilterOptions = computed(() => [
+  { value: "", label: t("admin.groups.redactUpstreamErrors.filterAll") },
+  { value: "true", label: t("admin.groups.redactUpstreamErrors.filterEnabled") },
+  { value: "false", label: t("admin.groups.redactUpstreamErrors.filterDisabled") },
+]);
+
 const platformOptions = computed(() =>
   GROUP_PLATFORM_OPTIONS.filter(
     (option) => !authStore.isSimpleMode || option.value !== "composite",
@@ -4359,10 +4405,11 @@ const filters = reactive({
   platform: "",
   status: "",
   is_exclusive: "",
+  redact_upstream_errors: "",
 });
 const groupFiltersExpanded = ref(false);
 const activeGroupFilterCount = computed(() =>
-  [filters.platform, filters.status, filters.is_exclusive].filter(Boolean).length,
+  [filters.platform, filters.status, filters.is_exclusive, filters.redact_upstream_errors].filter(Boolean).length,
 );
 const pagination = reactive({
   page: 1,
@@ -4566,6 +4613,7 @@ const createForm = reactive({
   // 跨协议转换（Anthropic 协议族 <-> OpenAI 协议族），默认关闭
   cross_protocol_conversion_enabled: false,
   return_requested_model: false,
+  redact_upstream_errors: false,
   allow_live: false,
   opus_mapped_model: createMessagesDispatchDefaults.opus_mapped_model,
   sonnet_mapped_model: createMessagesDispatchDefaults.sonnet_mapped_model,
@@ -5077,6 +5125,7 @@ const editForm = reactive({
   // 跨协议转换（Anthropic 协议族 <-> OpenAI 协议族），默认关闭
   cross_protocol_conversion_enabled: false,
   return_requested_model: false,
+  redact_upstream_errors: false,
   allow_live: false,
   default_mapped_model: '',
   opus_mapped_model: editMessagesDispatchDefaults.opus_mapped_model,
@@ -5376,6 +5425,9 @@ const loadGroups = async () => {
         is_exclusive: !authStore.isSimpleMode && filters.is_exclusive
           ? filters.is_exclusive === "true"
           : undefined,
+        redact_upstream_errors: !authStore.isSimpleMode && filters.redact_upstream_errors
+          ? filters.redact_upstream_errors === "true"
+          : undefined,
         search: searchQuery.value.trim() || undefined,
         sort_by: sortState.sort_by,
         sort_order: sortState.sort_order,
@@ -5383,6 +5435,11 @@ const loadGroups = async () => {
       { signal },
     );
     if (signal.aborted) return;
+    if (response.pages > 0 && pagination.page > response.pages) {
+      pagination.page = response.pages;
+      void loadGroups();
+      return;
+    }
     groups.value = response.items;
     selectedGroupIds.value = [];
     pagination.total = response.total;
@@ -5530,6 +5587,11 @@ const handlePageChange = (page: number) => {
   loadGroups();
 };
 
+const handleFilterChange = () => {
+  pagination.page = 1;
+  loadGroups();
+};
+
 const handlePageSizeChange = (pageSize: number) => {
   pagination.page_size = pageSize;
   pagination.page = 1;
@@ -5607,6 +5669,8 @@ const closeCreateModal = () => {
   createForm.claude_code_only = false;
   createForm.save_response_msg_id = false;
   createForm.return_requested_model = false;
+  createForm.redact_upstream_errors = false;
+  createRedactUpstreamErrorsTouched.value = false;
   createForm.fallback_group_id = null;
   createForm.fallback_group_id_on_invalid_request = null;
   resetMessagesDispatchFormState(createForm);
@@ -5810,6 +5874,7 @@ const handleCreateGroup = async () => {
         createForm.cross_protocol_conversion_enabled,
       save_response_msg_id:
         createForm.platform === "anthropic" && Boolean(createForm.save_response_msg_id),
+      redact_upstream_errors: Boolean(createForm.redact_upstream_errors),
       messages_dispatch_model_config:
         createForm.platform === "openai"
           ? messagesDispatchFormStateToConfig({
@@ -6018,6 +6083,8 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.cross_protocol_conversion_enabled =
     group.cross_protocol_conversion_enabled ?? false;
   editForm.return_requested_model = group.return_requested_model ?? false;
+  editForm.redact_upstream_errors =
+    group.redact_upstream_errors ?? group.platform === "openai";
   editForm.opus_mapped_model = messagesDispatchFormState.opus_mapped_model;
   editForm.sonnet_mapped_model = messagesDispatchFormState.sonnet_mapped_model;
   editForm.haiku_mapped_model = messagesDispatchFormState.haiku_mapped_model;
@@ -6079,6 +6146,7 @@ const handleEdit = async (group: AdminGroup) => {
   // Open "advanced options" when the group already uses one of them, so nothing set stays hidden.
   editAdvancedOpen.value =
     editForm.return_requested_model ||
+    editForm.redact_upstream_errors !== (editForm.platform === "openai") ||
     editForm.allow_live ||
     editForm.require_oauth_only ||
     editForm.require_privacy_set ||
@@ -6140,6 +6208,7 @@ const closeEditModal = () => {
   editForm.cross_protocol_conversion_enabled = false;
   editForm.save_response_msg_id = false;
   editForm.return_requested_model = false;
+  editForm.redact_upstream_errors = false;
   resetModelAllowlistState(editModelAllowlistState);
   editCodexManifestConfig.value = createCodexManifestDefaults();
   editCodexManifestAccountNames.value = {};
@@ -6257,6 +6326,7 @@ const handleUpdateGroup = async () => {
         editForm.cross_protocol_conversion_enabled,
       save_response_msg_id:
         editForm.platform === "anthropic" && Boolean(editForm.save_response_msg_id),
+      redact_upstream_errors: Boolean(editForm.redact_upstream_errors),
       reasoning_effort_mappings: reasoningEffortMappingsToAPI(
         editForm.reasoning_effort_mappings,
       ),
@@ -6668,9 +6738,35 @@ const restoreGroupsOptimistically = (snapshot: GroupDeleteSnapshot) => {
   applyTotalDelta(ordered.length);
 };
 
+const groupMatchesActiveFilters = (group: AdminGroup): boolean => {
+  if (filters.platform && group.platform !== filters.platform) {
+    return false;
+  }
+  if (filters.status && group.status !== filters.status) {
+    return false;
+  }
+  if (
+    !authStore.isSimpleMode &&
+    filters.is_exclusive &&
+    Boolean(group.is_exclusive) !== (filters.is_exclusive === "true")
+  ) {
+    return false;
+  }
+  if (
+    !authStore.isSimpleMode &&
+    filters.redact_upstream_errors &&
+    Boolean(group.redact_upstream_errors) !==
+      (filters.redact_upstream_errors === "true")
+  ) {
+    return false;
+  }
+  return true;
+};
+
 /**
  * Patch a single row with the object the server returned instead of reloading
- * the whole page. Only fall back to a fetch when the row is no longer visible.
+ * the whole page. Reload when the row is no longer visible or no longer matches
+ * active filters.
  */
 const mergeGroupIntoList = (
   id: number,
@@ -6681,7 +6777,12 @@ const mergeGroupIntoList = (
     void loadGroups();
     return;
   }
-  groups.value[index] = { ...groups.value[index], ...updated };
+  const merged = { ...groups.value[index], ...updated };
+  if (!groupMatchesActiveFilters(merged)) {
+    void loadGroups();
+    return;
+  }
+  groups.value[index] = merged;
 };
 
 const confirmDelete = async () => {
@@ -6777,9 +6878,18 @@ watch(
   },
 );
 
+const createRedactUpstreamErrorsTouched = ref(false);
+const onCreateRedactUpstreamErrorsToggle = (value: boolean) => {
+  createRedactUpstreamErrorsTouched.value = true;
+  createForm.redact_upstream_errors = Boolean(value);
+};
+
 watch(
   () => createForm.platform,
   (newVal) => {
+    if (!createRedactUpstreamErrorsTouched.value) {
+      createForm.redact_upstream_errors = newVal === "openai";
+    }
     if (!["anthropic", "antigravity"].includes(newVal)) {
       createForm.fallback_group_id_on_invalid_request = null;
     }

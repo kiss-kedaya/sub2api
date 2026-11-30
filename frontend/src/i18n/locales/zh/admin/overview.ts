@@ -1349,6 +1349,13 @@ export default {
         label: '返回请求中的模型名',
         hint: '开启后，即使未配置模型映射，也将响应中的模型字段统一为用户请求的模型名。支持 JSON、流式和 Realtime，不修改正文内容。默认关闭。'
       },
+      redactUpstreamErrors: {
+        label: '上游错误脱敏打码',
+        hint: '开启后，返回给客户端的上游错误体与消息会自动脱敏隐私域名、IP、凭据及中转指纹（保留官方帮助/文档链接与标准 JSON 字段路径）。仅 OpenAI 分组默认开启，其余平台默认关闭。',
+        filterAll: '全部错误脱敏',
+        filterEnabled: '已开启脱敏',
+        filterDisabled: '未开启脱敏'
+      },
       openaiLive: {
         title: 'OpenAI Live',
         allow: '允许访问 Live',

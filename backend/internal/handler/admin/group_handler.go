@@ -259,6 +259,7 @@ type CreateGroupRequest struct {
 	CrossProtocolConversionEnabled bool                                      `json:"cross_protocol_conversion_enabled"`
 	ReturnRequestedModel           bool                                      `json:"return_requested_model"`
 	SaveResponseMsgID              bool                                      `json:"save_response_msg_id"`
+	RedactUpstreamErrors           *bool                                     `json:"redact_upstream_errors"`
 	AllowLive                      bool                                      `json:"allow_live"`
 	ForceOpenAIFast                bool                                      `json:"force_openai_fast"`
 	FreeOpenAIFast                 bool                                      `json:"free_openai_fast"`
@@ -347,6 +348,7 @@ type UpdateGroupRequest struct {
 	CrossProtocolConversionEnabled *bool                                      `json:"cross_protocol_conversion_enabled"`
 	ReturnRequestedModel           *bool                                      `json:"return_requested_model"`
 	SaveResponseMsgID              *bool                                      `json:"save_response_msg_id"`
+	RedactUpstreamErrors           *bool                                      `json:"redact_upstream_errors"`
 	AllowLive                      *bool                                      `json:"allow_live"`
 	ForceOpenAIFast                *bool                                      `json:"force_openai_fast"`
 	FreeOpenAIFast                 *bool                                      `json:"free_openai_fast"`
@@ -403,6 +405,7 @@ func (h *GroupHandler) List(c *gin.Context) {
 		search = search[:100]
 	}
 	isExclusiveStr := c.Query("is_exclusive")
+	redactUpstreamErrorsStr := c.Query("redact_upstream_errors")
 	sortBy := c.DefaultQuery("sort_by", "sort_order")
 	sortOrder := c.DefaultQuery("sort_order", "asc")
 
@@ -411,8 +414,30 @@ func (h *GroupHandler) List(c *gin.Context) {
 		val := isExclusiveStr == "true"
 		isExclusive = &val
 	}
+	var redactUpstreamErrors *bool
+	if !h.isSimpleMode() && redactUpstreamErrorsStr != "" {
+		val := redactUpstreamErrorsStr == "true"
+		redactUpstreamErrors = &val
+	}
 
-	groups, total, err := h.adminService.ListGroups(c.Request.Context(), page, pageSize, platform, status, search, isExclusive, sortBy, sortOrder)
+	var (
+		groups []service.Group
+		total  int64
+		err    error
+	)
+	if lister, ok := h.adminService.(interface {
+		ListGroupsWithFilters(context.Context, int, int, service.GroupListFilters, string, string) ([]service.Group, int64, error)
+	}); ok {
+		groups, total, err = lister.ListGroupsWithFilters(c.Request.Context(), page, pageSize, service.GroupListFilters{
+			Platform:             platform,
+			Status:               status,
+			Search:               search,
+			IsExclusive:          isExclusive,
+			RedactUpstreamErrors: redactUpstreamErrors,
+		}, sortBy, sortOrder)
+	} else {
+		groups, total, err = h.adminService.ListGroups(c.Request.Context(), page, pageSize, platform, status, search, isExclusive, sortBy, sortOrder)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -765,6 +790,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		CrossProtocolConversionEnabled:  req.CrossProtocolConversionEnabled,
 		ReturnRequestedModel:            req.ReturnRequestedModel,
 		SaveResponseMsgID:               req.SaveResponseMsgID,
+		RedactUpstreamErrors:            req.RedactUpstreamErrors,
 		AllowLive:                       req.AllowLive,
 		ForceOpenAIFast:                 req.ForceOpenAIFast,
 		FreeOpenAIFast:                  req.FreeOpenAIFast,
@@ -937,6 +963,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		CrossProtocolConversionEnabled:  req.CrossProtocolConversionEnabled,
 		ReturnRequestedModel:            req.ReturnRequestedModel,
 		SaveResponseMsgID:               req.SaveResponseMsgID,
+		RedactUpstreamErrors:            req.RedactUpstreamErrors,
 		AllowLive:                       req.AllowLive,
 		ForceOpenAIFast:                 req.ForceOpenAIFast,
 		FreeOpenAIFast:                  req.FreeOpenAIFast,

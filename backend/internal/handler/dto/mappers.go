@@ -263,6 +263,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		ReasoningEffortMappings:         g.ReasoningEffortMappings,
 		ReturnRequestedModel:            g.ReturnRequestedModel,
 		SaveResponseMsgID:               g.SaveResponseMsgID,
+		RedactUpstreamErrors:            g.RedactUpstreamErrors,
 		SearchProviderBaseURL:           g.SearchProviderBaseURL,
 		SearchProviderAPIKeySet:         g.SearchProviderAPIKey != nil && *g.SearchProviderAPIKey != "",
 		ForceOpenAIFast:                 g.ForceOpenAIFast,
