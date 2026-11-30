@@ -836,4 +836,71 @@ describe('LinuxDoCallbackView', () => {
     expect(setToken).toHaveBeenCalledWith('ld-dual-token')
     expect(replace).toHaveBeenCalledWith('/dashboard')
   })
+
+  it('performs subsite handoff when pending exchange omits access_token and fails closed on invalid target', async () => {
+    const handoffUrl =
+      'https://partner.example.test/auth/subsite-callback#ticket=ld-ticket-1&redirect=%2Fkeys'
+    exchangePendingOAuthCompletion.mockResolvedValueOnce({
+      subsite_domain: 'partner.example.test',
+      subsite_ticket: 'ld-ticket-1',
+      subsite_handoff_url: handoffUrl
+    })
+
+    const replaceLocationMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...origLocation,
+        replace: replaceLocationMock
+      }
+    })
+
+    try {
+      mount(LinuxDoCallbackView, {
+        global: {
+          stubs: {
+            AuthLayout: { template: '<div><slot /></div>' },
+            Icon: true,
+            RouterLink: { template: '<a><slot /></a>' },
+            transition: false
+          }
+        }
+      })
+      await flushPromises()
+
+      expect(replaceLocationMock).toHaveBeenCalledWith(handoffUrl)
+      expect(setToken).not.toHaveBeenCalled()
+      expect(replace).not.toHaveBeenCalled()
+
+      replaceLocationMock.mockReset()
+      exchangePendingOAuthCompletion.mockResolvedValueOnce({
+        subsite_domain: 'partner.example.test',
+        subsite_ticket: 'ld-ticket-bad',
+        subsite_handoff_url: 'https://evil.example.test/auth/subsite-callback#ticket=ld-ticket-bad'
+      })
+
+      mount(LinuxDoCallbackView, {
+        global: {
+          stubs: {
+            AuthLayout: { template: '<div><slot /></div>' },
+            Icon: true,
+            RouterLink: { template: '<a><slot /></a>' },
+            transition: false
+          }
+        }
+      })
+      await flushPromises()
+
+      expect(replaceLocationMock).not.toHaveBeenCalled()
+      expect(setToken).not.toHaveBeenCalled()
+      expect(replace).not.toHaveBeenCalled()
+      expect(showError).toHaveBeenCalledWith('auth.linuxdo.callbackMissingToken')
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation
+      })
+    }
+  })
 })

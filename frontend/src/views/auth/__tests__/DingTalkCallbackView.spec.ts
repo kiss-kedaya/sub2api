@@ -256,4 +256,53 @@ describe('DingTalkCallbackView', () => {
     })
     expect(setToken).toHaveBeenCalledWith('dt-bind-access')
   })
+
+  it('performs subsite handoff when pending exchange omits access_token and fails closed on invalid target', async () => {
+    const handoffUrl =
+      'https://partner.example.test/auth/subsite-callback#ticket=dt-ticket-1&redirect=%2Fkeys'
+    exchangePendingOAuthCompletion.mockResolvedValueOnce({
+      subsite_domain: 'partner.example.test',
+      subsite_ticket: 'dt-ticket-1',
+      subsite_handoff_url: handoffUrl
+    })
+
+    const replaceLocationMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...origLocation,
+        replace: replaceLocationMock
+      }
+    })
+
+    try {
+      mountDingTalk()
+      await flushPromises()
+
+      expect(replaceLocationMock).toHaveBeenCalledWith(handoffUrl)
+      expect(setToken).not.toHaveBeenCalled()
+      expect(replace).not.toHaveBeenCalled()
+
+      replaceLocationMock.mockReset()
+      exchangePendingOAuthCompletion.mockResolvedValueOnce({
+        subsite_domain: 'partner.example.test',
+        subsite_ticket: 'dt-ticket-bad',
+        subsite_handoff_url: 'https://evil.example.test/auth/subsite-callback#ticket=dt-ticket-bad'
+      })
+
+      mountDingTalk()
+      await flushPromises()
+
+      expect(replaceLocationMock).not.toHaveBeenCalled()
+      expect(setToken).not.toHaveBeenCalled()
+      expect(replace).not.toHaveBeenCalled()
+      expect(showError).toHaveBeenCalledWith('auth.dingtalk.callbackMissingToken')
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation
+      })
+    }
+  })
 })

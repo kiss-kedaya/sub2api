@@ -1322,4 +1322,56 @@ describe('WechatCallbackView', () => {
       '/api/v1/auth/oauth/wechat/bind/start?mode=open&redirect=%2Fprofile&intent=bind_current_user',
     )
   })
+
+  it('performs subsite handoff when pending exchange omits access_token and fails closed on invalid target', async () => {
+    const handoffUrl =
+      'https://partner.example.test/auth/subsite-callback#ticket=wx-ticket-1&redirect=%2Fkeys'
+    const replaceLocationMock = vi.fn()
+    ;(locationState.current as unknown as { replace: (url: string) => void }).replace = replaceLocationMock
+    exchangePendingOAuthCompletionMock.mockResolvedValueOnce({
+      subsite_domain: 'partner.example.test',
+      subsite_ticket: 'wx-ticket-1',
+      subsite_handoff_url: handoffUrl,
+    })
+
+    mount(WechatCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(replaceLocationMock).toHaveBeenCalledWith(handoffUrl)
+    expect(setTokenMock).not.toHaveBeenCalled()
+    expect(replaceMock).not.toHaveBeenCalled()
+
+    replaceLocationMock.mockReset()
+    exchangePendingOAuthCompletionMock.mockResolvedValueOnce({
+      subsite_domain: 'partner.example.test',
+      subsite_ticket: 'wx-ticket-bad',
+      subsite_handoff_url: 'https://evil.example.test/auth/subsite-callback#ticket=wx-ticket-bad',
+    })
+
+    mount(WechatCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(replaceLocationMock).not.toHaveBeenCalled()
+    expect(setTokenMock).not.toHaveBeenCalled()
+    expect(replaceMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('Missing login token')
+  })
 })

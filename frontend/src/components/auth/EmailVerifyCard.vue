@@ -178,7 +178,10 @@ import {
   loadAffiliateReferralCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { completeSubsiteHandoffIfNeeded } from '@/utils/oauthCallback'
+import {
+  completeSubsiteHandoffIfNeeded,
+  maybePerformSubsiteHandoff
+} from '@/utils/oauthCallback'
 import { sanitizeRedirectPath } from '@/utils/url'
 
 const { t, locale } = useI18n()
@@ -219,15 +222,17 @@ type PendingAuthSessionSummary = {
 }
 type PendingOAuthCreateAccountResponse = {
   auth_result?: string
-  access_token: string
+  access_token?: string
   refresh_token?: string
   expires_in?: number
   token_type?: string
+  session_managed?: boolean
   provider?: string
   redirect?: string
   subsite_domain?: string
   subsite_callback_url?: string
   subsite_handoff_url?: string
+  subsite_ticket?: string
   callback_url?: string
 }
 
@@ -785,7 +790,24 @@ async function handleVerify(): Promise<void> {
         await router.push(resolvePendingOAuthCallbackRoute(data.provider || pendingProvider.value))
         return
       }
-      if (!isOAuthLoginCompletion(data)) {
+      if (
+        maybePerformSubsiteHandoff(data, {
+          expectedDomain: pendingSubsiteDomain.value || undefined,
+        })
+      ) {
+        sessionStorage.removeItem('register_data')
+        clearAllAffiliateReferralCodes()
+        authStore.clearPendingAuthSession?.()
+        return
+      }
+      if (
+        Boolean(
+          data.subsite_handoff_url?.trim() ||
+            data.subsite_callback_url?.trim() ||
+            data.callback_url?.trim()
+        ) ||
+        !isOAuthLoginCompletion(data)
+      ) {
         throw new Error(t('auth.verifyFailed'))
       }
       if (
