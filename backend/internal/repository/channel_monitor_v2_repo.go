@@ -241,14 +241,19 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 		return nil, err
 	}
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
-	facts, err := r.loadFacts(ctx, effectiveFilter, cfg, true)
+	needPlatformModel := len(filter.Models) > 0
+	facts, err := r.loadFactsWithSpec(ctx, effectiveFilter, cfg, channelMonitorV2FactQuery{
+		byBucket:     true,
+		withPlatform: needPlatformModel,
+		withModel:    needPlatformModel,
+	})
 	if err != nil {
 		return nil, err
 	}
 	byBucket := map[time.Time]*metricAccumulator{}
 	total := newMetricAccumulator()
 	for _, fact := range facts {
-		if !channelMonitorV2ModelSelected(filter, cfg, fact.Platform, fact.Model) {
+		if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, fact.Platform, fact.Model) {
 			continue
 		}
 		bucket := fact.BucketStart
@@ -260,7 +265,6 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 		acc.addFact(fact)
 		total.addFact(fact)
 	}
-	needPlatformModel := len(filter.Models) > 0
 	if err := r.scanHistograms(ctx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
 		byBucket:     true,
 		withPlatform: needPlatformModel,
@@ -310,7 +314,11 @@ func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter servi
 		return nil, err
 	}
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
-	facts, err := r.loadFacts(ctx, effectiveFilter, cfg, false)
+	facts, err := r.loadFactsWithSpec(ctx, effectiveFilter, cfg, channelMonitorV2FactQuery{
+		byBucket:     false,
+		withPlatform: true,
+		withModel:    true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -392,13 +400,19 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		return nil, err
 	}
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
-	facts, err := r.loadFacts(ctx, effectiveFilter, cfg, true)
+	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
+	needsModel := len(filter.Models) > 0 || groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
+
+	facts, err := r.loadFactsWithSpec(ctx, effectiveFilter, cfg, channelMonitorV2FactQuery{
+		byBucket:       true,
+		withPlatform:   true,
+		withGroup:      needsGroup,
+		withModel:      needsModel,
+		requireGroupID: needsGroup,
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
-	needsModel := len(filter.Models) > 0 || groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
 
 	seedGroupIDs := configuredChannelMonitorV2GroupIDs(filter, cfg)
 	// Empty config group list means all groups — load active groups so matrix seed
@@ -1100,26 +1114,66 @@ func (r *channelMonitorV2Repository) GetUsers(ctx context.Context, filter servic
 	return &service.ChannelMonitorV2List[service.ChannelMonitorV2UserRow]{Coverage: *coverage, Items: items}, nil
 }
 
+type channelMonitorV2FactQuery struct {
+	byBucket       bool
+	withPlatform   bool
+	withGroup      bool
+	withModel      bool
+	requireGroupID bool
+}
+
 func (r *channelMonitorV2Repository) loadFacts(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, byBucket bool) ([]channelMonitorV2Fact, error) {
+	return r.loadFactsWithSpec(ctx, filter, cfg, channelMonitorV2FactQuery{
+		byBucket:     byBucket,
+		withPlatform: true,
+		withGroup:    true,
+		withModel:    true,
+	})
+}
+
+func (r *channelMonitorV2Repository) loadFactsWithSpec(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, spec channelMonitorV2FactQuery) ([]channelMonitorV2Fact, error) {
 	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "m")
+	if spec.requireGroupID {
+		where += " AND m.group_id > 0"
+	}
 	bucketExpr := "MIN(m.bucket_start)"
-	group := "m.platform,m.group_id,g.name,m.model"
-	if byBucket {
-		if bucketSeconds > 0 {
+	groupCols := make([]string, 0, 5)
+	if spec.byBucket {
+		if bucketSeconds > 0 || filter.Bucket <= 0 {
 			bucketExpr = "m.bucket_start"
-			group = bucketExpr + "," + group
 		} else {
 			args = append([]any{fmt.Sprintf("%d seconds", int(filter.Bucket.Seconds()))}, args...)
 			where = shiftSQLPlaceholders(where, 1)
 			bucketExpr = channelMonitorV2DateBinExpr("m.bucket_start")
-			group = bucketExpr + "," + group
 		}
+		groupCols = append(groupCols, bucketExpr)
+	}
+	platformExpr := "''"
+	if spec.withPlatform {
+		platformExpr = "m.platform"
+		groupCols = append(groupCols, "m.platform")
+	}
+	groupIDExpr, groupNameExpr, joinClause := "0::bigint", "''", ""
+	if spec.withGroup {
+		groupIDExpr = "m.group_id"
+		groupNameExpr = "COALESCE(g.name,'')"
+		joinClause = " LEFT JOIN groups g ON g.id=NULLIF(m.group_id,0)"
+		groupCols = append(groupCols, "m.group_id", "g.name")
+	}
+	modelExpr := "''"
+	if spec.withModel {
+		modelExpr = "m.model"
+		groupCols = append(groupCols, "m.model")
 	}
 	cacheFilteredExpr := "0::bigint,0::bigint"
 	if bucketSeconds > 0 {
 		cacheFilteredExpr = "SUM(COALESCE(m.cache_filtered_read_tokens,m.cache_read_tokens)),SUM(COALESCE(m.cache_filtered_total_tokens,m.input_tokens+m.cache_creation_tokens+m.cache_read_tokens))"
 	}
-	query := `SELECT ` + bucketExpr + `,m.platform,m.group_id,COALESCE(g.name,''),m.model,SUM(m.success_requests),SUM(m.error_requests),SUM(m.upstream_affected_requests),SUM(m.upstream_attempt_count),SUM(m.input_tokens),SUM(m.output_tokens),SUM(m.cache_creation_tokens),SUM(m.cache_read_tokens),` + cacheFilteredExpr + `,SUM(m.ttft_sum_ms),SUM(m.ttft_count),SUM(m.duration_sum_ms),SUM(m.duration_count) FROM ` + channelMonitorV2MetricsTable(filter) + ` m LEFT JOIN groups g ON g.id=NULLIF(m.group_id,0) ` + where + ` GROUP BY ` + group
+	groupClause := ""
+	if len(groupCols) > 0 {
+		groupClause = " GROUP BY " + strings.Join(groupCols, ",")
+	}
+	query := `SELECT ` + bucketExpr + `,` + platformExpr + `,` + groupIDExpr + `,` + groupNameExpr + `,` + modelExpr + `,SUM(m.success_requests)::bigint,SUM(m.error_requests)::bigint,SUM(m.upstream_affected_requests)::bigint,SUM(m.upstream_attempt_count)::bigint,SUM(m.input_tokens)::bigint,SUM(m.output_tokens)::bigint,SUM(m.cache_creation_tokens)::bigint,SUM(m.cache_read_tokens)::bigint,` + cacheFilteredExpr + `,SUM(m.ttft_sum_ms)::bigint,SUM(m.ttft_count)::bigint,SUM(m.duration_sum_ms)::bigint,SUM(m.duration_count)::bigint FROM ` + channelMonitorV2MetricsTable(filter) + ` m` + joinClause + ` ` + where + groupClause
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1720,23 +1774,27 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCounts(
 		return byBucket, 0, nil
 	}
 	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "e")
+	needModel := len(filter.Models) > 0
 	bucketExpr := "e.bucket_start"
-	groupBy := "e.bucket_start, e.platform, e.model"
 	if filter.Bucket > 0 && bucketSeconds == 0 {
 		args = append([]any{fmt.Sprintf("%d seconds", int(filter.Bucket.Seconds()))}, args...)
 		where = shiftSQLPlaceholders(where, 1)
 		bucketExpr = channelMonitorV2DateBinExpr("e.bucket_start")
+	}
+	platformExpr, modelExpr, groupBy := "''", "''", bucketExpr
+	if needModel {
+		platformExpr, modelExpr = "e.platform", "e.model"
 		groupBy = bucketExpr + ", e.platform, e.model"
 	}
 	args = append(args, pq.Array(cfg.IgnoredErrorCategories), service.ChannelMonitorV2TaxonomyVersion)
 	catIdx := len(args) - 1
 	taxIdx := len(args)
 	query := fmt.Sprintf(
-		`SELECT %s, e.platform, e.model, SUM(e.error_requests)
+		`SELECT %s, %s, %s, SUM(e.error_requests)::bigint
 		 FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e %s
 		 AND e.error_category = ANY($%d) AND e.taxonomy_version = $%d
 		 GROUP BY %s`,
-		bucketExpr, where, catIdx, taxIdx, groupBy,
+		bucketExpr, platformExpr, modelExpr, where, catIdx, taxIdx, groupBy,
 	)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1750,7 +1808,7 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCounts(
 		if err := rows.Scan(&bucket, &platform, &model, &count); err != nil {
 			return byBucket, 0, err
 		}
-		if !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+		if needModel && !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
 			continue
 		}
 		key := bucket.UTC().Round(0)
@@ -1816,23 +1874,38 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByMatrixKey(
 		return byDimBucket, byDim, nil
 	}
 	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "e")
+	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
+	needsModel := len(filter.Models) > 0 || groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
+	if needsGroup {
+		where += " AND e.group_id > 0"
+	}
 	bucketExpr := "e.bucket_start"
-	groupSQL := "e.bucket_start, e.platform, e.group_id, e.model"
 	if filter.Bucket > 0 && bucketSeconds == 0 {
 		args = append([]any{fmt.Sprintf("%d seconds", int(filter.Bucket.Seconds()))}, args...)
 		where = shiftSQLPlaceholders(where, 1)
 		bucketExpr = channelMonitorV2DateBinExpr("e.bucket_start")
-		groupSQL = bucketExpr + ", e.platform, e.group_id, e.model"
 	}
+	groupCols := []string{bucketExpr, "e.platform"}
+	groupIDExpr := "0::bigint"
+	if needsGroup {
+		groupIDExpr = "e.group_id"
+		groupCols = append(groupCols, "e.group_id")
+	}
+	modelExpr := "''"
+	if needsModel {
+		modelExpr = "e.model"
+		groupCols = append(groupCols, "e.model")
+	}
+	groupSQL := strings.Join(groupCols, ", ")
 	args = append(args, pq.Array(cfg.IgnoredErrorCategories), service.ChannelMonitorV2TaxonomyVersion)
 	catIdx := len(args) - 1
 	taxIdx := len(args)
 	query := fmt.Sprintf(
-		`SELECT %s, e.platform, e.group_id, e.model, SUM(e.error_requests)
+		`SELECT %s, e.platform, %s, %s, SUM(e.error_requests)::bigint
 		 FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e %s
 		 AND e.error_category = ANY($%d) AND e.taxonomy_version = $%d
 		 GROUP BY %s`,
-		bucketExpr, where, catIdx, taxIdx, groupSQL,
+		bucketExpr, groupIDExpr, modelExpr, where, catIdx, taxIdx, groupSQL,
 	)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1846,7 +1919,7 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByMatrixKey(
 		if err := rows.Scan(&bucket, &platform, &groupID, &model, &count); err != nil {
 			return byDimBucket, byDim, err
 		}
-		if !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+		if needsModel && !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
 			continue
 		}
 		bucketKey := bucket.UTC().Round(0)

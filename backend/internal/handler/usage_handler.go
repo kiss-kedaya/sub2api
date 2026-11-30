@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
 )
 
 type userUsageFilters struct {
@@ -580,6 +581,10 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if h.usageService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Usage service not available")
+		return
+	}
 
 	granularity := strings.TrimSpace(c.DefaultQuery("granularity", "day"))
 	if granularity != "hour" {
@@ -605,30 +610,57 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 		"granularity":  granularity,
 	}
 
+	var (
+		trend      []usagestats.TrendDataPoint
+		models     []userModelStat
+		groupStats []userGroupStat
+	)
+	g, gctx := errgroup.WithContext(c.Request.Context())
+
 	if includeTrend {
-		trend, err := h.usageService.GetUsageTrendWithFilters(c.Request.Context(), parsed.StartTime, parsed.EndTime, granularity, parsed.Filters)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
+		g.Go(func() error {
+			res, err := h.usageService.GetUsageTrendWithFilters(gctx, parsed.StartTime, parsed.EndTime, granularity, parsed.Filters)
+			if err != nil {
+				return err
+			}
+			trend = res
+			return nil
+		})
+	}
+	if includeModels {
+		g.Go(func() error {
+			res, err := h.usageService.GetModelStatsWithFiltersBySource(gctx, parsed.StartTime, parsed.EndTime, parsed.Filters, usagestats.ModelSourceRequested)
+			if err != nil {
+				return err
+			}
+			models = userModelStatsFromUsageStats(res)
+			return nil
+		})
+	}
+	if includeGroups {
+		g.Go(func() error {
+			res, err := h.usageService.GetGroupStatsWithFilters(gctx, parsed.StartTime, parsed.EndTime, parsed.Filters)
+			if err != nil {
+				return err
+			}
+			gs := userGroupStatsFromUsageStats(res)
+			h.overlaySubsiteGroupStats(gctx, parsed.Filters.UserID, gs)
+			groupStats = gs
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if includeTrend {
 		resp["trend"] = trend
 	}
 	if includeModels {
-		models, err := h.usageService.GetModelStatsWithFiltersBySource(c.Request.Context(), parsed.StartTime, parsed.EndTime, parsed.Filters, usagestats.ModelSourceRequested)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		resp["models"] = userModelStatsFromUsageStats(models)
+		resp["models"] = models
 	}
 	if includeGroups {
-		groups, err := h.usageService.GetGroupStatsWithFilters(c.Request.Context(), parsed.StartTime, parsed.EndTime, parsed.Filters)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		groupStats := userGroupStatsFromUsageStats(groups)
-		h.overlaySubsiteGroupStats(c.Request.Context(), parsed.Filters.UserID, groupStats)
 		resp["groups"] = groupStats
 	}
 
