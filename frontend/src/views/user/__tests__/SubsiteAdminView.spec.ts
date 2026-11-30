@@ -642,6 +642,9 @@ describe('SubsiteAdminView', () => {
     await wrapper.get('[data-testid="wizard-verify-txt-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-auto-activated-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-next-https-btn"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="domain-wizard-step-3"]').text()).not.toContain('subsiteAdmin.domains.awaitingAdminActivate')
 
     // Going Back to Step 1 and editing domain name clears activeDomainId in saved draft
     await wrapper.get('[data-testid="resume-domain-301"]').trigger('click')

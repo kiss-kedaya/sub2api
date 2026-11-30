@@ -1279,19 +1279,18 @@ func TestAdversarialBilling_P0_P1_P2_HardeningRegressions(t *testing.T) {
 		require.False(t, annSvc.announcementVisibleForUser(ctx, subUser, mainBroadcast))
 		require.True(t, annSvc.announcementVisibleForUser(ctx, subUser, subOwn))
 
-		// auto_approve_domains = false -> VerifyDomainDNS marks dns_verified, NOT active
+		// Active subsite auto-activates domain on TXT verification even if legacy auto_approve_domains = false
 		dom, method, err := subSvc.VerifyDomainDNS(ctx, subID, 931)
 		require.NoError(t, err)
 		require.Equal(t, "txt", method)
-		require.Equal(t, SubsiteDomainStatusDNSVerified, dom.Status)
+		require.Equal(t, SubsiteDomainStatusActive, dom.Status)
+		require.Equal(t, SubsiteCertStatusPendingCert, dom.CertStatus)
+		require.True(t, dom.IsPrimary)
 
-		// auto_approve_domains = true -> VerifyDomainDNS promotes to active + primary
-		subRepo.subsites[subID].AutoApproveDomains = true
-		subSvc.InvalidateCaches(ctx)
-		dom2, _, err := subSvc.VerifyDomainDNS(ctx, subID, 931)
-		require.NoError(t, err)
-		require.Equal(t, SubsiteDomainStatusActive, dom2.Status)
-		require.True(t, dom2.IsPrimary)
+		// Disabled domain cannot be revived via VerifyDomainDNS
+		subRepo.domains["manual.example.test"].Status = SubsiteDomainStatusDisabled
+		_, _, err = subSvc.VerifyDomainDNS(ctx, subID, 931)
+		require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
 	})
 
 	t.Run("P1_6_admin_activate_domain_requires_dns_verified_at", func(t *testing.T) {

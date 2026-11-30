@@ -144,6 +144,7 @@ func TestNotificationEmailAdditionalEventsAreListedAndPreviewable(t *testing.T) 
 		{NotificationEmailEventContentModerationViolation, "moderation_category"},
 		{NotificationEmailEventContentModerationDisabled, "violation_count"},
 		{NotificationEmailEventCyberPolicyNotice, "upstream_message"},
+		{NotificationEmailEventSubsiteApplicationApproved, "subsite_name"},
 		{NotificationEmailEventOpsAlert, "rule_name"},
 		{NotificationEmailEventOpsScheduledReport, "report_html"},
 	}
@@ -473,6 +474,107 @@ func TestNotificationEmailSendRespectsLegacyDeliveryKey(t *testing.T) {
 	require.NoError(t, repo.Set(ctx, legacyKey, "sent"))
 
 	require.NoError(t, svc.Send(ctx, input))
+}
+
+func TestNotificationEmailSubsiteApplicationApproved_TemplatesAndIdempotency(t *testing.T) {
+	ctx := context.Background()
+	repo := newNotificationEmailMemorySettingRepo()
+	smtpServer := startNotificationEmailTestSMTPServer(t)
+	require.NoError(t, repo.SetMultiple(ctx, smtpServer.settings()))
+	require.NoError(t, repo.Set(ctx, SettingKeySiteName, "Kedaya Main"))
+	require.NoError(t, repo.Set(ctx, SettingKeyFrontendURL, "https://main.example.com"))
+
+	emailSvc := NewEmailService(repo, nil)
+	svc := NewNotificationEmailService(repo, emailSvc)
+
+	// 1. Registered as non-optional transactional event under "subsite" category
+	var found *NotificationEmailEventInfo
+	for _, info := range svc.ListEventInfos() {
+		if info.Event == NotificationEmailEventSubsiteApplicationApproved {
+			cp := info
+			found = &cp
+			break
+		}
+	}
+	require.NotNil(t, found)
+	require.False(t, found.Optional)
+	require.Equal(t, "subsite", found.Category)
+	for _, ph := range []string{"subsite_name", "approved_at", "review_note", "review_note_display", "console_url", "console_link_display"} {
+		require.Contains(t, found.Placeholders, ph)
+	}
+
+	// 2. Transactional event cannot be unsubscribed
+	token, err := svc.createUnsubscribeToken(ctx, "owner@example.com", NotificationEmailEventSubsiteApplicationApproved)
+	require.NoError(t, err)
+	_, err = svc.Unsubscribe(ctx, token)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "transactional")
+
+	// 3. Official zh & en templates render cleanly without leftover placeholders and escape HTML
+	for _, tc := range []struct {
+		locale          string
+		expectSubj      string
+		expectAutoGuide string
+	}{
+		{"zh", "开通申请已通过", "无需二次人工审核"},
+		{"en", "has been approved", "no additional manual approval"},
+	} {
+		preview, pErr := svc.PreviewTemplate(ctx, NotificationEmailPreviewInput{
+			Event:  NotificationEmailEventSubsiteApplicationApproved,
+			Locale: tc.locale,
+			Variables: map[string]string{
+				"subsite_name": `<script>alert(1)</script>猫盒ai`,
+				"review_note":  `<b>欢迎</b>上线`,
+				"console_url":  "javascript:alert(1)",
+			},
+		})
+		require.NoError(t, pErr)
+		require.Contains(t, preview.Subject, tc.expectSubj)
+		require.Contains(t, preview.HTML, tc.expectAutoGuide)
+		require.Contains(t, preview.HTML, `&lt;script&gt;alert(1)&lt;/script&gt;猫盒ai`)
+		require.Contains(t, preview.HTML, `&lt;b&gt;欢迎&lt;/b&gt;上线`)
+		require.NotContains(t, preview.HTML, `javascript:alert(1)`)
+		require.NotContains(t, preview.HTML, "{{")
+	}
+
+	// 4. Runtime variables never leak preview sample values
+	runtimeVars := svc.runtimeVariables(ctx, NotificationEmailEventSubsiteApplicationApproved, "zh", NotificationEmailSendInput{
+		RecipientEmail: "owner@example.com",
+		RecipientName:  "Alice",
+	})
+	require.Equal(t, "none", runtimeVars["review_note_display"])
+	require.Equal(t, "none", runtimeVars["console_link_display"])
+	require.Empty(t, runtimeVars["subsite_name"])
+	require.Empty(t, runtimeVars["review_note"])
+	require.Empty(t, runtimeVars["console_url"])
+
+	// 5. Idempotent delivery ledger deduplicates duplicate sends for the same application ID
+	svc.RememberRecipientLocale(ctx, 88, "owner@example.com", "zh-CN")
+	ok1 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  42,
+		UserID:         88,
+		RecipientEmail: "owner@example.com",
+		RecipientName:  "Alice",
+		SubsiteName:    "猫盒ai",
+		ReviewNote:     "欢迎加入",
+	})
+	require.True(t, ok1)
+	require.Equal(t, int64(1), smtpServer.messageCount())
+	body := smtpServer.lastMessageBody(t)
+	require.Contains(t, body, "猫盒ai")
+	require.Contains(t, body, "欢迎加入")
+	require.Contains(t, body, "https://main.example.com/subsite-admin")
+
+	// Second send with same application ID is skipped by delivery ledger
+	ok2 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  42,
+		UserID:         88,
+		RecipientEmail: "owner@example.com",
+		RecipientName:  "Alice",
+		SubsiteName:    "猫盒ai",
+	})
+	require.True(t, ok2)
+	require.Equal(t, int64(1), smtpServer.messageCount())
 }
 
 type notificationEmailMemorySettingRepo struct {

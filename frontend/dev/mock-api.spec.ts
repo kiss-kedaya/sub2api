@@ -662,7 +662,7 @@ describe('local custom usage fixtures', () => {
     const addedDomain = api.handle('POST', '/api/v1/subsite-admin/domains', query(), { domain: 'extra.example.test' }) as { id: number }
     expect(api.handle('POST', `/api/v1/subsite-admin/domains/${addedDomain.id}/verify-dns`, query(), {})).toMatchObject({
       verified: true,
-      domain: { status: 'dns_verified', cert_status: 'pending_dns' },
+      domain: { status: 'active', cert_status: 'pending_cert' },
     })
     expect(api.handle('POST', `/api/v1/subsite-admin/domains/${addedDomain.id}/check-cname`, query(), {})).toMatchObject({
       matched: true,
@@ -705,12 +705,12 @@ describe('local custom usage fixtures', () => {
     expect(api.handle('GET', '/api/v1/admin/subsites', query())).toMatchObject({
       total: 2,
       items: expect.arrayContaining([
-        expect.objectContaining({ id: 101, dns_verified_domains_count: 2 }),
+        expect.objectContaining({ id: 101, dns_verified_domains_count: 1 }),
         expect.objectContaining({ id: 102, dns_verified_domains_count: 1 }),
       ]),
     })
     expect(api.handle('GET', '/api/v1/admin/subsites/config', query())).toMatchObject({
-      awaiting_domains_count: 3,
+      awaiting_domains_count: 2,
     })
     expect(api.handle('GET', '/api/v1/admin/subsites', query('awaiting_domains=true'))).toMatchObject({
       total: 2,

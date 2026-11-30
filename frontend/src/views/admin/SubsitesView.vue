@@ -643,13 +643,47 @@
                 v-model="adminQuickSetup.floorMode"
                 :options="adminQuickFloorOptions"
                 size="sm"
-                class="w-48"
+                class="w-56"
                 :aria-label="t('admin.subsites.groups.quickSetup.floorStrategyLabel')"
                 data-testid="admin-quick-floor-mode"
               />
 
               <UInput
-                v-if="adminQuickSetup.floorMode === 'percent'"
+                v-if="adminQuickSetup.floorMode === 'discount_ratio'"
+                v-model="adminQuickSetup.discountRatioInput"
+                type="number"
+                min="0.01"
+                max="0.9999"
+                step="any"
+                size="sm"
+                class="w-28"
+                :placeholder="t('admin.subsites.groups.quickSetup.discountRatioPlaceholder')"
+                data-testid="admin-quick-floor-value"
+              >
+                <template #trailing>
+                  <span class="text-xs text-muted">×</span>
+                </template>
+              </UInput>
+
+              <UInput
+                v-else-if="adminQuickSetup.floorMode === 'discount_percent'"
+                v-model="adminQuickSetup.discountPercentInput"
+                type="number"
+                min="0.01"
+                max="99.99"
+                step="any"
+                size="sm"
+                class="w-28"
+                :placeholder="t('admin.subsites.groups.quickSetup.discountPercentPlaceholder')"
+                data-testid="admin-quick-floor-value"
+              >
+                <template #trailing>
+                  <span class="text-xs text-muted">-%</span>
+                </template>
+              </UInput>
+
+              <UInput
+                v-else-if="adminQuickSetup.floorMode === 'percent'"
                 v-model="adminQuickSetup.percentInput"
                 type="number"
                 min="0"
@@ -684,7 +718,7 @@
                 v-else-if="adminQuickSetup.floorMode === 'uniform'"
                 v-model="adminQuickSetup.uniformInput"
                 type="number"
-                min="0.01"
+                min="0.0001"
                 step="any"
                 size="sm"
                 class="w-28"
@@ -760,7 +794,7 @@
                 <UInput
                   :model-value="groupDrafts[row.group_id]?.floor_input ?? ''"
                   type="number"
-                  min="0.01"
+                  min="0.0001"
                   step="any"
                   size="sm"
                   class="w-40"
@@ -772,9 +806,26 @@
               </template>
 
               <template #cell-effective_floor="{ row }">
-                <span class="font-semibold tabular-nums text-primary">
-                  {{ formatSubsiteRate(effectiveFloorPreview(row)) }}
-                </span>
+                <div class="inline-flex flex-wrap items-center gap-1.5">
+                  <span
+                    :class="[
+                      'font-semibold tabular-nums',
+                      isDiscountedFloor(row) ? 'text-emerald-600 dark:text-emerald-400' : 'text-primary',
+                    ]"
+                    :data-testid="`group-effective-floor-${row.group_id}`"
+                  >
+                    {{ formatSubsiteRate(effectiveFloorPreview(row)) }}
+                  </span>
+                  <UBadge
+                    v-if="effectiveFloorDiscountLabel(row)"
+                    color="success"
+                    variant="subtle"
+                    size="xs"
+                    :data-testid="`group-discount-badge-${row.group_id}`"
+                  >
+                    {{ effectiveFloorDiscountLabel(row) }}
+                  </UBadge>
+                </div>
               </template>
 
               <template #cell-actions="{ row }">
@@ -1156,12 +1207,6 @@
             <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="90" step="1" class="w-full" data-testid="policy-freeze-days-input" />
           </UFormField>
         </div>
-        <UFormField
-          :label="t('admin.subsites.policyDialog.autoApproveDomainsLabel')"
-          class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5"
-        >
-          <USwitch v-model="policyForm.auto_approve_domains" />
-        </UFormField>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -2466,7 +2511,6 @@ const policyForm = reactive({
   rebate_mode: 'spread_only' as SubsiteRebateMode,
   max_markup_ratio: 3,
   commission_freeze_days: 7,
-  auto_approve_domains: false,
 })
 
 function openPolicyDialog(item: AdminSubsiteItem) {
@@ -2475,7 +2519,6 @@ function openPolicyDialog(item: AdminSubsiteItem) {
   policyForm.rebate_mode = item.rebate_mode || 'spread_only'
   policyForm.max_markup_ratio = item.max_markup_ratio || 3
   policyForm.commission_freeze_days = item.commission_freeze_days ?? 7
-  policyForm.auto_approve_domains = Boolean(item.auto_approve_domains)
 }
 
 async function handleSavePolicy() {
@@ -2502,7 +2545,6 @@ async function handleSavePolicy() {
       rebate_mode: policyForm.rebate_mode,
       max_markup_ratio: maxMarkup,
       commission_freeze_days: freezeDays,
-      auto_approve_domains: policyForm.auto_approve_domains,
     })
     policyTarget.value = null
     appStore.showSuccess(t('admin.subsites.policyDialog.success'))
@@ -2669,7 +2711,7 @@ async function handleCloseSubsite() {
 
 // ==================== Tab 2: Distributable Groups & Floor Rates ====================
 type AdminQuickDistributionMode = 'enable_all' | 'disable_all' | 'keep'
-type AdminQuickFloorMode = 'inherit' | 'percent' | 'fixed_delta' | 'uniform' | 'keep'
+type AdminQuickFloorMode = 'inherit' | 'discount_ratio' | 'discount_percent' | 'percent' | 'fixed_delta' | 'uniform' | 'keep'
 
 const distributableGroups = ref<AdminDistributableGroup[]>([])
 const groupsLoading = ref(false)
@@ -2685,6 +2727,8 @@ const groupDrafts = reactive<Record<number, { subsite_distributable: boolean; fl
 const adminQuickSetup = reactive({
   distribution: 'enable_all' as AdminQuickDistributionMode,
   floorMode: 'inherit' as AdminQuickFloorMode,
+  discountRatioInput: '0.8',
+  discountPercentInput: '20',
   percentInput: '10',
   deltaInput: '0.05',
   uniformInput: '1',
@@ -2698,6 +2742,8 @@ const adminQuickDistributionOptions = computed(() => [
 
 const adminQuickFloorOptions = computed(() => [
   { value: 'inherit', label: t('admin.subsites.groups.quickSetup.floorInherit') },
+  { value: 'discount_ratio', label: t('admin.subsites.groups.quickSetup.floorDiscountRatio') },
+  { value: 'discount_percent', label: t('admin.subsites.groups.quickSetup.floorDiscountPercent') },
   { value: 'percent', label: t('admin.subsites.groups.quickSetup.floorPercent') },
   { value: 'fixed_delta', label: t('admin.subsites.groups.quickSetup.floorFixedDelta') },
   { value: 'uniform', label: t('admin.subsites.groups.quickSetup.floorUniform') },
@@ -2762,6 +2808,19 @@ function effectiveFloorPreview(row: AdminDistributableGroup): number {
   if (!raw) return row.rate_multiplier
   const parsed = Number(raw)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : row.rate_multiplier
+}
+
+function isDiscountedFloor(row: AdminDistributableGroup): boolean {
+  if (row.rate_multiplier <= 0) return false
+  return effectiveFloorPreview(row) < row.rate_multiplier - 1e-9
+}
+
+function effectiveFloorDiscountLabel(row: AdminDistributableGroup): string | null {
+  if (!isDiscountedFloor(row)) return null
+  const preview = effectiveFloorPreview(row)
+  const offPct = Math.round((1 - preview / row.rate_multiplier) * 1000) / 10
+  if (!Number.isFinite(offPct) || offPct <= 0) return null
+  return t('admin.subsites.groups.discountOffBadge', { pct: offPct })
 }
 
 async function handleSaveDistributableGroup(row: AdminDistributableGroup) {
@@ -2863,10 +2922,28 @@ function handleQuickApplyDistributableGroups() {
     return
   }
 
+  let discountRatioValue = 0
+  let discountPercentValue = 0
   let percentValue = 0
   let deltaValue = 0
   let uniformValue = 0
-  if (adminQuickSetup.floorMode === 'percent') {
+  if (adminQuickSetup.floorMode === 'discount_ratio') {
+    const raw = String(adminQuickSetup.discountRatioInput ?? '').trim()
+    const parsed = Number(raw)
+    if (raw === '' || !Number.isFinite(parsed) || parsed <= 0 || parsed >= 1) {
+      appStore.showError(t('admin.subsites.groups.quickSetup.invalidDiscountRatio'))
+      return
+    }
+    discountRatioValue = parsed
+  } else if (adminQuickSetup.floorMode === 'discount_percent') {
+    const raw = String(adminQuickSetup.discountPercentInput ?? '').trim()
+    const parsed = Number(raw)
+    if (raw === '' || !Number.isFinite(parsed) || parsed <= 0 || parsed >= 100) {
+      appStore.showError(t('admin.subsites.groups.quickSetup.invalidDiscountPercent'))
+      return
+    }
+    discountPercentValue = parsed
+  } else if (adminQuickSetup.floorMode === 'percent') {
     const raw = String(adminQuickSetup.percentInput ?? '').trim()
     const parsed = Number(raw)
     if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
@@ -2906,6 +2983,27 @@ function handleQuickApplyDistributableGroups() {
     let floorValue: number | null = null
     if (adminQuickSetup.floorMode === 'inherit') {
       floorValue = null
+    } else if (adminQuickSetup.floorMode === 'discount_ratio') {
+      if (row.rate_multiplier <= 0) {
+        // Free groups (`rate_multiplier === 0`) inherit base rate rather than blocking the entire batch.
+        floorValue = null
+      } else {
+        floorValue = roundSubsiteRate(row.rate_multiplier * discountRatioValue)
+        if (!Number.isFinite(floorValue) || floorValue <= 0) {
+          appStore.showError(t('admin.subsites.groups.invalidFloor'))
+          return
+        }
+      }
+    } else if (adminQuickSetup.floorMode === 'discount_percent') {
+      if (row.rate_multiplier <= 0) {
+        floorValue = null
+      } else {
+        floorValue = roundSubsiteRate(row.rate_multiplier * (1 - discountPercentValue / 100))
+        if (!Number.isFinite(floorValue) || floorValue <= 0) {
+          appStore.showError(t('admin.subsites.groups.invalidFloor'))
+          return
+        }
+      }
     } else if (adminQuickSetup.floorMode === 'percent') {
       if (row.rate_multiplier <= 0) {
         // Free groups (`rate_multiplier === 0`) inherit base rate rather than blocking the entire batch.
@@ -2958,6 +3056,10 @@ function handleQuickApplyDistributableGroups() {
   }
   if (adminQuickSetup.floorMode === 'inherit') {
     summaryParts.push(t('admin.subsites.groups.quickSetup.floorInherit'))
+  } else if (adminQuickSetup.floorMode === 'discount_ratio') {
+    summaryParts.push(`${t('admin.subsites.groups.quickSetup.floorDiscountRatio')} ×${discountRatioValue}`)
+  } else if (adminQuickSetup.floorMode === 'discount_percent') {
+    summaryParts.push(`${t('admin.subsites.groups.quickSetup.floorDiscountPercent')} -${discountPercentValue}%`)
   } else if (adminQuickSetup.floorMode === 'percent') {
     summaryParts.push(`${t('admin.subsites.groups.quickSetup.floorPercent')} +${percentValue}%`)
   } else if (adminQuickSetup.floorMode === 'fixed_delta') {

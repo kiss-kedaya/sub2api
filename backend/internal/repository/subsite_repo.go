@@ -2831,14 +2831,11 @@ func (r *subsiteRepository) ListDistributableGroups(ctx context.Context) ([]serv
 		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Platform, &g.Status, &g.SubscriptionType, &g.RateMultiplier, &g.SubsiteDistributable, &g.IsExclusive, &minRate); err != nil {
 			return nil, err
 		}
-		g.FloorRateMultiplier = g.RateMultiplier
 		if minRate.Valid && minRate.Float64 > 0 {
 			v := minRate.Float64
 			g.SubsiteMinRateMultiplier = &v
-			if v > g.FloorRateMultiplier {
-				g.FloorRateMultiplier = v
-			}
 		}
+		g.FloorRateMultiplier = service.ComputeSubsiteFloorRate(g.RateMultiplier, g.SubsiteMinRateMultiplier)
 		out = append(out, g)
 	}
 	return out, rows.Err()
@@ -2880,14 +2877,11 @@ func (r *subsiteRepository) ListAllGroupsForSubsiteAdmin(ctx context.Context) ([
 		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Platform, &g.Status, &g.SubscriptionType, &g.RateMultiplier, &g.SubsiteDistributable, &g.IsExclusive, &minRate, &g.ActiveSubsitesCount); err != nil {
 			return nil, err
 		}
-		g.FloorRateMultiplier = g.RateMultiplier
 		if minRate.Valid && minRate.Float64 > 0 {
 			v := minRate.Float64
 			g.SubsiteMinRateMultiplier = &v
-			if v > g.FloorRateMultiplier {
-				g.FloorRateMultiplier = v
-			}
 		}
+		g.FloorRateMultiplier = service.ComputeSubsiteFloorRate(g.RateMultiplier, g.SubsiteMinRateMultiplier)
 		out = append(out, g)
 	}
 	return out, rows.Err()
@@ -4355,7 +4349,7 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 	maxMarkup := service.SubsiteDefaultMaxMarkupRatio
 	freezeDays := service.SubsiteDefaultCommissionFreezeDay
 	dailyLimit := service.SubsiteDefaultDailyTransferLimit
-	autoApprove := false
+	autoApprove := true
 	if opts != nil {
 		if strings.TrimSpace(opts.SiteName) != "" {
 			siteName = strings.TrimSpace(opts.SiteName)

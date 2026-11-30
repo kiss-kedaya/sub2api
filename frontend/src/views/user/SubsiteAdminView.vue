@@ -4457,6 +4457,12 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
   verifyingDomainId.value = targetDomainId
   try {
     const res = await subsiteAdminAPI.verifyDomainDNS(targetDomainId)
+    if (res.domain) {
+      const idx = domains.value.findIndex((item) => item.id === res.domain.id)
+      if (idx !== -1) {
+        domains.value = domains.value.map((item, i) => (i === idx ? { ...item, ...res.domain } : item))
+      }
+    }
     if (res.verified || res.reason_code === 'verified') {
       appStore.showSuccess(t('subsiteAdmin.domains.verifySuccess'))
       if (activeWizardDomainId.value === targetDomainId || activeWizardDomainId.value === null) {

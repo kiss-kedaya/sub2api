@@ -737,10 +737,156 @@ describe('Admin SubsitesView', () => {
     await siteNameInput.setValue('  Partner Alpha Pro  ')
     await wrapper.get('#admin-subsite-policy-form').trigger('submit')
     await flushPromises()
-    expect(apiMock.updatePolicy).toHaveBeenCalledWith(
-      101,
-      expect.objectContaining({ site_name: 'Partner Alpha Pro' }),
-    )
+    expect(apiMock.updatePolicy).toHaveBeenCalledWith(101, {
+      site_name: 'Partner Alpha Pro',
+      rebate_mode: 'spread_only',
+      max_markup_ratio: 3,
+      commission_freeze_days: 7,
+    })
+    // Redundant auto_approve_domains toggle is removed from policy dialog
+    expect(wrapper.text()).not.toContain('admin.subsites.policyDialog.autoApproveDomainsLabel')
+    wrapper.unmount()
+  })
+
+  it('supports wholesale discount_ratio & discount_percent quick setup, low-rate precision (0.02 -> 0.016), and emerald discount badge', async () => {
+    apiMock.listDistributableGroups.mockResolvedValue([
+      {
+        group_id: 10,
+        group_name: 'Claude 0.3x',
+        platform: 'anthropic',
+        status: 'active',
+        rate_multiplier: 0.3,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: null,
+        effective_floor_rate: 0.3,
+      },
+      {
+        group_id: 120,
+        group_name: 'Team Low Rate',
+        platform: 'openai',
+        status: 'active',
+        rate_multiplier: 0.02,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: null,
+        effective_floor_rate: 0.02,
+      },
+      {
+        group_id: 121,
+        group_name: 'Free Pool',
+        platform: 'openai',
+        status: 'active',
+        rate_multiplier: 0,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: null,
+        effective_floor_rate: 0,
+      },
+    ])
+    apiMock.batchUpdateDistributableGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 10,
+          group_name: 'Claude 0.3x',
+          platform: 'anthropic',
+          status: 'active',
+          rate_multiplier: 0.3,
+          subsite_distributable: true,
+          subsite_min_rate_multiplier: 0.24,
+          effective_floor_rate: 0.24,
+        },
+        {
+          group_id: 120,
+          group_name: 'Team Low Rate',
+          platform: 'openai',
+          status: 'active',
+          rate_multiplier: 0.02,
+          subsite_distributable: true,
+          subsite_min_rate_multiplier: 0.016,
+          effective_floor_rate: 0.016,
+        },
+        {
+          group_id: 121,
+          group_name: 'Free Pool',
+          platform: 'openai',
+          status: 'active',
+          rate_multiplier: 0,
+          subsite_distributable: true,
+          subsite_min_rate_multiplier: null,
+          effective_floor_rate: 0,
+        },
+      ],
+      updated_count: 3,
+    })
+    apiMock.updateDistributableGroup.mockResolvedValue({
+      group_id: 120,
+      group_name: 'Team Low Rate',
+      platform: 'openai',
+      status: 'active',
+      rate_multiplier: 0.02,
+      subsite_distributable: true,
+      subsite_min_rate_multiplier: 0.008,
+      effective_floor_rate: 0.008,
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.groups')
+
+    // 1. discount_ratio validation rejects >= 1 and <= 0, accepts 0.8 (20% off)
+    const floorModeSelect = wrapper.getComponent('[data-testid="admin-quick-floor-mode"]')
+    floorModeSelect.vm.$emit('update:modelValue', 'discount_ratio')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="admin-quick-floor-value"]').setValue('1.1')
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    expect(apiMock.batchUpdateDistributableGroups).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.groups.quickSetup.invalidDiscountRatio')
+
+    showErrorMock.mockReset()
+    await wrapper.get('[data-testid="admin-quick-floor-value"]').setValue('0.8')
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.batchUpdateDistributableGroups).toHaveBeenCalledWith([
+      { group_id: 10, subsite_distributable: true, subsite_min_rate_multiplier: 0.24 },
+      { group_id: 120, subsite_distributable: true, subsite_min_rate_multiplier: 0.016 },
+      { group_id: 121, subsite_distributable: true, subsite_min_rate_multiplier: null },
+    ])
+
+    // Effective floor column displays emerald discount badge for discounted groups (10 & 120), not for free group (121)
+    expect(wrapper.find('[data-testid="group-discount-badge-10"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="group-discount-badge-120"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="group-discount-badge-121"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="group-effective-floor-120"]').text()).toBe('0.016x')
+
+    // 2. discount_percent validation rejects 100 and accepts 20 (-20%)
+    floorModeSelect.vm.$emit('update:modelValue', 'discount_percent')
+    await flushPromises()
+    await wrapper.get('[data-testid="admin-quick-floor-value"]').setValue('100')
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.groups.quickSetup.invalidDiscountPercent')
+
+    showErrorMock.mockReset()
+    await wrapper.get('[data-testid="admin-quick-floor-value"]').setValue('20')
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateDistributableGroups).toHaveBeenLastCalledWith([
+      { group_id: 10, subsite_distributable: true, subsite_min_rate_multiplier: 0.24 },
+      { group_id: 120, subsite_distributable: true, subsite_min_rate_multiplier: 0.016 },
+      { group_id: 121, subsite_distributable: true, subsite_min_rate_multiplier: null },
+    ])
+
+    // 3. Single-row low-rate save (0.008 on 0.02 base) works with min=0.0001
+    const lowInput = wrapper.get('[data-testid="group-floor-input-120"]')
+    expect(lowInput.attributes('min')).toBe('0.0001')
+    await lowInput.setValue('0.008')
+    await wrapper.get('[data-testid="save-distributable-group-120"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateDistributableGroup).toHaveBeenCalledWith(120, {
+      subsite_distributable: true,
+      subsite_min_rate_multiplier: 0.008,
+    })
     wrapper.unmount()
   })
 

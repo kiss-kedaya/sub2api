@@ -69,15 +69,16 @@ type SubsiteSpreadSettlementInput struct {
 	SpreadEligible       bool
 }
 
-// ComputeSubsiteFloorRate returns max(groupDefault, subsiteMinRate) whenever a
-// positive floor override exists.
+// ComputeSubsiteFloorRate returns the explicit positive subsiteMinRate override
+// (supporting both discounted wholesale floors below groupDefault and marked-up
+// floors above groupDefault), falling back to groupDefault when unset or <= 0.
 func ComputeSubsiteFloorRate(groupDefault float64, subsiteMinRate *float64) float64 {
+	if subsiteMinRate != nil && !math.IsNaN(*subsiteMinRate) && !math.IsInf(*subsiteMinRate, 0) && *subsiteMinRate > 0 {
+		return *subsiteMinRate
+	}
 	floor := groupDefault
 	if math.IsNaN(floor) || math.IsInf(floor, 0) || floor < 0 {
 		floor = 0
-	}
-	if subsiteMinRate != nil && !math.IsNaN(*subsiteMinRate) && !math.IsInf(*subsiteMinRate, 0) && *subsiteMinRate > floor {
-		floor = *subsiteMinRate
 	}
 	return floor
 }
@@ -462,13 +463,21 @@ func evaluateSubsiteRate(
 		minRate = nil
 	}
 	floorRate := ComputeSubsiteFloorRate(effectiveGroupDefault, minRate)
+	fallbackStandardRate := effectiveGroupDefault
+	if math.IsNaN(fallbackStandardRate) || math.IsInf(fallbackStandardRate, 0) || fallbackStandardRate < 0 {
+		fallbackStandardRate = 0
+	}
+	if floorRate > fallbackStandardRate {
+		fallbackStandardRate = floorRate
+	}
 
-	// Suspended / pending subsites charge at platform floor with zero spread accrual.
+	// Suspended / pending subsites or non-distributable groups never receive discounted
+	// wholesale floors below the main-site standard rate and accrue zero spread.
 	if sub.Status != SubsiteStatusActive || !distributable {
 		return SubsiteRateResolution{
 			Applied:           true,
-			EffectiveRate:     floorRate,
-			FloorRate:         floorRate,
+			EffectiveRate:     fallbackStandardRate,
+			FloorRate:         fallbackStandardRate,
 			SubsiteID:         &sid,
 			SubsiteStatus:     sub.Status,
 			EligibleForSpread: false,
@@ -477,14 +486,15 @@ func evaluateSubsiteRate(
 	}
 
 	// N-6: Check group enabled status BEFORE applying L2 per-user overrides so
-	// disabled or unconfigured (when configs exist) groups never accrue markup/spread.
+	// disabled or unconfigured (when configs exist) groups never accrue markup/spread
+	// or discounted wholesale floors below the main-site standard rate.
 	gCfg, hasCfg := snap.groupConfigs[groupID]
 	groupDisabled := (hasCfg && !gCfg.Enabled) || (!hasCfg && len(snap.groupConfigs) > 0)
 	if groupDisabled {
 		return SubsiteRateResolution{
 			Applied:           true,
-			EffectiveRate:     floorRate,
-			FloorRate:         floorRate,
+			EffectiveRate:     fallbackStandardRate,
+			FloorRate:         fallbackStandardRate,
 			SubsiteID:         &sid,
 			SubsiteStatus:     sub.Status,
 			EligibleForSpread: false,

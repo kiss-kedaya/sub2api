@@ -555,3 +555,157 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 
 func appTestPtrFloat64(v float64) *float64 { return &v }
 func appTestPtrInt64(v int64) *int64       { return &v }
+
+func TestSubsiteConsole_AdminApproveApplication_EmailNotificationAndDefaults(t *testing.T) {
+	ctx := context.Background()
+
+	// Start two local fake SMTP servers: main platform SMTP vs subsite custom SMTP
+	platSMTP := startNotificationEmailTestSMTPServer(t)
+	subSMTP := startNotificationEmailTestSMTPServer(t)
+
+	settingRepo := newNotificationEmailMemorySettingRepo()
+	require.NoError(t, settingRepo.SetMultiple(ctx, platSMTP.settings()))
+	require.NoError(t, settingRepo.Set(ctx, SettingKeySiteName, "Kedaya Main"))
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyFrontendURL, "https://main.example.test"))
+
+	secRepo := newStubSubsiteSecurityRepo()
+	secSvc := NewSubsiteSecurityService(secRepo, nil, nil, nil, nil)
+	subHost, subPortStr, _ := netSplitHostPortForTest(t, subSMTP.listener.Addr().String())
+	_, err := secSvc.UpdateSMTPConfig(ctx, 1, 201, SubsiteSMTPUpdateInput{
+		SMTPMode:      SubsiteSMTPModeCustom,
+		SMTPHost:      subHost,
+		SMTPPort:      subPortStr,
+		SMTPUsername:  "sub-user",
+		SMTPFromEmail: "noreply@sub.example.test",
+		SMTPFromName:  "Subsite Mailer",
+		SMTPUseTLS:    false,
+		SMTPPassword:  "sub-pass",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	secSvc.InvalidateLocalCache()
+
+	emailSvc := NewEmailService(settingRepo, nil)
+	emailSvc.SetSubsiteSecurityReader(secSvc)
+	notifSvc := NewNotificationEmailService(settingRepo, emailSvc)
+	notifSvc.RememberRecipientLocale(ctx, 201, "owner201@example.test", "zh-CN")
+
+	userRepo := &appTestUserRepo{
+		users: map[int64]*User{
+			201: {ID: 201, Email: "owner201@example.test", Username: "CatBox", Status: StatusActive, Balance: 500, TotalRecharged: 2000},
+			202: {ID: 202, Email: "fallback202@example.test", Username: "FallbackOwner", Status: StatusActive, Balance: 500, TotalRecharged: 2000},
+			203: {ID: 203, Email: "not-an-email", Username: "BadMail", Status: StatusActive, Balance: 500, TotalRecharged: 2000},
+			204: {ID: 204, Email: "direct204@example.test", Username: "DirectOwner", Status: StatusActive, Balance: 500, TotalRecharged: 2000},
+		},
+	}
+	repo := newAppTestSubsiteRepo(userRepo)
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	subSvc := NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
+	notifSvc.SetSubsiteService(subSvc)
+	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, emailSvc, nil, nil, nil, settingSvc)
+
+	// 1. AdminCreateSubsite defaults AutoApproveDomains to true
+	directView, err := consoleSvc.AdminCreateSubsite(ctx, 1, AdminCreateSubsiteInput{
+		OwnerUserID: 204,
+		SiteName:    "DirectDefaultTrue",
+	})
+	require.NoError(t, err)
+	require.True(t, directView.Subsite.AutoApproveDomains)
+
+	// 2. Approving an application sends email asynchronously via main-site SMTP (never subsite SMTP)
+	view201, err := consoleSvc.SubmitSubsiteApplication(ctx, 201, "猫盒ai", "申请开通分站", appTestPtrFloat64(0))
+	require.NoError(t, err)
+	approvedApp, subView, err := consoleSvc.AdminApproveSubsiteApplication(ctx, view201.Application.ID, 1, "欢迎开通分站")
+	require.NoError(t, err)
+	require.Equal(t, SubsiteApplicationStatusApproved, approvedApp.Status)
+	require.Equal(t, "猫盒ai", subView.Subsite.SiteName)
+
+	require.Eventually(t, func() bool {
+		return platSMTP.messageCount() == 1
+	}, 3*time.Second, 20*time.Millisecond)
+	require.Equal(t, int64(0), subSMTP.messageCount())
+	body := platSMTP.lastMessageBody(t)
+	require.Contains(t, body, "猫盒ai")
+	require.Contains(t, body, "欢迎开通分站")
+	require.Contains(t, body, "https://main.example.test/subsite-admin")
+
+	// 3. Synchronous helper strips ambient subsite tenant context and falls back to userRepo when app.UserEmail is empty
+	now := time.Now().UTC()
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID:           1,
+		Status:       SubsiteStatusActive,
+		Domain:       "sub1.example.test",
+		DomainStatus: SubsiteDomainStatusActive,
+		SiteName:     "WrongSubsiteBrand",
+	})
+	sent := consoleSvc.sendSubsiteApplicationApprovedEmail(subCtx, &SubsiteApplication{
+		ID:         9002,
+		UserID:     202,
+		UserEmail:  "", // force lookup via userRepo.GetByID
+		SiteName:   "星河分站",
+		ReviewNote: "审核备注A",
+		ReviewedAt: &now,
+	}, &Subsite{ID: 99, SiteName: "星河分站", ApprovedAt: &now})
+	require.True(t, sent)
+	require.Equal(t, int64(2), platSMTP.messageCount())
+	require.Equal(t, int64(0), subSMTP.messageCount())
+	body2 := platSMTP.lastMessageBody(t)
+	require.Contains(t, body2, "星河分站")
+	require.Contains(t, body2, "https://main.example.test/subsite-admin")
+	require.NotContains(t, body2, "WrongSubsiteBrand")
+
+	// 4. Invalid email or broken SMTP never fails or rolls back AdminApproveSubsiteApplication
+	view203, err := consoleSvc.SubmitSubsiteApplication(ctx, 203, "NoMailSite", "Need subsite", appTestPtrFloat64(0))
+	require.NoError(t, err)
+	approvedBadMail, _, err := consoleSvc.AdminApproveSubsiteApplication(ctx, view203.Application.ID, 1, "ok")
+	require.NoError(t, err)
+	require.Equal(t, SubsiteApplicationStatusApproved, approvedBadMail.Status)
+	require.False(t, consoleSvc.sendSubsiteApplicationApprovedEmail(ctx, approvedBadMail, nil))
+
+	// Broken SMTP (unconfigured host) returns false without panicking or failing approval
+	brokenEmailSvc := NewEmailService(newNotificationEmailMemorySettingRepo(), nil)
+	brokenConsoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, brokenEmailSvc, nil, nil, nil, settingSvc)
+	require.False(t, brokenConsoleSvc.sendSubsiteApplicationApprovedEmail(ctx, &SubsiteApplication{
+		ID:        9004,
+		UserID:    201,
+		UserEmail: "owner201@example.test",
+		SiteName:  "BrokenSMTP",
+	}, nil))
+
+	// 5. Fallback path (notificationEmailService == nil) escapes HTML & strips unsafe javascript: URL
+	fallbackEmailSvc := NewEmailService(settingRepo, nil)
+	fallbackEmailSvc.SetSubsiteSecurityReader(secSvc)
+	okFallback := fallbackEmailSvc.SendSubsiteApplicationApprovedNotice(subCtx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  9005,
+		UserID:         201,
+		RecipientEmail: "owner201@example.test",
+		RecipientName:  `<img src=x onerror=alert(1)>`,
+		SubsiteName:    `<script>evil()</script>SafeSub`,
+		ReviewNote:     `<b>note</b>`,
+		ConsoleURL:     `javascript:alert(1)`,
+		Locale:         "zh",
+	})
+	require.True(t, okFallback)
+	require.Equal(t, int64(3), platSMTP.messageCount())
+	require.Equal(t, int64(0), subSMTP.messageCount())
+	fallbackBody := platSMTP.lastMessageBody(t)
+	require.Contains(t, fallbackBody, `&lt;script&gt;evil()&lt;/script&gt;SafeSub`)
+	require.Contains(t, fallbackBody, `&lt;b&gt;note&lt;/b&gt;`)
+	require.NotContains(t, fallbackBody, `javascript:alert(1)`)
+	require.Contains(t, fallbackBody, `https://main.example.test/subsite-admin`)
+}
+
+func netSplitHostPortForTest(t *testing.T, addr string) (string, int, error) {
+	t.Helper()
+	idx := len(addr) - 1
+	for idx >= 0 && addr[idx] != ':' {
+		idx--
+	}
+	require.Greater(t, idx, 0)
+	host := addr[:idx]
+	portStr := addr[idx+1:]
+	port := 0
+	for i := 0; i < len(portStr); i++ {
+		port = port*10 + int(portStr[i]-'0')
+	}
+	return host, port, nil
+}
