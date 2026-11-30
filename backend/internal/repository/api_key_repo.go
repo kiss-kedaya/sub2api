@@ -892,13 +892,30 @@ func (r *apiKeyRepository) ListRecentIPAddresses(ctx context.Context, apiKeyID i
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
+	// Bound the index scan to the most recent rows via idx_usage_logs_api_key_latest_ip
+	// (which requires the exact predicate `ip_address IS NOT NULL AND ip_address <> ''`)
+	// instead of scanning millions of historical usage_logs rows for heavy keys.
+	scanLimit := limit * 50
+	if scanLimit < 5000 {
+		scanLimit = 5000
+	}
+	if scanLimit > 25000 {
+		scanLimit = 25000
+	}
 	rows, err := r.sql.QueryContext(ctx, `
 		SELECT ip_address
-		FROM usage_logs
-		WHERE api_key_id = $1 AND COALESCE(ip_address, '') <> ''
+		FROM (
+			SELECT ip_address, created_at
+			FROM usage_logs
+			WHERE api_key_id = $1
+			  AND ip_address IS NOT NULL
+			  AND ip_address <> ''
+			ORDER BY created_at DESC, id DESC
+			LIMIT $3
+		) recent
 		GROUP BY ip_address
 		ORDER BY MAX(created_at) DESC
-		LIMIT $2`, apiKeyID, limit)
+		LIMIT $2`, apiKeyID, limit, scanLimit)
 	if err != nil {
 		return nil, err
 	}

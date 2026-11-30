@@ -33,8 +33,8 @@ func TestOpsRepositoryListRequestDetails_LatencySort(t *testing.T) {
 				PageSize:  10,
 			}
 
-			mock.ExpectQuery(`SELECT COUNT\(1\) FROM combined`).
-				WithArgs(start, end).
+			mock.ExpectQuery(`(?s)WITH combined AS.*SELECT COUNT\(1\) FROM \(SELECT 1 FROM combined LIMIT \$3\) _c`).
+				WithArgs(start, end, 10001).
 				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(13))
 			rows := sqlmock.NewRows([]string{
 				"kind", "created_at", "request_id", "platform", "model", "duration_ms", "first_token_ms",

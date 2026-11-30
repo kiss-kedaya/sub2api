@@ -83,11 +83,6 @@ func (r *contentModerationRepository) ListLogs(ctx context.Context, filter servi
 	where, args := buildContentModerationLogWhere(filter)
 	whereSQL := "WHERE " + strings.Join(where, " AND ")
 
-	var total int64
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM content_moderation_logs l "+whereSQL, args...).Scan(&total); err != nil {
-		return nil, nil, fmt.Errorf("count content moderation logs: %w", err)
-	}
-
 	params := filter.Pagination
 	if params.Page <= 0 {
 		params.Page = 1
@@ -97,6 +92,14 @@ func (r *contentModerationRepository) ListLogs(ctx context.Context, filter servi
 	}
 	if params.PageSize > 100 {
 		params.PageSize = 100
+	}
+
+	countCap := boundedListCountLimit(params.Offset(), params.Limit())
+	countArgs := append(append([]any{}, args...), countCap)
+	countSQL := "SELECT COUNT(*) FROM (SELECT 1 FROM content_moderation_logs l " + whereSQL + " LIMIT $" + fmt.Sprint(len(countArgs)) + ") _c"
+	var total int64
+	if err := r.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+		return nil, nil, fmt.Errorf("count content moderation logs: %w", err)
 	}
 	queryArgs := append([]any{}, args...)
 	queryArgs = append(queryArgs, params.Limit(), params.Offset())

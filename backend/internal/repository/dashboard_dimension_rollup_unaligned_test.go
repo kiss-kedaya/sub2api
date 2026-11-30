@@ -131,7 +131,9 @@ func TestRollupBoundsSplitAnUnalignedStart(t *testing.T) {
 		{name: "crosses one boundary but holds no whole hour", start: base.Add(50 * time.Minute), end: base.Add(time.Hour + 20*time.Minute), asks: asksNothing},
 		{name: "head hour before the coverage, first rollup hour covered", start: firstProcessedHour.Add(-20 * time.Minute), end: base.Add(6 * time.Hour),
 			asks: asksCompleteness, wantFrom: firstProcessedHour, wantCutoff: base.Add(6 * time.Hour), wantOK: true},
-		{name: "first rollup hour before the coverage", start: firstProcessedHour.Add(-70 * time.Minute), end: base.Add(6 * time.Hour), asks: asksCoverage},
+		{name: "first rollup hour before the coverage clamps to coverage start", start: firstProcessedHour.Add(-70 * time.Minute), end: base.Add(6 * time.Hour),
+			asks: asksCompleteness, wantFrom: firstProcessedHour, wantCutoff: base.Add(6 * time.Hour), wantOK: true},
+		{name: "entire requested range ends before coverage", start: firstProcessedHour.Add(-3 * time.Hour), end: firstProcessedHour.Add(-10 * time.Minute), asks: asksCoverage},
 		{name: "stale watermark from an earlier hour", start: base.Add(17 * time.Minute), end: base.Add(6 * time.Hour), watermarkAge: 3 * time.Hour, asks: asksWatermark},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
