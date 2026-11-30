@@ -906,6 +906,108 @@ describe('SubsiteAdminView', () => {
     wrapper.unmount()
   })
 
+  it('supports inline custom group display_name editing, customized badge, modal default reset, and preserves custom names during bulk pricing', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 10,
+          group_name: 'DeepSeek Official',
+          platform: 'deepseek',
+          floor_rate_multiplier: 0.3,
+          max_rate_multiplier: 0.9,
+          rate_multiplier: 0.5,
+          enabled: true,
+          display_name: 'DeepSeek Official',
+          description: 'Original desc',
+          sort_order: 1,
+        },
+      ],
+      max_markup_ratio: 3,
+    })
+    apiMock.updateGroup.mockResolvedValue({
+      group_id: 10,
+      group_name: 'DeepSeek Official',
+      platform: 'deepseek',
+      floor_rate_multiplier: 0.3,
+      max_rate_multiplier: 0.9,
+      rate_multiplier: 0.7,
+      enabled: true,
+      display_name: 'MAGNECT DeepSeek Pro',
+      description: 'Original desc',
+      sort_order: 1,
+    })
+    apiMock.batchUpdateGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 10,
+          group_name: 'DeepSeek Official',
+          platform: 'deepseek',
+          floor_rate_multiplier: 0.3,
+          max_rate_multiplier: 0.9,
+          rate_multiplier: 0.36,
+          enabled: true,
+          display_name: 'MAGNECT DeepSeek Pro',
+          description: 'Original desc',
+          sort_order: 1,
+        },
+      ],
+      updated_count: 1,
+      max_markup_ratio: 3,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // Initially uses platform default name -> no customized badge
+    expect(wrapper.find('[data-testid="custom-group-name-badge-10"]').exists()).toBe(false)
+
+    // Inline edit: Enter during IME composition must NOT save; Escape cancels without API call
+    await wrapper.get('[data-testid="rename-group-10"]').trigger('click')
+    expect(wrapper.find('[data-testid="inline-group-name-editor-10"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="inline-group-name-input-10"]').setValue('Temp Draft')
+    await wrapper.get('[data-testid="inline-group-name-input-10"]').trigger('keydown.enter', { isComposing: true })
+    expect(apiMock.updateGroup).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="inline-group-name-editor-10"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="inline-group-name-input-10"]').trigger('keydown.esc')
+    expect(wrapper.find('[data-testid="inline-group-name-editor-10"]').exists()).toBe(false)
+    expect(apiMock.updateGroup).not.toHaveBeenCalled()
+
+    // Inline edit sends name-only payload (never overwrites concurrent rate_multiplier changes)
+    // and adopts authoritative server-returned rate (0.7)
+    await wrapper.get('[data-testid="rename-group-10"]').trigger('click')
+    await wrapper.get('[data-testid="inline-group-name-input-10"]').setValue('MAGNECT DeepSeek Pro')
+    await wrapper.get('[data-testid="inline-group-name-save-10"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(10, {
+      display_name: 'MAGNECT DeepSeek Pro',
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.pricing.renameSuccess')
+    expect(wrapper.get('[data-testid="group-display-name-10"]').text()).toBe('MAGNECT DeepSeek Pro')
+    expect(wrapper.find('[data-testid="custom-group-name-badge-10"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('0.7x')
+
+    // Quick bulk pricing preserves customized display_name
+    await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateGroups).toHaveBeenCalledWith([
+      expect.objectContaining({
+        group_id: 10,
+        display_name: 'MAGNECT DeepSeek Pro',
+      }),
+    ])
+
+    // Full edit modal offers 1-click reset to platform default name
+    await wrapper.get('[data-testid="edit-group-10"]').trigger('click')
+    expect(wrapper.find('[data-testid="reset-group-display-name-btn"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="reset-group-display-name-btn"]').trigger('click')
+    expect((wrapper.get('[data-testid="edit-group-display-name-input"]').element as HTMLInputElement).value).toBe(
+      'DeepSeek Official',
+    )
+    wrapper.unmount()
+  })
+
   it('gives visible feedback on clicking resume for an active wizard domain, localizes all domain errors without raw English leaks, disables CNAME check when unset, and handles Step 4 cert errors', async () => {
     apiMock.getOverview.mockResolvedValue({
       ...sampleOverview,

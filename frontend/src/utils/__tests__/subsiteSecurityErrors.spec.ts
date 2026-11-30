@@ -22,6 +22,8 @@ function lookupKey(dict: Record<string, any>, key: string): string | undefined {
 describe('subsiteSecurityErrors localization', () => {
   const requiredCodes = [
     'ADMIN_SUBSITE_LOGIN_FORBIDDEN',
+    'SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
+    'SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',
     'OAUTH_BROKER_REQUIRED',
     'OAUTH_DISABLED',
     'SUBSITE_SECURITY_ADMIN_DISABLED',
@@ -61,6 +63,12 @@ describe('subsiteSecurityErrors localization', () => {
       expect(
         resolveOAuthFragmentSecurityError('login_blocked', 'ADMIN_SUBSITE_LOGIN_FORBIDDEN'),
       ).toBe(zhCommon.auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN)
+      expect(
+        resolveOAuthFragmentSecurityError('login_blocked', 'SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN'),
+      ).toBe(zhCommon.auth.errors.SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN)
+      expect(
+        resolveOAuthFragmentSecurityError('login_blocked', 'SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN'),
+      ).toBe(zhCommon.auth.errors.SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN)
       expect(resolveOAuthFragmentSecurityError('login_blocked', '')).toBe(
         zhCommon.auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN,
       )

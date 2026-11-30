@@ -1147,6 +1147,21 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'PUT' && putGroup) {
         const target = subsiteGroups.find((g) => g.group_id === Number(putGroup[1]))
         if (!target) throw new PreviewError(404, '分组不存在')
+        const isNameOnly =
+          body.display_name !== undefined &&
+          body.rate_multiplier === undefined &&
+          body.enabled === undefined &&
+          body.description === undefined &&
+          body.sort_order === undefined
+        if (isNameOnly) {
+          target.display_name = String(body.display_name || target.group_name).trim() || target.group_name
+          target.updated_at = new Date().toISOString()
+          recordAudit(s.id, 'subsite.group.update', 'group', String(target.group_id), {
+            display_name: target.display_name,
+            name_only: true,
+          })
+          return clone(target)
+        }
         const rate = Number(body.rate_multiplier)
         if (!Number.isFinite(rate) || rate < target.floor_rate_multiplier || rate > target.max_rate_multiplier) {
           throw new PreviewError(422, '倍率超出平台护栏范围')

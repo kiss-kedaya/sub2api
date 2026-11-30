@@ -253,7 +253,7 @@ func authenticatePersonalAPIKey(
 		return
 	}
 	if err := service.EnsureSubsiteAllowsUser(c.Request.Context(), user); err != nil {
-		AbortWithError(c, http.StatusForbidden, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
+		abortSubsiteLoginForbidden(c, err)
 		return
 	}
 

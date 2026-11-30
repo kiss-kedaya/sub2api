@@ -741,6 +741,26 @@ func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.
 	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt)
 }
 
+// UpsertGroupDisplayName atomically updates only display_name on an existing
+// subsite_group_configs row without touching enabled, description, rate_multiplier,
+// or sort_order (or inserts a hidden floor-rate default row when absent).
+func (r *subsiteRepository) UpsertGroupDisplayName(ctx context.Context, subsiteID, groupID int64, displayName string, defaultRateMultiplier float64) (*service.SubsiteGroupConfig, error) {
+	var c service.SubsiteGroupConfig
+	err := r.db.QueryRowContext(ctx,
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order)
+		 VALUES ($1, $2, FALSE, $3, '', $4, 0)
+		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
+		     display_name = EXCLUDED.display_name,
+		     updated_at = NOW()
+		 RETURNING id, subsite_id, group_id, enabled, display_name, description, rate_multiplier::double precision, sort_order, created_at, updated_at`,
+		subsiteID, groupID, displayName, defaultRateMultiplier,
+	).Scan(&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled, &c.DisplayName, &c.Description, &c.RateMultiplier, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
 func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []*service.SubsiteGroupConfig) error {
 	if len(cfgs) == 0 {
 		return nil

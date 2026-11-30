@@ -186,8 +186,8 @@ func (h *AuthHandler) respondWithTokenPair(c *gin.Context, user *service.User) {
 }
 
 func (h *AuthHandler) prepareTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) (AuthResponse, bool) {
-	if handoff != nil && user != nil && user.IsAdmin() {
-		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+	if err := ensureSubsiteHandoffAllowsUser(c.Request.Context(), user, handoff); err != nil {
+		response.ErrorFrom(c, err)
 		return AuthResponse{}, false
 	}
 	resp, ok := buildTokenPairAuthResponse(c, h.authService, user)
@@ -217,12 +217,12 @@ var loginTokenPairRetryBackoff = 150 * time.Millisecond
 
 // generateLoginTokenPair 为登录签发 Token 对；失败时短退避后重试一次。
 // Redis 抖动/超时多是瞬时的，一次重试就能避免用户拿到「access token 过期后必须重新登录」的残缺会话。
-// refresh token 存储没配置（配置问题，重试没用）、管理员禁止登录分站策略错误与请求已取消（客户端已经走了）不重试。
+// refresh token 存储没配置（配置问题，重试没用）、分站域名登录隔离策略错误与请求已取消（客户端已经走了）不重试。
 func generateLoginTokenPair(ctx context.Context, authService *service.AuthService, user *service.User) (*service.TokenPair, error) {
 	pair, err := authService.GenerateTokenPair(ctx, user, "")
 	if err == nil ||
 		errors.Is(err, service.ErrRefreshTokenCacheNotConfigured) ||
-		errors.Is(err, service.ErrAdminSubsiteLoginForbidden) ||
+		service.IsSubsiteLoginForbiddenError(err) ||
 		ctx.Err() != nil {
 		return pair, err
 	}
@@ -249,7 +249,7 @@ func buildTokenPairAuthResponse(c *gin.Context, authService *service.AuthService
 
 	tokenPair, err := generateLoginTokenPair(c.Request.Context(), authService, user)
 	if err != nil {
-		if errors.Is(err, service.ErrAdminSubsiteLoginForbidden) {
+		if service.IsSubsiteLoginForbiddenError(err) {
 			response.ErrorFrom(c, err)
 			return AuthResponse{}, false
 		}
@@ -286,6 +286,18 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 
 func ensureSubsiteAllowsUser(ctx context.Context, user *service.User) error {
 	return service.EnsureSubsiteAllowsUser(ctx, user)
+}
+
+func ensureSubsiteHandoffAllowsUser(ctx context.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) error {
+	if handoff == nil || handoff.SubsiteID <= 0 {
+		return nil
+	}
+	return service.EnsureSubsiteAllowsUser(service.WithSubsiteTenant(ctx, &service.SubsiteTenant{
+		ID:           handoff.SubsiteID,
+		Status:       service.SubsiteStatusActive,
+		Domain:       handoff.Domain,
+		DomainStatus: service.SubsiteDomainStatusActive,
+	}), user)
 }
 
 func (h *AuthHandler) ensureLoginPolicyAllowsUser(ctx context.Context, user *service.User) error {
@@ -751,8 +763,8 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		return
 	}
 
-	if session.SubsiteHandoff != nil && user.IsAdmin() {
-		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+	if err := ensureSubsiteHandoffAllowsUser(c.Request.Context(), user, session.SubsiteHandoff); err != nil {
+		response.ErrorFrom(c, err)
 		return
 	}
 	// 只读预检 pending OAuth 会话是否仍有效（严禁在此处提前落库绑定或消费会话！
@@ -990,8 +1002,8 @@ func (h *AuthHandler) Login2FAPasskeyFinish(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if session.SubsiteHandoff != nil && user.IsAdmin() {
-		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+	if err := ensureSubsiteHandoffAllowsUser(c.Request.Context(), user, session.SubsiteHandoff); err != nil {
+		response.ErrorFrom(c, err)
 		return
 	}
 	if session.PendingOAuthBind != nil {

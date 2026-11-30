@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -141,7 +142,7 @@ func jwtAuthWithPersonalKey(
 			return
 		}
 		if err := service.EnsureSubsiteAllowsUser(c.Request.Context(), user); err != nil {
-			AbortWithError(c, 403, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
+			abortSubsiteLoginForbidden(c, err)
 			return
 		}
 
@@ -179,3 +180,15 @@ func jwtAuthWithPersonalKey(
 }
 
 // Deprecated: prefer GetAuthSubjectFromContext in auth_subject.go.
+
+func abortSubsiteLoginForbidden(c *gin.Context, err error) {
+	code := strings.TrimSpace(infraerrors.Reason(err))
+	if code == "" {
+		code = "ADMIN_SUBSITE_LOGIN_FORBIDDEN"
+	}
+	msg := strings.TrimSpace(infraerrors.Message(err))
+	if msg == "" {
+		msg = "Sign-in is not allowed on this subsite domain"
+	}
+	AbortWithError(c, 403, code, msg)
+}

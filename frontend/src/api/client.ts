@@ -15,7 +15,10 @@ import {
 } from '@/utils/stepUpErrors'
 import { localizeTicketMinBalanceError } from '@/utils/ticketErrors'
 import { localizePasskeyError } from '@/utils/passkeyErrors'
-import { localizeSubsiteSecurityError } from '@/utils/subsiteSecurityErrors'
+import {
+  isSubsiteLoginForbiddenCode,
+  localizeSubsiteSecurityError,
+} from '@/utils/subsiteSecurityErrors'
 import { isStepUpHostAvailable, retryWithGlobalStepUp } from '@/composables/useStepUpGate'
 import { recordStepUpSkip } from '@/composables/useStepUpSkip'
 import {
@@ -363,6 +366,31 @@ apiClient.interceptors.response.use(
           : Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'retry-after')?.[1])
         : undefined
       const retryAfter = typeof rawRetryAfter === 'string' || typeof rawRetryAfter === 'number' ? String(rawRetryAfter) : undefined
+      const isSubsiteLoginBlocked =
+        status === 403 && isSubsiteLoginForbiddenCode(apiData.reason ?? apiData.code)
+      const isInteractiveAuthPath =
+        url.includes('/auth/login') ||
+        url.includes('/auth/register') ||
+        url.includes('/auth/subsite-exchange') ||
+        url.includes('/auth/oauth/') ||
+        url.includes('/auth/passkey/login')
+      if (isSubsiteLoginBlocked && !isInteractiveAuthPath && typeof window !== 'undefined') {
+        if (cookieSession) {
+          window.dispatchEvent(new CustomEvent('auth-session-expired'))
+        } else {
+          localStorage.removeItem('auth_token')
+          localStorage.removeItem('refresh_token')
+          localStorage.removeItem('auth_user')
+          localStorage.removeItem('token_expires_at')
+        }
+        if (
+          !window.location.pathname.includes('/login') &&
+          !window.location.pathname.startsWith('/auth/')
+        ) {
+          window.location.href = '/login'
+        }
+      }
+
       if (cookieSession && status === 401 && typeof window !== 'undefined') {
         const isSubsiteExchange = url.includes('/auth/subsite-exchange')
         if (!isSubsiteExchange) {

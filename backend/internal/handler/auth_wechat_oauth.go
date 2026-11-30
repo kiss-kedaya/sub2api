@@ -300,10 +300,11 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 	}
 	if existingIdentityUser != nil {
 		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
-			ID:     existingIdentityUser.ID,
-			Email:  existingIdentityUser.Email,
-			Role:   existingIdentityUser.Role,
-			Status: existingIdentityUser.Status,
+			ID:        existingIdentityUser.ID,
+			Email:     existingIdentityUser.Email,
+			Role:      existingIdentityUser.Role,
+			Status:    existingIdentityUser.Status,
+			SubsiteID: existingIdentityUser.SubsiteID,
 		}); err != nil {
 			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 			return

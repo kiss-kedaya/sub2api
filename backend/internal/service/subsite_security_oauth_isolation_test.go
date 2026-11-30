@@ -407,16 +407,32 @@ func TestEnsureSubsiteAllowsUser_ForbidsAdminOnSubsiteAndAllowsRegularOrMainSite
 		Domain:       "sub30.example.test",
 		DomainStatus: SubsiteDomainStatusActive,
 	})
+	sub30ID := int64(30)
+	sub99ID := int64(99)
 	admin := &User{ID: 1, Email: "root@example.com", Role: RoleAdmin, Status: StatusActive}
-	user := &User{ID: 2, Email: "u@example.com", Role: RoleUser, Status: StatusActive}
+	mainUser := &User{ID: 2, Email: "main@example.com", Role: RoleUser, Status: StatusActive}
+	otherSubUser := &User{ID: 3, Email: "sub99@example.com", Role: RoleUser, Status: StatusActive, SubsiteID: &sub99ID}
+	sub30User := &User{ID: 4, Email: "sub30@example.com", Role: RoleUser, Status: StatusActive, SubsiteID: &sub30ID}
 
 	err := EnsureSubsiteAllowsUser(subCtx, admin)
 	require.ErrorIs(t, err, ErrAdminSubsiteLoginForbidden)
 	require.Equal(t, 403, infraerrors.Code(err))
 	require.Equal(t, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", infraerrors.Reason(err))
 
-	require.NoError(t, EnsureSubsiteAllowsUser(subCtx, user))
+	err = EnsureSubsiteAllowsUser(subCtx, mainUser)
+	require.ErrorIs(t, err, ErrSubsiteMainAccountLoginForbidden)
+	require.Equal(t, 403, infraerrors.Code(err))
+	require.Equal(t, "SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN", infraerrors.Reason(err))
+
+	err = EnsureSubsiteAllowsUser(subCtx, otherSubUser)
+	require.ErrorIs(t, err, ErrSubsiteCrossTenantLoginForbidden)
+	require.Equal(t, 403, infraerrors.Code(err))
+	require.Equal(t, "SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN", infraerrors.Reason(err))
+
+	require.NoError(t, EnsureSubsiteAllowsUser(subCtx, sub30User))
 	require.NoError(t, EnsureSubsiteAllowsUser(ctx, admin))
+	require.NoError(t, EnsureSubsiteAllowsUser(ctx, mainUser))
+	require.NoError(t, EnsureSubsiteAllowsUser(ctx, sub30User))
 
 	// Defense-in-depth inside AuthService.GenerateTokenPairForSession
 	cfg := &config.Config{}
@@ -425,6 +441,10 @@ func TestEnsureSubsiteAllowsUser_ForbidsAdminOnSubsiteAndAllowsRegularOrMainSite
 	authSvc := NewAuthService(nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	_, err = authSvc.GenerateTokenPairForSession(subCtx, admin, "sid-1", time.Now())
 	require.ErrorIs(t, err, ErrAdminSubsiteLoginForbidden)
+	_, err = authSvc.GenerateTokenPairForSession(subCtx, mainUser, "sid-2", time.Now())
+	require.ErrorIs(t, err, ErrSubsiteMainAccountLoginForbidden)
+	_, err = authSvc.GenerateTokenPairForSession(subCtx, otherSubUser, "sid-3", time.Now())
+	require.ErrorIs(t, err, ErrSubsiteCrossTenantLoginForbidden)
 }
 
 func TestSubsiteOIDC_ValidateIDTokenFalseResolvesUserInfoOrRejects(t *testing.T) {

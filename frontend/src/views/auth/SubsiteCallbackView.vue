@@ -141,11 +141,17 @@ const ALLOWED_FRAGMENT_ERROR_KEYS: Record<string, string> = {
   subsite_domain_mismatch: 'auth.subsiteCallback.errors.handoffFailed',
   login_blocked: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
   admin_subsite_login_forbidden: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
+  subsite_main_account_login_forbidden: 'auth.errors.SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
+  subsite_cross_tenant_login_forbidden: 'auth.errors.SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',
   oauth_disabled: 'auth.errors.OAUTH_DISABLED',
   oauth_broker_required: 'auth.errors.OAUTH_BROKER_REQUIRED',
 }
 
-function resolveFragmentErrorMessage(rawCode: string): string {
+function resolveFragmentErrorMessage(rawCode: string, rawDesc = ''): string {
+  const normalizedDesc = rawDesc.trim().toLowerCase()
+  if (normalizedDesc && ALLOWED_FRAGMENT_ERROR_KEYS[normalizedDesc]) {
+    return t(ALLOWED_FRAGMENT_ERROR_KEYS[normalizedDesc])
+  }
   const normalized = rawCode.trim().toLowerCase()
   const key = ALLOWED_FRAGMENT_ERROR_KEYS[normalized]
   if (key) {
@@ -158,6 +164,7 @@ onMounted(async () => {
   // Read fragment and immediately scrub `#ticket=...` from URL/history before any network call.
   const params = consumeOAuthFragment()
   const fragmentError = (params.get('error') || '').trim()
+  const fragmentErrorDesc = (params.get('error_description') || '').trim()
 
   redirectTarget.value = sanitizeInternalRedirectPath(
     params.get('redirect') || route.query.redirect,
@@ -167,7 +174,7 @@ onMounted(async () => {
   if (fragmentError) {
     // Never render untrusted free-form `#error_description` / `#error_message` text from the URL
     // fragment (prevents phishing/social-engineering text injection on the branded login page).
-    errorMessage.value = resolveFragmentErrorMessage(fragmentError)
+    errorMessage.value = resolveFragmentErrorMessage(fragmentError, fragmentErrorDesc)
     isProcessing.value = false
     return
   }
