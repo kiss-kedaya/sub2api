@@ -285,13 +285,13 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 					return
 				}
 				if !failoverErr.ShouldRetryNextAccount() {
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
 					logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					markFailoverBudgetExhausted(lastFailoverErr)
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), false, nil, err)
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
@@ -306,7 +306,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 						retry = false
 					}
 					if retry {
-						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						sameAccountRetryCount[account.ID] = nextRetryCount
 						reqLog.Warn("openai_embeddings.pool_mode_same_account_retry",
 							zap.Int64("account_id", account.ID),
@@ -327,7 +327,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				h.gatewayService.RecordOpenAIAccountSwitch()
 				failedAccountIDs[account.ID] = struct{}{}
 
-				recordLastFailoverErr(&lastFailoverErr, failoverErr)
+				recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 				if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return

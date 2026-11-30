@@ -1230,6 +1230,7 @@ func decodeGeminiCachedContentPageToken(raw string) (int64, bool) {
 // 上游网关账号的限流 / 不可用响应反映持有缓存的上游账号状态，原样返回供客户端判断；
 // 其余（含官方账号）仍按普通 Gemini 路径处理：透传规则、通用映射。
 func (h *GatewayHandler) handleGeminiCachedContentFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
+	defer applyFailoverErrorRedaction(c, failoverErr)()
 	if failoverErr != nil && (failoverErr.StatusCode == http.StatusUnauthorized || failoverErr.StatusCode == http.StatusForbidden || failoverErr.StatusCode == http.StatusTooManyRequests) {
 		h.writeGeminiCachedContentUpstreamError(c, &service.GeminiCachedContentUpstreamError{StatusCode: failoverErr.StatusCode, Body: failoverErr.ResponseBody, UpstreamGateway: failoverErr.BoundUpstreamPassthrough})
 		return

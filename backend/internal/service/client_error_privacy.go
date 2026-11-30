@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -9,6 +10,39 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// ForceRedactUpstreamErrorsGinKey overrides ContextShouldRedactUpstreamErrors to
+// force client-privacy redaction on the gin context (for example when rendering
+// a retained failover error captured from a stricter originating group).
+const ForceRedactUpstreamErrorsGinKey = "gateway.force_redact_upstream_errors"
+
+type forceRedactUpstreamErrorsContextKey struct{}
+
+// WithForceRedactUpstreamErrors returns a child context that enforces
+// client-privacy redaction on upstream errors regardless of the currently bound
+// group's RedactUpstreamErrors setting.
+func WithForceRedactUpstreamErrors(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, forceRedactUpstreamErrorsContextKey{}, true)
+}
+
+// ContextGroupRedactUpstreamErrors reports the active group's redaction policy
+// from a standard context.Context when an explicit override or ctxkey.Group is
+// bound.
+func ContextGroupRedactUpstreamErrors(ctx context.Context) (redact bool, bound bool) {
+	if ctx == nil {
+		return false, false
+	}
+	if forced, ok := ctx.Value(forceRedactUpstreamErrorsContextKey{}).(bool); ok && forced {
+		return true, true
+	}
+	if group, ok := ctx.Value(ctxkey.Group).(*Group); ok && group != nil {
+		return group.RedactUpstreamErrors, true
+	}
+	return false, false
+}
+
 // ContextShouldRedactUpstreamErrors reports whether upstream errors returned to
 // clients should be scrubbed by clientprivacy for the active request group.
 // When no group is bound on the request context, it fails closed (true).
@@ -16,9 +50,14 @@ func ContextShouldRedactUpstreamErrors(c *gin.Context) bool {
 	if c == nil {
 		return true
 	}
+	if forced, ok := c.Get(ForceRedactUpstreamErrorsGinKey); ok {
+		if b, ok := forced.(bool); ok && b {
+			return true
+		}
+	}
 	if c.Request != nil {
-		if group, ok := c.Request.Context().Value(ctxkey.Group).(*Group); ok && group != nil {
-			return group.RedactUpstreamErrors
+		if redact, bound := ContextGroupRedactUpstreamErrors(c.Request.Context()); bound {
+			return redact
 		}
 	}
 	if value, ok := c.Get("api_key"); ok {

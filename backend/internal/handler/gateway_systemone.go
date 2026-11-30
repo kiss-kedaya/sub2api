@@ -238,6 +238,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		if forwardErr != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(forwardErr, &failoverErr) {
+				stampFailoverErrRedaction(c, failoverErr)
 				switch fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr) {
 				case FailoverContinue:
 					reqLog.Warn("systemone.upstream_failover_switching",

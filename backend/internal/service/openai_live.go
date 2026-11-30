@@ -333,14 +333,20 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			// stay owned by this creation until the SDP retries are exhausted.
 			s.releaseLiveLeaseAccount(account.ID, leaseID)
 			joint.accountID = 0
+			var upstreamErr *UpstreamFailoverError
+			if errors.As(createErr, &upstreamErr) {
+				if (liveKey != nil && liveKey.Group != nil && liveKey.Group.RedactUpstreamErrors) ||
+					func() bool { r, b := ContextGroupRedactUpstreamErrors(ctx); return b && r }() {
+					upstreamErr.RedactUpstreamErrors = true
+				}
+			}
 			if !s.shouldFailoverLiveCreateError(account, createErr) {
 				releaseJoint()
 				return nil, createErr
 			}
 			excluded[account.ID] = struct{}{}
 			lastErr = createErr
-			var upstreamErr *UpstreamFailoverError
-			if errors.As(createErr, &upstreamErr) {
+			if upstreamErr != nil {
 				lastUpstreamErr = upstreamErr
 			}
 			continue

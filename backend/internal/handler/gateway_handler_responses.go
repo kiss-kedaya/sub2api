@@ -513,6 +513,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
 				}
+				stampFailoverErrRedaction(c, failoverErr)
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
 				case FailoverContinue:
@@ -589,6 +590,7 @@ func (h *GatewayHandler) responsesErrorResponseWithTypeAndCode(c *gin.Context, s
 
 // handleResponsesFailoverExhausted writes a failover-exhausted error in Responses format.
 func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	defer applyFailoverErrorRedaction(c, lastErr)()
 	markUpstreamPassthroughError(c, lastErr) // 上游错误的透传，不属于网关自己的 503/429（见 retry_after.go）
 	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
 		streamStarted = true

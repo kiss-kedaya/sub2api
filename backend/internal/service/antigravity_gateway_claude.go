@@ -66,8 +66,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	accessToken, err := s.tokenProvider.GetAccessToken(ctx, account)
 	if err != nil {
 		return nil, &UpstreamFailoverError{
-			StatusCode:   http.StatusBadGateway,
-			ResponseBody: []byte(`{"error":{"type":"authentication_error","message":"Failed to get upstream access token"},"type":"error"}`),
+			StatusCode:               http.StatusBadGateway,
+			ResponseBody:             []byte(`{"error":{"type":"authentication_error","message":"Failed to get upstream access token"},"type":"error"}`),
+			LocalSkipWithoutUpstream: true,
 		}
 	}
 

@@ -754,7 +754,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
 					}
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
@@ -762,13 +762,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
 					}
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
 					logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					markFailoverBudgetExhausted(lastFailoverErr)
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
@@ -779,7 +779,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				if failoverErr.RetryableOnSameAccount {
 					retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 					if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
-						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						sameAccountRetryCount[account.ID]++
 						retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 						reqLog.Warn("grok_media.pool_mode_same_account_retry",
@@ -802,7 +802,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				h.gatewayService.RecordOpenAIAccountSwitch()
 				failedAccountIDs[account.ID] = struct{}{}
-				recordLastFailoverErr(&lastFailoverErr, failoverErr)
+				recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 				if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return

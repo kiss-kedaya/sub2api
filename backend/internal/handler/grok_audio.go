@@ -184,7 +184,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		if credErr != nil {
 			var credFailoverErr *service.UpstreamFailoverError
 			if errors.As(credErr, &credFailoverErr) {
-				recordLastFailoverErr(&lastFailoverErr, credFailoverErr)
+				recordLastFailoverErrForContext(c, &lastFailoverErr, credFailoverErr)
 				if !credFailoverErr.ShouldRetryNextAccount() {
 					release()
 					release = nil
@@ -202,14 +202,19 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		if openErr != nil {
 			reqLog.Warn("grok_realtime.pre_accept_failed", zap.Int64("account_id", account.ID), zap.Error(openErr))
 			statusCode := http.StatusBadGateway
+			var dialHeaders http.Header
 			var dialErr *service.GrokRealtimeDialError
-			if errors.As(openErr, &dialErr) && dialErr.StatusCode > 0 {
+			hasUpstreamHTTPStatus := errors.As(openErr, &dialErr) && dialErr.StatusCode > 0
+			if hasUpstreamHTTPStatus {
 				statusCode = dialErr.StatusCode
+				dialHeaders = dialErr.Headers.Clone()
 			}
 			h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), account, statusCode, []byte(openErr.Error()))
-			recordLastFailoverErr(&lastFailoverErr, &service.UpstreamFailoverError{
-				StatusCode:   statusCode,
-				ResponseBody: []byte(openErr.Error()),
+			recordLastFailoverErrForContext(c, &lastFailoverErr, &service.UpstreamFailoverError{
+				StatusCode:               statusCode,
+				ResponseHeaders:          dialHeaders,
+				ResponseBody:             []byte(openErr.Error()),
+				LocalSkipWithoutUpstream: !hasUpstreamHTTPStatus,
 			})
 			release()
 			release = nil
@@ -516,7 +521,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		}
 		var failoverErr *service.UpstreamFailoverError
 		if errors.As(forwardErr, &failoverErr) {
-			recordLastFailoverErr(&last, failoverErr)
+			recordLastFailoverErrForContext(c, &last, failoverErr)
 			if failoverErr.ShouldRetryNextAccount() {
 				failed[account.ID] = struct{}{}
 				continue

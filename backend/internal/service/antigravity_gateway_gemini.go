@@ -100,8 +100,9 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	accessToken, err := s.tokenProvider.GetAccessToken(ctx, account)
 	if err != nil {
 		return nil, &UpstreamFailoverError{
-			StatusCode:   http.StatusBadGateway,
-			ResponseBody: []byte(`{"error":{"message":"Failed to get upstream access token","status":"UNAVAILABLE"}}`),
+			StatusCode:               http.StatusBadGateway,
+			ResponseBody:             []byte(`{"error":{"message":"Failed to get upstream access token","status":"UNAVAILABLE"}}`),
+			LocalSkipWithoutUpstream: true,
 		}
 	}
 

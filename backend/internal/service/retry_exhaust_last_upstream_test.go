@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -502,4 +503,157 @@ func TestCreateLiveCall_PreservesLastUpstreamErrorAcrossMigrationAndSlotFailures
 			require.Contains(t, string(failoverErr.ResponseBody), "live-first-account-429")
 		})
 	}
+}
+
+func TestAntigravityTokenFailure_SetsLocalSkipWithoutUpstream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &AntigravityGatewayService{
+		tokenProvider:  &AntigravityTokenProvider{},
+		settingService: &SettingService{cfg: &config.Config{}},
+	}
+	account := &Account{
+		ID:          901,
+		Name:        "ag-missing-token",
+		Platform:    PlatformAntigravity,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{},
+	}
+
+	t.Run("claude forward", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		body := []byte(`{"model":"claude-sonnet-4-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
+		_, err := svc.Forward(context.Background(), c, account, body, false)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+		require.True(t, failoverErr.LocalSkipWithoutUpstream)
+	})
+
+	t.Run("gemini forward", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", nil)
+
+		body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+		_, err := svc.ForwardGemini(context.Background(), c, account, "gemini-2.5-pro", "generateContent", false, body, false)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+		require.True(t, failoverErr.LocalSkipWithoutUpstream)
+	})
+
+	t.Run("compat prepare", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+		_, err := svc.prepareAntigravityCompatCall(context.Background(), c, account, antigravityCompatRequest{
+			originalModel: "claude-sonnet-4-5",
+			claudeBody:    []byte(`{"model":"claude-sonnet-4-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`),
+		})
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+		require.True(t, failoverErr.LocalSkipWithoutUpstream)
+	})
+}
+
+func TestContextShouldRedactUpstreamErrors_ForceOverrideTrumpsPermissiveGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	permissiveGroup := &Group{ID: 77, Platform: PlatformAnthropic, RedactUpstreamErrors: false}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request = req.WithContext(context.WithValue(req.Context(), ctxkey.Group, permissiveGroup))
+
+	require.False(t, ContextShouldRedactUpstreamErrors(c))
+
+	c.Request = c.Request.WithContext(WithForceRedactUpstreamErrors(c.Request.Context()))
+	require.True(t, ContextShouldRedactUpstreamErrors(c))
+	redact, bound := ContextGroupRedactUpstreamErrors(c.Request.Context())
+	require.True(t, bound)
+	require.True(t, redact)
+
+	// Gin-key override also enforces redaction even if Request context has permissive group.
+	c.Request = req.WithContext(context.WithValue(req.Context(), ctxkey.Group, permissiveGroup))
+	require.False(t, ContextShouldRedactUpstreamErrors(c))
+	c.Set(ForceRedactUpstreamErrorsGinKey, true)
+	require.True(t, ContextShouldRedactUpstreamErrors(c))
+}
+
+func TestHandleRetryExhaustedError_ForwardsFinalRetryAfterHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &GatewayService{cfg: &config.Config{}}
+	account := &Account{ID: 88, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+
+	t.Run("forwards valid numeric Retry-After", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": []string{"42"}},
+			Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"slow down"}}`)),
+		}
+
+		_, err := svc.handleRetryExhaustedError(context.Background(), resp, c, account)
+		require.Error(t, err)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code)
+		require.Equal(t, "42", rec.Header().Get("Retry-After"))
+	})
+
+	t.Run("drops unsafe Retry-After header", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": []string{"999999999"}},
+			Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"slow down"}}`)),
+		}
+
+		_, err := svc.handleRetryExhaustedError(context.Background(), resp, c, account)
+		require.Error(t, err)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code)
+		require.Empty(t, rec.Header().Get("Retry-After"))
+	})
+}
+
+type stubGrokWSDialer struct {
+	status  int
+	headers http.Header
+	err     error
+}
+
+func (d stubGrokWSDialer) Dial(context.Context, string, http.Header, string) (openAIWSClientConn, int, http.Header, error) {
+	return nil, d.status, d.headers, d.err
+}
+
+func TestOpenGrokRealtime_PreservesHandshakeHeadersOnDialError(t *testing.T) {
+	svc := &OpenAIGatewayService{
+		cfg: &config.Config{},
+		openaiWSPassthroughDialer: stubGrokWSDialer{
+			status:  http.StatusTooManyRequests,
+			headers: http.Header{"Retry-After": []string{"120"}},
+			err:     errors.New("websocket handshake rejected"),
+		},
+	}
+	account := &Account{
+		ID:          77,
+		Platform:    PlatformGrok,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://api.x.ai/v1"},
+	}
+
+	_, err := svc.OpenGrokRealtime(context.Background(), account, "test-token", "grok-voice-latest")
+	var dialErr *GrokRealtimeDialError
+	require.ErrorAs(t, err, &dialErr)
+	require.Equal(t, http.StatusTooManyRequests, dialErr.StatusCode)
+	require.Equal(t, "120", dialErr.Headers.Get("Retry-After"))
 }

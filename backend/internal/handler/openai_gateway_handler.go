@@ -997,7 +997,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
 			}
-			recordLastFailoverErr(&lastFailoverErr, &service.UpstreamFailoverError{
+			recordLastFailoverErrForContext(c, &lastFailoverErr, &service.UpstreamFailoverError{
 				StatusCode:               http.StatusBadRequest,
 				Stage:                    service.GatewayFailureStageInference,
 				Scope:                    service.GatewayFailureScopeRequest,
@@ -1202,7 +1202,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							markFailoverBudgetExhausted(lastFailoverErr)
 							if failoverErr.ShouldReportAccountScheduleFailure() {
 								h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
@@ -1216,7 +1216,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if shouldRetryNext && failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
-							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 							reqLog.Warn("openai.pool_mode_same_account_retry",
@@ -1240,7 +1240,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
 					if !shouldRetryNext {
-						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
@@ -1248,7 +1248,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
@@ -1978,7 +1978,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							markFailoverBudgetExhausted(lastFailoverErr)
 							if failoverErr.ShouldReportAccountScheduleFailure() {
 								h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, nil), false, nil, err)
@@ -1992,7 +1992,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					if shouldRetryNext && failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
-							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 							reqLog.Warn("openai_messages.pool_mode_same_account_retry",
@@ -2016,7 +2016,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, nil), false, nil, err)
 					}
 					if !shouldRetryNext {
-						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						retainedUsage.settle(openAISettleUsage(result, submitMessagesUsage))
 						h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
@@ -2024,7 +2024,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 						retainedUsage.settle(openAISettleUsage(result, submitMessagesUsage))
 						h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
@@ -2147,6 +2147,7 @@ func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, stat
 
 // handleAnthropicFailoverExhausted maps upstream failover errors to Anthropic format.
 func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
+	defer applyFailoverErrorRedaction(c, failoverErr)()
 	markUpstreamPassthroughError(c, failoverErr) // 上游错误的透传，不属于网关自己的 503/429（见 retry_after.go）
 	if failoverErr != nil && failoverErr.IsUpstreamWaitLimit() && service.IsResponseCommitted(c) {
 		return
@@ -3399,7 +3400,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if service.PreferAlternativeUpstream(c.Request.Context()) || !sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) || h.gatewayService.AccountCircuitOpen(account.ID) {
 			return false
 		}
-		recordLastFailoverErr(&lastFailoverErr, failoverErr)
+		recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 		sameAccountRetryCount[account.ID]++
 		retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 		reqLog.Warn("openai.websocket.same_account_retry",
@@ -3425,7 +3426,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		releaseAccountSlot()
 		if !failoverErr.ShouldRetryNextAccount() {
-			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			return false
 		}
@@ -3434,7 +3435,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		if reason := budget.spend(time.Now()); reason != "" {
 			logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			markFailoverBudgetExhausted(lastFailoverErr)
 			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			return false
@@ -3442,7 +3443,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
 
-		recordLastFailoverErr(&lastFailoverErr, failoverErr)
+		recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 		if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			return false
@@ -4247,7 +4248,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
 				nextAttemptMessage, retrySafe := openAIWSNextAttemptMessage(wsAttemptMessage, retryPayload, retryCurrentTurn)
 				if !retrySafe {
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 					return
 				}
@@ -4604,6 +4605,7 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 }
 
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
+	defer applyFailoverErrorRedaction(c, failoverErr)()
 	markUpstreamPassthroughError(c, failoverErr) // 上游错误的透传，不属于网关自己的 503/429（见 retry_after.go）
 	if failoverErr != nil && failoverErr.IsUpstreamWaitLimit() && service.IsResponseCommitted(c) {
 		return
@@ -5146,6 +5148,7 @@ func openAIWSNextAttemptMessage(current, retryPayload []byte, retryCurrentTurn b
 }
 
 func closeOpenAIWSFailoverExhausted(c *gin.Context, conn service.GatewayClientWebSocket, failoverErr *service.UpstreamFailoverError) {
+	defer applyFailoverErrorRedaction(c, failoverErr)()
 	intendedStatus := http.StatusBadGateway
 	errorType := "upstream_error"
 	errorCode := "upstream_ws_failover_exhausted"

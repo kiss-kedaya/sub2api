@@ -396,13 +396,13 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						if failoverErr.ShouldReportAccountScheduleFailure() {
 							h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
 						}
-						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
 					}
 					if reason := budget.spend(time.Now()); reason != "" {
 						logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						markFailoverBudgetExhausted(lastFailoverErr)
 						if failoverErr.ShouldReportAccountScheduleFailure() {
 							h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
@@ -413,7 +413,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 					if failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
-							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 							reqLog.Warn("openai.images.pool_mode_same_account_retry",
@@ -434,7 +434,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return

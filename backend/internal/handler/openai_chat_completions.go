@@ -503,7 +503,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							markFailoverBudgetExhausted(lastFailoverErr)
 							if failoverErr.ShouldReportAccountScheduleFailure() {
 								h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
@@ -517,7 +517,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					if shouldRetryNext && failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
-							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 							reqLog.Warn("openai_chat_completions.pool_mode_same_account_retry",
@@ -543,7 +543,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 					}
 					if !shouldRetryNext {
-						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						retainedUsage.settle(openAISettleUsage(result, submitChatUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
@@ -551,7 +551,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 
-					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 						retainedUsage.settle(openAISettleUsage(result, submitChatUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)

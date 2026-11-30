@@ -142,10 +142,12 @@ func (s *OpenAIGatewayService) ProxyGrokRealtime(ctx context.Context, c *gin.Con
 
 type GrokRealtimeUpstream struct{ conn openAIWSClientConn }
 
-// GrokRealtimeDialError preserves an HTTP status returned before WebSocket
-// upgrade so handlers can apply the normal Grok account policy.
+// GrokRealtimeDialError preserves an HTTP status and headers returned before
+// WebSocket upgrade so handlers can apply the normal Grok account policy and
+// forward Retry-After hints on exhaustion.
 type GrokRealtimeDialError struct {
 	StatusCode int
+	Headers    http.Header
 	Err        error
 }
 
@@ -188,9 +190,9 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	conn, status, _, err := s.getOpenAIWSPassthroughDialer().Dial(ctx, u.String(), headers, proxyURL)
+	conn, status, handshakeHeaders, err := s.getOpenAIWSPassthroughDialer().Dial(ctx, u.String(), headers, proxyURL)
 	if err != nil {
-		return nil, &GrokRealtimeDialError{StatusCode: status, Err: err}
+		return nil, &GrokRealtimeDialError{StatusCode: status, Headers: handshakeHeaders.Clone(), Err: err}
 	}
 	return &GrokRealtimeUpstream{conn: conn}, nil
 }

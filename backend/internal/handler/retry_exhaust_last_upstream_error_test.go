@@ -1565,3 +1565,260 @@ func TestReviewFixes_BudgetExhaustedPreservesEarlierUpstreamErrorOverLocalSkip(t
 		})
 	}
 }
+
+func TestReviewFixes_LocalNonZeroSkipPreservesEarlierUpstreamError(t *testing.T) {
+	t.Run("preserves earlier 429 over antigravity local token 502 skip", func(t *testing.T) {
+		var last *service.UpstreamFailoverError
+		first := &service.UpstreamFailoverError{
+			StatusCode:   http.StatusTooManyRequests,
+			ResponseBody: []byte(`{"error":{"type":"rate_limit_error","message":"account-a-429"}}`),
+		}
+		localTokenFail := &service.UpstreamFailoverError{
+			StatusCode:               http.StatusBadGateway,
+			ResponseBody:             []byte(`{"error":{"type":"authentication_error","message":"Failed to get upstream access token"}}`),
+			LocalSkipWithoutUpstream: true,
+		}
+		recordLastFailoverErr(&last, first)
+		recordLastFailoverErr(&last, localTokenFail)
+
+		require.Same(t, first, last)
+	})
+
+	t.Run("records initial local token 502 when no prior upstream error exists", func(t *testing.T) {
+		var last *service.UpstreamFailoverError
+		localTokenFail := &service.UpstreamFailoverError{
+			StatusCode:               http.StatusBadGateway,
+			ResponseBody:             []byte(`{"error":{"type":"authentication_error","message":"Failed to get upstream access token"}}`),
+			LocalSkipWithoutUpstream: true,
+		}
+		recordLastFailoverErr(&last, localTokenFail)
+
+		require.Same(t, localTokenFail, last)
+	})
+
+	t.Run("replaces earlier 429 with real upstream 502", func(t *testing.T) {
+		var last *service.UpstreamFailoverError
+		first := &service.UpstreamFailoverError{
+			StatusCode:   http.StatusTooManyRequests,
+			ResponseBody: []byte(`{"error":{"type":"rate_limit_error","message":"account-a-429"}}`),
+		}
+		realUpstream502 := &service.UpstreamFailoverError{
+			StatusCode:   http.StatusBadGateway,
+			ResponseBody: []byte(`{"error":{"type":"upstream_error","message":"account-b-real-502"}}`),
+		}
+		recordLastFailoverErr(&last, first)
+		recordLastFailoverErr(&last, realUpstream502)
+
+		require.Same(t, realUpstream502, last)
+	})
+
+	t.Run("response-less grok dial failure does not clobber earlier HTTP 429", func(t *testing.T) {
+		var last *service.UpstreamFailoverError
+		http429 := &service.UpstreamFailoverError{
+			StatusCode:   http.StatusTooManyRequests,
+			ResponseBody: []byte(`dial upstream status 429`),
+		}
+		dialOnly := &service.UpstreamFailoverError{
+			StatusCode:               http.StatusBadGateway,
+			ResponseBody:             []byte(`dial tcp 10.0.0.1:443: i/o timeout`),
+			LocalSkipWithoutUpstream: true,
+		}
+		recordLastFailoverErr(&last, http429)
+		recordLastFailoverErr(&last, dialOnly)
+
+		require.Same(t, http429, last)
+
+		// Without a prior HTTP error, the dial failure is still recorded.
+		var onlyDial *service.UpstreamFailoverError
+		recordLastFailoverErr(&onlyDial, dialOnly)
+		require.Same(t, dialOnly, onlyDial)
+	})
+}
+
+func TestReviewFixes_CCFailoverExhaustedEmitsTerminalSSEWithoutKeepalive(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &GatewayHandler{}
+	lastErr := &service.UpstreamFailoverError{
+		StatusCode:   http.StatusTooManyRequests,
+		ResponseBody: []byte(`{"error":{"type":"rate_limit_error","message":"cc-slot-wait-429"}}`),
+	}
+
+	t.Run("emits SSE error event when stream only wrote slot-wait heartbeat pings", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Header("Content-Type", "text/event-stream")
+		c.Status(http.StatusOK)
+		ping := ": ping\n\n"
+		n, err := c.Writer.WriteString(ping)
+		require.NoError(t, err)
+		recordGatewayStreamHeartbeat(c, n)
+
+		h.handleCCFailoverExhausted(c, lastErr, true)
+
+		body := rec.Body.String()
+		require.Contains(t, body, "data: {\"type\":\"error\"")
+		require.Contains(t, body, "cc-slot-wait-429")
+	})
+
+	t.Run("does not append error when semantic stream bytes were already written", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Header("Content-Type", "text/event-stream")
+		c.Status(http.StatusOK)
+		_, err := c.Writer.WriteString("data: {\"id\":\"chatcmpl_1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		require.NoError(t, err)
+
+		h.handleCCFailoverExhausted(c, lastErr, true)
+
+		body := rec.Body.String()
+		require.NotContains(t, body, "cc-slot-wait-429")
+		require.NotContains(t, body, "\"type\":\"error\"")
+	})
+}
+
+func TestReviewFixes_RetainedErrorEnforcesOriginatingGroupRedactionAcrossSwitch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	strictGroup := &service.Group{ID: 101, Platform: service.PlatformOpenAI, RedactUpstreamErrors: true}
+	permissiveGroup := &service.Group{ID: 102, Platform: service.PlatformAnthropic, RedactUpstreamErrors: false}
+
+	secretBody := []byte(`{"error":{"type":"server_error","message":"Upstream https://secret-relay.internal/v1 failed (request id: 20260402175029164488029xX52J3hH)"}}`)
+
+	makeCtxForGroup := func(g *service.Group) (*gin.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Request = req.WithContext(context.WithValue(req.Context(), ctxkey.Group, g))
+		gid := g.ID
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 1, GroupID: &gid, Group: g})
+		return c, rec
+	}
+
+	rebindGroup := func(c *gin.Context, g *service.Group) {
+		gid := g.ID
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, g))
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 1, GroupID: &gid, Group: g})
+	}
+
+	t.Run("strict group A error rendered after switching to permissive group B stays redacted", func(t *testing.T) {
+		c, rec := makeCtxForGroup(strictGroup)
+		var lastErr *service.UpstreamFailoverError
+		recordLastFailoverErrForContext(c, &lastErr, &service.UpstreamFailoverError{
+			StatusCode:   http.StatusInternalServerError,
+			ResponseBody: secretBody,
+		})
+		require.NotNil(t, lastErr)
+		require.True(t, lastErr.RedactUpstreamErrors)
+
+		// Simulate bindSelectedKeyRoute switching the request to permissive group B.
+		rebindGroup(c, permissiveGroup)
+		require.False(t, service.ContextShouldRedactUpstreamErrors(c))
+
+		// Exercise acquireResponsesAccountSlotWithFailover slot failure exit.
+		h := &OpenAIGatewayHandler{}
+		selection := &service.AccountSelectionResult{
+			Account:  &service.Account{ID: 55, Platform: service.PlatformOpenAI},
+			Acquired: false,
+			WaitPlan: nil,
+		}
+		var streamStarted bool
+		_, slotRes := h.acquireResponsesAccountSlotWithFailover(
+			c, &permissiveGroup.ID, "", selection, false, &streamStarted, zap.NewNop(), lastErr, nil,
+		)
+		require.Equal(t, openAISlotAcquireFailed, slotRes)
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.NotContains(t, rec.Body.String(), "secret-relay.internal")
+		require.NotContains(t, rec.Body.String(), "20260402175029164488029xX52J3hH")
+		require.Contains(t, rec.Body.String(), "[redacted]")
+		// Temporary redaction override must be cleaned up after rendering.
+		require.False(t, service.ContextShouldRedactUpstreamErrors(c))
+	})
+
+	t.Run("gateway and cc and responses and gemini and anthropic and ws formatters all enforce originating redaction", func(t *testing.T) {
+		newCaptured := func(c *gin.Context) *service.UpstreamFailoverError {
+			var last *service.UpstreamFailoverError
+			recordLastFailoverErrForContext(c, &last, &service.UpstreamFailoverError{
+				StatusCode:   http.StatusInternalServerError,
+				ResponseBody: secretBody,
+			})
+			return last
+		}
+
+		for _, tc := range []struct {
+			name   string
+			render func(c *gin.Context, err *service.UpstreamFailoverError)
+		}{
+			{
+				name: "gateway_handler",
+				render: func(c *gin.Context, err *service.UpstreamFailoverError) {
+					(&GatewayHandler{}).handleFailoverExhausted(c, err, service.PlatformAnthropic, false)
+				},
+			},
+			{
+				name: "chat_completions",
+				render: func(c *gin.Context, err *service.UpstreamFailoverError) {
+					(&GatewayHandler{}).handleCCFailoverExhausted(c, err, false)
+				},
+			},
+			{
+				name: "responses",
+				render: func(c *gin.Context, err *service.UpstreamFailoverError) {
+					(&GatewayHandler{}).handleResponsesFailoverExhausted(c, err, false)
+				},
+			},
+			{
+				name: "gemini",
+				render: func(c *gin.Context, err *service.UpstreamFailoverError) {
+					(&GatewayHandler{}).handleGeminiFailoverExhausted(c, err)
+				},
+			},
+			{
+				name: "openai_anthropic",
+				render: func(c *gin.Context, err *service.UpstreamFailoverError) {
+					(&OpenAIGatewayHandler{}).handleAnthropicFailoverExhausted(c, err, false)
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, rec := makeCtxForGroup(strictGroup)
+				captured := newCaptured(c)
+				rebindGroup(c, permissiveGroup)
+				tc.render(c, captured)
+				require.NotContains(t, rec.Body.String(), "secret-relay.internal")
+				require.NotContains(t, rec.Body.String(), "20260402175029164488029xX52J3hH")
+				require.Contains(t, rec.Body.String(), "[redacted]")
+				require.False(t, service.ContextShouldRedactUpstreamErrors(c))
+			})
+		}
+	})
+
+	t.Run("permissive group A error stays unredacted under permissive group B", func(t *testing.T) {
+		c, rec := makeCtxForGroup(permissiveGroup)
+		var lastErr *service.UpstreamFailoverError
+		recordLastFailoverErrForContext(c, &lastErr, &service.UpstreamFailoverError{
+			StatusCode:   http.StatusInternalServerError,
+			ResponseBody: secretBody,
+		})
+		require.False(t, lastErr.RedactUpstreamErrors)
+
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, lastErr, false)
+		require.Contains(t, rec.Body.String(), "secret-relay.internal")
+	})
+
+	t.Run("permissive group A error rendered under stricter group B applies group B redaction", func(t *testing.T) {
+		c, rec := makeCtxForGroup(permissiveGroup)
+		var lastErr *service.UpstreamFailoverError
+		recordLastFailoverErrForContext(c, &lastErr, &service.UpstreamFailoverError{
+			StatusCode:   http.StatusInternalServerError,
+			ResponseBody: secretBody,
+		})
+		require.False(t, lastErr.RedactUpstreamErrors)
+
+		rebindGroup(c, strictGroup)
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, lastErr, false)
+		require.NotContains(t, rec.Body.String(), "secret-relay.internal")
+		require.NotContains(t, rec.Body.String(), "20260402175029164488029xX52J3hH")
+		require.Contains(t, rec.Body.String(), "[redacted]")
+	})
+}

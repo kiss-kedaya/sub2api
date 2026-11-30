@@ -276,7 +276,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		}
 		var failoverErr *service.UpstreamFailoverError
 		if errors.As(err, &failoverErr) {
-			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			if !failoverErr.ShouldRetryNextAccount() {
 				break
 			}

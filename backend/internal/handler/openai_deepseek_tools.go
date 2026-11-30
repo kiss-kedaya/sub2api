@@ -349,13 +349,13 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 			if failoverErr.ShouldReportAccountScheduleFailure() {
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, modelLabel, false, result), false, nil, err)
 			}
-			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}
 		if reason := budget.spend(time.Now()); reason != "" {
 			logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			markFailoverBudgetExhausted(lastFailoverErr)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, modelLabel, false, result), false, nil, err)
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
@@ -363,7 +363,7 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 		}
 		if mediaTool {
 			if count, delay, retry := poolModeSameAccountRetry(account, failoverErr, sameAccountRetries[account.ID]); retry && !h.gatewayService.AccountCircuitOpen(account.ID) {
-				recordLastFailoverErr(&lastFailoverErr, failoverErr)
+				recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 				sameAccountRetries[account.ID] = count
 				select {
 				case <-c.Request.Context().Done():
@@ -376,7 +376,7 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, modelLabel, false, result), false, nil, err)
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
-		recordLastFailoverErr(&lastFailoverErr, failoverErr)
+		recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 		if !fillSchedulingSwitchAllowed(switchCount, h.maxAccountSwitches) {
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return

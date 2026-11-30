@@ -770,9 +770,12 @@ type UpstreamFailoverError struct {
 	// 这次错误是被预算截断后返回给客户端的，而不是候选账号自然耗尽。handler 据此给透传的上游 5xx 补 Retry-After。
 	BudgetExhausted bool
 	// LocalSkipWithoutUpstream 标记本次 failover 是在真正发往上游之前由本地预检查触发的
-	// （例如 Antigravity 模型限流预检查跳过）。若前序账号已经拿到真实上游 HTTP 错误，
+	// （例如 Antigravity 模型限流预检查跳过或本地取 token 失败）。若前序账号已经拿到真实上游 HTTP 错误，
 	// 重试循环不应让该本地跳过覆盖前序真实上游错误。
 	LocalSkipWithoutUpstream bool
+	// RedactUpstreamErrors 记录捕获该错误时原分组是否开启了上游错误脱敏。
+	// 跨分组 failover 切到更宽松分组后渲染保留错误时，须取原分组与当前分组中更严格的脱敏策略（CWE-209）。
+	RedactUpstreamErrors bool
 }
 
 func (e *UpstreamFailoverError) Error() string {

@@ -277,13 +277,13 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			return
 		}
 		if !failoverErr.ShouldRetryNextAccount() {
-			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}
 		if reason := budget.spend(time.Now()); reason != "" {
 			logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			markFailoverBudgetExhausted(lastFailoverErr)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), false, nil, err)
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
@@ -292,7 +292,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		if failoverErr.RetryableOnSameAccount {
 			retryLimit := account.GetPoolModeRetryCount()
 			if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
-				recordLastFailoverErr(&lastFailoverErr, failoverErr)
+				recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 				sameAccountRetryCount[account.ID]++
 				retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 				reqLog.Warn("openai_alpha_search.same_account_retry",
@@ -313,7 +313,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), false, nil, err)
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
-		recordLastFailoverErr(&lastFailoverErr, failoverErr)
+		recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 		if !fillSchedulingSwitchAllowed(switchCount, h.maxAccountSwitches) {
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
