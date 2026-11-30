@@ -221,3 +221,90 @@ func (c *emailCache) ConsumeVerificationCode(ctx context.Context, email, code st
 	}
 	return int(result[0]), int(result[1]), nil
 }
+
+// acquireEmailGuardScript atomically checks and acquires per-recipient cooldown,
+// per-event cap, and global non-transactional daily cap across instances.
+var acquireEmailGuardScript = redis.NewScript(`
+local cdKey = KEYS[1]
+local evKey = KEYS[2]
+local glKey = KEYS[3]
+local cdTTL = tonumber(ARGV[1]) or 0
+local evTTL = tonumber(ARGV[2]) or 0
+local evCap = tonumber(ARGV[3]) or 0
+local glTTL = tonumber(ARGV[4]) or 0
+local glCap = tonumber(ARGV[5]) or 0
+
+if cdKey ~= '' and cdTTL > 0 then
+  if redis.call('EXISTS', cdKey) == 1 then
+    return {0, 'cooldown'}
+  end
+end
+if evKey ~= '' and evCap > 0 and evTTL > 0 then
+  local cur = tonumber(redis.call('GET', evKey)) or 0
+  if cur >= evCap then
+    return {0, 'event_cap'}
+  end
+end
+if glKey ~= '' and glCap > 0 and glTTL > 0 then
+  local cur = tonumber(redis.call('GET', glKey)) or 0
+  if cur >= glCap then
+    return {0, 'global_cap'}
+  end
+end
+
+if cdKey ~= '' and cdTTL > 0 then
+  redis.call('SET', cdKey, '1', 'PX', cdTTL)
+end
+if evKey ~= '' and evCap > 0 and evTTL > 0 then
+  local c = redis.call('INCR', evKey)
+  if c == 1 or redis.call('PTTL', evKey) <= 0 then
+    redis.call('PEXPIRE', evKey, evTTL)
+  end
+end
+if glKey ~= '' and glCap > 0 and glTTL > 0 then
+  local c = redis.call('INCR', glKey)
+  if c == 1 or redis.call('PTTL', glKey) <= 0 then
+    redis.call('PEXPIRE', glKey, glTTL)
+  end
+end
+return {1, 'ok'}
+`)
+
+// CheckAndAcquireEmailGuard implements the optional distributed email frequency guard.
+func (c *emailCache) CheckAndAcquireEmailGuard(
+	ctx context.Context,
+	cooldownKey string,
+	cooldownTTL time.Duration,
+	eventCapKey string,
+	eventCapWindow time.Duration,
+	eventCap int,
+	globalCapKey string,
+	globalCapWindow time.Duration,
+	globalCap int,
+) (bool, string, error) {
+	if c == nil || c.rdb == nil {
+		return false, "", fmt.Errorf("redis client unavailable")
+	}
+	res, err := acquireEmailGuardScript.Run(
+		ctx,
+		c.rdb,
+		[]string{cooldownKey, eventCapKey, globalCapKey},
+		cooldownTTL.Milliseconds(),
+		eventCapWindow.Milliseconds(),
+		eventCap,
+		globalCapWindow.Milliseconds(),
+		globalCap,
+	).Slice()
+	if err != nil {
+		return false, "", err
+	}
+	if len(res) != 2 {
+		return false, "", fmt.Errorf("unexpected email guard script result")
+	}
+	allowedNum, ok1 := res[0].(int64)
+	reason, ok2 := res[1].(string)
+	if !ok1 || !ok2 {
+		return false, "", fmt.Errorf("unexpected email guard script result types")
+	}
+	return allowedNum == 1, reason, nil
+}

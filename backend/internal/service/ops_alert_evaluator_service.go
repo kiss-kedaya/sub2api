@@ -1060,6 +1060,14 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 	body := buildOpsAlertEmailBody(rule, event)
 
 	anySent := false
+	cooldownScope := ""
+	if rule != nil {
+		if rule.ID > 0 {
+			cooldownScope = fmt.Sprintf("rule:%d", rule.ID)
+		} else {
+			cooldownScope = strings.TrimSpace(rule.Name)
+		}
+	}
 	for _, to := range emailCfg.Alert.Recipients {
 		addr := strings.TrimSpace(to)
 		if addr == "" {
@@ -1068,26 +1076,27 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		if !s.emailLimiter.Allow(time.Now().UTC()) {
 			continue
 		}
-		if s.emailService.notificationEmailService != nil {
-			if err := s.emailService.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-				Event:          NotificationEmailEventOpsAlert,
-				RecipientEmail: addr,
-				RecipientName:  emailRecipientName(addr),
-				SourceType:     "ops_alert",
-				SourceID:       fmt.Sprintf("%d", event.ID),
-				Variables:      opsAlertEmailVariables(rule, event),
-			}); err == nil {
-				anySent = true
-				continue
-			} else if !shouldFallbackNotificationEmail(err) {
-				continue
-			}
-		}
-		if err := s.emailService.SendEmail(ctx, addr, subject, body); err != nil {
+		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+			Event:          NotificationEmailEventOpsAlert,
+			RecipientEmail: addr,
+			RecipientName:  emailRecipientName(addr),
+			SourceType:     "ops_alert",
+			SourceID:       fmt.Sprintf("%d", event.ID),
+			CooldownScope:  cooldownScope,
+			Variables:      opsAlertEmailVariables(rule, event),
+		}, templatedEmailFallback{
+			LogMsg: "template ops alert email failed; falling back to built-in body",
+			Build: func() (string, string) {
+				return subject, body
+			},
+		})
+		if err != nil {
 			// Ignore per-recipient failures; continue best-effort.
 			continue
 		}
-		anySent = true
+		if sent {
+			anySent = true
+		}
 	}
 
 	if anySent {

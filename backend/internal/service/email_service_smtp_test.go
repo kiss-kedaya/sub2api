@@ -4,12 +4,14 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -409,5 +411,92 @@ func TestSendEmailWithConfigImplicitTLS(t *testing.T) {
 	}
 	if !srv.sawCommand("DATA") {
 		t.Fatal("expected send path to reach DATA")
+	}
+}
+
+func setTestSMTPDialRedirect(t *testing.T, fromAddr, toAddr string) {
+	t.Helper()
+	smtpTestDialHookMu.Lock()
+	prev := smtpTestDialHook
+	smtpTestDialHook = func(ctx context.Context, addr string) (net.Conn, error) {
+		target := addr
+		if addr == fromAddr {
+			target = toAddr
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", target)
+	}
+	smtpTestDialHookMu.Unlock()
+	t.Cleanup(func() {
+		smtpTestDialHookMu.Lock()
+		smtpTestDialHook = prev
+		smtpTestDialHookMu.Unlock()
+	})
+}
+
+// 587 端口 + UseTLS=true：必须优先走明文建连 + 强制 STARTTLS，绝不先发 TLS ClientHello，
+// 单次连接即可完成握手与发信（消除 improper command pipelining after CONNECT）。
+func TestSMTPPort587StartTLSFirstWithoutImplicitTLSProbe(t *testing.T) {
+	srv, actualPort := startFakeSMTPServer(t, false, true)
+	setTestSMTPDialRedirect(t, "127.0.0.1:587", fmt.Sprintf("127.0.0.1:%d", actualPort))
+
+	svc := &EmailService{}
+	cfg := smtpTestConfig(587, true)
+	if err := svc.TestSMTPConnectionWithConfig(cfg); err != nil {
+		t.Fatalf("expected port 587 STARTTLS test to succeed, got: %v", err)
+	}
+	if got := srv.conns.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 connection on port 587 (no implicit TLS probe), got %d", got)
+	}
+	if !srv.sawCommand("STARTTLS") {
+		t.Fatal("expected STARTTLS command on port 587")
+	}
+
+	if err := svc.SendEmailWithConfig(cfg, "rcpt@example.com", "subject", "<p>body</p>"); err != nil {
+		t.Fatalf("expected port 587 send to succeed, got: %v", err)
+	}
+	if got := srv.conns.Load(); got != 2 {
+		t.Fatalf("expected exactly 1 additional connection for send (total 2), got %d", got)
+	}
+	if !srv.sawCommand("DATA") {
+		t.Fatal("expected DATA command on port 587 send")
+	}
+}
+
+// 25 端口 + UseTLS=true：同样优先走强制 STARTTLS，单次连接完成。
+func TestSMTPPort25StartTLSFirstWithoutImplicitTLSProbe(t *testing.T) {
+	srv, actualPort := startFakeSMTPServer(t, false, true)
+	setTestSMTPDialRedirect(t, "127.0.0.1:25", fmt.Sprintf("127.0.0.1:%d", actualPort))
+
+	svc := &EmailService{}
+	if err := svc.TestSMTPConnectionWithConfig(smtpTestConfig(25, true)); err != nil {
+		t.Fatalf("expected port 25 STARTTLS test to succeed, got: %v", err)
+	}
+	if got := srv.conns.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 connection on port 25, got %d", got)
+	}
+	if !srv.sawCommand("STARTTLS") {
+		t.Fatal("expected STARTTLS command on port 25")
+	}
+}
+
+// 587 端口 + UseTLS=true 且服务器不支持 STARTTLS：必须单次拒绝，绝不回落明文或隐式 TLS。
+func TestSMTPPort587MandatoryStartTLSRefusesPlaintextSingleConn(t *testing.T) {
+	srv, actualPort := startFakeSMTPServer(t, false, false)
+	setTestSMTPDialRedirect(t, "127.0.0.1:587", fmt.Sprintf("127.0.0.1:%d", actualPort))
+
+	svc := &EmailService{}
+	err := svc.TestSMTPConnectionWithConfig(smtpTestConfig(587, true))
+	if err == nil {
+		t.Fatal("expected error when port 587 server does not support STARTTLS")
+	}
+	if !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("expected STARTTLS error, got: %v", err)
+	}
+	if srv.sawCommand("AUTH") {
+		t.Fatal("must not send AUTH over plaintext")
+	}
+	if got := srv.conns.Load(); got != 1 {
+		t.Fatalf("expected single connection refusal without retry, got %d", got)
 	}
 }

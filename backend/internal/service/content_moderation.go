@@ -176,6 +176,7 @@ type ContentModerationConfig struct {
 	BlockStatus          int                                         `json:"block_status"`
 	BlockMessage         string                                      `json:"block_message"`
 	EmailOnHit           bool                                        `json:"email_on_hit"`
+	EmailCooldownMinutes int                                         `json:"email_cooldown_minutes,omitempty"`
 	AutoBanEnabled       bool                                        `json:"auto_ban_enabled"`
 	BanThreshold         int                                         `json:"ban_threshold"`
 	ViolationWindowHours int                                         `json:"violation_window_hours"`
@@ -222,6 +223,7 @@ type ContentModerationConfigView struct {
 	BlockStatus                    int                                         `json:"block_status"`
 	BlockMessage                   string                                      `json:"block_message"`
 	EmailOnHit                     bool                                        `json:"email_on_hit"`
+	EmailCooldownMinutes           int                                         `json:"email_cooldown_minutes,omitempty"`
 	AutoBanEnabled                 bool                                        `json:"auto_ban_enabled"`
 	BanThreshold                   int                                         `json:"ban_threshold"`
 	ViolationWindowHours           int                                         `json:"violation_window_hours"`
@@ -322,6 +324,7 @@ type UpdateContentModerationConfigInput struct {
 	BlockStatus                    *int                                         `json:"block_status"`
 	BlockMessage                   *string                                      `json:"block_message"`
 	EmailOnHit                     *bool                                        `json:"email_on_hit"`
+	EmailCooldownMinutes           *int                                         `json:"email_cooldown_minutes"`
 	AutoBanEnabled                 *bool                                        `json:"auto_ban_enabled"`
 	BanThreshold                   *int                                         `json:"ban_threshold"`
 	ViolationWindowHours           *int                                         `json:"violation_window_hours"`
@@ -687,6 +690,9 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	}
 	if input.EmailOnHit != nil {
 		cfg.EmailOnHit = *input.EmailOnHit
+	}
+	if input.EmailCooldownMinutes != nil {
+		cfg.EmailCooldownMinutes = *input.EmailCooldownMinutes
 	}
 	if input.AutoBanEnabled != nil {
 		cfg.AutoBanEnabled = *input.AutoBanEnabled
@@ -2361,6 +2367,13 @@ func buildAutoBanAdminAlertEmailBody(siteName string, cfg *ContentModerationConf
 	return b.String()
 }
 
+func contentModerationEmailCooldownOverride(cfg *ContentModerationConfig) time.Duration {
+	if cfg != nil && cfg.EmailCooldownMinutes > 0 {
+		return time.Duration(cfg.EmailCooldownMinutes) * time.Minute
+	}
+	return 0
+}
+
 func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog, autoBanJustApplied bool) {
 	if s == nil || cfg == nil || log == nil || !log.Flagged {
 		return
@@ -2369,71 +2382,64 @@ func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx contex
 		return
 	}
 	emailSent := false
-	if cfg.EmailOnHit {
-		if err := s.sendViolationEmail(ctx, cfg, log); err != nil {
-			slog.Warn("content_moderation.email_failed", "user_id", *log.UserID, "email", logredact.MaskEmail(log.UserEmail), "error", err)
-		} else {
-			emailSent = true
-		}
-	}
+	userID := contentModerationEmailUserID(log)
 	if autoBanJustApplied {
-		if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
-			slog.Warn("content_moderation.ban_email_failed", "user_id", *log.UserID, "email", logredact.MaskEmail(log.UserEmail), "error", err)
+		sent, err := s.sendAccountDisabledEmail(ctx, cfg, log)
+		if err != nil {
+			slog.Warn("content_moderation.ban_email_failed", "user_id", userID, "email", logredact.MaskEmail(log.UserEmail), "error", err)
 		} else {
-			emailSent = true
+			emailSent = sent
+		}
+	} else if cfg.EmailOnHit {
+		sent, err := s.sendViolationEmail(ctx, cfg, log)
+		if err != nil {
+			slog.Warn("content_moderation.email_failed", "user_id", userID, "email", logredact.MaskEmail(log.UserEmail), "error", err)
+		} else {
+			emailSent = sent
 		}
 	}
 	log.EmailSent = emailSent
 }
 
-func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) error {
+func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
 	siteName := s.siteName(ctx)
-	if s.emailService.notificationEmailService != nil {
-		if err := s.emailService.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-			Event:          NotificationEmailEventContentModerationViolation,
-			RecipientEmail: log.UserEmail,
-			RecipientName:  emailRecipientName(log.UserEmail),
-			UserID:         contentModerationEmailUserID(log),
-			SourceType:     "content_moderation",
-			SourceID:       contentModerationEmailSourceID(log),
-			Variables:      contentModerationEmailVariables(log, cfg),
-		}); err == nil {
-			return nil
-		} else {
-			if !shouldFallbackNotificationEmail(err) {
-				return err
-			}
-			slog.Warn("template content moderation violation email failed; falling back to built-in body", "log_id", log.ID, "recipient_hash", notificationEmailHash(log.UserEmail), "err", err.Error())
-		}
-	}
-	subject := fmt.Sprintf("[%s] 账户风控提醒 / Risk Control Notice", sanitizeEmailHeader(siteName))
-	body := buildContentModerationViolationEmailBody(siteName, log, cfg)
-	return s.emailService.SendEmail(ctx, log.UserEmail, subject, body)
+	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+		Event:            NotificationEmailEventContentModerationViolation,
+		RecipientEmail:   log.UserEmail,
+		RecipientName:    emailRecipientName(log.UserEmail),
+		UserID:           contentModerationEmailUserID(log),
+		SourceType:       "content_moderation",
+		SourceID:         contentModerationEmailSourceID(log),
+		CooldownOverride: contentModerationEmailCooldownOverride(cfg),
+		Variables:        contentModerationEmailVariables(log, cfg),
+	}, templatedEmailFallback{
+		LogMsg:  "template content moderation violation email failed; falling back to built-in body",
+		LogArgs: []any{"log_id", log.ID},
+		Build: func() (string, string) {
+			subject := fmt.Sprintf("[%s] 账户风控提醒 / Risk Control Notice", sanitizeEmailHeader(siteName))
+			return subject, buildContentModerationViolationEmailBody(siteName, log, cfg)
+		},
+	})
 }
 
-func (s *ContentModerationService) sendAccountDisabledEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) error {
+func (s *ContentModerationService) sendAccountDisabledEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
 	siteName := s.siteName(ctx)
-	if s.emailService.notificationEmailService != nil {
-		if err := s.emailService.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-			Event:          NotificationEmailEventContentModerationDisabled,
-			RecipientEmail: log.UserEmail,
-			RecipientName:  emailRecipientName(log.UserEmail),
-			UserID:         contentModerationEmailUserID(log),
-			SourceType:     "content_moderation",
-			SourceID:       contentModerationEmailSourceID(log),
-			Variables:      contentModerationEmailVariables(log, cfg),
-		}); err == nil {
-			return nil
-		} else {
-			if !shouldFallbackNotificationEmail(err) {
-				return err
-			}
-			slog.Warn("template content moderation disabled email failed; falling back to built-in body", "log_id", log.ID, "recipient_hash", notificationEmailHash(log.UserEmail), "err", err.Error())
-		}
-	}
-	subject := fmt.Sprintf("[%s] 账户已被禁用 / Account Disabled", sanitizeEmailHeader(siteName))
-	body := buildContentModerationAccountDisabledEmailBody(siteName, log, cfg)
-	return s.emailService.SendEmail(ctx, log.UserEmail, subject, body)
+	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+		Event:          NotificationEmailEventContentModerationDisabled,
+		RecipientEmail: log.UserEmail,
+		RecipientName:  emailRecipientName(log.UserEmail),
+		UserID:         contentModerationEmailUserID(log),
+		SourceType:     "content_moderation",
+		SourceID:       contentModerationEmailSourceID(log),
+		Variables:      contentModerationEmailVariables(log, cfg),
+	}, templatedEmailFallback{
+		LogMsg:  "template content moderation disabled email failed; falling back to built-in body",
+		LogArgs: []any{"log_id", log.ID},
+		Build: func() (string, string) {
+			subject := fmt.Sprintf("[%s] 账户已被禁用 / Account Disabled", sanitizeEmailHeader(siteName))
+			return subject, buildContentModerationAccountDisabledEmailBody(siteName, log, cfg)
+		},
+	})
 }
 
 func contentModerationEmailUserID(log *ContentModerationLog) int64 {
@@ -2597,6 +2603,12 @@ func (cfg *ContentModerationConfig) normalize() {
 	cfg.BlockMessage = strings.TrimSpace(cfg.BlockMessage)
 	if cfg.BlockStatus <= 0 {
 		cfg.BlockStatus = defaultContentModerationBlockHTTPStatus
+	}
+	if cfg.EmailCooldownMinutes < 0 {
+		cfg.EmailCooldownMinutes = 0
+	}
+	if cfg.EmailCooldownMinutes > 10080 {
+		cfg.EmailCooldownMinutes = 10080
 	}
 	if cfg.BanThreshold <= 0 {
 		cfg.BanThreshold = defaultContentModerationBanThreshold
@@ -2871,6 +2883,7 @@ func (s *ContentModerationService) configView(cfg *ContentModerationConfig) *Con
 		BlockStatus:                    cfg.BlockStatus,
 		BlockMessage:                   cfg.BlockMessage,
 		EmailOnHit:                     cfg.EmailOnHit,
+		EmailCooldownMinutes:           cfg.EmailCooldownMinutes,
 		AutoBanEnabled:                 cfg.AutoBanEnabled,
 		BanThreshold:                   cfg.BanThreshold,
 		ViolationWindowHours:           cfg.ViolationWindowHours,
@@ -3575,16 +3588,19 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	}
 	emailSent := false
 	if s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
-		if err := s.sendCyberPolicyEmail(ctx, log); err != nil {
-			slog.Warn("content_moderation.cyber_email_failed", "user_id", in.UserID, "error", err)
-		} else {
-			emailSent = true
-		}
 		if autoBanned {
-			if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
+			sent, err := s.sendAccountDisabledEmail(ctx, cfg, log)
+			if err != nil {
 				slog.Warn("content_moderation.cyber_ban_email_failed", "user_id", in.UserID, "error", err)
 			} else {
-				emailSent = true
+				emailSent = sent
+			}
+		} else {
+			sent, err := s.sendCyberPolicyEmail(ctx, cfg, log)
+			if err != nil {
+				slog.Warn("content_moderation.cyber_email_failed", "user_id", in.UserID, "error", err)
+			} else {
+				emailSent = sent
 			}
 		}
 	}
@@ -3595,32 +3611,28 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	}
 }
 
-func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, log *ContentModerationLog) error {
+func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
 	siteName := s.siteName(ctx)
-	if s.emailService.notificationEmailService != nil {
-		variables := map[string]string{
-			"triggered_at":     log.CreatedAt.UTC().Format(time.RFC3339),
-			"model":            defaultContentModerationString(log.Model, "-"),
-			"group_name":       defaultContentModerationString(log.GroupName, "-"),
-			"upstream_message": defaultContentModerationString(log.Error, "-"),
-		}
-		err := s.emailService.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-			Event:          NotificationEmailEventCyberPolicyNotice,
-			RecipientEmail: log.UserEmail,
-			RecipientName:  emailRecipientName(log.UserEmail),
-			UserID:         contentModerationEmailUserID(log),
-			SourceType:     "content_moderation",
-			SourceID:       contentModerationEmailSourceID(log),
-			Variables:      variables,
-		})
-		if err == nil {
-			return nil
-		}
-		if !shouldFallbackNotificationEmail(err) {
-			return err
-		}
-		slog.Warn("template cyber policy email failed; falling back", "err", err.Error())
+	variables := map[string]string{
+		"triggered_at":     log.CreatedAt.UTC().Format(time.RFC3339),
+		"model":            defaultContentModerationString(log.Model, "-"),
+		"group_name":       defaultContentModerationString(log.GroupName, "-"),
+		"upstream_message": defaultContentModerationString(log.Error, "-"),
 	}
-	subject := fmt.Sprintf("[%s] 网络安全策略拦截 / Cyber Policy Notice", sanitizeEmailHeader(siteName))
-	return s.emailService.SendEmail(ctx, log.UserEmail, subject, buildCyberPolicyNoticeEmailBody(siteName, log))
+	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+		Event:            NotificationEmailEventCyberPolicyNotice,
+		RecipientEmail:   log.UserEmail,
+		RecipientName:    emailRecipientName(log.UserEmail),
+		UserID:           contentModerationEmailUserID(log),
+		SourceType:       "content_moderation",
+		SourceID:         contentModerationEmailSourceID(log),
+		CooldownOverride: contentModerationEmailCooldownOverride(cfg),
+		Variables:        variables,
+	}, templatedEmailFallback{
+		LogMsg: "template cyber policy email failed; falling back",
+		Build: func() (string, string) {
+			subject := fmt.Sprintf("[%s] 网络安全策略拦截 / Cyber Policy Notice", sanitizeEmailHeader(siteName))
+			return subject, buildCyberPolicyNoticeEmailBody(siteName, log)
+		},
+	})
 }

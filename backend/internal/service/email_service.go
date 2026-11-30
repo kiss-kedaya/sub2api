@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -104,6 +105,13 @@ type EmailService struct {
 	cache                    EmailCache
 	notificationEmailService *NotificationEmailService
 	subsiteSecurityReader    SubsiteSecurityReader
+
+	configCacheMu sync.RWMutex
+	configCache   *smtpPoolSnapshot
+	relayPoolOnce sync.Once
+	relayPool     *smtpRelayPool
+	rateGuardOnce sync.Once
+	rateGuard     *emailRateGuard
 }
 
 // NewEmailService 创建邮件服务实例
@@ -165,56 +173,40 @@ func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
 }
 
 func (s *EmailService) getPlatformSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
-	if s == nil || s.settingRepo == nil {
-		return nil, ErrEmailNotConfigured
-	}
-	keys := []string{
-		SettingKeySMTPHost,
-		SettingKeySMTPPort,
-		SettingKeySMTPUsername,
-		SettingKeySMTPPassword,
-		SettingKeySMTPFrom,
-		SettingKeySMTPFromName,
-		SettingKeySMTPUseTLS,
-	}
-
-	settings, err := s.settingRepo.GetMultiple(ctx, keys)
+	snap, err := s.getPlatformSMTPPool(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("get smtp settings: %w", err)
+		return nil, err
 	}
-
-	host := strings.TrimSpace(settings[SettingKeySMTPHost])
-	if host == "" {
-		return nil, ErrEmailNotConfigured
+	if snap.primary != nil && strings.TrimSpace(snap.primary.Host) != "" {
+		cp := *snap.primary
+		return &cp, nil
 	}
-
-	port := 587 // 默认端口
-	if portStr := settings[SettingKeySMTPPort]; portStr != "" {
-		if p, err := strconv.Atoi(portStr); err == nil {
-			port = p
-		}
+	effective := buildEffectiveSMTPRelays(snap, false)
+	if len(effective) > 0 {
+		return effective[0].toSMTPConfig(snap.primary), nil
 	}
-
-	useTLS := settings[SettingKeySMTPUseTLS] == "true"
-
-	return &SMTPConfig{
-		Host:     host,
-		Port:     port,
-		Username: strings.TrimSpace(settings[SettingKeySMTPUsername]),
-		Password: strings.TrimSpace(settings[SettingKeySMTPPassword]),
-		From:     strings.TrimSpace(settings[SettingKeySMTPFrom]),
-		FromName: strings.TrimSpace(settings[SettingKeySMTPFromName]),
-		UseTLS:   useTLS,
-	}, nil
+	return nil, ErrEmailNotConfigured
 }
 
-// SendEmail 发送邮件（使用数据库中保存的配置）
+// SendEmail 发送邮件（使用数据库中保存的配置；平台默认路径走多 SMTP 中继池调度与自动故障转移）
 func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) error {
-	config, err := s.GetSMTPConfig(ctx)
-	if err != nil {
-		return err
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && s != nil && s.subsiteSecurityReader != nil {
+		mode, subCfg, adminDisabled, err := s.subsiteSecurityReader.GetSMTPConfig(ctx, tenant.ID)
+		if err != nil {
+			return fmt.Errorf("get subsite smtp settings: %w", err)
+		}
+		if !adminDisabled {
+			switch mode {
+			case SubsiteSMTPModeDisabled:
+				return ErrEmailNotConfigured
+			case SubsiteSMTPModeCustom:
+				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
+					return s.SendEmailWithConfigContext(ctx, subCfg, to, subject, body)
+				}
+			}
+		}
 	}
-	return s.SendEmailWithConfigContext(ctx, config, to, subject, body)
+	return s.sendViaPlatformPool(ctx, to, subject, body)
 }
 
 const smtpDialTimeout = 10 * time.Second
@@ -303,11 +295,29 @@ func smtpTLSConfig(host string) *tls.Config {
 	}
 }
 
+// smtpTestDialHook is an optional test-only dial override used by unit tests
+// to redirect well-known ports (such as 587/25) to local ephemeral fake SMTP listeners.
+var (
+	smtpTestDialHookMu sync.RWMutex
+	smtpTestDialHook   func(ctx context.Context, addr string) (net.Conn, error)
+)
+
+var errSMTPStartTLSNotSupported = errors.New("smtp server does not support STARTTLS")
+
+type smtpGreetingError struct {
+	err error
+}
+
+func (e smtpGreetingError) Error() string { return e.err.Error() }
+func (e smtpGreetingError) Unwrap() error { return e.err }
+
 // connectSMTP 按配置建立 SMTP 会话，发送与测试连接共用此路径，
 // 保证"测试连接成功 ⇔ 实际发信可用"：
-//   - UseTLS=true：先尝试隐式 TLS（465 语义）；若服务器以明文应答
-//     （587/25 等提交端口的 STARTTLS 语义），自动改走"明文连接 + 强制 STARTTLS"。
-//     两种方式都无法建立加密连接时报错，绝不明文继续。
+//   - UseTLS=true 且端口为 587/25：优先明文建连 + 强制 STARTTLS（避免向提交端口先发
+//     TLS ClientHello 触发 improper command pipelining）；仅在读取明文问候语失败时
+//     回落隐式 TLS。服务器明确不支持 STARTTLS 时直接报错，绝不明文继续。
+//   - UseTLS=true 且端口为 465 或其他端口：先尝试隐式 TLS；若服务器以明文应答
+//     （RecordHeaderError），自动改走"明文连接 + 强制 STARTTLS"。
 //   - UseTLS=false：明文连接后若服务器支持 STARTTLS 则机会式升级，
 //     与 smtp.SendMail 的默认行为一致。
 func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*smtp.Client, error) {
@@ -315,6 +325,31 @@ func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*sm
 	tlsConfig := smtpTLSConfig(config.Host)
 
 	if config.UseTLS {
+		if config.Port == 587 || config.Port == 25 {
+			client, err := s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, true)
+			if err == nil {
+				return client, nil
+			}
+			if isSMTPSecurityRejection(err) {
+				return nil, ErrSMTPTargetBlocked
+			}
+			// Only fall back to implicit TLS if reading the plaintext SMTP banner failed
+			// (e.g. a server on port 587 configured for implicit TLS). Never fall back
+			// when the server spoke plaintext SMTP without STARTTLS or when dial/STARTTLS failed.
+			var greetErr smtpGreetingError
+			if !errors.As(err, &greetErr) {
+				return nil, err
+			}
+			conn, tlsErr := smtpDialTLS(ctx, addr, config.Host, tlsConfig)
+			if tlsErr == nil {
+				return newSMTPClient(conn, config.Host)
+			}
+			if isSMTPSecurityRejection(tlsErr) {
+				return nil, ErrSMTPTargetBlocked
+			}
+			return nil, err
+		}
+
 		conn, err := smtpDialTLS(ctx, addr, config.Host, tlsConfig)
 		if err == nil {
 			return newSMTPClient(conn, config.Host)
@@ -336,6 +371,13 @@ func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*sm
 }
 
 func smtpSafeDial(ctx context.Context, addr string) (net.Conn, error) {
+	smtpTestDialHookMu.RLock()
+	hook := smtpTestDialHook
+	smtpTestDialHookMu.RUnlock()
+	if hook != nil {
+		return hook(ctx, addr)
+	}
+
 	safeDial := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
 		AllowPrivate: smtpAllowPrivateTargets.Load(),
 	})
@@ -393,12 +435,12 @@ func (s *EmailService) connectSMTPStartTLS(ctx context.Context, addr, host strin
 	}
 	client, err := newSMTPClient(conn, host)
 	if err != nil {
-		return nil, err
+		return nil, smtpGreetingError{err: err}
 	}
 	if ok, _ := client.Extension("STARTTLS"); !ok {
 		if mandatory {
 			_ = client.Close()
-			return nil, errors.New("smtp server does not support STARTTLS")
+			return nil, errSMTPStartTLSNotSupported
 		}
 		return client, nil
 	}
@@ -460,32 +502,21 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		return fmt.Errorf("save verify code: %w", err)
 	}
 
-	if s.notificationEmailService != nil {
-		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-			Event:          NotificationEmailEventAuthVerifyCode,
-			Locale:         firstEmailLocale(locale),
-			RecipientEmail: email,
-			RecipientName:  emailRecipientName(email),
-			Variables: map[string]string{
-				"verification_code":  code,
-				"expires_in_minutes": strconv.Itoa(int(verifyCodeTTL / time.Minute)),
-			},
-		})
-		if err == nil {
-			return nil
-		}
-		if !shouldFallbackNotificationEmail(err) {
-			return err
-		}
-		slog.Warn("failed to send templated verification email, falling back to legacy template", "recipient_hash", notificationEmailHash(email), "error", err)
-	}
-
-	// 构建邮件内容
-	subject := fmt.Sprintf("[%s] Email Verification Code", siteName)
-	body := s.buildVerifyCodeEmailBody(code, siteName)
-
-	// 发送邮件
-	if err := s.SendEmail(ctx, email, subject, body); err != nil {
+	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+		Event:          NotificationEmailEventAuthVerifyCode,
+		Locale:         firstEmailLocale(locale),
+		RecipientEmail: email,
+		RecipientName:  emailRecipientName(email),
+		Variables: map[string]string{
+			"verification_code":  code,
+			"expires_in_minutes": strconv.Itoa(int(verifyCodeTTL / time.Minute)),
+		},
+	}, templatedEmailFallback{
+		LogMsg: "failed to send templated verification email, falling back to legacy template",
+		Build: func() (string, string) {
+			return fmt.Sprintf("[%s] Email Verification Code", siteName), s.buildVerifyCodeEmailBody(code, siteName)
+		},
+	}); err != nil {
 		return fmt.Errorf("send email: %w", err)
 	}
 
@@ -660,32 +691,21 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 	// Build full reset URL with URL-encoded token and email
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURL, url.QueryEscape(email), url.QueryEscape(token))
 
-	if s.notificationEmailService != nil {
-		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-			Event:          NotificationEmailEventAuthPasswordReset,
-			Locale:         firstEmailLocale(locale),
-			RecipientEmail: email,
-			RecipientName:  emailRecipientName(email),
-			Variables: map[string]string{
-				"reset_url":          fullResetURL,
-				"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
-			},
-		})
-		if err == nil {
-			return nil
-		}
-		if !shouldFallbackNotificationEmail(err) {
-			return err
-		}
-		slog.Warn("failed to send templated password reset email, falling back to legacy template", "recipient_hash", notificationEmailHash(email), "error", err)
-	}
-
-	// Build email content
-	subject := fmt.Sprintf("[%s] 密码重置请求", siteName)
-	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
-
-	// Send email
-	if err := s.SendEmail(ctx, email, subject, body); err != nil {
+	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+		Event:          NotificationEmailEventAuthPasswordReset,
+		Locale:         firstEmailLocale(locale),
+		RecipientEmail: email,
+		RecipientName:  emailRecipientName(email),
+		Variables: map[string]string{
+			"reset_url":          fullResetURL,
+			"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
+		},
+	}, templatedEmailFallback{
+		LogMsg: "failed to send templated password reset email, falling back to legacy template",
+		Build: func() (string, string) {
+			return fmt.Sprintf("[%s] 密码重置请求", siteName), s.buildPasswordResetEmailBody(fullResetURL, siteName)
+		},
+	}); err != nil {
 		return fmt.Errorf("send email: %w", err)
 	}
 
@@ -722,35 +742,22 @@ func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
 
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
 
-	var sendErr error
-	if s.notificationEmailService != nil {
-		sendErr = s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-			Event:          NotificationEmailEventAuthPasswordReset,
-			Locale:         firstEmailLocale(locale),
-			UserID:         userID,
-			RecipientEmail: email,
-			RecipientName:  emailRecipientName(email),
-			Variables: map[string]string{
-				"reset_url":          fullResetURL,
-				"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
-			},
-		})
-		if sendErr == nil {
-			if cdErr := s.cache.SetPasswordResetEmailCooldown(ctx, email, passwordResetEmailCooldown); cdErr != nil {
-				slog.Error("failed to set password reset cooldown", "email", logredact.MaskEmail(email), "error", cdErr)
-			}
-			return nil
-		}
-		if !shouldFallbackNotificationEmail(sendErr) {
-			_ = s.cache.DeletePasswordResetToken(ctx, email)
-			return sendErr
-		}
-		slog.Warn("subsite password reset templated email failed, falling back to legacy template", "recipient_hash", notificationEmailHash(email), "error", sendErr)
-	}
-
-	subject := fmt.Sprintf("[%s] 密码重置通知", siteName)
-	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
-	if sendErr = s.SendEmail(ctx, email, subject, body); sendErr != nil {
+	if _, sendErr := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+		Event:          NotificationEmailEventAuthPasswordReset,
+		Locale:         firstEmailLocale(locale),
+		UserID:         userID,
+		RecipientEmail: email,
+		RecipientName:  emailRecipientName(email),
+		Variables: map[string]string{
+			"reset_url":          fullResetURL,
+			"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
+		},
+	}, templatedEmailFallback{
+		LogMsg: "subsite password reset templated email failed, falling back to legacy template",
+		Build: func() (string, string) {
+			return fmt.Sprintf("[%s] 密码重置通知", siteName), s.buildPasswordResetEmailBody(fullResetURL, siteName)
+		},
+	}); sendErr != nil {
 		_ = s.cache.DeletePasswordResetToken(ctx, email)
 		return fmt.Errorf("send password reset email: %w", sendErr)
 	}
@@ -803,7 +810,7 @@ func (s *EmailService) IssuePasswordResetLink(ctx context.Context, email, siteNa
 
 	subject := fmt.Sprintf("[%s] 密码重置通知", siteName)
 	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
-	if sendErr := s.SendEmail(ctx, email, subject, body); sendErr != nil {
+	if sendErr := s.SendEmail(WithTransactionalEmail(ctx), email, subject, body); sendErr != nil {
 		slog.Warn("subsite password reset email send failed", "recipient_hash", notificationEmailHash(email), "error", sendErr)
 		return fullResetURL, false, nil
 	}
@@ -828,7 +835,7 @@ func (s *EmailService) SendSubsitePasswordResetNotice(ctx context.Context, email
 		safeSite,
 		safeReason,
 	)
-	if err := s.SendEmail(ctx, email, subject, body); err != nil {
+	if err := s.SendEmail(WithTransactionalEmail(ctx), email, subject, body); err != nil {
 		slog.Warn("subsite password reset notice email failed", "recipient_hash", notificationEmailHash(email), "error", err)
 		return false
 	}
@@ -1026,7 +1033,7 @@ func (s *EmailService) SendSubsiteApplicationApprovedNotice(ctx context.Context,
 		reviewNote,
 		consoleURL,
 	)
-	if err := s.SendEmail(mainCtx, recipient, subject, body); err != nil {
+	if err := s.SendEmail(WithTransactionalEmail(mainCtx), recipient, subject, body); err != nil {
 		slog.Warn("subsite application approved fallback email failed",
 			"application_id", input.ApplicationID,
 			"user_id", input.UserID,

@@ -107,6 +107,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.SMTPUseTLS != after.SMTPUseTLS {
 		changed = append(changed, "smtp_use_tls")
 	}
+	if before.SMTPDispatchStrategy != after.SMTPDispatchStrategy {
+		changed = append(changed, "smtp_dispatch_strategy")
+	}
+	if !equalSMTPRelays(before.SMTPRelays, after.SMTPRelays) {
+		changed = append(changed, "smtp_relays")
+	}
 	if before.TicketAdminEmail != after.TicketAdminEmail {
 		changed = append(changed, "ticket_admin_email")
 	}
@@ -771,6 +777,31 @@ func equalDefaultSubscriptions(a, b []service.DefaultSubscriptionSetting) bool {
 	}
 	for i := range a {
 		if a[i].GroupID != b[i].GroupID || a[i].ValidityDays != b[i].ValidityDays {
+			return false
+		}
+	}
+	return true
+}
+
+func equalSMTPRelays(a, b []service.SMTPRelayConfig) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Name != b[i].Name ||
+			a[i].Enabled != b[i].Enabled ||
+			a[i].Priority != b[i].Priority ||
+			a[i].Weight != b[i].Weight ||
+			a[i].Host != b[i].Host ||
+			a[i].Port != b[i].Port ||
+			a[i].Username != b[i].Username ||
+			a[i].Password != b[i].Password ||
+			a[i].From != b[i].From ||
+			a[i].FromName != b[i].FromName ||
+			a[i].UseTLS != b[i].UseTLS ||
+			a[i].MaxPerMinute != b[i].MaxPerMinute ||
+			a[i].MaxPerHour != b[i].MaxPerHour {
 			return false
 		}
 	}

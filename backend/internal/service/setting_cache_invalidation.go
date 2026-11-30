@@ -118,6 +118,7 @@ func (s *SettingService) notifySettingsChanged() {
 	if s.onUpdate != nil {
 		s.onUpdate()
 	}
+	s.notifySettingsChangeListeners()
 }
 
 // broadcastSettingsChanged publishes the notification after a write has landed.

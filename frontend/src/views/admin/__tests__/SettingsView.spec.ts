@@ -2943,4 +2943,129 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("email_verify_enabled");
     wrapper.unmount();
   });
+
+  it("renders multi-SMTP relay pool panel, tests backup relay with relay_id, and saves strategy/relays", async () => {
+    testSmtpConnection.mockReset();
+    updateSettings.mockReset();
+    testSmtpConnection.mockResolvedValue({ message: "SMTP connection successful" });
+    updateSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      smtp_dispatch_strategy: "weighted_round_robin",
+      smtp_relays: [
+        {
+          id: "relay-1",
+          name: "Backup SES",
+          enabled: true,
+          priority: 10,
+          weight: 5,
+          host: "relay1.example.test",
+          port: 587,
+          username: "ses-user",
+          password_configured: true,
+          from: "alerts@example.com",
+          from_name: "Alerts",
+          use_tls: true,
+          max_per_minute: 30,
+          max_per_hour: 300,
+        },
+      ],
+      smtp_relay_statuses: [],
+    });
+
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      smtp_host: "primary.example.test",
+      smtp_port: 587,
+      smtp_use_tls: true,
+      smtp_dispatch_strategy: "failover",
+      smtp_relays: [
+        {
+          id: "relay-1",
+          name: "Backup SES",
+          enabled: true,
+          priority: 10,
+          weight: 2,
+          host: "relay1.example.test",
+          port: 587,
+          username: "ses-user",
+          password_configured: true,
+          from: "alerts@example.com",
+          from_name: "Alerts",
+          use_tls: true,
+          max_per_minute: 30,
+          max_per_hour: 300,
+        },
+      ],
+      smtp_relay_statuses: [
+        {
+          id: "primary",
+          name: "Primary SMTP",
+          host: "primary.example.test",
+          port: 587,
+          priority: 0,
+          weight: 1,
+          enabled: true,
+          healthy: true,
+          consecutive_failures: 0,
+          sent_last_minute: 0,
+          sent_last_hour: 12,
+          failed_last_hour: 0,
+        },
+        {
+          id: "relay-1",
+          name: "Backup SES",
+          host: "relay1.example.test",
+          port: 587,
+          priority: 10,
+          weight: 2,
+          enabled: true,
+          healthy: false,
+          consecutive_failures: 2,
+          cooldown_until: "2026-11-30T12:30:00Z",
+          last_error_class: "rate_or_policy",
+          sent_last_minute: 0,
+          sent_last_hour: 4,
+          failed_last_hour: 2,
+        },
+      ],
+    });
+
+    const wrapper = mountView();
+    await flushPromises();
+    await openEmailTab(wrapper);
+
+    const relaysSection = wrapper.find("#settings-smtp-relays");
+    expect(relaysSection.exists()).toBe(true);
+    expect(relaysSection.text()).toContain("Backup SES");
+    expect(relaysSection.text()).toContain("admin.settings.smtp.relays.statusHealthy");
+    expect(relaysSection.text()).toContain("admin.settings.smtp.relays.statusCooldown");
+
+    const testRelayBtn = relaysSection
+      .findAll("button")
+      .find((b) => b.text().includes("admin.settings.smtp.relays.testRelay"));
+    expect(testRelayBtn).toBeDefined();
+    await testRelayBtn!.trigger("click");
+    await flushPromises();
+    expect(testSmtpConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        relay_id: "relay-1",
+        smtp_host: "relay1.example.test",
+        smtp_port: 587,
+        smtp_username: "ses-user",
+        smtp_password: "",
+        smtp_use_tls: true,
+      }),
+    );
+
+    formOf(wrapper).smtp_dispatch_strategy = "weighted_round_robin";
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        smtp_dispatch_strategy: "weighted_round_robin",
+      }),
+    );
+    wrapper.unmount();
+  });
 });
