@@ -463,10 +463,11 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 	// ─── Level 1：auth_identities hit ───
 	if existing, _ := h.findOAuthIdentityUser(c.Request.Context(), identityKey); existing != nil {
 		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
-			ID:     existing.ID,
-			Email:  existing.Email,
-			Role:   existing.Role,
-			Status: existing.Status,
+			ID:        existing.ID,
+			Email:     existing.Email,
+			Role:      existing.Role,
+			Status:    existing.Status,
+			SubsiteID: existing.SubsiteID,
 		}); err != nil {
 			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 			return

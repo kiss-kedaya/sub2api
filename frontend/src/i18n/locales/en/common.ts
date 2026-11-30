@@ -293,6 +293,8 @@ export default {
       EMAIL_FORMAT_INVALID: 'Invalid email address: check the length or special characters.',
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
       ADMIN_SUBSITE_LOGIN_FORBIDDEN: 'Platform administrators cannot sign in on subsite domains. Please sign in on the main site.',
+      SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN: 'This account belongs to the main site. Please sign in on the main site or register a new account on this subsite.',
+      SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN: 'This account belongs to another subsite. Please sign in on its original site or register a new account here.',
       OAUTH_BROKER_REQUIRED: 'This third-party sign-in must be initiated via the main-site broker.',
       OAUTH_DISABLED: 'This third-party sign-in method is currently disabled on this site.',
       OAUTH_CUSTOM_DIRECT_REQUIRED: 'This subsite uses custom OAuth configuration and must start sign-in directly on its own domain.',

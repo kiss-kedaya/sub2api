@@ -1505,10 +1505,76 @@
 
                 <template #cell-display_name="{ row }">
                   <div class="min-w-0 max-w-xs whitespace-normal break-words">
-                    <div class="font-medium text-default wrap-anywhere">{{ row.display_name || row.group_name }}</div>
+                    <div
+                      v-if="inlineRenameGroupId === row.group_id"
+                      class="flex items-center gap-1.5"
+                      :data-testid="`inline-group-name-editor-${row.group_id}`"
+                    >
+                      <UInput
+                        v-model.trim="inlineRenameValue"
+                        size="sm"
+                        maxlength="80"
+                        class="min-w-0 flex-1"
+                        :placeholder="t('subsiteAdmin.pricing.displayNamePlaceholder')"
+                        :disabled="savingInlineRename"
+                        :data-testid="`inline-group-name-input-${row.group_id}`"
+                        @keydown.enter.prevent="handleSaveInlineGroupName(row)"
+                        @keydown.esc.prevent="cancelInlineGroupRename"
+                      />
+                      <UButton
+                        type="button"
+                        size="xs"
+                        color="primary"
+                        icon="i-lucide-check"
+                        :loading="savingInlineRename"
+                        :disabled="savingInlineRename || !inlineRenameValue.trim()"
+                        :aria-label="t('common.save')"
+                        :data-testid="`inline-group-name-save-${row.group_id}`"
+                        @click="handleSaveInlineGroupName(row)"
+                      />
+                      <UButton
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="ghost"
+                        icon="i-lucide-x"
+                        :disabled="savingInlineRename"
+                        :aria-label="t('common.cancel')"
+                        :data-testid="`inline-group-name-cancel-${row.group_id}`"
+                        @click="cancelInlineGroupRename"
+                      />
+                    </div>
+                    <div v-else class="flex flex-wrap items-center gap-1.5">
+                      <span
+                        class="font-medium text-default wrap-anywhere"
+                        :data-testid="`group-display-name-${row.group_id}`"
+                      >
+                        {{ row.display_name || row.group_name }}
+                      </span>
+                      <UBadge
+                        v-if="isCustomGroupDisplayName(row)"
+                        color="primary"
+                        variant="subtle"
+                        size="xs"
+                        :data-testid="`custom-group-name-badge-${row.group_id}`"
+                      >
+                        {{ t('subsiteAdmin.pricing.customizedBadge') }}
+                      </UBadge>
+                      <UButton
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="ghost"
+                        icon="i-lucide-pencil"
+                        :label="t('subsiteAdmin.pricing.renameAction')"
+                        :disabled="batchSavingGroups || savingGroup || savingInlineRename"
+                        :data-testid="`rename-group-${row.group_id}`"
+                        @click="startInlineGroupRename(row)"
+                      />
+                    </div>
                     <p
                       v-if="row.description"
-                      class="line-clamp-2 text-xs text-muted wrap-anywhere"
+                      class="mt-0.5 line-clamp-2 text-xs text-muted wrap-anywhere"
                       :title="row.description"
                     >
                       {{ row.description }}
@@ -3003,8 +3069,31 @@
         >
           <USwitch v-model="groupForm.enabled" />
         </UFormField>
-        <UFormField :label="t('subsiteAdmin.pricing.displayNameLabel')" required>
-          <UInput v-model.trim="groupForm.display_name" class="w-full" maxlength="80" required />
+        <UFormField
+          :label="t('subsiteAdmin.pricing.displayNameLabel')"
+          :description="t('subsiteAdmin.pricing.displayNameHint')"
+          required
+        >
+          <div class="flex items-center gap-2">
+            <UInput
+              v-model.trim="groupForm.display_name"
+              class="min-w-0 flex-1"
+              maxlength="80"
+              :placeholder="t('subsiteAdmin.pricing.displayNamePlaceholder')"
+              required
+              data-testid="edit-group-display-name-input"
+            />
+            <UButton
+              v-if="groupForm.display_name.trim() !== editingGroup.group_name"
+              type="button"
+              size="sm"
+              color="neutral"
+              variant="subtle"
+              :label="t('subsiteAdmin.pricing.resetDisplayName')"
+              data-testid="reset-group-display-name-btn"
+              @click="groupForm.display_name = editingGroup.group_name"
+            />
+          </div>
         </UFormField>
         <UFormField :label="t('subsiteAdmin.pricing.descriptionLabel')">
           <UTextarea v-model.trim="groupForm.description" :rows="2" class="w-full" maxlength="300" />
@@ -4741,6 +4830,9 @@ const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
 const savingGroup = ref(false)
+const inlineRenameGroupId = ref<number | null>(null)
+const inlineRenameValue = ref('')
+const savingInlineRename = ref(false)
 const groupForm = reactive({
   enabled: true,
   display_name: '',
@@ -4748,6 +4840,69 @@ const groupForm = reactive({
   rate_multiplier: 1,
   sort_order: 0,
 })
+
+function isCustomGroupDisplayName(group: SubsiteGroupConfig): boolean {
+  const displayName = (group.display_name || '').trim()
+  const groupName = (group.group_name || '').trim()
+  return Boolean(displayName) && displayName !== groupName
+}
+
+function cancelInlineGroupRename() {
+  inlineRenameGroupId.value = null
+  inlineRenameValue.value = ''
+}
+
+function startInlineGroupRename(group: SubsiteGroupConfig) {
+  if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value) return
+  const cap = effectiveMaxRate(group)
+  if (group.rate_multiplier < group.floor_rate_multiplier - 1e-9 || group.rate_multiplier > cap + 1e-9) {
+    openGroupEditModal(group)
+    return
+  }
+  inlineRenameGroupId.value = group.group_id
+  inlineRenameValue.value = group.display_name || group.group_name
+}
+
+async function handleSaveInlineGroupName(group: SubsiteGroupConfig) {
+  if (savingInlineRename.value || batchSavingGroups.value || savingGroup.value) return
+  const nextName = inlineRenameValue.value.trim()
+  if (!nextName) {
+    appStore.showError(t('subsiteAdmin.pricing.displayNameRequired'))
+    return
+  }
+  const currentName = (group.display_name || group.group_name).trim()
+  if (nextName === currentName) {
+    cancelInlineGroupRename()
+    return
+  }
+  savingInlineRename.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateGroup(group.group_id, {
+      enabled: group.enabled,
+      display_name: nextName,
+      description: group.description || '',
+      rate_multiplier: group.rate_multiplier,
+      sort_order: group.sort_order ?? 0,
+    })
+    const idx = groups.value.findIndex((item) => item.group_id === group.group_id)
+    if (idx >= 0) {
+      groups.value[idx] = {
+        ...groups.value[idx],
+        ...(updated || {}),
+        display_name: updated?.display_name || nextName,
+      }
+    } else {
+      await loadGroups()
+    }
+    cancelInlineGroupRename()
+    appStore.showSuccess(t('subsiteAdmin.pricing.renameSuccess'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingInlineRename.value = false
+  }
+}
 
 function effectiveMaxRate(group: SubsiteGroupConfig): number {
   if (Number.isFinite(group.max_rate_multiplier) && group.max_rate_multiplier > 0) {
@@ -4792,7 +4947,8 @@ async function loadGroups() {
 }
 
 function openGroupEditModal(group: SubsiteGroupConfig) {
-  if (batchSavingGroups.value) return
+  if (batchSavingGroups.value || savingInlineRename.value) return
+  cancelInlineGroupRename()
   editingGroup.value = group
   groupForm.enabled = group.enabled
   groupForm.display_name = group.display_name || group.group_name
@@ -4875,7 +5031,7 @@ const ownerQuickClampedCount = computed(() => {
 })
 
 function handleQuickApplyGroups() {
-  if (!groups.value.length || batchSavingGroups.value || savingGroup.value) return
+  if (!groups.value.length || batchSavingGroups.value || savingGroup.value || savingInlineRename.value) return
   if (ownerQuickSetup.visibility === 'keep' && ownerQuickSetup.pricingMode === 'keep') {
     appStore.showError(t('subsiteAdmin.pricing.quickSetup.nothingToApply'))
     return
@@ -4970,9 +5126,10 @@ async function confirmQuickApplyGroups() {
   pendingBulkGroupsPayload.value = null
   if (!payload?.length || batchSavingGroups.value || savingGroup.value) return
 
-  // Close any open single-group editor before bulk update so stale pre-batch rates cannot
-  // overwrite newly committed bulk pricing.
+  // Close any open single-group or inline name editor before bulk update so stale pre-batch
+  // values cannot overwrite newly committed bulk pricing.
   editingGroup.value = null
+  cancelInlineGroupRename()
   batchSavingGroups.value = true
   try {
     const res = await subsiteAdminAPI.batchUpdateGroups(payload)

@@ -283,9 +283,13 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	ticketStore := &stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}
 	broker := service.NewSubsiteOAuthBrokerService(ticketStore, subSvc)
 
+	sub1ID := int64(1)
+	sub2ID := int64(2)
 	userRepo := &stubHandlerUserRepo{
 		users: map[int64]*service.User{
-			88: {ID: 88, Email: "alice@example.com", Role: service.RoleUser, Status: service.StatusActive},
+			88: {ID: 88, Email: "alice@example.com", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &sub1ID},
+			89: {ID: 89, Email: "main-old@example.com", Role: service.RoleUser, Status: service.StatusActive},
+			90: {ID: 90, Email: "sub2-user@example.com", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &sub2ID},
 		},
 	}
 	authSvc := service.NewAuthService(nil, userRepo, nil, &stubHandlerRefreshTokenCache{}, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -317,7 +321,29 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
 
-	// 4. POST /subsite-ticket mints 30s opaque ticket for interactive JWT user
+	// 3b. POST /subsite-ticket rejects main-site user (403 SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN)
+	// and cross-subsite user (403 SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN)
+	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-ticket", body)
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 89})
+	authHandler.IssueSubsiteOAuthTicket(c)
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN")
+
+	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-ticket", body)
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 90})
+	authHandler.IssueSubsiteOAuthTicket(c)
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN")
+
+	// 4. POST /subsite-ticket mints 30s opaque ticket for interactive JWT user belonging to subsite 1
 	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
@@ -468,6 +494,7 @@ func TestAuthHandler_Login2FA_SubsiteHandoffAndDualFactorGate(t *testing.T) {
 	ticketStore := &stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}
 	broker := service.NewSubsiteOAuthBrokerService(ticketStore, subSvc)
 
+	sub1ID := int64(1)
 	userRepo := &stubHandlerUserRepo{
 		users: map[int64]*service.User{
 			88: {
@@ -475,6 +502,7 @@ func TestAuthHandler_Login2FA_SubsiteHandoffAndDualFactorGate(t *testing.T) {
 				Email:               "alice@example.com",
 				Role:                service.RoleUser,
 				Status:              service.StatusActive,
+				SubsiteID:           &sub1ID,
 				TotpEnabled:         true,
 				TotpSecretEncrypted: &totpSecret,
 			},
