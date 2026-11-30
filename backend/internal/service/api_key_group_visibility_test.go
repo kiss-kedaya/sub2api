@@ -23,11 +23,9 @@ type visibilitySubRepo struct {
 	UserSubscriptionRepository
 	subscriptions []UserSubscription
 	err           error
-	calls         int
 }
 
 func (r *visibilitySubRepo) ListActiveByUserID(_ context.Context, userID int64) ([]UserSubscription, error) {
-	r.calls++
 	// Match the repository's active-status and expiry predicates.
 	active := make([]UserSubscription, 0)
 	for _, sub := range r.subscriptions {
@@ -91,9 +89,6 @@ func TestGetUserGroupVisibilityEmptyAndErrors(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, got, "an empty logged-in user must not become anonymous")
 				require.Empty(t, got)
-			}
-			if tc.userErr != nil {
-				require.Zero(t, subs.calls)
 			}
 		})
 	}

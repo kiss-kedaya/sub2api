@@ -245,19 +245,14 @@ func (s *AnnouncementService) List(ctx context.Context, params pagination.Pagina
 // visibleForUser resolves the announcements a user may see plus their read map.
 // The list, the popup bootstrap, the unread summary and the detail view all go
 // through it so the targeting rules live in exactly one place.
+type userSubActiveGroupBatchReader interface {
+	ListActiveGroupIDsByUserIDs(ctx context.Context, userIDs []int64) (map[int64]map[int64]struct{}, error)
+}
+
 func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) ([]Announcement, map[int64]time.Time, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get user: %w", err)
-	}
-
-	activeSubs, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list active subscriptions: %w", err)
-	}
-	activeGroupIDs := make(map[int64]struct{}, len(activeSubs))
-	for i := range activeSubs {
-		activeGroupIDs[activeSubs[i].GroupID] = struct{}{}
 	}
 
 	now := time.Now()
@@ -265,6 +260,26 @@ func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) 
 	anns, err := s.announcementRepo.ListActiveForScope(ctx, now, scope)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list active announcements: %w", err)
+	}
+
+	needSubs := false
+	for i := range anns {
+		if anns[i].IsActiveAt(now) && announcementMatchesScope(scope, anns[i]) && domain.AnnouncementTargeting(anns[i].Targeting).NeedsActiveSubscriptions() {
+			needSubs = true
+			break
+		}
+	}
+
+	var activeGroupIDs map[int64]struct{}
+	if needSubs {
+		activeSubs, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("list active subscriptions: %w", err)
+		}
+		activeGroupIDs = make(map[int64]struct{}, len(activeSubs))
+		for i := range activeSubs {
+			activeGroupIDs[activeSubs[i].GroupID] = struct{}{}
+		}
 	}
 
 	visible := make([]Announcement, 0, len(anns))
@@ -420,13 +435,16 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 		return ErrAnnouncementNotFound
 	}
 
-	activeSubs, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("list active subscriptions: %w", err)
-	}
-	activeGroupIDs := make(map[int64]struct{}, len(activeSubs))
-	for i := range activeSubs {
-		activeGroupIDs[activeSubs[i].GroupID] = struct{}{}
+	var activeGroupIDs map[int64]struct{}
+	if domain.AnnouncementTargeting(a.Targeting).NeedsActiveSubscriptions() {
+		activeSubs, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("list active subscriptions: %w", err)
+		}
+		activeGroupIDs = make(map[int64]struct{}, len(activeSubs))
+		for i := range activeSubs {
+			activeGroupIDs[activeSubs[i].GroupID] = struct{}{}
+		}
 	}
 
 	if !a.Targeting.Matches(user.Balance, activeGroupIDs) {
@@ -469,16 +487,36 @@ func (s *AnnouncementService) ListUserReadStatus(
 		return nil, nil, fmt.Errorf("get read map: %w", err)
 	}
 
+	needSubs := domain.AnnouncementTargeting(ann.Targeting).NeedsActiveSubscriptions()
+	var activeGroupsByUser map[int64]map[int64]struct{}
+	if needSubs && len(userIDs) > 0 {
+		if batchReader, ok := s.userSubRepo.(userSubActiveGroupBatchReader); ok {
+			activeGroupsByUser, err = batchReader.ListActiveGroupIDsByUserIDs(ctx, userIDs)
+			if err != nil {
+				return nil, nil, fmt.Errorf("list active subscriptions: %w", err)
+			}
+		} else {
+			activeGroupsByUser = make(map[int64]map[int64]struct{}, len(userIDs))
+			for _, uid := range userIDs {
+				subs, subErr := s.userSubRepo.ListActiveByUserID(ctx, uid)
+				if subErr != nil {
+					return nil, nil, fmt.Errorf("list active subscriptions: %w", subErr)
+				}
+				set := make(map[int64]struct{}, len(subs))
+				for j := range subs {
+					set[subs[j].GroupID] = struct{}{}
+				}
+				activeGroupsByUser[uid] = set
+			}
+		}
+	}
+
 	out := make([]AnnouncementUserReadStatus, 0, len(users))
 	for i := range users {
 		u := users[i]
-		subs, err := s.userSubRepo.ListActiveByUserID(ctx, u.ID)
-		if err != nil {
-			return nil, nil, fmt.Errorf("list active subscriptions: %w", err)
-		}
-		activeGroupIDs := make(map[int64]struct{}, len(subs))
-		for j := range subs {
-			activeGroupIDs[subs[j].GroupID] = struct{}{}
+		var activeGroupIDs map[int64]struct{}
+		if needSubs {
+			activeGroupIDs = activeGroupsByUser[u.ID]
 		}
 
 		readAt, ok := readMap[u.ID]

@@ -71,12 +71,23 @@ func ticketScope(actor service.TicketActor, args *[]any) string {
 	return fmt.Sprintf("t.user_id = $%d", len(*args))
 }
 
-func ticketUnread(actor service.TicketActor) string {
-	role, cursor := "admin", "user_read_id"
+func ticketUnreadCursor(actor service.TicketActor) string {
 	if actor.Admin {
-		role, cursor = "user", "admin_read_id"
+		return "admin_read_id"
 	}
-	return "m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = '" + role + "' AND m.id > t." + cursor
+	return "user_read_id"
+}
+
+func ticketUnread(actor service.TicketActor) string {
+	role := "admin"
+	if actor.Admin {
+		role = "user"
+	}
+	return "m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = '" + role + "' AND m.id > t." + ticketUnreadCursor(actor)
+}
+
+func ticketHasUnread(actor service.TicketActor) string {
+	return "t.last_message_id > t." + ticketUnreadCursor(actor) + " AND EXISTS (SELECT 1 FROM support_ticket_messages m WHERE " + ticketUnread(actor) + ")"
 }
 
 func ticketSelect(actor service.TicketActor) string {
@@ -88,7 +99,7 @@ func ticketSelect(actor service.TicketActor) string {
 	return `SELECT t.id, t.user_id, t.subject, t.contact, t.category, t.priority, t.status,
 		t.assignee_id, COALESCE(a.username, ''), ` + name + `, ` + email + `,
 		t.created_at, t.updated_at, t.last_message_at, t.last_message_preview,
-		(SELECT COUNT(*) FROM support_ticket_messages m WHERE ` + ticketUnread(actor) + `), t.last_message_id
+		CASE WHEN t.last_message_id > t.` + ticketUnreadCursor(actor) + ` THEN (SELECT COUNT(*) FROM support_ticket_messages m WHERE ` + ticketUnread(actor) + `) ELSE 0 END, t.last_message_id
 		FROM support_tickets t LEFT JOIN users u ON u.id = t.user_id
 		LEFT JOIN users a ON a.id = t.assignee_id `
 }
@@ -113,7 +124,7 @@ func (r *ticketRepository) List(ctx context.Context, actor service.TicketActor, 
 			continue
 		}
 		if f.column == "status" && f.value == "unread" {
-			where = append(where, "EXISTS (SELECT 1 FROM support_ticket_messages m WHERE "+ticketUnread(actor)+")")
+			where = append(where, ticketHasUnread(actor))
 			continue
 		}
 		if f.value != "" {
@@ -179,29 +190,35 @@ func (r *ticketRepository) List(ctx context.Context, actor service.TicketActor, 
 func (r *ticketRepository) Stats(ctx context.Context, actor service.TicketActor) (*service.TicketStats, error) {
 	args := []any{}
 	where := ticketScope(actor, &args)
-	s := &service.TicketStats{}
+	s := &service.TicketStats{CanCreate: true}
+	if actor.Admin {
+		err := r.db.QueryRowContext(ctx, `SELECT COUNT(*),
+			COUNT(*) FILTER (WHERE t.status = 'open'), COUNT(*) FILTER (WHERE t.status = 'in_progress'),
+			COUNT(*) FILTER (WHERE t.status = 'waiting_user'), COUNT(*) FILTER (WHERE t.status = 'resolved'),
+			COUNT(*) FILTER (WHERE t.status = 'closed'),
+			COUNT(*) FILTER (WHERE `+ticketHasUnread(actor)+`)
+			FROM support_tickets t WHERE `+where, args...).Scan(&s.Total, &s.Open, &s.InProgress, &s.WaitingUser, &s.Resolved, &s.Closed, &s.Unread)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
+
+	var next time.Time
 	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE t.status = 'open'), COUNT(*) FILTER (WHERE t.status = 'in_progress'),
 		COUNT(*) FILTER (WHERE t.status = 'waiting_user'), COUNT(*) FILTER (WHERE t.status = 'resolved'),
 		COUNT(*) FILTER (WHERE t.status = 'closed'),
-		COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM support_ticket_messages m WHERE `+ticketUnread(actor)+`))
-		FROM support_tickets t WHERE `+where, args...).Scan(&s.Total, &s.Open, &s.InProgress, &s.WaitingUser, &s.Resolved, &s.Closed, &s.Unread)
+		COUNT(*) FILTER (WHERE `+ticketHasUnread(actor)+`),
+		COUNT(*) FILTER (WHERE t.creation_day = (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date) = 0,
+		(((statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')
+		FROM support_tickets t WHERE `+where, args...).Scan(&s.Total, &s.Open, &s.InProgress, &s.WaitingUser, &s.Resolved, &s.Closed, &s.Unread, &s.CanCreate, &next)
 	if err != nil {
 		return nil, err
 	}
-	s.CanCreate = true
-	if !actor.Admin {
-		var next time.Time
-		err = r.db.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM support_tickets
-			WHERE user_id = $1 AND creation_day = (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date),
-			(((statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')`, actor.UserID).Scan(&s.CanCreate, &next)
-		if err != nil {
-			return nil, err
-		}
-		if !s.CanCreate {
-			next = next.UTC()
-			s.NextCreateAt = &next
-		}
+	if !s.CanCreate {
+		next = next.UTC()
+		s.NextCreateAt = &next
 	}
 	return s, nil
 }

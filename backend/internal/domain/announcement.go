@@ -89,6 +89,19 @@ func (t AnnouncementTargeting) Matches(balance float64, activeSubscriptionGroupI
 	return false
 }
 
+// NeedsActiveSubscriptions reports whether evaluating this targeting rule can
+// ever depend on the user's active subscription group IDs.
+func (t AnnouncementTargeting) NeedsActiveSubscriptions() bool {
+	for _, group := range t.AnyOf {
+		for _, cond := range group.AllOf {
+			if cond.Type == AnnouncementConditionTypeSubscription {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c AnnouncementCondition) Matches(balance float64, activeSubscriptionGroupIDs map[int64]struct{}) bool {
 	switch c.Type {
 	case AnnouncementConditionTypeSubscription:
