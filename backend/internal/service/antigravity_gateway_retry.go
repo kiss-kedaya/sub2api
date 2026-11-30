@@ -229,14 +229,22 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			retryAttemptCtx, retryAttemptTrace := trackGeminiAttempt(p.ctx)
 			retryReq, err := antigravity.NewAPIRequestWithURL(retryAttemptCtx, baseURL, p.action, p.accessToken, p.body)
 			if err != nil {
+				finalResp := resp
+				if lastRetryResp != nil {
+					finalResp = lastRetryResp
+				}
+				retryBody := lastRetryBody
+				if retryBody == nil {
+					retryBody = respBody
+				}
 				logger.LegacyPrintf("service.antigravity_gateway", "%s status=smart_retry_request_build_failed error=%v", p.prefix, err)
-				p.handleError(p.ctx, p.prefix, p.account, resp.StatusCode, resp.Header, respBody, p.requestedModel, p.groupID, p.sessionHash, p.isStickySession)
+				p.handleError(p.ctx, p.prefix, p.account, finalResp.StatusCode, finalResp.Header, retryBody, p.requestedModel, p.groupID, p.sessionHash, p.isStickySession)
 				return &smartRetryResult{
 					action: smartRetryActionBreakWithResp,
 					resp: &http.Response{
-						StatusCode: resp.StatusCode,
-						Header:     resp.Header.Clone(),
-						Body:       io.NopCloser(bytes.NewReader(respBody)),
+						StatusCode: finalResp.StatusCode,
+						Header:     finalResp.Header.Clone(),
+						Body:       io.NopCloser(bytes.NewReader(retryBody)),
 					},
 				}
 			}
@@ -1144,6 +1152,7 @@ type handleModelRateLimitParams struct {
 	prefix          string
 	account         *Account
 	statusCode      int
+	headers         http.Header
 	body            []byte
 	cache           GatewayCache
 	groupID         int64
@@ -1205,6 +1214,7 @@ func (s *AntigravityGatewayService) handleModelRateLimit(p *handleModelRateLimit
 			RateLimitedModel:  info.ModelName,
 			IsStickySession:   p.isStickySession,
 			StatusCode:        p.statusCode,
+			ResponseHeaders:   p.headers.Clone(),
 			ResponseBody:      append([]byte(nil), p.body...),
 		},
 	}
@@ -1268,6 +1278,7 @@ func (s *AntigravityGatewayService) handleUpstreamError(
 		prefix:          prefix,
 		account:         account,
 		statusCode:      statusCode,
+		headers:         headers,
 		body:            body,
 		cache:           s.cache,
 		groupID:         groupID,

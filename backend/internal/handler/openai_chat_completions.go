@@ -503,12 +503,13 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-							markFailoverBudgetExhausted(failoverErr)
+							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							markFailoverBudgetExhausted(lastFailoverErr)
 							if failoverErr.ShouldReportAccountScheduleFailure() {
 								h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 							}
 							retainedUsage.settle(openAISettleUsage(result, submitChatUsage))
-							h.handleFailoverExhausted(c, failoverErr, streamStarted)
+							h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 							return
 						}
 					}

@@ -202,6 +202,9 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 
 	// First attempt + up to 3 failover accounts (max 4 total).
 	for attempt := 0; attempt < 4; attempt++ {
+		if failoverClientGone(c) {
+			return
+		}
 		selected, routedKey, selectErr := h.gatewayService.SelectAccountAlongKeyRoutes(
 			c.Request.Context(), apiKey, "", searchModel, failedAccounts, "", 0, service.PlatformFromAPIKey(apiKey),
 		)
@@ -222,6 +225,9 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			apiKey = routedKey
 		}
 		if selectErr != nil {
+			if failoverClientGone(c) {
+				return
+			}
 			if attempt == 0 {
 				setGatewayRetryAfter(c, http.StatusServiceUnavailable, "scheduling_error", "", "")
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
@@ -246,6 +252,9 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 
 		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected)
 		if !acquireOK {
+			if failoverClientGone(c) {
+				return
+			}
 			// First hop: surface concurrency errors; later hops try another account.
 			if attempt == 0 && acquireErr != nil {
 				h.handleConcurrencyError(c, acquireErr, "account", false)

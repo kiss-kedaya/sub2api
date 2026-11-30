@@ -2382,8 +2382,26 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 	if service.IsUpstreamCapacityCoolingBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
 		c.Header("Retry-After", "30")
+		if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+			status, errType, message := capacityShedClientResponse(c, failoverErr, "overloaded_error")
+			h.handleStreamingAwareError(c, status, errType, message, streamStarted)
+			return
+		}
 		status, errType, message := wrapUpstreamClientError(c, statusCode, responseBody)
 		status, errType, message = exhaustedFailoverResponse(status, errType, message)
+		h.handleStreamingAwareError(c, status, errType, message, streamStarted)
+		return
+	}
+	if failoverErr.IsCredentialFailure() {
+		if statusCode > 0 {
+			service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
+		}
+		status, message := credentialFailoverClientResponse(failoverErr)
+		h.handleStreamingAwareError(c, status, "upstream_error", message, streamStarted)
+		return
+	}
+	if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+		status, errType, message := capacityShedClientResponse(c, failoverErr, "api_error")
 		h.handleStreamingAwareError(c, status, errType, message, streamStarted)
 		return
 	}

@@ -291,9 +291,10 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
 					logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-					markFailoverBudgetExhausted(failoverErr)
+					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					markFailoverBudgetExhausted(lastFailoverErr)
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), false, nil, err)
-					h.handleFailoverExhausted(c, failoverErr, false)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				// Pool mode retry budget is per account. Exhaust it before

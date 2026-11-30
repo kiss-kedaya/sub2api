@@ -997,14 +997,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
 			}
-			lastFailoverErr = &service.UpstreamFailoverError{
-				StatusCode:       http.StatusBadRequest,
-				Stage:            service.GatewayFailureStageInference,
-				Scope:            service.GatewayFailureScopeRequest,
-				Reason:           service.OpenAIHTTPContinuationUnsupportedReason,
-				ClientStatusCode: http.StatusBadRequest,
-				ClientMessage:    previousResponseIDRequiresAPIKeyMessage,
-			}
+			recordLastFailoverErr(&lastFailoverErr, &service.UpstreamFailoverError{
+				StatusCode:               http.StatusBadRequest,
+				Stage:                    service.GatewayFailureStageInference,
+				Scope:                    service.GatewayFailureScopeRequest,
+				Reason:                   service.OpenAIHTTPContinuationUnsupportedReason,
+				ClientStatusCode:         http.StatusBadRequest,
+				ClientMessage:            previousResponseIDRequiresAPIKeyMessage,
+				LocalSkipWithoutUpstream: true,
+			})
 			reqLog.Debug("openai.account_skipped_http_continuation_unsupported",
 				zap.Int64("account_id", account.ID),
 				zap.String("account_type", account.Type),
@@ -1201,12 +1202,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-							markFailoverBudgetExhausted(failoverErr)
+							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							markFailoverBudgetExhausted(lastFailoverErr)
 							if failoverErr.ShouldReportAccountScheduleFailure() {
 								h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 							}
 							retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
-							h.handleFailoverExhausted(c, failoverErr, streamStarted)
+							h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 							return
 						}
 					}
@@ -1976,12 +1978,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-							markFailoverBudgetExhausted(failoverErr)
+							recordLastFailoverErr(&lastFailoverErr, failoverErr)
+							markFailoverBudgetExhausted(lastFailoverErr)
 							if failoverErr.ShouldReportAccountScheduleFailure() {
 								h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, nil), false, nil, err)
 							}
 							retainedUsage.settle(openAISettleUsage(result, submitMessagesUsage))
-							h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
+							h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
 							return
 						}
 					}
@@ -2173,14 +2176,14 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 		return
 	}
-	if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
-		status, errType, message := capacityShedClientResponse(c, failoverErr, "api_error")
-		h.anthropicStreamingAwareError(c, status, errType, message, streamStarted)
-		return
-	}
 	if service.IsUpstreamCapacityCoolingBody(failoverErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
 		c.Header("Retry-After", "30")
+		if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+			status, errType, message := capacityShedClientResponse(c, failoverErr, "api_error")
+			h.anthropicStreamingAwareError(c, status, errType, message, streamStarted)
+			return
+		}
 		status, errType, message := wrapUpstreamClientError(c, failoverErr.StatusCode, failoverErr.ResponseBody)
 		status, errType, message = exhaustedFailoverResponse(status, errType, message)
 		h.anthropicStreamingAwareError(c, status, errType, message, streamStarted)
@@ -2189,6 +2192,11 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 	if failoverErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(failoverErr)
 		h.anthropicStreamingAwareError(c, status, "api_error", message, streamStarted)
+		return
+	}
+	if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+		status, errType, message := capacityShedClientResponse(c, failoverErr, "api_error")
+		h.anthropicStreamingAwareError(c, status, errType, message, streamStarted)
 		return
 	}
 	service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
@@ -3426,8 +3434,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		if reason := budget.spend(time.Now()); reason != "" {
 			logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-			markFailoverBudgetExhausted(failoverErr)
 			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			markFailoverBudgetExhausted(lastFailoverErr)
 			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			return false
 		}
@@ -5204,7 +5212,7 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn service.GatewayClientWe
 	}
 
 	service.MarkOpsStreamFailure(c, errorType, errorCode, message, intendedStatus)
-	closeOpenAIClientWS(conn, closeStatus, message)
+	closeOpenAIClientWS(conn, closeStatus, service.ClientUpstreamErrorMessageForContext(c, message))
 }
 
 func writeContentModerationWSError(ctx context.Context, conn service.GatewayClientWebSocket, decision *service.ContentModerationDecision) {

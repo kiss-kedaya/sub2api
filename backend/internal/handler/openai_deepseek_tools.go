@@ -345,11 +345,20 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 		if c.Writer.Written() || failoverClientGone(c) {
 			return // response bytes must never be replayed on another account
 		}
+		if !failoverErr.ShouldRetryNextAccount() {
+			if failoverErr.ShouldReportAccountScheduleFailure() {
+				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, modelLabel, false, result), false, nil, err)
+			}
+			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
+			return
+		}
 		if reason := budget.spend(time.Now()); reason != "" {
 			logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-			markFailoverBudgetExhausted(failoverErr)
+			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			markFailoverBudgetExhausted(lastFailoverErr)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, modelLabel, false, result), false, nil, err)
-			h.handleFailoverExhausted(c, failoverErr, false)
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}
 		if mediaTool {

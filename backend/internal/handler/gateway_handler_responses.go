@@ -560,7 +560,7 @@ func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    code,
-			"message": message,
+			"message": service.ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }
@@ -582,7 +582,7 @@ func (h *GatewayHandler) responsesErrorResponseWithTypeAndCode(c *gin.Context, s
 		"error": gin.H{
 			"type":    errType,
 			"code":    code,
-			"message": message,
+			"message": service.ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }
@@ -602,14 +602,18 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 		statusCode = lastErr.StatusCode
 	}
 	status, code, message := statusCode, "server_error", "All available accounts exhausted"
-	if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
-		status, code, message = capacityShedClientResponse(c, lastErr, "server_error")
-	} else if lastErr != nil && service.IsUpstreamCapacityCoolingBody(lastErr.ResponseBody) {
+	if lastErr != nil && service.IsUpstreamCapacityCoolingBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
 		c.Header("Retry-After", "30")
-		status, code, message = wrapUpstreamClientError(c, statusCode, lastErr.ResponseBody)
+		if lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
+			status, code, message = capacityShedClientResponse(c, lastErr, "server_error")
+		} else {
+			status, code, message = wrapUpstreamClientError(c, statusCode, lastErr.ResponseBody)
+		}
 	} else if lastErr != nil && lastErr.IsCredentialFailure() {
 		status, message = credentialFailoverClientResponse(lastErr)
+	} else if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
+		status, code, message = capacityShedClientResponse(c, lastErr, "server_error")
 	} else if lastErr != nil && service.IsOpenAISilentRefusalErrorBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		status, code, message = http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage()

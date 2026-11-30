@@ -392,11 +392,22 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						)
 						return
 					}
+					if !failoverErr.ShouldRetryNextAccount() {
+						if failoverErr.ShouldReportAccountScheduleFailure() {
+							h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
+						}
+						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+						return
+					}
 					if reason := budget.spend(time.Now()); reason != "" {
 						logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-						markFailoverBudgetExhausted(failoverErr)
-						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						recordLastFailoverErr(&lastFailoverErr, failoverErr)
+						markFailoverBudgetExhausted(lastFailoverErr)
+						if failoverErr.ShouldReportAccountScheduleFailure() {
+							h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
+						}
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
 					}
 					if failoverErr.RetryableOnSameAccount {

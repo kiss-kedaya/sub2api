@@ -1432,8 +1432,9 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 	if err != nil {
 		// Credential/token failures should try the next Grok account in the pool.
 		return nil, &UpstreamFailoverError{
-			StatusCode: http.StatusUnauthorized,
-			Reason:     GatewayFailureReason("grok_search_token"),
+			StatusCode:               http.StatusUnauthorized,
+			Reason:                   GatewayFailureReason("grok_search_token"),
+			LocalSkipWithoutUpstream: true,
 		}
 	}
 	targetURL, err := buildGrokResponsesURL(account, nil, s.settingService)

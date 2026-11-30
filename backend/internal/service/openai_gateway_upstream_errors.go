@@ -624,13 +624,14 @@ func openAIResponsesToolsUnsupportedMessage(upstreamModel string) string {
 // so the error is never attributed to account health.
 func newOpenAIResponsesToolsUnsupportedFailoverError(upstreamModel string) *UpstreamFailoverError {
 	return &UpstreamFailoverError{
-		StatusCode:        http.StatusBadRequest,
-		Stage:             GatewayFailureStageRequestCompatibility,
-		Scope:             GatewayFailureScopeRequest,
-		Reason:            OpenAIResponsesToolsUnsupportedReason,
-		NextAccountAction: NextAccountRetry,
-		ClientStatusCode:  http.StatusBadRequest,
-		ClientMessage:     openAIResponsesToolsUnsupportedMessage(upstreamModel),
+		StatusCode:               http.StatusBadRequest,
+		Stage:                    GatewayFailureStageRequestCompatibility,
+		Scope:                    GatewayFailureScopeRequest,
+		Reason:                   OpenAIResponsesToolsUnsupportedReason,
+		NextAccountAction:        NextAccountRetry,
+		ClientStatusCode:         http.StatusBadRequest,
+		ClientMessage:            openAIResponsesToolsUnsupportedMessage(upstreamModel),
+		LocalSkipWithoutUpstream: true,
 	}
 }
 

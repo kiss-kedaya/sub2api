@@ -566,7 +566,7 @@ func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,
-			"message": message,
+			"message": service.ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }
@@ -586,7 +586,7 @@ func (h *GatewayHandler) chatCompletionsErrorResponseWithCode(c *gin.Context, st
 		"error": gin.H{
 			"type":    errType,
 			"code":    code,
-			"message": message,
+			"message": service.ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }
@@ -607,14 +607,14 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 		defer service.GuardUpstreamFinancialError(c, lastErr.StatusCode, lastErr.ResponseBody)()
 		copyFailoverRetryAfter(c, lastErr.ResponseHeaders)
 	}
-	if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
-		status, errType, message := capacityShedClientResponse(c, lastErr, "server_error")
-		h.chatCompletionsErrorResponse(c, status, errType, message)
-		return
-	}
 	if lastErr != nil && service.IsUpstreamCapacityCoolingBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, lastErr.StatusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
 		c.Header("Retry-After", "30")
+		if lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
+			status, errType, message := capacityShedClientResponse(c, lastErr, "server_error")
+			h.chatCompletionsErrorResponse(c, status, errType, message)
+			return
+		}
 		status, errType, message := wrapUpstreamClientError(c, lastErr.StatusCode, lastErr.ResponseBody)
 		status, errType, message = exhaustedFailoverResponse(status, errType, message)
 		h.chatCompletionsErrorResponse(c, status, errType, message)
@@ -623,6 +623,11 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 	if lastErr != nil && lastErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(lastErr)
 		h.chatCompletionsErrorResponse(c, status, "server_error", message)
+		return
+	}
+	if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
+		status, errType, message := capacityShedClientResponse(c, lastErr, "server_error")
+		h.chatCompletionsErrorResponse(c, status, errType, message)
 		return
 	}
 	statusCode := http.StatusBadGateway

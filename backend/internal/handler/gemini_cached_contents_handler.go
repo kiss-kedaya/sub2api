@@ -183,7 +183,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	var ttlRejectedLimit time.Duration
 	for attempts := 0; attempts < geminiCachedContentCreateMaxAttempts; {
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, "", modelName, excluded, "", int64(0))
-		if err != nil {
+		if err != nil || selection == nil || selection.Account == nil {
 			if failoverClientGone(c) {
 				return
 			}

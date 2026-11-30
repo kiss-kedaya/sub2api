@@ -9,16 +9,19 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -529,6 +532,16 @@ func newOpenAIRetryExhaustTestRouter(
 	upstream service.HTTPUpstream,
 	maxSwitches int,
 ) (*gin.Engine, *grokCredentialHandlerRepo) {
+	router, baseRepo, _ := newOpenAIRetryExhaustTestRouterWithHandler(t, accounts, upstream, maxSwitches)
+	return router, baseRepo
+}
+
+func newOpenAIRetryExhaustTestRouterWithHandler(
+	t *testing.T,
+	accounts []service.Account,
+	upstream service.HTTPUpstream,
+	maxSwitches int,
+) (*gin.Engine, *grokCredentialHandlerRepo, *OpenAIGatewayHandler) {
 	t.Helper()
 	groupID := int64(7001)
 	baseRepo := &grokCredentialHandlerRepo{accounts: accounts, missingOnGet: map[int64]bool{}}
@@ -576,7 +589,7 @@ func newOpenAIRetryExhaustTestRouter(
 	router.POST("/v1/chat/completions", h.ChatCompletions)
 	router.POST("/v1/embeddings", h.Embeddings)
 	router.POST("/v1/images/generations", h.Images)
-	return router, baseRepo
+	return router, baseRepo, h
 }
 
 func makeOpenAIAPIKeyTestAccount(id int64, name string, priority int) service.Account {
@@ -1033,6 +1046,522 @@ func TestGatewayHandlerLoops_ReturnLastUpstreamErrorOnExhaustionAndSlotFailure(t
 			router.ServeHTTP(rec, req)
 
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		})
+	}
+}
+
+type captureWSCloseConn struct {
+	service.GatewayClientWebSocket
+	closeStatus coderws.StatusCode
+	closeReason string
+	closed      bool
+}
+
+func (w *captureWSCloseConn) Close(code coderws.StatusCode, reason string) error {
+	w.closed = true
+	w.closeStatus = code
+	w.closeReason = reason
+	return nil
+}
+
+func (w *captureWSCloseConn) CloseNow() error { return nil }
+
+func TestReviewFixes_RecordLastFailoverErrAndBudgetMarking(t *testing.T) {
+	t.Run("local skip current does not block replacement by subsequent credential failure", func(t *testing.T) {
+		localSkip := &service.UpstreamFailoverError{
+			StatusCode:               http.StatusServiceUnavailable,
+			LocalSkipWithoutUpstream: true,
+		}
+		credFail := &service.UpstreamFailoverError{
+			StatusCode: 0,
+			Stage:      service.GatewayFailureStageAccountAuth,
+			Scope:      service.GatewayFailureScopeAccount,
+			Reason:     service.GrokCredentialReasonRevoked,
+		}
+		var last *service.UpstreamFailoverError
+		recordLastFailoverErr(&last, localSkip)
+		recordLastFailoverErr(&last, credFail)
+		require.Same(t, credFail, last)
+	})
+
+	t.Run("FailoverState budget exhaustion marks retained LastFailoverErr instead of discarded local skip", func(t *testing.T) {
+		real502 := &service.UpstreamFailoverError{
+			StatusCode:   http.StatusBadGateway,
+			ResponseBody: []byte(`{"error":{"message":"real-upstream-502"}}`),
+		}
+		localSkip := &service.UpstreamFailoverError{
+			StatusCode:               http.StatusServiceUnavailable,
+			LocalSkipWithoutUpstream: true,
+		}
+		state := NewFailoverState(3, false)
+		state.budget.settings.maxAttempts = 2
+		require.Equal(t, FailoverContinue, state.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, service.PlatformAntigravity, 0, real502))
+		require.Equal(t, FailoverExhausted, state.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 2, service.PlatformAntigravity, 0, localSkip))
+		require.Same(t, real502, state.LastFailoverErr)
+		require.True(t, state.LastFailoverErr.BudgetExhausted)
+		require.False(t, localSkip.BudgetExhausted)
+	})
+}
+
+func TestReviewFixes_LocalCapabilitySkipsDoNotClobberEarlierUpstreamError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("previous_response_id oauth skip after API-key upstream 429 returns 429", func(t *testing.T) {
+		upstream := &scriptedRetryExhaustUpstream{
+			handler: func(_ int, _ *http.Request, accountID int64) (*http.Response, error) {
+				require.Equal(t, int64(201), accountID)
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"8"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"api-key-upstream-429"}}`)),
+				}, nil
+			},
+		}
+		oauthAcc := service.Account{
+			ID: 202, Name: "oauth-acc", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+			Status: service.StatusActive, Schedulable: true, Concurrency: 2, Priority: 2,
+			Credentials: map[string]any{"access_token": "test-oauth-token", "chatgpt_account_id": "acct_202"},
+		}
+		router, _, h := newOpenAIRetryExhaustTestRouterWithHandler(t, []service.Account{
+			makeOpenAIAPIKeyTestAccount(201, "api-key-1", 1),
+			oauthAcc,
+		}, upstream, 3)
+		require.NoError(t, h.gatewayService.BindOpenAIHTTPResponseOwner(context.Background(), 7001, "resp_prev_123", 7003, 7002))
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"gpt-5","previous_response_id":"resp_prev_123","input":"continue","stream":false}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.Equal(t, "8", rec.Header().Get("Retry-After"))
+		require.Contains(t, rec.Body.String(), "api-key-upstream-429")
+	})
+
+	t.Run("responses tools unsupported local skip after Responses upstream 429 returns 429", func(t *testing.T) {
+		upstream := &scriptedRetryExhaustUpstream{
+			handler: func(_ int, _ *http.Request, accountID int64) (*http.Response, error) {
+				require.Equal(t, int64(301), accountID)
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"responses-acc-429"}}`)),
+				}, nil
+			},
+		}
+		responsesAcc := makeOpenAIAPIKeyTestAccount(301, "sol-responses", 1)
+		responsesAcc.Credentials["model_mapping"] = map[string]any{"public-alias": "gpt-6.1-sol"}
+		responsesAcc.Extra = map[string]any{openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceResponses)}
+
+		ccOnlyAcc := makeOpenAIAPIKeyTestAccount(302, "sol-cc-only", 2)
+		ccOnlyAcc.Credentials["model_mapping"] = map[string]any{"public-alias": "gpt-6.1-sol"}
+		ccOnlyAcc.Extra = map[string]any{openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceChatCompletions)}
+
+		router, _ := newOpenAIRetryExhaustTestRouter(t, []service.Account{responsesAcc, ccOnlyAcc}, upstream, 3)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"public-alias","input":"hi","stream":false,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "responses-acc-429")
+		require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
+	})
+}
+
+func TestReviewFixes_FailoverExhaustedParityCredentialMaskingAndRedaction(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("gateway and gemini handlers mask Antigravity and TypeSafe credential failures safely", func(t *testing.T) {
+		agCredErr := &service.UpstreamFailoverError{
+			StatusCode:        http.StatusUnauthorized,
+			Stage:             service.GatewayFailureStageAccountAuth,
+			Scope:             service.GatewayFailureScopeAccount,
+			Reason:            service.AntigravityCredentialRejectedReason,
+			NextAccountAction: service.NextAccountRetry,
+			ClientStatusCode:  http.StatusBadGateway,
+			ClientMessage:     service.AntigravityCredentialRejectedClientMessage,
+			ResponseBody:      []byte(`{"error":{"message":"Invalid bearer token refresh_token=must-not-leak"}}`),
+		}
+		for _, tc := range []struct {
+			name string
+			run  func(*gin.Context)
+		}{
+			{
+				name: "gateway_messages",
+				run: func(c *gin.Context) {
+					(&GatewayHandler{}).handleFailoverExhausted(c, agCredErr, service.PlatformAntigravity, false)
+				},
+			},
+			{
+				name: "gemini_v1beta",
+				run: func(c *gin.Context) {
+					(&GatewayHandler{}).handleGeminiFailoverExhausted(c, agCredErr)
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				tc.run(c)
+				require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), service.AntigravityCredentialRejectedClientMessage)
+				require.NotContains(t, strings.ToLower(rec.Body.String()), "bearer")
+				require.NotContains(t, rec.Body.String(), "must-not-leak")
+			})
+		}
+
+		tsCredErr := &service.UpstreamFailoverError{
+			StatusCode:        http.StatusUnauthorized,
+			Stage:             service.GatewayFailureStageAccountAuth,
+			Scope:             service.GatewayFailureScopeAccount,
+			Reason:            service.TypeSafeCredentialRejectedReason,
+			NextAccountAction: service.NextAccountRetry,
+			ResponseBody:      []byte(`{"error":{"message":"provider secret invalid-token-must-not-leak"}}`),
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		(&GatewayHandler{}).handleFailoverExhausted(c, tsCredErr, service.PlatformTypeSafe, false)
+		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "Upstream request failed")
+		require.NotContains(t, rec.Body.String(), "invalid-token-must-not-leak")
+	})
+
+	t.Run("cooling plus capacity-shed preserves Retry-After 30 and upstream 429 across all handlers", func(t *testing.T) {
+		bothErr := &service.UpstreamFailoverError{
+			StatusCode:             http.StatusTooManyRequests,
+			ResponseBody:           []byte(`{"error":{"code":"server_is_overloaded","message":"当前分组内支持该模型的货源均在冷却中。Our servers are currently overloaded. Please try again later."}}`),
+			RetryableOnSameAccount: true,
+			RequestScopedTransient: true,
+			ClientStatusCode:       http.StatusTooManyRequests,
+			ClientMessage:          "当前分组内支持该模型的货源均在冷却中。Our servers are currently overloaded. Please try again later.",
+		}
+		for _, tc := range []struct {
+			name string
+			run  func(*gin.Context)
+		}{
+			{"openai_responses", func(c *gin.Context) { (&OpenAIGatewayHandler{}).handleFailoverExhausted(c, bothErr, false) }},
+			{"openai_anthropic", func(c *gin.Context) { (&OpenAIGatewayHandler{}).handleAnthropicFailoverExhausted(c, bothErr, false) }},
+			{"gateway_messages", func(c *gin.Context) {
+				(&GatewayHandler{}).handleFailoverExhausted(c, bothErr, service.PlatformAnthropic, false)
+			}},
+			{"gateway_cc", func(c *gin.Context) { (&GatewayHandler{}).handleCCFailoverExhausted(c, bothErr, false) }},
+			{"gateway_responses", func(c *gin.Context) { (&GatewayHandler{}).handleResponsesFailoverExhausted(c, bothErr, false) }},
+			{"gemini_v1beta", func(c *gin.Context) { (&GatewayHandler{}).handleGeminiFailoverExhausted(c, bothErr) }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				tc.run(c)
+				require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+				require.Equal(t, "30", rec.Header().Get("Retry-After"))
+			})
+		}
+	})
+
+	t.Run("compat CC, Responses, and WS close error writers honor group RedactUpstreamErrors", func(t *testing.T) {
+		msgWithTrace := "upstream busy (request id: Synthetic999)"
+
+		recCC := httptest.NewRecorder()
+		cCC, _ := gin.CreateTestContext(recCC)
+		cCC.Set("api_key", &service.APIKey{Group: &service.Group{ID: 1, RedactUpstreamErrors: true}})
+		(&GatewayHandler{}).chatCompletionsErrorResponse(cCC, http.StatusTooManyRequests, "rate_limit_error", msgWithTrace)
+		require.NotContains(t, recCC.Body.String(), "Synthetic999")
+
+		recResp := httptest.NewRecorder()
+		cResp, _ := gin.CreateTestContext(recResp)
+		cResp.Set("api_key", &service.APIKey{Group: &service.Group{ID: 1, RedactUpstreamErrors: true}})
+		(&GatewayHandler{}).responsesErrorResponse(cResp, http.StatusTooManyRequests, "rate_limit_error", msgWithTrace)
+		require.NotContains(t, recResp.Body.String(), "Synthetic999")
+
+		wsConn := &captureWSCloseConn{}
+		recWS := httptest.NewRecorder()
+		cWS, _ := gin.CreateTestContext(recWS)
+		cWS.Set("api_key", &service.APIKey{Group: &service.Group{ID: 1, RedactUpstreamErrors: true}})
+		closeOpenAIWSFailoverExhausted(cWS, wsConn, &service.UpstreamFailoverError{
+			StatusCode:             http.StatusTooManyRequests,
+			ResponseBody:           []byte(`{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded (request id: Synthetic999)"}}`),
+			RequestScopedTransient: true,
+			ClientStatusCode:       http.StatusTooManyRequests,
+			ClientMessage:          "Our servers are currently overloaded (request id: Synthetic999)",
+		})
+		require.True(t, wsConn.closed)
+		require.NotContains(t, wsConn.closeReason, "Synthetic999")
+	})
+
+	t.Run("Live writeLiveCreateError returns last upstream status and masks 401 to 502", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			err        *service.UpstreamFailoverError
+			wantStatus int
+			wantBody   string
+			wantRetry  string
+		}{
+			{
+				name: "upstream_429_preserved",
+				err: &service.UpstreamFailoverError{
+					StatusCode:      http.StatusTooManyRequests,
+					ResponseHeaders: http.Header{"Retry-After": []string{"15"}},
+					ResponseBody:    []byte(`{"error":{"type":"rate_limit_error","message":"live-rate-limited"}}`),
+				},
+				wantStatus: http.StatusTooManyRequests,
+				wantBody:   "live-rate-limited",
+				wantRetry:  "15",
+			},
+			{
+				name: "upstream_500_preserved",
+				err: &service.UpstreamFailoverError{
+					StatusCode:   http.StatusInternalServerError,
+					ResponseBody: []byte(`{"error":{"type":"server_error","message":"live-upstream-500"}}`),
+				},
+				wantStatus: http.StatusInternalServerError,
+				wantBody:   "live-upstream-500",
+			},
+			{
+				name: "upstream_401_masked_to_502",
+				err: &service.UpstreamFailoverError{
+					StatusCode:   http.StatusUnauthorized,
+					ResponseBody: []byte(`{"error":{"type":"authentication_error","message":"Upstream request failed"}}`),
+				},
+				wantStatus: http.StatusBadGateway,
+				wantBody:   "Upstream request failed",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				(&OpenAIGatewayHandler{}).writeLiveCreateError(c, tc.err)
+				require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), tc.wantBody)
+				if tc.wantRetry != "" {
+					require.Equal(t, tc.wantRetry, rec.Header().Get("Retry-After"))
+				}
+			})
+		}
+	})
+}
+
+func TestReviewFixes_WebSearchAndSystemOneEndToEndRetryExhaustion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("WebSearch trailing local token failure does not clobber earlier upstream 429", func(t *testing.T) {
+		groupID := int64(8201)
+		group := &service.Group{
+			ID:       groupID,
+			Platform: service.PlatformGrok,
+			Status:   service.StatusActive,
+			Hydrated: true,
+		}
+		upstream := &scriptedRetryExhaustUpstream{
+			handler: func(_ int, _ *http.Request, accountID int64) (*http.Response, error) {
+				require.Equal(t, int64(8211), accountID)
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"9"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"grok-first-429"}}`)),
+				}, nil
+			},
+		}
+		accounts := []service.Account{
+			{
+				ID: 8211, Name: "grok-1", Platform: service.PlatformGrok, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: 1,
+				Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://api.x.test"},
+			},
+			{
+				ID: 8212, Name: "grok-missing-token", Platform: service.PlatformGrok, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: 2,
+				Credentials: map[string]any{"base_url": "https://api.x.test"}, // triggers local grok_search_token failure
+			},
+		}
+		repo := &multiPlatformRetryExhaustRepo{
+			grokCredentialHandlerRepo: &grokCredentialHandlerRepo{accounts: accounts, missingOnGet: map[int64]bool{}},
+		}
+		cfg := &config.Config{RunMode: config.RunModeSimple}
+		billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+		t.Cleanup(billingCache.Stop)
+		gwSvc := service.NewGatewayService(
+			repo, &fakeGroupRepo{group: group}, nil, nil, nil, nil, nil, testutil.StubGatewayCache{}, cfg,
+			nil, nil, service.NewBillingService(cfg, nil), nil, billingCache, nil, upstream,
+			&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		)
+		concCache := &concurrencyCacheMock{
+			acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
+			acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+		}
+		h := &GatewayHandler{
+			gatewayService:      gwSvc,
+			billingCacheService: billingCache,
+			concurrencyHelper:   NewConcurrencyHelper(service.NewConcurrencyService(concCache), SSEPingFormatClaude, 0),
+			maxAccountSwitches:  3,
+			cfg:                 cfg,
+		}
+		apiKey := &service.APIKey{
+			ID: 8202, UserID: 8203, GroupID: &groupID, Status: service.StatusActive, Group: group,
+			User: &service.User{ID: 8203, Status: service.StatusActive, Concurrency: 10, Balance: 100},
+		}
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, group))
+			c.Set(string(middleware.ContextKeyAPIKey), apiKey)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.UserID, Concurrency: 10})
+			c.Next()
+		})
+		router.POST("/v1/web_search", h.WebSearch)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/web_search", bytes.NewBufferString(`{"query":"golang"}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.Equal(t, "9", rec.Header().Get("Retry-After"))
+		require.Contains(t, rec.Body.String(), "grok-first-429")
+	})
+
+	t.Run("SystemOne upstream 429 then second account slot error returns 429 not 503", func(t *testing.T) {
+		groupID := int64(8301)
+		group := &service.Group{
+			ID:       groupID,
+			Platform: service.PlatformTypeSafe,
+			Status:   service.StatusActive,
+			Hydrated: true,
+		}
+		upstream := &scriptedRetryExhaustUpstream{
+			handler: func(_ int, _ *http.Request, accountID int64) (*http.Response, error) {
+				require.Equal(t, int64(8311), accountID)
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"6"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"systemone-429-detail"}}`)),
+				}, nil
+			},
+		}
+		accounts := []service.Account{
+			{
+				ID: 8311, Name: "ts-1", Platform: service.PlatformTypeSafe, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true, Concurrency: 2, Priority: 1,
+				Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://api.typesafe.test"},
+			},
+			{
+				ID: 8312, Name: "ts-2", Platform: service.PlatformTypeSafe, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true, Concurrency: 2, Priority: 2,
+				Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://api.typesafe.test"},
+			},
+		}
+		repo := &multiPlatformRetryExhaustRepo{
+			grokCredentialHandlerRepo: &grokCredentialHandlerRepo{accounts: accounts, missingOnGet: map[int64]bool{}},
+		}
+		cfg := &config.Config{RunMode: config.RunModeSimple, Gateway: config.GatewayConfig{MaxBodySize: 1 << 20, MaxAccountSwitches: 3}}
+		billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+		t.Cleanup(billingCache.Stop)
+		concCache := &concurrencyCacheMock{
+			acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+			acquireAccountSlotFn: func(_ context.Context, accountID int64, _ int, _ string) (bool, error) {
+				if accountID == 8312 {
+					return false, errors.New("redis slot error on second typesafe account")
+				}
+				return true, nil
+			},
+		}
+		concSvc := service.NewConcurrencyService(concCache)
+		gwSvc := service.NewGatewayService(
+			repo, &fakeGroupRepo{group: group}, nil, nil, nil, nil, nil, testutil.StubGatewayCache{}, cfg,
+			nil, concSvc, service.NewBillingService(cfg, nil), nil, billingCache, nil, upstream,
+			&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		)
+		h := &GatewayHandler{
+			gatewayService:      gwSvc,
+			billingCacheService: billingCache,
+			concurrencyHelper:   NewConcurrencyHelper(concSvc, SSEPingFormatClaude, 0),
+			maxAccountSwitches:  3,
+			cfg:                 cfg,
+		}
+		apiKey := &service.APIKey{
+			ID: 8302, UserID: 8303, GroupID: &groupID, Status: service.StatusActive, Group: group,
+			User: &service.User{ID: 8303, Status: service.StatusActive, Concurrency: 10, Balance: 100},
+		}
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, group))
+			c.Set(string(middleware.ContextKeyAPIKey), apiKey)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.UserID, Concurrency: 10})
+			c.Next()
+		})
+		router.POST("/v1/systemone", h.SystemOne)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/systemone", bytes.NewBufferString(validSystemOneHandlerBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.Equal(t, "6", rec.Header().Get("Retry-After"))
+		require.Contains(t, rec.Body.String(), "systemone-429-detail")
+	})
+}
+
+func TestReviewFixes_BudgetExhaustedPreservesEarlierUpstreamErrorOverLocalSkip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ConfigureRetryGuard(&config.Config{
+		Gateway: config.GatewayConfig{
+			RetryGuard: config.GatewayRetryGuardConfig{MaxAttempts: 1},
+		},
+	})
+	t.Cleanup(func() { ConfigureRetryGuard(nil) })
+
+	for _, ep := range []struct {
+		name string
+		path string
+		body string
+	}{
+		{
+			name: "responses",
+			path: "/v1/responses",
+			body: `{"model":"public-alias","input":"hi","stream":false,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`,
+		},
+		{
+			name: "messages",
+			path: "/v1/messages",
+			body: `{"model":"public-alias","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`,
+		},
+		{
+			name: "chat_completions",
+			path: "/v1/chat/completions",
+			body: `{"model":"public-alias","messages":[{"role":"user","content":"hi"}],"stream":false,"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`,
+		},
+	} {
+		t.Run(ep.name, func(t *testing.T) {
+			upstream := &scriptedRetryExhaustUpstream{
+				handler: func(_ int, _ *http.Request, accountID int64) (*http.Response, error) {
+					require.Equal(t, int64(401), accountID)
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"11"}},
+						Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"budget-first-429"}}`)),
+					}, nil
+				},
+			}
+			responsesAcc := makeOpenAIAPIKeyTestAccount(401, "sol-resp", 1)
+			responsesAcc.Credentials["model_mapping"] = map[string]any{"public-alias": "gpt-6.1-sol"}
+			responsesAcc.Extra = map[string]any{openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceResponses)}
+
+			ccOnlyAcc := makeOpenAIAPIKeyTestAccount(402, "sol-cc", 2)
+			ccOnlyAcc.Credentials["model_mapping"] = map[string]any{"public-alias": "gpt-6.1-sol"}
+			ccOnlyAcc.Extra = map[string]any{openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceChatCompletions)}
+
+			router, _ := newOpenAIRetryExhaustTestRouter(t, []service.Account{responsesAcc, ccOnlyAcc}, upstream, 3)
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, ep.path, bytes.NewBufferString(ep.body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+			require.Equal(t, "11", rec.Header().Get("Retry-After"))
+			require.Contains(t, rec.Body.String(), "budget-first-429")
+			require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
 		})
 	}
 }

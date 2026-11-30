@@ -316,7 +316,7 @@ func recordLastFailoverErr(current **service.UpstreamFailoverError, next *servic
 	if current == nil || next == nil {
 		return
 	}
-	if *current != nil && (*current).StatusCode >= http.StatusBadRequest &&
+	if *current != nil && !(*current).LocalSkipWithoutUpstream && (*current).StatusCode >= http.StatusBadRequest &&
 		(next.LocalSkipWithoutUpstream || (next.StatusCode == 0 && next.IsCredentialFailure())) {
 		return
 	}
@@ -355,7 +355,7 @@ func (s *FailoverState) HandleFailoverError(
 			zap.Duration("elapsed", s.budget.elapsed(s.budget.now())),
 			zap.Duration("max_elapsed", s.budget.settings.maxElapsed),
 		)
-		markFailoverBudgetExhausted(failoverErr)
+		markFailoverBudgetExhausted(s.LastFailoverErr)
 		return FailoverExhausted
 	}
 

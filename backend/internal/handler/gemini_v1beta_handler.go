@@ -1015,8 +1015,26 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 	if service.IsUpstreamCapacityCoolingBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
 		c.Header("Retry-After", "30")
+		if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+			status, _, message := capacityShedClientResponse(c, failoverErr, "overloaded_error")
+			googleError(c, status, message)
+			return
+		}
 		status, _, message := wrapUpstreamClientError(c, statusCode, responseBody)
 		status, _, message = exhaustedFailoverResponse(status, "", message)
+		googleError(c, status, message)
+		return
+	}
+	if failoverErr.IsCredentialFailure() {
+		if statusCode > 0 {
+			service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
+		}
+		status, message := credentialFailoverClientResponse(failoverErr)
+		googleError(c, status, message)
+		return
+	}
+	if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+		status, _, message := capacityShedClientResponse(c, failoverErr, "api_error")
 		googleError(c, status, message)
 		return
 	}

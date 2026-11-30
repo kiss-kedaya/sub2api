@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -313,6 +315,191 @@ func TestGatewayService_HandleRetryExhaustedError_ReturnsLastUpstreamError(t *te
 			if tt.wantNotContain != "" {
 				require.NotContains(t, payload.Error.Message, tt.wantNotContain)
 			}
+		})
+	}
+}
+
+func TestReviewFixes_ServiceRetryExhaustionEdgeCases(t *testing.T) {
+	t.Run("handleModelRateLimit preserves upstream Retry-After headers on SwitchError", func(t *testing.T) {
+		svc := &AntigravityGatewayService{}
+		account := &Account{ID: 91, Platform: PlatformAntigravity, Type: AccountTypeOAuth}
+		body := []byte(`{
+			"error": {
+				"code": 429,
+				"message": "quota exhausted",
+				"status": "RESOURCE_EXHAUSTED",
+				"details": [
+					{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "metadata": {"model": "gemini-3-flash"}, "reason": "RATE_LIMIT_EXCEEDED"},
+					{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "30s"}
+				]
+			}
+		}`)
+		res := svc.handleUpstreamError(
+			context.Background(), "[test]", account,
+			http.StatusTooManyRequests, http.Header{"Retry-After": []string{"30"}}, body,
+			"gemini-3-flash", 1, "sess", true,
+		)
+		require.NotNil(t, res)
+		require.NotNil(t, res.SwitchError)
+		require.Equal(t, http.StatusTooManyRequests, res.SwitchError.StatusCode)
+		require.Equal(t, "30", res.SwitchError.ResponseHeaders.Get("Retry-After"))
+		failoverErr := res.SwitchError.toUpstreamFailoverError()
+		require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+		require.Equal(t, "30", failoverErr.ResponseHeaders.Get("Retry-After"))
+	})
+
+	t.Run("newOpenAIWSCapacityShedFailoverError preserves explicit status from WS payload", func(t *testing.T) {
+		svc := &OpenAIGatewayService{}
+		acc := &Account{ID: 92, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		body429 := []byte(`{"type":"error","status":429,"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}`)
+		err429 := svc.newOpenAIWSCapacityShedFailoverError(acc, nil, body429, "Our servers are currently overloaded. Please try again later.")
+		require.Equal(t, http.StatusTooManyRequests, err429.StatusCode)
+		require.Equal(t, http.StatusTooManyRequests, err429.ClientStatusCode)
+
+		bodyNoStatus := []byte(`{"type":"error","error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}`)
+		err503 := svc.newOpenAIWSCapacityShedFailoverError(acc, nil, bodyNoStatus, "Our servers are currently overloaded. Please try again later.")
+		require.Equal(t, http.StatusServiceUnavailable, err503.StatusCode)
+		require.Equal(t, http.StatusServiceUnavailable, err503.ClientStatusCode)
+	})
+
+	t.Run("newOpenAIResponsesToolsUnsupportedFailoverError sets LocalSkipWithoutUpstream", func(t *testing.T) {
+		err := newOpenAIResponsesToolsUnsupportedFailoverError("gpt-6.1-sol")
+		require.True(t, err.LocalSkipWithoutUpstream)
+		require.Equal(t, OpenAIResponsesToolsUnsupportedReason, err.Reason)
+	})
+}
+
+type liveMultiAccountRepo struct {
+	AccountRepository
+	accounts []Account
+}
+
+func (r liveMultiAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	for _, acc := range r.accounts {
+		if acc.ID == id {
+			c := acc
+			return &c, nil
+		}
+	}
+	return nil, errors.New("account not found")
+}
+
+func (r liveMultiAccountRepo) ListSchedulableByGroupID(_ context.Context, _ int64) ([]Account, error) {
+	return append([]Account(nil), r.accounts...), nil
+}
+
+func (r liveMultiAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, platform string) ([]Account, error) {
+	out := make([]Account, 0, len(r.accounts))
+	for _, acc := range r.accounts {
+		if acc.Platform == platform {
+			out = append(out, acc)
+		}
+	}
+	return out, nil
+}
+
+func (r liveMultiAccountRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]Account, error) {
+	return r.ListSchedulableByGroupIDAndPlatform(context.Background(), 0, platform)
+}
+
+func (r liveMultiAccountRepo) ListSchedulableUngroupedByPlatform(context.Context, string) ([]Account, error) {
+	return nil, nil
+}
+
+type liveTransferFailingCache struct {
+	liveCreateTestConcurrencyCache
+	migrateErr error
+}
+
+func (c *liveTransferFailingCache) AcquireLiveLeaseTransferring(context.Context, LiveLeaseTransferRequest) (bool, error) {
+	return true, nil
+}
+
+func (c *liveTransferFailingCache) AbortLiveLeaseTransfer(context.Context, LiveLeaseTransferRequest) error {
+	return nil
+}
+
+func (c *liveTransferFailingCache) MigrateLiveLeaseAccount(context.Context, LiveLeaseTransferRequest) (bool, error) {
+	return false, c.migrateErr
+}
+
+func (c *liveTransferFailingCache) ReleaseLiveLeaseAccount(context.Context, int64, string) error {
+	return nil
+}
+
+type liveScriptedUpstream struct {
+	do func(*http.Request, int64) (*http.Response, error)
+}
+
+func (u *liveScriptedUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	return u.do(req, accountID)
+}
+
+func (u *liveScriptedUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func TestCreateLiveCall_PreservesLastUpstreamErrorAcrossMigrationAndSlotFailures(t *testing.T) {
+	group := &Group{
+		ID: 44, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+		SubscriptionType: SubscriptionTypeStandard, AllowLive: true,
+	}
+	key := liveTestAPIKey(group)
+	accounts := []Account{
+		{
+			ID: 71, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+			Schedulable: true, Concurrency: 2, Priority: 1, GroupIDs: []int64{group.ID},
+			Credentials: map[string]any{"access_token": "test-access-token-1", "chatgpt_account_id": "acct_71"},
+		},
+		{
+			ID: 72, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+			Schedulable: true, Concurrency: 2, Priority: 2, GroupIDs: []int64{group.ID},
+			Credentials: map[string]any{"access_token": "test-access-token-2", "chatgpt_account_id": "acct_72"},
+		},
+	}
+
+	for _, tc := range []struct {
+		name       string
+		migrateErr error
+	}{
+		{name: "migration_concurrency_full", migrateErr: ErrLiveConcurrencyFull},
+		{name: "migration_redis_unavailable", migrateErr: errors.New("redis down")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := &liveCreateTestCache{closeOnSave: true}
+			concCache := &liveTransferFailingCache{migrateErr: tc.migrateErr}
+			upstream := &liveScriptedUpstream{
+				do: func(_ *http.Request, accountID int64) (*http.Response, error) {
+					require.Equal(t, int64(71), accountID)
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"14"}},
+						Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"type":"rate_limit_error","message":"live-first-account-429"}}`)),
+					}, nil
+				},
+			}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
+			cfg.Gateway.Scheduling.LoadBatchEnabled = false
+			svc := &OpenAIGatewayService{
+				cfg: cfg, accountRepo: liveMultiAccountRepo{accounts: accounts},
+				cache: cache, concurrencyService: NewConcurrencyService(concCache), httpUpstream: upstream,
+				liveAttestation: liveAttestationStub{header: "attestation"}, liveAttestationCipher: liveTestCipher{},
+			}
+
+			created, err := svc.CreateLiveCall(context.Background(), &LiveCallRequest{
+				SDP: "v=0\r\n", Session: json.RawMessage(`{"model":"gpt-live-test"}`),
+			}, LiveCallIdentity{
+				APIKey: key, APIKeyID: key.ID, UserID: key.UserID,
+				GroupID: key.GroupID, RouteGroupIDs: key.RouteGroupIDs,
+			}, 2)
+
+			require.Nil(t, created)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+			require.Equal(t, "14", failoverErr.ResponseHeaders.Get("Retry-After"))
+			require.Contains(t, string(failoverErr.ResponseBody), "live-first-account-429")
 		})
 	}
 }

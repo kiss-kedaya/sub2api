@@ -762,16 +762,18 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
 					}
-					h.handleFailoverExhausted(c, failoverErr, false)
+					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
 					logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-					markFailoverBudgetExhausted(failoverErr)
+					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					markFailoverBudgetExhausted(lastFailoverErr)
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
 					}
-					h.handleFailoverExhausted(c, failoverErr, false)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				if failoverErr.RetryableOnSameAccount {

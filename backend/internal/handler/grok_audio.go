@@ -163,6 +163,9 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			apiKey = routedKey
 		}
 		if selectErr != nil || candidate == nil || candidate.Account == nil {
+			if failoverClientGone(c) {
+				return
+			}
 			break
 		}
 		candidateSeen = true
@@ -482,6 +485,9 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			apiKey = routedKey
 		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
+			if failoverClientGone(c) {
+				return
+			}
 			if last != nil {
 				h.handleFailoverExhausted(c, last, false)
 			} else if accountSlotBusySeen {
@@ -523,6 +529,10 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 	}
 	if last != nil {
 		h.handleFailoverExhausted(c, last, false)
+	} else if accountSlotBusySeen {
+		h.handleOpenAIAccountSlotBusyExhausted(c, false, reqLog)
+	} else {
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 	}
 }
 
