@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-var accountTodayStatsBatchCache = newNamedSnapshotCache("account-today-stats-batch", 30*time.Second)
+var accountTodayStatsLoadSlots = make(chan struct{}, 8)
+var accountTodayStatsBatchCache = newNamedSnapshotCacheWithLoadSlots("account-today-stats-batch", 30*time.Second, accountTodayStatsLoadSlots)
 
 func buildAccountTodayStatsBatchCacheKey(accountIDs []int64) string {
 	if len(accountIDs) == 0 {

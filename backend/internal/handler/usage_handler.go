@@ -581,6 +581,10 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if h.usageService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Usage service not available")
+		return
+	}
 
 	granularity := strings.TrimSpace(c.DefaultQuery("granularity", "day"))
 	if granularity != "hour" {

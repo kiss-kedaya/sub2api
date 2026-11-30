@@ -74,6 +74,7 @@ type snapshotCache struct {
 	sweepEvery  time.Duration
 	lastSweepAt time.Time
 	namespace   string
+	loadSlots   chan struct{}
 }
 
 type snapshotCacheLoadResult struct {
@@ -86,6 +87,10 @@ func newSnapshotCache(ttl time.Duration) *snapshotCache {
 }
 
 func newNamedSnapshotCache(namespace string, ttl time.Duration) *snapshotCache {
+	return newNamedSnapshotCacheWithLoadSlots(namespace, ttl, reportCacheLoadSlots)
+}
+
+func newNamedSnapshotCacheWithLoadSlots(namespace string, ttl time.Duration, loadSlots chan struct{}) *snapshotCache {
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
@@ -98,6 +103,7 @@ func newNamedSnapshotCache(namespace string, ttl time.Duration) *snapshotCache {
 		sweepEvery:  reportCacheSweepEvery,
 		lastSweepAt: time.Now(),
 		namespace:   namespace,
+		loadSlots:   loadSlots,
 	}
 }
 
@@ -317,11 +323,15 @@ func (c *snapshotCache) GetOrLoadContext(ctx context.Context, key string, load f
 		if lockKey != "" && lockToken != "" {
 			defer c.sharedUnlock(lockKey, lockToken)
 		}
+		slots := c.loadSlots
+		if slots == nil {
+			slots = reportCacheLoadSlots
+		}
 		slotCtx, cancel := context.WithTimeout(context.Background(), reportCacheLoadTimeout)
 		defer cancel()
 		select {
-		case reportCacheLoadSlots <- struct{}{}:
-			defer func() { <-reportCacheLoadSlots }()
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
 		case <-slotCtx.Done():
 			return nil, slotCtx.Err()
 		}

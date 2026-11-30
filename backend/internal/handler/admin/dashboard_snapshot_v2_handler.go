@@ -75,6 +75,10 @@ type dashboardSnapshotV2CacheKey struct {
 }
 
 func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
+	if h == nil || h.dashboardService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Dashboard service not available")
+		return
+	}
 	startTime, endTime := parseTimeRange(c)
 	granularity := strings.TrimSpace(c.DefaultQuery("granularity", "day"))
 	if granularity != "hour" {
@@ -169,6 +173,9 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	includeStats, includeTrend, includeModels, includeGroups, includeUsersTrend bool,
 	usersTrendLimit int,
 ) (*dashboardSnapshotV2Response, error) {
+	if h == nil || h.dashboardService == nil {
+		return nil, errors.New("dashboard service not available")
+	}
 	resp := &dashboardSnapshotV2Response{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		StartDate:   startTime.Format("2006-01-02"),

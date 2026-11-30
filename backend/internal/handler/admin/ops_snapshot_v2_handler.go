@@ -13,7 +13,8 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-var opsDashboardSnapshotV2Cache = newNamedSnapshotCache("ops-dashboard-snapshot-v2", 30*time.Second)
+var opsDashboardSnapshotV2LoadSlots = make(chan struct{}, 4)
+var opsDashboardSnapshotV2Cache = newNamedSnapshotCacheWithLoadSlots("ops-dashboard-snapshot-v2", 30*time.Second, opsDashboardSnapshotV2LoadSlots)
 
 type opsDashboardSnapshotV2Response struct {
 	GeneratedAt string `json:"generated_at"`

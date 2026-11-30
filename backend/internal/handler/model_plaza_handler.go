@@ -151,6 +151,10 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		response.Unauthorized(c, "Authentication required")
 		return
 	}
+	if h.plazaService == nil {
+		response.NotFound(c, "Model plaza is not enabled")
+		return
+	}
 
 	var (
 		groups               []service.PlazaGroup
@@ -168,7 +172,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		groups = res
 		return nil
 	})
-	if authed {
+	if authed && h.apiKeyService != nil {
 		g.Go(func() error {
 			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。
 			allowed, restrict, loadErr := h.apiKeyService.GetUserGroupVisibility(gctx, subject.UserID)

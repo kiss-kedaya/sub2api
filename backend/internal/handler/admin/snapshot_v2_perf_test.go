@@ -90,7 +90,44 @@ func TestDashboardHandler_BuildSnapshotV2_RunsSectionsConcurrently(t *testing.T)
 func TestBuildAccountTodayStatsBatchCacheKey_CanonicalOrder(t *testing.T) {
 	input := []int64{42, 7, 19}
 	keyA := buildAccountTodayStatsBatchCacheKey(input)
-	keyB := buildAccountTodayStatsBatchCacheKey([]int64{7, 19, 42})
+	keyB := buildAccountTodayStatsBatchCacheKey([]int64{7, 19, 42, 7})
 	require.Equal(t, keyB, keyA)
 	require.Equal(t, []int64{42, 7, 19}, input, "caller slice must not be mutated")
+}
+
+func TestDashboardHandler_BuildSnapshotV2_NilServiceReturnsErrorWithoutPanic(t *testing.T) {
+	handler := NewDashboardHandler(nil, nil)
+	start := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	_, err := handler.buildSnapshotV2Response(
+		context.Background(), start, start.Add(24*time.Hour), "day",
+		&dashboardSnapshotV2Filters{}, true, true, true, true, true, 12,
+	)
+	require.Error(t, err)
+}
+
+func TestAccountTodayStatsBatchCache_IsolatedFromReportLoadSlots(t *testing.T) {
+	// Saturate the shared heavy report semaphore completely.
+	for range cap(reportCacheLoadSlots) {
+		reportCacheLoadSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(reportCacheLoadSlots) {
+			<-reportCacheLoadSlots
+		}
+	}()
+
+	cache := newNamedSnapshotCacheWithLoadSlots("account-today-stats-isolated-test", 30*time.Second, make(chan struct{}, 4))
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := cache.GetOrLoadContext(context.Background(), "k1", func() (any, error) {
+			return map[string]int{"ok": 1}, nil
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(1 * time.Second):
+		t.Fatal("account today-stats cache blocked on saturated reportCacheLoadSlots")
+	}
 }
