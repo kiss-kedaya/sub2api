@@ -82,7 +82,11 @@ func (h *AuthHandler) emailOAuthStart(c *gin.Context, provider string) {
 	}
 
 	secureCookie := h.isRequestHTTPS(c)
-	emailOAuthSetCookie(c, emailOAuthStateCookieName, encodeCookieValue(state), secureCookie)
+	subsiteTenant, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, provider, secureCookie)
+	if !ok {
+		return
+	}
+	emailOAuthSetCookie(c, emailOAuthStateCookieName, encodeCookieValue(buildBoundOAuthStateCookieValue(provider, state, subsiteTenant, h.oauthBindCookieSecret())), secureCookie)
 	emailOAuthSetCookie(c, emailOAuthRedirectCookie, encodeCookieValue(redirectTo), secureCookie)
 	emailOAuthSetCookie(c, emailOAuthProviderCookie, encodeCookieValue(provider), secureCookie)
 	intent := normalizeOAuthIntent(c.Query("intent"))
@@ -98,9 +102,6 @@ func (h *AuthHandler) emailOAuthStart(c *gin.Context, provider string) {
 		emailOAuthClearCookie(c, emailOAuthBindUserCookie, secureCookie)
 	}
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOriginForProvider(c, provider, secureCookie) {
-		return
-	}
 	if affCode := strings.TrimSpace(firstNonEmpty(c.Query("aff_code"), c.Query("aff"))); affCode != "" {
 		emailOAuthSetCookie(c, emailOAuthAffiliateCookie, encodeCookieValue(affCode), secureCookie)
 	} else {
@@ -147,17 +148,16 @@ func (h *AuthHandler) emailOAuthCallback(c *gin.Context, provider string) {
 		clearOAuthPromoCodeCookie(c, secureCookie)
 		clearOAuthSubsiteOriginCookie(c, secureCookie)
 	}()
-	expectedState, err := readCookieDecoded(c, emailOAuthStateCookieName)
-	if err != nil || expectedState == "" || expectedState != state {
-		redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
-		return
-	}
 	expectedProvider, _ := readCookieDecoded(c, emailOAuthProviderCookie)
 	if !strings.EqualFold(strings.TrimSpace(expectedProvider), provider) {
 		redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth provider", "")
 		return
 	}
-	if _, ok := h.verifySubsiteOAuthCallbackTenant(c, frontendCallback); !ok {
+	expectedStateRaw, err := readCookieDecoded(c, emailOAuthStateCookieName)
+	if err != nil || !h.verifyAndBindOAuthCallbackState(c, provider, expectedStateRaw, state, frontendCallback, "invalid_state", "invalid oauth state") {
+		if err != nil {
+			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
+		}
 		return
 	}
 	redirectTo, _ := readCookieDecoded(c, emailOAuthRedirectCookie)
@@ -723,6 +723,9 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.tryResumeCommittedSubsiteHandoff(c, session, provider, clearCookies) {
+		return
+	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -800,7 +803,16 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		response.ErrorFrom(c, err)
 		return
 	}
-	if err := consumePendingOAuthBrowserSessionTx(c.Request.Context(), tx, session); err != nil {
+	crossOriginHandoff := h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session)
+	if crossOriginHandoff {
+		if err := markPendingOAuthSubsiteHandoffReadyTx(txCtx, tx, session, user.ID, strings.TrimSpace(session.ProviderType)); err != nil {
+			_ = tx.Rollback()
+			_ = h.authService.RollbackOAuthEmailAccountCreation(c.Request.Context(), user.ID, strings.TrimSpace(req.InvitationCode))
+			clearCookies()
+			response.ErrorFrom(c, err)
+			return
+		}
+	} else if err := consumePendingOAuthBrowserSessionTx(c.Request.Context(), tx, session); err != nil {
 		_ = tx.Rollback()
 		_ = h.authService.RollbackOAuthEmailAccountCreation(c.Request.Context(), user.ID, strings.TrimSpace(req.InvitationCode))
 		clearCookies()
@@ -813,6 +825,13 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		return
 	}
 	h.authService.ApplyOAuthSignupPromoCode(c.Request.Context(), user.ID, pendingOAuthPromoCode(session))
+	if crossOriginHandoff {
+		if h.finishSubsiteHandoffAndConsume(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair, clearCookies) {
+			markAuthAuditSuccess(c, user.ID, user.Email)
+			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		}
+		return
+	}
 	markAuthAuditSuccess(c, user.ID, user.Email)
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 	clearCookies()

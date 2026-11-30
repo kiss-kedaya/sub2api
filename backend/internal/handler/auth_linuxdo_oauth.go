@@ -109,14 +109,15 @@ func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
 	}
 
 	secureCookie := h.isRequestHTTPS(c)
-	setCookie(c, linuxDoOAuthStateCookieName, encodeCookieValue(state), linuxDoOAuthCookieMaxAgeSec, secureCookie)
+	subsiteTenant, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, "linuxdo", secureCookie)
+	if !ok {
+		return
+	}
+	setCookie(c, linuxDoOAuthStateCookieName, encodeCookieValue(buildBoundOAuthStateCookieValue("linuxdo", state, subsiteTenant, h.oauthBindCookieSecret())), linuxDoOAuthCookieMaxAgeSec, secureCookie)
 	setCookie(c, linuxDoOAuthRedirectCookie, encodeCookieValue(redirectTo), linuxDoOAuthCookieMaxAgeSec, secureCookie)
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	setCookie(c, linuxDoOAuthIntentCookieName, encodeCookieValue(intent), linuxDoOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOriginForProvider(c, "linuxdo", secureCookie) {
-		return
-	}
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	clearOAuthPendingSessionCookie(c, secureCookie)
 	if intent == oauthIntentBindCurrentUser {
@@ -193,9 +194,11 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		clearOAuthSubsiteOriginCookie(c, secureCookie)
 	}()
 
-	expectedState, err := readCookieDecoded(c, linuxDoOAuthStateCookieName)
-	if err != nil || expectedState == "" || state != expectedState {
-		redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
+	expectedStateRaw, err := readCookieDecoded(c, linuxDoOAuthStateCookieName)
+	if err != nil || !h.verifyAndBindOAuthCallbackState(c, "linuxdo", expectedStateRaw, state, frontendCallback, "invalid_state", "invalid oauth state") {
+		if err != nil {
+			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
+		}
 		return
 	}
 
@@ -211,9 +214,6 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 	}
 	intent, _ := readCookieDecoded(c, linuxDoOAuthIntentCookieName)
 	intent = normalizeOAuthIntent(intent)
-	if _, ok := h.verifySubsiteOAuthCallbackTenant(c, frontendCallback); !ok {
-		return
-	}
 
 	codeVerifier := ""
 	if cfg.UsePKCE {
@@ -597,6 +597,13 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	clearPendingCookies := func() {
+		clearOAuthPendingSessionCookie(c, secureCookie)
+		clearOAuthPendingBrowserCookie(c, secureCookie)
+	}
+	if h.tryResumeCommittedSubsiteHandoff(c, session, "linuxdo", clearPendingCookies) {
+		return
+	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -664,14 +671,24 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session) {
+		if err := applyPendingOAuthAdoptionForSubsiteHandoff(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID, "linuxdo"); err != nil {
+			respondPendingOAuthBindingApplyError(c, err)
+			return
+		}
+		if h.finishSubsiteHandoffAndConsume(c, session, user, "linuxdo", tokenPair, clearPendingCookies) {
+			markAuthAuditSuccess(c, user.ID, user.Email)
+			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		}
+		return
+	}
 	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
 		respondPendingOAuthBindingApplyError(c, err)
 		return
 	}
 	markAuthAuditSuccess(c, user.ID, user.Email)
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	clearOAuthPendingSessionCookie(c, secureCookie)
-	clearOAuthPendingBrowserCookie(c, secureCookie)
+	clearPendingCookies()
 
 	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, "linuxdo", tokenPair)
 }

@@ -21,6 +21,8 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/authidentity"
+	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
+	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -29,6 +31,11 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 )
+
+func (h *AuthHandler) captureOAuthSubsiteOriginForProvider(c *gin.Context, provider string, secure bool) bool {
+	_, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, provider, secure)
+	return ok
+}
 
 type handlerSecuritySubsiteRepo struct {
 	*stubHandlerSubsiteRepo
@@ -672,9 +679,11 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 }
 
 func TestSubsiteOAuth_HTTPClientsBlockSSRFAndRedirects(t *testing.T) {
-	// 1. Private IP blocked when AllowPrivate=false
+	// 1. Private IP blocked when AllowPrivate=false (use HTTPS target so private-IP dial guard is tested, not HTTP scheme rejection)
 	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(false))
-	privSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var privSrvHit atomic.Bool
+	privSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privSrvHit.Store(true)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer privSrv.Close()
@@ -682,7 +691,13 @@ func TestSubsiteOAuth_HTTPClientsBlockSSRFAndRedirects(t *testing.T) {
 	noRedir := service.NewOAuthNoRedirectOutboundHTTPClient(5 * time.Second)
 	_, err := noRedir.Get(privSrv.URL)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "not allowed")
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.False(t, privSrvHit.Load(), "private-IP guard must reject HTTPS loopback before dialing")
+
+	_, err = service.NewOAuthSameOriginOutboundHTTPClient(5 * time.Second).Get(privSrv.URL)
+	require.Error(t, err)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.False(t, privSrvHit.Load(), "same-origin client must also reject HTTPS loopback before dialing")
 
 	// Non-HTTPS URL on first hop MUST be rejected when AllowPrivate=false (CWE-319).
 	_, err = noRedir.Get("http://oauth.example.com/token")
@@ -757,7 +772,21 @@ func TestSubsiteOAuth_WeChatPayJSAPIIsolatedFromSubsiteWeChatDisable(t *testing.
 	cPay.Request = reqPay.WithContext(service.WithSubsiteTenant(reqPay.Context(), sub1Tenant))
 	authH.WeChatPaymentOAuthStart(cPay)
 	require.Equal(t, http.StatusFound, wPay.Code)
-	require.Contains(t, wPay.Header().Get("Location"), "https://main.example.test/api/v1/auth/oauth/wechat/payment/start")
+	brokerLoc := wPay.Header().Get("Location")
+	require.Contains(t, brokerLoc, "https://main.example.test/api/v1/auth/oauth/wechat/payment/start")
+
+	// Follow the broker redirect with a fresh main-site request context and verify platform MP appid & payment redirect_uri.
+	wBrokerPay := httptest.NewRecorder()
+	cBrokerPay, _ := gin.CreateTestContext(wBrokerPay)
+	cBrokerPay.Request = httptest.NewRequest(http.MethodGet, brokerLoc, nil)
+	authH.WeChatPaymentOAuthStart(cBrokerPay)
+	require.Equal(t, http.StatusFound, wBrokerPay.Code)
+	providerLoc := wBrokerPay.Header().Get("Location")
+	parsedProvider, parseErr := url.Parse(providerLoc)
+	require.NoError(t, parseErr)
+	require.Equal(t, "open.weixin.qq.com", parsedProvider.Hostname())
+	require.Equal(t, "plat-wx-mp-id", parsedProvider.Query().Get("appid"))
+	require.Equal(t, "https://main.example.test/api/v1/auth/oauth/wechat/payment/callback", parsedProvider.Query().Get("redirect_uri"))
 }
 
 func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
@@ -2239,6 +2268,7 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 			},
 			domains: map[string]*service.SubsiteDomain{
 				"moved.example.test": {ID: 1, SubsiteID: 43, Domain: "moved.example.test", Status: service.SubsiteDomainStatusActive},
+				"sub44.example.test": {ID: 2, SubsiteID: 44, Domain: "sub44.example.test", Status: service.SubsiteDomainStatusActive},
 			},
 		},
 	}
@@ -2248,7 +2278,7 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
 	secRepo := newHandlerStubSubsiteSecurityRepo()
 
-	_, smtp44Conns := startHandlerFakeSMTPServer(t)
+	smtp44Port, smtp44Conns := startHandlerFakeSMTPServer(t)
 	service.SetSMTPAllowPrivateTargetsForTest(true)
 	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
 
@@ -2270,6 +2300,17 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 		TurnstileSecretKey: "sub44-secret",
 	}, "198.51.100.1")
 	require.NoError(t, err)
+	_, err = secSvc.UpdateSMTPConfig(ctx, 44, 20, service.SubsiteSMTPUpdateInput{
+		SMTPMode:      service.SubsiteSMTPModeCustom,
+		SMTPHost:      "127.0.0.1",
+		SMTPPort:      smtp44Port,
+		SMTPUsername:  "sub44-user",
+		SMTPFromEmail: "noreply@sub44.example.test",
+		SMTPFromName:  "Sub44",
+		SMTPUseTLS:    false,
+		SMTPPassword:  "sub44-pass",
+	}, "198.51.100.1")
+	require.NoError(t, err)
 	secSvc.InvalidateLocalCache()
 
 	emailSvc := service.NewEmailService(settingRepo, &handlerTestEmailCache{})
@@ -2284,6 +2325,41 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 	authH.settingSvc = settingSvc
 	authH.cfg = cfg
 	authH.SetSubsiteServices(subSvc, nil)
+
+	// 0. Sanity check: a valid pending session belonging to tenant 44 routes through tenant 44's SMTP listener.
+	sub44ValidTenant := &service.SubsiteTenant{
+		ID: 44, OwnerUserID: 20, Status: service.SubsiteStatusActive, Domain: "sub44.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	wValidSetup := httptest.NewRecorder()
+	cValidSetup, _ := gin.CreateTestContext(wValidSetup)
+	reqValidSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback", nil)
+	reqValidSetup.Host = "sub44.example.test"
+	cValidSetup.Request = reqValidSetup.WithContext(service.WithSubsiteTenant(ctx, sub44ValidTenant))
+	require.NoError(t, authH.createOAuthPendingSession(cValidSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:44:https://idp.example.test", ProviderSubject: "sub44-valid"},
+		RedirectTo:        "/dashboard",
+		BrowserSessionKey: "browser-key-sub44-valid",
+		CompletionResponse: map[string]any{
+			"auth_result": "complete_registration_required",
+		},
+	}))
+	validSessCK := findCookie(wValidSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, validSessCK)
+
+	wValidSend := httptest.NewRecorder()
+	cValidSend, _ := gin.CreateTestContext(wValidSend)
+	reqValidSend := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"valid-sub44@example.test","turnstile_token":"tok"}`))
+	reqValidSend.Host = "sub44.example.test"
+	reqValidSend.Header.Set("Content-Type", "application/json")
+	reqValidSend.AddCookie(validSessCK)
+	reqValidSend.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-sub44-valid"))
+	cValidSend.Request = reqValidSend.WithContext(service.WithSubsiteTenant(ctx, sub44ValidTenant))
+	authH.SendPendingOAuthVerifyCode(cValidSend)
+	require.Equal(t, http.StatusOK, wValidSend.Code, wValidSend.Body.String())
+	connsAfterValid := smtp44Conns.Load()
+	require.Greater(t, connsAfterValid, int32(0), "valid tenant 44 email send must increment tenant 44 SMTP connection counter")
 
 	// Session originates on moved.example.test while owned by tenant 43.
 	wSetup := httptest.NewRecorder()
@@ -2324,7 +2400,7 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 	authH.SendPendingOAuthVerifyCode(cSend)
 	require.Equal(t, http.StatusForbidden, wSend.Code, wSend.Body.String())
 	require.Zero(t, turnstileVerifier.calls.Load(), "mismatch MUST reject before VerifyCaptcha")
-	require.Zero(t, smtp44Conns.Load(), "mismatch MUST reject before email delivery")
+	require.Equal(t, connsAfterValid, smtp44Conns.Load(), "mismatch MUST reject before email delivery")
 
 	// 2. SendPendingOAuthVerifyCode on broker host MUST also reject reassigned domain BEFORE VerifyCaptcha & SMTP.
 	wBroker := httptest.NewRecorder()
@@ -2339,7 +2415,7 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 	authH.SendPendingOAuthVerifyCode(cBroker)
 	require.Equal(t, http.StatusBadRequest, wBroker.Code, wBroker.Body.String())
 	require.Zero(t, turnstileVerifier.calls.Load(), "reassigned domain MUST reject before VerifyCaptcha")
-	require.Zero(t, smtp44Conns.Load(), "reassigned domain MUST reject before email delivery")
+	require.Equal(t, connsAfterValid, smtp44Conns.Load(), "reassigned domain MUST reject before email delivery")
 
 	// 3. bindPendingOAuthLogin, createPendingOAuthAccount, ExchangePendingOAuthCompletion MUST all reject before VerifyCaptcha/completion.
 	wBind := httptest.NewRecorder()
@@ -2377,4 +2453,595 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 	cEx.Request = reqEx.WithContext(service.WithSubsiteTenant(ctx, tenant44))
 	authH.ExchangePendingOAuthCompletion(cEx)
 	require.Equal(t, http.StatusForbidden, wEx.Code, wEx.Body.String())
+}
+
+type toggleableSubsiteTicketStore struct {
+	err     error
+	tickets map[string]*service.SubsiteOAuthTicket
+}
+
+func (s *toggleableSubsiteTicketStore) StoreSubsiteOAuthTicket(_ context.Context, ticket string, data *service.SubsiteOAuthTicket, _ time.Duration) error {
+	if s.err != nil {
+		return s.err
+	}
+	if s.tickets == nil {
+		s.tickets = make(map[string]*service.SubsiteOAuthTicket)
+	}
+	cp := *data
+	s.tickets[ticket] = &cp
+	return nil
+}
+
+func (s *toggleableSubsiteTicketStore) ConsumeSubsiteOAuthTicket(_ context.Context, ticket string) (*service.SubsiteOAuthTicket, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.tickets == nil {
+		return nil, service.ErrSubsiteOAuthTicketInvalid
+	}
+	data, ok := s.tickets[ticket]
+	if !ok {
+		return nil, service.ErrSubsiteOAuthTicketInvalid
+	}
+	delete(s.tickets, ticket)
+	cp := *data
+	return &cp, nil
+}
+
+func TestSubsiteOAuth_BrokerStateBindsTenantAcrossConcurrentProviderStarts(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(true))
+
+	oidcUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			_, _ = w.Write([]byte(`{"access_token":"oidc-tok","token_type":"Bearer","expires_in":3600}`))
+		case "/userinfo":
+			_, _ = w.Write([]byte(`{"sub":"oidc-sub-cwe841","preferred_username":"cwe841_user"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer oidcUpstream.Close()
+
+	authH, secSvc, subSvc, _, settingSvc := newSubsiteOAuthSecurityEnv(t, map[string]string{
+		service.SettingKeyOIDCConnectEnabled:             "true",
+		service.SettingKeyOIDCConnectClientID:            "plat-oidc-id",
+		service.SettingKeyOIDCConnectClientSecret:        "plat-oidc-sec",
+		service.SettingKeyOIDCConnectIssuerURL:           "https://idp.example.test",
+		service.SettingKeyOIDCConnectAuthorizeURL:        oidcUpstream.URL + "/authorize",
+		service.SettingKeyOIDCConnectTokenURL:            oidcUpstream.URL + "/token",
+		service.SettingKeyOIDCConnectUserInfoURL:         oidcUpstream.URL + "/userinfo",
+		service.SettingKeyOIDCConnectScopes:              "openid profile email",
+		service.SettingKeyOIDCConnectRedirectURL:         "https://main.example.test/api/v1/auth/oauth/oidc/callback",
+		service.SettingKeyOIDCConnectFrontendRedirectURL: "/auth/oidc/callback",
+		service.SettingKeyOIDCConnectUsePKCE:             "false",
+		service.SettingKeyOIDCConnectValidateIDToken:     "false",
+		service.SettingKeyGitHubOAuthRedirectURL:         "https://main.example.test/api/v1/auth/oauth/github/callback",
+		service.SettingKeyGitHubOAuthFrontendRedirectURL: "/auth/oauth/callback",
+	})
+	_ = secSvc
+	_ = subSvc
+	_ = settingSvc
+
+	// Step 1: Start OIDC for subsite 1 (sub1.example.test) on the broker.
+	wStart1 := httptest.NewRecorder()
+	cStart1, _ := gin.CreateTestContext(wStart1)
+	reqStart1 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/start?subsite_domain=sub1.example.test&redirect=/keys", nil)
+	reqStart1.Host = "main.example.test"
+	cStart1.Request = reqStart1
+	authH.OIDCOAuthStart(cStart1)
+	require.Equal(t, http.StatusFound, wStart1.Code)
+	oidcAuthURL, err := url.Parse(wStart1.Header().Get("Location"))
+	require.NoError(t, err)
+	oidcState := oidcAuthURL.Query().Get("state")
+	require.NotEmpty(t, oidcState)
+	oidcStateCK := findCookie(wStart1.Result().Cookies(), oidcOAuthStateCookieName)
+	oidcRedirCK := findCookie(wStart1.Result().Cookies(), oidcOAuthRedirectCookie)
+	oidcIntentCK := findCookie(wStart1.Result().Cookies(), oidcOAuthIntentCookieName)
+	oidcBrowserCK := findCookie(wStart1.Result().Cookies(), oauthPendingBrowserCookieName)
+	require.NotNil(t, oidcStateCK)
+	require.NotNil(t, oidcBrowserCK)
+
+	// Step 2: In the same browser, start GitHub and WeChat for subsite 2 (sub2.example.test),
+	// overwriting the shared oauth_subsite_origin cookie to sub2 without invalidating OIDC's state.
+	wStartGH := httptest.NewRecorder()
+	cStartGH, _ := gin.CreateTestContext(wStartGH)
+	reqStartGH := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/start?subsite_domain=sub2.example.test", nil)
+	reqStartGH.Host = "main.example.test"
+	cStartGH.Request = reqStartGH
+	authH.GitHubOAuthStart(cStartGH)
+	require.Equal(t, http.StatusFound, wStartGH.Code)
+
+	wStartWX := httptest.NewRecorder()
+	cStartWX, _ := gin.CreateTestContext(wStartWX)
+	reqStartWX := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/start?subsite_domain=sub2.example.test", nil)
+	reqStartWX.Host = "main.example.test"
+	cStartWX.Request = reqStartWX
+	authH.WeChatOAuthStart(cStartWX)
+	require.Equal(t, http.StatusFound, wStartWX.Code)
+	overwrittenOriginCK := findCookie(wStartWX.Result().Cookies(), oauthSubsiteOriginCookieName)
+	require.NotNil(t, overwrittenOriginCK)
+
+	// Step 3: Complete OIDC callback carrying OIDC's state cookie AND the overwritten sub2 origin cookie.
+	// Callback MUST still bind and resolve subsite 1 (never subsite 2!).
+	wCB := httptest.NewRecorder()
+	cCB, _ := gin.CreateTestContext(wCB)
+	reqCB := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback?code=c1&state="+url.QueryEscape(oidcState), nil)
+	reqCB.Host = "main.example.test"
+	reqCB.AddCookie(oidcStateCK)
+	if oidcRedirCK != nil {
+		reqCB.AddCookie(oidcRedirCK)
+	}
+	if oidcIntentCK != nil {
+		reqCB.AddCookie(oidcIntentCK)
+	}
+	reqCB.AddCookie(oidcBrowserCK)
+	reqCB.AddCookie(overwrittenOriginCK)
+	cCB.Request = reqCB
+	authH.OIDCOAuthCallback(cCB)
+	require.Equal(t, http.StatusFound, wCB.Code)
+	require.Equal(t, "/auth/oidc/callback", wCB.Header().Get("Location"))
+
+	pendSessCK := findCookie(wCB.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, pendSessCK)
+	sessToken, err := decodeCookieValue(pendSessCK.Value)
+	require.NoError(t, err)
+	pendSess, err := authH.entClient().PendingAuthSession.Query().
+		Where(pendingauthsession.SessionTokenEQ(sessToken)).
+		Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "oidc:subsite:1:https://idp.example.test", pendSess.ProviderKey)
+	require.Equal(t, "1", pendingSessionStringValue(pendSess.LocalFlowState, oauthSubsiteIDStateKey))
+	require.Equal(t, "sub1.example.test", pendingSessionStringValue(pendSess.LocalFlowState, oauthSubsiteDomainStateKey))
+
+	// Step 4: If sub1's OAuth is disabled mid-transaction before callback completes,
+	// callback MUST reject rather than falling back to sub2 or main site.
+	_, err = secSvc.UpdateOAuthConfig(ctx, 1, 10, map[string]service.SubsiteOAuthProviderUpdateInput{
+		service.SubsiteOAuthProviderOIDC: {Mode: service.SubsiteOAuthModeDisabled},
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	secSvc.InvalidateLocalCache()
+
+	wDisabled := httptest.NewRecorder()
+	cDisabled, _ := gin.CreateTestContext(wDisabled)
+	reqDisabled := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback?code=c2&state="+url.QueryEscape(oidcState), nil)
+	reqDisabled.Host = "main.example.test"
+	reqDisabled.AddCookie(oidcStateCK)
+	if oidcRedirCK != nil {
+		reqDisabled.AddCookie(oidcRedirCK)
+	}
+	if oidcIntentCK != nil {
+		reqDisabled.AddCookie(oidcIntentCK)
+	}
+	reqDisabled.AddCookie(oidcBrowserCK)
+	reqDisabled.AddCookie(overwrittenOriginCK)
+	cDisabled.Request = reqDisabled
+	authH.OIDCOAuthCallback(cDisabled)
+	require.Equal(t, http.StatusFound, wDisabled.Code)
+	require.Contains(t, wDisabled.Header().Get("Location"), "error=login_blocked")
+}
+
+func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(true))
+
+	var currentSubject string
+	oidcUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			_, _ = w.Write([]byte(`{"access_token":"oidc-tok","token_type":"Bearer","expires_in":3600}`))
+		case "/userinfo":
+			// Intentionally omit email so legacy lookup is the only path back to the existing account.
+			_, _ = w.Write([]byte(`{"sub":"` + currentSubject + `","preferred_username":"returning_user"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer oidcUpstream.Close()
+
+	const issuer = "https://idp.example.test"
+	authH, secSvc, _, _, _ := newSubsiteOAuthSecurityEnv(t, map[string]string{
+		service.SettingKeyOIDCConnectEnabled:             "true",
+		service.SettingKeyOIDCConnectClientID:            "plat-oidc-id",
+		service.SettingKeyOIDCConnectClientSecret:        "plat-oidc-sec",
+		service.SettingKeyOIDCConnectIssuerURL:           issuer,
+		service.SettingKeyOIDCConnectAuthorizeURL:        oidcUpstream.URL + "/authorize",
+		service.SettingKeyOIDCConnectTokenURL:            oidcUpstream.URL + "/token",
+		service.SettingKeyOIDCConnectUserInfoURL:         oidcUpstream.URL + "/userinfo",
+		service.SettingKeyOIDCConnectScopes:              "openid profile email",
+		service.SettingKeyOIDCConnectRedirectURL:         "https://main.example.test/api/v1/auth/oauth/oidc/callback",
+		service.SettingKeyOIDCConnectFrontendRedirectURL: "/auth/oidc/callback",
+		service.SettingKeyOIDCConnectUsePKCE:             "false",
+		service.SettingKeyOIDCConnectValidateIDToken:     "false",
+		service.SettingKeyGitHubOAuthRedirectURL:         "https://main.example.test/api/v1/auth/oauth/github/callback",
+		service.SettingKeyGitHubOAuthFrontendRedirectURL: "/auth/oauth/callback",
+	})
+	_ = secSvc
+	client := authH.entClient()
+
+	createLegacyUser := func(email string, role string, subsiteID *int64, subj string) (*dbent.User, *dbent.AuthIdentity) {
+		b := client.User.Create().
+			SetEmail(email).
+			SetUsername(strings.Split(email, "@")[0]).
+			SetPasswordHash("x").
+			SetRole(role).
+			SetStatus(service.StatusActive)
+		if subsiteID != nil {
+			b = b.SetSubsiteID(*subsiteID)
+		}
+		u, err := b.Save(ctx)
+		require.NoError(t, err)
+		subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("oidc", subj)
+		idRow, err := client.AuthIdentity.Create().
+			SetUserID(u.ID).
+			SetProviderType("oidc").
+			SetProviderKey(issuer).
+			SetNillableProviderSubject(subjPlain).
+			SetNillableProviderSubjectHash(subjHash).
+			SetNillableProviderSubjectPrefix(subjPrefix).
+			Save(ctx)
+		require.NoError(t, err)
+		return u, idRow
+	}
+
+	sub1ID := int64(1)
+	sub2ID := int64(2)
+	sub1User, sub1Identity := createLegacyUser("sub1-legacy@example.test", service.RoleUser, &sub1ID, "subj-sub1")
+	_, mainIdentity := createLegacyUser("main-legacy@example.test", service.RoleUser, nil, "subj-main")
+	_, sub2Identity := createLegacyUser("sub2-legacy@example.test", service.RoleUser, &sub2ID, "subj-sub2")
+	_, adminIdentity := createLegacyUser("admin-legacy@example.test", service.RoleAdmin, &sub1ID, "subj-admin")
+
+	sub1OriginVal := buildSubsiteOriginCookieValue(1, "sub1.example.test", authH.oauthBindCookieSecret())
+	runCallback := func(subj string) *dbent.PendingAuthSession {
+		currentSubject = subj
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		state := "state-" + subj
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback?code=c1&state="+url.QueryEscape(state), nil)
+		req.Host = "main.example.test"
+		req.AddCookie(encodedCookie(oidcOAuthStateCookieName, state))
+		req.AddCookie(encodedCookie(oidcOAuthRedirectCookie, "/dashboard"))
+		req.AddCookie(encodedCookie(oidcOAuthIntentCookieName, oauthIntentLogin))
+		req.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-"+subj))
+		req.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, sub1OriginVal))
+		c.Request = req
+		authH.OIDCOAuthCallback(c)
+		require.Equal(t, http.StatusFound, w.Code)
+		require.Equal(t, "/auth/oidc/callback", w.Header().Get("Location"))
+		sessCK := findCookie(w.Result().Cookies(), oauthPendingSessionCookieName)
+		require.NotNil(t, sessCK)
+		tok, err := decodeCookieValue(sessCK.Value)
+		require.NoError(t, err)
+		sess, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+		require.NoError(t, err)
+		return sess
+	}
+
+	// (a) Existing subsite 1 user is migrated to scoped key and routed to direct login (TargetUserID == sub1User.ID).
+	sessSub1 := runCallback("subj-sub1")
+	require.NotNil(t, sessSub1.TargetUserID)
+	require.Equal(t, sub1User.ID, *sessSub1.TargetUserID)
+	require.Equal(t, "oidc:subsite:1:"+issuer, sessSub1.ProviderKey)
+	migratedRow, err := client.AuthIdentity.Get(ctx, sub1Identity.ID)
+	require.NoError(t, err)
+	require.Equal(t, "oidc:subsite:1:"+issuer, migratedRow.ProviderKey)
+
+	// (b) Main-site user, subsite 2 user, and admin user MUST NOT be matched or migrated on subsite 1.
+	for _, tc := range []struct {
+		subj     string
+		rowID    int64
+		testName string
+	}{
+		{"subj-main", mainIdentity.ID, "main-site user"},
+		{"subj-sub2", sub2Identity.ID, "subsite-2 user"},
+		{"subj-admin", adminIdentity.ID, "admin user"},
+	} {
+		sess := runCallback(tc.subj)
+		require.Nil(t, sess.TargetUserID, tc.testName+" must not match on subsite 1")
+		row, err := client.AuthIdentity.Get(ctx, tc.rowID)
+		require.NoError(t, err)
+		require.Equal(t, issuer, row.ProviderKey, tc.testName+" identity must remain unscoped")
+	}
+}
+
+func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(true))
+
+	var currentUnionID, currentOpenID string
+	wxUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/sns/oauth2/access_token":
+			_, _ = w.Write([]byte(`{"access_token":"wx-tok","expires_in":7200,"openid":"` + currentOpenID + `","unionid":"` + currentUnionID + `","scope":"snsapi_login"}`))
+		case "/sns/userinfo":
+			_, _ = w.Write([]byte(`{"openid":"` + currentOpenID + `","unionid":"` + currentUnionID + `","nickname":"wx_nick"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wxUpstream.Close()
+
+	origTokenURL := wechatOAuthAccessTokenURL
+	origUserInfoURL := wechatOAuthUserInfoURL
+	wechatOAuthAccessTokenURL = wxUpstream.URL + "/sns/oauth2/access_token"
+	wechatOAuthUserInfoURL = wxUpstream.URL + "/sns/userinfo"
+	t.Cleanup(func() {
+		wechatOAuthAccessTokenURL = origTokenURL
+		wechatOAuthUserInfoURL = origUserInfoURL
+	})
+
+	authH, secSvc, _, _, _ := newSubsiteOAuthSecurityEnv(t, nil)
+	client := authH.entClient()
+
+	createLegacyWeChatUser := func(email, role string, subsiteID *int64, unionID, openID string) (*dbent.User, *dbent.AuthIdentity, *dbent.AuthIdentityChannel) {
+		b := client.User.Create().
+			SetEmail(email).
+			SetUsername(strings.Split(email, "@")[0]).
+			SetPasswordHash("x").
+			SetRole(role).
+			SetStatus(service.StatusActive)
+		if subsiteID != nil {
+			b = b.SetSubsiteID(*subsiteID)
+		}
+		u, err := b.Save(ctx)
+		require.NoError(t, err)
+		subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("wechat", unionID)
+		idRow, err := client.AuthIdentity.Create().
+			SetUserID(u.ID).
+			SetProviderType("wechat").
+			SetProviderKey(wechatOAuthProviderKey).
+			SetNillableProviderSubject(subjPlain).
+			SetNillableProviderSubjectHash(subjHash).
+			SetNillableProviderSubjectPrefix(subjPrefix).
+			Save(ctx)
+		require.NoError(t, err)
+		chCreate := client.AuthIdentityChannel.Create().
+			SetIdentityID(idRow.ID).
+			SetProviderType("wechat").
+			SetProviderKey(wechatOAuthProviderKey).
+			SetChannel("open").
+			SetChannelAppID("plat-wx-open-id")
+		chCreate = service.ApplyAuthChannelSubjectCreate(chCreate, "wechat", openID)
+		chRow, err := chCreate.Save(ctx)
+		require.NoError(t, err)
+		return u, idRow, chRow
+	}
+
+	sub1ID := int64(1)
+	sub2ID := int64(2)
+	sub1User, sub1Identity, sub1Channel := createLegacyWeChatUser("wx-sub1@example.test", service.RoleUser, &sub1ID, "wx-union-sub1", "wx-open-sub1")
+	_, mainIdentity, _ := createLegacyWeChatUser("wx-main@example.test", service.RoleUser, nil, "wx-union-main", "wx-open-main")
+	_, sub2Identity, _ := createLegacyWeChatUser("wx-sub2@example.test", service.RoleUser, &sub2ID, "wx-union-sub2", "wx-open-sub2")
+	_, sub1CustomUserIdentity, _ := createLegacyWeChatUser("wx-sub1-custom@example.test", service.RoleUser, &sub1ID, "wx-union-custom", "wx-open-custom")
+
+	sub1OriginVal := buildSubsiteOriginCookieValue(1, "sub1.example.test", authH.oauthBindCookieSecret())
+	runCallback := func(unionID, openID string, customTenant *service.SubsiteTenant) *dbent.PendingAuthSession {
+		currentUnionID = unionID
+		currentOpenID = openID
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		state := "wx-state-" + unionID
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/callback?code=wx-code&state="+url.QueryEscape(state), nil)
+		req.AddCookie(encodedCookie(wechatOAuthStateCookieName, state))
+		req.AddCookie(encodedCookie(wechatOAuthRedirectCookieName, "/dashboard"))
+		req.AddCookie(encodedCookie(wechatOAuthIntentCookieName, wechatOAuthIntentLogin))
+		req.AddCookie(encodedCookie(wechatOAuthModeCookieName, "open"))
+		req.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "wx-browser-"+unionID))
+		req.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, sub1OriginVal))
+		if customTenant != nil {
+			req.Host = customTenant.Domain
+			c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), customTenant))
+		} else {
+			req.Host = "main.example.test"
+			c.Request = req
+		}
+		authH.WeChatOAuthCallback(c)
+		require.Equal(t, http.StatusFound, w.Code)
+		require.Equal(t, "/auth/wechat/callback", w.Header().Get("Location"))
+		sessCK := findCookie(w.Result().Cookies(), oauthPendingSessionCookieName)
+		require.NotNil(t, sessCK)
+		tok, err := decodeCookieValue(sessCK.Value)
+		require.NoError(t, err)
+		sess, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+		require.NoError(t, err)
+		return sess
+	}
+
+	// (a) Existing subsite 1 inherit_platform user with wechat-main identity+channel is migrated to wechat:subsite:1.
+	sessSub1 := runCallback("wx-union-sub1", "wx-open-sub1", nil)
+	require.NotNil(t, sessSub1.TargetUserID)
+	require.Equal(t, sub1User.ID, *sessSub1.TargetUserID)
+	require.Equal(t, "wechat:subsite:1", sessSub1.ProviderKey)
+	migratedID, err := client.AuthIdentity.Get(ctx, sub1Identity.ID)
+	require.NoError(t, err)
+	require.Equal(t, "wechat:subsite:1", migratedID.ProviderKey)
+	migratedCh, err := client.AuthIdentityChannel.Get(ctx, sub1Channel.ID)
+	require.NoError(t, err)
+	require.Equal(t, "wechat:subsite:1", migratedCh.ProviderKey)
+
+	// (b) Main-site user and subsite 2 user MUST NOT match or migrate on subsite 1.
+	for _, tc := range []struct {
+		unionID  string
+		openID   string
+		rowID    int64
+		testName string
+	}{
+		{"wx-union-main", "wx-open-main", mainIdentity.ID, "main-site user"},
+		{"wx-union-sub2", "wx-open-sub2", sub2Identity.ID, "subsite-2 user"},
+	} {
+		sess := runCallback(tc.unionID, tc.openID, nil)
+		require.Nil(t, sess.TargetUserID, tc.testName+" must not match on subsite 1")
+		row, err := client.AuthIdentity.Get(ctx, tc.rowID)
+		require.NoError(t, err)
+		require.Equal(t, wechatOAuthProviderKey, row.ProviderKey)
+	}
+
+	// (c) Custom WeChat subsite MUST NOT migrate wechat-main even for a subsite 1 user.
+	_, err = secSvc.UpdateOAuthConfig(ctx, 1, 10, map[string]service.SubsiteOAuthProviderUpdateInput{
+		service.SubsiteOAuthProviderWeChat: {
+			Mode:          service.SubsiteOAuthModeCustom,
+			OpenEnabled:   true,
+			OpenAppID:     "custom-wx-open-id",
+			OpenAppSecret: "custom-wx-open-sec",
+		},
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	secSvc.InvalidateLocalCache()
+
+	sub1Tenant := &service.SubsiteTenant{
+		ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub1.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	sessCustom := runCallback("wx-union-custom", "wx-open-custom", sub1Tenant)
+	require.Nil(t, sessCustom.TargetUserID, "custom WeChat subsite must not migrate legacy wechat-main")
+	customRow, err := client.AuthIdentity.Get(ctx, sub1CustomUserIdentity.ID)
+	require.NoError(t, err)
+	require.Equal(t, wechatOAuthProviderKey, customRow.ProviderKey)
+}
+
+func TestSubsiteOAuth_CompleteRegistrationRecoverableWhenTicketStoreFails(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	subTenant := &service.SubsiteTenant{
+		ID:           42,
+		OwnerUserID:  10,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "sub42.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Sub42",
+	}
+	subRepo := &handlerSecuritySubsiteRepo{
+		stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				42: {ID: 42, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub42"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"sub42.example.test": {ID: 42, SubsiteID: 42, Domain: "sub42.example.test", Status: service.SubsiteDomainStatusActive, IsPrimary: true},
+			},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "complete-reg-retry-secret-12345678", ExpireHour: 1},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, &rtTLSRateLimiter{allowed: true}, nil)
+	ticketStore := &toggleableSubsiteTicketStore{
+		err:     errors.New("redis temporarily unavailable"),
+		tickets: make(map[string]*service.SubsiteOAuthTicket),
+	}
+	broker := service.NewSubsiteOAuthBrokerService(ticketStore, subSvc)
+	rtCache := &handlerStatefulRefreshTokenCache{tokens: make(map[string]*service.RefreshTokenData)}
+
+	authH, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		invitationEnabled: false,
+		refreshTokenCache: rtCache,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+	authH.cfg = cfg
+	authH.SetSubsiteServices(subSvc, broker)
+
+	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
+	wSetup := httptest.NewRecorder()
+	cSetup, _ := gin.CreateTestContext(wSetup)
+	reqSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback", nil)
+	reqSetup.Host = "main.example.test"
+	reqSetup.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
+	cSetup.Request = reqSetup
+
+	synthEmail := oidcSyntheticEmailFromIdentityKey(oidcIdentityKey("oidc:subsite:42:https://idp.example.test", "sub42-reg-retry"))
+	require.NoError(t, authH.createOAuthPendingSession(cSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:42:https://idp.example.test", ProviderSubject: "sub42-reg-retry"},
+		ResolvedEmail:     synthEmail,
+		RedirectTo:        "/dashboard",
+		BrowserSessionKey: "browser-key-retry-42",
+		UpstreamIdentityClaims: map[string]any{
+			"username": "sub42_retry_user",
+			"email":    synthEmail,
+		},
+		CompletionResponse: map[string]any{
+			"error": "invitation_required",
+		},
+	}))
+	sessCK := findCookie(wSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sessCK)
+
+	// Attempt 1: registration commits, IssueTicket fails -> 503, no bearer tokens, cookies preserved, session unconsumed.
+	w1 := httptest.NewRecorder()
+	c1, _ := gin.CreateTestContext(w1)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/oidc/complete-registration",
+		bytes.NewBufferString(`{"invitation_code":"inv-retry-42"}`))
+	req1.Host = "main.example.test"
+	req1.Header.Set("Content-Type", "application/json")
+	req1.AddCookie(sessCK)
+	req1.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-retry-42"))
+	c1.Request = req1
+	authH.CompleteOIDCOAuthRegistration(c1)
+	require.Equal(t, http.StatusServiceUnavailable, w1.Code, w1.Body.String())
+	require.NotContains(t, w1.Body.String(), `"access_token"`)
+	require.NotContains(t, w1.Body.String(), `"refresh_token"`)
+	require.Empty(t, rtCache.tokens)
+	require.Nil(t, findCookie(w1.Result().Cookies(), oauthPendingSessionCookieName), "pending session cookie must NOT be cleared on 503")
+	require.Nil(t, findCookie(w1.Result().Cookies(), oauthPendingBrowserCookieName), "pending browser cookie must NOT be cleared on 503")
+
+	tok, err := decodeCookieValue(sessCK.Value)
+	require.NoError(t, err)
+	sessAfterFail, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+	require.NoError(t, err)
+	require.Nil(t, sessAfterFail.ConsumedAt, "session must remain unconsumed while handoff ticket failed")
+
+	// Attempt 2: ticket store recovers -> retry succeeds with 200 + subsite_ticket, consumes session, clears cookies, 1 user total.
+	ticketStore.err = nil
+	w2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(w2)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/oidc/complete-registration",
+		bytes.NewBufferString(`{"invitation_code":"inv-retry-42"}`))
+	req2.Host = "main.example.test"
+	req2.Header.Set("Content-Type", "application/json")
+	req2.AddCookie(sessCK)
+	req2.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-retry-42"))
+	c2.Request = req2
+	authH.CompleteOIDCOAuthRegistration(c2)
+	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+
+	var okBody map[string]any
+	require.NoError(t, json.Unmarshal(w2.Body.Bytes(), &okBody))
+	require.NotEmpty(t, okBody["subsite_ticket"])
+	require.NotEmpty(t, okBody["subsite_handoff_url"])
+	require.NotContains(t, okBody, "access_token")
+	require.NotContains(t, okBody, "refresh_token")
+
+	clearedSessCK := findCookie(w2.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, clearedSessCK)
+	require.Equal(t, -1, clearedSessCK.MaxAge)
+	clearedBrowsCK := findCookie(w2.Result().Cookies(), oauthPendingBrowserCookieName)
+	require.NotNil(t, clearedBrowsCK)
+	require.Equal(t, -1, clearedBrowsCK.MaxAge)
+
+	sessAfterOK, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, sessAfterOK.ConsumedAt)
+
+	userCount, err := client.User.Query().Where(dbuser.EmailEQ(synthEmail)).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, userCount, "retry must not duplicate user creation")
+
+	// Attempt 3: replay after consumption MUST be rejected.
+	w3 := httptest.NewRecorder()
+	c3, _ := gin.CreateTestContext(w3)
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/oidc/complete-registration",
+		bytes.NewBufferString(`{"invitation_code":"inv-retry-42"}`))
+	req3.Host = "main.example.test"
+	req3.Header.Set("Content-Type", "application/json")
+	req3.AddCookie(sessCK)
+	req3.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-retry-42"))
+	c3.Request = req3
+	authH.CompleteOIDCOAuthRegistration(c3)
+	require.Equal(t, http.StatusUnauthorized, w3.Code, w3.Body.String())
 }

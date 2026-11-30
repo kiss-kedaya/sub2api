@@ -149,15 +149,16 @@ func (h *AuthHandler) DingTalkOAuthStart(c *gin.Context) {
 	}
 
 	secureCookie := h.isRequestHTTPS(c)
-	setDingTalkCookie(c, dingTalkOAuthStateCookieName, encodeCookieValue(state), dingTalkOAuthCookieMaxAgeSec, secureCookie)
+	subsiteTenant, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, "dingtalk", secureCookie)
+	if !ok {
+		return
+	}
+	setDingTalkCookie(c, dingTalkOAuthStateCookieName, encodeCookieValue(buildBoundOAuthStateCookieValue("dingtalk", state, subsiteTenant, h.oauthBindCookieSecret())), dingTalkOAuthCookieMaxAgeSec, secureCookie)
 	setDingTalkCookie(c, dingTalkOAuthRedirectCookie, encodeCookieValue(redirectTo), dingTalkOAuthCookieMaxAgeSec, secureCookie)
 
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	setDingTalkCookie(c, dingTalkOAuthIntentCookieName, encodeCookieValue(intent), dingTalkOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOriginForProvider(c, "dingtalk", secureCookie) {
-		return
-	}
 
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	clearOAuthPendingSessionCookie(c, secureCookie)
@@ -336,9 +337,11 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 		clearOAuthSubsiteOriginCookie(c, secureCookie)
 	}()
 
-	expectedState, err := readCookieDecoded(c, dingTalkOAuthStateCookieName)
-	if err != nil || state != expectedState {
-		redirectOAuthError(c, frontendCallback, "csrf", "state mismatch", "")
+	expectedStateRaw, err := readCookieDecoded(c, dingTalkOAuthStateCookieName)
+	if err != nil || !h.verifyAndBindOAuthCallbackState(c, "dingtalk", expectedStateRaw, state, frontendCallback, "csrf", "state mismatch") {
+		if err != nil {
+			redirectOAuthError(c, frontendCallback, "csrf", "state mismatch", "")
+		}
 		return
 	}
 	redirectTo, _ := readCookieDecoded(c, dingTalkOAuthRedirectCookie)
@@ -350,9 +353,6 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 		return
 	}
 	forceEmailOnSignup := h.isForceEmailOnThirdPartySignup(c.Request.Context())
-	if _, ok := h.verifySubsiteOAuthCallbackTenant(c, frontendCallback); !ok {
-		return
-	}
 
 	// ─── 4 步链（Step 1 + Step 2 必须；Step 3/4 按需 + 跨组织降级）───
 	client := h.dingTalkClient(cfg)
@@ -764,6 +764,13 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	clearPendingCookies := func() {
+		clearOAuthPendingSessionCookie(c, secureCookie)
+		clearOAuthPendingBrowserCookie(c, secureCookie)
+	}
+	if h.tryResumeCommittedSubsiteHandoff(c, session, "dingtalk", clearPendingCookies) {
+		return
+	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -839,7 +846,13 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
+	crossOriginHandoff := h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session)
+	if crossOriginHandoff {
+		if err := applyPendingOAuthAdoptionForSubsiteHandoff(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID, "dingtalk"); err != nil {
+			respondPendingOAuthBindingApplyError(c, err)
+			return
+		}
+	} else if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
 		respondPendingOAuthBindingApplyError(c, err)
 		return
 	}
@@ -852,10 +865,16 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 			h.syncDingTalkIdentityFromClaims(ctx, completionCfg, dtClient, user.ID, claims, true)
 		})
 	}
+	if crossOriginHandoff {
+		if h.finishSubsiteHandoffAndConsume(c, session, user, "dingtalk", tokenPair, clearPendingCookies) {
+			markAuthAuditSuccess(c, user.ID, user.Email)
+			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		}
+		return
+	}
 	markAuthAuditSuccess(c, user.ID, user.Email)
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	clearOAuthPendingSessionCookie(c, secureCookie)
-	clearOAuthPendingBrowserCookie(c, secureCookie)
+	clearPendingCookies()
 
 	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, "dingtalk", tokenPair)
 }
