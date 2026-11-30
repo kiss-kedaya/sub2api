@@ -3329,7 +3329,7 @@ func (r *subsiteRepository) ListSubsitePaymentOrders(ctx context.Context, subsit
 		               FROM payment_orders po
 		               JOIN users u ON u.id = po.user_id
 		              WHERE %s
-		              ORDER BY po.id DESC
+		              ORDER BY po.created_at DESC, po.id DESC
 		              LIMIT $%d OFFSET $%d`, whereSQL, len(args)-1, len(args)),
 		args...,
 	)

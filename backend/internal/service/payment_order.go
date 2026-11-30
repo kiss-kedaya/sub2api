@@ -178,9 +178,35 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 }
 
 func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
+	var lastErr error
+	for attempt := 0; attempt < payment.MaxOrderIDAllocationAttempts; attempt++ {
+		order, orderID, outTradeNo, err := s.createOrderInSingleTx(ctx, req, user, plan, cfg, orderAmount, limitAmount, feeRate, payAmount, sel)
+		if err == nil {
+			return order, nil
+		}
+		lastErr = err
+		if !dbent.IsConstraintError(err) || attempt+1 >= payment.MaxOrderIDAllocationAttempts {
+			return nil, err
+		}
+		// Only retry when the rolled-back insert raced against another order
+		// claiming the same random primary key or out_trade_no.
+		collided, checkErr := s.entClient.PaymentOrder.Query().Where(
+			paymentorder.Or(
+				paymentorder.IDEQ(orderID),
+				paymentorder.OutTradeNoEQ(outTradeNo),
+			),
+		).Exist(ctx)
+		if checkErr != nil || !collided {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, int64, string, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("begin transaction: %w", err)
+		return nil, 0, "", fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	// The pending/daily checks are read-then-write. Serialize every order
@@ -188,23 +214,28 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	// the previous one commits; the transaction-scoped lock is released on
 	// commit/rollback and different users hash to different keys.
 	if err := lockPaymentOrderCreateForUser(ctx, s.entClient, tx, req.UserID); err != nil {
-		return nil, err
+		return nil, 0, "", err
 	}
 	if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
-		return nil, err
+		return nil, 0, "", err
 	}
 	if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
-		return nil, err
+		return nil, 0, "", err
 	}
 	tm := cfg.OrderTimeoutMin
 	if tm <= 0 {
 		tm = defaultOrderTimeoutMin
 	}
 	exp := time.Now().Add(time.Duration(tm) * time.Minute)
+	orderID, err := s.allocateOrderID(ctx, tx)
+	if err != nil {
+		return nil, 0, "", err
+	}
 	outTradeNo, err := s.allocateOutTradeNo(ctx, tx)
 	if err != nil {
-		return nil, err
+		return nil, 0, "", err
 	}
+	code := fmt.Sprintf("PAY-%d-%d", orderID, time.Now().UnixNano()%100000)
 	providerSnapshot := buildPaymentOrderProviderSnapshot(sel, req)
 	selectedInstanceID := ""
 	selectedProviderKey := ""
@@ -213,6 +244,7 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		selectedProviderKey = strings.TrimSpace(sel.ProviderKey)
 	}
 	b := tx.PaymentOrder.Create().
+		SetID(orderID).
 		SetUserID(req.UserID).
 		SetUserEmail(user.Email).
 		SetUserName(user.Username).
@@ -220,7 +252,7 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		SetAmount(orderAmount).
 		SetPayAmount(payAmount).
 		SetFeeRate(feeRate).
-		SetRechargeCode("").
+		SetRechargeCode(code).
 		SetOutTradeNo(outTradeNo).
 		SetPaymentType(req.PaymentType).
 		SetPaymentTradeNo("").
@@ -249,17 +281,36 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	}
 	order, err := b.Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("create order: %w", err)
-	}
-	code := fmt.Sprintf("PAY-%d-%d", order.ID, time.Now().UnixNano()%100000)
-	order, err = tx.PaymentOrder.UpdateOneID(order.ID).SetRechargeCode(code).Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("set recharge code: %w", err)
+		return nil, orderID, outTradeNo, fmt.Errorf("create order: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit order transaction: %w", err)
+		return nil, orderID, outTradeNo, fmt.Errorf("commit order transaction: %w", err)
 	}
-	return order, nil
+	return order, orderID, outTradeNo, nil
+}
+
+func (s *PaymentService) nextOrderID() (int64, error) {
+	if s != nil && s.orderIDGen != nil {
+		return s.orderIDGen()
+	}
+	return payment.GenerateRandomOrderID()
+}
+
+func (s *PaymentService) allocateOrderID(ctx context.Context, tx *dbent.Tx) (int64, error) {
+	for attempt := 0; attempt < payment.MaxOrderIDAllocationAttempts; attempt++ {
+		candidate, err := s.nextOrderID()
+		if err != nil {
+			return 0, err
+		}
+		exists, err := tx.PaymentOrder.Query().Where(paymentorder.IDEQ(candidate)).Exist(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("check order id uniqueness: %w", err)
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return 0, fmt.Errorf("generate unique order id: exhausted %d attempts", payment.MaxOrderIDAllocationAttempts)
 }
 
 func (s *PaymentService) allocateOutTradeNo(ctx context.Context, tx *dbent.Tx) (string, error) {
@@ -1077,7 +1128,7 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 		return nil, 0, fmt.Errorf("count user orders: %w", err)
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
-	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
+	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query user orders: %w", err)
 	}
@@ -1117,7 +1168,7 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 		return nil, 0, fmt.Errorf("count admin orders: %w", err)
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
-	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
+	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query admin orders: %w", err)
 	}
