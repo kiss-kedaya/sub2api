@@ -286,11 +286,13 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 		results[index] = batchResult{done: true, transfers: transfers, err: err}
 	}
 	workers := s.scanWorkers()
-	runBatches(ctx, blocks, workers, scanBlock)
-	// If a freshly fetched block revealed a parentHash mismatch against a cached
-	// predecessor, the cache for this chain has been cleared. Re-fetch any blocks
-	// in this window that had already returned from the pre-reorg cache.
-	if reorgDetected.Load() && ctx.Err() == nil {
+	refetchCachedOnReorg := func(w int) {
+		// If a freshly fetched block revealed a parentHash mismatch against a cached
+		// block, the cache for this chain has been cleared. Re-fetch any blocks in
+		// this window that had already returned from the pre-reorg cache.
+		if !reorgDetected.Swap(false) || ctx.Err() != nil {
+			return
+		}
 		var cachedIndices []int
 		for index, wasCached := range fromCache {
 			if wasCached {
@@ -298,9 +300,11 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 			}
 		}
 		if len(cachedIndices) > 0 {
-			runBatches(ctx, len(cachedIndices), workers, func(i int) { scanBlock(cachedIndices[i]) })
+			runBatches(ctx, len(cachedIndices), w, func(i int) { scanBlock(cachedIndices[i]) })
 		}
 	}
+	runBatches(ctx, blocks, workers, scanBlock)
+	refetchCachedOnReorg(workers)
 	// Re-run only the blocks that failed transiently, a little later and with fewer
 	// requests in flight each round, exactly as scanRange does for address batches.
 	//
@@ -330,6 +334,7 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 		}
 		workers = max(workers/2, 1)
 		runBatches(ctx, len(failed), workers, func(i int) { scanBlock(failed[i]) })
+		refetchCachedOnReorg(workers)
 	}
 
 	// Assemble strictly by block index: neither the transfer order nor the

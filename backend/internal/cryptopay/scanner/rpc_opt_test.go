@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -566,8 +567,8 @@ func TestRecheckCreditedIntervalsAndBatchHeaderCache(t *testing.T) {
 	sqliteQuery := strings.NewReplacer(
 		"d.amount::text", "CAST(d.amount AS TEXT)",
 		"NOW() - INTERVAL '30 minutes'", fmt.Sprintf("'%s'", stamp(now.Add(-30*time.Minute))),
-		"NOW() -\n\t\t       CASE\n\t\t           WHEN d.provisional OR d.reason LIKE 'reorg_missing_receipt:%' THEN INTERVAL '10 seconds'\n\t\t           ELSE INTERVAL '60 seconds'\n\t\t       END",
-		fmt.Sprintf("CASE WHEN d.provisional OR d.reason LIKE 'reorg_missing_receipt:%%' THEN '%s' ELSE '%s' END",
+		"NOW() -\n\t\t       CASE\n\t\t           WHEN d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%' THEN INTERVAL '10 seconds'\n\t\t           ELSE INTERVAL '60 seconds'\n\t\t       END",
+		fmt.Sprintf("CASE WHEN d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%%' THEN '%s' ELSE '%s' END",
 			stamp(now.Add(-10*time.Second)), stamp(now.Add(-60*time.Second))),
 	).Replace(capturedSQL)
 
@@ -966,5 +967,504 @@ func TestSetChainProofTTLCustomDuration(t *testing.T) {
 	}
 	if got := fixture.callCount("eth_chainId"); got <= first {
 		t.Fatal("custom 20m chain proof did not expire at 21m")
+	}
+}
+
+func TestPerChainScanIntervalKeepsDepositScanRoundContinuousAndBreaksOnContention(t *testing.T) {
+	bscFix := newRPCFixture(testTransfer())
+	bscFix.logs = []evmLog{}
+	bscFix.head = "0x6e" // 110
+	bscFix.chainID = "0x38"
+
+	ethTr := testTransfer()
+	ethTr.Chain = "ethereum"
+	ethFix := newRPCFixture(ethTr)
+	ethFix.logs = []evmLog{}
+	ethFix.head = "0x6e" // 110
+	ethFix.chainID = "0x1"
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+	})
+	db.SetMaxOpenConns(2)
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	w := NewWorker(
+		db,
+		map[string]*rpc.Pool{"bsc": bscFix.pool(t), "ethereum": ethFix.pool(t)},
+		[]ChainConfig{
+			{Chain: "bsc", Tokens: []string{ethTr.Token}, Confirmations: 5, Decimals: map[string]int{ethTr.Token: 6}, ScanInterval: 5 * time.Second},
+			{Chain: "ethereum", Tokens: []string{ethTr.Token}, Confirmations: 5, Decimals: map[string]int{ethTr.Token: 6}, ScanInterval: 15 * time.Second},
+		},
+		NewCursorStore(db),
+		&recordingHandler{},
+		func(context.Context, string) ([]string, error) { return []string{ethTr.To}, nil },
+		5*time.Second,
+		2000,
+	)
+	w.recentReplay = false
+	w.liveProgress = false
+	w.clock = func() time.Time { return now }
+
+	roundsByChain := map[string][]uint64{}
+	w.SetDepositScanObserver(func(o DepositScanObservation) {
+		roundsByChain[o.Chain] = append(roundsByChain[o.Chain], o.Round)
+	})
+
+	expectLockedPass := func(chains ...string) {
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		for _, ch := range chains {
+			mock.ExpectQuery(`SELECT last_block`).WithArgs(ch).
+				WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+		}
+		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	}
+	periodicCtx := context.WithValue(t.Context(), periodicPassKey{}, true)
+
+	// T=0s: both bsc and ethereum due -> Round 1 for both.
+	expectLockedPass("bsc", "ethereum")
+	if err := w.runPeriodicPass(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	// T=5s, T=10s: only bsc due -> bsc rounds 2, 3; ethereum skipped (stays at 1).
+	now = now.Add(5 * time.Second)
+	expectLockedPass("bsc")
+	if err := w.runPeriodicPass(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5 * time.Second)
+	expectLockedPass("bsc")
+	if err := w.runPeriodicPass(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	// T=15s: both due -> bsc gets Round 4, ethereum gets Round 2 (CONSECUTIVE!).
+	now = now.Add(5 * time.Second)
+	expectLockedPass("bsc", "ethereum")
+	if err := w.runPeriodicPass(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	// T=20s: lock contended while only bsc is due -> bsc round advances without emit.
+	now = now.Add(5 * time.Second)
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(false))
+	if err := w.runPeriodicPass(periodicCtx); !errors.Is(err, ErrScanBusy) {
+		t.Fatalf("expected ErrScanBusy on contended pass, got %v", err)
+	}
+	// T=25s: bsc recovers with Round 6 (gap 4->6 breaks continuity because T=20s was contended).
+	now = now.Add(5 * time.Second)
+	expectLockedPass("bsc")
+	if err := w.runPeriodicPass(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+	// T=30s: ethereum due again -> Round 3 (unaffected by T=20s contention when eth wasn't due!).
+	now = now.Add(5 * time.Second)
+	expectLockedPass("bsc", "ethereum")
+	if err := w.runPeriodicPass(periodicCtx); err != nil {
+		t.Fatal(err)
+	}
+
+	wantBSC := []uint64{1, 2, 3, 4, 6, 7}
+	wantETH := []uint64{1, 2, 3}
+	if fmt.Sprint(roundsByChain["bsc"]) != fmt.Sprint(wantBSC) {
+		t.Fatalf("bsc rounds = %v, want %v", roundsByChain["bsc"], wantBSC)
+	}
+	if fmt.Sprint(roundsByChain["ethereum"]) != fmt.Sprint(wantETH) {
+		t.Fatalf("ethereum rounds = %v, want %v", roundsByChain["ethereum"], wantETH)
+	}
+}
+
+func TestScanAllRateLimitRetryDoesNotSkipSlowerPerChainInterval(t *testing.T) {
+	prevBackoff := scanRateLimitRoundBackoff
+	scanRateLimitRoundBackoff = time.Millisecond
+	t.Cleanup(func() { scanRateLimitRoundBackoff = prevBackoff })
+
+	var ethHeadCalls atomic.Int32
+	ethSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_chainId":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
+		case "eth_blockNumber":
+			if ethHeadCalls.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x6e"}`)) // 110
+		default:
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+		}
+	}))
+	t.Cleanup(ethSrv.Close)
+
+	bscFix := newRPCFixture(testTransfer())
+	bscFix.logs = []evmLog{}
+	bscFix.head = "0x6e"
+	bscFix.chainID = "0x38"
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+	})
+	db.SetMaxOpenConns(2)
+
+	tr := testTransfer()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	w := NewWorker(
+		db,
+		map[string]*rpc.Pool{
+			"bsc":      bscFix.pool(t),
+			"ethereum": rpc.NewPoolWithHTTPClient(ethSrv.URL, ethSrv.Client()),
+		},
+		[]ChainConfig{
+			{Chain: "bsc", Tokens: []string{tr.Token}, Confirmations: 5, Decimals: map[string]int{tr.Token: 6}, ScanInterval: 5 * time.Second},
+			{Chain: "ethereum", Tokens: []string{tr.Token}, Confirmations: 5, Decimals: map[string]int{tr.Token: 6}, ScanInterval: 30 * time.Second},
+		},
+		NewCursorStore(db),
+		&recordingHandler{},
+		func(context.Context, string) ([]string, error) { return []string{tr.To}, nil },
+		5*time.Second,
+		2000,
+	)
+	w.recentReplay = false
+	w.liveProgress = false
+	w.clock = func() time.Time { return now }
+
+	// Pass 1: bsc succeeds, ethereum gets HTTP 429 on eth_blockNumber.
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+
+	// Immediate 429 retry inside scanAll: ethereum MUST be retried (not skipped by 30s ScanInterval!).
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("ethereum").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+
+	w.scanAll(t.Context())
+	if got := ethHeadCalls.Load(); got < 2 {
+		t.Fatalf("ethereum was skipped on scanAll 429 retry: eth_blockNumber calls=%d, want >=2", got)
+	}
+	// After the retry succeeded, ethereum IS marked scanned and skipped at T+5s.
+	now = now.Add(5 * time.Second)
+	if w.isChainPeriodicDue(w.chains[1], now) {
+		t.Fatal("ethereum should not be due at T+5s after completing 429 retry")
+	}
+}
+
+func TestScanOnceResetsCoverageAcrossRepeatedGuardPasses(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.logs = []evmLog{}
+	fixture.head = "0x6e" // 110
+
+	w, mock, _ := workerFixture(t, fixture)
+	w.handler = nil
+	w.liveProgress = false
+	w.recentReplay = false
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, _, _ uint64) error {
+		return nil
+	})
+
+	for i := 0; i < 5; i++ {
+		mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+			WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+		if err := w.ScanOnce(t.Context()); err != nil {
+			t.Fatalf("pass %d failed: %v", i, err)
+		}
+		w.replayMu.Lock()
+		cov := w.coverage["bsc"]
+		n := 0
+		if cov != nil {
+			n = len(cov.ranges)
+		}
+		w.replayMu.Unlock()
+		if n != 1 {
+			t.Fatalf("pass %d accumulated %d coverage ranges in reused guard worker, want 1", i, n)
+		}
+	}
+}
+
+func TestHeadSecurityWindowPlanFailureCarryPrefixAndObserveIntervalIsolation(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.logs = []evmLog{}
+	fixture.head = "0x6e" // 110
+
+	w, mock, _ := workerFixture(t, fixture)
+	w.liveProgress = false
+	w.recentReplay = false
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+
+	failSec := false
+	var secRanges [][2]uint64
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, from, to uint64) error {
+		secRanges = append(secRanges, [2]uint64{from, to})
+		if failSec {
+			return &rpc.Failure{Kind: "transport"}
+		}
+		return nil
+	})
+
+	// Chain with a long ObserveHeadInterval (1 hour) must NOT stretch head security refresh past 30s.
+	chain := w.chains[0]
+	chain.MaxRange = 50
+	chain.ObserveHeadInterval = time.Hour
+
+	runPass := func(cursor uint64, wantErr bool) {
+		t.Helper()
+		w.replayMu.Lock()
+		w.coverage = make(map[string]*chainCoverage)
+		w.replayMu.Unlock()
+		mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
+			WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(cursor))
+		err := w.scanChain(t.Context(), chain)
+		if wantErr && err == nil {
+			t.Fatal("expected security error, got nil")
+		}
+		if !wantErr && err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+
+	// Pass 1 (T0, head=110, MaxRange=50 -> [61,110]).
+	runPass(105, false)
+	if len(secRanges) != 1 || secRanges[0] != [2]uint64{61, 110} {
+		t.Fatalf("pass 1 secRanges = %v, want [[61 110]]", secRanges)
+	}
+
+	// Pass 2 (T0+5s, head=112): incremental security [111,112] fails transiently.
+	// Failed head security pass MUST NOT carry forward stale [61,110] coverage.
+	now = now.Add(5 * time.Second)
+	fixture.mu.Lock()
+	fixture.head = "0x70" // 112
+	fixture.mu.Unlock()
+	failSec = true
+	runPass(107, true)
+	if w.securityCovered("bsc", 110) || w.securityCovered("bsc", 112) {
+		t.Fatal("failed head security pass carried forward unconfirmed securityCovered")
+	}
+
+	// Pass 3 (T0+10s, head=112, MaxRange grew to 200 -> wantFrom=1 < lastSecurityFrom=61):
+	// MUST trigger full refresh [1,112] instead of marking unscanned [1,60] covered.
+	now = now.Add(5 * time.Second)
+	failSec = false
+	chain.MaxRange = 200
+	runPass(107, false)
+	if got := secRanges[len(secRanges)-1]; got != [2]uint64{1, 112} {
+		t.Fatalf("expanded window secRange = %v, want full [1 112]", got)
+	}
+
+	// Pass 4 (T0+45s, head=112 unchanged, >30s defaultHeadRefreshInterval despite 1h ObserveHeadInterval):
+	// MUST force full refresh [1,112].
+	now = now.Add(35 * time.Second)
+	runPass(107, false)
+	if got := secRanges[len(secRanges)-1]; got != [2]uint64{1, 112} {
+		t.Fatalf("30s security refresh was stretched by ObserveHeadInterval: secRanges=%v", secRanges)
+	}
+}
+
+func TestNativeBlockCacheReorgDetectedDuringRetryRoundRefetchesCachedBlocks(t *testing.T) {
+	prevDelay := batchRetryDelay
+	batchRetryDelay = func(int) time.Duration { return time.Millisecond }
+	t.Cleanup(func() { batchRetryDelay = prevDelay })
+
+	hashOf := func(tag string, n uint64) string {
+		return fmt.Sprintf("0x%064x", new(big.Int).SetBytes([]byte(fmt.Sprintf("%s-%d", tag, n))))
+	}
+	recipient := "0x1111111111111111111111111111111111111111"
+	sender := "0x3333333333333333333333333333333333333333"
+	txOld164 := "0x" + strings.Repeat("a1", 32)
+	txNew164 := "0x" + strings.Repeat("b2", 32)
+
+	var fail165Once atomic.Bool
+	fail165Once.Store(true)
+	blocks := map[uint64]map[string]any{
+		163: {"number": "0xa3", "hash": hashOf("canon-a", 163), "parentHash": hashOf("canon-a", 162), "transactions": []any{}},
+		164: {
+			"number": "0xa4", "hash": hashOf("canon-b", 164), "parentHash": hashOf("canon-a", 163),
+			"transactions": []any{nativeTxEntry(txNew164, sender, recipient, false, big.NewInt(900))},
+		},
+		165: {"number": "0xa5", "hash": hashOf("canon-b", 165), "parentHash": hashOf("canon-b", 164), "transactions": []any{}},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params []json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var tag string
+		_ = json.Unmarshal(req.Params[0], &tag)
+		num, _ := hexQuantity(tag)
+		if num == 165 && fail165Once.CompareAndSwap(true, false) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": blocks[num]})
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	cache := newNativeBlockCache(30*time.Second, 64, func() time.Time { return now })
+	// Pre-populate cache with pre-reorg blocks 163 and 164 (canon-a).
+	cache.put("ethereum", cachedNativeBlock{number: 163, hash: hashOf("canon-a", 163), parentHash: hashOf("canon-a", 162), fetchedAt: now})
+	cache.put("ethereum", cachedNativeBlock{
+		number: 164, hash: hashOf("canon-a", 164), parentHash: hashOf("canon-a", 163), fetchedAt: now,
+		txs: []cachedNativeTx{{hash: txOld164, from: sender, to: recipient, value: big.NewInt(500)}},
+	})
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	sc := NewEVMScanner(pool).withNativeCache(cache)
+	transfers, err := sc.ScanNativeRange(t.Context(), "ethereum", 163, 165, []string{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transfers) != 1 || transfers[0].TxHash != txNew164 || transfers[0].BlockHash != hashOf("canon-b", 164) {
+		t.Fatalf("reorg detected during retry round did not re-fetch cached block 164: got %+v", transfers)
+	}
+}
+
+func TestSyncWitnessHistoricalCacheDoesNotPromoteStaleHeadToNearTip(t *testing.T) {
+	prevTTL := syncWitnessCacheTTL
+	syncWitnessCacheTTL = 10 * time.Millisecond
+	t.Cleanup(func() { syncWitnessCacheTTL = prevTTL })
+
+	node := newSyncNode(t, 500, nil)
+	pool := nodePool(node)
+
+	head, ep, err := pool.BlockNumberEndpoint(t.Context())
+	if err != nil || head != 500 {
+		t.Fatalf("seed failed: head=%d err=%v", head, err)
+	}
+	// Let the short fresh TTL expire while the 60s historical window remains valid.
+	time.Sleep(25 * time.Millisecond)
+
+	witness := newSyncWitness(pool)
+	// Historical check at height 400 (500-400=100 >= 64) MUST succeed via the 60s
+	// historical cache with zero extra eth_blockNumber RPCs.
+	if err := witness.require(t.Context(), ep, 400, true); err != nil {
+		t.Fatalf("historical witness check failed: %v", err)
+	}
+	if got := node.headCalls.Load(); got != 1 {
+		t.Fatalf("historical check issued unexpected eth_blockNumber: calls=%d, want 1", got)
+	}
+
+	// A subsequent near-tip check (historical=false) at height 500 MUST NOT
+	// reuse the expired head via witness.entries: it must re-probe eth_blockNumber!
+	if err := witness.require(t.Context(), ep, 500, false); err != nil {
+		t.Fatalf("near-tip witness check failed: %v", err)
+	}
+	if got := node.headCalls.Load(); got != 2 {
+		t.Fatalf("historical hit promoted stale head into near-tip witness: calls=%d, want 2", got)
+	}
+}
+
+func TestRecheckCreditedIntervalClauseHandlesNullReason(t *testing.T) {
+	var capturedSQL string
+	sqlDB, sqlMock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		capturedSQL = actual
+		return nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	sqlMock.ExpectQuery("capture").WillReturnRows(observationRows())
+
+	// Only provisional interval set (credited=0, provisional=10s) exercises the NOT (...) branch.
+	w := &Worker{db: sqlDB}
+	w.SetRecheckConfig(0, 10*time.Second, 60)
+	if err := w.recheckCredited(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(capturedSQL, "COALESCE(d.reason, '')") {
+		t.Fatalf("expected NULL-safe COALESCE(d.reason, '') in SQL:\n%s", capturedSQL)
+	}
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	stamp := func(v time.Time) string { return v.Format("2006-01-02 15:04:05") }
+	sqliteQuery := strings.NewReplacer(
+		"d.amount::text", "CAST(d.amount AS TEXT)",
+		"NOW() - INTERVAL '1 hour'", fmt.Sprintf("'%s'", stamp(now.Add(-time.Hour))),
+		"NOW() - INTERVAL '10 seconds'", fmt.Sprintf("'%s'", stamp(now.Add(-10*time.Second))),
+	).Replace(capturedSQL)
+
+	sqliteDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqliteDB.Close() })
+	sqliteDB.SetMaxOpenConns(1)
+	for _, stmt := range []string{
+		`CREATE TABLE payment_orders (id INTEGER PRIMARY KEY, completed_at TEXT, created_at TEXT)`,
+		`CREATE TABLE deposit_transactions (
+			id INTEGER PRIMARY KEY, chain TEXT DEFAULT 'bsc', tx_hash TEXT, log_index INTEGER DEFAULT 0,
+			from_address TEXT DEFAULT 'f', to_address TEXT DEFAULT 't', token TEXT DEFAULT 'tok',
+			amount TEXT DEFAULT '1', block_number INTEGER DEFAULT 101, block_hash TEXT DEFAULT 'bh',
+			reason TEXT, status TEXT DEFAULT 'credited', created_at TEXT, last_attempt_at TEXT,
+			order_id INTEGER, provisional INTEGER NOT NULL DEFAULT 0)`,
+	} {
+		if _, err := sqliteDB.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sqliteDB.ExecContext(t.Context(),
+		`INSERT INTO payment_orders(id, completed_at, created_at) VALUES(1, ?, ?)`,
+		stamp(now.Add(-5*time.Minute)), stamp(now.Add(-5*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	// Finalized row with reason = NULL and recent last_attempt_at = now-2s MUST still be selected when credited=0.
+	if _, err := sqliteDB.ExecContext(t.Context(),
+		`INSERT INTO deposit_transactions(id, tx_hash, reason, status, created_at, last_attempt_at, order_id, provisional) VALUES(1, 'null_reason_finalized', NULL, 'credited', ?, ?, 1, 0)`,
+		stamp(now.Add(-5*time.Minute)), stamp(now.Add(-2*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	// Wait: readObservations scans reason into Go string (not sql.NullString), so query COALESCE for scan check.
+	var txHash string
+	if err := sqliteDB.QueryRowContext(t.Context(), strings.Replace(sqliteQuery, "d.reason,", "COALESCE(d.reason, ''),", 1)).Scan(
+		new(string), &txHash, new(int), new(string), new(string), new(string),
+		new(string), new(uint64), new(string), new(string), new(bool)); err != nil {
+		t.Fatalf("finalized row with NULL reason was filtered out: %v\nSQL:\n%s", err, sqliteQuery)
+	}
+	if txHash != "null_reason_finalized" {
+		t.Fatalf("got %q, want null_reason_finalized", txHash)
 	}
 }

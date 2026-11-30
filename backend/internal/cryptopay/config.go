@@ -385,19 +385,23 @@ func (cfg CryptoConfig) EffectiveScanIntervalSeconds(chain string) int {
 }
 
 // MinWorkerScanInterval returns the base ticker interval needed to satisfy
-// both the global scan interval and every enabled chain's override.
+// every enabled EVM chain's effective scan interval (falling back to the global
+// scan_interval_seconds when no EVM chain is enabled).
 func (cfg CryptoConfig) MinWorkerScanInterval() time.Duration {
-	best := cfg.ScanIntervalSeconds
-	if best <= 0 {
-		best = DefaultScanIntervalSeconds
-	}
+	best := 0
 	for _, chain := range cfg.Chains {
 		if !IsEVMChain(chain) {
 			continue
 		}
-		if sec := cfg.EffectiveScanIntervalSeconds(chain); sec > 0 && sec < best {
+		if sec := cfg.EffectiveScanIntervalSeconds(chain); sec > 0 && (best == 0 || sec < best) {
 			best = sec
 		}
+	}
+	if best <= 0 {
+		best = cfg.ScanIntervalSeconds
+	}
+	if best <= 0 {
+		best = DefaultScanIntervalSeconds
 	}
 	return time.Duration(best) * time.Second
 }
@@ -554,6 +558,9 @@ func normalizeScanTuning(cfg *CryptoConfig, def CryptoConfig) error {
 		}
 		if sec < 0 || sec > maxScanIntervalSeconds {
 			return fmt.Errorf("crypto config: scan_interval_by_chain for chain %q must be between 0 and %d", key, maxScanIntervalSeconds)
+		}
+		if sec == 0 {
+			continue
 		}
 		byChain[key] = sec
 	}

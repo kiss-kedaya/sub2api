@@ -374,7 +374,7 @@
                       <p class="text-xs text-muted">{{ t('admin.crypto.scanTuning.description') }}</p>
                       <USeparator />
                       <div class="grid gap-4 sm:grid-cols-2">
-                        <UFormField :label="t('admin.crypto.scanTuning.scanIntervalSeconds')" :description="t('admin.crypto.scanTuning.scanIntervalSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.scanIntervalSeconds')" :description="t('admin.crypto.scanTuning.scanIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.scan_interval_seconds"
                             data-testid="crypto-scan-interval-seconds"
@@ -383,10 +383,11 @@
                             max="3600"
                             step="1"
                             placeholder="5"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('scan_interval_seconds')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.getLogsAddressBatchSize')" :description="t('admin.crypto.scanTuning.getLogsAddressBatchSizeHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.getLogsAddressBatchSize')" :description="t('admin.crypto.scanTuning.getLogsAddressBatchSizeHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.get_logs_address_batch_size"
                             data-testid="crypto-get-logs-address-batch-size"
@@ -395,7 +396,8 @@
                             max="10000"
                             step="1"
                             placeholder="200"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('get_logs_address_batch_size')"
                           />
                         </UFormField>
                       </div>
@@ -415,6 +417,7 @@
                                 step="1"
                                 placeholder="0"
                                 class="mt-1 w-full"
+                                @blur="clampScanIntervalByChainInput(chain)"
                               />
                             </UFormField>
                           </div>
@@ -430,7 +433,7 @@
                           @update:model-value="setObserveHeadEnabled"
                         />
                       </UFormField>
-                      <UFormField :label="t('admin.crypto.scanTuning.observeHeadIntervalSeconds')" :description="t('admin.crypto.scanTuning.observeHeadIntervalSecondsHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                      <UFormField :label="t('admin.crypto.scanTuning.observeHeadIntervalSeconds')" :description="t('admin.crypto.scanTuning.observeHeadIntervalSecondsHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'max-sm:w-full' }">
                         <UInput
                           v-model.number="config.observe_head_interval_seconds"
                           data-testid="crypto-observe-head-interval-seconds"
@@ -440,12 +443,13 @@
                           step="1"
                           placeholder="5"
                           :disabled="config.observe_head_enabled === false"
-                          class="w-40"
+                          class="w-full sm:w-40"
+                          @blur="clampScanTuningField('observe_head_interval_seconds')"
                         />
                       </UFormField>
                       <USeparator />
                       <div class="grid gap-4 sm:grid-cols-3">
-                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayIntervalSeconds')" :description="t('admin.crypto.scanTuning.recentReplayIntervalSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayIntervalSeconds')" :description="t('admin.crypto.scanTuning.recentReplayIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.recent_replay_interval_seconds"
                             data-testid="crypto-recent-replay-interval-seconds"
@@ -454,10 +458,11 @@
                             max="86400"
                             step="1"
                             placeholder="20"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('recent_replay_interval_seconds')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayWindow')" :description="t('admin.crypto.scanTuning.recentReplayWindowHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayWindow')" :description="t('admin.crypto.scanTuning.recentReplayWindowHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.recent_replay_window"
                             data-testid="crypto-recent-replay-window"
@@ -466,10 +471,11 @@
                             max="100000"
                             step="1"
                             placeholder="2000"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('recent_replay_window')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayBatchBlocks')" :description="t('admin.crypto.scanTuning.recentReplayBatchBlocksHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayBatchBlocks')" :description="t('admin.crypto.scanTuning.recentReplayBatchBlocksHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.recent_replay_batch_blocks"
                             data-testid="crypto-recent-replay-batch-blocks"
@@ -478,13 +484,14 @@
                             max="100000"
                             step="1"
                             placeholder="500"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('recent_replay_batch_blocks')"
                           />
                         </UFormField>
                       </div>
                       <USeparator />
                       <div class="grid gap-4 sm:grid-cols-3">
-                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.credited_recheck_interval_seconds"
                             data-testid="crypto-credited-recheck-interval-seconds"
@@ -493,10 +500,11 @@
                             max="3600"
                             step="1"
                             placeholder="60"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('credited_recheck_interval_seconds')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.provisionalRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.provisionalRecheckIntervalSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.provisionalRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.provisionalRecheckIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.provisional_recheck_interval_seconds"
                             data-testid="crypto-provisional-recheck-interval-seconds"
@@ -505,10 +513,11 @@
                             max="3600"
                             step="1"
                             placeholder="10"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('provisional_recheck_interval_seconds')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckWindowMinutes')" :description="t('admin.crypto.scanTuning.creditedRecheckWindowMinutesHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckWindowMinutes')" :description="t('admin.crypto.scanTuning.creditedRecheckWindowMinutesHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.credited_recheck_window_minutes"
                             data-testid="crypto-credited-recheck-window-minutes"
@@ -517,13 +526,14 @@
                             max="1440"
                             step="1"
                             placeholder="60"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('credited_recheck_window_minutes')"
                           />
                         </UFormField>
                       </div>
                       <USeparator />
                       <div class="grid gap-4 sm:grid-cols-2">
-                        <UFormField :label="t('admin.crypto.scanTuning.idleGuardIntervalSeconds')" :description="t('admin.crypto.scanTuning.idleGuardIntervalSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.idleGuardIntervalSeconds')" :description="t('admin.crypto.scanTuning.idleGuardIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.idle_guard_interval_seconds"
                             data-testid="crypto-idle-guard-interval-seconds"
@@ -532,10 +542,11 @@
                             max="3600"
                             step="1"
                             placeholder="5"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('idle_guard_interval_seconds')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.chainProofTtlSeconds')" :description="t('admin.crypto.scanTuning.chainProofTtlSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.chainProofTtlSeconds')" :description="t('admin.crypto.scanTuning.chainProofTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.chain_proof_ttl_seconds"
                             data-testid="crypto-chain-proof-ttl-seconds"
@@ -544,10 +555,11 @@
                             max="86400"
                             step="1"
                             placeholder="300"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('chain_proof_ttl_seconds')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.nodeStatusTickSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusTickSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.nodeStatusTickSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusTickSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.node_status_tick_seconds"
                             data-testid="crypto-node-status-tick-seconds"
@@ -556,10 +568,11 @@
                             max="3600"
                             step="1"
                             placeholder="15"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('node_status_tick_seconds')"
                           />
                         </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.nodeStatusCacheTtlSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusCacheTtlSecondsHint')">
+                        <UFormField :label="t('admin.crypto.scanTuning.nodeStatusCacheTtlSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusCacheTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                           <UInput
                             v-model.number="config.node_status_cache_ttl_seconds"
                             data-testid="crypto-node-status-cache-ttl-seconds"
@@ -568,7 +581,8 @@
                             max="300"
                             step="1"
                             placeholder="5"
-                            class="mt-1 w-full"
+                            class="w-full"
+                            @blur="clampScanTuningField('node_status_cache_ttl_seconds')"
                           />
                         </UFormField>
                       </div>
@@ -1958,24 +1972,81 @@ function setObserveHeadEnabled(value: boolean) {
   config.value.observe_head_enabled = value === true
 }
 
-function normalizePositiveInt(value: unknown, fallback: number): number {
-  const num = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(num) || num <= 0) return fallback
-  return Math.trunc(num)
+type ScanTuningIntKey =
+  | 'scan_interval_seconds'
+  | 'observe_head_interval_seconds'
+  | 'recent_replay_interval_seconds'
+  | 'recent_replay_window'
+  | 'recent_replay_batch_blocks'
+  | 'get_logs_address_batch_size'
+  | 'credited_recheck_interval_seconds'
+  | 'provisional_recheck_interval_seconds'
+  | 'credited_recheck_window_minutes'
+  | 'idle_guard_interval_seconds'
+  | 'chain_proof_ttl_seconds'
+  | 'node_status_tick_seconds'
+  | 'node_status_cache_ttl_seconds'
+
+const SCAN_TUNING_INT_BOUNDS: Record<ScanTuningIntKey, { default: number; min: number; max: number }> = {
+  scan_interval_seconds: { default: 5, min: 1, max: 3600 },
+  observe_head_interval_seconds: { default: 5, min: 1, max: 3600 },
+  recent_replay_interval_seconds: { default: 20, min: 1, max: 86400 },
+  recent_replay_window: { default: 2000, min: 1, max: 100000 },
+  recent_replay_batch_blocks: { default: 500, min: 1, max: 100000 },
+  get_logs_address_batch_size: { default: 200, min: 1, max: 10000 },
+  credited_recheck_interval_seconds: { default: 60, min: 1, max: 3600 },
+  provisional_recheck_interval_seconds: { default: 10, min: 1, max: 3600 },
+  credited_recheck_window_minutes: { default: 60, min: 1, max: 1440 },
+  idle_guard_interval_seconds: { default: 5, min: 1, max: 3600 },
+  chain_proof_ttl_seconds: { default: 300, min: 10, max: 86400 },
+  node_status_tick_seconds: { default: 15, min: 5, max: 3600 },
+  node_status_cache_ttl_seconds: { default: 5, min: 1, max: 300 }
 }
 
-function sanitizeNonNegativeIntMap(source: Record<string, number> | undefined, blankAsZero = false): Record<string, number> {
+function isScanTuningIntKey(key: keyof CryptoConfig): key is ScanTuningIntKey {
+  return key in SCAN_TUNING_INT_BOUNDS
+}
+
+function normalizeScanTuningInt(key: ScanTuningIntKey, value: unknown): number {
+  const spec = SCAN_TUNING_INT_BOUNDS[key]
+  if (value === null || value === undefined || value === '') return spec.default
+  const num = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(num) || num <= 0) return spec.default
+  return Math.min(spec.max, Math.max(spec.min, Math.trunc(num)))
+}
+
+function clampScanTuningField(key: ScanTuningIntKey) {
+  if (!config.value) return
+  config.value[key] = normalizeScanTuningInt(key, config.value[key])
+}
+
+function sanitizePositiveIntMap(source: Record<string, number> | undefined, maxVal = 3600): Record<string, number> {
   const out: Record<string, number> = {}
-  for (const [chain, raw] of Object.entries(source ?? {})) {
-    if (raw === null || raw === undefined || (raw as unknown) === '') {
-      if (blankAsZero) out[chain] = 0
-      continue
-    }
+  for (const chain of Object.keys(source ?? {}).sort()) {
+    const raw = source?.[chain]
+    if (raw === null || raw === undefined || (raw as unknown) === '') continue
     const num = typeof raw === 'number' ? raw : Number(raw)
     if (!Number.isFinite(num)) continue
-    out[chain] = Math.max(0, Math.trunc(num))
+    const truncated = Math.trunc(num)
+    if (truncated <= 0) continue
+    out[chain] = Math.min(maxVal, truncated)
   }
   return out
+}
+
+function clampScanIntervalByChainInput(chain: string) {
+  if (!config.value?.scan_interval_by_chain) return
+  const raw = config.value.scan_interval_by_chain[chain]
+  if (raw === null || raw === undefined || (raw as unknown) === '') {
+    delete config.value.scan_interval_by_chain[chain]
+    return
+  }
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(num) || Math.trunc(num) <= 0) {
+    delete config.value.scan_interval_by_chain[chain]
+    return
+  }
+  config.value.scan_interval_by_chain[chain] = Math.min(3600, Math.trunc(num))
 }
 
 async function loadConfig() {
@@ -1997,21 +2068,21 @@ async function loadConfig() {
       confirmations: loaded.confirmations ?? {},
       scan_range: loaded.scan_range ?? {},
       scan_concurrency: loaded.scan_concurrency ?? {},
-      scan_interval_seconds: normalizePositiveInt(loaded.scan_interval_seconds, 5),
-      scan_interval_by_chain: loaded.scan_interval_by_chain ?? {},
+      scan_interval_seconds: normalizeScanTuningInt('scan_interval_seconds', loaded.scan_interval_seconds),
+      scan_interval_by_chain: sanitizePositiveIntMap(loaded.scan_interval_by_chain),
       observe_head_enabled: loaded.observe_head_enabled ?? true,
-      observe_head_interval_seconds: normalizePositiveInt(loaded.observe_head_interval_seconds, 5),
-      recent_replay_interval_seconds: normalizePositiveInt(loaded.recent_replay_interval_seconds, 20),
-      recent_replay_window: normalizePositiveInt(loaded.recent_replay_window, 2000),
-      recent_replay_batch_blocks: normalizePositiveInt(loaded.recent_replay_batch_blocks, 500),
-      get_logs_address_batch_size: normalizePositiveInt(loaded.get_logs_address_batch_size, 200),
-      credited_recheck_interval_seconds: normalizePositiveInt(loaded.credited_recheck_interval_seconds, 60),
-      provisional_recheck_interval_seconds: normalizePositiveInt(loaded.provisional_recheck_interval_seconds, 10),
-      credited_recheck_window_minutes: normalizePositiveInt(loaded.credited_recheck_window_minutes, 60),
-      idle_guard_interval_seconds: normalizePositiveInt(loaded.idle_guard_interval_seconds, 5),
-      chain_proof_ttl_seconds: normalizePositiveInt(loaded.chain_proof_ttl_seconds, 300),
-      node_status_tick_seconds: normalizePositiveInt(loaded.node_status_tick_seconds, 15),
-      node_status_cache_ttl_seconds: normalizePositiveInt(loaded.node_status_cache_ttl_seconds, 5),
+      observe_head_interval_seconds: normalizeScanTuningInt('observe_head_interval_seconds', loaded.observe_head_interval_seconds),
+      recent_replay_interval_seconds: normalizeScanTuningInt('recent_replay_interval_seconds', loaded.recent_replay_interval_seconds),
+      recent_replay_window: normalizeScanTuningInt('recent_replay_window', loaded.recent_replay_window),
+      recent_replay_batch_blocks: normalizeScanTuningInt('recent_replay_batch_blocks', loaded.recent_replay_batch_blocks),
+      get_logs_address_batch_size: normalizeScanTuningInt('get_logs_address_batch_size', loaded.get_logs_address_batch_size),
+      credited_recheck_interval_seconds: normalizeScanTuningInt('credited_recheck_interval_seconds', loaded.credited_recheck_interval_seconds),
+      provisional_recheck_interval_seconds: normalizeScanTuningInt('provisional_recheck_interval_seconds', loaded.provisional_recheck_interval_seconds),
+      credited_recheck_window_minutes: normalizeScanTuningInt('credited_recheck_window_minutes', loaded.credited_recheck_window_minutes),
+      idle_guard_interval_seconds: normalizeScanTuningInt('idle_guard_interval_seconds', loaded.idle_guard_interval_seconds),
+      chain_proof_ttl_seconds: normalizeScanTuningInt('chain_proof_ttl_seconds', loaded.chain_proof_ttl_seconds),
+      node_status_tick_seconds: normalizeScanTuningInt('node_status_tick_seconds', loaded.node_status_tick_seconds),
+      node_status_cache_ttl_seconds: normalizeScanTuningInt('node_status_cache_ttl_seconds', loaded.node_status_cache_ttl_seconds),
       hot_wallet_evm: loaded.hot_wallet_evm ?? '',
       hot_wallet_solana: loaded.hot_wallet_solana ?? '',
       hot_index: 0,
@@ -2098,7 +2169,8 @@ const RISKY_FIELDS: Array<{ key: keyof CryptoConfig; label: string }> = [
 function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unknown {
   if (key === 'sweep_concurrency') return normalizeSweepConcurrency(cfg[key])
   if (key === 'gas_topup') return sanitizeNonNegativeMap(cfg[key], true)
-  if (key === 'scan_interval_by_chain') return sanitizeNonNegativeIntMap(cfg[key], true)
+  if (key === 'scan_interval_by_chain') return sanitizePositiveIntMap(cfg[key])
+  if (isScanTuningIntKey(key)) return normalizeScanTuningInt(key, cfg[key])
   return cfg[key]
 }
 
@@ -2163,6 +2235,12 @@ async function saveConfig() {
       if ('scan_interval_by_chain' in patch && patch.scan_interval_by_chain) {
         snapshot.scan_interval_by_chain = { ...patch.scan_interval_by_chain }
         if (config.value) config.value.scan_interval_by_chain = { ...patch.scan_interval_by_chain }
+      }
+      for (const tuningKey of Object.keys(SCAN_TUNING_INT_BOUNDS) as ScanTuningIntKey[]) {
+        if (tuningKey in patch && patch[tuningKey] !== undefined) {
+          snapshot[tuningKey] = patch[tuningKey]
+          if (config.value) config.value[tuningKey] = patch[tuningKey]
+        }
       }
       if ('sweep_concurrency' in patch && patch.sweep_concurrency !== undefined) {
         snapshot.sweep_concurrency = patch.sweep_concurrency

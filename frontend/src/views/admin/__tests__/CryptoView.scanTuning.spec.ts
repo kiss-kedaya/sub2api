@@ -132,4 +132,48 @@ describe('CryptoView advanced scan & RPC tuning section', () => {
       credited_recheck_interval_seconds: 120
     })
   })
+
+  it('normalizes cleared/float/out-of-range tuning inputs and avoids spurious diffs on zero per-chain overrides', async () => {
+    serverConfig.scan_interval_by_chain = { ethereum: 12 }
+    const wrapper = await openConfigTab()
+    await wrapper.get('[data-testid="crypto-scan-tuning-toggle"]').trigger('click')
+    await flushPromises()
+
+    // Entering 0 on an unset chain (bsc) and clearing scan_interval_seconds back to blank (=default 5)
+    // must NOT produce spurious diffs or trigger 2FA when saving an unrelated low-risk field.
+    const bscInterval = wrapper.get('[data-testid="crypto-scan-interval-bsc"]')
+    await bscInterval.setValue('0')
+    await bscInterval.trigger('blur')
+    const globalInterval = wrapper.get('[data-testid="crypto-scan-interval-seconds"]')
+    await globalInterval.setValue('')
+    await globalInterval.trigger('blur')
+    await wrapper.get('[data-testid="crypto-credit-min"]').setValue('3')
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('#crypto-security-code').exists()).toBe(false)
+    expect(mocks.put).toHaveBeenCalledTimes(1)
+    expect(mocks.put.mock.calls[0][1]).toEqual({ credit_min_amount: 3 })
+
+    // Entering float/over-max values and clearing ethereum's existing override (12 -> 0)
+    // sends strictly normalized bounded integers and {} for scan_interval_by_chain.
+    mocks.put.mockClear()
+    await wrapper.get('[data-testid="crypto-scan-interval-seconds"]').setValue('12.9')
+    await wrapper.get('[data-testid="crypto-node-status-cache-ttl-seconds"]').setValue('999')
+    await wrapper.get('[data-testid="crypto-scan-interval-ethereum"]').setValue('0')
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('#crypto-security-code').exists()).toBe(true)
+    await wrapper.get('#crypto-security-code').setValue('123456')
+    await wrapper.get('#crypto-security-form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.put).toHaveBeenCalledTimes(1)
+    expect(mocks.put.mock.calls[0][1]).toEqual({
+      scan_interval_seconds: 12,
+      scan_interval_by_chain: {},
+      node_status_cache_ttl_seconds: 300
+    })
+  })
 })

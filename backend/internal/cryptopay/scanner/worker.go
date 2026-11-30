@@ -142,7 +142,10 @@ type Worker struct {
 	// counter writes. Production workers (positive interval) turn it on.
 	liveProgress        bool
 	depositScanObserver func(DepositScanObservation)
-	depositScanRound    uint64 // Periodic worker goroutine only.
+	// chainScanRound tracks per-chain periodic due-attempt counters (guarded by
+	// replayMu) so slower per-chain intervals stay continuous while lock
+	// contention or pre-scan failures still break continuity.
+	chainScanRound map[string]uint64
 	// coverage is the per-pass record of security-scanned blocks. Pending
 	// credit is allowed only for blocks this pass proved were security-scanned.
 	coverage map[string]*chainCoverage
@@ -267,8 +270,7 @@ func (w *Worker) headSecurityWindowPlan(chain ChainConfig, head, wantFrom, manua
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
 	g := w.headGates[chain.Chain]
-	refresh := max(defaultHeadRefreshInterval, chain.ObserveHeadInterval)
-	if g == nil || !g.hasSecurity || head < g.lastSecurityHead || g.lastSecurityHead < wantFrom || now.Sub(g.lastSecurityAt) >= refresh {
+	if g == nil || !g.hasSecurity || head < g.lastSecurityHead || g.lastSecurityHead < wantFrom || wantFrom < g.lastSecurityFrom || now.Sub(g.lastSecurityAt) >= defaultHeadRefreshInterval {
 		return wantFrom, true, true, 0, 0
 	}
 	if head == g.lastSecurityHead {
@@ -807,8 +809,17 @@ func (w *Worker) run(ctx context.Context) {
 // operator asking to try now, and always runs.
 type periodicPassKey struct{}
 
+// rateLimitRetryKey marks scanAll's immediate retry after a 429 rate limit so
+// chains with ScanInterval > w.interval are retried once instead of being
+// skipped by periodic interval gating.
+type rateLimitRetryKey struct{}
+
 func isPeriodicPass(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(periodicPassKey{}) != nil
+}
+
+func isRateLimitedRetry(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(rateLimitRetryKey{}) != nil
 }
 
 // chainPause is the retry gate of one chain after consecutive stalled passes.
@@ -981,7 +992,8 @@ func (w *Worker) scanAll(parent context.Context) {
 				return
 			case <-time.After(scanRateLimitRoundBackoff):
 			}
-			if retried := w.runPeriodicPass(ctx); retried == nil {
+			retryCtx := context.WithValue(ctx, rateLimitRetryKey{}, true)
+			if retried := w.runPeriodicPass(retryCtx); retried == nil {
 				return
 			} else if parent.Err() != nil {
 				return
@@ -998,8 +1010,8 @@ func (w *Worker) scanAll(parent context.Context) {
 
 // scanRateLimitRoundBackoff is how long one pass waits before repeating a round
 // that a node throttled. Short enough to stay inside the scan interval, long
-// enough for a per-second budget to refill.
-const scanRateLimitRoundBackoff = 3 * time.Second
+// enough for a per-second budget to refill. A var so tests do not sleep.
+var scanRateLimitRoundBackoff = 3 * time.Second
 
 // isRateLimitedScan reports whether any failure in err is an HTTP/RPC 429.
 func isRateLimitedScan(err error) bool {
@@ -1083,8 +1095,7 @@ func (w *Worker) runPeriodicPass(ctx context.Context) error {
 	if w.depositScanObserver == nil {
 		return w.RunOnce(ctx)
 	}
-	w.depositScanRound++
-	return w.runOnceFrom(ctx, 0, w.depositScanRound)
+	return w.runOnceFrom(ctx, 0, true)
 }
 
 // RunOnce executes the complete background pass, including pending confirmations
@@ -1122,16 +1133,39 @@ func (w *Worker) ScanChains(scope ...string) ([]ChainConfig, error) {
 // scope limits discovery and maintenance; a rewind requires exactly one chain.
 // Rewinding reuses the ledger's unique transfer identity.
 func (w *Worker) RunOnceFrom(ctx context.Context, fromBlock uint64, scope ...string) error {
-	return w.runOnceFrom(ctx, fromBlock, 0, scope...)
+	return w.runOnceFrom(ctx, fromBlock, false, scope...)
 }
 
-func (w *Worker) runOnceFrom(ctx context.Context, fromBlock, periodicRound uint64, scope ...string) (err error) {
+func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePeriodic bool, scope ...string) (err error) {
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
 	chains, err := w.ScanChains(scope...)
 	if err != nil {
 		return err
+	}
+	periodic := isPeriodicPass(ctx)
+	passNow := w.now()
+	dueChains := make(map[string]bool, len(chains))
+	var dueRounds map[string]uint64
+	if observePeriodic && fromBlock == 0 && w.handler != nil {
+		dueRounds = make(map[string]uint64, len(chains))
+	}
+	for _, chain := range chains {
+		due := !periodic || fromBlock != 0 || w.isChainPeriodicDue(chain, passNow)
+		dueChains[chain.Chain] = due
+		if due && dueRounds != nil {
+			// Advance the chain's periodic attempt counter before lock acquisition
+			// so contended or pre-scan-failed ticks break continuity for due chains
+			// while intentionally unscheduled chains keep consecutive rounds.
+			w.replayMu.Lock()
+			if w.chainScanRound == nil {
+				w.chainScanRound = make(map[string]uint64, len(chains))
+			}
+			w.chainScanRound[chain.Chain]++
+			dueRounds[chain.Chain] = w.chainScanRound[chain.Chain]
+			w.replayMu.Unlock()
+		}
 	}
 	if w != nil && w.beforePass != nil {
 		if err := w.beforePass(ctx); err != nil {
@@ -1186,13 +1220,11 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock, periodicRound uint6
 	w.replayMu.Lock()
 	w.coverage = make(map[string]*chainCoverage)
 	w.replayMu.Unlock()
-	periodic := isPeriodicPass(ctx)
-	passNow := w.now()
 	var bscHead *chainHeadSnapshot
 	if w.liveProgress && fromBlock == 0 && w.handler != nil {
 		for _, chain := range chains {
 			if chain.Chain == "bsc" {
-				if !chain.DisableObserveHead && (!periodic || w.isChainPeriodicDue(chain, passNow)) {
+				if !chain.DisableObserveHead && dueChains[chain.Chain] {
 					bscHead = w.observeConfiguredHead(ctx, chain)
 				}
 				break
@@ -1202,19 +1234,16 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock, periodicRound uint6
 	// Discover new payments before rotating historical receipt/reorg checks.
 	// Maintenance has its own bounded budget and must not delay fresh deposits.
 	for _, chain := range chains {
-		if periodic && fromBlock == 0 && !w.isChainPeriodicDue(chain, passNow) {
+		if !dueChains[chain.Chain] {
 			continue
-		}
-		if periodic && fromBlock == 0 {
-			w.markChainPeriodicScanned(chain.Chain, passNow)
 		}
 		var scanErr error
 		var snapshot *chainHeadSnapshot
 		if chain.Chain == "bsc" {
 			snapshot = bscHead
 		}
-		if periodicRound != 0 && w.handler != nil {
-			observation := DepositScanObservation{Chain: chain.Chain, Round: periodicRound, At: w.now()}
+		if round := dueRounds[chain.Chain]; round != 0 && w.handler != nil {
+			observation := DepositScanObservation{Chain: chain.Chain, Round: round, At: w.now()}
 			scanErr = w.scanChainObserved(ctx, chain, fromBlock, snapshot, &observation)
 			if !errors.Is(ctx.Err(), context.Canceled) {
 				observation.Failed = scanErr != nil
@@ -1222,6 +1251,9 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock, periodicRound uint6
 			}
 		} else {
 			scanErr = w.scanChainFromSnapshot(ctx, chain, fromBlock, snapshot)
+		}
+		if periodic && fromBlock == 0 && ctx.Err() == nil && (isRateLimitedRetry(ctx) || !isRateLimitedScan(scanErr)) {
+			w.markChainPeriodicScanned(chain.Chain, passNow)
 		}
 		if periodic && fromBlock == 0 {
 			w.noteChainPass(chain, scanErr, w.now())
@@ -1327,6 +1359,11 @@ func (w *Worker) ScanOnce(ctx context.Context) (err error) {
 			return err
 		}
 	}
+	// Reset per-pass coverage so long-lived workers (such as cached idle guard
+	// workers in RunGuardScan) never accumulate unbounded ranges across passes.
+	w.replayMu.Lock()
+	w.coverage = make(map[string]*chainCoverage)
+	w.replayMu.Unlock()
 	for _, chain := range w.chains {
 		if scanErr := w.scanChain(ctx, chain); scanErr != nil {
 			err = errors.Join(err, fmt.Errorf("scan %s: %w", chain.Chain, scanErr))
@@ -1467,21 +1504,20 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		span = min(span, head)
 		wantFrom := head - span + 1
 		scanFrom, shouldScan, fullRefresh, carryFrom, carryTo := w.headSecurityWindowPlan(chain, head, wantFrom, manualFromBlock, now)
-		if carryTo > 0 && carryFrom <= carryTo {
-			w.markSecurityCovered(chain.Chain, carryFrom, carryTo)
-		}
-		if shouldScan {
-			if err := w.securityRange(ctx, passScanner, pool, chain, scanFrom, head); err != nil {
-				// This head window is an early warning only. A slow public node
-				// failing it must not freeze deposit discovery: every deposit range
-				// below still runs securityRange itself before credit or cursor
-				// progress. The failure stays in the result for manual callers.
-				headErr := stageErr(chain.Chain, "security", scanFrom, head, err)
-				defer func() { scanErr = errors.Join(headErr, scanErr) }()
-			} else {
-				w.markSecurityCovered(chain.Chain, wantFrom, head)
-				w.recordHeadSecuritySuccess(chain.Chain, wantFrom, head, fullRefresh, now)
+		if !shouldScan {
+			if carryTo > 0 && carryFrom <= carryTo {
+				w.markSecurityCovered(chain.Chain, carryFrom, carryTo)
 			}
+		} else if err := w.securityRange(ctx, passScanner, pool, chain, scanFrom, head); err != nil {
+			// This head window is an early warning only. A slow public node
+			// failing it must not freeze deposit discovery: every deposit range
+			// below still runs securityRange itself before credit or cursor
+			// progress. The failure stays in the result for manual callers.
+			headErr := stageErr(chain.Chain, "security", scanFrom, head, err)
+			defer func() { scanErr = errors.Join(headErr, scanErr) }()
+		} else {
+			w.markSecurityCovered(chain.Chain, wantFrom, head)
+			w.recordHeadSecuritySuccess(chain.Chain, wantFrom, head, fullRefresh, now)
 		}
 	}
 	if snapshot == nil && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
@@ -1556,7 +1592,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		// Forward work is waiting but the last attempts at it all failed: leave it
 		// to the next scheduled attempt. Everything above (head window, head
 		// observation, coverage) already ran this pass.
-		if paused, ok := w.forwardPause(chain.Chain, time.Now()); ok {
+		if paused, ok := w.forwardPause(chain.Chain, w.now()); ok {
 			return stageErr(chain.Chain, "deposit", last+1, confirmed, paused)
 		}
 	}

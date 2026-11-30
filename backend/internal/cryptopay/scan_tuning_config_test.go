@@ -121,6 +121,18 @@ func TestScanTuningPerChainOverridesAndPatchApply(t *testing.T) {
 	require.Equal(t, 30, norm.EffectiveScanIntervalSeconds(ChainEthereum))
 	require.Equal(t, 15, norm.EffectiveScanIntervalSeconds(ChainPolygon))
 	require.Equal(t, 5*time.Second, norm.MinWorkerScanInterval())
+	_, hasZeroPolygon := norm.ScanIntervalByChain[ChainPolygon]
+	require.False(t, hasZeroPolygon, "0 override must be omitted so canonical config matches empty map")
+
+	// When every enabled EVM chain overrides higher than global scan_interval_seconds,
+	// MinWorkerScanInterval uses the minimum enabled chain interval (30s, not 5s).
+	slowOnly := DefaultCryptoConfig()
+	slowOnly.Chains = []string{ChainEthereum}
+	slowOnly.ScanIntervalSeconds = 5
+	slowOnly.ScanIntervalByChain = map[string]int{ChainEthereum: 30}
+	slowNorm, err := NormalizeConfig(slowOnly)
+	require.NoError(t, err)
+	require.Equal(t, 30*time.Second, slowNorm.MinWorkerScanInterval())
 
 	// Patch updates explicit fields without clobbering omitted ones or aliasing maps/pointers.
 	obsFalse := false

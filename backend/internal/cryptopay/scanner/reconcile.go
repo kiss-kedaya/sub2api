@@ -100,16 +100,16 @@ func (w *Worker) creditedRecheckIntervalClause() string {
 		return fmt.Sprintf(`
 		   AND (d.last_attempt_at IS NULL OR d.last_attempt_at < NOW() -
 		       CASE
-		           WHEN d.provisional OR d.reason LIKE 'reorg_missing_receipt:%%' THEN INTERVAL '%d seconds'
+		           WHEN d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%%' THEN INTERVAL '%d seconds'
 		           ELSE INTERVAL '%d seconds'
 		       END)`, provisionalSec, creditedSec)
 	case creditedSec > 0:
 		return fmt.Sprintf(`
-		   AND (d.provisional OR d.reason LIKE 'reorg_missing_receipt:%%'
+		   AND (d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%%'
 		        OR d.last_attempt_at IS NULL OR d.last_attempt_at < NOW() - INTERVAL '%d seconds')`, creditedSec)
 	default:
 		return fmt.Sprintf(`
-		   AND (NOT (d.provisional OR d.reason LIKE 'reorg_missing_receipt:%%')
+		   AND (NOT (d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%%')
 		        OR d.last_attempt_at IS NULL OR d.last_attempt_at < NOW() - INTERVAL '%d seconds')`, provisionalSec)
 	}
 }

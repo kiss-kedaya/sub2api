@@ -477,10 +477,14 @@ func (e *LogsError) Error() string {
 
 func (e *LogsError) Unwrap() error { return e.Err }
 
-const (
+var (
 	// syncWitnessCacheTTL reuses a recent direct eth_blockNumber observation
-	// from the same endpoint across nearby stages/passes.
+	// from the same endpoint across nearby stages/passes. A var so tests can
+	// verify expiry without sleeping 5 seconds.
 	syncWitnessCacheTTL = 5 * time.Second
+)
+
+const (
 	// syncWitnessHistoricalCacheTTL allows historical replay ranges clearly
 	// behind an endpoint's already-verified head to avoid redundant
 	// eth_blockNumber witness probes.
@@ -553,7 +557,9 @@ func (w *syncWitness) require(ctx context.Context, endpoint string, height uint6
 		}
 		if historical {
 			if cached, ok := w.pool.CachedEndpointHead(endpoint, syncWitnessHistoricalCacheTTL); ok && cached >= height && cached-height >= syncWitnessHistoricalDepth {
-				w.record(endpoint, cached)
+				// Do not promote an up-to-60s-old historical head into w.entries:
+				// near-tip non-historical checks in the same pass must still require
+				// fresh proof within syncWitnessCacheTTL.
 				return nil
 			}
 		}
