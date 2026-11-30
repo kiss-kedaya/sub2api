@@ -458,12 +458,13 @@ type PublicSettings struct {
 	ThemeFont        string  `json:"theme_font"`
 	ThemeDefaultMode string  `json:"theme_default_mode"`
 
-	SubsiteID               *int64 `json:"subsite_id,omitempty"`
-	SubsiteDomain           string `json:"subsite_domain,omitempty"`
-	OAuthBrokerOrigin       string `json:"oauth_broker_origin,omitempty"`
-	SubsiteFooterText       string `json:"subsite_footer_text,omitempty"`
-	SubsiteContactURL       string `json:"subsite_contact_url,omitempty"`
-	SubsiteSelfApplyEnabled bool   `json:"subsite_self_apply_enabled"`
+	SubsiteID               *int64   `json:"subsite_id,omitempty"`
+	SubsiteDomain           string   `json:"subsite_domain,omitempty"`
+	OAuthBrokerOrigin       string   `json:"oauth_broker_origin,omitempty"`
+	OAuthCustomProviders    []string `json:"oauth_custom_providers,omitempty"`
+	SubsiteFooterText       string   `json:"subsite_footer_text,omitempty"`
+	SubsiteContactURL       string   `json:"subsite_contact_url,omitempty"`
+	SubsiteSelfApplyEnabled bool     `json:"subsite_self_apply_enabled"`
 }
 
 type LoginAgreementDocument struct {

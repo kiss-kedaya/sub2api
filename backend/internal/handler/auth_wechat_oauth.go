@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -132,7 +131,7 @@ func (h *AuthHandler) WeChatOAuthStart(c *gin.Context) {
 	wechatSetCookie(c, wechatOAuthIntentCookieName, encodeCookieValue(intent), wechatOAuthCookieMaxAgeSec, secureCookie)
 	wechatSetCookie(c, wechatOAuthModeCookieName, encodeCookieValue(cfg.mode), wechatOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+	if !h.captureOAuthSubsiteOriginForProvider(c, "wechat", secureCookie) {
 		return
 	}
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
@@ -208,6 +207,9 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 		redirectOAuthError(c, frontendCallback, "invalid_state", "missing oauth mode", "")
 		return
 	}
+	if _, ok := h.verifySubsiteOAuthCallbackTenant(c, frontendCallback); !ok {
+		return
+	}
 
 	cfg, err := h.getWeChatOAuthConfig(c.Request.Context(), mode, c)
 	if err != nil {
@@ -251,15 +253,17 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 		"suggested_display_name": strings.TrimSpace(userInfo.Nickname),
 		"suggested_avatar_url":   strings.TrimSpace(userInfo.HeadImgURL),
 	}
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
+	providerKey := scopedWeChatProviderKey(oauthCtx)
 	identityRef := service.PendingAuthIdentityKey{
 		ProviderType:    "wechat",
-		ProviderKey:     wechatOAuthProviderKey,
+		ProviderKey:     providerKey,
 		ProviderSubject: providerSubject,
 	}
 
 	normalizedIntent := normalizeWeChatOAuthIntent(intent)
 	if normalizedIntent == wechatOAuthIntentBind {
-		if err := h.createWeChatBindPendingSession(c, cfg, providerSubject, openid, redirectTo, browserSessionKey, upstreamClaims); err != nil {
+		if err := h.createWeChatBindPendingSession(c, cfg, providerKey, providerSubject, openid, redirectTo, browserSessionKey, upstreamClaims); err != nil {
 			switch infraerrors.Code(err) {
 			case http.StatusConflict:
 				redirectOAuthError(c, frontendCallback, "ownership_conflict", infraerrors.Reason(err), infraerrors.Message(err))
@@ -287,11 +291,20 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 		}
 	}
 	if existingIdentityUser != nil {
+		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
+			ID:     existingIdentityUser.ID,
+			Email:  existingIdentityUser.Email,
+			Role:   existingIdentityUser.Role,
+			Status: existingIdentityUser.Status,
+		}); err != nil {
+			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
+			return
+		}
 		if err := h.ensureWeChatRuntimeIdentityBinding(c.Request.Context(), existingIdentityUser.ID, identityRef, upstreamClaims); err != nil {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
 		}
-		if err := h.createWeChatPendingSession(c, normalizedIntent, providerSubject, existingIdentityUser.Email, redirectTo, browserSessionKey, upstreamClaims, nil, nil, &existingIdentityUser.ID); err != nil {
+		if err := h.createWeChatPendingSession(c, normalizedIntent, providerKey, providerSubject, existingIdentityUser.Email, redirectTo, browserSessionKey, upstreamClaims, nil, nil, &existingIdentityUser.ID); err != nil {
 			redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth login", "")
 			return
 		}
@@ -340,7 +353,7 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 // WeChatPaymentOAuthStart starts the WeChat payment OAuth flow.
 // GET /api/v1/auth/oauth/wechat/payment/start?payment_type=wxpay&redirect=/purchase
 func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
-	cfg, err := h.getWeChatOAuthConfig(c.Request.Context(), "mp", c)
+	cfg, err := h.getPlatformWeChatPaymentOAuthConfig(c.Request.Context(), c)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -488,7 +501,7 @@ func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 	scope, _ := readCookieDecoded(c, wechatPaymentOAuthScope)
 	scope = normalizeWeChatPaymentScope(scope)
 
-	cfg, err := h.getWeChatOAuthConfig(c.Request.Context(), "mp", c)
+	cfg, err := h.getPlatformWeChatPaymentOAuthConfig(c.Request.Context(), c)
 	if err != nil {
 		redirectOAuthError(c, frontendCallback, "provider_error", infraerrors.Reason(err), infraerrors.Message(err))
 		return
@@ -638,6 +651,13 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
+		if tokenPair != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
 	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
 		if errors.Is(err, service.ErrPendingAuthSessionConsumed) ||
 			errors.Is(err, service.ErrPendingAuthSessionExpired) ||
@@ -659,6 +679,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 func (h *AuthHandler) createWeChatPendingSession(
 	c *gin.Context,
 	intent string,
+	providerKey string,
 	providerSubject string,
 	email string,
 	redirectTo string,
@@ -668,6 +689,9 @@ func (h *AuthHandler) createWeChatPendingSession(
 	authErr error,
 	targetUserID *int64,
 ) error {
+	if strings.TrimSpace(providerKey) == "" {
+		providerKey = wechatOAuthProviderKey
+	}
 	completionResponse := map[string]any{
 		"redirect": redirectTo,
 	}
@@ -688,7 +712,7 @@ func (h *AuthHandler) createWeChatPendingSession(
 		Intent: intent,
 		Identity: service.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
-			ProviderKey:     wechatOAuthProviderKey,
+			ProviderKey:     strings.TrimSpace(providerKey),
 			ProviderSubject: providerSubject,
 		},
 		TargetUserID:           targetUserID,
@@ -762,17 +786,21 @@ func (h *AuthHandler) createWeChatChoicePendingSession(
 func (h *AuthHandler) createWeChatBindPendingSession(
 	c *gin.Context,
 	cfg wechatOAuthConfig,
+	providerKey string,
 	providerSubject string,
 	channelSubject string,
 	redirectTo string,
 	browserSessionKey string,
 	upstreamClaims map[string]any,
 ) error {
+	if strings.TrimSpace(providerKey) == "" {
+		providerKey = wechatOAuthProviderKey
+	}
 	currentUser, bindMeta, err := h.readOAuthBindTargetUser(c, wechatOAuthBindUserCookieName)
 	if err != nil {
 		return err
 	}
-	if err := h.ensureWeChatBindOwnership(c.Request.Context(), currentUser.ID, providerSubject, cfg, channelSubject); err != nil {
+	if err := h.ensureWeChatBindOwnership(c.Request.Context(), currentUser.ID, providerKey, providerSubject, cfg, channelSubject); err != nil {
 		return err
 	}
 	targetUserID := currentUser.ID
@@ -780,7 +808,7 @@ func (h *AuthHandler) createWeChatBindPendingSession(
 		Intent: wechatOAuthIntentBind,
 		Identity: service.PendingAuthIdentityKey{
 			ProviderType:    "wechat",
-			ProviderKey:     wechatOAuthProviderKey,
+			ProviderKey:     strings.TrimSpace(providerKey),
 			ProviderSubject: providerSubject,
 		},
 		TargetUserID:           &targetUserID,
@@ -819,6 +847,7 @@ func (h *AuthHandler) readOAuthBindTargetUser(c *gin.Context, cookieName string)
 func (h *AuthHandler) ensureWeChatBindOwnership(
 	ctx context.Context,
 	userID int64,
+	providerKey string,
 	providerSubject string,
 	cfg wechatOAuthConfig,
 	channelSubject string,
@@ -828,10 +857,11 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 		return infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
 	}
 
+	providerKeys := wechatCompatibleProviderKeys(providerKey)
 	identities, err := client.AuthIdentity.Query().
 		Where(
 			authidentity.ProviderTypeEQ("wechat"),
-			authidentity.ProviderKeyIn(wechatCompatibleProviderKeys(wechatOAuthProviderKey)...),
+			authidentity.ProviderKeyIn(providerKeys...),
 			service.AuthIdentitySubjectLookupPredicate("wechat", providerSubject),
 		).
 		All(ctx)
@@ -859,7 +889,7 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 	channels, err := client.AuthIdentityChannel.Query().
 		Where(
 			authidentitychannel.ProviderTypeEQ("wechat"),
-			authidentitychannel.ProviderKeyIn(wechatCompatibleProviderKeys(wechatOAuthProviderKey)...),
+			authidentitychannel.ProviderKeyIn(providerKeys...),
 			authidentitychannel.ChannelEQ(strings.TrimSpace(cfg.mode)),
 			authidentitychannel.ChannelAppIDEQ(channelAppID),
 			service.AuthChannelSubjectLookupPredicate("wechat", channelSubject),
@@ -970,6 +1000,9 @@ func wechatCompatibleProviderKeys(providerKey string) []string {
 	preferred := strings.TrimSpace(providerKey)
 	if preferred == "" {
 		preferred = wechatOAuthProviderKey
+	}
+	if strings.Contains(preferred, ":subsite:") {
+		return []string{preferred}
 	}
 	keys := []string{preferred}
 	if !strings.EqualFold(preferred, wechatOAuthLegacyProviderKey) {
@@ -1083,6 +1116,36 @@ func (h *AuthHandler) getWeChatOAuthConfig(ctx context.Context, rawMode string, 
 		return wechatOAuthConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "wechat oauth redirect url not configured")
 	}
 
+	return cfg, nil
+}
+
+func (h *AuthHandler) getPlatformWeChatPaymentOAuthConfig(ctx context.Context, c *gin.Context) (wechatOAuthConfig, error) {
+	if h == nil || h.settingSvc == nil {
+		return wechatOAuthConfig{}, infraerrors.ServiceUnavailable("CONFIG_NOT_READY", "wechat oauth settings service not ready")
+	}
+
+	effective, err := h.settingSvc.GetPlatformWeChatConnectOAuthConfig(ctx)
+	if err != nil {
+		return wechatOAuthConfig{}, err
+	}
+	if !effective.SupportsMode("mp") {
+		return wechatOAuthConfig{}, infraerrors.NotFound("OAUTH_DISABLED", "wechat oauth is disabled")
+	}
+
+	cfg := wechatOAuthConfig{
+		mode:             "mp",
+		appID:            strings.TrimSpace(effective.AppIDForMode("mp")),
+		appSecret:        strings.TrimSpace(effective.AppSecretForMode("mp")),
+		redirectURI:      firstNonEmpty(strings.TrimSpace(effective.RedirectURL), h.resolveWeChatPaymentOAuthCallbackURL(ctx, c)),
+		frontendCallback: firstNonEmpty(strings.TrimSpace(effective.FrontendRedirectURL), wechatOAuthDefaultFrontendCB),
+		scope:            effective.ScopeForMode("mp"),
+		openEnabled:      effective.OpenEnabled,
+		mpEnabled:        effective.MPEnabled,
+		authorizeURL:     "https://open.weixin.qq.com/connect/oauth2/authorize",
+	}
+	if strings.TrimSpace(cfg.redirectURI) == "" {
+		return wechatOAuthConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "wechat oauth redirect url not configured")
+	}
 	return cfg, nil
 }
 
@@ -1252,14 +1315,14 @@ func exchangeWeChatOAuthCode(ctx context.Context, cfg wechatOAuthConfig, code st
 		return nil, fmt.Errorf("build wechat access token request: %w", err)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := service.NewOAuthNoRedirectOutboundHTTPClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request wechat access token: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedOAuthResponseBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read wechat access token response: %w", err)
 	}
@@ -1300,14 +1363,14 @@ func fetchWeChatUserInfo(ctx context.Context, tokenResp *wechatOAuthTokenRespons
 		return nil, fmt.Errorf("build wechat userinfo request: %w", err)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := service.NewOAuthSameOriginOutboundHTTPClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request wechat userinfo: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedOAuthResponseBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read wechat userinfo response: %w", err)
 	}

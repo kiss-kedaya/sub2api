@@ -1,0 +1,267 @@
+//go:build unit
+
+package routes
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+)
+
+type routeTestSubsiteRepo struct {
+	service.SubsiteRepository
+	subsite *service.Subsite
+}
+
+func (r *routeTestSubsiteRepo) GetSubsiteByOwnerUserID(_ context.Context, ownerUserID int64) (*service.Subsite, error) {
+	if r.subsite != nil && r.subsite.OwnerUserID == ownerUserID {
+		cp := *r.subsite
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
+func (r *routeTestSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*service.Subsite, error) {
+	if r.subsite != nil && r.subsite.ID == id {
+		cp := *r.subsite
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
+func (r *routeTestSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
+	if r.subsite != nil && r.subsite.ID == subsiteID {
+		return "sub77.example.test", nil
+	}
+	return "", service.ErrSubsiteDomainNotFound
+}
+
+func (r *routeTestSubsiteRepo) AppendAuditLog(_ context.Context, _ *service.SubsiteAuditLog) error {
+	return nil
+}
+
+func (r *routeTestSubsiteRepo) CreateAuditLog(_ context.Context, _ *service.SubsiteAuditLog) error {
+	return nil
+}
+
+func (r *routeTestSubsiteRepo) ListAuditLogs(_ context.Context, _ int64, _ service.SubsiteAuditFilter) ([]service.SubsiteAuditLog, *pagination.PaginationResult, error) {
+	return nil, &pagination.PaginationResult{}, nil
+}
+
+type routeTestSecurityRepo struct {
+	mu  sync.Mutex
+	cfg *service.SubsiteSecurityConfig
+}
+
+func (r *routeTestSecurityRepo) GetBySubsiteID(_ context.Context, subsiteID int64) (*service.SubsiteSecurityConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cfg == nil || r.cfg.SubsiteID != subsiteID {
+		return nil, service.ErrSubsiteSecurityNotFound
+	}
+	return service.CloneSubsiteSecurityConfig(r.cfg), nil
+}
+
+func (r *routeTestSecurityRepo) Upsert(_ context.Context, cfg *service.SubsiteSecurityConfig) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg = service.CloneSubsiteSecurityConfig(cfg)
+	return nil
+}
+
+func (r *routeTestSecurityRepo) AdminResetOrDisable(_ context.Context, subsiteID, adminUserID int64, scope, mode, reason string) (*service.SubsiteSecurityConfig, error) {
+	return &service.SubsiteSecurityConfig{SubsiteID: subsiteID}, nil
+}
+
+type routeTestUserRepo struct {
+	service.UserRepository
+	users map[int64]*service.User
+}
+
+func (r *routeTestUserRepo) GetByID(_ context.Context, id int64) (*service.User, error) {
+	u, ok := r.users[id]
+	if !ok {
+		return nil, service.ErrUserNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (r *routeTestUserRepo) UpdateUserLastActiveAt(_ context.Context, _ int64, _ time.Time) error {
+	return nil
+}
+
+func (r *routeTestUserRepo) GetUserAvatar(_ context.Context, _ int64) (*service.UserAvatar, error) {
+	return nil, nil
+}
+
+func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	t.Cleanup(mr.Close)
+
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	owner := &service.User{
+		ID:          101,
+		Email:       "owner@example.test",
+		Role:        service.RoleUser,
+		Status:      service.StatusActive,
+		TotpEnabled: true,
+		Concurrency: 5,
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{
+			Secret:                   "test-jwt-secret-32bytes-long!!!",
+			AccessTokenExpireMinutes: 60,
+		},
+		Totp: config.TotpConfig{
+			EncryptionKey:           "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			EncryptionKeyConfigured: true,
+		},
+	}
+	userRepo := &routeTestUserRepo{users: map[int64]*service.User{owner.ID: owner}}
+	authSvc := service.NewAuthService(nil, userRepo, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	userSvc := service.NewUserService(userRepo, nil, nil, nil)
+	jwtMW := middleware.NewJWTAuthMiddleware(authSvc, userSvc, nil, nil)
+
+	subRepo := &routeTestSubsiteRepo{
+		subsite: &service.Subsite{
+			ID:          77,
+			OwnerUserID: owner.ID,
+			Status:      service.SubsiteStatusActive,
+			SiteName:    "Route Sub",
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
+	secRepo := &routeTestSecurityRepo{}
+	secSvc := service.NewSubsiteSecurityService(secRepo, subSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSecurityService(secSvc)
+
+	var allowStepUp bool
+	stepUpMW := middleware.SubsiteOwnerStepUpMiddleware(func(c *gin.Context) {
+		if !allowStepUp {
+			middleware.AbortWithError(c, http.StatusForbidden, "STEP_UP_REQUIRED", "Step-up verification required")
+			return
+		}
+		c.Next()
+	})
+	ownerAuthMW := middleware.NewSubsiteOwnerAuthMiddleware(subSvc)
+	panelRateLimiter := middleware.NewPanelRateLimiter(rdb, nil)
+
+	h := &handler.Handlers{
+		SubsiteAdmin: handler.NewSubsiteAdminHandler(consoleSvc),
+	}
+	r := gin.New()
+	v1 := r.Group("/api/v1")
+	RegisterSubsiteAdminRoutes(v1, h, jwtMW, nil, ownerAuthMW, stepUpMW, panelRateLimiter)
+
+	token, err := authSvc.GenerateToken(context.Background(), owner)
+	require.NoError(t, err)
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. All 4 security mutations enforce step-up!
+	allowStepUp = false
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPut, "/api/v1/subsite-admin/security/captcha", map[string]any{"captcha_provider": "disabled"}},
+		{http.MethodPut, "/api/v1/subsite-admin/security/oauth", map[string]any{"oauth_providers": map[string]any{"github": map[string]any{"mode": "disabled"}}}},
+		{http.MethodPut, "/api/v1/subsite-admin/security/smtp", map[string]any{"smtp_mode": "disabled"}},
+		{http.MethodPost, "/api/v1/subsite-admin/security/smtp/test", map[string]any{}},
+	} {
+		w := doReq(tc.method, tc.path, tc.body)
+		require.Equal(t, http.StatusForbidden, w.Code, tc.path)
+		require.Contains(t, w.Body.String(), "STEP_UP_REQUIRED")
+	}
+
+	// 2. With step-up granted, updates succeed via both `oauth_providers` and `providers`, and GET redacts all secrets!
+	allowStepUp = true
+	w := doReq(http.MethodPut, "/api/v1/subsite-admin/security/captcha", map[string]any{
+		"captcha_provider":     "turnstile",
+		"turnstile_site_key":   "pub-turnstile-site",
+		"turnstile_secret_key": "secret-turnstile-do-not-leak",
+	})
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "secret-turnstile-do-not-leak")
+	require.Contains(t, w.Body.String(), `"turnstile_secret_key_configured":true`)
+
+	w = doReq(http.MethodPut, "/api/v1/subsite-admin/security/oauth", map[string]any{
+		"providers": map[string]any{
+			"github": map[string]any{
+				"mode":          "custom",
+				"client_id":     "gh-cid",
+				"client_secret": "secret-gh-do-not-leak",
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "secret-gh-do-not-leak")
+	require.Contains(t, w.Body.String(), `"client_secret_configured":true`)
+
+	w = doReq(http.MethodPut, "/api/v1/subsite-admin/security/smtp", map[string]any{
+		"smtp_mode":       "custom",
+		"smtp_host":       "smtp.example.org",
+		"smtp_port":       587,
+		"smtp_username":   "mailer",
+		"smtp_from_email": "noreply@example.org",
+		"smtp_password":   "secret-smtp-do-not-leak",
+	})
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "secret-smtp-do-not-leak")
+	require.Contains(t, w.Body.String(), `"smtp_password_configured":true`)
+
+	w = doReq(http.MethodGet, "/api/v1/subsite-admin/security", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "secret-turnstile-do-not-leak")
+	require.NotContains(t, w.Body.String(), "secret-gh-do-not-leak")
+	require.NotContains(t, w.Body.String(), "secret-smtp-do-not-leak")
+
+	// 3. POST /security/smtp/test is rate-limited to 5 req/min per user/subsite (6th -> 429)
+	for i := 0; i < 5; i++ {
+		w = doReq(http.MethodPost, "/api/v1/subsite-admin/security/smtp/test", map[string]any{
+			"smtp_host": "127.0.0.1",
+			"smtp_port": 587,
+		})
+		// Not 429 on first 5 calls (blocked SSRF / unavailable email returns 400 or 503, rate limiter passes)
+		require.NotEqual(t, http.StatusTooManyRequests, w.Code)
+	}
+	w = doReq(http.MethodPost, "/api/v1/subsite-admin/security/smtp/test", map[string]any{
+		"smtp_host": "127.0.0.1",
+		"smtp_port": 587,
+	})
+	require.Equal(t, http.StatusTooManyRequests, w.Code)
+}

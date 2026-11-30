@@ -146,6 +146,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		SubsiteID:               settings.SubsiteID,
 		SubsiteDomain:           settings.SubsiteDomain,
 		OAuthBrokerOrigin:       settings.OAuthBrokerOrigin,
+		OAuthCustomProviders:    settings.OAuthCustomProviders,
 		SubsiteFooterText:       settings.SubsiteFooterText,
 		SubsiteContactURL:       settings.SubsiteContactURL,
 		SubsiteSelfApplyEnabled: settings.SubsiteSelfApplyEnabled,

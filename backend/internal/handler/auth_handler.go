@@ -259,6 +259,17 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 	response.Success(c, resp)
 }
 
+func ensureSubsiteAllowsUser(ctx context.Context, user *service.User) error {
+	return service.EnsureSubsiteAllowsUser(ctx, user)
+}
+
+func (h *AuthHandler) ensureLoginPolicyAllowsUser(ctx context.Context, user *service.User) error {
+	if err := h.ensureBackendModeAllowsUser(ctx, user); err != nil {
+		return err
+	}
+	return ensureSubsiteAllowsUser(ctx, user)
+}
+
 func (h *AuthHandler) ensureBackendModeAllowsUser(ctx context.Context, user *service.User) error {
 	if user == nil {
 		return infraerrors.Unauthorized("INVALID_USER", "user not found")
@@ -407,7 +418,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 	_ = token // token 由 authService.Login 返回但此处由 respondWithTokenPair 重新生成
 
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -710,11 +721,15 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		return
 	}
 
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
+	if session.SubsiteHandoff != nil && user.IsAdmin() {
+		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+		return
+	}
 	// 只读预检 pending OAuth 会话是否仍有效（严禁在此处提前落库绑定或消费会话！
 	// 若账号同时绑定了 TOTP + Passkey，必须等全部因子通过后才执行绑定与消费）。
 	if session.PendingOAuthBind != nil {
@@ -942,8 +957,12 @@ func (h *AuthHandler) Login2FAPasskeyFinish(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	if session.SubsiteHandoff != nil && user.IsAdmin() {
+		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
 		return
 	}
 	if session.PendingOAuthBind != nil {
@@ -1323,7 +1342,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		if h.settingSvc != nil && !user.IsAdmin() && h.settingSvc.IsBackendModeEnabled(c.Request.Context()) {
 			return infraerrors.Forbidden("BACKEND_MODE_ADMIN_ONLY", "Backend mode is active. Only admin login is allowed.")
 		}
-		return nil
+		return ensureSubsiteAllowsUser(c.Request.Context(), user)
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

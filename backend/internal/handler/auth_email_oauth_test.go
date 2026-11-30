@@ -346,6 +346,7 @@ func TestCompleteEmailOAuthRegistrationRequiresPassword(t *testing.T) {
 }
 
 func TestParseGitHubOAuthProfileRejectsPublicEmailWhenEmailsEndpointFails(t *testing.T) {
+	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(true))
 	emailServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "missing scope", http.StatusForbidden)
 	}))

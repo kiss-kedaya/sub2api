@@ -267,7 +267,15 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 	if subsiteTenant := h.readValidatedOAuthSubsiteOrigin(c); subsiteTenant != nil && subsiteTenant.IsActive() {
 		localFlowState[oauthSubsiteIDStateKey] = strconv.FormatInt(subsiteTenant.ID, 10)
 		localFlowState[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
-		completionResponse[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
+		isSameOriginSubsite := false
+		if c != nil && c.Request != nil {
+			if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() && ctxTenant.ID == subsiteTenant.ID {
+				isSameOriginSubsite = true
+			}
+		}
+		if !isSameOriginSubsite {
+			completionResponse[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
+		}
 	}
 	// 以十进制字符串落库，避免 63 位 resolvedTokenVersion 经 JSON/JSONB 读回 map[string]any 时
 	// 被 encoding/json 解码成 float64（仅 53 位尾数精度）而静默截断，导致正常用户绑定被误判 TOKEN_REVOKED。
@@ -1931,7 +1939,8 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		response.ErrorFrom(c, infraerrors.Conflict("PENDING_AUTH_TARGET_USER_MISMATCH", "pending oauth session must be completed by the targeted user"))
 		return
 	}
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	pendingCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err := h.ensureLoginPolicyAllowsUser(pendingCtx, user); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1947,7 +1956,7 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
 		return
 	}
-	factors, err := h.totpService.LoginRequiredFactors(c.Request.Context(), user)
+	factors, err := h.totpService.LoginRequiredFactors(pendingCtx, user)
 	if err != nil {
 		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
 		return
@@ -1974,7 +1983,9 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 			return
 		}
 		if subsiteTenant := h.pendingOAuthSubsiteTenant(c.Request.Context(), session); subsiteTenant != nil && subsiteTenant.IsActive() {
-			h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+			if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); !ok || ctxTenant == nil || ctxTenant.ID != subsiteTenant.ID {
+				h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+			}
 		}
 		// 审计：OAuth 绑定登录被 2FA 拦下（挑战下发，未签发会话）。
 		markAuthAuditChallenge(c, user.ID, user.Email)
@@ -2264,6 +2275,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 	}
 	applySuggestedProfileToCompletionResponse(payload, session.UpstreamIdentityClaims)
 
+	pendingCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
 	canIssueTokenPair := pendingOAuthCompletionCanIssueTokenPair(session, payload)
 	var loginUser *service.User
 	if canIssueTokenPair {
@@ -2278,7 +2290,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		if err := h.ensureBackendModeAllowsUser(c.Request.Context(), loginUser); err != nil {
+		if err := h.ensureLoginPolicyAllowsUser(pendingCtx, loginUser); err != nil {
 			clearCookies()
 			response.ErrorFrom(c, err)
 			return
@@ -2291,7 +2303,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.ErrorFrom(c, infraerrors.ServiceUnavailable("TWO_FACTOR_UNAVAILABLE", "two-factor verification is unavailable"))
 			return
 		}
-		factors, factorErr := h.totpService.LoginRequiredFactors(c.Request.Context(), loginUser)
+		factors, factorErr := h.totpService.LoginRequiredFactors(pendingCtx, loginUser)
 		if factorErr != nil {
 			clearCookies()
 			response.ErrorFrom(c, infraerrors.ServiceUnavailable("TWO_FACTOR_UNAVAILABLE", "two-factor verification is unavailable"))
@@ -2319,7 +2331,9 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 				return
 			}
 			if subsiteTenant := h.pendingOAuthSubsiteTenant(c.Request.Context(), session); subsiteTenant != nil && subsiteTenant.IsActive() {
-				h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+				if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); !ok || ctxTenant == nil || ctxTenant.ID != subsiteTenant.ID {
+					h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+				}
 			}
 			next := factors[0]
 			if next == service.FactorPasskey {
@@ -2435,7 +2449,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		if err := h.ensureBackendModeAllowsUser(c.Request.Context(), bindUser); err != nil {
+		if err := h.ensureLoginPolicyAllowsUser(pendingCtx, bindUser); err != nil {
 			clearCookies()
 			response.ErrorFrom(c, err)
 			return

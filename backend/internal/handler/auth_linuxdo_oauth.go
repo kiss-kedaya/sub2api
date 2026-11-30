@@ -26,7 +26,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/imroc/req/v3"
 	"github.com/tidwall/gjson"
 )
 
@@ -115,7 +114,7 @@ func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	setCookie(c, linuxDoOAuthIntentCookieName, encodeCookieValue(intent), linuxDoOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+	if !h.captureOAuthSubsiteOriginForProvider(c, "linuxdo", secureCookie) {
 		return
 	}
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
@@ -212,6 +211,9 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 	}
 	intent, _ := readCookieDecoded(c, linuxDoOAuthIntentCookieName)
 	intent = normalizeOAuthIntent(intent)
+	if _, ok := h.verifySubsiteOAuthCallbackTenant(c, frontendCallback); !ok {
+		return
+	}
 
 	codeVerifier := ""
 	if cfg.UsePKCE {
@@ -262,9 +264,10 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 	if subject != "" {
 		email = linuxDoSyntheticEmail(subject)
 	}
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
 	identityKey := service.PendingAuthIdentityKey{
 		ProviderType:    "linuxdo",
-		ProviderKey:     "linuxdo",
+		ProviderKey:     scopedOAuthProviderKey(oauthCtx, "linuxdo"),
 		ProviderSubject: subject,
 	}
 	upstreamClaims := map[string]any{
@@ -314,6 +317,15 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		return
 	}
 	if existingIdentityUser != nil {
+		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
+			ID:     existingIdentityUser.ID,
+			Email:  existingIdentityUser.Email,
+			Role:   existingIdentityUser.Role,
+			Status: existingIdentityUser.Status,
+		}); err != nil {
+			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
+			return
+		}
 		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
 			Intent:                 oauthIntentLogin,
 			Identity:               identityKey,
@@ -341,11 +353,10 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 	emailVerificationRequired := h != nil && h.authService != nil && h.authService.IsEmailVerifyEnabled(c.Request.Context())
 	forceEmailOnSignup := h.isForceEmailOnThirdPartySignup(c.Request.Context())
 	if compatEmailUser == nil && !emailVerificationRequired && !forceEmailOnSignup {
-		if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
+		if err := h.ensureBackendModeAllowsNewUserLogin(oauthCtx); err != nil {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
 		}
-		oauthCtx := h.applyCookieOAuthSubsiteContext(c)
 		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
 			oauthCtx,
 			email,
@@ -356,7 +367,7 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			"linuxdo",
 		)
 		if err == nil {
-			if modeErr := h.ensureBackendModeAllowsUser(c.Request.Context(), user); modeErr != nil {
+			if modeErr := h.ensureLoginPolicyAllowsUser(oauthCtx, user); modeErr != nil {
 				if tokenPair != nil {
 					_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 				}
@@ -642,6 +653,13 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
+		if tokenPair != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
 	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
 		respondPendingOAuthBindingApplyError(c, err)
 		return
@@ -674,8 +692,6 @@ func linuxDoExchangeCode(
 	redirectURI string,
 	codeVerifier string,
 ) (*linuxDoTokenResponse, error) {
-	client := req.C().SetTimeout(30 * time.Second)
-
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("client_id", cfg.ClientID)
@@ -685,26 +701,40 @@ func linuxDoExchangeCode(
 		form.Set("code_verifier", codeVerifier)
 	}
 
-	r := client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json")
-
+	var basicAuthUser, basicAuthPass string
 	switch strings.ToLower(strings.TrimSpace(cfg.TokenAuthMethod)) {
 	case "", "client_secret_post":
 		form.Set("client_secret", cfg.ClientSecret)
 	case "client_secret_basic":
-		r.SetBasicAuth(cfg.ClientID, cfg.ClientSecret)
+		basicAuthUser = cfg.ClientID
+		basicAuthPass = cfg.ClientSecret
 	case "none":
 	default:
 		return nil, fmt.Errorf("unsupported token_auth_method: %s", cfg.TokenAuthMethod)
 	}
 
-	resp, err := r.SetFormDataFromValues(form).Post(cfg.TokenURL)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("build token request: %w", err)
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if basicAuthUser != "" || basicAuthPass != "" {
+		httpReq.SetBasicAuth(basicAuthUser, basicAuthPass)
+	}
+
+	resp, err := service.NewOAuthNoRedirectOutboundHTTPClient(30 * time.Second).Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("request token: %w", err)
 	}
-	body := strings.TrimSpace(resp.String())
-	if !resp.IsSuccessState() {
+	defer func() { _ = resp.Body.Close() }()
+
+	rawBody, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read token response: %w", err)
+	}
+	body := strings.TrimSpace(string(rawBody))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		providerErr, providerDesc := parseOAuthProviderError(body)
 		return nil, &linuxDoTokenExchangeError{
 			StatusCode:          resp.StatusCode,
@@ -732,25 +762,33 @@ func linuxDoFetchUserInfo(
 	cfg config.LinuxDoConnectConfig,
 	token *linuxDoTokenResponse,
 ) (email string, username string, subject string, displayName string, avatarURL string, err error) {
-	client := req.C().SetTimeout(30 * time.Second)
 	authorization, err := buildBearerAuthorization(token.TokenType, token.AccessToken)
 	if err != nil {
 		return "", "", "", "", "", fmt.Errorf("invalid token for userinfo request: %w", err)
 	}
 
-	resp, err := client.R().
-		SetContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetHeader("Authorization", authorization).
-		Get(cfg.UserInfoURL)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.UserInfoURL, nil)
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("build userinfo request: %w", err)
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Authorization", authorization)
+
+	resp, err := service.NewOAuthSameOriginOutboundHTTPClient(30 * time.Second).Do(httpReq)
 	if err != nil {
 		return "", "", "", "", "", fmt.Errorf("request userinfo: %w", err)
 	}
-	if !resp.IsSuccessState() {
+	defer func() { _ = resp.Body.Close() }()
+
+	rawBody, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("read userinfo response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", "", "", "", "", fmt.Errorf("userinfo status=%d", resp.StatusCode)
 	}
 
-	return linuxDoParseUserInfo(resp.String(), cfg)
+	return linuxDoParseUserInfo(string(rawBody), cfg)
 }
 
 func linuxDoParseUserInfo(body string, cfg config.LinuxDoConnectConfig) (email string, username string, subject string, displayName string, avatarURL string, err error) {
@@ -1278,7 +1316,7 @@ func (h *AuthHandler) PrepareOAuthBindAccessTokenCookie(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+		if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
@@ -1303,7 +1341,7 @@ func (h *AuthHandler) resolveOAuthBindTarget(c *gin.Context) (*oauthBindTargetMe
 			if err := ensureLoginUserActive(user); err != nil {
 				return nil, err
 			}
-			if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+			if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 				return nil, err
 			}
 			if err := h.checkOAuthBindStepUp(c, user, servermiddleware.StepUpSessionKey(c, subject.UserID)); err != nil {
@@ -1351,7 +1389,7 @@ func (h *AuthHandler) resolveOAuthBindTarget(c *gin.Context) (*oauthBindTargetMe
 	if claims.IssuedAt == nil || h.authService.IsAccessTokenRevoked(c.Request.Context(), user.ID, claims.IssuedAt.Time) {
 		return nil, infraerrors.Unauthorized("TOKEN_REVOKED", "Token has been revoked")
 	}
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		return nil, err
 	}
 	// 与 jwt_auth.go 对齐：开启会话绑定时校验 IP/UA 指纹，防止跨端重放偷来的 access token 绑定第三方身份。

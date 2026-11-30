@@ -2025,6 +2025,9 @@ func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyI
 // 传入原会话的 SessionStart，使会话绝对寿命上限（jwt.session_max_lifetime_days）
 // 不会被滑动续期绕过；传零值表示这是一次全新的登录。
 func (s *AuthService) GenerateTokenPairForSession(ctx context.Context, user *User, familyID string, sessionStartedAt time.Time) (*TokenPair, error) {
+	if err := EnsureSubsiteAllowsUser(ctx, user); err != nil {
+		return nil, err
+	}
 	// 检查 refreshTokenCache 是否可用
 	if s.refreshTokenCache == nil {
 		return nil, ErrRefreshTokenCacheNotConfigured

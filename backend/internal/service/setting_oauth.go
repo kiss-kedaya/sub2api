@@ -417,28 +417,103 @@ func (s *SettingService) OIDCSecurityWriteDefaults(ctx context.Context) (bool, b
 		nil
 }
 
+func (s *SettingService) resolveSubsiteOAuthCustomGate(ctx context.Context, provider string) (*SubsiteTenant, *SubsiteResolvedOAuthConfig, bool, error) {
+	if s == nil || s.subsiteSecurityReader == nil {
+		return nil, nil, false, nil
+	}
+	tenant, ok := SubsiteTenantFromContext(ctx)
+	if !ok || tenant == nil || !tenant.IsActive() {
+		return nil, nil, false, nil
+	}
+	resolved, err := s.subsiteSecurityReader.GetOAuthProviderConfig(ctx, tenant.ID, provider)
+	if err != nil {
+		return nil, nil, true, err
+	}
+	if resolved == nil || resolved.AdminDisabled || resolved.Mode == SubsiteOAuthModeDisabled {
+		return nil, nil, true, infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
+	}
+	if resolved.Mode == SubsiteOAuthModeInheritPlatform {
+		return nil, nil, true, infraerrors.BadRequest("OAUTH_BROKER_REQUIRED", "subsite oauth must be initiated via main-site broker")
+	}
+	if resolved.Mode != SubsiteOAuthModeCustom {
+		return nil, nil, true, infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
+	}
+	return tenant, resolved, true, nil
+}
+
+// CheckSubsiteOAuthPolicy verifies whether a subsite allows starting OAuth directly
+// on its custom domain (requireCustom=true) or via the main-site broker (requireCustom=false).
+func (s *SettingService) CheckSubsiteOAuthPolicy(ctx context.Context, subsiteID int64, provider string, requireCustom bool) error {
+	if subsiteID <= 0 {
+		return ErrSubsiteDomainInvalid
+	}
+	if s == nil || s.subsiteSecurityReader == nil {
+		if requireCustom {
+			return infraerrors.BadRequest("OAUTH_BROKER_REQUIRED", "subsite oauth must be initiated via main-site broker")
+		}
+		return nil
+	}
+	resolved, err := s.subsiteSecurityReader.GetOAuthProviderConfig(ctx, subsiteID, provider)
+	if err != nil {
+		return err
+	}
+	if resolved == nil || resolved.AdminDisabled || resolved.Mode == SubsiteOAuthModeDisabled {
+		return infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
+	}
+	if requireCustom {
+		if resolved.Mode != SubsiteOAuthModeCustom {
+			return infraerrors.BadRequest("OAUTH_BROKER_REQUIRED", "subsite oauth must be initiated via main-site broker")
+		}
+		return nil
+	}
+	if resolved.Mode != SubsiteOAuthModeInheritPlatform {
+		return infraerrors.Forbidden("OAUTH_CUSTOM_DIRECT_REQUIRED", "subsite uses custom oauth and must start on its own domain")
+	}
+	return nil
+}
+
 func (s *SettingService) GetEmailOAuthProviderConfig(ctx context.Context, provider string) (config.EmailOAuthProviderConfig, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider != "github" && provider != "google" {
 		return config.EmailOAuthProviderConfig{}, infraerrors.NotFound("OAUTH_PROVIDER_NOT_FOUND", "oauth provider not found")
 	}
-	keys := []string{
-		SettingKeyGitHubOAuthEnabled,
-		SettingKeyGitHubOAuthClientID,
-		SettingKeyGitHubOAuthClientSecret,
-		SettingKeyGitHubOAuthRedirectURL,
-		SettingKeyGitHubOAuthFrontendRedirectURL,
-		SettingKeyGoogleOAuthEnabled,
-		SettingKeyGoogleOAuthClientID,
-		SettingKeyGoogleOAuthClientSecret,
-		SettingKeyGoogleOAuthRedirectURL,
-		SettingKeyGoogleOAuthFrontendRedirectURL,
+	var cfg config.EmailOAuthProviderConfig
+	if tenant, resolved, handled, gateErr := s.resolveSubsiteOAuthCustomGate(ctx, provider); handled {
+		if gateErr != nil {
+			return config.EmailOAuthProviderConfig{}, gateErr
+		}
+		cfg = s.emailOAuthBaseConfig(provider)
+		cfg.Enabled = true
+		cfg.ClientID = strings.TrimSpace(resolved.Config.ClientID)
+		cfg.ClientSecret = strings.TrimSpace(resolved.Secret.ClientSecret)
+		if sc := strings.TrimSpace(resolved.Config.Scopes); sc != "" {
+			cfg.Scopes = sc
+		}
+		cfg.RedirectURL = "https://" + strings.TrimSpace(tenant.Domain) + "/api/v1/auth/oauth/" + provider + "/callback"
+		if provider == "github" {
+			cfg.FrontendRedirectURL = defaultGitHubOAuthFrontend
+		} else {
+			cfg.FrontendRedirectURL = defaultGoogleOAuthFrontend
+		}
+	} else {
+		keys := []string{
+			SettingKeyGitHubOAuthEnabled,
+			SettingKeyGitHubOAuthClientID,
+			SettingKeyGitHubOAuthClientSecret,
+			SettingKeyGitHubOAuthRedirectURL,
+			SettingKeyGitHubOAuthFrontendRedirectURL,
+			SettingKeyGoogleOAuthEnabled,
+			SettingKeyGoogleOAuthClientID,
+			SettingKeyGoogleOAuthClientSecret,
+			SettingKeyGoogleOAuthRedirectURL,
+			SettingKeyGoogleOAuthFrontendRedirectURL,
+		}
+		settings, err := s.settingRepo.GetMultiple(ctx, keys)
+		if err != nil {
+			return config.EmailOAuthProviderConfig{}, fmt.Errorf("get email oauth settings: %w", err)
+		}
+		cfg = s.effectiveEmailOAuthConfig(settings, provider)
 	}
-	settings, err := s.settingRepo.GetMultiple(ctx, keys)
-	if err != nil {
-		return config.EmailOAuthProviderConfig{}, fmt.Errorf("get email oauth settings: %w", err)
-	}
-	cfg := s.effectiveEmailOAuthConfig(settings, provider)
 	if !cfg.Enabled {
 		return config.EmailOAuthProviderConfig{}, infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
 	}
@@ -478,34 +553,73 @@ func (s *SettingService) GetEmailOAuthProviderConfig(ctx context.Context, provid
 // - 若对应系统设置键存在，则覆盖 config.yaml/env 的值
 // - 否则回退到 config.yaml/env 的值
 func (s *SettingService) GetLinuxDoConnectOAuthConfig(ctx context.Context) (config.LinuxDoConnectConfig, error) {
-	if s == nil || s.cfg == nil {
+	if s == nil {
 		return config.LinuxDoConnectConfig{}, infraerrors.ServiceUnavailable("CONFIG_NOT_READY", "config not loaded")
 	}
 
-	effective := s.cfg.LinuxDo
+	var effective config.LinuxDoConnectConfig
+	if tenant, resolved, handled, gateErr := s.resolveSubsiteOAuthCustomGate(ctx, SubsiteOAuthProviderLinuxDo); handled {
+		if gateErr != nil {
+			return config.LinuxDoConnectConfig{}, gateErr
+		}
+		if s.cfg != nil {
+			effective = s.cfg.LinuxDo
+		}
+		if strings.TrimSpace(effective.AuthorizeURL) == "" {
+			effective.AuthorizeURL = "https://connect.linux.do/oauth2/authorize"
+		}
+		if strings.TrimSpace(effective.TokenURL) == "" {
+			effective.TokenURL = "https://connect.linux.do/oauth2/token"
+		}
+		if strings.TrimSpace(effective.UserInfoURL) == "" {
+			effective.UserInfoURL = "https://connect.linux.do/api/user"
+		}
+		if strings.TrimSpace(effective.Scopes) == "" {
+			effective.Scopes = "user"
+		}
+		if strings.TrimSpace(effective.TokenAuthMethod) == "" {
+			effective.TokenAuthMethod = "client_secret_post"
+		}
+		effective.Enabled = true
+		effective.ClientID = strings.TrimSpace(resolved.Config.ClientID)
+		effective.ClientSecret = strings.TrimSpace(resolved.Secret.ClientSecret)
+		if sc := strings.TrimSpace(resolved.Config.Scopes); sc != "" {
+			effective.Scopes = sc
+		}
+		if method := strings.ToLower(strings.TrimSpace(resolved.Config.TokenAuthMethod)); method != "" {
+			effective.TokenAuthMethod = method
+		}
+		effective.RedirectURL = "https://" + strings.TrimSpace(tenant.Domain) + "/api/v1/auth/oauth/linuxdo/callback"
+		effective.FrontendRedirectURL = "/auth/linuxdo/callback"
+	} else {
+		if s.cfg == nil {
+			return config.LinuxDoConnectConfig{}, infraerrors.ServiceUnavailable("CONFIG_NOT_READY", "config not loaded")
+		}
+		effective = s.cfg.LinuxDo
 
-	keys := []string{
-		SettingKeyLinuxDoConnectEnabled,
-		SettingKeyLinuxDoConnectClientID,
-		SettingKeyLinuxDoConnectClientSecret,
-		SettingKeyLinuxDoConnectRedirectURL,
-	}
-	settings, err := s.settingRepo.GetMultiple(ctx, keys)
-	if err != nil {
-		return config.LinuxDoConnectConfig{}, fmt.Errorf("get linuxdo connect settings: %w", err)
-	}
+		keys := []string{
+			SettingKeyLinuxDoConnectEnabled,
+			SettingKeyLinuxDoConnectClientID,
+			SettingKeyLinuxDoConnectClientSecret,
+			SettingKeyLinuxDoConnectRedirectURL,
+		}
+		settings, err := s.settingRepo.GetMultiple(ctx, keys)
+		if err != nil {
+			return config.LinuxDoConnectConfig{}, fmt.Errorf("get linuxdo connect settings: %w", err)
+		}
 
-	if raw, ok := settings[SettingKeyLinuxDoConnectEnabled]; ok {
-		effective.Enabled = raw == "true"
-	}
-	if v, ok := settings[SettingKeyLinuxDoConnectClientID]; ok && strings.TrimSpace(v) != "" {
-		effective.ClientID = strings.TrimSpace(v)
-	}
-	if v, ok := settings[SettingKeyLinuxDoConnectClientSecret]; ok && strings.TrimSpace(v) != "" {
-		effective.ClientSecret = strings.TrimSpace(v)
-	}
-	if v, ok := settings[SettingKeyLinuxDoConnectRedirectURL]; ok && strings.TrimSpace(v) != "" {
-		effective.RedirectURL = strings.TrimSpace(v)
+		if raw, ok := settings[SettingKeyLinuxDoConnectEnabled]; ok {
+			effective.Enabled = raw == "true"
+		}
+		if v, ok := settings[SettingKeyLinuxDoConnectClientID]; ok && strings.TrimSpace(v) != "" {
+			effective.ClientID = strings.TrimSpace(v)
+		}
+		if v, ok := settings[SettingKeyLinuxDoConnectClientSecret]; ok && strings.TrimSpace(v) != "" {
+			effective.ClientSecret = strings.TrimSpace(v)
+		}
+		if v, ok := settings[SettingKeyLinuxDoConnectRedirectURL]; ok && strings.TrimSpace(v) != "" {
+			effective.RedirectURL = strings.TrimSpace(v)
+		}
 	}
 	if !effective.Enabled {
 		return config.LinuxDoConnectConfig{}, infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
@@ -567,94 +681,144 @@ func (s *SettingService) GetLinuxDoConnectOAuthConfig(ctx context.Context) (conf
 // - 若对应系统设置键存在，则覆盖 config.yaml/env 的值
 // - 否则回退到 config.yaml/env 的值
 func (s *SettingService) GetDingTalkConnectOAuthConfig(ctx context.Context) (config.DingTalkConnectConfig, error) {
-	if s == nil || s.cfg == nil {
+	if s == nil {
 		return config.DingTalkConnectConfig{}, infraerrors.ServiceUnavailable("CONFIG_NOT_READY", "config not loaded")
 	}
 
-	effective := s.cfg.DingTalk
-
-	keys := []string{
-		SettingKeyDingTalkConnectEnabled,
-		SettingKeyDingTalkConnectClientID,
-		SettingKeyDingTalkConnectClientSecret,
-		SettingKeyDingTalkConnectRedirectURL,
-		SettingKeyDingTalkConnectCorpRestrictionPolicy,
-		SettingKeyDingTalkConnectInternalCorpID,
-		SettingKeyDingTalkConnectBypassRegistration,
-		SettingKeyDingTalkConnectSyncCorpEmail,
-		SettingKeyDingTalkConnectSyncDisplayName,
-		SettingKeyDingTalkConnectSyncDept,
-		SettingKeyDingTalkConnectSyncCorpEmailAttrKey,
-		SettingKeyDingTalkConnectSyncDisplayNameAttrKey,
-		SettingKeyDingTalkConnectSyncDeptAttrKey,
-	}
-	settings, err := s.settingRepo.GetMultiple(ctx, keys)
-	if err != nil {
-		return config.DingTalkConnectConfig{}, fmt.Errorf("get dingtalk connect settings: %w", err)
-	}
-
-	if raw, ok := settings[SettingKeyDingTalkConnectEnabled]; ok {
-		effective.Enabled = raw == "true"
-	}
-	if v, ok := settings[SettingKeyDingTalkConnectClientID]; ok && strings.TrimSpace(v) != "" {
-		effective.ClientID = strings.TrimSpace(v)
-	}
-	if v, ok := settings[SettingKeyDingTalkConnectClientSecret]; ok && strings.TrimSpace(v) != "" {
-		effective.ClientSecret = strings.TrimSpace(v)
-	}
-	if v, ok := settings[SettingKeyDingTalkConnectRedirectURL]; ok && strings.TrimSpace(v) != "" {
-		effective.RedirectURL = strings.TrimSpace(v)
-	}
-	if v, ok := settings[SettingKeyDingTalkConnectCorpRestrictionPolicy]; ok && strings.TrimSpace(v) != "" {
-		effective.CorpRestrictionPolicy = strings.TrimSpace(v)
-	}
-	effective.CorpRestrictionPolicy = coerceDeprecatedDingTalkCorpPolicy(effective.CorpRestrictionPolicy)
-	if v, ok := settings[SettingKeyDingTalkConnectInternalCorpID]; ok && strings.TrimSpace(v) != "" {
-		effective.InternalCorpID = strings.TrimSpace(v)
-	}
-	if v, ok := settings[SettingKeyDingTalkConnectBypassRegistration]; ok && strings.TrimSpace(v) != "" {
-		effective.BypassRegistration = strings.EqualFold(strings.TrimSpace(v), "true")
-	}
-	// bypass_registration 仅在 internal_only 模式下有意义；其它策略下强制 false，
-	// 以保证 OAuth callback 看到的 effective config 永远是一致状态。
-	if effective.CorpRestrictionPolicy != "internal_only" {
+	var effective config.DingTalkConnectConfig
+	if tenant, resolved, handled, gateErr := s.resolveSubsiteOAuthCustomGate(ctx, SubsiteOAuthProviderDingTalk); handled {
+		if gateErr != nil {
+			return config.DingTalkConnectConfig{}, gateErr
+		}
+		if s.cfg != nil {
+			effective.AuthorizeURL = s.cfg.DingTalk.AuthorizeURL
+			effective.TokenURL = s.cfg.DingTalk.TokenURL
+			effective.UserInfoURL = s.cfg.DingTalk.UserInfoURL
+			effective.RequireEmail = s.cfg.DingTalk.RequireEmail
+		}
+		if strings.TrimSpace(effective.AuthorizeURL) == "" {
+			effective.AuthorizeURL = "https://login.dingtalk.com/oauth2/auth"
+		}
+		if strings.TrimSpace(effective.TokenURL) == "" {
+			effective.TokenURL = "https://api.dingtalk.com/v1.0/oauth2/userAccessToken"
+		}
+		if strings.TrimSpace(effective.UserInfoURL) == "" {
+			effective.UserInfoURL = "https://api.dingtalk.com/v1.0/contact/users/me"
+		}
+		effective.Scopes = "openid"
+		if sc := strings.TrimSpace(resolved.Config.Scopes); sc != "" {
+			effective.Scopes = sc
+		}
+		effective.Enabled = true
+		effective.ClientID = strings.TrimSpace(resolved.Config.ClientID)
+		effective.ClientSecret = strings.TrimSpace(resolved.Secret.ClientSecret)
+		effective.DingTalkAppKind = "internal_app"
+		effective.AppType = "public"
+		effective.CorpRestrictionPolicy = coerceDeprecatedDingTalkCorpPolicy(strings.TrimSpace(resolved.Config.CorpRestrictionPolicy))
+		if effective.CorpRestrictionPolicy == "" {
+			effective.CorpRestrictionPolicy = "none"
+		}
+		effective.InternalCorpID = strings.TrimSpace(resolved.Config.InternalCorpID)
+		if effective.CorpRestrictionPolicy != "internal_only" {
+			effective.InternalCorpID = ""
+		}
 		effective.BypassRegistration = false
-	}
-
-	if v, ok := settings[SettingKeyDingTalkConnectSyncCorpEmail]; ok && strings.TrimSpace(v) != "" {
-		effective.SyncCorpEmail = strings.EqualFold(strings.TrimSpace(v), "true")
-	}
-	if v, ok := settings[SettingKeyDingTalkConnectSyncDisplayName]; ok && strings.TrimSpace(v) != "" {
-		effective.SyncDisplayName = strings.EqualFold(strings.TrimSpace(v), "true")
-	}
-	if v, ok := settings[SettingKeyDingTalkConnectSyncDept]; ok && strings.TrimSpace(v) != "" {
-		effective.SyncDept = strings.EqualFold(strings.TrimSpace(v), "true")
-	}
-	// 身份同步三开关仅在 internal_only 模式下有意义；其它策略强制 false。
-	if effective.CorpRestrictionPolicy != "internal_only" {
 		effective.SyncCorpEmail = false
 		effective.SyncDisplayName = false
 		effective.SyncDept = false
-	}
+		effective.UsernameOverwritePolicy = "if_empty"
+		effective.RedirectURL = "https://" + strings.TrimSpace(tenant.Domain) + "/api/v1/auth/oauth/dingtalk/callback"
+		effective.FrontendRedirectURL = "/auth/dingtalk/callback"
+	} else {
+		if s.cfg == nil {
+			return config.DingTalkConnectConfig{}, infraerrors.ServiceUnavailable("CONFIG_NOT_READY", "config not loaded")
+		}
 
-	// 身份同步目标 attr key（DB 空 → fallback 默认值）
-	if v := strings.TrimSpace(settings[SettingKeyDingTalkConnectSyncCorpEmailAttrKey]); v != "" {
-		effective.SyncCorpEmailAttrKey = v
-	}
-	if effective.SyncCorpEmailAttrKey == "" {
-		effective.SyncCorpEmailAttrKey = "dingtalk_email"
-	}
-	if v := strings.TrimSpace(settings[SettingKeyDingTalkConnectSyncDisplayNameAttrKey]); v != "" {
-		effective.SyncDisplayNameAttrKey = v
-	}
-	if effective.SyncDisplayNameAttrKey == "" {
-		effective.SyncDisplayNameAttrKey = "dingtalk_name"
-	}
-	if v := strings.TrimSpace(settings[SettingKeyDingTalkConnectSyncDeptAttrKey]); v != "" {
-		effective.SyncDeptAttrKey = v
-	}
-	if effective.SyncDeptAttrKey == "" {
-		effective.SyncDeptAttrKey = "dingtalk_department"
+		effective = s.cfg.DingTalk
+
+		keys := []string{
+			SettingKeyDingTalkConnectEnabled,
+			SettingKeyDingTalkConnectClientID,
+			SettingKeyDingTalkConnectClientSecret,
+			SettingKeyDingTalkConnectRedirectURL,
+			SettingKeyDingTalkConnectCorpRestrictionPolicy,
+			SettingKeyDingTalkConnectInternalCorpID,
+			SettingKeyDingTalkConnectBypassRegistration,
+			SettingKeyDingTalkConnectSyncCorpEmail,
+			SettingKeyDingTalkConnectSyncDisplayName,
+			SettingKeyDingTalkConnectSyncDept,
+			SettingKeyDingTalkConnectSyncCorpEmailAttrKey,
+			SettingKeyDingTalkConnectSyncDisplayNameAttrKey,
+			SettingKeyDingTalkConnectSyncDeptAttrKey,
+		}
+		settings, err := s.settingRepo.GetMultiple(ctx, keys)
+		if err != nil {
+			return config.DingTalkConnectConfig{}, fmt.Errorf("get dingtalk connect settings: %w", err)
+		}
+
+		if raw, ok := settings[SettingKeyDingTalkConnectEnabled]; ok {
+			effective.Enabled = raw == "true"
+		}
+		if v, ok := settings[SettingKeyDingTalkConnectClientID]; ok && strings.TrimSpace(v) != "" {
+			effective.ClientID = strings.TrimSpace(v)
+		}
+		if v, ok := settings[SettingKeyDingTalkConnectClientSecret]; ok && strings.TrimSpace(v) != "" {
+			effective.ClientSecret = strings.TrimSpace(v)
+		}
+		if v, ok := settings[SettingKeyDingTalkConnectRedirectURL]; ok && strings.TrimSpace(v) != "" {
+			effective.RedirectURL = strings.TrimSpace(v)
+		}
+		if v, ok := settings[SettingKeyDingTalkConnectCorpRestrictionPolicy]; ok && strings.TrimSpace(v) != "" {
+			effective.CorpRestrictionPolicy = strings.TrimSpace(v)
+		}
+		effective.CorpRestrictionPolicy = coerceDeprecatedDingTalkCorpPolicy(effective.CorpRestrictionPolicy)
+		if v, ok := settings[SettingKeyDingTalkConnectInternalCorpID]; ok && strings.TrimSpace(v) != "" {
+			effective.InternalCorpID = strings.TrimSpace(v)
+		}
+		if v, ok := settings[SettingKeyDingTalkConnectBypassRegistration]; ok && strings.TrimSpace(v) != "" {
+			effective.BypassRegistration = strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+		// bypass_registration 仅在 internal_only 模式下有意义；其它策略下强制 false，
+		// 以保证 OAuth callback 看到的 effective config 永远是一致状态。
+		if effective.CorpRestrictionPolicy != "internal_only" {
+			effective.BypassRegistration = false
+		}
+
+		if v, ok := settings[SettingKeyDingTalkConnectSyncCorpEmail]; ok && strings.TrimSpace(v) != "" {
+			effective.SyncCorpEmail = strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+		if v, ok := settings[SettingKeyDingTalkConnectSyncDisplayName]; ok && strings.TrimSpace(v) != "" {
+			effective.SyncDisplayName = strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+		if v, ok := settings[SettingKeyDingTalkConnectSyncDept]; ok && strings.TrimSpace(v) != "" {
+			effective.SyncDept = strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+		// 身份同步三开关仅在 internal_only 模式下有意义；其它策略强制 false。
+		if effective.CorpRestrictionPolicy != "internal_only" {
+			effective.SyncCorpEmail = false
+			effective.SyncDisplayName = false
+			effective.SyncDept = false
+		}
+
+		// 身份同步目标 attr key（DB 空 → fallback 默认值）
+		if v := strings.TrimSpace(settings[SettingKeyDingTalkConnectSyncCorpEmailAttrKey]); v != "" {
+			effective.SyncCorpEmailAttrKey = v
+		}
+		if effective.SyncCorpEmailAttrKey == "" {
+			effective.SyncCorpEmailAttrKey = "dingtalk_email"
+		}
+		if v := strings.TrimSpace(settings[SettingKeyDingTalkConnectSyncDisplayNameAttrKey]); v != "" {
+			effective.SyncDisplayNameAttrKey = v
+		}
+		if effective.SyncDisplayNameAttrKey == "" {
+			effective.SyncDisplayNameAttrKey = "dingtalk_name"
+		}
+		if v := strings.TrimSpace(settings[SettingKeyDingTalkConnectSyncDeptAttrKey]); v != "" {
+			effective.SyncDeptAttrKey = v
+		}
+		if effective.SyncDeptAttrKey == "" {
+			effective.SyncDeptAttrKey = "dingtalk_department"
+		}
 	}
 
 	if !effective.Enabled {
@@ -712,10 +876,8 @@ func (s *SettingService) GetDingTalkConnectOAuthConfig(ctx context.Context) (con
 	return effective, nil
 }
 
-// GetWeChatConnectOAuthConfig 返回用于登录的最终生效 WeChat Connect 配置。
-//
-// WeChat Connect 已回归 DB 系统设置模型，不再回退到 config/env。
-func (s *SettingService) GetWeChatConnectOAuthConfig(ctx context.Context) (WeChatConnectOAuthConfig, error) {
+// GetPlatformWeChatConnectOAuthConfig 返回平台级 WeChat Connect 配置（忽略分站上下文，供微信支付 JSAPI 使用）。
+func (s *SettingService) GetPlatformWeChatConnectOAuthConfig(ctx context.Context) (WeChatConnectOAuthConfig, error) {
 	keys := []string{
 		SettingKeyWeChatConnectEnabled,
 		SettingKeyWeChatConnectAppID,
@@ -741,17 +903,115 @@ func (s *SettingService) GetWeChatConnectOAuthConfig(ctx context.Context) (WeCha
 	return s.parseWeChatConnectOAuthConfig(settings)
 }
 
+// GetWeChatConnectOAuthConfig 返回用于登录的最终生效 WeChat Connect 配置。
+//
+// WeChat Connect 已回归 DB 系统设置模型，不再回退到 config/env；在分站自定义模式下
+// 仅从分站安全配置构造。
+func (s *SettingService) GetWeChatConnectOAuthConfig(ctx context.Context) (WeChatConnectOAuthConfig, error) {
+	if tenant, resolved, handled, gateErr := s.resolveSubsiteOAuthCustomGate(ctx, SubsiteOAuthProviderWeChat); handled {
+		if gateErr != nil {
+			return WeChatConnectOAuthConfig{}, gateErr
+		}
+		openEnabled := resolved.Config.OpenEnabled
+		mpEnabled := resolved.Config.MPEnabled
+		mode := "open"
+		if !openEnabled && mpEnabled {
+			mode = "mp"
+		}
+		cfg := WeChatConnectOAuthConfig{
+			Enabled:             true,
+			OpenAppID:           strings.TrimSpace(resolved.Config.OpenAppID),
+			OpenAppSecret:       strings.TrimSpace(resolved.Secret.OpenAppSecret),
+			MPAppID:             strings.TrimSpace(resolved.Config.MPAppID),
+			MPAppSecret:         strings.TrimSpace(resolved.Secret.MPAppSecret),
+			OpenEnabled:         openEnabled,
+			MPEnabled:           mpEnabled,
+			MobileEnabled:       false,
+			Mode:                mode,
+			Scopes:              normalizeWeChatConnectScopeSetting(resolved.Config.Scopes, mode),
+			RedirectURL:         "https://" + strings.TrimSpace(tenant.Domain) + "/api/v1/auth/oauth/wechat/callback",
+			FrontendRedirectURL: defaultWeChatConnectFrontend,
+		}
+		if !cfg.OpenEnabled && !cfg.MPEnabled {
+			return WeChatConnectOAuthConfig{}, infraerrors.NotFound("OAUTH_DISABLED", "wechat oauth is disabled")
+		}
+		if cfg.OpenEnabled && (cfg.OpenAppID == "" || cfg.OpenAppSecret == "") {
+			return WeChatConnectOAuthConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "wechat oauth pc credentials not configured")
+		}
+		if cfg.MPEnabled && (cfg.MPAppID == "" || cfg.MPAppSecret == "") {
+			return WeChatConnectOAuthConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "wechat oauth official account credentials not configured")
+		}
+		if err := config.ValidateAbsoluteHTTPURL(cfg.RedirectURL); err != nil {
+			return WeChatConnectOAuthConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "wechat oauth redirect url invalid")
+		}
+		if err := config.ValidateFrontendRedirectURL(cfg.FrontendRedirectURL); err != nil {
+			return WeChatConnectOAuthConfig{}, infraerrors.InternalServer("OAUTH_CONFIG_INVALID", "wechat oauth frontend redirect url invalid")
+		}
+		return cfg, nil
+	}
+	return s.GetPlatformWeChatConnectOAuthConfig(ctx)
+}
+
 // GetOIDCConnectOAuthConfig 返回用于登录的“最终生效” OIDC 配置。
 //
 // 优先级：
+// - 若为活跃分站且配置为自定义模式，严格从分站安全配置构造（绝不回退主站配置）
 // - 若对应系统设置键存在，则覆盖 config.yaml/env 的值
 // - 否则回退到 config.yaml/env 的值
 func (s *SettingService) GetOIDCConnectOAuthConfig(ctx context.Context) (config.OIDCConnectConfig, error) {
-	if s == nil || s.cfg == nil {
+	if s == nil {
 		return config.OIDCConnectConfig{}, infraerrors.ServiceUnavailable("CONFIG_NOT_READY", "config not loaded")
 	}
 
-	effective := s.cfg.OIDC
+	var effective config.OIDCConnectConfig
+	if tenant, resolved, handled, gateErr := s.resolveSubsiteOAuthCustomGate(ctx, SubsiteOAuthProviderOIDC); handled {
+		if gateErr != nil {
+			return config.OIDCConnectConfig{}, gateErr
+		}
+		usePKCE := true
+		if resolved.Config.UsePKCE != nil {
+			usePKCE = *resolved.Config.UsePKCE
+		}
+		validateIDToken := true
+		if resolved.Config.ValidateIDToken != nil {
+			validateIDToken = *resolved.Config.ValidateIDToken
+		}
+		clockSkew := resolved.Config.ClockSkewSeconds
+		if clockSkew == 0 {
+			clockSkew = 120
+		}
+		effective = config.OIDCConnectConfig{
+			Enabled:              true,
+			ProviderName:         firstNonEmpty(strings.TrimSpace(resolved.Config.ProviderName), "OIDC"),
+			ClientID:             strings.TrimSpace(resolved.Config.ClientID),
+			ClientSecret:         strings.TrimSpace(resolved.Secret.ClientSecret),
+			IssuerURL:            strings.TrimSpace(resolved.Config.IssuerURL),
+			DiscoveryURL:         strings.TrimSpace(resolved.Config.DiscoveryURL),
+			AuthorizeURL:         strings.TrimSpace(resolved.Config.AuthorizeURL),
+			TokenURL:             strings.TrimSpace(resolved.Config.TokenURL),
+			UserInfoURL:          strings.TrimSpace(resolved.Config.UserInfoURL),
+			JWKSURL:              strings.TrimSpace(resolved.Config.JWKSURL),
+			Scopes:               firstNonEmpty(strings.TrimSpace(resolved.Config.Scopes), "openid profile email"),
+			RedirectURL:          "https://" + strings.TrimSpace(tenant.Domain) + "/api/v1/auth/oauth/oidc/callback",
+			FrontendRedirectURL:  "/auth/oidc/callback",
+			TokenAuthMethod:      firstNonEmpty(strings.ToLower(strings.TrimSpace(resolved.Config.TokenAuthMethod)), "client_secret_post"),
+			UsePKCE:              usePKCE,
+			ValidateIDToken:      validateIDToken,
+			AllowedSigningAlgs:   firstNonEmpty(strings.TrimSpace(resolved.Config.AllowedSigningAlgs), "RS256,ES256,PS256"),
+			ClockSkewSeconds:     clockSkew,
+			RequireEmailVerified: resolved.Config.RequireEmailVerified,
+			UserInfoEmailPath:    strings.TrimSpace(resolved.Config.UserInfoEmailPath),
+			UserInfoIDPath:       strings.TrimSpace(resolved.Config.UserInfoIDPath),
+			UserInfoUsernamePath: strings.TrimSpace(resolved.Config.UserInfoUsernamePath),
+		}
+		return validateAndResolveOIDCConnectConfig(ctx, effective)
+	}
+
+	if s.cfg == nil {
+		return config.OIDCConnectConfig{}, infraerrors.ServiceUnavailable("CONFIG_NOT_READY", "config not loaded")
+	}
+
+	effective = s.cfg.OIDC
 
 	keys := []string{
 		SettingKeyOIDCConnectEnabled,
@@ -854,6 +1114,11 @@ func (s *SettingService) GetOIDCConnectOAuthConfig(ctx context.Context) (config.
 	if v, ok := settings[SettingKeyOIDCConnectUserInfoUsernamePath]; ok {
 		effective.UserInfoUsernamePath = strings.TrimSpace(v)
 	}
+
+	return validateAndResolveOIDCConnectConfig(ctx, effective)
+}
+
+func validateAndResolveOIDCConnectConfig(ctx context.Context, effective config.OIDCConnectConfig) (config.OIDCConnectConfig, error) {
 
 	if !effective.Enabled {
 		return config.OIDCConnectConfig{}, infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
@@ -1095,6 +1360,11 @@ func NewOIDCNoRedirectOutboundHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
+// NewOAuthNoRedirectOutboundHTTPClient 构造禁止任何 3xx 重定向的安全 OAuth Token 交换 HTTP 客户端。
+func NewOAuthNoRedirectOutboundHTTPClient(timeout time.Duration) *http.Client {
+	return NewOIDCNoRedirectOutboundHTTPClient(timeout)
+}
+
 // NewOIDCSameOriginOutboundHTTPClient 构造仅允许同源重定向的 OIDC 安全出站客户端，
 // 用于携带 Bearer access_token 的 UserInfo GET 请求，防止跨源重定向泄露令牌。
 func NewOIDCSameOriginOutboundHTTPClient(timeout time.Duration) *http.Client {
@@ -1118,6 +1388,11 @@ func NewOIDCSameOriginOutboundHTTPClient(timeout time.Duration) *http.Client {
 			return nil
 		},
 	}
+}
+
+// NewOAuthSameOriginOutboundHTTPClient 构造仅允许同源重定向的安全 OAuth UserInfo HTTP 客户端。
+func NewOAuthSameOriginOutboundHTTPClient(timeout time.Duration) *http.Client {
+	return NewOIDCSameOriginOutboundHTTPClient(timeout)
 }
 
 // ReadOIDCResponseBody 带严格字节上限读取 OIDC 响应体。

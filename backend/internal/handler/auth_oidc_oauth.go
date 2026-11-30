@@ -146,7 +146,7 @@ func (h *AuthHandler) OIDCOAuthStart(c *gin.Context) {
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	oidcSetCookie(c, oidcOAuthIntentCookieName, encodeCookieValue(intent), oidcOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+	if !h.captureOAuthSubsiteOriginForProvider(c, "oidc", secureCookie) {
 		return
 	}
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
@@ -254,6 +254,9 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 	}
 	intent, _ := readCookieDecoded(c, oidcOAuthIntentCookieName)
 	intent = normalizeOAuthIntent(intent)
+	if _, ok := h.verifySubsiteOAuthCallbackTenant(c, frontendCallback); !ok {
+		return
+	}
 
 	codeVerifier := ""
 	if cfg.UsePKCE {
@@ -354,7 +357,9 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	identityKey := oidcIdentityKey(issuer, subject)
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
+	providerKey := scopedOIDCProviderKey(oauthCtx, issuer)
+	identityKey := oidcIdentityKey(providerKey, subject)
 	compatEmail := strings.TrimSpace(userInfoClaims.Email)
 	if compatEmail == "" && idClaims != nil {
 		compatEmail = strings.TrimSpace(idClaims.Email)
@@ -378,7 +383,7 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 	)
 	identityRef := service.PendingAuthIdentityKey{
 		ProviderType:    "oidc",
-		ProviderKey:     issuer,
+		ProviderKey:     providerKey,
 		ProviderSubject: subject,
 	}
 	upstreamClaims := map[string]any{
@@ -434,6 +439,15 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 	if existingIdentityUser != nil {
+		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
+			ID:     existingIdentityUser.ID,
+			Email:  existingIdentityUser.Email,
+			Role:   existingIdentityUser.Role,
+			Status: existingIdentityUser.Status,
+		}); err != nil {
+			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
+			return
+		}
 		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
 			Intent:                 oauthIntentLogin,
 			Identity:               identityRef,
@@ -708,6 +722,13 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		"oidc",
 	)
 	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
+		if tokenPair != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1355,9 +1376,9 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 	secureCookie := h.isRequestHTTPS(c)
 	clearOAuthPendingSessionCookie(c, secureCookie)
 	clearOAuthPendingBrowserCookie(c, secureCookie)
-	if err := h.ensureBackendModeAllowsUser(ctx, user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(oauthCtx, user); err != nil {
 		if tokenPair != nil {
-			_ = h.authService.RevokeRefreshToken(ctx, tokenPair.RefreshToken)
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 		}
 		redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 		return true

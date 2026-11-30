@@ -1356,6 +1356,7 @@ func wechatOAuthTestSettings(mode, appID, secret, frontendRedirect string) map[s
 
 func newWeChatOAuthTestHandlerWithSettings(t *testing.T, invitationEnabled bool, extraSettings map[string]string) (*AuthHandler, *dbent.Client) {
 	t.Helper()
+	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(true))
 
 	db, err := sql.Open("sqlite", "file:auth_wechat_oauth?mode=memory&cache=shared")
 	require.NoError(t, err)

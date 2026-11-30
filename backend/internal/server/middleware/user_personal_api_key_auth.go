@@ -252,6 +252,10 @@ func authenticatePersonalAPIKey(
 		AbortWithError(c, http.StatusUnauthorized, "USER_INACTIVE", "User account is not active")
 		return
 	}
+	if err := service.EnsureSubsiteAllowsUser(c.Request.Context(), user); err != nil {
+		AbortWithError(c, http.StatusForbidden, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
+		return
+	}
 
 	c.Set(string(ContextKeyUser), AuthSubject{
 		UserID:      user.ID,

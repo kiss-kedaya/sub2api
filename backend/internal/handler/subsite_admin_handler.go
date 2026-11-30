@@ -1793,3 +1793,128 @@ func (h *SubsiteAdminHandler) ListAuditLogs(c *gin.Context) {
 	}
 	response.Paginated(c, out, total, page, pageSize)
 }
+
+// --- 10. Security Isolation (Captcha, OAuth, SMTP) ---
+
+// GetSecurity GET /api/v1/subsite-admin/security
+func (h *SubsiteAdminHandler) GetSecurity(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	secSvc := h.consoleSvc.SecurityService()
+	if secSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	dto, err := secSvc.GetSecurityConfigDTO(c.Request.Context(), subsite.ID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto)
+}
+
+// UpdateSecurityCaptcha PUT /api/v1/subsite-admin/security/captcha
+func (h *SubsiteAdminHandler) UpdateSecurityCaptcha(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	secSvc := h.consoleSvc.SecurityService()
+	if secSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req service.SubsiteCaptchaUpdateInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	dto, err := secSvc.UpdateCaptchaConfig(c.Request.Context(), subsite.ID, actorID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto)
+}
+
+// UpdateSecurityOAuth PUT /api/v1/subsite-admin/security/oauth
+func (h *SubsiteAdminHandler) UpdateSecurityOAuth(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	secSvc := h.consoleSvc.SecurityService()
+	if secSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req struct {
+		OAuthProviders map[string]service.SubsiteOAuthProviderUpdateInput `json:"oauth_providers"`
+		Providers      map[string]service.SubsiteOAuthProviderUpdateInput `json:"providers"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	providers := req.OAuthProviders
+	if providers == nil {
+		providers = req.Providers
+	}
+	dto, err := secSvc.UpdateOAuthConfig(c.Request.Context(), subsite.ID, actorID, providers, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto)
+}
+
+// UpdateSecuritySMTP PUT /api/v1/subsite-admin/security/smtp
+func (h *SubsiteAdminHandler) UpdateSecuritySMTP(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	secSvc := h.consoleSvc.SecurityService()
+	if secSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req service.SubsiteSMTPUpdateInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	dto, err := secSvc.UpdateSMTPConfig(c.Request.Context(), subsite.ID, actorID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto)
+}
+
+// TestSecuritySMTP POST /api/v1/subsite-admin/security/smtp/test
+func (h *SubsiteAdminHandler) TestSecuritySMTP(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	secSvc := h.consoleSvc.SecurityService()
+	if secSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req service.SubsiteSMTPTestInput
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
+	if err := secSvc.TestSMTPConfig(c.Request.Context(), subsite.ID, req); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"ok": true})
+}

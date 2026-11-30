@@ -118,6 +118,14 @@ func (h *AuthHandler) DingTalkOAuthStart(c *gin.Context) {
 	}
 	cfg, err := h.getDingTalkOAuthConfig(c.Request.Context())
 	if err != nil {
+		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if infraerrors.Reason(err) == "OAUTH_BROKER_REQUIRED" {
+			response.ErrorFrom(c, err)
+			return
+		}
 		frontendCB := dingTalkOAuthDefaultFrontendCB
 		redirectOAuthError(c, frontendCB, "dingtalk_not_enabled", "", "")
 		return
@@ -147,7 +155,7 @@ func (h *AuthHandler) DingTalkOAuthStart(c *gin.Context) {
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	setDingTalkCookie(c, dingTalkOAuthIntentCookieName, encodeCookieValue(intent), dingTalkOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
+	if !h.captureOAuthSubsiteOriginForProvider(c, "dingtalk", secureCookie) {
 		return
 	}
 
@@ -342,6 +350,9 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 		return
 	}
 	forceEmailOnSignup := h.isForceEmailOnThirdPartySignup(c.Request.Context())
+	if _, ok := h.verifySubsiteOAuthCallbackTenant(c, frontendCallback); !ok {
+		return
+	}
 
 	// ─── 4 步链（Step 1 + Step 2 必须；Step 3/4 按需 + 跨组织降级）───
 	client := h.dingTalkClient(cfg)
@@ -366,7 +377,8 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	identityKey := service.PendingAuthIdentityKey{ProviderType: "dingtalk", ProviderKey: "dingtalk", ProviderSubject: unionID}
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
+	identityKey := service.PendingAuthIdentityKey{ProviderType: "dingtalk", ProviderKey: scopedOAuthProviderKey(oauthCtx, "dingtalk"), ProviderSubject: unionID}
 
 	// Step 3/4 调用策略由 policy 决定，与 require_email 解耦。
 	// policy=internal_only → 必须成功（hard fail），因为 AppType=internal 已保证用户在应用企业。
@@ -450,6 +462,15 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 
 	// ─── Level 1：auth_identities hit ───
 	if existing, _ := h.findOAuthIdentityUser(c.Request.Context(), identityKey); existing != nil {
+		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
+			ID:     existing.ID,
+			Email:  existing.Email,
+			Role:   existing.Role,
+			Status: existing.Status,
+		}); err != nil {
+			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
+			return
+		}
 		// 身份同步：已登录用户，直接同步（user_id 已知）。
 		// 异步执行避免上游钉钉接口（GetStaffInfoByUserId / 部门递归）阻塞登录跳转。
 		runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
@@ -654,9 +675,9 @@ func (h *AuthHandler) dingTalkClient(cfg config.DingTalkConnectConfig) *DingTalk
 	}
 	if h.dingTalkClientInstance == nil || h.dingTalkClientInstance.cfg != newCfg {
 		h.dingTalkClientInstance = &DingTalkClient{
-			cfg: newCfg,
-			// 与 wechat OAuth client 对齐，避免上游网络抖动时请求悬挂。
-			httpClient: &http.Client{Timeout: 10 * time.Second},
+			cfg:             newCfg,
+			httpClient:      service.NewOAuthSameOriginOutboundHTTPClient(10 * time.Second),
+			tokenHTTPClient: service.NewOAuthNoRedirectOutboundHTTPClient(10 * time.Second),
 		}
 	}
 	return h.dingTalkClientInstance
@@ -807,13 +828,20 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
+		if tokenPair != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
 	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
 		respondPendingOAuthBindingApplyError(c, err)
 		return
 	}
 	// 新用户注册完成后执行身份同步（user_id 现在已知）。
 	// 异步执行避免阻塞 token 响应。
-	if completionCfg, cfgErr := h.getDingTalkOAuthConfig(c.Request.Context()); cfgErr == nil {
+	if completionCfg, cfgErr := h.getDingTalkOAuthConfig(regCtx); cfgErr == nil {
 		dtClient := h.dingTalkClient(completionCfg)
 		claims := session.UpstreamIdentityClaims
 		runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {

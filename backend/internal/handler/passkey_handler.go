@@ -152,6 +152,10 @@ func (h *PasskeyHandler) FinishLogin(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if err = service.EnsureSubsiteAllowsUser(c.Request.Context(), user); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	// passkey 登录不能绕过登录二次验证：与密码登录 / 第三方 OAuth 登录同一口径
 	// （SettingService.LoginRequiresTOTP）。当前前端没有 passkey → 2FA 的挑战流程，
 	// 宁可 fail-closed 也不能直接发 token。

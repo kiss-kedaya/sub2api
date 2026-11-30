@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -23,12 +22,23 @@ type dingTalkClientConfig struct {
 }
 
 type DingTalkClient struct {
-	cfg         dingTalkClientConfig
-	appToken    string
-	appTokenExp time.Time // 钉钉 7200s，留 200s 余量 → 7000s
-	mu          sync.Mutex
-	httpClient  *http.Client
+	cfg             dingTalkClientConfig
+	appToken        string
+	appTokenExp     time.Time // 钉钉 7200s，留 200s 余量 → 7000s
+	mu              sync.Mutex
+	httpClient      *http.Client
+	tokenHTTPClient *http.Client
 	// TODO(multi-instance): Redis 集中缓存 appToken
+}
+
+func (c *DingTalkClient) tokenClient() *http.Client {
+	if c != nil && c.tokenHTTPClient != nil {
+		return c.tokenHTTPClient
+	}
+	if c != nil {
+		return c.httpClient
+	}
+	return nil
 }
 
 type DingTalkUserTokenResp struct {
@@ -51,12 +61,15 @@ func (c *DingTalkClient) ExchangeCodeForUserToken(ctx context.Context, code stri
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.tokenClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -112,7 +125,10 @@ func (c *DingTalkClient) GetUnionIdByUserToken(ctx context.Context, userToken st
 		return "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return "", "", err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", "", parseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -171,12 +187,15 @@ func (c *DingTalkClient) GetAppToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.tokenClient().Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return "", err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", parseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -219,12 +238,15 @@ func (c *DingTalkClient) GetUserIdByUnionId(ctx context.Context, unionID string)
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.tokenClient().Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return "", err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", parseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -274,12 +296,15 @@ func (c *DingTalkClient) GetDeptInfo(ctx context.Context, deptID int64) (*DingTa
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.tokenClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseDingTalkErr(raw, resp.StatusCode)
 	}
@@ -324,12 +349,15 @@ func (c *DingTalkClient) GetStaffInfoByUserId(ctx context.Context, userID string
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.tokenClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readBoundedOAuthResponseBody(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseDingTalkErr(raw, resp.StatusCode)
 	}
