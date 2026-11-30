@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 const (
@@ -78,7 +79,7 @@ func (r *opsRepository) getDashboardOverviewRawWithMode(ctx context.Context, fil
 			defer cancelLatency()
 			d, t, _, taskErr := r.queryUsageLatency(latencyCtx, filter, start, end)
 			if taskErr != nil {
-				if isQueryTimeoutErr(taskErr) {
+				if isQueryTimeoutErrForCtx(latencyCtx, taskErr) {
 					degraded.Store(true)
 					return nil
 				}
@@ -94,31 +95,31 @@ func (r *opsRepository) getDashboardOverviewRawWithMode(ctx context.Context, fil
 			return taskErr
 		},
 		func(taskCtx context.Context) error {
+			// Run current-rate query before peak-rate query so peak cannot observe an
+			// earlier snapshot than the current minute within the same window.
 			q, t, taskErr := r.queryCurrentRates(taskCtx, filter, end)
 			if taskErr != nil {
 				if isQueryTimeoutErr(taskErr) {
 					degraded.Store(true)
-					return nil
+				} else {
+					return taskErr
 				}
-				return taskErr
+			} else {
+				qpsCurrent = q
+				tpsCurrent = t
 			}
-			qpsCurrent = q
-			tpsCurrent = t
-			return nil
-		},
-		func(taskCtx context.Context) error {
 			peakCtx, cancelPeak := context.WithTimeout(taskCtx, opsRawPeakQueryTimeout)
 			defer cancelPeak()
-			q, t, taskErr := r.queryPeakRates(peakCtx, filter, start, end)
-			if taskErr != nil {
-				if isQueryTimeoutErr(taskErr) {
+			pqVal, ptVal, peakErr := r.queryPeakRates(peakCtx, filter, start, end)
+			if peakErr != nil {
+				if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
 					degraded.Store(true)
 					return nil
 				}
-				return taskErr
+				return peakErr
 			}
-			qpsPeak = q
-			tpsPeak = t
+			qpsPeak = pqVal
+			tpsPeak = ptVal
 			return nil
 		},
 	); err != nil {
@@ -275,37 +276,34 @@ func (r *opsRepository) getDashboardOverviewPreaggregatedWithMode(ctx context.Co
 			return nil
 		})
 	}
-	// Keep "current" rates as raw, to preserve realtime semantics.
-	tasks = append(tasks,
-		func(taskCtx context.Context) error {
-			q, t, taskErr := r.queryCurrentRates(taskCtx, filter, end)
-			if taskErr != nil {
-				if isQueryTimeoutErr(taskErr) {
-					degraded.Store(true)
-					return nil
-				}
+	// Keep "current" rates as raw, to preserve realtime semantics, and run current
+	// before peak so peak cannot observe an earlier snapshot than the current minute.
+	tasks = append(tasks, func(taskCtx context.Context) error {
+		q, t, taskErr := r.queryCurrentRates(taskCtx, filter, end)
+		if taskErr != nil {
+			if isQueryTimeoutErr(taskErr) {
+				degraded.Store(true)
+			} else {
 				return taskErr
 			}
+		} else {
 			qpsCurrent = q
 			tpsCurrent = t
-			return nil
-		},
-		func(taskCtx context.Context) error {
-			peakCtx, cancelPeak := context.WithTimeout(taskCtx, opsRawPeakQueryTimeout)
-			defer cancelPeak()
-			q, t, taskErr := r.queryPeakRates(peakCtx, filter, start, end)
-			if taskErr != nil {
-				if isQueryTimeoutErr(taskErr) {
-					degraded.Store(true)
-					return nil
-				}
-				return taskErr
+		}
+		peakCtx, cancelPeak := context.WithTimeout(taskCtx, opsRawPeakQueryTimeout)
+		defer cancelPeak()
+		pqVal, ptVal, peakErr := r.queryPeakRates(peakCtx, filter, start, end)
+		if peakErr != nil {
+			if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
+				degraded.Store(true)
+				return nil
 			}
-			qpsPeak = q
-			tpsPeak = t
-			return nil
-		},
-	)
+			return peakErr
+		}
+		qpsPeak = pqVal
+		tpsPeak = ptVal
+		return nil
+	})
 	if err := runWave6Tasks(ctx, parallel, tasks...); err != nil {
 		return nil, err
 	}
@@ -711,17 +709,19 @@ func (r *opsRepository) queryRawPartialWithMode(ctx context.Context, filter *ser
 		func(taskCtx context.Context) error {
 			var taskErr error
 			successCount, tokenConsumed, taskErr = r.queryUsageCounts(taskCtx, filter, start, end)
-			return taskErr
-		},
-		func(taskCtx context.Context) error {
+			if taskErr != nil {
+				return taskErr
+			}
+			// Run latency after fragment count on this append-only path so every
+			// counted request is visible to the weighted percentile query.
 			latencyCtx, cancelLatency := context.WithTimeout(taskCtx, opsRawLatencyQueryTimeout)
 			defer cancelLatency()
-			d, t, samples, taskErr := r.queryUsageLatency(latencyCtx, filter, start, end)
-			if taskErr != nil {
-				if isQueryTimeoutErr(taskErr) {
+			d, t, samples, latencyErr := r.queryUsageLatency(latencyCtx, filter, start, end)
+			if latencyErr != nil {
+				if isQueryTimeoutErrForCtx(latencyCtx, latencyErr) {
 					return nil
 				}
-				return taskErr
+				return latencyErr
 			}
 			duration = d
 			ttft = t
@@ -1046,6 +1046,23 @@ FROM combined`
 
 func isQueryTimeoutErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// isQueryTimeoutErrForCtx also recognizes PostgreSQL SQLSTATE 57014
+// (query_canceled) when the query's own timeout context expired with
+// context.DeadlineExceeded. Caller cancellations and other database errors
+// remain fatal.
+func isQueryTimeoutErrForCtx(queryCtx context.Context, err error) bool {
+	if isQueryTimeoutErr(err) {
+		return true
+	}
+	if queryCtx != nil && errors.Is(queryCtx.Err(), context.DeadlineExceeded) {
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "57014" {
+			return true
+		}
+	}
+	return false
 }
 
 func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, startIndex int) (join string, where string, args []any, nextIndex int) {

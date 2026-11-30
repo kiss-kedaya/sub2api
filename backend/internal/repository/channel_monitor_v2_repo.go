@@ -633,10 +633,6 @@ func (r *channelMonitorV2Repository) getMatrixWithMode(ctx context.Context, filt
 // GetRouteQualityRows 供智能路由质量缓存使用：跳过时间分桶、groups 表连接、降智探针与 duration 直方图，
 // 仅按 (platform, group_id, model) 汇总非零分组的请求量/成功率/缓存率及 ttft 分位数。
 func (r *channelMonitorV2Repository) GetRouteQualityRows(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) ([]service.ChannelMonitorV2MatrixRow, error) {
-	return r.getRouteQualityRowsWithMode(ctx, filter, cfg, canParallelizeWave6SQLDB(r.db))
-}
-
-func (r *channelMonitorV2Repository) getRouteQualityRowsWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, parallel bool) ([]service.ChannelMonitorV2MatrixRow, error) {
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return []service.ChannelMonitorV2MatrixRow{}, nil
 	}
@@ -706,23 +702,14 @@ func (r *channelMonitorV2Repository) getRouteQualityRowsWithMode(ctx context.Con
 		})
 	}
 
-	if parallel {
-		if err := runWave6Tasks(ctx, true, loadFacts, loadHist); err != nil {
-			return nil, err
-		}
-		if len(accs) == 0 {
-			return []service.ChannelMonitorV2MatrixRow{}, nil
-		}
-	} else {
-		if err := loadFacts(ctx); err != nil {
-			return nil, err
-		}
-		if len(accs) == 0 {
-			return []service.ChannelMonitorV2MatrixRow{}, nil
-		}
-		if err := loadHist(ctx); err != nil {
-			return nil, err
-		}
+	if err := loadFacts(ctx); err != nil {
+		return nil, err
+	}
+	if len(accs) == 0 {
+		return []service.ChannelMonitorV2MatrixRow{}, nil
+	}
+	if err := loadHist(ctx); err != nil {
+		return nil, err
 	}
 	for key, hAcc := range histByKey {
 		if acc := accs[key]; acc != nil {

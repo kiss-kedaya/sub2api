@@ -319,3 +319,50 @@ func TestWave6UsageLogPagination_ParallelCountAndList(t *testing.T) {
 	require.EqualValues(t, 3, page.Total)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestWave6IsQueryTimeoutErrForCtx_SQLState57014(t *testing.T) {
+	t.Parallel()
+
+	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	canceledCtx, cancelManual := context.WithCancel(context.Background())
+	cancelManual()
+
+	pq57014 := &pq.Error{Code: "57014", Message: "canceling statement due to user request"}
+	pqOther := &pq.Error{Code: "40001", Message: "serialization failure"}
+
+	require.True(t, isQueryTimeoutErrForCtx(expiredCtx, pq57014))
+	require.True(t, isQueryTimeoutErrForCtx(context.Background(), context.DeadlineExceeded))
+	require.False(t, isQueryTimeoutErrForCtx(canceledCtx, pq57014))
+	require.False(t, isQueryTimeoutErrForCtx(context.Background(), pq57014))
+	require.False(t, isQueryTimeoutErrForCtx(expiredCtx, pqOther))
+	require.False(t, isQueryTimeoutErrForCtx(canceledCtx, context.Canceled))
+}
+
+func TestWave6ChannelMonitorV2_RouteQualityEmptySkipsHistogram(t *testing.T) {
+	t.Parallel()
+
+	db, mock := newSQLMock(t)
+	repo := &channelMonitorV2Repository{db: db}
+
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+	cfg := service.ChannelMonitorV2Config{
+		Enabled:   true,
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "anthropic", Enabled: true}},
+	}
+
+	mock.ExpectQuery(`SELECT usage_coverage_start, error_coverage_start, data_through`).
+		WillReturnRows(sqlmock.NewRows([]string{"usage_coverage_start", "error_coverage_start", "data_through", "last_successful_at", "backfill_cursor"}).
+			AddRow(start, start, end, end, start))
+	mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m`).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"platform", "group_id", "model", "success", "errors", "in", "cc", "cr", "cfr", "cft", "ts", "tc",
+		}))
+
+	rows, err := repo.GetRouteQualityRows(context.Background(), filter, cfg)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
