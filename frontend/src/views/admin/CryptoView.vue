@@ -497,7 +497,7 @@
                             data-testid="crypto-credited-recheck-interval-seconds"
                             type="number"
                             min="1"
-                            max="3600"
+                            :max="creditedRecheckIntervalMax"
                             step="1"
                             placeholder="60"
                             class="w-full"
@@ -2020,6 +2020,11 @@ function clampScanTuningField(key: ScanTuningIntKey) {
   config.value[key] = normalizeScanTuningInt(key, config.value[key])
 }
 
+const creditedRecheckIntervalMax = computed(() => {
+  const windowMinutes = normalizeScanTuningInt('credited_recheck_window_minutes', config.value?.credited_recheck_window_minutes)
+  return Math.min(SCAN_TUNING_INT_BOUNDS.credited_recheck_interval_seconds.max, Math.max(1, windowMinutes * 60 - 1))
+})
+
 function sanitizePositiveIntMap(source: Record<string, number> | undefined, maxVal = 3600): Record<string, number> {
   const out: Record<string, number> = {}
   for (const chain of Object.keys(source ?? {}).sort()) {
@@ -2234,12 +2239,23 @@ async function saveConfig() {
       }
       if ('scan_interval_by_chain' in patch && patch.scan_interval_by_chain) {
         snapshot.scan_interval_by_chain = { ...patch.scan_interval_by_chain }
-        if (config.value) config.value.scan_interval_by_chain = { ...patch.scan_interval_by_chain }
+        if (
+          config.value &&
+          JSON.stringify(sanitizePositiveIntMap(config.value.scan_interval_by_chain)) ===
+            JSON.stringify(patch.scan_interval_by_chain)
+        ) {
+          config.value.scan_interval_by_chain = { ...patch.scan_interval_by_chain }
+        }
       }
       for (const tuningKey of Object.keys(SCAN_TUNING_INT_BOUNDS) as ScanTuningIntKey[]) {
         if (tuningKey in patch && patch[tuningKey] !== undefined) {
           snapshot[tuningKey] = patch[tuningKey]
-          if (config.value) config.value[tuningKey] = patch[tuningKey]
+          if (
+            config.value &&
+            normalizeScanTuningInt(tuningKey, config.value[tuningKey]) === patch[tuningKey]
+          ) {
+            config.value[tuningKey] = patch[tuningKey]
+          }
         }
       }
       if ('sweep_concurrency' in patch && patch.sweep_concurrency !== undefined) {

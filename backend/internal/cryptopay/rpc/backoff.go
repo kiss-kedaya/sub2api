@@ -278,8 +278,8 @@ func (t *endpointHealthTracker) succeed(endpoint string) {
 }
 
 // noteHead records a valid block height directly observed from endpoint.
-// Blockchain heights are monotonic for synced nodes, so a fresher observation
-// updates both the height and timestamp.
+// Reorgs and load-balanced replicas can regress an endpoint's head, so every
+// fresh observation overwrites both the height and timestamp.
 func (t *endpointHealthTracker) noteHead(endpoint string, head uint64) {
 	if endpoint == "" {
 		return

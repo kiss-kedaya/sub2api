@@ -439,6 +439,9 @@ func (p *Pool) EndpointHead(ctx context.Context, endpoint string) (uint64, error
 
 // CachedEndpointHead returns a recently observed eth_blockNumber for endpoint
 // from this pool's shared health tracker if it is younger than maxAge.
+// Callers checking near-tip sync must not trust cross-pass cached heads without
+// a safety margin or a fresh head observation in the current pass, because a
+// reorg or load-balanced replica can report a lower height within maxAge.
 func (p *Pool) CachedEndpointHead(endpoint string, maxAge time.Duration) (uint64, bool) {
 	if p == nil {
 		return 0, false

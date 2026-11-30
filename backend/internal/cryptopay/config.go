@@ -182,21 +182,27 @@ type CryptoConfig struct {
 
 	// Scanner polling, replay, recheck, guard and node-status cadence tuning.
 	// Zero/nil retains the shipped backward-compatible default.
-	ScanIntervalSeconds               int            `json:"scan_interval_seconds,omitempty"`
-	ScanIntervalByChain               map[string]int `json:"scan_interval_by_chain"`
-	ObserveHeadEnabled                *bool          `json:"observe_head_enabled,omitempty"`
-	ObserveHeadIntervalSeconds        int            `json:"observe_head_interval_seconds,omitempty"`
-	RecentReplayIntervalSeconds       int            `json:"recent_replay_interval_seconds,omitempty"`
-	RecentReplayWindow                int            `json:"recent_replay_window,omitempty"`
-	RecentReplayBatchBlocks           int            `json:"recent_replay_batch_blocks,omitempty"`
-	GetLogsAddressBatchSize           int            `json:"get_logs_address_batch_size,omitempty"`
-	CreditedRecheckIntervalSeconds    int            `json:"credited_recheck_interval_seconds,omitempty"`
-	ProvisionalRecheckIntervalSeconds int            `json:"provisional_recheck_interval_seconds,omitempty"`
-	CreditedRecheckWindowMinutes      int            `json:"credited_recheck_window_minutes,omitempty"`
-	IdleGuardIntervalSeconds          int            `json:"idle_guard_interval_seconds,omitempty"`
-	ChainProofTTLSeconds              int            `json:"chain_proof_ttl_seconds,omitempty"`
-	NodeStatusTickSeconds             int            `json:"node_status_tick_seconds,omitempty"`
-	NodeStatusCacheTTLSeconds         int            `json:"node_status_cache_ttl_seconds,omitempty"`
+	ScanIntervalSeconds int            `json:"scan_interval_seconds,omitempty"`
+	ScanIntervalByChain map[string]int `json:"scan_interval_by_chain"`
+	ObserveHeadEnabled  *bool          `json:"observe_head_enabled,omitempty"`
+	// ObserveHeadIntervalSeconds is a global minimum interval between
+	// unconfirmed head observations on due scan ticks. Because it is global
+	// while ScanIntervalByChain is per-chain, each chain's observation cadence
+	// remains bounded by its effective ScanInterval (max(ScanInterval,
+	// ObserveHeadIntervalSeconds)), preserving per-chain RPC throttling and
+	// per-pass head-security coverage before instant credit.
+	ObserveHeadIntervalSeconds        int `json:"observe_head_interval_seconds,omitempty"`
+	RecentReplayIntervalSeconds       int `json:"recent_replay_interval_seconds,omitempty"`
+	RecentReplayWindow                int `json:"recent_replay_window,omitempty"`
+	RecentReplayBatchBlocks           int `json:"recent_replay_batch_blocks,omitempty"`
+	GetLogsAddressBatchSize           int `json:"get_logs_address_batch_size,omitempty"`
+	CreditedRecheckIntervalSeconds    int `json:"credited_recheck_interval_seconds,omitempty"`
+	ProvisionalRecheckIntervalSeconds int `json:"provisional_recheck_interval_seconds,omitempty"`
+	CreditedRecheckWindowMinutes      int `json:"credited_recheck_window_minutes,omitempty"`
+	IdleGuardIntervalSeconds          int `json:"idle_guard_interval_seconds,omitempty"`
+	ChainProofTTLSeconds              int `json:"chain_proof_ttl_seconds,omitempty"`
+	NodeStatusTickSeconds             int `json:"node_status_tick_seconds,omitempty"`
+	NodeStatusCacheTTLSeconds         int `json:"node_status_cache_ttl_seconds,omitempty"`
 
 	// Crediting.
 	CreditMinAmount  float64 `json:"credit_min_amount"`
@@ -544,6 +550,10 @@ func normalizeScanTuning(cfg *CryptoConfig, def CryptoConfig) error {
 		if err := validateBoundedInt(check.name, check.target, check.defVal, check.low, check.high); err != nil {
 			return err
 		}
+	}
+	if cfg.CreditedRecheckIntervalSeconds > 0 && cfg.CreditedRecheckIntervalSeconds >= cfg.CreditedRecheckWindowMinutes*60 {
+		return fmt.Errorf("crypto config: credited_recheck_interval_seconds (%d) must be less than credited_recheck_window_minutes*60 (%d)",
+			cfg.CreditedRecheckIntervalSeconds, cfg.CreditedRecheckWindowMinutes*60)
 	}
 	if cfg.ObserveHeadEnabled == nil {
 		cfg.ObserveHeadEnabled = boolPtr(true)

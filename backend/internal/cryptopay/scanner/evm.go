@@ -485,6 +485,12 @@ var (
 )
 
 const (
+	// syncWitnessFreshRegressionMargin requires cross-pass cached endpoint heads
+	// to sit conservatively above the checked height before skipping a live
+	// eth_blockNumber proof. Near-tip ranges must verify the endpoint's current
+	// head in this pass so a tip reorg or lagging load-balanced replica cannot
+	// satisfy an empty eth_getLogs answer with a stale higher cached head.
+	syncWitnessFreshRegressionMargin = 64
 	// syncWitnessHistoricalCacheTTL allows historical replay ranges clearly
 	// behind an endpoint's already-verified head to avoid redundant
 	// eth_blockNumber witness probes.
@@ -551,8 +557,9 @@ func (w *syncWitness) require(ctx context.Context, endpoint string, height uint6
 		return &rpc.Failure{Kind: "stale"}
 	}
 	if w.pool != nil {
-		if cached, ok := w.pool.CachedEndpointHead(endpoint, syncWitnessCacheTTL); ok && cached >= height {
-			w.record(endpoint, cached)
+		if cached, ok := w.pool.CachedEndpointHead(endpoint, syncWitnessCacheTTL); ok && cached >= height && cached-height >= syncWitnessFreshRegressionMargin {
+			// Do not promote cross-pass cached heads into w.entries: near-tip
+			// checks in this pass must still confirm the endpoint's live head.
 			return nil
 		}
 		if historical {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,8 +39,13 @@ func TestEndpointTrafficTracksMethodCountsWithoutChangingJSONContract(t *testing
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if _, hasMethods := decoded["methods"]; hasMethods {
-		t.Fatalf("EndpointTraffic JSON must not expose methods field: %s", string(raw))
+	for k, v := range decoded {
+		if strings.EqualFold(k, "methods") {
+			t.Fatalf("EndpointTraffic JSON must not expose %q field: %s", k, string(raw))
+		}
+		if _, isNum := v.(float64); !isNum {
+			t.Fatalf("EndpointTraffic JSON field %q must be numeric, got %T: %s", k, v, string(raw))
+		}
 	}
 }
 

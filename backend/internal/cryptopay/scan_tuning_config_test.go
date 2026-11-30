@@ -94,6 +94,18 @@ func TestScanTuningConfigValidationBounds(t *testing.T) {
 		{"scan_interval_by_chain unsupported chain", func(c *CryptoConfig) { c.ScanIntervalByChain = map[string]int{"solana": 10} }},
 		{"scan_interval_by_chain negative", func(c *CryptoConfig) { c.ScanIntervalByChain = map[string]int{ChainBSC: -1} }},
 		{"scan_interval_by_chain above max", func(c *CryptoConfig) { c.ScanIntervalByChain = map[string]int{ChainBSC: maxScanIntervalSeconds + 1} }},
+		{"credited_recheck_interval equals 1m window", func(c *CryptoConfig) {
+			c.CreditedRecheckWindowMinutes = 1
+			c.CreditedRecheckIntervalSeconds = 60
+		}},
+		{"credited_recheck_interval equals 60m window", func(c *CryptoConfig) {
+			c.CreditedRecheckWindowMinutes = 60
+			c.CreditedRecheckIntervalSeconds = 3600
+		}},
+		{"credited_recheck_interval exceeds window", func(c *CryptoConfig) {
+			c.CreditedRecheckWindowMinutes = 5
+			c.CreditedRecheckIntervalSeconds = 600
+		}},
 	}
 
 	for _, tc := range invalidCases {
@@ -102,6 +114,33 @@ func TestScanTuningConfigValidationBounds(t *testing.T) {
 			tc.mutate(&cfg)
 			_, err := NormalizeConfig(cfg)
 			require.Error(t, err)
+		})
+	}
+
+	validBoundaryCases := []struct {
+		name   string
+		mutate func(*CryptoConfig)
+	}{
+		{"credited_recheck_interval just below 1m window", func(c *CryptoConfig) {
+			c.CreditedRecheckWindowMinutes = 1
+			c.CreditedRecheckIntervalSeconds = 59
+		}},
+		{"credited_recheck_interval just below 60m window", func(c *CryptoConfig) {
+			c.CreditedRecheckWindowMinutes = 60
+			c.CreditedRecheckIntervalSeconds = 3599
+		}},
+		{"provisional_recheck_interval independent of credited window", func(c *CryptoConfig) {
+			c.CreditedRecheckWindowMinutes = 1
+			c.CreditedRecheckIntervalSeconds = 30
+			c.ProvisionalRecheckIntervalSeconds = 120
+		}},
+	}
+	for _, tc := range validBoundaryCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base()
+			tc.mutate(&cfg)
+			_, err := NormalizeConfig(cfg)
+			require.NoError(t, err)
 		})
 	}
 }

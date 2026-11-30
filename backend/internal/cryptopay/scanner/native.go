@@ -288,18 +288,22 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 	workers := s.scanWorkers()
 	refetchCachedOnReorg := func(w int) {
 		// If a freshly fetched block revealed a parentHash mismatch against a cached
-		// block, the cache for this chain has been cleared. Re-fetch any blocks in
-		// this window that had already returned from the pre-reorg cache.
-		if !reorgDetected.Swap(false) || ctx.Err() != nil {
-			return
-		}
-		var cachedIndices []int
-		for index, wasCached := range fromCache {
-			if wasCached {
-				cachedIndices = append(cachedIndices, index)
+		// block, the cache for this chain has been cleared. Invalidate every slot in
+		// this window that came from the pre-reorg cache BEFORE checking ctx.Err() or
+		// starting re-fetch so cancellation or timeout can never return stale
+		// pre-reorg transfers as done with a nil error.
+		for attempt := 0; reorgDetected.Swap(false); attempt++ {
+			var cachedIndices []int
+			for index, wasCached := range fromCache {
+				if wasCached {
+					fromCache[index] = false
+					results[index] = batchResult{}
+					cachedIndices = append(cachedIndices, index)
+				}
 			}
-		}
-		if len(cachedIndices) > 0 {
+			if len(cachedIndices) == 0 || ctx.Err() != nil || attempt >= 2 {
+				return
+			}
 			runBatches(ctx, len(cachedIndices), w, func(i int) { scanBlock(cachedIndices[i]) })
 		}
 	}

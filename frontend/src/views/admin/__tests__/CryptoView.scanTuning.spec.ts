@@ -176,4 +176,64 @@ describe('CryptoView advanced scan & RPC tuning section', () => {
       node_status_cache_ttl_seconds: 300
     })
   })
+
+  it('preserves in-flight scan_interval_by_chain edits when save resolves and bounds credited recheck interval by window', async () => {
+    let resolveFirstSave!: () => void
+    const firstSavePending = new Promise<void>(resolve => {
+      resolveFirstSave = resolve
+    })
+    let putCount = 0
+    mocks.put.mockImplementation(async (_path: string, patch: Record<string, unknown>) => {
+      putCount++
+      if (putCount === 1) {
+        await firstSavePending
+      }
+      Object.assign(serverConfig, patch)
+      return { data: {}, status: 200 }
+    })
+
+    const wrapper = await openConfigTab()
+    await wrapper.get('[data-testid="crypto-scan-tuning-toggle"]').trigger('click')
+    await flushPromises()
+
+    // Dynamic max attribute enforces credited_recheck_interval_seconds < credited_recheck_window_minutes * 60.
+    const creditedInterval = wrapper.get('[data-testid="crypto-credited-recheck-interval-seconds"]')
+    expect(creditedInterval.attributes('max')).toBe('3599')
+    await wrapper.get('[data-testid="crypto-credited-recheck-window-minutes"]').setValue('2')
+    await flushPromises()
+    expect(creditedInterval.attributes('max')).toBe('119')
+    await wrapper.get('[data-testid="crypto-credited-recheck-window-minutes"]').setValue('60')
+    await flushPromises()
+
+    // Start saving scan_interval_by_chain: { ethereum: 30 }.
+    await wrapper.get('[data-testid="crypto-scan-interval-ethereum"]').setValue('30')
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+    await wrapper.get('#crypto-security-code').setValue('123456')
+    await wrapper.get('#crypto-security-form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.put).toHaveBeenCalledTimes(1)
+    expect(mocks.put.mock.calls[0][1]).toEqual({ scan_interval_by_chain: { ethereum: 30 } })
+
+    // While the first PUT is still in-flight, the operator edits scan_interval_by_chain.
+    await wrapper.get('[data-testid="crypto-scan-interval-bsc"]').setValue('15')
+    await wrapper.get('[data-testid="crypto-scan-interval-ethereum"]').setValue('45')
+
+    // Complete the first PUT: snapshot updates to { ethereum: 30 }, while live form keeps in-flight edits.
+    resolveFirstSave()
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="crypto-scan-interval-bsc"]').element as HTMLInputElement).value).toBe('15')
+    expect((wrapper.get('[data-testid="crypto-scan-interval-ethereum"]').element as HTMLInputElement).value).toBe('45')
+
+    // Saving again sends the follow-up diff against the refreshed snapshot (grant is still active).
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(mocks.put).toHaveBeenCalledTimes(2)
+    expect(mocks.put.mock.calls[1][1]).toEqual({
+      scan_interval_by_chain: { bsc: 15, ethereum: 45 }
+    })
+  })
 })

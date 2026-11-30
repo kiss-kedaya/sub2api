@@ -80,8 +80,12 @@ type ChainConfig struct {
 	// DisableObserveHead turns off unconfirmed head observation for this chain.
 	// False (zero value) keeps observation enabled for backward compatibility.
 	DisableObserveHead bool
-	// ObserveHeadInterval optionally throttles unconfirmed head observation
-	// independently of ScanInterval. Zero uses head-change gating on each tick.
+	// ObserveHeadInterval optionally throttles unconfirmed head observation as a
+	// minimum floor across due scan passes. Because observe_head_interval_seconds
+	// is global while ScanInterval is per-chain, non-due chains skip head
+	// observation too so per-chain ScanInterval overrides still reduce slow-chain
+	// RPC load and every instant-credit observation stays paired with that pass's
+	// head security window. Zero uses head-change gating on each due tick.
 	ObserveHeadInterval time.Duration
 	// AddressBatchSize overrides how many addresses go into one eth_getLogs
 	// filter (clamped by rpc_limits.max_addresses). Zero keeps the default 200.
@@ -176,14 +180,15 @@ type Worker struct {
 const defaultHeadRefreshInterval = 30 * time.Second
 
 type chainHeadGate struct {
-	lastSecurityHead   uint64
-	lastSecurityFrom   uint64
-	lastSecurityAt     time.Time
-	hasSecurity        bool
-	lastObservedHead   uint64
-	lastObservedAt     time.Time
-	hasObserved        bool
-	lastPeriodicScanAt time.Time
+	lastSecurityHead     uint64
+	lastSecurityHeadHash string
+	lastSecurityFrom     uint64
+	lastSecurityAt       time.Time
+	hasSecurity          bool
+	lastObservedHead     uint64
+	lastObservedAt       time.Time
+	hasObserved          bool
+	lastPeriodicScanAt   time.Time
 }
 
 // SetRecentReplayConfig configures recentReplay cooldown, lookback window and
@@ -263,30 +268,117 @@ func (w *Worker) markChainPeriodicScanned(chain string, now time.Time) {
 	w.headGateLocked(chain).lastPeriodicScanAt = now
 }
 
-func (w *Worker) headSecurityWindowPlan(chain ChainConfig, head, wantFrom, manualFromBlock uint64, now time.Time) (scanFrom uint64, shouldScan, fullRefresh bool, carryFrom, carryTo uint64) {
+func (w *Worker) headSecurityWindowPlan(ctx context.Context, pool *rpc.Pool, chain ChainConfig, head, wantFrom, manualFromBlock uint64, now time.Time) (scanFrom uint64, shouldScan, fullRefresh bool, carryFrom, carryTo uint64, headHash string, reorgDetected bool) {
 	if manualFromBlock != 0 {
-		return wantFrom, true, true, 0, 0
+		return wantFrom, true, true, 0, 0, "", false
 	}
 	w.replayMu.Lock()
-	defer w.replayMu.Unlock()
 	g := w.headGates[chain.Chain]
-	if g == nil || !g.hasSecurity || head < g.lastSecurityHead || g.lastSecurityHead < wantFrom || wantFrom < g.lastSecurityFrom || now.Sub(g.lastSecurityAt) >= defaultHeadRefreshInterval {
-		return wantFrom, true, true, 0, 0
+	var (
+		hasSecurity          bool
+		lastSecurityHead     uint64
+		lastSecurityHeadHash string
+		lastSecurityFrom     uint64
+		lastSecurityAt       time.Time
+	)
+	if g != nil {
+		hasSecurity = g.hasSecurity
+		lastSecurityHead = g.lastSecurityHead
+		lastSecurityHeadHash = g.lastSecurityHeadHash
+		lastSecurityFrom = g.lastSecurityFrom
+		lastSecurityAt = g.lastSecurityAt
 	}
-	if head == g.lastSecurityHead {
-		return 0, false, false, g.lastSecurityFrom, g.lastSecurityHead
+	w.replayMu.Unlock()
+
+	clearHeadSecurity := func() {
+		w.replayMu.Lock()
+		if cur := w.headGates[chain.Chain]; cur != nil {
+			cur.hasSecurity = false
+			cur.lastSecurityHeadHash = ""
+		}
+		w.replayMu.Unlock()
 	}
-	// Head advanced within the refresh window: cover only the newly produced
-	// blocks while carrying forward the previously verified head range.
-	return g.lastSecurityHead + 1, true, false, g.lastSecurityFrom, g.lastSecurityHead
+
+	canCarry := hasSecurity &&
+		validHash(lastSecurityHeadHash) &&
+		head >= lastSecurityHead &&
+		lastSecurityHead >= wantFrom &&
+		wantFrom >= lastSecurityFrom &&
+		now.Sub(lastSecurityAt) < defaultHeadRefreshInterval
+
+	if !canCarry {
+		if hdr, err := fetchCanonicalBlockHeader(ctx, pool, head); err == nil {
+			headHash = hdr.hash
+		}
+		return wantFrom, true, true, 0, 0, headHash, false
+	}
+
+	if head == lastSecurityHead {
+		hdr, err := fetchCanonicalBlockHeader(ctx, pool, head)
+		if err != nil {
+			return wantFrom, true, true, 0, 0, "", false
+		}
+		if !strings.EqualFold(hdr.hash, lastSecurityHeadHash) {
+			clearHeadSecurity()
+			return wantFrom, true, true, 0, 0, hdr.hash, true
+		}
+		return 0, false, false, lastSecurityFrom, lastSecurityHead, hdr.hash, false
+	}
+
+	// Head advanced within the refresh window: verify lastSecurityHead's
+	// canonical hash is unchanged before trusting prior-pass coverage. For a
+	// single-block advance, the new head's parentHash proves continuity in one
+	// header RPC when present.
+	if head == lastSecurityHead+1 {
+		hdr, err := fetchCanonicalBlockHeader(ctx, pool, head)
+		if err != nil {
+			return wantFrom, true, true, 0, 0, "", false
+		}
+		if validHash(hdr.parentHash) {
+			if strings.EqualFold(hdr.parentHash, lastSecurityHeadHash) {
+				return lastSecurityHead + 1, true, false, lastSecurityFrom, lastSecurityHead, hdr.hash, false
+			}
+			clearHeadSecurity()
+			return wantFrom, true, true, 0, 0, hdr.hash, true
+		}
+		prevHdr, prevErr := fetchCanonicalBlockHeader(ctx, pool, lastSecurityHead)
+		if prevErr != nil {
+			return wantFrom, true, true, 0, 0, hdr.hash, false
+		}
+		if !strings.EqualFold(prevHdr.hash, lastSecurityHeadHash) {
+			clearHeadSecurity()
+			return wantFrom, true, true, 0, 0, hdr.hash, true
+		}
+		return lastSecurityHead + 1, true, false, lastSecurityFrom, lastSecurityHead, hdr.hash, false
+	}
+
+	prevHdr, prevErr := fetchCanonicalBlockHeader(ctx, pool, lastSecurityHead)
+	if prevErr != nil {
+		if hdr, err := fetchCanonicalBlockHeader(ctx, pool, head); err == nil {
+			headHash = hdr.hash
+		}
+		return wantFrom, true, true, 0, 0, headHash, false
+	}
+	if !strings.EqualFold(prevHdr.hash, lastSecurityHeadHash) {
+		clearHeadSecurity()
+		if hdr, err := fetchCanonicalBlockHeader(ctx, pool, head); err == nil {
+			headHash = hdr.hash
+		}
+		return wantFrom, true, true, 0, 0, headHash, true
+	}
+	if hdr, err := fetchCanonicalBlockHeader(ctx, pool, head); err == nil {
+		headHash = hdr.hash
+	}
+	return lastSecurityHead + 1, true, false, lastSecurityFrom, lastSecurityHead, headHash, false
 }
 
-func (w *Worker) recordHeadSecuritySuccess(chain string, wantFrom, head uint64, fullRefresh bool, now time.Time) {
+func (w *Worker) recordHeadSecuritySuccess(chain string, wantFrom, head uint64, headHash string, fullRefresh bool, now time.Time) {
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
 	g := w.headGateLocked(chain)
 	g.hasSecurity = true
 	g.lastSecurityHead = head
+	g.lastSecurityHeadHash = headHash
 	g.lastSecurityFrom = wantFrom
 	if fullRefresh || g.lastSecurityAt.IsZero() {
 		g.lastSecurityAt = now
@@ -326,9 +418,16 @@ func (w *Worker) recordHeadObserved(chain string, head uint64, now time.Time) {
 	g.lastObservedAt = now
 }
 
+type securityCoverageRange struct {
+	from  uint64
+	to    uint64
+	fresh bool // true only when securityRange executed in this pass
+}
+
 // chainCoverage records, for one chain and one pass, the durable cursor seen
 // (every block at or below it already passed securityRange) and the ranges
-// whose securityRange call succeeded during this pass.
+// whose securityRange call succeeded during this pass (or were verified and
+// carried forward for pending-credit gating).
 type chainCoverage struct {
 	cursor    uint64
 	hasCursor bool
@@ -336,7 +435,7 @@ type chainCoverage struct {
 	// afterwards whether the chain moved forward at all.
 	startCursor uint64
 	hasStart    bool
-	ranges      [][2]uint64
+	ranges      []securityCoverageRange
 	head        uint64
 	hasHead     bool
 }
@@ -364,7 +463,14 @@ func (w *Worker) markSecurityCovered(chain string, from, to uint64) {
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
 	c := w.chainCoverageLocked(chain)
-	c.ranges = append(c.ranges, [2]uint64{from, to})
+	c.ranges = append(c.ranges, securityCoverageRange{from: from, to: to, fresh: true})
+}
+
+func (w *Worker) markCarriedSecurityCovered(chain string, from, to uint64) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.chainCoverageLocked(chain)
+	c.ranges = append(c.ranges, securityCoverageRange{from: from, to: to, fresh: false})
 }
 
 func (w *Worker) noteCursor(chain string, cursor uint64) {
@@ -395,9 +501,9 @@ func (w *Worker) passHead(chain string) (uint64, bool) {
 
 // securityCovered reports whether block has passed the security range scan:
 // it is at or below the durable cursor, or inside a range this pass scanned
-// successfully. Head observation records pending rows above the cursor before
-// any security scan reached them; those must wait here. Without a security
-// hook nothing is gated.
+// or verified and carried forward. Head observation records pending rows above
+// the cursor before any security scan reached them; those must wait here.
+// Without a security hook nothing is gated.
 func (w *Worker) securityCovered(chain string, block uint64) bool {
 	if w.securityRange == nil {
 		return true
@@ -412,16 +518,18 @@ func (w *Worker) securityCovered(chain string, block uint64) bool {
 		return true
 	}
 	for _, r := range c.ranges {
-		if block >= r[0] && block <= r[1] {
+		if block >= r.from && block <= r.to {
 			return true
 		}
 	}
 	return false
 }
 
-// securityRangeCovered reports whether every block in [from, to] is already
-// covered by the durable cursor or by ranges that passed securityRange in this
-// pass, so recentReplay can skip redundant outgoing eth_getLogs queries.
+// securityRangeCovered reports whether every block in [from, to] was freshly
+// scanned by securityRange in the CURRENT pass, so recentReplay can skip
+// duplicate outgoing eth_getLogs queries without trusting the durable cursor
+// alone or prior-pass carried head coverage (an RPC provider may index an
+// outgoing log after forward scanning already moved the cursor).
 func (w *Worker) securityRangeCovered(chain string, from, to uint64) bool {
 	if w.securityRange == nil || to < from {
 		return true
@@ -432,24 +540,18 @@ func (w *Worker) securityRangeCovered(chain string, from, to uint64) bool {
 	if c == nil {
 		return false
 	}
-	if c.hasCursor && to <= c.cursor {
-		return true
-	}
 	cur := from
-	if c.hasCursor && c.cursor >= cur {
-		cur = c.cursor + 1
-		if cur > to {
-			return true
-		}
-	}
 	for cur <= to {
 		advanced := false
 		for _, r := range c.ranges {
-			if r[0] <= cur && r[1] >= cur {
-				if r[1] >= to {
+			if !r.fresh {
+				continue
+			}
+			if r.from <= cur && r.to >= cur {
+				if r.to >= to {
 					return true
 				}
-				cur = r[1] + 1
+				cur = r.to + 1
 				advanced = true
 			}
 		}
@@ -1491,6 +1593,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	// moves the balance from a 0-confirmation block, so the block must first
 	// have passed the outflow-security scan. A security failure still records
 	// the deposit as pending (no funds move) and the confirmation path owns it.
+	headSecurityReorg := false
 	if w.securityRange != nil && head > 0 {
 		// Security incidents do not wait for deposit finality. Examine a
 		// bounded head window even when the credited-deposit cursor is caught
@@ -1503,10 +1606,14 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		}
 		span = min(span, head)
 		wantFrom := head - span + 1
-		scanFrom, shouldScan, fullRefresh, carryFrom, carryTo := w.headSecurityWindowPlan(chain, head, wantFrom, manualFromBlock, now)
+		scanFrom, shouldScan, fullRefresh, carryFrom, carryTo, headHash, reorg := w.headSecurityWindowPlan(ctx, pool, chain, head, wantFrom, manualFromBlock, now)
+		if reorg {
+			headSecurityReorg = true
+			w.nativeBlockCache().invalidateChain(chain.Chain)
+		}
 		if !shouldScan {
 			if carryTo > 0 && carryFrom <= carryTo {
-				w.markSecurityCovered(chain.Chain, carryFrom, carryTo)
+				w.markCarriedSecurityCovered(chain.Chain, carryFrom, carryTo)
 			}
 		} else if err := w.securityRange(ctx, passScanner, pool, chain, scanFrom, head); err != nil {
 			// This head window is an early warning only. A slow public node
@@ -1516,15 +1623,23 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 			headErr := stageErr(chain.Chain, "security", scanFrom, head, err)
 			defer func() { scanErr = errors.Join(headErr, scanErr) }()
 		} else {
-			w.markSecurityCovered(chain.Chain, wantFrom, head)
-			w.recordHeadSecuritySuccess(chain.Chain, wantFrom, head, fullRefresh, now)
+			if scanFrom > wantFrom {
+				w.markCarriedSecurityCovered(chain.Chain, wantFrom, scanFrom-1)
+			}
+			w.markSecurityCovered(chain.Chain, scanFrom, head)
+			w.recordHeadSecuritySuccess(chain.Chain, wantFrom, head, headHash, fullRefresh, now)
 		}
 	}
-	if snapshot == nil && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
+	if (snapshot == nil || headSecurityReorg) && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
 		// Recording pending deposits does not move the cursor; the security
 		// window above already decided whether a fresh observation may be
 		// credited instantly.
-		if shouldRun, regressed := w.shouldObserveHead(chain, head, now); shouldRun {
+		shouldRun, regressed := w.shouldObserveHead(chain, head, now)
+		if headSecurityReorg && !chain.DisableObserveHead {
+			shouldRun = true
+			regressed = true
+		}
+		if shouldRun {
 			if regressed {
 				w.nativeBlockCache().invalidateChain(chain.Chain)
 			}
