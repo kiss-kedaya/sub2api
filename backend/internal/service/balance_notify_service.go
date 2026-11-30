@@ -435,70 +435,55 @@ func (s *BalanceNotifyService) collectBalanceNotifyRecipients(user *User) []stri
 	return filterVerifiedEmails(BuildNotifyEmailEntries(user))
 }
 
-// sendEmails sends an email to all recipients with shared timeout and error logging.
-func (s *BalanceNotifyService) sendEmails(recipients []string, subject, body string, logAttrs ...any) {
-	if len(recipients) == 0 {
-		slog.Warn("sendEmails: no recipients", "subject", subject)
-		return
-	}
-	for _, to := range recipients {
-		ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
-		if err := s.emailService.SendEmail(ctx, to, subject, body); err != nil {
-			attrs := append([]any{"to", to, "error", err}, logAttrs...)
-			slog.Error("failed to send notification", attrs...)
-		} else {
-			slog.Info("notification email sent successfully", "to", to, "subject", subject)
-		}
-		cancel()
-	}
-}
-
 // sendBalanceLowEmails sends balance low notification to all recipients.
 func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL string) {
+	if len(recipients) == 0 {
+		slog.Warn("sendBalanceLowEmails: no recipients", "user_id", userID)
+		return
+	}
 	displayName := userName
 	if displayName == "" {
 		displayName = userEmail
 	}
-	if s.notificationEmailService != nil {
-		fallbackRecipients := make([]string, 0, len(recipients))
-		for _, to := range recipients {
-			ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
-			err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-				Event:          NotificationEmailEventBalanceLow,
-				RecipientEmail: to,
-				RecipientName:  displayName,
-				UserID:         userID,
-				SourceType:     "balance_low",
-				SourceID:       firstNonEmpty(strconv.FormatInt(userID, 10), userEmail),
-				ReminderKey:    time.Now().UTC().Format("2006-01-02"),
-				Variables: map[string]string{
-					"current_balance": fmt.Sprintf("%.2f", balance),
-					"threshold":       fmt.Sprintf("%.2f", threshold),
-					"recharge_url":    rechargeURL,
-				},
-			})
-			cancel()
-			if err != nil {
-				if shouldFallbackNotificationEmail(err) {
-					slog.Warn("template balance low notification failed; falling back to built-in body", "to", to, "err", err.Error())
-					fallbackRecipients = append(fallbackRecipients, to)
-				} else {
-					slog.Warn("template balance low notification delivery failed; not sending fallback to avoid duplicates", "to", to, "err", err.Error())
-				}
-			}
+	fallbackSubject := fmt.Sprintf("[%s] 余额不足提醒 / Balance Low Alert", sanitizeEmailHeader(siteName))
+	fallbackBody := s.buildBalanceLowEmailBody(html.EscapeString(displayName), balance, threshold, html.EscapeString(siteName), rechargeURL)
+
+	for _, to := range recipients {
+		ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
+		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, s.notificationEmailService, NotificationEmailSendInput{
+			Event:          NotificationEmailEventBalanceLow,
+			RecipientEmail: to,
+			RecipientName:  displayName,
+			UserID:         userID,
+			SourceType:     "balance_low",
+			SourceID:       firstNonEmpty(strconv.FormatInt(userID, 10), userEmail),
+			ReminderKey:    time.Now().UTC().Format("2006-01-02"),
+			Variables: map[string]string{
+				"current_balance": fmt.Sprintf("%.2f", balance),
+				"threshold":       fmt.Sprintf("%.2f", threshold),
+				"recharge_url":    rechargeURL,
+			},
+		}, templatedEmailFallback{
+			LogMsg: "template balance low notification failed; falling back to built-in body",
+			Build: func() (string, string) {
+				return fallbackSubject, fallbackBody
+			},
+		})
+		cancel()
+		if err != nil {
+			slog.Warn("failed to send balance low notification", "recipient_hash", notificationEmailHash(to), "user_id", userID, "balance", balance, "error", err)
+		} else if sent {
+			slog.Info("balance low notification email sent", "recipient_hash", notificationEmailHash(to), "user_id", userID)
 		}
-		if len(fallbackRecipients) == 0 {
-			return
-		}
-		recipients = fallbackRecipients
 	}
-	subject := fmt.Sprintf("[%s] 余额不足提醒 / Balance Low Alert", sanitizeEmailHeader(siteName))
-	body := s.buildBalanceLowEmailBody(html.EscapeString(displayName), balance, threshold, html.EscapeString(siteName), rechargeURL)
-	s.sendEmails(recipients, subject, body, "user_email", userEmail, "balance", balance)
 }
 
 // sendQuotaAlertEmails sends quota alert notification to admin emails.
 func (s *BalanceNotifyService) sendQuotaAlertEmails(adminEmails []string, accountID int64, accountName, platform string, dim quotaDim, used float64, siteName string) {
+	if len(adminEmails) == 0 {
+		slog.Warn("sendQuotaAlertEmails: no recipients", "account_id", accountID, "dimension", dim.name)
+		return
+	}
 	dimLabel := quotaDimLabels[dim.name]
 	if dimLabel == "" {
 		dimLabel = dim.name
@@ -514,47 +499,42 @@ func (s *BalanceNotifyService) sendQuotaAlertEmails(adminEmails []string, accoun
 		remaining = 0
 	}
 
-	if s.notificationEmailService != nil {
-		fallbackRecipients := make([]string, 0, len(adminEmails))
-		for _, to := range adminEmails {
-			ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
-			err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
-				Event:          NotificationEmailEventAccountQuotaAlert,
-				RecipientEmail: to,
-				RecipientName:  emailRecipientName(to),
-				SourceType:     "account_quota",
-				SourceID:       fmt.Sprintf("%d-%s", accountID, dim.name),
-				ReminderKey:    time.Now().UTC().Format("2006-01-02"),
-				Variables: map[string]string{
-					"account_id":      strconv.FormatInt(accountID, 10),
-					"account_name":    accountName,
-					"platform":        platform,
-					"quota_dimension": dimLabel,
-					"quota_used":      fmt.Sprintf("%.2f", used),
-					"quota_limit":     fmt.Sprintf("%.2f", dim.limit),
-					"quota_remaining": fmt.Sprintf("%.2f", remaining),
-					"quota_threshold": thresholdDisplay,
-				},
-			})
-			cancel()
-			if err != nil {
-				if shouldFallbackNotificationEmail(err) {
-					slog.Warn("template account quota alert failed; falling back to built-in body", "to", to, "account_id", accountID, "dimension", dim.name, "err", err.Error())
-					fallbackRecipients = append(fallbackRecipients, to)
-				} else {
-					slog.Warn("template account quota alert delivery failed; not sending fallback to avoid duplicates", "to", to, "account_id", accountID, "dimension", dim.name, "err", err.Error())
-				}
-			}
-		}
-		if len(fallbackRecipients) == 0 {
-			return
-		}
-		adminEmails = fallbackRecipients
-	}
+	fallbackSubject := fmt.Sprintf("[%s] 账号限额告警 / Account Quota Alert - %s", sanitizeEmailHeader(siteName), sanitizeEmailHeader(accountName))
+	fallbackBody := s.buildQuotaAlertEmailBody(accountID, html.EscapeString(accountName), html.EscapeString(platform), html.EscapeString(dimLabel), used, dim.limit, remaining, thresholdDisplay, html.EscapeString(siteName))
 
-	subject := fmt.Sprintf("[%s] 账号限额告警 / Account Quota Alert - %s", sanitizeEmailHeader(siteName), sanitizeEmailHeader(accountName))
-	body := s.buildQuotaAlertEmailBody(accountID, html.EscapeString(accountName), html.EscapeString(platform), html.EscapeString(dimLabel), used, dim.limit, remaining, thresholdDisplay, html.EscapeString(siteName))
-	s.sendEmails(adminEmails, subject, body, "account", accountName, "dimension", dim.name)
+	for _, to := range adminEmails {
+		ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
+		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, s.notificationEmailService, NotificationEmailSendInput{
+			Event:          NotificationEmailEventAccountQuotaAlert,
+			RecipientEmail: to,
+			RecipientName:  emailRecipientName(to),
+			SourceType:     "account_quota",
+			SourceID:       fmt.Sprintf("%d-%s", accountID, dim.name),
+			ReminderKey:    time.Now().UTC().Format("2006-01-02"),
+			Variables: map[string]string{
+				"account_id":      strconv.FormatInt(accountID, 10),
+				"account_name":    accountName,
+				"platform":        platform,
+				"quota_dimension": dimLabel,
+				"quota_used":      fmt.Sprintf("%.2f", used),
+				"quota_limit":     fmt.Sprintf("%.2f", dim.limit),
+				"quota_remaining": fmt.Sprintf("%.2f", remaining),
+				"quota_threshold": thresholdDisplay,
+			},
+		}, templatedEmailFallback{
+			LogMsg:  "template account quota alert failed; falling back to built-in body",
+			LogArgs: []any{"account_id", accountID, "dimension", dim.name},
+			Build: func() (string, string) {
+				return fallbackSubject, fallbackBody
+			},
+		})
+		cancel()
+		if err != nil {
+			slog.Warn("failed to send account quota alert notification", "recipient_hash", notificationEmailHash(to), "account_id", accountID, "dimension", dim.name, "error", err)
+		} else if sent {
+			slog.Info("account quota alert notification email sent", "recipient_hash", notificationEmailHash(to), "account_id", accountID, "dimension", dim.name)
+		}
+	}
 }
 
 // sanitizeEmailHeader removes CR/LF characters to prevent SMTP header injection.

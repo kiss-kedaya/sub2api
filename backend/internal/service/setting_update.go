@@ -215,16 +215,24 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyLoginAgreementUpdatedAt] = settings.LoginAgreementUpdatedAt
 	updates[SettingKeyLoginAgreementDocuments] = loginAgreementDocumentsJSON
 
-	// 邮件服务设置（只有非空才更新密码）
+	// 邮件服务设置（只有非空才更新密码；origin 变更触发 ClearSMTPPassword 时显式清空）
 	updates[SettingKeySMTPHost] = settings.SMTPHost
 	updates[SettingKeySMTPPort] = strconv.Itoa(settings.SMTPPort)
 	updates[SettingKeySMTPUsername] = settings.SMTPUsername
 	if settings.SMTPPassword != "" {
 		updates[SettingKeySMTPPassword] = settings.SMTPPassword
+	} else if settings.ClearSMTPPassword {
+		updates[SettingKeySMTPPassword] = ""
 	}
 	updates[SettingKeySMTPFrom] = settings.SMTPFrom
 	updates[SettingKeySMTPFromName] = settings.SMTPFromName
 	updates[SettingKeySMTPUseTLS] = strconv.FormatBool(settings.SMTPUseTLS)
+	updates[SettingKeySMTPDispatchStrategy] = NormalizeSMTPDispatchStrategy(settings.SMTPDispatchStrategy)
+	smtpRelaysJSON, err := MarshalSMTPRelaysForStorage(settings.SMTPRelays)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeySMTPRelays] = smtpRelaysJSON
 	updates[SettingKeyTicketAdminEmail] = strings.TrimSpace(settings.TicketAdminEmail)
 
 	// Cloudflare Turnstile 设置（只有非空才更新密钥）

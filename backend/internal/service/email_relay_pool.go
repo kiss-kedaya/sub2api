@@ -1,0 +1,1071 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/textproto"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	SMTPPrimaryRelayID = "primary"
+
+	SMTPDispatchStrategyFailover           = "failover"
+	SMTPDispatchStrategyWeightedRoundRobin = "weighted_round_robin"
+
+	defaultSMTPRelayPriority     = 10
+	maxSMTPRelayPriority         = 1000
+	defaultSMTPRelayWeight       = 1
+	maxSMTPRelayWeight           = 100
+	defaultSMTPRelayMaxPerMinute = 30
+	defaultSMTPRelayMaxPerHour   = 300
+	maxSMTPRelayPerMinuteCap     = 10000
+	maxSMTPRelayPerHourCap       = 100000
+	maxSMTPRelaysCount           = 20
+
+	smtpConfigCacheTTL = 15 * time.Second
+)
+
+var (
+	// ErrAllSMTPRelaysUnavailable is returned when all configured SMTP relays are
+	// in cooldown or rate-limited and no relay could accept the email.
+	ErrAllSMTPRelaysUnavailable = errors.New("all smtp relays unavailable or rate limited")
+
+	smtpRelayCooldownLadder = []time.Duration{
+		30 * time.Second,
+		2 * time.Minute,
+		10 * time.Minute,
+		30 * time.Minute,
+	}
+)
+
+type transactionalEmailContextKey struct{}
+
+// WithTransactionalEmail marks a context as carrying a transactional email
+// (such as auth verification codes, password resets, payment receipts, or ticket
+// notifications) so the relay scheduler may bypass soft hourly/minute caps when
+// all healthy relays are saturated.
+func WithTransactionalEmail(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, transactionalEmailContextKey{}, true)
+}
+
+func isTransactionalEmailContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(transactionalEmailContextKey{}).(bool)
+	return v
+}
+
+// SMTPRelayConfig describes one backup SMTP relay stored in settings[smtp_relays].
+type SMTPRelayConfig struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Enabled            bool   `json:"enabled"`
+	Priority           int    `json:"priority"`
+	Weight             int    `json:"weight"`
+	Host               string `json:"host"`
+	Port               int    `json:"port"`
+	Username           string `json:"username"`
+	Password           string `json:"password,omitempty"`
+	PasswordConfigured bool   `json:"password_configured,omitempty"`
+	From               string `json:"from"`
+	FromName           string `json:"from_name"`
+	UseTLS             bool   `json:"use_tls"`
+	MaxPerMinute       int    `json:"max_per_minute"`
+	MaxPerHour         int    `json:"max_per_hour"`
+}
+
+// SMTPRelayStatus describes live runtime health and throughput stats for an SMTP relay.
+type SMTPRelayStatus struct {
+	ID                  string     `json:"id"`
+	Name                string     `json:"name"`
+	Host                string     `json:"host"`
+	Port                int        `json:"port"`
+	Priority            int        `json:"priority"`
+	Weight              int        `json:"weight"`
+	Enabled             bool       `json:"enabled"`
+	Healthy             bool       `json:"healthy"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+	CooldownUntil       *time.Time `json:"cooldown_until,omitempty"`
+	LastErrorClass      string     `json:"last_error_class,omitempty"`
+	SentLastMinute      int        `json:"sent_last_minute"`
+	SentLastHour        int        `json:"sent_last_hour"`
+	FailedLastHour      int        `json:"failed_last_hour"`
+}
+
+// NormalizeSMTPDispatchStrategy normalizes the SMTP dispatch strategy setting.
+func NormalizeSMTPDispatchStrategy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case SMTPDispatchStrategyWeightedRoundRobin:
+		return SMTPDispatchStrategyWeightedRoundRobin
+	default:
+		return SMTPDispatchStrategyFailover
+	}
+}
+
+// IsValidSMTPDispatchStrategy reports whether raw is a recognized dispatch strategy.
+func IsValidSMTPDispatchStrategy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", SMTPDispatchStrategyFailover, SMTPDispatchStrategyWeightedRoundRobin:
+		return true
+	default:
+		return false
+	}
+}
+
+// SameSMTPOrigin compares two SMTP (host, port) origins case-insensitively with
+// port 587 normalization. Used to enforce credential-origin binding so stored
+// SMTP passwords are never reused when the target host or port changes.
+func SameSMTPOrigin(hostA string, portA int, hostB string, portB int) bool {
+	a := strings.ToLower(strings.TrimSpace(hostA))
+	b := strings.ToLower(strings.TrimSpace(hostB))
+	if a == "" || b == "" {
+		return false
+	}
+	if portA <= 0 {
+		portA = 587
+	}
+	if portB <= 0 {
+		portB = 587
+	}
+	return a == b && portA == portB
+}
+
+// GenerateSMTPRelayID generates a short random identifier for a newly added relay.
+func GenerateSMTPRelayID() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("relay-%d", time.Now().UnixNano())
+	}
+	return "relay-" + hex.EncodeToString(b)
+}
+
+func normalizeSMTPRelayItem(item SMTPRelayConfig, priorityExplicit bool) SMTPRelayConfig {
+	item.ID = strings.TrimSpace(item.ID)
+	item.Name = strings.TrimSpace(item.Name)
+	item.Host = strings.TrimSpace(item.Host)
+	item.Username = strings.TrimSpace(item.Username)
+	item.Password = strings.TrimSpace(item.Password)
+	item.From = strings.TrimSpace(item.From)
+	item.FromName = strings.TrimSpace(item.FromName)
+	if !priorityExplicit {
+		item.Priority = defaultSMTPRelayPriority
+	} else if item.Priority < 0 {
+		item.Priority = 0
+	} else if item.Priority > maxSMTPRelayPriority {
+		item.Priority = maxSMTPRelayPriority
+	}
+	if item.Weight <= 0 {
+		item.Weight = defaultSMTPRelayWeight
+	} else if item.Weight > maxSMTPRelayWeight {
+		item.Weight = maxSMTPRelayWeight
+	}
+	if item.Port <= 0 {
+		item.Port = 587
+	} else if item.Port > 65535 {
+		item.Port = 65535
+	}
+	if item.MaxPerMinute < 0 {
+		item.MaxPerMinute = 0
+	} else if item.MaxPerMinute > maxSMTPRelayPerMinuteCap {
+		item.MaxPerMinute = maxSMTPRelayPerMinuteCap
+	}
+	if item.MaxPerHour < 0 {
+		item.MaxPerHour = 0
+	} else if item.MaxPerHour > maxSMTPRelayPerHourCap {
+		item.MaxPerHour = maxSMTPRelayPerHourCap
+	}
+	item.PasswordConfigured = item.Password != ""
+	return item
+}
+
+type rawSMTPRelayJSON struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Enabled      bool   `json:"enabled"`
+	Priority     *int   `json:"priority"`
+	Weight       int    `json:"weight"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Username     string `json:"username"`
+	Password     string `json:"password,omitempty"`
+	From         string `json:"from"`
+	FromName     string `json:"from_name"`
+	UseTLS       bool   `json:"use_tls"`
+	MaxPerMinute int    `json:"max_per_minute"`
+	MaxPerHour   int    `json:"max_per_hour"`
+}
+
+// ParseSMTPRelays parses and normalizes the smtp_relays JSON setting value.
+// Invalid JSON yields an empty slice so a malformed value never breaks settings load.
+func ParseSMTPRelays(raw string) []SMTPRelayConfig {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return []SMTPRelayConfig{}
+	}
+	var rawItems []rawSMTPRelayJSON
+	if err := json.Unmarshal([]byte(trimmed), &rawItems); err != nil {
+		slog.Warn("failed to parse smtp_relays setting", "error", err)
+		return []SMTPRelayConfig{}
+	}
+	out := make([]SMTPRelayConfig, 0, len(rawItems))
+	seen := make(map[string]struct{}, len(rawItems))
+	for _, r := range rawItems {
+		if len(out) >= maxSMTPRelaysCount {
+			break
+		}
+		priorityExplicit := r.Priority != nil
+		priority := defaultSMTPRelayPriority
+		if priorityExplicit {
+			priority = *r.Priority
+		}
+		item := normalizeSMTPRelayItem(SMTPRelayConfig{
+			ID:           r.ID,
+			Name:         r.Name,
+			Enabled:      r.Enabled,
+			Priority:     priority,
+			Weight:       r.Weight,
+			Host:         r.Host,
+			Port:         r.Port,
+			Username:     r.Username,
+			Password:     r.Password,
+			From:         r.From,
+			FromName:     r.FromName,
+			UseTLS:       r.UseTLS,
+			MaxPerMinute: r.MaxPerMinute,
+			MaxPerHour:   r.MaxPerHour,
+		}, priorityExplicit)
+		if item.ID == "" || strings.EqualFold(item.ID, SMTPPrimaryRelayID) {
+			continue
+		}
+		idKey := strings.ToLower(item.ID)
+		if _, dup := seen[idKey]; dup {
+			continue
+		}
+		seen[idKey] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
+// MarshalSMTPRelaysForStorage serializes relays for persistence in settings[smtp_relays].
+func MarshalSMTPRelaysForStorage(relays []SMTPRelayConfig) (string, error) {
+	if len(relays) == 0 {
+		return "[]", nil
+	}
+	stored := make([]SMTPRelayConfig, 0, len(relays))
+	for _, r := range relays {
+		norm := normalizeSMTPRelayItem(r, true)
+		norm.PasswordConfigured = false
+		stored = append(stored, norm)
+	}
+	raw, err := json.Marshal(stored)
+	if err != nil {
+		return "", fmt.Errorf("marshal smtp relays: %w", err)
+	}
+	return string(raw), nil
+}
+
+// CloneSMTPRelaysMasked returns a copy of relays with plaintext passwords removed
+// and PasswordConfigured populated.
+func CloneSMTPRelaysMasked(relays []SMTPRelayConfig) []SMTPRelayConfig {
+	out := make([]SMTPRelayConfig, 0, len(relays))
+	for _, r := range relays {
+		masked := r
+		masked.PasswordConfigured = strings.TrimSpace(r.Password) != "" || r.PasswordConfigured
+		masked.Password = ""
+		out = append(out, masked)
+	}
+	return out
+}
+
+func (r SMTPRelayConfig) effectiveMaxPerMinute() int {
+	if r.MaxPerMinute > 0 {
+		return r.MaxPerMinute
+	}
+	return defaultSMTPRelayMaxPerMinute
+}
+
+func (r SMTPRelayConfig) effectiveMaxPerHour() int {
+	if r.MaxPerHour > 0 {
+		return r.MaxPerHour
+	}
+	return defaultSMTPRelayMaxPerHour
+}
+
+func (r SMTPRelayConfig) runtimeKey() string {
+	port := r.Port
+	if port <= 0 {
+		port = 587
+	}
+	return strings.ToLower(strings.TrimSpace(r.ID)) + "|" + strings.ToLower(strings.TrimSpace(r.Host)) + ":" + strconv.Itoa(port)
+}
+
+func (r SMTPRelayConfig) toSMTPConfig(primary *SMTPConfig) *SMTPConfig {
+	from := strings.TrimSpace(r.From)
+	fromName := strings.TrimSpace(r.FromName)
+	if from == "" && primary != nil {
+		from = primary.From
+	}
+	if fromName == "" && primary != nil {
+		fromName = primary.FromName
+	}
+	port := r.Port
+	if port <= 0 {
+		port = 587
+	}
+	return &SMTPConfig{
+		Host:     strings.TrimSpace(r.Host),
+		Port:     port,
+		Username: strings.TrimSpace(r.Username),
+		Password: strings.TrimSpace(r.Password),
+		From:     from,
+		FromName: fromName,
+		UseTLS:   r.UseTLS,
+	}
+}
+
+type smtpPoolSnapshot struct {
+	primary  *SMTPConfig
+	relays   []SMTPRelayConfig
+	strategy string
+	loadedAt time.Time
+}
+
+type smtpRelayRuntimeState struct {
+	consecutiveFailures int
+	cooldownUntil       time.Time
+	lastErrorClass      string
+	inFlight            int
+	sentTimestamps      []time.Time
+	failedTimestamps    []time.Time
+}
+
+type smtpRelayPool struct {
+	mu         sync.Mutex
+	states     map[string]*smtpRelayRuntimeState
+	wrrCursors map[int]uint64
+	now        func() time.Time
+}
+
+func newSMTPRelayPool() *smtpRelayPool {
+	return &smtpRelayPool{
+		states:     make(map[string]*smtpRelayRuntimeState),
+		wrrCursors: make(map[int]uint64),
+		now:        time.Now,
+	}
+}
+
+func (p *smtpRelayPool) currentTime() time.Time {
+	if p != nil && p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+func (p *smtpRelayPool) stateLocked(key string) *smtpRelayRuntimeState {
+	if p.states == nil {
+		p.states = make(map[string]*smtpRelayRuntimeState)
+	}
+	st, ok := p.states[key]
+	if !ok {
+		st = &smtpRelayRuntimeState{}
+		p.states[key] = st
+	}
+	return st
+}
+
+func pruneTimestampsOlderThan(ts []time.Time, cutoff time.Time) []time.Time {
+	if len(ts) == 0 {
+		return ts
+	}
+	idx := 0
+	for idx < len(ts) && ts[idx].Before(cutoff) {
+		idx++
+	}
+	if idx == 0 {
+		return ts
+	}
+	if idx >= len(ts) {
+		return ts[:0]
+	}
+	remaining := copy(ts, ts[idx:])
+	return ts[:remaining]
+}
+
+func countTimestampsSince(ts []time.Time, cutoff time.Time) int {
+	count := 0
+	for i := len(ts) - 1; i >= 0; i-- {
+		if ts[i].Before(cutoff) {
+			break
+		}
+		count++
+	}
+	return count
+}
+
+func (p *smtpRelayPool) orderTier(priority int, tier []SMTPRelayConfig, strategy string) []SMTPRelayConfig {
+	out := make([]SMTPRelayConfig, len(tier))
+	copy(out, tier)
+	if len(out) <= 1 || strategy != SMTPDispatchStrategyWeightedRoundRobin {
+		return out
+	}
+	totalWeight := 0
+	for _, r := range out {
+		w := r.Weight
+		if w <= 0 {
+			w = 1
+		}
+		totalWeight += w
+	}
+	if totalWeight <= 0 {
+		return out
+	}
+
+	p.mu.Lock()
+	if p.wrrCursors == nil {
+		p.wrrCursors = make(map[int]uint64)
+	}
+	cursor := p.wrrCursors[priority]
+	p.wrrCursors[priority] = cursor + 1
+	p.mu.Unlock()
+
+	slot := int(cursor % uint64(totalWeight))
+	startIdx := 0
+	acc := 0
+	for i, r := range out {
+		w := r.Weight
+		if w <= 0 {
+			w = 1
+		}
+		acc += w
+		if slot < acc {
+			startIdx = i
+			break
+		}
+	}
+	if startIdx == 0 {
+		return out
+	}
+	rotated := make([]SMTPRelayConfig, 0, len(out))
+	rotated = append(rotated, out[startIdx:]...)
+	rotated = append(rotated, out[:startIdx]...)
+	return rotated
+}
+
+// tryAcquireSlot atomically checks relay cooldown and per-minute/per-hour caps
+// (including currently in-flight sends) and reserves one slot when admitted.
+// When bypassSoftCap is true, soft minute/hour caps are ignored (still respects cooldown).
+func (p *smtpRelayPool) tryAcquireSlot(relay SMTPRelayConfig, now time.Time, bypassSoftCap bool) (acquired bool, inCooldown bool, rateLimited bool, hourlyLoad int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(relay.runtimeKey())
+	hourCutoff := now.Add(-time.Hour)
+	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
+	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
+
+	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
+		return false, true, false, len(st.sentTimestamps) + st.inFlight
+	}
+	sentMin := countTimestampsSince(st.sentTimestamps, now.Add(-time.Minute)) + st.inFlight
+	sentHour := len(st.sentTimestamps) + st.inFlight
+	if !bypassSoftCap && (sentMin >= relay.effectiveMaxPerMinute() || sentHour >= relay.effectiveMaxPerHour()) {
+		return false, false, true, sentHour
+	}
+	st.inFlight++
+	return true, false, false, sentHour + 1
+}
+
+func (p *smtpRelayPool) releaseSlot(relay SMTPRelayConfig) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(relay.runtimeKey())
+	if st.inFlight > 0 {
+		st.inFlight--
+	}
+}
+
+func (p *smtpRelayPool) recordSuccess(relay SMTPRelayConfig, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(relay.runtimeKey())
+	if st.inFlight > 0 {
+		st.inFlight--
+	}
+	hourCutoff := now.Add(-time.Hour)
+	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
+	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
+	st.sentTimestamps = append(st.sentTimestamps, now)
+	st.consecutiveFailures = 0
+	st.cooldownUntil = time.Time{}
+	st.lastErrorClass = ""
+}
+
+func (p *smtpRelayPool) recordFailure(relay SMTPRelayConfig, errClass string, initialCooldown time.Duration, now time.Time) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(relay.runtimeKey())
+	if st.inFlight > 0 {
+		st.inFlight--
+	}
+	hourCutoff := now.Add(-time.Hour)
+	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
+	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
+	st.failedTimestamps = append(st.failedTimestamps, now)
+	st.consecutiveFailures++
+	st.lastErrorClass = errClass
+
+	cooldown := smtpCooldownForFailure(st.consecutiveFailures, initialCooldown)
+	st.cooldownUntil = now.Add(cooldown)
+	return cooldown
+}
+
+func (p *smtpRelayPool) statusFor(relay SMTPRelayConfig, now time.Time) SMTPRelayStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(relay.runtimeKey())
+	hourCutoff := now.Add(-time.Hour)
+	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
+	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
+
+	inCooldown := !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil)
+	status := SMTPRelayStatus{
+		ID:                  relay.ID,
+		Name:                relay.Name,
+		Host:                relay.Host,
+		Port:                relay.Port,
+		Priority:            relay.Priority,
+		Weight:              relay.Weight,
+		Enabled:             relay.Enabled,
+		Healthy:             relay.Enabled && strings.TrimSpace(relay.Host) != "" && !inCooldown,
+		ConsecutiveFailures: st.consecutiveFailures,
+		LastErrorClass:      st.lastErrorClass,
+		SentLastMinute:      countTimestampsSince(st.sentTimestamps, now.Add(-time.Minute)),
+		SentLastHour:        len(st.sentTimestamps),
+		FailedLastHour:      len(st.failedTimestamps),
+	}
+	if inCooldown {
+		t := st.cooldownUntil
+		status.CooldownUntil = &t
+	}
+	return status
+}
+
+func smtpCooldownForFailure(consecutiveFailures int, initialCooldown time.Duration) time.Duration {
+	startIdx := 0
+	for i, step := range smtpRelayCooldownLadder {
+		if step >= initialCooldown {
+			startIdx = i
+			break
+		}
+	}
+	idx := startIdx + consecutiveFailures - 1
+	if idx < startIdx {
+		idx = startIdx
+	}
+	if idx >= len(smtpRelayCooldownLadder) {
+		idx = len(smtpRelayCooldownLadder) - 1
+	}
+	return smtpRelayCooldownLadder[idx]
+}
+
+// stripAngleBracketAddresses removes echoed SMTP addresses like "<rate@example.com>"
+// before diagnostic keyword matching so an invalid recipient whose local-part or domain
+// contains words like "rate", "quota", or "policy" cannot misclassify as a relay error.
+func stripAngleBracketAddresses(s string) string {
+	if !strings.ContainsRune(s, '<') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inAngle := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '<' {
+			inAngle = true
+			continue
+		}
+		if ch == '>' && inAngle {
+			inAngle = false
+			continue
+		}
+		if !inAngle {
+			_ = b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+// classifySMTPError categorizes an SMTP send error into an error class,
+// whether it is a permanent recipient-only rejection (which must neither trip
+// relay health nor trigger failover), and the initial cooldown duration.
+func classifySMTPError(err error, recipients ...string) (class string, recipientOnly bool, initialCooldown time.Duration) {
+	if err == nil {
+		return "", false, 0
+	}
+	if isSMTPSecurityRejection(err) {
+		return "policy_blocked", false, 10 * time.Minute
+	}
+
+	msg := strings.ToLower(err.Error())
+	diagMsg := stripAngleBracketAddresses(msg)
+	for _, rcpt := range recipients {
+		bare := strings.ToLower(strings.TrimSpace(strings.Trim(rcpt, "<>")))
+		if bare != "" {
+			diagMsg = strings.ReplaceAll(diagMsg, bare, "")
+		}
+	}
+	var tpErr *textproto.Error
+	code := 0
+	if errors.As(err, &tpErr) && tpErr != nil {
+		code = tpErr.Code
+	}
+
+	// Auth failures: start cooldown at 10m.
+	if code == 535 || code == 530 || code == 534 ||
+		strings.Contains(msg, "smtp auth:") ||
+		strings.Contains(diagMsg, "535 ") || strings.Contains(diagMsg, "535-") ||
+		strings.Contains(diagMsg, "authentication failed") ||
+		strings.Contains(diagMsg, "auth failed") {
+		return "auth_failed", false, 10 * time.Minute
+	}
+
+	// Explicit relay/IP/blacklist/policy/rate signals are NEVER recipient-only,
+	// even if the SMTP code is 550 (e.g. Gmail 550-5.2.1 rate limit or 550 5.7.1 spam).
+	hasHardIPReject := code == 554 ||
+		strings.Contains(diagMsg, "554 ") || strings.Contains(diagMsg, "554-") ||
+		strings.Contains(diagMsg, "blacklist") || strings.Contains(diagMsg, "blocklist") ||
+		strings.Contains(diagMsg, "barracuda") || strings.Contains(diagMsg, "spamhaus") ||
+		strings.Contains(diagMsg, "rbl") || strings.Contains(diagMsg, "ip banned") ||
+		strings.Contains(diagMsg, "ip blocked") || strings.Contains(diagMsg, "ip rejected")
+	if hasHardIPReject {
+		return "ip_rejected", false, 10 * time.Minute
+	}
+
+	hasRateOrPolicySignal := code == 421 || code == 450 || code == 451 || code == 452 ||
+		strings.Contains(diagMsg, "421 ") || strings.Contains(diagMsg, "421-") ||
+		strings.Contains(diagMsg, "450 ") || strings.Contains(diagMsg, "450-") ||
+		strings.Contains(diagMsg, "451 ") || strings.Contains(diagMsg, "451-") ||
+		strings.Contains(diagMsg, "452 ") || strings.Contains(diagMsg, "452-") ||
+		strings.Contains(diagMsg, "5.2.1") || strings.Contains(diagMsg, "4.7.") || strings.Contains(diagMsg, "5.7.") ||
+		strings.Contains(diagMsg, "rate limit") || strings.Contains(diagMsg, "rate-limit") ||
+		strings.Contains(diagMsg, "unusual rate") || strings.Contains(diagMsg, "too many") ||
+		strings.Contains(diagMsg, "throttl") || strings.Contains(diagMsg, "over quota") ||
+		strings.Contains(diagMsg, "quota exceeded") || strings.Contains(diagMsg, "limit exceeded") ||
+		strings.Contains(diagMsg, "sending limit") || strings.Contains(diagMsg, "daily limit") ||
+		strings.Contains(diagMsg, "spam") || strings.Contains(diagMsg, "policy") ||
+		strings.Contains(diagMsg, "reputation") || strings.Contains(diagMsg, "blocked") ||
+		strings.Contains(diagMsg, "banned") || strings.Contains(diagMsg, "spf") ||
+		strings.Contains(diagMsg, "dkim") || strings.Contains(diagMsg, "dmarc") ||
+		strings.Contains(diagMsg, "relay access denied") || strings.Contains(diagMsg, "relaying denied")
+	if hasRateOrPolicySignal {
+		return "rate_or_policy", false, 30 * time.Second
+	}
+
+	// Permanent recipient-only rejections: only suppress failover when the error is
+	// from the RCPT stage (never MAIL FROM / AUTH / DATA sender rejections such as
+	// "smtp mail: 553 Sender address rejected: not owned by user").
+	isSenderOrNonRcptStage := strings.HasPrefix(msg, "smtp mail:") ||
+		strings.HasPrefix(msg, "smtp auth:") ||
+		strings.HasPrefix(msg, "smtp data:") ||
+		strings.HasPrefix(msg, "close writer:")
+	hasSenderRejectHint := strings.Contains(diagMsg, "sender") ||
+		strings.Contains(diagMsg, "mail from") ||
+		strings.Contains(diagMsg, "from address") ||
+		strings.Contains(diagMsg, "not owned") ||
+		strings.Contains(diagMsg, "authorized user")
+	if !isSenderOrNonRcptStage && !hasSenderRejectHint {
+		if code == 553 || strings.Contains(diagMsg, "553 ") || strings.Contains(diagMsg, "553-") {
+			return "recipient_invalid", true, 0
+		}
+		if code == 550 || code == 551 ||
+			strings.Contains(diagMsg, "550 ") || strings.Contains(diagMsg, "550-") ||
+			strings.Contains(diagMsg, "551 ") || strings.Contains(diagMsg, "551-") {
+			if strings.Contains(diagMsg, "5.1.1") || strings.Contains(diagMsg, "5.1.2") ||
+				strings.Contains(diagMsg, "5.1.3") || strings.Contains(diagMsg, "5.1.6") ||
+				strings.Contains(diagMsg, "user unknown") || strings.Contains(diagMsg, "no such user") ||
+				strings.Contains(diagMsg, "unknown user") || strings.Contains(diagMsg, "mailbox unavailable") ||
+				strings.Contains(diagMsg, "mailbox not found") || strings.Contains(diagMsg, "invalid recipient") ||
+				strings.Contains(diagMsg, "does not exist") || strings.Contains(diagMsg, "bad destination") ||
+				strings.Contains(diagMsg, "recipient address rejected") || strings.Contains(diagMsg, "recipient not found") {
+				return "recipient_invalid", true, 0
+			}
+		}
+	}
+
+	// Transport / network / TLS errors.
+	if strings.Contains(diagMsg, "dial") || strings.Contains(diagMsg, "timeout") ||
+		strings.Contains(diagMsg, "deadline exceeded") || strings.Contains(diagMsg, "tls") ||
+		strings.Contains(diagMsg, "x509") || strings.Contains(diagMsg, "eof") ||
+		strings.Contains(diagMsg, "connection refused") || strings.Contains(diagMsg, "reset by peer") ||
+		strings.Contains(diagMsg, "broken pipe") || strings.Contains(diagMsg, "no such host") ||
+		strings.Contains(diagMsg, "unreachable") {
+		return "transport_error", false, 30 * time.Second
+	}
+
+	return "smtp_error", false, 30 * time.Second
+}
+
+func (s *EmailService) ensureRelayPool() *smtpRelayPool {
+	s.relayPoolOnce.Do(func() {
+		if s.relayPool == nil {
+			s.relayPool = newSMTPRelayPool()
+		}
+	})
+	return s.relayPool
+}
+
+// InvalidateConfigCache drops the in-process SMTP configuration cache so
+// subsequent sends immediately pick up updated primary SMTP or relay pool settings.
+func (s *EmailService) InvalidateConfigCache() {
+	if s == nil {
+		return
+	}
+	s.configCacheMu.Lock()
+	s.configCacheGen++
+	s.configCache = nil
+	s.configCacheMu.Unlock()
+}
+
+func (s *EmailService) getPlatformSMTPPool(ctx context.Context) (*smtpPoolSnapshot, error) {
+	if s == nil || s.settingRepo == nil {
+		return nil, ErrEmailNotConfigured
+	}
+	now := s.ensureRelayPool().currentTime()
+
+	s.configCacheMu.RLock()
+	cached := s.configCache
+	gen := s.configCacheGen
+	s.configCacheMu.RUnlock()
+	if cached != nil && now.Sub(cached.loadedAt) < smtpConfigCacheTTL {
+		return cached, nil
+	}
+
+	keys := []string{
+		SettingKeySMTPHost,
+		SettingKeySMTPPort,
+		SettingKeySMTPUsername,
+		SettingKeySMTPPassword,
+		SettingKeySMTPFrom,
+		SettingKeySMTPFromName,
+		SettingKeySMTPUseTLS,
+		SettingKeySMTPRelays,
+		SettingKeySMTPDispatchStrategy,
+	}
+	settings, err := s.settingRepo.GetMultiple(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("get smtp settings: %w", err)
+	}
+
+	var primary *SMTPConfig
+	host := strings.TrimSpace(settings[SettingKeySMTPHost])
+	if host != "" {
+		port := 587
+		if portStr := strings.TrimSpace(settings[SettingKeySMTPPort]); portStr != "" {
+			if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
+				port = p
+			}
+		}
+		primary = &SMTPConfig{
+			Host:     host,
+			Port:     port,
+			Username: strings.TrimSpace(settings[SettingKeySMTPUsername]),
+			Password: strings.TrimSpace(settings[SettingKeySMTPPassword]),
+			From:     strings.TrimSpace(settings[SettingKeySMTPFrom]),
+			FromName: strings.TrimSpace(settings[SettingKeySMTPFromName]),
+			UseTLS:   settings[SettingKeySMTPUseTLS] == "true",
+		}
+	}
+
+	snap := &smtpPoolSnapshot{
+		primary:  primary,
+		relays:   ParseSMTPRelays(settings[SettingKeySMTPRelays]),
+		strategy: NormalizeSMTPDispatchStrategy(settings[SettingKeySMTPDispatchStrategy]),
+		loadedAt: now,
+	}
+
+	s.configCacheMu.Lock()
+	if s.configCacheGen == gen {
+		s.configCache = snap
+	}
+	s.configCacheMu.Unlock()
+	return snap, nil
+}
+
+// GetPrimarySMTPConfig loads the primary platform SMTP configuration directly
+// (excluding backup relays). Used by admin test endpoints when no relay_id is specified.
+func (s *EmailService) GetPrimarySMTPConfig(ctx context.Context) (*SMTPConfig, error) {
+	snap, err := s.getPlatformSMTPPool(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if snap.primary == nil {
+		return nil, ErrEmailNotConfigured
+	}
+	cp := *snap.primary
+	return &cp, nil
+}
+
+// GetSavedSMTPRelayByID looks up a saved backup SMTP relay configuration by ID.
+func (s *EmailService) GetSavedSMTPRelayByID(ctx context.Context, relayID string) (*SMTPConfig, error) {
+	id := strings.TrimSpace(relayID)
+	if id == "" || strings.EqualFold(id, SMTPPrimaryRelayID) {
+		return s.GetPrimarySMTPConfig(ctx)
+	}
+	snap, err := s.getPlatformSMTPPool(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range snap.relays {
+		if strings.EqualFold(r.ID, id) {
+			return r.toSMTPConfig(snap.primary), nil
+		}
+	}
+	return nil, ErrEmailNotConfigured
+}
+
+func buildEffectiveSMTPRelays(snap *smtpPoolSnapshot, includeDisabled bool) []SMTPRelayConfig {
+	if snap == nil {
+		return nil
+	}
+	relays := make([]SMTPRelayConfig, 0, len(snap.relays)+1)
+	if snap.primary != nil && strings.TrimSpace(snap.primary.Host) != "" {
+		relays = append(relays, SMTPRelayConfig{
+			ID:                 SMTPPrimaryRelayID,
+			Name:               "Primary SMTP",
+			Enabled:            true,
+			Priority:           0,
+			Weight:             defaultSMTPRelayWeight,
+			Host:               snap.primary.Host,
+			Port:               snap.primary.Port,
+			Username:           snap.primary.Username,
+			Password:           snap.primary.Password,
+			PasswordConfigured: snap.primary.Password != "",
+			From:               snap.primary.From,
+			FromName:           snap.primary.FromName,
+			UseTLS:             snap.primary.UseTLS,
+			MaxPerMinute:       defaultSMTPRelayMaxPerMinute,
+			MaxPerHour:         defaultSMTPRelayMaxPerHour,
+		})
+	}
+	seen := map[string]struct{}{SMTPPrimaryRelayID: {}}
+	for _, r := range snap.relays {
+		if !includeDisabled && (!r.Enabled || strings.TrimSpace(r.Host) == "") {
+			continue
+		}
+		idKey := strings.ToLower(strings.TrimSpace(r.ID))
+		if idKey == "" {
+			continue
+		}
+		if _, dup := seen[idKey]; dup {
+			continue
+		}
+		seen[idKey] = struct{}{}
+		relays = append(relays, r)
+	}
+	sort.SliceStable(relays, func(i, j int) bool {
+		return relays[i].Priority < relays[j].Priority
+	})
+	return relays
+}
+
+// GetSMTPRelayStatuses returns runtime health and hourly throughput metrics for
+// the primary SMTP server and all configured backup relays.
+func (s *EmailService) GetSMTPRelayStatuses(ctx context.Context) []SMTPRelayStatus {
+	if s == nil {
+		return []SMTPRelayStatus{}
+	}
+	snap, err := s.getPlatformSMTPPool(ctx)
+	if err != nil || snap == nil {
+		return []SMTPRelayStatus{}
+	}
+	pool := s.ensureRelayPool()
+	now := pool.currentTime()
+	all := buildEffectiveSMTPRelays(snap, true)
+	statuses := make([]SMTPRelayStatus, 0, len(all))
+	for _, r := range all {
+		statuses = append(statuses, pool.statusFor(r, now))
+	}
+	return statuses
+}
+
+func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, body string) error {
+	snap, err := s.getPlatformSMTPPool(ctx)
+	if err != nil {
+		return err
+	}
+	effective := buildEffectiveSMTPRelays(snap, false)
+	if len(effective) == 0 {
+		return ErrEmailNotConfigured
+	}
+	// Validate the recipient once up front so a malformed/header-injection recipient
+	// never consumes relay slots or trips health cooldowns across the whole pool.
+	if containsSMTPUnsafeChars(to) {
+		return fmt.Errorf("invalid SMTP recipient address: contains a line break")
+	}
+	recipientAddress, err := parseSMTPAddress(to, "recipient")
+	if err != nil {
+		return err
+	}
+	envelopeTo := recipientAddress.Address
+
+	pool := s.ensureRelayPool()
+	transactional := isTransactionalEmailContext(ctx)
+
+	type softCappedCandidate struct {
+		relay      SMTPRelayConfig
+		hourlySent int
+	}
+	var softCapped []softCappedCandidate
+	var lastErr error
+
+	// Group effective relays (already sorted by priority ASC) into tiers.
+	for i := 0; i < len(effective); {
+		if ctx != nil && ctx.Err() != nil {
+			if lastErr != nil {
+				return lastErr
+			}
+			return ctx.Err()
+		}
+		priority := effective[i].Priority
+		j := i + 1
+		for j < len(effective) && effective[j].Priority == priority {
+			j++
+		}
+		orderedTier := pool.orderTier(priority, effective[i:j], snap.strategy)
+		for _, relay := range orderedTier {
+			if ctx != nil && ctx.Err() != nil {
+				if lastErr != nil {
+					return lastErr
+				}
+				return ctx.Err()
+			}
+			acquired, inCooldown, rateLimited, hourlyLoad := pool.tryAcquireSlot(relay, pool.currentTime(), false)
+			if inCooldown {
+				continue
+			}
+			if rateLimited || !acquired {
+				softCapped = append(softCapped, softCappedCandidate{relay: relay, hourlySent: hourlyLoad})
+				continue
+			}
+
+			sendErr := s.SendEmailWithConfigContext(ctx, relay.toSMTPConfig(snap.primary), to, subject, body)
+			if sendErr == nil {
+				pool.recordSuccess(relay, pool.currentTime())
+				return nil
+			}
+			// Never penalize relays or fail over when caller context was canceled/expired.
+			if ctx != nil && ctx.Err() != nil {
+				pool.releaseSlot(relay)
+				return sendErr
+			}
+			// Never fail over after an ambiguous post-DATA close error where the relay
+			// may already have accepted and queued the message (prevents duplicate delivery).
+			if isAmbiguousSMTPSubmissionError(sendErr) {
+				pool.releaseSlot(relay)
+				slog.Warn("smtp relay ambiguous submission result; skipping failover to avoid duplicate delivery",
+					"relay_id", relay.ID,
+					"relay_host", relay.Host,
+					"relay_port", relay.Port,
+					"recipient_hash", notificationEmailHash(to),
+					"error", sendErr,
+				)
+				return sendErr
+			}
+			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, envelopeTo)
+			if recipientOnly {
+				pool.releaseSlot(relay)
+				return sendErr
+			}
+			cooldown := pool.recordFailure(relay, errClass, initialCooldown, pool.currentTime())
+			slog.Warn("smtp relay send failed, failing over",
+				"relay_id", relay.ID,
+				"relay_host", relay.Host,
+				"relay_port", relay.Port,
+				"error_class", errClass,
+				"cooldown_seconds", int(cooldown.Seconds()),
+				"recipient_hash", notificationEmailHash(to),
+				"error", sendErr,
+			)
+			lastErr = sendErr
+		}
+		i = j
+	}
+
+	// Transactional emails (verify codes, password resets, payment receipts, etc.)
+	// may bypass soft per-minute/per-hour caps when all healthy relays are at soft cap.
+	if transactional && len(softCapped) > 0 {
+		sort.SliceStable(softCapped, func(i, j int) bool {
+			if softCapped[i].relay.Priority != softCapped[j].relay.Priority {
+				return softCapped[i].relay.Priority < softCapped[j].relay.Priority
+			}
+			return softCapped[i].hourlySent < softCapped[j].hourlySent
+		})
+		for _, cand := range softCapped {
+			if ctx != nil && ctx.Err() != nil {
+				if lastErr != nil {
+					return lastErr
+				}
+				return ctx.Err()
+			}
+			acquired, _, _, _ := pool.tryAcquireSlot(cand.relay, pool.currentTime(), true)
+			if !acquired {
+				continue
+			}
+			sendErr := s.SendEmailWithConfigContext(ctx, cand.relay.toSMTPConfig(snap.primary), to, subject, body)
+			if sendErr == nil {
+				pool.recordSuccess(cand.relay, pool.currentTime())
+				return nil
+			}
+			if ctx != nil && ctx.Err() != nil {
+				pool.releaseSlot(cand.relay)
+				return sendErr
+			}
+			if isAmbiguousSMTPSubmissionError(sendErr) {
+				pool.releaseSlot(cand.relay)
+				slog.Warn("smtp transactional ambiguous submission result; skipping failover",
+					"relay_id", cand.relay.ID,
+					"relay_host", cand.relay.Host,
+					"relay_port", cand.relay.Port,
+					"recipient_hash", notificationEmailHash(to),
+					"error", sendErr,
+				)
+				return sendErr
+			}
+			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, envelopeTo)
+			if recipientOnly {
+				pool.releaseSlot(cand.relay)
+				return sendErr
+			}
+			cooldown := pool.recordFailure(cand.relay, errClass, initialCooldown, pool.currentTime())
+			slog.Warn("smtp transactional soft-cap bypass send failed",
+				"relay_id", cand.relay.ID,
+				"relay_host", cand.relay.Host,
+				"relay_port", cand.relay.Port,
+				"error_class", errClass,
+				"cooldown_seconds", int(cooldown.Seconds()),
+				"recipient_hash", notificationEmailHash(to),
+				"error", sendErr,
+			)
+			lastErr = sendErr
+		}
+	}
+
+	if lastErr != nil {
+		return lastErr
+	}
+	return ErrAllSMTPRelaysUnavailable
+}

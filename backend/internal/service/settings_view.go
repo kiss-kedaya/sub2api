@@ -37,9 +37,12 @@ type SystemSettings struct {
 	SMTPUsername           string
 	SMTPPassword           string
 	SMTPPasswordConfigured bool
+	ClearSMTPPassword      bool
 	SMTPFrom               string
 	SMTPFromName           string
 	SMTPUseTLS             bool
+	SMTPDispatchStrategy   string
+	SMTPRelays             []SMTPRelayConfig
 
 	TurnstileEnabled                       bool
 	TurnstileSiteKey                       string

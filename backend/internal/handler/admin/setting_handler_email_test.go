@@ -4,15 +4,26 @@ package admin
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func newSMTPTestHandler(t *testing.T, stored map[string]string) (*SettingHandler, *settingHandlerRepoStub) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	repo := &settingHandlerRepoStub{values: stored}
+	svc := service.NewSettingService(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	emailSvc := service.NewEmailService(repo, nil)
+	return NewSettingHandler(svc, emailSvc, nil, nil, nil, nil, nil), repo
+}
 
 func bindSMTPRequest[T any](t *testing.T, body string) T {
 	t.Helper()
@@ -69,4 +80,188 @@ func TestSMTPTestFailureMessageDoesNotLeakTargetDetails(t *testing.T) {
 		require.NotContains(t, message, "127.0.0.1")
 		require.NotContains(t, message, "target not allowed")
 	}
+}
+
+func TestSMTPTestAndSendEmail_CredentialOriginBinding(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	relaysJSON, err := json.Marshal([]service.SMTPRelayConfig{
+		{
+			ID:       "backup-1",
+			Name:     "Backup",
+			Enabled:  true,
+			Priority: 10,
+			Weight:   1,
+			Host:     "relay1.example.test",
+			Port:     587,
+			Username: "relay-user",
+			Password: "saved-relay-password",
+			UseTLS:   true,
+		},
+	})
+	require.NoError(t, err)
+
+	h, _ := newSMTPTestHandler(t, map[string]string{
+		service.SettingKeySMTPHost:     "primary.example.test",
+		service.SettingKeySMTPPort:     "587",
+		service.SettingKeySMTPUsername: "primary-user",
+		service.SettingKeySMTPPassword: "saved-primary-password",
+		service.SettingKeySMTPFrom:     "noreply@example.com",
+		service.SettingKeySMTPRelays:   string(relaysJSON),
+	})
+
+	doPost := func(handler gin.HandlerFunc, payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = req
+		handler(c)
+		return rec
+	}
+
+	// Primary host changed without new password -> rejected (never reuses saved primary password).
+	rec := doPost(h.TestSMTPConnection, map[string]any{
+		"smtp_host": "other.example.test",
+		"smtp_port": 587,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "SMTP password is required when changing SMTP host or port")
+
+	// Primary port changed without new password -> rejected.
+	rec = doPost(h.TestSMTPConnection, map[string]any{
+		"smtp_host": "primary.example.test",
+		"smtp_port": 465,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "SMTP password is required when changing SMTP host or port")
+
+	// Backup relay host changed without new password -> rejected.
+	rec = doPost(h.TestSMTPConnection, map[string]any{
+		"relay_id":  "backup-1",
+		"smtp_host": "evil.example.test",
+		"smtp_port": 587,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "SMTP password is required when changing SMTP host or port")
+
+	// SendTestEmail host changed without new password -> rejected.
+	rec = doPost(h.SendTestEmail, map[string]any{
+		"email":     "admin@example.com",
+		"smtp_host": "other.example.test",
+		"smtp_port": 587,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "SMTP password is required when changing SMTP host or port")
+
+	// SendTestEmail failure returns sanitized public message, never raw err.Error() or dial details.
+	rec = doPost(h.SendTestEmail, map[string]any{
+		"email":         "admin@example.com",
+		"smtp_host":     "127.0.0.1",
+		"smtp_port":     587,
+		"smtp_password": "explicit-password",
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "SMTP connection test failed: unable to connect or authenticate")
+	require.NotContains(t, rec.Body.String(), "127.0.0.1")
+	require.NotContains(t, rec.Body.String(), "Failed to send test email:")
+}
+
+func TestUpdateSettings_SMTPRelaysAndOriginBinding(t *testing.T) {
+	h, repo := newSMTPTestHandler(t, map[string]string{
+		service.SettingKeySMTPHost:     "primary.example.test",
+		service.SettingKeySMTPPort:     "587",
+		service.SettingKeySMTPUsername: "user@example.com",
+		service.SettingKeySMTPPassword: "old-primary-password",
+		service.SettingKeySMTPFrom:     "noreply@example.com",
+	})
+
+	// 1. Changing primary host without new password clears stored password.
+	rec := doUpdateSettings(t, h, map[string]any{
+		"smtp_host": "new-primary.example.test",
+		"smtp_port": 587,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "new-primary.example.test", repo.values[service.SettingKeySMTPHost])
+	require.Equal(t, "", repo.values[service.SettingKeySMTPPassword], "changing primary host without new password must clear stored password")
+	require.Contains(t, rec.Body.String(), `"smtp_password_configured":false`)
+
+	// 2. Saving backup relays and dispatch strategy persists secrets but never returns plaintext password.
+	rec = doUpdateSettings(t, h, map[string]any{
+		"smtp_dispatch_strategy": "weighted_round_robin",
+		"smtp_relays": []map[string]any{
+			{
+				"id":             "relay-1",
+				"name":           "Backup One",
+				"enabled":        true,
+				"priority":       10,
+				"weight":         5,
+				"host":           "relay1.example.test",
+				"port":           587,
+				"username":       "r1",
+				"password":       "relay-secret-pass",
+				"from":           "alerts@example.com",
+				"use_tls":        true,
+				"max_per_minute": 20,
+				"max_per_hour":   200,
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "weighted_round_robin", repo.values[service.SettingKeySMTPDispatchStrategy])
+	require.NotContains(t, rec.Body.String(), "relay-secret-pass", "API response must never leak relay plaintext password")
+	require.Contains(t, rec.Body.String(), `"password_configured":true`)
+	require.Contains(t, rec.Body.String(), `"smtp_relay_statuses"`)
+
+	// 3. Updating relay weight without changing host/port preserves stored relay password.
+	rec = doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":       "relay-1",
+				"name":     "Backup One",
+				"enabled":  true,
+				"priority": 10,
+				"weight":   9,
+				"host":     "relay1.example.test",
+				"port":     587,
+				"username": "r1",
+				"use_tls":  true,
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	savedRelays := service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
+	require.Len(t, savedRelays, 1)
+	require.Equal(t, "relay-secret-pass", savedRelays[0].Password)
+	require.Equal(t, 9, savedRelays[0].Weight)
+
+	// 4. Changing relay host without new password clears stored relay password (credential-origin binding).
+	rec = doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":       "relay-1",
+				"name":     "Backup One",
+				"enabled":  true,
+				"priority": 10,
+				"weight":   9,
+				"host":     "relay2.example.test",
+				"port":     587,
+				"username": "r1",
+				"use_tls":  true,
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	savedRelays = service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
+	require.Len(t, savedRelays, 1)
+	require.Equal(t, "", savedRelays[0].Password, "changing relay host without new password must clear stored password")
+	require.False(t, savedRelays[0].PasswordConfigured)
+
+	// 5. Partial update omitting smtp_relays and smtp_dispatch_strategy keeps existing values.
+	rec = doUpdateSettings(t, h, map[string]any{
+		"risk_control_enabled": true,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "weighted_round_robin", repo.values[service.SettingKeySMTPDispatchStrategy])
+	require.Len(t, service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays]), 1)
 }
