@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -106,12 +107,13 @@ type EmailService struct {
 	notificationEmailService *NotificationEmailService
 	subsiteSecurityReader    SubsiteSecurityReader
 
-	configCacheMu sync.RWMutex
-	configCache   *smtpPoolSnapshot
-	relayPoolOnce sync.Once
-	relayPool     *smtpRelayPool
-	rateGuardOnce sync.Once
-	rateGuard     *emailRateGuard
+	configCacheMu  sync.RWMutex
+	configCache    *smtpPoolSnapshot
+	configCacheGen uint64
+	relayPoolOnce  sync.Once
+	relayPool      *smtpRelayPool
+	rateGuardOnce  sync.Once
+	rateGuard      *emailRateGuard
 }
 
 // NewEmailService 创建邮件服务实例
@@ -275,7 +277,14 @@ func (s *EmailService) SendEmailWithConfigContext(ctx context.Context, config *S
 		return fmt.Errorf("write msg: %w", err)
 	}
 	if err = w.Close(); err != nil {
-		return fmt.Errorf("close writer: %w", err)
+		// If the SMTP server returned an explicit SMTP status code (e.g. 421/451/550/554),
+		// the message was definitively rejected and failover is safe. Otherwise (EOF/timeout/reset),
+		// the server may already have queued the message, so wrap as ambiguous to prevent duplicate mail.
+		var tpErr *textproto.Error
+		if errors.As(err, &tpErr) && tpErr != nil {
+			return fmt.Errorf("close writer: %w", err)
+		}
+		return smtpAmbiguousSubmissionError{err: fmt.Errorf("close writer: %w", err)}
 	}
 	// Email is sent successfully after w.Close(), ignore Quit errors
 	// Some SMTP servers return non-standard responses on QUIT
@@ -302,7 +311,13 @@ var (
 	smtpTestDialHook   func(ctx context.Context, addr string) (net.Conn, error)
 )
 
-var errSMTPStartTLSNotSupported = errors.New("smtp server does not support STARTTLS")
+var (
+	errSMTPStartTLSNotSupported = errors.New("smtp server does not support STARTTLS")
+	// smtpGreetingProbeTimeout bounds the initial plaintext banner read when probing
+	// STARTTLS-first on ports 587/25 so an implicit-TLS server waiting for ClientHello
+	// fails over quickly instead of blocking for the full smtpIOTimeout.
+	smtpGreetingProbeTimeout = 3 * time.Second
+)
 
 type smtpGreetingError struct {
 	err error
@@ -311,11 +326,23 @@ type smtpGreetingError struct {
 func (e smtpGreetingError) Error() string { return e.err.Error() }
 func (e smtpGreetingError) Unwrap() error { return e.err }
 
+type smtpAmbiguousSubmissionError struct {
+	err error
+}
+
+func (e smtpAmbiguousSubmissionError) Error() string { return e.err.Error() }
+func (e smtpAmbiguousSubmissionError) Unwrap() error { return e.err }
+
+func isAmbiguousSMTPSubmissionError(err error) bool {
+	var amb smtpAmbiguousSubmissionError
+	return errors.As(err, &amb)
+}
+
 // connectSMTP 按配置建立 SMTP 会话，发送与测试连接共用此路径，
 // 保证"测试连接成功 ⇔ 实际发信可用"：
 //   - UseTLS=true 且端口为 587/25：优先明文建连 + 强制 STARTTLS（避免向提交端口先发
-//     TLS ClientHello 触发 improper command pipelining）；仅在读取明文问候语失败时
-//     回落隐式 TLS。服务器明确不支持 STARTTLS 时直接报错，绝不明文继续。
+//     TLS ClientHello 触发 improper command pipelining）；初始问候使用短超时探测，
+//     仅在读取明文问候语失败时回落隐式 TLS。服务器明确不支持 STARTTLS 时直接报错，绝不明文继续。
 //   - UseTLS=true 且端口为 465 或其他端口：先尝试隐式 TLS；若服务器以明文应答
 //     （RecordHeaderError），自动改走"明文连接 + 强制 STARTTLS"。
 //   - UseTLS=false：明文连接后若服务器支持 STARTTLS 则机会式升级，
@@ -326,7 +353,7 @@ func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*sm
 
 	if config.UseTLS {
 		if config.Port == 587 || config.Port == 25 {
-			client, err := s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, true)
+			client, err := s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, true, smtpGreetingProbeTimeout)
 			if err == nil {
 				return client, nil
 			}
@@ -364,10 +391,10 @@ func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*sm
 		if !errors.As(err, &recordErr) {
 			return nil, fmt.Errorf("tls dial: %w", err)
 		}
-		return s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, true)
+		return s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, true, 0)
 	}
 
-	return s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, false)
+	return s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, false, 0)
 }
 
 func smtpSafeDial(ctx context.Context, addr string) (net.Conn, error) {
@@ -425,7 +452,8 @@ func isSMTPSecurityRejection(err error) bool {
 
 // connectSMTPStartTLS 建立明文连接并按需升级 STARTTLS。
 // mandatory 为 true 时服务器必须支持 STARTTLS，否则报错。
-func (s *EmailService) connectSMTPStartTLS(ctx context.Context, addr, host string, tlsConfig *tls.Config, mandatory bool) (*smtp.Client, error) {
+// greetingTimeout > 0 时仅用于初始 220 问候探测，收到问候后立即恢复正常 smtpIOTimeout。
+func (s *EmailService) connectSMTPStartTLS(ctx context.Context, addr, host string, tlsConfig *tls.Config, mandatory bool, greetingTimeout time.Duration) (*smtp.Client, error) {
 	conn, err := smtpSafeDial(ctx, addr)
 	if err != nil {
 		if isSMTPSecurityRejection(err) {
@@ -433,9 +461,16 @@ func (s *EmailService) connectSMTPStartTLS(ctx context.Context, addr, host strin
 		}
 		return nil, fmt.Errorf("smtp dial: %w", err)
 	}
-	client, err := newSMTPClient(conn, host)
+	client, err := newSMTPClientWithGreetingTimeout(conn, host, greetingTimeout)
 	if err != nil {
 		return nil, smtpGreetingError{err: err}
+	}
+	// Explicitly run EHLO/HELO before checking STARTTLS extension so temporary
+	// greeting negotiation failures (e.g. 421/451) are preserved instead of
+	// being misreported as STARTTLS unsupported.
+	if err := client.Hello("localhost"); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("smtp hello: %w", err)
 	}
 	if ok, _ := client.Extension("STARTTLS"); !ok {
 		if mandatory {
@@ -452,11 +487,22 @@ func (s *EmailService) connectSMTPStartTLS(ctx context.Context, addr, host strin
 }
 
 func newSMTPClient(conn net.Conn, host string) (*smtp.Client, error) {
-	_ = conn.SetDeadline(time.Now().Add(smtpIOTimeout))
+	return newSMTPClientWithGreetingTimeout(conn, host, 0)
+}
+
+func newSMTPClientWithGreetingTimeout(conn net.Conn, host string, greetingTimeout time.Duration) (*smtp.Client, error) {
+	probeTimeout := smtpIOTimeout
+	if greetingTimeout > 0 && greetingTimeout < probeTimeout {
+		probeTimeout = greetingTimeout
+	}
+	_ = conn.SetDeadline(time.Now().Add(probeTimeout))
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("new smtp client: %w", err)
+	}
+	if probeTimeout != smtpIOTimeout {
+		_ = conn.SetDeadline(time.Now().Add(smtpIOTimeout))
 	}
 	return client, nil
 }

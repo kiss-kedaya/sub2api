@@ -21,11 +21,15 @@ import (
 // programmableSMTPServer is a lightweight test SMTP server that can return custom
 // responses to AUTH / RCPT / DATA for failover, circuit-breaker, and error-class tests.
 type programmableSMTPServer struct {
-	listener net.Listener
-	mu       sync.RWMutex
-	authResp string
-	rcptResp string
-	dataResp string
+	listener     net.Listener
+	mu           sync.RWMutex
+	authResp     string
+	mailResp     string
+	rcptResp     string
+	dataResp     string
+	closeOnData  bool
+	dataDelay    time.Duration
+	capturedMsgs []string
 
 	conns atomic.Int64
 	sent  atomic.Int64
@@ -38,10 +42,19 @@ func (s *programmableSMTPServer) setRcptResp(resp string) {
 	s.mu.Unlock()
 }
 
-func (s *programmableSMTPServer) responses() (authResp, rcptResp, dataResp string) {
+func (s *programmableSMTPServer) lastMessage() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.authResp, s.rcptResp, s.dataResp
+	if len(s.capturedMsgs) == 0 {
+		return ""
+	}
+	return s.capturedMsgs[len(s.capturedMsgs)-1]
+}
+
+func (s *programmableSMTPServer) responses() (authResp, mailResp, rcptResp, dataResp string, closeOnData bool, dataDelay time.Duration) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.authResp, s.mailResp, s.rcptResp, s.dataResp, s.closeOnData, s.dataDelay
 }
 
 func startProgrammableSMTPServer(t *testing.T, authResp, rcptResp, dataResp string) (*programmableSMTPServer, int) {
@@ -110,7 +123,10 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 			return
 		}
 		upper := strings.ToUpper(strings.TrimSpace(line))
-		authResp, rcptResp, dataResp := s.responses()
+		authResp, mailResp, rcptResp, dataResp, closeOnData, dataDelay := s.responses()
+		if mailResp == "" {
+			mailResp = "250 ok"
+		}
 		switch {
 		case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
 			if !(writeLine("250-test.smtp") && writeLine("250-AUTH PLAIN LOGIN") && writeLine("250 8BITMIME")) {
@@ -121,7 +137,7 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 				return
 			}
 		case strings.HasPrefix(upper, "MAIL"):
-			if !writeLine("250 ok") {
+			if !writeLine(mailResp) {
 				return
 			}
 		case strings.HasPrefix(upper, "RCPT"):
@@ -132,6 +148,7 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 			if !writeLine("354 go ahead") {
 				return
 			}
+			var bodyBuf strings.Builder
 			for {
 				dl, err := r.ReadString('\n')
 				if err != nil {
@@ -140,11 +157,21 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 				if strings.TrimRight(dl, "\r\n") == "." {
 					break
 				}
+				_, _ = bodyBuf.WriteString(dl)
+			}
+			if dataDelay > 0 {
+				time.Sleep(dataDelay)
+			}
+			if closeOnData {
+				return
 			}
 			if !writeLine(dataResp) {
 				return
 			}
 			if strings.HasPrefix(dataResp, "250") {
+				s.mu.Lock()
+				s.capturedMsgs = append(s.capturedMsgs, bodyBuf.String())
+				s.mu.Unlock()
 				s.sent.Add(1)
 			}
 		case upper == "QUIT":
@@ -513,7 +540,7 @@ func TestEmailRateGuard_EventPoliciesSyntheticDomainsAndGlobalCap(t *testing.T) 
 	require.NoError(t, err)
 	require.False(t, sent)
 
-	// 4. group.watch_status_black: 30m cooldown per (recipient, group_id) + global 10/24h safety cap.
+	// 4. group.watch_status_black: 30m cooldown per (recipient, group_id) + per-recipient 10/24h safety cap.
 	for g := 1; g <= 12; g++ {
 		sent, err := notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
 			Event:          NotificationEmailEventGroupWatchStatusBlack,
@@ -524,13 +551,13 @@ func TestEmailRateGuard_EventPoliciesSyntheticDomainsAndGlobalCap(t *testing.T) 
 		})
 		require.NoError(t, err)
 		if g <= 10 {
-			require.True(t, sent, "group %d should pass before global cap 10", g)
+			require.True(t, sent, "group %d should pass before per-recipient cap 10", g)
 		} else {
-			require.False(t, sent, "group %d should be suppressed by global 10/24h cap", g)
+			require.False(t, sent, "group %d should be suppressed by per-recipient 10/24h cap", g)
 		}
 	}
 
-	// Same group within 30m on another recipient is suppressed; different group passes.
+	// Same group within 30m for the same recipient is suppressed; another recipient or group passes.
 	sent, err = notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
 		Event:          NotificationEmailEventGroupWatchStatusBlack,
 		RecipientEmail: "watcher2@example.com",
@@ -669,4 +696,150 @@ func TestContentModeration_CyberPolicyCooldownAndNoDoubleEmailOnAutoBan(t *testi
 	svc.sendFlaggedNotificationSideEffects(context.Background(), cfg, logEntry, true)
 	require.True(t, logEntry.EmailSent)
 	require.Equal(t, int64(2), srv.sent.Load(), "auto-ban must send only one email (account_disabled), not both")
+	lastMsg := srv.lastMessage()
+	lowerMsg := strings.ToLower(lastMsg)
+	require.True(t, strings.Contains(lowerMsg, "account disabled") || strings.Contains(lastMsg, "账户已被禁用"),
+		"auto-ban email must be the account-disabled notice, got: %s", lastMsg)
+}
+
+func TestEmailResilience_CodeRabbitEdgeCases(t *testing.T) {
+	// 1. Echoed recipient address containing "rate"/"quota" must still classify as recipient_invalid (no failover/no cooldown).
+	cls, rcptOnly, cd := classifySMTPError(errors.New("smtp rcpt: 550 5.1.1 <rate-quota@example.com>: User unknown"))
+	require.Equal(t, "recipient_invalid", cls)
+	require.True(t, rcptOnly)
+	require.Zero(t, cd)
+
+	// 2. MAIL FROM 553 sender rejection must NOT be classified as recipient_invalid (must allow failover).
+	cls, rcptOnly, _ = classifySMTPError(errors.New("smtp mail: 553 Sender address rejected: not owned by user"))
+	require.False(t, rcptOnly, "sender rejection on MAIL FROM must allow failover to next relay")
+	require.NotEqual(t, "recipient_invalid", cls)
+
+	// 3. In-process rate guard bounds live counters even when cooldowns map is empty (balance-low style).
+	guard := newEmailRateGuard()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	guard.now = func() time.Time { return now }
+	for i := 0; i < emailGuardInProcessMaxEntries+200; i++ {
+		allowed, _ := guard.allowLocal("", 0, "", 0, 0, "gcap:"+strconv.Itoa(i), 24*time.Hour, 10)
+		require.True(t, allowed)
+	}
+	require.Less(t, len(guard.counters), emailGuardInProcessMaxEntries, "live counters must be evicted to stay bounded")
+
+	// 4. Concurrent capacity reservation enforces MaxPerMinute=1 across simultaneous sends.
+	slowSrv, slowPort := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
+	slowSrv.mu.Lock()
+	slowSrv.dataDelay = 120 * time.Millisecond
+	slowSrv.mu.Unlock()
+	backupSrv, backupPort := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
+
+	relaysJSON, err := json.Marshal([]SMTPRelayConfig{
+		{
+			ID: "r1", Name: "slow-cap-1", Enabled: true, Priority: 1, Weight: 1,
+			Host: "127.0.0.1", Port: slowPort, Username: "u1", Password: "p1",
+			From: "a@example.com", UseTLS: false, MaxPerMinute: 1, MaxPerHour: 100,
+		},
+		{
+			ID: "r2", Name: "backup", Enabled: true, Priority: 2, Weight: 1,
+			Host: "127.0.0.1", Port: backupPort, Username: "u2", Password: "p2",
+			From: "a@example.com", UseTLS: false, MaxPerMinute: 10, MaxPerHour: 100,
+		},
+	})
+	require.NoError(t, err)
+	repo := &countingSMTPSettingRepo{values: map[string]string{
+		SettingKeySMTPRelays: string(relaysJSON),
+	}}
+	emailSvc := NewEmailService(repo, nil)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = emailSvc.SendEmail(context.Background(), "c@example.com", "sub", "body")
+		}(i)
+	}
+	wg.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.Equal(t, int64(1), slowSrv.sent.Load(), "MaxPerMinute=1 must cap concurrent admission on r1 to 1")
+	require.Equal(t, int64(1), backupSrv.sent.Load(), "second concurrent send must route to backup relay")
+
+	// 5. Canceled caller ctx must NOT penalize relay health or cascade across backups.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = emailSvc.SendEmail(canceledCtx, "c@example.com", "sub", "body")
+	require.Error(t, err)
+	for _, st := range emailSvc.GetSMTPRelayStatuses(context.Background()) {
+		require.Equal(t, 0, st.ConsecutiveFailures, "canceled ctx must not trip failure count for %s", st.ID)
+		require.True(t, st.Healthy, "canceled ctx must keep relay %s healthy", st.ID)
+	}
+
+	// 6. Ambiguous post-DATA close (EOF before final 250) must NOT fail over to backup (prevents duplicate mail).
+	ambSrv, ambPort := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
+	ambSrv.mu.Lock()
+	ambSrv.closeOnData = true
+	ambSrv.mu.Unlock()
+	dupBackupSrv, dupBackupPort := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
+	ambJSON, err := json.Marshal([]SMTPRelayConfig{
+		{
+			ID: "amb1", Name: "ambiguous-eof", Enabled: true, Priority: 1, Weight: 1,
+			Host: "127.0.0.1", Port: ambPort, Username: "u1", Password: "p1",
+			From: "a@example.com", UseTLS: false,
+		},
+		{
+			ID: "amb2", Name: "backup-must-not-run", Enabled: true, Priority: 2, Weight: 1,
+			Host: "127.0.0.1", Port: dupBackupPort, Username: "u2", Password: "p2",
+			From: "a@example.com", UseTLS: false,
+		},
+	})
+	require.NoError(t, err)
+	ambSvc := NewEmailService(&countingSMTPSettingRepo{values: map[string]string{
+		SettingKeySMTPRelays: string(ambJSON),
+	}}, nil)
+	err = ambSvc.SendEmail(context.Background(), "dup@example.com", "sub", "body")
+	require.Error(t, err)
+	require.True(t, isAmbiguousSMTPSubmissionError(err))
+	require.Equal(t, int64(0), dupBackupSrv.conns.Load(), "must not fail over after ambiguous DATA close")
+
+	// 7. Generation guard prevents an in-flight read from repopulating an invalidated cache.
+	inFlightStarted := make(chan struct{})
+	releaseRead := make(chan struct{})
+	genRepo := &blockingSMTPSettingRepo{
+		countingSMTPSettingRepo: countingSMTPSettingRepo{
+			values: map[string]string{SettingKeySMTPHost: "old.example.com", SettingKeySMTPPort: "587"},
+		},
+		onFirstRead: func() {
+			close(inFlightStarted)
+			<-releaseRead
+		},
+	}
+	genSvc := NewEmailService(genRepo, nil)
+	doneCh := make(chan *SMTPConfig, 1)
+	go func() {
+		cfg, _ := genSvc.GetPrimarySMTPConfig(context.Background())
+		doneCh <- cfg
+	}()
+	<-inFlightStarted
+	genRepo.mu.Lock()
+	genRepo.values[SettingKeySMTPHost] = "new.example.com"
+	genRepo.mu.Unlock()
+	genSvc.InvalidateConfigCache()
+	close(releaseRead)
+	<-doneCh
+	freshCfg, err := genSvc.GetPrimarySMTPConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "new.example.com", freshCfg.Host, "stale in-flight read must not repopulate invalidated cache")
+}
+
+type blockingSMTPSettingRepo struct {
+	countingSMTPSettingRepo
+	firstDone   atomic.Bool
+	onFirstRead func()
+}
+
+func (r *blockingSMTPSettingRepo) GetMultiple(ctx context.Context, keys []string) (map[string]string, error) {
+	if r.onFirstRead != nil && r.firstDone.CompareAndSwap(false, true) {
+		r.onFirstRead()
+	}
+	return r.countingSMTPSettingRepo.GetMultiple(ctx, keys)
 }

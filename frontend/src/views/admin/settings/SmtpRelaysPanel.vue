@@ -29,7 +29,7 @@
             <Select
               :model-value="strategy"
               :options="strategyOptions"
-              class="w-full sm:w-80"
+              class="w-full sm:w-96"
               @update:model-value="onStrategyChange"
             />
           </template>

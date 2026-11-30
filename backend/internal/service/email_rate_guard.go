@@ -372,15 +372,30 @@ func (g *emailRateGuard) pruneLocked(now time.Time) {
 			delete(g.counters, k)
 		}
 	}
-	// If still over cap after expiring stale entries, drop oldest half of cooldowns to stay bounded.
+	// If still over cap after expiring stale entries, drop half of cooldowns and
+	// half of counters as needed so total entries always stay strictly bounded
+	// even when traffic only creates counters (e.g. balance-low without cooldowns).
 	if len(g.cooldowns)+len(g.counters) >= emailGuardInProcessMaxEntries {
-		targetDrop := len(g.cooldowns) / 2
-		dropped := 0
-		for k := range g.cooldowns {
-			delete(g.cooldowns, k)
-			dropped++
-			if dropped >= targetDrop {
-				break
+		if len(g.cooldowns) > 0 {
+			targetDrop := (len(g.cooldowns) + 1) / 2
+			dropped := 0
+			for k := range g.cooldowns {
+				delete(g.cooldowns, k)
+				dropped++
+				if dropped >= targetDrop {
+					break
+				}
+			}
+		}
+		if len(g.cooldowns)+len(g.counters) >= emailGuardInProcessMaxEntries && len(g.counters) > 0 {
+			targetDrop := (len(g.counters) + 1) / 2
+			dropped := 0
+			for k := range g.counters {
+				delete(g.counters, k)
+				dropped++
+				if dropped >= targetDrop {
+					break
+				}
 			}
 		}
 	}

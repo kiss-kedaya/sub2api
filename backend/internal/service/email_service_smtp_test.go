@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -498,5 +499,83 @@ func TestSMTPPort587MandatoryStartTLSRefusesPlaintextSingleConn(t *testing.T) {
 	}
 	if got := srv.conns.Load(); got != 1 {
 		t.Fatalf("expected single connection refusal without retry, got %d", got)
+	}
+}
+
+// 587 端口 + UseTLS=true 但远端是隐式 TLS（等待 ClientHello）：
+// 初始明文问候探测必须在短超时 smtpGreetingProbeTimeout 内返回并回退到隐式 TLS，
+// 绝不能阻塞整个 20s smtpIOTimeout。
+func TestSMTPPort587ImplicitTLSFallbackUsesBoundedGreetingProbe(t *testing.T) {
+	srv, actualPort := startFakeSMTPServer(t, true, false)
+	setTestSMTPDialRedirect(t, "127.0.0.1:587", fmt.Sprintf("127.0.0.1:%d", actualPort))
+
+	prevProbe := smtpGreetingProbeTimeout
+	smtpGreetingProbeTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { smtpGreetingProbeTimeout = prevProbe })
+
+	svc := &EmailService{}
+	start := time.Now()
+	if err := svc.SendEmailWithConfig(smtpTestConfig(587, true), "rcpt@example.com", "subject", "<p>body</p>"); err != nil {
+		t.Fatalf("expected implicit-TLS fallback on port 587 to succeed, got: %v", err)
+	}
+	elapsed := time.Since(start)
+	if elapsed > 3*time.Second {
+		t.Fatalf("expected fast bounded greeting probe fallback, took %v", elapsed)
+	}
+	if !srv.sawCommand("DATA") {
+		t.Fatal("expected DATA command after implicit-TLS fallback on port 587")
+	}
+}
+
+// 服务器发 220 但 EHLO/HELO 均临时拒绝（421/451）时，必须保留协商错误，
+// 绝不能误报为 errSMTPStartTLSNotSupported。
+func TestSMTPStartTLSPreservesHelloNegotiationError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		r := bufio.NewReader(conn)
+		w := bufio.NewWriter(conn)
+		_, _ = w.WriteString("220 busy.test ESMTP\r\n")
+		_ = w.Flush()
+		for {
+			line, readErr := r.ReadString('\n')
+			if readErr != nil {
+				return
+			}
+			upper := strings.ToUpper(strings.TrimSpace(line))
+			if strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO") {
+				_, _ = w.WriteString("421 4.7.0 server temporarily busy\r\n")
+				_ = w.Flush()
+				continue
+			}
+			return
+		}
+	}()
+
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatal("expected TCPAddr")
+	}
+	setTestSMTPDialRedirect(t, "127.0.0.1:587", fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port))
+
+	svc := &EmailService{}
+	gotErr := svc.TestSMTPConnectionWithConfig(smtpTestConfig(587, true))
+	if gotErr == nil {
+		t.Fatal("expected EHLO/HELO rejection error")
+	}
+	if errors.Is(gotErr, errSMTPStartTLSNotSupported) {
+		t.Fatalf("must preserve EHLO/HELO error instead of errSMTPStartTLSNotSupported, got: %v", gotErr)
+	}
+	if !strings.Contains(gotErr.Error(), "421") {
+		t.Fatalf("expected preserved 421 negotiation error, got: %v", gotErr)
 	}
 }

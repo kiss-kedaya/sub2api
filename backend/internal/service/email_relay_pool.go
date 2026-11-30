@@ -349,6 +349,7 @@ type smtpRelayRuntimeState struct {
 	consecutiveFailures int
 	cooldownUntil       time.Time
 	lastErrorClass      string
+	inFlight            int
 	sentTimestamps      []time.Time
 	failedTimestamps    []time.Time
 }
@@ -465,7 +466,10 @@ func (p *smtpRelayPool) orderTier(priority int, tier []SMTPRelayConfig, strategy
 	return rotated
 }
 
-func (p *smtpRelayPool) checkAvailability(relay SMTPRelayConfig, now time.Time) (inCooldown bool, rateLimited bool, hourlySent int) {
+// tryAcquireSlot atomically checks relay cooldown and per-minute/per-hour caps
+// (including currently in-flight sends) and reserves one slot when admitted.
+// When bypassSoftCap is true, soft minute/hour caps are ignored (still respects cooldown).
+func (p *smtpRelayPool) tryAcquireSlot(relay SMTPRelayConfig, now time.Time, bypassSoftCap bool) (acquired bool, inCooldown bool, rateLimited bool, hourlyLoad int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := p.stateLocked(relay.runtimeKey())
@@ -474,20 +478,33 @@ func (p *smtpRelayPool) checkAvailability(relay SMTPRelayConfig, now time.Time) 
 	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
 
 	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
-		return true, false, len(st.sentTimestamps)
+		return false, true, false, len(st.sentTimestamps) + st.inFlight
 	}
-	sentMin := countTimestampsSince(st.sentTimestamps, now.Add(-time.Minute))
-	sentHour := len(st.sentTimestamps)
-	if sentMin >= relay.effectiveMaxPerMinute() || sentHour >= relay.effectiveMaxPerHour() {
-		return false, true, sentHour
+	sentMin := countTimestampsSince(st.sentTimestamps, now.Add(-time.Minute)) + st.inFlight
+	sentHour := len(st.sentTimestamps) + st.inFlight
+	if !bypassSoftCap && (sentMin >= relay.effectiveMaxPerMinute() || sentHour >= relay.effectiveMaxPerHour()) {
+		return false, false, true, sentHour
 	}
-	return false, false, sentHour
+	st.inFlight++
+	return true, false, false, sentHour + 1
+}
+
+func (p *smtpRelayPool) releaseSlot(relay SMTPRelayConfig) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stateLocked(relay.runtimeKey())
+	if st.inFlight > 0 {
+		st.inFlight--
+	}
 }
 
 func (p *smtpRelayPool) recordSuccess(relay SMTPRelayConfig, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := p.stateLocked(relay.runtimeKey())
+	if st.inFlight > 0 {
+		st.inFlight--
+	}
 	hourCutoff := now.Add(-time.Hour)
 	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
 	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
@@ -501,6 +518,9 @@ func (p *smtpRelayPool) recordFailure(relay SMTPRelayConfig, errClass string, in
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := p.stateLocked(relay.runtimeKey())
+	if st.inFlight > 0 {
+		st.inFlight--
+	}
 	hourCutoff := now.Add(-time.Hour)
 	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
 	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
@@ -562,6 +582,33 @@ func smtpCooldownForFailure(consecutiveFailures int, initialCooldown time.Durati
 	return smtpRelayCooldownLadder[idx]
 }
 
+// stripAngleBracketAddresses removes echoed SMTP addresses like "<rate@example.com>"
+// before diagnostic keyword matching so an invalid recipient whose local-part or domain
+// contains words like "rate", "quota", or "policy" cannot misclassify as a relay error.
+func stripAngleBracketAddresses(s string) string {
+	if !strings.ContainsRune(s, '<') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inAngle := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '<' {
+			inAngle = true
+			continue
+		}
+		if ch == '>' && inAngle {
+			inAngle = false
+			continue
+		}
+		if !inAngle {
+			_ = b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
 // classifySMTPError categorizes an SMTP send error into an error class,
 // whether it is a permanent recipient-only rejection (which must neither trip
 // relay health nor trigger failover), and the initial cooldown duration.
@@ -574,6 +621,7 @@ func classifySMTPError(err error) (class string, recipientOnly bool, initialCool
 	}
 
 	msg := strings.ToLower(err.Error())
+	diagMsg := stripAngleBracketAddresses(msg)
 	var tpErr *textproto.Error
 	code := 0
 	if errors.As(err, &tpErr) && tpErr != nil {
@@ -583,66 +631,82 @@ func classifySMTPError(err error) (class string, recipientOnly bool, initialCool
 	// Auth failures: start cooldown at 10m.
 	if code == 535 || code == 530 || code == 534 ||
 		strings.Contains(msg, "smtp auth:") ||
-		strings.Contains(msg, "535 ") || strings.Contains(msg, "535-") ||
-		strings.Contains(msg, "authentication failed") ||
-		strings.Contains(msg, "auth failed") {
+		strings.Contains(diagMsg, "535 ") || strings.Contains(diagMsg, "535-") ||
+		strings.Contains(diagMsg, "authentication failed") ||
+		strings.Contains(diagMsg, "auth failed") {
 		return "auth_failed", false, 10 * time.Minute
 	}
 
 	// Explicit relay/IP/blacklist/policy/rate signals are NEVER recipient-only,
 	// even if the SMTP code is 550 (e.g. Gmail 550-5.2.1 rate limit or 550 5.7.1 spam).
 	hasHardIPReject := code == 554 ||
-		strings.Contains(msg, "554 ") || strings.Contains(msg, "554-") ||
-		strings.Contains(msg, "blacklist") || strings.Contains(msg, "blocklist") ||
-		strings.Contains(msg, "barracuda") || strings.Contains(msg, "spamhaus") ||
-		strings.Contains(msg, "rbl") || strings.Contains(msg, "ip banned") ||
-		strings.Contains(msg, "ip blocked") || strings.Contains(msg, "ip rejected")
+		strings.Contains(diagMsg, "554 ") || strings.Contains(diagMsg, "554-") ||
+		strings.Contains(diagMsg, "blacklist") || strings.Contains(diagMsg, "blocklist") ||
+		strings.Contains(diagMsg, "barracuda") || strings.Contains(diagMsg, "spamhaus") ||
+		strings.Contains(diagMsg, "rbl") || strings.Contains(diagMsg, "ip banned") ||
+		strings.Contains(diagMsg, "ip blocked") || strings.Contains(diagMsg, "ip rejected")
 	if hasHardIPReject {
 		return "ip_rejected", false, 10 * time.Minute
 	}
 
 	hasRateOrPolicySignal := code == 421 || code == 450 || code == 451 || code == 452 ||
-		strings.Contains(msg, "421 ") || strings.Contains(msg, "421-") ||
-		strings.Contains(msg, "450 ") || strings.Contains(msg, "450-") ||
-		strings.Contains(msg, "451 ") || strings.Contains(msg, "451-") ||
-		strings.Contains(msg, "452 ") || strings.Contains(msg, "452-") ||
-		strings.Contains(msg, "5.2.1") || strings.Contains(msg, "4.7.") || strings.Contains(msg, "5.7.") ||
-		strings.Contains(msg, "rate") || strings.Contains(msg, "too many") ||
-		strings.Contains(msg, "throttl") || strings.Contains(msg, "quota") ||
-		strings.Contains(msg, "limit") || strings.Contains(msg, "spam") ||
-		strings.Contains(msg, "policy") || strings.Contains(msg, "reputation") ||
-		strings.Contains(msg, "blocked") || strings.Contains(msg, "banned") ||
-		strings.Contains(msg, "spf") || strings.Contains(msg, "dkim") || strings.Contains(msg, "dmarc") ||
-		strings.Contains(msg, "relay access denied") || strings.Contains(msg, "relaying denied")
+		strings.Contains(diagMsg, "421 ") || strings.Contains(diagMsg, "421-") ||
+		strings.Contains(diagMsg, "450 ") || strings.Contains(diagMsg, "450-") ||
+		strings.Contains(diagMsg, "451 ") || strings.Contains(diagMsg, "451-") ||
+		strings.Contains(diagMsg, "452 ") || strings.Contains(diagMsg, "452-") ||
+		strings.Contains(diagMsg, "5.2.1") || strings.Contains(diagMsg, "4.7.") || strings.Contains(diagMsg, "5.7.") ||
+		strings.Contains(diagMsg, "rate limit") || strings.Contains(diagMsg, "rate-limit") ||
+		strings.Contains(diagMsg, "unusual rate") || strings.Contains(diagMsg, "too many") ||
+		strings.Contains(diagMsg, "throttl") || strings.Contains(diagMsg, "over quota") ||
+		strings.Contains(diagMsg, "quota exceeded") || strings.Contains(diagMsg, "limit exceeded") ||
+		strings.Contains(diagMsg, "sending limit") || strings.Contains(diagMsg, "daily limit") ||
+		strings.Contains(diagMsg, "spam") || strings.Contains(diagMsg, "policy") ||
+		strings.Contains(diagMsg, "reputation") || strings.Contains(diagMsg, "blocked") ||
+		strings.Contains(diagMsg, "banned") || strings.Contains(diagMsg, "spf") ||
+		strings.Contains(diagMsg, "dkim") || strings.Contains(diagMsg, "dmarc") ||
+		strings.Contains(diagMsg, "relay access denied") || strings.Contains(diagMsg, "relaying denied")
 	if hasRateOrPolicySignal {
 		return "rate_or_policy", false, 30 * time.Second
 	}
 
-	// Permanent recipient-only rejections: do not trip relay circuit breaker and do not failover.
-	if code == 551 || code == 553 ||
-		strings.Contains(msg, "551 ") || strings.Contains(msg, "551-") ||
-		strings.Contains(msg, "553 ") || strings.Contains(msg, "553-") {
-		return "recipient_invalid", true, 0
-	}
-	if code == 550 || strings.Contains(msg, "550 ") || strings.Contains(msg, "550-") {
-		if strings.Contains(msg, "5.1.1") || strings.Contains(msg, "5.1.2") ||
-			strings.Contains(msg, "5.1.3") || strings.Contains(msg, "5.1.6") ||
-			strings.Contains(msg, "user unknown") || strings.Contains(msg, "no such user") ||
-			strings.Contains(msg, "unknown user") || strings.Contains(msg, "mailbox unavailable") ||
-			strings.Contains(msg, "mailbox not found") || strings.Contains(msg, "invalid recipient") ||
-			strings.Contains(msg, "does not exist") || strings.Contains(msg, "bad destination") ||
-			strings.Contains(msg, "recipient address rejected") || strings.Contains(msg, "recipient not found") {
+	// Permanent recipient-only rejections: only suppress failover when the error is
+	// from the RCPT stage (never MAIL FROM / AUTH / DATA sender rejections such as
+	// "smtp mail: 553 Sender address rejected: not owned by user").
+	isSenderOrNonRcptStage := strings.HasPrefix(msg, "smtp mail:") ||
+		strings.HasPrefix(msg, "smtp auth:") ||
+		strings.HasPrefix(msg, "smtp data:") ||
+		strings.HasPrefix(msg, "close writer:")
+	hasSenderRejectHint := strings.Contains(diagMsg, "sender") ||
+		strings.Contains(diagMsg, "mail from") ||
+		strings.Contains(diagMsg, "from address") ||
+		strings.Contains(diagMsg, "not owned") ||
+		strings.Contains(diagMsg, "authorized user")
+	if !isSenderOrNonRcptStage && !hasSenderRejectHint {
+		if code == 551 || code == 553 ||
+			strings.Contains(diagMsg, "551 ") || strings.Contains(diagMsg, "551-") ||
+			strings.Contains(diagMsg, "553 ") || strings.Contains(diagMsg, "553-") {
 			return "recipient_invalid", true, 0
+		}
+		if code == 550 || strings.Contains(diagMsg, "550 ") || strings.Contains(diagMsg, "550-") {
+			if strings.Contains(diagMsg, "5.1.1") || strings.Contains(diagMsg, "5.1.2") ||
+				strings.Contains(diagMsg, "5.1.3") || strings.Contains(diagMsg, "5.1.6") ||
+				strings.Contains(diagMsg, "user unknown") || strings.Contains(diagMsg, "no such user") ||
+				strings.Contains(diagMsg, "unknown user") || strings.Contains(diagMsg, "mailbox unavailable") ||
+				strings.Contains(diagMsg, "mailbox not found") || strings.Contains(diagMsg, "invalid recipient") ||
+				strings.Contains(diagMsg, "does not exist") || strings.Contains(diagMsg, "bad destination") ||
+				strings.Contains(diagMsg, "recipient address rejected") || strings.Contains(diagMsg, "recipient not found") {
+				return "recipient_invalid", true, 0
+			}
 		}
 	}
 
 	// Transport / network / TLS errors.
-	if strings.Contains(msg, "dial") || strings.Contains(msg, "timeout") ||
-		strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "tls") ||
-		strings.Contains(msg, "x509") || strings.Contains(msg, "eof") ||
-		strings.Contains(msg, "connection refused") || strings.Contains(msg, "reset by peer") ||
-		strings.Contains(msg, "broken pipe") || strings.Contains(msg, "no such host") ||
-		strings.Contains(msg, "unreachable") {
+	if strings.Contains(diagMsg, "dial") || strings.Contains(diagMsg, "timeout") ||
+		strings.Contains(diagMsg, "deadline exceeded") || strings.Contains(diagMsg, "tls") ||
+		strings.Contains(diagMsg, "x509") || strings.Contains(diagMsg, "eof") ||
+		strings.Contains(diagMsg, "connection refused") || strings.Contains(diagMsg, "reset by peer") ||
+		strings.Contains(diagMsg, "broken pipe") || strings.Contains(diagMsg, "no such host") ||
+		strings.Contains(diagMsg, "unreachable") {
 		return "transport_error", false, 30 * time.Second
 	}
 
@@ -665,6 +729,7 @@ func (s *EmailService) InvalidateConfigCache() {
 		return
 	}
 	s.configCacheMu.Lock()
+	s.configCacheGen++
 	s.configCache = nil
 	s.configCacheMu.Unlock()
 }
@@ -677,6 +742,7 @@ func (s *EmailService) getPlatformSMTPPool(ctx context.Context) (*smtpPoolSnapsh
 
 	s.configCacheMu.RLock()
 	cached := s.configCache
+	gen := s.configCacheGen
 	s.configCacheMu.RUnlock()
 	if cached != nil && now.Sub(cached.loadedAt) < smtpConfigCacheTTL {
 		return cached, nil
@@ -726,7 +792,9 @@ func (s *EmailService) getPlatformSMTPPool(ctx context.Context) (*smtpPoolSnapsh
 	}
 
 	s.configCacheMu.Lock()
-	s.configCache = snap
+	if s.configCacheGen == gen {
+		s.configCache = snap
+	}
 	s.configCacheMu.Unlock()
 	return snap, nil
 }
@@ -851,6 +919,12 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 
 	// Group effective relays (already sorted by priority ASC) into tiers.
 	for i := 0; i < len(effective); {
+		if ctx != nil && ctx.Err() != nil {
+			if lastErr != nil {
+				return lastErr
+			}
+			return ctx.Err()
+		}
 		priority := effective[i].Priority
 		j := i + 1
 		for j < len(effective) && effective[j].Priority == priority {
@@ -858,12 +932,18 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 		}
 		orderedTier := pool.orderTier(priority, effective[i:j], snap.strategy)
 		for _, relay := range orderedTier {
-			inCooldown, rateLimited, hourlySent := pool.checkAvailability(relay, now)
+			if ctx != nil && ctx.Err() != nil {
+				if lastErr != nil {
+					return lastErr
+				}
+				return ctx.Err()
+			}
+			acquired, inCooldown, rateLimited, hourlyLoad := pool.tryAcquireSlot(relay, now, false)
 			if inCooldown {
 				continue
 			}
-			if rateLimited {
-				softCapped = append(softCapped, softCappedCandidate{relay: relay, hourlySent: hourlySent})
+			if rateLimited || !acquired {
+				softCapped = append(softCapped, softCappedCandidate{relay: relay, hourlySent: hourlyLoad})
 				continue
 			}
 
@@ -872,8 +952,27 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				pool.recordSuccess(relay, pool.currentTime())
 				return nil
 			}
+			// Never penalize relays or fail over when caller context was canceled/expired.
+			if ctx != nil && ctx.Err() != nil {
+				pool.releaseSlot(relay)
+				return sendErr
+			}
+			// Never fail over after an ambiguous post-DATA close error where the relay
+			// may already have accepted and queued the message (prevents duplicate delivery).
+			if isAmbiguousSMTPSubmissionError(sendErr) {
+				pool.releaseSlot(relay)
+				slog.Warn("smtp relay ambiguous submission result; skipping failover to avoid duplicate delivery",
+					"relay_id", relay.ID,
+					"relay_host", relay.Host,
+					"relay_port", relay.Port,
+					"recipient_hash", notificationEmailHash(to),
+					"error", sendErr,
+				)
+				return sendErr
+			}
 			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr)
 			if recipientOnly {
+				pool.releaseSlot(relay)
 				return sendErr
 			}
 			cooldown := pool.recordFailure(relay, errClass, initialCooldown, pool.currentTime())
@@ -901,13 +1000,39 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			return softCapped[i].hourlySent < softCapped[j].hourlySent
 		})
 		for _, cand := range softCapped {
+			if ctx != nil && ctx.Err() != nil {
+				if lastErr != nil {
+					return lastErr
+				}
+				return ctx.Err()
+			}
+			acquired, _, _, _ := pool.tryAcquireSlot(cand.relay, pool.currentTime(), true)
+			if !acquired {
+				continue
+			}
 			sendErr := s.SendEmailWithConfigContext(ctx, cand.relay.toSMTPConfig(snap.primary), to, subject, body)
 			if sendErr == nil {
 				pool.recordSuccess(cand.relay, pool.currentTime())
 				return nil
 			}
+			if ctx != nil && ctx.Err() != nil {
+				pool.releaseSlot(cand.relay)
+				return sendErr
+			}
+			if isAmbiguousSMTPSubmissionError(sendErr) {
+				pool.releaseSlot(cand.relay)
+				slog.Warn("smtp transactional ambiguous submission result; skipping failover",
+					"relay_id", cand.relay.ID,
+					"relay_host", cand.relay.Host,
+					"relay_port", cand.relay.Port,
+					"recipient_hash", notificationEmailHash(to),
+					"error", sendErr,
+				)
+				return sendErr
+			}
 			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr)
 			if recipientOnly {
+				pool.releaseSlot(cand.relay)
 				return sendErr
 			}
 			cooldown := pool.recordFailure(cand.relay, errClass, initialCooldown, pool.currentTime())
