@@ -22,6 +22,8 @@ import (
 
 const (
 	defaultRetryGuardMaxAttempts          = 30
+	defaultRetryGuardLargeBodyMaxAttempts = 4
+	retryGuardLargeBodyThresholdBytes     = 1 << 20 // 1 MiB
 	defaultRetryGuardMaxElapsed           = 120 * time.Second
 	defaultRetryGuardBackoffBase          = 100 * time.Millisecond
 	defaultRetryGuardBackoffMax           = time.Second
@@ -34,6 +36,7 @@ const (
 
 type retryGuardSettings struct {
 	maxAttempts          int
+	largeBodyMaxAttempts int
 	maxElapsed           time.Duration
 	backoffBase          time.Duration
 	backoffMax           time.Duration
@@ -45,6 +48,7 @@ type retryGuardSettings struct {
 func defaultRetryGuardSettings() retryGuardSettings {
 	return retryGuardSettings{
 		maxAttempts:          defaultRetryGuardMaxAttempts,
+		largeBodyMaxAttempts: defaultRetryGuardLargeBodyMaxAttempts,
 		maxElapsed:           defaultRetryGuardMaxElapsed,
 		backoffBase:          defaultRetryGuardBackoffBase,
 		backoffMax:           defaultRetryGuardBackoffMax,
@@ -88,6 +92,9 @@ func applyRetryGuardConfig(s *retryGuardSettings, c config.GatewayRetryGuardConf
 	if c.MaxAttempts > 0 {
 		s.maxAttempts = c.MaxAttempts
 	}
+	if c.LargeBodyMaxAttempts > 0 {
+		s.largeBodyMaxAttempts = c.LargeBodyMaxAttempts
+	}
 	if c.MaxElapsedSeconds > 0 {
 		s.maxElapsed = time.Duration(c.MaxElapsedSeconds) * time.Second
 	}
@@ -127,6 +134,17 @@ type failoverBudget struct {
 
 func newFailoverBudget() failoverBudget {
 	return failoverBudget{settings: currentRetryGuard()}
+}
+
+// newFailoverBudgetForBodySize 按请求体大小构造单请求重试预算：请求体 >= 1 MiB 时
+// 将最大尝试次数收敛到 min(maxAttempts, largeBodyMaxAttempts)，避免大载荷在故障池里
+// 反复重传放大尾延迟与上游压力；小请求体与既有行为完全一致。
+func newFailoverBudgetForBodySize(bodyLen int) failoverBudget {
+	s := currentRetryGuard()
+	if bodyLen >= retryGuardLargeBodyThresholdBytes && s.largeBodyMaxAttempts > 0 && s.largeBodyMaxAttempts < s.maxAttempts {
+		s.maxAttempts = s.largeBodyMaxAttempts
+	}
+	return failoverBudget{settings: s}
 }
 
 func (b *failoverBudget) now() time.Time {

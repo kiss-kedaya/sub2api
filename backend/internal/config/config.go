@@ -1531,6 +1531,9 @@ type GatewayRetryGuardConfig struct {
 	// 默认 30：填充调度要求候选账号都试过才把错误还给用户，上限要容得下这个预算。
 	// 想要等同于改动之前几乎不设限的行为，设成 1024。
 	MaxAttempts int `mapstructure:"max_attempts"`
+	// LargeBodyMaxAttempts 大请求体（>= 1 MiB）单次请求最多向上游发起的尝试次数（默认 4）。
+	// 大上下文/多图请求反复重传会显著拉长尾延迟并放大上游压力，生效值为 min(MaxAttempts, LargeBodyMaxAttempts)。
+	LargeBodyMaxAttempts int `mapstructure:"large_body_max_attempts"`
 	// MaxElapsedSeconds 单个请求从「第一次上游失败」起，超过该秒数后不再发起新的尝试（默认 120）。
 	// 计时不含排队等并发槽位的时间，也不含第一次尝试本身的耗时（慢请求不会还没重试就被判超时）。
 	MaxElapsedSeconds int `mapstructure:"max_elapsed_seconds"`
@@ -3049,6 +3052,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.account_circuit_breaker.valve_min_accounts", 3)
 	viper.SetDefault("gateway.account_circuit_breaker.fast_trip_min_requests", 100)
 	viper.SetDefault("gateway.retry_guard.max_attempts", 30)
+	viper.SetDefault("gateway.retry_guard.large_body_max_attempts", 4)
 	viper.SetDefault("gateway.retry_guard.max_elapsed_seconds", 120)
 	viper.SetDefault("gateway.retry_guard.backoff_base_ms", 100)
 	viper.SetDefault("gateway.retry_guard.backoff_max_ms", 1000)

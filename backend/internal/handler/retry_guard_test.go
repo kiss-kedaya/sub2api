@@ -380,3 +380,64 @@ func TestFailoverStateWithoutConstructorStillGetsTheDefaultBudget(t *testing.T) 
 	}
 	require.Equal(t, failoverBudgetReasonAttempts, b.spend(time.Now()))
 }
+
+func TestRetryGuardLargeBodyAttemptCap(t *testing.T) {
+	t.Cleanup(func() { ConfigureRetryGuard(nil) })
+
+	t.Run("default caps >= 1 MiB bodies at 4 attempts while keeping small bodies at 30", func(t *testing.T) {
+		ConfigureRetryGuard(nil)
+		require.Equal(t, 4, currentRetryGuard().largeBodyMaxAttempts)
+
+		small := newFailoverBudgetForBodySize(retryGuardLargeBodyThresholdBytes - 1)
+		require.Equal(t, 30, small.settings.maxAttempts)
+		for i := 1; i < 30; i++ {
+			require.Empty(t, small.spend(time.Now()), "small body attempt %d", i)
+		}
+		require.Equal(t, failoverBudgetReasonAttempts, small.spend(time.Now()))
+
+		large := newFailoverBudgetForBodySize(retryGuardLargeBodyThresholdBytes)
+		require.Equal(t, 4, large.settings.maxAttempts)
+		for i := 1; i < 4; i++ {
+			require.Empty(t, large.spend(time.Now()), "large body attempt %d", i)
+		}
+		require.Equal(t, failoverBudgetReasonAttempts, large.spend(time.Now()))
+		require.Equal(t, 4, large.attempts)
+	})
+
+	t.Run("honors custom large_body_max_attempts and never exceeds max_attempts", func(t *testing.T) {
+		fastRetryGuard(t, func(c *config.GatewayRetryGuardConfig) {
+			c.MaxAttempts = 12
+			c.LargeBodyMaxAttempts = 6
+		})
+		require.Equal(t, 12, newFailoverBudgetForBodySize(512).settings.maxAttempts)
+		require.Equal(t, 6, newFailoverBudgetForBodySize(retryGuardLargeBodyThresholdBytes+128).settings.maxAttempts)
+
+		fastRetryGuard(t, func(c *config.GatewayRetryGuardConfig) {
+			c.MaxAttempts = 2
+			c.LargeBodyMaxAttempts = 6
+		})
+		require.Equal(t, 2, newFailoverBudgetForBodySize(retryGuardLargeBodyThresholdBytes).settings.maxAttempts)
+	})
+
+	t.Run("NewFillFailoverStateForBodySize bounds large-body failover loop", func(t *testing.T) {
+		fastRetryGuard(t, func(c *config.GatewayRetryGuardConfig) {
+			c.MaxAttempts = 20
+			c.LargeBodyMaxAttempts = 4
+		})
+		accounts := make([]int64, 30)
+		for i := range accounts {
+			accounts[i] = int64(i + 1)
+		}
+
+		largeFS := NewFillFailoverStateForBodySize(10, false, retryGuardLargeBodyThresholdBytes)
+		largeAttempts, largeLast := driveFailoverLoop(t, largeFS, &mockTempUnscheduler{}, accounts, 3, newTestFailoverErr(502, true, false))
+		require.Equal(t, 4, largeAttempts)
+		require.Equal(t, FailoverExhausted, largeLast)
+		require.True(t, largeFS.LastFailoverErr.BudgetExhausted)
+
+		smallFS := NewFillFailoverStateForBodySize(10, false, 1024)
+		smallAttempts, smallLast := driveFailoverLoop(t, smallFS, &mockTempUnscheduler{}, accounts, 0, newTestFailoverErr(502, false, false))
+		require.Equal(t, 20, smallAttempts)
+		require.Equal(t, FailoverExhausted, smallLast)
+	})
+}

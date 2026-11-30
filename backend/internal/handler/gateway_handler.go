@@ -420,6 +420,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 判断是否真的绑定了粘性会话：有 sessionKey 且已经绑定到某个账号
 	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
 
+	requestBodyLen := len(body)
 	var activeAttemptParsedReq *service.ParsedRequest
 	var activeAttemptBody []byte
 	var precomputedRequestPayloadHash string
@@ -454,7 +455,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	defer releaseHook.Clear(c)
 
 	if platform == service.PlatformGemini {
-		fs := NewFillFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
+		fs := NewFillFailoverStateForBodySize(h.maxAccountSwitchesGemini, hasBoundSession, requestBodyLen)
 
 		// 单账号分组提前设置 SingleAccountRetry 标记，让 Service 层首次 503 就不设模型限流标记。
 		// 避免单账号分组收到 503 (MODEL_CAPACITY_EXHAUSTED) 时设 29s 限流，导致后续请求连续快速失败。
@@ -829,7 +830,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}()
 
 	for {
-		fs := NewFillFailoverState(h.maxAccountSwitches, hasBoundSession)
+		fs := NewFillFailoverStateForBodySize(h.maxAccountSwitches, hasBoundSession, requestBodyLen)
 		retryWithFallback := false
 
 		for {

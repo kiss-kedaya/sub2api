@@ -1012,8 +1012,8 @@ func TestStreamRawChatCompletions_OpsFastPathNewlineLargeLineAndFailedRefusalWri
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-		// Writes: 1=data chunk, 2=blank line, 3=event: response.failed, 4=refusal data (fail here).
-		c.Writer = &failAfterFirstWriteWriter{ResponseWriter: c.Writer, failAt: 4}
+		// Writes: 1=data chunk, 2=blank line, 3=buffered event: response.failed + refusal data (fail here).
+		c.Writer = &failAfterFirstWriteWriter{ResponseWriter: c.Writer, failAt: 3}
 
 		rep := &mockStreamOutcomeReporter{}
 		SetStreamOutcomeReporter(c, rep)

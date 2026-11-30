@@ -84,6 +84,14 @@ func NewFillFailoverState(maxSwitches int, hasBoundSession bool) *FailoverState 
 	return state
 }
 
+// NewFillFailoverStateForBodySize creates the production fill-scheduling
+// failover state with a body-size-aware attempt cap for >= 1 MiB payloads.
+func NewFillFailoverStateForBodySize(maxSwitches int, hasBoundSession bool, bodyLen int) *FailoverState {
+	state := NewFillFailoverState(maxSwitches, hasBoundSession)
+	state.budget = newFailoverBudgetForBodySize(bodyLen)
+	return state
+}
+
 // profitVetoExhaustedMessage 是利润否决次数耗尽时返回给客户端的文案。
 // 语义上等同于「无可用账号」：候选账号都不满足分组的利润约束。
 const profitVetoExhaustedMessage = "No available accounts: all candidates rejected by group profit control"

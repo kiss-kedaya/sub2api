@@ -32,6 +32,7 @@ func TestAccountCircuitBreakerAndRetryGuardDefaults(t *testing.T) {
 
 	rg := cfg.Gateway.RetryGuard
 	require.Equal(t, 30, rg.MaxAttempts, "filling schedulers must be able to try every candidate before giving up; set 1024 for the previous near-unbounded behavior")
+	require.Equal(t, 4, rg.LargeBodyMaxAttempts)
 	require.Equal(t, 120, rg.MaxElapsedSeconds)
 	require.Equal(t, 100, rg.BackoffBaseMs)
 	require.Equal(t, 1000, rg.BackoffMaxMs)

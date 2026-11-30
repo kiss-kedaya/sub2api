@@ -236,9 +236,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 	// 3. Account selection + failover loop
-	fs := NewFillFailoverState(h.maxAccountSwitches, false)
+	fs := NewFillFailoverStateForBodySize(h.maxAccountSwitches, false, len(body))
 	if groupPlatform == service.PlatformGemini {
-		fs = NewFillFailoverState(h.maxAccountSwitchesGemini, false)
+		fs = NewFillFailoverStateForBodySize(h.maxAccountSwitchesGemini, false, len(body))
 	}
 	var forwardBody []byte
 	var precomputedRequestPayloadHash string

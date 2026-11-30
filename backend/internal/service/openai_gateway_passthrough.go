@@ -2936,6 +2936,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if errors.Is(err, bufio.ErrTooLong) {
 			if !clientDisconnected {
 				s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
+				if openAIStreamClientOutputStarted(c, clientOutputStarted) {
+					terminateOpenEvent()
+					flushPendingOutput()
+				}
 			}
 			logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, err)
 			return resultWithUsage(), err
@@ -2955,6 +2959,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 		s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
 		s.recordOpenAIProxyStreamDisconnect(account, err, upstreamRequestID)
+		terminateOpenEvent()
+		flushPendingOutput()
 		logger.LegacyPrintf("service.openai_gateway",
 			"[OpenAI passthrough] 流读取异常中断: account=%d request_id=%s err=%v",
 			account.ID,
@@ -2981,6 +2987,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 		s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
 		s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID)
+		terminateOpenEvent()
+		flushPendingOutput()
 		return resultWithUsage(), errors.New("stream usage incomplete: missing terminal event")
 	}
 	if clientDisconnected && !sawDone && !sawTerminalEvent {

@@ -140,24 +140,27 @@ func (b *openAIStreamSilenceBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Observe tokens from the consumer's scanner, using its exact split function
-// and size limits. Framing, multi-data joining and concatenated-document repair
-// reuse the gateway's compatibility parsers; Read never parses another protocol.
-func observeOpenAIStreamSilence(scanner *bufio.Scanner, source io.Reader, split bufio.SplitFunc) {
-	var body *openAIStreamSilenceBody
+func findOpenAIStreamSilenceBody(source io.Reader) *openAIStreamSilenceBody {
 	for source != nil {
 		switch r := source.(type) {
 		case *openAIStreamSilenceBody:
-			body = r
-			source = nil
+			return r
 		case *openAIRequestContextReadCloser:
 			source = r.ReadCloser
 		case *compatWatchedBody:
 			source = r.ReadCloser
 		default:
-			source = nil
+			return nil
 		}
 	}
+	return nil
+}
+
+// Observe tokens from the consumer's scanner, using its exact split function
+// and size limits. Framing, multi-data joining and concatenated-document repair
+// reuse the gateway's compatibility parsers; Read never parses another protocol.
+func observeOpenAIStreamSilence(scanner *bufio.Scanner, source io.Reader, split bufio.SplitFunc) {
+	body := findOpenAIStreamSilenceBody(source)
 	if body == nil || !body.sse {
 		return
 	}
