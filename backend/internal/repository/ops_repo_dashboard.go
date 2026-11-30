@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 const (
@@ -48,30 +50,79 @@ func (r *opsRepository) GetDashboardOverview(ctx context.Context, filter *servic
 }
 
 func (r *opsRepository) getDashboardOverviewRaw(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsDashboardOverview, error) {
+	return r.getDashboardOverviewRawWithMode(ctx, filter, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *opsRepository) getDashboardOverviewRawWithMode(ctx context.Context, filter *service.OpsDashboardFilter, parallel bool) (*service.OpsDashboardOverview, error) {
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
-	degraded := false
 
-	successCount, tokenConsumed, err := r.queryUsageCounts(ctx, filter, start, end)
-	if err != nil {
-		return nil, err
-	}
+	var (
+		successCount, tokenConsumed int64
+		duration, ttft              service.OpsPercentiles
+		errorTotal, businessLimited int64
+		errorCountSLA, upstreamExcl int64
+		upstream429, upstream529    int64
+		qpsCurrent, tpsCurrent      float64
+		qpsPeak, tpsPeak            float64
+		degraded                    atomic.Bool
+	)
 
-	latencyCtx, cancelLatency := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
-	duration, ttft, _, err := r.queryUsageLatency(latencyCtx, filter, start, end)
-	cancelLatency()
-	if err != nil {
-		if isQueryTimeoutErr(err) {
-			degraded = true
-			duration = service.OpsPercentiles{}
-			ttft = service.OpsPercentiles{}
-		} else {
-			return nil, err
-		}
-	}
-
-	errorTotal, businessLimited, errorCountSLA, upstreamExcl, upstream429, upstream529, err := r.queryErrorCounts(ctx, filter, start, end)
-	if err != nil {
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var taskErr error
+			successCount, tokenConsumed, taskErr = r.queryUsageCounts(taskCtx, filter, start, end)
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			latencyCtx, cancelLatency := context.WithTimeout(taskCtx, opsRawLatencyQueryTimeout)
+			defer cancelLatency()
+			d, t, _, taskErr := r.queryUsageLatency(latencyCtx, filter, start, end)
+			if taskErr != nil {
+				if isQueryTimeoutErrForCtx(latencyCtx, taskErr) {
+					degraded.Store(true)
+					return nil
+				}
+				return taskErr
+			}
+			duration = d
+			ttft = t
+			return nil
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			errorTotal, businessLimited, errorCountSLA, upstreamExcl, upstream429, upstream529, taskErr = r.queryErrorCounts(taskCtx, filter, start, end)
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			// Run current-rate query before peak-rate query so peak cannot observe an
+			// earlier snapshot than the current minute within the same window.
+			q, t, taskErr := r.queryCurrentRates(taskCtx, filter, end)
+			if taskErr != nil {
+				if isQueryTimeoutErr(taskErr) {
+					degraded.Store(true)
+				} else {
+					return taskErr
+				}
+			} else {
+				qpsCurrent = q
+				tpsCurrent = t
+			}
+			peakCtx, cancelPeak := context.WithTimeout(taskCtx, opsRawPeakQueryTimeout)
+			defer cancelPeak()
+			pqVal, ptVal, peakErr := r.queryPeakRates(peakCtx, filter, start, end)
+			if peakErr != nil {
+				if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
+					degraded.Store(true)
+					return nil
+				}
+				return peakErr
+			}
+			qpsPeak = pqVal
+			tpsPeak = ptVal
+			return nil
+		},
+	); err != nil {
 		return nil, err
 	}
 
@@ -87,29 +138,9 @@ func (r *opsRepository) getDashboardOverviewRaw(ctx context.Context, filter *ser
 	errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
 	upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
 
-	qpsCurrent, tpsCurrent, err := r.queryCurrentRates(ctx, filter, end)
-	if err != nil {
-		if isQueryTimeoutErr(err) {
-			degraded = true
-		} else {
-			return nil, err
-		}
-	}
-
-	peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
-	qpsPeak, tpsPeak, err := r.queryPeakRates(peakCtx, filter, start, end)
-	cancelPeak()
-	if err != nil {
-		if isQueryTimeoutErr(err) {
-			degraded = true
-		} else {
-			return nil, err
-		}
-	}
-
 	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
 	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-	if degraded {
+	if degraded.Load() {
 		if qpsCurrent <= 0 {
 			qpsCurrent = qpsAvg
 		}
@@ -179,6 +210,10 @@ type opsDashboardPartial struct {
 }
 
 func (r *opsRepository) getDashboardOverviewPreaggregated(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsDashboardOverview, error) {
+	return r.getDashboardOverviewPreaggregatedWithMode(ctx, filter, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *opsRepository) getDashboardOverviewPreaggregatedWithMode(ctx context.Context, filter *service.OpsDashboardFilter, parallel bool) (*service.OpsDashboardOverview, error) {
 	if filter == nil {
 		return nil, fmt.Errorf("nil filter")
 	}
@@ -193,7 +228,7 @@ func (r *opsRepository) getDashboardOverviewPreaggregated(ctx context.Context, f
 
 	// If there are no stable full-hour buckets, use raw directly (short windows).
 	if !aggFullStart.Before(aggFullEnd) {
-		return r.getDashboardOverviewRaw(ctx, filter)
+		return r.getDashboardOverviewRawWithMode(ctx, filter, parallel)
 	}
 
 	// 1) Pre-aggregated stable segment.
@@ -209,23 +244,68 @@ func (r *opsRepository) getDashboardOverviewPreaggregated(ctx context.Context, f
 	}
 	preagg := aggregateHourlyRows(preaggRows)
 
-	// 2) Raw head/tail fragments (at most ~1 hour each).
-	head := opsDashboardPartial{}
-	tail := opsDashboardPartial{}
+	// 2) Raw head/tail fragments (at most ~1 hour each) + realtime/peak rates in parallel.
+	var (
+		head                   opsDashboardPartial
+		tail                   opsDashboardPartial
+		qpsCurrent, tpsCurrent float64
+		qpsPeak, tpsPeak       float64
+		degraded               atomic.Bool
+	)
 
+	tasks := make([]func(context.Context) error, 0, 4)
 	if start.Before(aggFullStart) {
-		part, err := r.queryRawPartial(ctx, filter, start, minTime(end, aggFullStart))
-		if err != nil {
-			return nil, err
-		}
-		head = *part
+		headEnd := minTime(end, aggFullStart)
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			part, taskErr := r.queryRawPartialWithMode(taskCtx, filter, start, headEnd, parallel)
+			if taskErr != nil {
+				return taskErr
+			}
+			head = *part
+			return nil
+		})
 	}
 	if aggFullEnd.Before(end) {
-		part, err := r.queryRawPartial(ctx, filter, maxTime(start, aggFullEnd), end)
-		if err != nil {
-			return nil, err
+		tailStart := maxTime(start, aggFullEnd)
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			part, taskErr := r.queryRawPartialWithMode(taskCtx, filter, tailStart, end, parallel)
+			if taskErr != nil {
+				return taskErr
+			}
+			tail = *part
+			return nil
+		})
+	}
+	// Keep "current" rates as raw, to preserve realtime semantics, and run current
+	// before peak so peak cannot observe an earlier snapshot than the current minute.
+	tasks = append(tasks, func(taskCtx context.Context) error {
+		q, t, taskErr := r.queryCurrentRates(taskCtx, filter, end)
+		if taskErr != nil {
+			if isQueryTimeoutErr(taskErr) {
+				degraded.Store(true)
+			} else {
+				return taskErr
+			}
+		} else {
+			qpsCurrent = q
+			tpsCurrent = t
 		}
-		tail = *part
+		peakCtx, cancelPeak := context.WithTimeout(taskCtx, opsRawPeakQueryTimeout)
+		defer cancelPeak()
+		pqVal, ptVal, peakErr := r.queryPeakRates(peakCtx, filter, start, end)
+		if peakErr != nil {
+			if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
+				degraded.Store(true)
+				return nil
+			}
+			return peakErr
+		}
+		qpsPeak = pqVal
+		tpsPeak = ptVal
+		return nil
+	})
+	if err := runWave6Tasks(ctx, parallel, tasks...); err != nil {
+		return nil, err
 	}
 
 	// Merge counts.
@@ -267,32 +347,10 @@ func (r *opsRepository) getDashboardOverviewPreaggregated(ctx context.Context, f
 	sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
 	errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
 	upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
-	degraded := false
-
-	// Keep "current" rates as raw, to preserve realtime semantics.
-	qpsCurrent, tpsCurrent, err := r.queryCurrentRates(ctx, filter, end)
-	if err != nil {
-		if isQueryTimeoutErr(err) {
-			degraded = true
-		} else {
-			return nil, err
-		}
-	}
-
-	peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
-	qpsPeak, tpsPeak, err := r.queryPeakRates(peakCtx, filter, start, end)
-	cancelPeak()
-	if err != nil {
-		if isQueryTimeoutErr(err) {
-			degraded = true
-		} else {
-			return nil, err
-		}
-	}
 
 	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
 	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-	if degraded {
+	if degraded.Load() {
 		if qpsCurrent <= 0 {
 			qpsCurrent = qpsAvg
 		}
@@ -637,27 +695,45 @@ func aggregateHourlyRows(rows []opsHourlyMetricsRow) opsDashboardPartial {
 	return out
 }
 
-func (r *opsRepository) queryRawPartial(ctx context.Context, filter *service.OpsDashboardFilter, start, end time.Time) (*opsDashboardPartial, error) {
-	successCount, tokenConsumed, err := r.queryUsageCounts(ctx, filter, start, end)
-	if err != nil {
-		return nil, err
-	}
+func (r *opsRepository) queryRawPartialWithMode(ctx context.Context, filter *service.OpsDashboardFilter, start, end time.Time, parallel bool) (*opsDashboardPartial, error) {
+	var (
+		successCount, tokenConsumed int64
+		duration, ttft              service.OpsPercentiles
+		ttftSampleCount             int64
+		errorTotal, businessLimited int64
+		errorCountSLA, upstreamExcl int64
+		upstream429, upstream529    int64
+	)
 
-	latencyCtx, cancelLatency := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
-	duration, ttft, ttftSampleCount, err := r.queryUsageLatency(latencyCtx, filter, start, end)
-	cancelLatency()
-	if err != nil {
-		if isQueryTimeoutErr(err) {
-			duration = service.OpsPercentiles{}
-			ttft = service.OpsPercentiles{}
-			ttftSampleCount = 0
-		} else {
-			return nil, err
-		}
-	}
-
-	errorTotal, businessLimited, errorCountSLA, upstreamExcl, upstream429, upstream529, err := r.queryErrorCounts(ctx, filter, start, end)
-	if err != nil {
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var taskErr error
+			successCount, tokenConsumed, taskErr = r.queryUsageCounts(taskCtx, filter, start, end)
+			if taskErr != nil {
+				return taskErr
+			}
+			// Run latency after fragment count on this append-only path so every
+			// counted request is visible to the weighted percentile query.
+			latencyCtx, cancelLatency := context.WithTimeout(taskCtx, opsRawLatencyQueryTimeout)
+			defer cancelLatency()
+			d, t, samples, latencyErr := r.queryUsageLatency(latencyCtx, filter, start, end)
+			if latencyErr != nil {
+				if isQueryTimeoutErrForCtx(latencyCtx, latencyErr) {
+					return nil
+				}
+				return latencyErr
+			}
+			duration = d
+			ttft = t
+			ttftSampleCount = samples
+			return nil
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			errorTotal, businessLimited, errorCountSLA, upstreamExcl, upstream429, upstream529, taskErr = r.queryErrorCounts(taskCtx, filter, start, end)
+			return taskErr
+		},
+	); err != nil {
 		return nil, err
 	}
 
@@ -970,6 +1046,23 @@ FROM combined`
 
 func isQueryTimeoutErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// isQueryTimeoutErrForCtx also recognizes PostgreSQL SQLSTATE 57014
+// (query_canceled) when the query's own timeout context expired with
+// context.DeadlineExceeded. Caller cancellations and other database errors
+// remain fatal.
+func isQueryTimeoutErrForCtx(queryCtx context.Context, err error) bool {
+	if isQueryTimeoutErr(err) {
+		return true
+	}
+	if queryCtx != nil && errors.Is(queryCtx.Err(), context.DeadlineExceeded) {
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "57014" {
+			return true
+		}
+	}
+	return false
 }
 
 func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, startIndex int) (join string, where string, args []any, nextIndex int) {

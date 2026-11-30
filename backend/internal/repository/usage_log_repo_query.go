@@ -280,47 +280,60 @@ func (r *usageLogRepository) listUsageLogsWithPagination(ctx context.Context, wh
 }
 
 func (r *usageLogRepository) listUsageLogsWithPaginationOptions(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams, cacheTotalForUser int64, boundedCount, preferCreatedAt bool) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	return r.listUsageLogsWithPaginationCore(ctx, whereClause, args, params, cacheTotalForUser, boundedCount, preferCreatedAt, canParallelizeWave6SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) listUsageLogsWithPaginationCore(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams, cacheTotalForUser int64, boundedCount, preferCreatedAt, parallel bool) ([]service.UsageLog, *pagination.PaginationResult, error) {
 	countQuery := "SELECT COUNT(*) FROM usage_logs " + whereClause
-	countArgs := args
+	countArgs := append([]any(nil), args...)
 	countCap := 0
 	if boundedCount {
 		countCap = boundedListCountLimit(params.Offset(), params.Limit())
 		countQuery = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT 1 FROM usage_logs %s LIMIT $%d) _c", whereClause, len(args)+1)
-		countArgs = append(append([]any{}, args...), countCap)
+		countArgs = append(countArgs, countCap)
 	}
-	countTotal := func(ctx context.Context) (int64, error) {
+	countTotal := func(taskCtx context.Context) (int64, error) {
 		var n int64
-		if err := scanSingleRow(ctx, r.sql, countQuery, countArgs, &n); err != nil {
+		if err := scanSingleRow(taskCtx, r.sql, countQuery, countArgs, &n); err != nil {
 			return 0, err
 		}
 		return n, nil
 	}
-	var total int64
-	var err error
-	if cacheTotalForUser > 0 {
-		// The user is already part of Extra (it is a WHERE argument), so naming it in the key as well changes no
-		// answer and cannot mix users up. It is what makes this COUNT, the heaviest query of the usage page,
-		// an end-user aggregate: it now goes through the per-user concurrency gate like the others.
-		extra := usageListTotalCacheExtra(whereClause, args)
-		if boundedCount && countCap > defaultBoundedListCountWindow+1 {
-			extra += fmt.Sprintf("\x1fcap=%d", countCap)
-		}
-		total, err = loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
-			Query: "usage_list_total", UserID: cacheTotalForUser, Extra: extra,
-		}, countTotal)
-	} else {
-		total, err = countTotal(ctx)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
 
 	limitPos := len(args) + 1
 	offsetPos := len(args) + 2
-	listArgs := append(append([]any{}, args...), params.Limit(), params.Offset())
+	listArgs := append(append([]any(nil), args...), params.Limit(), params.Offset())
 	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d OFFSET $%d", usageLogSelectColumns, whereClause, usageLogOrderByWithDefault(params, preferCreatedAt), limitPos, offsetPos)
-	logs, err := r.queryUsageLogs(ctx, query, listArgs...)
-	if err != nil {
+
+	var (
+		total int64
+		logs  []service.UsageLog
+	)
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var taskErr error
+			if cacheTotalForUser > 0 {
+				// The user is already part of Extra (it is a WHERE argument), so naming it in the key as well changes no
+				// answer and cannot mix users up. It is what makes this COUNT, the heaviest query of the usage page,
+				// an end-user aggregate: it now goes through the per-user concurrency gate like the others.
+				extra := usageListTotalCacheExtra(whereClause, args)
+				if boundedCount && countCap > defaultBoundedListCountWindow+1 {
+					extra += fmt.Sprintf("\x1fcap=%d", countCap)
+				}
+				total, taskErr = loadUsageStatsCached(r.statsCache, taskCtx, usageStatsCacheKey{
+					Query: "usage_list_total", UserID: cacheTotalForUser, Extra: extra,
+				}, countTotal)
+			} else {
+				total, taskErr = countTotal(taskCtx)
+			}
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			logs, taskErr = r.queryUsageLogs(taskCtx, query, listArgs...)
+			return taskErr
+		},
+	); err != nil {
 		return nil, nil, err
 	}
 	return logs, paginationResultFromTotal(total, params), nil
@@ -411,20 +424,16 @@ func (r *usageLogRepository) queryUsageLogs(ctx context.Context, query string, a
 }
 
 func (r *usageLogRepository) hydrateUsageLogAssociations(ctx context.Context, logs []service.UsageLog, compact bool) error {
+	return r.hydrateUsageLogAssociationsWithMode(ctx, logs, compact, canParallelizeWave6EntClient(ctx, r.client))
+}
+
+func (r *usageLogRepository) hydrateUsageLogAssociationsWithMode(ctx context.Context, logs []service.UsageLog, compact, parallel bool) error {
 	// 关联数据使用 Ent 批量加载，避免把复杂 SQL 继续膨胀。
 	if len(logs) == 0 {
 		return nil
 	}
 
 	ids := collectUsageLogIDs(logs)
-	users, err := r.loadUsers(ctx, ids.userIDs, compact)
-	if err != nil {
-		return err
-	}
-	apiKeys, err := r.loadAPIKeys(ctx, ids.apiKeyIDs, compact)
-	if err != nil {
-		return err
-	}
 	accountNameOnly := compact
 	for i := range logs {
 		if logs[i].AccountNameOnly {
@@ -432,20 +441,45 @@ func (r *usageLogRepository) hydrateUsageLogAssociations(ctx context.Context, lo
 			break
 		}
 	}
-	accounts, err := r.loadAccounts(ctx, ids.accountIDs, accountNameOnly)
-	if err != nil {
-		return err
-	}
-	groups, err := r.loadGroups(ctx, ids.groupIDs, compact)
-	if err != nil {
-		return err
-	}
-	var subs map[int64]*service.UserSubscription
-	if !compact {
-		subs, err = r.loadSubscriptions(ctx, ids.subscriptionIDs)
-		if err != nil {
+
+	var (
+		users    map[int64]*service.User
+		apiKeys  map[int64]*service.APIKey
+		accounts map[int64]*service.Account
+		groups   map[int64]*service.Group
+		subs     map[int64]*service.UserSubscription
+	)
+	tasks := []func(context.Context) error{
+		func(taskCtx context.Context) error {
+			var err error
+			users, err = r.loadUsers(taskCtx, ids.userIDs, compact)
 			return err
-		}
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			apiKeys, err = r.loadAPIKeys(taskCtx, ids.apiKeyIDs, compact)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			accounts, err = r.loadAccounts(taskCtx, ids.accountIDs, accountNameOnly)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			groups, err = r.loadGroups(taskCtx, ids.groupIDs, compact)
+			return err
+		},
+	}
+	if !compact {
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			var err error
+			subs, err = r.loadSubscriptions(taskCtx, ids.subscriptionIDs)
+			return err
+		})
+	}
+	if err := runWave6Tasks(ctx, parallel, tasks...); err != nil {
+		return err
 	}
 
 	for i := range logs {

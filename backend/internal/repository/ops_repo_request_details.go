@@ -14,9 +14,30 @@ func (r *opsRepository) ListRequestDetails(ctx context.Context, filter *service.
 	if r == nil || r.db == nil {
 		return nil, 0, fmt.Errorf("nil ops repository")
 	}
+	return r.listRequestDetailsWithMode(ctx, filter, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *opsRepository) listRequestDetailsWithMode(ctx context.Context, filter *service.OpsRequestDetailFilter, parallel bool) ([]*service.OpsRequestDetail, int64, error) {
+	if r == nil || r.db == nil {
+		return nil, 0, fmt.Errorf("nil ops repository")
+	}
 
 	page, pageSize, startTime, endTime := filter.Normalize()
 	offset := (page - 1) * pageSize
+
+	sort := "ORDER BY created_at DESC"
+	if filter != nil {
+		switch strings.TrimSpace(strings.ToLower(filter.Sort)) {
+		case "", "created_at_desc":
+			// default
+		case "duration_desc":
+			sort = "ORDER BY duration_ms DESC NULLS LAST, created_at DESC"
+		case "ttft_desc":
+			sort = "ORDER BY first_token_ms DESC NULLS LAST, created_at DESC"
+		default:
+			return nil, 0, fmt.Errorf("invalid sort")
+		}
+	}
 
 	kindFilter := ""
 	platformFilter := ""
@@ -127,29 +148,6 @@ func (r *opsRepository) ListRequestDetails(ctx context.Context, filter *service.
 	countQuery := fmt.Sprintf("WITH combined AS (\n  %s\n) SELECT COUNT(1) FROM (SELECT 1 FROM combined LIMIT $%d) _c",
 		strings.Join(countBranches, "\n\n  UNION ALL\n\n  "), len(countArgs))
 
-	var total int64
-	if err := r.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
-		if err == sql.ErrNoRows {
-			total = 0
-		} else {
-			return nil, 0, err
-		}
-	}
-
-	sort := "ORDER BY created_at DESC"
-	if filter != nil {
-		switch strings.TrimSpace(strings.ToLower(filter.Sort)) {
-		case "", "created_at_desc":
-			// default
-		case "duration_desc":
-			sort = "ORDER BY duration_ms DESC NULLS LAST, created_at DESC"
-		case "ttft_desc":
-			sort = "ORDER BY first_token_ms DESC NULLS LAST, created_at DESC"
-		default:
-			return nil, 0, fmt.Errorf("invalid sort")
-		}
-	}
-
 	listBranches := make([]string, 0, 2)
 	if includeSuccess {
 		listBranches = append(listBranches, `  SELECT
@@ -227,11 +225,6 @@ LIMIT $%d OFFSET $%d
 `, cte, sort, len(args)+1, len(args)+2)
 
 	listArgs := append(append([]any{}, args...), pageSize, offset)
-	rows, err := r.db.QueryContext(ctx, listQuery, listArgs...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
 
 	toIntPtr := func(v sql.NullInt64) *int {
 		if !v.Valid {
@@ -248,84 +241,112 @@ LIMIT $%d OFFSET $%d
 		return &i
 	}
 
-	out := make([]*service.OpsRequestDetail, 0, pageSize)
-	for rows.Next() {
-		var (
-			kind      string
-			createdAt time.Time
-			requestID sql.NullString
-			platform  sql.NullString
-			model     sql.NullString
+	var (
+		total int64
+		out   []*service.OpsRequestDetail
+	)
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			if err := r.db.QueryRowContext(taskCtx, countQuery, countArgs...).Scan(&total); err != nil {
+				if err == sql.ErrNoRows {
+					total = 0
+					return nil
+				}
+				return err
+			}
+			return nil
+		},
+		func(taskCtx context.Context) error {
+			rows, err := r.db.QueryContext(taskCtx, listQuery, listArgs...)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
 
-			durationMs   sql.NullInt64
-			firstTokenMs sql.NullInt64
-			statusCode   sql.NullInt64
-			errorID      sql.NullInt64
+			items := make([]*service.OpsRequestDetail, 0, pageSize)
+			for rows.Next() {
+				var (
+					kind      string
+					createdAt time.Time
+					requestID sql.NullString
+					platform  sql.NullString
+					model     sql.NullString
 
-			phase    sql.NullString
-			severity sql.NullString
-			message  sql.NullString
+					durationMs   sql.NullInt64
+					firstTokenMs sql.NullInt64
+					statusCode   sql.NullInt64
+					errorID      sql.NullInt64
 
-			userID    sql.NullInt64
-			apiKeyID  sql.NullInt64
-			accountID sql.NullInt64
-			groupID   sql.NullInt64
+					phase    sql.NullString
+					severity sql.NullString
+					message  sql.NullString
 
-			stream bool
-		)
+					userID    sql.NullInt64
+					apiKeyID  sql.NullInt64
+					accountID sql.NullInt64
+					groupID   sql.NullInt64
 
-		if err := rows.Scan(
-			&kind,
-			&createdAt,
-			&requestID,
-			&platform,
-			&model,
-			&durationMs,
-			&firstTokenMs,
-			&statusCode,
-			&errorID,
-			&phase,
-			&severity,
-			&message,
-			&userID,
-			&apiKeyID,
-			&accountID,
-			&groupID,
-			&stream,
-		); err != nil {
-			return nil, 0, err
-		}
+					stream bool
+				)
 
-		item := &service.OpsRequestDetail{
-			Kind:      service.OpsRequestKind(kind),
-			CreatedAt: createdAt,
-			RequestID: strings.TrimSpace(requestID.String),
-			Platform:  strings.TrimSpace(platform.String),
-			Model:     strings.TrimSpace(model.String),
+				if err := rows.Scan(
+					&kind,
+					&createdAt,
+					&requestID,
+					&platform,
+					&model,
+					&durationMs,
+					&firstTokenMs,
+					&statusCode,
+					&errorID,
+					&phase,
+					&severity,
+					&message,
+					&userID,
+					&apiKeyID,
+					&accountID,
+					&groupID,
+					&stream,
+				); err != nil {
+					return err
+				}
 
-			DurationMs:   toIntPtr(durationMs),
-			FirstTokenMs: toIntPtr(firstTokenMs),
-			StatusCode:   toIntPtr(statusCode),
-			ErrorID:      toInt64Ptr(errorID),
-			Phase:        phase.String,
-			Severity:     severity.String,
-			Message:      message.String,
+				item := &service.OpsRequestDetail{
+					Kind:      service.OpsRequestKind(kind),
+					CreatedAt: createdAt,
+					RequestID: strings.TrimSpace(requestID.String),
+					Platform:  strings.TrimSpace(platform.String),
+					Model:     strings.TrimSpace(model.String),
 
-			UserID:    toInt64Ptr(userID),
-			APIKeyID:  toInt64Ptr(apiKeyID),
-			AccountID: toInt64Ptr(accountID),
-			GroupID:   toInt64Ptr(groupID),
+					DurationMs:   toIntPtr(durationMs),
+					FirstTokenMs: toIntPtr(firstTokenMs),
+					StatusCode:   toIntPtr(statusCode),
+					ErrorID:      toInt64Ptr(errorID),
+					Phase:        phase.String,
+					Severity:     severity.String,
+					Message:      message.String,
 
-			Stream: stream,
-		}
+					UserID:    toInt64Ptr(userID),
+					APIKeyID:  toInt64Ptr(apiKeyID),
+					AccountID: toInt64Ptr(accountID),
+					GroupID:   toInt64Ptr(groupID),
 
-		if item.Platform == "" {
-			item.Platform = "unknown"
-		}
+					Stream: stream,
+				}
 
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
+				if item.Platform == "" {
+					item.Platform = "unknown"
+				}
+
+				items = append(items, item)
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			out = items
+			return nil
+		},
+	); err != nil {
 		return nil, 0, err
 	}
 

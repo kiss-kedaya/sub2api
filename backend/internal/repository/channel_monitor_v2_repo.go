@@ -233,6 +233,10 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 }
 
 func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, admin bool) (*service.ChannelMonitorV2Snapshot, error) {
+	return r.getSnapshotWithMode(ctx, filter, cfg, admin, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelMonitorV2Repository) getSnapshotWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, admin, parallel bool) (*service.ChannelMonitorV2Snapshot, error) {
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2Snapshot{Trend: []service.ChannelMonitorV2TrendPoint{}}, nil
 	}
@@ -242,14 +246,55 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 	}
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
 	needPlatformModel := len(filter.Models) > 0
-	facts, err := r.loadFactsWithSpec(ctx, effectiveFilter, cfg, channelMonitorV2FactQuery{
-		byBucket:     true,
-		withPlatform: needPlatformModel,
-		withModel:    needPlatformModel,
-	})
-	if err != nil {
+
+	var (
+		facts           []channelMonitorV2Fact
+		histByBucket    = map[time.Time]*metricAccumulator{}
+		histTotal       = newMetricAccumulator()
+		ignoredByBucket map[time.Time]int64
+		ignoredTotal    int64
+	)
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var taskErr error
+			facts, taskErr = r.loadFactsWithSpec(taskCtx, effectiveFilter, cfg, channelMonitorV2FactQuery{
+				byBucket:     true,
+				withPlatform: needPlatformModel,
+				withModel:    needPlatformModel,
+			})
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			return r.scanHistograms(taskCtx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
+				byBucket:     true,
+				withPlatform: needPlatformModel,
+				withModel:    needPlatformModel,
+			}, func(hist channelMonitorV2HistogramRow) {
+				if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, hist.Platform, hist.Model) {
+					return
+				}
+				acc := histByBucket[hist.BucketStart]
+				if acc == nil {
+					acc = newMetricAccumulator()
+					histByBucket[hist.BucketStart] = acc
+				}
+				acc.addHistogramSample(hist.Metric, hist.UpperBound, hist.Count)
+				histTotal.addHistogramSample(hist.Metric, hist.UpperBound, hist.Count)
+			})
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			// Category-level ignored errors adjust error_rate without dropping volume.
+			ignoredByBucket, ignoredTotal, taskErr = r.loadIgnoredErrorCounts(taskCtx, effectiveFilter, cfg)
+			if taskErr != nil {
+				return fmt.Errorf("load ignored error counts: %w", taskErr)
+			}
+			return nil
+		},
+	); err != nil {
 		return nil, err
 	}
+
 	byBucket := map[time.Time]*metricAccumulator{}
 	total := newMetricAccumulator()
 	for _, fact := range facts {
@@ -265,27 +310,14 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 		acc.addFact(fact)
 		total.addFact(fact)
 	}
-	if err := r.scanHistograms(ctx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
-		byBucket:     true,
-		withPlatform: needPlatformModel,
-		withModel:    needPlatformModel,
-	}, func(hist channelMonitorV2HistogramRow) {
-		if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, hist.Platform, hist.Model) {
-			return
+	for bucket, hAcc := range histByBucket {
+		if acc := byBucket[bucket]; acc != nil {
+			acc.mergeHistograms(hAcc)
 		}
-		if acc := byBucket[hist.BucketStart]; acc != nil {
-			acc.addHistogramSample(hist.Metric, hist.UpperBound, hist.Count)
-		}
-		total.addHistogramSample(hist.Metric, hist.UpperBound, hist.Count)
-	}); err != nil {
-		return nil, err
 	}
+	total.mergeHistograms(histTotal)
+
 	minutes := channelMonitorV2CoveredMinutes(filter, *coverage)
-	// Category-level ignored errors adjust error_rate without dropping volume.
-	ignoredByBucket, ignoredTotal, err := r.loadIgnoredErrorCounts(ctx, effectiveFilter, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("load ignored error counts: %w", err)
-	}
 	metrics := total.metric(minutes, admin)
 	applyIgnoredErrors(&metrics, ignoredTotal)
 	if !admin {
@@ -306,6 +338,10 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 }
 
 func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, admin bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow], error) {
+	return r.getModelsWithMode(ctx, filter, cfg, admin, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelMonitorV2Repository) getModelsWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, admin, parallel bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow], error) {
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow]{Items: []service.ChannelMonitorV2ModelRow{}}, nil
 	}
@@ -314,14 +350,52 @@ func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter servi
 		return nil, err
 	}
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
-	facts, err := r.loadFactsWithSpec(ctx, effectiveFilter, cfg, channelMonitorV2FactQuery{
-		byBucket:     false,
-		withPlatform: true,
-		withModel:    true,
-	})
-	if err != nil {
+
+	var (
+		facts       []channelMonitorV2Fact
+		histByKey   = map[string]*metricAccumulator{}
+		ignoredByPM map[string]int64
+	)
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var taskErr error
+			facts, taskErr = r.loadFactsWithSpec(taskCtx, effectiveFilter, cfg, channelMonitorV2FactQuery{
+				byBucket:     false,
+				withPlatform: true,
+				withModel:    true,
+			})
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			return r.scanHistograms(taskCtx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
+				withPlatform: true,
+				withModel:    true,
+			}, func(h channelMonitorV2HistogramRow) {
+				if !channelMonitorV2ModelSelected(filter, cfg, h.Platform, h.Model) {
+					return
+				}
+				key := h.Platform + "\x00" + channelMonitorV2DisplayModel(cfg, h.Platform, h.Model)
+				acc := histByKey[key]
+				if acc == nil {
+					acc = newMetricAccumulator()
+					histByKey[key] = acc
+				}
+				acc.addHistogramSample(h.Metric, h.UpperBound, h.Count)
+			})
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			// Per platform+model ignored counts for error_rate adjustment.
+			ignoredByPM, _, taskErr = r.loadIgnoredErrorCountsByPlatformModel(taskCtx, effectiveFilter, cfg)
+			if taskErr != nil {
+				return fmt.Errorf("load ignored error counts by platform/model: %w", taskErr)
+			}
+			return nil
+		},
+	); err != nil {
 		return nil, err
 	}
+
 	accs := map[string]*metricAccumulator{}
 	for _, platform := range channelMonitorV2EnabledPlatforms(cfg) {
 		if len(filter.Platforms) > 0 && !containsString(filter.Platforms, platform) {
@@ -349,24 +423,10 @@ func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter servi
 		}
 		accs[key].addFact(fact)
 	}
-	if err := r.scanHistograms(ctx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
-		withPlatform: true,
-		withModel:    true,
-	}, func(h channelMonitorV2HistogramRow) {
-		if !channelMonitorV2ModelSelected(filter, cfg, h.Platform, h.Model) {
-			return
-		}
-		key := h.Platform + "\x00" + channelMonitorV2DisplayModel(cfg, h.Platform, h.Model)
+	for key, hAcc := range histByKey {
 		if acc := accs[key]; acc != nil {
-			acc.addHistogramSample(h.Metric, h.UpperBound, h.Count)
+			acc.mergeHistograms(hAcc)
 		}
-	}); err != nil {
-		return nil, err
-	}
-	// Per platform+model ignored counts for error_rate adjustment.
-	ignoredByPM, _, err := r.loadIgnoredErrorCountsByPlatformModel(ctx, effectiveFilter, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("load ignored error counts by platform/model: %w", err)
 	}
 	items := make([]service.ChannelMonitorV2ModelRow, 0, len(accs))
 	minutes := channelMonitorV2CoveredMinutes(filter, *coverage)
@@ -392,6 +452,10 @@ type channelMonitorV2MatrixAccumulator struct {
 }
 
 func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, groupBy service.ChannelMonitorV2GroupBy, admin bool) (*service.ChannelMonitorV2Matrix, error) {
+	return r.getMatrixWithMode(ctx, filter, cfg, groupBy, admin, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelMonitorV2Repository) getMatrixWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, groupBy service.ChannelMonitorV2GroupBy, admin, parallel bool) (*service.ChannelMonitorV2Matrix, error) {
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2Matrix{GroupBy: groupBy, Items: []service.ChannelMonitorV2MatrixRow{}}, nil
 	}
@@ -403,31 +467,88 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
 	needsModel := len(filter.Models) > 0 || groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
 
-	facts, err := r.loadFactsWithSpec(ctx, effectiveFilter, cfg, channelMonitorV2FactQuery{
-		byBucket:       true,
-		withPlatform:   true,
-		withGroup:      needsGroup,
-		withModel:      needsModel,
-		requireGroupID: needsGroup,
-	})
-	if err != nil {
+	var (
+		facts              []channelMonitorV2Fact
+		groupInfo          map[int64]channelMonitorV2GroupInfo
+		histTotalByKey     = map[channelMonitorV2MatrixKey]*metricAccumulator{}
+		histBucketByKey    = map[channelMonitorV2MatrixKey]map[time.Time]*metricAccumulator{}
+		ignoredByDimBucket map[channelMonitorV2MatrixKey]map[time.Time]int64
+		ignoredByDim       map[channelMonitorV2MatrixKey]int64
+	)
+
+	if err := runWave6Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var taskErr error
+			facts, taskErr = r.loadFactsWithSpec(taskCtx, effectiveFilter, cfg, channelMonitorV2FactQuery{
+				byBucket:       true,
+				withPlatform:   true,
+				withGroup:      needsGroup,
+				withModel:      needsModel,
+				requireGroupID: needsGroup,
+			})
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			seedGroupIDs := configuredChannelMonitorV2GroupIDs(filter, cfg)
+			// Empty config group list means all groups — load active groups so matrix seed
+			// can materialize real platform/group rows (not bare platform placeholders).
+			if len(seedGroupIDs) == 0 && !filter.RestrictGroups && needsGroup {
+				allIDs, loadErr := r.listActiveGroupIDs(taskCtx)
+				if loadErr != nil {
+					return loadErr
+				}
+				seedGroupIDs = allIDs
+			}
+			var taskErr error
+			groupInfo, taskErr = r.loadChannelMonitorV2GroupInfo(taskCtx, seedGroupIDs)
+			return taskErr
+		},
+		func(taskCtx context.Context) error {
+			return r.scanHistograms(taskCtx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
+				byBucket:       true,
+				withPlatform:   true,
+				withGroupID:    needsGroup,
+				withModel:      needsModel,
+				requireGroupID: needsGroup,
+			}, func(histogram channelMonitorV2HistogramRow) {
+				if needsModel && !channelMonitorV2ModelSelected(filter, cfg, histogram.Platform, histogram.Model) {
+					return
+				}
+				if needsGroup && histogram.GroupID <= 0 {
+					return
+				}
+				key := channelMonitorV2MatrixDimensionKey(groupBy, cfg, histogram.Platform, histogram.GroupID, histogram.Model)
+				totalAcc := histTotalByKey[key]
+				if totalAcc == nil {
+					totalAcc = newMetricAccumulator()
+					histTotalByKey[key] = totalAcc
+				}
+				totalAcc.addHistogramSample(histogram.Metric, histogram.UpperBound, histogram.Count)
+				buckets := histBucketByKey[key]
+				if buckets == nil {
+					buckets = map[time.Time]*metricAccumulator{}
+					histBucketByKey[key] = buckets
+				}
+				bucketAcc := buckets[histogram.BucketStart]
+				if bucketAcc == nil {
+					bucketAcc = newMetricAccumulator()
+					buckets[histogram.BucketStart] = bucketAcc
+				}
+				bucketAcc.addHistogramSample(histogram.Metric, histogram.UpperBound, histogram.Count)
+			})
+		},
+		func(taskCtx context.Context) error {
+			var taskErr error
+			ignoredByDimBucket, ignoredByDim, taskErr = r.loadIgnoredErrorCountsByMatrixKey(taskCtx, effectiveFilter, cfg, groupBy)
+			if taskErr != nil {
+				return fmt.Errorf("load ignored error counts by matrix key: %w", taskErr)
+			}
+			return nil
+		},
+	); err != nil {
 		return nil, err
 	}
 
-	seedGroupIDs := configuredChannelMonitorV2GroupIDs(filter, cfg)
-	// Empty config group list means all groups — load active groups so matrix seed
-	// can materialize real platform/group rows (not bare platform placeholders).
-	if len(seedGroupIDs) == 0 && !filter.RestrictGroups && needsGroup {
-		allIDs, loadErr := r.listActiveGroupIDs(ctx)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		seedGroupIDs = allIDs
-	}
-	groupInfo, err := r.loadChannelMonitorV2GroupInfo(ctx, seedGroupIDs)
-	if err != nil {
-		return nil, err
-	}
 	accs := seedChannelMonitorV2MatrixAccumulators(filter, cfg, groupBy, groupInfo)
 	for _, fact := range facts {
 		if !channelMonitorV2ModelSelected(filter, cfg, fact.Platform, fact.Model) {
@@ -454,38 +575,21 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		acc.total.addFact(fact)
 		bucket.addFact(fact)
 	}
-	if err := r.scanHistograms(ctx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
-		byBucket:       true,
-		withPlatform:   true,
-		withGroupID:    needsGroup,
-		withModel:      needsModel,
-		requireGroupID: needsGroup,
-	}, func(histogram channelMonitorV2HistogramRow) {
-		if needsModel && !channelMonitorV2ModelSelected(filter, cfg, histogram.Platform, histogram.Model) {
-			return
-		}
-		if needsGroup && histogram.GroupID <= 0 {
-			return
-		}
-		key := channelMonitorV2MatrixDimensionKey(groupBy, cfg, histogram.Platform, histogram.GroupID, histogram.Model)
+	for key, hTotal := range histTotalByKey {
 		acc := accs[key]
 		if acc == nil {
-			return
+			continue
 		}
-		acc.total.addHistogramSample(histogram.Metric, histogram.UpperBound, histogram.Count)
-		if bucket := acc.buckets[histogram.BucketStart]; bucket != nil {
-			bucket.addHistogramSample(histogram.Metric, histogram.UpperBound, histogram.Count)
+		acc.total.mergeHistograms(hTotal)
+		for bucketStart, hBucket := range histBucketByKey[key] {
+			if bucket := acc.buckets[bucketStart]; bucket != nil {
+				bucket.mergeHistograms(hBucket)
+			}
 		}
-	}); err != nil {
-		return nil, err
 	}
 
 	result := &service.ChannelMonitorV2Matrix{GroupBy: groupBy, Coverage: *coverage, Items: make([]service.ChannelMonitorV2MatrixRow, 0, len(accs))}
 	minutes := channelMonitorV2CoveredMinutes(filter, *coverage)
-	ignoredByDimBucket, ignoredByDim, err := r.loadIgnoredErrorCountsByMatrixKey(ctx, effectiveFilter, cfg, groupBy)
-	if err != nil {
-		return nil, fmt.Errorf("load ignored error counts by matrix key: %w", err)
-	}
 	for key, acc := range accs {
 		// platform_group views only emit rows with a real group_id.
 		if needsGroup && key.groupID <= 0 {
@@ -549,52 +653,68 @@ func (r *channelMonitorV2Repository) GetRouteQualityRows(ctx context.Context, fi
 		`SUM(m.ttft_sum_ms)::bigint,SUM(m.ttft_count)::bigint ` +
 		`FROM ` + channelMonitorV2MetricsTable(effectiveFilter) + ` m ` + where + ` AND m.group_id > 0 ` +
 		`GROUP BY m.platform,m.group_id,m.model`
-	rows, err := r.db.QueryContext(ctx, factQuery, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 
 	accs := map[channelMonitorV2MatrixKey]*metricAccumulator{}
-	for rows.Next() {
-		var f channelMonitorV2Fact
-		if err := rows.Scan(&f.Platform, &f.GroupID, &f.Model, &f.Success, &f.Errors, &f.Input, &f.CacheCreation, &f.CacheRead, &f.CacheFilteredRead, &f.CacheFilteredTotal, &f.TTFTSum, &f.TTFTCount); err != nil {
-			return nil, err
+	loadFacts := func(taskCtx context.Context) error {
+		rows, queryErr := r.db.QueryContext(taskCtx, factQuery, args...)
+		if queryErr != nil {
+			return queryErr
 		}
-		if f.GroupID <= 0 || !channelMonitorV2ModelSelected(filter, cfg, f.Platform, f.Model) {
-			continue
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var f channelMonitorV2Fact
+			if scanErr := rows.Scan(&f.Platform, &f.GroupID, &f.Model, &f.Success, &f.Errors, &f.Input, &f.CacheCreation, &f.CacheRead, &f.CacheFilteredRead, &f.CacheFilteredTotal, &f.TTFTSum, &f.TTFTCount); scanErr != nil {
+				return scanErr
+			}
+			if f.GroupID <= 0 || !channelMonitorV2ModelSelected(filter, cfg, f.Platform, f.Model) {
+				continue
+			}
+			key := channelMonitorV2MatrixDimensionKey(service.ChannelMonitorV2GroupByPlatformGroupModel, cfg, f.Platform, f.GroupID, f.Model)
+			acc := accs[key]
+			if acc == nil {
+				acc = newMetricAccumulator()
+				accs[key] = acc
+			}
+			acc.addFact(f)
 		}
-		key := channelMonitorV2MatrixDimensionKey(service.ChannelMonitorV2GroupByPlatformGroupModel, cfg, f.Platform, f.GroupID, f.Model)
-		acc := accs[key]
-		if acc == nil {
-			acc = newMetricAccumulator()
-			accs[key] = acc
-		}
-		acc.addFact(f)
+		return rows.Err()
 	}
-	if err := rows.Err(); err != nil {
+
+	histByKey := map[channelMonitorV2MatrixKey]*metricAccumulator{}
+	loadHist := func(taskCtx context.Context) error {
+		return r.scanHistograms(taskCtx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
+			withPlatform:   true,
+			withGroupID:    true,
+			withModel:      true,
+			requireGroupID: true,
+			metricFilter:   "ttft",
+		}, func(h channelMonitorV2HistogramRow) {
+			if h.GroupID <= 0 || !channelMonitorV2ModelSelected(filter, cfg, h.Platform, h.Model) {
+				return
+			}
+			key := channelMonitorV2MatrixDimensionKey(service.ChannelMonitorV2GroupByPlatformGroupModel, cfg, h.Platform, h.GroupID, h.Model)
+			acc := histByKey[key]
+			if acc == nil {
+				acc = newMetricAccumulator()
+				histByKey[key] = acc
+			}
+			acc.addHistogramSample(h.Metric, h.UpperBound, h.Count)
+		})
+	}
+
+	if err := loadFacts(ctx); err != nil {
 		return nil, err
 	}
 	if len(accs) == 0 {
 		return []service.ChannelMonitorV2MatrixRow{}, nil
 	}
-
-	if err := r.scanHistograms(ctx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
-		withPlatform:   true,
-		withGroupID:    true,
-		withModel:      true,
-		requireGroupID: true,
-		metricFilter:   "ttft",
-	}, func(h channelMonitorV2HistogramRow) {
-		if h.GroupID <= 0 || !channelMonitorV2ModelSelected(filter, cfg, h.Platform, h.Model) {
-			return
-		}
-		key := channelMonitorV2MatrixDimensionKey(service.ChannelMonitorV2GroupByPlatformGroupModel, cfg, h.Platform, h.GroupID, h.Model)
-		if acc := accs[key]; acc != nil {
-			acc.addHistogramSample(h.Metric, h.UpperBound, h.Count)
-		}
-	}); err != nil {
+	if err := loadHist(ctx); err != nil {
 		return nil, err
+	}
+	for key, hAcc := range histByKey {
+		if acc := accs[key]; acc != nil {
+			acc.mergeHistograms(hAcc)
+		}
 	}
 
 	minutes := channelMonitorV2CoveredMinutes(filter, *coverage)
@@ -813,46 +933,65 @@ func (r *channelMonitorV2Repository) loadChannelMonitorV2GroupInfo(ctx context.C
 }
 
 func (r *channelMonitorV2Repository) GetErrors(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, includeAdmin bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2ErrorRow], error) {
+	return r.getErrorsWithMode(ctx, filter, cfg, includeAdmin, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelMonitorV2Repository) getErrorsWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, includeAdmin, parallel bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2ErrorRow], error) {
 	coverage, err := r.loadCoverage(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
 	filter = channelMonitorV2CommonCoverageFilter(filter, *coverage)
 	where, args, _ := channelMonitorV2WhereWithRollup(filter, cfg, "e")
-	rows, err := r.db.QueryContext(ctx, `SELECT e.platform,e.model,e.error_category,SUM(e.error_requests) FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e `+where+` AND e.taxonomy_version = `+fmt.Sprint(service.ChannelMonitorV2TaxonomyVersion)+` GROUP BY e.platform,e.model,e.error_category`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
+
 	counts := map[string]int64{}
-	var total int64
-	ignoredSet := service.ChannelMonitorV2IgnoredCategorySet(cfg)
-	for rows.Next() {
-		var platform, model, category string
-		var count int64
-		if err := rows.Scan(&platform, &model, &category, &count); err != nil {
-			return nil, err
-		}
-		if !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
-			continue
-		}
-		if category == "" {
-			category = "other"
-		}
-		counts[category] += count
-		total += count
+	var (
+		total   int64
+		details map[string][]service.ChannelMonitorV2ErrorDetail
+	)
+	tasks := []func(context.Context) error{
+		func(taskCtx context.Context) error {
+			rows, queryErr := r.db.QueryContext(taskCtx, `SELECT e.platform,e.model,e.error_category,SUM(e.error_requests) FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e `+where+` AND e.taxonomy_version = `+fmt.Sprint(service.ChannelMonitorV2TaxonomyVersion)+` GROUP BY e.platform,e.model,e.error_category`, args...)
+			if queryErr != nil {
+				return queryErr
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var platform, model, category string
+				var count int64
+				if scanErr := rows.Scan(&platform, &model, &category, &count); scanErr != nil {
+					return scanErr
+				}
+				if !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+					continue
+				}
+				if category == "" {
+					category = "other"
+				}
+				counts[category] += count
+				total += count
+			}
+			return rows.Err()
+		},
 	}
-	items := make([]service.ChannelMonitorV2ErrorRow, 0, len(counts))
 	// Upstream message samples are admin-only: skip the raw ops_error_logs scan
 	// for user-facing callers (privacy + avoids multi-million-row online scans).
-	var details map[string][]service.ChannelMonitorV2ErrorDetail
 	if includeAdmin {
-		loaded, detailErr := r.loadErrorDetails(ctx, filter, cfg)
-		if detailErr != nil {
-			return nil, detailErr
-		}
-		details = loaded
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			loaded, detailErr := r.loadErrorDetails(taskCtx, filter, cfg)
+			if detailErr != nil {
+				return detailErr
+			}
+			details = loaded
+			return nil
+		})
 	}
+	if err := runWave6Tasks(ctx, parallel, tasks...); err != nil {
+		return nil, err
+	}
+
+	items := make([]service.ChannelMonitorV2ErrorRow, 0, len(counts))
+	ignoredSet := service.ChannelMonitorV2IgnoredCategorySet(cfg)
 	for category, count := range counts {
 		rate := 0.0
 		if total > 0 {
@@ -872,7 +1011,7 @@ func (r *channelMonitorV2Repository) GetErrors(ctx context.Context, filter servi
 		}
 		return items[i].Count > items[j].Count
 	})
-	return &service.ChannelMonitorV2List[service.ChannelMonitorV2ErrorRow]{Coverage: *coverage, Items: items}, rows.Err()
+	return &service.ChannelMonitorV2List[service.ChannelMonitorV2ErrorRow]{Coverage: *coverage, Items: items}, nil
 }
 
 func (r *channelMonitorV2Repository) loadErrorDetails(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) (map[string][]service.ChannelMonitorV2ErrorDetail, error) {
@@ -987,6 +1126,10 @@ func sanitizeChannelMonitorV2ErrorDetail(message string) string {
 }
 
 func (r *channelMonitorV2Repository) GetUsers(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, viewerID int64, admin bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2UserRow], error) {
+	return r.getUsersWithMode(ctx, filter, cfg, viewerID, admin, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelMonitorV2Repository) getUsersWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, viewerID int64, admin, parallel bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2UserRow], error) {
 	coverage, err := r.loadCoverage(ctx, filter)
 	if err != nil {
 		return nil, err
@@ -1059,30 +1202,50 @@ func (r *channelMonitorV2Repository) GetUsers(ctx context.Context, filter servic
 		targetUserIDs = append(targetUserIDs, viewerID)
 	}
 
+	histByUID := map[int64]*metricAccumulator{}
+	var ignoredTotal int64
+	tasks := make([]func(context.Context) error, 0, 2)
 	if len(targetUserIDs) > 0 {
 		needPlatformModel := len(filter.Models) > 0
-		if err := r.scanHistograms(ctx, filter, cfg, channelMonitorV2HistogramQuery{
-			withPlatform: needPlatformModel,
-			withModel:    needPlatformModel,
-			withUserID:   true,
-			userIDs:      targetUserIDs,
-		}, func(histogram channelMonitorV2HistogramRow) {
-			if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, histogram.Platform, histogram.Model) {
-				return
-			}
-			if acc := accs[histogram.UserID]; acc != nil {
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			return r.scanHistograms(taskCtx, filter, cfg, channelMonitorV2HistogramQuery{
+				withPlatform: needPlatformModel,
+				withModel:    needPlatformModel,
+				withUserID:   true,
+				userIDs:      targetUserIDs,
+			}, func(histogram channelMonitorV2HistogramRow) {
+				if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, histogram.Platform, histogram.Model) {
+					return
+				}
+				acc := histByUID[histogram.UserID]
+				if acc == nil {
+					acc = newMetricAccumulator()
+					histByUID[histogram.UserID] = acc
+				}
 				acc.addHistogramSample(histogram.Metric, histogram.UpperBound, histogram.Count)
-			}
-		}); err != nil {
-			return nil, err
-		}
+			})
+		})
 	}
 	// Error category facts are not per-user. Approximate ignored-error impact by
 	// applying the window-level ignored/error ratio to each user's error count so
 	// user-rank rates stay consistent with overview scoring.
-	_, ignoredTotal, err := r.loadIgnoredErrorCounts(ctx, effectiveFilter, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("load ignored error counts for users: %w", err)
+	if windowErrors > 0 && len(cfg.IgnoredErrorCategories) > 0 {
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			var taskErr error
+			_, ignoredTotal, taskErr = r.loadIgnoredErrorCounts(taskCtx, effectiveFilter, cfg)
+			if taskErr != nil {
+				return fmt.Errorf("load ignored error counts for users: %w", taskErr)
+			}
+			return nil
+		})
+	}
+	if err := runWave6Tasks(ctx, parallel, tasks...); err != nil {
+		return nil, err
+	}
+	for uid, hAcc := range histByUID {
+		if acc := accs[uid]; acc != nil {
+			acc.mergeHistograms(hAcc)
+		}
 	}
 	ignoreRatio := 0.0
 	if windowErrors > 0 && ignoredTotal > 0 {
@@ -1629,6 +1792,16 @@ func (a *metricAccumulator) addHistogramSample(metric string, upperBound, count 
 		a.hist[metric] = map[int64]int64{}
 	}
 	a.hist[metric][upperBound] += count
+}
+func (a *metricAccumulator) mergeHistograms(other *metricAccumulator) {
+	if a == nil || other == nil {
+		return
+	}
+	for metric, bounds := range other.hist {
+		for bound, count := range bounds {
+			a.addHistogramSample(metric, bound, count)
+		}
+	}
 }
 func (a *metricAccumulator) metric(minutes float64, admin bool) service.ChannelMonitorV2Metric {
 	requests := a.success + a.errors
