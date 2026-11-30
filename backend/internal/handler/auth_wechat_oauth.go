@@ -264,7 +264,7 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 
 	normalizedIntent := normalizeWeChatOAuthIntent(intent)
 	if normalizedIntent == wechatOAuthIntentBind {
-		if err := h.createWeChatBindPendingSession(c, cfg, providerKey, providerSubject, openid, redirectTo, browserSessionKey, upstreamClaims); err != nil {
+		if err := h.createWeChatBindPendingSession(c, oauthCtx, cfg, providerKey, providerSubject, openid, redirectTo, browserSessionKey, upstreamClaims); err != nil {
 			switch infraerrors.Code(err) {
 			case http.StatusConflict:
 				redirectOAuthError(c, frontendCallback, "ownership_conflict", infraerrors.Reason(err), infraerrors.Message(err))
@@ -696,12 +696,11 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 			}
 		}
 	}
-	createdNewUser := existingEmailUser == nil
 	loginEmail := email
 	if existingEmailUser != nil {
 		loginEmail = existingEmailUser.Email
 	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
+	tokenPair, user, createdNewUser, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated(
 		regCtx,
 		loginEmail,
 		username,
@@ -890,6 +889,7 @@ func (h *AuthHandler) createWeChatChoicePendingSession(
 
 func (h *AuthHandler) createWeChatBindPendingSession(
 	c *gin.Context,
+	oauthCtx context.Context,
 	cfg wechatOAuthConfig,
 	providerKey string,
 	providerSubject string,
@@ -901,11 +901,14 @@ func (h *AuthHandler) createWeChatBindPendingSession(
 	if strings.TrimSpace(providerKey) == "" {
 		providerKey = wechatOAuthProviderKey
 	}
+	if oauthCtx == nil {
+		oauthCtx = c.Request.Context()
+	}
 	currentUser, bindMeta, err := h.readOAuthBindTargetUser(c, wechatOAuthBindUserCookieName)
 	if err != nil {
 		return err
 	}
-	if err := h.ensureWeChatBindOwnership(c.Request.Context(), currentUser.ID, providerKey, providerSubject, cfg, channelSubject); err != nil {
+	if err := h.ensureWeChatBindOwnership(oauthCtx, currentUser.ID, providerKey, providerSubject, cfg, channelSubject); err != nil {
 		return err
 	}
 	targetUserID := currentUser.ID
@@ -985,6 +988,35 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 		}
 	}
 
+	subsiteID, isScopedSubsite := parseWeChatSubsiteProviderKey(providerKey)
+	checkLegacySameTenant := isScopedSubsite && h.isSubsiteOAuthInheritPlatform(ctx, subsiteID, service.SubsiteOAuthProviderWeChat)
+	legacyKeys := []string{wechatOAuthProviderKey, wechatOAuthLegacyProviderKey}
+	if checkLegacySameTenant {
+		legacyIdentities, err := client.AuthIdentity.Query().
+			Where(
+				authidentity.ProviderTypeEQ("wechat"),
+				authidentity.ProviderKeyIn(legacyKeys...),
+				service.AuthIdentitySubjectLookupPredicate("wechat", providerSubject),
+			).
+			WithUser().
+			All(ctx)
+		if err != nil {
+			return infraerrors.InternalServer("WECHAT_BIND_LOOKUP_FAILED", "failed to inspect legacy wechat identity ownership").WithCause(err)
+		}
+		for _, identity := range legacyIdentities {
+			if identity == nil || identity.UserID == userID || !isSubsiteTenantWeChatUser(subsiteID, identity.Edges.User) {
+				continue
+			}
+			activeOwner, lookupErr := findActiveUserByID(ctx, client, identity.UserID)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if activeOwner != nil {
+				return infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "auth identity already belongs to another user")
+			}
+		}
+	}
+
 	channelSubject = strings.TrimSpace(channelSubject)
 	channelAppID := strings.TrimSpace(cfg.appID)
 	if channelSubject == "" || channelAppID == "" {
@@ -1006,6 +1038,37 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 	}
 	for _, channel := range channels {
 		if channel != nil && channel.Edges.Identity != nil && channel.Edges.Identity.UserID != userID {
+			activeOwner, lookupErr := findActiveUserByID(ctx, client, channel.Edges.Identity.UserID)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if activeOwner != nil {
+				return infraerrors.Conflict("AUTH_IDENTITY_CHANNEL_OWNERSHIP_CONFLICT", "auth identity channel already belongs to another user")
+			}
+		}
+	}
+
+	if checkLegacySameTenant {
+		legacyChannels, err := client.AuthIdentityChannel.Query().
+			Where(
+				authidentitychannel.ProviderTypeEQ("wechat"),
+				authidentitychannel.ProviderKeyIn(legacyKeys...),
+				authidentitychannel.ChannelEQ(strings.TrimSpace(cfg.mode)),
+				authidentitychannel.ChannelAppIDEQ(channelAppID),
+				service.AuthChannelSubjectLookupPredicate("wechat", channelSubject),
+			).
+			WithIdentity(func(q *dbent.AuthIdentityQuery) {
+				q.WithUser()
+			}).
+			All(ctx)
+		if err != nil {
+			return infraerrors.InternalServer("WECHAT_BIND_CHANNEL_LOOKUP_FAILED", "failed to inspect legacy wechat identity channel ownership").WithCause(err)
+		}
+		for _, channel := range legacyChannels {
+			if channel == nil || channel.Edges.Identity == nil || channel.Edges.Identity.UserID == userID ||
+				!isSubsiteTenantWeChatUser(subsiteID, channel.Edges.Identity.Edges.User) {
+				continue
+			}
 			activeOwner, lookupErr := findActiveUserByID(ctx, client, channel.Edges.Identity.UserID)
 			if lookupErr != nil {
 				return lookupErr
@@ -1320,6 +1383,19 @@ func wechatCompatibleProviderKeys(providerKey string) []string {
 		keys = append(keys, wechatOAuthLegacyProviderKey)
 	}
 	return keys
+}
+
+func parseWeChatSubsiteProviderKey(providerKey string) (int64, bool) {
+	trimmed := strings.TrimSpace(providerKey)
+	const prefix = "wechat:subsite:"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(trimmed, prefix)), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
 }
 
 func singleWeChatIdentityUser(records []*dbent.AuthIdentity) (*dbent.User, error) {

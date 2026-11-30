@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1860,7 +1861,7 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 			SetSessionToken("wechat-retry-handoff-sess").
 			SetIntent(oauthIntentLogin).
 			SetProviderType("wechat").
-			SetProviderKey("wechat-main").
+			SetProviderKey("wechat:subsite:42").
 			SetProviderSubject("wx-retry-handoff-subj").
 			SetResolvedEmail(wechatSyntheticEmailForContext(sub42Ctx, "wx-retry-handoff-subj")).
 			SetBrowserSessionKey("wechat-retry-handoff-browser").
@@ -1924,6 +1925,110 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		userCountAfterRetry, err := client.User.Query().Count(ctx)
 		require.NoError(t, err)
 		require.Equal(t, 1, userCountAfterRetry)
+
+		createdUser, err := client.User.Query().Only(ctx)
+		require.NoError(t, err)
+		identity, err := client.AuthIdentity.Query().
+			Where(authidentity.UserIDEQ(createdUser.ID)).
+			Only(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "wechat:subsite:42", identity.ProviderKey)
+	})
+
+	t.Run("concurrent_create_race_loser_does_not_rollback_winner_user", func(t *testing.T) {
+		tokenCache := &recordingWeChatRefreshTokenCacheStub{}
+		handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+			refreshTokenCache: tokenCache,
+		})
+		defer client.Close()
+		ctx := context.Background()
+		_, _, sub42Tenant := setupSubsite42(t, handler)
+		sub42Ctx := service.WithSubsiteTenant(ctx, sub42Tenant)
+
+		scopedEmail := wechatSyntheticEmailForContext(sub42Ctx, "wx-race-subj")
+		sess, err := client.PendingAuthSession.Create().
+			SetSessionToken("wechat-race-loser-sess").
+			SetIntent(oauthIntentLogin).
+			SetProviderType("wechat").
+			SetProviderKey("wechat:subsite:42").
+			SetProviderSubject("wx-race-subj").
+			SetResolvedEmail(scopedEmail).
+			SetBrowserSessionKey("wechat-race-browser").
+			SetUpstreamIdentityClaims(map[string]any{
+				"username": "wx_race_loser",
+				"subject":  "wx-race-subj",
+			}).
+			SetLocalFlowState(map[string]any{
+				oauthSubsiteIDStateKey:     "42",
+				oauthSubsiteDomainStateKey: "sub42-retry.example.test",
+			}).
+			SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
+			Save(ctx)
+		require.NoError(t, err)
+
+		// Simulate a concurrent winner creating the user right as the loser attempts User.Create,
+		// so LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated recovers the winner user
+		// with createdByThisCall == false.
+		var winnerCreated atomic.Bool
+		var winnerID atomic.Int64
+		client.User.Use(func(next dbent.Mutator) dbent.Mutator {
+			return dbent.MutateFunc(func(mCtx context.Context, m dbent.Mutation) (dbent.Value, error) {
+				if m.Op().Is(dbent.OpCreate) && winnerCreated.CompareAndSwap(false, true) {
+					winner, wErr := client.User.Create().
+						SetEmail(scopedEmail).
+						SetUsername("wx_race_winner").
+						SetPasswordHash("winner-hash").
+						SetRole(service.RoleUser).
+						SetStatus(service.StatusActive).
+						SetSubsiteID(42).
+						Save(ctx)
+					if wErr != nil {
+						return nil, wErr
+					}
+					winnerID.Store(winner.ID)
+					return nil, service.ErrEmailExists
+				}
+				return next.Mutate(mCtx, m)
+			})
+		})
+
+		// Force binding failure after LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated returns.
+		var failBind atomic.Bool
+		failBind.Store(true)
+		client.AuthIdentity.Use(func(next dbent.Mutator) dbent.Mutator {
+			return dbent.MutateFunc(func(mCtx context.Context, m dbent.Mutation) (dbent.Value, error) {
+				if m.Op().Is(dbent.OpCreate) && failBind.Swap(false) {
+					return nil, errors.New("transient db error during loser identity bind")
+				}
+				return next.Mutate(mCtx, m)
+			})
+		})
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/wechat/complete-registration",
+			bytes.NewBufferString(`{"invitation_code":"invite-1"}`))
+		req.Host = "sub42-retry.example.test"
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: oauthPendingSessionCookieName, Value: encodeCookieValue(sess.SessionToken)})
+		req.AddCookie(&http.Cookie{Name: oauthPendingBrowserCookieName, Value: encodeCookieValue("wechat-race-browser")})
+		c.Request = req.WithContext(sub42Ctx)
+		handler.CompleteWeChatOAuthRegistration(c)
+
+		require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+		require.NotContains(t, w.Body.String(), `"access_token"`)
+		require.True(t, winnerCreated.Load(), "concurrent winner create simulation must have triggered")
+		require.False(t, failBind.Load(), "binding failure hook must have fired")
+
+		// Losing request's refresh token must be revoked, while the winner's user MUST NOT be deleted.
+		require.NotEmpty(t, tokenCache.storedHashes)
+		require.Equal(t, tokenCache.storedHashes, tokenCache.deletedHashes)
+
+		remainingUsers, err := client.User.Query().All(ctx)
+		require.NoError(t, err)
+		require.Len(t, remainingUsers, 1, "losing request must not roll back competing winner's user")
+		require.Equal(t, winnerID.Load(), remainingUsers[0].ID)
+		require.Equal(t, "wx_race_winner", remainingUsers[0].Username)
 	})
 
 	t.Run("reuses_orphaned_same_tenant_unbound_synthetic_user", func(t *testing.T) {
@@ -2186,5 +2291,302 @@ func TestCompleteWeChatOAuthRegistration_PreservesConflictForCrossTenantOrBoundO
 		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), "AUTH_IDENTITY_OWNERSHIP_CONFLICT")
 		require.NotContains(t, w.Body.String(), `"access_token"`)
+	})
+}
+
+type recordingWeChatRefreshTokenCacheStub struct {
+	wechatOAuthRefreshTokenCacheStub
+	mu            sync.Mutex
+	storedHashes  []string
+	deletedHashes []string
+}
+
+func (s *recordingWeChatRefreshTokenCacheStub) StoreRefreshToken(_ context.Context, tokenHash string, _ *service.RefreshTokenData, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storedHashes = append(s.storedHashes, tokenHash)
+	return nil
+}
+
+func (s *recordingWeChatRefreshTokenCacheStub) DeleteRefreshToken(_ context.Context, tokenHash string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deletedHashes = append(s.deletedHashes, tokenHash)
+	return nil
+}
+
+func TestWeChatOAuthCallbackBind_SameTenantLegacyOwnershipIsolation(t *testing.T) {
+	originalAccessTokenURL := wechatOAuthAccessTokenURL
+	originalUserInfoURL := wechatOAuthUserInfoURL
+	t.Cleanup(func() {
+		wechatOAuthAccessTokenURL = originalAccessTokenURL
+		wechatOAuthUserInfoURL = originalUserInfoURL
+	})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/sns/oauth2/access_token"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"wechat-access","openid":"openid-123","unionid":"union-456","scope":"snsapi_login"}`))
+		case strings.Contains(r.URL.Path, "/sns/userinfo"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"openid":"openid-123","unionid":"union-456","nickname":"Legacy Nick","headimgurl":"https://cdn.example/legacy.png"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	wechatOAuthAccessTokenURL = upstream.URL + "/sns/oauth2/access_token"
+	wechatOAuthUserInfoURL = upstream.URL + "/sns/userinfo"
+
+	setupSub42Handler := func(t *testing.T) (*AuthHandler, *dbent.Client, *service.SubsiteTenant) {
+		t.Helper()
+		handler, client := newWeChatOAuthTestHandler(t, false)
+		sub42Tenant := &service.SubsiteTenant{
+			ID: 42, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub42-bind.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+		}
+		subRepo := &handlerSecuritySubsiteRepo{
+			stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+				subsites: map[int64]*service.Subsite{
+					42: {ID: 42, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub42"},
+					43: {ID: 43, OwnerUserID: 11, Status: service.SubsiteStatusActive, SiteName: "Sub43"},
+				},
+				domains: map[string]*service.SubsiteDomain{
+					"sub42-bind.example.test": {ID: 1, SubsiteID: 42, Domain: "sub42-bind.example.test", Status: service.SubsiteDomainStatusActive, IsPrimary: true},
+					"sub43-bind.example.test": {ID: 2, SubsiteID: 43, Domain: "sub43-bind.example.test", Status: service.SubsiteDomainStatusActive, IsPrimary: true},
+				},
+			},
+		}
+		subSvc := service.NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+		handler.authService.SetSubsiteService(subSvc)
+		handler.SetSubsiteServices(subSvc, nil)
+		return handler, client, sub42Tenant
+	}
+
+	runSub42BindCallback := func(t *testing.T, handler *AuthHandler, sub42Tenant *service.SubsiteTenant, actorUserID int64) *httptest.ResponseRecorder {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/callback?code=wechat-code&state=state-123", nil)
+		req.Host = "main.example.test"
+		stateVal := buildBoundOAuthStateCookieValue("wechat", "state-123", sub42Tenant, handler.oauthBindCookieSecret())
+		req.AddCookie(encodedCookie(wechatOAuthStateCookieName, stateVal))
+		req.AddCookie(encodedCookie(wechatOAuthRedirectCookieName, "/dashboard"))
+		req.AddCookie(encodedCookie(wechatOAuthIntentCookieName, wechatOAuthIntentBind))
+		req.AddCookie(encodedCookie(wechatOAuthModeCookieName, "open"))
+		req.AddCookie(encodedCookie(wechatOAuthBindUserCookieName, buildEncodedOAuthBindUserCookie(t, actorUserID, handler.oauthBindCookieSecret())))
+		req.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-123"))
+		c.Request = req
+		handler.WeChatOAuthCallback(c)
+		return recorder
+	}
+
+	t.Run("same_tenant_legacy_identity_owner_blocks_other_user", func(t *testing.T) {
+		handler, client, sub42Tenant := setupSub42Handler(t)
+		defer client.Close()
+		ctx := context.Background()
+
+		owner, err := client.User.Create().
+			SetEmail("sub42-owner@example.com").
+			SetUsername("sub42_owner").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			SetSubsiteID(42).
+			Save(ctx)
+		require.NoError(t, err)
+
+		other, err := client.User.Create().
+			SetEmail("sub42-other@example.com").
+			SetUsername("sub42_other").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			SetSubsiteID(42).
+			Save(ctx)
+		require.NoError(t, err)
+
+		_, err = client.AuthIdentity.Create().
+			SetUserID(owner.ID).
+			SetProviderType("wechat").
+			SetProviderKey(wechatOAuthProviderKey).
+			SetProviderSubject("union-456").
+			Save(ctx)
+		require.NoError(t, err)
+
+		rec := runSub42BindCallback(t, handler, sub42Tenant, other.ID)
+		require.Equal(t, http.StatusFound, rec.Code)
+		require.Nil(t, findCookie(rec.Result().Cookies(), oauthPendingSessionCookieName))
+		assertOAuthRedirectError(t, rec.Header().Get("Location"), "ownership_conflict", "AUTH_IDENTITY_OWNERSHIP_CONFLICT")
+	})
+
+	t.Run("same_tenant_legacy_channel_owner_blocks_other_user", func(t *testing.T) {
+		handler, client, sub42Tenant := setupSub42Handler(t)
+		defer client.Close()
+		ctx := context.Background()
+
+		owner, err := client.User.Create().
+			SetEmail("sub42-ch-owner@example.com").
+			SetUsername("sub42_ch_owner").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			SetSubsiteID(42).
+			Save(ctx)
+		require.NoError(t, err)
+
+		other, err := client.User.Create().
+			SetEmail("sub42-ch-other@example.com").
+			SetUsername("sub42_ch_other").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			SetSubsiteID(42).
+			Save(ctx)
+		require.NoError(t, err)
+
+		ownerID, err := client.AuthIdentity.Create().
+			SetUserID(owner.ID).
+			SetProviderType("wechat").
+			SetProviderKey(wechatOAuthProviderKey).
+			SetProviderSubject("union-different").
+			Save(ctx)
+		require.NoError(t, err)
+
+		_, err = client.AuthIdentityChannel.Create().
+			SetIdentityID(ownerID.ID).
+			SetProviderType("wechat").
+			SetProviderKey(wechatOAuthProviderKey).
+			SetChannel("open").
+			SetChannelAppID("wx-open-app").
+			SetChannelSubject("openid-123").
+			Save(ctx)
+		require.NoError(t, err)
+
+		rec := runSub42BindCallback(t, handler, sub42Tenant, other.ID)
+		require.Equal(t, http.StatusFound, rec.Code)
+		require.Nil(t, findCookie(rec.Result().Cookies(), oauthPendingSessionCookieName))
+		assertOAuthRedirectError(t, rec.Header().Get("Location"), "ownership_conflict", "AUTH_IDENTITY_CHANNEL_OWNERSHIP_CONFLICT")
+	})
+
+	t.Run("cross_tenant_legacy_owner_does_not_block_subsite_bind", func(t *testing.T) {
+		handler, client, sub42Tenant := setupSub42Handler(t)
+		defer client.Close()
+		ctx := context.Background()
+
+		mainOwner, err := client.User.Create().
+			SetEmail("main-owner@example.com").
+			SetUsername("main_owner").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			Save(ctx)
+		require.NoError(t, err)
+
+		sub43Owner, err := client.User.Create().
+			SetEmail("sub43-owner@example.com").
+			SetUsername("sub43_owner").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			SetSubsiteID(43).
+			Save(ctx)
+		require.NoError(t, err)
+
+		sub42Actor, err := client.User.Create().
+			SetEmail("sub42-actor@example.com").
+			SetUsername("sub42_actor").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			SetSubsiteID(42).
+			Save(ctx)
+		require.NoError(t, err)
+
+		for _, entry := range []struct {
+			user        *dbent.User
+			providerKey string
+		}{
+			{mainOwner, wechatOAuthProviderKey},
+			{sub43Owner, wechatOAuthLegacyProviderKey},
+		} {
+			idRow, err := client.AuthIdentity.Create().
+				SetUserID(entry.user.ID).
+				SetProviderType("wechat").
+				SetProviderKey(entry.providerKey).
+				SetProviderSubject("union-456").
+				Save(ctx)
+			require.NoError(t, err)
+			_, err = client.AuthIdentityChannel.Create().
+				SetIdentityID(idRow.ID).
+				SetProviderType("wechat").
+				SetProviderKey(entry.providerKey).
+				SetChannel("open").
+				SetChannelAppID("wx-open-app").
+				SetChannelSubject("openid-123").
+				Save(ctx)
+			require.NoError(t, err)
+		}
+
+		rec := runSub42BindCallback(t, handler, sub42Tenant, sub42Actor.ID)
+		require.Equal(t, http.StatusFound, rec.Code)
+		require.Equal(t, "/auth/wechat/callback", rec.Header().Get("Location"))
+		sessCookie := findCookie(rec.Result().Cookies(), oauthPendingSessionCookieName)
+		require.NotNil(t, sessCookie)
+
+		sess, err := client.PendingAuthSession.Query().
+			Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessCookie.Value))).
+			Only(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "wechat:subsite:42", sess.ProviderKey)
+		require.NotNil(t, sess.TargetUserID)
+		require.Equal(t, sub42Actor.ID, *sess.TargetUserID)
+	})
+
+	t.Run("same_tenant_legacy_owner_can_rebind_own_identity", func(t *testing.T) {
+		handler, client, sub42Tenant := setupSub42Handler(t)
+		defer client.Close()
+		ctx := context.Background()
+
+		owner, err := client.User.Create().
+			SetEmail("sub42-self@example.com").
+			SetUsername("sub42_self").
+			SetPasswordHash("hash").
+			SetRole(service.RoleUser).
+			SetStatus(service.StatusActive).
+			SetSubsiteID(42).
+			Save(ctx)
+		require.NoError(t, err)
+
+		idRow, err := client.AuthIdentity.Create().
+			SetUserID(owner.ID).
+			SetProviderType("wechat").
+			SetProviderKey(wechatOAuthProviderKey).
+			SetProviderSubject("union-456").
+			Save(ctx)
+		require.NoError(t, err)
+		_, err = client.AuthIdentityChannel.Create().
+			SetIdentityID(idRow.ID).
+			SetProviderType("wechat").
+			SetProviderKey(wechatOAuthProviderKey).
+			SetChannel("open").
+			SetChannelAppID("wx-open-app").
+			SetChannelSubject("openid-123").
+			Save(ctx)
+		require.NoError(t, err)
+
+		rec := runSub42BindCallback(t, handler, sub42Tenant, owner.ID)
+		require.Equal(t, http.StatusFound, rec.Code)
+		require.Equal(t, "/auth/wechat/callback", rec.Header().Get("Location"))
+		sessCookie := findCookie(rec.Result().Cookies(), oauthPendingSessionCookieName)
+		require.NotNil(t, sessCookie)
+
+		sess, err := client.PendingAuthSession.Query().
+			Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessCookie.Value))).
+			Only(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "wechat:subsite:42", sess.ProviderKey)
+		require.NotNil(t, sess.TargetUserID)
+		require.Equal(t, owner.ID, *sess.TargetUserID)
 	})
 }
