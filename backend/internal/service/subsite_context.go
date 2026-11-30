@@ -102,18 +102,41 @@ var (
 	ErrSubsiteApplyTermsChanged          = infraerrors.Conflict("SUBSITE_APPLY_TERMS_CHANGED", "subsite application fee terms changed; please review updated terms and submit again")
 	ErrAdminSubsiteLoginForbidden        = infraerrors.Forbidden("ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
 	ErrSubsiteOwnerInSubsiteTeam         = infraerrors.Conflict("SUBSITE_OWNER_IN_SUBSITE_TEAM", "user owns a subsite-scoped team and must dissolve or transfer it first")
+	ErrSubsiteMainAccountLoginForbidden  = infraerrors.Forbidden("SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN", "该账号归属主站，请在主站登录或在此分站注册新账号")
+	ErrSubsiteCrossTenantLoginForbidden  = infraerrors.Forbidden("SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN", "该账号归属其他分站，请在对应站点登录或在此分站注册新账号")
 )
 
-// EnsureSubsiteAllowsUser forbids platform administrators (user.IsAdmin()) from
-// authenticating or minting sessions on an active subsite tenant context.
+// IsSubsiteLoginForbiddenError reports whether err is a subsite-domain login
+// tenant-isolation rejection (admin, main-site account, or cross-subsite account).
+func IsSubsiteLoginForbiddenError(err error) bool {
+	return errors.Is(err, ErrAdminSubsiteLoginForbidden) ||
+		errors.Is(err, ErrSubsiteMainAccountLoginForbidden) ||
+		errors.Is(err, ErrSubsiteCrossTenantLoginForbidden)
+}
+
+// EnsureSubsiteAllowsUser enforces strict tenant login isolation on active subsite domains:
+//   - Platform administrators (user.IsAdmin()) are forbidden (ADMIN_SUBSITE_LOGIN_FORBIDDEN).
+//   - Main-site accounts (user.SubsiteID == nil or <= 0) are forbidden (SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN).
+//   - Accounts belonging to a different subsite (*user.SubsiteID != tenant.ID) are forbidden
+//     (SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN).
+//
+// Requests without an active SubsiteTenant context (main site) remain allowed.
 func EnsureSubsiteAllowsUser(ctx context.Context, user *User) error {
 	if user == nil {
 		return infraerrors.Unauthorized("INVALID_USER", "user not found")
 	}
+	tenant, ok := SubsiteTenantFromContext(ctx)
+	if !ok || tenant == nil || !tenant.IsActive() {
+		return nil
+	}
 	if user.IsAdmin() {
-		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-			return ErrAdminSubsiteLoginForbidden
-		}
+		return ErrAdminSubsiteLoginForbidden
+	}
+	if user.SubsiteID == nil || *user.SubsiteID <= 0 {
+		return ErrSubsiteMainAccountLoginForbidden
+	}
+	if *user.SubsiteID != tenant.ID {
+		return ErrSubsiteCrossTenantLoginForbidden
 	}
 	return nil
 }

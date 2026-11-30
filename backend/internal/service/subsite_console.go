@@ -598,6 +598,10 @@ type subsiteBatchGroupRepository interface {
 	BatchUpdateGroupSubsiteDistribution(ctx context.Context, items []SubsiteDistributableGroupBatchUpdateItem) error
 }
 
+type subsiteGroupDisplayNameRepository interface {
+	UpsertGroupDisplayName(ctx context.Context, subsiteID, groupID int64, displayName string, defaultRateMultiplier float64) (*SubsiteGroupConfig, error)
+}
+
 type subsiteDistributionRevokeRepository interface {
 	UpdateGroupSubsiteDistributionWithRevoke(ctx context.Context, groupID int64, distributable bool, minRateMultiplier *float64) ([]int64, error)
 	BatchUpdateGroupSubsiteDistributionWithRevoke(ctx context.Context, items []SubsiteDistributableGroupBatchUpdateItem) ([]int64, error)
@@ -664,6 +668,91 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		FloorRateMultiplier: floor,
 		MaxRateMultiplier:   maxRate,
 		RateMultiplier:      cfg.RateMultiplier,
+		Enabled:             cfg.Enabled,
+		DisplayName:         displayName,
+		Description:         cfg.Description,
+		SortOrder:           cfg.SortOrder,
+		UpdatedAt:           &updatedAt,
+	}, nil
+}
+
+// UpdateOwnerGroupDisplayName updates only the subsite custom display_name for groupID
+// without overwriting rate_multiplier, enabled, description, or sort_order.
+func (s *SubsiteConsoleService) UpdateOwnerGroupDisplayName(ctx context.Context, subsite *Subsite, groupID int64, rawDisplayName string) (*SubsiteOwnerGroupView, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	var target *SubsiteDistributableGroup
+	for i := range distGroups {
+		if distGroups[i].ID == groupID {
+			target = &distGroups[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, ErrSubsiteGroupNotDistributable
+	}
+
+	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
+	maxMarkup := subsite.MaxMarkupRatio
+	if maxMarkup < 1.0 {
+		maxMarkup = 1.0
+	}
+	maxRate := floor * maxMarkup
+	sanitizedName := SanitizeSubsitePlainText(rawDisplayName, 120)
+
+	var cfg *SubsiteGroupConfig
+	if nameRepo, ok := repo.(subsiteGroupDisplayNameRepository); ok {
+		cfg, err = nameRepo.UpsertGroupDisplayName(ctx, subsite.ID, groupID, sanitizedName, floor)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		existing, getErr := repo.GetGroupConfig(ctx, subsite.ID, groupID)
+		if getErr != nil && !errors.Is(getErr, ErrSubsiteNotFound) {
+			return nil, getErr
+		}
+		if existing != nil {
+			copied := *existing
+			copied.DisplayName = sanitizedName
+			cfg = &copied
+		} else {
+			cfg = &SubsiteGroupConfig{
+				SubsiteID:      subsite.ID,
+				GroupID:        groupID,
+				Enabled:        false,
+				DisplayName:    sanitizedName,
+				Description:    "",
+				RateMultiplier: floor,
+				SortOrder:      0,
+			}
+		}
+		if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
+			return nil, err
+		}
+	}
+	s.subsiteService.InvalidateCaches(ctx)
+
+	displayName := cfg.DisplayName
+	if displayName == "" {
+		displayName = target.Name
+	}
+	updatedAt := cfg.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	return &SubsiteOwnerGroupView{
+		GroupID:             target.ID,
+		GroupName:           target.Name,
+		Platform:            target.Platform,
+		FloorRateMultiplier: floor,
+		MaxRateMultiplier:   maxRate,
+		RateMultiplier:      ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, maxMarkup),
 		Enabled:             cfg.Enabled,
 		DisplayName:         displayName,
 		Description:         cfg.Description,

@@ -295,6 +295,8 @@ export default {
       EMAIL_FORMAT_INVALID: '邮箱格式不正确，请检查长度或特殊字符。',
       EMAIL_BLOCKED: '该邮箱不允许注册，请更换其他邮箱。',
       ADMIN_SUBSITE_LOGIN_FORBIDDEN: '平台管理员账号禁止在分站域名登录，请前往主站登录。',
+      SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN: '该账号归属主站，请在主站登录或在此分站注册新账号。',
+      SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN: '该账号归属其他分站，请在对应站点登录或在此分站注册新账号。',
       OAUTH_BROKER_REQUIRED: '该第三方登录需通过主站授权代理发起，请返回登录页重试。',
       OAUTH_DISABLED: '当前站点未启用该第三方登录方式。',
       OAUTH_CUSTOM_DIRECT_REQUIRED: '该分站已启用独立 OAuth 配置，请在分站自有域名直接发起登录。',

@@ -668,6 +668,7 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 		Email:               entUser.Email,
 		Role:                service.RoleUser,
 		Status:              service.StatusActive,
+		SubsiteID:           entUser.SubsiteID,
 		TotpEnabled:         true,
 		TotpSecretEncrypted: &secret,
 	}, "github", "/auth/callback", "/dashboard")
@@ -1045,6 +1046,176 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	require.Equal(t, http.StatusFound, wCB.Code)
 	frag := parseOAuthRedirectFragment(t, wCB.Header().Get("Location"))
 	require.Equal(t, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", frag.Get("error"))
+}
+
+func TestSubsiteOAuth_MainAndCrossSubsiteAccountsForbiddenAcrossAllPaths(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	totpKey, err := totp.Generate(totp.GenerateOpts{Issuer: "Sub2API", AccountName: "main-old@example.test"})
+	require.NoError(t, err)
+	totpSecret := totpKey.Secret()
+
+	sub1ID := int64(1)
+	sub2ID := int64(2)
+	mainUser := &service.User{
+		ID:                  501,
+		Email:               "main-old@example.test",
+		Username:            "main_old",
+		Role:                service.RoleUser,
+		Status:              service.StatusActive,
+		TotpEnabled:         true,
+		TotpSecretEncrypted: &totpSecret,
+	}
+	require.NoError(t, mainUser.SetPassword("UserPass123!"))
+	otherSubUser := &service.User{
+		ID:                  502,
+		Email:               "sub2-member@example.test",
+		Username:            "sub2_member",
+		Role:                service.RoleUser,
+		Status:              service.StatusActive,
+		SubsiteID:           &sub2ID,
+		TotpEnabled:         true,
+		TotpSecretEncrypted: &totpSecret,
+	}
+	require.NoError(t, otherSubUser.SetPassword("UserPass123!"))
+	sub1User := &service.User{
+		ID:        503,
+		Email:     "sub1-member@example.test",
+		Username:  "sub1_member",
+		Role:      service.RoleUser,
+		Status:    service.StatusActive,
+		SubsiteID: &sub1ID,
+	}
+	require.NoError(t, sub1User.SetPassword("UserPass123!"))
+
+	userRepo := &handlerSecurityUserRepo{
+		stubHandlerUserRepo: &stubHandlerUserRepo{
+			users: map[int64]*service.User{
+				mainUser.ID:     mainUser,
+				otherSubUser.ID: otherSubUser,
+				sub1User.ID:     sub1User,
+			},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{
+			Secret:     "unit-test-jwt-secret-value-123456",
+			ExpireHour: 1,
+		},
+	}
+	settingSvc := service.NewSettingService(&handlerSubsiteSettingRepo{values: map[string]string{}}, cfg)
+	totpCache := &stubHandlerTotpCache{sessions: map[string]*service.TotpLoginSession{}, used: map[string]bool{}}
+	totpSvc := service.NewTotpService(userRepo, &stubHandlerEncryptor{}, totpCache, settingSvc, nil, nil)
+	userSvc := service.NewUserService(userRepo, nil, nil, nil)
+	authSvc := service.NewAuthService(nil, userRepo, nil, &handlerStatefulRefreshTokenCache{}, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+
+	subRepo := &stubHandlerSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub1"},
+			2: {ID: 2, OwnerUserID: 20, Status: service.SubsiteStatusActive, SiteName: "Sub2"},
+		},
+		domains: map[string]*service.SubsiteDomain{
+			"sub1.example.test": {ID: 1, SubsiteID: 1, Domain: "sub1.example.test", Status: service.SubsiteDomainStatusActive},
+			"sub2.example.test": {ID: 2, SubsiteID: 2, Domain: "sub2.example.test", Status: service.SubsiteDomainStatusActive},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, settingSvc, nil, nil, nil)
+	broker := service.NewSubsiteOAuthBrokerService(&stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}, subSvc)
+
+	authHandler := NewAuthHandler(cfg, authSvc, userSvc, settingSvc, nil, nil, totpSvc, nil)
+	authHandler.SetSubsiteServices(subSvc, broker)
+
+	sub1Tenant := &service.SubsiteTenant{
+		ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub1.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	withSub1 := func(req *http.Request) *http.Request {
+		return req.WithContext(service.WithSubsiteTenant(req.Context(), sub1Tenant))
+	}
+
+	code, err := totp.GenerateCode(totpSecret, time.Now())
+	require.NoError(t, err)
+
+	cases := []struct {
+		name       string
+		user       *service.User
+		expectCode string
+	}{
+		{name: "main-site account", user: mainUser, expectCode: "SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN"},
+		{name: "cross-subsite account", user: otherSubUser, expectCode: "SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. Password login on active subsite 1
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = withSub1(httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+				bytes.NewBufferString(`{"email":"`+tc.user.Email+`","password":"UserPass123!"}`)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			authHandler.Login(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), tc.expectCode)
+
+			// 2. Login2FA on active subsite 1 AND via main-site SubsiteHandoff to subsite 1
+			tempTok, tErr := totpSvc.CreateLoginSessionForFactors(ctx, tc.user.ID, tc.user.Email, []service.Factor{service.FactorTOTP}, nil)
+			require.NoError(t, tErr)
+			w = httptest.NewRecorder()
+			c, _ = gin.CreateTestContext(w)
+			c.Request = withSub1(httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/2fa",
+				bytes.NewBufferString(`{"temp_token":"`+tempTok+`","totp_code":"`+code+`"}`)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			authHandler.Login2FA(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), tc.expectCode)
+
+			tempTokHandoff, tErr := totpSvc.CreateLoginSessionForFactors(ctx, tc.user.ID, tc.user.Email, []service.Factor{service.FactorTOTP}, nil)
+			require.NoError(t, tErr)
+			authHandler.attachTotpLoginSubsiteHandoff(ctx, tempTokHandoff, sub1Tenant, "/keys", "github")
+			w = httptest.NewRecorder()
+			c, _ = gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/2fa",
+				bytes.NewBufferString(`{"temp_token":"`+tempTokHandoff+`","totp_code":"`+code+`"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			authHandler.Login2FA(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), tc.expectCode)
+
+			// 3. RefreshToken on active subsite 1
+			mainPair, pErr := authSvc.GenerateTokenPairForSession(ctx, tc.user, "fam-"+tc.user.Username, time.Now())
+			require.NoError(t, pErr)
+			w = httptest.NewRecorder()
+			c, _ = gin.CreateTestContext(w)
+			c.Request = withSub1(httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh",
+				bytes.NewBufferString(`{"refresh_token":"`+mainPair.RefreshToken+`"}`)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			authHandler.RefreshToken(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), tc.expectCode)
+
+			// 4. ExchangeSubsiteOAuthTicket on active subsite 1
+			rawTicket, tkErr := broker.IssueTicket(ctx, tc.user.ID, sub1Tenant.ID, sub1Tenant.Domain, "/keys", "github")
+			require.NoError(t, tkErr)
+			w = httptest.NewRecorder()
+			c, _ = gin.CreateTestContext(w)
+			c.Request = withSub1(httptest.NewRequest(http.MethodPost, "/api/v1/auth/subsite-exchange",
+				bytes.NewBufferString(`{"ticket":"`+rawTicket+`"}`)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			authHandler.ExchangeSubsiteOAuthTicket(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), tc.expectCode)
+		})
+	}
+
+	// Matching subsite 1 user still logs in cleanly on subsite 1
+	wOK := httptest.NewRecorder()
+	cOK, _ := gin.CreateTestContext(wOK)
+	cOK.Request = withSub1(httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		bytes.NewBufferString(`{"email":"sub1-member@example.test","password":"UserPass123!"}`)))
+	cOK.Request.Header.Set("Content-Type", "application/json")
+	authHandler.Login(cOK)
+	require.Equal(t, http.StatusOK, wOK.Code)
+	require.Contains(t, wOK.Body.String(), `"access_token"`)
 }
 
 func TestSubsiteOAuth_EmailOAuthBindWithProfileScopesProviderKey(t *testing.T) {

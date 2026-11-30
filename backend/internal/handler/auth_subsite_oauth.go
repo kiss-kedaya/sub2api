@@ -547,11 +547,11 @@ func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
 	if tenant == nil || !tenant.IsActive() {
 		return false
 	}
-	if user.IsAdmin() {
+	if err := ensureSubsiteAllowsUser(service.WithSubsiteTenant(c.Request.Context(), tenant), user); err != nil {
 		if tokenPair != nil && h.authService != nil {
 			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 		}
-		redirectOAuthError(c, frontendCallback, "login_blocked", "ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
+		redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 		return true
 	}
 	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
@@ -680,8 +680,11 @@ func (h *AuthHandler) populateAuthResponseSubsiteHandoff(
 	handoff *service.SubsiteOAuthHandoffSession,
 	resp *AuthResponse,
 ) error {
-	if h == nil || user == nil || user.ID <= 0 || user.IsAdmin() || handoff == nil || resp == nil {
+	if h == nil || user == nil || user.ID <= 0 || handoff == nil || resp == nil {
 		return nil
+	}
+	if err := ensureSubsiteHandoffAllowsUser(ctx, user, handoff); err != nil {
+		return err
 	}
 	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() && handoff.SubsiteID == ctxTenant.ID {
 		return nil
@@ -692,6 +695,9 @@ func (h *AuthHandler) populateAuthResponseSubsiteHandoff(
 	tenant, err := h.subsiteService.ResolveActiveTenantByDomain(ctx, handoff.Domain)
 	if err != nil || tenant == nil || !tenant.IsActive() || tenant.ID != handoff.SubsiteID {
 		return service.ErrSubsiteDomainInvalid
+	}
+	if err := ensureSubsiteAllowsUser(service.WithSubsiteTenant(ctx, tenant), user); err != nil {
+		return err
 	}
 	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() && tenant.ID == ctxTenant.ID {
 		return nil
