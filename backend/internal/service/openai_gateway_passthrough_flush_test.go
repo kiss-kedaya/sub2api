@@ -286,7 +286,9 @@ func TestOpenAIStreamingPassthroughScannerErrorFlushesWrittenResidual(t *testing
 	}, -1)
 
 	require.ErrorIs(t, err, readErr)
-	wantBody := string(upstream) + "\n"
+	// Abnormal stream read error closes an in-progress SSE event with a blank line
+	// so any downstream fallback error frame starts on a clean SSE boundary.
+	wantBody := string(upstream) + "\n\n"
 	require.Equal(t, wantBody, recorder.Body.String())
 	require.Equal(t, []int{len(wantBody)}, writer.flushBodyLengths)
 }

@@ -713,16 +713,49 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		eventSawCompleted = false
 		eventSawFailed = false
 	}
+	terminateOpenEvent := func() {
+		if !eventInProgress || clientDisconnected {
+			return
+		}
+		if _, err := writePendingString("\n"); err != nil {
+			handlePendingWriteError(err)
+			return
+		}
+		if stageFirstOutput {
+			completeGuardedEvent(true)
+		} else {
+			stagedHasTextDelta = stagedHasTextDelta || eventHasTextDelta
+			stagedExpectsTerminal = stagedExpectsTerminal || eventExpectsTerminal
+			stagedSawCompleted = stagedSawCompleted || eventSawCompleted
+			stagedSawFailed = stagedSawFailed || eventSawFailed
+			eventHasTextDelta = false
+			eventExpectsTerminal = false
+			eventSawCompleted = false
+			eventSawFailed = false
+			eventInProgress = false
+		}
+	}
 	sendErrorEvent := func(reason string) {
 		if errorEventSent || clientDisconnected || failureDelivered {
 			return
 		}
 		s.markOpenAIStreamFinalFailure(c, account, false, upstreamRequestID, false)
 		errorEventSent = true
+		terminateOpenEvent()
+		if clientDisconnected {
+			return
+		}
 		payload := `{"type":"error","sequence_number":0,"error":{"type":"upstream_error","message":` + strconv.Quote(reason) + `,"code":` + strconv.Quote(reason) + `}}`
 		if err := commitBuffered(); err != nil {
 			onClientDisconnect()
 			return
+		}
+		if stagedHasTextDelta || stagedExpectsTerminal || stagedSawCompleted || stagedSawFailed {
+			commitDirectEventOutcome(stagedHasTextDelta, stagedExpectsTerminal, stagedSawCompleted, stagedSawFailed)
+			stagedHasTextDelta = false
+			stagedExpectsTerminal = false
+			stagedSawCompleted = false
+			stagedSawFailed = false
 		}
 		if _, err := writePendingString("data: " + payload + "\n\n"); err != nil {
 			onClientDisconnect()
@@ -732,11 +765,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			onClientDisconnect()
 			return
 		}
-		commitDirectEventOutcome(stagedHasTextDelta, true, stagedSawCompleted, true)
-		stagedHasTextDelta = false
-		stagedExpectsTerminal = false
-		stagedSawCompleted = false
-		stagedSawFailed = false
+		commitDirectEventOutcome(false, true, false, true)
 		if !clientOutputStarted {
 			TriggerRequestBodyRelease(ctx, c, account)
 		}
@@ -814,24 +843,16 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		clientOutputStarted = true
 		lastDownstreamWriteAt = time.Now()
 	}
-	terminateOpenEvent := func() {
-		if !eventInProgress || clientDisconnected {
-			return
-		}
-		if _, err := writePendingString("\n"); err != nil {
-			handlePendingWriteError(err)
-			return
-		}
-		if stageFirstOutput {
-			completeGuardedEvent(true)
-		} else {
-			eventInProgress = false
-		}
-	}
 	finalizeStream := func() (*openaiStreamingResult, error) {
 		observeClientCancellation()
 		if codexFailureTerminal && sawBareError && !sawResponseFailed {
 			// The synthesized failure is a separate SSE event, even at EOF.
+			terminateOpenEvent()
+		}
+		if !sawTerminalEvent && !clientDisconnected && eventInProgress &&
+			(openAIStreamClientOutputStarted(c, clientOutputStarted) || eventShouldFlush || (stageFirstOutput && eventStartsClientOutput)) {
+			// Close an unfinished SSE event before returning a missing-terminal error so any
+			// downstream fallback error frame starts on a clean SSE event boundary.
 			terminateOpenEvent()
 		}
 		if stageFirstOutput && eventInProgress {

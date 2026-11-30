@@ -303,8 +303,11 @@ func TestOpenAIResponseFlush_OutputWithoutTerminalFlushesResidualWithoutFailover
 	require.False(t, errors.As(err, &failoverErr))
 	require.NotNil(t, result)
 	gotBody, flushes := recorder.snapshot()
-	require.Equal(t, body, gotBody)
-	require.Equal(t, []string{body}, flushes)
+	// Missing-terminal EOF closes an open SSE event so downstream fallback error
+	// frames start on a clean SSE boundary.
+	wantBody := body + "\n"
+	require.Equal(t, wantBody, gotBody)
+	require.Equal(t, []string{wantBody}, flushes)
 }
 
 func TestOpenAIResponseFlush_PreambleWithoutTerminalRemainsBufferedForFailover(t *testing.T) {

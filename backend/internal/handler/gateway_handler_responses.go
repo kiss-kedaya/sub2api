@@ -241,7 +241,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// 3. Account selection + failover loop
-	fs := NewFillFailoverState(h.maxAccountSwitches, false)
+	fs := NewFillFailoverStateForBodySize(h.maxAccountSwitches, false, len(body))
 	var forwardBody []byte
 	var precomputedRequestPayloadHash string
 	hookCtx, releaseHook := service.WithRequestBodyReleaseHook(c.Request.Context(), c, func(_ *service.Account) {
