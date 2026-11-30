@@ -277,11 +277,12 @@ func (s *EmailService) SendEmailWithConfigContext(ctx context.Context, config *S
 		return fmt.Errorf("write msg: %w", err)
 	}
 	if err = w.Close(); err != nil {
-		// If the SMTP server returned an explicit SMTP status code (e.g. 421/451/550/554),
-		// the message was definitively rejected and failover is safe. Otherwise (EOF/timeout/reset),
-		// the server may already have queued the message, so wrap as ambiguous to prevent duplicate mail.
+		// Only an explicit negative SMTP completion reply (4xx/5xx) confirms the
+		// message was rejected and makes failover safe. Transport errors (EOF/timeout/reset)
+		// or unexpected positive 2xx/3xx codes remain ambiguous because the relay may
+		// already have queued the message (preventing duplicate delivery).
 		var tpErr *textproto.Error
-		if errors.As(err, &tpErr) && tpErr != nil {
+		if errors.As(err, &tpErr) && tpErr != nil && tpErr.Code >= 400 && tpErr.Code < 600 {
 			return fmt.Errorf("close writer: %w", err)
 		}
 		return smtpAmbiguousSubmissionError{err: fmt.Errorf("close writer: %w", err)}
@@ -373,6 +374,13 @@ func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*sm
 			}
 			if isSMTPSecurityRejection(tlsErr) {
 				return nil, ErrSMTPTargetBlocked
+			}
+			// If the implicit-TLS retry received a plaintext banner (RecordHeaderError),
+			// the endpoint really speaks plaintext+STARTTLS with a slow greeting banner
+			// (> smtpGreetingProbeTimeout). Retry mandatory STARTTLS with the normal I/O deadline.
+			var recordErr tls.RecordHeaderError
+			if errors.As(tlsErr, &recordErr) {
+				return s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, true, 0)
 			}
 			return nil, err
 		}

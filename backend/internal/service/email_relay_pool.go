@@ -612,7 +612,7 @@ func stripAngleBracketAddresses(s string) string {
 // classifySMTPError categorizes an SMTP send error into an error class,
 // whether it is a permanent recipient-only rejection (which must neither trip
 // relay health nor trigger failover), and the initial cooldown duration.
-func classifySMTPError(err error) (class string, recipientOnly bool, initialCooldown time.Duration) {
+func classifySMTPError(err error, recipients ...string) (class string, recipientOnly bool, initialCooldown time.Duration) {
 	if err == nil {
 		return "", false, 0
 	}
@@ -622,6 +622,12 @@ func classifySMTPError(err error) (class string, recipientOnly bool, initialCool
 
 	msg := strings.ToLower(err.Error())
 	diagMsg := stripAngleBracketAddresses(msg)
+	for _, rcpt := range recipients {
+		bare := strings.ToLower(strings.TrimSpace(strings.Trim(rcpt, "<>")))
+		if bare != "" {
+			diagMsg = strings.ReplaceAll(diagMsg, bare, "")
+		}
+	}
 	var tpErr *textproto.Error
 	code := 0
 	if errors.As(err, &tpErr) && tpErr != nil {
@@ -682,12 +688,12 @@ func classifySMTPError(err error) (class string, recipientOnly bool, initialCool
 		strings.Contains(diagMsg, "not owned") ||
 		strings.Contains(diagMsg, "authorized user")
 	if !isSenderOrNonRcptStage && !hasSenderRejectHint {
-		if code == 551 || code == 553 ||
-			strings.Contains(diagMsg, "551 ") || strings.Contains(diagMsg, "551-") ||
-			strings.Contains(diagMsg, "553 ") || strings.Contains(diagMsg, "553-") {
+		if code == 553 || strings.Contains(diagMsg, "553 ") || strings.Contains(diagMsg, "553-") {
 			return "recipient_invalid", true, 0
 		}
-		if code == 550 || strings.Contains(diagMsg, "550 ") || strings.Contains(diagMsg, "550-") {
+		if code == 550 || code == 551 ||
+			strings.Contains(diagMsg, "550 ") || strings.Contains(diagMsg, "550-") ||
+			strings.Contains(diagMsg, "551 ") || strings.Contains(diagMsg, "551-") {
 			if strings.Contains(diagMsg, "5.1.1") || strings.Contains(diagMsg, "5.1.2") ||
 				strings.Contains(diagMsg, "5.1.3") || strings.Contains(diagMsg, "5.1.6") ||
 				strings.Contains(diagMsg, "user unknown") || strings.Contains(diagMsg, "no such user") ||
@@ -907,7 +913,6 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 	}
 
 	pool := s.ensureRelayPool()
-	now := pool.currentTime()
 	transactional := isTransactionalEmailContext(ctx)
 
 	type softCappedCandidate struct {
@@ -938,7 +943,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				}
 				return ctx.Err()
 			}
-			acquired, inCooldown, rateLimited, hourlyLoad := pool.tryAcquireSlot(relay, now, false)
+			acquired, inCooldown, rateLimited, hourlyLoad := pool.tryAcquireSlot(relay, pool.currentTime(), false)
 			if inCooldown {
 				continue
 			}
@@ -970,7 +975,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				)
 				return sendErr
 			}
-			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr)
+			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, to)
 			if recipientOnly {
 				pool.releaseSlot(relay)
 				return sendErr
@@ -1030,7 +1035,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				)
 				return sendErr
 			}
-			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr)
+			errClass, recipientOnly, initialCooldown := classifySMTPError(sendErr, to)
 			if recipientOnly {
 				pool.releaseSlot(cand.relay)
 				return sendErr

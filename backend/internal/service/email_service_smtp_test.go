@@ -579,3 +579,101 @@ func TestSMTPStartTLSPreservesHelloNegotiationError(t *testing.T) {
 		t.Fatalf("expected preserved 421 negotiation error, got: %v", gotErr)
 	}
 }
+
+// 587 端口 + UseTLS=true 但远端明文 220 问候延迟超过 smtpGreetingProbeTimeout：
+// 隐式 TLS 回退探测收到明文横幅（RecordHeaderError）后，必须自动按正常 I/O 超时重走强制 STARTTLS 并成功。
+func TestSMTPPort587SlowPlaintextBannerRetriesMandatoryStartTLS(t *testing.T) {
+	cert, pool := newSMTPTestCert(t)
+	prevPool := smtpTestRootCAs
+	smtpTestRootCAs = pool
+	t.Cleanup(func() { smtpTestRootCAs = prevPool })
+
+	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+	var startTLSSaw atomic.Bool
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer func() { _ = c.Close() }()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				// Simulate a slow greet_pause banner exceeding the short greeting probe timeout.
+				time.Sleep(180 * time.Millisecond)
+				w := bufio.NewWriter(c)
+				if _, err := w.WriteString("220 slow-banner.test ESMTP\r\n"); err != nil {
+					return
+				}
+				if err := w.Flush(); err != nil {
+					return
+				}
+				r := bufio.NewReader(c)
+				for {
+					line, readErr := r.ReadString('\n')
+					if readErr != nil {
+						return
+					}
+					upper := strings.ToUpper(strings.TrimSpace(line))
+					switch {
+					case strings.HasPrefix(upper, "EHLO"):
+						_, _ = w.WriteString("250-slow-banner.test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
+						_ = w.Flush()
+					case upper == "STARTTLS":
+						startTLSSaw.Store(true)
+						_, _ = w.WriteString("220 ready\r\n")
+						_ = w.Flush()
+						tc := tls.Server(c, tlsCfg)
+						if err := tc.Handshake(); err != nil {
+							return
+						}
+						c = tc
+						r = bufio.NewReader(c)
+						w = bufio.NewWriter(c)
+					case strings.HasPrefix(upper, "AUTH"):
+						_, _ = w.WriteString("235 ok\r\n")
+						_ = w.Flush()
+					case upper == "QUIT":
+						_, _ = w.WriteString("221 bye\r\n")
+						_ = w.Flush()
+						return
+					default:
+						_, _ = w.WriteString("250 ok\r\n")
+						_ = w.Flush()
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatal("expected TCPAddr")
+	}
+	setTestSMTPDialRedirect(t, "127.0.0.1:587", fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port))
+
+	prevProbe := smtpGreetingProbeTimeout
+	smtpGreetingProbeTimeout = 60 * time.Millisecond
+	t.Cleanup(func() { smtpGreetingProbeTimeout = prevProbe })
+
+	svc := &EmailService{}
+	if err := svc.TestSMTPConnectionWithConfig(smtpTestConfig(587, true)); err != nil {
+		t.Fatalf("expected slow-banner port 587 STARTTLS to succeed after retry, got: %v", err)
+	}
+	if !startTLSSaw.Load() {
+		t.Fatal("expected mandatory STARTTLS upgrade on slow-banner port 587")
+	}
+}
