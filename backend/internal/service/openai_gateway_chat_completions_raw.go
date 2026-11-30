@@ -516,7 +516,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	var eventBuf []byte
 	var eventBufOutcome rawCCLineOutcome
 	eventBufHasData := false
-	eventBufOverflowed := false
+	var eventOverflowErr error
 	isGrokAccount := account != nil && strings.EqualFold(strings.TrimSpace(account.Platform), PlatformGrok)
 	var eventDataBuf []byte
 	eventDataLines := 0
@@ -601,7 +601,6 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		eventBufOutcome = rawCCLineOutcome{}
 		eventBufHasData = false
-		eventBufOverflowed = false
 		resetEventDataAccumulator()
 		if eventInProgress && !clientDisconnected && clientOutputStarted {
 			if werr := writeSingleLine(""); werr != nil {
@@ -636,23 +635,30 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 				eventBufOutcome = rawCCLineOutcome{}
 				eventBufHasData = false
-				eventBufOverflowed = false
 				if hasCurrentLine {
 					writeBuf = append(writeBuf, currentLine...)
 					writeBuf = append(writeBuf, '\n', '\n')
 				} else {
 					writeBuf = append(writeBuf, '\n')
 				}
-				written, _ := c.Writer.Write(writeBuf)
+				written, werr := c.Writer.Write(writeBuf)
 				if cap(writeBuf) > 64*1024 {
 					writeBuf = nil
 				}
 				eventInProgress = false
-				if directOutcomeEnabled && written > 0 {
-					directSawFailed = true
-					directExpectsTerminal = true
+				if werr != nil {
+					markGone()
+					logger.L().Debug("openai chat_completions raw: client disconnected during refusal write",
+						zap.Error(werr),
+						zap.String("request_id", requestID),
+					)
+				} else {
+					if directOutcomeEnabled && written > 0 {
+						directSawFailed = true
+						directExpectsTerminal = true
+					}
+					c.Writer.Flush()
 				}
-				c.Writer.Flush()
 			} else {
 				pendingLines = pendingLines[:0]
 				discardOrClosePartialEvent()
@@ -678,15 +684,6 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			return
 		}
 		if line == "" {
-			if eventBufOverflowed {
-				eventBufOverflowed = false
-				eventBufHasData = false
-				resetEventDataAccumulator()
-				if eventInProgress {
-					discardOrClosePartialEvent()
-				}
-				return
-			}
 			if !flushPendingLinesIfNeeded() {
 				return
 			}
@@ -721,12 +718,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			return
 		}
 		if bufferLine {
-			if eventBufOverflowed {
-				return
-			}
 			if len(eventBuf)+len(line)+2 > rawCCSSEEventBufferCap {
 				discardOrClosePartialEvent()
-				eventBufOverflowed = true
+				eventOverflowErr = fmt.Errorf("upstream SSE event buffer exceeded %d bytes", rawCCSSEEventBufferCap)
 				return
 			}
 			eventBuf = append(eventBuf, line...)
@@ -734,7 +728,6 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			eventBufOutcome = mergeRawCCLineOutcome(eventBufOutcome, outcome)
 			return
 		}
-		eventBufOverflowed = false
 		eventBufHasData = false
 		if !flushPendingLinesIfNeeded() {
 			return
@@ -978,6 +971,10 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 		wasEventInProgress := eventInProgress
 		writeLine(outLine, lineOutcome, bufferLine)
+		if eventOverflowErr != nil {
+			_ = resp.Body.Close()
+			return true
+		}
 		if outLine == "" {
 			pendingSSEEventType = ""
 			if upstreamErrorPending {
@@ -1043,8 +1040,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		events := make(chan scanEvent, 16)
 		done := make(chan struct{})
-		var lastReadAt atomic.Int64
-		lastReadAt.Store(time.Now().UnixNano())
+		streamStart := time.Now()
+		var lastReadElapsed atomic.Int64
 		sendEvent := func(ev scanEvent) bool {
 			select {
 			case events <- ev:
@@ -1057,7 +1054,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			defer releaseScannerBuf()
 			defer close(events)
 			for scanner.Scan() {
-				lastReadAt.Store(time.Now().UnixNano())
+				lastReadElapsed.Store(int64(time.Since(streamStart)))
 				if !sendEvent(scanEvent{line: scanner.Text()}) {
 					return
 				}
@@ -1130,6 +1127,21 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 
 			case <-graceCh:
+			drainGrace:
+				for {
+					select {
+					case ev, ok := <-events:
+						if !ok || ev.err != nil {
+							break drainGrace
+						}
+						if processLine(ev.line) {
+							_ = resp.Body.Close()
+							break scanLoop
+						}
+					default:
+						break drainGrace
+					}
+				}
 				scanErr = context.Canceled
 				break scanLoop
 
@@ -1137,8 +1149,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				if len(events) > 0 {
 					continue
 				}
-				lastRead := time.Unix(0, lastReadAt.Load())
-				if time.Since(lastRead) < streamInterval {
+				if time.Since(streamStart)-time.Duration(lastReadElapsed.Load()) < streamInterval {
 					continue
 				}
 				_ = resp.Body.Close()
@@ -1218,6 +1229,26 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			writeChatCompletionsError(c, status, errType, message)
 		}
 		return finishIncomplete(balanceAbortErr, clientDisconnected || watch.Gone()), balanceAbortErr
+	}
+	if eventOverflowErr != nil {
+		if clientDisconnected || watch.Gone() {
+			return finishIncomplete(eventOverflowErr, true), nil
+		}
+		logger.L().Warn("openai chat_completions raw: buffered SSE event exceeded cap",
+			zap.Error(eventOverflowErr),
+			zap.String("request_id", requestID),
+			zap.Int64("account_id", account.ID),
+			zap.String("upstream_model", upstreamModel),
+			zap.Bool("client_output_started", clientOutputStarted),
+		)
+		if !clientOutputStarted {
+			failoverErr := markOpenAIStreamEndedWithoutTerminal(
+				newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, eventOverflowErr),
+			)
+			return finishIncomplete(failoverErr, false), failoverErr
+		}
+		recordOpenAIRawStreamTruncation(c, account, requestID, eventOverflowErr, "http_error")
+		return finishIncomplete(eventOverflowErr, false), newOpenAIUpstreamStreamReadError(eventOverflowErr)
 	}
 
 	clientGone := clientDisconnected || watch.Gone()

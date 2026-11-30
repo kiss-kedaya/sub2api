@@ -449,6 +449,9 @@ func TestRawChatCompletions_TruncatedAndGluedSSEGuard(t *testing.T) {
 			"",
 			`event: chunk`,
 			`data: {"id":"chatcmpl_big","choices":[{"index":0,"delta":{"content":"` + largeBrokenText,
+			"",
+			`data: [DONE]`,
+			"",
 		}, "\n")
 		resp := &http.Response{
 			StatusCode: http.StatusOK,
@@ -458,12 +461,45 @@ func TestRawChatCompletions_TruncatedAndGluedSSEGuard(t *testing.T) {
 		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
 
 		_, err := svc.streamRawChatCompletions(c, resp, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), len(body))
-		require.Error(t, err)
+		require.Error(t, err, "buffer overflow must return a stream error even if [DONE] follows")
 		wire := rec.Body.String()
 		require.Contains(t, wire, largeValidText, "large valid single-line chunk must keep the direct write path")
 		require.NotContains(t, wire, `event: chunk`, "buffered header of overflowing incomplete event must be discarded")
 		require.NotContains(t, wire, largeBrokenText[:128], "overflowing incomplete data line must never leak onto the wire")
+		require.NotContains(t, wire, `[DONE]`, "stream must stop on overflow instead of forwarding trailing [DONE]")
 		require.True(t, strings.HasSuffix(wire, "\n\n"))
+	})
+
+	t.Run("grok_refusal_write_error_marks_client_disconnect_and_keeps_settlement", func(t *testing.T) {
+		body := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"hi"}],"stream":true}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		reporter := &recordingStreamOutcomeReporter{}
+		SetStreamOutcomeReporter(c, reporter)
+		c.Writer = &failOnSubstringGinWriter{
+			ResponseWriter: c.Writer,
+			failSubstring:  "response.failed",
+		}
+
+		upstreamWire := "event: response.failed\n" +
+			`data: {"type":"response.failed","response":{"id":"resp_fail_write","status":"failed","error":{"status_code":403,"type":"upstream_error","message":"I'm sorry, I can't help with that request."},"usage":{"input_tokens":8,"output_tokens":1}}}` + "\n\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_grok_werr"}},
+			Body:       io.NopCloser(strings.NewReader(upstreamWire)),
+		}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+		grokAccount := &Account{ID: 22, Platform: PlatformGrok, Type: AccountTypeOAuth}
+
+		res, err := svc.streamRawChatCompletions(c, resp, grokAccount, "grok-4.7", "grok-4.7", "grok-4.7", nil, nil, time.Now(), len(body))
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.ClientDisconnect, "failed refusal write must mark ClientDisconnect")
+		require.True(t, IsGrokModerationRefusalFailure(PlatformGrok, nil, err), "refusal error must be preserved for settlement")
+		require.Equal(t, 8, res.Usage.InputTokens)
+		require.Equal(t, 1, res.Usage.OutputTokens)
+		require.NotEqual(t, "failed", reporter.terminal, "failed write must not mark refusal frame delivered")
 	})
 
 	t.Run("metadata_id_before_event_error_is_preserved", func(t *testing.T) {
