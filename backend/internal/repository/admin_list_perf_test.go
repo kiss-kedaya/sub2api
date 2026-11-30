@@ -296,4 +296,55 @@ func TestUserPlatformUsageFast_UsesUserGroupRollup(t *testing.T) {
 	}
 	require.Equal(t, expectedReqs, got[0].TotalRequests)
 	require.Contains(t, captured.queries[3], "FROM usage_dashboard_hourly_dimensions d")
+	require.Contains(t, captured.queries[3], "HAVING COALESCE(SUM(d.actual_cost), 0) > 0")
+}
+
+func TestIsRepeatedLocalHour_DSTFallbackGuard(t *testing.T) {
+	useRollupTestTimezone(t, "America/New_York")
+	// 2026-11-01 01:00 EDT is 05:00 UTC (first occurrence); 01:00 EST is 06:00 UTC (repeated).
+	firstOccurrence := time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC)
+	secondOccurrence := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
+	ordinaryHour := time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC)
+
+	require.False(t, isRepeatedLocalHour(firstOccurrence))
+	require.True(t, isRepeatedLocalHour(secondOccurrence))
+	require.False(t, isRepeatedLocalHour(ordinaryHour))
+}
+
+func TestGetModelStatsWithRollups_OmitsAccountCostWhenRequested(t *testing.T) {
+	useRollupTestTimezone(t, "Asia/Shanghai")
+	now := time.Now().UTC()
+	start := now.Truncate(time.Hour).Add(-3 * time.Hour)
+	cutoff := now.Truncate(time.Hour)
+
+	db, mock, _ := newCapturingSQLMock(t)
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	repo.SetDashboardRollupReadEnabled(true)
+
+	metricCols := []string{
+		"bucket_start", "dimension_key", "user_id", "group_id", "endpoint_type",
+		"total_requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
+		"total_cost", "actual_cost", "account_cost", "duration_count", "total_duration_ms",
+	}
+	mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now))
+	mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"coverage_start"}).AddRow(start))
+	mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows(metricCols).AddRow(
+		start, "claude-sonnet", int64(7), int64(0), "", int64(10), int64(100), int64(200), int64(0), int64(0), 1.5, 1.2, 7.0, int64(10), int64(500),
+	))
+	if now.After(cutoff) {
+		rawCols := []string{"model", "requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost", "account_cost"}
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows(rawCols))
+	}
+
+	got, covered, err := repo.GetModelStatsWithRollups(context.Background(), start, now, usagestats.UsageLogFilters{
+		UserID:          7,
+		OmitAccountCost: true,
+	}, usagestats.ModelSourceRequested)
+	require.NoError(t, err)
+	require.True(t, covered)
+	require.Len(t, got, 1)
+	require.InDelta(t, 1.2, got[0].ActualCost, 1e-9)
+	require.Zero(t, got[0].AccountCost)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -431,38 +431,47 @@ func TestUsageStatsCacheBatchAPIKeysCanonicalDefaultsAndRangeIsolation(t *testin
 	repo.clock = func() time.Time { return now }
 
 	query := `SELECT\s+api_key_id,`
-	expectSplit := func(id int64, closedCost, todayCost float64) {
+	expectSplit := func(id int64, closedCost, rangeCost, todayCost float64) {
 		mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "cost"}).AddRow(id, closedCost))
-		mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "cost"}).AddRow(id, todayCost))
+		mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "range_cost", "today_cost"}).AddRow(id, rangeCost, todayCost))
 	}
 	expectWhole := func(id int64, cost float64) {
 		mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "total_cost", "today_cost"}).AddRow(id, cost, cost))
 	}
 	ctx := context.Background()
-	expectSplit(7, 0.7, 0.3)
+	expectSplit(7, 0.7, 0.35, 0.3)
 	ids := []int64{9, 7, 7, 0, -1}
 	first, err := repo.GetBatchAPIKeyUsageStats(ctx, ids, time.Time{}, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, []int64{9, 7, 7, 0, -1}, ids, "normalization must not mutate caller input")
-	require.InDelta(t, 1.0, first[7].TotalActualCost, 1e-9)
+	require.InDelta(t, 1.05, first[7].TotalActualCost, 1e-9)
 	require.InDelta(t, 0.3, first[7].TodayActualCost, 1e-9)
 	second, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{7, 9}, time.Time{}, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, first, second, "rolling defaults and ID order must not defeat the cache")
 
-	// After the short TTL expires, only today's part is re-read while the 26 h closed days stay cached.
+	// After the short TTL expires, only the live boundary slice is re-read while the 26 h closed days stay cached.
 	server.FastForward(61 * time.Second)
 	now = now.Add(61 * time.Second)
-	mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "cost"}).AddRow(int64(7), 0.5))
+	mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "range_cost", "today_cost"}).AddRow(int64(7), 0.55, 0.5))
 	refreshed, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{7, 9}, time.Time{}, time.Time{})
 	require.NoError(t, err)
-	require.InDelta(t, 1.2, refreshed[7].TotalActualCost, 1e-9)
+	require.InDelta(t, 1.25, refreshed[7].TotalActualCost, 1e-9)
 	require.InDelta(t, 0.5, refreshed[7].TodayActualCost, 1e-9)
 
-	expectSplit(9, 1.5, 0.5)
+	expectSplit(9, 1.5, 0.5, 0.5)
 	other, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{9}, time.Time{}, time.Time{})
 	require.NoError(t, err)
 	require.InDelta(t, 2.0, other[9].TotalActualCost, 1e-9)
+
+	// Explicit range ending mid-today keeps TodayActualCost independent of endTime.
+	explicitStart := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)
+	explicitEnd := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	expectSplit(7, 4.0, 1.0, 2.5)
+	explicit, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{7}, explicitStart, explicitEnd)
+	require.NoError(t, err)
+	require.InDelta(t, 5.0, explicit[7].TotalActualCost, 1e-9)
+	require.InDelta(t, 2.5, explicit[7].TodayActualCost, 1e-9)
 
 	start := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	expectWhole(7, 3)

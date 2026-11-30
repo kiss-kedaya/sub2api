@@ -691,6 +691,7 @@ func (r *usageLogRepository) userPlatformUsageWithRollups(ctx context.Context, u
 		  AND d.bucket_start >= $2
 		  AND d.bucket_start < $3
 		GROUP BY d.group_id, COALESCE(NULLIF(g.platform, ''), '')
+		HAVING COALESCE(SUM(d.actual_cost), 0) > 0
 	`
 	rows, err := r.sql.QueryContext(ctx, query, userID, window.from, window.cutoff, today)
 	if err != nil {

@@ -326,10 +326,6 @@ func (r *usageLogRepository) listUsageLogsWithPaginationOptions(ctx context.Cont
 	return logs, paginationResultFromTotal(total, params), nil
 }
 
-func (r *usageLogRepository) listUsageLogsWithFastPagination(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult, error) {
-	return r.listUsageLogsWithFastPaginationOptions(ctx, whereClause, args, params, false)
-}
-
 func (r *usageLogRepository) listUsageLogsWithFastPaginationOptions(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams, preferCreatedAt bool) ([]service.UsageLog, *pagination.PaginationResult, error) {
 	limit := params.Limit()
 	offset := params.Offset()
@@ -357,10 +353,6 @@ func (r *usageLogRepository) listUsageLogsWithFastPaginationOptions(ctx context.
 	}
 
 	return logs, paginationResultFromTotal(total, params), nil
-}
-
-func usageLogOrderBy(params pagination.PaginationParams) string {
-	return usageLogOrderByWithDefault(params, false)
 }
 
 func usageLogOrderByWithDefault(params pagination.PaginationParams, preferCreatedAt bool) string {

@@ -522,8 +522,8 @@ func (e *keyWindowEnv) compare(w keyWindowDiff) []string {
 		}
 		got, err := call()
 		reads := e.probe.usageLogReads()
-		want, wantErr := e.oracle.getModelStatsWithFiltersBySource(e.ctx, w.start, w.end, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID,
-			filters.Model, filters.RequestType, filters.Stream, filters.BillingType, usagestats.ModelSourceRequested, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
+		want, wantErr := e.oracle.getModelStatsWithFiltersBySourceWithOptions(e.ctx, w.start, w.end, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID,
+			filters.Model, filters.RequestType, filters.Stream, filters.BillingType, usagestats.ModelSourceRequested, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
 		if err != nil || wantErr != nil {
 			fail(what, "error %v, plain query %v", err, wantErr)
 			continue

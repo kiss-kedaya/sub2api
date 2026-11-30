@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -652,7 +653,7 @@ func formatInt64IDList(ids []int64) string {
 		if i > 0 {
 			_ = b.WriteByte(',')
 		}
-		b.WriteString(fmt.Sprintf("%d", id))
+		_, _ = b.WriteString(strconv.FormatInt(id, 10))
 	}
 	return b.String()
 }
@@ -840,8 +841,9 @@ func (r *usageLogRepository) getBatchUserUsageStatsWithRollups(ctx context.Conte
 
 	for _, raw := range window.rawRanges() {
 		rawEnd := raw.end
-		// Keep the live tail open-ended so writes during the current second are never clipped.
-		if raw.start.Equal(window.cutoff) && !endTime.After(now) {
+		// Keep the live tail open-ended so writes during the current second are never
+		// clipped from TodayActualCost; TotalActualCost still enforces endTime in SQL.
+		if raw.start.Equal(window.cutoff) {
 			rawEnd = time.Time{}
 		}
 		part, err := r.getBatchUserUsageStatsRaw(ctx, normalizedUserIDs, startTime, endTime, today, raw.start, rawEnd, includePlatformBreakdown)
@@ -1006,17 +1008,25 @@ func (r *usageLogRepository) GetBatchAPIKeyUsageStats(ctx context.Context, apiKe
 	now := r.dashboardNow()
 	today := timezone.StartOfDay(now)
 	if r.statsCache != nil && now.Sub(today) >= userDashboardClosedGrace {
-		var closedStart time.Time
+		var headStart, closedStart time.Time
 		canSplit := false
 		if startTime.IsZero() && endTime.IsZero() {
-			closedStart = today.AddDate(0, 0, -30)
-			canSplit = true
+			// Preserve the exact rolling 30-day start while still caching the 29
+			// complete closed local days for 26 hours.
+			rollingStart := now.AddDate(0, 0, -30)
+			closedStart = today.AddDate(0, 0, -29)
+			if rollingStart.Before(closedStart) {
+				headStart = rollingStart
+			} else {
+				closedStart = rollingStart
+			}
+			canSplit = closedStart.Before(today)
 		} else if !startTime.IsZero() && startTime.Before(today) && (endTime.IsZero() || endTime.After(today)) && today.Sub(startTime) >= 24*time.Hour {
 			closedStart = startTime
 			canSplit = true
 		}
 		if canSplit {
-			return r.getBatchAPIKeyUsageStatsSplit(ctx, normalizedAPIKeyIDs, closedStart, today, endTime)
+			return r.getBatchAPIKeyUsageStatsSplit(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime)
 		}
 	}
 
@@ -1031,10 +1041,16 @@ func (r *usageLogRepository) GetBatchAPIKeyUsageStats(ctx context.Context, apiKe
 	})
 }
 
-// getBatchAPIKeyUsageStatsSplit separates closed days (cached for 26 h) from
-// today's rows (cached for the default short TTL) so refreshing /keys does not
-// re-scan 30 days of usage_logs every 60 seconds for high-volume API keys.
-func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplit(ctx context.Context, normalizedAPIKeyIDs []int64, closedStart, today, endTime time.Time) (map[int64]*BatchAPIKeyUsageStats, error) {
+type batchAPIKeyLiveCost struct {
+	RangeCost float64 `json:"r"`
+	TodayCost float64 `json:"t"`
+}
+
+// getBatchAPIKeyUsageStatsSplit separates complete closed days (cached for 26 h)
+// from the live boundary slices (today, plus any oldest partial rolling day,
+// cached for the default short TTL) so refreshing /keys does not re-scan 30 days
+// of usage_logs every 60 seconds for high-volume API keys.
+func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplit(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time) (map[int64]*BatchAPIKeyUsageStats, error) {
 	tz := resolveUsageStatsTimezone()
 	closedCosts, err := loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
 		Query:     "batch_api_key_usage_closed",
@@ -1050,14 +1066,20 @@ func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplit(ctx context.Context, 
 		return nil, err
 	}
 
-	todayCosts, err := loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
-		Query:     "batch_api_key_usage_today",
+	liveKey := usageStatsCacheKey{
+		Query:     "batch_api_key_usage_live",
 		APIKeyIDs: normalizedAPIKeyIDs,
 		Start:     today.UTC().Format(time.RFC3339Nano),
 		End:       endTime.UTC().Format(time.RFC3339Nano),
 		Timezone:  tz,
-	}, func(ctx context.Context) (map[int64]float64, error) {
-		return r.queryBatchAPIKeyActualCostRange(ctx, normalizedAPIKeyIDs, today, endTime)
+	}
+	if !headStart.IsZero() {
+		// Rolling default keeps canonical key per local day (avoiding time.Now()
+		// nanoseconds in Redis keys) while SQL filters from exact rollingStart.
+		liveKey.Extra = "rolling30d:" + closedStart.UTC().Format(time.RFC3339Nano)
+	}
+	liveCosts, err := loadUsageStatsCached(r.statsCache, ctx, liveKey, func(ctx context.Context) (map[int64]batchAPIKeyLiveCost, error) {
+		return r.queryBatchAPIKeyLiveActualCost(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime)
 	})
 	if err != nil {
 		return nil, err
@@ -1065,14 +1087,81 @@ func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplit(ctx context.Context, 
 
 	result := make(map[int64]*BatchAPIKeyUsageStats, len(normalizedAPIKeyIDs))
 	for _, id := range normalizedAPIKeyIDs {
-		todayCost := todayCosts[id]
+		live := liveCosts[id]
 		result[id] = &BatchAPIKeyUsageStats{
 			APIKeyID:        id,
-			TotalActualCost: closedCosts[id] + todayCost,
-			TodayActualCost: todayCost,
+			TotalActualCost: closedCosts[id] + live.RangeCost,
+			TodayActualCost: live.TodayCost,
 		}
 	}
 	return result, nil
+}
+
+func (r *usageLogRepository) queryBatchAPIKeyLiveActualCost(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time) (map[int64]batchAPIKeyLiveCost, error) {
+	var (
+		query string
+		args  []any
+	)
+	switch {
+	case !headStart.IsZero():
+		query = `
+			SELECT
+				api_key_id,
+				COALESCE(SUM(actual_cost) FILTER (WHERE (created_at >= $2 AND created_at < $3) OR created_at >= $4), 0) AS range_cost,
+				COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $4), 0) AS today_cost
+			FROM usage_logs
+			WHERE api_key_id = ANY($1)
+			  AND ((created_at >= $2 AND created_at < $3) OR created_at >= $4)
+			GROUP BY api_key_id
+		`
+		args = []any{pq.Array(normalizedAPIKeyIDs), headStart, closedStart, today}
+	case !endTime.IsZero():
+		query = `
+			SELECT
+				api_key_id,
+				COALESCE(SUM(actual_cost) FILTER (WHERE created_at < $3), 0) AS range_cost,
+				COALESCE(SUM(actual_cost), 0) AS today_cost
+			FROM usage_logs
+			WHERE api_key_id = ANY($1)
+			  AND created_at >= $2
+			GROUP BY api_key_id
+		`
+		args = []any{pq.Array(normalizedAPIKeyIDs), today, endTime}
+	default:
+		query = `
+			SELECT
+				api_key_id,
+				COALESCE(SUM(actual_cost), 0) AS range_cost,
+				COALESCE(SUM(actual_cost), 0) AS today_cost
+			FROM usage_logs
+			WHERE api_key_id = ANY($1)
+			  AND created_at >= $2
+			GROUP BY api_key_id
+		`
+		args = []any{pq.Array(normalizedAPIKeyIDs), today}
+	}
+
+	rows, err := r.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]batchAPIKeyLiveCost, len(normalizedAPIKeyIDs))
+	for rows.Next() {
+		var id int64
+		var item batchAPIKeyLiveCost
+		if err := rows.Scan(&id, &item.RangeCost, &item.TodayCost); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		out[id] = item
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *usageLogRepository) queryBatchAPIKeyActualCostRange(ctx context.Context, normalizedAPIKeyIDs []int64, start, end time.Time) (map[int64]float64, error) {
