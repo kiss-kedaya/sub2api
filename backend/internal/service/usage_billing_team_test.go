@@ -442,3 +442,239 @@ func TestBalancePreauthorizationTeamRouting(t *testing.T) {
 	require.Zero(t, wallet.userAuthCalls)
 	wallet.mu.Unlock()
 }
+
+type stubApplyUsageBillingRepo struct {
+	UsageBillingRepository
+	res *UsageBillingApplyResult
+	err error
+}
+
+func (r *stubApplyUsageBillingRepo) Apply(_ context.Context, _ *UsageBillingCommand) (*UsageBillingApplyResult, error) {
+	return r.res, r.err
+}
+
+type finalizeDeadlineSpyWallet struct {
+	*spyTeamPreauthWallet
+	mu               sync.Mutex
+	finalizeCtxErr   error
+	finalizeDeadline time.Time
+	finalizeHasDL    bool
+}
+
+func (w *finalizeDeadlineSpyWallet) FinalizeTeamLiveBalance(ctx context.Context, teamID int64, attemptID string, actualAmount float64) (LiveBalanceResult, error) {
+	w.mu.Lock()
+	w.finalizeCtxErr = ctx.Err()
+	w.finalizeDeadline, w.finalizeHasDL = ctx.Deadline()
+	w.mu.Unlock()
+	return w.spyTeamPreauthWallet.FinalizeTeamLiveBalance(ctx, teamID, attemptID, actualAmount)
+}
+
+// M11 + Minor C: When UsageBillingRepository.Apply persists team_usage_daily inside the
+// dedup transaction (TeamUsageDailyRecorded=true), applyUsageBilling must NOT call the
+// standalone recorder again; on duplicate retry (Applied=false), guard.Finalize still runs
+// with an independent live deadline even if caller ctx is already cancelled.
+func TestApplyUsageBilling_TeamDailyInTxNoDoubleCountAndIndependentFinalizeDeadline(t *testing.T) {
+	t.Parallel()
+
+	teamID := int64(77)
+	recorder := &spyTeamUsageRecorder{}
+	deferred := NewDeferredService(nil, nil, time.Minute)
+	defer deferred.Stop()
+
+	deps := &billingDeps{
+		deferredService:   deferred,
+		teamUsageRecorder: recorder,
+		cfg:               &config.Config{RunMode: config.RunModeStandard},
+	}
+	makeParams := func() (*UsageLog, *postUsageBillingParams) {
+		usageLog := &UsageLog{
+			UserID:       12,
+			APIKeyID:     101,
+			TeamID:       &teamID,
+			InputTokens:  100,
+			OutputTokens: 20,
+			TotalCost:    2.0,
+			ActualCost:   1.5,
+			CreatedAt:    time.Now().UTC(),
+		}
+		p := &postUsageBillingParams{
+			User: &User{ID: 12, Status: StatusActive},
+			APIKey: &APIKey{
+				ID:     101,
+				UserID: 12,
+				TeamID: &teamID,
+				Team:   &APIKeyTeamContext{ID: teamID, Status: TeamStatusActive},
+			},
+			Account: &Account{ID: 303},
+			Cost:    &CostBreakdown{TotalCost: 2.0, ActualCost: 1.5},
+		}
+		return usageLog, p
+	}
+
+	// Case 1: Apply persisted team_usage_daily in-tx -> standalone recorder skipped (zero double-count).
+	newBal := 18.5
+	repoInTx := &stubApplyUsageBillingRepo{
+		res: &UsageBillingApplyResult{
+			Applied:                true,
+			TeamUsageDailyRecorded: true,
+			NewBalance:             &newBal,
+		},
+	}
+	u1, p1 := makeParams()
+	applied, err := applyUsageBilling(context.Background(), "req-in-tx-1", u1, p1, deps, repoInTx)
+	require.NoError(t, err)
+	require.True(t, applied)
+	recorder.mu.Lock()
+	require.Empty(t, recorder.deltas, "standalone best-effort recorder must not double-count when Apply recorded team_usage_daily in-tx")
+	recorder.mu.Unlock()
+
+	// Case 2: Duplicate retry (Applied=false) with cancelled caller ctx -> recorder stays silent
+	// AND preauth guard.Finalize runs with an independent live deadline.
+	wallet := &finalizeDeadlineSpyWallet{spyTeamPreauthWallet: newSpyTeamPreauthWallet(20.0)}
+	wallet.teamLiveBalances[teamID] = 20.0
+	preauthRepo := newMockTeamPreauthRepo()
+	preauthSvc := &BalancePreauthorizationService{
+		cfg:             &config.Config{RunMode: config.RunModeStandard, Billing: config.BillingConfig{BalancePreauthorizationEnabled: true}},
+		snapshotReader:  &stubTeamSnapshotReader{teamSnap: LiveBalanceInitializationSnapshot{Balance: 20.0}},
+		wallet:          wallet,
+		watermarkWallet: wallet,
+		repo:            preauthRepo,
+	}
+	guard, err := preauthSvc.PreauthorizeDirectPGHoldForTeam(context.Background(), "req-dup-finalize", 101, 12, &teamID, 5.0)
+	require.NoError(t, err)
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctxWithGuard := context.WithValue(cancelledCtx, balancePreauthorizationContextKey{}, guard)
+
+	repoDup := &stubApplyUsageBillingRepo{
+		res: &UsageBillingApplyResult{Applied: false},
+	}
+	u2, p2 := makeParams()
+	applied, err = applyUsageBilling(ctxWithGuard, "req-dup-finalize", u2, p2, deps, repoDup)
+	require.NoError(t, err)
+	require.False(t, applied)
+
+	wallet.mu.Lock()
+	require.Equal(t, 1, wallet.teamFinalCalls, "duplicate Apply must still finalize Redis preauth hold")
+	require.NoError(t, wallet.finalizeCtxErr, "guard.Finalize must receive a detached live context")
+	require.True(t, wallet.finalizeHasDL && wallet.finalizeDeadline.After(time.Now()), "guard.Finalize must receive an independent future deadline")
+	wallet.mu.Unlock()
+
+	recorder.mu.Lock()
+	require.Empty(t, recorder.deltas)
+	recorder.mu.Unlock()
+}
+
+type noopUsageLogRepo struct {
+	UsageLogRepository
+}
+
+func (r *noopUsageLogRepo) Create(_ context.Context, _ *UsageLog) (bool, error) {
+	return true, nil
+}
+
+// M12: On Claude fallback billing, subsite metadata (FloorRate / EligibleForSpread) must
+// still be resolved against billingGroup even when adjustClaudeFallbackMultiplier returns
+// the exact same effective multiplier as apiKey.Group.
+func TestGatewayService_ClaudeFallbackResolvesSubsiteMetaWhenMultiplierUnchanged(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	subID := int64(88)
+	primaryGID := int64(10)
+	fallbackGID := int64(20)
+	teamID := int64(44)
+	userID := int64(501)
+
+	subRepo := &advSubsiteRepo{
+		subsites: map[int64]*Subsite{
+			subID: {ID: subID, OwnerUserID: 880, Status: SubsiteStatusActive, MaxMarkupRatio: 3.0, CommissionFreezeDays: 7},
+		},
+		distGroups: []SubsiteDistributableGroup{
+			// Primary group floor = 1.0, fallback billing group floor = 1.25.
+			{ID: primaryGID, RateMultiplier: 1.0, SubsiteDistributable: true},
+			{ID: fallbackGID, RateMultiplier: 1.25, SubsiteDistributable: true},
+		},
+		groupConfigs: map[int64][]SubsiteGroupConfig{
+			// Both groups share the EXACT SAME effective multiplier 1.5!
+			subID: {
+				{SubsiteID: subID, GroupID: primaryGID, Enabled: true, RateMultiplier: 1.5},
+				{SubsiteID: subID, GroupID: fallbackGID, Enabled: true, RateMultiplier: 1.5},
+			},
+		},
+		userSubsite: map[int64]*int64{userID: &subID},
+	}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+
+	billingSvc := NewBillingService(nil, nil)
+	deferred := NewDeferredService(nil, nil, time.Minute)
+	defer deferred.Stop()
+
+	newBal := 90.0
+	gw := &GatewayService{
+		cfg:                   &config.Config{RunMode: config.RunModeStandard},
+		billingService:        billingSvc,
+		usageLogRepo:          &noopUsageLogRepo{},
+		usageBillingRepo:      &stubApplyUsageBillingRepo{res: &UsageBillingApplyResult{Applied: true, TeamUsageDailyRecorded: true, NewBalance: &newBal}},
+		deferredService:       deferred,
+		subsiteService:        subSvc,
+		userGroupRateResolver: newUserGroupRateResolver(nil, nil, time.Minute, nil, "test"),
+	}
+	gw.userGroupRateResolver.SetSubsiteService(subSvc)
+
+	primaryGroup := &Group{ID: primaryGID, Platform: PlatformOpenAI, RateMultiplier: 1.0, Status: StatusActive}
+	inputPrice := 1.0
+	outputPrice := 1.0
+	fallbackGroup := &Group{
+		ID:             fallbackGID,
+		Platform:       PlatformGrok,
+		RateMultiplier: 1.25,
+		Status:         StatusActive,
+		ModelPricing: []ChannelModelPricing{{
+			Platform:    PlatformGrok,
+			Models:      []string{"claude-sonnet-4-5"},
+			BillingMode: BillingModeToken,
+			InputPrice:  &inputPrice,
+			OutputPrice: &outputPrice,
+		}},
+	}
+
+	apiKey := &APIKey{
+		ID:      701,
+		UserID:  userID,
+		TeamID:  &teamID,
+		GroupID: &primaryGID,
+		Group:   primaryGroup,
+		Team:    &APIKeyTeamContext{ID: teamID, Status: TeamStatusActive, SubsiteID: &subID},
+	}
+	user := &User{ID: userID, Status: StatusActive, SubsiteID: &subID}
+	account := &Account{ID: 901, Platform: PlatformGrok, Type: AccountTypeAPIKey}
+
+	anchoredCtx := WithClaudePricingAnchor(ctx, fallbackGroup, true)
+	err := gw.RecordUsage(anchoredCtx, &RecordUsageInput{
+		Result: &ForwardResult{
+			RequestID: "req-m12-claude-fallback",
+			Model:     "claude-sonnet-4-5",
+			Usage: ClaudeUsage{
+				InputTokens:  1000,
+				OutputTokens: 500,
+			},
+		},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, subRepo.creditCalls, 1, "subsite spread commission must be recorded")
+	credit := subRepo.creditCalls[0]
+	// BaseCost * 1.5 = BilledAmount; fallbackGroup floor is 1.25 (NOT primaryGroup floor 1.0).
+	// Therefore SpreadAmount / BilledAmount must equal (1.5 - 1.25) / 1.5 = 1/6, NOT (1.5 - 1.0) / 1.5 = 1/3!
+	billedF, _ := credit.BilledAmount.Float64()
+	spreadF, _ := credit.SpreadAmount.Float64()
+	platformF, _ := credit.PlatformCost.Float64()
+	require.Greater(t, billedF, 0.0)
+	require.InDelta(t, 1.25/1.5, platformF/billedF, 1e-6, "PlatformCost must use billingGroup's 1.25 floor, not apiKey.Group's 1.0 floor")
+	require.InDelta(t, 0.25/1.5, spreadF/billedF, 1e-6, "SpreadAmount must use billingGroup's 1.25 floor, not apiKey.Group's 1.0 floor")
+}

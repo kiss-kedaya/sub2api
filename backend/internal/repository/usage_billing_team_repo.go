@@ -8,7 +8,40 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
+
+func upsertTeamUsageDailyTx(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
+	if tx == nil || cmd == nil || cmd.TeamID == nil || *cmd.TeamID <= 0 || cmd.UserID <= 0 {
+		return nil
+	}
+	bucketDate := strings.TrimSpace(cmd.TeamUsageBucketDate)
+	if bucketDate == "" {
+		return nil
+	}
+	totalCost := decimal.NewFromFloat(cmd.TeamUsageTotalCost).Truncate(8).StringFixed(8)
+	actualCost := decimal.NewFromFloat(cmd.TeamUsageActualCost).Truncate(8).StringFixed(8)
+	cacheTokens := int64(cmd.CacheCreationTokens + cmd.CacheReadTokens)
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO team_usage_daily (
+			team_id, user_id, bucket_date,
+			requests, input_tokens, output_tokens, cache_tokens,
+			total_cost, actual_cost, updated_at
+		) VALUES ($1, $2, $3::date, 1, $4, $5, $6, $7, $8, NOW())
+		ON CONFLICT (team_id, user_id, bucket_date) DO UPDATE
+		SET requests = team_usage_daily.requests + EXCLUDED.requests,
+		    input_tokens = team_usage_daily.input_tokens + EXCLUDED.input_tokens,
+		    output_tokens = team_usage_daily.output_tokens + EXCLUDED.output_tokens,
+		    cache_tokens = team_usage_daily.cache_tokens + EXCLUDED.cache_tokens,
+		    total_cost = team_usage_daily.total_cost + EXCLUDED.total_cost,
+		    actual_cost = team_usage_daily.actual_cost + EXCLUDED.actual_cost,
+		    updated_at = NOW()
+	`, *cmd.TeamID, cmd.UserID, bucketDate,
+		int64(cmd.InputTokens), int64(cmd.OutputTokens), cacheTokens,
+		totalCost, actualCost,
+	)
+	return err
+}
 
 func deductTeamUsageBillingBalance(
 	ctx context.Context,

@@ -772,7 +772,20 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 		}
 	} else if groupID > 0 {
 		if isTeamAttribution {
-			res = s.ResolveSubsiteRateForTeam(settleCtx, *subsiteID, input.Group, groupID, groupDefault)
+			// A team charge without frozen subsite rates was not priced with a verified
+			// subsite markup snapshot. Never resolve live rates at settlement time to
+			// invent spread the team never paid; still load the subsite status so closed
+			// subsites drop rollups and suspended/non-distributable subsites stay zero-spread.
+			snap, err := s.loadPricingSnapshot(settleCtx, *subsiteID)
+			if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+				return
+			}
+			res = SubsiteRateResolution{
+				SubsiteID:         subsiteID,
+				SubsiteStatus:     snap.subsite.Status,
+				EligibleForSpread: false,
+				FreezeDays:        snap.subsite.CommissionFreezeDays,
+			}
 		} else {
 			res = s.ResolveSubsiteRate(settleCtx, input.User, input.Group, userID, groupID, groupDefault)
 		}
@@ -809,12 +822,17 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			g := groupID
 			gidPtr = &g
 		}
+		fundingScope := SubsiteCommissionFundingScopePersonal
+		if isTeamAttribution {
+			fundingScope = SubsiteCommissionFundingScopeTeam
+		}
 		inserted, err := s.repo.CreditFrozenCommissionAtomic(settleCtx, SubsiteCommissionCreditInput{
 			SubsiteID:    *subsiteID,
 			SourceType:   sourceType,
 			SourceRefID:  sourceRefID,
 			UserID:       &uid,
 			GroupID:      gidPtr,
+			FundingScope: fundingScope,
 			BilledAmount: billedDec,
 			PlatformCost: platformDec,
 			SpreadAmount: spreadDec,

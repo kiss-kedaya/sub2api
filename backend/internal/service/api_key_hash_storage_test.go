@@ -154,7 +154,71 @@ func TestAPIKeyService_InvalidateAuthCacheByCredential(t *testing.T) {
 	cache := &apiKeyCacheStub{}
 	svc := &APIKeyService{cache: cache}
 
-	plaintext := "sk-" + strings.Repeat("99887766", 8)
+	plaintext := "test-cred-key-" + strings.Repeat("99887766", 4)
 	svc.InvalidateAuthCacheByCredential(context.Background(), plaintext)
 	require.Contains(t, cache.deleteAuthKeys, HashAPIKey(plaintext))
+	require.Contains(t, cache.deleteAuthKeys, HashTeamAPIKey(plaintext))
+}
+
+// Arch-M1: 团队 Key 必须与个人 Key 使用不同域分离哈希，并仅缓存到团队域分离键，
+// 避免共享 L2 Redis 里的团队缓存条目被旧版网关按个人 sha256(key) 读取。
+func TestAPIKeyService_TeamKeyDomainSeparatedAuthCacheIsolation(t *testing.T) {
+	teamID := int64(77)
+	plaintext := "test-team-auth-" + strings.Repeat("1234abcd", 4)
+	personalHash := HashAPIKey(plaintext)
+	teamHash := HashTeamAPIKey(plaintext)
+	require.NotEqual(t, personalHash, teamHash)
+	require.Equal(t, teamHash, HashAPIKeyForScope(plaintext, &teamID))
+	require.Equal(t, personalHash, HashAPIKeyForScope(plaintext, nil))
+
+	repoCalls := 0
+	cache := &authCacheStub{}
+	repo := &authRepoStub{
+		getByKeyForAuth: func(_ context.Context, key string) (*APIKey, error) {
+			repoCalls++
+			return &APIKey{
+				ID:      88,
+				UserID:  7,
+				TeamID:  &teamID,
+				KeyHash: teamHash,
+				Status:  StatusActive,
+				User:    &User{ID: 7, Status: StatusActive},
+				Team:    &APIKeyTeamContext{ID: teamID, Status: TeamStatusActive},
+				TeamMember: &APIKeyTeamMemberContext{
+					ID: 1, Role: TeamRoleOwner, Status: TeamMemberStatusActive,
+				},
+			}, nil
+		},
+	}
+	cfg := &config.Config{
+		APIKeyAuth: config.APIKeyAuthCacheConfig{
+			L1Size:       100,
+			L1TTLSeconds: 60,
+			L2TTLSeconds: 60,
+		},
+	}
+	svc := NewAPIKeyService(repo, nil, nil, nil, nil, cache, cfg)
+
+	got, err := svc.GetByKey(context.Background(), plaintext)
+	require.NoError(t, err)
+	require.NotNil(t, got.TeamID)
+	require.Equal(t, teamID, *got.TeamID)
+	require.Equal(t, teamHash, got.KeyHash)
+	require.Equal(t, 1, repoCalls)
+
+	// Shared L2 cache MUST store under teamHash ONLY, never under personalHash.
+	require.Equal(t, []string{teamHash}, cache.setAuthKeys, "base-revision L2 lookup by personal sha256(key) must miss team keys")
+
+	// Flush ristretto L1 buffer and verify second lookup hits L1 without hitting repo.
+	if svc.authCacheL1 != nil {
+		svc.authCacheL1.Wait()
+	}
+	got2, err := svc.GetByKey(context.Background(), plaintext)
+	require.NoError(t, err)
+	require.Equal(t, teamID, *got2.TeamID)
+	require.Equal(t, 1, repoCalls)
+
+	// Invalidation by APIKey object deletes the team hash key only.
+	svc.InvalidateAuthCacheForAPIKey(context.Background(), got)
+	require.Equal(t, []string{teamHash}, cache.deleteAuthKeys)
 }

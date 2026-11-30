@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -390,7 +391,9 @@ type teamOutboxWithRepoStub struct {
 	*liveBalanceOutboxRepoStub
 	teamEvents          []TeamLiveBalanceAdjustmentEvent
 	teamMarked          []int64
+	teamRetriedIDs      []int64
 	teamRetriedBatches  [][]int64
+	teamReleasedBatches [][]int64
 	teamAbandoned       []int64
 	teamReasons         []string
 	teamDeleted         int64
@@ -437,7 +440,10 @@ func (r *teamOutboxWithRepoStub) MarkTeamDeliveredBatch(_ context.Context, ids [
 	return int64(len(ids)), nil
 }
 
-func (r *teamOutboxWithRepoStub) RetryTeamClaimed(_ context.Context, _ int64, _ string, _ time.Time, _ string) error {
+func (r *teamOutboxWithRepoStub) RetryTeamClaimed(_ context.Context, id int64, _ string, _ time.Time, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.teamRetriedIDs = append(r.teamRetriedIDs, id)
 	return nil
 }
 
@@ -445,6 +451,13 @@ func (r *teamOutboxWithRepoStub) RetryTeamClaimedBatch(_ context.Context, ids []
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.teamRetriedBatches = append(r.teamRetriedBatches, append([]int64(nil), ids...))
+	return int64(len(ids)), nil
+}
+
+func (r *teamOutboxWithRepoStub) ReleaseTeamClaimedBatch(_ context.Context, ids []int64, _ string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.teamReleasedBatches = append(r.teamReleasedBatches, append([]int64(nil), ids...))
 	return int64(len(ids)), nil
 }
 
@@ -598,10 +611,12 @@ func TestLiveBalanceAdjustmentOutboxWorker_TeamBatchRecordsPartialCountsAndIsola
 		{ID: 202, TeamID: 88, PredecessorID: 201, DeltaUnits: 50, Attempts: 0},
 	})
 	require.Empty(t, repo2.teamAbandoned, "exhausted transient/conflict failure must remain recoverable instead of marking delivered")
-	require.Equal(t, [][]int64{{202}}, repo2.teamRetriedBatches)
-	require.Equal(t, uint64(2), worker2.retries.Load())
+	require.Equal(t, []int64{201}, repo2.teamRetriedIDs)
+	require.Empty(t, repo2.teamRetriedBatches, "isolated tail event must be released without consuming attempts or backoff")
+	require.Equal(t, [][]int64{{202}}, repo2.teamReleasedBatches)
+	require.Equal(t, uint64(1), worker2.retries.Load())
 
-	// Team-gone errors remain genuinely terminal and abandon only head 301 while retrying tail 302.
+	// Team-gone errors remain genuinely terminal and abandon only head 301 while releasing tail 302 cleanly.
 	repo3 := &teamOutboxWithRepoStub{liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{}}
 	worker3 := newLiveBalanceAdjustmentOutboxWorker(repo3, &liveBalanceOutboxApplierStub{})
 	worker3.teamApplier = &teamRecoveringApplierStub{
@@ -612,7 +627,8 @@ func TestLiveBalanceAdjustmentOutboxWorker_TeamBatchRecordsPartialCountsAndIsola
 		{ID: 302, TeamID: 89, PredecessorID: 301, DeltaUnits: 50, Attempts: 0},
 	})
 	require.Equal(t, []int64{301}, repo3.teamAbandoned)
-	require.Equal(t, [][]int64{{302}}, repo3.teamRetriedBatches)
+	require.Empty(t, repo3.teamRetriedBatches)
+	require.Equal(t, [][]int64{{302}}, repo3.teamReleasedBatches)
 }
 
 type failingUserClaimOutboxRepoStub struct {
@@ -643,4 +659,202 @@ func TestLiveBalanceAdjustmentOutboxWorker_TeamProgressNotSlowedByUserClaimFailu
 	require.Equal(t, 0, userCount)
 	require.Equal(t, 1, teamCount)
 	require.Equal(t, []int64{401}, repo.teamMarked)
+}
+
+type teamReconcileCacheStub struct {
+	BillingCache
+	mu                  sync.Mutex
+	watermarkState      LiveBalanceWatermarkState
+	rebuildErr          error
+	rebuildCalls        int
+	lastRebuildBalance  float64
+	lastRebuildWM       int64
+	teamInvalid         []int64
+	liveInvalidatedTeam []int64
+}
+
+func (c *teamReconcileCacheStub) GetTeamBalance(_ context.Context, _ int64) (float64, error) {
+	return 0, errors.New("miss")
+}
+func (c *teamReconcileCacheStub) SetTeamBalance(_ context.Context, _ int64, _ float64) error {
+	return nil
+}
+func (c *teamReconcileCacheStub) SetTeamBalanceIfAbsent(_ context.Context, _ int64, _ float64) error {
+	return nil
+}
+func (c *teamReconcileCacheStub) SetTeamBalanceAtMost(_ context.Context, _ int64, _ float64) error {
+	return nil
+}
+func (c *teamReconcileCacheStub) DeductTeamBalance(_ context.Context, _ int64, _ float64) error {
+	return nil
+}
+func (c *teamReconcileCacheStub) InvalidateTeamBalance(_ context.Context, teamID int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.teamInvalid = append(c.teamInvalid, teamID)
+	return nil
+}
+
+func (c *teamReconcileCacheStub) LoadTeamLiveBalanceWatermarkState(_ context.Context, _ int64) (LiveBalanceWatermarkState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.watermarkState, nil
+}
+
+func (c *teamReconcileCacheStub) RebuildTeamLiveBalanceAtWatermark(_ context.Context, _ int64, _ LiveBalanceWatermarkState, balance float64, watermark int64) (LiveBalanceResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rebuildCalls++
+	c.lastRebuildBalance = balance
+	c.lastRebuildWM = watermark
+	if c.rebuildErr != nil {
+		return LiveBalanceResult{}, c.rebuildErr
+	}
+	return LiveBalanceResult{Outcome: LiveBalanceOutcomeApplied, AvailableBalance: balance}, nil
+}
+
+func (c *teamReconcileCacheStub) GetTeamLiveBalance(_ context.Context, _ int64) (float64, bool, error) {
+	return 0, false, nil
+}
+func (c *teamReconcileCacheStub) AuthorizeTeamLiveBalance(_ context.Context, _ int64, _ string, _, _ float64) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) AuthorizeExistingTeamLiveBalance(_ context.Context, _ int64, _ string, _ float64) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) AuthorizeTeamLiveBalanceAtWatermarkIfSafe(_ context.Context, _ int64, _ string, _ float64, _ int64, _ float64, _ bool) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) TopUpTeamLiveBalance(_ context.Context, _ int64, _ string, _ float64) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) ReadTeamLiveBalanceAttempt(_ context.Context, _ int64, _ string) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) FinalizeTeamLiveBalance(_ context.Context, _ int64, _ string, _ float64) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) RefundTeamLiveBalance(_ context.Context, _ int64, _ string) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) AdjustTeamLiveBalance(_ context.Context, _ int64, _ string, _ float64) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+func (c *teamReconcileCacheStub) InvalidateTeamLiveBalance(_ context.Context, teamID int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.liveInvalidatedTeam = append(c.liveInvalidatedTeam, teamID)
+	return nil
+}
+
+type teamOutboxSnapshotStub struct {
+	snap LiveBalanceInitializationSnapshot
+}
+
+func (s *teamOutboxSnapshotStub) LoadLiveTeamBalanceInitializationSnapshot(_ context.Context, _ int64) (LiveBalanceInitializationSnapshot, error) {
+	return s.snap, nil
+}
+
+// M2: Out-of-range / undecodable team outbox events reconcile from PostgreSQL snapshot
+// before marking delivered; if authoritative balance itself cannot be represented in Redis,
+// stale live wallet + legacy cache are evicted and the event stays undelivered (retried).
+func TestRecoveringTeamLiveBalanceApplier_ReconcilesUndecodableDeltaAndEvictsUnrepresentable(t *testing.T) {
+	ctx := context.Background()
+
+	// Case 1: Representable authoritative balance reconciles and succeeds.
+	cache1 := &teamReconcileCacheStub{
+		watermarkState: LiveBalanceWatermarkState{WalletExists: true, WalletValue: "1000000000", WatermarkExists: true, WatermarkValue: "100"},
+	}
+	bc1 := NewBillingCacheService(cache1, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	defer bc1.Stop()
+	snap1 := &teamOutboxSnapshotStub{snap: LiveBalanceInitializationSnapshot{Balance: 50.0, Watermark: 101}}
+	applier1 := newRecoveringTeamLiveBalanceAdjustmentApplier(bc1, snap1)
+
+	repo1 := &teamOutboxWithRepoStub{liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{}}
+	worker1 := newLiveBalanceAdjustmentOutboxWorker(repo1, &liveBalanceOutboxApplierStub{})
+	worker1.teamApplier = applier1
+	worker1.processTeamEventBatch(ctx, []TeamLiveBalanceAdjustmentEvent{
+		{ID: 101, TeamID: 10, RequiresReconcile: true, DecodeError: "exceeds exact Redis money range"},
+	})
+	require.Equal(t, []int64{101}, repo1.teamMarked, "reconciled undecodable event may only be marked delivered after Redis matches PG")
+	require.Empty(t, repo1.teamRetriedIDs)
+	require.Equal(t, 1, cache1.rebuildCalls)
+	require.InDelta(t, 50.0, cache1.lastRebuildBalance, 1e-9)
+	require.Equal(t, int64(101), cache1.lastRebuildWM)
+	require.Equal(t, uint64(1), applier1.RecoveryStats().Healed)
+
+	// Case 2: Unrepresentable authoritative balance evicts stale Redis live wallet & stays retried (visible failure).
+	cache2 := &teamReconcileCacheStub{
+		watermarkState: LiveBalanceWatermarkState{WalletExists: true, WalletValue: "1000000000"},
+		rebuildErr:     errors.New("team live balance rebuild: exceeds exact Lua integer range"),
+	}
+	bc2 := NewBillingCacheService(cache2, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	defer bc2.Stop()
+	snap2 := &teamOutboxSnapshotStub{snap: LiveBalanceInitializationSnapshot{Balance: 90071993.0, Watermark: 201}}
+	applier2 := newRecoveringTeamLiveBalanceAdjustmentApplier(bc2, snap2)
+
+	repo2 := &teamOutboxWithRepoStub{liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{}}
+	worker2 := newLiveBalanceAdjustmentOutboxWorker(repo2, &liveBalanceOutboxApplierStub{})
+	worker2.teamApplier = applier2
+	worker2.processTeamEventBatch(ctx, []TeamLiveBalanceAdjustmentEvent{
+		{ID: 201, TeamID: 20, RequiresReconcile: true, DecodeError: "exceeds exact Redis money range"},
+		{ID: 202, TeamID: 20, PredecessorID: 201, DeltaUnits: 100},
+	})
+	require.Empty(t, repo2.teamMarked, "unrepresentable balance must NEVER be silently marked delivered")
+	require.Equal(t, []int64{201}, repo2.teamRetriedIDs)
+	require.Equal(t, [][]int64{{202}}, repo2.teamReleasedBatches)
+	require.Equal(t, []int64{20}, cache2.liveInvalidatedTeam, "stale live Redis wallet must be proactively evicted")
+	require.Contains(t, cache2.teamInvalid, int64(20), "legacy team balance cache must be invalidated")
+	require.Equal(t, uint64(1), applier2.RecoveryStats().HealFailures)
+}
+
+type blockingUserClaimOutboxRepoStub struct {
+	*teamOutboxWithRepoStub
+	userClaimEntered chan struct{}
+	releaseUserClaim chan struct{}
+	once             sync.Once
+}
+
+func (r *blockingUserClaimOutboxRepoStub) Claim(ctx context.Context, _ string, _ int, _ time.Duration) ([]LiveBalanceAdjustmentEvent, error) {
+	r.once.Do(func() { close(r.userClaimEntered) })
+	select {
+	case <-r.releaseUserClaim:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return nil, nil
+}
+
+// Minor E: Team outbox polling runs in its own goroutine so a stalled personal
+// outbox Claim never delays team outbox delivery.
+func TestLiveBalanceAdjustmentOutboxWorker_TeamPollingIndependentOfBlockedUserClaim(t *testing.T) {
+	repo := &blockingUserClaimOutboxRepoStub{
+		teamOutboxWithRepoStub: &teamOutboxWithRepoStub{
+			liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{},
+			teamEvents: []TeamLiveBalanceAdjustmentEvent{
+				{ID: 501, TeamID: 91, PredecessorID: 0, DeltaUnits: 100},
+			},
+		},
+		userClaimEntered: make(chan struct{}),
+		releaseUserClaim: make(chan struct{}),
+	}
+	worker := newLiveBalanceAdjustmentOutboxWorker(repo, &liveBalanceOutboxApplierStub{})
+	worker.teamApplier = &teamRecoveringApplierStub{}
+	worker.Start()
+	defer func() {
+		close(repo.releaseUserClaim)
+		worker.Stop()
+	}()
+
+	select {
+	case <-repo.userClaimEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("personal claim loop did not start")
+	}
+
+	require.Eventually(t, func() bool {
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
+		return len(repo.teamMarked) == 1 && repo.teamMarked[0] == 501
+	}, 2*time.Second, 10*time.Millisecond, "team outbox must drain even while personal outbox Claim is blocked")
 }

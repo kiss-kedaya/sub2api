@@ -49,29 +49,33 @@ func TestTeamLiveBalanceAdjustmentOutboxClaimIsolatesOutOfRangeDelta(t *testing.
 	mock.ExpectExec(`SET LOCAL enable_sort = off; SET LOCAL jit = off`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	// Team 10 has event 101 exceeding 2^53-1 at scale 8 and successor 102; Team 20 has valid event 201.
+	// Event 101 must remain claimed (NEVER discarded via delivered_at=NOW()) and be returned with
+	// RequiresReconcile=true so the worker reconciles from PostgreSQL; successor 102 is released cleanly.
 	mock.ExpectQuery(`(?s)WITH RECURSIVE pending_teams`).
 		WithArgs("worker-team", 64, int64(30), service.LiveBalanceOutboxPerUserMaxBatchSize, int64(0)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "predecessor_id", "delta", "attempts", "created_at"}).
 			AddRow(101, 10, 0, "90071992.54740992", 0, createdAt).
 			AddRow(102, 10, 101, "1.00000000", 0, createdAt).
 			AddRow(201, 20, 0, "2.50000000", 0, createdAt))
-	mock.ExpectExec(`(?s)UPDATE live_team_balance_adjustment_outbox.*SET delivered_at = NOW\(\).*last_error = \$2.*WHERE id = \$1`).
-		WithArgs(int64(101), "team live balance adjustment 101 exceeds exact Redis money range", "worker-team").
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`(?s)UPDATE live_team_balance_adjustment_outbox.*SET claimed_at = NULL.*claimed_by = NULL.*WHERE id = ANY\(\$1::bigint\[\]\)`).
 		WithArgs(pq.Array([]int64{102}), "worker-team").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`(?s)SELECT COUNT\(team_id\), COALESCE\(MAX\(team_id\), 0\)`).
 		WithArgs(int64(0)).
-		WillReturnRows(sqlmock.NewRows([]string{"count", "max_team_id"}).AddRow(1, int64(20)))
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max_team_id"}).AddRow(2, int64(20)))
 	mock.ExpectCommit()
 
 	events, err := (&liveBalanceAdjustmentOutboxRepository{db: db}).ClaimTeam(context.Background(), "worker-team", 64, 30*time.Second)
 	require.NoError(t, err)
-	require.Len(t, events, 1)
-	require.Equal(t, int64(201), events[0].ID)
-	require.Equal(t, int64(20), events[0].TeamID)
-	require.Equal(t, int64(250000000), events[0].DeltaUnits)
+	require.Len(t, events, 2)
+	require.Equal(t, int64(101), events[0].ID)
+	require.Equal(t, int64(10), events[0].TeamID)
+	require.True(t, events[0].RequiresReconcile)
+	require.Contains(t, events[0].DecodeError, "exceeds exact Redis money range")
+	require.Equal(t, int64(201), events[1].ID)
+	require.Equal(t, int64(20), events[1].TeamID)
+	require.False(t, events[1].RequiresReconcile)
+	require.Equal(t, int64(250000000), events[1].DeltaUnits)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -96,6 +100,13 @@ func TestTeamLiveBalanceAdjustmentOutboxBatchMismatchReturnsAffectedCount(t *tes
 	retried, err := repo.RetryTeamClaimedBatch(ctx, []int64{4, 5}, "w1", retryAt, "boom")
 	require.ErrorContains(t, err, "updated 1 of 2")
 	require.Equal(t, int64(1), retried)
+
+	mock.ExpectExec(`(?s)UPDATE live_team_balance_adjustment_outbox.*SET claimed_at = NULL.*claimed_by = NULL`).
+		WithArgs(pq.Array([]int64{8, 9}), "w1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	released, err := repo.ReleaseTeamClaimedBatch(ctx, []int64{8, 9}, "w1")
+	require.ErrorContains(t, err, "updated 1 of 2")
+	require.Equal(t, int64(1), released)
 
 	mock.ExpectExec(`(?s)UPDATE live_team_balance_adjustment_outbox.*last_error = \$3`).
 		WithArgs(pq.Array([]int64{6, 7}), "w1", "abandoned").

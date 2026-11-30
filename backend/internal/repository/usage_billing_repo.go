@@ -331,6 +331,16 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		result.QuotaState = quotaState
 	}
 
+	// Persist team_usage_daily inside the same dedup-guarded transaction so daily
+	// rollups are crash-recoverable and exact-once (retries observing Applied=false
+	// never drop or double-count daily usage).
+	if cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.UserID > 0 && strings.TrimSpace(cmd.TeamUsageBucketDate) != "" {
+		if err := upsertTeamUsageDailyTx(ctx, tx, cmd); err != nil {
+			return err
+		}
+		result.TeamUsageDailyRecorded = true
+	}
+
 	return nil
 }
 
@@ -339,6 +349,11 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 // after FinalizeLiveBalance succeeds; otherwise a crash could make both the
 // reserved amount and the later database deduction visible at the same time.
 func beginUsageBillingBalanceFinalization(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
+	if cmd != nil && cmd.TeamID != nil && *cmd.TeamID > 0 {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(*cmd.TeamID)); err != nil {
+			return err
+		}
+	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE billing_balance_settlements
 		SET status = $5,
@@ -430,6 +445,9 @@ func enqueueUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.Us
 	var teamID sql.NullInt64
 	if cmd.TeamID != nil && *cmd.TeamID > 0 {
 		teamID = sql.NullInt64{Int64: *cmd.TeamID, Valid: true}
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(*cmd.TeamID)); err != nil {
+			return err
+		}
 	}
 	var status int16
 	err := tx.QueryRowContext(ctx, `

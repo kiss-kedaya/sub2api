@@ -177,12 +177,6 @@ const liveTeamBalanceOutboxScanWindowSQL = `
 	WHERE team_id IS NOT NULL
 `
 
-type badTeamOutboxEvent struct {
-	id     int64
-	teamID int64
-	reason string
-}
-
 func queryTeamLiveBalanceOutboxClaim(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -198,7 +192,7 @@ func queryTeamLiveBalanceOutboxClaim(
 	}
 
 	events := make([]service.TeamLiveBalanceAdjustmentEvent, 0, limit)
-	var badEvents []badTeamOutboxEvent
+	minReconcileIDByTeam := make(map[int64]int64)
 	for rows.Next() {
 		var event service.TeamLiveBalanceAdjustmentEvent
 		var deltaText string
@@ -215,22 +209,24 @@ func queryTeamLiveBalanceOutboxClaim(
 		}
 		delta, err := decimal.NewFromString(deltaText)
 		if err != nil {
-			badEvents = append(badEvents, badTeamOutboxEvent{
-				id:     event.ID,
-				teamID: event.TeamID,
-				reason: fmt.Sprintf("parse team live balance adjustment %d: %v", event.ID, err),
-			})
+			event.RequiresReconcile = true
+			event.DecodeError = fmt.Sprintf("parse team live balance adjustment %d: %v", event.ID, err)
+			if cur, exists := minReconcileIDByTeam[event.TeamID]; !exists || event.ID < cur {
+				minReconcileIDByTeam[event.TeamID] = event.ID
+			}
+			events = append(events, event)
 			continue
 		}
 		deltaUnits := delta.Shift(liveBalanceMoneyScale)
 		if !deltaUnits.Equal(deltaUnits.Truncate(0)) || deltaUnits.IsZero() ||
 			deltaUnits.GreaterThan(decimal.NewFromInt(maxExactLuaInteger)) ||
 			deltaUnits.LessThan(decimal.NewFromInt(-maxExactLuaInteger)) {
-			badEvents = append(badEvents, badTeamOutboxEvent{
-				id:     event.ID,
-				teamID: event.TeamID,
-				reason: fmt.Sprintf("team live balance adjustment %d exceeds exact Redis money range", event.ID),
-			})
+			event.RequiresReconcile = true
+			event.DecodeError = fmt.Sprintf("team live balance adjustment %d exceeds exact Redis money range", event.ID)
+			if cur, exists := minReconcileIDByTeam[event.TeamID]; !exists || event.ID < cur {
+				minReconcileIDByTeam[event.TeamID] = event.ID
+			}
+			events = append(events, event)
 			continue
 		}
 		event.DeltaUnits = deltaUnits.IntPart()
@@ -242,28 +238,15 @@ func queryTeamLiveBalanceOutboxClaim(
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(badEvents) > 0 {
-		minBadIDByTeam := make(map[int64]int64, len(badEvents))
-		for _, bad := range badEvents {
-			if cur, exists := minBadIDByTeam[bad.teamID]; !exists || bad.id < cur {
-				minBadIDByTeam[bad.teamID] = bad.id
-			}
-			if _, updErr := tx.ExecContext(ctx, `
-				UPDATE live_team_balance_adjustment_outbox
-				SET delivered_at = NOW(),
-					claimed_at = NULL,
-					claimed_by = NULL,
-					last_error = $2,
-					updated_at = NOW()
-				WHERE id = $1 AND claimed_by = $3 AND delivered_at IS NULL
-			`, bad.id, bad.reason, workerID); updErr != nil {
-				return nil, updErr
-			}
-		}
+	// Never discard undecodable/out-of-range deltas by setting delivered_at here:
+	// keep the first undecodable event claimed as a durable team-scoped reconciliation
+	// task and release only later events for that same team without altering their
+	// attempts/available_at so they wait behind reconciliation.
+	if len(minReconcileIDByTeam) > 0 {
 		var releaseIDs []int64
 		filtered := make([]service.TeamLiveBalanceAdjustmentEvent, 0, len(events))
 		for _, ev := range events {
-			if badMin, hasBad := minBadIDByTeam[ev.TeamID]; hasBad && ev.ID > badMin {
+			if minBadID, hasBad := minReconcileIDByTeam[ev.TeamID]; hasBad && ev.ID > minBadID {
 				releaseIDs = append(releaseIDs, ev.ID)
 				continue
 			}
@@ -530,6 +513,37 @@ func (r *liveBalanceAdjustmentOutboxRepository) RetryTeamClaimedBatch(
 	}
 	if affected != int64(len(ids)) {
 		return affected, fmt.Errorf("team live balance adjustment batch claim changed during retry: updated %d of %d", affected, len(ids))
+	}
+	return affected, nil
+}
+
+// ReleaseTeamClaimedBatch releases claims on unattempted successor rows without
+// incrementing attempts or pushing out available_at.
+func (r *liveBalanceAdjustmentOutboxRepository) ReleaseTeamClaimedBatch(
+	ctx context.Context, ids []int64, workerID string,
+) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, errors.New("team live balance adjustment outbox database is unavailable")
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE live_team_balance_adjustment_outbox
+		SET claimed_at = NULL,
+			claimed_by = NULL,
+			updated_at = NOW()
+		WHERE id = ANY($1::bigint[]) AND claimed_by = $2 AND delivered_at IS NULL
+	`, pq.Array(ids), workerID)
+	if err != nil {
+		return 0, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if affected != int64(len(ids)) {
+		return affected, fmt.Errorf("team live balance adjustment batch claim changed during release: updated %d of %d", affected, len(ids))
 	}
 	return affected, nil
 }

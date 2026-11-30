@@ -88,6 +88,8 @@ func TestTeamUsageAndUserUsageTeamScope(t *testing.T) {
 	wMemberOK := httptest.NewRecorder()
 	setupRouter(20).ServeHTTP(wMemberOK, httptest.NewRequest(http.MethodGet, "/api/v1/teams/5/usage", nil))
 	require.Equal(t, http.StatusOK, wMemberOK.Code)
+	require.NotNil(t, usageRepo.lastFilters.TeamID)
+	require.Equal(t, int64(5), *usageRepo.lastFilters.TeamID)
 	require.Equal(t, int64(20), usageRepo.lastFilters.UserID)
 
 	// Outsider is rejected on both endpoints.

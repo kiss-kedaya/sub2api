@@ -454,10 +454,11 @@ func (s *teamGenErrorCacheStub) DeductTeamBalance(ctx context.Context, teamID in
 }
 
 func (s *teamGenErrorCacheStub) InvalidateTeamBalance(ctx context.Context, teamID int64) error {
+	err := s.teamBalanceGenCacheStub.InvalidateTeamBalance(ctx, teamID)
 	s.mu.Lock()
 	s.invalidCalls++
 	s.mu.Unlock()
-	return s.teamBalanceGenCacheStub.InvalidateTeamBalance(ctx, teamID)
+	return err
 }
 
 func TestBillingCacheService_TeamBalanceSeedSkipsOnGenReadErrorAndGuardsLocalGenZero(t *testing.T) {
@@ -529,9 +530,13 @@ func TestSyncCommittedTeamLiveBalanceAdjustment_InvalidatesInsteadOfDoubleDeduct
 
 type teamAtMostGenCacheStub struct {
 	*teamBalanceGenCacheStub
+	beforeSetAtMost func(teamID int64)
 }
 
 func (s *teamAtMostGenCacheStub) SetTeamBalanceAtMostAtGeneration(_ context.Context, teamID int64, balance float64, expectedGen int64) error {
+	if s.beforeSetAtMost != nil {
+		s.beforeSetAtMost(teamID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.gens[teamID] != expectedGen {
@@ -599,8 +604,18 @@ func TestQueueSetTeamBalance_FencedAgainstDepositAndStaleDB(t *testing.T) {
 	svc.SetTeamRepository(repoStub)
 
 	// Case 1: Remote generation bump before worker flushes must drop queued balance 9.0.
+	// Synchronize the worker after QueueSetTeamBalance captures the initial generation
+	// so the bump deterministically lands before the fenced write executes.
+	workerEntered := make(chan struct{})
+	releaseWorker := make(chan struct{})
+	cacheStub.beforeSetAtMost = func(int64) {
+		close(workerEntered)
+		<-releaseWorker
+	}
 	svc.QueueSetTeamBalance(61, 9.0)
+	<-workerEntered
 	require.NoError(t, cacheStub.BumpTeamBalanceGeneration(ctx, 61))
+	close(releaseWorker)
 	svc.Stop()
 	_, err := cacheStub.GetTeamBalance(ctx, 61)
 	require.Error(t, err, "stale QueueSetTeamBalance must not write into empty key after remote invalidation")
@@ -642,4 +657,265 @@ func TestGetTeamBalance_MergeSettlementExcludesUnsettledChargesAfterInvalidation
 	bal, err := svc.GetTeamBalance(ctx, 71)
 	require.NoError(t, err)
 	require.InDelta(t, 80.0, bal, 1e-9)
+}
+
+type hookedTeamBalanceRepoStub struct {
+	TeamRepository
+	mu        sync.Mutex
+	balances  map[int64]float64
+	effective map[int64]float64
+	onRead    func(teamID int64)
+}
+
+func (r *hookedTeamBalanceRepoStub) GetTeamByID(_ context.Context, teamID int64) (*Team, error) {
+	if r.onRead != nil {
+		r.onRead(teamID)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	bal, ok := r.balances[teamID]
+	if !ok {
+		return nil, ErrTeamNotFound
+	}
+	return &Team{ID: teamID, Status: TeamStatusActive, Balance: bal}, nil
+}
+
+func (r *hookedTeamBalanceRepoStub) GetTeamEffectiveBalance(_ context.Context, teamID int64) (float64, error) {
+	if r.onRead != nil {
+		r.onRead(teamID)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if bal, ok := r.effective[teamID]; ok {
+		return bal, nil
+	}
+	if bal, ok := r.balances[teamID]; ok {
+		return bal, nil
+	}
+	return 0, ErrTeamNotFound
+}
+
+// M5: GetTeamBalance singleflight key includes local & Redis generation so a slow
+// pre-invalidation DB load never serves its stale result to a post-invalidation caller.
+func TestGetTeamBalance_SingleflightDoesNotSharePreInvalidationLoad(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cacheStub := newTeamBalanceGenCacheStub()
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var firstMu sync.Mutex
+	firstBlocked := false
+
+	repo := &hookedTeamBalanceRepoStub{
+		balances: map[int64]float64{101: 100.0},
+	}
+	repo.onRead = func(teamID int64) {
+		firstMu.Lock()
+		isFirst := !firstBlocked
+		if isFirst {
+			firstBlocked = true
+		}
+		firstMu.Unlock()
+		if isFirst {
+			close(firstEntered)
+			<-releaseFirst
+		}
+	}
+
+	svc := NewBillingCacheService(cacheStub, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	svc.SetTeamRepository(repo)
+
+	firstDone := make(chan float64, 1)
+	go func() {
+		bal, err := svc.GetTeamBalance(ctx, 101)
+		if err == nil {
+			firstDone <- bal
+		}
+	}()
+
+	<-firstEntered
+
+	// Invalidate while first DB load is in flight and update DB to post-withdrawal 20.0.
+	repo.mu.Lock()
+	repo.balances[101] = 20.0
+	repo.mu.Unlock()
+	require.NoError(t, svc.InvalidateTeamBalance(ctx, 101))
+
+	// Post-invalidation caller MUST run in the new generation and observe 20.0 (not 100.0).
+	bal2, err := svc.GetTeamBalance(ctx, 101)
+	require.NoError(t, err)
+	require.InDelta(t, 20.0, bal2, 1e-9)
+
+	close(releaseFirst)
+	<-firstDone
+	svc.Stop()
+
+	cached, err := cacheStub.GetTeamBalance(ctx, 101)
+	require.NoError(t, err)
+	require.InDelta(t, 20.0, cached, 1e-9, "pre-invalidation load must not overwrite cache with stale 100.0")
+}
+
+// M6: setTeamBalanceCacheAtMost captures Redis generation BEFORE reading PG so a
+// concurrent deposit + invalidation during the DB read rejects the stale exhausted balance.
+func TestSetTeamBalanceCacheAtMost_FencedByGenerationCapturedBeforeDBRead(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cacheStub := &teamAtMostGenCacheStub{teamBalanceGenCacheStub: newTeamBalanceGenCacheStub()}
+
+	// Case 1: Remote generation bumps while DB read is in progress -> stale 0.0 must be dropped.
+	var bumpOnce sync.Once
+	repo := &hookedTeamBalanceRepoStub{
+		balances: map[int64]float64{102: 0.0, 103: 0.0},
+		onRead: func(teamID int64) {
+			if teamID == 102 {
+				bumpOnce.Do(func() {
+					_ = cacheStub.BumpTeamBalanceGeneration(ctx, 102)
+				})
+			}
+		},
+	}
+	svc := NewBillingCacheService(cacheStub, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	svc.SetTeamRepository(repo)
+	defer svc.Stop()
+
+	svc.setTeamBalanceCacheAtMost(ctx, 102, 0.0)
+	_, err := cacheStub.GetTeamBalance(ctx, 102)
+	require.Error(t, err, "stale 0.0 must be dropped when Redis generation bumped between DB read and publish")
+
+	// Case 2: Unchanged generation publishes synchronously.
+	svc.setTeamBalanceCacheAtMost(ctx, 103, 0.0)
+	got, err := cacheStub.GetTeamBalance(ctx, 103)
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, got, 1e-9)
+}
+
+type flakyTeamInvalidationCacheStub struct {
+	*teamBalanceGenCacheStub
+	genErr           error
+	deductErr        error
+	failInvalidCount int
+	deductCalls      int
+	invalidCalls     int
+}
+
+func (s *flakyTeamInvalidationCacheStub) GetTeamBalanceGeneration(ctx context.Context, teamID int64) (int64, error) {
+	s.mu.Lock()
+	err := s.genErr
+	s.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	return s.teamBalanceGenCacheStub.GetTeamBalanceGeneration(ctx, teamID)
+}
+
+func (s *flakyTeamInvalidationCacheStub) DeductTeamBalance(ctx context.Context, teamID int64, amount float64) error {
+	s.mu.Lock()
+	s.deductCalls++
+	err := s.deductErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.teamBalanceGenCacheStub.DeductTeamBalance(ctx, teamID, amount)
+}
+
+func (s *flakyTeamInvalidationCacheStub) InvalidateTeamBalance(ctx context.Context, teamID int64) error {
+	s.mu.Lock()
+	s.invalidCalls++
+	if s.failInvalidCount > 0 {
+		s.failInvalidCount--
+		s.mu.Unlock()
+		return errors.New("redis unavailable")
+	}
+	s.mu.Unlock()
+	return s.teamBalanceGenCacheStub.InvalidateTeamBalance(ctx, teamID)
+}
+
+// M7: QueueSetTeamBalance on GetTeamBalanceGeneration failure skips unfenced write
+// AND schedules retryable reconciliation invalidation so stale 100.0 is evicted.
+func TestQueueSetTeamBalance_GenReadFailureSchedulesReconcileInvalidation(t *testing.T) {
+	t.Parallel()
+
+	stub := &flakyTeamInvalidationCacheStub{
+		teamBalanceGenCacheStub: newTeamBalanceGenCacheStub(),
+		genErr:                  errors.New("redis gen timeout"),
+	}
+	stub.teamBalances[104] = 100.0
+
+	svc := NewBillingCacheService(stub, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	defer svc.Stop()
+
+	svc.QueueSetTeamBalance(104, 40.0)
+
+	require.Eventually(t, func() bool {
+		_, err := stub.GetTeamBalance(context.Background(), 104)
+		return err != nil
+	}, 2*time.Second, 10*time.Millisecond, "stale cached 100.0 must be evicted via reconciliation invalidation when gen read fails")
+}
+
+// M8: deductTeamBalanceCacheRelative with teamRepo wired reconciles from effective DB
+// balance via generation-fenced SetTeamBalanceAtMostAtGeneration instead of subtracting
+// a blind relative delta over a post-charge cache fill (40 stays 40, never -20).
+func TestDeductTeamBalanceCacheRelative_WithTeamRepoDoesNotDoubleDeductPostChargeFill(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cacheStub := &teamAtMostGenCacheStub{teamBalanceGenCacheStub: newTeamBalanceGenCacheStub()}
+	// Another request already seeded the post-charge effective balance 40.0 into Redis.
+	cacheStub.teamBalances[105] = 40.0
+	repoStub := &teamEffectiveBalanceRepoStub{
+		teamRepoBalanceStub: &teamRepoBalanceStub{
+			teams: map[int64]*Team{105: {ID: 105, Status: TeamStatusActive, Balance: 100.0}},
+		},
+		effectiveBalances: map[int64]float64{105: 40.0},
+	}
+
+	svc := NewBillingCacheService(cacheStub, nil, nil, nil, nil, nil, &config.Config{
+		RunMode: config.RunModeStandard,
+		Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true},
+	}, nil)
+	svc.SetTeamRepository(repoStub)
+	defer svc.Stop()
+
+	svc.deductTeamBalanceCacheRelative(ctx, 105, 60.0, "service.test")
+
+	got, err := cacheStub.GetTeamBalance(ctx, 105)
+	require.NoError(t, err)
+	require.InDelta(t, 40.0, got, 1e-9, "post-charge cache fill of 40 must NOT be double-deducted to -20")
+}
+
+// M9 + M10: Async cacheWriteDeductTeamBalance failure schedules reconciliation invalidation
+// (never retries relative deduct), and transient InvalidateTeamBalance failures retry with
+// bounded backoff via the reconciler until Redis recovers and deletes stale cache.
+func TestAsyncDeductAndFailedInvalidationRetryViaReconciler(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	stub := &flakyTeamInvalidationCacheStub{
+		teamBalanceGenCacheStub: newTeamBalanceGenCacheStub(),
+		deductErr:               errors.New("redis deduct timeout"),
+		failInvalidCount:        2, // first 2 invalidations fail, 3rd succeeds
+	}
+	stub.teamBalances[106] = 100.0
+
+	svc := NewBillingCacheService(stub, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	defer svc.Stop()
+
+	require.True(t, svc.enqueueCacheWrite(cacheWriteTask{
+		kind:   cacheWriteDeductTeamBalance,
+		teamID: 106,
+		amount: 60.0,
+	}))
+
+	require.Eventually(t, func() bool {
+		_, err := stub.GetTeamBalance(ctx, 106)
+		return err != nil
+	}, 3*time.Second, 20*time.Millisecond, "reconciler must retry failed invalidation until stale 100.0 is removed")
+
+	stub.mu.Lock()
+	require.Equal(t, 1, stub.deductCalls, "failed async relative deduct must NEVER be retried")
+	require.GreaterOrEqual(t, stub.invalidCalls, 3, "failed invalidation must retry until Redis recovers")
+	stub.mu.Unlock()
 }

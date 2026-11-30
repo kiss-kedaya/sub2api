@@ -136,6 +136,10 @@ type BillingCacheService struct {
 	cacheWriteStopOnce sync.Once
 	cacheWriteMu       sync.RWMutex
 	stopped            atomic.Bool
+	teamRetryStopCh    chan struct{}
+	teamRetryWakeCh    chan struct{}
+	teamRetryMu        sync.Mutex
+	teamRetryPending   map[int64]teamBalanceInvalidationRetry
 	balanceLoadSF      singleflight.Group
 	teamBalanceLoadSF  singleflight.Group
 	teamBalanceGen     sync.Map
@@ -193,9 +197,14 @@ func (s *BillingCacheService) Stop() {
 		if ch != nil {
 			close(ch)
 		}
+		stopCh := s.teamRetryStopCh
+		if stopCh != nil {
+			close(stopCh)
+			s.teamRetryStopCh = nil
+		}
 		s.cacheWriteMu.Unlock()
 
-		if ch == nil {
+		if ch == nil && stopCh == nil {
 			return
 		}
 		s.cacheWriteWg.Wait()
@@ -211,10 +220,15 @@ func (s *BillingCacheService) Stop() {
 func (s *BillingCacheService) startCacheWriteWorkers() {
 	ch := make(chan cacheWriteTask, cacheWriteBufferSize)
 	s.cacheWriteChan = ch
+	s.teamRetryStopCh = make(chan struct{})
+	s.teamRetryWakeCh = make(chan struct{}, 1)
+	s.teamRetryPending = make(map[int64]teamBalanceInvalidationRetry)
 	for i := 0; i < cacheWriteWorkerCount; i++ {
 		s.cacheWriteWg.Add(1)
 		go s.cacheWriteWorker(ch)
 	}
+	s.cacheWriteWg.Add(1)
+	go s.teamBalanceInvalidationReconciler(s.teamRetryStopCh, s.teamRetryWakeCh)
 }
 
 // enqueueCacheWrite 尝试将任务入队，队列满时返回 false（并记录告警）。
@@ -281,10 +295,16 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 			}
 		case cacheWriteDeductTeamBalance:
 			if err := s.DeductTeamBalanceCache(ctx, task.teamID, task.amount); err != nil {
-				logger.LegacyPrintf("service.billing_cache", "Warning: deduct team balance cache failed for team %d: %v", task.teamID, err)
+				// DeductTeamBalanceCache is relative: Redis may have applied it before
+				// returning an error, so never retry the relative deduction. Schedule
+				// reconciliation invalidation from effective DB balance instead.
+				logger.LegacyPrintf("service.billing_cache", "Warning: async deduct team balance cache failed for team %d, scheduling reconciliation invalidation: %v", task.teamID, err)
+				s.scheduleTeamBalanceReconcileInvalidation(task.teamID)
 			}
 		case cacheWriteInvalidateTeamBalance:
-			_ = s.InvalidateTeamBalance(ctx, task.teamID)
+			if err := s.InvalidateTeamBalance(ctx, task.teamID); err != nil {
+				s.markTeamBalanceInvalidationRetry(task.teamID)
+			}
 		}
 		cancel()
 	}

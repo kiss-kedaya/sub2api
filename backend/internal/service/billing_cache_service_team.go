@@ -5,10 +5,22 @@ import (
 	"fmt"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
+
+const (
+	teamBalanceInvalidationRetryInitialBackoff = 50 * time.Millisecond
+	teamBalanceInvalidationRetryMaxBackoff     = 5 * time.Second
+	teamBalanceInvalidationMaxRetries          = 30
+)
+
+type teamBalanceInvalidationRetry struct {
+	attempts      int
+	nextAttemptAt time.Time
+}
 
 // SetTeamRepository injects TeamRepository after NewBillingCacheService construction
 // so existing callers and test constructors remain backward compatible.
@@ -48,31 +60,44 @@ func (s *BillingCacheService) GetTeamBalance(ctx context.Context, teamID int64) 
 		}
 	}
 
-	value, err, _ := s.teamBalanceLoadSF.Do(strconv.FormatInt(teamID, 10), func() (any, error) {
+	// Capture both local and Redis generations BEFORE joining singleflight so a load
+	// started before a wallet invalidation cannot share its stale result with requests
+	// arriving in a newer generation, while same-generation requests stay deduplicated.
+	localGen := s.currentLocalTeamBalanceGen(teamID)
+	var redisGen int64
+	var hasRedisGen bool
+	var genReadFailed bool
+	if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok && s.cache != nil {
+		genCtx, genCancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
+		if g, genErr := genCache.GetTeamBalanceGeneration(genCtx, teamID); genErr == nil {
+			redisGen = g
+			hasRedisGen = true
+		} else {
+			genReadFailed = true
+		}
+		genCancel()
+	}
+
+	if genReadFailed {
 		loadCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
 		defer cancel()
+		return s.getTeamBalanceFromDB(loadCtx, teamID)
+	}
 
-		localGen := s.currentLocalTeamBalanceGen(teamID)
-		var redisGen int64
-		var hasRedisGen bool
-		var genReadFailed bool
-		if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok && s.cache != nil {
-			if g, genErr := genCache.GetTeamBalanceGeneration(loadCtx, teamID); genErr == nil {
-				redisGen = g
-				hasRedisGen = true
-			} else {
-				genReadFailed = true
-			}
-		}
+	flightKey := strconv.FormatInt(teamID, 10) + ":" + strconv.FormatInt(localGen, 10)
+	if hasRedisGen {
+		flightKey += ":" + strconv.FormatInt(redisGen, 10)
+	}
+
+	value, err, _ := s.teamBalanceLoadSF.Do(flightKey, func() (any, error) {
+		loadCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
+		defer cancel()
 
 		balance, err := s.getTeamBalanceFromDB(loadCtx, teamID)
 		if err != nil {
 			return nil, err
 		}
 
-		if genReadFailed {
-			return balance, nil
-		}
 		_ = s.enqueueCacheWrite(cacheWriteTask{
 			kind:            cacheWriteSetTeamBalance,
 			teamID:          teamID,
@@ -174,25 +199,57 @@ func (s *BillingCacheService) setTeamBalanceCacheIfAbsentAtGeneration(
 
 func (s *BillingCacheService) setTeamBalanceCacheAtMost(ctx context.Context, teamID int64, balance float64) {
 	s.bumpLocalTeamBalanceGen(teamID)
+	localGen := s.currentLocalTeamBalanceGen(teamID)
 	teamCache, ok := s.cache.(TeamBalanceCache)
 	if !ok || s.cache == nil {
 		return
 	}
+	// Capture the Redis generation BEFORE reading PostgreSQL so a deposit +
+	// invalidation that commits between the DB read and cache publish rejects the
+	// stale exhausted balance, while an unchanged generation still publishes
+	// synchronously.
+	var redisGen int64
+	var hasRedisGen bool
+	if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok {
+		g, genErr := genCache.GetTeamBalanceGeneration(ctx, teamID)
+		if genErr != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: skipped unfenced synchronous team balance publish for team %d after generation read failure, scheduling reconciliation invalidation: %v", teamID, genErr)
+			s.scheduleTeamBalanceReconcileInvalidation(teamID)
+			return
+		}
+		redisGen = g
+		hasRedisGen = true
+	}
+
 	targetBalance := balance
 	if s.teamRepo != nil {
 		dbBalance, err := s.getTeamBalanceFromDB(ctx, teamID)
 		if err != nil {
-			logger.LegacyPrintf("service.billing_cache", "Warning: skipped team balance monotonic publish for team %d after DB read failure: %v", teamID, err)
+			logger.LegacyPrintf("service.billing_cache", "Warning: skipped team balance monotonic publish for team %d after DB read failure, scheduling reconciliation invalidation: %v", teamID, err)
+			s.scheduleTeamBalanceReconcileInvalidation(teamID)
 			return
 		}
-		if dbBalance > balance {
+		if dbBalance > balance || s.currentLocalTeamBalanceGen(teamID) != localGen {
 			// A newer deposit/credit raised the ledger balance above our snapshot; never restore the older lower balance.
 			return
 		}
 		targetBalance = dbBalance
 	}
+	if hasRedisGen {
+		if atMostGenCache, ok := s.cache.(TeamBalanceAtMostGenerationCache); ok {
+			if err := atMostGenCache.SetTeamBalanceAtMostAtGeneration(ctx, teamID, targetBalance, redisGen); err != nil {
+				logger.LegacyPrintf("service.billing_cache", "Warning: generation-fenced synchronous team balance publish failed for team %d, scheduling reconciliation invalidation: %v", teamID, err)
+				s.scheduleTeamBalanceReconcileInvalidation(teamID)
+			}
+			return
+		}
+	}
+	if s.currentLocalTeamBalanceGen(teamID) != localGen {
+		return
+	}
 	if err := teamCache.SetTeamBalanceAtMost(ctx, teamID, targetBalance); err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: monotonic team balance cache update failed for team %d: %v", teamID, err)
+		logger.LegacyPrintf("service.billing_cache", "Warning: monotonic team balance cache update failed for team %d, scheduling reconciliation invalidation: %v", teamID, err)
+		s.scheduleTeamBalanceReconcileInvalidation(teamID)
 	}
 }
 
@@ -215,7 +272,8 @@ func (s *BillingCacheService) setTeamBalanceCacheAtMostFenced(
 	if s.teamRepo != nil {
 		dbBalance, err := s.getTeamBalanceFromDB(ctx, teamID)
 		if err != nil {
-			logger.LegacyPrintf("service.billing_cache", "Warning: skipped fenced team balance publish for team %d after DB read failure: %v", teamID, err)
+			logger.LegacyPrintf("service.billing_cache", "Warning: skipped fenced team balance publish for team %d after DB read failure, scheduling reconciliation invalidation: %v", teamID, err)
+			s.scheduleTeamBalanceReconcileInvalidation(teamID)
 			return
 		}
 		if dbBalance > balance || s.currentLocalTeamBalanceGen(teamID) != localGen {
@@ -226,7 +284,8 @@ func (s *BillingCacheService) setTeamBalanceCacheAtMostFenced(
 	if hasRedisGen {
 		if atMostGenCache, ok := s.cache.(TeamBalanceAtMostGenerationCache); ok {
 			if err := atMostGenCache.SetTeamBalanceAtMostAtGeneration(ctx, teamID, targetBalance, redisGen); err != nil {
-				logger.LegacyPrintf("service.billing_cache", "Warning: generation-fenced team balance update failed for team %d: %v", teamID, err)
+				logger.LegacyPrintf("service.billing_cache", "Warning: generation-fenced team balance update failed for team %d, scheduling reconciliation invalidation: %v", teamID, err)
+				s.scheduleTeamBalanceReconcileInvalidation(teamID)
 			}
 			return
 		}
@@ -235,7 +294,8 @@ func (s *BillingCacheService) setTeamBalanceCacheAtMostFenced(
 		return
 	}
 	if err := teamCache.SetTeamBalanceAtMost(ctx, teamID, targetBalance); err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: monotonic team balance cache update failed for team %d: %v", teamID, err)
+		logger.LegacyPrintf("service.billing_cache", "Warning: monotonic team balance cache update failed for team %d, scheduling reconciliation invalidation: %v", teamID, err)
+		s.scheduleTeamBalanceReconcileInvalidation(teamID)
 	}
 }
 
@@ -260,6 +320,9 @@ func (s *BillingCacheService) QueueSetTeamBalance(teamID int64, balance float64)
 		cancel()
 	}
 	if genReadFailed {
+		// Keep unfenced writes disabled, but schedule retryable invalidation so a
+		// pre-charge cached balance cannot remain eligible indefinitely.
+		s.scheduleTeamBalanceReconcileInvalidation(teamID)
 		return
 	}
 	if s.enqueueCacheWrite(cacheWriteTask{
@@ -307,11 +370,12 @@ func (s *BillingCacheService) QueueDeductTeamBalance(teamID int64, amount float6
 	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 	defer cancel()
 	if err := s.DeductTeamBalanceCache(ctx, teamID, amount); err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: deduct team balance cache fallback failed for team %d: %v", teamID, err)
+		logger.LegacyPrintf("service.billing_cache", "Warning: deduct team balance cache fallback failed for team %d, scheduling reconciliation invalidation: %v", teamID, err)
+		s.scheduleTeamBalanceReconcileInvalidation(teamID)
 	}
 }
 
-func (s *BillingCacheService) queueInvalidateTeamBalance(teamID int64) {
+func (s *BillingCacheService) scheduleTeamBalanceReconcileInvalidation(teamID int64) {
 	if s == nil || teamID <= 0 || s.cache == nil {
 		return
 	}
@@ -324,22 +388,227 @@ func (s *BillingCacheService) queueInvalidateTeamBalance(teamID int64) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 	defer cancel()
-	_ = s.InvalidateTeamBalance(ctx, teamID)
+	if err := s.InvalidateTeamBalance(ctx, teamID); err != nil {
+		s.markTeamBalanceInvalidationRetry(teamID)
+	}
+}
+
+func (s *BillingCacheService) queueInvalidateTeamBalance(teamID int64) {
+	s.scheduleTeamBalanceReconcileInvalidation(teamID)
+}
+
+func teamBalanceInvalidationRetryDelay(attempts int) time.Duration {
+	if attempts <= 1 {
+		return teamBalanceInvalidationRetryInitialBackoff
+	}
+	delay := teamBalanceInvalidationRetryInitialBackoff
+	for i := 1; i < attempts; i++ {
+		if delay >= teamBalanceInvalidationRetryMaxBackoff {
+			return teamBalanceInvalidationRetryMaxBackoff
+		}
+		delay *= 2
+	}
+	if delay > teamBalanceInvalidationRetryMaxBackoff {
+		return teamBalanceInvalidationRetryMaxBackoff
+	}
+	return delay
+}
+
+func (s *BillingCacheService) markTeamBalanceInvalidationRetry(teamID int64) {
+	if s == nil || teamID <= 0 || s.stopped.Load() {
+		return
+	}
+	now := time.Now()
+	s.teamRetryMu.Lock()
+	if s.teamRetryPending == nil {
+		s.teamRetryPending = make(map[int64]teamBalanceInvalidationRetry)
+	}
+	entry := s.teamRetryPending[teamID]
+	entry.attempts = 1
+	entry.nextAttemptAt = now.Add(teamBalanceInvalidationRetryDelay(1))
+	s.teamRetryPending[teamID] = entry
+	wakeCh := s.teamRetryWakeCh
+	s.teamRetryMu.Unlock()
+	if wakeCh != nil {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *BillingCacheService) clearTeamBalanceInvalidationRetry(teamID int64) {
+	if s == nil || teamID <= 0 {
+		return
+	}
+	s.teamRetryMu.Lock()
+	delete(s.teamRetryPending, teamID)
+	s.teamRetryMu.Unlock()
+}
+
+func (s *BillingCacheService) teamBalanceInvalidationReconciler(stopCh <-chan struct{}, wakeCh <-chan struct{}) {
+	defer s.cacheWriteWg.Done()
+	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer = nil
+		}
+	}
+	defer stopTimer()
+
+	for {
+		due, nextWait := s.collectDueTeamBalanceInvalidations(time.Now())
+		for _, teamID := range due {
+			if s.stopped.Load() {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
+			err := s.InvalidateTeamBalance(ctx, teamID)
+			cancel()
+			if err != nil {
+				s.rescheduleTeamBalanceInvalidationRetry(teamID, err)
+			}
+		}
+
+		_, nextWait = s.collectDueTeamBalanceInvalidations(time.Now())
+		stopTimer()
+		if nextWait < 0 {
+			select {
+			case <-stopCh:
+				return
+			case <-wakeCh:
+			}
+			continue
+		}
+		if nextWait == 0 {
+			select {
+			case <-stopCh:
+				return
+			default:
+				continue
+			}
+		}
+		timer = time.NewTimer(nextWait)
+		select {
+		case <-stopCh:
+			return
+		case <-wakeCh:
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *BillingCacheService) collectDueTeamBalanceInvalidations(now time.Time) ([]int64, time.Duration) {
+	s.teamRetryMu.Lock()
+	defer s.teamRetryMu.Unlock()
+	if len(s.teamRetryPending) == 0 {
+		return nil, -1
+	}
+	var due []int64
+	var minWait time.Duration = -1
+	for teamID, entry := range s.teamRetryPending {
+		if !entry.nextAttemptAt.After(now) {
+			due = append(due, teamID)
+			continue
+		}
+		wait := entry.nextAttemptAt.Sub(now)
+		if minWait < 0 || wait < minWait {
+			minWait = wait
+		}
+	}
+	if len(due) > 0 {
+		return due, 0
+	}
+	return nil, minWait
+}
+
+func (s *BillingCacheService) rescheduleTeamBalanceInvalidationRetry(teamID int64, cause error) {
+	now := time.Now()
+	s.teamRetryMu.Lock()
+	defer s.teamRetryMu.Unlock()
+	entry, exists := s.teamRetryPending[teamID]
+	if !exists {
+		return
+	}
+	entry.attempts++
+	if entry.attempts > teamBalanceInvalidationMaxRetries {
+		delete(s.teamRetryPending, teamID)
+		logger.LegacyPrintf("service.billing_cache", "Warning: team balance reconciliation invalidation exhausted %d retries for team %d: %v", teamBalanceInvalidationMaxRetries, teamID, cause)
+		return
+	}
+	entry.nextAttemptAt = now.Add(teamBalanceInvalidationRetryDelay(entry.attempts))
+	s.teamRetryPending[teamID] = entry
 }
 
 func (s *BillingCacheService) deductTeamBalanceCacheRelative(ctx context.Context, teamID int64, amount float64, logTag string) {
 	if s == nil || teamID <= 0 || amount <= 0 {
 		return
 	}
+	// When the team repository is available, reconcile from the authoritative effective
+	// DB balance (which already includes this committed charge and any unsettled holds)
+	// under a generation fence instead of subtracting a blind relative delta. Otherwise,
+	// a concurrent cache fill that already read the post-charge effective balance would
+	// have the same charge subtracted twice.
+	if s.teamRepo != nil {
+		s.bumpLocalTeamBalanceGen(teamID)
+		localGen := s.currentLocalTeamBalanceGen(teamID)
+		var redisGen int64
+		var hasRedisGen bool
+		if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok && s.cache != nil {
+			genCtx, genCancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
+			g, genErr := genCache.GetTeamBalanceGeneration(genCtx, teamID)
+			genCancel()
+			if genErr != nil {
+				logger.LegacyPrintf(logTag, "Warning: team balance generation read failed during post-charge reconciliation for team %d, scheduling invalidation: %v", teamID, genErr)
+				s.scheduleTeamBalanceReconcileInvalidation(teamID)
+				return
+			}
+			redisGen = g
+			hasRedisGen = true
+		}
+
+		effectiveBalance, dbErr := s.getTeamBalanceFromDB(ctx, teamID)
+		if dbErr != nil {
+			logger.LegacyPrintf(logTag, "Warning: team effective balance read failed during post-charge reconciliation for team %d, scheduling invalidation: %v", teamID, dbErr)
+			s.scheduleTeamBalanceReconcileInvalidation(teamID)
+			return
+		}
+		if s.balanceBelowEligibilityThreshold(effectiveBalance) || s.InflightReservationEnabled() {
+			s.setTeamBalanceCacheAtMostFenced(ctx, teamID, effectiveBalance, localGen, redisGen, hasRedisGen)
+			return
+		}
+		if s.enqueueCacheWrite(cacheWriteTask{
+			kind:            cacheWriteSetTeamBalance,
+			teamID:          teamID,
+			balance:         effectiveBalance,
+			authoritative:   true,
+			localTeamBalGen: localGen,
+			redisTeamBalGen: redisGen,
+			hasRedisTeamGen: hasRedisGen,
+		}) {
+			return
+		}
+		writeCtx, writeCancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
+		defer writeCancel()
+		s.setTeamBalanceCacheAtMostFenced(writeCtx, teamID, effectiveBalance, localGen, redisGen, hasRedisGen)
+		return
+	}
+
 	if s.InflightReservationEnabled() {
 		if err := s.DeductTeamBalanceCache(ctx, teamID, amount); err == nil {
 			return
 		} else {
 			// DeductTeamBalanceCache is relative: an ambiguous error may have already
 			// deducted Redis, so never retry as another relative deduction. Reconcile
-			// via invalidation instead (preserving unsettled charges on DB reload).
+			// via retryable invalidation instead (preserving unsettled charges on DB reload).
 			logger.LegacyPrintf(logTag, "Warning: sync deduct team balance cache failed for team %d, reconciling via invalidation: %v", teamID, err)
-			s.queueInvalidateTeamBalance(teamID)
+			s.scheduleTeamBalanceReconcileInvalidation(teamID)
 			return
 		}
 	}
@@ -360,6 +629,7 @@ func (s *BillingCacheService) InvalidateTeamBalance(ctx context.Context, teamID 
 		logger.LegacyPrintf("service.billing_cache", "Warning: invalidate team balance cache failed for team %d: %v", teamID, err)
 		return err
 	}
+	s.clearTeamBalanceInvalidationRetry(teamID)
 	return nil
 }
 

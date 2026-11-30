@@ -183,20 +183,48 @@ func TestTeamRepo_WithdrawFromTeamAtomic_RespectsFrozenBalance(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
+	mock.MatchExpectationsInOrder(true)
 
 	repo := NewTeamRepository(db)
 	ctx := context.Background()
 
+	// 1. Frozen balance alone blocks withdrawal (after acquiring per-team advisory xact lock and checking unsettled settlements).
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+		WithArgs(teamBalanceWithdrawLockKey(5)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
 		WithArgs(int64(5)).
 		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "30.00000000", "12.00000000"))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 		WithArgs(int64(5), "ref-wd-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
+	mock.ExpectQuery(`(?s)NOT LIKE 'pg-direct-hold:%'.*FROM billing_balance_settlements AS s.*s\.status IN \(0, 1, 2, 3\)`).
+		WithArgs(int64(5)).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
 	mock.ExpectRollback()
 
 	_, err = repo.WithdrawFromTeamAtomic(ctx, 5, 11, decimal.NewFromInt(20), "ref-wd-1", "")
+	require.ErrorIs(t, err, service.ErrTeamInsufficientBalance)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// 2. Unsettled team settlements (holds/deferred debits) also reduce withdrawable balance.
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+		WithArgs(teamBalanceWithdrawLockKey(5)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
+		WithArgs(int64(5)).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "30.00000000", "0.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
+		WithArgs(int64(5), "ref-wd-2").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
+	mock.ExpectQuery(`(?s)NOT LIKE 'pg-direct-hold:%'.*FROM billing_balance_settlements AS s.*s\.status IN \(0, 1, 2, 3\)`).
+		WithArgs(int64(5)).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("15.00000000"))
+	mock.ExpectRollback()
+
+	_, err = repo.WithdrawFromTeamAtomic(ctx, 5, 11, decimal.NewFromInt(20), "ref-wd-2", "")
 	require.ErrorIs(t, err, service.ErrTeamInsufficientBalance)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

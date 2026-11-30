@@ -257,8 +257,22 @@ func (r *teamRepository) GetTeamByID(ctx context.Context, teamID int64) (*servic
 	return team, nil
 }
 
+// teamBalanceWithdrawLockMask namespaces the 64-bit PostgreSQL advisory xact lock
+// shared between team billing settlement writes (pg_advisory_xact_lock_shared) and
+// WithdrawFromTeamAtomic (pg_advisory_xact_lock). Concurrent team API charges remain
+// non-blocking with one another, while withdrawals serialize strictly against any
+// in-flight team settlement insert or hold/finalization transition.
+const teamBalanceWithdrawLockMask int64 = 0x5442574C00000000
+
+func teamBalanceWithdrawLockKey(teamID int64) int64 {
+	return teamBalanceWithdrawLockMask + teamID
+}
+
 // GetTeamEffectiveBalance returns teams.balance minus any unsettled billing_balance_settlements
 // charges/holds for teamID so cache reloads never resurrect pending merge-settlement deductions.
+// Direct-PG batch image holds (status=2, request_fingerprint LIKE 'pg-direct-hold:%') already
+// decremented teams.balance inside reserveTeamBatchImageBalance and are excluded to avoid
+// double subtraction.
 func (r *teamRepository) GetTeamEffectiveBalance(ctx context.Context, teamID int64) (float64, error) {
 	if r == nil || r.db == nil || teamID <= 0 {
 		return 0, service.ErrTeamNotFound
@@ -269,14 +283,15 @@ func (r *teamRepository) GetTeamEffectiveBalance(ctx context.Context, teamID int
 			t.balance - COALESCE((
 				SELECT SUM(
 					CASE
-						WHEN s.status = 1 AND s.expires_at > NOW() THEN s.hold_usd
-						WHEN s.status IN (2, 3) THEN s.amount_usd
+						WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
+						WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
+						WHEN s.status = 3 THEN s.amount_usd
 						ELSE 0
 					END
 				)
 				FROM billing_balance_settlements AS s
 				WHERE s.team_id = t.id
-					AND s.status IN (1, 2, 3)
+					AND s.status IN (0, 1, 2, 3)
 			), 0)
 		)::double precision
 		FROM teams AS t
@@ -876,6 +891,14 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Acquire the per-team exclusive advisory transaction lock BEFORE reading teams or
+	// unsettled settlements so concurrent team preauthorization/enqueue paths (which take
+	// pg_advisory_xact_lock_shared on the same key) cannot record a new charge between
+	// the spendable balance check and the debit.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, teamBalanceWithdrawLockKey(teamID)); err != nil {
+		return nil, fmt.Errorf("lock team withdrawal settlement gate: %w", err)
+	}
+
 	var lockedOwnerID int64
 	var teamBalRaw, teamFrozenRaw string
 	if err := tx.QueryRowContext(ctx,
@@ -912,7 +935,29 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 		}, nil
 	}
 
-	teamAvail := teamTrunc8(teamParseDecimal(teamBalRaw)).Sub(teamTrunc8(teamParseDecimal(teamFrozenRaw)))
+	// Subtract unsettled team settlement charges/holds using the same status set as
+	// GetTeamEffectiveBalance, excluding direct-PG holds whose amount is already
+	// deducted from teams.balance and tracked in teams.frozen_balance.
+	var unsettledRaw string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
+				WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
+				WHEN s.status = 3 THEN s.amount_usd
+				ELSE 0
+			END
+		), 0)::text
+		FROM billing_balance_settlements AS s
+		WHERE s.team_id = $1
+			AND s.status IN (0, 1, 2, 3)
+	`, teamID).Scan(&unsettledRaw); err != nil {
+		return nil, fmt.Errorf("sum unsettled team settlements for withdraw: %w", err)
+	}
+
+	teamAvail := teamTrunc8(teamParseDecimal(teamBalRaw)).
+		Sub(teamTrunc8(teamParseDecimal(teamFrozenRaw))).
+		Sub(teamTrunc8(teamParseDecimal(unsettledRaw)))
 	if teamAvail.LessThan(amtDec) {
 		return nil, service.ErrTeamInsufficientBalance
 	}

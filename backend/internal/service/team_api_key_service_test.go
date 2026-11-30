@@ -555,3 +555,78 @@ func TestTeamAPIKeyService_GetTeamDayUsageSummary_NormalizesToConfiguredTimezone
 	require.Equal(t, expectedDay, spyRepo.capturedStart)
 	require.Equal(t, expectedDay, spyRepo.capturedEnd)
 }
+
+type teamWalletEffectiveStubRepo struct {
+	*memTeamRepo
+	effective map[int64]float64
+}
+
+func (r *teamWalletEffectiveStubRepo) GetTeamEffectiveBalance(_ context.Context, teamID int64) (float64, error) {
+	if bal, ok := r.effective[teamID]; ok {
+		return bal, nil
+	}
+	return 0, ErrTeamNotFound
+}
+
+// Minor A: GetTeamWallet reports effective spendable balance (subtracting unsettled
+// team settlements) when the repository supports GetTeamEffectiveBalance, while keeping
+// Frozen scoped to teams.frozen_balance.
+func TestTeamAPIKeyService_GetTeamWalletUsesEffectiveBalanceWhenSupported(t *testing.T) {
+	baseRepo := newMemTeamRepo()
+	baseRepo.teams[7] = &Team{ID: 7, Status: TeamStatusActive, Balance: 75.25, FrozenBalance: 4.50}
+	effRepo := &teamWalletEffectiveStubRepo{
+		memTeamRepo: baseRepo,
+		effective:   map[int64]float64{7: 60.0},
+	}
+
+	apiKeySvc := &APIKeyService{teamRepo: effRepo}
+	wallet, err := apiKeySvc.GetTeamWallet(context.Background(), 7)
+	require.NoError(t, err)
+	require.InDelta(t, 60.0, wallet.Balance, 1e-9)
+	require.InDelta(t, 4.50, wallet.Frozen, 1e-9)
+}
+
+// Minor B: When an owner/admin updates another member's team key group routes,
+// group entitlement is validated against the key owner (apiKey.UserID), not the caller.
+func TestTeamAPIKeyService_UpdateGroupRoutesValidatesAgainstKeyOwnerNotCaller(t *testing.T) {
+	teamRepo := newMemTeamRepo()
+	keyRepo := newFakeTeamAPIKeyRepo()
+	userRepo := &fakeTeamUserRepo{users: map[int64]*User{
+		1: {ID: 1, Status: StatusActive, Role: RoleUser, Email: "owner@example.test", AllowedGroups: []int64{10, 20}},
+		2: {ID: 2, Status: StatusActive, Role: RoleUser, Email: "member@example.test", AllowedGroups: []int64{10}},
+	}}
+	groupRepo := &fakeTeamGroupRepo{groups: map[int64]*Group{
+		10: {ID: 10, Name: "public", Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, IsExclusive: false},
+		20: {ID: 20, Name: "exclusive-vip", Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, IsExclusive: true},
+	}}
+
+	teamRepo.users[1] = &TeamUserRecord{ID: 1, Email: "owner@example.test", Username: "owner", Status: StatusActive}
+	teamRepo.users[2] = &TeamUserRecord{ID: 2, Email: "member@example.test", Username: "member", Status: StatusActive}
+	teamSvc := NewTeamService(teamRepo, nil, nil, NewSettingService(nil, &config.Config{}))
+	allowMem := true
+	team, err := teamSvc.CreateTeam(context.Background(), 1, CreateTeamRequest{
+		Name:                   "Group Scope Team",
+		AllowMemberKeyCreation: &allowMem,
+	})
+	require.NoError(t, err)
+	teamRepo.members[team.ID][2] = &TeamMember{
+		ID: 202, TeamID: team.ID, UserID: 2, Role: TeamRoleMember, Status: TeamMemberStatusActive, JoinedAt: time.Now(),
+	}
+
+	apiKeySvc := NewAPIKeyService(keyRepo, userRepo, groupRepo, nil, nil, newFakeTeamAuthCache(), &config.Config{})
+	apiKeySvc.SetTeamDependencies(teamRepo, nil)
+
+	gPublic := int64(10)
+	gVIP := int64(20)
+	memberKey, err := apiKeySvc.CreateTeamAPIKey(context.Background(), team.ID, 2, CreateAPIKeyRequest{
+		Name:    "member-key",
+		GroupID: &gPublic,
+	})
+	require.NoError(t, err)
+
+	// Owner (who CAN access exclusive group 20) tries to assign group 20 to member 2's key (member 2 CANNOT access 20).
+	_, err = apiKeySvc.UpdateTeamAPIKey(context.Background(), team.ID, memberKey.ID, 1, UpdateAPIKeyRequest{
+		GroupID: &gVIP,
+	})
+	require.ErrorIs(t, err, ErrGroupNotAllowed, "owner must not assign an exclusive group the key owner lacks access to")
+}

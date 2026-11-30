@@ -172,7 +172,7 @@ func (k *APIKey) EnsureKeyHash() {
 		return
 	}
 	if k.KeyHash == "" {
-		k.KeyHash = HashAPIKey(k.Key)
+		k.KeyHash = HashAPIKeyForScope(k.Key, k.TeamID)
 	}
 	if k.KeyPrefix == "" {
 		k.KeyPrefix = APIKeyPrefixFromPlaintext(k.Key)

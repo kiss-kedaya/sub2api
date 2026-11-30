@@ -229,11 +229,13 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 				SpreadEligible:       intent.SubsiteSpreadEligible,
 			})
 		}
-		mediaUsage := intent.Usage
-		if mediaUsage.TeamID == nil && cmd.TeamID != nil {
-			mediaUsage.TeamID = cloneInt64Pointer(cmd.TeamID)
+		if !result.TeamUsageDailyRecorded {
+			mediaUsage := intent.Usage
+			if mediaUsage.TeamID == nil && cmd.TeamID != nil {
+				mediaUsage.TeamID = cloneInt64Pointer(cmd.TeamID)
+			}
+			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &mediaUsage)
 		}
-		recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &mediaUsage)
 	}
 	if cmd.BalancePreauthorized {
 		if guard != nil {
@@ -466,6 +468,10 @@ func scaleVideoMediaIntent(unit MediaBillingIntent, factor float64, seconds int)
 		i.Usage.AccountStatsCost = &value
 	}
 	i.Usage.VideoDurationSeconds = &seconds
+	if i.Command.TeamID != nil && *i.Command.TeamID > 0 {
+		i.Command.TeamUsageTotalCost = i.Usage.TotalCost
+		i.Command.TeamUsageActualCost = i.Usage.ActualCost
+	}
 	i.Command.RequestFingerprint = ""
 	i.Command.Normalize()
 	return i
@@ -743,6 +749,11 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 		intent.Command.Normalize()
 		intent.Usage.RequestID = intent.Command.RequestID
 		intent.Usage.CreatedAt = time.Now()
+		if intent.Command.TeamID != nil && *intent.Command.TeamID > 0 {
+			intent.Command.TeamUsageBucketDate = teamUsageBucketDate(intent.Usage.CreatedAt)
+			intent.Command.TeamUsageTotalCost = intent.Usage.TotalCost
+			intent.Command.TeamUsageActualCost = intent.Usage.ActualCost
+		}
 		duration := int(time.Since(job.CreatedAt).Milliseconds())
 		intent.Usage.DurationMs = &duration
 		var err error

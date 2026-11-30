@@ -338,7 +338,7 @@ func (s *APIKeyService) CreateTeamAPIKey(ctx context.Context, teamID, callerUser
 		apiKey.Group = primaryGroup
 	}
 
-	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	s.invalidateTeamAuthCacheByPlaintext(ctx, apiKey.Key)
 	s.compileAPIKeyIPRules(apiKey)
 	s.overlaySubsiteGroupForTeam(ctx, team.SubsiteID, apiKey)
 
@@ -409,12 +409,22 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 	var pendingRouteIDs []int64
 	var replaceRoutes bool
 	if req.GroupID != nil || req.GroupIDs != nil {
-		user, err := s.userRepo.GetByID(ctx, callerUserID)
+		caller, err := s.userRepo.GetByID(ctx, callerUserID)
 		if err != nil {
 			return nil, fmt.Errorf("get user: %w", err)
 		}
-		if !int64PtrEqual(team.SubsiteID, user.SubsiteID) {
+		if !int64PtrEqual(team.SubsiteID, caller.SubsiteID) {
 			return nil, ErrTeamSubsiteMismatch
+		}
+		keyOwner := caller
+		if apiKey.UserID != callerUserID {
+			keyOwner, err = s.userRepo.GetByID(ctx, apiKey.UserID)
+			if err != nil {
+				return nil, fmt.Errorf("get key owner: %w", err)
+			}
+			if !int64PtrEqual(team.SubsiteID, keyOwner.SubsiteID) {
+				return nil, ErrTeamSubsiteMismatch
+			}
 		}
 		if req.GroupIDs == nil && len(apiKey.RouteGroupIDs) > 1 {
 			return nil, infraerrors.BadRequest("API_KEY_SMART_ROUTES_REQUIRE_GROUP_IDS", "smart-routing keys require group_ids to change groups")
@@ -423,7 +433,7 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 		if req.GroupIDs != nil {
 			incomingIDs = *req.GroupIDs
 		}
-		routeIDs, primaryGroupID, primaryGroup, err := s.validateTeamAPIKeyGroupRoutes(ctx, user, team, req.GroupID, incomingIDs)
+		routeIDs, primaryGroupID, primaryGroup, err := s.validateTeamAPIKeyGroupRoutes(ctx, keyOwner, team, req.GroupID, incomingIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -524,27 +534,31 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 			UpdateWithGroupRoutes(ctx context.Context, key *APIKey, fields APIKeyUpdateFields, groupIDs []int64) error
 		}); ok {
 			if err := atomicUpdater.UpdateWithGroupRoutes(ctx, apiKey, fields, pendingRouteIDs); err != nil {
-				s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+				s.invalidateTeamAuthCacheByPlaintext(ctx, apiKey.Key)
 				return nil, fmt.Errorf("update team api key: %w", err)
 			}
 		} else {
 			if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
-				s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+				s.invalidateTeamAuthCacheByPlaintext(ctx, apiKey.Key)
 				return nil, fmt.Errorf("update team api key: %w", err)
 			}
 			if err := s.replaceAPIKeyGroupRoutes(ctx, apiKey.ID, pendingRouteIDs); err != nil {
-				s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+				s.invalidateTeamAuthCacheByPlaintext(ctx, apiKey.Key)
 				return nil, fmt.Errorf("update team api key routes: %w", err)
 			}
 		}
 	} else if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
-		s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+		s.invalidateTeamAuthCacheByPlaintext(ctx, apiKey.Key)
 		return nil, fmt.Errorf("update team api key: %w", err)
 	}
 
 	s.InvalidateAuthCacheForAPIKey(ctx, apiKey)
 	if rotatedFrom != "" && rotatedFrom != apiKey.Key {
-		s.InvalidateAuthCacheByKey(ctx, rotatedFrom)
+		s.invalidateTeamAuthCacheByPlaintext(ctx, rotatedFrom)
+	}
+	if fields.Key && apiKey.Key != "" {
+		// Evict any cross-instance negative L1 entry cached under personal hash before rotation.
+		s.invalidateTeamAuthCacheByPlaintext(ctx, apiKey.Key)
 	}
 	if rotatedFromHash != "" && rotatedFromHash != apiKey.KeyHash {
 		s.InvalidateAuthCacheByHash(ctx, rotatedFromHash)
@@ -581,7 +595,8 @@ func (s *APIKeyService) DeleteTeamAPIKey(ctx context.Context, teamID, keyID, cal
 	return nil
 }
 
-// GetTeamWallet reads the live team wallet balance and frozen balance for /v1/sub2api/account.
+// GetTeamWallet reads the spendable team wallet balance (subtracting unsettled
+// team settlement charges when supported) and batch-job frozen balance for /v1/sub2api/account.
 func (s *APIKeyService) GetTeamWallet(ctx context.Context, teamID int64) (*AccountWallet, error) {
 	if s == nil || s.teamRepo == nil || teamID <= 0 {
 		return nil, fmt.Errorf("get team wallet: invalid team")
@@ -593,7 +608,15 @@ func (s *APIKeyService) GetTeamWallet(ctx context.Context, teamID int64) (*Accou
 	if team == nil {
 		return nil, fmt.Errorf("get team wallet: %w", ErrTeamNotFound)
 	}
-	return &AccountWallet{Balance: team.Balance, Frozen: team.FrozenBalance}, nil
+	spendable := team.Balance
+	if reader, ok := s.teamRepo.(teamSpendableBalanceReader); ok {
+		eff, effErr := reader.GetTeamEffectiveBalance(ctx, teamID)
+		if effErr != nil {
+			return nil, fmt.Errorf("get team effective wallet balance: %w", effErr)
+		}
+		spendable = eff
+	}
+	return &AccountWallet{Balance: spendable, Frozen: team.FrozenBalance}, nil
 }
 
 // GetTeamDayUsageSummary reads the team's daily aggregate usage from team_usage_daily for /v1/sub2api/account.

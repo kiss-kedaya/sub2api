@@ -95,6 +95,10 @@ func (w *LiveBalanceAdjustmentOutboxWorker) Start() {
 		w.running.Store(true)
 		w.wg.Add(1)
 		go w.run()
+		if w.teamRepo != nil && w.teamApplier != nil {
+			w.wg.Add(1)
+			go w.runTeam()
+		}
 	})
 }
 
@@ -123,16 +127,11 @@ func (w *LiveBalanceAdjustmentOutboxWorker) run() {
 		case <-w.ctx.Done():
 			return
 		case <-pollTimer.C:
-			userCount, teamCount, userErr, teamErr := w.processBatchDetailed(w.ctx, liveBalanceOutboxBatchSize)
+			userCount, userErr := w.processUserBatchLimit(w.ctx, liveBalanceOutboxBatchSize)
 			if userErr != nil && w.ctx.Err() == nil {
 				w.recordFailure("claim", 0, userErr)
 			}
-			if teamErr != nil && w.ctx.Err() == nil {
-				w.recordFailure("claim_team", 0, teamErr)
-			}
-			userProgressed := userErr == nil && userCount > 0
-			teamProgressed := teamErr == nil && teamCount > 0
-			if !userProgressed && !teamProgressed {
+			if userErr != nil || userCount == 0 {
 				pollDelay *= 2
 				if pollDelay > liveBalanceOutboxPollMaxInterval {
 					pollDelay = liveBalanceOutboxPollMaxInterval
@@ -143,6 +142,37 @@ func (w *LiveBalanceAdjustmentOutboxWorker) run() {
 			pollTimer.Reset(pollDelay)
 		case <-cleanupTicker.C:
 			w.cleanup(w.ctx)
+		}
+	}
+}
+
+// runTeam polls the team outbox on an independent schedule tied to w.ctx so a
+// lock or slow query on live_team_balance_adjustment_outbox never stalls personal
+// wallet delivery, while preserving at most one active poll for the team queue.
+func (w *LiveBalanceAdjustmentOutboxWorker) runTeam() {
+	defer w.wg.Done()
+	pollTimer := time.NewTimer(0)
+	defer pollTimer.Stop()
+	pollDelay := liveBalanceOutboxPollInterval
+
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-pollTimer.C:
+			teamCount, teamErr := w.processTeamBatchLimit(w.ctx, liveBalanceOutboxBatchSize)
+			if teamErr != nil && w.ctx.Err() == nil {
+				w.recordFailure("claim_team", 0, teamErr)
+			}
+			if teamErr != nil || teamCount == 0 {
+				pollDelay *= 2
+				if pollDelay > liveBalanceOutboxPollMaxInterval {
+					pollDelay = liveBalanceOutboxPollMaxInterval
+				}
+			} else {
+				pollDelay = liveBalanceOutboxPollInterval
+			}
+			pollTimer.Reset(pollDelay)
 		}
 	}
 }

@@ -339,7 +339,7 @@ func TestGatewayKeyAccount_TeamKeyReturnsTeamWalletEmptySubsAndTeamDailyUsage(t 
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/sub2api/account?timezone=UTC", nil)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/sub2api/account", nil)
 	c.Set(string(middleware2.ContextKeyAPIKey), teamAPIKey)
 
 	h.KeyAccount(c)

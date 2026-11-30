@@ -486,6 +486,11 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	if p.shouldUpdateAccountQuota() {
 		cmd.AccountQuotaCost = p.Cost.TotalCost * p.AccountRateMultiplier
 	}
+	if cmd.TeamID != nil && *cmd.TeamID > 0 && usageLog != nil {
+		cmd.TeamUsageBucketDate = teamUsageBucketDate(usageLog.CreatedAt)
+		cmd.TeamUsageTotalCost = usageLog.TotalCost
+		cmd.TeamUsageActualCost = canonicalUsageActualCost(p.Cost)
+	}
 
 	cmd.Normalize()
 	return cmd
@@ -543,15 +548,16 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	result, applyErr := repo.Apply(billingCtx, cmd)
 	if applyErr == nil && result != nil {
 		evictExhaustedUsageAuthCaches(billingCtx, p, result)
-		if result.Applied {
-			recordTeamUsageDailyBestEffort(billingCtx, deps.teamUsageRecorder, usageLog)
-		}
 	}
 	if balancePreauthorized {
 		// Finalize even when Apply reports a duplicate. A prior worker may have
 		// committed finalization_pending and crashed before settling the Redis
 		// hold; Applied=false is therefore not proof that settlement completed.
-		finalizeErr := guard.Finalize(billingCtx, cmd.BalanceCost, cmd.RequestFingerprint)
+		// Give Finalize an independent billing timeout so slow post-Apply side
+		// effects never starve hold settlement.
+		finalizeCtx, finalizeCancel := detachedBillingContext(ctx)
+		finalizeErr := guard.Finalize(finalizeCtx, cmd.BalanceCost, cmd.RequestFingerprint)
+		finalizeCancel()
 		if applyErr != nil || finalizeErr != nil {
 			return false, errors.Join(applyErr, finalizeErr)
 		}
@@ -562,6 +568,13 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if result == nil || !result.Applied {
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
 		return false, nil
+	}
+
+	// Real PG repositories persist team_usage_daily atomically inside repo.Apply
+	// (setting TeamUsageDailyRecorded=true). Only fall back to the standalone
+	// best-effort recorder when a narrow stub repository did not record it.
+	if !result.TeamUsageDailyRecorded {
+		recordTeamUsageDailyBestEffort(ctx, deps.teamUsageRecorder, usageLog)
 	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
@@ -1122,12 +1135,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if claudeFallback {
 		origMultiplier := multiplier
 		multiplier = s.adjustClaudeFallbackMultiplier(ctx, user.ID, apiKey, billingGroup, multiplier)
-		if multiplier != origMultiplier {
-			if billingGroup != nil && billingGroup.ID > 0 {
-				_, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, billingGroup, user.ID, billingGroup.ID, billingGroup.RateMultiplier)
-			} else {
-				subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: multiplier, FloorRate: multiplier, EligibleForSpread: false}
-			}
+		if billingGroup != nil && billingGroup.ID > 0 {
+			_, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, billingGroup, user.ID, billingGroup.ID, billingGroup.RateMultiplier)
+		} else if multiplier != origMultiplier {
+			subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: multiplier, FloorRate: multiplier, EligibleForSpread: false}
 		}
 	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。高峰因子按请求时刻现算，

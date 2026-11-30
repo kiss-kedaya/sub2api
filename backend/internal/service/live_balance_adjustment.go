@@ -281,33 +281,50 @@ func syncCommittedTeamLiveBalanceAdjustment(cache *BillingCacheService, teamID i
 	if cache == nil || teamID <= 0 || delta == 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
 		return
 	}
-	if cache.mergeSettlementEnabled() && delta < 0 {
+	var succeeded bool
+	if cache.mergeSettlementEnabled() && delta < 0 && cache.teamRepo == nil {
 		var deducted bool
 		syncCommittedLiveBalanceAdjustmentWith(
 			func(ctx context.Context) error {
+				var err error
 				if !deducted {
 					deducted = true
-					return cache.DeductTeamBalanceCache(ctx, teamID, -delta)
+					err = cache.DeductTeamBalanceCache(ctx, teamID, -delta)
+				} else {
+					// DeductTeamBalanceCache is relative; if the initial call failed
+					// with an ambiguous error, fall back to idempotent invalidation so
+					// retries never double-deduct.
+					err = cache.InvalidateTeamBalance(ctx, teamID)
 				}
-				// DeductTeamBalanceCache is relative; if the initial call failed
-				// with an ambiguous error, fall back to idempotent invalidation so
-				// retries never double-deduct.
-				return cache.InvalidateTeamBalance(ctx, teamID)
+				if err == nil {
+					succeeded = true
+				}
+				return err
 			},
 			teamID,
 			eventID,
 			delta,
 		)
+		if !succeeded {
+			cache.scheduleTeamBalanceReconcileInvalidation(teamID)
+		}
 		return
 	}
 	syncCommittedLiveBalanceAdjustmentWith(
 		func(ctx context.Context) error {
-			return cache.InvalidateTeamBalance(ctx, teamID)
+			err := cache.InvalidateTeamBalance(ctx, teamID)
+			if err == nil {
+				succeeded = true
+			}
+			return err
 		},
 		teamID,
 		eventID,
 		delta,
 	)
+	if !succeeded {
+		cache.scheduleTeamBalanceReconcileInvalidation(teamID)
+	}
 }
 
 func syncCommittedRawLiveBalanceAdjustment(cache BillingCache, userID int64, eventID string, delta float64) {

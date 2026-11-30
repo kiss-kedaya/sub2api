@@ -146,6 +146,9 @@ func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := lockUserSubsiteTeamsForDetachTx(ctx, tx, userID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		userID,
@@ -162,6 +165,83 @@ func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64
 		return fmt.Errorf("clear user subsite_id: %w", err)
 	}
 	return tx.Commit()
+}
+
+// lockUserSubsiteTeamsForDetachTx locks the user's subsite teams and team_members
+// rows in global canonical order (teams by id ASC -> team_members by team_id, id ASC)
+// BEFORE locking users, preventing AB-BA deadlocks with DepositToTeamAtomic,
+// WithdrawFromTeamAtomic, TransferOwnershipAtomic, and AcceptInvitationAtomic.
+func lockUserSubsiteTeamsForDetachTx(ctx context.Context, tx *sql.Tx, userID int64) error {
+	if tx == nil || userID <= 0 {
+		return nil
+	}
+	teamRows, err := tx.QueryContext(ctx,
+		`SELECT t.id
+		   FROM teams t
+		  WHERE t.subsite_id IS NOT NULL
+		    AND t.deleted_at IS NULL
+		    AND (
+		        t.owner_user_id = $1
+		        OR EXISTS (
+		            SELECT 1
+		              FROM team_members tm
+		             WHERE tm.team_id = t.id
+		               AND tm.user_id = $1
+		               AND tm.deleted_at IS NULL
+		        )
+		    )
+		  ORDER BY t.id ASC
+		  FOR UPDATE`,
+		userID,
+	)
+	if err != nil {
+		return fmt.Errorf("lock user subsite teams: %w", err)
+	}
+	for teamRows.Next() {
+		var ignored int64
+		if scanErr := teamRows.Scan(&ignored); scanErr != nil {
+			_ = teamRows.Close()
+			return fmt.Errorf("scan locked user subsite team: %w", scanErr)
+		}
+	}
+	if err := teamRows.Err(); err != nil {
+		_ = teamRows.Close()
+		return fmt.Errorf("iterate locked user subsite teams: %w", err)
+	}
+	if err := teamRows.Close(); err != nil {
+		return fmt.Errorf("close locked user subsite teams: %w", err)
+	}
+
+	memberRows, err := tx.QueryContext(ctx,
+		`SELECT tm.id
+		   FROM team_members tm
+		   JOIN teams t ON t.id = tm.team_id
+		  WHERE tm.user_id = $1
+		    AND tm.deleted_at IS NULL
+		    AND t.subsite_id IS NOT NULL
+		    AND t.deleted_at IS NULL
+		  ORDER BY tm.team_id ASC, tm.id ASC
+		  FOR UPDATE OF tm`,
+		userID,
+	)
+	if err != nil {
+		return fmt.Errorf("lock user subsite team memberships: %w", err)
+	}
+	for memberRows.Next() {
+		var ignored int64
+		if scanErr := memberRows.Scan(&ignored); scanErr != nil {
+			_ = memberRows.Close()
+			return fmt.Errorf("scan locked user subsite team membership: %w", scanErr)
+		}
+	}
+	if err := memberRows.Err(); err != nil {
+		_ = memberRows.Close()
+		return fmt.Errorf("iterate locked user subsite team memberships: %w", err)
+	}
+	if err := memberRows.Close(); err != nil {
+		return fmt.Errorf("close locked user subsite team memberships: %w", err)
+	}
+	return nil
 }
 
 func detachUserFromSubsiteTeamsTx(ctx context.Context, tx *sql.Tx, userID int64) error {
@@ -1092,15 +1172,20 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		thawAt = &t
 	}
 
+	fundingScope := strings.TrimSpace(input.FundingScope)
+	if fundingScope != service.SubsiteCommissionFundingScopeTeam {
+		fundingScope = service.SubsiteCommissionFundingScopePersonal
+	}
+
 	var ledgerID int64
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsite_commission_ledger (
-			subsite_id, source_type, source_ref_id, user_id, group_id, order_id,
+			subsite_id, source_type, source_ref_id, user_id, group_id, order_id, funding_scope,
 			billed_amount, platform_cost, spread_amount, status, thaw_at, thawed_at, note
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		ON CONFLICT (source_type, source_ref_id) DO NOTHING
 		RETURNING id`,
-		input.SubsiteID, input.SourceType, input.SourceRefID, input.UserID, input.GroupID, input.OrderID,
+		input.SubsiteID, input.SourceType, input.SourceRefID, input.UserID, input.GroupID, input.OrderID, fundingScope,
 		billed.StringFixed(8), platformCost.StringFixed(8), spread.StringFixed(8),
 		status, thawAt, thawedAt, input.Note,
 	).Scan(&ledgerID)
@@ -1325,7 +1410,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 		rows, err = tx.QueryContext(ctx,
 			`SELECT id, spread_amount::text, reversed_amount::text
 			   FROM subsite_commission_ledger
-			  WHERE subsite_id = $1 AND user_id = $2 AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3
+			  WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3
 			  ORDER BY id ASC
 			  FOR UPDATE`,
 			subsiteID, userID, since.UTC(),
@@ -1334,7 +1419,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 		rows, err = tx.QueryContext(ctx,
 			`SELECT id, spread_amount::text, reversed_amount::text
 			   FROM subsite_commission_ledger
-			  WHERE subsite_id = $1 AND user_id = $2 AND status = 'frozen' AND spread_amount > reversed_amount
+			  WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'frozen' AND spread_amount > reversed_amount
 			  ORDER BY id ASC
 			  FOR UPDATE`,
 			subsiteID, userID,
@@ -1404,7 +1489,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 			thawedRows, tErr = tx.QueryContext(ctx,
 				`SELECT id, spread_amount::text, reversed_amount::text
 				   FROM subsite_commission_ledger
-				  WHERE subsite_id = $1 AND user_id = $2 AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3
+				  WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3
 				  ORDER BY id ASC
 				  FOR UPDATE`,
 				subsiteID, userID, since.UTC(),
@@ -1413,7 +1498,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 			thawedRows, tErr = tx.QueryContext(ctx,
 				`SELECT id, spread_amount::text, reversed_amount::text
 				   FROM subsite_commission_ledger
-				  WHERE subsite_id = $1 AND user_id = $2 AND status = 'thawed' AND spread_amount > reversed_amount
+				  WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'thawed' AND spread_amount > reversed_amount
 				  ORDER BY id ASC
 				  FOR UPDATE`,
 				subsiteID, userID,
@@ -1583,7 +1668,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderByCumulativeRatioAtomic
 		rows, err = tx.QueryContext(ctx,
 			`SELECT id, status, spread_amount::text, reversed_amount::text
 			   FROM subsite_commission_ledger
-			  WHERE subsite_id = $1 AND user_id = $2 AND spread_amount > 0 AND status IN ('frozen', 'thawed') AND spread_amount > reversed_amount AND created_at >= $3
+			  WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND spread_amount > 0 AND status IN ('frozen', 'thawed') AND spread_amount > reversed_amount AND created_at >= $3
 			  ORDER BY id ASC
 			  FOR UPDATE`,
 			subsiteID, userID, since.UTC(),
@@ -1592,7 +1677,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderByCumulativeRatioAtomic
 		rows, err = tx.QueryContext(ctx,
 			`SELECT id, status, spread_amount::text, reversed_amount::text
 			   FROM subsite_commission_ledger
-			  WHERE subsite_id = $1 AND user_id = $2 AND spread_amount > 0 AND status IN ('frozen', 'thawed') AND spread_amount > reversed_amount
+			  WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND spread_amount > 0 AND status IN ('frozen', 'thawed') AND spread_amount > reversed_amount
 			  ORDER BY id ASC
 			  FOR UPDATE`,
 			subsiteID, userID,
@@ -3657,6 +3742,7 @@ func (r *subsiteRepository) SumUserEarnedSpreadSince(ctx context.Context, subsit
 		   FROM subsite_commission_ledger
 		  WHERE subsite_id = $1
 		    AND user_id = $2
+		    AND funding_scope = 'personal'
 		    AND spread_amount > 0
 		    AND status IN ('frozen', 'thawed')
 		    AND created_at >= $3`,
@@ -4421,6 +4507,14 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 			return nil, nil, service.ErrSubsiteApplicationNotFound
 		}
 		return nil, nil, fmt.Errorf("lookup subsite application applicant: %w", err)
+	}
+
+	// Lock applicant's subsite teams & team_members BEFORE users to match
+	// DepositToTeamAtomic / team_repo lock order (teams -> team_members -> users)
+	// and prevent AB-BA deadlocks while keeping detachUserFromSubsiteTeamsTx inside
+	// the approval transaction.
+	if err := lockUserSubsiteTeamsForDetachTx(ctx, tx, applicantID); err != nil {
+		return nil, nil, err
 	}
 
 	var (

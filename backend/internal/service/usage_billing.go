@@ -59,6 +59,14 @@ type UsageBillingCommand struct {
 	APIKeyQuotaCost      float64
 	APIKeyRateLimitCost  float64
 	AccountQuotaCost     float64
+
+	// TeamUsageBucketDate/TotalCost/ActualCost carry the daily rollup delta so
+	// UsageBillingRepository.Apply persists team_usage_daily in the same
+	// transaction as usage_billing_dedup (exact-once, crash-recoverable).
+	// Excluded from buildUsageBillingFingerprint for cross-version retry compatibility.
+	TeamUsageBucketDate string  `json:"team_usage_bucket_date,omitempty"`
+	TeamUsageTotalCost  float64 `json:"team_usage_total_cost,omitempty"`
+	TeamUsageActualCost float64 `json:"team_usage_actual_cost,omitempty"`
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -202,6 +210,7 @@ type UsageBillingApplyResult struct {
 	APIKeyQuotaExhausted      bool
 	TeamBudgetExhausted       bool
 	TeamMemberQuotaExhausted  bool
+	TeamUsageDailyRecorded    bool
 	NewBalance                *float64           // post-deduction balance (nil = no balance deduction)
 	BalanceOverdrafted        bool               // true when the sufficient-balance guard missed and debt was still recorded
 	QuotaState                *AccountQuotaState // post-increment quota state (nil = no quota increment)

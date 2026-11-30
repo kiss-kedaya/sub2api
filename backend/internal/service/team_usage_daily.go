@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -33,20 +34,23 @@ func teamSubsiteIDFromAPIKey(apiKey *APIKey) *int64 {
 	return &v
 }
 
-func recordTeamUsageDailyBestEffort(ctx context.Context, recorder TeamUsageDailyRecorder, usageLog *UsageLog) {
-	if recorder == nil || usageLog == nil || usageLog.TeamID == nil || *usageLog.TeamID <= 0 || usageLog.UserID <= 0 {
-		return
-	}
-	occurredAt := usageLog.CreatedAt
+func teamUsageBucketDate(occurredAt time.Time) string {
 	if occurredAt.IsZero() {
 		occurredAt = timezone.Now()
 	} else if loc := timezone.Location(); loc != nil {
 		occurredAt = occurredAt.In(loc)
 	}
+	return occurredAt.Format("2006-01-02")
+}
+
+func recordTeamUsageDailyBestEffort(ctx context.Context, recorder TeamUsageDailyRecorder, usageLog *UsageLog) {
+	if recorder == nil || usageLog == nil || usageLog.TeamID == nil || *usageLog.TeamID <= 0 || usageLog.UserID <= 0 {
+		return
+	}
 	delta := TeamUsageDailyDelta{
 		TeamID:       *usageLog.TeamID,
 		UserID:       usageLog.UserID,
-		BucketDate:   occurredAt.Format("2006-01-02"),
+		BucketDate:   teamUsageBucketDate(usageLog.CreatedAt),
 		Requests:     1,
 		InputTokens:  int64(usageLog.InputTokens),
 		OutputTokens: int64(usageLog.OutputTokens),

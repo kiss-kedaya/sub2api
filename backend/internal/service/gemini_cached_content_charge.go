@@ -182,11 +182,13 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 				SpreadEligible:       intent.SubsiteSpreadEligible,
 			})
 		}
-		cachedUsage := intent.Usage
-		if cachedUsage.TeamID == nil && cmd.TeamID != nil {
-			cachedUsage.TeamID = cloneInt64Pointer(cmd.TeamID)
+		if !result.TeamUsageDailyRecorded {
+			cachedUsage := intent.Usage
+			if cachedUsage.TeamID == nil && cmd.TeamID != nil {
+				cachedUsage.TeamID = cloneInt64Pointer(cmd.TeamID)
+			}
+			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &cachedUsage)
 		}
-		recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &cachedUsage)
 	}
 	if cmd.BalancePreauthorized {
 		var finalizeErr error

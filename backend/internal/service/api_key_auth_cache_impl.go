@@ -200,16 +200,26 @@ func (s *APIKeyService) authCacheKey(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *APIKeyService) getAuthCacheEntry(ctx context.Context, cacheKey string) (*APIKeyAuthCacheEntry, bool) {
+func (s *APIKeyService) authTeamCacheKey(key string) string {
+	return HashTeamAPIKey(key)
+}
+
+func (s *APIKeyService) getAuthCacheEntryForPlaintext(ctx context.Context, key, personalCacheKey string) (*APIKeyAuthCacheEntry, bool) {
+	teamCacheKey := s.authTeamCacheKey(key)
 	if s.authCacheL1 != nil {
-		if val, ok := s.authCacheL1.Get(cacheKey); ok {
+		if val, ok := s.authCacheL1.Get(personalCacheKey); ok {
+			if entry, ok := val.(*APIKeyAuthCacheEntry); ok {
+				return entry, true
+			}
+		}
+		if val, ok := s.authCacheL1.Get(teamCacheKey); ok {
 			if entry, ok := val.(*APIKeyAuthCacheEntry); ok {
 				return entry, true
 			}
 		}
 	}
 	if s.authNegativeCacheL1 != nil {
-		if val, ok := s.authNegativeCacheL1.Get(cacheKey); ok {
+		if val, ok := s.authNegativeCacheL1.Get(personalCacheKey); ok {
 			if entry, ok := val.(*APIKeyAuthCacheEntry); ok && entry.NotFound {
 				return entry, true
 			}
@@ -218,12 +228,15 @@ func (s *APIKeyService) getAuthCacheEntry(ctx context.Context, cacheKey string) 
 	if s.cache == nil || !s.authCfg.l2Enabled() {
 		return nil, false
 	}
-	entry, err := s.cache.GetAuthCache(ctx, cacheKey)
-	if err != nil {
-		return nil, false
+	if entry, err := s.cache.GetAuthCache(ctx, personalCacheKey); err == nil {
+		s.setAuthCacheL1(personalCacheKey, entry)
+		return entry, true
 	}
-	s.setAuthCacheL1(cacheKey, entry)
-	return entry, true
+	if entry, err := s.cache.GetAuthCache(ctx, teamCacheKey); err == nil {
+		s.setAuthCacheL1(teamCacheKey, entry)
+		return entry, true
+	}
+	return nil, false
 }
 
 func (s *APIKeyService) setAuthCacheL1(cacheKey string, entry *APIKeyAuthCacheEntry) {
@@ -286,12 +299,20 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
 	apiKey.Key = key
+	apiKey.EnsureKeyHash()
 	snapshot := s.snapshotFromAPIKey(ctx, apiKey)
 	if snapshot == nil {
 		return nil, fmt.Errorf("get api key: %w", ErrAPIKeyNotFound)
 	}
 	entry := &APIKeyAuthCacheEntry{Snapshot: snapshot}
-	s.setAuthCacheEntry(ctx, cacheKey, entry, s.authCfg.l2TTL)
+	// Team API keys are cached under their domain-separated key_hash (HashTeamAPIKey)
+	// so pre-team gateways querying sha256(plaintext) in shared Redis L2 never hit them,
+	// and DB invalidation triggers emitting api_keys.key_hash evict them directly.
+	targetCacheKey := cacheKey
+	if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		targetCacheKey = s.authTeamCacheKey(key)
+	}
+	s.setAuthCacheEntry(ctx, targetCacheKey, entry, s.authCfg.l2TTL)
 	return entry, nil
 }
 
@@ -529,9 +550,8 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		TeamID:        cloneInt64Pointer(snapshot.TeamID),
 		RouteGroupIDs: snapshot.RouteGroupIDs,
 		Key:           key,
-		// 缓存键就是 sha256(明文)，即落库的 key_hash：命中快照后仍然保留
-		// 哈希/前缀，后续按哈希失效缓存或展示前缀都不需要回表。
-		KeyHash:     HashAPIKey(key),
+		// 缓存键与落库 key_hash 一致：个人 key 为 sha256(明文)，团队 key 为域分离摘要。
+		KeyHash:     HashAPIKeyForScope(key, snapshot.TeamID),
 		KeyPrefix:   APIKeyPrefixFromPlaintext(key),
 		Name:        snapshot.Name,
 		Status:      snapshot.Status,

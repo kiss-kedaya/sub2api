@@ -11,12 +11,18 @@ import (
 )
 
 type TeamLiveBalanceAdjustmentEvent struct {
-	ID            int64
-	TeamID        int64
-	PredecessorID int64
-	DeltaUnits    int64
-	Attempts      int
-	CreatedAt     time.Time
+	ID                int64
+	TeamID            int64
+	PredecessorID     int64
+	DeltaUnits        int64
+	RequiresReconcile bool
+	DecodeError       string
+	Attempts          int
+	CreatedAt         time.Time
+}
+
+type teamLiveBalanceOutboxClaimReleaser interface {
+	ReleaseTeamClaimedBatch(ctx context.Context, ids []int64, workerID string) (int64, error)
 }
 
 func (e TeamLiveBalanceAdjustmentEvent) RedisEventID() string {
@@ -78,14 +84,17 @@ type teamLiveBalanceAdjustmentApplier interface {
 	ApplyExternalTeamBalanceOutboxAdjustment(ctx context.Context, event TeamLiveBalanceAdjustmentEvent) error
 }
 
-var errLiveBalanceAdjustmentTeamGone = errors.New("live balance outbox team is gone")
+var (
+	errLiveBalanceAdjustmentTeamGone      = errors.New("live balance outbox team is gone")
+	errLiveBalanceOutboxRequiresReconcile = errors.New("live team balance outbox event requires full wallet reconciliation")
+)
 
 func (s *BillingCacheService) shouldInvalidateLegacyTeamBalanceForOutbox(events ...TeamLiveBalanceAdjustmentEvent) bool {
 	if !s.mergeSettlementEnabled() {
 		return true
 	}
 	for _, event := range events {
-		if event.DeltaUnits > 0 {
+		if event.RequiresReconcile || event.DeltaUnits > 0 {
 			return true
 		}
 	}
@@ -98,6 +107,16 @@ func (s *BillingCacheService) ApplyExternalTeamBalanceOutboxAdjustment(
 ) error {
 	if s == nil || s.cache == nil {
 		return errors.New("live balance cache is unavailable")
+	}
+	if event.RequiresReconcile {
+		_ = s.InvalidateTeamBalance(ctx, event.TeamID)
+		if liveWallet, ok := s.cache.(TeamLiveBalanceWallet); ok {
+			_ = liveWallet.InvalidateTeamLiveBalance(ctx, event.TeamID)
+		}
+		if event.DecodeError != "" {
+			return fmt.Errorf("%w: %s", errLiveBalanceOutboxRequiresReconcile, event.DecodeError)
+		}
+		return fmt.Errorf("%w: team_id=%d event_id=%d", errLiveBalanceOutboxRequiresReconcile, event.TeamID, event.ID)
 	}
 	cache, ok := s.cache.(teamLiveBalanceWatermarkedAdjustmentCache)
 	if !ok {
@@ -234,6 +253,9 @@ func (a *recoveringTeamLiveBalanceAdjustmentApplier) ApplyExternalTeamBalanceOut
 	if a == nil || a.cache == nil {
 		return errors.New("team live balance adjustment applier is unavailable")
 	}
+	if event.RequiresReconcile {
+		return a.reconcileUndecodableTeamEvent(ctx, event)
+	}
 	err := a.cache.ApplyExternalTeamBalanceOutboxAdjustment(ctx, event)
 	switch {
 	case err == nil:
@@ -248,6 +270,79 @@ func (a *recoveringTeamLiveBalanceAdjustmentApplier) ApplyExternalTeamBalanceOut
 		})
 	default:
 		return err
+	}
+}
+
+// reconcileUndecodableTeamEvent reconciles a team wallet whose outbox delta could
+// not be applied incrementally (e.g., > 2^53-1 scaled units). It marks the event
+// deliverable only after Redis matches the authoritative PostgreSQL balance. If
+// the authoritative balance itself cannot be represented in Redis, it evicts the
+// stale Redis live wallet & legacy cache so stale funds can never be spent, while
+// returning an error so the failure remains visible and isolated to this team.
+func (a *recoveringTeamLiveBalanceAdjustmentApplier) reconcileUndecodableTeamEvent(
+	ctx context.Context,
+	event TeamLiveBalanceAdjustmentEvent,
+) error {
+	if err := a.cache.InvalidateTeamBalance(ctx, event.TeamID); err != nil {
+		return fmt.Errorf("invalidate legacy team balance cache during reconciliation: %w", err)
+	}
+	evictStaleLiveWallet := func() {
+		if a.cache != nil && a.cache.cache != nil {
+			if liveWallet, ok := a.cache.cache.(TeamLiveBalanceWallet); ok {
+				_ = liveWallet.InvalidateTeamLiveBalance(ctx, event.TeamID)
+			}
+		}
+	}
+	if a.snapshotReader == nil || a.healer == nil {
+		evictStaleLiveWallet()
+		return fmt.Errorf("reconcile team live balance event %d: recovery dependencies unavailable (%s)", event.ID, event.DecodeError)
+	}
+	state, err := a.healer.LoadTeamLiveBalanceWatermarkState(ctx, event.TeamID)
+	if err != nil {
+		a.healFailures.Add(1)
+		return fmt.Errorf("load team live balance watermark state for reconciliation: %w", err)
+	}
+	snapshot, err := a.snapshotReader.LoadLiveTeamBalanceInitializationSnapshot(ctx, event.TeamID)
+	if err != nil {
+		if errors.Is(err, ErrTeamNotFound) {
+			evictStaleLiveWallet()
+		}
+		return a.wrapTeamSnapshotError("load team live balance reconciliation snapshot", event.TeamID, err)
+	}
+	if snapshot.HasUnsettled {
+		a.healFailures.Add(1)
+		return fmt.Errorf("reconcile team live balance event %d: team_id=%d has unsettled billing", event.ID, event.TeamID)
+	}
+
+	// If no live Redis wallet currently exists and the authoritative balance is
+	// representable, initialize it directly; otherwise CAS-rebuild the existing
+	// wallet to the authoritative PostgreSQL balance and latest watermark.
+	targetWatermark := snapshot.Watermark
+	if targetWatermark < event.ID {
+		targetWatermark = event.ID
+	}
+	result, err := a.healer.RebuildTeamLiveBalanceAtWatermark(
+		ctx,
+		event.TeamID,
+		state,
+		snapshot.Balance,
+		targetWatermark,
+	)
+	if err != nil {
+		a.healFailures.Add(1)
+		// If the authoritative balance itself cannot be represented in Redis (or
+		// rebuild fails), proactively evict any stale Redis live wallet so billing
+		// cannot keep reading stale pre-event funds.
+		evictStaleLiveWallet()
+		return fmt.Errorf("reconcile team live balance event %d (%s): %w", event.ID, event.DecodeError, err)
+	}
+	switch result.Outcome {
+	case LiveBalanceOutcomeApplied, LiveBalanceOutcomeIdempotent:
+		a.healed.Add(1)
+		return nil
+	default:
+		a.healFailures.Add(1)
+		return fmt.Errorf("reconcile team live balance event %d conflict: team_id=%d", event.ID, event.TeamID)
 	}
 }
 
@@ -433,18 +528,59 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEventBatch(parent context
 		}
 		return
 	}
+	// Any event requiring full wallet reconciliation (e.g., out-of-range delta)
+	// must be processed individually rather than sent to the incremental batch script.
+	for idx := range events {
+		if events[idx].RequiresReconcile {
+			if idx > 0 {
+				prefix := events[:idx]
+				suffix := events[idx:]
+				if !w.applyTeamContiguousBatch(parent, batchApplier, prefix) {
+					w.releaseTeamEventBatchClaims(suffix)
+					return
+				}
+				w.processTeamEventBatch(parent, suffix)
+				return
+			}
+			head := events[0]
+			tail := events[1:]
+			delivered, _ := w.processTeamEventWithResult(parent, head)
+			if !delivered {
+				w.releaseTeamEventBatchClaims(tail)
+				return
+			}
+			w.processTeamEventBatch(parent, tail)
+			return
+		}
+	}
 	// Isolate a head event near/at the attempt cap so a terminal or persistently failing
 	// head row does not burn the retry budget of newer events in the same team batch.
 	if len(events) > 1 && events[0].Attempts+1 >= liveBalanceOutboxMaxAttempts {
 		head := events[0]
 		tail := events[1:]
-		delivered, cause := w.processTeamEventWithResult(parent, head)
+		delivered, _ := w.processTeamEventWithResult(parent, head)
 		if !delivered {
-			w.retryTeamEventBatch(tail, cause)
+			// Release unattempted successors without incrementing their attempts or
+			// assigning independent backoff; the repository prefix check keeps them
+			// queued behind head until head succeeds.
+			w.releaseTeamEventBatchClaims(tail)
 			return
 		}
 		w.processTeamEventBatch(parent, tail)
 		return
+	}
+	w.applyTeamContiguousBatch(parent, batchApplier, events)
+}
+
+func (w *LiveBalanceAdjustmentOutboxWorker) applyTeamContiguousBatch(
+	parent context.Context,
+	batchApplier interface {
+		ApplyExternalTeamBalanceOutboxAdjustments(context.Context, []TeamLiveBalanceAdjustmentEvent) error
+	},
+	events []TeamLiveBalanceAdjustmentEvent,
+) bool {
+	if len(events) == 0 {
+		return true
 	}
 	ids := make([]int64, len(events))
 	for i := range events {
@@ -457,7 +593,7 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEventBatch(parent context
 		w.handleTeamApplyFailure(events[0], err, func(reason string) error {
 			return w.abandonTeamEventBatch(events, reason)
 		}, func(cause error) { w.retryTeamEventBatch(events, cause) })
-		return
+		return false
 	}
 	ackCtx, ackCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	acked, err := w.teamRepo.MarkTeamDeliveredBatch(ackCtx, ids, w.workerID)
@@ -467,9 +603,33 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEventBatch(parent context
 	}
 	if err != nil {
 		w.recordFailure("ack_team_batch", events[len(events)-1].ID, err)
-		return
+		return false
 	}
 	w.lastError.Store("")
+	return true
+}
+
+func (w *LiveBalanceAdjustmentOutboxWorker) releaseTeamEventBatchClaims(events []TeamLiveBalanceAdjustmentEvent) {
+	if len(events) == 0 || w.teamRepo == nil {
+		return
+	}
+	ids := make([]int64, len(events))
+	for i := range events {
+		ids[i] = events[i].ID
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if releaser, ok := w.teamRepo.(teamLiveBalanceOutboxClaimReleaser); ok {
+		if _, err := releaser.ReleaseTeamClaimedBatch(ctx, ids, w.workerID); err != nil {
+			w.recordFailure("release_team_claim_batch", events[0].ID, err)
+		}
+		return
+	}
+	// Fallback for narrow mock repositories that do not implement ReleaseTeamClaimedBatch.
+	_, err := w.teamRepo.RetryTeamClaimedBatch(ctx, ids, w.workerID, time.Now().UTC(), "deferred behind head event")
+	if err != nil {
+		w.recordFailure("release_team_claim_batch", events[0].ID, err)
+	}
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) handleTeamApplyFailure(

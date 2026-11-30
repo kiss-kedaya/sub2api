@@ -13,9 +13,14 @@ const (
 	// 迁移 327 的 key_prefix VARCHAR(16) 留了余量，当前固定取前 8 位
 	// （sk-xxxxx），与 #464 的 key_prefix DTO 语义一致。
 	APIKeyDisplayPrefixLen = 8
+	// teamAPIKeyHashDomainPrefix domain-separates team API key hashes from plain
+	// sha256(key) personal hashes. Gateways running the pre-team base revision only
+	// query key_hash = sha256(key) and Redis L2 auth cache under sha256(key), so
+	// they can never accidentally recognize a team key as a personal credential.
+	teamAPIKeyHashDomainPrefix = "sub2api:team_key:v1:"
 )
 
-// HashAPIKey 返回 API Key 明文的 SHA-256 小写 hex 摘要。
+// HashAPIKey 返回个人 API Key 明文的 SHA-256 小写 hex 摘要。
 //
 // 为什么是「不加盐的 SHA-256」：
 //   - 生成的 key 本体是 256 bit CSPRNG 随机值（GenerateKey 用 crypto/rand
@@ -31,6 +36,22 @@ const (
 func HashAPIKey(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
+}
+
+// HashTeamAPIKey returns the domain-separated 64-hex SHA-256 digest used to
+// store and cache team-scoped API keys so pre-team gateways cannot match them.
+func HashTeamAPIKey(key string) string {
+	sum := sha256.Sum256([]byte(teamAPIKeyHashDomainPrefix + key))
+	return hex.EncodeToString(sum[:])
+}
+
+// HashAPIKeyForScope returns the storage/cache digest for either a personal key
+// or a team-scoped key.
+func HashAPIKeyForScope(key string, teamID *int64) string {
+	if teamID != nil && *teamID > 0 {
+		return HashTeamAPIKey(key)
+	}
+	return HashAPIKey(key)
 }
 
 // apiKeyDisplayMinPlaintextLen 与 handler 层脱敏规则保持一致：

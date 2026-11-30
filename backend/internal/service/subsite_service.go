@@ -366,6 +366,11 @@ type SubsiteAdminConfigUpdateInput struct {
 	AutoApproveDomains   *bool
 }
 
+const (
+	SubsiteCommissionFundingScopePersonal = "personal"
+	SubsiteCommissionFundingScopeTeam     = "team"
+)
+
 type SubsiteCommissionCreditInput struct {
 	SubsiteID    int64
 	SourceType   string
@@ -373,6 +378,7 @@ type SubsiteCommissionCreditInput struct {
 	UserID       *int64
 	GroupID      *int64
 	OrderID      *int64
+	FundingScope string
 	BilledAmount decimal.Decimal
 	PlatformCost decimal.Decimal
 	SpreadAmount decimal.Decimal

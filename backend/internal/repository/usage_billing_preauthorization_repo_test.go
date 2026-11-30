@@ -322,3 +322,71 @@ func TestBalancePreauthorizationRepositoryErrors(t *testing.T) {
 	require.EqualError(t, repo.MarkBalancePreauthorizationAuthorized(context.Background(), "request", 1), "database unavailable")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// M4: Team preauthorization prepare & state transitions must acquire the shared
+// per-team withdraw advisory lock so WithdrawFromTeamAtomic cannot race between
+// reading unsettled settlements and debiting teams.balance.
+func TestPrepareBalancePreauthorizationTeamAcquiresSharedWithdrawLock(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	mock.MatchExpectationsInOrder(true)
+
+	teamID := int64(55)
+	expiresAt := time.Now().UTC().Add(time.Hour)
+	updatedAt := time.Now().UTC()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock_shared\(\$1::bigint\)`).
+		WithArgs(teamBalanceWithdrawLockKey(teamID)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(prepareBalancePreauthorizationSQL).
+		WithArgs("req-team-preauth-1", int64(7), "auth-fp", int64(42), sql.NullInt64{Int64: teamID, Valid: true}, 2.5, int16(0), expiresAt, int16(0), int16(1)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
+			"hold_usd", "amount_usd", "status", "expires_at", "updated_at",
+		}).AddRow("req-team-preauth-1", 7, 42, teamID, "", "auth-fp", "2.50000000", "0", 0, expiresAt, updatedAt))
+	mock.ExpectCommit()
+
+	repo := &usageBillingRepository{db: db}
+	rec, err := repo.PrepareBalancePreauthorization(context.Background(), &service.BalancePreauthorizationCommand{
+		RequestID:                "req-team-preauth-1",
+		APIKeyID:                 7,
+		UserID:                   42,
+		TeamID:                   &teamID,
+		AuthorizationFingerprint: "auth-fp",
+		HoldAmount:               2.5,
+		ExpiresAt:                expiresAt,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, rec.TeamID)
+	require.Equal(t, teamID, *rec.TeamID)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Transition SQL queries must embed the exact same advisory lock mask literal.
+	lockExpr := `pg_advisory_xact_lock_shared\(` + teamWithdrawLockMaskLiteral + `::bigint \+ team_id\)`
+	for _, tc := range []struct {
+		name string
+		call func(*usageBillingRepository) error
+	}{
+		{"authorize", func(r *usageBillingRepository) error {
+			return r.MarkBalancePreauthorizationAuthorized(context.Background(), "req-team-preauth-1", 7)
+		}},
+		{"advance_hold", func(r *usageBillingRepository) error {
+			return r.AdvanceBalancePreauthorizationHold(context.Background(), "req-team-preauth-1", 7, 3.0)
+		}},
+		{"begin_finalization", func(r *usageBillingRepository) error {
+			return r.BeginBalancePreauthorizationFinalization(context.Background(), "req-team-preauth-1", 7, 1.25, "fp")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tdb, tmock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tdb.Close() })
+			tmock.ExpectExec(`(?s)WITH team_lock AS.*` + lockExpr + `.*UPDATE billing_balance_settlements`).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			require.NoError(t, tc.call(&usageBillingRepository{db: tdb}))
+			require.NoError(t, tmock.ExpectationsWereMet())
+		})
+	}
+}

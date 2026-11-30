@@ -156,6 +156,12 @@ func TestSubsiteRepo_ClearUserSubsiteID_BlocksOwnedSubsiteTeamAndDetachesMember(
 		repo := NewSubsiteRepository(db).(*subsiteRepository)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT t\.id\s+FROM teams t.*ORDER BY t\.id ASC\s+FOR UPDATE`).
+			WithArgs(int64(21)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
+		mock.ExpectQuery(`(?s)SELECT tm\.id\s+FROM team_members tm.*FOR UPDATE`).
+			WithArgs(int64(21)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectExec(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(21)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -177,6 +183,12 @@ func TestSubsiteRepo_ClearUserSubsiteID_BlocksOwnedSubsiteTeamAndDetachesMember(
 		repo := NewSubsiteRepository(db).(*subsiteRepository)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT t\.id\s+FROM teams t.*ORDER BY t\.id ASC\s+FOR UPDATE`).
+			WithArgs(int64(22)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`(?s)SELECT tm\.id\s+FROM team_members tm.*FOR UPDATE`).
+			WithArgs(int64(22)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectExec(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(22)).
 			WillReturnResult(sqlmock.NewResult(0, 1))

@@ -180,15 +180,25 @@ func (r *apiKeyRepository) findByCredential(ctx context.Context, key string, dec
 	if key == "" {
 		return nil, service.ErrAPIKeyNotFound
 	}
-	hash := service.HashAPIKey(key)
-	m, err := decorate(r.activeQuery().Where(apikey.KeyHashEQ(hash))).Only(ctx)
+	personalHash := service.HashAPIKey(key)
+	teamHash := service.HashTeamAPIKey(key)
+	m, err := decorate(r.activeQuery().Where(apikey.KeyHashIn(personalHash, teamHash))).Only(ctx)
 	if err == nil {
+		// Enforce domain separation: team rows must match teamHash and personal rows
+		// must match personalHash so cross-scope spoofing is impossible.
+		if m.TeamID != nil && *m.TeamID > 0 {
+			if m.KeyHash != teamHash {
+				return nil, service.ErrAPIKeyNotFound
+			}
+		} else if m.KeyHash != personalHash {
+			return nil, service.ErrAPIKeyNotFound
+		}
 		return m, nil
 	}
 	if !dbent.IsNotFound(err) {
 		return nil, err
 	}
-	return decorate(r.activeQuery().Where(apikey.KeyEQ(key))).Only(ctx)
+	return decorate(r.activeQuery().Where(apikey.KeyEQ(key), apikey.TeamIDIsNil())).Only(ctx)
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
@@ -353,7 +363,7 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		// 否则旧明文还会被过渡期回退查询命中（旧 key 未失效）。
 		// 这里强制按 key.Key 重算而不是仅补空值：调用方可能只改了明文却带着
 		// 旧哈希（例如直接调用仓库的脚本/测试），补空逻辑会把旧哈希写回去。
-		key.KeyHash = service.HashAPIKey(key.Key)
+		key.KeyHash = service.HashAPIKeyForScope(key.Key, key.TeamID)
 		key.KeyPrefix = service.APIKeyPrefixFromPlaintext(key.Key)
 		return r.withTx(ctx, func(exec *dbent.Client) error {
 			if err := r.updateFields(ctx, exec, key, fields); err != nil {
@@ -373,7 +383,7 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 
 func (r *apiKeyRepository) UpdateWithGroupRoutes(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields, groupIDs []int64) error {
 	if fields.Key {
-		key.KeyHash = service.HashAPIKey(key.Key)
+		key.KeyHash = service.HashAPIKeyForScope(key.Key, key.TeamID)
 		key.KeyPrefix = service.APIKeyPrefixFromPlaintext(key.Key)
 	}
 	return r.withTx(ctx, func(exec *dbent.Client) error {
@@ -840,7 +850,7 @@ func (r *apiKeyRepository) ExistsByKey(ctx context.Context, key string) (bool, e
 	}
 	count, err := r.activeQuery().
 		Where(apikey.Or(
-			apikey.KeyHashEQ(service.HashAPIKey(key)),
+			apikey.KeyHashIn(service.HashAPIKey(key), service.HashTeamAPIKey(key)),
 			apikey.KeyEQ(key),
 		)).
 		Count(ctx)

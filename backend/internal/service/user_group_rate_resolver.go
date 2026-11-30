@@ -183,6 +183,17 @@ func (r *userGroupRateResolver) ResolveForAPIKeyWithSubsiteMeta(
 			if res.Applied {
 				return res.EffectiveRate, res
 			}
+			// Team subsite resolution failed at billing time and the charge will be
+			// priced at groupDefaultMultiplier. Freeze a zero-spread decision now so
+			// async settlement can never retroactively compute markup from a later
+			// pricing snapshot reload.
+			return groupDefaultMultiplier, SubsiteRateResolution{
+				Applied:           true,
+				EffectiveRate:     groupDefaultMultiplier,
+				FloorRate:         groupDefaultMultiplier,
+				SubsiteID:         cloneInt64Pointer(apiKey.Team.SubsiteID),
+				EligibleForSpread: false,
+			}
 		}
 		return groupDefaultMultiplier, fallback
 	}

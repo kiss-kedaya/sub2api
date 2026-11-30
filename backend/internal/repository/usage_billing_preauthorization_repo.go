@@ -42,8 +42,7 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 	if cmd.TeamID != nil && *cmd.TeamID > 0 {
 		teamID = sql.NullInt64{Int64: *cmd.TeamID, Valid: true}
 	}
-	var scannedTeamID sql.NullInt64
-	err := r.db.QueryRowContext(ctx, `
+	const prepareSQL = `
 		INSERT INTO billing_balance_settlements (
 			request_id,
 			api_key_id,
@@ -86,12 +85,41 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 			status,
 			expires_at,
 			updated_at
-	`, requestID, cmd.APIKeyID, fingerprint, cmd.UserID, teamID, holdAmount,
-		service.BalanceSettlementPrepared,
-		expiresAt,
-		service.BalanceSettlementPrepared,
-		service.BalanceSettlementAuthorized,
-	).Scan(
+	`
+	var row *sql.Row
+	var tx *sql.Tx
+	if teamID.Valid {
+		var txErr error
+		tx, txErr = r.db.BeginTx(ctx, nil)
+		if txErr != nil {
+			return nil, txErr
+		}
+		defer func() {
+			if tx != nil {
+				_ = tx.Rollback()
+			}
+		}()
+		if _, lockErr := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(teamID.Int64)); lockErr != nil {
+			return nil, lockErr
+		}
+		row = tx.QueryRowContext(ctx, prepareSQL,
+			requestID, cmd.APIKeyID, fingerprint, cmd.UserID, teamID, holdAmount,
+			service.BalanceSettlementPrepared,
+			expiresAt,
+			service.BalanceSettlementPrepared,
+			service.BalanceSettlementAuthorized,
+		)
+	} else {
+		row = r.db.QueryRowContext(ctx, prepareSQL,
+			requestID, cmd.APIKeyID, fingerprint, cmd.UserID, teamID, holdAmount,
+			service.BalanceSettlementPrepared,
+			expiresAt,
+			service.BalanceSettlementPrepared,
+			service.BalanceSettlementAuthorized,
+		)
+	}
+	var scannedTeamID sql.NullInt64
+	err := row.Scan(
 		&record.RequestID,
 		&record.APIKeyID,
 		&record.UserID,
@@ -113,6 +141,12 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		tx = nil
 	}
 	return record, nil
 }

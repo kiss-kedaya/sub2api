@@ -6,9 +6,66 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+var (
+	teamWithdrawLockMaskLiteral     = strconv.FormatInt(teamBalanceWithdrawLockMask, 10)
+	markBalancePreauthAuthorizedSQL = `
+		WITH team_lock AS (
+			SELECT pg_advisory_xact_lock_shared(` + teamWithdrawLockMaskLiteral + `::bigint + team_id)
+			FROM billing_balance_settlements
+			WHERE request_id = $1 AND api_key_id = $2 AND team_id IS NOT NULL
+		)
+		UPDATE billing_balance_settlements
+		SET status = CASE WHEN status = $4 THEN status ELSE $3 END,
+			updated_at = CASE WHEN status = $4 THEN updated_at ELSE NOW() END
+		WHERE request_id = $1
+			AND api_key_id = $2
+			AND (SELECT COUNT(*) FROM team_lock) >= 0
+			AND status IN ($5, $4)
+			AND expires_at > NOW()
+	`
+	advanceBalancePreauthHoldSQL = `
+		WITH team_lock AS (
+			SELECT pg_advisory_xact_lock_shared(` + teamWithdrawLockMaskLiteral + `::bigint + team_id)
+			FROM billing_balance_settlements
+			WHERE request_id = $1 AND api_key_id = $2 AND team_id IS NOT NULL
+		)
+		UPDATE billing_balance_settlements
+		SET hold_usd = GREATEST(hold_usd, $3),
+			updated_at = CASE WHEN hold_usd < $3 THEN NOW() ELSE updated_at END
+		WHERE request_id = $1
+			AND api_key_id = $2
+			AND (SELECT COUNT(*) FROM team_lock) >= 0
+			AND status = $4
+	`
+	beginBalancePreauthFinalizationSQL = `
+		WITH team_lock AS (
+			SELECT pg_advisory_xact_lock_shared(` + teamWithdrawLockMaskLiteral + `::bigint + team_id)
+			FROM billing_balance_settlements
+			WHERE request_id = $1 AND api_key_id = $2 AND team_id IS NOT NULL
+		)
+		UPDATE billing_balance_settlements
+		SET status = CASE WHEN status IN ($5, $7, $8, $9) THEN status ELSE $5 END,
+			amount_usd = CASE WHEN status IN ($5, $7, $8, $9) THEN amount_usd ELSE $3 END,
+			request_fingerprint = CASE WHEN status IN ($5, $7, $8, $9) THEN request_fingerprint ELSE $4 END,
+			updated_at = CASE WHEN status IN ($5, $7, $8, $9) THEN updated_at ELSE NOW() END
+		WHERE request_id = $1
+			AND api_key_id = $2
+			AND (SELECT COUNT(*) FROM team_lock) >= 0
+			AND (
+				status = $6
+				OR (
+					status IN ($5, $7, $8, $9)
+					AND amount_usd = $3
+					AND request_fingerprint = $4
+				)
+			)
+	`
 )
 
 func (r *usageBillingRepository) MarkBalancePreauthorizationAuthorized(ctx context.Context, requestID string, apiKeyID int64) error {
@@ -16,15 +73,7 @@ func (r *usageBillingRepository) MarkBalancePreauthorizationAuthorized(ctx conte
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `
-		UPDATE billing_balance_settlements
-		SET status = CASE WHEN status = $4 THEN status ELSE $3 END,
-			updated_at = CASE WHEN status = $4 THEN updated_at ELSE NOW() END
-		WHERE request_id = $1
-			AND api_key_id = $2
-			AND status IN ($5, $4)
-			AND expires_at > NOW()
-	`, requestID, apiKeyID,
+	result, err := r.db.ExecContext(ctx, markBalancePreauthAuthorizedSQL, requestID, apiKeyID,
 		service.BalanceSettlementAuthorized,
 		service.BalanceSettlementAuthorized,
 		service.BalanceSettlementPrepared,
@@ -50,14 +99,7 @@ func (r *usageBillingRepository) AdvanceBalancePreauthorizationHold(
 	if holdAmount < 0 || math.IsNaN(holdAmount) || math.IsInf(holdAmount, 0) {
 		return service.ErrInvalidBillingPreauthorizationEstimate
 	}
-	result, err := r.db.ExecContext(ctx, `
-		UPDATE billing_balance_settlements
-		SET hold_usd = GREATEST(hold_usd, $3),
-			updated_at = CASE WHEN hold_usd < $3 THEN NOW() ELSE updated_at END
-		WHERE request_id = $1
-			AND api_key_id = $2
-			AND status = $4
-	`, requestID, apiKeyID, holdAmount, service.BalanceSettlementAuthorized)
+	result, err := r.db.ExecContext(ctx, advanceBalancePreauthHoldSQL, requestID, apiKeyID, holdAmount, service.BalanceSettlementAuthorized)
 	return balancePreauthorizationTransitionResult(result, err, service.BalanceSettlementAuthorized)
 }
 
@@ -77,23 +119,7 @@ func (r *usageBillingRepository) BeginBalancePreauthorizationFinalization(
 	if amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) || requestFingerprint == "" {
 		return service.ErrInvalidBillingPreauthorizationEstimate
 	}
-	result, err := r.db.ExecContext(ctx, `
-		UPDATE billing_balance_settlements
-		SET status = CASE WHEN status IN ($5, $7, $8, $9) THEN status ELSE $5 END,
-			amount_usd = CASE WHEN status IN ($5, $7, $8, $9) THEN amount_usd ELSE $3 END,
-			request_fingerprint = CASE WHEN status IN ($5, $7, $8, $9) THEN request_fingerprint ELSE $4 END,
-			updated_at = CASE WHEN status IN ($5, $7, $8, $9) THEN updated_at ELSE NOW() END
-		WHERE request_id = $1
-			AND api_key_id = $2
-			AND (
-				status = $6
-				OR (
-					status IN ($5, $7, $8, $9)
-					AND amount_usd = $3
-					AND request_fingerprint = $4
-				)
-			)
-	`, requestID, apiKeyID, amount, requestFingerprint,
+	result, err := r.db.ExecContext(ctx, beginBalancePreauthFinalizationSQL, requestID, apiKeyID, amount, requestFingerprint,
 		service.BalanceSettlementFinalizationPending,
 		service.BalanceSettlementAuthorized,
 		service.BalanceSettlementPending,
