@@ -3135,6 +3135,7 @@ func (r *oauthPendingFlowUserRepo) Create(ctx context.Context, user *service.Use
 		SetSignupSource(user.SignupSource).
 		SetNillableLastLoginAt(user.LastLoginAt).
 		SetNillableLastActiveAt(user.LastActiveAt).
+		SetNillableSubsiteID(user.SubsiteID).
 		Save(ctx)
 	if err != nil {
 		return err
@@ -3228,6 +3229,7 @@ func (r *oauthPendingFlowUserRepo) Update(ctx context.Context, user *service.Use
 		SetSignupSource(user.SignupSource).
 		SetNillableLastLoginAt(user.LastLoginAt).
 		SetNillableLastActiveAt(user.LastActiveAt).
+		SetNillableSubsiteID(user.SubsiteID).
 		Save(ctx)
 	if err != nil {
 		return err
@@ -3512,6 +3514,7 @@ func oauthPendingFlowServiceUser(entity *dbent.User) *service.User {
 		TotpEnabled:         entity.TotpEnabled,
 		TotpEnabledAt:       entity.TotpEnabledAt,
 		TotalRecharged:      entity.TotalRecharged,
+		SubsiteID:           entity.SubsiteID,
 		CreatedAt:           entity.CreatedAt,
 		UpdatedAt:           entity.UpdatedAt,
 	}

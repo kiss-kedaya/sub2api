@@ -249,3 +249,83 @@ func TestGetOIDCConnectOAuthConfig_DefaultsCompatibilityFlagsToSafeValuesWhenSet
 	require.True(t, got.UsePKCE)
 	require.True(t, got.ValidateIDToken)
 }
+
+func TestGetOIDCConnectOAuthConfig_ValidateIDTokenFalseResolvesOrRejectsUserInfoWithExplicitAuthAndTokenURLs(t *testing.T) {
+	restore := SetAdminOutboundAllowPrivateForTest(true)
+	defer restore()
+
+	var includeUserInfo bool
+	var discoveryHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/issuer/.well-known/openid-configuration" {
+			discoveryHits++
+			meta := map[string]string{
+				"authorization_endpoint": "https://discovery.example.test/auth",
+				"token_endpoint":         "https://discovery.example.test/token",
+			}
+			if includeUserInfo {
+				meta["userinfo_endpoint"] = "https://discovery.example.test/userinfo"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"authorization_endpoint":%q,"token_endpoint":%q,"userinfo_endpoint":%q}`,
+				meta["authorization_endpoint"], meta["token_endpoint"], meta["userinfo_endpoint"])
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	baseCfg := func(userInfoURL string) *config.Config {
+		return &config.Config{
+			OIDC: config.OIDCConnectConfig{
+				Enabled:             true,
+				ProviderName:        "OIDC",
+				ClientID:            "oidc-client",
+				ClientSecret:        "oidc-secret",
+				IssuerURL:           srv.URL + "/issuer",
+				AuthorizeURL:        srv.URL + "/explicit-auth",
+				TokenURL:            srv.URL + "/explicit-token",
+				UserInfoURL:         userInfoURL,
+				RedirectURL:         "https://example.com/api/v1/auth/oauth/oidc/callback",
+				FrontendRedirectURL: "/auth/oidc/callback",
+				Scopes:              "openid email profile",
+				TokenAuthMethod:     "client_secret_post",
+				UsePKCE:             true,
+				ValidateIDToken:     false,
+				ClockSkewSeconds:    120,
+			},
+		}
+	}
+
+	repo := &settingOIDCRepoStub{values: map[string]string{
+		SettingKeyOIDCConnectEnabled:         "true",
+		SettingKeyOIDCConnectValidateIDToken: "false",
+	}}
+
+	// 1. Explicit AuthorizeURL + TokenURL, empty UserInfoURL, ValidateIDToken=false, discovery omits userinfo -> reject.
+	includeUserInfo = false
+	discoveryHits = 0
+	svc := NewSettingService(repo, baseCfg(""))
+	_, err := svc.GetOIDCConnectOAuthConfig(context.Background())
+	require.Error(t, err)
+	require.Equal(t, 1, discoveryHits)
+	require.Contains(t, err.Error(), "userinfo")
+
+	// 2. Discovery returns userinfo_endpoint -> resolves UserInfoURL while keeping explicit AuthorizeURL/TokenURL.
+	includeUserInfo = true
+	discoveryHits = 0
+	got, err := svc.GetOIDCConnectOAuthConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, discoveryHits)
+	require.Equal(t, srv.URL+"/explicit-auth", got.AuthorizeURL)
+	require.Equal(t, srv.URL+"/explicit-token", got.TokenURL)
+	require.Equal(t, "https://discovery.example.test/userinfo", got.UserInfoURL)
+
+	// 3. Explicit UserInfoURL -> skips discovery and preserves configured UserInfoURL.
+	discoveryHits = 0
+	svcExplicit := NewSettingService(repo, baseCfg("https://explicit.example.test/userinfo"))
+	gotExplicit, err := svcExplicit.GetOIDCConnectOAuthConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 0, discoveryHits)
+	require.Equal(t, "https://explicit.example.test/userinfo", gotExplicit.UserInfoURL)
+}

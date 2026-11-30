@@ -389,3 +389,124 @@ func TestSubsiteSecurityRepo_GetSMTPSettingsBySubsiteIDIsolatesSMTPFromUnrelated
 	require.Error(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+type smtpFallbackSettingRepoStub struct{}
+
+func (s *smtpFallbackSettingRepoStub) Get(context.Context, string) (*service.Setting, error) {
+	return nil, service.ErrSettingNotFound
+}
+
+func (s *smtpFallbackSettingRepoStub) GetValue(context.Context, string) (string, error) {
+	return "", service.ErrSettingNotFound
+}
+
+func (s *smtpFallbackSettingRepoStub) Set(context.Context, string, string) error {
+	return nil
+}
+
+func (s *smtpFallbackSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	vals := map[string]string{
+		service.SettingKeySMTPHost:     "smtp.platform.example",
+		service.SettingKeySMTPPort:     "587",
+		service.SettingKeySMTPUsername: "plat-user",
+		service.SettingKeySMTPPassword: "plat-password",
+		service.SettingKeySMTPFrom:     "noreply@platform.example",
+		service.SettingKeySMTPUseTLS:   "true",
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := vals[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (s *smtpFallbackSettingRepoStub) SetMultiple(context.Context, map[string]string) error {
+	return nil
+}
+
+func (s *smtpFallbackSettingRepoStub) GetAll(context.Context) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (s *smtpFallbackSettingRepoStub) Delete(context.Context, string) error {
+	return nil
+}
+
+func TestSubsiteSecurityRepo_EmailServiceGetSMTPConfigSucceedsAfterSMTPResetDespiteCorruptCaptcha(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	encryptor := newTestAESEncryptor(t)
+	repo := NewSubsiteSecurityRepository(db, encryptor)
+	secSvc := service.NewSubsiteSecurityService(repo, nil, nil, nil, nil)
+	emailSvc := service.NewEmailService(&smtpFallbackSettingRepoStub{}, nil)
+	emailSvc.SetSubsiteSecurityReader(secSvc)
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// 1. Admin runs SMTP-only reset while captcha_secrets_enc on the row is corrupt.
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_security_configs (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+		WithArgs(int64(8)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_security_configs WHERE subsite_id = $1 FOR UPDATE`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(`UPDATE subsite_security_configs SET[\s\S]*smtp_mode = \$4[\s\S]*smtp_password_enc = ''[\s\S]*admin_disabled_smtp = \$5`).
+		WithArgs(int64(8), "reset smtp", int64(1), service.SubsiteSMTPModeInheritPlatform, false).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(8), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "corrupt-captcha-ciphertext!!!",
+			[]byte(`{}`), "",
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			false, false, false, "reset smtp", int64(1),
+			now, now,
+		))
+	mock.ExpectCommit()
+
+	_, err = secSvc.AdminResetOrDisableSecurity(ctx, 8, 1, service.SubsiteSecurityScopeSMTP, service.SubsiteSecurityAdminActionReset, "reset smtp", "198.51.100.1")
+	require.NoError(t, err)
+
+	// 2. Cache-miss EmailService.GetSMTPConfig hits strict GetBySubsiteID (which fails on corrupt captcha_secrets_enc),
+	//    then falls back to GetSMTPSettingsBySubsiteID and resolves platform SMTP cleanly.
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id, captcha_provider, captcha_public_json, captcha_secrets_enc`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
+			"oauth_configs_json", "oauth_secrets_enc",
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(8), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "corrupt-captcha-ciphertext!!!",
+			[]byte(`{}`), "",
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			false, false, false, "reset smtp", int64(1),
+			now, now,
+		))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
+		}).AddRow(
+			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "", false,
+		))
+
+	subCtx := service.WithSubsiteTenant(ctx, &service.SubsiteTenant{
+		ID: 8, Status: service.SubsiteStatusActive, Domain: "sub8.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+	})
+	smtpCfg, err := emailSvc.GetSMTPConfig(subCtx)
+	require.NoError(t, err)
+	require.NotNil(t, smtpCfg)
+	require.Equal(t, "smtp.platform.example", smtpCfg.Host)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

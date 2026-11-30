@@ -743,7 +743,11 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
-	pendingCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	pendingCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	captchaCtx := h.pendingOAuthCaptchaContext(c, session, pendingCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
 	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
@@ -1970,7 +1974,11 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		return
 	}
 
-	pendingCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	pendingCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	captchaCtx := h.pendingOAuthCaptchaContext(c, session, pendingCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
 	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
@@ -2129,7 +2137,11 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		response.ErrorFrom(c, err)
 		return
 	}
-	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	captchaCtx := h.pendingOAuthCaptchaContext(c, session, regCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
 	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
@@ -2323,7 +2335,12 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 	}
 	applySuggestedProfileToCompletionResponse(payload, session.UpstreamIdentityClaims)
 
-	pendingCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	pendingCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		clearCookies()
+		response.ErrorFrom(c, err)
+		return
+	}
 	canIssueTokenPair := pendingOAuthCompletionCanIssueTokenPair(session, payload)
 	var loginUser *service.User
 	if canIssueTokenPair {
@@ -2590,21 +2607,20 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.InternalError(c, "Failed to generate token pair")
 			return
 		}
-		h.authService.RecordSuccessfulLogin(c.Request.Context(), loginUser.ID)
-		payload["access_token"] = tokenPair.AccessToken
-		payload["refresh_token"] = tokenPair.RefreshToken
-		payload["expires_in"] = tokenPair.ExpiresIn
-		payload["token_type"] = "Bearer"
-		markAuthAuditSuccess(c, loginUser.ID, loginUser.Email)
-		if err := h.attachSubsiteHandoffToPayload(c.Request.Context(), session, loginUser.ID, session.RedirectTo, session.ProviderType, payload); err != nil {
+		handedOff, handoffErr := h.attachSubsiteHandoffToPayload(c.Request.Context(), session, loginUser.ID, session.RedirectTo, session.ProviderType, payload)
+		if handoffErr != nil {
+			delete(payload, "access_token")
+			delete(payload, "refresh_token")
+			delete(payload, "expires_in")
+			delete(payload, "token_type")
 			if h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
 				_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 			}
 			clearCookies()
-			response.ErrorFrom(c, err)
+			response.ErrorFrom(c, handoffErr)
 			return
 		}
-		if _, issued := payload["subsite_ticket"]; issued {
+		if handedOff {
 			if h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
 				_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 			}
@@ -2612,7 +2628,14 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			delete(payload, "refresh_token")
 			delete(payload, "expires_in")
 			delete(payload, "token_type")
+		} else {
+			payload["access_token"] = tokenPair.AccessToken
+			payload["refresh_token"] = tokenPair.RefreshToken
+			payload["expires_in"] = tokenPair.ExpiresIn
+			payload["token_type"] = "Bearer"
 		}
+		h.authService.RecordSuccessfulLogin(c.Request.Context(), loginUser.ID)
+		markAuthAuditSuccess(c, loginUser.ID, loginUser.Email)
 	} else {
 		markAuthAuditPending(c, "binding_applied")
 	}

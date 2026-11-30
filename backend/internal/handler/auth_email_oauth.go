@@ -741,7 +741,11 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		affiliateCode = pendingSessionStringValue(session.UpstreamIdentityClaims, "aff_code")
 	}
 
-	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	tokenPair, user, err := h.authService.RegisterVerifiedOAuthEmailAccount(
 		regCtx,
 		strings.TrimSpace(session.ResolvedEmail),

@@ -185,20 +185,28 @@ func (h *AuthHandler) respondWithTokenPair(c *gin.Context, user *service.User) {
 	h.respondWithTokenPairAndSubsiteHandoff(c, user, nil)
 }
 
-func (h *AuthHandler) respondWithTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) {
+func (h *AuthHandler) prepareTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) (AuthResponse, bool) {
 	if handoff != nil && user != nil && user.IsAdmin() {
 		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
-		return
+		return AuthResponse{}, false
 	}
 	resp, ok := buildTokenPairAuthResponse(c, h.authService, user)
 	if !ok {
-		return
+		return AuthResponse{}, false
 	}
 	if err := h.populateAuthResponseSubsiteHandoff(c.Request.Context(), user, handoff, &resp); err != nil {
 		if h.authService != nil && strings.TrimSpace(resp.RefreshToken) != "" {
 			_ = h.authService.RevokeRefreshToken(c.Request.Context(), resp.RefreshToken)
 		}
 		response.ErrorFrom(c, err)
+		return AuthResponse{}, false
+	}
+	return resp, true
+}
+
+func (h *AuthHandler) respondWithTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) {
+	resp, ok := h.prepareTokenPairAndSubsiteHandoff(c, user, handoff)
+	if !ok {
 		return
 	}
 	response.Success(c, resp)
@@ -809,8 +817,12 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 	}
 
 	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+	resp, ok := h.prepareTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	if !ok {
+		return
+	}
 	h.recordSuccessfulLogin(c, user.ID)
-	h.respondWithTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	response.Success(c, resp)
 }
 
 func (h *AuthHandler) validatePendingOAuthBindSession(c *gin.Context, bind *service.PendingOAuthBindLoginSession) bool {
@@ -1015,8 +1027,12 @@ func (h *AuthHandler) Login2FAPasskeyFinish(c *gin.Context) {
 	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
 	issueTwoFactorGrant(c, h.totpService, user.ID, service.TwoFactorGrantScopeLogin, service.FactorPasskey)
 	middleware2.SetAuditAction(c, service.AuditActionLogin2FA)
+	resp, ok := h.prepareTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	if !ok {
+		return
+	}
 	h.recordSuccessfulLogin(c, user.ID)
-	h.respondWithTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	response.Success(c, resp)
 }
 
 func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {

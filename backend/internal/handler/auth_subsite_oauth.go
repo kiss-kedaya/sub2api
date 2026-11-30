@@ -298,37 +298,62 @@ func (h *AuthHandler) applyCookieOAuthSubsiteContext(c *gin.Context) context.Con
 	return ctx
 }
 
-// pendingOAuthSubsiteTenant resolves and re-validates the subsite tenant recorded
+// pendingOAuthSubsiteTenantStrict resolves and re-validates the subsite tenant recorded
 // inside PendingAuthSession.LocalFlowState (stored with 64-bit safe decimal string ID).
-func (h *AuthHandler) pendingOAuthSubsiteTenant(ctx context.Context, session *dbent.PendingAuthSession) *service.SubsiteTenant {
-	if h == nil || h.subsiteService == nil || session == nil || len(session.LocalFlowState) == 0 {
-		return nil
+// Returns (tenant, hasStoredTarget, err) so callers can reject domain reassignment or
+// cross-tenant mismatches instead of silently falling back to the request context.
+func (h *AuthHandler) pendingOAuthSubsiteTenantStrict(ctx context.Context, session *dbent.PendingAuthSession) (*service.SubsiteTenant, bool, error) {
+	if session == nil || len(session.LocalFlowState) == 0 {
+		return nil, false, nil
 	}
 	domain := strings.TrimSpace(pendingSessionStringValue(session.LocalFlowState, oauthSubsiteDomainStateKey))
-	if domain == "" {
-		return nil
-	}
 	subsiteID, hasID := pendingSessionInt64Value(session.LocalFlowState, oauthSubsiteIDStateKey)
-	if !hasID || subsiteID <= 0 {
-		return nil
+	if !hasID && domain == "" {
+		return nil, false, nil
+	}
+	if !hasID || subsiteID <= 0 || domain == "" {
+		return nil, true, service.ErrSubsiteDomainInvalid
+	}
+	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		if ctxTenant.ID != subsiteID {
+			return nil, true, infraerrors.Forbidden("SUBSITE_TENANT_MISMATCH", "pending oauth session does not belong to active subsite")
+		}
+	}
+	if h == nil || h.subsiteService == nil {
+		return nil, true, service.ErrSubsiteOAuthUnavailable
 	}
 	tenant, err := h.subsiteService.ResolveActiveTenantByDomain(ctx, domain)
 	if err != nil || tenant == nil || !tenant.IsActive() || tenant.ID != subsiteID {
+		return nil, true, service.ErrSubsiteDomainInvalid
+	}
+	return tenant, true, nil
+}
+
+// pendingOAuthSubsiteTenant resolves and re-validates the subsite tenant recorded
+// inside PendingAuthSession.LocalFlowState (stored with 64-bit safe decimal string ID).
+func (h *AuthHandler) pendingOAuthSubsiteTenant(ctx context.Context, session *dbent.PendingAuthSession) *service.SubsiteTenant {
+	tenant, hasTarget, err := h.pendingOAuthSubsiteTenantStrict(ctx, session)
+	if err != nil || !hasTarget {
 		return nil
 	}
 	return tenant
 }
 
 // applyPendingOAuthSubsiteContext attaches the validated subsite tenant recorded
-// on a PendingAuthSession to ctx for account creation / finalization.
-func (h *AuthHandler) applyPendingOAuthSubsiteContext(ctx context.Context, session *dbent.PendingAuthSession) context.Context {
+// on a PendingAuthSession to ctx for account creation / finalization, rejecting any
+// active request tenant mismatch or domain reassignment since session creation.
+func (h *AuthHandler) applyPendingOAuthSubsiteContext(ctx context.Context, session *dbent.PendingAuthSession) (context.Context, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if tenant := h.pendingOAuthSubsiteTenant(ctx, session); tenant != nil && tenant.IsActive() {
-		return service.WithSubsiteTenant(ctx, tenant)
+	tenant, hasTarget, err := h.pendingOAuthSubsiteTenantStrict(ctx, session)
+	if err != nil {
+		return ctx, err
 	}
-	return ctx
+	if hasTarget && tenant != nil && tenant.IsActive() {
+		return service.WithSubsiteTenant(ctx, tenant), nil
+	}
+	return ctx, nil
 }
 
 func buildSubsiteOAuthCallbackURL(domain, ticket, redirectTo string) string {
@@ -372,7 +397,11 @@ func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
 		return false
 	}
 	if h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
-		return false
+		if tokenPair != nil && h.authService != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		redirectOAuthError(c, frontendCallback, "subsite_handoff_failed", "failed to issue subsite login ticket", "")
+		return true
 	}
 	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
 	if safeRedirect == "" {
@@ -406,7 +435,8 @@ func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
 
 // attachSubsiteHandoffToPayload enriches a completed pending-auth JSON payload
 // (only after all 2FA/binding gates pass) with subsite handoff metadata.
-// Returns an error if a cross-origin handoff applies but issuing the ticket fails.
+// Returns (issued, err) to distinguish "no cross-origin handoff needed" (false, nil),
+// "cross-origin ticket issued" (true, nil), and "cross-origin handoff failed" (false, err).
 func (h *AuthHandler) attachSubsiteHandoffToPayload(
 	ctx context.Context,
 	session *dbent.PendingAuthSession,
@@ -414,20 +444,26 @@ func (h *AuthHandler) attachSubsiteHandoffToPayload(
 	redirectTo string,
 	provider string,
 	payload map[string]any,
-) error {
+) (bool, error) {
 	if h == nil || session == nil || payload == nil || userID <= 0 {
-		return nil
+		return false, nil
 	}
-	tenant := h.pendingOAuthSubsiteTenant(ctx, session)
-	if tenant == nil || !tenant.IsActive() {
-		return nil
+	tenant, hasTarget, err := h.pendingOAuthSubsiteTenantStrict(ctx, session)
+	if err != nil {
+		return false, err
 	}
-	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() && tenant.ID == ctxTenant.ID {
-		// Same-origin custom OAuth already serves directly on tenant.Domain.
-		return nil
+	if !hasTarget || tenant == nil || !tenant.IsActive() {
+		return false, nil
+	}
+	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		if tenant.ID == ctxTenant.ID {
+			// Same-origin custom OAuth already serves directly on tenant.Domain.
+			return false, nil
+		}
+		return false, service.ErrSubsiteDomainInvalid
 	}
 	if h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
-		return service.ErrSubsiteOAuthUnavailable
+		return false, service.ErrSubsiteOAuthUnavailable
 	}
 	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
 	if safeRedirect == "" {
@@ -436,14 +472,14 @@ func (h *AuthHandler) attachSubsiteHandoffToPayload(
 	ticket, err := h.subsiteOAuthBroker.IssueTicket(ctx, userID, tenant.ID, tenant.Domain, safeRedirect, provider)
 	if err != nil {
 		slog.Warn("subsite oauth ticket attach failed", "subsite_id", tenant.ID, "error", err)
-		return service.ErrSubsiteOAuthUnavailable
+		return false, service.ErrSubsiteOAuthUnavailable
 	}
 	callbackURL := buildSubsiteOAuthCallbackURL(tenant.Domain, ticket, safeRedirect)
 	payload["subsite_domain"] = tenant.Domain
 	payload["subsite_ticket"] = ticket
 	payload["subsite_callback_url"] = callbackURL
 	payload["subsite_handoff_url"] = callbackURL
-	return nil
+	return true, nil
 }
 
 // attachTotpLoginSubsiteHandoff persists a validated subsite handoff target onto a
@@ -485,12 +521,15 @@ func (h *AuthHandler) populateAuthResponseSubsiteHandoff(
 	if h == nil || user == nil || user.ID <= 0 || user.IsAdmin() || handoff == nil || resp == nil {
 		return nil
 	}
-	if h.subsiteService == nil {
+	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() && handoff.SubsiteID == ctxTenant.ID {
 		return nil
+	}
+	if h.subsiteService == nil {
+		return service.ErrSubsiteOAuthUnavailable
 	}
 	tenant, err := h.subsiteService.ResolveActiveTenantByDomain(ctx, handoff.Domain)
 	if err != nil || tenant == nil || !tenant.IsActive() || tenant.ID != handoff.SubsiteID {
-		return nil
+		return service.ErrSubsiteDomainInvalid
 	}
 	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() && tenant.ID == ctxTenant.ID {
 		return nil
@@ -528,14 +567,12 @@ func (h *AuthHandler) writeOAuthTokenPairWithSubsiteHandoff(
 	provider string,
 	tokenPair *service.TokenPair,
 ) {
-	body := gin.H{
-		"access_token":  tokenPair.AccessToken,
-		"refresh_token": tokenPair.RefreshToken,
-		"expires_in":    tokenPair.ExpiresIn,
-		"token_type":    "Bearer",
-	}
+	body := gin.H{}
+	handedOff := false
 	if session != nil && user != nil {
-		if err := h.attachSubsiteHandoffToPayload(c.Request.Context(), session, user.ID, session.RedirectTo, provider, body); err != nil {
+		var err error
+		handedOff, err = h.attachSubsiteHandoffToPayload(c.Request.Context(), session, user.ID, session.RedirectTo, provider, body)
+		if err != nil {
 			if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
 				_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 			}
@@ -543,14 +580,15 @@ func (h *AuthHandler) writeOAuthTokenPairWithSubsiteHandoff(
 			return
 		}
 	}
-	if _, issued := body["subsite_ticket"]; issued {
+	if handedOff {
 		if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
 			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 		}
-		delete(body, "access_token")
-		delete(body, "refresh_token")
-		delete(body, "expires_in")
-		delete(body, "token_type")
+	} else {
+		body["access_token"] = tokenPair.AccessToken
+		body["refresh_token"] = tokenPair.RefreshToken
+		body["expires_in"] = tokenPair.ExpiresIn
+		body["token_type"] = "Bearer"
 	}
 	c.Header("Cache-Control", "no-store")
 	c.Header("Pragma", "no-cache")

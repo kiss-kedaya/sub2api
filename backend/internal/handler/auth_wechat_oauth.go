@@ -638,7 +638,28 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if isWeChatSyntheticEmail(email) {
+		scopedEmail, ok := scopeWeChatSyntheticEmailForRegistration(regCtx, session, email)
+		if !ok {
+			response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
+			return
+		}
+		email = scopedEmail
+	}
+	existingEmailUser, lookupErr := findUserByNormalizedEmail(regCtx, client, email)
+	if lookupErr != nil && !errors.Is(lookupErr, service.ErrUserNotFound) {
+		response.ErrorFrom(c, lookupErr)
+		return
+	}
+	if existingEmailUser != nil && (!entUserMatchesSubsiteContext(regCtx, existingEmailUser) || isWeChatSyntheticEmail(email)) {
+		response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account already belongs to another user or tenant"))
+		return
+	}
 	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
 		regCtx,
 		email,
@@ -650,6 +671,13 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	if !serviceUserMatchesSubsiteContext(regCtx, user) {
+		if tokenPair != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account belongs to another tenant"))
 		return
 	}
 	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
@@ -1326,6 +1354,23 @@ func redactWeChatOAuthURL(rawURL string) string {
 	return parsed.String()
 }
 
+func classifyWeChatOAuthRequestError(err error) string {
+	switch {
+	case err == nil:
+		return "unknown"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case strings.Contains(strings.ToLower(fmt.Sprintf("%T", err)), "dnserror"):
+		return "dns_error"
+	case strings.Contains(strings.ToLower(fmt.Sprintf("%T", err)), "operror"):
+		return "network_error"
+	default:
+		return "outbound_request_failed"
+	}
+}
+
 func logWeChatOAuthRequestError(action string, err error) {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) && urlErr != nil {
@@ -1334,10 +1379,18 @@ func logWeChatOAuthRequestError(action string, err error) {
 		for errors.As(root, &inner) && inner != nil && inner.Err != nil {
 			root = inner.Err
 		}
-		slog.Warn(action, "op", urlErr.Op, "url", redactWeChatOAuthURL(urlErr.URL), "error", root)
+		slog.Warn(action,
+			"op", urlErr.Op,
+			"url", redactWeChatOAuthURL(urlErr.URL),
+			"error_type", fmt.Sprintf("%T", root),
+			"reason", classifyWeChatOAuthRequestError(root),
+		)
 		return
 	}
-	slog.Warn(action, "error", err)
+	slog.Warn(action,
+		"error_type", fmt.Sprintf("%T", err),
+		"reason", classifyWeChatOAuthRequestError(err),
+	)
 }
 
 func exchangeWeChatOAuthCode(ctx context.Context, cfg wechatOAuthConfig, code string) (*wechatOAuthTokenResponse, error) {
@@ -1450,6 +1503,67 @@ func wechatSyntheticEmailForContext(ctx context.Context, subject string) string 
 		return fmt.Sprintf("wechat-sub%d-%s%s", tenant.ID, subject, service.WeChatConnectSyntheticEmailDomain)
 	}
 	return wechatSyntheticEmail(subject)
+}
+
+func isWeChatSyntheticEmail(email string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(email)), service.WeChatConnectSyntheticEmailDomain)
+}
+
+func scopeWeChatSyntheticEmailForRegistration(ctx context.Context, session *dbent.PendingAuthSession, email string) (string, bool) {
+	trimmed := strings.TrimSpace(email)
+	if !isWeChatSyntheticEmail(trimmed) {
+		return trimmed, true
+	}
+	tenant, hasTenant := service.SubsiteTenantFromContext(ctx)
+	if !hasTenant || tenant == nil || !tenant.IsActive() {
+		return trimmed, true
+	}
+	expectedPrefix := fmt.Sprintf("wechat-sub%d-", tenant.ID)
+	if strings.HasPrefix(strings.ToLower(trimmed), expectedPrefix) {
+		return trimmed, true
+	}
+	subject := pendingSessionStringValue(session.UpstreamIdentityClaims, "subject")
+	if subject == "" && session != nil {
+		subject = service.PendingAuthSubjectPlaintext(derefOptionalString(session.ProviderSubject))
+	}
+	if subject == "" {
+		localPart := strings.TrimSuffix(trimmed, service.WeChatConnectSyntheticEmailDomain)
+		if strings.HasPrefix(strings.ToLower(localPart), "wechat-sub") {
+			rest := localPart[len("wechat-sub"):]
+			if dash := strings.IndexByte(rest, '-'); dash > 0 {
+				subject = rest[dash+1:]
+			}
+		} else if strings.HasPrefix(strings.ToLower(localPart), "wechat-") {
+			subject = localPart[len("wechat-"):]
+		}
+	}
+	scoped := wechatSyntheticEmailForContext(ctx, subject)
+	if scoped == "" {
+		return "", false
+	}
+	return scoped, true
+}
+
+func entUserMatchesSubsiteContext(ctx context.Context, user *dbent.User) bool {
+	if user == nil {
+		return false
+	}
+	tenant, hasTenant := service.SubsiteTenantFromContext(ctx)
+	if hasTenant && tenant != nil && tenant.IsActive() {
+		return user.SubsiteID != nil && *user.SubsiteID == tenant.ID
+	}
+	return user.SubsiteID == nil
+}
+
+func serviceUserMatchesSubsiteContext(ctx context.Context, user *service.User) bool {
+	if user == nil {
+		return false
+	}
+	tenant, hasTenant := service.SubsiteTenantFromContext(ctx)
+	if hasTenant && tenant != nil && tenant.IsActive() {
+		return user.SubsiteID != nil && *user.SubsiteID == tenant.ID
+	}
+	return user.SubsiteID == nil
 }
 
 func wechatFallbackUsername(subject string) string {

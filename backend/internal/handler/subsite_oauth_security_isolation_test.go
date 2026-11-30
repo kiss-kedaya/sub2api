@@ -43,6 +43,10 @@ func (r *handlerSecuritySubsiteRepo) GetPrimaryActiveDomain(_ context.Context, s
 	return "", service.ErrSubsiteDomainNotFound
 }
 
+func (r *handlerSecuritySubsiteRepo) IncrementDailyNewUsers(_ context.Context, _ int64, _ time.Time, _ int64) error {
+	return nil
+}
+
 func (r *handlerSecuritySubsiteRepo) CreateAuditLog(_ context.Context, _ *service.SubsiteAuditLog) error {
 	return nil
 }
@@ -1603,11 +1607,17 @@ func TestSubsiteOAuth_TicketFailureWithholdsTokensAndRevokesRefreshToken(t *test
 
 type handlerHostnameTurnstileVerifier struct{}
 
-func (v *handlerHostnameTurnstileVerifier) VerifyToken(_ context.Context, _, token, _ string) (*service.TurnstileVerifyResponse, error) {
+func (v *handlerHostnameTurnstileVerifier) VerifyToken(_ context.Context, secret, token, _ string) (*service.TurnstileVerifyResponse, error) {
 	switch strings.TrimSpace(token) {
 	case "tok-main":
+		if strings.TrimSpace(secret) != "plat-secret" {
+			return &service.TurnstileVerifyResponse{Success: false}, nil
+		}
 		return &service.TurnstileVerifyResponse{Success: true, Hostname: "main.example.test"}, nil
 	case "tok-sub43":
+		if strings.TrimSpace(secret) != "sub43-secret" {
+			return &service.TurnstileVerifyResponse{Success: false}, nil
+		}
 		return &service.TurnstileVerifyResponse{Success: true, Hostname: "sub43.example.test"}, nil
 	default:
 		return &service.TurnstileVerifyResponse{Success: false}, nil
@@ -1932,6 +1942,30 @@ func TestWeChatOAuth_SubsiteSyntheticEmailIsolationAndSecretRedaction(t *testing
 	require.NotContains(t, logBuf.String(), accessTokenVal)
 	require.NotContains(t, logBuf.String(), openIDVal)
 	require.Contains(t, logBuf.String(), "REDACTED")
+
+	// 3. Malformed provider Location header inside *url.Error MUST NOT leak raw header text into logs.
+	logBuf.Reset()
+	newWeChatTokenHTTPClient = func() *http.Client {
+		return &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, &url.Error{
+					Op:  "Get",
+					URL: r.URL.String(),
+					Err: errors.New(`failed to parse Location header "https://evil.test/?leaked=header-secret"`),
+				}
+			}),
+		}
+	}
+	_, err = exchangeWeChatOAuthCode(ctx, wechatOAuthConfig{
+		appID:     "wx-app-1",
+		appSecret: secretVal,
+	}, "auth-code-2")
+	require.Error(t, err)
+	require.Equal(t, "request wechat access token failed", err.Error())
+	require.NotContains(t, logBuf.String(), "leaked=header-secret")
+	require.NotContains(t, logBuf.String(), "Location header")
+	require.NotContains(t, logBuf.String(), secretVal)
+	require.Contains(t, logBuf.String(), "REDACTED")
 }
 
 type rolePromotingOnSecondGetUserRepo struct {
@@ -2091,4 +2125,256 @@ func TestAuthHandler_BuildTokenPairAuthResponse_NoFallbackOnAdminSubsiteLoginFor
 	require.Contains(t, w2.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
 	require.NotContains(t, w2.Body.String(), `"access_token"`)
 	require.NotContains(t, w2.Body.String(), `"refresh_token"`)
+}
+
+func TestSubsiteOAuth_ExchangePendingCompletionWithholdsTokensOnTicketFailure(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	subTenant := &service.SubsiteTenant{
+		ID:           42,
+		OwnerUserID:  10,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "sub42.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Sub42",
+	}
+	subRepo := &handlerSecuritySubsiteRepo{
+		stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				42: {ID: 42, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub42"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"sub42.example.test": {ID: 42, SubsiteID: 42, Domain: "sub42.example.test", Status: service.SubsiteDomainStatusActive, IsPrimary: true},
+			},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "exchange-ticket-fail-secret-12345678", ExpireHour: 1},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, &rtTLSRateLimiter{allowed: true}, nil)
+	broker := service.NewSubsiteOAuthBrokerService(&failingSubsiteTicketStore{err: errors.New("redis down")}, subSvc)
+	rtCache := &handlerStatefulRefreshTokenCache{tokens: make(map[string]*service.RefreshTokenData)}
+
+	authH, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		refreshTokenCache: rtCache,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+	authH.cfg = cfg
+	authH.SetSubsiteServices(subSvc, broker)
+
+	entUser, err := client.User.Create().
+		SetEmail("sub42-fail-exchange@example.test").
+		SetUsername("sub42_fail_exchange").
+		SetPasswordHash("x").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		SetSubsiteID(42).
+		Save(ctx)
+	require.NoError(t, err)
+
+	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
+	wSetup := httptest.NewRecorder()
+	cSetup, _ := gin.CreateTestContext(wSetup)
+	reqSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/callback", nil)
+	reqSetup.Host = "main.example.test"
+	reqSetup.AddCookie(encodedCookie(oauthSubsiteOriginCookieName, subCookieVal))
+	cSetup.Request = reqSetup
+
+	require.NoError(t, authH.createOAuthPendingSession(cSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "github", ProviderKey: "github:subsite:42", ProviderSubject: "gh-sub42-fail"},
+		TargetUserID:      &entUser.ID,
+		ResolvedEmail:     entUser.Email,
+		RedirectTo:        "/keys",
+		BrowserSessionKey: "browser-key-handoff-fail",
+		UpstreamIdentityClaims: map[string]any{
+			"email":          entUser.Email,
+			"email_verified": true,
+		},
+	}))
+	sessCK := findCookie(wSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sessCK)
+
+	wEx := httptest.NewRecorder()
+	cEx, _ := gin.CreateTestContext(wEx)
+	reqEx := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	reqEx.Host = "main.example.test"
+	reqEx.AddCookie(sessCK)
+	reqEx.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-handoff-fail"))
+	cEx.Request = reqEx
+	authH.ExchangePendingOAuthCompletion(cEx)
+	require.Equal(t, http.StatusServiceUnavailable, wEx.Code, wEx.Body.String())
+	require.NotContains(t, wEx.Body.String(), `"access_token"`)
+	require.NotContains(t, wEx.Body.String(), `"refresh_token"`)
+	require.NotContains(t, wEx.Body.String(), `"expires_in"`)
+	require.NotContains(t, wEx.Body.String(), `"token_type"`)
+	require.Empty(t, rtCache.tokens, "failed ExchangePendingOAuthCompletion ticket issuance MUST revoke refresh token")
+}
+
+type countingHandlerTurnstileVerifier struct {
+	calls atomic.Int32
+}
+
+func (v *countingHandlerTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*service.TurnstileVerifyResponse, error) {
+	v.calls.Add(1)
+	return &service.TurnstileVerifyResponse{Success: true, Hostname: "sub44.example.test"}, nil
+}
+
+func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t *testing.T) {
+	ctx := context.Background()
+	gin.SetMode(gin.TestMode)
+
+	tenant43 := &service.SubsiteTenant{
+		ID: 43, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "moved.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	tenant44 := &service.SubsiteTenant{
+		ID: 44, OwnerUserID: 20, Status: service.SubsiteStatusActive, Domain: "moved.example.test", DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	subRepo := &handlerSecuritySubsiteRepo{
+		stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				43: {ID: 43, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "Sub43"},
+				44: {ID: 44, OwnerUserID: 20, Status: service.SubsiteStatusActive, SiteName: "Sub44"},
+			},
+			domains: map[string]*service.SubsiteDomain{
+				"moved.example.test": {ID: 1, SubsiteID: 43, Domain: "moved.example.test", Status: service.SubsiteDomainStatusActive},
+			},
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "moved-domain-jwt-secret-1234567890", ExpireHour: 1},
+	}
+	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
+	secRepo := newHandlerStubSubsiteSecurityRepo()
+
+	_, smtp44Conns := startHandlerFakeSMTPServer(t)
+	service.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+
+	settingRepo := &oauthPendingFlowSettingRepoStub{
+		values: map[string]string{
+			service.SettingKeyRegistrationEnabled: "true",
+			service.SettingKeyEmailVerifyEnabled:  "true",
+		},
+	}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	turnstileVerifier := &countingHandlerTurnstileVerifier{}
+	turnstileSvc := service.NewTurnstileService(settingSvc, turnstileVerifier)
+	secSvc := service.NewSubsiteSecurityService(secRepo, subSvc, turnstileSvc, nil, nil)
+	settingSvc.SetSubsiteSecurityReader(secSvc)
+
+	_, err := secSvc.UpdateCaptchaConfig(ctx, 44, 20, service.SubsiteCaptchaUpdateInput{
+		CaptchaProvider:    service.SubsiteCaptchaProviderTurnstile,
+		TurnstileSiteKey:   "sub44-site",
+		TurnstileSecretKey: "sub44-secret",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	secSvc.InvalidateLocalCache()
+
+	emailSvc := service.NewEmailService(settingRepo, &handlerTestEmailCache{})
+	emailSvc.SetSubsiteSecurityReader(secSvc)
+
+	authH, client := newOAuthPendingFlowTestHandler(t, true)
+	t.Cleanup(func() { _ = client.Close() })
+	userRepo := &oauthPendingFlowUserRepo{client: client}
+	authSvc := service.NewAuthService(client, userRepo, nil, &handlerStatefulRefreshTokenCache{}, cfg, settingSvc, emailSvc, turnstileSvc, nil, nil, nil, nil, nil)
+	authSvc.SetSubsiteService(subSvc)
+	authH.authService = authSvc
+	authH.settingSvc = settingSvc
+	authH.cfg = cfg
+	authH.SetSubsiteServices(subSvc, nil)
+
+	// Session originates on moved.example.test while owned by tenant 43.
+	wSetup := httptest.NewRecorder()
+	cSetup, _ := gin.CreateTestContext(wSetup)
+	reqSetup := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/oidc/callback", nil)
+	reqSetup.Host = "moved.example.test"
+	cSetup.Request = reqSetup.WithContext(service.WithSubsiteTenant(ctx, tenant43))
+	require.NoError(t, authH.createOAuthPendingSession(cSetup, oauthPendingSessionPayload{
+		Intent:            oauthIntentLogin,
+		Identity:          service.PendingAuthIdentityKey{ProviderType: "oidc", ProviderKey: "oidc:subsite:43:https://idp.example.test", ProviderSubject: "sub43-moved"},
+		RedirectTo:        "/dashboard",
+		BrowserSessionKey: "browser-key-moved",
+		CompletionResponse: map[string]any{
+			"auth_result": "complete_registration_required",
+		},
+	}))
+	sessCK := findCookie(wSetup.Result().Cookies(), oauthPendingSessionCookieName)
+	require.NotNil(t, sessCK)
+
+	// Mid-session: moved.example.test is reassigned to tenant 44.
+	subRepo.domains["moved.example.test"] = &service.SubsiteDomain{
+		ID: 1, SubsiteID: 44, Domain: "moved.example.test", Status: service.SubsiteDomainStatusActive,
+	}
+
+	// Reset verifier call counter after UpdateCaptchaConfig's ValidateSecretKey call.
+	turnstileVerifier.calls.Store(0)
+
+	// 1. SendPendingOAuthVerifyCode on reassigned tenant 44 host MUST reject BEFORE VerifyCaptcha & SMTP.
+	wSend := httptest.NewRecorder()
+	cSend, _ := gin.CreateTestContext(wSend)
+	reqSend := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"victim@example.test","turnstile_token":"tok"}`))
+	reqSend.Host = "moved.example.test"
+	reqSend.Header.Set("Content-Type", "application/json")
+	reqSend.AddCookie(sessCK)
+	reqSend.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-moved"))
+	cSend.Request = reqSend.WithContext(service.WithSubsiteTenant(ctx, tenant44))
+	authH.SendPendingOAuthVerifyCode(cSend)
+	require.Equal(t, http.StatusForbidden, wSend.Code, wSend.Body.String())
+	require.Zero(t, turnstileVerifier.calls.Load(), "mismatch MUST reject before VerifyCaptcha")
+	require.Zero(t, smtp44Conns.Load(), "mismatch MUST reject before email delivery")
+
+	// 2. SendPendingOAuthVerifyCode on broker host MUST also reject reassigned domain BEFORE VerifyCaptcha & SMTP.
+	wBroker := httptest.NewRecorder()
+	cBroker, _ := gin.CreateTestContext(wBroker)
+	reqBroker := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/send-verify-code",
+		bytes.NewBufferString(`{"email":"victim@example.test","turnstile_token":"tok"}`))
+	reqBroker.Host = "main.example.test"
+	reqBroker.Header.Set("Content-Type", "application/json")
+	reqBroker.AddCookie(sessCK)
+	reqBroker.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-moved"))
+	cBroker.Request = reqBroker
+	authH.SendPendingOAuthVerifyCode(cBroker)
+	require.Equal(t, http.StatusBadRequest, wBroker.Code, wBroker.Body.String())
+	require.Zero(t, turnstileVerifier.calls.Load(), "reassigned domain MUST reject before VerifyCaptcha")
+	require.Zero(t, smtp44Conns.Load(), "reassigned domain MUST reject before email delivery")
+
+	// 3. bindPendingOAuthLogin, createPendingOAuthAccount, ExchangePendingOAuthCompletion MUST all reject before VerifyCaptcha/completion.
+	wBind := httptest.NewRecorder()
+	cBind, _ := gin.CreateTestContext(wBind)
+	reqBind := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/bind-login",
+		bytes.NewBufferString(`{"email":"victim@example.test","password":"Password123!"}`))
+	reqBind.Host = "moved.example.test"
+	reqBind.Header.Set("Content-Type", "application/json")
+	reqBind.AddCookie(sessCK)
+	reqBind.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-moved"))
+	cBind.Request = reqBind.WithContext(service.WithSubsiteTenant(ctx, tenant44))
+	authH.BindPendingOAuthLogin(cBind)
+	require.Equal(t, http.StatusForbidden, wBind.Code, wBind.Body.String())
+	require.Zero(t, turnstileVerifier.calls.Load())
+
+	wCreate := httptest.NewRecorder()
+	cCreate, _ := gin.CreateTestContext(wCreate)
+	reqCreate := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/create-account",
+		bytes.NewBufferString(`{"email":"fresh-victim@example.test","password":"Password123!","verify_code":"123456"}`))
+	reqCreate.Host = "moved.example.test"
+	reqCreate.Header.Set("Content-Type", "application/json")
+	reqCreate.AddCookie(sessCK)
+	reqCreate.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-moved"))
+	cCreate.Request = reqCreate.WithContext(service.WithSubsiteTenant(ctx, tenant44))
+	authH.CreatePendingOAuthAccount(cCreate)
+	require.Equal(t, http.StatusForbidden, wCreate.Code, wCreate.Body.String())
+	require.Zero(t, turnstileVerifier.calls.Load())
+
+	wEx := httptest.NewRecorder()
+	cEx, _ := gin.CreateTestContext(wEx)
+	reqEx := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	reqEx.Host = "moved.example.test"
+	reqEx.AddCookie(sessCK)
+	reqEx.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-key-moved"))
+	cEx.Request = reqEx.WithContext(service.WithSubsiteTenant(ctx, tenant44))
+	authH.ExchangePendingOAuthCompletion(cEx)
+	require.Equal(t, http.StatusForbidden, wEx.Code, wEx.Body.String())
 }
