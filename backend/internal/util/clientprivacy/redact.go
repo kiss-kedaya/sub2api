@@ -332,10 +332,16 @@ func safeProtocolPath(value string) bool {
 	}
 	if _, icann := publicsuffix.PublicSuffix(lowerASCII(value)); icann {
 		// Reject any path ending in a real ICANN TLD (e.g. "messages.relay.it")
-		// unless it is a recognized JSON leaf field immediately following an
-		// integer array index (e.g. "messages.0.content.0.foo", "messages.0.id").
-		prev := parts[len(parts)-2]
-		if !isAllDigits(prev) {
+		// unless it is a recognized JSON leaf field inside an indexed schema path
+		// (e.g. "messages.0.content.0.foo", "tools.0.name", "tools.0.function.name").
+		hasArrayIndex := false
+		for _, seg := range parts[1 : len(parts)-1] {
+			if isAllDigits(seg) {
+				hasArrayIndex = true
+				break
+			}
+		}
+		if !hasArrayIndex {
 			return false
 		}
 		if _, allowedLeaf := safeIndexedJSONLeafFields[lastLower]; !allowedLeaf {

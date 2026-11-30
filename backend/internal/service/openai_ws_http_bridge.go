@@ -385,7 +385,7 @@ func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, source []byte,
 	if code == "" {
 		code = "upstream_error"
 	}
-	message := extractOpenAISSEErrorMessage(source)
+	message := extractOpenAISSEErrorMessageRaw(source)
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
 	}

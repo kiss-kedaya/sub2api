@@ -5435,6 +5435,11 @@ const loadGroups = async () => {
       { signal },
     );
     if (signal.aborted) return;
+    if (response.pages > 0 && pagination.page > response.pages) {
+      pagination.page = response.pages;
+      void loadGroups();
+      return;
+    }
     groups.value = response.items;
     selectedGroupIds.value = [];
     pagination.total = response.total;

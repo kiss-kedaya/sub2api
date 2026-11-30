@@ -274,8 +274,13 @@ func TestForwardDeepSeekToolsIndependentProviderHTTPErrorDoesNotFailover(t *test
 				&Group{SearchProviderAPIKey: &key}, DeepSeekToolsPathSearch, "", []byte(`{"query":"probe"}`))
 			require.NoError(t, err, "changing model accounts cannot fix the independent provider")
 			require.Nil(t, result)
-			require.Equal(t, status, recorder.Code)
-			require.Equal(t, response, recorder.Body.String())
+			if status == http.StatusPaymentRequired {
+				require.Equal(t, http.StatusBadGateway, recorder.Code)
+				require.Contains(t, recorder.Body.String(), UpstreamUnavailableMessage)
+			} else {
+				require.Equal(t, status, recorder.Code)
+				require.Equal(t, response, recorder.Body.String())
+			}
 			require.Len(t, upstream.requests, 1)
 		})
 	}

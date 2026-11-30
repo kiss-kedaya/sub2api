@@ -525,8 +525,8 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	if openAIBufferedUpstreamError(root, "") || len(ccResp.Choices) == 0 &&
 		(strings.EqualFold(root.Get("error.code").String(), "cyber_policy") ||
 			strings.EqualFold(root.Get("response.error.code").String(), "cyber_policy")) {
-		message := extractOpenAISSEErrorMessage(respBody)
-		status, errType, _, clientMessage := WrapUpstreamErrorForClient(openAIStreamFailureStatus(respBody, message), respBody)
+		message := extractOpenAISSEErrorMessageRaw(respBody)
+		status, errType, _, clientMessage := WrapUpstreamErrorForClientWithContext(c, openAIStreamFailureStatus(respBody, message), respBody)
 		writeError(c, status, errType, clientMessage)
 		// The response is complete. Mark it committed and return the error in the
 		// form the handlers recognise as already communicated, or their fallback
@@ -543,7 +543,7 @@ func writeOpenAIResponsesFallbackError(c *gin.Context, statusCode int, errType, 
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,
-			"message": ClientUpstreamErrorMessage(message),
+			"message": ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }

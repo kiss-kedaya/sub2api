@@ -27,6 +27,7 @@ func TestTextKeepsAnthropicParameterPaths(t *testing.T) {
 		"body.messages.0.content.0.foo: Extra inputs are not permitted",
 		"messages.0.content.0.id: Invalid value",
 		"tools.0.name: Invalid tool name",
+		"tools.0.function.name: Invalid tool name",
 		// Anthropic 新文档域名（platform.claude.com / docs.claude.com）必须原样保留。
 		"See https://platform.claude.com/docs/en/build-with-claude/extended-thinking for details.",
 		"See https://docs.claude.com/en/docs/build-with-claude/extended-thinking for details.",
