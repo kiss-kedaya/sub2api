@@ -1283,6 +1283,7 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		require.Equal(t, service.SubsiteApplicationStatusApproved, approvedApp.Status)
 		require.Equal(t, int64(201), createdSub.ID)
 		require.Equal(t, service.SubsiteStatusActive, createdSub.Status)
+		require.True(t, createdSub.AutoApproveDomains)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -1303,6 +1304,76 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 
 		err = repo.CreateSubsite(context.Background(), &service.Subsite{OwnerUserID: 11, SiteName: "Direct"})
 		require.ErrorIs(t, err, service.ErrSubsiteApplicationPending)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ListDistributableGroups and ListAllGroupsForSubsiteAdmin preserve discounted wholesale floor rates", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db)
+
+		mock.ExpectQuery(`FROM groups`).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "name", "description", "platform", "status", "subscription_type",
+				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
+			}).AddRow(int64(10), "Discount Pool", "", "anthropic", "active", "standard", 0.30, true, false, 0.24).
+				AddRow(int64(11), "Low Rate Pool", "", "openai", "active", "standard", 0.02, true, false, 0.016))
+
+		distGroups, err := repo.ListDistributableGroups(context.Background())
+		require.NoError(t, err)
+		require.Len(t, distGroups, 2)
+		require.InDelta(t, 0.24, distGroups[0].FloorRateMultiplier, 1e-9)
+		require.InDelta(t, 0.016, distGroups[1].FloorRateMultiplier, 1e-9)
+
+		mock.ExpectQuery(`FROM groups g`).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "name", "description", "platform", "status", "subscription_type",
+				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier", "active_subsites_count",
+			}).AddRow(int64(10), "Discount Pool", "", "anthropic", "active", "standard", 0.30, true, false, 0.24, int64(2)))
+
+		adminGroups, err := repo.ListAllGroupsForSubsiteAdmin(context.Background())
+		require.NoError(t, err)
+		require.Len(t, adminGroups, 1)
+		require.InDelta(t, 0.24, adminGroups[0].FloorRateMultiplier, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ActivateDomainIfNotDisabled rejects disabled/revoked and distinguishes missing rows", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
+
+		checkedAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+		// 1. Active/dns_verified domain activates atomically
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
+			WithArgs(service.SubsiteCertStatusPendingCert, "", checkedAt, int64(301)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, repo.ActivateDomainIfNotDisabled(context.Background(), 301, service.SubsiteCertStatusPendingCert, "", checkedAt))
+
+		// 2. Concurrently disabled domain returns ErrSubsiteDomainNotVerified without reactivating
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
+			WithArgs(service.SubsiteCertStatusPendingCert, "", checkedAt, int64(302)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsite_domains WHERE id = $1`)).
+			WithArgs(int64(302)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteDomainStatusDisabled))
+		err = repo.ActivateDomainIfNotDisabled(context.Background(), 302, service.SubsiteCertStatusPendingCert, "", checkedAt)
+		require.ErrorIs(t, err, service.ErrSubsiteDomainNotVerified)
+
+		// 3. Missing domain row returns ErrSubsiteDomainNotFound
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
+			WithArgs(service.SubsiteCertStatusPendingCert, "", checkedAt, int64(303)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsite_domains WHERE id = $1`)).
+			WithArgs(int64(303)).
+			WillReturnError(sql.ErrNoRows)
+		err = repo.ActivateDomainIfNotDisabled(context.Background(), 303, service.SubsiteCertStatusPendingCert, "", checkedAt)
+		require.ErrorIs(t, err, service.ErrSubsiteDomainNotFound)
+
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

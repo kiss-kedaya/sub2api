@@ -1681,7 +1681,7 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 		}
 		dailyTransferLimit = *input.DailyTransferLimit
 	}
-	autoApproveDomains := false
+	autoApproveDomains := true
 	if input.AutoApproveDomains != nil {
 		autoApproveDomains = *input.AutoApproveDomains
 	}
@@ -2179,6 +2179,7 @@ func (s *SubsiteConsoleService) AdminApproveSubsiteApplication(ctx context.Conte
 	}
 	s.subsiteService.InvalidateCaches(ctx)
 	s.invalidateAuthCache(ctx, app.UserID)
+	s.dispatchSubsiteApplicationApprovedEmail(app, sub)
 
 	view, viewErr := s.AdminGetSubsite(ctx, sub.ID)
 	if viewErr != nil || view == nil {
@@ -2188,6 +2189,89 @@ func (s *SubsiteConsoleService) AdminApproveSubsiteApplication(ctx context.Conte
 		}
 	}
 	return app, view, nil
+}
+
+func (s *SubsiteConsoleService) dispatchSubsiteApplicationApprovedEmail(app *SubsiteApplication, sub *Subsite) {
+	if s == nil || s.emailService == nil || app == nil {
+		return
+	}
+	appCopy := *app
+	var subCopy *Subsite
+	if sub != nil {
+		cp := *sub
+		subCopy = &cp
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("subsite application approved email panicked", "application_id", appCopy.ID, "user_id", appCopy.UserID, "panic", r)
+			}
+		}()
+		notifyCtx, cancel := context.WithTimeout(WithoutSubsiteTenant(context.Background()), 15*time.Second)
+		defer cancel()
+		s.sendSubsiteApplicationApprovedEmail(notifyCtx, &appCopy, subCopy)
+	}()
+}
+
+// sendSubsiteApplicationApprovedEmail resolves the applicant's email and sends the
+// approval notice synchronously over the platform main-site SMTP context.
+func (s *SubsiteConsoleService) sendSubsiteApplicationApprovedEmail(ctx context.Context, app *SubsiteApplication, sub *Subsite) bool {
+	if s == nil || s.emailService == nil || app == nil {
+		return false
+	}
+	mainCtx := WithoutSubsiteTenant(ctx)
+	recipientEmail := strings.TrimSpace(app.UserEmail)
+	recipientName := strings.TrimSpace(app.UserUsername)
+	if recipientEmail == "" && s.userRepo != nil && app.UserID > 0 {
+		if user, err := s.userRepo.GetByID(mainCtx, app.UserID); err == nil && user != nil {
+			recipientEmail = strings.TrimSpace(user.Email)
+			if recipientName == "" {
+				recipientName = strings.TrimSpace(user.Username)
+			}
+		} else if err != nil {
+			slog.Warn("subsite application approved email: lookup applicant failed",
+				"application_id", app.ID,
+				"user_id", app.UserID,
+				"error", err,
+			)
+		}
+	}
+	if recipientEmail == "" {
+		slog.Warn("subsite application approved email skipped: applicant has no email",
+			"application_id", app.ID,
+			"user_id", app.UserID,
+		)
+		return false
+	}
+
+	subsiteName := strings.TrimSpace(app.SiteName)
+	if sub != nil && strings.TrimSpace(sub.SiteName) != "" {
+		subsiteName = strings.TrimSpace(sub.SiteName)
+	}
+	approvedAt := time.Now().UTC()
+	if app.ReviewedAt != nil && !app.ReviewedAt.IsZero() {
+		approvedAt = app.ReviewedAt.UTC()
+	} else if sub != nil && sub.ApprovedAt != nil && !sub.ApprovedAt.IsZero() {
+		approvedAt = sub.ApprovedAt.UTC()
+	}
+
+	consoleURL := ""
+	if s.settingService != nil {
+		if baseURL := strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(mainCtx)), "/"); baseURL != "" {
+			consoleURL = sanitizeSubsiteConsoleNoticeURL(baseURL + "/subsite-admin")
+		}
+	}
+
+	return s.emailService.SendSubsiteApplicationApprovedNotice(mainCtx, SubsiteApplicationApprovedEmailInput{
+		ApplicationID:  app.ID,
+		UserID:         app.UserID,
+		RecipientEmail: recipientEmail,
+		RecipientName:  recipientName,
+		SubsiteName:    subsiteName,
+		ReviewNote:     app.ReviewNote,
+		ApprovedAt:     approvedAt,
+		ConsoleURL:     consoleURL,
+	})
 }
 
 func (s *SubsiteConsoleService) AdminRejectSubsiteApplication(ctx context.Context, appID, adminUserID int64, reason string) (*SubsiteApplication, error) {

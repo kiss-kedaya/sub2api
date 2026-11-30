@@ -32,6 +32,8 @@ type stubSubsiteRepo struct {
 	bindErr             error
 	listDomainsErr      error
 	updateDomainCertErr error
+	onAfterDNSVerified  func(domainID int64)
+	setPrimaryCalls     int
 }
 
 func newStubSubsiteRepo() *stubSubsiteRepo {
@@ -113,16 +115,30 @@ func (r *stubSubsiteRepo) GetDomainByID(_ context.Context, domainID int64) (*Sub
 
 func (r *stubSubsiteRepo) UpdateDomainDNSVerified(_ context.Context, domainID int64, verifiedAt time.Time, status string) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var hook func(int64)
+	found := false
 	for _, d := range r.domainsByName {
 		if d.ID == domainID {
+			if d.Status == SubsiteDomainStatusDisabled || d.Status == SubsiteDomainStatusRevoked {
+				r.mu.Unlock()
+				return ErrSubsiteDomainNotVerified
+			}
 			t := verifiedAt
 			d.DNSVerifiedAt = &t
 			d.Status = status
-			return nil
+			hook = r.onAfterDNSVerified
+			found = true
+			break
 		}
 	}
-	return ErrSubsiteDomainNotFound
+	r.mu.Unlock()
+	if !found {
+		return ErrSubsiteDomainNotFound
+	}
+	if hook != nil {
+		hook(domainID)
+	}
+	return nil
 }
 
 func (r *stubSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time, status string) error {
@@ -138,6 +154,28 @@ func (r *stubSubsiteRepo) UpdateDomainCertStatus(_ context.Context, domainID int
 			d.CertLastError = lastError
 			d.CertCheckedAt = &t
 			d.Status = status
+			return nil
+		}
+	}
+	return ErrSubsiteDomainNotFound
+}
+
+func (r *stubSubsiteRepo) ActivateDomainIfNotDisabled(_ context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.updateDomainCertErr != nil {
+		return r.updateDomainCertErr
+	}
+	for _, d := range r.domainsByName {
+		if d.ID == domainID {
+			if d.Status == SubsiteDomainStatusDisabled || d.Status == SubsiteDomainStatusRevoked {
+				return ErrSubsiteDomainNotVerified
+			}
+			t := checkedAt
+			d.CertStatus = certStatus
+			d.CertLastError = lastError
+			d.CertCheckedAt = &t
+			d.Status = SubsiteDomainStatusActive
 			return nil
 		}
 	}
@@ -177,9 +215,33 @@ func (r *stubSubsiteRepo) CountDomainsByStatus(_ context.Context, status string)
 	return count, nil
 }
 
+func (r *stubSubsiteRepo) CreateSubsite(_ context.Context, sub *Subsite) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if sub.ID == 0 {
+		sub.ID = int64(len(r.subsitesByID) + 1000)
+	}
+	cp := *sub
+	r.subsitesByID[sub.ID] = &cp
+	return nil
+}
+
+func (r *stubSubsiteRepo) UpdateDomainStatus(_ context.Context, domainID int64, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.domainsByName {
+		if d.ID == domainID {
+			d.Status = status
+			return nil
+		}
+	}
+	return ErrSubsiteDomainNotFound
+}
+
 func (r *stubSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, domainID int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.setPrimaryCalls++
 	for _, d := range r.domainsByName {
 		if d.SubsiteID == subsiteID {
 			d.IsPrimary = d.ID == domainID
@@ -1142,16 +1204,19 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 		ID: 10, OwnerUserID: 100, Status: SubsiteStatusActive, SiteName: "AutoSub", AutoApproveDomains: true,
 	}
 	repo.subsitesByID[11] = &Subsite{
-		ID: 11, OwnerUserID: 101, Status: SubsiteStatusActive, SiteName: "ManualSub", AutoApproveDomains: false,
+		ID: 11, OwnerUserID: 101, Status: SubsiteStatusActive, SiteName: "LegacyFlagFalseSub", AutoApproveDomains: false,
 	}
 	repo.subsitesByID[12] = &Subsite{
 		ID: 12, OwnerUserID: 102, Status: SubsiteStatusPending, SiteName: "PendingSub", AutoApproveDomains: true,
 	}
+	repo.subsitesByID[13] = &Subsite{
+		ID: 13, OwnerUserID: 103, Status: SubsiteStatusSuspended, SiteName: "SuspendedSub", AutoApproveDomains: true,
+	}
 	repo.domainsByName["auto.example.com"] = &SubsiteDomain{
 		ID: 1, SubsiteID: 10, Domain: "auto.example.com", VerifyToken: "kv-auto", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
 	}
-	repo.domainsByName["manual.example.com"] = &SubsiteDomain{
-		ID: 2, SubsiteID: 11, Domain: "manual.example.com", VerifyToken: "kv-manual", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
+	repo.domainsByName["legacy-false.example.com"] = &SubsiteDomain{
+		ID: 2, SubsiteID: 11, Domain: "legacy-false.example.com", VerifyToken: "kv-manual", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
 	}
 	repo.domainsByName["pending-sub.example.com"] = &SubsiteDomain{
 		ID: 3, SubsiteID: 12, Domain: "pending-sub.example.com", VerifyToken: "kv-pend", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
@@ -1159,12 +1224,28 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 	repo.domainsByName["cname-only.example.com"] = &SubsiteDomain{
 		ID: 4, SubsiteID: 10, Domain: "cname-only.example.com", VerifyToken: "kv-cname-only", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
 	}
+	repo.domainsByName["disabled.example.com"] = &SubsiteDomain{
+		ID: 5, SubsiteID: 10, Domain: "disabled.example.com", VerifyToken: "kv-disabled", Status: SubsiteDomainStatusDisabled, CertStatus: SubsiteCertStatusPendingCert,
+	}
+	repo.domainsByName["revoked.example.com"] = &SubsiteDomain{
+		ID: 6, SubsiteID: 10, Domain: "revoked.example.com", VerifyToken: "kv-revoked", Status: SubsiteDomainStatusRevoked, CertStatus: SubsiteCertStatusPendingCert,
+	}
+	repo.domainsByName["suspended-sub.example.com"] = &SubsiteDomain{
+		ID: 7, SubsiteID: 13, Domain: "suspended-sub.example.com", VerifyToken: "kv-susp", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
+	}
+	repo.domainsByName["already-live.example.com"] = &SubsiteDomain{
+		ID: 8, SubsiteID: 10, Domain: "already-live.example.com", VerifyToken: "kv-live", Status: SubsiteDomainStatusActive, CertStatus: SubsiteCertStatusActive, IsPrimary: false,
+	}
 
 	dns := &stubSubsiteDNSResolver{
 		txtRecords: map[string][]string{
-			"_kedaya-verify.auto.example.com":        {"kv-auto"},
-			"_kedaya-verify.manual.example.com":      {"kv-manual"},
-			"_kedaya-verify.pending-sub.example.com": {"kv-pend"},
+			"_kedaya-verify.auto.example.com":          {"kv-auto"},
+			"_kedaya-verify.legacy-false.example.com":  {"kv-manual"},
+			"_kedaya-verify.pending-sub.example.com":   {"kv-pend"},
+			"_kedaya-verify.disabled.example.com":      {"kv-disabled"},
+			"_kedaya-verify.revoked.example.com":       {"kv-revoked"},
+			"_kedaya-verify.suspended-sub.example.com": {"kv-susp"},
+			"_kedaya-verify.already-live.example.com":  {"kv-live"},
 		},
 		cname: map[string]string{
 			"cname-only.example.com": "edge.example.com.",
@@ -1182,33 +1263,183 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "DNS ownership must be verified")
 
-	// auto_approve_domains=true + active subsite -> promotes dns_verified -> active + pending_cert + primary
+	// Admin-disabled / revoked domains cannot self-revive via DNS TXT verification
+	_, _, err = svc.VerifyDomainDNS(ctx, 10, 5)
+	require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
+	_, _, err = svc.VerifyDomainDNS(ctx, 10, 6)
+	require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
+
+	// Active subsite with auto_approve_domains=true -> promotes to active + pending_cert (already has active domain 8)
 	updatedAuto, method, err := svc.VerifyDomainDNS(ctx, 10, 1)
 	require.NoError(t, err)
 	require.Equal(t, "txt", method)
 	require.Equal(t, SubsiteDomainStatusActive, updatedAuto.Status)
 	require.Equal(t, SubsiteCertStatusPendingCert, updatedAuto.CertStatus)
 	require.NotNil(t, updatedAuto.DNSVerifiedAt)
-	require.True(t, updatedAuto.IsPrimary)
 
-	// auto_approve_domains=false -> stays dns_verified awaiting admin activation
-	updatedManual, method, err := svc.VerifyDomainDNS(ctx, 11, 2)
+	// Active subsite with legacy auto_approve_domains=false -> ALSO auto-activates + promotes first domain to primary without manual approval
+	updatedLegacy, method, err := svc.VerifyDomainDNS(ctx, 11, 2)
 	require.NoError(t, err)
 	require.Equal(t, "txt", method)
-	require.Equal(t, SubsiteDomainStatusDNSVerified, updatedManual.Status)
-	require.Equal(t, SubsiteCertStatusPendingDNS, updatedManual.CertStatus)
-	require.NotNil(t, updatedManual.DNSVerifiedAt)
+	require.Equal(t, SubsiteDomainStatusActive, updatedLegacy.Status)
+	require.Equal(t, SubsiteCertStatusPendingCert, updatedLegacy.CertStatus)
+	require.NotNil(t, updatedLegacy.DNSVerifiedAt)
+	require.True(t, updatedLegacy.IsPrimary)
 
-	// AdminActivateDomain succeeds after TXT verification
-	activatedManual, err := consoleSvc.AdminActivateDomain(ctx, 11, 2)
+	// Re-verifying an already active domain preserves cert_status=active without downgrading
+	updatedLive, _, err := svc.VerifyDomainDNS(ctx, 10, 8)
 	require.NoError(t, err)
-	require.Equal(t, SubsiteDomainStatusActive, activatedManual.Status)
-	require.Equal(t, SubsiteCertStatusPendingCert, activatedManual.CertStatus)
+	require.Equal(t, SubsiteDomainStatusActive, updatedLive.Status)
+	require.Equal(t, SubsiteCertStatusActive, updatedLive.CertStatus)
 
-	// auto_approve_domains=true on pending subsite stays dns_verified until subsite approval
+	// AdminDisableDomain + AdminActivateDomain workflow remains intact
+	disabledDom, err := consoleSvc.AdminDisableDomain(ctx, 11, 2)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusDisabled, disabledDom.Status)
+	reactivatedDom, err := consoleSvc.AdminActivateDomain(ctx, 11, 2)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusActive, reactivatedDom.Status)
+
+	// Pending / suspended subsites stay dns_verified until the subsite itself is active
 	updatedPendSub, _, err := svc.VerifyDomainDNS(ctx, 12, 3)
 	require.NoError(t, err)
 	require.Equal(t, SubsiteDomainStatusDNSVerified, updatedPendSub.Status)
+	updatedSuspSub, _, err := svc.VerifyDomainDNS(ctx, 13, 7)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusDNSVerified, updatedSuspSub.Status)
+
+	// ApplySubsite defaults AutoApproveDomains=true
+	appliedSub, err := svc.ApplySubsite(ctx, 200, "FreshSub", "", "", "")
+	require.NoError(t, err)
+	require.True(t, appliedSub.AutoApproveDomains)
+}
+
+func TestSubsiteService_VerifyDomainDNS_ConcurrentAdminDisablePreventsReactivation(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[20] = &Subsite{ID: 20, OwnerUserID: 200, Status: SubsiteStatusActive, AutoApproveDomains: true}
+	repo.domainsByName["race.example.com"] = &SubsiteDomain{
+		ID: 201, SubsiteID: 20, Domain: "race.example.com",
+		Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS, VerifyToken: "tok-race",
+	}
+	resolver := &stubSubsiteDNSResolver{
+		txtRecords: map[string][]string{
+			"_kedaya-verify.race.example.com": {"tok-race"},
+		},
+	}
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	svc.SetDNSResolver(resolver)
+	consoleSvc := NewSubsiteConsoleService(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	// Simulate an admin disabling the domain right after UpdateDomainDNSVerified succeeds
+	// and before auto-activation runs (CWE-367 TOCTOU window).
+	repo.onAfterDNSVerified = func(domainID int64) {
+		_, disableErr := consoleSvc.AdminDisableDomain(ctx, 20, domainID)
+		require.NoError(t, disableErr)
+	}
+
+	_, _, err := svc.VerifyDomainDNS(ctx, 20, 201)
+	require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
+	dom, getErr := repo.GetDomainByID(ctx, 201)
+	require.NoError(t, getErr)
+	require.Equal(t, SubsiteDomainStatusDisabled, dom.Status)
+	require.False(t, dom.IsPrimary)
+	require.Equal(t, 0, repo.setPrimaryCalls)
+}
+
+func TestSubsitePricing_DiscountedWholesaleFloorAndSafetyGuard(t *testing.T) {
+	fPtr := func(v float64) *float64 { return &v }
+
+	// 1. ComputeSubsiteFloorRate honors discounted wholesale floor (< base), marked-up floor (> base), and low-rate precision
+	require.InDelta(t, 0.24, ComputeSubsiteFloorRate(0.30, fPtr(0.24)), 1e-9)
+	require.InDelta(t, 0.016, ComputeSubsiteFloorRate(0.02, fPtr(0.016)), 1e-9)
+	require.InDelta(t, 0.45, ComputeSubsiteFloorRate(0.30, fPtr(0.45)), 1e-9)
+	require.InDelta(t, 0.30, ComputeSubsiteFloorRate(0.30, nil), 1e-9)
+	require.InDelta(t, 0.30, ComputeSubsiteFloorRate(0.30, fPtr(0)), 1e-9)
+	require.InDelta(t, 0.30, ComputeSubsiteFloorRate(0.30, fPtr(-0.1)), 1e-9)
+
+	// 2. Active subsite with enabled distributable group enjoys discounted wholesale floor 0.24x
+	activeSubID := int64(50)
+	suspSubID := int64(51)
+	pendingSubID := int64(52)
+	discountFloor := 0.24
+	distGroups := map[int64]SubsiteDistributableGroup{
+		10: {ID: 10, Name: "Claude Discount", RateMultiplier: 0.30, SubsiteDistributable: true, SubsiteMinRateMultiplier: &discountFloor},
+		11: {ID: 11, Name: "Closed Dist", RateMultiplier: 0.30, SubsiteDistributable: false, SubsiteMinRateMultiplier: &discountFloor},
+	}
+	activeSnap := &cachedSubsitePricingSnapshot{
+		found: true,
+		subsite: &Subsite{
+			ID:                   activeSubID,
+			OwnerUserID:          1,
+			Status:               SubsiteStatusActive,
+			MaxMarkupRatio:       3.0,
+			CommissionFreezeDays: 7,
+		},
+		groupConfigs: map[int64]SubsiteGroupConfig{
+			10: {SubsiteID: activeSubID, GroupID: 10, Enabled: true, RateMultiplier: 0.30},  // matches main-site 0.30x, earns 0.06x spread
+			11: {SubsiteID: activeSubID, GroupID: 11, Enabled: false, RateMultiplier: 0.30}, // disabled in subsite
+		},
+		userRates: map[string]float64{
+			"901:10": 0.10, // below wholesale floor 0.24 -> clamped up to 0.24
+			"902:10": 0.24, // exact wholesale floor -> 0 spread
+		},
+	}
+
+	// Owner sets 0.30x (same as main site) against 0.24x wholesale floor -> eligible for 0.06x spread
+	resSameAsMain := evaluateSubsiteRate(activeSnap, distGroups, nil, 900, 10, 0.30)
+	require.True(t, resSameAsMain.Applied)
+	require.InDelta(t, 0.30, resSameAsMain.EffectiveRate, 1e-9)
+	require.InDelta(t, 0.24, resSameAsMain.FloorRate, 1e-9)
+	require.True(t, resSameAsMain.EligibleForSpread)
+
+	billed, platformCost, spread := ComputeSubsiteSpreadDecimal(3.0, 10.0, resSameAsMain.EffectiveRate, resSameAsMain.FloorRate, resSameAsMain.EligibleForSpread)
+	require.Equal(t, "3", billed.String())
+	require.Equal(t, "2.4", platformCost.String())
+	require.Equal(t, "0.6", spread.String())
+
+	// L2 rate below wholesale floor clamps up to 0.24x
+	resClamped := evaluateSubsiteRate(activeSnap, distGroups, nil, 901, 10, 0.30)
+	require.InDelta(t, 0.24, resClamped.EffectiveRate, 1e-9)
+	require.InDelta(t, 0.24, resClamped.FloorRate, 1e-9)
+	require.False(t, resClamped.EligibleForSpread)
+
+	// 3. Safety guard: suspended/pending subsite, non-distributable group, or disabled group NEVER gets discounted floor below main-site 0.30x
+	suspSnap := &cachedSubsitePricingSnapshot{
+		found:        true,
+		subsite:      &Subsite{ID: suspSubID, OwnerUserID: 2, Status: SubsiteStatusSuspended, MaxMarkupRatio: 3.0},
+		groupConfigs: map[int64]SubsiteGroupConfig{10: {SubsiteID: suspSubID, GroupID: 10, Enabled: true, RateMultiplier: 0.24}},
+	}
+	resSusp := evaluateSubsiteRate(suspSnap, distGroups, nil, 900, 10, 0.30)
+	require.InDelta(t, 0.30, resSusp.EffectiveRate, 1e-9)
+	require.InDelta(t, 0.30, resSusp.FloorRate, 1e-9)
+	require.False(t, resSusp.EligibleForSpread)
+
+	pendSnap := &cachedSubsitePricingSnapshot{
+		found:        true,
+		subsite:      &Subsite{ID: pendingSubID, OwnerUserID: 3, Status: SubsiteStatusPending, MaxMarkupRatio: 3.0},
+		groupConfigs: map[int64]SubsiteGroupConfig{10: {SubsiteID: pendingSubID, GroupID: 10, Enabled: true, RateMultiplier: 0.24}},
+	}
+	resPend := evaluateSubsiteRate(pendSnap, distGroups, nil, 900, 10, 0.30)
+	require.InDelta(t, 0.30, resPend.EffectiveRate, 1e-9)
+	require.InDelta(t, 0.30, resPend.FloorRate, 1e-9)
+	require.False(t, resPend.EligibleForSpread)
+
+	// Non-distributable group on active subsite falls back to main-site 0.30x
+	resNotDist := evaluateSubsiteRate(activeSnap, distGroups, nil, 900, 11, 0.30)
+	require.InDelta(t, 0.30, resNotDist.EffectiveRate, 1e-9)
+	require.False(t, resNotDist.EligibleForSpread)
+
+	// Distributable group disabled by subsite owner falls back to main-site 0.30x (no wholesale leak)
+	disabledGroupSnap := &cachedSubsitePricingSnapshot{
+		found:        true,
+		subsite:      &Subsite{ID: activeSubID, OwnerUserID: 1, Status: SubsiteStatusActive, MaxMarkupRatio: 3.0},
+		groupConfigs: map[int64]SubsiteGroupConfig{10: {SubsiteID: activeSubID, GroupID: 10, Enabled: false, RateMultiplier: 0.24}},
+	}
+	resDisabledGroup := evaluateSubsiteRate(disabledGroupSnap, distGroups, nil, 900, 10, 0.30)
+	require.InDelta(t, 0.30, resDisabledGroup.EffectiveRate, 1e-9)
+	require.InDelta(t, 0.30, resDisabledGroup.FloorRate, 1e-9)
+	require.False(t, resDisabledGroup.EligibleForSpread)
 }
 
 func TestSubsiteService_CheckDomainCNAME(t *testing.T) {

@@ -205,6 +205,12 @@ const fallbackPlaceholders = [
   "{{report_tps_peak}}",
   "{{report_tps_avg}}",
   "{{report_html}}",
+  "{{subsite_name}}",
+  "{{approved_at}}",
+  "{{review_note}}",
+  "{{review_note_display}}",
+  "{{console_url}}",
+  "{{console_link_display}}",
 ];
 
 const loadingList = ref(true);
@@ -300,6 +306,11 @@ const eventDisplayMeta: Record<string, EventDisplayMeta> = {
     timing: "运维日报、周报、错误摘要或账号健康报表到达配置的发送时间时发送；日报和周报的完整指标均可在模板中编辑。",
     categoryLabel: "运维",
   },
+  "subsite.application_approved": {
+    label: "分站开通审批通过",
+    timing: "管理员批准用户的分站开通申请后发送给申请人，指引前往分站控制台绑定域名并完成 DNS TXT 自动验证生效。",
+    categoryLabel: "分站",
+  },
 };
 
 const eventDisplayMetaEn: Record<string, EventDisplayMeta> = {
@@ -368,6 +379,11 @@ const eventDisplayMetaEn: Record<string, EventDisplayMeta> = {
     timing: "Sent when a configured daily, weekly, error digest, or account health report reaches its scheduled send time. Every daily and weekly summary metric is editable in this template.",
     categoryLabel: "Ops",
   },
+  "subsite.application_approved": {
+    label: "Subsite Application Approved",
+    timing: "Sent to the applicant after an admin approves their subsite application, guiding them to bind a custom domain and complete automatic DNS TXT verification.",
+    categoryLabel: "Subsite",
+  },
 };
 
 function normalizeEventOption(option: EmailTemplateEventOption): EmailTemplateOption {
@@ -412,6 +428,7 @@ function formatCategory(category: string): string {
     admin: { zh: "管理告警", en: "Admin" },
     risk_control: { zh: "风控", en: "Risk Control" },
     ops: { zh: "运维", en: "Ops" },
+    subsite: { zh: "分站", en: "Subsite" },
   };
   const item = labels[normalized];
   return item ? localText(item.zh, item.en) : category;

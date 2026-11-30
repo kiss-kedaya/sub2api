@@ -1015,9 +1015,25 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           }
         }
         dom.dns_verified_at = new Date().toISOString()
-        if (dom.status === 'active' || (s.auto_approve_domains && s.status === 'active')) {
+        if (s.status === 'active') {
           dom.status = 'active'
           dom.cert_status = dom.cert_status === 'active' ? 'active' : 'pending_cert'
+          const hasOtherActivePrimary = s.domains.some(
+            (d) => d.id !== dom.id && d.status === 'active' && d.is_primary,
+          )
+          if (dom.is_primary) {
+            if (hasOtherActivePrimary) {
+              dom.is_primary = false
+            } else {
+              for (const d of s.domains) {
+                if (d.id !== dom.id) d.is_primary = false
+              }
+            }
+          } else if (!hasOtherActivePrimary) {
+            for (const d of s.domains) {
+              d.is_primary = d.id === dom.id
+            }
+          }
         } else {
           dom.status = 'dns_verified'
           dom.cert_status = 'pending_dns'
@@ -1790,7 +1806,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           rebate_mode: 'spread_only',
           max_markup_ratio: 3,
           commission_freeze_days: 7,
-          auto_approve_domains: false,
+          auto_approve_domains: true,
           domains: [],
           downstream_users_count: 0,
           available_commission: 0,
@@ -1867,7 +1883,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             rebate_mode: body.rebate_mode === 'hybrid' ? 'hybrid' : 'spread_only',
             max_markup_ratio: Number(body.max_markup_ratio || 3),
             commission_freeze_days: Number(body.commission_freeze_days ?? 7),
-            auto_approve_domains: false,
+            auto_approve_domains: true,
             domains: domainStr
               ? [
                   {

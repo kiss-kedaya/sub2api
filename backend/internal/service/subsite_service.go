@@ -1709,7 +1709,7 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 		ContactURL:            cleanContact,
 		FooterText:            cleanFooter,
 		ShowMainAnnouncements: true,
-		AutoApproveDomains:    false,
+		AutoApproveDomains:    true,
 		RebateMode:            SubsiteRebateModeSpreadOnly,
 		MaxMarkupRatio:        SubsiteDefaultMaxMarkupRatio,
 		CommissionFreezeDays:  SubsiteDefaultCommissionFreezeDay,
@@ -1769,7 +1769,7 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 			if dom.CertStatus == SubsiteCertStatusActive {
 				nextCertStatus = SubsiteCertStatusActive
 			}
-			if err := s.repo.UpdateDomainCertStatus(ctx, dom.ID, nextCertStatus, "", now, SubsiteDomainStatusActive); err != nil {
+			if err := s.activateVerifiedDomain(ctx, dom.ID, nextCertStatus, now); err != nil {
 				return nil, fmt.Errorf("promote verified domain %d on approve: %w", dom.ID, err)
 			}
 			dom.Status = SubsiteDomainStatusActive
@@ -1958,17 +1958,19 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 	if err := s.repo.UpdateDomainDNSVerified(ctx, dom.ID, now, nextStatus); err != nil {
 		return nil, "", err
 	}
-	// Promote dns_verified -> active automatically only when subsite.AutoApproveDomains is true;
-	// preserve already-active domains on re-verification without downgrading their status or cert_status.
+	// Promote verified domains to active automatically whenever the parent subsite is active
+	// (no manual admin domain approval needed after TXT ownership passes); preserve already-active
+	// cert_status on re-verification. Domains on pending/suspended/closed subsites stay dns_verified
+	// until the subsite itself becomes active.
 	sub, subErr := s.repo.GetSubsiteByID(ctx, subsiteID)
-	if subErr == nil && sub != nil && sub.Status == SubsiteStatusActive && (sub.AutoApproveDomains || dom.Status == SubsiteDomainStatusActive) {
+	if subErr == nil && sub != nil && sub.Status == SubsiteStatusActive {
 		currentPrimary, pErr := s.repo.GetPrimaryActiveDomain(ctx, subsiteID)
 		needsPrimary := !dom.IsPrimary && (pErr != nil || currentPrimary == "")
 		nextCertStatus := SubsiteCertStatusPendingCert
 		if dom.CertStatus == SubsiteCertStatusActive {
 			nextCertStatus = SubsiteCertStatusActive
 		}
-		if err := s.repo.UpdateDomainCertStatus(ctx, dom.ID, nextCertStatus, "", now, SubsiteDomainStatusActive); err != nil {
+		if err := s.activateVerifiedDomain(ctx, dom.ID, nextCertStatus, now); err != nil {
 			return nil, "", err
 		}
 		// If this is the subsite's first verified/active domain, promote it to primary.
@@ -1981,6 +1983,27 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 	s.InvalidateCaches(ctx)
 	updated, err := s.repo.GetDomainByID(ctx, dom.ID)
 	return updated, method, err
+}
+
+type subsiteDomainConditionalActivator interface {
+	ActivateDomainIfNotDisabled(ctx context.Context, domainID int64, certStatus, lastError string, checkedAt time.Time) error
+}
+
+func (s *SubsiteService) activateVerifiedDomain(ctx context.Context, domainID int64, certStatus string, checkedAt time.Time) error {
+	if activator, ok := s.repo.(subsiteDomainConditionalActivator); ok {
+		return activator.ActivateDomainIfNotDisabled(ctx, domainID, certStatus, "", checkedAt)
+	}
+	latest, err := s.repo.GetDomainByID(ctx, domainID)
+	if err != nil {
+		return err
+	}
+	if latest == nil {
+		return ErrSubsiteDomainNotFound
+	}
+	if latest.Status == SubsiteDomainStatusDisabled || latest.Status == SubsiteDomainStatusRevoked {
+		return ErrSubsiteDomainNotVerified
+	}
+	return s.repo.UpdateDomainCertStatus(ctx, domainID, certStatus, "", checkedAt, SubsiteDomainStatusActive)
 }
 
 func (s *SubsiteService) SetPrimaryDomain(ctx context.Context, subsiteID, domainID int64) error {

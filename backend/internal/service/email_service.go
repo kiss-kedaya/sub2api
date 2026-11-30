@@ -835,6 +835,304 @@ func (s *EmailService) SendSubsitePasswordResetNotice(ctx context.Context, email
 	return true
 }
 
+// SubsiteApplicationApprovedEmailInput describes the transactional notification sent
+// to an applicant after their subsite application is approved by a platform admin.
+type SubsiteApplicationApprovedEmailInput struct {
+	ApplicationID  int64
+	UserID         int64
+	RecipientEmail string
+	RecipientName  string
+	SubsiteName    string
+	ReviewNote     string
+	ApprovedAt     time.Time
+	ConsoleURL     string
+	Locale         string
+}
+
+func sanitizeSubsiteConsoleNoticeURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		b := trimmed[i]
+		if b < 0x20 || b == 0x7f || b == '\\' {
+			return ""
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	parsed.Scheme = scheme
+	return parsed.String()
+}
+
+// SendSubsiteApplicationApprovedNotice sends a best-effort transactional email to the
+// applicant after their subsite application is approved. It ALWAYS strips any ambient
+// subsite tenant context so delivery uses the platform main-site SMTP configuration.
+func (s *EmailService) SendSubsiteApplicationApprovedNotice(ctx context.Context, input SubsiteApplicationApprovedEmailInput) bool {
+	if s == nil {
+		return false
+	}
+	mainCtx := WithoutSubsiteTenant(ctx)
+	recipient := strings.TrimSpace(input.RecipientEmail)
+	if _, err := parseSMTPAddress(recipient, "recipient"); err != nil {
+		slog.Warn("subsite application approved email skipped: invalid recipient",
+			"application_id", input.ApplicationID,
+			"user_id", input.UserID,
+			"recipient_hash", notificationEmailHash(recipient),
+			"error", err,
+		)
+		return false
+	}
+
+	subsiteName := strings.TrimSpace(input.SubsiteName)
+	if subsiteName == "" {
+		subsiteName = defaultSiteName
+	}
+	recipientName := strings.TrimSpace(input.RecipientName)
+	if recipientName == "" {
+		recipientName = emailRecipientName(recipient)
+	}
+	approvedAt := input.ApprovedAt.UTC()
+	if approvedAt.IsZero() {
+		approvedAt = time.Now().UTC()
+	}
+	approvedAtStr := approvedAt.Format("2006-01-02 15:04:05 UTC")
+	reviewNote := strings.TrimSpace(input.ReviewNote)
+	reviewNoteDisplay := "none"
+	if reviewNote != "" {
+		reviewNoteDisplay = "block"
+	}
+
+	settingRepo := s.settingRepo
+	if settingRepo == nil && s.notificationEmailService != nil {
+		settingRepo = s.notificationEmailService.settingRepo
+	}
+	consoleURL := sanitizeSubsiteConsoleNoticeURL(input.ConsoleURL)
+	if consoleURL == "" {
+		consoleURL = sanitizeSubsiteConsoleNoticeURL(ticketEmailLink(mainCtx, settingRepo, "/subsite-admin"))
+	}
+	consoleLinkDisplay := "none"
+	if consoleURL != "" {
+		consoleLinkDisplay = "block"
+	}
+
+	sourceID := ""
+	if input.ApplicationID > 0 {
+		sourceID = strconv.FormatInt(input.ApplicationID, 10)
+	}
+
+	resolvedLocale := strings.TrimSpace(input.Locale)
+	if resolvedLocale == "" && s.notificationEmailService != nil {
+		resolvedLocale = s.notificationEmailService.ResolveRecipientLocale(mainCtx, input.UserID, recipient)
+	}
+
+	if s.notificationEmailService != nil {
+		err := s.notificationEmailService.Send(mainCtx, NotificationEmailSendInput{
+			Event:          NotificationEmailEventSubsiteApplicationApproved,
+			Locale:         resolvedLocale,
+			RecipientEmail: recipient,
+			RecipientName:  recipientName,
+			UserID:         input.UserID,
+			SourceType:     "subsite_application_approved",
+			SourceID:       sourceID,
+			Variables: map[string]string{
+				"subsite_name":         subsiteName,
+				"approved_at":          approvedAtStr,
+				"review_note":          reviewNote,
+				"review_note_display":  reviewNoteDisplay,
+				"console_url":          consoleURL,
+				"console_link_display": consoleLinkDisplay,
+			},
+		})
+		if err == nil {
+			return true
+		}
+		var receiptErr notificationEmailReceiptError
+		if errors.As(err, &receiptErr) {
+			slog.Warn("subsite application approved email delivered without receipt",
+				"application_id", input.ApplicationID,
+				"user_id", input.UserID,
+				"recipient_hash", notificationEmailHash(recipient),
+				"error", err,
+			)
+			return true
+		}
+		if !shouldFallbackNotificationEmail(err) {
+			slog.Warn("subsite application approved templated email failed",
+				"application_id", input.ApplicationID,
+				"user_id", input.UserID,
+				"recipient_hash", notificationEmailHash(recipient),
+				"error", err,
+			)
+			return false
+		}
+		slog.Warn("subsite application approved templated email failed, falling back to legacy template",
+			"application_id", input.ApplicationID,
+			"user_id", input.UserID,
+			"recipient_hash", notificationEmailHash(recipient),
+			"error", err,
+		)
+	}
+
+	deliveryKey := notificationEmailDeliveryKey(
+		NotificationEmailEventSubsiteApplicationApproved,
+		"subsite_application_approved",
+		sourceID,
+		recipient,
+		"",
+	)
+	legacyDeliveryKey := legacyNotificationEmailDeliveryKey(
+		NotificationEmailEventSubsiteApplicationApproved,
+		"subsite_application_approved",
+		sourceID,
+		recipient,
+		"",
+	)
+	if deliveryKey != "" && settingRepo != nil {
+		delivered, checkErr := notificationEmailDeliveryExists(mainCtx, settingRepo, deliveryKey, legacyDeliveryKey)
+		if checkErr != nil {
+			slog.Warn("subsite application approved fallback delivery ledger check failed",
+				"application_id", input.ApplicationID,
+				"user_id", input.UserID,
+				"recipient_hash", notificationEmailHash(recipient),
+				"error", checkErr,
+			)
+			return false
+		}
+		if delivered {
+			return true
+		}
+	}
+
+	platformSiteName := defaultSiteName
+	if settingRepo != nil {
+		if name, err := settingRepo.GetValue(mainCtx, SettingKeySiteName); err == nil && strings.TrimSpace(name) != "" {
+			platformSiteName = strings.TrimSpace(name)
+		}
+	}
+	subject, body := buildSubsiteApplicationApprovedFallbackEmail(
+		resolvedLocale,
+		platformSiteName,
+		recipientName,
+		subsiteName,
+		approvedAtStr,
+		reviewNote,
+		consoleURL,
+	)
+	if err := s.SendEmail(mainCtx, recipient, subject, body); err != nil {
+		slog.Warn("subsite application approved fallback email failed",
+			"application_id", input.ApplicationID,
+			"user_id", input.UserID,
+			"recipient_hash", notificationEmailHash(recipient),
+			"error", err,
+		)
+		return false
+	}
+	if deliveryKey != "" && settingRepo != nil {
+		if err := settingRepo.Set(mainCtx, deliveryKey, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			slog.Warn("subsite application approved fallback email delivered without receipt",
+				"application_id", input.ApplicationID,
+				"user_id", input.UserID,
+				"recipient_hash", notificationEmailHash(recipient),
+				"error", err,
+			)
+		}
+	}
+	return true
+}
+
+func notificationEmailDeliveryExists(ctx context.Context, settingRepo SettingRepository, keys ...string) (bool, error) {
+	if settingRepo == nil {
+		return false, nil
+	}
+	for _, key := range keys {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		_, err := settingRepo.GetValue(ctx, key)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, ErrSettingNotFound) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func buildSubsiteApplicationApprovedFallbackEmail(
+	locale, siteName, recipientName, subsiteName, approvedAt, reviewNote, consoleURL string,
+) (string, string) {
+	cleanSite := sanitizeEmailHeader(strings.TrimSpace(siteName))
+	if cleanSite == "" {
+		cleanSite = defaultSiteName
+	}
+	cleanSubsite := sanitizeEmailHeader(strings.TrimSpace(subsiteName))
+	if cleanSubsite == "" {
+		cleanSubsite = defaultSiteName
+	}
+	safeSite := html.EscapeString(cleanSite)
+	safeRecipient := html.EscapeString(strings.TrimSpace(recipientName))
+	safeSubsite := html.EscapeString(cleanSubsite)
+	safeApprovedAt := html.EscapeString(strings.TrimSpace(approvedAt))
+	safeReviewNote := html.EscapeString(strings.TrimSpace(reviewNote))
+	safeConsoleURL := html.EscapeString(sanitizeSubsiteConsoleNoticeURL(consoleURL))
+
+	isEnglish := strings.TrimSpace(locale) != "" && normalizeNotificationLocale(locale) != notificationEmailLocaleChinese
+	if isEnglish {
+		subject := sanitizeEmailHeader(fmt.Sprintf(`[%s] Your subsite "%s" application has been approved`, cleanSite, cleanSubsite))
+		var noteBlock string
+		if safeReviewNote != "" {
+			noteBlock = fmt.Sprintf(
+				`<div style="margin:16px 0;padding:12px 14px;background:#eff6ff;border-left:3px solid #2563eb;border-radius:6px;"><p style="margin:0 0 4px;font-size:13px;font-weight:600;color:#1d4ed8;">Reviewer note</p><p style="margin:0;color:#1e293b;white-space:pre-wrap;">%s</p></div>`,
+				safeReviewNote,
+			)
+		}
+		var linkBlock string
+		if safeConsoleURL != "" {
+			linkBlock = fmt.Sprintf(
+				`<p><a class="button" href="%s">Open Subsite Console</a></p><p class="muted">If the button does not work, copy this link into your browser:<br>%s</p>`,
+				safeConsoleURL, safeConsoleURL,
+			)
+		}
+		content := fmt.Sprintf(
+			`<p>Hello %s,</p><p>Congratulations! Your subsite application on %s has been approved, and your subsite is now active.</p><p><strong>Subsite name:</strong> %s<br><strong>Approved at:</strong> %s</p>%s<p>Open your Subsite Console to bind a custom domain and complete <strong>DNS TXT ownership verification</strong>. Your domain will be activated automatically once TXT verification passes, with no additional manual approval required.</p>%s`,
+			safeRecipient, safeSite, safeSubsite, safeApprovedAt, noteBlock, linkBlock,
+		)
+		htmlBody := strings.ReplaceAll(notificationEmailCard("#2563eb", "Subsite application approved", content), "{{site_name}}", safeSite)
+		return subject, htmlBody
+	}
+
+	subject := sanitizeEmailHeader(fmt.Sprintf("[%s] 您的分站「%s」开通申请已通过", cleanSite, cleanSubsite))
+	var noteBlock string
+	if safeReviewNote != "" {
+		noteBlock = fmt.Sprintf(
+			`<div style="margin:16px 0;padding:12px 14px;background:#eff6ff;border-left:3px solid #2563eb;border-radius:6px;"><p style="margin:0 0 4px;font-size:13px;font-weight:600;color:#1d4ed8;">管理员审核备注</p><p style="margin:0;color:#1e293b;white-space:pre-wrap;">%s</p></div>`,
+			safeReviewNote,
+		)
+	}
+	var linkBlock string
+	if safeConsoleURL != "" {
+		linkBlock = fmt.Sprintf(
+			`<p><a class="button" href="%s">前往分站控制台</a></p><p class="muted">如果按钮无法点击，请复制以下链接到浏览器中打开：<br>%s</p>`,
+			safeConsoleURL, safeConsoleURL,
+		)
+	}
+	content := fmt.Sprintf(
+		`<p>%s，您好：</p><p>恭喜！您在 %s 提交的分站开通申请已审核通过，您的分站现已就绪。</p><p><strong>分站名称：</strong>%s<br><strong>通过时间：</strong>%s</p>%s<p>请前往分站控制台绑定您的自定义域名并完成 <strong>DNS TXT 归属验证</strong>，验证通过后域名将自动启用生效，无需二次人工审核。</p>%s`,
+		safeRecipient, safeSite, safeSubsite, safeApprovedAt, noteBlock, linkBlock,
+	)
+	htmlBody := strings.ReplaceAll(notificationEmailCard("#2563eb", "分站开通申请已通过", content), "{{site_name}}", safeSite)
+	return subject, htmlBody
+}
+
 // SendPasswordResetEmailWithCooldown sends password reset email with cooldown check (called by queue worker)
 // This method wraps SendPasswordResetEmail with email cooldown to prevent email bombing
 func (s *EmailService) SendPasswordResetEmailWithCooldown(ctx context.Context, email, siteName, resetURL string, locale ...string) error {
