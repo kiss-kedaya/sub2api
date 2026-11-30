@@ -69,7 +69,7 @@ func writeOpenAICompactSSEBridge(c *gin.Context, statusCode int, finalResponse [
 		}
 		return false
 	}
-	payload, ok := buildOpenAICompactSSEPayload(sanitizeClientUpstreamErrorBody(statusCode, finalResponse))
+	payload, ok := buildOpenAICompactSSEPayload(sanitizeClientUpstreamErrorBodyForContext(c, statusCode, finalResponse))
 	if !ok {
 		if committed {
 			writeOpenAICompactSSEFailure(c, http.StatusBadGateway, finalResponse)

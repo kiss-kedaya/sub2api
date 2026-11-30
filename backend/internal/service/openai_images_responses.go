@@ -1337,9 +1337,15 @@ func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUps
 	}
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
 	defer GuardUpstreamFinancialError(c, err.StatusCode, openAIImagesUpstreamErrorResponseBody(err))()
+	errType := err.clientErrorType()
+	errMsg := err.clientMessage()
+	if ContextShouldRedactUpstreamErrors(c) {
+		errType = clientprivacy.ErrorType(err.clientStatusCode(), errType)
+		errMsg = ClientUpstreamErrorMessage(errMsg)
+	}
 	errorObj := gin.H{
-		"type":    clientprivacy.ErrorType(err.clientStatusCode(), err.clientErrorType()),
-		"message": ClientUpstreamErrorMessage(err.clientMessage()),
+		"type":    errType,
+		"message": errMsg,
 	}
 	if code := strings.TrimSpace(err.Code); code != "" {
 		errorObj["code"] = code
@@ -1358,7 +1364,7 @@ func (s *OpenAIGatewayService) writeOpenAIImagesStreamEvent(c *gin.Context, flus
 	if eventName == "error" && WriteUpstreamFinancialError(c, 0, payload) {
 		return nil
 	}
-	if eventName == "error" {
+	if eventName == "error" && ContextShouldRedactUpstreamErrors(c) {
 		payload = clientprivacy.JSON(payload)
 	}
 	if strings.TrimSpace(eventName) != "" {

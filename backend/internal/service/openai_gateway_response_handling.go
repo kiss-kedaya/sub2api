@@ -1284,7 +1284,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				eventType = frame.eventType
 			}
-			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClient(
+			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClientWithContext(
+				c,
 				dataBytes,
 				eventType,
 				openAIStreamClientOutputStarted(c, clientOutputStarted),
@@ -2648,7 +2649,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Writer.Header().Set("Content-Type", contentType)
-		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, body))
+		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
 
 	return &openaiNonStreamingResult{
@@ -2767,7 +2768,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 	}
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Writer.Header().Set("Content-Type", contentType)
-		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, body))
+		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
 
 	return &openaiNonStreamingResult{
@@ -2812,7 +2813,10 @@ func (s *OpenAIGatewayService) writeGrokModerationRefusalProtocolError(resp *htt
 	setOpsUpstreamError(c, http.StatusForbidden, extractOpenAISSEErrorMessage(payload), truncateString(string(payload), 2048))
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	MarkResponseCommitted(c)
-	clientPayload := clientprivacy.JSON(payload)
+	clientPayload := payload
+	if ContextShouldRedactUpstreamErrors(c) {
+		clientPayload = clientprivacy.JSON(payload)
+	}
 	streamCommitted := c.Writer.Written() && isEventStreamResponse(c.Writer.Header())
 	if streamCommitted || (openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c)) {
 		// A compact keepalive may already have committed HTTP 200. The original
@@ -2952,6 +2956,14 @@ func buildOpenAIResponseFailedSSE(responseID, model string, source []byte, fallb
 }
 
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
+	return sanitizeOpenAIResponseFailedEventForClientWithRedaction(payload, eventType, clientOutputStarted, true)
+}
+
+func sanitizeOpenAIResponseFailedEventForClientWithContext(c *gin.Context, payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
+	return sanitizeOpenAIResponseFailedEventForClientWithRedaction(payload, eventType, clientOutputStarted, ContextShouldRedactUpstreamErrors(c))
+}
+
+func sanitizeOpenAIResponseFailedEventForClientWithRedaction(payload []byte, eventType string, clientOutputStarted bool, redact bool) ([]byte, bool) {
 	eventType = strings.TrimSpace(eventType)
 	isFailedEvent := eventType == "response.failed"
 	if (!isFailedEvent && eventType != "error") || len(payload) == 0 {
@@ -2965,7 +2977,10 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 			wire := buildOpenAIResponseFailedSSE("", "", nil, "Upstream returned an invalid error event")
 			return []byte(strings.TrimSuffix(strings.TrimPrefix(wire, "event: response.failed\ndata: "), "\n\n")), true
 		}
-		updated := clientprivacy.JSON(payload)
+		updated := payload
+		if redact {
+			updated = clientprivacy.JSON(payload)
+		}
 		if next, err := sjson.SetBytes(updated, "type", "error"); err == nil {
 			updated = next
 		} else {
@@ -2976,7 +2991,10 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if IsUpstreamFinancialError(0, payload) {
 		return redactUpstreamFinancialEvent(payload, eventType), true
 	}
-	updated := clientprivacy.JSON(payload)
+	updated := payload
+	if redact {
+		updated = clientprivacy.JSON(payload)
+	}
 	if openAIStreamHasUpstream524(payload) {
 		for _, path := range []string{"response.error.message", "error.message", "message"} {
 			if gjson.GetBytes(updated, path).Exists() {

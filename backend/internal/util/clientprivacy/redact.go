@@ -27,7 +27,7 @@ var (
 	credentialPattern        = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[a-z0-9_./+=:-]+`)
 	tokenPattern             = regexp.MustCompile(`\b(?:(?:sk|rk|pk|ghp|gho|github_pat)[-_][A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b`)
 	emailPattern             = regexp.MustCompile(`(?i)\b[a-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[a-z0-9.-]+\.[a-z]{2,63}\b`)
-	domainPattern            = regexp.MustCompile(`(?i)\b(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z_]{2,63}\b(?::[0-9]{1,5})?`)
+	domainPattern            = regexp.MustCompile(`(?i)\b(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?::[0-9]{1,5})?\b`)
 	ipv4Pattern              = regexp.MustCompile(`\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b(?::[0-9]{1,5})?`)
 	ipv6Pattern              = regexp.MustCompile(`[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+(?:%[0-9A-Za-z_.-]+)?`)
 	assignmentPattern        = regexp.MustCompile(`(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|authorization|cookie|credential(?:s)?|private[_-]?key|mnemonic|seed|account(?:[_-]?(?:id|name|email))?|upstream(?:[_-]?(?:url|host|endpoint|account|name))?|proxy(?:[_-]?(?:url|host|name))?|base[_-]?url|endpoint|hostname|server[_-]?ip|token|key)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}&<>]+)`)
@@ -83,7 +83,7 @@ func redactText(input string, keepPublicURLs bool) string {
 		return value
 	})
 	out = domainPattern.ReplaceAllStringFunc(out, func(value string) string {
-		if safeProtocolPath(value) {
+		if !shouldRedactDomainToken(value) {
 			return value
 		}
 		return redacted
@@ -112,6 +112,112 @@ func decodeDiagnosticText(input string) (string, bool) {
 		decoded = next
 	}
 	return "", false
+}
+
+// shouldRedactDomainToken decides whether a dotted token captured by domainPattern
+// looks like a hostname rather than a version number or JSON API field path.
+// Capturing the full dotted token before validating prevents prefix matches such
+// as "messages.0.content" inside "messages.0.content.0.foo_unknown_field".
+func shouldRedactDomainToken(value string) bool {
+	host := value
+	hasPort := false
+	if idx := strings.LastIndexByte(value, ':'); idx >= 0 {
+		host = value[:idx]
+		hasPort = true
+	}
+	lastDot := strings.LastIndexByte(host, '.')
+	if lastDot <= 0 || lastDot == len(host)-1 {
+		return false
+	}
+	if !isValidDomainTLD(host[lastDot+1:]) {
+		return false
+	}
+	if !hasPort && safeProtocolPath(host) {
+		return false
+	}
+	return true
+}
+
+// isValidDomainTLD checks whether a trailing DNS label is a syntactically valid
+// top-level domain (pure ASCII letters 2..63 or punycode xn--...). Snake_case
+// identifiers like "foo_unknown_field" or "block_binding" contain '_' and are
+// never valid DNS TLDs.
+func isValidDomainTLD(label string) bool {
+	n := len(label)
+	if n < 2 || n > 63 {
+		return false
+	}
+	if n >= 6 && strings.EqualFold(label[:4], "xn--") {
+		for i := 4; i < n; i++ {
+			b := label[i]
+			if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-') {
+				return false
+			}
+		}
+		return label[n-1] != '-'
+	}
+	for i := 0; i < n; i++ {
+		b := label[i]
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
+var blockedProtocolPathTLDs = map[string]struct{}{
+	"com": {}, "net": {}, "org": {}, "cn": {}, "xyz": {}, "top": {}, "site": {}, "online": {},
+	"shop": {}, "vip": {}, "cloud": {}, "app": {}, "dev": {}, "io": {}, "ai": {}, "gov": {},
+	"edu": {}, "mil": {}, "int": {}, "test": {}, "example": {}, "invalid": {}, "localhost": {},
+	"local": {}, "internal": {}, "corp": {}, "lan": {}, "home": {}, "arpa": {}, "svc": {},
+	"cluster": {}, "nip": {}, "sslip": {}, "uk": {}, "de": {}, "jp": {}, "fr": {}, "ca": {},
+	"au": {}, "ru": {}, "kr": {}, "sg": {}, "hk": {}, "tw": {}, "eu": {}, "us": {}, "co": {},
+	"me": {}, "cc": {}, "tv": {}, "gg": {}, "info": {}, "biz": {}, "pro": {}, "tech": {},
+	"run": {}, "live": {}, "work": {}, "store": {}, "space": {}, "link": {}, "click": {},
+	"host": {}, "pw": {}, "tk": {}, "ml": {}, "ga": {}, "cf": {}, "gq": {}, "sh": {}, "ly": {},
+	"to": {}, "ws": {},
+}
+
+func isSafeProtocolPathRoot(part string) bool {
+	switch part {
+	case "messages", "tools", "tool_choice", "input", "output", "output_config",
+		"choices", "content", "contents", "system", "system_instruction", "systemInstruction",
+		"thinking", "metadata", "generation_config", "generationConfig", "response_format",
+		"cache_control", "reasoning", "context_management", "mcp_servers", "container",
+		"audio", "stream_options", "web_search_options", "safety_settings", "safetySettings",
+		"prediction", "betas":
+		return true
+	default:
+		return false
+	}
+}
+
+func isJSONPathSegment(part string) bool {
+	if part == "" {
+		return false
+	}
+	allDigits := true
+	for i := 0; i < len(part); i++ {
+		b := part[i]
+		if b < '0' || b > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	first := part[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_') {
+		return false
+	}
+	for i := 1; i < len(part); i++ {
+		b := part[i]
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // safeProtocolPath distinguishes documented event names and parameter paths
@@ -157,26 +263,22 @@ func safeProtocolPath(value string) bool {
 			return suffix == "message" || suffix == "type" || suffix == "code" || suffix == "param"
 		}
 	}
-	switch parts[0] {
-	case "messages", "tools", "input", "output", "choices", "content", "generation_config", "generationConfig", "response_format", "cache_control", "reasoning":
-	default:
+	// Support optional Pydantic/FastAPI "body." prefix before a known API schema root.
+	if parts[0] == "body" && len(parts) >= 3 && isSafeProtocolPathRoot(parts[1]) {
+		parts = parts[1:]
+	}
+	if !isSafeProtocolPathRoot(parts[0]) {
+		return false
+	}
+	if _, blocked := blockedProtocolPathTLDs[lowerASCII(parts[len(parts)-1])]; blocked {
 		return false
 	}
 	for index, part := range parts[1:] {
-		switch part {
-		case "content", "role", "type", "name", "arguments", "function", "parameters", "properties", "text", "input", "output", "items", "schema", "strict", "json_schema", "ttl", "effort", "mode", "temperature", "max_output_tokens", "response_mime_type", "response_schema", "top_p", "top_k", "thinking_config":
-			continue
-		}
 		if index > 0 && parts[index] == "properties" && part != "" && !strings.ContainsAny(part, ":/@") {
 			continue
 		}
-		if part == "" {
+		if !isJSONPathSegment(part) {
 			return false
-		}
-		for _, r := range part {
-			if r < '0' || r > '9' {
-				return false
-			}
 		}
 	}
 	return true

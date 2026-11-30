@@ -1784,8 +1784,9 @@ export function createMockApi(now = new Date()) {
             (!search || `${group.name} ${group.description ?? ''}`.toLowerCase().includes(search)) &&
             (!query.get('platform') || group.platform === query.get('platform')) &&
             (!query.get('status') || group.status === query.get('status')) &&
-            (!query.get('is_exclusive') || String(group.is_exclusive) === query.get('is_exclusive')))
-          return page(sort(items, query, ['id', 'name', 'platform', 'status', 'rate_multiplier', 'sort_order', 'created_at'], 'sort_order'), query, 1000)
+            (!query.get('is_exclusive') || String(group.is_exclusive) === query.get('is_exclusive')) &&
+            (!query.get('redact_upstream_errors') || String(Boolean(group.redact_upstream_errors)) === query.get('redact_upstream_errors')))
+          return page(sort(items, query, ['id', 'name', 'platform', 'status', 'rate_multiplier', 'redact_upstream_errors', 'sort_order', 'created_at'], 'sort_order'), query, 1000)
         }
         if (path === '/api/v1/admin/groups/all') return data.adminGroups.filter(group =>
           (query.get('include_inactive') === 'true' || group.status === 'active') &&

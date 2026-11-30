@@ -65,7 +65,7 @@ func applyErrorPassthroughRule(
 		status = *rule.ResponseCode
 	}
 
-	errMsg = sanitizeUpstreamErrorMessage(ExtractUpstreamErrorMessage(responseBody))
+	errMsg = sanitizeClientUpstreamErrorMessageForContext(c, ExtractUpstreamErrorMessage(responseBody))
 	if !rule.PassthroughBody && rule.CustomMessage != nil {
 		errMsg = *rule.CustomMessage
 	}
@@ -80,5 +80,5 @@ func applyErrorPassthroughRule(
 	if upstreamFinancialMessage(errMsg) {
 		status, errMsg = http.StatusBadGateway, UpstreamUnavailableMessage
 	}
-	return status, errType, ClientUpstreamErrorMessage(errMsg), true
+	return status, errType, ClientUpstreamErrorMessageForContext(c, errMsg), true
 }

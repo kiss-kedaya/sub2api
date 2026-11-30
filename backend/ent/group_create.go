@@ -844,6 +844,20 @@ func (_c *GroupCreate) SetNillableSaveResponseMsgID(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetRedactUpstreamErrors sets the "redact_upstream_errors" field.
+func (_c *GroupCreate) SetRedactUpstreamErrors(v bool) *GroupCreate {
+	_c.mutation.SetRedactUpstreamErrors(v)
+	return _c
+}
+
+// SetNillableRedactUpstreamErrors sets the "redact_upstream_errors" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableRedactUpstreamErrors(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetRedactUpstreamErrors(*v)
+	}
+	return _c
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (_c *GroupCreate) SetAllowLive(v bool) *GroupCreate {
 	_c.mutation.SetAllowLive(v)
@@ -1381,6 +1395,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultSaveResponseMsgID
 		_c.mutation.SetSaveResponseMsgID(v)
 	}
+	if _, ok := _c.mutation.RedactUpstreamErrors(); !ok {
+		v := group.DefaultRedactUpstreamErrors
+		_c.mutation.SetRedactUpstreamErrors(v)
+	}
 	if _, ok := _c.mutation.AllowLive(); !ok {
 		v := group.DefaultAllowLive
 		_c.mutation.SetAllowLive(v)
@@ -1630,6 +1648,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.SaveResponseMsgID(); !ok {
 		return &ValidationError{Name: "save_response_msg_id", err: errors.New(`ent: missing required field "Group.save_response_msg_id"`)}
+	}
+	if _, ok := _c.mutation.RedactUpstreamErrors(); !ok {
+		return &ValidationError{Name: "redact_upstream_errors", err: errors.New(`ent: missing required field "Group.redact_upstream_errors"`)}
 	}
 	if _, ok := _c.mutation.AllowLive(); !ok {
 		return &ValidationError{Name: "allow_live", err: errors.New(`ent: missing required field "Group.allow_live"`)}
@@ -1967,6 +1988,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.SaveResponseMsgID(); ok {
 		_spec.SetField(group.FieldSaveResponseMsgID, field.TypeBool, value)
 		_node.SaveResponseMsgID = value
+	}
+	if value, ok := _c.mutation.RedactUpstreamErrors(); ok {
+		_spec.SetField(group.FieldRedactUpstreamErrors, field.TypeBool, value)
+		_node.RedactUpstreamErrors = value
 	}
 	if value, ok := _c.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
@@ -3233,6 +3258,18 @@ func (u *GroupUpsert) SetSaveResponseMsgID(v bool) *GroupUpsert {
 // UpdateSaveResponseMsgID sets the "save_response_msg_id" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateSaveResponseMsgID() *GroupUpsert {
 	u.SetExcluded(group.FieldSaveResponseMsgID)
+	return u
+}
+
+// SetRedactUpstreamErrors sets the "redact_upstream_errors" field.
+func (u *GroupUpsert) SetRedactUpstreamErrors(v bool) *GroupUpsert {
+	u.Set(group.FieldRedactUpstreamErrors, v)
+	return u
+}
+
+// UpdateRedactUpstreamErrors sets the "redact_upstream_errors" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateRedactUpstreamErrors() *GroupUpsert {
+	u.SetExcluded(group.FieldRedactUpstreamErrors)
 	return u
 }
 
@@ -4779,6 +4816,20 @@ func (u *GroupUpsertOne) SetSaveResponseMsgID(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateSaveResponseMsgID() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateSaveResponseMsgID()
+	})
+}
+
+// SetRedactUpstreamErrors sets the "redact_upstream_errors" field.
+func (u *GroupUpsertOne) SetRedactUpstreamErrors(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetRedactUpstreamErrors(v)
+	})
+}
+
+// UpdateRedactUpstreamErrors sets the "redact_upstream_errors" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateRedactUpstreamErrors() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateRedactUpstreamErrors()
 	})
 }
 
@@ -6540,6 +6591,20 @@ func (u *GroupUpsertBulk) SetSaveResponseMsgID(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateSaveResponseMsgID() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateSaveResponseMsgID()
+	})
+}
+
+// SetRedactUpstreamErrors sets the "redact_upstream_errors" field.
+func (u *GroupUpsertBulk) SetRedactUpstreamErrors(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetRedactUpstreamErrors(v)
+	})
+}
+
+// UpdateRedactUpstreamErrors sets the "redact_upstream_errors" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateRedactUpstreamErrors() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateRedactUpstreamErrors()
 	})
 }
 

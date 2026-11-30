@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
@@ -12,6 +13,15 @@ import (
 // The gateway only wraps them into the inbound error envelope; it does not
 // rewrite 503 overloaded into a generic 502 "Upstream request failed".
 func WrapUpstreamErrorForClient(statusCode int, body []byte) (status int, errType, errCode, message string) {
+	return wrapUpstreamErrorForClient(statusCode, body, true)
+}
+
+// WrapUpstreamErrorForClientWithContext applies group-scoped upstream error redaction.
+func WrapUpstreamErrorForClientWithContext(c *gin.Context, statusCode int, body []byte) (status int, errType, errCode, message string) {
+	return wrapUpstreamErrorForClient(statusCode, body, ContextShouldRedactUpstreamErrors(c))
+}
+
+func wrapUpstreamErrorForClient(statusCode int, body []byte, redact bool) (status int, errType, errCode, message string) {
 
 	if IsUpstreamFinancialError(statusCode, body) {
 		return http.StatusBadGateway, "upstream_error", "upstream_error", UpstreamUnavailableMessage
@@ -27,11 +37,20 @@ func WrapUpstreamErrorForClient(statusCode int, body []byte) (status int, errTyp
 		status = http.StatusBadGateway
 	}
 
-	message = strings.TrimSpace(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)))
+	rawMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	if redact {
+		message = strings.TrimSpace(sanitizeUpstreamErrorMessage(rawMsg))
+	} else {
+		message = rawMsg
+	}
 	if message == "" {
 		plain := strings.TrimSpace(string(body))
 		if plain != "" && !strings.HasPrefix(plain, "{") && !strings.HasPrefix(plain, "<") {
-			message = strings.TrimSpace(sanitizeUpstreamErrorMessage(plain))
+			if redact {
+				message = strings.TrimSpace(sanitizeUpstreamErrorMessage(plain))
+			} else {
+				message = plain
+			}
 		}
 	}
 	if message == "" {
@@ -68,8 +87,10 @@ func WrapUpstreamErrorForClient(statusCode int, body []byte) (status int, errTyp
 			errType = "api_error"
 		}
 	}
-	errType = clientprivacy.ErrorType(status, errType)
-	message = ClientUpstreamErrorMessage(message)
+	if redact {
+		errType = clientprivacy.ErrorType(status, errType)
+		message = ClientUpstreamErrorMessage(message)
+	}
 	errCode = extractUpstreamErrorCode(body)
 	return
 }

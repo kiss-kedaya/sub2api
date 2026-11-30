@@ -2154,7 +2154,7 @@ func (s *GeminiMessagesCompatService) writeGeminiNativeUpstreamError(c *gin.Cont
 		contentType = "application/json"
 	}
 	MarkResponseCommitted(c)
-	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, respBody))
+	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
 	if upstreamMsg == "" {
 		return fmt.Errorf("gemini upstream error: %d", resp.StatusCode)
 	}
@@ -2194,8 +2194,8 @@ func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, acc
 
 	defer GuardUpstreamFinancialError(c, upstreamStatus, body)()
 	MarkResponseCommitted(c)
-	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
-	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	upstreamMsg := sanitizeUpstreamErrorMessage(rawUpstreamMsg)
 	upstreamDetail := ""
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -2293,7 +2293,7 @@ func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, acc
 		return fmt.Errorf("upstream error: %d", upstreamStatus)
 	}
 
-	wrappedStatus, wrappedType, _, wrappedMsg := WrapUpstreamErrorForClient(upstreamStatus, body)
+	wrappedStatus, wrappedType, _, wrappedMsg := WrapUpstreamErrorForClientWithContext(c, upstreamStatus, body)
 	if statusCode == 0 {
 		statusCode = wrappedStatus
 	}
@@ -2301,8 +2301,14 @@ func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, acc
 		errType = wrappedType
 	}
 	if errMsg == "" {
-		if strings.TrimSpace(upstreamMsg) != "" {
-			errMsg = upstreamMsg
+		if ContextShouldRedactUpstreamErrors(c) {
+			if strings.TrimSpace(upstreamMsg) != "" {
+				errMsg = upstreamMsg
+			} else {
+				errMsg = wrappedMsg
+			}
+		} else if rawUpstreamMsg != "" {
+			errMsg = rawUpstreamMsg
 		} else {
 			errMsg = wrappedMsg
 		}
@@ -2310,7 +2316,7 @@ func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, acc
 
 	c.JSON(statusCode, gin.H{
 		"type":  "error",
-		"error": gin.H{"type": errType, "message": ClientUpstreamErrorMessage(errMsg)},
+		"error": gin.H{"type": errType, "message": ClientUpstreamErrorMessageForContext(c, errMsg)},
 	})
 	if upstreamMsg == "" {
 		return fmt.Errorf("upstream error: %d", upstreamStatus)
@@ -2897,22 +2903,22 @@ func generateAnthropicMsgID() string {
 }
 
 func (s *GeminiMessagesCompatService) writeClaudeError(c *gin.Context, status int, errType, message string) error {
-	message = clientprivacy.Text(message)
+	message = sanitizeClientUpstreamErrorMessageForContext(c, message)
 	MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"type":  "error",
-		"error": gin.H{"type": errType, "message": ClientUpstreamErrorMessage(message)},
+		"error": gin.H{"type": errType, "message": ClientUpstreamErrorMessageForContext(c, message)},
 	})
 	return fmt.Errorf("%s", message)
 }
 
 func (s *GeminiMessagesCompatService) writeGoogleError(c *gin.Context, status int, message string) error {
-	message = clientprivacy.Text(message)
+	message = sanitizeClientUpstreamErrorMessageForContext(c, message)
 	MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    status,
-			"message": ClientUpstreamErrorMessage(message),
+			"message": ClientUpstreamErrorMessageForContext(c, message),
 			"status":  googleapi.HTTPStatusToGoogleStatus(status),
 		},
 	})
@@ -3253,7 +3259,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBody(resp.StatusCode, respBody))
+	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
 
 	if u := extractGeminiUsage(respBody); u != nil {
 		return u, nil
@@ -3417,8 +3423,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						firstTokenMs = &ms
 					}
 
-					clientBytes := sanitizeClientUpstreamErrorBody(http.StatusOK, []byte(rawToWrite))
-					if pendingErrorHeader != "" {
+					clientBytes := sanitizeClientUpstreamErrorBodyForContext(c, http.StatusOK, []byte(rawToWrite))
+					if pendingErrorHeader != "" && ContextShouldRedactUpstreamErrors(c) {
 						clientBytes = clientprivacy.JSON([]byte(rawToWrite))
 					}
 					eventTerminated := false

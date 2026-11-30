@@ -340,6 +340,11 @@ func SaveResponseMsgID(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldSaveResponseMsgID, v))
 }
 
+// RedactUpstreamErrors applies equality check predicate on the "redact_upstream_errors" field. It's identical to RedactUpstreamErrorsEQ.
+func RedactUpstreamErrors(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldRedactUpstreamErrors, v))
+}
+
 // AllowLive applies equality check predicate on the "allow_live" field. It's identical to AllowLiveEQ.
 func AllowLive(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldAllowLive, v))
@@ -2793,6 +2798,16 @@ func SaveResponseMsgIDEQ(v bool) predicate.Group {
 // SaveResponseMsgIDNEQ applies the NEQ predicate on the "save_response_msg_id" field.
 func SaveResponseMsgIDNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldSaveResponseMsgID, v))
+}
+
+// RedactUpstreamErrorsEQ applies the EQ predicate on the "redact_upstream_errors" field.
+func RedactUpstreamErrorsEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldRedactUpstreamErrors, v))
+}
+
+// RedactUpstreamErrorsNEQ applies the NEQ predicate on the "redact_upstream_errors" field.
+func RedactUpstreamErrorsNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldRedactUpstreamErrors, v))
 }
 
 // AllowLiveEQ applies the EQ predicate on the "allow_live" field.

@@ -17,6 +17,17 @@ func TestTextKeepsAnthropicParameterPaths(t *testing.T) {
 		"`metadata.user_id` must be a string.",
 		"`max_tokens` is required.",
 		"`temperature` is deprecated for this model.",
+		// Pydantic / schema 校验路径（含未知字段与下划线字段名）必须原样保留。
+		"messages.0.foo_unknown_field: Extra inputs are not permitted",
+		"messages.0.content.0.foo_unknown_field: Extra inputs are not permitted",
+		"thinking.block_binding: Extra inputs are not permitted",
+		"messages.0.unknownfield: Extra inputs are not permitted",
+		"messages.0.content.0.unknownfield: Extra inputs are not permitted",
+		"thinking.unknown: Extra inputs are not permitted",
+		"body.messages.0.content.0.foo: Extra inputs are not permitted",
+		// Anthropic 新文档域名（platform.claude.com / docs.claude.com）必须原样保留。
+		"See https://platform.claude.com/docs/en/build-with-claude/extended-thinking for details.",
+		"See https://docs.claude.com/en/docs/build-with-claude/extended-thinking for details.",
 	}
 	for _, input := range cases {
 		if got := Text(input); got != input {
@@ -51,6 +62,31 @@ func TestTextStillRedactsUpstreamDiagnostics(t *testing.T) {
 			name:   "upstream url",
 			input:  "POST https://relay.example.test/v1/messages failed",
 			banned: []string{"https://relay.example.test/v1/messages"},
+		},
+		{
+			name:   "claude api host must still be redacted",
+			input:  "POST https://api.claude.com/v1/messages failed",
+			banned: []string{"api.claude.com"},
+		},
+		{
+			name:   "domain disguised under api root prefix",
+			input:  "dial tcp: lookup messages.relay.example.com: no such host",
+			banned: []string{"messages.relay.example.com"},
+		},
+		{
+			name:   "domain with test tld under messages prefix",
+			input:  "upstream messages.0.evil.test failed",
+			banned: []string{"messages.0.evil.test"},
+		},
+		{
+			name:   "api root path with port",
+			input:  "dial tcp messages.0.content:8443 refused",
+			banned: []string{"messages.0.content:8443"},
+		},
+		{
+			name:   "underscore label with real tld",
+			input:  "lookup my_relay.corp.example: no such host",
+			banned: []string{"my_relay.corp.example"},
 		},
 	}
 	for _, tc := range cases {

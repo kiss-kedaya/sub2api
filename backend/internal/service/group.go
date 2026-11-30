@@ -129,6 +129,10 @@ type Group struct {
 	// SaveResponseMsgID records Claude/Anthropic response message id (e.g. msg_...)
 	// onto usage_logs when enabled for an Anthropic group.
 	SaveResponseMsgID bool `json:"save_response_msg_id"`
+	// RedactUpstreamErrors controls whether upstream error payloads and messages
+	// are scrubbed with clientprivacy before being returned to clients.
+	// Defaults to true only for OpenAI groups.
+	RedactUpstreamErrors bool `json:"redact_upstream_errors"`
 	AllowLive         bool
 	ForceOpenAIFast   bool // 强制 OpenAI 网关请求使用 service_tier=priority
 	FreeOpenAIFast    bool // OpenAI Fast 请求按 Standard 价格向用户计费
@@ -177,6 +181,12 @@ type Group struct {
 	AccountCount            int64
 	ActiveAccountCount      int64
 	RateLimitedAccountCount int64
+}
+
+// DefaultRedactUpstreamErrorsForPlatform returns the default upstream error
+// redaction policy for a group platform: enabled by default only for OpenAI.
+func DefaultRedactUpstreamErrorsForPlatform(platform string) bool {
+	return strings.EqualFold(strings.TrimSpace(platform), PlatformOpenAI)
 }
 
 // IsGroupBindableInSimpleMode is the shared policy for groups that may be
