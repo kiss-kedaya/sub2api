@@ -407,6 +407,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	var firstTokenMs *int
 	clientDisconnected := false
 	sawTerminalEvent, sawError := false, false
+	pendingTerminalHeader := false
+	pendingTerminalHasData := false
 	nonBillableUpstreamError := false
 	defer func() {
 		if err == nil && sawTerminalEvent && !sawError && result != nil && !result.ClientDisconnect {
@@ -414,6 +416,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		}
 	}()
 	pendingErrorHeader := ""
+	var pendingErrorLines strings.Builder
 
 	// The client leaving (its request ends, or a write to it fails) closes the upstream
 	// at once. Lines the scanner already queued are still processed, so a final usage
@@ -549,23 +552,74 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		keepaliveTimer.Reset(keepaliveInterval)
 	}
 	inPartialEvent := false
+	var eventBuf []byte
+	var writeBuf []byte
+
+	discardOrClosePartialEvent := func() {
+		eventBuf = eventBuf[:0]
+		pendingTerminalHeader = false
+		pendingTerminalHasData = false
+		if inPartialEvent && !clientDisconnected {
+			if _, err := io.WriteString(w, "\n"); err != nil {
+				markGone()
+			}
+			inPartialEvent = false
+		}
+	}
+	flushSyntheticPendingError := func() {
+		if pendingErrorHeader == "" {
+			return
+		}
+		header := pendingErrorHeader
+		extra := pendingErrorLines.String()
+		pendingErrorHeader = ""
+		pendingErrorLines.Reset()
+		discardOrClosePartialEvent()
+		if !clientDisconnected {
+			wire := header + "\n" + extra + "data: " + anthropicSSEInterruptedErrorPayload + "\n\n"
+			if _, err := io.WriteString(w, wire); err != nil {
+				markGone()
+			} else {
+				flusher.Flush()
+				MarkResponseCommitted(c)
+			}
+		}
+	}
 
 	for {
 		select {
 		case ev, ok := <-events:
 			if !ok {
-				if !clientDisconnected {
-					flusher.Flush()
+				if pendingErrorHeader != "" {
+					flushSyntheticPendingError()
+					return finishIncomplete(fmt.Errorf("stream usage incomplete: upstream interrupted"))
 				}
 				if !sawTerminalEvent {
+					discardOrClosePartialEvent()
+					if !clientDisconnected {
+						flusher.Flush()
+					}
 					return finishIncomplete(fmt.Errorf("stream usage incomplete: missing terminal event"))
+				}
+				discardOrClosePartialEvent()
+				if !clientDisconnected {
+					flusher.Flush()
 				}
 				return buildResult(), nil
 			}
 			if ev.err != nil {
+				if pendingErrorHeader != "" {
+					flushSyntheticPendingError()
+					return finishIncomplete(fmt.Errorf("stream read error: %w", ev.err))
+				}
 				if sawTerminalEvent {
+					discardOrClosePartialEvent()
+					if !clientDisconnected {
+						flusher.Flush()
+					}
 					return buildResult(), nil
 				}
+				discardOrClosePartialEvent()
 				if clientDisconnected || watch.Gone() {
 					return finishIncomplete(fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err))
 				}
@@ -581,20 +635,41 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 
 			line := ev.line
 			observedBytes := 0
+			completeDataLine := false
 			if eventType, ok := extractOpenAISSEEventLine(line); ok && eventType == "error" {
+				discardOrClosePartialEvent()
 				sawError = true
 				nonBillableUpstreamError = true
 				pendingErrorHeader = line
+				pendingErrorLines.Reset()
 				continue
 			}
+			if pendingErrorHeader != "" && line == "" {
+				flushSyntheticPendingError()
+				return finishIncomplete(fmt.Errorf("stream usage incomplete: upstream interrupted"))
+			}
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
+				if pendingErrorHeader == "" {
+					if gluedHeader, glued := detectGluedAnthropicSSEErrorHeader(data); glued {
+						discardOrClosePartialEvent()
+						sawError = true
+						nonBillableUpstreamError = true
+						pendingErrorHeader = gluedHeader
+						pendingErrorLines.Reset()
+						continue
+					}
+				}
 				trimmed := strings.TrimSpace(data)
+				completeDataLine = isCompleteAnthropicSSEDataPayload(trimmed)
 				root := gjson.Parse(trimmed)
 				if root.Get("type").String() == "error" || pendingErrorHeader != "" {
 					sawError = true
 					nonBillableUpstreamError = openAIExplicitUpstreamError(root, "error")
 				}
 				if upstreamFinancialFailureEnvelope([]byte(data)) || pendingErrorHeader != "" && IsUpstreamFinancialError(0, []byte(data)) {
+					pendingErrorHeader = ""
+					pendingErrorLines.Reset()
+					discardOrClosePartialEvent()
 					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage([]byte(data)), "")
 					if !clientDisconnected {
 						WriteUpstreamFinancialError(c, 0, []byte(data))
@@ -609,12 +684,17 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					root = gjson.Parse(trimmed)
 				}
 				observer.ObserveAnthropic([]byte(trimmed))
-				if trimmed == "[DONE]" || root.Get("type").String() == "message_stop" {
+				if pendingTerminalHeader {
+					pendingTerminalHasData = true
+				}
+				if completeDataLine && (trimmed == "[DONE]" || root.Get("type").String() == "message_stop" || pendingTerminalHeader) {
 					sawTerminalEvent = true
 					// A sentinel ends reading but cannot overturn a provider error.
-					if root.Get("type").String() == "message_stop" {
+					if root.Get("type").String() == "message_stop" || pendingTerminalHeader {
 						nonBillableUpstreamError = false
 					}
+					pendingTerminalHeader = false
+					pendingTerminalHasData = false
 				}
 				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
 					ms := int(time.Since(startTime).Milliseconds())
@@ -622,43 +702,116 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				}
 				parseSSEUsagePassthrough(data, usage)
 				observedBytes = tally.AddData(data)
-			} else {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
+			} else if pendingErrorHeader != "" {
+				if pendingErrorLines.Len()+len(line)+1 <= anthropicSSEEventBufferCap {
+					_, _ = pendingErrorLines.WriteString(line)
+					_ = pendingErrorLines.WriteByte('\n')
+				}
+				continue
+			} else if line == "" {
+				if pendingTerminalHeader && !pendingTerminalHasData {
 					sawTerminalEvent = true
 					// Preserve the native terminal-header clearing rule.
 					nonBillableUpstreamError = false
 				}
+				pendingTerminalHeader = false
+				pendingTerminalHasData = false
+			} else {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "event:") {
+					pendingTerminalHeader = anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "")
+					pendingTerminalHasData = false
+				}
 			}
 
 			if !clientDisconnected {
-				restored := string(reverseToolNamesIfPresent(c, []byte(line)))
-				if pendingErrorHeader != "" {
-					restored = pendingErrorHeader + "\n" + restored
-					pendingErrorHeader = ""
-				}
-				if _, err := io.WriteString(w, restored); err != nil {
-					markGone()
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
-				} else if _, err := io.WriteString(w, "\n"); err != nil {
-					markGone()
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
-				} else if line == "" {
-					// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
-					flusher.Flush()
-					lastDataAt = time.Now()
-					resetKeepaliveTimer()
-					inPartialEvent = false
+				if line == "" {
+					var writeErr error
+					if len(eventBuf) > 0 {
+						eventBuf = append(eventBuf, '\n')
+						_, writeErr = w.Write(eventBuf)
+						if cap(eventBuf) <= anthropicSSEEventBufferCap {
+							eventBuf = eventBuf[:0]
+						} else {
+							eventBuf = nil
+						}
+					} else {
+						_, writeErr = io.WriteString(w, "\n")
+					}
+					if writeErr != nil {
+						markGone()
+						logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
+					} else {
+						flusher.Flush()
+						lastDataAt = time.Now()
+						resetKeepaliveTimer()
+						inPartialEvent = false
+					}
 				} else {
-					inPartialEvent = true
+					writeBuf = append(writeBuf[:0], line...)
+					out := reverseToolNamesIfPresent(c, writeBuf)
+					if pendingErrorHeader != "" {
+						extra := pendingErrorLines.String()
+						combined := make([]byte, 0, len(pendingErrorHeader)+1+len(extra)+len(out)+1)
+						combined = append(combined, pendingErrorHeader...)
+						combined = append(combined, '\n')
+						combined = append(combined, extra...)
+						combined = append(combined, out...)
+						combined = append(combined, '\n')
+						out = combined
+						pendingErrorHeader = ""
+						pendingErrorLines.Reset()
+					} else {
+						out = append(out, '\n')
+					}
+					var writeErr error
+					if !inPartialEvent && !completeDataLine && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
+						eventBuf = append(eventBuf, out...)
+					} else if len(eventBuf) > 0 && len(eventBuf)+len(out) <= anthropicSSEEventBufferCap {
+						eventBuf = append(eventBuf, out...)
+						_, writeErr = w.Write(eventBuf)
+						if cap(eventBuf) <= anthropicSSEEventBufferCap {
+							eventBuf = eventBuf[:0]
+						} else {
+							eventBuf = nil
+						}
+						if writeErr == nil {
+							inPartialEvent = true
+						}
+					} else {
+						if len(eventBuf) > 0 {
+							_, writeErr = w.Write(eventBuf)
+							eventBuf = eventBuf[:0]
+						}
+						if writeErr == nil {
+							_, writeErr = w.Write(out)
+						}
+						if writeErr == nil {
+							inPartialEvent = true
+						}
+					}
+					if cap(out) <= anthropicSSEEventBufferCap {
+						writeBuf = out
+					} else if cap(writeBuf) > anthropicSSEEventBufferCap {
+						writeBuf = nil
+					}
+					if writeErr != nil {
+						markGone()
+						logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
+					}
 				}
 			}
 			if observedBytes > 0 {
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
 					if !clientDisconnected {
-						if inPartialEvent {
+						if len(eventBuf) > 0 {
+							eventBuf = append(eventBuf, '\n')
+							_, _ = w.Write(eventBuf)
+							eventBuf = eventBuf[:0]
+						} else if inPartialEvent {
 							_, _ = io.WriteString(w, "\n")
 						}
+						inPartialEvent = false
 						flusher.Flush()
 					}
 					s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI native anthropic messages", topUpErr)
@@ -675,6 +828,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			markGone()
 
 		case <-graceCh:
+			discardOrClosePartialEvent()
 			return finishIncomplete(fmt.Errorf("stream usage incomplete after disconnect"))
 
 		case <-intervalCh:
@@ -682,6 +836,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
+			discardOrClosePartialEvent()
 			if clientDisconnected || watch.Gone() {
 				return finishIncomplete(fmt.Errorf("stream usage incomplete after timeout"))
 			}
@@ -695,7 +850,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			if clientDisconnected {
 				continue
 			}
-			if inPartialEvent {
+			if inPartialEvent || len(eventBuf) > 0 {
 				resetKeepaliveTimer()
 				continue
 			}
