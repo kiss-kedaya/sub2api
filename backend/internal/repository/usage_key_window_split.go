@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"sort"
 	"time"
 
@@ -88,21 +89,36 @@ func localMidnightAtOrAfter(at time.Time, loc *time.Location) time.Time {
 // for wholeTTL) or, when keyWindowParts cuts it, in one read per part, joined by merge. Either part failing fails the
 // call: half a report would be taken for the whole of it.
 func readKeyWindow[T any](
-	r *usageLogRepository, apiKeyID int64, start, end time.Time, wholeTTL time.Duration,
-	read func(keyWindowPart) (T, error), merge func(...T) T,
+	ctx context.Context, r *usageLogRepository, apiKeyID int64, start, end time.Time, wholeTTL time.Duration,
+	read func(context.Context, keyWindowPart) (T, error), merge func(...T) T,
 ) (T, error) {
 	parts := r.keyWindowParts(apiKeyID, start, end)
 	if parts == nil {
-		return read(keyWindowPart{start: start, end: end, ttl: wholeTTL, whole: true})
+		return read(ctx, keyWindowPart{start: start, end: end, ttl: wholeTTL, whole: true})
 	}
-	answers := make([]T, 0, len(parts))
-	for _, part := range parts {
-		answer, err := read(part)
-		if err != nil {
-			var zero T
-			return zero, err
+	return readKeyWindowPartsWithMode(ctx, parts, canParallelizeWave8CachedParts(r, len(parts)), read, merge)
+}
+
+func readKeyWindowPartsWithMode[T any](
+	ctx context.Context, parts []keyWindowPart,
+	parallel bool, read func(context.Context, keyWindowPart) (T, error), merge func(...T) T,
+) (T, error) {
+	answers := make([]T, len(parts))
+	tasks := make([]func(context.Context) error, len(parts))
+	for i, part := range parts {
+		idx, p := i, part
+		tasks[idx] = func(taskCtx context.Context) error {
+			answer, err := read(taskCtx, p)
+			if err != nil {
+				return err
+			}
+			answers[idx] = answer
+			return nil
 		}
-		answers = append(answers, answer)
+	}
+	if err := runWave8Tasks(ctx, parallel, tasks...); err != nil {
+		var zero T
+		return zero, err
 	}
 	return merge(answers...), nil
 }
