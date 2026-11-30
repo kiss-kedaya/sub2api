@@ -14,6 +14,13 @@ func (r *opsRepository) GetThroughputTrend(ctx context.Context, filter *service.
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
 	}
+	return r.getThroughputTrendWithMode(ctx, filter, bucketSeconds, canParallelizeWave7SQLDB(r.db))
+}
+
+func (r *opsRepository) getThroughputTrendWithMode(ctx context.Context, filter *service.OpsDashboardFilter, bucketSeconds int, parallel bool) (*service.OpsThroughputTrendResponse, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("nil ops repository")
+	}
 	if filter == nil {
 		return nil, fmt.Errorf("nil filter")
 	}
@@ -99,80 +106,91 @@ ORDER BY bucket ASC`
 
 	args := append(usageArgs, errorArgs...)
 
-	rows, err := r.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
+	platform := strings.TrimSpace(strings.ToLower(filter.Platform))
+	groupID := filter.GroupID
 
-	points := make([]*service.OpsThroughputTrendPoint, 0, 256)
-	for rows.Next() {
-		var bucket time.Time
-		var requests int64
-		var tokens sql.NullInt64
-		var switches sql.NullInt64
-		if err := rows.Scan(&bucket, &requests, &tokens, &switches); err != nil {
-			return nil, err
-		}
-		tokenConsumed := int64(0)
-		if tokens.Valid {
-			tokenConsumed = tokens.Int64
-		}
-		switchCount := int64(0)
-		if switches.Valid {
-			switchCount = switches.Int64
-		}
+	var (
+		points     []*service.OpsThroughputTrendPoint
+		byPlatform []*service.OpsThroughputPlatformBreakdownItem
+		topGroups  []*service.OpsThroughputGroupBreakdownItem
+	)
 
-		denom := float64(bucketSeconds)
-		if denom <= 0 {
-			denom = 60
-		}
-		qps := roundTo1DP(float64(requests) / denom)
-		tps := roundTo1DP(float64(tokenConsumed) / denom)
+	tasks := []func(context.Context) error{
+		func(taskCtx context.Context) error {
+			rows, err := r.db.QueryContext(taskCtx, q, args...)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
 
-		points = append(points, &service.OpsThroughputTrendPoint{
-			BucketStart:   bucket.UTC(),
-			RequestCount:  requests,
-			TokenConsumed: tokenConsumed,
-			SwitchCount:   switchCount,
-			QPS:           qps,
-			TPS:           tps,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+			loaded := make([]*service.OpsThroughputTrendPoint, 0, 256)
+			for rows.Next() {
+				var bucket time.Time
+				var requests int64
+				var tokens sql.NullInt64
+				var switches sql.NullInt64
+				if err := rows.Scan(&bucket, &requests, &tokens, &switches); err != nil {
+					return err
+				}
+				tokenConsumed := int64(0)
+				if tokens.Valid {
+					tokenConsumed = tokens.Int64
+				}
+				switchCount := int64(0)
+				if switches.Valid {
+					switchCount = switches.Int64
+				}
 
-	// Fill missing buckets with zeros so charts render continuous timelines.
-	points = fillOpsThroughputBuckets(start, end, bucketSeconds, points)
+				denom := float64(bucketSeconds)
+				if denom <= 0 {
+					denom = 60
+				}
+				qps := roundTo1DP(float64(requests) / denom)
+				tps := roundTo1DP(float64(tokenConsumed) / denom)
 
-	var byPlatform []*service.OpsThroughputPlatformBreakdownItem
-	var topGroups []*service.OpsThroughputGroupBreakdownItem
-
-	platform := ""
-	if filter != nil {
-		platform = strings.TrimSpace(strings.ToLower(filter.Platform))
-	}
-	groupID := (*int64)(nil)
-	if filter != nil {
-		groupID = filter.GroupID
+				loaded = append(loaded, &service.OpsThroughputTrendPoint{
+					BucketStart:   bucket.UTC(),
+					RequestCount:  requests,
+					TokenConsumed: tokenConsumed,
+					SwitchCount:   switchCount,
+					QPS:           qps,
+					TPS:           tps,
+				})
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			// Fill missing buckets with zeros so charts render continuous timelines.
+			points = fillOpsThroughputBuckets(start, end, bucketSeconds, loaded)
+			return nil
+		},
 	}
 
 	// Drilldown helpers:
 	// - No platform/group: totals by platform
 	// - Platform selected but no group: top groups in that platform
 	if platform == "" && (groupID == nil || *groupID <= 0) {
-		items, err := r.getThroughputBreakdownByPlatform(ctx, start, end)
-		if err != nil {
-			return nil, err
-		}
-		byPlatform = items
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			items, err := r.getThroughputBreakdownByPlatform(taskCtx, start, end)
+			if err != nil {
+				return err
+			}
+			byPlatform = items
+			return nil
+		})
 	} else if platform != "" && (groupID == nil || *groupID <= 0) {
-		items, err := r.getThroughputTopGroupsByPlatform(ctx, start, end, platform, 10)
-		if err != nil {
-			return nil, err
-		}
-		topGroups = items
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			items, err := r.getThroughputTopGroupsByPlatform(taskCtx, start, end, platform, 10)
+			if err != nil {
+				return err
+			}
+			topGroups = items
+			return nil
+		})
+	}
+
+	if err := runWave7Tasks(ctx, parallel, tasks...); err != nil {
+		return nil, err
 	}
 
 	return &service.OpsThroughputTrendResponse{

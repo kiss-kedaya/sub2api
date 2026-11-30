@@ -86,56 +86,94 @@ func (r *usageLogRepository) GetUserStats(ctx context.Context, userID int64, sta
 type DashboardStats = usagestats.DashboardStats
 
 func (r *usageLogRepository) GetDashboardStats(ctx context.Context) (*DashboardStats, error) {
-	stats := &DashboardStats{}
+	return r.getDashboardStatsWithMode(ctx, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) getDashboardStatsWithMode(ctx context.Context, parallel bool) (*DashboardStats, error) {
 	now := timezone.Now()
 	todayStart := timezone.Today()
 
-	if err := r.fillDashboardEntityStats(ctx, stats, todayStart, now); err != nil {
-		return nil, err
-	}
-	if err := r.fillDashboardUsageStatsAggregated(ctx, stats, todayStart, now); err != nil {
+	var (
+		entityStats DashboardStats
+		usageStats  DashboardStats
+		rpm, tpm    int64
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return r.fillDashboardEntityStatsWithMode(taskCtx, &entityStats, todayStart, now, parallel)
+		},
+		func(taskCtx context.Context) error {
+			return r.fillDashboardUsageStatsAggregatedWithMode(taskCtx, &usageStats, todayStart, now, parallel)
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			rpm, tpm, err = r.getPerformanceStats(taskCtx, 0)
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
 
-	rpm, tpm, err := r.getPerformanceStats(ctx, 0)
-	if err != nil {
-		return nil, err
-	}
-	stats.Rpm = rpm
-	stats.Tpm = tpm
-
-	return stats, nil
+	return mergeAdminDashboardStats(&entityStats, &usageStats, rpm, tpm), nil
 }
 
 func (r *usageLogRepository) GetDashboardStatsWithRange(ctx context.Context, start, end time.Time) (*DashboardStats, error) {
+	return r.getDashboardStatsWithRangeMode(ctx, start, end, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) getDashboardStatsWithRangeMode(ctx context.Context, start, end time.Time, parallel bool) (*DashboardStats, error) {
 	startUTC := start.UTC()
 	endUTC := end.UTC()
 	if !endUTC.After(startUTC) {
 		return nil, errors.New("统计时间范围无效")
 	}
 
-	stats := &DashboardStats{}
 	now := timezone.Now()
 	todayStart := timezone.Today()
 
-	if err := r.fillDashboardEntityStats(ctx, stats, todayStart, now); err != nil {
-		return nil, err
-	}
-	if err := r.fillDashboardUsageStatsFromUsageLogs(ctx, stats, startUTC, endUTC, todayStart, now); err != nil {
+	var (
+		entityStats DashboardStats
+		usageStats  DashboardStats
+		rpm, tpm    int64
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return r.fillDashboardEntityStatsWithMode(taskCtx, &entityStats, todayStart, now, parallel)
+		},
+		func(taskCtx context.Context) error {
+			return r.fillDashboardUsageStatsFromUsageLogsWithMode(taskCtx, &usageStats, startUTC, endUTC, todayStart, now, parallel)
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			rpm, tpm, err = r.getPerformanceStats(taskCtx, 0)
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
 
-	rpm, tpm, err := r.getPerformanceStats(ctx, 0)
-	if err != nil {
-		return nil, err
-	}
-	stats.Rpm = rpm
-	stats.Tpm = tpm
-
-	return stats, nil
+	return mergeAdminDashboardStats(&entityStats, &usageStats, rpm, tpm), nil
 }
 
-func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time) error {
+func mergeAdminDashboardStats(entityStats, usageStats *DashboardStats, rpm, tpm int64) *DashboardStats {
+	stats := *usageStats
+	stats.TotalUsers = entityStats.TotalUsers
+	stats.TodayNewUsers = entityStats.TodayNewUsers
+	stats.UsersWithBalance = entityStats.UsersWithBalance
+	stats.UsersWithBalanceTotal = entityStats.UsersWithBalanceTotal
+	stats.TotalAPIKeys = entityStats.TotalAPIKeys
+	stats.ActiveAPIKeys = entityStats.ActiveAPIKeys
+	stats.TotalAccounts = entityStats.TotalAccounts
+	stats.NormalAccounts = entityStats.NormalAccounts
+	stats.ErrorAccounts = entityStats.ErrorAccounts
+	stats.RateLimitAccounts = entityStats.RateLimitAccounts
+	stats.OverloadAccounts = entityStats.OverloadAccounts
+	stats.Rpm = rpm
+	stats.Tpm = tpm
+	return &stats
+}
+
+func (r *usageLogRepository) fillDashboardEntityStatsWithMode(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time, parallel bool) error {
 	// users_with_balance counts the accounts that still hold money and sums what
 	// they hold. Both come from the same scan so the card can never show a total
 	// that belongs to a different set of users than its own count.
@@ -148,19 +186,6 @@ func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats
 		FROM users
 		WHERE deleted_at IS NULL
 	`
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		userStatsQuery,
-		[]any{todayUTC},
-		&stats.TotalUsers,
-		&stats.TodayNewUsers,
-		&stats.UsersWithBalance,
-		&stats.UsersWithBalanceTotal,
-	); err != nil {
-		return err
-	}
-
 	apiKeyStatsQuery := `
 		SELECT
 			COUNT(*) as total_api_keys,
@@ -168,17 +193,6 @@ func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats
 		FROM api_keys
 		WHERE deleted_at IS NULL
 	`
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		apiKeyStatsQuery,
-		[]any{service.StatusActive},
-		&stats.TotalAPIKeys,
-		&stats.ActiveAPIKeys,
-	); err != nil {
-		return err
-	}
-
 	accountStatsQuery := `
 		SELECT
 			COUNT(*) as total_accounts,
@@ -189,24 +203,71 @@ func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats
 		FROM accounts
 		WHERE deleted_at IS NULL
 	`
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		accountStatsQuery,
-		[]any{service.StatusActive, service.StatusError, now, now},
-		&stats.TotalAccounts,
-		&stats.NormalAccounts,
-		&stats.ErrorAccounts,
-		&stats.RateLimitAccounts,
-		&stats.OverloadAccounts,
+
+	var (
+		totalUsers, todayNewUsers, usersWithBalance int64
+		usersWithBalanceTotal                       float64
+		totalAPIKeys, activeAPIKeys                 int64
+		totalAccounts, normalAccounts               int64
+		errorAccounts, rateLimitAccounts            int64
+		overloadAccounts                            int64
+	)
+
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				userStatsQuery,
+				[]any{todayUTC},
+				&totalUsers,
+				&todayNewUsers,
+				&usersWithBalance,
+				&usersWithBalanceTotal,
+			)
+		},
+		func(taskCtx context.Context) error {
+			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				apiKeyStatsQuery,
+				[]any{service.StatusActive},
+				&totalAPIKeys,
+				&activeAPIKeys,
+			)
+		},
+		func(taskCtx context.Context) error {
+			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				accountStatsQuery,
+				[]any{service.StatusActive, service.StatusError, now, now},
+				&totalAccounts,
+				&normalAccounts,
+				&errorAccounts,
+				&rateLimitAccounts,
+				&overloadAccounts,
+			)
+		},
 	); err != nil {
 		return err
 	}
 
+	stats.TotalUsers = totalUsers
+	stats.TodayNewUsers = todayNewUsers
+	stats.UsersWithBalance = usersWithBalance
+	stats.UsersWithBalanceTotal = usersWithBalanceTotal
+	stats.TotalAPIKeys = totalAPIKeys
+	stats.ActiveAPIKeys = activeAPIKeys
+	stats.TotalAccounts = totalAccounts
+	stats.NormalAccounts = normalAccounts
+	stats.ErrorAccounts = errorAccounts
+	stats.RateLimitAccounts = rateLimitAccounts
+	stats.OverloadAccounts = overloadAccounts
 	return nil
 }
 
-func (r *usageLogRepository) fillDashboardUsageStatsAggregated(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time) error {
+func (r *usageLogRepository) fillDashboardUsageStatsAggregatedWithMode(ctx context.Context, stats *DashboardStats, todayUTC, now time.Time, parallel bool) error {
 	totalStatsQuery := `
 		SELECT
 			COALESCE(SUM(total_requests), 0) as total_requests,
@@ -220,29 +281,6 @@ func (r *usageLogRepository) fillDashboardUsageStatsAggregated(ctx context.Conte
 			COALESCE(SUM(total_duration_ms), 0) as total_duration_ms
 		FROM usage_dashboard_daily
 	`
-	var totalDurationMs int64
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		totalStatsQuery,
-		nil,
-		&stats.TotalRequests,
-		&stats.TotalInputTokens,
-		&stats.TotalOutputTokens,
-		&stats.TotalCacheCreationTokens,
-		&stats.TotalCacheReadTokens,
-		&stats.TotalCost,
-		&stats.TotalActualCost,
-		&stats.TotalAccountCost,
-		&totalDurationMs,
-	); err != nil {
-		return err
-	}
-	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
-	if stats.TotalRequests > 0 {
-		stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
-	}
-
 	todayStatsQuery := `
 		SELECT
 			total_requests as today_requests,
@@ -257,59 +295,119 @@ func (r *usageLogRepository) fillDashboardUsageStatsAggregated(ctx context.Conte
 		FROM usage_dashboard_daily
 		WHERE bucket_date = $1::date
 	`
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		todayStatsQuery,
-		[]any{todayUTC},
-		&stats.TodayRequests,
-		&stats.TodayInputTokens,
-		&stats.TodayOutputTokens,
-		&stats.TodayCacheCreationTokens,
-		&stats.TodayCacheReadTokens,
-		&stats.TodayCost,
-		&stats.TodayActualCost,
-		&stats.TodayAccountCost,
-		&stats.ActiveUsers,
-	); err != nil {
-		if err != sql.ErrNoRows {
-			return err
-		}
-	}
-	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
-
 	hourlyActiveQuery := `
 		SELECT active_users
 		FROM usage_dashboard_hourly
 		WHERE bucket_start = $1
 	`
 	hourStart := now.In(timezone.Location()).Truncate(time.Hour)
-	if err := scanSingleRow(ctx, r.sql, hourlyActiveQuery, []any{hourStart}, &stats.HourlyActiveUsers); err != nil {
-		if err != sql.ErrNoRows {
+
+	var (
+		totalRequests, totalInput, totalOutput, totalCacheC, totalCacheR, totalDurationMs int64
+		totalCost, totalActualCost, totalAccountCost                                      float64
+		todayRequests, todayInput, todayOutput, todayCacheC, todayCacheR, activeUsers     int64
+		todayCost, todayActualCost, todayAccountCost                                      float64
+		hourlyActiveUsers                                                                 int64
+	)
+
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				totalStatsQuery,
+				nil,
+				&totalRequests,
+				&totalInput,
+				&totalOutput,
+				&totalCacheC,
+				&totalCacheR,
+				&totalCost,
+				&totalActualCost,
+				&totalAccountCost,
+				&totalDurationMs,
+			)
+		},
+		func(taskCtx context.Context) error {
+			err := scanSingleRow(
+				taskCtx,
+				r.sql,
+				todayStatsQuery,
+				[]any{todayUTC},
+				&todayRequests,
+				&todayInput,
+				&todayOutput,
+				&todayCacheC,
+				&todayCacheR,
+				&todayCost,
+				&todayActualCost,
+				&todayAccountCost,
+				&activeUsers,
+			)
+			if err == sql.ErrNoRows {
+				return nil
+			}
 			return err
-		}
+		},
+		func(taskCtx context.Context) error {
+			err := scanSingleRow(taskCtx, r.sql, hourlyActiveQuery, []any{hourStart}, &hourlyActiveUsers)
+			if err == sql.ErrNoRows {
+				return nil
+			}
+			return err
+		},
+	); err != nil {
+		return err
 	}
+
+	stats.TotalRequests = totalRequests
+	stats.TotalInputTokens = totalInput
+	stats.TotalOutputTokens = totalOutput
+	stats.TotalCacheCreationTokens = totalCacheC
+	stats.TotalCacheReadTokens = totalCacheR
+	stats.TotalCost = totalCost
+	stats.TotalActualCost = totalActualCost
+	stats.TotalAccountCost = totalAccountCost
+	stats.TotalTokens = totalInput + totalOutput + totalCacheC + totalCacheR
+	if totalRequests > 0 {
+		stats.AverageDurationMs = float64(totalDurationMs) / float64(totalRequests)
+	}
+	stats.TodayRequests = todayRequests
+	stats.TodayInputTokens = todayInput
+	stats.TodayOutputTokens = todayOutput
+	stats.TodayCacheCreationTokens = todayCacheC
+	stats.TodayCacheReadTokens = todayCacheR
+	stats.TodayCost = todayCost
+	stats.TodayActualCost = todayActualCost
+	stats.TodayAccountCost = todayAccountCost
+	stats.ActiveUsers = activeUsers
+	stats.TodayTokens = todayInput + todayOutput + todayCacheC + todayCacheR
+	stats.HourlyActiveUsers = hourlyActiveUsers
 
 	return nil
 }
 
-func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogs(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, now time.Time) error {
+func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsWithMode(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, now time.Time, parallel bool) error {
 	todayEnd := todayUTC.Add(24 * time.Hour)
 	hourStart := now.In(timezone.Location()).Truncate(time.Hour)
 	if hourStart.Before(startUTC) {
 		hourStart = startUTC
 	}
-	usedRollup, err := r.fillDashboardUsageStatsFromHourly(ctx, stats, startUTC, endUTC, todayUTC, todayEnd, hourStart)
+	usedRollup, err := r.fillDashboardUsageStatsFromHourlyWithMode(ctx, stats, startUTC, endUTC, todayUTC, todayEnd, hourStart, parallel)
 	if err != nil {
 		return err
 	}
 	if usedRollup {
 		return nil
 	}
-	return r.fillDashboardUsageStatsFromUsageLogsRaw(ctx, stats, startUTC, endUTC, todayUTC, todayEnd, now)
+	return r.fillDashboardUsageStatsFromUsageLogsRawWithMode(ctx, stats, startUTC, endUTC, todayUTC, todayEnd, now, parallel)
 }
 
 func (r *usageLogRepository) fillDashboardUsageStatsFromHourly(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, todayEnd, hourStart time.Time) (bool, error) {
+	return r.fillDashboardUsageStatsFromHourlyWithMode(ctx, stats, startUTC, endUTC, todayUTC, todayEnd, hourStart, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) fillDashboardUsageStatsFromHourlyWithMode(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, todayEnd, hourStart time.Time, parallel bool) (bool, error) {
 	hourlyQuery := `
 		SELECT
 			COUNT(*) FILTER (WHERE bucket_start >= $1 AND bucket_start < LEAST($2::timestamptz, $5::timestamptz)) AS hourly_rows,
@@ -381,14 +479,51 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromHourly(ctx context.Conte
 			AND bucket_start < GREATEST($2::timestamptz, $4::timestamptz)
 	`
 	hourEnd := hourStart.Add(time.Hour)
-	if err := scanSingleRow(ctx, r.sql, activeQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &stats.ActiveUsers, &stats.HourlyActiveUsers); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		if !isMissingRelationError(err) {
-			return false, err
-		}
+
+	var (
+		activeUsers, hourlyActiveUsers int64
+		tailStats                      DashboardStats
+		tailDurationMs                 int64
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			err := scanSingleRow(taskCtx, r.sql, activeQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &activeUsers, &hourlyActiveUsers)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) && !isMissingRelationError(err) {
+				return err
+			}
+			return nil
+		},
+		func(taskCtx context.Context) error {
+			return r.addDashboardUsageTailFromUsageLogs(taskCtx, &tailStats, hourStart, endUTC, todayUTC, todayEnd, &tailDurationMs)
+		},
+	); err != nil {
+		return false, err
 	}
 
-	if err := r.addDashboardUsageTailFromUsageLogs(ctx, stats, hourStart, endUTC, todayUTC, todayEnd, &totalDurationMs); err != nil {
-		return false, err
+	stats.ActiveUsers = activeUsers
+	stats.HourlyActiveUsers = hourlyActiveUsers
+	stats.TotalRequests += tailStats.TotalRequests
+	stats.TotalInputTokens += tailStats.TotalInputTokens
+	stats.TotalOutputTokens += tailStats.TotalOutputTokens
+	stats.TotalCacheCreationTokens += tailStats.TotalCacheCreationTokens
+	stats.TotalCacheReadTokens += tailStats.TotalCacheReadTokens
+	stats.TotalCost += tailStats.TotalCost
+	stats.TotalActualCost += tailStats.TotalActualCost
+	stats.TotalAccountCost += tailStats.TotalAccountCost
+	totalDurationMs += tailDurationMs
+	stats.TodayRequests += tailStats.TodayRequests
+	stats.TodayInputTokens += tailStats.TodayInputTokens
+	stats.TodayOutputTokens += tailStats.TodayOutputTokens
+	stats.TodayCacheCreationTokens += tailStats.TodayCacheCreationTokens
+	stats.TodayCacheReadTokens += tailStats.TodayCacheReadTokens
+	stats.TodayCost += tailStats.TodayCost
+	stats.TodayActualCost += tailStats.TodayActualCost
+	stats.TodayAccountCost += tailStats.TodayAccountCost
+	if tailStats.ActiveUsers > stats.ActiveUsers {
+		stats.ActiveUsers = tailStats.ActiveUsers
+	}
+	if tailStats.HourlyActiveUsers > stats.HourlyActiveUsers {
+		stats.HourlyActiveUsers = tailStats.HourlyActiveUsers
 	}
 
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
@@ -492,7 +627,7 @@ func (r *usageLogRepository) addDashboardUsageTailFromUsageLogs(ctx context.Cont
 	return nil
 }
 
-func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsRaw(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, todayEnd, now time.Time) error {
+func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsRawWithMode(ctx context.Context, stats *DashboardStats, startUTC, endUTC, todayUTC, todayEnd, now time.Time, parallel bool) error {
 	combinedStatsQuery := `
 		WITH scoped AS (
 			SELECT
@@ -529,39 +664,6 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsRaw(ctx context
 			COALESCE(SUM(account_cost) FILTER (WHERE created_at >= $3::timestamptz AND created_at < $4::timestamptz), 0) AS today_account_cost
 		FROM scoped
 	`
-	var totalDurationMs int64
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		combinedStatsQuery,
-		[]any{startUTC, endUTC, todayUTC, todayEnd},
-		&stats.TotalRequests,
-		&stats.TotalInputTokens,
-		&stats.TotalOutputTokens,
-		&stats.TotalCacheCreationTokens,
-		&stats.TotalCacheReadTokens,
-		&stats.TotalCost,
-		&stats.TotalActualCost,
-		&stats.TotalAccountCost,
-		&totalDurationMs,
-		&stats.TodayRequests,
-		&stats.TodayInputTokens,
-		&stats.TodayOutputTokens,
-		&stats.TodayCacheCreationTokens,
-		&stats.TodayCacheReadTokens,
-		&stats.TodayCost,
-		&stats.TodayActualCost,
-		&stats.TodayAccountCost,
-	); err != nil {
-		return err
-	}
-	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
-	if stats.TotalRequests > 0 {
-		stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
-	}
-
-	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
-
 	hourStart := now.UTC().Truncate(time.Hour)
 	hourEnd := hourStart.Add(time.Hour)
 	activeUsersQuery := `
@@ -576,9 +678,53 @@ func (r *usageLogRepository) fillDashboardUsageStatsFromUsageLogsRaw(ctx context
 			COUNT(DISTINCT CASE WHEN created_at >= $3::timestamptz AND created_at < $4::timestamptz THEN user_id END) AS hourly_active_users
 		FROM scoped
 	`
-	if err := scanSingleRow(ctx, r.sql, activeUsersQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &stats.ActiveUsers, &stats.HourlyActiveUsers); err != nil {
+
+	var (
+		raw                            DashboardStats
+		totalDurationMs                int64
+		activeUsers, hourlyActiveUsers int64
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				combinedStatsQuery,
+				[]any{startUTC, endUTC, todayUTC, todayEnd},
+				&raw.TotalRequests,
+				&raw.TotalInputTokens,
+				&raw.TotalOutputTokens,
+				&raw.TotalCacheCreationTokens,
+				&raw.TotalCacheReadTokens,
+				&raw.TotalCost,
+				&raw.TotalActualCost,
+				&raw.TotalAccountCost,
+				&totalDurationMs,
+				&raw.TodayRequests,
+				&raw.TodayInputTokens,
+				&raw.TodayOutputTokens,
+				&raw.TodayCacheCreationTokens,
+				&raw.TodayCacheReadTokens,
+				&raw.TodayCost,
+				&raw.TodayActualCost,
+				&raw.TodayAccountCost,
+			)
+		},
+		func(taskCtx context.Context) error {
+			return scanSingleRow(taskCtx, r.sql, activeUsersQuery, []any{todayUTC, todayEnd, hourStart, hourEnd}, &activeUsers, &hourlyActiveUsers)
+		},
+	); err != nil {
 		return err
 	}
+
+	*stats = raw
+	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
+	if stats.TotalRequests > 0 {
+		stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
+	}
+	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
+	stats.ActiveUsers = activeUsers
+	stats.HourlyActiveUsers = hourlyActiveUsers
 
 	return nil
 }
@@ -591,64 +737,93 @@ type PlatformDashboardStats = usagestats.PlatformDashboardStats
 
 // GetUserDashboardStats 获取用户专属的仪表盘统计
 func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID int64) (*UserDashboardStats, error) {
-	stats := &UserDashboardStats{}
+	return r.getUserDashboardStatsWithMode(ctx, userID, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) getUserDashboardStatsWithMode(ctx context.Context, userID int64, parallel bool) (*UserDashboardStats, error) {
 	now := r.dashboardNow()
 	today := timezone.StartOfDay(now)
 
-	// API Key 统计
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND deleted_at IS NULL",
-		[]any{userID},
-		&stats.TotalAPIKeys,
-	); err != nil {
-		return nil, err
-	}
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND status = $2 AND deleted_at IS NULL",
-		[]any{userID, service.StatusActive},
-		&stats.ActiveAPIKeys,
+	var (
+		totalAPIKeys  int64
+		activeAPIKeys int64
+		usage         *UserDashboardStats
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND deleted_at IS NULL",
+				[]any{userID},
+				&totalAPIKeys,
+			)
+		},
+		func(taskCtx context.Context) error {
+			return scanSingleRow(
+				taskCtx,
+				r.sql,
+				"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND status = $2 AND deleted_at IS NULL",
+				[]any{userID, service.StatusActive},
+				&activeAPIKeys,
+			)
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			usage, err = r.userDashboardUsageWithMode(taskCtx, userID, now, today, parallel)
+			if err != nil {
+				// A slow database is not a broken one: the load budget running out answers 429 + Retry-After like the gate.
+				return userDashboardBusy(err)
+			}
+			return nil
+		},
 	); err != nil {
 		return nil, err
 	}
 
-	usage, err := r.userDashboardUsage(ctx, userID, now, today)
-	if err != nil {
-		// A slow database is not a broken one: the load budget running out answers 429 + Retry-After like the gate.
-		return nil, userDashboardBusy(err)
-	}
 	// Key counts/status stay live; only usage_logs aggregates are cached.
 	result := *usage
-	result.TotalAPIKeys = stats.TotalAPIKeys
-	result.ActiveAPIKeys = stats.ActiveAPIKeys
+	result.TotalAPIKeys = totalAPIKeys
+	result.ActiveAPIKeys = activeAPIKeys
 	return &result, nil
 }
 
 // getUserDashboardUsageUncached answers the usage part of the dashboard whole: one set of reads over everything
 // since windowStart. It is what runs when the answer is not cut at midnight (see userDashboardCut).
 func (r *usageLogRepository) getUserDashboardUsageUncached(ctx context.Context, userID int64, now, windowStart time.Time) (*UserDashboardStats, error) {
+	return r.getUserDashboardUsageUncachedWithMode(ctx, userID, now, windowStart, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) getUserDashboardUsageUncachedWithMode(ctx context.Context, userID int64, now, windowStart time.Time, parallel bool) (*UserDashboardStats, error) {
 	stats := &UserDashboardStats{}
 	today := timezone.StartOfDay(now)
 	hourStart := now.In(timezone.Location()).Truncate(time.Hour)
-	if err := r.fillUserDashboardUsage(ctx, stats, userID, windowStart, today, hourStart); err != nil {
-		return nil, err
-	}
 
-	// 性能指标：RPM 和 TPM（最近1分钟，仅统计该用户的请求）
-	rpm, tpm, err := r.getPerformanceStats(ctx, userID)
-	if err != nil {
+	var (
+		rpm, tpm   int64
+		byPlatform []PlatformDashboardStats
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return r.fillUserDashboardUsage(taskCtx, stats, userID, windowStart, today, hourStart)
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			// 性能指标：RPM 和 TPM（最近1分钟，仅统计该用户的请求）
+			rpm, tpm, err = r.getPerformanceStats(taskCtx, userID)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			byPlatform, err = r.userPlatformUsageFast(taskCtx, userID, today, windowStart, time.Time{})
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
 	stats.Rpm = rpm
 	stats.Tpm = tpm
-
-	stats.ByPlatform, err = r.userPlatformUsageFast(ctx, userID, today, windowStart, time.Time{})
-	if err != nil {
-		return nil, err
-	}
+	stats.ByPlatform = byPlatform
 	return stats, nil
 }
 
@@ -852,6 +1027,10 @@ func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKey
 }
 
 func (r *usageLogRepository) getAPIKeyDashboardStatsUncached(ctx context.Context, apiKeyID int64) (*UserDashboardStats, error) {
+	return r.getAPIKeyDashboardStatsUncachedWithMode(ctx, apiKeyID, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) getAPIKeyDashboardStatsUncachedWithMode(ctx context.Context, apiKeyID int64, parallel bool) (*UserDashboardStats, error) {
 	stats := &UserDashboardStats{}
 	today := timezone.Today()
 
@@ -861,13 +1040,19 @@ func (r *usageLogRepository) getAPIKeyDashboardStatsUncached(ctx context.Context
 
 	now := timezone.Now()
 	windowStart := dashboardSubjectWindowStart(now, today)
-	if err := r.fillSubjectDashboardUsageFromWindow(ctx, stats, "api_key_id", apiKeyID, windowStart, today); err != nil {
-		return nil, err
-	}
 
-	// 性能指标：RPM 和 TPM（最近5分钟，按 API Key 过滤）
-	rpm, tpm, err := r.getPerformanceStatsByAPIKey(ctx, apiKeyID)
-	if err != nil {
+	var rpm, tpm int64
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return r.fillSubjectDashboardUsageFromWindow(taskCtx, stats, "api_key_id", apiKeyID, windowStart, today)
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			// 性能指标：RPM 和 TPM（最近5分钟，按 API Key 过滤）
+			rpm, tpm, err = r.getPerformanceStatsByAPIKey(taskCtx, apiKeyID)
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
 	stats.Rpm = rpm
