@@ -186,6 +186,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}
 
 	failedAccounts := make(map[int64]struct{})
+	var lastFailoverErr *service.UpstreamFailoverError
 	var account *service.Account
 	var accountReleaseFunc func()
 	var nativeResp *websearch.SearchResponse
@@ -265,15 +266,25 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			break
 		}
 		var failoverErr *service.UpstreamFailoverError
-		if !errors.As(err, &failoverErr) || !failoverErr.ShouldRetryNextAccount() {
-			break
+		if errors.As(err, &failoverErr) {
+			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			if !failoverErr.ShouldRetryNextAccount() {
+				break
+			}
+			failedAccounts[account.ID] = struct{}{}
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+				accountReleaseFunc = nil
+			}
+			account = nil
+			continue
 		}
-		failedAccounts[account.ID] = struct{}{}
-		if accountReleaseFunc != nil {
-			accountReleaseFunc()
-			accountReleaseFunc = nil
-		}
-		account = nil
+		lastFailoverErr = nil
+		break
+	}
+	if lastFailoverErr != nil && (err != nil || nativeResp == nil) {
+		h.handleFailoverExhausted(c, lastFailoverErr, service.PlatformFromAPIKey(apiKey), false)
+		return
 	}
 	if err != nil || nativeResp == nil {
 		msg := "web search failed"

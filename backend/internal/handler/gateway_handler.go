@@ -478,8 +478,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 				apiKey = routedKey
 			}
+			if err == nil && (selection == nil || selection.Account == nil) {
+				err = service.ErrNoAvailableAccounts
+			}
 			if err != nil {
-				if len(fs.FailedAccountIDs) == 0 {
+				if len(fs.FailedAccountIDs) == 0 && fs.LastFailoverErr == nil {
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, service.PlatformGemini)
 					cls = classifySelectionFailureErrorFromGin(c, err, cls)
 					if !cls.ModelNotFound {
@@ -543,6 +546,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			accountReleaseFunc := selection.ReleaseFunc
 			if !selection.Acquired {
 				if selection.WaitPlan == nil {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformGemini, streamStarted)
+						return
+					}
 					markOpsRoutingCapacityLimited(c)
 					reqLog.Warn("gateway.select_account_no_slot_no_wait_plan",
 						zap.Int64("account_id", account.ID),
@@ -557,6 +564,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if err != nil {
 					reqLog.Warn("gateway.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				} else if !canWait {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformGemini, streamStarted)
+						return
+					}
 					reqLog.Info("gateway.account_wait_queue_full",
 						zap.Int64("account_id", account.ID),
 						zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
@@ -585,6 +596,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if err != nil {
 					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 					releaseWait()
+					if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformGemini, streamStarted)
+						return
+					}
 					h.handleConcurrencyError(c, err, "account", streamStarted)
 					return
 				}
@@ -601,6 +616,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				reqLog.Debug("gateway.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 				if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 					reqLog.Warn("gateway.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformGemini, streamStarted)
+						return
+					}
 					markOpsRoutingCapacityLimited(c)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
 					return
@@ -861,8 +880,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 				currentAPIKey = routedKey
 			}
+			if err == nil && (selection == nil || selection.Account == nil) {
+				err = service.ErrNoAvailableAccounts
+			}
 			if err != nil {
-				if len(fs.FailedAccountIDs) == 0 {
+				if len(fs.FailedAccountIDs) == 0 && fs.LastFailoverErr == nil {
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform)
 					cls = classifySelectionFailureErrorFromGin(c, err, cls)
 					if !cls.ModelNotFound {
@@ -936,6 +958,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			accountReleaseFunc := selection.ReleaseFunc
 			if !selection.Acquired {
 				if selection.WaitPlan == nil {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					markOpsRoutingCapacityLimited(c)
 					reqLog.Warn("gateway.select_account_no_slot_no_wait_plan",
 						zap.Int64("account_id", account.ID),
@@ -950,6 +976,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if err != nil {
 					reqLog.Warn("gateway.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				} else if !canWait {
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					reqLog.Info("gateway.account_wait_queue_full",
 						zap.Int64("account_id", account.ID),
 						zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
@@ -978,6 +1008,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if err != nil {
 					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 					releaseWait()
+					if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					h.handleConcurrencyError(c, err, "account", streamStarted)
 					return
 				}
@@ -994,6 +1028,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				reqLog.Debug("gateway.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 				if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 					reqLog.Warn("gateway.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+					delete(sessionSlotAccounts, account.ID)
+					if fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
 					markOpsRoutingCapacityLimited(c)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
 					return
@@ -2320,12 +2360,14 @@ func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotT
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
 	markUpstreamPassthroughError(c, failoverErr) // 上游错误的透传，不属于网关自己的 503/429（见 retry_after.go）
 
-	if failoverErr != nil {
-		defer service.GuardUpstreamFinancialError(c, failoverErr.StatusCode, failoverErr.ResponseBody)()
-		// Preserve the supplier's explicit retry boundary (the request-body
-		// budget rejection carries Retry-After: 1) on the final response.
-		copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
+	if failoverErr == nil {
+		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
+		return
 	}
+	defer service.GuardUpstreamFinancialError(c, failoverErr.StatusCode, failoverErr.ResponseBody)()
+	// Preserve the supplier's explicit retry boundary (the request-body
+	// budget rejection carries Retry-After: 1) on the final response.
+	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
@@ -2335,11 +2377,13 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 	}
 	// Some OpenAI-compatible providers encode a temporarily exhausted group as
 	// HTTP 403/FORBIDDEN. Do not mislabel that request-scoped capacity signal as
-	// a credential error after failover has exhausted the group.
+	// a credential error after failover has exhausted the group; preserve the
+	// upstream status (masking 401/403 to 502 rather than synthesizing 503).
 	if service.IsUpstreamCapacityCoolingBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
 		c.Header("Retry-After", "30")
-		status, errType, message := wrapUpstreamClientError(statusCode, responseBody)
+		status, errType, message := wrapUpstreamClientError(c, statusCode, responseBody)
+		status, errType, message = exhaustedFailoverResponse(status, errType, message)
 		h.handleStreamingAwareError(c, status, errType, message, streamStarted)
 		return
 	}
@@ -2374,7 +2418,7 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
 
 	// 使用默认错误映射，保留上游状态码与消息。
-	status, errType, errMsg := wrapUpstreamClientError(statusCode, responseBody)
+	status, errType, errMsg := wrapUpstreamClientError(c, statusCode, responseBody)
 	if failoverErr.ClientStatusCode >= 400 && failoverErr.ClientStatusCode <= 599 &&
 		!service.IsUpstreamFinancialError(statusCode, responseBody) {
 		// 服务层已经确认的流内错误状态不能再次按账号凭据错误折成 502。
@@ -2388,15 +2432,41 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 // handleFailoverExhaustedSimple 简化版本，用于没有响应体的情况
 func (h *GatewayHandler) handleFailoverExhaustedSimple(c *gin.Context, statusCode int, streamStarted bool) {
 	markUpstreamPassthroughError(c, nil) // 上游错误的透传，不属于网关自己的 503/429（见 retry_after.go）
-	status, errType, errMsg := wrapUpstreamClientError(statusCode, nil)
+	status, errType, errMsg := wrapUpstreamClientError(c, statusCode, nil)
 	status, errType, errMsg = exhaustedFailoverResponse(status, errType, errMsg)
 	service.SetOpsUpstreamError(c, statusCode, errMsg, "")
 	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 
-func wrapUpstreamClientError(statusCode int, body []byte) (int, string, string) {
-	status, errType, _, message := service.WrapUpstreamErrorForClient(statusCode, body)
+func wrapUpstreamClientError(c *gin.Context, statusCode int, body []byte) (int, string, string) {
+	status, errType, _, message := service.WrapUpstreamErrorForClientWithContext(c, statusCode, body)
 	return status, errType, message
+}
+
+// capacityShedClientResponse formats an exhausted OpenAI capacity-shed error
+// while preserving the last upstream HTTP status (e.g. 400, 429, 500, 503, 529)
+// instead of rewriting non-503 responses into synthetic 503. Financial errors
+// and upstream 401/403 responses still mask to 502.
+func capacityShedClientResponse(c *gin.Context, failoverErr *service.UpstreamFailoverError, defaultErrType string) (int, string, string) {
+	if failoverErr == nil {
+		return http.StatusBadGateway, defaultErrType, "Upstream request failed"
+	}
+	if service.IsUpstreamFinancialError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
+		return http.StatusBadGateway, "upstream_error", service.UpstreamUnavailableMessage
+	}
+	service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
+	status := http.StatusBadGateway
+	if failoverErr.StatusCode >= http.StatusBadRequest && failoverErr.StatusCode <= 599 {
+		status = failoverErr.StatusCode
+	} else if failoverErr.ClientStatusCode >= http.StatusBadRequest && failoverErr.ClientStatusCode <= 599 {
+		status = failoverErr.ClientStatusCode
+	}
+	message := strings.TrimSpace(failoverErr.ClientMessage)
+	if message == "" {
+		_, _, message = wrapUpstreamClientError(c, status, failoverErr.ResponseBody)
+	}
+	return exhaustedFailoverResponse(status, defaultErrType, message)
 }
 
 // exhaustedFailoverResponse preserves upstream status and message after all
@@ -2450,7 +2520,7 @@ func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, statu
 			if code != "" {
 				errorCode = `,"code":` + strconv.Quote(code)
 			}
-			errorEvent := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strconv.Quote(service.ClientUpstreamErrorMessage(message)) + `}}` + "\n\n"
+			errorEvent := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strconv.Quote(service.ClientUpstreamErrorMessageForContext(c, message)) + `}}` + "\n\n"
 			if _, err := fmt.Fprint(c.Writer, errorEvent); err != nil {
 				_ = c.Error(err)
 			}
@@ -2570,7 +2640,7 @@ func (h *GatewayHandler) errorResponseWithCode(c *gin.Context, status int, errTy
 		return
 	}
 
-	errorObject := gin.H{"type": errType, "message": service.ClientUpstreamErrorMessage(message)}
+	errorObject := gin.H{"type": errType, "message": service.ClientUpstreamErrorMessageForContext(c, message)}
 	if code != "" {
 		errorObject["code"] = code
 	}

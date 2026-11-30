@@ -199,7 +199,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				zap.Error(err),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
-			if len(failedAccountIDs) == 0 {
+			if len(failedAccountIDs) == 0 && lastFailoverErr == nil {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, service.PlatformOpenAI)
 				cls = classifySelectionFailureErrorFromGin(c, err, cls)
 				if !cls.ModelNotFound {
@@ -218,7 +218,11 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
-			if accountSlotBusySeen && lastFailoverErr == nil {
+			if lastFailoverErr != nil {
+				h.handleFailoverExhausted(c, lastFailoverErr, false)
+				return
+			}
+			if accountSlotBusySeen {
 				h.handleOpenAIAccountSlotBusyExhausted(c, streamStarted, reqLog)
 				return
 			}
@@ -232,8 +236,8 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		account := selection.Account
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
-		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", selection, false, &streamStarted, reqLog)
-		switch h.openAISlotLoopAction(c, slotResult, account.ID, apiKey.GroupID, "", failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen) {
+		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", selection, false, &streamStarted, reqLog, lastFailoverErr, nil)
+		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, "", failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -281,7 +285,8 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 					return
 				}
 				if !failoverErr.ShouldRetryNextAccount() {
-					h.handleFailoverExhausted(c, failoverErr, false)
+					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
@@ -300,6 +305,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 						retry = false
 					}
 					if retry {
+						recordLastFailoverErr(&lastFailoverErr, failoverErr)
 						sameAccountRetryCount[account.ID] = nextRetryCount
 						reqLog.Warn("openai_embeddings.pool_mode_same_account_retry",
 							zap.Int64("account_id", account.ID),
@@ -320,9 +326,9 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				h.gatewayService.RecordOpenAIAccountSwitch()
 				failedAccountIDs[account.ID] = struct{}{}
 
-				lastFailoverErr = failoverErr
+				recordLastFailoverErr(&lastFailoverErr, failoverErr)
 				if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
-					h.handleFailoverExhausted(c, failoverErr, false)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				switchCount++

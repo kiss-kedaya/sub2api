@@ -478,12 +478,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
 			if endpoint.IsGenerationRequest() && errors.Is(err, service.ErrNoAvailableAccounts) &&
-				(len(failedAccountIDs) == 0 || (mediaEligibilityRejected && lastFailoverErr == nil)) {
+				lastFailoverErr == nil &&
+				(len(failedAccountIDs) == 0 || mediaEligibilityRejected) {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
 				return
 			}
-			if len(failedAccountIDs) == 0 {
+			if len(failedAccountIDs) == 0 && lastFailoverErr == nil {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, routingModel, platform)
 				cls = classifySelectionFailureErrorFromGin(c, err, cls)
 				if !cls.ModelNotFound {
@@ -502,7 +503,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 		if selection == nil || selection.Account == nil {
-			if accountSlotBusySeen && lastFailoverErr == nil && boundLookupAccountID == 0 {
+			if lastFailoverErr != nil {
+				h.handleFailoverExhausted(c, lastFailoverErr, false)
+				return
+			}
+			if accountSlotBusySeen && boundLookupAccountID == 0 {
 				h.handleOpenAIAccountSlotBusyExhausted(c, streamStarted, reqLog)
 				return
 			}
@@ -552,6 +557,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					zap.Bool("probe_failed", eligibilityErr != nil),
 				)
 				if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
+					if lastFailoverErr != nil {
+						h.handleFailoverExhausted(c, lastFailoverErr, false)
+						return
+					}
 					markOpsRoutingCapacityLimited(c)
 					h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
 					return
@@ -572,7 +581,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			admissionSessionHash = ""
 		}
 		var slotResult openAISlotAcquireResult
-		accountReleaseFunc, slotResult = h.acquireResponsesAccountSlot(c, apiKey.GroupID, admissionSessionHash, selection, false, &streamStarted, reqLog)
+		accountReleaseFunc, slotResult = h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, admissionSessionHash, selection, false, &streamStarted, reqLog, lastFailoverErr, nil)
 		if boundLookupAccountID > 0 && slotResult == openAISlotAcquireBusy {
 			// Video status/content is pinned to the creating account; wait instead of rotating.
 			timeout := 5 * time.Second
@@ -590,13 +599,17 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				if failoverClientGone(c) {
 					return
 				}
+				if !errors.Is(waitErr, context.Canceled) && lastFailoverErr != nil {
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
+					return
+				}
 				status, errType, code, message := concurrencyErrorResponse(waitErr, "account")
 				h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, streamStarted, false)
 				return
 			}
 			accountReleaseFunc = wrapReleaseOnDone(requestCtx, waitRelease)
 		} else {
-			switch h.openAISlotLoopAction(c, slotResult, account.ID, apiKey.GroupID, admissionSessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen) {
+			switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, admissionSessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 			case openAISlotLoopStop:
 				return
 			case openAISlotLoopRotate:
@@ -741,7 +754,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
 					}
-					h.handleFailoverExhausted(c, failoverErr, false)
+					recordLastFailoverErr(&lastFailoverErr, failoverErr)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				if endpoint.IsVideoLookupRequest() {
@@ -763,6 +777,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				if failoverErr.RetryableOnSameAccount {
 					retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 					if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
+						recordLastFailoverErr(&lastFailoverErr, failoverErr)
 						sameAccountRetryCount[account.ID]++
 						retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 						reqLog.Warn("grok_media.pool_mode_same_account_retry",
@@ -785,14 +800,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				h.gatewayService.RecordOpenAIAccountSwitch()
 				failedAccountIDs[account.ID] = struct{}{}
-				lastFailoverErr = failoverErr
+				recordLastFailoverErr(&lastFailoverErr, failoverErr)
 				if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
-					h.handleFailoverExhausted(c, failoverErr, false)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				switchCount++
 				if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-					h.handleFailoverExhausted(c, failoverErr, false)
+					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
 				reqLog.Warn("grok_media.upstream_failover_switching",

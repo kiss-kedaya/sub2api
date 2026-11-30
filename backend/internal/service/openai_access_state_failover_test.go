@@ -219,9 +219,18 @@ func TestOpenAICapacityFailoverCarriesSafeTerminalResponse(t *testing.T) {
 	err := newOpenAIUpstreamFailoverError(http.StatusBadRequest, nil, body, message, false)
 
 	require.True(t, err.IsOpenAICapacityShed())
-	require.Equal(t, http.StatusServiceUnavailable, err.ClientStatusCode)
+	require.Equal(t, http.StatusBadRequest, err.ClientStatusCode)
 	require.Equal(t, message, err.ClientMessage)
 	require.NotContains(t, err.ClientMessage, "server_is_overloaded")
+
+	err429 := newOpenAIUpstreamFailoverError(http.StatusTooManyRequests, nil, body, message, false)
+	require.Equal(t, http.StatusTooManyRequests, err429.ClientStatusCode)
+
+	err503 := newOpenAIUpstreamFailoverError(http.StatusServiceUnavailable, nil, body, message, false)
+	require.Equal(t, http.StatusServiceUnavailable, err503.ClientStatusCode)
+
+	err403 := newOpenAIUpstreamFailoverError(http.StatusForbidden, nil, body, message, false)
+	require.Equal(t, http.StatusBadGateway, err403.ClientStatusCode)
 }
 
 func TestOpenAIStreamSemanticStatusesPreservedAcrossTerminalShapes(t *testing.T) {

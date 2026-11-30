@@ -280,8 +280,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				preauthorizationBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 			}
 		}
+		if err == nil && (selection == nil || selection.Account == nil) {
+			err = service.ErrNoAvailableAccounts
+		}
 		if err != nil {
-			if len(fs.FailedAccountIDs) == 0 {
+			if len(fs.FailedAccountIDs) == 0 && fs.LastFailoverErr == nil {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, groupPlatform)
 				cls = classifySelectionFailureErrorFromGin(c, err, cls)
 				if !cls.ModelNotFound {
@@ -325,6 +328,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
+				if fs.LastFailoverErr != nil {
+					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					return
+				}
 				markOpsRoutingCapacityLimited(c)
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
@@ -339,6 +346,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			)
 			if err != nil {
 				reqLog.Warn("gateway.cc.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && fs.LastFailoverErr != nil {
+					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					return
+				}
 				h.handleConcurrencyError(c, err, "account", streamStarted)
 				return
 			}
@@ -353,6 +364,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			reqLog.Debug("gateway.cc.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 				reqLog.Warn("gateway.cc.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
+				if fs.LastFailoverErr != nil {
+					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					return
+				}
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
 			}
@@ -589,23 +604,19 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 		}
 	}
 	if lastErr != nil {
+		defer service.GuardUpstreamFinancialError(c, lastErr.StatusCode, lastErr.ResponseBody)()
 		copyFailoverRetryAfter(c, lastErr.ResponseHeaders)
 	}
 	if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
-		status := lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusServiceUnavailable
-		}
-		h.chatCompletionsErrorResponse(c, status, "server_error", lastErr.ClientMessage)
+		status, errType, message := capacityShedClientResponse(c, lastErr, "server_error")
+		h.chatCompletionsErrorResponse(c, status, errType, message)
 		return
 	}
 	if lastErr != nil && service.IsUpstreamCapacityCoolingBody(lastErr.ResponseBody) {
+		service.SetOpsUpstreamError(c, lastErr.StatusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
 		c.Header("Retry-After", "30")
-		status, errType, message := wrapUpstreamClientError(lastErr.StatusCode, lastErr.ResponseBody)
-		if lastErr.StatusCode == http.StatusUnauthorized || lastErr.StatusCode == http.StatusForbidden {
-			status = http.StatusServiceUnavailable
-			errType = "server_error"
-		}
+		status, errType, message := wrapUpstreamClientError(c, lastErr.StatusCode, lastErr.ResponseBody)
+		status, errType, message = exhaustedFailoverResponse(status, errType, message)
 		h.chatCompletionsErrorResponse(c, status, errType, message)
 		return
 	}
@@ -624,11 +635,13 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 		return
 	}
 	if lastErr != nil && len(lastErr.ResponseBody) > 0 {
-		status, errType, message := wrapUpstreamClientError(statusCode, lastErr.ResponseBody)
+		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
+		status, errType, message := wrapUpstreamClientError(c, statusCode, lastErr.ResponseBody)
 		status, errType, message = exhaustedFailoverResponse(status, errType, message)
 		h.chatCompletionsErrorResponse(c, status, errType, message)
 		return
 	}
 	status, errType, message := exhaustedFailoverResponse(statusCode, "server_error", "All available accounts exhausted")
+	service.SetOpsUpstreamError(c, statusCode, message, "")
 	h.chatCompletionsErrorResponse(c, status, errType, message)
 }

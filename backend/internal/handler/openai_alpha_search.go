@@ -198,7 +198,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 				reqLog.Info("openai_alpha_search.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
-			if len(failedAccountIDs) == 0 {
+			if len(failedAccountIDs) == 0 && lastFailoverErr == nil {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestedModel, requestedModel, service.PlatformOpenAI)
 				cls = classifySelectionFailureErrorFromGin(c, err, cls)
 				if !cls.ModelNotFound {
@@ -219,8 +219,8 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 
 		account := selection.Account
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
-		accountRelease, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, false, &streamStarted, reqLog)
-		switch h.openAISlotLoopAction(c, slotResult, account.ID, apiKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen) {
+		accountRelease, slotResult := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, sessionHash, selection, false, &streamStarted, reqLog, lastFailoverErr, nil)
+		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -277,7 +277,8 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			return
 		}
 		if !failoverErr.ShouldRetryNextAccount() {
-			h.handleFailoverExhausted(c, failoverErr, false)
+			recordLastFailoverErr(&lastFailoverErr, failoverErr)
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}
 		if reason := budget.spend(time.Now()); reason != "" {
@@ -290,6 +291,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		if failoverErr.RetryableOnSameAccount {
 			retryLimit := account.GetPoolModeRetryCount()
 			if !service.PreferAlternativeUpstream(c.Request.Context()) && sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) && !h.gatewayService.AccountCircuitOpen(account.ID) {
+				recordLastFailoverErr(&lastFailoverErr, failoverErr)
 				sameAccountRetryCount[account.ID]++
 				retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
 				reqLog.Warn("openai_alpha_search.same_account_retry",
@@ -310,14 +312,14 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), false, nil, err)
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
-		lastFailoverErr = failoverErr
+		recordLastFailoverErr(&lastFailoverErr, failoverErr)
 		if !fillSchedulingSwitchAllowed(switchCount, h.maxAccountSwitches) {
-			h.handleFailoverExhausted(c, failoverErr, false)
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}
 		switchCount++
 		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-			h.handleFailoverExhausted(c, failoverErr, false)
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}
 		reqLog.Warn("openai_alpha_search.upstream_failover_switching",

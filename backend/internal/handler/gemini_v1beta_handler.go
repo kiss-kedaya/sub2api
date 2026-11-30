@@ -701,8 +701,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			apiKey = routedKey
 			modelName = openAIChannelForwardModel(channelMapping, reqModel)
 		}
+		if boundCache == nil && err == nil && (selection == nil || selection.Account == nil) {
+			err = service.ErrNoAvailableAccounts
+		}
 		if err != nil {
-			if len(fs.FailedAccountIDs) == 0 {
+			if len(fs.FailedAccountIDs) == 0 && fs.LastFailoverErr == nil {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, service.PlatformGemini)
 				cls = classifySelectionFailureErrorFromGin(c, err, cls)
 				if !cls.ModelNotFound {
@@ -767,6 +770,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
+				if fs.LastFailoverErr != nil {
+					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+					return
+				}
 				markOpsRoutingCapacityLimited(c)
 				googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts")
 				return
@@ -776,6 +783,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			if err != nil {
 				reqLog.Warn("gemini.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			} else if !canWait {
+				if fs.LastFailoverErr != nil {
+					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+					return
+				}
 				reqLog.Info("gemini.account_wait_queue_full",
 					zap.Int64("account_id", account.ID),
 					zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
@@ -804,6 +815,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			finishAccountSlot()
 			if err != nil {
 				reqLog.Warn("gemini.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && fs.LastFailoverErr != nil {
+					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+					return
+				}
 				googleError(c, http.StatusTooManyRequests, err.Error())
 				return
 			}
@@ -822,6 +837,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			reqLog.Debug("gemini.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 				reqLog.Warn("gemini.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
+				if fs.LastFailoverErr != nil {
+					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+					return
+				}
 				markOpsRoutingCapacityLimited(c)
 				googleError(c, http.StatusServiceUnavailable, profitVetoExhaustedMessage)
 				return
@@ -984,22 +1003,20 @@ func parseGeminiModelAction(rest string) (model string, action string, err error
 func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
 	markUpstreamPassthroughError(c, failoverErr) // 上游错误的透传，不属于网关自己的 503/429（见 retry_after.go）
 
-	if failoverErr != nil {
-		defer service.GuardUpstreamFinancialError(c, failoverErr.StatusCode, failoverErr.ResponseBody)()
-	}
 	if failoverErr == nil {
 		googleError(c, http.StatusBadGateway, "Upstream request failed")
 		return
 	}
+	defer service.GuardUpstreamFinancialError(c, failoverErr.StatusCode, failoverErr.ResponseBody)()
+	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
 
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
 	if service.IsUpstreamCapacityCoolingBody(responseBody) {
+		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
 		c.Header("Retry-After", "30")
-		status, _, message := wrapUpstreamClientError(statusCode, responseBody)
-		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-			status = http.StatusServiceUnavailable
-		}
+		status, _, message := wrapUpstreamClientError(c, statusCode, responseBody)
+		status, _, message = exhaustedFailoverResponse(status, "", message)
 		googleError(c, status, message)
 		return
 	}
@@ -1034,7 +1051,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
 
 	// 使用默认错误映射，保留上游状态码与消息。
-	status, _, message := wrapUpstreamClientError(statusCode, responseBody)
+	status, _, message := wrapUpstreamClientError(c, statusCode, responseBody)
 	status, _, message = exhaustedFailoverResponse(status, "", message)
 	googleError(c, status, message)
 }
@@ -1048,7 +1065,7 @@ func googleError(c *gin.Context, status int, message string) {
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    status,
-			"message": service.ClientUpstreamErrorMessage(message),
+			"message": service.ClientUpstreamErrorMessageForContext(c, message),
 			"status":  googleapi.HTTPStatusToGoogleStatus(status),
 		},
 	})

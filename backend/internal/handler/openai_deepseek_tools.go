@@ -294,8 +294,8 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 
 		account := selection.Account
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
-		accountRelease, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, false, &streamStarted, reqLog)
-		switch h.openAISlotLoopAction(c, slotResult, account.ID, apiKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen) {
+		accountRelease, slotResult := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, sessionHash, selection, false, &streamStarted, reqLog, lastFailoverErr, nil)
+		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -354,6 +354,7 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 		}
 		if mediaTool {
 			if count, delay, retry := poolModeSameAccountRetry(account, failoverErr, sameAccountRetries[account.ID]); retry && !h.gatewayService.AccountCircuitOpen(account.ID) {
+				recordLastFailoverErr(&lastFailoverErr, failoverErr)
 				sameAccountRetries[account.ID] = count
 				select {
 				case <-c.Request.Context().Done():
@@ -366,9 +367,9 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, modelLabel, false, result), false, nil, err)
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
-		lastFailoverErr = failoverErr
+		recordLastFailoverErr(&lastFailoverErr, failoverErr)
 		if !fillSchedulingSwitchAllowed(switchCount, h.maxAccountSwitches) {
-			h.handleFailoverExhausted(c, failoverErr, false)
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}
 		switchCount++

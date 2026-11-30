@@ -309,6 +309,20 @@ func (s *FailoverState) hasMixedProfitVetoExclusions() bool {
 	return false
 }
 
+// recordLastFailoverErr records the latest failover error while avoiding
+// clobbering an observed upstream HTTP failure with a pre-inference local skip
+// or local credential-acquisition error (StatusCode == 0).
+func recordLastFailoverErr(current **service.UpstreamFailoverError, next *service.UpstreamFailoverError) {
+	if current == nil || next == nil {
+		return
+	}
+	if *current != nil && (*current).StatusCode >= http.StatusBadRequest &&
+		(next.LocalSkipWithoutUpstream || (next.StatusCode == 0 && next.IsCredentialFailure())) {
+		return
+	}
+	*current = next
+}
+
 // HandleFailoverError 处理 UpstreamFailoverError，返回下一步动作。
 // 包含：缓存计费判断、同账号重试、临时封禁、切换计数、Antigravity 延时。
 func (s *FailoverState) HandleFailoverError(
@@ -324,7 +338,7 @@ func (s *FailoverState) HandleFailoverError(
 	if ctx != nil && ctx.Err() != nil {
 		return FailoverCanceled
 	}
-	s.LastFailoverErr = failoverErr
+	recordLastFailoverErr(&s.LastFailoverErr, failoverErr)
 	if failoverErr == nil || !failoverErr.ShouldRetryNextAccount() {
 		return FailoverExhausted
 	}

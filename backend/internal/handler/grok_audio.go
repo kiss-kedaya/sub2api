@@ -136,6 +136,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	var release func()
 	var token string
 	var upstream *service.GrokRealtimeUpstream
+	var lastFailoverErr *service.UpstreamFailoverError
 	var candidateSeen bool
 	for attempts := 0; attempts < 4; attempts++ {
 		// Realtime's voice model is not a text-model capability. Passing a
@@ -168,8 +169,8 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		account := candidate.Account
 		var streamStarted bool
 		var slotStatus openAISlotAcquireResult
-		release, slotStatus = h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", candidate, false, &streamStarted, reqLog)
-		switch h.openAISlotLoopAction(c, slotStatus, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen) {
+		release, slotStatus = h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", candidate, false, &streamStarted, reqLog, lastFailoverErr, nil)
+		switch h.openAISlotLoopActionWithFailover(c, slotStatus, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -178,6 +179,15 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		var credErr error
 		token, _, credErr = h.gatewayService.GetRequestCredential(c.Request.Context(), c, account)
 		if credErr != nil {
+			var credFailoverErr *service.UpstreamFailoverError
+			if errors.As(credErr, &credFailoverErr) {
+				recordLastFailoverErr(&lastFailoverErr, credFailoverErr)
+				if !credFailoverErr.ShouldRetryNextAccount() {
+					release()
+					release = nil
+					break
+				}
+			}
 			release()
 			release = nil
 			failed[account.ID] = struct{}{}
@@ -194,6 +204,10 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 				statusCode = dialErr.StatusCode
 			}
 			h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), account, statusCode, []byte(openErr.Error()))
+			recordLastFailoverErr(&lastFailoverErr, &service.UpstreamFailoverError{
+				StatusCode:   statusCode,
+				ResponseBody: []byte(openErr.Error()),
+			})
 			release()
 			release = nil
 			failed[account.ID] = struct{}{}
@@ -203,7 +217,9 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		break
 	}
 	if selection == nil || selection.Account == nil || release == nil || upstream == nil {
-		if !candidateSeen {
+		if lastFailoverErr != nil {
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
+		} else if !candidateSeen {
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 		} else if accountSlotBusySeen {
 			h.handleOpenAIAccountSlotBusyExhausted(c, false, reqLog)
@@ -477,8 +493,8 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		}
 		account := selection.Account
 		var started bool
-		release, status := h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", selection, false, &started, reqLog)
-		switch h.openAISlotLoopAction(c, status, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, started, reqLog, &accountSlotBusySeen) {
+		release, status := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", selection, false, &started, reqLog, last, nil)
+		switch h.openAISlotLoopActionWithFailover(c, status, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, started, reqLog, &accountSlotBusySeen, last, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -493,10 +509,14 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return
 		}
 		var failoverErr *service.UpstreamFailoverError
-		if errors.As(forwardErr, &failoverErr) && failoverErr.ShouldRetryNextAccount() {
-			failed[account.ID] = struct{}{}
-			last = failoverErr
-			continue
+		if errors.As(forwardErr, &failoverErr) {
+			recordLastFailoverErr(&last, failoverErr)
+			if failoverErr.ShouldRetryNextAccount() {
+				failed[account.ID] = struct{}{}
+				continue
+			}
+			h.handleFailoverExhausted(c, last, false)
+			return
 		}
 		// Non-failover errors: handleGrokMediaErrorResponse / transport already wrote response.
 		return
