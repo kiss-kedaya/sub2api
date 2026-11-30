@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
 )
 
 var dashboardSnapshotV2Cache = newNamedSnapshotCache("dashboard-snapshot-v2", reportCacheTTL)
@@ -175,84 +176,128 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 		Granularity: granularity,
 	}
 
+	var (
+		stats      *usagestats.DashboardStats
+		trend      []usagestats.TrendDataPoint
+		models     []usagestats.ModelStat
+		groups     []usagestats.GroupStat
+		usersTrend []usagestats.UserUsageTrendPoint
+	)
+	g, gctx := errgroup.WithContext(ctx)
+
 	if includeStats {
-		stats, err := h.dashboardService.GetDashboardStats(ctx)
-		if err != nil {
-			return nil, errors.New("failed to get dashboard statistics")
-		}
+		g.Go(func() error {
+			res, err := h.dashboardService.GetDashboardStats(gctx)
+			if err != nil {
+				return errors.New("failed to get dashboard statistics")
+			}
+			stats = res
+			return nil
+		})
+	}
+
+	if includeTrend {
+		g.Go(func() error {
+			res, err := h.dashboardService.GetUsageTrendWithUsageFilters(
+				gctx,
+				startTime,
+				endTime,
+				granularity,
+				usagestats.UsageLogFilters{
+					UserID: filters.UserID, APIKeyID: filters.APIKeyID,
+					AccountID: filters.AccountID, GroupID: filters.GroupID,
+					Model: filters.Model, RequestType: filters.RequestType,
+					Stream: filters.Stream, NativeCompactionV2: filters.NativeCompactionV2,
+					BillingType:           filters.BillingType,
+					UpstreamModelMismatch: filters.UpstreamModelMismatch,
+				},
+			)
+			if err != nil {
+				return errors.New("failed to get usage trend")
+			}
+			trend = res
+			return nil
+		})
+	}
+
+	if includeModels {
+		g.Go(func() error {
+			res, err := h.dashboardService.GetModelStatsWithUsageFiltersBySource(
+				gctx,
+				startTime,
+				endTime,
+				usagestats.UsageLogFilters{
+					UserID: filters.UserID, APIKeyID: filters.APIKeyID,
+					AccountID: filters.AccountID, GroupID: filters.GroupID,
+					RequestType: filters.RequestType, Stream: filters.Stream,
+					NativeCompactionV2:    filters.NativeCompactionV2,
+					BillingType:           filters.BillingType,
+					UpstreamModelMismatch: filters.UpstreamModelMismatch,
+				},
+				usagestats.ModelSourceRequested,
+			)
+			if err != nil {
+				return errors.New("failed to get model statistics")
+			}
+			models = res
+			return nil
+		})
+	}
+
+	if includeGroups {
+		g.Go(func() error {
+			res, err := h.dashboardService.GetGroupStatsWithUsageFilters(
+				gctx,
+				startTime,
+				endTime,
+				usagestats.UsageLogFilters{
+					UserID: filters.UserID, APIKeyID: filters.APIKeyID,
+					AccountID: filters.AccountID, GroupID: filters.GroupID,
+					RequestType: filters.RequestType, Stream: filters.Stream,
+					NativeCompactionV2:    filters.NativeCompactionV2,
+					BillingType:           filters.BillingType,
+					UpstreamModelMismatch: filters.UpstreamModelMismatch,
+				},
+			)
+			if err != nil {
+				return errors.New("failed to get group statistics")
+			}
+			groups = res
+			return nil
+		})
+	}
+
+	if includeUsersTrend {
+		g.Go(func() error {
+			res, err := h.dashboardService.GetUserUsageTrend(gctx, startTime, endTime, granularity, usersTrendLimit)
+			if err != nil {
+				return errors.New("failed to get user usage trend")
+			}
+			usersTrend = res
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	if includeStats && stats != nil {
 		resp.Stats = &dashboardSnapshotV2Stats{
 			DashboardStats: *stats,
 			Uptime:         int64(time.Since(h.startTime).Seconds()),
 		}
 	}
-
 	if includeTrend {
-		trend, err := h.dashboardService.GetUsageTrendWithUsageFilters(
-			ctx,
-			startTime,
-			endTime,
-			granularity,
-			usagestats.UsageLogFilters{
-				UserID: filters.UserID, APIKeyID: filters.APIKeyID,
-				AccountID: filters.AccountID, GroupID: filters.GroupID,
-				Model: filters.Model, RequestType: filters.RequestType,
-				Stream: filters.Stream, NativeCompactionV2: filters.NativeCompactionV2,
-				BillingType:           filters.BillingType,
-				UpstreamModelMismatch: filters.UpstreamModelMismatch,
-			},
-		)
-		if err != nil {
-			return nil, errors.New("failed to get usage trend")
-		}
 		resp.Trend = trend
 	}
-
 	if includeModels {
-		models, err := h.dashboardService.GetModelStatsWithUsageFiltersBySource(
-			ctx,
-			startTime,
-			endTime,
-			usagestats.UsageLogFilters{
-				UserID: filters.UserID, APIKeyID: filters.APIKeyID,
-				AccountID: filters.AccountID, GroupID: filters.GroupID,
-				RequestType: filters.RequestType, Stream: filters.Stream,
-				NativeCompactionV2:    filters.NativeCompactionV2,
-				BillingType:           filters.BillingType,
-				UpstreamModelMismatch: filters.UpstreamModelMismatch,
-			},
-			usagestats.ModelSourceRequested,
-		)
-		if err != nil {
-			return nil, errors.New("failed to get model statistics")
-		}
 		resp.Models = models
 	}
-
 	if includeGroups {
-		groups, err := h.dashboardService.GetGroupStatsWithUsageFilters(
-			ctx,
-			startTime,
-			endTime,
-			usagestats.UsageLogFilters{
-				UserID: filters.UserID, APIKeyID: filters.APIKeyID,
-				AccountID: filters.AccountID, GroupID: filters.GroupID,
-				RequestType: filters.RequestType, Stream: filters.Stream,
-				NativeCompactionV2:    filters.NativeCompactionV2,
-				BillingType:           filters.BillingType,
-				UpstreamModelMismatch: filters.UpstreamModelMismatch,
-			},
-		)
-		if err != nil {
-			return nil, errors.New("failed to get group statistics")
-		}
 		resp.Groups = groups
 	}
-
 	if includeUsersTrend {
-		usersTrend, err := h.dashboardService.GetUserUsageTrend(ctx, startTime, endTime, granularity, usersTrendLimit)
-		if err != nil {
-			return nil, errors.New("failed to get user usage trend")
-		}
 		resp.UsersTrend = usersTrend
 	}
 

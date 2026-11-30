@@ -743,13 +743,13 @@ func TestChannelMonitorV2GetSnapshotAndMatrixStreamHistogramsWithTimeBucketKeys(
 
 		mock.ExpectQuery(`SELECT usage_coverage_start`).
 			WillReturnRows(sqlmock.NewRows([]string{"u", "e", "d", "l", "b"}).AddRow(start, start, end, end, start))
-		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m LEFT JOIN groups g`).
+		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m WHERE .* GROUP BY m\.bucket_start$`).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"bucket", "platform", "group_id", "group_name", "model",
 				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "cfr", "cft", "ts", "tc", "ds", "dc",
 			}).
-				AddRow(b2.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(100), int64(200), int64(25000), int64(50), int64(50000), int64(50)).
-				AddRow(b1.In(plus8), "anthropic", int64(1), "g1", "claude-opus-5", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(100), int64(200), int64(10000), int64(50), int64(20000), int64(50)))
+				AddRow(b2.In(plus8), "", int64(0), "", "", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(100), int64(200), int64(25000), int64(50), int64(50000), int64(50)).
+				AddRow(b1.In(plus8), "", int64(0), "", "", int64(50), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(100), int64(100), int64(200), int64(10000), int64(50), int64(20000), int64(50)))
 		mock.ExpectQuery(`SELECT h\.bucket_start,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 GROUP BY h\.bucket_start,h\.metric,h\.upper_bound_ms`).
 			WillReturnRows(sqlmock.NewRows([]string{"bucket", "metric", "upper_bound_ms", "sample_count"}).
 				AddRow(b1, "ttft", int64(200), int64(50)).
@@ -782,11 +782,11 @@ func TestChannelMonitorV2GetSnapshotAndMatrixStreamHistogramsWithTimeBucketKeys(
 
 		mock.ExpectQuery(`SELECT usage_coverage_start`).
 			WillReturnRows(sqlmock.NewRows([]string{"u", "e", "d", "l", "b"}).AddRow(start, start, end, end, start))
-		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m LEFT JOIN groups g`).
+		mock.ExpectQuery(`FROM channel_monitor_v2_metrics_rollup m LEFT JOIN groups g .* AND m\.group_id > 0 GROUP BY m\.bucket_start,m\.platform,m\.group_id,g\.name$`).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"bucket", "platform", "group_id", "group_name", "model",
 				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "cfr", "cft", "ts", "tc", "ds", "dc",
-			}).AddRow(b1.In(plus8), "openai", int64(7), "vip", "gpt-5", int64(100), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(0), int64(0), int64(100), int64(40000), int64(100), int64(80000), int64(100)))
+			}).AddRow(b1.In(plus8), "openai", int64(7), "vip", "", int64(100), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(0), int64(0), int64(100), int64(40000), int64(100), int64(80000), int64(100)))
 		mock.ExpectQuery(`SELECT id, COALESCE\(name, ''\)`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform"}).AddRow(int64(7), "vip", "openai"))
 		mock.ExpectQuery(`SELECT h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 AND h\.group_id > 0 GROUP BY h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms`).
@@ -1032,5 +1032,54 @@ func TestChannelMonitorV2LoadFactsUsesCoalesceForRollupsAndZeroFor1m(t *testing.
 		require.Equal(t, int64(0), facts[0].CacheFilteredRead)
 		require.Equal(t, int64(0), facts[0].CacheFilteredTotal)
 		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestChannelMonitorV2IgnoredErrorCountsPruneUnusedDimensions(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	end := start.Add(10 * time.Minute)
+	cfg := service.ChannelMonitorV2Config{
+		Enabled:                true,
+		Platforms:              []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		IgnoredErrorCategories: []string{"client_abort"},
+	}
+
+	t.Run("snapshot_without_models_groups_only_by_bucket", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		repo := &channelMonitorV2Repository{db: db}
+
+		mock.ExpectQuery(`SELECT e\.bucket_start, '', '', SUM\(e\.error_requests\)::bigint\s+FROM channel_monitor_v2_error_metrics_rollup e .* GROUP BY e\.bucket_start$`).
+			WillReturnRows(sqlmock.NewRows([]string{"bucket", "platform", "model", "cnt"}).
+				AddRow(start, "", "", int64(4)))
+
+		byBucket, total, err := repo.loadIgnoredErrorCounts(context.Background(), service.ChannelMonitorV2Filter{
+			Start: start, End: end, Bucket: 5 * time.Minute,
+		}, cfg)
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Equal(t, int64(4), total)
+		require.Equal(t, int64(4), byBucket[start])
+	})
+
+	t.Run("matrix_platform_group_pushes_group_id_and_omits_model", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		repo := &channelMonitorV2Repository{db: db}
+
+		mock.ExpectQuery(`SELECT e\.bucket_start, e\.platform, e\.group_id, '', SUM\(e\.error_requests\)::bigint\s+FROM channel_monitor_v2_error_metrics_rollup e .* AND e\.group_id > 0 .* GROUP BY e\.bucket_start, e\.platform, e\.group_id$`).
+			WillReturnRows(sqlmock.NewRows([]string{"bucket", "platform", "group_id", "model", "cnt"}).
+				AddRow(start, "openai", int64(7), "", int64(3)))
+
+		byDimBucket, byDim, err := repo.loadIgnoredErrorCountsByMatrixKey(context.Background(), service.ChannelMonitorV2Filter{
+			Start: start, End: end, Bucket: 5 * time.Minute,
+		}, cfg, service.ChannelMonitorV2GroupByPlatformGroup)
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		key := channelMonitorV2MatrixKey{platform: "openai", groupID: 7}
+		require.Equal(t, int64(3), byDim[key])
+		require.Equal(t, int64(3), byDimBucket[key][start])
 	})
 }
