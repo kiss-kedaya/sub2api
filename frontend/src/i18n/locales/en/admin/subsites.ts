@@ -4,9 +4,20 @@ export default {
     description: 'Approve subsites, configure CNAME target, domains, floor rates, and ledgers',
     tabs: {
       subsites: 'Subsites & Domains',
+      applications: 'Applications',
       groups: 'Groups',
       ledger: 'Ledger',
       audit: 'Audit Logs'
+    },
+    selfApplyConfig: {
+      title: 'Self-Service Application Rules',
+      description: 'Configure main-site subsite self-application toggle and the either-or threshold (cumulative recharge waiver vs balance fee).',
+      enabledLabel: 'Allow Self-Application',
+      minTotalRechargedLabel: 'Free Threshold (Cumulative Recharge $)',
+      balanceFeeLabel: 'Fallback Balance Fee ($)',
+      save: 'Save Rules',
+      saveSuccess: 'Self-application rules updated',
+      validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000'
     },
     cnameConfig: {
       title: 'CNAME Target',
@@ -211,6 +222,50 @@ export default {
         target: 'Target',
         ip: 'IP',
         detail: 'Details'
+      }
+    },
+    applications: {
+      empty: 'No subsite applications yet.',
+      searchPlaceholder: 'Search site name, reason, email, or username...',
+      inspectDetail: 'View details',
+      refundedBadge: 'Refunded',
+      rechargeSnapshot: 'Recharged {recharged} / Threshold {threshold}',
+      refundNotice: 'Rejecting or closing will atomically refund the {fee} opening fee to the applicant balance.',
+      reviewReasonLabel: 'Review Reason (required)',
+      reviewReasonPlaceholder: 'Enter rejection or closure reason (visible to applicant)',
+      approveSuccess: 'Application approved and subsite created',
+      rejectSuccess: 'Application rejected',
+      closeSuccess: 'Application closed',
+      columns: {
+        applicant: 'Applicant',
+        siteName: 'Site Name',
+        reason: 'Reason',
+        qualification: 'Qualification & Fee',
+        status: 'Status',
+        createdAt: 'Submitted'
+      },
+      actions: {
+        approve: 'Approve',
+        reject: 'Reject',
+        close: 'Close'
+      },
+      detailDialog: {
+        title: 'Application: {name}',
+        reviewNote: 'Review Note'
+      },
+      approveDialog: {
+        title: 'Approve Application: {name}',
+        noteLabel: 'Review Note (optional)',
+        notePlaceholder: 'Optional note',
+        confirm: 'Approve & Create Subsite'
+      },
+      rejectDialog: {
+        title: 'Reject Application: {name}',
+        confirm: 'Confirm Reject'
+      },
+      closeDialog: {
+        title: 'Close Application: {name}',
+        confirm: 'Confirm Close'
       }
     }
   }

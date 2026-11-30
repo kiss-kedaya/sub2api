@@ -13,6 +13,7 @@ import type {
   SubsiteTicketDetail,
 } from '../src/api/subsiteAdmin'
 import type { AdminDistributableGroup, AdminSubsiteConfig, AdminSubsiteItem } from '../src/api/admin/subsites'
+import type { SubsiteApplication, SubsiteApplicationStatusView } from '../src/api/subsiteApplication'
 import { normalizeAndValidateSubsiteDomain } from '../src/utils/subsiteFormat'
 import { PreviewError } from './mock-api'
 
@@ -40,6 +41,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
 
   let dbCnameTarget = 'cname.example.test'
   const envCnameTarget = ''
+  let selfApplyEnabled = true
+  let minTotalRecharged = 1000
+  let balanceFee = 188
   const effectiveCnameTarget = () => dbCnameTarget || envCnameTarget
   const buildAdminConfig = (): AdminSubsiteConfig => ({
     cname_target: effectiveCnameTarget(),
@@ -50,6 +54,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       (sum, item) => sum + item.domains.filter((d) => d.status === 'dns_verified').length,
       0,
     ),
+    self_apply_enabled: selfApplyEnabled,
+    min_total_recharged: minTotalRecharged,
+    balance_fee: balanceFee,
   })
 
   const subsites: AdminSubsiteItem[] = [
@@ -411,7 +418,119 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     },
   ]
 
-  const ownerSubsite = () => subsites[0]
+  const applications: SubsiteApplication[] = [
+    {
+      id: 3003,
+      user_id: 900303,
+      user_email: 'nebula-applicant@example.test',
+      user_username: 'NebulaOwner',
+      site_name: 'Nebula AI Relay',
+      apply_reason: '计划面向前端与 AI 工具开发团队提供稳定的 Claude / GPT 接口分站，预计首月活跃用户 80+。',
+      status: 'pending',
+      qualification_type: 'balance_fee',
+      threshold_snapshot: 1000,
+      total_recharged_snapshot: 240,
+      fee_amount: 188,
+      fee_paid_at: at(-3 * 3600_000),
+      fee_ref_id: 'subsite-app-fee:900303:demo01',
+      fee_refunded_at: null,
+      refund_ref_id: '',
+      subsite_id: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      review_note: '',
+      created_at: at(-3 * 3600_000),
+      updated_at: at(-3 * 3600_000),
+    },
+    {
+      id: 3002,
+      user_id: 900302,
+      user_email: 'rejected-applicant@example.test',
+      user_username: 'StudioRetry',
+      site_name: 'Orion Proxy Studio',
+      apply_reason: '面向内部研发小组提供测试聚合网关。',
+      status: 'rejected',
+      qualification_type: 'balance_fee',
+      threshold_snapshot: 1000,
+      total_recharged_snapshot: 120,
+      fee_amount: 188,
+      fee_paid_at: at(-4 * DAY),
+      fee_ref_id: 'subsite-app-fee:900302:demo02',
+      fee_refunded_at: at(-3 * DAY),
+      refund_ref_id: 'subsite-app-refund:3002',
+      subsite_id: null,
+      reviewed_by: 1,
+      reviewed_at: at(-3 * DAY),
+      review_note: '请补充具体域名规划与预期日调用量说明后再提交。',
+      created_at: at(-4 * DAY),
+      updated_at: at(-3 * DAY),
+    },
+    {
+      id: 3001,
+      user_id: ownerUser.id,
+      user_email: ownerUser.email,
+      user_username: ownerUser.username,
+      site_name: 'Partner Demo AI',
+      apply_reason: '主站历史累计充值已达标，申请开通品牌演示分站。',
+      status: 'approved',
+      qualification_type: 'cumulative_recharge',
+      threshold_snapshot: 1000,
+      total_recharged_snapshot: 1580,
+      fee_amount: 0,
+      fee_paid_at: null,
+      fee_ref_id: '',
+      fee_refunded_at: null,
+      refund_ref_id: '',
+      subsite_id: 101,
+      reviewed_by: 1,
+      reviewed_at: at(-25 * DAY),
+      review_note: '累计充值已达标，自动免开通费通过',
+      created_at: at(-25 * DAY),
+      updated_at: at(-25 * DAY),
+    },
+  ]
+
+  function buildUserApplicationStatus(): SubsiteApplicationStatusView {
+    const owned = subsites.find((item) => item.owner_user_id === ownerUser.id)
+    const latestApp = applications.find((item) => item.user_id === ownerUser.id) ?? null
+    const totalRecharged = owned ? 1580 : 250
+    const spendable = Math.max(0, Number((ownerUser.balance - (ownerUser.frozen_balance || 0)).toFixed(4)))
+    const qualMode = totalRecharged >= minTotalRecharged ? 'cumulative_recharge' : 'balance_fee'
+    let canApply = true
+    let blockReason = ''
+    if (ownerUser.subsite_id && ownerUser.subsite_id > 0) {
+      canApply = false
+      blockReason = 'subsite_downstream_user'
+    } else if (owned || ownerUser.owns_subsite) {
+      canApply = false
+      blockReason = 'already_owns_subsite'
+    } else if (latestApp?.status === 'pending') {
+      canApply = false
+      blockReason = 'pending_application'
+    } else if (!selfApplyEnabled) {
+      canApply = false
+      blockReason = 'self_apply_disabled'
+    } else if (qualMode === 'balance_fee' && balanceFee > 0 && spendable < balanceFee) {
+      canApply = false
+      blockReason = 'insufficient_balance'
+    }
+    return {
+      self_apply_enabled: selfApplyEnabled,
+      min_total_recharged: minTotalRecharged,
+      balance_fee: balanceFee,
+      total_recharged: totalRecharged,
+      spendable_balance: spendable,
+      qualification_mode: qualMode,
+      can_apply: canApply,
+      block_reason: blockReason,
+      owns_subsite: Boolean(owned || ownerUser.owns_subsite),
+      owned_subsite_status: owned?.status ?? (ownerUser.owns_subsite ? 'active' : ''),
+      owned_subsite_id: owned?.id ?? ownerUser.owned_subsite_id ?? null,
+      application: latestApp ? clone(latestApp) : null,
+    }
+  }
+
+  const ownerSubsite = () => subsites.find((s) => s.owner_user_id === ownerUser.id) ?? subsites[0]
 
   function buildOverview(): SubsiteOverview {
     const s = ownerSubsite()
@@ -533,6 +652,68 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         expires_in: 3600,
         token_type: 'Bearer',
         user: clone(ownerUser),
+      }
+    }
+
+    // User Subsite Self-Application (`/api/v1/user/subsite-application`)
+    if (path === '/api/v1/user/subsite-application') {
+      if (method === 'GET') {
+        return buildUserApplicationStatus()
+      }
+      if (method === 'POST') {
+        const status = buildUserApplicationStatus()
+        if (status.block_reason === 'subsite_downstream_user') {
+          throw new PreviewError(403, '分站下级用户不可申请开通分站', 'SUBSITE_DOWNSTREAM_USER_FORBIDDEN')
+        }
+        if (status.block_reason === 'already_owns_subsite') {
+          throw new PreviewError(409, '您已拥有分站', 'SUBSITE_ALREADY_EXISTS')
+        }
+        if (status.block_reason === 'pending_application') {
+          throw new PreviewError(409, '已有待审核的分站申请', 'SUBSITE_APPLICATION_PENDING')
+        }
+        if (!selfApplyEnabled) {
+          throw new PreviewError(403, '自助开通申请已关闭', 'SUBSITE_SELF_APPLY_DISABLED')
+        }
+        const siteName = typeof body.site_name === 'string' ? body.site_name.trim() : ''
+        const applyReason = typeof body.apply_reason === 'string' ? body.apply_reason.trim() : ''
+        if (!siteName) throw new PreviewError(400, '请输入分站名称', 'SUBSITE_NAME_REQUIRED')
+        if (!applyReason) throw new PreviewError(400, '请填写申请理由', 'SUBSITE_APPLY_REASON_REQUIRED')
+        const fee = status.qualification_mode === 'cumulative_recharge' ? 0 : balanceFee
+        if (typeof body.max_fee_amount === 'number' && Number.isFinite(body.max_fee_amount) && fee > body.max_fee_amount) {
+          throw new PreviewError(409, '开通门槛或费用配置已更新，请核对后重新提交', 'SUBSITE_APPLY_TERMS_CHANGED')
+        }
+        if (fee > 0 && status.spendable_balance < fee) {
+          throw new PreviewError(400, '可用余额不足', 'SUBSITE_INSUFFICIENT_BALANCE')
+        }
+        const nowIso = new Date().toISOString()
+        if (fee > 0) {
+          ownerUser.balance = Number((ownerUser.balance - fee).toFixed(4))
+        }
+        const id = nextId++
+        applications.unshift({
+          id,
+          user_id: ownerUser.id,
+          user_email: ownerUser.email,
+          user_username: ownerUser.username,
+          site_name: siteName.slice(0, 120),
+          apply_reason: applyReason.slice(0, 1000),
+          status: 'pending',
+          qualification_type: status.qualification_mode,
+          threshold_snapshot: minTotalRecharged,
+          total_recharged_snapshot: status.total_recharged,
+          fee_amount: fee,
+          fee_paid_at: fee > 0 ? nowIso : null,
+          fee_ref_id: fee > 0 ? `subsite-app-fee:${ownerUser.id}:${id}` : '',
+          fee_refunded_at: null,
+          refund_ref_id: '',
+          subsite_id: null,
+          reviewed_by: null,
+          reviewed_at: null,
+          review_note: '',
+          created_at: nowIso,
+          updated_at: nowIso,
+        })
+        return buildUserApplicationStatus()
       }
     }
 
@@ -1046,18 +1227,125 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           return buildAdminConfig()
         }
         if (method === 'PUT') {
-          const raw = typeof body.cname_target === 'string' ? body.cname_target.trim() : ''
-          if (!raw) {
-            dbCnameTarget = ''
-            return buildAdminConfig()
+          const hasCname = 'cname_target' in body
+          const hasSelfApplyEnabled = 'self_apply_enabled' in body
+          const hasMinRecharged = 'min_total_recharged' in body
+          const hasBalanceFee = 'balance_fee' in body
+          if (!hasCname && !hasSelfApplyEnabled && !hasMinRecharged && !hasBalanceFee) {
+            throw new PreviewError(400, '至少需要提供一个配置字段', 'INVALID_REQUEST')
           }
-          const normalized = normalizeAndValidateSubsiteDomain(raw)
-          if (!normalized) {
-            throw new PreviewError(400, '请输入合法的 CNAME 目标域名')
+          if (hasCname) {
+            const raw = typeof body.cname_target === 'string' ? body.cname_target.trim() : ''
+            if (!raw) {
+              dbCnameTarget = ''
+            } else {
+              const normalized = normalizeAndValidateSubsiteDomain(raw)
+              if (!normalized) {
+                throw new PreviewError(400, '请输入合法的 CNAME 目标域名')
+              }
+              dbCnameTarget = normalized
+            }
           }
-          dbCnameTarget = normalized
+          if (hasSelfApplyEnabled) {
+            selfApplyEnabled = Boolean(body.self_apply_enabled)
+          }
+          if (hasMinRecharged) {
+            const v = Number(body.min_total_recharged)
+            if (!Number.isFinite(v) || v < 0 || v > 1e9) {
+              throw new PreviewError(400, '累充门槛数值无效', 'INVALID_MIN_TOTAL_RECHARGED')
+            }
+            minTotalRecharged = v
+          }
+          if (hasBalanceFee) {
+            const v = Number(body.balance_fee)
+            if (!Number.isFinite(v) || v < 0 || v > 1e9) {
+              throw new PreviewError(400, '余额开通费数值无效', 'INVALID_BALANCE_FEE')
+            }
+            balanceFee = v
+          }
           return buildAdminConfig()
         }
+      }
+      if (method === 'GET' && path === '/api/v1/admin/subsites/applications') {
+        const status = query.get('status') || ''
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const filtered = applications.filter((app) => {
+          if (status && app.status !== status) return false
+          if (search) {
+            const haystack = `${app.id} ${app.user_id} ${app.user_email || ''} ${app.user_username || ''} ${app.site_name} ${app.apply_reason}`.toLowerCase()
+            if (!haystack.includes(search)) return false
+          }
+          return true
+        })
+        return paginate(clone(filtered), query)
+      }
+      const approveAppPath = path.match(/^\/api\/v1\/admin\/subsites\/applications\/(\d+)\/approve$/)
+      if (method === 'POST' && approveAppPath) {
+        const app = applications.find((item) => item.id === Number(approveAppPath[1]))
+        if (!app) throw new PreviewError(404, '申请记录不存在', 'SUBSITE_APPLICATION_NOT_FOUND')
+        if (app.status !== 'pending') throw new PreviewError(409, '该申请已处理', 'SUBSITE_APPLICATION_NOT_PENDING')
+        if (subsites.some((s) => s.owner_user_id === app.user_id)) {
+          throw new PreviewError(409, '用户已拥有分站', 'SUBSITE_ALREADY_EXISTS')
+        }
+        const nowIso = new Date().toISOString()
+        const subId = nextId++
+        const created: AdminSubsiteItem = {
+          id: subId,
+          owner_user_id: app.user_id,
+          owner_email: app.user_email,
+          owner_username: app.user_username,
+          status: 'active',
+          site_name: app.site_name,
+          rebate_mode: 'spread_only',
+          max_markup_ratio: 3,
+          commission_freeze_days: 7,
+          auto_approve_domains: false,
+          domains: [],
+          downstream_users_count: 0,
+          available_commission: 0,
+          frozen_commission: 0,
+          total_earned: 0,
+          debt_balance: 0,
+          created_at: nowIso,
+          updated_at: nowIso,
+        }
+        subsites.unshift(created)
+        app.status = 'approved'
+        app.subsite_id = subId
+        app.reviewed_by = 1
+        app.reviewed_at = nowIso
+        app.review_note = typeof body.note === 'string' ? body.note.trim() : ''
+        app.updated_at = nowIso
+        recordAudit(subId, 'admin.subsite_application.approve', 'subsite_application', String(app.id), {
+          site_name: app.site_name,
+          user_id: app.user_id,
+        })
+        return {
+          application: clone(app),
+          subsite: serializeAdminSubsite(created),
+        }
+      }
+      const rejectOrCloseAppPath = path.match(/^\/api\/v1\/admin\/subsites\/applications\/(\d+)\/(reject|close)$/)
+      if (method === 'POST' && rejectOrCloseAppPath) {
+        const app = applications.find((item) => item.id === Number(rejectOrCloseAppPath[1]))
+        if (!app) throw new PreviewError(404, '申请记录不存在', 'SUBSITE_APPLICATION_NOT_FOUND')
+        if (app.status !== 'pending') throw new PreviewError(409, '该申请已处理', 'SUBSITE_APPLICATION_NOT_PENDING')
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+        if (!reason) throw new PreviewError(400, '请填写原因', 'REJECT_REASON_REQUIRED')
+        const nowIso = new Date().toISOString()
+        app.status = rejectOrCloseAppPath[2] === 'reject' ? 'rejected' : 'closed'
+        app.reviewed_by = 1
+        app.reviewed_at = nowIso
+        app.review_note = reason
+        app.updated_at = nowIso
+        if (app.fee_amount > 0 && !app.fee_refunded_at) {
+          app.fee_refunded_at = nowIso
+          app.refund_ref_id = `subsite-app-refund:${app.id}`
+          if (app.user_id === ownerUser.id) {
+            ownerUser.balance = Number((ownerUser.balance + app.fee_amount).toFixed(4))
+          }
+        }
+        return clone(app)
       }
       if (path === '/api/v1/admin/subsites') {
         if (method === 'GET') {
@@ -1254,5 +1542,5 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     return undefined
   }
 
-  return { handle }
+  return { handle, getSelfApplyEnabled: () => selfApplyEnabled }
 }

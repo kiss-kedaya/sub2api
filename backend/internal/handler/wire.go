@@ -419,6 +419,18 @@ func ProvideGeminiOAuthHandler(
 	return h
 }
 
+// ProvideSubsiteHandler attaches SubsiteConsoleService to SubsiteHandler while
+// preserving NewSubsiteHandler's 2-argument signature for unit tests.
+func ProvideSubsiteHandler(
+	subsiteService *service.SubsiteService,
+	cfg *config.Config,
+	consoleSvc *service.SubsiteConsoleService,
+) *SubsiteHandler {
+	h := NewSubsiteHandler(subsiteService, cfg)
+	h.SetConsoleService(consoleSvc)
+	return h
+}
+
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
 	// Top-level handlers
@@ -447,7 +459,7 @@ var ProviderSet = wire.NewSet(
 	NewModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
-	NewSubsiteHandler,
+	ProvideSubsiteHandler,
 	NewSubsiteAdminHandler,
 
 	// Admin handlers

@@ -149,6 +149,21 @@ export function formatSubsiteDateTime(value: string | null | undefined): string 
   return parsed.toLocaleString()
 }
 
+export function subsiteApplicationStatusColor(status: string): UiBadgeColor {
+  switch (status) {
+    case 'approved':
+      return 'success'
+    case 'pending':
+      return 'warning'
+    case 'rejected':
+      return 'error'
+    case 'closed':
+      return 'neutral'
+    default:
+      return 'neutral'
+  }
+}
+
 export function subsiteStatusColor(status: SubsiteStatus | string): UiBadgeColor {
   switch (status) {
     case 'active':

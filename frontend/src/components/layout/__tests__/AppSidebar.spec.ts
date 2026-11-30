@@ -1,8 +1,134 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { reactive, ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { describe, expect, it } from 'vitest'
+const {
+  sidebarAppState,
+  sidebarAuthState,
+  sidebarOwnerState,
+  sidebarApplyState,
+  refreshSubsiteApplicationAccessMock,
+} = vi.hoisted(() => ({
+  sidebarAppState: {
+    sidebarCollapsed: false,
+    mobileOpen: false,
+    sidebarScrollTop: 0,
+    siteName: 'kedaya.ai',
+    siteLogo: '',
+    siteVersion: '2.4.7',
+    publicSettingsLoaded: true,
+    docUrl: '',
+    backendModeEnabled: false,
+    subsiteId: 0,
+    cachedPublicSettings: {
+      model_plaza_enabled: true,
+      subsite_self_apply_enabled: true,
+      custom_menu_items: [],
+    } as Record<string, unknown>,
+    setSidebarCollapsed: vi.fn(),
+    setMobileOpen: vi.fn(),
+  },
+  sidebarAuthState: {
+    user: { id: 900001, role: 'user', email: 'u@example.test', username: 'u' } as Record<string, unknown> | null,
+    isAdmin: false,
+    isAdminObserver: false,
+    isSubsiteUser: false,
+    isSimpleMode: false,
+    ownsSubsite: false,
+  },
+  sidebarOwnerState: {
+    ownsSubsite: false,
+    refreshSubsiteOwnerAccess: vi.fn().mockResolvedValue(false),
+  },
+  sidebarApplyState: {
+    subsiteAppPending: false,
+    subsiteAppOwns: false,
+  },
+  refreshSubsiteApplicationAccessMock: vi.fn().mockResolvedValue(null),
+}))
+
+vi.mock('vue-i18n', () => ({
+  createI18n: () => ({
+    global: {
+      t: (key: string) => key,
+      locale: { value: 'zh' },
+    },
+  }),
+  useI18n: () => ({
+    t: (key: string) => key,
+    locale: ref('zh'),
+  }),
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => reactive(sidebarAppState),
+  useAuthStore: () => reactive(sidebarAuthState),
+  useAdminSettingsStore: () => reactive({
+    paymentEnabled: true,
+    customMenuItems: [],
+    fetch: vi.fn(),
+  }),
+  useOnboardingStore: () => ({
+    isCurrentStep: () => false,
+    nextStep: vi.fn(),
+  }),
+  useSubscriptionStore: () => reactive({
+    hasActiveSubscriptions: false,
+  }),
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => reactive(sidebarAppState),
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => reactive(sidebarAuthState),
+}))
+
+vi.mock('@/stores/adminSettings', () => ({
+  useAdminSettingsStore: () => reactive({
+    paymentEnabled: true,
+    customMenuItems: [],
+    fetch: vi.fn(),
+  }),
+}))
+
+vi.mock('@/stores/ticketNotifications', () => ({
+  useTicketNotificationStore: () => ({
+    errorFor: () => false,
+    unreadFor: () => 0,
+  }),
+}))
+
+vi.mock('@/composables/useBatchImageAccess', () => ({
+  useBatchImageAccess: () => ({
+    canUseBatchImage: ref(false),
+    refreshBatchImageAccess: vi.fn().mockResolvedValue(false),
+  }),
+}))
+
+vi.mock('@/composables/useSubsiteOwnerAccess', () => ({
+  useSubsiteOwnerAccess: () => ({
+    ownsSubsite: { get value() { return sidebarOwnerState.ownsSubsite } },
+    refreshSubsiteOwnerAccess: (...args: unknown[]) => sidebarOwnerState.refreshSubsiteOwnerAccess(...args),
+  }),
+}))
+
+vi.mock('@/composables/useSubsiteApplicationAccess', () => ({
+  useSubsiteApplicationAccess: () => ({
+    subsiteAppStatus: { get value() { return null } },
+    subsiteAppPending: { get value() { return sidebarApplyState.subsiteAppPending } },
+    subsiteAppOwns: { get value() { return sidebarApplyState.subsiteAppOwns } },
+    refreshSubsiteApplicationAccess: (...args: unknown[]) => refreshSubsiteApplicationAccessMock(...args),
+  }),
+}))
+
+import AppSidebar from '@/components/layout/AppSidebar.vue'
 
 const componentPath = resolve(dirname(fileURLToPath(import.meta.url)), '../AppSidebar.vue')
 const componentSource = readFileSync(componentPath, 'utf8')
@@ -152,5 +278,151 @@ describe('AppSidebar ticket badge', () => {
 
   it('never renders a badge for scopes without unread messages', () => {
     expect(componentSource).toContain('if (!unread) return undefined')
+  })
+})
+
+function mountSidebar() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: { template: '<div />' } },
+      { path: '/dashboard', component: { template: '<div />' } },
+      { path: '/subsite-apply', component: { template: '<div />' } },
+      { path: '/subsite-admin', component: { template: '<div />' } },
+      { path: '/model-plaza', component: { template: '<div />' } },
+      { path: '/docs', component: { template: '<div />' } },
+    ],
+  })
+  const DashboardSidebarStub = {
+    template: '<aside class="console-sidebar"><slot name="header" :collapsed="false" /><slot :collapsed="false" /><slot name="footer" :collapsed="false" /></aside>',
+  }
+  const NavigationMenuStub = {
+    props: ['items'],
+    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-badge="item.badge?.label || ''">{{ item.label }}</li></ul>`,
+  }
+  return mount(AppSidebar, {
+    global: {
+      plugins: [createPinia(), router],
+      stubs: {
+        UDashboardSidebar: DashboardSidebarStub,
+        DashboardSidebar: DashboardSidebarStub,
+        UDashboardSearchButton: { template: '<button />' },
+        DashboardSearchButton: { template: '<button />' },
+        UNavigationMenu: NavigationMenuStub,
+        NavigationMenu: NavigationMenuStub,
+        VersionBadge: { template: '<span />' },
+        SubscriptionProgressMini: { template: '<div />' },
+        UserMenu: { template: '<div />' },
+      },
+    },
+  })
+}
+
+describe('AppSidebar secondary subsite application entry', () => {
+  beforeEach(() => {
+    refreshSubsiteApplicationAccessMock.mockReset()
+    refreshSubsiteApplicationAccessMock.mockResolvedValue(null)
+    sidebarAppState.subsiteId = 0
+    sidebarAppState.backendModeEnabled = false
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      subsite_self_apply_enabled: true,
+      custom_menu_items: [],
+    }
+    sidebarAuthState.user = { id: 900001, role: 'user', email: 'u@example.test', username: 'u' }
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSubsiteUser = false
+    sidebarAuthState.isSimpleMode = false
+    sidebarOwnerState.ownsSubsite = false
+    sidebarApplyState.subsiteAppPending = false
+    sidebarApplyState.subsiteAppOwns = false
+  })
+
+  it('renders open-subsite entry directly after nav.docs on main site with icon i-lucide-store', async () => {
+    const wrapper = mountSidebar()
+    await flushPromises()
+    const secondaryMenu = wrapper.findAll('[data-testid="nav-menu"]')[1]
+    const entries = secondaryMenu.findAll('.nav-entry').map((el) => ({
+      label: el.attributes('data-label'),
+      to: el.attributes('data-to'),
+      icon: el.attributes('data-icon'),
+      badge: el.attributes('data-badge'),
+    }))
+    expect(entries.map((e) => e.label)).toEqual(['nav.modelPlaza', 'nav.docs', 'nav.openSubsite'])
+    expect(entries[2]).toEqual({
+      label: 'nav.openSubsite',
+      to: '/subsite-apply',
+      icon: 'i-lucide-store',
+      badge: '',
+    })
+    wrapper.unmount()
+  })
+
+  it('routes to /subsite-admin when user already owns a subsite, and shows pending badge when pending', async () => {
+    sidebarApplyState.subsiteAppPending = true
+    const wrapperPending = mountSidebar()
+    await flushPromises()
+    const pendingMenu = wrapperPending.findAll('[data-testid="nav-menu"]')[1]
+    const pendingEntry = pendingMenu.find('[data-label="nav.openSubsite"]')
+    expect(pendingEntry.attributes('data-to')).toBe('/subsite-apply')
+    expect(pendingEntry.attributes('data-badge')).toBe('nav.subsitePendingBadge')
+    wrapperPending.unmount()
+
+    sidebarApplyState.subsiteAppPending = false
+    sidebarOwnerState.ownsSubsite = true
+    const wrapperOwner = mountSidebar()
+    await flushPromises()
+    const ownerMenu = wrapperOwner.findAll('[data-testid="nav-menu"]')[1]
+    const ownerEntry = ownerMenu.find('[data-label="nav.subsiteAdmin"]')
+    expect(ownerEntry.attributes('data-to')).toBe('/subsite-admin')
+    expect(ownerEntry.attributes('data-icon')).toBe('i-lucide-store')
+    wrapperOwner.unmount()
+  })
+
+  it('hides entry on subsite domains, for downstream subsite users, admin observers, simple mode, and when disabled', async () => {
+    // 1. Subsite domain
+    sidebarAppState.subsiteId = 101
+    const w1 = mountSidebar()
+    await flushPromises()
+    expect(w1.find('[data-label="nav.openSubsite"]').exists()).toBe(false)
+    expect(refreshSubsiteApplicationAccessMock).not.toHaveBeenCalled()
+    w1.unmount()
+
+    // 2. Downstream subsite user
+    sidebarAppState.subsiteId = 0
+    sidebarAuthState.isSubsiteUser = true
+    const w2 = mountSidebar()
+    await flushPromises()
+    expect(w2.find('[data-label="nav.openSubsite"]').exists()).toBe(false)
+    w2.unmount()
+
+    // 3. Admin observer
+    sidebarAuthState.isSubsiteUser = false
+    sidebarAuthState.isAdminObserver = true
+    const w3 = mountSidebar()
+    await flushPromises()
+    expect(w3.find('[data-label="nav.openSubsite"]').exists()).toBe(false)
+    w3.unmount()
+
+    // 4. Simple mode
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSimpleMode = true
+    const w4 = mountSidebar()
+    await flushPromises()
+    expect(w4.find('[data-label="nav.openSubsite"]').exists()).toBe(false)
+    w4.unmount()
+
+    // 5. Feature flag disabled when not owning and not pending
+    sidebarAuthState.isSimpleMode = false
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      subsite_self_apply_enabled: false,
+      custom_menu_items: [],
+    }
+    const w5 = mountSidebar()
+    await flushPromises()
+    expect(w5.find('[data-label="nav.openSubsite"]').exists()).toBe(false)
+    w5.unmount()
   })
 })

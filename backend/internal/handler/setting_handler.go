@@ -143,11 +143,12 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		ThemeFont:        settings.SiteTheme.Font,
 		ThemeDefaultMode: settings.SiteTheme.DefaultMode,
 
-		SubsiteID:         settings.SubsiteID,
-		SubsiteDomain:     settings.SubsiteDomain,
-		OAuthBrokerOrigin: settings.OAuthBrokerOrigin,
-		SubsiteFooterText: settings.SubsiteFooterText,
-		SubsiteContactURL: settings.SubsiteContactURL,
+		SubsiteID:               settings.SubsiteID,
+		SubsiteDomain:           settings.SubsiteDomain,
+		OAuthBrokerOrigin:       settings.OAuthBrokerOrigin,
+		SubsiteFooterText:       settings.SubsiteFooterText,
+		SubsiteContactURL:       settings.SubsiteContactURL,
+		SubsiteSelfApplyEnabled: settings.SubsiteSelfApplyEnabled,
 	})
 }
 

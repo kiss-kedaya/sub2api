@@ -1012,7 +1012,9 @@ export function createMockApi(now = new Date()) {
         const operations = operationsPreviewRead(path, query, now.toISOString())
         if (operations !== undefined) return operations
         if (path === '/setup/status') return { needs_setup: false, step: 'complete' }
-        if (path === '/api/v1/settings/public') return settings
+        if (path === '/api/v1/settings/public') {
+          return { ...settings, subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled() }
+        }
         if (path === '/api/v1/announcements/summary') return { total: 0, unread: 0 }
         if (path === '/api/v1/announcements/popups') return []
         if (path === '/api/v1/tickets/stats' || path === '/api/v1/admin/tickets/stats') {
@@ -1049,7 +1051,13 @@ export function createMockApi(now = new Date()) {
               : undefined,
           })
         }
-        if (['/api/v1/auth/me', '/api/v1/user/profile'].includes(path)) return { ...data.user, run_mode: 'standard' }
+        if (['/api/v1/auth/me', '/api/v1/user/profile'].includes(path)) {
+          return {
+            ...data.user,
+            run_mode: 'standard',
+            is_subsite_user: Boolean(data.user.subsite_id && data.user.subsite_id > 0),
+          }
+        }
         if (path === '/api/v1/admin/compliance') return {
           required: false, version: 'local-preview', document_path_zh: '', document_path_en: '',
           document_url_zh: '', document_url_en: '', ack_phrase_zh: '', ack_phrase_en: '',

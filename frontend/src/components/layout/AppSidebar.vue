@@ -128,6 +128,7 @@ import { isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
 import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/featureFlags'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
+import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplicationAccess'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/steps'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
@@ -172,6 +173,7 @@ const subscriptionStore = useSubscriptionStore()
 const ticketStore = useTicketNotificationStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
+const { subsiteAppPending, subsiteAppOwns, refreshSubsiteApplicationAccess } = useSubsiteApplicationAccess()
 
 // The store stays the source of truth (UDashboardGroup persists the collapsed state too).
 const sidebarCollapsed = computed({
@@ -506,6 +508,16 @@ function onFlyoutSelect(path: string, close?: () => void) {
 // Bottom group, like the template's Feedback / Help links: docs and the model plaza.
 const docUrl = computed(() => resolveDocsUrl(appStore.docUrl))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
+const ownsSubsiteResolved = computed(() => ownsSubsite.value || subsiteAppOwns.value)
+const showSubsiteSecondaryEntry = computed(() => {
+  if (!authStore.user) return false
+  if (authStore.isAdminObserver) return false
+  if (appStore.backendModeEnabled && !isAdmin.value) return false
+  if (appStore.subsiteId > 0 || authStore.isSubsiteUser) return false
+  if (authStore.isSimpleMode) return false
+  const enabled = isFeatureFlagEnabled(FeatureFlags.subsiteSelfApply)
+  return enabled || ownsSubsiteResolved.value || subsiteAppPending.value
+})
 const secondaryNavItems = computed((): NavigationMenuItem[] => {
   const items: NavigationMenuItem[] = []
   if (authStore.user && modelPlazaEnabled.value) {
@@ -526,6 +538,19 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
       to: docUrl.value,
       ...(external ? { target: '_blank' as const } : { onSelect: closeMobile }),
       'aria-label': t('nav.docs')
+    })
+  }
+  if (showSubsiteSecondaryEntry.value) {
+    items.push({
+      label: ownsSubsiteResolved.value ? t('nav.subsiteAdmin') : t('nav.openSubsite'),
+      icon: 'i-lucide-store',
+      to: ownsSubsiteResolved.value ? '/subsite-admin' : '/subsite-apply',
+      active: ownsSubsiteResolved.value ? isActive('/subsite-admin') : isActive('/subsite-apply'),
+      ...(subsiteAppPending.value && !ownsSubsiteResolved.value
+        ? { badge: { label: t('nav.subsitePendingBadge'), color: 'warning', variant: 'subtle', size: 'sm' } }
+        : {}),
+      onSelect: closeMobile,
+      'aria-label': ownsSubsiteResolved.value ? t('nav.subsiteAdmin') : t('nav.openSubsite')
     })
   }
   return items
@@ -556,12 +581,15 @@ watch(
   { immediate: true }
 )
 
-// Re-probe subsite owner visibility whenever the authenticated account switches.
+// Re-probe subsite owner & application visibility whenever the authenticated account switches.
 watch(
   () => authStore.user?.id ?? null,
   (userId, prevUserId) => {
     if (userId !== prevUserId) {
       void refreshSubsiteOwnerAccess()
+      if (authStore.user && !authStore.isAdminObserver && appStore.subsiteId === 0 && !authStore.isSubsiteUser && !ownsSubsite.value) {
+        void refreshSubsiteApplicationAccess()
+      }
     }
   }
 )
@@ -569,6 +597,9 @@ watch(
 onMounted(() => {
   void refreshBatchImageAccess()
   void refreshSubsiteOwnerAccess()
+  if (authStore.user && !authStore.isAdminObserver && appStore.subsiteId === 0 && !authStore.isSubsiteUser && !ownsSubsite.value) {
+    void refreshSubsiteApplicationAccess()
+  }
   if (isAdmin.value && !authStore.isAdminObserver) {
     adminSettingsStore.fetch()
   }

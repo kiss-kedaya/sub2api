@@ -7,14 +7,18 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-// SubsiteHandler serves internal edge integration endpoints such as Caddy On-Demand TLS ask.
+// SubsiteHandler serves internal edge integration endpoints such as Caddy On-Demand TLS ask
+// as well as main-site user subsite self-application endpoints.
 type SubsiteHandler struct {
 	subsiteService *service.SubsiteService
+	consoleSvc     *service.SubsiteConsoleService
 	cfg            *config.Config
 }
 
@@ -23,6 +27,87 @@ func NewSubsiteHandler(subsiteService *service.SubsiteService, cfg *config.Confi
 		subsiteService: subsiteService,
 		cfg:            cfg,
 	}
+}
+
+// SetConsoleService attaches SubsiteConsoleService for main-site self-service subsite applications.
+func (h *SubsiteHandler) SetConsoleService(consoleSvc *service.SubsiteConsoleService) {
+	if h == nil {
+		return
+	}
+	h.consoleSvc = consoleSvc
+}
+
+func (h *SubsiteHandler) requireMainSiteInteractiveUser(c *gin.Context) (int64, bool) {
+	if c == nil || c.Request == nil {
+		return 0, false
+	}
+	authMethod := strings.TrimSpace(c.GetString("auth_method"))
+	if authMethod == service.AuditAuthMethodUserAPIKey || (authMethod != "" && authMethod != service.AuditAuthMethodJWT) {
+		response.ErrorFrom(c, infraerrors.Forbidden(
+			"PERSONAL_API_KEY_FORBIDDEN",
+			"Personal API key cannot access subsite self-application",
+		))
+		return 0, false
+	}
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "User not authenticated")
+		return 0, false
+	}
+	if tenant, hasTenant := service.SubsiteTenantFromContext(c.Request.Context()); hasTenant && tenant != nil && tenant.ID > 0 {
+		response.ErrorFrom(c, service.ErrSubsiteMainSiteOnly)
+		return 0, false
+	}
+	return subject.UserID, true
+}
+
+// GetMyApplication returns the current user's subsite application eligibility & latest status.
+// GET /api/v1/user/subsite-application
+func (h *SubsiteHandler) GetMyApplication(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	userID, ok := h.requireMainSiteInteractiveUser(c)
+	if !ok {
+		return
+	}
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	view, err := h.consoleSvc.GetMySubsiteApplicationStatus(c.Request.Context(), userID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
+}
+
+// SubmitMyApplication submits a main-site subsite application with dual-threshold gating.
+// POST /api/v1/user/subsite-application
+func (h *SubsiteHandler) SubmitMyApplication(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	userID, ok := h.requireMainSiteInteractiveUser(c)
+	if !ok {
+		return
+	}
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req struct {
+		SiteName     string   `json:"site_name" binding:"required"`
+		ApplyReason  string   `json:"apply_reason" binding:"required"`
+		MaxFeeAmount *float64 `json:"max_fee_amount"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	view, err := h.consoleSvc.SubmitSubsiteApplication(c.Request.Context(), userID, req.SiteName, req.ApplyReason, req.MaxFeeAmount)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
 }
 
 // SubsiteService returns the underlying SubsiteService for router middleware wiring.

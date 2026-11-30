@@ -17,6 +17,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"362_support_tickets_subsite_id.sql",
 		"363_redeem_codes_subsite_id.sql",
 		"368_batch_image_jobs_subsite_rates.sql",
+		"370_subsite_applications.sql",
 	}
 
 	for _, name := range txFiles {
@@ -190,6 +191,24 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("370_subsite_applications", func(t *testing.T) {
+		raw, err := FS.ReadFile("370_subsite_applications.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		require.Contains(t, sql, "CREATE TABLE IF NOT EXISTS subsite_applications")
+		require.Contains(t, sql, "CREATE UNIQUE INDEX IF NOT EXISTS uq_subsite_applications_pending_user ON subsite_applications (user_id) WHERE status = 'pending'")
+		require.Contains(t, sql, "CREATE UNIQUE INDEX IF NOT EXISTS uq_subsite_applications_fee_ref ON subsite_applications (fee_ref_id) WHERE fee_ref_id IS NOT NULL")
+		require.Contains(t, sql, "CREATE UNIQUE INDEX IF NOT EXISTS uq_subsite_applications_refund_ref ON subsite_applications (refund_ref_id) WHERE refund_ref_id IS NOT NULL")
+		require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_subsite_applications_user_id ON subsite_applications (user_id, id DESC)")
+		require.Contains(t, sql, "fee_refunded_at")
+		require.Contains(t, sql, "fee_ref_id")
+		require.Contains(t, sql, "refund_ref_id")
+		require.Contains(t, sql, "reviewed_by")
+		require.Contains(t, sql, "reviewed_at")
+		require.Contains(t, sql, "review_note")
+		require.NotContains(t, strings.ToUpper(sql), "ALTER TABLE")
+	})
 }
 
 func firstDDLOffset(upperSQL string) int {

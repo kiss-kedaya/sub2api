@@ -348,6 +348,18 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/subsite-apply',
+    name: 'SubsiteApply',
+    component: () => import('@/views/user/SubsiteApplyView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Open Subsite',
+      titleKey: 'subsiteApply.title',
+      descriptionKey: 'subsiteApply.description'
+    }
+  },
+  {
     path: '/available-channels',
     name: 'UserAvailableChannels',
     component: () => import('@/views/user/AvailableChannelsView.vue'),

@@ -760,6 +760,46 @@ describe('local custom usage fixtures', () => {
     expect(refreshedOwnerGroups.find((g) => g.group_id === ownerGroups[0].group_id)?.sort_order).toBe(7)
     expect(api.handle('GET', '/api/v1/admin/subsites/ledger', query('search=demo-req-802'))).toMatchObject({ total: 1 })
     expect(api.handle('GET', '/api/v1/admin/subsites/audit-logs', query('search=subsite.ticket.create'))).toMatchObject({ total: 1 })
+
+    // Self-service subsite applications & config
+    expect(api.handle('GET', '/api/v1/auth/me', query())).toMatchObject({ is_subsite_user: false })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: true })
+    expect(
+      api.handle('PUT', '/api/v1/admin/subsites/config', query(), {
+        self_apply_enabled: false,
+        min_total_recharged: 1200,
+        balance_fee: 150,
+      }),
+    ).toMatchObject({
+      cname_target: 'edge.example.test',
+      self_apply_enabled: false,
+      min_total_recharged: 1200,
+      balance_fee: 150,
+    })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: false })
+    expect(
+      api.handle('PUT', '/api/v1/admin/subsites/config', query(), {
+        self_apply_enabled: true,
+      }),
+    ).toMatchObject({ self_apply_enabled: true })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: true })
+    expect(api.handle('GET', '/api/v1/admin/subsites/applications', query('status=pending'))).toMatchObject({
+      total: 1,
+    })
+    expect(
+      api.handle('POST', '/api/v1/admin/subsites/applications/3003/reject', query(), {
+        reason: 'Need domain plan',
+      }),
+    ).toMatchObject({
+      id: 3003,
+      status: 'rejected',
+      review_note: 'Need domain plan',
+    })
+    expect(api.handle('GET', '/api/v1/user/subsite-application', query())).toMatchObject({
+      owns_subsite: true,
+      can_apply: false,
+      block_reason: 'already_owns_subsite',
+    })
   })
 
   it('exposes ticket minimum balance gate in stats and enforces 403 TICKET_MIN_BALANCE_REQUIRED on low-balance user create', () => {

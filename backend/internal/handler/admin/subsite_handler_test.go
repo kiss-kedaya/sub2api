@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,6 +30,8 @@ type fakeAdminSubsiteRepo struct {
 	wallets         map[int64]service.SubsiteWallet
 	userCounts      map[int64]int64
 	allGroups       []service.SubsiteDistributableGroup
+	applications    map[int64]*service.SubsiteApplication
+	userRepo        *fakeAdminUserRepo
 	disabledDomains bool
 	disabledUsers   []int64
 	auditLogs       []service.SubsiteAuditLog
@@ -327,6 +330,112 @@ func (r *fakeAdminSubsiteRepo) CreateAuditLog(_ context.Context, entry *service.
 	return nil
 }
 
+func (r *fakeAdminSubsiteRepo) GetLatestApplicationByUserID(_ context.Context, userID int64) (*service.SubsiteApplication, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var latest *service.SubsiteApplication
+	for _, a := range r.applications {
+		if a.UserID == userID && (latest == nil || a.ID > latest.ID) {
+			latest = a
+		}
+	}
+	if latest == nil {
+		return nil, service.ErrSubsiteApplicationNotFound
+	}
+	cp := *latest
+	return &cp, nil
+}
+
+func (r *fakeAdminSubsiteRepo) ListApplications(_ context.Context, filter service.SubsiteApplicationFilter) ([]service.SubsiteApplication, *pagination.PaginationResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]service.SubsiteApplication, 0, len(r.applications))
+	for _, a := range r.applications {
+		if filter.Status != "" && filter.Status != "all" && a.Status != filter.Status {
+			continue
+		}
+		out = append(out, *a)
+	}
+	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: filter.Page, PageSize: filter.PageSize, Pages: 1}, nil
+}
+
+func (r *fakeAdminSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, adminUserID int64, note string, _ *service.AdminCreateSubsiteInput) (*service.SubsiteApplication, *service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.applications[appID]
+	if !ok {
+		return nil, nil, service.ErrSubsiteApplicationNotFound
+	}
+	if r.userRepo != nil {
+		u, uok := r.userRepo.users[a.UserID]
+		if !uok {
+			return nil, nil, service.ErrUserNotFound
+		}
+		if u.Status != "" && u.Status != service.StatusActive {
+			return nil, nil, service.ErrUserNotActive
+		}
+	}
+	if a.Status != service.SubsiteApplicationStatusPending {
+		return nil, nil, service.ErrSubsiteApplicationNotPending
+	}
+	now := time.Now().UTC()
+	r.nextSubsiteID++
+	sub := &service.Subsite{
+		ID:          r.nextSubsiteID,
+		OwnerUserID: a.UserID,
+		Status:      service.SubsiteStatusActive,
+		SiteName:    a.SiteName,
+		RebateMode:  service.SubsiteRebateModeSpreadOnly,
+		ApprovedAt:  &now,
+		ApprovedBy:  &adminUserID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	r.subsites[sub.ID] = sub
+	r.wallets[sub.ID] = service.SubsiteWallet{SubsiteID: sub.ID}
+	a.Status = service.SubsiteApplicationStatusApproved
+	sid := sub.ID
+	a.SubsiteID = &sid
+	a.ReviewedBy = &adminUserID
+	a.ReviewedAt = &now
+	a.ReviewNote = note
+	a.UpdatedAt = now
+	appCopy := *a
+	subCopy := *sub
+	return &appCopy, &subCopy, nil
+}
+
+func (r *fakeAdminSubsiteRepo) RejectOrCloseApplicationAtomic(_ context.Context, appID, adminUserID int64, targetStatus, reviewNote, refundRefID string) (*service.SubsiteApplication, decimal.Decimal, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.applications[appID]
+	if !ok {
+		return nil, decimal.Zero, service.ErrSubsiteApplicationNotFound
+	}
+	if a.Status != service.SubsiteApplicationStatusPending {
+		return nil, decimal.Zero, service.ErrSubsiteApplicationNotPending
+	}
+	now := time.Now().UTC()
+	refunded := decimal.Zero
+	if a.FeeAmount > 0 && a.FeeRefundedAt == nil && r.userRepo != nil {
+		if u, ok := r.userRepo.users[a.UserID]; ok {
+			feeDec := decimal.NewFromFloat(a.FeeAmount).Truncate(8)
+			newBal, _ := decimal.NewFromFloat(u.Balance).Add(feeDec).Float64()
+			u.Balance = newBal
+			refunded = feeDec
+		}
+		a.FeeRefundedAt = &now
+		a.RefundRefID = refundRefID
+	}
+	a.Status = targetStatus
+	a.ReviewedBy = &adminUserID
+	a.ReviewedAt = &now
+	a.ReviewNote = reviewNote
+	a.UpdatedAt = now
+	cp := *a
+	return &cp, refunded, nil
+}
+
 type fakeAdminUserRepo struct {
 	service.UserRepository
 	users map[int64]*service.User
@@ -426,9 +535,10 @@ func TestAdminSubsiteHandler_CreateCloseAndDistributableGroups(t *testing.T) {
 
 type fakeAdminSettingRepo struct {
 	service.SettingRepository
-	mu      sync.Mutex
-	values  map[string]string
-	readErr error
+	mu       sync.Mutex
+	values   map[string]string
+	readErr  error
+	writeErr error
 }
 
 func (r *fakeAdminSettingRepo) GetValue(_ context.Context, key string) (string, error) {
@@ -446,6 +556,9 @@ func (r *fakeAdminSettingRepo) GetValue(_ context.Context, key string) (string, 
 func (r *fakeAdminSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.readErr != nil {
+		return nil, r.readErr
+	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
 		if v, ok := r.values[k]; ok {
@@ -458,10 +571,28 @@ func (r *fakeAdminSettingRepo) GetMultiple(_ context.Context, keys []string) (ma
 func (r *fakeAdminSettingRepo) Set(_ context.Context, key, value string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.writeErr != nil {
+		return r.writeErr
+	}
 	if r.values == nil {
 		r.values = map[string]string{}
 	}
 	r.values[key] = value
+	return nil
+}
+
+func (r *fakeAdminSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.writeErr != nil {
+		return r.writeErr
+	}
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	for k, v := range settings {
+		r.values[k] = v
+	}
 	return nil
 }
 
@@ -638,4 +769,140 @@ func TestAdminSubsiteHandler_UpdatePolicy_SiteNameUpdateAndValidation(t *testing
 	lastAudit := repo.auditLogs[len(repo.auditLogs)-1]
 	require.Equal(t, "admin.subsite.policy.update", lastAudit.Action)
 	require.Equal(t, "星河分站", lastAudit.DetailJSON["site_name"])
+}
+
+func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
+	now := time.Now().UTC()
+	userRepo := &fakeAdminUserRepo{
+		users: map[int64]*service.User{
+			88: {ID: 88, Email: "owner88@example.test", Status: service.StatusActive, Balance: 112},
+			89: {ID: 89, Email: "owner89@example.test", Status: service.StatusActive, Balance: 20},
+			90: {ID: 90, Email: "owner90@example.test", Status: service.StatusActive, Balance: 12},
+			91: {ID: 91, Email: "owner91@example.test", Status: service.StatusDisabled, Balance: 12},
+		},
+	}
+	repo := &fakeAdminSubsiteRepo{
+		subsites:   map[int64]*service.Subsite{},
+		domains:    map[int64]*service.SubsiteDomain{},
+		wallets:    map[int64]service.SubsiteWallet{},
+		userCounts: map[int64]int64{},
+		userRepo:   userRepo,
+		applications: map[int64]*service.SubsiteApplication{
+			1: {ID: 1, UserID: 88, UserEmail: "owner88@example.test", SiteName: "AppOne", ApplyReason: "Reason 1", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationBalanceFee, FeeAmount: 188, CreatedAt: now, UpdatedAt: now},
+			2: {ID: 2, UserID: 89, UserEmail: "owner89@example.test", SiteName: "AppTwo", ApplyReason: "Reason 2", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationBalanceFee, FeeAmount: 188, CreatedAt: now, UpdatedAt: now},
+			3: {ID: 3, UserID: 90, UserEmail: "owner90@example.test", SiteName: "AppThree", ApplyReason: "Reason 3", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationCumulativeRecharge, FeeAmount: 0, CreatedAt: now, UpdatedAt: now},
+			4: {ID: 4, UserID: 91, UserEmail: "owner91@example.test", SiteName: "AppFour", ApplyReason: "Reason 4", Status: service.SubsiteApplicationStatusPending, QualificationType: service.SubsiteQualificationCumulativeRecharge, FeeAmount: 0, CreatedAt: now, UpdatedAt: now},
+		},
+	}
+	settingRepo := &fakeAdminSettingRepo{values: map[string]string{
+		service.SettingKeySubsiteCnameTarget: "edge.example.test",
+	}}
+	cfg := &config.Config{}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	subSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	h := NewSubsiteHandler(consoleSvc)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/admin/subsites", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Next()
+	})
+	g.GET("/config", h.GetConfig)
+	g.PUT("/config", h.UpdateConfig)
+	g.GET("/applications", h.ListApplications)
+	g.POST("/applications/:id/approve", h.ApproveApplication)
+	g.POST("/applications/:id/reject", h.RejectApplication)
+	g.POST("/applications/:id/close", h.CloseApplication)
+
+	// 1. GET /config exposes self-apply defaults alongside cname_target.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"self_apply_enabled":true`)
+	require.Contains(t, w.Body.String(), `"min_total_recharged":1000`)
+	require.Contains(t, w.Body.String(), `"balance_fee":188`)
+
+	// 2. PUT /config rejects invalid balance_fee before mutating cname_target.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"cname_target":"changed.example.test","balance_fee":-5}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Equal(t, "edge.example.test", settingRepo.values[service.SettingKeySubsiteCnameTarget])
+
+	// 3. PUT /config updates self-apply config without touching cname_target.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"self_apply_enabled":false,"min_total_recharged":2000,"balance_fee":99}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"cname_target":"edge.example.test"`)
+	require.Contains(t, w.Body.String(), `"self_apply_enabled":false`)
+	require.Contains(t, w.Body.String(), `"min_total_recharged":2000`)
+	require.Contains(t, w.Body.String(), `"balance_fee":99`)
+
+	// 4. GET /applications lists pending applications.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/applications?status=pending", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"AppOne"`)
+	require.Contains(t, w.Body.String(), `"Reason 1"`)
+
+	// 5. Reject requires non-empty sanitized reason; valid reject refunds fee once & writes NO subsite_audit_logs.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/1/reject", bytes.NewBufferString(`{"reason":"<b></b>"}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/1/reject", bytes.NewBufferString(`{"reason":"资质不足"}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"status":"rejected"`)
+	require.InDelta(t, 300.0, userRepo.users[88].Balance, 1e-9)
+	require.Empty(t, repo.auditLogs, "reject must not write subsite_audit_logs with subsite_id=0")
+
+	// Second reject/close returns 409 without double-refund.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/1/close", bytes.NewBufferString(`{"reason":"再次关闭"}`)))
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.InDelta(t, 300.0, userRepo.users[88].Balance, 1e-9)
+
+	// 6. Close refunds fee once & writes NO subsite_audit_logs.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/2/close", bytes.NewBufferString(`{"reason":"管理员关闭"}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"status":"closed"`)
+	require.InDelta(t, 208.0, userRepo.users[89].Balance, 1e-9)
+	require.Empty(t, repo.auditLogs)
+
+	// 7. Approve rejects malformed JSON body without mutating application or creating subsite.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/3/approve", bytes.NewBufferString(`{"note":{}}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "INVALID_REQUEST")
+	require.Empty(t, repo.subsites)
+
+	// Valid approve creates active subsite and writes subsite_audit_logs with real subsite_id > 0.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/3/approve", bytes.NewBufferString(`{"note":"欢迎"}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"status":"approved"`)
+	require.Len(t, repo.auditLogs, 1)
+	require.Greater(t, repo.auditLogs[0].SubsiteID, int64(0))
+	require.Equal(t, "admin.subsite_application.approve", repo.auditLogs[0].Action)
+
+	// 8. Approve for disabled user returns 403 USER_NOT_ACTIVE without creating subsite.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/4/approve", bytes.NewBufferString(`{"note":"deny"}`)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Contains(t, w.Body.String(), "USER_NOT_ACTIVE")
+	require.Len(t, repo.subsites, 1)
+
+	// 9. PUT /config write error leaves all fields unchanged (atomic SetMultiple).
+	settingRepo.mu.Lock()
+	settingRepo.writeErr = errors.New("write failed")
+	settingRepo.mu.Unlock()
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"cname_target":"new-edge.example.test","self_apply_enabled":true,"balance_fee":300}`)))
+	require.NotEqual(t, http.StatusOK, w.Code)
+	require.Equal(t, "edge.example.test", settingRepo.values[service.SettingKeySubsiteCnameTarget])
+	require.Equal(t, "false", settingRepo.values[service.SettingKeySubsiteSelfApplyEnabled])
+	require.Equal(t, "99", settingRepo.values[service.SettingKeySubsiteApplyBalanceFee])
 }

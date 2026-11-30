@@ -438,6 +438,80 @@ type SubsiteDomainHTTPSCheckResult struct {
 	Message    string
 }
 
+type SubsiteSelfApplyConfig struct {
+	SelfApplyEnabled  bool    `json:"self_apply_enabled"`
+	MinTotalRecharged float64 `json:"min_total_recharged"`
+	BalanceFee        float64 `json:"balance_fee"`
+}
+
+type SubsiteSelfApplyConfigUpdate struct {
+	SelfApplyEnabled  *bool
+	MinTotalRecharged *float64
+	BalanceFee        *float64
+}
+
+type SubsiteApplication struct {
+	ID                     int64      `json:"id"`
+	UserID                 int64      `json:"user_id"`
+	UserEmail              string     `json:"user_email,omitempty"`
+	UserUsername           string     `json:"user_username,omitempty"`
+	SiteName               string     `json:"site_name"`
+	ApplyReason            string     `json:"apply_reason"`
+	Status                 string     `json:"status"`
+	QualificationType      string     `json:"qualification_type"`
+	ThresholdSnapshot      float64    `json:"threshold_snapshot"`
+	TotalRechargedSnapshot float64    `json:"total_recharged_snapshot"`
+	FeeAmount              float64    `json:"fee_amount"`
+	FeePaidAt              *time.Time `json:"fee_paid_at,omitempty"`
+	FeeRefID               string     `json:"fee_ref_id,omitempty"`
+	FeeRefundedAt          *time.Time `json:"fee_refunded_at,omitempty"`
+	RefundRefID            string     `json:"refund_ref_id,omitempty"`
+	SubsiteID              *int64     `json:"subsite_id,omitempty"`
+	ReviewedBy             *int64     `json:"reviewed_by,omitempty"`
+	ReviewedAt             *time.Time `json:"reviewed_at,omitempty"`
+	ReviewNote             string     `json:"review_note,omitempty"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+}
+
+type SubsiteApplicationFilter struct {
+	Status string
+	Search string
+	pagination.PaginationParams
+}
+
+type SubsiteApplicationStatusView struct {
+	SelfApplyEnabled   bool                `json:"self_apply_enabled"`
+	MinTotalRecharged  float64             `json:"min_total_recharged"`
+	BalanceFee         float64             `json:"balance_fee"`
+	TotalRecharged     float64             `json:"total_recharged"`
+	SpendableBalance   float64             `json:"spendable_balance"`
+	QualificationMode  string              `json:"qualification_mode"`
+	CanApply           bool                `json:"can_apply"`
+	BlockReason        string              `json:"block_reason"`
+	OwnsSubsite        bool                `json:"owns_subsite"`
+	OwnedSubsiteStatus string              `json:"owned_subsite_status,omitempty"`
+	OwnedSubsiteID     *int64              `json:"owned_subsite_id,omitempty"`
+	Application        *SubsiteApplication `json:"application,omitempty"`
+}
+
+type SubmitSubsiteApplicationAtomicInput struct {
+	UserID            int64
+	SiteName          string
+	ApplyReason       string
+	MinTotalRecharged decimal.Decimal
+	BalanceFee        decimal.Decimal
+	MaxFeeAmount      *decimal.Decimal
+	FeeRefID          string
+}
+
+type AdminSubsiteConfigResult struct {
+	EffectiveCnameTarget string
+	DBCnameTarget        string
+	EnvCnameTarget       string
+	SelfApplyConfig      SubsiteSelfApplyConfig
+}
+
 // subsiteOwnerMembershipCleaner is an optional SubsiteRepository extension
 // used to clear a newly created/approved subsite owner's prior subsite_id so
 // another subsite owner can never retain control over them (H-3).
@@ -575,6 +649,14 @@ type SubsiteRepository interface {
 	CountUsersBySubsiteIDs(ctx context.Context, subsiteIDs []int64) (map[int64]int64, error)
 	ListDomainsBySubsiteIDs(ctx context.Context, subsiteIDs []int64) (map[int64][]SubsiteDomain, error)
 	GetWalletsBySubsiteIDs(ctx context.Context, subsiteIDs []int64) (map[int64]SubsiteWallet, error)
+
+	// Self-service subsite application (R3 / PR2)
+	CreateSubsiteApplicationAtomic(ctx context.Context, input SubmitSubsiteApplicationAtomicInput) (*SubsiteApplication, error)
+	GetLatestApplicationByUserID(ctx context.Context, userID int64) (*SubsiteApplication, error)
+	GetApplicationByID(ctx context.Context, appID int64) (*SubsiteApplication, error)
+	ListApplications(ctx context.Context, filter SubsiteApplicationFilter) ([]SubsiteApplication, *pagination.PaginationResult, error)
+	ApproveApplicationAtomic(ctx context.Context, appID, adminUserID int64, note string, opts *AdminCreateSubsiteInput) (*SubsiteApplication, *Subsite, error)
+	RejectOrCloseApplicationAtomic(ctx context.Context, appID, adminUserID int64, targetStatus, reviewNote, refundRefID string) (*SubsiteApplication, decimal.Decimal, error)
 }
 
 // --- Cached entries ---
@@ -823,6 +905,171 @@ func (s *SubsiteService) UpdateCnameTarget(ctx context.Context, raw string) (eff
 		effective = envDefault
 	}
 	return effective, dbValue, envDefault, nil
+}
+
+func (s *SubsiteService) readRawSubsiteSetting(ctx context.Context, key string) (string, bool, error) {
+	if s == nil || s.settingService == nil {
+		return "", false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw, readErr := s.settingService.GetRawSettingUncached(ctx, key)
+	if errors.Is(readErr, ErrAtomicSettingUnavailable) {
+		raw, readErr = s.settingService.GetRawSetting(ctx, key)
+	}
+	if readErr != nil {
+		if errors.Is(readErr, ErrSettingNotFound) {
+			return "", false, nil
+		}
+		return "", false, readErr
+	}
+	return raw, true, nil
+}
+
+func parseSubsiteMonetarySetting(raw string, defaultVal float64, settingKey string) float64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultVal
+	}
+	parsed, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > SubsiteMaxMonetaryAmount {
+		slog.Warn("subsite self-apply setting invalid; falling back to default", "key", settingKey, "raw", trimmed, "default", defaultVal)
+		return defaultVal
+	}
+	return parsed
+}
+
+// ResolveSelfApplyConfigStrict reads the platform-wide self-application settings
+// directly from the settings store, returning defaults when keys are absent.
+func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (SubsiteSelfApplyConfig, error) {
+	out := SubsiteSelfApplyConfig{
+		SelfApplyEnabled:  SubsiteDefaultSelfApplyEnabled,
+		MinTotalRecharged: SubsiteDefaultApplyMinTotalRecharged,
+		BalanceFee:        SubsiteDefaultApplyBalanceFee,
+	}
+	if s == nil || s.settingService == nil {
+		return out, nil
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteSelfApplyEnabled); err != nil {
+		return out, err
+	} else if found {
+		out.SelfApplyEnabled = !isFalseSettingValue(raw)
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteApplyMinTotalRecharged); err != nil {
+		return out, err
+	} else if found {
+		out.MinTotalRecharged = parseSubsiteMonetarySetting(raw, SubsiteDefaultApplyMinTotalRecharged, SettingKeySubsiteApplyMinTotalRecharged)
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteApplyBalanceFee); err != nil {
+		return out, err
+	} else if found {
+		out.BalanceFee = parseSubsiteMonetarySetting(raw, SubsiteDefaultApplyBalanceFee, SettingKeySubsiteApplyBalanceFee)
+	}
+	return out, nil
+}
+
+// ValidateSelfApplyConfigUpdate validates self-apply config updates without persisting.
+func ValidateSelfApplyConfigUpdate(input SubsiteSelfApplyConfigUpdate) error {
+	if input.MinTotalRecharged != nil {
+		v := *input.MinTotalRecharged
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > SubsiteMaxMonetaryAmount {
+			return infraerrors.BadRequest("INVALID_MIN_TOTAL_RECHARGED", "min_total_recharged must be between 0 and 1000000000")
+		}
+	}
+	if input.BalanceFee != nil {
+		v := *input.BalanceFee
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > SubsiteMaxMonetaryAmount {
+			return infraerrors.BadRequest("INVALID_BALANCE_FEE", "balance_fee must be between 0 and 1000000000")
+		}
+	}
+	return nil
+}
+
+// UpdateSelfApplyConfig validates and persists self-application toggles and thresholds atomically.
+func (s *SubsiteService) UpdateSelfApplyConfig(ctx context.Context, input SubsiteSelfApplyConfigUpdate) (SubsiteSelfApplyConfig, error) {
+	res, err := s.UpdateAdminSubsiteConfig(ctx, nil, input)
+	if err != nil {
+		return SubsiteSelfApplyConfig{}, err
+	}
+	return res.SelfApplyConfig, nil
+}
+
+// UpdateAdminSubsiteConfig validates and persists CNAME target and self-application
+// settings in one atomic batch write without any post-write fallible read.
+func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarget *string, selfApply SubsiteSelfApplyConfigUpdate) (AdminSubsiteConfigResult, error) {
+	if s == nil || s.settingService == nil {
+		return AdminSubsiteConfigResult{}, ErrServiceUnavailable
+	}
+	if err := ValidateSelfApplyConfigUpdate(selfApply); err != nil {
+		return AdminSubsiteConfigResult{}, err
+	}
+
+	updates := make(map[string]string, 4)
+	envVal := s.envCnameTarget()
+	var effective, dbVal string
+
+	if cnameTarget != nil {
+		trimmed := strings.TrimSpace(*cnameTarget)
+		normalized := ""
+		if trimmed != "" {
+			norm, normErr := NormalizeSubsiteDomain(trimmed)
+			if normErr != nil {
+				return AdminSubsiteConfigResult{}, normErr
+			}
+			normalized = norm
+		}
+		updates[SettingKeySubsiteCnameTarget] = normalized
+		dbVal = normalized
+		effective = dbVal
+		if effective == "" {
+			effective = envVal
+		}
+	} else {
+		var err error
+		effective, dbVal, envVal, err = s.ResolveCnameTargetStrict(ctx)
+		if err != nil {
+			return AdminSubsiteConfigResult{}, err
+		}
+	}
+
+	var selfApplyCfg SubsiteSelfApplyConfig
+	if selfApply.SelfApplyEnabled == nil || selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil {
+		var err error
+		selfApplyCfg, err = s.ResolveSelfApplyConfigStrict(ctx)
+		if err != nil {
+			return AdminSubsiteConfigResult{}, err
+		}
+	}
+
+	if selfApply.SelfApplyEnabled != nil {
+		selfApplyCfg.SelfApplyEnabled = *selfApply.SelfApplyEnabled
+		updates[SettingKeySubsiteSelfApplyEnabled] = strconv.FormatBool(*selfApply.SelfApplyEnabled)
+	}
+	if selfApply.MinTotalRecharged != nil {
+		dec := decimal.NewFromFloat(*selfApply.MinTotalRecharged).Truncate(8)
+		selfApplyCfg.MinTotalRecharged, _ = dec.Float64()
+		updates[SettingKeySubsiteApplyMinTotalRecharged] = dec.String()
+	}
+	if selfApply.BalanceFee != nil {
+		dec := decimal.NewFromFloat(*selfApply.BalanceFee).Truncate(8)
+		selfApplyCfg.BalanceFee, _ = dec.Float64()
+		updates[SettingKeySubsiteApplyBalanceFee] = dec.String()
+	}
+
+	if len(updates) > 0 {
+		if err := s.settingService.SetRawSettings(ctx, updates); err != nil {
+			return AdminSubsiteConfigResult{}, err
+		}
+		s.InvalidateCaches(ctx)
+	}
+
+	return AdminSubsiteConfigResult{
+		EffectiveCnameTarget: effective,
+		DBCnameTarget:        dbVal,
+		EnvCnameTarget:       envVal,
+		SelfApplyConfig:      selfApplyCfg,
+	}, nil
 }
 
 var errSubsiteHTTPSRedirectBlocked = errors.New("subsite https probe redirect blocked")

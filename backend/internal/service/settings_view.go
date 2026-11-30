@@ -428,11 +428,12 @@ type PublicSettings struct {
 	SiteTheme SiteThemeSettings
 
 	// 分站上下文覆盖字段（主站为空）
-	SubsiteID         *int64 `json:"subsite_id,omitempty"`
-	SubsiteDomain     string `json:"subsite_domain,omitempty"`
-	OAuthBrokerOrigin string `json:"oauth_broker_origin,omitempty"`
-	SubsiteFooterText string `json:"subsite_footer_text,omitempty"`
-	SubsiteContactURL string `json:"subsite_contact_url,omitempty"`
+	SubsiteID               *int64 `json:"subsite_id,omitempty"`
+	SubsiteDomain           string `json:"subsite_domain,omitempty"`
+	OAuthBrokerOrigin       string `json:"oauth_broker_origin,omitempty"`
+	SubsiteFooterText       string `json:"subsite_footer_text,omitempty"`
+	SubsiteContactURL       string `json:"subsite_contact_url,omitempty"`
+	SubsiteSelfApplyEnabled bool   `json:"subsite_self_apply_enabled"`
 }
 
 type LoginAgreementDocument struct {

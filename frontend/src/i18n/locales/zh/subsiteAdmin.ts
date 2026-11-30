@@ -616,6 +616,18 @@ export default {
     SUBSITE_USER_NOT_MEMBER: '该用户不属于本分站，无法操作',
     API_KEY_DISABLED_BY_ADMIN: '该密钥已被管理员禁用，用户无法自行重新启用',
     API_KEY_DISABLED: '该密钥已被禁用',
-    REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用'
+    REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用',
+    SUBSITE_SELF_APPLY_DISABLED: '平台暂未开放分站自助开通申请',
+    SUBSITE_DOWNSTREAM_USER_FORBIDDEN: '分站下级用户不可申请开通分站',
+    SUBSITE_MAIN_SITE_ONLY: '仅主站环境支持自助申请开通分站',
+    SUBSITE_APPLICATION_PENDING: '当前已有待审核的分站开通申请，请勿重复提交',
+    SUBSITE_APPLICATION_NOT_FOUND: '未找到对应的分站开通申请记录',
+    SUBSITE_APPLICATION_NOT_PENDING: '该申请已审核完毕，无法重复操作',
+    SUBSITE_APPLY_TERMS_CHANGED: '开通门槛或费用配置已更新，已刷新最新条款，请核对后重新提交',
+    SUBSITE_APPLY_REASON_REQUIRED: '请填写分站申请理由',
+    REJECT_REASON_REQUIRED: '请填写驳回原因',
+    INVALID_MIN_TOTAL_RECHARGED: '累充免开通费门槛数值无效',
+    INVALID_BALANCE_FEE: '余额开通费数值无效',
+    USER_INACTIVE: '当前账号状态不可用，无法执行此操作'
   }
 }

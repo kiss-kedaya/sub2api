@@ -137,6 +137,11 @@ func RegisterUserRoutes(
 				passkeys.PATCH("/:id", h.Passkey.Rename)
 				passkeys.DELETE("/:id", h.Passkey.Delete)
 			}
+
+			if h.Subsite != nil {
+				user.GET("/subsite-application", h.Subsite.GetMyApplication)
+				user.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+			}
 		}
 
 		// API Key管理

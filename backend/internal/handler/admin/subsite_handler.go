@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,11 +75,14 @@ type adminSubsiteItemDTO struct {
 }
 
 type adminSubsiteConfigDTO struct {
-	CnameTarget          string `json:"cname_target"`
-	DBCnameTarget        string `json:"db_cname_target"`
-	EnvCnameTarget       string `json:"env_cname_target"`
-	EdgeSecretConfigured bool   `json:"edge_secret_configured"`
-	AwaitingDomainsCount int64  `json:"awaiting_domains_count"`
+	CnameTarget          string  `json:"cname_target"`
+	DBCnameTarget        string  `json:"db_cname_target"`
+	EnvCnameTarget       string  `json:"env_cname_target"`
+	EdgeSecretConfigured bool    `json:"edge_secret_configured"`
+	AwaitingDomainsCount int64   `json:"awaiting_domains_count"`
+	SelfApplyEnabled     bool    `json:"self_apply_enabled"`
+	MinTotalRecharged    float64 `json:"min_total_recharged"`
+	BalanceFee           float64 `json:"balance_fee"`
 }
 
 type adminDistributableGroupDTO struct {
@@ -266,18 +271,28 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
 		return
 	}
-	effective, dbVal, envVal, err := h.consoleSvc.SubsiteService().ResolveCnameTargetStrict(c.Request.Context())
+	ctx := c.Request.Context()
+	subSvc := h.consoleSvc.SubsiteService()
+	effective, dbVal, envVal, err := subSvc.ResolveCnameTargetStrict(ctx)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	awaitingCount, _ := h.consoleSvc.SubsiteService().CountAwaitingDomains(c.Request.Context())
+	selfApplyCfg, err := subSvc.ResolveSelfApplyConfigStrict(ctx)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
 		CnameTarget:          effective,
 		DBCnameTarget:        dbVal,
 		EnvCnameTarget:       envVal,
-		EdgeSecretConfigured: h.consoleSvc.SubsiteService().EdgeSecretConfigured(),
+		EdgeSecretConfigured: subSvc.EdgeSecretConfigured(),
 		AwaitingDomainsCount: awaitingCount,
+		SelfApplyEnabled:     selfApplyCfg.SelfApplyEnabled,
+		MinTotalRecharged:    selfApplyCfg.MinTotalRecharged,
+		BalanceFee:           selfApplyCfg.BalanceFee,
 	})
 }
 
@@ -288,28 +303,50 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 	var req struct {
-		CnameTarget *string `json:"cname_target"`
+		CnameTarget       *string  `json:"cname_target"`
+		SelfApplyEnabled  *bool    `json:"self_apply_enabled"`
+		MinTotalRecharged *float64 `json:"min_total_recharged"`
+		BalanceFee        *float64 `json:"balance_fee"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	if req.CnameTarget == nil {
-		response.ErrorWithDetails(c, http.StatusBadRequest, "cname_target is required", "INVALID_REQUEST", nil)
+	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.MinTotalRecharged == nil && req.BalanceFee == nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "At least one config field is required", "INVALID_REQUEST", nil)
 		return
 	}
-	effective, dbVal, envVal, err := h.consoleSvc.SubsiteService().UpdateCnameTarget(c.Request.Context(), *req.CnameTarget)
+	selfApplyUpdate := service.SubsiteSelfApplyConfigUpdate{
+		SelfApplyEnabled:  req.SelfApplyEnabled,
+		MinTotalRecharged: req.MinTotalRecharged,
+		BalanceFee:        req.BalanceFee,
+	}
+	hasSelfApplyUpdate := req.SelfApplyEnabled != nil || req.MinTotalRecharged != nil || req.BalanceFee != nil
+	if hasSelfApplyUpdate {
+		if err := service.ValidateSelfApplyConfigUpdate(selfApplyUpdate); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+
+	ctx := c.Request.Context()
+	subSvc := h.consoleSvc.SubsiteService()
+	updated, err := subSvc.UpdateAdminSubsiteConfig(ctx, req.CnameTarget, selfApplyUpdate)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	awaitingCount, _ := h.consoleSvc.SubsiteService().CountAwaitingDomains(c.Request.Context())
+
+	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:          effective,
-		DBCnameTarget:        dbVal,
-		EnvCnameTarget:       envVal,
-		EdgeSecretConfigured: h.consoleSvc.SubsiteService().EdgeSecretConfigured(),
+		CnameTarget:          updated.EffectiveCnameTarget,
+		DBCnameTarget:        updated.DBCnameTarget,
+		EnvCnameTarget:       updated.EnvCnameTarget,
+		EdgeSecretConfigured: subSvc.EdgeSecretConfigured(),
 		AwaitingDomainsCount: awaitingCount,
+		SelfApplyEnabled:     updated.SelfApplyConfig.SelfApplyEnabled,
+		MinTotalRecharged:    updated.SelfApplyConfig.MinTotalRecharged,
+		BalanceFee:           updated.SelfApplyConfig.BalanceFee,
 	})
 }
 
@@ -828,4 +865,115 @@ func (h *SubsiteHandler) ListAuditLogs(c *gin.Context) {
 		total = pageRes.Total
 	}
 	response.Paginated(c, out, total, page, pageSize)
+}
+
+// ListApplications GET /api/v1/admin/subsites/applications
+func (h *SubsiteHandler) ListApplications(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	items, pageRes, err := h.consoleSvc.AdminListSubsiteApplications(c.Request.Context(), service.SubsiteApplicationFilter{
+		Status:           strings.TrimSpace(c.Query("status")),
+		Search:           strings.TrimSpace(c.Query("search")),
+		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	var total int64
+	if pageRes != nil {
+		total = pageRes.Total
+	}
+	response.Paginated(c, items, total, page, pageSize)
+}
+
+// ApproveApplication POST /api/v1/admin/subsites/applications/:id/approve
+func (h *SubsiteHandler) ApproveApplication(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	id, ok := parseAdminSubsiteID(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Note string `json:"note"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
+	actorID := adminActorID(c)
+	app, view, err := h.consoleSvc.AdminApproveSubsiteApplication(c.Request.Context(), id, actorID, req.Note)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), view.Subsite.ID, actorID, "admin.subsite_application.approve", "subsite_application", strconv.FormatInt(app.ID, 10), map[string]any{
+		"user_id":            app.UserID,
+		"site_name":          app.SiteName,
+		"qualification_type": app.QualificationType,
+		"fee_amount":         app.FeeAmount,
+		"note":               app.ReviewNote,
+	}, ip.GetClientIP(c))
+	response.Success(c, gin.H{
+		"application": app,
+		"subsite":     h.toAdminSubsiteItemDTO(*view, h.resolveCnameTarget(c.Request.Context())),
+	})
+}
+
+// RejectApplication POST /api/v1/admin/subsites/applications/:id/reject
+func (h *SubsiteHandler) RejectApplication(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	id, ok := parseAdminSubsiteID(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Reason string `json:"reason" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	app, err := h.consoleSvc.AdminRejectSubsiteApplication(c.Request.Context(), id, adminActorID(c), req.Reason)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, app)
+}
+
+// CloseApplication POST /api/v1/admin/subsites/applications/:id/close
+func (h *SubsiteHandler) CloseApplication(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	id, ok := parseAdminSubsiteID(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Reason string `json:"reason" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	app, err := h.consoleSvc.AdminCloseSubsiteApplication(c.Request.Context(), id, adminActorID(c), req.Reason)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, app)
 }

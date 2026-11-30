@@ -83,4 +83,47 @@ func TestAuthHandlerGetCurrentUserReturnsProfileCompatibilityFields(t *testing.T
 	require.True(t, ok)
 	require.Equal(t, "linuxdo", usernameSource["provider"])
 	require.Equal(t, "linuxdo", usernameSource["source"])
+
+	// Main-site user must report is_subsite_user=false and omit subsite_id.
+	require.Equal(t, false, resp.Data["is_subsite_user"])
+	_, hasSubsiteID := resp.Data["subsite_id"]
+	require.False(t, hasSubsiteID)
+}
+
+func TestAuthHandlerGetCurrentUserExposesSubsiteUserFlags(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	subsiteID := int64(42)
+	repo := &userHandlerRepoStub{
+		user: &service.User{
+			ID:        32,
+			Email:     "subuser@example.com",
+			Username:  "subuser",
+			Role:      service.RoleUser,
+			Status:    service.StatusActive,
+			SubsiteID: &subsiteID,
+		},
+	}
+
+	h := &AuthHandler{
+		userService: service.NewUserService(repo, nil, nil, nil),
+	}
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me?fresh=1", nil)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 32})
+
+	h.GetCurrentUser(c)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var resp struct {
+		Code int            `json:"code"`
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+	require.Equal(t, 0, resp.Code)
+	require.Equal(t, true, resp.Data["is_subsite_user"])
+	require.Equal(t, float64(42), resp.Data["subsite_id"])
 }

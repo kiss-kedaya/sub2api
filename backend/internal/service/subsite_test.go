@@ -1043,6 +1043,18 @@ func (r *stubSubsiteAtomicSettingRepo) Set(_ context.Context, key, value string)
 	return nil
 }
 
+func (r *stubSubsiteAtomicSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	for k, v := range settings {
+		r.values[k] = v
+	}
+	return nil
+}
+
 func (r *stubSubsiteAtomicSettingRepo) CompareAndSwapValue(_ context.Context, _ string, _ *string, _ string) (bool, error) {
 	return false, nil
 }
