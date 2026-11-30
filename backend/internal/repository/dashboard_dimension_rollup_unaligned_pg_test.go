@@ -397,18 +397,25 @@ func (e *rollupDiffEnv) pickUser(rnd *rand.Rand) int64 {
 }
 
 // expectRollupPath says whether the reader should answer from the rollups: there has to be a whole closed hour
-// inside the window, and the first of them must not start before the first processed hour.
+// inside the covered portion of the window (clamped to the first processed hour, unless that boundary is a DST
+// fall-back repeated local hour).
 func (e *rollupDiffEnv) expectRollupPath(w diffWindow) bool {
 	effectiveEnd := w.end
 	if effectiveEnd.After(time.Now()) {
 		effectiveEnd = time.Now()
 	}
 	from := ceilLocalHour(w.start)
+	if from.Before(e.firstHr) {
+		if isRepeatedLocalHour(e.firstHr) {
+			return false
+		}
+		from = e.firstHr
+	}
 	cutoff := floorLocalHour(effectiveEnd)
 	if cutoff.After(e.open) {
 		cutoff = e.open
 	}
-	return cutoff.After(from) && !from.Before(e.firstHr)
+	return cutoff.After(from)
 }
 
 // compareWindow answers one window through every entry point and returns the differences found.
@@ -448,7 +455,11 @@ func (e *rollupDiffEnv) compareWindow(rnd *rand.Rand, w diffWindow) []string {
 	} else {
 		found = append(found, fmt.Sprintf("[%s] %s: rollup path engaged=%v, expected=%v", e.cfg.zone, w, engaged, expected))
 	}
-	head := ceilLocalHour(w.start).After(w.start.UTC())
+	effectiveFrom := ceilLocalHour(w.start)
+	if effectiveFrom.Before(e.firstHr) {
+		effectiveFrom = e.firstHr
+	}
+	head := effectiveFrom.After(w.start.UTC())
 	switch {
 	case !engaged:
 		e.report.fellBack++
@@ -581,7 +592,8 @@ func (e *rollupDiffEnv) runBrokenRollupScenarios() []string {
 		{name: "head hour's rollup rows missing (read raw anyway)", damage: `DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start = $1`, args: []any{headHour}, wantGlobal: true, wantHeavy: true},
 		{name: "head hour's coverage row missing (read raw anyway)", damage: `DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start = $1`, args: []any{headHour}, wantGlobal: true, wantHeavy: true},
 		{name: "open hour's rollup rows missing (read raw anyway)", damage: `DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start >= $1`, args: []any{e.open}, wantGlobal: true, wantHeavy: true},
-		{name: "rollups start after the window's first whole hour", damage: `DELETE FROM usage_dashboard_hourly WHERE bucket_start < $1`, args: []any{from.Add(time.Hour)}},
+		{name: "rollups start after the window's first whole hour (clamps covered suffix)", damage: `DELETE FROM usage_dashboard_hourly WHERE bucket_start < $1`, args: []any{from.Add(time.Hour)}, wantGlobal: true, wantHeavy: true},
+		{name: "rollups start at or after cutoff (no covered hour)", damage: `DELETE FROM usage_dashboard_hourly WHERE bucket_start < $1`, args: []any{e.open}},
 		{name: "watermark stale from an earlier hour", damage: `UPDATE usage_dashboard_aggregation_watermark SET last_aggregated_at = $1`, args: []any{e.open.Add(-3 * time.Hour)}},
 	}
 	for _, sc := range scenarios {

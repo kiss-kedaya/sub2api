@@ -254,13 +254,15 @@ func (r *auditLogRepository) List(ctx context.Context, filter *service.AuditLogF
 	}
 
 	where, args := buildAuditLogsWhere(filter)
-	countSQL := "SELECT COUNT(*) FROM audit_logs l " + where
+	offset := (page - 1) * pageSize
+	countCap := boundedListCountLimit(offset, pageSize)
+	countArgs := append(append([]any{}, args...), countCap)
+	countSQL := "SELECT COUNT(*) FROM (SELECT 1 FROM audit_logs l " + where + " LIMIT $" + itoa(len(countArgs)) + ") _c"
 	var total int
-	if err := r.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return nil, err
 	}
 
-	offset := (page - 1) * pageSize
 	argsWithLimit := append(args, pageSize, offset)
 	query := "SELECT" + auditLogSelectColumns + "\nFROM audit_logs l\n" + where + `
 ORDER BY l.created_at DESC, l.id DESC

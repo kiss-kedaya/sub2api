@@ -645,11 +645,111 @@ func (r *usageLogRepository) getUserDashboardUsageUncached(ctx context.Context, 
 	stats.Rpm = rpm
 	stats.Tpm = tpm
 
-	stats.ByPlatform, err = r.userPlatformUsage(ctx, userID, today, windowStart, time.Time{})
+	stats.ByPlatform, err = r.userPlatformUsageFast(ctx, userID, today, windowStart, time.Time{})
 	if err != nil {
 		return nil, err
 	}
 	return stats, nil
+}
+
+// userPlatformUsageFast answers a user's per-platform breakdown from pre-aggregated
+// hourly user_group rollups when rollups are enabled and complete, reading only the
+// uncovered edges (such as the current open hour) from raw usage_logs.
+func (r *usageLogRepository) userPlatformUsageFast(ctx context.Context, userID int64, today, windowStart, before time.Time) ([]PlatformDashboardStats, error) {
+	if r.rollupReadEnabled.Load() {
+		if byPlatform, covered, err := r.userPlatformUsageWithRollups(ctx, userID, today, windowStart, before); err == nil && covered {
+			return byPlatform, nil
+		}
+	}
+	return r.userPlatformUsage(ctx, userID, today, windowStart, before)
+}
+
+func (r *usageLogRepository) userPlatformUsageWithRollups(ctx context.Context, userID int64, today, windowStart, before time.Time) ([]PlatformDashboardStats, bool, error) {
+	effectiveEnd := before
+	if effectiveEnd.IsZero() {
+		effectiveEnd = r.dashboardNow().UTC()
+	}
+	window, ok := r.rollupBoundsForDimension(ctx, windowStart, effectiveEnd, "user_group", userID)
+	if !ok {
+		return nil, false, nil
+	}
+
+	const query = `
+		SELECT
+			d.group_id,
+			COALESCE(NULLIF(g.platform, ''), '') AS platform,
+			COALESCE(SUM(d.total_requests), 0) AS total_requests,
+			COALESCE(SUM(d.input_tokens + d.output_tokens + d.cache_creation_tokens + d.cache_read_tokens), 0) AS total_tokens,
+			COALESCE(SUM(d.actual_cost), 0) AS total_actual_cost,
+			COALESCE(SUM(d.total_requests) FILTER (WHERE d.bucket_start >= $4), 0) AS today_requests,
+			COALESCE(SUM(d.input_tokens + d.output_tokens + d.cache_creation_tokens + d.cache_read_tokens) FILTER (WHERE d.bucket_start >= $4), 0) AS today_tokens,
+			COALESCE(SUM(d.actual_cost) FILTER (WHERE d.bucket_start >= $4), 0) AS today_actual_cost
+		FROM usage_dashboard_hourly_dimensions d
+		LEFT JOIN groups g ON g.id = d.group_id
+		WHERE d.dimension_type = 'user_group'
+		  AND d.user_id = $1
+		  AND d.bucket_start >= $2
+		  AND d.bucket_start < $3
+		GROUP BY d.group_id, COALESCE(NULLIF(g.platform, ''), '')
+		HAVING COALESCE(SUM(d.actual_cost), 0) > 0
+	`
+	rows, err := r.sql.QueryContext(ctx, query, userID, window.from, window.cutoff, today)
+	if err != nil {
+		return nil, false, err
+	}
+	var rollupPart []PlatformDashboardStats
+	needsRawFallback := false
+	for rows.Next() {
+		var groupID int64
+		var p PlatformDashboardStats
+		if err := rows.Scan(
+			&groupID,
+			&p.Platform,
+			&p.TotalRequests,
+			&p.TotalTokens,
+			&p.TotalActualCost,
+			&p.TodayRequests,
+			&p.TodayTokens,
+			&p.TodayActualCost,
+		); err != nil {
+			_ = rows.Close()
+			return nil, false, err
+		}
+		if groupID == 0 || p.Platform == "" {
+			// Preserve account.platform fallback when a usage row had no group platform.
+			needsRawFallback = true
+			break
+		}
+		rollupPart = append(rollupPart, p)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, false, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if needsRawFallback {
+		return nil, false, nil
+	}
+
+	parts := make([][]PlatformDashboardStats, 0, 3)
+	if len(rollupPart) > 0 {
+		parts = append(parts, rollupPart)
+	}
+	for _, raw := range window.rawRanges() {
+		rawBefore := raw.end
+		if before.IsZero() && raw.start.Equal(window.cutoff) {
+			rawBefore = time.Time{}
+		}
+		edge, err := r.userPlatformUsage(ctx, userID, today, raw.start, rawBefore)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(edge) > 0 {
+			parts = append(parts, edge)
+		}
+	}
+	return mergePlatformStats(parts...), true, nil
 }
 
 // userPlatformUsage is the user's usage per effective platform over [windowStart, before) (a zero before: no end),

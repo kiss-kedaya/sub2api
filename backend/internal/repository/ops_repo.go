@@ -311,8 +311,10 @@ func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsEr
 
 	where, args := buildOpsErrorLogsWhere(filter)
 	orderBy := opsErrorLogsOrderBy(filter)
-	countSQL := "SELECT COUNT(*) FROM ops_error_logs e " + where
 	offset := (page - 1) * pageSize
+	countCap := boundedListCountLimit(offset, pageSize)
+	countArgs := append(append([]any{}, args...), countCap)
+	countSQL := "SELECT COUNT(*) FROM (SELECT 1 FROM ops_error_logs e " + where + " LIMIT $" + itoa(len(countArgs)) + ") _c"
 	argsWithLimit := append(append([]any{}, args...), pageSize, offset)
 
 	type countResult struct {
@@ -322,7 +324,7 @@ func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsEr
 	countCh := make(chan countResult, 1)
 	go func() {
 		var total int
-		err := r.db.QueryRowContext(ctx, countSQL, args...).Scan(&total)
+		err := r.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total)
 		countCh <- countResult{total: total, err: err}
 	}()
 
@@ -873,13 +875,15 @@ func (r *opsRepository) ListSystemLogs(ctx context.Context, filter *service.OpsS
 	}
 
 	where, args, _ := buildOpsSystemLogsWhere(filter)
-	countSQL := "SELECT COUNT(*) FROM ops_system_logs l " + where
+	offset := (page - 1) * pageSize
+	countCap := boundedListCountLimit(offset, pageSize)
+	countArgs := append(append([]any{}, args...), countCap)
+	countSQL := "SELECT COUNT(*) FROM (SELECT 1 FROM ops_system_logs l " + where + " LIMIT $" + itoa(len(countArgs)) + ") _c"
 	var total int
-	if err := r.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return nil, err
 	}
 
-	offset := (page - 1) * pageSize
 	argsWithLimit := append(args, pageSize, offset)
 	query := `
 SELECT

@@ -166,7 +166,7 @@ func (r *usageLogRepository) userDashboardClosedPart(ctx context.Context, userID
 			return nil, err
 		}
 	}
-	if part.ByPlatform, err = r.userPlatformUsage(ctx, userID, cut, windowStart, cut); err != nil {
+	if part.ByPlatform, err = r.userPlatformUsageFast(ctx, userID, cut, windowStart, cut); err != nil {
 		return nil, err
 	}
 	return part, nil
@@ -199,7 +199,7 @@ func (r *usageLogRepository) userDashboardTodayPart(ctx context.Context, userID 
 	if part.Rpm, part.Tpm, err = r.getPerformanceStats(ctx, userID); err != nil {
 		return nil, err
 	}
-	if part.ByPlatform, err = r.userPlatformUsage(ctx, userID, cut, cut, time.Time{}); err != nil {
+	if part.ByPlatform, err = r.userPlatformUsageFast(ctx, userID, cut, cut, time.Time{}); err != nil {
 		return nil, err
 	}
 	return part, nil

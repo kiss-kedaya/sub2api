@@ -24,6 +24,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 )
 
@@ -698,22 +699,22 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 }
 
 func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs []int64) (map[int64]*time.Time, error) {
-	result := make(map[int64]*time.Time, len(userIDs))
-	if len(userIDs) == 0 {
+	normalizedIDs := normalizePositiveInt64IDs(userIDs)
+	result := make(map[int64]*time.Time, len(normalizedIDs))
+	if len(normalizedIDs) == 0 {
 		return result, nil
 	}
 	if r.sql == nil {
 		return nil, fmt.Errorf("sql executor is not configured")
 	}
 
-	const query = `
-		SELECT user_id, MAX(created_at) AS last_used_at
-		FROM usage_logs
-		WHERE user_id = ANY($1)
-		GROUP BY user_id
-	`
+	dialectName := dialect.Postgres
+	if r.client != nil {
+		dialectName = r.client.Driver().Dialect()
+	}
+	query, args := latestUserUsedAtQuery(normalizedIDs, dialectName)
 
-	rows, err := r.sql.QueryContext(ctx, query, pq.Array(userIDs))
+	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -734,6 +735,35 @@ func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs [
 		return nil, err
 	}
 	return result, nil
+}
+
+func latestUserUsedAtQuery(userIDs []int64, dialectName string) (string, []any) {
+	if dialectName == dialect.Postgres {
+		// One backward index probe per user on (user_id, created_at) instead of
+		// scanning and aggregating millions of historical rows via GROUP BY.
+		return `
+		SELECT requested.user_id, latest.created_at AS last_used_at
+		FROM unnest($1::bigint[]) AS requested(user_id)
+		CROSS JOIN LATERAL (
+			SELECT ul.created_at
+			FROM usage_logs AS ul
+			WHERE ul.user_id = requested.user_id
+			ORDER BY ul.created_at DESC
+			LIMIT 1
+		) AS latest`, []any{pq.Array(userIDs)}
+	}
+
+	placeholders := make([]string, len(userIDs))
+	args := make([]any, len(userIDs))
+	for i, id := range userIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	return fmt.Sprintf(`
+		SELECT user_id, MAX(created_at) AS last_used_at
+		FROM usage_logs
+		WHERE user_id IN (%s)
+		GROUP BY user_id`, strings.Join(placeholders, ", ")), args
 }
 
 func (r *userRepository) GetLatestUsedAtByUserID(ctx context.Context, userID int64) (*time.Time, error) {

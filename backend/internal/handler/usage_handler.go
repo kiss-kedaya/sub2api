@@ -254,10 +254,18 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
+	sortBy := strings.ToLower(strings.TrimSpace(c.DefaultQuery("sort_by", "created_at")))
+	switch sortBy {
+	case "created_at", "model":
+	default:
+		// User-scoped usage indexes are keyed on (user_id, created_at); reject arbitrary
+		// or id sort fallbacks that force full-history sorting for high-volume users.
+		sortBy = "created_at"
+	}
 	params := pagination.PaginationParams{
 		Page:      page,
 		PageSize:  pageSize,
-		SortBy:    c.DefaultQuery("sort_by", "created_at"),
+		SortBy:    sortBy,
 		SortOrder: c.DefaultQuery("sort_order", "desc"),
 	}
 

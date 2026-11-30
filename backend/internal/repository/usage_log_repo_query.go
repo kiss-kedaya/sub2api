@@ -52,15 +52,15 @@ func (r *usageLogRepository) GetByID(ctx context.Context, id int64) (log *servic
 }
 
 func (r *usageLogRepository) ListByUser(ctx context.Context, userID int64, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult, error) {
-	return r.listUsageLogsWithPagination(ctx, "WHERE user_id = $1", []any{userID}, params, 0)
+	return r.listUsageLogsWithPaginationOptions(ctx, "WHERE user_id = $1", []any{userID}, params, 0, true, true)
 }
 
 func (r *usageLogRepository) ListByAPIKey(ctx context.Context, apiKeyID int64, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult, error) {
-	return r.listUsageLogsWithPagination(ctx, "WHERE api_key_id = $1", []any{apiKeyID}, params, 0)
+	return r.listUsageLogsWithPaginationOptions(ctx, "WHERE api_key_id = $1", []any{apiKeyID}, params, 0, true, true)
 }
 
 func (r *usageLogRepository) ListByAccount(ctx context.Context, accountID int64, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult, error) {
-	return r.listUsageLogsWithPagination(ctx, "WHERE account_id = $1", []any{accountID}, params, 0)
+	return r.listUsageLogsWithPaginationOptions(ctx, "WHERE account_id = $1", []any{accountID}, params, 0, true, true)
 }
 
 func (r *usageLogRepository) ListByUserAndTimeRange(ctx context.Context, userID int64, startTime, endTime time.Time) ([]service.UsageLog, *pagination.PaginationResult, error) {
@@ -138,22 +138,26 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	}
 
 	whereClause := buildWhere(conditions)
+	// Entity-scoped indexes are ordered by (entity_id, created_at), not (entity_id, id).
+	// Falling back to created_at DESC prevents an unindexed full sort on millions of rows
+	// when a caller passes an empty or unknown sort_by.
+	preferCreatedAt := filters.UserID > 0 || filters.APIKeyID > 0 || filters.AccountID > 0 || filters.GroupID > 0
 	var (
 		logs []service.UsageLog
 		page *pagination.PaginationResult
 		err  error
 	)
 	if shouldUseFastUsageLogTotal(filters) {
-		logs, page, err = r.listUsageLogsWithFastPagination(ctx, whereClause, args, params)
+		logs, page, err = r.listUsageLogsWithFastPaginationOptions(ctx, whereClause, args, params, preferCreatedAt)
 	} else {
-		// A user's own list keeps its exact total, but the total is the same for every page of the same filters:
-		// count once per minute instead of once per page turn (paging a filtered list took ~2.3 s per page, all of
-		// it the COUNT). Admin and ExactTotal callers keep the live count.
+		// A user's own list caches its total per minute per filter set; admin and ExactTotal callers count live.
+		// When ExactTotal is false, bound the count subquery so multi-million-row users/accounts/keys do not
+		// trigger full-index COUNT(*) timeouts while preserving exact counts for <=10,000 matching rows.
 		var cacheTotalForUser int64
 		if !filters.ExactTotal {
 			cacheTotalForUser = filters.UserID
 		}
-		logs, page, err = r.listUsageLogsWithPagination(ctx, whereClause, args, params, cacheTotalForUser)
+		logs, page, err = r.listUsageLogsWithPaginationOptions(ctx, whereClause, args, params, cacheTotalForUser, !filters.ExactTotal, preferCreatedAt)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -269,13 +273,24 @@ func usageListTotalCacheExtra(whereClause string, args []any) string {
 	return strings.Join(parts, "\x1f")
 }
 
-// listUsageLogsWithPagination lists one page with its exact total. cacheTotalForUser > 0 serves the total
-// through the stats cache on behalf of that user (the user a user's own list is scoped to); 0 counts live.
+// listUsageLogsWithPagination lists one page with a bounded total (preserving exact counts up to 10,000 rows).
+// cacheTotalForUser > 0 serves the total through the stats cache on behalf of that user; 0 counts live.
 func (r *usageLogRepository) listUsageLogsWithPagination(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams, cacheTotalForUser int64) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	return r.listUsageLogsWithPaginationOptions(ctx, whereClause, args, params, cacheTotalForUser, true, false)
+}
+
+func (r *usageLogRepository) listUsageLogsWithPaginationOptions(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams, cacheTotalForUser int64, boundedCount, preferCreatedAt bool) ([]service.UsageLog, *pagination.PaginationResult, error) {
 	countQuery := "SELECT COUNT(*) FROM usage_logs " + whereClause
+	countArgs := args
+	countCap := 0
+	if boundedCount {
+		countCap = boundedListCountLimit(params.Offset(), params.Limit())
+		countQuery = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT 1 FROM usage_logs %s LIMIT $%d) _c", whereClause, len(args)+1)
+		countArgs = append(append([]any{}, args...), countCap)
+	}
 	countTotal := func(ctx context.Context) (int64, error) {
 		var n int64
-		if err := scanSingleRow(ctx, r.sql, countQuery, args, &n); err != nil {
+		if err := scanSingleRow(ctx, r.sql, countQuery, countArgs, &n); err != nil {
 			return 0, err
 		}
 		return n, nil
@@ -286,8 +301,12 @@ func (r *usageLogRepository) listUsageLogsWithPagination(ctx context.Context, wh
 		// The user is already part of Extra (it is a WHERE argument), so naming it in the key as well changes no
 		// answer and cannot mix users up. It is what makes this COUNT, the heaviest query of the usage page,
 		// an end-user aggregate: it now goes through the per-user concurrency gate like the others.
+		extra := usageListTotalCacheExtra(whereClause, args)
+		if boundedCount && countCap > defaultBoundedListCountWindow+1 {
+			extra += fmt.Sprintf("\x1fcap=%d", countCap)
+		}
 		total, err = loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
-			Query: "usage_list_total", UserID: cacheTotalForUser, Extra: usageListTotalCacheExtra(whereClause, args),
+			Query: "usage_list_total", UserID: cacheTotalForUser, Extra: extra,
 		}, countTotal)
 	} else {
 		total, err = countTotal(ctx)
@@ -299,7 +318,7 @@ func (r *usageLogRepository) listUsageLogsWithPagination(ctx context.Context, wh
 	limitPos := len(args) + 1
 	offsetPos := len(args) + 2
 	listArgs := append(append([]any{}, args...), params.Limit(), params.Offset())
-	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d OFFSET $%d", usageLogSelectColumns, whereClause, usageLogOrderBy(params), limitPos, offsetPos)
+	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d OFFSET $%d", usageLogSelectColumns, whereClause, usageLogOrderByWithDefault(params, preferCreatedAt), limitPos, offsetPos)
 	logs, err := r.queryUsageLogs(ctx, query, listArgs...)
 	if err != nil {
 		return nil, nil, err
@@ -307,14 +326,14 @@ func (r *usageLogRepository) listUsageLogsWithPagination(ctx context.Context, wh
 	return logs, paginationResultFromTotal(total, params), nil
 }
 
-func (r *usageLogRepository) listUsageLogsWithFastPagination(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult, error) {
+func (r *usageLogRepository) listUsageLogsWithFastPaginationOptions(ctx context.Context, whereClause string, args []any, params pagination.PaginationParams, preferCreatedAt bool) ([]service.UsageLog, *pagination.PaginationResult, error) {
 	limit := params.Limit()
 	offset := params.Offset()
 
 	limitPos := len(args) + 1
 	offsetPos := len(args) + 2
 	listArgs := append(append([]any{}, args...), limit+1, offset)
-	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d OFFSET $%d", usageLogSelectColumns, whereClause, usageLogOrderBy(params), limitPos, offsetPos)
+	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d OFFSET $%d", usageLogSelectColumns, whereClause, usageLogOrderByWithDefault(params, preferCreatedAt), limitPos, offsetPos)
 
 	logs, err := r.queryUsageLogs(ctx, query, listArgs...)
 	if err != nil {
@@ -336,7 +355,7 @@ func (r *usageLogRepository) listUsageLogsWithFastPagination(ctx context.Context
 	return logs, paginationResultFromTotal(total, params), nil
 }
 
-func usageLogOrderBy(params pagination.PaginationParams) string {
+func usageLogOrderByWithDefault(params pagination.PaginationParams, preferCreatedAt bool) string {
 	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
 	sortOrder := strings.ToUpper(params.NormalizedSortOrder(pagination.SortOrderDesc))
 
@@ -346,8 +365,14 @@ func usageLogOrderBy(params pagination.PaginationParams) string {
 		column = "COALESCE(NULLIF(TRIM(requested_model), ''), model)"
 	case "created_at":
 		column = "created_at"
-	default:
+	case "id":
 		column = "id"
+	default:
+		if preferCreatedAt {
+			column = "created_at"
+		} else {
+			column = "id"
+		}
 	}
 
 	if column == "id" {

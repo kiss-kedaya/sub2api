@@ -92,6 +92,18 @@ func ceilLocalHour(t time.Time) time.Time {
 	return floor
 }
 
+// isRepeatedLocalHour reports whether t is the second (standard-time) occurrence
+// of a DST fall-back repeated hour in the aggregation timezone. PostgreSQL maps
+// both occurrences of that wall-clock hour into the second bucket_start, so
+// splitting raw vs rollup right at that bucket would double-count rows from the
+// first occurrence.
+func isRepeatedLocalHour(t time.Time) bool {
+	loc := timezone.Location()
+	cur := t.In(loc)
+	prev := t.Add(-time.Hour).In(loc)
+	return cur.Year() == prev.Year() && cur.Month() == prev.Month() && cur.Day() == prev.Day() && cur.Hour() == prev.Hour()
+}
+
 func (r *usageLogRepository) rollupBounds(ctx context.Context, start, end time.Time) (rollupWindow, bool) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !end.After(start) {
 		return rollupWindow{}, false
@@ -124,8 +136,19 @@ func (r *usageLogRepository) rollupBounds(ctx context.Context, start, end time.T
 		return rollupWindow{}, false
 	}
 	var coverageStart time.Time
-	if err := scanSingleRow(ctx, r.sql, "SELECT COALESCE(MIN(bucket_start), TIMESTAMPTZ 'epoch') FROM usage_dashboard_hourly", nil, &coverageStart); err != nil || coverageStart.Equal(time.Unix(0, 0).UTC()) || from.Before(coverageStart.UTC()) {
+	if err := scanSingleRow(ctx, r.sql, "SELECT COALESCE(MIN(bucket_start), TIMESTAMPTZ 'epoch') FROM usage_dashboard_hourly", nil, &coverageStart); err != nil || coverageStart.Equal(time.Unix(0, 0).UTC()) {
 		return rollupWindow{}, false
+	}
+	// When the requested range starts earlier than the first rolled-up hour (for
+	// example a 30-day preset against 14 days of rollups), keep the covered suffix
+	// on the rollup path and read only the uncovered prefix [start, from) from raw
+	// usage_logs instead of discarding rollups for the entire window.
+	coverageHour := ceilLocalHour(coverageStart.UTC())
+	if from.Before(coverageHour) {
+		if isRepeatedLocalHour(coverageHour) {
+			return rollupWindow{}, false
+		}
+		from = coverageHour
 	}
 	// Keep the raw tail and the full-hour rollups disjoint at rollover.
 	cutoff := watermarkHour
@@ -588,10 +611,14 @@ func (r *usageLogRepository) GetModelStatsWithRollups(ctx context.Context, start
 		byModel[m.Model] = row
 	}
 	for _, m := range metrics {
-		merge(ModelStat{Model: m.DimensionKey, Requests: m.Requests, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, CacheCreationTokens: m.CacheCreation, CacheReadTokens: m.CacheRead, TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead, Cost: m.Cost, ActualCost: m.ActualCost, AccountCost: m.AccountCost})
+		accountCost := m.AccountCost
+		if filters.OmitAccountCost {
+			accountCost = 0
+		}
+		merge(ModelStat{Model: m.DimensionKey, Requests: m.Requests, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, CacheCreationTokens: m.CacheCreation, CacheReadTokens: m.CacheRead, TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead, Cost: m.Cost, ActualCost: m.ActualCost, AccountCost: accountCost})
 	}
 	for _, raw := range window.rawRanges() {
-		part, err := r.getModelStatsWithFiltersBySource(ctx, raw.start, raw.end, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, nil, nil, nil, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
+		part, err := r.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, nil, nil, nil, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
 		if err != nil {
 			return nil, false, err
 		}
