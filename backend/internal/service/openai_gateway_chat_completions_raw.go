@@ -31,15 +31,16 @@ func resolveOpenAIRawChatStreamIntervalTimeout(cfg *config.Config, account *Acco
 	if cfg == nil || cfg.Gateway.StreamDataIntervalTimeout <= 0 {
 		return 0
 	}
+	// When the upstream body is already guarded by openAIStreamSilenceBody
+	// (e.g. DeepSeek >=20 MiB requests), let its semantic silence timer own the
+	// deadline exclusively so intervalTicker cannot race it and misclassify
+	// wait-limit expiry as a retryable truncation failover.
+	if findOpenAIStreamSilenceBody(body) != nil {
+		return 0
+	}
 	streamInterval := time.Duration(cfg.Gateway.StreamDataIntervalTimeout) * time.Second
-	if account != nil && account.Platform == PlatformDeepseek {
-		if silenceBody := findOpenAIStreamSilenceBody(body); silenceBody != nil {
-			if silenceBody.limit > streamInterval {
-				return silenceBody.limit
-			}
-		} else if deepSeekStreamSilenceLimit > streamInterval {
-			return deepSeekStreamSilenceLimit
-		}
+	if account != nil && account.Platform == PlatformDeepseek && deepSeekStreamSilenceLimit > streamInterval {
+		return deepSeekStreamSilenceLimit
 	}
 	return streamInterval
 }
@@ -514,6 +515,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	eventInProgress := false
 	var eventBuf []byte
 	var eventBufOutcome rawCCLineOutcome
+	eventBufHasData := false
+	eventBufOverflowed := false
+	isGrokAccount := account != nil && strings.EqualFold(strings.TrimSpace(account.Platform), PlatformGrok)
+	var eventDataBuf []byte
+	eventDataLines := 0
+	eventDataOverflowed := false
 	pendingLines := make([]rawCCPendingLine, 0, 8)
 	writeBuf := make([]byte, 0, 512)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
@@ -523,6 +530,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	pendingSSEEventType := ""
 	lastDownstreamWriteAt := time.Now()
 	resetKeepaliveTimer := func() {}
+	resetEventDataAccumulator := func() {
+		if cap(eventDataBuf) <= rawCCSSEEventBufferCap {
+			eventDataBuf = eventDataBuf[:0]
+		} else {
+			eventDataBuf = nil
+		}
+		eventDataLines = 0
+		eventDataOverflowed = false
+	}
 
 	// The client leaving (its request ends, or a write to it fails) closes the upstream
 	// at once: the next read fails and the loop ends. Lines the scanner already buffered
@@ -578,8 +594,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		return true
 	}
 	discardOrClosePartialEvent := func() {
-		eventBuf = eventBuf[:0]
+		if cap(eventBuf) <= rawCCSSEEventBufferCap {
+			eventBuf = eventBuf[:0]
+		} else {
+			eventBuf = nil
+		}
 		eventBufOutcome = rawCCLineOutcome{}
+		eventBufHasData = false
+		eventBufOverflowed = false
+		resetEventDataAccumulator()
 		if eventInProgress && !clientDisconnected && clientOutputStarted {
 			if werr := writeSingleLine(""); werr != nil {
 				markGone()
@@ -592,6 +615,55 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		} else {
 			eventInProgress = false
 		}
+	}
+	emitGrokProtocolRefusal := func(payloadBytes []byte, currentLine string, hasCurrentLine bool) {
+		s.parseSSEUsageBytesWithType(payloadBytes, pendingSSEEventType, &usage)
+		if !clientDisconnected {
+			if pendingSSEEventType != "" || eventInProgress {
+				if !flushPendingLinesIfNeeded() {
+					resetEventDataAccumulator()
+					return
+				}
+				// This line reader already relayed (or buffered) the event: header.
+				// Emit any buffered lines together with the refusal data and terminator.
+				setOpsUpstreamError(c, http.StatusForbidden, extractOpenAISSEErrorMessage(payloadBytes), truncateString(string(payloadBytes), 2048))
+				MarkResponseCommitted(c)
+				writeBuf = append(writeBuf[:0], eventBuf...)
+				if cap(eventBuf) <= rawCCSSEEventBufferCap {
+					eventBuf = eventBuf[:0]
+				} else {
+					eventBuf = nil
+				}
+				eventBufOutcome = rawCCLineOutcome{}
+				eventBufHasData = false
+				eventBufOverflowed = false
+				if hasCurrentLine {
+					writeBuf = append(writeBuf, currentLine...)
+					writeBuf = append(writeBuf, '\n', '\n')
+				} else {
+					writeBuf = append(writeBuf, '\n')
+				}
+				written, _ := c.Writer.Write(writeBuf)
+				if cap(writeBuf) > 64*1024 {
+					writeBuf = nil
+				}
+				eventInProgress = false
+				if directOutcomeEnabled && written > 0 {
+					directSawFailed = true
+					directExpectsTerminal = true
+				}
+				c.Writer.Flush()
+			} else {
+				pendingLines = pendingLines[:0]
+				discardOrClosePartialEvent()
+				_ = s.writeGrokModerationRefusalProtocolError(resp, c, account, payloadBytes)
+				if directOutcomeEnabled {
+					directSawFailed = true
+					directExpectsTerminal = true
+				}
+			}
+		}
+		resetEventDataAccumulator()
 	}
 
 	writeLine := func(line string, outcome rawCCLineOutcome, bufferLine bool) {
@@ -606,6 +678,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			return
 		}
 		if line == "" {
+			if eventBufOverflowed {
+				eventBufOverflowed = false
+				eventBufHasData = false
+				resetEventDataAccumulator()
+				if eventInProgress {
+					discardOrClosePartialEvent()
+				}
+				return
+			}
 			if !flushPendingLinesIfNeeded() {
 				return
 			}
@@ -623,6 +704,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			}
 			if werr != nil {
 				eventBufOutcome = rawCCLineOutcome{}
+				eventBufHasData = false
 				markGone()
 				logger.L().Debug("openai chat_completions raw: client disconnected, upstream closed",
 					zap.Error(werr),
@@ -632,17 +714,28 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			}
 			commitDirectOutcome(mergeRawCCLineOutcome(eventBufOutcome, outcome))
 			eventBufOutcome = rawCCLineOutcome{}
+			eventBufHasData = false
 			eventInProgress = false
 			lastDownstreamWriteAt = time.Now()
 			resetKeepaliveTimer()
 			return
 		}
-		if bufferLine && len(eventBuf)+len(line)+2 <= rawCCSSEEventBufferCap {
+		if bufferLine {
+			if eventBufOverflowed {
+				return
+			}
+			if len(eventBuf)+len(line)+2 > rawCCSSEEventBufferCap {
+				discardOrClosePartialEvent()
+				eventBufOverflowed = true
+				return
+			}
 			eventBuf = append(eventBuf, line...)
 			eventBuf = append(eventBuf, '\n')
 			eventBufOutcome = mergeRawCCLineOutcome(eventBufOutcome, outcome)
 			return
 		}
+		eventBufOverflowed = false
+		eventBufHasData = false
 		if !flushPendingLinesIfNeeded() {
 			return
 		}
@@ -732,8 +825,18 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		observedBytes := 0
 		var lineOutcome rawCCLineOutcome
 		bufferLine := false
+		if lineView == "" {
+			if isGrokAccount && eventDataLines > 1 && !eventDataOverflowed && len(eventDataBuf) > 0 {
+				if refusalErr := grokModerationRefusalProtocolError(account, eventDataBuf); refusalErr != nil {
+					emitGrokProtocolRefusal(append([]byte(nil), eventDataBuf...), "", false)
+					protocolRefusalErr = refusalErr
+					return true
+				}
+			}
+			resetEventDataAccumulator()
+		}
 		if eventType, ok := extractOpenAISSEEventLine(lineView); ok {
-			if eventType == "error" && (eventInProgress || len(eventBuf) > 0) {
+			if eventType == "error" && (eventInProgress || pendingSSEEventType != "" || eventBufHasData) {
 				discardOrClosePartialEvent()
 			}
 			pendingSSEEventType = strings.Clone(eventType)
@@ -757,40 +860,29 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				// Some relays carry a real 403 inside an HTTP 200 CC stream,
 				// including Responses failure envelopes on the raw endpoint.
 				// Stop before missing-usage/truncation handling can replace it.
-				payloadBytes := append([]byte(nil), payload...)
-				s.parseSSEUsageBytesWithType(payloadBytes, pendingSSEEventType, &usage)
-				if !clientDisconnected {
-					if clientOutputStarted && pendingSSEEventType != "" {
-						// This line reader already relayed (or buffered) the event: header.
-						// Emit any buffered header together with its original data and terminator.
-						setOpsUpstreamError(c, http.StatusForbidden, extractOpenAISSEErrorMessage(payloadBytes), truncateString(string(payloadBytes), 2048))
-						MarkResponseCommitted(c)
-						writeBuf = append(writeBuf[:0], eventBuf...)
-						eventBuf = eventBuf[:0]
-						eventBufOutcome = rawCCLineOutcome{}
-						writeBuf = append(writeBuf, lineView...)
-						writeBuf = append(writeBuf, '\n', '\n')
-						written, _ := c.Writer.Write(writeBuf)
-						if cap(writeBuf) > 64*1024 {
-							writeBuf = nil
-						}
-						eventInProgress = false
-						if directOutcomeEnabled && written > 0 {
-							directSawFailed = true
-							directExpectsTerminal = true
-						}
-						c.Writer.Flush()
-					} else {
-						discardOrClosePartialEvent()
-						_ = s.writeGrokModerationRefusalProtocolError(resp, c, account, payloadBytes)
-						if directOutcomeEnabled {
-							directSawFailed = true
-							directExpectsTerminal = true
-						}
-					}
-				}
+				emitGrokProtocolRefusal(append([]byte(nil), payload...), lineView, true)
 				protocolRefusalErr = refusalErr
 				return true
+			}
+			if isGrokAccount && !eventDataOverflowed {
+				extra := len(payload)
+				if eventDataLines > 0 {
+					extra++
+				}
+				if len(eventDataBuf)+extra > rawCCSSEEventBufferCap {
+					eventDataOverflowed = true
+					if cap(eventDataBuf) <= rawCCSSEEventBufferCap {
+						eventDataBuf = eventDataBuf[:0]
+					} else {
+						eventDataBuf = nil
+					}
+				} else {
+					if eventDataLines > 0 {
+						eventDataBuf = append(eventDataBuf, '\n')
+					}
+					eventDataBuf = append(eventDataBuf, payload...)
+					eventDataLines++
+				}
 			}
 			completeDataLine := false
 			if trimmedPayload == "[DONE]" {
@@ -869,6 +961,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 			}
 			bufferLine = !completeDataLine
+			if bufferLine {
+				eventBufHasData = true
+			}
 		} else {
 			refusalDetector.ObserveSSELine(lineView)
 		}
@@ -1048,6 +1143,13 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 				_ = resp.Body.Close()
 				if terminal.Terminated() {
+					if eventInProgress && !clientDisconnected && clientOutputStarted {
+						if werr := writeSingleLine(""); werr != nil {
+							markGone()
+						} else {
+							eventInProgress = false
+						}
+					}
 					if !clientDisconnected && clientOutputStarted {
 						c.Writer.Flush()
 					}

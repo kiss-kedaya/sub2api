@@ -130,9 +130,93 @@ func TestResponseHandling_SendErrorEventClosesOpenEvent(t *testing.T) {
 			} else {
 				require.True(t, strings.HasSuffix(wire, "\n\n"),
 					"missing-terminal EOF must end on a clean SSE event boundary, got %q", wire)
+				require.True(t, strings.HasSuffix(wire, "\"delta\":\"world\"}\n\n"),
+					"missing-terminal EOF must close and deliver the final Responses delta, got %q", wire)
 			}
 		})
 	}
+
+	t.Run("non_staged_send_error_event_reports_text_only_when_buffered_commit_succeeds", func(t *testing.T) {
+		for _, failFirstCommit := range []bool{false, true} {
+			name := "commit_succeeds"
+			if failFirstCommit {
+				name = "commit_fails"
+			}
+			t.Run(name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				reporter := &recordingStreamOutcomeReporter{}
+				SetStreamOutcomeReporter(c, reporter)
+
+				// Reasoning event completes first; next event is the first text delta
+				// WITHOUT a trailing blank line before a read error.
+				openWire := "event: response.reasoning_summary_text.delta\n" +
+					`data: {"type":"response.reasoning_summary_text.delta","delta":"thinking"}` + "\n\n" +
+					"event: response.output_text.delta\n" +
+					`data: {"type":"response.output_text.delta","delta":"answer"}` + "\n"
+
+				if failFirstCommit {
+					c.Writer = &failOnSubstringGinWriter{
+						ResponseWriter: c.Writer,
+						failSubstring:  `"delta":"answer"`,
+					}
+				}
+
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_nonstaged_text"}},
+					Body: &openAIChatStreamReadErrorCloser{
+						payload: []byte(openWire),
+						err:     errors.New("read tcp: connection reset by peer"),
+					},
+				}
+				svc := &OpenAIGatewayService{
+					cfg:           &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+					toolCorrector: NewCodexToolCorrector(),
+				}
+				account := &Account{ID: 19, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+
+				_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "deepseek-chat", "deepseek-chat")
+				require.Error(t, err)
+				if failFirstCommit {
+					require.False(t, reporter.sawTextDelta, "text must not be reported when buffered commit fails")
+				} else {
+					require.True(t, reporter.sawTextDelta, "text delivered before fallback error must be reported on non-staged path")
+					require.Equal(t, "failed", reporter.terminal)
+				}
+			})
+		}
+	})
+}
+
+type recordingStreamOutcomeReporter struct {
+	sawTextDelta bool
+	terminal     string
+}
+
+func (r *recordingStreamOutcomeReporter) EnableDirectStreamOutcome() bool { return true }
+func (r *recordingStreamOutcomeReporter) DisableDirectStreamOutcome()     {}
+func (r *recordingStreamOutcomeReporter) MarkStreamTextDelta()            { r.sawTextDelta = true }
+func (r *recordingStreamOutcomeReporter) ReportStreamTerminal(t string)   { r.terminal = t }
+
+type failOnSubstringGinWriter struct {
+	gin.ResponseWriter
+	failSubstring string
+}
+
+func (w *failOnSubstringGinWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.failSubstring) {
+		return 0, errors.New("client write failed")
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *failOnSubstringGinWriter) WriteString(s string) (int, error) {
+	if strings.Contains(s, w.failSubstring) {
+		return 0, errors.New("client write failed")
+	}
+	return w.ResponseWriter.WriteString(s)
 }
 
 func TestOpenAIPassthrough_AbnormalExitClosesOpenEvent(t *testing.T) {
@@ -351,6 +435,104 @@ func TestRawChatCompletions_TruncatedAndGluedSSEGuard(t *testing.T) {
 		require.Contains(t, rec.Body.String(), `"content":"example: event: error"`)
 		require.Contains(t, rec.Body.String(), "data: [DONE]")
 	})
+
+	t.Run("oversized_incomplete_event_is_discarded_while_large_valid_chunk_passes", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}],"stream":true}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+
+		largeValidText := strings.Repeat("v", rawCCSSEEventBufferCap+2048)
+		largeBrokenText := strings.Repeat("x", rawCCSSEEventBufferCap+2048)
+		upstreamWire := strings.Join([]string{
+			`data: {"id":"chatcmpl_big","object":"chat.completion.chunk","model":"gpt-5.4","choices":[{"index":0,"delta":{"content":"` + largeValidText + `"}}]}`,
+			"",
+			`event: chunk`,
+			`data: {"id":"chatcmpl_big","choices":[{"index":0,"delta":{"content":"` + largeBrokenText,
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_overflow_incomplete"}},
+			Body:       io.NopCloser(strings.NewReader(upstreamWire)),
+		}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+
+		_, err := svc.streamRawChatCompletions(c, resp, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), len(body))
+		require.Error(t, err)
+		wire := rec.Body.String()
+		require.Contains(t, wire, largeValidText, "large valid single-line chunk must keep the direct write path")
+		require.NotContains(t, wire, `event: chunk`, "buffered header of overflowing incomplete event must be discarded")
+		require.NotContains(t, wire, largeBrokenText[:128], "overflowing incomplete data line must never leak onto the wire")
+		require.True(t, strings.HasSuffix(wire, "\n\n"))
+	})
+
+	t.Run("metadata_id_before_event_error_is_preserved", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}],"stream":true}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+
+		upstreamWire := strings.Join([]string{
+			`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"gpt-5.4","choices":[{"index":0,"delta":{"content":"good"}}]}`,
+			"",
+			`id: 42`,
+			`event: error`,
+			`data: {"error":{"type":"upstream_error","message":"provider broke"}}`,
+			"",
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_id_meta"}},
+			Body:       io.NopCloser(strings.NewReader(upstreamWire)),
+		}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+
+		res, err := svc.streamRawChatCompletions(c, resp, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), len(body))
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.NonBillableUpstreamError)
+		wire := rec.Body.String()
+		require.Contains(t, wire, "\n\nid: 42\nevent: error\ndata: {\"error\":{\"type\":\"upstream_error\",\"message\":\"provider broke\"}}\n\n")
+	})
+
+	t.Run("grok_multiline_data_refusal_is_classified_and_preserved", func(t *testing.T) {
+		for _, afterOutput := range []bool{false, true} {
+			name := "before_output"
+			if afterOutput {
+				name = "after_output"
+			}
+			t.Run(name, func(t *testing.T) {
+				body := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"hi"}],"stream":true}`)
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+
+				splitFrame := "event: response.failed\n" +
+					`data: {"type":"response.failed","response":{"id":"resp_split","status":"failed","error":{"status_code":403,` + "\n" +
+					`data: "type":"upstream_error","message":"I'm sorry, I can't help with that request."},"usage":{"input_tokens":8,"output_tokens":1}}}` + "\n\n"
+				upstreamWire := splitFrame
+				if afterOutput {
+					upstreamWire = `data: {"id":"chatcmpl_partial","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}` + "\n\n" + splitFrame
+				}
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_grok_split"}},
+					Body:       io.NopCloser(strings.NewReader(upstreamWire)),
+				}
+				svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+				grokAccount := &Account{ID: 21, Platform: PlatformGrok, Type: AccountTypeOAuth}
+
+				res, err := svc.streamRawChatCompletions(c, resp, grokAccount, "grok-4.7", "grok-4.7", "grok-4.7", nil, nil, time.Now(), len(body))
+				require.Error(t, err)
+				require.NotNil(t, res)
+				require.True(t, IsGrokModerationRefusalFailure(PlatformGrok, nil, err), "joined multi-line data refusal must trigger Grok moderation settlement")
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, upstreamWire, rec.Body.String())
+				require.Equal(t, 8, res.Usage.InputTokens)
+				require.Equal(t, 1, res.Usage.OutputTokens)
+			})
+		}
+	})
 }
 
 func TestRawChatCompletions_MidStreamKeepaliveAndIntervalTimeout(t *testing.T) {
@@ -362,6 +544,10 @@ func TestRawChatCompletions_MidStreamKeepaliveAndIntervalTimeout(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
 		resp := &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_ka"}},
@@ -483,46 +669,115 @@ func TestRawChatCompletions_MidStreamKeepaliveAndIntervalTimeout(t *testing.T) {
 	})
 
 	t.Run("completed_stream_hanging_before_eof_succeeds_on_interval_tick", func(t *testing.T) {
+		for _, withBlankLine := range []bool{true, false} {
+			name := "with_blank_line"
+			if !withBlankLine {
+				name = "without_blank_line"
+			}
+			t.Run(name, func(t *testing.T) {
+				rec := newThreadSafeSSETestRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+				pr, pw := io.Pipe()
+				t.Cleanup(func() {
+					_ = pw.Close()
+					_ = pr.Close()
+				})
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_done_hang"}},
+					Body:       pr,
+				}
+				cfg := rawChatCompletionsTestConfig()
+				cfg.Gateway.StreamDataIntervalTimeout = 1
+				svc := &OpenAIGatewayService{cfg: cfg}
+
+				type outcome struct {
+					res *OpenAIForwardResult
+					err error
+				}
+				outCh := make(chan outcome, 1)
+				go func() {
+					res, err := svc.streamRawChatCompletions(c, resp, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), 0)
+					outCh <- outcome{res: res, err: err}
+				}()
+
+				doneTrailer := "data: [DONE]\n"
+				if withBlankLine {
+					doneTrailer = "data: [DONE]\n\n"
+				}
+				_, err := io.WriteString(pw,
+					`data: {"id":"chatcmpl_done","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`+"\n\n"+
+						`data: {"id":"chatcmpl_done","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`+"\n\n"+
+						doneTrailer,
+				)
+				require.NoError(t, err)
+
+				select {
+				case out := <-outCh:
+					require.NoError(t, out.err)
+					require.NotNil(t, out.res)
+					require.Equal(t, 5, out.res.Usage.InputTokens)
+					require.Equal(t, 2, out.res.Usage.OutputTokens)
+					wire := rec.Snapshot()
+					require.True(t, strings.HasSuffix(wire, "data: [DONE]\n\n"),
+						"hanging terminal event must end with exactly one blank line, got %q", wire)
+					require.False(t, strings.HasSuffix(wire, "data: [DONE]\n\n\n"),
+						"already terminated [DONE] must not gain an extra blank line, got %q", wire)
+				case <-time.After(4 * time.Second):
+					t.Fatal("completed stream with open socket did not finish on interval tick")
+				}
+			})
+		}
+	})
+
+	t.Run("deepseek_silence_body_keeps_wait_limit_classification_when_interval_configured", func(t *testing.T) {
+		origLimit := deepSeekStreamSilenceLimit
+		deepSeekStreamSilenceLimit = 100 * time.Millisecond
+		t.Cleanup(func() { deepSeekStreamSilenceLimit = origLimit })
+
 		rec := newThreadSafeSSETestRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 		pr, pw := io.Pipe()
-		defer func() { _ = pw.Close() }()
-		resp := &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_done_hang"}},
-			Body:       pr,
-		}
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
+		ctx, cancel := context.WithCancelCause(context.Background())
+		t.Cleanup(func() { cancel(nil) })
+
+		onLimitCalled := false
+		silenceBody := newOpenAIStreamSilenceBody(ctx, cancel, pr, func() {
+			onLimitCalled = true
+		}, true)
+		t.Cleanup(func() { _ = silenceBody.Close() })
+
 		cfg := rawChatCompletionsTestConfig()
 		cfg.Gateway.StreamDataIntervalTimeout = 1
+		dsAccount := rawChatCompletionsTestAccount()
+		dsAccount.Platform = PlatformDeepseek
+		require.Zero(t, resolveOpenAIRawChatStreamIntervalTimeout(cfg, dsAccount, silenceBody),
+			"silence-guarded body must own the single wait-limit timer")
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_ds_silence"}},
+			Body:       silenceBody,
+		}
 		svc := &OpenAIGatewayService{cfg: cfg}
 
-		type outcome struct {
-			res *OpenAIForwardResult
-			err error
-		}
-		outCh := make(chan outcome, 1)
-		go func() {
-			res, err := svc.streamRawChatCompletions(c, resp, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), 0)
-			outCh <- outcome{res: res, err: err}
-		}()
-
-		_, err := io.WriteString(pw,
-			`data: {"id":"chatcmpl_done","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`+"\n\n"+
-				`data: {"id":"chatcmpl_done","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`+"\n\n"+
-				"data: [DONE]\n\n",
-		)
-		require.NoError(t, err)
-
-		select {
-		case out := <-outCh:
-			require.NoError(t, out.err)
-			require.NotNil(t, out.res)
-			require.Equal(t, 5, out.res.Usage.InputTokens)
-			require.Equal(t, 2, out.res.Usage.OutputTokens)
-		case <-time.After(4 * time.Second):
-			t.Fatal("completed stream with open socket did not finish on interval tick")
-		}
+		res, err := svc.streamRawChatCompletions(c, resp, dsAccount, "deepseek-reasoner", "deepseek-reasoner", "deepseek-reasoner", nil, nil, time.Now(), 0)
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.True(t, onLimitCalled, "wait-limit callback must fire")
+		require.True(t, res.NonBillableUpstreamError, "silence expiry must stay non-billable")
+		require.ErrorIs(t, err, errOpenAIUpstreamWaitLimit)
+		var failover *UpstreamFailoverError
+		require.ErrorAs(t, err, &failover)
+		require.Equal(t, NextAccountStop, failover.NextAccountAction, "silence expiry must never trigger account retry")
+		require.Contains(t, rec.Snapshot(), "Upstream did not respond in time")
 	})
 }

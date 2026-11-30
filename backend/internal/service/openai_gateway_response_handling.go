@@ -724,6 +724,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if stageFirstOutput {
 			completeGuardedEvent(true)
 		} else {
+			stagedHasTextDelta = stagedHasTextDelta || eventHasTextDelta
+			stagedExpectsTerminal = stagedExpectsTerminal || eventExpectsTerminal
+			stagedSawCompleted = stagedSawCompleted || eventSawCompleted
+			stagedSawFailed = stagedSawFailed || eventSawFailed
+			eventHasTextDelta = false
+			eventExpectsTerminal = false
+			eventSawCompleted = false
+			eventSawFailed = false
 			eventInProgress = false
 		}
 	}
@@ -742,6 +750,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			onClientDisconnect()
 			return
 		}
+		if stagedHasTextDelta || stagedExpectsTerminal || stagedSawCompleted || stagedSawFailed {
+			commitDirectEventOutcome(stagedHasTextDelta, stagedExpectsTerminal, stagedSawCompleted, stagedSawFailed)
+			stagedHasTextDelta = false
+			stagedExpectsTerminal = false
+			stagedSawCompleted = false
+			stagedSawFailed = false
+		}
 		if _, err := writePendingString("data: " + payload + "\n\n"); err != nil {
 			onClientDisconnect()
 			return
@@ -750,11 +765,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			onClientDisconnect()
 			return
 		}
-		commitDirectEventOutcome(stagedHasTextDelta, true, stagedSawCompleted, true)
-		stagedHasTextDelta = false
-		stagedExpectsTerminal = false
-		stagedSawCompleted = false
-		stagedSawFailed = false
+		commitDirectEventOutcome(false, true, false, true)
 		if !clientOutputStarted {
 			TriggerRequestBodyRelease(ctx, c, account)
 		}

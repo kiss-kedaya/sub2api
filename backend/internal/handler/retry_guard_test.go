@@ -440,4 +440,60 @@ func TestRetryGuardLargeBodyAttemptCap(t *testing.T) {
 		require.Equal(t, 20, smallAttempts)
 		require.Equal(t, FailoverExhausted, smallLast)
 	})
+
+	t.Run("ResetForFallbackGroup preserves request budget across fallback groups", func(t *testing.T) {
+		fastRetryGuard(t, func(c *config.GatewayRetryGuardConfig) {
+			c.MaxAttempts = 20
+			c.LargeBodyMaxAttempts = 4
+		})
+
+		fs := NewFillFailoverStateForBodySize(10, false, retryGuardLargeBodyThresholdBytes)
+		// Spend 3 attempts in primary group.
+		for id := int64(1); id <= 3; id++ {
+			act := fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, id, service.PlatformAnthropic, 0, newTestFailoverErr(502, false, false))
+			require.Equal(t, FailoverContinue, act)
+		}
+		require.Len(t, fs.FailedAccountIDs, 3)
+		require.Equal(t, 3, fs.SwitchCount)
+
+		// Move to fallback group: per-group selection resets, total request budget stays at 3/4.
+		fs.ResetForFallbackGroup()
+		require.Empty(t, fs.FailedAccountIDs)
+		require.Zero(t, fs.SwitchCount)
+		require.Equal(t, 3, fs.budget.attempts)
+
+		// The 4th failure in the fallback group must exhaust the shared 4-attempt budget.
+		act := fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 101, service.PlatformAnthropic, 0, newTestFailoverErr(502, false, false))
+		require.Equal(t, FailoverExhausted, act)
+		require.True(t, fs.LastFailoverErr.BudgetExhausted)
+		require.Equal(t, 4, fs.budget.attempts)
+	})
+
+	t.Run("failoverBudget updateForBodySize caps large replayed WS turns without resetting attempts", func(t *testing.T) {
+		fastRetryGuard(t, func(c *config.GatewayRetryGuardConfig) {
+			c.MaxAttempts = 20
+			c.LargeBodyMaxAttempts = 4
+		})
+
+		// First turn is tiny (512 bytes) -> small-body cap (20).
+		budget := newFailoverBudgetForBodySize(512)
+		require.Equal(t, 20, budget.settings.maxAttempts)
+		require.Empty(t, budget.spend(time.Now()))
+		require.Equal(t, 1, budget.attempts)
+
+		// Later replayed turn grows to 2 MiB -> cap tightens to 4 while keeping attempts=1.
+		budget.updateForBodySize(2 * retryGuardLargeBodyThresholdBytes)
+		require.Equal(t, 4, budget.settings.maxAttempts)
+		require.Equal(t, 1, budget.attempts)
+		require.Empty(t, budget.spend(time.Now()))
+		require.Empty(t, budget.spend(time.Now()))
+		require.Equal(t, failoverBudgetReasonAttempts, budget.spend(time.Now()))
+		require.Equal(t, 4, budget.attempts)
+
+		// Large initial turn with zero retries transitioning to a small turn restores small-body cap.
+		fresh := newFailoverBudgetForBodySize(2 * retryGuardLargeBodyThresholdBytes)
+		require.Equal(t, 4, fresh.settings.maxAttempts)
+		fresh.updateForBodySize(512)
+		require.Equal(t, 20, fresh.settings.maxAttempts)
+	})
 }

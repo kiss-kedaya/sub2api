@@ -829,8 +829,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 	}()
 
+	fs := NewFillFailoverStateForBodySize(h.maxAccountSwitches, hasBoundSession, requestBodyLen)
 	for {
-		fs := NewFillFailoverStateForBodySize(h.maxAccountSwitches, hasBoundSession, requestBodyLen)
 		retryWithFallback := false
 
 		for {
@@ -1274,6 +1274,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 							h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionKey)
 						}
 						sessionSlotAccounts = make(map[int64]*service.Account)
+						fs.ResetForFallbackGroup()
 						break
 					}
 					_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)

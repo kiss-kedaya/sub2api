@@ -4153,6 +4153,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return
 				}
 				wsAttemptMessage = nextAttemptMessage
+				budget.updateForBodySize(len(wsAttemptMessage))
 				if retryCurrentTurn {
 					previousResponseID = ""
 					if nextInitialTurn.Load() < 2 {

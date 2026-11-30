@@ -147,6 +147,20 @@ func newFailoverBudgetForBodySize(bodyLen int) failoverBudget {
 	return failoverBudget{settings: s}
 }
 
+// updateForBodySize recomputes the size-dependent attempt ceiling when the
+// active replay payload changes (for example, a later WebSocket turn), while
+// preserving consumed attempts and elapsed time.
+func (b *failoverBudget) updateForBodySize(bodyLen int) {
+	b.ensureInitialized()
+	base := currentRetryGuard()
+	limit := base.maxAttempts
+	if bodyLen >= retryGuardLargeBodyThresholdBytes && base.largeBodyMaxAttempts > 0 && base.largeBodyMaxAttempts < limit {
+		limit = base.largeBodyMaxAttempts
+	}
+	b.settings.maxAttempts = limit
+	b.settings.largeBodyMaxAttempts = base.largeBodyMaxAttempts
+}
+
 func (b *failoverBudget) now() time.Time {
 	if b.clock != nil {
 		return b.clock()

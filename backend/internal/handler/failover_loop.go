@@ -92,6 +92,19 @@ func NewFillFailoverStateForBodySize(maxSwitches int, hasBoundSession bool, body
 	return state
 }
 
+// ResetForFallbackGroup resets per-group account selection and switch counters
+// when moving to a configured fallback group while preserving the request-scoped
+// failover budget (total attempts and elapsed deadline).
+func (s *FailoverState) ResetForFallbackGroup() {
+	s.SwitchCount = 0
+	s.FailedAccountIDs = make(map[int64]struct{})
+	s.SameAccountRetryCount = make(map[int64]int)
+	s.LastFailoverErr = nil
+	s.ForceCacheBilling = false
+	s.profitVetoedAccountIDs = make(map[int64]struct{})
+	s.profitVetoCount = 0
+}
+
 // profitVetoExhaustedMessage 是利润否决次数耗尽时返回给客户端的文案。
 // 语义上等同于「无可用账号」：候选账号都不满足分组的利润约束。
 const profitVetoExhaustedMessage = "No available accounts: all candidates rejected by group profit control"
