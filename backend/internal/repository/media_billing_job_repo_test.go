@@ -409,6 +409,38 @@ func TestListMediaBillingJobs_CapsBatchAndLeasesForSixtySeconds(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestListActiveAndRecoveryMediaBillingJobs_SplitPredicates(t *testing.T) {
+	repo, mock := newMediaBillingSQLMock(t)
+	activeJob := service.MediaBillingJob{
+		ID: "active-job", Kind: service.MediaBillingKindGrokVideo,
+		UserID: 42, APIKeyID: 7, AccountID: 9, GroupID: 11,
+		Status: service.MediaBillingSubmitted, ReservedAmount: 1,
+	}
+	mock.ExpectQuery(`(?s)WITH picked AS.*WHERE status IN \('submitted', 'ready', 'billed'\).*AND available_at <= NOW\(\).*FOR UPDATE SKIP LOCKED.*LIMIT \$1`).
+		WithArgs(1, int64(60000)).
+		WillReturnRows(mediaBillingTestRow(activeJob))
+
+	activeJobs, err := repo.ListActiveMediaBillingJobs(context.Background(), 1)
+	require.NoError(t, err)
+	require.Len(t, activeJobs, 1)
+	require.Equal(t, activeJob.ID, activeJobs[0].ID)
+
+	recoveryJob := service.MediaBillingJob{
+		ID: "recovery-job", Kind: service.MediaBillingKindGrokVideo,
+		UserID: 42, APIKeyID: 7, AccountID: 9, GroupID: 11,
+		Status: service.MediaBillingCreating, ReservedAmount: 1,
+	}
+	mock.ExpectQuery(`(?s)WITH picked AS.*WHERE status IN \('creating', 'reconciliation'\).*AND available_at <= NOW\(\).*FOR UPDATE SKIP LOCKED.*LIMIT \$1`).
+		WithArgs(1, int64(60000)).
+		WillReturnRows(mediaBillingTestRow(recoveryJob))
+
+	recoveryJobs, err := repo.ListRecoveryMediaBillingJobs(context.Background(), 1)
+	require.NoError(t, err)
+	require.Len(t, recoveryJobs, 1)
+	require.Equal(t, recoveryJob.ID, recoveryJobs[0].ID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestReconcileMediaBillingJob_OnlyPausesUnsettledVideoWithoutTouchingWallet(t *testing.T) {
 	repo, mock := newMediaBillingSQLMock(t)
 	mock.ExpectExec(`(?s)UPDATE media_billing_jobs\s+SET status = \$2, updated_at = NOW\(\)\s+WHERE id = \$1 AND kind = \$3 AND status = \$4 AND intent IS NULL`).

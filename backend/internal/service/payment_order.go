@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
 
 // --- Order Creation ---
@@ -1113,6 +1114,9 @@ func (s *PaymentService) GetOrderByID(ctx context.Context, orderID int64) (*dben
 }
 
 func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
+	if s == nil || s.entClient == nil {
+		return nil, 0, errors.New("payment service is not initialized")
+	}
 	q := s.entClient.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID))
 	if p.Status != "" {
 		q = q.Where(paymentorder.StatusEQ(p.Status))
@@ -1123,20 +1127,51 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 	if p.PaymentType != "" {
 		q = q.Where(paymentorder.PaymentTypeEQ(p.PaymentType))
 	}
-	total, err := q.Clone().Count(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("count user orders: %w", err)
-	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
-	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("query user orders: %w", err)
+	listQ := q.Clone().Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps)
+	if !canParallelizePaymentClient(ctx, s.entClient) {
+		total, err := q.Clone().Count(ctx)
+		if err != nil {
+			return nil, 0, fmt.Errorf("count user orders: %w", err)
+		}
+		orders, err := listQ.All(ctx)
+		if err != nil {
+			return nil, 0, fmt.Errorf("query user orders: %w", err)
+		}
+		return orders, total, nil
+	}
+	var (
+		total  int
+		orders []*dbent.PaymentOrder
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		total, err = q.Clone().Count(gctx)
+		if err != nil {
+			return fmt.Errorf("count user orders: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() error {
+		var err error
+		orders, err = listQ.All(gctx)
+		if err != nil {
+			return fmt.Errorf("query user orders: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, 0, err
 	}
 	return orders, total, nil
 }
 
 // AdminListOrders returns a paginated list of orders. If userID > 0, filters by user.
 func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
+	if s == nil || s.entClient == nil {
+		return nil, 0, errors.New("payment service is not initialized")
+	}
 	q := s.entClient.PaymentOrder.Query()
 	if userID > 0 {
 		q = q.Where(paymentorder.UserIDEQ(userID))
@@ -1163,14 +1198,42 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 	if p.EndTime != nil {
 		q = q.Where(paymentorder.CreatedAtLT(*p.EndTime))
 	}
-	total, err := q.Clone().Count(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("count admin orders: %w", err)
-	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
-	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("query admin orders: %w", err)
+	listQ := q.Clone().Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps)
+	if !canParallelizePaymentClient(ctx, s.entClient) {
+		total, err := q.Clone().Count(ctx)
+		if err != nil {
+			return nil, 0, fmt.Errorf("count admin orders: %w", err)
+		}
+		orders, err := listQ.All(ctx)
+		if err != nil {
+			return nil, 0, fmt.Errorf("query admin orders: %w", err)
+		}
+		return orders, total, nil
+	}
+	var (
+		total  int
+		orders []*dbent.PaymentOrder
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		total, err = q.Clone().Count(gctx)
+		if err != nil {
+			return fmt.Errorf("count admin orders: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() error {
+		var err error
+		orders, err = listQ.All(gctx)
+		if err != nil {
+			return fmt.Errorf("query admin orders: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, 0, err
 	}
 	return orders, total, nil
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -113,12 +114,31 @@ func (h *PaymentHandler) GetOrderDetail(c *gin.Context) {
 	if !ok {
 		return
 	}
-	order, err := h.paymentService.GetOrderByID(c.Request.Context(), orderID)
-	if err != nil {
-		response.ErrorFrom(c, err)
+	if h.paymentService == nil {
+		response.InternalError(c, "payment service unavailable")
 		return
 	}
-	auditLogs, _ := h.paymentService.GetOrderAuditLogs(c.Request.Context(), orderID)
+	reqCtx := c.Request.Context()
+	var (
+		order     *dbent.PaymentOrder
+		orderErr  error
+		auditLogs []*dbent.PaymentAuditLog
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		order, orderErr = h.paymentService.GetOrderByID(reqCtx, orderID)
+	}()
+	go func() {
+		defer wg.Done()
+		auditLogs, _ = h.paymentService.GetOrderAuditLogs(reqCtx, orderID)
+	}()
+	wg.Wait()
+	if orderErr != nil {
+		response.ErrorFrom(c, orderErr)
+		return
+	}
 	response.Success(c, gin.H{"order": sanitizeAdminPaymentOrderForResponse(order), "auditLogs": auditLogs})
 }
 

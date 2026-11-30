@@ -761,7 +761,28 @@ func (r *usageBillingRepository) CompleteMediaBillingJob(ctx context.Context, id
 	return r.mediaBillingMissingOrConflict(ctx, id)
 }
 
+const (
+	mediaBillingAllDueStatusSQL      = `'creating', 'submitted', 'reconciliation', 'ready', 'billed'`
+	mediaBillingActiveDueStatusSQL   = `'submitted', 'ready', 'billed'`
+	mediaBillingRecoveryDueStatusSQL = `'creating', 'reconciliation'`
+)
+
 func (r *usageBillingRepository) ListMediaBillingJobs(ctx context.Context, limit int) ([]*service.MediaBillingJob, error) {
+	return r.listMediaBillingJobsByStatusSQL(ctx, limit, mediaBillingAllDueStatusSQL)
+}
+
+// ListActiveMediaBillingJobs leases hot-path jobs whose status predicate matches
+// the partial index media_billing_jobs_available_at_idx exactly.
+func (r *usageBillingRepository) ListActiveMediaBillingJobs(ctx context.Context, limit int) ([]*service.MediaBillingJob, error) {
+	return r.listMediaBillingJobsByStatusSQL(ctx, limit, mediaBillingActiveDueStatusSQL)
+}
+
+// ListRecoveryMediaBillingJobs leases infrequent crash/reconciliation recovery jobs.
+func (r *usageBillingRepository) ListRecoveryMediaBillingJobs(ctx context.Context, limit int) ([]*service.MediaBillingJob, error) {
+	return r.listMediaBillingJobsByStatusSQL(ctx, limit, mediaBillingRecoveryDueStatusSQL)
+}
+
+func (r *usageBillingRepository) listMediaBillingJobsByStatusSQL(ctx context.Context, limit int, statusSQL string) ([]*service.MediaBillingJob, error) {
 	if err := r.validateMediaBillingRepository(); err != nil {
 		return nil, err
 	}
@@ -775,7 +796,7 @@ func (r *usageBillingRepository) ListMediaBillingJobs(ctx context.Context, limit
 		WITH picked AS (
 			SELECT id
 			FROM media_billing_jobs
-			WHERE status IN ('creating', 'submitted', 'reconciliation', 'ready', 'billed')
+			WHERE status IN (`+statusSQL+`)
 				AND available_at <= NOW()
 			ORDER BY available_at, created_at
 			FOR UPDATE SKIP LOCKED

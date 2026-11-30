@@ -468,19 +468,25 @@ func (s *stubAdminService) ListAccounts(ctx context.Context, page, pageSize int,
 }
 
 func (s *stubAdminService) ListAccountsForSchedulerScoreFilter(_ context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, error) {
+	s.mu.Lock()
 	s.schedulerScoreFilterCalls++
-	if s.accountSchedulerScoreFilterAccounts != nil {
-		return s.accountSchedulerScoreFilterAccounts, nil
+	filterAccounts := s.accountSchedulerScoreFilterAccounts
+	accounts := s.accounts
+	s.mu.Unlock()
+	if filterAccounts != nil {
+		return filterAccounts, nil
 	}
-	return s.accounts, nil
+	return accounts, nil
 }
 
 func (s *stubAdminService) ListOpenAISchedulableAccountsForSchedulerScore(_ context.Context, groupID *int64) ([]service.Account, error) {
+	s.mu.Lock()
 	s.openAISchedulerScorePoolCalls++
 	accounts := s.openAISchedulerScorePoolAccounts
 	if accounts == nil {
 		accounts = s.accounts
 	}
+	s.mu.Unlock()
 	out := make([]service.Account, 0, len(accounts))
 	for _, account := range accounts {
 		if account.Platform != service.PlatformOpenAI || !account.IsSchedulable() {
