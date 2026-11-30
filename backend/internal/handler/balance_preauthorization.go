@@ -14,6 +14,10 @@ type balancePreauthorizer interface {
 	Preauthorize(context.Context, service.BalancePreauthorizationRequest) (*service.BalancePreauthorizationGuard, error)
 }
 
+type balanceFixedAmountTeamPreauthorizer interface {
+	PreauthorizeFixedAmountForTeam(ctx context.Context, requestID string, apiKeyID, userID int64, teamID *int64, authorizationFingerprint string, holdAmount float64) (*service.BalancePreauthorizationGuard, error)
+}
+
 type balanceFixedAmountPreauthorizer interface {
 	PreauthorizeFixedAmount(ctx context.Context, requestID string, apiKeyID, userID int64, authorizationFingerprint string, holdAmount float64) (*service.BalancePreauthorizationGuard, error)
 }
@@ -82,6 +86,7 @@ func preauthorizeTextGatewayRequestWithID(
 		RequestID:                 reqID,
 		APIKeyID:                  apiKey.ID,
 		UserID:                    userID,
+		TeamID:                    apiKey.TeamID,
 		AuthorizationFingerprint:  payloadHash,
 		BillingType:               billingType,
 		BillableInputBytes:        len(body),
@@ -133,6 +138,9 @@ func preauthorizeFixedAmountGatewayRequest(
 	if payloadHash == "" {
 		payloadHash = service.HashUsageRequestPayload([]byte(reqID))
 	}
+	if teamFixed, ok := preauthorizer.(balanceFixedAmountTeamPreauthorizer); ok && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		return teamFixed.PreauthorizeFixedAmountForTeam(ctx, reqID, apiKey.ID, userID, apiKey.TeamID, payloadHash, holdAmount)
+	}
 	return fixed.PreauthorizeFixedAmount(ctx, reqID, apiKey.ID, userID, payloadHash, holdAmount)
 }
 
@@ -182,6 +190,7 @@ func preauthorizePerRequestGatewayRequest(
 		RequestID:                service.ResolveBalancePreauthorizationRequestID(ctx),
 		APIKeyID:                 apiKey.ID,
 		UserID:                   userID,
+		TeamID:                   apiKey.TeamID,
 		AuthorizationFingerprint: payloadHash,
 		BillingType:              billingType,
 		EstimateKind:             service.PreauthorizationEstimatePerRequest,

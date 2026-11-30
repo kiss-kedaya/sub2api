@@ -1144,7 +1144,7 @@ func TestBatchImageHardening_FailClosedSumNoDoubleCountAndSettlementOrdering(t *
 		// Verify detached context on canceled caller ctx (P2-2).
 		canceledCtx, cancel := context.WithCancel(context.Background())
 		cancel()
-		invalidateBatchImageUserBalanceAndAuthCache(canceledCtx, billingCache, rec, 11)
+		invalidateBatchImageBalanceAndAuthCache(canceledCtx, billingCache, rec, 11, nil)
 		require.NoError(t, rec.lastAuthCtxErr, "auth cache invalidation must use context.WithoutCancel")
 		require.True(t, rec.authCtxHasExpire, "auth cache invalidation must have its own timeout")
 	})

@@ -23,9 +23,9 @@ func TestListRecoverableBalancePreauthorizationsReturnsFinalizationData(t *testi
 	mock.ExpectQuery(`(?s)SELECT request_id,.*FROM billing_balance_settlements.*expires_at <= \$1.*updated_at <= \$2.*ORDER BY CASE.*FOR UPDATE SKIP LOCKED`).
 		WithArgs(authorizationCutoff, finalizationCutoff, 500, int16(0), int16(1), int16(2)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"request_id", "api_key_id", "user_id", "request_fingerprint", "authorization_fingerprint",
+			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
 			"hold_usd", "amount_usd", "status", "expires_at", "updated_at",
-		}).AddRow("request", 7, 42, "actual", "authorization", "0.50", "0.25", 2, expiresAt, updatedAt))
+		}).AddRow("request", 7, 42, nil, "actual", "authorization", "0.50", "0.25", 2, expiresAt, updatedAt))
 
 	repo := &usageBillingRepository{db: db}
 	records, err := repo.ListRecoverableBalancePreauthorizations(
@@ -49,7 +49,7 @@ func TestListRecoverableBalancePreauthorizationsClampsBatch(t *testing.T) {
 	mock.ExpectQuery(`(?s)FROM billing_balance_settlements.*LIMIT \$3`).
 		WithArgs(cutoff, cutoff, 5000, int16(0), int16(1), int16(2)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"request_id", "api_key_id", "user_id", "request_fingerprint", "authorization_fingerprint",
+			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
 			"hold_usd", "amount_usd", "status", "expires_at", "updated_at",
 		}))
 

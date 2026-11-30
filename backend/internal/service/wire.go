@@ -171,6 +171,7 @@ func ProvideOpenAIGatewayService(
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	balancePreauthorization *BalancePreauthorizationService,
 	subsiteService *SubsiteService,
+	teamRepo TeamRepository,
 ) *OpenAIGatewayService {
 	svc := NewOpenAIGatewayService(
 		accountRepo,
@@ -198,6 +199,9 @@ func ProvideOpenAIGatewayService(
 	)
 	svc.SetBalancePreauthorizationService(balancePreauthorization)
 	svc.SetSubsiteService(subsiteService)
+	if rec, ok := any(teamRepo).(TeamUsageDailyRecorder); ok {
+		svc.SetTeamUsageDailyRecorder(rec)
+	}
 	return svc
 }
 
@@ -233,6 +237,7 @@ func ProvideGatewayService(
 	balanceNotifyService *BalanceNotifyService,
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	subsiteService *SubsiteService,
+	teamRepo TeamRepository,
 ) *GatewayService {
 	svc := NewGatewayService(
 		accountRepo,
@@ -265,6 +270,9 @@ func ProvideGatewayService(
 		userPlatformQuotaRepo,
 	)
 	svc.SetSubsiteService(subsiteService)
+	if rec, ok := any(teamRepo).(TeamUsageDailyRecorder); ok {
+		svc.SetTeamUsageDailyRecorder(rec)
+	}
 	return svc
 }
 
@@ -1028,9 +1036,11 @@ func ProvideBillingCacheService(
 	cfg *config.Config,
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	settingService *SettingService,
+	teamRepo TeamRepository,
 ) *BillingCacheService {
 	svc := NewBillingCacheService(cache, userRepo, subRepo, apiKeyRepo, rpmCache, rateRepo, cfg, userPlatformQuotaRepo)
 	svc.SetSettingServiceForBilling(settingService)
+	svc.SetTeamRepository(teamRepo)
 	return svc
 }
 
@@ -1046,13 +1056,30 @@ func ProvideAPIKeyService(
 	billingCacheService *BillingCacheService,
 	concurrencyService *ConcurrencyService,
 	deferredService *DeferredService,
+	teamRepo TeamRepository,
+	settingService *SettingService,
 ) *APIKeyService {
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
 	svc.SetRateLimitCacheInvalidator(billingCacheService)
 	svc.SetConcurrencyService(concurrencyService)
+	svc.SetTeamDependencies(teamRepo, settingService)
 	if deferredService != nil {
 		svc.SetLastUsedScheduler(deferredService.ScheduleAPIKeyLastUsed)
 	}
+	return svc
+}
+
+// ProvideTeamService wires TeamService with M2-A platform hooks for transactional
+// team key deactivation and auth/balance cache invalidation.
+func ProvideTeamService(
+	teamRepo TeamRepository,
+	billingCache *BillingCacheService,
+	authCache APIKeyAuthCacheInvalidator,
+	settingService *SettingService,
+	apiKeyService *APIKeyService,
+) *TeamService {
+	svc := NewTeamService(teamRepo, billingCache, authCache, settingService)
+	svc.SetPlatformHooks(NewTeamPlatformHooks(apiKeyService, billingCache))
 	return svc
 }
 
@@ -1220,6 +1247,7 @@ var ProviderSet = wire.NewSet(
 	ProvideSubsiteConsoleService,
 	ProvideSubsiteCommissionThawWorker,
 	NewSubsiteOAuthBrokerService,
+	ProvideTeamService,
 	NewSubscriptionService,
 	wire.Bind(new(DefaultSubscriptionAssigner), new(*SubscriptionService)),
 	ProvideConcurrencyService,

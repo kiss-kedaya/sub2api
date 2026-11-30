@@ -48,6 +48,7 @@ func buildBatchImageHoldCommand(job *BatchImageJob, requestID string, actualAmou
 		RequestID:          requestID,
 		APIKeyID:           *job.APIKeyID,
 		UserID:             job.UserID,
+		TeamID:             cloneInt64Pointer(job.TeamID),
 		BatchID:            job.BatchID,
 		HoldAmount:         holdAmount,
 		ActualAmount:       actualAmount,
@@ -129,11 +130,8 @@ func resolveBatchImageAPIKeyQuotaUpdater(explicit BatchImageAPIKeyQuotaUpdater, 
 	return nil
 }
 
-// invalidateBatchImageUserBalanceAndAuthCache evicts both the 5-minute Redis
-// billing:balance:{uid} cache and the API key auth cache after any PG
-// users.balance / frozen_balance mutation in batch image lifecycle paths.
-func invalidateBatchImageUserBalanceAndAuthCache(ctx context.Context, billingCache *BillingCacheService, authCache APIKeyAuthCacheInvalidator, userID int64) {
-	if userID <= 0 {
+func invalidateBatchImageBalanceAndAuthCache(ctx context.Context, billingCache *BillingCacheService, authCache APIKeyAuthCacheInvalidator, userID int64, teamID *int64) {
+	if userID <= 0 && (teamID == nil || *teamID <= 0) {
 		return
 	}
 	baseCtx := context.Background()
@@ -142,12 +140,30 @@ func invalidateBatchImageUserBalanceAndAuthCache(ctx context.Context, billingCac
 	}
 	if bc := resolveBatchImageBillingCache(billingCache, authCache); bc != nil {
 		invCtx, cancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
-		_ = bc.InvalidateUserBalance(invCtx, userID)
+		if teamID != nil && *teamID > 0 {
+			_ = bc.InvalidateTeamBalance(invCtx, *teamID)
+		} else if userID > 0 {
+			_ = bc.InvalidateUserBalance(invCtx, userID)
+		}
 		cancel()
 	}
 	if authCache != nil {
 		invCtx, cancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
-		authCache.InvalidateAuthCacheByUserID(invCtx, userID)
+		if teamID != nil && *teamID > 0 {
+			if teamInv, ok := authCache.(interface {
+				InvalidateAuthCacheByTeamAndUserID(context.Context, int64, int64)
+			}); ok && userID > 0 {
+				teamInv.InvalidateAuthCacheByTeamAndUserID(invCtx, *teamID, userID)
+			} else if teamInv, ok := authCache.(interface {
+				InvalidateAuthCacheByTeamID(context.Context, int64)
+			}); ok {
+				teamInv.InvalidateAuthCacheByTeamID(invCtx, *teamID)
+			} else if userID > 0 {
+				authCache.InvalidateAuthCacheByUserID(invCtx, userID)
+			}
+		} else if userID > 0 {
+			authCache.InvalidateAuthCacheByUserID(invCtx, userID)
+		}
 		cancel()
 	}
 }

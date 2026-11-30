@@ -37,6 +37,13 @@ const BATCH2_SCOPE: Array<{ path: string; components: string[] }> = [
   { path: 'src/views/user/BatchImageGuideView.vue', components: ['<UButton', '<UInput', '<UTextarea', '<UCheckbox', '<UBadge'] },
 ]
 
+const TEAMS_SCOPE: Array<{ path: string; components: string[] }> = [
+  { path: 'src/views/user/TeamsView.vue', components: ['<UButton', '<UInput', '<UBadge'] },
+  { path: 'src/views/user/TeamWorkspaceView.vue', components: ['<UButton', '<UInput', '<UBadge'] },
+  { path: 'src/views/user/TeamInviteAcceptView.vue', components: ['<UButton', '<UBadge'] },
+  { path: 'src/views/admin/TeamsView.vue', components: ['<UButton', '<UInput', '<UBadge'] },
+]
+
 /** 手写 UI 的源码特征：「出现即失败」。 */
 const HANDWRITTEN_UI: Array<{ label: string; pattern: RegExp }> = [
   { label: '手写 <button>', pattern: /<button[\s>]/ },
@@ -98,5 +105,18 @@ describe('Nuxt UI 迁移 batch2 范围守卫', () => {
 
   it('batch2 清单覆盖 6 个用户侧核心页面', () => {
     expect(BATCH2_SCOPE.length).toBeGreaterThanOrEqual(6)
+  })
+})
+
+describe('Nuxt UI 迁移 teams 范围守卫', () => {
+  it.each(TEAMS_SCOPE)('$path 已全部换成 Nuxt UI 组件，无手写控件残留', ({ path, components }) => {
+    const source = readFrontendFile(path)
+
+    for (const { label, pattern } of HANDWRITTEN_UI) {
+      expect(source, `${path} 仍残留${label}`).not.toMatch(pattern)
+    }
+    for (const component of components) {
+      expect(source, `${path} 缺少预期的 ${component}>`).toContain(component)
+    }
   })
 })

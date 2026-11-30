@@ -28,6 +28,13 @@ func (r *apiKeyCreateReceiptRepo) Create(_ context.Context, key *service.APIKey)
 	return nil
 }
 
+func (r *apiKeyCreateReceiptRepo) GetByID(_ context.Context, id int64) (*service.APIKey, error) {
+	if r.created != nil && r.created.ID == id {
+		return r.created, nil
+	}
+	return nil, service.ErrAPIKeyNotFound
+}
+
 type apiKeyCreateReceiptJournal struct {
 	*userMemoryIdempotencyRepoStub
 	readErr error

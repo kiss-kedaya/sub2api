@@ -37,6 +37,9 @@ func (s *APIKeyService) BlockDatacenterIPs(ctx context.Context, id, userID int64
 	if apiKey.UserID != userID {
 		return nil, 0, ErrInsufficientPerms
 	}
+	if apiKey.TeamID != nil {
+		return nil, 0, ErrAPIKeyNotFound
+	}
 	return s.AppendDatacenterIPsToBlacklist(ctx, apiKey)
 }
 

@@ -193,11 +193,12 @@ func TestAPIKeyService_GetByKey_UsesL2Cache(t *testing.T) {
 	groupID := int64(9)
 	cacheEntry := &APIKeyAuthCacheEntry{
 		Snapshot: &APIKeyAuthSnapshot{
-			Version:  apiKeyAuthSnapshotVersion,
-			APIKeyID: 1,
-			UserID:   2,
-			GroupID:  &groupID,
-			Status:   StatusActive,
+			Version:            apiKeyAuthSnapshotVersion,
+			APIKeyID:           1,
+			UserID:             2,
+			GroupID:            &groupID,
+			Status:             StatusActive,
+			TeamIdentityLoaded: true,
 			User: APIKeyAuthUserSnapshot{
 				ID:          2,
 				Status:      StatusActive,

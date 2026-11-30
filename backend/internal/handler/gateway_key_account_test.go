@@ -656,3 +656,17 @@ func TestKeyAccountRefusesExpiredAndQuotaExhaustedKeys(t *testing.T) {
 		require.Empty(t, f.users.asked)
 	})
 }
+
+func TestKeyAccountTeamNilUsageServiceCrossTimezoneMarksTodayPartial(t *testing.T) {
+	f := newKeyAccountFixture(t)
+	f.handler.usageService = nil
+	teamID := int64(77)
+	f.apiKey.TeamID = &teamID
+	f.apiKey.Team = &service.APIKeyTeamContext{ID: teamID, Status: service.TeamStatusActive}
+	f.apiKey.TeamMember = &service.APIKeyTeamMemberContext{ID: 1, Role: service.TeamRoleMember, Status: service.TeamMemberStatusActive}
+
+	code, body, raw := f.account(t, "?timezone="+keyAccountOtherZone(t))
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Contains(t, body["partial"], "today")
+	require.NotContains(t, body, "today")
+}

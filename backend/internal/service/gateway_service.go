@@ -885,6 +885,7 @@ type GatewayService struct {
 	balanceNotifyService  *BalanceNotifyService
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	subsiteService        *SubsiteService
+	teamUsageRecorder     TeamUsageDailyRecorder
 
 	// windowCostPrefetchSF coalesces identical usage-log window lookups across
 	// concurrent gateway requests. windowCostQuerySlots adds a process-wide

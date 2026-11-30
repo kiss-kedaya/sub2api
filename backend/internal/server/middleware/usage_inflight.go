@@ -72,6 +72,13 @@ func trackUsageInflight(c *gin.Context) func() {
 	if accountID, ok := reqCtx.Value(ctxkey.AccountID).(int64); ok {
 		snap.AccountID = accountID
 	}
+	if teamID, ok := reqCtx.Value(ctxkey.TeamID).(int64); ok && teamID > 0 {
+		snap.TeamID = teamID
+	} else if value, exists := c.Get(string(ContextKeyTeamID)); exists {
+		if tid, ok := value.(int64); ok && tid > 0 {
+			snap.TeamID = tid
+		}
+	}
 	snap.ReservedAmount = service.InflightReservationFromContext(reqCtx).Amount()
 	fillUsageInflightDisplay(c, &snap)
 

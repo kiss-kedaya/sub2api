@@ -21,6 +21,19 @@
           </p>
         </div>
       </div>
+      <div
+        v-if="showTeamBillingNote"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-elevated/40 px-3.5 py-2 text-xs text-muted"
+        data-test="redeem-team-billing-hint"
+      >
+        <span class="inline-flex items-center gap-2">
+          <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+          {{ t('teams.adapters.fundTeamHint') }}
+        </span>
+        <UButton :to="teamBillingTarget" size="xs" color="primary" variant="link" trailing-icon="i-lucide-arrow-right">
+          {{ t('teams.adapters.goToTeamBilling') }}
+        </UButton>
+      </div>
 
       <!-- 负余额不是系统乱扣：临时入账被链上回滚 + 已消费才会为负，必须说清楚。
            不引入欠款迁移，余额口径保持为负。 -->
@@ -319,9 +332,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
+import { useTeamsStore } from '@/stores/teams'
 import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
 import type { RedeemCode } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -340,6 +355,19 @@ const { t, te } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 const subscriptionStore = useSubscriptionStore()
+const teamsStore = getActivePinia() ? useTeamsStore() : null
+const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
+const isBillingEligibleTeam = (team: { my_role?: string } | null | undefined): boolean =>
+  team?.my_role === 'owner' || team?.my_role === 'admin'
+const billingEligibleTeam = computed(() => {
+  const active = teamsStore?.activeTeam
+  if (isBillingEligibleTeam(active)) return active!
+  return teamsStore?.myTeams.find((team) => isBillingEligibleTeam(team)) ?? null
+})
+const showTeamBillingNote = computed(() => teamsEnabled.value && billingEligibleTeam.value !== null)
+const teamBillingTarget = computed(() =>
+  billingEligibleTeam.value ? `/teams/${billingEligibleTeam.value.id}?tab=billing` : '/teams'
+)
 const { required: keyRotationRequired, status: keyRotationStatus } = useKeyRotationGate()
 const riskAckActive = computed(
   () => !keyRotationRequired.value && Boolean(keyRotationStatus.value?.risk_ack_expires_at)
@@ -552,6 +580,9 @@ const handleRedeem = async () => {
 
 onMounted(async () => {
   fetchHistory()
+  if (teamsEnabled.value && teamsStore) {
+    void teamsStore.fetchMyTeams().catch(() => {})
+  }
   try {
     const settings = await authAPI.getPublicSettings()
     contactInfo.value = settings.contact_info || ''

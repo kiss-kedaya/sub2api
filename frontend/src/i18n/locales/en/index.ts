@@ -17,6 +17,7 @@ import requestTiming from './requestTiming'
 import traffic from './traffic'
 import subsiteAdmin from './subsiteAdmin'
 import subsiteApply from './subsiteApply'
+import teams from './teams'
 import ipAudit from '@/features/ip-audit/locale.en'
 import {en as moderationCategories} from '@/features/ip-risk/moderationCategories.locale'
 
@@ -45,5 +46,5 @@ export default {
   ...misc,
   ...deposit,
   ...docs,
-  connections,requestTiming,traffic,subsiteAdmin,subsiteApply,ipAudit,moderationCategories,
+  connections,requestTiming,traffic,subsiteAdmin,subsiteApply,teams,ipAudit,moderationCategories,
 }

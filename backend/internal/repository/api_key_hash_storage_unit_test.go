@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -200,6 +201,112 @@ func TestAPIKeyRepository_GetKeyHashAndOwnerID(t *testing.T) {
 type keyMaterial struct {
 	Key     sql.NullString
 	KeyHash sql.NullString
+}
+
+// Arch-M1: 团队 API Key 必须使用域分离哈希（与个人 sha256(key) 区分），
+// 确保滚动发布期间仅识别 sha256(key) 的旧版网关无法把团队 Key 误认成个人 Key，
+// 同时新版网关的鉴权、防重和轮换全部正常。
+func TestAPIKeyRepository_TeamKeyDomainSeparatedHashIsolatesBaseRevision(t *testing.T) {
+	repo, client := newAPIKeyRepoSQLite(t)
+	ctx := context.Background()
+	user := mustCreateAPIKeyRepoUser(t, ctx, client, "team-hash-auth@test.com")
+
+	// 补齐原生 DDL 表（teams / team_members）使 GetByKeyForAuth 完整挂载团队上下文。
+	require.NoError(t, mustExec(ctx, repo.sql, `CREATE TABLE IF NOT EXISTS teams (
+		id INTEGER PRIMARY KEY,
+		name TEXT NOT NULL DEFAULT '',
+		owner_user_id INTEGER NOT NULL,
+		subsite_id INTEGER NULL,
+		status TEXT NOT NULL DEFAULT 'active',
+		daily_limit_usd REAL NULL,
+		daily_usage_usd REAL NOT NULL DEFAULT 0,
+		daily_window_start TIMESTAMP NULL,
+		monthly_limit_usd REAL NULL,
+		monthly_usage_usd REAL NOT NULL DEFAULT 0,
+		monthly_window_start TIMESTAMP NULL,
+		deleted_at TIMESTAMP NULL
+	)`))
+	require.NoError(t, mustExec(ctx, repo.sql, `CREATE TABLE IF NOT EXISTS team_members (
+		id INTEGER PRIMARY KEY,
+		team_id INTEGER NOT NULL,
+		user_id INTEGER NOT NULL,
+		role TEXT NOT NULL DEFAULT 'member',
+		status TEXT NOT NULL DEFAULT 'active',
+		quota_limit REAL NULL,
+		quota_used REAL NULL,
+		deleted_at TIMESTAMP NULL
+	)`))
+	require.NoError(t, mustExec(ctx, repo.sql,
+		`INSERT INTO teams (id, name, owner_user_id, status) VALUES ($1, $2, $3, 'active')`,
+		int64(77), "Core Team", user.ID))
+	require.NoError(t, mustExec(ctx, repo.sql,
+		`INSERT INTO team_members (id, team_id, user_id, role, status) VALUES ($1, $2, $3, 'owner', 'active')`,
+		int64(701), int64(77), user.ID))
+
+	teamID := int64(77)
+	plaintext := "test-team-key-" + strings.Repeat("a1b2c3d4", 4)
+	personalHash := service.HashAPIKey(plaintext)
+	teamHash := service.HashTeamAPIKey(plaintext)
+	require.NotEqual(t, personalHash, teamHash)
+
+	key := &service.APIKey{
+		UserID: user.ID,
+		TeamID: &teamID,
+		Key:    plaintext,
+		Name:   "team-domain-sep",
+		Status: service.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, key))
+	require.Equal(t, teamHash, key.KeyHash)
+
+	// 1. 库表与侧表只存团队域分离哈希，明文列保持 NULL。
+	var storedKey sql.NullString
+	var storedHash, sideHash string
+	require.NoError(t, scanSingleRow(ctx, repo.sql, `SELECT key, key_hash FROM api_keys WHERE id = $1`, []any{key.ID}, &storedKey, &storedHash))
+	require.False(t, storedKey.Valid)
+	require.Equal(t, teamHash, storedHash)
+	require.NoError(t, scanSingleRow(ctx, repo.sql, `SELECT key_hash FROM api_key_hashes WHERE api_key_id = $1`, []any{key.ID}, &sideHash))
+	require.Equal(t, teamHash, sideHash)
+
+	// 2. 模拟旧版网关只按个人 sha256(key) 查库：必须完全查不到团队 Key。
+	var legacyID int64
+	err := scanSingleRow(ctx, repo.sql, `SELECT id FROM api_keys WHERE key_hash = $1 AND deleted_at IS NULL`, []any{personalHash}, &legacyID)
+	require.ErrorIs(t, err, sql.ErrNoRows, "base-revision personal-hash lookup must never match a team key")
+
+	// 3. ExistsByKey 识别团队 Key 防止跨个人/团队自定义 Key 碰撞。
+	exists, err := repo.ExistsByKey(ctx, plaintext)
+	require.NoError(t, err)
+	require.True(t, exists)
+
+	// 4. 新版 findByCredential 命中团队域分离哈希并校验 team_id 归属作用域。
+	identity := func(q *dbent.APIKeyQuery) *dbent.APIKeyQuery { return q }
+	got, err := repo.findByCredential(ctx, plaintext, identity)
+	require.NoError(t, err)
+	require.Equal(t, key.ID, got.ID)
+	require.NotNil(t, got.TeamID)
+	require.Equal(t, teamID, *got.TeamID)
+	require.Equal(t, teamHash, got.KeyHash)
+
+	// 5. 团队 Key 轮换后仍落新团队域分离哈希，旧 Key 立即失效。
+	loaded, err := repo.GetByID(ctx, key.ID)
+	require.NoError(t, err)
+	rotatedPlaintext := "test-team-rot-" + strings.Repeat("e5f60718", 4)
+	loaded.Key = rotatedPlaintext
+	loaded.KeyHash = ""
+	loaded.KeyPrefix = ""
+	require.NoError(t, repo.Update(ctx, loaded, service.APIKeyUpdateFields{Key: true}))
+
+	gotRotated, err := repo.findByCredential(ctx, rotatedPlaintext, identity)
+	require.NoError(t, err)
+	require.Equal(t, service.HashTeamAPIKey(rotatedPlaintext), gotRotated.KeyHash)
+	_, err = repo.findByCredential(ctx, plaintext, identity)
+	require.True(t, dbent.IsNotFound(err))
+
+	// 6. 即使团队行被篡改为个人哈希，findByCredential 也必须因作用域不匹配拒绝。
+	require.NoError(t, mustExec(ctx, repo.sql,
+		`UPDATE api_keys SET key_hash = $1 WHERE id = $2`, service.HashAPIKey(rotatedPlaintext), key.ID))
+	_, err = repo.findByCredential(ctx, rotatedPlaintext, identity)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
 }
 
 func mustExec(ctx context.Context, db interface {

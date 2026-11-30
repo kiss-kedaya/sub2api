@@ -128,6 +128,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	out := &APIKey{
 		ID:                           k.ID,
 		UserID:                       k.UserID,
+		TeamID:                       k.TeamID,
 		KeyPrefix:                    prefix,
 		KeyMasked:                    masked,
 		Name:                         k.Name,
@@ -888,6 +889,7 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		InboundEndpoint:           l.InboundEndpoint,
 		GroupID:                   l.GroupID,
 		SubscriptionID:            l.SubscriptionID,
+		TeamID:                    l.TeamID,
 		InputTokens:               l.InputTokens,
 		OutputTokens:              l.OutputTokens,
 		CacheCreationTokens:       l.CacheCreationTokens,

@@ -55,6 +55,52 @@
           data-testid="dashboard-negative-balance"
         />
         <UserDashboardQuickActions />
+        <div
+          v-if="showTeamsBanner"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-default px-4 py-3 ring ring-default"
+          data-test="dashboard-teams-banner"
+        >
+          <div class="flex min-w-0 items-center gap-3">
+            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <UIcon name="i-lucide-users-round" class="size-4.5" aria-hidden="true" />
+            </div>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-sm font-medium text-highlighted">
+                  {{
+                    pendingInvitesCount > 0
+                      ? t('teams.adapters.dashboardPendingInvites', { count: pendingInvitesCount }, pendingInvitesCount)
+                      : t('teams.adapters.dashboardTeamSummary', { count: myTeamsCount, name: activeTeamName }, myTeamsCount)
+                  }}
+                </p>
+                <UBadge v-if="pendingInvitesCount > 0" color="warning" variant="subtle" size="xs" class="tabular-nums">
+                  {{ pendingInvitesCount }}
+                </UBadge>
+              </div>
+              <p class="mt-0.5 text-xs text-muted">{{ t('teams.adapters.dashboardWorkspaceDesc') }}</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <UButton
+              v-if="activeTeamId"
+              :to="`/teams/${activeTeamId}`"
+              size="sm"
+              color="primary"
+              variant="soft"
+              icon="i-lucide-arrow-right"
+            >
+              {{ t('teams.adapters.openActiveTeam', { name: activeTeamName }) }}
+            </UButton>
+            <UButton
+              to="/teams"
+              size="sm"
+              color="neutral"
+              variant="outline"
+            >
+              {{ t('teams.adapters.openTeams') }}
+            </UButton>
+          </div>
+        </div>
         <UserDashboardCharts :loading="loadingCharts" :error="chartsError" :trend="trendData" @refresh="loadCharts" />
         <UserDashboardModels :models="modelStats" :start-date="startDate" :end-date="endDate" :loading="loadingCharts" :error="chartsError" />
         <!-- Two folds; each loads its data only when opened (UCollapsible unmounts closed content). -->
@@ -121,7 +167,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
+import { useTeamsStore } from '@/stores/teams'
 import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
 import { getMyPlatformQuotas } from '@/api/user'
 import { formatDateLocalInput } from '@/utils/format'
@@ -137,6 +186,16 @@ import UserDashboardQuickActions from '@/components/user/dashboard/UserDashboard
 
 const { t } = useI18n()
 const authStore = useAuthStore()
+const appStore = useAppStore()
+const teamsStore = getActivePinia() ? useTeamsStore() : null
+const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
+const pendingInvitesCount = computed(() => teamsStore?.pendingInvitesCount ?? 0)
+const myTeamsCount = computed(() => teamsStore?.myTeams.length ?? 0)
+const activeTeamId = computed(() => teamsStore?.activeTeam?.id ?? null)
+const activeTeamName = computed(() => teamsStore?.activeTeam?.name ?? '')
+const showTeamsBanner = computed(
+  () => teamsEnabled.value && !!teamsStore && (pendingInvitesCount.value > 0 || myTeamsCount.value > 0)
+)
 const user = computed(() => authStore.user)
 // The balance may legitimately be negative after a provisional credit is
 // clawed back; show the explanation instead of treating it as a display bug.
@@ -289,7 +348,12 @@ function refreshAll() {
   if (platformsOpen.value) void loadQuotas(true)
 }
 
-onMounted(refreshAll)
+onMounted(() => {
+  refreshAll()
+  if (teamsEnabled.value && teamsStore) {
+    void Promise.all([teamsStore.fetchMyTeams(), teamsStore.fetchMyInvitations()]).catch(() => {})
+  }
+})
 onUnmounted(() => {
   disposed = true
   chartsRequest?.abort()

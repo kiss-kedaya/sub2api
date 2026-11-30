@@ -137,6 +137,8 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 
 		AllowUserViewErrorRequests: settings.AllowUserViewErrorRequests,
 
+		TeamsEnabled: settings.TeamsEnabled,
+
 		ThemePrimary:     settings.SiteTheme.Primary,
 		ThemeNeutral:     settings.SiteTheme.Neutral,
 		ThemeRadius:      settings.SiteTheme.Radius,

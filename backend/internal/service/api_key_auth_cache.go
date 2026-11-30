@@ -8,18 +8,24 @@ const APIKeyAuthCacheSchemaVersion = 28
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
-	ConcurrencyLimit int                      `json:"concurrency_limit"`
-	Version          int                      `json:"version"`
-	APIKeyID         int64                    `json:"api_key_id"`
-	UserID           int64                    `json:"user_id"`
-	GroupID          *int64                   `json:"group_id,omitempty"`
-	RouteGroupIDs    []int64                  `json:"route_group_ids,omitempty"`
-	Name             string                   `json:"name"`
-	Status           string                   `json:"status"`
-	IPWhitelist      []string                 `json:"ip_whitelist,omitempty"`
-	IPBlacklist      []string                 `json:"ip_blacklist,omitempty"`
-	User             APIKeyAuthUserSnapshot   `json:"user"`
-	Group            *APIKeyAuthGroupSnapshot `json:"group,omitempty"`
+	ConcurrencyLimit   int                           `json:"concurrency_limit"`
+	Version            int                           `json:"version"`
+	APIKeyID           int64                         `json:"api_key_id"`
+	UserID             int64                         `json:"user_id"`
+	GroupID            *int64                        `json:"group_id,omitempty"`
+	TeamID             *int64                        `json:"team_id,omitempty"`
+	TeamIdentityLoaded bool                          `json:"team_identity_loaded"`
+	TeamAuthEpoch      int64                         `json:"team_auth_epoch,omitempty"`
+	teamLocalAuthGen   int64                         `json:"-"`
+	RouteGroupIDs      []int64                       `json:"route_group_ids,omitempty"`
+	Name               string                        `json:"name"`
+	Status             string                        `json:"status"`
+	IPWhitelist        []string                      `json:"ip_whitelist,omitempty"`
+	IPBlacklist        []string                      `json:"ip_blacklist,omitempty"`
+	User               APIKeyAuthUserSnapshot        `json:"user"`
+	Group              *APIKeyAuthGroupSnapshot      `json:"group,omitempty"`
+	Team               *APIKeyAuthTeamSnapshot       `json:"team,omitempty"`
+	TeamMember         *APIKeyAuthTeamMemberSnapshot `json:"team_member,omitempty"`
 
 	// Quota fields for API Key independent quota feature
 	Quota     float64 `json:"quota"`      // Quota limit in USD (0 = unlimited)
@@ -195,6 +201,31 @@ type APIKeyAuthGroupSnapshot struct {
 	// Subsite distribution metadata for zero-PG-query rate clamping.
 	SubsiteDistributable     bool     `json:"subsite_distributable,omitempty"`
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
+}
+
+// APIKeyAuthTeamSnapshot 团队上下文快照
+type APIKeyAuthTeamSnapshot struct {
+	ID                 int64      `json:"id"`
+	Name               string     `json:"name"`
+	Status             string     `json:"status"`
+	OwnerUserID        int64      `json:"owner_user_id"`
+	SubsiteID          *int64     `json:"subsite_id,omitempty"`
+	Balance            float64    `json:"balance"`
+	DailyLimitUSD      *float64   `json:"daily_limit_usd,omitempty"`
+	DailyUsageUSD      float64    `json:"daily_usage_usd"`
+	DailyWindowStart   *time.Time `json:"daily_window_start,omitempty"`
+	MonthlyLimitUSD    *float64   `json:"monthly_limit_usd,omitempty"`
+	MonthlyUsageUSD    float64    `json:"monthly_usage_usd"`
+	MonthlyWindowStart *time.Time `json:"monthly_window_start,omitempty"`
+}
+
+// APIKeyAuthTeamMemberSnapshot 团队成员上下文快照
+type APIKeyAuthTeamMemberSnapshot struct {
+	ID         int64   `json:"id"`
+	Role       string  `json:"role"`
+	Status     string  `json:"status"`
+	QuotaLimit float64 `json:"quota_limit"`
+	QuotaUsed  float64 `json:"quota_used"`
 }
 
 // APIKeyAuthCacheEntry 缓存条目，支持负缓存

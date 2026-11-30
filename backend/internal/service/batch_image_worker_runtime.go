@@ -25,6 +25,7 @@ func ProvideBatchImageWorkerRuntime(
 	repo BatchImageRepository,
 	accountRepo AccountRepository,
 	apiKeyRepo APIKeyRepository,
+	teamRepo TeamRepository,
 	queue BatchImageQueue,
 	billingRepo UsageBillingRepository,
 	usageLogRepo UsageLogRepository,
@@ -34,6 +35,10 @@ func ProvideBatchImageWorkerRuntime(
 	cfg *config.Config,
 ) *BatchImageWorkerRuntime {
 	billingCache := resolveBatchImageBillingCache(nil, authCache)
+	var teamUsageRecorder TeamUsageDailyRecorder
+	if rec, ok := any(teamRepo).(TeamUsageDailyRecorder); ok {
+		teamUsageRecorder = rec
+	}
 	processor := &BatchImagePipelineProcessor{
 		ProviderProcessor: &BatchImageProviderProcessor{
 			Repo:             repo,
@@ -41,6 +46,7 @@ func ProvideBatchImageWorkerRuntime(
 			AccountResolver:  &BatchImageAccountRepositoryResolver{Repo: accountRepo},
 			BillingRepo:      billingRepo,
 			BillingCache:     billingCache,
+			APIKeyRepo:       apiKeyRepo,
 			AuthCache:        authCache,
 		},
 		SettlementService: &BatchImageSettlementService{
@@ -53,6 +59,8 @@ func ProvideBatchImageWorkerRuntime(
 			APIKeyRepo:         apiKeyRepo,
 			AuthCache:          authCache,
 			SubsiteService:     subsiteService,
+			TeamRepo:           teamRepo,
+			TeamUsageRecorder:  teamUsageRecorder,
 			Config:             cfg,
 		},
 	}
@@ -61,6 +69,7 @@ func ProvideBatchImageWorkerRuntime(
 		Repo:         repo,
 		Billing:      billingRepo,
 		BillingCache: billingCache,
+		APIKeyRepo:   apiKeyRepo,
 		AuthCache:    authCache,
 		Queue:        queue,
 		StaleAfter:   NewBatchImageWorkerOptionsFromConfig(cfg).StaleActiveAfter,

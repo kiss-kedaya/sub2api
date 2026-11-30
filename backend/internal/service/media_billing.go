@@ -65,6 +65,7 @@ func capturePreparedMediaUsage(ctx context.Context, usage *UsageLog, input *Open
 			SubsiteEffectiveRate:  subsiteEff,
 			SubsiteFloorRate:      subsiteFloor,
 			SubsiteSpreadEligible: subsiteEligible,
+			TeamSubsiteID:         teamSubsiteIDFromAPIKey(input.APIKey),
 		}
 		capture.intent.Usage.User = nil
 		capture.intent.Usage.APIKey = nil
@@ -120,7 +121,7 @@ func (s *OpenAIGatewayService) RecordMediaUsage(ctx context.Context, input *Open
 		return err
 	}
 	job := &MediaBillingJob{ID: "media_" + HashUsageRequestPayload([]byte(fmt.Sprintf("%d:%s", intent.Command.APIKeyID, intent.Command.RequestID))), Kind: MediaBillingKindImage,
-		UserID: intent.Command.UserID, APIKeyID: intent.Command.APIKeyID, AccountID: intent.Command.AccountID,
+		UserID: intent.Command.UserID, TeamID: cloneInt64Pointer(intent.Command.TeamID), APIKeyID: intent.Command.APIKeyID, AccountID: intent.Command.AccountID,
 		GroupID: derefGroupID(intent.Usage.GroupID), SubscriptionID: intent.Command.SubscriptionID,
 		Status: MediaBillingReady, Intent: intent, CreatedAt: time.Now(), AvailableAt: time.Now()}
 	if taskID, ok := ctx.Value(asyncImageTaskIDKey{}).(string); ok && taskID != "" {
@@ -166,6 +167,21 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 		if result.APIKeyQuotaExhausted {
 			invalidateExhaustedAPIKeyAuthCache(ctx, s.getAuthCacheInvalidator(), cmd.UserID, cmd.APIKeyID)
 		}
+		if cmd.TeamID != nil && *cmd.TeamID > 0 {
+			if result.TeamBudgetExhausted {
+				if teamInv, ok := s.getAuthCacheInvalidator().(interface {
+					InvalidateAuthCacheByTeamID(context.Context, int64)
+				}); ok {
+					teamInv.InvalidateAuthCacheByTeamID(ctx, *cmd.TeamID)
+				}
+			} else if result.TeamMemberQuotaExhausted {
+				if memberInv, ok := s.getAuthCacheInvalidator().(interface {
+					InvalidateAuthCacheByTeamAndUserID(context.Context, int64, int64)
+				}); ok {
+					memberInv.InvalidateAuthCacheByTeamAndUserID(ctx, *cmd.TeamID, cmd.UserID)
+				}
+			}
+		}
 		if s.billingCacheService != nil && cmd.APIKeyRateLimitCost > 0 {
 			s.billingCacheService.QueueUpdateAPIKeyRateLimitUsage(cmd.APIKeyID, cmd.APIKeyRateLimitCost)
 		}
@@ -197,6 +213,8 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 			}
 			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 				UserID:               cmd.UserID,
+				IsTeamScope:          cmd.TeamID != nil && *cmd.TeamID > 0,
+				TeamSubsiteID:        cloneInt64Pointer(intent.TeamSubsiteID),
 				GroupID:              gidPtr,
 				SourceType:           sourceType,
 				SourceRefID:          cmd.RequestID,
@@ -211,6 +229,13 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 				SpreadEligible:       intent.SubsiteSpreadEligible,
 			})
 		}
+		if !result.TeamUsageDailyRecorded {
+			mediaUsage := intent.Usage
+			if mediaUsage.TeamID == nil && cmd.TeamID != nil {
+				mediaUsage.TeamID = cloneInt64Pointer(cmd.TeamID)
+			}
+			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &mediaUsage)
+		}
 	}
 	if cmd.BalancePreauthorized {
 		if guard != nil {
@@ -218,7 +243,7 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 		} else if result != nil && (result.Applied || result.BalanceFinalizationPending) {
 			preauthorizer := NewBalancePreauthorizationService(s.cfg, s.billingService, s.billingCacheService, s.usageBillingRepo)
 			err = preauthorizer.RecoverBalancePreauthorization(ctx, BalancePreauthorizationRecord{
-				RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID, UserID: cmd.UserID,
+				RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID, UserID: cmd.UserID, TeamID: cloneInt64Pointer(cmd.TeamID),
 				RequestFingerprint: cmd.RequestFingerprint, Amount: cmd.BalanceCost, Status: BalanceSettlementFinalizationPending,
 			})
 		}
@@ -227,7 +252,20 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 		}
 	}
 	if s.billingCacheService != nil {
-		if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+		if cmd.TeamID != nil && *cmd.TeamID > 0 {
+			teamID := *cmd.TeamID
+			if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+				s.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)
+			} else if !cmd.BalancePreauthorized {
+				if result != nil && result.NewBalance != nil && !s.billingDeps().mergeSettlementEnabled() {
+					s.billingCacheService.QueueSetTeamBalance(teamID, *result.NewBalance)
+				} else if s.billingDeps().mergeSettlementEnabled() {
+					s.syncMediaSettlementBalanceCache(ctx, job, cmd, result)
+				} else {
+					_ = s.billingCacheService.InvalidateTeamBalance(ctx, teamID)
+				}
+			}
+		} else if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
 			s.billingCacheService.setBalanceCacheAtMost(ctx, cmd.UserID, *result.NewBalance)
 		} else if !cmd.BalancePreauthorized {
 			if result != nil && result.BalanceSettlementDeferred {
@@ -290,6 +328,25 @@ func (s *OpenAIGatewayService) getAuthCacheInvalidator() APIKeyAuthCacheInvalida
 // syncMediaSettlementBalanceCache updates billing:balance:{uid} for synchronous
 // media settlements while merge settlement is enabled without invalidating on
 // debits or no-op retries (which would resurrect unsettled text/image charges).
+func mediaBillingTeamID(job *MediaBillingJob) *int64 {
+	if job == nil {
+		return nil
+	}
+	if job.TeamID != nil && *job.TeamID > 0 {
+		return cloneInt64Pointer(job.TeamID)
+	}
+	if job.Intent != nil && job.Intent.Command.TeamID != nil && *job.Intent.Command.TeamID > 0 {
+		return cloneInt64Pointer(job.Intent.Command.TeamID)
+	}
+	if len(job.Snapshot) > 0 {
+		var snapshot grokVideoBillingSnapshot
+		if json.Unmarshal(job.Snapshot, &snapshot) == nil && snapshot.Unit.Command.TeamID != nil && *snapshot.Unit.Command.TeamID > 0 {
+			return cloneInt64Pointer(snapshot.Unit.Command.TeamID)
+		}
+	}
+	return nil
+}
+
 func (s *OpenAIGatewayService) syncMediaSettlementBalanceCache(
 	ctx context.Context,
 	job *MediaBillingJob,
@@ -297,6 +354,31 @@ func (s *OpenAIGatewayService) syncMediaSettlementBalanceCache(
 	result *UsageBillingApplyResult,
 ) {
 	if s == nil || s.billingCacheService == nil || job == nil || cmd == nil || result == nil {
+		return
+	}
+	if cmd.TeamID != nil && *cmd.TeamID > 0 {
+		teamID := *cmd.TeamID
+		if job.Kind == MediaBillingKindGrokVideo {
+			if result.Applied {
+				if cmd.SubscriptionID != nil {
+					return
+				}
+				delta := QuantizeUsageBillingAmount(cmd.BalanceCost - job.ReservedAmount)
+				if delta > 0 {
+					s.billingCacheService.deductTeamBalanceCacheRelative(ctx, teamID, delta, "service.media_billing")
+				} else if delta < 0 {
+					_ = s.billingCacheService.InvalidateTeamBalance(ctx, teamID)
+				}
+				return
+			}
+			if result.NewBalance != nil {
+				_ = s.billingCacheService.InvalidateTeamBalance(ctx, teamID)
+			}
+			return
+		}
+		if result.Applied && cmd.BalanceCost > 0 {
+			s.billingCacheService.deductTeamBalanceCacheRelative(ctx, teamID, cmd.BalanceCost, "service.media_billing")
+		}
 		return
 	}
 	if job.Kind == MediaBillingKindGrokVideo {
@@ -327,7 +409,7 @@ func (s *OpenAIGatewayService) syncMediaSettlementBalanceCache(
 
 func (s *OpenAIGatewayService) mediaBillingPostUsageParams(ctx context.Context, job *MediaBillingJob) *postUsageBillingParams {
 	intent, cmd := job.Intent, &job.Intent.Command
-	key := &APIKey{ID: cmd.APIKeyID, UserID: cmd.UserID, GroupID: &job.GroupID}
+	key := &APIKey{ID: cmd.APIKeyID, UserID: cmd.UserID, TeamID: cloneInt64Pointer(cmd.TeamID), GroupID: &job.GroupID}
 	if cmd.APIKeyRateLimitCost > 0 {
 		key.RateLimit5h = 1
 	}
@@ -386,6 +468,10 @@ func scaleVideoMediaIntent(unit MediaBillingIntent, factor float64, seconds int)
 		i.Usage.AccountStatsCost = &value
 	}
 	i.Usage.VideoDurationSeconds = &seconds
+	if i.Command.TeamID != nil && *i.Command.TeamID > 0 {
+		i.Command.TeamUsageTotalCost = i.Usage.TotalCost
+		i.Command.TeamUsageActualCost = i.Usage.ActualCost
+	}
 	i.Command.RequestFingerprint = ""
 	i.Command.Normalize()
 	return i
@@ -485,18 +571,19 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		return nil, err
 	}
 	job := &MediaBillingJob{ID: "video_" + uuid.NewString(), Kind: MediaBillingKindGrokVideo,
-		UserID: input.User.ID, APIKeyID: input.APIKey.ID, AccountID: input.Account.ID, GroupID: pending.GroupID,
+		UserID: input.User.ID, TeamID: cloneInt64Pointer(unit.Command.TeamID), APIKeyID: input.APIKey.ID, AccountID: input.Account.ID, GroupID: pending.GroupID,
 		SubscriptionID: unit.Command.SubscriptionID, Status: MediaBillingCreating,
 		ReservedAmount: reservedAmount, Snapshot: snapshot,
 		CreatedAt: time.Now(), AvailableAt: time.Now().Add(time.Minute)}
 	var preauthGuard *BalancePreauthorizationGuard
 	if unit.Command.SubscriptionID == nil && reservedAmount > 0 &&
 		s.balancePreauthorization != nil && s.balancePreauthorization.RequiresPreauthorization(BillingTypeBalance) {
-		preauthGuard, err = s.balancePreauthorization.PreauthorizeDirectPGHold(
+		preauthGuard, err = s.balancePreauthorization.PreauthorizeDirectPGHoldForTeam(
 			ctx,
 			"media-video:"+job.ID,
 			job.APIKeyID,
 			job.UserID,
+			job.TeamID,
 			reservedAmount,
 		)
 		if err != nil {
@@ -523,7 +610,15 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		}
 	}
 	if err == nil && s.billingCacheService != nil {
-		if s.billingDeps().mergeSettlementEnabled() {
+		if teamID := mediaBillingTeamID(job); teamID != nil && *teamID > 0 {
+			if s.billingDeps().mergeSettlementEnabled() {
+				if job != nil && job.SubscriptionID == nil && job.ReservedAmount > 0 {
+					s.billingCacheService.deductTeamBalanceCacheRelative(ctx, *teamID, job.ReservedAmount, "service.media_billing")
+				}
+			} else {
+				_ = s.billingCacheService.InvalidateTeamBalance(ctx, *teamID)
+			}
+		} else if s.billingDeps().mergeSettlementEnabled() {
 			if job != nil && job.SubscriptionID == nil && job.ReservedAmount > 0 {
 				s.billingCacheService.deductBalanceCacheRelative(ctx, input.User.ID, job.ReservedAmount, "service.media_billing")
 			}
@@ -560,7 +655,11 @@ func (s *OpenAIGatewayService) FailGrokVideoBillingJob(ctx context.Context, job 
 	result, err := s.mediaBillingJobs.FailMediaBillingJob(ctx, job.ID)
 	if err == nil && s.billingCacheService != nil {
 		if !s.billingDeps().mergeSettlementEnabled() || (result != nil && result.Applied && job.SubscriptionID == nil && job.ReservedAmount > 0) {
-			_ = s.billingCacheService.InvalidateUserBalance(ctx, job.UserID)
+			if teamID := mediaBillingTeamID(job); teamID != nil && *teamID > 0 {
+				_ = s.billingCacheService.InvalidateTeamBalance(ctx, *teamID)
+			} else {
+				_ = s.billingCacheService.InvalidateUserBalance(ctx, job.UserID)
+			}
 		}
 	}
 	return err
@@ -650,6 +749,11 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 		intent.Command.Normalize()
 		intent.Usage.RequestID = intent.Command.RequestID
 		intent.Usage.CreatedAt = time.Now()
+		if intent.Command.TeamID != nil && *intent.Command.TeamID > 0 {
+			intent.Command.TeamUsageBucketDate = teamUsageBucketDate(intent.Usage.CreatedAt)
+			intent.Command.TeamUsageTotalCost = intent.Usage.TotalCost
+			intent.Command.TeamUsageActualCost = intent.Usage.ActualCost
+		}
 		duration := int(time.Since(job.CreatedAt).Milliseconds())
 		intent.Usage.DurationMs = &duration
 		var err error

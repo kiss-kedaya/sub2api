@@ -537,4 +537,35 @@ func TestStatsFromRollupsHonoursTheScope(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, covered)
 	})
+
+	t.Run("personal_only skips rollups and splits stats cache key", func(t *testing.T) {
+		db, _, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+
+		personal := filters(usagestats.StatsScopeSummary)
+		personal.PersonalOnly = true
+
+		_, coveredStats, err := repo.GetStatsWithRollups(context.Background(), personal)
+		require.NoError(t, err)
+		require.False(t, coveredStats)
+
+		_, coveredTrend, err := repo.GetUsageTrendWithRollups(context.Background(), start, end, "hour", personal)
+		require.NoError(t, err)
+		require.False(t, coveredTrend)
+
+		_, coveredModel, err := repo.GetModelStatsWithRollups(context.Background(), start, end, personal, usagestats.ModelSourceRequested)
+		require.NoError(t, err)
+		require.False(t, coveredModel)
+
+		_, coveredGroup, err := repo.GetGroupStatsWithRollups(context.Background(), start, end, personal)
+		require.NoError(t, err)
+		require.False(t, coveredGroup)
+
+		kBase := usageStatsRedisKey(usageStatsCacheKey{Query: "stats_with_filters", Filters: usageFiltersFingerprintOf(filters(usagestats.StatsScopeSummary))})
+		kPersonal := usageStatsRedisKey(usageStatsCacheKey{Query: "stats_with_filters", Filters: usageFiltersFingerprintOf(personal)})
+		require.NotEqual(t, kBase, kPersonal)
+	})
 }

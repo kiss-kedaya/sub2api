@@ -34,12 +34,14 @@ type MediaBillingIntent struct {
 	SubsiteEffectiveRate  float64             `json:"subsite_effective_rate,omitempty"`
 	SubsiteFloorRate      float64             `json:"subsite_floor_rate,omitempty"`
 	SubsiteSpreadEligible bool                `json:"subsite_spread_eligible,omitempty"`
+	TeamSubsiteID         *int64              `json:"team_subsite_id,omitempty"`
 }
 
 type MediaBillingJob struct {
 	ID             string              `json:"id"`
 	Kind           string              `json:"kind"`
 	UserID         int64               `json:"user_id"`
+	TeamID         *int64              `json:"-"`
 	APIKeyID       int64               `json:"api_key_id"`
 	AccountID      int64               `json:"account_id"`
 	GroupID        int64               `json:"group_id"`

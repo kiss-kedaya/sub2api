@@ -27,6 +27,16 @@
               @change="onDateRangeChange"
             />
           </div>
+          <div
+            v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && activeTab !== 'errors'"
+            class="flex items-center gap-2"
+            data-test="usage-team-scope"
+          >
+            <span class="text-sm font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
+            <div class="min-w-36 w-auto sm:w-44">
+              <Select v-model="selectedTeamId" :options="teamScopeOptions" @change="onTeamScopeChange" />
+            </div>
+          </div>
           <div class="ml-auto flex items-center gap-2">
             <span class="text-sm font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
             <div class="min-w-28 w-auto sm:w-32">
@@ -118,7 +128,7 @@
           <UFormField :label="t('admin.usage.requestId')">
             <UInput v-model="filters.request_id" type="text" name="usage-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" size="lg" class="w-full" :ui="{ base: 'py-[11px]' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyRequestIdFilter" @keyup.enter="applyRequestIdFilter" />
           </UFormField>
-          <UFormField :label="t('usage.apiKeyFilter')">
+          <UFormField v-if="selectedTeamId === null || teamApiKeys.length > 0" :label="t('usage.apiKeyFilter')">
             <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
           </UFormField>
           <UFormField :label="t('usage.model')">
@@ -283,8 +293,11 @@
 import '@/styles/console-workspace.css'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { useTeamsStore } from '@/stores/teams'
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
+import { teamsAPI } from '@/api/teams'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -317,10 +330,21 @@ import type {
   UserErrorRequest,
 } from '@/types'
 import type { Column } from '@/components/common/types'
+import type { TeamAPIKey } from '@/types/teams'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const teamsStore = getActivePinia() ? useTeamsStore() : null
+const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
+const selectedTeamId = ref<number | null>(null)
+const teamScopeOptions = computed<SelectOption[]>(() => [
+  { value: null, label: t('teams.adapters.scopePersonal') },
+  ...(teamsStore?.myTeams ?? []).map((team) => ({
+    value: team.id,
+    label: t('teams.adapters.scopeTeamOption', { name: team.name }),
+  })),
+])
 const chartAnimationDuration = 0
 
 type DistributionMetric = 'tokens' | 'actual_cost'
@@ -519,12 +543,18 @@ const billingModeOptions = computed<SelectOption[]>(() => [
 ])
 
 const apiKeys = ref<ApiKey[]>([])
+const teamApiKeys = ref<TeamAPIKey[]>([])
+let teamKeysReqSeq = 0
 const groups = ref<Group[]>([])
 const modelOptionValues = ref<string[]>([])
 
+const scopedApiKeys = computed<ApiKey[]>(() =>
+  selectedTeamId.value !== null ? teamApiKeys.value : apiKeys.value,
+)
+
 const apiKeyOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('usage.allApiKeys') },
-  ...apiKeys.value.map((key) => ({ value: key.id, label: key.name })),
+  ...scopedApiKeys.value.map((key) => ({ value: key.id, label: key.name })),
 ])
 const groupOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allGroups') },
@@ -541,6 +571,7 @@ const normalizedFilters = computed<UsageQueryParams>(() => {
   const { request_id: _ignoredRequestId, ...rest } = filters.value
   return {
     ...rest,
+    ...(selectedTeamId.value ? { team_id: selectedTeamId.value } : {}),
     start_date: startDate.value,
     end_date: endDate.value,
     stream: legacyStream === null ? undefined : legacyStream,
@@ -759,10 +790,80 @@ const refreshData = () => {
   if (activeTab.value === 'errors') void loadErrors()
 }
 
+const loadScopedTeamKeys = async (teamId: number) => {
+  const seq = ++teamKeysReqSeq
+  try {
+    const firstPage = await teamsAPI.listTeamAPIKeys(teamId, { page: 1, page_size: 100 })
+    if (seq !== teamKeysReqSeq || selectedTeamId.value !== teamId) return
+    const keys = [...(firstPage?.items ?? [])]
+    const totalPages = firstPage?.pages ?? 1
+    for (let page = 2; page <= totalPages && keys.length > 0; page++) {
+      const response = await teamsAPI.listTeamAPIKeys(teamId, { page, page_size: 100 })
+      if (seq !== teamKeysReqSeq || selectedTeamId.value !== teamId) return
+      if (!response?.items?.length) break
+      keys.push(...response.items)
+    }
+    teamApiKeys.value = keys
+  } catch (error) {
+    if (seq !== teamKeysReqSeq || selectedTeamId.value !== teamId) return
+    console.error('Failed to load team API keys:', error)
+    teamApiKeys.value = []
+  }
+}
+
+const clearUsageStateForScopeSwitch = () => {
+  abortController?.abort()
+  logsGeneration += 1
+  summaryReqSeq += 1
+  statsReqSeq += 1
+  modelStatsReqSeq += 1
+  chartReqSeq += 1
+  inflightGeneration += 1
+  teamKeysReqSeq += 1
+
+  filters.value.api_key_id = undefined
+  filters.value.model = undefined
+  modelOptionValues.value = []
+  teamApiKeys.value = []
+
+  usageStats.value = null
+  usageLogs.value = []
+  pagination.total = 0
+  trendData.value = []
+  requestedModelStats.value = []
+  groupStats.value = []
+  inboundEndpointStats.value = []
+  upstreamEndpointStats.value = []
+  endpointPathStats.value = []
+
+  inflightLoading.value = false
+  inflightLoaded.value = false
+  inflightError.value = ''
+  inflightRows.value = []
+  inflightTotal.value = 0
+  inflightPage.value = 1
+}
+
+const onTeamScopeChange = () => {
+  clearUsageStateForScopeSwitch()
+  if (selectedTeamId.value !== null) {
+    void loadScopedTeamKeys(selectedTeamId.value)
+  }
+  applyFilters()
+  if (inflightOpen.value) {
+    void loadInflight(false)
+  }
+}
+
 const resetFilters = () => {
+  const wasTeamScoped = selectedTeamId.value !== null
   const range = getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
+  selectedTeamId.value = null
+  if (wasTeamScoped) {
+    clearUsageStateForScopeSwitch()
+  }
   filters.value = {
     start_date: range.start,
     end_date: range.end,
@@ -773,6 +874,9 @@ const resetFilters = () => {
   }
   granularity.value = getGranularityForRange(range.start, range.end)
   applyFilters()
+  if (wasTeamScoped && inflightOpen.value) {
+    void loadInflight(false)
+  }
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null, request_id: '' }
     applyErrorFilters()
@@ -1202,6 +1306,9 @@ onMounted(() => {
   window.addEventListener('resize', handleColumnDropdownReposition)
   window.addEventListener('scroll', handleColumnDropdownReposition, true)
   void loadFilterOptions()
+  if (teamsEnabled.value && teamsStore) {
+    void teamsStore.fetchMyTeams().catch(() => {})
+  }
   refreshData()
 })
 

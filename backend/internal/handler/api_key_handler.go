@@ -254,8 +254,8 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	// 验证所有权
-	if key.UserID != subject.UserID {
+	// 验证所有权（/api/v1/keys* 仅管理个人密钥，拒绝团队密钥）
+	if key.UserID != subject.UserID || key.TeamID != nil {
 		response.NotFound(c, "API key not found")
 		return
 	}
@@ -380,6 +380,10 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 	keyID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		response.BadRequest(c, "Invalid key ID")
+		return
+	}
+	if existing, gErr := h.apiKeyService.GetByID(c.Request.Context(), keyID); gErr == nil && existing != nil && existing.TeamID != nil {
+		response.NotFound(c, "API key not found")
 		return
 	}
 
@@ -579,6 +583,10 @@ func (h *APIKeyHandler) Delete(c *gin.Context) {
 	keyID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		response.BadRequest(c, "Invalid key ID")
+		return
+	}
+	if existing, gErr := h.apiKeyService.GetByID(c.Request.Context(), keyID); gErr == nil && existing != nil && existing.TeamID != nil {
+		response.NotFound(c, "API key not found")
 		return
 	}
 

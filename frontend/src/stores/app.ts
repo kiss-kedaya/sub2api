@@ -81,6 +81,7 @@ export const useAppStore = defineStore('app', () => {
   const oauthCustomProviders = computed(() => cachedPublicSettings.value?.oauth_custom_providers ?? [])
   const subsiteFooterText = computed(() => cachedPublicSettings.value?.subsite_footer_text ?? '')
   const subsiteContactUrl = computed(() => cachedPublicSettings.value?.subsite_contact_url ?? '')
+  const teamsEnabled = computed(() => cachedPublicSettings.value?.teams_enabled !== false)
 
   const loadingCount = ref<number>(0)
 
@@ -461,6 +462,7 @@ export const useAppStore = defineStore('app', () => {
         risk_control_enabled: false,
         service_quota_enabled: false,
         affiliate_enabled: false,
+        teams_enabled: true,
         allow_user_view_error_requests: false,
         theme_primary: 'blue',
         theme_neutral: 'neutral',
@@ -669,6 +671,7 @@ export const useAppStore = defineStore('app', () => {
     oauthCustomProviders,
     subsiteFooterText,
     subsiteContactUrl,
+    teamsEnabled,
 
     // Actions
     toggleSidebar,

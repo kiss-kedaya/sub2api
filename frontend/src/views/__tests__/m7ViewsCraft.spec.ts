@@ -26,6 +26,10 @@ const M7_VIEWS = [
   'views/ModelPlazaView.vue',
   'views/TicketsView.vue',
   'views/TrafficView.vue',
+  'views/user/TeamsView.vue',
+  'views/user/TeamWorkspaceView.vue',
+  'views/user/TeamInviteAcceptView.vue',
+  'views/admin/TeamsView.vue',
 ] as const
 
 const FADE_AUTH_VIEWS = [

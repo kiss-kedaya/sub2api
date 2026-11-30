@@ -72,6 +72,7 @@ const destinations = computed((): Destination[] => {
     { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', group: 'personal', keywords: ['canvas', '无限画布', '画布'] },
     ...(!auth.isSimpleMode && canUseBatchImage.value ? [{ path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', group: 'personal' as const, keywords: ['batch', 'image', '批量生图', '图片'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', group: 'personal' as const }] : []),
+    ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.teams) ? [{ path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', group: 'personal' as const, keywords: ['team', 'teams', 'workspace', 'members', '团队', '协作', '钱包'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/traffic', label: t('traffic.title'), icon: 'i-lucide-arrow-left-right', group: 'personal' as const, keywords: ['traffic', '流量', '请求'] }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.availableChannels) ? [{ path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', group: 'personal' as const, keywords: ['channels', '可用渠道'] }] : []),
     ...(isFeatureFlagEnabled(FeatureFlags.channelMonitor) ? [{ path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', group: 'personal' as const, keywords: ['monitor', '渠道状态'] }] : []),
@@ -126,6 +127,7 @@ const destinations = computed((): Destination[] => {
       { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-lucide-user-plus', group: 'admin' as const, keywords: ['affiliate', 'transfers', '提取记录'] },
     ] : []),
     ...(!auth.isSimpleMode ? [{ path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', group: 'admin' as const, keywords: ['subsite', '分站', '分销', '域名'] }] : []),
+    ...(!auth.isSimpleMode ? [{ path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', group: 'admin' as const, keywords: ['team', 'teams', '团队', '团队管理', '钱包'] }] : []),
     ...(!auth.isSimpleMode && adminSettings.paymentEnabled ? [
       { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-lucide-clipboard-list', group: 'admin' as const, keywords: ['payment', 'dashboard', '支付概览'] },
       { path: '/admin/orders', label: t('nav.orderManagement'), icon: 'i-lucide-clipboard-list', group: 'admin' as const, keywords: ['orders', '订单管理'] },

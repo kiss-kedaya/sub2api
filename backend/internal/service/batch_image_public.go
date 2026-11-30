@@ -295,6 +295,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 	job, err := s.Repo.CreateBatchImageJob(ctx, CreateBatchImageJobParams{
 		BatchID:                 batchID,
 		UserID:                  owner.UserID,
+		TeamID:                  batchImageOwnerTeamID(owner),
 		APIKeyID:                &apiKeyID,
 		AccountID:               &accountID,
 		Provider:                provider.Name(),
@@ -324,6 +325,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 	if err != nil {
 		return nil, err
 	}
+	job.TeamID = batchImageOwnerTeamID(owner)
 	// The durable batch row (status='created', hold_amount=holdAmount) is now
 	// visible to SumOutstandingHoldByAPIKey; release the temporary Redis quota
 	// hold immediately so concurrent submissions do not double-count this batch
@@ -333,11 +335,12 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 	var preauthRequestID string
 	if s.BalancePreauthorization != nil && s.BalancePreauthorization.RequiresPreauthorization(BillingTypeBalance) && holdAmount > 0 {
 		var preauthErr error
-		preauthGuard, preauthErr = s.BalancePreauthorization.PreauthorizeDirectPGHold(
+		preauthGuard, preauthErr = s.BalancePreauthorization.PreauthorizeDirectPGHoldForTeam(
 			ctx,
 			"batch-image:"+job.BatchID,
 			owner.APIKeyID,
 			owner.UserID,
+			job.TeamID,
 			holdAmount,
 		)
 		if preauthErr != nil {
@@ -387,7 +390,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 			finalizeCancel()
 		}
 	}
-	s.invalidateAuthCache(ctx, owner.UserID)
+	s.invalidateAuthCacheForOwner(ctx, owner)
 	if err := s.createPendingItems(ctx, job.BatchID, requestHash, normalized.Items); err != nil {
 		if releaseErr := s.releaseFailedSubmitHold(ctx, job, requestHash); releaseErr != nil {
 			return nil, releaseErr
@@ -498,7 +501,7 @@ func (s *BatchImagePublicService) releaseFailedSubmitHold(ctx context.Context, j
 		s.enqueueBillingRetry(ctx, job.BatchID)
 		return ErrBatchImageBillingHoldFailed
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
+	invalidateBatchImageBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, job.UserID, job.TeamID)
 	return nil
 }
 
@@ -806,7 +809,7 @@ func (s *BatchImagePublicService) Cancel(ctx context.Context, owner BatchImageOw
 				s.enqueueBillingRetry(ctx, job.BatchID)
 				return nil, ErrBatchImageCancelFailed
 			}
-			s.invalidateAuthCache(ctx, owner.UserID)
+			s.invalidateAuthCacheForOwner(ctx, owner)
 		}
 		return BatchImageJobToPublic(job), nil
 	}
@@ -852,7 +855,7 @@ func (s *BatchImagePublicService) Cancel(ctx context.Context, owner BatchImageOw
 		s.enqueueBillingRetry(ctx, job.BatchID)
 		return nil, ErrBatchImageCancelFailed
 	}
-	s.invalidateAuthCache(ctx, owner.UserID)
+	s.invalidateAuthCacheForOwner(ctx, owner)
 	updated, err := s.Repo.GetBatchImageJobByBatchIDForOwner(ctx, owner.UserID, owner.APIKeyID, batchID)
 	if err != nil {
 		return nil, err
@@ -1109,20 +1112,35 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		if groupDefaultMultiplier < 0 {
 			groupDefaultMultiplier = 0
 		}
+		isTeamOwner := owner.APIKey != nil && owner.APIKey.TeamID != nil && *owner.APIKey.TeamID > 0
 		effectiveGroupMultiplier := groupDefaultMultiplier
 		subsiteApplied := false
 		if s.SubsiteService != nil {
-			subRes := s.SubsiteService.ResolveSubsiteRate(ctx, nil, group, owner.UserID, group.ID, groupDefaultMultiplier)
-			if subRes.Applied {
-				subsiteApplied = true
-				effectiveGroupMultiplier = subRes.EffectiveRate
-				fl := subRes.FloorRate
-				el := subRes.EligibleForSpread
-				subsiteFloorRate = &fl
-				subsiteSpreadEligible = &el
+			if isTeamOwner {
+				if subID := teamSubsiteIDFromAPIKey(owner.APIKey); subID != nil && *subID > 0 {
+					subRes := s.SubsiteService.ResolveSubsiteRateForTeam(ctx, *subID, group, group.ID, groupDefaultMultiplier)
+					if subRes.Applied {
+						subsiteApplied = true
+						effectiveGroupMultiplier = subRes.EffectiveRate
+						fl := subRes.FloorRate
+						el := subRes.EligibleForSpread
+						subsiteFloorRate = &fl
+						subsiteSpreadEligible = &el
+					}
+				}
+			} else {
+				subRes := s.SubsiteService.ResolveSubsiteRate(ctx, nil, group, owner.UserID, group.ID, groupDefaultMultiplier)
+				if subRes.Applied {
+					subsiteApplied = true
+					effectiveGroupMultiplier = subRes.EffectiveRate
+					fl := subRes.FloorRate
+					el := subRes.EligibleForSpread
+					subsiteFloorRate = &fl
+					subsiteSpreadEligible = &el
+				}
 			}
 		}
-		if !subsiteApplied && s.UserGroupRateRepo != nil {
+		if !isTeamOwner && !subsiteApplied && s.UserGroupRateRepo != nil {
 			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
 			if rateErr != nil {
 				return nil, ErrBatchImageSettlementPricingMissing
@@ -1219,11 +1237,19 @@ func (s *BatchImagePublicService) enabled() bool {
 	return s != nil && s.Repo != nil && s.AccountRepo != nil && s.Config != nil && s.Config.BatchImage.Enabled
 }
 
-func (s *BatchImagePublicService) invalidateAuthCache(ctx context.Context, userID int64) {
-	if s == nil || userID <= 0 {
+func batchImageOwnerTeamID(owner BatchImageOwner) *int64 {
+	if owner.APIKey == nil || owner.APIKey.TeamID == nil || *owner.APIKey.TeamID <= 0 {
+		return nil
+	}
+	v := *owner.APIKey.TeamID
+	return &v
+}
+
+func (s *BatchImagePublicService) invalidateAuthCacheForOwner(ctx context.Context, owner BatchImageOwner) {
+	if s == nil {
 		return
 	}
-	invalidateBatchImageUserBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, userID)
+	invalidateBatchImageBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, owner.UserID, batchImageOwnerTeamID(owner))
 }
 
 func (s *BatchImagePublicService) outstandingAPIKeyHoldAmount(ctx context.Context, owner BatchImageOwner) (float64, error) {

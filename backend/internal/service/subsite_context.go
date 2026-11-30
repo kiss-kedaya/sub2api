@@ -101,6 +101,7 @@ var (
 	ErrSubsiteApplicationNotPending      = infraerrors.Conflict("SUBSITE_APPLICATION_NOT_PENDING", "subsite application is no longer pending")
 	ErrSubsiteApplyTermsChanged          = infraerrors.Conflict("SUBSITE_APPLY_TERMS_CHANGED", "subsite application fee terms changed; please review updated terms and submit again")
 	ErrAdminSubsiteLoginForbidden        = infraerrors.Forbidden("ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
+	ErrSubsiteOwnerInSubsiteTeam         = infraerrors.Conflict("SUBSITE_OWNER_IN_SUBSITE_TEAM", "user owns a subsite-scoped team and must dissolve or transfer it first")
 	ErrSubsiteMainAccountLoginForbidden  = infraerrors.Forbidden("SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN", "该账号归属主站，请在主站登录或在此分站注册新账号")
 	ErrSubsiteCrossTenantLoginForbidden  = infraerrors.Forbidden("SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN", "该账号归属其他分站，请在对应站点登录或在此分站注册新账号")
 )

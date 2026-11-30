@@ -100,7 +100,9 @@ func (s *GatewayService) geminiCacheUsageMultipliers(ctx context.Context, key *A
 	}
 	if key.GroupID != nil && key.Group != nil {
 		multiplier = key.Group.RateMultiplier
-		if user != nil {
+		if key.TeamID != nil && *key.TeamID > 0 {
+			multiplier = s.resolveAPIKeyRateMultiplier(ctx, key, *key.GroupID, multiplier)
+		} else if user != nil {
 			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *key.GroupID, multiplier)
 		}
 	}

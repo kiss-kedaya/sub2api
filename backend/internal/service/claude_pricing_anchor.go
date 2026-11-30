@@ -166,26 +166,37 @@ func (s *GatewayService) claudeUpstreamRateGroup(ctx context.Context, apiKey *AP
 	return nil
 }
 
-// adjustClaudeFallbackMultiplier 在「强制 Claude 真价」时把倍率改按上游 Claude
-// 分组解析；解析不到时原样返回，绝不发明倍率。
-func (s *GatewayService) adjustClaudeFallbackMultiplier(ctx context.Context, userID int64, apiKey *APIKey, billingGroup *Group, multiplier float64) float64 {
+// adjustClaudeFallbackMultiplierWithSubsite 在「强制 Claude 真价」时把倍率与分站差价
+// 元数据成对改按上游 Claude 分组解析；解析不到时原样返回原倍率与元数据，绝不发明倍率。
+func (s *GatewayService) adjustClaudeFallbackMultiplierWithSubsite(
+	ctx context.Context,
+	user *User,
+	apiKey *APIKey,
+	billingGroup *Group,
+	multiplier float64,
+	currentSubsite SubsiteRateResolution,
+) (float64, SubsiteRateResolution, bool) {
 	if s == nil || apiKey == nil {
-		return multiplier
+		return multiplier, currentSubsite, false
 	}
 	upstreamGroup := s.claudeUpstreamRateGroup(ctx, apiKey, billingGroup)
 	if upstreamGroup == nil || upstreamGroup.ID == billingGroupIDOf(billingGroup) {
-		return multiplier
+		return multiplier, currentSubsite, false
 	}
-	resolved := s.ResolveUserGroupRateMultiplier(ctx, userID, upstreamGroup.ID, upstreamGroup.RateMultiplier)
+	userID := balancePreauthorizationAPIKeyUserID(apiKey)
+	if user != nil && user.ID > 0 {
+		userID = user.ID
+	}
+	resolved, resolvedSubsite := s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, upstreamGroup, userID, upstreamGroup.ID, upstreamGroup.RateMultiplier)
 	if resolved <= 0 {
-		return multiplier
+		return multiplier, currentSubsite, false
 	}
 	if resolved != multiplier {
 		logger.LegacyPrintf("service.gateway",
 			"[Billing] Claude model served by non-Claude group %d; rebasing rate multiplier from %v (billing group) to %v (claude group %d)",
 			billingGroupIDOf(billingGroup), multiplier, resolved, upstreamGroup.ID)
 	}
-	return resolved
+	return resolved, resolvedSubsite, true
 }
 
 func billingGroupIDOf(group *Group) int64 {
@@ -218,18 +229,28 @@ func claudeFallbackOverrideResolved(state claudeFallbackPricingState, resolved *
 	}
 }
 
-// adjustClaudeFallbackMultiplierForErrors 是 OpenAI 网关版本：错误路径上没有
-// GatewayService，按候选分组里第一个 Anthropic 系分组解析；
-// 找不到时原样返回，绝不发明倍率。
-func (s *OpenAIGatewayService) adjustClaudeFallbackMultiplier(ctx context.Context, userID int64, apiKey *APIKey, billingGroup *Group, multiplier float64) float64 {
+// adjustClaudeFallbackMultiplierWithSubsite 是 OpenAI 网关版本：按候选分组里第一个
+// Anthropic 系分组同步解析倍率与分站差价元数据；找不到时原样返回，绝不发明倍率。
+func (s *OpenAIGatewayService) adjustClaudeFallbackMultiplierWithSubsite(
+	ctx context.Context,
+	user *User,
+	apiKey *APIKey,
+	billingGroup *Group,
+	multiplier float64,
+	currentSubsite SubsiteRateResolution,
+) (float64, SubsiteRateResolution, bool) {
 	if s == nil || apiKey == nil {
-		return multiplier
+		return multiplier, currentSubsite, false
 	}
 	if billingGroup != nil && strings.TrimSpace(billingGroup.Platform) == PlatformAnthropic {
-		return multiplier
+		return multiplier, currentSubsite, false
 	}
 	if len(apiKey.CandidateGroupIDs()) == 0 {
-		return multiplier
+		return multiplier, currentSubsite, false
+	}
+	userID := balancePreauthorizationAPIKeyUserID(apiKey)
+	if user != nil && user.ID > 0 {
+		userID = user.ID
 	}
 	for _, groupID := range apiKey.CandidateGroupIDs() {
 		gid := groupID
@@ -244,18 +265,18 @@ func (s *OpenAIGatewayService) adjustClaudeFallbackMultiplier(ctx context.Contex
 		if group == nil || strings.TrimSpace(group.Platform) != PlatformAnthropic {
 			continue
 		}
-		resolved := s.ResolveUserGroupRateMultiplier(ctx, userID, group.ID, group.RateMultiplier)
+		resolved, resolvedSubsite := s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, group, userID, group.ID, group.RateMultiplier)
 		if resolved <= 0 {
-			return multiplier
+			return multiplier, currentSubsite, false
 		}
 		if resolved != multiplier {
 			logger.LegacyPrintf("service.openai_gateway",
 				"[Billing] Claude model served by non-Claude group %d; rebasing rate multiplier from %v to %v (claude group %d)",
 				billingGroupIDOf(billingGroup), multiplier, resolved, group.ID)
 		}
-		return resolved
+		return resolved, resolvedSubsite, true
 	}
-	return multiplier
+	return multiplier, currentSubsite, false
 }
 
 // claudeFallbackPricingGroupContextKey 在计费 ctx 上标记「本次请求必须使用

@@ -139,7 +139,7 @@ func (s *BalanceNotifyService) observeSettledBalance(
 	siteName *string,
 	siteNameLoaded *bool,
 ) {
-	if !r.NotifyEnabled {
+	if !r.NotifyEnabled || (r.TeamID != nil && *r.TeamID > 0) {
 		return
 	}
 	// 提醒偏好来自结算那条 UPDATE 的 RETURNING，全局设置已在批次入口读过一次，

@@ -134,6 +134,16 @@ func (h *UsageHandler) List(c *gin.Context) {
 		groupID = id
 	}
 
+	var teamID *int64
+	if teamIDStr := strings.TrimSpace(c.Query("team_id")); teamIDStr != "" {
+		id, err := strconv.ParseInt(teamIDStr, 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "Invalid team_id")
+			return
+		}
+		teamID = &id
+	}
+
 	model := c.Query("model")
 	requestID := strings.TrimSpace(c.Query("request_id"))
 	billingMode := strings.TrimSpace(c.Query("billing_mode"))
@@ -221,6 +231,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		SortOrder: c.DefaultQuery("sort_order", "desc"),
 	}
 	filters := usagestats.UsageLogFilters{
+		TeamID:                teamID,
 		UserID:                userID,
 		APIKeyID:              apiKeyID,
 		AccountID:             accountID,
@@ -268,8 +279,8 @@ func (h *UsageHandler) List(c *gin.Context) {
 		finished := make(map[string]struct{}, len(out))
 		for i := range out {
 			if out[i].RequestID != "" {
-				// 与在途快照的裸 request id 对齐，否则同一条请求会在途/落库各出一行。
-				finished[service.NormalizeUsageRequestIDKey(out[i].RequestID)] = struct{}{}
+				// 与在途快照的 (api_key_id, 裸 request id) 对齐，避免同队不同成员同 ID 误去重。
+				finished[service.UsageInflightDedupKey(out[i].APIKeyID, out[i].RequestID)] = struct{}{}
 			}
 		}
 		now := time.Now()
@@ -389,6 +400,16 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		groupID = id
 	}
 
+	var teamID *int64
+	if teamIDStr := strings.TrimSpace(c.Query("team_id")); teamIDStr != "" {
+		id, err := strconv.ParseInt(teamIDStr, 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "Invalid team_id")
+			return
+		}
+		teamID = &id
+	}
+
 	model := c.Query("model")
 	billingMode := strings.TrimSpace(c.Query("billing_mode"))
 
@@ -479,6 +500,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 
 	// Build filters and call GetStatsWithFilters
 	filters := usagestats.UsageLogFilters{
+		TeamID:                teamID,
 		UserID:                userID,
 		APIKeyID:              apiKeyID,
 		AccountID:             accountID,

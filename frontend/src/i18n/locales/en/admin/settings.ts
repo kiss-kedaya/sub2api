@@ -107,6 +107,13 @@ export default {
           enabled: 'Enable Available Channels',
           enabledHint: 'When off, the sidebar entry is hidden and the endpoint returns an empty list.',
         },
+        teams: {
+          title: 'Teams Collaboration',
+          description: 'Allow users to create shared team workspaces with team wallets, member quotas, and team API keys. Enabled by default.',
+          configureLink: 'Manage teams and wallets in Team Management',
+          enabled: 'Enable Teams',
+          enabledHint: 'When off, team workspaces and team sidebar/search entries are hidden.',
+        },
         modelPlaza: {
           title: 'Model Plaza',
           description: 'A public page showcasing available models and pricing by group. Disabled by default.',

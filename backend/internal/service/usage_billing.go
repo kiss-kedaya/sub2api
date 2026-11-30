@@ -34,6 +34,7 @@ type UsageBillingCommand struct {
 	RequestPayloadHash string
 
 	UserID              int64
+	TeamID              *int64 `json:"team_id,omitempty"`
 	AccountID           int64
 	SubscriptionID      *int64
 	AccountType         string
@@ -58,6 +59,14 @@ type UsageBillingCommand struct {
 	APIKeyQuotaCost      float64
 	APIKeyRateLimitCost  float64
 	AccountQuotaCost     float64
+
+	// TeamUsageBucketDate/TotalCost/ActualCost carry the daily rollup delta so
+	// UsageBillingRepository.Apply persists team_usage_daily in the same
+	// transaction as usage_billing_dedup (exact-once, crash-recoverable).
+	// Excluded from buildUsageBillingFingerprint for cross-version retry compatibility.
+	TeamUsageBucketDate string  `json:"team_usage_bucket_date,omitempty"`
+	TeamUsageTotalCost  float64 `json:"team_usage_total_cost,omitempty"`
+	TeamUsageActualCost float64 `json:"team_usage_actual_cost,omitempty"`
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -157,6 +166,9 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
 	}
+	if c.TeamID != nil && *c.TeamID > 0 {
+		raw += fmt.Sprintf("|team:%d", *c.TeamID)
+	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -196,6 +208,9 @@ type UsageBillingApplyResult struct {
 	// persisted and will be applied by the settlement worker; NewBalance is nil.
 	BalanceSettlementDeferred bool
 	APIKeyQuotaExhausted      bool
+	TeamBudgetExhausted       bool
+	TeamMemberQuotaExhausted  bool
+	TeamUsageDailyRecorded    bool
 	NewBalance                *float64           // post-deduction balance (nil = no balance deduction)
 	BalanceOverdrafted        bool               // true when the sufficient-balance guard missed and debt was still recorded
 	QuotaState                *AccountQuotaState // post-increment quota state (nil = no quota increment)
@@ -205,6 +220,7 @@ type BalancePreauthorizationCommand struct {
 	RequestID                string
 	APIKeyID                 int64
 	UserID                   int64
+	TeamID                   *int64
 	AuthorizationFingerprint string
 	HoldAmount               float64
 	ExpiresAt                time.Time
@@ -214,6 +230,7 @@ type BalancePreauthorizationRecord struct {
 	RequestID                string
 	APIKeyID                 int64
 	UserID                   int64
+	TeamID                   *int64
 	RequestFingerprint       string
 	AuthorizationFingerprint string
 	HoldAmount               float64
@@ -230,6 +247,7 @@ type BatchImageBalanceHoldCommand struct {
 	RequestFingerprint string
 	RequestPayloadHash string
 	UserID             int64
+	TeamID             *int64
 	BatchID            string
 	HoldAmount         float64
 	ActualAmount       float64
@@ -265,6 +283,9 @@ func buildBatchImageBalanceHoldFingerprint(c *BatchImageBalanceHoldCommand) stri
 	)
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
+	}
+	if c.TeamID != nil && *c.TeamID > 0 {
+		raw += fmt.Sprintf("|team:%d", *c.TeamID)
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
@@ -311,6 +332,7 @@ type UsageBillingRepository interface {
 // multiple immutable request charges have been coalesced.
 type UsageBalanceSettlementResult struct {
 	UserID     int64
+	TeamID     *int64
 	EventCount int
 	Amount     float64
 	// NewBalance is the user's balance right after the settlement UPDATE (read via

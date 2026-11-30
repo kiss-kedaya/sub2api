@@ -35,7 +35,7 @@ func TestGroupOCRPriceSurvivesSnapshotAndCopy(t *testing.T) {
 
 	var current APIKeyAuthGroupSnapshot
 	require.NoError(t, json.Unmarshal([]byte(`{"id":36,"platform":"deepseek","search_provider_config_loaded":true,"tool_pricing_config_loaded":true}`), &current))
-	loaded, used, err := svc.applyAuthCacheEntry("local-auth-fixture", &APIKeyAuthCacheEntry{Snapshot: &APIKeyAuthSnapshot{Version: apiKeyAuthSnapshotVersion, Group: &current}})
+	loaded, used, err := svc.applyAuthCacheEntry("local-auth-fixture", &APIKeyAuthCacheEntry{Snapshot: &APIKeyAuthSnapshot{Version: apiKeyAuthSnapshotVersion, TeamIdentityLoaded: true, Group: &current}})
 	require.NoError(t, err)
 	require.True(t, used)
 	require.Nil(t, loaded.Group.OCRPricePer1kPages)

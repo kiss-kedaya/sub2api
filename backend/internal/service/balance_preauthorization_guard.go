@@ -31,6 +31,7 @@ type balancePreauthorizationGuardCore struct {
 	requestID         string
 	apiKeyID          int64
 	userID            int64
+	teamID            *int64
 	attemptID         string
 	holdAmount        float64
 	outputWindow      int
@@ -312,9 +313,19 @@ func (g *BalancePreauthorizationGuard) ObserveStreamingOutput(ctx context.Contex
 // topUpHold requires core.mu. The wallet's cumulative target makes retries
 // after an ambiguous failure idempotent, including a zero-hold attempt.
 func (g *BalancePreauthorizationGuard) topUpHold(ctx context.Context, target float64) error {
-	result, err := g.core.service.wallet.TopUpLiveBalance(
-		ctx, g.core.userID, g.core.attemptID, target,
-	)
+	var result LiveBalanceResult
+	var err error
+	if g.core.teamID != nil && *g.core.teamID > 0 {
+		teamWallet, ok := g.core.service.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+		}
+		result, err = teamWallet.TopUpTeamLiveBalance(ctx, *g.core.teamID, g.core.attemptID, target)
+	} else {
+		result, err = g.core.service.wallet.TopUpLiveBalance(
+			ctx, g.core.userID, g.core.attemptID, target,
+		)
+	}
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
@@ -387,7 +398,17 @@ func (g *BalancePreauthorizationGuard) Finalize(ctx context.Context, actual floa
 }
 
 func (g *BalancePreauthorizationGuard) finalizeZeroCost(ctx context.Context) error {
-	result, err := g.core.service.wallet.RefundLiveBalance(ctx, g.core.userID, g.core.attemptID)
+	var result LiveBalanceResult
+	var err error
+	if g.core.teamID != nil && *g.core.teamID > 0 {
+		teamWallet, ok := g.core.service.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+		}
+		result, err = teamWallet.RefundTeamLiveBalance(ctx, *g.core.teamID, g.core.attemptID)
+	} else {
+		result, err = g.core.service.wallet.RefundLiveBalance(ctx, g.core.userID, g.core.attemptID)
+	}
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
@@ -401,7 +422,17 @@ func (g *BalancePreauthorizationGuard) finalizeZeroCost(ctx context.Context) err
 }
 
 func (g *BalancePreauthorizationGuard) finalizePositiveCost(ctx context.Context, actual float64) error {
-	result, err := g.core.service.wallet.FinalizeLiveBalance(ctx, g.core.userID, g.core.attemptID, actual)
+	var result LiveBalanceResult
+	var err error
+	if g.core.teamID != nil && *g.core.teamID > 0 {
+		teamWallet, ok := g.core.service.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+		}
+		result, err = teamWallet.FinalizeTeamLiveBalance(ctx, *g.core.teamID, g.core.attemptID, actual)
+	} else {
+		result, err = g.core.service.wallet.FinalizeLiveBalance(ctx, g.core.userID, g.core.attemptID, actual)
+	}
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
@@ -435,7 +466,17 @@ func (g *BalancePreauthorizationGuard) Refund(ctx context.Context) error {
 	if err := g.core.service.repo.BeginBalancePreauthorizationRefund(ctx, g.core.requestID, g.core.apiKeyID); err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
-	result, err := g.core.service.wallet.RefundLiveBalance(ctx, g.core.userID, g.core.attemptID)
+	var result LiveBalanceResult
+	var err error
+	if g.core.teamID != nil && *g.core.teamID > 0 {
+		teamWallet, ok := g.core.service.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+		}
+		result, err = teamWallet.RefundTeamLiveBalance(ctx, *g.core.teamID, g.core.attemptID)
+	} else {
+		result, err = g.core.service.wallet.RefundLiveBalance(ctx, g.core.userID, g.core.attemptID)
+	}
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}

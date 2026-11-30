@@ -49,7 +49,18 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 	}
 
 	downstream := billingGroup.RateMultiplier
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
+	teamID, _ := ctx.Value(ctxkey.TeamID).(int64)
+	if teamID > 0 {
+		if teamSubsiteID, ok := ctx.Value(ctxkey.TeamSubsiteID).(int64); ok && teamSubsiteID > 0 && s.subsiteService != nil {
+			if schedulerSnapshotOnlyFromContext(ctx) {
+				if rate, applied := s.subsiteService.ResolveSubsiteRateForTeamSnapshotOnly(teamSubsiteID, billingGroup.ID, billingGroup.RateMultiplier); applied {
+					downstream = rate
+				}
+			} else if res := s.subsiteService.ResolveSubsiteRateForTeam(ctx, teamSubsiteID, billingGroup, billingGroup.ID, billingGroup.RateMultiplier); res.Applied {
+				downstream = res.EffectiveRate
+			}
+		}
+	} else if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
 		if schedulerSnapshotOnlyFromContext(ctx) {
 			downstream = s.getUserGroupRateMultiplierSnapshotOnly(userID, billingGroup.ID, billingGroup.RateMultiplier)
 		} else {

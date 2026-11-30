@@ -5812,6 +5812,35 @@
           </SettingPanel>
         </SettingsSection>
 
+        <SettingsSection :title="t('admin.settings.features.teams.title')">
+          <template #description>
+            <span class="block">
+              {{ t('admin.settings.features.teams.description') }}
+            </span>
+            <span class="block mt-1">
+              <router-link
+                to="/admin/teams"
+                class="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                {{ t('admin.settings.features.teams.configureLink') }}
+                <span aria-hidden="true">→</span>
+              </router-link>
+            </span>
+          </template>
+          <SettingPanel hide-summary>
+            <SettingGroup>
+              <SettingRow
+                :label="t('admin.settings.features.teams.enabled')"
+                :hint="t('admin.settings.features.teams.enabledHint')"
+                :on="form.teams_enabled">
+                <template #control>
+                  <Toggle v-model="form.teams_enabled" />
+                </template>
+              </SettingRow>
+            </SettingGroup>
+          </SettingPanel>
+        </SettingsSection>
+
         <SettingsSection
           :title="t('admin.settings.features.modelPlaza.title')"
           :description="t('admin.settings.features.modelPlaza.description')"
@@ -7971,6 +8000,7 @@ type SettingsForm = Omit<
   openai_advanced_scheduler_weight_upstream_cost: string;
   openai_advanced_scheduler_weight_previous_response: string;
   openai_advanced_scheduler_weight_session_sticky: string;
+  teams_enabled: boolean;
   smtp_dispatch_strategy: "failover" | "weighted_round_robin";
   // 系统全局平台限额 map；form 内始终归一化为全 4 平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
@@ -8279,6 +8309,8 @@ const form = reactive<SettingsForm>({
   plugin_management_enabled: false,
   // Affiliate (邀请返利) feature switch
   affiliate_enabled: false,
+  // Teams collaboration feature switch
+  teams_enabled: true,
   // Allow user view error requests
   allow_user_view_error_requests: false,
 });
@@ -9919,6 +9951,7 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       plugin_management_enabled: form.plugin_management_enabled,
       // Affiliate (邀请返利) feature switch
       affiliate_enabled: form.affiliate_enabled,
+      teams_enabled: form.teams_enabled,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
     };
 

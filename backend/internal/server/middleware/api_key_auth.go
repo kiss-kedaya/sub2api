@@ -176,6 +176,24 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			abortWithAPIKeyAuthError(c, http.StatusUnauthorized, "USER_INACTIVE", "User account is not active")
 			return
 		}
+		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+			if apiKey.Team == nil || !apiKey.Team.IsActive() {
+				AbortWithError(c, http.StatusForbidden, "TEAM_DISABLED", "Team is disabled or unavailable")
+				return
+			}
+			if apiKey.TeamMember == nil || !apiKey.TeamMember.IsActive() {
+				AbortWithError(c, http.StatusForbidden, "TEAM_MEMBER_INACTIVE", "User is not an active member of this team")
+				return
+			}
+			if !teamInt64PtrEqual(apiKey.Team.SubsiteID, apiKey.User.SubsiteID) {
+				AbortWithError(c, http.StatusForbidden, "TEAM_SUBSITE_MISMATCH", "User subsite does not match team subsite")
+				return
+			}
+			if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
+				AbortWithError(c, http.StatusForbidden, "TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys")
+				return
+			}
+		}
 		if abortIfAPIKeyGroupUnavailable(c, apiKey) {
 			return
 		}
@@ -183,6 +201,13 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+			ctx = context.WithValue(ctx, ctxkey.TeamID, *apiKey.TeamID)
+			if apiKey.Team != nil && apiKey.Team.SubsiteID != nil && *apiKey.Team.SubsiteID > 0 {
+				ctx = context.WithValue(ctx, ctxkey.TeamSubsiteID, *apiKey.Team.SubsiteID)
+			}
+			c.Set(string(ContextKeyTeamID), *apiKey.TeamID)
+		}
 		c.Request = c.Request.WithContext(ctx)
 		// /v1/sub2api/billing and the key self-service endpoints (key, groups, usage, account): authentication only.
 		keySelfServiceRequest := isKeySelfServicePath(c.Request.URL.Path)
@@ -214,7 +239,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 		// 倍率自省不需要订阅数据；/v1/usage 仍保留原有订阅读取行为。
-		if isSubscriptionType && subscriptionService != nil && !keySelfServiceRequest {
+		if apiKey.TeamID == nil && isSubscriptionType && subscriptionService != nil && !keySelfServiceRequest {
 			sub, subErr := subscriptionService.GetActiveSubscription(
 				c.Request.Context(),
 				apiKey.User.ID,
@@ -248,8 +273,24 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				return
 			}
 
-			// 订阅模式：验证订阅限额
-			if subscription != nil {
+			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+				if apiKey.TeamMember == nil || !apiKey.TeamMember.IsActive() {
+					AbortWithError(c, http.StatusForbidden, "TEAM_MEMBER_INACTIVE", "User is not an active member of this team")
+					return
+				}
+				if apiKey.TeamMember.IsQuotaExhausted() {
+					AbortWithError(c, http.StatusTooManyRequests, "TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted")
+					return
+				}
+				if apiKey.Team == nil || apiKey.Team.IsBudgetExhausted() {
+					AbortWithError(c, http.StatusTooManyRequests, "TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded")
+					return
+				}
+				if apiKeyBalanceBelowAuthThreshold(apiKey.Team.Balance, cfg) {
+					AbortWithError(c, http.StatusTooManyRequests, "INSUFFICIENT_TEAM_BALANCE", "Insufficient team balance")
+					return
+				}
+			} else if subscription != nil {
 				if apiKey.Group != nil {
 					subscription.Group = apiKey.Group
 				}
@@ -522,6 +563,16 @@ func validateAPIKeyGroupAllowedForSubsite(ctx context.Context, apiKeyService *se
 		return true
 	}
 	return apiKeyService.IsGroupAllowedForSubsiteAPIKey(ctx, apiKey, apiKey.Group)
+}
+
+func teamInt64PtrEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {

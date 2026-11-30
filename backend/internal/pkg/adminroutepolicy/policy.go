@@ -95,6 +95,7 @@ const (
 	ReasonChannelPricingWrite  Reason = "channel_pricing_and_operations_writes"
 	ReasonSecurityPenaltyWrite Reason = "security_penalty_policy_and_release_writes"
 	ReasonSubsiteAdminWrite    Reason = "subsite_lifecycle_pricing_and_domain_writes"
+	ReasonTeamAdminWrite       Reason = "team_admin_mutations_and_wallet_adjustments"
 
 	// secret_free reasons
 	ReasonUsageAnalytics           Reason = "usage_analytics_no_secrets"
@@ -180,6 +181,7 @@ const (
 	ReasonRedeemCodeReadsMasked   Reason = "redeem_code_reads_return_masked_values_only"
 	ReasonPromoUsageReadsNoCode   Reason = "promo_usage_reads_exclude_grant_code"
 	ReasonSubsiteAdminRead        Reason = "subsite_management_reads_no_secret_material"
+	ReasonTeamAdministration      Reason = "team_administration_no_secret_material"
 )
 
 // Resource names the sensitive resource family a step-up route protects.
@@ -212,6 +214,7 @@ const (
 	ResourceChannelMonitors   Resource = "channel_monitors"
 	ResourceSecurityPenalties Resource = "security_penalties"
 	ResourceSubsites          Resource = "subsites"
+	ResourceTeams             Resource = "teams"
 )
 
 // Resolved is the classification of one route.
@@ -509,6 +512,7 @@ var sensitiveMutatingResources = []prefixRule{
 	{prefix: "/api/v1/admin/channels", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonChannelPricingWrite, ResourceChannels, "mutating:channels"}},
 	{prefix: "/api/v1/admin/security-penalties", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSecurityPenaltyWrite, ResourceSecurityPenalties, "mutating:security-penalties"}},
 	{prefix: "/api/v1/admin/subsites", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSubsiteAdminWrite, ResourceSubsites, "mutating:subsites"}},
+	{prefix: "/api/v1/admin/teams", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonTeamAdminWrite, ResourceTeams, "mutating:teams"}},
 }
 
 // secretFreeFamilies cover every remaining route. A route that matches none of
@@ -569,6 +573,7 @@ var secretFreeFamilies = []prefixRule{
 	{prefix: "/api/v1/admin/debug-dumps", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonDebugDumps, ResourceNone, "free:debug-dumps"}},
 	{prefix: "/api/v1/admin/system/mihomo", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonMihomoReadsRedacted, ResourceNone, "free:system.mihomo"}},
 	{prefix: "/api/v1/admin/subsites", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonSubsiteAdminRead, ResourceNone, "free:subsites"}},
+	{prefix: "/api/v1/admin/teams", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonTeamAdministration, ResourceNone, "free:teams"}},
 }
 
 // stepUpReadRuleJustifications records, per registry rule, why a read-only GET

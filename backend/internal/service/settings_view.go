@@ -324,6 +324,9 @@ type SystemSettings struct {
 
 	// 允许终端用户在用量页查看自己的失败请求
 	AllowUserViewErrorRequests bool
+
+	// 团队协作功能开关（默认开启）
+	TeamsEnabled bool
 }
 
 type DefaultSubscriptionSetting struct {
@@ -426,6 +429,9 @@ type PublicSettings struct {
 
 	// 允许终端用户在用量页查看自己的失败请求
 	AllowUserViewErrorRequests bool `json:"allow_user_view_error_requests"`
+
+	// 团队协作功能开关（默认开启）
+	TeamsEnabled bool `json:"teams_enabled"`
 
 	// 站点主题（只读公开；写入见 UpdateSiteTheme）
 	SiteTheme SiteThemeSettings

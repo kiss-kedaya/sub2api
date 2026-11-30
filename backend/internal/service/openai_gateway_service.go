@@ -510,6 +510,7 @@ type OpenAIGatewayService struct {
 	settingService          *SettingService
 	userPlatformQuotaRepo   UserPlatformQuotaRepository
 	subsiteService          *SubsiteService
+	teamUsageRecorder       TeamUsageDailyRecorder
 	liveAttestation         liveattestation.Provider
 	liveAttestationCipher   SecretEncryptor
 
@@ -768,6 +769,7 @@ func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 		balanceNotifyService:  s.balanceNotifyService,
 		userPlatformQuotaRepo: s.userPlatformQuotaRepo,
 		subsiteService:        s.subsiteService,
+		teamUsageRecorder:     s.teamUsageRecorder,
 		cfg:                   s.cfg,
 	}
 }

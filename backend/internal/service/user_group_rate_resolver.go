@@ -157,3 +157,66 @@ func (r *userGroupRateResolver) ResolveSnapshotOnly(userID, groupID int64, group
 	}
 	return groupDefaultMultiplier
 }
+
+// ResolveForAPIKeyWithSubsiteMeta resolves the effective rate multiplier for an
+// API key. For team API keys, personal user_group_rates (L2) are never applied;
+// main-site teams use groupDefaultMultiplier and subsite-bound teams use their
+// subsite L1 group rate (with userID=0).
+func (r *userGroupRateResolver) ResolveForAPIKeyWithSubsiteMeta(
+	ctx context.Context,
+	apiKey *APIKey,
+	user *User,
+	group *Group,
+	userID, groupID int64,
+	groupDefaultMultiplier float64,
+) (float64, SubsiteRateResolution) {
+	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		fallback := SubsiteRateResolution{
+			EffectiveRate: groupDefaultMultiplier,
+			FloorRate:     groupDefaultMultiplier,
+		}
+		if groupID <= 0 || r == nil || r.subsiteService == nil {
+			return groupDefaultMultiplier, fallback
+		}
+		if apiKey.Team != nil && apiKey.Team.SubsiteID != nil && *apiKey.Team.SubsiteID > 0 {
+			res := r.subsiteService.ResolveSubsiteRateForTeam(ctx, *apiKey.Team.SubsiteID, group, groupID, groupDefaultMultiplier)
+			if res.Applied {
+				return res.EffectiveRate, res
+			}
+			// Team subsite resolution failed at billing time and the charge will be
+			// priced at groupDefaultMultiplier. Freeze a zero-spread decision now so
+			// async settlement can never retroactively compute markup from a later
+			// pricing snapshot reload.
+			return groupDefaultMultiplier, SubsiteRateResolution{
+				Applied:           true,
+				EffectiveRate:     groupDefaultMultiplier,
+				FloorRate:         groupDefaultMultiplier,
+				SubsiteID:         cloneInt64Pointer(apiKey.Team.SubsiteID),
+				EligibleForSpread: false,
+			}
+		}
+		return groupDefaultMultiplier, fallback
+	}
+	return r.ResolveWithSubsiteMeta(ctx, user, group, userID, groupID, groupDefaultMultiplier)
+}
+
+// ResolveForAPIKeySnapshotOnly resolves the multiplier strictly from local
+// process caches, enforcing team rate isolation (no L2 user_group_rates lookup).
+func (r *userGroupRateResolver) ResolveForAPIKeySnapshotOnly(
+	apiKey *APIKey,
+	userID, groupID int64,
+	groupDefaultMultiplier float64,
+) float64 {
+	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		if groupID <= 0 || r == nil || r.subsiteService == nil {
+			return groupDefaultMultiplier
+		}
+		if apiKey.Team != nil && apiKey.Team.SubsiteID != nil && *apiKey.Team.SubsiteID > 0 {
+			if rate, applied := r.subsiteService.ResolveSubsiteRateForTeamSnapshotOnly(*apiKey.Team.SubsiteID, groupID, groupDefaultMultiplier); applied {
+				return rate
+			}
+		}
+		return groupDefaultMultiplier
+	}
+	return r.ResolveSnapshotOnly(userID, groupID, groupDefaultMultiplier)
+}

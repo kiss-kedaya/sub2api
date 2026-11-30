@@ -15,6 +15,7 @@ type usageStatsCacheKeyData struct {
 	RollupVersion         string `json:"rollup_version"`
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
+	TeamID                *int64 `json:"team_id,omitempty"`
 	UserID                int64  `json:"user_id"`
 	APIKeyID              int64  `json:"api_key_id"`
 	AccountID             int64  `json:"account_id"`
@@ -41,6 +42,7 @@ func usageStatsCacheKey(filters usagestats.UsageLogFilters) string {
 		RollupVersion:         reportCacheVersion(),
 		StartTime:             start,
 		EndTime:               end,
+		TeamID:                filters.TeamID,
 		UserID:                filters.UserID,
 		APIKeyID:              filters.APIKeyID,
 		AccountID:             filters.AccountID,

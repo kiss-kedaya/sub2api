@@ -197,6 +197,8 @@ export default {
     openSubsite: '开通分站',
     subsitePendingBadge: '待审核',
     subsiteManagement: '分站管理',
+    teams: '团队协作',
+    teamManagement: '团队管理',
     profile: '个人资料',
     users: '用户管理',
     groups: '分组管理',

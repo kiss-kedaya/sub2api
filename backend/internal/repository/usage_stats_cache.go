@@ -198,6 +198,8 @@ func (k usageStatsCacheKey) timeoutMemory() time.Duration {
 
 // usageFiltersFingerprint mirrors the comparable portion of UsageLogFilters.
 type usageFiltersFingerprint struct {
+	TeamID                *int64 `json:"team_id,omitempty"`
+	PersonalOnly          bool   `json:"personal_only,omitempty"`
 	UserID                int64  `json:"user_id,omitempty"`
 	APIKeyID              int64  `json:"api_key_id,omitempty"`
 	AccountID             int64  `json:"account_id,omitempty"`
@@ -220,6 +222,8 @@ type usageFiltersFingerprint struct {
 
 func usageFiltersFingerprintOf(filters UsageLogFilters) *usageFiltersFingerprint {
 	out := &usageFiltersFingerprint{
+		TeamID:                filters.TeamID,
+		PersonalOnly:          filters.PersonalOnly,
 		UserID:                filters.UserID,
 		APIKeyID:              filters.APIKeyID,
 		AccountID:             filters.AccountID,

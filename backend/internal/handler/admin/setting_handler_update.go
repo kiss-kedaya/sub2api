@@ -394,6 +394,7 @@ type UpdateSettingsRequest struct {
 	AuthSourceDingTalkPlatformQuotas map[string]*service.DefaultPlatformQuotaSetting `json:"auth_source_default_dingtalk_platform_quotas"`
 
 	AllowUserViewErrorRequests *bool `json:"allow_user_view_error_requests"`
+	TeamsEnabled               *bool `json:"teams_enabled"`
 }
 
 // UpdateSettings 更新系统设置
@@ -654,6 +655,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if stepUpEnabled == previousSettings.StepUpEnabled {
 		omitted[service.SettingKeyStepUpEnabled] = struct{}{}
+	}
+	if req.TeamsEnabled == nil {
+		omitted[service.SettingKeyTeamsEnabled] = struct{}{}
 	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
 	if req.PasskeyEnabled != nil {
@@ -1898,6 +1902,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.AllowUserViewErrorRequests
 		}(),
+		TeamsEnabled: func() bool {
+			if req.TeamsEnabled != nil {
+				return *req.TeamsEnabled
+			}
+			return previousSettings.TeamsEnabled
+		}(),
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -2694,6 +2704,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CyberSessionBlockTTLSeconds: updatedSettings.CyberSessionBlockTTLSeconds,
 		AccountSchedulingThresholds: updatedSettings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:  updatedSettings.AllowUserViewErrorRequests,
+		TeamsEnabled:                updatedSettings.TeamsEnabled,
 	}
 	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)

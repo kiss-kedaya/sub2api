@@ -18,6 +18,7 @@ type BatchImageBillingRecoveryService struct {
 	Repo         BatchImageRepository
 	Billing      UsageBillingRepository
 	BillingCache *BillingCacheService
+	APIKeyRepo   APIKeyRepository
 	AuthCache    APIKeyAuthCacheInvalidator
 	Queue        BatchImageQueue
 	StaleAfter   time.Duration
@@ -103,6 +104,12 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 			continue
 		}
 		job.Status = BatchImageJobStatusFailed
+		if job.TeamID == nil && s.APIKeyRepo != nil && job.APIKeyID != nil && *job.APIKeyID > 0 {
+			if key, keyErr := s.APIKeyRepo.GetByID(ctx, *job.APIKeyID); keyErr == nil && key != nil && key.TeamID != nil && *key.TeamID > 0 {
+				tid := *key.TeamID
+				job.TeamID = &tid
+			}
+		}
 		if err := releaseBatchImageBalanceHold(ctx, s.Billing, job, batchImageDerefString(job.RequestHash)); err != nil {
 			// job 已转 failed、不会再进入 stale 列表：必须给释放失败留下
 			// 自动重试路径（入队后由 worker 的 releaseTerminalHold 兜底），
@@ -115,7 +122,7 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 			lastErr = err
 			continue
 		}
-		invalidateBatchImageUserBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, job.UserID)
+		invalidateBatchImageBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, job.UserID, job.TeamID)
 		released++
 	}
 	return released, lastErr

@@ -26,6 +26,7 @@ const liveBalanceOutboxClaimPlannerSQL = `SET LOCAL enable_sort = off; SET LOCAL
 type liveBalanceAdjustmentOutboxRepository struct {
 	db           *sql.DB
 	cursorUserID atomic.Int64
+	teamCursorID atomic.Int64
 }
 
 func NewLiveBalanceAdjustmentOutboxRepository(db *sql.DB) service.LiveBalanceAdjustmentOutboxRepository {

@@ -339,6 +339,7 @@ export interface PublicSettings {
   subsite_footer_text?: string
   subsite_contact_url?: string
   subsite_self_apply_enabled?: boolean
+  teams_enabled?: boolean
 }
 
 export interface AuthResponse {
@@ -2558,6 +2559,7 @@ export interface UsageQueryParams {
   page_size?: number
   api_key_id?: number
   user_id?: number
+  team_id?: number | null
   account_id?: number
   group_id?: number
   model?: string

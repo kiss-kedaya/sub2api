@@ -40,10 +40,12 @@ var (
 // the repair a compare-and-swap: a concurrent authorization or outbox write
 // aborts the rebuild instead of overwriting a newer wallet.
 type LiveBalanceWatermarkState struct {
-	WalletValue     string
-	WalletExists    bool
-	WatermarkValue  string
-	WatermarkExists bool
+	WalletValue      string
+	WalletExists     bool
+	WatermarkValue   string
+	WatermarkExists  bool
+	GenerationValue  string
+	GenerationExists bool
 }
 
 type liveBalanceWatermarkHealer interface {
@@ -275,6 +277,56 @@ func syncCommittedLiveBalanceAdjustment(cache *BillingCacheService, userID int64
 		eventID,
 		delta,
 	)
+}
+
+func syncCommittedTeamLiveBalanceAdjustment(cache *BillingCacheService, teamID int64, eventID string, delta float64) {
+	if cache == nil || teamID <= 0 || delta == 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
+		return
+	}
+	var succeeded bool
+	if cache.mergeSettlementEnabled() && delta < 0 && cache.teamRepo == nil {
+		var deducted bool
+		syncCommittedLiveBalanceAdjustmentWith(
+			func(ctx context.Context) error {
+				var err error
+				if !deducted {
+					deducted = true
+					err = cache.DeductTeamBalanceCache(ctx, teamID, -delta)
+				} else {
+					// DeductTeamBalanceCache is relative; if the initial call failed
+					// with an ambiguous error, fall back to idempotent invalidation so
+					// retries never double-deduct.
+					err = cache.InvalidateTeamBalance(ctx, teamID)
+				}
+				if err == nil {
+					succeeded = true
+				}
+				return err
+			},
+			teamID,
+			eventID,
+			delta,
+		)
+		if !succeeded {
+			cache.scheduleTeamBalanceReconcileInvalidation(teamID)
+		}
+		return
+	}
+	syncCommittedLiveBalanceAdjustmentWith(
+		func(ctx context.Context) error {
+			err := cache.InvalidateTeamBalance(ctx, teamID)
+			if err == nil {
+				succeeded = true
+			}
+			return err
+		},
+		teamID,
+		eventID,
+		delta,
+	)
+	if !succeeded {
+		cache.scheduleTeamBalanceReconcileInvalidation(teamID)
+	}
 }
 
 func syncCommittedRawLiveBalanceAdjustment(cache BillingCache, userID int64, eventID string, delta float64) {

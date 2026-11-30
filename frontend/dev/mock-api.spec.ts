@@ -1010,4 +1010,51 @@ describe('local custom usage fixtures', () => {
     expect(primaryDomains).toHaveLength(1)
     expect(primaryDomains[0]?.id).toBe(firstPending.id)
   })
+
+  it('serves stateful user/admin teams APIs, usage ?team_id= filtering, and teams_enabled flag', () => {
+    const api = createMockApi(date)
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ teams_enabled: true })
+
+    const myTeams = api.handle('GET', '/api/v1/teams', query()) as Array<{ id: number; name: string }>
+    expect(myTeams.length).toBeGreaterThanOrEqual(1)
+    expect(api.handle('GET', `/api/v1/teams/${myTeams[0].id}`, query())).toMatchObject({ id: myTeams[0].id })
+
+    const pending = api.handle('GET', '/api/v1/teams/invitations/mine', query()) as Array<{ id: number }>
+    expect(pending.length).toBeGreaterThanOrEqual(1)
+
+    const preview = api.handle('GET', '/api/v1/teams/invitations/preview', query('token=demo-invite-token-1')) as { valid: boolean }
+    expect(preview.valid).toBe(true)
+
+    const createdTeam = api.handle('POST', '/api/v1/teams', query(), { name: 'Preview QA Team' }) as { id: number; name: string }
+    expect(createdTeam.name).toBe('Preview QA Team')
+
+    const deposit = api.handle('POST', `/api/v1/teams/${createdTeam.id}/wallet/deposit`, query(), { amount: 10 }) as { team_balance: number }
+    expect(deposit.team_balance).toBe(10)
+
+    const createdKey = api.handle('POST', `/api/v1/teams/${createdTeam.id}/api-keys`, query(), {
+      name: 'Fresh Team Key',
+      quota: 1,
+    }) as { id: number; quota_used: number; usage_1d: number; usage_7d: number; last_used_at: string | null }
+    expect(createdKey.id).toBeGreaterThan(403)
+    expect(createdKey.quota_used).toBe(0)
+    expect(createdKey.usage_1d).toBe(0)
+    expect(createdKey.usage_7d).toBe(0)
+    expect(createdKey.last_used_at).toBeNull()
+
+    const createdInvite = api.handle('POST', `/api/v1/teams/${createdTeam.id}/invitations`, query(), {
+      invite_type: 'link',
+      role: 'member',
+    }) as { invitation: { id: number } }
+    expect(createdInvite.invitation.id).toBeGreaterThan(302)
+
+    const teamUsage = api.handle('GET', '/api/v1/usage', query('team_id=1')) as PaginatedResponse<UsageLog & { team_id?: number }>
+    expect(teamUsage.total).toBeGreaterThan(0)
+    expect(teamUsage.items.every(row => row.team_id === 1)).toBe(true)
+
+    const adminTeams = api.handle('GET', '/api/v1/admin/teams', query()) as PaginatedResponse<{ id: number }>
+    expect(adminTeams.total).toBeGreaterThanOrEqual(2)
+    expect(api.handle('GET', `/api/v1/admin/users/${api.user.id}/teams`, query())).toEqual(
+      expect.arrayContaining([expect.objectContaining({ team_id: 1 })]),
+    )
+  })
 })

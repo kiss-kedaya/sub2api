@@ -4,9 +4,41 @@
       <template #filters>
         <div class="flex flex-col gap-3">
           <TwoFactorSuggestionBanner storage-key="keys" />
+          <div
+            v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-default px-3.5 py-2.5"
+            data-test="keys-team-scope-strip"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+              <span class="text-xs font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
+              <div class="min-w-44 w-auto sm:w-56">
+                <Select
+                  v-model="keyScopeTeamId"
+                  :options="keyScopeOptions"
+                  data-test="keys-team-scope-select"
+                  @change="onKeyScopeChange"
+                />
+              </div>
+              <span v-if="keyScopeTeamId !== null" class="text-xs text-muted">
+                {{ t('teams.adapters.teamKeysReadOnlyHint') }}
+              </span>
+            </div>
+            <UButton
+              v-if="keyScopeTeamId !== null"
+              :to="`/teams/${keyScopeTeamId}?tab=keys`"
+              size="xs"
+              color="primary"
+              variant="soft"
+              trailing-icon="i-lucide-arrow-up-right"
+              data-test="keys-open-team-workspace"
+            >
+              {{ t('teams.adapters.openTeamKeys') }}
+            </UButton>
+          </div>
           <!-- 一键处理：直接把待整改的 Key 收拢成一屏，逐把轮换或加白名单 -->
           <div
-            v-if="showRotationOnly"
+            v-if="showRotationOnly && !isTeamScope"
             class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-400/40 dark:bg-amber-400/10 dark:text-amber-50"
             data-test="keys-rotation-filter"
           >
@@ -59,7 +91,7 @@
             <UBadge color="neutral" variant="subtle" class="tabular-nums" data-test="key-count">{{ pagination.total }}</UBadge>
             <!-- 与充值/兑换门禁同源的待整改汇总（覆盖所有分页） -->
             <UBadge
-              v-if="pendingRotationCount > 0"
+              v-if="!isTeamScope && pendingRotationCount > 0"
               color="warning"
               variant="subtle"
               icon="i-lucide-shield-alert"
@@ -72,7 +104,7 @@
           </template>
           <template #actions>
             <UButton
-              v-if="pendingRotationCount > 0"
+              v-if="!isTeamScope && pendingRotationCount > 0"
               color="warning"
               variant="outline"
               icon="i-lucide-list-checks"
@@ -82,7 +114,7 @@
               {{ t('keys.rotationPendingAction') }}
             </UButton>
             <UButton
-              v-if="selectedKeyCount > 0"
+              v-if="!isTeamScope && selectedKeyCount > 0"
               color="error"
               variant="outline"
               icon="i-lucide-trash-2"
@@ -93,7 +125,7 @@
               <span class="ml-1 tabular-nums opacity-70">{{ selectedKeyCount }}</span>
             </UButton>
             <UButton
-              v-if="selectedKeyCount > 0"
+              v-if="!isTeamScope && selectedKeyCount > 0"
               color="primary"
               variant="outline"
               icon="i-lucide-pencil"
@@ -104,7 +136,7 @@
               <span class="ml-1 tabular-nums opacity-70">{{ selectedKeyCount }}</span>
             </UButton>
             <UButton
-              v-if="selectedKeyCount > 0"
+              v-if="!isTeamScope && selectedKeyCount > 0"
               color="warning"
               variant="outline"
               icon="i-lucide-refresh-cw"
@@ -170,7 +202,7 @@
             >
               {{ t('keys.agentGuide') }}
             </UButton>
-            <UButton icon="i-lucide-plus" data-tour="keys-create-btn" class="min-h-11 lg:min-h-8" @click="openCreateModal">
+            <UButton v-if="!isTeamScope" icon="i-lucide-plus" data-tour="keys-create-btn" class="min-h-11 lg:min-h-8" @click="openCreateModal">
               {{ t('keys.createKey') }}
             </UButton>
           </template>
@@ -184,7 +216,7 @@
           :loading="loading || rotationOnlyLoading"
           :server-side-sort="true"
           :sticky-actions-column="false"
-          :selectable="true"
+          :selectable="!isTeamScope"
           :row-key="keyRowId"
           v-model:selected-keys="selectedKeyIds"
           default-sort-key="created_at"
@@ -207,6 +239,7 @@
                 data-test="key-value"
               >{{ keyDisplayValue(row) }}</code>
               <UButton
+                v-if="!isTeamScope || ephemeralKeys.has(row.id)"
                 color="neutral"
                 variant="ghost"
                 size="xs"
@@ -245,6 +278,7 @@
                   {{ rotationReasonText(row) }}
                 </span>
                 <button
+                  v-if="!isTeamScope"
                   type="button"
                   class="key-risk-rotate"
                   :disabled="rotatingKeyId === row.id || row.status === 'disabled'"
@@ -259,6 +293,7 @@
                   <span>{{ t('keys.rotationFixByRotate') }}</span>
                 </button>
                 <button
+                  v-if="!isTeamScope"
                   type="button"
                   class="key-risk-rotate"
                   :title="t('keys.rotationFixByWhitelistHint')"
@@ -277,6 +312,7 @@
                   {{ t('keys.riskWarning') }}
                 </span>
                 <button
+                  v-if="!isTeamScope"
                   type="button"
                   class="key-risk-rotate"
                   :disabled="rotatingKeyId === row.id || row.status === 'disabled'"
@@ -296,7 +332,30 @@
           <template #cell-group="{ row }">
             <!-- The cell is the click target; the real <button> inside is the keyboard stop. The rate hints sit
                  beside the rate and are separate controls, so they cannot live inside that button. -->
+            <div v-if="isTeamScope" data-group-cell class="flex w-fit max-w-full items-center gap-2">
+              <GroupBadge
+                v-if="groupForKey(row, primaryGroupId(row))"
+                :name="groupForKey(row, primaryGroupId(row))!.name"
+                :platform="groupForKey(row, primaryGroupId(row))!.platform"
+                :subscription-type="groupForKey(row, primaryGroupId(row))!.subscription_type"
+                :rate-multiplier="groupForKey(row, primaryGroupId(row))!.rate_multiplier"
+                :user-rate-multiplier="userGroupRates[primaryGroupId(row)!]"
+                :peak-rate-enabled="groupForKey(row, primaryGroupId(row))!.peak_rate_enabled"
+                :peak-start="groupForKey(row, primaryGroupId(row))!.peak_start"
+                :peak-end="groupForKey(row, primaryGroupId(row))!.peak_end"
+                :peak-rate-multiplier="groupForKey(row, primaryGroupId(row))!.peak_rate_multiplier"
+                data-test="key-bound-group"
+                :data-group-id="primaryGroupId(row)"
+              />
+              <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
+              <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
+              <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
+                {{ t('keys.smartRouting') }}
+                {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
+              </UBadge>
+            </div>
             <div
+              v-else
               :ref="(el) => setGroupButtonRef(row.id, el)"
               data-group-cell
               class="group/dropdown relative -mx-2 -my-1 flex w-fit max-w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-colors duration-200 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
@@ -370,14 +429,22 @@
             <div class="text-sm">
               <div class="flex items-center gap-1.5">
                 <span class="text-muted">{{ t('keys.today') }}:</span>
-                <span class="font-medium tabular-nums text-highlighted">
-                  ${{ (usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4) }}
+                <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-today">
+                  {{
+                    isTeamScope && usageStats[row.id] === undefined
+                      ? '—'
+                      : `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}`
+                  }}
                 </span>
               </div>
               <div class="mt-0.5 flex items-center gap-1.5">
                 <span class="text-muted">{{ t('keys.total') }}:</span>
-                <span class="font-medium tabular-nums text-highlighted">
-                  ${{ (usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4) }}
+                <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-total">
+                  {{
+                    isTeamScope && usageStats[row.id] === undefined
+                      ? '—'
+                      : `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}`
+                  }}
                 </span>
               </div>
               <!-- Quota progress (if quota is set) -->
@@ -406,6 +473,7 @@
                 </div>
               </div>
               <button
+                v-if="!isTeamScope"
                 type="button"
                 class="mt-1.5 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-medium text-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/10"
                 data-test="key-usage-details"
@@ -423,11 +491,19 @@
               <div class="flex items-center gap-1.5">
                 <span class="text-muted">{{ t('keys.overview.calls24h') }}:</span>
                 <span class="font-medium tabular-nums text-highlighted" data-test="key-overview-calls">
-                  {{ overviewFor(row).requests_24h.toLocaleString() }}
+                  {{
+                    isTeamScope && keyOverview[row.id] === undefined
+                      ? '—'
+                      : overviewFor(row).requests_24h.toLocaleString()
+                  }}
                 </span>
                 <span class="text-dimmed">/</span>
                 <span class="font-medium tabular-nums text-highlighted" data-test="key-overview-cost">
-                  ${{ overviewFor(row).cost_24h.toFixed(4) }}
+                  {{
+                    isTeamScope && keyOverview[row.id] === undefined
+                      ? '—'
+                      : `$${overviewFor(row).cost_24h.toFixed(4)}`
+                  }}
                 </span>
               </div>
               <div class="text-xs" :class="overviewIPStatus(row).tone" data-test="key-overview-ip">
@@ -466,7 +542,7 @@
               </div>
               <!-- Reset button -->
               <button
-                v-if="row.usage_5h > 0 || row.usage_1d > 0 || row.usage_7d > 0"
+                v-if="!isTeamScope && (row.usage_5h > 0 || row.usage_1d > 0 || row.usage_7d > 0)"
                 @click.stop="confirmResetRateLimitFromTable(row)"
                 class="mt-0.5 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary"
                 :title="t('keys.resetRateLimitUsage')"
@@ -519,7 +595,18 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-0.5">
+            <UButton
+              v-if="isTeamScope"
+              :to="`/teams/${keyScopeTeamId}?tab=keys`"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              trailing-icon="i-lucide-arrow-up-right"
+              data-test="team-key-open-workspace"
+            >
+              {{ t('teams.actions.openWorkspace') }}
+            </UButton>
+            <div v-else class="flex items-center gap-0.5">
               <!-- 明文 key 只在创建/轮换当次可见，"使用密钥 / 导入 CCS"入口移到
                    明文回执弹窗里，避免让用户以为列表可以随时复制完整 key。 -->
               <!-- Toggle Status Button -->
@@ -549,15 +636,15 @@
 
           <template #empty>
             <EmptyState
-              v-if="showRotationOnly"
+              v-if="showRotationOnly && !isTeamScope"
               :title="t('keys.rotationNoneTitle')"
               :description="t('keys.rotationNoneDescription')"
             />
             <EmptyState
               v-else
-              :title="t('keys.noKeysYet')"
-              :description="t('keys.createFirstKey')"
-              :action-text="t('keys.createKey')"
+              :title="isTeamScope ? t('teams.keys.emptyTitle') : t('keys.noKeysYet')"
+              :description="isTeamScope ? t('teams.adapters.teamKeysReadOnlyHint') : t('keys.createFirstKey')"
+              :action-text="isTeamScope ? undefined : t('keys.createKey')"
               @action="openCreateModal"
             />
           </template>
@@ -1731,10 +1818,13 @@ import '@/styles/console-workspace.css'
 	import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, inject, type ComponentPublicInstance } from 'vue'
 	import { routeLocationKey, routerKey } from 'vue-router'
 	import { useI18n } from 'vue-i18n'
-	import { useAppStore } from '@/stores/app'
-	import { useOnboardingStore } from '@/stores/onboarding'
-	import { useAuthStore } from '@/stores/auth'
-	import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { getActivePinia } from 'pinia'
+import { useAppStore } from '@/stores/app'
+import { useOnboardingStore } from '@/stores/onboarding'
+import { useAuthStore } from '@/stores/auth'
+import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { useTeamsStore } from '@/stores/teams'
+import { teamsAPI } from '@/api/teams'
 import { cancelCollapseMotion, collapseHeight, expandHeight } from '@/utils/collapseMotion'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 import IpWhitelistAssist from '@/components/keys/IpWhitelistAssist.vue'
@@ -1818,6 +1908,36 @@ interface GroupOption {
 }
 
 const appStore = useAppStore()
+const teamsStore = getActivePinia() ? useTeamsStore() : null
+const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
+const keyScopeTeamId = ref<number | null>(null)
+let keyScopeGeneration = 0
+const isTeamScope = computed(() => keyScopeTeamId.value !== null)
+const keyScopeOptions = computed(() => [
+  { value: null, label: t('teams.adapters.scopePersonal') },
+  ...(teamsStore?.myTeams ?? []).map((team) => ({
+    value: team.id,
+    label: t('teams.adapters.scopeTeamOption', { name: team.name }),
+  })),
+])
+const onKeyScopeChange = () => {
+  keyScopeGeneration += 1
+  showRotationOnly.value = false
+  rotationOnlyRows.value = []
+  rotationOnlyLoading.value = false
+  pagination.value.page = 1
+  pagination.value.total = 0
+  pagination.value.pages = 0
+  selectedKeyIds.value = []
+  apiKeys.value = []
+  usageStats.value = {}
+  keyOverview.value = {}
+  queueWaiting.value = {}
+  ephemeralBarKeyId.value = null
+  groupSelectorKeyId.value = null
+  dropdownPosition.value = null
+  void loadApiKeys()
+}
 const onboardingStore = useOnboardingStore()
 const authStore = useAuthStore()
 // 本标签页创建/轮换得到的明文只放内存，刷新或登出即失效。
@@ -2026,7 +2146,7 @@ const showRotationOnly = ref(false)
 const rotationOnlyRows = ref<ApiKey[]>([])
 const rotationOnlyLoading = ref(false)
 
-const tableRows = computed(() => (showRotationOnly.value ? rotationOnlyRows.value : apiKeys.value))
+const tableRows = computed(() => (showRotationOnly.value && !isTeamScope.value ? rotationOnlyRows.value : apiKeys.value))
 
 // 待整改原因只做分类展示，判定本身完全由后端 needs_rotation 决定。
 const rotationReasonText = (row: ApiKey): string => {
@@ -2083,6 +2203,7 @@ const fetchRotationOnlyRows = async (): Promise<ApiKey[]> => {
 }
 
 const startRotationRemediation = async () => {
+  if (isTeamScope.value) return
   showRotationOnly.value = true
   rotationOnlyLoading.value = true
   try {
@@ -2108,7 +2229,7 @@ const stopRotationRemediation = async () => {
 // 整改动作成功后：刷新汇总数字；如果正处在"只看待整改"视图里，同步收拢剩余行。
 const syncRotationRemediation = async () => {
   void loadRotationSummary()
-  if (!showRotationOnly.value) return
+  if (!showRotationOnly.value || isTeamScope.value) return
   try {
     rotationOnlyRows.value = await fetchRotationOnlyRows()
     if (rotationOnlyRows.value.length === 0) {
@@ -2623,6 +2744,23 @@ const loadApiKeys = async () => {
   const { signal } = controller
   loading.value = true
   try {
+    if (keyScopeTeamId.value !== null) {
+      const response = await teamsAPI.listTeamAPIKeys(keyScopeTeamId.value, {
+        page: pagination.value.page,
+        page_size: pagination.value.page_size,
+        ...activeListFilters(),
+      })
+      if (signal.aborted) return
+      apiKeys.value = response.items
+      pruneSelection()
+      pagination.value.total = response.total
+      pagination.value.pages = response.pages
+      usageStats.value = {}
+      keyOverview.value = {}
+      queueWaiting.value = {}
+      loading.value = false
+      return
+    }
     const response = await keysAPI.list(pagination.value.page, pagination.value.page_size, activeListFilters(), {
       signal
     })
@@ -2665,7 +2803,7 @@ const loadApiKeys = async () => {
       keyOverview.value = {}
     }
   } catch (error) {
-    if (isAbortError(error)) {
+    if (isAbortError(error) || signal.aborted) {
       return
     }
     appStore.showError(t('keys.failedToLoad'))
@@ -2792,6 +2930,9 @@ const copyRowKey = async (row: ApiKey) => {
     if (ok) flashCopiedKey(row.id)
     return
   }
+  if (isTeamScope.value) {
+    return
+  }
   if (row.has_sealed_secret) {
     revealRow.value = row
     showRevealDialog.value = true
@@ -2911,6 +3052,7 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 }
 
 const editKey = (key: ApiKey) => {
+  if (isTeamScope.value) return
   smartRoutesOpen.value = false
   selectedKeyProvider.value = null
   selectedKey.value = key
@@ -2949,6 +3091,7 @@ const editKey = (key: ApiKey) => {
 // 风控停用的 key（risk_disabled）和待整改的 key（needs_rotation）共用这条路径。
 // 轮换与创建同级会下发明文，所以账号有可用因子时先过三选一身份校验。
 const rotateKeyValue = async (key: ApiKey) => {
+  if (isTeamScope.value) return
   if (key.status === 'disabled') {
     appStore.showError(t('keys.disabledByAdminHint'))
     return
@@ -3023,6 +3166,7 @@ const cancelRotateVerification = () => {
 }
 
 const toggleKeyStatus = async (key: ApiKey) => {
+  if (isTeamScope.value) return
   if (key.status === 'disabled') {
     appStore.showError(t('keys.disabledByAdminHint'))
     return
@@ -3055,6 +3199,7 @@ const toggleKeyStatus = async (key: ApiKey) => {
 // The rate hints in the cell are their own controls (tap or hover opens their detail), so a click on them must not
 // also open the group selector.
 const onGroupCellClick = (event: MouseEvent, key: ApiKey) => {
+  if (isTeamScope.value) return
   if (event.target instanceof Element && event.target.closest('[data-group-signals]')) return
   openGroupSelector(key)
 }
@@ -3152,6 +3297,7 @@ const closeGroupSelector = (event: MouseEvent) => {
 }
 
 const confirmDelete = (key: ApiKey) => {
+  if (isTeamScope.value) return
   selectedKey.value = key
   showDeleteDialog.value = true
 }
@@ -3441,6 +3587,7 @@ const handleSubmit = async () => {
     rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
   } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
 
+  const scopeGen = keyScopeGeneration
   submitting.value = true
   try {
     if (showEditModal.value && selectedKey.value) {
@@ -3466,7 +3613,9 @@ const handleSubmit = async () => {
         updates.status = formData.value.status
       }
       const updated = await keysAPI.update(selectedKey.value.id, updates)
-      mergeKeyLocally(updated)
+      if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+        mergeKeyLocally(updated)
+      }
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
       // 编辑里可能刚补了 IP 白名单：待整改角标与汇总数量要立刻刷新。
       await syncRotationRemediation()
@@ -3492,12 +3641,18 @@ const handleSubmit = async () => {
       )
       // 明文只在当次响应里：列表行只放脱敏视图，明文交给回执弹窗。
       const { key: createdSecret, ...createdMasked } = created
+      const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
       if (createdSecret) {
-        const createdRow = insertKeyLocally(createdMasked)
+        // A team table owns its rows and total. Skip the personal insert when scope changed.
+        const createdRow = isSamePersonalScope
+          ? insertKeyLocally(createdMasked)
+          : resolveKeyGroupRow(createdMasked)
         // 本标签页内一直能查看/复制这把 key：明文只进内存，刷新即失效。
         ephemeralKeys.remember(createdMasked.id, createdSecret)
         // 关闭回执弹窗后仍能在 5 分钟内从右下角浮条再复制一次。
-        ephemeralBarKeyId.value = createdMasked.id
+        if (isSamePersonalScope) {
+          ephemeralBarKeyId.value = createdMasked.id
+        }
         // 记录本次身份校验因子：封存密文时原样上报，二次查看要求同一因子。
         createAuthFactor.value = verification?.method ?? ''
         receiptVerifiedPassword.value = verifiedPasswordOf(verification)
@@ -3507,7 +3662,9 @@ const handleSubmit = async () => {
       } else {
         // 重试回执可能是历史快照，行状态与总数以当前列表为准。
         appStore.showSuccess(t('keys.keyCreatedReplaySuccess'))
-        void loadApiKeys()
+        if (isSamePersonalScope) {
+          void loadApiKeys()
+        }
       }
       // Only advance tour if active, on submit step, and creation succeeded
       if (onboardingStore.isCurrentStep('[data-tour="key-form-submit"]')) {
@@ -3547,6 +3704,7 @@ const handleSubmit = async () => {
 const handleDelete = async () => {
   const key = selectedKey.value
   if (!key) return
+  const scopeGen = keyScopeGeneration
 
   // Optimistic: drop the row immediately and keep a snapshot for rollback.
   showDeleteDialog.value = false
@@ -3558,12 +3716,16 @@ const handleDelete = async () => {
     await keysAPI.delete(key.id)
     ephemeralKeys.forget(key.id)
     appStore.showSuccess(t('keys.keyDeletedSuccess'))
-    await backfillPageIfEmpty()
+    if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+      await backfillPageIfEmpty()
+    }
     void syncRotationRemediation()
   } catch (error: any) {
     // 优先使用后端返回的错误消息，提供更具体的错误信息给用户
-    restoreRemovedKeys(removed)
-    applyTotalDelta(removed.length)
+    if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+      restoreRemovedKeys(removed)
+      applyTotalDelta(removed.length)
+    }
     const errorMsg = error?.response?.data?.detail || error?.message || t('keys.failedToDelete')
     appStore.showError(errorMsg)
   }
@@ -3775,29 +3937,37 @@ const handleBulkDelete = async () => {
   const ids = selectedKeyIds.value.map((id) => Number(id)).filter((id) => Number.isFinite(id))
   showBulkDeleteDialog.value = false
   if (ids.length === 0) return
+  const scopeGen = keyScopeGeneration
 
   const removed = removeKeysLocally(ids)
   applyTotalDelta(-removed.length)
 
   try {
     const result = await keysAPI.deleteMany(ids)
+    const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
     if (result.failed.length === 0) {
       result.succeeded.forEach((id) => ephemeralKeys.forget(id))
       appStore.showSuccess(t('common.deleted'))
     } else {
       // Only the failures go back into the table.
       const failedIds = new Set(result.failed.map((id) => Number(id)))
-      const failedRows = removed.filter((snapshot) => failedIds.has(snapshot.key.id))
-      restoreRemovedKeys(failedRows)
-      applyTotalDelta(failedRows.length)
+      if (isSamePersonalScope) {
+        const failedRows = removed.filter((snapshot) => failedIds.has(snapshot.key.id))
+        restoreRemovedKeys(failedRows)
+        applyTotalDelta(failedRows.length)
+      }
       ids.filter((id) => !failedIds.has(id)).forEach((id) => ephemeralKeys.forget(id))
       appStore.showError(t('keys.failedToDelete'))
     }
-    await backfillPageIfEmpty()
+    if (isSamePersonalScope) {
+      await backfillPageIfEmpty()
+    }
     void syncRotationRemediation()
   } catch (error) {
-    restoreRemovedKeys(removed)
-    applyTotalDelta(removed.length)
+    if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+      restoreRemovedKeys(removed)
+      applyTotalDelta(removed.length)
+    }
     appStore.showError(t('keys.failedToDelete'))
   }
 }
@@ -3985,6 +4155,9 @@ onMounted(() => {
   loadUserGroupRates()
   loadPublicSettings()
   loadCustomEndpoints()
+  if (teamsEnabled.value && teamsStore) {
+    void teamsStore.fetchMyTeams().catch(() => {})
+  }
   consumeQuickCreateQuery()
   document.addEventListener('click', closeGroupSelector)
   window.addEventListener('resize', handleFloatingDropdownReposition)

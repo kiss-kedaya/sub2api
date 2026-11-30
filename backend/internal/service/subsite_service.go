@@ -366,6 +366,11 @@ type SubsiteAdminConfigUpdateInput struct {
 	AutoApproveDomains   *bool
 }
 
+const (
+	SubsiteCommissionFundingScopePersonal = "personal"
+	SubsiteCommissionFundingScopeTeam     = "team"
+)
+
 type SubsiteCommissionCreditInput struct {
 	SubsiteID    int64
 	SourceType   string
@@ -373,6 +378,7 @@ type SubsiteCommissionCreditInput struct {
 	UserID       *int64
 	GroupID      *int64
 	OrderID      *int64
+	FundingScope string
 	BilledAmount decimal.Decimal
 	PlatformCost decimal.Decimal
 	SpreadAmount decimal.Decimal
@@ -1715,10 +1721,12 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 		CommissionFreezeDays:  SubsiteDefaultCommissionFreezeDay,
 		DailyTransferLimit:    SubsiteDefaultDailyTransferLimit,
 	}
+	if err := s.clearOwnerPriorSubsiteMembership(ctx, ownerUserID); err != nil {
+		return nil, err
+	}
 	if err := s.repo.CreateSubsite(ctx, sub); err != nil {
 		return nil, err
 	}
-	s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID)
 	s.InvalidateCaches(ctx)
 	return sub, nil
 }
@@ -1729,27 +1737,37 @@ func (s *SubsiteService) EdgeSecretConfigured() bool {
 	return s != nil && s.cfg != nil && strings.TrimSpace(s.cfg.Subsite.EdgeSecret) != ""
 }
 
-func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, ownerUserID int64) {
+func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, ownerUserID int64) error {
 	if s == nil || s.repo == nil || ownerUserID <= 0 {
-		return
+		return nil
 	}
 	if cleaner, ok := s.repo.(subsiteOwnerMembershipCleaner); ok {
 		if err := cleaner.ClearUserSubsiteID(ctx, ownerUserID); err != nil {
+			if errors.Is(err, ErrSubsiteOwnerInSubsiteTeam) {
+				return err
+			}
 			slog.Warn("subsite: failed to clear prior owner subsite_id", "owner_user_id", ownerUserID, "error", err)
 		}
 	}
+	return nil
 }
 
 func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUserID int64, note string) (*Subsite, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrServiceUnavailable
 	}
+	existing, err := s.repo.GetSubsiteByID(ctx, subsiteID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.clearOwnerPriorSubsiteMembership(ctx, existing.OwnerUserID); err != nil {
+		return nil, err
+	}
 	cleanNote := SanitizeSubsitePlainText(note, 500)
 	sub, err := s.repo.UpdateSubsiteStatus(ctx, subsiteID, SubsiteStatusActive, &adminUserID, &cleanNote)
 	if err != nil {
 		return nil, err
 	}
-	s.clearOwnerPriorSubsiteMembership(ctx, sub.OwnerUserID)
 	// Always invalidate caches once subsite status has been persisted, even if a
 	// subsequent domain-promotion step fails and needs to be retried idempotently.
 	defer s.InvalidateCaches(ctx)

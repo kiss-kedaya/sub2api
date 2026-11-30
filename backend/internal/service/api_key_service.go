@@ -94,6 +94,7 @@ type APIKeyUpdateFields struct {
 	Key       bool
 	Quota     bool
 	GroupID   bool
+	TeamID    bool
 	ExpiresAt bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
@@ -374,6 +375,8 @@ type APIKeyService struct {
 	billingCacheService       *BillingCacheService      // optional: captured from wire rateLimitCacheInvalid
 	concurrencyService        *ConcurrencyService
 	subsiteService            *SubsiteService
+	teamRepo                  TeamRepository
+	settingService            *SettingService
 	cfg                       *config.Config
 	authCacheL1               *ristretto.Cache
 	authNegativeCacheL1       *ristretto.Cache
@@ -390,6 +393,9 @@ type APIKeyService struct {
 	authInvalidationWG        sync.WaitGroup
 	authInvalidationConnected atomic.Bool
 	authInvalidationFailures  atomic.Uint64
+	teamAuthLocalGen          sync.Map // teamID(int64) -> *atomic.Int64
+	teamAuthMinEpoch          sync.Map // teamID(int64) -> *atomic.Int64
+	teamInvalidationSeq       atomic.Int64
 	lastUsedTouchL1           sync.Map // keyID -> nextAllowedAt(time.Time)
 	lastUsedTouchSF           singleflight.Group
 	// lastUsedScheduler is installed by the production wiring after the shared
@@ -484,6 +490,16 @@ func (s *APIKeyService) SetSubsiteService(subsiteService *SubsiteService) {
 	s.subsiteService = subsiteService
 }
 
+// SetTeamDependencies attaches optional team repository and setting service
+// used by team API key management and /v1/sub2api/account team queries.
+func (s *APIKeyService) SetTeamDependencies(teamRepo TeamRepository, settingService *SettingService) {
+	if s == nil {
+		return
+	}
+	s.teamRepo = teamRepo
+	s.settingService = settingService
+}
+
 // SubsiteService returns the wired SubsiteService when available.
 func (s *APIKeyService) SubsiteService() *SubsiteService {
 	if s == nil {
@@ -501,7 +517,13 @@ func (s *APIKeyService) IsGroupAllowedForSubsiteAPIKey(ctx context.Context, apiK
 	if group.IsSubscriptionType() {
 		return true
 	}
-	return s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, apiKey.User, group)
+	checkUser := apiKey.User
+	if apiKey.TeamID != nil && *apiKey.TeamID > 0 && apiKey.Team != nil {
+		cloned := *apiKey.User
+		cloned.SubsiteID = cloneInt64Pointer(apiKey.Team.SubsiteID)
+		checkUser = &cloned
+	}
+	return s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, checkUser, group)
 }
 
 // OverlaySubsiteGroupForAPIKey overlays subsite DisplayName, Description, and
@@ -1199,7 +1221,7 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	}
 	cacheKey := s.authCacheKey(key)
 
-	if entry, ok := s.getAuthCacheEntry(ctx, cacheKey); ok {
+	if entry, ok := s.getAuthCacheEntryForPlaintext(ctx, key, cacheKey); ok {
 		if apiKey, used, err := s.applyAuthCacheEntry(key, entry); used {
 			if err != nil {
 				return nil, fmt.Errorf("get api key: %w", err)
@@ -1272,6 +1294,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 验证所有权
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
+	}
+	if apiKey.TeamID != nil {
+		return nil, ErrAPIKeyNotFound
 	}
 
 	// 验证 IP 白名单格式

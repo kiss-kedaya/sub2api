@@ -751,6 +751,9 @@ export interface SystemSettings {
   // Affiliate (邀请返利) feature switch
   affiliate_enabled: boolean;
 
+  // Teams collaboration feature switch
+  teams_enabled?: boolean;
+
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
@@ -988,6 +991,7 @@ export interface UpdateSettingsRequest {
   payment_enabled?: boolean;
   payment_recharge_center_enabled?: boolean;
   risk_control_enabled?: boolean;
+  teams_enabled?: boolean;
 
   // Cyber session block
   cyber_session_block_enabled?: boolean;

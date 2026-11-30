@@ -197,6 +197,8 @@ export default {
     openSubsite: 'Open Subsite',
     subsitePendingBadge: 'Pending',
     subsiteManagement: 'Subsites',
+    teams: 'Teams',
+    teamManagement: 'Teams',
     profile: 'Profile',
     users: 'Users',
     groups: 'Groups',

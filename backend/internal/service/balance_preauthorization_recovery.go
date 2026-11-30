@@ -80,20 +80,27 @@ func (s *BalancePreauthorizationService) reconcileAuthorizedBalancePreauthorizat
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
 ) (BalancePreauthorizationRecord, error) {
-	reader, ok := s.wallet.(balancePreauthorizationAttemptReader)
-	if !ok {
-		return record, balancePreauthorizationUnavailable(errors.New("balance preauthorization attempt reader is unavailable"))
-	}
 	holdRepo, ok := s.repo.(balancePreauthorizationHoldRepository)
 	if !ok {
 		return record, balancePreauthorizationUnavailable(errors.New("balance preauthorization hold repository is unavailable"))
 	}
 
-	result, err := reader.ReadLiveBalanceAttempt(
-		ctx,
-		record.UserID,
-		BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID),
-	)
+	attemptID := BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID)
+	var result LiveBalanceResult
+	var err error
+	if record.TeamID != nil && *record.TeamID > 0 {
+		teamWallet, ok := s.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return record, balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+		}
+		result, err = teamWallet.ReadTeamLiveBalanceAttempt(ctx, *record.TeamID, attemptID)
+	} else {
+		reader, ok := s.wallet.(balancePreauthorizationAttemptReader)
+		if !ok {
+			return record, balancePreauthorizationUnavailable(errors.New("balance preauthorization attempt reader is unavailable"))
+		}
+		result, err = reader.ReadLiveBalanceAttempt(ctx, record.UserID, attemptID)
+	}
 	if err != nil {
 		return record, balancePreauthorizationUnavailable(err)
 	}
@@ -128,6 +135,7 @@ func (s *BalancePreauthorizationService) reconcileAuthorizedBalancePreauthorizat
 func balancePreauthorizationRecoveryHoldFingerprint(record BalancePreauthorizationRecord) string {
 	cmd := &UsageBillingCommand{
 		UserID:             record.UserID,
+		TeamID:             cloneInt64Pointer(record.TeamID),
 		APIKeyID:           record.APIKeyID,
 		BillingType:        BillingTypeBalance,
 		BalanceCost:        QuantizeUsageBillingAmount(record.HoldAmount),
@@ -141,11 +149,18 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationRefund(
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
 ) error {
-	result, err := s.wallet.RefundLiveBalance(
-		ctx,
-		record.UserID,
-		BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID),
-	)
+	attemptID := BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID)
+	var result LiveBalanceResult
+	var err error
+	if record.TeamID != nil && *record.TeamID > 0 {
+		teamWallet, ok := s.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+		}
+		result, err = teamWallet.RefundTeamLiveBalance(ctx, *record.TeamID, attemptID)
+	} else {
+		result, err = s.wallet.RefundLiveBalance(ctx, record.UserID, attemptID)
+	}
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
@@ -169,12 +184,18 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationSettlemen
 	if strings.TrimSpace(record.RequestFingerprint) == "" {
 		return balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
 	}
-	result, err := s.wallet.FinalizeLiveBalance(
-		ctx,
-		record.UserID,
-		BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID),
-		actual,
-	)
+	attemptID := BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID)
+	var result LiveBalanceResult
+	var err error
+	if record.TeamID != nil && *record.TeamID > 0 {
+		teamWallet, ok := s.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+		}
+		result, err = teamWallet.FinalizeTeamLiveBalance(ctx, *record.TeamID, attemptID, actual)
+	} else {
+		result, err = s.wallet.FinalizeLiveBalance(ctx, record.UserID, attemptID, actual)
+	}
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}

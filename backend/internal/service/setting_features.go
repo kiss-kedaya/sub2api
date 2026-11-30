@@ -96,6 +96,24 @@ func (s *SettingService) IsAffiliateEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
+// IsTeamsEnabled reports whether the Teams feature is enabled (defaults to true).
+func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
+	if s == nil || s.settingRepo == nil {
+		return TeamsEnabledDefault, nil
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyTeamsEnabled)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return TeamsEnabledDefault, nil
+		}
+		return false, ErrServiceUnavailable.WithCause(err)
+	}
+	if strings.TrimSpace(value) == "" {
+		return TeamsEnabledDefault, nil
+	}
+	return !isFalseSettingValue(value), nil
+}
+
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
 // deposits should participate in the affiliate rebate program.
 func (s *SettingService) IsAffiliateAdminRechargeEnabled(ctx context.Context) bool {
