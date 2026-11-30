@@ -563,6 +563,9 @@ func (s *SettingService) GetOpenAICodexTicketEnabled(ctx context.Context, fallba
 }
 
 func (s *SettingService) loadOpenAICodexTicketEnabled(ctx context.Context, fallback, force bool) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	previous := s.openAICodexTicketEnabledCache.Load()
 	if cached, _ := previous.(*cachedOpenAICodexTicketEnabled); !force && cached != nil && time.Now().UnixNano() < cached.expiresAt {
 		return cached.value, nil
@@ -570,6 +573,11 @@ func (s *SettingService) loadOpenAICodexTicketEnabled(ctx context.Context, fallb
 	dbCtx, cancel := context.WithTimeout(ctx, hotSettingDBTimeout)
 	defer cancel()
 	value, err := s.settingRepo.GetValue(dbCtx, SettingKeyOpenAICodexTicketEnabled)
+	// Never publish a caller-canceled/caller-expired read as a shared false
+	// entry in the cache (mirrors GetOpenAICodexTicketHarvestProxyURLWithPresence).
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	enabled := false
 	ttl := openAICodexTicketEnabledCacheTTL
 	switch {
@@ -582,6 +590,7 @@ func (s *SettingService) loadOpenAICodexTicketEnabled(ctx context.Context, fallb
 	}
 	if dbCtx.Err() != nil {
 		enabled, err = false, dbCtx.Err()
+		ttl = time.Second
 	}
 	entry := &cachedOpenAICodexTicketEnabled{value: enabled, expiresAt: time.Now().Add(ttl).UnixNano()}
 	// An admin write replaces the snapshot. A read started before that write
@@ -671,6 +680,9 @@ func (s *SettingService) GetOpenAICodexTicketHarvestProxyURLWithPresence(ctx con
 		value, err := s.settingRepo.GetValue(dbCtx, SettingKeyOpenAICodexTicketHarvestProxyURL)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if dbCtx.Err() != nil {
+			err = dbCtx.Err()
 		}
 		entry := &cachedOpenAICodexTicketHarvestProxy{
 			value: strings.TrimSpace(value), configured: err == nil,

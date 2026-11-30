@@ -301,8 +301,12 @@ func (r *usageLogRepository) GetUserModelStats(ctx context.Context, userID int64
 // what is scanned again and again is today's rows only, a fraction of the window's, so no single statement is the
 // scan of a whole month any more and today's bar is at most one cache TTL old instead of a quarter hour.
 func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) (results []TrendDataPoint, err error) {
-	trend := func(start, end time.Time, ttl time.Duration) ([]TrendDataPoint, error) {
-		return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
+	return r.getUsageTrendWithFiltersSplitMode(ctx, startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, canParallelizeWave8CachedParts(r, 2))
+}
+
+func (r *usageLogRepository) getUsageTrendWithFiltersSplitMode(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, parallel bool) (results []TrendDataPoint, err error) {
+	trend := func(taskCtx context.Context, start, end time.Time, ttl time.Duration) ([]TrendDataPoint, error) {
+		return loadUsageStatsCached(r.statsCache, taskCtx, usageStatsCacheKey{
 			Query: "usage_trend_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			// The day labels are cut in the database session's time zone, so it is part of what was asked.
 			Model: model, Timezone: resolveUsageStatsTimezone(),
@@ -316,16 +320,23 @@ func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, start
 	}
 	splitAt, split := r.keyDailyTrendSplit(apiKeyID, startTime, endTime, granularity)
 	if !split {
-		return trend(startTime, endTime, keyAggregateTTL(apiKeyID, startTime, endTime))
+		return trend(ctx, startTime, endTime, keyAggregateTTL(apiKeyID, startTime, endTime))
 	}
 	// Either part failing fails the call: half a trend would be taken for the whole of it.
-	closed, err := trend(startTime, splitAt, usageStatsKeyClosedDaysTTL)
-	if err != nil {
-		return nil, err
-	}
-	// ttl 0 is the cache's own TTL, scan budget and memory of a timeout: today holds a fraction of the window's rows.
-	today, err := trend(splitAt, endTime, 0)
-	if err != nil {
+	var closed, today []TrendDataPoint
+	if err := runWave8Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var err error
+			closed, err = trend(taskCtx, startTime, splitAt, usageStatsKeyClosedDaysTTL)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			// ttl 0 is the cache's own TTL, scan budget and memory of a timeout: today holds a fraction of the window's rows.
+			today, err = trend(taskCtx, splitAt, endTime, 0)
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
 	return mergeTrendPointsByDate(closed, today), nil
@@ -579,8 +590,8 @@ func (r *usageLogRepository) GetModelStatsWithFilters(ctx context.Context, start
 // whole days that are over, which no longer change and are kept for a day, and the rest, which is read again every
 // cache TTL or quarter hour. The parts are added up by model name (mergeModelStats). Everything else is read whole.
 func (r *usageLogRepository) GetModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8, source string) (results []ModelStat, err error) {
-	return readKeyWindow(r, apiKeyID, startTime, endTime, keyAggregateTTL(apiKeyID, startTime, endTime), func(p keyWindowPart) ([]ModelStat, error) {
-		return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
+	return readKeyWindow(ctx, r, apiKeyID, startTime, endTime, keyAggregateTTL(apiKeyID, startTime, endTime), func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
+		return loadUsageStatsCached(r.statsCache, partCtx, usageStatsCacheKey{
 			Query: "model_stats_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			ModelSource: usagestats.NormalizeModelSource(source),
 			Start:       p.start.UTC().Format(time.RFC3339Nano), End: p.end.UTC().Format(time.RFC3339Nano),
@@ -606,7 +617,7 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySourceResolved(ctx contex
 // window asked whole keeps the cache's own TTL, as before; only one API key's report that holds today is read in
 // parts (keyWindowParts), whatever the other filters are: each is a condition on the row, so the parts add up.
 func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) (results []ModelStat, err error) {
-	return readKeyWindow(r, filters.APIKeyID, startTime, endTime, 0, func(p keyWindowPart) ([]ModelStat, error) {
+	return readKeyWindow(ctx, r, filters.APIKeyID, startTime, endTime, 0, func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
 		fingerprint := usageFiltersFingerprintOf(filters)
 		if !p.whole {
 			// The key names the part's window in Start and End. The window declared in the filters is the whole one:
@@ -614,7 +625,7 @@ func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.C
 			// every minute), and none could be reused.
 			fingerprint.StartTime, fingerprint.EndTime = "", ""
 		}
-		return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
+		return loadUsageStatsCached(r.statsCache, partCtx, usageStatsCacheKey{
 			Query: "model_stats_usage_filters", ModelSource: usagestats.NormalizeModelSource(source),
 			Start: p.start.UTC().Format(time.RFC3339Nano), End: p.end.UTC().Format(time.RFC3339Nano),
 			Filters: fingerprint, TTL: p.ttl,

@@ -9,6 +9,11 @@ import (
 )
 
 func (r *opsRepository) GetWindowStats(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsWindowStats, error) {
+	parallel := r != nil && canParallelizeWave8SQLDB(r.db)
+	return r.getWindowStatsWithMode(ctx, filter, parallel)
+}
+
+func (r *opsRepository) getWindowStatsWithMode(ctx context.Context, filter *service.OpsDashboardFilter, parallel bool) (*service.OpsWindowStats, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
 	}
@@ -29,13 +34,23 @@ func (r *opsRepository) GetWindowStats(ctx context.Context, filter *service.OpsD
 		return nil, fmt.Errorf("window too large")
 	}
 
-	successCount, tokenConsumed, err := r.queryUsageCounts(ctx, filter, start, end)
-	if err != nil {
-		return nil, err
-	}
-
-	errorTotal, _, _, _, _, _, err := r.queryErrorCounts(ctx, filter, start, end)
-	if err != nil {
+	var (
+		successCount  int64
+		tokenConsumed int64
+		errorTotal    int64
+	)
+	if err := runWave8Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var err error
+			successCount, tokenConsumed, err = r.queryUsageCounts(taskCtx, filter, start, end)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			errorTotal, _, _, _, _, _, err = r.queryErrorCounts(taskCtx, filter, start, end)
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
 
