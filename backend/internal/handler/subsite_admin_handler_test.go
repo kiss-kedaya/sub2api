@@ -191,6 +191,46 @@ func (r *fakeConsoleSubsiteRepo) SetPrimaryDomain(_ context.Context, subsiteID, 
 	return nil
 }
 
+func (r *fakeConsoleSubsiteRepo) GetGroupConfig(_ context.Context, _, groupID int64) (*service.SubsiteGroupConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cfg, ok := r.groupConfigs[groupID]; ok {
+		cp := cfg
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
+func (r *fakeConsoleSubsiteRepo) UpsertGroupDisplayName(_ context.Context, subsiteID, groupID int64, displayName string, defaultRateMultiplier float64) (*service.SubsiteGroupConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.groupConfigs == nil {
+		r.groupConfigs = map[int64]service.SubsiteGroupConfig{}
+	}
+	now := time.Now().UTC()
+	if existing, ok := r.groupConfigs[groupID]; ok {
+		existing.DisplayName = displayName
+		existing.UpdatedAt = now
+		r.groupConfigs[groupID] = existing
+		cp := existing
+		return &cp, nil
+	}
+	created := service.SubsiteGroupConfig{
+		SubsiteID:      subsiteID,
+		GroupID:        groupID,
+		Enabled:        false,
+		DisplayName:    displayName,
+		Description:    "",
+		RateMultiplier: defaultRateMultiplier,
+		SortOrder:      0,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	r.groupConfigs[groupID] = created
+	cp := created
+	return &cp, nil
+}
+
 func (r *fakeConsoleSubsiteRepo) ListEnabledGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteGroupConfig, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -733,4 +773,77 @@ func TestSubsiteAdminHandler_CheckCNAMECheckHTTPSAndDBCnameTarget(t *testing.T) 
 	require.Contains(t, w.Body.String(), `"reachable":true`)
 	require.Contains(t, w.Body.String(), `"cert_status":"active"`)
 	require.Equal(t, service.SubsiteCertStatusActive, repo.domains[2].CertStatus)
+}
+
+func TestSubsiteAdminHandler_UpdateGroupDisplayNameOnlyPreservesRateAndFields(t *testing.T) {
+	subID := int64(10)
+	sub := &service.Subsite{
+		ID:                   subID,
+		OwnerUserID:          100,
+		Status:               service.SubsiteStatusActive,
+		SiteName:             "Alpha Relay",
+		RebateMode:           service.SubsiteRebateModeSpreadOnly,
+		MaxMarkupRatio:       3.0,
+		CommissionFreezeDays: 7,
+		DailyTransferLimit:   1000,
+	}
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		distGroups: []service.SubsiteDistributableGroup{
+			{ID: 10, Name: "DeepSeek Official", Platform: "deepseek", RateMultiplier: 0.3, SubsiteDistributable: true},
+			{ID: 11, Name: "Claude Core", Platform: "anthropic", RateMultiplier: 1.0, SubsiteDistributable: true},
+		},
+		groupConfigs: map[int64]service.SubsiteGroupConfig{
+			10: {
+				SubsiteID:      subID,
+				GroupID:        10,
+				Enabled:        true,
+				DisplayName:    "DeepSeek Official",
+				Description:    "Existing desc",
+				RateMultiplier: 0.7,
+				SortOrder:      3,
+			},
+		},
+		wallets: map[int64]*service.SubsiteWallet{subID: {SubsiteID: subID}},
+	}
+	cfg := &config.Config{}
+	subsiteSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	// 1. Name-only PUT preserves stored rate_multiplier (0.7), enabled, description, sort_order
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/10", bytes.NewBufferString(`{"display_name":"MAGNECT DeepSeek Pro"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var env struct {
+		Data subsiteGroupConfigDTO `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+	require.Equal(t, "MAGNECT DeepSeek Pro", env.Data.DisplayName)
+	require.InDelta(t, 0.7, env.Data.RateMultiplier, 1e-9)
+	require.True(t, env.Data.Enabled)
+	require.Equal(t, "Existing desc", env.Data.Description)
+	require.Equal(t, 3, env.Data.SortOrder)
+	require.InDelta(t, 0.7, repo.groupConfigs[10].RateMultiplier, 1e-9)
+
+	// 2. Name-only PUT on an unconfigured group inserts default hidden + floor rate
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/11", bytes.NewBufferString(`{"display_name":"Custom Claude"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "Custom Claude", repo.groupConfigs[11].DisplayName)
+	require.False(t, repo.groupConfigs[11].Enabled)
+	require.InDelta(t, 1.0, repo.groupConfigs[11].RateMultiplier, 1e-9)
+
+	// 3. Partial pricing update without rate_multiplier still returns 400
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/10", bytes.NewBufferString(`{"enabled":false,"display_name":"X"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
 }

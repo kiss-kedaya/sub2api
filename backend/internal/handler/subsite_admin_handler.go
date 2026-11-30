@@ -801,22 +801,56 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Enabled        bool    `json:"enabled"`
-		DisplayName    string  `json:"display_name"`
-		Description    string  `json:"description"`
-		RateMultiplier float64 `json:"rate_multiplier" binding:"required"`
-		SortOrder      int     `json:"sort_order"`
+		Enabled        *bool    `json:"enabled"`
+		DisplayName    *string  `json:"display_name"`
+		Description    *string  `json:"description"`
+		RateMultiplier *float64 `json:"rate_multiplier"`
+		SortOrder      *int     `json:"sort_order"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
+	// Name-only inline rename: atomically update display_name without touching
+	// stored enabled/description/rate_multiplier/sort_order (prevents stale overwrites).
+	if req.DisplayName != nil && req.RateMultiplier == nil && req.Enabled == nil && req.Description == nil && req.SortOrder == nil {
+		updated, err := h.consoleSvc.UpdateOwnerGroupDisplayName(c.Request.Context(), subsite, groupID, *req.DisplayName)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), map[string]any{
+			"display_name": updated.DisplayName,
+			"name_only":    true,
+		}, ip.GetClientIP(c))
+		response.Success(c, toSubsiteGroupConfigDTO(*updated))
+		return
+	}
+	if req.RateMultiplier == nil || *req.RateMultiplier == 0 {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	var enabled bool
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	var displayName, description string
+	if req.DisplayName != nil {
+		displayName = *req.DisplayName
+	}
+	if req.Description != nil {
+		description = *req.Description
+	}
+	var sortOrder int
+	if req.SortOrder != nil {
+		sortOrder = *req.SortOrder
+	}
 	updated, err := h.consoleSvc.UpdateOwnerGroup(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupUpdateInput{
-		Enabled:        req.Enabled,
-		DisplayName:    req.DisplayName,
-		Description:    req.Description,
-		RateMultiplier: req.RateMultiplier,
-		SortOrder:      req.SortOrder,
+		Enabled:        enabled,
+		DisplayName:    displayName,
+		Description:    description,
+		RateMultiplier: *req.RateMultiplier,
+		SortOrder:      sortOrder,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

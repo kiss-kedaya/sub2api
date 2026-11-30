@@ -164,6 +164,8 @@ export interface UpdateSubsiteGroupRequest {
   sort_order?: number
 }
 
+export type UpdateSubsiteGroupPayload = UpdateSubsiteGroupRequest | { display_name: string }
+
 export interface BatchSubsiteGroupItem extends UpdateSubsiteGroupRequest {
   group_id: number
 }
@@ -446,7 +448,7 @@ export async function listGroups(): Promise<{ items: SubsiteGroupConfig[]; max_m
 
 export async function updateGroup(
   groupId: number,
-  payload: UpdateSubsiteGroupRequest,
+  payload: UpdateSubsiteGroupPayload,
 ): Promise<SubsiteGroupConfig> {
   const { data } = await apiClient.put<SubsiteGroupConfig>(`/subsite-admin/groups/${groupId}`, payload)
   return data

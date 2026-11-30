@@ -930,7 +930,7 @@ describe('SubsiteAdminView', () => {
       platform: 'deepseek',
       floor_rate_multiplier: 0.3,
       max_rate_multiplier: 0.9,
-      rate_multiplier: 0.5,
+      rate_multiplier: 0.7,
       enabled: true,
       display_name: 'MAGNECT DeepSeek Pro',
       description: 'Original desc',
@@ -962,29 +962,30 @@ describe('SubsiteAdminView', () => {
     // Initially uses platform default name -> no customized badge
     expect(wrapper.find('[data-testid="custom-group-name-badge-10"]').exists()).toBe(false)
 
-    // Inline edit then cancel with Escape -> no API call
+    // Inline edit: Enter during IME composition must NOT save; Escape cancels without API call
     await wrapper.get('[data-testid="rename-group-10"]').trigger('click')
     expect(wrapper.find('[data-testid="inline-group-name-editor-10"]').exists()).toBe(true)
     await wrapper.get('[data-testid="inline-group-name-input-10"]').setValue('Temp Draft')
+    await wrapper.get('[data-testid="inline-group-name-input-10"]').trigger('keydown.enter', { isComposing: true })
+    expect(apiMock.updateGroup).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="inline-group-name-editor-10"]').exists()).toBe(true)
     await wrapper.get('[data-testid="inline-group-name-input-10"]').trigger('keydown.esc')
     expect(wrapper.find('[data-testid="inline-group-name-editor-10"]').exists()).toBe(false)
     expect(apiMock.updateGroup).not.toHaveBeenCalled()
 
-    // Inline edit and save custom display_name while preserving enabled/description/rate/sort_order
+    // Inline edit sends name-only payload (never overwrites concurrent rate_multiplier changes)
+    // and adopts authoritative server-returned rate (0.7)
     await wrapper.get('[data-testid="rename-group-10"]').trigger('click')
     await wrapper.get('[data-testid="inline-group-name-input-10"]').setValue('MAGNECT DeepSeek Pro')
     await wrapper.get('[data-testid="inline-group-name-save-10"]').trigger('click')
     await flushPromises()
     expect(apiMock.updateGroup).toHaveBeenCalledWith(10, {
-      enabled: true,
       display_name: 'MAGNECT DeepSeek Pro',
-      description: 'Original desc',
-      rate_multiplier: 0.5,
-      sort_order: 1,
     })
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.pricing.renameSuccess')
     expect(wrapper.get('[data-testid="group-display-name-10"]').text()).toBe('MAGNECT DeepSeek Pro')
     expect(wrapper.find('[data-testid="custom-group-name-badge-10"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('0.7x')
 
     // Quick bulk pricing preserves customized display_name
     await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')

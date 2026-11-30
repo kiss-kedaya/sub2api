@@ -1518,7 +1518,7 @@
                         :placeholder="t('subsiteAdmin.pricing.displayNamePlaceholder')"
                         :disabled="savingInlineRename"
                         :data-testid="`inline-group-name-input-${row.group_id}`"
-                        @keydown.enter.prevent="handleSaveInlineGroupName(row)"
+                        @keydown.enter="handleInlineGroupNameEnter($event, row)"
                         @keydown.esc.prevent="cancelInlineGroupRename"
                       />
                       <UButton
@@ -4854,13 +4854,14 @@ function cancelInlineGroupRename() {
 
 function startInlineGroupRename(group: SubsiteGroupConfig) {
   if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value) return
-  const cap = effectiveMaxRate(group)
-  if (group.rate_multiplier < group.floor_rate_multiplier - 1e-9 || group.rate_multiplier > cap + 1e-9) {
-    openGroupEditModal(group)
-    return
-  }
   inlineRenameGroupId.value = group.group_id
   inlineRenameValue.value = group.display_name || group.group_name
+}
+
+function handleInlineGroupNameEnter(event: KeyboardEvent, group: SubsiteGroupConfig) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void handleSaveInlineGroupName(group)
 }
 
 async function handleSaveInlineGroupName(group: SubsiteGroupConfig) {
@@ -4877,12 +4878,9 @@ async function handleSaveInlineGroupName(group: SubsiteGroupConfig) {
   }
   savingInlineRename.value = true
   try {
+    // Send name-only payload so concurrent rate/visibility updates in other tabs are never overwritten.
     const updated = await subsiteAdminAPI.updateGroup(group.group_id, {
-      enabled: group.enabled,
       display_name: nextName,
-      description: group.description || '',
-      rate_multiplier: group.rate_multiplier,
-      sort_order: group.sort_order ?? 0,
     })
     const idx = groups.value.findIndex((item) => item.group_id === group.group_id)
     if (idx >= 0) {
