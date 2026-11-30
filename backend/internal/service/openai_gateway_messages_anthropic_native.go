@@ -407,6 +407,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	var firstTokenMs *int
 	clientDisconnected := false
 	sawTerminalEvent, sawError := false, false
+	pendingTerminalHeader := false
+	pendingTerminalHasData := false
 	nonBillableUpstreamError := false
 	defer func() {
 		if err == nil && sawTerminalEvent && !sawError && result != nil && !result.ClientDisconnect {
@@ -414,6 +416,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		}
 	}()
 	pendingErrorHeader := ""
+	var pendingErrorLines strings.Builder
 
 	// The client leaving (its request ends, or a write to it fails) closes the upstream
 	// at once. Lines the scanner already queued are still processed, so a final usage
@@ -554,6 +557,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 
 	discardOrClosePartialEvent := func() {
 		eventBuf = eventBuf[:0]
+		pendingTerminalHeader = false
+		pendingTerminalHasData = false
 		if inPartialEvent && !clientDisconnected {
 			if _, err := io.WriteString(w, "\n"); err != nil {
 				markGone()
@@ -566,10 +571,12 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			return
 		}
 		header := pendingErrorHeader
+		extra := pendingErrorLines.String()
 		pendingErrorHeader = ""
+		pendingErrorLines.Reset()
 		discardOrClosePartialEvent()
 		if !clientDisconnected {
-			wire := header + "\ndata: " + anthropicSSEInterruptedErrorPayload + "\n\n"
+			wire := header + "\n" + extra + "data: " + anthropicSSEInterruptedErrorPayload + "\n\n"
 			if _, err := io.WriteString(w, wire); err != nil {
 				markGone()
 			} else {
@@ -588,33 +595,14 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					return finishIncomplete(fmt.Errorf("stream usage incomplete: upstream interrupted"))
 				}
 				if !sawTerminalEvent {
-					if sawError && len(eventBuf) > 0 && !clientDisconnected {
-						eventBuf = append(eventBuf, '\n')
-						if _, err := w.Write(eventBuf); err != nil {
-							markGone()
-						}
-						eventBuf = eventBuf[:0]
-					} else {
-						discardOrClosePartialEvent()
-					}
+					discardOrClosePartialEvent()
 					if !clientDisconnected {
 						flusher.Flush()
 					}
 					return finishIncomplete(fmt.Errorf("stream usage incomplete: missing terminal event"))
 				}
+				discardOrClosePartialEvent()
 				if !clientDisconnected {
-					if len(eventBuf) > 0 {
-						eventBuf = append(eventBuf, '\n')
-						if _, err := w.Write(eventBuf); err != nil {
-							markGone()
-						}
-						eventBuf = eventBuf[:0]
-					} else if inPartialEvent {
-						if _, err := io.WriteString(w, "\n"); err != nil {
-							markGone()
-						}
-						inPartialEvent = false
-					}
 					flusher.Flush()
 				}
 				return buildResult(), nil
@@ -625,19 +613,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					return finishIncomplete(fmt.Errorf("stream read error: %w", ev.err))
 				}
 				if sawTerminalEvent {
+					discardOrClosePartialEvent()
 					if !clientDisconnected {
-						if len(eventBuf) > 0 {
-							eventBuf = append(eventBuf, '\n')
-							if _, err := w.Write(eventBuf); err != nil {
-								markGone()
-							}
-							eventBuf = eventBuf[:0]
-						} else if inPartialEvent {
-							if _, err := io.WriteString(w, "\n"); err != nil {
-								markGone()
-							}
-							inPartialEvent = false
-						}
 						flusher.Flush()
 					}
 					return buildResult(), nil
@@ -664,6 +641,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				sawError = true
 				nonBillableUpstreamError = true
 				pendingErrorHeader = line
+				pendingErrorLines.Reset()
 				continue
 			}
 			if pendingErrorHeader != "" && line == "" {
@@ -677,6 +655,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						sawError = true
 						nonBillableUpstreamError = true
 						pendingErrorHeader = gluedHeader
+						pendingErrorLines.Reset()
 						continue
 					}
 				}
@@ -689,6 +668,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				}
 				if upstreamFinancialFailureEnvelope([]byte(data)) || pendingErrorHeader != "" && IsUpstreamFinancialError(0, []byte(data)) {
 					pendingErrorHeader = ""
+					pendingErrorLines.Reset()
 					discardOrClosePartialEvent()
 					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage([]byte(data)), "")
 					if !clientDisconnected {
@@ -704,12 +684,17 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					root = gjson.Parse(trimmed)
 				}
 				observer.ObserveAnthropic([]byte(trimmed))
-				if trimmed == "[DONE]" || root.Get("type").String() == "message_stop" {
+				if pendingTerminalHeader {
+					pendingTerminalHasData = true
+				}
+				if completeDataLine && (trimmed == "[DONE]" || root.Get("type").String() == "message_stop" || pendingTerminalHeader) {
 					sawTerminalEvent = true
 					// A sentinel ends reading but cannot overturn a provider error.
-					if root.Get("type").String() == "message_stop" {
+					if root.Get("type").String() == "message_stop" || pendingTerminalHeader {
 						nonBillableUpstreamError = false
 					}
+					pendingTerminalHeader = false
+					pendingTerminalHasData = false
 				}
 				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
 					ms := int(time.Since(startTime).Milliseconds())
@@ -717,12 +702,25 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				}
 				parseSSEUsagePassthrough(data, usage)
 				observedBytes = tally.AddData(data)
-			} else {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
+			} else if pendingErrorHeader != "" {
+				if pendingErrorLines.Len()+len(line)+1 <= anthropicSSEEventBufferCap {
+					_, _ = pendingErrorLines.WriteString(line)
+					_ = pendingErrorLines.WriteByte('\n')
+				}
+				continue
+			} else if line == "" {
+				if pendingTerminalHeader && !pendingTerminalHasData {
 					sawTerminalEvent = true
 					// Preserve the native terminal-header clearing rule.
 					nonBillableUpstreamError = false
+				}
+				pendingTerminalHeader = false
+				pendingTerminalHasData = false
+			} else {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "event:") {
+					pendingTerminalHeader = anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "")
+					pendingTerminalHasData = false
 				}
 			}
 
@@ -753,13 +751,16 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					writeBuf = append(writeBuf[:0], line...)
 					out := reverseToolNamesIfPresent(c, writeBuf)
 					if pendingErrorHeader != "" {
-						combined := make([]byte, 0, len(pendingErrorHeader)+1+len(out)+1)
+						extra := pendingErrorLines.String()
+						combined := make([]byte, 0, len(pendingErrorHeader)+1+len(extra)+len(out)+1)
 						combined = append(combined, pendingErrorHeader...)
 						combined = append(combined, '\n')
+						combined = append(combined, extra...)
 						combined = append(combined, out...)
 						combined = append(combined, '\n')
 						out = combined
 						pendingErrorHeader = ""
+						pendingErrorLines.Reset()
 					} else {
 						out = append(out, '\n')
 					}

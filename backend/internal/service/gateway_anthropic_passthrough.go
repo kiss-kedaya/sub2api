@@ -535,6 +535,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	var firstTokenMs *int
 	clientDisconnected := false
 	sawTerminalEvent := false
+	pendingTerminalHeader := false
+	pendingTerminalHasData := false
 	progress := &anthropicStreamProgress{}
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 	clientWatch := newAnthropicClientWatch(ctx, c, resp.Body)
@@ -601,7 +603,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		payload := pendingErrorData.String()
 		if pendingErrorLines.Len() > 0 {
 			wire += pendingErrorLines.String()
-		} else {
+		}
+		if pendingErrorDataLines == 0 {
 			payload = anthropicSSEInterruptedErrorPayload
 			wire += "data: " + payload + "\n"
 		}
@@ -697,6 +700,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	// starts on a clean SSE event boundary.
 	discardOrClosePartialEvent := func() {
 		eventBuf = eventBuf[:0]
+		pendingTerminalHeader = false
+		pendingTerminalHasData = false
 		if inPartialEvent && !clientDisconnected {
 			if _, err := io.WriteString(w, "\n"); err != nil {
 				markClientGone("client write failed")
@@ -731,19 +736,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					}
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, fmt.Errorf("stream usage incomplete: missing terminal event")
 				}
+				discardOrClosePartialEvent()
 				if !clientDisconnected {
-					if len(eventBuf) > 0 {
-						eventBuf = append(eventBuf, '\n')
-						if _, writeErr := w.Write(eventBuf); writeErr != nil {
-							markClientGone("client write failed")
-						}
-						eventBuf = eventBuf[:0]
-					} else if inPartialEvent {
-						if _, writeErr := io.WriteString(w, "\n"); writeErr != nil {
-							markClientGone("client write failed")
-						}
-						inPartialEvent = false
-					}
 					// 兜底补刷，确保最后一个未以空行结尾的终态事件也能及时送达客户端。
 					flusher.Flush()
 				}
@@ -761,19 +755,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					return finishPendingError()
 				}
 				if sawTerminalEvent {
+					discardOrClosePartialEvent()
 					if !clientDisconnected {
-						if len(eventBuf) > 0 {
-							eventBuf = append(eventBuf, '\n')
-							if _, writeErr := w.Write(eventBuf); writeErr != nil {
-								markClientGone("client write failed")
-							}
-							eventBuf = eventBuf[:0]
-						} else if inPartialEvent {
-							if _, writeErr := io.WriteString(w, "\n"); writeErr != nil {
-								markClientGone("client write failed")
-							}
-							inPartialEvent = false
-						}
 						flusher.Flush()
 					}
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
@@ -851,9 +834,15 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				trimmed := strings.TrimSpace(data)
 				completeDataLine = isCompleteAnthropicSSEDataPayload(trimmed)
 				observer.ObserveAnthropic([]byte(trimmed))
-				if (trimmed == "[DONE]" || strings.Contains(trimmed, "message_stop") || strings.Contains(trimmed, `\u`)) &&
-					anthropicStreamEventIsTerminal("", trimmed) {
+				if pendingTerminalHeader {
+					pendingTerminalHasData = true
+				}
+				if completeDataLine && (pendingTerminalHeader ||
+					((trimmed == "[DONE]" || strings.Contains(trimmed, "message_stop") || strings.Contains(trimmed, `\u`)) &&
+						anthropicStreamEventIsTerminal("", trimmed))) {
 					sawTerminalEvent = true
+					pendingTerminalHeader = false
+					pendingTerminalHasData = false
 				}
 				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
 					ms := int(time.Since(startTime).Milliseconds())
@@ -861,10 +850,17 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				}
 				parseSSEUsagePassthrough(data, usage)
 				observedBytes = progress.observeData(trimmed)
+			} else if line == "" {
+				if pendingTerminalHeader && !pendingTerminalHasData {
+					sawTerminalEvent = true
+				}
+				pendingTerminalHeader = false
+				pendingTerminalHasData = false
 			} else {
 				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
-					sawTerminalEvent = true
+				if strings.HasPrefix(trimmed, "event:") {
+					pendingTerminalHeader = anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "")
+					pendingTerminalHasData = false
 				}
 			}
 

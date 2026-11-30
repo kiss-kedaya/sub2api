@@ -392,4 +392,60 @@ func TestAnthropicPassthrough_GluedEventErrorAndPartialFrameProtection(t *testin
 		require.NotNil(t, res)
 		require.Equal(t, prefix+"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", rec.Body.String())
 	})
+
+	t.Run("error event with only comment metadata synthesizes valid error JSON", func(t *testing.T) {
+		wire := prefix + "event: error\n: upstream heartbeat\n\n"
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}
+
+		_, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		var streamErr *AnthropicPassthroughStreamError
+		require.ErrorAs(t, err, &streamErr)
+		require.Equal(t, anthropicSSEInterruptedErrorPayload, streamErr.RawData)
+		require.Equal(t, prefix+"event: error\n: upstream heartbeat\ndata: "+anthropicSSEInterruptedErrorPayload+"\n\n", rec.Body.String())
+	})
+
+	t.Run("truncated message_stop data at EOF is discarded and treated as incomplete", func(t *testing.T) {
+		wire := prefix + "event: message_stop\ndata: {\"type\":\"mes"
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}
+
+		_, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		require.ErrorContains(t, err, "missing terminal event")
+		require.Equal(t, prefix, rec.Body.String())
+	})
+
+	t.Run("message_stop header without data at EOF is discarded and treated as incomplete", func(t *testing.T) {
+		wire := prefix + "event: message_stop\n"
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}
+
+		_, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		require.ErrorContains(t, err, "missing terminal event")
+		require.Equal(t, prefix, rec.Body.String())
+	})
 }
