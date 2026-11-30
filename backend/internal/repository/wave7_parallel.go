@@ -16,6 +16,14 @@ func canParallelizeWave7SQLExecutor(exec sqlExecutor) bool {
 	return ok && canParallelizeWave7SQLDB(db)
 }
 
+func canParallelizeWave7StatsGate(cache *usageStatsCache, partCount int) bool {
+	if cache == nil || cache.gate == nil || partCount <= 1 {
+		return true
+	}
+	g := cache.gate
+	return cap(g.slots) >= partCount && g.ownerSlots >= partCount && g.queueTimeout > 0
+}
+
 func runWave7Tasks(ctx context.Context, parallel bool, fns ...func(context.Context) error) error {
 	if !parallel || len(fns) <= 1 {
 		for _, fn := range fns {

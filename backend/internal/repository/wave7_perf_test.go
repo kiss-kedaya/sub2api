@@ -27,6 +27,10 @@ func TestWave7ParallelGuards(t *testing.T) {
 
 	require.True(t, canParallelizeWave7SQLDB(pgDB))
 	require.True(t, canParallelizeWave7SQLExecutor(pgDB))
+	require.True(t, canParallelizeWave7StatsGate(nil, 2))
+	require.False(t, canParallelizeWave7StatsGate(&usageStatsCache{gate: newUsageStatsGate(1, time.Second)}, 2))
+	require.False(t, canParallelizeWave7StatsGate(&usageStatsCache{gate: newUsageStatsGate(4, 0)}, 2))
+	require.True(t, canParallelizeWave7StatsGate(&usageStatsCache{gate: newUsageStatsGate(4, time.Second)}, 2))
 }
 
 func TestWave7GetDashboardStats_ParallelAllSevenQueries(t *testing.T) {
@@ -77,12 +81,9 @@ func TestWave7GetUserDashboardStats_ParallelKeyCountsAndUsage(t *testing.T) {
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	userID := int64(42)
 
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM api_keys WHERE user_id = \$1 AND deleted_at IS NULL`).
-		WithArgs(userID).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(5)))
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM api_keys WHERE user_id = \$1 AND status = \$2 AND deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT COUNT\(\*\), COUNT\(\*\) FILTER \(WHERE status = \$2\) FROM api_keys WHERE user_id = \$1 AND deleted_at IS NULL`).
 		WithArgs(userID, service.StatusActive).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(3)))
+		WillReturnRows(sqlmock.NewRows([]string{"total", "active"}).AddRow(int64(5), int64(3)))
 	mock.ExpectQuery(`FROM usage_dashboard_hourly_users`).
 		WithArgs(userID, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{

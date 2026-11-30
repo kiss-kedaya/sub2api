@@ -855,6 +855,11 @@ func (r *opsRepository) BatchInsertSystemLogs(ctx context.Context, inputs []*ser
 }
 
 func (r *opsRepository) ListSystemLogs(ctx context.Context, filter *service.OpsSystemLogFilter) (*service.OpsSystemLogList, error) {
+	parallel := r != nil && canParallelizeWave7SQLDB(r.db)
+	return r.listSystemLogsWithMode(ctx, filter, parallel)
+}
+
+func (r *opsRepository) listSystemLogsWithMode(ctx context.Context, filter *service.OpsSystemLogFilter, parallel bool) (*service.OpsSystemLogList, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
 	}
@@ -879,12 +884,7 @@ func (r *opsRepository) ListSystemLogs(ctx context.Context, filter *service.OpsS
 	countCap := boundedListCountLimit(offset, pageSize)
 	countArgs := append(append([]any{}, args...), countCap)
 	countSQL := "SELECT COUNT(*) FROM (SELECT 1 FROM ops_system_logs l " + where + " LIMIT $" + itoa(len(countArgs)) + ") _c"
-	var total int
-	if err := r.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
-		return nil, err
-	}
-
-	argsWithLimit := append(args, pageSize, offset)
+	argsWithLimit := append(append([]any{}, args...), pageSize, offset)
 	query := `
 SELECT
   l.id,
@@ -906,59 +906,74 @@ FROM ops_system_logs l
 ORDER BY l.created_at DESC, l.id DESC
 LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 
-	rows, err := r.db.QueryContext(ctx, query, argsWithLimit...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	logs := make([]*service.OpsSystemLog, 0, pageSize)
-	for rows.Next() {
-		item := &service.OpsSystemLog{}
-		var userID sql.NullInt64
-		var apiKeyID sql.NullInt64
-		var accountID sql.NullInt64
-		var extraRaw string
-		if err := rows.Scan(
-			&item.ID,
-			&item.CreatedAt,
-			&item.Host,
-			&item.Level,
-			&item.Component,
-			&item.Message,
-			&item.RequestID,
-			&item.ClientRequestID,
-			&userID,
-			&apiKeyID,
-			&accountID,
-			&item.Platform,
-			&item.Model,
-			&extraRaw,
-		); err != nil {
-			return nil, err
-		}
-		if userID.Valid {
-			v := userID.Int64
-			item.UserID = &v
-		}
-		if apiKeyID.Valid {
-			v := apiKeyID.Int64
-			item.APIKeyID = &v
-		}
-		if accountID.Valid {
-			v := accountID.Int64
-			item.AccountID = &v
-		}
-		extraRaw = strings.TrimSpace(extraRaw)
-		if extraRaw != "" && extraRaw != "null" && extraRaw != "{}" {
-			extra := make(map[string]any)
-			if err := json.Unmarshal([]byte(extraRaw), &extra); err == nil {
-				item.Extra = extra
+	var (
+		total int
+		logs  []*service.OpsSystemLog
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			return r.db.QueryRowContext(taskCtx, countSQL, countArgs...).Scan(&total)
+		},
+		func(taskCtx context.Context) error {
+			rows, err := r.db.QueryContext(taskCtx, query, argsWithLimit...)
+			if err != nil {
+				return err
 			}
-		}
-		logs = append(logs, item)
-	}
-	if err := rows.Err(); err != nil {
+			defer func() { _ = rows.Close() }()
+
+			local := make([]*service.OpsSystemLog, 0, pageSize)
+			for rows.Next() {
+				item := &service.OpsSystemLog{}
+				var userID sql.NullInt64
+				var apiKeyID sql.NullInt64
+				var accountID sql.NullInt64
+				var extraRaw string
+				if err := rows.Scan(
+					&item.ID,
+					&item.CreatedAt,
+					&item.Host,
+					&item.Level,
+					&item.Component,
+					&item.Message,
+					&item.RequestID,
+					&item.ClientRequestID,
+					&userID,
+					&apiKeyID,
+					&accountID,
+					&item.Platform,
+					&item.Model,
+					&extraRaw,
+				); err != nil {
+					return err
+				}
+				if userID.Valid {
+					v := userID.Int64
+					item.UserID = &v
+				}
+				if apiKeyID.Valid {
+					v := apiKeyID.Int64
+					item.APIKeyID = &v
+				}
+				if accountID.Valid {
+					v := accountID.Int64
+					item.AccountID = &v
+				}
+				extraRaw = strings.TrimSpace(extraRaw)
+				if extraRaw != "" && extraRaw != "null" && extraRaw != "{}" {
+					extra := make(map[string]any)
+					if err := json.Unmarshal([]byte(extraRaw), &extra); err == nil {
+						item.Extra = extra
+					}
+				}
+				local = append(local, item)
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			logs = local
+			return nil
+		},
+	); err != nil {
 		return nil, err
 	}
 

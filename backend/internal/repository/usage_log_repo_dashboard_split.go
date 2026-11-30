@@ -145,7 +145,10 @@ func (r *usageLogRepository) userDashboardUsageWithMode(ctx context.Context, use
 		closed    *userDashboardPart
 		todayPart *userDashboardPart
 	)
-	if err := runWave7Tasks(ctx, parallel,
+	// Avoid self-contention on tight usage_stats_gate configs (e.g. slots=1 or queueTimeout=0)
+	// while still parallelizing the inner SQL queries within each cache load's single gate slot.
+	splitParallel := parallel && canParallelizeWave7StatsGate(r.statsCache, 2)
+	if err := runWave7Tasks(ctx, splitParallel,
 		func(taskCtx context.Context) error {
 			var err error
 			closed, err = loadUsageStatsCached(r.statsCache, taskCtx, userDashboardClosedKey(userID, closedStart, cut),

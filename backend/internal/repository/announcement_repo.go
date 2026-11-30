@@ -124,39 +124,49 @@ func (r *announcementRepository) List(
 	params pagination.PaginationParams,
 	filters service.AnnouncementListFilters,
 ) ([]service.Announcement, *pagination.PaginationResult, error) {
-	q := r.client.Announcement.Query()
-
-	if filters.Status != "" {
-		q = q.Where(announcement.StatusEQ(filters.Status))
-	}
-	if filters.SubsiteID != nil && *filters.SubsiteID > 0 {
-		q = q.Where(announcement.SubsiteIDEQ(*filters.SubsiteID))
-	} else if filters.MainOnly {
-		q = q.Where(announcement.SubsiteIDIsNil())
-	}
-	if filters.Search != "" {
-		q = q.Where(
-			announcement.Or(
-				announcement.TitleContainsFold(filters.Search),
-				announcement.ContentContainsFold(filters.Search),
-			),
-		)
-	}
-
-	total, err := q.Count(ctx)
-	if err != nil {
-		return nil, nil, err
+	buildBaseQuery := func() *dbent.AnnouncementQuery {
+		q := r.client.Announcement.Query()
+		if filters.Status != "" {
+			q = q.Where(announcement.StatusEQ(filters.Status))
+		}
+		if filters.SubsiteID != nil && *filters.SubsiteID > 0 {
+			q = q.Where(announcement.SubsiteIDEQ(*filters.SubsiteID))
+		} else if filters.MainOnly {
+			q = q.Where(announcement.SubsiteIDIsNil())
+		}
+		if filters.Search != "" {
+			q = q.Where(
+				announcement.Or(
+					announcement.TitleContainsFold(filters.Search),
+					announcement.ContentContainsFold(filters.Search),
+				),
+			)
+		}
+		return q
 	}
 
-	itemsQuery := q.
-		Offset(params.Offset()).
-		Limit(params.Limit())
-	for _, order := range announcementListOrders(params) {
-		itemsQuery = itemsQuery.Order(order)
-	}
-
-	items, err := itemsQuery.All(ctx)
-	if err != nil {
+	var (
+		total int
+		items []*dbent.Announcement
+	)
+	if err := runWave7Tasks(ctx, canParallelizeWave6EntClient(ctx, r.client),
+		func(taskCtx context.Context) error {
+			var err error
+			total, err = buildBaseQuery().Count(taskCtx)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			itemsQuery := buildBaseQuery().
+				Offset(params.Offset()).
+				Limit(params.Limit())
+			for _, order := range announcementListOrders(params) {
+				itemsQuery = itemsQuery.Order(order)
+			}
+			var err error
+			items, err = itemsQuery.All(taskCtx)
+			return err
+		},
+	); err != nil {
 		return nil, nil, err
 	}
 
