@@ -229,3 +229,167 @@ func TestAnthropicPassthroughErrorLimitDoesNotCapNormalModelOutput(t *testing.T)
 	require.NotNil(t, result)
 	require.Equal(t, wire, recorder.Body.String())
 }
+
+func TestDetectGluedAnthropicSSEErrorHeader(t *testing.T) {
+	t.Run("detects truncated delta with glued event: error", func(t *testing.T) {
+		hdr, ok := detectGluedAnthropicSSEErrorHeader(`{"type":"content_block_delta","index":1,"deevent: error`)
+		require.True(t, ok)
+		require.Equal(t, "event: error", hdr)
+	})
+
+	t.Run("detects glued event:error without space", func(t *testing.T) {
+		hdr, ok := detectGluedAnthropicSSEErrorHeader(`{"type":"content_block_delta","index":1,"deevent:error`)
+		require.True(t, ok)
+		require.Equal(t, "event: error", hdr)
+	})
+
+	t.Run("ignores legitimate JSON text mentioning event: error", func(t *testing.T) {
+		_, ok := detectGluedAnthropicSSEErrorHeader(`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"event: error"}}`)
+		require.False(t, ok)
+	})
+
+	t.Run("ignores normal truncated delta without glued error header", func(t *testing.T) {
+		_, ok := detectGluedAnthropicSSEErrorHeader(`{"type":"content_block_delta","index":1,"de`)
+		require.False(t, ok)
+	})
+}
+
+func TestAnthropicPassthrough_GluedEventErrorAndPartialFrameProtection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const prefix = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11}}}\n\n"
+
+	t.Run("glued event: error followed by upstream error data drops corrupt delta", func(t *testing.T) {
+		const errPayload = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+		wire := prefix +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":1,"deevent: error` + "\n" +
+			"data: " + errPayload + "\n\n"
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}
+
+		res, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		var streamFailure *AnthropicPassthroughStreamError
+		require.ErrorAs(t, err, &streamFailure)
+		require.Equal(t, 529, streamFailure.StatusCode)
+		require.True(t, streamFailure.ResponseWritten)
+		require.NotNil(t, res)
+		require.Equal(t, 11, res.usage.InputTokens)
+		got := rec.Body.String()
+		require.NotContains(t, got, "deevent")
+		require.NotContains(t, got, "content_block_delta")
+		require.Equal(t, prefix+"event: error\ndata: "+errPayload+"\n\n", got)
+	})
+
+	t.Run("glued event: error followed by EOF synthesizes valid error JSON", func(t *testing.T) {
+		wire := prefix +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":1,"deevent: error` + "\n\n"
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}
+
+		_, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		var streamFailure *AnthropicPassthroughStreamError
+		require.ErrorAs(t, err, &streamFailure)
+		require.Equal(t, http.StatusBadGateway, streamFailure.StatusCode)
+		require.True(t, streamFailure.ResponseWritten)
+		got := rec.Body.String()
+		require.NotContains(t, got, "deevent")
+		require.NotContains(t, got, "content_block_delta")
+		require.Equal(t, prefix+"event: error\ndata: "+anthropicSSEInterruptedErrorPayload+"\n\n", got)
+	})
+
+	t.Run("mid-event unexpected EOF drops unclosed partial event instead of leaking it", func(t *testing.T) {
+		wire := prefix +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":1,"de`
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       &streamReadCloser{payload: []byte(wire), err: io.ErrUnexpectedEOF},
+		}
+
+		res, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		require.ErrorContains(t, err, "stream read error")
+		require.NotNil(t, res)
+		require.Equal(t, prefix, rec.Body.String(), "truncated delta must never leak onto the client wire")
+	})
+
+	t.Run("mid-event clean EOF without terminal event drops unclosed partial event", func(t *testing.T) {
+		wire := prefix +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":1,"de`
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}
+
+		_, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		require.ErrorContains(t, err, "missing terminal event")
+		require.Equal(t, prefix, rec.Body.String())
+	})
+
+	t.Run("valid delta without blank line before unexpected EOF closes boundary cleanly", func(t *testing.T) {
+		const delta = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n"
+		wire := prefix + delta
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       &streamReadCloser{payload: []byte(wire), err: io.ErrUnexpectedEOF},
+		}
+
+		_, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		require.ErrorContains(t, err, "stream read error")
+		require.Equal(t, prefix+delta+"\n", rec.Body.String(), "valid delta must terminate with blank line before handler appends fallback error")
+	})
+
+	t.Run("terminal message_stop without trailing blank line still flushes cleanly", func(t *testing.T) {
+		wire := prefix + "event: message_stop\ndata: {\"type\":\"message_stop\"}"
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}
+
+		res, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4-5")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, prefix+"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", rec.Body.String())
+	})
+}

@@ -311,3 +311,83 @@ func TestNativeAnthropicPassthroughNormalizesNonMsgIDs(t *testing.T) {
 		require.Empty(t, updated)
 	})
 }
+
+func TestNativeAnthropicPassthrough_GluedEventErrorAndPartialFrameProtection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const reqJSON = `{"model":"deepseek-v4.1-flash","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	const prefix = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-v4.1-flash\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}\n\n"
+
+	t.Run("glued event: error followed by upstream error data drops corrupt delta", func(t *testing.T) {
+		const errPayload = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+		sse := prefix +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":1,"deevent: error` + "\n" +
+			"data: " + errPayload + "\n\n"
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader([]byte(reqJSON)))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		result, err := svc.ForwardAsAnthropic(context.Background(), c, nativeAnthropicTestAccount(), []byte(reqJSON), "", "")
+		require.Error(t, err)
+		require.NotNil(t, result)
+		require.True(t, result.NonBillableUpstreamError)
+		got := rec.Body.String()
+		require.NotContains(t, got, "deevent")
+		require.NotContains(t, got, "content_block_delta")
+		require.Equal(t, prefix+"event: error\ndata: "+errPayload+"\n\n", got)
+	})
+
+	t.Run("glued event: error followed by blank line synthesizes valid error JSON", func(t *testing.T) {
+		sse := prefix +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":1,"deevent: error` + "\n\n"
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader([]byte(reqJSON)))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		result, err := svc.ForwardAsAnthropic(context.Background(), c, nativeAnthropicTestAccount(), []byte(reqJSON), "", "")
+		require.Error(t, err)
+		require.NotNil(t, result)
+		got := rec.Body.String()
+		require.NotContains(t, got, "deevent")
+		require.NotContains(t, got, "content_block_delta")
+		require.Equal(t, prefix+"event: error\ndata: "+anthropicSSEInterruptedErrorPayload+"\n\n", got)
+	})
+
+	t.Run("mid-event EOF drops truncated delta without leaking onto wire", func(t *testing.T) {
+		sse := prefix +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":1,"de`
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader([]byte(reqJSON)))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		_, err := svc.ForwardAsAnthropic(context.Background(), c, nativeAnthropicTestAccount(), []byte(reqJSON), "", "")
+		require.ErrorContains(t, err, "missing terminal event")
+		require.Equal(t, prefix, rec.Body.String())
+	})
+}
