@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -10,8 +11,22 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
+	"golang.org/x/sync/errgroup"
 )
+
+func canParallelizeEntQueryClient(ctx context.Context, client *dbent.Client) bool {
+	if client == nil || dbent.TxFromContext(ctx) != nil {
+		return false
+	}
+	drv := client.Driver()
+	if dbg, ok := drv.(*dialect.DebugDriver); ok {
+		drv = dbg.Driver
+	}
+	_, ok := drv.(*entsql.Driver)
+	return ok
+}
 
 type promoCodeRepository struct {
 	client *dbent.Client
@@ -131,6 +146,9 @@ func (r *promoCodeRepository) List(ctx context.Context, params pagination.Pagina
 }
 
 func (r *promoCodeRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, status, search string) ([]service.PromoCode, *pagination.PaginationResult, error) {
+	if r == nil || r.client == nil {
+		return nil, nil, errors.New("promo code repository is not initialized")
+	}
 	q := r.client.PromoCode.Query()
 
 	if status != "" {
@@ -140,21 +158,42 @@ func (r *promoCodeRepository) ListWithFilters(ctx context.Context, params pagina
 		q = q.Where(promocode.CodeContainsFold(search))
 	}
 
-	total, err := q.Clone().Count(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	codesQuery := q.
+	codesQuery := q.Clone().
 		Offset(params.Offset()).
 		Limit(params.Limit())
 	for _, order := range promoCodeListOrder(params) {
 		codesQuery = codesQuery.Order(order)
 	}
 
-	codes, err := codesQuery.All(ctx)
-	if err != nil {
-		return nil, nil, err
+	var (
+		total int
+		codes []*dbent.PromoCode
+		err   error
+	)
+	if !canParallelizeEntQueryClient(ctx, r.client) {
+		total, err = q.Clone().Count(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		codes, err = codesQuery.All(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = q.Clone().Count(gctx)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			codes, listErr = codesQuery.All(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	outCodes := promoCodeEntitiesToService(codes)
@@ -221,22 +260,46 @@ func (r *promoCodeRepository) GetUsageByPromoCodeAndUser(ctx context.Context, pr
 }
 
 func (r *promoCodeRepository) ListUsagesByPromoCode(ctx context.Context, promoCodeID int64, params pagination.PaginationParams) ([]service.PromoCodeUsage, *pagination.PaginationResult, error) {
+	if r == nil || r.client == nil {
+		return nil, nil, errors.New("promo code repository is not initialized")
+	}
 	q := r.client.PromoCodeUsage.Query().
 		Where(promocodeusage.PromoCodeIDEQ(promoCodeID))
-
-	total, err := q.Clone().Count(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	usages, err := q.
+	listQ := q.Clone().
 		WithUser().
 		Offset(params.Offset()).
 		Limit(params.Limit()).
-		Order(dbent.Desc(promocodeusage.FieldID)).
-		All(ctx)
-	if err != nil {
-		return nil, nil, err
+		Order(dbent.Desc(promocodeusage.FieldID))
+
+	var (
+		total  int
+		usages []*dbent.PromoCodeUsage
+		err    error
+	)
+	if !canParallelizeEntQueryClient(ctx, r.client) {
+		total, err = q.Clone().Count(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		usages, err = listQ.All(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = q.Clone().Count(gctx)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			usages, listErr = listQ.All(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	outUsages := promoCodeUsageEntitiesToService(usages)

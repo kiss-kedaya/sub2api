@@ -117,16 +117,22 @@ func TestOpsAndAuditListQueries_UseBoundedCount(t *testing.T) {
 	})
 
 	t.Run("audit logs", func(t *testing.T) {
-		db, mock, captured := newCapturingSQLMock(t)
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		mock.MatchExpectationsInOrder(false)
 		repo := &auditLogRepository{db: db}
-		mock.ExpectQuery("x").WithArgs(10001).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM \(SELECT 1 FROM audit_logs l WHERE .* LIMIT \$1\) _c`).
+			WithArgs(10001).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
+		mock.ExpectQuery(`(?s)SELECT\s+l\.id,\s+l\.created_at,.*'',\s+l\.status_code,\s+l\.latency_ms,.*FROM audit_logs l`).
+			WithArgs(50, 0).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 		res, err := repo.List(context.Background(), &service.AuditLogFilter{Page: 1, PageSize: 50})
 		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
 		require.Equal(t, 5, res.Total)
-		require.Contains(t, captured.queries[0], "SELECT COUNT(*) FROM (SELECT 1 FROM audit_logs l")
-		require.Contains(t, captured.queries[0], "LIMIT $1")
 	})
 
 	t.Run("content moderation logs", func(t *testing.T) {

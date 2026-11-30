@@ -45,6 +45,17 @@ type jwtUserReader interface {
 	GetByID(ctx context.Context, id int64) (*service.User, error)
 }
 
+type authUserFastReader interface {
+	GetByIDForAuth(ctx context.Context, id int64) (*service.User, error)
+}
+
+func loadUserForAuth(ctx context.Context, reader jwtUserReader, id int64) (*service.User, error) {
+	if fast, ok := reader.(authUserFastReader); ok {
+		return fast.GetByIDForAuth(ctx, id)
+	}
+	return reader.GetByID(ctx, id)
+}
+
 type userActivityToucher interface {
 	TouchLastActiveForUser(ctx context.Context, user *service.User)
 }
@@ -113,8 +124,8 @@ func jwtAuthWithPersonalKey(
 			return
 		}
 
-		// 从数据库获取最新的用户信息
-		user, err := userService.GetByID(c.Request.Context(), claims.UserID)
+		// 从数据库获取最新的用户信息（鉴权路径无需加载头像表）
+		user, err := loadUserForAuth(c.Request.Context(), userService, claims.UserID)
 		if err != nil {
 			if errors.Is(err, service.ErrUserNotFound) {
 				AbortWithError(c, 401, "USER_NOT_FOUND", "User not found")

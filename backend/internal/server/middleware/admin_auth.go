@@ -200,8 +200,8 @@ func validateAdminAPIKey(
 		return false
 	}
 
-	// 获取真实的管理员用户
-	admin, err := userService.GetByID(c.Request.Context(), PrimaryAdminUserID)
+	// 获取真实的管理员用户（鉴权路径无需加载头像表）
+	admin, err := userService.GetByIDForAuth(c.Request.Context(), PrimaryAdminUserID)
 	if err != nil {
 		AbortWithError(c, 500, "INTERNAL_ERROR", "No admin user found")
 		return false
@@ -247,8 +247,8 @@ func validateJWTForAdmin(
 		return false
 	}
 
-	// 从数据库获取用户
-	user, err := userService.GetByID(c.Request.Context(), claims.UserID)
+	// 从数据库获取用户（鉴权路径无需加载头像表）
+	user, err := userService.GetByIDForAuth(c.Request.Context(), claims.UserID)
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
 			AbortWithError(c, 401, "USER_NOT_FOUND", "User not found")
@@ -315,7 +315,7 @@ func authenticateScopedAdminRequest(c *gin.Context, key string, settings *servic
 		AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
 		return
 	}
-	user, err := users.GetByID(c.Request.Context(), item.CreatedBy)
+	user, err := users.GetByIDForAuth(c.Request.Context(), item.CreatedBy)
 	if err != nil || user == nil || !user.IsActive() || !user.IsAdmin() {
 		AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
 		return

@@ -468,8 +468,12 @@ func (s *AnnouncementService) ListUserReadStatus(
 		return nil, nil, err
 	}
 
+	noExtra := false
 	filters := UserListFilters{
-		Search: strings.TrimSpace(search),
+		Search:               strings.TrimSpace(search),
+		IncludeSubscriptions: &noExtra,
+		IncludeAllowedGroups: &noExtra,
+		IncludeLastUsedAt:    &noExtra,
 	}
 
 	users, page, err := s.userRepo.ListWithFilters(ctx, params, filters)

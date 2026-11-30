@@ -1031,11 +1031,17 @@ func (h *UserHandler) BatchUpdateConcurrency(c *gin.Context) {
 
 	var userIDs []int64
 	if req.All {
-		// Fetch all user IDs via pagination
+		// Fetch all user IDs via pagination without expensive association/usage lookups.
 		page := 1
 		const pageSize = 500
+		noExtra := false
+		idOnlyFilters := service.UserListFilters{
+			IncludeSubscriptions: &noExtra,
+			IncludeAllowedGroups: &noExtra,
+			IncludeLastUsedAt:    &noExtra,
+		}
 		for {
-			users, _, err := h.adminService.ListUsers(c.Request.Context(), page, pageSize, service.UserListFilters{}, "id", "asc")
+			users, _, err := h.adminService.ListUsers(c.Request.Context(), page, pageSize, idOnlyFilters, "id", "asc")
 			if err != nil {
 				response.ErrorFrom(c, err)
 				return
@@ -1098,8 +1104,14 @@ func (h *UserHandler) BatchUpdateLimits(c *gin.Context) {
 		userIDs = nil
 		page := 1
 		const pageSize = 500
+		noExtra := false
+		idOnlyFilters := service.UserListFilters{
+			IncludeSubscriptions: &noExtra,
+			IncludeAllowedGroups: &noExtra,
+			IncludeLastUsedAt:    &noExtra,
+		}
 		for {
-			users, _, err := h.adminService.ListUsers(c.Request.Context(), page, pageSize, service.UserListFilters{}, "id", "asc")
+			users, _, err := h.adminService.ListUsers(c.Request.Context(), page, pageSize, idOnlyFilters, "id", "asc")
 			if err != nil {
 				response.ErrorFrom(c, err)
 				return

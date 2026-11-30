@@ -223,7 +223,7 @@ func enforceStepUpWithin(c *gin.Context, grantChecker stepUpGrantChecker, userRe
 		return false
 	}
 
-	user, err := userReader.GetByID(c.Request.Context(), subject.UserID)
+	user, err := loadUserForAuth(c.Request.Context(), userReader, subject.UserID)
 	if err != nil {
 		AbortWithError(c, 500, "INTERNAL_ERROR", "Failed to load user")
 		return false

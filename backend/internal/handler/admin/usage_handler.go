@@ -527,8 +527,15 @@ func (h *UsageHandler) SearchUsers(c *gin.Context) {
 		return
 	}
 
-	// Limit to 30 results
-	users, _, err := h.adminService.ListUsers(c.Request.Context(), 1, 30, service.UserListFilters{Search: keyword, IncludeDeleted: true}, "email", "asc")
+	// Limit to 30 results; only id/email/username/deleted are returned.
+	noExtra := false
+	users, _, err := h.adminService.ListUsers(c.Request.Context(), 1, 30, service.UserListFilters{
+		Search:               keyword,
+		IncludeDeleted:       true,
+		IncludeSubscriptions: &noExtra,
+		IncludeAllowedGroups: &noExtra,
+		IncludeLastUsedAt:    &noExtra,
+	}, "email", "asc")
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
