@@ -526,4 +526,81 @@ describe('TeamsView (Admin)', () => {
     expect(mockAdminDissolve).toHaveBeenCalledWith(12)
     expect(mockShowSuccess).toHaveBeenCalled()
   })
+
+  it('ignores stale fetchTeamDetail after switching selected team while settings save is pending', async () => {
+    const secondTeamRow: TeamAdminListItem = {
+      ...sampleTeamRow,
+      id: 13,
+      name: 'Gamma Cloud',
+    }
+    const secondTeamDetail: TeamAdminDetail = {
+      ...sampleTeamDetail,
+      team: secondTeamRow,
+      members: [],
+    }
+    mockAdminList.mockResolvedValue({
+      items: [sampleTeamRow, secondTeamRow],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    let resolveUpdate!: (value: Team) => void
+    mockAdminUpdate.mockImplementationOnce(
+      () =>
+        new Promise<Team>((resolve) => {
+          resolveUpdate = resolve
+        }),
+    )
+
+    const wrapper = mount(AdminTeamsView, {
+      global: { stubs: adminStubs },
+    })
+    await flushPromises()
+
+    const detailButtons = wrapper
+      .findAll('button')
+      .filter((btn) => btn.text().includes('admin.teams.actions.detail'))
+    expect(detailButtons).toHaveLength(2)
+
+    await detailButtons[0].trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-tab="settings"]').trigger('click')
+    await flushPromises()
+
+    const saveBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('admin.teams.detail.saveSettings'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+
+    const closeBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('admin.teams.actions.close'))
+    expect(closeBtn).toBeDefined()
+    await closeBtn!.trigger('click')
+
+    let resolveTeam13Detail!: (value: TeamAdminDetail) => void
+    mockAdminGetById.mockImplementationOnce(
+      () =>
+        new Promise<TeamAdminDetail>((resolve) => {
+          resolveTeam13Detail = resolve
+        }),
+    )
+    await detailButtons[1].trigger('click')
+    expect(mockAdminGetById).toHaveBeenLastCalledWith(13)
+
+    const getByIdCountBeforeResolve = mockAdminGetById.mock.calls.length
+    resolveUpdate({ ...sampleTeamRow, name: 'Enterprise AI Updated' })
+    await flushPromises()
+
+    expect(mockAdminGetById.mock.calls.length).toBe(getByIdCountBeforeResolve)
+
+    resolveTeam13Detail(secondTeamDetail)
+    await flushPromises()
+    expect(wrapper.find('.dialog-stub').attributes('data-title')).toBe('Gamma Cloud (#13)')
+    expect(wrapper.text()).toContain('admin.teams.detail.noMembers')
+  })
 })

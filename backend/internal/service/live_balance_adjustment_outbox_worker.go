@@ -452,21 +452,21 @@ func (w *LiveBalanceAdjustmentOutboxWorker) Health(ctx context.Context) LiveBala
 	stats, err := w.repo.Stats(ctx)
 	if err != nil {
 		health.StatsError = boundedLiveBalanceOutboxError(err)
-		return health
-	}
-	health.Pending = stats.Pending
-	health.Delivered = stats.Delivered
-	health.MaxAttempts = stats.MaxAttempts
-	if health.LastError == "" {
-		health.LastError = stats.LastError
-	}
-	if stats.OldestCreatedAt != nil {
-		health.OldestLag = time.Since(*stats.OldestCreatedAt)
-		if health.OldestLag < 0 {
-			health.OldestLag = 0
+	} else {
+		health.Pending = stats.Pending
+		health.Delivered = stats.Delivered
+		health.MaxAttempts = stats.MaxAttempts
+		if health.LastError == "" {
+			health.LastError = stats.LastError
+		}
+		if stats.OldestCreatedAt != nil {
+			health.OldestLag = time.Since(*stats.OldestCreatedAt)
+			if health.OldestLag < 0 {
+				health.OldestLag = 0
+			}
 		}
 	}
-	if w.teamRepo != nil {
+	if w.teamRepo != nil && (ctx == nil || ctx.Err() == nil) {
 		if teamStats, teamErr := w.teamRepo.TeamStats(ctx); teamErr != nil {
 			if health.StatsError == "" {
 				health.StatsError = boundedLiveBalanceOutboxError(teamErr)

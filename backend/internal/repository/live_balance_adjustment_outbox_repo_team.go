@@ -177,6 +177,12 @@ const liveTeamBalanceOutboxScanWindowSQL = `
 	WHERE team_id IS NOT NULL
 `
 
+type badTeamOutboxEvent struct {
+	id     int64
+	teamID int64
+	reason string
+}
+
 func queryTeamLiveBalanceOutboxClaim(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -192,6 +198,7 @@ func queryTeamLiveBalanceOutboxClaim(
 	}
 
 	events := make([]service.TeamLiveBalanceAdjustmentEvent, 0, limit)
+	var badEvents []badTeamOutboxEvent
 	for rows.Next() {
 		var event service.TeamLiveBalanceAdjustmentEvent
 		var deltaText string
@@ -208,15 +215,23 @@ func queryTeamLiveBalanceOutboxClaim(
 		}
 		delta, err := decimal.NewFromString(deltaText)
 		if err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("parse team live balance adjustment %d: %w", event.ID, err)
+			badEvents = append(badEvents, badTeamOutboxEvent{
+				id:     event.ID,
+				teamID: event.TeamID,
+				reason: fmt.Sprintf("parse team live balance adjustment %d: %v", event.ID, err),
+			})
+			continue
 		}
 		deltaUnits := delta.Shift(liveBalanceMoneyScale)
 		if !deltaUnits.Equal(deltaUnits.Truncate(0)) || deltaUnits.IsZero() ||
 			deltaUnits.GreaterThan(decimal.NewFromInt(maxExactLuaInteger)) ||
 			deltaUnits.LessThan(decimal.NewFromInt(-maxExactLuaInteger)) {
-			_ = rows.Close()
-			return nil, fmt.Errorf("team live balance adjustment %d exceeds exact Redis money range", event.ID)
+			badEvents = append(badEvents, badTeamOutboxEvent{
+				id:     event.ID,
+				teamID: event.TeamID,
+				reason: fmt.Sprintf("team live balance adjustment %d exceeds exact Redis money range", event.ID),
+			})
+			continue
 		}
 		event.DeltaUnits = deltaUnits.IntPart()
 		events = append(events, event)
@@ -226,6 +241,46 @@ func queryTeamLiveBalanceOutboxClaim(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(badEvents) > 0 {
+		minBadIDByTeam := make(map[int64]int64, len(badEvents))
+		for _, bad := range badEvents {
+			if cur, exists := minBadIDByTeam[bad.teamID]; !exists || bad.id < cur {
+				minBadIDByTeam[bad.teamID] = bad.id
+			}
+			if _, updErr := tx.ExecContext(ctx, `
+				UPDATE live_team_balance_adjustment_outbox
+				SET delivered_at = NOW(),
+					claimed_at = NULL,
+					claimed_by = NULL,
+					last_error = $2,
+					updated_at = NOW()
+				WHERE id = $1 AND claimed_by = $3 AND delivered_at IS NULL
+			`, bad.id, bad.reason, workerID); updErr != nil {
+				return nil, updErr
+			}
+		}
+		var releaseIDs []int64
+		filtered := make([]service.TeamLiveBalanceAdjustmentEvent, 0, len(events))
+		for _, ev := range events {
+			if badMin, hasBad := minBadIDByTeam[ev.TeamID]; hasBad && ev.ID > badMin {
+				releaseIDs = append(releaseIDs, ev.ID)
+				continue
+			}
+			filtered = append(filtered, ev)
+		}
+		if len(releaseIDs) > 0 {
+			if _, relErr := tx.ExecContext(ctx, `
+				UPDATE live_team_balance_adjustment_outbox
+				SET claimed_at = NULL,
+					claimed_by = NULL,
+					updated_at = NOW()
+				WHERE id = ANY($1::bigint[]) AND claimed_by = $2 AND delivered_at IS NULL
+			`, pq.Array(releaseIDs), workerID); relErr != nil {
+				return nil, relErr
+			}
+		}
+		events = filtered
 	}
 	return events, nil
 }
@@ -281,23 +336,37 @@ const liveTeamBalanceOutboxClaimSQL = `
 			LIMIT $4
 		) AS page
 	), ready_pages AS (
-		SELECT page.id, page.seq,
+		SELECT page.team_id, page.id, page.seq,
 			BOOL_AND(
 				(page.seq = 1 OR page.predecessor_id = page.previous_id)
 				AND page.available_at <= NOW()
 				AND (page.claimed_at IS NULL OR page.claimed_at < NOW() - ($3 * INTERVAL '1 second'))
 			) OVER (PARTITION BY page.team_id ORDER BY page.id ROWS UNBOUNDED PRECEDING) AS ready
 		FROM team_pages AS page
-	), candidates AS (
-		SELECT page.id FROM ready_pages AS page
+	), candidates AS MATERIALIZED (
+		SELECT page.team_id, page.id, page.seq FROM ready_pages AS page
 		WHERE page.ready
 		ORDER BY page.seq, page.id
 		LIMIT $2
-	), claimed AS (
-		SELECT o.id
+	), locked AS MATERIALIZED (
+		SELECT o.id, c.team_id, c.seq
 		FROM live_team_balance_adjustment_outbox AS o
 		JOIN candidates AS c ON c.id = o.id
 		FOR UPDATE OF o SKIP LOCKED
+	), claimed AS (
+		SELECT l.id
+		FROM locked AS l
+		WHERE NOT EXISTS (
+			SELECT 1
+			FROM candidates AS missing
+			WHERE missing.team_id = l.team_id
+				AND missing.seq < l.seq
+				AND NOT EXISTS (
+					SELECT 1
+					FROM locked AS present
+					WHERE present.id = missing.id
+				)
+		)
 	)
 	UPDATE live_team_balance_adjustment_outbox AS o
 	SET claimed_at = NOW(),
@@ -327,12 +396,12 @@ func (r *liveBalanceAdjustmentOutboxRepository) MarkTeamDelivered(ctx context.Co
 	return requireTeamLiveBalanceOutboxClaim(result, id, workerID, "mark delivered")
 }
 
-func (r *liveBalanceAdjustmentOutboxRepository) MarkTeamDeliveredBatch(ctx context.Context, ids []int64, workerID string) error {
+func (r *liveBalanceAdjustmentOutboxRepository) MarkTeamDeliveredBatch(ctx context.Context, ids []int64, workerID string) (int64, error) {
 	if r == nil || r.db == nil {
-		return errors.New("team live balance adjustment outbox database is unavailable")
+		return 0, errors.New("team live balance adjustment outbox database is unavailable")
 	}
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE live_team_balance_adjustment_outbox
@@ -341,16 +410,16 @@ func (r *liveBalanceAdjustmentOutboxRepository) MarkTeamDeliveredBatch(ctx conte
 		WHERE id = ANY($1::bigint[]) AND claimed_by = $2 AND delivered_at IS NULL
 	`, pq.Array(ids), workerID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if affected != int64(len(ids)) {
-		return fmt.Errorf("team live balance adjustment batch claim changed: updated %d of %d", affected, len(ids))
+		return affected, fmt.Errorf("team live balance adjustment batch claim changed: updated %d of %d", affected, len(ids))
 	}
-	return nil
+	return affected, nil
 }
 
 func (r *liveBalanceAdjustmentOutboxRepository) AbandonTeamClaimed(
@@ -379,12 +448,12 @@ func (r *liveBalanceAdjustmentOutboxRepository) AbandonTeamClaimed(
 
 func (r *liveBalanceAdjustmentOutboxRepository) AbandonTeamClaimedBatch(
 	ctx context.Context, ids []int64, workerID string, reason string,
-) error {
+) (int64, error) {
 	if r == nil || r.db == nil {
-		return errors.New("team live balance adjustment outbox database is unavailable")
+		return 0, errors.New("team live balance adjustment outbox database is unavailable")
 	}
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE live_team_balance_adjustment_outbox
@@ -396,16 +465,16 @@ func (r *liveBalanceAdjustmentOutboxRepository) AbandonTeamClaimedBatch(
 		WHERE id = ANY($1::bigint[]) AND claimed_by = $2 AND delivered_at IS NULL
 	`, pq.Array(ids), workerID, reason)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if affected != int64(len(ids)) {
-		return fmt.Errorf("team live balance adjustment batch claim changed during abandon: updated %d of %d", affected, len(ids))
+		return affected, fmt.Errorf("team live balance adjustment batch claim changed during abandon: updated %d of %d", affected, len(ids))
 	}
-	return nil
+	return affected, nil
 }
 
 func (r *liveBalanceAdjustmentOutboxRepository) RetryTeamClaimed(
@@ -436,12 +505,12 @@ func (r *liveBalanceAdjustmentOutboxRepository) RetryTeamClaimed(
 
 func (r *liveBalanceAdjustmentOutboxRepository) RetryTeamClaimedBatch(
 	ctx context.Context, ids []int64, workerID string, availableAt time.Time, lastError string,
-) error {
+) (int64, error) {
 	if r == nil || r.db == nil {
-		return errors.New("team live balance adjustment outbox database is unavailable")
+		return 0, errors.New("team live balance adjustment outbox database is unavailable")
 	}
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE live_team_balance_adjustment_outbox
@@ -450,16 +519,16 @@ func (r *liveBalanceAdjustmentOutboxRepository) RetryTeamClaimedBatch(
 		WHERE id = ANY($1::bigint[]) AND claimed_by = $2 AND delivered_at IS NULL
 	`, pq.Array(ids), workerID, availableAt, lastError)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if affected != int64(len(ids)) {
-		return fmt.Errorf("team live balance adjustment batch claim changed during retry: updated %d of %d", affected, len(ids))
+		return affected, fmt.Errorf("team live balance adjustment batch claim changed during retry: updated %d of %d", affected, len(ids))
 	}
-	return nil
+	return affected, nil
 }
 
 func requireTeamLiveBalanceOutboxClaim(result sql.Result, id int64, workerID, operation string) error {

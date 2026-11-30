@@ -146,21 +146,7 @@ func (h *GatewayHandler) KeyAccount(c *gin.Context) {
 				partial = append(partial, "today")
 			}
 		} else {
-			if summary, err := h.apiKeyService.GetTeamDayUsageSummary(ctx, *apiKey.TeamID, frame.Now); err == nil && summary != nil {
-				labelLoc := frame.Loc
-				if serverLoc != nil {
-					labelLoc = serverLoc
-				}
-				dayStr := frame.Now.In(labelLoc).Format("2006-01-02")
-				resp.Today = &keyUsageBlock{
-					Label:              "today",
-					Start:              dayStr,
-					End:                dayStr,
-					APIKeyUsageSummary: *summary,
-				}
-			} else {
-				partial = append(partial, "today")
-			}
+			partial = append(partial, "today")
 		}
 	} else {
 		if wallet, err := h.apiKeyService.GetAccountWallet(ctx, apiKey.UserID); err == nil && wallet != nil {

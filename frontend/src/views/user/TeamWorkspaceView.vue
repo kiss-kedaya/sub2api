@@ -1642,6 +1642,85 @@
       @use="openUseDialogFromSecret"
     />
 
+    <!-- Detached One-time Secret Receipt Dialog (from a previous team visit) -->
+    <BaseDialog
+      :show="Boolean(activeDetachedReceipt)"
+      :title="t('teams.keys.detachedReceiptTitle')"
+      :description="activeDetachedReceipt ? t('teams.keys.detachedReceiptDescription', { team: activeDetachedReceipt.teamName, id: activeDetachedReceipt.teamId }) : ''"
+      width="normal"
+      :close-on-click-outside="false"
+      :close-on-escape="false"
+      @close="activeDetachedReceipt && dismissDetachedReceipt(activeDetachedReceipt.id)"
+    >
+      <div v-if="activeDetachedReceipt" class="space-y-3" data-testid="detached-secret-receipt-dialog">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-muted/30 px-3 py-2 text-xs">
+          <div class="min-w-0">
+            <span class="text-muted">{{ t('teams.keys.detachedReceiptTeamLabel') }}: </span>
+            <span class="font-semibold text-highlighted" data-testid="detached-secret-receipt-team">
+              {{ activeDetachedReceipt.teamName }} (#{{ activeDetachedReceipt.teamId }})
+            </span>
+          </div>
+          <UBadge
+            :color="activeDetachedReceipt.action === 'created' ? 'success' : 'warning'"
+            variant="subtle"
+            size="xs"
+          >
+            {{
+              activeDetachedReceipt.action === 'created'
+                ? t('teams.keys.detachedReceiptCreatedBadge')
+                : t('teams.keys.detachedReceiptRotatedBadge')
+            }}
+          </UBadge>
+        </div>
+
+        <div class="flex min-w-0 items-center gap-2 text-sm">
+          <UIcon name="i-lucide-key-round" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
+          <span class="text-xs text-muted">{{ t('teams.keys.detachedReceiptKeyLabel') }}:</span>
+          <span class="truncate font-medium text-highlighted" data-testid="detached-secret-receipt-key-name">
+            {{ activeDetachedReceipt.keyName }}
+          </span>
+        </div>
+
+        <div class="flex items-start gap-2 rounded-lg bg-muted p-3 ring ring-inset ring-default">
+          <code
+            class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-5 text-highlighted"
+            data-testid="detached-secret-receipt-value"
+          >{{ activeDetachedReceipt.secret }}</code>
+          <UButton
+            color="neutral"
+            variant="soft"
+            size="xs"
+            icon="i-lucide-copy"
+            :label="t('common.copy')"
+            class="shrink-0"
+            data-testid="detached-secret-receipt-copy"
+            @click="copyTeamKeyPlaintext(activeDetachedReceipt.secret)"
+          />
+        </div>
+      </div>
+
+      <template #footer>
+        <div v-if="activeDetachedReceipt" class="flex flex-wrap items-center justify-between gap-2">
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="sm"
+            icon="i-lucide-arrow-up-right"
+            :label="t('teams.keys.detachedReceiptOpenTeam')"
+            data-testid="detached-secret-receipt-open-team"
+            @click="openDetachedReceiptTeam(activeDetachedReceipt)"
+          />
+          <UButton
+            color="primary"
+            icon="i-lucide-check"
+            :label="t('teams.keys.detachedReceiptDone')"
+            data-testid="detached-secret-receipt-done"
+            @click="dismissDetachedReceipt(activeDetachedReceipt.id)"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
     <!-- Use Team Key Modal -->
     <UseKeyModal
       :show="Boolean(useKeyModalState)"
@@ -1657,7 +1736,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -2220,11 +2299,41 @@ function parseNonNegNum(raw: string | number): number {
   return Number.isFinite(num) && num >= 0 ? num : 0
 }
 
+interface DetachedSecretReceipt {
+  id: string
+  teamId: number
+  teamName: string
+  keyId: number
+  keyName: string
+  secret: string
+  action: 'created' | 'rotated'
+}
+
 const secretDialogKey = ref<TeamAPIKey | null>(null)
 const secretDialogPlaintext = ref('')
+const detachedSecretReceipts = ref<DetachedSecretReceipt[]>([])
+const activeDetachedReceipt = computed(() => detachedSecretReceipts.value[0] ?? null)
+
+function preserveDetachedSecretReceipt(receipt: Omit<DetachedSecretReceipt, 'id'>): void {
+  detachedSecretReceipts.value.push({
+    ...receipt,
+    id: `${receipt.teamId}-${receipt.keyId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  })
+}
+
+function dismissDetachedReceipt(id: string): void {
+  detachedSecretReceipts.value = detachedSecretReceipts.value.filter((item) => item.id !== id)
+}
+
+function openDetachedReceiptTeam(receipt: DetachedSecretReceipt): void {
+  teamsStore.setActiveTeamId(receipt.teamId)
+  void router.push({ path: `/teams/${receipt.teamId}`, query: { tab: 'keys' } })
+}
 
 async function handleSaveTeamKey(): Promise<void> {
   if (savingKey.value) return
+  const targetTeamId = teamId.value
+  if (!targetTeamId) return
   const name = keyForm.name.trim()
   if (!name) return
 
@@ -2235,10 +2344,15 @@ async function handleSaveTeamKey(): Promise<void> {
     verification = built
   }
 
+  const targetTeamName = team.value?.name || t('teams.fallbackName', { id: targetTeamId })
+  const visit = workspaceVisitSeq
+  const saveSeq = ++keySaveReqSeq
+  const targetEditKey = editingKey.value
+
   savingKey.value = true
   try {
     const ipWhitelist = parseIpList(keyForm.ip_whitelist)
-    if (editingKey.value) {
+    if (targetEditKey) {
       const payload: UpdateApiKeyRequest = {
         name,
         group_id: keyForm.group_id,
@@ -2250,16 +2364,16 @@ async function handleSaveTeamKey(): Promise<void> {
         ip_whitelist: ipWhitelist,
       }
       if (
-        keyForm.status !== editingKey.value.status &&
+        keyForm.status !== targetEditKey.status &&
         (keyForm.status === 'active' || keyForm.status === 'inactive')
       ) {
         payload.status = keyForm.status
       }
-      await teamsAPI.updateTeamAPIKey(teamId.value, editingKey.value.id, payload)
+      await teamsAPI.updateTeamAPIKey(targetTeamId, targetEditKey.id, payload)
       appStore.showSuccess(t('teams.keys.updated'))
     } else {
       const expiresDays = Number.parseInt(String(keyForm.expires_in_days ?? '').trim(), 10)
-      const created = await teamsAPI.createTeamAPIKey(teamId.value, {
+      const created = await teamsAPI.createTeamAPIKey(targetTeamId, {
         name,
         group_id: keyForm.group_id,
         quota: parseNonNegNum(keyForm.quota),
@@ -2271,20 +2385,35 @@ async function handleSaveTeamKey(): Promise<void> {
         ip_whitelist: ipWhitelist.length > 0 ? ipWhitelist : undefined,
         verification,
       })
-      if (created.key) {
-        sessionPlaintexts[created.id] = created.key
-        secretDialogKey.value = created
-        secretDialogPlaintext.value = created.key
+      if (created.key && !isUnmounted) {
+        if (visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+          sessionPlaintexts[created.id] = created.key
+          secretDialogKey.value = created
+          secretDialogPlaintext.value = created.key
+        } else {
+          preserveDetachedSecretReceipt({
+            teamId: targetTeamId,
+            teamName: targetTeamName,
+            keyId: created.id,
+            keyName: created.name || name,
+            secret: created.key,
+            action: 'created',
+          })
+        }
       }
       appStore.showSuccess(t('teams.keys.created'))
     }
-    keyModalOpen.value = false
-    editingKey.value = null
-    await loadTeamKeys()
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+      keyModalOpen.value = false
+      editingKey.value = null
+      await loadTeamKeys()
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.keys.saveFailed')))
   } finally {
-    savingKey.value = false
+    if (saveSeq === keySaveReqSeq) {
+      savingKey.value = false
+    }
   }
 }
 
@@ -2297,31 +2426,51 @@ function openRegenerateKeyDialog(row: TeamAPIKey): void {
 }
 
 async function handleConfirmRegenerateKey(): Promise<void> {
-  if (!regenerateTargetKey.value || regeneratingKey.value) return
+  const targetKey = regenerateTargetKey.value
+  const targetTeamId = teamId.value
+  if (!targetKey || !targetTeamId || regeneratingKey.value) return
   let verification: ApiKeyVerificationPayload | undefined
   if (requiresKeyVerification.value) {
     const built = rotateKeyVerificationRef.value?.buildVerification()
     if (!built) return
     verification = built
   }
+  const targetTeamName = team.value?.name || t('teams.fallbackName', { id: targetTeamId })
+  const visit = workspaceVisitSeq
+  const rotateSeq = ++keyRotateReqSeq
   regeneratingKey.value = true
   try {
-    const rotated = await teamsAPI.updateTeamAPIKey(teamId.value, regenerateTargetKey.value.id, {
+    const rotated = await teamsAPI.updateTeamAPIKey(targetTeamId, targetKey.id, {
       regenerate_key: true,
       verification,
     })
-    if (rotated.key) {
-      sessionPlaintexts[rotated.id] = rotated.key
-      secretDialogKey.value = rotated
-      secretDialogPlaintext.value = rotated.key
+    if (rotated.key && !isUnmounted) {
+      if (visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+        sessionPlaintexts[rotated.id] = rotated.key
+        secretDialogKey.value = rotated
+        secretDialogPlaintext.value = rotated.key
+      } else {
+        preserveDetachedSecretReceipt({
+          teamId: targetTeamId,
+          teamName: targetTeamName,
+          keyId: rotated.id,
+          keyName: rotated.name || targetKey.name,
+          secret: rotated.key,
+          action: 'rotated',
+        })
+      }
     }
     appStore.showSuccess(t('teams.keys.regenerated'))
-    regenerateTargetKey.value = null
-    await loadTeamKeys()
+    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+      regenerateTargetKey.value = null
+      await loadTeamKeys()
+    }
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err, t('teams.keys.regenerateFailed')))
   } finally {
-    regeneratingKey.value = false
+    if (rotateSeq === keyRotateReqSeq) {
+      regeneratingKey.value = false
+    }
   }
 }
 
@@ -2820,11 +2969,16 @@ async function handleDissolveTeam(): Promise<void> {
 }
 
 // ==================== Orchestration ====================
+let workspaceVisitSeq = 0
 let detailReqSeq = 0
 let loadTeamDataReqSeq = 0
+let refreshReqSeq = 0
+let keySaveReqSeq = 0
+let keyRotateReqSeq = 0
+let isUnmounted = false
 
 async function loadTeamDetailOnly(targetTeamId = teamId.value): Promise<void> {
-  if (!targetTeamId) return
+  if (!targetTeamId || targetTeamId !== teamId.value) return
   const seq = ++detailReqSeq
   const detail = await teamsAPI.getTeamDetail(targetTeamId)
   if (seq !== detailReqSeq || teamId.value !== targetTeamId) return
@@ -2882,23 +3036,31 @@ async function loadTeamData(): Promise<void> {
 async function refreshAll(): Promise<void> {
   const targetTeamId = teamId.value
   if (refreshing.value || !targetTeamId) return
+  const seq = ++refreshReqSeq
+  const visit = workspaceVisitSeq
   refreshing.value = true
   try {
     await loadTeamDetailOnly(targetTeamId)
-    if (teamId.value !== targetTeamId) return
+    if (seq !== refreshReqSeq || visit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
     await ensureTabLoaded(activeTab.value)
   } catch (err) {
-    if (teamId.value === targetTeamId) {
+    if (seq === refreshReqSeq && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
       appStore.showError(extractTeamErrorMessage(err, t('teams.workspace.loadFailed')))
     }
   } finally {
-    refreshing.value = false
+    if (seq === refreshReqSeq) {
+      refreshing.value = false
+    }
   }
 }
 
 function resetWorkspaceStateForTeamSwitch(): void {
+  workspaceVisitSeq += 1
   detailReqSeq += 1
   loadTeamDataReqSeq += 1
+  refreshReqSeq += 1
+  keySaveReqSeq += 1
+  keyRotateReqSeq += 1
   membersReqSeq += 1
   invitationsReqSeq += 1
   keysReqSeq += 1
@@ -2909,6 +3071,8 @@ function resetWorkspaceStateForTeamSwitch(): void {
   team.value = null
   loadError.value = ''
   refreshing.value = false
+  savingKey.value = false
+  regeneratingKey.value = false
 
   members.value = []
   membersLoaded.value = false
@@ -2998,5 +3162,13 @@ watch(
 
 onMounted(() => {
   void loadTeamData()
+})
+
+onUnmounted(() => {
+  isUnmounted = true
+  workspaceVisitSeq += 1
+  refreshReqSeq += 1
+  keySaveReqSeq += 1
+  keyRotateReqSeq += 1
 })
 </script>

@@ -26,11 +26,11 @@ func (e TeamLiveBalanceAdjustmentEvent) RedisEventID() string {
 type TeamLiveBalanceAdjustmentOutboxRepository interface {
 	ClaimTeam(ctx context.Context, workerID string, limit int, lease time.Duration) ([]TeamLiveBalanceAdjustmentEvent, error)
 	MarkTeamDelivered(ctx context.Context, id int64, workerID string) error
-	MarkTeamDeliveredBatch(ctx context.Context, ids []int64, workerID string) error
+	MarkTeamDeliveredBatch(ctx context.Context, ids []int64, workerID string) (int64, error)
 	RetryTeamClaimed(ctx context.Context, id int64, workerID string, availableAt time.Time, lastError string) error
-	RetryTeamClaimedBatch(ctx context.Context, ids []int64, workerID string, availableAt time.Time, lastError string) error
+	RetryTeamClaimedBatch(ctx context.Context, ids []int64, workerID string, availableAt time.Time, lastError string) (int64, error)
 	AbandonTeamClaimed(ctx context.Context, id int64, workerID string, reason string) error
-	AbandonTeamClaimedBatch(ctx context.Context, ids []int64, workerID string, reason string) error
+	AbandonTeamClaimedBatch(ctx context.Context, ids []int64, workerID string, reason string) (int64, error)
 	DeleteTeamDelivered(ctx context.Context, before time.Time, limit int) (int64, error)
 	TeamStats(ctx context.Context) (LiveBalanceAdjustmentOutboxStats, error)
 }
@@ -433,6 +433,19 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEventBatch(parent context
 		}
 		return
 	}
+	// Isolate a head event's terminal attempt so a poison head row cannot abandon
+	// newer events in the batch before they have used their own retry budgets.
+	if len(events) > 1 && events[0].Attempts+1 >= liveBalanceOutboxMaxAttempts {
+		head := events[0]
+		tail := events[1:]
+		delivered, cause := w.processTeamEventWithResult(parent, head)
+		if !delivered {
+			w.retryTeamEventBatch(tail, cause)
+			return
+		}
+		w.processTeamEventBatch(parent, tail)
+		return
+	}
 	ids := make([]int64, len(events))
 	for i := range events {
 		ids[i] = events[i].ID
@@ -441,24 +454,26 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEventBatch(parent context
 	err := batchApplier.ApplyExternalTeamBalanceOutboxAdjustments(ctx, events)
 	cancel()
 	if err != nil {
-		w.handleTeamApplyFailure(events[len(events)-1], err, func(reason string) error {
+		w.handleTeamApplyFailure(events[0], err, func(reason string) error {
 			return w.abandonTeamEventBatch(events, reason)
 		}, func(cause error) { w.retryTeamEventBatch(events, cause) })
 		return
 	}
 	ackCtx, ackCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err = w.teamRepo.MarkTeamDeliveredBatch(ackCtx, ids, w.workerID)
+	acked, err := w.teamRepo.MarkTeamDeliveredBatch(ackCtx, ids, w.workerID)
 	ackCancel()
+	if acked > 0 {
+		w.processed.Add(uint64(acked))
+	}
 	if err != nil {
 		w.recordFailure("ack_team_batch", events[len(events)-1].ID, err)
 		return
 	}
-	w.processed.Add(uint64(len(events)))
 	w.lastError.Store("")
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) handleTeamApplyFailure(
-	last TeamLiveBalanceAdjustmentEvent,
+	head TeamLiveBalanceAdjustmentEvent,
 	cause error,
 	abandon func(reason string) error,
 	retry func(cause error),
@@ -468,19 +483,19 @@ func (w *LiveBalanceAdjustmentOutboxWorker) handleTeamApplyFailure(
 	}
 	if errors.Is(cause, errLiveBalanceAdjustmentTeamGone) {
 		if err := abandon(boundedLiveBalanceOutboxError(cause)); err != nil {
-			w.recordFailure("abandon_team", last.ID, err)
+			w.recordFailure("abandon_team", head.ID, err)
 			return
 		}
-		w.recordFailure("abandon_team", last.ID, cause)
+		w.recordFailure("abandon_team", head.ID, cause)
 		return
 	}
-	if last.Attempts+1 >= liveBalanceOutboxMaxAttempts {
-		reason := boundedLiveBalanceOutboxError(fmt.Errorf("abandoned after %d attempts: %w", last.Attempts+1, cause))
+	if head.Attempts+1 >= liveBalanceOutboxMaxAttempts {
+		reason := boundedLiveBalanceOutboxError(fmt.Errorf("abandoned after %d attempts: %w", head.Attempts+1, cause))
 		if err := abandon(reason); err != nil {
-			w.recordFailure("abandon_team", last.ID, err)
+			w.recordFailure("abandon_team", head.ID, err)
 			return
 		}
-		w.recordFailure("abandon_team", last.ID, cause)
+		w.recordFailure("abandon_team", head.ID, cause)
 		return
 	}
 	retry(cause)
@@ -490,21 +505,23 @@ func (w *LiveBalanceAdjustmentOutboxWorker) retryTeamEventBatch(events []TeamLiv
 	if len(events) == 0 {
 		return
 	}
-	last := events[len(events)-1]
-	w.recordFailure("apply_team_batch", last.ID, cause)
-	retryAt := time.Now().UTC().Add(liveBalanceOutboxRetryDelay(last.Attempts + 1))
+	head := events[0]
+	w.recordFailure("apply_team_batch", head.ID, cause)
+	retryAt := time.Now().UTC().Add(liveBalanceOutboxRetryDelay(head.Attempts + 1))
 	ids := make([]int64, len(events))
 	for i := range events {
 		ids[i] = events[i].ID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := w.teamRepo.RetryTeamClaimedBatch(ctx, ids, w.workerID, retryAt, boundedLiveBalanceOutboxError(cause))
+	retried, err := w.teamRepo.RetryTeamClaimedBatch(ctx, ids, w.workerID, retryAt, boundedLiveBalanceOutboxError(cause))
 	cancel()
+	if retried > 0 {
+		w.retries.Add(uint64(retried))
+	}
 	if err != nil {
-		w.recordFailure("release_team_batch", last.ID, err)
+		w.recordFailure("release_team_batch", head.ID, err)
 		return
 	}
-	w.retries.Add(uint64(len(events)))
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) abandonTeamEventBatch(
@@ -516,12 +533,14 @@ func (w *LiveBalanceAdjustmentOutboxWorker) abandonTeamEventBatch(
 		ids[i] = events[i].ID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := w.teamRepo.AbandonTeamClaimedBatch(ctx, ids, w.workerID, reason)
+	abandoned, err := w.teamRepo.AbandonTeamClaimedBatch(ctx, ids, w.workerID, reason)
 	cancel()
+	if abandoned > 0 {
+		w.abandoned.Add(uint64(abandoned))
+	}
 	if err != nil {
 		return fmt.Errorf("abandon team live balance adjustment batch: %w", err)
 	}
-	w.abandoned.Add(uint64(len(events)))
 	return nil
 }
 
@@ -540,6 +559,10 @@ func (w *LiveBalanceAdjustmentOutboxWorker) abandonTeamEvent(
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEvent(parent context.Context, event TeamLiveBalanceAdjustmentEvent) {
+	_, _ = w.processTeamEventWithResult(parent, event)
+}
+
+func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEventWithResult(parent context.Context, event TeamLiveBalanceAdjustmentEvent) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, liveBalanceOutboxRedisTimeout)
 	err := w.teamApplier.ApplyExternalTeamBalanceOutboxAdjustment(ctx, event)
 	cancel()
@@ -547,7 +570,7 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEvent(parent context.Cont
 		w.handleTeamApplyFailure(event, err, func(reason string) error {
 			return w.abandonTeamEvent(event, reason)
 		}, func(cause error) { w.retryTeamEvent(event, cause) })
-		return
+		return false, err
 	}
 
 	ackCtx, ackCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -555,10 +578,11 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processTeamEvent(parent context.Cont
 	ackCancel()
 	if err != nil {
 		w.recordFailure("ack_team", event.ID, err)
-		return
+		return false, err
 	}
 	w.processed.Add(1)
 	w.lastError.Store("")
+	return true, nil
 }
 
 func (w *LiveBalanceAdjustmentOutboxWorker) retryTeamEvent(event TeamLiveBalanceAdjustmentEvent, cause error) {

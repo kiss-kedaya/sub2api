@@ -388,12 +388,17 @@ func TestLiveBalanceAdjustmentOutboxCleanupDrainsBacklogAcrossBoundedBatches(t *
 
 type teamOutboxWithRepoStub struct {
 	*liveBalanceOutboxRepoStub
-	teamEvents    []TeamLiveBalanceAdjustmentEvent
-	teamMarked    []int64
-	teamAbandoned []int64
-	teamReasons   []string
-	teamDeleted   int64
-	teamStats     LiveBalanceAdjustmentOutboxStats
+	teamEvents          []TeamLiveBalanceAdjustmentEvent
+	teamMarked          []int64
+	teamRetriedBatches  [][]int64
+	teamAbandoned       []int64
+	teamReasons         []string
+	teamDeleted         int64
+	teamStats           LiveBalanceAdjustmentOutboxStats
+	teamStatsErr        error
+	statsErr            error
+	partialMarkAffected *int64
+	partialMarkErr      error
 }
 
 func (r *teamOutboxWithRepoStub) ClaimTeam(_ context.Context, _ string, _ int, _ time.Duration) ([]TeamLiveBalanceAdjustmentEvent, error) {
@@ -404,6 +409,13 @@ func (r *teamOutboxWithRepoStub) ClaimTeam(_ context.Context, _ string, _ int, _
 	return out, nil
 }
 
+func (r *teamOutboxWithRepoStub) Stats(ctx context.Context) (LiveBalanceAdjustmentOutboxStats, error) {
+	if r.statsErr != nil {
+		return LiveBalanceAdjustmentOutboxStats{}, r.statsErr
+	}
+	return r.liveBalanceOutboxRepoStub.Stats(ctx)
+}
+
 func (r *teamOutboxWithRepoStub) MarkTeamDelivered(_ context.Context, id int64, _ string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -411,19 +423,29 @@ func (r *teamOutboxWithRepoStub) MarkTeamDelivered(_ context.Context, id int64, 
 	return nil
 }
 
-func (r *teamOutboxWithRepoStub) MarkTeamDeliveredBatch(_ context.Context, ids []int64, _ string) error {
+func (r *teamOutboxWithRepoStub) MarkTeamDeliveredBatch(_ context.Context, ids []int64, _ string) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.partialMarkErr != nil && r.partialMarkAffected != nil {
+		n := *r.partialMarkAffected
+		if n > 0 && n <= int64(len(ids)) {
+			r.teamMarked = append(r.teamMarked, ids[:n]...)
+		}
+		return n, r.partialMarkErr
+	}
 	r.teamMarked = append(r.teamMarked, ids...)
-	return nil
+	return int64(len(ids)), nil
 }
 
 func (r *teamOutboxWithRepoStub) RetryTeamClaimed(_ context.Context, _ int64, _ string, _ time.Time, _ string) error {
 	return nil
 }
 
-func (r *teamOutboxWithRepoStub) RetryTeamClaimedBatch(_ context.Context, _ []int64, _ string, _ time.Time, _ string) error {
-	return nil
+func (r *teamOutboxWithRepoStub) RetryTeamClaimedBatch(_ context.Context, ids []int64, _ string, _ time.Time, _ string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.teamRetriedBatches = append(r.teamRetriedBatches, append([]int64(nil), ids...))
+	return int64(len(ids)), nil
 }
 
 func (r *teamOutboxWithRepoStub) AbandonTeamClaimed(_ context.Context, id int64, _ string, reason string) error {
@@ -434,12 +456,12 @@ func (r *teamOutboxWithRepoStub) AbandonTeamClaimed(_ context.Context, id int64,
 	return nil
 }
 
-func (r *teamOutboxWithRepoStub) AbandonTeamClaimedBatch(_ context.Context, ids []int64, _ string, reason string) error {
+func (r *teamOutboxWithRepoStub) AbandonTeamClaimedBatch(_ context.Context, ids []int64, _ string, reason string) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.teamAbandoned = append(r.teamAbandoned, ids...)
 	r.teamReasons = append(r.teamReasons, reason)
-	return nil
+	return int64(len(ids)), nil
 }
 
 func (r *teamOutboxWithRepoStub) DeleteTeamDelivered(_ context.Context, _ time.Time, _ int) (int64, error) {
@@ -453,6 +475,9 @@ func (r *teamOutboxWithRepoStub) DeleteTeamDelivered(_ context.Context, _ time.T
 func (r *teamOutboxWithRepoStub) TeamStats(_ context.Context) (LiveBalanceAdjustmentOutboxStats, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.teamStatsErr != nil {
+		return LiveBalanceAdjustmentOutboxStats{}, r.teamStatsErr
+	}
 	return r.teamStats, nil
 }
 
@@ -527,4 +552,50 @@ func TestLiveBalanceAdjustmentOutboxWorker_TeamDrainCleanupAndHealth(t *testing.
 	require.Equal(t, 4, health.MaxAttempts)
 	require.Equal(t, uint64(2), health.Healed)
 	require.Equal(t, uint64(1), health.HealFailures)
+}
+
+func TestLiveBalanceAdjustmentOutboxWorker_HealthMergesTeamStatsWhenUserStatsFails(t *testing.T) {
+	repo := &teamOutboxWithRepoStub{
+		liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{},
+		statsErr:                  errors.New("user stats query timeout"),
+		teamStats:                 LiveBalanceAdjustmentOutboxStats{Pending: 3, Delivered: 9, MaxAttempts: 5},
+	}
+	worker := newLiveBalanceAdjustmentOutboxWorker(repo, &liveBalanceOutboxApplierStub{})
+
+	health := worker.Health(context.Background())
+	require.Contains(t, health.StatsError, "user stats query timeout")
+	require.Equal(t, int64(3), health.Pending)
+	require.Equal(t, int64(9), health.Delivered)
+	require.Equal(t, 5, health.MaxAttempts)
+}
+
+func TestLiveBalanceAdjustmentOutboxWorker_TeamBatchRecordsPartialCountsAndIsolatesHeadTerminalAttempt(t *testing.T) {
+	partial := int64(1)
+	repo := &teamOutboxWithRepoStub{
+		liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{},
+		partialMarkAffected:       &partial,
+		partialMarkErr:            errors.New("updated 1 of 2"),
+	}
+	worker := newLiveBalanceAdjustmentOutboxWorker(repo, &liveBalanceOutboxApplierStub{})
+	worker.teamApplier = &teamRecoveringApplierStub{}
+
+	worker.processTeamEventBatch(context.Background(), []TeamLiveBalanceAdjustmentEvent{
+		{ID: 101, TeamID: 55, PredecessorID: 0, DeltaUnits: 100},
+		{ID: 102, TeamID: 55, PredecessorID: 101, DeltaUnits: 200},
+	})
+	require.Equal(t, uint64(1), worker.processed.Load(), "partial ack must still credit affected items")
+
+	// Head event 201 is on its terminal attempt while 202 has 0 attempts:
+	// failing 201 must abandon 201 alone and retry 202 (preserving 202's retry budget).
+	repo2 := &teamOutboxWithRepoStub{liveBalanceOutboxRepoStub: &liveBalanceOutboxRepoStub{}}
+	worker2 := newLiveBalanceAdjustmentOutboxWorker(repo2, &liveBalanceOutboxApplierStub{})
+	worker2.teamApplier = &teamRecoveringApplierStub{
+		errByTeamID: map[int64]error{88: errLiveBalanceWatermarkConflict},
+	}
+	worker2.processTeamEventBatch(context.Background(), []TeamLiveBalanceAdjustmentEvent{
+		{ID: 201, TeamID: 88, PredecessorID: 200, DeltaUnits: 50, Attempts: liveBalanceOutboxMaxAttempts - 1},
+		{ID: 202, TeamID: 88, PredecessorID: 201, DeltaUnits: 50, Attempts: 0},
+	})
+	require.Equal(t, []int64{201}, repo2.teamAbandoned)
+	require.Equal(t, [][]int64{{202}}, repo2.teamRetriedBatches)
 }

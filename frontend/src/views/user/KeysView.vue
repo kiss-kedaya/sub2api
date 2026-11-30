@@ -1911,6 +1911,7 @@ const appStore = useAppStore()
 const teamsStore = getActivePinia() ? useTeamsStore() : null
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
 const keyScopeTeamId = ref<number | null>(null)
+let keyScopeGeneration = 0
 const isTeamScope = computed(() => keyScopeTeamId.value !== null)
 const keyScopeOptions = computed(() => [
   { value: null, label: t('teams.adapters.scopePersonal') },
@@ -1920,6 +1921,7 @@ const keyScopeOptions = computed(() => [
   })),
 ])
 const onKeyScopeChange = () => {
+  keyScopeGeneration += 1
   showRotationOnly.value = false
   rotationOnlyRows.value = []
   rotationOnlyLoading.value = false
@@ -3585,6 +3587,7 @@ const handleSubmit = async () => {
     rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
   } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
 
+  const scopeGen = keyScopeGeneration
   submitting.value = true
   try {
     if (showEditModal.value && selectedKey.value) {
@@ -3610,7 +3613,9 @@ const handleSubmit = async () => {
         updates.status = formData.value.status
       }
       const updated = await keysAPI.update(selectedKey.value.id, updates)
-      mergeKeyLocally(updated)
+      if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+        mergeKeyLocally(updated)
+      }
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
       // 编辑里可能刚补了 IP 白名单：待整改角标与汇总数量要立刻刷新。
       await syncRotationRemediation()
@@ -3636,12 +3641,18 @@ const handleSubmit = async () => {
       )
       // 明文只在当次响应里：列表行只放脱敏视图，明文交给回执弹窗。
       const { key: createdSecret, ...createdMasked } = created
+      const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
       if (createdSecret) {
-        const createdRow = insertKeyLocally(createdMasked)
+        // A team table owns its rows and total. Skip the personal insert when scope changed.
+        const createdRow = isSamePersonalScope
+          ? insertKeyLocally(createdMasked)
+          : resolveKeyGroupRow(createdMasked)
         // 本标签页内一直能查看/复制这把 key：明文只进内存，刷新即失效。
         ephemeralKeys.remember(createdMasked.id, createdSecret)
         // 关闭回执弹窗后仍能在 5 分钟内从右下角浮条再复制一次。
-        ephemeralBarKeyId.value = createdMasked.id
+        if (isSamePersonalScope) {
+          ephemeralBarKeyId.value = createdMasked.id
+        }
         // 记录本次身份校验因子：封存密文时原样上报，二次查看要求同一因子。
         createAuthFactor.value = verification?.method ?? ''
         receiptVerifiedPassword.value = verifiedPasswordOf(verification)
@@ -3651,7 +3662,9 @@ const handleSubmit = async () => {
       } else {
         // 重试回执可能是历史快照，行状态与总数以当前列表为准。
         appStore.showSuccess(t('keys.keyCreatedReplaySuccess'))
-        void loadApiKeys()
+        if (isSamePersonalScope) {
+          void loadApiKeys()
+        }
       }
       // Only advance tour if active, on submit step, and creation succeeded
       if (onboardingStore.isCurrentStep('[data-tour="key-form-submit"]')) {
@@ -3691,6 +3704,7 @@ const handleSubmit = async () => {
 const handleDelete = async () => {
   const key = selectedKey.value
   if (!key) return
+  const scopeGen = keyScopeGeneration
 
   // Optimistic: drop the row immediately and keep a snapshot for rollback.
   showDeleteDialog.value = false
@@ -3702,12 +3716,16 @@ const handleDelete = async () => {
     await keysAPI.delete(key.id)
     ephemeralKeys.forget(key.id)
     appStore.showSuccess(t('keys.keyDeletedSuccess'))
-    await backfillPageIfEmpty()
+    if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+      await backfillPageIfEmpty()
+    }
     void syncRotationRemediation()
   } catch (error: any) {
     // 优先使用后端返回的错误消息，提供更具体的错误信息给用户
-    restoreRemovedKeys(removed)
-    applyTotalDelta(removed.length)
+    if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+      restoreRemovedKeys(removed)
+      applyTotalDelta(removed.length)
+    }
     const errorMsg = error?.response?.data?.detail || error?.message || t('keys.failedToDelete')
     appStore.showError(errorMsg)
   }
@@ -3919,29 +3937,37 @@ const handleBulkDelete = async () => {
   const ids = selectedKeyIds.value.map((id) => Number(id)).filter((id) => Number.isFinite(id))
   showBulkDeleteDialog.value = false
   if (ids.length === 0) return
+  const scopeGen = keyScopeGeneration
 
   const removed = removeKeysLocally(ids)
   applyTotalDelta(-removed.length)
 
   try {
     const result = await keysAPI.deleteMany(ids)
+    const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
     if (result.failed.length === 0) {
       result.succeeded.forEach((id) => ephemeralKeys.forget(id))
       appStore.showSuccess(t('common.deleted'))
     } else {
       // Only the failures go back into the table.
       const failedIds = new Set(result.failed.map((id) => Number(id)))
-      const failedRows = removed.filter((snapshot) => failedIds.has(snapshot.key.id))
-      restoreRemovedKeys(failedRows)
-      applyTotalDelta(failedRows.length)
+      if (isSamePersonalScope) {
+        const failedRows = removed.filter((snapshot) => failedIds.has(snapshot.key.id))
+        restoreRemovedKeys(failedRows)
+        applyTotalDelta(failedRows.length)
+      }
       ids.filter((id) => !failedIds.has(id)).forEach((id) => ephemeralKeys.forget(id))
       appStore.showError(t('keys.failedToDelete'))
     }
-    await backfillPageIfEmpty()
+    if (isSamePersonalScope) {
+      await backfillPageIfEmpty()
+    }
     void syncRotationRemediation()
   } catch (error) {
-    restoreRemovedKeys(removed)
-    applyTotalDelta(removed.length)
+    if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
+      restoreRemovedKeys(removed)
+      applyTotalDelta(removed.length)
+    }
     appStore.showError(t('keys.failedToDelete'))
   }
 }

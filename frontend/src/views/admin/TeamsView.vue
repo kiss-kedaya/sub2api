@@ -1067,6 +1067,7 @@ function syncSettingsForm(detail: TeamAdminDetail) {
 }
 
 async function fetchTeamDetail(teamId: number) {
+  if (teamId !== selectedTeamId.value) return
   const reqSeq = ++detailRequestSeq
   detailLoading.value = true
   detailError.value = ''

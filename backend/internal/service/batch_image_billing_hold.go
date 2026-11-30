@@ -130,13 +130,6 @@ func resolveBatchImageAPIKeyQuotaUpdater(explicit BatchImageAPIKeyQuotaUpdater, 
 	return nil
 }
 
-// invalidateBatchImageUserBalanceAndAuthCache evicts both the 5-minute Redis
-// billing:balance:{uid} cache and the API key auth cache after any PG
-// users.balance / frozen_balance mutation in batch image lifecycle paths.
-func invalidateBatchImageUserBalanceAndAuthCache(ctx context.Context, billingCache *BillingCacheService, authCache APIKeyAuthCacheInvalidator, userID int64) {
-	invalidateBatchImageBalanceAndAuthCache(ctx, billingCache, authCache, userID, nil)
-}
-
 func invalidateBatchImageBalanceAndAuthCache(ctx context.Context, billingCache *BillingCacheService, authCache APIKeyAuthCacheInvalidator, userID int64, teamID *int64) {
 	if userID <= 0 && (teamID == nil || *teamID <= 0) {
 		return

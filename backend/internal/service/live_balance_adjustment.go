@@ -282,9 +282,17 @@ func syncCommittedTeamLiveBalanceAdjustment(cache *BillingCacheService, teamID i
 		return
 	}
 	if cache.mergeSettlementEnabled() && delta < 0 {
+		var deducted bool
 		syncCommittedLiveBalanceAdjustmentWith(
 			func(ctx context.Context) error {
-				return cache.DeductTeamBalanceCache(ctx, teamID, -delta)
+				if !deducted {
+					deducted = true
+					return cache.DeductTeamBalanceCache(ctx, teamID, -delta)
+				}
+				// DeductTeamBalanceCache is relative; if the initial call failed
+				// with an ambiguous error, fall back to idempotent invalidation so
+				// retries never double-deduct.
+				return cache.InvalidateTeamBalance(ctx, teamID)
 			},
 			teamID,
 			eventID,

@@ -275,10 +275,8 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 		case cacheWriteSetTeamBalance:
 			if task.authoritative {
 				s.setTeamBalanceCacheAtMost(ctx, task.teamID, task.balance)
-			} else if task.hasRedisTeamGen || task.localTeamBalGen != 0 {
-				s.setTeamBalanceCacheIfAbsentAtGeneration(ctx, task.teamID, task.balance, task.localTeamBalGen, task.redisTeamBalGen, task.hasRedisTeamGen)
 			} else {
-				s.setTeamBalanceCacheIfAbsent(ctx, task.teamID, task.balance)
+				s.setTeamBalanceCacheIfAbsentAtGeneration(ctx, task.teamID, task.balance, task.localTeamBalGen, task.redisTeamBalGen, task.hasRedisTeamGen)
 			}
 		case cacheWriteDeductTeamBalance:
 			if err := s.DeductTeamBalanceCache(ctx, task.teamID, task.amount); err != nil {

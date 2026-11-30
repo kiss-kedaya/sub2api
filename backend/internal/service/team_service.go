@@ -57,8 +57,14 @@ func (s *TeamService) ensureEnabled(ctx context.Context) error {
 	if s == nil || s.teamRepo == nil {
 		return ErrServiceUnavailable
 	}
-	if s.settingService != nil && !s.settingService.IsTeamsEnabled(ctx) {
-		return ErrTeamsDisabled
+	if s.settingService != nil {
+		enabled, err := s.settingService.IsTeamsEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrTeamsDisabled
+		}
 	}
 	return nil
 }
@@ -890,22 +896,16 @@ func (s *TeamService) DeclineInvitation(ctx context.Context, inviteID, userID in
 
 func normalizeTeamUsageWindow(startDate, endDate time.Time) (time.Time, time.Time, error) {
 	now := timezone.Now()
-	loc := timezone.Location()
-	if loc == nil {
-		loc = time.UTC
-	}
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	if endDate.IsZero() {
 		endDate = today
 	} else {
-		d := endDate.In(loc)
-		endDate = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
+		endDate = time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, time.UTC)
 	}
 	if startDate.IsZero() {
 		startDate = endDate.AddDate(0, 0, -29)
 	} else {
-		d := startDate.In(loc)
-		startDate = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
+		startDate = time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, time.UTC)
 	}
 	if startDate.After(endDate) {
 		return time.Time{}, time.Time{}, teamInvalidInput("start_date cannot be after end_date")

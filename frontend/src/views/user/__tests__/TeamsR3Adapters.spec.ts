@@ -10,6 +10,9 @@ import type { TeamInvitationPreview, TeamMember, TeamSummary } from '@/types/tea
 
 const {
   listKeys,
+  createKey,
+  deleteKey,
+  deleteMany,
   getPublicSettings,
   getDashboardApiKeysUsage,
   getAvailableGroups,
@@ -30,6 +33,9 @@ const {
   routerReplace,
 } = vi.hoisted(() => ({
   listKeys: vi.fn(),
+  createKey: vi.fn(),
+  deleteKey: vi.fn(),
+  deleteMany: vi.fn(),
   getPublicSettings: vi.fn(),
   getDashboardApiKeysUsage: vi.fn(),
   getAvailableGroups: vi.fn(),
@@ -84,6 +90,9 @@ vi.mock('vue-i18n', async () => {
 vi.mock('@/api', () => ({
   keysAPI: {
     list: listKeys,
+    create: createKey,
+    delete: deleteKey,
+    deleteMany,
     getOverview: vi.fn().mockResolvedValue({ items: [], window_hours: 24 }),
     getVerificationFactors: vi.fn().mockResolvedValue({ available_methods: [] }),
   },
@@ -689,6 +698,353 @@ describe('R3 Teams Console Adapters & Invite Acceptance', () => {
     await wrapper.get('[data-testid="accept-invite-btn"]').trigger('click')
     await flushPromises()
     expect(acceptInvitationByToken).toHaveBeenCalledWith('demo-invite-token-3')
+    wrapper.unmount()
+  })
+
+  it('TeamInviteAcceptView scopes accept errors, active team updates, and navigation to the initiating visit', async () => {
+    const previewA: TeamInvitationPreview = {
+      team_id: 2,
+      team_name: 'Alpha Lab',
+      team_description: '',
+      team_status: 'active',
+      role: 'member',
+      invite_type: 'link',
+      inviter_name: 'alice',
+      expires_at: '2026-12-05T00:00:00Z',
+      valid: true,
+      already_member: false,
+    }
+    const previewB: TeamInvitationPreview = {
+      team_id: 3,
+      team_name: 'Beta Lab',
+      team_description: '',
+      team_status: 'active',
+      role: 'admin',
+      invite_type: 'direct',
+      inviter_name: 'bob',
+      expires_at: '2026-12-05T00:00:00Z',
+      valid: true,
+      already_member: false,
+    }
+    getInvitationPreview
+      .mockResolvedValueOnce(previewA)
+      .mockResolvedValueOnce(previewB)
+      .mockResolvedValueOnce(previewA)
+      .mockResolvedValueOnce(previewB)
+
+    let rejectAcceptA!: (err: Error) => void
+    acceptInvitationByToken.mockImplementationOnce(
+      () =>
+        new Promise<TeamMember>((_, reject) => {
+          rejectAcceptA = reject
+        }),
+    )
+
+    const wrapper = mount(TeamInviteAcceptView, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          AppLayout: PassThroughStub,
+          AuthLayout: PassThroughStub,
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="accept-invite-btn"]').trigger('click')
+
+    mockRoute.params.token = 'demo-invite-token-3'
+    await nextTick()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="invite-preview-card"]').text()).toContain('Beta Lab')
+
+    rejectAcceptA(new Error('invite A expired'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="invite-accept-error"]').exists()).toBe(false)
+    expect(showError).not.toHaveBeenCalled()
+
+    let resolveAcceptA2!: (member: TeamMember) => void
+    acceptInvitationByToken.mockImplementationOnce(
+      () =>
+        new Promise<TeamMember>((resolve) => {
+          resolveAcceptA2 = resolve
+        }),
+    )
+
+    mockRoute.params.token = 'demo-invite-token-2'
+    await nextTick()
+    await flushPromises()
+    await wrapper.get('[data-testid="accept-invite-btn"]').trigger('click')
+
+    mockRoute.params.token = 'demo-invite-token-3'
+    await nextTick()
+    await flushPromises()
+
+    listMyTeams.mockClear()
+    resolveAcceptA2({
+      id: 210,
+      team_id: 2,
+      user_id: 1,
+      username: 'demo-user',
+      role: 'member',
+      status: 'active',
+      joined_at: '2026-11-30T00:00:00Z',
+      created_at: '2026-11-30T00:00:00Z',
+      updated_at: '2026-11-30T00:00:00Z',
+    })
+    await flushPromises()
+
+    expect(listMyTeams).toHaveBeenCalledTimes(1)
+    expect(routerPush).not.toHaveBeenCalled()
+    expect(showSuccess).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('KeysView skips personal create insert and delete/bulk-delete rollbacks after switching to team scope', async () => {
+    const personalKey10 = {
+      id: 10,
+      user_id: 1,
+      key_prefix: 'sub2_pers_',
+      key_masked: 'sub2_pers_****0010',
+      name: 'Personal Key Ten',
+      group_id: null,
+      status: 'active',
+      ip_whitelist: [],
+      ip_blacklist: [],
+      last_used_at: null,
+      last_used_ip: null,
+      quota: 0,
+      quota_used: 0,
+      expires_at: null,
+      created_at: '2026-11-28T00:00:00Z',
+      updated_at: '2026-11-28T00:00:00Z',
+    }
+    const personalKey11 = {
+      ...personalKey10,
+      id: 11,
+      key_masked: 'sub2_pers_****0011',
+      name: 'Personal Key Eleven',
+    }
+
+    listKeys.mockResolvedValue({
+      items: [personalKey10, personalKey11],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    let resolveCreate!: (value: unknown) => void
+    createKey.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve
+        }),
+    )
+
+    let rejectDelete!: (err: Error) => void
+    deleteKey.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectDelete = reject
+        }),
+    )
+
+    let rejectBulkDelete!: (err: Error) => void
+    deleteMany.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectBulkDelete = reject
+        }),
+    )
+
+    const InteractiveTableStub = defineComponent({
+      props: {
+        data: { type: Array, default: () => [] },
+        selectable: { type: Boolean, default: false },
+      },
+      emits: ['update:selectedKeys'],
+      setup(props, { slots, emit }) {
+        return () =>
+          h('div', { 'data-test': 'keys-table' }, [
+            props.selectable
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-test': 'select-all-keys',
+                    onClick: () =>
+                      emit(
+                        'update:selectedKeys',
+                        (props.data as Array<{ id: number }>).map((row) => row.id),
+                      ),
+                  },
+                  'select-all',
+                )
+              : null,
+            ...(props.data as Array<Record<string, unknown>>).map((row) =>
+              h('div', { key: String(row.id) }, [
+                slots['cell-name']?.({ row, value: row.name }),
+                slots['cell-actions']?.({ row }),
+              ]),
+            ),
+          ])
+      },
+    })
+
+    const BaseDialogStub = defineComponent({
+      props: { show: { type: Boolean, default: false } },
+      emits: ['close'],
+      setup(props, { slots }) {
+        return () =>
+          props.show
+            ? h('div', { class: 'base-dialog-stub' }, [slots.default?.(), slots.footer?.()])
+            : null
+      },
+    })
+
+    const ConfirmDialogStub = defineComponent({
+      props: { show: { type: Boolean, default: false } },
+      emits: ['confirm', 'cancel'],
+      setup(props, { emit }) {
+        return () =>
+          props.show
+            ? h(
+                'button',
+                { type: 'button', 'data-test': 'confirm-dialog-ok', onClick: () => emit('confirm') },
+                'confirm',
+              )
+            : null
+      },
+    })
+
+    const UInputStub = defineComponent({
+      props: { modelValue: { type: [String, Number], default: '' } },
+      emits: ['update:modelValue'],
+      setup(props, { attrs, emit }) {
+        return () =>
+          h('input', {
+            ...attrs,
+            value: props.modelValue ?? '',
+            onInput: (e: Event) => emit('update:modelValue', (e.target as HTMLInputElement).value),
+          })
+      },
+    })
+
+    const wrapper = mount(KeysView, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          AppLayout: PassThroughStub,
+          TablePageLayout: {
+            template: '<div><slot name="filters" /><slot name="actions" /><slot name="table" /><slot name="pagination" /></div>',
+          },
+          UserPageHeader: {
+            template: '<div><slot name="badge" /><slot name="actions" /><slot /></div>',
+          },
+          TwoFactorSuggestionBanner: true,
+          EndpointPopover: true,
+          SearchInput: true,
+          DataTable: InteractiveTableStub,
+          Pagination: true,
+          BaseDialog: BaseDialogStub,
+          ConfirmDialog: ConfirmDialogStub,
+          KeyUsageDialog: true,
+          UseKeyModal: true,
+          ApiKeySecretDialog: true,
+          RevealApiKeyDialog: true,
+          CcsImportModal: true,
+          EphemeralKeyBanner: true,
+          BulkEditKeysModal: true,
+          QuietStepHead: true,
+          KeyFactorVerification: true,
+          GroupOptionItem: true,
+          GroupRateSignals: true,
+          PlatformIcon: true,
+          Toggle: true,
+          USwitch: true,
+          UFormField: PassThroughStub,
+          UInput: UInputStub,
+          UTextarea: UInputStub,
+          Select: SelectHarnessStub,
+          RouterLink: RouterLinkStub,
+          UIcon: true,
+          UButton: {
+            props: ['to', 'type', 'form'],
+            template: '<a v-if="to" :href="to"><slot /></a><button v-else :type="type || \'button\'" :form="form"><slot /></button>',
+          },
+          UBadge: PassThroughStub,
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const scopeSelect = wrapper.get('[data-test="keys-team-scope-strip"] select')
+
+    // 1. Personal create in-flight -> switch to team scope -> create resolves without polluting team table/total
+    await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+    await wrapper.get('[data-tour="key-form-name"]').setValue('Personal Late Key')
+    await wrapper.get('#key-form').trigger('submit')
+
+    await scopeSelect.setValue('7')
+    await flushPromises()
+    await nextTick()
+
+    resolveCreate({
+      ...personalKey10,
+      id: 901,
+      name: 'Personal Late Key',
+      key: 'test-key-must-not-leak-0901',
+    })
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-test="key-count"]').text()).toBe('1')
+    expect(wrapper.find('[data-test="keys-table"]').text()).toContain('Team Prod Key')
+    expect(wrapper.find('[data-test="keys-table"]').text()).not.toContain('Personal Late Key')
+
+    // 2. Switch back to personal -> start single delete -> switch to team -> delete fails without restoring personal key
+    await scopeSelect.setValue('')
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.get('.key-row-action--danger').trigger('click')
+    await wrapper.get('[data-test="confirm-dialog-ok"]').trigger('click')
+
+    await scopeSelect.setValue('7')
+    await flushPromises()
+    await nextTick()
+
+    rejectDelete(new Error('delete failed'))
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-test="key-count"]').text()).toBe('1')
+    expect(wrapper.find('[data-test="keys-table"]').text()).not.toContain('Personal Key Ten')
+
+    // 3. Switch back to personal -> start bulk delete -> switch to team -> bulk delete fails without restoring personal keys
+    await scopeSelect.setValue('')
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.get('[data-test="select-all-keys"]').trigger('click')
+    await wrapper.get('[data-test="keys-bulk-delete"]').trigger('click')
+    await wrapper.get('[data-test="confirm-dialog-ok"]').trigger('click')
+
+    await scopeSelect.setValue('7')
+    await flushPromises()
+    await nextTick()
+
+    rejectBulkDelete(new Error('bulk delete failed'))
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-test="key-count"]').text()).toBe('1')
+    expect(wrapper.find('[data-test="keys-table"]').text()).not.toContain('Personal Key Ten')
+    expect(wrapper.find('[data-test="keys-table"]').text()).not.toContain('Personal Key Eleven')
     wrapper.unmount()
   })
 })

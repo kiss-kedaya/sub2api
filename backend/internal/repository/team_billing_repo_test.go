@@ -51,6 +51,31 @@ func TestMigrations375To377AndRunnerRegistration(t *testing.T) {
 	s377 := string(m377)
 	require.True(t, strings.HasPrefix(strings.TrimSpace(s377), "SET LOCAL lock_timeout = '5s';"))
 	require.Contains(t, s377, "ALTER TABLE billing_balance_settlements ADD COLUMN IF NOT EXISTS team_id BIGINT NULL;")
+
+	m378, err := os.ReadFile(filepath.Join("..", "..", "migrations", "378_batch_image_jobs_team_id.sql"))
+	require.NoError(t, err)
+	s378 := string(m378)
+	require.True(t, strings.HasPrefix(strings.TrimSpace(s378), "SET LOCAL lock_timeout = '5s';"))
+	require.Contains(t, s378, "ALTER TABLE batch_image_jobs")
+	require.Contains(t, s378, "ADD COLUMN IF NOT EXISTS team_id BIGINT NULL")
+	require.NotContains(t, strings.ToUpper(s378), "CREATE INDEX")
+
+	m380, err := os.ReadFile(filepath.Join("..", "..", "migrations", "380_batch_image_jobs_team_id_index_notx.sql"))
+	require.NoError(t, err)
+	s380 := strings.TrimSpace(string(m380))
+	require.Equal(t,
+		"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_batch_image_jobs_team_id ON batch_image_jobs (team_id, created_at DESC) WHERE team_id IS NOT NULL;",
+		s380,
+	)
+
+	dbMig380, mockMig380, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = dbMig380.Close() }()
+	mockMig380.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS")).
+		WithArgs(batchImageJobsTeamIDIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	require.NoError(t, prepareNonTransactionalMigration(context.Background(), dbMig380, batchImageJobsTeamIDIndexMigration))
+	require.NoError(t, mockMig380.ExpectationsWereMet())
 }
 
 func TestUsageLogInsertAndSelectColumnsIncludeTeamID(t *testing.T) {
@@ -121,6 +146,20 @@ func TestRedisTeamBillingCachesAndInflightWithMiniredis(t *testing.T) {
 	require.NoError(t, cacheImpl.InvalidateTeamBalance(ctx, teamID))
 	_, err = cacheImpl.GetTeamBalance(ctx, teamID)
 	require.ErrorIs(t, err, redis.Nil)
+	genAfterInvalidate, err := cacheImpl.GetTeamBalanceGeneration(ctx, teamID)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, genAfterInvalidate, int64(5), "all team balance mutations/invalidation must atomically bump generation")
+
+	// When Redis fails during InvalidateTeamBalance, the error must be surfaced and the cached balance preserved (never deleted unfenced).
+	require.NoError(t, cacheImpl.SetTeamBalance(ctx, teamID, 42.0))
+	closedClient := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	defer func() { _ = closedClient.Close() }()
+	brokenCache := NewBillingCache(closedClient).(*billingCache)
+	require.Error(t, brokenCache.InvalidateTeamBalance(ctx, teamID))
+	require.Error(t, brokenCache.SetTeamBalance(ctx, teamID, 99.0))
+	require.Error(t, brokenCache.SetTeamBalanceAtMost(ctx, teamID, 1.0))
+	require.Error(t, brokenCache.DeductTeamBalance(ctx, teamID, 1.0))
+	require.True(t, mr.Exists("billing:team_balance:77"))
 
 	// Team inflight reservation keyed by teamID (returns prior inflight sum)
 	allowed, priorSum, err := cacheImpl.ReserveTeamInflightBalance(ctx, teamID, "req-1", 4.0, 5.0, 30*time.Second)

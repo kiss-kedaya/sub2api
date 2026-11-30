@@ -55,10 +55,13 @@ func (s *BillingCacheService) GetTeamBalance(ctx context.Context, teamID int64) 
 		localGen := s.currentLocalTeamBalanceGen(teamID)
 		var redisGen int64
 		var hasRedisGen bool
+		var genReadFailed bool
 		if genCache, ok := s.cache.(TeamBalanceGenerationCache); ok && s.cache != nil {
 			if g, genErr := genCache.GetTeamBalanceGeneration(loadCtx, teamID); genErr == nil {
 				redisGen = g
 				hasRedisGen = true
+			} else {
+				genReadFailed = true
 			}
 		}
 
@@ -67,6 +70,9 @@ func (s *BillingCacheService) GetTeamBalance(ctx context.Context, teamID int64) 
 			return nil, err
 		}
 
+		if genReadFailed {
+			return balance, nil
+		}
 		_ = s.enqueueCacheWrite(cacheWriteTask{
 			kind:            cacheWriteSetTeamBalance,
 			teamID:          teamID,

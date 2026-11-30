@@ -426,3 +426,103 @@ func TestBillingCacheService_TeamBalanceSeedRaceProtectedByGeneration(t *testing
 	require.NoError(t, err)
 	require.InDelta(t, 99.5, got, 1e-9)
 }
+
+type teamGenErrorCacheStub struct {
+	*teamBalanceGenCacheStub
+	genErr       error
+	deductErr    error
+	deductCalls  int
+	invalidCalls int
+}
+
+func (s *teamGenErrorCacheStub) GetTeamBalanceGeneration(ctx context.Context, teamID int64) (int64, error) {
+	if s.genErr != nil {
+		return 0, s.genErr
+	}
+	return s.teamBalanceGenCacheStub.GetTeamBalanceGeneration(ctx, teamID)
+}
+
+func (s *teamGenErrorCacheStub) DeductTeamBalance(ctx context.Context, teamID int64, amount float64) error {
+	s.mu.Lock()
+	s.deductCalls++
+	err := s.deductErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.teamBalanceGenCacheStub.DeductTeamBalance(ctx, teamID, amount)
+}
+
+func (s *teamGenErrorCacheStub) InvalidateTeamBalance(ctx context.Context, teamID int64) error {
+	s.mu.Lock()
+	s.invalidCalls++
+	s.mu.Unlock()
+	return s.teamBalanceGenCacheStub.InvalidateTeamBalance(ctx, teamID)
+}
+
+func TestBillingCacheService_TeamBalanceSeedSkipsOnGenReadErrorAndGuardsLocalGenZero(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	// 1. GetTeamBalanceGeneration error skips cache seeding so stale DB balance cannot overwrite Redis.
+	errStub := &teamGenErrorCacheStub{
+		teamBalanceGenCacheStub: newTeamBalanceGenCacheStub(),
+		genErr:                  errors.New("redis gen read timeout"),
+	}
+	svcErr := NewBillingCacheService(errStub, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	svcErr.SetTeamRepository(&teamRepoBalanceStub{teams: map[int64]*Team{55: {ID: 55, Status: TeamStatusActive, Balance: 88.0}}})
+	bal, err := svcErr.GetTeamBalance(ctx, 55)
+	require.NoError(t, err)
+	require.InDelta(t, 88.0, bal, 1e-9)
+	svcErr.Stop()
+	_, cacheErr := errStub.GetTeamBalance(ctx, 55)
+	require.Error(t, cacheErr, "cache must remain unseeded when GetTeamBalanceGeneration fails")
+
+	// 2. Non-authoritative team seed with localGen=0 and hasRedisTeamGen=false must still be fenced by local gen bump.
+	plainStub := newTeamBillingCacheStub()
+	svcPlain := NewBillingCacheService(plainStub, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard}, nil)
+	defer svcPlain.Stop()
+
+	require.Zero(t, svcPlain.currentLocalTeamBalanceGen(91))
+	require.NoError(t, svcPlain.InvalidateTeamBalance(ctx, 91))
+	svcPlain.setTeamBalanceCacheIfAbsentAtGeneration(ctx, 91, 123.45, 0, 0, false)
+	_, cacheErr = plainStub.GetTeamBalance(ctx, 91)
+	require.Error(t, cacheErr, "local invalidation from 0 -> 1 must drop stale localGen=0 seed")
+
+	// Also verify cacheWriteSetTeamBalance task with localTeamBalGen=0, hasRedisTeamGen=false goes through generation guard.
+	require.Zero(t, svcPlain.currentLocalTeamBalanceGen(92))
+	require.NoError(t, svcPlain.InvalidateTeamBalance(ctx, 92))
+	require.True(t, svcPlain.enqueueCacheWrite(cacheWriteTask{
+		kind:            cacheWriteSetTeamBalance,
+		teamID:          92,
+		balance:         200.0,
+		localTeamBalGen: 0,
+		hasRedisTeamGen: false,
+	}))
+	svcPlain.Stop()
+	_, cacheErr = plainStub.GetTeamBalance(ctx, 92)
+	require.Error(t, cacheErr, "queued localGen=0 task without Redis gen must be dropped after local invalidation")
+}
+
+func TestSyncCommittedTeamLiveBalanceAdjustment_InvalidatesInsteadOfDoubleDeductingOnRetry(t *testing.T) {
+	t.Parallel()
+
+	stub := &teamGenErrorCacheStub{
+		teamBalanceGenCacheStub: newTeamBalanceGenCacheStub(),
+		deductErr:               errors.New("ambiguous redis write timeout"),
+	}
+	stub.teamBalances[33] = 100.0
+	svc := NewBillingCacheService(stub, nil, nil, nil, nil, nil, &config.Config{
+		RunMode: config.RunModeStandard,
+		Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true},
+	}, nil)
+	defer svc.Stop()
+
+	syncCommittedTeamLiveBalanceAdjustment(svc, 33, "team_withdraw:1", -60.0)
+
+	require.Equal(t, 1, stub.deductCalls, "relative DeductTeamBalanceCache must run at most once")
+	require.Equal(t, 1, stub.invalidCalls, "retry after ambiguous error must fall back to InvalidateTeamBalance")
+	_, err := stub.GetTeamBalance(context.Background(), 33)
+	require.Error(t, err, "team balance cache key must be invalidated after fallback")
+}

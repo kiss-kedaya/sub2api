@@ -704,7 +704,7 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 				return err
 			}
 			gs := userGroupStatsFromUsageStats(res)
-			h.overlaySubsiteGroupStats(gctx, parsed.Filters.UserID, gs)
+			h.overlaySubsiteGroupStats(gctx, parsed.ViewerUserID, gs)
 			groupStats = gs
 			return nil
 		})

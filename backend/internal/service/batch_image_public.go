@@ -1245,13 +1245,6 @@ func batchImageOwnerTeamID(owner BatchImageOwner) *int64 {
 	return &v
 }
 
-func (s *BatchImagePublicService) invalidateAuthCache(ctx context.Context, userID int64) {
-	if s == nil || userID <= 0 {
-		return
-	}
-	invalidateBatchImageUserBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, userID)
-}
-
 func (s *BatchImagePublicService) invalidateAuthCacheForOwner(ctx context.Context, owner BatchImageOwner) {
 	if s == nil {
 		return

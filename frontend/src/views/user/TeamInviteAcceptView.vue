@@ -169,7 +169,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -200,6 +200,15 @@ const acceptError = ref('')
 const preview = ref<TeamInvitationPreview | null>(null)
 const previewToken = ref('')
 let previewRequestSeq = 0
+let visitSeq = 0
+let acceptRequestSeq = 0
+let isUnmounted = false
+
+onUnmounted(() => {
+  isUnmounted = true
+  visitSeq += 1
+  acceptRequestSeq += 1
+})
 
 const token = computed(() => {
   const paramToken = typeof route.params.token === 'string' ? route.params.token.trim() : ''
@@ -246,26 +255,36 @@ async function loadPreview(): Promise<void> {
 async function handleAccept(): Promise<void> {
   const targetToken = token.value
   if (!targetToken || accepting.value || !preview.value || previewToken.value !== targetToken) return
+  const visit = visitSeq
+  const acceptSeq = ++acceptRequestSeq
+  const isVisitCurrent = () => !isUnmounted && visit === visitSeq && token.value === targetToken
   accepting.value = true
   acceptError.value = ''
   try {
     const member = await teamsAPI.acceptInvitationByToken(targetToken)
+    await teamsStore.fetchMyTeams(true).catch(() => {})
+    if (!isVisitCurrent()) return
     appStore.showSuccess(t('teams.invitePage.joinedSuccess'))
     teamsStore.setActiveTeamId(member.team_id)
-    await teamsStore.fetchMyTeams(true).catch(() => {})
     await router.push(`/teams/${member.team_id}`)
   } catch (err) {
+    if (!isVisitCurrent()) return
     const msg = extractTeamErrorMessage(err, t('teams.invitePage.acceptFailed'))
     acceptError.value = msg
     appStore.showError(msg)
   } finally {
-    accepting.value = false
+    if (acceptSeq === acceptRequestSeq) {
+      accepting.value = false
+    }
   }
 }
 
 watch(
   token,
   () => {
+    visitSeq += 1
+    acceptRequestSeq += 1
+    accepting.value = false
     void loadPreview()
   },
   { immediate: true },

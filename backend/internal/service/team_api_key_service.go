@@ -22,8 +22,14 @@ func (s *APIKeyService) ensureTeamsEnabledForKeys(ctx context.Context) error {
 	if s == nil || s.apiKeyRepo == nil || s.teamRepo == nil {
 		return ErrServiceUnavailable
 	}
-	if s.settingService != nil && !s.settingService.IsTeamsEnabled(ctx) {
-		return ErrTeamsDisabled
+	if s.settingService != nil {
+		enabled, err := s.settingService.IsTeamsEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrTeamsDisabled
+		}
 	}
 	return nil
 }

@@ -576,7 +576,11 @@ func evictExhaustedUsageAuthCaches(ctx context.Context, p *postUsageBillingParam
 	// key/team/member cache entries conservatively so an exhausted state cannot linger.
 	if !result.Applied {
 		if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
-			if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
+			if teamInv, ok := p.APIKeyService.(interface {
+				InvalidateAuthCacheByTeamID(context.Context, int64)
+			}); ok {
+				teamInv.InvalidateAuthCacheByTeamID(ctx, *p.APIKey.TeamID)
+			} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
 				invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
 			}
 		}

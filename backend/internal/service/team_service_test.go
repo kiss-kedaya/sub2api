@@ -7,11 +7,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -444,15 +446,14 @@ func (r *memTeamRepo) WithdrawFromTeamAtomic(_ context.Context, teamID, ownerUse
 	}, nil
 }
 
-func (r *memTeamRepo) ListWalletLedger(_ context.Context, teamID int64, viewerUserID *int64, params pagination.PaginationParams) ([]TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
+func (r *memTeamRepo) ListWalletLedger(_ context.Context, teamID int64, _ *int64, params pagination.PaginationParams) ([]TeamWalletLedgerEntry, *pagination.PaginationResult, error) {
 	raw := r.ledger[teamID]
 	items := make([]TeamWalletLedgerEntry, len(raw))
-	copy(items, raw)
-	if viewerUserID != nil {
-		for i := range items {
-			if items[i].ActorUserID != *viewerUserID {
-				items[i].UserBalanceAfter = nil
-			}
+	for i := range raw {
+		items[i] = raw[i]
+		if raw[i].UserBalanceAfter != nil {
+			v := *raw[i].UserBalanceAfter
+			items[i].UserBalanceAfter = &v
 		}
 	}
 	return items, &pagination.PaginationResult{Total: int64(len(items)), Page: params.Page, PageSize: params.Limit(), Pages: 1}, nil
@@ -496,6 +497,15 @@ func (r *memTeamRepo) UpdateMemberAtomic(ctx context.Context, teamID, actorUserI
 		staged.Role = *input.Role
 	}
 	if input.Status != nil {
+		if target.Status != TeamMemberStatusActive && *input.Status == TeamMemberStatusActive {
+			activeCount, countErr := r.CountActiveMembers(ctx, teamID)
+			if countErr != nil {
+				return nil, false, countErr
+			}
+			if activeCount >= int64(r.teams[teamID].MaxMembers) {
+				return nil, false, ErrTeamMemberLimitReached
+			}
+		}
 		if target.Status == TeamMemberStatusActive && *input.Status != TeamMemberStatusActive {
 			deactivated = true
 		}
@@ -871,9 +881,13 @@ func (h *stubTeamHooks) OnTeamBalanceOrStatusChanged(_ context.Context, _ int64)
 
 type stubTeamSettingRepo struct {
 	values map[string]string
+	getErr error
 }
 
 func (s *stubTeamSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
 	v, ok := s.values[key]
 	if !ok {
 		return nil, ErrSettingNotFound
@@ -881,6 +895,9 @@ func (s *stubTeamSettingRepo) Get(_ context.Context, key string) (*Setting, erro
 	return &Setting{Key: key, Value: v}, nil
 }
 func (s *stubTeamSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if s.getErr != nil {
+		return "", s.getErr
+	}
 	v, ok := s.values[key]
 	if !ok {
 		return "", ErrSettingNotFound
@@ -1140,4 +1157,67 @@ func TestTeamService_UpdateTeam_BudgetLimitInvalidatesAuthCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, TeamStatusDisabled, updated.Status)
 	require.Equal(t, 5, hooks.statusChange)
+}
+
+func TestTeamService_LedgerRedactionReactivationCapUsageWindowAndTransientSettingError(t *testing.T) {
+	repo := newMemTeamRepo()
+	repo.users[1] = &TeamUserRecord{ID: 1, Email: "owner@example.com", Username: "owner", Status: StatusActive, Balance: decimal.NewFromInt(100)}
+	repo.users[2] = &TeamUserRecord{ID: 2, Email: "admin@example.com", Username: "admin", Status: StatusActive, Balance: decimal.NewFromInt(50)}
+	repo.users[3] = &TeamUserRecord{ID: 3, Email: "m3@example.com", Username: "m3", Status: StatusActive}
+
+	svc := NewTeamService(repo, nil, nil, nil)
+	ctx := context.Background()
+
+	maxMembers := 2
+	detail, err := svc.CreateTeam(ctx, 1, CreateTeamRequest{Name: "Ledger Cap Team", MaxMembers: &maxMembers})
+	require.NoError(t, err)
+
+	// Add admin (user 2) directly and test ledger redaction: service retains caller's UserBalanceAfter and omits others'.
+	repo.members[detail.ID][2] = &TeamMember{ID: 20, TeamID: detail.ID, UserID: 2, Role: TeamRoleAdmin, Status: TeamMemberStatusActive}
+	_, err = svc.DepositToTeam(ctx, detail.ID, 1, 10, "dep-owner", "")
+	require.NoError(t, err)
+	_, err = svc.DepositToTeam(ctx, detail.ID, 2, 5, "dep-admin", "")
+	require.NoError(t, err)
+
+	ownerLedger, _, err := svc.ListWalletLedger(ctx, detail.ID, 1, pagination.DefaultPagination())
+	require.NoError(t, err)
+	require.Len(t, ownerLedger, 2)
+	for _, entry := range ownerLedger {
+		if entry.ActorUserID == 1 {
+			require.NotNil(t, entry.UserBalanceAfter)
+		} else {
+			require.Nil(t, entry.UserBalanceAfter)
+		}
+	}
+
+	// Reactivation cap: suspend admin (now 1 active: owner), add member 3 (now 2 active = MaxMembers),
+	// then reactivating suspended admin 2 must fail with ErrTeamMemberLimitReached; updating active member 3 succeeds.
+	susp := TeamMemberStatusSuspended
+	_, err = svc.UpdateMember(ctx, detail.ID, 1, 2, UpdateTeamMemberRequest{Status: &susp})
+	require.NoError(t, err)
+	repo.members[detail.ID][3] = &TeamMember{ID: 21, TeamID: detail.ID, UserID: 3, Role: TeamRoleMember, Status: TeamMemberStatusActive}
+	act := TeamMemberStatusActive
+	_, err = svc.UpdateMember(ctx, detail.ID, 1, 2, UpdateTeamMemberRequest{Status: &act})
+	require.ErrorIs(t, err, ErrTeamMemberLimitReached)
+	q := 10.0
+	_, err = svc.UpdateMember(ctx, detail.ID, 1, 3, UpdateTeamMemberRequest{Status: &act, QuotaLimit: &q})
+	require.NoError(t, err)
+
+	// Calendar dates in team usage summary must not shift backward in negative-offset server timezones.
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("America/Los_Angeles"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+	parsedDate, err := time.Parse("2006-01-02", "2026-11-15")
+	require.NoError(t, err)
+	summary, err := svc.GetTeamUsageSummary(ctx, detail.ID, 1, parsedDate, parsedDate)
+	require.NoError(t, err)
+	require.Equal(t, "2026-11-15", summary.StartDate)
+	require.Equal(t, "2026-11-15", summary.EndDate)
+
+	// Transient DB error in IsTeamsEnabled must surface ErrServiceUnavailable instead of ErrTeamsDisabled.
+	dbErr := errors.New("postgres read timeout")
+	errSettingSvc := NewSettingService(&stubTeamSettingRepo{getErr: dbErr}, nil)
+	svcWithErrSettings := NewTeamService(repo, nil, nil, errSettingSvc)
+	_, err = svcWithErrSettings.ListMyTeams(ctx, 1)
+	require.ErrorIs(t, err, ErrServiceUnavailable)
 }

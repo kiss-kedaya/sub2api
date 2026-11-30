@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, reactive } from 'vue'
+import { defineComponent, h, nextTick, reactive } from 'vue'
 import TeamsView from '@/views/user/TeamsView.vue'
 import TeamWorkspaceView from '@/views/user/TeamWorkspaceView.vue'
 import type {
   Team,
+  TeamAPIKey,
   TeamDetail,
   TeamInvitation,
   TeamInvitationCreated,
@@ -119,6 +120,7 @@ const mockGetTeamWalletLedger = vi.fn()
 const mockGetTeamUsageSummary = vi.fn()
 const mockGetTeamUsageLogs = vi.fn()
 const mockGetTeamAPIKeys = vi.fn()
+const mockCreateTeamAPIKey = vi.fn()
 const mockUpdateTeamAPIKey = vi.fn()
 
 vi.mock('@/api/teams', () => ({
@@ -138,6 +140,7 @@ vi.mock('@/api/teams', () => ({
     getTeamMemberUsageBreakdown: vi.fn().mockResolvedValue([]),
     getTeamUsage: (...args: unknown[]) => mockGetTeamUsageLogs(...args),
     listTeamAPIKeys: (...args: unknown[]) => mockGetTeamAPIKeys(...args),
+    createTeamAPIKey: (...args: unknown[]) => mockCreateTeamAPIKey(...args),
     updateTeamAPIKey: (...args: unknown[]) => mockUpdateTeamAPIKey(...args),
   },
 }))
@@ -316,7 +319,11 @@ const commonStubs = {
   SearchInput: true,
   GroupBadge: true,
   KeyFactorVerification: true,
-  ApiKeySecretDialog: true,
+  ApiKeySecretDialog: {
+    props: ['show', 'apiKey', 'secret'],
+    template:
+      '<div v-if="show" data-testid="secret-dialog-stub" :data-secret="secret">{{ apiKey?.name }}</div>',
+  },
   UseKeyModal: true,
   RouterLink: {
     props: ['to'],
@@ -580,6 +587,21 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     members: [],
   }
 
+  const activeWrappers: Array<{ unmount: () => void }> = []
+  function mountWorkspace() {
+    const wrapper = mount(TeamWorkspaceView, {
+      global: { stubs: commonStubs },
+    })
+    activeWrappers.push(wrapper)
+    return wrapper
+  }
+
+  afterEach(() => {
+    while (activeWrappers.length > 0) {
+      activeWrappers.pop()?.unmount()
+    }
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockRoute.params = { id: '1' }
@@ -606,9 +628,7 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     }
     mockCreateTeamInvitation.mockResolvedValue(createdInvite)
 
-    const wrapper = mount(TeamWorkspaceView, {
-      global: { stubs: commonStubs },
-    })
+    const wrapper = mountWorkspace()
     await flushPromises()
 
     await wrapper.find('[data-testid="tab-members"]').trigger('click')
@@ -650,9 +670,7 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     }
     mockDepositToTeam.mockResolvedValue(transferResult)
 
-    const wrapper = mount(TeamWorkspaceView, {
-      global: { stubs: commonStubs },
-    })
+    const wrapper = mountWorkspace()
     await flushPromises()
 
     await wrapper.find('[data-testid="tab-billing"]').trigger('click')
@@ -673,9 +691,7 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
   })
 
   it('switches across all six workspace tabs and triggers tab-specific loaders', async () => {
-    const wrapper = mount(TeamWorkspaceView, {
-      global: { stubs: commonStubs },
-    })
+    const wrapper = mountWorkspace()
     await flushPromises()
 
     expect(wrapper.find('[data-testid="team-panel-overview"]').attributes('style') || '').not.toContain('display: none')
@@ -729,9 +745,7 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     mockGetTeamDetail.mockResolvedValue({ ...sampleDetail, my_role: 'admin' })
     mockLeaveTeam.mockResolvedValue({ message: 'left' })
 
-    const wrapper = mount(TeamWorkspaceView, {
-      global: { stubs: commonStubs },
-    })
+    const wrapper = mountWorkspace()
     await flushPromises()
 
     await wrapper.find('[data-testid="tab-keys"]').trigger('click')
@@ -762,6 +776,175 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     expect(mockShowSuccess).toHaveBeenCalledWith('teams.settings.leftSuccess')
     expect(mockPush).toHaveBeenCalledWith('/teams')
     expect(mockShowError).not.toHaveBeenCalledWith('teams.settings.leaveFailed')
+    wrapper.unmount()
+  })
+
+  it('preserves one-time create and rotate receipts in a team-labeled detached dialog on team switch', async () => {
+    let resolveCreate!: (value: TeamAPIKey) => void
+    mockCreateTeamAPIKey.mockImplementationOnce(
+      () =>
+        new Promise<TeamAPIKey>((resolve) => {
+          resolveCreate = resolve
+        }),
+    )
+
+    const wrapper = mountWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-keys"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="create-team-key-btn"]').trigger('click')
+    await wrapper.find('[data-testid="team-key-name-input"]').setValue('Late Created Key')
+    await wrapper.find('#team-api-key-form').trigger('submit')
+
+    const team2Key: TeamAPIKey = {
+      id: 410,
+      user_id: 10,
+      team_id: 2,
+      key_prefix: 'sub2_team_',
+      key_masked: 'sub2_team_****0410',
+      name: 'Team Two Key',
+      group_id: 1,
+      status: 'active',
+      ip_whitelist: [],
+      ip_blacklist: [],
+      last_used_at: null,
+      last_used_ip: null,
+      quota: 0,
+      quota_used: 0,
+      expires_at: null,
+      created_at: '2026-11-30T00:00:00Z',
+      updated_at: '2026-11-30T00:00:00Z',
+    }
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, id: 2, name: 'Beta Compute' })
+    mockGetTeamAPIKeys.mockResolvedValueOnce({
+      items: [team2Key],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    mockRoute.params.id = '2'
+    await nextTick()
+    await flushPromises()
+
+    resolveCreate({
+      ...team2Key,
+      id: 901,
+      team_id: 1,
+      name: 'Late Created Key',
+      key: 'test-key-must-not-leak-0901',
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="secret-dialog-stub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="detached-secret-receipt-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="detached-secret-receipt-team"]').text()).toContain('Alpha Research')
+    expect(wrapper.find('[data-testid="detached-secret-receipt-team"]').text()).toContain('#1')
+    expect(wrapper.find('[data-testid="detached-secret-receipt-key-name"]').text()).toContain('Late Created Key')
+    expect(wrapper.find('[data-testid="detached-secret-receipt-value"]').text()).toBe('test-key-must-not-leak-0901')
+    expect(wrapper.find('[data-testid="use-team-key-901"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="detached-secret-receipt-done"]').trigger('click')
+    expect(wrapper.find('[data-testid="detached-secret-receipt-dialog"]').exists()).toBe(false)
+
+    let resolveRotate!: (value: TeamAPIKey) => void
+    mockUpdateTeamAPIKey.mockImplementationOnce(
+      () =>
+        new Promise<TeamAPIKey>((resolve) => {
+          resolveRotate = resolve
+        }),
+    )
+    await wrapper.find('[data-testid="regenerate-team-key-410"]').trigger('click')
+    await wrapper.find('#regenerate-team-key-form').trigger('submit')
+
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, id: 3, name: 'Gamma Lab' })
+    mockRoute.params.id = '3'
+    await nextTick()
+    await flushPromises()
+
+    resolveRotate({
+      ...team2Key,
+      key: 'test-key-must-not-leak-0410',
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="secret-dialog-stub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="detached-secret-receipt-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="detached-secret-receipt-team"]').text()).toContain('Beta Compute')
+    expect(wrapper.find('[data-testid="detached-secret-receipt-team"]').text()).toContain('#2')
+    expect(wrapper.find('[data-testid="detached-secret-receipt-value"]').text()).toBe('test-key-must-not-leak-0410')
+    wrapper.unmount()
+  })
+
+  it('ignores stale loadTeamDetailOnly and scopes refreshing flag to the active refresh generation', async () => {
+    let resolveSave!: (value: TeamDetail) => void
+    mockUpdateTeam.mockImplementationOnce(
+      () =>
+        new Promise<TeamDetail>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+
+    const wrapper = mountWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-settings"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="team-settings-form"]').trigger('submit')
+
+    let resolveTeam2Detail!: (value: TeamDetail) => void
+    mockGetTeamDetail.mockImplementationOnce(
+      () =>
+        new Promise<TeamDetail>((resolve) => {
+          resolveTeam2Detail = resolve
+        }),
+    )
+    mockRoute.params.id = '2'
+    await nextTick()
+
+    const detailCallsBeforeResolve = mockGetTeamDetail.mock.calls.length
+    resolveSave({ ...sampleDetail, name: 'Updated Alpha' })
+    await flushPromises()
+
+    expect(mockGetTeamDetail.mock.calls.length).toBe(detailCallsBeforeResolve)
+
+    resolveTeam2Detail({ ...sampleDetail, id: 2, name: 'Beta Compute' })
+    await flushPromises()
+    expect(wrapper.find('h1').text()).toBe('Beta Compute')
+
+    let resolveRefreshTeam2!: (value: TeamDetail) => void
+    mockGetTeamDetail.mockImplementationOnce(
+      () =>
+        new Promise<TeamDetail>((resolve) => {
+          resolveRefreshTeam2 = resolve
+        }),
+    )
+    await wrapper.find('[data-testid="workspace-refresh-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="workspace-refresh-btn"]').attributes('disabled')).toBeDefined()
+
+    let resolveRefreshTeam3!: (value: TeamDetail) => void
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, id: 3, name: 'Gamma Lab' })
+    mockRoute.params.id = '3'
+    await nextTick()
+    await flushPromises()
+
+    mockGetTeamDetail.mockImplementationOnce(
+      () =>
+        new Promise<TeamDetail>((resolve) => {
+          resolveRefreshTeam3 = resolve
+        }),
+    )
+    await wrapper.find('[data-testid="workspace-refresh-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="workspace-refresh-btn"]').attributes('disabled')).toBeDefined()
+
+    resolveRefreshTeam2({ ...sampleDetail, id: 2, name: 'Beta Compute' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-refresh-btn"]').attributes('disabled')).toBeDefined()
+
+    resolveRefreshTeam3({ ...sampleDetail, id: 3, name: 'Gamma Lab' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-refresh-btn"]').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
 })
