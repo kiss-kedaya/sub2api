@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	entsql "entgo.io/ent/dialect/sql"
+	"golang.org/x/sync/errgroup"
 )
 
 // sqlQuerier 已替换为 sqlExecutor（定义在 group_repo.go），
@@ -367,6 +369,9 @@ func (r *proxyRepository) List(ctx context.Context, params pagination.Pagination
 
 // ListWithFilters lists proxies with optional filtering by protocol, status, and search query
 func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, protocol, status, search string) ([]service.Proxy, *pagination.PaginationResult, error) {
+	if r == nil || r.client == nil {
+		return nil, nil, errors.New("proxy repository is not initialized")
+	}
 	q := r.client.Proxy.Query()
 	if protocol != "" {
 		q = q.Where(proxy.ProtocolEQ(protocol))
@@ -378,21 +383,42 @@ func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination
 		q = q.Where(proxy.NameContainsFold(search))
 	}
 
-	total, err := q.Count(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	proxiesQuery := q.
+	proxiesQuery := q.Clone().
 		Offset(params.Offset()).
 		Limit(params.Limit())
 	for _, order := range proxyListOrder(params) {
 		proxiesQuery = proxiesQuery.Order(order)
 	}
 
-	proxies, err := proxiesQuery.All(ctx)
-	if err != nil {
-		return nil, nil, err
+	var (
+		total   int
+		proxies []*dbent.Proxy
+		err     error
+	)
+	if dbent.TxFromContext(ctx) != nil {
+		total, err = q.Clone().Count(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		proxies, err = proxiesQuery.All(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = q.Clone().Count(gctx)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			proxies, listErr = proxiesQuery.All(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	outProxies := make([]service.Proxy, 0, len(proxies))
@@ -409,6 +435,9 @@ func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination
 
 // ListWithFiltersAndAccountCount lists proxies with filters and includes account count per proxy
 func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, params pagination.PaginationParams, protocol, status, search string) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
+	if r == nil || r.client == nil || r.sql == nil {
+		return nil, nil, errors.New("proxy repository is not initialized")
+	}
 	q := r.client.Proxy.Query()
 	if protocol != "" {
 		q = q.Where(proxy.ProtocolEQ(protocol))
@@ -420,39 +449,95 @@ func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, pa
 		q = q.Where(proxy.NameContainsFold(search))
 	}
 
-	total, err := q.Count(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	if strings.EqualFold(strings.TrimSpace(params.SortBy), "account_count") {
-		return r.listWithAccountCountSort(ctx, q, params, total)
+		return r.listWithAccountCountSort(ctx, q, params)
 	}
 
-	proxiesQuery := q.
+	proxiesQuery := q.Clone().
 		Offset(params.Offset()).
 		Limit(params.Limit())
 	for _, order := range proxyListOrder(params) {
 		proxiesQuery = proxiesQuery.Order(order)
 	}
 
-	proxies, err := proxiesQuery.All(ctx)
-	if err != nil {
-		return nil, nil, err
+	var (
+		total   int
+		proxies []*dbent.Proxy
+		counts  map[int64]int64
+		err     error
+	)
+	if dbent.TxFromContext(ctx) != nil {
+		total, err = q.Clone().Count(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		proxies, err = proxiesQuery.All(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		counts, err = r.GetAccountCountsForProxies(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = q.Clone().Count(gctx)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			proxies, listErr = proxiesQuery.All(gctx)
+			return listErr
+		})
+		g.Go(func() error {
+			var accCountErr error
+			counts, accCountErr = r.GetAccountCountsForProxies(gctx)
+			return accCountErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
-	return r.buildProxyWithAccountCountResult(ctx, proxies, params, int64(total))
+	return buildProxyWithAccountCountRows(proxies, counts, params, int64(total))
 }
 
-func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent.ProxyQuery, params pagination.PaginationParams, total int) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
-	proxies, err := q.
-		Order(dbent.Desc(proxy.FieldID)).
-		All(ctx)
-	if err != nil {
-		return nil, nil, err
+func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent.ProxyQuery, params pagination.PaginationParams) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
+	var (
+		proxies []*dbent.Proxy
+		counts  map[int64]int64
+		err     error
+	)
+	if dbent.TxFromContext(ctx) != nil {
+		proxies, err = q.Order(dbent.Desc(proxy.FieldID)).All(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		counts, err = r.GetAccountCountsForProxies(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var listErr error
+			proxies, listErr = q.Clone().Order(dbent.Desc(proxy.FieldID)).All(gctx)
+			return listErr
+		})
+		g.Go(func() error {
+			var accCountErr error
+			counts, accCountErr = r.GetAccountCountsForProxies(gctx)
+			return accCountErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
-	result, _, err := r.buildProxyWithAccountCountResult(ctx, proxies, params, int64(total))
+	total := int64(len(proxies))
+	result, _, err := buildProxyWithAccountCountRows(proxies, counts, params, total)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -468,15 +553,10 @@ func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 		return result[i].AccountCount > result[j].AccountCount
 	})
 
-	return paginateSlice(result, params), paginationResultFromTotal(int64(total), params), nil
+	return paginateSlice(result, params), paginationResultFromTotal(total, params), nil
 }
 
-func (r *proxyRepository) buildProxyWithAccountCountResult(ctx context.Context, proxies []*dbent.Proxy, params pagination.PaginationParams, total int64) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
-	counts, err := r.GetAccountCountsForProxies(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
+func buildProxyWithAccountCountRows(proxies []*dbent.Proxy, counts map[int64]int64, params pagination.PaginationParams, total int64) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
 	result := make([]service.ProxyWithAccountCount, 0, len(proxies))
 	for i := range proxies {
 		proxyOut, convErr := proxyEntityToService(proxies[i])

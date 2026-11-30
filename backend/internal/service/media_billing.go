@@ -679,6 +679,8 @@ func runGrokMediaBeforePublish(ctx context.Context, result *OpenAIForwardResult)
 	return nil
 }
 
+const mediaBillingRecoveryPollEveryTicks = 12
+
 func (s *OpenAIGatewayService) StartMediaBillingWorker() {
 	if BackgroundJobsDisabled() {
 		return
@@ -693,34 +695,57 @@ func (s *OpenAIGatewayService) StartMediaBillingWorker() {
 		defer close(s.mediaBillingDone)
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
+		tickCount := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 			}
-			s.recoverMediaBillingJobs(ctx)
+			s.recoverMediaBillingJobsWithMode(ctx, tickCount%mediaBillingRecoveryPollEveryTicks == 0)
+			tickCount++
 		}
 	}()
 }
 
 func (s *OpenAIGatewayService) recoverMediaBillingJobs(ctx context.Context) {
+	s.recoverMediaBillingJobsWithMode(ctx, true)
+}
+
+func (s *OpenAIGatewayService) recoverMediaBillingJobsWithMode(ctx context.Context, includeRecovery bool) {
 	// Acquire each lease just before processing so slower jobs cannot exhaust
 	// the leases of other jobs waiting in the same batch.
-	for processed := 0; processed < 16 && ctx.Err() == nil; processed++ {
+	const maxJobsPerPass = 16
+	if splitter, ok := s.mediaBillingJobs.(MediaBillingSplitJobLister); ok {
+		processed := s.drainMediaBillingJobs(ctx, maxJobsPerPass, splitter.ListActiveMediaBillingJobs)
+		if includeRecovery && processed < maxJobsPerPass && ctx.Err() == nil {
+			s.drainMediaBillingJobs(ctx, maxJobsPerPass-processed, splitter.ListRecoveryMediaBillingJobs)
+		}
+		return
+	}
+	s.drainMediaBillingJobs(ctx, maxJobsPerPass, s.mediaBillingJobs.ListMediaBillingJobs)
+}
+
+func (s *OpenAIGatewayService) drainMediaBillingJobs(
+	ctx context.Context,
+	maxJobs int,
+	lister func(context.Context, int) ([]*MediaBillingJob, error),
+) int {
+	processed := 0
+	for ; processed < maxJobs && ctx.Err() == nil; processed++ {
 		listCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		jobs, err := s.mediaBillingJobs.ListMediaBillingJobs(listCtx, 1)
+		jobs, err := lister(listCtx, 1)
 		cancel()
 		if err != nil {
 			logger.L().Error("media_billing.list_failed", zap.Error(err))
-			return
+			return processed
 		}
 		if len(jobs) == 0 {
-			return
+			return processed
 		}
 		for _, job := range jobs {
 			if ctx.Err() != nil {
-				return
+				return processed
 			}
 			workCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 			if job.Status == MediaBillingCreating {
@@ -767,6 +792,7 @@ func (s *OpenAIGatewayService) recoverMediaBillingJobs(ctx context.Context) {
 			retryCancel()
 		}
 	}
+	return processed
 }
 
 const (

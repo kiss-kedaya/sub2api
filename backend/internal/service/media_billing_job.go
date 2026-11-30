@@ -73,3 +73,11 @@ type MediaBillingJobRepository interface {
 	ListMediaBillingJobs(context.Context, int) ([]*MediaBillingJob, error)
 	RetryMediaBillingJob(context.Context, string, time.Duration) error
 }
+
+// MediaBillingSplitJobLister optionally splits hot active-status leasing
+// (matching media_billing_jobs_available_at_idx) from cold crash/reconciliation
+// leasing so the 10-second worker hot loop stays index-only.
+type MediaBillingSplitJobLister interface {
+	ListActiveMediaBillingJobs(context.Context, int) ([]*MediaBillingJob, error)
+	ListRecoveryMediaBillingJobs(context.Context, int) ([]*MediaBillingJob, error)
+}

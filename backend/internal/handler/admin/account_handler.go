@@ -352,9 +352,30 @@ type AccountSchedulerGroupScore struct {
 
 const accountListGroupUngroupedQueryValue = "ungrouped"
 
+func (h *AccountHandler) resolveCodexTicketConfig(ctx context.Context) (config.OpenAICodexTicketConfig, bool) {
+	if h == nil || h.cfg == nil {
+		return config.OpenAICodexTicketConfig{}, false
+	}
+	cfg := h.cfg.Gateway.OpenAICodexTicket
+	if h.codexTicketSettings != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		cfg.Enabled = h.codexTicketSettings.GetOpenAICodexTicketEnabled(ctx, cfg.Enabled)
+	}
+	return cfg, true
+}
+
 func (h *AccountHandler) accountResponseFromService(account *service.Account) *dto.Account {
+	cfg, hasCfg := h.resolveCodexTicketConfig(context.Background())
+	return h.accountResponseFromServiceWithCodexCfg(account, cfg, hasCfg, time.Now())
+}
+
+func (h *AccountHandler) accountResponseFromServiceWithCodexCfg(account *service.Account, codexCfg config.OpenAICodexTicketConfig, hasCodexCfg bool, now time.Time) *dto.Account {
 	out := dto.AccountFromService(account)
-	h.enrichCodexTicketStatus(account, out)
+	if hasCodexCfg && out != nil {
+		out.CodexTurnTickets = service.OpenAICodexTicketStatuses(account, codexCfg, now)
+	}
 	if h != nil && h.ollamaCloudUsage != nil && out != nil {
 		h.ollamaCloudUsage.EnrichState(out.OllamaCloudUsage)
 	}
@@ -362,8 +383,15 @@ func (h *AccountHandler) accountResponseFromService(account *service.Account) *d
 }
 
 func (h *AccountHandler) accountListResponseFromService(account *service.Account) *dto.Account {
+	cfg, hasCfg := h.resolveCodexTicketConfig(context.Background())
+	return h.accountListResponseFromServiceWithCodexCfg(account, cfg, hasCfg, time.Now())
+}
+
+func (h *AccountHandler) accountListResponseFromServiceWithCodexCfg(account *service.Account, codexCfg config.OpenAICodexTicketConfig, hasCodexCfg bool, now time.Time) *dto.Account {
 	out := dto.AccountFromServiceShallow(account)
-	h.enrichCodexTicketStatus(account, out)
+	if hasCodexCfg && out != nil {
+		out.CodexTurnTickets = service.OpenAICodexTicketStatuses(account, codexCfg, now)
+	}
 	if out != nil && account != nil {
 		out.Proxy = dto.ProxyFromService(account.Proxy)
 	}
@@ -373,23 +401,14 @@ func (h *AccountHandler) accountListResponseFromService(account *service.Account
 	return out
 }
 
-func (h *AccountHandler) enrichCodexTicketStatus(account *service.Account, out *dto.Account) {
-	if h != nil && h.cfg != nil && out != nil {
-		cfg := h.cfg.Gateway.OpenAICodexTicket
-		if h.codexTicketSettings != nil {
-			cfg.Enabled = h.codexTicketSettings.GetOpenAICodexTicketEnabled(context.Background(), cfg.Enabled)
-		}
-		out.CodexTurnTickets = service.OpenAICodexTicketStatuses(account, cfg, time.Now())
-	}
-}
-
 func (h *AccountHandler) isSimpleMode() bool {
 	return h != nil && h.cfg != nil && h.cfg.RunMode == config.RunModeSimple
 }
 
 func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, account *service.Account) AccountWithConcurrency {
+	codexCfg, hasCodexCfg := h.resolveCodexTicketConfig(ctx)
 	item := AccountWithConcurrency{
-		Account:            h.accountResponseFromService(account),
+		Account:            h.accountResponseFromServiceWithCodexCfg(account, codexCfg, hasCodexCfg, time.Now()),
 		simpleMode:         h.isSimpleMode(),
 		CurrentConcurrency: 0,
 	}
@@ -397,39 +416,83 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 		return item
 	}
 
+	var (
+		wg             sync.WaitGroup
+		concurrency    int
+		windowCost     *float64
+		activeSessions *int
+		currentRPM     *int
+		shadowParents  map[int64]*service.Account
+	)
+
 	if h.concurrencyService != nil {
-		if counts, err := h.concurrencyService.GetAccountConcurrencyBatch(ctx, []int64{account.ID}); err == nil {
-			item.CurrentConcurrency = counts[account.ID]
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if counts, err := h.concurrencyService.GetAccountConcurrencyBatch(ctx, []int64{account.ID}); err == nil {
+				concurrency = counts[account.ID]
+			}
+		}()
 	}
 
 	if account.IsAnthropicOAuthOrSetupToken() {
 		if h.accountUsageService != nil && account.GetWindowCostLimit() > 0 {
 			startTime := account.GetCurrentWindowStartTime()
-			if stats, err := h.accountUsageService.GetAccountWindowStats(ctx, account.ID, startTime); err == nil && stats != nil {
-				cost := stats.StandardCost
-				item.CurrentWindowCost = &cost
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if stats, err := h.accountUsageService.GetAccountWindowStats(ctx, account.ID, startTime); err == nil && stats != nil {
+					cost := stats.StandardCost
+					windowCost = &cost
+				}
+			}()
 		}
 
 		if h.sessionLimitCache != nil && account.GetMaxSessions() > 0 {
 			idleTimeout := time.Duration(account.GetSessionIdleTimeoutMinutes()) * time.Minute
 			idleTimeouts := map[int64]time.Duration{account.ID: idleTimeout}
-			if sessions, err := h.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, idleTimeouts); err == nil {
-				if count, ok := sessions[account.ID]; ok {
-					item.ActiveSessions = &count
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if sessions, err := h.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, idleTimeouts); err == nil {
+					if count, ok := sessions[account.ID]; ok {
+						c := count
+						activeSessions = &c
+					}
 				}
-			}
+			}()
 		}
 
 		if h.rpmCache != nil && account.GetBaseRPM() > 0 {
-			if rpm, err := h.rpmCache.GetRPM(ctx, account.ID); err == nil {
-				item.CurrentRPM = &rpm
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if rpm, err := h.rpmCache.GetRPM(ctx, account.ID); err == nil {
+					r := rpm
+					currentRPM = &r
+				}
+			}()
 		}
 	}
 
-	h.enrichShadowParents(ctx, []AccountWithConcurrency{item})
+	if item.Account != nil && item.Account.ParentAccountID != nil && h.adminService != nil {
+		parentID := *item.Account.ParentAccountID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			shadowParents = h.fetchShadowParentsMap(ctx, []int64{parentID})
+		}()
+	}
+
+	wg.Wait()
+
+	item.CurrentConcurrency = concurrency
+	item.CurrentWindowCost = windowCost
+	item.ActiveSessions = activeSessions
+	item.CurrentRPM = currentRPM
+	if len(shadowParents) > 0 {
+		enrichShadowParentInfo([]AccountWithConcurrency{item}, shadowParents)
+	}
 
 	return item
 }
@@ -510,11 +573,18 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 	accounts []service.Account,
 	filterPool []service.Account,
 ) (map[int64]*AccountSchedulerScore, map[int64][]AccountSchedulerGroupScore) {
+	return h.buildOpenAIAccountSchedulerScoresWithLoader(ctx, accounts, func(context.Context) []service.Account {
+		return filterPool
+	})
+}
+
+func (h *AccountHandler) buildOpenAIAccountSchedulerScoresWithLoader(
+	ctx context.Context,
+	accounts []service.Account,
+	loadFilterPool func(context.Context) []service.Account,
+) (map[int64]*AccountSchedulerScore, map[int64][]AccountSchedulerGroupScore) {
 	if len(accounts) == 0 {
 		return nil, nil
-	}
-	if len(filterPool) == 0 {
-		filterPool = accounts
 	}
 
 	pageOpenAIAccountIDs := make(map[int64]struct{})
@@ -543,24 +613,52 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 		return nil, nil
 	}
 
-	// 先取各分组池，再对"过滤池 ∪ 分组池"的账号并集做一次负载批查，
-	// 避免每个池各查一次 Redis 的 N+1。
+	// 并行拉取过滤池与各分组池，再对"过滤池 ∪ 分组池"的账号并集做一次负载批查，
+	// 避免每个池各查一次 DB/Redis 的串行 N+1。
 	groupIDList := make([]int64, 0, len(groupIDs))
 	for groupID := range groupIDs {
 		groupIDList = append(groupIDList, groupID)
 	}
 	sort.Slice(groupIDList, func(i, j int) bool { return groupIDList[i] < groupIDList[j] })
 
-	groupPools := make(map[int64][]service.Account, len(groupIDList))
+	var filterPool []service.Account
+	groupPoolSlots := make([][]service.Account, len(groupIDList))
+	groupPoolReady := make([]bool, len(groupIDList))
+
+	var g errgroup.Group
+	g.SetLimit(8)
+	if loadFilterPool != nil {
+		g.Go(func() error {
+			filterPool = loadFilterPool(ctx)
+			return nil
+		})
+	}
 	if h.adminService != nil {
-		for _, groupID := range groupIDList {
+		for idx, groupID := range groupIDList {
+			i := idx
 			gid := groupID
-			pool, err := h.adminService.ListOpenAISchedulableAccountsForSchedulerScore(ctx, &gid)
-			if err != nil {
-				slog.Warn("openai_scheduler_group_score_pool_failed", "group_id", gid, "error", err)
-				continue
-			}
-			groupPools[gid] = pool
+			g.Go(func() error {
+				pool, err := h.adminService.ListOpenAISchedulableAccountsForSchedulerScore(ctx, &gid)
+				if err != nil {
+					slog.Warn("openai_scheduler_group_score_pool_failed", "group_id", gid, "error", err)
+					return nil
+				}
+				groupPoolSlots[i] = pool
+				groupPoolReady[i] = true
+				return nil
+			})
+		}
+	}
+	_ = g.Wait()
+
+	if len(filterPool) == 0 {
+		filterPool = accounts
+	}
+
+	groupPools := make(map[int64][]service.Account, len(groupIDList))
+	for i, gid := range groupIDList {
+		if groupPoolReady[i] {
+			groupPools[gid] = groupPoolSlots[i]
 		}
 	}
 
@@ -714,48 +812,26 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	// Get current concurrency counts for all accounts
+	reqCtx := c.Request.Context()
+
+	// 单次遍历提取并发、调度分、窗口费用、会话、RPM、影子母账号等查询键。
 	accountIDs := make([]int64, len(accounts))
-	for i, acc := range accounts {
-		accountIDs[i] = acc.ID
-	}
-
-	concurrencyCounts := make(map[int64]int)
-	var windowCosts map[int64]float64
-	var activeSessions map[int64]int
-	var rpmCounts map[int64]int
-	// 双重门控：用户要看该列，且当前页确实有 OpenAI 账号，才进入昂贵的候选池打分路径。
-	var schedulerScores map[int64]*AccountSchedulerScore
-	var schedulerGroupScores map[int64][]AccountSchedulerGroupScore
 	pageHasOpenAIAccounts := false
-	for i := range accounts {
-		if accounts[i].Platform == service.PlatformOpenAI {
-			pageHasOpenAIAccounts = true
-			break
-		}
-	}
-	if includeSchedulerScore && pageHasOpenAIAccounts {
-		schedulerFilterPool := h.listAccountSchedulerScoreFilterPool(c.Request.Context(), platform, accountType, status, search, groupID, privacyMode)
-		schedulerScores, schedulerGroupScores = h.buildOpenAIAccountSchedulerScores(c.Request.Context(), accounts, schedulerFilterPool)
-	}
-
-	// 始终获取并发数（Redis ZCARD，极低开销）
-	if h.concurrencyService != nil {
-		if cc, ccErr := h.concurrencyService.GetAccountConcurrencyBatch(c.Request.Context(), accountIDs); ccErr == nil && cc != nil {
-			concurrencyCounts = cc
-		}
-	}
-
-	// 识别需要查询窗口费用、会话数和 RPM 的账号（Anthropic OAuth/SetupToken 且启用了相应功能）
-	windowCostAccountIDs := make([]int64, 0)
+	windowCostStarts := make(map[int64]time.Time)
 	sessionLimitAccountIDs := make([]int64, 0)
+	sessionIdleTimeouts := make(map[int64]time.Duration)
 	rpmAccountIDs := make([]int64, 0)
-	sessionIdleTimeouts := make(map[int64]time.Duration) // 各账号的会话空闲超时配置
+	shadowParentSeen := make(map[int64]struct{})
+	shadowParentIDs := make([]int64, 0)
 	for i := range accounts {
 		acc := &accounts[i]
+		accountIDs[i] = acc.ID
+		if acc.Platform == service.PlatformOpenAI {
+			pageHasOpenAIAccounts = true
+		}
 		if acc.IsAnthropicOAuthOrSetupToken() {
 			if acc.GetWindowCostLimit() > 0 {
-				windowCostAccountIDs = append(windowCostAccountIDs, acc.ID)
+				windowCostStarts[acc.ID] = acc.GetCurrentWindowStartTime()
 			}
 			if acc.GetMaxSessions() > 0 {
 				sessionLimitAccountIDs = append(sessionLimitAccountIDs, acc.ID)
@@ -765,58 +841,133 @@ func (h *AccountHandler) List(c *gin.Context) {
 				rpmAccountIDs = append(rpmAccountIDs, acc.ID)
 			}
 		}
+		if acc.ParentAccountID != nil {
+			pid := *acc.ParentAccountID
+			if _, ok := shadowParentSeen[pid]; !ok {
+				shadowParentSeen[pid] = struct{}{}
+				shadowParentIDs = append(shadowParentIDs, pid)
+			}
+		}
+	}
+
+	concurrencyCounts := make(map[int64]int)
+	var (
+		windowCosts          map[int64]float64
+		activeSessions       map[int64]int
+		rpmCounts            map[int64]int
+		schedulerScores      map[int64]*AccountSchedulerScore
+		schedulerGroupScores map[int64][]AccountSchedulerGroupScore
+		shadowParentsMap     map[int64]*service.Account
+		codexCfg             config.OpenAICodexTicketConfig
+		hasCodexCfg          bool
+		wg                   sync.WaitGroup
+	)
+
+	// 一次性解析全局 Codex ticket 开关，避免页内 N 次重复查询。
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		codexCfg, hasCodexCfg = h.resolveCodexTicketConfig(reqCtx)
+	}()
+
+	// 双重门控：用户要看该列，且当前页确实有 OpenAI 账号，才进入昂贵的候选池打分路径。
+	if includeSchedulerScore && pageHasOpenAIAccounts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			schedulerScores, schedulerGroupScores = h.buildOpenAIAccountSchedulerScoresWithLoader(
+				reqCtx,
+				accounts,
+				func(loadCtx context.Context) []service.Account {
+					return h.listAccountSchedulerScoreFilterPool(loadCtx, platform, accountType, status, search, groupID, privacyMode)
+				},
+			)
+		}()
+	}
+
+	// 始终获取并发数（Redis ZCARD，极低开销）
+	if h.concurrencyService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if cc, ccErr := h.concurrencyService.GetAccountConcurrencyBatch(reqCtx, accountIDs); ccErr == nil && cc != nil {
+				concurrencyCounts = cc
+			}
+		}()
 	}
 
 	// 始终获取 RPM 计数（Redis GET，极低开销）
 	if len(rpmAccountIDs) > 0 && h.rpmCache != nil {
-		rpmCounts, _ = h.rpmCache.GetRPMBatch(c.Request.Context(), rpmAccountIDs)
-		if rpmCounts == nil {
-			rpmCounts = make(map[int64]int)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			counts, _ := h.rpmCache.GetRPMBatch(reqCtx, rpmAccountIDs)
+			if counts == nil {
+				counts = make(map[int64]int)
+			}
+			rpmCounts = counts
+		}()
 	}
 
 	// 始终获取活跃会话数（Redis ZCARD，低开销）
 	if len(sessionLimitAccountIDs) > 0 && h.sessionLimitCache != nil {
-		activeSessions, _ = h.sessionLimitCache.GetActiveSessionCountBatch(c.Request.Context(), sessionLimitAccountIDs, sessionIdleTimeouts)
-		if activeSessions == nil {
-			activeSessions = make(map[int64]int)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			counts, _ := h.sessionLimitCache.GetActiveSessionCountBatch(reqCtx, sessionLimitAccountIDs, sessionIdleTimeouts)
+			if counts == nil {
+				counts = make(map[int64]int)
+			}
+			activeSessions = counts
+		}()
 	}
 
 	// 始终获取窗口费用：一次 VALUES join 批量聚合，替换逐账号 N 次查询。
-	if len(windowCostAccountIDs) > 0 {
-		windowCosts = make(map[int64]float64)
-		starts := make(map[int64]time.Time, len(windowCostAccountIDs))
-		for i := range accounts {
-			acc := &accounts[i]
-			if !acc.IsAnthropicOAuthOrSetupToken() || acc.GetWindowCostLimit() <= 0 {
-				continue
-			}
-			starts[acc.ID] = acc.GetCurrentWindowStartTime()
-		}
-		if stats, err := h.accountUsageService.GetAccountWindowStatsBatchByStart(c.Request.Context(), starts); err == nil {
-			for id, stat := range stats {
-				if stat != nil {
-					windowCosts[id] = stat.StandardCost
+	if len(windowCostStarts) > 0 && h.accountUsageService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			costs := make(map[int64]float64, len(windowCostStarts))
+			if stats, statsErr := h.accountUsageService.GetAccountWindowStatsBatchByStart(reqCtx, windowCostStarts); statsErr == nil {
+				for id, stat := range stats {
+					if stat != nil {
+						costs[id] = stat.StandardCost
+					}
 				}
 			}
-		}
+			windowCosts = costs
+		}()
 	}
 
+	// 并行批量加载本页影子账号的母账号信息。
+	if len(shadowParentIDs) > 0 && h.adminService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			shadowParentsMap = h.fetchShadowParentsMap(reqCtx, shadowParentIDs)
+		}()
+	}
+
+	wg.Wait()
+
 	// Build response with concurrency info
+	now := time.Now()
+	simpleMode := h.isSimpleMode()
 	result := make([]AccountWithConcurrency, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
-		accountResponse := h.accountResponseFromService(acc)
+		var accountResponse *dto.Account
 		if lite {
-			accountResponse = h.accountListResponseFromService(acc)
-			if h.isSimpleMode() {
+			accountResponse = h.accountListResponseFromServiceWithCodexCfg(acc, codexCfg, hasCodexCfg, now)
+			if simpleMode {
 				accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
 			}
+		} else {
+			accountResponse = h.accountResponseFromServiceWithCodexCfg(acc, codexCfg, hasCodexCfg, now)
 		}
 		item := AccountWithConcurrency{
 			Account:            accountResponse,
-			simpleMode:         h.isSimpleMode(),
+			simpleMode:         simpleMode,
 			CurrentConcurrency: concurrencyCounts[acc.ID],
 			SchedulerScore:     schedulerScores[acc.ID],
 			SchedulerScores:    schedulerGroupScores[acc.ID],
@@ -846,7 +997,9 @@ func (h *AccountHandler) List(c *gin.Context) {
 		result[i] = item
 	}
 
-	h.enrichShadowParents(c.Request.Context(), result)
+	if len(shadowParentsMap) > 0 {
+		enrichShadowParentInfo(result, shadowParentsMap)
+	}
 
 	if lite {
 		compact := make([]AccountListItemWithConcurrency, len(result))

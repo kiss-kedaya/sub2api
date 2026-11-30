@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -12,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"golang.org/x/sync/errgroup"
 )
 
 type userSubscriptionRepository struct {
@@ -244,22 +246,46 @@ func (r *userSubscriptionRepository) ListActiveGroupIDsByUserIDs(ctx context.Con
 
 func (r *userSubscriptionRepository) ListByGroupID(ctx context.Context, groupID int64, params pagination.PaginationParams) ([]service.UserSubscription, *pagination.PaginationResult, error) {
 	client := clientFromContext(ctx, r.client)
-	q := client.UserSubscription.Query().Where(usersubscription.GroupIDEQ(groupID))
-
-	total, err := q.Clone().Count(ctx)
-	if err != nil {
-		return nil, nil, err
+	if client == nil {
+		return nil, nil, errors.New("user subscription repository is not initialized")
 	}
-
-	subs, err := q.
+	q := client.UserSubscription.Query().Where(usersubscription.GroupIDEQ(groupID))
+	listQ := q.Clone().
 		WithUser().
 		WithGroup().
 		Order(dbent.Desc(usersubscription.FieldCreatedAt)).
 		Offset(params.Offset()).
-		Limit(params.Limit()).
-		All(ctx)
-	if err != nil {
-		return nil, nil, err
+		Limit(params.Limit())
+
+	var (
+		total int
+		subs  []*dbent.UserSubscription
+		err   error
+	)
+	if dbent.TxFromContext(ctx) != nil {
+		total, err = q.Clone().Count(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		subs, err = listQ.All(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = q.Clone().Count(gctx)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			subs, listErr = listQ.All(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return userSubscriptionEntitiesToService(subs), paginationResultFromTotal(int64(total), params), nil
@@ -267,6 +293,9 @@ func (r *userSubscriptionRepository) ListByGroupID(ctx context.Context, groupID 
 
 func (r *userSubscriptionRepository) List(ctx context.Context, params pagination.PaginationParams, userID, groupID *int64, status, platform, sortBy, sortOrder string) ([]service.UserSubscription, *pagination.PaginationResult, error) {
 	client := clientFromContext(ctx, r.client)
+	if client == nil {
+		return nil, nil, errors.New("user subscription repository is not initialized")
+	}
 	q := client.UserSubscription.Query()
 	includeSoftDeleted := status == "" || status == service.SubscriptionStatusRevoked
 	if userID != nil {
@@ -318,13 +347,9 @@ func (r *userSubscriptionRepository) List(ctx context.Context, params pagination
 		queryCtx = mixins.SkipSoftDelete(ctx)
 	}
 
-	total, err := q.Clone().Count(queryCtx)
-	if err != nil {
-		return nil, nil, err
-	}
-
+	listQ := q.Clone()
 	if !includeSoftDeleted {
-		q = q.WithUser().WithGroup().WithAssignedByUser()
+		listQ = listQ.WithUser().WithGroup().WithAssignedByUser()
 	}
 
 	// Determine sort field
@@ -340,17 +365,42 @@ func (r *userSubscriptionRepository) List(ctx context.Context, params pagination
 
 	// Determine sort order (default: desc)
 	if sortOrder == "asc" && sortBy != "" {
-		q = q.Order(dbent.Asc(field))
+		listQ = listQ.Order(dbent.Asc(field))
 	} else {
-		q = q.Order(dbent.Desc(field))
+		listQ = listQ.Order(dbent.Desc(field))
 	}
 
-	subs, err := q.
-		Offset(params.Offset()).
-		Limit(params.Limit()).
-		All(queryCtx)
-	if err != nil {
-		return nil, nil, err
+	listQ = listQ.Offset(params.Offset()).Limit(params.Limit())
+
+	var (
+		total int
+		subs  []*dbent.UserSubscription
+		err   error
+	)
+	if dbent.TxFromContext(queryCtx) != nil {
+		total, err = q.Clone().Count(queryCtx)
+		if err != nil {
+			return nil, nil, err
+		}
+		subs, err = listQ.All(queryCtx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(queryCtx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = q.Clone().Count(gctx)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			subs, listErr = listQ.All(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	result := userSubscriptionEntitiesToService(subs)

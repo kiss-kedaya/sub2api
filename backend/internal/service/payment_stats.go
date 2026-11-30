@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"sort"
@@ -12,11 +13,15 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"golang.org/x/sync/errgroup"
 )
 
 // --- Dashboard & Analytics ---
 
 func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*DashboardStats, error) {
+	if s == nil || s.entClient == nil {
+		return nil, errors.New("payment service is not initialized")
+	}
 	if days <= 0 {
 		days = 30
 	}
@@ -26,26 +31,62 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 
 	paidStatuses := []string{OrderStatusCompleted, OrderStatusPaid, OrderStatusRecharging}
 
-	orders, err := s.entClient.PaymentOrder.Query().
-		Where(
-			paymentorder.StatusIn(paidStatuses...),
-			paymentorder.PaidAtGTE(since),
-		).
-		All(ctx)
-	if err != nil {
-		return nil, err
+	fetchPaidOrders := func(qctx context.Context) ([]*dbent.PaymentOrder, error) {
+		return s.entClient.PaymentOrder.Query().
+			Where(
+				paymentorder.StatusIn(paidStatuses...),
+				paymentorder.PaidAtGTE(since),
+			).
+			Select(
+				paymentorder.FieldID,
+				paymentorder.FieldPayAmount,
+				paymentorder.FieldPaidAt,
+				paymentorder.FieldPaymentType,
+				paymentorder.FieldUserID,
+				paymentorder.FieldUserEmail,
+				paymentorder.FieldProviderSnapshot,
+			).
+			All(qctx)
+	}
+	fetchPendingCount := func(qctx context.Context) (int, error) {
+		return s.entClient.PaymentOrder.Query().
+			Where(paymentorder.StatusEQ(OrderStatusPending)).
+			Count(qctx)
 	}
 
-	st := &DashboardStats{}
+	var (
+		orders        []*dbent.PaymentOrder
+		pendingOrders int
+		err           error
+	)
+	if dbent.TxFromContext(ctx) != nil {
+		orders, err = fetchPaidOrders(ctx)
+		if err != nil {
+			return nil, err
+		}
+		pendingOrders, err = fetchPendingCount(ctx)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var qErr error
+			orders, qErr = fetchPaidOrders(gctx)
+			return qErr
+		})
+		g.Go(func() error {
+			var cErr error
+			pendingOrders, cErr = fetchPendingCount(gctx)
+			return cErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, err
+		}
+	}
+
+	st := &DashboardStats{PendingOrders: pendingOrders}
 	computeBasicStats(st, orders, todayStart)
-
-	st.PendingOrders, err = s.entClient.PaymentOrder.Query().
-		Where(paymentorder.StatusEQ(OrderStatusPending)).
-		Count(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	st.DailySeries = buildDailySeries(orders, since, days)
 	st.PaymentMethods = buildMethodDistribution(orders)
 	st.TopUsers = buildTopUsers(orders)

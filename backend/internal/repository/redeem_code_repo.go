@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	entsql "entgo.io/ent/dialect/sql"
+	"golang.org/x/sync/errgroup"
 )
 
 type redeemCodeRepository struct {
@@ -171,6 +172,9 @@ func (r *redeemCodeRepository) List(ctx context.Context, params pagination.Pagin
 }
 
 func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, codeType, status, search string) ([]service.RedeemCode, *pagination.PaginationResult, error) {
+	if r == nil || r.client == nil {
+		return nil, nil, errors.New("redeem code repository is not initialized")
+	}
 	// crypto_revoke 是链上充值扣回时写的负向余额流水行，不是卡密：后台
 	// 「卡密管理/导出」必须把它排除，否则会出现「一条 -$X 的已使用卡密」。
 	// 用户/后台的余额明细走 ListByUserPaginated，不受这里影响。
@@ -231,12 +235,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 		q = q.Where(searchCondition)
 	}
 
-	total, err := q.Count(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	codesQuery := q.
+	codesQuery := q.Clone().
 		WithUser().
 		WithGroup().
 		Offset(params.Offset()).
@@ -245,9 +244,35 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 		codesQuery = codesQuery.Order(order)
 	}
 
-	codes, err := codesQuery.All(ctx)
-	if err != nil {
-		return nil, nil, err
+	var (
+		total int
+		codes []*dbent.RedeemCode
+		err   error
+	)
+	if dbent.TxFromContext(ctx) != nil {
+		total, err = q.Clone().Count(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		codes, err = codesQuery.All(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var countErr error
+			total, countErr = q.Clone().Count(gctx)
+			return countErr
+		})
+		g.Go(func() error {
+			var listErr error
+			codes, listErr = codesQuery.All(gctx)
+			return listErr
+		})
+		if err = g.Wait(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	outCodes := redeemCodeEntitiesToService(codes)

@@ -26,31 +26,18 @@ func enrichShadowParentInfo(items []AccountWithConcurrency, parents map[int64]*s
 	}
 }
 
-// enrichShadowParents 收集本批影子行的母账号 ID、一次批量解析（避免 N+1），再回填。
-// 解析失败时不报错（parent_* 留空，降级）。
-func (h *AccountHandler) enrichShadowParents(ctx context.Context, items []AccountWithConcurrency) {
-	seen := make(map[int64]struct{})
-	for i := range items {
-		a := items[i].Account
-		if a == nil || a.ParentAccountID == nil {
-			continue
-		}
-		seen[*a.ParentAccountID] = struct{}{}
-	}
-	if len(seen) == 0 {
-		return
-	}
-	parentIDs := make([]int64, 0, len(seen))
-	for pid := range seen {
-		parentIDs = append(parentIDs, pid)
+// fetchShadowParentsMap 一次批量解析影子行母账号映射（避免 N+1）；解析失败时优雅降级返回 nil。
+func (h *AccountHandler) fetchShadowParentsMap(ctx context.Context, parentIDs []int64) map[int64]*service.Account {
+	if h == nil || h.adminService == nil || len(parentIDs) == 0 {
+		return nil
 	}
 	parents, err := h.adminService.GetAccountsByIDs(ctx, parentIDs)
-	if err != nil {
-		return
+	if err != nil || len(parents) == 0 {
+		return nil
 	}
 	pmap := make(map[int64]*service.Account, len(parents))
 	for _, p := range parents {
 		pmap[p.ID] = p
 	}
-	enrichShadowParentInfo(items, pmap)
+	return pmap
 }
