@@ -281,6 +281,7 @@
     "POST /admin/subsites/${subsiteId}/domains/${domainId}/disable :: src/api/admin/subsites.ts#disableSubsiteDomain",
     "GET /admin/subsites/config :: src/api/admin/subsites.ts#getSubsiteConfig",
     "POST /admin/subsites/applications/${id}/reject :: src/api/admin/subsites.ts#rejectSubsiteApplication",
+    "POST /admin/subsites/${id}/security/reset :: src/api/admin/subsites.ts#resetSubsiteSecurity",
     "POST /admin/subsites/${id}/resume :: src/api/admin/subsites.ts#resumeSubsite",
     "POST /admin/subsites/${id}/suspend :: src/api/admin/subsites.ts#suspendSubsite",
     "PUT /admin/subsites/distributable-groups/${groupId} :: src/api/admin/subsites.ts#updateDistributableGroup",

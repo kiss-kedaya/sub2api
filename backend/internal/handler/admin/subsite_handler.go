@@ -977,3 +977,70 @@ func (h *SubsiteHandler) CloseApplication(c *gin.Context) {
 	}
 	response.Success(c, app)
 }
+
+// GetSecurity GET /api/v1/admin/subsites/:id/security
+func (h *SubsiteHandler) GetSecurity(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	id, ok := parseAdminSubsiteID(c, "id")
+	if !ok {
+		return
+	}
+	if subSvc := h.consoleSvc.SubsiteService(); subSvc != nil && subSvc.Repository() != nil {
+		if _, err := subSvc.Repository().GetSubsiteByID(c.Request.Context(), id); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	secSvc := h.consoleSvc.SecurityService()
+	if secSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	dto, err := secSvc.GetSecurityConfigDTO(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto)
+}
+
+// ResetSecurity POST /api/v1/admin/subsites/:id/security/reset
+func (h *SubsiteHandler) ResetSecurity(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	id, ok := parseAdminSubsiteID(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Scope  string `json:"scope" binding:"required"`
+		Mode   string `json:"mode" binding:"required"`
+		Reason string `json:"reason" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	if subSvc := h.consoleSvc.SubsiteService(); subSvc != nil && subSvc.Repository() != nil {
+		if _, err := subSvc.Repository().GetSubsiteByID(c.Request.Context(), id); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	secSvc := h.consoleSvc.SecurityService()
+	if secSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	dto, err := secSvc.AdminResetOrDisableSecurity(c.Request.Context(), id, adminActorID(c), req.Scope, req.Mode, req.Reason, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto)
+}

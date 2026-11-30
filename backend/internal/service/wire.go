@@ -67,8 +67,10 @@ func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, b
 }
 
 // ProvideEmailQueueService creates EmailQueueService with default worker count
-func ProvideEmailQueueService(emailService *EmailService) *EmailQueueService {
-	return NewEmailQueueService(emailService, 3)
+func ProvideEmailQueueService(emailService *EmailService, subsiteService *SubsiteService) *EmailQueueService {
+	svc := NewEmailQueueService(emailService, 3)
+	svc.SetSubsiteService(subsiteService)
+	return svc
 }
 
 // ProvideAuthService wires the optional captcha providers into AuthService while
@@ -1214,7 +1216,8 @@ var ProviderSet = wire.NewSet(
 	NewTencentCaptchaService,
 	NewAliyunCaptchaService,
 	ProvideSubsiteService,
-	NewSubsiteConsoleService,
+	ProvideSubsiteSecurityService,
+	ProvideSubsiteConsoleService,
 	ProvideSubsiteCommissionThawWorker,
 	NewSubsiteOAuthBrokerService,
 	NewSubscriptionService,
@@ -1339,6 +1342,47 @@ func ProvideSubsiteService(
 		apiKeyService.SetSubsiteService(svc)
 	}
 	startBackgroundJob(svc.StartInvalidationSubscriber)
+	return svc
+}
+
+// ProvideSubsiteSecurityService wires SubsiteSecurityService into SettingService,
+// EmailService, and Redis cross-instance cache invalidation.
+func ProvideSubsiteSecurityService(
+	repo SubsiteSecurityRepository,
+	subsiteService *SubsiteService,
+	settingService *SettingService,
+	emailService *EmailService,
+	turnstileService *TurnstileService,
+	aliyunCaptchaService *AliyunCaptchaService,
+	versionStore SubsiteSecurityVersionStore,
+) *SubsiteSecurityService {
+	svc := NewSubsiteSecurityService(repo, subsiteService, turnstileService, aliyunCaptchaService, emailService)
+	svc.SetVersionStore(versionStore)
+	if settingService != nil {
+		settingService.SetSubsiteSecurityReader(svc)
+	}
+	if emailService != nil {
+		emailService.SetSubsiteSecurityReader(svc)
+	}
+	return svc
+}
+
+// ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches SubsiteSecurityService.
+func ProvideSubsiteConsoleService(
+	subsiteService *SubsiteService,
+	userRepo UserRepository,
+	apiKeyRepo APIKeyRepository,
+	announcementSvc *AnnouncementService,
+	authService *AuthService,
+	emailService *EmailService,
+	totpService *TotpService,
+	billingCache *BillingCacheService,
+	authCache APIKeyAuthCacheInvalidator,
+	settingService *SettingService,
+	securityService *SubsiteSecurityService,
+) *SubsiteConsoleService {
+	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
+	svc.SetSecurityService(securityService)
 	return svc
 }
 

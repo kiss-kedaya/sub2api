@@ -257,4 +257,56 @@ describe('Subsite OAuth Broker URL & Handoff Security', () => {
       })
     }
   })
+
+  it('routes oauth_custom_providers same-origin without broker origin or subsite_domain while keeping inherit_platform on broker', async () => {
+    const brokerContext = {
+      subsite_id: 101,
+      subsite_domain: 'partner.example.test',
+      oauth_broker_origin: 'https://broker.example.test',
+      oauth_custom_providers: ['GitHub', 'oidc'],
+    }
+
+    // Custom providers stay same-origin and omit subsite_domain
+    expect(
+      buildOAuthLoginStartURL({ provider: 'github', params: { redirect: '/keys' } }, brokerContext),
+    ).toBe('/api/v1/auth/oauth/github/start?redirect=%2Fkeys')
+
+    expect(
+      buildOAuthLoginStartURL({ provider: 'oidc', params: { redirect: '/dashboard' } }, brokerContext),
+    ).toBe('/api/v1/auth/oauth/oidc/start?redirect=%2Fdashboard')
+
+    // Inherited providers still route through oauth_broker_origin with ?subsite_domain=
+    expect(
+      buildOAuthLoginStartURL({ provider: 'google', params: { redirect: '/keys' } }, brokerContext),
+    ).toBe(
+      'https://broker.example.test/api/v1/auth/oauth/google/start?redirect=%2Fkeys&subsite_domain=partner.example.test',
+    )
+
+    // Action-captcha POST for custom provider targets same-origin /auth/oauth/:provider/start without skipAuthHeader/subsite_domain
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
+      data: { authorize_url: 'https://github.example.test/login/oauth/authorize' },
+    })
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, origin: 'https://partner.example.test' },
+    })
+    try {
+      await startOAuthLogin(
+        { provider: 'github', params: { redirect: '/keys' } },
+        { turnstile_token: 'tok-custom' },
+        brokerContext,
+      )
+      expect(postSpy).toHaveBeenCalledWith(
+        '/auth/oauth/github/start',
+        { turnstile_token: 'tok-custom' },
+        { params: { redirect: '/keys' } },
+      )
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
 })

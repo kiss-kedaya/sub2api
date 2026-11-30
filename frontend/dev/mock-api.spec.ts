@@ -863,4 +863,107 @@ describe('local custom usage fixtures', () => {
     })
     expect(() => api.assertCanUploadTicketAttachment(true)).not.toThrow()
   })
+
+  it('handles subsite security isolation endpoints, origin-change secret wipe, SSRF/CRLF guards, and admin reset/disable', () => {
+    const api = createMockApi(date)
+
+    const initial = api.handle('GET', '/api/v1/subsite-admin/security', query()) as Record<string, unknown>
+    expect(initial).toMatchObject({
+      subsite_id: 101,
+      captcha_provider: 'turnstile',
+      turnstile_secret_key_configured: true,
+      smtp_mode: 'custom',
+      smtp_password_configured: true,
+    })
+    // Never leaks raw secrets
+    expect(JSON.stringify(initial)).not.toContain('demo-turnstile-sealed')
+    expect(JSON.stringify(initial)).not.toContain('demo-smtp-password')
+
+    // Changing Turnstile site_key without new secret clears old secret -> fails closed
+    expect(() =>
+      api.handle('PUT', '/api/v1/subsite-admin/security/captcha', query(), {
+        captcha_provider: 'turnstile',
+        turnstile_site_key: '0x4AAAAAAANewSiteKey',
+      }),
+    ).toThrow(PreviewError)
+
+    // Saving Aliyun captcha with new credentials works and keeps secrets redacted
+    const aliyunUpdated = api.handle('PUT', '/api/v1/subsite-admin/security/captcha', query(), {
+      captcha_provider: 'aliyun',
+      aliyun_scene_id: 'scene-demo',
+      aliyun_prefix: 'prefix-demo',
+      aliyun_region: 'cn',
+      aliyun_access_key_id: 'ak-demo',
+      aliyun_access_key_secret: 'sk-demo',
+    }) as Record<string, unknown>
+    expect(aliyunUpdated).toMatchObject({
+      captcha_provider: 'aliyun',
+      aliyun_access_key_id_configured: true,
+      aliyun_access_key_secret_configured: true,
+    })
+
+    // SMTP SSRF & CRLF guards + test send password reuse check
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/security/smtp/test', query(), {
+        smtp_host: '127.0.0.1',
+        smtp_port: 25,
+        smtp_from_email: 'a@example.test',
+        smtp_use_tls: false,
+      }),
+    ).toThrow(PreviewError)
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/security/smtp/test', query(), {
+        smtp_host: 'smtp.evil.example.test',
+        smtp_port: 587,
+        smtp_from_email: 'a@example.test\r\nBcc: victim@example.test',
+        smtp_use_tls: true,
+      }),
+    ).toThrow(PreviewError)
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/security/smtp/test', query(), {
+        smtp_host: 'smtp.other.example.test',
+        smtp_port: 587,
+        smtp_username: 'mailer@partner.example.test',
+        smtp_from_email: 'noreply@partner.example.test',
+        smtp_use_tls: true,
+      }),
+    ).toThrow(PreviewError)
+    expect(
+      api.handle('POST', '/api/v1/subsite-admin/security/smtp/test', query(), {
+        smtp_host: 'smtp.partner.example.test',
+        smtp_port: 587,
+        smtp_username: 'mailer@partner.example.test',
+        smtp_from_email: 'noreply@partner.example.test',
+        smtp_use_tls: true,
+        to_email: 'qa@example.test',
+      }),
+    ).toEqual({ ok: true })
+
+    // Super-admin GET + force disable locks owner updates
+    expect(api.handle('GET', '/api/v1/admin/subsites/101/security', query())).toMatchObject({
+      subsite_id: 101,
+      captcha_provider: 'aliyun',
+    })
+    const disabled = api.handle('POST', '/api/v1/admin/subsites/101/security/reset', query(), {
+      scope: 'smtp',
+      mode: 'disable',
+      reason: 'Abuse prevention',
+    }) as Record<string, unknown>
+    expect(disabled).toMatchObject({
+      smtp_mode: 'inherit_platform',
+      smtp_password_configured: false,
+      admin_disabled_smtp: true,
+      admin_reset_reason: 'Abuse prevention',
+    })
+    expect(() =>
+      api.handle('PUT', '/api/v1/subsite-admin/security/smtp', query(), {
+        smtp_mode: 'custom',
+        smtp_host: 'smtp.partner.example.test',
+        smtp_port: 587,
+        smtp_from_email: 'noreply@partner.example.test',
+        smtp_use_tls: true,
+        smtp_password: 'new-pw',
+      }),
+    ).toThrow(PreviewError)
+  })
 })

@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -104,6 +103,7 @@ type EmailService struct {
 	settingRepo              SettingRepository
 	cache                    EmailCache
 	notificationEmailService *NotificationEmailService
+	subsiteSecurityReader    SubsiteSecurityReader
 }
 
 // NewEmailService 创建邮件服务实例
@@ -116,6 +116,13 @@ func NewEmailService(settingRepo SettingRepository, cache EmailCache) *EmailServ
 
 func (s *EmailService) SetNotificationEmailService(notificationEmailService *NotificationEmailService) {
 	s.notificationEmailService = notificationEmailService
+}
+
+func (s *EmailService) SetSubsiteSecurityReader(reader SubsiteSecurityReader) {
+	if s == nil {
+		return
+	}
+	s.subsiteSecurityReader = reader
 }
 
 func firstEmailLocale(locales []string) string {
@@ -136,8 +143,31 @@ func emailRecipientName(email string) string {
 	return trimmed
 }
 
-// GetSMTPConfig 从数据库获取SMTP配置
+// GetSMTPConfig 从数据库获取SMTP配置（分站上下文下优先解析分站自定义配置，未配置或被超管禁用时回退平台默认 SMTP）
 func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && s != nil && s.subsiteSecurityReader != nil {
+		mode, subCfg, adminDisabled, err := s.subsiteSecurityReader.GetSMTPConfig(ctx, tenant.ID)
+		if err != nil {
+			return nil, fmt.Errorf("get subsite smtp settings: %w", err)
+		}
+		if !adminDisabled {
+			switch mode {
+			case SubsiteSMTPModeDisabled:
+				return nil, ErrEmailNotConfigured
+			case SubsiteSMTPModeCustom:
+				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
+					return subCfg, nil
+				}
+			}
+		}
+	}
+	return s.getPlatformSMTPConfig(ctx)
+}
+
+func (s *EmailService) getPlatformSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
+	if s == nil || s.settingRepo == nil {
+		return nil, ErrEmailNotConfigured
+	}
 	keys := []string{
 		SettingKeySMTPHost,
 		SettingKeySMTPPort,
@@ -184,7 +214,7 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 	if err != nil {
 		return err
 	}
-	return s.SendEmailWithConfig(config, to, subject, body)
+	return s.SendEmailWithConfigContext(ctx, config, to, subject, body)
 }
 
 const smtpDialTimeout = 10 * time.Second
@@ -209,13 +239,28 @@ func SetSMTPAllowPrivateTargetsForTest(allow bool) {
 
 // SendEmailWithConfig 使用指定配置发送邮件
 func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body string) error {
+	return s.SendEmailWithConfigContext(context.Background(), config, to, subject, body)
+}
+
+// SendEmailWithConfigContext 使用指定配置与上下文发送邮件（强制走 urlvalidator.NewSafeDialContext）
+func (s *EmailService) SendEmailWithConfigContext(ctx context.Context, config *SMTPConfig, to, subject, body string) error {
+	if config != nil {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			if err := ValidateSMTPNoCRLF(config.Host, config.Username, config.From, config.FromName, to, subject); err != nil {
+				return err
+			}
+		}
+	}
 	message, err := buildSMTPMessage(config, to, subject, body)
 	if err != nil {
 		return err
 	}
 
-	client, err := s.connectSMTP(config)
+	client, err := s.connectSMTP(ctx, config)
 	if err != nil {
+		if isSMTPSecurityRejection(err) {
+			return ErrSMTPTargetBlocked
+		}
 		return err
 	}
 	defer func() { _ = client.Close() }()
@@ -265,90 +310,66 @@ func smtpTLSConfig(host string) *tls.Config {
 //     两种方式都无法建立加密连接时报错，绝不明文继续。
 //   - UseTLS=false：明文连接后若服务器支持 STARTTLS 则机会式升级，
 //     与 smtp.SendMail 的默认行为一致。
-func (s *EmailService) connectSMTP(config *SMTPConfig) (*smtp.Client, error) {
+func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*smtp.Client, error) {
 	addr := fmt.Sprintf("%s:%d", config.Host, config.Port)
 	tlsConfig := smtpTLSConfig(config.Host)
 
 	if config.UseTLS {
-		conn, err := smtpDialTLS(addr, config.Host, tlsConfig)
+		conn, err := smtpDialTLS(ctx, addr, config.Host, tlsConfig)
 		if err == nil {
 			return newSMTPClient(conn, config.Host)
 		}
 		// 拨号层拒绝（私网/黑名单）直接返回，不要回落明文重连，
 		// 否则一次探测会向被拒目标发出两次连接。
 		if isSMTPSecurityRejection(err) {
-			return nil, err
+			return nil, ErrSMTPTargetBlocked
 		}
 		// 非 TLS 拒绝（如 SMTP 先发问候语导致的 RecordHeaderError）才回落 STARTTLS。
 		var recordErr tls.RecordHeaderError
 		if !errors.As(err, &recordErr) {
 			return nil, fmt.Errorf("tls dial: %w", err)
 		}
-		return s.connectSMTPStartTLS(addr, config.Host, tlsConfig, true)
+		return s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, true)
 	}
 
-	return s.connectSMTPStartTLS(addr, config.Host, tlsConfig, false)
+	return s.connectSMTPStartTLS(ctx, addr, config.Host, tlsConfig, false)
 }
 
-// smtpDialer 是所有 SMTP 出站连接的唯一入口。
-//
-// Control 回调在真正 connect 之前执行，拿到的是**即将连接的那个 IP**，
-// 所以既拦住字面量私网地址，也拦住 DNS rebinding（解析一次换成内网）。
-func smtpDialer() *net.Dialer {
-	return &net.Dialer{
-		Timeout: smtpDialTimeout,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			return smtpCheckDialAddr(address)
-		},
+func smtpSafeDial(ctx context.Context, addr string) (net.Conn, error) {
+	safeDial := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
+		AllowPrivate: smtpAllowPrivateTargets.Load(),
+	})
+	dialCtx := ctx
+	if dialCtx == nil {
+		dialCtx = context.Background()
 	}
-}
-
-// smtpCheckDialAddr 校验即将连接的 host:port。
-//
-// IP 判定复用 urlvalidator.IsPublicNetIP（全仓唯一封禁清单）：标准库的
-// IsPrivate/IsLoopback 覆盖不到 CGNAT、保留段、文档段等，SMTP 测试入口
-// 曾因此把 100.100.100.200 这类云元数据地址当作公网放行。
-func smtpCheckDialAddr(address string) error {
-	if smtpAllowPrivateTargets.Load() {
-		return nil
-	}
-	host, _, err := net.SplitHostPort(address)
+	dialCtx, cancel := context.WithTimeout(dialCtx, smtpDialTimeout)
+	defer cancel()
+	conn, err := safeDial(dialCtx, "tcp", addr)
 	if err != nil {
-		return err
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if !urlvalidator.IsPublicNetIP(ip) {
-			return errSMTPSecurityBlocked
+		if urlvalidator.IsOutboundTargetRejected(err) || isSMTPSecurityRejection(err) {
+			return nil, ErrSMTPTargetBlocked
 		}
-		return nil
+		return nil, err
 	}
-	if isBlockedHostname(host) {
-		return errSMTPSecurityBlocked
-	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
-	if err != nil {
-		return err
-	}
-	if len(addrs) == 0 {
-		return errSMTPSecurityBlocked
-	}
-	for _, a := range addrs {
-		if !urlvalidator.IsPublicNetIP(a.IP) {
-			return errSMTPSecurityBlocked
-		}
-	}
-	return nil
+	return conn, nil
 }
 
-// smtpDialTLS 做隐式 TLS（465 语义）。tls.DialWithDialer 不接受 Control，
-// 所以先用受控 dialer 建底层连接，再手工握手。
-func smtpDialTLS(addr, host string, tlsConfig *tls.Config) (net.Conn, error) {
-	conn, err := smtpDialer().Dial("tcp", addr)
+// smtpDialTLS 做隐式 TLS（465 语义）。先通过 urlvalidator.NewSafeDialContext 建底层连接，再手工握手。
+func smtpDialTLS(ctx context.Context, addr, host string, tlsConfig *tls.Config) (net.Conn, error) {
+	conn, err := smtpSafeDial(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
+	_ = conn.SetDeadline(time.Now().Add(smtpDialTimeout))
 	tlsConn := tls.Client(conn, tlsConfig)
-	if err := tlsConn.Handshake(); err != nil {
+	hsCtx := ctx
+	if hsCtx == nil {
+		hsCtx = context.Background()
+	}
+	hsCtx, cancel := context.WithTimeout(hsCtx, smtpDialTimeout)
+	defer cancel()
+	if err := tlsConn.HandshakeContext(hsCtx); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -357,14 +378,17 @@ func smtpDialTLS(addr, host string, tlsConfig *tls.Config) (net.Conn, error) {
 
 // isSMTPSecurityRejection 判断错误是否来自 SSRF 策略拒绝。
 func isSMTPSecurityRejection(err error) bool {
-	return errors.Is(err, errSMTPSecurityBlocked)
+	return errors.Is(err, errSMTPSecurityBlocked) || urlvalidator.IsOutboundTargetRejected(err)
 }
 
 // connectSMTPStartTLS 建立明文连接并按需升级 STARTTLS。
 // mandatory 为 true 时服务器必须支持 STARTTLS，否则报错。
-func (s *EmailService) connectSMTPStartTLS(addr, host string, tlsConfig *tls.Config, mandatory bool) (*smtp.Client, error) {
-	conn, err := smtpDialer().Dial("tcp", addr)
+func (s *EmailService) connectSMTPStartTLS(ctx context.Context, addr, host string, tlsConfig *tls.Config, mandatory bool) (*smtp.Client, error) {
+	conn, err := smtpSafeDial(ctx, addr)
 	if err != nil {
+		if isSMTPSecurityRejection(err) {
+			return nil, ErrSMTPTargetBlocked
+		}
 		return nil, fmt.Errorf("smtp dial: %w", err)
 	}
 	client, err := newSMTPClient(conn, host)
@@ -569,8 +593,16 @@ func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
 // 与 SendEmailWithConfig 共用 connectSMTP 建连（含 STARTTLS 升级逻辑），
 // 避免出现"测试连接失败但实际发信成功"的不一致。
 func (s *EmailService) TestSMTPConnectionWithConfig(config *SMTPConfig) error {
-	client, err := s.connectSMTP(config)
+	return s.TestSMTPConnectionWithConfigContext(context.Background(), config)
+}
+
+// TestSMTPConnectionWithConfigContext 使用指定配置与上下文测试SMTP连接。
+func (s *EmailService) TestSMTPConnectionWithConfigContext(ctx context.Context, config *SMTPConfig) error {
+	client, err := s.connectSMTP(ctx, config)
 	if err != nil {
+		if isSMTPSecurityRejection(err) {
+			return ErrSMTPTargetBlocked
+		}
 		return fmt.Errorf("smtp connection failed: %w", err)
 	}
 	defer func() { _ = client.Close() }()

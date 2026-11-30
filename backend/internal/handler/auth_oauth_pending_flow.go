@@ -47,6 +47,10 @@ const (
 	oauthBindTokenIssuedAtStateKey   = "bind_token_iat"
 	oauthBindTokenVersionStateKey    = "bind_token_version"
 	oauthPendingBindAfter2FAStateKey = "pending_bind_after_2fa"
+	oauthSubsiteSameOriginStateKey   = "subsite_same_origin"
+
+	oauthSubsiteHandoffReadyUserIDStateKey   = "subsite_handoff_ready_user_id"
+	oauthSubsiteHandoffReadyProviderStateKey = "subsite_handoff_ready_provider"
 )
 
 var pendingOAuthCreateAccountPreCommitHook func(context.Context, *dbent.PendingAuthSession) error
@@ -267,7 +271,17 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 	if subsiteTenant := h.readValidatedOAuthSubsiteOrigin(c); subsiteTenant != nil && subsiteTenant.IsActive() {
 		localFlowState[oauthSubsiteIDStateKey] = strconv.FormatInt(subsiteTenant.ID, 10)
 		localFlowState[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
-		completionResponse[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
+		isSameOriginSubsite := false
+		if c != nil && c.Request != nil {
+			if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() && ctxTenant.ID == subsiteTenant.ID {
+				isSameOriginSubsite = true
+			}
+		}
+		if isSameOriginSubsite {
+			localFlowState[oauthSubsiteSameOriginStateKey] = true
+		} else {
+			completionResponse[oauthSubsiteDomainStateKey] = subsiteTenant.Domain
+		}
 	}
 	// 以十进制字符串落库，避免 63 位 resolvedTokenVersion 经 JSON/JSONB 读回 map[string]any 时
 	// 被 encoding/json 解码成 float64（仅 53 位尾数精度）而静默截断，导致正常用户绑定被误判 TOKEN_REVOKED。
@@ -459,6 +473,9 @@ func (h *AuthHandler) legacyCompleteRegistrationSessionStatus(
 ) (*dbent.PendingAuthSession, bool, error) {
 	if session == nil {
 		return nil, false, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid")
+	}
+	if readyUID, ok := pendingSessionInt64Value(session.LocalFlowState, oauthSubsiteHandoffReadyUserIDStateKey); ok && readyUID > 0 {
+		return session, false, nil
 	}
 
 	payload := normalizePendingOAuthCompletionResponse(mergePendingCompletionResponse(session, nil))
@@ -671,6 +688,47 @@ func (h *AuthHandler) CreatePendingOAuthAccount(c *gin.Context) {
 	h.createPendingOAuthAccount(c, "")
 }
 
+func pendingOAuthSessionIsSameOriginSubsite(session *dbent.PendingAuthSession) bool {
+	if session == nil || len(session.LocalFlowState) == 0 {
+		return false
+	}
+	raw, ok := session.LocalFlowState[oauthSubsiteSameOriginStateKey]
+	if !ok {
+		return false
+	}
+	flag, ok := raw.(bool)
+	return ok && flag
+}
+
+// pendingOAuthCaptchaContext selects the CAPTCHA verification context matching
+// the host where the browser rendered public CAPTCHA settings:
+//   - On an active subsite domain (same-origin custom OAuth), pendingCtx (which
+//     matches the request host's subsite tenant) applies so the subsite's CAPTCHA
+//     policy and tenant.Domain Turnstile hostname verification run.
+//   - On a cross-origin main-site broker host (SubsiteTenantFromContext == nil)
+//     for a broker-originated session, the broker page loads getPublicSettings()
+//     and renders widgets (including Turnstile) on the broker hostname, so
+//     VerifyCaptcha runs against c.Request.Context() while pendingCtx remains
+//     subsite-scoped for SMTP/email sending, admin blocks, 2FA, and registration.
+//   - If a session originated on a same-origin subsite, always enforce pendingCtx
+//     to prevent cross-host cookie replay downgrades.
+func (h *AuthHandler) pendingOAuthCaptchaContext(
+	c *gin.Context,
+	session *dbent.PendingAuthSession,
+	pendingCtx context.Context,
+) context.Context {
+	if c == nil || c.Request == nil {
+		return pendingCtx
+	}
+	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		return pendingCtx
+	}
+	if pendingOAuthSessionIsSameOriginSubsite(session) {
+		return pendingCtx
+	}
+	return c.Request.Context()
+}
+
 // SendPendingOAuthVerifyCode sends a verification code for a browser-bound
 // pending OAuth account-creation flow.
 // POST /api/v1/auth/oauth/pending/send-verify-code
@@ -681,18 +739,28 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
-	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
 	_, session, _, err := readPendingOAuthBrowserSession(c, h)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if readyUID, ok := pendingSessionInt64Value(session.LocalFlowState, oauthSubsiteHandoffReadyUserIDStateKey); ok && readyUID > 0 {
+		response.ErrorFrom(c, service.ErrPendingAuthSessionConsumed)
+		return
+	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	pendingCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	captchaCtx := h.pendingOAuthCaptchaContext(c, session, pendingCtx)
+	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -717,7 +785,7 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
-	result, err := h.authService.SendPendingOAuthVerifyCode(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
+	result, err := h.authService.SendPendingOAuthVerifyCode(pendingCtx, req.Email, c.GetHeader("Accept-Language"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -1524,6 +1592,305 @@ func applyPendingOAuthAdoptionAndConsumeSession(
 	return applyPendingOAuthBindingAndConsumeSession(ctx, client, authService, userService, session, decision, userID, false, applyFirstBindDefaults)
 }
 
+func (h *AuthHandler) requiresCrossOriginSubsiteHandoff(ctx context.Context, session *dbent.PendingAuthSession) bool {
+	if h == nil || session == nil {
+		return false
+	}
+	tenant, hasTarget, err := h.pendingOAuthSubsiteTenantStrict(ctx, session)
+	if err != nil || !hasTarget || tenant == nil || !tenant.IsActive() {
+		return false
+	}
+	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() {
+		return false
+	}
+	return true
+}
+
+func markPendingOAuthSubsiteHandoffReadyTx(
+	ctx context.Context,
+	tx *dbent.Tx,
+	session *dbent.PendingAuthSession,
+	userID int64,
+	provider string,
+) error {
+	if tx == nil || session == nil || userID <= 0 {
+		return service.ErrPendingAuthSessionNotFound
+	}
+	storedSession, err := tx.Client().PendingAuthSession.Get(ctx, session.ID)
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return service.ErrPendingAuthSessionNotFound
+		}
+		return err
+	}
+	now := time.Now().UTC()
+	if storedSession.ConsumedAt != nil {
+		return service.ErrPendingAuthSessionConsumed
+	}
+	if !storedSession.ExpiresAt.IsZero() && now.After(storedSession.ExpiresAt) {
+		return service.ErrPendingAuthSessionExpired
+	}
+	if strings.TrimSpace(storedSession.BrowserSessionKey) != "" &&
+		strings.TrimSpace(storedSession.BrowserSessionKey) != strings.TrimSpace(session.BrowserSessionKey) {
+		return service.ErrPendingAuthBrowserMismatch
+	}
+	if readyUID, ok := pendingSessionInt64Value(storedSession.LocalFlowState, oauthSubsiteHandoffReadyUserIDStateKey); ok && readyUID > 0 {
+		return service.ErrPendingAuthSessionConsumed
+	}
+
+	nextState := sanitizePendingOAuthLocalFlowStateOnConsume(storedSession.LocalFlowState)
+	if nextState == nil {
+		nextState = map[string]any{}
+	}
+	nextState[oauthSubsiteHandoffReadyUserIDStateKey] = strconv.FormatInt(userID, 10)
+	if trimmedProvider := strings.TrimSpace(provider); trimmedProvider != "" {
+		nextState[oauthSubsiteHandoffReadyProviderStateKey] = trimmedProvider
+	}
+
+	affected, err := tx.Client().PendingAuthSession.Update().
+		Where(
+			pendingauthsession.IDEQ(storedSession.ID),
+			pendingauthsession.ConsumedAtIsNil(),
+		).
+		SetLocalFlowState(nextState).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return service.ErrPendingAuthSessionConsumed
+	}
+	session.LocalFlowState = nextState
+	return nil
+}
+
+func applyPendingOAuthBindingForSubsiteHandoff(
+	ctx context.Context,
+	client *dbent.Client,
+	authService *service.AuthService,
+	userService *service.UserService,
+	session *dbent.PendingAuthSession,
+	decision *dbent.IdentityAdoptionDecision,
+	userID int64,
+	provider string,
+	forceBind bool,
+	applyFirstBindDefaults bool,
+) error {
+	if client == nil {
+		return infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
+	}
+	if session == nil || userID <= 0 {
+		return infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid")
+	}
+
+	tx, err := client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	txCtx := dbent.NewTxContext(ctx, tx)
+	if err := markPendingOAuthSubsiteHandoffReadyTx(txCtx, tx, session, userID, provider); err != nil {
+		return err
+	}
+	if err := applyPendingOAuthBindingTx(txCtx, tx, authService, userService, session, decision, &userID, forceBind, applyFirstBindDefaults); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func applyPendingOAuthAdoptionForSubsiteHandoff(
+	ctx context.Context,
+	client *dbent.Client,
+	authService *service.AuthService,
+	userService *service.UserService,
+	session *dbent.PendingAuthSession,
+	decision *dbent.IdentityAdoptionDecision,
+	userID int64,
+	provider string,
+) error {
+	applyFirstBindDefaults := session != nil && strings.EqualFold(strings.TrimSpace(session.Intent), oauthIntentBindCurrentUser)
+	return applyPendingOAuthBindingForSubsiteHandoff(ctx, client, authService, userService, session, decision, userID, provider, false, applyFirstBindDefaults)
+}
+
+func (h *AuthHandler) finishSubsiteHandoffAndConsume(
+	c *gin.Context,
+	session *dbent.PendingAuthSession,
+	user *service.User,
+	provider string,
+	tokenPair *service.TokenPair,
+	clearCookies func(),
+) bool {
+	if h == nil || c == nil || session == nil || user == nil {
+		return false
+	}
+	body := gin.H{}
+	handedOff, err := h.attachSubsiteHandoffToPayload(c.Request.Context(), session, user.ID, session.RedirectTo, provider, body)
+	if err != nil {
+		if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		response.ErrorFrom(c, err)
+		return false
+	}
+
+	pendingSvc, svcErr := h.pendingIdentityService()
+	if svcErr != nil {
+		if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		response.ErrorFrom(c, svcErr)
+		return false
+	}
+	if _, consumeErr := pendingSvc.ConsumeBrowserSession(c.Request.Context(), session.SessionToken, session.BrowserSessionKey); consumeErr != nil {
+		if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		if clearCookies != nil {
+			clearCookies()
+		}
+		response.ErrorFrom(c, consumeErr)
+		return false
+	}
+
+	if handedOff {
+		if tokenPair != nil && h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+	} else {
+		if tokenPair == nil {
+			var tpErr error
+			tokenPair, tpErr = h.authService.GenerateTokenPair(c.Request.Context(), user, "")
+			if tpErr != nil {
+				if clearCookies != nil {
+					clearCookies()
+				}
+				response.ErrorFrom(c, service.ErrServiceUnavailable)
+				return false
+			}
+		}
+		body["access_token"] = tokenPair.AccessToken
+		body["refresh_token"] = tokenPair.RefreshToken
+		body["expires_in"] = tokenPair.ExpiresIn
+		body["token_type"] = "Bearer"
+	}
+
+	if clearCookies != nil {
+		clearCookies()
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+	c.JSON(http.StatusOK, body)
+	return true
+}
+
+func (h *AuthHandler) tryResumeCommittedSubsiteHandoff(
+	c *gin.Context,
+	session *dbent.PendingAuthSession,
+	expectedProvider string,
+	clearCookies func(),
+) bool {
+	if h == nil || c == nil || session == nil {
+		return false
+	}
+	readyUserID, ok := pendingSessionInt64Value(session.LocalFlowState, oauthSubsiteHandoffReadyUserIDStateKey)
+	if !ok || readyUserID <= 0 {
+		return false
+	}
+	if strings.TrimSpace(expectedProvider) != "" && !strings.EqualFold(strings.TrimSpace(session.ProviderType), strings.TrimSpace(expectedProvider)) {
+		response.BadRequest(c, "Pending oauth session provider mismatch")
+		return true
+	}
+	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return true
+	}
+	if h.authService == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return true
+	}
+	user, err := h.authService.GetActiveUserForLogin(regCtx, readyUserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return true
+	}
+	if subsiteTenant, hasTenant := service.SubsiteTenantFromContext(regCtx); hasTenant && subsiteTenant != nil && subsiteTenant.IsActive() {
+		if user.IsAdmin() {
+			response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+			return true
+		}
+		if !serviceUserMatchesSubsiteContext(regCtx, user) {
+			response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account belongs to another tenant"))
+			return true
+		}
+	}
+	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
+		response.ErrorFrom(c, err)
+		return true
+	}
+	if h.totpService == nil {
+		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
+		return true
+	}
+	factors, factorErr := h.totpService.LoginRequiredFactors(regCtx, user)
+	if factorErr != nil {
+		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
+		return true
+	}
+	if len(factors) > 0 {
+		tempToken, twoFAErr := h.totpService.CreateLoginSessionForFactors(
+			c.Request.Context(),
+			user.ID,
+			user.Email,
+			factors,
+			nil,
+		)
+		if twoFAErr != nil {
+			response.ErrorFrom(c, infraerrors.InternalServer("TWO_FACTOR_SESSION_FAILED", "failed to create two-factor session"))
+			return true
+		}
+		if factors[0] == service.FactorPasskey && h.passkeys == nil {
+			_ = h.totpService.DeleteLoginSession(c.Request.Context(), tempToken)
+			response.ErrorFrom(c, service.ErrTwoFactorPasskeyUnavailable)
+			return true
+		}
+		if subsiteTenant := h.pendingOAuthSubsiteTenant(c.Request.Context(), session); subsiteTenant != nil && subsiteTenant.IsActive() {
+			if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); !ok || ctxTenant == nil || ctxTenant.ID != subsiteTenant.ID {
+				h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+			}
+		}
+		if pendingSvc, svcErr := h.pendingIdentityService(); svcErr == nil {
+			_, _ = pendingSvc.ConsumeBrowserSession(c.Request.Context(), session.SessionToken, session.BrowserSessionKey)
+		}
+		if clearCookies != nil {
+			clearCookies()
+		}
+		markAuthAuditChallenge(c, user.ID, user.Email)
+		h.respondLoginFactorChallenge(c, tempToken, user, user.Email, factors, nil, factors)
+		return true
+	}
+
+	provider := firstNonEmpty(
+		pendingSessionStringValue(session.LocalFlowState, oauthSubsiteHandoffReadyProviderStateKey),
+		strings.TrimSpace(expectedProvider),
+		strings.TrimSpace(session.ProviderType),
+	)
+	var tokenPair *service.TokenPair
+	if !h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session) {
+		tokenPair, err = h.authService.GenerateTokenPair(c.Request.Context(), user, "")
+		if err != nil {
+			response.ErrorFrom(c, service.ErrServiceUnavailable)
+			return true
+		}
+	}
+	if h.finishSubsiteHandoffAndConsume(c, session, user, provider, tokenPair, clearCookies) {
+		markAuthAuditSuccess(c, user.ID, user.Email)
+		h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+	}
+	return true
+}
+
 func applyPendingOAuthAdoption(
 	ctx context.Context,
 	client *dbent.Client,
@@ -1909,6 +2276,9 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		response.BadRequest(c, "Pending oauth session provider mismatch")
 		return
 	}
+	if h.tryResumeCommittedSubsiteHandoff(c, session, provider, clearCookies) {
+		return
+	}
 	markAuthAuditProvider(c, pendingOAuthAuditProvider(provider, session.ProviderType))
 	markAuthAuditEmail(c, req.Email)
 
@@ -1916,8 +2286,14 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		return
 	}
 
+	pendingCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	captchaCtx := h.pendingOAuthCaptchaContext(c, session, pendingCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1931,7 +2307,7 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		response.ErrorFrom(c, infraerrors.Conflict("PENDING_AUTH_TARGET_USER_MISMATCH", "pending oauth session must be completed by the targeted user"))
 		return
 	}
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(pendingCtx, user); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1947,7 +2323,7 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
 		return
 	}
-	factors, err := h.totpService.LoginRequiredFactors(c.Request.Context(), user)
+	factors, err := h.totpService.LoginRequiredFactors(pendingCtx, user)
 	if err != nil {
 		response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
 		return
@@ -1974,11 +2350,37 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 			return
 		}
 		if subsiteTenant := h.pendingOAuthSubsiteTenant(c.Request.Context(), session); subsiteTenant != nil && subsiteTenant.IsActive() {
-			h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+			if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); !ok || ctxTenant == nil || ctxTenant.ID != subsiteTenant.ID {
+				h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+			}
 		}
 		// 审计：OAuth 绑定登录被 2FA 拦下（挑战下发，未签发会话）。
 		markAuthAuditChallenge(c, user.ID, user.Email)
 		h.respondLoginFactorChallenge(c, tempToken, user, user.Email, factors, nil, factors)
+		return
+	}
+	crossOriginHandoff := h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session)
+	if crossOriginHandoff {
+		if err := applyPendingOAuthBindingForSubsiteHandoff(c.Request.Context(), h.entClient(), h.authService, h.userService, session, decision, user.ID, strings.TrimSpace(session.ProviderType), true, true); err != nil {
+			if errors.Is(err, service.ErrPendingAuthSessionConsumed) ||
+				errors.Is(err, service.ErrPendingAuthSessionExpired) ||
+				errors.Is(err, service.ErrPendingAuthSessionNotFound) {
+				clearCookies()
+			}
+			respondPendingOAuthBindingApplyError(c, err)
+			return
+		}
+		_ = pendingSvc
+		h.maybeSyncDingTalkAfterLogin(c.Request.Context(), session, user.ID)
+		tokenPair, err := h.authService.GenerateTokenPair(c.Request.Context(), user, "")
+		if err != nil {
+			response.InternalError(c, "Failed to generate token pair")
+			return
+		}
+		if h.finishSubsiteHandoffAndConsume(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair, clearCookies) {
+			markAuthAuditSuccess(c, user.ID, user.Email)
+			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		}
 		return
 	}
 	if err := applyPendingOAuthBindingAndConsumeSession(c.Request.Context(), h.entClient(), h.authService, h.userService, session, decision, user.ID, true, true); err != nil {
@@ -2027,6 +2429,9 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.tryResumeCommittedSubsiteHandoff(c, session, provider, clearCookies) {
+		return
+	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2071,13 +2476,18 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		response.ErrorFrom(c, err)
 		return
 	}
+	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	captchaCtx := h.pendingOAuthCaptchaContext(c, session, regCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
-	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
 	tokenPair, user, err := h.authService.RegisterOAuthEmailAccount(
 		regCtx,
 		email,
@@ -2168,14 +2578,27 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 
-	if err := consumePendingOAuthBrowserSessionTx(txCtx, tx, session); err != nil {
-		_ = tx.Rollback()
-		if rollbackCreatedUser(err) {
+	crossOriginHandoff := h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session)
+	if crossOriginHandoff {
+		if err := markPendingOAuthSubsiteHandoffReadyTx(txCtx, tx, session, user.ID, strings.TrimSpace(session.ProviderType)); err != nil {
+			_ = tx.Rollback()
+			if rollbackCreatedUser(err) {
+				return
+			}
+			clearCookies()
+			response.ErrorFrom(c, err)
 			return
 		}
-		clearCookies()
-		response.ErrorFrom(c, err)
-		return
+	} else {
+		if err := consumePendingOAuthBrowserSessionTx(txCtx, tx, session); err != nil {
+			_ = tx.Rollback()
+			if rollbackCreatedUser(err) {
+				return
+			}
+			clearCookies()
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	if pendingOAuthCreateAccountPreCommitHook != nil {
@@ -2198,10 +2621,17 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 	}
 
 	h.authService.ApplyOAuthSignupPromoCode(c.Request.Context(), user.ID, pendingOAuthPromoCode(session))
-	markAuthAuditSuccess(c, user.ID, user.Email)
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 	// createPendingOAuthAccount = 注册新账户，需要把钉钉昵称同步到 users.username 作为初始值
 	h.maybeSyncDingTalkAfterRegistration(c.Request.Context(), session, user.ID)
+	if crossOriginHandoff {
+		if h.finishSubsiteHandoffAndConsume(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair, clearCookies) {
+			markAuthAuditSuccess(c, user.ID, user.Email)
+			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		}
+		return
+	}
+	markAuthAuditSuccess(c, user.ID, user.Email)
+	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 	clearCookies()
 	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair)
 }
@@ -2246,6 +2676,9 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.tryResumeCommittedSubsiteHandoff(c, session, "", clearCookies) {
+		return
+	}
 	// 审计：pending 兑换无法从路径判断渠道，用 session 里的真实 provider 回填。
 	markAuthAuditProvider(c, pendingOAuthAuditProvider("", session.ProviderType))
 	markAuthAuditEmail(c, session.ResolvedEmail)
@@ -2264,6 +2697,12 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 	}
 	applySuggestedProfileToCompletionResponse(payload, session.UpstreamIdentityClaims)
 
+	pendingCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		clearCookies()
+		response.ErrorFrom(c, err)
+		return
+	}
 	canIssueTokenPair := pendingOAuthCompletionCanIssueTokenPair(session, payload)
 	var loginUser *service.User
 	if canIssueTokenPair {
@@ -2278,7 +2717,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		if err := h.ensureBackendModeAllowsUser(c.Request.Context(), loginUser); err != nil {
+		if err := h.ensureLoginPolicyAllowsUser(pendingCtx, loginUser); err != nil {
 			clearCookies()
 			response.ErrorFrom(c, err)
 			return
@@ -2291,7 +2730,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.ErrorFrom(c, infraerrors.ServiceUnavailable("TWO_FACTOR_UNAVAILABLE", "two-factor verification is unavailable"))
 			return
 		}
-		factors, factorErr := h.totpService.LoginRequiredFactors(c.Request.Context(), loginUser)
+		factors, factorErr := h.totpService.LoginRequiredFactors(pendingCtx, loginUser)
 		if factorErr != nil {
 			clearCookies()
 			response.ErrorFrom(c, infraerrors.ServiceUnavailable("TWO_FACTOR_UNAVAILABLE", "two-factor verification is unavailable"))
@@ -2319,7 +2758,9 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 				return
 			}
 			if subsiteTenant := h.pendingOAuthSubsiteTenant(c.Request.Context(), session); subsiteTenant != nil && subsiteTenant.IsActive() {
-				h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+				if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); !ok || ctxTenant == nil || ctxTenant.ID != subsiteTenant.ID {
+					h.attachTotpLoginSubsiteHandoff(c.Request.Context(), tempToken, subsiteTenant, session.RedirectTo, session.ProviderType)
+				}
 			}
 			next := factors[0]
 			if next == service.FactorPasskey {
@@ -2435,7 +2876,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		if err := h.ensureBackendModeAllowsUser(c.Request.Context(), bindUser); err != nil {
+		if err := h.ensureLoginPolicyAllowsUser(pendingCtx, bindUser); err != nil {
 			clearCookies()
 			response.ErrorFrom(c, err)
 			return
@@ -2487,8 +2928,32 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 	}
 	forceBind := pendingOAuthRequiresBindAfter2FA(session)
 	applyFirstBindDefaults := strings.EqualFold(strings.TrimSpace(session.Intent), oauthIntentBindCurrentUser) || forceBind
+	deferConsumeForSubsiteHandoff := canIssueTokenPair && h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session)
 	if targetUserID > 0 {
-		if err := applyPendingOAuthBindingAndConsumeSession(
+		if deferConsumeForSubsiteHandoff {
+			if err := applyPendingOAuthBindingForSubsiteHandoff(
+				c.Request.Context(),
+				h.entClient(),
+				h.authService,
+				h.userService,
+				session,
+				decision,
+				targetUserID,
+				strings.TrimSpace(session.ProviderType),
+				forceBind,
+				applyFirstBindDefaults,
+			); err != nil {
+				if errors.Is(err, service.ErrPendingAuthSessionConsumed) ||
+					errors.Is(err, service.ErrPendingAuthSessionExpired) ||
+					errors.Is(err, service.ErrPendingAuthSessionNotFound) {
+					clearCookies()
+					response.ErrorFrom(c, err)
+					return
+				}
+				response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err))
+				return
+			}
+		} else if err := applyPendingOAuthBindingAndConsumeSession(
 			c.Request.Context(),
 			h.entClient(),
 			h.authService,
@@ -2514,27 +2979,69 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err))
 			return
 		}
-		if _, err := svc.ConsumeBrowserSession(c.Request.Context(), sessionToken, browserSessionKey); err != nil {
-			clearCookies()
-			response.ErrorFrom(c, err)
-			return
+		if !deferConsumeForSubsiteHandoff {
+			if _, err := svc.ConsumeBrowserSession(c.Request.Context(), sessionToken, browserSessionKey); err != nil {
+				clearCookies()
+				response.ErrorFrom(c, err)
+				return
+			}
 		}
 	}
 
 	if canIssueTokenPair {
 		tokenPair, err := h.authService.GenerateTokenPair(c.Request.Context(), loginUser, "")
 		if err != nil {
-			clearCookies()
+			if !deferConsumeForSubsiteHandoff {
+				clearCookies()
+			}
 			response.InternalError(c, "Failed to generate token pair")
 			return
 		}
+		handedOff, handoffErr := h.attachSubsiteHandoffToPayload(c.Request.Context(), session, loginUser.ID, session.RedirectTo, session.ProviderType, payload)
+		if handoffErr != nil {
+			delete(payload, "access_token")
+			delete(payload, "refresh_token")
+			delete(payload, "expires_in")
+			delete(payload, "token_type")
+			if h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+				_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+			}
+			if !deferConsumeForSubsiteHandoff {
+				clearCookies()
+			}
+			response.ErrorFrom(c, handoffErr)
+			return
+		}
+		if deferConsumeForSubsiteHandoff {
+			if _, consumeErr := svc.ConsumeBrowserSession(c.Request.Context(), sessionToken, browserSessionKey); consumeErr != nil {
+				delete(payload, "access_token")
+				delete(payload, "refresh_token")
+				delete(payload, "expires_in")
+				delete(payload, "token_type")
+				if h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+					_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+				}
+				clearCookies()
+				response.ErrorFrom(c, consumeErr)
+				return
+			}
+		}
+		if handedOff {
+			if h.authService != nil && strings.TrimSpace(tokenPair.RefreshToken) != "" {
+				_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+			}
+			delete(payload, "access_token")
+			delete(payload, "refresh_token")
+			delete(payload, "expires_in")
+			delete(payload, "token_type")
+		} else {
+			payload["access_token"] = tokenPair.AccessToken
+			payload["refresh_token"] = tokenPair.RefreshToken
+			payload["expires_in"] = tokenPair.ExpiresIn
+			payload["token_type"] = "Bearer"
+		}
 		h.authService.RecordSuccessfulLogin(c.Request.Context(), loginUser.ID)
-		payload["access_token"] = tokenPair.AccessToken
-		payload["refresh_token"] = tokenPair.RefreshToken
-		payload["expires_in"] = tokenPair.ExpiresIn
-		payload["token_type"] = "Bearer"
 		markAuthAuditSuccess(c, loginUser.ID, loginUser.Email)
-		h.attachSubsiteHandoffToPayload(c.Request.Context(), session, loginUser.ID, session.RedirectTo, session.ProviderType, payload)
 	} else {
 		markAuthAuditPending(c, "binding_applied")
 	}

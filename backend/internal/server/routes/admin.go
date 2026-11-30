@@ -1111,6 +1111,8 @@ func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		subsites.POST("/:id/domains/:domain_id/activate", h.Admin.Subsite.ActivateDomain)
 		subsites.POST("/:id/domains/:domain_id/disable", h.Admin.Subsite.DisableDomain)
 		subsites.DELETE("/:id/domains/:domain_id", h.Admin.Subsite.DeleteDomain)
+		subsites.GET("/:id/security", h.Admin.Subsite.GetSecurity)
+		subsites.POST("/:id/security/reset", h.Admin.Subsite.ResetSecurity)
 	}
 }
 

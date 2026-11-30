@@ -233,6 +233,7 @@ import {
   type SubsiteHandoffPayload
 } from '@/utils/oauthCallback'
 import { sanitizeInternalRedirectPath } from '@/utils/url'
+import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 
 const route = useRoute()
 const router = useRouter()
@@ -635,7 +636,10 @@ onMounted(async () => {
     params.get('error_description') || params.get('error_message') || ''
 
   if (fragmentError) {
-    callbackError.value = fragmentErrorDescription || fragmentError
+    callbackError.value =
+      resolveOAuthFragmentSecurityError(fragmentError, fragmentErrorDescription, t) ||
+      fragmentErrorDescription ||
+      fragmentError
     invalidCallback.value = true
     return
   }

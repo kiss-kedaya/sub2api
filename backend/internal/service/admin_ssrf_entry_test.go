@@ -4,9 +4,14 @@ package service
 
 import (
 	"context"
+	"net"
+	"net/netip"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -161,15 +166,99 @@ func TestSMTPDialPolicyRejectsPrivateMetadataAndCGNAT(t *testing.T) {
 	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(true) })
 	SetSMTPAllowPrivateTargetsForTest(false)
 
+	// Ensure production smtpSafeDial never touches real public sockets in this test.
+	restoreDial := urlvalidator.SetDialOutboundAddrForTest(func(_ context.Context, _, addr string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	})
+	defer restoreDial()
+
 	for name, address := range map[string]string{
 		"loopback":       "127.0.0.1:587",
 		"rfc1918":        "10.0.0.1:25",
 		"link-local":     "169.254.169.254:80",
 		"cgnat-metadata": "100.100.100.200:80",
+		"ipv6-loopback":  "[::1]:587",
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.ErrorIs(t, smtpCheckDialAddr(address), ErrSMTPTargetBlocked)
+			_, err := smtpSafeDial(context.Background(), address)
+			require.ErrorIs(t, err, ErrSMTPTargetBlocked)
 		})
 	}
-	require.NoError(t, smtpCheckDialAddr("8.8.8.8:587"))
+
+	// DNS resolving to a private IP alongside a public IP must also be rejected.
+	t.Run("resolved-private-rejected", func(t *testing.T) {
+		ctx := urlvalidator.WithResolver(context.Background(), func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{
+				netip.MustParseAddr("93.184.216.34"),
+				netip.MustParseAddr("10.0.0.1"),
+			}, nil
+		})
+		_, err := smtpSafeDial(ctx, "rebind-smtp.example.com:587")
+		require.ErrorIs(t, err, ErrSMTPTargetBlocked)
+	})
+
+	conn, err := smtpSafeDial(context.Background(), "8.8.8.8:587")
+	require.NoError(t, err)
+	require.NotNil(t, conn)
+	_ = conn.Close()
+}
+
+func TestSMTPSafeDial_FastFallbackIPv6ToIPv4(t *testing.T) {
+	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(true) })
+	SetSMTPAllowPrivateTargetsForTest(false)
+
+	var mu sync.Mutex
+	var dialed []string
+	var serverConns []net.Conn
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range serverConns {
+			_ = c.Close()
+		}
+	})
+
+	restoreDial := urlvalidator.SetDialOutboundAddrForTest(func(ctx context.Context, _, addr string) (net.Conn, error) {
+		mu.Lock()
+		dialed = append(dialed, addr)
+		mu.Unlock()
+		host, _, _ := net.SplitHostPort(addr)
+		ip := netip.MustParseAddr(host)
+		if ip.Is6() {
+			// Simulate silently dropped IPv6 SYN packets until attempt/parent ctx expires.
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		c1, c2 := net.Pipe()
+		mu.Lock()
+		serverConns = append(serverConns, c2)
+		mu.Unlock()
+		return c1, nil
+	})
+	defer restoreDial()
+
+	// Two blackholed public IPv6 addresses followed by a reachable public IPv4 address.
+	ctx := urlvalidator.WithResolver(context.Background(), func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{
+			netip.MustParseAddr("2001:4860:4860::8888"),
+			netip.MustParseAddr("2001:4860:4860::8844"),
+			netip.MustParseAddr("93.184.216.34"),
+		}, nil
+	})
+
+	start := time.Now()
+	conn, err := smtpSafeDial(ctx, "dualstack-smtp.example.com:587")
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	require.NotNil(t, conn)
+	_ = conn.Close()
+
+	// Happy Eyeballs 300ms fallback must succeed well below the 10s enclosing deadline
+	// (sequential 5s+5s dialing would exhaust 10s before reaching IPv4).
+	require.Less(t, elapsed, 2*time.Second, "expected fast IPv6->IPv4 fallback, took %v", elapsed)
+	mu.Lock()
+	require.Contains(t, dialed, "93.184.216.34:587")
+	mu.Unlock()
 }

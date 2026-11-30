@@ -958,7 +958,7 @@ func (s *PaymentService) getWeChatPaymentOAuthCredential(ctx context.Context) (s
 			"wechat in-app payment requires a complete WeChat MP OAuth credential",
 		)
 	}
-	cfg, err := (&SettingService{settingRepo: s.configService.settingRepo}).GetWeChatConnectOAuthConfig(ctx)
+	cfg, err := (&SettingService{settingRepo: s.configService.settingRepo}).GetPlatformWeChatConnectOAuthConfig(ctx)
 	appID := strings.TrimSpace(cfg.AppIDForMode("mp"))
 	appSecret := strings.TrimSpace(cfg.AppSecretForMode("mp"))
 	if err != nil || !cfg.SupportsMode("mp") || appID == "" || appSecret == "" {

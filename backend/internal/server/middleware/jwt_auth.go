@@ -140,6 +140,10 @@ func jwtAuthWithPersonalKey(
 			AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
 			return
 		}
+		if err := service.EnsureSubsiteAllowsUser(c.Request.Context(), user); err != nil {
+			AbortWithError(c, 403, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
+			return
+		}
 
 		// Security: Validate TokenVersion to ensure token hasn't been invalidated
 		// This check ensures tokens issued before a password change are rejected

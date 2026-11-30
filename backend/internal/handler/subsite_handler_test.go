@@ -292,18 +292,18 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	authHandler := NewAuthHandler(cfg, authSvc, nil, nil, nil, nil, nil, nil)
 	authHandler.SetSubsiteServices(subSvc, broker)
 
-	// 1. captureOAuthSubsiteOrigin rejects untrusted subsite_domain with 400
+	// 1. captureOAuthSubsiteOriginForProvider rejects untrusted subsite_domain with 400
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/start?subsite_domain=evil.example.com", nil)
-	require.False(t, authHandler.captureOAuthSubsiteOrigin(c, true))
+	require.False(t, authHandler.captureOAuthSubsiteOriginForProvider(c, "github", true))
 	require.Equal(t, http.StatusBadRequest, w.Code)
 
-	// 2. captureOAuthSubsiteOrigin accepts active subsite_domain and sets signed cookie
+	// 2. captureOAuthSubsiteOriginForProvider accepts active subsite_domain and sets signed cookie
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/start?subsite_domain=sub-a.example.com", nil)
-	require.True(t, authHandler.captureOAuthSubsiteOrigin(c, true))
+	require.True(t, authHandler.captureOAuthSubsiteOriginForProvider(c, "github", true))
 	require.NotEmpty(t, w.Result().Cookies())
 
 	// 3. POST /subsite-ticket rejects personal API key (uak_) with 403
@@ -514,7 +514,8 @@ func TestAuthHandler_Login2FA_SubsiteHandoffAndDualFactorGate(t *testing.T) {
 		Data AuthResponse `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
-	require.NotEmpty(t, env.Data.AccessToken)
+	require.Empty(t, env.Data.AccessToken, "subsite 2FA handoff MUST clear platform access_token")
+	require.Empty(t, env.Data.RefreshToken, "subsite 2FA handoff MUST clear platform refresh_token")
 	require.Equal(t, "sub-a.example.com", env.Data.SubsiteDomain)
 	require.NotEmpty(t, env.Data.SubsiteTicket)
 	require.Contains(t, env.Data.SubsiteCallbackURL, "https://sub-a.example.com/auth/subsite-callback#")

@@ -100,7 +100,22 @@ var (
 	ErrSubsiteApplicationNotFound        = infraerrors.NotFound("SUBSITE_APPLICATION_NOT_FOUND", "subsite application not found")
 	ErrSubsiteApplicationNotPending      = infraerrors.Conflict("SUBSITE_APPLICATION_NOT_PENDING", "subsite application is no longer pending")
 	ErrSubsiteApplyTermsChanged          = infraerrors.Conflict("SUBSITE_APPLY_TERMS_CHANGED", "subsite application fee terms changed; please review updated terms and submit again")
+	ErrAdminSubsiteLoginForbidden        = infraerrors.Forbidden("ADMIN_SUBSITE_LOGIN_FORBIDDEN", "Platform administrators cannot sign in on subsite domains")
 )
+
+// EnsureSubsiteAllowsUser forbids platform administrators (user.IsAdmin()) from
+// authenticating or minting sessions on an active subsite tenant context.
+func EnsureSubsiteAllowsUser(ctx context.Context, user *User) error {
+	if user == nil {
+		return infraerrors.Unauthorized("INVALID_USER", "user not found")
+	}
+	if user.IsAdmin() {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			return ErrAdminSubsiteLoginForbidden
+		}
+	}
+	return nil
+}
 
 // SubsiteTenant represents the immutable resolved tenant context attached to a request.
 type SubsiteTenant struct {
@@ -162,6 +177,15 @@ func WithSubsiteTenant(ctx context.Context, tenant *SubsiteTenant) context.Conte
 	}
 	copyTenant := *tenant
 	return context.WithValue(ctx, subsiteTenantContextKey{}, &copyTenant)
+}
+
+// WithoutSubsiteTenant clears any SubsiteTenant from ctx so main-site users
+// or platform flows do not inherit an ambient subsite tenant.
+func WithoutSubsiteTenant(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithValue(ctx, subsiteTenantContextKey{}, (*SubsiteTenant)(nil))
 }
 
 // SubsiteTenantFromContext extracts the resolved SubsiteTenant from ctx, if any.

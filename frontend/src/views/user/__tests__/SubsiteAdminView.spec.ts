@@ -52,6 +52,11 @@ const {
     replyTicket: vi.fn(),
     updateTicketStatus: vi.fn(),
     listAuditLogs: vi.fn(),
+    getSecurityConfig: vi.fn(),
+    updateSecurityCaptcha: vi.fn(),
+    updateSecurityOAuth: vi.fn(),
+    updateSecuritySMTP: vi.fn(),
+    testSecuritySMTP: vi.fn(),
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
@@ -1276,6 +1281,179 @@ describe('SubsiteAdminView', () => {
     resolveAllowedGroups({ id: 920001, allowed_groups: null })
     await flushPromises()
     expect(showErrorMock).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('manages Security tab: Captcha, OAuth 6-provider isolation, Custom SMTP & Test Send, and admin_disabled banners without echoing secrets', async () => {
+    const sampleSecurity = {
+      subsite_id: 101,
+      captcha_provider: 'turnstile' as const,
+      turnstile_site_key: '0x4AAAAAAATestKey',
+      turnstile_secret_key_configured: true,
+      tencent_app_id: '',
+      tencent_region: 'cn',
+      tencent_app_secret_key_configured: false,
+      tencent_cloud_secret_id_configured: false,
+      tencent_cloud_secret_key_configured: false,
+      aliyun_scene_id: '',
+      aliyun_prefix: '',
+      aliyun_region: 'cn',
+      aliyun_access_key_id_configured: false,
+      aliyun_access_key_secret_configured: false,
+      oauth_providers: {
+        github: {
+          provider: 'github',
+          mode: 'custom' as const,
+          client_id: 'gh-client-101',
+          client_secret_configured: true,
+          scopes: 'user:email',
+          callback_url: 'https://partner.example.test/api/v1/auth/oauth/github/callback',
+        },
+        google: { provider: 'google', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        linuxdo: { provider: 'linuxdo', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        oidc: {
+          provider: 'oidc',
+          mode: 'custom' as const,
+          client_id: 'oidc-client-101',
+          client_secret_configured: true,
+          scopes: 'openid profile email',
+          issuer_url: 'https://idp.example.test',
+          token_auth_method: 'client_secret_post',
+          userinfo_email_path: 'attributes.email',
+          userinfo_id_path: 'attributes.uid',
+          userinfo_username_path: 'attributes.login',
+        },
+        wechat: { provider: 'wechat', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        dingtalk: { provider: 'dingtalk', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+      },
+      smtp_mode: 'custom' as const,
+      smtp_host: 'smtp.partner.example.test',
+      smtp_port: 587,
+      smtp_username: 'mailer@partner.example.test',
+      smtp_from_email: 'noreply@partner.example.test',
+      smtp_from_name: 'Partner AI',
+      smtp_use_tls: true,
+      smtp_password_configured: true,
+      admin_disabled_captcha: false,
+      admin_disabled_oauth: false,
+      admin_disabled_smtp: false,
+      admin_reset_reason: '',
+    }
+    apiMock.getSecurityConfig.mockResolvedValue(sampleSecurity)
+    apiMock.updateSecurityCaptcha.mockResolvedValue({
+      ...sampleSecurity,
+      captcha_provider: 'aliyun',
+      aliyun_scene_id: 'scene-1',
+      aliyun_prefix: 'prefix-1',
+      aliyun_region: 'cn',
+      aliyun_access_key_id_configured: true,
+      aliyun_access_key_secret_configured: true,
+    })
+    apiMock.updateSecurityOAuth.mockResolvedValue(sampleSecurity)
+    apiMock.updateSecuritySMTP.mockResolvedValue(sampleSecurity)
+    apiMock.testSecuritySMTP.mockResolvedValue({ ok: true })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.security')
+    expect(apiMock.getSecurityConfig).toHaveBeenCalledTimes(1)
+
+    // Secrets are never prefilled in inputs; *_configured badges render cleanly
+    expect((wrapper.get('[data-testid="security-turnstile-secret-key"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.get('[data-testid="security-turnstile-secret-badge"]').text()).toContain('subsiteAdmin.security.configuredBadge')
+    expect((wrapper.get('[data-testid="security-oauth-github-client-secret"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('[data-testid="security-smtp-password"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.get('[data-testid="security-smtp-password-badge"]').text()).toContain('subsiteAdmin.security.configuredBadge')
+
+    // All 6 OAuth providers are present + read-only callback URL copy works
+    for (const p of ['github', 'google', 'linuxdo', 'oidc', 'wechat', 'dingtalk']) {
+      expect(wrapper.find(`[data-testid="security-oauth-provider-${p}"]`).exists()).toBe(true)
+    }
+    expect(wrapper.get('[data-testid="security-oauth-github-callback"]').text()).toBe(
+      'https://partner.example.test/api/v1/auth/oauth/github/callback',
+    )
+    await wrapper.get('[data-testid="security-oauth-github-copy-callback"]').trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith(
+      'https://partner.example.test/api/v1/auth/oauth/github/callback',
+      'subsiteAdmin.security.oauth.copyCallbackSuccess',
+    )
+
+    // Switch Captcha to Aliyun and save
+    wrapper.getComponent('[data-testid="security-captcha-provider-select"]').vm.$emit('update:modelValue', 'aliyun')
+    await flushPromises()
+    await wrapper.get('[data-testid="security-aliyun-scene-id"]').setValue('scene-1')
+    await wrapper.get('[data-testid="security-aliyun-prefix"]').setValue('prefix-1')
+    await wrapper.get('[data-testid="security-aliyun-ak"]').setValue('ak-demo-1')
+    await wrapper.get('[data-testid="security-aliyun-sk"]').setValue('sk-demo-1')
+    await wrapper.get('[data-testid="security-captcha-card"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSecurityCaptcha).toHaveBeenCalledWith(
+      expect.objectContaining({
+        captcha_provider: 'aliyun',
+        aliyun_scene_id: 'scene-1',
+        aliyun_prefix: 'prefix-1',
+        aliyun_access_key_id: 'ak-demo-1',
+        aliyun_access_key_secret: 'sk-demo-1',
+      }),
+    )
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.security.captcha.saveSuccess')
+
+    // OIDC custom userinfo_*_path fields are hydrated and preserved/updated on save
+    expect((wrapper.get('[data-testid="security-oauth-oidc-userinfo-email-path"]').element as HTMLInputElement).value).toBe('attributes.email')
+    expect((wrapper.get('[data-testid="security-oauth-oidc-userinfo-id-path"]').element as HTMLInputElement).value).toBe('attributes.uid')
+    expect((wrapper.get('[data-testid="security-oauth-oidc-userinfo-username-path"]').element as HTMLInputElement).value).toBe('attributes.login')
+    await wrapper.get('[data-testid="security-oauth-oidc-userinfo-email-path"]').setValue('profile.mail')
+
+    // Save OAuth & SMTP + Test SMTP
+    await wrapper.get('[data-testid="security-oauth-card"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSecurityOAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        oauth_providers: expect.objectContaining({
+          github: expect.objectContaining({ mode: 'custom', client_id: 'gh-client-101' }),
+          google: { mode: 'inherit_platform' },
+          oidc: expect.objectContaining({
+            mode: 'custom',
+            client_id: 'oidc-client-101',
+            userinfo_email_path: 'profile.mail',
+            userinfo_id_path: 'attributes.uid',
+            userinfo_username_path: 'attributes.login',
+          }),
+        }),
+      }),
+    )
+
+    await wrapper.get('[data-testid="security-smtp-test-email"]').setValue('qa@example.test')
+    await wrapper.get('[data-testid="security-smtp-test-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.testSecuritySMTP).toHaveBeenCalledWith(
+      expect.objectContaining({
+        smtp_host: 'smtp.partner.example.test',
+        smtp_port: 587,
+        to_email: 'qa@example.test',
+      }),
+    )
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.security.smtp.testSuccess')
+
+    // Admin disabled flags show banners & disable saves
+    apiMock.getSecurityConfig.mockResolvedValueOnce({
+      ...sampleSecurity,
+      admin_disabled_captcha: true,
+      admin_disabled_oauth: true,
+      admin_disabled_smtp: true,
+      admin_reset_reason: 'Suspicious abuse detected',
+    })
+    await wrapper.get('[data-testid="subsite-refresh-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="security-admin-reset-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="security-captcha-admin-disabled"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="security-oauth-admin-disabled"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="security-smtp-admin-disabled"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="security-captcha-save-btn"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="security-oauth-save-btn"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="security-smtp-save-btn"]').attributes('disabled')).toBeDefined()
 
     wrapper.unmount()
   })

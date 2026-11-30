@@ -44,6 +44,7 @@ type SubsiteConsoleService struct {
 	billingCache    *BillingCacheService
 	authCache       APIKeyAuthCacheInvalidator
 	settingService  *SettingService
+	securityService *SubsiteSecurityService
 }
 
 func NewSubsiteConsoleService(
@@ -77,6 +78,20 @@ func (s *SubsiteConsoleService) SubsiteService() *SubsiteService {
 		return nil
 	}
 	return s.subsiteService
+}
+
+func (s *SubsiteConsoleService) SetSecurityService(svc *SubsiteSecurityService) {
+	if s == nil {
+		return
+	}
+	s.securityService = svc
+}
+
+func (s *SubsiteConsoleService) SecurityService() *SubsiteSecurityService {
+	if s == nil {
+		return nil
+	}
+	return s.securityService
 }
 
 func (s *SubsiteConsoleService) repo() SubsiteRepository {
@@ -1025,11 +1040,20 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 		siteName = "Sub2API"
 	}
 	resetBaseURL := ""
+	primaryDomain := ""
 	if primaryDom, pErr := repo.GetPrimaryActiveDomain(ctx, subsite.ID); pErr == nil && strings.TrimSpace(primaryDom) != "" {
-		resetBaseURL = "https://" + strings.TrimSpace(primaryDom)
+		primaryDomain = strings.TrimSpace(primaryDom)
+		resetBaseURL = "https://" + primaryDomain
 	}
 	if resetBaseURL == "" && s.settingService != nil {
 		resetBaseURL = strings.TrimSuffix(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/")
+	}
+
+	subsiteCtx := ctx
+	if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, subsite.ID); ok && tenant != nil {
+		subsiteCtx = WithSubsiteTenant(ctx, tenant)
+	} else if subsite.Status == SubsiteStatusActive {
+		subsiteCtx = WithSubsiteTenant(ctx, subsite.ToTenant(primaryDomain, SubsiteDomainStatusActive))
 	}
 
 	if mode == "reset_link" {
@@ -1041,7 +1065,7 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 		}
 		// H-3: Deliver reset link via email ONLY (passing user.ID for subsite branding
 		// and enforcing cooldown); NEVER return plaintext reset_url token to the subsite owner.
-		if linkErr := s.emailService.SendPasswordResetLinkForSubsiteUser(ctx, user.ID, user.Email, siteName, resetBaseURL+"/reset-password", locale); linkErr != nil {
+		if linkErr := s.emailService.SendPasswordResetLinkForSubsiteUser(subsiteCtx, user.ID, user.Email, siteName, resetBaseURL+"/reset-password", locale); linkErr != nil {
 			return nil, linkErr
 		}
 		s.revokeUserAccessEverywhere(ctx, user.ID, "subsite_owner_password_reset_link")
@@ -1068,7 +1092,7 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 
 	emailSent := false
 	if s.emailService != nil {
-		emailSent = s.emailService.SendSubsitePasswordResetNotice(ctx, user.Email, siteName, cleanReason)
+		emailSent = s.emailService.SendSubsitePasswordResetNotice(subsiteCtx, user.Email, siteName, cleanReason)
 	}
 	return &SubsitePasswordResetResult{
 		Message:         "Temporary password issued and all active sessions revoked.",

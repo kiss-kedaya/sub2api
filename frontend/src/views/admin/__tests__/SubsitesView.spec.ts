@@ -27,6 +27,8 @@ const { apiMock, searchUsersMock, showSuccessMock, showErrorMock } = vi.hoisted(
     approveApplication: vi.fn(),
     rejectApplication: vi.fn(),
     closeApplication: vi.fn(),
+    getSecurityStatus: vi.fn(),
+    resetSecurity: vi.fn(),
   },
   searchUsersMock: vi.fn(),
   showSuccessMock: vi.fn(),
@@ -36,12 +38,18 @@ const { apiMock, searchUsersMock, showSuccessMock, showErrorMock } = vi.hoisted(
 vi.mock('vue-i18n', () => ({
   createI18n: () => ({
     global: {
-      t: (key: string) => key,
+      t: (key: string, params?: Record<string, unknown>) =>
+        key === 'admin.subsites.securityDialog.lastResetReason'
+          ? `${key}:${String(params?.reason ?? '')}`
+          : key,
       locale: { value: 'zh' },
     },
   }),
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, unknown>) =>
+      key === 'admin.subsites.securityDialog.lastResetReason'
+        ? `${key}:${String(params?.reason ?? '')}`
+        : key,
   }),
 }))
 
@@ -90,7 +98,8 @@ function mountAdminView() {
         },
         BaseDialog: {
           props: ['show', 'title'],
-          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>',
+          emits: ['close'],
+          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><button type="button" data-testid="base-dialog-close" @click="$emit(\'close\')">close</button><slot /><slot name="footer" /></div>',
         },
         ConfirmDialog: {
           props: ['show'],
@@ -843,6 +852,157 @@ describe('Admin SubsitesView', () => {
     await wrapper.get('#admin-review-application-form').trigger('submit')
     await flushPromises()
     expect(apiMock.closeApplication).toHaveBeenCalledWith(3003, { reason: 'Duplicate request' })
+    wrapper.unmount()
+  })
+
+  it('opens subsite security modal with redacted status and executes reset / force disable', async () => {
+    const baseSec = {
+      subsite_id: 101,
+      captcha_provider: 'turnstile' as const,
+      turnstile_site_key: '0x4AAAAAAATestKey',
+      turnstile_secret_key_configured: true,
+      tencent_app_id: '',
+      tencent_region: 'cn',
+      tencent_app_secret_key_configured: false,
+      tencent_cloud_secret_id_configured: false,
+      tencent_cloud_secret_key_configured: false,
+      aliyun_scene_id: '',
+      aliyun_prefix: '',
+      aliyun_region: 'cn',
+      aliyun_access_key_id_configured: false,
+      aliyun_access_key_secret_configured: false,
+      oauth_providers: {
+        github: { provider: 'github', mode: 'custom' as const, client_id: 'gh-client-101', client_secret_configured: true, scopes: '' },
+        google: { provider: 'google', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        linuxdo: { provider: 'linuxdo', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        oidc: { provider: 'oidc', mode: 'disabled' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        wechat: { provider: 'wechat', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        dingtalk: { provider: 'dingtalk', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+      },
+      smtp_mode: 'custom' as const,
+      smtp_host: 'smtp.partner.example.test',
+      smtp_port: 587,
+      smtp_username: 'mailer@partner.example.test',
+      smtp_from_email: 'noreply@partner.example.test',
+      smtp_from_name: 'Partner Alpha',
+      smtp_use_tls: true,
+      smtp_password_configured: true,
+      admin_disabled_captcha: false,
+      admin_disabled_oauth: false,
+      admin_disabled_smtp: false,
+      admin_reset_reason: '',
+    }
+    apiMock.getSecurityStatus.mockResolvedValueOnce(baseSec)
+    apiMock.resetSecurity.mockResolvedValueOnce({
+      ...baseSec,
+      smtp_mode: 'inherit_platform',
+      smtp_host: '',
+      smtp_password_configured: false,
+      admin_disabled_smtp: true,
+      admin_reset_reason: 'SSRF probe attempt',
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="security-subsite-101"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.getSecurityStatus).toHaveBeenCalledWith(101)
+    const dialog = wrapper.get('[data-testid="admin-subsite-security-dialog"]')
+    expect(dialog.text()).toContain('0x4AAAAAAATestKey')
+    expect(dialog.text()).toContain('gh-client-101')
+    expect(dialog.text()).toContain('smtp.partner.example.test:587')
+
+    // Reason is required; submit disabled until filled
+    expect(wrapper.get('[data-testid="admin-security-submit-btn"]').attributes('disabled')).toBeDefined()
+
+    wrapper.getComponent('[data-testid="admin-security-scope-select"]').vm.$emit('update:modelValue', 'smtp')
+    wrapper.getComponent('[data-testid="admin-security-mode-select"]').vm.$emit('update:modelValue', 'disable')
+    await wrapper.get('[data-testid="admin-security-reason-input"]').setValue('SSRF probe attempt')
+    await wrapper.get('#admin-subsite-security-reset-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.resetSecurity).toHaveBeenCalledWith(101, {
+      scope: 'smtp',
+      mode: 'disable',
+      reason: 'SSRF probe attempt',
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.securityDialog.disableSuccess')
+    expect(wrapper.get('[data-testid="admin-security-reset-reason"]').text()).toContain('SSRF probe attempt')
+    expect(wrapper.get('[data-testid="admin-security-smtp-lock-badge"]').text()).toContain(
+      'admin.subsites.securityDialog.adminDisabledFlag',
+    )
+
+    wrapper.unmount()
+  })
+
+  it('ignores stale security status response when dialog is closed and reopened for another subsite', async () => {
+    let resolveFirst!: (val: Record<string, unknown>) => void
+    const firstPromise = new Promise<Record<string, unknown>>((resolve) => {
+      resolveFirst = resolve
+    })
+    const secondSec = {
+      subsite_id: 102,
+      captcha_provider: 'turnstile' as const,
+      turnstile_site_key: '0xSecondKey102',
+      turnstile_secret_key_configured: true,
+      tencent_app_id: '',
+      tencent_region: 'cn',
+      tencent_app_secret_key_configured: false,
+      tencent_cloud_secret_id_configured: false,
+      tencent_cloud_secret_key_configured: false,
+      aliyun_scene_id: '',
+      aliyun_prefix: '',
+      aliyun_region: 'cn',
+      aliyun_access_key_id_configured: false,
+      aliyun_access_key_secret_configured: false,
+      oauth_providers: {
+        github: { provider: 'github', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        google: { provider: 'google', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        linuxdo: { provider: 'linuxdo', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        oidc: { provider: 'oidc', mode: 'disabled' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        wechat: { provider: 'wechat', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+        dingtalk: { provider: 'dingtalk', mode: 'inherit_platform' as const, client_id: '', client_secret_configured: false, scopes: '' },
+      },
+      smtp_mode: 'inherit_platform' as const,
+      smtp_host: '',
+      smtp_port: 587,
+      smtp_username: '',
+      smtp_from_email: '',
+      smtp_from_name: '',
+      smtp_use_tls: true,
+      smtp_password_configured: false,
+      admin_disabled_captcha: false,
+      admin_disabled_oauth: false,
+      admin_disabled_smtp: false,
+      admin_reset_reason: '',
+    }
+    apiMock.getSecurityStatus
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce(secondSec)
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="security-subsite-101"]').trigger('click')
+    await wrapper.get('[data-testid="base-dialog-close"]').trigger('click')
+    await wrapper.get('[data-testid="security-subsite-102"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="admin-subsite-security-dialog"]').text()).toContain('0xSecondKey102')
+
+    // Late resolution of subsite 101 must NOT overwrite subsite 102's status
+    resolveFirst({
+      ...secondSec,
+      subsite_id: 101,
+      turnstile_site_key: '0xStaleKey101',
+    })
+    await flushPromises()
+
+    const dialogText = wrapper.get('[data-testid="admin-subsite-security-dialog"]').text()
+    expect(dialogText).toContain('0xSecondKey102')
+    expect(dialogText).not.toContain('0xStaleKey101')
     wrapper.unmount()
   })
 })

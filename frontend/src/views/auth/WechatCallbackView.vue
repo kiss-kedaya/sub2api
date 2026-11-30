@@ -370,6 +370,7 @@ import {
   hasExplicitWeChatOAuthCapabilities,
   getOAuthCompletionKind,
   isOAuthLoginCompletion,
+  isSubsiteCustomOAuthProvider,
   isTotp2FARequired,
   login2FA,
   login2FAPasskeyFinish,
@@ -386,7 +387,13 @@ import {
   loadOAuthAffiliateCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
+import {
+  completeSubsiteHandoffIfNeeded,
+  consumeOAuthFragment,
+  hasSubsiteHandoffTarget,
+  maybePerformSubsiteHandoff
+} from '@/utils/oauthCallback'
+import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 
 const route = useRoute()
@@ -739,6 +746,23 @@ function serializeAdoptionDecision(decision: OAuthAdoptionDecision): Record<stri
   return payload
 }
 
+function isCrossOriginURL(targetURL: string, currentOrigin: string): boolean {
+  if (!targetURL) {
+    return false
+  }
+  if (targetURL.startsWith('/') && !targetURL.startsWith('//')) {
+    return false
+  }
+  if (!currentOrigin) {
+    return true
+  }
+  try {
+    return new URL(targetURL, currentOrigin).origin !== currentOrigin
+  } catch {
+    return true
+  }
+}
+
 async function handleBindCurrentAccount() {
   const brokerOrigin = appStore.oauthBrokerOrigin
   let currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : ''
@@ -749,21 +773,27 @@ async function handleBindCurrentAccount() {
       currentOrigin = ''
     }
   }
+  const unavailableMessage = resolveConfiguredWeChatOAuthMode() === null
+    ? resolveWeChatOAuthUnavailableMessage()
+    : ''
+  const startURL = resolveWeChatStartURL('bind_current_user')
+  const startIsCrossOrigin = startURL ? isCrossOriginURL(startURL, currentOrigin) : false
+
+  const isCustomSubsiteProvider = isSubsiteCustomOAuthProvider('wechat', {
+    subsite_id: appStore.subsiteId,
+    oauth_custom_providers: appStore.cachedPublicSettings?.oauth_custom_providers
+  })
+  const allowCustomSameOrigin = isCustomSubsiteProvider && !startIsCrossOrigin
   const isCrossOriginSubsite =
+    !allowCustomSameOrigin &&
     appStore.subsiteId > 0 &&
-    Boolean(brokerOrigin) &&
-    (!currentOrigin || brokerOrigin !== currentOrigin)
+    (startIsCrossOrigin || (Boolean(brokerOrigin) && (!currentOrigin || brokerOrigin !== currentOrigin)))
   if (isCrossOriginSubsite) {
     reportCallbackError(t('profile.authBindings.subsiteBindUnsupported'))
     isProcessing.value = false
     return
   }
 
-  const unavailableMessage = resolveConfiguredWeChatOAuthMode() === null
-    ? resolveWeChatOAuthUnavailableMessage()
-    : ''
-
-  const startURL = resolveWeChatStartURL('bind_current_user')
   if (!startURL) {
     reportCallbackError(unavailableMessage || resolveWeChatOAuthUnavailableMessage())
     isProcessing.value = false
@@ -970,11 +1000,14 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
   if (completion.subsite_domain?.trim()) {
     pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
   }
+  if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
+    clearPendingAuthSession()
+    clearAllAffiliateReferralCodes()
+    return
+  }
   if (getOAuthCompletionKind(completion) === 'bind') {
-    if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
-      clearPendingAuthSession()
-      clearAllAffiliateReferralCodes()
-      return
+    if (hasSubsiteHandoffTarget(completion) && completion.binding !== true) {
+      throw new Error(t('auth.oidc.callbackMissingToken'))
     }
     const bindRedirect = sanitizeRedirectPath(completion.redirect || '/profile')
     clearPendingAuthSession()
@@ -1375,7 +1408,9 @@ onMounted(async () => {
     }
 
     if (error) {
-      reportCallbackError(errorDesc || error)
+      reportCallbackError(
+        resolveOAuthFragmentSecurityError(error, errorDesc, t) || errorDesc || error
+      )
       isProcessing.value = false
       return
     }

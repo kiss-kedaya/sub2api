@@ -121,6 +121,7 @@ var ProviderSet = wire.NewSet(
 	NewContentModerationRepository,
 	NewAffiliateRepository,
 	NewSubsiteRepository,
+	NewSubsiteSecurityRepository,
 	NewUserPlatformQuotaRepository,     // T14: user × platform quota
 	NewUserPlatformQuotaServiceAdapter, // T14: adapter → service.UserPlatformQuotaRepository
 
@@ -132,6 +133,7 @@ var ProviderSet = wire.NewSet(
 	NewSubsiteCacheBus,
 	NewSubsiteTLSRateLimiter,
 	NewSubsiteOAuthTicketStore,
+	NewSubsiteSecurityVersionStore,
 	NewTempUnschedCache,
 	NewTimeoutCounterCache,
 	NewOpenAI403CounterCache,

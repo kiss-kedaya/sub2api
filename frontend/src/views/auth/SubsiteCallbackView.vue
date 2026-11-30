@@ -139,6 +139,10 @@ const ALLOWED_FRAGMENT_ERROR_KEYS: Record<string, string> = {
   account_disabled: 'auth.subsiteCallback.errors.userDisabled',
   subsite_handoff_failed: 'auth.subsiteCallback.errors.handoffFailed',
   subsite_domain_mismatch: 'auth.subsiteCallback.errors.handoffFailed',
+  login_blocked: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
+  admin_subsite_login_forbidden: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
+  oauth_disabled: 'auth.errors.OAUTH_DISABLED',
+  oauth_broker_required: 'auth.errors.OAUTH_BROKER_REQUIRED',
 }
 
 function resolveFragmentErrorMessage(rawCode: string): string {

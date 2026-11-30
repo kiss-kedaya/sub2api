@@ -8,6 +8,10 @@
 import { localizeStepUpErrorCode } from './stepUpErrors'
 import { localizePasskeyError, localizePasskeyErrorCode } from './passkeyErrors'
 import {
+  localizeSubsiteSecurityError,
+  localizeSubsiteSecurityErrorCode,
+} from './subsiteSecurityErrors'
+import {
   TICKET_MIN_BALANCE_REQUIRED,
   formatTicketBalanceAmount,
   localizeTicketMinBalanceError,
@@ -22,6 +26,8 @@ export {
   localizePasskeyError,
   localizePasskeyErrorCode,
   localizeStepUpErrorCode,
+  localizeSubsiteSecurityError,
+  localizeSubsiteSecurityErrorCode,
   localizeTicketMinBalanceError,
   parseTicketBalanceNumber,
   registerGlobalErrorTranslator,
@@ -170,11 +176,13 @@ export function extractApiErrorMessage(
     if (code && i18nMap[code]) return i18nMap[code]
   }
 
-  // Shared domain error codes (e.g. ticket minimum balance gate, passkey): prefer localized copy over raw backend text.
+  // Shared domain error codes (e.g. ticket minimum balance gate, passkey, subsite security): prefer localized copy over raw backend text.
   const ticketBalanceMessage = localizeTicketMinBalanceError(err)
   if (ticketBalanceMessage) return ticketBalanceMessage
   const passkeyMessage = localizePasskeyError(err)
   if (passkeyMessage) return passkeyMessage
+  const subsiteSecurityMessage = localizeSubsiteSecurityError(err)
+  if (subsiteSecurityMessage) return subsiteSecurityMessage
 
   // Plain object from API client interceptor (most common case)
   if (typeof err === 'object' && err !== null) {

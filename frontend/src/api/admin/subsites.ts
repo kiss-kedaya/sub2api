@@ -10,6 +10,7 @@ import type {
   SubsiteCommissionLedgerItem,
   SubsiteDomain,
   SubsiteRebateMode,
+  SubsiteSecurityConfigDTO,
   SubsiteStatus,
 } from '../subsiteAdmin'
 import type { SubsiteApplication } from '../subsiteApplication'
@@ -322,6 +323,31 @@ export async function closeSubsiteApplication(
   return data
 }
 
+export type AdminSubsiteSecurityScope = 'all' | 'captcha' | 'oauth' | 'smtp'
+export type AdminSubsiteSecurityActionMode = 'reset' | 'disable'
+
+export interface AdminResetSubsiteSecurityRequest {
+  scope: AdminSubsiteSecurityScope
+  mode: AdminSubsiteSecurityActionMode
+  reason: string
+}
+
+export async function getSubsiteSecurityStatus(id: number): Promise<SubsiteSecurityConfigDTO> {
+  const { data } = await apiClient.get<SubsiteSecurityConfigDTO>(`/admin/subsites/${id}/security`)
+  return data
+}
+
+export async function resetSubsiteSecurity(
+  id: number,
+  payload: AdminResetSubsiteSecurityRequest,
+): Promise<SubsiteSecurityConfigDTO> {
+  const { data } = await apiClient.post<SubsiteSecurityConfigDTO>(
+    `/admin/subsites/${id}/security/reset`,
+    payload,
+  )
+  return data
+}
+
 export const subsitesAPI = {
   getConfig: getSubsiteConfig,
   updateConfig: updateSubsiteConfig,
@@ -345,6 +371,8 @@ export const subsitesAPI = {
   approveApplication: approveSubsiteApplication,
   rejectApplication: rejectSubsiteApplication,
   closeApplication: closeSubsiteApplication,
+  getSecurityStatus: getSubsiteSecurityStatus,
+  resetSecurity: resetSubsiteSecurity,
 }
 
 export default subsitesAPI

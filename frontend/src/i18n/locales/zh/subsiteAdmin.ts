@@ -8,7 +8,8 @@ export default {
     pricing: '分组定价',
     users: '用户',
     tickets: '工单',
-    finance: '发码与账本'
+    finance: '发码与账本',
+    security: '安全配置'
   },
   status: {
     pending: '待审核',
@@ -538,7 +539,12 @@ export default {
       subsite_user_password_reset: '重置用户密码',
       subsite_user_reset_password: '重置用户密码',
       subsite_user_status_update: '更新用户状态',
-      subsite_user_status: '更新用户状态'
+      subsite_user_status: '更新用户状态',
+      subsite_security_captcha_update: '更新安全验证码配置',
+      subsite_security_oauth_update: '更新第三方登录配置',
+      subsite_security_smtp_update: '更新自定义 SMTP 配置',
+      admin_subsite_security_reset: '超管重置分站安全配置',
+      admin_subsite_security_disable: '超管强制禁用分站安全配置'
     },
     auditTargets: {
       subsite: '分站',
@@ -554,7 +560,142 @@ export default {
       brand: '品牌',
       config: '配置',
       api_key: 'API Key',
-      balance_transfer: '余额划转'
+      balance_transfer: '余额划转',
+      security_config: '安全配置'
+    }
+  },
+  security: {
+    loadFailed: '加载安全配置失败，请重试',
+    configuredBadge: '已配置',
+    notConfiguredBadge: '未配置',
+    secretPlaceholder: '服务端已加密保存，如需更换请输入新密钥',
+    secretEmptyPlaceholder: '请输入密钥',
+    adminResetBanner: '平台最近安全处理说明：{reason}',
+    captcha: {
+      title: '人机验证配置',
+      description: '分站默认关闭验证码；如需开启，请配置绑定本分站域名的 Turnstile、腾讯天御或阿里云验证码。',
+      adminDisabledBanner: '平台管理员已强制禁用本分站的自定义验证码配置。',
+      providerLabel: '验证码厂商',
+      providers: {
+        disabled: '关闭验证（默认）',
+        turnstile: 'Cloudflare Turnstile',
+        tencent: '腾讯天御验证码',
+        aliyun: '阿里云验证码'
+      },
+      turnstileSiteKey: 'Turnstile Site Key',
+      turnstileSecretKey: 'Turnstile Secret Key',
+      tencentAppId: '腾讯 Captcha AppID',
+      tencentRegion: '腾讯服务区域',
+      tencentRegions: {
+        cn: '中国大陆 (cn)',
+        intl: '海外节点 (intl)'
+      },
+      tencentAppSecretKey: '腾讯 AppSecretKey',
+      tencentCloudSecretId: '腾讯云 SecretId',
+      tencentCloudSecretKey: '腾讯云 SecretKey',
+      aliyunSceneId: '阿里云 SceneId',
+      aliyunPrefix: '阿里云身份标 Prefix',
+      aliyunRegion: '阿里云服务区域',
+      aliyunRegions: {
+        cn: '中国大陆 (cn)',
+        sgp: '新加坡 / 海外 (sgp)'
+      },
+      aliyunAccessKeyId: '阿里云 AccessKey ID',
+      aliyunAccessKeySecret: '阿里云 AccessKey Secret',
+      originWipeNote: '修改厂商或 Site Key / AppID / SceneId / Prefix / 区域时，未重新填写的旧密钥将被自动清空，防止密文跨配置复用。',
+      save: '保存验证码配置',
+      saveSuccess: '验证码配置已保存'
+    },
+    oauth: {
+      title: '第三方登录配置',
+      description: '可按登录方式分别设置禁用、继承主站代理，或使用绑定本分站主域名的独立 OAuth 应用。',
+      adminDisabledBanner: '平台管理员已强制禁用本分站的自定义第三方登录配置。',
+      modeLabel: '接入模式',
+      modes: {
+        disabled: '已禁用',
+        inherit_platform: '继承主站代理',
+        custom: '分站自定义应用'
+      },
+      providers: {
+        github: 'GitHub',
+        google: 'Google',
+        linuxdo: 'Linux.do',
+        oidc: 'OIDC',
+        wechat: '微信登录',
+        dingtalk: '钉钉登录'
+      },
+      inheritHint: '用户将通过主站授权代理完成登录后自动回跳至当前分站。',
+      disabledHint: '该登录方式不会在当前分站登录和注册页展示。',
+      callbackUrlLabel: '回调地址（只读）',
+      callbackUrlEmpty: '请先启用分站主域名以生成回调地址。',
+      copyCallbackSuccess: '回调地址已复制',
+      clientIdLabel: 'Client ID',
+      clientSecretLabel: 'Client Secret',
+      scopesLabel: 'Scopes 权限范围（可选）',
+      tokenAuthMethodLabel: '令牌认证方式',
+      tokenAuthMethods: {
+        default: '标准密钥模式',
+        client_secret_post: 'client_secret_post',
+        client_secret_basic: 'client_secret_basic',
+        none: 'none（公开客户端 / PKCE）'
+      },
+      oidcProviderName: '展示名称',
+      oidcIssuerUrl: 'Issuer URL',
+      oidcDiscoveryUrl: 'Discovery URL（可选）',
+      oidcAuthorizeUrl: 'Authorize URL（可选）',
+      oidcTokenUrl: 'Token URL（可选）',
+      oidcUserInfoUrl: 'UserInfo URL（可选）',
+      oidcJwksUrl: 'JWKS URL（可选）',
+      oidcUserInfoEmailPath: 'UserInfo 邮箱字段路径（可选）',
+      oidcUserInfoIdPath: 'UserInfo 用户 ID 字段路径（可选）',
+      oidcUserInfoUsernamePath: 'UserInfo 用户名字段路径（可选）',
+      oidcAllowedSigningAlgs: '允许签名算法（可选）',
+      oidcClockSkew: '时钟偏移秒数 (0–600)',
+      oidcUsePkce: '启用 PKCE',
+      oidcValidateIdToken: '校验 ID Token',
+      oidcRequireEmailVerified: '要求邮箱已验证',
+      wechatOpenEnabled: '微信开放平台扫码登录（PC）',
+      wechatOpenAppId: '开放平台 AppID',
+      wechatOpenAppSecret: '开放平台 AppSecret',
+      wechatMpEnabled: '微信公众号内授权登录（H5）',
+      wechatMpAppId: '公众号 AppID',
+      wechatMpAppSecret: '公众号 AppSecret',
+      dingtalkCorpPolicy: '企业成员限制策略',
+      dingtalkPolicies: {
+        none: '不限制企业',
+        internal_only: '仅限指定企业 CorpID'
+      },
+      dingtalkInternalCorpId: '企业 CorpID',
+      originWipeNote: '修改 Client ID、AppID 或 OIDC 端点 URL 且未输入新密钥时，旧密钥将被自动清除。',
+      save: '保存 OAuth 配置',
+      saveSuccess: '第三方登录配置已保存'
+    },
+    smtp: {
+      title: '自定义发信 SMTP',
+      description: '可继承平台默认 SMTP 或配置分站独立发信服务器（强制公网拨号校验，阻断内网 SSRF 与邮件头注入）。',
+      adminDisabledBanner: '平台管理员已禁用本分站自定义 SMTP，当前已回退平台默认发信。',
+      modeLabel: 'SMTP 模式',
+      modes: {
+        inherit_platform: '继承平台默认 SMTP',
+        custom: '分站自定义 SMTP',
+        disabled: '关闭邮件发送'
+      },
+      hostLabel: 'SMTP 主机地址',
+      hostPlaceholder: '例如：smtp.example.com',
+      portLabel: 'SMTP 端口',
+      usernameLabel: 'SMTP 用户名',
+      fromEmailLabel: '发件人邮箱',
+      fromNameLabel: '发件人名称（可选）',
+      useTlsLabel: '启用 TLS / STARTTLS',
+      passwordLabel: 'SMTP 密码',
+      originWipeNote: '修改 SMTP 主机、端口、用户名或 TLS 开关且未填写新密码时，已保存的旧密码将被清除。',
+      save: '保存 SMTP 配置',
+      saveSuccess: 'SMTP 配置已保存',
+      testSectionTitle: '连通性与发信测试',
+      testEmailLabel: '测试收件邮箱（可选）',
+      testEmailPlaceholder: '留空仅测试 SMTP 握手鉴权，填写则发送一封测试邮件',
+      testSend: '发送测试',
+      testSuccess: 'SMTP 测试通过'
     }
   },
   errors: {
@@ -628,6 +769,21 @@ export default {
     REJECT_REASON_REQUIRED: '请填写驳回原因',
     INVALID_MIN_TOTAL_RECHARGED: '累充免开通费门槛数值无效',
     INVALID_BALANCE_FEE: '余额开通费数值无效',
-    USER_INACTIVE: '当前账号状态不可用，无法执行此操作'
+    USER_INACTIVE: '当前账号状态不可用，无法执行此操作',
+    ADMIN_SUBSITE_LOGIN_FORBIDDEN: '平台管理员账号禁止在分站域名登录，请前往主站登录',
+    OAUTH_BROKER_REQUIRED: '该第三方登录需通过主站授权代理发起',
+    OAUTH_DISABLED: '当前站点未启用该第三方登录方式',
+    OAUTH_CUSTOM_DIRECT_REQUIRED: '该分站已启用独立 OAuth 配置，请直接在分站域名发起登录',
+    SUBSITE_SECURITY_ADMIN_DISABLED: '该安全配置已被平台管理员禁用，暂不可修改',
+    SUBSITE_SMTP_PASSWORD_REQUIRED: '配置或测试自定义 SMTP 时必须填写 SMTP 密码',
+    SMTP_HEADER_INJECTION_REJECTED: 'SMTP 字段包含不允许的换行符或控制字符，已被拒绝',
+    SMTP_TARGET_BLOCKED: 'SMTP 目标地址被安全策略拦截（禁止内网、回环或受限地址）',
+    SUBSITE_SMTP_HOST_INVALID: 'SMTP 主机、端口或发件人邮箱格式无效',
+    SUBSITE_CAPTCHA_CONFIG_INVALID: '验证码配置无效，请检查必填字段',
+    SUBSITE_OAUTH_CONFIG_INVALID: '第三方登录配置无效，请检查凭据与 URL',
+    SUBSITE_SECURITY_INVALID_SCOPE: '安全操作范围或模式无效',
+    SUBSITE_SECURITY_REASON_REQUIRED: '请填写安全处置原因',
+    SUBSITE_SECURITY_ENCRYPTOR_UNAVAILABLE: '密钥加密服务暂不可用，请稍后重试',
+    SUBSITE_SECURITY_NOT_FOUND: '未找到分站安全配置记录'
   }
 }

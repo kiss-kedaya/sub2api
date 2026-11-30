@@ -1254,6 +1254,7 @@ func newLinuxDoOAuthTestHandler(t *testing.T, invitationEnabled bool, oauthCfg c
 
 func newLinuxDoOAuthHandlerAndClient(t *testing.T, invitationEnabled bool, oauthCfg config.LinuxDoConnectConfig) (*AuthHandler, *dbent.Client) {
 	t.Helper()
+	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(true))
 	handler, client := newOAuthPendingFlowTestHandler(t, invitationEnabled)
 	configureLinuxDoOAuthTestHandler(handler, oauthCfg)
 	return handler, client
@@ -1267,6 +1268,7 @@ func newLinuxDoOAuthHandlerAndClientWithEmailVerification(
 	oauthCfg config.LinuxDoConnectConfig,
 ) (*AuthHandler, *dbent.Client) {
 	t.Helper()
+	t.Cleanup(service.SetAdminOutboundAllowPrivateForTest(true))
 	handler, client := newOAuthPendingFlowTestHandlerWithEmailVerification(t, invitationEnabled, email, code)
 	configureLinuxDoOAuthTestHandler(handler, oauthCfg)
 	return handler, client

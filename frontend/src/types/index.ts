@@ -335,6 +335,7 @@ export interface PublicSettings {
   subsite_id?: number
   subsite_domain?: string
   oauth_broker_origin?: string
+  oauth_custom_providers?: string[]
   subsite_footer_text?: string
   subsite_contact_url?: string
   subsite_self_apply_enabled?: boolean

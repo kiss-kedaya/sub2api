@@ -1494,6 +1494,19 @@ func (s *SubsiteService) ResolveActiveBrandByUserID(ctx context.Context, userID 
 	return entry.siteName, entry.origin, entry.found
 }
 
+// ResolveActiveTenantByUserID returns the active subsite tenant for a user
+// attributed to an active subsite (cached via GetUserSubsiteIDCached + GetActiveTenantByID).
+func (s *SubsiteService) ResolveActiveTenantByUserID(ctx context.Context, userID int64) (*SubsiteTenant, bool) {
+	if s == nil || s.repo == nil || userID <= 0 {
+		return nil, false
+	}
+	subsiteID, err := s.GetUserSubsiteIDCached(ctx, userID)
+	if err != nil || subsiteID == nil || *subsiteID <= 0 {
+		return nil, false
+	}
+	return s.GetActiveTenantByID(ctx, *subsiteID)
+}
+
 // --- On-Demand TLS 4-Gate Verification ---
 
 // CheckTLSAsk enforces the 4 security gates before Caddy On-Demand TLS may issue a cert:

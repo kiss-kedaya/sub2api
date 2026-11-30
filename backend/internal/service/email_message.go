@@ -19,9 +19,33 @@ type smtpMessage struct {
 	data         []byte
 }
 
+func containsSMTPUnsafeChars(v string) bool {
+	return strings.ContainsAny(v, "\r\n\x00")
+}
+
+// ValidateSMTPNoCRLF rejects CR, LF, and NUL bytes across SMTP configuration
+// and header fields to block SMTP command/header injection.
+func ValidateSMTPNoCRLF(host, username, from, fromName, to, subject string) error {
+	for _, v := range []string{host, username, from, fromName, to, subject} {
+		if containsSMTPUnsafeChars(v) {
+			return ErrSubsiteSMTPHeaderInjection
+		}
+	}
+	return nil
+}
+
 func buildSMTPMessage(config *SMTPConfig, to, subject, body string) (smtpMessage, error) {
 	if config == nil {
 		return smtpMessage{}, errors.New("missing SMTP configuration")
+	}
+	if containsSMTPUnsafeChars(config.Host) || containsSMTPUnsafeChars(config.Username) {
+		return smtpMessage{}, ErrSubsiteSMTPHeaderInjection
+	}
+	if containsSMTPUnsafeChars(config.From) {
+		return smtpMessage{}, fmt.Errorf("invalid SMTP from address: contains a line break")
+	}
+	if containsSMTPUnsafeChars(to) {
+		return smtpMessage{}, fmt.Errorf("invalid SMTP recipient address: contains a line break")
 	}
 
 	fromAddress, err := parseSMTPAddress(config.From, "from")

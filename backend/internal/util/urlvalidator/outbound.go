@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -48,6 +49,7 @@ type OutboundPolicy struct {
 const (
 	outboundResolveTimeout = 5 * time.Second
 	outboundDialTimeout    = 5 * time.Second
+	outboundFallbackDelay  = 300 * time.Millisecond
 	outboundMaxRedirects   = 5
 )
 
@@ -57,6 +59,18 @@ const (
 // 进程级全局状态。测试用注入版（WithResolver）从下面 contextResolver
 // 取值，不改这里，因此可继续 t.Parallel()。
 var resolveOutboundHost = systemResolveOutboundHost
+
+// dialOutboundAddr 仅供单元测试在已校验公网 IP 之后拦截实际 socket 拨号
+// （例如模拟 IPv6 丢包黑洞 + IPv4 快速回退）；生产环境恒为 nil。
+var dialOutboundAddr func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// SetDialOutboundAddrForTest 仅供单元测试替换底层 IP 拨号函数，返回还原函数。
+// 注意：这是进程级全局状态，使用它的测试不得 t.Parallel()。
+func SetDialOutboundAddrForTest(fn func(ctx context.Context, network, addr string) (net.Conn, error)) func() {
+	previous := dialOutboundAddr
+	dialOutboundAddr = fn
+	return func() { dialOutboundAddr = previous }
+}
 
 // systemResolveOutboundHost 是生产默认解析器（系统 DNS）。
 func systemResolveOutboundHost(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -275,10 +289,120 @@ func NewSafeDialContext(policy OutboundPolicy) func(ctx context.Context, network
 	return safeOutboundDialContext(dialer)
 }
 
+func outboundControlPublicOnly(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return ErrOutboundTargetNotAllowed
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !IsPublicResolvedIP(ip) {
+		return ErrOutboundTargetNotAllowed
+	}
+	return nil
+}
+
+func partitionAddrFamilies(ips []netip.Addr) (primaries, fallbacks []netip.Addr) {
+	if len(ips) == 0 {
+		return nil, nil
+	}
+	firstIsV6 := ips[0].Is6()
+	for _, ip := range ips {
+		if ip.Is6() == firstIsV6 {
+			primaries = append(primaries, ip)
+		} else {
+			fallbacks = append(fallbacks, ip)
+		}
+	}
+	return primaries, fallbacks
+}
+
+func dialOutboundSerial(
+	ctx context.Context,
+	addrs []netip.Addr,
+	port, network string,
+	perAttemptTimeout time.Duration,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	var lastErr error
+	for i, ip := range addrs {
+		if ctx.Err() != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, ctx.Err()
+		}
+		if !IsPublicResolvedIP(ip) {
+			return nil, ErrOutboundTargetNotAllowed
+		}
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if perAttemptTimeout > 0 {
+			timeout := perAttemptTimeout
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := time.Until(deadline)
+				if remaining <= 0 {
+					if lastErr != nil {
+						return nil, lastErr
+					}
+					return nil, context.DeadlineExceeded
+				}
+				remAddrs := len(addrs) - i
+				if remAddrs > 1 {
+					fair := remaining / time.Duration(remAddrs)
+					if fair < timeout && fair >= 500*time.Millisecond {
+						timeout = fair
+					}
+				}
+			}
+			attemptCtx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		conn, dialErr := dialFn(attemptCtx, network, net.JoinHostPort(ip.String(), port))
+		if cancel != nil {
+			cancel()
+		}
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	if lastErr == nil {
+		return nil, ErrOutboundTargetNotAllowed
+	}
+	return nil, lastErr
+}
+
 // safeOutboundDialContext 在建立 TCP 连接前解析并校验地址，随后直接对
-// 已校验的 IP 拨号，避免「校验一个地址、连接另一个地址」的 TOCTOU。
+// 已校验的 IP 拨号，避免「校验一个地址、连接另一个地址」的 TOCTOU，
+// 并按 RFC 6555/8305 Happy Eyeballs 保留 300ms 地址族快速回退。
 func safeOutboundDialContext(dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	base := net.Dialer{
+		Timeout:       outboundDialTimeout,
+		FallbackDelay: outboundFallbackDelay,
+	}
+	if dialer != nil {
+		base = *dialer
+		if base.Timeout <= 0 {
+			base.Timeout = outboundDialTimeout
+		}
+		if base.FallbackDelay == 0 {
+			base.FallbackDelay = outboundFallbackDelay
+		}
+	}
+	origControl := base.Control
+	base.Control = func(network, address string, c syscall.RawConn) error {
+		if err := outboundControlPublicOnly(network, address, c); err != nil {
+			return err
+		}
+		if origControl != nil {
+			return origControl(network, address, c)
+		}
+		return nil
+	}
+
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, ErrOutboundTargetNotAllowed
@@ -286,33 +410,145 @@ func safeOutboundDialContext(dialer *net.Dialer) func(ctx context.Context, netwo
 		if IsBlockedHost(host) {
 			return nil, ErrOutboundTargetNotAllowed
 		}
+		dialFn := base.DialContext
+		if testDial := dialOutboundAddr; testDial != nil {
+			dialFn = testDial
+		}
 		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
 			if !IsPublicResolvedIP(ip) {
 				return nil, ErrOutboundTargetNotAllowed
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			return dialFn(ctx, network, net.JoinHostPort(ip.String(), port))
 		}
 		ips, err := contextResolver(ctx, host)
 		if err != nil || len(ips) == 0 {
 			return nil, fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
 		}
-		var lastErr error
 		for _, ip := range ips {
 			if !IsPublicResolvedIP(ip) {
 				return nil, ErrOutboundTargetNotAllowed
 			}
 		}
-		for _, ip := range ips {
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if dialErr == nil {
+
+		primaries, fallbacks := partitionAddrFamilies(ips)
+		if len(fallbacks) == 0 {
+			return dialOutboundSerial(ctx, primaries, port, network, base.Timeout, dialFn)
+		}
+		if base.FallbackDelay < 0 {
+			conn, primaryErr := dialOutboundSerial(ctx, primaries, port, network, base.Timeout, dialFn)
+			if primaryErr == nil {
 				return conn, nil
 			}
-			lastErr = dialErr
+			fbConn, fbErr := dialOutboundSerial(ctx, fallbacks, port, network, base.Timeout, dialFn)
+			if fbErr == nil {
+				return fbConn, nil
+			}
+			return nil, primaryErr
 		}
-		if lastErr == nil {
-			lastErr = ErrOutboundTargetNotAllowed
+
+		type racerResult struct {
+			conn    net.Conn
+			err     error
+			primary bool
 		}
-		return nil, lastErr
+		primaryCtx, cancelPrimary := context.WithCancel(ctx)
+		fallbackCtx, cancelFallback := context.WithCancel(ctx)
+		defer cancelPrimary()
+		defer cancelFallback()
+
+		results := make(chan racerResult, 2)
+		startRacer := func(rCtx context.Context, addrs []netip.Addr, isPrimary bool) {
+			go func() {
+				conn, dialErr := dialOutboundSerial(rCtx, addrs, port, network, base.Timeout, dialFn)
+				results <- racerResult{conn: conn, err: dialErr, primary: isPrimary}
+			}()
+		}
+
+		startRacer(primaryCtx, primaries, true)
+		fallbackStarted := false
+		timer := time.NewTimer(base.FallbackDelay)
+		defer timer.Stop()
+
+		var primaryDone, fallbackDone bool
+		var primaryErr, fallbackErr error
+
+		for !primaryDone || !fallbackDone {
+			select {
+			case res := <-results:
+				if res.err == nil && res.conn != nil {
+					if res.primary {
+						cancelFallback()
+					} else {
+						cancelPrimary()
+					}
+					timer.Stop()
+					otherPending := (res.primary && fallbackStarted && !fallbackDone) || (!res.primary && !primaryDone)
+					if otherPending {
+						go func() {
+							loser := <-results
+							if loser.conn != nil {
+								_ = loser.conn.Close()
+							}
+						}()
+					}
+					return res.conn, nil
+				}
+				if res.primary {
+					primaryDone = true
+					primaryErr = res.err
+					if primaryErr == nil {
+						primaryErr = ErrOutboundTargetNotAllowed
+					}
+					if !fallbackStarted {
+						timer.Stop()
+						fallbackStarted = true
+						startRacer(fallbackCtx, fallbacks, false)
+					}
+				} else {
+					fallbackDone = true
+					fallbackErr = res.err
+					if fallbackErr == nil {
+						fallbackErr = ErrOutboundTargetNotAllowed
+					}
+				}
+			case <-timer.C:
+				if !fallbackStarted {
+					fallbackStarted = true
+					startRacer(fallbackCtx, fallbacks, false)
+				}
+			case <-ctx.Done():
+				cancelPrimary()
+				cancelFallback()
+				pending := 0
+				if !primaryDone {
+					pending++
+				}
+				if fallbackStarted && !fallbackDone {
+					pending++
+				}
+				if pending > 0 {
+					go func(n int) {
+						for range n {
+							loser := <-results
+							if loser.conn != nil {
+								_ = loser.conn.Close()
+							}
+						}
+					}(pending)
+				}
+				if primaryErr != nil {
+					return nil, primaryErr
+				}
+				return nil, ctx.Err()
+			}
+		}
+		if primaryErr != nil {
+			return nil, primaryErr
+		}
+		if fallbackErr != nil {
+			return nil, fallbackErr
+		}
+		return nil, ErrOutboundTargetNotAllowed
 	}
 }
 

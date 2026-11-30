@@ -957,7 +957,6 @@ describe('EmailVerifyView', () => {
 
       await flushPromises()
       await wrapper.get('#code').setValue('123456')
-      await wrapper.get('form').trigger('submit.prevent')
       await flushPromises()
 
       expect(apiClientPostMock).toHaveBeenNthCalledWith(
@@ -973,6 +972,138 @@ describe('EmailVerifyView', () => {
       expect(setTokenMock).not.toHaveBeenCalled()
       expect(localStorage.getItem('auth_token')).toBeNull()
       expect(clearPendingAuthSessionMock).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      })
+    }
+  })
+
+  it('hands off pending OAuth account creation via subsite_handoff_url when access_token is omitted', async () => {
+    authStoreState.pendingAuthSession = {
+      token: 'pending-subsite-token',
+      token_field: 'pending_auth_token',
+      provider: 'oidc',
+      redirect: '/keys',
+    }
+    sessionStorage.setItem(
+      'register_data',
+      JSON.stringify({
+        email: 'subsite-handoff@example.com',
+        password: 'secret-789',
+        subsite_domain: 'partner.example.test',
+        pending_redirect: '/keys',
+      })
+    )
+    const handoffUrl =
+      'https://partner.example.test/auth/subsite-callback#ticket=once-direct-123&redirect=%2Fkeys'
+    apiClientPostMock.mockResolvedValueOnce({
+      data: {
+        subsite_domain: 'partner.example.test',
+        subsite_ticket: 'once-direct-123',
+        subsite_callback_url: handoffUrl,
+        subsite_handoff_url: handoffUrl,
+      },
+    })
+
+    const replaceLocationMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...origLocation,
+        replace: replaceLocationMock,
+      },
+    })
+
+    try {
+      const wrapper = mount(EmailVerifyView, {
+        global: {
+          stubs: {
+            AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: true,
+            TurnstileWidget: true,
+            transition: false,
+          },
+        },
+      })
+
+      await flushPromises()
+      await wrapper.get('#code').setValue('123456')
+      await flushPromises()
+
+      expect(apiClientPostMock).toHaveBeenCalledTimes(1)
+      expect(replaceLocationMock).toHaveBeenCalledWith(handoffUrl)
+      expect(persistOAuthTokenContextMock).not.toHaveBeenCalled()
+      expect(setTokenMock).not.toHaveBeenCalled()
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(sessionStorage.getItem('register_data')).toBeNull()
+      expect(clearPendingAuthSessionMock).toHaveBeenCalledTimes(1)
+      expect(showErrorMock).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      })
+    }
+  })
+
+  it('fails closed when pending OAuth account creation returns an invalid subsite handoff target without access_token', async () => {
+    authStoreState.pendingAuthSession = {
+      token: 'pending-subsite-token',
+      token_field: 'pending_auth_token',
+      provider: 'oidc',
+      redirect: '/keys',
+    }
+    sessionStorage.setItem(
+      'register_data',
+      JSON.stringify({
+        email: 'subsite-bad@example.com',
+        password: 'secret-789',
+        subsite_domain: 'partner.example.test',
+        pending_redirect: '/keys',
+      })
+    )
+    apiClientPostMock.mockResolvedValueOnce({
+      data: {
+        subsite_domain: 'partner.example.test',
+        subsite_ticket: 'once-bad-123',
+        subsite_handoff_url: 'https://evil.example.test/auth/subsite-callback#ticket=once-bad-123',
+      },
+    })
+
+    const replaceLocationMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...origLocation,
+        replace: replaceLocationMock,
+      },
+    })
+
+    try {
+      const wrapper = mount(EmailVerifyView, {
+        global: {
+          stubs: {
+            AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: true,
+            TurnstileWidget: true,
+            transition: false,
+          },
+        },
+      })
+
+      await flushPromises()
+      await wrapper.get('#code').setValue('123456')
+      await flushPromises()
+
+      expect(replaceLocationMock).not.toHaveBeenCalled()
+      expect(persistOAuthTokenContextMock).not.toHaveBeenCalled()
+      expect(setTokenMock).not.toHaveBeenCalled()
+      expect(pushMock).not.toHaveBeenCalled()
+      expect(showErrorMock).toHaveBeenLastCalledWith('auth.verifyFailed')
     } finally {
       Object.defineProperty(window, 'location', {
         configurable: true,

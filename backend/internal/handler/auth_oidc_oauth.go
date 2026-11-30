@@ -20,6 +20,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
@@ -141,14 +142,15 @@ func (h *AuthHandler) OIDCOAuthStart(c *gin.Context) {
 	}
 
 	secureCookie := h.isRequestHTTPS(c)
-	oidcSetCookie(c, oidcOAuthStateCookieName, encodeCookieValue(state), oidcOAuthCookieMaxAgeSec, secureCookie)
+	subsiteTenant, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, "oidc", secureCookie)
+	if !ok {
+		return
+	}
+	oidcSetCookie(c, oidcOAuthStateCookieName, encodeCookieValue(buildBoundOAuthStateCookieValue("oidc", state, subsiteTenant, h.oauthBindCookieSecret())), oidcOAuthCookieMaxAgeSec, secureCookie)
 	oidcSetCookie(c, oidcOAuthRedirectCookie, encodeCookieValue(redirectTo), oidcOAuthCookieMaxAgeSec, secureCookie)
 	intent := normalizeOAuthIntent(c.Query("intent"))
 	oidcSetCookie(c, oidcOAuthIntentCookieName, encodeCookieValue(intent), oidcOAuthCookieMaxAgeSec, secureCookie)
 	captureOAuthPromoCode(c, secureCookie)
-	if !h.captureOAuthSubsiteOrigin(c, secureCookie) {
-		return
-	}
 	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
 	clearOAuthPendingSessionCookie(c, secureCookie)
 	if intent == oauthIntentBindCurrentUser {
@@ -236,9 +238,11 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		clearOAuthSubsiteOriginCookie(c, secureCookie)
 	}()
 
-	expectedState, err := readCookieDecoded(c, oidcOAuthStateCookieName)
-	if err != nil || expectedState == "" || state != expectedState {
-		redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
+	expectedStateRaw, err := readCookieDecoded(c, oidcOAuthStateCookieName)
+	if err != nil || !h.verifyAndBindOAuthCallbackState(c, "oidc", expectedStateRaw, state, frontendCallback, "invalid_state", "invalid oauth state") {
+		if err != nil {
+			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
+		}
 		return
 	}
 
@@ -354,7 +358,9 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	identityKey := oidcIdentityKey(issuer, subject)
+	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
+	providerKey := scopedOIDCProviderKey(oauthCtx, issuer)
+	identityKey := oidcIdentityKey(providerKey, subject)
 	compatEmail := strings.TrimSpace(userInfoClaims.Email)
 	if compatEmail == "" && idClaims != nil {
 		compatEmail = strings.TrimSpace(idClaims.Email)
@@ -378,7 +384,7 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 	)
 	identityRef := service.PendingAuthIdentityKey{
 		ProviderType:    "oidc",
-		ProviderKey:     issuer,
+		ProviderKey:     providerKey,
 		ProviderSubject: subject,
 	}
 	upstreamClaims := map[string]any{
@@ -433,7 +439,23 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 		return
 	}
+	if existingIdentityUser == nil {
+		existingIdentityUser, err = h.findAndMigrateLegacySubsiteOIDCUser(c.Request.Context(), oauthCtx, issuer, providerKey, subject)
+		if err != nil {
+			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
+			return
+		}
+	}
 	if existingIdentityUser != nil {
+		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
+			ID:     existingIdentityUser.ID,
+			Email:  existingIdentityUser.Email,
+			Role:   existingIdentityUser.Role,
+			Status: existingIdentityUser.Status,
+		}); err != nil {
+			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
+			return
+		}
 		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
 			Intent:                 oauthIntentLogin,
 			Identity:               identityRef,
@@ -520,6 +542,94 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 	redirectToFrontendCallback(c, frontendCallback)
+}
+
+func (h *AuthHandler) findAndMigrateLegacySubsiteOIDCUser(
+	ctx context.Context,
+	oauthCtx context.Context,
+	issuer string,
+	scopedProviderKey string,
+	subject string,
+) (*dbent.User, error) {
+	subsiteTenant, hasTenant := service.SubsiteTenantFromContext(oauthCtx)
+	if !hasTenant || subsiteTenant == nil || !subsiteTenant.IsActive() || subsiteTenant.ID <= 0 {
+		return nil, nil
+	}
+	legacyProviderKey := strings.TrimSpace(issuer)
+	scopedKey := strings.TrimSpace(scopedProviderKey)
+	if legacyProviderKey == "" || scopedKey == "" || legacyProviderKey == scopedKey || strings.TrimSpace(subject) == "" {
+		return nil, nil
+	}
+	if !h.isSubsiteOAuthInheritPlatform(oauthCtx, subsiteTenant.ID, service.SubsiteOAuthProviderOIDC) {
+		return nil, nil
+	}
+	client := h.entClient()
+	if client == nil {
+		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
+	}
+
+	records, err := client.AuthIdentity.Query().
+		Where(
+			authidentity.ProviderTypeEQ("oidc"),
+			authidentity.ProviderKeyEQ(legacyProviderKey),
+			service.AuthIdentitySubjectLookupPredicate("oidc", subject),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect legacy oidc identity ownership").WithCause(err)
+	}
+
+	var candidateRecord *dbent.AuthIdentity
+	var candidateUser *dbent.User
+	for _, record := range records {
+		if record == nil || record.UserID <= 0 {
+			continue
+		}
+		userEntity, getErr := client.User.Get(ctx, record.UserID)
+		if getErr != nil {
+			if dbent.IsNotFound(getErr) {
+				continue
+			}
+			return nil, infraerrors.InternalServer("AUTH_IDENTITY_USER_LOOKUP_FAILED", "failed to load auth identity user").WithCause(getErr)
+		}
+		if userEntity == nil || userEntity.SubsiteID == nil || *userEntity.SubsiteID != subsiteTenant.ID {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(userEntity.Role), service.RoleAdmin) {
+			continue
+		}
+		if candidateUser != nil && candidateUser.ID != userEntity.ID {
+			return nil, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "auth identity already belongs to another user")
+		}
+		candidateRecord = record
+		candidateUser = userEntity
+	}
+	if candidateRecord == nil || candidateUser == nil {
+		return nil, nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(candidateUser.Status), service.StatusActive) {
+		return nil, service.ErrUserNotActive
+	}
+
+	if _, updErr := client.AuthIdentity.Update().
+		Where(
+			authidentity.IDEQ(candidateRecord.ID),
+			authidentity.UserIDEQ(candidateUser.ID),
+			authidentity.ProviderKeyEQ(legacyProviderKey),
+		).
+		SetProviderKey(scopedKey).
+		Save(ctx); updErr != nil {
+		if migratedUser, retryErr := h.findOAuthIdentityUser(ctx, service.PendingAuthIdentityKey{
+			ProviderType:    "oidc",
+			ProviderKey:     scopedKey,
+			ProviderSubject: subject,
+		}); retryErr == nil && migratedUser != nil && migratedUser.ID == candidateUser.ID &&
+			migratedUser.SubsiteID != nil && *migratedUser.SubsiteID == subsiteTenant.ID {
+			return migratedUser, nil
+		}
+		return nil, infraerrors.InternalServer("AUTH_IDENTITY_MIGRATION_FAILED", "failed to migrate legacy oidc identity").WithCause(updErr)
+	}
+	return candidateUser, nil
 }
 
 func (h *AuthHandler) findOIDCCompatEmailUser(ctx context.Context, email string) (*dbent.User, error) {
@@ -655,6 +765,13 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	clearPendingCookies := func() {
+		clearOAuthPendingSessionCookie(c, secureCookie)
+		clearOAuthPendingBrowserCookie(c, secureCookie)
+	}
+	if h.tryResumeCommittedSubsiteHandoff(c, session, "oidc", clearPendingCookies) {
+		return
+	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -697,7 +814,11 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	regCtx := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
 		regCtx,
 		email,
@@ -711,14 +832,31 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
+		if tokenPair != nil {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	if h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session) {
+		if err := applyPendingOAuthAdoptionForSubsiteHandoff(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID, "oidc"); err != nil {
+			respondPendingOAuthBindingApplyError(c, err)
+			return
+		}
+		if h.finishSubsiteHandoffAndConsume(c, session, user, "oidc", tokenPair, clearPendingCookies) {
+			markAuthAuditSuccess(c, user.ID, user.Email)
+			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+		}
+		return
+	}
 	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
 		respondPendingOAuthBindingApplyError(c, err)
 		return
 	}
 	markAuthAuditSuccess(c, user.ID, user.Email)
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	clearOAuthPendingSessionCookie(c, secureCookie)
-	clearOAuthPendingBrowserCookie(c, secureCookie)
+	clearPendingCookies()
 
 	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, "oidc", tokenPair)
 }
@@ -1355,9 +1493,9 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 	secureCookie := h.isRequestHTTPS(c)
 	clearOAuthPendingSessionCookie(c, secureCookie)
 	clearOAuthPendingBrowserCookie(c, secureCookie)
-	if err := h.ensureBackendModeAllowsUser(ctx, user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(oauthCtx, user); err != nil {
 		if tokenPair != nil {
-			_ = h.authService.RevokeRefreshToken(ctx, tokenPair.RefreshToken)
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 		}
 		redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 		return true

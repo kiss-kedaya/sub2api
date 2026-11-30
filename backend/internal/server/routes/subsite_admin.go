@@ -98,4 +98,15 @@ func RegisterSubsiteAdminRoutes(
 
 	// Immutable Audit Logs
 	group.GET("/audit-logs", h.SubsiteAdmin.ListAuditLogs)
+
+	// Security Isolation (Captcha, OAuth, SMTP)
+	group.GET("/security", h.SubsiteAdmin.GetSecurity)
+	group.PUT("/security/captcha", stepUp, h.SubsiteAdmin.UpdateSecurityCaptcha)
+	group.PUT("/security/oauth", stepUp, h.SubsiteAdmin.UpdateSecurityOAuth)
+	group.PUT("/security/smtp", stepUp, h.SubsiteAdmin.UpdateSecuritySMTP)
+	if panelRateLimiter != nil {
+		group.POST("/security/smtp/test", stepUp, panelRateLimiter.SubsiteSMTPTest(), h.SubsiteAdmin.TestSecuritySMTP)
+	} else {
+		group.POST("/security/smtp/test", stepUp, h.SubsiteAdmin.TestSecuritySMTP)
+	}
 }

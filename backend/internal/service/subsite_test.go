@@ -899,34 +899,41 @@ func TestAuthService_PreparePasswordReset_SubsiteIsolation(t *testing.T) {
 	mainURL := "https://main.example.com"
 
 	// Main-site user MUST receive main-site reset URL (never hijacked to Subsite A)
-	siteName, resetURL, ok := authSvc.preparePasswordReset(subACtx, "main@example.com", mainURL)
+	siteName, resetURL, tenant, ok := authSvc.preparePasswordResetWithSubsite(subACtx, "main@example.com", mainURL)
 	require.True(t, ok)
+	require.Nil(t, tenant)
 	require.Equal(t, "Sub2API", siteName)
 	require.Equal(t, "https://main.example.com/reset-password", resetURL)
 
 	// Admins (even if SubsiteID is set) MUST ALWAYS receive main-site reset URL
 	for _, email := range []string{"admin@example.com", "admin-sub@example.com"} {
-		siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, email, mainURL)
+		siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(subACtx, email, mainURL)
 		require.True(t, ok)
+		require.Nil(t, tenant)
 		require.Equal(t, "Sub2API", siteName)
 		require.Equal(t, "https://main.example.com/reset-password", resetURL)
 	}
 
 	// Subsite A non-admin user receives Subsite A's reset URL
-	siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, "user-a@example.com", mainURL)
+	siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(subACtx, "user-a@example.com", mainURL)
 	require.True(t, ok)
+	require.NotNil(t, tenant)
+	require.Equal(t, subA, tenant.ID)
 	require.Equal(t, "Subsite Alpha", siteName)
 	require.Equal(t, "https://sub-a.example.com/reset-password", resetURL)
 
 	// Subsite B user requested from Subsite A's host receives Subsite B's OWN URL, never Subsite A's
-	siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, "user-b@example.com", mainURL)
+	siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(subACtx, "user-b@example.com", mainURL)
 	require.True(t, ok)
+	require.NotNil(t, tenant)
+	require.Equal(t, subB, tenant.ID)
 	require.Equal(t, "Subsite Beta", siteName)
 	require.Equal(t, "https://sub-b.example.com/reset-password", resetURL)
 
 	// Suspended subsite user falls back to main-site URL
-	siteName, resetURL, ok = authSvc.preparePasswordReset(subACtx, "user-susp@example.com", mainURL)
+	siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(subACtx, "user-susp@example.com", mainURL)
 	require.True(t, ok)
+	require.Nil(t, tenant)
 	require.Equal(t, "Sub2API", siteName)
 	require.Equal(t, "https://main.example.com/reset-password", resetURL)
 }

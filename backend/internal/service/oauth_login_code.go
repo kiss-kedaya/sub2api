@@ -29,6 +29,7 @@ var ErrOAuthLoginCodeNotFound = infraerrors.Unauthorized(
 // OAuthLoginCodeData 是 Redis 中一次性登录码关联的数据。
 type OAuthLoginCodeData struct {
 	UserID     int64     `json:"user_id"`
+	SubsiteID  int64     `json:"subsite_id,omitempty"`
 	Provider   string    `json:"provider,omitempty"`
 	RedirectTo string    `json:"redirect_to,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -74,8 +75,13 @@ func (s *AuthService) CreateOAuthLoginCode(ctx context.Context, userID int64, pr
 		return "", fmt.Errorf("generate oauth login code: %w", err)
 	}
 	rawCode := hex.EncodeToString(codeBytes)
+	subsiteID := int64(0)
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		subsiteID = tenant.ID
+	}
 	data := &OAuthLoginCodeData{
 		UserID:     userID,
+		SubsiteID:  subsiteID,
 		Provider:   strings.TrimSpace(provider),
 		RedirectTo: strings.TrimSpace(redirectTo),
 		CreatedAt:  time.Now().UTC(),
@@ -105,6 +111,13 @@ func (s *AuthService) ConsumeOAuthLoginCode(ctx context.Context, code string) (*
 		return nil, err
 	}
 	if data == nil || data.UserID <= 0 {
+		return nil, ErrOAuthLoginCodeNotFound
+	}
+	currentSubsiteID := int64(0)
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		currentSubsiteID = tenant.ID
+	}
+	if data.SubsiteID != currentSubsiteID {
 		return nil, ErrOAuthLoginCodeNotFound
 	}
 	return data, nil

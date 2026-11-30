@@ -189,6 +189,7 @@ type SettingService struct {
 	settingRepo           SettingRepository
 	defaultSubGroupReader DefaultSubscriptionGroupReader
 	proxyRepo             ProxyRepository // for resolving websearch provider proxy URLs
+	subsiteSecurityReader SubsiteSecurityReader
 	cfg                   *config.Config
 	// billingPreauthRuntimeCache 缓存「预扣费系统运行时开关」的 SettingsService 视图，
 	// 短 TTL，避免计费热路径每请求打 settings 表。
@@ -544,6 +545,15 @@ func (s *SettingService) SetDefaultSubscriptionGroupReader(reader DefaultSubscri
 // SetProxyRepository injects a proxy repo for resolving websearch provider proxy URLs.
 func (s *SettingService) SetProxyRepository(repo ProxyRepository) {
 	s.proxyRepo = repo
+}
+
+// SetSubsiteSecurityReader injects the subsite security reader for per-subsite
+// captcha/OAuth isolation in public settings and verification gates.
+func (s *SettingService) SetSubsiteSecurityReader(reader SubsiteSecurityReader) {
+	if s == nil {
+		return
+	}
+	s.subsiteSecurityReader = reader
 }
 
 func (s *SettingService) LoadForwardedClientIPSettings(ctx context.Context) error {

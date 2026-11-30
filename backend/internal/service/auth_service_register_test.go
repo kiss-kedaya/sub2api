@@ -1004,3 +1004,94 @@ func TestCanBypassRegistrationDisabledForOAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthService_LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated_TracksOwnership(t *testing.T) {
+	t.Run("returns_created_true_only_when_this_call_created_user", func(t *testing.T) {
+		repo := &userRepoStub{nextID: 71}
+		svc := newAuthService(repo, map[string]string{
+			SettingKeyRegistrationEnabled: "true",
+		}, nil, nil)
+		svc.refreshTokenCache = &refreshTokenCacheStub{}
+
+		pair, user, created, err := svc.LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated(
+			context.Background(),
+			"wechat-71@wechat-connect.invalid",
+			"wx_71",
+			"",
+			"",
+			"",
+			"wechat",
+		)
+		require.NoError(t, err)
+		require.NotNil(t, pair)
+		require.NotNil(t, user)
+		require.True(t, created)
+		require.Equal(t, int64(71), user.ID)
+	})
+
+	t.Run("returns_created_false_when_existing_user_matched", func(t *testing.T) {
+		existing := &User{
+			ID:           72,
+			Email:        "wechat-72@wechat-connect.invalid",
+			Username:     "wx_72",
+			Role:         RoleUser,
+			Status:       StatusActive,
+			TokenVersion: 1,
+		}
+		repo := &userRepoStub{user: existing}
+		svc := newAuthService(repo, map[string]string{
+			SettingKeyRegistrationEnabled: "true",
+		}, nil, nil)
+		svc.refreshTokenCache = &refreshTokenCacheStub{}
+
+		pair, user, created, err := svc.LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated(
+			context.Background(),
+			existing.Email,
+			"wx_72",
+			"",
+			"",
+			"",
+			"wechat",
+		)
+		require.NoError(t, err)
+		require.NotNil(t, pair)
+		require.NotNil(t, user)
+		require.False(t, created)
+		require.Equal(t, existing.ID, user.ID)
+	})
+
+	t.Run("returns_created_false_when_concurrent_create_hits_email_exists", func(t *testing.T) {
+		winner := &User{
+			ID:           73,
+			Email:        "wechat-73@wechat-connect.invalid",
+			Username:     "wx_winner",
+			Role:         RoleUser,
+			Status:       StatusActive,
+			TokenVersion: 1,
+		}
+		repo := &userRepoStub{
+			user:             winner,
+			getByEmailMisses: 1,
+			createErr:        ErrEmailExists,
+		}
+		svc := newAuthService(repo, map[string]string{
+			SettingKeyRegistrationEnabled: "true",
+		}, nil, nil)
+		svc.refreshTokenCache = &refreshTokenCacheStub{}
+
+		pair, user, created, err := svc.LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated(
+			context.Background(),
+			winner.Email,
+			"wx_loser",
+			"",
+			"",
+			"",
+			"wechat",
+		)
+		require.NoError(t, err)
+		require.NotNil(t, pair)
+		require.NotNil(t, user)
+		require.False(t, created)
+		require.Equal(t, winner.ID, user.ID)
+	})
+}

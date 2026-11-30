@@ -561,7 +561,7 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 	wLoginOther := httptest.NewRecorder()
 	cLoginOther, _ := gin.CreateTestContext(wLoginOther)
 	cLoginOther.Request = httptest.NewRequest(http.MethodGet, "https://main.example.com/api/v1/auth/oauth/wechat/start?subsite_domain=other.sub.example.com", nil)
-	require.True(t, authH.captureOAuthSubsiteOrigin(cLoginOther, true))
+	require.True(t, authH.captureOAuthSubsiteOriginForProvider(cLoginOther, "wechat", true))
 	otherLoginCookie := findCookie(wLoginOther.Result().Cookies(), oauthSubsiteOriginCookieName)
 	require.NotNil(t, otherLoginCookie)
 

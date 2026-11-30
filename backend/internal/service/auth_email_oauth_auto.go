@@ -153,6 +153,9 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 	if !user.IsActive() {
 		return nil, nil, ErrUserNotActive
 	}
+	if err := EnsureSubsiteAllowsUser(ctx, user); err != nil {
+		return nil, nil, err
+	}
 	// 登录二次验证必须在任何写库操作（绑定 auth_identities、修改用户名、发放首次绑定默认赠额）之前判定：
 	// 已有账号只要绑定了任一登录 2FA 因子（TOTP / Passkey / 两者），立即返回 ErrLoginTOTPRequired，
 	// 由 handler 转入 pending 2FA 登录会话，仅在全部因子通过后才真正落库绑定与签发会话。

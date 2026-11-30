@@ -301,7 +301,13 @@ import {
   loadOAuthAffiliateCode,
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
-import { completeSubsiteHandoffIfNeeded, consumeOAuthFragment, maybePerformSubsiteHandoff } from '@/utils/oauthCallback'
+import {
+  completeSubsiteHandoffIfNeeded,
+  consumeOAuthFragment,
+  hasSubsiteHandoffTarget,
+  maybePerformSubsiteHandoff
+} from '@/utils/oauthCallback'
+import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 
 const route = useRoute()
 const router = useRouter()
@@ -710,11 +716,14 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
   if (completion.subsite_domain?.trim()) {
     pendingSubsiteDomain.value = completion.subsite_domain.trim().toLowerCase()
   }
+  if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
+    clearPendingAuthSession()
+    clearAllAffiliateReferralCodes()
+    return
+  }
   if (getOAuthCompletionKind(completion) === 'bind') {
-    if (maybePerformSubsiteHandoff(completion, { expectedDomain: pendingSubsiteDomain.value || undefined })) {
-      clearPendingAuthSession()
-      clearAllAffiliateReferralCodes()
-      return
+    if (hasSubsiteHandoffTarget(completion) && completion.binding !== true) {
+      throw new Error(t('auth.dingtalk.callbackMissingToken'))
     }
     const bindRedirect = sanitizeRedirectPath(completion.redirect || '/profile')
     clearPendingAuthSession()
@@ -1083,8 +1092,9 @@ onMounted(async () => {
     }
 
     if (error) {
+      const securityLocalized = resolveOAuthFragmentSecurityError(error, errorDesc, t)
       const i18nKey = `auth.dingtalk.error.${error}`
-      errorMessage.value = te(i18nKey) ? t(i18nKey) : (errorDesc || error)
+      errorMessage.value = securityLocalized || (te(i18nKey) ? t(i18nKey) : (errorDesc || error))
       isProcessing.value = false
       return
     }

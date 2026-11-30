@@ -26,6 +26,19 @@ export function registerGlobalErrorTranslator(translator: GlobalErrorTranslator 
   globalErrorTranslator = translator
 }
 
+export function translateGlobalError(
+  key: string,
+  params?: Record<string, unknown>,
+): string | null {
+  if (!globalErrorTranslator) return null
+  try {
+    const translated = globalErrorTranslator(key, params)
+    return typeof translated === 'string' && translated && translated !== key ? translated : null
+  } catch {
+    return null
+  }
+}
+
 interface TicketErrorLike {
   code?: number | string
   reason?: string

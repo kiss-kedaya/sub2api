@@ -8,7 +8,8 @@ export default {
     pricing: 'Pricing',
     users: 'Users',
     tickets: 'Tickets',
-    finance: 'Codes & Ledger'
+    finance: 'Codes & Ledger',
+    security: 'Security'
   },
   status: {
     pending: 'Pending Approval',
@@ -538,7 +539,12 @@ export default {
       subsite_user_password_reset: 'Reset User Password',
       subsite_user_reset_password: 'Reset User Password',
       subsite_user_status_update: 'Update User Status',
-      subsite_user_status: 'Update User Status'
+      subsite_user_status: 'Update User Status',
+      subsite_security_captcha_update: 'Update Security Captcha',
+      subsite_security_oauth_update: 'Update Security OAuth',
+      subsite_security_smtp_update: 'Update Security SMTP',
+      admin_subsite_security_reset: 'Reset Subsite Security Config',
+      admin_subsite_security_disable: 'Disable Subsite Security Config'
     },
     auditTargets: {
       subsite: 'Subsite',
@@ -554,7 +560,142 @@ export default {
       brand: 'Brand',
       config: 'Config',
       api_key: 'API Key',
-      balance_transfer: 'Balance Transfer'
+      balance_transfer: 'Balance Transfer',
+      security_config: 'Security Config'
+    }
+  },
+  security: {
+    loadFailed: 'Failed to load security configuration.',
+    configuredBadge: 'Configured',
+    notConfiguredBadge: 'Not Configured',
+    secretPlaceholder: 'Configured on server — enter a new value only to replace',
+    secretEmptyPlaceholder: 'Enter secret value',
+    adminResetBanner: 'Last platform security action: {reason}',
+    captcha: {
+      title: 'Verification & Captcha',
+      description: 'Subsite captcha is disabled by default. Configure your own Turnstile, Tencent Captcha, or Aliyun Captcha bound to your domain.',
+      adminDisabledBanner: 'Captcha customization has been disabled by the platform administrator.',
+      providerLabel: 'Captcha Provider',
+      providers: {
+        disabled: 'Disabled (Default)',
+        turnstile: 'Cloudflare Turnstile',
+        tencent: 'Tencent Captcha',
+        aliyun: 'Aliyun Captcha'
+      },
+      turnstileSiteKey: 'Turnstile Site Key',
+      turnstileSecretKey: 'Turnstile Secret Key',
+      tencentAppId: 'Tencent App ID',
+      tencentRegion: 'Tencent Region',
+      tencentRegions: {
+        cn: 'China Mainland (cn)',
+        intl: 'International (intl)'
+      },
+      tencentAppSecretKey: 'Tencent App Secret Key',
+      tencentCloudSecretId: 'Tencent Cloud SecretId',
+      tencentCloudSecretKey: 'Tencent Cloud SecretKey',
+      aliyunSceneId: 'Aliyun Scene ID',
+      aliyunPrefix: 'Aliyun Identity Prefix',
+      aliyunRegion: 'Aliyun Region',
+      aliyunRegions: {
+        cn: 'China Mainland (cn)',
+        sgp: 'Singapore / Global (sgp)'
+      },
+      aliyunAccessKeyId: 'Aliyun AccessKey ID',
+      aliyunAccessKeySecret: 'Aliyun AccessKey Secret',
+      originWipeNote: 'Changing provider or site key / app ID / scene ID / prefix / region automatically wipes previously stored secrets unless a new secret is supplied.',
+      save: 'Save Captcha Settings',
+      saveSuccess: 'Captcha settings saved'
+    },
+    oauth: {
+      title: 'Third-Party OAuth Providers',
+      description: 'Choose disabled, inherit main-site broker, or configure custom OAuth credentials bound to your primary domain.',
+      adminDisabledBanner: 'OAuth customization has been disabled by the platform administrator.',
+      modeLabel: 'Provider Mode',
+      modes: {
+        disabled: 'Disabled',
+        inherit_platform: 'Inherit Platform Broker',
+        custom: 'Custom Subsite OAuth'
+      },
+      providers: {
+        github: 'GitHub',
+        google: 'Google',
+        linuxdo: 'Linux.do',
+        oidc: 'OIDC',
+        wechat: 'WeChat',
+        dingtalk: 'DingTalk'
+      },
+      inheritHint: 'Users authenticate via the main-site broker and hand off back to your subsite domain.',
+      disabledHint: 'This provider is hidden on your subsite login and registration pages.',
+      callbackUrlLabel: 'Callback URL (Read-Only)',
+      callbackUrlEmpty: 'Activate a primary domain first to generate callback URL.',
+      copyCallbackSuccess: 'Callback URL copied',
+      clientIdLabel: 'Client ID',
+      clientSecretLabel: 'Client Secret',
+      scopesLabel: 'Scopes (optional)',
+      tokenAuthMethodLabel: 'Token Auth Method',
+      tokenAuthMethods: {
+        default: 'Standard (Client Secret)',
+        client_secret_post: 'client_secret_post',
+        client_secret_basic: 'client_secret_basic',
+        none: 'none (PKCE / Public)'
+      },
+      oidcProviderName: 'Display Name',
+      oidcIssuerUrl: 'Issuer URL',
+      oidcDiscoveryUrl: 'Discovery URL (optional)',
+      oidcAuthorizeUrl: 'Authorize URL (optional)',
+      oidcTokenUrl: 'Token URL (optional)',
+      oidcUserInfoUrl: 'UserInfo URL (optional)',
+      oidcJwksUrl: 'JWKS URL (optional)',
+      oidcUserInfoEmailPath: 'UserInfo Email Path (optional)',
+      oidcUserInfoIdPath: 'UserInfo ID Path (optional)',
+      oidcUserInfoUsernamePath: 'UserInfo Username Path (optional)',
+      oidcAllowedSigningAlgs: 'Allowed Signing Algs (optional)',
+      oidcClockSkew: 'Clock Skew Seconds (0–600)',
+      oidcUsePkce: 'Use PKCE',
+      oidcValidateIdToken: 'Validate ID Token',
+      oidcRequireEmailVerified: 'Require Verified Email',
+      wechatOpenEnabled: 'WeChat Web QR Login (Open Platform)',
+      wechatOpenAppId: 'Open Platform App ID',
+      wechatOpenAppSecret: 'Open Platform App Secret',
+      wechatMpEnabled: 'WeChat In-App Login (Official Account)',
+      wechatMpAppId: 'Official Account App ID',
+      wechatMpAppSecret: 'Official Account App Secret',
+      dingtalkCorpPolicy: 'Enterprise Restriction Policy',
+      dingtalkPolicies: {
+        none: 'Any DingTalk User',
+        internal_only: 'Restrict to Internal Corp ID'
+      },
+      dingtalkInternalCorpId: 'Internal Corp ID',
+      originWipeNote: 'Changing Client ID, App ID, or OIDC endpoint URLs without providing a new secret clears the previously stored secret.',
+      save: 'Save OAuth Settings',
+      saveSuccess: 'OAuth settings saved'
+    },
+    smtp: {
+      title: 'Custom Email SMTP',
+      description: 'Use platform default SMTP or configure your own outbound SMTP server (strictly public-network validated).',
+      adminDisabledBanner: 'Custom SMTP has been disabled by the platform administrator (falling back to platform SMTP).',
+      modeLabel: 'SMTP Mode',
+      modes: {
+        inherit_platform: 'Inherit Platform SMTP',
+        custom: 'Custom SMTP Server',
+        disabled: 'Disabled'
+      },
+      hostLabel: 'SMTP Host',
+      hostPlaceholder: 'e.g. smtp.example.com',
+      portLabel: 'SMTP Port',
+      usernameLabel: 'SMTP Username',
+      fromEmailLabel: 'Sender Email (From)',
+      fromNameLabel: 'Sender Name (optional)',
+      useTlsLabel: 'Use TLS / STARTTLS',
+      passwordLabel: 'SMTP Password',
+      originWipeNote: 'Changing SMTP host, port, username, or TLS setting without entering a new password clears the saved password.',
+      save: 'Save SMTP Settings',
+      saveSuccess: 'SMTP settings saved',
+      testSectionTitle: 'Send Test Email',
+      testEmailLabel: 'Recipient Email (optional)',
+      testEmailPlaceholder: 'Leave blank to test SMTP handshake only, or enter recipient email',
+      testSend: 'Test SMTP',
+      testSuccess: 'SMTP test succeeded'
     }
   },
   errors: {
@@ -628,6 +769,21 @@ export default {
     REJECT_REASON_REQUIRED: 'Rejection reason is required.',
     INVALID_MIN_TOTAL_RECHARGED: 'Invalid cumulative recharge threshold.',
     INVALID_BALANCE_FEE: 'Invalid balance fee amount.',
-    USER_INACTIVE: 'User account is inactive.'
+    USER_INACTIVE: 'User account is inactive.',
+    ADMIN_SUBSITE_LOGIN_FORBIDDEN: 'Platform administrators cannot sign in on subsite domains.',
+    OAUTH_BROKER_REQUIRED: 'This third-party sign-in must be initiated via the main-site broker.',
+    OAUTH_DISABLED: 'This third-party sign-in method is disabled.',
+    OAUTH_CUSTOM_DIRECT_REQUIRED: 'Custom OAuth must be initiated directly on the subsite domain.',
+    SUBSITE_SECURITY_ADMIN_DISABLED: 'This security configuration has been disabled by the platform administrator.',
+    SUBSITE_SMTP_PASSWORD_REQUIRED: 'SMTP password is required when configuring or testing custom SMTP.',
+    SMTP_HEADER_INJECTION_REJECTED: 'SMTP fields contain disallowed line breaks or control characters.',
+    SMTP_TARGET_BLOCKED: 'SMTP server target is blocked by security policy.',
+    SUBSITE_SMTP_HOST_INVALID: 'Invalid SMTP host, port, or sender email address.',
+    SUBSITE_CAPTCHA_CONFIG_INVALID: 'Invalid captcha configuration. Check all required provider fields.',
+    SUBSITE_OAUTH_CONFIG_INVALID: 'Invalid OAuth provider configuration. Check required credentials and URLs.',
+    SUBSITE_SECURITY_INVALID_SCOPE: 'Invalid security scope or action mode.',
+    SUBSITE_SECURITY_REASON_REQUIRED: 'Please provide a reason for this security action.',
+    SUBSITE_SECURITY_ENCRYPTOR_UNAVAILABLE: 'Security encryption service is currently unavailable.',
+    SUBSITE_SECURITY_NOT_FOUND: 'Subsite security configuration not found.'
   }
 }

@@ -185,12 +185,30 @@ func (h *AuthHandler) respondWithTokenPair(c *gin.Context, user *service.User) {
 	h.respondWithTokenPairAndSubsiteHandoff(c, user, nil)
 }
 
-func (h *AuthHandler) respondWithTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) {
+func (h *AuthHandler) prepareTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) (AuthResponse, bool) {
+	if handoff != nil && user != nil && user.IsAdmin() {
+		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+		return AuthResponse{}, false
+	}
 	resp, ok := buildTokenPairAuthResponse(c, h.authService, user)
+	if !ok {
+		return AuthResponse{}, false
+	}
+	if err := h.populateAuthResponseSubsiteHandoff(c.Request.Context(), user, handoff, &resp); err != nil {
+		if h.authService != nil && strings.TrimSpace(resp.RefreshToken) != "" {
+			_ = h.authService.RevokeRefreshToken(c.Request.Context(), resp.RefreshToken)
+		}
+		response.ErrorFrom(c, err)
+		return AuthResponse{}, false
+	}
+	return resp, true
+}
+
+func (h *AuthHandler) respondWithTokenPairAndSubsiteHandoff(c *gin.Context, user *service.User, handoff *service.SubsiteOAuthHandoffSession) {
+	resp, ok := h.prepareTokenPairAndSubsiteHandoff(c, user, handoff)
 	if !ok {
 		return
 	}
-	h.populateAuthResponseSubsiteHandoff(c.Request.Context(), user, handoff, &resp)
 	response.Success(c, resp)
 }
 
@@ -199,10 +217,13 @@ var loginTokenPairRetryBackoff = 150 * time.Millisecond
 
 // generateLoginTokenPair 为登录签发 Token 对；失败时短退避后重试一次。
 // Redis 抖动/超时多是瞬时的，一次重试就能避免用户拿到「access token 过期后必须重新登录」的残缺会话。
-// refresh token 存储没配置（配置问题，重试没用）与请求已取消（客户端已经走了）不重试。
+// refresh token 存储没配置（配置问题，重试没用）、管理员禁止登录分站策略错误与请求已取消（客户端已经走了）不重试。
 func generateLoginTokenPair(ctx context.Context, authService *service.AuthService, user *service.User) (*service.TokenPair, error) {
 	pair, err := authService.GenerateTokenPair(ctx, user, "")
-	if err == nil || errors.Is(err, service.ErrRefreshTokenCacheNotConfigured) || ctx.Err() != nil {
+	if err == nil ||
+		errors.Is(err, service.ErrRefreshTokenCacheNotConfigured) ||
+		errors.Is(err, service.ErrAdminSubsiteLoginForbidden) ||
+		ctx.Err() != nil {
 		return pair, err
 	}
 	timer := time.NewTimer(loginTokenPairRetryBackoff)
@@ -228,6 +249,10 @@ func buildTokenPairAuthResponse(c *gin.Context, authService *service.AuthService
 
 	tokenPair, err := generateLoginTokenPair(c.Request.Context(), authService, user)
 	if err != nil {
+		if errors.Is(err, service.ErrAdminSubsiteLoginForbidden) {
+			response.ErrorFrom(c, err)
+			return AuthResponse{}, false
+		}
 		// 重试之后仍然失败：不能让登录因此整体失败，退回只返回 Access Token（向后兼容）。
 		// 这样的会话在 access token 过期后必须重新登录，所以要计数并留一条限频 ERROR。
 		authService.NoteLoginTokenPairFallback(user.ID, err)
@@ -257,6 +282,17 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 		return
 	}
 	response.Success(c, resp)
+}
+
+func ensureSubsiteAllowsUser(ctx context.Context, user *service.User) error {
+	return service.EnsureSubsiteAllowsUser(ctx, user)
+}
+
+func (h *AuthHandler) ensureLoginPolicyAllowsUser(ctx context.Context, user *service.User) error {
+	if err := h.ensureBackendModeAllowsUser(ctx, user); err != nil {
+		return err
+	}
+	return ensureSubsiteAllowsUser(ctx, user)
 }
 
 func (h *AuthHandler) ensureBackendModeAllowsUser(ctx context.Context, user *service.User) error {
@@ -407,7 +443,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 	_ = token // token 由 authService.Login 返回但此处由 respondWithTokenPair 重新生成
 
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -710,11 +746,15 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		return
 	}
 
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
+	if session.SubsiteHandoff != nil && user.IsAdmin() {
+		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
+		return
+	}
 	// 只读预检 pending OAuth 会话是否仍有效（严禁在此处提前落库绑定或消费会话！
 	// 若账号同时绑定了 TOTP + Passkey，必须等全部因子通过后才执行绑定与消费）。
 	if session.PendingOAuthBind != nil {
@@ -777,8 +817,12 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 	}
 
 	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+	resp, ok := h.prepareTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	if !ok {
+		return
+	}
 	h.recordSuccessfulLogin(c, user.ID)
-	h.respondWithTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	response.Success(c, resp)
 }
 
 func (h *AuthHandler) validatePendingOAuthBindSession(c *gin.Context, bind *service.PendingOAuthBindLoginSession) bool {
@@ -942,8 +986,12 @@ func (h *AuthHandler) Login2FAPasskeyFinish(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
+	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	if session.SubsiteHandoff != nil && user.IsAdmin() {
+		response.ErrorFrom(c, service.ErrAdminSubsiteLoginForbidden)
 		return
 	}
 	if session.PendingOAuthBind != nil {
@@ -979,8 +1027,12 @@ func (h *AuthHandler) Login2FAPasskeyFinish(c *gin.Context) {
 	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
 	issueTwoFactorGrant(c, h.totpService, user.ID, service.TwoFactorGrantScopeLogin, service.FactorPasskey)
 	middleware2.SetAuditAction(c, service.AuditActionLogin2FA)
+	resp, ok := h.prepareTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	if !ok {
+		return
+	}
 	h.recordSuccessfulLogin(c, user.ID)
-	h.respondWithTokenPairAndSubsiteHandoff(c, user, session.SubsiteHandoff)
+	response.Success(c, resp)
 }
 
 func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
@@ -1323,7 +1375,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		if h.settingSvc != nil && !user.IsAdmin() && h.settingSvc.IsBackendModeEnabled(c.Request.Context()) {
 			return infraerrors.Forbidden("BACKEND_MODE_ADMIN_ONLY", "Backend mode is active. Only admin login is allowed.")
 		}
-		return nil
+		return ensureSubsiteAllowsUser(c.Request.Context(), user)
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
