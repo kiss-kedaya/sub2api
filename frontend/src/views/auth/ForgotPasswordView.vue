@@ -3,118 +3,160 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-2xl font-bold text-highlighted">
+        <div
+          class="mx-auto mb-3 inline-flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-inset ring-primary/20"
+          aria-hidden="true"
+        >
+          <Icon name="mail" size="md" />
+        </div>
+        <h2 class="auth-heading">
           {{ t('auth.forgotPasswordTitle') }}
         </h2>
-        <p class="mt-2 text-sm text-muted">
+        <p class="auth-sub mt-1.5">
           {{ t('auth.forgotPasswordHint') }}
         </p>
       </div>
 
-      <!-- Success State -->
-      <div v-if="isSubmitted" class="space-y-6">
-        <div class="rounded-xl border border-green-200 bg-green-50 p-6 dark:border-green-800/50 dark:bg-green-900/20">
-          <div class="flex flex-col items-center gap-4 text-center">
-            <div class="flex h-12 w-12 items-center justify-center rounded-full bg-green-100 dark:bg-green-800/50">
-              <Icon name="checkCircle" size="lg" class="text-green-600 dark:text-green-400" />
+      <Transition name="auth-state" mode="out-in">
+        <!-- Success State -->
+        <div v-if="isSubmitted" key="submitted" class="space-y-5" data-testid="forgot-password-success">
+          <div class="rounded-xl border border-emerald-500/25 bg-emerald-500/8 p-5">
+            <div class="flex flex-col items-center gap-3 text-center">
+              <div
+                class="auth-success-badge flex size-12 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 ring-1 ring-inset ring-emerald-500/25 dark:text-emerald-400"
+              >
+                <Icon name="checkCircle" size="lg" />
+              </div>
+              <div class="space-y-1.5">
+                <h3 class="text-base font-semibold text-highlighted">
+                  {{ t('auth.resetEmailSent') }}
+                </h3>
+                <p
+                  v-if="submittedEmail"
+                  class="inline-block max-w-full truncate rounded-lg bg-default px-2.5 py-1 font-mono text-xs text-highlighted ring-1 ring-inset ring-default"
+                  data-testid="forgot-password-submitted-email"
+                >
+                  {{ submittedEmail }}
+                </p>
+                <p class="text-xs leading-5 text-muted">
+                  {{ t('auth.resetEmailSentHint') }}
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 class="text-lg font-semibold text-green-800 dark:text-green-200">
-                {{ t('auth.resetEmailSent') }}
-              </h3>
-              <p class="mt-2 text-sm text-green-700 dark:text-green-300">
-                {{ t('auth.resetEmailSentHint') }}
-              </p>
-            </div>
+          </div>
+
+          <div class="space-y-2.5">
+            <router-link
+              to="/login"
+              class="btn btn-primary inline-flex w-full items-center justify-center gap-2"
+            >
+              <Icon name="arrowLeft" size="sm" />
+              {{ t('auth.backToLogin') }}
+            </router-link>
+            <button
+              type="button"
+              class="btn btn-secondary w-full"
+              data-testid="forgot-password-retry"
+              @click="resetToForm"
+            >
+              {{ t('auth.requestNewResetLink') }}
+            </button>
           </div>
         </div>
 
-        <div class="text-center">
-          <router-link
-            to="/login"
-            class="inline-flex min-h-11 items-center gap-2 rounded-md px-2 font-medium text-primary transition-colors hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0"
-          >
-            <Icon name="arrowLeft" size="sm" />
-            {{ t('auth.backToLogin') }}
-          </router-link>
-        </div>
-      </div>
-
-      <!-- Form State -->
-      <form v-else @submit.prevent="handleSubmit" class="space-y-5">
-        <!-- Email Input -->
-        <div>
-          <label for="email" class="input-label">
-            {{ t('auth.emailLabel') }}
-          </label>
-          <div class="relative">
-            <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5">
-              <Icon name="mail" size="md" class="text-dimmed" />
+        <!-- Form State -->
+        <form v-else key="form" @submit.prevent="handleSubmit" class="space-y-5">
+          <!-- Email Input -->
+          <div>
+            <label for="email" class="input-label">
+              {{ t('auth.emailLabel') }}
+            </label>
+            <div class="group relative">
+              <div
+                class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-dimmed transition-colors duration-150 group-focus-within:text-primary"
+                :class="{ 'text-error group-focus-within:text-error': errors.email }"
+                aria-hidden="true"
+              >
+                <Icon name="mail" size="md" />
+              </div>
+              <input
+                id="email"
+                ref="emailInput"
+                v-model="formData.email"
+                type="email"
+                required
+                autocomplete="email"
+                :disabled="isLoading"
+                :aria-invalid="Boolean(errors.email) || undefined"
+                class="input pl-11"
+                :class="{ 'input-error': errors.email }"
+                :placeholder="t('auth.emailPlaceholder')"
+                @input="errors.email = ''"
+              />
             </div>
-            <input
-              id="email"
-              ref="emailInput"
-              v-model="formData.email"
-              type="email"
-              required
-              autocomplete="email"
-              :disabled="isLoading"
-              class="input pl-11"
-              :class="{ 'input-error': errors.email }"
-              :placeholder="t('auth.emailPlaceholder')"
+            <Transition name="fade">
+              <p
+                v-if="errors.email"
+                role="alert"
+                class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+                data-testid="forgot-password-email-error"
+              >
+                <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+                <span>{{ errors.email }}</span>
+              </p>
+            </Transition>
+          </div>
+
+          <!-- Turnstile Widget -->
+          <div v-if="captchaEnabled">
+            <TurnstileWidget
+              ref="turnstileRef"
+              :turnstile-enabled="turnstileEnabled"
+              :turnstile-site-key="turnstileSiteKey"
+              :tencent-enabled="tencentCaptchaEnabled"
+              :tencent-app-id="tencentCaptchaAppId"
+              :tencent-region="tencentCaptchaRegion"
+              :aliyun-enabled="aliyunCaptchaEnabled"
+              :aliyun-scene-id="aliyunCaptchaSceneId"
+              :aliyun-prefix="aliyunCaptchaPrefix"
+              :aliyun-region="aliyunCaptchaRegion"
+              @verify="onTurnstileVerify"
+              @expire="onTurnstileExpire"
+              @error="onTurnstileError"
             />
           </div>
-        </div>
 
-        <!-- Turnstile Widget -->
-        <div v-if="captchaEnabled">
-          <TurnstileWidget
-            ref="turnstileRef"
-            :turnstile-enabled="turnstileEnabled"
-            :turnstile-site-key="turnstileSiteKey"
-            :tencent-enabled="tencentCaptchaEnabled"
-            :tencent-app-id="tencentCaptchaAppId"
-            :tencent-region="tencentCaptchaRegion"
-            :aliyun-enabled="aliyunCaptchaEnabled"
-            :aliyun-scene-id="aliyunCaptchaSceneId"
-            :aliyun-prefix="aliyunCaptchaPrefix"
-            :aliyun-region="aliyunCaptchaRegion"
-            @verify="onTurnstileVerify"
-            @expire="onTurnstileExpire"
-            @error="onTurnstileError"
-          />
-        </div>
-
-        <!-- Submit Button -->
-        <button
-          type="submit"
-          :disabled="isLoading || (turnstileEnabled && !turnstileToken)"
-          class="btn btn-primary w-full"
-        >
-          <svg
-            v-if="isLoading"
-            class="-ml-1 mr-2 h-4 w-4 animate-spin text-white motion-reduce:animate-none"
-            fill="none"
-            viewBox="0 0 24 24"
+          <!-- Submit Button -->
+          <button
+            type="submit"
+            :disabled="isLoading || (turnstileEnabled && !turnstileToken)"
+            class="btn btn-primary w-full"
           >
-            <circle
-              class="opacity-25"
-              cx="12"
-              cy="12"
-              r="10"
-              stroke="currentColor"
-              stroke-width="4"
-            ></circle>
-            <path
-              class="opacity-75"
-              fill="currentColor"
-              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-            ></path>
-          </svg>
-          <Icon v-else name="mail" size="md" class="mr-2" />
-          {{ isLoading ? t('auth.sendingResetLink') : t('auth.sendResetLink') }}
-        </button>
-      </form>
+            <svg
+              v-if="isLoading"
+              class="-ml-1 mr-1.5 h-4 w-4 animate-spin text-white motion-reduce:animate-none"
+              fill="none"
+              viewBox="0 0 24 24"
+            >
+              <circle
+                class="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                stroke-width="4"
+              ></circle>
+              <path
+                class="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+              ></path>
+            </svg>
+            <Icon v-else name="mail" size="md" class="mr-1" />
+            {{ isLoading ? t('auth.sendingResetLink') : t('auth.sendResetLink') }}
+          </button>
+        </form>
+      </Transition>
     </div>
 
     <!-- Footer -->
@@ -151,6 +193,7 @@ const appStore = useAppStore()
 
 const isLoading = ref<boolean>(false)
 const isSubmitted = ref<boolean>(false)
+const submittedEmail = ref<string>('')
 const errorMessage = ref<string>('')
 const emailInput = ref<HTMLInputElement | null>(null)
 
@@ -315,6 +358,7 @@ async function handleSubmit(): Promise<void> {
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
     })
 
+    submittedEmail.value = formData.email.trim()
     isSubmitted.value = true
     appStore.showSuccess(t('auth.resetEmailSent'))
   } catch (error: unknown) {
@@ -334,6 +378,16 @@ async function handleSubmit(): Promise<void> {
       resetCaptchaProof()
     }
     isLoading.value = false
+  }
+}
+
+async function resetToForm(): Promise<void> {
+  isSubmitted.value = false
+  errorMessage.value = ''
+  errors.email = ''
+  if (window.matchMedia?.('(pointer: fine)').matches) {
+    await nextTick()
+    emailInput.value?.focus()
   }
 }
 </script>

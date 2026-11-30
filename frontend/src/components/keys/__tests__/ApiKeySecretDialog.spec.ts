@@ -33,6 +33,7 @@ vi.mock('@/utils/apikeySeal', async () => {
 })
 
 const messages: Record<string, string> = {
+  'keys.reveal.secretLabel': 'API Key',
   'keys.secretDialog.title': 'Save your key',
   'keys.secretDialog.description': 'Shown once. Copy it now.',
   'keys.secretDialog.waitHint': 'Copy and save the key first',
@@ -143,7 +144,11 @@ describe('ApiKeySecretDialog minimum display window', () => {
   it('shows the plaintext, one short notice and nothing else to read on open', async () => {
     const wrapper = await mountDialog()
 
-    expect(wrapper.get('[data-test="api-key-secret-value"]').text()).toBe(SECRET)
+    const value = wrapper.get('[data-test="api-key-secret-value"]')
+    expect(value.text()).toBe(SECRET)
+    expect(value.classes()).toContain('break-all')
+    expect(value.classes()).toContain('select-all')
+    expect(value.classes()).not.toContain('wrap-anywhere')
     expect(wrapper.get('[data-test="api-key-secret-notice"]').text()).toBe('Shown once. Copy it now.')
     expect(dialogBody(wrapper).attributes('data-can-close')).toBe('false')
   })

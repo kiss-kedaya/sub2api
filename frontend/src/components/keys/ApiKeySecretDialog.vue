@@ -18,26 +18,36 @@
     </template>
 
     <div class="space-y-3" data-test="api-key-secret-dialog" :data-can-close="canClose ? 'true' : 'false'">
-      <div v-if="apiKey" class="flex min-w-0 items-center gap-2 text-sm">
+      <div
+        v-if="apiKey"
+        class="flex min-w-0 items-center gap-2 rounded-xl bg-muted/50 px-3 py-2 text-sm ring-1 ring-inset ring-default/70"
+      >
         <UIcon name="i-lucide-key-round" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
         <span class="truncate font-medium text-highlighted" data-test="api-key-secret-name">{{ apiKey.name }}</span>
       </div>
 
-      <div class="flex items-start gap-2 rounded-lg bg-muted p-3 ring ring-inset ring-default">
-        <code
-          class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-5 text-highlighted"
-          data-test="api-key-secret-value"
-        >{{ secret }}</code>
-        <UButton
-          color="neutral"
-          variant="soft"
-          size="xs"
-          :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
-          :label="copied ? t('keys.secretDialog.copied') : t('keys.secretDialog.copy')"
-          class="shrink-0"
-          data-test="api-key-secret-copy"
-          @click="copySecret"
-        />
+      <div class="overflow-hidden rounded-xl border border-default bg-elevated/70 shadow-xs">
+        <div class="flex items-center justify-between gap-2 border-b border-default/70 bg-muted/50 px-3.5 py-2">
+          <span class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+            {{ t('keys.reveal.secretLabel') }}
+          </span>
+          <UButton
+            :color="copied ? 'success' : 'neutral'"
+            variant="soft"
+            size="xs"
+            :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+            :label="copied ? t('keys.secretDialog.copied') : t('keys.secretDialog.copy')"
+            class="shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
+            data-test="api-key-secret-copy"
+            @click="copySecret"
+          />
+        </div>
+        <div class="px-3.5 py-3">
+          <code
+            class="block w-full select-all break-all font-mono text-[13px] leading-6 tracking-[0.01em] text-highlighted"
+            data-test="api-key-secret-value"
+          >{{ secret }}</code>
+        </div>
       </div>
 
       <!-- Opt-in: keep a password-encrypted copy on the server so this key can be viewed again after a
@@ -206,6 +216,14 @@ const emit = defineEmits<{ close: []; use: []; 'import-ccs': []; sealed: [] }>()
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 const copied = ref(false)
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearCopiedTimer = () => {
+  if (copiedTimer) {
+    clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
+}
 
 // Until the minimum display window elapses every dismissal path is unavailable: the header X is
 // rendered disabled, Escape and veil clicks are turned off, and the footer button is disabled.
@@ -372,11 +390,15 @@ watch(sealEnabled, async (enabled) => {
   passwordInput.value?.inputRef?.focus()
 })
 
-onUnmounted(clearUnlockTimer)
+onUnmounted(() => {
+  clearUnlockTimer()
+  clearCopiedTimer()
+})
 
 watch(
   () => props.secret,
   () => {
+    clearCopiedTimer()
     copied.value = false
   },
 )
@@ -386,9 +408,11 @@ const copySecret = async () => {
   const ok = await copyToClipboard(props.secret, t('keys.secretDialog.copied'))
   if (ok) {
     copied.value = true
-    setTimeout(() => {
+    clearCopiedTimer()
+    copiedTimer = setTimeout(() => {
       copied.value = false
-    }, 1500)
+      copiedTimer = null
+    }, 2000)
   }
 }
 </script>

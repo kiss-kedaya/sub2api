@@ -1,72 +1,134 @@
 <template>
   <BaseDialog
     :show="show"
-    :title="t('keys.reveal.title')"
-    :description="t('keys.reveal.description')"
+    :title="plaintext ? t('keys.reveal.revealedTitle') : t('keys.reveal.title')"
+    :description="plaintext ? t('keys.reveal.revealedDescription') : t('keys.reveal.description')"
     width="normal"
     @close="close"
   >
-    <form class="space-y-4" data-test="api-key-reveal-dialog" @submit.prevent="submit">
-      <div class="text-sm text-muted">
-        <span class="font-medium text-highlighted">{{ apiKey?.name || '-' }}</span>
-        <span v-if="apiKey?.key_masked" class="ml-2 font-mono text-xs">{{ apiKey.key_masked }}</span>
-      </div>
-
-      <!-- 身份校验与创建时同一套组件：只渲染账号实际可用的因子，
-           并用密文元数据里的 seal_auth_factor 预选创建时使用的方式。 -->
-      <div v-if="!plaintext" class="space-y-2">
-        <div
-          v-if="factorsLoading"
-          class="rounded-lg bg-muted p-3 text-xs text-muted ring ring-inset ring-default"
-          data-test="api-key-reveal-factors-loading"
-        >
-          {{ t('keys.reveal.factorsLoading') }}
-        </div>
-        <template v-else>
-          <KeyFactorVerification
-            ref="verificationRef"
-            :factors="factors"
-            mode="reveal"
-            :preferred-factor="preferredFactor"
-            :loading="loading"
-          />
-          <p
-            v-if="factorUnavailable"
-            class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning"
-            data-test="api-key-reveal-factor-unavailable"
-          >
-            {{ t('keys.reveal.factorUnavailable', { factor: factorLabel(apiKey?.seal_auth_factor || '') }) }}
-          </p>
-        </template>
-      </div>
-
-      <p
-        v-if="error"
-        class="text-xs text-error"
-        role="alert"
-        data-test="api-key-reveal-error"
+    <form
+      id="api-key-reveal-form"
+      class="space-y-4"
+      data-test="api-key-reveal-dialog"
+      @submit.prevent="submit"
+    >
+      <div
+        class="flex min-w-0 items-center justify-between gap-2.5 rounded-xl bg-muted/50 px-3 py-2 ring-1 ring-inset ring-default/70"
+        data-test="api-key-reveal-identity"
       >
-        {{ error }}
-      </p>
-
-      <div v-if="plaintext" class="space-y-2">
-        <div class="flex items-start gap-2 rounded-lg bg-muted p-3 ring ring-inset ring-default">
-          <code class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-5 text-highlighted" data-test="api-key-reveal-value">{{ plaintext }}</code>
-          <UButton
-            color="neutral"
-            variant="soft"
-            size="xs"
-            :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
-            :label="copied ? t('keys.reveal.copied') : t('keys.reveal.copy')"
-            class="shrink-0"
-            data-test="api-key-reveal-copy"
-            @click="copyRevealed"
-          />
+        <div class="flex min-w-0 items-center gap-2 text-sm">
+          <UIcon name="i-lucide-key-round" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
+          <span class="truncate font-medium text-highlighted">{{ apiKey?.name || '-' }}</span>
         </div>
-        <p class="text-xs text-muted" data-test="api-key-reveal-only-this-time">{{ t('keys.reveal.onlyThisTime') }}</p>
+        <UBadge
+          v-if="plaintext"
+          color="success"
+          variant="subtle"
+          size="xs"
+          icon="i-lucide-lock-open"
+          class="shrink-0"
+          data-test="api-key-reveal-unlocked-badge"
+        >
+          {{ t('keys.reveal.unlockedBadge') }}
+        </UBadge>
+        <span
+          v-else-if="apiKey?.key_masked"
+          class="shrink-0 rounded-md bg-default px-2 py-0.5 font-mono text-[11px] text-muted ring-1 ring-inset ring-default/70"
+        >
+          {{ apiKey.key_masked }}
+        </span>
       </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <Transition name="reveal-pane" mode="out-in">
+        <!-- 身份校验与创建时同一套组件：只渲染账号实际可用的因子，
+             并用密文元数据里的 seal_auth_factor 预选创建时使用的方式。 -->
+        <div v-if="!plaintext" key="verify" class="space-y-3">
+          <div
+            v-if="factorsLoading"
+            class="rounded-xl bg-muted/60 p-3 text-xs text-muted ring-1 ring-inset ring-default"
+            data-test="api-key-reveal-factors-loading"
+          >
+            {{ t('keys.reveal.factorsLoading') }}
+          </div>
+          <template v-else>
+            <KeyFactorVerification
+              ref="verificationRef"
+              :factors="factors"
+              mode="reveal"
+              :preferred-factor="preferredFactor"
+              :loading="loading"
+            />
+            <p
+              v-if="factorUnavailable"
+              class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs leading-5 text-warning"
+              data-test="api-key-reveal-factor-unavailable"
+            >
+              {{ t('keys.reveal.factorUnavailable', { factor: factorLabel(apiKey?.seal_auth_factor || '') }) }}
+            </p>
+          </template>
+
+          <p
+            v-if="error"
+            class="flex items-start gap-1.5 text-xs leading-5 text-error"
+            role="alert"
+            data-test="api-key-reveal-error"
+          >
+            <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ error }}</span>
+          </p>
+        </div>
+
+        <div v-else key="revealed" class="space-y-3">
+          <div
+            class="overflow-hidden rounded-xl border border-default bg-elevated/70 shadow-xs"
+            data-test="api-key-reveal-card"
+          >
+            <div class="flex items-center justify-between gap-2 border-b border-default/70 bg-muted/50 px-3.5 py-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  {{ t('keys.reveal.secretLabel') }}
+                </span>
+                <span
+                  v-if="copied"
+                  class="inline-flex items-center gap-1 truncate text-[11px] font-medium text-success"
+                >
+                  <UIcon name="i-lucide-check" class="size-3 shrink-0" aria-hidden="true" />
+                  {{ t('keys.reveal.autoCopiedHint') }}
+                </span>
+              </div>
+              <UButton
+                type="button"
+                :color="copied ? 'success' : 'neutral'"
+                variant="soft"
+                size="xs"
+                :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+                :label="copied ? t('keys.reveal.copied') : t('keys.reveal.copy')"
+                class="shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
+                data-test="api-key-reveal-copy"
+                @click="copyRevealed"
+              />
+            </div>
+            <div class="px-3.5 py-3">
+              <code
+                class="block w-full select-all break-all font-mono text-[13px] leading-6 tracking-[0.01em] text-highlighted"
+                data-test="api-key-reveal-value"
+              >{{ plaintext }}</code>
+            </div>
+          </div>
+
+          <p
+            class="flex items-start gap-2 rounded-xl bg-muted/50 px-3 py-2 text-xs leading-5 text-muted ring-1 ring-inset ring-default/70"
+            data-test="api-key-reveal-only-this-time"
+          >
+            <UIcon name="i-lucide-shield-check" class="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span>{{ t('keys.reveal.onlyThisTime') }}</span>
+          </p>
+        </div>
+      </Transition>
+    </form>
+
+    <template #footer>
+      <div class="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div v-if="plaintext" class="flex flex-wrap items-center gap-1" data-test="api-key-reveal-actions">
           <UButton
             v-if="!hideCcsImport"
@@ -76,6 +138,7 @@
             size="sm"
             icon="i-lucide-upload"
             :label="t('keys.secretDialog.importCcs')"
+            class="transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
             data-test="api-key-reveal-import-ccs"
             @click="emit('import-ccs', plaintext)"
           />
@@ -86,12 +149,14 @@
             size="sm"
             icon="i-lucide-square-terminal"
             :label="t('keys.secretDialog.use')"
+            class="transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
             data-test="api-key-reveal-use"
             @click="emit('use', plaintext)"
           />
         </div>
         <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
           <UButton
+            v-if="!plaintext"
             type="button"
             color="neutral"
             variant="soft"
@@ -103,6 +168,7 @@
             v-if="notFound"
             type="button"
             color="primary"
+            :ui="quietPrimaryUi"
             icon="i-lucide-refresh-cw"
             :label="t('keys.reveal.rotate')"
             data-test="api-key-reveal-rotate"
@@ -111,7 +177,9 @@
           <UButton
             v-else-if="!plaintext"
             type="submit"
+            form="api-key-reveal-form"
             color="primary"
+            :ui="quietPrimaryUi"
             :loading="loading"
             :disabled="loading || factorsLoading || !hasAvailableFactor"
             :label="t('keys.reveal.submit')"
@@ -121,22 +189,25 @@
             v-else
             type="button"
             color="primary"
+            :ui="quietPrimaryUi"
+            icon="i-lucide-check"
             :label="t('keys.reveal.done')"
             data-test="api-key-reveal-done"
             @click="close"
           />
         </div>
       </div>
-    </form>
+    </template>
   </BaseDialog>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, ApiKeyVerificationFactors, ApiKeyVerificationMethod } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import KeyFactorVerification from './KeyFactorVerification.vue'
+import { quietPrimaryUi } from './quietUi'
 import { useClipboard } from '@/composables/useClipboard'
 import { keysAPI } from '@/api'
 import {
@@ -146,6 +217,8 @@ import {
   openApiKeySeal,
 } from '@/utils/apikeySeal'
 import { extractApiErrorMessage } from '@/utils/apiError'
+
+const COPIED_RESET_MS = 2000
 
 const props = withDefaults(
   defineProps<{
@@ -175,6 +248,23 @@ const loading = ref(false)
 const error = ref('')
 const notFound = ref(false)
 const copied = ref(false)
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearCopiedTimer = () => {
+  if (copiedTimer) {
+    clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
+}
+
+const markCopiedBriefly = () => {
+  copied.value = true
+  clearCopiedTimer()
+  copiedTimer = setTimeout(() => {
+    copied.value = false
+    copiedTimer = null
+  }, COPIED_RESET_MS)
+}
 
 const METHOD_LABEL_KEYS: Record<ApiKeyVerificationMethod, string> = {
   password: 'keys.factor.methodPassword',
@@ -203,6 +293,7 @@ const factorUnavailable = computed(() => {
 })
 
 const reset = () => {
+  clearCopiedTimer()
   factors.value = null
   factorsLoading.value = false
   plaintext.value = ''
@@ -235,6 +326,8 @@ watch(
   },
   { immediate: true },
 )
+
+onUnmounted(clearCopiedTimer)
 
 const close = () => {
   reset()
@@ -269,8 +362,10 @@ const submit = async () => {
     const revealed = await openApiKeySeal(seal, decryptPassword)
     plaintext.value = revealed
     emit('revealed', revealed)
-    await copyToClipboard(revealed, t('keys.reveal.copied'))
-    copied.value = true
+    const ok = await copyToClipboard(revealed, t('keys.reveal.copied'))
+    if (ok) {
+      markCopiedBriefly()
+    }
   } catch (err) {
     const reason = reasonOf(err)
     if (err instanceof ApiKeySealDecryptError) {
@@ -314,10 +409,43 @@ const copyRevealed = async () => {
   if (!plaintext.value) return
   const ok = await copyToClipboard(plaintext.value, t('keys.reveal.copied'))
   if (ok) {
-    copied.value = true
-    setTimeout(() => {
-      copied.value = false
-    }, 1500)
+    markCopiedBriefly()
   }
 }
 </script>
+
+<style scoped>
+.reveal-pane-enter-active {
+  transition:
+    opacity 200ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform 200ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.reveal-pane-leave-active {
+  transition:
+    opacity 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.reveal-pane-enter-from {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+}
+
+.reveal-pane-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-pane-enter-active,
+  .reveal-pane-leave-active {
+    transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+
+  .reveal-pane-enter-from,
+  .reveal-pane-leave-to {
+    transform: none;
+  }
+}
+</style>

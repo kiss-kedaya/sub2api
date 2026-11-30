@@ -370,22 +370,29 @@
       </template>
 
       <div class="space-y-4" data-test="personal-api-key-reveal-dialog">
-        <div class="flex items-start gap-2 rounded-lg bg-elevated/70 p-3 ring ring-inset ring-default">
-          <code
-            class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-5 text-highlighted"
-            data-test="personal-api-key-reveal-value"
-          >{{ revealedSecret }}</code>
-          <UButton
-            type="button"
-            color="primary"
-            variant="soft"
-            size="xs"
-            :icon="copiedSecret ? 'i-lucide-check' : 'i-lucide-copy'"
-            :label="copiedSecret ? t('profile.personalApiKey.copiedKey') : t('profile.personalApiKey.copyKey')"
-            class="shrink-0"
-            data-test="personal-api-key-reveal-copy"
-            @click="copyRevealedSecret"
-          />
+        <div class="overflow-hidden rounded-xl border border-default bg-elevated/70 shadow-xs">
+          <div class="flex items-center justify-between gap-2 border-b border-default/70 bg-muted/50 px-3.5 py-2">
+            <span class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+              Personal API Key
+            </span>
+            <UButton
+              type="button"
+              :color="copiedSecret ? 'success' : 'primary'"
+              variant="soft"
+              size="xs"
+              :icon="copiedSecret ? 'i-lucide-check' : 'i-lucide-copy'"
+              :label="copiedSecret ? t('profile.personalApiKey.copiedKey') : t('profile.personalApiKey.copyKey')"
+              class="shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
+              data-test="personal-api-key-reveal-copy"
+              @click="copyRevealedSecret"
+            />
+          </div>
+          <div class="px-3.5 py-3">
+            <code
+              class="block w-full select-all break-all font-mono text-[13px] leading-6 tracking-[0.01em] text-highlighted"
+              data-test="personal-api-key-reveal-value"
+            >{{ revealedSecret }}</code>
+          </div>
         </div>
 
         <!-- Ready-to-paste server command -->

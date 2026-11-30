@@ -321,6 +321,11 @@ export default {
     reveal: {
       title: '输入登录密码查看密钥',
       description: '解密在浏览器本地完成。用登录密码做身份校验时，密码会发给服务端校验一次，不会被保存；用动态验证码或 Passkey 校验时，密码只用于本地解密、不会发送。',
+      revealedTitle: '查看完整密钥',
+      revealedDescription: '密钥已在当前浏览器本地解密，仅暂存于本页内存中。',
+      unlockedBadge: '已解锁',
+      autoCopiedHint: '已自动复制到剪贴板',
+      secretLabel: 'API Key',
       passwordLabel: '登录密码',
       passwordHint: '仅本次有效：解密后的密钥只留在内存里，关闭后需要重新输入。',
       submit: '本地解密',

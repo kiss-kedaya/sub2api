@@ -3,189 +3,254 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-2xl font-bold text-highlighted">
+        <div
+          class="mx-auto mb-3 inline-flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-inset ring-primary/20"
+          aria-hidden="true"
+        >
+          <Icon name="lock" size="md" />
+        </div>
+        <h2 class="auth-heading">
           {{ t('auth.resetPasswordTitle') }}
         </h2>
-        <p class="mt-2 text-sm text-muted">
+        <p class="auth-sub mt-1.5">
           {{ t('auth.resetPasswordHint') }}
         </p>
       </div>
 
-      <!-- Invalid Link State -->
-      <div v-if="isInvalidLink" class="space-y-6">
-        <div class="rounded-xl border border-amber-200 bg-amber-50 p-6 dark:border-amber-800/50 dark:bg-amber-900/20">
-          <div class="flex flex-col items-center gap-4 text-center">
-            <div class="flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-800/50">
-              <Icon name="exclamationCircle" size="lg" class="text-amber-600 dark:text-amber-400" />
-            </div>
-            <div>
-              <h3 class="text-lg font-semibold text-amber-800 dark:text-amber-200">
-                {{ t('auth.invalidResetLink') }}
-              </h3>
-              <p class="mt-2 text-sm text-amber-700 dark:text-amber-300">
-                {{ t('auth.invalidResetLinkHint') }}
-              </p>
+      <Transition name="auth-state" mode="out-in">
+        <!-- Invalid Link State -->
+        <div v-if="isInvalidLink" key="invalid" class="space-y-5" data-testid="reset-password-invalid">
+          <div class="rounded-xl border border-amber-500/25 bg-amber-500/8 p-5">
+            <div class="flex flex-col items-center gap-3 text-center">
+              <div
+                class="auth-success-badge flex size-12 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 ring-1 ring-inset ring-amber-500/25 dark:text-amber-400"
+              >
+                <Icon name="exclamationCircle" size="lg" />
+              </div>
+              <div class="space-y-1.5">
+                <h3 class="text-base font-semibold text-highlighted">
+                  {{ t('auth.invalidResetLink') }}
+                </h3>
+                <p class="text-xs leading-5 text-muted">
+                  {{ t('auth.invalidResetLinkHint') }}
+                </p>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="text-center">
           <router-link
             to="/forgot-password"
-            class="inline-flex min-h-11 items-center gap-2 rounded-md px-2 font-medium text-primary transition-colors hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0"
+            class="btn btn-primary inline-flex w-full items-center justify-center gap-2"
           >
             {{ t('auth.requestNewResetLink') }}
           </router-link>
         </div>
-      </div>
 
-      <!-- Success State -->
-      <div v-else-if="isSuccess" class="space-y-6">
-        <div class="rounded-xl border border-green-200 bg-green-50 p-6 dark:border-green-800/50 dark:bg-green-900/20">
-          <div class="flex flex-col items-center gap-4 text-center">
-            <div class="flex h-12 w-12 items-center justify-center rounded-full bg-green-100 dark:bg-green-800/50">
-              <Icon name="checkCircle" size="lg" class="text-green-600 dark:text-green-400" />
-            </div>
-            <div>
-              <h3 class="text-lg font-semibold text-green-800 dark:text-green-200">
-                {{ t('auth.passwordResetSuccess') }}
-              </h3>
-              <p class="mt-2 text-sm text-green-700 dark:text-green-300">
-                {{ t('auth.passwordResetSuccessHint') }}
-              </p>
+        <!-- Success State -->
+        <div v-else-if="isSuccess" key="success" class="space-y-5" data-testid="reset-password-success">
+          <div class="rounded-xl border border-emerald-500/25 bg-emerald-500/8 p-5">
+            <div class="flex flex-col items-center gap-3 text-center">
+              <div
+                class="auth-success-badge flex size-12 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 ring-1 ring-inset ring-emerald-500/25 dark:text-emerald-400"
+              >
+                <Icon name="checkCircle" size="lg" />
+              </div>
+              <div class="space-y-1.5">
+                <h3 class="text-base font-semibold text-highlighted">
+                  {{ t('auth.passwordResetSuccess') }}
+                </h3>
+                <p class="text-xs leading-5 text-muted">
+                  {{ t('auth.passwordResetSuccessHint') }}
+                </p>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="text-center">
           <router-link
             to="/login"
-            class="btn btn-primary inline-flex items-center gap-2"
+            class="btn btn-primary inline-flex w-full items-center justify-center gap-2"
           >
             <Icon name="login" size="md" />
             {{ t('auth.signIn') }}
           </router-link>
         </div>
-      </div>
 
-      <!-- Form State -->
-      <form v-else @submit.prevent="handleSubmit" class="space-y-5">
-        <!-- Email (readonly) -->
-        <div>
-          <label for="email" class="input-label">
-            {{ t('auth.emailLabel') }}
-          </label>
-          <div class="relative">
-            <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5">
-              <Icon name="mail" size="md" class="text-dimmed" />
+        <!-- Form State -->
+        <form v-else key="form" @submit.prevent="handleSubmit" class="space-y-5">
+          <!-- Email (readonly) -->
+          <div>
+            <label for="email" class="input-label">
+              {{ t('auth.emailLabel') }}
+            </label>
+            <div class="relative">
+              <div
+                class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-dimmed"
+                aria-hidden="true"
+              >
+                <Icon name="mail" size="md" />
+              </div>
+              <input
+                id="email"
+                :value="email"
+                type="email"
+                readonly
+                disabled
+                class="input bg-muted! pl-11 opacity-75"
+              />
             </div>
-            <input
-              id="email"
-              :value="email"
-              type="email"
-              readonly
-              disabled
-              class="input bg-muted! pl-11 opacity-75"
-            />
           </div>
-        </div>
 
-        <!-- New Password Input -->
-        <div>
-          <label for="password" class="input-label">
-            {{ t('auth.newPassword') }}
-          </label>
-          <div class="relative">
-            <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5">
-              <Icon name="lock" size="md" class="text-dimmed" />
+          <!-- New Password Input -->
+          <div>
+            <label for="password" class="input-label">
+              {{ t('auth.newPassword') }}
+            </label>
+            <div class="group relative">
+              <div
+                class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-dimmed transition-colors duration-150 group-focus-within:text-primary"
+                :class="{ 'text-error group-focus-within:text-error': errors.password }"
+                aria-hidden="true"
+              >
+                <Icon name="lock" size="md" />
+              </div>
+              <input
+                id="password"
+                v-model="formData.password"
+                :type="showPassword ? 'text' : 'password'"
+                required
+                autocomplete="new-password"
+                :disabled="isLoading"
+                :aria-invalid="Boolean(errors.password) || undefined"
+                class="input pl-11 pr-11"
+                :class="{ 'input-error': errors.password }"
+                :placeholder="t('auth.newPasswordPlaceholder')"
+                @input="errors.password = ''"
+              />
+              <button
+                type="button"
+                :aria-pressed="showPassword"
+                :aria-label="t('auth.newPassword')"
+                @click="showPassword = !showPassword"
+                class="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-md text-dimmed transition-[color,transform] duration-150 hover:text-default active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none motion-reduce:active:scale-100"
+              >
+                <Icon v-if="showPassword" name="eyeOff" size="md" />
+                <Icon v-else name="eye" size="md" />
+              </button>
             </div>
-            <input
-              id="password"
-              v-model="formData.password"
-              :type="showPassword ? 'text' : 'password'"
-              required
-              autocomplete="new-password"
-              :disabled="isLoading"
-              class="input pl-11 pr-11"
-              :class="{ 'input-error': errors.password }"
-              :placeholder="t('auth.newPasswordPlaceholder')"
-            />
-            <button
-              type="button"
-              :aria-pressed="showPassword"
-              :aria-label="t('auth.newPassword')"
-              @click="showPassword = !showPassword"
-              class="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-md text-dimmed transition-colors hover:text-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            >
-              <Icon v-if="showPassword" name="eyeOff" size="md" />
-              <Icon v-else name="eye" size="md" />
-            </button>
+            <Transition name="fade" mode="out-in">
+              <p
+                v-if="errors.password"
+                key="error"
+                role="alert"
+                class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+                data-testid="reset-password-error"
+              >
+                <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+                <span>{{ errors.password }}</span>
+              </p>
+              <p
+                v-else
+                key="hint"
+                class="mt-1.5 flex items-center gap-1.5 text-xs transition-colors duration-150"
+                :class="passwordLengthValid ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted'"
+              >
+                <Icon
+                  :name="passwordLengthValid ? 'checkCircle' : 'infoCircle'"
+                  size="xs"
+                  class="shrink-0"
+                />
+                <span>{{ t('auth.passwordHint') }}</span>
+              </p>
+            </Transition>
           </div>
-        </div>
 
-        <!-- Confirm Password Input -->
-        <div>
-          <label for="confirmPassword" class="input-label">
-            {{ t('auth.confirmPassword') }}
-          </label>
-          <div class="relative">
-            <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5">
-              <Icon name="lock" size="md" class="text-dimmed" />
+          <!-- Confirm Password Input -->
+          <div>
+            <label for="confirmPassword" class="input-label">
+              {{ t('auth.confirmPassword') }}
+            </label>
+            <div class="group relative">
+              <div
+                class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 transition-colors duration-150"
+                :class="
+                  errors.confirmPassword || confirmMismatch
+                    ? 'text-error'
+                    : passwordsMatch
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-dimmed group-focus-within:text-primary'
+                "
+                aria-hidden="true"
+              >
+                <Icon :name="passwordsMatch ? 'checkCircle' : 'lock'" size="md" />
+              </div>
+              <input
+                id="confirmPassword"
+                v-model="formData.confirmPassword"
+                :type="showConfirmPassword ? 'text' : 'password'"
+                required
+                autocomplete="new-password"
+                :disabled="isLoading"
+                :aria-invalid="Boolean(errors.confirmPassword || confirmMismatch) || undefined"
+                class="input pl-11 pr-11"
+                :class="{ 'input-error': errors.confirmPassword || confirmMismatch }"
+                :placeholder="t('auth.confirmPasswordPlaceholder')"
+                @input="errors.confirmPassword = ''"
+              />
+              <button
+                type="button"
+                :aria-pressed="showConfirmPassword"
+                :aria-label="t('auth.confirmPassword')"
+                @click="showConfirmPassword = !showConfirmPassword"
+                class="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-md text-dimmed transition-[color,transform] duration-150 hover:text-default active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none motion-reduce:active:scale-100"
+              >
+                <Icon v-if="showConfirmPassword" name="eyeOff" size="md" />
+                <Icon v-else name="eye" size="md" />
+              </button>
             </div>
-            <input
-              id="confirmPassword"
-              v-model="formData.confirmPassword"
-              :type="showConfirmPassword ? 'text' : 'password'"
-              required
-              autocomplete="new-password"
-              :disabled="isLoading"
-              class="input pl-11 pr-11"
-              :class="{ 'input-error': errors.confirmPassword }"
-              :placeholder="t('auth.confirmPasswordPlaceholder')"
-            />
-            <button
-              type="button"
-              :aria-pressed="showConfirmPassword"
-              :aria-label="t('auth.confirmPassword')"
-              @click="showConfirmPassword = !showConfirmPassword"
-              class="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-md text-dimmed transition-colors hover:text-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            >
-              <Icon v-if="showConfirmPassword" name="eyeOff" size="md" />
-              <Icon v-else name="eye" size="md" />
-            </button>
+            <Transition name="fade">
+              <p
+                v-if="errors.confirmPassword || confirmMismatch"
+                role="alert"
+                class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+                data-testid="reset-confirm-password-error"
+              >
+                <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+                <span>{{ errors.confirmPassword || t('auth.passwordsDoNotMatch') }}</span>
+              </p>
+            </Transition>
           </div>
-        </div>
 
-        <!-- Submit Button -->
-        <button
-          type="submit"
-          :disabled="isLoading"
-          class="btn btn-primary w-full"
-        >
-          <svg
-            v-if="isLoading"
-            class="-ml-1 mr-2 h-4 w-4 animate-spin text-white motion-reduce:animate-none"
-            fill="none"
-            viewBox="0 0 24 24"
+          <!-- Submit Button -->
+          <button
+            type="submit"
+            :disabled="isLoading"
+            class="btn btn-primary w-full"
           >
-            <circle
-              class="opacity-25"
-              cx="12"
-              cy="12"
-              r="10"
-              stroke="currentColor"
-              stroke-width="4"
-            ></circle>
-            <path
-              class="opacity-75"
-              fill="currentColor"
-              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-            ></path>
-          </svg>
-          <Icon v-else name="checkCircle" size="md" class="mr-2" />
-          {{ isLoading ? t('auth.resettingPassword') : t('auth.resetPassword') }}
-        </button>
-      </form>
+            <svg
+              v-if="isLoading"
+              class="-ml-1 mr-1.5 h-4 w-4 animate-spin text-white motion-reduce:animate-none"
+              fill="none"
+              viewBox="0 0 24 24"
+            >
+              <circle
+                class="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                stroke-width="4"
+              ></circle>
+              <path
+                class="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+              ></path>
+            </svg>
+            <Icon v-else name="checkCircle" size="md" class="mr-1" />
+            {{ isLoading ? t('auth.resettingPassword') : t('auth.resetPassword') }}
+          </button>
+        </form>
+      </Transition>
     </div>
 
     <!-- Footer -->
@@ -227,9 +292,9 @@ const errorMessage = ref<string>('')
 const showPassword = ref<boolean>(false)
 const showConfirmPassword = ref<boolean>(false)
 
-// URL parameters
-const email = ref<string>('')
-const token = ref<string>('')
+// URL parameters (initialized synchronously to avoid an initial invalid-link flash before mount)
+const email = ref<string>((route.query.email as string) || '')
+const token = ref<string>((route.query.token as string) || '')
 
 const formData = reactive({
   password: '',
@@ -253,14 +318,22 @@ watch(validationToastMessage, (value, previousValue) => {
 
 // Check if the reset link is valid (has email and token)
 const isInvalidLink = computed(() => !email.value || !token.value)
+const passwordLengthValid = computed(() => formData.password.length >= 6)
+const passwordsMatch = computed(
+  () =>
+    passwordLengthValid.value &&
+    formData.confirmPassword.length > 0 &&
+    formData.password === formData.confirmPassword
+)
+const confirmMismatch = computed(
+  () =>
+    formData.confirmPassword.length > 0 &&
+    formData.password !== formData.confirmPassword
+)
 
 // ==================== Lifecycle ====================
 
 onMounted(() => {
-  // Get email and token from URL query parameters
-  email.value = (route.query.email as string) || ''
-  token.value = (route.query.token as string) || ''
-
   if (!email.value || !token.value) {
     appStore.showError(t('auth.invalidResetLink'))
   }
