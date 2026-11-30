@@ -322,6 +322,11 @@ export default {
     reveal: {
       title: 'Enter your login password to view the key',
       description: 'Decryption happens in this browser. If you verify with your login password, it is sent to the server once for verification and is not stored; with a one-time code or a passkey, the password is used only for local decryption and is never sent.',
+      revealedTitle: 'API Key Unlocked',
+      revealedDescription: 'Decrypted locally in this browser and kept only in page memory.',
+      unlockedBadge: 'Unlocked',
+      autoCopiedHint: 'Copied to clipboard',
+      secretLabel: 'API Key',
       passwordLabel: 'Login password',
       passwordHint: 'Valid for this view only: the decrypted key stays in memory and must be entered again next time.',
       submit: 'Decrypt locally',

@@ -41,6 +41,11 @@ vi.mock('@/composables/useClipboard', () => ({
 const messages: Record<string, string> = {
   'keys.reveal.title': 'Verify your identity to view the key',
   'keys.reveal.description': 'Verification and decryption happen in this browser.',
+  'keys.reveal.revealedTitle': 'API Key Unlocked',
+  'keys.reveal.revealedDescription': 'Decrypted locally in this browser and kept only in page memory.',
+  'keys.reveal.unlockedBadge': 'Unlocked',
+  'keys.reveal.autoCopiedHint': 'Copied to clipboard',
+  'keys.reveal.secretLabel': 'API Key',
   'keys.secretDialog.importCcs': 'Import to CCS',
   'keys.secretDialog.use': 'Use key',
   'keys.reveal.submit': 'Verify and view',
@@ -443,6 +448,33 @@ describe('RevealApiKeyDialog three-way identity verification', () => {
     await wrapper.setProps({ hideCcsImport: true })
     expect(wrapper.find('[data-test="api-key-reveal-import-ccs"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="api-key-reveal-use"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('switches to unlocked header/badge, prevents sk- hyphen break via break-all, and hides redundant cancel once revealed', async () => {
+    const wrapper = await mountDialog()
+
+    // Before unlock: verification title, masked prefix, cancel button visible.
+    expect(wrapper.text()).toContain('Verify your identity to view the key')
+    expect(wrapper.text()).toContain('sk-live-****-cdef')
+    expect(wrapper.find('[data-test="api-key-reveal-cancel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="api-key-reveal-unlocked-badge"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="key-factor-password-input"]').setValue(PASSWORD)
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-value"]')
+
+    // After unlock: crisp unlocked title/badge, full-width break-all code block, no redundant cancel or masked duplicate.
+    expect(wrapper.text()).toContain('API Key Unlocked')
+    expect(wrapper.text()).not.toContain('sk-live-****-cdef')
+    expect(wrapper.find('[data-test="api-key-reveal-unlocked-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="api-key-reveal-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="api-key-reveal-done"]').exists()).toBe(true)
+
+    const code = wrapper.get('[data-test="api-key-reveal-value"]')
+    expect(code.classes()).toContain('break-all')
+    expect(code.classes()).toContain('select-all')
+    expect(code.classes()).not.toContain('wrap-anywhere')
     wrapper.unmount()
   })
 })
