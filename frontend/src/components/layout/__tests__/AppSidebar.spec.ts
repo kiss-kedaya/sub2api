@@ -80,6 +80,10 @@ vi.mock('@/stores', () => ({
   useSubscriptionStore: () => reactive({
     hasActiveSubscriptions: false,
   }),
+  useTeamsStore: () => reactive({
+    pendingInvitesCount: 0,
+    fetchMyInvitations: vi.fn().mockResolvedValue([]),
+  }),
 }))
 
 vi.mock('@/stores/app', () => ({

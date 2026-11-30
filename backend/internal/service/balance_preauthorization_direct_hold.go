@@ -57,6 +57,17 @@ func (s *BalancePreauthorizationService) PreauthorizeDirectPGHold(
 	userID int64,
 	holdAmount float64,
 ) (*BalancePreauthorizationGuard, error) {
+	return s.PreauthorizeDirectPGHoldForTeam(ctx, rawRequestID, apiKeyID, userID, nil, holdAmount)
+}
+
+func (s *BalancePreauthorizationService) PreauthorizeDirectPGHoldForTeam(
+	ctx context.Context,
+	rawRequestID string,
+	apiKeyID int64,
+	userID int64,
+	teamID *int64,
+	holdAmount float64,
+) (*BalancePreauthorizationGuard, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -77,7 +88,7 @@ func (s *BalancePreauthorizationService) PreauthorizeDirectPGHold(
 	}
 	authFingerprint := BalancePreauthorizationDirectPGHoldFingerprintPrefix + requestID
 	expiresAt := time.Now().UTC().Add(balancePreauthorizationDirectPGHoldTTL)
-	return s.authorizeFixedHold(ctx, requestID, apiKeyID, userID, authFingerprint, quantized, expiresAt)
+	return s.authorizeFixedHold(ctx, requestID, apiKeyID, userID, teamID, authFingerprint, quantized, expiresAt)
 }
 
 // PreauthorizeFixedAmount reserves an explicit USD hold against Redis
@@ -90,6 +101,18 @@ func (s *BalancePreauthorizationService) PreauthorizeFixedAmount(
 	requestID string,
 	apiKeyID int64,
 	userID int64,
+	authorizationFingerprint string,
+	holdAmount float64,
+) (*BalancePreauthorizationGuard, error) {
+	return s.PreauthorizeFixedAmountForTeam(ctx, requestID, apiKeyID, userID, nil, authorizationFingerprint, holdAmount)
+}
+
+func (s *BalancePreauthorizationService) PreauthorizeFixedAmountForTeam(
+	ctx context.Context,
+	requestID string,
+	apiKeyID int64,
+	userID int64,
+	teamID *int64,
 	authorizationFingerprint string,
 	holdAmount float64,
 ) (*BalancePreauthorizationGuard, error) {
@@ -106,7 +129,7 @@ func (s *BalancePreauthorizationService) PreauthorizeFixedAmount(
 		return nil, balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
 	}
 	quantized := quantizeBillingHoldUpFromFloat(holdAmount)
-	return s.authorizeFixedHold(ctx, requestID, apiKeyID, userID, authorizationFingerprint, quantized, time.Time{})
+	return s.authorizeFixedHold(ctx, requestID, apiKeyID, userID, teamID, authorizationFingerprint, quantized, time.Time{})
 }
 
 func (s *BalancePreauthorizationService) authorizeFixedHold(
@@ -114,6 +137,7 @@ func (s *BalancePreauthorizationService) authorizeFixedHold(
 	requestID string,
 	apiKeyID int64,
 	userID int64,
+	teamID *int64,
 	authorizationFingerprint string,
 	holdAmount float64,
 	expiresAt time.Time,
@@ -125,6 +149,7 @@ func (s *BalancePreauthorizationService) authorizeFixedHold(
 		RequestID:                requestID,
 		APIKeyID:                 apiKeyID,
 		UserID:                   userID,
+		TeamID:                   teamID,
 		AuthorizationFingerprint: authorizationFingerprint,
 		HoldAmount:               holdAmount,
 		ExpiresAt:                expiresAt,
@@ -133,43 +158,24 @@ func (s *BalancePreauthorizationService) authorizeFixedHold(
 		return nil, balancePreauthorizationUnavailable(err)
 	}
 	if record == nil || record.RequestID != requestID || record.APIKeyID != apiKeyID ||
-		record.UserID != userID || record.HoldAmount != holdAmount ||
+		record.UserID != userID || !equalOptionalTeamID(record.TeamID, teamID) ||
+		record.HoldAmount != holdAmount ||
 		(record.Status != BalanceSettlementPrepared && record.Status != BalanceSettlementAuthorized) {
 		return nil, balancePreauthorizationUnavailable(fmt.Errorf("unexpected balance preauthorization state: %v", balancePreauthorizationRecordStatus(record)))
 	}
 
 	attemptID := BalancePreauthorizationAttemptID(requestID, apiKeyID)
-	authorized, err := s.watermarkWallet.AuthorizeExistingLiveBalance(
-		ctx,
-		userID,
-		attemptID,
-		record.HoldAmount,
-	)
-	if err == nil && authorized.Outcome == LiveBalanceOutcomeNotFound {
-		var snapshot LiveBalanceInitializationSnapshot
-		snapshot, err = s.snapshotReader.LoadLiveBalanceInitializationSnapshot(ctx, userID)
-		if err == nil {
-			authorized, err = s.watermarkWallet.AuthorizeLiveBalanceAtWatermarkIfSafe(
-				ctx,
-				userID,
-				attemptID,
-				snapshot.Balance,
-				snapshot.Watermark,
-				record.HoldAmount,
-				!snapshot.HasUnsettled,
-			)
-		}
-	}
+	authorized, err := s.authorizePreauthWallet(ctx, userID, teamID, attemptID, record.HoldAmount)
 	if err != nil {
-		s.compensateAuthorizationFailure(requestID, apiKeyID, userID)
+		s.compensateAuthorizationFailure(requestID, apiKeyID, userID, teamID)
 		return nil, balancePreauthorizationUnavailable(fmt.Errorf("authorize live balance: %w", err))
 	}
 	if authorized.Outcome == LiveBalanceOutcomeInsufficient {
-		s.compensateAuthorizationFailure(requestID, apiKeyID, userID)
+		s.compensateAuthorizationFailure(requestID, apiKeyID, userID, teamID)
 		return nil, ErrBalanceWithholdingFailed
 	}
 	if !liveBalanceAuthorizationSucceeded(authorized, record.HoldAmount) {
-		s.compensateAuthorizationFailure(requestID, apiKeyID, userID)
+		s.compensateAuthorizationFailure(requestID, apiKeyID, userID, teamID)
 		return nil, balancePreauthorizationUnavailable(fmt.Errorf(
 			"authorize live balance returned outcome=%d state=%d",
 			authorized.Outcome,
@@ -177,7 +183,7 @@ func (s *BalancePreauthorizationService) authorizeFixedHold(
 		))
 	}
 	if err := s.repo.MarkBalancePreauthorizationAuthorized(ctx, requestID, apiKeyID); err != nil {
-		s.compensateAuthorizationFailure(requestID, apiKeyID, userID)
+		s.compensateAuthorizationFailure(requestID, apiKeyID, userID, teamID)
 		return nil, balancePreauthorizationUnavailable(err)
 	}
 
@@ -186,6 +192,7 @@ func (s *BalancePreauthorizationService) authorizeFixedHold(
 		requestID:     requestID,
 		apiKeyID:      apiKeyID,
 		userID:        userID,
+		teamID:        cloneInt64Pointer(teamID),
 		attemptID:     attemptID,
 		holdAmount:    record.HoldAmount,
 		outputWindow:  0,
@@ -275,7 +282,7 @@ func (s *OpenAIGatewayService) openAIBaseRateMultiplier(ctx context.Context, api
 		multiplier = s.cfg.Default.RateMultiplier
 	}
 	if s != nil && apiKey != nil && apiKey.GroupID != nil && apiKey.Group != nil {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, balancePreauthorizationAPIKeyUserID(apiKey), *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		multiplier = s.resolveAPIKeyRateMultiplier(ctx, apiKey, *apiKey.GroupID, apiKey.Group.RateMultiplier)
 	}
 	return multiplier
 }
@@ -298,7 +305,7 @@ func (s *GatewayService) EstimateSearchPreauthorizationCost(
 		multiplier = s.cfg.Default.RateMultiplier
 	}
 	if apiKey.GroupID != nil && apiKey.Group != nil {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, balancePreauthorizationAPIKeyUserID(apiKey), *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		multiplier = s.resolveAPIKeyRateMultiplier(ctx, apiKey, *apiKey.GroupID, apiKey.Group.RateMultiplier)
 	}
 	if pricingAt.IsZero() {
 		pricingAt = timezone.Now()

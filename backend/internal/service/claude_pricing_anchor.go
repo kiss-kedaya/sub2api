@@ -176,7 +176,7 @@ func (s *GatewayService) adjustClaudeFallbackMultiplier(ctx context.Context, use
 	if upstreamGroup == nil || upstreamGroup.ID == billingGroupIDOf(billingGroup) {
 		return multiplier
 	}
-	resolved := s.ResolveUserGroupRateMultiplier(ctx, userID, upstreamGroup.ID, upstreamGroup.RateMultiplier)
+	resolved := s.resolveAPIKeyRateMultiplier(ctx, apiKey, upstreamGroup.ID, upstreamGroup.RateMultiplier)
 	if resolved <= 0 {
 		return multiplier
 	}
@@ -244,7 +244,7 @@ func (s *OpenAIGatewayService) adjustClaudeFallbackMultiplier(ctx context.Contex
 		if group == nil || strings.TrimSpace(group.Platform) != PlatformAnthropic {
 			continue
 		}
-		resolved := s.ResolveUserGroupRateMultiplier(ctx, userID, group.ID, group.RateMultiplier)
+		resolved := s.resolveAPIKeyRateMultiplier(ctx, apiKey, group.ID, group.RateMultiplier)
 		if resolved <= 0 {
 			return multiplier
 		}

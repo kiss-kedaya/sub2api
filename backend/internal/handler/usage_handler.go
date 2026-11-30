@@ -22,9 +22,10 @@ import (
 )
 
 type userUsageFilters struct {
-	Filters   usagestats.UsageLogFilters
-	StartTime time.Time
-	EndTime   time.Time
+	Filters      usagestats.UsageLogFilters
+	StartTime    time.Time
+	EndTime      time.Time
+	ViewerUserID int64
 }
 
 type userModelStat struct {
@@ -54,6 +55,7 @@ type UsageHandler struct {
 	apiKeyService  *service.APIKeyService
 	opsService     *service.OpsService
 	settingService *service.SettingService
+	teamService    *service.TeamService
 }
 
 // NewUsageHandler creates a new UsageHandler
@@ -71,11 +73,54 @@ func NewUsageHandler(
 	}
 }
 
+// SetTeamService attaches TeamService for validated optional team_id filtering on /api/v1/usage.
+func (h *UsageHandler) SetTeamService(teamService *service.TeamService) {
+	if h == nil {
+		return
+	}
+	h.teamService = teamService
+}
+
 func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) (*userUsageFilters, bool) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
 		return nil, false
+	}
+
+	var teamIDPtr *int64
+	var teamOnlyUserID *int64
+	filterUserID := subject.UserID
+	if teamIDStr := strings.TrimSpace(c.Query("team_id")); teamIDStr != "" {
+		tid, err := strconv.ParseInt(teamIDStr, 10, 64)
+		if err != nil || tid <= 0 {
+			response.BadRequest(c, "Invalid team_id")
+			return nil, false
+		}
+		if h.teamService == nil {
+			response.InternalError(c, "Team service not available")
+			return nil, false
+		}
+		onlyUID, err := h.teamService.ResolveTeamUsageScope(c.Request.Context(), tid, subject.UserID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return nil, false
+		}
+		teamIDPtr = &tid
+		teamOnlyUserID = onlyUID
+		if onlyUID != nil {
+			filterUserID = *onlyUID
+		} else {
+			filterUserID = 0
+			if userIDStr := strings.TrimSpace(c.Query("user_id")); userIDStr != "" {
+				uid, err := strconv.ParseInt(userIDStr, 10, 64)
+				if err != nil || uid <= 0 {
+					response.BadRequest(c, "Invalid user_id")
+					return nil, false
+				}
+				filterUserID = uid
+			}
+		}
 	}
 
 	var apiKeyID int64
@@ -94,7 +139,16 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			response.ErrorFrom(c, err)
 			return nil, false
 		}
-		if apiKey.UserID != subject.UserID {
+		if teamIDPtr != nil {
+			if apiKey.TeamID == nil || *apiKey.TeamID != *teamIDPtr {
+				response.Forbidden(c, "API key does not belong to the requested team")
+				return nil, false
+			}
+			if teamOnlyUserID != nil && apiKey.UserID != subject.UserID {
+				response.Forbidden(c, "Not authorized to access this API key's usage records")
+				return nil, false
+			}
+		} else if apiKey.UserID != subject.UserID {
 			response.Forbidden(c, "Not authorized to access this API key's usage records")
 			return nil, false
 		}
@@ -213,7 +267,8 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 
 	return &userUsageFilters{
 		Filters: usagestats.UsageLogFilters{
-			UserID:                         subject.UserID,
+			TeamID:                         teamIDPtr,
+			UserID:                         filterUserID,
 			APIKeyID:                       apiKeyID,
 			GroupID:                        groupID,
 			RequestID:                      requestID,
@@ -230,8 +285,9 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			// Users never see account cost; leaving it out lets the aggregates use the covering index.
 			OmitAccountCost: true,
 		},
-		StartTime: derefTime(startPtr),
-		EndTime:   derefTime(endPtr),
+		StartTime:    derefTime(startPtr),
+		EndTime:      derefTime(endPtr),
+		ViewerUserID: subject.UserID,
 	}, true
 }
 
@@ -285,7 +341,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	for i := range records {
 		out = append(out, *dto.UsageLogFromService(&records[i]))
 	}
-	if page == 1 && (service.QueryIncludesUsageInflight(c.Query("include_inflight")) || parsed.Filters.RequestID != "") {
+	if page == 1 && parsed.Filters.TeamID == nil && (service.QueryIncludesUsageInflight(c.Query("include_inflight")) || parsed.Filters.RequestID != "") {
 		finished := make(map[string]struct{}, len(out))
 		for i := range out {
 			if out[i].RequestID != "" {
@@ -303,7 +359,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 			out = append(head, out...)
 		}
 	}
-	h.overlaySubsiteUsageLogs(c.Request.Context(), parsed.Filters.UserID, out)
+	h.overlaySubsiteUsageLogs(c.Request.Context(), parsed.ViewerUserID, out)
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
 

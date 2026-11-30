@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -38,6 +39,7 @@ func (r *usageBillingRepository) ListRecoverableBalancePreauthorizations(
 		SELECT request_id,
 			api_key_id,
 			user_id,
+			team_id,
 			request_fingerprint,
 			authorization_fingerprint,
 			hold_usd,
@@ -70,10 +72,12 @@ func (r *usageBillingRepository) ListRecoverableBalancePreauthorizations(
 	records := make([]service.BalancePreauthorizationRecord, 0, limit)
 	for rows.Next() {
 		var record service.BalancePreauthorizationRecord
+		var teamID sql.NullInt64
 		if err := rows.Scan(
 			&record.RequestID,
 			&record.APIKeyID,
 			&record.UserID,
+			&teamID,
 			&record.RequestFingerprint,
 			&record.AuthorizationFingerprint,
 			&record.HoldAmount,
@@ -83,6 +87,10 @@ func (r *usageBillingRepository) ListRecoverableBalancePreauthorizations(
 			&record.UpdatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if teamID.Valid && teamID.Int64 > 0 {
+			v := teamID.Int64
+			record.TeamID = &v
 		}
 		records = append(records, record)
 	}

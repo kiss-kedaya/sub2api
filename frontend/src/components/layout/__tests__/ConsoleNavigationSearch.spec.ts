@@ -183,4 +183,16 @@ describe('console navigation search', () => {
     expect(wrapper.find('[data-test="palette"]').exists()).toBe(false)
     expect(push).not.toHaveBeenCalled()
   })
+
+  it('indexes /teams and /admin/teams and respects teams_enabled feature flag', async () => {
+    const { wrapper } = await render('admin')
+    await search('/teams')
+    expect(wrapper.text()).toContain('nav.teams')
+    await search('/admin/teams')
+    expect(wrapper.text()).toContain('nav.teamManagement')
+
+    useAppStore().cachedPublicSettings = { payment_enabled: false, channel_monitor_enabled: false, teams_enabled: false } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    await search('/teams')
+    expect(wrapper.text()).not.toContain('nav.teams')
+  })
 })

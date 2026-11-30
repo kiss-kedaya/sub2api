@@ -193,7 +193,7 @@ func bindSelectedKeyRoute(c *gin.Context, gateway keyRouteBillingProvider, billi
 			} else {
 				estimate := service.EstimateBalancePreauthorizationTokensForContext(ctx, body)
 				request := service.BalancePreauthorizationRequest{
-					APIKeyID: selected.ID, UserID: selected.UserID,
+					APIKeyID: selected.ID, UserID: selected.UserID, TeamID: selected.TeamID,
 					BillingType:        service.BalancePreauthorizationBillingType(selected, subscription),
 					BillableInputBytes: len(body), EstimatedInputTokens: estimate.InputTokens,
 					InitialOutputWindowTokens: estimate.OutputTokens,

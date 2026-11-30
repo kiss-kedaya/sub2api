@@ -107,6 +107,13 @@ export default {
           enabled: '启用可用渠道',
           enabledHint: '关闭后用户端侧边栏入口隐藏，接口返回空数组。',
         },
+        teams: {
+          title: '团队协作',
+          description: '允许用户创建团队工作台，共享团队钱包余额、配置成员配额并管理团队 API 密钥。默认开启。',
+          configureLink: '前往 团队管理 查看全站团队',
+          enabled: '启用团队协作',
+          enabledHint: '关闭后将隐藏用户端团队工作台及侧边栏/快捷搜索入口。',
+        },
         modelPlaza: {
           title: '模型广场',
           description: '以分组为单位向访客展示可用模型与价格的公开页面。默认关闭。',

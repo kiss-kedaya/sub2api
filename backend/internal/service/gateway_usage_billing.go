@@ -26,27 +26,50 @@ func (s *GatewayService) SetSubsiteService(subsiteService *SubsiteService) {
 	}
 }
 
+// SetTeamUsageDailyRecorder attaches the optional TeamRepository/recorder for team_usage_daily rollups.
+func (s *GatewayService) SetTeamUsageDailyRecorder(recorder TeamUsageDailyRecorder) {
+	if s != nil {
+		s.teamUsageRecorder = recorder
+	}
+}
+
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
 	rate, _ := s.resolveUserGroupRateWithSubsite(ctx, nil, nil, userID, groupID, groupDefaultMultiplier)
 	return rate
+}
+
+func (s *GatewayService) gatewayRateResolver() *userGroupRateResolver {
+	if s.userGroupRateResolver != nil {
+		return s.userGroupRateResolver
+	}
+	resolver := newUserGroupRateResolver(
+		s.userGroupRateRepo,
+		s.userGroupRateCache,
+		resolveUserGroupRateCacheTTL(s.cfg),
+		&s.userGroupRateSF,
+		"service.gateway",
+	)
+	resolver.SetSubsiteService(s.subsiteService)
+	return resolver
 }
 
 func (s *GatewayService) resolveUserGroupRateWithSubsite(ctx context.Context, user *User, group *Group, userID, groupID int64, groupDefaultMultiplier float64) (float64, SubsiteRateResolution) {
 	if s == nil {
 		return groupDefaultMultiplier, SubsiteRateResolution{EffectiveRate: groupDefaultMultiplier, FloorRate: groupDefaultMultiplier}
 	}
-	resolver := s.userGroupRateResolver
-	if resolver == nil {
-		resolver = newUserGroupRateResolver(
-			s.userGroupRateRepo,
-			s.userGroupRateCache,
-			resolveUserGroupRateCacheTTL(s.cfg),
-			&s.userGroupRateSF,
-			"service.gateway",
-		)
-		resolver.SetSubsiteService(s.subsiteService)
+	return s.gatewayRateResolver().ResolveWithSubsiteMeta(ctx, user, group, userID, groupID, groupDefaultMultiplier)
+}
+
+func (s *GatewayService) resolveAPIKeyRateWithSubsite(ctx context.Context, apiKey *APIKey, user *User, group *Group, userID, groupID int64, groupDefaultMultiplier float64) (float64, SubsiteRateResolution) {
+	if s == nil {
+		return groupDefaultMultiplier, SubsiteRateResolution{EffectiveRate: groupDefaultMultiplier, FloorRate: groupDefaultMultiplier}
 	}
-	return resolver.ResolveWithSubsiteMeta(ctx, user, group, userID, groupID, groupDefaultMultiplier)
+	return s.gatewayRateResolver().ResolveForAPIKeyWithSubsiteMeta(ctx, apiKey, user, group, userID, groupID, groupDefaultMultiplier)
+}
+
+func (s *GatewayService) resolveAPIKeyRateMultiplier(ctx context.Context, apiKey *APIKey, groupID int64, groupDefaultMultiplier float64) float64 {
+	rate, _ := s.resolveAPIKeyRateWithSubsite(ctx, apiKey, nil, apiKeyGroupFromKey(apiKey), balancePreauthorizationAPIKeyUserID(apiKey), groupID, groupDefaultMultiplier)
+	return rate
 }
 
 // getUserGroupRateMultiplierSnapshotOnly is used by request admission code
@@ -58,18 +81,21 @@ func (s *GatewayService) getUserGroupRateMultiplierSnapshotOnly(userID, groupID 
 	if s == nil {
 		return groupDefaultMultiplier
 	}
-	resolver := s.userGroupRateResolver
-	if resolver == nil {
-		resolver = newUserGroupRateResolver(
-			s.userGroupRateRepo,
-			s.userGroupRateCache,
-			resolveUserGroupRateCacheTTL(s.cfg),
-			&s.userGroupRateSF,
-			"service.gateway",
-		)
-		resolver.SetSubsiteService(s.subsiteService)
+	return s.gatewayRateResolver().ResolveSnapshotOnly(userID, groupID, groupDefaultMultiplier)
+}
+
+func (s *GatewayService) resolveAPIKeyRateMultiplierSnapshotOnly(apiKey *APIKey, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	if s == nil {
+		return groupDefaultMultiplier
 	}
-	return resolver.ResolveSnapshotOnly(userID, groupID, groupDefaultMultiplier)
+	return s.gatewayRateResolver().ResolveForAPIKeySnapshotOnly(apiKey, userID, groupID, groupDefaultMultiplier)
+}
+
+func apiKeyGroupFromKey(apiKey *APIKey) *Group {
+	if apiKey == nil {
+		return nil
+	}
+	return apiKey.Group
 }
 
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by usage billing.
@@ -416,6 +442,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		RequestID:          requestID,
 		APIKeyID:           p.APIKey.ID,
 		UserID:             p.User.ID,
+		TeamID:             cloneInt64Pointer(p.APIKey.TeamID),
 		AccountID:          p.Account.ID,
 		AccountType:        p.Account.Type,
 		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
@@ -533,9 +560,27 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 			invalidator.InvalidateAuthCacheForAPIKey(billingCtx, p.APIKey)
 		}
 	}
+	if result.TeamBudgetExhausted && p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+		if teamInv, ok := p.APIKeyService.(interface {
+			InvalidateAuthCacheByTeamID(context.Context, int64)
+		}); ok {
+			teamInv.InvalidateAuthCacheByTeamID(billingCtx, *p.APIKey.TeamID)
+		} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
+			invalidator.InvalidateAuthCacheForAPIKey(billingCtx, p.APIKey)
+		}
+	} else if result.TeamMemberQuotaExhausted && p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+		if memberInv, ok := p.APIKeyService.(interface {
+			InvalidateAuthCacheByTeamAndUserID(context.Context, int64, int64)
+		}); ok {
+			memberInv.InvalidateAuthCacheByTeamAndUserID(billingCtx, *p.APIKey.TeamID, p.User.ID)
+		} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
+			invalidator.InvalidateAuthCacheForAPIKey(billingCtx, p.APIKey)
+		}
+	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
 	settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
+	recordTeamUsageDailyBestEffort(billingCtx, deps.teamUsageRecorder, usageLog)
 	return true, nil
 }
 
@@ -576,6 +621,8 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 	deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                 p.User,
 		UserID:               p.User.ID,
+		IsTeamScope:          p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0,
+		TeamSubsiteID:        teamSubsiteIDFromAPIKey(p.APIKey),
 		Group:                group,
 		GroupID:              groupID,
 		SourceType:           sourceType,
@@ -625,7 +672,8 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	//     限制在并发 in-flight 请求数量内（旧实现的异步入队会让超支无限累积直到 worker 处理）
 	//   - DB 异步(flusher_enabled=false):在独立 goroutine 中走 detached context,失败用 ALERT log 触发 oncall 对账
 	//   - flusher_enabled=true:不直写 DB,由 flusher 异步批量刷（markDirty 已在 IncrementUserPlatformQuotaUsage 内部完成）
-	if !p.IsSubscriptionBill && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil {
+	isTeamKey := p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0
+	if !p.IsSubscriptionBill && !isTeamKey && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil {
 		if deps.billingCacheService.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
 			deps.billingCacheService.IncrementUserPlatformQuotaUsage(p.User.ID, p.Platform, p.Cost.ActualCost)
 			if deps.cfg == nil || !deps.cfg.Database.UserPlatformQuotaFlusherEnabled {
@@ -664,6 +712,19 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 	if p == nil || p.Cost == nil || p.User == nil || deps == nil || deps.billingCacheService == nil {
 		return
 	}
+	if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+		teamID := *p.APIKey.TeamID
+		if result != nil && result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+			deps.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)
+			return
+		}
+		if result != nil && result.NewBalance != nil && !deps.mergeSettlementEnabled() {
+			deps.billingCacheService.QueueSetTeamBalance(teamID, *result.NewBalance)
+			return
+		}
+		deps.billingCacheService.deductTeamBalanceCacheRelative(ctx, teamID, p.Cost.ActualCost, "service.gateway")
+		return
+	}
 	if result != nil && result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
 		// Write the exact exhausted balance synchronously. Deleting the key is
 		// racy with an in-flight cache fill, which can resurrect an old balance.
@@ -693,6 +754,9 @@ func notifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result *Usag
 			slog.Error("panic in notifyBalanceLow", "recover", r)
 		}
 	}()
+	if p != nil && p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+		return
+	}
 	if p.IsSubscriptionBill || p.Cost.ActualCost <= 0 || p.User == nil || deps.balanceNotifyService == nil {
 		slog.Debug("notifyBalanceLow: skipped",
 			"is_subscription", p.IsSubscriptionBill,
@@ -807,6 +871,7 @@ type billingDeps struct {
 	balanceNotifyService  *BalanceNotifyService
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	subsiteService        *SubsiteService
+	teamUsageRecorder     TeamUsageDailyRecorder
 	cfg                   *config.Config
 }
 
@@ -829,6 +894,7 @@ func (s *GatewayService) billingDeps() *billingDeps {
 		balanceNotifyService:  s.balanceNotifyService,
 		userPlatformQuotaRepo: s.userPlatformQuotaRepo,
 		subsiteService:        s.subsiteService,
+		teamUsageRecorder:     s.teamUsageRecorder,
 		cfg:                   s.cfg,
 	}
 }
@@ -1023,14 +1089,14 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	var subsiteRes SubsiteRateResolution
 	if apiKey.GroupID != nil && apiKey.Group != nil {
 		groupDefault := apiKey.Group.RateMultiplier
-		multiplier, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, apiKey.Group, user.ID, *apiKey.GroupID, groupDefault)
+		multiplier, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, apiKey.Group, user.ID, *apiKey.GroupID, groupDefault)
 	}
 	if claudeFallback {
 		origMultiplier := multiplier
 		multiplier = s.adjustClaudeFallbackMultiplier(ctx, user.ID, apiKey, billingGroup, multiplier)
 		if multiplier != origMultiplier {
 			if billingGroup != nil && billingGroup.ID > 0 {
-				_, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, billingGroup, user.ID, billingGroup.ID, billingGroup.RateMultiplier)
+				_, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, billingGroup, user.ID, billingGroup.ID, billingGroup.RateMultiplier)
 			} else {
 				subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: multiplier, FloorRate: multiplier, EligibleForSpread: false}
 			}
@@ -1191,6 +1257,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		observeSmallUsage(ctx, usageLog, account, errSmallSimpleMode, false)
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil
@@ -1575,6 +1642,7 @@ func (s *GatewayService) buildRecordUsageLog(
 	}
 	usageLog := &UsageLog{
 		UserID:                   user.ID,
+		TeamID:                   cloneInt64Pointer(apiKey.TeamID),
 		APIKeyID:                 apiKey.ID,
 		AccountID:                account.ID,
 		RequestID:                requestID,

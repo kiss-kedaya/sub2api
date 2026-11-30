@@ -794,3 +794,9 @@ const (
 	SubsiteDefaultApplyMinTotalRecharged = 1000.0
 	SubsiteDefaultApplyBalanceFee        = 188.0
 )
+
+// Teams feature flag key and default.
+const (
+	SettingKeyTeamsEnabled = "teams_enabled"
+	TeamsEnabledDefault    = true
+)

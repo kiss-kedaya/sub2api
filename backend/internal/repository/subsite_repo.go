@@ -118,7 +118,11 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 		return fmt.Errorf("init subsite wallet: %w", err)
 	}
 
-	// H-3: Detach the new subsite owner from any prior subsite membership atomically.
+	// H-3: Detach the new subsite owner from any prior subsite membership atomically,
+	// and block promotion if they own an active subsite-scoped team.
+	if err := detachUserFromSubsiteTeamsTx(ctx, tx, subsite.OwnerUserID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
 		subsite.OwnerUserID,
@@ -136,11 +140,77 @@ func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64
 	if r == nil || r.db == nil || userID <= 0 {
 		return nil
 	}
-	_, err := r.db.ExecContext(ctx,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin clear user subsite_id tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		userID,
+	); err != nil {
+		return fmt.Errorf("lock user for clear subsite_id: %w", err)
+	}
+	if err := detachUserFromSubsiteTeamsTx(ctx, tx, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
 		userID,
-	)
-	return err
+	); err != nil {
+		return fmt.Errorf("clear user subsite_id: %w", err)
+	}
+	return tx.Commit()
+}
+
+func detachUserFromSubsiteTeamsTx(ctx context.Context, tx *sql.Tx, userID int64) error {
+	if tx == nil || userID <= 0 {
+		return nil
+	}
+	var ownedTeamID int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT id FROM teams WHERE owner_user_id = $1 AND subsite_id IS NOT NULL AND deleted_at IS NULL LIMIT 1 FOR UPDATE`,
+		userID,
+	).Scan(&ownedTeamID)
+	if err == nil {
+		return service.ErrSubsiteOwnerInSubsiteTeam
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check owned subsite teams: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE team_members tm
+		    SET status = 'removed', updated_at = NOW()
+		   FROM teams t
+		  WHERE tm.team_id = t.id
+		    AND tm.user_id = $1
+		    AND tm.role <> 'owner'
+		    AND tm.status <> 'removed'
+		    AND tm.deleted_at IS NULL
+		    AND t.subsite_id IS NOT NULL
+		    AND t.deleted_at IS NULL`,
+		userID,
+	); err != nil {
+		return fmt.Errorf("remove user from subsite teams: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE api_keys k
+		    SET status = 'disabled', updated_at = NOW()
+		   FROM teams t
+		  WHERE k.team_id = t.id
+		    AND k.user_id = $1
+		    AND k.deleted_at IS NULL
+		    AND k.status <> 'disabled'
+		    AND t.subsite_id IS NOT NULL
+		    AND t.deleted_at IS NULL`,
+		userID,
+	); err != nil {
+		return fmt.Errorf("disable user subsite team keys: %w", err)
+	}
+	return nil
 }
 
 func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, error) {
@@ -4437,6 +4507,10 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		sub.ID,
 	); err != nil {
 		return nil, nil, fmt.Errorf("init subsite wallet on approve: %w", err)
+	}
+
+	if err := detachUserFromSubsiteTeamsTx(ctx, tx, applicantID); err != nil {
+		return nil, nil, err
 	}
 
 	if _, err := tx.ExecContext(ctx,

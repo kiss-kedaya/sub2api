@@ -53,6 +53,8 @@ type SubsiteRateResolution struct {
 type SubsiteSpreadSettlementInput struct {
 	User                 *User
 	UserID               int64
+	IsTeamScope          bool
+	TeamSubsiteID        *int64
 	Group                *Group
 	GroupID              *int64
 	SourceType           string
@@ -551,6 +553,59 @@ func (s *SubsiteService) ResolveSubsiteRateSnapshotOnly(userID, groupID int64, g
 	return res.EffectiveRate, true
 }
 
+// ResolveSubsiteRateForTeamSnapshotOnly resolves a subsite team's L1 clamped
+// group rate strictly from process-local caches. Personal user_group_rates (L2)
+// are never consulted for team requests.
+func (s *SubsiteService) ResolveSubsiteRateForTeamSnapshotOnly(subsiteID, groupID int64, groupDefaultMultiplier float64) (float64, bool) {
+	if s == nil || subsiteID <= 0 || groupID <= 0 {
+		return groupDefaultMultiplier, false
+	}
+	snap, snapHit := s.getPricingSnapshotCachedOnly(subsiteID)
+	if !snapHit {
+		return groupDefaultMultiplier, false
+	}
+	distGroups, distHit := s.getDistributableGroupsCachedOnly()
+	if !distHit {
+		return groupDefaultMultiplier, false
+	}
+	res := evaluateSubsiteRate(snap, distGroups, nil, 0, groupID, groupDefaultMultiplier)
+	if !res.Applied {
+		return groupDefaultMultiplier, false
+	}
+	return res.EffectiveRate, true
+}
+
+// ResolveSubsiteRateForTeam resolves the authoritative L1 rate & spread eligibility
+// for a subsite-bound team (skipping L2 per-user subsite rates).
+func (s *SubsiteService) ResolveSubsiteRateForTeam(
+	ctx context.Context,
+	subsiteID int64,
+	group *Group,
+	groupID int64,
+	groupDefaultMultiplier float64,
+) SubsiteRateResolution {
+	fallback := SubsiteRateResolution{
+		Applied:       false,
+		EffectiveRate: groupDefaultMultiplier,
+		FloorRate:     groupDefaultMultiplier,
+	}
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return fallback
+	}
+	if groupID <= 0 && group != nil {
+		groupID = group.ID
+	}
+	if groupID <= 0 {
+		return fallback
+	}
+	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
+	if err != nil || snap == nil || !snap.found {
+		return fallback
+	}
+	distGroups, _ := s.loadDistributableGroupsMap(ctx)
+	return evaluateSubsiteRate(snap, distGroups, group, 0, groupID, groupDefaultMultiplier)
+}
+
 // ResolveSubsiteRate resolves the authoritative rate & spread eligibility for a
 // (user, group) pair regardless of whether the request arrived on the subsite or
 // the main site (attribution follows user.SubsiteID).
@@ -669,7 +724,13 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 	defer cancel()
 
 	var subsiteID *int64
-	if input.User != nil && input.User.SubsiteID != nil && *input.User.SubsiteID > 0 {
+	isTeamAttribution := input.IsTeamScope || (input.TeamSubsiteID != nil && *input.TeamSubsiteID > 0)
+	if input.TeamSubsiteID != nil && *input.TeamSubsiteID > 0 {
+		v := *input.TeamSubsiteID
+		subsiteID = &v
+	} else if input.IsTeamScope {
+		return
+	} else if input.User != nil && input.User.SubsiteID != nil && *input.User.SubsiteID > 0 {
 		v := *input.User.SubsiteID
 		subsiteID = &v
 	} else if input.User != nil && input.User.SubsiteID == nil && (input.User.Email != "" || input.User.Role != "") {
@@ -710,7 +771,11 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			FreezeDays:        snap.subsite.CommissionFreezeDays,
 		}
 	} else if groupID > 0 {
-		res = s.ResolveSubsiteRate(settleCtx, input.User, input.Group, userID, groupID, groupDefault)
+		if isTeamAttribution {
+			res = s.ResolveSubsiteRateForTeam(settleCtx, *subsiteID, input.Group, groupID, groupDefault)
+		} else {
+			res = s.ResolveSubsiteRate(settleCtx, input.User, input.Group, userID, groupID, groupDefault)
+		}
 	} else if snap, err := s.loadPricingSnapshot(settleCtx, *subsiteID); err == nil && snap != nil && snap.found && snap.subsite != nil {
 		res = SubsiteRateResolution{
 			SubsiteID:     subsiteID,

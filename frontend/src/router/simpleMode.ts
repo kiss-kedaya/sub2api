@@ -9,10 +9,12 @@ export const SIMPLE_MODE_RESTRICTED_PATHS = [
   '/admin/subscriptions',
   '/admin/redeem',
   '/admin/subsites',
+  '/admin/teams',
   '/subscriptions',
   '/redeem',
   '/subsite-admin',
   '/subsite-apply',
+  '/teams',
 ] as const
 
 /** Would a simple-mode navigation to `path` be redirected back to the dashboard? */

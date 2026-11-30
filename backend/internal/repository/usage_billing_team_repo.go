@@ -1,0 +1,212 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+func deductTeamUsageBillingBalance(
+	ctx context.Context,
+	tx *sql.Tx,
+	teamID, userID int64,
+	amount float64,
+	deductBalance bool,
+) (newBalance float64, sufficient bool, budgetExhausted bool, memberQuotaExhausted bool, err error) {
+	if deductBalance {
+		err = tx.QueryRowContext(ctx, `
+			UPDATE teams
+			SET balance = balance - $1,
+				daily_usage_usd = CASE
+					WHEN daily_window_start IS NULL OR daily_window_start <= NOW() - INTERVAL '24 hours'
+					THEN $1 ELSE daily_usage_usd + $1 END,
+				daily_window_start = CASE
+					WHEN daily_window_start IS NULL OR daily_window_start <= NOW() - INTERVAL '24 hours'
+					THEN NOW() ELSE daily_window_start END,
+				monthly_usage_usd = CASE
+					WHEN monthly_window_start IS NULL OR monthly_window_start <= NOW() - INTERVAL '30 days'
+					THEN $1 ELSE monthly_usage_usd + $1 END,
+				monthly_window_start = CASE
+					WHEN monthly_window_start IS NULL OR monthly_window_start <= NOW() - INTERVAL '30 days'
+					THEN NOW() ELSE monthly_window_start END,
+				updated_at = NOW()
+			WHERE id = $2 AND deleted_at IS NULL
+			RETURNING balance,
+				(balance + $1 >= $1),
+				(
+					(daily_limit_usd IS NOT NULL AND daily_limit_usd > 0 AND daily_usage_usd >= daily_limit_usd)
+					OR (monthly_limit_usd IS NOT NULL AND monthly_limit_usd > 0 AND monthly_usage_usd >= monthly_limit_usd)
+				)
+		`, amount, teamID).Scan(&newBalance, &sufficient, &budgetExhausted)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+			UPDATE teams
+			SET daily_usage_usd = CASE
+					WHEN daily_window_start IS NULL OR daily_window_start <= NOW() - INTERVAL '24 hours'
+					THEN $1 ELSE daily_usage_usd + $1 END,
+				daily_window_start = CASE
+					WHEN daily_window_start IS NULL OR daily_window_start <= NOW() - INTERVAL '24 hours'
+					THEN NOW() ELSE daily_window_start END,
+				monthly_usage_usd = CASE
+					WHEN monthly_window_start IS NULL OR monthly_window_start <= NOW() - INTERVAL '30 days'
+					THEN $1 ELSE monthly_usage_usd + $1 END,
+				monthly_window_start = CASE
+					WHEN monthly_window_start IS NULL OR monthly_window_start <= NOW() - INTERVAL '30 days'
+					THEN NOW() ELSE monthly_window_start END,
+				updated_at = NOW()
+			WHERE id = $2 AND deleted_at IS NULL
+			RETURNING balance,
+				TRUE,
+				(
+					(daily_limit_usd IS NOT NULL AND daily_limit_usd > 0 AND daily_usage_usd >= daily_limit_usd)
+					OR (monthly_limit_usd IS NOT NULL AND monthly_limit_usd > 0 AND monthly_usage_usd >= monthly_limit_usd)
+				)
+		`, amount, teamID).Scan(&newBalance, &sufficient, &budgetExhausted)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, false, false, service.ErrTeamNotFound
+	}
+	if err != nil {
+		return 0, false, false, false, err
+	}
+
+	if userID > 0 && amount > 0 {
+		err = tx.QueryRowContext(ctx, `
+			UPDATE team_members
+			SET quota_used = quota_used + $1,
+				updated_at = NOW()
+			WHERE team_id = $2 AND user_id = $3 AND deleted_at IS NULL
+			RETURNING (quota_limit > 0 AND quota_used >= quota_limit)
+		`, amount, teamID, userID).Scan(&memberQuotaExhausted)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, false, false, false, err
+		}
+	}
+
+	return newBalance, sufficient, budgetExhausted, memberQuotaExhausted, nil
+}
+
+func reserveTeamBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.HoldAmount <= 0 || cmd.TeamID == nil || *cmd.TeamID <= 0 {
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if preauthID := strings.TrimSpace(cmd.PreauthRequestID); preauthID != "" {
+		if err := advanceDirectPGHoldToFinalizationPending(ctx, tx, preauthID, cmd.APIKeyID, cmd.HoldAmount); err != nil {
+			return nil, err
+		}
+	}
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE teams
+		SET balance = balance - $1,
+			frozen_balance = COALESCE(frozen_balance, 0) + $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, *cmd.TeamID).Scan(&balance, &frozen)
+	if err == nil {
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if exists, existsErr := teamExistsForBilling(ctx, tx, *cmd.TeamID); existsErr != nil {
+		return nil, existsErr
+	} else if !exists {
+		return nil, service.ErrTeamNotFound
+	}
+	return nil, service.ErrBatchImageInsufficientBalance
+}
+
+func captureTeamBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if (cmd.HoldAmount <= 0 && cmd.ActualAmount <= 0) || cmd.TeamID == nil || *cmd.TeamID <= 0 {
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
+		return nil, service.ErrBatchImageSettlementCostExceedsHold
+	}
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE teams
+		SET balance = balance
+				+ CASE WHEN $1 > $2 THEN $1 - $2 ELSE 0 END
+				- CASE WHEN $2 > $1 THEN $2 - $1 ELSE 0 END,
+			frozen_balance = COALESCE(frozen_balance, 0) - $1,
+			updated_at = NOW()
+		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, cmd.ActualAmount, *cmd.TeamID).Scan(&balance, &frozen)
+	if err == nil {
+		if cmd.ActualAmount > 0 {
+			_, _, _, _, budgetErr := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.ActualAmount, false)
+			if budgetErr != nil {
+				return nil, budgetErr
+			}
+		}
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if exists, existsErr := teamExistsForBilling(ctx, tx, *cmd.TeamID); existsErr != nil {
+		return nil, existsErr
+	} else if !exists {
+		return nil, service.ErrTeamNotFound
+	}
+	return nil, errors.New("batch image team frozen balance is insufficient")
+}
+
+func releaseTeamBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.HoldAmount <= 0 || cmd.TeamID == nil || *cmd.TeamID <= 0 {
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	held, heldErr := batchImageHoldClaimExists(ctx, tx, service.BatchImageHoldRequestID(cmd.BatchID), cmd.APIKeyID)
+	if heldErr != nil {
+		return nil, heldErr
+	}
+	if !held {
+		logger.LegacyPrintf("repository.usage_billing", "[BatchImage] team release skipped, hold was never reserved: batch=%s", cmd.BatchID)
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE teams
+		SET balance = balance + $1,
+			frozen_balance = COALESCE(frozen_balance, 0) - $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, *cmd.TeamID).Scan(&balance, &frozen)
+	if err == nil {
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if exists, existsErr := teamExistsForBilling(ctx, tx, *cmd.TeamID); existsErr != nil {
+		return nil, existsErr
+	} else if !exists {
+		return nil, service.ErrTeamNotFound
+	}
+	return nil, errors.New("batch image team frozen balance is insufficient")
+}
+
+func teamExistsForBilling(ctx context.Context, tx *sql.Tx, teamID int64) (bool, error) {
+	var exists int
+	err := tx.QueryRowContext(ctx, `
+		SELECT 1
+		FROM teams
+		WHERE id = $1 AND deleted_at IS NULL
+	`, teamID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}

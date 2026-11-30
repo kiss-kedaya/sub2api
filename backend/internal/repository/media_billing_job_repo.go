@@ -148,6 +148,7 @@ func (r *usageBillingRepository) CreateMediaBillingJob(ctx context.Context, inpu
 		} else if created.ReservedAmount > 0 {
 			_, reserveErr := reserveUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
 				UserID:           created.UserID,
+				TeamID:           resolveMediaBillingJobTeamID(job, created),
 				APIKeyID:         created.APIKeyID,
 				BatchID:          created.ID,
 				HoldAmount:       created.ReservedAmount,
@@ -519,6 +520,7 @@ func (r *usageBillingRepository) ApplyMediaBillingJob(ctx context.Context, id st
 		if job.Kind == service.MediaBillingKindGrokVideo && job.SubscriptionID == nil && job.ReservedAmount > 0 {
 			holdResult, captureErr := captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
 				UserID:       job.UserID,
+				TeamID:       resolveMediaBillingJobTeamID(job),
 				APIKeyID:     job.APIKeyID,
 				BatchID:      job.ID,
 				HoldAmount:   job.ReservedAmount,
@@ -580,6 +582,7 @@ func (r *usageBillingRepository) captureMediaBillingVideoBalance(ctx context.Con
 		topUp := service.QuantizeUsageBillingAmount(actual - hold)
 		_, err := reserveUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
 			UserID:     job.UserID,
+			TeamID:     resolveMediaBillingJobTeamID(job),
 			APIKeyID:   job.APIKeyID,
 			BatchID:    job.ID,
 			HoldAmount: topUp,
@@ -594,11 +597,42 @@ func (r *usageBillingRepository) captureMediaBillingVideoBalance(ctx context.Con
 	}
 	return captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
 		UserID:       job.UserID,
+		TeamID:       resolveMediaBillingJobTeamID(job),
 		APIKeyID:     job.APIKeyID,
 		BatchID:      job.ID,
 		HoldAmount:   hold,
 		ActualAmount: actual,
 	})
+}
+
+func resolveMediaBillingJobTeamID(jobs ...*service.MediaBillingJob) *int64 {
+	for _, job := range jobs {
+		if job == nil {
+			continue
+		}
+		if job.TeamID != nil && *job.TeamID > 0 {
+			v := *job.TeamID
+			return &v
+		}
+		if job.Intent != nil && job.Intent.Command.TeamID != nil && *job.Intent.Command.TeamID > 0 {
+			v := *job.Intent.Command.TeamID
+			return &v
+		}
+		if len(job.Snapshot) > 0 {
+			var snap struct {
+				Unit struct {
+					Command struct {
+						TeamID *int64 `json:"team_id"`
+					} `json:"command"`
+				} `json:"unit"`
+			}
+			if json.Unmarshal(job.Snapshot, &snap) == nil && snap.Unit.Command.TeamID != nil && *snap.Unit.Command.TeamID > 0 {
+				v := *snap.Unit.Command.TeamID
+				return &v
+			}
+		}
+	}
+	return nil
 }
 
 func (r *usageBillingRepository) FailMediaBillingJob(ctx context.Context, id string) (_ *service.UsageBillingApplyResult, err error) {
@@ -633,6 +667,7 @@ func (r *usageBillingRepository) FailMediaBillingJob(ctx context.Context, id str
 	if job.SubscriptionID == nil && job.ReservedAmount > 0 {
 		holdResult, captureErr := captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
 			UserID:       job.UserID,
+			TeamID:       resolveMediaBillingJobTeamID(job),
 			APIKeyID:     job.APIKeyID,
 			BatchID:      job.ID,
 			HoldAmount:   job.ReservedAmount,

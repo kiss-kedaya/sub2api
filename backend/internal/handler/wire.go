@@ -49,6 +49,7 @@ func ProvideAdminHandlers(
 	auditLogHandler *admin.AuditLogHandler,
 	groupQualityCheckHandler *admin.GroupQualityCheckHandler,
 	subsiteHandler *admin.SubsiteHandler,
+	teamHandler *admin.TeamHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	settingService *service.SettingService,
@@ -114,6 +115,7 @@ func ProvideAdminHandlers(
 		AuditLog:               auditLogHandler,
 		GroupQualityCheck:      groupQualityCheckHandler,
 		Subsite:                subsiteHandler,
+		Team:                   teamHandler,
 	}
 }
 
@@ -280,6 +282,8 @@ func ProvideHandlers(
 	ipWhitelistAssistHandler *IPWhitelistAssistHandler,
 	subsiteHandler *SubsiteHandler,
 	subsiteAdminHandler *SubsiteAdminHandler,
+	teamHandler *TeamHandler,
+	teamAPIKeyHandler *TeamAPIKeyHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -315,6 +319,8 @@ func ProvideHandlers(
 		IPWhitelistAssist: ipWhitelistAssistHandler,
 		Subsite:           subsiteHandler,
 		SubsiteAdmin:      subsiteAdminHandler,
+		Team:              teamHandler,
+		TeamAPIKey:        teamAPIKeyHandler,
 	}
 }
 
@@ -431,13 +437,52 @@ func ProvideSubsiteHandler(
 	return h
 }
 
+// ProvideUsageHandler attaches TeamService for validated optional team_id filtering.
+func ProvideUsageHandler(
+	usageService *service.UsageService,
+	apiKeyService *service.APIKeyService,
+	opsService *service.OpsService,
+	settingService *service.SettingService,
+	teamService *service.TeamService,
+) *UsageHandler {
+	h := NewUsageHandler(usageService, apiKeyService, opsService, settingService)
+	h.SetTeamService(teamService)
+	return h
+}
+
+// ProvideTeamHandler attaches identity verification, 2FA step-up, and usage service
+// dependencies to TeamHandler while keeping NewTeamHandler's 1-argument signature simple for unit tests.
+func ProvideTeamHandler(
+	teamService *service.TeamService,
+	usageService *service.UsageService,
+	verificationService *service.APIKeyVerificationService,
+	totpService *service.TotpService,
+	userService *service.UserService,
+) *TeamHandler {
+	h := NewTeamHandler(teamService)
+	h.SetUsageService(usageService)
+	h.SetSecurityDependencies(verificationService, totpService, userService)
+	return h
+}
+
+// ProvideTeamAPIKeyHandler attaches identity verification to TeamAPIKeyHandler.
+func ProvideTeamAPIKeyHandler(
+	apiKeyService *service.APIKeyService,
+	secretService *service.APIKeySecretService,
+	verificationService *service.APIKeyVerificationService,
+) *TeamAPIKeyHandler {
+	h := NewTeamAPIKeyHandler(apiKeyService, secretService)
+	h.SetVerificationService(verificationService)
+	return h
+}
+
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
 	// Top-level handlers
 	ProvideAuthHandler,
 	ProvideUserHandler,
 	ProvideAPIKeyHandler,
-	NewUsageHandler,
+	ProvideUsageHandler,
 	NewRedeemHandler,
 	NewSubscriptionHandler,
 	NewAnnouncementHandler,
@@ -461,6 +506,8 @@ var ProviderSet = wire.NewSet(
 	ProvideBatchImageHandler,
 	ProvideSubsiteHandler,
 	NewSubsiteAdminHandler,
+	ProvideTeamHandler,
+	ProvideTeamAPIKeyHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,
@@ -505,6 +552,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewAuditLogHandler,
 	admin.NewGroupQualityCheckHandler,
 	admin.NewSubsiteHandler,
+	admin.NewTeamHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

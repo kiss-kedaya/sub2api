@@ -300,6 +300,7 @@ type PlatformDashboardStats struct {
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters struct {
 	UserID    int64
+	TeamID    *int64
 	APIKeyID  int64
 	AccountID int64
 	GroupID   int64

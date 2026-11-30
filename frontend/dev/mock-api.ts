@@ -72,6 +72,7 @@ const qualityDemoEvents = [
 }))
 import { createSmallRetentionDemo } from './small-retention'
 import { createSubsiteMock } from './subsite-mock'
+import { createTeamsMock } from './teams-mock'
 import { createFixtures, makeKey, settings } from './fixtures'
 import { createUsageDraft, supportsCustomUsage, usagePayload, usageTemplate, validateUsageDraft } from '../src/utils/customUsage'
 import type { CustomUsageConfig, CustomUsageResult, CustomUsageTemplate } from '../src/api/admin/customUsage'
@@ -156,6 +157,7 @@ export function createMockApi(now = new Date()) {
   const data = createFixtures(now)
   const smallRetention = createSmallRetentionDemo(now)
   const subsiteMock = createSubsiteMock(now, data.user, data.groups)
+  const teamsMock = createTeamsMock(now, data.user, data.groups, data.adminUsers)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
   const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
@@ -374,7 +376,16 @@ export function createMockApi(now = new Date()) {
       }
     }
     if (start && end && start > end) throw new PreviewError(400, '开始日期不能晚于结束日期')
-    return data.usage.filter(row => {
+    const teamIdRaw = query.get('team_id')
+    let sourceUsage = data.usage
+    if (teamIdRaw !== null && teamIdRaw !== '') {
+      const teamId = Number(teamIdRaw)
+      if (!Number.isSafeInteger(teamId) || teamId <= 0) {
+        throw new PreviewError(400, 'Invalid team_id')
+      }
+      sourceUsage = teamsMock.getTeamUsageLogs(teamId)
+    }
+    return sourceUsage.filter(row => {
       for (const field of ['api_key_id', 'group_id', 'billing_type', 'billing_mode', 'request_type', 'stream', 'native_compaction_v2'] as const) {
         const filter = query.get(field)
         if (filter !== null && filter !== '' && String(row[field]) !== filter) return false
@@ -1008,6 +1019,8 @@ export function createMockApi(now = new Date()) {
       }
       const subsiteResult = subsiteMock.handle(method, path, query, body)
       if (subsiteResult !== undefined) return subsiteResult
+      const teamsResult = teamsMock.handle(method, path, query, body)
+      if (teamsResult !== undefined) return teamsResult
       if (method === 'GET') {
         const operations = operationsPreviewRead(path, query, now.toISOString())
         if (operations !== undefined) return operations

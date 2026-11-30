@@ -340,6 +340,9 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 		(!group.SearchProviderConfigLoaded || !group.ToolPricingConfigLoaded) {
 		return nil, false, nil
 	}
+	if entry.Snapshot.TeamID != nil && *entry.Snapshot.TeamID > 0 && entry.Snapshot.Team == nil {
+		return nil, false, nil
+	}
 	return s.snapshotToAPIKey(key, entry.Snapshot), true, nil
 }
 
@@ -352,6 +355,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		APIKeyID:      apiKey.ID,
 		UserID:        apiKey.UserID,
 		GroupID:       apiKey.GroupID,
+		TeamID:        cloneInt64Pointer(apiKey.TeamID),
 		RouteGroupIDs: apiKey.RouteGroupIDs,
 		Name:          apiKey.Name,
 		Status:        apiKey.Status,
@@ -482,6 +486,31 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			SubsiteMinRateMultiplier:        cloneGroupValuePointer(apiKey.Group.SubsiteMinRateMultiplier),
 		}
 	}
+	if apiKey.Team != nil {
+		snapshot.Team = &APIKeyAuthTeamSnapshot{
+			ID:                 apiKey.Team.ID,
+			Name:               apiKey.Team.Name,
+			Status:             apiKey.Team.Status,
+			OwnerUserID:        apiKey.Team.OwnerUserID,
+			SubsiteID:          cloneInt64Pointer(apiKey.Team.SubsiteID),
+			Balance:            apiKey.Team.Balance,
+			DailyLimitUSD:      cloneGroupValuePointer(apiKey.Team.DailyLimitUSD),
+			DailyUsageUSD:      apiKey.Team.DailyUsageUSD,
+			DailyWindowStart:   cloneTimePointer(apiKey.Team.DailyWindowStart),
+			MonthlyLimitUSD:    cloneGroupValuePointer(apiKey.Team.MonthlyLimitUSD),
+			MonthlyUsageUSD:    apiKey.Team.MonthlyUsageUSD,
+			MonthlyWindowStart: cloneTimePointer(apiKey.Team.MonthlyWindowStart),
+		}
+	}
+	if apiKey.TeamMember != nil {
+		snapshot.TeamMember = &APIKeyAuthTeamMemberSnapshot{
+			ID:         apiKey.TeamMember.ID,
+			Role:       apiKey.TeamMember.Role,
+			Status:     apiKey.TeamMember.Status,
+			QuotaLimit: apiKey.TeamMember.QuotaLimit,
+			QuotaUsed:  apiKey.TeamMember.QuotaUsed,
+		}
+	}
 	return snapshot
 }
 
@@ -493,6 +522,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ID:            snapshot.APIKeyID,
 		UserID:        snapshot.UserID,
 		GroupID:       snapshot.GroupID,
+		TeamID:        cloneInt64Pointer(snapshot.TeamID),
 		RouteGroupIDs: snapshot.RouteGroupIDs,
 		Key:           key,
 		// 缓存键就是 sha256(明文)，即落库的 key_hash：命中快照后仍然保留
@@ -610,6 +640,31 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			SubsiteMinRateMultiplier:        cloneGroupValuePointer(snapshot.Group.SubsiteMinRateMultiplier),
 		}
 	}
+	if snapshot.Team != nil {
+		apiKey.Team = &APIKeyTeamContext{
+			ID:                 snapshot.Team.ID,
+			Name:               snapshot.Team.Name,
+			Status:             snapshot.Team.Status,
+			OwnerUserID:        snapshot.Team.OwnerUserID,
+			SubsiteID:          cloneInt64Pointer(snapshot.Team.SubsiteID),
+			Balance:            snapshot.Team.Balance,
+			DailyLimitUSD:      cloneGroupValuePointer(snapshot.Team.DailyLimitUSD),
+			DailyUsageUSD:      snapshot.Team.DailyUsageUSD,
+			DailyWindowStart:   cloneTimePointer(snapshot.Team.DailyWindowStart),
+			MonthlyLimitUSD:    cloneGroupValuePointer(snapshot.Team.MonthlyLimitUSD),
+			MonthlyUsageUSD:    snapshot.Team.MonthlyUsageUSD,
+			MonthlyWindowStart: cloneTimePointer(snapshot.Team.MonthlyWindowStart),
+		}
+	}
+	if snapshot.TeamMember != nil {
+		apiKey.TeamMember = &APIKeyTeamMemberContext{
+			ID:         snapshot.TeamMember.ID,
+			Role:       snapshot.TeamMember.Role,
+			Status:     snapshot.TeamMember.Status,
+			QuotaLimit: snapshot.TeamMember.QuotaLimit,
+			QuotaUsed:  snapshot.TeamMember.QuotaUsed,
+		}
+	}
 	s.compileAPIKeyIPRules(apiKey)
 	return apiKey
 }
@@ -623,4 +678,12 @@ func snapshotCrossProtocolEnabled(v *bool) bool {
 		return true
 	}
 	return *v
+}
+
+func cloneTimePointer(v *time.Time) *time.Time {
+	if v == nil {
+		return nil
+	}
+	t := *v
+	return &t
 }

@@ -64,6 +64,7 @@ type APIKey struct {
 	ConcurrencyLimit int     `json:"concurrency_limit"`
 	ID               int64   `json:"id"`
 	UserID           int64   `json:"user_id"`
+	TeamID           *int64  `json:"team_id,omitempty"`
 	KeyPrefix        string  `json:"key_prefix"`
 	KeyMasked        string  `json:"key_masked"`
 	Name             string  `json:"name"`
@@ -748,6 +749,7 @@ type UsageLog struct {
 
 	GroupID        *int64 `json:"group_id"`
 	SubscriptionID *int64 `json:"subscription_id"`
+	TeamID         *int64 `json:"team_id,omitempty"`
 
 	InputTokens         int `json:"input_tokens"`
 	OutputTokens        int `json:"output_tokens"`

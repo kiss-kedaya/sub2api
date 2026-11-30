@@ -72,6 +72,48 @@
           </div>
         </template>
       </UCollapsible>
+      <div class="space-y-2 rounded-lg border border-default bg-elevated/30 p-3.5" data-test="user-edit-teams">
+        <div class="flex items-center justify-between gap-2">
+          <span class="flex items-center gap-1.5 text-sm font-medium text-highlighted">
+            <UIcon name="i-lucide-users-round" class="size-4 text-primary" aria-hidden="true" />
+            {{ t('admin.teams.userTeams.title') }}
+          </span>
+          <UBadge v-if="userTeams.length > 0" color="neutral" variant="subtle" size="xs" class="tabular-nums">
+            {{ userTeams.length }}
+          </UBadge>
+        </div>
+        <div v-if="userTeamsLoading" class="flex items-center gap-2 py-2 text-xs text-muted">
+          <UIcon name="i-lucide-loader-circle" class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          {{ t('common.loading') }}
+        </div>
+        <p v-else-if="userTeamsError" class="text-xs text-error">
+          {{ t('admin.teams.userTeams.loadFailed') }}
+        </p>
+        <p v-else-if="userTeams.length === 0" class="text-xs text-muted">
+          {{ t('admin.teams.userTeams.empty') }}
+        </p>
+        <ul v-else class="divide-y divide-default">
+          <li v-for="tm in userTeams" :key="tm.team_id" class="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="truncate text-sm font-medium text-highlighted">{{ tm.team_name }}</span>
+                <UBadge color="primary" variant="subtle" size="xs">{{ t(`admin.teams.roles.${tm.role}`) }}</UBadge>
+                <UBadge v-if="tm.status !== 'active'" color="warning" variant="subtle" size="xs">{{ t(`admin.teams.memberStatus.${tm.status}`) }}</UBadge>
+                <UBadge v-if="tm.team_status !== 'active'" color="error" variant="subtle" size="xs">{{ t(`admin.teams.status.${tm.team_status}`) }}</UBadge>
+              </div>
+              <p class="mt-0.5 text-xs tabular-nums text-muted">
+                {{ t('admin.teams.userTeams.quotaHint', {
+                  used: `$${Number(tm.quota_used || 0).toFixed(2)}`,
+                  limit: tm.quota_limit > 0 ? `$${Number(tm.quota_limit).toFixed(2)}` : t('admin.teams.unlimited')
+                }) }}
+              </p>
+            </div>
+            <span class="text-xs font-medium tabular-nums text-highlighted">
+              ${{ Number(tm.balance || 0).toFixed(2) }}
+            </span>
+          </li>
+        </ul>
+      </div>
     </UForm>
     <template #footer>
       <div class="flex justify-end gap-2">
@@ -92,6 +134,7 @@ import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { adminAPI } from '@/api/admin'
 import type { AdminUser, UserAttributeValuesMap } from '@/types'
+import type { UserTeamMembershipItem } from '@/types/teams'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import UserAttributeForm from '@/components/user/UserAttributeForm.vue'
@@ -104,6 +147,10 @@ const emit = defineEmits(['close', 'success'])
 const { t } = useI18n(); const appStore = useAppStore(); const { copyToClipboard } = useClipboard()
 
 const submitting = ref(false); const passwordCopied = ref(false)
+const userTeams = ref<UserTeamMembershipItem[]>([])
+const userTeamsLoading = ref(false)
+const userTeamsError = ref(false)
+let userTeamsReqSeq = 0
 const roleOptions = computed(() => [
   { value: 'user', label: t('admin.users.roles.user') },
   { value: 'admin', label: t('admin.users.roles.admin') }
@@ -123,6 +170,41 @@ watch(() => props.user, (u) => {
   if (u) {
     Object.assign(form, { email: u.email, password: '', username: u.username || '', notes: u.notes || '', role: u.role || 'user', concurrency: u.concurrency, rpm_limit: u.rpm_limit ?? 0, customAttributes: {} })
     passwordCopied.value = false
+  }
+}, { immediate: true })
+
+async function loadUserTeams(userId: number) {
+  const seq = ++userTeamsReqSeq
+  const listFn = adminAPI.teams?.listUserTeams
+  if (typeof listFn !== 'function') {
+    userTeams.value = []
+    userTeamsLoading.value = false
+    userTeamsError.value = false
+    return
+  }
+  userTeamsLoading.value = true
+  userTeamsError.value = false
+  try {
+    const items = await listFn(userId)
+    if (seq !== userTeamsReqSeq) return
+    userTeams.value = Array.isArray(items) ? items : []
+  } catch {
+    if (seq !== userTeamsReqSeq) return
+    userTeams.value = []
+    userTeamsError.value = true
+  } finally {
+    if (seq === userTeamsReqSeq) userTeamsLoading.value = false
+  }
+}
+
+watch([() => props.show, () => props.user?.id], ([show, userId]) => {
+  if (show && typeof userId === 'number' && userId > 0) {
+    void loadUserTeams(userId)
+  } else if (!show) {
+    userTeamsReqSeq += 1
+    userTeams.value = []
+    userTeamsLoading.value = false
+    userTeamsError.value = false
   }
 }, { immediate: true })
 

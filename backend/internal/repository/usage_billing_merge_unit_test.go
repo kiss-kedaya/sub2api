@@ -17,7 +17,7 @@ import (
 
 const (
 	dedupClaimCTESQL      = `(?s)WITH archived AS \(\s*SELECT request_fingerprint\s+FROM usage_billing_dedup_archive\s+WHERE request_id = \$1 AND api_key_id = \$2\s*\),\s*existing AS \(\s*SELECT request_fingerprint\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2\s*\),\s*inserted AS \(\s*INSERT INTO usage_billing_dedup \(request_id, api_key_id, request_fingerprint\)\s+SELECT \$1, \$2, \$3\s+WHERE NOT EXISTS \(SELECT 1 FROM archived\)\s+AND NOT EXISTS \(SELECT 1 FROM existing\)\s+ON CONFLICT \(request_id, api_key_id\) DO NOTHING\s+RETURNING id\s*\)\s*SELECT\s+\(SELECT id FROM inserted\) AS inserted_id,\s+\(SELECT request_fingerprint FROM archived\) AS archived_fingerprint,\s+\(SELECT request_fingerprint FROM existing\) AS existing_fingerprint`
-	balanceQueueInsertSQL = `(?s)INSERT INTO billing_balance_settlements \(\s*request_id,\s*api_key_id,\s*request_fingerprint,\s*user_id,\s*amount_usd,\s*status\s*\)\s+VALUES \(\$1, \$2, \$3, \$4, \$5, \$6\)\s+ON CONFLICT \(request_id, api_key_id\) DO NOTHING\s+RETURNING status`
+	balanceQueueInsertSQL = `(?s)INSERT INTO billing_balance_settlements \(\s*request_id,\s*api_key_id,\s*request_fingerprint,\s*user_id,\s*team_id,\s*amount_usd,\s*status\s*\)\s+VALUES \(\$1, \$2, \$3, \$4, \$5, \$6, \$7\)\s+ON CONFLICT \(request_id, api_key_id\) DO NOTHING\s+RETURNING status`
 )
 
 func dedupClaimClaimedRows(id int64) *sqlmock.Rows {
@@ -77,7 +77,7 @@ func TestUsageBillingApply_MergeEnabledQueuesBalanceInsteadOfUpdatingIt(t *testi
 		WithArgs("req-merge-1", int64(7), sqlmock.AnyArg()).
 		WillReturnRows(dedupClaimClaimedRows(1))
 	mock.ExpectQuery(balanceQueueInsertSQL).
-		WithArgs("req-merge-1", int64(7), sqlmock.AnyArg(), int64(42), 2.5, service.BalanceSettlementPending).
+		WithArgs("req-merge-1", int64(7), sqlmock.AnyArg(), int64(42), sqlmock.AnyArg(), 2.5, service.BalanceSettlementPending).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.BalanceSettlementPending))
 	mock.ExpectCommit()
 
@@ -188,7 +188,7 @@ func TestUsageBillingApply_MergeQueueInsertMapsMissingUserToErrUserNotFound(t *t
 		WithArgs("req-missing-user", int64(7), sqlmock.AnyArg()).
 		WillReturnRows(dedupClaimClaimedRows(1))
 	mock.ExpectQuery(balanceQueueInsertSQL).
-		WithArgs("req-missing-user", int64(7), sqlmock.AnyArg(), int64(4242), 1.0, service.BalanceSettlementPending).
+		WithArgs("req-missing-user", int64(7), sqlmock.AnyArg(), int64(4242), sqlmock.AnyArg(), 1.0, service.BalanceSettlementPending).
 		WillReturnError(&pq.Error{Code: "23503", Message: "insert or update on table \"billing_balance_settlements\" violates foreign key constraint"})
 	mock.ExpectRollback()
 

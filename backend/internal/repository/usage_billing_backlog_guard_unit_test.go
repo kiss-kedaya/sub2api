@@ -108,7 +108,7 @@ func TestUsageBillingApply_BacklogOverLimitChargesSynchronouslyAndRecovers(t *te
 	require.Eventually(t, func() bool { return !service.UsageBalanceSettlementBacklogFallbackActive() }, 2*time.Second, 2*time.Millisecond)
 	expectDedupClaim(mock, "req-guard-queued")
 	mock.ExpectQuery(balanceQueueInsertSQL).
-		WithArgs("req-guard-queued", int64(7), sqlmock.AnyArg(), int64(42), 1.5, service.BalanceSettlementPending).
+		WithArgs("req-guard-queued", int64(7), sqlmock.AnyArg(), int64(42), sqlmock.AnyArg(), 1.5, service.BalanceSettlementPending).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.BalanceSettlementPending))
 	mock.ExpectCommit()
 	result, err = repo.Apply(ctx, guardTestCommand("req-guard-queued", 1.5))
@@ -163,7 +163,7 @@ func TestUsageBillingApply_HealthyQueueStillQueues(t *testing.T) {
 
 	expectDedupClaim(mock, "req-healthy")
 	mock.ExpectQuery(balanceQueueInsertSQL).
-		WithArgs("req-healthy", int64(7), sqlmock.AnyArg(), int64(42), 2.5, service.BalanceSettlementPending).
+		WithArgs("req-healthy", int64(7), sqlmock.AnyArg(), int64(42), sqlmock.AnyArg(), 2.5, service.BalanceSettlementPending).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.BalanceSettlementPending))
 	mock.ExpectCommit()
 	result, err := repo.Apply(ctx, guardTestCommand("req-healthy", 2.5))

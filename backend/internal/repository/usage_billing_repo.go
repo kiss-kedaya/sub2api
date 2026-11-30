@@ -263,8 +263,25 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 			return err
 		}
 		result.BalanceFinalizationPending = true
+		if cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 {
+			_, _, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, false)
+			if err != nil {
+				return err
+			}
+			result.TeamBudgetExhausted = budgetExhausted
+			result.TeamMemberQuotaExhausted = memberQuotaExhausted
+		}
 	} else if cmd.BalanceCost > 0 {
-		if r.balanceMergeSettlementActive() {
+		if cmd.TeamID != nil && *cmd.TeamID > 0 {
+			newBalance, sufficient, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, true)
+			if err != nil {
+				return err
+			}
+			result.NewBalance = &newBalance
+			result.BalanceOverdrafted = !sufficient
+			result.TeamBudgetExhausted = budgetExhausted
+			result.TeamMemberQuotaExhausted = memberQuotaExhausted
+		} else if r.balanceMergeSettlementActive() {
 			// 合并结算：只把扣费作为不可变事件持久化到队列（与 dedup 认领同一事务，
 			// 因此和直接扣费一样精确一次）。真正的 users.balance 更新由
 			// UsageBalanceSettlementWorker 按用户合并执行，同一用户的并发扣费不再
@@ -410,6 +427,10 @@ func (r *usageBillingRepository) balanceMergeSettlementActive() bool {
 // 持久化（进程崩溃也不会丢），事务失败则两者一起回滚。队列按 (request_id, api_key_id)
 // 唯一，配合 dedup 保证一笔请求只扣一次。
 func enqueueUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
+	var teamID sql.NullInt64
+	if cmd.TeamID != nil && *cmd.TeamID > 0 {
+		teamID = sql.NullInt64{Int64: *cmd.TeamID, Valid: true}
+	}
 	var status int16
 	err := tx.QueryRowContext(ctx, `
 		INSERT INTO billing_balance_settlements (
@@ -417,13 +438,14 @@ func enqueueUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.Us
 			api_key_id,
 			request_fingerprint,
 			user_id,
+			team_id,
 			amount_usd,
 			status
 		)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
 		RETURNING status
-	`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, cmd.UserID, cmd.BalanceCost,
+	`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, cmd.UserID, teamID, cmd.BalanceCost,
 		service.BalanceSettlementPending,
 	).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -505,6 +527,9 @@ func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, am
 }
 
 func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.TeamID != nil && *cmd.TeamID > 0 {
+		return reserveTeamBatchImageBalance(ctx, tx, cmd)
+	}
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
@@ -537,6 +562,9 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 }
 
 func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.TeamID != nil && *cmd.TeamID > 0 {
+		return captureTeamBatchImageBalance(ctx, tx, cmd)
+	}
 	if cmd.HoldAmount <= 0 && cmd.ActualAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
@@ -569,6 +597,9 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 }
 
 func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.TeamID != nil && *cmd.TeamID > 0 {
+		return releaseTeamBatchImageBalance(ctx, tx, cmd)
+	}
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}

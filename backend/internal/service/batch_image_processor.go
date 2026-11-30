@@ -53,6 +53,7 @@ type BatchImageProviderProcessor struct {
 	Indexer          *BatchImageResultIndexer
 	BillingRepo      UsageBillingRepository
 	BillingCache     *BillingCacheService
+	APIKeyRepo       APIKeyRepository
 	AuthCache        APIKeyAuthCacheInvalidator
 	DefaultRequeue   time.Duration
 }
@@ -236,10 +237,16 @@ func (p *BatchImageProviderProcessor) releaseTerminalHold(ctx context.Context, j
 	if job.Status != BatchImageJobStatusFailed && job.Status != BatchImageJobStatusCancelled {
 		return nil
 	}
+	if job.TeamID == nil && p.APIKeyRepo != nil && job.APIKeyID != nil && *job.APIKeyID > 0 {
+		if key, keyErr := p.APIKeyRepo.GetByID(ctx, *job.APIKeyID); keyErr == nil && key != nil && key.TeamID != nil && *key.TeamID > 0 {
+			tid := *key.TeamID
+			job.TeamID = &tid
+		}
+	}
 	if err := releaseBatchImageBalanceHold(ctx, p.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
 		return err
 	}
-	invalidateBatchImageUserBalanceAndAuthCache(ctx, p.BillingCache, p.AuthCache, job.UserID)
+	invalidateBatchImageBalanceAndAuthCache(ctx, p.BillingCache, p.AuthCache, job.UserID, job.TeamID)
 	return nil
 }
 

@@ -118,7 +118,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type { NavigationMenuItem } from '@nuxt/ui'
-import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useSubscriptionStore } from '@/stores'
+import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useSubscriptionStore, useTeamsStore } from '@/stores'
 import { useTicketNotificationStore, type TicketScope } from '@/stores/ticketNotifications'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
@@ -170,6 +170,7 @@ const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const subscriptionStore = useSubscriptionStore()
+const teamsStore = useTeamsStore()
 const ticketStore = useTicketNotificationStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
@@ -204,6 +205,7 @@ const flagPayment = makeSidebarFlag(FeatureFlags.payment)
 const flagCrypto = makeSidebarFlag(FeatureFlags.crypto)
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
+const flagTeams = makeSidebarFlag(FeatureFlags.teams)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
@@ -234,6 +236,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
         ...(withDashboard ? [{ path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' }] : []),
         { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' },
         { path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', hideInSimpleMode: true },
+        { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
       ],
     },
     {
@@ -373,6 +376,7 @@ const adminNavItems = computed((): NavItem[] => {
       ],
     },
     { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', hideInSimpleMode: true },
+    { path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', hideInSimpleMode: true },
     {
       path: '/admin/orders',
       label: t('nav.orderManagement'),
@@ -469,6 +473,12 @@ function ticketBadge(path: string): NavigationMenuItem['badge'] | undefined {
   return { label: unread > 99 ? '99+' : unread, color: 'neutral', variant: 'subtle', size: 'sm' }
 }
 
+function teamsBadge(): NavigationMenuItem['badge'] | undefined {
+  const pending = teamsStore.pendingInvitesCount
+  if (!pending) return undefined
+  return { label: pending > 99 ? '99+' : pending, color: 'primary', variant: 'subtle', size: 'sm' }
+}
+
 // Onboarding tour anchors (components/Guide/steps.ts) on the matching links.
 function tourAttrs(path: string): Record<string, string> {
   const anchor = SIDEBAR_TOUR_ANCHORS[path]
@@ -513,6 +523,7 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
       value: item.path,
       active: isActive(item.path),
       badge: ticketBadge(item.path),
+      ...(item.path === '/teams' && teamsBadge() ? { badge: teamsBadge() } : {}),
       'aria-label': item.label,
       ...tourAttrs(item.path),
       onSelect: () => handleMenuItemClick(item.path)
@@ -638,6 +649,9 @@ onMounted(() => {
   void refreshSubsiteOwnerAccess()
   if (authStore.user && !authStore.isAdminObserver && appStore.subsiteId === 0 && !authStore.isSubsiteUser && !ownsSubsite.value) {
     void refreshSubsiteApplicationAccess()
+  }
+  if (authStore.user && !authStore.isSimpleMode && !appStore.backendModeEnabled && isFeatureFlagEnabled(FeatureFlags.teams)) {
+    void teamsStore.fetchMyInvitations().catch(() => {})
   }
   if (isAdmin.value && !authStore.isAdminObserver) {
     adminSettingsStore.fetch()

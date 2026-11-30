@@ -105,7 +105,7 @@ func (s *BillingCacheService) reserveAdmission(
 	}
 
 	// ── 2. 余额在途预留：沿用原来的开关、上限与 fail-open/fail-closed 语义 ──
-	balanceCache, balanceAmount, balanceErr := s.reserveBalanceInflight(ctx, user, group, subscription, estimate, requestID, ttl)
+	balanceCache, teamBalanceCache, balanceAmount, balanceErr := s.reserveBalanceInflight(ctx, user, apiKey, group, subscription, estimate, requestID, ttl)
 	if balanceErr != nil {
 		// 余额预占失败要把已经登记的 key 配额释放掉，避免泄漏到 TTL 过期。
 		if quotaCache != nil {
@@ -118,13 +118,19 @@ func (s *BillingCacheService) reserveAdmission(
 		}
 		return nil, balanceErr
 	}
-	if balanceCache == nil && quotaCache == nil {
+	if balanceCache == nil && teamBalanceCache == nil && quotaCache == nil {
 		return nil, nil
 	}
 
+	var reservedTeamID int64
+	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		reservedTeamID = *apiKey.TeamID
+	}
 	r := &InflightReservation{
 		cache:      balanceCache,
+		teamCache:  teamBalanceCache,
 		userID:     user.ID,
+		teamID:     reservedTeamID,
 		requestID:  requestID,
 		amount:     estimate,
 		ttl:        ttl,
@@ -134,7 +140,7 @@ func (s *BillingCacheService) reserveAdmission(
 	if quotaCache != nil {
 		r.quotaAmount = estimate
 	}
-	if balanceCache != nil && balanceAmount > 0 {
+	if (balanceCache != nil || teamBalanceCache != nil) && balanceAmount > 0 {
 		r.balanceAmount = balanceAmount
 		r.amount = balanceAmount
 	}
@@ -146,6 +152,13 @@ func (s *BillingCacheService) reserveAdmission(
 			if renewer, ok := s.cache.(InflightBalanceReservationRenewer); ok && renewer != nil {
 				r.renewers = append(r.renewers, func(ctx context.Context) (bool, error) {
 					return renewer.RenewInflightBalance(ctx, user.ID, requestID, ttl)
+				})
+			}
+		} else if teamBalanceCache != nil && reservedTeamID > 0 {
+			if renewer, ok := s.cache.(TeamInflightBalanceReservationRenewer); ok && renewer != nil {
+				tid := reservedTeamID
+				r.renewers = append(r.renewers, func(ctx context.Context) (bool, error) {
+					return renewer.RenewTeamInflightBalance(ctx, tid, requestID, ttl)
 				})
 			}
 		}
@@ -202,10 +215,11 @@ func (s *BillingCacheService) ReserveAdmissionDelta(
 	}
 
 	var balanceCache InflightBalanceReservationCache
+	var teamBalanceCache TeamInflightBalanceReservationCache
 	var balanceAmount float64
 	if balanceDelta > 0 {
 		var balanceErr error
-		balanceCache, balanceAmount, balanceErr = s.reserveBalanceInflight(ctx, user, group, subscription, balanceDelta, requestID, ttl)
+		balanceCache, teamBalanceCache, balanceAmount, balanceErr = s.reserveBalanceInflight(ctx, user, apiKey, group, subscription, balanceDelta, requestID, ttl)
 		if balanceErr != nil {
 			if quotaCache != nil {
 				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReleaseTimeout)
@@ -218,13 +232,19 @@ func (s *BillingCacheService) ReserveAdmissionDelta(
 			return nil, balanceErr
 		}
 	}
-	if balanceCache == nil && quotaCache == nil {
+	if balanceCache == nil && teamBalanceCache == nil && quotaCache == nil {
 		return nil, nil
 	}
 
+	var reservedTeamID int64
+	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		reservedTeamID = *apiKey.TeamID
+	}
 	r := &InflightReservation{
 		cache:      balanceCache,
+		teamCache:  teamBalanceCache,
 		userID:     user.ID,
+		teamID:     reservedTeamID,
 		requestID:  requestID,
 		amount:     quotaDelta,
 		ttl:        ttl,
@@ -234,7 +254,7 @@ func (s *BillingCacheService) ReserveAdmissionDelta(
 	if quotaCache != nil {
 		r.quotaAmount = quotaDelta
 	}
-	if balanceCache != nil && balanceAmount > 0 {
+	if (balanceCache != nil || teamBalanceCache != nil) && balanceAmount > 0 {
 		r.balanceAmount = balanceAmount
 		r.amount = balanceAmount
 	}
@@ -245,6 +265,13 @@ func (s *BillingCacheService) ReserveAdmissionDelta(
 		if renewer, ok := s.cache.(InflightBalanceReservationRenewer); ok && renewer != nil {
 			r.renewers = append(r.renewers, func(ctx context.Context) (bool, error) {
 				return renewer.RenewInflightBalance(ctx, user.ID, requestID, ttl)
+			})
+		}
+	} else if teamBalanceCache != nil && reservedTeamID > 0 {
+		if renewer, ok := s.cache.(TeamInflightBalanceReservationRenewer); ok && renewer != nil {
+			tid := reservedTeamID
+			r.renewers = append(r.renewers, func(ctx context.Context) (bool, error) {
+				return renewer.RenewTeamInflightBalance(ctx, tid, requestID, ttl)
 			})
 		}
 	}
@@ -393,39 +420,74 @@ func (s *BillingCacheService) CheckAPIKeyChargeEligibility(ctx context.Context, 
 func (s *BillingCacheService) reserveBalanceInflight(
 	ctx context.Context,
 	user *User,
+	apiKey *APIKey,
 	group *Group,
 	subscription *UserSubscription,
 	estimate float64,
 	requestID string,
 	ttl time.Duration,
-) (InflightBalanceReservationCache, float64, error) {
+) (InflightBalanceReservationCache, TeamInflightBalanceReservationCache, float64, error) {
 	cfg, ok := s.inflightReservationConfig()
 	if !ok || user == nil {
-		return nil, 0, nil
+		return nil, nil, 0, nil
 	}
-	if group != nil && group.IsSubscriptionType() && subscription != nil {
-		return nil, 0, nil
+	isTeamKey := apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0
+	if !isTeamKey && group != nil && group.IsSubscriptionType() && subscription != nil {
+		return nil, nil, 0, nil
 	}
 	amount := estimate
 	if cfg.MaxReservationUSD > 0 && amount > cfg.MaxReservationUSD {
 		amount = cfg.MaxReservationUSD
 	}
 	if !validCost(amount) {
-		return nil, 0, nil
+		return nil, nil, 0, nil
 	}
+	if isTeamKey {
+		teamID := *apiKey.TeamID
+		tc, ok := s.cache.(TeamInflightBalanceReservationCache)
+		if !ok || tc == nil {
+			return nil, nil, 0, nil
+		}
+		balance, err := s.GetTeamBalance(ctx, teamID)
+		if err != nil {
+			if cfg.FailClosedOnReserveError {
+				logger.LegacyPrintf("service.billing_cache", "Error: inflight reservation team balance read failed for team %d (fail-closed): %v", teamID, err)
+				return nil, nil, 0, ErrInsufficientTeamBalance
+			}
+			logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation team balance read failed for team %d (fail-open): %v", teamID, err)
+			return nil, nil, 0, nil
+		}
+		reserveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReserveTimeout)
+		allowed, inflight, err := tc.ReserveTeamInflightBalance(reserveCtx, teamID, requestID, amount, balance, ttl)
+		cancel()
+		if err != nil {
+			if cfg.FailClosedOnReserveError {
+				logger.LegacyPrintf("service.billing_cache", "Error: team inflight reservation failed for team %d (fail-closed): %v", teamID, err)
+				return nil, nil, 0, ErrInsufficientTeamBalance
+			}
+			logger.LegacyPrintf("service.billing_cache", "Warning: team inflight reservation failed for team %d (fail-open): %v", teamID, err)
+			return nil, nil, 0, nil
+		}
+		if !allowed {
+			logger.LegacyPrintf("service.billing_cache", "team inflight reservation rejected: team=%d balance=%.6f inflight=%.6f estimate=%.6f", teamID, balance, inflight, amount)
+			return nil, nil, 0, ErrInsufficientTeamBalance
+		}
+		return nil, tc, amount, nil
+	}
+
 	rc, ok := s.cache.(InflightBalanceReservationCache)
 	if !ok || rc == nil {
-		return nil, 0, nil
+		return nil, nil, 0, nil
 	}
 
 	balance, err := s.GetUserBalance(ctx, user.ID)
 	if err != nil {
 		if cfg.FailClosedOnReserveError {
 			logger.LegacyPrintf("service.billing_cache", "Error: inflight reservation balance read failed for user %d (fail-closed): %v", user.ID, err)
-			return nil, 0, ErrInsufficientBalance
+			return nil, nil, 0, ErrInsufficientBalance
 		}
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation balance read failed for user %d (fail-open): %v", user.ID, err)
-		return nil, 0, nil
+		return nil, nil, 0, nil
 	}
 
 	reserveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReserveTimeout)
@@ -434,16 +496,16 @@ func (s *BillingCacheService) reserveBalanceInflight(
 	if err != nil {
 		if cfg.FailClosedOnReserveError {
 			logger.LegacyPrintf("service.billing_cache", "Error: inflight reservation failed for user %d (fail-closed): %v", user.ID, err)
-			return nil, 0, ErrInsufficientBalance
+			return nil, nil, 0, ErrInsufficientBalance
 		}
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation failed for user %d (fail-open): %v", user.ID, err)
-		return nil, 0, nil
+		return nil, nil, 0, nil
 	}
 	if !allowed {
 		logger.LegacyPrintf("service.billing_cache", "inflight reservation rejected: user=%d balance=%.6f inflight=%.6f estimate=%.6f", user.ID, balance, inflight, amount)
-		return nil, 0, ErrInsufficientBalance
+		return nil, nil, 0, ErrInsufficientBalance
 	}
-	return rc, amount, nil
+	return rc, nil, amount, nil
 }
 
 // reserveAPIKeyQuota 为 quota>0 的 key 登记在途预占。

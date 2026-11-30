@@ -128,6 +128,22 @@ func (s *OpenAIGatewayService) SetSubsiteService(subsiteService *SubsiteService)
 	}
 }
 
+// SetTeamUsageDailyRecorder attaches the optional TeamRepository/recorder for team_usage_daily rollups.
+func (s *OpenAIGatewayService) SetTeamUsageDailyRecorder(recorder TeamUsageDailyRecorder) {
+	if s != nil {
+		s.teamUsageRecorder = recorder
+	}
+}
+
+func (s *OpenAIGatewayService) openAIRateResolver() *userGroupRateResolver {
+	if s.userGroupRateResolver != nil {
+		return s.userGroupRateResolver
+	}
+	resolver := newUserGroupRateResolver(nil, nil, resolveUserGroupRateCacheTTL(s.cfg), nil, "service.openai_gateway")
+	resolver.SetSubsiteService(s.subsiteService)
+	return resolver
+}
+
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by OpenAI usage billing.
 func (s *OpenAIGatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
 	rate, _ := s.resolveUserGroupRateWithSubsite(ctx, nil, nil, userID, groupID, groupDefaultMultiplier)
@@ -138,12 +154,19 @@ func (s *OpenAIGatewayService) resolveUserGroupRateWithSubsite(ctx context.Conte
 	if s == nil {
 		return groupDefaultMultiplier, SubsiteRateResolution{EffectiveRate: groupDefaultMultiplier, FloorRate: groupDefaultMultiplier}
 	}
-	resolver := s.userGroupRateResolver
-	if resolver == nil {
-		resolver = newUserGroupRateResolver(nil, nil, resolveUserGroupRateCacheTTL(s.cfg), nil, "service.openai_gateway")
-		resolver.SetSubsiteService(s.subsiteService)
+	return s.openAIRateResolver().ResolveWithSubsiteMeta(ctx, user, group, userID, groupID, groupDefaultMultiplier)
+}
+
+func (s *OpenAIGatewayService) resolveAPIKeyRateWithSubsite(ctx context.Context, apiKey *APIKey, user *User, group *Group, userID, groupID int64, groupDefaultMultiplier float64) (float64, SubsiteRateResolution) {
+	if s == nil {
+		return groupDefaultMultiplier, SubsiteRateResolution{EffectiveRate: groupDefaultMultiplier, FloorRate: groupDefaultMultiplier}
 	}
-	return resolver.ResolveWithSubsiteMeta(ctx, user, group, userID, groupID, groupDefaultMultiplier)
+	return s.openAIRateResolver().ResolveForAPIKeyWithSubsiteMeta(ctx, apiKey, user, group, userID, groupID, groupDefaultMultiplier)
+}
+
+func (s *OpenAIGatewayService) resolveAPIKeyRateMultiplier(ctx context.Context, apiKey *APIKey, groupID int64, groupDefaultMultiplier float64) float64 {
+	rate, _ := s.resolveAPIKeyRateWithSubsite(ctx, apiKey, nil, apiKeyGroupFromKey(apiKey), balancePreauthorizationAPIKeyUserID(apiKey), groupID, groupDefaultMultiplier)
+	return rate
 }
 
 // resolveUserGroupRateMultiplierSnapshotOnly reads only a warm local override
@@ -154,12 +177,14 @@ func (s *OpenAIGatewayService) resolveUserGroupRateMultiplierSnapshotOnly(userID
 	if s == nil {
 		return groupDefaultMultiplier
 	}
-	resolver := s.userGroupRateResolver
-	if resolver == nil {
-		resolver = newUserGroupRateResolver(nil, nil, resolveUserGroupRateCacheTTL(s.cfg), nil, "service.openai_gateway")
-		resolver.SetSubsiteService(s.subsiteService)
+	return s.openAIRateResolver().ResolveSnapshotOnly(userID, groupID, groupDefaultMultiplier)
+}
+
+func (s *OpenAIGatewayService) resolveAPIKeyRateMultiplierSnapshotOnly(apiKey *APIKey, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	if s == nil {
+		return groupDefaultMultiplier
 	}
-	return resolver.ResolveSnapshotOnly(userID, groupID, groupDefaultMultiplier)
+	return s.openAIRateResolver().ResolveForAPIKeySnapshotOnly(apiKey, userID, groupID, groupDefaultMultiplier)
 }
 
 // openAIUsagePricingAt 返回本次用量记录使用的定价时刻：优先请求级 PricingAt
@@ -265,7 +290,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	var subsiteRes SubsiteRateResolution
 	if apiKey.GroupID != nil && apiKey.Group != nil {
-		multiplier, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, apiKey.Group, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		multiplier, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, apiKey.Group, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
 	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。
 	// 高峰因子按请求级 PricingAt 现算（与利润门 D 同源同刻，跨峰谷请求不中途
@@ -322,7 +347,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			billingBaseMultiplier = rebased
 			toolMultiplier = resolveToolRateMultiplier(apiKey, rebased)
 			if claudeGroup.ID > 0 {
-				_, subsiteRes = s.resolveUserGroupRateWithSubsite(ctx, user, claudeGroup, user.ID, claudeGroup.ID, claudeGroup.RateMultiplier)
+				_, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, claudeGroup, user.ID, claudeGroup.ID, claudeGroup.RateMultiplier)
 			} else {
 				subsiteRes = SubsiteRateResolution{Applied: true, EffectiveRate: rebased, FloorRate: rebased, EligibleForSpread: false}
 			}
@@ -498,6 +523,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	usageLog := &UsageLog{
 		UserID:                   user.ID,
+		TeamID:                   cloneInt64Pointer(apiKey.TeamID),
 		APIKeyID:                 apiKey.ID,
 		AccountID:                account.ID,
 		RequestID:                requestID,
@@ -655,6 +681,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		observeSmallUsage(ctx, usageLog, account, errSmallSimpleMode, false)
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+		recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
 		logger.LegacyPrintf("service.openai_gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil

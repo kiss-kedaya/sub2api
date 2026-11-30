@@ -43,6 +43,7 @@ func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, in
 			SubsiteEffectiveRate:  subsiteEff,
 			SubsiteFloorRate:      subsiteFloor,
 			SubsiteSpreadEligible: subsiteEligible,
+			TeamSubsiteID:         teamSubsiteIDFromAPIKey(input.APIKey),
 		}
 		capture.intent.Usage.User, capture.intent.Usage.APIKey, capture.intent.Usage.Account, capture.intent.Usage.Group, capture.intent.Usage.Subscription = nil, nil, nil, nil, nil
 	}
@@ -126,6 +127,21 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 		if result.APIKeyQuotaExhausted {
 			invalidateExhaustedAPIKeyAuthCache(ctx, s.getAuthCacheInvalidator(), cmd.UserID, cmd.APIKeyID)
 		}
+		if cmd.TeamID != nil && *cmd.TeamID > 0 {
+			if result.TeamBudgetExhausted {
+				if teamInv, ok := s.getAuthCacheInvalidator().(interface {
+					InvalidateAuthCacheByTeamID(context.Context, int64)
+				}); ok {
+					teamInv.InvalidateAuthCacheByTeamID(ctx, *cmd.TeamID)
+				}
+			} else if result.TeamMemberQuotaExhausted {
+				if memberInv, ok := s.getAuthCacheInvalidator().(interface {
+					InvalidateAuthCacheByTeamAndUserID(context.Context, int64, int64)
+				}); ok {
+					memberInv.InvalidateAuthCacheByTeamAndUserID(ctx, *cmd.TeamID, cmd.UserID)
+				}
+			}
+		}
 		if s.billingCacheService != nil && cmd.APIKeyRateLimitCost > 0 {
 			s.billingCacheService.QueueUpdateAPIKeyRateLimitUsage(cmd.APIKeyID, cmd.APIKeyRateLimitCost)
 		}
@@ -133,7 +149,7 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			// Reuse existing quota/notification updates after the authoritative
 			// ledger commit. Subscription counters below are invalidated rather
 			// than incremented, so suppress that one optimistic update here.
-			key := &APIKey{ID: cmd.APIKeyID, UserID: cmd.UserID, GroupID: intent.Usage.GroupID}
+			key := &APIKey{ID: cmd.APIKeyID, UserID: cmd.UserID, TeamID: cloneInt64Pointer(cmd.TeamID), GroupID: intent.Usage.GroupID}
 			cost := &CostBreakdown{ActualCost: intent.Usage.ActualCost, TotalCost: intent.Usage.TotalCost}
 			params := &postUsageBillingParams{Cost: cost, User: &User{ID: cmd.UserID}, APIKey: key, Account: &Account{ID: cmd.AccountID, Type: cmd.AccountType}, AccountRateMultiplier: 1, Platform: intent.QuotaPlatform}
 			if intent.Usage.AccountRateMultiplier != nil {
@@ -150,6 +166,8 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 		if s.subsiteService != nil {
 			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 				UserID:               cmd.UserID,
+				IsTeamScope:          cmd.TeamID != nil && *cmd.TeamID > 0,
+				TeamSubsiteID:        cloneInt64Pointer(intent.TeamSubsiteID),
 				GroupID:              intent.Usage.GroupID,
 				SourceType:           SubsiteLedgerSourceUsage,
 				SourceRefID:          cmd.RequestID,
@@ -164,6 +182,11 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 				SpreadEligible:       intent.SubsiteSpreadEligible,
 			})
 		}
+		cachedUsage := intent.Usage
+		if cachedUsage.TeamID == nil && cmd.TeamID != nil {
+			cachedUsage.TeamID = cloneInt64Pointer(cmd.TeamID)
+		}
+		recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &cachedUsage)
 	}
 	if cmd.BalancePreauthorized {
 		var finalizeErr error
@@ -175,6 +198,7 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 				RequestID:          cmd.RequestID,
 				APIKeyID:           cmd.APIKeyID,
 				UserID:             cmd.UserID,
+				TeamID:             cloneInt64Pointer(cmd.TeamID),
 				RequestFingerprint: cmd.RequestFingerprint,
 				Amount:             cmd.BalanceCost,
 				Status:             BalanceSettlementFinalizationPending,
@@ -186,7 +210,16 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	}
 	if s.billingCacheService != nil {
 		if !cmd.BalancePreauthorized {
-			if result != nil && result.BalanceSettlementDeferred {
+			if cmd.TeamID != nil && *cmd.TeamID > 0 {
+				teamID := *cmd.TeamID
+				if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+					s.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)
+				} else if result != nil && result.NewBalance != nil && !s.billingDeps().mergeSettlementEnabled() {
+					s.billingCacheService.QueueSetTeamBalance(teamID, *result.NewBalance)
+				} else if result != nil && result.Applied && cmd.BalanceCost > 0 {
+					s.billingCacheService.deductTeamBalanceCacheRelative(ctx, teamID, cmd.BalanceCost, "service.gemini_cached_content")
+				}
+			} else if result != nil && result.BalanceSettlementDeferred {
 				if result.Applied && cmd.BalanceCost > 0 {
 					s.billingCacheService.deductBalanceCacheRelative(ctx, cmd.UserID, cmd.BalanceCost, "service.gemini_cached_content")
 				}

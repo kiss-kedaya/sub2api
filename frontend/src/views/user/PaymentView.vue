@@ -31,6 +31,20 @@
             <UButton to="/orders" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('payment.orders.title') }}</UButton>
           </template>
         </UserPageHeader>
+        <div
+          v-if="showTeamBillingNote && paymentPhase === 'select' && !selectedPlan"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-elevated/40 px-3.5 py-2 text-xs text-muted"
+          data-test="payment-team-billing-hint"
+        >
+          <span class="inline-flex items-center gap-2">
+            <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+            {{ t('teams.adapters.fundTeamHint') }}
+          </span>
+          <router-link :to="teamBillingTarget" class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+            {{ t('teams.adapters.goToTeamBilling') }}
+            <span aria-hidden="true">→</span>
+          </router-link>
+        </div>
         <!-- Tab Switcher (hide during payment and subscription confirm) -->
         <p
           v-if="isAdmin && tabs.length > 1 && paymentPhase === 'select' && !selectedPlan"
@@ -399,9 +413,11 @@ import { marked } from 'marked'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import '@/styles/announcement-markdown.css'
 import { useRoute, useRouter } from 'vue-router'
+import { getActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { usePaymentStore } from '@/stores/payment'
 import { useSubscriptionStore } from '@/stores/subscriptions'
+import { useTeamsStore } from '@/stores/teams'
 import { useAppStore } from '@/stores'
 import { paymentAPI } from '@/api/payment'
 import { adminPaymentAPI } from '@/api/admin/payment'
@@ -448,10 +464,17 @@ const i18n = useI18n()
 const { t } = i18n
 const route = useRoute()
 const router = useRouter()
+const teamsStore = getActivePinia() ? useTeamsStore() : null
 const authStore = useAuthStore()
 const paymentStore = usePaymentStore()
 const subscriptionStore = useSubscriptionStore()
 const appStore = useAppStore()
+const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
+const showTeamBillingNote = computed(() => teamsEnabled.value && (teamsStore?.myTeams.length ?? 0) > 0)
+const teamBillingTarget = computed(() => {
+  const active = teamsStore?.activeTeam ?? teamsStore?.myTeams[0]
+  return active ? `/teams/${active.id}?tab=billing` : '/teams'
+})
 // 密钥轮换门禁：未完成整改时充值中心与订阅购买整体替换为整改卡片。
 const { required: keyRotationRequired, status: keyRotationStatus } = useKeyRotationGate()
 const riskAckActive = computed(
@@ -1522,6 +1545,9 @@ onMounted(async () => {
   finally { loading.value = false }
   // Fetch active subscriptions (uses cache, non-blocking)
   subscriptionStore.fetchActiveSubscriptions().catch(() => {})
+  if (teamsEnabled.value && teamsStore) {
+    teamsStore.fetchMyTeams().catch(() => {})
+  }
 })
 
 onUnmounted(() => {

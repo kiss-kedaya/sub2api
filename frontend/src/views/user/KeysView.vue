@@ -4,6 +4,38 @@
       <template #filters>
         <div class="flex flex-col gap-3">
           <TwoFactorSuggestionBanner storage-key="keys" />
+          <div
+            v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-default px-3.5 py-2.5"
+            data-test="keys-team-scope-strip"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+              <span class="text-xs font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
+              <div class="min-w-44 w-auto sm:w-56">
+                <Select
+                  v-model="keyScopeTeamId"
+                  :options="keyScopeOptions"
+                  data-test="keys-team-scope-select"
+                  @change="onKeyScopeChange"
+                />
+              </div>
+              <span v-if="keyScopeTeamId !== null" class="text-xs text-muted">
+                {{ t('teams.adapters.teamKeysReadOnlyHint') }}
+              </span>
+            </div>
+            <UButton
+              v-if="keyScopeTeamId !== null"
+              :to="`/teams/${keyScopeTeamId}?tab=keys`"
+              size="xs"
+              color="primary"
+              variant="soft"
+              trailing-icon="i-lucide-arrow-up-right"
+              data-test="keys-open-team-workspace"
+            >
+              {{ t('teams.adapters.openTeamKeys') }}
+            </UButton>
+          </div>
           <!-- 一键处理：直接把待整改的 Key 收拢成一屏，逐把轮换或加白名单 -->
           <div
             v-if="showRotationOnly"
@@ -1731,10 +1763,13 @@ import '@/styles/console-workspace.css'
 	import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, inject, type ComponentPublicInstance } from 'vue'
 	import { routeLocationKey, routerKey } from 'vue-router'
 	import { useI18n } from 'vue-i18n'
-	import { useAppStore } from '@/stores/app'
-	import { useOnboardingStore } from '@/stores/onboarding'
-	import { useAuthStore } from '@/stores/auth'
-	import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { getActivePinia } from 'pinia'
+import { useAppStore } from '@/stores/app'
+import { useOnboardingStore } from '@/stores/onboarding'
+import { useAuthStore } from '@/stores/auth'
+import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { useTeamsStore } from '@/stores/teams'
+import { teamsAPI } from '@/api/teams'
 import { cancelCollapseMotion, collapseHeight, expandHeight } from '@/utils/collapseMotion'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 import IpWhitelistAssist from '@/components/keys/IpWhitelistAssist.vue'
@@ -1818,6 +1853,21 @@ interface GroupOption {
 }
 
 const appStore = useAppStore()
+const teamsStore = getActivePinia() ? useTeamsStore() : null
+const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
+const keyScopeTeamId = ref<number | null>(null)
+const keyScopeOptions = computed(() => [
+  { value: null, label: t('teams.adapters.scopePersonal') },
+  ...(teamsStore?.myTeams ?? []).map((team) => ({
+    value: team.id,
+    label: t('teams.adapters.scopeTeamOption', { name: team.name }),
+  })),
+])
+const onKeyScopeChange = () => {
+  pagination.value.page = 1
+  selectedKeyIds.value = []
+  void loadApiKeys()
+}
 const onboardingStore = useOnboardingStore()
 const authStore = useAuthStore()
 // 本标签页创建/轮换得到的明文只放内存，刷新或登出即失效。
@@ -2623,6 +2673,23 @@ const loadApiKeys = async () => {
   const { signal } = controller
   loading.value = true
   try {
+    if (keyScopeTeamId.value !== null) {
+      const response = await teamsAPI.listTeamAPIKeys(keyScopeTeamId.value, {
+        page: pagination.value.page,
+        page_size: pagination.value.page_size,
+        ...activeListFilters(),
+      })
+      if (signal.aborted) return
+      apiKeys.value = response.items
+      pruneSelection()
+      pagination.value.total = response.total
+      pagination.value.pages = response.pages
+      usageStats.value = {}
+      keyOverview.value = {}
+      queueWaiting.value = {}
+      loading.value = false
+      return
+    }
     const response = await keysAPI.list(pagination.value.page, pagination.value.page_size, activeListFilters(), {
       signal
     })
@@ -3985,6 +4052,9 @@ onMounted(() => {
   loadUserGroupRates()
   loadPublicSettings()
   loadCustomEndpoints()
+  if (teamsEnabled.value && teamsStore) {
+    void teamsStore.fetchMyTeams().catch(() => {})
+  }
   consumeQuickCreateQuery()
   document.addEventListener('click', closeGroupSelector)
   window.addEventListener('resize', handleFloatingDropdownReposition)

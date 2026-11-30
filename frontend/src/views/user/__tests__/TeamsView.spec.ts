@@ -1,0 +1,604 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, reactive } from 'vue'
+import TeamsView from '@/views/user/TeamsView.vue'
+import TeamWorkspaceView from '@/views/user/TeamWorkspaceView.vue'
+import type {
+  Team,
+  TeamDetail,
+  TeamInvitation,
+  TeamInvitationCreated,
+  TeamMember,
+  TeamSummary,
+  TeamUsageSummary,
+  TeamWalletTransferResult,
+} from '@/types/teams'
+
+const mockPush = vi.fn().mockResolvedValue(undefined)
+const mockReplace = vi.fn().mockResolvedValue(undefined)
+const mockRoute = reactive({
+  params: { id: '1' } as Record<string, string>,
+  query: {} as Record<string, string>,
+})
+
+vi.mock('vue-router', async () => {
+  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  return {
+    ...actual,
+    useRouter: () => ({
+      push: mockPush,
+      replace: mockReplace,
+    }),
+    useRoute: () => mockRoute,
+  }
+})
+
+vi.mock('vue-i18n', async () => {
+  const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
+  return {
+    ...actual,
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        params ? `${key}:${JSON.stringify(params)}` : key,
+    }),
+  }
+})
+
+const mockShowSuccess = vi.fn()
+const mockShowError = vi.fn()
+const mockShowWarning = vi.fn()
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    apiBaseUrl: 'https://api.example.com',
+    cachedPublicSettings: { api_base_url: 'https://api.example.com' },
+    showSuccess: mockShowSuccess,
+    showError: mockShowError,
+    showWarning: mockShowWarning,
+  }),
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    user: { id: 10, email: 'owner@example.com', username: 'owner' },
+    isAuthenticated: true,
+    refreshUser: vi.fn().mockResolvedValue(undefined),
+  }),
+}))
+
+const mockTeamsStoreState = reactive({
+  myTeams: [] as TeamSummary[],
+  pendingInvites: [] as TeamInvitation[],
+  activeTeamId: null as number | null,
+  loading: false,
+})
+
+const mockFetchMyTeams = vi.fn()
+const mockFetchMyInvitations = vi.fn()
+const mockSetActiveTeamId = vi.fn((id: number | null) => {
+  mockTeamsStoreState.activeTeamId = id
+})
+
+vi.mock('@/stores/teams', () => ({
+  useTeamsStore: () => ({
+    get myTeams() {
+      return mockTeamsStoreState.myTeams
+    },
+    get pendingInvites() {
+      return mockTeamsStoreState.pendingInvites
+    },
+    get pendingInvitesCount() {
+      return mockTeamsStoreState.pendingInvites.filter((i) => i.status === 'pending').length
+    },
+    get activeTeamId() {
+      return mockTeamsStoreState.activeTeamId
+    },
+    get loading() {
+      return mockTeamsStoreState.loading
+    },
+    fetchMyTeams: mockFetchMyTeams,
+    fetchMyInvitations: mockFetchMyInvitations,
+    setActiveTeamId: mockSetActiveTeamId,
+  }),
+}))
+
+const mockCreateTeam = vi.fn()
+const mockAcceptInvitationById = vi.fn()
+const mockDeclineInvitation = vi.fn()
+const mockGetTeamDetail = vi.fn()
+const mockGetTeamMembers = vi.fn()
+const mockGetTeamInvitations = vi.fn()
+const mockCreateTeamInvitation = vi.fn()
+const mockDepositToTeam = vi.fn()
+const mockGetTeamWalletLedger = vi.fn()
+const mockGetTeamUsageSummary = vi.fn()
+const mockGetTeamUsageLogs = vi.fn()
+const mockGetTeamAPIKeys = vi.fn()
+
+vi.mock('@/api/teams', () => ({
+  teamsAPI: {
+    createTeam: (...args: unknown[]) => mockCreateTeam(...args),
+    acceptInvitationById: (...args: unknown[]) => mockAcceptInvitationById(...args),
+    declineInvitation: (...args: unknown[]) => mockDeclineInvitation(...args),
+    getTeamDetail: (...args: unknown[]) => mockGetTeamDetail(...args),
+    listMembers: (...args: unknown[]) => mockGetTeamMembers(...args),
+    listTeamInvitations: (...args: unknown[]) => mockGetTeamInvitations(...args),
+    createInvitation: (...args: unknown[]) => mockCreateTeamInvitation(...args),
+    depositToTeam: (...args: unknown[]) => mockDepositToTeam(...args),
+    listWalletLedger: (...args: unknown[]) => mockGetTeamWalletLedger(...args),
+    getTeamUsageSummary: (...args: unknown[]) => mockGetTeamUsageSummary(...args),
+    getTeamMemberUsageBreakdown: vi.fn().mockResolvedValue([]),
+    getTeamUsage: (...args: unknown[]) => mockGetTeamUsageLogs(...args),
+    listTeamAPIKeys: (...args: unknown[]) => mockGetTeamAPIKeys(...args),
+  },
+}))
+
+vi.mock('@/api/keys', () => ({
+  keysAPI: {
+    getVerificationFactors: vi.fn().mockResolvedValue({ available_methods: [] }),
+  },
+}))
+
+vi.mock('@/api/groups', () => ({
+  userGroupsAPI: {
+    getAvailable: vi.fn().mockResolvedValue([
+      { id: 1, name: 'Claude Standard', platform: 'anthropic', rate_multiplier: 1, status: 'active', subscription_type: 'standard' },
+    ]),
+  },
+}))
+
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copyToClipboard: vi.fn().mockResolvedValue(true),
+  }),
+}))
+
+const PassThroughSlotStub = defineComponent({
+  setup(_, { slots }) {
+    return () => h('div', slots.default?.())
+  },
+})
+
+const PageHeaderStub = defineComponent({
+  props: {
+    title: { type: String, default: '' },
+    description: { type: String, default: '' },
+  },
+  setup(props, { slots }) {
+    return () =>
+      h('header', [
+        h('h1', props.title),
+        slots.badge?.(),
+        slots.actions?.(),
+      ])
+  },
+})
+
+const BaseDialogStub = defineComponent({
+  props: {
+    show: { type: Boolean, default: false },
+    title: { type: String, default: '' },
+  },
+  emits: ['close'],
+  setup(props, { slots }) {
+    return () =>
+      props.show
+        ? h('div', { class: 'dialog-stub', 'data-title': props.title }, [
+            slots.default?.(),
+            slots.footer?.(),
+          ])
+        : null
+  },
+})
+
+const DataTableStub = defineComponent({
+  props: {
+    columns: { type: Array, default: () => [] },
+    data: { type: Array, default: () => [] },
+    loading: { type: Boolean, default: false },
+  },
+  setup(props, { slots }) {
+    return () =>
+      h('div', { class: 'data-table-stub' }, [
+        ...(props.data as Array<Record<string, unknown>>).map((row, idx) =>
+          h(
+            'div',
+            { key: idx, class: 'data-table-row' },
+            (props.columns as Array<{ key: string }>).map((col) =>
+              slots[`cell-${col.key}`]
+                ? slots[`cell-${col.key}`]!({ row, value: row[col.key] })
+                : h('span', String(row[col.key] ?? '')),
+            ),
+          ),
+        ),
+        (props.data as unknown[]).length === 0 ? slots.empty?.() : null,
+      ])
+  },
+})
+
+const ConsoleTabsStub = defineComponent({
+  props: {
+    modelValue: { type: String, default: '' },
+    items: { type: Array, default: () => [] },
+  },
+  emits: ['update:modelValue'],
+  setup(props, { emit }) {
+    return () =>
+      h(
+        'div',
+        { class: 'console-tabs-stub' },
+        (props.items as Array<{ key: string; label: string }>).map((item) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              'data-testid': `tab-${item.key}`,
+              onClick: () => emit('update:modelValue', item.key),
+            },
+            item.label,
+          ),
+        ),
+      )
+  },
+})
+
+const SelectStub = defineComponent({
+  props: {
+    modelValue: { type: [String, Number], default: '' },
+    options: { type: Array, default: () => [] },
+  },
+  emits: ['update:modelValue'],
+  setup(props, { emit }) {
+    return () =>
+      h(
+        'select',
+        {
+          value: props.modelValue,
+          onChange: (e: Event) =>
+            emit('update:modelValue', (e.target as HTMLSelectElement).value),
+        },
+        (props.options as Array<{ value: string | number; label: string }>).map((opt) =>
+          h('option', { value: opt.value }, opt.label),
+        ),
+      )
+  },
+})
+
+const EmptyStateStub = defineComponent({
+  props: { title: { type: String, default: '' } },
+  emits: ['action'],
+  setup(props) {
+    return () => h('div', { class: 'empty-state-stub' }, props.title)
+  },
+})
+
+const commonStubs = {
+  AppLayout: PassThroughSlotStub,
+  UserPageHeader: PageHeaderStub,
+  BaseDialog: BaseDialogStub,
+  ConfirmDialog: BaseDialogStub,
+  DataTable: DataTableStub,
+  ConsoleTabs: ConsoleTabsStub,
+  Select: SelectStub,
+  EmptyState: EmptyStateStub,
+  Pagination: true,
+  SearchInput: true,
+  GroupBadge: true,
+  KeyFactorVerification: true,
+  ApiKeySecretDialog: true,
+  UseKeyModal: true,
+  RouterLink: {
+    props: ['to'],
+    template: '<a :href="to"><slot /></a>',
+  },
+}
+
+const sampleTeamSummary: TeamSummary = {
+  id: 1,
+  name: 'Alpha Research',
+  description: 'Core model research workspace',
+  owner_user_id: 10,
+  subsite_id: null,
+  status: 'active',
+  my_role: 'owner',
+  my_status: 'active',
+  my_quota_limit: 0,
+  my_quota_used: 12.5,
+  member_count: 3,
+  allow_member_key_creation: true,
+  balance: 150.25,
+  created_at: '2026-11-28T00:00:00Z',
+  updated_at: '2026-11-28T00:00:00Z',
+}
+
+const samplePendingInvite: TeamInvitation = {
+  id: 77,
+  team_id: 9,
+  team_name: 'Beta Guild',
+  inviter_user_id: 22,
+  inviter_name: 'alice',
+  invite_type: 'direct',
+  role: 'admin',
+  token_prefix: 'tinv_abc',
+  max_uses: 1,
+  used_count: 0,
+  status: 'pending',
+  expires_at: '2026-12-05T00:00:00Z',
+  created_at: '2026-11-29T00:00:00Z',
+  updated_at: '2026-11-29T00:00:00Z',
+}
+
+describe('TeamsView (User)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockRoute.params = { id: '1' }
+    mockRoute.query = {}
+    mockTeamsStoreState.myTeams = [sampleTeamSummary]
+    mockTeamsStoreState.pendingInvites = [samplePendingInvite]
+    mockTeamsStoreState.activeTeamId = null
+    mockFetchMyTeams.mockResolvedValue(mockTeamsStoreState.myTeams)
+    mockFetchMyInvitations.mockResolvedValue(mockTeamsStoreState.pendingInvites)
+  })
+
+  it('renders pending invitations and active team cards', async () => {
+    const wrapper = mount(TeamsView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="pending-invitations-section"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Beta Guild')
+    expect(wrapper.find('[data-testid="team-card-1"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Alpha Research')
+  })
+
+  it('shows retry error banner when initial load fails and retries cleanly', async () => {
+    mockTeamsStoreState.myTeams = []
+    mockTeamsStoreState.pendingInvites = []
+    mockFetchMyTeams.mockRejectedValueOnce(new Error('network timeout'))
+
+    const wrapper = mount(TeamsView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="teams-error-alert"]').exists()).toBe(true)
+
+    mockFetchMyTeams.mockImplementationOnce(async () => {
+      mockTeamsStoreState.myTeams = [sampleTeamSummary]
+      return [sampleTeamSummary]
+    })
+    await wrapper.find('[data-testid="teams-retry-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="teams-error-alert"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="team-card-1"]').exists()).toBe(true)
+  })
+
+  it('creates a new team via dialog and navigates to its workspace', async () => {
+    const createdTeam: Team = {
+      id: 42,
+      name: 'Gamma Ops',
+      description: 'Production ops team',
+      owner_user_id: 10,
+      status: 'active',
+      balance: 0,
+      frozen_balance: 0,
+      max_members: 20,
+      max_api_keys: 50,
+      allow_member_key_creation: true,
+      daily_usage_usd: 0,
+      monthly_usage_usd: 0,
+      created_at: '2026-11-30T00:00:00Z',
+      updated_at: '2026-11-30T00:00:00Z',
+    }
+    mockCreateTeam.mockResolvedValue(createdTeam)
+
+    const wrapper = mount(TeamsView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="create-team-btn"]').trigger('click')
+    await wrapper.find('[data-testid="create-team-name-input"]').setValue('Gamma Ops')
+    await wrapper.find('[data-testid="create-team-desc-input"]').setValue('Production ops team')
+    await wrapper.find('[data-testid="create-team-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(mockCreateTeam).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Gamma Ops',
+        description: 'Production ops team',
+        allow_member_key_creation: true,
+      }),
+    )
+    expect(mockShowSuccess).toHaveBeenCalledWith('teams.messages.created')
+    expect(mockSetActiveTeamId).toHaveBeenCalledWith(42)
+    expect(mockPush).toHaveBeenCalledWith('/teams/42')
+  })
+
+  it('accepts and declines pending direct invitations', async () => {
+    const joinedMember: TeamMember = {
+      id: 5,
+      team_id: 9,
+      user_id: 10,
+      username: 'owner',
+      role: 'admin',
+      status: 'active',
+      joined_at: '2026-11-30T00:00:00Z',
+      created_at: '2026-11-30T00:00:00Z',
+      updated_at: '2026-11-30T00:00:00Z',
+    }
+    mockDeclineInvitation.mockResolvedValue({ declined: true })
+    mockAcceptInvitationById.mockResolvedValue(joinedMember)
+
+    const wrapper = mount(TeamsView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="decline-invite-77"]').trigger('click')
+    await flushPromises()
+    expect(mockDeclineInvitation).toHaveBeenCalledWith(77)
+
+    await wrapper.find('[data-testid="accept-invite-77"]').trigger('click')
+    await flushPromises()
+    expect(mockAcceptInvitationById).toHaveBeenCalledWith(77)
+    expect(mockPush).toHaveBeenCalledWith('/teams/9')
+  })
+})
+
+describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
+  const sampleDetail: TeamDetail = {
+    id: 1,
+    name: 'Alpha Research',
+    description: 'Workspace description',
+    owner_user_id: 10,
+    subsite_id: null,
+    status: 'active',
+    max_members: 20,
+    max_api_keys: 50,
+    allow_member_key_creation: true,
+    member_count: 2,
+    my_role: 'owner',
+    my_status: 'active',
+    my_quota_limit: 0,
+    my_quota_used: 5.5,
+    balance: 100,
+    frozen_balance: 2.5,
+    daily_usage_usd: 1.25,
+    monthly_usage_usd: 14.5,
+    created_at: '2026-11-28T00:00:00Z',
+    updated_at: '2026-11-28T00:00:00Z',
+  }
+
+  const sampleUsageSummary: TeamUsageSummary = {
+    team_id: 1,
+    start_date: '2026-11-01',
+    end_date: '2026-11-30',
+    requests: 12,
+    input_tokens: 1000,
+    output_tokens: 500,
+    cache_tokens: 0,
+    total_cost: 1.5,
+    actual_cost: 1.5,
+    members: [],
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockRoute.params = { id: '1' }
+    mockRoute.query = {}
+    mockTeamsStoreState.myTeams = [sampleTeamSummary]
+    mockGetTeamDetail.mockResolvedValue(sampleDetail)
+    mockGetTeamUsageSummary.mockResolvedValue(sampleUsageSummary)
+    mockGetTeamAPIKeys.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    mockGetTeamMembers.mockResolvedValue([])
+    mockGetTeamInvitations.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10, pages: 0 })
+    mockGetTeamWalletLedger.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10, pages: 0 })
+    mockGetTeamUsageLogs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+  })
+
+  it('creates an invitation on the members tab and displays the one-time token', async () => {
+    const createdInvite: TeamInvitationCreated = {
+      invitation: {
+        ...samplePendingInvite,
+        id: 88,
+        team_id: 1,
+        invitee_email: 'teammate@example.com',
+      },
+      token: 'tinv_test_token_once_only',
+    }
+    mockCreateTeamInvitation.mockResolvedValue(createdInvite)
+
+    const wrapper = mount(TeamWorkspaceView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-members"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="create-invite-btn"]').trigger('click')
+    await wrapper.find('[data-testid="invite-email-input"]').setValue('teammate@example.com')
+    await wrapper.find('#create-team-invite-form').trigger('submit')
+    await flushPromises()
+
+    expect(mockCreateTeamInvitation).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        invite_type: 'direct',
+        invitee_email: 'teammate@example.com',
+      }),
+    )
+    expect(wrapper.find('[data-testid="created-invite-token"]').text()).toContain(
+      'tinv_test_token_once_only',
+    )
+  })
+
+  it('deposits funds from personal wallet on the billing tab', async () => {
+    const transferResult: TeamWalletTransferResult = {
+      ledger: {
+        id: 501,
+        team_id: 1,
+        actor_user_id: 10,
+        action: 'deposit',
+        amount: 25,
+        team_balance_after: 125,
+        user_balance_after: 75,
+        ref_id: 'ref-1',
+        note: 'Top up',
+        created_at: '2026-11-30T00:00:00Z',
+      },
+      team_balance: 125,
+      user_balance: 75,
+    }
+    mockDepositToTeam.mockResolvedValue(transferResult)
+
+    const wrapper = mount(TeamWorkspaceView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-billing"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="open-deposit-btn"]').trigger('click')
+    await wrapper.find('[data-testid="deposit-amount-input"]').setValue('25')
+    await wrapper.find('#team-deposit-form').trigger('submit')
+    await flushPromises()
+
+    expect(mockDepositToTeam).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        amount: 25,
+      }),
+    )
+    expect(mockShowSuccess).toHaveBeenCalledWith('teams.billing.depositSuccess')
+  })
+
+  it('switches across all six workspace tabs and triggers tab-specific loaders', async () => {
+    const wrapper = mount(TeamWorkspaceView, {
+      global: { stubs: commonStubs },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="team-panel-overview"]').attributes('style') || '').not.toContain('display: none')
+
+    const tabOrder = ['members', 'keys', 'usage', 'billing', 'settings', 'overview'] as const
+    for (const tab of tabOrder) {
+      await wrapper.find(`[data-testid="tab-${tab}"]`).trigger('click')
+      await flushPromises()
+      const panel = wrapper.find(`[data-testid="team-panel-${tab}"]`)
+      expect(panel.exists()).toBe(true)
+      expect(panel.attributes('style') || '').not.toContain('display: none')
+    }
+
+    expect(mockGetTeamMembers).toHaveBeenCalledWith(1)
+    expect(mockGetTeamInvitations).toHaveBeenCalledWith(1, expect.any(Object))
+    expect(mockGetTeamAPIKeys).toHaveBeenCalledWith(1, expect.any(Object))
+    expect(mockGetTeamUsageSummary).toHaveBeenCalledWith(1, expect.any(Object))
+    expect(mockGetTeamUsageLogs).toHaveBeenCalledWith(1, expect.any(Object))
+    expect(mockGetTeamWalletLedger).toHaveBeenCalledWith(1, expect.any(Object))
+  })
+})

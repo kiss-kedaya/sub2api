@@ -27,6 +27,16 @@
               @change="onDateRangeChange"
             />
           </div>
+          <div
+            v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
+            class="flex items-center gap-2"
+            data-test="usage-team-scope"
+          >
+            <span class="text-sm font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
+            <div class="min-w-36 w-auto sm:w-44">
+              <Select v-model="selectedTeamId" :options="teamScopeOptions" @change="onTeamScopeChange" />
+            </div>
+          </div>
           <div class="ml-auto flex items-center gap-2">
             <span class="text-sm font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
             <div class="min-w-28 w-auto sm:w-32">
@@ -283,7 +293,9 @@
 import '@/styles/console-workspace.css'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { useTeamsStore } from '@/stores/teams'
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -321,6 +333,16 @@ import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const teamsStore = getActivePinia() ? useTeamsStore() : null
+const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
+const selectedTeamId = ref<number | null>(null)
+const teamScopeOptions = computed<SelectOption[]>(() => [
+  { value: null, label: t('teams.adapters.scopePersonal') },
+  ...(teamsStore?.myTeams ?? []).map((team) => ({
+    value: team.id,
+    label: t('teams.adapters.scopeTeamOption', { name: team.name }),
+  })),
+])
 const chartAnimationDuration = 0
 
 type DistributionMetric = 'tokens' | 'actual_cost'
@@ -541,6 +563,7 @@ const normalizedFilters = computed<UsageQueryParams>(() => {
   const { request_id: _ignoredRequestId, ...rest } = filters.value
   return {
     ...rest,
+    ...(selectedTeamId.value ? { team_id: selectedTeamId.value } : {}),
     start_date: startDate.value,
     end_date: endDate.value,
     stream: legacyStream === null ? undefined : legacyStream,
@@ -759,10 +782,15 @@ const refreshData = () => {
   if (activeTab.value === 'errors') void loadErrors()
 }
 
+const onTeamScopeChange = () => {
+  applyFilters()
+}
+
 const resetFilters = () => {
   const range = getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
+  selectedTeamId.value = null
   filters.value = {
     start_date: range.start,
     end_date: range.end,
@@ -1202,6 +1230,9 @@ onMounted(() => {
   window.addEventListener('resize', handleColumnDropdownReposition)
   window.addEventListener('scroll', handleColumnDropdownReposition, true)
   void loadFilterOptions()
+  if (teamsEnabled.value && teamsStore) {
+    void teamsStore.fetchMyTeams().catch(() => {})
+  }
   refreshData()
 })
 

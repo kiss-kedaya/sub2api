@@ -1,0 +1,1409 @@
+<template>
+  <AppLayout>
+    <TablePageLayout>
+      <template #actions>
+        <AdminPageHeader
+          :title="t('admin.teams.title')"
+          :description="t('admin.teams.description')"
+        >
+          <template #meta>
+            <UBadge color="neutral" variant="soft" size="sm">
+              {{ t('admin.teams.totalMeta', { total }) }}
+            </UBadge>
+          </template>
+          <template #actions>
+            <UButton
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-refresh-cw"
+              :loading="loading"
+              @click="loadTeams"
+            >
+              {{ t('admin.teams.actions.refresh') }}
+            </UButton>
+          </template>
+        </AdminPageHeader>
+      </template>
+
+      <template #filters>
+        <PageToolbar>
+          <template #left>
+            <div class="w-full sm:w-72">
+              <SearchInput
+                v-model="filters.search"
+                :placeholder="t('admin.teams.filters.searchPlaceholder')"
+                @search="handleSearch"
+              />
+            </div>
+            <div class="w-full sm:w-44">
+              <Select
+                v-model="filters.status"
+                :options="statusOptions"
+                :placeholder="t('admin.teams.filters.statusPlaceholder')"
+                @update:model-value="handleFilterChange"
+              />
+            </div>
+            <div class="flex items-center gap-2 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2">
+              <USwitch
+                v-model="filters.includeDeleted"
+                @update:model-value="handleFilterChange"
+              />
+              <span class="text-xs font-medium text-[var(--console-ink)]">
+                {{ t('admin.teams.filters.includeDeleted') }}
+              </span>
+            </div>
+          </template>
+        </PageToolbar>
+
+        <UAlert
+          v-if="loadError"
+          color="error"
+          variant="soft"
+          icon="i-lucide-alert-circle"
+          class="mt-3"
+          :title="t('admin.teams.states.loadFailed')"
+          :description="loadError"
+        >
+          <template #actions>
+            <UButton
+              size="xs"
+              color="error"
+              variant="solid"
+              @click="loadTeams"
+            >
+              {{ t('admin.teams.actions.retry') }}
+            </UButton>
+          </template>
+        </UAlert>
+      </template>
+
+      <template #table>
+        <DataTable
+          :columns="teamColumns"
+          :data="teams"
+          :loading="loading"
+          :sticky-actions-column="false"
+        >
+          <template #cell-team="{ row }">
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-semibold text-[var(--console-ink)] wrap-anywhere">
+                  {{ row.name }}
+                </span>
+                <UBadge color="neutral" variant="soft" size="xs">
+                  #{{ row.id }}
+                </UBadge>
+                <UBadge
+                  v-if="row.subsite_id"
+                  color="info"
+                  variant="soft"
+                  size="xs"
+                >
+                  {{ t('admin.teams.badges.subsite', { id: row.subsite_id }) }}
+                </UBadge>
+                <UBadge
+                  v-if="row.deleted_at"
+                  color="error"
+                  variant="soft"
+                  size="xs"
+                >
+                  {{ t('admin.teams.badges.deleted') }}
+                </UBadge>
+              </div>
+              <p
+                v-if="row.description"
+                class="line-clamp-1 text-xs text-[var(--console-muted)] wrap-anywhere"
+              >
+                {{ row.description }}
+              </p>
+            </div>
+          </template>
+
+          <template #cell-owner="{ row }">
+            <div class="space-y-0.5 text-xs">
+              <div class="font-medium text-[var(--console-ink)] wrap-anywhere">
+                {{ row.owner_username || `#${row.owner_user_id}` }}
+              </div>
+              <div
+                v-if="row.owner_email"
+                class="text-[var(--console-muted)] wrap-anywhere"
+              >
+                {{ row.owner_email }}
+              </div>
+            </div>
+          </template>
+
+          <template #cell-members="{ row }">
+            <span class="font-mono text-xs text-[var(--console-ink)]">
+              {{ row.member_count }} / {{ row.max_members }}
+            </span>
+          </template>
+
+          <template #cell-keys="{ row }">
+            <span class="font-mono text-xs text-[var(--console-ink)]">
+              {{ row.api_key_count }} / {{ row.max_api_keys }}
+            </span>
+          </template>
+
+          <template #cell-balance="{ row }">
+            <div class="space-y-0.5">
+              <div class="font-mono text-sm font-semibold text-[var(--console-ink)]">
+                {{ formatTeamUsd(row.balance) }}
+              </div>
+              <div
+                v-if="row.frozen_balance > 0"
+                class="font-mono text-[11px] text-amber-600 dark:text-amber-400"
+              >
+                {{ t('admin.teams.frozenShort', { amount: formatTeamUsd(row.frozen_balance) }) }}
+              </div>
+            </div>
+          </template>
+
+          <template #cell-spend="{ row }">
+            <div class="space-y-0.5 font-mono text-xs text-[var(--console-muted)]">
+              <div>
+                {{ t('admin.teams.dailyShort', { amount: formatTeamUsd(row.daily_usage_usd) }) }}
+              </div>
+              <div>
+                {{ t('admin.teams.monthlyShort', { amount: formatTeamUsd(row.monthly_usage_usd) }) }}
+              </div>
+            </div>
+          </template>
+
+          <template #cell-status="{ row }">
+            <UBadge
+              :color="teamStatusColor(row.status)"
+              variant="soft"
+              size="sm"
+            >
+              {{ t(`admin.teams.status.${row.status}`) }}
+            </UBadge>
+          </template>
+
+          <template #cell-created_at="{ row }">
+            <span class="text-xs text-[var(--console-muted)]">
+              {{ formatTeamDateTime(row.created_at) }}
+            </span>
+          </template>
+
+          <template #cell-actions="{ row }">
+            <div class="flex flex-wrap items-center justify-end gap-1.5">
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                icon="i-lucide-eye"
+                :aria-label="t('admin.teams.actions.viewDetail')"
+                @click="openDetailDialog(row)"
+              >
+                {{ t('admin.teams.actions.detail') }}
+              </UButton>
+              <UButton
+                v-if="!row.deleted_at"
+                size="xs"
+                color="primary"
+                variant="soft"
+                icon="i-lucide-wallet"
+                @click="openBalanceDialog(row)"
+              >
+                {{ t('admin.teams.actions.adjustBalance') }}
+              </UButton>
+              <UButton
+                v-if="!row.deleted_at"
+                size="xs"
+                :color="row.status === 'active' ? 'warning' : 'success'"
+                variant="soft"
+                :icon="row.status === 'active' ? 'i-lucide-pause-circle' : 'i-lucide-play-circle'"
+                @click="openStatusDialog(row)"
+              >
+                {{
+                  row.status === 'active'
+                    ? t('admin.teams.actions.disable')
+                    : t('admin.teams.actions.enable')
+                }}
+              </UButton>
+              <UButton
+                v-if="!row.deleted_at"
+                size="xs"
+                color="error"
+                variant="ghost"
+                icon="i-lucide-trash-2"
+                :aria-label="t('admin.teams.actions.dissolve')"
+                @click="openDissolveDialog(row)"
+              >
+                {{ t('admin.teams.actions.dissolve') }}
+              </UButton>
+            </div>
+          </template>
+
+          <template #empty>
+            <EmptyState
+              icon="i-lucide-users"
+              :title="t('admin.teams.empty.title')"
+              :description="t('admin.teams.empty.description')"
+            />
+          </template>
+        </DataTable>
+      </template>
+
+      <template #pagination>
+        <Pagination
+          v-if="total > 0"
+          :total="total"
+          :page="page"
+          :page-size="pageSize"
+          @update:page="handlePageChange"
+          @update:page-size="handlePageSizeChange"
+        />
+      </template>
+    </TablePageLayout>
+
+    <!-- Team Detail Modal -->
+    <BaseDialog
+      :show="showDetailDialog"
+      :title="detailTitle"
+      :description="detailSubtitle"
+      width="extra-wide"
+      @close="closeDetailDialog"
+    >
+      <div v-if="detailLoading" class="space-y-4 py-2">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div
+            v-for="idx in 4"
+            :key="idx"
+            class="h-20 animate-pulse motion-reduce:animate-none rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface-alt)]"
+          />
+        </div>
+        <div class="h-48 animate-pulse motion-reduce:animate-none rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface-alt)]" />
+      </div>
+
+      <UAlert
+        v-else-if="detailError"
+        color="error"
+        variant="soft"
+        icon="i-lucide-alert-circle"
+        :title="t('admin.teams.detail.loadFailed')"
+        :description="detailError"
+      >
+        <template #actions>
+          <UButton
+            size="xs"
+            color="error"
+            variant="solid"
+            @click="selectedTeamId && fetchTeamDetail(selectedTeamId)"
+          >
+            {{ t('admin.teams.actions.retry') }}
+          </UButton>
+        </template>
+      </UAlert>
+
+      <div v-else-if="teamDetail" class="space-y-5">
+        <!-- Summary Metrics -->
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface-alt)] p-3.5">
+            <div class="text-xs font-medium text-[var(--console-muted)]">
+              {{ t('admin.teams.detail.balanceLabel') }}
+            </div>
+            <div class="mt-1 font-mono text-lg font-semibold text-[var(--console-ink)]">
+              {{ formatTeamUsd(teamDetail.team.balance) }}
+            </div>
+            <div class="mt-0.5 text-xs text-[var(--console-muted)]">
+              {{ t('admin.teams.frozenShort', { amount: formatTeamUsd(teamDetail.team.frozen_balance) }) }}
+            </div>
+          </div>
+
+          <div class="rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface-alt)] p-3.5">
+            <div class="text-xs font-medium text-[var(--console-muted)]">
+              {{ t('admin.teams.detail.ownerLabel') }}
+            </div>
+            <div class="mt-1 text-sm font-semibold text-[var(--console-ink)] wrap-anywhere">
+              {{ teamDetail.owner_username || `#${teamDetail.team.owner_user_id}` }}
+            </div>
+            <div class="mt-0.5 text-xs text-[var(--console-muted)] wrap-anywhere">
+              {{ teamDetail.owner_email || `ID #${teamDetail.team.owner_user_id}` }}
+            </div>
+          </div>
+
+          <div class="rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface-alt)] p-3.5">
+            <div class="text-xs font-medium text-[var(--console-muted)]">
+              {{ t('admin.teams.detail.capacityLabel') }}
+            </div>
+            <div class="mt-1 font-mono text-sm font-semibold text-[var(--console-ink)]">
+              {{ teamDetail.member_count }} / {{ teamDetail.team.max_members }} {{ t('admin.teams.detail.membersUnit') }}
+            </div>
+            <div class="mt-0.5 font-mono text-xs text-[var(--console-muted)]">
+              {{ teamDetail.api_key_count }} / {{ teamDetail.team.max_api_keys }} {{ t('admin.teams.detail.keysUnit') }}
+            </div>
+          </div>
+
+          <div class="rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface-alt)] p-3.5">
+            <div class="text-xs font-medium text-[var(--console-muted)]">
+              {{ t('admin.teams.detail.spendLabel') }}
+            </div>
+            <div class="mt-1 font-mono text-sm font-semibold text-[var(--console-ink)]">
+              {{ t('admin.teams.dailyShort', { amount: formatTeamUsd(teamDetail.team.daily_usage_usd) }) }}
+            </div>
+            <div class="mt-0.5 font-mono text-xs text-[var(--console-muted)]">
+              {{ t('admin.teams.monthlyShort', { amount: formatTeamUsd(teamDetail.team.monthly_usage_usd) }) }}
+            </div>
+          </div>
+        </div>
+
+        <ConsoleTabs
+          id="admin-team-detail-tabs"
+          :label="t('admin.teams.detail.tabsLabel')"
+          :model-value="detailTab"
+          :items="detailTabItems"
+          @update:model-value="handleDetailTabChange"
+        />
+
+        <!-- Members Tab -->
+        <div v-if="detailTab === 'members'" class="space-y-3">
+          <DataTable
+            :columns="memberColumns"
+            :data="teamDetail.members"
+            :loading="false"
+            :sticky-actions-column="false"
+          >
+            <template #cell-member="{ row }">
+              <div class="space-y-0.5">
+                <div class="font-medium text-[var(--console-ink)] wrap-anywhere">
+                  {{ row.username || `#${row.user_id}` }}
+                </div>
+                <div v-if="row.email" class="text-xs text-[var(--console-muted)] wrap-anywhere">
+                  {{ row.email }}
+                </div>
+              </div>
+            </template>
+
+            <template #cell-role="{ row }">
+              <UBadge :color="teamRoleColor(row.role)" variant="soft" size="sm">
+                {{ t(`admin.teams.roles.${row.role}`) }}
+              </UBadge>
+            </template>
+
+            <template #cell-status="{ row }">
+              <UBadge :color="teamMemberStatusColor(row.status)" variant="soft" size="sm">
+                {{ t(`admin.teams.memberStatus.${row.status}`) }}
+              </UBadge>
+            </template>
+
+            <template #cell-quota="{ row }">
+              <span class="font-mono text-xs text-[var(--console-ink)]">
+                {{ formatTeamUsd(row.quota_used) }} /
+                {{ row.quota_limit && row.quota_limit > 0 ? formatTeamUsd(row.quota_limit) : t('admin.teams.unlimited') }}
+              </span>
+            </template>
+
+            <template #cell-joined_at="{ row }">
+              <span class="text-xs text-[var(--console-muted)]">
+                {{ formatTeamDateTime(row.joined_at) }}
+              </span>
+            </template>
+
+            <template #cell-actions="{ row }">
+              <UButton
+                v-if="row.role !== 'owner' && !teamDetail.team.deleted_at"
+                size="xs"
+                color="error"
+                variant="ghost"
+                icon="i-lucide-user-minus"
+                @click="openRemoveMemberDialog(row)"
+              >
+                {{ t('admin.teams.detail.removeMember') }}
+              </UButton>
+            </template>
+
+            <template #empty>
+              <EmptyState
+                icon="i-lucide-users"
+                :title="t('admin.teams.detail.noMembers')"
+              />
+            </template>
+          </DataTable>
+        </div>
+
+        <!-- Usage Tab -->
+        <div v-else-if="detailTab === 'usage'" class="space-y-4">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <UFormField :label="t('admin.teams.detail.startDate')" class="flex-1">
+              <UInput v-model="usageFilters.startDate" type="date" class="w-full" />
+            </UFormField>
+            <UFormField :label="t('admin.teams.detail.endDate')" class="flex-1">
+              <UInput v-model="usageFilters.endDate" type="date" class="w-full" />
+            </UFormField>
+            <UButton
+              color="primary"
+              variant="soft"
+              icon="i-lucide-filter"
+              :loading="usageLoading"
+              @click="applyUsageFilter"
+            >
+              {{ t('admin.teams.detail.applyUsageFilter') }}
+            </UButton>
+          </div>
+
+          <div
+            v-if="usageSummary"
+            class="grid grid-cols-2 gap-3 sm:grid-cols-4"
+          >
+            <div class="rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] p-3">
+              <div class="text-xs text-[var(--console-muted)]">
+                {{ t('admin.teams.detail.totalRequests') }}
+              </div>
+              <div class="mt-1 font-mono text-base font-semibold text-[var(--console-ink)]">
+                {{ usageSummary.requests.toLocaleString() }}
+              </div>
+            </div>
+            <div class="rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] p-3">
+              <div class="text-xs text-[var(--console-muted)]">
+                {{ t('admin.teams.detail.totalTokens') }}
+              </div>
+              <div class="mt-1 font-mono text-base font-semibold text-[var(--console-ink)]">
+                {{ (usageSummary.input_tokens + usageSummary.output_tokens + usageSummary.cache_tokens).toLocaleString() }}
+              </div>
+            </div>
+            <div class="rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] p-3">
+              <div class="text-xs text-[var(--console-muted)]">
+                {{ t('admin.teams.detail.standardCost') }}
+              </div>
+              <div class="mt-1 font-mono text-base font-semibold text-[var(--console-ink)]">
+                {{ formatTeamUsd(usageSummary.total_cost, 4) }}
+              </div>
+            </div>
+            <div class="rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] p-3">
+              <div class="text-xs text-[var(--console-muted)]">
+                {{ t('admin.teams.detail.actualCost') }}
+              </div>
+              <div class="mt-1 font-mono text-base font-semibold text-primary-600 dark:text-primary-400">
+                {{ formatTeamUsd(usageSummary.actual_cost, 4) }}
+              </div>
+            </div>
+          </div>
+
+          <DataTable
+            :columns="usageColumns"
+            :data="usageLogs"
+            :loading="usageLoading"
+            :sticky-actions-column="false"
+          >
+            <template #cell-created_at="{ row }">
+              <span class="text-xs text-[var(--console-muted)]">
+                {{ formatTeamDateTime(row.created_at) }}
+              </span>
+            </template>
+
+            <template #cell-user="{ row }">
+              <span class="text-xs font-medium text-[var(--console-ink)] wrap-anywhere">
+                {{ row.user?.username || row.user?.email || `#${row.user_id}` }}
+              </span>
+            </template>
+
+            <template #cell-model="{ row }">
+              <UBadge color="neutral" variant="soft" size="xs">
+                {{ row.model }}
+              </UBadge>
+            </template>
+
+            <template #cell-tokens="{ row }">
+              <span class="font-mono text-xs text-[var(--console-ink)]">
+                {{ (row.input_tokens + row.output_tokens).toLocaleString() }}
+              </span>
+            </template>
+
+            <template #cell-cost="{ row }">
+              <span class="font-mono text-xs font-medium text-[var(--console-ink)]">
+                {{ formatTeamUsd(row.actual_cost, 4) }}
+              </span>
+            </template>
+
+            <template #empty>
+              <EmptyState
+                icon="i-lucide-activity"
+                :title="t('admin.teams.detail.noUsage')"
+              />
+            </template>
+          </DataTable>
+
+          <Pagination
+            v-if="usageTotal > 0"
+            :total="usageTotal"
+            :page="usagePage"
+            :page-size="usagePageSize"
+            @update:page="handleUsagePageChange"
+            @update:page-size="handleUsagePageSizeChange"
+          />
+        </div>
+
+        <!-- Ledger Tab -->
+        <div v-else-if="detailTab === 'ledger'" class="space-y-4">
+          <DataTable
+            :columns="ledgerColumns"
+            :data="ledgerItems"
+            :loading="ledgerLoading"
+            :sticky-actions-column="false"
+          >
+            <template #cell-created_at="{ row }">
+              <span class="text-xs text-[var(--console-muted)]">
+                {{ formatTeamDateTime(row.created_at) }}
+              </span>
+            </template>
+
+            <template #cell-action="{ row }">
+              <UBadge :color="teamLedgerActionColor(row.action)" variant="soft" size="sm">
+                {{ t(`admin.teams.ledgerActions.${row.action}`, row.action) }}
+              </UBadge>
+            </template>
+
+            <template #cell-actor="{ row }">
+              <span class="text-xs text-[var(--console-ink)] wrap-anywhere">
+                {{ row.actor_username || row.actor_email || `#${row.actor_user_id}` }}
+              </span>
+            </template>
+
+            <template #cell-amount="{ row }">
+              <span
+                class="font-mono text-xs font-semibold"
+                :class="row.amount >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'"
+              >
+                {{ row.amount >= 0 ? `+${formatTeamUsd(row.amount)}` : formatTeamUsd(row.amount) }}
+              </span>
+            </template>
+
+            <template #cell-team_balance_after="{ row }">
+              <span class="font-mono text-xs text-[var(--console-ink)]">
+                {{ formatTeamUsd(row.team_balance_after) }}
+              </span>
+            </template>
+
+            <template #cell-note="{ row }">
+              <div class="space-y-0.5 text-xs">
+                <div class="text-[var(--console-ink)] wrap-anywhere">
+                  {{ row.note || '—' }}
+                </div>
+                <div v-if="row.ref_id" class="font-mono text-[11px] text-[var(--console-muted)] wrap-anywhere">
+                  {{ row.ref_id }}
+                </div>
+              </div>
+            </template>
+
+            <template #empty>
+              <EmptyState
+                icon="i-lucide-receipt"
+                :title="t('admin.teams.detail.noLedger')"
+              />
+            </template>
+          </DataTable>
+
+          <Pagination
+            v-if="ledgerTotal > 0"
+            :total="ledgerTotal"
+            :page="ledgerPage"
+            :page-size="ledgerPageSize"
+            @update:page="handleLedgerPageChange"
+            @update:page-size="handleLedgerPageSizeChange"
+          />
+        </div>
+
+        <!-- Settings Tab -->
+        <div v-else-if="detailTab === 'settings'" class="space-y-4">
+          <UAlert
+            v-if="teamDetail.team.deleted_at"
+            color="warning"
+            variant="soft"
+            icon="i-lucide-info"
+            :title="t('admin.teams.detail.deletedReadOnly')"
+          />
+
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <UFormField :label="t('admin.teams.fields.name')" required>
+              <UInput
+                v-model="settingsForm.name"
+                :disabled="Boolean(teamDetail.team.deleted_at)"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField :label="t('admin.teams.fields.status')">
+              <Select
+                v-model="settingsForm.status"
+                :options="teamStatusEditOptions"
+                :disabled="Boolean(teamDetail.team.deleted_at)"
+              />
+            </UFormField>
+
+            <UFormField :label="t('admin.teams.fields.maxMembers')">
+              <UInput
+                v-model="settingsForm.maxMembers"
+                type="number"
+                min="1"
+                :disabled="Boolean(teamDetail.team.deleted_at)"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField :label="t('admin.teams.fields.maxApiKeys')">
+              <UInput
+                v-model="settingsForm.maxApiKeys"
+                type="number"
+                min="1"
+                :disabled="Boolean(teamDetail.team.deleted_at)"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField :label="t('admin.teams.fields.dailyLimitUsd')">
+              <UInput
+                v-model="settingsForm.dailyLimitUsd"
+                type="number"
+                min="0"
+                step="0.01"
+                :placeholder="t('admin.teams.unlimited')"
+                :disabled="Boolean(teamDetail.team.deleted_at)"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField :label="t('admin.teams.fields.monthlyLimitUsd')">
+              <UInput
+                v-model="settingsForm.monthlyLimitUsd"
+                type="number"
+                min="0"
+                step="0.01"
+                :placeholder="t('admin.teams.unlimited')"
+                :disabled="Boolean(teamDetail.team.deleted_at)"
+                class="w-full"
+              />
+            </UFormField>
+          </div>
+
+          <UFormField :label="t('admin.teams.fields.description')">
+            <UTextarea
+              v-model="settingsForm.description"
+              :rows="3"
+              :disabled="Boolean(teamDetail.team.deleted_at)"
+              class="w-full"
+            />
+          </UFormField>
+
+          <div class="flex items-center justify-between rounded-xl border border-[var(--console-border)] bg-[var(--console-surface-alt)] px-3.5 py-2.5">
+            <span class="text-sm font-medium text-[var(--console-ink)]">
+              {{ t('admin.teams.fields.allowMemberKeyCreation') }}
+            </span>
+            <USwitch
+              v-model="settingsForm.allowMemberKeyCreation"
+              :disabled="Boolean(teamDetail.team.deleted_at)"
+            />
+          </div>
+
+          <div class="flex justify-end">
+            <UButton
+              color="primary"
+              variant="solid"
+              :loading="settingsSaving"
+              :disabled="Boolean(teamDetail.team.deleted_at)"
+              @click="saveTeamSettings"
+            >
+              {{ t('admin.teams.detail.saveSettings') }}
+            </UButton>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end">
+          <UButton color="neutral" variant="outline" @click="closeDetailDialog">
+            {{ t('admin.teams.actions.close') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Balance Adjust Dialog -->
+    <BaseDialog
+      :show="showBalanceDialog"
+      :title="t('admin.teams.balanceDialog.title')"
+      :description="balanceTarget ? `${balanceTarget.name} (#${balanceTarget.id})` : ''"
+      width="normal"
+      @close="closeBalanceDialog"
+    >
+      <div v-if="balanceTarget" class="space-y-4">
+        <div class="rounded-xl border border-[var(--console-border)] bg-[var(--console-surface-alt)] p-3 text-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--console-muted)]">
+              {{ t('admin.teams.balanceDialog.currentBalance') }}
+            </span>
+            <span class="font-mono font-semibold text-[var(--console-ink)]">
+              {{ formatTeamUsd(balanceTarget.balance) }}
+            </span>
+          </div>
+          <div class="mt-1 flex items-center justify-between text-xs">
+            <span class="text-[var(--console-muted)]">
+              {{ t('admin.teams.balanceDialog.frozenBalance') }}
+            </span>
+            <span class="font-mono text-[var(--console-muted)]">
+              {{ formatTeamUsd(balanceTarget.frozen_balance) }}
+            </span>
+          </div>
+        </div>
+
+        <UFormField
+          :label="t('admin.teams.balanceDialog.amountLabel')"
+          :hint="t('admin.teams.balanceDialog.amountHint')"
+          required
+        >
+          <UInput
+            v-model="balanceForm.amount"
+            type="number"
+            step="0.01"
+            :placeholder="t('admin.teams.balanceDialog.amountPlaceholder')"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField :label="t('admin.teams.balanceDialog.refIdLabel')">
+          <UInput
+            v-model="balanceForm.refId"
+            :placeholder="t('admin.teams.balanceDialog.refIdPlaceholder')"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField :label="t('admin.teams.balanceDialog.noteLabel')">
+          <UTextarea
+            v-model="balanceForm.note"
+            :rows="2"
+            :placeholder="t('admin.teams.balanceDialog.notePlaceholder')"
+            class="w-full"
+          />
+        </UFormField>
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="outline" @click="closeBalanceDialog">
+            {{ t('admin.teams.actions.cancel') }}
+          </UButton>
+          <UButton
+            color="primary"
+            variant="solid"
+            :loading="balanceSubmitting"
+            @click="submitBalanceAdjust"
+          >
+            {{ t('admin.teams.balanceDialog.submit') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Status Toggle Confirm -->
+    <ConfirmDialog
+      :show="Boolean(statusTarget)"
+      :title="statusConfirmTitle"
+      :message="statusConfirmMessage"
+      :danger="statusTarget?.status === 'active'"
+      @confirm="confirmStatusToggle"
+      @cancel="statusTarget = null"
+    />
+
+    <!-- Dissolve Team Confirm -->
+    <ConfirmDialog
+      :show="Boolean(dissolveTarget)"
+      :title="t('admin.teams.dissolveDialog.title')"
+      :message="dissolveConfirmMessage"
+      :danger="true"
+      @confirm="confirmDissolve"
+      @cancel="dissolveTarget = null"
+    />
+
+    <!-- Remove Member Confirm -->
+    <ConfirmDialog
+      :show="Boolean(removeMemberTarget)"
+      :title="t('admin.teams.removeMemberDialog.title')"
+      :message="removeMemberConfirmMessage"
+      :danger="true"
+      @confirm="confirmRemoveMember"
+      @cancel="removeMemberTarget = null"
+    />
+
+    <TotpStepUpDialog :controller="stepUp" />
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { adminTeamsAPI } from '@/api/admin/teams'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import type { Column } from '@/components/common/types'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import Select from '@/components/common/Select.vue'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import PageToolbar from '@/components/layout/PageToolbar.vue'
+import TablePageLayout from '@/components/layout/TablePageLayout.vue'
+import { useStepUp } from '@/composables/useStepUp'
+import { useAppStore } from '@/stores'
+import type {
+  AdminTeamUsageLog,
+  TeamAdminDetail,
+  TeamAdminListItem,
+  TeamMember,
+  TeamStatus,
+  TeamUsageSummary,
+  TeamWalletLedgerEntry,
+  UpdateTeamRequest,
+} from '@/types/teams'
+import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import {
+  extractTeamErrorMessage,
+  formatTeamDateTime,
+  formatTeamUsd,
+  teamLedgerActionColor,
+  teamMemberStatusColor,
+  teamRoleColor,
+  teamStatusColor,
+} from '@/utils/teamFormat'
+
+const { t } = useI18n()
+const appStore = useAppStore()
+const stepUp = useStepUp()
+
+const loading = ref(false)
+const loadError = ref('')
+const teams = ref<TeamAdminListItem[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(20)
+
+const filters = reactive<{
+  search: string
+  status: '' | TeamStatus
+  includeDeleted: boolean
+}>({
+  search: '',
+  status: '',
+  includeDeleted: false,
+})
+
+const statusOptions = computed(() => [
+  { value: '', label: t('admin.teams.filters.allStatus') },
+  { value: 'active', label: t('admin.teams.status.active') },
+  { value: 'disabled', label: t('admin.teams.status.disabled') },
+])
+
+const teamStatusEditOptions = computed(() => [
+  { value: 'active', label: t('admin.teams.status.active') },
+  { value: 'disabled', label: t('admin.teams.status.disabled') },
+])
+
+const teamColumns = computed<Column[]>(() => [
+  { key: 'team', label: t('admin.teams.columns.team') },
+  { key: 'owner', label: t('admin.teams.columns.owner') },
+  { key: 'members', label: t('admin.teams.columns.members') },
+  { key: 'keys', label: t('admin.teams.columns.keys') },
+  { key: 'balance', label: t('admin.teams.columns.balance') },
+  { key: 'spend', label: t('admin.teams.columns.spend') },
+  { key: 'status', label: t('admin.teams.columns.status') },
+  { key: 'created_at', label: t('admin.teams.columns.createdAt') },
+  { key: 'actions', label: t('admin.teams.columns.actions') },
+])
+
+const memberColumns = computed<Column[]>(() => [
+  { key: 'member', label: t('admin.teams.detail.columns.member') },
+  { key: 'role', label: t('admin.teams.detail.columns.role') },
+  { key: 'status', label: t('admin.teams.detail.columns.status') },
+  { key: 'quota', label: t('admin.teams.detail.columns.quota') },
+  { key: 'joined_at', label: t('admin.teams.detail.columns.joinedAt') },
+  { key: 'actions', label: t('admin.teams.columns.actions') },
+])
+
+const usageColumns = computed<Column[]>(() => [
+  { key: 'created_at', label: t('admin.teams.detail.columns.time') },
+  { key: 'user', label: t('admin.teams.detail.columns.member') },
+  { key: 'model', label: t('admin.teams.detail.columns.model') },
+  { key: 'tokens', label: t('admin.teams.detail.columns.tokens') },
+  { key: 'cost', label: t('admin.teams.detail.columns.cost') },
+])
+
+const ledgerColumns = computed<Column[]>(() => [
+  { key: 'created_at', label: t('admin.teams.detail.columns.time') },
+  { key: 'action', label: t('admin.teams.detail.columns.action') },
+  { key: 'actor', label: t('admin.teams.detail.columns.actor') },
+  { key: 'amount', label: t('admin.teams.detail.columns.amount') },
+  { key: 'team_balance_after', label: t('admin.teams.detail.columns.balanceAfter') },
+  { key: 'note', label: t('admin.teams.detail.columns.note') },
+])
+
+async function loadTeams() {
+  loading.value = true
+  loadError.value = ''
+  try {
+    const res = await adminTeamsAPI.list({
+      page: page.value,
+      page_size: pageSize.value,
+      search: filters.search.trim() || undefined,
+      status: filters.status || undefined,
+      include_deleted: filters.includeDeleted || undefined,
+    })
+    teams.value = res.items ?? []
+    total.value = res.total ?? 0
+  } catch (err) {
+    loadError.value = extractTeamErrorMessage(err, t('admin.teams.states.loadFailed'))
+  } finally {
+    loading.value = false
+  }
+}
+
+function handleSearch() {
+  page.value = 1
+  void loadTeams()
+}
+
+function handleFilterChange() {
+  page.value = 1
+  void loadTeams()
+}
+
+function handlePageChange(nextPage: number) {
+  page.value = nextPage
+  void loadTeams()
+}
+
+function handlePageSizeChange(nextSize: number) {
+  pageSize.value = nextSize
+  page.value = 1
+  void loadTeams()
+}
+
+// ==================== Detail Dialog ====================
+
+const showDetailDialog = ref(false)
+const selectedTeamId = ref<number | null>(null)
+const detailLoading = ref(false)
+const detailError = ref('')
+const teamDetail = ref<TeamAdminDetail | null>(null)
+const detailTab = ref<'members' | 'usage' | 'ledger' | 'settings'>('members')
+
+const usageLoading = ref(false)
+const usageSummary = ref<TeamUsageSummary | null>(null)
+const usageLogs = ref<AdminTeamUsageLog[]>([])
+const usageTotal = ref(0)
+const usagePage = ref(1)
+const usagePageSize = ref(10)
+const usageFilters = reactive({
+  startDate: '',
+  endDate: '',
+})
+
+const ledgerLoading = ref(false)
+const ledgerItems = ref<TeamWalletLedgerEntry[]>([])
+const ledgerTotal = ref(0)
+const ledgerPage = ref(1)
+const ledgerPageSize = ref(10)
+
+const settingsSaving = ref(false)
+const settingsForm = reactive<{
+  name: string
+  description: string
+  status: TeamStatus
+  maxMembers: string
+  maxApiKeys: string
+  dailyLimitUsd: string
+  monthlyLimitUsd: string
+  allowMemberKeyCreation: boolean
+}>({
+  name: '',
+  description: '',
+  status: 'active',
+  maxMembers: '20',
+  maxApiKeys: '50',
+  dailyLimitUsd: '',
+  monthlyLimitUsd: '',
+  allowMemberKeyCreation: true,
+})
+
+const detailTitle = computed(() =>
+  teamDetail.value
+    ? `${teamDetail.value.team.name} (#${teamDetail.value.team.id})`
+    : t('admin.teams.detail.title')
+)
+
+const detailSubtitle = computed(() =>
+  teamDetail.value?.team.description || t('admin.teams.detail.description')
+)
+
+const detailTabItems = computed(() => [
+  {
+    key: 'members',
+    label: t('admin.teams.detail.tabs.members'),
+    count: teamDetail.value?.member_count,
+  },
+  { key: 'usage', label: t('admin.teams.detail.tabs.usage') },
+  { key: 'ledger', label: t('admin.teams.detail.tabs.ledger') },
+  { key: 'settings', label: t('admin.teams.detail.tabs.settings') },
+])
+
+function syncSettingsForm(detail: TeamAdminDetail) {
+  settingsForm.name = detail.team.name
+  settingsForm.description = detail.team.description ?? ''
+  settingsForm.status = detail.team.status
+  settingsForm.maxMembers = String(detail.team.max_members)
+  settingsForm.maxApiKeys = String(detail.team.max_api_keys)
+  settingsForm.dailyLimitUsd =
+    detail.team.daily_limit_usd != null ? String(detail.team.daily_limit_usd) : ''
+  settingsForm.monthlyLimitUsd =
+    detail.team.monthly_limit_usd != null ? String(detail.team.monthly_limit_usd) : ''
+  settingsForm.allowMemberKeyCreation = detail.team.allow_member_key_creation
+}
+
+async function fetchTeamDetail(teamId: number) {
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const detail = await adminTeamsAPI.getById(teamId)
+    teamDetail.value = detail
+    syncSettingsForm(detail)
+  } catch (err) {
+    detailError.value = extractTeamErrorMessage(err, t('admin.teams.detail.loadFailed'))
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function fetchTeamUsage(teamId: number) {
+  usageLoading.value = true
+  try {
+    const [summaryRes, logsRes] = await Promise.all([
+      adminTeamsAPI.getUsageSummary(teamId, {
+        start_date: usageFilters.startDate || undefined,
+        end_date: usageFilters.endDate || undefined,
+      }),
+      adminTeamsAPI.listUsage(teamId, {
+        page: usagePage.value,
+        page_size: usagePageSize.value,
+        start_date: usageFilters.startDate || undefined,
+        end_date: usageFilters.endDate || undefined,
+      }),
+    ])
+    usageSummary.value = summaryRes
+    usageLogs.value = logsRes.items ?? []
+    usageTotal.value = logsRes.total ?? 0
+  } catch (err) {
+    appStore.showError(extractTeamErrorMessage(err, t('admin.teams.detail.usageLoadFailed')))
+  } finally {
+    usageLoading.value = false
+  }
+}
+
+async function fetchTeamLedger(teamId: number) {
+  ledgerLoading.value = true
+  try {
+    const res = await adminTeamsAPI.listLedger(teamId, {
+      page: ledgerPage.value,
+      page_size: ledgerPageSize.value,
+    })
+    ledgerItems.value = res.items ?? []
+    ledgerTotal.value = res.total ?? 0
+  } catch (err) {
+    appStore.showError(extractTeamErrorMessage(err, t('admin.teams.detail.ledgerLoadFailed')))
+  } finally {
+    ledgerLoading.value = false
+  }
+}
+
+function openDetailDialog(row: TeamAdminListItem) {
+  selectedTeamId.value = row.id
+  detailTab.value = 'members'
+  usagePage.value = 1
+  ledgerPage.value = 1
+  usageFilters.startDate = ''
+  usageFilters.endDate = ''
+  usageSummary.value = null
+  usageLogs.value = []
+  ledgerItems.value = []
+  showDetailDialog.value = true
+  void fetchTeamDetail(row.id)
+}
+
+function closeDetailDialog() {
+  showDetailDialog.value = false
+  selectedTeamId.value = null
+  teamDetail.value = null
+}
+
+function handleDetailTabChange(tab: string) {
+  if (tab === 'members' || tab === 'usage' || tab === 'ledger' || tab === 'settings') {
+    detailTab.value = tab
+    if (!selectedTeamId.value) return
+    if (tab === 'usage' && !usageSummary.value) {
+      void fetchTeamUsage(selectedTeamId.value)
+    } else if (tab === 'ledger' && ledgerItems.value.length === 0) {
+      void fetchTeamLedger(selectedTeamId.value)
+    }
+  }
+}
+
+function applyUsageFilter() {
+  if (!selectedTeamId.value) return
+  usagePage.value = 1
+  void fetchTeamUsage(selectedTeamId.value)
+}
+
+function handleUsagePageChange(nextPage: number) {
+  usagePage.value = nextPage
+  if (selectedTeamId.value) void fetchTeamUsage(selectedTeamId.value)
+}
+
+function handleUsagePageSizeChange(nextSize: number) {
+  usagePageSize.value = nextSize
+  usagePage.value = 1
+  if (selectedTeamId.value) void fetchTeamUsage(selectedTeamId.value)
+}
+
+function handleLedgerPageChange(nextPage: number) {
+  ledgerPage.value = nextPage
+  if (selectedTeamId.value) void fetchTeamLedger(selectedTeamId.value)
+}
+
+function handleLedgerPageSizeChange(nextSize: number) {
+  ledgerPageSize.value = nextSize
+  ledgerPage.value = 1
+  if (selectedTeamId.value) void fetchTeamLedger(selectedTeamId.value)
+}
+
+async function saveTeamSettings() {
+  if (!teamDetail.value) return
+  const teamId = teamDetail.value.team.id
+  const name = settingsForm.name.trim()
+  if (!name) {
+    appStore.showError(t('admin.teams.validation.nameRequired'))
+    return
+  }
+
+  const payload: UpdateTeamRequest = {
+    name,
+    description: settingsForm.description.trim(),
+    status: settingsForm.status,
+    allow_member_key_creation: settingsForm.allowMemberKeyCreation,
+  }
+
+  const maxMembers = Number(settingsForm.maxMembers)
+  if (Number.isFinite(maxMembers) && maxMembers >= 1) {
+    payload.max_members = Math.trunc(maxMembers)
+  }
+  const maxApiKeys = Number(settingsForm.maxApiKeys)
+  if (Number.isFinite(maxApiKeys) && maxApiKeys >= 1) {
+    payload.max_api_keys = Math.trunc(maxApiKeys)
+  }
+
+  const dailyStr = settingsForm.dailyLimitUsd.trim()
+  if (dailyStr === '') {
+    payload.clear_daily_limit = true
+  } else {
+    const daily = Number(dailyStr)
+    if (Number.isFinite(daily) && daily >= 0) {
+      payload.daily_limit_usd = daily
+    }
+  }
+
+  const monthlyStr = settingsForm.monthlyLimitUsd.trim()
+  if (monthlyStr === '') {
+    payload.clear_monthly_limit = true
+  } else {
+    const monthly = Number(monthlyStr)
+    if (Number.isFinite(monthly) && monthly >= 0) {
+      payload.monthly_limit_usd = monthly
+    }
+  }
+
+  settingsSaving.value = true
+  try {
+    await stepUp.run(() => adminTeamsAPI.update(teamId, payload))
+    appStore.showSuccess(t('admin.teams.messages.settingsSaved'))
+    await Promise.all([fetchTeamDetail(teamId), loadTeams()])
+  } catch (err) {
+    if (isStepUpCancelled(err)) return
+    appStore.showError(extractTeamErrorMessage(err, t('admin.teams.messages.settingsFailed')))
+  } finally {
+    settingsSaving.value = false
+  }
+}
+
+// ==================== Remove Member ====================
+
+const removeMemberTarget = ref<TeamMember | null>(null)
+const removeMemberConfirmMessage = computed(() =>
+  removeMemberTarget.value
+    ? t('admin.teams.removeMemberDialog.message', {
+        name: removeMemberTarget.value.username || `#${removeMemberTarget.value.user_id}`,
+      })
+    : ''
+)
+
+function openRemoveMemberDialog(member: TeamMember) {
+  removeMemberTarget.value = member
+}
+
+async function confirmRemoveMember() {
+  const member = removeMemberTarget.value
+  const teamId = selectedTeamId.value
+  if (!member || !teamId) return
+  removeMemberTarget.value = null
+  try {
+    await stepUp.run(() => adminTeamsAPI.removeMember(teamId, member.user_id))
+    appStore.showSuccess(t('admin.teams.messages.memberRemoved'))
+    await Promise.all([fetchTeamDetail(teamId), loadTeams()])
+  } catch (err) {
+    if (isStepUpCancelled(err)) return
+    appStore.showError(extractTeamErrorMessage(err, t('admin.teams.messages.memberRemoveFailed')))
+  }
+}
+
+// ==================== Balance Adjust ====================
+
+const showBalanceDialog = ref(false)
+const balanceSubmitting = ref(false)
+const balanceTarget = ref<TeamAdminListItem | null>(null)
+const balanceForm = reactive({
+  amount: '',
+  refId: '',
+  note: '',
+})
+
+function openBalanceDialog(row: TeamAdminListItem) {
+  balanceTarget.value = row
+  balanceForm.amount = ''
+  balanceForm.refId = ''
+  balanceForm.note = ''
+  showBalanceDialog.value = true
+}
+
+function closeBalanceDialog() {
+  showBalanceDialog.value = false
+  balanceTarget.value = null
+}
+
+async function submitBalanceAdjust() {
+  const target = balanceTarget.value
+  if (!target) return
+  const amount = Number(balanceForm.amount)
+  if (!Number.isFinite(amount) || amount === 0) {
+    appStore.showError(t('admin.teams.validation.amountNonZero'))
+    return
+  }
+
+  balanceSubmitting.value = true
+  try {
+    await stepUp.run(() =>
+      adminTeamsAPI.adjustBalance(target.id, {
+        amount,
+        ref_id: balanceForm.refId.trim() || undefined,
+        note: balanceForm.note.trim() || undefined,
+      })
+    )
+    appStore.showSuccess(t('admin.teams.messages.balanceAdjusted'))
+    const adjustedTeamId = target.id
+    closeBalanceDialog()
+    await loadTeams()
+    if (showDetailDialog.value && selectedTeamId.value === adjustedTeamId) {
+      await Promise.all([
+        fetchTeamDetail(adjustedTeamId),
+        detailTab.value === 'ledger' ? fetchTeamLedger(adjustedTeamId) : Promise.resolve(),
+      ])
+    }
+  } catch (err) {
+    if (isStepUpCancelled(err)) return
+    appStore.showError(extractTeamErrorMessage(err, t('admin.teams.messages.balanceFailed')))
+  } finally {
+    balanceSubmitting.value = false
+  }
+}
+
+// ==================== Status Toggle ====================
+
+const statusTarget = ref<TeamAdminListItem | null>(null)
+
+const statusConfirmTitle = computed(() =>
+  statusTarget.value?.status === 'active'
+    ? t('admin.teams.statusDialog.disableTitle')
+    : t('admin.teams.statusDialog.enableTitle')
+)
+
+const statusConfirmMessage = computed(() => {
+  if (!statusTarget.value) return ''
+  return statusTarget.value.status === 'active'
+    ? t('admin.teams.statusDialog.disableMessage', { name: statusTarget.value.name })
+    : t('admin.teams.statusDialog.enableMessage', { name: statusTarget.value.name })
+})
+
+function openStatusDialog(row: TeamAdminListItem) {
+  statusTarget.value = row
+}
+
+async function confirmStatusToggle() {
+  const target = statusTarget.value
+  if (!target) return
+  statusTarget.value = null
+  const nextStatus: TeamStatus = target.status === 'active' ? 'disabled' : 'active'
+  try {
+    await stepUp.run(() => adminTeamsAPI.setStatus(target.id, nextStatus))
+    appStore.showSuccess(t('admin.teams.messages.statusUpdated'))
+    await loadTeams()
+    if (showDetailDialog.value && selectedTeamId.value === target.id) {
+      await fetchTeamDetail(target.id)
+    }
+  } catch (err) {
+    if (isStepUpCancelled(err)) return
+    appStore.showError(extractTeamErrorMessage(err, t('admin.teams.messages.statusFailed')))
+  }
+}
+
+// ==================== Dissolve Team ====================
+
+const dissolveTarget = ref<TeamAdminListItem | null>(null)
+
+const dissolveConfirmMessage = computed(() =>
+  dissolveTarget.value
+    ? t('admin.teams.dissolveDialog.message', {
+        name: dissolveTarget.value.name,
+        balance: formatTeamUsd(dissolveTarget.value.balance),
+      })
+    : ''
+)
+
+function openDissolveDialog(row: TeamAdminListItem) {
+  dissolveTarget.value = row
+}
+
+async function confirmDissolve() {
+  const target = dissolveTarget.value
+  if (!target) return
+  dissolveTarget.value = null
+  try {
+    const res = await stepUp.run(() => adminTeamsAPI.dissolve(target.id))
+    appStore.showSuccess(
+      t('admin.teams.messages.dissolved', {
+        refunded: formatTeamUsd(res.refunded_amount),
+      })
+    )
+    if (showDetailDialog.value && selectedTeamId.value === target.id) {
+      closeDetailDialog()
+    }
+    await loadTeams()
+  } catch (err) {
+    if (isStepUpCancelled(err)) return
+    appStore.showError(extractTeamErrorMessage(err, t('admin.teams.messages.dissolveFailed')))
+  }
+}
+
+onMounted(() => {
+  void loadTeams()
+})
+</script>

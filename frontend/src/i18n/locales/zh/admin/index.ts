@@ -9,6 +9,7 @@ import promptAudit from './promptAudit'
 import plugins from './plugins'
 import crypto from './crypto'
 import subsites from './subsites'
+import teams from './teams'
 
 const messages = {
   ...overview,
@@ -22,6 +23,7 @@ const messages = {
   ...plugins,
   ...crypto,
   ...subsites,
+  ...teams,
 }
 
 import groupCacheTest from './groupCacheTest'

@@ -64,6 +64,8 @@ type BatchImageSettlementService struct {
 	APIKeyRepo         APIKeyRepository
 	AuthCache          APIKeyAuthCacheInvalidator
 	SubsiteService     *SubsiteService
+	TeamRepo           TeamRepository
+	TeamUsageRecorder  TeamUsageDailyRecorder
 	Config             *config.Config
 }
 
@@ -153,6 +155,17 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, ErrBatchImageSettlementCostExceedsHold
 	}
 
+	var settledKey *APIKey
+	if s.APIKeyRepo != nil && job.APIKeyID != nil && *job.APIKeyID > 0 {
+		if key, keyErr := s.APIKeyRepo.GetByID(ctx, *job.APIKeyID); keyErr == nil && key != nil {
+			settledKey = key
+			if job.TeamID == nil && key.TeamID != nil && *key.TeamID > 0 {
+				tid := *key.TeamID
+				job.TeamID = &tid
+			}
+		}
+	}
+
 	captured, err := captureBatchImageBalanceHold(ctx, s.BillingRepo, job, actualCost, manifestHash)
 	if err != nil {
 		msg := truncateBatchImageMessage(err.Error(), batchImageMaxErrorMessageLength)
@@ -166,7 +179,7 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	if captured && actualCost > 0 && job.APIKeyID != nil && *job.APIKeyID > 0 {
 		s.recordSettledAPIKeyQuotaAndRateLimit(ctx, job.UserID, *job.APIKeyID, actualCost)
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
+	invalidateBatchImageBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, job.UserID, job.TeamID)
 
 	now := time.Now()
 	outputExpiresAt := now.Add(s.outputRetentionAfterTerminal())
@@ -187,21 +200,35 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	}); err != nil {
 		return nil, err
 	}
-	s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
+	usageLog := s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
+	if captured {
+		recordTeamUsageDailyBestEffort(ctx, s.TeamUsageRecorder, usageLog)
+	}
 	if captured && s.SubsiteService != nil {
 		baseCost := actualCost
 		if effRate := job.GroupRateMultiplier * job.BatchDiscountMultiplier; effRate > 0 {
 			baseCost = actualCost / effRate
 		}
 		var groupID *int64
-		if s.APIKeyRepo != nil && job.APIKeyID != nil && *job.APIKeyID > 0 {
-			if key, keyErr := s.APIKeyRepo.GetByID(ctx, *job.APIKeyID); keyErr == nil && key != nil && key.GroupID != nil && *key.GroupID > 0 {
-				gid := *key.GroupID
-				groupID = &gid
+		if settledKey != nil && settledKey.GroupID != nil && *settledKey.GroupID > 0 {
+			gid := *settledKey.GroupID
+			groupID = &gid
+		}
+		var teamSubsiteID *int64
+		if job.TeamID != nil && *job.TeamID > 0 {
+			if sub := teamSubsiteIDFromAPIKey(settledKey); sub != nil {
+				teamSubsiteID = sub
+			} else if s.TeamRepo != nil {
+				if tm, tmErr := s.TeamRepo.GetTeamByID(ctx, *job.TeamID); tmErr == nil && tm != nil && tm.SubsiteID != nil && *tm.SubsiteID > 0 {
+					v := *tm.SubsiteID
+					teamSubsiteID = &v
+				}
 			}
 		}
 		settleInput := SubsiteSpreadSettlementInput{
 			UserID:          job.UserID,
+			IsTeamScope:     job.TeamID != nil && *job.TeamID > 0,
+			TeamSubsiteID:   teamSubsiteID,
 			GroupID:         groupID,
 			SourceType:      SubsiteLedgerSourceBatchImage,
 			SourceRefID:     result.RequestID,
@@ -261,6 +288,12 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 	if s == nil || s.Repo == nil {
 		return ErrBatchImageSettlementBillingFailed
 	}
+	if job != nil && job.TeamID == nil && s.APIKeyRepo != nil && job.APIKeyID != nil && *job.APIKeyID > 0 {
+		if key, keyErr := s.APIKeyRepo.GetByID(ctx, *job.APIKeyID); keyErr == nil && key != nil && key.TeamID != nil && *key.TeamID > 0 {
+			tid := *key.TeamID
+			job.TeamID = &tid
+		}
+	}
 	// 释放指纹必须与其余所有释放点（processor/Cancel/recovery）一致地使用 RequestHash：
 	// 它们共享同一 request id，payloadHash 不同会触发 ErrUsageBillingRequestConflict，
 	// 导致后续 Cancel/重试永远失败、terminal job 变成毒消息。
@@ -274,7 +307,7 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 		}
 		return ErrBatchImageSettlementBillingFailed.WithCause(err)
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
+	invalidateBatchImageBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, job.UserID, job.TeamID)
 	msg := strings.TrimSpace(message)
 	if msg == "" {
 		msg = "settlement billing retry limit reached"
@@ -293,9 +326,9 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 	return ErrBatchImageSettlementBillingFailed
 }
 
-func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *BatchImageJob, actualCost float64, requestID string, createdAt time.Time) {
+func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *BatchImageJob, actualCost float64, requestID string, createdAt time.Time) *UsageLog {
 	if s == nil || s.UsageLogRepo == nil || job == nil || job.APIKeyID == nil || job.AccountID == nil {
-		return
+		return nil
 	}
 	billingMode := string(BillingModeImage)
 	accountRateMultiplier := job.AccountRateMultiplier
@@ -304,6 +337,7 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 	imageSize := "1K"
 	usageLog := &UsageLog{
 		UserID:                job.UserID,
+		TeamID:                cloneInt64Pointer(job.TeamID),
 		APIKeyID:              *job.APIKeyID,
 		AccountID:             *job.AccountID,
 		RequestID:             strings.TrimSpace(requestID),
@@ -325,13 +359,7 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 		CreatedAt:             createdAt,
 	}
 	writeUsageLogBestEffort(ctx, s.UsageLogRepo, usageLog, "service.batch_image_settlement")
-}
-
-func (s *BatchImageSettlementService) invalidateAuthCache(ctx context.Context, userID int64) {
-	if s == nil || userID <= 0 {
-		return
-	}
-	invalidateBatchImageUserBalanceAndAuthCache(ctx, s.BillingCache, s.AuthCache, userID)
+	return usageLog
 }
 
 const (

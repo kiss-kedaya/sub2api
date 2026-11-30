@@ -90,6 +90,7 @@ func (r *usageBalanceSettlementRepository) BalanceSettlementBacklog(
 type pendingBalanceSettlement struct {
 	id               int64
 	userID           int64
+	teamID           int64
 	amount           decimal.Decimal
 	walletPreapplied bool
 }
@@ -137,7 +138,7 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, user_id, amount_usd::text, wallet_preapplied
+		SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied
 		FROM billing_balance_settlements
 		WHERE status = $2 AND available_at <= NOW()
 		ORDER BY available_at, id
@@ -151,10 +152,14 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	pending := make([]pendingBalanceSettlement, 0, limit)
 	for rows.Next() {
 		var item pendingBalanceSettlement
+		var teamID sql.NullInt64
 		var amountText string
-		if err := rows.Scan(&item.id, &item.userID, &amountText, &item.walletPreapplied); err != nil {
+		if err := rows.Scan(&item.id, &item.userID, &teamID, &amountText, &item.walletPreapplied); err != nil {
 			_ = rows.Close()
 			return nil, err
+		}
+		if teamID.Valid && teamID.Int64 > 0 {
+			item.teamID = teamID.Int64
 		}
 		item.amount, err = decimal.NewFromString(amountText)
 		if err != nil {
@@ -184,7 +189,15 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	preappliedTotals := make(map[int64]decimal.Decimal)
 	unappliedTotals := make(map[int64]decimal.Decimal)
 	counts := make(map[int64]int)
+
+	teamTotals := make(map[int64]decimal.Decimal)
+	teamCounts := make(map[int64]int)
 	for _, item := range pending {
+		if item.teamID > 0 {
+			teamTotals[item.teamID] = teamTotals[item.teamID].Add(item.amount)
+			teamCounts[item.teamID]++
+			continue
+		}
 		totals[item.userID] = totals[item.userID].Add(item.amount)
 		counts[item.userID]++
 		if item.walletPreapplied {
@@ -210,9 +223,21 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 			newBalances[userID] = settled
 		}
 	}
+	newTeamBalances, err := applyTeamUsageBalanceSettlementTotals(ctx, tx, teamTotals)
+	if err != nil {
+		return nil, err
+	}
 	validIDs := make([]int64, 0, len(pending))
 	invalidIDs := make([]int64, 0)
 	for _, item := range pending {
+		if item.teamID > 0 {
+			if _, ok := newTeamBalances[item.teamID]; ok {
+				validIDs = append(validIDs, item.id)
+			} else {
+				invalidIDs = append(invalidIDs, item.id)
+			}
+			continue
+		}
 		if _, ok := newBalances[item.userID]; ok {
 			validIDs = append(validIDs, item.id)
 		} else {
@@ -246,7 +271,7 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 			UPDATE billing_balance_settlements
 			SET status = $2,
 				attempts = attempts + 1,
-				last_error = 'user is missing or deleted',
+				last_error = 'user or team is missing or deleted',
 				updated_at = NOW()
 			WHERE id = ANY($1::bigint[]) AND status = $3
 		`, pq.Array(invalidIDs), service.BalanceSettlementTerminal, service.BalanceSettlementPending)
@@ -268,7 +293,7 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	retryIDs = nil
 
 	userIDs := sortedBalanceSettlementUserIDs(totals)
-	results := make([]service.UsageBalanceSettlementResult, 0, len(newBalances))
+	results := make([]service.UsageBalanceSettlementResult, 0, len(newBalances)+len(newTeamBalances))
 	for _, userID := range userIDs {
 		settled, ok := newBalances[userID]
 		if !ok {
@@ -289,6 +314,20 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 			result.NotifyThreshold = &threshold
 		}
 		results = append(results, result)
+	}
+	for _, teamID := range sortedBalanceSettlementUserIDs(teamTotals) {
+		newBal, ok := newTeamBalances[teamID]
+		if !ok {
+			continue
+		}
+		tid := teamID
+		amount, _ := teamTotals[teamID].Float64()
+		results = append(results, service.UsageBalanceSettlementResult{
+			TeamID:     &tid,
+			EventCount: teamCounts[teamID],
+			Amount:     amount,
+			NewBalance: newBal,
+		})
 	}
 	return results, nil
 }
@@ -349,6 +388,50 @@ func applyUsageBalanceSettlementTotals(
 			return nil, err
 		}
 		balances[userID] = settled
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return balances, nil
+}
+
+func applyTeamUsageBalanceSettlementTotals(
+	ctx context.Context,
+	tx *sql.Tx,
+	totals map[int64]decimal.Decimal,
+) (map[int64]float64, error) {
+	balances := make(map[int64]float64, len(totals))
+	if len(totals) == 0 {
+		return balances, nil
+	}
+	teamIDs := sortedBalanceSettlementUserIDs(totals)
+	amounts := make([]string, len(teamIDs))
+	for index, teamID := range teamIDs {
+		amounts[index] = totals[teamID].StringFixed(service.UsageBillingMonetaryScale)
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		WITH deltas(team_id, amount_usd) AS (
+			SELECT * FROM unnest($1::bigint[], $2::numeric[])
+		)
+		UPDATE teams AS t
+		SET balance = t.balance - d.amount_usd,
+			updated_at = NOW()
+		FROM deltas AS d
+		WHERE t.id = d.team_id AND t.deleted_at IS NULL
+		RETURNING t.id, t.balance
+	`, pq.Array(teamIDs), pq.Array(amounts))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var teamID int64
+		var bal float64
+		if err := rows.Scan(&teamID, &bal); err != nil {
+			return nil, err
+		}
+		balances[teamID] = bal
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

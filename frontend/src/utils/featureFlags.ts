@@ -139,6 +139,11 @@ export const FeatureFlags = {
     mode: 'opt-out',
     label: 'Subsite Self Apply',
   }),
+  teams: defineFlag({
+    key: 'teams_enabled',
+    mode: 'opt-out',
+    label: 'Teams',
+  }),
 } as const
 
 export type RegisteredFeatureFlag = keyof typeof FeatureFlags

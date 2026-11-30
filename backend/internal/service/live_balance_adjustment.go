@@ -277,6 +277,30 @@ func syncCommittedLiveBalanceAdjustment(cache *BillingCacheService, userID int64
 	)
 }
 
+func syncCommittedTeamLiveBalanceAdjustment(cache *BillingCacheService, teamID int64, eventID string, delta float64) {
+	if cache == nil || teamID <= 0 || delta == 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
+		return
+	}
+	syncCommittedLiveBalanceAdjustmentWith(
+		func(ctx context.Context) error {
+			_ = cache.InvalidateTeamBalance(ctx, teamID)
+			if teamWallet, ok := cache.cache.(TeamLiveBalanceWallet); ok && cache.cache != nil {
+				res, err := teamWallet.AdjustTeamLiveBalance(ctx, teamID, eventID, delta)
+				if err != nil {
+					return err
+				}
+				if res.Outcome == LiveBalanceOutcomeConflict {
+					_ = teamWallet.InvalidateTeamLiveBalance(ctx, teamID)
+				}
+			}
+			return nil
+		},
+		teamID,
+		eventID,
+		delta,
+	)
+}
+
 func syncCommittedRawLiveBalanceAdjustment(cache BillingCache, userID int64, eventID string, delta float64) {
 	if cache == nil || delta == 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
 		return

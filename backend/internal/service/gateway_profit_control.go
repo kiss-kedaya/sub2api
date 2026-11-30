@@ -49,7 +49,8 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 	}
 
 	downstream := billingGroup.RateMultiplier
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
+	teamID, _ := ctx.Value(ctxkey.TeamID).(int64)
+	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 && teamID <= 0 {
 		if schedulerSnapshotOnlyFromContext(ctx) {
 			downstream = s.getUserGroupRateMultiplierSnapshotOnly(userID, billingGroup.ID, billingGroup.RateMultiplier)
 		} else {

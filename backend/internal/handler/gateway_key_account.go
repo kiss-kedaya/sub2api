@@ -68,7 +68,7 @@ func (h *GatewayHandler) KeyAccount(c *gin.Context) {
 		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "API key 额度已用完")
 		return
 	}
-	if h.apiKeyService == nil || h.usageService == nil {
+	if h.apiKeyService == nil || (apiKey.TeamID == nil && h.usageService == nil) {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Account information is unavailable")
 		return
 	}
@@ -86,30 +86,53 @@ func (h *GatewayHandler) KeyAccount(c *gin.Context) {
 	}
 	partial := make([]string, 0, 3)
 
-	if wallet, err := h.apiKeyService.GetAccountWallet(ctx, apiKey.UserID); err == nil && wallet != nil {
-		resp.Balance = &keyAccountBalance{Wallet: wallet.Balance, Frozen: wallet.Frozen, Unit: keyAccountUnit}
-	} else {
-		partial = append(partial, "balance")
-	}
-
-	if subs, err := h.apiKeyService.ListActiveSubscriptions(ctx, apiKey.UserID); err == nil {
-		list := h.keyAccountSubscriptions(subs, frame.Now)
-		resp.Subscriptions = &list
-	} else {
-		partial = append(partial, "subscriptions")
-	}
-
 	dayStart := frame.TodayStart
 	dayEnd := dayStart.AddDate(0, 0, 1)
-	if summary, err := h.usageService.GetUserDayUsageSummary(ctx, apiKey.UserID, frame.Now, dayStart, dayEnd); err == nil && summary != nil {
-		resp.Today = &keyUsageBlock{
-			Label:              "today",
-			Start:              dayStart.In(frame.Loc).Format("2006-01-02"),
-			End:                dayEnd.AddDate(0, 0, -1).In(frame.Loc).Format("2006-01-02"),
-			APIKeyUsageSummary: *summary,
+
+	if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		if wallet, err := h.apiKeyService.GetTeamWallet(ctx, *apiKey.TeamID); err == nil && wallet != nil {
+			resp.Balance = &keyAccountBalance{Wallet: wallet.Balance, Frozen: wallet.Frozen, Unit: keyAccountUnit}
+		} else {
+			partial = append(partial, "balance")
+		}
+
+		emptySubs := []keyAccountSubscription{}
+		resp.Subscriptions = &emptySubs
+
+		if summary, err := h.apiKeyService.GetTeamDayUsageSummary(ctx, *apiKey.TeamID, dayStart.In(frame.Loc)); err == nil && summary != nil {
+			resp.Today = &keyUsageBlock{
+				Label:              "today",
+				Start:              dayStart.In(frame.Loc).Format("2006-01-02"),
+				End:                dayEnd.AddDate(0, 0, -1).In(frame.Loc).Format("2006-01-02"),
+				APIKeyUsageSummary: *summary,
+			}
+		} else {
+			partial = append(partial, "today")
 		}
 	} else {
-		partial = append(partial, "today")
+		if wallet, err := h.apiKeyService.GetAccountWallet(ctx, apiKey.UserID); err == nil && wallet != nil {
+			resp.Balance = &keyAccountBalance{Wallet: wallet.Balance, Frozen: wallet.Frozen, Unit: keyAccountUnit}
+		} else {
+			partial = append(partial, "balance")
+		}
+
+		if subs, err := h.apiKeyService.ListActiveSubscriptions(ctx, apiKey.UserID); err == nil {
+			list := h.keyAccountSubscriptions(subs, frame.Now)
+			resp.Subscriptions = &list
+		} else {
+			partial = append(partial, "subscriptions")
+		}
+
+		if summary, err := h.usageService.GetUserDayUsageSummary(ctx, apiKey.UserID, frame.Now, dayStart, dayEnd); err == nil && summary != nil {
+			resp.Today = &keyUsageBlock{
+				Label:              "today",
+				Start:              dayStart.In(frame.Loc).Format("2006-01-02"),
+				End:                dayEnd.AddDate(0, 0, -1).In(frame.Loc).Format("2006-01-02"),
+				APIKeyUsageSummary: *summary,
+			}
+		} else {
+			partial = append(partial, "today")
+		}
 	}
 
 	if len(partial) > 0 {
