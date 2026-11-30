@@ -121,6 +121,10 @@ func userDashboardTodayKey(userID int64, cut time.Time) usageStatsCacheKey {
 // userDashboardUsage answers the usage part of the dashboard: in two cached parts when the day can be cut, whole
 // otherwise. Either part failing fails the call: half a dashboard would be taken for the whole of it.
 func (r *usageLogRepository) userDashboardUsage(ctx context.Context, userID int64, now, today time.Time) (*UserDashboardStats, error) {
+	return r.userDashboardUsageWithMode(ctx, userID, now, today, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) userDashboardUsageWithMode(ctx context.Context, userID int64, now, today time.Time, parallel bool) (*UserDashboardStats, error) {
 	windowStart := dashboardSubjectWindowStart(now, today)
 	cut, split := r.userDashboardCut(now, today, windowStart)
 	if !split {
@@ -128,25 +132,38 @@ func (r *usageLogRepository) userDashboardUsage(ctx context.Context, userID int6
 			Query: "user_dashboard_usage", UserID: userID,
 			Start: today.UTC().Format(time.RFC3339Nano),
 		}, func(ctx context.Context) (*UserDashboardStats, error) {
-			return r.getUserDashboardUsageUncached(ctx, userID, now, windowStart)
+			if !parallel {
+				return r.getUserDashboardUsageUncached(ctx, userID, now, windowStart)
+			}
+			return r.getUserDashboardUsageUncachedWithMode(ctx, userID, now, windowStart, parallel)
 		})
 	}
 	// The window of the closed part starts a lookback before the cut, not before now: it has to be the same for
 	// every request of the day, or the entry could not be shared.
 	closedStart := dashboardSubjectWindowStart(cut, cut)
-	closed, err := loadUsageStatsCached(r.statsCache, ctx, userDashboardClosedKey(userID, closedStart, cut),
-		func(ctx context.Context) (*userDashboardPart, error) {
-			return r.userDashboardClosedPart(ctx, userID, closedStart, cut)
-		})
-	if err != nil {
-		return nil, err
-	}
-	// Default TTL, scan budget and memory of a timeout: today holds a fraction of the window's rows.
-	todayPart, err := loadUsageStatsCached(r.statsCache, ctx, userDashboardTodayKey(userID, cut),
-		func(ctx context.Context) (*userDashboardPart, error) {
-			return r.userDashboardTodayPart(ctx, userID, cut)
-		})
-	if err != nil {
+	var (
+		closed    *userDashboardPart
+		todayPart *userDashboardPart
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			var err error
+			closed, err = loadUsageStatsCached(r.statsCache, taskCtx, userDashboardClosedKey(userID, closedStart, cut),
+				func(loadCtx context.Context) (*userDashboardPart, error) {
+					return r.userDashboardClosedPartWithMode(loadCtx, userID, closedStart, cut, parallel)
+				})
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			// Default TTL, scan budget and memory of a timeout: today holds a fraction of the window's rows.
+			todayPart, err = loadUsageStatsCached(r.statsCache, taskCtx, userDashboardTodayKey(userID, cut),
+				func(loadCtx context.Context) (*userDashboardPart, error) {
+					return r.userDashboardTodayPartWithMode(loadCtx, userID, cut, parallel)
+				})
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
 	return mergeUserDashboardParts(closed, todayPart), nil
@@ -155,20 +172,29 @@ func (r *usageLogRepository) userDashboardUsage(ctx context.Context, userID int6
 // userDashboardClosedPart reads everything before the cut: the hourly rollup of the user (lifetime, whole local
 // hours, which is how the whole answer reads it), or usage_logs since windowStart where the rollup has nothing for
 // the user, and the per-platform breakdown since windowStart.
-func (r *usageLogRepository) userDashboardClosedPart(ctx context.Context, userID int64, windowStart, cut time.Time) (*userDashboardPart, error) {
+func (r *usageLogRepository) userDashboardClosedPartWithMode(ctx context.Context, userID int64, windowStart, cut time.Time, parallel bool) (*userDashboardPart, error) {
 	part := &userDashboardPart{}
-	usedRollup, err := r.addUserDashboardRollup(ctx, part, userID, time.Time{}, cut)
-	if err != nil {
+	var byPlatform []PlatformDashboardStats
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			usedRollup, err := r.addUserDashboardRollup(taskCtx, part, userID, time.Time{}, cut)
+			if err != nil {
+				return err
+			}
+			if !usedRollup {
+				return r.addUserDashboardRaw(taskCtx, part, userID, windowStart, cut)
+			}
+			return nil
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			byPlatform, err = r.userPlatformUsageFast(taskCtx, userID, cut, windowStart, cut)
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
-	if !usedRollup {
-		if err := r.addUserDashboardRaw(ctx, part, userID, windowStart, cut); err != nil {
-			return nil, err
-		}
-	}
-	if part.ByPlatform, err = r.userPlatformUsageFast(ctx, userID, cut, windowStart, cut); err != nil {
-		return nil, err
-	}
+	part.ByPlatform = byPlatform
 	return part, nil
 }
 
@@ -176,32 +202,50 @@ func (r *usageLogRepository) userDashboardClosedPart(ctx context.Context, userID
 // usage_logs (or all of today from usage_logs where the rollup has nothing for today), the request and token rate,
 // and today's per-platform breakdown. The open hour is cut the way the whole answer cuts it.
 func (r *usageLogRepository) userDashboardTodayPart(ctx context.Context, userID int64, cut time.Time) (*userDashboardPart, error) {
+	return r.userDashboardTodayPartWithMode(ctx, userID, cut, canParallelizeWave7SQLExecutor(r.sql))
+}
+
+func (r *usageLogRepository) userDashboardTodayPartWithMode(ctx context.Context, userID int64, cut time.Time, parallel bool) (*userDashboardPart, error) {
 	part := &userDashboardPart{}
 	hourStart := r.dashboardNow().Truncate(time.Hour)
 	if hourStart.Before(cut) {
 		hourStart = cut
 	}
-	usedRollup := false
-	if hourStart.After(cut) {
-		var err error
-		if usedRollup, err = r.addUserDashboardRollup(ctx, part, userID, cut, hourStart); err != nil {
-			return nil, err
-		}
-	}
-	rawFrom := cut
-	if usedRollup {
-		rawFrom = hourStart
-	}
-	if err := r.addUserDashboardRaw(ctx, part, userID, rawFrom, time.Time{}); err != nil {
+	var (
+		rpm, tpm   int64
+		byPlatform []PlatformDashboardStats
+	)
+	if err := runWave7Tasks(ctx, parallel,
+		func(taskCtx context.Context) error {
+			usedRollup := false
+			if hourStart.After(cut) {
+				var err error
+				if usedRollup, err = r.addUserDashboardRollup(taskCtx, part, userID, cut, hourStart); err != nil {
+					return err
+				}
+			}
+			rawFrom := cut
+			if usedRollup {
+				rawFrom = hourStart
+			}
+			return r.addUserDashboardRaw(taskCtx, part, userID, rawFrom, time.Time{})
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			rpm, tpm, err = r.getPerformanceStats(taskCtx, userID)
+			return err
+		},
+		func(taskCtx context.Context) error {
+			var err error
+			byPlatform, err = r.userPlatformUsageFast(taskCtx, userID, cut, cut, time.Time{})
+			return err
+		},
+	); err != nil {
 		return nil, err
 	}
-	var err error
-	if part.Rpm, part.Tpm, err = r.getPerformanceStats(ctx, userID); err != nil {
-		return nil, err
-	}
-	if part.ByPlatform, err = r.userPlatformUsageFast(ctx, userID, cut, cut, time.Time{}); err != nil {
-		return nil, err
-	}
+	part.Rpm = rpm
+	part.Tpm = tpm
+	part.ByPlatform = byPlatform
 	return part, nil
 }
 
