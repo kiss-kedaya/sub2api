@@ -417,7 +417,7 @@ func (c *UpstreamChannelClient) doRawChecked(
 	}
 	if requireHTTPS && !strings.HasPrefix(strings.ToLower(site), "https://") {
 		if c.urlCheck != nil || !c.allowPrivateTargets.Load() || !isLoopbackHTTPTestSite(site) {
-			return nil, nil, 0, errors.New("refusing to send New API credentials over insecure HTTP; use HTTPS")
+			return nil, nil, 0, errInvalidUpstreamChannel("refusing to send New API credentials over insecure HTTP; use HTTPS")
 		}
 	}
 	client, err := c.httpClient(proxyURL)

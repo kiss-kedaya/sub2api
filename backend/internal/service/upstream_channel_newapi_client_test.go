@@ -214,7 +214,7 @@ func TestUpstreamChannelClientNewAPITokensCRUDRevealAndRedeem(t *testing.T) {
 
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/token/":
-			require.Equal(t, "0", r.URL.Query().Get("p"))
+			require.Equal(t, "1", r.URL.Query().Get("p"))
 			require.Contains(t, []string{"20", "100"}, r.URL.Query().Get("size"))
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success": true,

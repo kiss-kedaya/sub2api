@@ -282,7 +282,7 @@ func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/upstream-monitor/channels/1/balance", nil)
 	router.ServeHTTP(rec, req)
-	require.NotEqual(t, http.StatusOK, rec.Code)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Zero(t, selfHits.Load(), "authenticated /api/user/self must never be called over plaintext HTTP")
 	require.Contains(t, rec.Body.String(), "HTTPS")
 }
