@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -159,10 +160,15 @@ func TestNewPricingRemoteClient_InvalidProxy_WithFallback(t *testing.T) {
 }
 
 func (s *PricingServiceSuite) TestFetchPricingJSONConditional_ETagAndNotModified() {
-	var seenIfNoneMatch []string
+	var (
+		mu              sync.Mutex
+		seenIfNoneMatch []string
+	)
 	s.setupServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		inm := r.Header.Get("If-None-Match")
+		mu.Lock()
 		seenIfNoneMatch = append(seenIfNoneMatch, inm)
+		mu.Unlock()
 		if inm == `"etag-v1"` {
 			w.Header().Set("ETag", `"etag-v1"`)
 			w.WriteHeader(http.StatusNotModified)
@@ -184,7 +190,20 @@ func (s *PricingServiceSuite) TestFetchPricingJSONConditional_ETagAndNotModified
 	require.True(s.T(), res2.NotModified)
 	require.Equal(s.T(), `"etag-v1"`, res2.ETag)
 	require.Empty(s.T(), res2.Body)
-	require.Equal(s.T(), []string{"", `"etag-v1"`}, seenIfNoneMatch)
+	mu.Lock()
+	got := append([]string(nil), seenIfNoneMatch...)
+	mu.Unlock()
+	require.Equal(s.T(), []string{"", `"etag-v1"`}, got)
+}
+
+func (s *PricingServiceSuite) TestFetchPricingJSONConditional_RejectsUnsolicited304() {
+	s.setupServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotModified)
+	}))
+
+	_, err := s.client.FetchPricingJSONConditional(s.ctx, s.srv.URL+"/api.json", "")
+	require.Error(s.T(), err)
+	require.Contains(s.T(), err.Error(), "304")
 }
 
 func TestPricingRemoteClient_DefaultPolicyBlocksLoopback(t *testing.T) {
@@ -200,11 +219,36 @@ func TestPricingRemoteClient_DefaultPolicyBlocksLoopback(t *testing.T) {
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
 }
 
-func TestPricingRedirectGuard_BlocksHTTPSDowngrade(t *testing.T) {
-	guard := pricingRedirectGuard(urlvalidator.OutboundPolicy{AllowPrivate: true})
+func TestPricingRemoteClient_LoopbackProxyCanDialPublicTarget(t *testing.T) {
+	proxyCalled := make(chan string, 1)
+	proxySrv := newLocalTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalled <- r.Host
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"openai":{"models":{"gpt-5.4":{"cost":{"input":2.5,"output":15}}}}}`))
+	}))
+	defer proxySrv.Close()
+
+	// Configured loopback proxy must not be blocked by the catalog public-only dialer,
+	// while a public IP target passes catalog target validation and private targets are still blocked.
+	client := NewPricingRemoteClientWithOptions(proxySrv.URL, false, urlvalidator.OutboundPolicy{AllowPrivate: false}, false, nil)
+	body, err := client.FetchPricingJSON(context.Background(), "http://93.184.216.34/api.json")
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"gpt-5.4"`)
+	require.Equal(t, "93.184.216.34", <-proxyCalled)
+
+	_, err = client.FetchPricingJSON(context.Background(), "http://127.0.0.1/api.json")
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+}
+
+func TestPricingRedirectGuard_BlocksHTTPSDowngradeAndUnlistedHost(t *testing.T) {
+	guard := pricingRedirectGuard(urlvalidator.OutboundPolicy{AllowPrivate: true}, true, []string{"models.dev"})
 	httpsURL, err := url.Parse("https://models.dev/api.json")
 	require.NoError(t, err)
 	httpURL, err := url.Parse("http://models.dev/api.json")
+	require.NoError(t, err)
+	unlistedURL, err := url.Parse("https://evil.example.com/api.json")
+	require.NoError(t, err)
+	allowedURL, err := url.Parse("https://models.dev/v2/api.json")
 	require.NoError(t, err)
 
 	err = guard(
@@ -212,6 +256,18 @@ func TestPricingRedirectGuard_BlocksHTTPSDowngrade(t *testing.T) {
 		[]*http.Request{{URL: httpsURL}},
 	)
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+
+	err = guard(
+		&http.Request{URL: unlistedURL},
+		[]*http.Request{{URL: httpsURL}},
+	)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+
+	err = guard(
+		&http.Request{URL: allowedURL},
+		[]*http.Request{{URL: httpsURL}},
+	)
+	require.NoError(t, err)
 }
 
 func TestPricingServiceSuite(t *testing.T) {

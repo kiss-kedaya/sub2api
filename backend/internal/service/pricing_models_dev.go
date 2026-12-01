@@ -504,6 +504,13 @@ func convertModelsDevToFlatRawMap(rawData map[string]json.RawMessage) (map[strin
 			if cost.Input == nil && cost.Output == nil {
 				continue
 			}
+			mode := inferModelsDevPricingMode(model)
+			// Chat models require both input and output rates; never accept a partial
+			// chat card that would bill output tokens at $0 instead of using fallback.
+			if mode == "chat" && (cost.Input == nil || cost.Output == nil) {
+				skipped++
+				continue
+			}
 			if cost.Input != nil && !isValidModelsDevPrice(*cost.Input) {
 				skipped++
 				continue
@@ -536,7 +543,7 @@ func convertModelsDevToFlatRawMap(rawData map[string]json.RawMessage) (map[strin
 
 			flat := make(map[string]any, 12)
 			flat["litellm_provider"] = p.spec.litellmProvider
-			flat["mode"] = inferModelsDevPricingMode(model)
+			flat["mode"] = mode
 			if cost.Input != nil {
 				flat["input_cost_per_token"] = inputPerMTok / modelsDevTokensPerUnit
 			}
@@ -611,12 +618,26 @@ func mergeMissingAdvancedPricingFields(dst, fb *LiteLLMModelPricing) bool {
 	}
 	changed := false
 
-	// Zero-price protection: never let an unpriced $0/$0 entry zero out a known paid model.
+	// Zero-price & partial-quote protection: never let an unpriced $0/$0 entry or
+	// omitted input/output side zero out a known paid model.
 	if !dst.TokenPricingAbsent && dst.InputCostPerToken == 0 && dst.OutputCostPerToken == 0 &&
 		!fb.TokenPricingAbsent && (fb.InputCostPerToken > 0 || fb.OutputCostPerToken > 0) {
 		dst.InputCostPerToken = fb.InputCostPerToken
 		dst.OutputCostPerToken = fb.OutputCostPerToken
+		dst.InputCostPerTokenExplicit = fb.InputCostPerTokenExplicit
+		dst.OutputCostPerTokenExplicit = fb.OutputCostPerTokenExplicit
 		changed = true
+	} else {
+		if !dst.InputCostPerTokenExplicit && dst.InputCostPerToken == 0 && fb.InputCostPerToken > 0 {
+			dst.InputCostPerToken = fb.InputCostPerToken
+			dst.InputCostPerTokenExplicit = fb.InputCostPerTokenExplicit
+			changed = true
+		}
+		if !dst.OutputCostPerTokenExplicit && dst.OutputCostPerToken == 0 && fb.OutputCostPerToken > 0 {
+			dst.OutputCostPerToken = fb.OutputCostPerToken
+			dst.OutputCostPerTokenExplicit = fb.OutputCostPerTokenExplicit
+			changed = true
+		}
 	}
 
 	// Priority / Flex service tier fields.
@@ -655,8 +676,9 @@ func mergeMissingAdvancedPricingFields(dst, fb *LiteLLMModelPricing) bool {
 		dst.CacheStorageCostPerTokenPerHour = fb.CacheStorageCostPerTokenPerHour
 		changed = true
 	}
-	if dst.CacheReadInputTokenCost == 0 && fb.CacheReadInputTokenCost > 0 {
+	if !dst.CacheReadInputTokenCostExplicit && dst.CacheReadInputTokenCost == 0 && fb.CacheReadInputTokenCost > 0 {
 		dst.CacheReadInputTokenCost = fb.CacheReadInputTokenCost
+		dst.CacheReadInputTokenCostExplicit = fb.CacheReadInputTokenCostExplicit
 		changed = true
 	}
 	if !dst.SupportsPromptCaching && fb.SupportsPromptCaching {

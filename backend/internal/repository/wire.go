@@ -34,20 +34,24 @@ func ProvideGitHubReleaseClient(cfg *config.Config) service.GitHubReleaseClient 
 }
 
 // ProvidePricingRemoteClient 创建定价数据远程客户端
-// 从配置中读取代理设置与出站私网策略，默认强制通过 urlvalidator 安全拨号。
+// 从配置中读取代理设置、出站私网策略与主机白名单，默认强制通过 urlvalidator 安全拨号。
 func ProvidePricingRemoteClient(cfg *config.Config) service.PricingRemoteClient {
 	var (
-		proxyURL    string
-		allowDirect bool
-		policy      urlvalidator.OutboundPolicy
+		proxyURL         string
+		allowDirect      bool
+		policy           urlvalidator.OutboundPolicy
+		allowlistEnabled bool
+		allowedHosts     []string
 	)
 	if cfg != nil {
 		proxyURL = cfg.Update.ProxyURL
 		allowDirect = cfg.Security.ProxyFallback.AllowDirectOnError
+		allowlistEnabled = cfg.Security.URLAllowlist.Enabled
+		allowedHosts = cfg.Security.URLAllowlist.PricingHosts
 		policy.AllowPrivate = cfg.Security.URLAllowlist.Enabled && cfg.Security.URLAllowlist.AllowPrivateHosts
 		policy.AllowInsecureHTTP = !cfg.Security.URLAllowlist.Enabled && cfg.Security.URLAllowlist.AllowInsecureHTTP
 	}
-	return NewPricingRemoteClientWithPolicy(proxyURL, allowDirect, policy)
+	return NewPricingRemoteClientWithOptions(proxyURL, allowDirect, policy, allowlistEnabled, allowedHosts)
 }
 
 // ProvideSessionLimitCache 创建会话限制缓存

@@ -429,7 +429,7 @@ func TestPricingModelsDev_ETagConditionalRefreshAndLegacyLiteLLMCompat(t *testin
 		cfgOther := *cfg
 		cfgOther.Pricing.RemoteURL = "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.json"
 		otherSvc := NewPricingService(&cfgOther, client)
-		require.Equal(t, "", otherSvc.loadLocalETag(cfgOther.Pricing.RemoteURL))
+		require.Equal(t, "", otherSvc.loadLocalETag(cfgOther.Pricing.RemoteURL, restarted.localBodyDigest))
 	})
 
 	t.Run("Legacy LiteLLM JSON with explicit hash_url remains compatible", func(t *testing.T) {
@@ -700,4 +700,154 @@ func TestPricingModelsDev_ResellerOnlyPayloadFailsClosedAndMultiTierPicksSurchar
 		require.InDelta(t, 2.0, got.LongContextInputCostMultiplier, 1e-12)
 		require.InDelta(t, 1.5, got.LongContextOutputCostMultiplier, 1e-12)
 	})
+}
+
+func TestPricingModelsDev_ReviewHardening(t *testing.T) {
+	t.Run("incomplete chat quote without output is rejected in favor of fallback while embedding input-only stays valid", func(t *testing.T) {
+		dir := t.TempDir()
+		fallbackPath := filepath.Join(dir, "fallback.json")
+		require.NoError(t, os.WriteFile(fallbackPath, []byte(`{
+			"gpt-5.4": {
+				"litellm_provider": "openai",
+				"mode": "chat",
+				"input_cost_per_token": 2.5e-06,
+				"output_cost_per_token": 1.5e-05,
+				"cache_read_input_token_cost": 2.5e-07
+			}
+		}`), 0644))
+		modelsDev := `{
+			"openai": {
+				"id": "openai",
+				"models": {
+					"gpt-5.4": {"id": "gpt-5.4", "cost": {"input": 2.5}},
+					"text-embedding-3-small": {"id": "text-embedding-3-small", "type": "embedding", "cost": {"input": 0.02}}
+				}
+			}
+		}`
+		svc := &PricingService{cfg: &config.Config{Pricing: config.PricingConfig{DataDir: dir, FallbackFile: fallbackPath}}}
+		data, _, err := svc.buildPricingData([]byte(modelsDev))
+		require.NoError(t, err)
+		require.NotNil(t, data["gpt-5.4"])
+		require.InDelta(t, 1.5e-5, data["gpt-5.4"].OutputCostPerToken, 1e-12, "incomplete chat quote must not zero out output rate")
+		require.NotNil(t, data["text-embedding-3-small"])
+		require.InDelta(t, 0.02e-6, data["text-embedding-3-small"].InputCostPerToken, 1e-12)
+	})
+
+	t.Run("explicit zero cache_read is preserved and not overwritten by fallback", func(t *testing.T) {
+		dir := t.TempDir()
+		fallbackPath := filepath.Join(dir, "fallback.json")
+		require.NoError(t, os.WriteFile(fallbackPath, []byte(`{
+			"gpt-5.4": {
+				"litellm_provider": "openai",
+				"mode": "chat",
+				"input_cost_per_token": 2.5e-06,
+				"output_cost_per_token": 1.5e-05,
+				"cache_read_input_token_cost": 2.5e-07
+			}
+		}`), 0644))
+		modelsDev := `{"openai":{"id":"openai","models":{"gpt-5.4":{"id":"gpt-5.4","cost":{"input":2.5,"output":15.0,"cache_read":0}}}}}`
+		svc := &PricingService{cfg: &config.Config{Pricing: config.PricingConfig{DataDir: dir, FallbackFile: fallbackPath}}}
+		data, _, err := svc.buildPricingData([]byte(modelsDev))
+		require.NoError(t, err)
+		require.Zero(t, data["gpt-5.4"].CacheReadInputTokenCost, "explicit cache_read: 0 must not be replaced by fallback")
+	})
+
+	t.Run("case-insensitive null override stays authoritative over mixed-case fallback", func(t *testing.T) {
+		dir := t.TempDir()
+		fallbackPath := filepath.Join(dir, "fallback.json")
+		require.NoError(t, os.WriteFile(fallbackPath, []byte(`{
+			"MiniMax-M2.7": {
+				"litellm_provider": "minimax",
+				"mode": "chat",
+				"input_cost_per_token": 0.3e-06,
+				"output_cost_per_token": 1.2e-06,
+				"input_cost_per_token_priority": 0.6e-06,
+				"cache_creation_input_token_cost_above_1hr": 0.5e-06
+			}
+		}`), 0644))
+		overridePath := filepath.Join(dir, "overrides.json")
+		require.NoError(t, os.WriteFile(overridePath, []byte(`{
+			"minimax-m2.7": {
+				"input_cost_per_token_priority": null
+			}
+		}`), 0644))
+		modelsDev := `{"minimax":{"id":"minimax","models":{"MiniMax-M2.7":{"id":"MiniMax-M2.7","cost":{"input":0.3,"output":1.2}}}}}`
+		svc := &PricingService{cfg: &config.Config{Pricing: config.PricingConfig{
+			DataDir:      dir,
+			FallbackFile: fallbackPath,
+			OverrideFile: overridePath,
+		}}}
+		data, _, err := svc.buildPricingData([]byte(modelsDev))
+		require.NoError(t, err)
+		entry := data["minimax-m2.7"]
+		require.NotNil(t, entry)
+		require.Zero(t, entry.InputCostPerTokenPriority, "null override must stay deleted despite mixed-case fallback key")
+		require.InDelta(t, 0.5e-6, entry.CacheCreationInputTokenCostAbove1hr, 1e-12, "unpatched fallback fields must still inherit")
+	})
+
+	t.Run("ETag rejects mismatched catalog body digest and normalizes trailing slash URL", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &config.Config{
+			Pricing: config.PricingConfig{
+				RemoteURL: "https://models.dev/api.json/",
+				DataDir:   dir,
+			},
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{
+					Enabled:      true,
+					PricingHosts: []string{"models.dev"},
+				},
+			},
+		}
+		client := &stubConditionalPricingClient{
+			etag: `"etag-digest-v1"`,
+			body: `{"openai":{"id":"openai","models":{"gpt-5.4":{"id":"gpt-5.4","cost":{"input":2.5,"output":15.0}}}}}`,
+		}
+		svc := NewPricingService(cfg, client)
+		require.NoError(t, svc.ForceUpdate())
+
+		// Restart with matching file + trailing-slash RemoteURL must restore ETag.
+		svc2 := NewPricingService(cfg, client)
+		require.NoError(t, svc2.loadPricingData(svc2.getPricingFilePath()))
+		require.Equal(t, `"etag-digest-v1"`, svc2.localETag)
+
+		// Corrupting or reverting catalog file on disk must invalidate the persisted ETag.
+		require.NoError(t, os.WriteFile(svc2.getPricingFilePath(), []byte(`{"openai":{"id":"openai","models":{"gpt-5.4":{"id":"gpt-5.4","cost":{"input":9.0,"output":18.0}}}}}`), 0644))
+		svc3 := NewPricingService(cfg, client)
+		require.NoError(t, svc3.loadPricingData(svc3.getPricingFilePath()))
+		require.Empty(t, svc3.localETag, "mismatched catalog body digest must discard persisted ETag")
+	})
+
+	t.Run("service rejects unsolicited 304 without validator", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &config.Config{
+			Pricing: config.PricingConfig{
+				RemoteURL: config.DefaultPricingRemoteURL,
+				DataDir:   dir,
+			},
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{
+					Enabled:      true,
+					PricingHosts: []string{"models.dev"},
+				},
+			},
+		}
+		badClient := &unsolicited304PricingClient{}
+		svc := NewPricingService(cfg, badClient)
+		err := svc.downloadPricingDataWithCondition(true)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "304")
+	})
+}
+
+type unsolicited304PricingClient struct{}
+
+func (c *unsolicited304PricingClient) FetchPricingJSON(context.Context, string) ([]byte, error) {
+	return nil, nil
+}
+func (c *unsolicited304PricingClient) FetchHashText(context.Context, string) (string, error) {
+	return "", nil
+}
+func (c *unsolicited304PricingClient) FetchPricingJSONConditional(context.Context, string, string) (*PricingConditionalFetchResult, error) {
+	return &PricingConditionalFetchResult{NotModified: true}, nil
 }

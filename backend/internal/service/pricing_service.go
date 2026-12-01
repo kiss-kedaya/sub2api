@@ -244,8 +244,10 @@ var (
 type LiteLLMModelPricing struct {
 	CacheStorageCostPerTokenPerHour float64 `json:"cache_storage_cost_per_token_per_hour"`
 	InputCostPerToken               float64 `json:"input_cost_per_token"`
+	InputCostPerTokenExplicit       bool    `json:"-"`
 	InputCostPerTokenPriority       float64 `json:"input_cost_per_token_priority"`
 	OutputCostPerToken              float64 `json:"output_cost_per_token"`
+	OutputCostPerTokenExplicit      bool    `json:"-"`
 	OutputCostPerTokenPriority      float64 `json:"output_cost_per_token_priority"`
 	CacheCreationInputTokenCost     float64 `json:"cache_creation_input_token_cost"`
 	// CacheCreationInputTokenCostExplicit 为真表示价格表显式给出了缓存写入价。
@@ -254,6 +256,7 @@ type LiteLLMModelPricing struct {
 	CacheCreationInputTokenCostPriority float64 `json:"cache_creation_input_token_cost_priority"`
 	CacheCreationInputTokenCostAbove1hr float64 `json:"cache_creation_input_token_cost_above_1hr"`
 	CacheReadInputTokenCost             float64 `json:"cache_read_input_token_cost"`
+	CacheReadInputTokenCostExplicit     bool    `json:"-"`
 	CacheReadInputTokenCostPriority     float64 `json:"cache_read_input_token_cost_priority"`
 	LongContextInputTokenThreshold      int     `json:"long_context_input_token_threshold,omitempty"`
 	LongContextInputCostMultiplier      float64 `json:"long_context_input_cost_multiplier,omitempty"`
@@ -344,6 +347,10 @@ type PricingService struct {
 	lastUpdated            time.Time
 	localHash              string
 	localETag              string
+	// localBodyDigest 记录已成功落盘到 model_pricing.json 的正文 SHA-256，用于与 ETag 绑定。
+	localBodyDigest string
+	// catalogGen 每次从下载或本地加载提交新主目录时递增，防止并发本地叠加层重载回写旧目录。
+	catalogGen uint64
 	// fallback/override 文件在最近一次成功重建时的内容指纹，定时器据此判断是否
 	// 需要从本地目录缓存重建叠加层。
 	customFilesHash string
@@ -649,6 +656,10 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 	var fingerprint string
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
+		s.mu.RLock()
+		genBefore := s.catalogGen
+		s.mu.RUnlock()
+
 		if validateErr := s.validateCustomPricingFiles(); validateErr != nil {
 			return fmt.Errorf("validate custom pricing files: %w", validateErr)
 		}
@@ -665,27 +676,36 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 		if validateErr := s.validateCustomPricingFiles(); validateErr != nil {
 			return fmt.Errorf("validate custom pricing files: %w", validateErr)
 		}
-		if before == after && after == fingerprint {
-			break
+		if before != after || after != fingerprint {
+			if attempt == 2 {
+				return fmt.Errorf("custom pricing files changed during reload")
+			}
+			continue
 		}
-		if attempt == 2 {
-			return fmt.Errorf("custom pricing files changed during reload")
+
+		baseNameIndex := s.buildBaseNameIndex(data)
+
+		s.mu.Lock()
+		if s.catalogGen != genBefore {
+			s.mu.Unlock()
+			if attempt == 2 {
+				return fmt.Errorf("pricing catalog updated during custom layer reload")
+			}
+			continue
 		}
+		warnDroppedLongContextLadders(s.pricingData, data)
+		s.pricingData = data
+		s.baseNameIndex = baseNameIndex
+		s.baseNameIndexSourceLen = len(data)
+		s.customFilesHash = fingerprint
+		s.resetImageFallbackLogCache()
+		s.mu.Unlock()
+
+		logger.LegacyPrintf("service.pricing", "[Pricing] Custom pricing files changed, reloaded %d models from %s", len(data), pricingFile)
+		return nil
 	}
 
-	baseNameIndex := s.buildBaseNameIndex(data)
-
-	s.mu.Lock()
-	warnDroppedLongContextLadders(s.pricingData, data)
-	s.pricingData = data
-	s.baseNameIndex = baseNameIndex
-	s.baseNameIndexSourceLen = len(data)
-	s.customFilesHash = fingerprint
-	s.resetImageFallbackLogCache()
-	s.mu.Unlock()
-
-	logger.LegacyPrintf("service.pricing", "[Pricing] Custom pricing files changed, reloaded %d models from %s", len(data), pricingFile)
-	return nil
+	return fmt.Errorf("custom pricing files changed during reload")
 }
 
 // downloadPricingData 从远程下载价格数据（强制全量拉取，不附带 If-None-Match）
@@ -740,6 +760,9 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 			return fmt.Errorf("download failed: empty conditional response")
 		}
 		if res.NotModified {
+			if ifNoneMatch == "" {
+				return fmt.Errorf("download failed: unexpected 304 Not Modified without validator")
+			}
 			now := time.Now()
 			etag := strings.TrimSpace(res.ETag)
 			s.mu.Lock()
@@ -747,9 +770,10 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 			if etag != "" {
 				s.localETag = etag
 			}
+			diskDigest := s.localBodyDigest
 			s.mu.Unlock()
-			if etag != "" {
-				s.saveLocalETag(remoteURL, etag)
+			if etag != "" && diskDigest != "" {
+				s.saveLocalETag(remoteURL, diskDigest, etag)
 			}
 			_ = os.Chtimes(s.getPricingFilePath(), now, now)
 			logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Remote ETag unchanged (304 Not Modified), skipping download")
@@ -780,8 +804,11 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 
 	// 保存到本地文件
 	pricingFile := s.getPricingFilePath()
+	bodySaved := false
 	if err := os.WriteFile(pricingFile, body, 0644); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save file: %v", err)
+	} else {
+		bodySaved = true
 	}
 
 	// 使用远程哈希作为同步锚点，防止重复下载
@@ -794,7 +821,14 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	if err := os.WriteFile(hashFile, []byte(syncHash+"\n"), 0644); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save hash: %v", err)
 	}
-	s.saveLocalETag(remoteURL, newETag)
+	diskDigest := ""
+	if bodySaved {
+		diskDigest = dataHashStr
+		s.saveLocalETag(remoteURL, diskDigest, newETag)
+	} else {
+		// 正文未成功落盘时清除旧 ETag 文件，避免重启后拿新版 ETag 对旧正文发 304。
+		s.saveLocalETag(remoteURL, "", "")
+	}
 
 	baseNameIndex := s.buildBaseNameIndex(data)
 
@@ -807,6 +841,8 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	s.lastUpdated = time.Now()
 	s.localHash = syncHash
 	s.localETag = newETag
+	s.localBodyDigest = diskDigest
+	s.catalogGen++
 	s.customFilesHash = customFilesHash
 	s.resetImageFallbackLogCache()
 	s.mu.Unlock()
@@ -890,12 +926,14 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 
 		if entry.InputCostPerToken != nil {
 			pricing.InputCostPerToken = *entry.InputCostPerToken
+			pricing.InputCostPerTokenExplicit = true
 		}
 		if entry.InputCostPerTokenPriority != nil {
 			pricing.InputCostPerTokenPriority = *entry.InputCostPerTokenPriority
 		}
 		if entry.OutputCostPerToken != nil {
 			pricing.OutputCostPerToken = *entry.OutputCostPerToken
+			pricing.OutputCostPerTokenExplicit = true
 		}
 		if entry.OutputCostPerTokenPriority != nil {
 			pricing.OutputCostPerTokenPriority = *entry.OutputCostPerTokenPriority
@@ -915,6 +953,7 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 		}
 		if entry.CacheReadInputTokenCost != nil {
 			pricing.CacheReadInputTokenCost = *entry.CacheReadInputTokenCost
+			pricing.CacheReadInputTokenCostExplicit = true
 		}
 		if entry.CacheReadInputTokenCostPriority != nil {
 			pricing.CacheReadInputTokenCostPriority = *entry.CacheReadInputTokenCostPriority
@@ -1139,6 +1178,7 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 	if len(overrides) == 0 {
 		return rawData
 	}
+	exactApplied := make(map[string]bool, len(overrides))
 	for name, patch := range overrides {
 		base, ok := rawData[name]
 		if !ok {
@@ -1150,6 +1190,32 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 			continue
 		}
 		rawData[name] = merged
+		exactApplied[name] = true
+	}
+	// 大小写无关的回退匹配：例如 models.dev 归一化键为 minimax-m2.7 而 fallback 键为 MiniMax-M2.7，
+	// 确保 null 删除字段在回退层合并时保持最高权威，不被未打补丁的回退条目复活。
+	lowerKeys := make(map[string][]string, len(rawData))
+	for key := range rawData {
+		lk := strings.ToLower(key)
+		lowerKeys[lk] = append(lowerKeys[lk], key)
+	}
+	for name, patch := range overrides {
+		if _, exact := rawData[name]; exact {
+			continue
+		}
+		targets := lowerKeys[strings.ToLower(name)]
+		sort.Strings(targets)
+		for _, target := range targets {
+			if exactApplied[target] {
+				continue
+			}
+			merged, valid := mergePricingOverrideEntry(rawData[target], patch)
+			if !valid {
+				logger.LegacyPrintf("service.pricing", "[Pricing] Warning: override entry %q skipped: not a JSON object", name)
+				break
+			}
+			rawData[target] = merged
+		}
 	}
 	return rawData
 }
@@ -1218,11 +1284,16 @@ func (s *PricingService) mergeOverrideOnlyModels(data map[string]*LiteLLMModelPr
 	if data == nil {
 		data = make(map[string]*LiteLLMModelPricing)
 	}
+	lowerPresent := make(map[string]bool, len(data))
+	for existingName := range data {
+		lowerPresent[strings.ToLower(existingName)] = true
+	}
 	leftover := make(map[string]json.RawMessage)
 	for name, patch := range overrides {
-		if _, ok := data[name]; !ok {
-			leftover[name] = patch
+		if _, ok := data[name]; ok || lowerPresent[strings.ToLower(name)] {
+			continue
 		}
+		leftover[name] = patch
 	}
 	if len(leftover) == 0 {
 		return data
@@ -1280,10 +1351,14 @@ func (s *PricingService) loadPricingData(filePath string) error {
 
 	baseNameIndex := s.buildBaseNameIndex(pricingData)
 
-	var loadedETag string
+	var (
+		loadedETag     string
+		diskBodyDigest string
+	)
 	if s.cfg != nil && strings.TrimSpace(s.cfg.Pricing.DataDir) != "" &&
 		filepath.Clean(filePath) == filepath.Clean(s.getPricingFilePath()) {
-		loadedETag = s.loadLocalETag(s.cfg.Pricing.RemoteURL)
+		diskBodyDigest = hashStr
+		loadedETag = s.loadLocalETag(s.canonicalPricingRemoteURL(), hashStr)
 	}
 
 	s.mu.Lock()
@@ -1292,9 +1367,13 @@ func (s *PricingService) loadPricingData(filePath string) error {
 	s.baseNameIndex = baseNameIndex
 	s.baseNameIndexSourceLen = len(pricingData)
 	s.localHash = hashStr
+	s.localBodyDigest = diskBodyDigest
 	if loadedETag != "" {
 		s.localETag = loadedETag
+	} else {
+		s.localETag = ""
 	}
+	s.catalogGen++
 	s.customFilesHash = customFilesHash
 	s.resetImageFallbackLogCache()
 
@@ -2123,37 +2202,56 @@ func (s *PricingService) getETagFilePath() string {
 	return filepath.Join(s.cfg.Pricing.DataDir, "model_pricing.etag")
 }
 
+func (s *PricingService) canonicalPricingRemoteURL() string {
+	if s == nil || s.cfg == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(s.cfg.Pricing.RemoteURL)
+	if raw == "" {
+		return ""
+	}
+	if normalized, err := s.validatePricingURL(raw); err == nil && normalized != "" {
+		return normalized
+	}
+	return strings.TrimRight(raw, "/")
+}
+
 func pricingURLFingerprint(rawURL string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(rawURL)))
 	return hex.EncodeToString(sum[:8])
 }
 
-func (s *PricingService) loadLocalETag(remoteURL string) string {
-	if s == nil || s.cfg == nil || strings.TrimSpace(remoteURL) == "" || strings.TrimSpace(s.cfg.Pricing.DataDir) == "" {
+func (s *PricingService) loadLocalETag(remoteURL, bodyDigest string) string {
+	if s == nil || s.cfg == nil || strings.TrimSpace(remoteURL) == "" || strings.TrimSpace(bodyDigest) == "" || strings.TrimSpace(s.cfg.Pricing.DataDir) == "" {
 		return ""
 	}
 	raw, err := os.ReadFile(s.getETagFilePath())
 	if err != nil {
 		return ""
 	}
-	fp, etag, ok := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	fp, rest, ok := strings.Cut(strings.TrimSpace(string(raw)), " ")
 	if !ok || fp != pricingURLFingerprint(remoteURL) {
+		return ""
+	}
+	savedDigest, etag, ok := strings.Cut(strings.TrimSpace(rest), " ")
+	if !ok || !strings.EqualFold(savedDigest, strings.TrimSpace(bodyDigest)) {
 		return ""
 	}
 	return strings.TrimSpace(etag)
 }
 
-func (s *PricingService) saveLocalETag(remoteURL, etag string) {
+func (s *PricingService) saveLocalETag(remoteURL, bodyDigest, etag string) {
 	if s == nil || s.cfg == nil || strings.TrimSpace(s.cfg.Pricing.DataDir) == "" {
 		return
 	}
 	etagFile := s.getETagFilePath()
 	etag = strings.TrimSpace(etag)
-	if etag == "" || strings.TrimSpace(remoteURL) == "" {
+	bodyDigest = strings.TrimSpace(bodyDigest)
+	if etag == "" || bodyDigest == "" || strings.TrimSpace(remoteURL) == "" {
 		_ = os.Remove(etagFile)
 		return
 	}
-	payload := pricingURLFingerprint(remoteURL) + " " + etag + "\n"
+	payload := pricingURLFingerprint(remoteURL) + " " + bodyDigest + " " + etag + "\n"
 	if err := os.WriteFile(etagFile, []byte(payload), 0644); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save ETag: %v", err)
 	}

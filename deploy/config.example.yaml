@@ -1379,8 +1379,12 @@ plugins:
 # 定价数据源（可选）
 # =============================================================================
 pricing:
-  # URL to fetch model pricing data (default: models.dev public API; legacy LiteLLM flat JSON also supported)
-  # 获取模型定价数据的 URL（默认：models.dev 公开 API；同时兼容旧 LiteLLM 扁平 JSON）
+  # URL to fetch model pricing data (default: models.dev public API; legacy LiteLLM flat JSON also supported).
+  # Upgrade note: if security.url_allowlist.enabled=true and you explicitly override security.url_allowlist.pricing_hosts
+  # without "models.dev", either add "models.dev" to pricing_hosts or explicitly pin both legacy pricing.remote_url and pricing.hash_url.
+  # 获取模型定价数据的 URL（默认：models.dev 公开 API；同时兼容旧 LiteLLM 扁平 JSON）。
+  # 升级提示：若开启了 security.url_allowlist.enabled 且手工配置了不含 "models.dev" 的 pricing_hosts，
+  # 请将 "models.dev" 加入 pricing_hosts，或显式固定旧版 pricing.remote_url 与 pricing.hash_url。
   remote_url: "https://models.dev/api.json"
   # Hash verification URL (optional; leave empty for ETag/If-None-Match conditional refresh on models.dev,
   # or configure a .sha256 URL when pointing remote_url at a legacy LiteLLM JSON mirror)

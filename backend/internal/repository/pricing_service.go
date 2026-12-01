@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -67,13 +68,25 @@ func NewPricingRemoteClient(proxyURL string, allowDirectOnProxyError bool) servi
 // 直连时强制通过 urlvalidator.NewSafeDialContext 做拨号前 IP 校验（防 DNS Rebinding），
 // 并在每一跳重定向时校验目标地址且禁止 HTTPS → HTTP 降级跳转。
 func NewPricingRemoteClientWithPolicy(proxyURL string, allowDirectOnProxyError bool, policy urlvalidator.OutboundPolicy) service.PricingRemoteClient {
+	return NewPricingRemoteClientWithOptions(proxyURL, allowDirectOnProxyError, policy, false, nil)
+}
+
+// NewPricingRemoteClientWithOptions 创建带出站策略和可选主机白名单的定价数据远程客户端。
+// 显式配置的代理地址走独立拨号器（允许本机/内网代理），目标目录主机在发起请求与每次重定向时
+// 仍受 urlvalidator 公网 IP 策略与 PricingHosts 白名单约束。
+func NewPricingRemoteClientWithOptions(proxyURL string, allowDirectOnProxyError bool, policy urlvalidator.OutboundPolicy, allowlistEnabled bool, allowedHosts []string) service.PricingRemoteClient {
 	transport := buildSafePricingTransport(policy)
 	usesProxy := false
 
 	if trimmedProxy := strings.TrimSpace(proxyURL); trimmedProxy != "" {
 		_, parsed, err := proxyurl.Parse(trimmedProxy)
 		if err == nil && parsed != nil {
-			err = proxyutil.ConfigureTransportProxy(transport, parsed)
+			proxyTransport := buildProxyPricingTransport()
+			err = proxyutil.ConfigureTransportProxy(proxyTransport, parsed)
+			if err == nil {
+				transport = proxyTransport
+				usesProxy = true
+			}
 		}
 		if err != nil {
 			if !allowDirectOnProxyError {
@@ -82,16 +95,19 @@ func NewPricingRemoteClientWithPolicy(proxyURL string, allowDirectOnProxyError b
 			}
 			// 回退直连时仍使用安全拨号传输层，绝不退化为裸 http.Client。
 			transport = buildSafePricingTransport(policy)
-		} else if parsed != nil {
-			usesProxy = true
 		}
+	}
+
+	var hostsCopy []string
+	if allowlistEnabled && len(allowedHosts) > 0 {
+		hostsCopy = append([]string(nil), allowedHosts...)
 	}
 
 	return &pricingRemoteClient{
 		httpClient: &http.Client{
 			Transport:     servertiming.WrapRoundTripper(transport),
 			Timeout:       pricingClientTimeout,
-			CheckRedirect: pricingRedirectGuard(policy),
+			CheckRedirect: pricingRedirectGuard(policy, allowlistEnabled, hostsCopy),
 		},
 		usesProxy:    usesProxy,
 		allowPrivate: policy.AllowPrivate,
@@ -112,12 +128,37 @@ func buildSafePricingTransport(policy urlvalidator.OutboundPolicy) *http.Transpo
 	}
 }
 
-func pricingRedirectGuard(policy urlvalidator.OutboundPolicy) func(req *http.Request, via []*http.Request) error {
+// buildProxyPricingTransport 用于连接管理员显式配置的 HTTP/SOCKS 代理地址本身
+// （如本机 127.0.0.1:7890）；目标定价源的主机/IP 策略由 validateRequestTarget 与 CheckRedirect 强制执行。
+func buildProxyPricingTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+}
+
+func pricingRedirectGuard(policy urlvalidator.OutboundPolicy, allowlistEnabled bool, allowedHosts []string) func(req *http.Request, via []*http.Request) error {
 	baseGuard := urlvalidator.NewRedirectGuard(policy)
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > 0 && via[0] != nil && via[0].URL != nil && req != nil && req.URL != nil {
 			if strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
 				return urlvalidator.ErrOutboundTargetNotAllowed
+			}
+		}
+		if allowlistEnabled && req != nil && req.URL != nil {
+			if _, err := urlvalidator.ValidateHTTPSURL(req.URL.String(), urlvalidator.ValidationOptions{
+				AllowedHosts:     allowedHosts,
+				RequireAllowlist: true,
+				AllowPrivate:     policy.AllowPrivate,
+			}); err != nil {
+				return fmt.Errorf("%w: %v", urlvalidator.ErrOutboundTargetNotAllowed, err)
 			}
 		}
 		return baseGuard(req, via)
@@ -145,7 +186,8 @@ func (c *pricingRemoteClient) FetchPricingJSONConditional(ctx context.Context, r
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if trimmedETag := strings.TrimSpace(ifNoneMatch); trimmedETag != "" {
+	trimmedETag := strings.TrimSpace(ifNoneMatch)
+	if trimmedETag != "" {
 		req.Header.Set("If-None-Match", trimmedETag)
 	}
 	if err := c.validateRequestTarget(ctx, req); err != nil {
@@ -160,9 +202,12 @@ func (c *pricingRemoteClient) FetchPricingJSONConditional(ctx context.Context, r
 
 	if resp.StatusCode == http.StatusNotModified {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if trimmedETag == "" {
+			return nil, fmt.Errorf("HTTP 304 without If-None-Match")
+		}
 		etag := strings.TrimSpace(resp.Header.Get("ETag"))
 		if etag == "" {
-			etag = strings.TrimSpace(ifNoneMatch)
+			etag = trimmedETag
 		}
 		return &service.PricingConditionalFetchResult{
 			NotModified: true,
