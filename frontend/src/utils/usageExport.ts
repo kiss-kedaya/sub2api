@@ -19,6 +19,13 @@ export class UsageExportChangedError extends Error {
   }
 }
 
+class MixedCanaryOffsetFallbackError extends Error {
+  constructor() {
+    super('Mixed-version canary returned legacy offset page during cursor export')
+    this.name = 'MixedCanaryOffsetFallbackError'
+  }
+}
+
 export function isUsageExportRateLimited(error: unknown): error is { status: 429; retryAfter?: string } {
   return typeof error === 'object' && error !== null && 'status' in error && error.status === 429
 }
@@ -86,8 +93,15 @@ export async function collectUsageForExport(
     let result: UsageExportPage = firstResult
 
     while (true) {
+      if (typeof result?.has_more !== 'boolean') {
+        // Mixed-version rolling canary: page 1 hit a cursor-capable node, while a later page
+        // routed to an older node that ignores cursor params and returns a classic offset page.
+        if (page > 1 && Array.isArray(result?.items) && Number.isSafeInteger(result.total) && result.total! >= 0) {
+          throw new MixedCanaryOffsetFallbackError()
+        }
+        throw new Error('Invalid usage export page')
+      }
       if (!Array.isArray(result?.items) ||
-          typeof result.has_more !== 'boolean' ||
           (result.page_size != null && (!Number.isSafeInteger(result.page_size) || result.page_size < 1 || result.page_size > currentPageSize))) {
         throw new Error('Invalid usage export page')
       }
@@ -118,11 +132,25 @@ export async function collectUsageForExport(
   }
 
   // Prefer keyset cursor pagination when the backend returns has_more/next_cursor so live inserts,
-  // cached totals, and >10k ranges never drift. Fall back to OFFSET with one restart for older backends.
+  // cached totals, and >10k ranges never drift. Fall back to OFFSET with one restart for older backends
+  // or mixed-version rolling canaries where a later cursor page lands on a legacy node.
+  let downgradedFromCursor = false
   for (let run = 0; ; run++) {
     const first = await fetchWithRetry(1, PAGE_SIZE)
     if (typeof first?.has_more === 'boolean') {
-      return await collectByCursor(first)
+      if (downgradedFromCursor) {
+        throw new Error('Invalid usage export page')
+      }
+      try {
+        return await collectByCursor(first)
+      } catch (error) {
+        if (error instanceof MixedCanaryOffsetFallbackError) {
+          downgradedFromCursor = true
+          run = -1
+          continue
+        }
+        throw error
+      }
     }
     let total = 0
     const ids = new Set<number>()

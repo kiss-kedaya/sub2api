@@ -153,7 +153,7 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		page *pagination.PaginationResult
 		err  error
 	)
-	if filters.CursorMode {
+	if filters.CursorMode || filters.Cursor != nil {
 		logs, page, err = r.listUsageLogsWithCursor(ctx, conditions, args, params, filters.Cursor, preferCreatedAt)
 	} else if shouldUseFastUsageLogTotal(filters) {
 		logs, page, err = r.listUsageLogsWithFastPaginationOptions(ctx, whereClause, args, params, preferCreatedAt)
@@ -406,17 +406,7 @@ func usageLogOrderByWithDefault(params pagination.PaginationParams, preferCreate
 	}
 }
 
-func usageLogEffectiveModelForCursor(row service.UsageLog) string {
-	if trimmed := strings.TrimSpace(row.RequestedModel); trimmed != "" {
-		if row.RequestedModel != row.Model {
-			return trimmed
-		}
-		return row.Model
-	}
-	return row.Model
-}
-
-func encodeUsageLogCursorForRow(sortBy, sortOrder string, row service.UsageLog, maxID int64) string {
+func encodeUsageLogCursorForRow(sortBy, sortOrder string, row service.UsageLog, effectiveModel string, maxID int64) string {
 	cursor := usagestats.UsageLogCursor{
 		SortBy:    sortBy,
 		SortOrder: sortOrder,
@@ -428,7 +418,7 @@ func encodeUsageLogCursorForRow(sortBy, sortOrder string, row service.UsageLog, 
 		t := row.CreatedAt.UTC()
 		cursor.CreatedAt = &t
 	case "model":
-		m := usageLogEffectiveModelForCursor(row)
+		m := effectiveModel
 		cursor.Model = &m
 	}
 	return usagestats.EncodeUsageLogCursor(cursor)
@@ -492,7 +482,7 @@ func (r *usageLogRepository) listUsageLogsWithCursor(
 			}
 			mPos := len(args) + 1
 			idPos := len(args) + 2
-			conditions = append(conditions, fmt.Sprintf("(%s %s $%d OR (%s = $%d AND id %s $%d))", usageLogEffectiveModelExpr, op, mPos, usageLogEffectiveModelExpr, mPos, op, idPos))
+			conditions = append(conditions, fmt.Sprintf("%s %s $%d AND (%s %s $%d OR id %s $%d)", usageLogEffectiveModelExpr, boundOp, mPos, usageLogEffectiveModelExpr, op, mPos, op, idPos))
 			args = append(args, *cursor.Model, cursor.ID)
 		case "id":
 			idPos := len(args) + 1
@@ -506,9 +496,21 @@ func (r *usageLogRepository) listUsageLogsWithCursor(
 	whereClause := buildWhere(conditions)
 	limitPos := len(args) + 1
 	listArgs := append(args, limit+1)
-	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d", usageLogSelectColumns, whereClause, usageLogOrderByWithDefault(params, preferCreatedAt), limitPos)
 
-	logs, err := r.queryUsageLogs(ctx, query, listArgs...)
+	var (
+		logs            []service.UsageLog
+		effectiveModels []string
+		err             error
+	)
+	if sortBy == "model" {
+		// Select the exact DB-computed sort expression so the cursor matches PostgreSQL
+		// TRIM/BTRIM and NULL fallback semantics bit-for-bit without Go-side recomputation.
+		query := fmt.Sprintf("SELECT %s, %s FROM usage_logs %s ORDER BY %s LIMIT $%d", usageLogSelectColumns, usageLogEffectiveModelExpr, whereClause, usageLogOrderByWithDefault(params, preferCreatedAt), limitPos)
+		logs, effectiveModels, err = r.queryUsageLogsWithCursorModel(ctx, query, listArgs...)
+	} else {
+		query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d", usageLogSelectColumns, whereClause, usageLogOrderByWithDefault(params, preferCreatedAt), limitPos)
+		logs, err = r.queryUsageLogs(ctx, query, listArgs...)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -518,7 +520,11 @@ func (r *usageLogRepository) listUsageLogsWithCursor(
 	if len(logs) > limit {
 		hasMore = true
 		logs = logs[:limit]
-		nextCursor = encodeUsageLogCursorForRow(sortBy, sortOrder, logs[len(logs)-1], maxID)
+		cursorModel := ""
+		if len(effectiveModels) >= limit {
+			cursorModel = effectiveModels[limit-1]
+		}
+		nextCursor = encodeUsageLogCursorForRow(sortBy, sortOrder, logs[len(logs)-1], cursorModel, maxID)
 	}
 
 	return logs, &pagination.PaginationResult{
@@ -556,6 +562,43 @@ func (r *usageLogRepository) queryUsageLogs(ctx context.Context, query string, a
 		return nil, err
 	}
 	return logs, nil
+}
+
+func (r *usageLogRepository) queryUsageLogsWithCursorModel(ctx context.Context, query string, args ...any) (logs []service.UsageLog, effectiveModels []string, err error) {
+	rows, err := r.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+			logs = nil
+			effectiveModels = nil
+		}
+	}()
+
+	logs = make([]service.UsageLog, 0)
+	effectiveModels = make([]string, 0)
+	for rows.Next() {
+		var (
+			log            *service.UsageLog
+			effectiveModel sql.NullString
+		)
+		log, err = scanUsageLogWithExtra(rows, &effectiveModel)
+		if err != nil {
+			return nil, nil, err
+		}
+		logs = append(logs, *log)
+		if effectiveModel.Valid {
+			effectiveModels = append(effectiveModels, effectiveModel.String)
+		} else {
+			effectiveModels = append(effectiveModels, log.Model)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return logs, effectiveModels, nil
 }
 
 func (r *usageLogRepository) hydrateUsageLogAssociations(ctx context.Context, logs []service.UsageLog, compact bool) error {
@@ -817,6 +860,10 @@ func (r *usageLogRepository) loadSubscriptions(ctx context.Context, ids []int64)
 }
 
 func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, error) {
+	return scanUsageLogWithExtra(scanner)
+}
+
+func scanUsageLogWithExtra(scanner interface{ Scan(...any) error }, extraDest ...any) (*service.UsageLog, error) {
 	var (
 		id                        int64
 		userID                    int64
@@ -891,7 +938,8 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 		createdAt                 time.Time
 	)
 
-	if err := scanner.Scan(
+	dest := make([]any, 0, 71+len(extraDest))
+	dest = append(dest,
 		&id,
 		&userID,
 		&apiKeyID,
@@ -963,7 +1011,9 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 		&subsiteFundingMode,
 		&subsiteBonusDeducted,
 		&createdAt,
-	); err != nil {
+	)
+	dest = append(dest, extraDest...)
+	if err := scanner.Scan(dest...); err != nil {
 		return nil, err
 	}
 

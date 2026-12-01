@@ -2,16 +2,20 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
+	"fmt"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 func usageLogSelectColumnNames() []string {
@@ -46,7 +50,7 @@ func usageLogMockRowValues(id, userID int64, model, requestedModel string, creat
 			"image_input_tokens", "billing_type", "request_type", "image_count", "video_count":
 			vals[i] = int64(0)
 		case "image_output_cost", "image_input_cost", "input_cost", "output_cost",
-			"cache_creation_cost", "cache_read_cost", "total_cost", "actual_cost":
+			"cache_creation_cost", "cache_read_cost", "total_cost", "actual_cost", "subsite_bonus_deducted":
 			vals[i] = float64(0)
 		case "rate_multiplier":
 			vals[i] = float64(1)
@@ -160,15 +164,16 @@ func TestListWithFiltersCursorMode_CreatedAtAscAndModelSorts(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("model desc encodes trimmed effective requested_model and uses effective model seek", func(t *testing.T) {
+	t.Run("model desc selects exact SQL effective model and uses bounded range seek", func(t *testing.T) {
 		db, mock, captured := newCapturingSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 
 		mock.ExpectQuery("SELECT COALESCE\\(MAX\\(id\\), 0\\) FROM usage_logs").
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(int64(80)))
-		rows := sqlmock.NewRows(usageLogSelectColumnNames()).
-			AddRow(usageLogMockRowValues(50, 7, "upstream-model", "  claude-opus-4  ", start)...).
-			AddRow(usageLogMockRowValues(40, 7, "upstream-model", "", end)...)
+		cols := append(usageLogSelectColumnNames(), "effective_model")
+		rows := sqlmock.NewRows(cols).
+			AddRow(append(usageLogMockRowValues(50, 7, "upstream-model", "  claude-opus-4  ", start), "claude-opus-4")...).
+			AddRow(append(usageLogMockRowValues(40, 7, "upstream-model", "", end), "upstream-model")...)
 		mock.ExpectQuery("SELECT").WithArgs(int64(7), int64(80), 2).WillReturnRows(rows)
 
 		logs, res, err := repo.listUsageLogsWithCursor(ctx, []string{"user_id = $1"}, []any{int64(7)}, pagination.PaginationParams{
@@ -177,6 +182,7 @@ func TestListWithFiltersCursorMode_CreatedAtAscAndModelSorts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, logs, 1)
 		require.True(t, res.HasMore)
+		require.Contains(t, captured.last(), ", COALESCE(NULLIF(TRIM(requested_model), ''), model) FROM usage_logs")
 
 		cursor, err := usagestats.ParseUsageLogCursor(res.NextCursor, "model", "desc")
 		require.NoError(t, err)
@@ -186,13 +192,13 @@ func TestListWithFiltersCursorMode_CreatedAtAscAndModelSorts(t *testing.T) {
 		require.Equal(t, int64(80), cursor.MaxID)
 
 		mock.ExpectQuery("SELECT").WithArgs(int64(7), int64(80), "claude-opus-4", int64(50), 2).
-			WillReturnRows(sqlmock.NewRows(usageLogSelectColumnNames()))
+			WillReturnRows(sqlmock.NewRows(cols))
 		_, res2, err := repo.listUsageLogsWithCursor(ctx, []string{"user_id = $1"}, []any{int64(7)}, pagination.PaginationParams{
 			Page: 1, PageSize: 1, SortBy: "model", SortOrder: "desc",
 		}, cursor, true)
 		require.NoError(t, err)
 		require.False(t, res2.HasMore)
-		require.Contains(t, captured.last(), "(COALESCE(NULLIF(TRIM(requested_model), ''), model) < $3 OR (COALESCE(NULLIF(TRIM(requested_model), ''), model) = $3 AND id < $4))")
+		require.Contains(t, captured.last(), "COALESCE(NULLIF(TRIM(requested_model), ''), model) <= $3 AND (COALESCE(NULLIF(TRIM(requested_model), ''), model) < $3 OR id < $4)")
 		require.Contains(t, captured.last(), "ORDER BY COALESCE(NULLIF(TRIM(requested_model), ''), model) DESC, id DESC LIMIT $5")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -238,9 +244,253 @@ func TestListWithFiltersCursorMode_RejectsMismatchedCursorDefensively(t *testing
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestUsageLogEffectiveModelForCursor(t *testing.T) {
-	require.Equal(t, "gpt-5.4", usageLogEffectiveModelForCursor(service.UsageLog{Model: "upstream", RequestedModel: " gpt-5.4 "}))
-	require.Equal(t, "gpt-5.4", usageLogEffectiveModelForCursor(service.UsageLog{Model: "gpt-5.4", RequestedModel: "gpt-5.4"}))
-	require.Equal(t, " legacy ", usageLogEffectiveModelForCursor(service.UsageLog{Model: " legacy ", RequestedModel: " legacy "}))
-	require.Equal(t, "gpt-5.4", usageLogEffectiveModelForCursor(service.UsageLog{Model: "gpt-5.4", RequestedModel: ""}))
+var (
+	cursorSQLiteSeq      atomic.Int64
+	pgPlaceholderPattern = regexp.MustCompile(`\$(\d+)`)
+)
+
+// pgToSQLiteExecutor adapts PostgreSQL $N positional placeholders and UTC timestamps
+// so listUsageLogsWithCursor's actual SQL queries run against an in-memory SQLite table.
+type pgToSQLiteExecutor struct {
+	db *sql.DB
+}
+
+func (e *pgToSQLiteExecutor) rewrite(query string, args []any) (string, []any) {
+	rewritten := pgPlaceholderPattern.ReplaceAllString(query, "?$1")
+	out := make([]any, len(args))
+	for i, arg := range args {
+		if ts, ok := arg.(time.Time); ok {
+			out[i] = ts.UTC().Format("2006-01-02T15:04:05.000000Z")
+		} else {
+			out[i] = arg
+		}
+	}
+	return rewritten, out
+}
+
+func (e *pgToSQLiteExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	q, a := e.rewrite(query, args)
+	return e.db.ExecContext(ctx, q, a...) //nolint:gosec // test-only SQLite placeholder adapter ($N -> ?N)
+}
+
+func (e *pgToSQLiteExecutor) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	q, a := e.rewrite(query, args)
+	return e.db.QueryContext(ctx, q, a...) //nolint:gosec // test-only SQLite placeholder adapter ($N -> ?N)
+}
+
+func newCursorSQLiteUsageDB(t *testing.T) (*sql.DB, *usageLogRepository) {
+	t.Helper()
+	dsn := fmt.Sprintf("file:usage_cursor_sql_%d?mode=memory&cache=shared", cursorSQLiteSeq.Add(1))
+	db, err := sql.Open("sqlite", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	cols := usageLogSelectColumnNames()
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		switch col {
+		case "id":
+			defs[i] = "id INTEGER PRIMARY KEY"
+		case "user_id", "api_key_id", "account_id", "input_tokens", "output_tokens",
+			"cache_creation_tokens", "cache_read_tokens", "cache_creation_5m_tokens", "cache_creation_1h_tokens",
+			"image_output_tokens", "image_input_tokens", "billing_type", "request_type", "image_count", "video_count":
+			defs[i] = col + " INTEGER NOT NULL DEFAULT 0"
+		case "image_output_cost", "image_input_cost", "input_cost", "output_cost",
+			"cache_creation_cost", "cache_read_cost", "total_cost", "actual_cost", "subsite_bonus_deducted":
+			defs[i] = col + " REAL NOT NULL DEFAULT 0"
+		case "rate_multiplier":
+			defs[i] = col + " REAL NOT NULL DEFAULT 1"
+		case "stream", "openai_ws_mode", "cache_ttl_overridden", "long_context_billing_applied", "native_compaction_v2":
+			defs[i] = col + " BOOLEAN NOT NULL DEFAULT 0"
+		case "model":
+			defs[i] = col + " TEXT NOT NULL DEFAULT ''"
+		case "created_at":
+			defs[i] = col + " DATETIME NOT NULL"
+		default:
+			defs[i] = col + " TEXT"
+		}
+	}
+	_, err = db.Exec("CREATE TABLE usage_logs (" + strings.Join(defs, ", ") + ")")
+	require.NoError(t, err)
+
+	repo := &usageLogRepository{sql: &pgToSQLiteExecutor{db: db}}
+	return db, repo
+}
+
+func insertCursorSQLiteRow(t *testing.T, db *sql.DB, id, userID int64, teamID *int64, model string, requestedModel *string, createdAt time.Time) {
+	t.Helper()
+	var tid any
+	if teamID != nil {
+		tid = *teamID
+	}
+	var reqModel any
+	if requestedModel != nil {
+		reqModel = *requestedModel
+	}
+	_, err := db.Exec(
+		"INSERT INTO usage_logs (id, user_id, api_key_id, account_id, team_id, model, requested_model, created_at) VALUES (?, ?, 10, 20, ?, ?, ?, ?)",
+		id, userID, tid, model, reqModel, createdAt.UTC().Format("2006-01-02T15:04:05.000000Z"),
+	)
+	require.NoError(t, err)
+}
+
+func TestListUsageLogsWithCursor_RealSQLExecution(t *testing.T) {
+	ctx := context.Background()
+	strPtr := func(s string) *string { return &s }
+	int64Ptr := func(v int64) *int64 { return &v }
+	base := time.Date(2026, 12, 1, 11, 0, 0, 123456000, time.UTC)
+
+	t.Run("created_at ties and live inserts across desc and asc", func(t *testing.T) {
+		for _, order := range []string{"desc", "asc"} {
+			t.Run(order, func(t *testing.T) {
+				db, repo := newCursorSQLiteUsageDB(t)
+				// Multiple rows share the exact same microsecond timestamp to exercise tie-breaking by id.
+				insertCursorSQLiteRow(t, db, 1, 42, nil, "m1", strPtr("m1"), base)
+				insertCursorSQLiteRow(t, db, 2, 42, nil, "m2", strPtr("m2"), base.Add(time.Second))
+				insertCursorSQLiteRow(t, db, 3, 42, nil, "m3", strPtr("m3"), base.Add(time.Second))
+				insertCursorSQLiteRow(t, db, 4, 42, nil, "m4", strPtr("m4"), base.Add(time.Second))
+				insertCursorSQLiteRow(t, db, 5, 42, nil, "m5", strPtr("m5"), base.Add(2*time.Second))
+				// Team row & another user's row must be excluded from personal scope.
+				insertCursorSQLiteRow(t, db, 6, 42, int64Ptr(9), "m6", strPtr("m6"), base.Add(2*time.Second))
+				insertCursorSQLiteRow(t, db, 7, 99, nil, "m7", strPtr("m7"), base.Add(2*time.Second))
+
+				var gotIDs []int64
+				var cursor *usagestats.UsageLogCursor
+				for page := 1; page <= 10; page++ {
+					logs, res, err := repo.listUsageLogsWithCursor(
+						ctx,
+						[]string{"user_id = $1", "team_id IS NULL"},
+						[]any{int64(42)},
+						pagination.PaginationParams{Page: 1, PageSize: 2, SortBy: "created_at", SortOrder: order},
+						cursor,
+						true,
+					)
+					require.NoError(t, err)
+					for _, row := range logs {
+						gotIDs = append(gotIDs, row.ID)
+					}
+					// Simulate continuous live inserts with id > maxID after page 1.
+					if page == 1 {
+						insertCursorSQLiteRow(t, db, 100, 42, nil, "live", strPtr("live"), base.Add(3*time.Second))
+						insertCursorSQLiteRow(t, db, 101, 42, nil, "live-tie", strPtr("live-tie"), base.Add(time.Second))
+					}
+					if !res.HasMore {
+						require.Empty(t, res.NextCursor)
+						break
+					}
+					cursor, err = usagestats.ParseUsageLogCursor(res.NextCursor, "created_at", order)
+					require.NoError(t, err)
+				}
+
+				if order == "desc" {
+					require.Equal(t, []int64{5, 4, 3, 2, 1}, gotIDs)
+				} else {
+					require.Equal(t, []int64{1, 2, 3, 4, 5}, gotIDs)
+				}
+			})
+		}
+	})
+
+	t.Run("model sort handles identical-whitespace requested_model, tabs, NULL fallback, and 100-rune UTF-8", func(t *testing.T) {
+		longCJK := strings.Repeat("模", 100)
+		for _, order := range []string{"desc", "asc"} {
+			t.Run(order, func(t *testing.T) {
+				db, repo := newCursorSQLiteUsageDB(t)
+				// Regression cases that broke Go-side effective model recomputation:
+				// - id=10: requested_model == model with leading/trailing ASCII spaces (SQL TRIM strips to "gpt-5")
+				// - id=11: requested_model == "\t" (SQL TRIM only strips ASCII space, keeps "\t")
+				// - id=12: requested_model IS NULL, model == "  legacy  " (keeps "  legacy  ")
+				// - id=13: requested_model == "   " (spaces only -> NULLIF -> fallback to model "gpt-5")
+				// - id=14: requested_model == " claude-4 " != model "upstream" (SQL TRIM strips to "claude-4")
+				// - id=15: 100-rune multi-byte UTF-8 model name (300 bytes)
+				insertCursorSQLiteRow(t, db, 10, 42, nil, "  gpt-5  ", strPtr("  gpt-5  "), base)
+				insertCursorSQLiteRow(t, db, 11, 42, nil, "gpt-5", strPtr("\t"), base.Add(time.Second))
+				insertCursorSQLiteRow(t, db, 12, 42, nil, "  legacy  ", nil, base.Add(2*time.Second))
+				insertCursorSQLiteRow(t, db, 13, 42, nil, "gpt-5", strPtr("   "), base.Add(3*time.Second))
+				insertCursorSQLiteRow(t, db, 14, 42, nil, "upstream", strPtr(" claude-4 "), base.Add(4*time.Second))
+				insertCursorSQLiteRow(t, db, 15, 42, nil, longCJK, strPtr(longCJK), base.Add(5*time.Second))
+
+				var gotIDs []int64
+				seen := make(map[int64]bool)
+				var cursor *usagestats.UsageLogCursor
+				// PageSize=1 forces cursor seek on every single tricky boundary row!
+				for step := 0; step < 20; step++ {
+					logs, res, err := repo.listUsageLogsWithCursor(
+						ctx,
+						[]string{"user_id = $1", "team_id IS NULL"},
+						[]any{int64(42)},
+						pagination.PaginationParams{Page: 1, PageSize: 1, SortBy: "model", SortOrder: order},
+						cursor,
+						true,
+					)
+					require.NoError(t, err)
+					for _, row := range logs {
+						require.False(t, seen[row.ID], "duplicate row id=%d under model %s", row.ID, order)
+						seen[row.ID] = true
+						gotIDs = append(gotIDs, row.ID)
+					}
+					if step == 0 {
+						// Live insert with smaller/larger model name must not leak into snapshot.
+						insertCursorSQLiteRow(t, db, 200, 42, nil, "\x01live", strPtr("\x01live"), base.Add(6*time.Second))
+					}
+					if !res.HasMore {
+						require.Empty(t, res.NextCursor)
+						break
+					}
+					cursor, err = usagestats.ParseUsageLogCursor(res.NextCursor, "model", order)
+					require.NoError(t, err)
+				}
+
+				// Binary UTF-8 order of SQL effective models:
+				// "\t" (11) < "  legacy  " (12) < "claude-4" (14) < "gpt-5" (10, 13) < "模*100" (15)
+				if order == "asc" {
+					require.Equal(t, []int64{11, 12, 14, 10, 13, 15}, gotIDs)
+				} else {
+					require.Equal(t, []int64{15, 13, 10, 14, 12, 11}, gotIDs)
+				}
+			})
+		}
+	})
+
+	t.Run("trailing row deletion mid-export and team scope isolation", func(t *testing.T) {
+		db, repo := newCursorSQLiteUsageDB(t)
+		teamID := int64Ptr(5)
+		insertCursorSQLiteRow(t, db, 1, 10, teamID, "gpt-5", strPtr("gpt-5"), base)
+		insertCursorSQLiteRow(t, db, 2, 20, teamID, "gpt-5", strPtr("gpt-5"), base.Add(time.Second))
+		insertCursorSQLiteRow(t, db, 3, 10, teamID, "gpt-5", strPtr("gpt-5"), base.Add(2*time.Second))
+		insertCursorSQLiteRow(t, db, 4, 10, nil, "gpt-5", strPtr("gpt-5"), base.Add(3*time.Second))
+
+		// Team owner (UserID == 0, team_id = 5) sees all team members' rows.
+		logs1, res1, err := repo.listUsageLogsWithCursor(
+			ctx,
+			[]string{"team_id = $1"},
+			[]any{int64(5)},
+			pagination.PaginationParams{Page: 1, PageSize: 2, SortBy: "created_at", SortOrder: "desc"},
+			nil,
+			true,
+		)
+		require.NoError(t, err)
+		require.Len(t, logs1, 2)
+		require.Equal(t, []int64{3, 2}, []int64{logs1[0].ID, logs1[1].ID})
+		require.True(t, res1.HasMore)
+
+		// Delete trailing row id=1 before page 2 (simulates retention cleanup).
+		_, err = db.Exec("DELETE FROM usage_logs WHERE id = 1")
+		require.NoError(t, err)
+
+		cursor, err := usagestats.ParseUsageLogCursor(res1.NextCursor, "created_at", "desc")
+		require.NoError(t, err)
+		logs2, res2, err := repo.listUsageLogsWithCursor(
+			ctx,
+			[]string{"team_id = $1"},
+			[]any{int64(5)},
+			pagination.PaginationParams{Page: 1, PageSize: 2, SortBy: "created_at", SortOrder: "desc"},
+			cursor,
+			true,
+		)
+		require.NoError(t, err)
+		require.Empty(t, logs2)
+		require.False(t, res2.HasMore)
+		require.Empty(t, res2.NextCursor)
+	})
 }

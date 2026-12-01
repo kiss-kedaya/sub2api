@@ -11,8 +11,11 @@ import (
 )
 
 const (
-	maxUsageLogCursorEncodedLen = 512
-	maxUsageLogCursorModelLen   = 256
+	// usage_logs.model / requested_model are VARCHAR(100) (characters, not bytes).
+	// Multi-byte UTF-8 (up to 400 bytes) + JSON escaping (\u00xx) + base64 expansion
+	// can exceed 512 bytes, so keep generous yet DoS-safe bounds.
+	maxUsageLogCursorEncodedLen = 1280
+	maxUsageLogCursorModelLen   = 512
 )
 
 // ErrInvalidUsageLogCursor indicates a malformed or mismatched keyset cursor.

@@ -183,9 +183,31 @@ describe('collectUsageForExport', () => {
     await expect(collectUsageForExport(dupRow, signal(), noop)).rejects.toThrow('Usage records changed')
 
     // Mixed canary: page 1 answered in cursor mode, page 2 routed to legacy node without has_more.
-    const mixedCanary = vi.fn()
+    // Downgrades cleanly once to pure OFFSET mode when subsequent pages return valid offset pages.
+    const mixedCanaryDowngrade = vi.fn()
+      .mockResolvedValueOnce({ items: [row(3), row(2)], page_size: 2, has_more: true, next_cursor: 'c1' })
+      .mockResolvedValueOnce({ items: [row(3), row(2)], total: 3, page: 1, page_size: 2 })
+      .mockResolvedValueOnce({ items: [row(3), row(2)], total: 3, page: 1, page_size: 2 })
+      .mockResolvedValueOnce({ items: [row(1)], total: 3, page: 2, page_size: 2 })
+    await expect(collectUsageForExport(mixedCanaryDowngrade, signal(), noop)).resolves.toEqual([row(3), row(2), row(1)])
+    expect(mixedCanaryDowngrade.mock.calls).toEqual([
+      [1, 100],
+      [2, 2, 'c1'],
+      [1, 100],
+      [2, 2],
+    ])
+
+    // Mixed canary that never downgrades (fallback page 1 still returns has_more) must fail closed without looping.
+    const mixedCanaryStuck = vi.fn()
       .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: true, next_cursor: 'c1' })
       .mockResolvedValueOnce({ items: [row(1)], total: 2, page: 1, page_size: 1 })
-    await expect(collectUsageForExport(mixedCanary, signal(), noop)).rejects.toThrow('Invalid usage export page')
+      .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: true, next_cursor: 'c1' })
+    await expect(collectUsageForExport(mixedCanaryStuck, signal(), noop)).rejects.toThrow('Invalid usage export page')
+
+    // Genuinely malformed page 2 (neither has_more nor valid total) fails closed immediately.
+    const malformedPage2 = vi.fn()
+      .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: true, next_cursor: 'c1' })
+      .mockResolvedValueOnce({ items: [row(1)] })
+    await expect(collectUsageForExport(malformedPage2, signal(), noop)).rejects.toThrow('Invalid usage export page')
   })
 })

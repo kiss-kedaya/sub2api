@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -387,6 +388,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 
 	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, parsed.Filters)
 	if err != nil {
+		if errors.Is(err, usagestats.ErrInvalidUsageLogCursor) {
+			response.BadRequest(c, "Invalid cursor")
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

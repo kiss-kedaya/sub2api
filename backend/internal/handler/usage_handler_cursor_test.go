@@ -80,6 +80,13 @@ func (r *liveCursorUsageRepoStub) ListWithFilters(_ context.Context, params pagi
 		if filters.UserID > 0 && row.UserID != filters.UserID {
 			continue
 		}
+		if filters.TeamID != nil && *filters.TeamID > 0 {
+			if row.TeamID == nil || *row.TeamID != *filters.TeamID {
+				continue
+			}
+		} else if filters.PersonalOnly && row.TeamID != nil {
+			continue
+		}
 		if row.ID > maxID {
 			continue
 		}
@@ -208,6 +215,23 @@ func TestUserUsageListCursorMode_Validation(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 		})
 	}
+
+	t.Run("defensive repo ErrInvalidUsageLogCursor maps to 400 not 500", func(t *testing.T) {
+		errRepo := &errCursorUsageRepo{err: usagestats.ErrInvalidUsageLogCursor}
+		errRouter := newUserUsageHandlerRouterWithRepo(errRepo)
+		rec := httptest.NewRecorder()
+		errRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage?cursor_mode=true", nil))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+}
+
+type errCursorUsageRepo struct {
+	service.UsageLogRepository
+	err error
+}
+
+func (r *errCursorUsageRepo) ListWithFilters(context.Context, pagination.PaginationParams, usagestats.UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	return nil, nil, r.err
 }
 
 func TestUserUsageListCursorMode_StableUnderLiveInsertsAllSortOrders(t *testing.T) {

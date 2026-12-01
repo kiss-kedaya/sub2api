@@ -2300,9 +2300,33 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/usage') {
           const sorted = sort(filteredUsage(query), query,
             ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at')
+          const rawCursorMode = query.get('cursor_mode')?.trim() || ''
           const rawCursor = query.get('cursor')?.trim() || ''
-          const cursorMode = query.get('cursor_mode') === 'true' || rawCursor !== ''
+          let cursorMode = false
+          let cursorModeExplicitFalse = false
+          if (rawCursorMode !== '') {
+            const lower = rawCursorMode.toLowerCase()
+            if (lower === 'true' || lower === '1') {
+              cursorMode = true
+            } else if (lower === 'false' || lower === '0') {
+              cursorModeExplicitFalse = true
+            } else {
+              throw new PreviewError(400, 'Invalid cursor_mode value, use true or false')
+            }
+          }
+          if (rawCursor !== '') {
+            if (cursorModeExplicitFalse) throw new PreviewError(400, 'cursor cannot be combined with cursor_mode=false')
+            cursorMode = true
+          }
           if (!cursorMode) return page(sorted, query)
+          const rawPage = query.get('page')?.trim() || ''
+          if (rawPage !== '' && rawPage !== '1') {
+            throw new PreviewError(400, 'cursor cannot be combined with page')
+          }
+          const rawInflightOnly = query.get('inflight_only')?.trim().toLowerCase() || ''
+          if (rawInflightOnly === 'true' || rawInflightOnly === '1') {
+            throw new PreviewError(400, 'cursor cannot be combined with inflight_only')
+          }
           const size = integer(query.get('page_size'), 20, 100)
           const startIdx = rawCursor ? sorted.findIndex(item => String(item.id) === rawCursor) + 1 : 0
           if (rawCursor && startIdx === 0) throw new PreviewError(400, 'Invalid cursor')

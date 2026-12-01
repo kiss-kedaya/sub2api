@@ -225,6 +225,10 @@ describe('local demo API contracts', () => {
     }
     expect(seen).toEqual(full.items.map(row => row.id))
     expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=true&cursor=missing-id'))).toThrow('Invalid cursor')
+    expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=banana'))).toThrow('Invalid cursor_mode')
+    expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=false&cursor=1'))).toThrow('cursor cannot be combined with cursor_mode=false')
+    expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=true&page=2'))).toThrow('cursor cannot be combined with page')
+    expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=true&inflight_only=true'))).toThrow('cursor cannot be combined with inflight_only')
   })
 
   it('enables preview navigation, defaults monitor to V3 and keeps V1 switching local', () => {

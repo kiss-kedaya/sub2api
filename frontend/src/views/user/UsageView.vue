@@ -976,13 +976,26 @@ const exportToCSV = async () => {
   try {
     const { signal } = controller
     const exportParams = buildUsageListParams(1, 100)
+    // Only request cursor_mode on page 1 (or when advancing an explicit cursor). If any node in a
+    // mixed-version rollout answers without has_more, drop cursor_mode for subsequent offset pages
+    // so new nodes never reject page>1 + cursor_mode=true with 400 Bad Request.
+    let preferCursorMode = true
     const allLogs = await collectUsageForExport(
-      (page, pageSize, cursor) => usageAPI.query(
-        cursor !== undefined
-          ? { ...exportParams, page: undefined, page_size: pageSize, cursor_mode: true, cursor }
-          : { ...exportParams, page, page_size: pageSize, cursor_mode: true },
-        { signal },
-      ),
+      async (page, pageSize, cursor) => {
+        const useCursor = cursor !== undefined || (preferCursorMode && page === 1)
+        const res = await usageAPI.query(
+          cursor !== undefined
+            ? { ...exportParams, page: undefined, page_size: pageSize, cursor_mode: true, cursor }
+            : useCursor
+              ? { ...exportParams, page, page_size: pageSize, cursor_mode: true }
+              : { ...exportParams, page, page_size: pageSize },
+          { signal },
+        )
+        if (useCursor && typeof res?.has_more !== 'boolean') {
+          preferCursorMode = false
+        }
+        return res
+      },
       signal,
       (waiting) => { exportWaiting.value = waiting },
     )

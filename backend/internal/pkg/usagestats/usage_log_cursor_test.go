@@ -36,8 +36,11 @@ func TestUsageLogCursorRoundTrip(t *testing.T) {
 		require.Nil(t, got.Model)
 	})
 
-	t.Run("model asc preserves model string including empty string", func(t *testing.T) {
-		for _, model := range []string{"claude-sonnet-4-5", "", "gpt-5.4 (preview)"} {
+	t.Run("model asc preserves model string including empty string and max-width UTF-8/escaped names", func(t *testing.T) {
+		longCJK := strings.Repeat("模", 100)     // 100 runes = 300 UTF-8 bytes (valid VARCHAR(100))
+		longEmoji := strings.Repeat("🚀", 100)   // 100 runes = 400 UTF-8 bytes (valid VARCHAR(100))
+		longEscaped := strings.Repeat("<", 100) // 100 runes -> 600 JSON bytes (\u003c) -> >800 base64 bytes
+		for _, model := range []string{"claude-sonnet-4-5", "", "gpt-5.4 (preview)", longCJK, longEmoji, longEscaped} {
 			m := model
 			raw := EncodeUsageLogCursor(UsageLogCursor{
 				SortBy:    "model",
