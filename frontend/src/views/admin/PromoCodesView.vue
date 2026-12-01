@@ -337,14 +337,14 @@ const editForm = reactive({
 
 // Options
 const filterStatusOptions = computed(() => [
-  { value: '', label: t('admin.promo.allStatus') },
-  { value: 'active', label: t('admin.promo.statusActive') },
-  { value: 'disabled', label: t('admin.promo.statusDisabled') }
+  { value: '', label: t('admin.promo.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('admin.promo.statusActive'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.promo.statusDisabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
 const statusOptions = computed(() => [
-  { value: 'active', label: t('admin.promo.statusActive') },
-  { value: 'disabled', label: t('admin.promo.statusDisabled') }
+  { value: 'active', label: t('admin.promo.statusActive'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.promo.statusDisabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
 const allColumns = computed<Column[]>(() => [

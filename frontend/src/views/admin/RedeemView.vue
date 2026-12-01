@@ -604,36 +604,36 @@ const { visibleColumns, menuItems: columnMenuItems } = useListColumnMenu({
 })
 
 const typeOptions = computed(() => [
-  { value: 'balance', label: t('admin.redeem.balance') },
-  { value: 'concurrency', label: t('admin.redeem.concurrency') },
-  { value: 'subscription', label: t('admin.redeem.subscription') },
-  { value: 'invitation', label: t('admin.redeem.invitation') }
+  { value: 'balance', label: t('admin.redeem.balance'), icon: 'i-lucide-wallet', iconClass: 'text-emerald-500' },
+  { value: 'concurrency', label: t('admin.redeem.concurrency'), icon: 'i-lucide-zap', iconClass: 'text-amber-500' },
+  { value: 'subscription', label: t('admin.redeem.subscription'), icon: 'i-lucide-credit-card', iconClass: 'text-primary' },
+  { value: 'invitation', label: t('admin.redeem.invitation'), icon: 'i-lucide-ticket', iconClass: 'text-sky-500' }
 ])
 
 const filterTypeOptions = computed(() => [
-  { value: '', label: t('admin.redeem.allTypes') },
-  { value: 'balance', label: t('admin.redeem.balance') },
-  { value: 'concurrency', label: t('admin.redeem.concurrency') },
-  { value: 'subscription', label: t('admin.redeem.subscription') },
-  { value: 'invitation', label: t('admin.redeem.invitation') }
+  { value: '', label: t('admin.redeem.allTypes'), icon: 'i-lucide-layers' },
+  { value: 'balance', label: t('admin.redeem.balance'), icon: 'i-lucide-wallet', iconClass: 'text-emerald-500' },
+  { value: 'concurrency', label: t('admin.redeem.concurrency'), icon: 'i-lucide-zap', iconClass: 'text-amber-500' },
+  { value: 'subscription', label: t('admin.redeem.subscription'), icon: 'i-lucide-credit-card', iconClass: 'text-primary' },
+  { value: 'invitation', label: t('admin.redeem.invitation'), icon: 'i-lucide-ticket', iconClass: 'text-sky-500' }
 ])
 
 const filterStatusOptions = computed(() => [
-  { value: '', label: t('admin.redeem.allStatus') },
-  { value: 'unused', label: t('admin.redeem.unused') },
-  { value: 'used', label: t('admin.redeem.used') },
-  { value: 'expired', label: t('admin.redeem.status.expired') },
-  { value: 'disabled', label: t('admin.redeem.status.disabled') }
+  { value: '', label: t('admin.redeem.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'unused', label: t('admin.redeem.unused'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'used', label: t('admin.redeem.used'), icon: 'i-lucide-check-check', iconClass: 'text-muted' },
+  { value: 'expired', label: t('admin.redeem.status.expired'), icon: 'i-lucide-calendar-off' },
+  { value: 'disabled', label: t('admin.redeem.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
 const batchStatusOptions = computed(() => [
-  { value: 'unused', label: t('admin.redeem.status.unused') },
-  { value: 'disabled', label: t('admin.redeem.status.disabled') }
+  { value: 'unused', label: t('admin.redeem.status.unused'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.redeem.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
 const batchExpiryModeOptions = computed(() => [
-  { value: 'clear', label: t('admin.redeem.neverExpires') },
-  { value: 'custom', label: t('admin.redeem.customExpiry') }
+  { value: 'clear', label: t('admin.redeem.neverExpires'), icon: 'i-lucide-infinity' },
+  { value: 'custom', label: t('admin.redeem.customExpiry'), icon: 'i-lucide-calendar-clock' }
 ])
 
 const codes = ref<RedeemCode[]>([])

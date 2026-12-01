@@ -417,10 +417,10 @@ func TestTicketRepositoryAttachmentsLifecycleAndIsolation(t *testing.T) {
 	// UploadAttachment enforces rate limit, cleans expired orphans, checks pending quota, and inserts.
 	t.Run("upload", func(t *testing.T) {
 		r, mock := ticketSQLMock(t)
+		mock.ExpectExec("DELETE FROM support_ticket_attachments.*FOR UPDATE SKIP LOCKED").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectBegin()
 		mock.ExpectQuery("INSERT INTO support_ticket_rate_limits.*RETURNING count").WithArgs(int64(7), "write", 20).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectExec("DELETE FROM support_ticket_attachments.*FOR UPDATE SKIP LOCKED").WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM support_ticket_attachments").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM support_ticket_attachments.*created_at >= clock_timestamp\\(\\) - INTERVAL '24 hours'").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
 		mock.ExpectQuery("INSERT INTO support_ticket_attachments").
 			WithArgs(int64(7), "shot.png", "image/png", 4, 2, 2, "abc", []byte{1, 2, 3, 4}).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(55, ticketSQLTime))
@@ -436,10 +436,10 @@ func TestTicketRepositoryAttachmentsLifecycleAndIsolation(t *testing.T) {
 	// UploadAttachment rejects when uploader exceeds pending unattached cap.
 	t.Run("pending_cap", func(t *testing.T) {
 		r, mock := ticketSQLMock(t)
+		mock.ExpectExec("DELETE FROM support_ticket_attachments.*FOR UPDATE SKIP LOCKED").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectBegin()
 		mock.ExpectQuery("INSERT INTO support_ticket_rate_limits.*RETURNING count").WithArgs(int64(7), "write", 20).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectExec("DELETE FROM support_ticket_attachments.*FOR UPDATE SKIP LOCKED").WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM support_ticket_attachments").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(service.TicketMaxPendingAttachmentsPerUser))
+		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM support_ticket_attachments.*created_at >= clock_timestamp\\(\\) - INTERVAL '24 hours'").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(service.TicketMaxPendingAttachmentsPerUser))
 		mock.ExpectRollback()
 
 		_, err := r.UploadAttachment(context.Background(), ticketSQLActor, service.TicketAttachmentRecord{FileName: "shot.png", ContentType: "image/png", SizeBytes: 4, Width: 2, Height: 2, SHA256: "abc", Data: []byte{1, 2, 3, 4}})

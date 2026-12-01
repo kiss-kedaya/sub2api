@@ -257,12 +257,14 @@ type subsiteTicketSummaryDTO struct {
 }
 
 type subsiteTicketMessageDTO struct {
-	ID         int64     `json:"id"`
-	SenderID   int64     `json:"sender_id"`
-	SenderRole string    `json:"sender_role"`
-	SenderName string    `json:"sender_name,omitempty"`
-	Content    string    `json:"content"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID          int64                      `json:"id"`
+	SenderID    int64                      `json:"sender_id"`
+	SenderRole  string                     `json:"sender_role"`
+	SenderName  string                     `json:"sender_name,omitempty"`
+	Content     string                     `json:"content"`
+	ImageOnly   bool                       `json:"image_only,omitempty"`
+	Attachments []service.TicketAttachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time                  `json:"created_at"`
 }
 
 type subsiteTicketDetailDTO struct {
@@ -1802,24 +1804,121 @@ func (h *SubsiteAdminHandler) CreateTicket(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Subject  string `json:"subject" binding:"required"`
-		Content  string `json:"content" binding:"required"`
-		Priority string `json:"priority"`
+		Subject       string  `json:"subject" binding:"required"`
+		Content       string  `json:"content"`
+		Priority      string  `json:"priority"`
+		AttachmentIDs []int64 `json:"attachment_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	detail, err := h.consoleSvc.CreateOwnerTicket(c.Request.Context(), subsite, req.Subject, req.Content, req.Priority)
+	detail, err := h.consoleSvc.CreateOwnerTicketWithAttachments(c.Request.Context(), subsite, req.Subject, req.Content, req.Priority, req.AttachmentIDs)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.ticket.create", "ticket", strconv.FormatInt(detail.Ticket.ID, 10), map[string]any{
-		"subject":  detail.Ticket.Subject,
-		"priority": detail.Ticket.Priority,
+		"subject":           detail.Ticket.Subject,
+		"priority":          detail.Ticket.Priority,
+		"attachments_count": len(req.AttachmentIDs),
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteTicketDetailDTO(detail))
+}
+
+// UploadTicketAttachment POST /api/v1/subsite-admin/tickets/attachments
+func (h *SubsiteAdminHandler) UploadTicketAttachment(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.TicketMaxAttachmentBytes+(1<<20))
+	if err := c.Request.ParseMultipartForm(service.TicketMaxAttachmentBytes + (256 << 10)); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+			return
+		}
+		response.BadRequest(c, "invalid multipart image upload")
+		return
+	}
+	if c.Request.MultipartForm != nil {
+		defer func() { _ = c.Request.MultipartForm.RemoveAll() }()
+	}
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		response.BadRequest(c, "missing image file")
+		return
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, service.TicketMaxAttachmentBytes+1))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+			return
+		}
+		response.BadRequest(c, "failed to read image file")
+		return
+	}
+	if len(data) > service.TicketMaxAttachmentBytes {
+		_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+		return
+	}
+	att, err := h.consoleSvc.UploadOwnerTicketAttachment(c.Request.Context(), subsite, service.UploadTicketAttachmentInput{
+		FileName: header.Filename,
+		Data:     data,
+	})
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Success(c, att)
+}
+
+// DeletePendingTicketAttachment DELETE /api/v1/subsite-admin/tickets/attachments/:attachmentId
+func (h *SubsiteAdminHandler) DeletePendingTicketAttachment(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	attachmentID, valid := parsePositiveInt64Param(c, "attachmentId")
+	if !valid {
+		return
+	}
+	if response.ErrorFrom(c, h.consoleSvc.DeletePendingOwnerTicketAttachment(c.Request.Context(), subsite, attachmentID)) {
+		return
+	}
+	response.Success(c, gin.H{"message": "ok"})
+}
+
+// GetTicketAttachment GET /api/v1/subsite-admin/tickets/:id/attachments/:attachmentId
+func (h *SubsiteAdminHandler) GetTicketAttachment(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	ticketID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	attachmentID, valid := parsePositiveInt64Param(c, "attachmentId")
+	if !valid {
+		return
+	}
+	att, err := h.consoleSvc.GetOwnerTicketAttachment(c.Request.Context(), subsite, ticketID, attachmentID)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	if !service.IsAllowedTicketImageContentType(att.ContentType) {
+		_ = response.ErrorFrom(c, service.ErrTicketAttachmentNotFound)
+		return
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Vary", "Authorization, Cookie")
+	c.Header("Content-Disposition", "inline")
+	c.Data(http.StatusOK, att.ContentType, att.Data)
 }
 
 // GetTicket GET /api/v1/subsite-admin/tickets/:id
@@ -1851,25 +1950,30 @@ func (h *SubsiteAdminHandler) ReplyTicket(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Content string `json:"content" binding:"required"`
+		Content       string  `json:"content"`
+		AttachmentIDs []int64 `json:"attachment_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	msg, err := h.consoleSvc.ReplyOwnerTicket(c.Request.Context(), subsite, ticketID, req.Content)
+	msg, err := h.consoleSvc.ReplyOwnerTicketWithAttachments(c.Request.Context(), subsite, ticketID, req.Content, req.AttachmentIDs)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.ticket.reply", "ticket", strconv.FormatInt(ticketID, 10), nil, ip.GetClientIP(c))
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.ticket.reply", "ticket", strconv.FormatInt(ticketID, 10), map[string]any{
+		"attachments_count": len(req.AttachmentIDs),
+	}, ip.GetClientIP(c))
 	response.Success(c, subsiteTicketMessageDTO{
-		ID:         msg.ID,
-		SenderID:   msg.SenderID,
-		SenderRole: msg.SenderRole,
-		SenderName: msg.SenderName,
-		Content:    msg.Content,
-		CreatedAt:  msg.CreatedAt,
+		ID:          msg.ID,
+		SenderID:    msg.SenderID,
+		SenderRole:  msg.SenderRole,
+		SenderName:  msg.SenderName,
+		Content:     msg.Content,
+		ImageOnly:   msg.ImageOnly,
+		Attachments: msg.Attachments,
+		CreatedAt:   msg.CreatedAt,
 	})
 }
 
@@ -1905,12 +2009,14 @@ func toSubsiteTicketDetailDTO(d *service.SubsiteTicketDetail) subsiteTicketDetai
 	msgs := make([]subsiteTicketMessageDTO, 0, len(d.Messages))
 	for _, m := range d.Messages {
 		msgs = append(msgs, subsiteTicketMessageDTO{
-			ID:         m.ID,
-			SenderID:   m.SenderID,
-			SenderRole: m.SenderRole,
-			SenderName: m.SenderName,
-			Content:    m.Content,
-			CreatedAt:  m.CreatedAt,
+			ID:          m.ID,
+			SenderID:    m.SenderID,
+			SenderRole:  m.SenderRole,
+			SenderName:  m.SenderName,
+			Content:     m.Content,
+			ImageOnly:   m.ImageOnly,
+			Attachments: m.Attachments,
+			CreatedAt:   m.CreatedAt,
 		})
 	}
 	return subsiteTicketDetailDTO{

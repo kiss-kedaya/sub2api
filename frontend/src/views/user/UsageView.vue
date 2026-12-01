@@ -402,11 +402,22 @@ const errorModelOptions = computed<SelectOption[]>(() => {
   return opts
 })
 
+const errorCategoryIcons: Record<string, { icon: string; iconClass?: string }> = {
+  auth: { icon: 'i-lucide-lock' },
+  rate_limit: { icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
+  quota: { icon: 'i-lucide-wallet' },
+  invalid_request: { icon: 'i-lucide-file-warning' },
+  model_not_found: { icon: 'i-lucide-search-x' },
+  service_unavailable: { icon: 'i-lucide-server-off', iconClass: 'text-amber-500' },
+  upstream: { icon: 'i-lucide-cloud-off' },
+  internal: { icon: 'i-lucide-bug', iconClass: 'text-error' },
+  cyber: { icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+}
 const errorCategoryCodes = ['auth', 'rate_limit', 'quota', 'invalid_request', 'model_not_found', 'service_unavailable', 'upstream', 'internal', 'cyber']
 
 const errorCategoryOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('usage.errors.allCategories') },
-  ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
+  { value: '', label: t('usage.errors.allCategories'), icon: 'i-lucide-layers' },
+  ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c), ...errorCategoryIcons[c] })),
 ])
 
 // 状态码候选用固定常用列表(与管理端 UsageFilters 共用常量),不受当前页数据限制:
@@ -559,8 +570,8 @@ const apiKeyOptions = computed<SelectOption[]>(() => [
   ...scopedApiKeys.value.map((key) => ({ value: key.id, label: key.name })),
 ])
 const groupOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allGroups') },
-  ...groups.value.map((group) => ({ value: group.id, label: group.name })),
+  { value: null, label: t('admin.usage.allGroups'), icon: 'i-lucide-layers' },
+  ...groups.value.map((group) => ({ value: group.id, label: group.name, platformIcon: group.platform })),
 ])
 const modelOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allModels') },

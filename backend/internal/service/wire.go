@@ -1420,8 +1420,9 @@ func ProvideSubsiteSecurityService(
 	return svc
 }
 
-// ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches SubsiteSecurityService
-// alongside self-operated account/group repositories and scheduler snapshot cache.
+// ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches
+// SubsiteSecurityService, GroupWatch subsite price-change notifications,
+// and self-operated account/group repositories + scheduler snapshot cache.
 func ProvideSubsiteConsoleService(
 	subsiteService *SubsiteService,
 	userRepo UserRepository,
@@ -1434,12 +1435,19 @@ func ProvideSubsiteConsoleService(
 	authCache APIKeyAuthCacheInvalidator,
 	settingService *SettingService,
 	securityService *SubsiteSecurityService,
+	groupWatchService *GroupWatchService,
 	accountRepo AccountRepository,
 	groupRepo GroupRepository,
 	schedulerSnapshot *SchedulerSnapshotService,
 ) *SubsiteConsoleService {
 	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
 	svc.SetSecurityService(securityService)
+	if groupWatchService != nil {
+		if subsiteService != nil {
+			groupWatchService.SetSubsiteService(subsiteService)
+		}
+		svc.SetGroupPriceChangeNotifier(groupWatchService)
+	}
 	svc.SetSelfOperatedDeps(accountRepo, groupRepo, schedulerSnapshot)
 	return svc
 }

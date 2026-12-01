@@ -145,36 +145,36 @@ const rootEl = ref<HTMLElement | null>(null)
 const filterTags = ref<HTMLElement | null>(null)
 
 const pOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allPlatforms') },
+  { value: '', label: t('admin.accounts.allPlatforms'), icon: 'i-lucide-layers' },
   ...CONCRETE_PLATFORM_OPTIONS
 ])
 const tOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allTypes') },
-  { value: 'oauth', label: t('admin.accounts.oauthType') },
-  { value: 'setup-token', label: t('admin.accounts.setupToken') },
-  { value: 'apikey', label: t('admin.accounts.apiKey') },
-  { value: 'bedrock', label: 'AWS Bedrock' }
+  { value: '', label: t('admin.accounts.allTypes'), icon: 'i-lucide-layers' },
+  { value: 'oauth', label: t('admin.accounts.oauthType'), icon: 'i-lucide-shield-check' },
+  { value: 'setup-token', label: t('admin.accounts.setupToken'), icon: 'i-lucide-ticket' },
+  { value: 'apikey', label: t('admin.accounts.apiKey'), icon: 'i-lucide-key-round' },
+  { value: 'bedrock', label: 'AWS Bedrock', icon: 'i-lucide-cloud' }
 ])
 const sOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allStatus') },
-  { value: 'active', label: t('admin.accounts.status.active') },
-  { value: 'inactive', label: t('admin.accounts.status.inactive') },
-  { value: 'error', label: t('admin.accounts.status.error') },
-  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited') },
-  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable') },
-  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable') }
+  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
+  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-lucide-circle-alert', iconClass: 'text-error' },
+  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
+  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-lucide-circle-pause', iconClass: 'text-amber-500' },
+  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 const privacyOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allPrivacyModes') },
-  { value: '__unset__', label: t('admin.accounts.privacyUnset') },
-  { value: 'training_off', label: 'Privacy' },
-  { value: 'training_set_cf_blocked', label: 'CF' },
-  { value: 'training_set_failed', label: 'Fail' }
+  { value: '', label: t('admin.accounts.allPrivacyModes'), icon: 'i-lucide-layers' },
+  { value: '__unset__', label: t('admin.accounts.privacyUnset'), icon: 'i-lucide-circle-dashed' },
+  { value: 'training_off', label: 'Privacy', icon: 'i-lucide-lock', iconClass: 'text-emerald-500' },
+  { value: 'training_set_cf_blocked', label: 'CF', icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
+  { value: 'training_set_failed', label: 'Fail', icon: 'i-lucide-circle-x', iconClass: 'text-error' }
 ])
 const gOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allGroups') },
-  { value: 'ungrouped', label: t('admin.accounts.ungroupedGroup') },
-  ...(props.groups || []).map((group) => ({ value: String(group.id), label: group.name }))
+  { value: '', label: t('admin.accounts.allGroups'), icon: 'i-lucide-layers' },
+  { value: 'ungrouped', label: t('admin.accounts.ungroupedGroup'), icon: 'i-lucide-folder-x' },
+  ...(props.groups || []).map((group) => ({ value: String(group.id), label: group.name, platformIcon: group.platform }))
 ])
 
 const filterDefinitions = computed(() => ({

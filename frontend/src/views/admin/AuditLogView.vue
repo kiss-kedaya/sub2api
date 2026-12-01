@@ -351,24 +351,24 @@ const extraFilterCount = computed(() =>
 )
 
 const methodOptions = computed(() => [
-  { value: '', label: t('admin.audit.filters.all') },
-  { value: 'POST', label: 'POST' },
-  { value: 'PUT', label: 'PUT' },
-  { value: 'PATCH', label: 'PATCH' },
-  { value: 'DELETE', label: 'DELETE' },
-  { value: 'GET', label: 'GET' }
+  { value: '', label: t('admin.audit.filters.all'), icon: 'i-lucide-layers' },
+  { value: 'POST', label: 'POST', icon: 'i-lucide-plus-circle', iconClass: 'text-emerald-500' },
+  { value: 'PUT', label: 'PUT', icon: 'i-lucide-pencil', iconClass: 'text-sky-500' },
+  { value: 'PATCH', label: 'PATCH', icon: 'i-lucide-sliders-horizontal', iconClass: 'text-amber-500' },
+  { value: 'DELETE', label: 'DELETE', icon: 'i-lucide-trash-2', iconClass: 'text-error' },
+  { value: 'GET', label: 'GET', icon: 'i-lucide-eye' }
 ])
 
 const authMethodOptions = computed(() => [
-  { value: '', label: t('admin.audit.filters.all') },
-  { value: 'jwt', label: 'JWT' },
-  { value: 'admin_api_key', label: 'Admin API Key' }
+  { value: '', label: t('admin.audit.filters.all'), icon: 'i-lucide-layers' },
+  { value: 'jwt', label: 'JWT', icon: 'i-lucide-shield-check', iconClass: 'text-primary' },
+  { value: 'admin_api_key', label: 'Admin API Key', icon: 'i-lucide-key-round', iconClass: 'text-amber-500' }
 ])
 
 const resultOptions = computed(() => [
-  { value: '', label: `${t('admin.audit.filters.result')}: ${t('admin.audit.filters.all')}` },
-  { value: 'true', label: t('admin.audit.filters.resultSuccess') },
-  { value: 'false', label: t('admin.audit.filters.resultFailure') }
+  { value: '', label: `${t('admin.audit.filters.result')}: ${t('admin.audit.filters.all')}`, icon: 'i-lucide-layers' },
+  { value: 'true', label: t('admin.audit.filters.resultSuccess'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'false', label: t('admin.audit.filters.resultFailure'), icon: 'i-lucide-circle-x', iconClass: 'text-error' }
 ])
 
 function authMethodLabel(method: string): string {

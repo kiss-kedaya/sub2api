@@ -1299,10 +1299,10 @@
           <Select
             v-model="formData.anthropic_cache_ttl_mode"
             :options="[
-              { value: 'inherit', label: t('keys.anthropicCacheTtlInherit') },
-              { value: 'off', label: t('keys.anthropicCacheTtlOff') },
-              { value: '1h', label: t('keys.anthropicCacheTtl1h') },
-              { value: '5m', label: t('keys.anthropicCacheTtl5m') },
+              { value: 'inherit', label: t('keys.anthropicCacheTtlInherit'), icon: 'i-lucide-sparkles' },
+              { value: 'off', label: t('keys.anthropicCacheTtlOff'), icon: 'i-lucide-circle-slash' },
+              { value: '1h', label: t('keys.anthropicCacheTtl1h'), icon: 'i-lucide-clock', iconClass: 'text-primary' },
+              { value: '5m', label: t('keys.anthropicCacheTtl5m'), icon: 'i-lucide-timer' },
             ]"
           />
         </UFormField>
@@ -2550,18 +2550,18 @@ const shouldSubmitEditStatus = (key: ApiKey, status: 'active' | 'inactive') => {
 
 // Filter dropdown options
 const groupFilterOptions = computed(() => [
-  { value: '', label: t('keys.allGroups') },
-  { value: 0, label: t('keys.noGroup') },
-  ...groups.value.map((g) => ({ value: g.id, label: g.name }))
+  { value: '', label: t('keys.allGroups'), icon: 'i-lucide-layers' },
+  { value: 0, label: t('keys.noGroup'), icon: 'i-lucide-folder-x' },
+  ...groups.value.map((g) => ({ value: g.id, label: g.name, platformIcon: g.platform }))
 ])
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('keys.allStatus') },
-  { value: 'active', label: t('keys.status.active') },
-  { value: 'inactive', label: t('keys.status.inactive') },
-  { value: 'disabled', label: t('keys.status.disabled') },
-  { value: 'quota_exhausted', label: t('keys.status.quota_exhausted') },
-  { value: 'expired', label: t('keys.status.expired') }
+  { value: '', label: t('keys.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('keys.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('keys.status.inactive'), icon: 'i-lucide-circle-slash' },
+  { value: 'disabled', label: t('keys.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+  { value: 'quota_exhausted', label: t('keys.status.quota_exhausted'), icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
+  { value: 'expired', label: t('keys.status.expired'), icon: 'i-lucide-calendar-off' }
 ])
 
 const onFilterChange = () => {

@@ -959,21 +959,21 @@ const columns = computed<Column[]>(() => [
 ])
 
 const statusFilterOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('batchImage.filters.allStatuses') },
-  { value: 'queued', label: t('batchImage.status.queued') },
-  { value: 'running', label: t('batchImage.status.running') },
-  { value: 'processing_results', label: t('batchImage.status.processingResults') },
-  { value: 'settling', label: t('batchImage.status.settling') },
-  { value: 'completed', label: t('batchImage.status.completed') },
-  { value: 'failed', label: t('batchImage.status.failed') },
-  { value: 'cancelled', label: t('batchImage.status.cancelled') },
-  { value: 'output_deleted', label: t('batchImage.status.outputDeleted') },
+  { value: '', label: t('batchImage.filters.allStatuses'), icon: 'i-lucide-layers' },
+  { value: 'queued', label: t('batchImage.status.queued'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
+  { value: 'running', label: t('batchImage.status.running'), icon: 'i-lucide-loader-circle', iconClass: 'text-sky-500' },
+  { value: 'processing_results', label: t('batchImage.status.processingResults'), icon: 'i-lucide-cog', iconClass: 'text-sky-500' },
+  { value: 'settling', label: t('batchImage.status.settling'), icon: 'i-lucide-calculator', iconClass: 'text-primary' },
+  { value: 'completed', label: t('batchImage.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'failed', label: t('batchImage.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: 'cancelled', label: t('batchImage.status.cancelled'), icon: 'i-lucide-circle-slash' },
+  { value: 'output_deleted', label: t('batchImage.status.outputDeleted'), icon: 'i-lucide-trash-2' },
 ])
 
 const downloadFilterOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('batchImage.filters.allDownloadStates') },
-  { value: 'true', label: t('batchImage.filters.downloaded') },
-  { value: 'false', label: t('batchImage.filters.notDownloaded') },
+  { value: '', label: t('batchImage.filters.allDownloadStates'), icon: 'i-lucide-layers' },
+  { value: 'true', label: t('batchImage.filters.downloaded'), icon: 'i-lucide-download', iconClass: 'text-emerald-500' },
+  { value: 'false', label: t('batchImage.filters.notDownloaded'), icon: 'i-lucide-cloud-download' },
 ])
 
 const form = reactive({

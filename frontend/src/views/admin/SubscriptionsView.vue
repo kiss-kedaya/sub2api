@@ -788,10 +788,10 @@ const rowMenuItems = (row: UserSubscription): DropdownMenuItem[][] => [[
 
 // Filter options
 const statusOptions = computed(() => [
-  { value: '', label: t('admin.subscriptions.allStatus') },
-  { value: 'active', label: t('admin.subscriptions.status.active') },
-  { value: 'expired', label: t('admin.subscriptions.status.expired') },
-  { value: 'revoked', label: t('admin.subscriptions.status.revoked') }
+  { value: '', label: t('admin.subscriptions.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('admin.subscriptions.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'expired', label: t('admin.subscriptions.status.expired'), icon: 'i-lucide-calendar-off' },
+  { value: 'revoked', label: t('admin.subscriptions.status.revoked'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
 const subscriptions = ref<UserSubscription[]>([])
@@ -964,12 +964,12 @@ const extendForm = reactive({
 
 // Group options for filter (all groups)
 const groupOptions = computed(() => [
-  { value: '', label: t('admin.subscriptions.allGroups') },
-  ...groups.value.map((g) => ({ value: g.id.toString(), label: g.name }))
+  { value: '', label: t('admin.subscriptions.allGroups'), icon: 'i-lucide-layers' },
+  ...groups.value.map((g) => ({ value: g.id.toString(), label: g.name, platformIcon: g.platform }))
 ])
 
 const platformFilterOptions = computed(() => [
-  { value: '', label: t('admin.subscriptions.allPlatforms') },
+  { value: '', label: t('admin.subscriptions.allPlatforms'), icon: 'i-lucide-layers' },
   ...GROUP_PLATFORM_OPTIONS
 ])
 

@@ -751,43 +751,54 @@ const groupMetaOf = (option: SelectOption | null | undefined): GroupOptionMeta |
   typeof option?.value === 'number' ? groupOptionMeta.value.get(option.value) ?? null : null
 
 const requestTypeOptions = ref<SelectOption[]>([
-  { value: null, label: t('admin.usage.allTypes') },
-  { value: 'ws_v2', label: t('usage.ws') },
-  { value: 'live', label: t('usage.live') },
-  { value: 'stream', label: t('usage.stream') },
-  { value: 'sync', label: t('usage.sync') },
-  { value: 'cyber', label: t('usage.cyber') },
-  { value: 'claude_refusal', label: t('usage.claudeRefusal') }
+  { value: null, label: t('admin.usage.allTypes'), icon: 'i-lucide-layers' },
+  { value: 'ws_v2', label: t('usage.ws'), icon: 'i-lucide-cable' },
+  { value: 'live', label: t('usage.live'), icon: 'i-lucide-radio' },
+  { value: 'stream', label: t('usage.stream'), icon: 'i-lucide-waves' },
+  { value: 'sync', label: t('usage.sync'), icon: 'i-lucide-arrow-left-right' },
+  { value: 'cyber', label: t('usage.cyber'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+  { value: 'claude_refusal', label: t('usage.claudeRefusal'), icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' }
 ])
 
 const compactionOptions = ref<SelectOption[]>([
-  { value: null, label: t('usage.allCompactionTypes') },
-  { value: true, label: t('usage.compactionOnly') }
+  { value: null, label: t('usage.allCompactionTypes'), icon: 'i-lucide-layers' },
+  { value: true, label: t('usage.compactionOnly'), icon: 'i-lucide-minimize-2' }
 ])
 
 const billingTypeOptions = ref<SelectOption[]>([
-  { value: null, label: t('admin.usage.allBillingTypes') },
-  { value: 0, label: t('admin.usage.billingTypeBalance') },
-  { value: 1, label: t('admin.usage.billingTypeSubscription') }
+  { value: null, label: t('admin.usage.allBillingTypes'), icon: 'i-lucide-layers' },
+  { value: 0, label: t('admin.usage.billingTypeBalance'), icon: 'i-lucide-wallet' },
+  { value: 1, label: t('admin.usage.billingTypeSubscription'), icon: 'i-lucide-credit-card' }
 ])
 
 // 错误类型对应后端 phase 参数（与错误表「类型」徽章同语义）
 const errorPhaseOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allTypes') },
-  { value: 'upstream', label: t('admin.ops.errorLog.typeUpstream') },
-  { value: 'account_auth', label: t('admin.ops.errorLog.typeAccountAuth') },
-  { value: 'request', label: t('admin.ops.errorLog.typeRequest') },
-  { value: 'auth', label: t('admin.ops.errorLog.typeAuth') },
-  { value: 'routing', label: t('admin.ops.errorLog.typeRouting') },
-  { value: 'internal', label: t('admin.ops.errorLog.typeInternal') },
+  { value: null, label: t('admin.usage.allTypes'), icon: 'i-lucide-layers' },
+  { value: 'upstream', label: t('admin.ops.errorLog.typeUpstream'), icon: 'i-lucide-cloud-off' },
+  { value: 'account_auth', label: t('admin.ops.errorLog.typeAccountAuth'), icon: 'i-lucide-key-round' },
+  { value: 'request', label: t('admin.ops.errorLog.typeRequest'), icon: 'i-lucide-file-warning' },
+  { value: 'auth', label: t('admin.ops.errorLog.typeAuth'), icon: 'i-lucide-lock' },
+  { value: 'routing', label: t('admin.ops.errorLog.typeRouting'), icon: 'i-lucide-git-branch' },
+  { value: 'internal', label: t('admin.ops.errorLog.typeInternal'), icon: 'i-lucide-server-crash', iconClass: 'text-error' },
 ])
 
 // 分类码同用户端 /usage 错误筛选；"other" 无法反查为过滤条件，刻意不列
+const errorCategoryIcons: Record<string, { icon: string; iconClass?: string }> = {
+  auth: { icon: 'i-lucide-lock' },
+  rate_limit: { icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
+  quota: { icon: 'i-lucide-wallet' },
+  invalid_request: { icon: 'i-lucide-file-warning' },
+  model_not_found: { icon: 'i-lucide-search-x' },
+  service_unavailable: { icon: 'i-lucide-server-off', iconClass: 'text-amber-500' },
+  upstream: { icon: 'i-lucide-cloud-off' },
+  internal: { icon: 'i-lucide-bug', iconClass: 'text-error' },
+  cyber: { icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+}
 const errorCategoryCodes = ['auth', 'rate_limit', 'quota', 'invalid_request', 'model_not_found', 'service_unavailable', 'upstream', 'internal', 'cyber']
 
 const errorCategoryOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('usage.errors.allCategories') },
-  ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
+  { value: null, label: t('usage.errors.allCategories'), icon: 'i-lucide-layers' },
+  ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c), ...errorCategoryIcons[c] })),
 ])
 
 const statusCodeOptions = computed<SelectOption[]>(() => [
@@ -796,17 +807,17 @@ const statusCodeOptions = computed<SelectOption[]>(() => [
 ])
 
 const billingModeOptions = ref<SelectOption[]>([
-  { value: null, label: t('admin.usage.allBillingModes') },
-  { value: 'token', label: t('admin.usage.billingModeToken') },
-  { value: 'per_request', label: t('admin.usage.billingModePerRequest') },
-  { value: 'image', label: t('admin.usage.billingModeImage') },
-  { value: 'video', label: t('admin.usage.billingModeVideo') }
+  { value: null, label: t('admin.usage.allBillingModes'), icon: 'i-lucide-layers' },
+  { value: 'token', label: t('admin.usage.billingModeToken'), icon: 'i-lucide-coins' },
+  { value: 'per_request', label: t('admin.usage.billingModePerRequest'), icon: 'i-lucide-hash' },
+  { value: 'image', label: t('admin.usage.billingModeImage'), icon: 'i-lucide-image' },
+  { value: 'video', label: t('admin.usage.billingModeVideo'), icon: 'i-lucide-video' }
 ])
 
 const upstreamModelMismatchOptions = ref<SelectOption[]>([
-  { value: null, label: t('admin.usage.allUpstreamModelAudit') },
-  { value: true, label: t('admin.usage.upstreamModelMismatchOnly') },
-  { value: false, label: t('admin.usage.upstreamModelMatchedOnly') }
+  { value: null, label: t('admin.usage.allUpstreamModelAudit'), icon: 'i-lucide-layers' },
+  { value: true, label: t('admin.usage.upstreamModelMismatchOnly'), icon: 'i-lucide-triangle-alert', iconClass: 'text-amber-500' },
+  { value: false, label: t('admin.usage.upstreamModelMatchedOnly'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' }
 ])
 
 const clearPendingUserSearch = () => {

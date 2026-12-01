@@ -5,6 +5,7 @@
  */
 
 import { apiClient } from './client'
+import type { TicketAttachment } from './tickets'
 import type { PaginatedResponse } from '@/types'
 
 export type SubsiteStatus = 'pending' | 'active' | 'suspended' | 'closed'
@@ -348,6 +349,8 @@ export interface SubsiteTicketMessage {
   sender_role: 'user' | 'subsite_owner' | 'admin' | string
   sender_name?: string
   content: string
+  image_only?: boolean
+  attachments?: TicketAttachment[]
   created_at: string
 }
 
@@ -359,6 +362,7 @@ export interface CreateSubsiteTicketRequest {
   subject: string
   content: string
   priority?: 'low' | 'normal' | 'high' | string
+  attachment_ids?: number[]
 }
 
 export interface SubsiteAuditLogItem {
@@ -672,9 +676,41 @@ export async function getTicket(id: number): Promise<SubsiteTicketDetail> {
 
 export async function replyTicket(
   id: number,
-  payload: { content: string },
+  payload: { content: string; attachment_ids?: number[] },
 ): Promise<SubsiteTicketMessage> {
   const { data } = await apiClient.post<SubsiteTicketMessage>(`/subsite-admin/tickets/${id}/reply`, payload)
+  return data
+}
+
+export async function uploadTicketAttachment(
+  file: File,
+  signal?: AbortSignal,
+): Promise<TicketAttachment> {
+  const form = new FormData()
+  form.append('file', file)
+  const { data } = await apiClient.post<TicketAttachment>('/subsite-admin/tickets/attachments', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    signal,
+  })
+  return data
+}
+
+export async function deletePendingTicketAttachment(attachmentId: number): Promise<void> {
+  await apiClient.delete(`/subsite-admin/tickets/attachments/${attachmentId}`)
+}
+
+export async function fetchTicketAttachmentBlob(
+  ticketId: number,
+  attachmentId: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(
+    `/subsite-admin/tickets/${ticketId}/attachments/${attachmentId}`,
+    {
+      responseType: 'blob',
+      signal,
+    },
+  )
   return data
 }
 
@@ -1347,6 +1383,9 @@ export const subsiteAdminAPI = {
   createTicket,
   getTicket,
   replyTicket,
+  uploadTicketAttachment,
+  deletePendingTicketAttachment,
+  fetchTicketAttachmentBlob,
   updateTicketStatus,
   listAuditLogs,
   getSecurityConfig,
