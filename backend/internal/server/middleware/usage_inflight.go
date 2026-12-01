@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -254,7 +255,7 @@ func (s *usageInflightWriteState) note(n int, header http.Header, padding bool) 
 	sweeper := s.sweeper
 	s.mu.Unlock()
 	if wakeSweeper && sweeper != nil {
-		sweeper.wake()
+		sweeper.markDirtyAndWake()
 	}
 }
 
@@ -298,19 +299,36 @@ type usageInflightDeleteItem struct {
 	readyAt  time.Time
 }
 
+const usageInflightStatesScratchRetainCap = 4096
+
+// usageInflightSweepScratch holds per-sweeper reusable slices owned exclusively
+// by the single active run() goroutine (cleared on exit and capped on burst).
+type usageInflightSweepScratch struct {
+	states          []*usageInflightWriteState
+	toSave          []usageInflightFlushItem
+	closedStates    []*usageInflightWriteState
+	deleteBatch     []usageInflightDeleteItem
+	deleteKeys      []service.UsageInflightKey
+	snaps           []service.UsageInflightSnapshot
+	closedAfterSave []service.UsageInflightKey
+}
+
 // usageInflightSweeper 共享懒启停扫表器：0->1 自动启动，active 为空且删除队列排空时自动退出。
 type usageInflightSweeper struct {
-	mu              sync.Mutex
-	active          map[*usageInflightWriteState]struct{}
-	activeGen       uint64
-	deleteQueue     []service.UsageInflightKey
-	deleteHead      int
-	retryDeletes    []usageInflightDeleteItem
-	deleteSet       map[service.UsageInflightKey]struct{}
-	running         bool
-	scheduledWakeAt time.Time
-	wakeCh          chan struct{}
-	lastWarnAt      atomic.Int64
+	mu                sync.Mutex
+	active            map[*usageInflightWriteState]struct{}
+	activeGen         uint64
+	deleteQueue       []service.UsageInflightKey
+	deleteHead        int
+	retryDeletes      []usageInflightDeleteItem
+	deleteSet         map[service.UsageInflightKey]struct{}
+	running           bool
+	scheduledWakeAt   time.Time
+	nextActiveFlushAt time.Time
+	activeDirty       atomic.Bool
+	sweepScratch      usageInflightSweepScratch
+	wakeCh            chan struct{}
+	lastWarnAt        atomic.Int64
 }
 
 var defaultUsageInflightSweeper = newUsageInflightSweeper()
@@ -326,6 +344,22 @@ func (sw *usageInflightSweeper) wake() {
 	case sw.wakeCh <- struct{}{}:
 	default:
 	}
+}
+
+func (sw *usageInflightSweeper) markDirtyAndWake() {
+	sw.activeDirty.Store(true)
+	sw.wake()
+}
+
+func (sw *usageInflightSweeper) resetSweepScratchLocked() {
+	clear(sw.sweepScratch.states)
+	clear(sw.sweepScratch.toSave)
+	clear(sw.sweepScratch.closedStates)
+	clear(sw.sweepScratch.deleteBatch)
+	clear(sw.sweepScratch.deleteKeys)
+	clear(sw.sweepScratch.snaps)
+	clear(sw.sweepScratch.closedAfterSave)
+	sw.sweepScratch = usageInflightSweepScratch{}
 }
 
 func (sw *usageInflightSweeper) ensureStartedLocked() bool {
@@ -344,6 +378,9 @@ func (sw *usageInflightSweeper) register(state *usageInflightWriteState, nextFlu
 	}
 	sw.active[state] = struct{}{}
 	sw.activeGen++
+	if !sw.nextActiveFlushAt.IsZero() && nextFlushAt.Before(sw.nextActiveFlushAt) {
+		sw.nextActiveFlushAt = nextFlushAt
+	}
 	startedNow := sw.ensureStartedLocked()
 	needWake := !startedNow && (sw.scheduledWakeAt.IsZero() || nextFlushAt.Before(sw.scheduledWakeAt))
 	sw.mu.Unlock()
@@ -358,6 +395,7 @@ func (sw *usageInflightSweeper) unregister(state *usageInflightWriteState, key s
 	becameEmpty := len(sw.active) == 0
 	if becameEmpty {
 		sw.active = nil
+		sw.nextActiveFlushAt = time.Time{}
 	}
 	dropped := false
 	needWake := becameEmpty
@@ -479,12 +517,16 @@ func (sw *usageInflightSweeper) nextDeleteWakeLocked(now time.Time) (time.Time, 
 }
 
 func (sw *usageInflightSweeper) popDeleteBatch(now time.Time, limit int) []usageInflightDeleteItem {
+	return sw.popDeleteBatchInto(now, limit, nil)
+}
+
+func (sw *usageInflightSweeper) popDeleteBatchInto(now time.Time, limit int, dst []usageInflightDeleteItem) []usageInflightDeleteItem {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	if limit <= 0 || sw.pendingDeleteCountLocked() <= 0 {
-		return nil
+		return dst[:0]
 	}
-	var batch []usageInflightDeleteItem
+	batch := dst[:0]
 	if len(sw.retryDeletes) > 0 {
 		kept := sw.retryDeletes[:0]
 		for _, item := range sw.retryDeletes {
@@ -505,9 +547,7 @@ func (sw *usageInflightSweeper) popDeleteBatch(now time.Time, limit int) []usage
 	freshPending := len(sw.deleteQueue) - sw.deleteHead
 	if remLimit := limit - len(batch); remLimit > 0 && freshPending > 0 {
 		n := min(freshPending, remLimit)
-		if batch == nil {
-			batch = make([]usageInflightDeleteItem, 0, n)
-		}
+		batch = slices.Grow(batch, n)
 		for _, key := range sw.deleteQueue[sw.deleteHead : sw.deleteHead+n] {
 			batch = append(batch, usageInflightDeleteItem{key: key})
 			delete(sw.deleteSet, key)
@@ -535,11 +575,14 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 	sw.mu.Lock()
 	sw.scheduledWakeAt = time.Time{}
 	if len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0 {
+		sw.nextActiveFlushAt = time.Time{}
+		sw.resetSweepScratchLocked()
 		sw.running = false
 		sw.mu.Unlock()
 		return nil, time.Time{}, true
 	}
 	if len(sw.active) == 0 {
+		sw.nextActiveFlushAt = time.Time{}
 		delWake, hasDel := sw.nextDeleteWakeLocked(now)
 		if hasDel && delWake.After(now) {
 			sw.scheduledWakeAt = delWake
@@ -549,15 +592,35 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		sw.mu.Unlock()
 		return nil, now, false
 	}
+	if !sw.nextActiveFlushAt.IsZero() && now.Before(sw.nextActiveFlushAt) && !sw.activeDirty.Load() {
+		delWake, hasDel := sw.nextDeleteWakeLocked(now)
+		if hasDel && !delWake.After(now) {
+			sw.mu.Unlock()
+			return nil, now, false
+		}
+		wake := sw.nextActiveFlushAt
+		if hasDel && delWake.Before(wake) {
+			wake = delWake
+		}
+		sw.scheduledWakeAt = wake
+		sw.mu.Unlock()
+		return nil, wake, false
+	}
+	// Clear dirty before reading sw.active so any concurrent note() that sets
+	// s.dirty=true -> activeDirty.Store(true) -> wake() is either seen in this
+	// scan or triggers a follow-up sweep.
+	sw.activeDirty.Store(false)
+	sw.nextActiveFlushAt = time.Time{}
 	gen := sw.activeGen
-	states := make([]*usageInflightWriteState, 0, len(sw.active))
+	states := slices.Grow(sw.sweepScratch.states[:0], len(sw.active))
 	for s := range sw.active {
 		states = append(states, s)
 	}
 	sw.mu.Unlock()
 
-	var toSave []usageInflightFlushItem
-	var closedStates []*usageInflightWriteState
+	clear(sw.sweepScratch.toSave)
+	toSave := sw.sweepScratch.toSave[:0]
+	closedStates := sw.sweepScratch.closedStates[:0]
 	var nextWake time.Time
 	hasMore := false
 	for _, s := range states {
@@ -587,16 +650,33 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		}
 		s.mu.Unlock()
 	}
+	clear(states)
+	if cap(states) > usageInflightStatesScratchRetainCap {
+		sw.sweepScratch.states = nil
+	} else {
+		sw.sweepScratch.states = states[:0]
+	}
+
 	if len(closedStates) > 0 || (len(toSave) == 0 && !hasMore) {
 		sw.mu.Lock()
 		for _, s := range closedStates {
 			delete(sw.active, s)
 		}
+		clear(closedStates)
+		if cap(closedStates) > usageInflightStatesScratchRetainCap {
+			sw.sweepScratch.closedStates = nil
+		} else {
+			sw.sweepScratch.closedStates = closedStates[:0]
+		}
 		if len(sw.active) == 0 {
 			sw.active = nil
+			sw.nextActiveFlushAt = time.Time{}
 		}
 		if len(toSave) == 0 && !hasMore {
+			sw.sweepScratch.toSave = toSave[:0]
 			if len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0 {
+				sw.nextActiveFlushAt = time.Time{}
+				sw.resetSweepScratchLocked()
 				sw.running = false
 				sw.mu.Unlock()
 				return nil, time.Time{}, true
@@ -606,9 +686,12 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 				sw.mu.Unlock()
 				return nil, now, false
 			}
-			if sw.activeGen != gen {
+			if sw.activeGen != gen || sw.activeDirty.Load() {
 				sw.mu.Unlock()
 				return nil, now, false
+			}
+			if !nextWake.IsZero() {
+				sw.nextActiveFlushAt = nextWake
 			}
 			wake := nextWake
 			if hasDel && (wake.IsZero() || delWake.Before(wake)) {
@@ -624,6 +707,7 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		}
 		sw.mu.Unlock()
 	}
+	sw.sweepScratch.toSave = toSave
 	if hasMore {
 		return toSave, now, false
 	}
@@ -645,16 +729,21 @@ func (sw *usageInflightSweeper) run() {
 	defer stopTimer()
 
 	for {
-		if batch := sw.popDeleteBatch(time.Now(), usageInflightBatchLimit); len(batch) > 0 {
-			keys := make([]service.UsageInflightKey, len(batch))
-			for i, item := range batch {
-				keys[i] = item.key
+		batch := sw.popDeleteBatchInto(time.Now(), usageInflightBatchLimit, sw.sweepScratch.deleteBatch[:0])
+		if len(batch) > 0 {
+			keys := slices.Grow(sw.sweepScratch.deleteKeys[:0], len(batch))
+			for _, item := range batch {
+				keys = append(keys, item.key)
 			}
 			if err := service.DeleteUsageInflightBatch(context.Background(), keys); err != nil {
 				sw.warnThrottled("delete_batch", err)
 				sw.requeueFailedDeletes(batch, time.Now())
 			}
+			clear(keys)
+			sw.sweepScratch.deleteKeys = keys[:0]
 		}
+		clear(batch)
+		sw.sweepScratch.deleteBatch = batch[:0]
 
 		toSave, nextWake, shouldExit := sw.collectDueAndCheckExit(time.Now())
 		if shouldExit {
@@ -662,16 +751,16 @@ func (sw *usageInflightSweeper) run() {
 		}
 
 		if len(toSave) > 0 {
-			snaps := make([]service.UsageInflightSnapshot, len(toSave))
-			for i, item := range toSave {
-				snaps[i] = item.snap
+			snaps := slices.Grow(sw.sweepScratch.snaps[:0], len(toSave))
+			for _, item := range toSave {
+				snaps = append(snaps, item.snap)
 			}
 			if err := service.SaveUsageInflightBatch(context.Background(), snaps); err != nil {
 				sw.warnThrottled("save_batch", err)
 			}
 			// 防幽灵行复活硬红线：SaveBatch 返回后逐条加锁重检 state.closed，
 			// 已关闭者补入删除队列（独立于 closeState 的防双删逻辑）。
-			var closedAfterSave []service.UsageInflightKey
+			closedAfterSave := sw.sweepScratch.closedAfterSave[:0]
 			for _, item := range toSave {
 				item.state.mu.Lock()
 				closed := item.state.closed
@@ -686,6 +775,12 @@ func (sw *usageInflightSweeper) run() {
 			if len(closedAfterSave) > 0 {
 				sw.enqueueDeletes(closedAfterSave)
 			}
+			clear(toSave)
+			sw.sweepScratch.toSave = toSave[:0]
+			clear(snaps)
+			sw.sweepScratch.snaps = snaps[:0]
+			clear(closedAfterSave)
+			sw.sweepScratch.closedAfterSave = closedAfterSave[:0]
 			continue
 		}
 

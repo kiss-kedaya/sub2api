@@ -240,8 +240,7 @@ func normalizeCompatSeedJSONUncached(v json.RawMessage) string {
 	scratch := getCanonScratch()
 	defer putCanonScratch(scratch)
 
-	out := slices.Grow(scratch.outBuf[:0], min(len(v), compatSeedMaxPrealloc))
-	out, ok := appendNormalizedCompatSeedJSON(out, view, scratch)
+	out, ok := appendNormalizedCompatSeedJSON(scratch.outBuf[:0], view, scratch)
 	scratch.outBuf = out
 	if !ok {
 		return string(v)
@@ -256,9 +255,6 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 	if raw == "" {
 		return dst
 	}
-	if isPlainCanonicalJSONString(raw) {
-		return append(dst, raw...)
-	}
 	if len(raw) >= compatSeedMemoMinItem && len(raw) <= compatSeedMemoMaxItem {
 		b := unsafe.Slice(unsafe.StringData(raw), len(raw))
 		if out, ok := compatSeedMemo.get(b); ok {
@@ -266,18 +262,51 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 			return append(dst, out...)
 		}
 		base := len(dst)
-		dst = slices.Grow(dst, min(len(raw), compatSeedMaxPrealloc))
 		dst, ok := appendNormalizedCompatSeedJSON(dst, raw, scratch)
 		if ok {
-			compatSeedMemo.put(b, string(dst[base:]))
+			compatSeedMemo.putBytes(b, dst[base:])
 		} else {
-			compatSeedMemo.put(b, string(b))
+			compatSeedMemo.putBytes(b, b)
 		}
 		return dst
 	}
-	dst = slices.Grow(dst, min(len(raw), compatSeedMaxPrealloc))
+	if isPlainCanonicalJSONString(raw) {
+		return append(dst, raw...)
+	}
 	dst, _ = appendNormalizedCompatSeedJSON(dst, raw, scratch)
 	return dst
+}
+
+// compatSeedJSONSlice returns a read-only canonicalized byte slice for raw.
+// On already-canonical strings and compatSeedMemo hits it returns a direct view
+// without copying into dst or growing dst; callers must not mutate the returned
+// slice and must thread nextDst back into their scratch buffer.
+func compatSeedJSONSlice(dst []byte, raw string, scratch *canonScratch) (slice []byte, nextDst []byte) {
+	if raw == "" {
+		return nil, dst
+	}
+	if len(raw) >= compatSeedMemoMinItem && len(raw) <= compatSeedMemoMaxItem {
+		b := unsafe.Slice(unsafe.StringData(raw), len(raw))
+		if out, ok := compatSeedMemo.get(b); ok {
+			return unsafe.Slice(unsafe.StringData(out), len(out)), dst
+		}
+		if isPlainCanonicalJSONString(raw) {
+			compatSeedMemo.putBytes(b, b)
+			return b, dst
+		}
+		next, ok := appendNormalizedCompatSeedJSON(dst[:0], raw, scratch)
+		if ok {
+			compatSeedMemo.putBytes(b, next)
+		} else {
+			compatSeedMemo.putBytes(b, b)
+		}
+		return next, next
+	}
+	if isPlainCanonicalJSONString(raw) {
+		return unsafe.Slice(unsafe.StringData(raw), len(raw)), dst
+	}
+	next, _ := appendNormalizedCompatSeedJSON(dst[:0], raw, scratch)
+	return next, next
 }
 
 type canonMember struct {
@@ -299,9 +328,8 @@ type canonScratch struct {
 const (
 	canonScratchPoolMaxMembers = 512
 	canonScratchPoolMaxKeyBuf  = 16 << 10
-	canonScratchPoolMaxStrBuf  = 32 << 10
-	canonScratchPoolMaxOutBuf  = 64 << 10
-	compatSeedMaxPrealloc      = 4 << 10
+	canonScratchPoolMaxStrBuf  = 64 << 10
+	canonScratchPoolMaxOutBuf  = 256 << 10
 )
 
 // bodytop-ok: pooled canonical JSON scratch buffers for session-seed hashing; never holds or returns request body byte slices.
@@ -364,11 +392,40 @@ func isPlainCanonicalJSONString(src string) bool {
 	if n < 2 || src[0] != '"' || src[n-1] != '"' {
 		return false
 	}
-	for i := 1; i < n-1; i++ {
-		c := src[i]
-		if c >= utf8.RuneSelf || !canonSafeSet[c] {
+	return isCanonicalJSONStringInner(src[1 : n-1])
+}
+
+// isCanonicalJSONStringInner reports whether inner (the interior of a JSON
+// string literal) is valid JSON string content whose encoding/json canonical
+// representation is byte-for-byte identical to `"` + inner + `"`.
+func isCanonicalJSONStringInner(inner string) bool {
+	for i := 0; i < len(inner); {
+		c := inner[i]
+		if c < utf8.RuneSelf {
+			if canonSafeSet[c] {
+				i++
+				continue
+			}
+			if c == '\\' {
+				i++
+				if i >= len(inner) {
+					return false
+				}
+				switch inner[i] {
+				case '"', '\\', 'n', 'r', 't':
+					i++
+					continue
+				default:
+					return false
+				}
+			}
 			return false
 		}
+		r, size := utf8.DecodeRuneInString(inner[i:])
+		if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
+			return false
+		}
+		i += size
 	}
 	return true
 }
@@ -380,10 +437,14 @@ func appendNormalizedCompatSeedJSON(dst []byte, src string, scratch *canonScratc
 	if isPlainCanonicalJSONString(src) {
 		return append(dst, src...), true
 	}
-	if !validJSON(unsafe.Slice(unsafe.StringData(src), len(src))) {
+	valid, compactLen := validJSONCompactLen(unsafe.Slice(unsafe.StringData(src), len(src)))
+	if !valid {
 		return append(dst, src...), false
 	}
 	base := len(dst)
+	if compactLen > 0 {
+		dst = slices.Grow(dst, min(compactLen, canonScratchPoolMaxOutBuf))
+	}
 	dst, _, ok := appendCanonicalJSONValue(dst, src, 0, scratch)
 	if !ok {
 		return append(dst[:base], src...), false
@@ -406,7 +467,7 @@ func appendCanonicalJSONValue(dst []byte, src string, i int, s *canonScratch) ([
 	case '"':
 		end, esc, _ := jsonSkipString(src, i)
 		inner := src[i+1 : end-1]
-		if !esc && canonJSONPlainASCII(inner) {
+		if (!esc && canonJSONPlainASCII(inner)) || isCanonicalJSONStringInner(inner) {
 			return append(dst, src[i:end]...), end, true
 		}
 		s.strBuf = appendUnquotedJSONString(s.strBuf[:0], inner)
@@ -839,6 +900,36 @@ func (c *compatSeedMemoCache) put(v []byte, out string) {
 	}
 	s := c.shard(v)
 	s.mu.Lock()
+	s.putLocked(key, out)
+	s.mu.Unlock()
+}
+
+// putBytes inserts a detached copy of (raw, canon) into the memo while avoiding
+// wasted allocations on oversized entries, concurrent duplicate misses, and
+// splitting raw/canon into two separate heap objects.
+func (c *compatSeedMemoCache) putBytes(raw, canon []byte) {
+	size := len(raw) + len(canon)
+	s := c.shard(raw)
+	if size > s.maxBytes {
+		return
+	}
+	rawView := jsonView(raw)
+	s.mu.Lock()
+	if _, exists := s.cur[rawView]; exists {
+		s.mu.Unlock()
+		return
+	}
+	var key, out string
+	if bytes.Equal(raw, canon) {
+		out = string(canon)
+		key = out
+	} else {
+		buf := make([]byte, size)
+		copy(buf, raw)
+		copy(buf[len(raw):], canon)
+		key = unsafe.String(unsafe.SliceData(buf), len(raw))
+		out = unsafe.String(unsafe.SliceData(buf[len(raw):]), len(canon))
+	}
 	s.putLocked(key, out)
 	s.mu.Unlock()
 }

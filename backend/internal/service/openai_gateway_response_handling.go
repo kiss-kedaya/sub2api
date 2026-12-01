@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,11 +46,42 @@ const (
 	// 1-in-flight ack backpressure, as does the pre-output firstOutputScanGuard).
 	openAIStreamEventQueueSize    = 16
 	openAIStreamAsyncAckLineBytes = 4 * 1024
-	openAISSELineSlabSize         = 4 * 1024
-	openAISSELineSlabMaxItem      = 1024
+	openAISSELineRingSize         = 32 * 1024
+	openAISSELargeLinePoolCap     = 64 * 1024
 
 	streamOutcomeReporterContextKey = "sub2api.stream_outcome_reporter"
 )
+
+type openAISSELineRing struct {
+	ring     [openAISSELineRingSize]byte
+	largeBuf []byte
+}
+
+// bodytop-ok: pooled upstream SSE response line ring for OpenAI streaming scanner; never holds or returns request body byte slices.
+var openAISSELineRingPool = sync.Pool{
+	New: func() any {
+		return &openAISSELineRing{}
+	},
+}
+
+func getOpenAISSELineRing() *openAISSELineRing {
+	if r, ok := openAISSELineRingPool.Get().(*openAISSELineRing); ok && r != nil {
+		return r
+	}
+	return &openAISSELineRing{}
+}
+
+func putOpenAISSELineRing(r *openAISSELineRing) {
+	if r == nil {
+		return
+	}
+	if cap(r.largeBuf) > openAISSELargeLinePoolCap {
+		r.largeBuf = nil
+	} else {
+		r.largeBuf = r.largeBuf[:0]
+	}
+	openAISSELineRingPool.Put(r)
+}
 
 var (
 	sseNewlineBytes = []byte("\n")
@@ -276,6 +308,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		watchCtx = context.Background()
 	}
 	var scannerDone <-chan struct{}
+	var lineRing *openAISSELineRing
 	var drainTimer *time.Timer
 	var drainCh <-chan time.Time
 	clientDisconnected := false
@@ -311,9 +344,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if scannerDone != nil {
 			select {
 			case <-scannerDone:
+				putOpenAISSELineRing(lineRing)
 			case <-time.After(openAIStreamScannerShutdownTimeout):
 				logger.LegacyPrintf("service.openai_gateway", "OpenAI stream scanner did not exit after upstream body close: account=%d model=%s", streamAccountID, originalModel)
 			}
+		} else {
+			putOpenAISSELineRing(lineRing)
 		}
 	}()
 
@@ -1150,7 +1186,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					}
 					if shouldFailover {
 						sawFailedEvent = true
-						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, dataBytes, failedMessage, mappedModel, resp.Header)
+						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, append([]byte(nil), dataBytes...), failedMessage, mappedModel, resp.Header)
 						return
 					}
 					if eventType == "response.failed" && IsUpstreamFinancialError(0, dataBytes) {
@@ -1559,9 +1595,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 
 	type scanEvent struct {
-		line    []byte
-		err     error
-		needAck bool
+		line       []byte
+		err        error
+		needAck    bool
+		ringEndPos uint64
 	}
 	// 独立 goroutine 读上游，好发 keepalive / 做超时。
 	// 有界通道（cap=16）让多帧同批到达时 len(events) > 0 真正生效，恢复批量 flush；
@@ -1593,42 +1630,58 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 	var lastReadAt int64
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
+	var ringConsumed atomic.Uint64
+	lineRing = getOpenAISSELineRing()
 	scanDone := make(chan struct{})
 	scannerDone = scanDone
-	go func(scanBuf *sseScannerBuf64K) {
+	go func(scanBuf *sseScannerBuf64K, ring *openAISSELineRing) {
 		defer close(scanDone)
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
-		var lineSlab []byte
-		copyLine := func(raw []byte) []byte {
+		var ringWrite uint64
+		copyLine := func(raw []byte, needAck bool) ([]byte, uint64) {
 			if len(raw) == 0 {
-				return nil
+				return nil, 0
 			}
 			if staticLine := canonicalOpenAISSEEventLineBytes(raw); staticLine != nil {
-				return staticLine
+				return staticLine, 0
 			}
-			if len(raw) > openAISSELineSlabMaxItem {
-				return append([]byte(nil), raw...)
+			if needAck {
+				// Single-in-flight ack guarantees the consumer finishes reading
+				// largeBuf before this goroutine scans the next line.
+				ring.largeBuf = append(ring.largeBuf[:0], raw...)
+				return ring.largeBuf[:len(raw):len(raw)], 0
 			}
-			if len(raw) > cap(lineSlab)-len(lineSlab) {
-				lineSlab = make([]byte, 0, openAISSELineSlabSize)
+			n := uint64(len(raw))
+			if n <= openAISSELineRingSize {
+				offset := ringWrite % openAISSELineRingSize
+				candidateStart := ringWrite
+				if n > openAISSELineRingSize-offset {
+					candidateStart = ringWrite + (openAISSELineRingSize - offset)
+				}
+				candidateEnd := candidateStart + n
+				if candidateEnd-ringConsumed.Load() <= openAISSELineRingSize {
+					physStart := int(candidateStart % openAISSELineRingSize)
+					copy(ring.ring[physStart:], raw)
+					ringWrite = candidateEnd
+					return ring.ring[physStart : physStart+len(raw) : physStart+len(raw)], candidateEnd
+				}
 			}
-			start := len(lineSlab)
-			lineSlab = append(lineSlab, raw...)
-			return lineSlab[start:len(lineSlab):len(lineSlab)]
+			return append([]byte(nil), raw...), 0
 		}
 		for documentScanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			raw := documentScanner.Bytes()
 			needAck := firstOutputScanGuard.Load() || len(raw) > openAIStreamAsyncAckLineBytes
-			if !sendEvent(scanEvent{line: copyLine(raw), needAck: needAck}) {
+			line, endPos := copyLine(raw, needAck)
+			if !sendEvent(scanEvent{line: line, needAck: needAck, ringEndPos: endPos}) {
 				return
 			}
 		}
 		if err := documentScanner.Err(); err != nil {
 			_ = sendEvent(scanEvent{err: err, needAck: true})
 		}
-	}(scanBuf)
+	}(scanBuf, lineRing)
 	defer close(done)
 
 	for {
@@ -1655,6 +1708,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return result, err
 			}
 			processSSELine(ev.line, len(events) == 0)
+			if ev.ringEndPos != 0 {
+				ringConsumed.Store(ev.ringEndPos)
+			}
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}

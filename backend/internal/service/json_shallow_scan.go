@@ -373,6 +373,161 @@ func validJSON(b []byte) bool {
 	}
 }
 
+// validJSONCompactLen validates RFC 8259 JSON with the exact same rules as
+// validJSON while also returning the byte count excluding structural outer
+// whitespace. Callers can pre-size output buffers to compactLen without letting
+// whitespace-padded inputs trigger oversized allocations.
+func validJSONCompactLen(b []byte) (bool, int) {
+	n := len(b)
+	var stackBuf [64]byte
+	stack := stackBuf[:0]
+	const (
+		sValue = iota
+		sObjFirst
+		sKey
+		sColon
+		sArrFirst
+		sAfter
+	)
+	state := sValue
+	i := 0
+	outerWS := 0
+	for {
+		wsStart := i
+		for i < n {
+			c := b[i]
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+				break
+			}
+			i++
+		}
+		outerWS += i - wsStart
+		if i >= n {
+			if state == sAfter && len(stack) == 0 {
+				return true, n - outerWS
+			}
+			return false, 0
+		}
+		c := b[i]
+		switch state {
+		case sValue:
+			switch {
+			case c == '{':
+				if len(stack) >= jsonMaxDepth {
+					return false, 0
+				}
+				stack = append(stack, '{')
+				i++
+				state = sObjFirst
+			case c == '[':
+				if len(stack) >= jsonMaxDepth {
+					return false, 0
+				}
+				stack = append(stack, '[')
+				i++
+				state = sArrFirst
+			case c == '"':
+				var ok bool
+				if i, ok = validJSONString(b, i+1); !ok {
+					return false, 0
+				}
+				state = sAfter
+			case c == '-' || (c >= '0' && c <= '9'):
+				var ok bool
+				if i, ok = validJSONNumber(b, i); !ok {
+					return false, 0
+				}
+				state = sAfter
+			case c == 't':
+				if !validJSONLiteral(b, i, "true") {
+					return false, 0
+				}
+				i += 4
+				state = sAfter
+			case c == 'f':
+				if !validJSONLiteral(b, i, "false") {
+					return false, 0
+				}
+				i += 5
+				state = sAfter
+			case c == 'n':
+				if !validJSONLiteral(b, i, "null") {
+					return false, 0
+				}
+				i += 4
+				state = sAfter
+			default:
+				return false, 0
+			}
+		case sObjFirst:
+			switch c {
+			case '}':
+				stack = stack[:len(stack)-1]
+				i++
+				state = sAfter
+			case '"':
+				var ok bool
+				if i, ok = validJSONString(b, i+1); !ok {
+					return false, 0
+				}
+				state = sColon
+			default:
+				return false, 0
+			}
+		case sKey:
+			if c != '"' {
+				return false, 0
+			}
+			var ok bool
+			if i, ok = validJSONString(b, i+1); !ok {
+				return false, 0
+			}
+			state = sColon
+		case sColon:
+			if c != ':' {
+				return false, 0
+			}
+			i++
+			state = sValue
+		case sArrFirst:
+			if c == ']' {
+				stack = stack[:len(stack)-1]
+				i++
+				state = sAfter
+			} else {
+				state = sValue
+			}
+		case sAfter:
+			if len(stack) == 0 {
+				return false, 0
+			}
+			if stack[len(stack)-1] == '{' {
+				switch c {
+				case ',':
+					i++
+					state = sKey
+				case '}':
+					stack = stack[:len(stack)-1]
+					i++
+				default:
+					return false, 0
+				}
+			} else {
+				switch c {
+				case ',':
+					i++
+					state = sValue
+				case ']':
+					stack = stack[:len(stack)-1]
+					i++
+				default:
+					return false, 0
+				}
+			}
+		}
+	}
+}
+
 func validJSONLiteral(b []byte, i int, lit string) bool {
 	return len(b)-i >= len(lit) && string(b[i:i+len(lit)]) == lit
 }

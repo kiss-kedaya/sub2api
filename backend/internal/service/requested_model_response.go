@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/gin-gonic/gin"
@@ -496,8 +498,10 @@ type requestedModelResponseWriter struct {
 	// buffered by their protocol forwarder and are rewritten directly on Write;
 	// fragmented JSON retains only its one response document until completion.
 	pending         []byte
+	pendingPoolBuf  *[]byte
 	pendingJSON     []byte
 	scratch         []byte
+	scratchPoolBuf  *[]byte
 	quotedModel     string
 	jsonPassthrough bool
 	oversizedSSE    bool
@@ -524,7 +528,42 @@ const (
 const (
 	requestedModelPendingLimit     = 1 << 20
 	requestedModelPendingRetainCap = 64 << 10
+	requestedModelBufPoolInitCap   = 4 << 10
 )
+
+var (
+	sseDoubleLF = []byte("\n\n")
+	sseLFCRLF   = []byte("\n\r\n")
+)
+
+// bodytop-ok: pooled egress SSE rewrite pending/scratch buffers; never holds or returns request body byte slices.
+var requestedModelBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, requestedModelBufPoolInitCap)
+		return &b
+	},
+}
+
+func getRequestedModelBuf() *[]byte {
+	if p, ok := requestedModelBufPool.Get().(*[]byte); ok && p != nil {
+		*p = (*p)[:0]
+		return p
+	}
+	b := make([]byte, 0, requestedModelBufPoolInitCap)
+	return &b
+}
+
+func putRequestedModelBuf(p *[]byte) {
+	if p == nil {
+		return
+	}
+	if cap(*p) > requestedModelPendingRetainCap {
+		*p = make([]byte, 0, requestedModelBufPoolInitCap)
+	} else {
+		*p = (*p)[:0]
+	}
+	requestedModelBufPool.Put(p)
+}
 
 func (w *requestedModelResponseWriter) deleteContentLengthOnce() {
 	if !w.contentLengthDeleted {
@@ -637,12 +676,11 @@ func (w *requestedModelResponseWriter) finishOversizedCommentPassthroughBytes(da
 	if !w.oversizedSSE || w.activeKnown {
 		return
 	}
-	combined := append(append([]byte(nil), w.oversizedTail...), data...)
-	if requestedModelOversizedSSEEnd(combined) >= 0 {
+	if requestedModelOversizedSSEEndJoinedBytes(w.oversizedTail, data) >= 0 {
 		w.oversizedSSE, w.oversizedTail = false, nil
 		return
 	}
-	w.oversizedTail = append(w.oversizedTail[:0], combined[max(0, len(combined)-2):]...)
+	w.appendOversizedTailBytes(data)
 }
 
 func (w *requestedModelResponseWriter) finishOversizedCommentPassthroughString(value string) {
@@ -661,12 +699,55 @@ func (w *requestedModelResponseWriter) contentType() string {
 	return strings.ToLower(strings.TrimSpace(mediaType))
 }
 
+func (w *requestedModelResponseWriter) ensurePending(need int) {
+	if w.pending == nil {
+		if w.pendingPoolBuf == nil {
+			w.pendingPoolBuf = getRequestedModelBuf()
+		}
+		w.pending = (*w.pendingPoolBuf)[:0]
+	}
+	if need > 0 {
+		w.pending = slices.Grow(w.pending, need)
+	}
+}
+
 func (w *requestedModelResponseWriter) resetPending() {
 	if cap(w.pending) <= requestedModelPendingRetainCap {
 		w.pending = w.pending[:0]
 	} else {
 		w.pending = nil
+		if w.pendingPoolBuf != nil {
+			*w.pendingPoolBuf = nil
+			putRequestedModelBuf(w.pendingPoolBuf)
+			w.pendingPoolBuf = nil
+		}
 	}
+}
+
+func (w *requestedModelResponseWriter) releasePending() {
+	if w.pendingPoolBuf != nil {
+		*w.pendingPoolBuf = w.pending
+		w.pending = nil
+		putRequestedModelBuf(w.pendingPoolBuf)
+		w.pendingPoolBuf = nil
+		return
+	}
+	w.pending = nil
+}
+
+func (w *requestedModelResponseWriter) ensureScratch(need int) []byte {
+	if w.scratch == nil {
+		if w.scratchPoolBuf == nil {
+			w.scratchPoolBuf = getRequestedModelBuf()
+		}
+		w.scratch = (*w.scratchPoolBuf)[:0]
+	}
+	if need > 0 {
+		w.scratch = slices.Grow(w.scratch[:0], need)
+	} else {
+		w.scratch = w.scratch[:0]
+	}
+	return w.scratch
 }
 
 func (w *requestedModelResponseWriter) resetScratch() {
@@ -674,7 +755,23 @@ func (w *requestedModelResponseWriter) resetScratch() {
 		w.scratch = w.scratch[:0]
 	} else {
 		w.scratch = nil
+		if w.scratchPoolBuf != nil {
+			*w.scratchPoolBuf = nil
+			putRequestedModelBuf(w.scratchPoolBuf)
+			w.scratchPoolBuf = nil
+		}
 	}
+}
+
+func (w *requestedModelResponseWriter) releaseScratch() {
+	if w.scratchPoolBuf != nil {
+		*w.scratchPoolBuf = w.scratch
+		w.scratch = nil
+		putRequestedModelBuf(w.scratchPoolBuf)
+		w.scratchPoolBuf = nil
+		return
+	}
+	w.scratch = nil
 }
 
 func (w *requestedModelResponseWriter) cachedQuotedModel() string {
@@ -763,13 +860,36 @@ func (w *requestedModelResponseWriter) writeSSE(data []byte) (int, error) {
 		data = w.pending
 		usingPending = true
 	}
-	for len(data) > 0 {
+	flushUnchanged := func(chunk []byte) error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		n, err := w.ResponseWriter.Write(chunk)
+		if err != nil {
+			return err
+		}
+		if n != len(chunk) {
+			return io.ErrShortWrite
+		}
+		return nil
+	}
+	unchangedStart := 0
+	unchangedEnd := 0
+	pos := 0
+	for pos < len(data) {
 		if w.oversizedSSE {
-			combined := append(append([]byte(nil), w.oversizedTail...), data...)
-			end := requestedModelOversizedSSEEnd(combined)
-			if end < 0 {
-				w.oversizedTail = append(w.oversizedTail[:0], combined[max(0, len(combined)-2):]...)
-				if _, err := w.ResponseWriter.Write(data); err != nil {
+			if err := flushUnchanged(data[unchangedStart:unchangedEnd]); err != nil {
+				if usingPending {
+					w.resetPending()
+				}
+				return 0, err
+			}
+			unchangedStart, unchangedEnd = pos, pos
+			rest := data[pos:]
+			consumed := requestedModelOversizedSSEEndJoinedBytes(w.oversizedTail, rest)
+			if consumed < 0 {
+				w.appendOversizedTailBytes(rest)
+				if err := flushUnchanged(rest); err != nil {
 					if usingPending {
 						w.resetPending()
 					}
@@ -777,23 +897,31 @@ func (w *requestedModelResponseWriter) writeSSE(data []byte) (int, error) {
 				}
 				break
 			}
-			consumed := max(0, end-len(w.oversizedTail))
-			if _, err := w.ResponseWriter.Write(data[:consumed]); err != nil {
+			if err := flushUnchanged(rest[:consumed]); err != nil {
 				if usingPending {
 					w.resetPending()
 				}
 				return 0, err
 			}
 			w.oversizedSSE, w.oversizedTail = false, nil
-			data = data[consumed:]
+			pos += consumed
+			unchangedStart, unchangedEnd = pos, pos
 			continue
 		}
-		end := requestedModelSSEFrameEnd(data)
+		rest := data[pos:]
+		end := requestedModelSSEFrameEnd(rest)
 		if end < 0 {
-			if len(data) > requestedModelPendingLimit {
+			if err := flushUnchanged(data[unchangedStart:unchangedEnd]); err != nil {
+				if usingPending {
+					w.resetPending()
+				}
+				return 0, err
+			}
+			unchangedStart, unchangedEnd = pos, pos
+			if len(rest) > requestedModelPendingLimit {
 				w.oversizedSSE = true
-				w.oversizedTail = append(w.oversizedTail[:0], data[max(0, len(data)-2):]...)
-				_, err := w.ResponseWriter.Write(data)
+				w.oversizedTail = append(w.oversizedTail[:0], rest[max(0, len(rest)-2):]...)
+				err := flushUnchanged(rest)
 				if usingPending {
 					w.resetPending()
 				}
@@ -801,22 +929,50 @@ func (w *requestedModelResponseWriter) writeSSE(data []byte) (int, error) {
 					return 0, err
 				}
 			} else if usingPending {
-				copy(w.pending[:len(data)], data)
-				w.pending = w.pending[:len(data)]
+				copy(w.pending[:len(rest)], rest)
+				w.pending = w.pending[:len(rest)]
 				return originalLength, nil
 			} else {
-				w.pending = append(w.pending[:0], data...)
+				w.ensurePending(len(rest))
+				w.pending = append(w.pending[:0], rest...)
 			}
 			break
 		}
-		frame := data[:end]
-		if _, err := w.writeTransformed(frame, w.rewriteSSEFrame(frame)); err != nil {
+		frame := rest[:end]
+		updated := w.rewriteSSEFrame(frame)
+		if len(updated) == len(frame) && unsafe.SliceData(updated) == unsafe.SliceData(frame) {
+			if unchangedEnd == pos {
+				unchangedEnd = pos + end
+			} else {
+				unchangedStart = pos
+				unchangedEnd = pos + end
+			}
+			pos += end
+			continue
+		}
+		if err := flushUnchanged(data[unchangedStart:unchangedEnd]); err != nil {
+			w.resetScratch()
 			if usingPending {
 				w.resetPending()
 			}
 			return 0, err
 		}
-		data = data[end:]
+		if _, err := w.writeTransformed(frame, updated); err != nil {
+			w.resetScratch()
+			if usingPending {
+				w.resetPending()
+			}
+			return 0, err
+		}
+		w.resetScratch()
+		pos += end
+		unchangedStart, unchangedEnd = pos, pos
+	}
+	if err := flushUnchanged(data[unchangedStart:unchangedEnd]); err != nil {
+		if usingPending {
+			w.resetPending()
+		}
+		return 0, err
 	}
 	if usingPending {
 		w.resetPending()
@@ -830,63 +986,91 @@ func (w *requestedModelResponseWriter) writeSSEString(value string) (int, error)
 		w.pending = append(w.pending, value...)
 		return w.writeSSEPending(originalLength)
 	}
-	for len(value) > 0 {
+	flushUnchanged := func(chunk string) error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		n, err := w.ResponseWriter.WriteString(chunk)
+		if err != nil {
+			return err
+		}
+		if n != len(chunk) {
+			return io.ErrShortWrite
+		}
+		return nil
+	}
+	unchangedStart := 0
+	unchangedEnd := 0
+	pos := 0
+	for pos < len(value) {
 		if w.oversizedSSE {
-			consumed := requestedModelOversizedSSEEndJoinedString(w.oversizedTail, value)
+			if err := flushUnchanged(value[unchangedStart:unchangedEnd]); err != nil {
+				return 0, err
+			}
+			unchangedStart, unchangedEnd = pos, pos
+			rest := value[pos:]
+			consumed := requestedModelOversizedSSEEndJoinedString(w.oversizedTail, rest)
 			if consumed < 0 {
-				w.appendOversizedTailString(value)
-				n, err := w.ResponseWriter.WriteString(value)
-				if err != nil {
+				w.appendOversizedTailString(rest)
+				if err := flushUnchanged(rest); err != nil {
 					return 0, err
-				}
-				if n != len(value) {
-					return 0, io.ErrShortWrite
 				}
 				break
 			}
-			n, err := w.ResponseWriter.WriteString(value[:consumed])
-			if err != nil {
+			if err := flushUnchanged(rest[:consumed]); err != nil {
 				return 0, err
 			}
-			if n != consumed {
-				return 0, io.ErrShortWrite
-			}
 			w.oversizedSSE, w.oversizedTail = false, nil
-			value = value[consumed:]
+			pos += consumed
+			unchangedStart, unchangedEnd = pos, pos
 			continue
 		}
-		end := requestedModelSSEFrameEndString(value)
+		rest := value[pos:]
+		end := requestedModelSSEFrameEndString(rest)
 		if end < 0 {
-			if len(value) > requestedModelPendingLimit {
+			if err := flushUnchanged(value[unchangedStart:unchangedEnd]); err != nil {
+				return 0, err
+			}
+			unchangedStart, unchangedEnd = pos, pos
+			if len(rest) > requestedModelPendingLimit {
 				w.oversizedSSE = true
-				w.oversizedTail = append(w.oversizedTail[:0], value[max(0, len(value)-2):]...)
-				n, err := w.ResponseWriter.WriteString(value)
-				if err != nil {
+				w.oversizedTail = append(w.oversizedTail[:0], rest[max(0, len(rest)-2):]...)
+				if err := flushUnchanged(rest); err != nil {
 					return 0, err
 				}
-				if n != len(value) {
-					return 0, io.ErrShortWrite
-				}
 			} else {
-				w.pending = append(w.pending[:0], value...)
+				w.ensurePending(len(rest))
+				w.pending = append(w.pending[:0], rest...)
 			}
 			break
 		}
-		frameStr := value[:end]
+		frameStr := rest[:end]
 		frameBytes := unsafe.Slice(unsafe.StringData(frameStr), len(frameStr))
 		updated := w.rewriteSSEFrame(frameBytes)
 		if len(updated) == len(frameBytes) && unsafe.SliceData(updated) == unsafe.SliceData(frameBytes) {
-			n, err := w.ResponseWriter.WriteString(frameStr)
-			if err != nil {
-				return 0, err
+			if unchangedEnd == pos {
+				unchangedEnd = pos + end
+			} else {
+				unchangedStart = pos
+				unchangedEnd = pos + end
 			}
-			if n != len(frameStr) {
-				return 0, io.ErrShortWrite
-			}
-		} else if _, err := w.writeTransformed(frameBytes, updated); err != nil {
+			pos += end
+			continue
+		}
+		if err := flushUnchanged(value[unchangedStart:unchangedEnd]); err != nil {
+			w.resetScratch()
 			return 0, err
 		}
-		value = value[end:]
+		if _, err := w.writeTransformed(frameBytes, updated); err != nil {
+			w.resetScratch()
+			return 0, err
+		}
+		w.resetScratch()
+		pos += end
+		unchangedStart, unchangedEnd = pos, pos
+	}
+	if err := flushUnchanged(value[unchangedStart:unchangedEnd]); err != nil {
+		return 0, err
 	}
 	return originalLength, nil
 }
@@ -911,7 +1095,10 @@ func (w *requestedModelResponseWriter) writeSSEPending(originalLength int) (int,
 			return originalLength, nil
 		}
 		frame := data[:end]
-		if _, err := w.writeTransformed(frame, w.rewriteSSEFrame(frame)); err != nil {
+		updated := w.rewriteSSEFrame(frame)
+		_, err := w.writeTransformed(frame, updated)
+		w.resetScratch()
+		if err != nil {
 			w.resetPending()
 			return 0, err
 		}
@@ -919,6 +1106,22 @@ func (w *requestedModelResponseWriter) writeSSEPending(originalLength int) (int,
 	}
 	w.resetPending()
 	return originalLength, nil
+}
+
+func (w *requestedModelResponseWriter) appendOversizedTailBytes(data []byte) {
+	if len(data) >= 2 {
+		w.oversizedTail = append(w.oversizedTail[:0], data[len(data)-2:]...)
+		return
+	}
+	if len(data) == 1 {
+		if len(w.oversizedTail) >= 2 {
+			w.oversizedTail[0] = w.oversizedTail[len(w.oversizedTail)-1]
+			w.oversizedTail[1] = data[0]
+			w.oversizedTail = w.oversizedTail[:2]
+		} else {
+			w.oversizedTail = append(w.oversizedTail, data[0])
+		}
+	}
 }
 
 func (w *requestedModelResponseWriter) appendOversizedTailString(value string) {
@@ -939,12 +1142,25 @@ func (w *requestedModelResponseWriter) appendOversizedTailString(value string) {
 
 func requestedModelOversizedSSEEnd(data []byte) int {
 	end := -1
-	for _, separator := range [][]byte{[]byte("\n\n"), []byte("\n\r\n")} {
-		if index := bytes.Index(data, separator); index >= 0 && (end < 0 || index+len(separator) < end) {
-			end = index + len(separator)
-		}
+	if index := bytes.Index(data, sseDoubleLF); index >= 0 {
+		end = index + len(sseDoubleLF)
+	}
+	if index := bytes.Index(data, sseLFCRLF); index >= 0 && (end < 0 || index+len(sseLFCRLF) < end) {
+		end = index + len(sseLFCRLF)
 	}
 	return end
+}
+
+func requestedModelOversizedSSEEndJoinedBytes(tail, data []byte) int {
+	if len(tail) > 0 {
+		var bridge [4]byte
+		n := copy(bridge[:], tail)
+		n += copy(bridge[n:], data[:min(len(data), 2)])
+		if bEnd := requestedModelOversizedSSEEnd(bridge[:n]); bEnd >= 0 {
+			return max(0, bEnd-len(tail))
+		}
+	}
+	return requestedModelOversizedSSEEnd(data)
 }
 
 func requestedModelOversizedSSEEndJoinedString(tail []byte, value string) int {
@@ -1072,7 +1288,7 @@ func (w *requestedModelResponseWriter) rewriteSSEFrame(frame []byte) []byte {
 			for _, sp := range spans[:nSpans] {
 				delta += len(quotedModel) - (sp.end - sp.start)
 			}
-			out := make([]byte, 0, len(frame)+delta)
+			out := w.ensureScratch(len(frame) + delta)
 			out = append(out, frame[:firstStart]...)
 			pos := 0
 			for _, sp := range spans[:nSpans] {
@@ -1081,16 +1297,20 @@ func (w *requestedModelResponseWriter) rewriteSSEFrame(frame []byte) []byte {
 				pos = sp.end
 			}
 			out = append(out, payload[pos:]...)
-			return append(out, frame[firstEnd:]...)
+			out = append(out, frame[firstEnd:]...)
+			w.scratch = out
+			return out
 		}
 		updated := rewriteRequestedModelFallback(payload, w.protocol, w.model)
 		if bytes.Equal(updated, payload) || bytes.IndexByte(updated, '\n') >= 0 {
 			return frame
 		}
-		out := make([]byte, 0, firstStart+len(updated)+len(frame)-firstEnd)
+		out := w.ensureScratch(firstStart + len(updated) + len(frame) - firstEnd)
 		out = append(out, frame[:firstStart]...)
 		out = append(out, updated...)
-		return append(out, frame[firstEnd:]...)
+		out = append(out, frame[firstEnd:]...)
+		w.scratch = out
+		return out
 	}
 	updated := RewriteRequestedModelResponse(payload, w.protocol, w.model)
 	if bytes.Equal(updated, payload) {
@@ -1100,7 +1320,7 @@ func (w *requestedModelResponseWriter) rewriteSSEFrame(frame []byte) []byte {
 		return frame
 	}
 	outLen := len(frame) + len(updated) - len(payload)
-	out := make([]byte, 0, outLen)
+	out := w.ensureScratch(outLen)
 	framePos := 0
 	updPos := 0
 	for index, dl := range dataLines {
@@ -1116,7 +1336,9 @@ func (w *requestedModelResponseWriter) rewriteSSEFrame(frame []byte) []byte {
 		out = append(out, seg...)
 		framePos = dl.absEnd
 	}
-	return append(out, frame[framePos:]...)
+	out = append(out, frame[framePos:]...)
+	w.scratch = out
+	return out
 }
 
 func (w *requestedModelResponseWriter) WriteString(value string) (int, error) {
@@ -1137,7 +1359,7 @@ func (w *requestedModelResponseWriter) WriteString(value string) (int, error) {
 		if w.jsonPassthrough {
 			return w.ResponseWriter.WriteString(value)
 		}
-		w.scratch = append(w.scratch[:0], value...)
+		w.scratch = append(w.ensureScratch(len(value)), value...)
 		n, err := w.writeJSON(w.scratch)
 		w.resetScratch()
 		return n, err
@@ -1164,17 +1386,17 @@ func (w *requestedModelResponseWriter) finish() {
 		}
 		_, _ = w.writeTransformed(body, updated)
 	}
-	if len(w.pending) == 0 {
-		return
+	if len(w.pending) > 0 {
+		frame := w.pending
+		updated := frame
+		if w.sseSeenNonComment && w.evalActive(false) {
+			updated = w.rewriteSSEFrame(frame)
+		}
+		// Finalization has the same no-error-return contract as Gin's Flush.
+		_, _ = w.writeTransformed(frame, updated)
 	}
-	frame := w.pending
-	updated := frame
-	if w.sseSeenNonComment && w.evalActive(false) {
-		updated = w.rewriteSSEFrame(frame)
-	}
-	// Finalization has the same no-error-return contract as Gin's Flush.
-	_, _ = w.writeTransformed(frame, updated)
-	w.resetPending()
+	w.releasePending()
+	w.releaseScratch()
 }
 
 // Unwrap preserves access to optional capabilities through ResponseController.

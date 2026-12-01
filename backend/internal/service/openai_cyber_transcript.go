@@ -191,9 +191,10 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 				_, _ = h.Write(unsafe.Slice(unsafe.StringData(instrStr), len(instrStr)))
 			}
 		} else {
-			canonBuf = appendCompatSeedJSON(canonBuf[:0], instructionsRaw, scratch)
+			var instrSlice []byte
+			instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
 			_, _ = h.Write(cyberTranscriptInstructionsPrefix)
-			_, _ = h.Write(canonBuf)
+			_, _ = h.Write(instrSlice)
 		}
 	}
 
@@ -320,11 +321,9 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 				}
 			}
 
-			canonBuf = appendCompatSeedJSON(canonBuf[:0], itemRaw, scratch)
-			canonSlice = canonBuf
+			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '[' {
-			canonBuf = appendCompatSeedJSON(canonBuf[:0], itemRaw, scratch)
-			canonSlice = canonBuf
+			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '"' {
 			s := jsonRawStringValue(itemRaw)
 			canonBuf = appendJSONEscapedString(canonBuf[:0], s)
@@ -413,9 +412,10 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 						_, _ = h.Write(unsafe.Slice(unsafe.StringData(instrStr), len(instrStr)))
 					}
 				} else {
-					canonBuf = appendCompatSeedJSON(canonBuf[:0], instructionsRaw, scratch)
+					var instrSlice []byte
+					instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
 					_, _ = h.Write(cyberTranscriptInstructionsPrefix)
-					_, _ = h.Write(canonBuf)
+					_, _ = h.Write(instrSlice)
 				}
 			}
 		}
@@ -657,9 +657,10 @@ func deriveOpenAICyberTranscriptFirstTurn(
 					_, _ = h.Write(unsafe.Slice(unsafe.StringData(instrStr), len(instrStr)))
 				}
 			} else {
-				canonBuf = appendCompatSeedJSON(canonBuf[:0], instructionsRaw, scratch)
+				var instrSlice []byte
+				instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
 				_, _ = h.Write(cyberTranscriptInstructionsPrefix)
-				_, _ = h.Write(canonBuf)
+				_, _ = h.Write(instrSlice)
 			}
 		}
 	}
@@ -783,11 +784,9 @@ func deriveOpenAICyberTranscriptFirstTurn(
 				}
 			}
 
-			canonBuf = appendCompatSeedJSON(canonBuf[:0], itemRaw, scratch)
-			canonSlice = canonBuf
+			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '[' {
-			canonBuf = appendCompatSeedJSON(canonBuf[:0], itemRaw, scratch)
-			canonSlice = canonBuf
+			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '"' {
 			// A bare string item before the first user anchor could match a prior
 			// single-string input block at item 0; fall back safely to full check.
