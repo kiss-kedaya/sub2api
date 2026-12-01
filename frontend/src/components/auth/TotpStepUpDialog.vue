@@ -214,7 +214,7 @@ const attemptsRemainingText = computed(() => {
 const { canSubmit, remainingSeconds, remainingAttempts, recordAttempt, applyServerRetryAfter, reset } =
   useTotpAttemptLimit({ accountKey: currentAccountKey })
 
-// Focus the first cell whenever the dialog opens.
+// Focus the first cell whenever the dialog opens (including immediate mount when lazy-loaded).
 watch(
   () => props.controller.visible.value,
   (open) => {
@@ -223,7 +223,8 @@ watch(
       passkeySupported.value = passkeyAPI.isSupported()
       void loadPolicy()
     }
-  }
+  },
+  { immediate: true }
 )
 
 /**

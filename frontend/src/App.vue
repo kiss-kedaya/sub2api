@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { useRouter, useRoute } from 'vue-router'
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
-import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
 import { applyDocumentTitle } from '@/router/documentTitle'
-import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
 import ConfirmHost from '@/components/common/ConfirmHost.vue'
 import StepUpGate from '@/components/auth/StepUpGate.vue'
 import StepUpSkipNotice from '@/components/auth/StepUpSkipNotice.vue'
 import AppUpdateBanner from '@/components/common/AppUpdateBanner.vue'
-import AppUpdateDialog from '@/components/common/AppUpdateDialog.vue'
 import { useAppUpdate } from '@/composables/useAppUpdate'
 import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
 import { useTicketNotificationStore } from '@/stores/ticketNotifications'
@@ -19,11 +16,17 @@ import { updateFavicon } from '@/utils/branding'
 import { applyPlatformProfile } from '@/utils/platform'
 import { useNuxtUiLocale } from '@/plugins/nuxtUiLocale'
 import { applySiteTheme, normalizeSiteTheme, useSiteTheme } from '@/composables/useSiteTheme'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import RoutePageTransition from '@/components/layout/RoutePageTransition.vue'
 import { isConsoleLayoutRoute } from '@/components/layout/consoleShell'
 import { useClientAnchorNavigation } from '@/composables/useClientAnchorNavigation'
 import { useRouteIntentPrefetch } from '@/composables/useRouteIntentPrefetch'
+import { ensureLocaleScopes } from '@/i18n/scopes'
+
+// 懒加载控制台外壳与按需弹窗，避免公开首页/登录页首屏提前下载重型侧边栏、Markdown 与合规文档
+const AppLayout = defineAsyncComponent(() => import('@/components/layout/AppLayout.vue'))
+const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
+const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
+const AppUpdateDialog = defineAsyncComponent(() => import('@/components/common/AppUpdateDialog.vue'))
 
 const router = useRouter()
 useClientAnchorNavigation(router)
@@ -46,6 +49,21 @@ const announcementStore = useAnnouncementStore()
 const ticketStore = useTicketNotificationStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
+const showAdminComplianceDialog = computed(
+  () => authStore.isAuthenticated && authStore.isAdmin && !authStore.isAdminObserver && adminComplianceStore.shouldShow
+)
+const hasAnnouncementPopup = computed(() => Boolean(announcementStore.currentPopup))
+const showAppUpdateDialog = computed(() => appUpdate.blockingOpen.value)
+
+watch(
+  () => authStore.isAuthenticated && authStore.isAdmin,
+  (isAdminSession) => {
+    if (isAdminSession) {
+      void ensureLocaleScopes(['admin'])
+    }
+  },
+  { immediate: true }
+)
 
 function updateDocumentTitle() {
   applyDocumentTitle(route)
@@ -175,6 +193,9 @@ onMounted(async () => {
   // 放在第一个 await 之前：下面「需要安装向导」的分支会提前 return。
   stopAppUpdate = appUpdate.start(router)
 
+  // 并行探测安装向导与公开配置，减少移动端弱网下的串行 RTT
+  const publicSettingsPromise = appStore.fetchPublicSettings()
+
   // Check if setup is needed
   try {
     const status = await getSetupStatus()
@@ -187,7 +208,7 @@ onMounted(async () => {
   }
 
   // Load public settings into appStore (will be cached for other components)
-  await appStore.fetchPublicSettings()
+  await publicSettingsPromise
 
   // Re-resolve document title now that site settings are available
   updateDocumentTitle()
@@ -206,8 +227,8 @@ onMounted(async () => {
       <RoutePageTransition v-else />
     </Transition>
     <Toast />
-    <AnnouncementPopup />
-    <AdminComplianceDialog />
+    <AnnouncementPopup v-if="hasAnnouncementPopup" />
+    <AdminComplianceDialog v-if="showAdminComplianceDialog" />
     <ConfirmHost />
     <!-- 全局 step-up TOTP 门：管理端敏感接口 403 时统一弹码并自动重试一次 -->
     <StepUpGate />
@@ -215,6 +236,6 @@ onMounted(async () => {
     <StepUpSkipNotice />
     <!-- 页面版本过期：底部提示条 + 敏感操作前的必须刷新对话框 -->
     <AppUpdateBanner />
-    <AppUpdateDialog />
+    <AppUpdateDialog v-if="showAppUpdateDialog" />
   </UApp>
 </template>

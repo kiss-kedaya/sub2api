@@ -1,10 +1,8 @@
 import { onMounted, onUnmounted, nextTick } from 'vue'
-import { driver, type Driver, type DriveStep } from 'driver.js'
-import 'driver.js/dist/driver.css'
+import type { Driver, DriveStep } from 'driver.js'
 import { useAuthStore as useUserStore } from '@/stores/auth'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useI18n } from 'vue-i18n'
-import { getAdminSteps, getUserSteps } from '@/components/Guide/steps'
 
 export interface OnboardingOptions {
   storageKey?: string
@@ -92,6 +90,13 @@ export function useOnboardingTour(options: OnboardingOptions) {
   }
 
   const startTour = async (startIndex = 0) => {
+    // 懒加载 driver.js、样式与步骤定义，避免阻塞首屏与未触发引导的移动端访客
+    const [{ driver }, , { getAdminSteps, getUserSteps }] = await Promise.all([
+      import('driver.js'),
+      import('driver.js/dist/driver.css'),
+      import('@/components/Guide/steps')
+    ])
+
     // 动态获取当前用户角色和步骤
     const isAdmin = userStore.user?.role === 'admin'
     const isSimpleMode = userStore.isSimpleMode

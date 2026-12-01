@@ -938,3 +938,97 @@ describe('PlazaModelPricingTable DeepSeek 工具端点', () => {
     expect(rows[2].findAll('td').at(-1)!.text()).toBe('1x')
   })
 })
+
+describe('PlazaModelPricingTable 移动端卡片视图 (< 768px)', () => {
+  function mockMobileViewport() {
+    const original = window.matchMedia
+    let changeHandler: ((event: MediaQueryListEvent) => void) | null = null
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === '(min-width: 768px)' ? false : true,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn((event: string, cb: (e: MediaQueryListEvent) => void) => {
+        if (event === 'change') changeHandler = cb
+      }),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+    return {
+      restore: () => { window.matchMedia = original },
+      emitChange: (matches: boolean) => changeHandler?.({ matches } as MediaQueryListEvent),
+    }
+  }
+
+  it('在手机视口下渲染无裁剪卡片视图并完整展示实付、官方参考价、倍率与简介折叠', async () => {
+    const vp = mockMobileViewport()
+    try {
+      const model = tokenModel({
+        name: 'gpt-5',
+        description: 'Fast reasoning model for mobile check.',
+        context_window: 262144,
+        reasoning: true,
+      })
+      const wrapper = mountTable([model], 1, 0.5)
+
+      expect(wrapper.find('table').exists()).toBe(false)
+      const cards = wrapper.findAll('[data-testid="plaza-mobile-card"]')
+      expect(cards).toHaveLength(1)
+      const text = cards[0].text()
+      expect(text).toContain('gpt-5')
+      // 实付 0.5x：$1.50 / $7.50
+      expect(text).toContain('$1.50')
+      expect(text).toContain('$7.50')
+      // 官方参考价：$3.00 / $15.00
+      expect(text).toContain('$3.00')
+      expect(text).toContain('$15.00')
+      // 专属倍率与原倍率划线
+      expect(cards[0].find('[data-testid="plaza-mobile-rate"] .line-through').text()).toBe('1x')
+      expect(cards[0].find('[data-testid="plaza-mobile-rate"]').text()).toContain('0.5x')
+
+      // 简介默认折叠，点击后展开
+      expect(text).not.toContain('Fast reasoning model for mobile check.')
+      await cards[0].find('.plaza-meta-toggle').trigger('click')
+      expect(cards[0].text()).toContain('Fast reasoning model for mobile check.')
+
+      // 旋转到宽屏时自动切回桌面表格
+      vp.emitChange(true)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('table').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="plaza-mobile-cards"]').exists()).toBe(false)
+    } finally {
+      vp.restore()
+    }
+  })
+
+  it('手机卡片正确展示按次/按图计费模型与阶梯价', () => {
+    const vp = mockMobileViewport()
+    try {
+      const imageModel = tokenModel({
+        name: 'gpt-image-2',
+        pricing: {
+          billing_mode: 'image',
+          input_price: null,
+          output_price: null,
+          cache_write_price: null,
+          cache_read_price: null,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: 0.04,
+          intervals: []
+        },
+        official_pricing: null,
+      })
+      const wrapper = mountTable([imageModel], 0.5)
+      expect(wrapper.find('table').exists()).toBe(false)
+      const cardText = wrapper.find('[data-testid="plaza-mobile-card"]').text()
+      expect(cardText).toContain('gpt-image-2')
+      expect(cardText).toContain('$0.02')
+      expect(cardText).toContain('modelPlaza.table.perUnitImage')
+      expect(cardText).toContain('0.5x')
+    } finally {
+      vp.restore()
+    }
+  })
+})
