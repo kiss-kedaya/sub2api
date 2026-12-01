@@ -355,6 +355,7 @@ type Service struct {
 	// chainMon backs the admin node-status page (probe cache, sample window,
 	// on-demand ticker). Read-only; the zero value is ready to use.
 	chainMon             chainMonitor
+	idleGuardPools       idleGuardPoolCache
 	depositNetworkStatus *depositNetworkMonitor
 	gasSequencer         *sweeper.GasSequencer
 	autoGas              *autoGasDispatcher
@@ -554,6 +555,11 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// outflow guard even while new deposits and sweeps are disabled.
 	applyRPCLimits(cfg)
 	applyRPCThrottle(cfg)
+	scanner.SetChainProofTTL(time.Duration(cfg.ChainProofTTLSeconds) * time.Second)
+	s.monitor().configure(
+		time.Duration(cfg.NodeStatusTickSeconds)*time.Second,
+		time.Duration(cfg.NodeStatusCacheTTLSeconds)*time.Second,
+	)
 	s.pools = poolsForConfig(cfg, s.pools)
 	s.startRPCDiscoveryLocked()
 
@@ -580,6 +586,10 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		// The native source decides which loop owns discovery, so the block
 		// pass only reads blocks for the mainnet coin in fallback mode.
 		chainConfig.NativeSource = cfg.NativeScan
+		chainConfig.ScanInterval = time.Duration(cfg.EffectiveScanIntervalSeconds(chain)) * time.Second
+		chainConfig.DisableObserveHead = !cfg.ObserveHeadOn()
+		chainConfig.ObserveHeadInterval = time.Duration(cfg.ObserveHeadIntervalSeconds) * time.Second
+		chainConfig.AddressBatchSize = cfg.GetLogsAddressBatchSize
 		chainConfigs = append(chainConfigs, chainConfig)
 	}
 
@@ -622,9 +632,20 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		return s.addresses.ActiveAddresses(ctx, family)
 	}
 
-	// 5s poll: finality is decided by the chain's safe tag, so a tighter
-	// interval only shortens detection latency, not safety.
-	s.worker = scanner.NewWorker(s.db, pools, chainConfigs, cursor, led, addressLister, 5*time.Second, 2000)
+	// Poll interval defaults to 5s and honours global/per-chain overrides.
+	// Finality is decided by the chain's safe/finalized tag, so a wider
+	// interval trades detection latency for lower RPC usage without lowering safety.
+	s.worker = scanner.NewWorker(s.db, pools, chainConfigs, cursor, led, addressLister, cfg.MinWorkerScanInterval(), 2000)
+	s.worker.SetRecentReplayConfig(
+		time.Duration(cfg.RecentReplayIntervalSeconds)*time.Second,
+		uint64(cfg.RecentReplayWindow),
+		uint64(cfg.RecentReplayBatchBlocks),
+	)
+	s.worker.SetRecheckConfig(
+		time.Duration(cfg.CreditedRecheckIntervalSeconds)*time.Second,
+		time.Duration(cfg.ProvisionalRecheckIntervalSeconds)*time.Second,
+		cfg.CreditedRecheckWindowMinutes,
+	)
 	s.worker.SetSecurityGuards(s.checkWalletActivity, s.scanWalletOutflows)
 	s.worker.SetDepositScanObserver(s.depositNetworkStatus.observer(fingerprint))
 	// A gas top-up we send to a deposit address is our own money moving, not a
@@ -917,6 +938,7 @@ func (s *Service) Config() CryptoConfig {
 	cfg.Confirmations = maps.Clone(cfg.Confirmations)
 	cfg.ScanRange = maps.Clone(cfg.ScanRange)
 	cfg.ScanConcurrency = maps.Clone(cfg.ScanConcurrency)
+	cfg.ScanIntervalByChain = maps.Clone(cfg.ScanIntervalByChain)
 	cfg.SweepMinPerAddress = maps.Clone(cfg.SweepMinPerAddress)
 	cfg.GasTopUp = maps.Clone(cfg.GasTopUp)
 	return cfg

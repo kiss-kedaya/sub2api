@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
@@ -70,48 +72,204 @@ func VerifyTransaction(ctx context.Context, pool *rpc.Pool, txHash string) (*Rec
 	return checked, nil
 }
 
-// BlockIsFinal checks the safe tag. Callers use transactionIsFinal to also
-// enforce confirmation depth and to fall back when safe is unavailable.
-func BlockIsFinal(ctx context.Context, pool *rpc.Pool, blockNumber uint64) (bool, error) {
+// reconcileBatchCache caches per-chain finality heights and canonical block
+// headers within a single reconcile batch so 200 orders do not repeat identical
+// eth_blockNumber and safe/finalized header RPCs. Only successful answers are
+// stored; errors and timeouts are never cached.
+type reconcileBatchCache struct {
+	byChain map[string]*chainReconcileCache
+}
+
+type chainReconcileCache struct {
+	hasHead          bool
+	head             uint64
+	hasSafe          bool
+	safe             uint64
+	hasFinalized     bool
+	finalized        uint64
+	reorgEpoch       uint64
+	canonical        map[uint64]string
+	canonicalParents map[uint64]string
+}
+
+func (e *chainReconcileCache) resetForReorg() {
+	e.canonical = make(map[uint64]string)
+	e.canonicalParents = make(map[uint64]string)
+	e.hasHead = false
+	e.hasSafe = false
+	e.hasFinalized = false
+	e.reorgEpoch++
+}
+
+func newReconcileBatchCache() *reconcileBatchCache {
+	return &reconcileBatchCache{byChain: make(map[string]*chainReconcileCache)}
+}
+
+func (c *reconcileBatchCache) reorgEpoch(name string) uint64 {
+	if c == nil {
+		return 0
+	}
+	if entry := c.byChain[name]; entry != nil {
+		return entry.reorgEpoch
+	}
+	return 0
+}
+
+func (c *reconcileBatchCache) chain(name string) *chainReconcileCache {
+	if c == nil {
+		return nil
+	}
+	entry := c.byChain[name]
+	if entry == nil {
+		entry = &chainReconcileCache{}
+		c.byChain[name] = entry
+	}
+	return entry
+}
+
+func fetchSafeBlockNumber(ctx context.Context, pool *rpc.Pool) (uint64, error) {
 	result, err := pool.Call(ctx, "eth_getBlockByNumber", []any{"safe", false})
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	var block struct {
 		Number string `json:"number"`
 	}
 	if err := json.Unmarshal(result, &block); err != nil {
-		return false, err
+		return 0, err
 	}
 	safe, err := hexQuantity(block.Number)
 	if err != nil {
-		return false, fmt.Errorf("safe block unavailable: %w", err)
+		return 0, fmt.Errorf("safe block unavailable: %w", err)
+	}
+	return safe, nil
+}
+
+func fetchFinalityHead(ctx context.Context, pool *rpc.Pool) (uint64, error) {
+	raw, err := pool.Call(ctx, "eth_blockNumber", nil)
+	if err != nil {
+		return 0, fmt.Errorf("finality head: %w", err)
+	}
+	var quantity string
+	if err := json.Unmarshal(raw, &quantity); err != nil {
+		return 0, fmt.Errorf("decode finality head: %w", err)
+	}
+	head, err := hexQuantity(quantity)
+	if err != nil {
+		return 0, fmt.Errorf("invalid finality head: %w", err)
+	}
+	return head, nil
+}
+
+// BlockIsFinal checks the safe tag. Callers use transactionIsFinal to also
+// enforce confirmation depth and to fall back when safe is unavailable.
+func BlockIsFinal(ctx context.Context, pool *rpc.Pool, blockNumber uint64) (bool, error) {
+	safe, err := fetchSafeBlockNumber(ctx, pool)
+	if err != nil {
+		return false, err
 	}
 	return blockNumber <= safe, nil
 }
 
-// Both entry points enforce configured depth, and additionally safe when
-// available. Only safe-tag errors may fall back to depth; head errors may
-// not. Subtraction avoids overflow on blockNumber+confirmations.
-func transactionIsFinal(ctx context.Context, pool *rpc.Pool, blockNumber, confirmations uint64) (bool, error) {
-	safe, safeErr := BlockIsFinal(ctx, pool, blockNumber)
+// finalityHeadCacheMargin requires a cached batch head to exceed
+// blockNumber+confirmations by at least this many blocks before skipping a live
+// eth_blockNumber fetch. Borderline rows near the confirmation boundary always
+// re-read the live tip so mid-batch tip regressions cannot overstate depth.
+const finalityHeadCacheMargin uint64 = 64
+
+func cachedHeadHasFinalityMargin(head, blockNumber, confirmations, margin uint64) bool {
+	if head < blockNumber {
+		return false
+	}
+	depth := head - blockNumber
+	if depth < confirmations {
+		return false
+	}
+	return depth-confirmations >= margin
+}
+
+func fetchBSCFinalizedBlockNumber(ctx context.Context, pool *rpc.Pool) (uint64, error) {
+	raw, err := pool.Call(ctx, "eth_getBlockByNumber", []any{"finalized", false})
+	if err != nil {
+		return 0, fmt.Errorf("BSC finalized block: %w", err)
+	}
+	var block struct {
+		Number string `json:"number"`
+	}
+	if err := json.Unmarshal(raw, &block); err != nil {
+		return 0, fmt.Errorf("decode BSC finalized block: %w", err)
+	}
+	finalized, err := hexQuantity(block.Number)
+	if err != nil {
+		return 0, fmt.Errorf("BSC finalized block unavailable: %w", err)
+	}
+	return finalized, nil
+}
+
+// transactionIsFinalCached enforces configured depth, and additionally safe when
+// available. Only safe-tag errors may fall back to depth; head errors may not.
+// Subtraction avoids overflow on blockNumber+confirmations.
+func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string, blockNumber, confirmations uint64, cache *reconcileBatchCache) (bool, error) {
+	entry := cache.chain(chain)
+	var (
+		safe          uint64
+		safeErr       error
+		safeFromCache bool
+	)
+	if entry != nil && entry.hasSafe {
+		safe = entry.safe
+		safeFromCache = true
+	} else {
+		safe, safeErr = fetchSafeBlockNumber(ctx, pool)
+		if safeErr == nil && entry != nil {
+			entry.safe = safe
+			entry.hasSafe = true
+		}
+	}
 	if safeErr != nil && pool.RequiresIndependentVerification() {
 		return false, fmt.Errorf("independent safe block: %w", safeErr)
 	}
-	if safeErr == nil && !safe {
+	if safeErr == nil && blockNumber > safe {
 		return false, nil
 	}
-	raw, err := pool.Call(ctx, "eth_blockNumber", nil)
-	if err != nil {
-		return false, fmt.Errorf("finality head: %w", err)
-	}
-	var quantity string
-	if err := json.Unmarshal(raw, &quantity); err != nil {
-		return false, fmt.Errorf("decode finality head: %w", err)
-	}
-	head, err := hexQuantity(quantity)
-	if err != nil {
-		return false, fmt.Errorf("invalid finality head: %w", err)
+	var (
+		head uint64
+		err  error
+	)
+	if entry != nil && entry.hasHead && cachedHeadHasFinalityMargin(entry.head, blockNumber, confirmations, finalityHeadCacheMargin) {
+		head = entry.head
+	} else {
+		head, err = fetchFinalityHead(ctx, pool)
+		if err != nil {
+			return false, err
+		}
+		regressed := false
+		if entry != nil {
+			if entry.hasHead && head < entry.head {
+				// Mid-batch tip regression observed: flush cached headers and
+				// finality heights so neither this row nor later rows can trust
+				// pre-regression state.
+				entry.resetForReorg()
+				regressed = true
+			}
+			entry.head = head
+			entry.hasHead = true
+		}
+		if (safeFromCache && (regressed || head < safe)) || (!safeFromCache && regressed && safeErr == nil) {
+			// Live head regressed or fell below the cached safe height;
+			// re-verify safe live before approving finality.
+			safe, safeErr = fetchSafeBlockNumber(ctx, pool)
+			if safeErr == nil && entry != nil {
+				entry.safe = safe
+				entry.hasSafe = true
+			}
+			if safeErr != nil && pool.RequiresIndependentVerification() {
+				return false, fmt.Errorf("independent safe block: %w", safeErr)
+			}
+			if safeErr == nil && blockNumber > safe {
+				return false, nil
+			}
+		}
 	}
 	return head >= blockNumber && head-blockNumber >= confirmations, nil
 }
@@ -120,29 +278,65 @@ func transactionIsFinal(ctx context.Context, pool *rpc.Pool, blockNumber, confir
 // by finalized, and an unavailable or malformed tag must never become an
 // implicit depth-only approval. Other networks retain their existing policy.
 func transactionIsFinalForChain(ctx context.Context, pool *rpc.Pool, chain string, blockNumber, confirmations uint64) (bool, error) {
+	return transactionIsFinalForChainCached(ctx, pool, chain, blockNumber, confirmations, nil)
+}
+
+func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain string, blockNumber, confirmations uint64, cache *reconcileBatchCache) (bool, error) {
 	if chain != "bsc" {
-		return transactionIsFinal(ctx, pool, blockNumber, confirmations)
+		return transactionIsFinalCached(ctx, pool, chain, blockNumber, confirmations, cache)
 	}
-	raw, err := pool.Call(ctx, "eth_getBlockByNumber", []any{"finalized", false})
-	if err != nil {
-		return false, fmt.Errorf("BSC finalized block: %w", err)
-	}
-	var block struct {
-		Number string `json:"number"`
-	}
-	if err := json.Unmarshal(raw, &block); err != nil {
-		return false, fmt.Errorf("decode BSC finalized block: %w", err)
-	}
-	finalized, err := hexQuantity(block.Number)
-	if err != nil {
-		return false, fmt.Errorf("BSC finalized block unavailable: %w", err)
+	entry := cache.chain(chain)
+	var (
+		finalized          uint64
+		finalizedFromCache bool
+		err                error
+	)
+	if entry != nil && entry.hasFinalized {
+		finalized = entry.finalized
+		finalizedFromCache = true
+	} else {
+		finalized, err = fetchBSCFinalizedBlockNumber(ctx, pool)
+		if err != nil {
+			return false, err
+		}
+		if entry != nil {
+			entry.finalized = finalized
+			entry.hasFinalized = true
+		}
 	}
 	if finalized < blockNumber {
 		return false, nil
 	}
-	head, err := pool.BlockNumber(ctx)
-	if err != nil {
-		return false, fmt.Errorf("BSC finality head: %w", err)
+	var head uint64
+	if entry != nil && entry.hasHead && cachedHeadHasFinalityMargin(entry.head, blockNumber, confirmations, finalityHeadCacheMargin) {
+		head = entry.head
+	} else {
+		head, err = pool.BlockNumber(ctx)
+		if err != nil {
+			return false, fmt.Errorf("BSC finality head: %w", err)
+		}
+		regressed := false
+		if entry != nil {
+			if entry.hasHead && head < entry.head {
+				entry.resetForReorg()
+				regressed = true
+			}
+			entry.head = head
+			entry.hasHead = true
+		}
+		if regressed || (finalizedFromCache && head < finalized) {
+			finalized, err = fetchBSCFinalizedBlockNumber(ctx, pool)
+			if err != nil {
+				return false, err
+			}
+			if entry != nil {
+				entry.finalized = finalized
+				entry.hasFinalized = true
+			}
+			if finalized < blockNumber {
+				return false, nil
+			}
+		}
 	}
 	return head >= blockNumber && head-blockNumber >= confirmations, nil
 }
@@ -200,6 +394,25 @@ const (
 	chainProofFailTTL = 10 * time.Second
 )
 
+var configuredChainProofTTL atomic.Int64 // nanoseconds; 0 uses chainProofTTL
+
+// SetChainProofTTL overrides the cache TTL of successful eth_chainId proofs.
+// Zero or negative restores the default (5 minutes).
+func SetChainProofTTL(ttl time.Duration) {
+	if ttl <= 0 {
+		configuredChainProofTTL.Store(0)
+		return
+	}
+	configuredChainProofTTL.Store(int64(ttl))
+}
+
+func effectiveChainProofTTL() time.Duration {
+	if ns := configuredChainProofTTL.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return chainProofTTL
+}
+
 // proofClock is a seam for tests.
 var proofClock = time.Now
 
@@ -226,7 +439,7 @@ func cachedChainProof(chain, endpoint string) (chainProof, bool) {
 }
 
 func storeChainProof(chain, endpoint string, err error) {
-	ttl := chainProofTTL
+	ttl := effectiveChainProofTTL()
 	if err != nil {
 		ttl = chainProofFailTTL
 	}
@@ -293,23 +506,96 @@ func verifiedChainPool(ctx context.Context, pool *rpc.Pool, chain string) (*rpc.
 	return pool.WithEndpoints(strings.Join(endpoints, ",")), nil
 }
 
-func verifyCanonicalBlock(ctx context.Context, pool *rpc.Pool, receipt *ReceiptCheck) error {
-	raw, err := pool.Call(ctx, "eth_getBlockByNumber", []any{fmt.Sprintf("0x%x", receipt.BlockNumber), false})
+type canonicalBlockHeader struct {
+	number     uint64
+	hash       string
+	parentHash string
+}
+
+func fetchCanonicalBlockHeader(ctx context.Context, pool *rpc.Pool, blockNumber uint64) (canonicalBlockHeader, error) {
+	raw, err := pool.Call(ctx, "eth_getBlockByNumber", []any{fmt.Sprintf("0x%x", blockNumber), false})
 	if err != nil {
-		return fmt.Errorf("canonical block: %w", err)
+		return canonicalBlockHeader{}, fmt.Errorf("canonical block: %w", err)
 	}
 	var block struct {
-		Number string `json:"number"`
-		Hash   string `json:"hash"`
+		Number     string `json:"number"`
+		Hash       string `json:"hash"`
+		ParentHash string `json:"parentHash"`
 	}
 	if err := json.Unmarshal(raw, &block); err != nil {
-		return fmt.Errorf("decode canonical block: %w", err)
+		return canonicalBlockHeader{}, fmt.Errorf("decode canonical block: %w", err)
 	}
 	number, err := hexQuantity(block.Number)
-	if err != nil || number != receipt.BlockNumber || !validHash(block.Hash) {
-		return fmt.Errorf("canonical block unavailable or malformed")
+	if err != nil || number != blockNumber || !validHash(block.Hash) {
+		return canonicalBlockHeader{}, fmt.Errorf("canonical block unavailable or malformed")
 	}
-	if !strings.EqualFold(block.Hash, receipt.BlockHash) {
+	return canonicalBlockHeader{
+		number:     number,
+		hash:       block.Hash,
+		parentHash: block.ParentHash,
+	}, nil
+}
+
+func verifyCanonicalBlock(ctx context.Context, pool *rpc.Pool, receipt *ReceiptCheck) error {
+	return verifyCanonicalBlockCached(ctx, pool, "", receipt, nil)
+}
+
+func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain string, receipt *ReceiptCheck, cache *reconcileBatchCache) error {
+	entry := cache.chain(chain)
+	contested := false
+	if entry != nil && entry.canonical != nil {
+		if hash, ok := entry.canonical[receipt.BlockNumber]; ok {
+			if strings.EqualFold(hash, receipt.BlockHash) {
+				return nil
+			}
+			contested = true
+		}
+	}
+	header, err := fetchCanonicalBlockHeader(ctx, pool, receipt.BlockNumber)
+	if err != nil {
+		if contested && entry != nil && entry.canonical != nil {
+			// A cached header conflicted with a live receipt and could not be
+			// re-verified; evict the contested entry so later rows must verify live.
+			delete(entry.canonical, receipt.BlockNumber)
+			delete(entry.canonicalParents, receipt.BlockNumber)
+		}
+		return err
+	}
+	if entry != nil {
+		sameHeightConflict := false
+		if prevHash, hadPrev := entry.canonical[receipt.BlockNumber]; hadPrev && !strings.EqualFold(prevHash, header.hash) {
+			sameHeightConflict = true
+		}
+		parentConflict := false
+		if receipt.BlockNumber > 0 && header.parentHash != "" {
+			if parentPrev, ok := entry.canonical[receipt.BlockNumber-1]; ok && !strings.EqualFold(parentPrev, header.parentHash) {
+				parentConflict = true
+			}
+		}
+		childConflict := false
+		if receipt.BlockNumber < math.MaxUint64 {
+			if childParent, ok := entry.canonicalParents[receipt.BlockNumber+1]; ok && validHash(childParent) && !strings.EqualFold(childParent, header.hash) {
+				childConflict = true
+			}
+		}
+		if sameHeightConflict || parentConflict || childConflict {
+			// A mid-batch reorg replaced a previously cached canonical block or
+			// contradicted a cached adjacent block: drop stale headers and finality
+			// heights for this chain before storing the refreshed header so later
+			// rows do not see pre-reorg state.
+			entry.resetForReorg()
+		} else if entry.canonical == nil {
+			entry.canonical = make(map[uint64]string)
+		}
+		entry.canonical[receipt.BlockNumber] = header.hash
+		if validHash(header.parentHash) {
+			if entry.canonicalParents == nil {
+				entry.canonicalParents = make(map[uint64]string)
+			}
+			entry.canonicalParents[receipt.BlockNumber] = header.parentHash
+		}
+	}
+	if !strings.EqualFold(header.hash, receipt.BlockHash) {
 		return ErrNonCanonicalBlock
 	}
 	return nil

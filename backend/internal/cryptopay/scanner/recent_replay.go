@@ -17,7 +17,49 @@ import (
 const recentReplayPrefix = "recent-replay:"
 const recentReplayBudget = 5 * time.Second
 const recentReplayBatchBlocks = uint64(50)
+const defaultRecentReplayInterval = 20 * time.Second
+const defaultRecentReplayWindow = uint64(2000)
 const recentReplayTransfersPerPass = 64
+
+func (w *Worker) recentReplayIntervalDuration() time.Duration {
+	if w != nil {
+		w.replayMu.Lock()
+		interval := w.recentReplayInterval
+		w.replayMu.Unlock()
+		if interval > 0 {
+			return interval
+		}
+	}
+	return defaultRecentReplayInterval
+}
+
+func (w *Worker) recentReplayWindowBlocks() uint64 {
+	if w != nil {
+		w.replayMu.Lock()
+		window := w.recentReplayWindow
+		w.replayMu.Unlock()
+		if window > 0 {
+			return window
+		}
+	}
+	return defaultRecentReplayWindow
+}
+
+func (w *Worker) recentReplayBatchSpan(maxRange uint64) uint64 {
+	batch := recentReplayBatchBlocks
+	if w != nil {
+		w.replayMu.Lock()
+		configured := w.recentReplayBatchBlocks
+		w.replayMu.Unlock()
+		if configured > 0 {
+			batch = configured
+		}
+	}
+	if maxRange > 0 {
+		return min(maxRange, batch)
+	}
+	return batch
+}
 
 // Both the fixed upper boundary and the intra-block checkpoint survive worker
 // replacement. Reuse the existing namespaced cursor row; no schema or balance
@@ -34,8 +76,9 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 	if through == 0 || len(recipients) == 0 {
 		return nil, nil
 	}
+	replayInterval := w.recentReplayIntervalDuration()
 	w.replayMu.Lock()
-	throttled := time.Since(w.replayedAt[chain]) < 20*time.Second
+	throttled := !w.replayedAt[chain].IsZero() && w.now().Sub(w.replayedAt[chain]) < replayInterval
 	w.replayMu.Unlock()
 	if throttled {
 		return nil, nil
@@ -54,15 +97,16 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 		if state.Next <= state.Through {
 			return state, nil // Never replace an unfinished window with a later one.
 		}
-		if time.Since(updated) < 20*time.Second {
+		if w.now().Sub(updated) < replayInterval {
 			return nil, nil
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("load recent replay checkpoint: %w", err)
 	}
-	span := min(maxRange, uint64(2000))
+	window := w.recentReplayWindowBlocks()
+	span := min(maxRange, window)
 	if span == 0 {
-		span = 2000
+		span = window
 	}
 	// If forward scanning got far ahead while replay recovered, walk the
 	// intervening ranges instead of jumping a late deposit out of coverage.
@@ -119,18 +163,21 @@ func (w *Worker) replayRecentRange(ctx context.Context, scanner *EVMScanner, poo
 		}
 	}
 	completed := 0
+	replayScanner := scanner.withHistoricalWitness()
 	for batch := 0; batch < maxScanBatchesPerChain && state.Next <= state.Through; batch++ {
-		span := min(maxRange, recentReplayBatchBlocks)
-		if span == 0 {
-			span = recentReplayBatchBlocks
-		}
+		span := w.recentReplayBatchSpan(maxRange)
 		to := state.Next + min(span-1, state.Through-state.Next)
 		if w.securityRange != nil {
-			if err := w.securityRange(ctx, scanner, pool, chain, state.Next, to); err != nil {
+			// Always re-run outflow security screening for each replay batch:
+			// neither the durable cursor nor height-only same-pass coverage can
+			// prove that an RPC provider did not index a late outgoing log or
+			// reorg onto replacement blocks since the earlier scan.
+			if err := w.securityRange(ctx, replayScanner, pool, chain, state.Next, to); err != nil {
 				return err
 			}
+			w.markSecurityCovered(chain.Chain, state.Next, to)
 		}
-		transfers, err := scanner.ScanRange(ctx, chain.Chain, state.Next, to, chain.Tokens, recipients)
+		transfers, err := replayScanner.ScanRange(ctx, chain.Chain, state.Next, to, chain.Tokens, recipients)
 		if err != nil {
 			return fmt.Errorf("recent replay logs: %w", err)
 		}
@@ -181,7 +228,7 @@ func (w *Worker) replayRecentRange(ctx context.Context, scanner *EVMScanner, poo
 		if w.replayedAt == nil {
 			w.replayedAt = make(map[string]time.Time)
 		}
-		w.replayedAt[chain.Chain] = time.Now()
+		w.replayedAt[chain.Chain] = w.now()
 		w.replayMu.Unlock()
 	}
 	return nil

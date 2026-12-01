@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
@@ -19,21 +21,40 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 )
 
+const securityCheckMaxTick = 5 * time.Second
+
+func (s *Service) idleGuardInterval() time.Duration {
+	if s == nil {
+		return time.Duration(DefaultIdleGuardIntervalSeconds) * time.Second
+	}
+	if sec := s.Config().IdleGuardIntervalSeconds; sec > 0 {
+		return time.Duration(sec) * time.Second
+	}
+	return time.Duration(DefaultIdleGuardIntervalSeconds) * time.Second
+}
+
 // This monitor survives payment disable/reload, so a lock continues to retry
 // Bark delivery. It does not run on the explicitly read-only review instance.
 func (s *Service) securityMonitor(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	interval := s.idleGuardInterval()
+	timer := time.NewTimer(min(securityCheckMaxTick, interval))
+	defer timer.Stop()
 	var idle idleGuardPacer
+	var lastIdleScan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			interval = s.idleGuardInterval()
 			checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			err := s.checkWalletSecurity(checkCtx)
 			if err == nil {
-				err = s.scanIdleWalletSecurity(checkCtx, &idle)
+				now := time.Now()
+				if lastIdleScan.IsZero() || now.Sub(lastIdleScan) >= interval {
+					err = s.scanIdleWalletSecurity(checkCtx, &idle)
+					lastIdleScan = now
+				}
 			}
 			cancel()
 			if err != nil && !errors.Is(err, wallet.ErrWalletNotConfigured) && !errors.Is(err, wallet.ErrSecurityLocked) {
@@ -46,8 +67,114 @@ func (s *Service) securityMonitor(ctx context.Context) {
 				slog.Warn("[cryptopay] sweep failure notification pending")
 			}
 			alertCancel()
+			timer.Reset(min(securityCheckMaxTick, s.idleGuardInterval()))
 		}
 	}
+}
+
+type idleGuardWorkerKey struct {
+	db               *sql.DB
+	pool             *rpc.Pool
+	maxRange         uint64
+	scanConcurrency  int
+	addressBatchSize int
+}
+
+type idleGuardChainCache struct {
+	rawRPC     string
+	sourcePool *rpc.Pool
+	pool       *rpc.Pool
+	worker     *scanner.Worker
+	workerKey  idleGuardWorkerKey
+}
+
+// idleGuardPoolCache retains per-chain *rpc.Pool (and guard worker) instances
+// across idle-wallet security ticks, rebuilding a chain's pool only when its
+// configured RPC string changes. Preserving the pool keeps endpointHealthTracker
+// backoff, learned maxSpan, method refusals and quotaEndpointCooldown intact.
+type idleGuardPoolCache struct {
+	mu      sync.Mutex
+	entries map[string]*idleGuardChainCache
+}
+
+func (c *idleGuardPoolCache) pruneActive(activeChains map[string]bool) {
+	if c == nil || len(activeChains) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for chain := range activeChains {
+		delete(c.entries, chain)
+	}
+}
+
+func (c *idleGuardPoolCache) poolFor(chain, rawRPC string, chainID uint64, runtimePool *rpc.Pool) *rpc.Pool {
+	trimmed := strings.TrimSpace(rawRPC)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]*idleGuardChainCache)
+	}
+	if trimmed == "" {
+		if runtimePool == nil {
+			delete(c.entries, chain)
+			return nil
+		}
+		liveEndpoints := runtimePool.Endpoints()
+		if len(liveEndpoints) == 0 {
+			delete(c.entries, chain)
+			return nil
+		}
+		if entry := c.entries[chain]; entry != nil && entry.rawRPC == "" && entry.sourcePool == runtimePool && entry.pool != nil &&
+			slices.Equal(entry.pool.Endpoints(), liveEndpoints) {
+			return entry.pool
+		}
+		snap := runtimePool.Snapshot()
+		c.entries[chain] = &idleGuardChainCache{sourcePool: runtimePool, pool: snap}
+		return snap
+	}
+	if entry := c.entries[chain]; entry != nil && entry.rawRPC == trimmed && entry.pool != nil {
+		return entry.pool
+	}
+	// The chain id is part of the pool's identity: it selects the gas
+	// price floor a sweep may never sign below.
+	pool := rpc.NewPool(trimmed).WithChainID(chainID)
+	c.entries[chain] = &idleGuardChainCache{rawRPC: trimmed, pool: pool}
+	return pool
+}
+
+func (c *idleGuardPoolCache) workerFor(
+	db *sql.DB,
+	chain scanner.ChainConfig,
+	pool *rpc.Pool,
+	before func(context.Context) error,
+	scan func(context.Context, *scanner.EVMScanner, *rpc.Pool, scanner.ChainConfig, uint64, uint64) error,
+) *scanner.Worker {
+	key := idleGuardWorkerKey{
+		db:               db,
+		pool:             pool,
+		maxRange:         chain.MaxRange,
+		scanConcurrency:  chain.ScanConcurrency,
+		addressBatchSize: chain.AddressBatchSize,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]*idleGuardChainCache)
+	}
+	entry := c.entries[chain.Chain]
+	if entry != nil && entry.worker != nil && entry.workerKey == key {
+		return entry.worker
+	}
+	worker := newIdleGuardWorker(db, map[string]*rpc.Pool{chain.Chain: pool}, []scanner.ChainConfig{chain})
+	worker.SetSecurityGuards(before, scan)
+	if entry == nil {
+		entry = &idleGuardChainCache{}
+		c.entries[chain.Chain] = entry
+	}
+	entry.worker = worker
+	entry.workerKey = key
+	return worker
 }
 
 // newIdleGuardWorker builds the worker of the idle-chain guard scan: its own
@@ -163,23 +290,26 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	if err != nil {
 		return err
 	}
+	s.idleGuardPools.pruneActive(activeChains)
 	pools := map[string]*rpc.Pool{}
 	var chains []scanner.ChainConfig
 	for _, chain := range evmChains {
 		if activeChains[chain] {
 			continue
 		}
-		if strings.TrimSpace(cfg.RPC[chain]) != "" {
-			// The chain id is part of the pool's identity: it selects the gas
-			// price floor a sweep may never sign below.
-			pools[chain] = rpc.NewPool(cfg.RPC[chain]).WithChainID(uint64(chainlistIDs[chain]))
-		} else if pool := runtimePools[chain]; pool != nil && len(pool.Endpoints()) > 0 {
-			pools[chain] = pool.Snapshot()
-		} else {
+		pool := s.idleGuardPools.poolFor(chain, cfg.RPC[chain], uint64(chainlistIDs[chain]), runtimePools[chain])
+		if pool == nil {
 			continue
 		}
+		pools[chain] = pool
 		tokens := evmContracts(chain)
-		chains = append(chains, scanner.ChainConfig{Chain: chain, Tokens: tokens, MaxRange: uint64(cfg.ScanRange[chain]), ScanConcurrency: cfg.ScanConcurrency[chain]})
+		chains = append(chains, scanner.ChainConfig{
+			Chain:            chain,
+			Tokens:           tokens,
+			MaxRange:         uint64(cfg.ScanRange[chain]),
+			ScanConcurrency:  cfg.ScanConcurrency[chain],
+			AddressBatchSize: cfg.GetLogsAddressBatchSize,
+		})
 	}
 	if len(chains) == 0 {
 		return nil
@@ -188,8 +318,7 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	// is backed off on its own and must not delay the others (see idleGuardPacer).
 	// Each runs under the guard lock in turn, healthiest chain first.
 	guardErrs := runIdleGuardChains(ctx, pacer, chains, func(ctx context.Context, chain scanner.ChainConfig) error {
-		worker := newIdleGuardWorker(s.db, map[string]*rpc.Pool{chain.Chain: pools[chain.Chain]}, []scanner.ChainConfig{chain})
-		worker.SetSecurityGuards(s.scanWalletSecurityGuard, s.scanWalletOutflows)
+		worker := s.idleGuardPools.workerFor(s.db, chain, pools[chain.Chain], s.scanWalletSecurityGuard, s.scanWalletOutflows)
 		return worker.RunGuardScan(ctx)
 	})
 	// ERC-20 outflows are covered by the block guards above; a native spend has

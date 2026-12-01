@@ -130,18 +130,50 @@ const evmFirstRunLookback = 200
 
 // EVMScanner scans ERC20 transfers for a set of watched addresses.
 type EVMScanner struct {
-	pool        *rpc.Pool
-	concurrency int
+	pool              *rpc.Pool
+	concurrency       int
+	addressBatchSize  int
+	historicalWitness bool
+	nativeCache       *nativeBlockCache
 }
 
 // evmScanner carries the same per-chain override into security, observation and
 // durable scans, including both logs and native blocks.
 func (c ChainConfig) evmScanner(pool *rpc.Pool) *EVMScanner {
-	return &EVMScanner{pool: pool, concurrency: c.ScanConcurrency}
+	return &EVMScanner{
+		pool:             pool,
+		concurrency:      c.ScanConcurrency,
+		addressBatchSize: c.AddressBatchSize,
+	}
 }
 
 func NewEVMScanner(pool *rpc.Pool) *EVMScanner {
 	return &EVMScanner{pool: pool}
+}
+
+func (s *EVMScanner) withHistoricalWitness() *EVMScanner {
+	cp := *s
+	cp.historicalWitness = true
+	return &cp
+}
+
+func (s *EVMScanner) withNativeCache(c *nativeBlockCache) *EVMScanner {
+	cp := *s
+	cp.nativeCache = c
+	return &cp
+}
+
+func (s *EVMScanner) effectiveBatchSize() int {
+	size := s.addressBatchSize
+	if size <= 0 {
+		size = batchSize
+	}
+	if s.pool != nil {
+		if limits, ok := s.pool.TightestLimits(); ok && limits.MaxAddresses > 0 && limits.MaxAddresses < size {
+			size = limits.MaxAddresses
+		}
+	}
+	return max(size, 1)
 }
 
 type getLogsParams struct {
@@ -190,13 +222,16 @@ func (s *EVMScanner) scanRange(ctx context.Context, chain string, fromBlock, toB
 
 	// One budget per scanRange, shared by every concurrent batch: a dense or slow
 	// range may be subdivided, but a node failing every request can never turn
-	// one pass into a request storm.
+	// one pass into a request storm. Each scanRange creates its own syncWitness
+	// so near-tip empty logs cannot be validated by a stale pass-start head while
+	// deep ranges still reuse pool.CachedEndpointHead with a regression margin.
 	budget := newGetLogsBudget(maxGetLogsSplitRequests)
 	witness := newSyncWitness(s.pool)
-	results := make([]batchResult, (len(recipients)+batchSize-1)/batchSize)
+	size := s.effectiveBatchSize()
+	results := make([]batchResult, (len(recipients)+size-1)/size)
 	scanBatch := func(index int) {
-		start := index * batchSize
-		end := min(start+batchSize, len(recipients))
+		start := index * size
+		end := min(start+size, len(recipients))
 		result := batchResult{done: true}
 		if logs, err := s.getLogsAdaptive(ctx, chain, fromBlock, toBlock, tokens, recipients[start:end], outgoing, index, budget, witness); err != nil {
 			result.err = err
@@ -250,7 +285,7 @@ func (s *EVMScanner) scanRange(ctx context.Context, chain string, fromBlock, toB
 		}
 	}
 	if unscanned >= 0 {
-		scanErrs = append(scanErrs, unscannedBatchError(ctx, chain, fromBlock, toBlock, unscanned, len(recipients)))
+		scanErrs = append(scanErrs, unscannedBatchErrorSized(ctx, chain, fromBlock, toBlock, unscanned, len(recipients), size))
 	}
 	return out, errors.Join(scanErrs...)
 }
@@ -326,12 +361,19 @@ var errBatchNotScanned = errors.New("address batch was not scanned")
 // so callers that classify a timeout or cancellation by error type (for example
 // the outflow-security fallback) treat both the same way.
 func unscannedBatchError(ctx context.Context, chain string, from, to uint64, batch, recipients int) error {
+	return unscannedBatchErrorSized(ctx, chain, from, to, batch, recipients, batchSize)
+}
+
+func unscannedBatchErrorSized(ctx context.Context, chain string, from, to uint64, batch, recipients, size int) error {
 	cause := errBatchNotScanned
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		cause = rpc.NewTransportFailure(ctxErr)
 	}
+	if size <= 0 {
+		size = batchSize
+	}
 	return &LogsError{Chain: chain, FromBlock: from, ToBlock: to, Batch: batch,
-		Addresses: min(batchSize, recipients-batch*batchSize), Err: cause}
+		Addresses: min(size, recipients-batch*size), Err: cause}
 }
 
 // logsToTransfers turns one batch's logs into transfers, in log order. It keeps
@@ -427,43 +469,123 @@ func (e *LogsError) Error() string {
 
 func (e *LogsError) Unwrap() error { return e.Err }
 
+var (
+	// syncWitnessCacheTTL reuses a recent direct eth_blockNumber observation
+	// from the same endpoint across nearby stages/passes. A var so tests can
+	// verify expiry without sleeping 5 seconds.
+	syncWitnessCacheTTL = 5 * time.Second
+)
+
+const (
+	// syncWitnessFreshRegressionMargin requires cross-pass cached endpoint heads
+	// to sit conservatively above the checked height before skipping a live
+	// eth_blockNumber proof. Near-tip ranges must verify the endpoint's current
+	// head in this pass so a tip reorg or lagging load-balanced replica cannot
+	// satisfy an empty eth_getLogs answer with a stale higher cached head.
+	syncWitnessFreshRegressionMargin = 64
+	// syncWitnessHistoricalCacheTTL allows historical replay ranges clearly
+	// behind an endpoint's already-verified head to avoid redundant
+	// eth_blockNumber witness probes.
+	syncWitnessHistoricalCacheTTL = 60 * time.Second
+	syncWitnessHistoricalDepth    = 64
+)
+
+type witnessEntry struct {
+	head         uint64
+	hasHead      bool
+	failedHeight uint64 // smallest height that proved stale in this witness; 0 = none
+}
+
 // syncWitness proves, once per scanRange, that the node which answered an
 // eth_getLogs query had already reached the range's last block. An endpoint
 // behind the tip answers only for the blocks it has, and that empty answer is
-// indistinguishable from a complete range without transfers. Heads only grow,
-// so a head observed during this range stays a valid lower bound for every
-// later requirement in it; one observation per endpoint keeps the proof from
-// costing more than the scan itself.
+// indistinguishable from a complete range without transfers. One witness per
+// scanRange keeps the proof from repeating eth_blockNumber across address
+// batches, while deep ranges reuse pool.CachedEndpointHead with a conservative
+// regression margin and any live regression lowers the recorded head at once.
 type syncWitness struct {
-	pool  *rpc.Pool
-	mu    sync.Mutex
-	heads map[string]uint64
+	pool    *rpc.Pool
+	mu      sync.Mutex
+	entries map[string]witnessEntry
 }
 
 func newSyncWitness(pool *rpc.Pool) *syncWitness {
-	return &syncWitness{pool: pool, heads: make(map[string]uint64)}
+	return &syncWitness{pool: pool, entries: make(map[string]witnessEntry)}
+}
+
+// record stores an observed height directly verified on endpoint during this
+// witness (for example, after RequireSyncedTo succeeds).
+func (w *syncWitness) record(endpoint string, head uint64) {
+	if w == nil || endpoint == "" {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.entries == nil {
+		w.entries = make(map[string]witnessEntry)
+	}
+	entry := w.entries[endpoint]
+	if !entry.hasHead || head > entry.head {
+		entry.head = head
+		entry.hasHead = true
+	}
+	if entry.failedHeight > 0 && entry.head >= entry.failedHeight {
+		entry.failedHeight = 0
+	}
+	w.entries[endpoint] = entry
 }
 
 // require reports a stale-endpoint failure unless endpoint is known to have
 // reached height. The first check of an endpoint costs one eth_blockNumber on
-// that exact node; later checks in the same range reuse the observed head.
-func (w *syncWitness) require(ctx context.Context, endpoint string, height uint64) error {
+// that exact node; later checks in the same pass reuse the observed head.
+func (w *syncWitness) require(ctx context.Context, endpoint string, height uint64, historical bool) error {
 	w.mu.Lock()
-	head, known := w.heads[endpoint]
+	entry := w.entries[endpoint]
 	w.mu.Unlock()
-	if known {
-		if head >= height {
+	if entry.hasHead && entry.head >= height {
+		return nil
+	}
+	if entry.failedHeight > 0 && height >= entry.failedHeight {
+		return &rpc.Failure{Kind: "stale"}
+	}
+	if w.pool != nil {
+		if cached, ok := w.pool.CachedEndpointHead(endpoint, syncWitnessCacheTTL); ok && cached >= height && cached-height >= syncWitnessFreshRegressionMargin {
+			// Do not promote cross-pass cached heads into w.entries: near-tip
+			// checks in this pass must still confirm the endpoint's live head.
 			return nil
 		}
-		return &rpc.Failure{Kind: "stale"}
+		if historical {
+			if cached, ok := w.pool.CachedEndpointHead(endpoint, syncWitnessHistoricalCacheTTL); ok && cached >= height && cached-height >= syncWitnessHistoricalDepth {
+				// Do not promote an up-to-60s-old historical head into w.entries:
+				// near-tip non-historical checks in the same pass must still require
+				// fresh proof within syncWitnessCacheTTL.
+				return nil
+			}
+		}
 	}
 	observed, err := w.pool.RequireSyncedTo(ctx, endpoint, height)
 	if err != nil {
+		var failure *rpc.Failure
+		if errors.As(err, &failure) && failure.Kind == "stale" {
+			w.mu.Lock()
+			if w.entries == nil {
+				w.entries = make(map[string]witnessEntry)
+			}
+			cur := w.entries[endpoint]
+			// Always overwrite cur.head with the fresher live observation: if an
+			// endpoint regressed mid-pass, leaving a stale higher head would let
+			// later near-tip checks in this pass bypass re-verification.
+			cur.head = observed
+			cur.hasHead = true
+			if cur.failedHeight == 0 || height < cur.failedHeight {
+				cur.failedHeight = height
+			}
+			w.entries[endpoint] = cur
+			w.mu.Unlock()
+		}
 		return err
 	}
-	w.mu.Lock()
-	w.heads[endpoint] = observed
-	w.mu.Unlock()
+	w.record(endpoint, observed)
 	return nil
 }
 
@@ -547,7 +669,7 @@ func (s *EVMScanner) getLogs(ctx context.Context, from, to uint64, tokens, addre
 	// as scanned. A non-empty answer names real logs at their real heights and
 	// needs no extra request.
 	if len(logs) == 0 {
-		if err := witness.require(ctx, endpoint, to); err != nil {
+		if err := witness.require(ctx, endpoint, to, s.historicalWitness); err != nil {
 			return nil, err
 		}
 	}

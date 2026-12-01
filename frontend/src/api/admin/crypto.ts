@@ -22,6 +22,21 @@ export interface CryptoConfig {
   confirmations: Record<string, number>
   scan_range: Record<string, number>
   scan_concurrency: Record<string, number>
+  scan_interval_seconds?: number
+  scan_interval_by_chain?: Record<string, number>
+  observe_head_enabled?: boolean
+  observe_head_interval_seconds?: number
+  recent_replay_interval_seconds?: number
+  recent_replay_window?: number
+  recent_replay_batch_blocks?: number
+  get_logs_address_batch_size?: number
+  credited_recheck_interval_seconds?: number
+  provisional_recheck_interval_seconds?: number
+  credited_recheck_window_minutes?: number
+  idle_guard_interval_seconds?: number
+  chain_proof_ttl_seconds?: number
+  node_status_tick_seconds?: number
+  node_status_cache_ttl_seconds?: number
   credit_min_amount: number
   credit_max_amount: number
   credit_multiplier: number

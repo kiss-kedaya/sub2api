@@ -74,6 +74,22 @@ type ChainConfig struct {
 	// address-based poller owns discovery, so this pass must not pay the
 	// per-block cost while Native stays on for the allowlist and decimals.
 	NativeSource string
+	// ScanInterval optionally overrides the worker's periodic scan cadence for
+	// this chain. Zero or <= worker interval uses the worker's tick directly.
+	ScanInterval time.Duration
+	// DisableObserveHead turns off unconfirmed head observation for this chain.
+	// False (zero value) keeps observation enabled for backward compatibility.
+	DisableObserveHead bool
+	// ObserveHeadInterval optionally throttles unconfirmed head observation as a
+	// minimum floor across due scan passes. Because observe_head_interval_seconds
+	// is global while ScanInterval is per-chain, non-due chains skip head
+	// observation too so per-chain ScanInterval overrides still reduce slow-chain
+	// RPC load and every instant-credit observation stays paired with that pass's
+	// head security window. Zero uses head-change gating on each due tick.
+	ObserveHeadInterval time.Duration
+	// AddressBatchSize overrides how many addresses go into one eth_getLogs
+	// filter (clamped by rpc_limits.max_addresses). Zero keeps the default 200.
+	AddressBatchSize int
 }
 
 // NativeBlockScan reports whether a worker pass must read blocks for native
@@ -130,7 +146,10 @@ type Worker struct {
 	// counter writes. Production workers (positive interval) turn it on.
 	liveProgress        bool
 	depositScanObserver func(DepositScanObservation)
-	depositScanRound    uint64 // Periodic worker goroutine only.
+	// chainScanRound tracks per-chain periodic due-attempt counters (guarded by
+	// replayMu) so slower per-chain intervals stay continuous while lock
+	// contention or pre-scan failures still break continuity.
+	chainScanRound map[string]uint64
 	// coverage is the per-pass record of security-scanned blocks. Pending
 	// credit is allowed only for blocks this pass proved were security-scanned.
 	coverage map[string]*chainCoverage
@@ -140,6 +159,146 @@ type Worker struct {
 	// money we moved ourselves, and the deposit list would show a phantom
 	// "未入账" row for every sweep we fund.
 	ownWallets func(ctx context.Context, chain string) ([]string, error)
+
+	// Configurable replay & recheck tuning (zero values retain legacy defaults).
+	recentReplayInterval         time.Duration
+	recentReplayWindow           uint64
+	recentReplayBatchBlocks      uint64
+	creditedRecheckInterval      time.Duration
+	provisionalRecheckInterval   time.Duration
+	creditedRecheckWindowMinutes int
+
+	// headGates tracks per-chain head-change gating, observeHead cadence, and
+	// per-chain periodic scan cadence. Guarded by replayMu.
+	headGates map[string]*chainHeadGate
+	// nativeCache caches parsed full-tx blocks for observeHead under NativeScanBlocks.
+	nativeCache *nativeBlockCache
+	// clock is a test seam; nil falls back to time.Now.
+	clock func() time.Time
+}
+
+const defaultHeadRefreshInterval = 30 * time.Second
+
+type chainHeadGate struct {
+	lastObservedHead   uint64
+	lastObservedAt     time.Time
+	hasObserved        bool
+	lastPeriodicScanAt time.Time
+}
+
+// SetRecentReplayConfig configures recentReplay cooldown, lookback window and
+// per-batch block span. Zero values keep built-in defaults.
+func (w *Worker) SetRecentReplayConfig(interval time.Duration, window, batchBlocks uint64) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	w.recentReplayInterval = interval
+	w.recentReplayWindow = window
+	w.recentReplayBatchBlocks = batchBlocks
+}
+
+// SetRecheckConfig configures recheckCredited minimum intervals (finalized vs
+// provisional) and the lookback window in minutes. Zero values keep legacy
+// unthrottled/60m defaults.
+func (w *Worker) SetRecheckConfig(creditedInterval, provisionalInterval time.Duration, windowMinutes int) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	w.creditedRecheckInterval = creditedInterval
+	w.provisionalRecheckInterval = provisionalInterval
+	w.creditedRecheckWindowMinutes = windowMinutes
+}
+
+func (w *Worker) now() time.Time {
+	if w != nil && w.clock != nil {
+		return w.clock()
+	}
+	return time.Now()
+}
+
+func (w *Worker) nativeBlockCache() *nativeBlockCache {
+	if w == nil {
+		return nil
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if w.nativeCache == nil {
+		w.nativeCache = newNativeBlockCache(defaultNativeBlockCacheTTL, defaultNativeBlockCacheMaxEntries, w.clock)
+	}
+	return w.nativeCache
+}
+
+func (w *Worker) headGateLocked(chain string) *chainHeadGate {
+	if w.headGates == nil {
+		w.headGates = make(map[string]*chainHeadGate)
+	}
+	g := w.headGates[chain]
+	if g == nil {
+		g = &chainHeadGate{}
+		w.headGates[chain] = g
+	}
+	return g
+}
+
+func (w *Worker) isChainPeriodicDue(chain ChainConfig, now time.Time) bool {
+	if chain.ScanInterval <= 0 || chain.ScanInterval <= w.interval {
+		return true
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	g := w.headGates[chain.Chain]
+	if g == nil || g.lastPeriodicScanAt.IsZero() {
+		return true
+	}
+	return now.Sub(g.lastPeriodicScanAt) >= chain.ScanInterval
+}
+
+func (w *Worker) markChainPeriodicScanned(chain string, now time.Time) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	w.headGateLocked(chain).lastPeriodicScanAt = now
+}
+
+func (w *Worker) shouldObserveHead(chain ChainConfig, head uint64, now time.Time) (shouldRun, regressed bool) {
+	if chain.DisableObserveHead {
+		return false, false
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	g := w.headGates[chain.Chain]
+	if g == nil || !g.hasObserved {
+		return true, false
+	}
+	if head < g.lastObservedHead {
+		return true, true
+	}
+	minInterval := chain.ObserveHeadInterval
+	if minInterval > w.interval && now.Sub(g.lastObservedAt) < minInterval {
+		return false, false
+	}
+	refresh := max(defaultHeadRefreshInterval, minInterval)
+	if head == g.lastObservedHead && now.Sub(g.lastObservedAt) < refresh {
+		return false, false
+	}
+	return true, false
+}
+
+func (w *Worker) recordHeadObserved(chain string, head uint64, now time.Time) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	g := w.headGateLocked(chain)
+	g.hasObserved = true
+	g.lastObservedHead = head
+	g.lastObservedAt = now
+}
+
+type securityCoverageRange struct {
+	from uint64
+	to   uint64
 }
 
 // chainCoverage records, for one chain and one pass, the durable cursor seen
@@ -152,13 +311,15 @@ type chainCoverage struct {
 	// afterwards whether the chain moved forward at all.
 	startCursor uint64
 	hasStart    bool
-	ranges      [][2]uint64
+	ranges      []securityCoverageRange
 	head        uint64
 	hasHead     bool
 }
 
 type chainHeadSnapshot struct {
-	pool *rpc.Pool
+	pool    *rpc.Pool
+	head    uint64
+	hasHead bool
 }
 
 func (w *Worker) chainCoverageLocked(chain string) *chainCoverage {
@@ -177,7 +338,7 @@ func (w *Worker) markSecurityCovered(chain string, from, to uint64) {
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
 	c := w.chainCoverageLocked(chain)
-	c.ranges = append(c.ranges, [2]uint64{from, to})
+	c.ranges = append(c.ranges, securityCoverageRange{from: from, to: to})
 }
 
 func (w *Worker) noteCursor(chain string, cursor uint64) {
@@ -207,10 +368,10 @@ func (w *Worker) passHead(chain string) (uint64, bool) {
 }
 
 // securityCovered reports whether block has passed the security range scan:
-// it is at or below the durable cursor, or inside a range this pass scanned
-// successfully. Head observation records pending rows above the cursor before
-// any security scan reached them; those must wait here. Without a security
-// hook nothing is gated.
+// it is at or below the durable cursor, or inside a range this pass scanned.
+// Head observation records pending rows above the cursor before any security
+// scan reached them; those must wait here. Without a security hook nothing is
+// gated.
 func (w *Worker) securityCovered(chain string, block uint64) bool {
 	if w.securityRange == nil {
 		return true
@@ -225,7 +386,7 @@ func (w *Worker) securityCovered(chain string, block uint64) bool {
 		return true
 	}
 	for _, r := range c.ranges {
-		if block >= r[0] && block <= r[1] {
+		if block >= r.from && block <= r.to {
 			return true
 		}
 	}
@@ -581,8 +742,74 @@ func (w *Worker) run(ctx context.Context) {
 // operator asking to try now, and always runs.
 type periodicPassKey struct{}
 
+// rateLimitRetryKey marks scanAll's immediate retry after a 429 rate limit so
+// chains with ScanInterval > w.interval are retried once instead of being
+// skipped by periodic interval gating, and tracks which chains actually ran on
+// the retry pass so errors from skipped chains are never dropped.
+type rateLimitRetryKey struct{}
+
+type rateLimitRetryState struct {
+	mu             sync.Mutex
+	retriedChains  map[string]bool
+	ranMaintenance bool
+}
+
+func (s *rateLimitRetryState) markRetried(chain string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.retriedChains == nil {
+		s.retriedChains = make(map[string]bool)
+	}
+	s.retriedChains[chain] = true
+	s.mu.Unlock()
+}
+
+func (s *rateLimitRetryState) wasRetried(chain string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.retriedChains[chain]
+}
+
+func (s *rateLimitRetryState) markMaintenanceRan() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.ranMaintenance = true
+	s.mu.Unlock()
+}
+
+func (s *rateLimitRetryState) maintenanceRan() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ranMaintenance
+}
+
 func isPeriodicPass(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(periodicPassKey{}) != nil
+}
+
+func isRateLimitedRetry(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(rateLimitRetryKey{}) != nil
+}
+
+func rateLimitRetryFromContext(ctx context.Context) *rateLimitRetryState {
+	if ctx == nil {
+		return nil
+	}
+	state, ok := ctx.Value(rateLimitRetryKey{}).(*rateLimitRetryState)
+	if !ok {
+		return nil
+	}
+	return state
 }
 
 // chainPause is the retry gate of one chain after consecutive stalled passes.
@@ -755,13 +982,42 @@ func (w *Worker) scanAll(parent context.Context) {
 				return
 			case <-time.After(scanRateLimitRoundBackoff):
 			}
-			if retried := w.runPeriodicPass(ctx); retried == nil {
+			retryState := &rateLimitRetryState{}
+			retryCtx := context.WithValue(ctx, rateLimitRetryKey{}, retryState)
+			retried := w.runPeriodicPass(retryCtx)
+			if parent.Err() != nil {
 				return
-			} else if parent.Err() != nil {
-				return
-			} else {
-				err = retried
 			}
+			// Retain first-attempt per-chain failures for chains skipped by the
+			// immediate retry (for example, a slower ScanInterval chain whose
+			// non-429 failure already recorded its scan time). Clear a chain's
+			// retained failure only when that chain was actually retried.
+			firstByChain := make(map[string][]*scanStageError)
+			var firstOther []error
+			collectScanFailures(err, firstByChain, &firstOther)
+			var retained []error
+			retainedChains := make([]string, 0, len(firstByChain))
+			for chain := range firstByChain {
+				if !retryState.wasRetried(chain) {
+					retainedChains = append(retainedChains, chain)
+				}
+			}
+			sort.Strings(retainedChains)
+			for _, chain := range retainedChains {
+				for _, failure := range firstByChain[chain] {
+					retained = append(retained, failure)
+				}
+			}
+			if !retryState.maintenanceRan() {
+				retained = append(retained, firstOther...)
+			}
+			if retried != nil && !errors.Is(retried, ErrScanBusy) && !errors.Is(retried, mode.ErrReadOnly) {
+				retained = append(retained, retried)
+			}
+			if len(retained) == 0 {
+				return
+			}
+			err = errors.Join(retained...)
 		}
 		w.reportScanFailure(err)
 	}
@@ -772,8 +1028,8 @@ func (w *Worker) scanAll(parent context.Context) {
 
 // scanRateLimitRoundBackoff is how long one pass waits before repeating a round
 // that a node throttled. Short enough to stay inside the scan interval, long
-// enough for a per-second budget to refill.
-const scanRateLimitRoundBackoff = 3 * time.Second
+// enough for a per-second budget to refill. A var so tests do not sleep.
+var scanRateLimitRoundBackoff = 3 * time.Second
 
 // isRateLimitedScan reports whether any failure in err is an HTTP/RPC 429.
 func isRateLimitedScan(err error) bool {
@@ -857,8 +1113,7 @@ func (w *Worker) runPeriodicPass(ctx context.Context) error {
 	if w.depositScanObserver == nil {
 		return w.RunOnce(ctx)
 	}
-	w.depositScanRound++
-	return w.runOnceFrom(ctx, 0, w.depositScanRound)
+	return w.runOnceFrom(ctx, 0, true)
 }
 
 // RunOnce executes the complete background pass, including pending confirmations
@@ -896,16 +1151,39 @@ func (w *Worker) ScanChains(scope ...string) ([]ChainConfig, error) {
 // scope limits discovery and maintenance; a rewind requires exactly one chain.
 // Rewinding reuses the ledger's unique transfer identity.
 func (w *Worker) RunOnceFrom(ctx context.Context, fromBlock uint64, scope ...string) error {
-	return w.runOnceFrom(ctx, fromBlock, 0, scope...)
+	return w.runOnceFrom(ctx, fromBlock, false, scope...)
 }
 
-func (w *Worker) runOnceFrom(ctx context.Context, fromBlock, periodicRound uint64, scope ...string) (err error) {
+func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePeriodic bool, scope ...string) (err error) {
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
 	chains, err := w.ScanChains(scope...)
 	if err != nil {
 		return err
+	}
+	periodic := isPeriodicPass(ctx)
+	passNow := w.now()
+	dueChains := make(map[string]bool, len(chains))
+	var dueRounds map[string]uint64
+	if observePeriodic && fromBlock == 0 && w.handler != nil {
+		dueRounds = make(map[string]uint64, len(chains))
+	}
+	for _, chain := range chains {
+		due := !periodic || fromBlock != 0 || w.isChainPeriodicDue(chain, passNow)
+		dueChains[chain.Chain] = due
+		if due && dueRounds != nil {
+			// Advance the chain's periodic attempt counter before lock acquisition
+			// so contended or pre-scan-failed ticks break continuity for due chains
+			// while intentionally unscheduled chains keep consecutive rounds.
+			w.replayMu.Lock()
+			if w.chainScanRound == nil {
+				w.chainScanRound = make(map[string]uint64, len(chains))
+			}
+			w.chainScanRound[chain.Chain]++
+			dueRounds[chain.Chain] = w.chainScanRound[chain.Chain]
+			w.replayMu.Unlock()
+		}
 	}
 	if w != nil && w.beforePass != nil {
 		if err := w.beforePass(ctx); err != nil {
@@ -964,22 +1242,28 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock, periodicRound uint6
 	if w.liveProgress && fromBlock == 0 && w.handler != nil {
 		for _, chain := range chains {
 			if chain.Chain == "bsc" {
-				bscHead = w.observeConfiguredHead(ctx, chain)
+				if !chain.DisableObserveHead && dueChains[chain.Chain] {
+					bscHead = w.observeConfiguredHead(ctx, chain)
+				}
 				break
 			}
 		}
 	}
 	// Discover new payments before rotating historical receipt/reorg checks.
 	// Maintenance has its own bounded budget and must not delay fresh deposits.
-	periodic := isPeriodicPass(ctx)
+	retryState := rateLimitRetryFromContext(ctx)
 	for _, chain := range chains {
+		if !dueChains[chain.Chain] {
+			continue
+		}
+		retryState.markRetried(chain.Chain)
 		var scanErr error
 		var snapshot *chainHeadSnapshot
 		if chain.Chain == "bsc" {
 			snapshot = bscHead
 		}
-		if periodicRound != 0 && w.handler != nil {
-			observation := DepositScanObservation{Chain: chain.Chain, Round: periodicRound, At: time.Now()}
+		if round := dueRounds[chain.Chain]; round != 0 && w.handler != nil {
+			observation := DepositScanObservation{Chain: chain.Chain, Round: round, At: w.now()}
 			scanErr = w.scanChainObserved(ctx, chain, fromBlock, snapshot, &observation)
 			if !errors.Is(ctx.Err(), context.Canceled) {
 				observation.Failed = scanErr != nil
@@ -988,13 +1272,17 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock, periodicRound uint6
 		} else {
 			scanErr = w.scanChainFromSnapshot(ctx, chain, fromBlock, snapshot)
 		}
+		if periodic && fromBlock == 0 && ctx.Err() == nil && (isRateLimitedRetry(ctx) || !isRateLimitedScan(scanErr)) {
+			w.markChainPeriodicScanned(chain.Chain, passNow)
+		}
 		if periodic && fromBlock == 0 {
-			w.noteChainPass(chain, scanErr, time.Now())
+			w.noteChainPass(chain, scanErr, w.now())
 		}
 		if scanErr != nil {
 			err = errors.Join(err, fmt.Errorf("scan %s: %w", chain.Chain, scanErr))
 		}
 	}
+	retryState.markMaintenanceRan()
 	if pendingErr := w.retryPending(ctx, scope...); pendingErr != nil {
 		err = errors.Join(err, fmt.Errorf("pending retry: %w", pendingErr))
 	}
@@ -1092,6 +1380,11 @@ func (w *Worker) ScanOnce(ctx context.Context) (err error) {
 			return err
 		}
 	}
+	// Reset per-pass coverage so long-lived workers (such as cached idle guard
+	// workers in RunGuardScan) never accumulate unbounded ranges across passes.
+	w.replayMu.Lock()
+	w.coverage = make(map[string]*chainCoverage)
+	w.replayMu.Unlock()
 	for _, chain := range w.chains {
 		if scanErr := w.scanChain(ctx, chain); scanErr != nil {
 			err = errors.Join(err, fmt.Errorf("scan %s: %w", chain.Chain, scanErr))
@@ -1141,16 +1434,24 @@ func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *
 		w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", err: err})
 		return nil
 	}
-	head, err := pool.BlockNumber(observeCtx)
+	head, _, err := pool.BlockNumberEndpoint(observeCtx)
 	if err != nil {
 		w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", err: err})
 		return nil
 	}
 	w.noteHead(chain.Chain, head)
-	if err := w.observeHead(observeCtx, pool, chain, head); err != nil {
-		w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
+	now := w.now()
+	if shouldRun, regressed := w.shouldObserveHead(chain, head, now); shouldRun {
+		if regressed {
+			w.nativeBlockCache().invalidateChain(chain.Chain)
+		}
+		if err := w.observeHead(observeCtx, pool, chain, head); err != nil {
+			w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
+		} else {
+			w.recordHeadObserved(chain.Chain, head, now)
+		}
 	}
-	return &chainHeadSnapshot{pool: pool}
+	return &chainHeadSnapshot{pool: pool, head: head, hasHead: true}
 }
 
 func (w *Worker) scanChainFromSnapshot(ctx context.Context, chain ChainConfig, manualFromBlock uint64, snapshot *chainHeadSnapshot) error {
@@ -1176,26 +1477,39 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	var err error
 	if snapshot != nil {
 		pool = snapshot.pool
-		head, err = pool.BlockNumber(ctx)
-		if err != nil {
-			return stageErr(chain.Chain, "head", 0, 0, err)
+		if snapshot.hasHead {
+			head = snapshot.head
+		} else {
+			head, _, err = pool.BlockNumberEndpoint(ctx)
+			if err != nil {
+				return stageErr(chain.Chain, "head", 0, 0, err)
+			}
 		}
 	} else {
 		pool, err = verifiedChainPool(ctx, pool, chain.Chain)
 		if err != nil {
 			return stageErr(chain.Chain, "head", 0, 0, err)
 		}
-		head, err = pool.BlockNumber(ctx)
+		head, _, err = pool.BlockNumberEndpoint(ctx)
 		if err != nil {
 			return stageErr(chain.Chain, "head", 0, 0, err)
 		}
 	}
+	// Do not share or pre-seed a pass-level syncWitness from pass-start
+	// BlockNumberEndpoint: each scanRange constructs its own syncWitness so
+	// empty near-tip eth_getLogs results always verify the endpoint live while
+	// deep ranges still reuse pool.CachedEndpointHead with a regression margin.
+	passScanner := chain.evmScanner(pool)
+	now := w.now()
 	slog.Info("[cryptopay] scan tick", "chain", chain.Chain, "head", head, "confirmations", chain.Confirmations)
 	w.noteHead(chain.Chain, head)
 	// The head security window runs before head observation: instant credit
 	// moves the balance from a 0-confirmation block, so the block must first
-	// have passed the outflow-security scan. A security failure still records
-	// the deposit as pending (no funds move) and the confirmation path owns it.
+	// have passed the outflow-security scan. Always scan the full [wantFrom,
+	// head] window rather than carrying prior-pass numeric range coverage across
+	// passes (range eth_getLogs cannot cryptographically bind empty results to a
+	// specific fork branch). A security failure still records the deposit as
+	// pending (no funds move) and the confirmation path owns it.
 	if w.securityRange != nil && head > 0 {
 		// Security incidents do not wait for deposit finality. Examine a
 		// bounded head window even when the credited-deposit cursor is caught
@@ -1207,23 +1521,31 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 			span = min(span, w.maxRange)
 		}
 		span = min(span, head)
-		if err := w.securityRange(ctx, chain.evmScanner(pool), pool, chain, head-span+1, head); err != nil {
+		wantFrom := head - span + 1
+		if err := w.securityRange(ctx, passScanner, pool, chain, wantFrom, head); err != nil {
 			// This head window is an early warning only. A slow public node
 			// failing it must not freeze deposit discovery: every deposit range
 			// below still runs securityRange itself before credit or cursor
 			// progress. The failure stays in the result for manual callers.
-			headErr := stageErr(chain.Chain, "security", head-span+1, head, err)
+			headErr := stageErr(chain.Chain, "security", wantFrom, head, err)
 			defer func() { scanErr = errors.Join(headErr, scanErr) }()
 		} else {
-			w.markSecurityCovered(chain.Chain, head-span+1, head)
+			w.markSecurityCovered(chain.Chain, wantFrom, head)
 		}
 	}
 	if snapshot == nil && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
 		// Recording pending deposits does not move the cursor; the security
 		// window above already decided whether a fresh observation may be
 		// credited instantly.
-		if err := w.observeHead(ctx, pool, chain, head); err != nil {
-			w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
+		if shouldRun, regressed := w.shouldObserveHead(chain, head, now); shouldRun {
+			if regressed {
+				w.nativeBlockCache().invalidateChain(chain.Chain)
+			}
+			if err := w.observeHead(ctx, pool, chain, head); err != nil {
+				w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
+			} else {
+				w.recordHeadObserved(chain.Chain, head, now)
+			}
 		}
 	}
 	if head <= chain.Confirmations {
@@ -1283,7 +1605,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		// Forward work is waiting but the last attempts at it all failed: leave it
 		// to the next scheduled attempt. Everything above (head window, head
 		// observation, coverage) already ran this pass.
-		if paused, ok := w.forwardPause(chain.Chain, time.Now()); ok {
+		if paused, ok := w.forwardPause(chain.Chain, w.now()); ok {
 			return stageErr(chain.Chain, "deposit", last+1, confirmed, paused)
 		}
 	}
@@ -1300,7 +1622,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		return w.cursor.Save(ctx, chain.Chain, confirmed)
 	}
 
-	scanner := chain.evmScanner(pool)
+	scanner := passScanner
 	// Per-chain cap: public providers enforce very different getLogs spans
 	// (X Layer rejects anything over 100 blocks), so the chunk size must be
 	// configurable per chain instead of one global constant.
@@ -1654,13 +1976,14 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 	}
 	observeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	transfers, scanErr := chain.evmScanner(pool).ScanRange(observeCtx, chain.Chain, from, head, chain.Tokens, recipients)
+	obsScanner := chain.evmScanner(pool).withNativeCache(w.nativeBlockCache())
+	transfers, scanErr := obsScanner.ScanRange(observeCtx, chain.Chain, from, head, chain.Tokens, recipients)
 	if scanErr == nil && chain.NativeBlockScan() {
 		// The unconfirmed window must count native deposits too, otherwise a
 		// user who paid ETH/BNB sees nothing until the cursor reaches the
 		// block. A failure here is best effort, like the log scan above.
 		var nativeTransfers []Transfer
-		nativeTransfers, scanErr = chain.evmScanner(pool).ScanNativeRange(observeCtx, chain.Chain, from, head, recipients)
+		nativeTransfers, scanErr = obsScanner.ScanNativeRange(observeCtx, chain.Chain, from, head, recipients)
 		transfers = append(transfers, nativeTransfers...)
 	}
 	if own := w.ownAddressSet(ctx, chain.Chain); len(own) > 0 {

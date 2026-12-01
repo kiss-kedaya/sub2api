@@ -102,11 +102,41 @@ func (m *chainMonitor) touch(tick func(context.Context)) {
 	m.running = true
 	m.loopGen++
 	gen := m.loopGen
+	tickEvery := m.tickEvery
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.mu.Unlock()
-	ticks, stopTicker := m.newTicker(m.tickEvery)
+	ticks, stopTicker := m.newTicker(tickEvery)
 	go m.tickLoop(ctx, gen, ticks, stopTicker, tick)
+}
+
+// configure updates the monitor's probe cache TTL and background sampling
+// interval dynamically when crypto config reloads. If the sampling interval
+// changes while the ticker is active, the old loop is stopped so the next
+// watch restarts it with the new cadence.
+func (m *chainMonitor) configure(tickEvery, cacheTTL time.Duration) {
+	m.init()
+	if cacheTTL <= 0 {
+		cacheTTL = chainProbeCacheTTL
+	}
+	if tickEvery <= 0 {
+		tickEvery = chainTickInterval
+	}
+	m.mu.Lock()
+	m.cacheTTL = cacheTTL
+	var cancel context.CancelFunc
+	if m.tickEvery != tickEvery {
+		m.tickEvery = tickEvery
+		if m.running {
+			cancel = m.cancel
+			m.cancel = nil
+			m.running = false
+		}
+	}
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (m *chainMonitor) tickLoop(ctx context.Context, gen uint64, ticks <-chan time.Time, stopTicker func(), tick func(context.Context)) {

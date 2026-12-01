@@ -67,6 +67,53 @@ func readObservations(rows *sql.Rows, status string) ([]depositObservation, erro
 	return out, nil
 }
 
+func (w *Worker) creditedRecheckWindowExpr() string {
+	minutes := 60
+	if w != nil {
+		w.replayMu.Lock()
+		configured := w.creditedRecheckWindowMinutes
+		w.replayMu.Unlock()
+		if configured > 0 {
+			minutes = configured
+		}
+	}
+	if minutes == 60 {
+		return "INTERVAL '1 hour'"
+	}
+	return fmt.Sprintf("INTERVAL '%d minutes'", minutes)
+}
+
+func (w *Worker) creditedRecheckIntervalClause() string {
+	if w == nil {
+		return ""
+	}
+	w.replayMu.Lock()
+	credited := w.creditedRecheckInterval
+	provisional := w.provisionalRecheckInterval
+	w.replayMu.Unlock()
+	creditedSec := int(credited / time.Second)
+	provisionalSec := int(provisional / time.Second)
+	switch {
+	case creditedSec <= 0 && provisionalSec <= 0:
+		return ""
+	case creditedSec > 0 && provisionalSec > 0:
+		return fmt.Sprintf(`
+		   AND (d.last_attempt_at IS NULL OR d.last_attempt_at < NOW() -
+		       CASE
+		           WHEN d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%%' THEN INTERVAL '%d seconds'
+		           ELSE INTERVAL '%d seconds'
+		       END)`, provisionalSec, creditedSec)
+	case creditedSec > 0:
+		return fmt.Sprintf(`
+		   AND (d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%%'
+		        OR d.last_attempt_at IS NULL OR d.last_attempt_at < NOW() - INTERVAL '%d seconds')`, creditedSec)
+	default:
+		return fmt.Sprintf(`
+		   AND (NOT (d.provisional OR COALESCE(d.reason, '') LIKE 'reorg_missing_receipt:%%')
+		        OR d.last_attempt_at IS NULL OR d.last_attempt_at < NOW() - INTERVAL '%d seconds')`, provisionalSec)
+	}
+}
+
 // recheckCredited rotates through the risk window instead of selecting the
 // latest 200 forever. Suspected missing receipts stay eligible past the window
 // until resolved. The window starts at order completion, since pending can
@@ -83,15 +130,17 @@ func (w *Worker) recheckCredited(ctx context.Context, scope ...string) error {
 		filter = " AND d.chain = ANY($1)"
 		args = append(args, pq.Array(scope))
 	}
+	windowExpr := w.creditedRecheckWindowExpr()
+	intervalClause := w.creditedRecheckIntervalClause()
 	rows, err := w.db.QueryContext(ctx, `
 		SELECT d.chain, d.tx_hash, d.log_index, d.from_address, d.to_address, d.token,
 		       d.amount::text, d.block_number, d.block_hash, d.reason, d.provisional
 		  FROM deposit_transactions d
 		  LEFT JOIN payment_orders o ON o.id = d.order_id
 		 WHERE d.status = 'credited'
-		   AND (COALESCE(o.completed_at, d.created_at) > NOW() - INTERVAL '1 hour'
+		   AND (COALESCE(o.completed_at, d.created_at) > NOW() - `+windowExpr+`
 		        OR d.reason LIKE 'reorg_missing_receipt:%'
-		        OR d.provisional)`+filter+`
+		        OR d.provisional)`+intervalClause+filter+`
 		 ORDER BY COALESCE(d.last_attempt_at, d.created_at), d.id
 		 LIMIT 200`, args...)
 	if err != nil {
@@ -276,6 +325,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 		err  error
 	}
 	verified := make(map[string]poolCheck)
+	batchCache := newReconcileBatchCache()
 	for _, p := range observations {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
@@ -371,7 +421,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 			case receiptErr != nil && !errors.Is(receiptErr, ErrTransactionReverted):
 				verifyErr = receiptErr
 			default:
-				verifyErr = verifyCanonicalBlock(rpcCtx, pool, receipt)
+				verifyErr = verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
 				if errors.Is(verifyErr, ErrNonCanonicalBlock) {
 					status, reason, verifyErr = "reverted", "reorg_noncanonical_block", nil
 				} else if verifyErr == nil && errors.Is(receiptErr, ErrTransactionReverted) {
@@ -406,21 +456,46 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 						// reaches final depth. No balance moves here: the amount
 						// already landed at detection time and finalization only
 						// ends the risk-window recheck.
-						if final, finalErr := transactionIsFinalForChain(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations); finalErr == nil && final {
+						canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
+						final, finalErr := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache)
+						if batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
+							// A mid-batch tip regression flushed cached canonical
+							// headers after our earlier check; re-verify live before
+							// finalizing or keeping the provisional credit intact.
+							recheckErr := verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
+							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
+								status, reason, final = "reverted", "reorg_noncanonical_block", false
+							} else if recheckErr != nil {
+								verifyErr, final = recheckErr, false
+							}
+						}
+						if verifyErr == nil && status == "credited" && finalErr == nil && final {
 							w.finalizeProvisional(ctx, chain, p)
 						}
 					}
 					if verifyErr == nil && p.status == "pending" {
-						final, err := transactionIsFinalForChain(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations)
+						canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
+						final, err := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache)
 						verifyErr = err
-						if err == nil && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
+						if verifyErr == nil && batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
+							// A mid-batch tip regression flushed cached canonical
+							// headers after our earlier check; re-verify live before
+							// crediting or promoting provisional credit.
+							recheckErr := verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
+							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
+								status, reason, final = "reverted", "reorg_noncanonical_block", false
+							} else if recheckErr != nil {
+								verifyErr, final = recheckErr, false
+							}
+						}
+						if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
 							// Head observation records pending rows before any security
 							// range reached their block. Final alone is not enough: wait
 							// until the cursor or a successful security range covers it.
 							slog.Debug("[cryptopay] pending credit waits for security scan", "chain", chain.Chain, "tx", p.txHash, "block", transfer.BlockNumber)
 							final = false
 						}
-						if err == nil && final {
+						if verifyErr == nil && status == "pending" && final {
 							cancelObservation()
 							var changed bool
 							if reincluded {
@@ -448,7 +523,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							}
 							continue
 						}
-						if err == nil && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
+						if verifyErr == nil && status == "pending" && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
 							// Instant credit: verified on the canonical chain but
 							// not final yet. The ledger credits now (provisional)
 							// or records pending when the switch/floor says to

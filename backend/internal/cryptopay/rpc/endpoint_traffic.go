@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -72,9 +73,10 @@ const (
 	// park an endpoint for a day.
 	maxRetryAfter = 60 * time.Second
 
-	trafficWindow       = time.Minute
-	trafficIdleEvict    = 10 * time.Minute
-	trafficMaxEndpoints = 512
+	trafficWindow          = time.Minute
+	trafficIdleEvict       = 10 * time.Minute
+	trafficMaxEndpoints    = 512
+	trafficMaxMethodLabels = 32
 )
 
 // limiterMaxWait is the longest a call waits for its turn. A variable so tests can
@@ -102,6 +104,10 @@ type EndpointTraffic struct {
 	AvgMS         int64   `json:"avg_ms"`
 	MaxMS         int64   `json:"max_ms"`
 	RatePerSec    float64 `json:"rate_per_sec"`
+	// Methods breaks down sent requests by JSON-RPC method name for in-process
+	// callers and structured traffic logs without altering the numeric-only
+	// JSON contract of /admin/crypto/chains/status.
+	Methods map[string]int64 `json:"-"`
 }
 
 type trafficCounters struct {
@@ -119,6 +125,7 @@ type trafficCounters struct {
 	latencySum   time.Duration
 	latencyN     int64
 	latencyMax   time.Duration
+	methods      map[string]int64
 }
 
 // endpointTraffic is the pacing and accounting state of one endpoint (one URL:
@@ -330,6 +337,9 @@ func (e *endpointTraffic) snapshotLocked(now time.Time) EndpointTraffic {
 	if w.latencyN > 0 {
 		out.AvgMS = (w.latencySum / time.Duration(w.latencyN)).Milliseconds()
 	}
+	if len(w.methods) > 0 {
+		out.Methods = maps.Clone(w.methods)
+	}
 	return out
 }
 
@@ -345,10 +355,22 @@ func (e *endpointTraffic) snapshot() EndpointTraffic {
 }
 
 func (e *endpointTraffic) sent(staleRetry bool) {
+	e.sentMethod(staleRetry, "")
+}
+
+func (e *endpointTraffic) sentMethod(staleRetry bool, method string) {
 	e.account(func(c *trafficCounters) {
 		c.requests++
 		if staleRetry {
 			c.staleRetries++
+		}
+		if method != "" {
+			if c.methods == nil {
+				c.methods = make(map[string]int64)
+			}
+			if _, ok := c.methods[method]; ok || len(c.methods) < trafficMaxMethodLabels {
+				c.methods[method]++
+			}
 		}
 	})
 }
@@ -447,12 +469,17 @@ func allDigits(value string) bool {
 // logTraffic is the one-line-per-endpoint-per-minute summary. The host is the
 // only identity written: the URL carries the provider key.
 func logTraffic(host string, t EndpointTraffic) {
-	slog.Info("[cryptopay] rpc endpoint traffic",
+	attrs := []any{
 		"endpoint_host", host, "window_s", t.WindowSeconds,
 		"requests", t.Requests, "ok", t.OK, "http_429", t.HTTP429, "http_402", t.HTTP402,
 		"http_other", t.HTTPOther, "timeouts", t.Timeouts, "conn_errors", t.ConnErrors,
 		"throttled_local", t.Throttled, "stale_retries", t.StaleRetries, "new_conns", t.NewConns,
-		"avg_ms", t.AvgMS, "max_ms", t.MaxMS, "rate_per_s", t.RatePerSec)
+		"avg_ms", t.AvgMS, "max_ms", t.MaxMS, "rate_per_s", t.RatePerSec,
+	}
+	if len(t.Methods) > 0 {
+		attrs = append(attrs, "methods", t.Methods)
+	}
+	slog.Info("[cryptopay] rpc endpoint traffic", attrs...)
 }
 
 // trafficRegistry holds the state of every endpoint seen by one transport.

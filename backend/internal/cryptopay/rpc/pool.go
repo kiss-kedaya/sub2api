@@ -155,6 +155,7 @@ func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 			continue
 		}
 		health.succeed(endpoint)
+		health.noteHead(endpoint, head)
 		if head > best {
 			best = head
 		}
@@ -432,7 +433,20 @@ func (p *Pool) EndpointHead(ctx context.Context, endpoint string) (uint64, error
 	if err != nil {
 		return 0, &Failure{Kind: "response", Host: endpointHost(endpoint)}
 	}
+	p.healthTracker().noteHead(endpoint, head)
 	return head, nil
+}
+
+// CachedEndpointHead returns a recently observed eth_blockNumber for endpoint
+// from this pool's shared health tracker if it is younger than maxAge.
+// Callers checking near-tip sync must not trust cached heads without a
+// conservative regression margin or a live RequireSyncedTo probe, because a
+// reorg or load-balanced replica can report a lower height within maxAge.
+func (p *Pool) CachedEndpointHead(endpoint string, maxAge time.Duration) (uint64, bool) {
+	if p == nil {
+		return 0, false
+	}
+	return p.healthTracker().cachedHead(endpoint, maxAge)
 }
 
 // RequireSyncedTo proves the node that supplied an answer had already reached
@@ -589,11 +603,11 @@ var errBuildRequest = errors.New("rpc request could not be built")
 // proves nothing about staleness and is not retried; neither is a timeout.
 func (p *Pool) post(ctx context.Context, endpoint string, body []byte, method string, maxWait time.Duration) (*http.Response, error) {
 	readOnly := isReadOnlyMethod(method)
-	resp, reused, err := p.postOnce(ctx, endpoint, body, callHint{fresh: !readOnly, maxWait: maxWait})
+	resp, reused, err := p.postOnce(ctx, endpoint, body, callHint{fresh: !readOnly, maxWait: maxWait, method: method})
 	if err == nil || !readOnly || !reused || ctx.Err() != nil || !isStaleConnError(err) {
 		return resp, err
 	}
-	resp, _, err = p.postOnce(ctx, endpoint, body, callHint{fresh: true, staleRetry: true, maxWait: maxWait})
+	resp, _, err = p.postOnce(ctx, endpoint, body, callHint{fresh: true, staleRetry: true, maxWait: maxWait, method: method})
 	return resp, err
 }
 
@@ -679,21 +693,29 @@ func validLogsResult(raw json.RawMessage) bool {
 	return true
 }
 
-// BlockNumber returns the latest block number (EVM chains).
-func (p *Pool) BlockNumber(ctx context.Context) (uint64, error) {
-	result, err := p.Call(ctx, "eth_blockNumber", nil)
+// BlockNumberEndpoint returns the latest block number and the endpoint that
+// supplied it, seeding the pool's per-endpoint head cache for sync checks.
+func (p *Pool) BlockNumberEndpoint(ctx context.Context) (uint64, string, error) {
+	result, endpoint, err := p.CallEndpoint(ctx, "eth_blockNumber", nil)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	var hex string
 	if err := json.Unmarshal(result, &hex); err != nil {
-		return 0, &Failure{Kind: "response"}
+		return 0, "", &Failure{Kind: "response"}
 	}
 	number, err := hexutil.DecodeUint64(hex)
 	if err != nil {
-		return 0, &Failure{Kind: "response"}
+		return 0, "", &Failure{Kind: "response"}
 	}
-	return number, nil
+	p.healthTracker().noteHead(endpoint, number)
+	return number, endpoint, nil
+}
+
+// BlockNumber returns the latest block number (EVM chains).
+func (p *Pool) BlockNumber(ctx context.Context) (uint64, error) {
+	number, _, err := p.BlockNumberEndpoint(ctx)
+	return number, err
 }
 
 // Balance returns an address's native balance in wei.
