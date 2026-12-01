@@ -426,7 +426,7 @@ func TestResetAccountQuota_RejectsShadow(t *testing.T) {
 }
 
 // sparkShadowGroupRepoStub 嵌入 groupRepoStub(其余方法 panic),仅覆写
-// ListActiveByPlatform 以供 F4 默认绑组测试。
+// ListActiveByPlatform 与 GetByIDLite 以供 F4 默认绑组与自营隔离校验测试。
 type sparkShadowGroupRepoStub struct {
 	groupRepoStub
 	groups []Group
@@ -434,6 +434,16 @@ type sparkShadowGroupRepoStub struct {
 
 func (s *sparkShadowGroupRepoStub) ListActiveByPlatform(_ context.Context, _ string) ([]Group, error) {
 	return s.groups, nil
+}
+
+func (s *sparkShadowGroupRepoStub) GetByIDLite(_ context.Context, id int64) (*Group, error) {
+	for i := range s.groups {
+		if s.groups[i].ID == id {
+			g := s.groups[i]
+			return &g, nil
+		}
+	}
+	return &Group{ID: id}, nil
 }
 
 // TestCreateShadow_DefaultGroupBinding 验证外审 F4:未指定 group_ids 时
@@ -768,6 +778,13 @@ func (s *sparkShadowValidatingGroupRepoStub) ExistsByIDs(_ context.Context, ids 
 		out[id] = s.existing[id]
 	}
 	return out, nil
+}
+
+func (s *sparkShadowValidatingGroupRepoStub) GetByIDLite(_ context.Context, id int64) (*Group, error) {
+	if s.existing[id] {
+		return &Group{ID: id}, nil
+	}
+	return nil, ErrGroupNotFound
 }
 
 // TestCreateShadow_DefaultsNameFromParent 验证外审 E/P2:空 name 不应 500,
