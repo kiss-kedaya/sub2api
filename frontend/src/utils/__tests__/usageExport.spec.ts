@@ -101,4 +101,91 @@ describe('collectUsageForExport', () => {
     const fetchPage = vi.fn().mockResolvedValue({ items, total: 2, page: 1, page_size: 2 })
     await expect(collectUsageForExport(fetchPage, signal(), noop)).resolves.toEqual([row(1), row(2)])
   })
+
+  it('uses cursor pagination when has_more is returned and omits total/offset drift checks', async () => {
+    const fetchPage = vi.fn()
+      .mockResolvedValueOnce({ items: [row(5), row(4)], page_size: 2, has_more: true, next_cursor: 'c1' })
+      .mockResolvedValueOnce({ items: [row(3), row(2)], page_size: 2, has_more: true, next_cursor: 'c2' })
+      .mockResolvedValueOnce({ items: [row(1)], page_size: 2, has_more: false })
+
+    await expect(collectUsageForExport(fetchPage, signal(), noop)).resolves.toEqual([
+      row(5), row(4), row(3), row(2), row(1),
+    ])
+    expect(fetchPage.mock.calls).toEqual([
+      [1, 100],
+      [2, 2, 'c1'],
+      [3, 2, 'c2'],
+    ])
+  })
+
+  it('allows server page_size to shrink mid-export in cursor mode', async () => {
+    const fetchPage = vi.fn()
+      .mockResolvedValueOnce({ items: [row(5), row(4), row(3)], page_size: 3, has_more: true, next_cursor: 'c1' })
+      .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: true, next_cursor: 'c2' })
+      .mockResolvedValueOnce({ items: [row(1)], page_size: 1, has_more: false })
+
+    await expect(collectUsageForExport(fetchPage, signal(), noop)).resolves.toEqual([
+      row(5), row(4), row(3), row(2), row(1),
+    ])
+    expect(fetchPage.mock.calls).toEqual([
+      [1, 100],
+      [2, 3, 'c1'],
+      [3, 1, 'c2'],
+    ])
+  })
+
+  it('waits for Retry-After and resumes the same cursor without restarting from page 1', async () => {
+    vi.useFakeTimers()
+    const fetchPage = vi.fn()
+      .mockResolvedValueOnce({ items: [row(3), row(2)], page_size: 2, has_more: true, next_cursor: 'c1' })
+      .mockRejectedValueOnce(limited)
+      .mockResolvedValueOnce({ items: [row(1)], page_size: 2, has_more: false })
+    const waiting = vi.fn()
+    try {
+      const pending = collectUsageForExport(fetchPage, signal(), waiting)
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(fetchPage.mock.calls).toEqual([[1, 100], [2, 2, 'c1']])
+      expect(waiting.mock.calls).toEqual([[true]])
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(pending).resolves.toEqual([row(3), row(2), row(1)])
+      expect(fetchPage.mock.calls).toEqual([[1, 100], [2, 2, 'c1'], [2, 2, 'c1']])
+      expect(waiting.mock.calls).toEqual([[true], [false]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('handles empty cursor first page and empty final page after concurrent cleanup', async () => {
+    const emptyFirst = vi.fn().mockResolvedValueOnce({ items: [], page_size: 100, has_more: false })
+    await expect(collectUsageForExport(emptyFirst, signal(), noop)).resolves.toEqual([])
+
+    const deletedTail = vi.fn()
+      .mockResolvedValueOnce({ items: [row(2), row(1)], page_size: 2, has_more: true, next_cursor: 'c1' })
+      .mockResolvedValueOnce({ items: [], page_size: 2, has_more: false })
+    await expect(collectUsageForExport(deletedTail, signal(), noop)).resolves.toEqual([row(2), row(1)])
+  })
+
+  it('rejects malformed, non-advancing, duplicate, or mixed-canary cursor responses', async () => {
+    const missingCursor = vi.fn().mockResolvedValueOnce({ items: [row(1)], page_size: 1, has_more: true })
+    await expect(collectUsageForExport(missingCursor, signal(), noop)).rejects.toThrow('Invalid usage export cursor')
+
+    const stuckCursor = vi.fn()
+      .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: true, next_cursor: 'same' })
+      .mockResolvedValueOnce({ items: [row(1)], page_size: 1, has_more: true, next_cursor: 'same' })
+    await expect(collectUsageForExport(stuckCursor, signal(), noop)).rejects.toThrow('Usage export cursor did not advance')
+
+    const emptyHasMore = vi.fn().mockResolvedValueOnce({ items: [], page_size: 1, has_more: true, next_cursor: 'c1' })
+    await expect(collectUsageForExport(emptyHasMore, signal(), noop)).rejects.toThrow('Invalid usage export page')
+
+    const dupRow = vi.fn()
+      .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: true, next_cursor: 'c1' })
+      .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: false })
+    await expect(collectUsageForExport(dupRow, signal(), noop)).rejects.toThrow('Usage records changed')
+
+    // Mixed canary: page 1 answered in cursor mode, page 2 routed to legacy node without has_more.
+    const mixedCanary = vi.fn()
+      .mockResolvedValueOnce({ items: [row(2)], page_size: 1, has_more: true, next_cursor: 'c1' })
+      .mockResolvedValueOnce({ items: [row(1)], total: 2, page: 1, page_size: 1 })
+    await expect(collectUsageForExport(mixedCanary, signal(), noop)).rejects.toThrow('Invalid usage export page')
+  })
 })

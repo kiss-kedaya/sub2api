@@ -208,6 +208,25 @@ describe('local demo API contracts', () => {
     expect(api.handle('GET', '/api/v1/user/api-keys/1/usage/daily', query('days=7'))).toMatchObject({ days: 7 })
   })
 
+  it('supports cursor_mode traversal on /api/v1/usage without duplicating rows', () => {
+    const api = createMockApi(date)
+    const full = api.handle('GET', '/api/v1/usage', query('page=1&page_size=100')) as PaginatedResponse<UsageLog>
+    expect(full.items.length).toBeGreaterThan(2)
+
+    const seen: number[] = []
+    let cursor: string | undefined
+    for (let step = 0; step < 50; step++) {
+      const qs = cursor ? `cursor_mode=true&page_size=2&cursor=${encodeURIComponent(cursor)}` : 'cursor_mode=true&page=1&page_size=2'
+      const res = api.handle('GET', '/api/v1/usage', query(qs)) as { items: UsageLog[]; has_more: boolean; next_cursor?: string }
+      seen.push(...res.items.map(row => row.id))
+      if (!res.has_more) break
+      cursor = res.next_cursor
+      expect(cursor).toBeTruthy()
+    }
+    expect(seen).toEqual(full.items.map(row => row.id))
+    expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=true&cursor=missing-id'))).toThrow('Invalid cursor')
+  })
+
   it('enables preview navigation, defaults monitor to V3 and keeps V1 switching local', () => {
     const api = createMockApi(date)
     expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({

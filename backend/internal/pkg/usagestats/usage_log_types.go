@@ -323,6 +323,10 @@ type UsageLogFilters struct {
 	EndTime               *time.Time
 	// ExactTotal requests exact COUNT(*) for pagination. Default false for fast large-table paging.
 	ExactTotal bool
+	// CursorMode enables keyset cursor pagination (skipping COUNT(*) and OFFSET) for drift-free exports.
+	CursorMode bool
+	// Cursor positions a CursorMode query strictly after the previous page's last row.
+	Cursor *UsageLogCursor
 	// OmitAccountCost leaves the account-cost expressions out of aggregate queries. User-facing endpoints never
 	// show account cost, and without those columns the user/group/time aggregates can be answered from the
 	// covering index idx_usage_logs_user_created_dims instead of visiting the table row by row.

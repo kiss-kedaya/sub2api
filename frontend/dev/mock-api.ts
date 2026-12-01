@@ -2297,8 +2297,24 @@ export function createMockApi(now = new Date()) {
           return key
         }
         if (path === '/api/v1/usage/errors') return page([], query)
-        if (path === '/api/v1/usage') return page(sort(filteredUsage(query), query,
-          ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at'), query)
+        if (path === '/api/v1/usage') {
+          const sorted = sort(filteredUsage(query), query,
+            ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at')
+          const rawCursor = query.get('cursor')?.trim() || ''
+          const cursorMode = query.get('cursor_mode') === 'true' || rawCursor !== ''
+          if (!cursorMode) return page(sorted, query)
+          const size = integer(query.get('page_size'), 20, 100)
+          const startIdx = rawCursor ? sorted.findIndex(item => String(item.id) === rawCursor) + 1 : 0
+          if (rawCursor && startIdx === 0) throw new PreviewError(400, 'Invalid cursor')
+          const slice = sorted.slice(startIdx, startIdx + size)
+          const hasMore = startIdx + size < sorted.length
+          return {
+            items: slice,
+            page_size: size,
+            has_more: hasMore,
+            ...(hasMore && slice.length > 0 ? { next_cursor: String(slice[slice.length - 1].id) } : {}),
+          }
+        }
         if (/^\/api\/v1\/usage\/\d+$/.test(path)) {
           const row = data.usage.find(item => item.id === Number(path.split('/').pop()))
           if (!row) throw new PreviewError(404, '演示记录不存在')

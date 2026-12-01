@@ -977,7 +977,12 @@ const exportToCSV = async () => {
     const { signal } = controller
     const exportParams = buildUsageListParams(1, 100)
     const allLogs = await collectUsageForExport(
-      (page, pageSize) => usageAPI.query({ ...exportParams, page, page_size: pageSize }, { signal }),
+      (page, pageSize, cursor) => usageAPI.query(
+        cursor !== undefined
+          ? { ...exportParams, page: undefined, page_size: pageSize, cursor_mode: true, cursor }
+          : { ...exportParams, page, page_size: pageSize, cursor_mode: true },
+        { signal },
+      ),
       signal,
       (waiting) => { exportWaiting.value = waiting },
     )

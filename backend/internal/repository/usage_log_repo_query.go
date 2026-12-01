@@ -153,7 +153,9 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		page *pagination.PaginationResult
 		err  error
 	)
-	if shouldUseFastUsageLogTotal(filters) {
+	if filters.CursorMode {
+		logs, page, err = r.listUsageLogsWithCursor(ctx, conditions, args, params, filters.Cursor, preferCreatedAt)
+	} else if shouldUseFastUsageLogTotal(filters) {
 		logs, page, err = r.listUsageLogsWithFastPaginationOptions(ctx, whereClause, args, params, preferCreatedAt)
 	} else {
 		// A user's own list caches its total per minute per filter set; admin and ExactTotal callers count live.
@@ -374,30 +376,157 @@ func (r *usageLogRepository) listUsageLogsWithFastPaginationOptions(ctx context.
 	return logs, paginationResultFromTotal(total, params), nil
 }
 
-func usageLogOrderByWithDefault(params pagination.PaginationParams, preferCreatedAt bool) string {
-	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
-	sortOrder := strings.ToUpper(params.NormalizedSortOrder(pagination.SortOrderDesc))
+const usageLogEffectiveModelExpr = "COALESCE(NULLIF(TRIM(requested_model), ''), model)"
 
-	var column string
+func resolveUsageLogSort(params pagination.PaginationParams, preferCreatedAt bool) (string, string) {
+	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
+	sortOrder := params.NormalizedSortOrder(pagination.SortOrderDesc)
 	switch sortBy {
-	case "model":
-		column = "COALESCE(NULLIF(TRIM(requested_model), ''), model)"
-	case "created_at":
-		column = "created_at"
-	case "id":
-		column = "id"
+	case "model", "created_at", "id":
+		return sortBy, sortOrder
 	default:
 		if preferCreatedAt {
-			column = "created_at"
-		} else {
-			column = "id"
+			return "created_at", sortOrder
+		}
+		return "id", sortOrder
+	}
+}
+
+func usageLogOrderByWithDefault(params pagination.PaginationParams, preferCreatedAt bool) string {
+	sortBy, sortOrder := resolveUsageLogSort(params, preferCreatedAt)
+	orderDir := strings.ToUpper(sortOrder)
+
+	switch sortBy {
+	case "model":
+		return fmt.Sprintf("%s %s, id %s", usageLogEffectiveModelExpr, orderDir, orderDir)
+	case "created_at":
+		return fmt.Sprintf("created_at %s, id %s", orderDir, orderDir)
+	default:
+		return fmt.Sprintf("id %s", orderDir)
+	}
+}
+
+func usageLogEffectiveModelForCursor(row service.UsageLog) string {
+	if trimmed := strings.TrimSpace(row.RequestedModel); trimmed != "" {
+		if row.RequestedModel != row.Model {
+			return trimmed
+		}
+		return row.Model
+	}
+	return row.Model
+}
+
+func encodeUsageLogCursorForRow(sortBy, sortOrder string, row service.UsageLog, maxID int64) string {
+	cursor := usagestats.UsageLogCursor{
+		SortBy:    sortBy,
+		SortOrder: sortOrder,
+		ID:        row.ID,
+		MaxID:     maxID,
+	}
+	switch sortBy {
+	case "created_at":
+		t := row.CreatedAt.UTC()
+		cursor.CreatedAt = &t
+	case "model":
+		m := usageLogEffectiveModelForCursor(row)
+		cursor.Model = &m
+	}
+	return usagestats.EncodeUsageLogCursor(cursor)
+}
+
+func (r *usageLogRepository) listUsageLogsWithCursor(
+	ctx context.Context,
+	baseConditions []string,
+	baseArgs []any,
+	params pagination.PaginationParams,
+	cursor *usagestats.UsageLogCursor,
+	preferCreatedAt bool,
+) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	limit := params.Limit()
+	sortBy, sortOrder := resolveUsageLogSort(params, preferCreatedAt)
+
+	var maxID int64
+	if cursor == nil {
+		if err := scanSingleRow(ctx, r.sql, "SELECT COALESCE(MAX(id), 0) FROM usage_logs", nil, &maxID); err != nil {
+			return nil, nil, err
+		}
+		if maxID <= 0 {
+			return []service.UsageLog{}, &pagination.PaginationResult{
+				Page:     1,
+				PageSize: limit,
+				HasMore:  false,
+			}, nil
+		}
+	} else {
+		if cursor.ID <= 0 || cursor.MaxID < cursor.ID || cursor.SortBy != sortBy || cursor.SortOrder != sortOrder {
+			return nil, nil, usagestats.ErrInvalidUsageLogCursor
+		}
+		maxID = cursor.MaxID
+	}
+
+	conditions := make([]string, len(baseConditions), len(baseConditions)+2)
+	copy(conditions, baseConditions)
+	args := make([]any, len(baseArgs), len(baseArgs)+4)
+	copy(args, baseArgs)
+
+	conditions = append(conditions, fmt.Sprintf("id <= $%d", len(args)+1))
+	args = append(args, maxID)
+
+	if cursor != nil {
+		op, boundOp := "<", "<="
+		if sortOrder == pagination.SortOrderAsc {
+			op, boundOp = ">", ">="
+		}
+		switch sortBy {
+		case "created_at":
+			if cursor.CreatedAt == nil || cursor.CreatedAt.IsZero() {
+				return nil, nil, usagestats.ErrInvalidUsageLogCursor
+			}
+			tPos := len(args) + 1
+			idPos := len(args) + 2
+			conditions = append(conditions, fmt.Sprintf("created_at %s $%d AND (created_at %s $%d OR id %s $%d)", boundOp, tPos, op, tPos, op, idPos))
+			args = append(args, cursor.CreatedAt.UTC(), cursor.ID)
+		case "model":
+			if cursor.Model == nil {
+				return nil, nil, usagestats.ErrInvalidUsageLogCursor
+			}
+			mPos := len(args) + 1
+			idPos := len(args) + 2
+			conditions = append(conditions, fmt.Sprintf("(%s %s $%d OR (%s = $%d AND id %s $%d))", usageLogEffectiveModelExpr, op, mPos, usageLogEffectiveModelExpr, mPos, op, idPos))
+			args = append(args, *cursor.Model, cursor.ID)
+		case "id":
+			idPos := len(args) + 1
+			conditions = append(conditions, fmt.Sprintf("id %s $%d", op, idPos))
+			args = append(args, cursor.ID)
+		default:
+			return nil, nil, usagestats.ErrInvalidUsageLogCursor
 		}
 	}
 
-	if column == "id" {
-		return fmt.Sprintf("id %s", sortOrder)
+	whereClause := buildWhere(conditions)
+	limitPos := len(args) + 1
+	listArgs := append(args, limit+1)
+	query := fmt.Sprintf("SELECT %s FROM usage_logs %s ORDER BY %s LIMIT $%d", usageLogSelectColumns, whereClause, usageLogOrderByWithDefault(params, preferCreatedAt), limitPos)
+
+	logs, err := r.queryUsageLogs(ctx, query, listArgs...)
+	if err != nil {
+		return nil, nil, err
 	}
-	return fmt.Sprintf("%s %s, id %s", column, sortOrder, sortOrder)
+
+	hasMore := false
+	nextCursor := ""
+	if len(logs) > limit {
+		hasMore = true
+		logs = logs[:limit]
+		nextCursor = encodeUsageLogCursorForRow(sortBy, sortOrder, logs[len(logs)-1], maxID)
+	}
+
+	return logs, &pagination.PaginationResult{
+		Page:       1,
+		PageSize:   limit,
+		HasMore:    hasMore,
+		NextCursor: nextCursor,
+	}, nil
 }
 
 func (r *usageLogRepository) queryUsageLogs(ctx context.Context, query string, args ...any) (logs []service.UsageLog, err error) {

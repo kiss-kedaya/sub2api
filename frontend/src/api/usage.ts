@@ -179,6 +179,11 @@ export async function list(
   return data
 }
 
+export type UsageQueryResponse = PaginatedResponse<UsageLog> & {
+  has_more?: boolean
+  next_cursor?: string
+}
+
 /**
  * Get usage logs with advanced query parameters
  * @param params - Query parameters for filtering and pagination
@@ -187,8 +192,8 @@ export async function list(
 export async function query(
   params: UsageQueryParams & { sort_by?: string; sort_order?: 'asc' | 'desc' },
   config: { signal?: AbortSignal } = {}
-): Promise<PaginatedResponse<UsageLog>> {
-  const { data } = await apiClient.get<PaginatedResponse<UsageLog>>('/usage', {
+): Promise<UsageQueryResponse> {
+  const { data } = await apiClient.get<UsageQueryResponse>('/usage', {
     ...config,
     params
   })
