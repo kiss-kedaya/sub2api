@@ -1965,7 +1965,7 @@ const apiKeyUsageStatsBudget = 2 * time.Second
 //   - unrestricted:  No key-level limits. Returns subscription or wallet balance info.
 func (h *GatewayHandler) Usage(c *gin.Context) {
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
-	if !ok {
+	if !ok || apiKey == nil {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
@@ -1988,19 +1988,46 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 
 	// 判断模式: key 有总额度或速率限制 → quota_limited，否则 → unrestricted
 	isQuotaLimited := apiKey.Quota > 0 || apiKey.HasRateLimits()
+	isTeamKey := isTeamAPIKey(apiKey)
 
 	// Load wallet data before best-effort statistics. Keep the detached lookup
 	// bounded so a disconnected client cannot leave an unlimited database wait.
+	// Team keys MUST read the team wallet and fail closed on error; they must
+	// never fall back to the creator's personal wallet balance.
 	var latestUser *service.User
-	if !isQuotaLimited && (apiKey.Group == nil || !apiKey.Group.IsSubscriptionType()) {
-		userCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		user, loadErr := h.userService.GetByID(userCtx, subject.UserID)
-		cancel()
-		if loadErr != nil {
-			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
-			return
+	var teamWallet *service.AccountWallet
+	if !isQuotaLimited {
+		if isTeamKey {
+			if h.apiKeyService == nil {
+				h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get team wallet")
+				return
+			}
+			walletCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			wallet, loadErr := h.apiKeyService.GetTeamWallet(walletCtx, *apiKey.TeamID)
+			cancel()
+			if loadErr != nil || wallet == nil {
+				if errors.Is(loadErr, service.ErrTeamNotFound) {
+					h.errorResponse(c, http.StatusNotFound, "not_found_error", "Team not found")
+					return
+				}
+				h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get team wallet")
+				return
+			}
+			teamWallet = wallet
+		} else if apiKey.Group == nil || !apiKey.Group.IsSubscriptionType() {
+			if h.userService == nil {
+				h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
+				return
+			}
+			userCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			user, loadErr := h.userService.GetByID(userCtx, subject.UserID)
+			cancel()
+			if loadErr != nil {
+				h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
+				return
+			}
+			latestUser = user
 		}
-		latestUser = user
 	}
 
 	// Give all optional reports one wait budget. Keep the core response available
@@ -2038,7 +2065,7 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 		return
 	}
 
-	h.usageUnrestricted(c, ctx, apiKey, subject, latestUser, usageData, dailyUsage, modelStats)
+	h.usageUnrestrictedWithWallet(c, ctx, apiKey, subject, latestUser, teamWallet, usageData, dailyUsage, modelStats)
 }
 
 // usageDefaultRangeBucket is the step the default (no start_date / end_date) 30-day window of GET /v1/usage
@@ -2140,7 +2167,7 @@ func (h *GatewayHandler) buildAPIKeyDailyUsage(ctx context.Context, userID, apiK
 
 // usageQuotaLimited 处理 quota_limited 模式的响应
 func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, apiKey *service.APIKey, usageData gin.H, dailyUsage any, modelStats any) {
-	isValid := apiKey.Status == service.StatusAPIKeyActive && !apiKey.IsQuotaExhausted() && !apiKey.IsExpired()
+	isValid := apiKey.Status == service.StatusAPIKeyActive && !apiKey.IsQuotaExhausted() && !apiKey.IsExpired() && isTeamKeyUsable(apiKey)
 	resp := gin.H{
 		"mode":    "quota_limited",
 		"isValid": isValid,
@@ -2234,10 +2261,44 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
 func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, latestUser *service.User, usageData gin.H, dailyUsage any, modelStats any) {
+	h.usageUnrestrictedWithWallet(c, ctx, apiKey, subject, latestUser, nil, usageData, dailyUsage, modelStats)
+}
+
+func (h *GatewayHandler) usageUnrestrictedWithWallet(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, latestUser *service.User, teamWallet *service.AccountWallet, usageData gin.H, dailyUsage any, modelStats any) {
+	isTeamKey := isTeamAPIKey(apiKey)
 	isValid := !apiKey.IsExpired() && !apiKey.IsQuotaExhausted() &&
 		apiKey.Status != service.StatusAPIKeyExpired &&
 		apiKey.Status != service.StatusAPIKeyQuotaExhausted &&
-		(apiKey.Status == "" || apiKey.Status == service.StatusAPIKeyActive)
+		(apiKey.Status == "" || apiKey.Status == service.StatusAPIKeyActive) &&
+		isTeamKeyUsable(apiKey)
+
+	// 团队钱包模式：团队 Key 严禁回落或返回创建者个人钱包余额，也不支持订阅分组
+	if isTeamKey {
+		if teamWallet == nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get team wallet")
+			return
+		}
+		resp := gin.H{
+			"mode":      "unrestricted",
+			"isValid":   isValid,
+			"planName":  "团队钱包",
+			"remaining": teamWallet.Balance,
+			"unit":      "USD",
+			"balance":   teamWallet.Balance,
+		}
+		if usageData != nil {
+			resp["usage"] = usageData
+		}
+		if dailyUsage != nil {
+			resp["daily_usage"] = dailyUsage
+		}
+		if modelStats != nil {
+			resp["model_stats"] = modelStats
+		}
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+
 	// 订阅模式
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
 		resp := gin.H{
@@ -2249,18 +2310,22 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 
 		// 订阅信息可能不在 context 中（/v1/usage 路径跳过了中间件的计费检查）
 		subscription, ok := middleware2.GetSubscriptionFromContext(c)
-		if ok {
-			remaining := h.calculateSubscriptionRemaining(apiKey.Group, subscription)
+		if ok && subscription != nil {
+			now := timezone.Now()
+			effectiveSub := lazyResetSubscriptionUsageAt(apiKey.Group, subscription, now)
+			remaining := h.calculateSubscriptionRemainingFromEffective(apiKey.Group, &effectiveSub)
 			resp["remaining"] = remaining
 			resp["subscription"] = gin.H{
-				"daily_usage_usd":     subscription.DailyUsageUSD,
-				"weekly_usage_usd":    subscription.WeeklyUsageUSD,
-				"monthly_usage_usd":   subscription.MonthlyUsageUSD,
+				"daily_usage_usd":     effectiveSub.DailyUsageUSD,
+				"weekly_usage_usd":    effectiveSub.WeeklyUsageUSD,
+				"monthly_usage_usd":   effectiveSub.MonthlyUsageUSD,
 				"daily_limit_usd":     apiKey.Group.DailyLimitUSD,
 				"weekly_limit_usd":    apiKey.Group.WeeklyLimitUSD,
 				"monthly_limit_usd":   apiKey.Group.MonthlyLimitUSD,
-				"weekly_window_start": subscription.WeeklyWindowStart,
-				"expires_at":          subscription.ExpiresAt,
+				"daily_window_start":  effectiveSub.DailyWindowStart,
+				"daily_reset_mode":    apiKey.Group.EffectiveDailyResetMode(),
+				"weekly_window_start": effectiveSub.WeeklyWindowStart,
+				"expires_at":          effectiveSub.ExpiresAt,
 			}
 		}
 
@@ -2304,16 +2369,60 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 	c.JSON(http.StatusOK, resp)
 }
 
+// lazyResetSubscriptionUsageAt returns a shallow copy of sub whose rolled-over
+// daily (calendar or anchored_24h), weekly, and monthly counters are zeroed in
+// memory without mutating the caller's struct or writing to the database.
+func lazyResetSubscriptionUsageAt(group *service.Group, sub *service.UserSubscription, now time.Time) service.UserSubscription {
+	if sub == nil {
+		return service.UserSubscription{}
+	}
+	copySub := *sub
+	if (!copySub.ExpiresAt.IsZero() && !now.Before(copySub.ExpiresAt)) ||
+		copySub.Status == service.SubscriptionStatusExpired ||
+		copySub.Status == service.SubscriptionStatusRevoked ||
+		copySub.DeletedAt != nil {
+		return copySub
+	}
+	if copySub.NeedsDailyResetAtForGroup(group, now) {
+		copySub.DailyUsageUSD = 0
+	}
+	if reset := copySub.WeeklyResetTime(); reset != nil && !now.Before(*reset) &&
+		(copySub.ExpiresAt.IsZero() || reset.Before(copySub.ExpiresAt)) {
+		copySub.WeeklyUsageUSD = 0
+	}
+	if reset := copySub.MonthlyResetTime(); reset != nil && !now.Before(*reset) &&
+		(copySub.ExpiresAt.IsZero() || reset.Before(copySub.ExpiresAt)) {
+		copySub.MonthlyUsageUSD = 0
+	}
+	return copySub
+}
+
 // calculateSubscriptionRemaining 计算订阅剩余可用额度
 // 逻辑：
-// 1. 如果日/周/月任一限额达到100%，返回0
-// 2. 否则返回所有已配置周期中剩余额度的最小值
+// 1. 先在内存副本上对已滚过日（含 calendar 与 anchored_24h）/周/月周期的计数器做懒归零（不写库）
+// 2. 如果日/周/月任一限额达到100%，返回0
+// 3. 否则返回所有已配置周期中剩余额度的最小值
 func (h *GatewayHandler) calculateSubscriptionRemaining(group *service.Group, sub *service.UserSubscription) float64 {
+	return h.calculateSubscriptionRemainingAt(group, sub, timezone.Now())
+}
+
+func (h *GatewayHandler) calculateSubscriptionRemainingAt(group *service.Group, sub *service.UserSubscription, now time.Time) float64 {
+	if group == nil || sub == nil {
+		return -1
+	}
+	effective := lazyResetSubscriptionUsageAt(group, sub, now)
+	return h.calculateSubscriptionRemainingFromEffective(group, &effective)
+}
+
+func (h *GatewayHandler) calculateSubscriptionRemainingFromEffective(group *service.Group, effective *service.UserSubscription) float64 {
+	if group == nil || effective == nil {
+		return -1
+	}
 	var remainingValues []float64
 
 	// 检查日限额
 	if group.HasDailyLimit() {
-		remaining := *group.DailyLimitUSD - sub.DailyUsageUSD
+		remaining := *group.DailyLimitUSD - effective.DailyUsageUSD
 		if remaining <= 0 {
 			return 0
 		}
@@ -2322,7 +2431,7 @@ func (h *GatewayHandler) calculateSubscriptionRemaining(group *service.Group, su
 
 	// 检查周限额
 	if group.HasWeeklyLimit() {
-		remaining := *group.WeeklyLimitUSD - sub.WeeklyUsageUSD
+		remaining := *group.WeeklyLimitUSD - effective.WeeklyUsageUSD
 		if remaining <= 0 {
 			return 0
 		}
@@ -2331,7 +2440,7 @@ func (h *GatewayHandler) calculateSubscriptionRemaining(group *service.Group, su
 
 	// 检查月限额
 	if group.HasMonthlyLimit() {
-		remaining := *group.MonthlyLimitUSD - sub.MonthlyUsageUSD
+		remaining := *group.MonthlyLimitUSD - effective.MonthlyUsageUSD
 		if remaining <= 0 {
 			return 0
 		}
