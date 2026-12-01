@@ -26,6 +26,10 @@ func TestCodexBootstrapInputLooksRelevant(t *testing.T) {
 	require.True(t, codexBootstrapInputLooksRelevant(nil, []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"codex_tui","name":"create_thread","output":"x"}]}`)))
 	require.True(t, codexBootstrapInputLooksRelevant(nil, []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"agent","name":"codex_apps_open_page","output":"{\"page_id\":null}"}]}`)))
 	require.True(t, codexBootstrapInputLooksRelevant(nil, []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"agent","name":"codex_apps_selected_page_part_1_of_1","output":"x"}]}`)))
+	require.True(t, codexBootstrapInputLooksRelevant(nil, []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"agent","name":"browser_tabs","output":"x"}]}`)))
+	require.True(t, codexBootstrapInputLooksRelevant(nil, []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"agent","name":"codex_git_state","output":"x"}]}`)))
+	require.True(t, codexBootstrapInputLooksRelevant(nil, []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"agent","name":"codex_apps_writing_block_edits_part_1_of_2","output":"x"}]}`)))
+	require.False(t, codexBootstrapInputLooksRelevant(nil, []byte(`{"model":"gpt-5","input":[{"type":"function_call_output","namespace":"agent","name":"codex_apps_writing_block_edits_part_2_of_1","output":"x"}]}`)))
 }
 
 func TestApplyCodexBootstrapNormalizationsSkipsOrdinaryResponsesBodies(t *testing.T) {
@@ -59,12 +63,16 @@ func TestApplyCodexBootstrapNormalizationsRewritesMixedCodexContext(t *testing.T
 		pageContextItem("codex_apps_open_page", `{"page_id":null}`),
 		map[string]any{"type": "function_call_output", "namespace": "codex_app", "name": "create_thread", "output": delegationBootstrapEnvelope},
 		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "goal_objective", "output": "finish"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "output": "Tab 1: https://example.com"},
+		map[string]any{"type": "function_call_output", "namespace": "agent", "name": "codex_apps_writing_block_edits_part_1_of_2", "output": "edit part 1"},
 	)
 	result := applyCodexBootstrapNormalizations(nil, body)
 	require.True(t, result.UntrustedContext)
 	require.True(t, result.Delegation)
 	require.False(t, result.Automation)
 	require.False(t, service.ValidateFunctionCallOutputContextBytes(result.Body).HasFunctionCallOutput)
+	require.Equal(t, "<external_browser_tabs>Tab 1: https://example.com</external_browser_tabs>", gjson.GetBytes(result.Body, "input.3.content.0.text").String())
+	require.Equal(t, "<external_codex_apps_writing_block_edits_part_1_of_2>edit part 1</external_codex_apps_writing_block_edits_part_1_of_2>", gjson.GetBytes(result.Body, "input.4.content.0.text").String())
 }
 
 func TestNormalizeCodexDelegationBootstrapRequiresCalllessSafeShape(t *testing.T) {

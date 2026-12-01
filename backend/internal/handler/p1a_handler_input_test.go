@@ -46,6 +46,10 @@ func TestCodexBootstrapInputLooksRelevantDifferential(t *testing.T) {
 		`{"input":[{"type":"function_call_output","namespace":"codex_app","name":"automation_update"}]}`,
 		`{"input":[{"type":"function_call_output","namespace":"agent","name":"proposed_plan"}]}`,
 		`{"input":[{"type":"function_call_output","namespace":"agent","name":"codex_apps_selected_page_part_1_of_2"}]}`,
+		`{"input":[{"type":"function_call_output","namespace":"agent","name":"browser_tabs"}]}`,
+		`{"input":[{"type":"function_call_output","namespace":"agent","name":"codex_apps_writing_block_edits_part_1_of_2"}]}`,
+		`{"input":[{"type":"function_call_output","namespace":"agent","name":"codex_apps_writing_block_edits_part_2_of_1"}]}`,
+		`{"input":[{"type":"function_\u0063all_output","namespace":"agent","name":"browser_\u0074abs"}]}`,
 		`{"input":[{"type":"function_\u0063all_output","namespace":"codex_\u0061pp","name":"create_thread"}]}`,
 		`{"input":[{"type":"message","content":"function_call_output codex_app create_thread"}]}`,
 	}
@@ -55,6 +59,11 @@ func TestCodexBootstrapInputLooksRelevantDifferential(t *testing.T) {
 		require.Equalf(t, want, codexBootstrapInputLooksRelevant(nil, body), "nil ctx mismatch on %q", raw)
 		c := newTopHandlerTestContext()
 		require.Equalf(t, want, codexBootstrapInputLooksRelevant(c, body), "ctx mismatch on %q", raw)
+		if len(body) > 0 {
+			padded := padTopBody(body)
+			cPadded := newTopHandlerTestContext()
+			require.Equalf(t, want, codexBootstrapInputLooksRelevant(cPadded, padded), "padded ctx mismatch on %q", raw)
+		}
 	}
 }
 

@@ -25,7 +25,25 @@ func pageContextRequest(t *testing.T, items ...any) []byte {
 	return body
 }
 
-var codexTextContextNamesForTest = []string{"browser_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan"}
+var codexTextContextNamesForTest = []string{
+	"browser_info",
+	"browser_tabs",
+	"codex_git_state",
+	"latex_document",
+	"selected_capabilities",
+	"codex_code_review_current_pull_request",
+	"codex_code_review_merge_conflict",
+	"codex_apps_page_task_chat_reference",
+	"codex_apps_artifact_outline",
+	"codex_apps_artifact_platform",
+	"codex_apps_writing_block_edits",
+	"codex_apps_writing_block_edits_part_1_of_2",
+	"goal_objective",
+	"untrusted_context",
+	"untrusted_content",
+	"ide_context",
+	"proposed_plan",
+}
 
 func TestNormalizeCodexUntrustedContextFirstMessage(t *testing.T) {
 	open := `{"page_id":null}`
@@ -369,4 +387,309 @@ func TestOpenAIResponses_HTTPContinuationErrorIsActionable(t *testing.T) {
 	message, _ := errorObj["message"].(string)
 	require.Contains(t, message, "previous_response_id requires an OpenAI API-key account on HTTP requests")
 	require.Contains(t, message, "resend the full input without previous_response_id")
+}
+
+// TestNormalizeCodexDesktopIssue766MinimalRepro 覆盖 Issue #766 最小复现样本：
+// 归一化前本地 400，经 applyCodexBootstrapNormalizations 还原后通过 HTTP 校验。
+func TestNormalizeCodexDesktopIssue766MinimalRepro(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"model":"gpt-5.6-sol","stream":true,"input":[{"type":"function_call_output","namespace":"agent","name":"browser_tabs","output":"Browser tab fixture"}]}`)
+
+	h := &OpenAIGatewayHandler{}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+
+	result := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), body)
+	require.True(t, result.UntrustedContext)
+	require.False(t, result.Automation)
+	require.False(t, result.Delegation)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	require.True(t, h.validateFunctionCallOutputRequest(c, result.Body, zap.NewNop()))
+	require.False(t, c.Writer.Written())
+
+	item := gjson.GetBytes(result.Body, "input.0")
+	require.Equal(t, "message", item.Get("type").String())
+	require.Equal(t, "user", item.Get("role").String())
+	require.Equal(t, "<external_browser_tabs>Browser tab fixture</external_browser_tabs>", item.Get("content.0.text").String())
+	require.False(t, item.Get("call_id").Exists())
+}
+
+// TestNormalizeCodexDesktopIssue766All11ContextItemsOrderAndContinuation 覆盖
+// Issue #766 全部 11 种新增 Codex Desktop 上下文在多轮续聊中的内容、顺序、数值精度
+// 以及大请求体 RequestBodyTop/responsesInputIndex 路径。
+func TestNormalizeCodexDesktopIssue766All11ContextItemsOrderAndContinuation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	type contextFixture struct {
+		name   string
+		output string
+	}
+	fixtures := []contextFixture{
+		{"codex_git_state", "branch=main\nstatus=clean"},
+		{"browser_tabs", "<in-app-browser-context>Tab 1: https://example.com</in-app-browser-context>"},
+		{"latex_document", `\section{Intro} Hello LaTeX`},
+		{"selected_capabilities", `{"capabilities":["web","code"]}`},
+		{"codex_code_review_current_pull_request", "PR #766: Fix Codex Desktop context"},
+		{"codex_code_review_merge_conflict", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch"},
+		{"codex_apps_page_task_chat_reference", "Task comment ref #42"},
+		{"codex_apps_artifact_outline", "1. Overview\n2. Details"},
+		{"codex_apps_artifact_platform", "slides"},
+		{"codex_apps_writing_block_edits", "Edit block 1 -> updated paragraph"},
+		{"codex_apps_writing_block_edits_part_1_of_3", "Writing block edits part 1"},
+		{"codex_apps_writing_block_edits_part_2_of_3", "Writing block edits part 2"},
+		{"codex_apps_writing_block_edits_part_3_of_3", "Writing block edits part 3"},
+	}
+
+	items := make([]any, 0, len(fixtures)+3)
+	items = append(items,
+		map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "turn 1"}}},
+		map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "reply 1"}}},
+	)
+	for _, fx := range fixtures {
+		items = append(items, pageContextItem(fx.name, fx.output))
+	}
+	items = append(items, map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "turn 2"}}})
+
+	rawInput, err := json.Marshal(items)
+	require.NoError(t, err)
+	baseBody := []byte(`{"model":"gpt-5.6-sol","stream":true,"metadata":{"large":9007199254740993},"input":` + string(rawInput) + `}`)
+
+	for _, tc := range []struct {
+		label string
+		body  []byte
+		ctx   func() *gin.Context
+	}{
+		{"small_body", baseBody, func() *gin.Context { return nil }},
+		{"indexed_large_body", padTopBody(baseBody), newTopHandlerTestContext},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			h := &OpenAIGatewayHandler{}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			require.False(t, h.validateFunctionCallOutputRequest(c, tc.body, zap.NewNop()))
+			require.Equal(t, http.StatusBadRequest, w.Code)
+
+			ctx := tc.ctx()
+			res := applyCodexBootstrapNormalizations(ctx, tc.body)
+			require.True(t, res.UntrustedContext)
+			require.False(t, res.Automation)
+			require.False(t, res.Delegation)
+
+			// 复用同一个 ctx（验证 BodyTop 不返回旧 body 的陈旧索引）
+			validateCtx := ctx
+			if validateCtx == nil {
+				validateCtx = newTopHandlerTestContext()
+			}
+			require.True(t, h.validateFunctionCallOutputRequest(validateCtx, res.Body, zap.NewNop()))
+			require.False(t, validateCtx.Writer.Written())
+
+			require.Equal(t, "9007199254740993", gjson.GetBytes(res.Body, "metadata.large").Raw)
+			gotItems := gjson.GetBytes(res.Body, "input").Array()
+			require.Len(t, gotItems, len(fixtures)+3)
+			require.Equal(t, "turn 1", gotItems[0].Get("content.0.text").String())
+			require.Equal(t, "reply 1", gotItems[1].Get("content.0.text").String())
+			for i, fx := range fixtures {
+				gotItem := gotItems[i+2]
+				require.Equal(t, "message", gotItem.Get("type").String())
+				require.Equal(t, "user", gotItem.Get("role").String())
+				require.Equal(t, "<external_"+fx.name+">"+fx.output+"</external_"+fx.name+">", gotItem.Get("content.0.text").String())
+				require.False(t, gotItem.Get("call_id").Exists())
+				require.False(t, gotItem.Get("id").Exists())
+				require.False(t, gotItem.Get("namespace").Exists())
+			}
+			require.Equal(t, "turn 2", gotItems[len(fixtures)+2].Get("content.0.text").String())
+
+			again := applyCodexBootstrapNormalizations(ctx, res.Body)
+			require.False(t, again.UntrustedContext)
+			require.Equal(t, res.Body, again.Body)
+		})
+	}
+}
+
+// TestNormalizeCodexWritingBlockEditsPartVariants 覆盖 writing_block_edits 分片名的
+// 合法/非法边界（1 <= N <= M、纯 ASCII 数字、无前导零、无溢出、无多余前后缀、非空正文）。
+func TestNormalizeCodexWritingBlockEditsPartVariants(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	validNames := []string{
+		"codex_apps_writing_block_edits_part_1_of_1",
+		"codex_apps_writing_block_edits_part_1_of_2",
+		"codex_apps_writing_block_edits_part_2_of_2",
+		"codex_apps_writing_block_edits_part_10_of_12",
+		"codex_apps_writing_block_edits_part_99_of_100",
+	}
+	for _, name := range validNames {
+		t.Run("valid_"+name, func(t *testing.T) {
+			require.True(t, isCodexUntrustedContextCandidate("agent", name))
+			body := pageContextRequest(t, pageContextItem(name, "chunk payload"))
+			got, changed := normalizeCodexUntrustedContext(body)
+			require.True(t, changed)
+			require.Equal(t, "<external_"+name+">chunk payload</external_"+name+">", gjson.GetBytes(got, "input.0.content.0.text").String())
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			require.True(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, got, zap.NewNop()))
+			require.False(t, c.Writer.Written())
+		})
+	}
+
+	invalidNames := []string{
+		"codex_apps_writing_block_edits_part_0_of_1",
+		"codex_apps_writing_block_edits_part_1_of_0",
+		"codex_apps_writing_block_edits_part_0_of_0",
+		"codex_apps_writing_block_edits_part_2_of_1",
+		"codex_apps_writing_block_edits_part_10_of_9",
+		"codex_apps_writing_block_edits_part_01_of_2",
+		"codex_apps_writing_block_edits_part_1_of_02",
+		"codex_apps_writing_block_edits_part_-1_of_2",
+		"codex_apps_writing_block_edits_part_1_of_-2",
+		"codex_apps_writing_block_edits_part_+1_of_2",
+		"codex_apps_writing_block_edits_part_1_of_+2",
+		"codex_apps_writing_block_edits_part_a_of_2",
+		"codex_apps_writing_block_edits_part_1_of_b",
+		"codex_apps_writing_block_edits_part__of_2",
+		"codex_apps_writing_block_edits_part_1_of_",
+		"codex_apps_writing_block_edits_part_1_2",
+		"codex_apps_writing_block_edits_part_1_OF_2",
+		"codex_apps_writing_block_edits_part_1_of_2_extra",
+		"codex_apps_writing_block_edits_part_1_of_2_of_3",
+		"codex_apps_writing_block_edits_part_ 1_of_2",
+		"codex_apps_writing_block_edits_part_1_of_2 ",
+		"codex_apps_writing_block_edits_part_1_of_2\n",
+		"codex_apps_writing_block_edits_part_99999999999999999999999_of_99999999999999999999999",
+		"codex_apps_writing_block_edits_part_\u0661_of_\u0662",
+		"codex_apps_writing_block_edits_extra",
+		"Browser_tabs",
+		"codex_git_state_extra",
+	}
+	for _, name := range invalidNames {
+		t.Run("invalid_"+name, func(t *testing.T) {
+			require.False(t, isCodexUntrustedContextCandidate("agent", name))
+			body := pageContextRequest(t, pageContextItem(name, "chunk payload"))
+			got, changed := normalizeCodexUntrustedContext(body)
+			require.False(t, changed)
+			require.Equal(t, body, got)
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			require.False(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, got, zap.NewNop()))
+			require.Equal(t, http.StatusBadRequest, w.Code)
+		})
+	}
+
+	// 合法分片名但输出为空或纯空白时，仍拒绝归一化并维持 400 校验。
+	for _, blank := range []string{"", " \t\n"} {
+		body := pageContextRequest(t, pageContextItem("codex_apps_writing_block_edits_part_1_of_2", blank))
+		got, changed := normalizeCodexUntrustedContext(body)
+		require.False(t, changed)
+		require.Equal(t, body, got)
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		require.False(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, got, zap.NewNop()))
+		require.Equal(t, http.StatusBadRequest, w.Code)
+	}
+}
+
+// TestNormalizeCodexDesktopContextPreservesStrictToolPairing 验证新增白名单绝不放宽
+// 正常 function_call_output 的 call_id 配对校验。
+func TestNormalizeCodexDesktopContextPreservesStrictToolPairing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &OpenAIGatewayHandler{}
+
+	t.Run("unpaired_normal_tool_output_still_400", func(t *testing.T) {
+		for _, body := range [][]byte{
+			pageContextRequest(t, map[string]any{"type": "function_call_output", "output": "ok"}),
+			pageContextRequest(t, map[string]any{"type": "function_call_output", "namespace": "agent", "name": "shell", "output": "ok"}),
+			pageContextRequest(t, map[string]any{"type": "function_call_output", "namespace": "browser", "name": "browser_tabs", "output": "tab"}),
+		} {
+			res := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), body)
+			require.False(t, res.UntrustedContext)
+			require.Equal(t, body, res.Body)
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			require.False(t, h.validateFunctionCallOutputRequest(c, res.Body, zap.NewNop()))
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+		}
+	})
+
+	t.Run("real_call_id_with_known_context_name_keeps_item_reference_validation", func(t *testing.T) {
+		item := pageContextItem("browser_tabs", "Tab 1")
+		item["call_id"] = "call_real_1"
+		body := pageContextRequest(t, item)
+		res := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), body)
+		require.False(t, res.UntrustedContext)
+		require.Equal(t, body, res.Body)
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		require.False(t, h.validateFunctionCallOutputRequest(c, res.Body, zap.NewNop()))
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, w.Body.String(), "function_call_output requires item_reference ids matching each call_id")
+	})
+
+	t.Run("mixed_known_context_and_unpaired_unknown_tool_still_400", func(t *testing.T) {
+		body := pageContextRequest(t,
+			pageContextItem("codex_git_state", "branch=main"),
+			pageContextItem("read_file", "file contents"),
+		)
+		res := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), body)
+		require.True(t, res.UntrustedContext)
+		require.Equal(t, "message", gjson.GetBytes(res.Body, "input.0.type").String())
+		require.Equal(t, "function_call_output", gjson.GetBytes(res.Body, "input.1.type").String())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		require.False(t, h.validateFunctionCallOutputRequest(c, res.Body, zap.NewNop()))
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+	})
+}
+
+// TestNormalizeCodexUntrustedContextUnicodeEscapedFields 验证 \u 转义的 type/namespace/name
+// 不会被前置快速扫描误跳过。
+func TestNormalizeCodexUntrustedContextUnicodeEscapedFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name     string
+		body     string
+		wantText string
+	}{
+		{
+			name:     "escaped_type_and_browser_tabs",
+			body:     `{"model":"gpt-5.6-sol","input":[{"type":"function_\u0063all_output","namespace":"ag\u0065nt","name":"browser_\u0074abs","output":"Browser tab fixture"}]}`,
+			wantText: "<external_browser_tabs>Browser tab fixture</external_browser_tabs>",
+		},
+		{
+			name:     "escaped_writing_block_edits_part",
+			body:     `{"model":"gpt-5.6-sol","input":[{"type":"function_\u0063all_output","namespace":"agent","name":"codex_apps_writing_block_edits_part_\u0031_of_2","output":"chunk 1"}]}`,
+			wantText: "<external_codex_apps_writing_block_edits_part_1_of_2>chunk 1</external_codex_apps_writing_block_edits_part_1_of_2>",
+		},
+	}
+
+	h := &OpenAIGatewayHandler{}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, padded := range []bool{false, true} {
+				raw := []byte(tc.body)
+				if padded {
+					raw = padTopBody(raw)
+				}
+				res := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), raw)
+				require.True(t, res.UntrustedContext)
+				require.Equal(t, tc.wantText, gjson.GetBytes(res.Body, "input.0.content.0.text").String())
+
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				require.True(t, h.validateFunctionCallOutputRequest(c, res.Body, zap.NewNop()))
+				require.False(t, c.Writer.Written())
+			}
+		})
+	}
 }
