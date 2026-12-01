@@ -516,8 +516,16 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 		// Keep the upstream event intact for usage, account side effects and
 		// terminal classification; only the bytes written to the client change.
-		if eventType := gjson.GetBytes(message, "type").String(); (eventType == "error" || eventType == "response.failed") && ContextShouldRedactUpstreamErrors(c) {
-			message = clientprivacy.JSON(message)
+		if eventType := gjson.GetBytes(message, "type").String(); eventType == "error" || eventType == "response.failed" || openAIWSMessageIsFailedTerminal(eventType, message) {
+			if IsUpstreamFinancialError(0, message) {
+				redactType := eventType
+				if redactType != "error" {
+					redactType = "response.failed"
+				}
+				message = redactUpstreamFinancialEvent(message, redactType)
+			} else if ContextShouldRedactUpstreamErrors(c) {
+				message = clientprivacy.JSON(message)
+			}
 		}
 		frame := make([]byte, 0, len(message)+8)
 		frame = append(frame, "data: "...)
@@ -707,7 +715,8 @@ readLoop:
 			searchCounter += countNativeSearchCallsInSSEDataDedup(message, searchSeen, searchSkipFunctionTools)
 		}
 
-		if eventType == "error" || eventType == "response.failed" {
+		failedTerminal := openAIWSMessageIsFailedTerminal(eventType, message)
+		if eventType == "error" || eventType == "response.failed" || failedTerminal {
 			cyberHit := markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
 			nonBillableUpstreamError = !cyberHit
 		} else if eventType == "response.completed" || eventType == "response.done" {
@@ -871,6 +880,7 @@ readLoop:
 		// The request reached the upstream and its answer was cut short by the client
 		// leaving: bill an estimate of what was produced.
 		result := resultWithUsage()
+		result.NonBillableUpstreamError = false
 		applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput, payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
 			mode:       "forward_v2",
 			model:      mappedModel,
@@ -910,10 +920,17 @@ readLoop:
 		}
 
 		clientResponse := finalResponse
-		if (gjson.GetBytes(finalResponse, "status").String() == "failed" || gjson.GetBytes(finalResponse, "error").Exists() && gjson.GetBytes(finalResponse, "error").Type != gjson.Null) && ContextShouldRedactUpstreamErrors(c) {
-			clientResponse = clientprivacy.JSON(finalResponse)
+		finalFailed := gjson.GetBytes(finalResponse, "status").String() == "failed" ||
+			openAIErrorValuePresent(gjson.GetBytes(finalResponse, "error"))
+		if finalFailed && IsUpstreamFinancialError(0, finalResponse) {
+			nonBillableUpstreamError = true
+			WriteUpstreamFinancialError(c, 0, finalResponse)
+		} else {
+			if finalFailed && ContextShouldRedactUpstreamErrors(c) {
+				clientResponse = clientprivacy.JSON(finalResponse)
+			}
+			c.Data(http.StatusOK, "application/json", clientResponse)
 		}
-		c.Data(http.StatusOK, "application/json", clientResponse)
 	} else {
 		flushStreamWriter(true)
 	}

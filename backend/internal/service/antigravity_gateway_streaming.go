@@ -31,6 +31,34 @@ type antigravityStreamResult struct {
 	nonBillableUpstreamError bool
 }
 
+func resolveAntigravityClaudeErrorSignal(sig geminiResponseSignal, raw []byte) (status int, errType, errMsg string) {
+	status = sig.Status
+	errType = mapGeminiStatusToClaudeErrorType(sig.Reason)
+	errMsg = strings.TrimSpace(sig.Message)
+	if len(raw) > 0 {
+		anthStatus, anthType, anthMsg := anthropicStreamErrorSemantics(string(raw))
+		if errType == "" && anthType != "" {
+			errType = anthType
+			if status < 400 || status > 599 || (status == http.StatusBadGateway && anthStatus >= 400 && anthStatus <= 599) {
+				status = anthStatus
+			}
+		}
+		if errMsg == "" && anthMsg != "" {
+			errMsg = anthMsg
+		}
+	}
+	if status < 400 || status > 599 {
+		status = http.StatusBadGateway
+	}
+	if errType == "" {
+		errType = "upstream_error"
+	}
+	if errMsg == "" {
+		errMsg = "Upstream request failed"
+	}
+	return status, errType, errMsg
+}
+
 func (s *AntigravityGatewayService) observeAntigravityGeminiSSELine(c *gin.Context, line string) {
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -314,8 +342,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				}
 
 				// 解包 v1internal 响应
-				inner, parseErr := s.unwrapV1InternalResponse([]byte(payload))
-				rawBytes := []byte(payload)
+				origBytes := []byte(payload)
+				inner, parseErr := s.unwrapV1InternalResponse(origBytes)
+				rawBytes := origBytes
 				if parseErr == nil && inner != nil {
 					payload = string(inner)
 					rawBytes = inner
@@ -332,7 +361,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					usage = u
 				}
 				observedBytes := meter.observe(rawBytes)
-				if upstreamFinancialFailureEnvelope(rawBytes) {
+				if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope(origBytes) {
 					if !cw.Disconnected() {
 						WriteUpstreamFinancialError(c, sig.Status, rawBytes)
 					}
@@ -366,10 +395,11 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				}
 
 				clientPayload := payload
-				if (pendingErrorHeader != "" || sig.Kind == geminiSignalError || bytes.Contains(rawBytes, []byte("error")) || bytes.Contains(rawBytes, []byte("failed"))) && ContextShouldRedactUpstreamErrors(c) {
-					if pendingErrorHeader != "" {
-						clientPayload = string(clientprivacy.JSON(rawBytes))
-					} else {
+				isErrorFrame := sig.Kind == geminiSignalError || pendingErrorHeader != "" || upstreamEventType == "error"
+				if ContextShouldRedactUpstreamErrors(c) {
+					if isErrorFrame {
+						clientPayload = string(clientprivacy.JSONWithStatus(rawBytes, sig.Status))
+					} else if bytes.Contains(rawBytes, []byte(`"error"`)) || bytes.Contains(rawBytes, []byte(`"response.failed"`)) {
 						clientPayload = string(sanitizeClientUpstreamErrorBody(http.StatusOK, rawBytes))
 					}
 				}
@@ -403,11 +433,20 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity gemini), returning collected usage")
-				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
+				return &antigravityStreamResult{
+					usage:                    usage,
+					firstTokenMs:             firstTokenMs,
+					clientDisconnect:         true,
+					nonBillableUpstreamError: nonBillableUpstreamError,
+				}, nil
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity)")
 			sendErrorEvent("stream_timeout")
-			return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
+			return &antigravityStreamResult{
+				usage:                    usage,
+				firstTokenMs:             firstTokenMs,
+				nonBillableUpstreamError: nonBillableUpstreamError,
+			}, fmt.Errorf("stream data interval timeout")
 
 		case <-keepaliveCh:
 			if cw.Disconnected() {
@@ -501,6 +540,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	sawFinishReason := false
 	upstreamEventType := ""
 	nonBillableUpstreamError := false
+	var lastError map[string]any
+	lastErrorStatus := 0
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 	defer func() { _ = resp.Body.Close() }()
 
@@ -535,6 +576,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 						nonBillableUpstreamError: nonBillableUpstreamError,
 					}, nil
 				}
+				if nonBillableUpstreamError && lastError != nil {
+					goto returnResponse
+				}
 				return nil, ev.err
 			}
 
@@ -560,14 +604,15 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			}
 
 			// 解包 v1internal 响应
-			inner, parseErr := s.unwrapV1InternalResponse([]byte(payload))
-			rawBytes := []byte(payload)
+			origBytes := []byte(payload)
+			inner, parseErr := s.unwrapV1InternalResponse(origBytes)
+			rawBytes := origBytes
 			if parseErr == nil && inner != nil {
 				rawBytes = inner
 			}
 			sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
 			nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
-			if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope([]byte(payload)) {
+			if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope(origBytes) {
 				WriteUpstreamFinancialError(c, sig.Status, rawBytes)
 				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, nil
 			}
@@ -576,7 +621,15 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			}
 
 			var parsed map[string]any
-			if err := json.Unmarshal(inner, &parsed); err != nil {
+			if err := json.Unmarshal(rawBytes, &parsed); err != nil {
+				continue
+			}
+			if sig.Kind == geminiSignalError {
+				lastError = parsed
+				lastErrorStatus = sig.Status
+				if u := extractGeminiUsage(rawBytes); u != nil {
+					usage = u
+				}
 				continue
 			}
 
@@ -652,11 +705,30 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 				continue
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity non-stream)")
+			if nonBillableUpstreamError && lastError != nil {
+				goto returnResponse
+			}
 			return nil, fmt.Errorf("stream data interval timeout")
 		}
 	}
 
 returnResponse:
+	if nonBillableUpstreamError && lastError != nil {
+		respBody, err := json.Marshal(lastError)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal response: %w", err)
+		}
+		if ContextShouldRedactUpstreamErrors(c) {
+			respBody = clientprivacy.JSONWithStatus(respBody, lastErrorStatus)
+		}
+		c.Data(http.StatusOK, "application/json", respBody)
+		return &antigravityStreamResult{
+			usage:                    usage,
+			firstTokenMs:             firstTokenMs,
+			nonBillableUpstreamError: true,
+		}, nil
+	}
+
 	// 选择最后一个有效响应
 	finalResponse := pickGeminiCollectResult(last, lastWithParts)
 
@@ -684,8 +756,8 @@ returnResponse:
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal response: %w", err)
 	}
-	if nonBillableUpstreamError {
-		respBody = sanitizeClientUpstreamErrorBodyForContext(c, http.StatusOK, respBody)
+	if nonBillableUpstreamError && ContextShouldRedactUpstreamErrors(c) {
+		respBody = clientprivacy.JSONWithStatus(respBody, lastErrorStatus)
 	}
 	c.Data(http.StatusOK, "application/json", respBody)
 
@@ -1054,6 +1126,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	upstreamEventType := ""
 	nonBillableUpstreamError := false
 	var errorSignal geminiResponseSignal
+	var errorRaw []byte
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 	defer func() { _ = resp.Body.Close() }()
 	var clientDoneCh <-chan struct{}
@@ -1100,6 +1173,9 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 				if geminiClientGone(c) {
 					return nil, disconnectResult(), nil
 				}
+				if nonBillableUpstreamError {
+					goto returnResponse
+				}
 				return nil, nil, ev.err
 			}
 
@@ -1129,7 +1205,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 			if parseErr == nil && inner != nil {
 				rawBytes = inner
 			}
-			if upstreamEventType == "error" || geminiPayloadMayCarrySignal(rawBytes) || bytes.Contains(rawBytes, []byte("failed")) {
+			if upstreamEventType == "error" || geminiPayloadMayCarrySignal(rawBytes) || bytes.Contains(rawBytes, []byte(`"failed"`)) || bytes.Contains(rawBytes, []byte(`"response.failed"`)) {
 				sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
 				if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope([]byte(payload)) {
 					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(rawBytes), "")
@@ -1150,6 +1226,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 				nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
 				if sig.Kind == geminiSignalError {
 					errorSignal = sig
+					errorRaw = append(errorRaw[:0], rawBytes...)
 					if u := extractGeminiUsage(rawBytes); u != nil {
 						observedUsage = u
 					}
@@ -1214,24 +1291,16 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 				continue
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity claude non-stream)")
+			if nonBillableUpstreamError {
+				goto returnResponse
+			}
 			return nil, nil, fmt.Errorf("stream data interval timeout")
 		}
 	}
 
 returnResponse:
 	if nonBillableUpstreamError {
-		status := errorSignal.Status
-		if status < 400 || status > 599 {
-			status = http.StatusBadGateway
-		}
-		errType := mapGeminiStatusToClaudeErrorType(errorSignal.Reason)
-		if errType == "" {
-			errType = "upstream_error"
-		}
-		errMsg := errorSignal.Message
-		if errMsg == "" {
-			errMsg = "Upstream request failed"
-		}
+		status, errType, errMsg := resolveAntigravityClaudeErrorSignal(errorSignal, errorRaw)
 		setOpsUpstreamError(c, status, errMsg, "")
 		MarkOpsStreamFailure(c, errType, errorSignal.Reason, errMsg, status)
 		clientErrType := errType
@@ -1474,6 +1543,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	upstreamEventType := ""
 	nonBillableUpstreamError := false
 	var errorSignal geminiResponseSignal
+	var errorRaw []byte
 	var errorUsage *ClaudeUsage
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 	msgIDObserved := false
@@ -1484,18 +1554,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 		if errorUsage != nil && !u.hasObservedTokens() {
 			u = errorUsage
 		}
-		status := errorSignal.Status
-		if status < 400 || status > 599 {
-			status = http.StatusBadGateway
-		}
-		errType := mapGeminiStatusToClaudeErrorType(errorSignal.Reason)
-		if errType == "" {
-			errType = "upstream_error"
-		}
-		errMsg := errorSignal.Message
-		if errMsg == "" {
-			errMsg = "Upstream request failed"
-		}
+		status, errType, errMsg := resolveAntigravityClaudeErrorSignal(errorSignal, errorRaw)
 		setOpsUpstreamError(c, status, errMsg, "")
 		MarkOpsStreamFailure(c, errType, errorSignal.Reason, errMsg, status)
 		clientErrType := errType
@@ -1605,7 +1664,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				if payload != "" && payload != "[DONE]" {
 					payloadBytes := []byte(payload)
-					if upstreamEventType == "error" || geminiPayloadMayCarrySignal(payloadBytes) || bytes.Contains(payloadBytes, []byte("failed")) {
+					if upstreamEventType == "error" || geminiPayloadMayCarrySignal(payloadBytes) || bytes.Contains(payloadBytes, []byte(`"failed"`)) || bytes.Contains(payloadBytes, []byte(`"response.failed"`)) {
 						inner, parseErr := s.unwrapV1InternalResponse(payloadBytes)
 						rawBytes := payloadBytes
 						if parseErr == nil && inner != nil {
@@ -1631,6 +1690,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 						nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
 						if sig.Kind == geminiSignalError {
 							errorSignal = sig
+							errorRaw = append(errorRaw[:0], rawBytes...)
 							if eu := extractGeminiUsage(rawBytes); eu != nil {
 								errorUsage = eu
 							}
@@ -1693,7 +1753,15 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			}
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity claude), returning collected usage")
-				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
+				return &antigravityStreamResult{
+					usage:                    finishUsage(),
+					firstTokenMs:             firstTokenMs,
+					clientDisconnect:         true,
+					nonBillableUpstreamError: nonBillableUpstreamError,
+				}, nil
+			}
+			if nonBillableUpstreamError {
+				return writeClaudeStreamSignalError()
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity)")
 			sendErrorEvent("stream_timeout")

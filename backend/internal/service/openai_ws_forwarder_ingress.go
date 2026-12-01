@@ -1100,6 +1100,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			result := buildTurnResult("")
 			result.ClientDisconnect = true
+			if atEvent != "error" || turnOutput.HasContent() {
+				result.NonBillableUpstreamError = false
+			}
 			applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput, payload, incompleteOpenAIWSTurn{
 				mode:       "ctx_pool",
 				model:      mappedModel,
@@ -1137,7 +1140,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if openAIWSMessageShouldParseUsage(eventType, upstreamMessage) {
 				parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
 			}
-			if eventType == "error" || eventType == "response.failed" {
+			failedTerminal := openAIWSMessageIsFailedTerminal(eventType, upstreamMessage)
+			if eventType == "error" || eventType == "response.failed" || failedTerminal {
 				cyberHit := markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
 				nonBillableUpstreamError = !cyberHit
 			} else if eventType == "response.completed" || eventType == "response.done" {
@@ -1288,9 +1292,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return nil, s.newOpenAIWSCapacityShedFailoverError(account, lease.HandshakeHeaders(), upstreamMessage, msg)
 				}
 				clientMessage := upstreamMessage
-				if eventType == "error" || eventType == "response.failed" {
+				if eventType == "error" || eventType == "response.failed" || failedTerminal {
 					if IsUpstreamFinancialError(0, clientMessage) {
-						clientMessage = redactUpstreamFinancialEvent(clientMessage, eventType)
+						redactType := eventType
+						if redactType != "error" {
+							redactType = "response.failed"
+						}
+						clientMessage = redactUpstreamFinancialEvent(clientMessage, redactType)
 					} else if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 						clientMessage = rewritten
 					}

@@ -227,6 +227,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 						} else {
 							flusher.Flush()
 							responseWritten = true
+							MarkResponseCommitted(c)
 						}
 					}
 					return &streamingResult{
@@ -310,17 +311,16 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				}
 				responseWritten := false
 				if !clientDisconnected {
-					var writeErr error
-					if eventType != "" {
-						_, writeErr = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventType, clientData)
-					} else {
-						_, writeErr = fmt.Fprintf(w, "data: %s\n\n", clientData)
+					outEventType := eventType
+					if outEventType == "" {
+						outEventType = "error"
 					}
-					if writeErr != nil {
+					if _, writeErr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", outEventType, clientData); writeErr != nil {
 						markClientGone("client write failed")
 					} else {
 						flusher.Flush()
 						responseWritten = true
+						MarkResponseCommitted(c)
 					}
 				}
 				return &streamingResult{

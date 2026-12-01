@@ -228,6 +228,24 @@ func isOpenAIWSTerminalEvent(eventType string) bool {
 	}
 }
 
+// openAIWSMessageIsFailedTerminal reports whether a response.completed or
+// response.done event carries an explicit upstream failure (response.status=="failed"
+// or a non-null/non-empty response.error / error field). Callers invoke this only
+// on terminal frames, never on streaming deltas.
+func openAIWSMessageIsFailedTerminal(eventType string, message []byte) bool {
+	if eventType != "response.completed" && eventType != "response.done" {
+		return false
+	}
+	if !bytes.Contains(message, []byte("failed")) && !bytes.Contains(message, []byte(`"error"`)) {
+		return false
+	}
+	if gjson.GetBytes(message, "response.status").String() == "failed" || gjson.GetBytes(message, "status").String() == "failed" {
+		return true
+	}
+	return openAIErrorValuePresent(gjson.GetBytes(message, "response.error")) ||
+		openAIErrorValuePresent(gjson.GetBytes(message, "error"))
+}
+
 func normalizeOpenAIWSTerminalEvent(eventType string) string {
 	switch strings.TrimSpace(eventType) {
 	case "response.completed":

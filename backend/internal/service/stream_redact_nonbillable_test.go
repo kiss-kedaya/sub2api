@@ -1031,3 +1031,268 @@ func TestAntigravityForward_PropagatesNonBillableUpstreamError(t *testing.T) {
 		require.NotContains(t, rec.Body.String(), reqID)
 	})
 }
+
+func TestStreamRedactAndNonBillable_ReviewRegressionCases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("antigravity_gemini_streaming_flat_error_after_comment_and_status_type_mapping", func(t *testing.T) {
+		const reqID = "20261201153000111111"
+		sse := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Check relay.example.com when build failed with error\"}]}}]}}\n\n" +
+			"event: error\n" +
+			": keepalive comment\n" +
+			"data: {\"code\":500,\"status\":\"INTERNAL\",\"message\":\"upstream https://relay.internal.example/v1 failed (request id: " + reqID + ")\"}\n\n"
+
+		svc := NewAntigravityGatewayService(
+			nil, nil, nil, nil, nil, nil,
+			NewSettingService(&antigravitySettingRepoStub{}, &config.Config{
+				Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+			}),
+			nil,
+		)
+		for _, redact := range []bool{true, false} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", nil)
+			bindGroupRedactOnContext(c, PlatformAntigravity, redact)
+
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}
+			res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.nonBillableUpstreamError)
+
+			out := rec.Body.String()
+			// Normal generated prose mentioning "error"/"failed" and a domain must remain untouched.
+			require.Contains(t, out, "Check relay.example.com when build failed with error")
+			if redact {
+				require.NotContains(t, out, "relay.internal.example")
+				require.NotContains(t, out, reqID)
+			} else {
+				require.Contains(t, out, "relay.internal.example")
+				require.Contains(t, out, reqID)
+			}
+		}
+
+		// Inline 429 new_api_error must map to rate_limit_error using sig.Status rather than generic upstream_error.
+		inline429 := "data: {\"error\":{\"code\":429,\"type\":\"new_api_error\",\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"throttled by https://relay.internal.example (request id: " + reqID + ")\"}}\n\n"
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", nil)
+		bindGroupRedactOnContext(c, PlatformAntigravity, true)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(inline429)),
+		}
+		res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+		require.NoError(t, err)
+		require.True(t, res.nonBillableUpstreamError)
+		require.Contains(t, rec.Body.String(), `"rate_limit_error"`)
+		require.NotContains(t, rec.Body.String(), "new_api_error")
+		require.NotContains(t, rec.Body.String(), "relay.internal.example")
+		require.NotContains(t, rec.Body.String(), reqID)
+	})
+
+	t.Run("antigravity_gemini_nonstream_flat_error_and_partial_then_error", func(t *testing.T) {
+		const reqID = "20261201153000222222"
+		svc := NewAntigravityGatewayService(
+			nil, nil, nil, nil, nil, nil,
+			NewSettingService(&antigravitySettingRepoStub{}, &config.Config{
+				Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+			}),
+			nil,
+		)
+
+		// Partial text followed by flat event: error must return the redacted error object, not the partial candidate.
+		sse := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial text\"}]}}]}}\n\n" +
+			"event: error\n" +
+			"data: {\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"upstream https://relay.internal.example overloaded (request id: " + reqID + ")\"}\n\n"
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", nil)
+		bindGroupRedactOnContext(c, PlatformAntigravity, true)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		res, err := svc.handleGeminiStreamToNonStreaming(c, resp, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.nonBillableUpstreamError)
+		out := rec.Body.String()
+		require.NotContains(t, out, "partial text", "explicit error must not be masked by partial candidate")
+		require.NotContains(t, out, "relay.internal.example")
+		require.NotContains(t, out, reqID)
+		require.Contains(t, out, "UNAVAILABLE")
+	})
+
+	t.Run("antigravity_claude_streaming_anthropic_error_envelope_preserves_semantics", func(t *testing.T) {
+		const reqID = "20261201153000333333"
+		sse := "event: error\n" +
+			"data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy on https://relay.internal.example (request id: " + reqID + ")\"}}\n\n"
+		svc := NewAntigravityGatewayService(
+			nil, nil, nil, nil, nil, nil,
+			NewSettingService(&antigravitySettingRepoStub{}, &config.Config{
+				Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+			}),
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		bindGroupRedactOnContext(c, PlatformAntigravity, true)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+		var streamErr *AnthropicPassthroughStreamError
+		require.ErrorAs(t, err, &streamErr)
+		require.Equal(t, 529, streamErr.StatusCode)
+		require.Equal(t, "overloaded_error", streamErr.ErrorType)
+		require.True(t, res.nonBillableUpstreamError)
+		require.Contains(t, rec.Body.String(), `"overloaded_error"`)
+		require.NotContains(t, rec.Body.String(), "relay.internal.example")
+		require.NotContains(t, rec.Body.String(), reqID)
+	})
+
+	t.Run("openai_ws_response_done_failed_redacts_and_waives_billing_across_all_three_paths", func(t *testing.T) {
+		const reqID = "20261201153000444444"
+		failedDone := `{"type":"response.done","response":{"id":"resp_done_fail","status":"failed","usage":{"input_tokens":77,"output_tokens":0},"error":{"type":"new_api_error","code":"server_error","message":"failed via https://relay.internal.example (request id: ` + reqID + `)"}}}`
+
+		// 1) HTTP bridge
+		{
+			body := "data: " + failedDone + "\n\n"
+			svc := &OpenAIGatewayService{
+				cfg: &config.Config{},
+				httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}},
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			bindGroupRedactOnContext(c, PlatformOpenAI, true)
+			payload := []byte(`{"type":"response.create","model":"gpt-5","input":"hi"}`)
+			var writes [][]byte
+			res, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, &Account{ID: 6101, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1}, "test-key-must-not-leak", payload, len(payload), "gpt-5", "", "", "", "", 2, func(frame []byte) error {
+				writes = append(writes, append([]byte(nil), frame...))
+				return nil
+			})
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.NonBillableUpstreamError)
+			require.Len(t, writes, 1)
+			require.NotContains(t, string(writes[0]), "relay.internal.example")
+			require.NotContains(t, string(writes[0]), reqID)
+			require.NotContains(t, string(writes[0]), "new_api_error")
+		}
+
+		// 2) WS v2 (streaming and non-streaming)
+		for _, stream := range []bool{true, false} {
+			cfg := newOpenAIWSV2TestConfig()
+			cfg.Security.URLAllowlist.Enabled = false
+			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+			pool := newOpenAIWSConnPool(cfg)
+			pool.setClientDialerForTest(&openAIWSCaptureDialer{conn: &openAIWSCaptureConn{events: [][]byte{[]byte(failedDone)}}})
+			svc := &OpenAIGatewayService{
+				cfg: cfg, httpUpstream: &httpUpstreamRecorder{}, cache: &stubGatewayCache{},
+				openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(), openaiWSPool: pool,
+			}
+			account := &Account{
+				ID: 6102, Name: "ws-v2-done-fail", Platform: PlatformOpenAI,
+				Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1,
+				Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+				Extra:       map[string]any{"responses_websockets_v2_enabled": true},
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			bindGroupRedactOnContext(c, PlatformOpenAI, true)
+			reqBody := `{"model":"gpt-5.1","stream":false,"input":"hi"}`
+			if stream {
+				reqBody = `{"model":"gpt-5.1","stream":true,"input":"hi"}`
+			}
+			res, err := svc.Forward(context.Background(), c, account, []byte(reqBody))
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.NonBillableUpstreamError)
+			require.NotContains(t, rec.Body.String(), "relay.internal.example")
+			require.NotContains(t, rec.Body.String(), reqID)
+			require.NotContains(t, rec.Body.String(), "new_api_error")
+		}
+	})
+
+	t.Run("openai_ws_http_bridge_non2xx_strips_request_id_when_redacting", func(t *testing.T) {
+		const reqID = "20261201153000555555"
+		errJSON := `{"error":{"type":"new_api_error","message":"upstream https://relay.internal.example failed (request id: ` + reqID + `)"}}`
+		for _, redact := range []bool{true, false} {
+			svc := &OpenAIGatewayService{
+				cfg: &config.Config{},
+				httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(errJSON)),
+				}},
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			bindGroupRedactOnContext(c, PlatformOpenAI, redact)
+			payload := []byte(`{"type":"response.create","model":"gpt-5","input":"hi"}`)
+			var writes [][]byte
+			_, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, &Account{ID: 6103, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1}, "test-key-must-not-leak", payload, len(payload), "gpt-5", "", "", "", "", 2, func(frame []byte) error {
+				writes = append(writes, append([]byte(nil), frame...))
+				return nil
+			})
+			require.Error(t, err)
+			require.Len(t, writes, 1)
+			if redact {
+				require.NotContains(t, string(writes[0]), "relay.internal.example")
+				require.NotContains(t, string(writes[0]), reqID)
+			} else {
+				require.Contains(t, string(writes[0]), "relay.internal.example")
+				require.Contains(t, string(writes[0]), reqID)
+			}
+		}
+	})
+
+	t.Run("openai_ws_v2_financial_error_redacted_even_with_group_redact_off", func(t *testing.T) {
+		finErr := `{"type":"error","error":{"type":"upstream_error","code":"insufficient_quota","message":"余额不足 https://relay.internal.example"}}`
+		cfg := newOpenAIWSV2TestConfig()
+		cfg.Security.URLAllowlist.Enabled = false
+		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+		cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+		pool := newOpenAIWSConnPool(cfg)
+		pool.setClientDialerForTest(&openAIWSCaptureDialer{conn: &openAIWSCaptureConn{events: [][]byte{[]byte(finErr)}}})
+		svc := &OpenAIGatewayService{
+			cfg: cfg, httpUpstream: &httpUpstreamRecorder{}, cache: &stubGatewayCache{},
+			openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(), openaiWSPool: pool,
+		}
+		account := &Account{
+			ID: 6104, Name: "ws-v2-fin", Platform: PlatformOpenAI,
+			Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+			Extra:       map[string]any{"responses_websockets_v2_enabled": true},
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		bindGroupRedactOnContext(c, PlatformOpenAI, false)
+		_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.1","stream":true,"input":"hi"}`))
+		require.Error(t, err)
+		require.Contains(t, rec.Body.String(), UpstreamUnavailableMessage)
+		require.NotContains(t, rec.Body.String(), "余额不足")
+		require.NotContains(t, rec.Body.String(), "relay.internal.example")
+	})
+}
