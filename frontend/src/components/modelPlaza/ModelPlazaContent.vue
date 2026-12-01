@@ -92,7 +92,10 @@ const searchActive = computed(() => searchQuery.value.trim() !== '')
 const descriptionHtml = computed(() => {
   const md = props.response?.description?.trim()
   if (!md) return ''
-  return sanitizeMarkdownHtml(marked.parse(md) as string)
+  return sanitizeMarkdownHtml(
+    marked.parse(md) as string,
+    props.response?.description_is_subsite ? { forbidExternalImages: true } : undefined
+  )
 })
 
 /** 生效倍率 = 用户专属倍率 ?? 分组默认倍率。 */

@@ -58,6 +58,7 @@ type adminSubsiteItemDTO struct {
 	LogoURL                 string                  `json:"logo_url,omitempty"`
 	ContactURL              string                  `json:"contact_url,omitempty"`
 	FooterText              string                  `json:"footer_text,omitempty"`
+	ModelPlazaDescription   string                  `json:"model_plaza_description,omitempty"`
 	RebateMode              string                  `json:"rebate_mode"`
 	MaxMarkupRatio          float64                 `json:"max_markup_ratio"`
 	CommissionFreezeDays    int                     `json:"commission_freeze_days"`
@@ -196,6 +197,7 @@ func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView,
 		LogoURL:                 v.Subsite.LogoURL,
 		ContactURL:              v.Subsite.ContactURL,
 		FooterText:              v.Subsite.FooterText,
+		ModelPlazaDescription:   v.Subsite.ModelPlazaDescription,
 		RebateMode:              v.Subsite.RebateMode,
 		MaxMarkupRatio:          v.Subsite.MaxMarkupRatio,
 		CommissionFreezeDays:    v.Subsite.CommissionFreezeDays,

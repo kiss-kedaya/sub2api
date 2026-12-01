@@ -57,6 +57,7 @@ export interface AdminSubsiteItem {
   logo_url?: string
   contact_url?: string
   footer_text?: string
+  model_plaza_description?: string
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
   commission_freeze_days: number

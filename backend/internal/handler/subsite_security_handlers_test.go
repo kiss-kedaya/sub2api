@@ -637,3 +637,110 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 	require.True(t, strings.HasPrefix(wCBMain.Header().Get("Location"), wechatPaymentOAuthFrontendCB+"#"), "main-site payment callback must stay on main site")
 	require.NotContains(t, wCBMain.Header().Get("Location"), "other.sub.example.com")
 }
+
+func TestSubsite_ModelPlazaDescriptionResolutionAndTenantIsolation(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(51)
+	subB := int64(52)
+	subEmpty := int64(53)
+	userSubA := int64(601)
+	userSubEmpty := int64(602)
+	ownerUser := int64(603) // subsite owner has SubsiteID == nil
+
+	subRepo := &h4SubsiteRepoStub{
+		subsites: map[int64]*service.Subsite{
+			subA: {
+				ID:                    subA,
+				OwnerUserID:           ownerUser,
+				Status:                service.SubsiteStatusActive,
+				SiteName:              "Sub A",
+				ModelPlazaDescription: "### Sub A 价格说明\n- **1R=1USD**",
+			},
+			subB: {
+				ID:                    subB,
+				OwnerUserID:           604,
+				Status:                service.SubsiteStatusActive,
+				SiteName:              "Sub B",
+				ModelPlazaDescription: "### Sub B 专属说明",
+			},
+			subEmpty: {
+				ID:                    subEmpty,
+				OwnerUserID:           605,
+				Status:                service.SubsiteStatusActive,
+				SiteName:              "Sub Empty",
+				ModelPlazaDescription: "",
+			},
+		},
+		userSubsite: map[int64]*int64{
+			userSubA:     &subA,
+			userSubEmpty: &subEmpty,
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	userRepo := &h4UserRepoStub{
+		users: map[int64]*service.User{
+			userSubA:     {ID: userSubA, Email: "a@sub.test", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &subA},
+			userSubEmpty: {ID: userSubEmpty, Email: "e@sub.test", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &subEmpty},
+			ownerUser:    {ID: ownerUser, Email: "owner@sub.test", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: nil},
+		},
+	}
+	apiKeySvc := service.NewAPIKeyService(nil, userRepo, nil, &h4UserSubRepoStub{}, nil, nil, &config.Config{})
+	apiKeySvc.SetSubsiteService(subSvc)
+
+	tenantA := &service.SubsiteTenant{
+		ID:                    subA,
+		Status:                service.SubsiteStatusActive,
+		Domain:                "a.example.test",
+		DomainStatus:          service.SubsiteDomainStatusActive,
+		ModelPlazaDescription: "### Sub A 价格说明\n- **1R=1USD**",
+	}
+	tenantB := &service.SubsiteTenant{
+		ID:                    subB,
+		Status:                service.SubsiteStatusActive,
+		Domain:                "b.example.test",
+		DomainStatus:          service.SubsiteDomainStatusActive,
+		ModelPlazaDescription: "### Sub B 专属说明",
+	}
+	tenantSuspended := &service.SubsiteTenant{
+		ID:                    subA,
+		Status:                service.SubsiteStatusSuspended,
+		Domain:                "a.example.test",
+		DomainStatus:          service.SubsiteDomainStatusActive,
+		ModelPlazaDescription: "### Sub A 价格说明\n- **1R=1USD**",
+	}
+
+	// 1. Authenticated subsite A user visiting main site (nil tenant) still gets Sub A custom description
+	desc, ok := apiKeySvc.ResolveSubsitePlazaDescription(ctx, userSubA, nil)
+	require.True(t, ok)
+	require.Equal(t, "### Sub A 价格说明\n- **1R=1USD**", desc)
+
+	// 2. Authenticated subsite A user visiting Sub B domain MUST NOT see Sub B's copy
+	desc, ok = apiKeySvc.ResolveSubsitePlazaDescription(ctx, userSubA, tenantB)
+	require.True(t, ok)
+	require.Equal(t, "### Sub A 价格说明\n- **1R=1USD**", desc)
+
+	// 3. Authenticated subsite user whose subsite left description empty falls back to main (never leaks tenantB)
+	desc, ok = apiKeySvc.ResolveSubsitePlazaDescription(ctx, userSubEmpty, tenantB)
+	require.False(t, ok)
+	require.Empty(t, desc)
+
+	// 4. Anonymous visitor on active Sub A domain gets Sub A custom description
+	desc, ok = apiKeySvc.ResolveSubsitePlazaDescription(ctx, 0, tenantA)
+	require.True(t, ok)
+	require.Equal(t, "### Sub A 价格说明\n- **1R=1USD**", desc)
+
+	// 5. Subsite owner (SubsiteID == nil) previewing active Sub A domain sees Sub A custom description
+	desc, ok = apiKeySvc.ResolveSubsitePlazaDescription(ctx, ownerUser, tenantA)
+	require.True(t, ok)
+	require.Equal(t, "### Sub A 价格说明\n- **1R=1USD**", desc)
+
+	// 6. Main-site user / anonymous visitor on main domain gets fallback (ok=false)
+	desc, ok = apiKeySvc.ResolveSubsitePlazaDescription(ctx, ownerUser, nil)
+	require.False(t, ok)
+	require.Empty(t, desc)
+
+	// 7. Suspended tenant falls back cleanly
+	desc, ok = apiKeySvc.ResolveSubsitePlazaDescription(ctx, 0, tenantSuspended)
+	require.False(t, ok)
+	require.Empty(t, desc)
+}

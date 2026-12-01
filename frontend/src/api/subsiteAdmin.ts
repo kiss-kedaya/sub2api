@@ -33,6 +33,7 @@ export interface SubsiteProfile {
   logo_url: string
   contact_url: string
   footer_text: string
+  model_plaza_description?: string
   show_main_announcements?: boolean
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
@@ -95,6 +96,7 @@ export interface SubsiteBrandConfig {
   logo_url: string
   contact_url: string
   footer_text: string
+  model_plaza_description?: string
   show_main_announcements?: boolean
 }
 

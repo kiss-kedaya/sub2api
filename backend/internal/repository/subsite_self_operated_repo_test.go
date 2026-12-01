@@ -65,7 +65,7 @@ func TestSubsiteRepository_InviteRebateConfigAndUserRates(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "owner_user_id", "email", "username", "status",
 			"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
-			"show_main_announcements", "auto_approve_domains",
+			"model_plaza_description", "show_main_announcements", "auto_approve_domains",
 			"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 			"max_markup_ratio", "commission_freeze_days",
 			"daily_transfer_limit", "admin_note",
@@ -73,7 +73,7 @@ func TestSubsiteRepository_InviteRebateConfigAndUserRates(t *testing.T) {
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(9), int64(42), "owner@example.test", "owner42", service.SubsiteStatusActive,
-			"Site", "", "", "", "", true, false,
+			"Site", "", "", "", "", "", true, false,
 			service.SubsiteRebateModeHybrid, false, 12.5, 3.0, 7, 1000.0, "",
 			nil, nil, nil, nil, now, now,
 		))

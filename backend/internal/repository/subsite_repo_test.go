@@ -433,12 +433,12 @@ func TestSubsiteRepo_P2_2_CloseSubsiteAtomicSingleTxExcludesAdmins(t *testing.T)
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "owner_user_id", "email", "username", "status",
 			"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
-			"show_main_announcements", "auto_approve_domains",
+			"model_plaza_description", "show_main_announcements", "auto_approve_domains",
 			"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 			"max_markup_ratio", "commission_freeze_days", "daily_transfer_limit",
 			"admin_note", "approved_at", "approved_by", "suspended_at", "closed_at", "created_at", "updated_at",
 		}).AddRow(int64(3), int64(30), "o@e.test", "o", service.SubsiteStatusClosed,
-			"Site", "", "", "", "", true, false,
+			"Site", "", "", "", "", "", true, false,
 			service.SubsiteRebateModeSpreadOnly, false, nil, 3.0, 7, 1000.0,
 			"violation", nil, nil, nil, now, now, now))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
@@ -939,7 +939,7 @@ func TestSubsiteRepo_UpdateSubsiteAdminConfig_UpdatesSiteName(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "owner_user_id", "email", "username", "status",
 			"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
-			"show_main_announcements", "auto_approve_domains",
+			"model_plaza_description", "show_main_announcements", "auto_approve_domains",
 			"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 			"max_markup_ratio", "commission_freeze_days",
 			"daily_transfer_limit", "admin_note",
@@ -947,7 +947,7 @@ func TestSubsiteRepo_UpdateSubsiteAdminConfig_UpdatesSiteName(t *testing.T) {
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(9), int64(42), "owner@example.test", "owner42", service.SubsiteStatusActive,
-			newName, "", "", "", "",
+			newName, "", "", "", "", "",
 			true, autoApprove,
 			mode, true, nil, 3.0, 7,
 			1000.0, "",

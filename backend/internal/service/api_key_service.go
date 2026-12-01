@@ -764,6 +764,54 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 	return filterOutSelfOperatedPlazaGroups(groups), userRates
 }
 
+// ResolveSubsitePlazaDescription returns the active subsite's custom Model Plaza
+// Markdown pricing description when applicable:
+//   - Authenticated subsite end-users (user.SubsiteID != nil) always resolve
+//     against their own subsite so they never see another tenant's copy.
+//   - Anonymous visitors and non-subsite users (including a subsite owner previewing
+//     their own custom domain) resolve against the active request tenant.
+//
+// Returns ("", false) when no custom description is configured so callers fall
+// back cleanly to the platform description.
+func (s *APIKeyService) ResolveSubsitePlazaDescription(
+	ctx context.Context,
+	userID int64,
+	tenant *SubsiteTenant,
+) (string, bool) {
+	if s == nil {
+		if tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.ModelPlazaDescription) != "" {
+			return tenant.ModelPlazaDescription, true
+		}
+		return "", false
+	}
+
+	if userID > 0 && s.userRepo != nil {
+		user, err := s.userRepo.GetByID(ctx, userID)
+		if err != nil {
+			return "", false
+		}
+		if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+			if s.subsiteService != nil {
+				return s.subsiteService.GetModelPlazaDescriptionForSubsite(ctx, *user.SubsiteID)
+			}
+			if tenant != nil && tenant.IsActive() && tenant.ID == *user.SubsiteID && strings.TrimSpace(tenant.ModelPlazaDescription) != "" {
+				return tenant.ModelPlazaDescription, true
+			}
+			return "", false
+		}
+	}
+
+	if tenant != nil && tenant.IsActive() {
+		if strings.TrimSpace(tenant.ModelPlazaDescription) != "" {
+			return tenant.ModelPlazaDescription, true
+		}
+		if s.subsiteService != nil {
+			return s.subsiteService.GetModelPlazaDescriptionForSubsite(ctx, tenant.ID)
+		}
+	}
+	return "", false
+}
+
 // SetLastUsedScheduler routes authentication activity timestamps to the
 // process-wide deferred batcher. It is intentionally a narrow callback so the
 // API-key service does not depend on the DeferredService concrete type.

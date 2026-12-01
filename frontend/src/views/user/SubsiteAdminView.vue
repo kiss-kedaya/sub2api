@@ -1290,6 +1290,94 @@
                     data-testid="brand-footer-text"
                   />
                 </UFormField>
+
+                <div class="space-y-2 md:col-span-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <label class="text-sm font-medium text-default">
+                        {{ t('subsiteAdmin.brand.modelPlazaDescription') }}
+                      </label>
+                      <UBadge
+                        :color="brandPlazaDescIsCustom ? 'primary' : 'neutral'"
+                        variant="subtle"
+                        size="sm"
+                        data-testid="brand-model-plaza-description-badge"
+                      >
+                        {{
+                          brandPlazaDescIsCustom
+                            ? t('subsiteAdmin.brand.modelPlazaDescriptionCustomBadge')
+                            : t('subsiteAdmin.brand.modelPlazaDescriptionInheritBadge')
+                        }}
+                      </UBadge>
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      <div class="inline-flex items-center rounded-lg border border-default bg-elevated/60 p-0.5">
+                        <UButton
+                          type="button"
+                          size="xs"
+                          :color="brandPlazaDescMode === 'edit' ? 'primary' : 'neutral'"
+                          :variant="brandPlazaDescMode === 'edit' ? 'soft' : 'ghost'"
+                          icon="i-lucide-pencil"
+                          :label="t('subsiteAdmin.brand.modelPlazaDescriptionEdit')"
+                          data-testid="brand-model-plaza-desc-edit-btn"
+                          @click="brandPlazaDescMode = 'edit'"
+                        />
+                        <UButton
+                          type="button"
+                          size="xs"
+                          :color="brandPlazaDescMode === 'preview' ? 'primary' : 'neutral'"
+                          :variant="brandPlazaDescMode === 'preview' ? 'soft' : 'ghost'"
+                          icon="i-lucide-eye"
+                          :label="t('subsiteAdmin.brand.modelPlazaDescriptionPreview')"
+                          data-testid="brand-model-plaza-desc-preview-btn"
+                          @click="brandPlazaDescMode = 'preview'"
+                        />
+                      </div>
+                      <UButton
+                        v-if="brandPlazaDescIsCustom"
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="ghost"
+                        icon="i-lucide-x"
+                        :label="t('subsiteAdmin.brand.modelPlazaDescriptionClear')"
+                        data-testid="brand-model-plaza-desc-clear-btn"
+                        @click="brandForm.model_plaza_description = ''"
+                      />
+                    </div>
+                  </div>
+
+                  <UTextarea
+                    v-if="brandPlazaDescMode === 'edit'"
+                    v-model="brandForm.model_plaza_description"
+                    :rows="6"
+                    maxlength="10000"
+                    class="w-full font-mono text-sm"
+                    :placeholder="t('subsiteAdmin.brand.modelPlazaDescriptionPlaceholder')"
+                    data-testid="brand-model-plaza-description"
+                  />
+                  <div
+                    v-else
+                    class="min-h-[148px] rounded-xl border border-default bg-elevated/50 px-4 py-3 text-sm"
+                    data-testid="brand-model-plaza-description-preview"
+                  >
+                    <div
+                      v-if="brandPlazaDescPreviewHtml"
+                      class="subsite-plaza-desc-preview"
+                      v-html="brandPlazaDescPreviewHtml"
+                    ></div>
+                    <p v-else class="py-6 text-center text-xs text-muted">
+                      {{ t('subsiteAdmin.brand.modelPlazaDescriptionEmptyPreview') }}
+                    </p>
+                  </div>
+
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                    <span>{{ t('subsiteAdmin.brand.modelPlazaDescriptionHint') }}</span>
+                    <span class="shrink-0 tabular-nums" :class="brandPlazaDescCharCount > 10000 ? 'text-error' : ''">
+                      {{ brandPlazaDescCharCount }} / 10000
+                    </span>
+                  </div>
+                </div>
               </div>
 
               <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1303,7 +1391,7 @@
                   type="submit"
                   color="primary"
                   :loading="savingBrand"
-                  :disabled="!brandForm.site_name.trim() || Boolean(brandLogoError) || Boolean(brandContactError)"
+                  :disabled="!brandForm.site_name.trim() || Boolean(brandLogoError) || Boolean(brandContactError) || brandPlazaDescCharCount > 10000"
                   :label="t('common.save')"
                   data-testid="brand-save-btn"
                 />
@@ -4089,6 +4177,8 @@ import { useClipboard } from '@/composables/useClipboard'
 import { useDialogStack } from '@/composables/useDialogStack'
 import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { marked } from 'marked'
+import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import {
   subsiteAdminAPI,
   type BatchSubsiteGroupItem,
@@ -5102,13 +5192,23 @@ async function confirmDeleteDomain() {
 const brandLoaded = ref(false)
 const savingBrand = ref(false)
 const brandLogoLoadFailed = ref(false)
+const brandPlazaDescMode = ref<'edit' | 'preview'>('edit')
 const brandForm = reactive<SubsiteBrandConfig>({
   site_name: '',
   site_subtitle: '',
   logo_url: '',
   contact_url: '',
   footer_text: '',
+  model_plaza_description: '',
   show_main_announcements: true,
+})
+
+const brandPlazaDescCharCount = computed(() => Array.from(brandForm.model_plaza_description || '').length)
+const brandPlazaDescIsCustom = computed(() => (brandForm.model_plaza_description || '').trim().length > 0)
+const brandPlazaDescPreviewHtml = computed(() => {
+  const md = (brandForm.model_plaza_description || '').trim()
+  if (!md) return ''
+  return sanitizeMarkdownHtml(marked.parse(md) as string, { forbidExternalImages: true })
 })
 
 const brandLogoError = computed(() => {
@@ -5176,6 +5276,7 @@ async function loadBrandAndAnnouncements() {
     brandForm.logo_url = brand.logo_url || ''
     brandForm.contact_url = brand.contact_url || ''
     brandForm.footer_text = brand.footer_text || ''
+    brandForm.model_plaza_description = brand.model_plaza_description || ''
     brandForm.show_main_announcements = brand.show_main_announcements !== false
     brandLogoLoadFailed.value = false
     announcements.value = annRes.items || []
@@ -5204,6 +5305,7 @@ async function handleSaveBrand() {
       logo_url: brandForm.logo_url,
       contact_url: brandForm.contact_url,
       footer_text: brandForm.footer_text,
+      model_plaza_description: brandForm.model_plaza_description ?? '',
       show_main_announcements: brandForm.show_main_announcements,
     })
     if (overview.value) {
@@ -5212,6 +5314,7 @@ async function handleSaveBrand() {
       overview.value.subsite.logo_url = saved.logo_url
       overview.value.subsite.contact_url = saved.contact_url
       overview.value.subsite.footer_text = saved.footer_text
+      overview.value.subsite.model_plaza_description = saved.model_plaza_description || ''
       overview.value.subsite.show_main_announcements = saved.show_main_announcements
     }
     void appStore.fetchPublicSettings?.(true)
@@ -7400,3 +7503,46 @@ onUnmounted(() => {
   }
 })
 </script>
+
+<style scoped>
+@reference "../../style.css";
+
+.subsite-plaza-desc-preview {
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.subsite-plaza-desc-preview :deep(h1),
+.subsite-plaza-desc-preview :deep(h2),
+.subsite-plaza-desc-preview :deep(h3) {
+  @apply mb-2 mt-3 font-semibold text-highlighted first:mt-0;
+}
+
+.subsite-plaza-desc-preview :deep(p) {
+  @apply mb-2 text-default last:mb-0;
+}
+
+.subsite-plaza-desc-preview :deep(a) {
+  @apply text-primary-600 underline underline-offset-4 hover:text-primary-700 dark:text-primary-300;
+}
+
+.subsite-plaza-desc-preview :deep(ul) {
+  @apply mb-2 list-disc pl-5;
+}
+
+.subsite-plaza-desc-preview :deep(ol) {
+  @apply mb-2 list-decimal pl-5;
+}
+
+.subsite-plaza-desc-preview :deep(li) {
+  @apply mb-0.5 text-default;
+}
+
+.subsite-plaza-desc-preview :deep(code) {
+  @apply rounded bg-muted px-1.5 py-0.5 font-mono text-xs;
+}
+
+.subsite-plaza-desc-preview :deep(blockquote) {
+  @apply my-2 border-l-4 border-default pl-3 text-muted;
+}
+</style>

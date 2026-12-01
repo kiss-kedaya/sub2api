@@ -2,6 +2,7 @@ package handler
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -131,8 +132,9 @@ type modelPlazaGroup struct {
 
 // modelPlazaResponse 广场页响应。
 type modelPlazaResponse struct {
-	Description string            `json:"description"`
-	Groups      []modelPlazaGroup `json:"groups"`
+	Description          string            `json:"description"`
+	DescriptionIsSubsite bool              `json:"description_is_subsite,omitempty"`
+	Groups               []modelPlazaGroup `json:"groups"`
 }
 
 // Get 返回模型广场数据。
@@ -214,12 +216,14 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
+	description := rt.Description
+	descriptionIsSubsite := false
+	tenant, _ := service.SubsiteTenantFromContext(c.Request.Context())
 	if h.apiKeyService != nil {
 		var userID int64
 		if authed {
 			userID = subject.UserID
 		}
-		tenant, _ := service.SubsiteTenantFromContext(c.Request.Context())
 		visible, userRates = h.apiKeyService.FilterAndOverlaySubsitePlazaGroups(
 			c.Request.Context(),
 			userID,
@@ -228,6 +232,13 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 			allowedGroups,
 			userRates,
 		)
+		if customDesc, ok := h.apiKeyService.ResolveSubsitePlazaDescription(c.Request.Context(), userID, tenant); ok {
+			description = customDesc
+			descriptionIsSubsite = true
+		}
+	} else if tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.ModelPlazaDescription) != "" {
+		description = tenant.ModelPlazaDescription
+		descriptionIsSubsite = true
 	}
 
 	out := make([]modelPlazaGroup, 0, len(visible))
@@ -235,8 +246,9 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		out = append(out, toModelPlazaGroupDTO(&visible[i], userRates, qualityStatuses))
 	}
 	response.Success(c, modelPlazaResponse{
-		Description: rt.Description,
-		Groups:      out,
+		Description:          description,
+		DescriptionIsSubsite: descriptionIsSubsite,
+		Groups:               out,
 	})
 }
 

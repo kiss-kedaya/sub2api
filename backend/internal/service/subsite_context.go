@@ -167,6 +167,7 @@ type SubsiteTenant struct {
 	LogoURL                 string   `json:"logo_url"`
 	ContactURL              string   `json:"contact_url"`
 	FooterText              string   `json:"footer_text"`
+	ModelPlazaDescription   string   `json:"model_plaza_description"`
 	ShowMainAnnouncements   *bool    `json:"show_main_announcements,omitempty"`
 	RebateMode              string   `json:"rebate_mode"`
 	InviteRebateEnabled     bool     `json:"invite_rebate_enabled"`
