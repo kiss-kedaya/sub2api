@@ -55,6 +55,9 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	if sanitized, changed := sanitizeAnthropicFallbackFields(body, clientBeta); changed {
 		body = sanitized
 	}
+	if hoisted, changed := hoistAnthropicSystemRoleMessages(body, clientBeta); changed {
+		body = normalizeCacheControlTTLOrder(enforceCacheControlLimit(hoisted))
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
