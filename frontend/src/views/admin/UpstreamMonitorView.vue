@@ -214,7 +214,7 @@
           <UButton icon="i-lucide-chevron-right" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="alertPage >= alertPages" @click="loadAlerts(alertPage + 1)" />
         </div>
       </section>
-      <PageToolbar>
+      <PageToolbar v-if="activeTab === 'overview'">
         <template #left>
           <UInput v-model="search" icon="i-lucide-search" class="w-64 max-w-full" :placeholder="text('搜索账号名称或备注', 'Search name or note')" :aria-label="text('搜索账号', 'Search accounts')" />
         </template>
