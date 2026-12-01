@@ -220,17 +220,12 @@ func inspectLegacyInstallationSecrets(ctx context.Context, client *ent.Client, k
 			_, err := encryptor.Decrypt(value)
 			valid = err == nil
 		case "payment":
-			// The legacy decoder assumes a 12-byte nonce. Validate its framing
-			// first so malformed data cannot panic during startup validation.
-			parts := strings.Split(value, ":")
-			if len(parts) == 3 {
-				nonce, nonceErr := base64.StdEncoding.DecodeString(parts[0])
-				tag, tagErr := base64.StdEncoding.DecodeString(parts[1])
-				if nonceErr == nil && tagErr == nil && len(nonce) == 12 && len(tag) == 16 {
-					//nolint:staticcheck // Registration must preserve historical payment ciphertext.
-					_, err := payment.Decrypt(value, key)
-					valid = err == nil
-				}
+			// Support both current v2-prefixed ciphertext ("v2:iv:authTag:ciphertext")
+			// and legacy 3-part ciphertext ("iv:authTag:ciphertext"). Non-ciphertext
+			// values fail closed here (plaintext JSON rows are already filtered above).
+			if payment.IsEncryptedProviderConfig(value) {
+				_, err := payment.DecryptProviderConfig(value, key)
+				valid = err == nil
 			}
 		case "wallet":
 			// Reuse the wallet's domain-separated cipher and format checks.
@@ -294,7 +289,7 @@ func inspectLegacyInstallationSecrets(ctx context.Context, client *ent.Client, k
 	}
 	if err := stream("payment provider configuration", `SELECT config FROM payment_provider_instances WHERE config <> ''`, func(value string) error {
 		if json.Valid([]byte(value)) {
-			return nil // Current provider configuration is plaintext JSON.
+			return nil // Pre-encryption plaintext JSON has no installation-key dependency.
 		}
 		return check("payment provider configuration", "payment", value)
 	}); err != nil {

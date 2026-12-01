@@ -154,11 +154,17 @@ func TestDecryptInvalidFormat(t *testing.T) {
 		"nodelimiter",
 		"only:two",
 		"invalid:base64:!!!",
+		"AA==:AAAAAAAAAAAAAAAAAAAAAA==:AA==", // 1-byte IV (must not panic in gcm.Open)
+		"AAAAAAAAAAAAAAAA:AA==:AA==",         // 1-byte auth tag
 	}
 	for _, input := range invalidInputs {
 		_, err := Decrypt(input, key)
 		if err == nil {
 			t.Fatalf("Decrypt(%q) should fail but got nil error", input)
+		}
+		_, err = DecryptProviderConfig(ProviderConfigCipherPrefix+input, key)
+		if err == nil {
+			t.Fatalf("DecryptProviderConfig(%q) should fail but got nil error", ProviderConfigCipherPrefix+input)
 		}
 	}
 }
