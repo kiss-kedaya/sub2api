@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"math/big"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -34,17 +36,18 @@ const (
 // mutations while keeping SubsiteService cycle-free and preserving cache/session
 // invalidation and secret-scrubbed audit invariants.
 type SubsiteConsoleService struct {
-	subsiteService  *SubsiteService
-	userRepo        UserRepository
-	apiKeyRepo      APIKeyRepository
-	announcementSvc *AnnouncementService
-	authService     *AuthService
-	emailService    *EmailService
-	totpService     *TotpService
-	billingCache    *BillingCacheService
-	authCache       APIKeyAuthCacheInvalidator
-	settingService  *SettingService
-	securityService *SubsiteSecurityService
+	subsiteService           *SubsiteService
+	userRepo                 UserRepository
+	apiKeyRepo               APIKeyRepository
+	announcementSvc          *AnnouncementService
+	authService              *AuthService
+	emailService             *EmailService
+	totpService              *TotpService
+	billingCache             *BillingCacheService
+	authCache                APIKeyAuthCacheInvalidator
+	settingService           *SettingService
+	securityService          *SubsiteSecurityService
+	groupPriceChangeNotifier SubsiteGroupPriceChangeNotifier
 }
 
 func NewSubsiteConsoleService(
@@ -92,6 +95,15 @@ func (s *SubsiteConsoleService) SecurityService() *SubsiteSecurityService {
 		return nil
 	}
 	return s.securityService
+}
+
+// SetGroupPriceChangeNotifier attaches the optional GroupWatch notifier used to
+// alert subsite subscribers after committed retail rate updates.
+func (s *SubsiteConsoleService) SetGroupPriceChangeNotifier(n SubsiteGroupPriceChangeNotifier) {
+	if s == nil {
+		return
+	}
+	s.groupPriceChangeNotifier = n
 }
 
 func (s *SubsiteConsoleService) repo() SubsiteRepository {
@@ -609,6 +621,76 @@ type subsiteDistributionRevokeRepository interface {
 	BatchUpdateGroupSubsiteDistributionWithRevoke(ctx context.Context, items []SubsiteDistributableGroupBatchUpdateItem) ([]int64, error)
 }
 
+// SubsiteTicketAttachmentRepository is an optional SubsiteRepository extension
+// providing tenant-scoped ticket image storage and attachment-aware mutations.
+type SubsiteTicketAttachmentRepository interface {
+	UploadSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID int64, record TicketAttachmentRecord) (*TicketAttachment, error)
+	GetSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID, ticketID, attachmentID int64) (*TicketAttachmentContent, error)
+	DeletePendingSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID, attachmentID int64) error
+	CreateSubsiteOwnerTicketWithAttachments(ctx context.Context, subsiteID, ownerUserID int64, subject, content, priority string, attachmentIDs []int64, imageOnly bool) (*SubsiteTicketDetail, error)
+	ReplySubsiteTicketWithAttachments(ctx context.Context, subsiteID, ownerUserID, ticketID int64, content string, attachmentIDs []int64, imageOnly bool) (*SubsiteTicketMessageItem, error)
+}
+
+func computeSubsiteGroupPriceChange(
+	subsite *Subsite,
+	target SubsiteDistributableGroup,
+	existingByGroup map[int64]SubsiteGroupConfig,
+	cfg *SubsiteGroupConfig,
+	floor, maxMarkup float64,
+) (SubsiteGroupPriceChangeInput, bool) {
+	if subsite == nil || cfg == nil || !cfg.Enabled {
+		return SubsiteGroupPriceChangeInput{}, false
+	}
+	if subsite.Status != "" && subsite.Status != SubsiteStatusActive {
+		return SubsiteGroupPriceChangeInput{}, false
+	}
+	var wasVisible bool
+	var oldEffective float64
+	if existing, ok := existingByGroup[target.ID]; ok {
+		wasVisible = existing.Enabled
+		oldEffective = ComputeSubsiteEffectiveRate(floor, existing.RateMultiplier, maxMarkup)
+	} else {
+		// When the subsite has no group configs at all, distributable groups are
+		// visible at floor rate; once any group config exists, unconfigured groups
+		// are hidden by default so enabling them must not emit a wholesale-floor diff.
+		wasVisible = len(existingByGroup) == 0
+		oldEffective = floor
+	}
+	newEffective := ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, maxMarkup)
+	if !wasVisible || !floatDiffers(oldEffective, newEffective) {
+		return SubsiteGroupPriceChangeInput{}, false
+	}
+	displayName := cfg.DisplayName
+	if displayName == "" {
+		displayName = target.Name
+	}
+	return SubsiteGroupPriceChangeInput{
+		SubsiteID: subsite.ID,
+		GroupID:   target.ID,
+		GroupName: displayName,
+		Platform:  target.Platform,
+		OldRate:   oldEffective,
+		NewRate:   newEffective,
+	}, true
+}
+
+func (s *SubsiteConsoleService) dispatchSubsiteGroupPriceChanges(ctx context.Context, changes []SubsiteGroupPriceChangeInput) {
+	if s == nil || s.groupPriceChangeNotifier == nil || len(changes) == 0 {
+		return
+	}
+	for _, change := range changes {
+		func(ch SubsiteGroupPriceChangeInput) {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("panic dispatching subsite group price change",
+						"subsite_id", ch.SubsiteID, "group_id", ch.GroupID, "recover", r)
+				}
+			}()
+			s.groupPriceChangeNotifier.NotifySubsiteGroupPriceChanged(ctx, ch)
+		}(change)
+	}
+}
+
 func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *Subsite, groupID int64, input SubsiteOwnerGroupUpdateInput) (*SubsiteOwnerGroupView, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
@@ -650,6 +732,24 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		RateMultiplier: input.RateMultiplier,
 		SortOrder:      input.SortOrder,
 	}
+
+	var (
+		priceChange  SubsiteGroupPriceChangeInput
+		shouldNotify bool
+	)
+	if s.groupPriceChangeNotifier != nil {
+		if existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID); cfgErr != nil {
+			slog.Warn("subsite group update: failed to snapshot prior configs for group watch",
+				"subsite_id", subsite.ID, "group_id", groupID, "error", cfgErr)
+		} else {
+			existingByGroup := make(map[int64]SubsiteGroupConfig, len(existingCfgs))
+			for _, ec := range existingCfgs {
+				existingByGroup[ec.GroupID] = ec
+			}
+			priceChange, shouldNotify = computeSubsiteGroupPriceChange(subsite, *target, existingByGroup, cfg, floor, maxMarkup)
+		}
+	}
+
 	if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
 		return nil, err
 	}
@@ -662,6 +762,10 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	updatedAt := cfg.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
+	}
+	if shouldNotify {
+		priceChange.UpdatedAt = updatedAt
+		s.dispatchSubsiteGroupPriceChanges(ctx, []SubsiteGroupPriceChangeInput{priceChange})
 	}
 	return &SubsiteOwnerGroupView{
 		GroupID:             target.ID,
@@ -791,8 +895,26 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 		maxMarkup = 1.0
 	}
 
+	var (
+		existingByGroup     map[int64]SubsiteGroupConfig
+		hasExistingSnapshot bool
+	)
+	if s.groupPriceChangeNotifier != nil {
+		if existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID); cfgErr != nil {
+			slog.Warn("subsite batch group update: failed to snapshot prior configs for group watch",
+				"subsite_id", subsite.ID, "error", cfgErr)
+		} else {
+			existingByGroup = make(map[int64]SubsiteGroupConfig, len(existingCfgs))
+			for _, ec := range existingCfgs {
+				existingByGroup[ec.GroupID] = ec
+			}
+			hasExistingSnapshot = true
+		}
+	}
+
 	seen := make(map[int64]struct{}, len(items))
 	cfgs := make([]*SubsiteGroupConfig, 0, len(items))
+	pendingPriceChanges := make([]SubsiteGroupPriceChangeInput, 0)
 	for _, item := range items {
 		if item.GroupID <= 0 {
 			return ErrSubsiteGroupNotDistributable
@@ -813,7 +935,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 			item.RateMultiplier > SubsiteMaxRateMultiplier {
 			return ErrSubsiteRateOutOfBounds
 		}
-		cfgs = append(cfgs, &SubsiteGroupConfig{
+		cfg := &SubsiteGroupConfig{
 			SubsiteID:      subsite.ID,
 			GroupID:        item.GroupID,
 			Enabled:        item.Enabled,
@@ -821,7 +943,13 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 			Description:    SanitizeSubsitePlainText(item.Description, 500),
 			RateMultiplier: item.RateMultiplier,
 			SortOrder:      item.SortOrder,
-		})
+		}
+		cfgs = append(cfgs, cfg)
+		if hasExistingSnapshot {
+			if change, shouldNotify := computeSubsiteGroupPriceChange(subsite, target, existingByGroup, cfg, floor, maxMarkup); shouldNotify {
+				pendingPriceChanges = append(pendingPriceChanges, change)
+			}
+		}
 	}
 
 	if batchRepo, ok := repo.(subsiteBatchGroupRepository); ok {
@@ -836,6 +964,23 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 		}
 	}
 	s.subsiteService.InvalidateCaches(ctx)
+	if len(pendingPriceChanges) > 0 {
+		committedAt := time.Now().UTC()
+		cfgUpdatedAt := make(map[int64]time.Time, len(cfgs))
+		for _, cfg := range cfgs {
+			if !cfg.UpdatedAt.IsZero() {
+				cfgUpdatedAt[cfg.GroupID] = cfg.UpdatedAt
+			}
+		}
+		for i := range pendingPriceChanges {
+			if ts, ok := cfgUpdatedAt[pendingPriceChanges[i].GroupID]; ok {
+				pendingPriceChanges[i].UpdatedAt = ts
+			} else {
+				pendingPriceChanges[i].UpdatedAt = committedAt
+			}
+		}
+		s.dispatchSubsiteGroupPriceChanges(ctx, pendingPriceChanges)
+	}
 	return nil
 }
 
@@ -1542,30 +1687,143 @@ func (s *SubsiteConsoleService) RevokeOwnerRedeemCode(ctx context.Context, subsi
 
 // --- Owner Tickets ---
 
+func normalizeSubsiteTicketMessageContent(raw string, hasAttachments bool) (string, bool, error) {
+	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
+		return "", false, infraerrors.BadRequest("TICKET_CONTENT_REQUIRED", "content is invalid")
+	}
+	if strings.TrimSpace(raw) == "" {
+		if hasAttachments {
+			return TicketImageOnlyContent, true, nil
+		}
+		return "", false, infraerrors.BadRequest("TICKET_CONTENT_REQUIRED", "content is required")
+	}
+	cleaned := SanitizeSubsitePlainText(raw, 4000)
+	if cleaned == "" {
+		return "", false, infraerrors.BadRequest("TICKET_CONTENT_REQUIRED", "content is required")
+	}
+	return cleaned, false, nil
+}
+
 func (s *SubsiteConsoleService) CreateOwnerTicket(ctx context.Context, subsite *Subsite, subject, content, priority string) (*SubsiteTicketDetail, error) {
+	return s.CreateOwnerTicketWithAttachments(ctx, subsite, subject, content, priority, nil)
+}
+
+func (s *SubsiteConsoleService) CreateOwnerTicketWithAttachments(ctx context.Context, subsite *Subsite, subject, content, priority string, attachmentIDs []int64) (*SubsiteTicketDetail, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
+	normalizedIDs, err := ticketNormalizeAttachmentIDs(attachmentIDs)
+	if err != nil {
+		return nil, err
+	}
 	cleanSubject := SanitizeSubsitePlainText(subject, 200)
-	cleanContent := SanitizeSubsitePlainText(content, 4000)
-	if cleanSubject == "" || cleanContent == "" {
+	if cleanSubject == "" {
 		return nil, infraerrors.BadRequest("TICKET_CONTENT_REQUIRED", "subject and content are required")
 	}
+	cleanContent, imageOnly, err := normalizeSubsiteTicketMessageContent(content, len(normalizedIDs) > 0)
+	if err != nil {
+		return nil, err
+	}
 	dbPriority := normalizeSubsiteTicketPriority(priority)
+	if len(normalizedIDs) > 0 {
+		attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
+		if !ok {
+			return nil, ErrServiceUnavailable
+		}
+		return attRepo.CreateSubsiteOwnerTicketWithAttachments(ctx, subsite.ID, subsite.OwnerUserID, cleanSubject, cleanContent, dbPriority, normalizedIDs, imageOnly)
+	}
 	return repo.CreateSubsiteOwnerTicket(ctx, subsite.ID, subsite.OwnerUserID, cleanSubject, cleanContent, dbPriority)
 }
 
 func (s *SubsiteConsoleService) ReplyOwnerTicket(ctx context.Context, subsite *Subsite, ticketID int64, content string) (*SubsiteTicketMessageItem, error) {
+	return s.ReplyOwnerTicketWithAttachments(ctx, subsite, ticketID, content, nil)
+}
+
+func (s *SubsiteConsoleService) ReplyOwnerTicketWithAttachments(ctx context.Context, subsite *Subsite, ticketID int64, content string, attachmentIDs []int64) (*SubsiteTicketMessageItem, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	cleanContent := SanitizeSubsitePlainText(content, 4000)
-	if cleanContent == "" {
-		return nil, infraerrors.BadRequest("TICKET_CONTENT_REQUIRED", "content is required")
+	normalizedIDs, err := ticketNormalizeAttachmentIDs(attachmentIDs)
+	if err != nil {
+		return nil, err
+	}
+	cleanContent, imageOnly, err := normalizeSubsiteTicketMessageContent(content, len(normalizedIDs) > 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(normalizedIDs) > 0 {
+		attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
+		if !ok {
+			return nil, ErrServiceUnavailable
+		}
+		return attRepo.ReplySubsiteTicketWithAttachments(ctx, subsite.ID, subsite.OwnerUserID, ticketID, cleanContent, normalizedIDs, imageOnly)
 	}
 	return repo.ReplySubsiteTicket(ctx, subsite.ID, subsite.OwnerUserID, ticketID, cleanContent)
+}
+
+func (s *SubsiteConsoleService) UploadOwnerTicketAttachment(ctx context.Context, subsite *Subsite, in UploadTicketAttachmentInput) (*TicketAttachment, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
+	if !ok {
+		return nil, ErrServiceUnavailable
+	}
+	contentType, width, height, err := detectTicketImage(in.Data)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(in.Data)
+	record := TicketAttachmentRecord{
+		FileName:    sanitizeTicketAttachmentFileName(in.FileName, contentType),
+		ContentType: contentType,
+		SizeBytes:   len(in.Data),
+		Width:       width,
+		Height:      height,
+		SHA256:      hex.EncodeToString(sum[:]),
+		Data:        in.Data,
+	}
+	return attRepo.UploadSubsiteTicketAttachment(ctx, subsite.ID, subsite.OwnerUserID, record)
+}
+
+func (s *SubsiteConsoleService) GetOwnerTicketAttachment(ctx context.Context, subsite *Subsite, ticketID, attachmentID int64) (*TicketAttachmentContent, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if ticketID <= 0 || attachmentID <= 0 {
+		return nil, ticketInvalid("invalid ticket or attachment ID")
+	}
+	attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
+	if !ok {
+		return nil, ErrServiceUnavailable
+	}
+	att, err := attRepo.GetSubsiteTicketAttachment(ctx, subsite.ID, subsite.OwnerUserID, ticketID, attachmentID)
+	if err != nil {
+		return nil, err
+	}
+	if att == nil || !IsAllowedTicketImageContentType(att.ContentType) {
+		return nil, ErrTicketAttachmentNotFound
+	}
+	return att, nil
+}
+
+func (s *SubsiteConsoleService) DeletePendingOwnerTicketAttachment(ctx context.Context, subsite *Subsite, attachmentID int64) error {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return ErrServiceUnavailable
+	}
+	if attachmentID <= 0 {
+		return ticketInvalid("invalid attachment ID")
+	}
+	attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
+	if !ok {
+		return ErrServiceUnavailable
+	}
+	return attRepo.DeletePendingSubsiteTicketAttachment(ctx, subsite.ID, subsite.OwnerUserID, attachmentID)
 }
 
 func (s *SubsiteConsoleService) UpdateOwnerTicketStatus(ctx context.Context, subsite *Subsite, ticketID int64, status string) (*Ticket, error) {

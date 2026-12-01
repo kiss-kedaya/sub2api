@@ -241,8 +241,8 @@ func TestSubsiteRepo_P0_3_TicketPreviewTruncatesByRunesValidUTF8(t *testing.T) {
 		}).AddRow(int64(77), int64(10), int64(1), "中文主题", "", "other", "normal", "open", nil, "owner", "o@e.test", now, now, now, preview, int64(88)))
 	mock.ExpectQuery(regexp.QuoteMeta(`FROM support_ticket_messages m`)).
 		WithArgs(int64(77)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "author_id", "author_role", "sender_name", "content", "created_at"}).
-			AddRow(int64(88), int64(10), "user", "owner", mixed, now))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "author_id", "author_role", "sender_name", "content", "event_data", "created_at"}).
+			AddRow(int64(88), int64(10), "user", "owner", mixed, []byte("{}"), now))
 
 	detail, err := repo.CreateSubsiteOwnerTicket(context.Background(), 1, 10, "中文主题", mixed, "normal")
 	require.NoError(t, err)
@@ -1486,5 +1486,99 @@ func TestSubsiteRepo_FundingScopeIsolatesTeamCreditsFromPersonalRefunds(t *testi
 	rev, err := repo.ReverseCommissionForUserOrderByCumulativeRatioAtomic(ctx, 7, 50, 88, decimal.NewFromFloat(0.5), decimal.NewFromInt(20), since, "refund:ord-88:ratio", "ratio refund")
 	require.NoError(t, err)
 	require.True(t, rev.IsZero())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepo_GetSubsiteTicketDetail_LoadsAttachmentsAndImageOnly(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewSubsiteRepository(db)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM support_tickets t`)).
+		WithArgs(int64(77), int64(1), int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "user_id", "subsite_id", "subject", "contact", "category", "priority", "status",
+			"assignee_id", "user_name", "user_email", "created_at", "updated_at", "last_message_at",
+			"last_message_preview", "last_message_id",
+		}).AddRow(int64(77), int64(101), int64(1), "带图工单", "", "other", "normal", "open", nil, "user1", "u1@e.test", now, now, now, "[图片]", int64(88)))
+
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM support_ticket_messages m`)).
+		WithArgs(int64(77)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "author_id", "author_role", "sender_name", "content", "event_data", "created_at"}).
+			AddRow(int64(88), int64(101), "user", "user1", service.TicketImageOnlyContent, []byte(`{"has_attachments":true,"image_only":true}`), now))
+
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM support_ticket_attachments`)).
+		WithArgs(int64(77), pq.Array([]int64{88})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ticket_id", "message_id", "file_name", "content_type", "size_bytes", "width", "height", "created_at"}).
+			AddRow(int64(501), int64(77), int64(88), "screen.png", "image/png", 1024, 320, 200, now))
+
+	detail, err := repo.GetSubsiteTicketDetail(context.Background(), 1, 10, 77)
+	require.NoError(t, err)
+	require.Len(t, detail.Messages, 1)
+	require.True(t, detail.Messages[0].ImageOnly)
+	require.Len(t, detail.Messages[0].Attachments, 1)
+	require.Equal(t, int64(501), detail.Messages[0].Attachments[0].ID)
+	require.Equal(t, "screen.png", detail.Messages[0].Attachments[0].FileName)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepo_GetSubsiteTicketAttachment_EnforcesSubsiteIsolation(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	attRepo, ok := NewSubsiteRepository(db).(service.SubsiteTicketAttachmentRepository)
+	require.True(t, ok, "subsiteRepository must implement SubsiteTicketAttachmentRepository")
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	// Same-subsite read succeeds
+	mock.ExpectQuery(`(?s)FROM support_ticket_attachments a.*JOIN support_tickets t.*AND t\.subsite_id = \$3`).
+		WithArgs(int64(501), int64(77), int64(1), int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "ticket_id", "message_id", "file_name", "content_type", "size_bytes", "width", "height", "created_at", "data",
+		}).AddRow(int64(501), int64(77), int64(88), "screen.png", "image/png", 4, 1, 1, now, []byte("PNG!")))
+
+	got, err := attRepo.GetSubsiteTicketAttachment(context.Background(), 1, 10, 77, 501)
+	require.NoError(t, err)
+	require.Equal(t, int64(501), got.ID)
+	require.Equal(t, []byte("PNG!"), got.Data)
+
+	// Cross-subsite read returns ErrTicketAttachmentNotFound
+	mock.ExpectQuery(`(?s)FROM support_ticket_attachments a.*JOIN support_tickets t.*AND t\.subsite_id = \$3`).
+		WithArgs(int64(501), int64(77), int64(2), int64(20)).
+		WillReturnError(sql.ErrNoRows)
+
+	_, err = attRepo.GetSubsiteTicketAttachment(context.Background(), 2, 20, 77, 501)
+	require.ErrorIs(t, err, service.ErrTicketAttachmentNotFound)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepo_ReplySubsiteTicketWithAttachments_RollsBackOnUnauthorizedAttachmentIDOR(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	attRepo, ok := NewSubsiteRepository(db).(service.SubsiteTicketAttachmentRepository)
+	require.True(t, ok)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)SELECT t\.user_id, t\.status.*FROM support_tickets t.*FOR UPDATE OF t`).
+		WithArgs(int64(77), int64(2), int64(20)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "status"}).AddRow(int64(202), "open"))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_messages`)).
+		WithArgs(int64(77), int64(20), "admin", "reply with stolen att", `{"has_attachments":true}`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), now))
+	// Attachment belongs to another uploader -> 0 rows updated -> must fail and roll back tx
+	mock.ExpectExec(`(?s)UPDATE support_ticket_attachments.*SET ticket_id = \$1, message_id = \$2.*WHERE id = ANY\(\$3\).*AND uploader_id = \$4.*AND message_id IS NULL.*AND ticket_id IS NULL`).
+		WithArgs(int64(77), int64(99), pq.Array([]int64{501}), int64(20)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	_, err = attRepo.ReplySubsiteTicketWithAttachments(context.Background(), 2, 20, 77, "reply with stolen att", []int64{501}, false)
+	require.ErrorIs(t, err, service.ErrTicketAttachmentInvalid)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

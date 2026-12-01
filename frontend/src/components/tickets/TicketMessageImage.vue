@@ -28,11 +28,14 @@ import Icon from '@/components/icons/Icon.vue'
 import { ticketsAPI, type TicketAttachment } from '@/api/tickets'
 import { createObjectURLSafe, isSupportedTicketImageType, revokeObjectURLSafe } from './ticketImages'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   ticketId: number
   attachment: TicketAttachment
-  admin: boolean
-}>()
+  admin?: boolean
+  fetchBlob?: (ticketId: number, attachmentId: number, signal?: AbortSignal) => Promise<Blob>
+}>(), {
+  admin: false
+})
 
 const emit = defineEmits<{
   preview: [payload: { url: string; attachment: TicketAttachment }]
@@ -74,7 +77,9 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
-    const blob = await ticketsAPI(props.admin).fetchAttachmentBlob(props.ticketId, props.attachment.id, current.signal)
+    const blob = props.fetchBlob
+      ? await props.fetchBlob(props.ticketId, props.attachment.id, current.signal)
+      : await ticketsAPI(props.admin).fetchAttachmentBlob(props.ticketId, props.attachment.id, current.signal)
     if (!active || current.signal.aborted) return
     if (!(blob instanceof Blob) || blob.size <= 0 || (blob.type && !isSupportedTicketImageType(blob.type))) {
       clearURL()
@@ -95,7 +100,7 @@ async function load() {
   }
 }
 
-watch([() => props.ticketId, () => props.attachment.id, () => props.admin], () => { void load() }, { immediate: true })
+watch([() => props.ticketId, () => props.attachment.id, () => props.admin, () => props.fetchBlob], () => { void load() }, { immediate: true })
 
 onBeforeUnmount(() => {
   active = false
