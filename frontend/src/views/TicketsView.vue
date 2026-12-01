@@ -162,24 +162,40 @@
         <div v-if="newTicketDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
         <div
           v-if="!admin"
-          class="ticket-create-note rounded-lg border px-2.5 py-2 flex-wrap justify-between gap-2"
+          class="relative flex flex-col gap-2 overflow-hidden rounded-xl border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
           :class="
             vendorActiveIncidents.length > 0
-              ? 'ticket-create-note-warning'
-              : 'border-default bg-muted/40'
+              ? vendorWorstSeverity === 'outage'
+                ? 'border-rose-500/30 bg-default text-highlighted dark:border-rose-400/25'
+                : 'border-amber-500/30 bg-default text-highlighted dark:border-amber-400/25'
+              : 'border-default bg-muted/45 text-muted'
           "
           data-testid="tickets-vendor-status-hint"
           role="status"
         >
-          <div class="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            v-if="vendorActiveIncidents.length > 0"
+            class="pointer-events-none absolute inset-y-0 left-0 w-[3px]"
+            :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+            aria-hidden="true"
+          />
+          <div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
             <span
               v-if="vendorActiveIncidents.length > 0"
-              class="size-2 shrink-0 rounded-full"
-              :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+              class="relative mt-1 flex size-2 shrink-0 sm:mt-0"
               aria-hidden="true"
-            />
-            <Icon v-else name="infoCircle" size="sm" />
-            <span class="min-w-0 break-words">
+            >
+              <span
+                class="absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:animate-none"
+                :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+              />
+              <span
+                class="relative inline-flex size-2 rounded-full"
+                :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+              />
+            </span>
+            <Icon v-else name="infoCircle" size="sm" class="mt-0.5 shrink-0 sm:mt-0" />
+            <span class="min-w-0 leading-relaxed break-words">
               {{
                 vendorActiveIncidents.length > 0
                   ? t('tickets.vendorStatusIncidentHint', { vendors: vendorIncidentNamesText })
@@ -189,11 +205,12 @@
           </div>
           <button
             type="button"
-            class="ticket-text-button shrink-0"
+            class="inline-flex min-h-8 w-full shrink-0 items-center justify-center gap-1 rounded-lg border border-default bg-muted/50 px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary sm:min-h-7 sm:w-auto"
             data-testid="tickets-open-vendor-status"
             @click="openVendorStatusDrawer"
           >
-            {{ t('tickets.vendorStatusAction') }}<Icon name="arrowRight" size="xs" />
+            <span>{{ t('tickets.vendorStatusAction') }}</span>
+            <Icon name="arrowRight" size="xs" />
           </button>
         </div>
         <div v-if="isBalanceInsufficient" class="ticket-create-note ticket-create-note-warning" data-testid="tickets-modal-balance-notice" role="status">

@@ -105,10 +105,12 @@ describe('VendorStatus components & composable', () => {
     expect(wrapper.find('[data-testid="vendor-status-group-domestic"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vendor-status-group-gateway"]').exists()).toBe(true)
 
-    // Active incident callout rendered for Anthropic
+    // Active incident callout rendered for Anthropic, sorted ahead of healthy cards in overseas group
     const incident = wrapper.get('[data-testid="vendor-incident-anthropic"]')
     expect(incident.text()).toContain('Elevated Claude API latency')
     expect(incident.get('a').attributes('href')).toBe('https://status.claude.com/incidents/123')
+    const overseasCards = wrapper.findAll('[data-testid="vendor-status-group-overseas"] [data-testid^="vendor-card-"]')
+    expect(overseasCards[0]?.attributes('data-testid')).toBe('vendor-card-anthropic')
 
     // Filter to domestic (5 items)
     await wrapper.get('[data-testid="vendor-category-tab-domestic"]').trigger('click')
@@ -142,6 +144,27 @@ describe('VendorStatus components & composable', () => {
     expect(wrapper.find('[data-testid="vendor-status-fallback-hint"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid^="vendor-card-"]')).toHaveLength(15)
     expect(wrapper.get('[data-testid="vendor-link-openai"]').attributes('href')).toBe('https://status.openai.com')
+  })
+
+  it('hides the all-operational summary badge while any vendor is under maintenance', async () => {
+    getVendorStatusMock.mockResolvedValue(
+      snapshotWithOverrides({
+        openai: { status: 'operational' },
+        anthropic: { status: 'maintenance', incident_title: 'Scheduled API maintenance' },
+      }),
+    )
+
+    const wrapper = mount(VendorStatusDrawer, {
+      props: { open: true },
+      global: {
+        plugins: [createTestI18n('zh')],
+        stubs: commonStubs,
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('已监测厂商运行正常')
+    expect(wrapper.text()).toContain('1 家正常')
   })
 
   it('VendorStatusBanner renders only on active degraded/outage incidents and emits open-drawer', async () => {

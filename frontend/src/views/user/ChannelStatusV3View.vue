@@ -23,10 +23,18 @@
               <span
                 v-if="vendorActiveIncidents.length > 0"
                 data-testid="channel-status-vendor-alert-dot"
-                class="size-2 shrink-0 rounded-full"
-                :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+                class="relative flex size-2 shrink-0"
                 aria-hidden="true"
-              />
+              >
+                <span
+                  class="absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:animate-none"
+                  :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+                />
+                <span
+                  class="relative inline-flex size-2 rounded-full"
+                  :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+                />
+              </span>
             </span>
           </UButton>
           <UButton

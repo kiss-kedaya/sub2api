@@ -42,5 +42,11 @@ export default {
       singleLabel: '{name} 官方状态',
       openAria: '在新标签页打开 {name} 官方状态页',
     },
+    summary: {
+      allOperational: '已监测厂商运行正常',
+      activeIncidents: '{count} 家异常',
+      operationalCount: '{count} 家正常',
+      directoryOnlyCount: '{count} 家直达页',
+    },
   },
 }
