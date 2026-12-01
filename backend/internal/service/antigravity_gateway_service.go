@@ -92,6 +92,38 @@ type AntigravityAccountSwitchError struct {
 	OriginalAccountID int64
 	RateLimitedModel  string
 	IsStickySession   bool // 是否为粘性会话切换（决定是否缓存计费）
+	StatusCode        int
+	ResponseHeaders   http.Header
+	ResponseBody      []byte
+	PreCheckSkip      bool
+}
+
+func (e *AntigravityAccountSwitchError) toUpstreamFailoverError() *UpstreamFailoverError {
+	statusCode := http.StatusServiceUnavailable
+	if e != nil && e.StatusCode >= http.StatusBadRequest && e.StatusCode <= 599 {
+		statusCode = e.StatusCode
+	}
+	var headers http.Header
+	var body []byte
+	isSticky := false
+	preCheckSkip := false
+	if e != nil {
+		isSticky = e.IsStickySession
+		preCheckSkip = e.PreCheckSkip
+		if e.ResponseHeaders != nil {
+			headers = e.ResponseHeaders.Clone()
+		}
+		if len(e.ResponseBody) > 0 {
+			body = append([]byte(nil), e.ResponseBody...)
+		}
+	}
+	return &UpstreamFailoverError{
+		StatusCode:               statusCode,
+		ResponseHeaders:          headers,
+		ResponseBody:             body,
+		ForceCacheBilling:        isSticky,
+		LocalSkipWithoutUpstream: preCheckSkip,
+	}
 }
 
 func (e *AntigravityAccountSwitchError) Error() string {
@@ -225,7 +257,14 @@ func (s *AntigravityGatewayService) applyErrorPolicy(p antigravityRetryLoopParam
 	case ErrorPolicyTempUnscheduled:
 		slog.Info("temp_unschedulable_matched",
 			"prefix", p.prefix, "status_code", statusCode, "account_id", p.account.ID)
-		return true, statusCode, &AntigravityAccountSwitchError{OriginalAccountID: p.account.ID, RateLimitedModel: p.requestedModel, IsStickySession: p.isStickySession}
+		return true, statusCode, &AntigravityAccountSwitchError{
+			OriginalAccountID: p.account.ID,
+			RateLimitedModel:  p.requestedModel,
+			IsStickySession:   p.isStickySession,
+			StatusCode:        statusCode,
+			ResponseHeaders:   headers.Clone(),
+			ResponseBody:      append([]byte(nil), respBody...),
+		}
 	}
 	return false, statusCode, nil
 }

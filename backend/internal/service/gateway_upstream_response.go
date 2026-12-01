@@ -532,7 +532,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 			"type": "error",
 			"error": gin.H{
 				"type":    errType,
-				"message": ClientUpstreamErrorMessage(errMsg),
+				"message": ClientUpstreamErrorMessageForContext(c, errMsg),
 			},
 		})
 
@@ -675,6 +675,8 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 		)
 	}
 
+	copySafeRetryAfterHeader(c, resp.Header)
+
 	if status, errType, errMsg, matched := applyErrorPassthroughRule(
 		c,
 		account.Platform,
@@ -688,7 +690,7 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 			"type": "error",
 			"error": gin.H{
 				"type":    errType,
-				"message": ClientUpstreamErrorMessage(errMsg),
+				"message": ClientUpstreamErrorMessageForContext(c, errMsg),
 			},
 		})
 
@@ -702,12 +704,20 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 		return nil, fmt.Errorf("upstream error: %d (retries exhausted, passthrough rule matched) message=%s", resp.StatusCode, summary)
 	}
 
-	// 返回统一的重试耗尽错误响应
-	c.JSON(http.StatusBadGateway, gin.H{
+	// 重试耗尽：返回最后一次上游重试的真实状态码与错误消息（401/403 仍折为 502 防误导客户端鉴权）
+	statusCode, errType, _, errMsg := WrapUpstreamErrorForClientWithContext(c, resp.StatusCode, respBody)
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		if strings.TrimSpace(errMsg) == "" || strings.EqualFold(errMsg, "Forbidden") {
+			errMsg = "Upstream request failed"
+		}
+		statusCode = http.StatusBadGateway
+		errType = "upstream_error"
+	}
+	c.JSON(statusCode, gin.H{
 		"type": "error",
 		"error": gin.H{
-			"type":    "upstream_error",
-			"message": "Upstream request failed after retries",
+			"type":    errType,
+			"message": ClientUpstreamErrorMessageForContext(c, errMsg),
 		},
 	})
 
@@ -715,6 +725,36 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 		return nil, fmt.Errorf("upstream error: %d (retries exhausted)", resp.StatusCode)
 	}
 	return nil, fmt.Errorf("upstream error: %d (retries exhausted) message=%s", resp.StatusCode, upstreamMsg)
+}
+
+func copySafeRetryAfterHeader(c *gin.Context, headers http.Header) {
+	if c == nil || headers == nil {
+		return
+	}
+	retryAfter := strings.TrimSpace(headers.Get("Retry-After"))
+	if retryAfter == "" || len(retryAfter) > 128 || strings.ContainsAny(retryAfter, "\r\n") || !isSafeRetryAfterValue(retryAfter) {
+		return
+	}
+	c.Header("Retry-After", retryAfter)
+}
+
+func isSafeRetryAfterValue(value string) bool {
+	digitsOnly := true
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			digitsOnly = false
+			break
+		}
+	}
+	if digitsOnly {
+		seconds, err := strconv.ParseUint(value, 10, 32)
+		return err == nil && seconds <= uint64((7*24*time.Hour)/time.Second)
+	}
+	retryAt, err := http.ParseTime(value)
+	if err != nil {
+		return false
+	}
+	return !retryAt.After(time.Now().Add(7 * 24 * time.Hour))
 }
 
 // streamingResult 流式响应结果

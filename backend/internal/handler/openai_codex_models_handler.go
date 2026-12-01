@@ -47,6 +47,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		defer keyRelease()
 	}
 	ifNoneMatch := c.GetHeader("If-None-Match")
+	var lastUpstreamErr error
 	// 固定账号分支：开启后只用选定账号拉取 manifest，不经过调度器；
 	// 全部不可用/全部失败时按 FallbackToScheduler 决定回退调度器或返回错误。
 	if apiKey.Group.Platform == service.PlatformOpenAI &&
@@ -68,7 +69,10 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 				h.errorResponse(c, infraerrors.Code(pinnedErr), "upstream_error", infraerrors.Message(pinnedErr))
 				return
 			}
-			// 回退开启：跌入下方调度器循环。
+			// 回退开启：记录真实上游错误，若调度器兜底也找不到账号则返回该上游错误而非 503。
+			if !errors.Is(pinnedErr, service.ErrNoPinnedCodexModelsAccounts) {
+				lastUpstreamErr = pinnedErr
+			}
 		} else {
 			// 让 ops 错误日志携带实际拉取成功的首个固定账号。
 			setOpsSelectedAccount(c, pinnedAccount.ID, pinnedAccount.Platform, pinnedAccount.Name)
@@ -109,12 +113,11 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	}
 	failedAccountIDs := make(map[int64]struct{})
 	switchCount := 0
-	var lastUpstreamErr error
 	budget := newFailoverBudget() // 单请求重试硬上限：总尝试次数 + 总耗时
 
 	for {
 		account, err := h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, "", "", failedAccountIDs)
-		if err != nil {
+		if err != nil || account == nil {
 			if c.Request.Context().Err() != nil {
 				return
 			}

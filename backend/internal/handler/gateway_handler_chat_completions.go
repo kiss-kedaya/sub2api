@@ -280,8 +280,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				preauthorizationBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 			}
 		}
+		if err == nil && (selection == nil || selection.Account == nil) {
+			err = service.ErrNoAvailableAccounts
+		}
 		if err != nil {
-			if len(fs.FailedAccountIDs) == 0 {
+			if len(fs.FailedAccountIDs) == 0 && fs.LastFailoverErr == nil {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, groupPlatform)
 				cls = classifySelectionFailureErrorFromGin(c, err, cls)
 				if !cls.ModelNotFound {
@@ -325,6 +328,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
+				if fs.LastFailoverErr != nil {
+					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					return
+				}
 				markOpsRoutingCapacityLimited(c)
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
@@ -339,6 +346,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			)
 			if err != nil {
 				reqLog.Warn("gateway.cc.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && fs.LastFailoverErr != nil {
+					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					return
+				}
 				h.handleConcurrencyError(c, err, "account", streamStarted)
 				return
 			}
@@ -353,6 +364,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			reqLog.Debug("gateway.cc.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 				reqLog.Warn("gateway.cc.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
+				if fs.LastFailoverErr != nil {
+					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					return
+				}
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
 			}
@@ -504,6 +519,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
 					return
 				}
+				stampFailoverErrRedaction(c, failoverErr)
 				action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
 				case FailoverContinue:
@@ -551,7 +567,7 @@ func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,
-			"message": message,
+			"message": service.ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }
@@ -571,47 +587,60 @@ func (h *GatewayHandler) chatCompletionsErrorResponseWithCode(c *gin.Context, st
 		"error": gin.H{
 			"type":    errType,
 			"code":    code,
-			"message": message,
+			"message": service.ClientUpstreamErrorMessageForContext(c, message),
 		},
 	})
 }
 
 // handleCCFailoverExhausted writes a failover-exhausted error in CC format.
 func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	defer applyFailoverErrorRedaction(c, lastErr)()
 	markUpstreamPassthroughError(c, lastErr) // 上游错误的透传，不属于网关自己的 503/429（见 retry_after.go）
-	keepaliveCommitted := service.StopOpenAICompactSSEKeepaliveCommitted(c)
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+		streamStarted = true
+	}
 	if streamStarted {
 		// Preserve the existing no-append rule for a stream with semantic bytes.
-		// A pre-header keepalive is the one exception: it committed 200 without
-		// content, so it still needs a terminal error event.
-		if !keepaliveCommitted || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0 {
+		// A pre-header keepalive or slot-wait heartbeat commits HTTP 200 without
+		// semantic content, so it still needs a terminal SSE error event.
+		canEmitStreamError := c != nil && c.Writer != nil &&
+			(service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0 || c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c))
+		if !canEmitStreamError {
 			return
 		}
 	}
-	if lastErr != nil {
-		copyFailoverRetryAfter(c, lastErr.ResponseHeaders)
-	}
-	if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
-		status := lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusServiceUnavailable
-		}
-		h.chatCompletionsErrorResponse(c, status, "server_error", lastErr.ClientMessage)
-		return
-	}
-	if lastErr != nil && service.IsUpstreamCapacityCoolingBody(lastErr.ResponseBody) {
-		c.Header("Retry-After", "30")
-		status, errType, message := wrapUpstreamClientError(lastErr.StatusCode, lastErr.ResponseBody)
-		if lastErr.StatusCode == http.StatusUnauthorized || lastErr.StatusCode == http.StatusForbidden {
-			status = http.StatusServiceUnavailable
-			errType = "server_error"
+	writeErr := func(status int, errType, message string) {
+		if streamStarted {
+			h.handleStreamingAwareError(c, status, errType, message, true)
+			return
 		}
 		h.chatCompletionsErrorResponse(c, status, errType, message)
+	}
+	if lastErr != nil {
+		defer service.GuardUpstreamFinancialError(c, lastErr.StatusCode, lastErr.ResponseBody)()
+		copyFailoverRetryAfter(c, lastErr.ResponseHeaders)
+	}
+	if lastErr != nil && service.IsUpstreamCapacityCoolingBody(lastErr.ResponseBody) {
+		service.SetOpsUpstreamError(c, lastErr.StatusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
+		c.Header("Retry-After", "30")
+		if lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
+			status, errType, message := capacityShedClientResponse(c, lastErr, "server_error")
+			writeErr(status, errType, message)
+			return
+		}
+		status, errType, message := wrapUpstreamClientError(c, lastErr.StatusCode, lastErr.ResponseBody)
+		status, errType, message = exhaustedFailoverResponse(status, errType, message)
+		writeErr(status, errType, message)
 		return
 	}
 	if lastErr != nil && lastErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(lastErr)
-		h.chatCompletionsErrorResponse(c, status, "server_error", message)
+		writeErr(status, "server_error", message)
+		return
+	}
+	if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
+		status, errType, message := capacityShedClientResponse(c, lastErr, "server_error")
+		writeErr(status, errType, message)
 		return
 	}
 	statusCode := http.StatusBadGateway
@@ -620,15 +649,17 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 	}
 	if lastErr != nil && service.IsOpenAISilentRefusalErrorBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
-		h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage())
+		writeErr(http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage())
 		return
 	}
 	if lastErr != nil && len(lastErr.ResponseBody) > 0 {
-		status, errType, message := wrapUpstreamClientError(statusCode, lastErr.ResponseBody)
+		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
+		status, errType, message := wrapUpstreamClientError(c, statusCode, lastErr.ResponseBody)
 		status, errType, message = exhaustedFailoverResponse(status, errType, message)
-		h.chatCompletionsErrorResponse(c, status, errType, message)
+		writeErr(status, errType, message)
 		return
 	}
 	status, errType, message := exhaustedFailoverResponse(statusCode, "server_error", "All available accounts exhausted")
-	h.chatCompletionsErrorResponse(c, status, errType, message)
+	service.SetOpsUpstreamError(c, statusCode, message, "")
+	writeErr(status, errType, message)
 }

@@ -339,6 +339,7 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 			})
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
+				ResponseHeaders:        resp.Header.Clone(),
 				ResponseBody:           respBody,
 				RetryableOnSameAccount: PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody),
 			}
@@ -360,6 +361,7 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 		})
 		return nil, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
+			ResponseHeaders:        resp.Header.Clone(),
 			ResponseBody:           respBody,
 			RetryableOnSameAccount: PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody),
 		}

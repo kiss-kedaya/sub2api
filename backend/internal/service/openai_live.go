@@ -158,6 +158,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	liveKey := cloneLiveAPIKey(identity.APIKey)
 	var lastErr error
+	var lastUpstreamErr *UpstreamFailoverError
 	// joint tracks the Key/user Live members that survive across SDP retry
 	// attempts: accountID is the account member currently held (0 after it was
 	// released for a failover selection). The Key and user members are never
@@ -194,6 +195,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				selection.ReleaseFunc()
 			}
 			releaseJoint()
+			if lastUpstreamErr != nil {
+				return nil, lastUpstreamErr
+			}
 			return nil, ErrLiveUnavailable
 		}
 		if routedKey != nil && routedKey.GroupID != nil {
@@ -202,6 +206,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		}
 		if selectErr != nil {
 			releaseJoint()
+			if lastUpstreamErr != nil {
+				return nil, lastUpstreamErr
+			}
 			if lastErr != nil {
 				return nil, lastErr
 			}
@@ -212,6 +219,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				selection.ReleaseFunc()
 			}
 			releaseJoint()
+			if lastUpstreamErr != nil {
+				return nil, lastUpstreamErr
+			}
 			return nil, ErrLiveConcurrencyFull
 		}
 
@@ -270,13 +280,21 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 				if migrateErr != nil {
 					if errors.Is(migrateErr, ErrLiveConcurrencyFull) {
 						excluded[account.ID] = struct{}{}
-						lastErr = migrateErr
+						if lastUpstreamErr == nil {
+							lastErr = migrateErr
+						}
 						continue
 					}
 					releaseJoint()
+					if lastUpstreamErr != nil {
+						return nil, lastUpstreamErr
+					}
 					return nil, fmt.Errorf("%w: migrate Live account: %w", ErrLiveUnavailable, migrateErr)
 				}
 				releaseJoint()
+				if lastUpstreamErr != nil {
+					return nil, lastUpstreamErr
+				}
 				return nil, ErrLiveConcurrencyFull
 			}
 			joint.accountID = account.ID
@@ -315,12 +333,22 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			// stay owned by this creation until the SDP retries are exhausted.
 			s.releaseLiveLeaseAccount(account.ID, leaseID)
 			joint.accountID = 0
+			var upstreamErr *UpstreamFailoverError
+			if errors.As(createErr, &upstreamErr) {
+				if (liveKey != nil && liveKey.Group != nil && liveKey.Group.RedactUpstreamErrors) ||
+					func() bool { r, b := ContextGroupRedactUpstreamErrors(ctx); return b && r }() {
+					upstreamErr.RedactUpstreamErrors = true
+				}
+			}
 			if !s.shouldFailoverLiveCreateError(account, createErr) {
 				releaseJoint()
 				return nil, createErr
 			}
 			excluded[account.ID] = struct{}{}
 			lastErr = createErr
+			if upstreamErr != nil {
+				lastUpstreamErr = upstreamErr
+			}
 			continue
 		}
 
@@ -367,6 +395,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	// Key/user members are owned until the creation reaches a terminal state.
 	// Exhausting the attempts must release them now instead of waiting for TTL.
 	releaseJoint()
+	if lastUpstreamErr != nil {
+		return nil, lastUpstreamErr
+	}
 	if lastErr != nil {
 		return nil, lastErr
 	}

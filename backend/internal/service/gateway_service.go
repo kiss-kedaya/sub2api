@@ -769,6 +769,13 @@ type UpstreamFailoverError struct {
 	// BudgetExhausted 由 handler 的重试循环在「单请求重试预算（尝试次数/总耗时）用尽」时置位：
 	// 这次错误是被预算截断后返回给客户端的，而不是候选账号自然耗尽。handler 据此给透传的上游 5xx 补 Retry-After。
 	BudgetExhausted bool
+	// LocalSkipWithoutUpstream 标记本次 failover 是在真正发往上游之前由本地预检查触发的
+	// （例如 Antigravity 模型限流预检查跳过或本地取 token 失败）。若前序账号已经拿到真实上游 HTTP 错误，
+	// 重试循环不应让该本地跳过覆盖前序真实上游错误。
+	LocalSkipWithoutUpstream bool
+	// RedactUpstreamErrors 记录捕获该错误时原分组是否开启了上游错误脱敏。
+	// 跨分组 failover 切到更宽松分组后渲染保留错误时，须取原分组与当前分组中更严格的脱敏策略（CWE-209）。
+	RedactUpstreamErrors bool
 }
 
 func (e *UpstreamFailoverError) Error() string {
@@ -1428,13 +1435,18 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 	if err != nil {
 		// Credential/token failures should try the next Grok account in the pool.
 		return nil, &UpstreamFailoverError{
-			StatusCode: http.StatusUnauthorized,
-			Reason:     GatewayFailureReason("grok_search_token"),
+			StatusCode:               http.StatusUnauthorized,
+			Reason:                   GatewayFailureReason("grok_search_token"),
+			LocalSkipWithoutUpstream: true,
 		}
 	}
 	targetURL, err := buildGrokResponsesURL(account, nil, s.settingService)
 	if err != nil {
-		return nil, err
+		return nil, &UpstreamFailoverError{
+			StatusCode:               http.StatusBadGateway,
+			Reason:                   GatewayFailureReason("grok_search_base_url"),
+			LocalSkipWithoutUpstream: true,
+		}
 	}
 	if json.Valid(body) {
 		if model := strings.TrimSpace(gjson.GetBytes(body, "model").String()); model == "" {
@@ -1475,7 +1487,7 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 			msg = msg[:200]
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBytes}
+			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseHeaders: resp.Header.Clone(), ResponseBody: respBytes}
 		}
 		return nil, fmt.Errorf("grok upstream %d: %s", resp.StatusCode, msg)
 	}

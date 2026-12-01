@@ -776,9 +776,18 @@ func (s *OpenAIGatewayService) newOpenAIWSRateLimitFailoverError(account *Accoun
 }
 
 func (s *OpenAIGatewayService) newOpenAIWSCapacityShedFailoverError(account *Account, headers http.Header, responseBody []byte, message string) *UpstreamFailoverError {
+	statusCode := http.StatusServiceUnavailable
+	if len(responseBody) > 0 {
+		for _, path := range []string{"response.error.status_code", "response.error.status", "error.status_code", "error.status", "status_code", "status"} {
+			if status := int(gjson.GetBytes(responseBody, path).Int()); status >= http.StatusBadRequest && status <= 599 {
+				statusCode = status
+				break
+			}
+		}
+	}
 	return s.newOpenAIAccountFailoverError(
 		account,
-		http.StatusServiceUnavailable,
+		statusCode,
 		headers,
 		responseBody,
 		strings.TrimSpace(message),

@@ -136,6 +136,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	var release func()
 	var token string
 	var upstream *service.GrokRealtimeUpstream
+	var lastFailoverErr *service.UpstreamFailoverError
 	var candidateSeen bool
 	for attempts := 0; attempts < 4; attempts++ {
 		// Realtime's voice model is not a text-model capability. Passing a
@@ -162,14 +163,17 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			apiKey = routedKey
 		}
 		if selectErr != nil || candidate == nil || candidate.Account == nil {
+			if failoverClientGone(c) {
+				return
+			}
 			break
 		}
 		candidateSeen = true
 		account := candidate.Account
 		var streamStarted bool
 		var slotStatus openAISlotAcquireResult
-		release, slotStatus = h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", candidate, false, &streamStarted, reqLog)
-		switch h.openAISlotLoopAction(c, slotStatus, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen) {
+		release, slotStatus = h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", candidate, false, &streamStarted, reqLog, lastFailoverErr, nil)
+		switch h.openAISlotLoopActionWithFailover(c, slotStatus, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -178,6 +182,15 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		var credErr error
 		token, _, credErr = h.gatewayService.GetRequestCredential(c.Request.Context(), c, account)
 		if credErr != nil {
+			var credFailoverErr *service.UpstreamFailoverError
+			if errors.As(credErr, &credFailoverErr) {
+				recordLastFailoverErrForContext(c, &lastFailoverErr, credFailoverErr)
+				if !credFailoverErr.ShouldRetryNextAccount() {
+					release()
+					release = nil
+					break
+				}
+			}
 			release()
 			release = nil
 			failed[account.ID] = struct{}{}
@@ -189,11 +202,20 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		if openErr != nil {
 			reqLog.Warn("grok_realtime.pre_accept_failed", zap.Int64("account_id", account.ID), zap.Error(openErr))
 			statusCode := http.StatusBadGateway
+			var dialHeaders http.Header
 			var dialErr *service.GrokRealtimeDialError
-			if errors.As(openErr, &dialErr) && dialErr.StatusCode > 0 {
+			hasUpstreamHTTPStatus := errors.As(openErr, &dialErr) && dialErr.StatusCode > 0
+			if hasUpstreamHTTPStatus {
 				statusCode = dialErr.StatusCode
+				dialHeaders = dialErr.Headers.Clone()
 			}
 			h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), account, statusCode, []byte(openErr.Error()))
+			recordLastFailoverErrForContext(c, &lastFailoverErr, &service.UpstreamFailoverError{
+				StatusCode:               statusCode,
+				ResponseHeaders:          dialHeaders,
+				ResponseBody:             []byte(openErr.Error()),
+				LocalSkipWithoutUpstream: !hasUpstreamHTTPStatus,
+			})
 			release()
 			release = nil
 			failed[account.ID] = struct{}{}
@@ -203,7 +225,9 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		break
 	}
 	if selection == nil || selection.Account == nil || release == nil || upstream == nil {
-		if !candidateSeen {
+		if lastFailoverErr != nil {
+			h.handleFailoverExhausted(c, lastFailoverErr, false)
+		} else if !candidateSeen {
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 		} else if accountSlotBusySeen {
 			h.handleOpenAIAccountSlotBusyExhausted(c, false, reqLog)
@@ -466,6 +490,9 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			apiKey = routedKey
 		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
+			if failoverClientGone(c) {
+				return
+			}
 			if last != nil {
 				h.handleFailoverExhausted(c, last, false)
 			} else if accountSlotBusySeen {
@@ -477,8 +504,8 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		}
 		account := selection.Account
 		var started bool
-		release, status := h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", selection, false, &started, reqLog)
-		switch h.openAISlotLoopAction(c, status, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, started, reqLog, &accountSlotBusySeen) {
+		release, status := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", selection, false, &started, reqLog, last, nil)
+		switch h.openAISlotLoopActionWithFailover(c, status, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, started, reqLog, &accountSlotBusySeen, last, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -493,16 +520,24 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return
 		}
 		var failoverErr *service.UpstreamFailoverError
-		if errors.As(forwardErr, &failoverErr) && failoverErr.ShouldRetryNextAccount() {
-			failed[account.ID] = struct{}{}
-			last = failoverErr
-			continue
+		if errors.As(forwardErr, &failoverErr) {
+			recordLastFailoverErrForContext(c, &last, failoverErr)
+			if failoverErr.ShouldRetryNextAccount() {
+				failed[account.ID] = struct{}{}
+				continue
+			}
+			h.handleFailoverExhausted(c, last, false)
+			return
 		}
 		// Non-failover errors: handleGrokMediaErrorResponse / transport already wrote response.
 		return
 	}
 	if last != nil {
 		h.handleFailoverExhausted(c, last, false)
+	} else if accountSlotBusySeen {
+		h.handleOpenAIAccountSlotBusyExhausted(c, false, reqLog)
+	} else {
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 	}
 }
 

@@ -186,6 +186,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}
 
 	failedAccounts := make(map[int64]struct{})
+	var lastFailoverErr *service.UpstreamFailoverError
 	var account *service.Account
 	var accountReleaseFunc func()
 	var nativeResp *websearch.SearchResponse
@@ -201,6 +202,9 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 
 	// First attempt + up to 3 failover accounts (max 4 total).
 	for attempt := 0; attempt < 4; attempt++ {
+		if failoverClientGone(c) {
+			return
+		}
 		selected, routedKey, selectErr := h.gatewayService.SelectAccountAlongKeyRoutes(
 			c.Request.Context(), apiKey, "", searchModel, failedAccounts, "", 0, service.PlatformFromAPIKey(apiKey),
 		)
@@ -221,6 +225,9 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			apiKey = routedKey
 		}
 		if selectErr != nil {
+			if failoverClientGone(c) {
+				return
+			}
 			if attempt == 0 {
 				setGatewayRetryAfter(c, http.StatusServiceUnavailable, "scheduling_error", "", "")
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
@@ -245,6 +252,9 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 
 		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected)
 		if !acquireOK {
+			if failoverClientGone(c) {
+				return
+			}
 			// First hop: surface concurrency errors; later hops try another account.
 			if attempt == 0 && acquireErr != nil {
 				h.handleConcurrencyError(c, acquireErr, "account", false)
@@ -265,15 +275,25 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			break
 		}
 		var failoverErr *service.UpstreamFailoverError
-		if !errors.As(err, &failoverErr) || !failoverErr.ShouldRetryNextAccount() {
-			break
+		if errors.As(err, &failoverErr) {
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
+			if !failoverErr.ShouldRetryNextAccount() {
+				break
+			}
+			failedAccounts[account.ID] = struct{}{}
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+				accountReleaseFunc = nil
+			}
+			account = nil
+			continue
 		}
-		failedAccounts[account.ID] = struct{}{}
-		if accountReleaseFunc != nil {
-			accountReleaseFunc()
-			accountReleaseFunc = nil
-		}
-		account = nil
+		lastFailoverErr = nil
+		break
+	}
+	if lastFailoverErr != nil && (err != nil || nativeResp == nil) {
+		h.handleFailoverExhausted(c, lastFailoverErr, service.PlatformFromAPIKey(apiKey), false)
+		return
 	}
 	if err != nil || nativeResp == nil {
 		msg := "web search failed"

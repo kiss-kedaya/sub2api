@@ -74,7 +74,7 @@ func writeResponsesFailedSSE(c *gin.Context, errType, code, message string) bool
 			Output:    []any{},
 			Error: responsesFailedError{
 				Code:    mapResponsesErrorCode(errType, code),
-				Message: service.ClientUpstreamErrorMessage(message),
+				Message: service.ClientUpstreamErrorMessageForContext(c, message),
 			},
 		},
 	})

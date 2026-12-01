@@ -309,6 +309,63 @@ func (s *FailoverState) hasMixedProfitVetoExclusions() bool {
 	return false
 }
 
+// stampFailoverErrRedaction snapshots the active group's upstream-error
+// redaction policy onto err so a subsequent key-route switch to a less strict
+// group cannot weaken redaction when rendering the retained error (CWE-209).
+func stampFailoverErrRedaction(c *gin.Context, err *service.UpstreamFailoverError) {
+	if err == nil || c == nil {
+		return
+	}
+	if service.ContextShouldRedactUpstreamErrors(c) {
+		err.RedactUpstreamErrors = true
+	}
+}
+
+// applyFailoverErrorRedaction enforces the stricter redaction policy between
+// the retained error's originating group and the currently bound request group.
+func applyFailoverErrorRedaction(c *gin.Context, failoverErr *service.UpstreamFailoverError) func() {
+	if c == nil || failoverErr == nil || !failoverErr.RedactUpstreamErrors {
+		return func() {}
+	}
+	prevForce, hadPrevForce := c.Get(service.ForceRedactUpstreamErrorsGinKey)
+	prevReq := c.Request
+	c.Set(service.ForceRedactUpstreamErrorsGinKey, true)
+	if prevReq != nil {
+		c.Request = prevReq.WithContext(service.WithForceRedactUpstreamErrors(prevReq.Context()))
+	}
+	return func() {
+		if prevReq != nil {
+			c.Request = prevReq
+		}
+		if hadPrevForce {
+			c.Set(service.ForceRedactUpstreamErrorsGinKey, prevForce)
+		} else if c.Keys != nil {
+			delete(c.Keys, service.ForceRedactUpstreamErrorsGinKey)
+		}
+	}
+}
+
+// recordLastFailoverErrForContext snapshots the active group's redaction policy
+// onto next before recording it as the latest failover error.
+func recordLastFailoverErrForContext(c *gin.Context, current **service.UpstreamFailoverError, next *service.UpstreamFailoverError) {
+	stampFailoverErrRedaction(c, next)
+	recordLastFailoverErr(current, next)
+}
+
+// recordLastFailoverErr records the latest failover error while avoiding
+// clobbering an observed upstream HTTP failure with a pre-inference local skip
+// or local credential-acquisition error (StatusCode == 0).
+func recordLastFailoverErr(current **service.UpstreamFailoverError, next *service.UpstreamFailoverError) {
+	if current == nil || next == nil {
+		return
+	}
+	if *current != nil && !(*current).LocalSkipWithoutUpstream && (*current).StatusCode >= http.StatusBadRequest &&
+		(next.LocalSkipWithoutUpstream || (next.StatusCode == 0 && next.IsCredentialFailure())) {
+		return
+	}
+	*current = next
+}
+
 // HandleFailoverError 处理 UpstreamFailoverError，返回下一步动作。
 // 包含：缓存计费判断、同账号重试、临时封禁、切换计数、Antigravity 延时。
 func (s *FailoverState) HandleFailoverError(
@@ -324,7 +381,12 @@ func (s *FailoverState) HandleFailoverError(
 	if ctx != nil && ctx.Err() != nil {
 		return FailoverCanceled
 	}
-	s.LastFailoverErr = failoverErr
+	if failoverErr != nil {
+		if redact, bound := service.ContextGroupRedactUpstreamErrors(ctx); bound && redact {
+			failoverErr.RedactUpstreamErrors = true
+		}
+	}
+	recordLastFailoverErr(&s.LastFailoverErr, failoverErr)
 	if failoverErr == nil || !failoverErr.ShouldRetryNextAccount() {
 		return FailoverExhausted
 	}
@@ -341,7 +403,7 @@ func (s *FailoverState) HandleFailoverError(
 			zap.Duration("elapsed", s.budget.elapsed(s.budget.now())),
 			zap.Duration("max_elapsed", s.budget.settings.maxElapsed),
 		)
-		markFailoverBudgetExhausted(failoverErr)
+		markFailoverBudgetExhausted(s.LastFailoverErr)
 		return FailoverExhausted
 	}
 

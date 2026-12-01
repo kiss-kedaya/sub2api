@@ -211,8 +211,8 @@ func (h *OpenAIGatewayHandler) writeLiveCreateError(c *gin.Context, err error) {
 			return
 		}
 		var upstreamErr *service.UpstreamFailoverError
-		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode >= 400 && upstreamErr.StatusCode < 500 {
-			h.errorResponse(c, upstreamErr.StatusCode, "invalid_request_error", "Live upstream rejected the request")
+		if errors.As(err, &upstreamErr) {
+			h.handleFailoverExhausted(c, upstreamErr, false)
 			return
 		}
 		h.errorResponse(c, http.StatusBadGateway, "api_error", "Live upstream request failed")

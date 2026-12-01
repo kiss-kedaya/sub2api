@@ -544,9 +544,16 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
 	} else if requestScopedCapacity {
-		// Preserve the provider's actionable overload message after gateway
-		// retries are exhausted, but expose it as a retryable server_error.
-		failoverErr.ClientStatusCode = http.StatusServiceUnavailable
+		// Preserve the provider's actionable overload message and actual HTTP
+		// status after gateway retries are exhausted instead of synthesizing a
+		// 503 when upstream returned a different status (e.g. 400, 429, 500, 529).
+		// Auth statuses (401/403) and out-of-range codes still mask to 502.
+		if statusCode >= http.StatusBadRequest && statusCode <= 599 &&
+			statusCode != http.StatusUnauthorized && statusCode != http.StatusForbidden {
+			failoverErr.ClientStatusCode = statusCode
+		} else {
+			failoverErr.ClientStatusCode = http.StatusBadGateway
+		}
 		failoverErr.ClientMessage = openAICapacityShedClientMessage(upstreamMsg, responseBody)
 	}
 	return failoverErr
@@ -617,13 +624,14 @@ func openAIResponsesToolsUnsupportedMessage(upstreamModel string) string {
 // so the error is never attributed to account health.
 func newOpenAIResponsesToolsUnsupportedFailoverError(upstreamModel string) *UpstreamFailoverError {
 	return &UpstreamFailoverError{
-		StatusCode:        http.StatusBadRequest,
-		Stage:             GatewayFailureStageRequestCompatibility,
-		Scope:             GatewayFailureScopeRequest,
-		Reason:            OpenAIResponsesToolsUnsupportedReason,
-		NextAccountAction: NextAccountRetry,
-		ClientStatusCode:  http.StatusBadRequest,
-		ClientMessage:     openAIResponsesToolsUnsupportedMessage(upstreamModel),
+		StatusCode:               http.StatusBadRequest,
+		Stage:                    GatewayFailureStageRequestCompatibility,
+		Scope:                    GatewayFailureScopeRequest,
+		Reason:                   OpenAIResponsesToolsUnsupportedReason,
+		NextAccountAction:        NextAccountRetry,
+		ClientStatusCode:         http.StatusBadRequest,
+		ClientMessage:            openAIResponsesToolsUnsupportedMessage(upstreamModel),
+		LocalSkipWithoutUpstream: true,
 	}
 }
 

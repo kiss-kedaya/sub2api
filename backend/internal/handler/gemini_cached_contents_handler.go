@@ -183,7 +183,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	var ttlRejectedLimit time.Duration
 	for attempts := 0; attempts < geminiCachedContentCreateMaxAttempts; {
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, "", modelName, excluded, "", int64(0))
-		if err != nil {
+		if err != nil || selection == nil || selection.Account == nil {
 			if failoverClientGone(c) {
 				return
 			}
@@ -207,7 +207,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			ttlRejectedLimit = max(ttlRejectedLimit, account.GeminiExplicitCacheUpstreamMaxTTL())
 			continue
 		}
-		accountReleaseFunc, ok := h.acquireGeminiCachedContentAccountSlot(c, reqLog, geminiConcurrency, selection)
+		accountReleaseFunc, ok := h.acquireGeminiCachedContentAccountSlot(c, reqLog, geminiConcurrency, selection, lastUpstreamErr)
 		if !ok {
 			return
 		}
@@ -857,7 +857,7 @@ func (h *GatewayHandler) resolveGeminiCachedContentBinding(c *gin.Context, reqLo
 }
 
 // acquireGeminiCachedContentAccountSlot 获取选中账号的并发槽（含等待计划）；返回 false 表示已写出错误响应。
-func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, reqLog *zap.Logger, helper *ConcurrencyHelper, selection *service.AccountSelectionResult) (func(), bool) {
+func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, reqLog *zap.Logger, helper *ConcurrencyHelper, selection *service.AccountSelectionResult, lastUpstreamErr *service.GeminiCachedContentUpstreamError) (func(), bool) {
 	if selection.Acquired {
 		release := selection.ReleaseFunc
 		if release == nil {
@@ -867,6 +867,10 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 	}
 	account := selection.Account
 	if selection.WaitPlan == nil {
+		if lastUpstreamErr != nil {
+			h.writeGeminiCachedContentUpstreamError(c, lastUpstreamErr)
+			return nil, false
+		}
 		markOpsRoutingCapacityLimited(c)
 		googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts")
 		return nil, false
@@ -875,6 +879,10 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 	if err != nil {
 		reqLog.Warn("gemini.cached_content.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	} else if !canWait {
+		if lastUpstreamErr != nil {
+			h.writeGeminiCachedContentUpstreamError(c, lastUpstreamErr)
+			return nil, false
+		}
 		googleError(c, http.StatusTooManyRequests, "Too many pending requests, please retry later")
 		return nil, false
 	}
@@ -885,6 +893,10 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 	}
 	if acquireErr != nil {
 		reqLog.Warn("gemini.cached_content.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(acquireErr))
+		if !failoverClientGone(c) && !errors.Is(acquireErr, context.Canceled) && lastUpstreamErr != nil {
+			h.writeGeminiCachedContentUpstreamError(c, lastUpstreamErr)
+			return nil, false
+		}
 		geminiCachedContentConcurrencyError(c, acquireErr, "account")
 		return nil, false
 	}
@@ -1218,6 +1230,7 @@ func decodeGeminiCachedContentPageToken(raw string) (int64, bool) {
 // 上游网关账号的限流 / 不可用响应反映持有缓存的上游账号状态，原样返回供客户端判断；
 // 其余（含官方账号）仍按普通 Gemini 路径处理：透传规则、通用映射。
 func (h *GatewayHandler) handleGeminiCachedContentFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
+	defer applyFailoverErrorRedaction(c, failoverErr)()
 	if failoverErr != nil && (failoverErr.StatusCode == http.StatusUnauthorized || failoverErr.StatusCode == http.StatusForbidden || failoverErr.StatusCode == http.StatusTooManyRequests) {
 		h.writeGeminiCachedContentUpstreamError(c, &service.GeminiCachedContentUpstreamError{StatusCode: failoverErr.StatusCode, Body: failoverErr.ResponseBody, UpstreamGateway: failoverErr.BoundUpstreamPassthrough})
 		return

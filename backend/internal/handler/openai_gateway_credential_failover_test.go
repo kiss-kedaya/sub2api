@@ -87,20 +87,50 @@ func TestOpenAIAccessStateCredentialFailureUsesTypedSafeResponse(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestOpenAICoolingGroupForbiddenIsRetryable503(t *testing.T) {
+func TestOpenAICoolingGroupForbiddenMasks403To502WithoutSynthesizing503(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
-		StatusCode:   http.StatusForbidden,
-		ResponseBody: []byte(`{"code":"FORBIDDEN","message":"当前分组内支持该模型的货源均在冷却中。请稍后重试"}`),
-	}, false)
+	coolingBody := []byte(`{"code":"FORBIDDEN","message":"当前分组内支持该模型的货源均在冷却中。请稍后重试"}`)
 
-	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
-	require.Equal(t, "30", recorder.Header().Get("Retry-After"))
-	require.Equal(t, "overloaded_error", gjson.Get(recorder.Body.String(), "error.type").String())
-	require.Contains(t, recorder.Body.String(), "货源均在冷却中")
-	require.NotContains(t, recorder.Body.String(), "access forbidden")
+	t.Run("upstream_403_masks_to_502", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+			StatusCode:   http.StatusForbidden,
+			ResponseBody: coolingBody,
+		}, false)
+
+		require.Equal(t, http.StatusBadGateway, recorder.Code)
+		require.Equal(t, "30", recorder.Header().Get("Retry-After"))
+		require.Equal(t, "upstream_error", gjson.Get(recorder.Body.String(), "error.type").String())
+		require.Contains(t, recorder.Body.String(), "货源均在冷却中")
+		require.NotContains(t, recorder.Body.String(), "access forbidden")
+	})
+
+	t.Run("upstream_429_preserved", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+			StatusCode:   http.StatusTooManyRequests,
+			ResponseBody: coolingBody,
+		}, false)
+
+		require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+		require.Equal(t, "30", recorder.Header().Get("Retry-After"))
+		require.Contains(t, recorder.Body.String(), "货源均在冷却中")
+	})
+
+	t.Run("upstream_503_preserved", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+			StatusCode:   http.StatusServiceUnavailable,
+			ResponseBody: coolingBody,
+		}, false)
+
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+		require.Equal(t, "30", recorder.Header().Get("Retry-After"))
+		require.Contains(t, recorder.Body.String(), "货源均在冷却中")
+	})
 }
 
 func TestOpenAIFailoverExhaustionPreservesUpstream503ServerError(t *testing.T) {
@@ -117,7 +147,7 @@ func TestOpenAIFailoverExhaustionPreservesUpstream503ServerError(t *testing.T) {
 	require.Equal(t, "server_error", gjson.Get(recorder.Body.String(), "error.type").String())
 }
 
-func TestOpenAICoolingGroupCredentialReasonStillReturns503(t *testing.T) {
+func TestOpenAICoolingGroupCredentialReasonPreservesCoolingMessageWithout503(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -127,13 +157,14 @@ func TestOpenAICoolingGroupCredentialReasonStillReturns503(t *testing.T) {
 		ResponseBody: []byte(`{"code":"FORBIDDEN","message":"当前分组内支持该模型的货源均在冷却中。请稍后重试"}`),
 	}, false)
 
-	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.Equal(t, http.StatusBadGateway, recorder.Code)
 	require.Equal(t, "30", recorder.Header().Get("Retry-After"))
-	require.Equal(t, "overloaded_error", gjson.Get(recorder.Body.String(), "error.type").String())
+	require.Equal(t, "upstream_error", gjson.Get(recorder.Body.String(), "error.type").String())
+	require.Contains(t, recorder.Body.String(), "货源均在冷却中")
 	require.NotContains(t, recorder.Body.String(), "access forbidden")
 }
 
-func TestCoolingGroupFailoverMappingsReturnRetryable503AcrossCompatHandlers(t *testing.T) {
+func TestCoolingGroupFailoverMappingsAvoidSynthetic503AcrossCompatHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"code":"FORBIDDEN","message":"当前分组内所有候选供应商均请求失败。请稍后重试"}`)
 
@@ -169,9 +200,10 @@ func TestCoolingGroupFailoverMappingsReturnRetryable503AcrossCompatHandlers(t *t
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			tt.run(c)
-			require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+			require.Equal(t, http.StatusBadGateway, recorder.Code)
 			require.Equal(t, "30", recorder.Header().Get("Retry-After"))
-			require.Equal(t, map[string]string{"chat_completions": "server_error", "responses_compat": "server_error", "anthropic_compat": "api_error"}[tt.name], tt.get(recorder))
+			require.Equal(t, "upstream_error", tt.get(recorder))
+			require.Contains(t, recorder.Body.String(), "所有候选供应商均请求失败")
 			require.NotContains(t, recorder.Body.String(), "access forbidden")
 		})
 	}
@@ -220,7 +252,7 @@ func TestOpenAIManagedModelNotFoundExhaustionSanitizesMessage(t *testing.T) {
 	require.Contains(t, recorded, "Model not found")
 }
 
-func TestOpenAICapacityFailoverExhaustionReturnsNormalizedCooldownError(t *testing.T) {
+func TestOpenAICapacityFailoverExhaustionPreservesUpstreamStatusAndMessage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	message := "Our servers are currently overloaded. Please try again later."
 	failoverErr := &service.UpstreamFailoverError{
@@ -236,7 +268,7 @@ func TestOpenAICapacityFailoverExhaustionReturnsNormalizedCooldownError(t *testi
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, failoverErr, false)
-		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+		require.Equal(t, http.StatusBadRequest, recorder.Code)
 		require.Equal(t, "overloaded_error", gjson.Get(recorder.Body.String(), "error.type").String())
 		require.Equal(t, "Our servers are currently overloaded. Please try again later.", gjson.Get(recorder.Body.String(), "error.message").String())
 	})
@@ -245,7 +277,7 @@ func TestOpenAICapacityFailoverExhaustionReturnsNormalizedCooldownError(t *testi
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		(&GatewayHandler{}).handleResponsesFailoverExhausted(c, failoverErr, false)
-		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+		require.Equal(t, http.StatusBadRequest, recorder.Code)
 		require.Equal(t, "server_error", gjson.Get(recorder.Body.String(), "error.code").String())
 		require.Equal(t, "Our servers are currently overloaded. Please try again later.", gjson.Get(recorder.Body.String(), "error.message").String())
 	})
@@ -254,9 +286,26 @@ func TestOpenAICapacityFailoverExhaustionReturnsNormalizedCooldownError(t *testi
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		(&OpenAIGatewayHandler{}).handleAnthropicFailoverExhausted(c, failoverErr, false)
-		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+		require.Equal(t, http.StatusBadRequest, recorder.Code)
 		require.Equal(t, "api_error", gjson.Get(recorder.Body.String(), "error.type").String())
 		require.Equal(t, "Our servers are currently overloaded. Please try again later.", gjson.Get(recorder.Body.String(), "error.message").String())
+	})
+
+	t.Run("upstream_503_preserved", func(t *testing.T) {
+		failover503 := &service.UpstreamFailoverError{
+			StatusCode:             http.StatusServiceUnavailable,
+			ResponseBody:           []byte(`{"error":{"code":"server_is_overloaded","message":"` + message + `"}}`),
+			RetryableOnSameAccount: true,
+			RequestScopedTransient: true,
+			ClientStatusCode:       http.StatusServiceUnavailable,
+			ClientMessage:          message,
+		}
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, failover503, false)
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+		require.Equal(t, "overloaded_error", gjson.Get(recorder.Body.String(), "error.type").String())
+		require.Equal(t, message, gjson.Get(recorder.Body.String(), "error.message").String())
 	})
 }
 
