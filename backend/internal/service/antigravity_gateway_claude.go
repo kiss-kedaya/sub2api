@@ -478,6 +478,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	var clientDisconnect bool
 	var responseErr error
 	balanceAborted := false
+	nonBillableUpstreamError := false
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
@@ -498,10 +499,11 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		popRelease()
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
-			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err)) {
+			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
+			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
-			balanceAborted = true
+			balanceAborted = isBalanceAbort
 			responseErr = err
 		}
 		if streamRes != nil {
@@ -510,16 +512,18 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 			clientDisconnect = streamRes.clientDisconnect
 			goneOutputTokens = streamRes.outputTokens
 			hasFinalOutput = streamRes.hasFinalOutput
+			nonBillableUpstreamError = streamRes.nonBillableUpstreamError && !balanceAborted
 		}
 	} else {
 		// 客户端要求非流式，收集流式响应后转换返回
 		streamRes, err := s.handleClaudeStreamToNonStreaming(c, resp, startTime, originalModel)
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_collect_error error=%v", prefix, err)
-			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err)) {
+			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
+			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
-			balanceAborted = true
+			balanceAborted = isBalanceAbort
 			responseErr = err
 		}
 		if streamRes != nil {
@@ -528,12 +532,13 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 			clientDisconnect = streamRes.clientDisconnect
 			goneOutputTokens = streamRes.outputTokens
 			hasFinalOutput = streamRes.hasFinalOutput
+			nonBillableUpstreamError = streamRes.nonBillableUpstreamError && !balanceAborted
 		}
 	}
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
-	if clientDisconnect || balanceAborted {
+	if (clientDisconnect || balanceAborted) && !nonBillableUpstreamError {
 		// The client left or balance withholding aborted mid-stream: bill what the
 		// upstream reported and estimate the rest (gemini_family_incomplete_usage.go).
 		event := "antigravity_usage.client_gone_estimated"
@@ -556,6 +561,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		NonBillableUpstreamError:      nonBillableUpstreamError,
 	}, responseErr
 }
 

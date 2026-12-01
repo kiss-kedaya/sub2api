@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
+	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -1035,6 +1036,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 		firstEventType := ""
 		lastEventType := ""
+		nonBillableUpstreamError := false
 		needModelReplace := false
 		clientDisconnected := false
 		mappedModel := ""
@@ -1064,6 +1066,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				Stream:                        reqStream,
 				OpenAIWSMode:                  true,
 				UpstreamTerminalEvent:         terminalEvent,
+				NonBillableUpstreamError:      nonBillableUpstreamError,
 				ResponseHeaders:               lease.HandshakeHeaders(),
 				Duration:                      time.Since(turnStart),
 				FirstTokenMs:                  firstTokenMs,
@@ -1135,7 +1138,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
 			}
 			if eventType == "error" || eventType == "response.failed" {
-				markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+				cyberHit := markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+				nonBillableUpstreamError = !cyberHit
+			} else if eventType == "response.completed" || eventType == "response.done" {
+				nonBillableUpstreamError = false
 			}
 			if eventType == "error" {
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
@@ -1288,6 +1294,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					} else if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 						clientMessage = rewritten
 					}
+					if ContextShouldRedactUpstreamErrors(c) {
+						clientMessage = clientprivacy.JSON(clientMessage)
+					}
 				}
 				if err := writeClientMessage(clientMessage); err != nil {
 					if isOpenAIWSClientDisconnectError(err) {
@@ -1324,6 +1333,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
 					lease.MarkBroken()
 					s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS ingress", topUpErr)
+					nonBillableUpstreamError = false
 					result := buildTurnResult("")
 					applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput, payload, incompleteOpenAIWSTurn{
 						mode:       "ctx_pool",

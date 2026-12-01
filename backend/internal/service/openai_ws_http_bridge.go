@@ -690,6 +690,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	firstEventType := ""
 	lastEventType := ""
 	upstreamTerminalEvent := ""
+	nonBillableUpstreamError := false
 	sawDone := false
 	wroteDownstream := false
 	pendingClientMessages := make([][]byte, 0, 4)
@@ -728,6 +729,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			Stream:                        reqStream,
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
+			NonBillableUpstreamError:      nonBillableUpstreamError,
 			ResponseHeaders:               cloneHeader(resp.Header),
 			Duration:                      time.Since(turnStart),
 			FirstTokenMs:                  firstTokenMs,
@@ -849,8 +851,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if openAIWSMessageShouldParseUsage(eventType, upstreamMessage) {
 			parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
 		}
+		cyberHit := false
 		if eventType == "error" || eventType == "response.failed" {
-			markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+			cyberHit = markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
 		}
 		imageCounter.AddSSEData(upstreamMessage)
 
@@ -867,6 +870,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		replayCollector.AddEvent(eventType, upstreamMessage)
 
 		var upstreamEventErr error
+		if eventType == "response.completed" || eventType == "response.done" {
+			nonBillableUpstreamError = false
+		}
 		if officialOpenAIResponses && bareErrorPending && (eventType == "response.completed" || eventType == "response.done") {
 			// Some upstreams emit a recoverable bare error before the authoritative
 			// successful terminal. Do not replace that terminal with a synthetic
@@ -903,6 +909,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			if grokModerationRefusal {
 				shouldFailover = false
 			}
+			nonBillableUpstreamError = !cyberHit && !grokModerationRefusal
 			if account.Platform == PlatformGrok && eventType == "error" && !grokModerationRefusal {
 				// A recognized safety event without a protocol HTTP status stays
 				// terminal, but cannot trigger a fee or permanent conversation block.
@@ -1018,6 +1025,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
 				s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS HTTP bridge", topUpErr)
 				_ = resp.Body.Close()
+				nonBillableUpstreamError = false
 				result := resultWithUsage()
 				applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput, body, incompleteOpenAIWSTurn{
 					mode:       "http_bridge",

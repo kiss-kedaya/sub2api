@@ -453,6 +453,7 @@ handleSuccess:
 	var clientDisconnect bool
 	var responseErr error
 	balanceAborted := false
+	nonBillableUpstreamError := false
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
@@ -475,10 +476,11 @@ handleSuccess:
 		popRelease()
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
-			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err)) {
+			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
+			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
-			balanceAborted = true
+			balanceAborted = isBalanceAbort
 			responseErr = err
 		}
 		if streamRes != nil {
@@ -487,16 +489,18 @@ handleSuccess:
 			clientDisconnect = streamRes.clientDisconnect
 			goneOutputTokens = streamRes.outputTokens
 			hasFinalOutput = streamRes.hasFinalOutput
+			nonBillableUpstreamError = streamRes.nonBillableUpstreamError && !balanceAborted
 		}
 	} else {
 		// 客户端要求非流式，收集流式响应后返回
 		streamRes, err := s.handleGeminiStreamToNonStreaming(c, resp, startTime)
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_collect_error error=%v", prefix, err)
-			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err)) {
+			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
+			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
-			balanceAborted = true
+			balanceAborted = isBalanceAbort
 			responseErr = err
 		}
 		if streamRes != nil {
@@ -505,13 +509,14 @@ handleSuccess:
 			clientDisconnect = streamRes.clientDisconnect
 			goneOutputTokens = streamRes.outputTokens
 			hasFinalOutput = streamRes.hasFinalOutput
+			nonBillableUpstreamError = streamRes.nonBillableUpstreamError && !balanceAborted
 		}
 	}
 
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
-	if clientDisconnect || balanceAborted {
+	if (clientDisconnect || balanceAborted) && !nonBillableUpstreamError {
 		// The client left or balance withholding aborted mid-stream: bill what the
 		// upstream reported and estimate the rest (gemini_family_incomplete_usage.go).
 		event := "antigravity_usage.client_gone_estimated"
@@ -523,7 +528,9 @@ handleSuccess:
 
 	// 判断是否为图片生成模型
 	imageCount := 0
-	if clientDisconnect || balanceAborted {
+	if nonBillableUpstreamError {
+		imageCount = 0
+	} else if clientDisconnect || balanceAborted {
 		// The model-name floor of one image only applies when the request completed;
 		// an interrupted stream bills only images actually observed before abort.
 		imageCount = observedGeminiImageOutputs(c)
@@ -544,6 +551,7 @@ handleSuccess:
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		NonBillableUpstreamError:      nonBillableUpstreamError,
 		ImageCount:                    imageCount,
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,

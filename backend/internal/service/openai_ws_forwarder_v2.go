@@ -423,6 +423,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	firstEventType := ""
 	lastEventType := ""
 	upstreamTerminalEvent := ""
+	nonBillableUpstreamError := false
 	clientDisconnected := false
 	// What the upstream produced, kept in case the client leaves before the terminal
 	// event and the turn has to be billed from an estimate.
@@ -466,6 +467,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			Stream:                        reqStream,
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
+			NonBillableUpstreamError:      nonBillableUpstreamError,
 			ResponseHeaders:               lease.HandshakeHeaders(),
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
@@ -706,7 +708,10 @@ readLoop:
 		}
 
 		if eventType == "error" || eventType == "response.failed" {
-			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+			cyberHit := markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+			nonBillableUpstreamError = !cyberHit
+		} else if eventType == "response.completed" || eventType == "response.done" {
+			nonBillableUpstreamError = false
 		}
 
 		if eventType == "error" {
@@ -834,6 +839,7 @@ readLoop:
 					status, errType, errMsg := balanceHoldAbortClientError(topUpErr)
 					writeResponsesError(c, status, errType, errMsg)
 				}
+				nonBillableUpstreamError = false
 				result := resultWithUsage()
 				if reqStream {
 					result.ImageCount = imageCounter.Count()
