@@ -462,6 +462,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			UpstreamResponseModel:         responseModelObserver.Model(),
 			UpstreamResponseModelConflict: responseModelObserver.Conflict(),
 			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
+			UpstreamEndpoint:              openAIActualResponsesUpstreamEndpoint(c),
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, outboundServiceTier),
 			ReasoningEffort:               reasoningEffort,
 			Stream:                        reqStream,

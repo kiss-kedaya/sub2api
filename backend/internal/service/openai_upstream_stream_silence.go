@@ -338,7 +338,11 @@ func openAIStreamSilenceHasSuccessfulTerminal(body []byte) bool {
 
 func (s *OpenAIGatewayService) openAIStreamSilenceHTTPError(c *gin.Context, resp *http.Response, body []byte, err error, model, billingModel, upstreamModel string, stream bool, start time.Time) (*OpenAIForwardResult, error) {
 	writeOpenAIStreamSilenceError(c, stream)
-	return openAIStreamSilenceResult(resp, s.openAIStreamSilenceUsage(body), model, billingModel, upstreamModel, stream, start), openAIStreamSilenceError(err)
+	result := openAIStreamSilenceResult(resp, s.openAIStreamSilenceUsage(body), model, billingModel, upstreamModel, stream, start)
+	if result != nil {
+		result.UpstreamEndpoint = GetActualOpenAIUpstreamEndpoint(c)
+	}
+	return result, openAIStreamSilenceError(err)
 }
 
 func (s *OpenAIGatewayService) openAIStreamSilenceUsage(body []byte) OpenAIUsage {

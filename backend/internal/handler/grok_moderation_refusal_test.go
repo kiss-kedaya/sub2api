@@ -171,11 +171,13 @@ func TestGrokModerationRefusalBillsOnceAndBlocksBeforeUpstream(t *testing.T) {
 					require.Equal(t, 403, first.Code, first.Body.String())
 					require.Equal(t, refusal, first.Body.String(), "return the exact upstream refusal body")
 					require.Equal(t, 1, upstream.calls, "refusal must not retry or switch accounts")
-					require.NotNil(t, logs.last, "ordinary error must still write a usage record")
 					require.NotNil(t, ledger.last)
 					require.InDelta(t, price, ledger.last.BalanceCost, 1e-8, "fixed price must not use the group multiplier")
 					if price > 0 {
+						require.NotNil(t, logs.last, "billable refusal must write a usage record")
 						require.Equal(t, "per_request", *logs.last.BillingMode)
+					} else {
+						require.Nil(t, logs.last, "zero-cost non-billable refusal must not pollute usage_logs")
 					}
 					lastUsage, lastCommand := logs.last, ledger.last
 					otherGroup := int64(1235)

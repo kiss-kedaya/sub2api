@@ -93,8 +93,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		clearForwardOwnedBodies()
 		result, err := s.forwardOpenAIPassthrough(ctx, c, account, delegateBody, delegateBody, model, false, nil, stream, startTime)
 		if result != nil {
-			SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
-			result.UpstreamEndpoint = "/v1/responses"
+			responsesEndpoint := openAIActualResponsesUpstreamEndpoint(c)
+			SetActualOpenAIUpstreamEndpoint(c, responsesEndpoint)
+			result.UpstreamEndpoint = responsesEndpoint
 		}
 		return result, err
 	}
@@ -1014,6 +1015,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		retryBudget := s.openAIWSRetryTotalBudget()
 		retryStartedAt := time.Now()
+		responsesEndpoint := openAIActualResponsesUpstreamEndpoint(c)
+		SetActualOpenAIUpstreamEndpoint(c, responsesEndpoint)
 	wsRetryLoop:
 		for attempt := 1; attempt <= maxAttempts; attempt++ {
 			wsAttempts = attempt
@@ -1151,6 +1154,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				wsAttempts,
 			)
 			wsResult.UpstreamModel = upstreamModel
+			if strings.TrimSpace(wsResult.UpstreamEndpoint) == "" {
+				wsResult.UpstreamEndpoint = responsesEndpoint
+			}
 			if wsResult.BillingModel == "" {
 				wsResult.BillingModel = billingModel
 			}
@@ -1168,6 +1174,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// The client left or balance withholding aborted mid-turn: hand what was
 			// observed/estimated to billing together with the error, the way the SSE path does.
 			wsResult.UpstreamModel = upstreamModel
+			if strings.TrimSpace(wsResult.UpstreamEndpoint) == "" {
+				wsResult.UpstreamEndpoint = responsesEndpoint
+			}
 			if wsResult.BillingModel == "" {
 				wsResult.BillingModel = billingModel
 			}
@@ -1237,6 +1246,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			return nil, err
 		}
+		responsesEndpoint := openAIActualResponsesUpstreamEndpoint(c)
+		SetActualOpenAIUpstreamEndpoint(c, responsesEndpoint)
 
 		// Get proxy URL
 		proxyURL := ""
@@ -1483,6 +1494,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				UpstreamResponseModel:         observedUpstreamResponseModel(c),
 				UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
 				UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
+				UpstreamEndpoint:              responsesEndpoint,
 				ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 				ReasoningEffort:               reasoningEffort,
 				Stream:                        reqStream,
@@ -1664,6 +1676,19 @@ func openaiResponsesSupportMode(account *Account) string {
 	}
 	mode, _ := account.Extra[openai_compat.ExtraKeyResponsesMode].(string)
 	return mode
+}
+
+// openAIActualResponsesUpstreamEndpoint returns the canonical upstream path for
+// OpenAI Responses requests, preserving subresource suffixes like /compact.
+func openAIActualResponsesUpstreamEndpoint(c *gin.Context) string {
+	return "/v1/responses" + openAIResponsesRequestPathSuffix(c)
+}
+
+// ShouldPreemptivelyConvertInboundResponsesToChat reports whether an inbound
+// /v1/responses request preemptively downgrades to /v1/chat/completions on this
+// account without trying /v1/responses first.
+func ShouldPreemptivelyConvertInboundResponsesToChat(account *Account) bool {
+	return shouldPreemptivelyConvertInboundResponsesToChat(account)
 }
 
 // shouldPreemptivelyConvertInboundResponsesToChat 只用于入站 /v1/responses。

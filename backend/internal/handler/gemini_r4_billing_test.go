@@ -116,29 +116,34 @@ func TestGeminiR4NativeHandlerRegressionsSettleOnce(t *testing.T) {
 			billing.mu.Lock()
 			commands := append([]*service.UsageBillingCommand(nil), billing.commands...)
 			billing.mu.Unlock()
-			require.Len(t, entries, 1)
 			require.Len(t, commands, 1)
-			require.Equal(t, 10, entries[0].InputTokens)
-			require.Equal(t, 2, entries[0].OutputTokens)
+			require.Equal(t, 10, commands[0].InputTokens)
+			require.Equal(t, 2, commands[0].OutputTokens)
+			actualCost := 0.0
 			if tc.free {
-				require.Zero(t, entries[0].ActualCost)
+				require.Empty(t, entries, "non-billable upstream errors must not pollute usage_logs")
+				require.Zero(t, commands[0].BalanceCost)
 				require.Contains(t, rec.Body.String(), `"error"`)
 				require.NotContains(t, rec.Body.String(), `"finishReason"`)
 			} else {
+				require.Len(t, entries, 1)
+				require.Equal(t, 10, entries[0].InputTokens)
+				require.Equal(t, 2, entries[0].OutputTokens)
+				actualCost = entries[0].ActualCost
 				require.Equal(t, http.StatusOK, rec.Code)
 				require.Positive(t, entries[0].ActualCost)
 				require.Contains(t, rec.Body.String(), tc.marker)
 			}
 			if strings.HasPrefix(tc.name, "chat-string-prelude/") {
 				require.NotContains(t, rec.Body.String(), `"error"`)
-				require.InDelta(t, 0.000015, entries[0].ActualCost, 1e-12)
+				require.InDelta(t, 0.000015, actualCost, 1e-12)
 				if strings.HasSuffix(tc.name, "synthetic recovered answer") {
 					require.Contains(t, rec.Body.String(), "synthetic recovered answer")
 				}
 			}
-			require.Equal(t, entries[0].ActualCost, commands[0].BalanceCost)
+			require.Equal(t, actualCost, commands[0].BalanceCost)
 			require.LessOrEqual(t, strings.Count(rec.Body.String(), "event: error\n"), 1)
-			clientSnapshot, err := json.Marshal([]any{rec.Code, entries[0].InputTokens, entries[0].OutputTokens, entries[0].ActualCost, commands[0].BalanceCost, rec.Body.String()})
+			clientSnapshot, err := json.Marshal([]any{rec.Code, commands[0].InputTokens, commands[0].OutputTokens, actualCost, commands[0].BalanceCost, rec.Body.String()})
 			require.NoError(t, err)
 			t.Logf("R4-HANDLER-SNAPSHOT %s", clientSnapshot)
 		})

@@ -32,12 +32,11 @@ func requireAnthropicErrorSettlesFree(t *testing.T, result *ForwardResult) {
 		APIKey: &APIKey{ID: 1000, Group: &Group{RateMultiplier: 1}},
 		User:   &User{ID: 2000}, Account: &Account{ID: 3000, Type: AccountTypeAPIKey},
 	}))
-	require.Equal(t, 1, usageRepo.calls, "keep the diagnostic usage row")
-	require.Equal(t, result.Usage.CacheCreationInputTokens, usageRepo.lastLog.CacheCreationTokens)
-	require.Zero(t, usageRepo.lastLog.TotalCost)
-	require.Zero(t, usageRepo.lastLog.ActualCost)
+	require.Equal(t, 0, usageRepo.calls, "non-billable upstream errors must not pollute usage_logs")
+	require.Nil(t, usageRepo.lastLog)
 	require.Equal(t, 1, billingRepo.calls, "keep settlement and preauthorization finalization")
 	require.NotNil(t, billingRepo.lastCmd)
+	require.Equal(t, result.Usage.CacheCreationInputTokens, billingRepo.lastCmd.CacheCreationTokens)
 	require.Zero(t, billingRepo.lastCmd.BalanceCost)
 }
 
@@ -86,9 +85,10 @@ func TestAnthropicPassthroughExplicitErrorRefundsPreauthorization(t *testing.T) 
 		Result: result, APIKey: &APIKey{ID: 1000, Group: &Group{RateMultiplier: 1}},
 		User: &User{ID: 2000}, Account: &Account{ID: 3000, Type: AccountTypeAPIKey},
 	}))
-	require.Equal(t, 1, usageRepo.calls)
-	require.Equal(t, 300000, usageRepo.lastLog.CacheCreationTokens)
-	require.Zero(t, usageRepo.lastLog.ActualCost)
+	require.Equal(t, 0, usageRepo.calls, "non-billable upstream errors must not pollute usage_logs")
+	require.Nil(t, usageRepo.lastLog)
+	require.NotNil(t, billingRepo.lastCmd)
+	require.Equal(t, 300000, billingRepo.lastCmd.CacheCreationTokens)
 	require.Zero(t, billingRepo.lastCmd.BalanceCost)
 	require.True(t, billingRepo.lastCmd.BalancePreauthorized)
 	require.Equal(t, 1, fixture.wallet.refundCalls)

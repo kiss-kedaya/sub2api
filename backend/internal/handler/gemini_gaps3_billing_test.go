@@ -112,16 +112,18 @@ func TestGeminiGaps3HandlersSettleOnce(t *testing.T) {
 					billing.mu.Lock()
 					commands := append([]*service.UsageBillingCommand(nil), billing.commands...)
 					billing.mu.Unlock()
-					require.Len(t, entries, 1)
 					require.Len(t, commands, 1)
-					require.Equal(t, 10, entries[0].InputTokens)
-					require.Equal(t, 2, entries[0].OutputTokens)
+					require.Equal(t, 10, commands[0].InputTokens)
+					require.Equal(t, 2, commands[0].OutputTokens)
 					if recovered {
+						require.Len(t, entries, 1)
+						require.Equal(t, 10, entries[0].InputTokens)
+						require.Equal(t, 2, entries[0].OutputTokens)
 						require.Contains(t, recorder.Body.String(), "complete answer")
 						require.Positive(t, entries[0].ActualCost)
 						require.Equal(t, entries[0].ActualCost, commands[0].BalanceCost)
 					} else {
-						require.Zero(t, entries[0].ActualCost)
+						require.Empty(t, entries, "non-billable upstream errors must not pollute usage_logs")
 						require.Zero(t, commands[0].BalanceCost)
 						if mode == "stream" {
 							require.Equal(t, 1, strings.Count(recorder.Body.String(), "event: error\n"))

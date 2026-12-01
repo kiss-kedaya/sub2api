@@ -48,8 +48,8 @@ func TestOpenAIGatewayServiceRecordUsage_NonBillableFreeFastDoesNotCharge(t *tes
 			require.NotNil(t, billingRepo.lastCmd)
 			require.Zero(t, billingRepo.lastCmd.BalanceCost, "rejected request must not deduct balance")
 			require.Zero(t, billingRepo.lastCmd.SubscriptionCost, "rejected request must not consume subscription quota")
-			require.Zero(t, usageRepo.lastLog.TotalCost)
-			require.Zero(t, usageRepo.lastLog.ActualCost)
+			require.Equal(t, 0, usageRepo.calls, "non-billable upstream errors must not pollute usage_logs")
+			require.Nil(t, usageRepo.lastLog)
 		})
 	}
 }

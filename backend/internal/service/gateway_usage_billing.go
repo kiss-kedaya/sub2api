@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/shopspring/decimal"
+	"go.uber.org/zap"
 )
 
 // SetSubsiteService attaches the optional SubsiteService for multi-tenant rate
@@ -144,21 +145,22 @@ type usageLogBestEffortWriter interface {
 
 // postUsageBillingParams 统一扣费所需的参数
 type postUsageBillingParams struct {
-	Cost                  *CostBreakdown
-	User                  *User
-	APIKey                *APIKey
-	Account               *Account
-	Subscription          *UserSubscription
-	RequestPayloadHash    string
-	IsSubscriptionBill    bool
-	AccountRateMultiplier float64
-	APIKeyService         APIKeyQuotaUpdater
-	Platform              string // 来自 APIKey 关联 Group 的平台标识
-	SubsiteHasFrozenRates bool
-	SubsiteEffectiveRate  float64
-	SubsiteFloorRate      float64
-	SubsiteSpreadEligible bool
-	SubsiteSnapshot       *SubsiteSelfOperatedSnapshot
+	Cost                     *CostBreakdown
+	User                     *User
+	APIKey                   *APIKey
+	Account                  *Account
+	Subscription             *UserSubscription
+	RequestPayloadHash       string
+	IsSubscriptionBill       bool
+	NonBillableUpstreamError bool
+	AccountRateMultiplier    float64
+	APIKeyService            APIKeyQuotaUpdater
+	Platform                 string // 来自 APIKey 关联 Group 的平台标识
+	SubsiteHasFrozenRates    bool
+	SubsiteEffectiveRate     float64
+	SubsiteFloorRate         float64
+	SubsiteSpreadEligible    bool
+	SubsiteSnapshot          *SubsiteSelfOperatedSnapshot
 }
 
 // PlatformFromAPIKey 从 APIKey 关联的 Group 推导 platform 名称。
@@ -517,7 +519,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	if p.shouldUpdateAccountQuota() {
 		cmd.AccountQuotaCost = p.Cost.TotalCost * p.AccountRateMultiplier
 	}
-	if cmd.TeamID != nil && *cmd.TeamID > 0 && usageLog != nil {
+	if !p.NonBillableUpstreamError && cmd.TeamID != nil && *cmd.TeamID > 0 && usageLog != nil {
 		cmd.TeamUsageBucketDate = teamUsageBucketDate(usageLog.CreatedAt)
 		cmd.TeamUsageTotalCost = usageLog.TotalCost
 		cmd.TeamUsageActualCost = canonicalUsageActualCost(p.Cost)
@@ -569,7 +571,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 			return false, errors.New("team balance usage billing requires usage billing repository")
 		}
 		postUsageBilling(ctx, p, deps)
-		settleSubsiteSpreadForUsage(ctx, requestID, usageLog, p, deps)
+		if !p.NonBillableUpstreamError {
+			settleSubsiteSpreadForUsage(ctx, requestID, usageLog, p, deps)
+		}
 		return true, nil
 	}
 
@@ -611,12 +615,14 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	// Real PG repositories persist team_usage_daily atomically inside repo.Apply
 	// (setting TeamUsageDailyRecorded=true). Only fall back to the standalone
 	// best-effort recorder when a narrow stub repository did not record it.
-	if !result.TeamUsageDailyRecorded {
+	if !p.NonBillableUpstreamError && !result.TeamUsageDailyRecorded {
 		recordTeamUsageDailyBestEffort(ctx, deps.teamUsageRecorder, usageLog)
 	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
-	settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
+	if !p.NonBillableUpstreamError {
+		settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
+	}
 	return true, nil
 }
 
@@ -1292,13 +1298,29 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// （余额 / 订阅 / key 额度 / 账号额度 / 账号统计成本全部照常），只在用量日志上打「Claude违规拒答」类型标记，
 	// 便于按用户、按类型查询。
 	claudeRefusal := result.Usage.Refusal
-	// Preserve rejected-request usage for diagnostics without charging it.
-	if result.NonBillableUpstreamError && result.ForcedBillingCost <= 0 {
+	// Explicit upstream failures settle billing/preauthorization at zero and skip
+	// usage_logs / rollup writes so non-billable tokens do not pollute usage stats
+	// (issue #802). Diagnostics are emitted to structured logs and ops_error_logs.
+	nonBillableUpstreamError := result.NonBillableUpstreamError && result.ForcedBillingCost <= 0
+	if nonBillableUpstreamError {
 		billingMode := string(BillingModeToken)
 		if cost != nil && strings.TrimSpace(cost.BillingMode) != "" {
 			billingMode = cost.BillingMode
 		}
 		cost = &CostBreakdown{BillingMode: billingMode}
+		logger.L().With(
+			zap.String("component", "service.gateway"),
+			zap.Int64("account_id", account.ID),
+			zap.Int64("user_id", user.ID),
+			zap.Int64("api_key_id", apiKey.ID),
+			zap.String("request_id", result.RequestID),
+			zap.String("model", result.Model),
+			zap.Int("input_tokens", result.Usage.InputTokens),
+			zap.Int("output_tokens", result.Usage.OutputTokens),
+			zap.Int("cache_read_tokens", result.Usage.CacheReadInputTokens),
+			zap.Int("cache_creation_tokens", result.Usage.CacheCreationInputTokens),
+			zap.Bool("usage_log_skipped", true),
+		).Info("gateway_usage.non_billable_upstream_request_error")
 	}
 
 	// 判断计费方式：订阅模式 vs 余额模式
@@ -1332,7 +1354,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。拒答和普通请求一样算。
-	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) {
+	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) && !nonBillableUpstreamError {
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
@@ -1369,8 +1391,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		observeSmallUsage(ctx, usageLog, account, errSmallSimpleMode, false)
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
-		recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
+		if !nonBillableUpstreamError {
+			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
+		}
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil
@@ -1388,32 +1412,37 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	requestID := usageLog.RequestID
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-		Cost:                  cost,
-		User:                  user,
-		APIKey:                apiKey,
-		Account:               account,
-		Subscription:          subscription,
-		RequestPayloadHash:    resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
-		IsSubscriptionBill:    isSubscriptionBilling,
-		AccountRateMultiplier: accountRateMultiplier,
-		APIKeyService:         input.APIKeyService,
-		Platform:              quotaPlatform,
-		SubsiteHasFrozenRates: subsiteFrozen,
-		SubsiteEffectiveRate:  subsiteEff,
-		SubsiteFloorRate:      subsiteFloor,
-		SubsiteSpreadEligible: subsiteEligible,
-		SubsiteSnapshot:       subsiteSnap,
+		Cost:                     cost,
+		User:                     user,
+		APIKey:                   apiKey,
+		Account:                  account,
+		Subscription:             subscription,
+		RequestPayloadHash:       resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
+		IsSubscriptionBill:       isSubscriptionBilling,
+		NonBillableUpstreamError: nonBillableUpstreamError,
+		AccountRateMultiplier:    accountRateMultiplier,
+		APIKeyService:            input.APIKeyService,
+		Platform:                 quotaPlatform,
+		SubsiteHasFrozenRates:    subsiteFrozen,
+		SubsiteEffectiveRate:     subsiteEff,
+		SubsiteFloorRate:         subsiteFloor,
+		SubsiteSpreadEligible:    subsiteEligible,
+		SubsiteSnapshot:          subsiteSnap,
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {
-		// Keep the provider-observed cost for reconciliation. Clearing it here
-		// makes a transient billing failure indistinguishable from a genuinely
-		// free request and prevents the durable preauthorization recovery path
-		// from reconstructing the amount that must be settled.
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		if !nonBillableUpstreamError {
+			// Keep the provider-observed cost for reconciliation. Clearing it here
+			// makes a transient billing failure indistinguishable from a genuinely
+			// free request and prevents the durable preauthorization recovery path
+			// from reconstructing the amount that must be settled.
+			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		}
 		return billingErr
 	}
-	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+	if !nonBillableUpstreamError {
+		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+	}
 
 	return nil
 }

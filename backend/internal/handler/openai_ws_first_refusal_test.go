@@ -322,18 +322,21 @@ func TestOpenAIResponsesWebSocketFirstUpstreamRefusal(t *testing.T) {
 			assertBilling := func() {
 				t.Helper()
 				logs, commands := harness.usage.snapshot(), harness.billing.snapshot()
-				require.Len(t, logs, fixture.wantBills, "only a Grok actual 403 refusal may create a usage record")
 				require.Len(t, commands, fixture.wantBills, "other platforms and blocked reconnects must never debit the balance")
 				if fixture.wantBills == 0 {
+					require.Empty(t, logs, "only a Grok actual 403 refusal may create a usage record")
 					return
 				}
 				require.InDelta(t, fixture.price, commands[0].BalanceCost, 1e-8, "refusal price must not use the 0.07 group multiplier")
+				if fixture.price <= 0 {
+					require.Empty(t, logs, "zero-cost non-billable refusal must not pollute usage_logs")
+					return
+				}
+				require.Len(t, logs, fixture.wantBills, "only a billable Grok actual 403 refusal may create a usage record")
 				require.InDelta(t, fixture.price, logs[0].ActualCost, 1e-8)
 				require.InDelta(t, fixture.price, logs[0].TotalCost, 1e-8)
-				if fixture.price > 0 {
-					require.NotNil(t, logs[0].BillingMode)
-					require.Equal(t, "per_request", *logs[0].BillingMode)
-				}
+				require.NotNil(t, logs[0].BillingMode)
+				require.Equal(t, "per_request", *logs[0].BillingMode)
 				require.True(t, logs[0].OpenAIWSMode)
 				require.True(t, logs[0].Stream)
 			}
