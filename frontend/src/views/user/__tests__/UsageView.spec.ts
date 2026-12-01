@@ -463,8 +463,8 @@ describe('user UsageView', () => {
     await flushPromises()
 
     expect((wrapper.vm as any).compactionOptions).toEqual([
-      { value: null, label: 'All Requests' },
-      { value: true, label: 'Compaction Only' },
+      { value: null, label: 'All Requests', icon: 'i-lucide-layers' },
+      { value: true, label: 'Compaction Only', icon: 'i-lucide-minimize-2' },
     ])
 
     query.mockClear()

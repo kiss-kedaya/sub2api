@@ -1945,6 +1945,8 @@ const teamSwitcherOptions = computed<SelectOption[]>(() =>
   teamsStore.myTeams.map((item) => ({
     value: item.id,
     label: item.name,
+    icon: 'i-lucide-users-round',
+    iconClass: 'text-primary',
   })),
 )
 
@@ -2090,13 +2092,13 @@ const memberEditForm = reactive<{ role: 'admin' | 'member'; status: 'active' | '
 })
 
 const inviteRoleOptions = computed<SelectOption[]>(() => [
-  { value: 'member', label: t('teams.roles.member') },
-  { value: 'admin', label: t('teams.roles.admin') },
+  { value: 'member', label: t('teams.roles.member'), icon: 'i-lucide-user' },
+  { value: 'admin', label: t('teams.roles.admin'), icon: 'i-lucide-shield' },
 ])
 
 const memberStatusOptions = computed<SelectOption[]>(() => [
-  { value: 'active', label: t('teams.memberStatus.active') },
-  { value: 'suspended', label: t('teams.memberStatus.suspended') },
+  { value: 'active', label: t('teams.memberStatus.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'suspended', label: t('teams.memberStatus.suspended'), icon: 'i-lucide-circle-pause', iconClass: 'text-amber-500' },
 ])
 
 function openEditMemberDialog(row: TeamMember): void {
@@ -2185,8 +2187,8 @@ const inviteForm = reactive<{
 })
 
 const inviteTypeOptions = computed<SelectOption[]>(() => [
-  { value: 'direct', label: t('teams.inviteTypes.direct') },
-  { value: 'link', label: t('teams.inviteTypes.link') },
+  { value: 'direct', label: t('teams.inviteTypes.direct'), icon: 'i-lucide-mail' },
+  { value: 'link', label: t('teams.inviteTypes.link'), icon: 'i-lucide-link' },
 ])
 
 function buildInviteUrl(token: string): string {
@@ -2306,15 +2308,15 @@ const sessionPlaintexts = reactive<Record<number, string>>({})
 let keysReqSeq = 0
 
 const keyStatusOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('teams.keys.allStatus') },
-  { value: 'active', label: t('common.active') },
-  { value: 'inactive', label: t('common.inactive') },
+  { value: '', label: t('teams.keys.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('common.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('common.inactive'), icon: 'i-lucide-circle-slash' },
 ])
 
 const keyEditStatusOptions = computed<SelectOption[]>(() => {
   const options: SelectOption[] = [
-    { value: 'active', label: t('common.active') },
-    { value: 'inactive', label: t('common.inactive') },
+    { value: 'active', label: t('common.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+    { value: 'inactive', label: t('common.inactive'), icon: 'i-lucide-circle-slash' },
   ]
   const currentStatus = editingKey.value?.status
   if (currentStatus && currentStatus !== 'active' && currentStatus !== 'inactive') {
@@ -3004,8 +3006,8 @@ const settingsForm = reactive<{
 })
 
 const teamStatusOptions = computed<SelectOption[]>(() => [
-  { value: 'active', label: t('teams.status.active') },
-  { value: 'disabled', label: t('teams.status.disabled') },
+  { value: 'active', label: t('teams.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('teams.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
 ])
 
 function syncSettingsForm(detail: TeamDetail): void {

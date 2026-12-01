@@ -24,9 +24,23 @@
       @update:open="onOpenChange"
       @clear="clearSelection"
     >
-      <span v-if="!props.multiple" :class="hasDisplayValue ? 'select-value truncate' : 'select-value truncate text-dimmed'">
+      <span
+        v-if="!props.multiple"
+        :class="[
+          'select-value',
+          selectedIcon && !$slots.selected ? 'flex min-w-0 items-center gap-2' : 'truncate',
+          !hasDisplayValue && 'text-dimmed'
+        ]"
+      >
         <slot name="selected" :option="selectedOption">
-          {{ selectedLabel }}
+          <UIcon
+            v-if="selectedIcon"
+            :name="selectedIcon"
+            :class="['select-value-icon size-4 shrink-0', selectedIconClass || 'text-muted']"
+            aria-hidden="true"
+          />
+          <span v-if="selectedIcon" class="truncate">{{ selectedLabel }}</span>
+          <template v-else>{{ selectedLabel }}</template>
         </slot>
       </span>
       <span v-else class="select-value flex min-w-0 flex-wrap items-center gap-1">
@@ -37,6 +51,7 @@
             color="neutral"
             variant="subtle"
             size="sm"
+            :icon="getOptionIcon(opt) || undefined"
             :label="getOptionLabel(opt)"
             class="max-w-full truncate"
           />
@@ -62,8 +77,17 @@
         <slot name="option" :option="optionOf(item)" :selected="isSelected(optionOf(item))"></slot>
       </template>
 
-      <template v-if="familyKey || hasCreatableItem" #item-leading="{ item }">
+      <template v-if="familyKey || hasCreatableItem || hasOptionIcon" #item-leading="{ item }">
         <UIcon v-if="isCreatable(item)" name="i-lucide-search" class="size-4 shrink-0 text-dimmed" />
+        <UIcon
+          v-else-if="getOptionIcon(optionOf(item))"
+          :name="getOptionIcon(optionOf(item))"
+          :class="[
+            'select-option-icon size-4 shrink-0',
+            getOptionIconClass(optionOf(item)) || (isSelected(optionOf(item)) ? 'text-primary' : 'text-muted')
+          ]"
+          aria-hidden="true"
+        />
         <UBadge
           v-else-if="familyKey && getOptionFamily(optionOf(item))"
           :label="getOptionFamily(optionOf(item))"
@@ -93,6 +117,8 @@ export type SelectValue = string | number | boolean | null
 export interface SelectOption {
   value: SelectValue
   label: string
+  icon?: string
+  iconClass?: string
   disabled?: boolean
   [key: string]: unknown
 }
@@ -219,6 +245,20 @@ const getOptionFamily = (option: any): string => {
   return String(option[props.familyKey] ?? '')
 }
 
+const getOptionIcon = (option: any): string => {
+  if (typeof option === 'object' && option !== null && typeof option.icon === 'string') {
+    return option.icon
+  }
+  return ''
+}
+
+const getOptionIconClass = (option: any): string => {
+  if (typeof option === 'object' && option !== null && typeof option.iconClass === 'string') {
+    return option.iconClass
+  }
+  return ''
+}
+
 const isOptionDisabled = (option: any): boolean => {
   if (typeof option === 'object' && option !== null) {
     return !!option.disabled
@@ -309,6 +349,18 @@ const hasDisplayValue = computed(() => {
   if (props.multiple) return selectedOptions.value.length > 0
   return !!selectedOption.value || (props.creatable && !!props.modelValue)
 })
+
+const selectedIcon = computed(() =>
+  !props.multiple && hasDisplayValue.value ? getOptionIcon(selectedOption.value) : ''
+)
+
+const selectedIconClass = computed(() =>
+  !props.multiple && hasDisplayValue.value ? getOptionIconClass(selectedOption.value) : ''
+)
+
+const hasOptionIcon = computed(() =>
+  (props.options as any[]).some((option) => !isGroupHeaderOption(option) && Boolean(getOptionIcon(option)))
+)
 
 const hasValue = computed(() => {
   if (props.multiple) return selectedValues.value.length > 0
