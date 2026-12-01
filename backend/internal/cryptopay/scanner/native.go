@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strings"
 	"sync"
@@ -167,12 +168,16 @@ func (c *nativeBlockCache) put(chain string, blk cachedNativeBlock) (reorgDetect
 	if c.entries == nil {
 		c.entries = make(map[nativeBlockKey]cachedNativeBlock)
 	}
-	if blk.number > 0 && validHash(blk.parentHash) {
+	key := nativeBlockKey{chain: chain, block: blk.number}
+	if existing, ok := c.entries[key]; ok && validHash(existing.hash) && validHash(blk.hash) && !strings.EqualFold(existing.hash, blk.hash) {
+		reorgDetected = true
+	}
+	if !reorgDetected && blk.number > 0 && blk.parentHash != "" {
 		if prev, ok := c.entries[nativeBlockKey{chain: chain, block: blk.number - 1}]; ok && !strings.EqualFold(prev.hash, blk.parentHash) {
 			reorgDetected = true
 		}
 	}
-	if !reorgDetected && validHash(blk.hash) {
+	if !reorgDetected && blk.number < math.MaxUint64 && validHash(blk.hash) {
 		if next, ok := c.entries[nativeBlockKey{chain: chain, block: blk.number + 1}]; ok && validHash(next.parentHash) && !strings.EqualFold(next.parentHash, blk.hash) {
 			reorgDetected = true
 		}
@@ -184,7 +189,6 @@ func (c *nativeBlockCache) put(chain string, blk cachedNativeBlock) (reorgDetect
 			}
 		}
 	}
-	key := nativeBlockKey{chain: chain, block: blk.number}
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxEntries {
 		// Evict expired entries first; if still full, evict the oldest entry.
 		for k, v := range c.entries {
@@ -274,14 +278,12 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 
 	blocks := int(toBlock - fromBlock + 1)
 	results := make([]batchResult, blocks)
-	fromCache := make([]bool, blocks)
 	blockHashes := make([]string, blocks)
 	parentHashes := make([]string, blocks)
 	var reorgDetected atomic.Bool
 	scanBlock := func(index int) {
 		block := fromBlock + uint64(index)
-		transfers, cached, reorg, hash, parentHash, err := s.nativeBlockTransfers(ctx, chain, block, recipientSet)
-		fromCache[index] = cached
+		transfers, reorg, hash, parentHash, err := s.nativeBlockTransfers(ctx, chain, block, recipientSet)
 		blockHashes[index] = hash
 		parentHashes[index] = parentHash
 		if reorg {
@@ -291,27 +293,20 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 	}
 	workers := s.scanWorkers()
 	refetchCachedOnReorg := func(w int) {
-		// If a freshly fetched block revealed a parentHash mismatch against a cached
-		// block (or against an adjacent block fetched in this same window), clear
-		// the chain cache and invalidate every affected slot BEFORE checking
-		// ctx.Err() or starting re-fetch so cancellation, timeout, or repeated
-		// fork splits can never return stale pre-reorg transfers as done with nil err.
+		// If a freshly fetched block revealed a reorg against a cached block
+		// (including a cached neighbor outside this window) or an adjacent
+		// parentHash mismatch inside this window, clear the chain cache and
+		// invalidate every completed slot BEFORE checking ctx.Err() or starting
+		// re-fetch so cancellation, timeout, or repeated fork splits can never
+		// return unproven-fork transfers as done with nil err.
 		for attempt := 0; ; attempt++ {
 			reorg := reorgDetected.Swap(false)
-			invalidate := make([]bool, blocks)
 			hasMismatch := false
-			if reorg {
-				for index, wasCached := range fromCache {
-					if wasCached {
-						invalidate[index] = true
-					}
-				}
-			}
 			for i := 0; i+1 < blocks; i++ {
 				if !results[i].done || results[i].err != nil || !results[i+1].done || results[i+1].err != nil {
 					continue
 				}
-				if !validHash(blockHashes[i]) || !validHash(parentHashes[i+1]) {
+				if !validHash(blockHashes[i]) || parentHashes[i+1] == "" {
 					continue
 				}
 				if !strings.EqualFold(blockHashes[i], parentHashes[i+1]) {
@@ -319,25 +314,12 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 					break
 				}
 			}
-			if hasMismatch {
-				// Any adjacent parentHash mismatch inside the window leaves the fork
-				// identity of every completed block in this window unproven (whether
-				// it came from cache or RPC). Invalidate all completed slots and
-				// rebuild from scratch (or return an incomplete-range error once the
-				// recovery bound is exhausted).
-				for j := 0; j < blocks; j++ {
-					if results[j].done && results[j].err == nil {
-						invalidate[j] = true
-					}
-				}
-			}
 			if !reorg && !hasMismatch {
 				return
 			}
 			var refetchIndices []int
-			for index, marked := range invalidate {
-				if marked {
-					fromCache[index] = false
+			for index := 0; index < blocks; index++ {
+				if results[index].done && results[index].err == nil {
 					blockHashes[index] = ""
 					parentHashes[index] = ""
 					results[index] = batchResult{}
@@ -419,30 +401,30 @@ func (s *EVMScanner) ScanNativeRange(ctx context.Context, chain string, fromBloc
 
 // nativeBlockTransfers reads one block with full transactions and returns the
 // native transfers that paid a watched recipient.
-func (s *EVMScanner) nativeBlockTransfers(ctx context.Context, chain string, block uint64, recipients map[string]struct{}) (transfers []Transfer, fromCache bool, reorgDetected bool, blockHash string, parentHash string, err error) {
+func (s *EVMScanner) nativeBlockTransfers(ctx context.Context, chain string, block uint64, recipients map[string]struct{}) (transfers []Transfer, reorgDetected bool, blockHash string, parentHash string, err error) {
 	if s.nativeCache != nil {
 		if cached, ok := s.nativeCache.get(chain, block); ok {
-			return filterCachedNativeTransfers(chain, cached, recipients), true, false, cached.hash, cached.parentHash, nil
+			return filterCachedNativeTransfers(chain, cached, recipients), false, cached.hash, cached.parentHash, nil
 		}
 	}
 	raw, _, err := s.pool.CallEndpoint(ctx, "eth_getBlockByNumber", []any{fmt.Sprintf("0x%x", block), true})
 	if err != nil {
-		return nil, false, false, "", "", err
+		return nil, false, "", "", err
 	}
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		// A node that cannot answer for this height would otherwise be
 		// indistinguishable from a block with no deposits.
-		return nil, false, false, "", "", &rpc.Failure{Kind: "response"}
+		return nil, false, "", "", &rpc.Failure{Kind: "response"}
 	}
 	var decoded nativeBlock
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return nil, false, false, "", "", fmt.Errorf("getBlock decode: %w", err)
+		return nil, false, "", "", fmt.Errorf("getBlock decode: %w", err)
 	}
 	// The answer must be the block that was asked for. A lagging or faulty
 	// endpoint must not be able to shift a deposit onto another height.
 	number, err := hexQuantity(decoded.Number)
 	if err != nil || number != block || !validHash(decoded.Hash) {
-		return nil, false, false, "", "", &rpc.Failure{Kind: "response"}
+		return nil, false, "", "", &rpc.Failure{Kind: "response"}
 	}
 	var parsed []cachedNativeTx
 	if s.nativeCache != nil {
@@ -496,7 +478,7 @@ func (s *EVMScanner) nativeBlockTransfers(ctx context.Context, chain string, blo
 			fetchedAt:  s.nativeCache.now(),
 		})
 	}
-	return out, false, reorgDetected, decoded.Hash, decoded.ParentHash, nil
+	return out, reorgDetected, decoded.Hash, decoded.ParentHash, nil
 }
 
 // fetchNativeTransaction loads the mined transaction a native deposit claims

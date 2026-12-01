@@ -749,8 +749,9 @@ type periodicPassKey struct{}
 type rateLimitRetryKey struct{}
 
 type rateLimitRetryState struct {
-	mu            sync.Mutex
-	retriedChains map[string]bool
+	mu             sync.Mutex
+	retriedChains  map[string]bool
+	ranMaintenance bool
 }
 
 func (s *rateLimitRetryState) markRetried(chain string) {
@@ -772,6 +773,24 @@ func (s *rateLimitRetryState) wasRetried(chain string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.retriedChains[chain]
+}
+
+func (s *rateLimitRetryState) markMaintenanceRan() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.ranMaintenance = true
+	s.mu.Unlock()
+}
+
+func (s *rateLimitRetryState) maintenanceRan() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ranMaintenance
 }
 
 func isPeriodicPass(ctx context.Context) bool {
@@ -989,10 +1008,10 @@ func (w *Worker) scanAll(parent context.Context) {
 					retained = append(retained, failure)
 				}
 			}
-			if errors.Is(retried, ErrScanBusy) || errors.Is(retried, mode.ErrReadOnly) {
+			if !retryState.maintenanceRan() {
 				retained = append(retained, firstOther...)
 			}
-			if retried != nil {
+			if retried != nil && !errors.Is(retried, ErrScanBusy) && !errors.Is(retried, mode.ErrReadOnly) {
 				retained = append(retained, retried)
 			}
 			if len(retained) == 0 {
@@ -1263,6 +1282,7 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePerio
 			err = errors.Join(err, fmt.Errorf("scan %s: %w", chain.Chain, scanErr))
 		}
 	}
+	retryState.markMaintenanceRan()
 	if pendingErr := w.retryPending(ctx, scope...); pendingErr != nil {
 		err = errors.Join(err, fmt.Errorf("pending retry: %w", pendingErr))
 	}

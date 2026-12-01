@@ -456,21 +456,46 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 						// reaches final depth. No balance moves here: the amount
 						// already landed at detection time and finalization only
 						// ends the risk-window recheck.
-						if final, finalErr := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache); finalErr == nil && final {
+						canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
+						final, finalErr := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache)
+						if batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
+							// A mid-batch tip regression flushed cached canonical
+							// headers after our earlier check; re-verify live before
+							// finalizing or keeping the provisional credit intact.
+							recheckErr := verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
+							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
+								status, reason, final = "reverted", "reorg_noncanonical_block", false
+							} else if recheckErr != nil {
+								verifyErr, final = recheckErr, false
+							}
+						}
+						if verifyErr == nil && status == "credited" && finalErr == nil && final {
 							w.finalizeProvisional(ctx, chain, p)
 						}
 					}
 					if verifyErr == nil && p.status == "pending" {
+						canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
 						final, err := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache)
 						verifyErr = err
-						if err == nil && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
+						if verifyErr == nil && batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
+							// A mid-batch tip regression flushed cached canonical
+							// headers after our earlier check; re-verify live before
+							// crediting or promoting provisional credit.
+							recheckErr := verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
+							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
+								status, reason, final = "reverted", "reorg_noncanonical_block", false
+							} else if recheckErr != nil {
+								verifyErr, final = recheckErr, false
+							}
+						}
+						if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
 							// Head observation records pending rows before any security
 							// range reached their block. Final alone is not enough: wait
 							// until the cursor or a successful security range covers it.
 							slog.Debug("[cryptopay] pending credit waits for security scan", "chain", chain.Chain, "tx", p.txHash, "block", transfer.BlockNumber)
 							final = false
 						}
-						if err == nil && final {
+						if verifyErr == nil && status == "pending" && final {
 							cancelObservation()
 							var changed bool
 							if reincluded {
@@ -498,7 +523,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							}
 							continue
 						}
-						if err == nil && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
+						if verifyErr == nil && status == "pending" && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
 							// Instant credit: verified on the canonical chain but
 							// not final yet. The ledger credits now (provisional)
 							// or records pending when the switch/floor says to

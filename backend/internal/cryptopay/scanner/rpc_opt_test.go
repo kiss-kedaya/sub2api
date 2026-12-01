@@ -2437,3 +2437,64 @@ func TestScanAllRetainsSkippedChainErrorAcrossImmediateRateLimitRetry(t *testing
 		t.Fatal("retried-and-succeeded chain ethereum should not be reported as failed")
 	}
 }
+
+func TestTransactionIsFinalCached_RefetchesSafeAndBumpsReorgEpochOnRegression(t *testing.T) {
+	var head atomic.Uint64
+	var safe atomic.Uint64
+	var safeCalls atomic.Int64
+	head.Store(200)
+	safe.Store(190)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_blockNumber":
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":"0x%x"}`, head.Load())
+		case "eth_getBlockByNumber":
+			safeCalls.Add(1)
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"number":"0x%x"}}`, safe.Load())
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	cache := newReconcileBatchCache()
+	entry := cache.chain("ethereum")
+	entry.head = 200
+	entry.hasHead = true
+	entry.safe = 190
+	entry.hasSafe = true
+	entry.canonical = map[uint64]string{188: "0x" + strings.Repeat("aa", 32)}
+	beforeEpoch := cache.reorgEpoch("ethereum")
+
+	// Tip regresses 200 -> 195 (still >= cached safe 190), while new safe drops to 180.
+	head.Store(195)
+	safe.Store(180)
+
+	final, err := transactionIsFinalCached(t.Context(), pool, "ethereum", 188, 5, cache)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if final {
+		t.Fatal("expected finality to be rejected after regressed safe block dropped below 188")
+	}
+	if safeCalls.Load() != 1 {
+		t.Fatalf("expected live safe refetch on head regression even when head >= cached safe; calls=%d", safeCalls.Load())
+	}
+	if cache.reorgEpoch("ethereum") <= beforeEpoch {
+		t.Fatal("expected reorgEpoch to advance after tip regression")
+	}
+	if len(entry.canonical) != 0 {
+		t.Fatalf("expected canonical cache cleared on tip regression, got %d entries", len(entry.canonical))
+	}
+}

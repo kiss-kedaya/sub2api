@@ -87,6 +87,7 @@ type chainReconcileCache struct {
 	safe             uint64
 	hasFinalized     bool
 	finalized        uint64
+	reorgEpoch       uint64
 	canonical        map[uint64]string
 	canonicalParents map[uint64]string
 }
@@ -97,10 +98,21 @@ func (e *chainReconcileCache) resetForReorg() {
 	e.hasHead = false
 	e.hasSafe = false
 	e.hasFinalized = false
+	e.reorgEpoch++
 }
 
 func newReconcileBatchCache() *reconcileBatchCache {
 	return &reconcileBatchCache{byChain: make(map[string]*chainReconcileCache)}
+}
+
+func (c *reconcileBatchCache) reorgEpoch(name string) uint64 {
+	if c == nil {
+		return 0
+	}
+	if entry := c.byChain[name]; entry != nil {
+		return entry.reorgEpoch
+	}
+	return 0
 }
 
 func (c *reconcileBatchCache) chain(name string) *chainReconcileCache {
@@ -231,17 +243,21 @@ func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string,
 		if err != nil {
 			return false, err
 		}
+		regressed := false
 		if entry != nil {
 			if entry.hasHead && head < entry.head {
 				// Mid-batch tip regression observed: flush cached headers and
-				// finality heights so later rows cannot trust pre-regression state.
+				// finality heights so neither this row nor later rows can trust
+				// pre-regression state.
 				entry.resetForReorg()
+				regressed = true
 			}
 			entry.head = head
 			entry.hasHead = true
 		}
-		if safeFromCache && head < safe {
-			// Live head fell below the cached safe height; re-verify safe live.
+		if (safeFromCache && (regressed || head < safe)) || (!safeFromCache && regressed && safeErr == nil) {
+			// Live head regressed or fell below the cached safe height;
+			// re-verify safe live before approving finality.
 			safe, safeErr = fetchSafeBlockNumber(ctx, pool)
 			if safeErr == nil && entry != nil {
 				entry.safe = safe
@@ -299,14 +315,16 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 		if err != nil {
 			return false, fmt.Errorf("BSC finality head: %w", err)
 		}
+		regressed := false
 		if entry != nil {
 			if entry.hasHead && head < entry.head {
 				entry.resetForReorg()
+				regressed = true
 			}
 			entry.head = head
 			entry.hasHead = true
 		}
-		if finalizedFromCache && head < finalized {
+		if regressed || (finalizedFromCache && head < finalized) {
 			finalized, err = fetchBSCFinalizedBlockNumber(ctx, pool)
 			if err != nil {
 				return false, err
@@ -549,7 +567,7 @@ func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain strin
 			sameHeightConflict = true
 		}
 		parentConflict := false
-		if receipt.BlockNumber > 0 && validHash(header.parentHash) {
+		if receipt.BlockNumber > 0 && header.parentHash != "" {
 			if parentPrev, ok := entry.canonical[receipt.BlockNumber-1]; ok && !strings.EqualFold(parentPrev, header.parentHash) {
 				parentConflict = true
 			}
