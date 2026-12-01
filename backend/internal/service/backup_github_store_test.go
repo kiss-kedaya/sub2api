@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -524,4 +525,269 @@ func TestBackupService_GitHubConfig_ValidationRejectsBadRepoAndSSRF(t *testing.T
 
 	_, err = svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{Repository: "acme/backups", APIBaseURL: "http://api.github.com"})
 	require.ErrorIs(t, err, ErrAdminOutboundTargetRejected)
+
+	// Invalid Git tag prefixes (leading dot, trailing dot, .lock suffix) must be rejected.
+	for _, badPrefix := range []string{".backup", "backup.", "backup.lock", "bad..prefix"} {
+		_, err = svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{Repository: "acme/backups", TagPrefix: badPrefix})
+		require.Equal(t, 400, infraerrors.Code(err), "tag prefix %q should be rejected", badPrefix)
+	}
+
+	norm, err := NormalizeBackupStorageProvider(" GitHub ")
+	require.NoError(t, err)
+	require.Equal(t, BackupStorageProviderGitHub, norm)
+}
+
+type failingDecryptEncryptor struct {
+	failDecrypt bool
+}
+
+func (e *failingDecryptEncryptor) Encrypt(plaintext string) (string, error) {
+	return "enc:" + plaintext, nil
+}
+
+func (e *failingDecryptEncryptor) Decrypt(ciphertext string) (string, error) {
+	if e.failDecrypt {
+		return "", errors.New("gcm: message authentication failed")
+	}
+	return strings.TrimPrefix(ciphertext, "enc:"), nil
+}
+
+func TestBackupService_GitHub_CorruptTokenFailsClosedAndAllowsReplacementRecovery(t *testing.T) {
+	allowPrivateAdminOutboundForTest(t)
+	ctx := context.Background()
+	fake := newFakeGitHubAPIServer(t, "test-pat-new")
+
+	repo := newMockSettingRepo()
+	cfg := &config.Config{
+		Database: config.DatabaseConfig{DBName: "sub2api"},
+		Totp:     config.TotpConfig{EncryptionKey: "0123456789abcdef0123456789abcdef", EncryptionKeyConfigured: true},
+	}
+	enc := &failingDecryptEncryptor{failDecrypt: false}
+	svc := NewBackupService(repo, cfg, enc, nil, &mockDumper{})
+
+	_, err := svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      "test-pat-old",
+		TagPrefix:  "crit",
+		APIBaseURL: fake.server.URL,
+	})
+	require.NoError(t, err)
+
+	// Simulate encryption key loss/corruption on stored PAT.
+	enc.failDecrypt = true
+
+	// GetGitHubConfig stays non-crashing for the UI, but must NOT claim TokenConfigured=true.
+	got, err := svc.GetGitHubConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, got.TokenConfigured)
+
+	// Same-origin save without a replacement token must fail closed instead of re-encrypting ciphertext.
+	_, err = svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		TagPrefix:  "crit-v2",
+		APIBaseURL: fake.server.URL,
+	})
+	require.ErrorIs(t, err, ErrBackupGitHubTokenCorrupt)
+
+	// TestGitHubConnection without replacement token also fails closed.
+	err = svc.TestGitHubConnection(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		APIBaseURL: fake.server.URL,
+	})
+	require.ErrorIs(t, err, ErrBackupGitHubTokenCorrupt)
+
+	// Recovery with an explicit replacement token succeeds once encryption is healthy again.
+	enc.failDecrypt = false
+	updated, err := svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      "test-pat-new",
+		TagPrefix:  "crit",
+		APIBaseURL: fake.server.URL,
+	})
+	require.NoError(t, err)
+	require.True(t, updated.TokenConfigured)
+	require.NoError(t, svc.TestGitHubConnection(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		APIBaseURL: fake.server.URL,
+	}))
+}
+
+func TestBackupService_GitHub_DeleteSafetyDestinationBindingAndCacheRefresh(t *testing.T) {
+	allowPrivateAdminOutboundForTest(t)
+	ctx := context.Background()
+	_, recipient := generateTestAgeRecipient(t)
+	fake := newFakeGitHubAPIServer(t, "test-pat-v1")
+
+	repo := newMockSettingRepo()
+	cfg := &config.Config{
+		Database: config.DatabaseConfig{DBName: "sub2api"},
+		Backup:   config.BackupConfig{AgeRecipients: []string{recipient}},
+		Totp:     config.TotpConfig{EncryptionKey: "0123456789abcdef0123456789abcdef", EncryptionKeyConfigured: true},
+	}
+	svc := NewBackupService(repo, cfg, &plainEncryptor{}, nil, &mockDumper{dumpData: []byte("-- backup data")})
+
+	_, err := svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      "test-pat-v1",
+		TagPrefix:  "crit",
+		APIBaseURL: fake.server.URL,
+	})
+	require.NoError(t, err)
+
+	rec, err := svc.CreateBackupWithOptions(ctx, "manual", 0, BackupOptions{
+		StorageProvider: BackupStorageProviderGitHub,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "acme/backups", rec.StorageRepository)
+	require.Equal(t, githubURLOrigin(fake.server.URL), rec.StorageAPIBase)
+
+	// 1. Settings read failure during DeleteBackup must propagate and retain the record.
+	repo.mu.Lock()
+	repo.getValueErr = errors.New("db unavailable")
+	repo.mu.Unlock()
+	err = svc.DeleteBackup(ctx, rec.ID)
+	require.Error(t, err)
+	repo.mu.Lock()
+	repo.getValueErr = nil
+	repo.mu.Unlock()
+	_, err = svc.GetBackupRecord(ctx, rec.ID)
+	require.NoError(t, err)
+
+	// 2. Switching repository to repo B must fail closed for repo A downloads & deletes.
+	_, err = svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{
+		Repository: "acme/other-backups",
+		Token:      "test-pat-v1",
+		TagPrefix:  "crit",
+		APIBaseURL: fake.server.URL,
+	})
+	require.NoError(t, err)
+	_, err = svc.GetBackupDownloadURL(ctx, rec.ID)
+	require.ErrorIs(t, err, ErrBackupGitHubDestinationMismatch)
+	err = svc.DeleteBackup(ctx, rec.ID)
+	require.ErrorIs(t, err, ErrBackupGitHubDestinationMismatch)
+	_, err = svc.GetBackupRecord(ctx, rec.ID)
+	require.NoError(t, err)
+
+	// 3. Clearing GitHub config must fail closed on delete and retain the record.
+	require.NoError(t, repo.Set(ctx, settingKeyBackupGitHubConfig, ""))
+	err = svc.DeleteBackup(ctx, rec.ID)
+	require.ErrorIs(t, err, ErrBackupGitHubNotConfigured)
+	_, err = svc.GetBackupRecord(ctx, rec.ID)
+	require.NoError(t, err)
+
+	// 4. Multi-instance config refresh + same-repo PAT rotation:
+	// Warm svc cache on repo A with v1, then rotate PAT in DB directly (simulating another node).
+	_, err = svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      "test-pat-v1",
+		TagPrefix:  "crit",
+		APIBaseURL: fake.server.URL,
+	})
+	require.NoError(t, err)
+	_, err = svc.GetBackupDownloadURL(ctx, rec.ID)
+	require.NoError(t, err) // populates svc.githubStore with test-pat-v1
+
+	fake.mu.Lock()
+	fake.expectedToken = "test-pat-v2"
+	fake.mu.Unlock()
+	encRotatedToken, err := (&plainEncryptor{}).Encrypt("test-pat-v2")
+	require.NoError(t, err)
+	rawRotated, err := json.Marshal(BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      encRotatedToken,
+		TagPrefix:  "crit",
+		APIBaseURL: fake.server.URL,
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.Set(ctx, settingKeyBackupGitHubConfig, string(rawRotated)))
+
+	// Without calling UpdateGitHubConfig on this instance, cache must detect the rotated PAT and succeed.
+	dl, err := svc.GetBackupDownloadURL(ctx, rec.ID)
+	require.NoError(t, err)
+	require.Contains(t, dl.URL, fake.cdnServer.URL+"/download/")
+
+	// 5. Ambiguous 404 on DELETE when repo is inaccessible must fail instead of returning nil.
+	inaccessibleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
+	}))
+	defer inaccessibleSrv.Close()
+	inaccessibleStore, err := defaultGitHubBackupStoreFactory(ctx, &BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      "test-pat-no-access",
+		APIBaseURL: inaccessibleSrv.URL,
+	})
+	require.NoError(t, err)
+	err = inaccessibleStore.Delete(ctx, rec.S3Key)
+	require.Error(t, err, "404 delete against inaccessible repository must not succeed")
+
+	// 6. Idempotent 404 delete when repository IS accessible with write permissions succeeds.
+	idempotentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/backups" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name":   "acme/backups",
+				"private":     true,
+				"permissions": map[string]bool{"push": true},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
+	}))
+	defer idempotentSrv.Close()
+	idempotentStore, err := defaultGitHubBackupStoreFactory(ctx, &BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      "test-pat-ok",
+		APIBaseURL: idempotentSrv.URL,
+	})
+	require.NoError(t, err)
+	require.NoError(t, idempotentStore.Delete(ctx, rec.S3Key))
+
+	// Finally, deleting with valid rotated token removes the remote asset and record cleanly.
+	require.NoError(t, svc.DeleteBackup(ctx, rec.ID))
+	_, err = svc.GetBackupRecord(ctx, rec.ID)
+	require.ErrorIs(t, err, ErrBackupNotFound)
+}
+
+func TestBackupService_GitHub_SplitBackupReportsRolledOverReleaseTag(t *testing.T) {
+	allowPrivateAdminOutboundForTest(t)
+	ctx := context.Background()
+	_, recipient := generateTestAgeRecipient(t)
+	fake := newFakeGitHubAPIServer(t, "test-pat-split")
+
+	baseTag := "crit-" + time.Now().Format("2006-01")
+	fullAssets := make([]githubReleaseAsset, githubMaxAssetsPerRelease)
+	for i := range fullAssets {
+		fullAssets[i] = githubReleaseAsset{ID: int64(20000 + i), Name: "old.age"}
+	}
+	fake.releasesByTag[baseTag] = &githubRelease{
+		ID:        3,
+		TagName:   baseTag,
+		UploadURL: fake.server.URL + "/uploads/repos/acme/backups/releases/3/assets{?name,label}",
+		Assets:    fullAssets,
+	}
+
+	repo := newMockSettingRepo()
+	cfg := &config.Config{
+		Database: config.DatabaseConfig{DBName: "sub2api"},
+		Backup:   config.BackupConfig{AgeRecipients: []string{recipient}},
+		Totp:     config.TotpConfig{EncryptionKey: "0123456789abcdef0123456789abcdef", EncryptionKeyConfigured: true},
+	}
+	svc := NewBackupService(repo, cfg, &plainEncryptor{}, nil, &mockDumper{dumpData: []byte(strings.Repeat("-- split payload row\n", 128))})
+	svc.partSizeBytes = 128 // force multi-part upload
+
+	_, err := svc.UpdateGitHubConfig(ctx, BackupGitHubConfig{
+		Repository: "acme/backups",
+		Token:      "test-pat-split",
+		TagPrefix:  "crit",
+		APIBaseURL: fake.server.URL,
+	})
+	require.NoError(t, err)
+
+	rec, err := svc.CreateBackupWithOptions(ctx, "manual", 0, BackupOptions{
+		StorageProvider: BackupStorageProviderGitHub,
+	})
+	require.NoError(t, err)
+	require.Greater(t, len(rec.Parts), 1)
+	require.Equal(t, "acme/backups@"+baseTag+"-p2", rec.StorageLocation)
 }

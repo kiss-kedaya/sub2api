@@ -162,7 +162,7 @@ func (h *BackupHandler) UpdateSchedule(c *gin.Context) {
 type CreateBackupRequest struct {
 	ExpireDays      *int    `json:"expire_days"`      // nil=使用默认值14，0=永不过期
 	CriticalOnly    *bool   `json:"critical_only"`    // true=仅备份关键表（跳过大表/日志表数据）
-	StorageProvider *string `json:"storage_provider"` // "s3" 或 "github"，缺省沿用定时备份配置（默认 s3）
+	StorageProvider *string `json:"storage_provider"` // "s3" 或 "github"，缺省默认 "s3"（兼容既有调用）
 }
 
 func (h *BackupHandler) CreateBackup(c *gin.Context) {
@@ -177,9 +177,14 @@ func (h *BackupHandler) CreateBackup(c *gin.Context) {
 		expireDays = *req.ExpireDays
 	}
 	criticalOnly := req.CriticalOnly != nil && *req.CriticalOnly
-	storageProvider := ""
+	rawStorageProvider := ""
 	if req.StorageProvider != nil {
-		storageProvider = *req.StorageProvider
+		rawStorageProvider = *req.StorageProvider
+	}
+	storageProvider, err := service.NormalizeBackupStorageProvider(rawStorageProvider)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
 	preserveRemote := expireDays == 0 && storageProvider == service.BackupStorageProviderGitHub
 

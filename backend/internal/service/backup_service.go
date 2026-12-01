@@ -348,6 +348,10 @@ type BackupRecord struct {
 	StorageProvider string `json:"storage_provider,omitempty"`
 	// StorageLocation records a human-readable location for non-S3 targets (e.g. "owner/repo@sub2api-backup-2026-12").
 	StorageLocation string `json:"storage_location,omitempty"`
+	// StorageRepository records the canonical GitHub "owner/repo" when StorageProvider == "github".
+	StorageRepository string `json:"storage_repository,omitempty"`
+	// StorageAPIBase records the GitHub API origin (e.g. "https://api.github.com") when StorageProvider == "github".
+	StorageAPIBase string `json:"storage_api_base,omitempty"`
 	// PreserveRemote marks archives created under "no cleanup" mode so rolling the
 	// local 100-entry record list never deletes the remote archive object/asset.
 	PreserveRemote bool `json:"preserve_remote,omitempty"`
@@ -358,6 +362,22 @@ func recordStorageProvider(record *BackupRecord) string {
 		return BackupStorageProviderGitHub
 	}
 	return BackupStorageProviderS3
+}
+
+func recordGitHubDestination(record *BackupRecord) (repo string, apiOrigin string) {
+	if record == nil {
+		return "", ""
+	}
+	repo = strings.TrimSpace(record.StorageRepository)
+	if repo == "" {
+		if idx := strings.Index(record.StorageLocation, "@"); idx > 0 {
+			repo = strings.TrimSpace(record.StorageLocation[:idx])
+		}
+	}
+	if strings.TrimSpace(record.StorageAPIBase) != "" {
+		apiOrigin = githubURLOrigin(record.StorageAPIBase)
+	}
+	return repo, apiOrigin
 }
 
 // hasCriticalArchiveSuffix reports whether a backup filename or object key ends
@@ -1069,7 +1089,7 @@ func (s *BackupService) IsGitHubConfigured(ctx context.Context) bool {
 }
 
 func (s *BackupService) GetGitHubConfig(ctx context.Context) (*BackupGitHubConfig, error) {
-	cfg, err := s.loadGitHubConfig(ctx)
+	cfg, err := s.loadGitHubConfigRaw(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1079,7 +1099,15 @@ func (s *BackupService) GetGitHubConfig(ctx context.Context) (*BackupGitHubConfi
 			APIBaseURL: defaultGitHubAPIBaseURL,
 		}, nil
 	}
-	tokenConfigured := strings.TrimSpace(cfg.Token) != ""
+	tokenConfigured := false
+	if strings.TrimSpace(cfg.Token) != "" {
+		decrypted, decErr := s.encryptor.Decrypt(cfg.Token)
+		if decErr != nil {
+			logger.LegacyPrintf("service.backup", "[Backup] GitHub Token 解密失败，标记为未配置等待重新输入: %v", decErr)
+		} else {
+			tokenConfigured = strings.TrimSpace(decrypted) != ""
+		}
+	}
 	cfg.Token = ""
 	cfg.TokenConfigured = tokenConfigured
 	if strings.TrimSpace(cfg.TagPrefix) == "" {
@@ -1116,8 +1144,12 @@ func (s *BackupService) UpdateGitHubConfig(ctx context.Context, cfg BackupGitHub
 
 	cfg.Token = strings.TrimSpace(cfg.Token)
 	// Credential-origin binding: only inherit previously stored token when the API origin has NOT changed.
+	// Explicit replacement tokens bypass loading the previous ciphertext so operators can recover from key rotation.
 	if cfg.Token == "" {
-		old, _ := s.loadGitHubConfig(ctx)
+		old, loadErr := s.loadGitHubConfig(ctx)
+		if loadErr != nil {
+			return nil, loadErr
+		}
 		if old != nil && githubURLOrigin(old.APIBaseURL) == githubURLOrigin(cfg.APIBaseURL) {
 			cfg.Token = old.Token
 		}
@@ -1173,7 +1205,10 @@ func (s *BackupService) TestGitHubConnection(ctx context.Context, cfg BackupGitH
 
 	cfg.Token = strings.TrimSpace(cfg.Token)
 	if cfg.Token == "" {
-		old, _ := s.loadGitHubConfig(ctx)
+		old, loadErr := s.loadGitHubConfig(ctx)
+		if loadErr != nil {
+			return loadErr
+		}
 		if old != nil && githubURLOrigin(old.APIBaseURL) == githubURLOrigin(cfg.APIBaseURL) {
 			cfg.Token = old.Token
 		}
@@ -1231,7 +1266,7 @@ func (s *BackupService) UpdateSchedule(ctx context.Context, cfg BackupScheduleCo
 		}
 	}
 	if strings.TrimSpace(cfg.StorageProvider) != "" {
-		provider, provErr := normalizeBackupStorageProvider(cfg.StorageProvider)
+		provider, provErr := NormalizeBackupStorageProvider(cfg.StorageProvider)
 		if provErr != nil {
 			return nil, provErr
 		}
@@ -1429,7 +1464,7 @@ type resolvedBackupTarget struct {
 }
 
 func (s *BackupService) resolveBackupTarget(ctx context.Context, rawProvider string) (resolvedBackupTarget, error) {
-	provider, err := normalizeBackupStorageProvider(rawProvider)
+	provider, err := NormalizeBackupStorageProvider(rawProvider)
 	if err != nil {
 		return resolvedBackupTarget{}, err
 	}
@@ -1529,10 +1564,14 @@ func (s *BackupService) CreateBackupWithOptions(ctx context.Context, triggeredBy
 	now := time.Now()
 	backupID := uuid.New().String()[:8]
 	fileName := s.backupFileNameForScope(now, run.mode.scope, run.encrypted())
-	var objectKey, storageProvider, storageLocation string
+	var objectKey, storageProvider, storageLocation, storageRepository, storageAPIBase string
 	if target.provider == BackupStorageProviderGitHub {
 		objectKey, storageLocation = s.buildGitHubKey(target.ghCfg, now, backupID, fileName)
 		storageProvider = BackupStorageProviderGitHub
+		if target.ghCfg != nil {
+			storageRepository = strings.TrimSpace(target.ghCfg.Repository)
+			storageAPIBase = githubURLOrigin(target.ghCfg.APIBaseURL)
+		}
 	} else {
 		objectKey = s.buildS3Key(target.s3Cfg, fileName)
 	}
@@ -1543,19 +1582,21 @@ func (s *BackupService) CreateBackupWithOptions(ctx context.Context, triggeredBy
 	}
 
 	record := &BackupRecord{
-		ID:              backupID,
-		Status:          "running",
-		BackupType:      "postgres",
-		Scope:           run.mode.scope,
-		Encrypted:       run.encrypted(),
-		FileName:        fileName,
-		S3Key:           objectKey,
-		TriggeredBy:     triggeredBy,
-		StartedAt:       now.Format(time.RFC3339),
-		ExpiresAt:       expiresAt,
-		StorageProvider: storageProvider,
-		StorageLocation: storageLocation,
-		PreserveRemote:  opts.PreserveRemote,
+		ID:                backupID,
+		Status:            "running",
+		BackupType:        "postgres",
+		Scope:             run.mode.scope,
+		Encrypted:         run.encrypted(),
+		FileName:          fileName,
+		S3Key:             objectKey,
+		TriggeredBy:       triggeredBy,
+		StartedAt:         now.Format(time.RFC3339),
+		ExpiresAt:         expiresAt,
+		StorageProvider:   storageProvider,
+		StorageLocation:   storageLocation,
+		StorageRepository: storageRepository,
+		StorageAPIBase:    storageAPIBase,
+		PreserveRemote:    opts.PreserveRemote,
 	}
 
 	archivePath, sizeBytes, digest, err := s.createCompressedBackupFileForRun(ctx, run)
@@ -1642,10 +1683,14 @@ func (s *BackupService) StartBackupWithOptions(ctx context.Context, triggeredBy 
 	now := time.Now()
 	backupID := uuid.New().String()[:8]
 	fileName := s.backupFileNameForScope(now, run.mode.scope, run.encrypted())
-	var objectKey, storageProvider, storageLocation string
+	var objectKey, storageProvider, storageLocation, storageRepository, storageAPIBase string
 	if target.provider == BackupStorageProviderGitHub {
 		objectKey, storageLocation = s.buildGitHubKey(target.ghCfg, now, backupID, fileName)
 		storageProvider = BackupStorageProviderGitHub
+		if target.ghCfg != nil {
+			storageRepository = strings.TrimSpace(target.ghCfg.Repository)
+			storageAPIBase = githubURLOrigin(target.ghCfg.APIBaseURL)
+		}
 	} else {
 		objectKey = s.buildS3Key(target.s3Cfg, fileName)
 	}
@@ -1656,20 +1701,22 @@ func (s *BackupService) StartBackupWithOptions(ctx context.Context, triggeredBy 
 	}
 
 	record := &BackupRecord{
-		ID:              backupID,
-		Status:          "running",
-		BackupType:      "postgres",
-		Scope:           run.mode.scope,
-		Encrypted:       run.encrypted(),
-		FileName:        fileName,
-		S3Key:           objectKey,
-		TriggeredBy:     triggeredBy,
-		StartedAt:       now.Format(time.RFC3339),
-		ExpiresAt:       expiresAt,
-		Progress:        "pending",
-		StorageProvider: storageProvider,
-		StorageLocation: storageLocation,
-		PreserveRemote:  opts.PreserveRemote,
+		ID:                backupID,
+		Status:            "running",
+		BackupType:        "postgres",
+		Scope:             run.mode.scope,
+		Encrypted:         run.encrypted(),
+		FileName:          fileName,
+		S3Key:             objectKey,
+		TriggeredBy:       triggeredBy,
+		StartedAt:         now.Format(time.RFC3339),
+		ExpiresAt:         expiresAt,
+		Progress:          "pending",
+		StorageProvider:   storageProvider,
+		StorageLocation:   storageLocation,
+		StorageRepository: storageRepository,
+		StorageAPIBase:    storageAPIBase,
+		PreserveRemote:    opts.PreserveRemote,
 	}
 
 	if err := s.saveRecord(ctx, record); err != nil {
@@ -2100,6 +2147,21 @@ func (s *BackupService) uploadBackupArchiveForTarget(ctx context.Context, record
 			return errors.Join(fmt.Errorf("upload backup part %d: %w", part.Index, upErr), cleanupErr)
 		}
 		record.Parts[i].S3Key = resolvedKey
+	}
+	if target.provider == BackupStorageProviderGitHub && target.ghCfg != nil {
+		var actualTags []string
+		seenTags := make(map[string]struct{}, len(record.Parts))
+		for _, part := range record.Parts {
+			if _, actualTag, _ := parseGitHubObjectKey(part.S3Key); actualTag != "" {
+				if _, exists := seenTags[actualTag]; !exists {
+					seenTags[actualTag] = struct{}{}
+					actualTags = append(actualTags, actualTag)
+				}
+			}
+		}
+		if len(actualTags) > 0 {
+			record.StorageLocation = fmt.Sprintf("%s@%s", target.ghCfg.Repository, strings.Join(actualTags, ","))
+		}
 	}
 	return nil
 }
@@ -2545,42 +2607,63 @@ func (s *BackupService) GetBackupDownloadURL(ctx context.Context, backupID strin
 
 // ─── 内部方法 ───
 
-func (s *BackupService) loadGitHubConfig(ctx context.Context) (*BackupGitHubConfig, error) {
+func (s *BackupService) loadGitHubConfigRaw(ctx context.Context) (*BackupGitHubConfig, error) {
 	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupGitHubConfig)
-	if err != nil || raw == "" {
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return nil, nil //nolint:nilnil // no config is a valid state
+		}
+		return nil, fmt.Errorf("load backup GitHub config: %w", err)
+	}
+	if strings.TrimSpace(raw) == "" {
 		return nil, nil //nolint:nilnil // no config is a valid state
 	}
 	var cfg BackupGitHubConfig
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return nil, ErrBackupGitHubConfigCorrupt
 	}
+	return &cfg, nil
+}
+
+func (s *BackupService) loadGitHubConfig(ctx context.Context) (*BackupGitHubConfig, error) {
+	cfg, err := s.loadGitHubConfigRaw(ctx)
+	if err != nil || cfg == nil {
+		return cfg, err
+	}
 	if cfg.Token != "" {
 		decrypted, decErr := s.encryptor.Decrypt(cfg.Token)
 		if decErr != nil {
 			logger.LegacyPrintf("service.backup", "[Backup] GitHub Token 解密失败: %v", decErr)
-		} else {
-			cfg.Token = decrypted
+			return nil, ErrBackupGitHubTokenCorrupt
 		}
+		cfg.Token = decrypted
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 func (s *BackupService) getOrCreateGitHubStore(ctx context.Context, cfg *BackupGitHubConfig) (BackupObjectStore, error) {
-	s.githubStoreMu.Lock()
-	defer s.githubStoreMu.Unlock()
-
-	if s.githubStore != nil && s.githubCfg != nil {
-		return s.githubStore, nil
-	}
 	if cfg == nil || !cfg.IsConfigured() {
 		return nil, ErrBackupGitHubNotConfigured
 	}
-	validated := *cfg
-	apiBaseURL, err := validateGitHubAPIBaseURL(ctx, validated.APIBaseURL)
+	owner, repo, err := parseGitHubRepository(cfg.Repository)
 	if err != nil {
 		return nil, err
 	}
+	apiBaseURL, err := validateGitHubAPIBaseURL(ctx, cfg.APIBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	validated := *cfg
+	validated.Repository = owner + "/" + repo
 	validated.APIBaseURL = apiBaseURL
+	validated.Token = strings.TrimSpace(validated.Token)
+
+	s.githubStoreMu.Lock()
+	defer s.githubStoreMu.Unlock()
+
+	if s.githubStore != nil && s.githubCfg != nil && githubConfigsMatch(s.githubCfg, &validated) {
+		return s.githubStore, nil
+	}
 
 	storeCtx := ctx
 	if ObjectStoreHTTPClientFromContext(storeCtx) == nil && adminOutboundHTTPClientFromContext(storeCtx) == nil {
@@ -2599,13 +2682,27 @@ func (s *BackupService) getOrCreateGitHubStore(ctx context.Context, cfg *BackupG
 	return store, nil
 }
 
+func (s *BackupService) getGitHubStoreForRecord(ctx context.Context, record *BackupRecord) (BackupObjectStore, error) {
+	ghCfg, err := s.loadGitHubConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ghCfg == nil || !ghCfg.IsConfigured() {
+		return nil, ErrBackupGitHubNotConfigured
+	}
+	recRepo, recOrigin := recordGitHubDestination(record)
+	if recRepo != "" && !strings.EqualFold(strings.TrimSpace(ghCfg.Repository), recRepo) {
+		return nil, fmt.Errorf("%w: record belongs to %s, current config targets %s", ErrBackupGitHubDestinationMismatch, recRepo, ghCfg.Repository)
+	}
+	if recOrigin != "" && githubURLOrigin(ghCfg.APIBaseURL) != recOrigin {
+		return nil, fmt.Errorf("%w: record belongs to %s, current config targets %s", ErrBackupGitHubDestinationMismatch, recOrigin, githubURLOrigin(ghCfg.APIBaseURL))
+	}
+	return s.getOrCreateGitHubStore(ctx, ghCfg)
+}
+
 func (s *BackupService) getStoreForRecord(ctx context.Context, record *BackupRecord) (BackupObjectStore, error) {
 	if recordStorageProvider(record) == BackupStorageProviderGitHub {
-		ghCfg, err := s.loadGitHubConfig(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return s.getOrCreateGitHubStore(ctx, ghCfg)
+		return s.getGitHubStoreForRecord(ctx, record)
 	}
 	s3Cfg, err := s.loadS3Config(ctx)
 	if err != nil {
@@ -2921,14 +3018,7 @@ func (s *BackupService) deleteBackupObjects(ctx context.Context, record *BackupR
 		return nil
 	}
 	if recordStorageProvider(record) == BackupStorageProviderGitHub {
-		ghCfg, err := s.loadGitHubConfig(ctx)
-		if err != nil {
-			return err
-		}
-		if ghCfg == nil || !ghCfg.IsConfigured() {
-			return nil
-		}
-		objectStore, err := s.getOrCreateGitHubStore(ctx, ghCfg)
+		objectStore, err := s.getGitHubStoreForRecord(ctx, record)
 		if err != nil {
 			return err
 		}

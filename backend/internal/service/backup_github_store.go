@@ -42,7 +42,7 @@ const (
 
 var (
 	githubRepoSegmentRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	githubTagPrefixRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	githubTagPrefixRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 	ErrBackupGitHubNotConfigured = infraerrors.BadRequest(
 		"BACKUP_GITHUB_NOT_CONFIGURED",
@@ -51,6 +51,14 @@ var (
 	ErrBackupGitHubConfigCorrupt = infraerrors.InternalServer(
 		"BACKUP_GITHUB_CONFIG_CORRUPT",
 		"backup GitHub config data is corrupted",
+	)
+	ErrBackupGitHubTokenCorrupt = infraerrors.InternalServer(
+		"BACKUP_GITHUB_TOKEN_CORRUPT",
+		"stored GitHub backup token could not be decrypted; please enter a new token",
+	)
+	ErrBackupGitHubDestinationMismatch = infraerrors.BadRequest(
+		"BACKUP_GITHUB_DESTINATION_MISMATCH",
+		"backup record belongs to a different GitHub repository or API endpoint than currently configured",
 	)
 	ErrBackupGitHubRepoNotPrivate = infraerrors.BadRequest(
 		"BACKUP_GITHUB_REPO_NOT_PRIVATE",
@@ -91,9 +99,9 @@ type BackupObjectStoreWithLocator interface {
 // BackupGitHubStoreFactory creates a GitHub Releases-backed BackupObjectStore.
 type BackupGitHubStoreFactory func(ctx context.Context, cfg *BackupGitHubConfig) (BackupObjectStore, error)
 
-// normalizeBackupStorageProvider validates and normalizes a storage provider selector.
+// NormalizeBackupStorageProvider validates and normalizes a storage provider selector.
 // Empty string defaults to BackupStorageProviderS3 for backward compatibility.
-func normalizeBackupStorageProvider(raw string) (string, error) {
+func NormalizeBackupStorageProvider(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", BackupStorageProviderS3:
 		return BackupStorageProviderS3, nil
@@ -127,8 +135,12 @@ func normalizeGitHubTagPrefix(raw string) (string, error) {
 	if trimmed == "" {
 		return defaultGitHubTagPrefix, nil
 	}
-	if len(trimmed) > 64 || !githubTagPrefixRe.MatchString(trimmed) || strings.Contains(trimmed, "..") {
-		return "", infraerrors.BadRequest("BACKUP_GITHUB_TAG_PREFIX_INVALID", "tag_prefix may only contain letters, digits, '.', '_' and '-' (max 64 chars)")
+	if len(trimmed) > 64 ||
+		!githubTagPrefixRe.MatchString(trimmed) ||
+		strings.Contains(trimmed, "..") ||
+		strings.HasSuffix(trimmed, ".") ||
+		strings.HasSuffix(strings.ToLower(trimmed), ".lock") {
+		return "", infraerrors.BadRequest("BACKUP_GITHUB_TAG_PREFIX_INVALID", "tag_prefix must start with a letter or digit and form a valid Git tag prefix (max 64 chars)")
 	}
 	return trimmed, nil
 }
@@ -158,6 +170,15 @@ func validateGitHubAPIBaseURL(ctx context.Context, raw string) (string, error) {
 		return "", ErrAdminOutboundTargetRejected
 	}
 	return strings.TrimRight(normalized, "/"), nil
+}
+
+func githubConfigsMatch(a, b *BackupGitHubConfig) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(a.Repository), strings.TrimSpace(b.Repository)) &&
+		strings.TrimRight(strings.TrimSpace(a.APIBaseURL), "/") == strings.TrimRight(strings.TrimSpace(b.APIBaseURL), "/") &&
+		strings.TrimSpace(a.Token) == strings.TrimSpace(b.Token)
 }
 
 func githubURLOrigin(raw string) string {
@@ -652,6 +673,11 @@ func (s *GitHubReleaseBackupStore) Delete(ctx context.Context, key string) error
 	assetID, err := s.resolveAssetID(ctx, key)
 	if err != nil {
 		if errors.Is(err, ErrBackupNotFound) {
+			// GitHub returns 404 for both missing releases/assets and inaccessible private repos;
+			// confirm repository access before treating absence as an idempotent delete.
+			if _, repoErr := s.ensurePrivateRepo(ctx); repoErr != nil {
+				return fmt.Errorf("GitHub backup delete could not verify repository access: %w", repoErr)
+			}
 			return nil
 		}
 		return err
@@ -668,7 +694,15 @@ func (s *GitHubReleaseBackupStore) Delete(ctx context.Context, key string) error
 		return fmt.Errorf("delete GitHub release asset %d: %w", assetID, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNoContent || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+	if resp.StatusCode == http.StatusNotFound {
+		// Confirm the current PAT still has write access to the private repository before
+		// treating a 404 as an already-deleted asset.
+		if _, repoErr := s.ensurePrivateRepo(ctx); repoErr != nil {
+			return fmt.Errorf("GitHub release asset %d delete returned 404 and repository check failed: %w", assetID, repoErr)
+		}
+		return nil
+	}
+	if resp.StatusCode == http.StatusNoContent || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
 		return nil
 	}
 	return fmt.Errorf("GitHub release asset delete failed (HTTP %d): %s", resp.StatusCode, readGitHubErrorSummary(resp.Body))
@@ -712,6 +746,9 @@ func (s *GitHubReleaseBackupStore) PresignURL(ctx context.Context, key string, _
 			return "", fmt.Errorf("GitHub asset redirect URL rejected: %w", valErr)
 		}
 		return validatedLoc, nil
+	}
+	if resp.StatusCode == http.StatusOK {
+		return "", errors.New("GitHub asset endpoint returned HTTP 200 direct body instead of a 302 pre-signed redirect; download directly from GitHub Releases")
 	}
 	return "", fmt.Errorf("GitHub signed asset URL request failed (HTTP %d): %s", resp.StatusCode, readGitHubErrorSummary(resp.Body))
 }
