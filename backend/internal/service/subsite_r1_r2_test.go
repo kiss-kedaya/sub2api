@@ -848,18 +848,19 @@ func TestSubsiteR1_RatePrecedence_SplitAndOwnerConfig(t *testing.T) {
 	}
 	subRepo.userSubsite[101] = r1r2PtrInt64(10) // inviter
 	subRepo.userSubsite[102] = r1r2PtrInt64(10) // invitee
-	subRepo.wallets[10] = &SubsiteWallet{SubsiteID: 10, AvailableCommission: 50}
+	subRepo.wallets[10] = &SubsiteWallet{SubsiteID: 10, AvailableCommission: 50, DebtBalance: 4.25}
 	subRepo.subUsers[10] = []SubsiteUserSummary{{ID: 101, Email: "u101@test.com", Username: "u101", Status: StatusActive}}
 
 	userRepo := &r1r2UserRepo{users: map[int64]*User{
-		1:   {ID: 1, Role: RoleUser, Balance: 25},
+		1:   {ID: 1, Role: RoleUser, Balance: 25, FrozenBalance: 7.5},
 		101: {ID: 101, Role: RoleUser, SubsiteID: r1r2PtrInt64(10)},
 		201: {ID: 201, Role: RoleUser, SubsiteID: r1r2PtrInt64(20)},
 		999: {ID: 999, Role: RoleAdmin},
 	}}
 	settingSvc := NewSettingService(&r1r2SettingRepo{vals: map[string]string{
-		SettingKeyAffiliateEnabled:    "true",
-		SettingKeyAffiliateRebateRate: "3",
+		SettingKeyAffiliateEnabled:           "true",
+		SettingKeyAffiliateRebateRate:        "3",
+		SettingKeyAffiliateRebateFreezeHours: "48",
 	}}, &config.Config{})
 	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
 	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, settingSvc)
@@ -867,10 +868,15 @@ func TestSubsiteR1_RatePrecedence_SplitAndOwnerConfig(t *testing.T) {
 	cfg, err := consoleSvc.GetOwnerAffiliateConfig(ctx, subRepo.subsites[10])
 	require.NoError(t, err)
 	require.True(t, cfg.Enabled)
+	require.True(t, cfg.PlatformAffiliateEnabled)
+	require.Equal(t, 48, cfg.RebateFreezeHours)
 	require.InDelta(t, 10.0, *cfg.RatePercent, 1e-9)
 	require.InDelta(t, 3.0, cfg.PlatformBaselinePercent, 1e-9)
 	require.InDelta(t, 50.0, cfg.AvailableCommission, 1e-9)
+	require.InDelta(t, 4.25, cfg.DebtBalance, 1e-9)
 	require.InDelta(t, 25.0, cfg.OwnerBalance, 1e-9)
+	require.InDelta(t, 7.5, cfg.OwnerFrozenBalance, 1e-9)
+	require.InDelta(t, 17.5, cfg.OwnerSpendableBalance, 1e-9)
 
 	// Reject out-of-range rates
 	_, err = consoleSvc.UpdateOwnerAffiliateConfig(ctx, subRepo.subsites[10], nil, r1r2PtrF64(101), false)
@@ -1094,6 +1100,85 @@ func TestSubsiteR2_SelfOperatedCRUD_AndTenantIsolation(t *testing.T) {
 	require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation)
 	_, err = adminSvc.DuplicateAccount(ctx, acc10.ID, "admin", "k1")
 	require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation)
+
+	// 4. Credential-Origin Binding: same origin preserves stored secret; origin change wipes secret unless re-supplied.
+	accOrig, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:     "sub10-origin-test",
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "test-key-must-not-leak-orig",
+			"base_url": "https://1.1.1.1/v1",
+		},
+	})
+	require.NoError(t, err)
+	sameOriginCreds := map[string]any{"base_url": "https://1.1.1.1/v1/responses"}
+	sameOriginUpd, err := consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, accOrig.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: sameOriginCreds,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "test-key-must-not-leak-orig", sameOriginUpd.Credentials["api_key"])
+
+	// Switching origin without re-supplying api_key MUST reject with SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE (never exfiltrate or save empty-secret account).
+	diffOriginCreds := map[string]any{"base_url": "https://8.8.8.8/v1"}
+	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, accOrig.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: diffOriginCreds,
+	})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE", infraerrors.Reason(err))
+
+	// Switching origin WITH newly supplied api_key succeeds with the new secret.
+	diffOriginWithNewKey := map[string]any{
+		"base_url": "https://8.8.8.8/v1",
+		"api_key":  "test-key-must-not-leak-new",
+	}
+	newOriginUpd, err := consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, accOrig.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: diffOriginWithNewKey,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "test-key-must-not-leak-new", newOriginUpd.Credentials["api_key"])
+
+	// 5. Platform Consistency Guard: cross-platform account<->group binding & changing platform on bound group rejected.
+	anthAcc, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-anth",
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-anth"},
+	})
+	require.NoError(t, err)
+	// Cannot bind Anthropic account into OpenAI group (grp10).
+	_, err = consoleSvc.BindOwnerSelfOperatedGroupAccounts(ctx, sub10, grp10.ID, []int64{anthAcc.ID})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_PLATFORM_MISMATCH", infraerrors.Reason(err))
+	// Cannot create Anthropic group pre-bound with OpenAI account.
+	_, err = consoleSvc.CreateOwnerSelfOperatedGroup(ctx, sub10, SubsiteSelfOperatedGroupCreateInput{
+		Name:                    "sub10-anth-bad",
+		Platform:                PlatformAnthropic,
+		RateMultiplier:          1.0,
+		SelfOperatedFundingMode: SubsiteFundingModeBonusOnly,
+		AccountIDs:              []int64{acc10.ID},
+	})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_PLATFORM_MISMATCH", infraerrors.Reason(err))
+	// Cannot create Anthropic account pre-bound to OpenAI group.
+	_, err = consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-anth-bad-acc",
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-anth2"},
+		GroupIDs:    []int64{grp10.ID},
+	})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_PLATFORM_MISMATCH", infraerrors.Reason(err))
+	// Cannot change group platform while accounts are bound.
+	grpRepo.mu.Lock()
+	grpRepo.groups[grp10.ID].AccountCount = 1
+	grpRepo.mu.Unlock()
+	_, err = consoleSvc.UpdateOwnerSelfOperatedGroup(ctx, sub10, grp10.ID, SubsiteSelfOperatedGroupUpdateInput{
+		Platform: r1r2PtrStr(PlatformAnthropic),
+	})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_PLATFORM_MISMATCH", infraerrors.Reason(err))
 }
 
 type r1r2UserSubRepo struct {

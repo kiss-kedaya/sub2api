@@ -514,6 +514,31 @@ func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPassword
 	require.Contains(t, w.Body.String(), `"d30_requests":3000`)
 	require.Contains(t, w.Body.String(), `"cname_target":"cname.example.test"`)
 	require.Contains(t, w.Body.String(), `"two_factor_enabled":true`)
+	require.Contains(t, w.Body.String(), `"errored_domains_count":0`)
+
+	// Active domain with cert_status=error increments errored_domains_count; disabled domain is excluded
+	repo.domains[2] = &service.SubsiteDomain{
+		ID:          2,
+		SubsiteID:   subID,
+		Domain:      "broken-apex.example",
+		VerifyToken: "kv-token-2222",
+		CertStatus:  service.SubsiteCertStatusError,
+		Status:      service.SubsiteDomainStatusActive,
+	}
+	repo.domains[3] = &service.SubsiteDomain{
+		ID:          3,
+		SubsiteID:   subID,
+		Domain:      "disabled-apex.example",
+		VerifyToken: "kv-token-3333",
+		CertStatus:  service.SubsiteCertStatusError,
+		Status:      service.SubsiteDomainStatusDisabled,
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"errored_domains_count":1`)
+	delete(repo.domains, 2)
+	delete(repo.domains, 3)
 
 	// 2. POST /domains/1/verify-dns -> HTTP 200 verified:false before DNS propagation
 	w = httptest.NewRecorder()

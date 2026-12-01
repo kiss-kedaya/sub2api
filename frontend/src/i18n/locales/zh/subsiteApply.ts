@@ -39,6 +39,8 @@ export default {
   threshold: {
     title: '开通资格与费用说明（二选一）',
     subtitle: '系统将自动优先匹配累计充值免开通费条件',
+    autoApproveBadge: '自动审核 · 立即开通',
+    autoApproveSubtitle: '满足任一条件提交后系统自动审核，无需人工等待，立即开通分站工作台',
     spendableBalance: '当前可用余额',
     freeTitle: '累计充值达标免开通费',
     freeDesc: '主站历史累计充值满 {threshold} 即自动免除开通费，审核通过直接开通。',
@@ -46,7 +48,7 @@ export default {
     matchedBadge: '已达标（免开通费）',
     notMatchedBadge: '未达标',
     feeTitle: '未达标扣除余额 {fee}',
-    feeDesc: '未达累充门槛时，提交申请将原子扣除账户余额 {fee}；若驳回或关闭将全额原路退回。',
+    feeDesc: '未达累充门槛时，提交申请将原子扣除账户余额 {fee}；若人工驳回或关闭将全额原路退回。',
     activeModeBadge: '本次适用',
     backupModeBadge: '备用方式',
     payableNow: '本次提交需扣除余额'
@@ -54,8 +56,11 @@ export default {
   form: {
     title: '填写分站申请信息',
     subtitle: '请填写真实、清晰的分站名称与开通理由，便于平台快速审核。',
+    autoApproveSubtitle: '请填写清晰的分站名称与开通说明，提交后将自动审核并立即开通分站工作台。',
     freeSubmitNote: '您已满足累计充值免开通费条件，本次提交不会扣减账户余额。',
-    feeSubmitNote: '点击提交后将从可用余额中扣除 {fee} 开通费，若未通过将全额退回。'
+    freeSubmitAutoNote: '您已满足累计充值免开通费条件，本次提交免扣费且自动审核立即开通。',
+    feeSubmitNote: '点击提交后将从可用余额中扣除 {fee} 开通费，若未通过将全额退回。',
+    feeSubmitAutoNote: '点击提交将从可用余额扣除 {fee} 开通费，并自动审核立即开通分站工作台。'
   },
   fields: {
     siteName: '分站名称',
@@ -68,11 +73,14 @@ export default {
     goSubsiteConsole: '进入分站工作台',
     goRecharge: '前往充值',
     submitFree: '提交开通申请（免开通费）',
-    submitWithFee: '支付 {fee} 并提交申请'
+    submitFreeInstant: '立即免费开通分站',
+    submitWithFee: '支付 {fee} 并提交申请',
+    submitWithFeeInstant: '支付 {fee} 并立即开通'
   },
   alerts: {
     loadFailed: '加载分站申请状态失败，请重试',
     submitSuccess: '分站开通申请已提交，请等待管理员审核',
+    submitAutoApproved: '分站已自动审核开通！立即前往分站工作台绑定域名与定价',
     disabled: '平台暂未开放分站自助开通申请，请联系管理员咨询。',
     userInactive: '当前账号状态不可用，无法提交申请。',
     insufficientBalance: '当前可用余额为 {balance}，不足以支付 {fee} 开通费，请先充值后再提交。'

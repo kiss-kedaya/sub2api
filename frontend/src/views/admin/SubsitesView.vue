@@ -145,13 +145,34 @@
               >
                 {{ selfApplyForm.self_apply_enabled ? t('common.enabled') : t('common.disabled') }}
               </UBadge>
+              <UBadge
+                :color="selfApplyForm.auto_approve ? 'primary' : 'neutral'"
+                variant="subtle"
+                size="xs"
+                data-testid="admin-self-apply-auto-approve-badge"
+              >
+                {{
+                  selfApplyForm.auto_approve
+                    ? t('admin.subsites.selfApplyConfig.autoApproveOnBadge')
+                    : t('admin.subsites.selfApplyConfig.autoApproveOffBadge')
+                }}
+              </UBadge>
             </div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.enabledLabel') }}</span>
-              <USwitch
-                v-model="selfApplyForm.self_apply_enabled"
-                data-testid="admin-self-apply-enabled-switch"
-              />
+            <div class="flex flex-wrap items-center gap-4">
+              <div class="flex items-center gap-2">
+                <span class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.enabledLabel') }}</span>
+                <USwitch
+                  v-model="selfApplyForm.self_apply_enabled"
+                  data-testid="admin-self-apply-enabled-switch"
+                />
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.autoApproveLabel') }}</span>
+                <USwitch
+                  v-model="selfApplyForm.auto_approve"
+                  data-testid="admin-self-apply-auto-approve-switch"
+                />
+              </div>
             </div>
           </div>
 
@@ -2247,18 +2268,21 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   awaiting_domains_count: undefined,
   edge_secret_configured: undefined,
   self_apply_enabled: true,
+  auto_approve: true,
   min_total_recharged: 1000,
   balance_fee: 188,
 })
 
 const selfApplyForm = reactive({
   self_apply_enabled: true,
+  auto_approve: true,
   min_total_recharged: '1000',
   balance_fee: '188',
 })
 
 function syncSelfApplyState(cfg: AdminSubsiteConfig) {
   const enabled = typeof cfg.self_apply_enabled === 'boolean' ? cfg.self_apply_enabled : true
+  const autoApprove = typeof cfg.auto_approve === 'boolean' ? cfg.auto_approve : true
   const minRecharged = typeof cfg.min_total_recharged === 'number' && Number.isFinite(cfg.min_total_recharged)
     ? cfg.min_total_recharged
     : 1000
@@ -2266,9 +2290,11 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig) {
     ? cfg.balance_fee
     : 188
   cnameConfig.self_apply_enabled = enabled
+  cnameConfig.auto_approve = autoApprove
   cnameConfig.min_total_recharged = minRecharged
   cnameConfig.balance_fee = fee
   selfApplyForm.self_apply_enabled = enabled
+  selfApplyForm.auto_approve = autoApprove
   selfApplyForm.min_total_recharged = String(minRecharged)
   selfApplyForm.balance_fee = String(fee)
 }
@@ -2316,6 +2342,7 @@ async function handleSaveSelfApplyConfig() {
   try {
     const cfg = await subsitesAPI.updateConfig({
       self_apply_enabled: selfApplyForm.self_apply_enabled,
+      auto_approve: selfApplyForm.auto_approve,
       min_total_recharged: minRecharged,
       balance_fee: fee,
     })

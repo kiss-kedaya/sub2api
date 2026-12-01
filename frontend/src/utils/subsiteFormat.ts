@@ -94,21 +94,53 @@ export function formatSubsiteDnsHost(fqdn: string, mode: SubsiteDnsHostMode): st
   return mode === 'prefix' ? extractSubsiteDnsHostPrefix(clean) : clean
 }
 
+export function isSubsiteApexDomain(fqdn: string): boolean {
+  const normalized = normalizeAndValidateSubsiteDomain(fqdn)
+  if (!normalized) return false
+  return extractSubsiteDnsHostPrefix(normalized) === '@'
+}
+
+export function suggestSubsiteSubdomain(fqdn: string, prefix = 'api'): string {
+  const normalized = normalizeAndValidateSubsiteDomain(fqdn)
+  if (!normalized) return ''
+  if (!isSubsiteApexDomain(normalized)) return normalized
+  const safePrefix = (prefix || 'api').trim().toLowerCase().replace(/[^a-z0-9-]/g, '') || 'api'
+  return `${safePrefix}.${normalized}`
+}
+
+/**
+ * Extracts a clean valid domain candidate when a user accidentally pastes a full URL
+ * (e.g. `https://api.example.com/dashboard` or `example.com/login`) or types full-width
+ * punctuation / stray spaces on mobile keyboards (e.g. `api。example。com`). Returns `null`
+ * if the input is already a valid bare domain or cannot be safely cleaned to a valid FQDN.
+ */
+export function cleanSubsiteDomainCandidate(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || normalizeAndValidateSubsiteDomain(trimmed)) return null
+  let candidate = trimmed
+    .replace(/[\u3002\uFF0E\uFF61]/g, '.')
+    .replace(/\s+/g, '')
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/^\/\//, '')
+  const cutIdx = candidate.search(/[/?#]/)
+  if (cutIdx !== -1) {
+    candidate = candidate.slice(0, cutIdx)
+  }
+  // Strip optional :port suffix if user pasted host:443
+  candidate = candidate.replace(/:\d+$/, '').trim()
+  if (!candidate || candidate.toLowerCase() === trimmed.toLowerCase()) return null
+  return normalizeAndValidateSubsiteDomain(candidate)
+}
+
 export function defaultDnsHostModeForProvider(provider: SubsiteDnsProvider): SubsiteDnsHostMode {
   return provider === 'cloudflare' ? 'full' : 'prefix'
 }
 
-export function domainWizardStepForState(dom: SubsiteDomain, cnameConfirmed = false): 1 | 2 | 3 | 4 {
+export function domainWizardStepForState(dom: SubsiteDomain, _cnameConfirmed = false): 1 | 2 | 3 {
   if (dom.status === 'disabled') return 1
-  if (dom.status === 'pending') return 2
-  if (dom.status === 'dns_verified') return 3
-  if (
-    dom.status === 'active' &&
-    (dom.cert_status === 'active' || dom.cert_status === 'error' || Boolean(dom.cert_checked_at))
-  ) {
-    return 4
-  }
-  return cnameConfirmed ? 4 : 3
+  if (dom.status === 'pending' || dom.status === 'dns_verified') return 2
+  return 3
 }
 
 export function domainNeedsOnboardingWizard(dom: SubsiteDomain): boolean {
@@ -373,6 +405,15 @@ export function localizeSubsiteDomainError(
     return t(`subsiteAdmin.domains.errors.${resolved.code}`)
   }
   return t('subsiteAdmin.domains.errors.probe_failed')
+}
+
+export function resolveSubsiteDomainErrorCode(
+  dom: Pick<SubsiteDomain, 'cert_error' | 'cert_error_code' | 'cert_error_status'> | null | undefined,
+): SubsiteDomainErrorCode | null {
+  if (!dom) return null
+  const candidate = dom.cert_error_code?.trim() || dom.cert_error?.trim() || ''
+  if (!candidate) return null
+  return resolveDomainErrorCodeAndStatus(candidate, dom.cert_error_status).code || 'probe_failed'
 }
 
 export function formatSubsiteDomainCertError(

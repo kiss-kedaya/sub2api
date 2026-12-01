@@ -491,12 +491,14 @@ type SubsiteDomainHTTPSCheckResult struct {
 
 type SubsiteSelfApplyConfig struct {
 	SelfApplyEnabled  bool    `json:"self_apply_enabled"`
+	AutoApprove       bool    `json:"auto_approve"`
 	MinTotalRecharged float64 `json:"min_total_recharged"`
 	BalanceFee        float64 `json:"balance_fee"`
 }
 
 type SubsiteSelfApplyConfigUpdate struct {
 	SelfApplyEnabled  *bool
+	AutoApprove       *bool
 	MinTotalRecharged *float64
 	BalanceFee        *float64
 }
@@ -533,6 +535,7 @@ type SubsiteApplicationFilter struct {
 
 type SubsiteApplicationStatusView struct {
 	SelfApplyEnabled   bool                `json:"self_apply_enabled"`
+	AutoApprove        bool                `json:"auto_approve"`
 	MinTotalRecharged  float64             `json:"min_total_recharged"`
 	BalanceFee         float64             `json:"balance_fee"`
 	TotalRecharged     float64             `json:"total_recharged"`
@@ -1019,6 +1022,7 @@ func parseSubsiteMonetarySetting(raw string, defaultVal float64, settingKey stri
 func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (SubsiteSelfApplyConfig, error) {
 	out := SubsiteSelfApplyConfig{
 		SelfApplyEnabled:  SubsiteDefaultSelfApplyEnabled,
+		AutoApprove:       SubsiteDefaultApplyAutoApprove,
 		MinTotalRecharged: SubsiteDefaultApplyMinTotalRecharged,
 		BalanceFee:        SubsiteDefaultApplyBalanceFee,
 	}
@@ -1029,6 +1033,11 @@ func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (Subs
 		return out, err
 	} else if found {
 		out.SelfApplyEnabled = !isFalseSettingValue(raw)
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteApplyAutoApprove); err != nil {
+		return out, err
+	} else if found {
+		out.AutoApprove = !isFalseSettingValue(raw)
 	}
 	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteApplyMinTotalRecharged); err != nil {
 		return out, err
@@ -1108,7 +1117,7 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 	}
 
 	var selfApplyCfg SubsiteSelfApplyConfig
-	if selfApply.SelfApplyEnabled == nil || selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil {
+	if selfApply.SelfApplyEnabled == nil || selfApply.AutoApprove == nil || selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil {
 		var err error
 		selfApplyCfg, err = s.ResolveSelfApplyConfigStrict(ctx)
 		if err != nil {
@@ -1119,6 +1128,10 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 	if selfApply.SelfApplyEnabled != nil {
 		selfApplyCfg.SelfApplyEnabled = *selfApply.SelfApplyEnabled
 		updates[SettingKeySubsiteSelfApplyEnabled] = strconv.FormatBool(*selfApply.SelfApplyEnabled)
+	}
+	if selfApply.AutoApprove != nil {
+		selfApplyCfg.AutoApprove = *selfApply.AutoApprove
+		updates[SettingKeySubsiteApplyAutoApprove] = strconv.FormatBool(*selfApply.AutoApprove)
 	}
 	if selfApply.MinTotalRecharged != nil {
 		dec := decimal.NewFromFloat(*selfApply.MinTotalRecharged).Truncate(8)
@@ -2221,89 +2234,27 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 	if resolver == nil {
 		resolver = NewDefaultSubsiteDNSResolver()
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
-	defer cancel()
 
-	rawCname, lookupErr := resolver.LookupCNAME(lookupCtx, ensureAbsoluteDNSName(normalizedDomain))
-	resolvedCname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawCname), "."))
-	var targetCanonicals []string
-	targetPrimaryChecked := false
-	targetFallbackChecked := false
-	addTargetCanonical := func(raw string) {
-		c := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
-		if c == "" || c == cnameTarget {
-			return
+	method, resolvedCname, matched := matchSubsiteDomainRoutingTarget(ctx, resolver, normalizedDomain, cnameTarget)
+	if matched {
+		reasonCode := "cname_matched"
+		msg := "CNAME record matches platform target"
+		if method == "a_record" {
+			reasonCode = "a_record_matched"
+			msg = "Domain A/AAAA record matches platform edge target"
 		}
-		for _, existing := range targetCanonicals {
-			if existing == c {
-				return
-			}
-		}
-		targetCanonicals = append(targetCanonicals, c)
-	}
-	matchCNAME := func(candidate string, allowFallbackTarget bool) bool {
-		if candidate == "" || candidate == normalizedDomain {
-			return false
-		}
-		if candidate == cnameTarget {
-			return true
-		}
-		// net.Resolver.LookupCNAME follows the entire CNAME chain to the final canonical name.
-		// If the platform CNAME target itself is an alias (e.g. edge.platform.com -> lb.provider.net),
-		// compare against the target's canonical name as well using a fresh bounded context.
-		if !targetPrimaryChecked {
-			targetPrimaryChecked = true
-			targetCtx, targetCancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
-			targetRaw, targetErr := resolver.LookupCNAME(targetCtx, ensureAbsoluteDNSName(cnameTarget))
-			targetCancel()
-			if targetErr == nil {
-				addTargetCanonical(targetRaw)
-			}
-		}
-		if len(targetCanonicals) == 0 && allowFallbackTarget && !targetFallbackChecked {
-			targetFallbackChecked = true
-			if fallback, ok := resolver.(subsiteFallbackDNSResolver); ok {
-				fbTargetCtx, fbTargetCancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
-				fbTargets, fbErr := fallback.LookupCNAMEFallback(fbTargetCtx, ensureAbsoluteDNSName(cnameTarget))
-				fbTargetCancel()
-				if fbErr == nil {
-					for _, rawTarget := range fbTargets {
-						addTargetCanonical(rawTarget)
-					}
-				}
-			}
-		}
-		for _, tc := range targetCanonicals {
-			if candidate == tc {
-				return true
-			}
-		}
-		return false
+		return &SubsiteDomainCNAMECheckResult{
+			Domain:           dom,
+			Matched:          true,
+			CnameTarget:      cnameTarget,
+			ResolvedCname:    resolvedCname,
+			TargetConfigured: true,
+			ReasonCode:       reasonCode,
+			Message:          msg,
+		}, nil
 	}
 
-	matched := lookupErr == nil && matchCNAME(resolvedCname, false)
-	if !matched {
-		if fallback, ok := resolver.(subsiteFallbackDNSResolver); ok {
-			if fbCnames, fbErr := fallback.LookupCNAMEFallback(ctx, ensureAbsoluteDNSName(normalizedDomain)); fbErr == nil {
-				for _, raw := range fbCnames {
-					cand := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
-					if cand == "" || cand == normalizedDomain {
-						continue
-					}
-					if resolvedCname == "" || resolvedCname == normalizedDomain {
-						resolvedCname = cand
-					}
-					if matchCNAME(cand, true) {
-						resolvedCname = cand
-						matched = true
-						break
-					}
-				}
-			}
-		}
-	}
-
-	if !matched && (resolvedCname == "" || resolvedCname == normalizedDomain) {
+	if resolvedCname == "" || resolvedCname == normalizedDomain {
 		return &SubsiteDomainCNAMECheckResult{
 			Domain:           dom,
 			Matched:          false,
@@ -2311,19 +2262,7 @@ func (s *SubsiteService) CheckDomainCNAME(ctx context.Context, subsiteID, domain
 			ResolvedCname:    "",
 			TargetConfigured: true,
 			ReasonCode:       "cname_not_detected",
-			Message:          "CNAME record not detected yet; confirm DNS propagation and disable CDN proxy if enabled",
-		}, nil
-	}
-
-	if matched {
-		return &SubsiteDomainCNAMECheckResult{
-			Domain:           dom,
-			Matched:          true,
-			CnameTarget:      cnameTarget,
-			ResolvedCname:    resolvedCname,
-			TargetConfigured: true,
-			ReasonCode:       "cname_matched",
-			Message:          "CNAME record matches platform target",
+			Message:          "DNS record not pointing to platform target yet; confirm CNAME/A propagation and disable CDN proxy if enabled",
 		}, nil
 	}
 

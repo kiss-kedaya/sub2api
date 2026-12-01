@@ -1,14 +1,13 @@
 <template>
   <AppLayout>
-    <div class="subsite-apply-page mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-5 pb-8">
+    <div class="subsite-apply-page mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-4 pb-16 sm:gap-5 sm:pb-8">
       <UserPageHeader
         flush
         :title="t('subsiteApply.title')"
         :description="t('subsiteApply.description')"
       >
-        <template #actions>
+        <template v-if="!isMainSiteBlocked && isWideNavbar" #actions>
           <UButton
-            v-if="!isMainSiteBlocked"
             color="neutral"
             variant="outline"
             icon="i-lucide-refresh-cw"
@@ -22,6 +21,23 @@
           />
         </template>
       </UserPageHeader>
+
+      <!-- Compact inline refresh action on narrow viewports so we never waste an entire 49px toolbar row for one icon -->
+      <div v-if="!isMainSiteBlocked && !isWideNavbar" class="flex items-center justify-between gap-2 px-0.5">
+        <p class="min-w-0 flex-1 text-xs text-muted">{{ t('subsiteApply.description') }}</p>
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-refresh-cw"
+          class="shrink-0"
+          :disabled="loading"
+          :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
+          :label="t('common.refresh')"
+          data-testid="subsite-apply-refresh"
+          @click="loadStatus"
+        />
+      </div>
 
       <!-- Main-Site Only Guard (Subsite Domain or Downstream Subsite User) -->
       <div
@@ -231,11 +247,28 @@
           </div>
 
           <!-- Dual-Threshold Qualification Card -->
-          <div class="surface-card space-y-4 p-5 sm:p-6" data-testid="subsite-apply-threshold-card">
+          <div class="surface-card space-y-4 p-4 sm:p-6" data-testid="subsite-apply-threshold-card">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteApply.threshold.title') }}</h2>
-                <p class="mt-0.5 text-xs text-muted">{{ t('subsiteApply.threshold.subtitle') }}</p>
+              <div class="space-y-0.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteApply.threshold.title') }}</h2>
+                  <UBadge
+                    v-if="status.auto_approve"
+                    color="success"
+                    variant="subtle"
+                    size="xs"
+                    data-testid="subsite-apply-auto-approve-badge"
+                  >
+                    {{ t('subsiteApply.threshold.autoApproveBadge') }}
+                  </UBadge>
+                </div>
+                <p class="text-xs text-muted">
+                  {{
+                    status.auto_approve
+                      ? t('subsiteApply.threshold.autoApproveSubtitle')
+                      : t('subsiteApply.threshold.subtitle')
+                  }}
+                </p>
               </div>
               <div class="flex items-center gap-2 rounded-xl border border-default bg-muted/30 px-3 py-1.5" data-testid="subsite-apply-spendable-balance">
                 <span class="text-xs text-muted">{{ t('subsiteApply.threshold.spendableBalance') }}</span>
@@ -392,13 +425,15 @@
 
           <!-- Application Submission Form -->
           <form
-            class="surface-card space-y-5 p-5 sm:p-6"
+            class="surface-card space-y-4 p-4 sm:space-y-5 sm:p-6"
             data-testid="subsite-apply-form"
             @submit.prevent="handleSubmit"
           >
             <div>
               <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteApply.form.title') }}</h2>
-              <p class="mt-0.5 text-xs text-muted">{{ t('subsiteApply.form.subtitle') }}</p>
+              <p class="mt-0.5 text-xs text-muted">
+                {{ status.auto_approve ? t('subsiteApply.form.autoApproveSubtitle') : t('subsiteApply.form.subtitle') }}
+              </p>
             </div>
 
             <UFormField :label="t('subsiteApply.fields.siteName')" required>
@@ -435,8 +470,10 @@
               <p class="text-xs text-muted">
                 {{
                   status.qualification_mode === 'cumulative_recharge'
-                    ? t('subsiteApply.form.freeSubmitNote')
-                    : t('subsiteApply.form.feeSubmitNote', { fee: formatSubsiteUsd(status.balance_fee) })
+                    ? (status.auto_approve ? t('subsiteApply.form.freeSubmitAutoNote') : t('subsiteApply.form.freeSubmitNote'))
+                    : (status.auto_approve
+                      ? t('subsiteApply.form.feeSubmitAutoNote', { fee: formatSubsiteUsd(status.balance_fee) })
+                      : t('subsiteApply.form.feeSubmitNote', { fee: formatSubsiteUsd(status.balance_fee) }))
                 }}
               </p>
               <UButton
@@ -444,7 +481,7 @@
                 color="primary"
                 size="lg"
                 icon="i-lucide-send"
-                class="shrink-0 justify-center rounded-xl"
+                class="w-full shrink-0 justify-center rounded-xl sm:w-auto"
                 :loading="submitting"
                 :disabled="!canSubmit"
                 :label="submitButtonLabel"
@@ -461,7 +498,9 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useMediaQuery } from '@vueuse/core'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import { NAVBAR_ACTIONS_QUERY } from '@/components/layout/dashboardFrame'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import { useAppStore, useAuthStore } from '@/stores'
@@ -472,6 +511,7 @@ import {
   type SubsiteApplicationStatusView,
 } from '@/api/subsiteApplication'
 import { setSubsiteApplicationStatusCache } from '@/composables/useSubsiteApplicationAccess'
+import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import {
   extractSubsiteErrorMessage,
   formatSubsiteDateTime,
@@ -481,8 +521,10 @@ import {
 } from '@/utils/subsiteFormat'
 
 const { t } = useI18n()
+const isWideNavbar = useMediaQuery(NAVBAR_ACTIONS_QUERY)
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const { refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 
 const loading = ref(false)
 const submitting = ref(false)
@@ -520,11 +562,17 @@ const canSubmit = computed(() => {
 const submitButtonLabel = computed(() => {
   if (!status.value) return t('subsiteApply.actions.submitFree')
   if (status.value.qualification_mode === 'cumulative_recharge' || status.value.balance_fee <= 0) {
-    return t('subsiteApply.actions.submitFree')
+    return status.value.auto_approve
+      ? t('subsiteApply.actions.submitFreeInstant')
+      : t('subsiteApply.actions.submitFree')
   }
-  return t('subsiteApply.actions.submitWithFee', {
-    fee: formatSubsiteUsd(status.value.balance_fee),
-  })
+  return status.value.auto_approve
+    ? t('subsiteApply.actions.submitWithFeeInstant', {
+        fee: formatSubsiteUsd(status.value.balance_fee),
+      })
+    : t('subsiteApply.actions.submitWithFee', {
+        fee: formatSubsiteUsd(status.value.balance_fee),
+      })
 })
 
 async function loadStatus() {
@@ -569,9 +617,16 @@ async function handleSubmit() {
     setSubsiteApplicationStatusCache(authStore.user?.id ?? null, nextView)
     form.site_name = ''
     form.apply_reason = ''
-    appStore.showSuccess(t('subsiteApply.alerts.submitSuccess'))
+    appStore.showSuccess(
+      nextView.owns_subsite
+        ? t('subsiteApply.alerts.submitAutoApproved')
+        : t('subsiteApply.alerts.submitSuccess'),
+    )
     try {
       await authStore.refreshUser({ force: true })
+      if (nextView.owns_subsite) {
+        await refreshSubsiteOwnerAccess(true)
+      }
     } catch {
       // Non-fatal: application already submitted and status view updated
     }

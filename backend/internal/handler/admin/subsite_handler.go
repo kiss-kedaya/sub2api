@@ -82,6 +82,7 @@ type adminSubsiteConfigDTO struct {
 	EdgeSecretConfigured bool    `json:"edge_secret_configured"`
 	AwaitingDomainsCount int64   `json:"awaiting_domains_count"`
 	SelfApplyEnabled     bool    `json:"self_apply_enabled"`
+	AutoApprove          bool    `json:"auto_approve"`
 	MinTotalRecharged    float64 `json:"min_total_recharged"`
 	BalanceFee           float64 `json:"balance_fee"`
 }
@@ -293,6 +294,7 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 		EdgeSecretConfigured: subSvc.EdgeSecretConfigured(),
 		AwaitingDomainsCount: awaitingCount,
 		SelfApplyEnabled:     selfApplyCfg.SelfApplyEnabled,
+		AutoApprove:          selfApplyCfg.AutoApprove,
 		MinTotalRecharged:    selfApplyCfg.MinTotalRecharged,
 		BalanceFee:           selfApplyCfg.BalanceFee,
 	})
@@ -307,6 +309,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 	var req struct {
 		CnameTarget       *string  `json:"cname_target"`
 		SelfApplyEnabled  *bool    `json:"self_apply_enabled"`
+		AutoApprove       *bool    `json:"auto_approve"`
 		MinTotalRecharged *float64 `json:"min_total_recharged"`
 		BalanceFee        *float64 `json:"balance_fee"`
 	}
@@ -314,16 +317,17 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.MinTotalRecharged == nil && req.BalanceFee == nil {
+	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.AutoApprove == nil && req.MinTotalRecharged == nil && req.BalanceFee == nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "At least one config field is required", "INVALID_REQUEST", nil)
 		return
 	}
 	selfApplyUpdate := service.SubsiteSelfApplyConfigUpdate{
 		SelfApplyEnabled:  req.SelfApplyEnabled,
+		AutoApprove:       req.AutoApprove,
 		MinTotalRecharged: req.MinTotalRecharged,
 		BalanceFee:        req.BalanceFee,
 	}
-	hasSelfApplyUpdate := req.SelfApplyEnabled != nil || req.MinTotalRecharged != nil || req.BalanceFee != nil
+	hasSelfApplyUpdate := req.SelfApplyEnabled != nil || req.AutoApprove != nil || req.MinTotalRecharged != nil || req.BalanceFee != nil
 	if hasSelfApplyUpdate {
 		if err := service.ValidateSelfApplyConfigUpdate(selfApplyUpdate); err != nil {
 			response.ErrorFrom(c, err)
@@ -347,6 +351,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		EdgeSecretConfigured: subSvc.EdgeSecretConfigured(),
 		AwaitingDomainsCount: awaitingCount,
 		SelfApplyEnabled:     updated.SelfApplyConfig.SelfApplyEnabled,
+		AutoApprove:          updated.SelfApplyConfig.AutoApprove,
 		MinTotalRecharged:    updated.SelfApplyConfig.MinTotalRecharged,
 		BalanceFee:           updated.SelfApplyConfig.BalanceFee,
 	})

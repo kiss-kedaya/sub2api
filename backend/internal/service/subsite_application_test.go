@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -287,6 +288,11 @@ func (r *appTestSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, 
 		}
 	}
 	now := time.Now().UTC()
+	var approvedBy *int64
+	if adminUserID > 0 {
+		v := adminUserID
+		approvedBy = &v
+	}
 	r.nextSubID++
 	sub := &Subsite{
 		ID:          r.nextSubID,
@@ -294,7 +300,7 @@ func (r *appTestSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, 
 		Status:      SubsiteStatusActive,
 		SiteName:    a.SiteName,
 		ApprovedAt:  &now,
-		ApprovedBy:  &adminUserID,
+		ApprovedBy:  approvedBy,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
@@ -302,7 +308,7 @@ func (r *appTestSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, 
 	a.Status = SubsiteApplicationStatusApproved
 	subID := sub.ID
 	a.SubsiteID = &subID
-	a.ReviewedBy = &adminUserID
+	a.ReviewedBy = approvedBy
 	a.ReviewedAt = &now
 	a.ReviewNote = note
 	a.UpdatedAt = now
@@ -364,6 +370,7 @@ func TestSubsiteService_SelfApplyConfig_DefaultsAndValidation(t *testing.T) {
 	cfg, err := svc.ResolveSelfApplyConfigStrict(ctx)
 	require.NoError(t, err)
 	require.True(t, cfg.SelfApplyEnabled)
+	require.True(t, cfg.AutoApprove)
 	require.InDelta(t, 1000.0, cfg.MinTotalRecharged, 1e-9)
 	require.InDelta(t, 188.0, cfg.BalanceFee, 1e-9)
 
@@ -381,15 +388,18 @@ func TestSubsiteService_SelfApplyConfig_DefaultsAndValidation(t *testing.T) {
 	}
 
 	disabled := false
+	autoOff := false
 	minRec := 2500.0
 	fee := 99.5
 	updated, err := svc.UpdateSelfApplyConfig(ctx, SubsiteSelfApplyConfigUpdate{
 		SelfApplyEnabled:  &disabled,
+		AutoApprove:       &autoOff,
 		MinTotalRecharged: &minRec,
 		BalanceFee:        &fee,
 	})
 	require.NoError(t, err)
 	require.False(t, updated.SelfApplyEnabled)
+	require.False(t, updated.AutoApprove)
 	require.InDelta(t, 2500.0, updated.MinTotalRecharged, 1e-9)
 	require.InDelta(t, 99.5, updated.BalanceFee, 1e-9)
 }
@@ -405,7 +415,10 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 		},
 	}
 	repo := newAppTestSubsiteRepo(userRepo)
-	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{}}
+	// Pin manual review mode to verify pending/reject/close/refund/re-apply lifecycle.
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySubsiteApplyAutoApprove: "false",
+	}}
 	settingSvc := NewSettingService(settingRepo, &config.Config{})
 	subSvc := NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
 	billingCacheRaw := &appTestBillingCache{}
@@ -567,6 +580,7 @@ func TestSubsiteConsole_AdminApproveApplication_EmailNotificationAndDefaults(t *
 	require.NoError(t, settingRepo.SetMultiple(ctx, platSMTP.settings()))
 	require.NoError(t, settingRepo.Set(ctx, SettingKeySiteName, "Kedaya Main"))
 	require.NoError(t, settingRepo.Set(ctx, SettingKeyFrontendURL, "https://main.example.test"))
+	require.NoError(t, settingRepo.Set(ctx, SettingKeySubsiteApplyAutoApprove, "false"))
 
 	secRepo := newStubSubsiteSecurityRepo()
 	secSvc := NewSubsiteSecurityService(secRepo, nil, nil, nil, nil)
@@ -709,4 +723,82 @@ func netSplitHostPortForTest(t *testing.T, addr string) (string, int, error) {
 		port = port*10 + int(portStr[i]-'0')
 	}
 	return host, port, nil
+}
+
+func TestSubsiteConsole_SelfApply_AutoApproveImmediateActivationAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	userRepo := &appTestUserRepo{
+		users: map[int64]*User{
+			301: {ID: 301, Email: "auto-vip@example.test", Username: "auto-vip", Status: StatusActive, Balance: 5, TotalRecharged: 1200},
+			302: {ID: 302, Email: "auto-fee@example.test", Username: "auto-fee", Status: StatusActive, Balance: 300, FrozenBalance: 50, TotalRecharged: 100},
+			303: {ID: 303, Email: "auto-poor@example.test", Username: "auto-poor", Status: StatusActive, Balance: 150, FrozenBalance: 0, TotalRecharged: 100},
+		},
+	}
+	repo := newAppTestSubsiteRepo(userRepo)
+	// Empty setting repo verifies SubsiteDefaultApplyAutoApprove == true by default.
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{}}
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	subSvc := NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
+	billingCacheRaw := &appTestBillingCache{}
+	billingCache := &BillingCacheService{cache: billingCacheRaw}
+	authCache := &appTestAuthCache{}
+	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, billingCache, authCache, settingSvc)
+
+	// 1. Cumulative recharge user gets immediate auto-approved active subsite with nil reviewer/approver.
+	view301, err := consoleSvc.SubmitSubsiteApplication(ctx, 301, "极速分站", "自动审核测试", appTestPtrFloat64(0))
+	require.NoError(t, err)
+	require.True(t, view301.AutoApprove)
+	require.True(t, view301.OwnsSubsite)
+	require.Equal(t, SubsiteStatusActive, view301.OwnedSubsiteStatus)
+	require.NotNil(t, view301.OwnedSubsiteID)
+	require.NotNil(t, view301.Application)
+	require.Equal(t, SubsiteApplicationStatusApproved, view301.Application.Status)
+	require.Nil(t, view301.Application.ReviewedBy, "system auto-approve must keep reviewed_by NULL")
+	require.Equal(t, "already_owns_subsite", view301.BlockReason)
+	require.InDelta(t, 5.0, userRepo.users[301].Balance, 1e-9)
+
+	repo.mu.Lock()
+	sub301 := repo.subsites[*view301.OwnedSubsiteID]
+	require.NotNil(t, sub301)
+	require.Nil(t, sub301.ApprovedBy, "system auto-approve must keep approved_by NULL")
+	foundAudit := false
+	for _, a := range repo.auditLogs {
+		if a.Action == "subsite_application.auto_approve" && a.SubsiteID == sub301.ID {
+			foundAudit = true
+			break
+		}
+	}
+	repo.mu.Unlock()
+	require.True(t, foundAudit, "auto-approve must record subsite_application.auto_approve audit log")
+
+	// 2. Insufficient balance fails closed without creating subsite.
+	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 303, "PoorAuto", "need subsite", appTestPtrFloat64(188))
+	require.ErrorIs(t, err, ErrSubsiteInsufficientBalance)
+	_, err = repo.GetSubsiteByOwnerUserID(ctx, 303)
+	require.ErrorIs(t, err, ErrSubsiteNotFound)
+
+	// 3. Concurrent balance-fee double-submit under auto-approve: strictly 1 debit & 1 active subsite.
+	const workers = 10
+	var okCnt int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			v, sErr := consoleSvc.SubmitSubsiteApplication(ctx, 302, "ConcurrentAuto", "高并发", appTestPtrFloat64(188))
+			if sErr == nil {
+				require.True(t, v.OwnsSubsite)
+				atomic.AddInt64(&okCnt, 1)
+			} else if !errors.Is(sErr, ErrSubsiteAlreadyExists) && !errors.Is(sErr, ErrSubsiteApplicationPending) {
+				t.Errorf("unexpected concurrent submit error: %v", sErr)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, int64(1), okCnt)
+	require.Equal(t, int64(1), atomic.LoadInt64(&repo.debitCount))
+	require.InDelta(t, 112.0, userRepo.users[302].Balance, 1e-9)
+	sub302, err := repo.GetSubsiteByOwnerUserID(ctx, 302)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteStatusActive, sub302.Status)
 }

@@ -365,6 +365,7 @@ func (r *stubSubsiteRepo) BindUserSubsiteIfEmpty(_ context.Context, userID, subs
 type stubSubsiteDNSResolver struct {
 	txtRecords    map[string][]string
 	cname         map[string]string
+	ipAddrs       map[string][]net.IPAddr
 	err           error
 	lastTXTLookup string
 }
@@ -382,6 +383,13 @@ func (d *stubSubsiteDNSResolver) LookupCNAME(_ context.Context, host string) (st
 		return "", d.err
 	}
 	return d.cname[strings.ToLower(strings.TrimSuffix(host, "."))], nil
+}
+
+func (d *stubSubsiteDNSResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.ipAddrs[strings.ToLower(strings.TrimSuffix(host, "."))], nil
 }
 
 type stubSubsiteTLSRateLimiter struct {
@@ -532,13 +540,17 @@ func TestSubsiteService_CheckTLSAsk_FourGates(t *testing.T) {
 	repo.domainsByName["unverified-ts.example.com"] = &SubsiteDomain{
 		ID: 5, SubsiteID: 10, Domain: "unverified-ts.example.com", Status: SubsiteDomainStatusDNSVerified, VerifyToken: "tok-ok-123", DNSVerifiedAt: nil,
 	}
+	repo.domainsByName["wrong-cname.example.com"] = &SubsiteDomain{
+		ID: 6, SubsiteID: 10, Domain: "wrong-cname.example.com", Status: SubsiteDomainStatusActive, VerifyToken: "tok-wrong-cname", DNSVerifiedAt: &verifiedAt,
+	}
 
 	dns := &stubSubsiteDNSResolver{
 		txtRecords: map[string][]string{
 			"_kedaya-verify.ok.example.com": {"tok-ok-123"},
 		},
 		cname: map[string]string{
-			"cname.example.com": "edge.cname.example.com.",
+			"cname.example.com":       "edge.cname.example.com.",
+			"wrong-cname.example.com": "evil.other.example.net.",
 		},
 	}
 	limiter := &stubSubsiteTLSRateLimiter{allowed: true}
@@ -565,11 +577,13 @@ func TestSubsiteService_CheckTLSAsk_FourGates(t *testing.T) {
 	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "susp.example.com"), ErrSubsiteTLSAskDenied)
 	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "unverified-ts.example.com"), ErrSubsiteTLSAskDenied)
 
-	// Gate 3 + Gate 4 pass: TXT match succeeds (with absolute FQDN trailing dot);
-	// CNAME-only without TXT proof MUST be denied (prevents stale shared CNAME takeover).
+	// Gate 3 + Gate 4 pass: TXT fallback match succeeds (with absolute FQDN trailing dot),
+	// AND CNAME directly pointing to platform edge target succeeds without TXT;
+	// foreign/unpointed CNAME without TXT MUST be denied.
 	require.NoError(t, svc.CheckTLSAsk(ctx, "OK.EXAMPLE.COM."))
 	require.Equal(t, "_kedaya-verify.ok.example.com.", dns.lastTXTLookup)
-	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "cname.example.com"), ErrSubsiteTLSAskDenied)
+	require.NoError(t, svc.CheckTLSAsk(ctx, "cname.example.com"))
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, "wrong-cname.example.com"), ErrSubsiteTLSAskDenied)
 
 	// Gate 3 fail: DNS TXT mismatch
 	dns.txtRecords["_kedaya-verify.ok.example.com"] = []string{"wrong-token"}
@@ -934,23 +948,44 @@ func TestVerifySubsiteDomainDNS_RequiresAbsoluteFQDNAndTXTOwnership(t *testing.T
 			"_kedaya-verify.owned.example.com": {"kv-secret-token"},
 		},
 		cname: map[string]string{
-			"stale-cname.example.com": "edge.cname.example.com.",
+			"cname-ok.example.com":    "edge.cname.example.com.",
+			"wrong-cname.example.com": "other.provider.example.net.",
+		},
+		ipAddrs: map[string][]net.IPAddr{
+			"edge.cname.example.com":   {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("198.51.100.11")}},
+			"apex-ok.example.com":      {{IP: net.ParseIP("198.51.100.10")}},
+			"cf-proxied.example.com":   {{IP: net.ParseIP("203.0.113.55")}},
+			"mixed-edge.example.com":   {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("203.0.113.55")}},
+			"mixed-priv.example.com":   {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("127.0.0.1")}},
 		},
 	}
 
-	// TXT match passes and queries absolute FQDN with trailing dot
-	method, verified, err := VerifySubsiteDomainDNS(ctx, dns, "owned.example.com", "kv-secret-token", "edge.cname.example.com")
+	// 1. Primary path (TXT-free): CNAME directly pointing to edge target passes without TXT.
+	method, verified, err := VerifySubsiteDomainDNS(ctx, dns, "cname-ok.example.com", "kv-unused", "edge.cname.example.com")
+	require.NoError(t, err)
+	require.True(t, verified)
+	require.Equal(t, "cname", method)
+
+	// 2. Apex / CNAME-flattening path (TXT-free): public A record subset of edge IPs passes.
+	method, verified, err = VerifySubsiteDomainDNS(ctx, dns, "apex-ok.example.com", "kv-unused", "edge.cname.example.com")
+	require.NoError(t, err)
+	require.True(t, verified)
+	require.Equal(t, "a_record", method)
+
+	// 3. Reject foreign IP (e.g. Cloudflare proxy), mixed edge+foreign, mixed edge+private, and mismatched CNAME.
+	for _, badDom := range []string{"cf-proxied.example.com", "mixed-edge.example.com", "mixed-priv.example.com", "wrong-cname.example.com"} {
+		m, ok, vErr := VerifySubsiteDomainDNS(ctx, dns, badDom, "kv-other-token", "edge.cname.example.com")
+		require.NoError(t, vErr, "domain=%s", badDom)
+		require.False(t, ok, "domain=%s should fail DNS verification", badDom)
+		require.Empty(t, m, "domain=%s", badDom)
+	}
+
+	// 4. Legacy TXT fallback passes and queries absolute FQDN with trailing dot.
+	method, verified, err = VerifySubsiteDomainDNS(ctx, dns, "owned.example.com", "kv-secret-token", "edge.cname.example.com")
 	require.NoError(t, err)
 	require.True(t, verified)
 	require.Equal(t, "txt", method)
 	require.Equal(t, "_kedaya-verify.owned.example.com.", dns.lastTXTLookup)
-
-	// Stale CNAME alone without TXT ownership proof MUST return verified = false
-	method, verified, err = VerifySubsiteDomainDNS(ctx, dns, "stale-cname.example.com", "kv-other-token", "edge.cname.example.com")
-	require.NoError(t, err)
-	require.False(t, verified)
-	require.Empty(t, method)
-	require.Equal(t, "_kedaya-verify.stale-cname.example.com.", dns.lastTXTLookup)
 }
 
 type stubPasswordResetUserRepo struct {
@@ -1276,6 +1311,9 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 	repo.domainsByName["already-live.example.com"] = &SubsiteDomain{
 		ID: 8, SubsiteID: 10, Domain: "already-live.example.com", VerifyToken: "kv-live", Status: SubsiteDomainStatusActive, CertStatus: SubsiteCertStatusActive, IsPrimary: false,
 	}
+	repo.domainsByName["unpointed.example.com"] = &SubsiteDomain{
+		ID: 9, SubsiteID: 10, Domain: "unpointed.example.com", VerifyToken: "kv-unpointed", Status: SubsiteDomainStatusPendingDNS, CertStatus: SubsiteCertStatusPendingDNS,
+	}
 
 	dns := &stubSubsiteDNSResolver{
 		txtRecords: map[string][]string{
@@ -1289,6 +1327,8 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 		},
 		cname: map[string]string{
 			"cname-only.example.com": "edge.example.com.",
+			"disabled.example.com":   "edge.example.com.",
+			"revoked.example.com":    "edge.example.com.",
 		},
 	}
 	cfg := &config.Config{Subsite: config.SubsiteConfig{CnameTarget: "edge.example.com"}}
@@ -1296,14 +1336,21 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 	svc.SetDNSResolver(dns)
 	consoleSvc := NewSubsiteConsoleService(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
-	// CWE-863: CNAME alone without TXT never passes VerifyDomainDNS and cannot be activated
-	_, _, err := svc.VerifyDomainDNS(ctx, 10, 4)
+	// CNAME pointing directly to edge auto-activates without TXT!
+	updatedCname, cnameMethod, err := svc.VerifyDomainDNS(ctx, 10, 4)
+	require.NoError(t, err)
+	require.Equal(t, "cname", cnameMethod)
+	require.Equal(t, SubsiteDomainStatusActive, updatedCname.Status)
+	require.Equal(t, SubsiteCertStatusPendingCert, updatedCname.CertStatus)
+
+	// Unpointed domain (neither CNAME nor TXT) fails VerifyDomainDNS and cannot be activated
+	_, _, err = svc.VerifyDomainDNS(ctx, 10, 9)
 	require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
-	_, err = consoleSvc.AdminActivateDomain(ctx, 10, 4)
+	_, err = consoleSvc.AdminActivateDomain(ctx, 10, 9)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "DNS ownership must be verified")
 
-	// Admin-disabled / revoked domains cannot self-revive via DNS TXT verification
+	// Admin-disabled / revoked domains cannot self-revive even with matching CNAME + TXT
 	_, _, err = svc.VerifyDomainDNS(ctx, 10, 5)
 	require.ErrorIs(t, err, ErrSubsiteDomainNotVerified)
 	_, _, err = svc.VerifyDomainDNS(ctx, 10, 6)

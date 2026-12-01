@@ -13,6 +13,11 @@ export default {
     finance: '发码与账本',
     security: '安全配置'
   },
+  mobileNav: {
+    allSections: '板块',
+    sectionsTitle: '快速切换管理板块',
+    domainAlertBadge: '异常'
+  },
   status: {
     pending: '待审核',
     active: '运行中',
@@ -81,17 +86,41 @@ export default {
     openTickets: '待处理工单',
     stepUpReady: '二次验证',
     stepUpEnabled: '已开启 2FA',
-    stepUpRequired: '需开启 2FA'
+    stepUpRequired: '需开启 2FA',
+    domainErrorAlertTitle: '有 {count} 个域名 HTTPS 异常，访客暂时无法打开',
+    domainErrorAlertDesc: '点击立即查看针对性排查步骤，按提示核对 DNS 记录即可快速恢复。',
+    fixDomainNow: '立即排查修复',
+    goBindDomain: '去绑定'
   },
   domains: {
     wizardTitle: '绑定新域名',
+    stepShort1: '填域名',
+    stepShort2: '配解析',
+    stepShort3: '验 HTTPS',
+    summary: {
+      total: '共 {count} 个域名',
+      live: '已上线 {count}',
+      attention: '待处理 {count}',
+      faqShortcut: '排障指南'
+    },
+    listSectionTitle: '已绑定域名',
+    inWizardAboveHint: '正在上方排障向导中处理',
+    jumpToWizard: '回到向导',
+    viewFixSteps: '查看修复步骤',
+    recommendedFormatHint: '推荐填写二级域名（如 api.yourdomain.com），兼容全部服务商；根域名也支持 Cloudflare 灰云或边缘 A 记录。',
+    cleanUrlHint: '检测到网址或格式符号，域名只需填写主机名：',
+    cleanUrlAction: '改为 {domain}',
+    apexInputNotice: "您填写的是根域名（主机记录 {'@'}）。若阿里云 / DNSPod 提示无法添加根域名 CNAME，建议改用二级域名（如 {suggested}）。",
+    useSuggestedSubdomain: '改用 {suggested}（推荐）',
     draftBanner: '发现未提交草稿：{domain}',
     resumeDraft: '恢复草稿',
     discardDraft: '丢弃',
     step1Title: '输入域名与 DNS 服务商',
-    step2Title: '添加 TXT 记录并核验',
-    step3Title: '配置 CNAME 解析',
+    step2Title: '配置 CNAME 解析并核验启用',
+    step3Title: '已启用与 HTTPS 检查',
     step4Title: '启用与 HTTPS 检查',
+    noTxtBadge: '免 TXT 验证',
+    dnsVerifiedBadge: 'DNS 已核验',
     providerLabel: '选择 DNS 服务商',
     providers: {
       cloudflare: 'Cloudflare',
@@ -115,13 +144,15 @@ export default {
       proxy: '代理状态'
     },
     proxyOffBadge: '关闭代理（灰云 / 仅 DNS）',
+    apexRecordHint: '根域名（如 example.com）支持服务商 CNAME 拉平，或直接添加 A 记录指向 {target} 的边缘 IP，全程免 TXT 验证。',
     cheatSheetToggle: '查看填写提示',
     cheatSheet: {
-      cloudflare: 'Cloudflare 直接填完整名称；CNAME 请关闭橙云代理（仅 DNS 灰云）。',
-      aliyun: '阿里云主机记录填前缀（不含根域名），避免域名重复拼接。',
-      dnspod: 'DNSPod 主机记录填前缀，按表对应填写 TXT 或 CNAME 值。',
-      other: '若控制台自动补全根域名请用「主机前缀」，否则切为「完整域名」。'
+      cloudflare: 'Cloudflare 直接填完整名称；CNAME 请关闭橙云代理（仅 DNS 灰云），根域名可直接使用 CNAME 拉平。',
+      aliyun: "阿里云主机记录填前缀（不含根域名，根域名填 {'@'}），避免域名重复拼接。",
+      dnspod: "DNSPod 主机记录填前缀（根域名填 {'@'}），直接添加 CNAME 指向平台目标即可。",
+      other: '若控制台自动补全根域名请用「主机前缀」，否则切为「完整域名」；根域名可改用 A 记录指向边缘 IP。'
     },
+    nextConfigureDns: '下一步 · 获取解析记录',
     nextGenerateTxt: '下一步 · 生成记录',
     nextCheckHttps: '下一步 · 检测 HTTPS',
     backStep: '上一步',
@@ -135,22 +166,26 @@ export default {
     domainPlaceholder: '例如：api.partner.example.com',
     setAsPrimary: '设为主域名',
     addButton: '添加域名',
-    addSuccess: '域名已添加，请按步骤添加 TXT 记录',
+    addSuccess: '域名已添加，请直接配置 CNAME 解析并点击核验启用（免 TXT）',
     invalidDomain: '请输入合法域名（禁 IP、通配符、协议头或路径）',
+    verifyDns: '核验解析并启用',
     verifyTxt: '核验 TXT',
-    txtVerifiedBadge: 'TXT 已验证',
-    verifySuccess: 'TXT 归属验证已通过，域名已自动启用',
-    verifyPending: '暂未检测到 TXT 记录，请稍后重试',
-    verifyDomainDisabled: '该域名已被停用，无法核验 TXT',
-    checkCname: '检测 CNAME',
+    txtVerifiedBadge: 'DNS 已验证',
+    verifySuccess: 'DNS 解析核验已通过，域名已自动启用',
+    verifyPending: '暂未检测到生效的 DNS 解析记录，请等待生效后重试',
+    verifyDnsNotMatched: '暂未检测到指向 {target} 的 CNAME 或边缘 A 记录，请确认已关闭 CDN 代理（灰云 / 仅 DNS）并稍候重试',
+    verifyDomainDisabled: '该域名已被停用，无法核验解析',
+    checkCname: '仅检测解析',
     cnameCheckDisabledHint: '平台尚未配置 CNAME 目标，暂无法检测',
     cnamePending: '未配置平台 CNAME 目标',
+    cnameTargetFallback: '平台边缘目标',
     cnameUnsetHint: '平台暂未配置 CNAME 目标，请联系管理员设置。',
     cnameMatched: 'CNAME 已生效（{resolved}）',
-    cnameNotDetected: '暂未检测到 CNAME 记录，请确认已在 DNS 控制台添加并等待解析生效',
+    aRecordMatched: '边缘 A/AAAA 记录已匹配（{target}）',
+    cnameNotDetected: '暂未检测到指向平台边缘的 CNAME / A 记录，请确认已关闭 CDN 代理并等待生效',
     cnameMismatch: '当前解析 {resolved}，应指向 {target}',
-    awaitingAdminActivate: 'TXT 已通过，等待管理员启用域名。',
-    autoApproveHint: 'TXT 验证通过后域名将自动启用，无需人工审核。',
+    awaitingAdminActivate: 'DNS 已通过，待分站审核激活后自动启用域名。',
+    autoApproveHint: '解析指向边缘目标并通过核验后域名将自动启用，无需 TXT 与人工审核。',
     visitHttps: '访问域名',
     checkHttps: '检测 HTTPS',
     httpsPendingDesc: '已启用，首次访问自动签发 HTTPS',
@@ -181,8 +216,8 @@ export default {
       actions: '操作'
     },
     domainStatus: {
-      pending: '待验证 TXT',
-      dns_verified: 'TXT 已验证 · 待启用',
+      pending: '待配置解析',
+      dns_verified: '解析已通过 · 待启用',
       active: '已启用',
       disabled: '已停用'
     },
@@ -191,6 +226,150 @@ export default {
       pending_cert: '已启用，首次访问自动签发 HTTPS',
       active: '已上线',
       error: 'HTTPS 异常'
+    },
+    copied: '已复制',
+    copyHost: '复制主机',
+    copyValue: '复制目标',
+    copySubsiteLink: '复制分站链接',
+    guide: {
+      title: '分步配置教程（3 步）',
+      toggleShow: '展开',
+      toggleHide: '收起',
+      providerSwitchHint: '点击切换您购买/托管域名的服务商，下方名称会自动适配：',
+      cloudflareProxyTip: '关键提醒：Cloudflare 必须关闭橙色云朵，保持灰色云朵（仅 DNS）',
+      aliyunPrefixTip: "关键提醒：只填主机前缀（根域名填 {'@'}），千万不要把根域名再写一遍",
+      cloudflare: {
+        step1: '登录 Cloudflare → 点击您的域名 → 左侧菜单进入「DNS → 记录」→ 点击「添加记录」。',
+        step2: '类型选 CNAME，名称填 {host}，目标填 {target}。',
+        step3: '把右侧「代理状态」从橙色云朵关成灰色云朵（仅 DNS），点保存；等 1 分钟回本页点「核验解析并启用」。'
+      },
+      aliyun: {
+        step1: '登录阿里云控制台 → 进入「云解析 DNS」→ 点击对应域名 → 点「添加记录」。',
+        step2: '记录类型选 CNAME，主机记录填 {host}（不要重复带主域名），记录值填 {target}。',
+        step3: "保存后等待 1–5 分钟生效，回本页点「核验解析并启用」。若根域名 {'@'} 提示冲突，建议换二级域名或改用边缘 A 记录。"
+      },
+      dnspod: {
+        step1: '登录腾讯云 DNSPod → 进入「我的域名」→ 点击对应域名 → 点「添加记录」。',
+        step2: '记录类型选 CNAME，主机记录填 {host}，线路保持默认，记录值填 {target}。',
+        step3: '点击确认保存，等待 1–5 分钟生效后回本页点「核验解析并启用」。'
+      },
+      other: {
+        step1: '打开您的域名解析控制台，新增一条 CNAME 记录。',
+        step2: '主机/名称填 {host}（若控制台自动补全主域名请用「主机前缀」，否则切为「完整域名」），记录值填 {target}。',
+        step3: '若服务商带 CDN 代理开关请务必关闭（仅 DNS），保存等待 1–5 分钟后点击「核验解析并启用」。'
+      }
+    },
+    httpsGuide: {
+      title: '最后 2 步完成 HTTPS 上线',
+      step1: '点击下方「访问域名」打开一次，系统会自动触发边缘节点为您签发 HTTPS 证书（约 5–15 秒）。',
+      step2: '回到本页点击「检测 HTTPS」；若首次提示证书签发中，稍等 15 秒再点一次即可显示已上线。',
+      liveNextTitle: '分站域名已就绪，推荐继续完成：',
+      goBrandSetup: '配置分站品牌',
+      goPricingSetup: '设置分组定价'
+    },
+    troubleshoot: {
+      howToFixTitle: '怎么解决？按顺序排查以下 3 步',
+      verifyRecordTitle: '核对您的 DNS 解析应填内容',
+      checkDnsFirst: '先测 DNS 是否生效',
+      recheckHttps: '重新检测 HTTPS',
+      tryOpenDomain: '尝试打开域名',
+      backToEditDns: '返回查看完整解析页',
+      apexWarningTitle: "检测到您绑定的是根域名（主机记录 {'@'}）",
+      apexWarningDesc: '阿里云 / DNSPod 等部分服务商不支持根域名直接添加 CNAME（易与 MX/NS 记录冲突）。您可以改绑二级域名（如 {suggested}），或改用 Cloudflare 灰云（CNAME 拉平）/ 边缘 A 记录。',
+      switchToSubdomain: '改绑二级域名 {suggested}',
+      stillStuckHint: '按步骤核对 5 分钟后仍无法解决？',
+      openSupportTicket: '一键带报错提交工单',
+      supportTicketSubject: '域名配置排障：{domain}',
+      supportTicketTemplate: '域名：{domain}\n域名状态：{status}\nHTTPS 状态：{certStatus}\n当前报错：{error}\n期望指向目标：{target}\n使用 DNS 服务商：{provider}\n最近 DNS 检测结果：{dnsCheck}\n\n请协助排查该域名的解析或证书问题。',
+      verifyFailedTitle: '暂未检测到生效的解析记录',
+      verifyFailedDesc: '请先确认已在域名服务商处保存 CNAME（或边缘 A）记录，再对照下方 3 点自查：',
+      verifySteps: {
+        step1: '核对主机记录格式：当前选中「{provider}」应填 {host}；如使用阿里云 / DNSPod 务必只填主机前缀 {prefixHost}（切勿把主域名重复填一遍）。',
+        step2: '检查目标值是否为 {target}，并确认已关闭 Cloudflare 橙色云朵代理（必须是灰色云朵 · 仅 DNS）。',
+        step3: '新保存的 DNS 记录通常需要 1–5 分钟传播生效，可直接点下方「先测 DNS 是否生效」查看公网当前解析到的值。'
+      },
+      causes: {
+        dns_not_resolved: {
+          title: '原因：公网还查不到该域名的解析记录',
+          step1: '前往 DNS 服务商后台，确认已新增主机记录为 {host}、记录值指向 {target} 的 CNAME 记录（阿里云 / DNSPod 主机记录只需填 {prefixHost}，切勿重复拼接主域名）。',
+          step2: '检查同主机名下是否残留旧的冲突 A / AAAA / URL 转发记录，如有请先删除。',
+          step3: '保存后等待 1–5 分钟生效，先点下方「先测 DNS 是否生效」，显示匹配后再点「重新检测 HTTPS」。'
+        },
+        tls_cert_not_ready: {
+          title: '原因：HTTPS 证书正在签发或被代理拦截',
+          step1: '如使用 Cloudflare，务必把代理状态从橙色云朵关成灰色云朵（仅 DNS），否则边缘无法自动签发证书。',
+          step2: '先点一次「尝试打开域名」触发自动签发，并耐心等待 15–30 秒。',
+          step3: '稍候再点「重新检测 HTTPS」；若持续失败，先点「先测 DNS 是否生效」确认解析指向 {target}。'
+        },
+        no_tls_cert: {
+          title: '原因：目标节点未返回有效 TLS 证书',
+          step1: '先点「先测 DNS 是否生效」，确认域名实际指向 {target} 而非其他旧服务器。',
+          step2: '如开启了第三方 CDN / 防火墙代理，请先关闭代理改为「仅 DNS」。',
+          step3: '确认解析指向正确后，等待 15–30 秒再点击「重新检测 HTTPS」。'
+        },
+        disallowed_address: {
+          title: '原因：域名解析到了内网或受限 IP 地址',
+          step1: '登录 DNS 控制台，删除当前域名下指向 127.0.0.1 或局域网 IP 的 A / AAAA 记录。',
+          step2: '按下方卡片重新添加 CNAME 记录，主机填 {host}、记录值填 {target} 并保存。',
+          step3: '等待 1–2 分钟生效后，先点「先测 DNS 是否生效」，通过后再点「重新检测 HTTPS」。'
+        },
+        timeout: {
+          title: '原因：连接域名 443 端口超时',
+          step1: '点下方「先测 DNS 是否生效」，检查是否还残留指向旧服务器的 A / AAAA 记录导致流量没走到平台边缘。',
+          step2: '如开启了 CDN / 安全代理（如 Cloudflare 橙云），请先关闭代理改为「仅 DNS」。',
+          step3: '等待 1–3 分钟网络刷新后点击「重新检测 HTTPS」。'
+        },
+        connection_failed: {
+          title: '原因：无法与该域名建立 HTTPS 连接',
+          step1: '点下方「先测 DNS 是否生效」，核对域名是否已正确解析到 {target}。',
+          step2: '确认删除旧服务器 A / AAAA 记录，且未开启阻断 443 端口的代理或转发。',
+          step3: '解析生效后等待 15–30 秒，再点击「重新检测 HTTPS」。'
+        },
+        unsafe_redirect: {
+          title: '原因：域名返回了异常重定向（常见于旧转发或代理循环）',
+          step1: '登录域名控制台，关闭「URL 隐性/显性转发」或域名停放页面，仅保留指向 {target} 的 CNAME 记录。',
+          step2: '如使用 Cloudflare，请把橙云关成灰云（仅 DNS），避免 Flexible SSL 造成无限重定向。',
+          step3: '保存等待 1–2 分钟后，先点「先测 DNS 是否生效」，再点「重新检测 HTTPS」。'
+        },
+        http_status_error: {
+          title: '原因：目标地址返回了异常 HTTP 状态码',
+          step1: '先点下方「先测 DNS 是否生效」，确认域名指向 {target} 而不是旧站点或默认停放页。',
+          step2: '如使用 Cloudflare 或其他 CDN，请关闭代理（改为仅 DNS）避免源站主机头被改写。',
+          step3: '修改生效后等待 1–2 分钟再点击「重新检测 HTTPS」；若仍异常可一键提交排障工单。'
+        },
+        probe_failed: {
+          title: '原因：HTTPS 连通性检测暂未通过',
+          step1: '先点击下方「先测 DNS 是否生效」，确认公网已正确解析到 {target}。',
+          step2: '确认已关闭 CDN 代理（灰云 / 仅 DNS）并清理同名旧 A / AAAA 记录。',
+          step3: '等待 1–3 分钟后点击「重新检测 HTTPS」；如仍未恢复可一键带报错提交工单。'
+        }
+      }
+    },
+    faq: {
+      title: '常见问题与排障速查',
+      subtitle: '遇到报错不知道怎么弄？点开对应问题直接照着改',
+      items: {
+        propagation: {
+          q: '刚添加完解析，为什么一直提示「暂未检测到」或「未解析到公网 IP」？',
+          a: "① 各家 DNS 生效一般需要 1–5 分钟，请稍等后重试；② 检查主机记录是否填重（例如阿里云/DNSPod 只需填 api 或 {'@'}，不要填完整域名）；③ 删除同名旧 A / AAAA 记录避免冲突。"
+        },
+        cloudflareProxy: {
+          q: 'Cloudflare 为什么必须关闭「橙色云朵」？',
+          a: '开启橙色云朵代理后，公网查询域名会返回 Cloudflare 的代理 IP 而不是平台边缘地址，导致 DNS 核验不通过、自动 HTTPS 证书无法签发，且可能触发重定向循环。请将代理状态切为「仅 DNS（灰色云朵）」。'
+        },
+        apexDomain: {
+          q: '根域名（如 example.com）加不了 CNAME 或一直失败怎么办？',
+          a: "传统 DNS 协议不允许根域名 {'@'} 同时存在 CNAME 与 MX/NS 记录。最稳妥的办法是改用二级域名（如 api.example.com）；若必须用根域名，可将域名托管到 Cloudflare 使用灰云 CNAME 拉平，或添加指向平台边缘 IP 的 A 记录。"
+        },
+        httpsError: {
+          q: '域名已经显示「已启用」，但还是「HTTPS 异常」怎么办？',
+          a: '「已启用」代表平台已放行该域名，但还需要您的 DNS 稳定指向平台边缘且 443 端口能签发证书。在上方排障卡片点「先测 DNS 是否生效」确认解析无误，关闭代理后点一次「尝试打开域名」，等 15 秒再点「重新检测 HTTPS」即可。'
+        },
+        autoApprove: {
+          q: '配置完需要加 TXT 记录或找管理员人工审核吗？',
+          a: '不需要！现在全程免 TXT 验证、免人工审核。只要解析正确指向平台边缘目标并通过核验，域名就会立即自动启用。'
+        }
+      }
     }
   },
   brand: {
@@ -487,7 +666,7 @@ export default {
       title: '零成本分站赠金码',
       description: '免费发放分站专属赠金兑换码，不扣减站长余额或分润；用户兑换后仅限用于「仅使用赠金」的自营分组。',
       zeroCostBadge: '站长零扣费 · 仅限赠金自营组',
-      isolationNote: '赠金余额与普通余额严格隔离：仅可用于本分站「仅使用赠金」自营分组消费，不可划转、不可提现、不可购买订阅。',
+      isolationNote: '赠金余额与普通余额严格隔离：仅可用于本分站「仅使用赠金」自营分组消费（请确保已创建并启用该类自营分组且挂载活跃上游账号），不可划转、不可提现、不可购买订阅，且不触发邀请返利。',
       createButton: '发放赠金码',
       createTitle: '批量发放零成本赠金码',
       valueLabel: '单张赠金面额 (USD)',
@@ -605,7 +784,10 @@ export default {
       subsite_domain_add: '添加自定义域名',
       subsite_domain_check_https: '检测域名 HTTPS',
       subsite_domain_delete: '删除自定义域名',
-      subsite_domain_verify_dns: '核验域名 TXT',
+      subsite_domain_verify_dns: '核验域名解析',
+      subsite_application_auto_approve: '分站申请自动审核开通',
+      admin_subsite_application_approve: '审核通过分站申请',
+      invite_rebate_excess_insufficient_funds: '返利超额补贴不足自动降级',
       subsite_group_batch_update: '批量更新分组定价',
       subsite_group_update: '更新分组定价',
       subsite_redeem_codes_create: '生成分站兑换码',
@@ -665,7 +847,10 @@ export default {
       security_config: '安全配置',
       affiliate_config: '邀请返利配置',
       self_operated_account: '自营上游账号',
-      self_operated_group: '自营分组'
+      self_operated_group: '自营分组',
+      affiliate_accrual: '邀请返利结算',
+      order: '充值订单',
+      subsite_application: '分站开通申请'
     }
   },
   security: {
@@ -834,7 +1019,7 @@ export default {
     SUBSITE_DEBT_OUTSTANDING: '存在待抵扣退款欠款，请先抵扣后再操作',
     SUBSITE_DOMAIN_DISABLED: '该域名已被停用，请联系管理员',
     SUBSITE_DOMAIN_DISABLED_CANNOT_DELETE: '被管理员停用的域名不可删除，请联系平台管理员处理',
-    SUBSITE_DOMAIN_DNS_NOT_VERIFIED: '请先完成域名 TXT 归属验证',
+    SUBSITE_DOMAIN_DNS_NOT_VERIFIED: '请先完成域名 CNAME / A 解析核验',
     SUBSITE_DOMAIN_EXISTS: '该域名已被绑定，请更换其他域名',
     SUBSITE_DOMAIN_INVALID: '域名格式不合法，请输入有效域名（不含协议、路径或通配符）',
     SUBSITE_DOMAIN_NOT_ACTIVE: '域名尚未启用，请等待管理员审核启用',
@@ -900,13 +1085,16 @@ export default {
     SELF_OPERATED_GROUP_NAME_REQUIRED: '请输入自营分组名称',
     SELF_OPERATED_GROUP_PLATFORM_INVALID: '所选平台不支持创建自营分组',
     SELF_OPERATED_ACCOUNT_NAME_REQUIRED: '请输入自营上游账号名称',
-    SELF_OPERATED_ACCOUNT_TYPE_INVALID: '不支持的上游账号接入类型'
+    SELF_OPERATED_ACCOUNT_TYPE_INVALID: '不支持的上游账号接入类型',
+    SELF_OPERATED_PLATFORM_MISMATCH: '自营账号与自营分组所属平台必须一致（且已有绑定账号时不可修改分组平台）',
+    SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE: '修改上游 Base URL 源站地址时必须重新填写新的 API Key / Token 凭据'
   },
   affiliate: {
     title: '分站邀请返利配置',
     description: '统一设置本分站下级用户的默认邀请返利比例，并支持按单个用户覆盖比例。',
     enabledLabel: '开启本分站邀请返利',
     enabledHint: '开启后，本分站注册页显示邀请码输入框、下级用户可见「邀请返利」入口并按下方比例结算返利；关闭后将隐藏入口且不产生新返利。',
+    platformDisabledNotice: '平台全局邀请返利总开关当前处于关闭状态：即使分站已开启，系统也不会产生新的邀请返利入账，请联系平台管理员确认。',
     disabledNotice: '分站邀请返利当前已关闭：注册页邀请码输入与下级用户的「邀请返利」菜单已隐藏，暂不产生新的邀请返利入账；重新开启后下方配置将自动恢复生效。',
     pausedRateBadge: '已关闭 (0%)',
     rateLabel: '分站默认返利比例 (%)',
@@ -917,10 +1105,21 @@ export default {
     invalidRate: '请输入 0 至 100 之间的有效百分比',
     baselineLabel: '平台基准承担：{baseline}%',
     ownerCutLabel: '站长补足差额：{excess}%',
+    zeroRatePauseNote: '设为 0% 将暂停该用户新增返利（保留菜单与邀请关系）',
     walletSummaryTitle: '站长补贴可用资金',
+    freezeHoursBadge: '返利冻结期 {hours} 小时',
     ownerBalanceLabel: '站长余额',
+    ownerSpendableBalanceLabel: '站长可用余额',
+    ownerFrozenHint: '另含冻结余额 {frozen}（不参与补贴扣款）',
     availableCommissionLabel: '可用分润',
-    fundingOrderNote: '平台承担最高 {baseline}% 的基准返利；超出 {baseline}% 的部分将自动优先从「可用分润」扣除，不足时再扣「站长余额」。',
+    debtDowngradeAlert: '当前存在待抵扣退款欠款 {debt}：欠款清零前，所有超出 {baseline}% 的站长补贴均会自动降级为 0（仅发放平台基准返利）。',
+    insufficientLiquidityWarning: '站长补贴资金不足：当可用分润与站长可用余额合计不足支付单笔超额补贴时，该笔返利将整笔降级至平台基准（{baseline}%），不透支、不产生欠款，并在「操作审计」记录降级明细。',
+    fundingRulesTitle: '分摊与余额不足兜底规则',
+    fundingRule1: '① 比例 ≤ {baseline}% 全额由平台承担；设为 0% 仅暂停新增返利，不隐藏邀请入口。',
+    fundingRule2: '② 超出 {baseline}% 的差额自动先扣「可用分润」，不足再扣「站长可用余额」（不含冻结余额）。',
+    fundingRule3: '③ 资金不足支付整笔超额补贴或存在退款欠款时，该笔自动整笔降级至 {baseline}%（不部分扣、不透支、不记欠款），并写入审计日志。',
+    fundingRule4: '④ 下级订单退款时，已扣除的站长超额补贴会按比例退回；赠金码与站长划转不触发邀请返利。',
+    fundingOrderNote: '平台承担最高 {baseline}% 的基准返利；超出 {baseline}% 的部分将自动优先从「可用分润」扣除，不足时再扣「站长可用余额」，不足或有欠款时整笔降级至基准比例且绝不透支。',
     userOverridesTitle: '下级用户专属返利覆盖',
     userOverridesDescription: '查看分站下级用户当前生效的邀请返利比例，并为指定用户设置或清除专属比例。',
     configuredOnlyLabel: '仅看已设置覆盖',
@@ -967,8 +1166,8 @@ export default {
         balance_only: '仅使用余额'
       },
       fundingModeHints: {
-        bonus_only: '用户仅消耗本分站赠金余额（平台抽成 0%）。',
-        balance_only: '用户仅消耗正常账户余额（平台收取 4% 服务费，96% 归属站长）。'
+        bonus_only: '用户仅消耗本分站赠金余额（平台抽成 0%，请配合发放零成本赠金码使用；与普通余额严格隔离）。',
+        balance_only: '用户仅消耗正常账户余额（平台收取 4% 技术服务费，96% 计入站长分润并按分润冻结期解冻）。'
       },
       switchModeConfirmTitle: '确认切换消费资金模式',
       switchModeConfirmMessage: '确定将「{name}」切换为「{mode}」吗？切换后新请求将立即按新的资金隔离规则扣费。',
@@ -991,6 +1190,7 @@ export default {
       bindAccountsEmpty: '当前平台下暂无自营上游账号，请先在「上游账号」中创建。',
       bindAccountsSaved: '自营分组账号绑定已更新',
       boundCountLabel: '活跃 {active} / 共 {total} 个账号',
+      zeroActiveAccountsBadge: '无可用账号',
       columns: {
         name: '分组',
         platform: '平台',
@@ -1041,8 +1241,9 @@ export default {
       tokenLabel: 'Access / Setup Token',
       tokenPlaceholder: '输入 Token 凭据',
       credentialsJsonLabel: '附加凭据 JSON（可选）',
-      credentialsJsonPlaceholder: '{"region":"us-east-1"}',
-      credentialsKeepHint: '编辑时如不修改敏感密钥可留空，服务端将保留原加密凭据。',
+      credentialsJsonPlaceholder: "{'{'}\"region\":\"us-east-1\"{'}'}",
+      credentialsKeepHint: '编辑时如不修改敏感密钥且 Base URL 源站不变可留空，服务端将保留原加密凭据。',
+      credentialsOriginWipeHint: '安全规则：若修改 Base URL 源站地址，原密钥不会跨源复用，必须重新填写新密钥。',
       invalidCredentialsJson: '附加凭据必须为合法的 JSON 对象',
       concurrencyLabel: '并发上限',
       priorityLabel: '优先级',

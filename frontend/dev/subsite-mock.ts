@@ -56,6 +56,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   let dbCnameTarget = 'cname.example.test'
   const envCnameTarget = ''
   let selfApplyEnabled = true
+  let autoApprove = true
   let minTotalRecharged = 1000
   let balanceFee = 188
   const effectiveCnameTarget = () => dbCnameTarget || envCnameTarget
@@ -69,6 +70,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       0,
     ),
     self_apply_enabled: selfApplyEnabled,
+    auto_approve: autoApprove,
     min_total_recharged: minTotalRecharged,
     balance_fee: balanceFee,
   })
@@ -150,6 +152,23 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           status: 'active',
           created_at: at(-4 * DAY),
           updated_at: at(-3600_000),
+        },
+        {
+          id: 206,
+          subsite_id: 101,
+          domain: 'demo-apex.example',
+          verify_token: 'verify-demo-token-206',
+          txt_record_host: '_kedaya-verify.demo-apex.example',
+          cname_target: effectiveCnameTarget(),
+          dns_verified_at: at(-5400_000),
+          cert_status: 'error',
+          cert_error_code: 'dns_not_resolved',
+          cert_error: 'Domain DNS is not resolved yet; verify CNAME record propagation and retry',
+          cert_checked_at: at(-1800_000),
+          is_primary: false,
+          status: 'active',
+          created_at: at(-5 * DAY),
+          updated_at: at(-1800_000),
         },
       ],
       downstream_users_count: 2,
@@ -508,13 +527,22 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     },
   ]
 
-  const buildAffiliateConfig = (subsiteItem: AdminSubsiteItem): SubsiteAffiliateConfig => ({
-    enabled: affiliateEnabled,
-    rate_percent: affiliateRatePercent,
-    platform_baseline_percent: affiliateBaselinePercent,
-    available_commission: subsiteItem.available_commission,
-    owner_balance: ownerUser.balance,
-  })
+  const buildAffiliateConfig = (subsiteItem: AdminSubsiteItem): SubsiteAffiliateConfig => {
+    const frozen = Number(ownerUser.frozen_balance || 0)
+    const spendable = Math.max(0, Number((ownerUser.balance - frozen).toFixed(4)))
+    return {
+      enabled: affiliateEnabled,
+      rate_percent: affiliateRatePercent,
+      platform_baseline_percent: affiliateBaselinePercent,
+      platform_affiliate_enabled: true,
+      rebate_freeze_hours: 72,
+      available_commission: subsiteItem.available_commission,
+      debt_balance: subsiteItem.debt_balance,
+      owner_balance: ownerUser.balance,
+      owner_frozen_balance: frozen,
+      owner_spendable_balance: spendable,
+    }
+  }
 
   const orders: SubsiteOrderItem[] = [
     {
@@ -720,6 +748,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     }
     return {
       self_apply_enabled: selfApplyEnabled,
+      auto_approve: autoApprove,
       min_total_recharged: minTotalRecharged,
       balance_fee: balanceFee,
       total_recharged: totalRecharged,
@@ -797,6 +826,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       primary_domain: s.domains.find((d) => d.is_primary)?.domain || s.domains[0]?.domain,
       cname_target: effectiveCnameTarget(),
       domains_count: s.domains.length,
+      errored_domains_count: s.domains.filter((d) => d.status === 'active' && d.cert_status === 'error').length,
       active_groups_count: subsiteGroups.filter((g) => g.enabled).length,
       open_tickets_count: tickets.filter((tk) => tk.status === 'open').length,
       two_factor_enabled: true,
@@ -1107,14 +1137,14 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           ownerUser.balance = Number((ownerUser.balance - fee).toFixed(4))
         }
         const id = nextId++
-        applications.unshift({
+        const newApp: SubsiteApplication = {
           id,
           user_id: ownerUser.id,
           user_email: ownerUser.email,
           user_username: ownerUser.username,
           site_name: siteName.slice(0, 120),
           apply_reason: applyReason.slice(0, 1000),
-          status: 'pending',
+          status: autoApprove ? 'approved' : 'pending',
           qualification_type: status.qualification_mode,
           threshold_snapshot: minTotalRecharged,
           total_recharged_snapshot: status.total_recharged,
@@ -1125,11 +1155,43 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           refund_ref_id: '',
           subsite_id: null,
           reviewed_by: null,
-          reviewed_at: null,
-          review_note: '',
+          reviewed_at: autoApprove ? nowIso : null,
+          review_note: autoApprove ? 'auto-approved' : '',
           created_at: nowIso,
           updated_at: nowIso,
-        })
+        }
+        if (autoApprove) {
+          const subId = nextId++
+          newApp.subsite_id = subId
+          const createdSub: AdminSubsiteItem = {
+            id: subId,
+            owner_user_id: ownerUser.id,
+            owner_email: ownerUser.email,
+            owner_username: ownerUser.username,
+            status: 'active',
+            site_name: newApp.site_name,
+            rebate_mode: 'hybrid',
+            max_markup_ratio: 3,
+            commission_freeze_days: 7,
+            auto_approve_domains: true,
+            domains: [],
+            downstream_users_count: 0,
+            available_commission: 0,
+            frozen_commission: 0,
+            total_earned: 0,
+            debt_balance: 0,
+            created_at: nowIso,
+            updated_at: nowIso,
+          }
+          subsites.unshift(createdSub)
+          ownerUser.owns_subsite = true
+          ownerUser.owned_subsite_id = subId
+          recordAudit(subId, 'subsite_application.auto_approve', 'subsite_application', String(id), {
+            site_name: newApp.site_name,
+            auto_approved: true,
+          })
+        }
+        applications.unshift(newApp)
         return buildUserApplicationStatus()
       }
     }
@@ -1252,8 +1314,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return {
           domain: clone(dom),
           verified: true,
+          method: 'cname',
           reason_code: 'verified',
-          message: 'TXT ownership verification passed',
+          message: 'DNS verification passed',
         }
       }
       const checkCnameDom = path.match(/^\/api\/v1\/subsite-admin\/domains\/(\d+)\/check-cname$/)
@@ -2367,9 +2430,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (method === 'PUT') {
           const hasCname = 'cname_target' in body
           const hasSelfApplyEnabled = 'self_apply_enabled' in body
+          const hasAutoApprove = 'auto_approve' in body
           const hasMinRecharged = 'min_total_recharged' in body
           const hasBalanceFee = 'balance_fee' in body
-          if (!hasCname && !hasSelfApplyEnabled && !hasMinRecharged && !hasBalanceFee) {
+          if (!hasCname && !hasSelfApplyEnabled && !hasAutoApprove && !hasMinRecharged && !hasBalanceFee) {
             throw new PreviewError(400, '至少需要提供一个配置字段', 'INVALID_REQUEST')
           }
           if (hasCname) {
@@ -2386,6 +2450,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           }
           if (hasSelfApplyEnabled) {
             selfApplyEnabled = Boolean(body.self_apply_enabled)
+          }
+          if (hasAutoApprove) {
+            autoApprove = Boolean(body.auto_approve)
           }
           if (hasMinRecharged) {
             const v = Number(body.min_total_recharged)

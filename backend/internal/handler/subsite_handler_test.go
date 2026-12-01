@@ -800,6 +800,50 @@ func (r *stubSelfApplySubsiteRepo) CreateSubsiteApplicationAtomic(_ context.Cont
 	return app, nil
 }
 
+func (r *stubSelfApplySubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, adminUserID int64, note string, _ *service.AdminCreateSubsiteInput) (*service.SubsiteApplication, *service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.apps[appID]
+	if !ok {
+		return nil, nil, service.ErrSubsiteApplicationNotFound
+	}
+	if a.Status != service.SubsiteApplicationStatusPending {
+		return nil, nil, service.ErrSubsiteApplicationNotPending
+	}
+	now := time.Now().UTC()
+	var approvedBy *int64
+	if adminUserID > 0 {
+		v := adminUserID
+		approvedBy = &v
+	}
+	r.nextID++
+	sub := &service.Subsite{
+		ID:          r.nextID,
+		OwnerUserID: a.UserID,
+		Status:      service.SubsiteStatusActive,
+		SiteName:    a.SiteName,
+		ApprovedAt:  &now,
+		ApprovedBy:  approvedBy,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	r.subsites[sub.ID] = sub
+	subID := sub.ID
+	a.Status = service.SubsiteApplicationStatusApproved
+	a.SubsiteID = &subID
+	a.ReviewedBy = approvedBy
+	a.ReviewedAt = &now
+	a.ReviewNote = note
+	a.UpdatedAt = now
+	appCopy := *a
+	subCopy := *sub
+	return &appCopy, &subCopy, nil
+}
+
+func (r *stubSelfApplySubsiteRepo) CreateAuditLog(_ context.Context, _ *service.SubsiteAuditLog) error {
+	return nil
+}
+
 func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -930,5 +974,25 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	require.Contains(t, w.Body.String(), `"site_name":"极光云"`)
 	require.Contains(t, w.Body.String(), `"apply_reason":"团队长期推广"`)
 	require.Contains(t, w.Body.String(), `"spendable_balance":112`)
+	// Auto-approve is ON by default: application immediately activates the subsite.
+	require.Contains(t, w.Body.String(), `"auto_approve":true`)
+	require.Contains(t, w.Body.String(), `"owns_subsite":true`)
+	require.Contains(t, w.Body.String(), `"owned_subsite_status":"active"`)
+	require.Contains(t, w.Body.String(), `"block_reason":"already_owns_subsite"`)
+
+	// 6. When auto_approve is disabled, a new applicant stays in pending_application.
+	settingRepo.values[service.SettingKeySubsiteApplyAutoApprove] = "false"
+	userRepo.users[30] = &service.User{ID: 30, Email: "manual@example.test", Status: service.StatusActive, Balance: 300, TotalRecharged: 200}
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/user/subsite-application",
+		bytes.NewBufferString(`{"site_name":"星辰云","apply_reason":"人工审核模式","max_fee_amount":188}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("auth_method", service.AuditAuthMethodJWT)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 30})
+	h.SubmitMyApplication(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"auto_approve":false`)
+	require.Contains(t, w.Body.String(), `"owns_subsite":false`)
 	require.Contains(t, w.Body.String(), `"block_reason":"pending_application"`)
 }

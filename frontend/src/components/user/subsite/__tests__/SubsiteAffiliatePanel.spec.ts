@@ -172,4 +172,58 @@ describe('SubsiteAffiliatePanel', () => {
     expect(deleteUserAffiliateRate).toHaveBeenCalledWith(1001)
     wrapper.unmount()
   })
+
+  it('surfaces owner spendable/frozen balance, freeze hours, platform-disabled banner, debt downgrade, and zero-liquidity warnings', async () => {
+    getAffiliateConfig.mockResolvedValueOnce({
+      enabled: true,
+      platform_affiliate_enabled: false,
+      rate_percent: 10,
+      platform_baseline_percent: 3,
+      rebate_freeze_hours: 168,
+      available_commission: 0,
+      debt_balance: 12.5,
+      owner_balance: 30,
+      owner_frozen_balance: 25,
+      owner_spendable_balance: 5,
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-platform-disabled-notice"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="affiliate-freeze-hours-badge"]').text()).toContain('"hours":168')
+    expect(wrapper.get('[data-testid="affiliate-owner-spendable-balance"]').text()).toBe('$5.00')
+    expect(wrapper.get('[data-testid="affiliate-owner-frozen-hint"]').text()).toContain('$25.00')
+    expect(wrapper.get('[data-testid="affiliate-debt-block-alert"]').text()).toContain('$12.50')
+    expect(wrapper.find('[data-testid="affiliate-liquidity-warning"]').exists()).toBe(false)
+
+    // Per-user override dialog shows live split + 0% pause note
+    await wrapper.get('[data-testid="affiliate-set-user-rate-1002"]').trigger('click')
+    await wrapper.get('[data-testid="affiliate-user-rate-dialog-input"]').setValue('15')
+    expect(wrapper.get('[data-testid="affiliate-dialog-excess-badge"]').text()).toContain('"excess":12')
+    await wrapper.get('[data-testid="affiliate-user-rate-dialog-input"]').setValue('0')
+    expect(wrapper.text()).toContain('subsiteAdmin.affiliate.zeroRatePauseNote')
+    wrapper.unmount()
+
+    // Zero liquidity without debt triggers warning alert when excess > 0
+    getAffiliateConfig.mockResolvedValueOnce({
+      enabled: true,
+      platform_affiliate_enabled: true,
+      rate_percent: 8,
+      platform_baseline_percent: 3,
+      rebate_freeze_hours: 72,
+      available_commission: 0,
+      debt_balance: 0,
+      owner_balance: 10,
+      owner_frozen_balance: 10,
+      owner_spendable_balance: 0,
+    })
+    const wrapper2 = mountPanel()
+    await (wrapper2.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+    expect(wrapper2.find('[data-testid="affiliate-debt-block-alert"]').exists()).toBe(false)
+    expect(wrapper2.find('[data-testid="affiliate-liquidity-warning"]').exists()).toBe(true)
+    wrapper2.unmount()
+  })
 })

@@ -5043,7 +5043,11 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 	}
 
 	now := time.Now().UTC()
-	approver := adminUserID
+	var approvedByPtr *int64
+	if adminUserID > 0 {
+		approver := adminUserID
+		approvedByPtr = &approver
+	}
 	sub := &service.Subsite{
 		OwnerUserID:           applicantID,
 		Status:                service.SubsiteStatusActive,
@@ -5055,7 +5059,7 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		CommissionFreezeDays:  freezeDays,
 		DailyTransferLimit:    dailyLimit,
 		ApprovedAt:            &now,
-		ApprovedBy:            &approver,
+		ApprovedBy:            approvedByPtr,
 	}
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsites (
@@ -5106,7 +5110,7 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		        review_note = $5,
 		        updated_at = NOW()
 		  WHERE id = $1 AND status = 'pending'`,
-		appID, service.SubsiteApplicationStatusApproved, sub.ID, adminUserID, note,
+		appID, service.SubsiteApplicationStatusApproved, sub.ID, approvedByPtr, note,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("update approved subsite application: %w", err)

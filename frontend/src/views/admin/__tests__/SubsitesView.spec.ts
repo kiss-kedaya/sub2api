@@ -895,12 +895,13 @@ describe('Admin SubsitesView', () => {
     wrapper.unmount()
   })
 
-  it('saves self-apply threshold config and validates negative inputs', async () => {
+  it('saves self-apply threshold config including auto_approve and validates negative inputs', async () => {
     apiMock.getConfig.mockResolvedValueOnce({
       cname_target: 'cname.example.test',
       db_cname_target: 'cname.example.test',
       env_cname_target: '',
       self_apply_enabled: true,
+      auto_approve: true,
       min_total_recharged: 1000,
       balance_fee: 188,
     })
@@ -909,6 +910,7 @@ describe('Admin SubsitesView', () => {
       db_cname_target: 'cname.example.test',
       env_cname_target: '',
       self_apply_enabled: false,
+      auto_approve: false,
       min_total_recharged: 2000,
       balance_fee: 288,
     })
@@ -917,6 +919,7 @@ describe('Admin SubsitesView', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="admin-subsite-apply-config-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="admin-self-apply-auto-approve-badge"]').exists()).toBe(true)
     await wrapper.get('[data-testid="admin-self-apply-min-recharged-input"]').setValue('-5')
     await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
     expect(apiMock.updateConfig).not.toHaveBeenCalled()
@@ -937,6 +940,7 @@ describe('Admin SubsitesView', () => {
     expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.validationError')
 
     await wrapper.get('[data-testid="admin-self-apply-enabled-switch"]').trigger('click')
+    await wrapper.get('[data-testid="admin-self-apply-auto-approve-switch"]').trigger('click')
     await wrapper.get('[data-testid="admin-self-apply-min-recharged-input"]').setValue('2000')
     await wrapper.get('[data-testid="admin-self-apply-balance-fee-input"]').setValue('288')
     await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
@@ -944,6 +948,7 @@ describe('Admin SubsitesView', () => {
 
     expect(apiMock.updateConfig).toHaveBeenCalledWith({
       self_apply_enabled: false,
+      auto_approve: false,
       min_total_recharged: 2000,
       balance_fee: 288,
     })

@@ -23,6 +23,7 @@ export interface AdminSubsiteConfig {
   awaiting_domains_count?: number
   edge_secret_configured?: boolean
   self_apply_enabled?: boolean
+  auto_approve?: boolean
   min_total_recharged?: number
   balance_fee?: number
 }
@@ -30,6 +31,7 @@ export interface AdminSubsiteConfig {
 export interface UpdateAdminSubsiteConfigRequest {
   cname_target?: string
   self_apply_enabled?: boolean
+  auto_approve?: boolean
   min_total_recharged?: number
   balance_fee?: number
 }

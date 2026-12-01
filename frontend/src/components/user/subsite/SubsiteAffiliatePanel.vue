@@ -1,9 +1,9 @@
 <template>
   <div class="space-y-5" data-testid="subsite-panel-affiliate">
     <!-- Top Section: Unified Invite Rebate Config + Owner Liquidity -->
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-5">
+    <div class="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-5">
       <form
-        class="surface-card space-y-4 p-5 lg:col-span-3"
+        class="surface-card space-y-4 p-4 sm:p-5 lg:col-span-3"
         data-testid="affiliate-config-form"
         @submit.prevent="handleSaveConfig"
       >
@@ -23,6 +23,15 @@
             data-testid="affiliate-enabled-switch"
           />
         </UFormField>
+
+        <UAlert
+          v-if="config?.platform_affiliate_enabled === false"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-shield-off"
+          :description="t('subsiteAdmin.affiliate.platformDisabledNotice')"
+          data-testid="affiliate-platform-disabled-notice"
+        />
 
         <UAlert
           v-if="config && !config.enabled"
@@ -77,6 +86,7 @@
           <UButton
             type="submit"
             color="primary"
+            class="w-full justify-center sm:w-auto"
             :loading="savingConfig"
             :disabled="readOnly || configLoading"
             :label="t('subsiteAdmin.affiliate.saveButton')"
@@ -85,31 +95,74 @@
         </div>
       </form>
 
-      <div class="surface-card flex flex-col justify-between space-y-4 p-5 lg:col-span-2">
+      <div class="surface-card flex flex-col justify-between space-y-4 p-4 sm:p-5 lg:col-span-2">
         <div class="space-y-3">
-          <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.walletSummaryTitle') }}</h3>
-          <div class="grid grid-cols-2 gap-3">
-            <div class="rounded-xl border border-default bg-muted/20 p-3">
-              <p class="text-xs text-muted">{{ t('subsiteAdmin.affiliate.availableCommissionLabel') }}</p>
-              <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.walletSummaryTitle') }}</h3>
+            <UBadge
+              v-if="rebateFreezeHours > 0"
+              color="neutral"
+              variant="subtle"
+              size="xs"
+              class="tabular-nums"
+              data-testid="affiliate-freeze-hours-badge"
+            >
+              {{ t('subsiteAdmin.affiliate.freezeHoursBadge', { hours: rebateFreezeHours }) }}
+            </UBadge>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5 sm:gap-3">
+            <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
+              <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.availableCommissionLabel') }}</p>
+              <p class="mt-1 truncate text-base font-semibold tabular-nums text-highlighted sm:text-lg">
                 {{ formatSubsiteUsd(config?.available_commission ?? 0) }}
               </p>
             </div>
-            <div class="rounded-xl border border-default bg-muted/20 p-3">
-              <p class="text-xs text-muted">{{ t('subsiteAdmin.affiliate.ownerBalanceLabel') }}</p>
-              <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
-                {{ formatSubsiteUsd(config?.owner_balance ?? 0) }}
+            <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
+              <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.ownerSpendableBalanceLabel') }}</p>
+              <p class="mt-1 truncate text-base font-semibold tabular-nums text-highlighted sm:text-lg" data-testid="affiliate-owner-spendable-balance">
+                {{ formatSubsiteUsd(ownerSpendableBalance) }}
+              </p>
+              <p v-if="ownerFrozenBalance > 0" class="mt-0.5 text-[11px] tabular-nums text-muted" data-testid="affiliate-owner-frozen-hint">
+                {{ t('subsiteAdmin.affiliate.ownerFrozenHint', { frozen: formatSubsiteUsd(ownerFrozenBalance) }) }}
               </p>
             </div>
           </div>
+
+          <UAlert
+            v-if="debtBalance > 0"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-alert-octagon"
+            :description="t('subsiteAdmin.affiliate.debtDowngradeAlert', { debt: formatSubsiteUsd(debtBalance), baseline: baselinePercent })"
+            data-testid="affiliate-debt-block-alert"
+          />
+
+          <UAlert
+            v-else-if="showExcessLiquidityWarning"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-triangle-alert"
+            :description="t('subsiteAdmin.affiliate.insufficientLiquidityWarning', { baseline: baselinePercent })"
+            data-testid="affiliate-liquidity-warning"
+          />
         </div>
 
         <UAlert
           color="info"
           variant="subtle"
           icon="i-lucide-info"
-          :description="t('subsiteAdmin.affiliate.fundingOrderNote', { baseline: baselinePercent })"
-        />
+          :title="t('subsiteAdmin.affiliate.fundingRulesTitle')"
+          data-testid="affiliate-funding-rules"
+        >
+          <template #description>
+            <ul class="mt-1.5 space-y-1 text-xs leading-relaxed">
+              <li>{{ t('subsiteAdmin.affiliate.fundingRule1', { baseline: baselinePercent }) }}</li>
+              <li>{{ t('subsiteAdmin.affiliate.fundingRule2', { baseline: baselinePercent }) }}</li>
+              <li>{{ t('subsiteAdmin.affiliate.fundingRule3', { baseline: baselinePercent }) }}</li>
+              <li>{{ t('subsiteAdmin.affiliate.fundingRule4') }}</li>
+            </ul>
+          </template>
+        </UAlert>
       </div>
     </div>
 
@@ -140,7 +193,7 @@
         </div>
       </div>
 
-      <div class="max-md:p-3">
+      <div class="max-md:bg-elevated/35 max-md:p-3">
         <DataTable
           :columns="columns"
           :data="userRates"
@@ -266,7 +319,31 @@
             placeholder="0 - 100"
             data-testid="affiliate-user-rate-dialog-input"
           />
+          <div v-if="editingRatePreview !== null" class="mt-2 flex flex-wrap items-center gap-2">
+            <UBadge color="neutral" variant="subtle" size="xs" class="tabular-nums">
+              {{ t('subsiteAdmin.affiliate.baselineLabel', { baseline: Math.min(editingRatePreview, baselinePercent) }) }}
+            </UBadge>
+            <UBadge
+              :color="editingRateExcess > 0 ? 'warning' : 'success'"
+              variant="subtle"
+              size="xs"
+              class="tabular-nums"
+              data-testid="affiliate-dialog-excess-badge"
+            >
+              {{ t('subsiteAdmin.affiliate.ownerCutLabel', { excess: editingRateExcess }) }}
+            </UBadge>
+            <span v-if="editingRatePreview === 0" class="text-xs text-muted">
+              {{ t('subsiteAdmin.affiliate.zeroRatePauseNote') }}
+            </span>
+          </div>
         </UFormField>
+        <UAlert
+          v-if="editingRateExcess > 0 && (debtBalance > 0 || totalOwnerLiquidity <= 0)"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :description="t('subsiteAdmin.affiliate.insufficientLiquidityWarning', { baseline: baselinePercent })"
+        />
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -351,6 +428,18 @@ const editingRateInput = ref('')
 const pendingClearRow = ref<SubsiteAffiliateUserRate | null>(null)
 
 const baselinePercent = computed(() => Number(config.value?.platform_baseline_percent ?? 3))
+const rebateFreezeHours = computed(() => Math.max(0, Number(config.value?.rebate_freeze_hours ?? 0)))
+const debtBalance = computed(() => Math.max(0, Number(config.value?.debt_balance ?? 0)))
+const ownerFrozenBalance = computed(() => Math.max(0, Number(config.value?.owner_frozen_balance ?? 0)))
+const ownerSpendableBalance = computed(() => {
+  if (typeof config.value?.owner_spendable_balance === 'number' && Number.isFinite(config.value.owner_spendable_balance)) {
+    return Math.max(0, config.value.owner_spendable_balance)
+  }
+  return Math.max(0, Number(config.value?.owner_balance ?? 0) - ownerFrozenBalance.value)
+})
+const totalOwnerLiquidity = computed(
+  () => Math.max(0, Number(config.value?.available_commission ?? 0)) + ownerSpendableBalance.value,
+)
 const effectiveDefaultPercent = computed(() => {
   if (config.value?.rate_percent !== null && config.value?.rate_percent !== undefined) {
     return Number(config.value.rate_percent)
@@ -362,6 +451,28 @@ const excessPercent = computed(() => {
   const target = raw === '' ? effectiveDefaultPercent.value : Number(raw)
   if (!Number.isFinite(target) || target <= baselinePercent.value) return 0
   return Number((target - baselinePercent.value).toFixed(2))
+})
+const hasUserOverrideAboveBaseline = computed(() =>
+  userRates.value.some(
+    (row) => row.rate_percent !== null && row.rate_percent !== undefined && Number(row.rate_percent) > baselinePercent.value,
+  ),
+)
+const showExcessLiquidityWarning = computed(
+  () =>
+    Boolean(config.value?.enabled) &&
+    (excessPercent.value > 0 || hasUserOverrideAboveBaseline.value) &&
+    totalOwnerLiquidity.value <= 0,
+)
+const editingRatePreview = computed<number | null>(() => {
+  const raw = String(editingRateInput.value ?? '').trim()
+  if (raw === '') return null
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0 || num > 100) return null
+  return Number(num.toFixed(2))
+})
+const editingRateExcess = computed(() => {
+  if (editingRatePreview.value === null || editingRatePreview.value <= baselinePercent.value) return 0
+  return Number((editingRatePreview.value - baselinePercent.value).toFixed(2))
 })
 
 const columns = computed<Column[]>(() => [

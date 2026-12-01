@@ -492,6 +492,13 @@ func TestSubsiteDNS_MultiTXTAndPublicResolverFallback(t *testing.T) {
 		VerifyToken: token,
 		Status:      SubsiteDomainStatusPendingDNS,
 	}
+	repo.domainsByName["txt-only.example.test"] = &SubsiteDomain{
+		ID:          3,
+		SubsiteID:   subID,
+		Domain:      "txt-only.example.test",
+		VerifyToken: token,
+		Status:      SubsiteDomainStatusPendingDNS,
+	}
 	cfg := &config.Config{
 		Subsite: config.SubsiteConfig{
 			CnameTarget: "edge.example.test",
@@ -503,7 +510,7 @@ func TestSubsiteDNS_MultiTXTAndPublicResolverFallback(t *testing.T) {
 			err: errors.New("no such host (stale ISP NXDOMAIN cache)"),
 		},
 		fallbackTXT: map[string][]string{
-			"_kedaya-verify.lfsc6.example.test": {
+			"_kedaya-verify.txt-only.example.test": {
 				"20261117181746ihnzbog9ytqtse2t7osalegsl6pim48",
 				`"` + token + `"`,
 			},
@@ -514,11 +521,20 @@ func TestSubsiteDNS_MultiTXTAndPublicResolverFallback(t *testing.T) {
 	}
 	subSvc.SetDNSResolver(resolver)
 
+	// CNAME-primary verification succeeds via public fallback without requiring TXT.
 	verified, method, err := subSvc.VerifyDomainDNS(ctx, subID, 2)
 	require.NoError(t, err)
 	require.NotNil(t, verified)
-	require.Equal(t, "txt", method)
+	require.Equal(t, "cname", method)
 	require.Equal(t, SubsiteDomainStatusActive, verified.Status)
+	require.Equal(t, 1, resolver.fallbackCNCalls, "should query public fallback resolvers for CNAME on stale NXDOMAIN")
+
+	// Legacy TXT fallback still works when no CNAME points to edge yet.
+	verifiedTXT, methodTXT, err := subSvc.VerifyDomainDNS(ctx, subID, 3)
+	require.NoError(t, err)
+	require.NotNil(t, verifiedTXT)
+	require.Equal(t, "txt", methodTXT)
+	require.Equal(t, SubsiteDomainStatusActive, verifiedTXT.Status)
 	require.Equal(t, 1, resolver.fallbackTXTCalls, "should query public fallback resolvers on stale NXDOMAIN")
 
 	// 3. CheckDomainCNAME falls back to public resolvers when host resolver misses CNAME
@@ -526,7 +542,7 @@ func TestSubsiteDNS_MultiTXTAndPublicResolverFallback(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, cnameRes.Matched)
 	require.Equal(t, "edge.example.test", cnameRes.ResolvedCname)
-	require.Equal(t, 1, resolver.fallbackCNCalls)
+	require.Equal(t, 3, resolver.fallbackCNCalls)
 
 	// 4. Chained target CNAME fallback (customer -> edge.example.test -> lb.provider.test)
 	//    resolves the configured target via fallback DNS when primary LookupCNAME fails.

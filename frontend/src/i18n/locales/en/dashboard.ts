@@ -1131,6 +1131,8 @@ export default {
     transferFailed: 'Failed to transfer affiliate quota',
     disabledNoticeTitle: 'Invite Rebate Is Currently Disabled',
     disabledNoticeDescription: 'New custom invite codes and new referral rebates are paused for this site. Any existing available rebate quota can still be transferred to your balance.',
+    zeroRateNoticeTitle: 'Effective Rebate Rate Is Currently 0%',
+    zeroRateNoticeDescription: 'New referrals still bind normally and existing available quota remains transferable. New rebates will accrue automatically if the site sets a rate above 0%.',
     stats: {
       rebateRate: 'My Rebate Rate',
       rebateRateHint: 'What you earn each time an invitee recharges',
@@ -1188,7 +1190,8 @@ export default {
       line1: 'Share your affiliate code or invite link with new users.',
       line2: 'When invitees recharge, you receive {rate} of the recharge as rebate quota.',
       line3: 'Transfer rebate quota to balance at any time.',
-      line4: 'Newly earned rebates may have a waiting period before they can be transferred.'
+      line4: 'Newly earned rebates may have a waiting period before they can be transferred.',
+      line5: 'Only online recharge orders accrue rebates (bonus codes and owner transfers are excluded). Refunds proportionally reverse accrued rebates.'
     }
   },
 

@@ -83,16 +83,17 @@ type subsiteDailyTrendPointDTO struct {
 }
 
 type subsiteOverviewDTO struct {
-	Subsite           subsiteProfileDTO           `json:"subsite"`
-	Wallet            subsiteWalletDTO            `json:"wallet"`
-	Stats             subsiteOverviewStatsDTO     `json:"stats"`
-	DailyTrend        []subsiteDailyTrendPointDTO `json:"daily_trend"`
-	PrimaryDomain     string                      `json:"primary_domain,omitempty"`
-	CnameTarget       string                      `json:"cname_target,omitempty"`
-	DomainsCount      int                         `json:"domains_count"`
-	ActiveGroupsCount int                         `json:"active_groups_count"`
-	OpenTicketsCount  int64                       `json:"open_tickets_count"`
-	TwoFactorEnabled  bool                        `json:"two_factor_enabled"`
+	Subsite             subsiteProfileDTO           `json:"subsite"`
+	Wallet              subsiteWalletDTO            `json:"wallet"`
+	Stats               subsiteOverviewStatsDTO     `json:"stats"`
+	DailyTrend          []subsiteDailyTrendPointDTO `json:"daily_trend"`
+	PrimaryDomain       string                      `json:"primary_domain,omitempty"`
+	CnameTarget         string                      `json:"cname_target,omitempty"`
+	DomainsCount        int                         `json:"domains_count"`
+	ErroredDomainsCount int                         `json:"errored_domains_count"`
+	ActiveGroupsCount   int                         `json:"active_groups_count"`
+	OpenTicketsCount    int64                       `json:"open_tickets_count"`
+	TwoFactorEnabled    bool                        `json:"two_factor_enabled"`
 }
 
 type subsiteBrandDTO struct {
@@ -543,13 +544,14 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 			D30Spread:     res.Summary.Last30DaysSpread,
 			D30Recharge:   res.Summary.Last30DaysRecharge,
 		},
-		DailyTrend:        trend,
-		PrimaryDomain:     res.PrimaryDomain,
-		CnameTarget:       res.CnameTarget,
-		DomainsCount:      res.DomainsCount,
-		ActiveGroupsCount: res.ActiveGroupsCount,
-		OpenTicketsCount:  res.OpenTicketsCount,
-		TwoFactorEnabled:  res.TwoFactorEnabled,
+		DailyTrend:          trend,
+		PrimaryDomain:       res.PrimaryDomain,
+		CnameTarget:         res.CnameTarget,
+		DomainsCount:        res.DomainsCount,
+		ErroredDomainsCount: res.ErroredDomainsCount,
+		ActiveGroupsCount:   res.ActiveGroupsCount,
+		OpenTicketsCount:    res.OpenTicketsCount,
+		TwoFactorEnabled:    res.TwoFactorEnabled,
 	})
 }
 
