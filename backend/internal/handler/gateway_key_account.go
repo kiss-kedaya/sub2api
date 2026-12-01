@@ -195,9 +195,8 @@ func (h *GatewayHandler) keyAccountSubscriptions(subs []service.UserSubscription
 		if sub.Group == nil || !sub.IsActive() {
 			continue
 		}
-		effective := lazyResetSubscriptionUsageAt(sub.Group, &sub, now)
 		item := keyAccountSubscription{GroupID: sub.GroupID, GroupName: sub.Group.Name, ExpiresAt: sub.ExpiresAt.UTC()}
-		if remaining := h.calculateSubscriptionRemainingAt(sub.Group, &effective, now); remaining < 0 {
+		if remaining := h.calculateSubscriptionRemainingAt(sub.Group, &sub, now); remaining < 0 {
 			item.Unlimited = true
 		} else {
 			item.Remaining = &remaining

@@ -414,6 +414,12 @@ func TestKeyInfoTeamUsability(t *testing.T) {
 		require.Equal(t, false, body["is_usable"])
 		require.Equal(t, "quota_exhausted", body["unusable_cause"])
 	})
+
+	t.Run("nil api key is handled defensively", func(t *testing.T) {
+		usable, cause := keyUsability(nil, nil)
+		require.False(t, usable)
+		require.Equal(t, "disabled", cause)
+	})
 }
 
 // ---------- /groups ----------

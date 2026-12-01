@@ -313,12 +313,13 @@ func (r *usageCountingUserRepo) GetUserAvatar(context.Context, int64) (*service.
 
 type usageTeamWalletStubRepo struct {
 	service.TeamRepository
-	teams      map[int64]*service.Team
-	getTeamErr error
-	effective  map[int64]float64
-	events     *[]string
-	deadline   time.Time
-	hasDeadln  bool
+	teams        map[int64]*service.Team
+	getTeamErr   error
+	effective    map[int64]float64
+	effectiveErr error
+	events       *[]string
+	deadline     time.Time
+	hasDeadln    bool
 }
 
 func (r *usageTeamWalletStubRepo) GetTeamByID(ctx context.Context, teamID int64) (*service.Team, error) {
@@ -338,6 +339,9 @@ func (r *usageTeamWalletStubRepo) GetTeamByID(ctx context.Context, teamID int64)
 }
 
 func (r *usageTeamWalletStubRepo) GetTeamEffectiveBalance(_ context.Context, teamID int64) (float64, error) {
+	if r.effectiveErr != nil {
+		return 0, r.effectiveErr
+	}
 	if v, ok := r.effective[teamID]; ok {
 		return v, nil
 	}
@@ -468,6 +472,33 @@ func TestUsageTeamKeyFailsClosedOnTeamWalletErrors(t *testing.T) {
 		userRepo := &usageCountingUserRepo{balance: 7777.77}
 		h := &GatewayHandler{
 			userService: service.NewUserService(userRepo, nil, nil, nil),
+		}
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/usage", nil)
+		c.Set(string(middleware.ContextKeyAPIKey), makeTeamKey())
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 11})
+
+		h.Usage(c)
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.Equal(t, 0, userRepo.calls)
+		require.NotContains(t, rec.Body.String(), "7777.77")
+	})
+
+	t.Run("effective balance error fails closed with 500", func(t *testing.T) {
+		userRepo := &usageCountingUserRepo{balance: 7777.77}
+		teamRepo := &usageTeamWalletStubRepo{
+			teams: map[int64]*service.Team{
+				teamID: {ID: teamID, Name: "Team", Status: service.TeamStatusActive, Balance: 50.0},
+			},
+			effectiveErr: errors.New("settlement ledger unavailable"),
+		}
+		apiKeySvc := service.NewAPIKeyService(&keyInfoAPIKeyRepo{}, nil, nil, nil, nil, nil, &config.Config{})
+		apiKeySvc.SetTeamDependencies(teamRepo, nil)
+		h := &GatewayHandler{
+			userService:   service.NewUserService(userRepo, nil, nil, nil),
+			apiKeyService: apiKeySvc,
 		}
 
 		rec := httptest.NewRecorder()
@@ -883,8 +914,71 @@ func TestUsageSubscriptionLazyResetCalendarAnchoredWeeklyAndMonthly(t *testing.T
 		}
 		require.Zero(t, h.calculateSubscriptionRemainingAt(calendarGroup, subOneDay, evalCrossMidnight))
 
-		// Expired subscription: MUST NOT reset even in calendar mode.
+		// Expired subscription: MUST NOT reset daily, weekly, or monthly counters even when
+		// WeeklyResetTime()/MonthlyResetTime() fell before ExpiresAt.
 		require.Zero(t, h.calculateSubscriptionRemainingAt(calendarGroup, subAnchored, expiresMultiDay.Add(time.Hour)))
+
+		expiredWeeklySub := &service.UserSubscription{
+			StartsAt:           time.Date(2026, time.August, 1, 0, 0, 0, 0, loc),
+			ExpiresAt:          time.Date(2026, time.August, 10, 0, 0, 0, 0, loc),
+			Status:             service.SubscriptionStatusActive,
+			WeeklyUsageUSD:     20,
+			WeeklyWindowStart:  timePtr(time.Date(2026, time.August, 1, 0, 0, 0, 0, loc)),
+			MonthlyUsageUSD:    100,
+			MonthlyWindowStart: timePtr(time.Date(2026, time.July, 1, 0, 0, 0, 0, loc)),
+		}
+		weeklyMonthlyGroup := &service.Group{
+			ID:               10,
+			SubscriptionType: service.SubscriptionTypeSubscription,
+			WeeklyLimitUSD:   &weeklyLimit,
+			MonthlyLimitUSD:  &monthlyLimit,
+		}
+		evalAfterExpiry := time.Date(2026, time.August, 12, 0, 0, 0, 0, loc)
+		effectiveExpired := lazyResetSubscriptionUsageAt(weeklyMonthlyGroup, expiredWeeklySub, evalAfterExpiry)
+		require.InDelta(t, 20.0, effectiveExpired.WeeklyUsageUSD, 1e-9, "expired sub must not lazy-reset weekly counter")
+		require.InDelta(t, 100.0, effectiveExpired.MonthlyUsageUSD, 1e-9, "expired sub must not lazy-reset monthly counter")
+		require.Zero(t, h.calculateSubscriptionRemainingAt(weeklyMonthlyGroup, expiredWeeklySub, evalAfterExpiry))
+
+		// Revoked/deleted subscription with future ExpiresAt MUST NOT lazy-reset counters.
+		deletedAt := evalCrossMidnight.Add(-time.Hour)
+		for _, tc := range []struct {
+			name   string
+			mutate func(*service.UserSubscription)
+		}{
+			{name: "revoked status", mutate: func(s *service.UserSubscription) { s.Status = service.SubscriptionStatusRevoked }},
+			{name: "expired status", mutate: func(s *service.UserSubscription) { s.Status = service.SubscriptionStatusExpired }},
+			{name: "soft deleted", mutate: func(s *service.UserSubscription) { s.DeletedAt = &deletedAt }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s := &service.UserSubscription{
+					StartsAt:         startsAt,
+					ExpiresAt:        expiresMultiDay,
+					Status:           service.SubscriptionStatusActive,
+					DailyUsageUSD:    10,
+					DailyWindowStart: &startsAt,
+				}
+				tc.mutate(s)
+				eff := lazyResetSubscriptionUsageAt(calendarGroup, s, evalCrossMidnight)
+				require.InDelta(t, 10.0, eff.DailyUsageUSD, 1e-9)
+				require.Zero(t, h.calculateSubscriptionRemainingAt(calendarGroup, s, evalCrossMidnight))
+			})
+		}
+
+		// UTC-persisted DailyWindowStart evaluated across server-timezone midnight:
+		// startsAtUTC is yesterday 22:00 in server loc (same instant stored in UTC).
+		local22 := time.Date(2026, time.August, 10, 22, 0, 0, 0, loc)
+		startsAtUTC := local22.UTC()
+		evalThreeHoursLater := local22.Add(3 * time.Hour) // 01:00 next day in server loc
+		subUTC := &service.UserSubscription{
+			StartsAt:         startsAtUTC,
+			ExpiresAt:        startsAtUTC.Add(72 * time.Hour),
+			Status:           service.SubscriptionStatusActive,
+			DailyUsageUSD:    10,
+			DailyWindowStart: &startsAtUTC,
+		}
+		require.InDelta(t, 10.0, h.calculateSubscriptionRemainingAt(calendarGroup, subUTC, evalThreeHoursLater), 1e-9, "calendar mode resets across configured-timezone midnight even when DailyWindowStart is UTC")
+		require.Zero(t, h.calculateSubscriptionRemainingAt(anchoredGroup, subUTC, evalThreeHoursLater), "anchored_24h stays in window 1 after only 3h even across midnight")
+		require.InDelta(t, 10.0, h.calculateSubscriptionRemainingAt(anchoredGroup, subUTC, startsAtUTC.Add(24*time.Hour)), 1e-9, "anchored_24h resets at exact 24h anchor")
 	})
 }
 
@@ -1046,4 +1140,143 @@ func TestUsageAndKeyInfoTeamKeyThroughAuthMiddlewareSkipBilling(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, recKey.Code, recKey.Body.String())
 
 	require.Equal(t, 0, userRepo.calls, "personal user repository must never be queried for team keys")
+}
+
+type usageActiveSubRepo struct {
+	service.UserSubscriptionRepository
+	subs map[[2]int64]*service.UserSubscription
+}
+
+func (r *usageActiveSubRepo) GetActiveByUserIDAndGroupID(_ context.Context, userID, groupID int64) (*service.UserSubscription, error) {
+	if s, ok := r.subs[[2]int64{userID, groupID}]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return nil, service.ErrSubscriptionNotFound
+}
+
+func TestUsageSubscriptionAnchored24hThroughAuthMiddlewareSkipBilling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	now := timezone.Now()
+	dailyLimit := 10.0
+	groupID := int64(66)
+	group := &service.Group{
+		ID:               groupID,
+		Name:             "Anchored MW Plan",
+		Platform:         service.PlatformAnthropic,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeSubscription,
+		DailyResetMode:   service.DailyResetModeAnchored24h,
+		DailyLimitUSD:    &dailyLimit,
+		Hydrated:         true,
+	}
+
+	const rolledToken = "test-key-must-not-leak-sub-anchored-rolled"
+	const activeToken = "test-key-must-not-leak-sub-anchored-active"
+
+	rolledStart := now.Add(-25 * time.Hour)
+	activeStart := now.Add(-12 * time.Hour)
+
+	authRepo := &usageAuthKeyRepo{
+		keys: map[string]*service.APIKey{
+			rolledToken: {
+				ID:      91,
+				UserID:  21,
+				Status:  service.StatusAPIKeyActive,
+				GroupID: &groupID,
+				Group:   group,
+				User:    &service.User{ID: 21, Role: service.RoleUser, Status: service.StatusActive},
+			},
+			activeToken: {
+				ID:      92,
+				UserID:  22,
+				Status:  service.StatusAPIKeyActive,
+				GroupID: &groupID,
+				Group:   group,
+				User:    &service.User{ID: 22, Role: service.RoleUser, Status: service.StatusActive},
+			},
+		},
+	}
+
+	// Note: Group is intentionally nil on both stored subscriptions, matching GetActiveSubscription
+	// on the /v1/usage skipBilling path where middleware skips ValidateAndCheckLimits.
+	subRepo := &usageActiveSubRepo{
+		subs: map[[2]int64]*service.UserSubscription{
+			{21, groupID}: {
+				ID:               101,
+				UserID:           21,
+				GroupID:          groupID,
+				Status:           service.SubscriptionStatusActive,
+				StartsAt:         rolledStart,
+				ExpiresAt:        rolledStart.Add(72 * time.Hour),
+				DailyUsageUSD:    10,
+				DailyWindowStart: &rolledStart,
+			},
+			{22, groupID}: {
+				ID:               102,
+				UserID:           22,
+				GroupID:          groupID,
+				Status:           service.SubscriptionStatusActive,
+				StartsAt:         activeStart,
+				ExpiresAt:        activeStart.Add(72 * time.Hour),
+				DailyUsageUSD:    10,
+				DailyWindowStart: &activeStart,
+			},
+		},
+	}
+
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	groupRepo := &keyInfoGroupRepo{active: []service.Group{*group}}
+	apiKeySvc := service.NewAPIKeyService(authRepo, &usageCountingUserRepo{}, groupRepo, subRepo, nil, nil, cfg)
+	subSvc := service.NewSubscriptionService(groupRepo, subRepo, nil, nil, cfg)
+	h := &GatewayHandler{apiKeyService: apiKeySvc, cfg: cfg}
+
+	router := gin.New()
+	router.Use(gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(apiKeySvc, subSvc, cfg)))
+	router.GET("/v1/usage", h.Usage)
+
+	doGet := func(token string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/usage", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. After 24h anchor: lazy-zeroed to 0 usage and full remaining, with daily_window_start & daily_reset_mode.
+	recRolled := doGet(rolledToken)
+	require.Equal(t, http.StatusOK, recRolled.Code, recRolled.Body.String())
+	var rolledBody struct {
+		Remaining    float64 `json:"remaining"`
+		Subscription struct {
+			DailyUsageUSD    float64    `json:"daily_usage_usd"`
+			DailyWindowStart *time.Time `json:"daily_window_start"`
+			DailyResetMode   string     `json:"daily_reset_mode"`
+		} `json:"subscription"`
+	}
+	require.NoError(t, json.Unmarshal(recRolled.Body.Bytes(), &rolledBody))
+	require.InDelta(t, 10.0, rolledBody.Remaining, 1e-9)
+	require.Zero(t, rolledBody.Subscription.DailyUsageUSD)
+	require.NotNil(t, rolledBody.Subscription.DailyWindowStart)
+	require.True(t, rolledStart.Equal(*rolledBody.Subscription.DailyWindowStart))
+	require.Equal(t, service.DailyResetModeAnchored24h, rolledBody.Subscription.DailyResetMode)
+
+	// 2. Before 24h anchor: stays used even though sub.Group was nil in repository.
+	recActive := doGet(activeToken)
+	require.Equal(t, http.StatusOK, recActive.Code, recActive.Body.String())
+	var activeBody struct {
+		Remaining    float64 `json:"remaining"`
+		Subscription struct {
+			DailyUsageUSD    float64    `json:"daily_usage_usd"`
+			DailyWindowStart *time.Time `json:"daily_window_start"`
+			DailyResetMode   string     `json:"daily_reset_mode"`
+		} `json:"subscription"`
+	}
+	require.NoError(t, json.Unmarshal(recActive.Body.Bytes(), &activeBody))
+	require.Zero(t, activeBody.Remaining)
+	require.InDelta(t, 10.0, activeBody.Subscription.DailyUsageUSD, 1e-9)
+	require.NotNil(t, activeBody.Subscription.DailyWindowStart)
+	require.True(t, activeStart.Equal(*activeBody.Subscription.DailyWindowStart))
+	require.Equal(t, service.DailyResetModeAnchored24h, activeBody.Subscription.DailyResetMode)
 }

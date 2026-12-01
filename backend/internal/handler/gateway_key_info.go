@@ -247,6 +247,9 @@ func isTeamKeyUsable(apiKey *service.APIKey) bool {
 // keyUsability explains, in one place, why a request made with this key right now would be refused for a reason
 // about the key. It mirrors the checks authentication performs; it does not predict upstream availability.
 func keyUsability(apiKey *service.APIKey, groups []keyInfoGroupRef) (bool, string) {
+	if apiKey == nil {
+		return false, "disabled"
+	}
 	switch {
 	case apiKey.Status == service.StatusAPIKeyExpired || apiKey.IsExpired():
 		return false, "expired"

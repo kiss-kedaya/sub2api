@@ -2313,7 +2313,7 @@ func (h *GatewayHandler) usageUnrestrictedWithWallet(c *gin.Context, ctx context
 		if ok && subscription != nil {
 			now := timezone.Now()
 			effectiveSub := lazyResetSubscriptionUsageAt(apiKey.Group, subscription, now)
-			remaining := h.calculateSubscriptionRemainingAt(apiKey.Group, &effectiveSub, now)
+			remaining := h.calculateSubscriptionRemainingFromEffective(apiKey.Group, &effectiveSub)
 			resp["remaining"] = remaining
 			resp["subscription"] = gin.H{
 				"daily_usage_usd":     effectiveSub.DailyUsageUSD,
@@ -2377,8 +2377,13 @@ func lazyResetSubscriptionUsageAt(group *service.Group, sub *service.UserSubscri
 		return service.UserSubscription{}
 	}
 	copySub := *sub
-	if copySub.NeedsDailyResetAtForGroup(group, now) &&
-		(copySub.ExpiresAt.IsZero() || now.Before(copySub.ExpiresAt)) {
+	if (!copySub.ExpiresAt.IsZero() && !now.Before(copySub.ExpiresAt)) ||
+		copySub.Status == service.SubscriptionStatusExpired ||
+		copySub.Status == service.SubscriptionStatusRevoked ||
+		copySub.DeletedAt != nil {
+		return copySub
+	}
+	if copySub.NeedsDailyResetAtForGroup(group, now) {
 		copySub.DailyUsageUSD = 0
 	}
 	if reset := copySub.WeeklyResetTime(); reset != nil && !now.Before(*reset) &&
@@ -2406,6 +2411,13 @@ func (h *GatewayHandler) calculateSubscriptionRemainingAt(group *service.Group, 
 		return -1
 	}
 	effective := lazyResetSubscriptionUsageAt(group, sub, now)
+	return h.calculateSubscriptionRemainingFromEffective(group, &effective)
+}
+
+func (h *GatewayHandler) calculateSubscriptionRemainingFromEffective(group *service.Group, effective *service.UserSubscription) float64 {
+	if group == nil || effective == nil {
+		return -1
+	}
 	var remainingValues []float64
 
 	// 检查日限额
