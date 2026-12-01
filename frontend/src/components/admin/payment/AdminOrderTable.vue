@@ -145,32 +145,32 @@ const columns = computed<Column[]>(() => [
 ])
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allStatuses') },
-  { value: 'PENDING', label: t('payment.status.pending') },
-  { value: 'PAID', label: t('payment.status.paid') },
-  { value: 'COMPLETED', label: t('payment.status.completed') },
-  { value: 'EXPIRED', label: t('payment.status.expired') },
-  { value: 'CANCELLED', label: t('payment.status.cancelled') },
-  { value: 'FAILED', label: t('payment.status.failed') },
-  { value: 'REFUNDED', label: t('payment.status.refunded') },
-  { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested') },
-  { value: 'REFUND_PENDING', label: t('payment.status.refund_pending') },
-  { value: 'REFUND_FAILED', label: t('payment.status.refund_failed') },
+  { value: '', label: t('payment.admin.allStatuses'), icon: 'i-lucide-layers' },
+  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
+  { value: 'PAID', label: t('payment.status.paid'), icon: 'i-lucide-badge-check', iconClass: 'text-sky-500' },
+  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'EXPIRED', label: t('payment.status.expired'), icon: 'i-lucide-calendar-off' },
+  { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-circle-slash' },
+  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
+  { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), icon: 'i-lucide-message-square-warning', iconClass: 'text-amber-500' },
+  { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), icon: 'i-lucide-loader-circle', iconClass: 'text-amber-500' },
+  { value: 'REFUND_FAILED', label: t('payment.status.refund_failed'), icon: 'i-lucide-triangle-alert', iconClass: 'text-error' },
 ])
 
 const paymentTypeFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allPaymentTypes') },
-  { value: 'alipay', label: t('payment.methods.alipay') },
-  { value: 'wxpay', label: t('payment.methods.wxpay') },
-  { value: 'stripe', label: t('payment.methods.stripe') },
-  { value: 'airwallex', label: t('payment.methods.airwallex') },
-  { value: 'epusdt', label: t('payment.methods.epusdt') },
+  { value: '', label: t('payment.admin.allPaymentTypes'), icon: 'i-lucide-layers' },
+  { value: 'alipay', label: t('payment.methods.alipay'), icon: 'i-lucide-qr-code', iconClass: 'text-sky-500' },
+  { value: 'wxpay', label: t('payment.methods.wxpay'), icon: 'i-lucide-qr-code', iconClass: 'text-emerald-500' },
+  { value: 'stripe', label: t('payment.methods.stripe'), icon: 'i-lucide-credit-card', iconClass: 'text-indigo-500' },
+  { value: 'airwallex', label: t('payment.methods.airwallex'), icon: 'i-lucide-landmark', iconClass: 'text-primary' },
+  { value: 'epusdt', label: t('payment.methods.epusdt'), icon: 'i-lucide-coins', iconClass: 'text-emerald-500' },
 ])
 
 const orderTypeFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allOrderTypes') },
-  { value: 'balance', label: t('payment.admin.balanceOrder') },
-  { value: 'subscription', label: t('payment.admin.subscriptionOrder') },
+  { value: '', label: t('payment.admin.allOrderTypes'), icon: 'i-lucide-layers' },
+  { value: 'balance', label: t('payment.admin.balanceOrder'), icon: 'i-lucide-wallet' },
+  { value: 'subscription', label: t('payment.admin.subscriptionOrder'), icon: 'i-lucide-credit-card', iconClass: 'text-primary' },
 ])
 
 function canRefundRow(order: PaymentOrder): boolean {

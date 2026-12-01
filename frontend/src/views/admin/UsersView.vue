@@ -31,25 +31,25 @@
               @update:model-value="handleSearch"
             />
 
-            <div v-if="visibleFilters.has('role')" class="w-32">
+            <div v-if="visibleFilters.has('role')" class="w-36">
               <Select
                 v-model="filters.role"
                 :options="[
-                  { value: '', label: t('admin.users.allRoles') },
-                  { value: 'admin', label: t('admin.users.admin') },
-                  { value: 'user', label: t('admin.users.user') }
+                  { value: '', label: t('admin.users.allRoles'), icon: 'i-lucide-layers' },
+                  { value: 'admin', label: t('admin.users.admin'), icon: 'i-lucide-shield', iconClass: 'text-primary' },
+                  { value: 'user', label: t('admin.users.user'), icon: 'i-lucide-user' }
                 ]"
                 @change="applyFilter"
               />
             </div>
 
-            <div v-if="visibleFilters.has('status')" class="w-32">
+            <div v-if="visibleFilters.has('status')" class="w-36">
               <Select
                 v-model="filters.status"
                 :options="[
-                  { value: '', label: t('admin.users.allStatus') },
-                  { value: 'active', label: t('common.active') },
-                  { value: 'disabled', label: t('admin.users.disabled') }
+                  { value: '', label: t('admin.users.allStatus'), icon: 'i-lucide-layers' },
+                  { value: 'active', label: t('common.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+                  { value: 'disabled', label: t('admin.users.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
                 ]"
                 @change="applyFilter"
               />

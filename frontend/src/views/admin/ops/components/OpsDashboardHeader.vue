@@ -128,18 +128,19 @@ function formatCustomTimeRangeLabel(startTime: string, endTime: string): string 
 const groups = ref<Array<{ id: number; name: string; platform: string }>>([])
 
 const platformOptions = computed(() => [
-  { value: '', label: t('common.all') },
+  { value: '', label: t('common.all'), icon: 'i-lucide-layers' },
   ...CONCRETE_PLATFORM_OPTIONS
 ])
 
 const timeRangeOptions = computed(() => [
-  { value: '5m', label: t('admin.ops.timeRange.5m') },
-  { value: '30m', label: t('admin.ops.timeRange.30m') },
-  { value: '1h', label: t('admin.ops.timeRange.1h') },
-  { value: '6h', label: t('admin.ops.timeRange.6h') },
-  { value: '24h', label: t('admin.ops.timeRange.24h') },
+  { value: '5m', label: t('admin.ops.timeRange.5m'), icon: 'i-lucide-clock' },
+  { value: '30m', label: t('admin.ops.timeRange.30m'), icon: 'i-lucide-clock' },
+  { value: '1h', label: t('admin.ops.timeRange.1h'), icon: 'i-lucide-clock' },
+  { value: '6h', label: t('admin.ops.timeRange.6h'), icon: 'i-lucide-clock' },
+  { value: '24h', label: t('admin.ops.timeRange.24h'), icon: 'i-lucide-calendar-days' },
   {
     value: 'custom',
+    icon: 'i-lucide-calendar-range',
     label: props.timeRange === 'custom' && props.customStartTime && props.customEndTime
       ? `${t('admin.ops.timeRange.custom')} (${formatCustomTimeRangeLabel(props.customStartTime, props.customEndTime)})`
       : t('admin.ops.timeRange.custom')
@@ -147,14 +148,17 @@ const timeRangeOptions = computed(() => [
 ])
 
 const queryModeOptions = computed(() => [
-  { value: 'auto', label: t('admin.ops.queryMode.auto') },
-  { value: 'raw', label: t('admin.ops.queryMode.raw') },
-  { value: 'preagg', label: t('admin.ops.queryMode.preagg') }
+  { value: 'auto', label: t('admin.ops.queryMode.auto'), icon: 'i-lucide-sparkles' },
+  { value: 'raw', label: t('admin.ops.queryMode.raw'), icon: 'i-lucide-database' },
+  { value: 'preagg', label: t('admin.ops.queryMode.preagg'), icon: 'i-lucide-zap', iconClass: 'text-amber-500' }
 ])
 
 const groupOptions = computed(() => {
   const filtered = props.platform ? groups.value.filter((g) => g.platform === props.platform) : groups.value
-  return [{ value: null, label: t('common.all') }, ...filtered.map((g) => ({ value: g.id, label: g.name }))]
+  return [
+    { value: null, label: t('common.all'), icon: 'i-lucide-layers' },
+    ...filtered.map((g) => ({ value: g.id, label: g.name, platformIcon: g.platform }))
+  ]
 })
 
 watch(

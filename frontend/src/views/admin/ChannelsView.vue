@@ -705,21 +705,21 @@ const toggleFieldUi = { root: 'items-center gap-6', description: 'text-xs', cont
 const ruleFieldUi = { label: 'text-muted', help: 'mt-1.5 text-xs' }
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('admin.channels.allStatus', 'All Status') },
-  { value: 'active', label: t('admin.channels.statusActive', 'Active') },
-  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled') }
+  { value: '', label: t('admin.channels.allStatus', 'All Status'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
 const statusEditOptions = computed(() => [
-  { value: 'active', label: t('admin.channels.statusActive', 'Active') },
-  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled') }
+  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
 const billingModelSourceOptions = computed(() => [
-  { value: 'channel_mapped', label: t('admin.channels.form.billingModelSourceChannelMapped', 'Bill by channel-mapped model') },
-  { value: 'requested', label: t('admin.channels.form.billingModelSourceRequested', 'Bill by requested model') },
-  { value: 'upstream', label: t('admin.channels.form.billingModelSourceUpstream', 'Bill by final upstream model') },
-  { value: 'response_model', label: t('admin.channels.form.billingModelSourceResponse', 'Bill by upstream response model') }
+  { value: 'channel_mapped', label: t('admin.channels.form.billingModelSourceChannelMapped', 'Bill by channel-mapped model'), icon: 'i-lucide-git-branch' },
+  { value: 'requested', label: t('admin.channels.form.billingModelSourceRequested', 'Bill by requested model'), icon: 'i-lucide-arrow-up-right' },
+  { value: 'upstream', label: t('admin.channels.form.billingModelSourceUpstream', 'Bill by final upstream model'), icon: 'i-lucide-server' },
+  { value: 'response_model', label: t('admin.channels.form.billingModelSourceResponse', 'Bill by upstream response model'), icon: 'i-lucide-arrow-down-left' }
 ])
 
 // ── State ──

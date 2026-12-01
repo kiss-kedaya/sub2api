@@ -12,7 +12,7 @@
       <!-- Filters -->
       <div class="signal-orders-toolbar rounded-lg">
         <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-          <Select v-model="currentFilter" :options="statusFilters" class="w-36" @change="handlePageChange(1)" />
+          <Select v-model="currentFilter" :options="statusFilters" class="w-40" @change="handlePageChange(1)" />
         </div>
         <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="size-11 justify-center sm:size-[42px]" :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }" :disabled="loading" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="fetchOrders" />
       </div>
@@ -126,11 +126,11 @@ const refundReason = ref('')
 const pagination = reactive({ page: 1, page_size: 20, total: 0 })
 
 const statusFilters = computed(() => [
-  { value: '', label: t('common.all') },
-  { value: 'PENDING', label: t('payment.status.pending') },
-  { value: 'COMPLETED', label: t('payment.status.completed') },
-  { value: 'FAILED', label: t('payment.status.failed') },
-  { value: 'REFUNDED', label: t('payment.status.refunded') },
+  { value: '', label: t('common.all'), icon: 'i-lucide-layers' },
+  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
+  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
 ])
 
 async function fetchOrders() {
