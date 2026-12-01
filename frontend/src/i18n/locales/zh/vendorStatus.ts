@@ -1,0 +1,46 @@
+export default {
+  vendorStatus: {
+    buttonLabel: '官方状态',
+    buttonTitle: '查看 15 家模型厂商官方状态页与实时故障',
+    drawerTitle: '模型厂商官方状态看板',
+    drawerDescription: '汇总主流模型厂商与云平台官方状态页，帮助快速区分「厂商官方故障」与「中转站问题」。',
+    refresh: '刷新状态',
+    refreshing: '刷新中…',
+    updatedAt: '更新于 {time}',
+    notUpdatedYet: '静态目录模式',
+    liveUnavailableHint: '实时状态暂未刷新，以下官方状态页直达链接仍可正常打开。',
+    openOfficialPage: '访问状态页',
+    viewIncident: '查看官方通告',
+    viewAll: '查看全部官方状态',
+    staleTag: '沿用近期状态',
+    categories: {
+      all: '全部',
+      overseas: '海外主流模型厂商',
+      domestic: '国内大模型与云平台',
+      gateway: '常用模型路由网关',
+    },
+    categoryTabs: {
+      all: '全部',
+      overseas: '海外主流',
+      domestic: '国内平台',
+      gateway: '路由网关',
+    },
+    status: {
+      operational: '运行正常',
+      degraded: '性能降级',
+      outage: '服务中断',
+      maintenance: '维护中',
+      unknown: '点击查看',
+    },
+    banner: {
+      outageTitle: '检测到模型厂商官方服务中断',
+      degradedTitle: '检测到模型厂商官方性能降级',
+      affectedCount: '{count} 家厂商存在活跃异常',
+      subtitle: '若对应模型出现报错或超时，可能为厂商官方侧故障所致。',
+    },
+    platformBadge: {
+      singleLabel: '{name} 官方状态',
+      openAria: '在新标签页打开 {name} 官方状态页',
+    },
+  },
+}

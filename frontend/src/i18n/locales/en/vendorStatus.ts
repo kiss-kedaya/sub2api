@@ -1,0 +1,46 @@
+export default {
+  vendorStatus: {
+    buttonLabel: 'Vendor Status',
+    buttonTitle: 'Inspect official status pages and live incidents across 15 AI vendors',
+    drawerTitle: 'Official AI Vendor Status',
+    drawerDescription: 'Track official status pages across major AI providers to tell upstream vendor outages apart from relay issues.',
+    refresh: 'Refresh',
+    refreshing: 'Refreshing…',
+    updatedAt: 'Updated {time}',
+    notUpdatedYet: 'Static directory',
+    liveUnavailableHint: 'Live status could not be refreshed right now. Direct official links below remain available.',
+    openOfficialPage: 'Status page',
+    viewIncident: 'View incident',
+    viewAll: 'View all vendor statuses',
+    staleTag: 'Recent status',
+    categories: {
+      all: 'All',
+      overseas: 'Global AI Model Vendors',
+      domestic: 'Domestic LLM & Cloud Platforms',
+      gateway: 'Model Routing Gateways',
+    },
+    categoryTabs: {
+      all: 'All',
+      overseas: 'Global',
+      domestic: 'Domestic',
+      gateway: 'Gateway',
+    },
+    status: {
+      operational: 'Operational',
+      degraded: 'Degraded',
+      outage: 'Outage',
+      maintenance: 'Maintenance',
+      unknown: 'Open page',
+    },
+    banner: {
+      outageTitle: 'Official AI vendor outage detected',
+      degradedTitle: 'Official AI vendor degradation detected',
+      affectedCount: '{count} active vendor incident(s)',
+      subtitle: 'Errors or timeouts on affected models may originate from the upstream vendor.',
+    },
+    platformBadge: {
+      singleLabel: '{name} Status',
+      openAria: 'Open {name} official status page in a new tab',
+    },
+  },
+}

@@ -118,6 +118,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // cryptoService
 		nil, // channelMonitorRunner
 		nil, // channelMonitorV2Aggregator
+		nil, // vendorStatusService
 		nil, // quotaFlusher
 		nil, // upstreamBillingProbe
 		nil, // modelWhitelistAutoSync

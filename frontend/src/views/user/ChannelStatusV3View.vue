@@ -13,6 +13,25 @@
           <UButton
             color="neutral"
             variant="outline"
+            icon="i-lucide-activity"
+            data-testid="channel-status-vendor-btn"
+            :title="t('vendorStatus.buttonTitle')"
+            @click="vendorDrawerOpen = true"
+          >
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('vendorStatus.buttonLabel') }}</span>
+              <span
+                v-if="vendorActiveIncidents.length > 0"
+                data-testid="channel-status-vendor-alert-dot"
+                class="size-2 shrink-0 rounded-full"
+                :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+                aria-hidden="true"
+              />
+            </span>
+          </UButton>
+          <UButton
+            color="neutral"
+            variant="outline"
             icon="i-lucide-refresh-cw"
             :ui="{ leadingIcon: refreshing ? 'animate-spin motion-reduce:animate-none' : '' }"
             :disabled="loading || refreshing"
@@ -22,6 +41,7 @@
           />
         </template>
       </UserPageHeader>
+      <VendorStatusBanner @open-drawer="vendorDrawerOpen = true" />
       <section class="signal-channel-toolbar flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-default px-3 py-2.5 shadow-(--app-shadow-card) ring ring-default sm:px-4">
         <div class="channel-range-switch rounded-lg" role="group" :aria-label="t('channelMonitorV2.timeRange')">
           <button v-for="option in ranges" :key="option.value" type="button" :aria-pressed="filter.range === option.value" @click="setRange(option.value)">{{ option.label }}</button>
@@ -60,8 +80,9 @@
         >
           <template v-if="block.kind === 'cluster'">
             <h2 class="signal-platform-heading">
-              {{ providerLabel(block.platform) }}
+              <span>{{ providerLabel(block.platform) }}</span>
               <UBadge color="neutral" variant="subtle" size="sm" class="tabular-nums">{{ block.rows.length }}</UBadge>
+              <VendorPlatformBadge :platform="block.platform" />
             </h2>
             <div class="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
               <ChannelMonitorV3Card
@@ -90,7 +111,10 @@
               :key="item.row.group_id ?? `${item.platform}:${item.row.group_name ?? ''}`"
               :data-testid="`channel-status-platform-${item.platform}`"
             >
-              <h2 class="signal-platform-heading">{{ providerLabel(item.platform) }}</h2>
+              <h2 class="signal-platform-heading">
+                <span>{{ providerLabel(item.platform) }}</span>
+                <VendorPlatformBadge :platform="item.platform" />
+              </h2>
               <ChannelMonitorV3Card
                 :row="item.row"
                 :user-rate-multiplier="getUserRateMultiplier(item.row.group_id)"
@@ -108,6 +132,7 @@
           </div>
         </section>
       </div>
+      <VendorStatusDrawer :open="vendorDrawerOpen" @close="vendorDrawerOpen = false" />
     </div>
   </AppLayout>
 </template>
@@ -127,7 +152,11 @@ import userGroupsAPI from '@/api/groups'
 import type { MonitorFilter, MonitorMatrixResponse, MonitorRange, MonitorSnapshot } from '@/api/channelMonitorV2'
 import type { Group } from '@/types'
 import ChannelMonitorV3Card from '@/components/user/monitor/ChannelMonitorV3Card.vue'
+import VendorStatusBanner from '@/components/user/monitor/VendorStatusBanner.vue'
+import VendorStatusDrawer from '@/components/user/monitor/VendorStatusDrawer.vue'
+import VendorPlatformBadge from '@/components/user/monitor/VendorPlatformBadge.vue'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
+import { useVendorStatus } from '@/composables/useVendorStatus'
 import { formatMonitorPercent } from '@/features/channel-monitor-v2/monitorFormat'
 import { buildChannelStatusLayout, channelStatusLayoutBlockKey } from '@/features/channel-monitor-v2/channelStatusLayout'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
@@ -135,6 +164,12 @@ import type { GroupSignalSource } from '@/utils/groupRateSignals'
 const { t, locale } = useI18n()
 const appStore = useAppStore()
 const { providerLabel } = useChannelMonitorFormat()
+const {
+  activeIncidents: vendorActiveIncidents,
+  worstIncidentSeverity: vendorWorstSeverity,
+  load: loadVendorStatus,
+} = useVendorStatus()
+const vendorDrawerOpen = ref(false)
 const ranges = computed(() => [
   { value: '90m' as MonitorRange, label: t('channelMonitorV3.ranges.90m') },
   { value: '24h' as MonitorRange, label: t('channelMonitorV3.ranges.24h') },
@@ -327,7 +362,7 @@ function scheduleRefresh(seconds: number) {
 }
 
 watch(() => filter.value.range, () => void reload(false))
-onMounted(() => { void loadUserGroupRates(); void loadWatchSubscriptions(); void reload(false) })
+onMounted(() => { void loadVendorStatus(); void loadUserGroupRates(); void loadWatchSubscriptions(); void reload(false) })
 onBeforeUnmount(() => {
   controller?.abort()
   if (refreshTimer) window.clearInterval(refreshTimer)

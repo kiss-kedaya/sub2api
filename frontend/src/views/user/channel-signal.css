@@ -279,6 +279,7 @@
 /* Platform group label above its cards: small muted caps with a count badge. */
 .console-signal .signal-channel-page .signal-platform-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-height: 24px;

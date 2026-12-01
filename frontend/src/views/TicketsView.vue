@@ -160,6 +160,42 @@
         @drop="onNewTicketDrop"
       >
         <div v-if="newTicketDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
+        <div
+          v-if="!admin"
+          class="ticket-create-note rounded-lg border px-2.5 py-2 flex-wrap justify-between gap-2"
+          :class="
+            vendorActiveIncidents.length > 0
+              ? 'ticket-create-note-warning'
+              : 'border-default bg-muted/40'
+          "
+          data-testid="tickets-vendor-status-hint"
+          role="status"
+        >
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <span
+              v-if="vendorActiveIncidents.length > 0"
+              class="size-2 shrink-0 rounded-full"
+              :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+              aria-hidden="true"
+            />
+            <Icon v-else name="infoCircle" size="sm" />
+            <span class="min-w-0 break-words">
+              {{
+                vendorActiveIncidents.length > 0
+                  ? t('tickets.vendorStatusIncidentHint', { vendors: vendorIncidentNamesText })
+                  : t('tickets.vendorStatusHint')
+              }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="ticket-text-button shrink-0"
+            data-testid="tickets-open-vendor-status"
+            @click="openVendorStatusDrawer"
+          >
+            {{ t('tickets.vendorStatusAction') }}<Icon name="arrowRight" size="xs" />
+          </button>
+        </div>
         <div v-if="isBalanceInsufficient" class="ticket-create-note ticket-create-note-warning" data-testid="tickets-modal-balance-notice" role="status">
           <div class="tickets-quota-balance-body">
             <Icon name="wallet" size="sm" />
@@ -220,6 +256,7 @@
       <template #footer><button class="btn btn-secondary" type="button" :disabled="proactiveSending" @click="closeProactive">{{ t('tickets.cancel') }}</button><button class="btn btn-primary" type="submit" form="proactive-ticket-form" :disabled="proactiveSending || !canSubmitProactive"><Icon :name="proactiveSending ? 'refresh' : 'arrowUp'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': proactiveSending }" />{{ t('tickets.proactiveSend') }}</button></template>
     </BaseDialog>
     <ConfirmDialog :show="closeDialogOpen" :title="t('tickets.closeTitle')" :message="t('tickets.closeMessage')" :confirm-text="t('tickets.close')" @cancel="closeDialogOpen = false" @confirm="closeTicket" />
+    <VendorStatusDrawer v-if="!admin && vendorStatusDrawerMounted" :open="vendorStatusDrawerOpen" @close="vendorStatusDrawerOpen = false" />
   </AppLayout>
 </template>
 
@@ -236,6 +273,8 @@ import Select from '@/components/common/Select.vue'
 import TicketImagePicker from '@/components/tickets/TicketImagePicker.vue'
 import TicketStatusBadge from '@/components/tickets/TicketStatusBadge.vue'
 import TicketTimeline from '@/components/tickets/TicketTimeline.vue'
+import VendorStatusDrawer from '@/components/user/monitor/VendorStatusDrawer.vue'
+import { useVendorStatus } from '@/composables/useVendorStatus'
 import {
   TICKET_IMAGE_MAX_COUNT,
   clearPendingImages,
@@ -359,6 +398,23 @@ const newTicketCategoryOptions = computed(() =>
   ticketCategories.map((category) => ({ value: category, label: t(`tickets.categories.${category}`) }))
 )
 const newTicketOpen = ref(false)
+const vendorStatusDrawerMounted = ref(false)
+const vendorStatusDrawerOpen = ref(false)
+function openVendorStatusDrawer() {
+  vendorStatusDrawerMounted.value = true
+  vendorStatusDrawerOpen.value = true
+}
+const {
+  activeIncidents: vendorActiveIncidents,
+  worstIncidentSeverity: vendorWorstSeverity,
+  load: loadVendorStatus,
+} = useVendorStatus()
+const vendorIncidentNamesText = computed(() => {
+  const isZh = (locale.value || 'zh').toLowerCase().startsWith('zh')
+  return vendorActiveIncidents.value
+    .map((item) => (isZh ? item.name_zh : item.name_en))
+    .join(isZh ? '、' : ', ')
+})
 const ticketAPI = computed(() => ticketsAPI(props.admin))
 const proactiveOpen = ref(false)
 const proactiveUserSearch = ref('')
@@ -480,6 +536,7 @@ function onComposerDrop(event: DragEvent) {
 function openNewTicket() {
   if (!canCreateTicket.value || loading.value) return
   newTicketOpen.value = true
+  void loadVendorStatus()
 }
 function closeNewTicket() {
   if (mutating.value) return

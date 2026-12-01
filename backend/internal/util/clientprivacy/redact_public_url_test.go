@@ -25,11 +25,15 @@ const (
 // 逼着改动经过审查。
 var auditedPublicVendorHosts = []string{
 	"console.anthropic.com", "docs.anthropic.com", "platform.claude.com", "docs.claude.com",
-	"support.anthropic.com", "status.anthropic.com",
+	"support.anthropic.com", "status.anthropic.com", "status.claude.com",
 	"www.anthropic.com", "anthropic.com",
 	"platform.openai.com", "help.openai.com", "status.openai.com", "community.openai.com",
 	"www.openai.com", "openai.com",
-	"ai.google.dev", "cloud.google.com", "console.cloud.google.com", "support.google.com",
+	"ai.google.dev", "aistudio.google.com", "cloud.google.com", "console.cloud.google.com",
+	"status.cloud.google.com", "support.google.com",
+	"status.x.ai", "status.mistral.ai", "status.cohere.com", "status.perplexity.com",
+	"status.deepseek.com", "status.moonshot.cn", "bigmodel.cn",
+	"status.aliyun.com", "cloud.baidu.com",
 }
 
 func TestPublicVendorHostListIsExact(t *testing.T) {
@@ -130,11 +134,14 @@ func TestURLKeeperKeepsWholeMatchAndBoundsCount(t *testing.T) {
 // 以下都必须和旧行为逐字一致：整条链接换成 [redacted]。
 func TestTextStillRedactsNonPublicURLs(t *testing.T) {
 	for _, link := range []string{
-		// 上游 / 中转地址
+		// 上游 / 中转 / 聚合路由 / 过宽域名（严禁放行）
 		"https://relay.example.test/v1/messages",
 		"https://api.anthropic.com/v1/messages",
 		"https://api.openai.com/v1/responses",
 		"https://generativelanguage.googleapis.com/v1beta/models",
+		"https://status.openrouter.ai",
+		"https://status.openrouter.ai/incidents/abc",
+		"https://www.google.com/appsstatus/dashboard/",
 		// 近似域名
 		"https://console.anthropic.com.evil.test/appeal",
 		"https://anthropic.com.evil.test/",
