@@ -195,17 +195,9 @@ func (h *GatewayHandler) keyAccountSubscriptions(subs []service.UserSubscription
 		if sub.Group == nil || !sub.IsActive() {
 			continue
 		}
-		if sub.NeedsDailyResetAt(now) {
-			sub.DailyUsageUSD = 0
-		}
-		if reset := sub.WeeklyResetTime(); reset != nil && !now.Before(*reset) {
-			sub.WeeklyUsageUSD = 0
-		}
-		if reset := sub.MonthlyResetTime(); reset != nil && !now.Before(*reset) {
-			sub.MonthlyUsageUSD = 0
-		}
+		effective := lazyResetSubscriptionUsageAt(sub.Group, &sub, now)
 		item := keyAccountSubscription{GroupID: sub.GroupID, GroupName: sub.Group.Name, ExpiresAt: sub.ExpiresAt.UTC()}
-		if remaining := h.calculateSubscriptionRemaining(sub.Group, &sub); remaining < 0 {
+		if remaining := h.calculateSubscriptionRemainingAt(sub.Group, &effective, now); remaining < 0 {
 			item.Unlimited = true
 		} else {
 			item.Remaining = &remaining

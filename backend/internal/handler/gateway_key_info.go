@@ -221,6 +221,29 @@ func (h *GatewayHandler) keyInfoGroups(ctx context.Context, apiKey *service.APIK
 	return out
 }
 
+func isTeamAPIKey(apiKey *service.APIKey) bool {
+	return apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0
+}
+
+func isTeamKeyUsable(apiKey *service.APIKey) bool {
+	if !isTeamAPIKey(apiKey) {
+		return true
+	}
+	if apiKey.Team == nil || !apiKey.Team.IsActive() {
+		return false
+	}
+	if apiKey.TeamMember == nil || !apiKey.TeamMember.IsActive() {
+		return false
+	}
+	if apiKey.TeamMember.IsQuotaExhausted() {
+		return false
+	}
+	if apiKey.Team.IsBudgetExhausted() {
+		return false
+	}
+	return true
+}
+
 // keyUsability explains, in one place, why a request made with this key right now would be refused for a reason
 // about the key. It mirrors the checks authentication performs; it does not predict upstream availability.
 func keyUsability(apiKey *service.APIKey, groups []keyInfoGroupRef) (bool, string) {
@@ -231,10 +254,18 @@ func keyUsability(apiKey *service.APIKey, groups []keyInfoGroupRef) (bool, strin
 		return false, "quota_exhausted"
 	case !apiKey.IsActive():
 		return false, "disabled"
+	case isTeamAPIKey(apiKey) && (apiKey.Team == nil || !apiKey.Team.IsActive()):
+		return false, "team_disabled"
+	case isTeamAPIKey(apiKey) && (apiKey.TeamMember == nil || !apiKey.TeamMember.IsActive()):
+		return false, "team_member_inactive"
 	case apiKey.GroupID == nil && len(groups) == 0:
 		return false, "no_group"
 	case len(groups) > 0 && groups[0].Status != service.StatusActive:
 		return false, "group_unavailable"
+	case isTeamAPIKey(apiKey) && apiKey.TeamMember.IsQuotaExhausted():
+		return false, "team_member_quota_exhausted"
+	case isTeamAPIKey(apiKey) && apiKey.Team.IsBudgetExhausted():
+		return false, "team_budget_exhausted"
 	}
 	return true, ""
 }
