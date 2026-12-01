@@ -38,6 +38,10 @@ type UpstreamChannelSession struct {
 	AccessToken  string
 	RefreshToken string
 	ExpiresAt    time.Time
+	// UserID is sent as New-Api-User for New API channels when positive.
+	UserID int64
+	// AuthKind distinguishes Bearer token ("", "token") from cookie session ("cookie").
+	AuthKind string
 }
 
 // Expired reports whether the access token needs a refresh.
@@ -63,27 +67,30 @@ type UpstreamAnnouncement struct {
 
 // UpstreamAPIKey is one upstream API key row.
 type UpstreamAPIKey struct {
-	ID          int64      `json:"id"`
-	Key         string     `json:"key,omitempty"`
-	Name        string     `json:"name"`
-	Status      string     `json:"status"`
-	GroupID     *int64     `json:"group_id"`
-	GroupName   string     `json:"group_name,omitempty"`
-	GroupRatio  float64    `json:"group_ratio,omitempty"`
-	Quota       float64    `json:"quota"`
-	QuotaUsed   float64    `json:"quota_used"`
-	ExpiresAt   *time.Time `json:"expires_at"`
-	CreatedAt   *time.Time `json:"created_at"`
-	UpdatedAt   *time.Time `json:"updated_at"`
-	LastUsedAt  *time.Time `json:"last_used_at"`
-	IPWhitelist []string   `json:"ip_whitelist"`
-	IPBlacklist []string   `json:"ip_blacklist"`
-	RateLimit5h float64    `json:"rate_limit_5h"`
-	RateLimit1d float64    `json:"rate_limit_1d"`
-	RateLimit7d float64    `json:"rate_limit_7d"`
-	Usage5h     float64    `json:"usage_5h"`
-	Usage1d     float64    `json:"usage_1d"`
-	Usage7d     float64    `json:"usage_7d"`
+	ID             int64      `json:"id"`
+	Key            string     `json:"key,omitempty"`
+	KeyMasked      string     `json:"key_masked,omitempty"`
+	Name           string     `json:"name"`
+	Status         string     `json:"status"`
+	GroupID        *int64     `json:"group_id"`
+	GroupName      string     `json:"group_name,omitempty"`
+	GroupRatio     float64    `json:"group_ratio,omitempty"`
+	Quota          float64    `json:"quota"`
+	QuotaUsed      float64    `json:"quota_used"`
+	RemainQuota    float64    `json:"remain_quota,omitempty"`
+	UnlimitedQuota bool       `json:"unlimited_quota,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at"`
+	CreatedAt      *time.Time `json:"created_at"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	LastUsedAt     *time.Time `json:"last_used_at"`
+	IPWhitelist    []string   `json:"ip_whitelist"`
+	IPBlacklist    []string   `json:"ip_blacklist"`
+	RateLimit5h    float64    `json:"rate_limit_5h"`
+	RateLimit1d    float64    `json:"rate_limit_1d"`
+	RateLimit7d    float64    `json:"rate_limit_7d"`
+	Usage5h        float64    `json:"usage_5h"`
+	Usage1d        float64    `json:"usage_1d"`
+	Usage7d        float64    `json:"usage_7d"`
 }
 
 // UpstreamAPIKeyPage is one page of upstream API keys.
@@ -114,24 +121,29 @@ type UpstreamAPIKeyQuery struct {
 
 // UpstreamAPIKeyCreateRequest mirrors the upstream create payload.
 type UpstreamAPIKeyCreateRequest struct {
-	Name          string
-	GroupID       *int64
-	CustomKey     string
-	Quota         *float64
-	ExpiresInDays *int
-	RateLimit5h   *float64
-	RateLimit1d   *float64
-	RateLimit7d   *float64
-	IPWhitelist   []string
-	IPBlacklist   []string
+	Name           string
+	GroupID        *int64
+	GroupName      string
+	CustomKey      string
+	Quota          *float64
+	UnlimitedQuota *bool
+	ExpiresInDays  *int
+	RateLimit5h    *float64
+	RateLimit1d    *float64
+	RateLimit7d    *float64
+	IPWhitelist    []string
+	IPBlacklist    []string
 }
 
 // UpstreamAPIKeyUpdateRequest mirrors the upstream update payload.
 type UpstreamAPIKeyUpdateRequest struct {
 	Name                *string
 	GroupID             *int64
+	GroupName           *string
 	Status              *string
 	Quota               *float64
+	RemainQuota         *float64
+	UnlimitedQuota      *bool
 	ExpiresAt           *string
 	IPWhitelist         *[]string
 	IPBlacklist         *[]string
@@ -354,68 +366,113 @@ func truncateUpstreamChannelText(text string) string {
 	return text
 }
 
-func (c *UpstreamChannelClient) doJSON(
+type upstreamChannelHTTPError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *upstreamChannelHTTPError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("upstream HTTP %d: %s", e.StatusCode, e.Message)
+}
+
+func upstreamHTTPStatus(err error) int {
+	var httpErr *upstreamChannelHTTPError
+	if errors.As(err, &httpErr) && httpErr != nil {
+		return httpErr.StatusCode
+	}
+	return 0
+}
+
+func (c *UpstreamChannelClient) doRaw(
 	ctx context.Context,
 	siteURL, proxyURL, method, path string,
-	session *UpstreamChannelSession,
+	headers http.Header,
 	payload any,
-) ([]byte, error) {
+) ([]byte, http.Header, int, error) {
 	site := strings.TrimRight(strings.TrimSpace(siteURL), "/")
 	if site == "" {
-		return nil, errors.New("upstream site url is empty")
+		return nil, nil, 0, errors.New("upstream site url is empty")
 	}
 	// The stored address is checked again right before each request: it may have
 	// been saved before the operator tightened the outbound policy.
 	if c.urlCheck != nil {
 		checked, checkErr := c.urlCheck(site)
 		if checkErr != nil {
-			return nil, checkErr
+			return nil, nil, 0, checkErr
 		}
 		site = strings.TrimRight(checked, "/")
 	}
 	client, err := c.httpClient(proxyURL)
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	var reader io.Reader
 	if payload != nil {
 		encoded, marshalErr := json.Marshal(payload)
 		if marshalErr != nil {
-			return nil, fmt.Errorf("encode request: %w", marshalErr)
+			return nil, nil, 0, fmt.Errorf("encode request: %w", marshalErr)
 		}
 		reader = bytes.NewReader(encoded)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, site+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return nil, nil, 0, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if session != nil && strings.TrimSpace(session.AccessToken) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(session.AccessToken))
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("upstream request failed: %w", err)
+		return nil, nil, 0, fmt.Errorf("upstream request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, upstreamChannelMaxBodyBytes+1))
 	if readErr != nil {
-		return nil, errors.New("upstream response read failed")
+		return nil, resp.Header, resp.StatusCode, errors.New("upstream response read failed")
 	}
 	if len(body) > upstreamChannelMaxBodyBytes {
-		return nil, errors.New("upstream response too large")
+		return nil, resp.Header, resp.StatusCode, errors.New("upstream response too large")
+	}
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		return nil, resp.Header, resp.StatusCode, &upstreamChannelHTTPError{
+			StatusCode: resp.StatusCode,
+			Message:    "upstream redirect blocked",
+		}
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		message := upstreamChannelErrorMessage(body)
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
 		}
-		return nil, fmt.Errorf("upstream HTTP %d: %s", resp.StatusCode, message)
+		return nil, resp.Header, resp.StatusCode, &upstreamChannelHTTPError{
+			StatusCode: resp.StatusCode,
+			Message:    message,
+		}
 	}
-	return body, nil
+	return body, resp.Header, resp.StatusCode, nil
+}
+
+func (c *UpstreamChannelClient) doJSON(
+	ctx context.Context,
+	siteURL, proxyURL, method, path string,
+	session *UpstreamChannelSession,
+	payload any,
+) ([]byte, error) {
+	headers := make(http.Header)
+	if session != nil && strings.TrimSpace(session.AccessToken) != "" {
+		headers.Set("Authorization", "Bearer "+strings.TrimSpace(session.AccessToken))
+	}
+	body, _, _, err := c.doRaw(ctx, siteURL, proxyURL, method, path, headers, payload)
+	return body, err
 }
 
 // PublicSettings reads whether the upstream login needs a Turnstile token.

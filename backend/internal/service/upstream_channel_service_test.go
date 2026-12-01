@@ -1,0 +1,426 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/require"
+)
+
+type memoryUpstreamChannelRepo struct {
+	nextID        int64
+	channels      map[int64]*UpstreamChannel
+	announcements map[int64][]UpstreamAnnouncementRecord
+}
+
+func newMemoryUpstreamChannelRepo() *memoryUpstreamChannelRepo {
+	return &memoryUpstreamChannelRepo{
+		nextID:        1,
+		channels:      make(map[int64]*UpstreamChannel),
+		announcements: make(map[int64][]UpstreamAnnouncementRecord),
+	}
+}
+
+func cloneChannel(c *UpstreamChannel) *UpstreamChannel {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	if c.AuthUserID != nil {
+		v := *c.AuthUserID
+		cp.AuthUserID = &v
+	}
+	if c.SessionExpiresAt != nil {
+		v := *c.SessionExpiresAt
+		cp.SessionExpiresAt = &v
+	}
+	if c.LastLoginAt != nil {
+		v := *c.LastLoginAt
+		cp.LastLoginAt = &v
+	}
+	if c.LastSyncAt != nil {
+		v := *c.LastSyncAt
+		cp.LastSyncAt = &v
+	}
+	if c.Tags != nil {
+		cp.Tags = append([]string(nil), c.Tags...)
+	}
+	return &cp
+}
+
+func (r *memoryUpstreamChannelRepo) ListUpstreamChannels(_ context.Context, filter UpstreamChannelFilter) ([]UpstreamChannel, int64, error) {
+	out := make([]UpstreamChannel, 0, len(r.channels))
+	for _, ch := range r.channels {
+		if filter.Status != "" && ch.Status != filter.Status {
+			continue
+		}
+		if filter.SiteKind != "" && ch.SiteKind != filter.SiteKind {
+			continue
+		}
+		out = append(out, *cloneChannel(ch))
+	}
+	return out, int64(len(out)), nil
+}
+
+func (r *memoryUpstreamChannelRepo) GetUpstreamChannel(_ context.Context, id int64) (*UpstreamChannel, error) {
+	ch, ok := r.channels[id]
+	if !ok {
+		return nil, ErrUpstreamChannelNotFound
+	}
+	return cloneChannel(ch), nil
+}
+
+func (r *memoryUpstreamChannelRepo) CreateUpstreamChannel(_ context.Context, channel *UpstreamChannel) error {
+	cp := cloneChannel(channel)
+	cp.ID = r.nextID
+	r.nextID++
+	now := time.Now().UTC()
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	r.channels[cp.ID] = cp
+	channel.ID = cp.ID
+	return nil
+}
+
+func (r *memoryUpstreamChannelRepo) UpdateUpstreamChannel(_ context.Context, channel *UpstreamChannel) error {
+	if _, ok := r.channels[channel.ID]; !ok {
+		return ErrUpstreamChannelNotFound
+	}
+	cp := cloneChannel(channel)
+	cp.UpdatedAt = time.Now().UTC()
+	r.channels[channel.ID] = cp
+	return nil
+}
+
+func (r *memoryUpstreamChannelRepo) DeleteUpstreamChannel(_ context.Context, id int64) error {
+	delete(r.channels, id)
+	delete(r.announcements, id)
+	return nil
+}
+
+func (r *memoryUpstreamChannelRepo) ListUpstreamChannelsForSync(_ context.Context) ([]UpstreamChannel, error) {
+	out := make([]UpstreamChannel, 0, len(r.channels))
+	for _, ch := range r.channels {
+		if ch.Status == UpstreamChannelStatusActive && ch.SyncAnnouncements {
+			out = append(out, *cloneChannel(ch))
+		}
+	}
+	return out, nil
+}
+
+func (r *memoryUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Context, channelID int64, items []UpstreamAnnouncement) (int, int, error) {
+	existing := r.announcements[channelID]
+	byKey := make(map[string]int, len(existing))
+	for i, rec := range existing {
+		byKey[rec.SourceKey] = i
+	}
+	added, updated := 0, 0
+	for _, item := range items {
+		if idx, ok := byKey[item.SourceKey]; ok {
+			existing[idx].Title = item.Title
+			existing[idx].Content = item.Content
+			updated++
+		} else {
+			existing = append(existing, UpstreamAnnouncementRecord{
+				ID:          int64(len(existing) + 1),
+				ChannelID:   channelID,
+				SourceKey:   item.SourceKey,
+				Title:       item.Title,
+				Content:     item.Content,
+				NotifyMode:  item.NotifyMode,
+				PublishedAt: item.PublishedAt,
+				FirstSeenAt: time.Now().UTC(),
+			})
+			added++
+		}
+	}
+	r.announcements[channelID] = existing
+	return added, updated, nil
+}
+
+func (r *memoryUpstreamChannelRepo) CountUpstreamAnnouncements(_ context.Context, channelID int64) (int64, error) {
+	return int64(len(r.announcements[channelID])), nil
+}
+
+func (r *memoryUpstreamChannelRepo) ListUpstreamAnnouncements(_ context.Context, channelID int64, _, _ int) ([]UpstreamAnnouncementRecord, int64, error) {
+	items := r.announcements[channelID]
+	return items, int64(len(items)), nil
+}
+
+func (r *memoryUpstreamChannelRepo) MarkUpstreamAnnouncementsPushed(_ context.Context, channelID int64) error {
+	now := time.Now().UTC()
+	for i := range r.announcements[channelID] {
+		r.announcements[channelID][i].PushedAt = &now
+	}
+	return nil
+}
+
+func (r *memoryUpstreamChannelRepo) RecordNotificationDelivery(_ context.Context, _ NotificationDelivery) error {
+	return nil
+}
+
+func (r *memoryUpstreamChannelRepo) PruneNotificationDeliveries(_ context.Context, _ time.Time) error {
+	return nil
+}
+
+func newTestUpstreamChannelService(t *testing.T) (*UpstreamChannelService, *memoryUpstreamChannelRepo) {
+	t.Helper()
+	repo := newMemoryUpstreamChannelRepo()
+	svc := NewUpstreamChannelService(repo, outboundTestEncryptor{})
+	svc.client.SetPrivateTargetsAllowed(true)
+	return svc, repo
+}
+
+func TestUpstreamChannelServiceNewAPITokenModeEndToEnd(t *testing.T) {
+	server := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/status":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"success": true,
+				"data":    map[string]any{"system_name": "Star NewAPI", "quota_per_unit": 500000, "display_in_currency": true},
+			})
+		case "/api/notice":
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": "Welcome to Star NewAPI"})
+		case "/api/user/self":
+			require.Equal(t, "Bearer test-sys-token-01", r.Header.Get("Authorization"))
+			require.Equal(t, "88", r.Header.Get("New-Api-User"))
+			writeJSON(w, http.StatusOK, map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"id": 88, "username": "star_ops", "group": "vip",
+					"quota": 2000000, "used_quota": 500000, "request_count": 33,
+				},
+			})
+		case "/api/user/self/groups":
+			writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "message": "not found"})
+		case "/api/token/":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"success": true,
+				"data": []map[string]any{{
+					"id": 5, "name": "k1", "key": "rawTok12345678", "status": 1,
+					"remain_quota": 500000, "used_quota": 0, "unlimited_quota": false, "group": "vip",
+				}},
+			})
+		case "/api/user/topup":
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "ok", "data": 1000000})
+		default:
+			t.Fatalf("unexpected upstream request path: %s %s", r.Method, r.URL.Path)
+		}
+	})
+
+	svc, _ := newTestUpstreamChannelService(t)
+	uid := int64(88)
+	created, err := svc.Create(context.Background(), UpstreamChannelInput{
+		Name:        "Star Site",
+		SiteKind:    UpstreamChannelSiteKindNewAPI,
+		SiteURL:     server.URL,
+		AuthUserID:  &uid,
+		AccessToken: "test-sys-token-01",
+	})
+	require.NoError(t, err)
+	require.Equal(t, UpstreamChannelSiteKindNewAPI, created.SiteKind)
+	require.Equal(t, "uid:88", created.Username)
+	require.True(t, created.HasAccessToken)
+	require.True(t, created.HasSession)
+	require.False(t, created.HasPassword)
+
+	// JSON serialization must never leak plaintext secrets.
+	encoded, err := json.Marshal(created)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "test-sys-token-01")
+
+	// Login verifies System Access Token via /api/user/self.
+	signedIn, err := svc.Login(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.NotNil(t, signedIn.LastLoginAt)
+	require.True(t, signedIn.HasAccessToken)
+
+	// BalanceDetail returns rich USD metrics.
+	bal, err := svc.BalanceDetail(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, 4.0, bal.Balance)
+	require.NotNil(t, bal.UsedBalance)
+	require.Equal(t, 1.0, *bal.UsedBalance)
+	require.Equal(t, "vip", bal.Group)
+	require.Equal(t, "USD", bal.Unit)
+
+	// SyncAnnouncements fetches /api/notice.
+	syncRes, err := svc.SyncAnnouncements(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, syncRes.Fetched)
+	require.Equal(t, 1, syncRes.Added)
+
+	// APIKeyGroups degrades cleanly on 404.
+	groups, err := svc.APIKeyGroups(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Empty(t, groups)
+
+	// APIKeys works.
+	keys, err := svc.APIKeys(context.Background(), created.ID, UpstreamAPIKeyQuery{})
+	require.NoError(t, err)
+	require.Len(t, keys.Items, 1)
+
+	// Redeem works.
+	redeem, err := svc.Redeem(context.Background(), created.ID, "CODE-NEWAPI", true)
+	require.NoError(t, err)
+	require.Equal(t, 2.0, redeem.Value)
+
+	// Unsupported Sub2API operations return 501 UNSUPPORTED_FOR_SITE_KIND without hitting upstream.
+	for name, callErr := range map[string]error{
+		"RechargeInfo": func() error { _, e := svc.RechargeInfo(context.Background(), created.ID); return e }(),
+		"CreateRecharge": func() error {
+			_, e := svc.CreateRecharge(context.Background(), created.ID, UpstreamRechargeRequest{Amount: 10, PaymentMethod: "alipay"}, true)
+			return e
+		}(),
+		"SubscriptionInfo":  func() error { _, e := svc.SubscriptionInfo(context.Background(), created.ID); return e }(),
+		"SubscriptionUsage": func() error { _, e := svc.SubscriptionUsage(context.Background(), created.ID); return e }(),
+		"CreateSubscription": func() error {
+			_, e := svc.CreateSubscription(context.Background(), created.ID, UpstreamSubscriptionRequest{PlanID: "1", PaymentMethod: "alipay"}, true)
+			return e
+		}(),
+	} {
+		require.Error(t, callErr, name)
+		require.True(t, errors.Is(callErr, ErrUpstreamChannelUnsupportedForSiteKind), name)
+		require.Equal(t, http.StatusNotImplemented, infraerrors.Code(callErr), name)
+		require.Equal(t, "UNSUPPORTED_FOR_SITE_KIND", infraerrors.Reason(callErr), name)
+	}
+}
+
+func TestUpstreamChannelServiceNewAPICookieReloginOn401(t *testing.T) {
+	var loginCount atomic.Int32
+	var selfCount atomic.Int32
+
+	server := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/user/login":
+			n := loginCount.Add(1)
+			http.SetCookie(w, &http.Cookie{
+				Name:   "session",
+				Value:  "sess-" + string(rune('0'+n)),
+				MaxAge: 3600,
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": 99, "username": "bob"}})
+		case "/api/user/self":
+			c := selfCount.Add(1)
+			if c == 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "expired cookie"})
+				return
+			}
+			require.Equal(t, "session=sess-2", r.Header.Get("Cookie"))
+			require.Equal(t, "99", r.Header.Get("New-Api-User"))
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": 99, "quota": 500000}})
+		case "/api/status":
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	svc, _ := newTestUpstreamChannelService(t)
+	created, err := svc.Create(context.Background(), UpstreamChannelInput{
+		Name:     "Cookie NewAPI",
+		SiteKind: UpstreamChannelSiteKindNewAPI,
+		SiteURL:  server.URL,
+		Username: "bob",
+		Password: "bob-password-1",
+	})
+	require.NoError(t, err)
+	require.False(t, created.HasAccessToken)
+	require.True(t, created.HasPassword)
+
+	// First login populates cookie + AuthUserID=99.
+	signedIn, err := svc.Login(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.NotNil(t, signedIn.AuthUserID)
+	require.Equal(t, int64(99), *signedIn.AuthUserID)
+
+	// Balance hits 401 once, transparently re-logins, and succeeds on retry.
+	bal, err := svc.Balance(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1.0, bal)
+	require.EqualValues(t, 2, loginCount.Load())
+}
+
+func TestUpstreamChannelServiceOriginChangeNeverReusesSecrets(t *testing.T) {
+	svc, repo := newTestUpstreamChannelService(t)
+	uid := int64(12)
+
+	// New API channel: changing origin without new access_token/password is rejected and stored secret stays intact on original row.
+	newAPICh, err := svc.Create(context.Background(), UpstreamChannelInput{
+		Name:        "Origin NewAPI",
+		SiteKind:    UpstreamChannelSiteKindNewAPI,
+		SiteURL:     "https://a.example.com",
+		AuthUserID:  &uid,
+		AccessToken: "origin-a-token",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.Update(context.Background(), newAPICh.ID, UpstreamChannelInput{
+		SiteURL: "https://b.example.com",
+	})
+	require.ErrorContains(t, err, "changing site url origin requires supplying a new access token or password")
+
+	// Same origin (path change) keeps stored secret.
+	sameOriginUpdated, err := svc.Update(context.Background(), newAPICh.ID, UpstreamChannelInput{
+		SiteURL: "https://a.example.com/subpath/",
+		Notes:   "same origin path edit",
+	})
+	require.NoError(t, err)
+	require.True(t, sameOriginUpdated.HasAccessToken)
+
+	// Origin change WITH new token succeeds and replaces old encrypted token.
+	originReplaced, err := svc.Update(context.Background(), newAPICh.ID, UpstreamChannelInput{
+		SiteURL:     "https://b.example.com",
+		AuthUserID:  &uid,
+		AccessToken: "origin-b-token",
+	})
+	require.NoError(t, err)
+	stored := repo.channels[originReplaced.ID]
+	plain, decErr := svc.decrypt(stored.AccessToken)
+	require.NoError(t, decErr)
+	require.Equal(t, newAPITokenSecretPrefix+"origin-b-token", plain)
+
+	// Sub2API channel: changing origin without new password is also rejected.
+	subCh, err := svc.Create(context.Background(), UpstreamChannelInput{
+		Name:            "Origin Sub2API",
+		SiteKind:        UpstreamChannelSiteKindSub2API,
+		SiteURL:         "https://sub-a.example.com",
+		Username:        "ops@example.com",
+		Password:        "sub-a-pass",
+		CaptchaEndpoint: "https://cap-a.example.com",
+		CaptchaAPIKey:   "cap-a-secret",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.Update(context.Background(), subCh.ID, UpstreamChannelInput{
+		SiteURL: "https://sub-b.example.com",
+	})
+	require.ErrorContains(t, err, "changing site url origin requires supplying a new password")
+
+	// Changing captcha endpoint origin without new captcha key wipes old captcha key.
+	capUpdated, err := svc.Update(context.Background(), subCh.ID, UpstreamChannelInput{
+		CaptchaEndpoint: "https://cap-b.example.com",
+	})
+	require.NoError(t, err)
+	require.False(t, capUpdated.HasCaptchaKey)
+	require.Empty(t, repo.channels[subCh.ID].CaptchaAPIKey)
+}
+
+func TestUpstreamChannelAuditBodyRedactsSecrets(t *testing.T) {
+	rawPayload := `{"name":"prod","site_kind":"newapi","site_url":"https://newapi.example.com","auth_user_id":12,"access_token":"secret-newapi-token-999","password":"secret-login-pass-999","captcha_api_key":"secret-captcha-key-999"}`
+	redacted := RedactAuditBody([]byte(rawPayload), "application/json")
+	require.NotContains(t, redacted, "secret-newapi-token-999")
+	require.NotContains(t, redacted, "secret-login-pass-999")
+	require.NotContains(t, redacted, "secret-captcha-key-999")
+	require.True(t, strings.Contains(redacted, `"site_kind":"newapi"`))
+	require.True(t, strings.Contains(redacted, `"access_token":"***"`))
+	require.True(t, strings.Contains(redacted, `"password":"***"`))
+	require.True(t, strings.Contains(redacted, `"captcha_api_key":"***"`))
+}

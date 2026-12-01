@@ -51,9 +51,15 @@ func upstreamKeyID(c *gin.Context) (int64, bool) {
 
 type upstreamChannelRequest struct {
 	Name              string   `json:"name"`
+	SiteKind          string   `json:"site_kind"`
 	SiteURL           string   `json:"site_url"`
 	Username          string   `json:"username"`
+	AuthUserID        *int64   `json:"auth_user_id"`
+	ClearAuthUserID   bool     `json:"clear_auth_user_id"`
 	Password          string   `json:"password"`
+	ClearPassword     bool     `json:"clear_password"`
+	AccessToken       string   `json:"access_token"`
+	ClearAccessToken  bool     `json:"clear_access_token"`
 	TurnstileEnabled  *bool    `json:"turnstile_enabled"`
 	CaptchaProvider   string   `json:"captcha_provider"`
 	CaptchaAPIKey     string   `json:"captcha_api_key"`
@@ -67,7 +73,10 @@ type upstreamChannelRequest struct {
 
 func (r upstreamChannelRequest) toInput() service.UpstreamChannelInput {
 	return service.UpstreamChannelInput{
-		Name: r.Name, SiteURL: r.SiteURL, Username: r.Username, Password: r.Password,
+		Name: r.Name, SiteKind: r.SiteKind, SiteURL: r.SiteURL, Username: r.Username,
+		AuthUserID: r.AuthUserID, ClearAuthUserID: r.ClearAuthUserID,
+		Password: r.Password, ClearPassword: r.ClearPassword,
+		AccessToken: r.AccessToken, ClearAccessToken: r.ClearAccessToken,
 		TurnstileEnabled: r.TurnstileEnabled, CaptchaProvider: r.CaptchaProvider,
 		CaptchaAPIKey: r.CaptchaAPIKey, CaptchaEndpoint: r.CaptchaEndpoint,
 		ProxyURL: r.ProxyURL, SyncAnnouncements: r.SyncAnnouncements,
@@ -82,7 +91,7 @@ func (h *UpstreamChannelHandler) List(c *gin.Context) {
 	}
 	page, pageSize := response.ParsePagination(c)
 	items, total, err := h.svc.List(c.Request.Context(), service.UpstreamChannelFilter{
-		Search: c.Query("search"), Status: c.Query("status"), Page: page, PageSize: pageSize,
+		Search: c.Query("search"), Status: c.Query("status"), SiteKind: c.Query("site_kind"), Page: page, PageSize: pageSize,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -194,12 +203,12 @@ func (h *UpstreamChannelHandler) Balance(c *gin.Context) {
 	if !ok {
 		return
 	}
-	balance, err := h.svc.Balance(c.Request.Context(), id)
+	detail, err := h.svc.BalanceDetail(c.Request.Context(), id)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"channel_id": id, "balance": balance})
+	response.Success(c, detail)
 }
 
 // SyncAnnouncements POST /api/v1/admin/upstream-monitor/channels/:id/announcements/sync
@@ -286,16 +295,18 @@ func (h *UpstreamChannelHandler) APIKeyGroups(c *gin.Context) {
 }
 
 type upstreamAPIKeyCreateRequest struct {
-	Name          string   `json:"name"`
-	GroupID       *int64   `json:"group_id"`
-	CustomKey     string   `json:"custom_key"`
-	Quota         *float64 `json:"quota"`
-	ExpiresInDays *int     `json:"expires_in_days"`
-	RateLimit5h   *float64 `json:"rate_limit_5h"`
-	RateLimit1d   *float64 `json:"rate_limit_1d"`
-	RateLimit7d   *float64 `json:"rate_limit_7d"`
-	IPWhitelist   []string `json:"ip_whitelist"`
-	IPBlacklist   []string `json:"ip_blacklist"`
+	Name           string   `json:"name"`
+	GroupID        *int64   `json:"group_id"`
+	GroupName      string   `json:"group_name"`
+	CustomKey      string   `json:"custom_key"`
+	Quota          *float64 `json:"quota"`
+	UnlimitedQuota *bool    `json:"unlimited_quota"`
+	ExpiresInDays  *int     `json:"expires_in_days"`
+	RateLimit5h    *float64 `json:"rate_limit_5h"`
+	RateLimit1d    *float64 `json:"rate_limit_1d"`
+	RateLimit7d    *float64 `json:"rate_limit_7d"`
+	IPWhitelist    []string `json:"ip_whitelist"`
+	IPBlacklist    []string `json:"ip_blacklist"`
 }
 
 // CreateAPIKey POST /api/v1/admin/upstream-monitor/channels/:id/api-keys
@@ -313,7 +324,8 @@ func (h *UpstreamChannelHandler) CreateAPIKey(c *gin.Context) {
 		return
 	}
 	key, err := h.svc.CreateAPIKey(c.Request.Context(), id, service.UpstreamAPIKeyCreateRequest{
-		Name: req.Name, GroupID: req.GroupID, CustomKey: req.CustomKey, Quota: req.Quota,
+		Name: req.Name, GroupID: req.GroupID, GroupName: req.GroupName,
+		CustomKey: req.CustomKey, Quota: req.Quota, UnlimitedQuota: req.UnlimitedQuota,
 		ExpiresInDays: req.ExpiresInDays, RateLimit5h: req.RateLimit5h,
 		RateLimit1d: req.RateLimit1d, RateLimit7d: req.RateLimit7d,
 		IPWhitelist: req.IPWhitelist, IPBlacklist: req.IPBlacklist,
@@ -328,8 +340,11 @@ func (h *UpstreamChannelHandler) CreateAPIKey(c *gin.Context) {
 type upstreamAPIKeyUpdateRequest struct {
 	Name                *string   `json:"name"`
 	GroupID             *int64    `json:"group_id"`
+	GroupName           *string   `json:"group_name"`
 	Status              *string   `json:"status"`
 	Quota               *float64  `json:"quota"`
+	RemainQuota         *float64  `json:"remain_quota"`
+	UnlimitedQuota      *bool     `json:"unlimited_quota"`
 	ExpiresAt           *string   `json:"expires_at"`
 	IPWhitelist         *[]string `json:"ip_whitelist"`
 	IPBlacklist         *[]string `json:"ip_blacklist"`
@@ -359,7 +374,8 @@ func (h *UpstreamChannelHandler) UpdateAPIKey(c *gin.Context) {
 		return
 	}
 	key, err := h.svc.UpdateAPIKey(c.Request.Context(), id, keyID, service.UpstreamAPIKeyUpdateRequest{
-		Name: req.Name, GroupID: req.GroupID, Status: req.Status, Quota: req.Quota,
+		Name: req.Name, GroupID: req.GroupID, GroupName: req.GroupName, Status: req.Status,
+		Quota: req.Quota, RemainQuota: req.RemainQuota, UnlimitedQuota: req.UnlimitedQuota,
 		ExpiresAt: req.ExpiresAt, IPWhitelist: req.IPWhitelist, IPBlacklist: req.IPBlacklist,
 		ResetQuota: req.ResetQuota, RateLimit5h: req.RateLimit5h, RateLimit1d: req.RateLimit1d,
 		RateLimit7d: req.RateLimit7d, ResetRateLimitUsage: req.ResetRateLimitUsage,
