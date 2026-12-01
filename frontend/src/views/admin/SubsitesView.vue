@@ -217,6 +217,7 @@
               color="primary"
               class="shrink-0 justify-center"
               :loading="savingSelfApplyConfig"
+              :disabled="!cnameConfigLoaded || savingSelfApplyConfig"
               :label="t('admin.subsites.selfApplyConfig.save')"
               data-testid="admin-self-apply-config-save"
             />
@@ -2319,6 +2320,10 @@ async function loadSubsiteConfig() {
 }
 
 async function handleSaveSelfApplyConfig() {
+  if (!cnameConfigLoaded.value) {
+    appStore.showError(t('admin.subsites.cnameConfig.loadError'))
+    return
+  }
   const rawMin = String(selfApplyForm.min_total_recharged ?? '').trim()
   const rawFee = String(selfApplyForm.balance_fee ?? '').trim()
   if (rawMin === '' || rawFee === '') {

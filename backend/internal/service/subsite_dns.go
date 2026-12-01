@@ -293,10 +293,8 @@ func lookupSubsitePublicIPSet(ctx context.Context, resolver SubsiteDNSResolver, 
 	lookupCtx, cancel := context.WithTimeout(ctx, subsiteDNSLookupTimeout)
 	addrs, err := ipResolver.LookupIPAddr(lookupCtx, fqdn)
 	cancel()
-	if err == nil {
-		if set := extractPublicIPSet(addrs); len(set) > 0 {
-			return set
-		}
+	if err == nil && len(addrs) > 0 {
+		return extractPublicIPSet(addrs)
 	}
 	if fb, ok := resolver.(subsiteFallbackIPDNSResolver); ok && fb != nil {
 		if fbAddrs, fbErr := fb.LookupIPAddrFallback(ctx, fqdn); fbErr == nil {

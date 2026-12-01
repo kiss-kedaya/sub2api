@@ -5239,8 +5239,12 @@ const domainSummary = computed(() => {
   }
 })
 
+const erroredCountSource = ref<'overview' | 'domains'>('overview')
+
 const effectiveErroredDomainsCount = computed(() =>
-  domainsLoaded.value ? domainSummary.value.errored : Math.max(0, Number(overview.value?.errored_domains_count ?? 0)),
+  domainsLoaded.value && erroredCountSource.value === 'domains'
+    ? domainSummary.value.errored
+    : Math.max(0, Number(overview.value?.errored_domains_count ?? 0)),
 )
 
 const cleanedDomainCandidate = computed(() => cleanSubsiteDomainCandidate(newDomainInput.value))
@@ -5278,7 +5282,7 @@ let domainsLoadSeq = 0
 
 async function jumpToFirstErroredDomain() {
   activeTab.value = 'domains'
-  if (!domainsLoaded.value) {
+  if (!domainsLoaded.value || erroredCountSource.value === 'overview') {
     await (activeDomainsLoad || loadDomains())
   }
   const erroredDom = domains.value.find((d) => d.status === 'active' && d.cert_status === 'error')
@@ -5670,6 +5674,7 @@ function loadDomains(): Promise<void> {
       domains.value = res.items
       domainCnameTarget.value = res.cname_target || ''
       domainsLoaded.value = true
+      erroredCountSource.value = 'domains'
       syncWizardStateWithServerDomains()
     } catch (error) {
       appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -5734,7 +5739,10 @@ async function handleAddDomain() {
 
 async function handleVerifyDomain(dom: SubsiteDomain) {
   const targetDomainId = dom.id
+  const initialWizardDomainId = activeWizardDomainId.value
   verifyingDomainId.value = targetDomainId
+  const switchedWizardElsewhere = () =>
+    activeWizardDomainId.value !== initialWizardDomainId && activeWizardDomainId.value !== targetDomainId
   try {
     const res = await subsiteAdminAPI.verifyDomainDNS(targetDomainId)
     if (res.domain) {
@@ -5742,6 +5750,7 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
       if (idx !== -1) {
         domains.value = domains.value.map((item, i) => (i === idx ? { ...item, ...res.domain } : item))
       }
+      erroredCountSource.value = 'domains'
     }
     if (res.verified || res.reason_code === 'verified') {
       delete verifyFailureMessages[targetDomainId]
@@ -5759,7 +5768,7 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
       })
       verifyFailureMessages[targetDomainId] = msg
       appStore.showWarning(msg)
-      if (activeWizardDomainId.value !== targetDomainId || wizardStep.value !== 2) {
+      if (!switchedWizardElsewhere() && (activeWizardDomainId.value !== targetDomainId || wizardStep.value !== 2)) {
         activeWizardDomainId.value = targetDomainId
         wizardStep.value = 2
         pulseWizardCardFocus()
@@ -5768,7 +5777,7 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
       const msg = t('subsiteAdmin.domains.verifyPending')
       verifyFailureMessages[targetDomainId] = msg
       appStore.showWarning(msg)
-      if (activeWizardDomainId.value !== targetDomainId || wizardStep.value !== 2) {
+      if (!switchedWizardElsewhere() && (activeWizardDomainId.value !== targetDomainId || wizardStep.value !== 2)) {
         activeWizardDomainId.value = targetDomainId
         wizardStep.value = 2
         pulseWizardCardFocus()
@@ -5780,7 +5789,7 @@ async function handleVerifyDomain(dom: SubsiteDomain) {
     const msg = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
     verifyFailureMessages[targetDomainId] = msg
     appStore.showError(msg)
-    if (activeWizardDomainId.value !== targetDomainId || wizardStep.value !== 2) {
+    if (!switchedWizardElsewhere() && (activeWizardDomainId.value !== targetDomainId || wizardStep.value !== 2)) {
       activeWizardDomainId.value = targetDomainId
       wizardStep.value = 2
       pulseWizardCardFocus()
@@ -8137,6 +8146,7 @@ async function loadOverview() {
   try {
     const data = await subsiteAdminAPI.getOverview()
     overview.value = data
+    erroredCountSource.value = 'overview'
     if (data.cname_target) domainCnameTarget.value = data.cname_target
     if (data.subsite?.id) hydrateOnboardingFlags(data.subsite.id)
   } catch (error) {

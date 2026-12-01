@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -561,4 +562,35 @@ func TestSubsiteDNS_MultiTXTAndPublicResolverFallback(t *testing.T) {
 	require.True(t, chainedRes.Matched)
 	require.Equal(t, "lb.provider.test", chainedRes.ResolvedCname)
 	require.Equal(t, 2, chainedResolver.fallbackCNCalls)
+}
+
+type stubMixedPrimaryIPResolver struct {
+	stubSubsiteDNSResolver
+	primaryAddrs  []net.IPAddr
+	fallbackAddrs []net.IPAddr
+	fallbackCalls int
+}
+
+func (r *stubMixedPrimaryIPResolver) LookupIPAddr(_ context.Context, _ string) ([]net.IPAddr, error) {
+	return r.primaryAddrs, nil
+}
+
+func (r *stubMixedPrimaryIPResolver) LookupIPAddrFallback(_ context.Context, _ string) ([]net.IPAddr, error) {
+	r.fallbackCalls++
+	return r.fallbackAddrs, nil
+}
+
+func TestLookupSubsitePublicIPSet_MixedPrimaryDoesNotBypassViaFallback(t *testing.T) {
+	r := &stubMixedPrimaryIPResolver{
+		primaryAddrs: []net.IPAddr{
+			{IP: net.ParseIP("198.51.100.10")},
+			{IP: net.ParseIP("127.0.0.1")},
+		},
+		fallbackAddrs: []net.IPAddr{
+			{IP: net.ParseIP("198.51.100.10")},
+		},
+	}
+	got := lookupSubsitePublicIPSet(context.Background(), r, "mixed.example.test")
+	require.Nil(t, got, "mixed public+loopback primary answer must fail closed")
+	require.Equal(t, 0, r.fallbackCalls, "must not query fallback resolver when primary returned a non-empty mixed RRset")
 }

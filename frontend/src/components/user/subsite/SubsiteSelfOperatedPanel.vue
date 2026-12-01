@@ -1172,6 +1172,8 @@ function openCreateAccountDialog() {
   accountDialogOpen.value = true
 }
 
+const initialEditBaseUrl = ref('')
+
 function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
   editingAccount.value = account
   accountForm.name = account.name
@@ -1180,6 +1182,7 @@ function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
   accountForm.apiKey = ''
   accountForm.token = ''
   accountForm.baseUrl = typeof account.credentials?.base_url === 'string' ? account.credentials.base_url : ''
+  initialEditBaseUrl.value = accountForm.baseUrl.trim()
   accountForm.extraCredsJson = ''
   accountForm.concurrency = account.concurrency ?? 10
   accountForm.priority = account.priority ?? 50
@@ -1191,7 +1194,13 @@ function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
 
 function buildCredentialsPayload(): Record<string, unknown> | null {
   const creds: Record<string, unknown> = {}
-  if (accountForm.extraCredsJson.trim()) {
+  const hasExtraJson = Boolean(accountForm.extraCredsJson.trim())
+  const hasApiKey = Boolean(accountForm.apiKey.trim())
+  const hasToken = Boolean(accountForm.token.trim())
+  const trimmedBaseUrl = accountForm.baseUrl.trim()
+  const baseUrlChanged = !editingAccount.value || trimmedBaseUrl !== initialEditBaseUrl.value
+
+  if (hasExtraJson) {
     try {
       const parsed = JSON.parse(accountForm.extraCredsJson.trim()) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1204,9 +1213,13 @@ function buildCredentialsPayload(): Record<string, unknown> | null {
       return null
     }
   }
-  if (accountForm.apiKey.trim()) creds.api_key = accountForm.apiKey.trim()
-  if (accountForm.token.trim()) creds.access_token = accountForm.token.trim()
-  if (accountForm.baseUrl.trim()) creds.base_url = accountForm.baseUrl.trim()
+  if (hasApiKey) creds.api_key = accountForm.apiKey.trim()
+  if (hasToken) creds.access_token = accountForm.token.trim()
+  // On metadata-only edits, omit unchanged base_url so accounts with extra origin keys (e.g. api_base_urls)
+  // do not falsely trigger credential-origin-change validation.
+  if (trimmedBaseUrl && (baseUrlChanged || hasExtraJson || hasApiKey || hasToken)) {
+    creds.base_url = trimmedBaseUrl
+  }
   return creds
 }
 

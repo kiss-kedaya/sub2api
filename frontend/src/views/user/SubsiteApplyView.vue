@@ -624,11 +624,15 @@ async function handleSubmit() {
     )
     try {
       await authStore.refreshUser({ force: true })
-      if (nextView.owns_subsite) {
-        await refreshSubsiteOwnerAccess(true)
-      }
     } catch {
       // Non-fatal: application already submitted and status view updated
+    }
+    if (nextView.owns_subsite) {
+      try {
+        await refreshSubsiteOwnerAccess(true)
+      } catch {
+        // Non-fatal: owner access will refresh on next navigation
+      }
     }
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
