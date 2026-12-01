@@ -108,6 +108,75 @@ func probeBoolPtr(value bool) *bool {
 	return &value
 }
 
+func TestLockAndMergeAccountProbeExtraClearsStaleUserIDOnIdentityChange(t *testing.T) {
+	tests := []struct {
+		name              string
+		identityUnchanged bool
+		currentExtraJSON  []byte
+		inputExtra        map[string]any
+		wantUserID        any
+	}{
+		{
+			name:              "credential change drops stale carried-over upstream_billing_user_id (including large IDs)",
+			identityUnchanged: false,
+			currentExtraJSON:  []byte(`{"upstream_billing_user_id":1234567}`),
+			inputExtra: map[string]any{
+				service.UpstreamBillingUserIDExtraKey: int64(1234567),
+			},
+			wantUserID: nil,
+		},
+		{
+			name:              "credential change keeps explicitly updated upstream_billing_user_id",
+			identityUnchanged: false,
+			currentExtraJSON:  []byte(`{"upstream_billing_user_id":7}`),
+			inputExtra: map[string]any{
+				service.UpstreamBillingUserIDExtraKey: int64(8),
+			},
+			wantUserID: int64(8),
+		},
+		{
+			name:              "ordinary edit preserves existing upstream_billing_user_id",
+			identityUnchanged: true,
+			currentExtraJSON:  []byte(`{"upstream_billing_user_id":7}`),
+			inputExtra: map[string]any{
+				service.UpstreamBillingUserIDExtraKey: int64(7),
+			},
+			wantUserID: int64(7),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+
+			mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+				WithArgs(int64(27), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-changed"}), nil).
+				WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
+					AddRow(tt.identityUnchanged, false, true, []byte(`true`), nil, []byte(`{"status":"ok"}`), nil, nil, nil, tt.currentExtraJSON, nil, false, ""))
+
+			account := &service.Account{
+				ID:          27,
+				Platform:    service.PlatformOpenAI,
+				Type:        service.AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-key-changed"},
+				Extra:       tt.inputExtra,
+			}
+			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+			require.NoError(t, err)
+			if tt.wantUserID == nil {
+				require.NotContains(t, got, service.UpstreamBillingUserIDExtraKey)
+			} else {
+				require.Equal(t, tt.wantUserID, got[service.UpstreamBillingUserIDExtraKey])
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 // The probe switch drives the rate-sync switch and never the other way round:
 // syncing depends on probing, so a row where sync is on but the probe key is
 // missing must lose the sync flag instead of silently gaining periodic
