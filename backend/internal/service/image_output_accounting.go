@@ -197,7 +197,7 @@ func (c *openAIImageOutputCounter) addImageOutputItem(item gjson.Result) {
 	size := strings.TrimSpace(item.Get("size").String())
 	if _, exists := c.seen[key]; exists {
 		if size != "" && strings.TrimSpace(c.seenSizes[key]) == "" {
-			c.seenSizes[key] = strings.Clone(size)
+			c.seenSizes[strings.Clone(key)] = strings.Clone(size)
 		}
 		return
 	}

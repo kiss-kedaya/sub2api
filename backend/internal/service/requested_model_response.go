@@ -545,7 +545,7 @@ var requestedModelBufPool = sync.Pool{
 }
 
 func getRequestedModelBuf() *[]byte {
-	if p, ok := requestedModelBufPool.Get().(*[]byte); ok && p != nil {
+	if p, ok := requestedModelBufPool.Get().(*[]byte); ok && p != nil && cap(*p) >= requestedModelBufPoolInitCap {
 		*p = (*p)[:0]
 		return p
 	}
@@ -557,11 +557,11 @@ func putRequestedModelBuf(p *[]byte) {
 	if p == nil {
 		return
 	}
-	if cap(*p) > requestedModelPendingRetainCap {
-		*p = make([]byte, 0, requestedModelBufPoolInitCap)
-	} else {
-		*p = (*p)[:0]
+	if cap(*p) < requestedModelBufPoolInitCap || cap(*p) > requestedModelPendingRetainCap {
+		*p = nil
+		return
 	}
+	*p = (*p)[:0]
 	requestedModelBufPool.Put(p)
 }
 
@@ -718,7 +718,6 @@ func (w *requestedModelResponseWriter) resetPending() {
 		w.pending = nil
 		if w.pendingPoolBuf != nil {
 			*w.pendingPoolBuf = nil
-			putRequestedModelBuf(w.pendingPoolBuf)
 			w.pendingPoolBuf = nil
 		}
 	}
@@ -757,7 +756,6 @@ func (w *requestedModelResponseWriter) resetScratch() {
 		w.scratch = nil
 		if w.scratchPoolBuf != nil {
 			*w.scratchPoolBuf = nil
-			putRequestedModelBuf(w.scratchPoolBuf)
 			w.scratchPoolBuf = nil
 		}
 	}
@@ -854,12 +852,14 @@ func (w *requestedModelResponseWriter) writeTransformed(original, updated []byte
 
 func (w *requestedModelResponseWriter) writeSSE(data []byte) (int, error) {
 	originalLength := len(data)
-	usingPending := false
 	if len(w.pending) > 0 {
 		w.pending = append(w.pending, data...)
-		data = w.pending
-		usingPending = true
+		return w.writeSSEFrom(w.pending, originalLength, true)
 	}
+	return w.writeSSEFrom(data, originalLength, false)
+}
+
+func (w *requestedModelResponseWriter) writeSSEFrom(data []byte, originalLength int, usingPending bool) (int, error) {
 	flushUnchanged := func(chunk []byte) error {
 		if len(chunk) == 0 {
 			return nil
@@ -984,7 +984,7 @@ func (w *requestedModelResponseWriter) writeSSEString(value string) (int, error)
 	originalLength := len(value)
 	if len(w.pending) > 0 {
 		w.pending = append(w.pending, value...)
-		return w.writeSSEPending(originalLength)
+		return w.writeSSEFrom(w.pending, originalLength, true)
 	}
 	flushUnchanged := func(chunk string) error {
 		if len(chunk) == 0 {
@@ -1072,39 +1072,6 @@ func (w *requestedModelResponseWriter) writeSSEString(value string) (int, error)
 	if err := flushUnchanged(value[unchangedStart:unchangedEnd]); err != nil {
 		return 0, err
 	}
-	return originalLength, nil
-}
-
-func (w *requestedModelResponseWriter) writeSSEPending(originalLength int) (int, error) {
-	data := w.pending
-	for len(data) > 0 {
-		end := requestedModelSSEFrameEnd(data)
-		if end < 0 {
-			if len(data) > requestedModelPendingLimit {
-				w.oversizedSSE = true
-				w.oversizedTail = append(w.oversizedTail[:0], data[max(0, len(data)-2):]...)
-				_, err := w.ResponseWriter.Write(data)
-				w.resetPending()
-				if err != nil {
-					return 0, err
-				}
-				return originalLength, nil
-			}
-			copy(w.pending[:len(data)], data)
-			w.pending = w.pending[:len(data)]
-			return originalLength, nil
-		}
-		frame := data[:end]
-		updated := w.rewriteSSEFrame(frame)
-		_, err := w.writeTransformed(frame, updated)
-		w.resetScratch()
-		if err != nil {
-			w.resetPending()
-			return 0, err
-		}
-		data = data[end:]
-	}
-	w.resetPending()
 	return originalLength, nil
 }
 

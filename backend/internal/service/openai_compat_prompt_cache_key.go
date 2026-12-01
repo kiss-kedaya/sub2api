@@ -261,6 +261,11 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 			dst = slices.Grow(dst, len(out))
 			return append(dst, out...)
 		}
+		if isPlainCanonicalJSONString(raw) {
+			compatSeedMemo.putBytes(b, b)
+			dst = slices.Grow(dst, len(raw))
+			return append(dst, raw...)
+		}
 		base := len(dst)
 		dst, ok := appendNormalizedCompatSeedJSON(dst, raw, scratch)
 		if ok {
@@ -465,9 +470,9 @@ func appendCanonicalJSONValue(dst []byte, src string, i int, s *canonScratch) ([
 	case 'f':
 		return append(dst, "false"...), i + 5, true
 	case '"':
-		end, esc, _ := jsonSkipString(src, i)
+		end, _, _ := jsonSkipString(src, i)
 		inner := src[i+1 : end-1]
-		if (!esc && canonJSONPlainASCII(inner)) || isCanonicalJSONStringInner(inner) {
+		if isCanonicalJSONStringInner(inner) {
 			return append(dst, src[i:end]...), end, true
 		}
 		s.strBuf = appendUnquotedJSONString(s.strBuf[:0], inner)
@@ -642,16 +647,6 @@ func canonMemberKey(m canonMember, keyBuf []byte) string {
 func canonIsASCIIBytes(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
-}
-
-func canonJSONPlainASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= utf8.RuneSelf || c == '<' || c == '>' || c == '&' {
 			return false
 		}
 	}
@@ -908,6 +903,9 @@ func (c *compatSeedMemoCache) put(v []byte, out string) {
 // wasted allocations on oversized entries, concurrent duplicate misses, and
 // splitting raw/canon into two separate heap objects.
 func (c *compatSeedMemoCache) putBytes(raw, canon []byte) {
+	if len(raw) == 0 || len(canon) == 0 {
+		return
+	}
 	size := len(raw) + len(canon)
 	s := c.shard(raw)
 	if size > s.maxBytes {
@@ -920,7 +918,7 @@ func (c *compatSeedMemoCache) putBytes(raw, canon []byte) {
 		return
 	}
 	var key, out string
-	if bytes.Equal(raw, canon) {
+	if (len(raw) == len(canon) && unsafe.SliceData(raw) == unsafe.SliceData(canon)) || bytes.Equal(raw, canon) {
 		out = string(canon)
 		key = out
 	} else {

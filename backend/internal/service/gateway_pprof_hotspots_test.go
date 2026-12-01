@@ -454,3 +454,216 @@ func (w *slowStepGinWriter) Write(p []byte) (int, error) {
 	}
 	return w.ResponseWriter.Write(p)
 }
+
+func TestPprofHotspotAdversarial_LifetimeAndPoolSafety(t *testing.T) {
+	t.Run("hotspot3_cyber_policy_and_ops_error_detached_from_pooled_ring", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		svc := &OpenAIGatewayService{
+			cfg:           &config.Config{},
+			toolCorrector: NewCodexToolCorrector(),
+		}
+		account := &Account{ID: 91, Name: "cyber-test", Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+
+		// Trigger cyber_policy response.failed (non-failover) where error.message has no escapes/redaction.
+		wantMsg := "Request blocked by safety policy alpha_unique_marker"
+		failStream := fmt.Sprintf("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_cyber\",\"status\":\"failed\",\"error\":{\"code\":\"cyber_policy\",\"message\":%q}}}\n\n", wantMsg)
+
+		recA := httptest.NewRecorder()
+		cA, _ := gin.CreateTestContext(recA)
+		cA.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		respA := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(failStream)),
+		}
+		_, errA := svc.handleStreamingResponseWithReasoning(context.Background(), respA, cA, account, time.Now(), "gpt-5.4", "gpt-5.4", "")
+		require.Error(t, errA)
+		mark := GetOpsCyberPolicy(cA)
+		require.NotNil(t, mark)
+
+		// Also trigger a non-cyber non-failover error so OpsUpstreamErrorMessageKey is populated.
+		wantErrMsg := "Invalid request schema beta_unique_marker"
+		errStream := fmt.Sprintf("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_err\",\"status\":\"failed\",\"error\":{\"code\":\"invalid_request_error\",\"message\":%q}}}\n\n", wantErrMsg)
+		recE := httptest.NewRecorder()
+		cE, _ := gin.CreateTestContext(recE)
+		cE.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		respE := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(errStream)),
+		}
+		_, errE := svc.handleStreamingResponseWithReasoning(context.Background(), respE, cE, account, time.Now(), "gpt-5.4", "gpt-5.4", "")
+		require.Error(t, errE)
+
+		// Now run other streams to reuse pooled openAISSELineRing and overwrite both largeBuf and ring.
+		overwriteStream := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_over\",\"model\":\"gpt-5.4\",\"status\":\"in_progress\",\"padding\":\"" + strings.Repeat("Z", 500) + "\",\"output\":[]}}\n\n" +
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"" + strings.Repeat("Q", 400) + "\"}\n\n" +
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_over\",\"model\":\"gpt-5.4\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+		for i := 0; i < 16; i++ {
+			recB := httptest.NewRecorder()
+			cB, _ := gin.CreateTestContext(recB)
+			cB.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			respB := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(overwriteStream)),
+			}
+			_, errB := svc.handleStreamingResponseWithReasoning(context.Background(), respB, cB, account, time.Now(), "gpt-5.4", "gpt-5.4", "")
+			require.NoError(t, errB)
+		}
+
+		require.Equal(t, wantMsg, mark.Message, "CyberPolicyMark.Message must not alias pooled lineRing")
+		require.Equal(t, wantErrMsg, cE.GetString(OpsUpstreamErrorMessageKey), "OpsUpstreamErrorMessageKey must not alias pooled lineRing")
+	})
+
+	t.Run("hotspot3_image_delayed_size_key_detached_from_ring", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		svc := &OpenAIGatewayService{
+			cfg:           &config.Config{},
+			toolCorrector: NewCodexToolCorrector(),
+		}
+		account := &Account{ID: 92, Name: "img-size-test", Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+
+		var sb strings.Builder
+		_, _ = sb.WriteString("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"start\"}\n\n")
+		// First done event records id without size (c.seen populated, c.seenSizes absent).
+		_, _ = sb.WriteString("event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"img_delayed_1\",\"type\":\"image_generation_call\",\"result\":\"base64img\"}}\n\n")
+		// Second event provides size for existing id -> inserts into c.seenSizes.
+		_, _ = sb.WriteString("event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"img_delayed_1\",\"type\":\"image_generation_call\",\"result\":\"base64img\",\"size\":\"1024x1536\"}}\n\n")
+		// Flood > 2x ring size (64 KiB) of deltas to wrap and overwrite ring.ring completely.
+		pad := strings.Repeat("W", 220)
+		for i := 0; i < 300; i++ {
+			_, _ = fmt.Fprintf(&sb, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"%s_%03d\"}\n\n", pad, i)
+		}
+		_, _ = sb.WriteString("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_img\",\"model\":\"gpt-5.4\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":5}}}\n\n")
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sb.String())),
+		}
+		res, err := svc.handleStreamingResponseWithReasoning(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "gpt-5.4", "")
+		require.NoError(t, err)
+		require.Equal(t, 1, res.imageCount)
+		require.Equal(t, []string{"1024x1536"}, res.imageOutputSizes, "c.seenSizes key must not alias ring buffer")
+	})
+
+	t.Run("hotspot3_fallback_payload_event_type_detached_from_backing_bytes", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{`{"k\n":1,"type":"response.completed"}`, "response.completed"},
+			{`{"k\n":1,"type":"custom.vendor.event"}`, "custom.vendor.event"},
+		} {
+			buf := []byte(tc.raw)
+			frame := parseOpenAISSEDataFrame(buf, "")
+			for i := range buf {
+				buf[i] = 'X'
+			}
+			require.Equal(t, tc.want, frame.payloadEventType, "payloadEventType must not alias backing bytes")
+			require.Equal(t, tc.want, frame.eventType, "eventType must not alias backing bytes")
+		}
+	})
+
+	t.Run("hotspot3_deepseek_inline_filter_and_calls_detached_from_backing_bytes", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		var st deepSeekPassthrough
+
+		// Partial <think> tag arrives in a mutable buffer (simulating ring reuse).
+		buf1 := []byte(`{"type":"response.output_text.delta","delta":"<thi"}`)
+		_, _, _, drop := st.rewrite(c, "response.output_text.delta", buf1)
+		require.True(t, drop)
+		// Overwrite buf1 before next delta arrives.
+		for i := range buf1 {
+			buf1[i] = 'X'
+		}
+		buf2 := []byte(`{"type":"response.output_text.delta","delta":"nk>secret</think>visible"}`)
+		before, _, next, drop2 := st.rewrite(c, "response.output_text.delta", buf2)
+		require.False(t, drop2)
+		require.NotEmpty(t, before, "reasoning events must be emitted even after prior buffer was overwritten")
+		require.Contains(t, string(next), `"delta":"visible"`)
+
+		// DSML tool call remembered in st.calls must survive buffer overwrite.
+		var st2 deepSeekPassthrough
+		dsmlBuf := []byte("{\"type\":\"response.output_text.done\",\"text\":\"<｜DSML｜function_calls><｜DSML｜invoke name=\\\"read_file\\\"><｜DSML｜parameter name=\\\"path\\\">main.go</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>\"}")
+		_, _, _, _ = st2.rewrite(c, "response.output_text.done", dsmlBuf)
+		require.Len(t, st2.calls, 1)
+		for i := range dsmlBuf {
+			dsmlBuf[i] = 'Y'
+		}
+		require.Equal(t, "read_file", st2.calls[0].Name)
+		require.Contains(t, st2.calls[0].Arguments, "main.go")
+	})
+
+	t.Run("hotspot2_oversized_reset_does_not_poison_pool_with_zero_cap_slice", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		w := &requestedModelResponseWriter{
+			ResponseWriter: c.Writer,
+			protocol:       "openai",
+			model:          "client-model",
+			enabled:        func() bool { return true },
+		}
+		w.ensurePending(requestedModelPendingRetainCap + 4096)
+		p := w.pendingPoolBuf
+		require.NotNil(t, p)
+		w.resetPending()
+		// A nil/zero-cap slice must never be placed into requestedModelBufPool.
+		got := getRequestedModelBuf()
+		defer putRequestedModelBuf(got)
+		require.GreaterOrEqual(t, cap(*got), requestedModelBufPoolInitCap, "pool must never return a zero-cap nil slice")
+
+		// Same check for oversized scratch reset.
+		_ = w.ensureScratch(requestedModelPendingRetainCap + 4096)
+		w.resetScratch()
+		got2 := getRequestedModelBuf()
+		defer putRequestedModelBuf(got2)
+		require.GreaterOrEqual(t, cap(*got2), requestedModelBufPoolInitCap, "pool must never return a zero-cap nil slice after scratch reset")
+	})
+
+	t.Run("hotspot1_memo_putbytes_empty_slice_is_safe_noop", func(t *testing.T) {
+		memo := newCompatSeedMemo(4, 16<<10)
+		memo.putBytes([]byte("abc"), nil)
+		memo.putBytes(nil, []byte("abc"))
+		_, ok := memo.get([]byte("abc"))
+		require.False(t, ok)
+	})
+
+	t.Run("hotspot2_write_string_pending_oversized_reports_short_write", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		sw := &shortWriteGinWriter{ResponseWriter: c.Writer, maxBytes: 16}
+		w := &requestedModelResponseWriter{
+			ResponseWriter: sw,
+			protocol:       "openai",
+			model:          "client-model",
+			enabled:        func() bool { return true },
+		}
+		c.Status(http.StatusOK)
+		c.Header("Content-Type", "text/event-stream")
+		_, err := w.WriteString("data: partial")
+		require.NoError(t, err)
+		_, err = w.WriteString(strings.Repeat("x", requestedModelPendingLimit+10))
+		require.ErrorIs(t, err, io.ErrShortWrite)
+		w.finish()
+	})
+}
+
+type shortWriteGinWriter struct {
+	gin.ResponseWriter
+	maxBytes int
+}
+
+func (w *shortWriteGinWriter) Write(p []byte) (int, error) {
+	if len(p) > w.maxBytes {
+		return w.maxBytes, nil
+	}
+	return len(p), nil
+}

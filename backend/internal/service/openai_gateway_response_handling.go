@@ -1090,6 +1090,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if responseID == "" {
 				responseID = strings.Clone(extractOpenAIResponseIDFromSSEFrame(frame))
 			}
+			if eventType == "response.failed" || eventType == "error" {
+				// Detach rare terminal error payloads from the pooled scanner ring once so
+				// failover errors, ops context marks, and account side-effects never alias it.
+				dataBytes = append([]byte(nil), dataBytes...)
+			}
 			if refusalErr := grokModerationRefusalProtocolError(account, dataBytes); refusalErr != nil &&
 				(eventType == "response.failed" || eventType == "error") {
 				// An HTTP 200 stream can carry an authoritative 403. Preserve its
@@ -1186,7 +1191,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					}
 					if shouldFailover {
 						sawFailedEvent = true
-						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, append([]byte(nil), dataBytes...), failedMessage, mappedModel, resp.Header)
+						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, dataBytes, failedMessage, mappedModel, resp.Header)
 						return
 					}
 					if eventType == "response.failed" && IsUpstreamFinancialError(0, dataBytes) {

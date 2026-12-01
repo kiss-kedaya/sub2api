@@ -246,7 +246,9 @@ func (r *deepSeekNativeReasoningRecorder) item(index int, id string) *deepSeekNa
 		r.items[index] = item
 	}
 	if id != "" && len(id) <= 1024 && len(item.ids) < 4 {
-		item.ids[strings.Clone(id)] = true
+		if !item.ids[id] {
+			item.ids[strings.Clone(id)] = true
+		}
 	}
 	return item
 }
