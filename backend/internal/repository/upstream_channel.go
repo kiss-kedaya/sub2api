@@ -17,7 +17,7 @@ func NewUpstreamChannelRepository(db *sql.DB) service.UpstreamChannelRepository 
 }
 
 const upstreamChannelColumns = `
-	id, name, site_url, username, password_cipher, access_token_cipher,
+	id, name, site_kind, site_url, username, auth_user_id, password_cipher, access_token_cipher,
 	refresh_token_cipher, session_expires_at, session_error, turnstile_enabled,
 	captcha_provider, captcha_api_key_cipher, captcha_endpoint, proxy_url,
 	sync_announcements, status, last_login_at, last_login_error, last_sync_at,
@@ -27,18 +27,26 @@ func scanUpstreamChannel(row interface {
 	Scan(dest ...any) error
 }) (*service.UpstreamChannel, error) {
 	var channel service.UpstreamChannel
+	var authUserID sql.NullInt64
 	var sessionExpires, lastLogin, lastSync sql.NullTime
 	var tags string
 	var password, access, refresh, captchaKey string
 	if err := row.Scan(
-		&channel.ID, &channel.Name, &channel.SiteURL, &channel.Username, &password,
-		&access, &refresh, &sessionExpires, &channel.SessionError, &channel.TurnstileEnabled,
-		&channel.CaptchaProvider, &captchaKey, &channel.CaptchaEndpoint, &channel.ProxyURL,
-		&channel.SyncAnnouncements, &channel.Status, &lastLogin, &channel.LastLoginError,
-		&lastSync, &channel.LastSyncError, &tags, &channel.Notes,
+		&channel.ID, &channel.Name, &channel.SiteKind, &channel.SiteURL, &channel.Username,
+		&authUserID, &password, &access, &refresh, &sessionExpires, &channel.SessionError,
+		&channel.TurnstileEnabled, &channel.CaptchaProvider, &captchaKey, &channel.CaptchaEndpoint,
+		&channel.ProxyURL, &channel.SyncAnnouncements, &channel.Status, &lastLogin,
+		&channel.LastLoginError, &lastSync, &channel.LastSyncError, &tags, &channel.Notes,
 		&channel.CreatedAt, &channel.UpdatedAt,
 	); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(channel.SiteKind) == "" {
+		channel.SiteKind = service.UpstreamChannelSiteKindSub2API
+	}
+	if authUserID.Valid && authUserID.Int64 > 0 {
+		val := authUserID.Int64
+		channel.AuthUserID = &val
 	}
 	channel.Password = password
 	channel.AccessToken = access
@@ -84,9 +92,10 @@ func (r *upstreamChannelRepository) ListUpstreamChannels(ctx context.Context, fi
 		FROM upstream_channels
 		WHERE ($1 = '' OR name ILIKE '%' || $1 || '%' OR site_url ILIKE '%' || $1 || '%' OR username ILIKE '%' || $1 || '%')
 		  AND ($2 = '' OR status = $2)
+		  AND ($3 = '' OR site_kind = $3)
 		ORDER BY id DESC
-		LIMIT $3 OFFSET $4`,
-		filter.Search, filter.Status, filter.PageSize, (filter.Page-1)*filter.PageSize)
+		LIMIT $4 OFFSET $5`,
+		filter.Search, filter.Status, filter.SiteKind, filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -106,7 +115,8 @@ func (r *upstreamChannelRepository) ListUpstreamChannels(ctx context.Context, fi
 	if err := r.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM upstream_channels
 		WHERE ($1 = '' OR name ILIKE '%' || $1 || '%' OR site_url ILIKE '%' || $1 || '%' OR username ILIKE '%' || $1 || '%')
-		  AND ($2 = '' OR status = $2)`, filter.Search, filter.Status).Scan(&total); err != nil {
+		  AND ($2 = '' OR status = $2)
+		  AND ($3 = '' OR site_kind = $3)`, filter.Search, filter.Status, filter.SiteKind).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	return items, total, nil
@@ -128,20 +138,25 @@ func (r *upstreamChannelRepository) CreateUpstreamChannel(ctx context.Context, c
 	if channel == nil {
 		return service.ErrUpstreamChannelInvalid
 	}
+	siteKind := strings.TrimSpace(channel.SiteKind)
+	if siteKind == "" {
+		siteKind = service.UpstreamChannelSiteKindSub2API
+	}
 	row := r.db.QueryRowContext(ctx, `
 		INSERT INTO upstream_channels (
-			name, site_url, username, password_cipher, access_token_cipher,
+			name, site_kind, site_url, username, auth_user_id, password_cipher, access_token_cipher,
 			refresh_token_cipher, session_expires_at, session_error, turnstile_enabled,
 			captcha_provider, captcha_api_key_cipher, captcha_endpoint, proxy_url,
 			sync_announcements, status, last_login_at, last_login_error, last_sync_at,
 			last_sync_error, tags, notes
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
 		RETURNING id`,
-		channel.Name, channel.SiteURL, channel.Username, channel.Password, channel.AccessToken,
-		channel.RefreshToken, channel.SessionExpiresAt, channel.SessionError, channel.TurnstileEnabled,
-		channel.CaptchaProvider, channel.CaptchaAPIKey, channel.CaptchaEndpoint, channel.ProxyURL,
-		channel.SyncAnnouncements, channel.Status, channel.LastLoginAt, channel.LastLoginError,
-		channel.LastSyncAt, channel.LastSyncError, strings.Join(channel.Tags, ","), channel.Notes,
+		channel.Name, siteKind, channel.SiteURL, channel.Username, channel.AuthUserID, channel.Password,
+		channel.AccessToken, channel.RefreshToken, channel.SessionExpiresAt, channel.SessionError,
+		channel.TurnstileEnabled, channel.CaptchaProvider, channel.CaptchaAPIKey, channel.CaptchaEndpoint,
+		channel.ProxyURL, channel.SyncAnnouncements, channel.Status, channel.LastLoginAt,
+		channel.LastLoginError, channel.LastSyncAt, channel.LastSyncError,
+		strings.Join(channel.Tags, ","), channel.Notes,
 	)
 	return row.Scan(&channel.ID)
 }
@@ -150,22 +165,115 @@ func (r *upstreamChannelRepository) UpdateUpstreamChannel(ctx context.Context, c
 	if channel == nil || channel.ID <= 0 {
 		return service.ErrUpstreamChannelInvalid
 	}
+	siteKind := strings.TrimSpace(channel.SiteKind)
+	if siteKind == "" {
+		siteKind = service.UpstreamChannelSiteKindSub2API
+	}
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE upstream_channels SET
-			name = $2, site_url = $3, username = $4, password_cipher = $5,
-			access_token_cipher = $6, refresh_token_cipher = $7, session_expires_at = $8,
-			session_error = $9, turnstile_enabled = $10, captcha_provider = $11,
-			captcha_api_key_cipher = $12, captcha_endpoint = $13, proxy_url = $14,
-			sync_announcements = $15, status = $16, last_login_at = $17,
-			last_login_error = $18, last_sync_at = $19, last_sync_error = $20,
-			tags = $21, notes = $22, updated_at = NOW()
+			name = $2, site_kind = $3, site_url = $4, username = $5, auth_user_id = $6,
+			password_cipher = $7, access_token_cipher = $8, refresh_token_cipher = $9,
+			session_expires_at = $10, session_error = $11, turnstile_enabled = $12,
+			captcha_provider = $13, captcha_api_key_cipher = $14, captcha_endpoint = $15,
+			proxy_url = $16, sync_announcements = $17, status = $18, last_login_at = $19,
+			last_login_error = $20, last_sync_at = $21, last_sync_error = $22,
+			tags = $23, notes = $24, updated_at = NOW()
 		WHERE id = $1`,
-		channel.ID, channel.Name, channel.SiteURL, channel.Username, channel.Password,
-		channel.AccessToken, channel.RefreshToken, channel.SessionExpiresAt, channel.SessionError,
-		channel.TurnstileEnabled, channel.CaptchaProvider, channel.CaptchaAPIKey,
-		channel.CaptchaEndpoint, channel.ProxyURL, channel.SyncAnnouncements, channel.Status,
-		channel.LastLoginAt, channel.LastLoginError, channel.LastSyncAt, channel.LastSyncError,
-		strings.Join(channel.Tags, ","), channel.Notes,
+		channel.ID, channel.Name, siteKind, channel.SiteURL, channel.Username, channel.AuthUserID,
+		channel.Password, channel.AccessToken, channel.RefreshToken, channel.SessionExpiresAt,
+		channel.SessionError, channel.TurnstileEnabled, channel.CaptchaProvider,
+		channel.CaptchaAPIKey, channel.CaptchaEndpoint, channel.ProxyURL,
+		channel.SyncAnnouncements, channel.Status, channel.LastLoginAt, channel.LastLoginError,
+		channel.LastSyncAt, channel.LastSyncError, strings.Join(channel.Tags, ","), channel.Notes,
+	)
+	return err
+}
+
+func (r *upstreamChannelRepository) UpdateUpstreamChannelSession(ctx context.Context, update service.UpstreamChannelSessionUpdate) (bool, error) {
+	if update.ChannelID <= 0 {
+		return false, service.ErrUpstreamChannelInvalid
+	}
+	expectedKind := strings.TrimSpace(update.ExpectedSiteKind)
+	if expectedKind == "" {
+		expectedKind = service.UpstreamChannelSiteKindSub2API
+	}
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE upstream_channels SET
+			access_token_cipher = CASE WHEN $7 THEN $8 ELSE access_token_cipher END,
+			refresh_token_cipher = CASE WHEN $7 THEN $9 ELSE refresh_token_cipher END,
+			auth_user_id = CASE WHEN $10 THEN $11 ELSE auth_user_id END,
+			session_expires_at = CASE WHEN $7 THEN $12 ELSE session_expires_at END,
+			last_login_at = COALESCE($13, last_login_at),
+			last_login_error = $14,
+			session_error = $15,
+			updated_at = NOW()
+		WHERE id = $1
+			AND site_kind = $2
+			AND site_url = $3
+			AND username = $4
+			AND password_cipher = $5
+			AND access_token_cipher = $6`,
+		update.ChannelID, expectedKind, update.ExpectedSiteURL, update.ExpectedUsername,
+		update.ExpectedPassword, update.ExpectedAccessToken,
+		update.UpdateTokens, update.AccessToken, update.RefreshToken,
+		update.UpdateAuthUserID, update.AuthUserID, update.SessionExpiresAt,
+		update.LastLoginAt, update.LastLoginError, update.SessionError,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+func (r *upstreamChannelRepository) RecordUpstreamChannelLoginFailure(ctx context.Context, failure service.UpstreamChannelLoginFailure) error {
+	if failure.ChannelID <= 0 {
+		return service.ErrUpstreamChannelInvalid
+	}
+	expectedKind := strings.TrimSpace(failure.ExpectedSiteKind)
+	if expectedKind == "" {
+		expectedKind = service.UpstreamChannelSiteKindSub2API
+	}
+	recordedAt := failure.RecordedAt.UTC()
+	if recordedAt.IsZero() {
+		recordedAt = time.Now().UTC()
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE upstream_channels SET
+			last_login_error = $7,
+			updated_at = NOW()
+		WHERE id = $1
+		  AND site_kind = $2
+		  AND site_url = $3
+		  AND username = $4
+		  AND password_cipher = $5
+		  AND access_token_cipher = $6
+		  AND (last_login_at IS NULL OR last_login_at < $8)`,
+		failure.ChannelID, expectedKind, failure.ExpectedSiteURL,
+		failure.ExpectedUsername, failure.ExpectedPassword, failure.ExpectedAccessToken,
+		failure.LastLoginError, recordedAt,
+	)
+	return err
+}
+
+func (r *upstreamChannelRepository) UpdateUpstreamChannelSyncState(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL string, lastSyncAt *time.Time, lastSyncError string) error {
+	if id <= 0 {
+		return service.ErrUpstreamChannelInvalid
+	}
+	expectedKind := strings.TrimSpace(expectedSiteKind)
+	if expectedKind == "" {
+		expectedKind = service.UpstreamChannelSiteKindSub2API
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE upstream_channels SET
+			last_sync_at = COALESCE($4, last_sync_at),
+			last_sync_error = $5,
+			updated_at = NOW()
+		WHERE id = $1 AND site_kind = $2 AND site_url = $3`,
+		id, expectedKind, expectedSiteURL, lastSyncAt, lastSyncError,
 	)
 	return err
 }

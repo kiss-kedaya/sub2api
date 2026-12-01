@@ -1,5 +1,6 @@
 import adminAccessKeys from './adminAccessKeys'
 import opsCenter from './opsCenter'
+import upstreamChannels from './upstreamChannels'
 import landing from './landing'
 import common from './common'
 import dashboard from './dashboard'
@@ -31,7 +32,7 @@ import { serverlessMessages } from '@/components/admin/operations/serverlessMess
 export default {
  serverless: serverlessMessages.zh.serverless,
   opsAutomation: opsAutomationMessages.zh.opsAutomation,
-  accountOps, channelOps, opsCenter,
+  accountOps, channelOps, opsCenter, upstreamChannels,
   qualityOps: { refresh: '刷新', accounts: '账号', loadMore: '加载更多' },
   adminAccessKeys,
   ...landing,

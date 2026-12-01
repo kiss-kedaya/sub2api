@@ -58,6 +58,24 @@ type upstreamCaptchaTaskSolver struct {
 	client            *http.Client
 }
 
+// UpstreamCaptchaDefaultEndpoint returns the built-in HTTPS origin for a known
+// captcha provider so endpoint origin-change checks treat a blank custom
+// endpoint as the provider's default origin rather than "none".
+func UpstreamCaptchaDefaultEndpoint(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case UpstreamCaptchaProviderCapSolver:
+		return "https://api.capsolver.com"
+	case UpstreamCaptchaProviderTwoCaptcha:
+		return "https://api.2captcha.com"
+	case UpstreamCaptchaProviderAntiCaptcha:
+		return "https://api.anti-captcha.com"
+	case UpstreamCaptchaProviderYesCaptcha:
+		return "https://api.yescaptcha.com"
+	default:
+		return ""
+	}
+}
+
 // NewUpstreamCaptchaSolver builds a solver for the configured provider.
 func NewUpstreamCaptchaSolver(cfg UpstreamCaptchaConfig) (UpstreamCaptchaSolver, error) {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))

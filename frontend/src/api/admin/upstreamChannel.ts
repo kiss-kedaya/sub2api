@@ -7,13 +7,17 @@ import { SILENT_STEP_UP } from '../silentStepUp'
 // admin-only and every money-spending call needs confirm=true.
 
 export type UpstreamChannelStatus = 'active' | 'disabled' | string
+export type UpstreamChannelSiteKind = 'sub2api' | 'newapi'
 
 export interface UpstreamChannel {
   id: number
   name: string
+  site_kind: UpstreamChannelSiteKind
   site_url: string
   username: string
+  auth_user_id?: number | null
   has_password: boolean
+  has_access_token: boolean
   has_session: boolean
   session_expires_at?: string | null
   session_error?: string
@@ -36,9 +40,15 @@ export interface UpstreamChannel {
 
 export interface UpstreamChannelInput {
   name: string
+  site_kind?: UpstreamChannelSiteKind
   site_url: string
-  username: string
+  username?: string
+  auth_user_id?: number | null
+  clear_auth_user_id?: boolean
   password?: string
+  clear_password?: boolean
+  access_token?: string
+  clear_access_token?: boolean
   turnstile_enabled?: boolean
   captcha_provider?: string
   captcha_api_key?: string
@@ -48,6 +58,19 @@ export interface UpstreamChannelInput {
   status?: string
   tags?: string[]
   notes?: string
+}
+
+export interface UpstreamChannelBalanceDetail {
+  channel_id: number
+  site_kind?: UpstreamChannelSiteKind
+  balance: number
+  used_balance?: number | null
+  request_count?: number | null
+  group?: string
+  quota_per_unit?: number | null
+  unit?: string
+  system_name?: string
+  fetched_at?: string
 }
 
 export interface PageResult<T> {
@@ -85,6 +108,7 @@ export interface UpstreamAnnouncementSyncResult {
 export interface UpstreamAPIKey {
   id: number
   key?: string
+  key_masked?: string
   name: string
   status: string
   group_id: number | null
@@ -92,6 +116,8 @@ export interface UpstreamAPIKey {
   group_ratio?: number
   quota: number
   quota_used: number
+  remain_quota?: number
+  unlimited_quota?: boolean
   expires_at?: string | null
   created_at?: string | null
   updated_at?: string | null
@@ -116,8 +142,10 @@ export interface UpstreamAPIKeyGroup {
 export interface UpstreamAPIKeyCreateInput {
   name: string
   group_id?: number | null
+  group_name?: string
   custom_key?: string
   quota?: number | null
+  unlimited_quota?: boolean
   expires_in_days?: number | null
   rate_limit_5h?: number | null
   rate_limit_1d?: number | null
@@ -129,8 +157,11 @@ export interface UpstreamAPIKeyCreateInput {
 export interface UpstreamAPIKeyUpdateInput {
   name?: string
   group_id?: number | null
+  group_name?: string
   status?: string
   quota?: number | null
+  remain_quota?: number | null
+  unlimited_quota?: boolean
   expires_at?: string | null
   ip_whitelist?: string[]
   ip_blacklist?: string[]
@@ -219,6 +250,7 @@ export async function listChannels(query: {
   pageSize?: number
   search?: string
   status?: string
+  siteKind?: string
 }): Promise<PageResult<UpstreamChannel>> {
   const { data } = await apiClient.get<PageResult<UpstreamChannel>>('/admin/upstream-monitor/channels', {
     ...SILENT_STEP_UP,
@@ -227,6 +259,7 @@ export async function listChannels(query: {
       page_size: query.pageSize ?? 20,
       search: query.search || undefined,
       status: query.status || undefined,
+      site_kind: query.siteKind || undefined,
     },
   })
   return data
@@ -257,8 +290,8 @@ export async function loginChannel(id: number): Promise<UpstreamChannel> {
   return data
 }
 
-export async function channelBalance(id: number): Promise<{ channel_id: number; balance: number; fetched_at?: string }> {
-  const { data } = await apiClient.get<{ channel_id: number; balance: number; fetched_at?: string }>(
+export async function channelBalance(id: number): Promise<UpstreamChannelBalanceDetail> {
+  const { data } = await apiClient.get<UpstreamChannelBalanceDetail>(
     `/admin/upstream-monitor/channels/${id}/balance`,
     SILENT_STEP_UP
   )
