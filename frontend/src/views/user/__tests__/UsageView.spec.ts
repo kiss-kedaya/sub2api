@@ -617,11 +617,12 @@ describe('user UsageView', () => {
       await flushPromises()
 
       expect(exportSignal).toBeInstanceOf(AbortSignal)
+      const { cursor_mode: _probeCursorMode, ...offsetParams } = initialParams
       const exportCalls = query.mock.calls.filter(([, options]) => options?.signal === exportSignal).map(([params]) => params)
       expect.soft(exportCalls).toEqual([
         initialParams,
-        { ...initialParams, page: 2, page_size: 50 },
-        { ...initialParams, page: 3, page_size: 50 },
+        { ...offsetParams, page: 2, page_size: 50 },
+        { ...offsetParams, page: 3, page_size: 50 },
       ])
       expect.soft(filename).toBe('usage_2026-03-01_to_2026-03-08.csv')
       expect(showSuccess).toHaveBeenCalledWith('Export success')
@@ -685,6 +686,183 @@ describe('user UsageView', () => {
     window.URL.revokeObjectURL = originalRevokeObjectURL
     vi.unstubAllGlobals()
     clickSpy.mockRestore()
+  })
+
+  it('exports multiple pages via cursor_mode without failing when live traffic arrives', async () => {
+    query.mockResolvedValue({
+      items: [{ ...usageLog, id: 10 }],
+      total: 10,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = mountUsageView()
+    await flushPromises()
+
+    let csvContent = ''
+    const OriginalBlob = globalThis.Blob
+    vi.stubGlobal('Blob', vi.fn((parts: BlobPart[], options?: BlobPropertyBag) => {
+      csvContent = parts.map((part) => String(part)).join('')
+      return new OriginalBlob(parts, options)
+    }))
+    const originalCreateObjectURL = window.URL.createObjectURL
+    const originalRevokeObjectURL = window.URL.revokeObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export') as typeof window.URL.createObjectURL
+    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    query.mockClear()
+    query
+      .mockResolvedValueOnce({
+        items: [{ ...usageLog, id: 10, request_id: 'req-10' }, { ...usageLog, id: 9, request_id: 'req-9' }],
+        page_size: 2,
+        has_more: true,
+        next_cursor: 'cur-9',
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...usageLog, id: 8, request_id: 'req-8' }],
+        page_size: 2,
+        has_more: false,
+      })
+
+    try {
+      await (wrapper.vm as any).exportToCSV()
+
+      expect(query).toHaveBeenCalledTimes(2)
+      expect(query.mock.calls[0][0]).toMatchObject({
+        cursor_mode: true,
+        page: 1,
+        page_size: 100,
+        sort_by: 'created_at',
+        sort_order: 'desc',
+      })
+      expect(query.mock.calls[0][0]).not.toHaveProperty('cursor')
+      expect(query.mock.calls[1][0]).toMatchObject({
+        cursor_mode: true,
+        cursor: 'cur-9',
+        page: undefined,
+        page_size: 2,
+        sort_by: 'created_at',
+        sort_order: 'desc',
+      })
+      expect(showSuccess).toHaveBeenCalledWith('Export success')
+      expect(showError).not.toHaveBeenCalled()
+      expect(csvContent.trim().split('\n')).toHaveLength(4)
+    } finally {
+      window.URL.createObjectURL = originalCreateObjectURL
+      window.URL.revokeObjectURL = originalRevokeObjectURL
+      vi.unstubAllGlobals()
+      clickSpy.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('handles mixed-version rolling canary in both directions without sending cursor_mode with page>1', async () => {
+    query.mockResolvedValue({
+      items: [{ ...usageLog, id: 10 }],
+      total: 3,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = mountUsageView()
+    await flushPromises()
+
+    let csvContent = ''
+    const OriginalBlob = globalThis.Blob
+    vi.stubGlobal('Blob', vi.fn((parts: BlobPart[], options?: BlobPropertyBag) => {
+      csvContent = parts.map((part) => String(part)).join('')
+      return new OriginalBlob(parts, options)
+    }))
+    const originalCreateObjectURL = window.URL.createObjectURL
+    const originalRevokeObjectURL = window.URL.revokeObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export') as typeof window.URL.createObjectURL
+    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    try {
+      // Direction 1: page 1 hits legacy node (no has_more), page 2 must omit cursor_mode so new nodes do not 400.
+      query.mockClear()
+      showSuccess.mockClear()
+      showError.mockClear()
+      query
+        .mockResolvedValueOnce({
+          items: [{ ...usageLog, id: 10 }, { ...usageLog, id: 9 }],
+          total: 3,
+          page: 1,
+          page_size: 2,
+          pages: 2,
+        })
+        .mockResolvedValueOnce({
+          items: [{ ...usageLog, id: 8 }],
+          total: 3,
+          page: 2,
+          page_size: 2,
+          pages: 2,
+        })
+
+      await (wrapper.vm as any).exportToCSV()
+      expect(query).toHaveBeenCalledTimes(2)
+      expect(query.mock.calls[0][0]).toMatchObject({ page: 1, cursor_mode: true })
+      expect(query.mock.calls[1][0]).toMatchObject({ page: 2, page_size: 2 })
+      expect(query.mock.calls[1][0]).not.toHaveProperty('cursor_mode')
+      expect(query.mock.calls[1][0]).not.toHaveProperty('cursor')
+      expect(showSuccess).toHaveBeenCalledWith('Export success')
+      expect(showError).not.toHaveBeenCalled()
+      expect(csvContent.trim().split('\n')).toHaveLength(4)
+
+      // Direction 2: page 1 hits new node (has_more=true), page 2 hits legacy node (no has_more) ->
+      // restarts cleanly in pure offset mode without cursor_mode.
+      query.mockClear()
+      showSuccess.mockClear()
+      showError.mockClear()
+      query
+        .mockResolvedValueOnce({
+          items: [{ ...usageLog, id: 10 }, { ...usageLog, id: 9 }],
+          page_size: 2,
+          has_more: true,
+          next_cursor: 'cur-9',
+        })
+        .mockResolvedValueOnce({
+          items: [{ ...usageLog, id: 10 }, { ...usageLog, id: 9 }],
+          total: 3,
+          page: 1,
+          page_size: 2,
+          pages: 2,
+        })
+        .mockResolvedValueOnce({
+          items: [{ ...usageLog, id: 10 }, { ...usageLog, id: 9 }],
+          total: 3,
+          page: 1,
+          page_size: 2,
+          pages: 2,
+        })
+        .mockResolvedValueOnce({
+          items: [{ ...usageLog, id: 8 }],
+          total: 3,
+          page: 2,
+          page_size: 2,
+          pages: 2,
+        })
+
+      await (wrapper.vm as any).exportToCSV()
+      expect(query).toHaveBeenCalledTimes(4)
+      expect(query.mock.calls[0][0]).toMatchObject({ page: 1, cursor_mode: true })
+      expect(query.mock.calls[1][0]).toMatchObject({ cursor_mode: true, cursor: 'cur-9', page: undefined })
+      expect(query.mock.calls[2][0]).toMatchObject({ page: 1, page_size: 100 })
+      expect(query.mock.calls[2][0]).not.toHaveProperty('cursor_mode')
+      expect(query.mock.calls[3][0]).toMatchObject({ page: 2, page_size: 2 })
+      expect(query.mock.calls[3][0]).not.toHaveProperty('cursor_mode')
+      expect(showSuccess).toHaveBeenCalledWith('Export success')
+      expect(showError).not.toHaveBeenCalled()
+      expect(csvContent.trim().split('\n')).toHaveLength(4)
+    } finally {
+      window.URL.createObjectURL = originalCreateObjectURL
+      window.URL.revokeObjectURL = originalRevokeObjectURL
+      vi.unstubAllGlobals()
+      clickSpy.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   describe('when the backend turns an aggregate away (429 USAGE_STATS_BUSY)', () => {

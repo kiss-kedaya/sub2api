@@ -283,6 +283,44 @@ func TestSubsiteSecurity_H4_N9_NoWholesaleFloorOrRawNameLeak(t *testing.T) {
 	usageH.overlaySubsiteGroupStats(ctx, userID, groupStats)
 	require.Equal(t, "Subsite Retail", groupStats[0].GroupName)
 
+	// D2. GET /api/v1/usage?cursor_mode=true applies subsite display-name & rate overlay on cursor responses.
+	cursorUsageRepo := &liveCursorUsageRepoStub{
+		rows: []service.UsageLog{{
+			ID:        11,
+			UserID:    userID,
+			Model:     "gpt-5.4",
+			CreatedAt: time.Date(2026, 12, 1, 11, 5, 27, 0, time.UTC),
+			Group:     &service.Group{ID: gidAllowed, Name: "Wholesale Raw", RateMultiplier: 1.0},
+			APIKey:    &service.APIKey{ID: 1, Name: "sub-key", Group: &service.Group{ID: gidAllowed, Name: "Wholesale Raw", RateMultiplier: 1.0}},
+		}},
+	}
+	cursorUsageHandler := NewUsageHandler(service.NewUsageService(cursorUsageRepo, nil, nil, nil), apiKeySvc, nil, nil)
+	cursorRouter := gin.New()
+	cursorRouter.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: userID})
+		c.Next()
+	})
+	cursorRouter.GET("/api/v1/usage", cursorUsageHandler.List)
+	wUsageCursor := httptest.NewRecorder()
+	cursorRouter.ServeHTTP(wUsageCursor, httptest.NewRequest(http.MethodGet, "/api/v1/usage?cursor_mode=true&page_size=10", nil))
+	require.Equal(t, http.StatusOK, wUsageCursor.Code, wUsageCursor.Body.String())
+	var cursorOverlayEnv struct {
+		Data struct {
+			Items   []dto.UsageLog `json:"items"`
+			HasMore bool           `json:"has_more"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wUsageCursor.Body.Bytes(), &cursorOverlayEnv))
+	require.False(t, cursorOverlayEnv.Data.HasMore)
+	require.Len(t, cursorOverlayEnv.Data.Items, 1)
+	require.NotNil(t, cursorOverlayEnv.Data.Items[0].Group)
+	require.Equal(t, "Subsite Retail", cursorOverlayEnv.Data.Items[0].Group.Name)
+	require.InDelta(t, 1.8, cursorOverlayEnv.Data.Items[0].Group.RateMultiplier, 1e-9)
+	require.NotNil(t, cursorOverlayEnv.Data.Items[0].APIKey)
+	require.NotNil(t, cursorOverlayEnv.Data.Items[0].APIKey.Group)
+	require.Equal(t, "Subsite Retail", cursorOverlayEnv.Data.Items[0].APIKey.Group.Name)
+	require.InDelta(t, 1.8, cursorOverlayEnv.Data.Items[0].APIKey.Group.RateMultiplier, 1e-9)
+
 	// E. PaymentHandler overlaySubsitePlanGroupInfo overlays for subsite user & anonymous subsite tenant
 	paySvc := &service.PaymentService{}
 	paySvc.SetSubsiteService(subSvc)

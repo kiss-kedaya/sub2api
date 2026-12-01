@@ -4,8 +4,10 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -113,4 +115,88 @@ func TestTeamUsageAndUserUsageTeamScope(t *testing.T) {
 	require.Nil(t, usageRepo.lastFilters.TeamID)
 	require.True(t, usageRepo.lastFilters.PersonalOnly)
 	require.Equal(t, int64(10), usageRepo.lastFilters.UserID)
+
+	// Cursor mode with team_id preserves owner/member/outsider authorization boundaries across pages.
+	ts := time.Date(2026, 12, 1, 11, 5, 27, 0, time.UTC)
+	cursorRepo := &liveCursorUsageRepoStub{
+		rows: []service.UsageLog{
+			{ID: 1, UserID: 10, TeamID: &repo.teams[5].ID, Model: "gpt-5", CreatedAt: ts.Add(1 * time.Second)},
+			{ID: 2, UserID: 20, TeamID: &repo.teams[5].ID, Model: "gpt-5", CreatedAt: ts.Add(2 * time.Second)},
+			{ID: 3, UserID: 10, TeamID: &repo.teams[5].ID, Model: "gpt-5", CreatedAt: ts.Add(3 * time.Second)},
+			{ID: 4, UserID: 10, TeamID: nil, Model: "gpt-5", CreatedAt: ts.Add(4 * time.Second)},
+		},
+	}
+	cursorUsageSvc := service.NewUsageService(cursorRepo, nil, nil, nil)
+	cursorUsageH := NewUsageHandler(cursorUsageSvc, nil, nil, nil)
+	cursorUsageH.SetTeamService(teamSvc)
+	setupCursorRouter := func(callerID int64) *gin.Engine {
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: callerID})
+			c.Next()
+		})
+		r.GET("/api/v1/usage", cursorUsageH.List)
+		return r
+	}
+
+	// Outsider is rejected even with cursor_mode=true.
+	wOutsiderCursor := httptest.NewRecorder()
+	setupCursorRouter(30).ServeHTTP(wOutsiderCursor, httptest.NewRequest(http.MethodGet, "/api/v1/usage?team_id=5&cursor_mode=true&page_size=2", nil))
+	require.Equal(t, http.StatusForbidden, wOutsiderCursor.Code)
+
+	// Team owner traverses all team members' rows (UserID=0) without personal rows leaking.
+	var ownerIDs []int64
+	cursor := ""
+	for step := 0; step < 5; step++ {
+		q := url.Values{}
+		q.Set("team_id", "5")
+		q.Set("cursor_mode", "true")
+		q.Set("page_size", "2")
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		rec := httptest.NewRecorder()
+		setupCursorRouter(10).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/usage?"+q.Encode(), nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, cursorRepo.lastFilters.TeamID)
+		require.Equal(t, int64(5), *cursorRepo.lastFilters.TeamID)
+		require.Equal(t, int64(0), cursorRepo.lastFilters.UserID)
+		require.False(t, cursorRepo.lastFilters.PersonalOnly)
+		var env struct {
+			Data struct {
+				Items []struct {
+					ID int64 `json:"id"`
+				} `json:"items"`
+				HasMore    bool   `json:"has_more"`
+				NextCursor string `json:"next_cursor"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+		for _, item := range env.Data.Items {
+			ownerIDs = append(ownerIDs, item.ID)
+		}
+		if !env.Data.HasMore {
+			break
+		}
+		cursor = env.Data.NextCursor
+	}
+	require.Equal(t, []int64{3, 2, 1}, ownerIDs)
+
+	// Team member only sees their own team rows (UserID=20).
+	wMemberCursor := httptest.NewRecorder()
+	setupCursorRouter(20).ServeHTTP(wMemberCursor, httptest.NewRequest(http.MethodGet, "/api/v1/usage?team_id=5&cursor_mode=true&page_size=10", nil))
+	require.Equal(t, http.StatusOK, wMemberCursor.Code)
+	require.Equal(t, int64(20), cursorRepo.lastFilters.UserID)
+	var memberEnv struct {
+		Data struct {
+			Items []struct {
+				ID int64 `json:"id"`
+			} `json:"items"`
+			HasMore bool `json:"has_more"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wMemberCursor.Body.Bytes(), &memberEnv))
+	require.False(t, memberEnv.Data.HasMore)
+	require.Len(t, memberEnv.Data.Items, 1)
+	require.Equal(t, int64(2), memberEnv.Data.Items[0].ID)
 }

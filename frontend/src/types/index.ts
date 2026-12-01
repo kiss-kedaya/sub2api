@@ -2582,6 +2582,8 @@ export interface UsageQueryParams {
   include_inflight?: boolean
   inflight_only?: boolean
   request_id?: string
+  cursor_mode?: boolean
+  cursor?: string
 }
 
 // ==================== Account Usage Statistics ====================

@@ -2327,8 +2327,48 @@ export function createMockApi(now = new Date()) {
           return key
         }
         if (path === '/api/v1/usage/errors') return page([], query)
-        if (path === '/api/v1/usage') return page(sort(filteredUsage(query), query,
-          ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at'), query)
+        if (path === '/api/v1/usage') {
+          const sorted = sort(filteredUsage(query), query,
+            ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at')
+          const rawCursorMode = query.get('cursor_mode')?.trim() || ''
+          const rawCursor = query.get('cursor')?.trim() || ''
+          let cursorMode = false
+          let cursorModeExplicitFalse = false
+          if (rawCursorMode !== '') {
+            const lower = rawCursorMode.toLowerCase()
+            if (lower === 'true' || lower === '1') {
+              cursorMode = true
+            } else if (lower === 'false' || lower === '0') {
+              cursorModeExplicitFalse = true
+            } else {
+              throw new PreviewError(400, 'Invalid cursor_mode value, use true or false')
+            }
+          }
+          if (rawCursor !== '') {
+            if (cursorModeExplicitFalse) throw new PreviewError(400, 'cursor cannot be combined with cursor_mode=false')
+            cursorMode = true
+          }
+          if (!cursorMode) return page(sorted, query)
+          const rawPage = query.get('page')?.trim() || ''
+          if (rawPage !== '' && rawPage !== '1') {
+            throw new PreviewError(400, 'cursor cannot be combined with page')
+          }
+          const rawInflightOnly = query.get('inflight_only')?.trim().toLowerCase() || ''
+          if (rawInflightOnly === 'true' || rawInflightOnly === '1') {
+            throw new PreviewError(400, 'cursor cannot be combined with inflight_only')
+          }
+          const size = integer(query.get('page_size'), 20, 100)
+          const startIdx = rawCursor ? sorted.findIndex(item => String(item.id) === rawCursor) + 1 : 0
+          if (rawCursor && startIdx === 0) throw new PreviewError(400, 'Invalid cursor')
+          const slice = sorted.slice(startIdx, startIdx + size)
+          const hasMore = startIdx + size < sorted.length
+          return {
+            items: slice,
+            page_size: size,
+            has_more: hasMore,
+            ...(hasMore && slice.length > 0 ? { next_cursor: String(slice[slice.length - 1].id) } : {}),
+          }
+        }
         if (/^\/api\/v1\/usage\/\d+$/.test(path)) {
           const row = data.usage.find(item => item.id === Number(path.split('/').pop()))
           if (!row) throw new PreviewError(404, '演示记录不存在')
