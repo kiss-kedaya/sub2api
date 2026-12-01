@@ -8,6 +8,7 @@ const (
 	StatusUnused   = "unused"
 	StatusUsed     = "used"
 	StatusExpired  = "expired"
+	StatusRevoked  = "revoked"
 )
 
 // Role constants
@@ -76,6 +77,13 @@ const (
 	RedeemTypeConcurrency  = "concurrency"
 	RedeemTypeSubscription = "subscription"
 	RedeemTypeInvitation   = "invitation"
+	RedeemTypeSubsiteBonus = "subsite_bonus"
+)
+
+// Subsite self-operated funding mode constants
+const (
+	SubsiteFundingModeBonusOnly   = "bonus_only"
+	SubsiteFundingModeBalanceOnly = "balance_only"
 )
 
 // PromoCode status constants

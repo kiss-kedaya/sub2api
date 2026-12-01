@@ -234,6 +234,9 @@ type Group struct {
 	LaunchedAt       *time.Time             `json:"launched_at,omitempty"`
 	LaunchRate       *float64               `json:"launch_rate,omitempty"`
 
+	IsSelfOperated          bool    `json:"is_self_operated,omitempty"`
+	SelfOperatedFundingMode *string `json:"self_operated_funding_mode,omitempty"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -633,8 +636,11 @@ type RedeemCode struct {
 	Group *Group `json:"group,omitempty"`
 
 	// Authoritative post-redemption balance/concurrency returned by POST /api/v1/redeem.
-	NewBalance     *float64 `json:"new_balance,omitempty"`
-	NewConcurrency *int     `json:"new_concurrency,omitempty"`
+	Message                string   `json:"message,omitempty"`
+	SubsiteID              *int64   `json:"subsite_id,omitempty"`
+	NewBalance             *float64 `json:"new_balance,omitempty"`
+	NewSubsiteBonusBalance *float64 `json:"new_subsite_bonus_balance,omitempty"`
+	NewConcurrency         *int     `json:"new_concurrency,omitempty"`
 }
 
 // GeneratedRedeemCode 是「生成卡密」接口的一次性响应元素。

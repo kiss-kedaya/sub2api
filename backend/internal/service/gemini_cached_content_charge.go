@@ -12,7 +12,7 @@ import (
 type preparedCachedContentChargeKey struct{}
 type preparedCachedContentCharge struct{ intent *MediaBillingIntent }
 
-func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, input *recordUsageCoreInput, cost *CostBreakdown, accountRate float64, subscriptionBill bool, subsiteFrozen bool, subsiteEff, subsiteFloor float64, subsiteEligible bool) bool {
+func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, input *recordUsageCoreInput, cost *CostBreakdown, accountRate float64, subscriptionBill bool, subsiteFrozen bool, subsiteEff, subsiteFloor float64, subsiteEligible bool, subsiteSnap *SubsiteSelfOperatedSnapshot) bool {
 	capture, ok := ctx.Value(preparedCachedContentChargeKey{}).(*preparedCachedContentCharge)
 	if !ok {
 		return false
@@ -20,7 +20,7 @@ func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, in
 	cmd := buildUsageBillingCommand(usage.RequestID, usage, &postUsageBillingParams{
 		Cost: cost, User: input.User, APIKey: input.APIKey, Account: input.Account, Subscription: input.Subscription,
 		IsSubscriptionBill: subscriptionBill, AccountRateMultiplier: accountRate, APIKeyService: input.APIKeyService,
-		RequestPayloadHash: input.RequestPayloadHash,
+		RequestPayloadHash: input.RequestPayloadHash, SubsiteSnapshot: subsiteSnap,
 	})
 	if cmd == nil {
 		return true
@@ -31,10 +31,16 @@ func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, in
 	if input.APIKey == nil || usage.UserID != cmd.UserID {
 		return true
 	}
-	if _, preauth := BalancePreauthorizationGuardFromContext(ctx); preauth && !subscriptionBill {
+	if _, preauth := BalancePreauthorizationGuardFromContext(ctx); preauth && !subscriptionBill && !IsSelfOperatedBonusOnly(subsiteSnap) {
 		cmd.BalancePreauthorized = true
 	}
 	if capture != nil {
+		var selfOperated bool
+		var selfOperatedMode string
+		if subsiteSnap != nil && subsiteSnap.IsSelfOperated {
+			selfOperated = true
+			selfOperatedMode = subsiteSnap.FundingMode
+		}
 		capture.intent = &MediaBillingIntent{
 			Command:               *cmd,
 			Usage:                 *usage,
@@ -43,6 +49,8 @@ func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, in
 			SubsiteEffectiveRate:  subsiteEff,
 			SubsiteFloorRate:      subsiteFloor,
 			SubsiteSpreadEligible: subsiteEligible,
+			SubsiteSelfOperated:   selfOperated,
+			SubsiteFundingMode:    selfOperatedMode,
 			TeamSubsiteID:         teamSubsiteIDFromAPIKey(input.APIKey),
 		}
 		capture.intent.Usage.User, capture.intent.Usage.APIKey, capture.intent.Usage.Account, capture.intent.Usage.Group, capture.intent.Usage.Subscription = nil, nil, nil, nil, nil
@@ -120,7 +128,11 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	// exhausted-key auth eviction, rate-limit counters, and user-platform quota)
 	// as soon as Apply commits, before guard.Finalize / preauth recovery can fail
 	// transiently and return early (a subsequent retry sees Applied=false).
+	isBonusOnly := intent.SubsiteSelfOperated && intent.SubsiteFundingMode == SubsiteFundingModeBonusOnly
 	if result != nil && result.Applied {
+		if isBonusOnly {
+			intent.Usage.SubsiteBonusDeducted = result.SubsiteBonusDeducted
+		}
 		if s.billingCacheService != nil && cmd.APIKeyQuotaCost > 0 {
 			s.billingCacheService.IncrementAPIKeyQuotaUsage(cmd.APIKeyID, cmd.APIKeyQuotaCost)
 		}
@@ -145,7 +157,7 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 		if s.billingCacheService != nil && cmd.APIKeyRateLimitCost > 0 {
 			s.billingCacheService.QueueUpdateAPIKeyRateLimitUsage(cmd.APIKeyID, cmd.APIKeyRateLimitCost)
 		}
-		if s.billingCacheService != nil && s.deferredService != nil {
+		if s.billingCacheService != nil && s.deferredService != nil && !isBonusOnly {
 			// Reuse existing quota/notification updates after the authoritative
 			// ledger commit. Subscription counters below are invalidated rather
 			// than incremented, so suppress that one optimistic update here.
@@ -162,24 +174,28 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			// API-key rate counters already updated immediately above.
 			key.RateLimit5h = 0
 			finalizePostUsageBilling(ctx, params, s.billingDeps(), result, true)
+		} else if isBonusOnly && s.deferredService != nil {
+			s.deferredService.ScheduleLastUsedUpdate(cmd.AccountID)
 		}
-		if s.subsiteService != nil {
+		if s.subsiteService != nil && !isBonusOnly {
 			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
-				UserID:               cmd.UserID,
-				IsTeamScope:          cmd.TeamID != nil && *cmd.TeamID > 0,
-				TeamSubsiteID:        cloneInt64Pointer(intent.TeamSubsiteID),
-				GroupID:              intent.Usage.GroupID,
-				SourceType:           SubsiteLedgerSourceUsage,
-				SourceRefID:          cmd.RequestID,
-				BaseCostUSD:          intent.Usage.TotalCost,
-				BilledAmountUSD:      intent.Usage.ActualCost,
-				Tokens:               int64(intent.Usage.TotalTokens()),
-				OccurredAt:           intent.Usage.CreatedAt,
-				IsSubscription:       cmd.SubscriptionID != nil,
-				HasFrozenRates:       intent.SubsiteHasFrozenRates,
-				AppliedEffectiveRate: intent.SubsiteEffectiveRate,
-				AppliedFloorRate:     intent.SubsiteFloorRate,
-				SpreadEligible:       intent.SubsiteSpreadEligible,
+				UserID:                  cmd.UserID,
+				IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
+				TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
+				GroupID:                 intent.Usage.GroupID,
+				SourceType:              SubsiteLedgerSourceUsage,
+				SourceRefID:             cmd.RequestID,
+				BaseCostUSD:             intent.Usage.TotalCost,
+				BilledAmountUSD:         intent.Usage.ActualCost,
+				Tokens:                  int64(intent.Usage.TotalTokens()),
+				OccurredAt:              intent.Usage.CreatedAt,
+				IsSubscription:          cmd.SubscriptionID != nil,
+				HasFrozenRates:          intent.SubsiteHasFrozenRates,
+				AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
+				AppliedFloorRate:        intent.SubsiteFloorRate,
+				SpreadEligible:          intent.SubsiteSpreadEligible,
+				SelfOperated:            intent.SubsiteSelfOperated,
+				SelfOperatedFundingMode: intent.SubsiteFundingMode,
 			})
 		}
 		if !result.TeamUsageDailyRecorded {
@@ -190,7 +206,13 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &cachedUsage)
 		}
 	}
-	if cmd.BalancePreauthorized {
+	if isBonusOnly {
+		if guard, ok := BalancePreauthorizationGuardFromContext(ctx); ok {
+			if finalizeErr := guard.Finalize(ctx, cmd.SubsiteBonusCost, cmd.RequestFingerprint); finalizeErr != nil {
+				return finalizeErr
+			}
+		}
+	} else if cmd.BalancePreauthorized {
 		var finalizeErr error
 		if guard, ok := BalancePreauthorizationGuardFromContext(ctx); ok {
 			finalizeErr = guard.Finalize(ctx, cmd.BalanceCost, cmd.RequestFingerprint)
@@ -210,7 +232,7 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			return finalizeErr
 		}
 	}
-	if s.billingCacheService != nil {
+	if s.billingCacheService != nil && !isBonusOnly {
 		if !cmd.BalancePreauthorized {
 			if cmd.TeamID != nil && *cmd.TeamID > 0 {
 				teamID := *cmd.TeamID

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
 
@@ -72,6 +73,11 @@ func (s *BalancePreauthorizationService) PreauthorizeDirectPGHoldForTeam(
 		return nil, nil
 	}
 	ctx = nonNilContext(ctx)
+	if snap, ok := SubsiteSelfOperatedSnapshotFromContext(ctx); ok &&
+		SubsiteSelfOperatedSnapshotMatchesGroup(ctx, snap, 0) &&
+		IsSelfOperatedBonusOnly(snap) {
+		return nil, nil
+	}
 	if !s.balanceHoldRuntimeEnabled(ctx) {
 		return nil, nil
 	}
@@ -120,6 +126,20 @@ func (s *BalancePreauthorizationService) PreauthorizeFixedAmountForTeam(
 		return nil, balancePreauthorizationUnavailable(errors.New("balance preauthorization service is nil"))
 	}
 	ctx = nonNilContext(ctx)
+	if snap, ok := SubsiteSelfOperatedSnapshotFromContext(ctx); ok &&
+		SubsiteSelfOperatedSnapshotMatchesGroup(ctx, snap, 0) &&
+		IsSelfOperatedBonusOnly(snap) {
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			return nil, nil
+		}
+		requestID = strings.TrimSpace(requestID)
+		authorizationFingerprint = strings.TrimSpace(authorizationFingerprint)
+		if requestID == "" || authorizationFingerprint == "" || apiKeyID <= 0 || userID <= 0 || invalidNonnegativeMoney(holdAmount) {
+			return nil, balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
+		}
+		quantized := quantizeBillingHoldUpFromFloat(holdAmount)
+		return s.preauthorizeSubsiteBonusFixed(ctx, snap, requestID, apiKeyID, userID, quantized)
+	}
 	if !s.balanceHoldRuntimeEnabled(ctx) {
 		return nil, nil
 	}

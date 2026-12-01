@@ -110,6 +110,7 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 				job.TeamID = &tid
 			}
 		}
+		releaseBatchImageBonusHold(ctx, resolveBatchImageBillingCache(s.BillingCache, s.AuthCache), nil, nil, job)
 		if err := releaseBatchImageBalanceHold(ctx, s.Billing, job, batchImageDerefString(job.RequestHash)); err != nil {
 			// job 已转 failed、不会再进入 stale 列表：必须给释放失败留下
 			// 自动重试路径（入队后由 worker 的 releaseTerminalHold 兜底），

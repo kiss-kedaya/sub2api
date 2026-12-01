@@ -103,6 +103,7 @@ export interface User {
   is_subsite_user?: boolean
   owns_subsite?: boolean
   owned_subsite_id?: number | null
+  subsite_bonus_balance?: number
   last_active_at?: string | null
   created_at: string
   updated_at: string
@@ -707,6 +708,8 @@ export interface Group {
   is_new?: boolean
   launched_at?: string | null
   launch_rate?: number | null
+  is_self_operated?: boolean
+  self_operated_funding_mode?: 'bonus_only' | 'balance_only' | null
 }
 
 export interface GroupRecentRateChange {
@@ -2050,7 +2053,7 @@ export interface CodexSessionImportResult {
 
 // ==================== Usage & Redeem Types ====================
 
-export type RedeemCodeType = 'balance' | 'concurrency' | 'subscription' | 'invitation'
+export type RedeemCodeType = 'balance' | 'concurrency' | 'subscription' | 'invitation' | 'subsite_bonus'
 export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2' | 'cyber' | 'live' | 'claude_refusal'
 export type ImageSizeSource = 'output' | 'input' | 'default' | 'legacy'
 export type ImageSizeBreakdown = Record<string, number>
@@ -2223,6 +2226,8 @@ export interface RedeemCode {
   validity_days?: number // 订阅类型专用
   new_balance?: number // 余额兑换后后端权威账户余额
   new_concurrency?: number // 并发兑换后后端权威账户并发
+  new_subsite_bonus_balance?: number // 分站赠金兑换后后端权威分站赠金余额
+  subsite_id?: number
   user?: User
   group?: Group // 关联的分组
 }

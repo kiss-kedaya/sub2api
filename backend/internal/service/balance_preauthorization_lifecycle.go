@@ -106,7 +106,9 @@ type BalancePreauthorizationService struct {
 	repo            balancePreauthorizationRepository
 	// switchSource 提供「预扣 hold」的运行时开关（管理员设置页 > 部署配置）。
 	// 由构造函数从 billingCacheService 注入；未注入时回退 cfg，行为与改动前一致。
-	switchSource *BillingCacheService
+	switchSource     *BillingCacheService
+	subsiteBonusRepo SubsiteBonusRepository
+	bonusHolds       *subsiteBonusHoldStore
 }
 
 func NewBalancePreauthorizationService(
@@ -119,14 +121,26 @@ func NewBalancePreauthorizationService(
 		cfg:            cfg,
 		costCalculator: billingService,
 		repo:           repo,
+		bonusHolds:     newSubsiteBonusHoldStore(),
 	}
 	service.snapshotReader, _ = repo.(balancePreauthorizationSnapshotReader)
 	service.switchSource = billingCacheService
 	if billingCacheService != nil {
 		service.wallet = billingCacheService.cache
 		service.watermarkWallet, _ = billingCacheService.cache.(balancePreauthorizationWatermarkedWallet)
+		service.subsiteBonusRepo = billingCacheService.subsiteBonusRepo
+		if billingCacheService.bonusHolds != nil {
+			service.bonusHolds = billingCacheService.bonusHolds
+		}
 	}
 	return service
+}
+
+// SetSubsiteBonusRepository attaches the subsite bonus repository for bonus_only preauth/top-up.
+func (s *BalancePreauthorizationService) SetSubsiteBonusRepository(repo SubsiteBonusRepository) {
+	if s != nil {
+		s.subsiteBonusRepo = repo
+	}
 }
 
 // PreauthorizationEstimateKind selects how estimateHold prices a request.
@@ -177,6 +191,7 @@ type BalancePreauthorizationRequest struct {
 	CostInput                 CostInput
 	EstimateKind              PreauthorizationEstimateKind
 	PerRequestEstimate        PerRequestPreauthorizationEstimate
+	SubsiteBonusSnapshot      *SubsiteSelfOperatedSnapshot
 }
 
 // RequiresPreauthorization lets handlers avoid pricing and hashing work for
@@ -186,6 +201,20 @@ func (s *BalancePreauthorizationService) RequiresPreauthorization(billingType in
 		return false
 	}
 	return s.balanceHoldRuntimeEnabled(context.Background())
+}
+
+// RequiresPreauthorizationForContext also enforces bonus_only atomic holds and streaming
+// abort protection when the request targets a self-operated bonus_only group.
+func (s *BalancePreauthorizationService) RequiresPreauthorizationForContext(ctx context.Context, billingType int8) bool {
+	if s == nil {
+		return false
+	}
+	if snap, ok := SubsiteSelfOperatedSnapshotFromContext(ctx); ok &&
+		SubsiteSelfOperatedSnapshotMatchesGroup(ctx, snap, 0) &&
+		IsSelfOperatedBonusOnly(snap) {
+		return s.cfg == nil || s.cfg.RunMode != config.RunModeSimple
+	}
+	return s.RequiresPreauthorization(billingType)
 }
 
 // balanceHoldRuntimeEnabled 读「预扣 hold」的当前生效开关。
@@ -217,6 +246,25 @@ func (s *BalancePreauthorizationService) Preauthorize(
 ) (*BalancePreauthorizationGuard, error) {
 	if s == nil {
 		return nil, balancePreauthorizationUnavailable(errors.New("balance preauthorization service is nil"))
+	}
+	selectedGroupID := int64(0)
+	if request.CostInput.GroupID != nil && *request.CostInput.GroupID > 0 {
+		selectedGroupID = *request.CostInput.GroupID
+	} else if request.CostInput.Group != nil && request.CostInput.Group.ID > 0 {
+		selectedGroupID = request.CostInput.Group.ID
+	} else {
+		selectedGroupID = SelectedGroupIDFromContext(ctx)
+	}
+	bonusSnap := request.SubsiteBonusSnapshot
+	if bonusSnap == nil {
+		bonusSnap, _ = SubsiteSelfOperatedSnapshotFromContext(ctx)
+	}
+	if SubsiteSelfOperatedSnapshotMatchesGroup(ctx, bonusSnap, selectedGroupID) && IsSelfOperatedBonusOnly(bonusSnap) {
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			return nil, nil
+		}
+		request.BillingType = BillingTypeBalance
+		return s.preauthorizeSubsiteBonus(ctx, request, bonusSnap)
 	}
 	if !s.balanceHoldRuntimeEnabled(ctx) {
 		return nil, nil

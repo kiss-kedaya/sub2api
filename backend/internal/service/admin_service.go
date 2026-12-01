@@ -250,6 +250,9 @@ type GroupListFilters struct {
 	IsExclusive          *bool
 	RedactUpstreamErrors *bool
 	BindableOnly         bool
+	SubsiteID            *int64
+	MainSiteOnly         bool
+	SelfOperatedOnly     bool
 }
 
 type CreateGroupInput struct {

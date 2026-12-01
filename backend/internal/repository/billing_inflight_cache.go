@@ -85,6 +85,57 @@ var (
 		redis.call('HDEL', KEYS[2], ARGV[1])
 		return 1
 	`)
+
+	// KEYS: [1]=zset [2]=hash
+	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms [7]=allow_first_empty (1=always check balance)
+	reserveSubsiteBonusHoldScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			redis.call('HDEL', KEYS[2], unpack(expired))
+		end
+		local pairs = redis.call('HGETALL', KEYS[2])
+		local otherSum = 0
+		for i = 1, #pairs, 2 do
+			if pairs[i] ~= ARGV[3] then
+				otherSum = otherSum + (tonumber(pairs[i+1]) or 0)
+			end
+		end
+		local amount = tonumber(ARGV[4])
+		local balance = tonumber(ARGV[5])
+		local avail = balance - otherSum
+		if balance <= 0 or avail <= 0 or (avail + 1e-12) < amount then
+			return {0, tostring(otherSum)}
+		end
+		redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
+		redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
+		local keyTtl = tonumber(ARGV[6])
+		local curTtl = tonumber(redis.call('PTTL', KEYS[1])) or -2
+		if curTtl < keyTtl then
+			redis.call('PEXPIRE', KEYS[1], ARGV[6])
+		end
+		local curHashTtl = tonumber(redis.call('PTTL', KEYS[2])) or -2
+		if curHashTtl < keyTtl then
+			redis.call('PEXPIRE', KEYS[2], ARGV[6])
+		end
+		return {1, tostring(otherSum + amount)}
+	`)
+
+	subsiteBonusHeldTotalScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			redis.call('HDEL', KEYS[2], unpack(expired))
+		end
+		local vals = redis.call('HVALS', KEYS[2])
+		local sum = 0
+		for i = 1, #vals do
+			sum = sum + (tonumber(vals[i]) or 0)
+		end
+		return tostring(sum)
+	`)
 )
 
 // ReserveInflightBalance 实现 service.InflightBalanceReservationCache。
@@ -141,4 +192,60 @@ func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, r
 var (
 	_ service.InflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.InflightBalanceReservationRenewer = (*billingCache)(nil)
+	_ service.SubsiteBonusInflightCache         = (*billingCache)(nil)
 )
+
+func subsiteBonusInflightKeys(subsiteID, userID int64) (string, string) {
+	return fmt.Sprintf("subsite_bonus:inflight:{%d:%d}", subsiteID, userID),
+		fmt.Sprintf("subsite_bonus:inflight_amt:{%d:%d}", subsiteID, userID)
+}
+
+func (c *billingCache) ReserveSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
+	zkey, hkey := subsiteBonusInflightKeys(subsiteID, userID)
+	now := time.Now().UnixMilli()
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1
+	}
+	res, err := reserveSubsiteBonusHoldScript.Run(ctx, c.rdb, []string{zkey, hkey},
+		now,
+		now+ttlMs,
+		requestID,
+		strconv.FormatFloat(amount, 'f', -1, 64),
+		strconv.FormatFloat(balance, 'f', -1, 64),
+		ttlMs,
+	).Slice()
+	if err != nil {
+		return false, 0, err
+	}
+	if len(res) < 2 {
+		return false, 0, fmt.Errorf("unexpected subsite bonus hold reply: %v", res)
+	}
+	allowed, _ := res[0].(int64)
+	var sum float64
+	if s, ok := res[1].(string); ok {
+		sum, _ = strconv.ParseFloat(s, 64)
+	}
+	return allowed == 1, sum, nil
+}
+
+func (c *billingCache) TopUpSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, requestID string, targetAmount, balance float64, ttl time.Duration) (bool, error) {
+	allowed, _, err := c.ReserveSubsiteBonusHold(ctx, subsiteID, userID, requestID, targetAmount, balance, ttl)
+	return allowed, err
+}
+
+func (c *billingCache) ReleaseSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, requestID string) error {
+	zkey, hkey := subsiteBonusInflightKeys(subsiteID, userID)
+	return releaseInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey}, requestID).Err()
+}
+
+func (c *billingCache) SubsiteBonusHeldTotal(ctx context.Context, subsiteID, userID int64) (float64, error) {
+	zkey, hkey := subsiteBonusInflightKeys(subsiteID, userID)
+	now := time.Now().UnixMilli()
+	raw, err := subsiteBonusHeldTotalScript.Run(ctx, c.rdb, []string{zkey, hkey}, now).Text()
+	if err != nil {
+		return 0, err
+	}
+	val, _ := strconv.ParseFloat(raw, 64)
+	return val, nil
+}

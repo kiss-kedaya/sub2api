@@ -13,6 +13,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/shopspring/decimal"
 )
 
 var (
@@ -150,6 +151,14 @@ type RedeemService struct {
 	entClient            *dbent.Client
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	affiliateService     *AffiliateService
+	subsiteBonusRepo     SubsiteBonusRepository
+}
+
+// SetSubsiteBonusRepository attaches the optional SubsiteBonusRepository used for isolated subsite bonus redemptions.
+func (s *RedeemService) SetSubsiteBonusRepository(repo SubsiteBonusRepository) {
+	if s != nil {
+		s.subsiteBonusRepo = repo
+	}
 }
 
 // NewRedeemService 创建兑换码服务实例
@@ -529,6 +538,16 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 		if redeemCode.GroupID == nil {
 			return nil, infraerrors.BadRequest("REDEEM_CODE_INVALID", "invalid subscription redeem code: missing group_id")
 		}
+	case RedeemTypeSubsiteBonus:
+		if redeemCode.SubsiteID == nil || *redeemCode.SubsiteID <= 0 {
+			return nil, ErrRedeemCodeSubsiteMismatch
+		}
+		if redeemCode.Value <= 0 {
+			return nil, infraerrors.BadRequest("REDEEM_CODE_INVALID", "invalid subsite bonus redeem code: value must be positive")
+		}
+		if s.subsiteBonusRepo == nil {
+			return nil, ErrServiceUnavailable
+		}
 	default:
 		return nil, unsupportedRedeemTypeError(redeemCode.Type)
 	}
@@ -556,6 +575,7 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	// debtApplied 记录本次到账里被用来抵扣历史欠款的部分：这部分不进可用余额，
 	// 也不产生实时余额增量。
 	var debtApplied float64
+	var newSubsiteBonusBalance *float64
 	switch redeemCode.Type {
 	case RedeemTypeBalance, RedeemTypePaymentBalance:
 		amount := redeemCode.Value
@@ -620,6 +640,23 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 			}
 		}
 
+	case RedeemTypeSubsiteBonus:
+		bonusAmt := decimal.NewFromFloat(redeemCode.Value).Truncate(8)
+		creditRes, creditErr := s.subsiteBonusRepo.CreditFromRedeemAtomic(txCtx, SubsiteBonusCreditInput{
+			SubsiteID:    *redeemCode.SubsiteID,
+			UserID:       userID,
+			Amount:       bonusAmt,
+			RedeemCodeID: redeemCode.ID,
+			Remark:       redeemCode.Notes,
+		})
+		if creditErr != nil {
+			return nil, fmt.Errorf("credit subsite bonus wallet: %w", creditErr)
+		}
+		if creditRes != nil {
+			bal, _ := creditRes.BalanceAfter.Float64()
+			newSubsiteBonusBalance = &bal
+		}
+
 	default:
 		return nil, unsupportedRedeemTypeError(redeemCode.Type)
 	}
@@ -665,7 +702,10 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	}
 
 	// 回填本次兑换提交后的权威余额/并发，避免前端紧接着轮询 /auth/me 命中 5s 进程缓存而展示旧值。
-	if s.userRepo != nil && (isBalanceRedeemType(redeemCode.Type) || redeemCode.Type == RedeemTypeConcurrency) {
+	if redeemCode.Type == RedeemTypeSubsiteBonus {
+		redeemCode.NewSubsiteBonusBalance = newSubsiteBonusBalance
+		redeemCode.NewBalance = nil
+	} else if s.userRepo != nil && (isBalanceRedeemType(redeemCode.Type) || redeemCode.Type == RedeemTypeConcurrency) {
 		if refreshedUser, uErr := s.userRepo.GetByID(ctx, userID); uErr == nil && refreshedUser != nil {
 			if isBalanceRedeemType(redeemCode.Type) {
 				bal := refreshedUser.Balance

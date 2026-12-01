@@ -1037,10 +1037,12 @@ func ProvideBillingCacheService(
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	settingService *SettingService,
 	teamRepo TeamRepository,
+	subsiteBonusRepo SubsiteBonusRepository,
 ) *BillingCacheService {
 	svc := NewBillingCacheService(cache, userRepo, subRepo, apiKeyRepo, rpmCache, rateRepo, cfg, userPlatformQuotaRepo)
 	svc.SetSettingServiceForBilling(settingService)
 	svc.SetTeamRepository(teamRepo)
+	svc.SetSubsiteBonusRepository(subsiteBonusRepo)
 	return svc
 }
 
@@ -1174,7 +1176,7 @@ var ProviderSet = wire.NewSet(
 	NewCompositeRouteResolver,
 	NewAccountService,
 	NewProxyService,
-	NewRedeemService,
+	ProvideRedeemService,
 	NewPromoService,
 	NewUsageService,
 	NewDashboardService,
@@ -1351,6 +1353,7 @@ func ProvideUsageBalanceSettlementWorker(repo UsageBalanceSettlementRepository, 
 // ProvideSubsiteService builds SubsiteService and starts its Redis Pub/Sub cache invalidation subscriber.
 func ProvideSubsiteService(
 	repo SubsiteRepository,
+	bonusRepo SubsiteBonusRepository,
 	cfg *config.Config,
 	settingService *SettingService,
 	cacheBus SubsiteCacheBus,
@@ -1359,6 +1362,7 @@ func ProvideSubsiteService(
 	apiKeyService *APIKeyService,
 ) *SubsiteService {
 	svc := NewSubsiteService(repo, cfg, settingService, cacheBus, tlsRateLimiter, affiliateService)
+	svc.SetBonusRepository(bonusRepo)
 	if affiliateService != nil {
 		// Wire back-reference without creating a Wire dependency cycle so
 		// recharge affiliate rebates enforce subsite rebate_mode anti-arbitrage.
@@ -1370,6 +1374,24 @@ func ProvideSubsiteService(
 		apiKeyService.SetSubsiteService(svc)
 	}
 	startBackgroundJob(svc.StartInvalidationSubscriber)
+	return svc
+}
+
+// ProvideRedeemService wraps NewRedeemService and attaches SubsiteBonusRepository
+// for isolated subsite bonus code redemptions.
+func ProvideRedeemService(
+	redeemRepo RedeemCodeRepository,
+	userRepo UserRepository,
+	subscriptionService *SubscriptionService,
+	cache RedeemCache,
+	billingCacheService *BillingCacheService,
+	entClient *dbent.Client,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	affiliateService *AffiliateService,
+	subsiteBonusRepo SubsiteBonusRepository,
+) *RedeemService {
+	svc := NewRedeemService(redeemRepo, userRepo, subscriptionService, cache, billingCacheService, entClient, authCacheInvalidator, affiliateService)
+	svc.SetSubsiteBonusRepository(subsiteBonusRepo)
 	return svc
 }
 
@@ -1398,7 +1420,8 @@ func ProvideSubsiteSecurityService(
 	return svc
 }
 
-// ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches SubsiteSecurityService.
+// ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches SubsiteSecurityService
+// alongside self-operated account/group repositories and scheduler snapshot cache.
 func ProvideSubsiteConsoleService(
 	subsiteService *SubsiteService,
 	userRepo UserRepository,
@@ -1411,9 +1434,13 @@ func ProvideSubsiteConsoleService(
 	authCache APIKeyAuthCacheInvalidator,
 	settingService *SettingService,
 	securityService *SubsiteSecurityService,
+	accountRepo AccountRepository,
+	groupRepo GroupRepository,
+	schedulerSnapshot *SchedulerSnapshotService,
 ) *SubsiteConsoleService {
 	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
 	svc.SetSecurityService(securityService)
+	svc.SetSelfOperatedDeps(accountRepo, groupRepo, schedulerSnapshot)
 	return svc
 }
 

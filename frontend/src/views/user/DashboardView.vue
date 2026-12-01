@@ -43,6 +43,51 @@
       </UAlert>
       <template v-if="stats">
         <UserDashboardStats section="summary" :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" />
+        <div
+          v-if="showSubsiteBonusCard"
+          class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3.5 dark:bg-emerald-950/20"
+          data-testid="dashboard-subsite-bonus-card"
+        >
+          <div class="flex min-w-0 items-start gap-3">
+            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+              <UIcon name="i-lucide-gift" class="size-4.5" aria-hidden="true" />
+            </div>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-sm font-semibold text-highlighted">
+                  {{ t('dashboard.subsiteBonus.title') }}
+                </p>
+                <UBadge color="success" variant="subtle" size="sm" class="tabular-nums font-semibold" data-testid="dashboard-subsite-bonus-balance">
+                  ${{ effectiveSubsiteBonusBalance.toFixed(2) }}
+                </UBadge>
+              </div>
+              <p class="mt-0.5 text-xs text-muted">{{ t('dashboard.subsiteBonus.subtitle') }}</p>
+              <p class="mt-0.5 text-xs text-emerald-700 dark:text-emerald-300">{{ t('dashboard.subsiteBonus.isolationHint') }}</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-4">
+            <div v-if="subsiteBonusSummary" class="flex items-center gap-4 text-xs">
+              <div>
+                <span class="text-muted">{{ t('dashboard.subsiteBonus.totalRedeemed') }}: </span>
+                <span class="font-medium tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_redeemed || 0).toFixed(2) }}</span>
+              </div>
+              <div>
+                <span class="text-muted">{{ t('dashboard.subsiteBonus.totalConsumed') }}: </span>
+                <span class="font-medium tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_consumed || 0).toFixed(2) }}</span>
+              </div>
+            </div>
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="sm"
+              icon="i-lucide-list"
+              data-testid="dashboard-subsite-bonus-ledger-btn"
+              @click="openSubsiteBonusLedger"
+            >
+              {{ t('dashboard.subsiteBonus.viewLedger') }}
+            </UButton>
+          </div>
+        </div>
         <!-- 负余额 = 临时入账被链上回滚 + 已消费，余额口径保持为负，这里只解释原因。 -->
         <UAlert
           v-if="isNegativeBalance"
@@ -161,6 +206,82 @@
         </div>
       </template>
     </section>
+
+    <BaseDialog
+      :show="showSubsiteBonusDialog"
+      :title="t('dashboard.subsiteBonus.ledgerTitle')"
+      width="wide"
+      @close="showSubsiteBonusDialog = false"
+    >
+      <div class="space-y-4">
+        <UAlert
+          color="info"
+          variant="subtle"
+          icon="i-lucide-shield-check"
+          :description="t('dashboard.subsiteBonus.isolationHint')"
+        />
+        <div v-if="loadingBonusLedger" class="flex justify-center py-8">
+          <LoadingSpinner />
+        </div>
+        <div v-else-if="bonusLedgerItems.length === 0" class="py-8 text-center text-sm text-muted">
+          {{ t('dashboard.subsiteBonus.ledgerEmpty') }}
+        </div>
+        <div v-else class="overflow-x-auto rounded-lg ring ring-default">
+          <table class="min-w-full divide-y divide-default text-sm">
+            <thead class="bg-elevated/50 text-left text-xs font-medium text-muted">
+              <tr>
+                <th class="px-3 py-2">{{ t('dashboard.subsiteBonus.columns.time') }}</th>
+                <th class="px-3 py-2">{{ t('dashboard.subsiteBonus.columns.action') }}</th>
+                <th class="px-3 py-2 text-right">{{ t('dashboard.subsiteBonus.columns.amount') }}</th>
+                <th class="px-3 py-2 text-right">{{ t('dashboard.subsiteBonus.columns.balanceAfter') }}</th>
+                <th class="px-3 py-2">{{ t('dashboard.subsiteBonus.columns.remark') }}</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-default">
+              <tr v-for="entry in bonusLedgerItems" :key="entry.id">
+                <td class="whitespace-nowrap px-3 py-2 text-xs text-muted">{{ formatDateTime(entry.created_at) }}</td>
+                <td class="whitespace-nowrap px-3 py-2">
+                  <UBadge :color="entry.amount >= 0 ? 'success' : 'neutral'" variant="subtle" size="xs">
+                    {{ formatBonusAction(entry.action) }}
+                  </UBadge>
+                </td>
+                <td
+                  class="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums"
+                  :class="entry.amount >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-highlighted'"
+                >
+                  {{ entry.amount >= 0 ? '+' : '' }}${{ Number(entry.amount).toFixed(4) }}
+                </td>
+                <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted">
+                  ${{ Number(entry.balance_after).toFixed(4) }}
+                </td>
+                <td class="max-w-xs truncate px-3 py-2 text-xs text-muted">{{ entry.remark || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="bonusLedgerTotal > bonusLedgerPageSize" class="flex items-center justify-end gap-2">
+          <UButton
+            size="xs"
+            color="neutral"
+            variant="outline"
+            :disabled="bonusLedgerPage <= 1 || loadingBonusLedger"
+            @click="loadSubsiteBonusSummary(bonusLedgerPage - 1)"
+          >
+            {{ t('pagination.previous') }}
+          </UButton>
+          <span class="text-xs text-muted tabular-nums">{{ bonusLedgerPage }} / {{ Math.ceil(bonusLedgerTotal / bonusLedgerPageSize) }}</span>
+          <UButton
+            size="xs"
+            color="neutral"
+            variant="outline"
+            :disabled="bonusLedgerPage * bonusLedgerPageSize >= bonusLedgerTotal || loadingBonusLedger"
+            @click="loadSubsiteBonusSummary(bonusLedgerPage + 1)"
+          >
+            {{ t('pagination.next') }}
+          </UButton>
+        </div>
+      </div>
+    </BaseDialog>
   </AppLayout>
 </template>
 
@@ -172,10 +293,11 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useTeamsStore } from '@/stores/teams'
 import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
-import { getMyPlatformQuotas } from '@/api/user'
-import { formatDateLocalInput } from '@/utils/format'
+import { getMyPlatformQuotas, getSubsiteBonusSummary, type SubsiteBonusWalletSummary } from '@/api/user'
+import { formatDateLocalInput, formatDateTime } from '@/utils/format'
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DashboardToolbar from '@/components/dashboard/DashboardToolbar.vue'
 import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'
@@ -197,6 +319,17 @@ const showTeamsBanner = computed(
   () => teamsEnabled.value && !!teamsStore && (pendingInvitesCount.value > 0 || myTeamsCount.value > 0)
 )
 const user = computed(() => authStore.user)
+const showSubsiteBonusCard = computed(() => authStore.isSubsiteUser || (user.value?.subsite_bonus_balance ?? 0) > 0)
+const subsiteBonusSummary = ref<SubsiteBonusWalletSummary | null>(null)
+const showSubsiteBonusDialog = ref(false)
+const loadingBonusLedger = ref(false)
+const bonusLedgerPage = ref(1)
+const bonusLedgerPageSize = 10
+const effectiveSubsiteBonusBalance = computed(() =>
+  Number(subsiteBonusSummary.value?.balance ?? user.value?.subsite_bonus_balance ?? 0)
+)
+const bonusLedgerItems = computed(() => subsiteBonusSummary.value?.ledger?.items ?? [])
+const bonusLedgerTotal = computed(() => subsiteBonusSummary.value?.ledger?.total ?? 0)
 // The balance may legitimately be negative after a provisional credit is
 // clawed back; show the explanation instead of treating it as a display bug.
 const isNegativeBalance = computed(() => (user.value?.balance ?? 0) < 0)
@@ -346,6 +479,34 @@ function refreshAll() {
   quotasLoaded = false
   if (recentOpen.value) void loadRecent()
   if (platformsOpen.value) void loadQuotas(true)
+  if (showSubsiteBonusCard.value) void loadSubsiteBonusSummary(1)
+}
+
+async function loadSubsiteBonusSummary(page = 1) {
+  if (!showSubsiteBonusCard.value) return
+  loadingBonusLedger.value = true
+  try {
+    const res = await getSubsiteBonusSummary({ page, page_size: bonusLedgerPageSize })
+    if (!disposed) {
+      subsiteBonusSummary.value = res
+      bonusLedgerPage.value = page
+    }
+  } catch {
+    // Subsite bonus summary is optional for standard users or partial test stubs.
+  } finally {
+    if (!disposed) loadingBonusLedger.value = false
+  }
+}
+
+function openSubsiteBonusLedger() {
+  showSubsiteBonusDialog.value = true
+  void loadSubsiteBonusSummary(1)
+}
+
+function formatBonusAction(action: string): string {
+  const key = `dashboard.subsiteBonus.ledgerActions.${action}`
+  const translated = t(key)
+  return translated === key ? action : translated
 }
 
 onMounted(() => {

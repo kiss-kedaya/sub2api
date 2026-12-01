@@ -243,6 +243,7 @@ func (p *BatchImageProviderProcessor) releaseTerminalHold(ctx context.Context, j
 			job.TeamID = &tid
 		}
 	}
+	releaseBatchImageBonusHold(ctx, resolveBatchImageBillingCache(p.BillingCache, p.AuthCache), nil, nil, job)
 	if err := releaseBatchImageBalanceHold(ctx, p.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
 		return err
 	}

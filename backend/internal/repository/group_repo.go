@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -168,7 +169,9 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetPeakRateMultiplier(groupIn.PeakRateMultiplier).
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
-		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
+		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
+		SetNillableSubsiteID(groupIn.SubsiteID).
+		SetNillableSelfOperatedFundingMode(groupIn.SelfOperatedFundingMode)
 	if groupIn.DuplicateOperationID != "" {
 		builder = builder.SetDuplicateOperationID(groupIn.DuplicateOperationID)
 	}
@@ -356,7 +359,9 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetPeakRateMultiplier(groupIn.PeakRateMultiplier).
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
-		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
+		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
+		SetNillableSubsiteID(groupIn.SubsiteID).
+		SetNillableSelfOperatedFundingMode(groupIn.SelfOperatedFundingMode)
 
 	// 显式处理可空字段：nil 需要 clear，非 nil 需要 set。
 	if groupIn.OpenAIFastMultiplier != nil {
@@ -493,6 +498,16 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 
 	// 处理 SupportedModelScopes（始终设置，空数组表示不限制）
 	builder = builder.SetSupportedModelScopes(groupIn.SupportedModelScopes)
+	if groupIn.SubsiteID != nil {
+		builder = builder.SetSubsiteID(*groupIn.SubsiteID)
+	} else {
+		builder = builder.ClearSubsiteID()
+	}
+	if groupIn.SelfOperatedFundingMode != nil {
+		builder = builder.SetSelfOperatedFundingMode(*groupIn.SelfOperatedFundingMode)
+	} else {
+		builder = builder.ClearSelfOperatedFundingMode()
+	}
 
 	updated, err := builder.Save(ctx)
 	if err != nil {
@@ -566,6 +581,13 @@ func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.Gro
 	}
 	if filters.RedactUpstreamErrors != nil {
 		q = q.Where(group.RedactUpstreamErrorsEQ(*filters.RedactUpstreamErrors))
+	}
+	if filters.SubsiteID != nil {
+		q = q.Where(group.SubsiteIDEQ(*filters.SubsiteID))
+	} else if filters.MainSiteOnly {
+		q = q.Where(group.SubsiteIDIsNil())
+	} else if filters.SelfOperatedOnly {
+		q = q.Where(group.SubsiteIDNotNil())
 	}
 
 	total, err := q.Clone().Count(ctx)
@@ -1107,7 +1129,7 @@ const (
 
 func (r *groupRepository) loadAccountCounts(ctx context.Context, groupIDs []int64) (counts map[int64]groupAccountCounts, err error) {
 	counts = make(map[int64]groupAccountCounts, len(groupIDs))
-	if len(groupIDs) == 0 {
+	if len(groupIDs) == 0 || r == nil || r.sql == nil {
 		return counts, nil
 	}
 
@@ -1197,6 +1219,43 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	if err := lockLiveGroups(ctx, exec, []int64{groupID}); err != nil {
 		return err
 	}
+	entClient := r.client
+	if tx != nil {
+		entClient = tx.Client()
+	}
+	grpRow, grpErr := entClient.Group.Query().
+		Where(group.IDEQ(groupID)).
+		Select(group.FieldID, group.FieldSubsiteID).
+		Only(ctx)
+	if grpErr != nil {
+		return translatePersistenceError(grpErr, service.ErrGroupNotFound, nil)
+	}
+	uniqueAccountIDs := make([]int64, 0, len(accountIDs))
+	seenAccountIDs := make(map[int64]struct{}, len(accountIDs))
+	for _, aid := range accountIDs {
+		if aid <= 0 {
+			return service.ErrAccountNotFound
+		}
+		if _, ok := seenAccountIDs[aid]; !ok {
+			seenAccountIDs[aid] = struct{}{}
+			uniqueAccountIDs = append(uniqueAccountIDs, aid)
+		}
+	}
+	accRows, accErr := entClient.Account.Query().
+		Where(dbaccount.IDIn(uniqueAccountIDs...)).
+		Select(dbaccount.FieldID, dbaccount.FieldSubsiteID).
+		All(ctx)
+	if accErr != nil {
+		return accErr
+	}
+	if len(accRows) != len(uniqueAccountIDs) {
+		return service.ErrAccountNotFound
+	}
+	for _, a := range accRows {
+		if !subsiteIDPtrEqual(grpRow.SubsiteID, a.SubsiteID) {
+			return service.ErrSubsiteSelfOperatedIsolation
+		}
+	}
 
 	// 使用 INSERT ... ON CONFLICT DO NOTHING 忽略已存在的绑定
 	result, err := exec.ExecContext(
@@ -1225,6 +1284,16 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	}
 
 	return nil
+}
+
+func subsiteIDPtrEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 // UpdateSortOrders 批量更新分组排序
@@ -1301,4 +1370,60 @@ func (r *groupRepository) UpdateSortOrders(ctx context.Context, updates []servic
 		}
 	}
 	return nil
+}
+
+func (r *groupRepository) ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, status, search string) ([]service.Group, *pagination.PaginationResult, error) {
+	if subsiteID <= 0 {
+		return []service.Group{}, paginationResultFromTotal(0, params), nil
+	}
+	return r.ListWithGroupFilters(ctx, params, service.GroupListFilters{
+		Platform:  platform,
+		Status:    status,
+		Search:    search,
+		SubsiteID: &subsiteID,
+	})
+}
+
+func (r *groupRepository) ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, status, search string) ([]service.Group, *pagination.PaginationResult, error) {
+	filters := service.GroupListFilters{
+		Platform:         platform,
+		Status:           status,
+		Search:           search,
+		SelfOperatedOnly: true,
+	}
+	if subsiteID != nil && *subsiteID > 0 {
+		filters.SubsiteID = subsiteID
+	}
+	return r.ListWithGroupFilters(ctx, params, filters)
+}
+
+func (r *groupRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID int64) (*service.Group, error) {
+	if id <= 0 || subsiteID <= 0 {
+		return nil, service.ErrGroupNotFound
+	}
+	m, err := r.client.Group.Query().
+		Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+		Only(ctx)
+	if err != nil {
+		return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
+	}
+	return groupEntityToService(m), nil
+}
+
+func (r *groupRepository) ListSelfOperatedActiveBySubsite(ctx context.Context, subsiteID int64) ([]service.Group, error) {
+	if subsiteID <= 0 {
+		return []service.Group{}, nil
+	}
+	groups, err := r.client.Group.Query().
+		Where(group.SubsiteIDEQ(subsiteID), group.StatusEQ(service.StatusActive)).
+		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]service.Group, 0, len(groups))
+	for i := range groups {
+		out = append(out, *groupEntityToService(groups[i]))
+	}
+	return out, nil
 }

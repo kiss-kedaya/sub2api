@@ -57,6 +57,28 @@ const {
     updateSecurityOAuth: vi.fn(),
     updateSecuritySMTP: vi.fn(),
     testSecuritySMTP: vi.fn(),
+    getAffiliateConfig: vi.fn(),
+    updateAffiliateConfig: vi.fn(),
+    listAffiliateUserRates: vi.fn(),
+    setUserAffiliateRate: vi.fn(),
+    deleteUserAffiliateRate: vi.fn(),
+    listSelfOperatedAccounts: vi.fn(),
+    getSelfOperatedAccount: vi.fn(),
+    createSelfOperatedAccount: vi.fn(),
+    updateSelfOperatedAccount: vi.fn(),
+    toggleSelfOperatedAccountStatus: vi.fn(),
+    deleteSelfOperatedAccount: vi.fn(),
+    listSelfOperatedGroups: vi.fn(),
+    getSelfOperatedGroup: vi.fn(),
+    createSelfOperatedGroup: vi.fn(),
+    updateSelfOperatedGroup: vi.fn(),
+    toggleSelfOperatedGroupStatus: vi.fn(),
+    switchSelfOperatedGroupFundingMode: vi.fn(),
+    bindSelfOperatedGroupAccounts: vi.fn(),
+    deleteSelfOperatedGroup: vi.fn(),
+    listBonusRedeemCodes: vi.fn(),
+    createBonusRedeemCodes: vi.fn(),
+    revokeBonusRedeemCode: vi.fn(),
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
@@ -294,6 +316,100 @@ describe('SubsiteAdminView', () => {
     ])
     apiMock.listRedeemCodes.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
     apiMock.listTickets.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.getAffiliateConfig.mockResolvedValue({
+      enabled: true,
+      rate_percent: 5,
+      platform_baseline_percent: 3,
+      available_commission: 30,
+      owner_balance: 100,
+    })
+    apiMock.updateAffiliateConfig.mockResolvedValue({
+      enabled: true,
+      rate_percent: 8,
+      platform_baseline_percent: 3,
+      available_commission: 30,
+      owner_balance: 100,
+    })
+    apiMock.listAffiliateUserRates.mockResolvedValue({
+      items: [
+        {
+          subsite_id: 101,
+          user_id: 910001,
+          email: 'sub-user-1@example.test',
+          username: 'user1',
+          status: 'active',
+          rate_percent: 8,
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.setUserAffiliateRate.mockResolvedValue({ subsite_id: 101, user_id: 910001, rate_percent: 12 })
+    apiMock.deleteUserAffiliateRate.mockResolvedValue({ message: 'deleted' })
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8101,
+          name: 'Self Claude Bonus',
+          description: 'Bonus self-operated',
+          platform: 'anthropic',
+          rate_multiplier: 1.0,
+          is_exclusive: false,
+          status: 'active',
+          self_operated_funding_mode: 'bonus_only',
+          account_count: 1,
+          active_account_count: 1,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9101,
+          name: 'Anthropic Key #1',
+          platform: 'anthropic',
+          type: 'apikey',
+          concurrency: 10,
+          priority: 50,
+          rate_multiplier: 1,
+          status: 'active',
+          schedulable: true,
+          group_ids: [8101],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.listBonusRedeemCodes.mockResolvedValue({
+      items: [
+        {
+          id: 6201,
+          code_prefix: 'BONUS-DEMO',
+          code: 'BONUS-DEMO-15',
+          value: 15,
+          status: 'unused',
+          notes: 'Promo',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
   })
 
   it('renders not-owner state strictly on SUBSITE_NOT_OWNER and retryable load error on generic 403', async () => {
@@ -1688,7 +1804,124 @@ describe('SubsiteAdminView', () => {
       10,
       expect.objectContaining({ enabled: false, rate_multiplier: 1.5 }),
     )
+    wrapper.unmount()
+  })
 
+  it('manages R1 custom invite rebate config and per-user overrides', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.affiliate')
+    expect(apiMock.getAffiliateConfig).toHaveBeenCalledTimes(1)
+    expect(apiMock.listAffiliateUserRates).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-testid="affiliate-rate-input"]').setValue('8')
+    await wrapper.get('[data-testid="affiliate-config-form"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateAffiliateConfig).toHaveBeenCalledWith({
+      enabled: true,
+      rate_percent: 8,
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.affiliate.saveSuccess')
+
+    await wrapper.get('[data-testid="affiliate-set-user-rate-910001"]').trigger('click')
+    await wrapper.get('[data-testid="affiliate-user-rate-dialog-input"]').setValue('12')
+    await wrapper.get('#subsite-affiliate-user-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.setUserAffiliateRate).toHaveBeenCalledWith(910001, 12)
+
+    await wrapper.get('[data-testid="affiliate-clear-user-rate-910001"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.deleteUserAffiliateRate).toHaveBeenCalledWith(910001)
+    wrapper.unmount()
+  })
+
+  it('manages R2 self-operated groups, funding mode switch, account binding, and upstream accounts', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({ id: 8102, name: 'OpenAI Direct' })
+    apiMock.switchSelfOperatedGroupFundingMode.mockResolvedValue({
+      id: 8101,
+      self_operated_funding_mode: 'balance_only',
+    })
+    apiMock.bindSelfOperatedGroupAccounts.mockResolvedValue({ group_id: 8101, account_ids: [9101] })
+    apiMock.createSelfOperatedAccount.mockResolvedValue({ id: 9102, name: 'Anthropic Key #2' })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.selfOperated')
+    expect(apiMock.listSelfOperatedGroups).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Self Claude Bonus')
+
+    await wrapper.get('[data-testid="switch-self-operated-group-mode-8101"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.switchSelfOperatedGroupFundingMode).toHaveBeenCalledWith(8101, 'balance_only')
+
+    await wrapper.get('[data-testid="bind-self-operated-group-accounts-8101"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-bind-accounts-save-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.bindSelfOperatedGroupAccounts).toHaveBeenCalledWith(8101, [9101])
+
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Anthropic Key #1')
+
+    await wrapper.get('[data-testid="open-create-self-operated-account-btn"]').trigger('click')
+    await wrapper.get('[data-testid="self-operated-account-name-input"]').setValue('Anthropic Key #2')
+    await wrapper.get('[data-testid="self-operated-account-apikey-input"]').setValue('test-key-must-not-leak')
+    await wrapper.get('#self-operated-account-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Anthropic Key #2',
+        platform: 'anthropic',
+        type: 'apikey',
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  it('issues and revokes R3 zero-cost bonus redeem codes in finance bonusCodes subtab', async () => {
+    apiMock.createBonusRedeemCodes.mockResolvedValue({
+      codes: ['BONUS-NEW-1', 'BONUS-NEW-2'],
+      count: 2,
+      value: 10,
+    })
+    apiMock.revokeBonusRedeemCode.mockResolvedValue({
+      code: {
+        id: 6201,
+        code_prefix: 'BONUS-DEMO',
+        code: 'BONUS-DEMO-15',
+        value: 15,
+        status: 'revoked',
+        created_at: '2026-10-01T00:00:00Z',
+      },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.finance')
+    await wrapper.get('[data-testid="finance-subtab-bonusCodes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listBonusRedeemCodes).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-testid="open-create-bonus-redeem-btn"]').trigger('click')
+    await wrapper.get('[data-testid="bonus-code-value-input"]').setValue('10')
+    await wrapper.get('[data-testid="bonus-code-count-input"]').setValue('2')
+    await wrapper.get('#subsite-bonus-codes-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createBonusRedeemCodes).toHaveBeenCalledWith(
+      expect.objectContaining({ value: 10, count: 2 }),
+    )
+    expect(wrapper.get('[data-testid="bonus-codes-receipt"]').text()).toContain('BONUS-NEW-1')
+
+    await wrapper.get('[data-testid="revoke-bonus-code-6201"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.revokeBonusRedeemCode).toHaveBeenCalledWith(6201, 'BONUS-DEMO-15')
     wrapper.unmount()
   })
 })

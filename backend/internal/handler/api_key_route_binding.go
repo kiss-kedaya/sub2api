@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -55,14 +56,11 @@ func keyRouteGroupChanged(previous, selected *service.APIKey) bool {
 	return previous != nil && selected != nil && previous.GroupID != nil && selected.GroupID != nil && *previous.GroupID != *selected.GroupID
 }
 
-func keyRouteRequiresPreauthorization(preauthorizer balancePreauthorizer, key *service.APIKey, subscription *service.UserSubscription) bool {
+func keyRouteRequiresPreauthorization(ctx context.Context, preauthorizer balancePreauthorizer, key *service.APIKey, subscription *service.UserSubscription) bool {
 	if preauthorizer == nil {
 		return false
 	}
-	if requirement, ok := preauthorizer.(balancePreauthorizationRequirement); ok {
-		return requirement.RequiresPreauthorization(service.BalancePreauthorizationBillingType(key, subscription))
-	}
-	return true
+	return requiresGatewayPreauthorization(ctx, preauthorizer, service.BalancePreauthorizationBillingType(key, subscription))
 }
 
 func (h *OpenAIGatewayHandler) bindSelectedKeyRoute(c *gin.Context, binding keyRouteBinding) error {
@@ -91,6 +89,16 @@ func bindSelectedKeyRoute(c *gin.Context, gateway keyRouteBillingProvider, billi
 	ctx = context.WithValue(ctx, selectedKeyRouteContextKey{}, *selected.GroupID)
 	if changed {
 		ctx = gateway.RebindKeyRouteProfitControl(ctx, selected.GroupID)
+		if selected.Group != nil && selected.Group.IsSelfOperated() {
+			if selected.TeamID != nil && *selected.TeamID > 0 {
+				return service.ErrTeamSelfOperatedNotSupported
+			}
+			ctx = service.WithSubsiteSelfOperatedSnapshot(ctx, service.ResolveSubsiteSelfOperatedSnapshot(selected.Group, nil))
+		} else {
+			ctx = service.ClearSubsiteSelfOperatedSnapshot(ctx)
+		}
+	} else if selected.Group != nil && !selected.Group.IsSelfOperated() {
+		ctx = service.ClearSubsiteSelfOperatedSnapshot(ctx)
 	}
 	var currentSubscription *service.UserSubscription
 	if binding.Subscription != nil {
@@ -128,7 +136,17 @@ func bindSelectedKeyRoute(c *gin.Context, gateway keyRouteBillingProvider, billi
 	if binding.Mapping != nil {
 		mapping, _ = gateway.ResolveChannelMappingAndRestrict(ctx, selected.GroupID, binding.Model)
 	}
-	if binding.Guard != nil && (*binding.Guard != nil || keyRouteRequiresPreauthorization(preauthorizer, selected, subscription)) {
+	if binding.Guard != nil && *binding.Guard != nil && !(*binding.Guard).MatchesSelfOperatedPolicy(selected.Group) {
+		if refundErr := (*binding.Guard).Refund(ctx); refundErr != nil && !errors.Is(refundErr, service.ErrBalancePreauthorizationAlreadyFinalized) {
+			if inflightRollback != nil {
+				inflightRollback()
+			}
+			return refundErr
+		}
+		*binding.Guard = nil
+		ctx = service.ContextWithoutBalancePreauthorizationGuard(ctx)
+	}
+	if binding.Guard != nil && (*binding.Guard != nil || keyRouteRequiresPreauthorization(ctx, preauthorizer, selected, subscription)) {
 		if binding.FixedAmount != nil {
 			if *binding.Guard == nil {
 				amount, amountErr := binding.FixedAmount(ctx, selected)

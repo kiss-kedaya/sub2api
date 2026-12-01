@@ -18,6 +18,7 @@ const (
 	StatusUnused   = domain.StatusUnused
 	StatusUsed     = domain.StatusUsed
 	StatusExpired  = domain.StatusExpired
+	StatusRevoked  = domain.StatusRevoked
 )
 
 // Role constants
@@ -169,7 +170,14 @@ const (
 	RedeemTypeConcurrency      = domain.RedeemTypeConcurrency
 	RedeemTypeSubscription     = domain.RedeemTypeSubscription
 	RedeemTypeInvitation       = domain.RedeemTypeInvitation
+	RedeemTypeSubsiteBonus     = domain.RedeemTypeSubsiteBonus
 	RedeemTypeAffiliateBalance = "affiliate_balance"
+)
+
+// Subsite self-operated funding mode constants
+const (
+	SubsiteFundingModeBonusOnly   = domain.SubsiteFundingModeBonusOnly
+	SubsiteFundingModeBalanceOnly = domain.SubsiteFundingModeBalanceOnly
 )
 
 // PromoCode status constants

@@ -309,6 +309,74 @@ func (_u *UsageLogUpdate) ClearSubscriptionID() *UsageLogUpdate {
 	return _u
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_u *UsageLogUpdate) SetSubsiteID(v int64) *UsageLogUpdate {
+	_u.mutation.ResetSubsiteID()
+	_u.mutation.SetSubsiteID(v)
+	return _u
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableSubsiteID(v *int64) *UsageLogUpdate {
+	if v != nil {
+		_u.SetSubsiteID(*v)
+	}
+	return _u
+}
+
+// AddSubsiteID adds value to the "subsite_id" field.
+func (_u *UsageLogUpdate) AddSubsiteID(v int64) *UsageLogUpdate {
+	_u.mutation.AddSubsiteID(v)
+	return _u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (_u *UsageLogUpdate) ClearSubsiteID() *UsageLogUpdate {
+	_u.mutation.ClearSubsiteID()
+	return _u
+}
+
+// SetSubsiteFundingMode sets the "subsite_funding_mode" field.
+func (_u *UsageLogUpdate) SetSubsiteFundingMode(v string) *UsageLogUpdate {
+	_u.mutation.SetSubsiteFundingMode(v)
+	return _u
+}
+
+// SetNillableSubsiteFundingMode sets the "subsite_funding_mode" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableSubsiteFundingMode(v *string) *UsageLogUpdate {
+	if v != nil {
+		_u.SetSubsiteFundingMode(*v)
+	}
+	return _u
+}
+
+// ClearSubsiteFundingMode clears the value of the "subsite_funding_mode" field.
+func (_u *UsageLogUpdate) ClearSubsiteFundingMode() *UsageLogUpdate {
+	_u.mutation.ClearSubsiteFundingMode()
+	return _u
+}
+
+// SetSubsiteBonusDeducted sets the "subsite_bonus_deducted" field.
+func (_u *UsageLogUpdate) SetSubsiteBonusDeducted(v float64) *UsageLogUpdate {
+	_u.mutation.ResetSubsiteBonusDeducted()
+	_u.mutation.SetSubsiteBonusDeducted(v)
+	return _u
+}
+
+// SetNillableSubsiteBonusDeducted sets the "subsite_bonus_deducted" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableSubsiteBonusDeducted(v *float64) *UsageLogUpdate {
+	if v != nil {
+		_u.SetSubsiteBonusDeducted(*v)
+	}
+	return _u
+}
+
+// AddSubsiteBonusDeducted adds value to the "subsite_bonus_deducted" field.
+func (_u *UsageLogUpdate) AddSubsiteBonusDeducted(v float64) *UsageLogUpdate {
+	_u.mutation.AddSubsiteBonusDeducted(v)
+	return _u
+}
+
 // SetInputTokens sets the "input_tokens" field.
 func (_u *UsageLogUpdate) SetInputTokens(v int) *UsageLogUpdate {
 	_u.mutation.ResetInputTokens()
@@ -1076,6 +1144,11 @@ func (_u *UsageLogUpdate) check() error {
 			return &ValidationError{Name: "billing_mode", err: fmt.Errorf(`ent: validator failed for field "UsageLog.billing_mode": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.SubsiteFundingMode(); ok {
+		if err := usagelog.SubsiteFundingModeValidator(v); err != nil {
+			return &ValidationError{Name: "subsite_funding_mode", err: fmt.Errorf(`ent: validator failed for field "UsageLog.subsite_funding_mode": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.UserAgent(); ok {
 		if err := usagelog.UserAgentValidator(v); err != nil {
 			return &ValidationError{Name: "user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.user_agent": %w`, err)}
@@ -1191,6 +1264,27 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.BillingModeCleared() {
 		_spec.ClearField(usagelog.FieldBillingMode, field.TypeString)
+	}
+	if value, ok := _u.mutation.SubsiteID(); ok {
+		_spec.SetField(usagelog.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteID(); ok {
+		_spec.AddField(usagelog.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if _u.mutation.SubsiteIDCleared() {
+		_spec.ClearField(usagelog.FieldSubsiteID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.SubsiteFundingMode(); ok {
+		_spec.SetField(usagelog.FieldSubsiteFundingMode, field.TypeString, value)
+	}
+	if _u.mutation.SubsiteFundingModeCleared() {
+		_spec.ClearField(usagelog.FieldSubsiteFundingMode, field.TypeString)
+	}
+	if value, ok := _u.mutation.SubsiteBonusDeducted(); ok {
+		_spec.SetField(usagelog.FieldSubsiteBonusDeducted, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteBonusDeducted(); ok {
+		_spec.AddField(usagelog.FieldSubsiteBonusDeducted, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.InputTokens(); ok {
 		_spec.SetField(usagelog.FieldInputTokens, field.TypeInt, value)
@@ -1820,6 +1914,74 @@ func (_u *UsageLogUpdateOne) SetNillableSubscriptionID(v *int64) *UsageLogUpdate
 // ClearSubscriptionID clears the value of the "subscription_id" field.
 func (_u *UsageLogUpdateOne) ClearSubscriptionID() *UsageLogUpdateOne {
 	_u.mutation.ClearSubscriptionID()
+	return _u
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (_u *UsageLogUpdateOne) SetSubsiteID(v int64) *UsageLogUpdateOne {
+	_u.mutation.ResetSubsiteID()
+	_u.mutation.SetSubsiteID(v)
+	return _u
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableSubsiteID(v *int64) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetSubsiteID(*v)
+	}
+	return _u
+}
+
+// AddSubsiteID adds value to the "subsite_id" field.
+func (_u *UsageLogUpdateOne) AddSubsiteID(v int64) *UsageLogUpdateOne {
+	_u.mutation.AddSubsiteID(v)
+	return _u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (_u *UsageLogUpdateOne) ClearSubsiteID() *UsageLogUpdateOne {
+	_u.mutation.ClearSubsiteID()
+	return _u
+}
+
+// SetSubsiteFundingMode sets the "subsite_funding_mode" field.
+func (_u *UsageLogUpdateOne) SetSubsiteFundingMode(v string) *UsageLogUpdateOne {
+	_u.mutation.SetSubsiteFundingMode(v)
+	return _u
+}
+
+// SetNillableSubsiteFundingMode sets the "subsite_funding_mode" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableSubsiteFundingMode(v *string) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetSubsiteFundingMode(*v)
+	}
+	return _u
+}
+
+// ClearSubsiteFundingMode clears the value of the "subsite_funding_mode" field.
+func (_u *UsageLogUpdateOne) ClearSubsiteFundingMode() *UsageLogUpdateOne {
+	_u.mutation.ClearSubsiteFundingMode()
+	return _u
+}
+
+// SetSubsiteBonusDeducted sets the "subsite_bonus_deducted" field.
+func (_u *UsageLogUpdateOne) SetSubsiteBonusDeducted(v float64) *UsageLogUpdateOne {
+	_u.mutation.ResetSubsiteBonusDeducted()
+	_u.mutation.SetSubsiteBonusDeducted(v)
+	return _u
+}
+
+// SetNillableSubsiteBonusDeducted sets the "subsite_bonus_deducted" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableSubsiteBonusDeducted(v *float64) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetSubsiteBonusDeducted(*v)
+	}
+	return _u
+}
+
+// AddSubsiteBonusDeducted adds value to the "subsite_bonus_deducted" field.
+func (_u *UsageLogUpdateOne) AddSubsiteBonusDeducted(v float64) *UsageLogUpdateOne {
+	_u.mutation.AddSubsiteBonusDeducted(v)
 	return _u
 }
 
@@ -2603,6 +2765,11 @@ func (_u *UsageLogUpdateOne) check() error {
 			return &ValidationError{Name: "billing_mode", err: fmt.Errorf(`ent: validator failed for field "UsageLog.billing_mode": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.SubsiteFundingMode(); ok {
+		if err := usagelog.SubsiteFundingModeValidator(v); err != nil {
+			return &ValidationError{Name: "subsite_funding_mode", err: fmt.Errorf(`ent: validator failed for field "UsageLog.subsite_funding_mode": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.UserAgent(); ok {
 		if err := usagelog.UserAgentValidator(v); err != nil {
 			return &ValidationError{Name: "user_agent", err: fmt.Errorf(`ent: validator failed for field "UsageLog.user_agent": %w`, err)}
@@ -2735,6 +2902,27 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.BillingModeCleared() {
 		_spec.ClearField(usagelog.FieldBillingMode, field.TypeString)
+	}
+	if value, ok := _u.mutation.SubsiteID(); ok {
+		_spec.SetField(usagelog.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteID(); ok {
+		_spec.AddField(usagelog.FieldSubsiteID, field.TypeInt64, value)
+	}
+	if _u.mutation.SubsiteIDCleared() {
+		_spec.ClearField(usagelog.FieldSubsiteID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.SubsiteFundingMode(); ok {
+		_spec.SetField(usagelog.FieldSubsiteFundingMode, field.TypeString, value)
+	}
+	if _u.mutation.SubsiteFundingModeCleared() {
+		_spec.ClearField(usagelog.FieldSubsiteFundingMode, field.TypeString)
+	}
+	if value, ok := _u.mutation.SubsiteBonusDeducted(); ok {
+		_spec.SetField(usagelog.FieldSubsiteBonusDeducted, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsiteBonusDeducted(); ok {
+		_spec.AddField(usagelog.FieldSubsiteBonusDeducted, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.InputTokens(); ok {
 		_spec.SetField(usagelog.FieldInputTokens, field.TypeInt, value)

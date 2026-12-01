@@ -176,4 +176,56 @@ describe('AvailableChannelsTable responsive surfaces', () => {
     expect(wrapper.get('[data-testid="desktop-channels"]').text()).toContain('No channels')
     expect(wrapper.get('[data-testid="mobile-empty"]').text()).toContain('No channels')
   })
+
+  it('renders self-operated and funding mode badges on self-operated groups', () => {
+    const wrapper = mountTable({
+      rows: [
+        {
+          name: 'Subsite Direct',
+          description: 'Owner hosted',
+          platforms: [
+            {
+              platform: 'anthropic',
+              groups: [
+                {
+                  id: 21,
+                  name: 'self-bonus',
+                  platform: 'anthropic',
+                  subscription_type: 'standard',
+                  rate_multiplier: 1,
+                  peak_rate_enabled: false,
+                  peak_start: '',
+                  peak_end: '',
+                  peak_rate_multiplier: 1,
+                  is_exclusive: false,
+                  is_self_operated: true,
+                  self_operated_funding_mode: 'bonus_only',
+                },
+                {
+                  id: 22,
+                  name: 'self-balance',
+                  platform: 'anthropic',
+                  subscription_type: 'standard',
+                  rate_multiplier: 1.2,
+                  peak_rate_enabled: false,
+                  peak_start: '',
+                  peak_end: '',
+                  peak_rate_multiplier: 1,
+                  is_exclusive: true,
+                  is_self_operated: true,
+                  self_operated_funding_mode: 'balance_only',
+                },
+              ],
+              supported_models: [],
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(wrapper.findAll('[data-test="channel-self-operated-badge"]').length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.text()).toContain('availableChannels.selfOperated')
+    expect(wrapper.text()).toContain('availableChannels.fundingModeBonusOnly')
+    expect(wrapper.text()).toContain('availableChannels.fundingModeBalanceOnly')
+  })
 })

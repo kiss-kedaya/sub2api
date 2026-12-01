@@ -92,6 +92,10 @@ const batchImageJobsTeamIDIndexMigration = "381_batch_image_jobs_team_id_index_n
 const batchImageJobsTeamIDIndex = "idx_batch_image_jobs_team_id"
 const billingSettlementsTeamUnsettledIndexMigration = "382_billing_settlements_team_unsettled_index_notx.sql"
 const billingSettlementsTeamUnsettledIndex = "idx_billing_balance_settlements_team_unsettled"
+const groupsSubsiteIDIndexMigration = "390_groups_subsite_id_index_notx.sql"
+const groupsSubsiteIDIndex = "idx_groups_subsite_id"
+const accountsSubsiteIDIndexMigration = "392_accounts_subsite_id_index_notx.sql"
+const accountsSubsiteIDIndex = "idx_accounts_subsite_id"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -542,6 +546,10 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, batchImageJobsTeamIDIndex)
 	case billingSettlementsTeamUnsettledIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, billingSettlementsTeamUnsettledIndex)
+	case groupsSubsiteIDIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, groupsSubsiteIDIndex)
+	case accountsSubsiteIDIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, accountsSubsiteIDIndex)
 	default:
 		return nil
 	}

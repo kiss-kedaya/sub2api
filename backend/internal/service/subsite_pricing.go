@@ -51,24 +51,26 @@ type SubsiteRateResolution struct {
 
 // SubsiteSpreadSettlementInput describes one completed billable consumption event.
 type SubsiteSpreadSettlementInput struct {
-	User                 *User
-	UserID               int64
-	IsTeamScope          bool
-	TeamSubsiteID        *int64
-	Group                *Group
-	GroupID              *int64
-	SourceType           string
-	SourceRefID          string
-	BaseCostUSD          float64
-	BilledAmountUSD      float64
-	Tokens               int64
-	OccurredAt           time.Time
-	IsSubscription       bool
-	Note                 string
-	HasFrozenRates       bool
-	AppliedEffectiveRate float64
-	AppliedFloorRate     float64
-	SpreadEligible       bool
+	User                    *User
+	UserID                  int64
+	IsTeamScope             bool
+	TeamSubsiteID           *int64
+	Group                   *Group
+	GroupID                 *int64
+	SourceType              string
+	SourceRefID             string
+	BaseCostUSD             float64
+	BilledAmountUSD         float64
+	Tokens                  int64
+	OccurredAt              time.Time
+	IsSubscription          bool
+	Note                    string
+	HasFrozenRates          bool
+	AppliedEffectiveRate    float64
+	AppliedFloorRate        float64
+	SpreadEligible          bool
+	SelfOperated            bool
+	SelfOperatedFundingMode string
 }
 
 // ComputeSubsiteFloorRate returns the explicit positive subsiteMinRate override
@@ -139,6 +141,28 @@ func ComputeSubsiteSpreadDecimal(billedUSD, baseCostUSD, effectiveRate, floorRat
 		spread = decimal.Zero
 	}
 	return billed, platformCost, spread
+}
+
+// ComputeSubsiteSelfOperatedSplitDecimal calculates the exact 4% platform cut
+// (rounded up to 8 decimals so platform retains >= 4%) and 96% owner commission
+// for self-operated balance_only consumption.
+func ComputeSubsiteSelfOperatedSplitDecimal(billedUSD float64) (billed, platformCut, ownerCommission decimal.Decimal) {
+	if math.IsNaN(billedUSD) || math.IsInf(billedUSD, 0) || billedUSD <= 0 {
+		return decimal.Zero, decimal.Zero, decimal.Zero
+	}
+	billed = decimal.NewFromFloat(billedUSD).Truncate(8)
+	if !billed.IsPositive() {
+		return decimal.Zero, decimal.Zero, decimal.Zero
+	}
+	platformCut = billed.Mul(decimal.NewFromInt(4)).Div(decimal.NewFromInt(100)).RoundUp(8)
+	if platformCut.GreaterThan(billed) {
+		platformCut = billed
+	}
+	ownerCommission = billed.Sub(platformCut).Truncate(8)
+	if ownerCommission.IsNegative() {
+		ownerCommission = decimal.Zero
+	}
+	return billed, platformCut, ownerCommission
 }
 
 func (s *SubsiteService) getCachedUserSubsiteIDOnly(userID int64) (*int64, bool) {
@@ -719,13 +743,20 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 	if sourceType == "" {
 		sourceType = SubsiteLedgerSourceUsage
 	}
+	if input.SelfOperated && strings.TrimSpace(input.SelfOperatedFundingMode) == SubsiteFundingModeBonusOnly {
+		// bonus_only consumption is already recorded in subsite_bonus_ledger; 0% platform cut, 0% owner commission.
+		return
+	}
 
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
 	var subsiteID *int64
 	isTeamAttribution := input.IsTeamScope || (input.TeamSubsiteID != nil && *input.TeamSubsiteID > 0)
-	if input.TeamSubsiteID != nil && *input.TeamSubsiteID > 0 {
+	if input.SelfOperated && input.Group != nil && input.Group.SubsiteID != nil && *input.Group.SubsiteID > 0 {
+		v := *input.Group.SubsiteID
+		subsiteID = &v
+	} else if input.TeamSubsiteID != nil && *input.TeamSubsiteID > 0 {
 		v := *input.TeamSubsiteID
 		subsiteID = &v
 	} else if input.IsTeamScope {
@@ -754,7 +785,18 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 	}
 
 	var res SubsiteRateResolution
-	if input.HasFrozenRates {
+	if input.SelfOperated {
+		snap, err := s.loadPricingSnapshot(settleCtx, *subsiteID)
+		if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+			return
+		}
+		res = SubsiteRateResolution{
+			Applied:       true,
+			SubsiteID:     subsiteID,
+			SubsiteStatus: snap.subsite.Status,
+			FreezeDays:    snap.subsite.CommissionFreezeDays,
+		}
+	} else if input.HasFrozenRates {
 		// Use the exact (EffectiveRate, FloorRate, SpreadEligible) frozen when the charge
 		// was priced — NEVER re-read live subsite markup at async settlement time.
 		snap, err := s.loadPricingSnapshot(settleCtx, *subsiteID)
@@ -804,13 +846,23 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 
 	var billedDec, platformDec, spreadDec decimal.Decimal
 	if !input.IsSubscription && input.BilledAmountUSD > 0 {
-		billedDec, platformDec, spreadDec = ComputeSubsiteSpreadDecimal(
-			input.BilledAmountUSD,
-			input.BaseCostUSD,
-			res.EffectiveRate,
-			res.FloorRate,
-			res.EligibleForSpread && res.SubsiteStatus == SubsiteStatusActive,
-		)
+		if input.SelfOperated && strings.TrimSpace(input.SelfOperatedFundingMode) == SubsiteFundingModeBalanceOnly {
+			if res.SubsiteStatus == SubsiteStatusActive {
+				billedDec, platformDec, spreadDec = ComputeSubsiteSelfOperatedSplitDecimal(input.BilledAmountUSD)
+			} else {
+				billedDec = decimal.NewFromFloat(input.BilledAmountUSD).Truncate(8)
+				platformDec = billedDec
+				spreadDec = decimal.Zero
+			}
+		} else {
+			billedDec, platformDec, spreadDec = ComputeSubsiteSpreadDecimal(
+				input.BilledAmountUSD,
+				input.BaseCostUSD,
+				res.EffectiveRate,
+				res.FloorRate,
+				res.EligibleForSpread && res.SubsiteStatus == SubsiteStatusActive,
+			)
+		}
 	}
 
 	// Credit frozen spread idempotently. If this request was already credited
@@ -933,7 +985,7 @@ func (s *SubsiteService) ShouldSuppressAffiliateRebate(ctx context.Context, invi
 	if snap.subsite.Status == SubsiteStatusClosed {
 		return false
 	}
-	return snap.subsite.RebateMode != SubsiteRebateModeHybrid
+	return !snap.subsite.IsInviteRebateEnabled()
 }
 
 // ReverseCommissionForRefundOrder proportionally claws back frozen (or thawed -> debt)
@@ -1068,7 +1120,27 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 // IsGroupAllowedForSubsiteUser enforces subsite group visibility & authorization
 // for users attributed to an active subsite. Owner-managed AllowedGroups cannot
 // bypass subsite_distributable=false or disabled subsite_group_configs (N-3/N-4).
+// Self-operated groups (group.SubsiteID != nil) are strictly isolated to users
+// of that exact subsite on an active matching subsite tenant context and never
+// fall back to wholesale subsite_group_configs.
 func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user *User, group *Group) bool {
+	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
+		if user == nil || user.SubsiteID == nil || *user.SubsiteID != *group.SubsiteID {
+			return false
+		}
+		tenant, ok := SubsiteTenantFromContext(ctx)
+		if !ok || tenant == nil || !tenant.IsActive() || tenant.ID != *group.SubsiteID {
+			return false
+		}
+		if s == nil || s.repo == nil {
+			return true
+		}
+		snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
+		if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+			return false
+		}
+		return snap.subsite.Status != SubsiteStatusClosed
+	}
 	if s == nil || s.repo == nil || user == nil || group == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
 		return true
 	}
@@ -1128,6 +1200,9 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 // OverlaySubsiteGroupForUser applies subsite display_name, description, and clamped
 // effective rate multiplier to a copy of group for subsite downstream users.
 func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *User, group Group) Group {
+	if group.SubsiteID != nil && *group.SubsiteID > 0 {
+		return group
+	}
 	if s == nil || s.repo == nil || user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
 		return group
 	}
@@ -1159,6 +1234,18 @@ func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *U
 // OverlaySubsiteGroupForTenant filters and overlays a group for unauthenticated visitors
 // browsing on an active subsite domain (e.g. Model Plaza / Payment Plans).
 func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenant *SubsiteTenant, group Group) (Group, bool) {
+	if group.SubsiteID != nil && *group.SubsiteID > 0 {
+		if tenant == nil || !tenant.IsActive() || tenant.ID != *group.SubsiteID {
+			return group, false
+		}
+		if s != nil && s.repo != nil {
+			snap, err := s.loadPricingSnapshot(ctx, tenant.ID)
+			if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status == SubsiteStatusClosed {
+				return group, false
+			}
+		}
+		return group, true
+	}
 	if s == nil || s.repo == nil || tenant == nil || !tenant.IsActive() {
 		return group, true
 	}
@@ -1346,6 +1433,10 @@ func (s *SubsiteService) ResolveUserSubsiteGroupRates(ctx context.Context, user 
 	for i := range groups {
 		g := groups[i]
 		if g.IsSubscriptionType() || !s.IsGroupAllowedForSubsiteUser(ctx, user, &g) {
+			continue
+		}
+		if g.SubsiteID != nil && *g.SubsiteID > 0 {
+			out[g.ID] = g.RateMultiplier
 			continue
 		}
 		res := evaluateSubsiteRate(snap, distGroups, &g, user.ID, g.ID, g.RateMultiplier)

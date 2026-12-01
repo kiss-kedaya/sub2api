@@ -121,6 +121,8 @@ type modelPlazaGroup struct {
 	ToolRateMultiplier  float64 `json:"tool_rate_multiplier"`
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
+	IsSelfOperated            bool              `json:"is_self_operated,omitempty"`
+	SelfOperatedFundingMode   *string           `json:"self_operated_funding_mode,omitempty"`
 	Models                    []modelPlazaModel `json:"models"`
 	// QualityStatus 分组降智检测状态：healthy（近 1h 探测正常）/ suspect（降智占比≥50%）/
 	// unknown（未开启检测或无数据）；未开启检测的分组省略。
@@ -278,6 +280,9 @@ func (h *ModelPlazaHandler) AdminGet(c *gin.Context) {
 
 	out := make([]modelPlazaGroup, 0, len(groups))
 	for i := range groups {
+		if groups[i].SubsiteID != nil && *groups[i].SubsiteID > 0 {
+			continue
+		}
 		out = append(out, toModelPlazaGroupDTO(&groups[i], nil, qualityStatuses))
 	}
 	response.Success(c, modelPlazaResponse{Groups: out})
@@ -342,6 +347,8 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 		ToolRateIndependent:       g.ToolRateIndependent,
 		ToolRateMultiplier:        g.ToolRateMultiplier,
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
+		IsSelfOperated:            g.IsSelfOperated || (g.SubsiteID != nil && *g.SubsiteID > 0),
+		SelfOperatedFundingMode:   g.SelfOperatedFundingMode,
 		Models:                    models,
 	}
 	if rate, ok := userRates[g.ID]; ok {

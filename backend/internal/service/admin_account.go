@@ -233,6 +233,11 @@ func (s *adminServiceImpl) RecoverDuplicateAccount(ctx context.Context, id int64
 	if err := s.requireAccountOwnerAccess(ctx, id); err != nil {
 		return nil, err
 	}
+	if source, err := s.accountRepo.GetByID(ctx, id); err != nil {
+		return nil, err
+	} else if source != nil && source.SubsiteID != nil && *source.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
+	}
 	return s.findDuplicateByOperationID(ctx, duplicateAccountOperationID(id, actorScope, operationKey))
 }
 
@@ -261,6 +266,9 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	source, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if source.SubsiteID != nil && *source.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
 	}
 	if source.IsCredentialShadow() {
 		return nil, infraerrors.BadRequest(
@@ -520,6 +528,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		groups, err := s.groupRepo.ListActiveByPlatform(ctx, input.Platform)
 		if err == nil {
 			for _, g := range groups {
+				if g.SubsiteID != nil && *g.SubsiteID > 0 {
+					continue
+				}
 				if g.Name == defaultGroupName {
 					groupIDs = []int64{g.ID}
 					break
@@ -607,6 +618,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if account.SubsiteID != nil && *account.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
 	}
 	if account.Platform == PlatformTypeSafe && input.Type != "" && input.Type != AccountTypeAPIKey {
 		return nil, errors.New("typesafe accounts only support apikey credentials")
@@ -1329,6 +1343,9 @@ func (s *adminServiceImpl) RefreshAccountCredentials(ctx context.Context, id int
 	if err != nil {
 		return nil, err
 	}
+	if account.SubsiteID != nil && *account.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
+	}
 	// TODO: Implement refresh logic
 	return account, nil
 }
@@ -1355,6 +1372,9 @@ func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Ac
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if account.SubsiteID != nil && *account.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
 	}
 	AfterAccountCommit(ctx, func(context.Context) {
 		if s.runtimeBlocker != nil {
@@ -1407,6 +1427,9 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 	parent, err := s.accountRepo.GetByID(ctx, parentID)
 	if err != nil {
 		return nil, fmt.Errorf("get parent account: %w", err)
+	}
+	if parent.SubsiteID != nil && *parent.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
 	}
 	if !parent.IsOpenAIOAuth() {
 		return nil, infraerrors.New(http.StatusBadRequest, "SPARK_SHADOW_INVALID_PARENT",
@@ -1631,16 +1654,23 @@ func (s *adminServiceImpl) validateGroupIDsExist(ctx context.Context, groupIDs [
 // ValidateAccountGroupBindings is the shared fail-closed policy boundary for
 // every account path that accepts explicit group bindings.
 func (s *adminServiceImpl) ValidateAccountGroupBindings(ctx context.Context, groupIDs []int64) error {
-	if len(groupIDs) == 0 || s.cfg == nil || s.cfg.RunMode != config.RunModeSimple {
+	if len(groupIDs) == 0 {
 		return nil
 	}
+	isSimpleMode := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
 	if s.groupRepo == nil {
-		return errors.New("group repository not configured")
+		if isSimpleMode {
+			return errors.New("group repository not configured")
+		}
+		return nil
 	}
 	seen := make(map[int64]struct{}, len(groupIDs))
 	for _, groupID := range groupIDs {
 		if groupID <= 0 {
-			return fmt.Errorf("get group: %w", ErrGroupNotFound)
+			if isSimpleMode {
+				return fmt.Errorf("get group: %w", ErrGroupNotFound)
+			}
+			continue
 		}
 		if _, ok := seen[groupID]; ok {
 			continue
@@ -1648,9 +1678,15 @@ func (s *adminServiceImpl) ValidateAccountGroupBindings(ctx context.Context, gro
 		seen[groupID] = struct{}{}
 		group, err := s.groupRepo.GetByIDLite(ctx, groupID)
 		if err != nil {
-			return fmt.Errorf("get group: %w", err)
+			if isSimpleMode {
+				return fmt.Errorf("get group: %w", err)
+			}
+			continue
 		}
-		if !IsGroupBindableInSimpleMode(group) {
+		if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
+			return ErrSubsiteSelfOperatedIsolation
+		}
+		if isSimpleMode && !IsGroupBindableInSimpleMode(group) {
 			return infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups cannot be bound in simple mode")
 		}
 	}

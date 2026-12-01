@@ -94,7 +94,7 @@ func TestMigrations376To383AndRunnerRegistration(t *testing.T) {
 func TestUsageLogInsertAndSelectColumnsIncludeTeamID(t *testing.T) {
 	t.Parallel()
 
-	require.Len(t, usageLogInsertArgTypes, 67)
+	require.Len(t, usageLogInsertArgTypes, 70)
 	require.Equal(t, "bigint", usageLogInsertArgTypes[11])
 	require.Contains(t, usageLogSelectColumns, "team_id")
 
@@ -109,12 +109,12 @@ func TestUsageLogInsertAndSelectColumnsIncludeTeamID(t *testing.T) {
 		CreatedAt: time.Now().UTC(),
 	}
 	prep := prepareUsageLogInsert(row)
-	require.Len(t, prep.args, 67)
+	require.Len(t, prep.args, 70)
 	require.Equal(t, sql.NullInt64{Int64: 42, Valid: true}, prep.args[11])
 
 	row.TeamID = nil
 	prepNil := prepareUsageLogInsert(row)
-	require.Len(t, prepNil.args, 67)
+	require.Len(t, prepNil.args, 70)
 	require.Equal(t, sql.NullInt64{Valid: false}, prepNil.args[11])
 }
 

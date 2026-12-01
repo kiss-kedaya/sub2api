@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
+	"github.com/shopspring/decimal"
 )
 
 // SetSubsiteService attaches the optional SubsiteService for multi-tenant rate
@@ -121,6 +122,7 @@ type RecordUsageInput struct {
 	ForceCacheBilling  bool               // 强制缓存计费：将 input_tokens 转为 cache_read 计费（用于粘性会话切换）
 	APIKeyService      APIKeyQuotaUpdater // 可选：用于更新API Key配额
 	QuotaPlatform      string             // user×platform 配额计量平台：handler 在请求 ctx 内经 QuotaPlatform() 算定后传入（后扣运行在 worker 池 background ctx 上，取不到 ForcePlatform）
+	SubsiteSnapshot    *SubsiteSelfOperatedSnapshot
 
 	ChannelUsageFields // 渠道映射信息（由 handler 在 Forward 前解析）
 }
@@ -156,6 +158,7 @@ type postUsageBillingParams struct {
 	SubsiteEffectiveRate  float64
 	SubsiteFloorRate      float64
 	SubsiteSpreadEligible bool
+	SubsiteSnapshot       *SubsiteSelfOperatedSnapshot
 }
 
 // PlatformFromAPIKey 从 APIKey 关联的 Group 推导 platform 名称。
@@ -218,6 +221,19 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 		if cost.ActualCost > 0 {
 			if err := deps.userSubRepo.IncrementUsage(billingCtx, p.Subscription.ID, cost.ActualCost); err != nil {
 				slog.Error("increment subscription usage failed", "subscription_id", p.Subscription.ID, "error", err)
+			}
+		}
+	} else if IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
+		if cost.ActualCost > 0 && p.SubsiteSnapshot != nil && deps.subsiteService != nil && deps.subsiteService.BonusRepository() != nil {
+			if _, err := deps.subsiteService.BonusRepository().DebitForConsumptionAtomic(billingCtx, SubsiteBonusDebitInput{
+				SubsiteID:         p.SubsiteSnapshot.SubsiteID,
+				UserID:            p.User.ID,
+				Amount:            decimal.NewFromFloat(QuantizeUsageBillingAmount(cost.ActualCost)).Truncate(8),
+				Action:            SubsiteBonusActionConsume,
+				Remark:            "gateway usage",
+				AllowPartialClamp: true,
+			}); err != nil {
+				slog.Error("deduct subsite bonus failed", "subsite_id", p.SubsiteSnapshot.SubsiteID, "user_id", p.User.ID, "error", err)
 			}
 		}
 	} else {
@@ -476,6 +492,21 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	} else if p.Cost.ActualCost > 0 {
 		cmd.BalanceCost = p.Cost.ActualCost
 	}
+	if p.SubsiteSnapshot != nil && p.SubsiteSnapshot.IsSelfOperated {
+		sid := p.SubsiteSnapshot.SubsiteID
+		cmd.SubsiteID = &sid
+		cmd.SubsiteSelfOperated = true
+		cmd.SubsiteFundingMode = p.SubsiteSnapshot.FundingMode
+		if IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
+			cmd.SubscriptionID = nil
+			cmd.SubscriptionCost = 0
+			cmd.BalanceCost = 0
+			cmd.BalancePreauthorized = false
+			if p.Cost.ActualCost > 0 {
+				cmd.SubsiteBonusCost = p.Cost.ActualCost
+			}
+		}
+	}
 
 	if p.shouldDeductAPIKeyQuota() {
 		cmd.APIKeyQuotaCost = p.Cost.ActualCost
@@ -526,7 +557,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 			usageLog.ActualCost = p.Cost.ActualCost
 		}
 	}
-	if balancePreauthorized && cmd != nil {
+	if balancePreauthorized && cmd != nil && !IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
 		cmd.BalancePreauthorized = true
 		cmd.Normalize()
 	}
@@ -547,6 +578,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 
 	result, applyErr := repo.Apply(billingCtx, cmd)
 	if applyErr == nil && result != nil {
+		if result.Applied && IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && usageLog != nil {
+			usageLog.SubsiteBonusDeducted = result.SubsiteBonusDeducted
+		}
 		evictExhaustedUsageAuthCaches(billingCtx, p, result)
 	}
 	if balancePreauthorized {
@@ -556,7 +590,11 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		// Give Finalize an independent billing timeout so slow post-Apply side
 		// effects never starve hold settlement.
 		finalizeCtx, finalizeCancel := detachedBillingContext(ctx)
-		finalizeErr := guard.Finalize(finalizeCtx, cmd.BalanceCost, cmd.RequestFingerprint)
+		finalizeAmount := cmd.BalanceCost
+		if IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
+			finalizeAmount = cmd.SubsiteBonusCost
+		}
+		finalizeErr := guard.Finalize(finalizeCtx, finalizeAmount, cmd.RequestFingerprint)
 		finalizeCancel()
 		if applyErr != nil || finalizeErr != nil {
 			return false, errors.Join(applyErr, finalizeErr)
@@ -629,6 +667,15 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 	if deps == nil || deps.subsiteService == nil || p == nil || p.User == nil {
 		return
 	}
+	if IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
+		return
+	}
+	var selfOperated bool
+	var selfOperatedMode string
+	if p.SubsiteSnapshot != nil && p.SubsiteSnapshot.IsSelfOperated {
+		selfOperated = true
+		selfOperatedMode = p.SubsiteSnapshot.FundingMode
+	}
 	sourceType := SubsiteLedgerSourceUsage
 	var tokens int64
 	var groupID *int64
@@ -660,23 +707,25 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 		billedUSD = p.Cost.ActualCost
 	}
 	deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
-		User:                 p.User,
-		UserID:               p.User.ID,
-		IsTeamScope:          p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0,
-		TeamSubsiteID:        teamSubsiteIDFromAPIKey(p.APIKey),
-		Group:                group,
-		GroupID:              groupID,
-		SourceType:           sourceType,
-		SourceRefID:          requestID,
-		BaseCostUSD:          baseUSD,
-		BilledAmountUSD:      billedUSD,
-		Tokens:               tokens,
-		OccurredAt:           occurredAt,
-		IsSubscription:       p.IsSubscriptionBill,
-		HasFrozenRates:       p.SubsiteHasFrozenRates,
-		AppliedEffectiveRate: p.SubsiteEffectiveRate,
-		AppliedFloorRate:     p.SubsiteFloorRate,
-		SpreadEligible:       p.SubsiteSpreadEligible,
+		User:                    p.User,
+		UserID:                  p.User.ID,
+		IsTeamScope:             p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0,
+		TeamSubsiteID:           teamSubsiteIDFromAPIKey(p.APIKey),
+		Group:                   group,
+		GroupID:                 groupID,
+		SourceType:              sourceType,
+		SourceRefID:             requestID,
+		BaseCostUSD:             baseUSD,
+		BilledAmountUSD:         billedUSD,
+		Tokens:                  tokens,
+		OccurredAt:              occurredAt,
+		IsSubscription:          p.IsSubscriptionBill,
+		HasFrozenRates:          p.SubsiteHasFrozenRates,
+		AppliedEffectiveRate:    p.SubsiteEffectiveRate,
+		AppliedFloorRate:        p.SubsiteFloorRate,
+		SpreadEligible:          p.SubsiteSpreadEligible,
+		SelfOperated:            selfOperated,
+		SelfOperatedFundingMode: selfOperatedMode,
 	})
 }
 
@@ -684,12 +733,13 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	if p == nil || p.Cost == nil || deps == nil {
 		return
 	}
+	isBonusOnly := IsSelfOperatedBonusOnly(p.SubsiteSnapshot)
 
 	if p.IsSubscriptionBill {
 		if p.Cost.ActualCost > 0 && p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil {
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
-	} else if !balancePreauthorized && p.Cost.ActualCost > 0 && p.User != nil {
+	} else if !isBonusOnly && !balancePreauthorized && p.Cost.ActualCost > 0 && p.User != nil {
 		syncBalanceCacheAfterDeduction(ctx, p, deps, result)
 	}
 
@@ -714,7 +764,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	//   - DB 异步(flusher_enabled=false):在独立 goroutine 中走 detached context,失败用 ALERT log 触发 oncall 对账
 	//   - flusher_enabled=true:不直写 DB,由 flusher 异步批量刷（markDirty 已在 IncrementUserPlatformQuotaUsage 内部完成）
 	isTeamKey := p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0
-	if !p.IsSubscriptionBill && !isTeamKey && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil {
+	if !isBonusOnly && !p.IsSubscriptionBill && !isTeamKey && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil {
 		if deps.billingCacheService.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
 			deps.billingCacheService.IncrementUserPlatformQuotaUsage(p.User.ID, p.Platform, p.Cost.ActualCost)
 			if deps.cfg == nil || !deps.cfg.Database.UserPlatformQuotaFlusherEnabled {
@@ -990,6 +1040,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		ForceCacheBilling:  input.ForceCacheBilling,
 		APIKeyService:      input.APIKeyService,
 		QuotaPlatform:      input.QuotaPlatform,
+		SubsiteSnapshot:    input.SubsiteSnapshot,
 		ChannelUsageFields: input.ChannelUsageFields,
 	})
 }
@@ -1011,6 +1062,7 @@ type recordUsageCoreInput struct {
 	ForceCacheBilling  bool
 	APIKeyService      APIKeyQuotaUpdater
 	QuotaPlatform      string
+	SubsiteSnapshot    *SubsiteSelfOperatedSnapshot
 	ChannelUsageFields
 }
 
@@ -1132,6 +1184,13 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		groupDefault := apiKey.Group.RateMultiplier
 		multiplier, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, apiKey.Group, user.ID, *apiKey.GroupID, groupDefault)
 	}
+	subsiteSnap := input.SubsiteSnapshot
+	if subsiteSnap == nil || !subsiteSnap.IsSelfOperated {
+		subsiteSnap = SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil)
+	}
+	if subsiteSnap != nil && subsiteSnap.IsSelfOperated && subsiteSnap.EffectiveRate != nil {
+		multiplier = *subsiteSnap.EffectiveRate
+	}
 	if claudeFallback {
 		var replaced bool
 		multiplier, subsiteRes, replaced = s.adjustClaudeFallbackMultiplierWithSubsite(ctx, user, apiKey, billingGroup, multiplier, subsiteRes)
@@ -1244,6 +1303,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	// 判断计费方式：订阅模式 vs 余额模式
 	isSubscriptionBilling := subscription != nil && apiKey.Group != nil && apiKey.Group.IsSubscriptionType() && !result.ForceBalanceBilling
+	if IsSelfOperatedBonusOnly(subsiteSnap) {
+		isSubscriptionBilling = false
+	}
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
@@ -1253,6 +1315,17 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	accountRateMultiplier := account.BillingRateMultiplier()
 	usageLog := s.buildRecordUsageLog(ctx, input, result, apiKey, user, account, subscription,
 		requestedModel, multiplier, imageMultiplier, toolMultiplier, accountRateMultiplier, billingType, cacheTTLOverridden, cost)
+	if subsiteSnap != nil && subsiteSnap.IsSelfOperated {
+		sid := subsiteSnap.SubsiteID
+		mode := subsiteSnap.FundingMode
+		usageLog.SubsiteID = &sid
+		usageLog.SubsiteFundingMode = &mode
+		if IsSelfOperatedBonusOnly(subsiteSnap) {
+			usageLog.SubsiteBonusDeducted = usageLog.ActualCost
+		} else {
+			usageLog.SubsiteBonusDeducted = 0
+		}
+	}
 	if claudeRefusal {
 		// 用量页「类型」列显示「Claude违规拒答」；Stream 标志保持真实值（入库时 legacy 字段沿用）。
 		usageLog.RequestType = RequestTypeClaudeRefusal
@@ -1291,7 +1364,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		subsiteEligible = false
 	}
 
-	if capturePreparedCachedContentCharge(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible) {
+	if capturePreparedCachedContentCharge(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible, subsiteSnap) {
 		return nil
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
@@ -1329,6 +1402,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		SubsiteEffectiveRate:  subsiteEff,
 		SubsiteFloorRate:      subsiteFloor,
 		SubsiteSpreadEligible: subsiteEligible,
+		SubsiteSnapshot:       subsiteSnap,
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {

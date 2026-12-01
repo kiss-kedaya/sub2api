@@ -46,8 +46,9 @@ type RedeemCode struct {
 	Group *Group
 
 	// Post-redemption authoritative account state (transient; populated only by Redeem).
-	NewBalance     *float64
-	NewConcurrency *int
+	NewBalance             *float64
+	NewSubsiteBonusBalance *float64
+	NewConcurrency         *int
 }
 
 // EnsureCodeHash 在内存对象只有明文时补齐哈希与展示前缀。

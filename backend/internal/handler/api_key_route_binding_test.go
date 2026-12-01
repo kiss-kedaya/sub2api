@@ -252,3 +252,47 @@ func TestKeyRouteBindingClearsPrimaryProfitGateForDeepSeekBackup(t *testing.T) {
 	vetoed, _ = service.OpenAIProfitControlVeto(c.Request.Context(), account)
 	require.False(t, vetoed, "selected deepseek group cannot inherit openai profit gate")
 }
+
+func TestOpenAIWS_TurnSelfOperatedSnapshotTransition(t *testing.T) {
+	subID := int64(10)
+	teamID := int64(77)
+	modeBonus := service.SubsiteFundingModeBonusOnly
+	modeBalance := service.SubsiteFundingModeBalanceOnly
+	gBonus := &service.Group{
+		ID: 1, SubsiteID: &subID, SelfOperatedFundingMode: &modeBonus, RateMultiplier: 1.5,
+	}
+	gNormal := &service.Group{
+		ID: 2, RateMultiplier: 1.0,
+	}
+	gBalance := &service.Group{
+		ID: 3, SubsiteID: &subID, SelfOperatedFundingMode: &modeBalance, RateMultiplier: 2.0,
+	}
+
+	snap1 := service.ResolveSubsiteSelfOperatedSnapshot(gBonus, nil)
+	ctx := service.WithSubsiteSelfOperatedSnapshot(context.Background(), snap1)
+	turnBillingCtx := service.WithSubsiteSelfOperatedSnapshot(context.Background(), snap1)
+
+	// Turn > 1 switches to non-self-operated group -> both ctx and turnBillingCtx cleared!
+	ctx, turnBillingCtx, err := resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx, &service.APIKey{ID: 1, GroupID: &gNormal.ID, Group: gNormal})
+	require.NoError(t, err)
+	_, okCtx := service.SubsiteSelfOperatedSnapshotFromContext(ctx)
+	_, okTurn := service.SubsiteSelfOperatedSnapshotFromContext(turnBillingCtx)
+	require.False(t, okCtx)
+	require.False(t, okTurn)
+
+	// Turn > 1 switches to balance_only self-operated group -> both updated!
+	ctx, turnBillingCtx, err = resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx, &service.APIKey{ID: 1, GroupID: &gBalance.ID, Group: gBalance})
+	require.NoError(t, err)
+	gotCtx, okCtx := service.SubsiteSelfOperatedSnapshotFromContext(ctx)
+	gotTurn, okTurn := service.SubsiteSelfOperatedSnapshotFromContext(turnBillingCtx)
+	require.True(t, okCtx)
+	require.True(t, okTurn)
+	require.Equal(t, int64(3), gotCtx.GroupID)
+	require.Equal(t, service.SubsiteFundingModeBalanceOnly, gotCtx.FundingMode)
+	require.Equal(t, int64(3), gotTurn.GroupID)
+
+	// Team key on self-operated group rejected
+	_, _, err = resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx, &service.APIKey{ID: 1, TeamID: &teamID, GroupID: &gBonus.ID, Group: gBonus})
+	require.Error(t, err)
+	require.ErrorIs(t, err, service.ErrTeamSelfOperatedNotSupported)
+}

@@ -425,6 +425,16 @@ func SubsiteMinRateMultiplier(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldSubsiteMinRateMultiplier, v))
 }
 
+// SubsiteID applies equality check predicate on the "subsite_id" field. It's identical to SubsiteIDEQ.
+func SubsiteID(v int64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// SelfOperatedFundingMode applies equality check predicate on the "self_operated_funding_mode" field. It's identical to SelfOperatedFundingModeEQ.
+func SelfOperatedFundingMode(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSelfOperatedFundingMode, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldCreatedAt, v))
@@ -3343,6 +3353,131 @@ func SubsiteMinRateMultiplierIsNil() predicate.Group {
 // SubsiteMinRateMultiplierNotNil applies the NotNil predicate on the "subsite_min_rate_multiplier" field.
 func SubsiteMinRateMultiplierNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldSubsiteMinRateMultiplier))
+}
+
+// SubsiteIDEQ applies the EQ predicate on the "subsite_id" field.
+func SubsiteIDEQ(v int64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDNEQ applies the NEQ predicate on the "subsite_id" field.
+func SubsiteIDNEQ(v int64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDIn applies the In predicate on the "subsite_id" field.
+func SubsiteIDIn(vs ...int64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDNotIn applies the NotIn predicate on the "subsite_id" field.
+func SubsiteIDNotIn(vs ...int64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDGT applies the GT predicate on the "subsite_id" field.
+func SubsiteIDGT(v int64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldSubsiteID, v))
+}
+
+// SubsiteIDGTE applies the GTE predicate on the "subsite_id" field.
+func SubsiteIDGTE(v int64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDLT applies the LT predicate on the "subsite_id" field.
+func SubsiteIDLT(v int64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldSubsiteID, v))
+}
+
+// SubsiteIDLTE applies the LTE predicate on the "subsite_id" field.
+func SubsiteIDLTE(v int64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDIsNil applies the IsNil predicate on the "subsite_id" field.
+func SubsiteIDIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldSubsiteID))
+}
+
+// SubsiteIDNotNil applies the NotNil predicate on the "subsite_id" field.
+func SubsiteIDNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldSubsiteID))
+}
+
+// SelfOperatedFundingModeEQ applies the EQ predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeNEQ applies the NEQ predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeIn applies the In predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldSelfOperatedFundingMode, vs...))
+}
+
+// SelfOperatedFundingModeNotIn applies the NotIn predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldSelfOperatedFundingMode, vs...))
+}
+
+// SelfOperatedFundingModeGT applies the GT predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeGTE applies the GTE predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeLT applies the LT predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeLTE applies the LTE predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeContains applies the Contains predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeHasPrefix applies the HasPrefix predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeHasSuffix applies the HasSuffix predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeIsNil applies the IsNil predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldSelfOperatedFundingMode))
+}
+
+// SelfOperatedFundingModeNotNil applies the NotNil predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldSelfOperatedFundingMode))
+}
+
+// SelfOperatedFundingModeEqualFold applies the EqualFold predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldSelfOperatedFundingMode, v))
+}
+
+// SelfOperatedFundingModeContainsFold applies the ContainsFold predicate on the "self_operated_funding_mode" field.
+func SelfOperatedFundingModeContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldSelfOperatedFundingMode, v))
 }
 
 // HasAPIKeys applies the HasEdge predicate on the "api_keys" edge.

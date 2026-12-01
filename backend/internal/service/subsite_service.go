@@ -40,29 +40,31 @@ const (
 // --- Domain Models (M1–M4) ---
 
 type Subsite struct {
-	ID                    int64      `json:"id"`
-	OwnerUserID           int64      `json:"owner_user_id"`
-	OwnerEmail            string     `json:"owner_email,omitempty"`
-	OwnerUsername         string     `json:"owner_username,omitempty"`
-	Status                string     `json:"status"`
-	SiteName              string     `json:"site_name"`
-	SiteSubtitle          string     `json:"site_subtitle"`
-	LogoURL               string     `json:"logo_url"`
-	ContactURL            string     `json:"contact_url"`
-	FooterText            string     `json:"footer_text"`
-	ShowMainAnnouncements bool       `json:"show_main_announcements"`
-	AutoApproveDomains    bool       `json:"auto_approve_domains"`
-	RebateMode            string     `json:"rebate_mode"`
-	MaxMarkupRatio        float64    `json:"max_markup_ratio"`
-	CommissionFreezeDays  int        `json:"commission_freeze_days"`
-	DailyTransferLimit    float64    `json:"daily_transfer_limit"`
-	AdminNote             string     `json:"admin_note"`
-	ApprovedAt            *time.Time `json:"approved_at,omitempty"`
-	ApprovedBy            *int64     `json:"approved_by,omitempty"`
-	SuspendedAt           *time.Time `json:"suspended_at,omitempty"`
-	ClosedAt              *time.Time `json:"closed_at,omitempty"`
-	CreatedAt             time.Time  `json:"created_at"`
-	UpdatedAt             time.Time  `json:"updated_at"`
+	ID                      int64      `json:"id"`
+	OwnerUserID             int64      `json:"owner_user_id"`
+	OwnerEmail              string     `json:"owner_email,omitempty"`
+	OwnerUsername           string     `json:"owner_username,omitempty"`
+	Status                  string     `json:"status"`
+	SiteName                string     `json:"site_name"`
+	SiteSubtitle            string     `json:"site_subtitle"`
+	LogoURL                 string     `json:"logo_url"`
+	ContactURL              string     `json:"contact_url"`
+	FooterText              string     `json:"footer_text"`
+	ShowMainAnnouncements   bool       `json:"show_main_announcements"`
+	AutoApproveDomains      bool       `json:"auto_approve_domains"`
+	RebateMode              string     `json:"rebate_mode"`
+	InviteRebateEnabled     *bool      `json:"invite_rebate_enabled,omitempty"`
+	InviteRebateRatePercent *float64   `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio          float64    `json:"max_markup_ratio"`
+	CommissionFreezeDays    int        `json:"commission_freeze_days"`
+	DailyTransferLimit      float64    `json:"daily_transfer_limit"`
+	AdminNote               string     `json:"admin_note"`
+	ApprovedAt              *time.Time `json:"approved_at,omitempty"`
+	ApprovedBy              *int64     `json:"approved_by,omitempty"`
+	SuspendedAt             *time.Time `json:"suspended_at,omitempty"`
+	ClosedAt                *time.Time `json:"closed_at,omitempty"`
+	CreatedAt               time.Time  `json:"created_at"`
+	UpdatedAt               time.Time  `json:"updated_at"`
 }
 
 func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
@@ -71,21 +73,23 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 	}
 	showMain := s.ShowMainAnnouncements
 	return &SubsiteTenant{
-		ID:                    s.ID,
-		OwnerUserID:           s.OwnerUserID,
-		Status:                s.Status,
-		Domain:                domain,
-		DomainStatus:          domainStatus,
-		SiteName:              s.SiteName,
-		SiteSubtitle:          s.SiteSubtitle,
-		LogoURL:               s.LogoURL,
-		ContactURL:            s.ContactURL,
-		FooterText:            s.FooterText,
-		ShowMainAnnouncements: &showMain,
-		RebateMode:            s.RebateMode,
-		MaxMarkupRatio:        s.MaxMarkupRatio,
-		CommissionFreezeDays:  s.CommissionFreezeDays,
-		DailyTransferLimit:    s.DailyTransferLimit,
+		ID:                      s.ID,
+		OwnerUserID:             s.OwnerUserID,
+		Status:                  s.Status,
+		Domain:                  domain,
+		DomainStatus:            domainStatus,
+		SiteName:                s.SiteName,
+		SiteSubtitle:            s.SiteSubtitle,
+		LogoURL:                 s.LogoURL,
+		ContactURL:              s.ContactURL,
+		FooterText:              s.FooterText,
+		ShowMainAnnouncements:   &showMain,
+		RebateMode:              s.RebateMode,
+		InviteRebateEnabled:     s.IsInviteRebateEnabled(),
+		InviteRebateRatePercent: s.InviteRebateRatePercent,
+		MaxMarkupRatio:          s.MaxMarkupRatio,
+		CommissionFreezeDays:    s.CommissionFreezeDays,
+		DailyTransferLimit:      s.DailyTransferLimit,
 	}
 }
 
@@ -342,8 +346,10 @@ type SubsiteOrderFilter struct {
 }
 
 type SubsiteRedeemCodeFilter struct {
-	Status string
-	Search string
+	Status          string
+	Search          string
+	CodeType        string
+	ExcludeCodeType string
 	pagination.PaginationParams
 }
 
@@ -357,13 +363,28 @@ type SubsiteBrandUpdateInput struct {
 }
 
 type SubsiteAdminConfigUpdateInput struct {
-	SiteName             *string
-	RebateMode           *string
-	MaxMarkupRatio       *float64
-	CommissionFreezeDays *int
-	DailyTransferLimit   *float64
-	AdminNote            *string
-	AutoApproveDomains   *bool
+	SiteName                *string
+	RebateMode              *string
+	InviteRebateEnabled     *bool
+	InviteRebateRatePercent *float64
+	ClearInviteRatePercent  bool
+	MaxMarkupRatio          *float64
+	CommissionFreezeDays    *int
+	DailyTransferLimit      *float64
+	AdminNote               *string
+	AutoApproveDomains      *bool
+}
+
+// IsInviteRebateEnabled reports whether invite-commission rebate is enabled for this subsite.
+// Nil preserves backwards compatibility with legacy hybrid subsites.
+func (s *Subsite) IsInviteRebateEnabled() bool {
+	if s == nil {
+		return false
+	}
+	if s.InviteRebateEnabled != nil {
+		return *s.InviteRebateEnabled
+	}
+	return s.RebateMode == SubsiteRebateModeHybrid
 }
 
 const (
@@ -417,6 +438,21 @@ type SubsiteIssueRedeemCodesInput struct {
 	DailyTransferLimit decimal.Decimal
 	Note               string
 	RefID              string
+}
+
+// SubsiteIssueBonusRedeemCodesInput creates zero-cost self-operated bonus codes for a subsite.
+type SubsiteIssueBonusRedeemCodesInput struct {
+	SubsiteID int64
+	UnitValue decimal.Decimal
+	Codes     []RedeemCode
+	Note      string
+	RefID     string
+}
+
+// SubsiteBonusRedeemRepository optionally extends SubsiteRepository with zero-cost bonus code CRUD.
+type SubsiteBonusRedeemRepository interface {
+	IssueSubsiteBonusRedeemCodesAtomic(ctx context.Context, input SubsiteIssueBonusRedeemCodesInput) error
+	RevokeUnusedSubsiteBonusRedeemCodeAtomic(ctx context.Context, subsiteID, codeID int64) (*SubsiteRedeemCodeSummary, error)
 }
 
 type SubsiteThawResult struct {
@@ -663,6 +699,13 @@ type SubsiteRepository interface {
 	ListApplications(ctx context.Context, filter SubsiteApplicationFilter) ([]SubsiteApplication, *pagination.PaginationResult, error)
 	ApproveApplicationAtomic(ctx context.Context, appID, adminUserID int64, note string, opts *AdminCreateSubsiteInput) (*SubsiteApplication, *Subsite, error)
 	RejectOrCloseApplicationAtomic(ctx context.Context, appID, adminUserID int64, targetStatus, reviewNote, refundRefID string) (*SubsiteApplication, decimal.Decimal, error)
+
+	// Subsite invite rebate config & per-user override rates (M1 self-operated / R1)
+	UpdateSubsiteInviteRebateConfig(ctx context.Context, subsiteID int64, input SubsiteInviteRebateConfigUpdateInput) (*Subsite, error)
+	UpsertSubsiteUserInviteRate(ctx context.Context, rate *SubsiteUserInviteRate) (*SubsiteUserInviteRate, error)
+	GetSubsiteUserInviteRate(ctx context.Context, subsiteID, userID int64) (*SubsiteUserInviteRate, error)
+	ListSubsiteUserInviteRates(ctx context.Context, subsiteID int64, params pagination.PaginationParams) ([]SubsiteUserInviteRate, *pagination.PaginationResult, error)
+	DeleteSubsiteUserInviteRate(ctx context.Context, subsiteID, userID int64) error
 }
 
 // --- Cached entries ---
@@ -682,6 +725,7 @@ type cachedSubsiteBrandEntry struct {
 // enforcement, user attribution, and cross-instance cache invalidation.
 type SubsiteService struct {
 	repo            SubsiteRepository
+	bonusRepo       SubsiteBonusRepository
 	cfg             *config.Config
 	settingService  *SettingService
 	dnsResolver     SubsiteDNSResolver
@@ -711,6 +755,21 @@ type SubsiteService struct {
 	subMu     sync.Mutex
 	subCancel context.CancelFunc
 	subDone   chan struct{}
+}
+
+// SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.
+func (s *SubsiteService) SetBonusRepository(repo SubsiteBonusRepository) {
+	if s != nil {
+		s.bonusRepo = repo
+	}
+}
+
+// BonusRepository returns the attached SubsiteBonusRepository, if configured.
+func (s *SubsiteService) BonusRepository() SubsiteBonusRepository {
+	if s == nil {
+		return nil
+	}
+	return s.bonusRepo
 }
 
 func NewSubsiteService(
@@ -1664,16 +1723,24 @@ func (s *SubsiteService) BindUserToSubsiteIfEmpty(ctx context.Context, userID, s
 		return false, err
 	}
 	if bound {
-		if s.userBrandCache != nil {
-			s.userBrandCache.Delete(fmt.Sprintf("ubrand:%d", userID))
-		}
-		if s.userSubsiteIDCache != nil {
-			s.userSubsiteIDCache.Delete(fmt.Sprintf("usid:%d", userID))
-		}
+		s.InvalidateUserSubsiteCache(userID)
 		_ = s.repo.IncrementDailyNewUsers(ctx, subsiteID, time.Now().UTC(), 1)
 		s.BindAffiliateInviterForSubsite(ctx, userID, sub.OwnerUserID)
 	}
 	return bound, nil
+}
+
+// InvalidateUserSubsiteCache evicts per-user subsite branding and membership caches.
+func (s *SubsiteService) InvalidateUserSubsiteCache(userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	if s.userBrandCache != nil {
+		s.userBrandCache.Delete(fmt.Sprintf("ubrand:%d", userID))
+	}
+	if s.userSubsiteIDCache != nil {
+		s.userSubsiteIDCache.Delete(fmt.Sprintf("usid:%d", userID))
+	}
 }
 
 // BindAffiliateInviterForSubsite binds inviter_user_id = ownerUserID if the user

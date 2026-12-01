@@ -338,14 +338,17 @@ func (r *accountRepository) queryModelAvailabilityCandidatesProjected(ctx contex
 	var args []any
 	if groupID != nil {
 		query = fmt.Sprintf(`SELECT %s
-FROM account_groups ag JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL
+FROM account_groups ag
+JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL
+JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
 WHERE ag.group_id = $1 AND a.status = $2 AND a.schedulable = TRUE AND a.platform IN %s
+  AND a.subsite_id IS NOT DISTINCT FROM g.subsite_id
 ORDER BY ag.priority, a.priority`, modelAvailabilityCandidateSelectList("a"), platformsClause)
 		args = append([]any{*groupID, service.StatusActive}, platformArgs...)
 	} else {
 		query = fmt.Sprintf(`SELECT %s
 FROM accounts a
-WHERE a.deleted_at IS NULL AND a.status = $1 AND a.schedulable = TRUE
+WHERE a.deleted_at IS NULL AND a.status = $1 AND a.schedulable = TRUE AND a.subsite_id IS NULL
   AND a.platform IN %s%s
 ORDER BY a.priority`, modelAvailabilityCandidateSelectList("a"), platformsClause, groupMembershipClause)
 		args = append([]any{service.StatusActive}, platformArgs...)

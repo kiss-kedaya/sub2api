@@ -179,7 +179,9 @@ func TestCreateMediaBillingJob_WithPreauthSkipsOutboxAndAdvancesSettlement(t *te
 	}
 
 	cols := []string{
-		"id", "kind", "user_id", "api_key_id", "account_id", "group_id", "subscription_id",
+		"id", "kind", "user_id", "api_key_id", "account_id", "group_id",
+		"subsite_id", "subsite_self_operated", "subsite_funding_mode",
+		"subscription_id",
 		"upstream_task_id", "status", "reserved_amount", "snapshot", "intent",
 		"created_at", "updated_at", "available_at", "attempts",
 	}
@@ -187,7 +189,9 @@ func TestCreateMediaBillingJob_WithPreauthSkipsOutboxAndAdvancesSettlement(t *te
 	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)INSERT INTO media_billing_jobs`).
 		WillReturnRows(sqlmock.NewRows(cols).AddRow(
-			input.ID, input.Kind, input.UserID, input.APIKeyID, input.AccountID, input.GroupID, nil,
+			input.ID, input.Kind, input.UserID, input.APIKeyID, input.AccountID, input.GroupID,
+			nil, false, nil,
+			nil,
 			"", input.Status, input.ReservedAmount, nil, nil,
 			now, now, now, 0,
 		))
@@ -235,7 +239,9 @@ func TestCreateMediaBillingJob_ExistingConflictDoesNotAdvancePreauth(t *testing.
 		PreauthRequestID: "pg-hold:media-video:video_dup",
 	}
 	cols := []string{
-		"id", "kind", "user_id", "api_key_id", "account_id", "group_id", "subscription_id",
+		"id", "kind", "user_id", "api_key_id", "account_id", "group_id",
+		"subsite_id", "subsite_self_operated", "subsite_funding_mode",
+		"subscription_id",
 		"upstream_task_id", "status", "reserved_amount", "snapshot", "intent",
 		"created_at", "updated_at", "available_at", "attempts",
 	}
@@ -246,7 +252,9 @@ func TestCreateMediaBillingJob_ExistingConflictDoesNotAdvancePreauth(t *testing.
 	mock.ExpectQuery(`(?s)SELECT .* FROM media_billing_jobs WHERE id = \$1 FOR UPDATE`).
 		WithArgs("video_dup").
 		WillReturnRows(sqlmock.NewRows(cols).AddRow(
-			input.ID, input.Kind, input.UserID, input.APIKeyID, input.AccountID, input.GroupID, nil,
+			input.ID, input.Kind, input.UserID, input.APIKeyID, input.AccountID, input.GroupID,
+			nil, false, nil,
+			nil,
 			"", input.Status, input.ReservedAmount, nil, nil,
 			now, now, now, 0,
 		))

@@ -59,8 +59,21 @@ func (s *GatewayService) BalancePreauthorizationCostInput(
 	if s != nil && s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
+	selectedGroupID := int64(0)
+	if apiKey != nil {
+		if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+			selectedGroupID = *apiKey.GroupID
+		} else if apiKey.Group != nil && apiKey.Group.ID > 0 {
+			selectedGroupID = apiKey.Group.ID
+		}
+	}
 	if s != nil && apiKey != nil && apiKey.GroupID != nil && apiKey.Group != nil {
 		multiplier = s.resolveAPIKeyRateMultiplier(ctx, apiKey, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+	}
+	if snap, ok := SubsiteSelfOperatedSnapshotFromContext(ctx); ok &&
+		SubsiteSelfOperatedSnapshotMatchesGroup(ctx, snap, selectedGroupID) &&
+		snap.EffectiveRate != nil {
+		multiplier = *snap.EffectiveRate
 	}
 	multiplier, _ = computePeakAwareMultipliers(apiKey, multiplier, pricingAt)
 	return CostInput{
@@ -89,8 +102,21 @@ func (s *OpenAIGatewayService) BalancePreauthorizationCostInput(
 	if s != nil && s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
+	selectedGroupID := int64(0)
+	if apiKey != nil {
+		if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+			selectedGroupID = *apiKey.GroupID
+		} else if apiKey.Group != nil && apiKey.Group.ID > 0 {
+			selectedGroupID = apiKey.Group.ID
+		}
+	}
 	if s != nil && apiKey != nil && apiKey.GroupID != nil && apiKey.Group != nil {
 		multiplier = s.resolveAPIKeyRateMultiplier(ctx, apiKey, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+	}
+	if snap, ok := SubsiteSelfOperatedSnapshotFromContext(ctx); ok &&
+		SubsiteSelfOperatedSnapshotMatchesGroup(ctx, snap, selectedGroupID) &&
+		snap.EffectiveRate != nil {
+		multiplier = *snap.EffectiveRate
 	}
 	multiplier, _ = computePeakAwareMultipliers(apiKey, multiplier, pricingAt)
 	return CostInput{

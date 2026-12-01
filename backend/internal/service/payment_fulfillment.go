@@ -785,13 +785,14 @@ func (s *PaymentService) applyAffiliateRebateForOrder(ctx context.Context, o *db
 	}
 
 	sourceOrderID := o.ID
-	rebateAmount, err := s.affiliateService.AccrueInviteRebateForOrder(txCtx, o.UserID, baseAmount, &sourceOrderID)
+	accrualDetail, err := s.affiliateService.AccrueInviteRebateForOrderDetailed(txCtx, o.UserID, baseAmount, &sourceOrderID)
 	if err != nil {
 		s.writeAuditLog(ctx, o.ID, "AFFILIATE_REBATE_FAILED", "system", map[string]any{
 			"error": err.Error(),
 		})
 		return fmt.Errorf("accrue affiliate rebate: %w", err)
 	}
+	rebateAmount := accrualDetail.TotalAccrued
 
 	if rebateAmount <= 0 {
 		if err := s.updateClaimedAffiliateRebateAudit(txCtx, tx.Client(), o.ID, "AFFILIATE_REBATE_SKIPPED", map[string]any{
@@ -809,6 +810,7 @@ func (s *PaymentService) applyAffiliateRebateForOrder(ctx context.Context, o *db
 			})
 			return fmt.Errorf("commit affiliate rebate tx: %w", err)
 		}
+		s.affiliateService.NotifyCommittedRebateAccrual(ctx, accrualDetail)
 		return nil
 	}
 
@@ -828,6 +830,7 @@ func (s *PaymentService) applyAffiliateRebateForOrder(ctx context.Context, o *db
 		})
 		return fmt.Errorf("commit affiliate rebate tx: %w", err)
 	}
+	s.affiliateService.NotifyCommittedRebateAccrual(ctx, accrualDetail)
 	return nil
 }
 

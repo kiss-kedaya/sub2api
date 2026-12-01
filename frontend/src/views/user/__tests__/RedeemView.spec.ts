@@ -639,4 +639,32 @@ describe('RedeemView balance history and negative balance', () => {
     expect(modal?.textContent).toContain('7')
     wrapper.unmount()
   })
+
+  it('redeems subsite_bonus code, shows subsite bonus wallet & isolation banner, and refreshes user', async () => {
+    authStoreState.instance.user = { balance: 10, concurrency: 2, is_subsite_user: true, subsite_bonus_balance: 5 }
+    redeem.mockResolvedValueOnce({
+      type: 'subsite_bonus',
+      value: 15,
+      new_subsite_bonus_balance: 20,
+      subsite_id: 101,
+      id: 72130,
+      code: 'BONUS-15',
+      status: 'used',
+    })
+    getHistory.mockResolvedValue({
+      items: [{ id: 88, code: 'BONUS-15', type: 'subsite_bonus', value: 15, used_at: '2026-03-08T00:00:00Z' }],
+      total: 1,
+    })
+    refreshUser.mockResolvedValueOnce({ balance: 10, concurrency: 2, is_subsite_user: true, subsite_bonus_balance: 20 })
+
+    const wrapper = await submitCode()
+    expect(wrapper.find('[data-testid="redeem-subsite-bonus-balance"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="redeem-subsite-bonus-banner"]').exists()).toBe(true)
+    const modal = document.body.querySelector('[data-testid="redeem-result-modal-content"]')
+    expect(modal?.textContent).toContain('redeem.subsiteBonusAdded')
+    expect(modal?.textContent).toContain('+$15.00')
+    expect(modal?.textContent).toContain('$20.00')
+    expect(wrapper.get('[data-testid="redeem-history"]').text()).toContain('redeem.subsiteBonusAdded')
+    wrapper.unmount()
+  })
 })

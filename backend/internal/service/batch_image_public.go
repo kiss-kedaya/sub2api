@@ -97,6 +97,20 @@ type BatchImagePublicService struct {
 	AuthCache               APIKeyAuthCacheInvalidator
 	SubsiteService          *SubsiteService
 	Config                  *config.Config
+	bonusHoldsMu            sync.Mutex
+	bonusHolds              *subsiteBonusHoldStore
+}
+
+func (s *BatchImagePublicService) ensureBonusHoldStore() *subsiteBonusHoldStore {
+	if s == nil {
+		return nil
+	}
+	s.bonusHoldsMu.Lock()
+	defer s.bonusHoldsMu.Unlock()
+	if s.bonusHolds == nil {
+		s.bonusHolds = newSubsiteBonusHoldStore()
+	}
+	return s.bonusHolds
 }
 
 type BatchImagePricingSnapshot struct {
@@ -109,6 +123,11 @@ type BatchImagePricingSnapshot struct {
 	HoldUnitPrice           float64
 	SubsiteFloorRate        *float64
 	SubsiteSpreadEligible   *bool
+	GroupID                 *int64
+	SubsiteID               *int64
+	SubsiteSelfOperated     bool
+	SubsiteFundingMode      *string
+	SubsiteEffectiveRate    *float64
 	EstimatedCost           float64
 	HoldAmount              float64
 }
@@ -315,6 +334,11 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 		HoldUnitPrice:           pricingSnapshot.HoldUnitPrice,
 		SubsiteFloorRate:        pricingSnapshot.SubsiteFloorRate,
 		SubsiteSpreadEligible:   pricingSnapshot.SubsiteSpreadEligible,
+		GroupID:                 pricingSnapshot.GroupID,
+		SubsiteID:               pricingSnapshot.SubsiteID,
+		SubsiteSelfOperated:     pricingSnapshot.SubsiteSelfOperated,
+		SubsiteFundingMode:      pricingSnapshot.SubsiteFundingMode,
+		SubsiteEffectiveRate:    pricingSnapshot.SubsiteEffectiveRate,
 		PricingSnapshotVersion:  1,
 		Currency:                "USD",
 		HoldID:                  &holdID,
@@ -331,49 +355,91 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 	// hold immediately so concurrent submissions do not double-count this batch
 	// during multi-minute upstream uploads/provider.Submit.
 	releaseQuotaHold()
+	isBonusOnly := pricingSnapshot.SubsiteSelfOperated &&
+		pricingSnapshot.SubsiteFundingMode != nil && *pricingSnapshot.SubsiteFundingMode == SubsiteFundingModeBonusOnly
 	var preauthGuard *BalancePreauthorizationGuard
 	var preauthRequestID string
-	if s.BalancePreauthorization != nil && s.BalancePreauthorization.RequiresPreauthorization(BillingTypeBalance) && holdAmount > 0 {
-		var preauthErr error
-		preauthGuard, preauthErr = s.BalancePreauthorization.PreauthorizeDirectPGHoldForTeam(
-			ctx,
-			"batch-image:"+job.BatchID,
-			owner.APIKeyID,
-			owner.UserID,
-			job.TeamID,
-			holdAmount,
-		)
-		if preauthErr != nil {
+	var appliedHold bool
+	if isBonusOnly {
+		if holdAmount > 0 {
+			if pricingSnapshot.SubsiteID == nil || *pricingSnapshot.SubsiteID <= 0 ||
+				s.SubsiteService == nil || s.SubsiteService.BonusRepository() == nil {
+				_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "BILLING_HOLD_FAILED", "subsite bonus repository unavailable", true)
+				s.hidePreUpstreamSubmitFailure(ctx, owner, job)
+				return nil, ErrBatchImageBillingHoldFailed
+			}
+			bonusBal, balErr := s.SubsiteService.BonusRepository().GetBalance(ctx, *pricingSnapshot.SubsiteID, owner.UserID)
+			if balErr != nil {
+				_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "BILLING_HOLD_FAILED", sanitizeBatchImagePublicMessage(balErr.Error()), true)
+				s.hidePreUpstreamSubmitFailure(ctx, owner, job)
+				return nil, ErrBatchImageBillingHoldFailed.WithCause(balErr)
+			}
+			balFloat, _ := bonusBal.Float64()
+			if holdErr := reserveBatchImageBonusHold(
+				ctx,
+				resolveBatchImageBillingCache(s.BillingCache, s.AuthCache),
+				s.BalancePreauthorization,
+				s.ensureBonusHoldStore(),
+				*pricingSnapshot.SubsiteID,
+				owner.UserID,
+				job.BatchID,
+				balFloat,
+				holdAmount,
+			); holdErr != nil {
+				if errors.Is(holdErr, ErrSubsiteBonusInsufficient) || errors.Is(holdErr, ErrBalanceWithholdingFailed) {
+					_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "INSUFFICIENT_BALANCE", "insufficient subsite bonus balance", true)
+					s.hidePreUpstreamSubmitFailure(ctx, owner, job)
+					return nil, ErrBatchImageInsufficientBalance
+				}
+				_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "BILLING_HOLD_FAILED", sanitizeBatchImagePublicMessage(holdErr.Error()), true)
+				s.hidePreUpstreamSubmitFailure(ctx, owner, job)
+				return nil, ErrBatchImageBillingHoldFailed.WithCause(holdErr)
+			}
+		}
+	} else {
+		if s.BalancePreauthorization != nil && s.BalancePreauthorization.RequiresPreauthorization(BillingTypeBalance) && holdAmount > 0 {
+			var preauthErr error
+			preauthGuard, preauthErr = s.BalancePreauthorization.PreauthorizeDirectPGHoldForTeam(
+				ctx,
+				"batch-image:"+job.BatchID,
+				owner.APIKeyID,
+				owner.UserID,
+				job.TeamID,
+				holdAmount,
+			)
+			if preauthErr != nil {
+				code := "BILLING_HOLD_FAILED"
+				retErr := ErrBatchImageBillingHoldFailed.WithCause(preauthErr)
+				if errors.Is(preauthErr, ErrBalanceWithholdingFailed) {
+					code = "INSUFFICIENT_BALANCE"
+					retErr = ErrBatchImageInsufficientBalance
+				}
+				_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, code, sanitizeBatchImagePublicMessage(retErr.Error()), true)
+				s.hidePreUpstreamSubmitFailure(ctx, owner, job)
+				return nil, retErr
+			}
+			if preauthGuard != nil {
+				preauthRequestID = preauthGuard.RequestID()
+			}
+		}
+		var holdErr error
+		appliedHold, holdErr = reserveBatchImageBalanceHoldWithPreauth(ctx, s.BillingRepo, job, requestHash, preauthRequestID)
+		if holdErr != nil {
+			if preauthGuard != nil {
+				refundCtx, refundCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if refundErr := preauthGuard.Refund(refundCtx); refundErr != nil && !errors.Is(refundErr, ErrBalancePreauthorizationAlreadyFinalized) {
+					logger.L().Warn("batch_image.direct_pg_hold_refund_failed", zap.String("batch_id", job.BatchID), zap.Error(refundErr))
+				}
+				refundCancel()
+			}
 			code := "BILLING_HOLD_FAILED"
-			retErr := ErrBatchImageBillingHoldFailed.WithCause(preauthErr)
-			if errors.Is(preauthErr, ErrBalanceWithholdingFailed) {
+			if errors.Is(holdErr, ErrBatchImageInsufficientBalance) {
 				code = "INSUFFICIENT_BALANCE"
-				retErr = ErrBatchImageInsufficientBalance
 			}
-			_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, code, sanitizeBatchImagePublicMessage(retErr.Error()), true)
+			_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, code, sanitizeBatchImagePublicMessage(holdErr.Error()), true)
 			s.hidePreUpstreamSubmitFailure(ctx, owner, job)
-			return nil, retErr
+			return nil, holdErr
 		}
-		if preauthGuard != nil {
-			preauthRequestID = preauthGuard.RequestID()
-		}
-	}
-	appliedHold, err := reserveBatchImageBalanceHoldWithPreauth(ctx, s.BillingRepo, job, requestHash, preauthRequestID)
-	if err != nil {
-		if preauthGuard != nil {
-			refundCtx, refundCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if refundErr := preauthGuard.Refund(refundCtx); refundErr != nil && !errors.Is(refundErr, ErrBalancePreauthorizationAlreadyFinalized) {
-				logger.L().Warn("batch_image.direct_pg_hold_refund_failed", zap.String("batch_id", job.BatchID), zap.Error(refundErr))
-			}
-			refundCancel()
-		}
-		code := "BILLING_HOLD_FAILED"
-		if errors.Is(err, ErrBatchImageInsufficientBalance) {
-			code = "INSUFFICIENT_BALANCE"
-		}
-		_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, code, sanitizeBatchImagePublicMessage(err.Error()), true)
-		s.hidePreUpstreamSubmitFailure(ctx, owner, job)
-		return nil, err
 	}
 	if preauthGuard != nil {
 		if !appliedHold {
@@ -496,6 +562,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 }
 
 func (s *BatchImagePublicService) releaseFailedSubmitHold(ctx context.Context, job *BatchImageJob, requestHash string) error {
+	releaseBatchImageBonusHold(ctx, resolveBatchImageBillingCache(s.BillingCache, s.AuthCache), s.BalancePreauthorization, s.bonusHolds, job)
 	if err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, requestHash); err != nil {
 		_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "BILLING_RELEASE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), true)
 		s.enqueueBillingRetry(ctx, job.BatchID)
@@ -805,6 +872,7 @@ func (s *BatchImagePublicService) Cancel(ctx context.Context, owner BatchImageOw
 	}
 	if isBatchImageProcessorDoneStatus(job.Status) {
 		if job.Status == BatchImageJobStatusFailed || job.Status == BatchImageJobStatusCancelled {
+			releaseBatchImageBonusHold(ctx, resolveBatchImageBillingCache(s.BillingCache, s.AuthCache), s.BalancePreauthorization, s.bonusHolds, job)
 			if err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
 				s.enqueueBillingRetry(ctx, job.BatchID)
 				return nil, ErrBatchImageCancelFailed
@@ -851,6 +919,7 @@ func (s *BatchImagePublicService) Cancel(ctx context.Context, owner BatchImageOw
 	}); err != nil {
 		return nil, err
 	}
+	releaseBatchImageBonusHold(ctx, resolveBatchImageBillingCache(s.BillingCache, s.AuthCache), s.BalancePreauthorization, s.bonusHolds, job)
 	if err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
 		s.enqueueBillingRetry(ctx, job.BatchID)
 		return nil, ErrBatchImageCancelFailed
@@ -1097,6 +1166,11 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	holdMultiplier := defaultBatchImageHoldMultiplier
 	var subsiteFloorRate *float64
 	var subsiteSpreadEligible *bool
+	var snapGroupID *int64
+	var snapSubsiteID *int64
+	var snapSelfOperated bool
+	var snapFundingMode *string
+	var snapEffectiveRate *float64
 	if owner.GroupID != nil && *owner.GroupID > 0 {
 		if s.GroupRepo == nil {
 			return nil, ErrBatchImageSettlementPricingMissing
@@ -1107,6 +1181,27 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		}
 		if !group.AllowBatchImageGeneration {
 			return nil, ErrBatchImageGroupDisabled
+		}
+		gidCopy := group.ID
+		snapGroupID = &gidCopy
+		if ctxSnap, ok := SubsiteSelfOperatedSnapshotFromContext(ctx); ok && ctxSnap != nil && ctxSnap.IsSelfOperated && (ctxSnap.GroupID == 0 || ctxSnap.GroupID == group.ID) {
+			snapSelfOperated = true
+			sidCopy := ctxSnap.SubsiteID
+			snapSubsiteID = &sidCopy
+			modeCopy := ctxSnap.FundingMode
+			snapFundingMode = &modeCopy
+			if ctxSnap.EffectiveRate != nil {
+				r := *ctxSnap.EffectiveRate
+				snapEffectiveRate = &r
+			}
+		} else if group.IsSelfOperated() {
+			snapSelfOperated = true
+			sidCopy := *group.SubsiteID
+			snapSubsiteID = &sidCopy
+			modeCopy := group.NormalizedSelfOperatedFundingMode()
+			snapFundingMode = &modeCopy
+			r := group.RateMultiplier
+			snapEffectiveRate = &r
 		}
 		groupDefaultMultiplier := group.RateMultiplier
 		if groupDefaultMultiplier < 0 {
@@ -1150,6 +1245,12 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			}
 		}
 		groupMultiplier = effectiveGroupMultiplier
+		if snapSelfOperated && snapEffectiveRate != nil {
+			groupMultiplier = *snapEffectiveRate
+		} else if snapSelfOperated {
+			r := groupMultiplier
+			snapEffectiveRate = &r
+		}
 		if group.ImageRateIndependent {
 			groupMultiplier = group.ImageRateMultiplier
 			// Independent image rate overrides group/subsite markup completely:
@@ -1228,6 +1329,11 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		HoldUnitPrice:           holdUnitPrice,
 		SubsiteFloorRate:        subsiteFloorRate,
 		SubsiteSpreadEligible:   subsiteSpreadEligible,
+		GroupID:                 snapGroupID,
+		SubsiteID:               snapSubsiteID,
+		SubsiteSelfOperated:     snapSelfOperated,
+		SubsiteFundingMode:      snapFundingMode,
+		SubsiteEffectiveRate:    snapEffectiveRate,
 		EstimatedCost:           billableUnitPrice * float64(len(req.Items)),
 		HoldAmount:              holdUnitPrice * float64(len(req.Items)),
 	}, nil

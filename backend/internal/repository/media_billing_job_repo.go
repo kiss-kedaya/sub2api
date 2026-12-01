@@ -14,12 +14,16 @@ import (
 )
 
 const mediaBillingJobColumns = `
-	id, kind, user_id, api_key_id, account_id, group_id, subscription_id,
+	id, kind, user_id, api_key_id, account_id, group_id,
+	subsite_id, subsite_self_operated, subsite_funding_mode,
+	subscription_id,
 	upstream_task_id, status, reserved_amount, snapshot, intent,
 	created_at, updated_at, available_at, attempts`
 
 const leasedMediaBillingJobColumns = `
-	jobs.id, jobs.kind, jobs.user_id, jobs.api_key_id, jobs.account_id, jobs.group_id, jobs.subscription_id,
+	jobs.id, jobs.kind, jobs.user_id, jobs.api_key_id, jobs.account_id, jobs.group_id,
+	jobs.subsite_id, jobs.subsite_self_operated, jobs.subsite_funding_mode,
+	jobs.subscription_id,
 	jobs.upstream_task_id, jobs.status, jobs.reserved_amount, jobs.snapshot, jobs.intent,
 	jobs.created_at, jobs.updated_at, jobs.available_at, jobs.attempts`
 
@@ -33,10 +37,12 @@ type mediaBillingJobScanner interface {
 
 func scanMediaBillingJob(scanner mediaBillingJobScanner) (*service.MediaBillingJob, error) {
 	var (
-		job            service.MediaBillingJob
-		subscriptionID sql.NullInt64
-		snapshot       []byte
-		intentJSON     []byte
+		job                service.MediaBillingJob
+		subsiteID          sql.NullInt64
+		subsiteFundingMode sql.NullString
+		subscriptionID     sql.NullInt64
+		snapshot           []byte
+		intentJSON         []byte
 	)
 	if err := scanner.Scan(
 		&job.ID,
@@ -45,6 +51,9 @@ func scanMediaBillingJob(scanner mediaBillingJobScanner) (*service.MediaBillingJ
 		&job.APIKeyID,
 		&job.AccountID,
 		&job.GroupID,
+		&subsiteID,
+		&job.SubsiteSelfOperated,
+		&subsiteFundingMode,
 		&subscriptionID,
 		&job.UpstreamTaskID,
 		&job.Status,
@@ -57,6 +66,14 @@ func scanMediaBillingJob(scanner mediaBillingJobScanner) (*service.MediaBillingJ
 		&job.Attempts,
 	); err != nil {
 		return nil, err
+	}
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		job.SubsiteID = &v
+	}
+	if subsiteFundingMode.Valid {
+		v := subsiteFundingMode.String
+		job.SubsiteFundingMode = &v
 	}
 	if subscriptionID.Valid {
 		job.SubscriptionID = &subscriptionID.Int64
@@ -109,11 +126,13 @@ func (r *usageBillingRepository) CreateMediaBillingJob(ctx context.Context, inpu
 
 	created, err := scanMediaBillingJob(tx.QueryRowContext(ctx, `
 		INSERT INTO media_billing_jobs (
-			id, kind, user_id, api_key_id, account_id, group_id, subscription_id,
+			id, kind, user_id, api_key_id, account_id, group_id,
+			subsite_id, subsite_self_operated, subsite_funding_mode,
+			subscription_id,
 			upstream_task_id, status, reserved_amount, snapshot, intent,
 			available_at, attempts
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		ON CONFLICT (id) DO NOTHING
 		RETURNING `+mediaBillingJobColumns,
 		job.ID,
@@ -122,6 +141,9 @@ func (r *usageBillingRepository) CreateMediaBillingJob(ctx context.Context, inpu
 		job.APIKeyID,
 		job.AccountID,
 		job.GroupID,
+		job.SubsiteID,
+		job.SubsiteSelfOperated,
+		job.SubsiteFundingMode,
 		job.SubscriptionID,
 		job.UpstreamTaskID,
 		job.Status,
@@ -154,7 +176,7 @@ func (r *usageBillingRepository) CreateMediaBillingJob(ctx context.Context, inpu
 		}
 	}
 
-	if created.Kind == service.MediaBillingKindGrokVideo {
+	if created.Kind == service.MediaBillingKindGrokVideo && !isMediaBillingJobBonusOnly(created) {
 		if created.SubscriptionID != nil {
 			if err := r.reserveMediaBillingSubscription(ctx, tx, created); err != nil {
 				return nil, err
@@ -530,8 +552,9 @@ func (r *usageBillingRepository) ApplyMediaBillingJob(ctx context.Context, id st
 		return nil, err
 	}
 	result := &service.UsageBillingApplyResult{Applied: claimed}
+	bonusOnly := isMediaBillingJobBonusOnly(job)
 	if !claimed {
-		if job.Kind == service.MediaBillingKindGrokVideo && job.SubscriptionID == nil && job.ReservedAmount > 0 {
+		if !bonusOnly && job.Kind == service.MediaBillingKindGrokVideo && job.SubscriptionID == nil && job.ReservedAmount > 0 {
 			holdResult, captureErr := captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
 				UserID:       job.UserID,
 				TeamID:       resolveMediaBillingJobTeamID(job),
@@ -545,7 +568,7 @@ func (r *usageBillingRepository) ApplyMediaBillingJob(ctx context.Context, id st
 			}
 			result.NewBalance = holdResult.NewBalance
 		}
-		if job.Kind == service.MediaBillingKindImage && cmd.BalancePreauthorized {
+		if !bonusOnly && job.Kind == service.MediaBillingKindImage && cmd.BalancePreauthorized {
 			pending, pendingErr := r.isBalanceFinalizationPendingTx(ctx, tx, cmd.RequestID, cmd.APIKeyID)
 			if pendingErr != nil {
 				return nil, pendingErr
@@ -554,7 +577,7 @@ func (r *usageBillingRepository) ApplyMediaBillingJob(ctx context.Context, id st
 		}
 	} else {
 		effectsCommand := cmd
-		if job.Kind == service.MediaBillingKindGrokVideo && job.SubscriptionID == nil {
+		if !bonusOnly && job.Kind == service.MediaBillingKindGrokVideo && job.SubscriptionID == nil {
 			holdResult, captureErr := r.captureMediaBillingVideoBalance(ctx, tx, job, cmd.BalanceCost)
 			if captureErr != nil {
 				return nil, captureErr
@@ -678,7 +701,7 @@ func (r *usageBillingRepository) FailMediaBillingJob(ctx context.Context, id str
 		return nil, service.ErrUsageBillingRequestConflict
 	}
 	result := &service.UsageBillingApplyResult{Applied: true}
-	if job.SubscriptionID == nil && job.ReservedAmount > 0 {
+	if !isMediaBillingJobBonusOnly(job) && job.SubscriptionID == nil && job.ReservedAmount > 0 {
 		holdResult, captureErr := captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
 			UserID:       job.UserID,
 			TeamID:       resolveMediaBillingJobTeamID(job),
@@ -708,6 +731,11 @@ func (r *usageBillingRepository) FailMediaBillingJob(ctx context.Context, id str
 	}
 	tx = nil
 	return result, nil
+}
+
+func isMediaBillingJobBonusOnly(job *service.MediaBillingJob) bool {
+	return job != nil && job.SubsiteSelfOperated &&
+		job.SubsiteFundingMode != nil && *job.SubsiteFundingMode == service.SubsiteFundingModeBonusOnly
 }
 
 // ReconcileMediaBillingJob pauses unresolved video polling without moving any

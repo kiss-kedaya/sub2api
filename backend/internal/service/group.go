@@ -173,6 +173,9 @@ type Group struct {
 	// 分站分销白名单与 L0 平台分销底价倍率（migration 359）。
 	SubsiteDistributable     bool
 	SubsiteMinRateMultiplier *float64
+	// 分站自营分组归属与出资模式（migration 388）。
+	SubsiteID               *int64
+	SelfOperatedFundingMode *string
 
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -197,6 +200,26 @@ func IsGroupBindableInSimpleMode(group *Group) bool {
 
 func (g *Group) IsActive() bool {
 	return g.Status == StatusActive
+}
+
+// IsSelfOperated reports whether this group is owned by a subsite for self-operated routing.
+func (g *Group) IsSelfOperated() bool {
+	return g != nil && g.SubsiteID != nil && *g.SubsiteID > 0
+}
+
+// NormalizedSelfOperatedFundingMode returns the trimmed self-operated funding mode ("bonus_only" or "balance_only"),
+// defaulting to SubsiteFundingModeBalanceOnly when a self-operated group has no explicit mode set.
+func (g *Group) NormalizedSelfOperatedFundingMode() string {
+	if g == nil || !g.IsSelfOperated() {
+		return ""
+	}
+	if g.SelfOperatedFundingMode != nil {
+		mode := strings.TrimSpace(*g.SelfOperatedFundingMode)
+		if mode == SubsiteFundingModeBonusOnly || mode == SubsiteFundingModeBalanceOnly {
+			return mode
+		}
+	}
+	return SubsiteFundingModeBalanceOnly
 }
 
 func (g *Group) IsSubscriptionType() bool {

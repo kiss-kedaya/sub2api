@@ -67,6 +67,13 @@ type UsageBillingCommand struct {
 	TeamUsageBucketDate string  `json:"team_usage_bucket_date,omitempty"`
 	TeamUsageTotalCost  float64 `json:"team_usage_total_cost,omitempty"`
 	TeamUsageActualCost float64 `json:"team_usage_actual_cost,omitempty"`
+
+	// Self-operated subsite funding isolation (R4): bonus_only debits subsite_bonus_wallets
+	// inside the same dedup tx and skips users.balance / billing_balance_settlements.
+	SubsiteID           *int64  `json:"subsite_id,omitempty"`
+	SubsiteSelfOperated bool    `json:"subsite_self_operated,omitempty"`
+	SubsiteFundingMode  string  `json:"subsite_funding_mode,omitempty"`
+	SubsiteBonusCost    float64 `json:"subsite_bonus_cost,omitempty"`
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -107,6 +114,7 @@ const UsageBillingMonetaryScale = 8
 // 存储阶段不再发生任何舍入，delta 精确相等。
 func (c *UsageBillingCommand) quantizeMonetaryFields() {
 	c.BalanceCost = QuantizeUsageBillingAmount(c.BalanceCost)
+	c.SubsiteBonusCost = QuantizeUsageBillingAmount(c.SubsiteBonusCost)
 	c.SubscriptionCost = QuantizeUsageBillingAmount(c.SubscriptionCost)
 	c.APIKeyQuotaCost = QuantizeUsageBillingAmount(c.APIKeyQuotaCost)
 	c.APIKeyRateLimitCost = QuantizeUsageBillingAmount(c.APIKeyRateLimitCost)
@@ -169,6 +177,9 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 	if c.TeamID != nil && *c.TeamID > 0 {
 		raw += fmt.Sprintf("|team:%d", *c.TeamID)
 	}
+	if c.SubsiteSelfOperated && c.SubsiteFundingMode == SubsiteFundingModeBonusOnly {
+		raw += fmt.Sprintf("|subsite_bonus:%d:%0.10f", valueOrZero(c.SubsiteID), c.SubsiteBonusCost)
+	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -214,6 +225,8 @@ type UsageBillingApplyResult struct {
 	NewBalance                *float64           // post-deduction balance (nil = no balance deduction)
 	BalanceOverdrafted        bool               // true when the sufficient-balance guard missed and debt was still recorded
 	QuotaState                *AccountQuotaState // post-increment quota state (nil = no quota increment)
+	SubsiteBonusDeducted      float64            // actual deducted bonus amount (clamped if AllowPartialClamp)
+	SubsiteBonusAfter         *float64           // post-deduction bonus wallet balance
 }
 
 type BalancePreauthorizationCommand struct {

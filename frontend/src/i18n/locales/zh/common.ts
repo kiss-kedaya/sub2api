@@ -73,6 +73,7 @@ export default {
 	    availableBalance: '可用余额',
 	    frozenBalance: '冻结金额',
 	    totalBalance: '总余额',
+	    subsiteBonusBalance: '分站赠金',
 	    available: '可用',
     copiedToClipboard: '已复制到剪贴板',
     copied: '已复制',

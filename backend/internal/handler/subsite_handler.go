@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -196,4 +197,80 @@ func (h *SubsiteHandler) authorizeTLSAskRequest(c *gin.Context) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
+}
+
+type subsiteBonusLedgerEntryDTO struct {
+	ID            int64   `json:"id"`
+	SubsiteID     int64   `json:"subsite_id"`
+	UserID        int64   `json:"user_id"`
+	Action        string  `json:"action"`
+	Amount        float64 `json:"amount"`
+	BalanceBefore float64 `json:"balance_before"`
+	BalanceAfter  float64 `json:"balance_after"`
+	RedeemCodeID  *int64  `json:"redeem_code_id,omitempty"`
+	RequestID     *string `json:"request_id,omitempty"`
+	UsageLogID    *int64  `json:"usage_log_id,omitempty"`
+	GroupID       *int64  `json:"group_id,omitempty"`
+	Remark        string  `json:"remark,omitempty"`
+	CreatedAt     string  `json:"created_at"`
+}
+
+// GetMySubsiteBonus returns the authenticated subsite user's isolated bonus wallet & ledger.
+// GET /api/v1/user/subsite-bonus
+func (h *SubsiteHandler) GetMySubsiteBonus(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	overview, err := h.consoleSvc.GetUserSubsiteBonusOverview(c.Request.Context(), subject.UserID, pagination.PaginationParams{
+		Page:     page,
+		PageSize: pageSize,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	items := make([]subsiteBonusLedgerEntryDTO, 0, len(overview.Ledger))
+	for _, entry := range overview.Ledger {
+		amt, _ := entry.Amount.Float64()
+		before, _ := entry.BalanceBefore.Float64()
+		after, _ := entry.BalanceAfter.Float64()
+		items = append(items, subsiteBonusLedgerEntryDTO{
+			ID:            entry.ID,
+			SubsiteID:     entry.SubsiteID,
+			UserID:        entry.UserID,
+			Action:        entry.Action,
+			Amount:        amt,
+			BalanceBefore: before,
+			BalanceAfter:  after,
+			RedeemCodeID:  entry.RedeemCodeID,
+			RequestID:     entry.RequestID,
+			UsageLogID:    entry.UsageLogID,
+			GroupID:       entry.GroupID,
+			Remark:        entry.Remark,
+			CreatedAt:     entry.CreatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
+		})
+	}
+	var total int64
+	if overview.Pagination != nil {
+		total = overview.Pagination.Total
+	}
+	response.Success(c, gin.H{
+		"subsite_id":     overview.SubsiteID,
+		"balance":        overview.Balance,
+		"total_redeemed": overview.TotalRedeemed,
+		"total_consumed": overview.TotalConsumed,
+		"ledger": gin.H{
+			"items":     items,
+			"total":     total,
+			"page":      page,
+			"page_size": pageSize,
+		},
+	})
 }
