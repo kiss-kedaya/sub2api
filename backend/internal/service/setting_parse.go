@@ -297,6 +297,10 @@ func parseForwardedClientIPHeadersSetting(value string) ([]string, error) {
 
 // parseSettings 解析设置到结构体
 func (s *SettingService) parseSettings(settings map[string]string) *SystemSettings {
+	return s.parseSettingsWithRelays(settings, ParseSMTPRelays(settings[SettingKeySMTPRelays]))
+}
+
+func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smtpRelays []SMTPRelayConfig) *SystemSettings {
 	emailVerifyEnabled := settings[SettingKeyEmailVerifyEnabled] == "true"
 	loginAgreementDocuments := parseLoginAgreementDocuments(settings[SettingKeyLoginAgreementDocuments])
 	loginAgreementUpdatedAt := strings.TrimSpace(settings[SettingKeyLoginAgreementUpdatedAt])
@@ -350,7 +354,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		SMTPUseTLS:                             settings[SettingKeySMTPUseTLS] == "true",
 		SMTPPasswordConfigured:                 settings[SettingKeySMTPPassword] != "",
 		SMTPDispatchStrategy:                   NormalizeSMTPDispatchStrategy(settings[SettingKeySMTPDispatchStrategy]),
-		SMTPRelays:                             ParseSMTPRelays(settings[SettingKeySMTPRelays]),
+		SMTPRelays:                             smtpRelays,
 		TurnstileEnabled:                       settings[SettingKeyTurnstileEnabled] == "true",
 		TurnstileSiteKey:                       settings[SettingKeyTurnstileSiteKey],
 		TurnstileSecretKeyConfigured:           settings[SettingKeyTurnstileSecretKey] != "",

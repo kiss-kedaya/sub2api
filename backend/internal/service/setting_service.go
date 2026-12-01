@@ -626,8 +626,12 @@ func (s *SettingService) GetAllSettings(ctx context.Context) (*SystemSettings, e
 	if err != nil {
 		return nil, fmt.Errorf("get all settings: %w", err)
 	}
+	relays, err := ParseSMTPRelaysStrict(settings[SettingKeySMTPRelays])
+	if err != nil {
+		return nil, fmt.Errorf("parse smtp relays: %w", err)
+	}
 
-	return s.parseSettings(settings), nil
+	return s.parseSettingsWithRelays(settings, relays), nil
 }
 
 // SetOnUpdateCallback sets a callback function to be called when settings are updated

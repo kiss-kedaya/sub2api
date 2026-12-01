@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 )
 
 const (
@@ -209,17 +211,33 @@ type rawSMTPRelayJSON struct {
 	MaxPerHour   int    `json:"max_per_hour"`
 }
 
-// ParseSMTPRelays parses and normalizes the smtp_relays JSON setting value.
-// Invalid JSON yields an empty slice so a malformed value never breaks settings load.
+// ParseSMTPRelays parses and normalizes the smtp_relays JSON setting value,
+// decrypting any at-rest encrypted relay passwords while keeping historical
+// plaintext passwords readable. Invalid JSON yields an empty slice so a
+// malformed value never breaks settings load. If an encrypted password cannot
+// be decrypted, that relay is skipped (fail-closed, never leaking ciphertext).
 func ParseSMTPRelays(raw string) []SMTPRelayConfig {
+	relays, _ := parseSMTPRelays(raw, false)
+	return relays
+}
+
+// ParseSMTPRelaysStrict parses and normalizes the smtp_relays JSON setting
+// value, decrypting any at-rest encrypted relay passwords. Historical plaintext
+// passwords pass through unchanged. If an enc:v2: relay password cannot be
+// decrypted (missing/wrong key or corrupt ciphertext), it fails closed.
+func ParseSMTPRelaysStrict(raw string) ([]SMTPRelayConfig, error) {
+	return parseSMTPRelays(raw, true)
+}
+
+func parseSMTPRelays(raw string, strict bool) ([]SMTPRelayConfig, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
-		return []SMTPRelayConfig{}
+		return []SMTPRelayConfig{}, nil
 	}
 	var rawItems []rawSMTPRelayJSON
 	if err := json.Unmarshal([]byte(trimmed), &rawItems); err != nil {
 		slog.Warn("failed to parse smtp_relays setting", "error", err)
-		return []SMTPRelayConfig{}
+		return []SMTPRelayConfig{}, nil
 	}
 	out := make([]SMTPRelayConfig, 0, len(rawItems))
 	seen := make(map[string]struct{}, len(rawItems))
@@ -227,13 +245,36 @@ func ParseSMTPRelays(raw string) []SMTPRelayConfig {
 		if len(out) >= maxSMTPRelaysCount {
 			break
 		}
+		id := strings.TrimSpace(r.ID)
+		if id == "" || strings.EqualFold(id, SMTPPrimaryRelayID) {
+			continue
+		}
+		idKey := strings.ToLower(id)
+		if _, dup := seen[idKey]; dup {
+			continue
+		}
+		seen[idKey] = struct{}{}
+
+		password := strings.TrimSpace(r.Password)
+		if password != "" {
+			decrypted, err := atrest.DecryptString(password)
+			if err != nil {
+				if strict {
+					return nil, fmt.Errorf("decrypt smtp relay %s password: %w", id, err)
+				}
+				slog.Error("failed to decrypt smtp relay password; skipping relay", "relay_id", id, "error", err)
+				continue
+			}
+			password = decrypted
+		}
+
 		priorityExplicit := r.Priority != nil
 		priority := defaultSMTPRelayPriority
 		if priorityExplicit {
 			priority = *r.Priority
 		}
 		item := normalizeSMTPRelayItem(SMTPRelayConfig{
-			ID:           r.ID,
+			ID:           id,
 			Name:         r.Name,
 			Enabled:      r.Enabled,
 			Priority:     priority,
@@ -241,27 +282,22 @@ func ParseSMTPRelays(raw string) []SMTPRelayConfig {
 			Host:         r.Host,
 			Port:         r.Port,
 			Username:     r.Username,
-			Password:     r.Password,
+			Password:     password,
 			From:         r.From,
 			FromName:     r.FromName,
 			UseTLS:       r.UseTLS,
 			MaxPerMinute: r.MaxPerMinute,
 			MaxPerHour:   r.MaxPerHour,
 		}, priorityExplicit)
-		if item.ID == "" || strings.EqualFold(item.ID, SMTPPrimaryRelayID) {
-			continue
-		}
-		idKey := strings.ToLower(item.ID)
-		if _, dup := seen[idKey]; dup {
-			continue
-		}
-		seen[idKey] = struct{}{}
 		out = append(out, item)
 	}
-	return out
+	return out, nil
 }
 
 // MarshalSMTPRelaysForStorage serializes relays for persistence in settings[smtp_relays].
+// When at-rest sealing is enabled (SUB2API_ATREST_ENABLED=true with a valid key),
+// relay passwords are encrypted as enc:v2: ciphertexts while keeping non-secret
+// relay fields readable JSON. When sealing is disabled, passwords stay plaintext.
 func MarshalSMTPRelaysForStorage(relays []SMTPRelayConfig) (string, error) {
 	if len(relays) == 0 {
 		return "[]", nil
@@ -270,6 +306,13 @@ func MarshalSMTPRelaysForStorage(relays []SMTPRelayConfig) (string, error) {
 	for _, r := range relays {
 		norm := normalizeSMTPRelayItem(r, true)
 		norm.PasswordConfigured = false
+		if norm.Password != "" && !atrest.IsEncrypted(norm.Password) && atrest.Enabled() {
+			encrypted, err := atrest.EncryptString(norm.Password)
+			if err != nil {
+				return "", fmt.Errorf("encrypt smtp relay %s password: %w", norm.ID, err)
+			}
+			norm.Password = encrypted
+		}
 		stored = append(stored, norm)
 	}
 	raw, err := json.Marshal(stored)
@@ -790,9 +833,14 @@ func (s *EmailService) getPlatformSMTPPool(ctx context.Context) (*smtpPoolSnapsh
 		}
 	}
 
+	relays, err := ParseSMTPRelaysStrict(settings[SettingKeySMTPRelays])
+	if err != nil {
+		return nil, fmt.Errorf("parse smtp relays: %w", err)
+	}
+
 	snap := &smtpPoolSnapshot{
 		primary:  primary,
-		relays:   ParseSMTPRelays(settings[SettingKeySMTPRelays]),
+		relays:   relays,
 		strategy: NormalizeSMTPDispatchStrategy(settings[SettingKeySMTPDispatchStrategy]),
 		loadedAt: now,
 	}

@@ -13,14 +13,21 @@ import (
 // 只收「只能加密不能哈希」的独立密钥；白名单之外的值保持明文，
 // 避免把开关/JSON 配置整体改写导致前端与迁移脚本难以处理。
 var SensitiveSettingKeys = []string{
+	"aliyun_captcha_access_key_secret",
+	"dingtalk_connect_client_secret",
 	"github_oauth_client_secret",
 	"google_oauth_client_secret",
+	"linuxdo_connect_client_secret",
 	"oidc_connect_client_secret",
 	"smtp_password",
 	"tencent_captcha_app_secret_key",
 	"tencent_captcha_cloud_secret_id",
 	"tencent_captcha_cloud_secret_key",
 	"turnstile_secret_key",
+	"wechat_connect_app_secret",
+	"wechat_connect_mobile_app_secret",
+	"wechat_connect_mp_app_secret",
+	"wechat_connect_open_app_secret",
 	"notification_email_unsubscribe_secret",
 }
 
