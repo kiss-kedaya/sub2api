@@ -214,19 +214,55 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
 
   const subsiteGroups: SubsiteGroupConfig[] = distributableGroups
     .filter((g) => g.subsite_distributable)
-    .map((g, idx) => ({
-      group_id: g.group_id,
-      group_name: g.group_name,
-      platform: g.platform,
-      floor_rate_multiplier: g.effective_floor_rate,
-      max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
-      rate_multiplier: Number((g.effective_floor_rate * 1.25).toFixed(4)),
-      enabled: true,
-      display_name: g.group_name.replace('演示', '分站通道'),
-      description: '本地演示分站分组定价',
-      sort_order: idx + 1,
-      updated_at: at(-DAY),
-    }))
+    .map((g, idx) => {
+      if (idx === 3) {
+        // Newly opened platform distributable group: unconfigured and hidden by default.
+        return {
+          group_id: g.group_id,
+          group_name: g.group_name,
+          platform: g.platform,
+          floor_rate_multiplier: g.effective_floor_rate,
+          max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
+          rate_multiplier: g.effective_floor_rate,
+          enabled: false,
+          configured: false,
+          display_name: g.group_name,
+          description: '',
+          sort_order: idx + 1,
+        }
+      }
+      if (idx === 2) {
+        // Configured earlier with markup, manually hidden by owner.
+        return {
+          group_id: g.group_id,
+          group_name: g.group_name,
+          platform: g.platform,
+          floor_rate_multiplier: g.effective_floor_rate,
+          max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
+          rate_multiplier: Number((g.effective_floor_rate * 1.2).toFixed(4)),
+          enabled: false,
+          configured: true,
+          display_name: g.group_name.replace('演示', '分站通道'),
+          description: '已配置加价并手动隐藏的演示分组',
+          sort_order: idx + 1,
+          updated_at: at(-2 * DAY),
+        }
+      }
+      return {
+        group_id: g.group_id,
+        group_name: g.group_name,
+        platform: g.platform,
+        floor_rate_multiplier: g.effective_floor_rate,
+        max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
+        rate_multiplier: Number((g.effective_floor_rate * 1.25).toFixed(4)),
+        enabled: true,
+        configured: true,
+        display_name: g.group_name.replace('演示', '分站通道'),
+        description: '本地演示分站分组定价',
+        sort_order: idx + 1,
+        updated_at: at(-DAY),
+      }
+    })
 
   const announcements: SubsiteAnnouncement[] = [
     {
@@ -1132,6 +1168,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const now = new Date().toISOString()
         for (const { target, row, rate } of validated) {
           target.enabled = row.enabled !== false
+          target.configured = true
           target.display_name = String(row.display_name || target.group_name).trim()
           target.description = String(row.description || '').trim()
           target.rate_multiplier = rate
@@ -1155,6 +1192,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           body.sort_order === undefined
         if (isNameOnly) {
           target.display_name = String(body.display_name || target.group_name).trim() || target.group_name
+          target.configured = true
           target.updated_at = new Date().toISOString()
           recordAudit(s.id, 'subsite.group.update', 'group', String(target.group_id), {
             display_name: target.display_name,
@@ -1167,6 +1205,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           throw new PreviewError(422, '倍率超出平台护栏范围')
         }
         target.enabled = body.enabled !== false
+        target.configured = true
         target.display_name = String(body.display_name || target.group_name).trim()
         target.description = String(body.description || '').trim()
         target.rate_multiplier = rate

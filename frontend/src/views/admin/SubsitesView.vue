@@ -621,9 +621,118 @@
         <div class="surface-card overflow-hidden">
           <div
             v-if="distributableGroups.length > 0"
-            class="flex flex-col gap-3 border-b border-default bg-elevated/40 px-4 py-3 lg:flex-row lg:items-center lg:justify-between"
+            class="flex flex-col gap-3 border-b border-default px-4 py-3.5"
+            data-testid="admin-groups-filter-bar"
+          >
+            <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('admin.subsites.groups.columns.distributable')">
+              <button
+                type="button"
+                :class="[
+                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                  adminGroupsStatusFilter === 'all'
+                    ? 'border-primary/40 bg-primary/10 text-primary dark:bg-primary/15'
+                    : 'border-default bg-default text-muted hover:border-accented hover:bg-elevated/60 hover:text-highlighted',
+                ]"
+                :aria-pressed="adminGroupsStatusFilter === 'all'"
+                data-testid="admin-groups-filter-all"
+                @click="adminGroupsStatusFilter = 'all'"
+              >
+                <span>{{ t('admin.subsites.groups.filters.all') }}</span>
+                <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-default">
+                  {{ adminGroupsCounts.all }}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                :class="[
+                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                  adminGroupsStatusFilter === 'distributable'
+                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'border-default bg-default text-muted hover:border-accented hover:bg-elevated/60 hover:text-highlighted',
+                ]"
+                :aria-pressed="adminGroupsStatusFilter === 'distributable'"
+                data-testid="admin-groups-filter-distributable"
+                @click="adminGroupsStatusFilter = 'distributable'"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                <span>{{ t('admin.subsites.groups.filters.distributable') }}</span>
+                <span class="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {{ adminGroupsCounts.distributable }}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                :class="[
+                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                  adminGroupsStatusFilter === 'closed'
+                    ? 'border-primary/40 bg-primary/10 text-primary dark:bg-primary/15'
+                    : 'border-default bg-default text-muted hover:border-accented hover:bg-elevated/60 hover:text-highlighted',
+                ]"
+                :aria-pressed="adminGroupsStatusFilter === 'closed'"
+                data-testid="admin-groups-filter-closed"
+                @click="adminGroupsStatusFilter = 'closed'"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500" aria-hidden="true" />
+                <span>{{ t('admin.subsites.groups.filters.closed') }}</span>
+                <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-default">
+                  {{ adminGroupsCounts.closed }}
+                </span>
+              </button>
+            </div>
+
+            <div class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+              <UInput
+                v-model="adminGroupsSearch"
+                size="sm"
+                icon="i-lucide-search"
+                class="min-w-0 flex-1 sm:min-w-56"
+                :placeholder="t('admin.subsites.groups.filters.searchPlaceholder')"
+                data-testid="admin-groups-search"
+              >
+                <template v-if="adminGroupsSearch" #trailing>
+                  <button
+                    type="button"
+                    class="inline-flex items-center text-muted hover:text-highlighted cursor-pointer"
+                    :aria-label="t('admin.subsites.groups.filters.reset')"
+                    @click="adminGroupsSearch = ''"
+                  >
+                    <UIcon name="i-lucide-x" class="h-3.5 w-3.5" />
+                  </button>
+                </template>
+              </UInput>
+
+              <Select
+                v-model="adminGroupsPlatformFilter"
+                :options="adminGroupsPlatformOptions"
+                size="sm"
+                class="w-full sm:w-40"
+                :aria-label="t('admin.subsites.groups.filters.platformAll')"
+                data-testid="admin-groups-platform-filter"
+              />
+
+              <UButton
+                v-if="hasActiveAdminGroupsFilter"
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="subtle"
+                icon="i-lucide-rotate-ccw"
+                class="w-full sm:w-auto"
+                :label="t('admin.subsites.groups.filters.reset')"
+                data-testid="admin-groups-filter-reset"
+                @click="resetAdminGroupsFilters"
+              />
+            </div>
+          </div>
+
+          <div
+            v-if="distributableGroups.length > 0"
+            class="flex flex-col gap-3 border-b border-default bg-elevated/40 px-4 py-3"
             data-testid="admin-groups-quick-setup"
           >
+            <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div class="flex flex-wrap items-center gap-2.5">
               <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
                 <UIcon name="i-lucide-sparkles" class="h-3.5 w-3.5 text-primary" />
@@ -634,7 +743,7 @@
                 v-model="adminQuickSetup.distribution"
                 :options="adminQuickDistributionOptions"
                 size="sm"
-                class="w-40"
+                class="w-full sm:w-40"
                 :aria-label="t('admin.subsites.groups.quickSetup.distributionLabel')"
                 data-testid="admin-quick-distribution"
               />
@@ -643,7 +752,7 @@
                 v-model="adminQuickSetup.floorMode"
                 :options="adminQuickFloorOptions"
                 size="sm"
-                class="w-56"
+                class="w-full sm:w-56"
                 :aria-label="t('admin.subsites.groups.quickSetup.floorStrategyLabel')"
                 data-testid="admin-quick-floor-mode"
               />
@@ -656,7 +765,7 @@
                 max="0.9999"
                 step="any"
                 size="sm"
-                class="w-28"
+                class="w-full sm:w-28"
                 :placeholder="t('admin.subsites.groups.quickSetup.discountRatioPlaceholder')"
                 data-testid="admin-quick-floor-value"
               >
@@ -673,7 +782,7 @@
                 max="99.99"
                 step="any"
                 size="sm"
-                class="w-28"
+                class="w-full sm:w-28"
                 :placeholder="t('admin.subsites.groups.quickSetup.discountPercentPlaceholder')"
                 data-testid="admin-quick-floor-value"
               >
@@ -689,7 +798,7 @@
                 min="0"
                 step="any"
                 size="sm"
-                class="w-28"
+                class="w-full sm:w-28"
                 :placeholder="t('admin.subsites.groups.quickSetup.percentPlaceholder')"
                 data-testid="admin-quick-floor-value"
               >
@@ -705,7 +814,7 @@
                 min="0"
                 step="any"
                 size="sm"
-                class="w-28"
+                class="w-full sm:w-28"
                 :placeholder="t('admin.subsites.groups.quickSetup.deltaPlaceholder')"
                 data-testid="admin-quick-floor-value"
               >
@@ -721,7 +830,7 @@
                 min="0.0001"
                 step="any"
                 size="sm"
-                class="w-28"
+                class="w-full sm:w-28"
                 :placeholder="t('admin.subsites.groups.quickSetup.uniformPlaceholder')"
                 data-testid="admin-quick-floor-value"
               >
@@ -751,18 +860,31 @@
                 icon="i-lucide-wand-sparkles"
                 class="w-full sm:w-auto"
                 :loading="batchSavingGroups"
-                :disabled="savingGroupId !== null || batchSavingGroups"
-                :label="t('admin.subsites.groups.quickSetup.applyButton', { count: distributableGroups.length })"
+                :disabled="savingGroupId !== null || batchSavingGroups || adminQuickTargetGroups.length === 0"
+                :label="
+                  hasActiveAdminGroupsFilter
+                    ? t('admin.subsites.groups.quickSetup.applyFilteredButton', { count: adminQuickTargetGroups.length })
+                    : t('admin.subsites.groups.quickSetup.applyButton', { count: distributableGroups.length })
+                "
                 data-testid="admin-quick-apply-groups-btn"
                 @click="handleQuickApplyDistributableGroups"
               />
             </div>
+            </div>
+
+            <p
+              v-if="hasActiveAdminGroupsFilter"
+              class="text-xs font-medium text-primary"
+              data-testid="admin-groups-filtered-scope-hint"
+            >
+              {{ t('admin.subsites.groups.filters.filteredScopeHint', { filtered: filteredDistributableGroups.length, total: distributableGroups.length }) }}
+            </p>
           </div>
 
           <div class="max-md:p-3">
             <DataTable
               :columns="distributableGroupColumns"
-              :data="distributableGroups"
+              :data="filteredDistributableGroups"
               :loading="groupsLoading"
               row-key="group_id"
             >
@@ -846,7 +968,24 @@
               </template>
 
               <template #empty>
-                <EmptyState icon="i-lucide-layers" :title="t('admin.subsites.groups.empty')" />
+                <EmptyState
+                  v-if="hasActiveAdminGroupsFilter && distributableGroups.length > 0"
+                  icon="i-lucide-filter-x"
+                  :title="t('admin.subsites.groups.filters.emptyFiltered')"
+                >
+                  <template #action>
+                    <UButton
+                      size="sm"
+                      color="primary"
+                      variant="soft"
+                      icon="i-lucide-rotate-ccw"
+                      :label="t('admin.subsites.groups.filters.reset')"
+                      data-testid="admin-groups-empty-reset"
+                      @click="resetAdminGroupsFilters"
+                    />
+                  </template>
+                </EmptyState>
+                <EmptyState v-else icon="i-lucide-layers" :title="t('admin.subsites.groups.empty')" />
               </template>
             </DataTable>
           </div>
@@ -2712,12 +2851,16 @@ async function handleCloseSubsite() {
 // ==================== Tab 2: Distributable Groups & Floor Rates ====================
 type AdminQuickDistributionMode = 'enable_all' | 'disable_all' | 'keep'
 type AdminQuickFloorMode = 'inherit' | 'discount_ratio' | 'discount_percent' | 'percent' | 'fixed_delta' | 'uniform' | 'keep'
+type AdminGroupsStatusFilter = 'all' | 'distributable' | 'closed'
 
 const distributableGroups = ref<AdminDistributableGroup[]>([])
 const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const savingGroupId = ref<number | null>(null)
 const batchSavingGroups = ref(false)
+const adminGroupsStatusFilter = ref<AdminGroupsStatusFilter>('all')
+const adminGroupsSearch = ref('')
+const adminGroupsPlatformFilter = ref('')
 const pendingBatchGroupsConfirm = ref<{
   title: string
   message: string
@@ -2733,6 +2876,64 @@ const adminQuickSetup = reactive({
   deltaInput: '0.05',
   uniformInput: '1',
 })
+
+const adminGroupsCounts = computed(() => {
+  let distributable = 0
+  let closed = 0
+  for (const row of distributableGroups.value) {
+    if (row.subsite_distributable) distributable += 1
+    else closed += 1
+  }
+  return {
+    all: distributableGroups.value.length,
+    distributable,
+    closed,
+  }
+})
+
+const adminGroupsPlatformOptions = computed(() => {
+  const platforms = Array.from(
+    new Set(distributableGroups.value.map((g) => (g.platform || '').trim()).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b))
+  return [
+    { value: '', label: t('admin.subsites.groups.filters.platformAll') },
+    ...platforms.map((p) => ({ value: p, label: p })),
+  ]
+})
+
+const hasActiveAdminGroupsFilter = computed(
+  () =>
+    adminGroupsStatusFilter.value !== 'all' ||
+    adminGroupsSearch.value.trim() !== '' ||
+    adminGroupsPlatformFilter.value !== '',
+)
+
+const filteredDistributableGroups = computed(() => {
+  const q = adminGroupsSearch.value.trim().toLowerCase()
+  const platform = adminGroupsPlatformFilter.value
+  const status = adminGroupsStatusFilter.value
+
+  return distributableGroups.value.filter((row) => {
+    if (status === 'distributable' && !row.subsite_distributable) return false
+    if (status === 'closed' && row.subsite_distributable) return false
+    if (platform && (row.platform || '') !== platform) return false
+    if (q) {
+      const hay = `${row.group_name} ${row.group_id} ${row.platform || ''}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+})
+
+const adminQuickTargetGroups = computed(() =>
+  hasActiveAdminGroupsFilter.value ? filteredDistributableGroups.value : distributableGroups.value,
+)
+
+function resetAdminGroupsFilters() {
+  adminGroupsStatusFilter.value = 'all'
+  adminGroupsSearch.value = ''
+  adminGroupsPlatformFilter.value = ''
+}
 
 const adminQuickDistributionOptions = computed(() => [
   { value: 'enable_all', label: t('admin.subsites.groups.quickSetup.distributionEnableAll') },
@@ -2916,7 +3117,8 @@ function handleSaveDirtyDistributableGroups() {
 }
 
 function handleQuickApplyDistributableGroups() {
-  if (!distributableGroups.value.length) return
+  const targetGroups = adminQuickTargetGroups.value
+  if (!targetGroups.length) return
   if (adminQuickSetup.distribution === 'keep' && adminQuickSetup.floorMode === 'keep') {
     appStore.showError(t('admin.subsites.groups.quickSetup.nothingToApply'))
     return
@@ -2971,7 +3173,7 @@ function handleQuickApplyDistributableGroups() {
   }
 
   const payload: BatchDistributableGroupItem[] = []
-  for (const row of distributableGroups.value) {
+  for (const row of targetGroups) {
     const draft = groupDrafts[row.group_id]
     const distributable =
       adminQuickSetup.distribution === 'enable_all'

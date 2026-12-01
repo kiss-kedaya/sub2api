@@ -1562,4 +1562,133 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('filters groups by status/unconfigured/search, scopes quick setup to filtered rows, and protects unconfigured groups on toggle', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 10,
+          group_name: 'Claude Visible',
+          platform: 'anthropic',
+          floor_rate_multiplier: 1.0,
+          max_rate_multiplier: 3.0,
+          rate_multiplier: 1.5,
+          enabled: true,
+          configured: true,
+          display_name: 'Partner Claude',
+          description: '',
+          sort_order: 2,
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          group_id: 11,
+          group_name: 'OpenAI Newly Added',
+          platform: 'openai',
+          floor_rate_multiplier: 1.2,
+          max_rate_multiplier: 3.6,
+          rate_multiplier: 1.2,
+          enabled: false,
+          configured: false,
+          display_name: 'OpenAI Newly Added',
+          description: '',
+          sort_order: 1,
+        },
+        {
+          group_id: 12,
+          group_name: 'Gemini Hidden',
+          platform: 'gemini',
+          floor_rate_multiplier: 0.8,
+          max_rate_multiplier: 2.4,
+          rate_multiplier: 1.1,
+          enabled: false,
+          configured: true,
+          display_name: 'Partner Gemini',
+          description: '',
+          sort_order: 3,
+          updated_at: '2026-11-30T00:00:00Z',
+        },
+      ],
+      max_markup_ratio: 3,
+    })
+    apiMock.updateGroup.mockImplementation(async (groupId: number, payload: Record<string, unknown>) => ({
+      group_id: groupId,
+      enabled: Boolean(payload.enabled),
+      configured: true,
+      display_name: String(payload.display_name || ''),
+      description: String(payload.description || ''),
+      rate_multiplier: Number(payload.rate_multiplier),
+      sort_order: Number(payload.sort_order || 0),
+    }))
+    apiMock.batchUpdateGroups.mockResolvedValue({
+      items: [],
+      updated_count: 1,
+      max_markup_ratio: 3,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // Status pill counts reflect all=3, visible=1, hidden=2, unconfigured=1
+    expect(wrapper.get('[data-testid="owner-pricing-filter-all"]').text()).toContain('3')
+    expect(wrapper.get('[data-testid="owner-pricing-filter-visible"]').text()).toContain('1')
+    expect(wrapper.get('[data-testid="owner-pricing-filter-hidden"]').text()).toContain('2')
+    expect(wrapper.get('[data-testid="owner-pricing-filter-unconfigured"]').text()).toContain('1')
+
+    // Unconfigured badge is shown only for group 11
+    expect(wrapper.find('[data-testid="group-unconfigured-badge-11"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="group-unconfigured-badge-10"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="group-unconfigured-badge-12"]').exists()).toBe(false)
+
+    // Filter to visible -> only group 10 rendered
+    await wrapper.get('[data-testid="owner-pricing-filter-visible"]').trigger('click')
+    expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-group-11"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="edit-group-12"]').exists()).toBe(false)
+
+    // Filter to unconfigured -> only group 11 rendered, and quick setup scopes strictly to group 11
+    await wrapper.get('[data-testid="owner-pricing-filter-unconfigured"]').trigger('click')
+    expect(wrapper.find('[data-testid="edit-group-11"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="owner-pricing-filtered-scope-hint"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateGroups).toHaveBeenCalledWith([
+      expect.objectContaining({ group_id: 11, enabled: true, rate_multiplier: 1.44 }),
+    ])
+
+    // Clicking quick toggle on an unconfigured group opens modal with warning instead of leaking floor rate
+    await wrapper.get('[data-testid="toggle-group-visibility-11"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateGroup).not.toHaveBeenCalled()
+    expect(wrapper.find('#subsite-group-form').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-group-unconfigured-hint"]').exists()).toBe(true)
+
+    // Reset filter and search by display_name
+    await wrapper.get('[data-testid="owner-pricing-filter-reset"]').trigger('click')
+    await wrapper.get('[data-testid="owner-pricing-search"]').setValue('Gemini')
+    expect(wrapper.find('[data-testid="edit-group-12"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(false)
+
+    // Configured hidden group with markup > floor publishes directly on one-click toggle
+    await wrapper.get('[data-testid="toggle-group-visibility-12"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(
+      12,
+      expect.objectContaining({ enabled: true, rate_multiplier: 1.1 }),
+    )
+
+    // Reset filter and hide already-visible group 10 directly on one-click toggle
+    await wrapper.get('[data-testid="owner-pricing-filter-reset"]').trigger('click')
+    await wrapper.get('[data-testid="toggle-group-visibility-10"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ enabled: false, rate_multiplier: 1.5 }),
+    )
+
+    wrapper.unmount()
+  })
 })

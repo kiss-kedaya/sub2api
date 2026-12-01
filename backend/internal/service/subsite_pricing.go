@@ -488,10 +488,10 @@ func evaluateSubsiteRate(
 	}
 
 	// N-6: Check group enabled status BEFORE applying L2 per-user overrides so
-	// disabled or unconfigured (when configs exist) groups never accrue markup/spread
-	// or discounted wholesale floors below the main-site standard rate.
+	// disabled or unconfigured groups never accrue markup/spread or discounted
+	// wholesale floors below the main-site standard rate.
 	gCfg, hasCfg := snap.groupConfigs[groupID]
-	groupDisabled := (hasCfg && !gCfg.Enabled) || (!hasCfg && len(snap.groupConfigs) > 0)
+	groupDisabled := !hasCfg || !gCfg.Enabled
 	if groupDisabled {
 		return SubsiteRateResolution{
 			Applied:           true,
@@ -1119,13 +1119,10 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 		}
 		return false
 	}
-	// Respect explicit subsite_group_configs enabled flag when configured.
-	if hasCfg {
-		return gCfg.Enabled
-	}
-	// If the subsite owner has configured at least one group, unconfigured groups default hidden;
-	// if they haven't configured any groups yet, distributable groups remain visible at floor rate.
-	return len(snap.groupConfigs) == 0
+	// Unconfigured groups ALWAYS default hidden (strict opt-in) so newly added
+	// platform groups or brand-new subsites never leak wholesale floor rates
+	// before the subsite owner explicitly configures pricing and enables them.
+	return hasCfg && gCfg.Enabled
 }
 
 // OverlaySubsiteGroupForUser applies subsite display_name, description, and clamped
@@ -1187,10 +1184,7 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 		return group, false
 	}
 	gCfg, hasCfg := snap.groupConfigs[group.ID]
-	if hasCfg && !gCfg.Enabled {
-		return group, false
-	}
-	if !hasCfg && len(snap.groupConfigs) > 0 {
+	if !hasCfg || !gCfg.Enabled {
 		return group, false
 	}
 	res := evaluateSubsiteRate(snap, distGroups, &group, 0, group.ID, group.RateMultiplier)

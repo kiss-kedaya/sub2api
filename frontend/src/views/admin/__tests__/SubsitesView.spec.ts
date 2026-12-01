@@ -1152,4 +1152,79 @@ describe('Admin SubsitesView', () => {
     expect(dialogText).not.toContain('0xStaleKey101')
     wrapper.unmount()
   })
+
+  it('filters distributable groups by status/search and scopes quick setup to filtered rows', async () => {
+    apiMock.listDistributableGroups.mockResolvedValue([
+      {
+        group_id: 1,
+        group_name: 'Claude Core',
+        platform: 'anthropic',
+        status: 'active',
+        rate_multiplier: 1.0,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: 1.1,
+        effective_floor_rate: 1.1,
+      },
+      {
+        group_id: 2,
+        group_name: 'OpenAI Internal',
+        platform: 'openai',
+        status: 'active',
+        rate_multiplier: 1.2,
+        subsite_distributable: false,
+        subsite_min_rate_multiplier: null,
+        effective_floor_rate: 1.2,
+      },
+      {
+        group_id: 3,
+        group_name: 'Gemini Pro',
+        platform: 'gemini',
+        status: 'active',
+        rate_multiplier: 0.8,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: null,
+        effective_floor_rate: 0.8,
+      },
+    ])
+    apiMock.batchUpdateDistributableGroups.mockResolvedValue({
+      items: [],
+      updated_count: 1,
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.groups')
+
+    expect(wrapper.get('[data-testid="admin-groups-filter-all"]').text()).toContain('3')
+    expect(wrapper.get('[data-testid="admin-groups-filter-distributable"]').text()).toContain('2')
+    expect(wrapper.get('[data-testid="admin-groups-filter-closed"]').text()).toContain('1')
+
+    // Filter to closed -> only group 2 shown, quick setup targets only group 2
+    await wrapper.get('[data-testid="admin-groups-filter-closed"]').trigger('click')
+    expect(wrapper.find('[data-testid="save-distributable-group-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="save-distributable-group-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="save-distributable-group-3"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-groups-filtered-scope-hint"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="admin-quick-apply-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateDistributableGroups).toHaveBeenCalledWith([
+      {
+        group_id: 2,
+        subsite_distributable: true,
+        subsite_min_rate_multiplier: null,
+      },
+    ])
+
+    // Search non-matching query shows filtered empty state with reset button
+    await wrapper.get('[data-testid="admin-groups-search"]').setValue('nonexistent-xyz')
+    expect(wrapper.find('[data-testid="admin-groups-empty-reset"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="admin-groups-empty-reset"]').trigger('click')
+    expect(wrapper.find('[data-testid="save-distributable-group-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="save-distributable-group-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="save-distributable-group-3"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
 })

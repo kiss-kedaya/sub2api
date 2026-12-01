@@ -1405,6 +1405,151 @@
           <div class="surface-card overflow-hidden">
             <div
               v-if="groups.length > 0"
+              class="flex flex-col gap-3 border-b border-default px-4 py-3.5"
+              data-testid="owner-pricing-filter-bar"
+            >
+              <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('subsiteAdmin.pricing.columns.status')">
+                <button
+                  type="button"
+                  :class="[
+                    'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    ownerPricingStatusFilter === 'all'
+                      ? 'border-primary/40 bg-primary/10 text-primary dark:bg-primary/15'
+                      : 'border-default bg-default text-muted hover:border-accented hover:bg-elevated/60 hover:text-highlighted',
+                  ]"
+                  :aria-pressed="ownerPricingStatusFilter === 'all'"
+                  data-testid="owner-pricing-filter-all"
+                  @click="ownerPricingStatusFilter = 'all'"
+                >
+                  <span>{{ t('subsiteAdmin.pricing.filters.all') }}</span>
+                  <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-default">
+                    {{ ownerPricingCounts.all }}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  :class="[
+                    'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    ownerPricingStatusFilter === 'visible'
+                      ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                      : 'border-default bg-default text-muted hover:border-accented hover:bg-elevated/60 hover:text-highlighted',
+                  ]"
+                  :aria-pressed="ownerPricingStatusFilter === 'visible'"
+                  data-testid="owner-pricing-filter-visible"
+                  @click="ownerPricingStatusFilter = 'visible'"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <span>{{ t('subsiteAdmin.pricing.filters.visible') }}</span>
+                  <span class="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {{ ownerPricingCounts.visible }}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  :class="[
+                    'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    ownerPricingStatusFilter === 'hidden'
+                      ? 'border-primary/40 bg-primary/10 text-primary dark:bg-primary/15'
+                      : 'border-default bg-default text-muted hover:border-accented hover:bg-elevated/60 hover:text-highlighted',
+                  ]"
+                  :aria-pressed="ownerPricingStatusFilter === 'hidden'"
+                  data-testid="owner-pricing-filter-hidden"
+                  @click="ownerPricingStatusFilter = 'hidden'"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500" aria-hidden="true" />
+                  <span>{{ t('subsiteAdmin.pricing.filters.hidden') }}</span>
+                  <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-default">
+                    {{ ownerPricingCounts.hidden }}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  :class="[
+                    'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    ownerPricingStatusFilter === 'unconfigured'
+                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      : ownerPricingCounts.unconfigured > 0
+                        ? 'border-amber-500/35 bg-amber-500/5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300'
+                        : 'border-default bg-default text-muted hover:border-accented hover:bg-elevated/60 hover:text-highlighted',
+                  ]"
+                  :aria-pressed="ownerPricingStatusFilter === 'unconfigured'"
+                  data-testid="owner-pricing-filter-unconfigured"
+                  @click="ownerPricingStatusFilter = 'unconfigured'"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                  <span>{{ t('subsiteAdmin.pricing.filters.unconfigured') }}</span>
+                  <span
+                    :class="[
+                      'rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums',
+                      ownerPricingCounts.unconfigured > 0
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                        : 'bg-elevated text-default',
+                    ]"
+                  >
+                    {{ ownerPricingCounts.unconfigured }}
+                  </span>
+                </button>
+              </div>
+
+              <div class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+                <UInput
+                  v-model="ownerPricingSearch"
+                  size="sm"
+                  icon="i-lucide-search"
+                  class="min-w-0 flex-1 sm:min-w-56"
+                  :placeholder="t('subsiteAdmin.pricing.filters.searchPlaceholder')"
+                  data-testid="owner-pricing-search"
+                >
+                  <template v-if="ownerPricingSearch" #trailing>
+                    <button
+                      type="button"
+                      class="inline-flex items-center text-muted hover:text-highlighted cursor-pointer"
+                      :aria-label="t('subsiteAdmin.pricing.filters.reset')"
+                      @click="ownerPricingSearch = ''"
+                    >
+                      <UIcon name="i-lucide-x" class="h-3.5 w-3.5" />
+                    </button>
+                  </template>
+                </UInput>
+
+                <Select
+                  v-model="ownerPricingPlatformFilter"
+                  :options="ownerPricingPlatformOptions"
+                  size="sm"
+                  class="w-full sm:w-40"
+                  :aria-label="t('subsiteAdmin.pricing.filters.platformAll')"
+                  data-testid="owner-pricing-platform-filter"
+                />
+
+                <Select
+                  v-model="ownerPricingSort"
+                  :options="ownerPricingSortOptions"
+                  size="sm"
+                  class="w-full sm:w-44"
+                  :aria-label="t('subsiteAdmin.pricing.filters.sortLabel')"
+                  data-testid="owner-pricing-sort"
+                />
+
+                <UButton
+                  v-if="hasActiveOwnerPricingFilter"
+                  type="button"
+                  size="sm"
+                  color="neutral"
+                  variant="subtle"
+                  icon="i-lucide-rotate-ccw"
+                  class="w-full sm:w-auto"
+                  :label="t('subsiteAdmin.pricing.filters.reset')"
+                  data-testid="owner-pricing-filter-reset"
+                  @click="resetOwnerPricingFilters"
+                />
+              </div>
+            </div>
+
+            <div
+              v-if="groups.length > 0"
               class="flex flex-col gap-3 border-b border-default bg-elevated/40 px-4 py-3.5"
               data-testid="owner-pricing-quick-setup"
             >
@@ -1419,7 +1564,7 @@
                     v-model="ownerQuickSetup.visibility"
                     :options="ownerQuickVisibilityOptions"
                     size="sm"
-                    class="w-40"
+                    class="w-full sm:w-40"
                     :aria-label="t('subsiteAdmin.pricing.quickSetup.visibilityLabel')"
                     data-testid="owner-quick-visibility"
                   />
@@ -1428,7 +1573,7 @@
                     v-model="ownerQuickSetup.pricingMode"
                     :options="ownerQuickPricingOptions"
                     size="sm"
-                    class="w-48"
+                    class="w-full sm:w-48"
                     :aria-label="t('subsiteAdmin.pricing.quickSetup.pricingStrategyLabel')"
                     data-testid="owner-quick-pricing-mode"
                   />
@@ -1440,7 +1585,7 @@
                     min="0"
                     step="any"
                     size="sm"
-                    class="w-28"
+                    class="w-full sm:w-28"
                     :placeholder="t('subsiteAdmin.pricing.quickSetup.percentPlaceholder')"
                     data-testid="owner-quick-pricing-value"
                   >
@@ -1456,7 +1601,7 @@
                     min="0"
                     step="any"
                     size="sm"
-                    class="w-28"
+                    class="w-full sm:w-28"
                     :placeholder="t('subsiteAdmin.pricing.quickSetup.deltaPlaceholder')"
                     data-testid="owner-quick-pricing-value"
                   >
@@ -1470,26 +1615,40 @@
                   color="primary"
                   size="sm"
                   icon="i-lucide-wand-sparkles"
+                  class="w-full sm:w-auto shrink-0"
                   :loading="batchSavingGroups"
-                  :disabled="savingGroup || batchSavingGroups"
-                  :label="t('subsiteAdmin.pricing.quickSetup.applyButton', { count: groups.length })"
+                  :disabled="savingGroup || batchSavingGroups || togglingGroupId !== null || ownerQuickTargetGroups.length === 0"
+                  :label="
+                    hasActiveOwnerPricingFilter
+                      ? t('subsiteAdmin.pricing.quickSetup.applyFilteredButton', { count: ownerQuickTargetGroups.length })
+                      : t('subsiteAdmin.pricing.quickSetup.applyButton', { count: groups.length })
+                  "
                   data-testid="owner-quick-apply-groups-btn"
                   @click="handleQuickApplyGroups"
                 />
               </div>
 
-              <p class="text-xs text-muted">
-                {{ t('subsiteAdmin.pricing.quickSetup.hint', { maxRatio: overview.subsite.max_markup_ratio }) }}
-                <span v-if="ownerQuickClampedCount > 0" class="text-warning">
-                  {{ t('subsiteAdmin.pricing.quickSetup.clampedNotice', { count: ownerQuickClampedCount }) }}
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+                <span>
+                  {{ t('subsiteAdmin.pricing.quickSetup.hint', { maxRatio: overview.subsite.max_markup_ratio }) }}
+                  <span v-if="ownerQuickClampedCount > 0" class="text-warning">
+                    {{ t('subsiteAdmin.pricing.quickSetup.clampedNotice', { count: ownerQuickClampedCount }) }}
+                  </span>
                 </span>
-              </p>
+                <span
+                  v-if="hasActiveOwnerPricingFilter"
+                  class="font-medium text-primary"
+                  data-testid="owner-pricing-filtered-scope-hint"
+                >
+                  {{ t('subsiteAdmin.pricing.filters.filteredScopeHint', { filtered: filteredGroups.length, total: groups.length }) }}
+                </span>
+              </div>
             </div>
 
             <div class="max-md:p-3">
               <DataTable
                 :columns="groupColumns"
-                :data="groups"
+                :data="filteredGroups"
                 :loading="groupsLoading"
                 row-key="group_id"
               >
@@ -1567,7 +1726,7 @@
                         variant="ghost"
                         icon="i-lucide-pencil"
                         :label="t('subsiteAdmin.pricing.renameAction')"
-                        :disabled="batchSavingGroups || savingGroup || savingInlineRename"
+                        :disabled="batchSavingGroups || savingGroup || savingInlineRename || togglingGroupId !== null"
                         :data-testid="`rename-group-${row.group_id}`"
                         @click="startInlineGroupRename(row)"
                       />
@@ -1610,18 +1769,63 @@
                 </template>
 
                 <template #cell-status="{ row }">
-                  <UBadge :color="row.enabled ? 'success' : 'neutral'" variant="subtle" size="sm">
-                    {{ row.enabled ? t('subsiteAdmin.pricing.visible') : t('subsiteAdmin.pricing.hidden') }}
+                  <UBadge
+                    v-if="row.enabled"
+                    color="success"
+                    variant="subtle"
+                    size="sm"
+                    class="whitespace-nowrap"
+                    :data-testid="`group-status-badge-${row.group_id}`"
+                  >
+                    {{ t('subsiteAdmin.pricing.visible') }}
+                  </UBadge>
+                  <UBadge
+                    v-else-if="!isGroupConfigured(row)"
+                    color="warning"
+                    variant="subtle"
+                    size="sm"
+                    class="whitespace-nowrap"
+                    :data-testid="`group-unconfigured-badge-${row.group_id}`"
+                  >
+                    {{ t('subsiteAdmin.pricing.unconfiguredBadge') }}
+                  </UBadge>
+                  <UBadge
+                    v-else
+                    color="neutral"
+                    variant="subtle"
+                    size="sm"
+                    class="whitespace-nowrap"
+                    :data-testid="`group-status-badge-${row.group_id}`"
+                  >
+                    {{ t('subsiteAdmin.pricing.hidden') }}
                   </UBadge>
                 </template>
 
                 <template #cell-actions="{ row }">
-                  <div class="flex items-center justify-end gap-0.5">
+                  <div class="flex items-center justify-end gap-1 whitespace-nowrap">
+                    <UButton
+                      type="button"
+                      size="xs"
+                      :color="row.enabled ? 'neutral' : groupNeedsPricingConfirmation(row) ? 'warning' : 'success'"
+                      :variant="row.enabled ? 'ghost' : 'soft'"
+                      :icon="row.enabled ? 'i-lucide-eye-off' : groupNeedsPricingConfirmation(row) ? 'i-lucide-tag' : 'i-lucide-eye'"
+                      :loading="togglingGroupId === row.group_id"
+                      :disabled="batchSavingGroups || savingGroup || savingInlineRename || (togglingGroupId !== null && togglingGroupId !== row.group_id)"
+                      :label="
+                        row.enabled
+                          ? t('subsiteAdmin.pricing.quickToggle.hide')
+                          : groupNeedsPricingConfirmation(row)
+                            ? t('subsiteAdmin.pricing.quickToggle.configureAndShow')
+                            : t('subsiteAdmin.pricing.quickToggle.show')
+                      "
+                      :data-testid="`toggle-group-visibility-${row.group_id}`"
+                      @click="handleQuickToggleGroupVisibility(row)"
+                    />
                     <AdminRowAction
                       :label="t('common.edit')"
                       icon="edit"
                       tone="primary"
-                      :disabled="batchSavingGroups"
+                      :disabled="batchSavingGroups || togglingGroupId !== null"
                       :data-testid="`edit-group-${row.group_id}`"
                       @click="openGroupEditModal(row)"
                     />
@@ -1629,7 +1833,24 @@
                 </template>
 
                 <template #empty>
-                  <EmptyState icon="i-lucide-layers" :title="t('subsiteAdmin.pricing.empty')" />
+                  <EmptyState
+                    v-if="hasActiveOwnerPricingFilter && groups.length > 0"
+                    icon="i-lucide-filter-x"
+                    :title="t('subsiteAdmin.pricing.filters.emptyFiltered')"
+                  >
+                    <template #action>
+                      <UButton
+                        size="sm"
+                        color="primary"
+                        variant="soft"
+                        icon="i-lucide-rotate-ccw"
+                        :label="t('subsiteAdmin.pricing.filters.reset')"
+                        data-testid="owner-pricing-empty-reset"
+                        @click="resetOwnerPricingFilters"
+                      />
+                    </template>
+                  </EmptyState>
+                  <EmptyState v-else icon="i-lucide-layers" :title="t('subsiteAdmin.pricing.empty')" />
                 </template>
               </DataTable>
             </div>
@@ -3063,6 +3284,14 @@
       @close="editingGroup = null"
     >
       <form v-if="editingGroup" id="subsite-group-form" class="space-y-4" @submit.prevent="handleSaveGroup">
+        <UAlert
+          v-if="groupForm.enabled && (!isGroupConfigured(editingGroup) || Number(groupForm.rate_multiplier) <= editingGroup.floor_rate_multiplier + 1e-9)"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-alert-triangle"
+          :description="t('subsiteAdmin.pricing.unconfiguredModalHint')"
+          data-testid="edit-group-unconfigured-hint"
+        />
         <UFormField
           :label="t('subsiteAdmin.pricing.enabledLabel')"
           class="flex items-center justify-between gap-3 rounded-lg border border-default bg-muted/30 px-3.5 py-2.5"
@@ -4825,14 +5054,22 @@ async function confirmDeleteAnnouncement() {
 }
 
 // ==================== Group Pricing ====================
+type OwnerPricingStatusFilter = 'all' | 'visible' | 'hidden' | 'unconfigured'
+type OwnerPricingSortMode = 'visible_first' | 'unconfigured_first' | 'rate_desc' | 'spread_desc' | 'default'
+
 const groups = ref<SubsiteGroupConfig[]>([])
 const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
 const savingGroup = ref(false)
+const togglingGroupId = ref<number | null>(null)
 const inlineRenameGroupId = ref<number | null>(null)
 const inlineRenameValue = ref('')
 const savingInlineRename = ref(false)
+const ownerPricingStatusFilter = ref<OwnerPricingStatusFilter>('all')
+const ownerPricingSearch = ref('')
+const ownerPricingPlatformFilter = ref('')
+const ownerPricingSort = ref<OwnerPricingSortMode>('visible_first')
 const groupForm = reactive({
   enabled: true,
   display_name: '',
@@ -4840,6 +5077,121 @@ const groupForm = reactive({
   rate_multiplier: 1,
   sort_order: 0,
 })
+
+function isGroupConfigured(group: SubsiteGroupConfig): boolean {
+  if (typeof group.configured === 'boolean') return group.configured
+  return Boolean(group.updated_at || group.enabled)
+}
+
+function groupNeedsPricingConfirmation(group: SubsiteGroupConfig): boolean {
+  return !isGroupConfigured(group) || group.rate_multiplier <= group.floor_rate_multiplier + 1e-9
+}
+
+function syncOverviewActiveGroupsCount() {
+  if (overview.value) {
+    overview.value.active_groups_count = groups.value.filter((g) => g.enabled).length
+  }
+}
+
+const ownerPricingCounts = computed(() => {
+  let visible = 0
+  let hidden = 0
+  let unconfigured = 0
+  for (const g of groups.value) {
+    if (g.enabled) {
+      visible += 1
+    } else {
+      hidden += 1
+      if (!isGroupConfigured(g)) {
+        unconfigured += 1
+      }
+    }
+  }
+  return {
+    all: groups.value.length,
+    visible,
+    hidden,
+    unconfigured,
+  }
+})
+
+const ownerPricingPlatformOptions = computed(() => {
+  const platforms = Array.from(
+    new Set(groups.value.map((g) => (g.platform || '').trim()).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b))
+  return [
+    { value: '', label: t('subsiteAdmin.pricing.filters.platformAll') },
+    ...platforms.map((p) => ({ value: p, label: p })),
+  ]
+})
+
+const ownerPricingSortOptions = computed(() => [
+  { value: 'visible_first', label: t('subsiteAdmin.pricing.filters.sortVisibleFirst') },
+  { value: 'unconfigured_first', label: t('subsiteAdmin.pricing.filters.sortUnconfiguredFirst') },
+  { value: 'rate_desc', label: t('subsiteAdmin.pricing.filters.sortRateDesc') },
+  { value: 'spread_desc', label: t('subsiteAdmin.pricing.filters.sortSpreadDesc') },
+  { value: 'default', label: t('subsiteAdmin.pricing.filters.sortDefault') },
+])
+
+const hasActiveOwnerPricingFilter = computed(
+  () =>
+    ownerPricingStatusFilter.value !== 'all' ||
+    ownerPricingSearch.value.trim() !== '' ||
+    ownerPricingPlatformFilter.value !== '',
+)
+
+const filteredGroups = computed(() => {
+  const q = ownerPricingSearch.value.trim().toLowerCase()
+  const platform = ownerPricingPlatformFilter.value
+  const status = ownerPricingStatusFilter.value
+
+  const list = groups.value.filter((g) => {
+    if (status === 'visible' && !g.enabled) return false
+    if (status === 'hidden' && g.enabled) return false
+    if (status === 'unconfigured' && (g.enabled || isGroupConfigured(g))) return false
+    if (platform && (g.platform || '') !== platform) return false
+    if (q) {
+      const hay = `${g.group_name} ${g.display_name || ''} ${g.group_id} ${g.platform || ''}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+
+  if (ownerPricingSort.value === 'default') return list
+
+  const sorted = [...list]
+  sorted.sort((a, b) => {
+    if (ownerPricingSort.value === 'visible_first') {
+      const rankA = a.enabled ? 0 : !isGroupConfigured(a) ? 1 : 2
+      const rankB = b.enabled ? 0 : !isGroupConfigured(b) ? 1 : 2
+      if (rankA !== rankB) return rankA - rankB
+    } else if (ownerPricingSort.value === 'unconfigured_first') {
+      const rankA = !a.enabled && !isGroupConfigured(a) ? 0 : a.enabled ? 1 : 2
+      const rankB = !b.enabled && !isGroupConfigured(b) ? 0 : b.enabled ? 1 : 2
+      if (rankA !== rankB) return rankA - rankB
+    } else if (ownerPricingSort.value === 'rate_desc') {
+      if (Math.abs(b.rate_multiplier - a.rate_multiplier) > 1e-9) {
+        return b.rate_multiplier - a.rate_multiplier
+      }
+    } else if (ownerPricingSort.value === 'spread_desc') {
+      const spreadA = a.rate_multiplier - a.floor_rate_multiplier
+      const spreadB = b.rate_multiplier - b.floor_rate_multiplier
+      if (Math.abs(spreadB - spreadA) > 1e-9) {
+        return spreadB - spreadA
+      }
+    }
+    const sortDiff = (a.sort_order ?? 0) - (b.sort_order ?? 0)
+    if (sortDiff !== 0) return sortDiff
+    return a.group_id - b.group_id
+  })
+  return sorted
+})
+
+function resetOwnerPricingFilters() {
+  ownerPricingStatusFilter.value = 'all'
+  ownerPricingSearch.value = ''
+  ownerPricingPlatformFilter.value = ''
+}
 
 function isCustomGroupDisplayName(group: SubsiteGroupConfig): boolean {
   const displayName = (group.display_name || '').trim()
@@ -4937,6 +5289,7 @@ async function loadGroups() {
     const res = await subsiteAdminAPI.listGroups()
     groups.value = res.items
     groupsLoaded.value = true
+    syncOverviewActiveGroupsCount()
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
@@ -4944,15 +5297,62 @@ async function loadGroups() {
   }
 }
 
-function openGroupEditModal(group: SubsiteGroupConfig) {
-  if (batchSavingGroups.value || savingInlineRename.value) return
+function openGroupEditModal(group: SubsiteGroupConfig, options?: { presetEnabled?: boolean }) {
+  if (batchSavingGroups.value || savingInlineRename.value || togglingGroupId.value !== null) return
   cancelInlineGroupRename()
   editingGroup.value = group
-  groupForm.enabled = group.enabled
+  groupForm.enabled = options?.presetEnabled ?? group.enabled
   groupForm.display_name = group.display_name || group.group_name
   groupForm.description = group.description || ''
   groupForm.rate_multiplier = group.rate_multiplier
   groupForm.sort_order = group.sort_order ?? 0
+}
+
+async function handleQuickToggleGroupVisibility(group: SubsiteGroupConfig) {
+  if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value || togglingGroupId.value !== null) return
+  // Safety guard: never publish an unconfigured or zero-spread floor-rate group in one click;
+  // guide the owner into the edit modal with enabled=true preselected so they set markup first.
+  if (!group.enabled && groupNeedsPricingConfirmation(group)) {
+    openGroupEditModal(group, { presetEnabled: true })
+    return
+  }
+  const nextEnabled = !group.enabled
+  togglingGroupId.value = group.group_id
+  try {
+    const updated = await subsiteAdminAPI.updateGroup(group.group_id, {
+      enabled: nextEnabled,
+      display_name: (group.display_name || group.group_name).trim() || group.group_name,
+      description: group.description || '',
+      rate_multiplier: clampSubsiteGroupRate(
+        group.rate_multiplier,
+        group.floor_rate_multiplier,
+        effectiveMaxRate(group),
+      ).rate,
+      sort_order: group.sort_order ?? 0,
+    })
+    const idx = groups.value.findIndex((item) => item.group_id === group.group_id)
+    if (idx >= 0) {
+      groups.value[idx] = {
+        ...groups.value[idx],
+        ...(updated || {}),
+        enabled: updated?.enabled ?? nextEnabled,
+        configured: updated?.configured ?? true,
+      }
+    } else {
+      await loadGroups()
+    }
+    syncOverviewActiveGroupsCount()
+    appStore.showSuccess(
+      nextEnabled
+        ? t('subsiteAdmin.pricing.quickToggle.publishedSuccess', { name: group.display_name || group.group_name })
+        : t('subsiteAdmin.pricing.quickToggle.hiddenSuccess', { name: group.display_name || group.group_name }),
+    )
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    togglingGroupId.value = null
+  }
 }
 
 type OwnerQuickVisibilityMode = 'show_all' | 'hide_all' | 'keep'
@@ -4981,6 +5381,10 @@ const ownerQuickPricingOptions = computed(() => [
   { value: 'keep', label: t('subsiteAdmin.pricing.quickSetup.pricingKeep') },
 ])
 
+const ownerQuickTargetGroups = computed(() =>
+  hasActiveOwnerPricingFilter.value ? filteredGroups.value : groups.value,
+)
+
 function clampSubsiteGroupRate(raw: number, floor: number, cap: number): { rate: number; clamped: boolean } {
   const safeCap = Math.max(floor, cap)
   const clamped = raw > safeCap + 1e-9 || raw < floor - 1e-9
@@ -4996,13 +5400,14 @@ function clampSubsiteGroupRate(raw: number, floor: number, cap: number): { rate:
 }
 
 const ownerQuickClampedCount = computed(() => {
-  if (!groups.value.length) return 0
+  const target = ownerQuickTargetGroups.value
+  if (!target.length) return 0
   if (ownerQuickSetup.pricingMode === 'percent') {
     const raw = String(ownerQuickSetup.percentInput ?? '').trim()
     if (raw === '') return 0
     const pct = Number(raw)
     if (!Number.isFinite(pct) || pct < 0) return 0
-    return groups.value.reduce((acc, g) => {
+    return target.reduce((acc, g) => {
       const { clamped } = clampSubsiteGroupRate(
         g.floor_rate_multiplier * (1 + pct / 100),
         g.floor_rate_multiplier,
@@ -5016,7 +5421,7 @@ const ownerQuickClampedCount = computed(() => {
     if (raw === '') return 0
     const delta = Number(raw)
     if (!Number.isFinite(delta) || delta < 0) return 0
-    return groups.value.reduce((acc, g) => {
+    return target.reduce((acc, g) => {
       const { clamped } = clampSubsiteGroupRate(
         g.floor_rate_multiplier + delta,
         g.floor_rate_multiplier,
@@ -5029,7 +5434,8 @@ const ownerQuickClampedCount = computed(() => {
 })
 
 function handleQuickApplyGroups() {
-  if (!groups.value.length || batchSavingGroups.value || savingGroup.value || savingInlineRename.value) return
+  const target = ownerQuickTargetGroups.value
+  if (!target.length || batchSavingGroups.value || savingGroup.value || savingInlineRename.value || togglingGroupId.value !== null) return
   if (ownerQuickSetup.visibility === 'keep' && ownerQuickSetup.pricingMode === 'keep') {
     appStore.showError(t('subsiteAdmin.pricing.quickSetup.nothingToApply'))
     return
@@ -5055,7 +5461,7 @@ function handleQuickApplyGroups() {
     deltaValue = parsed
   }
 
-  const payload: BatchSubsiteGroupItem[] = groups.value.map((g) => {
+  const payload: BatchSubsiteGroupItem[] = target.map((g) => {
     const enabled =
       ownerQuickSetup.visibility === 'show_all'
         ? true
@@ -5133,6 +5539,7 @@ async function confirmQuickApplyGroups() {
     const res = await subsiteAdminAPI.batchUpdateGroups(payload)
     if (res.items.length > 0) {
       groups.value = res.items
+      syncOverviewActiveGroupsCount()
     } else {
       await loadGroups()
     }

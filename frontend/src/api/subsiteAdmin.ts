@@ -150,6 +150,7 @@ export interface SubsiteGroupConfig {
   max_rate_multiplier: number
   rate_multiplier: number
   enabled: boolean
+  configured?: boolean
   display_name: string
   description: string
   sort_order: number
