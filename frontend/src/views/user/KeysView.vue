@@ -10,7 +10,7 @@
             data-test="keys-team-scope-strip"
           >
             <div class="flex flex-wrap items-center gap-2">
-              <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+              <UIcon name="i-lucide-layers" class="size-4 shrink-0 text-muted" aria-hidden="true" />
               <span class="text-xs font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
               <div class="min-w-44 w-auto sm:w-56">
                 <Select
@@ -1969,10 +1969,12 @@ const keyScopeTeamId = ref<number | null>(null)
 let keyScopeGeneration = 0
 const isTeamScope = computed(() => keyScopeTeamId.value !== null)
 const keyScopeOptions = computed(() => [
-  { value: null, label: t('teams.adapters.scopePersonal') },
+  { value: null, label: t('teams.adapters.scopePersonal'), icon: 'i-lucide-user' },
   ...(teamsStore?.myTeams ?? []).map((team) => ({
     value: team.id,
     label: t('teams.adapters.scopeTeamOption', { name: team.name }),
+    icon: 'i-lucide-users-round',
+    iconClass: 'text-primary',
   })),
 ])
 const onKeyScopeChange = () => {

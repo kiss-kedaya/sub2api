@@ -401,3 +401,55 @@ describe('Select remote search', () => {
     expect(labels).toEqual(['Alpha account'])
   })
 })
+
+describe('Select option icons', () => {
+  it('renders option icons and custom icon classes in both trigger and dropdown options', async () => {
+    const options = [
+      { value: null, label: 'Personal', icon: 'i-lucide-user' },
+      { value: 1, label: 'Team: Alpha', icon: 'i-lucide-users-round', iconClass: 'text-primary' },
+    ]
+    const { wrapper, dropdown } = await openSelect({ modelValue: null, options })
+
+    const triggerIcon = wrapper.find('.select-value-icon')
+    expect(triggerIcon.exists()).toBe(true)
+    expect(triggerIcon.classes()).toContain('text-muted')
+
+    const optionIcons = dropdown!.querySelectorAll('.select-option-icon')
+    expect(optionIcons).toHaveLength(2)
+    expect(optionIcons[0].classList).toContain('text-primary')
+    expect(optionIcons[1].classList).toContain('text-primary')
+
+    // Switch to team option and verify trigger picks up its custom iconClass.
+    await wrapper.setProps({ modelValue: 1 })
+    await nextTick()
+    expect(wrapper.find('.select-value-icon').classes()).toContain('text-primary')
+  })
+
+  it('does not render option icon nodes when options omit icon', async () => {
+    const { wrapper, dropdown } = await openSelect({
+      modelValue: 'a',
+      options: [
+        { value: 'a', label: 'Alpha' },
+        { value: 'b', label: 'Beta' },
+      ],
+    })
+
+    expect(wrapper.find('.select-value-icon').exists()).toBe(false)
+    expect(dropdown!.querySelectorAll('.select-option-icon')).toHaveLength(0)
+  })
+
+  it('still allows custom #selected slot to override default icon rendering', async () => {
+    const { wrapper } = await openSelect(
+      {
+        modelValue: null,
+        options: [{ value: null, label: 'Personal', icon: 'i-lucide-user' }],
+      },
+      {
+        selected: '<template #selected="{ option }"><span class="custom-selected">{{ option?.label }}</span></template>',
+      }
+    )
+
+    expect(wrapper.find('.custom-selected').exists()).toBe(true)
+    expect(wrapper.find('.select-value-icon').exists()).toBe(false)
+  })
+})

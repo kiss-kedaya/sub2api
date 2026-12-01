@@ -893,14 +893,14 @@ const filters = reactive<{
 })
 
 const statusOptions = computed(() => [
-  { value: '', label: t('admin.teams.filters.allStatus') },
-  { value: 'active', label: t('admin.teams.status.active') },
-  { value: 'disabled', label: t('admin.teams.status.disabled') },
+  { value: '', label: t('admin.teams.filters.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('admin.teams.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.teams.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
 ])
 
 const teamStatusEditOptions = computed(() => [
-  { value: 'active', label: t('admin.teams.status.active') },
-  { value: 'disabled', label: t('admin.teams.status.disabled') },
+  { value: 'active', label: t('admin.teams.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.teams.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
 ])
 
 const teamColumns = computed<Column[]>(() => [

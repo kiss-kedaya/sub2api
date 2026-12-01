@@ -307,6 +307,121 @@ func TestKeyInfoSaysWhyAKeyCannotBeUsed(t *testing.T) {
 	})
 }
 
+func TestKeyInfoTeamUsability(t *testing.T) {
+	f := newKeyInfoFixture(t)
+	now := time.Now()
+	recentWin := now.Add(-time.Hour)
+	expiredDailyWin := now.Add(-25 * time.Hour)
+	dailyLimit := 20.0
+	monthlyLimit := 100.0
+	teamID := int64(88)
+
+	attachActiveTeam := func(k *service.APIKey) {
+		k.TeamID = &teamID
+		k.Team = &service.APIKeyTeamContext{ID: teamID, Status: service.TeamStatusActive, Balance: 50}
+		k.TeamMember = &service.APIKeyTeamMemberContext{ID: 1, Role: service.TeamRoleMember, Status: service.TeamMemberStatusActive, QuotaLimit: 25, QuotaUsed: 5}
+	}
+
+	t.Run("active team key within limits is usable", func(t *testing.T) {
+		code, body, _ := f.call(t, "/v1/sub2api/key", f.handler.KeyInfo, attachActiveTeam)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, true, body["is_usable"])
+		require.NotContains(t, body, "unusable_cause")
+	})
+
+	for cause, mutate := range map[string]func(*service.APIKey){
+		"team_disabled": func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.Team.Status = service.TeamStatusDisabled
+		},
+		"team_member_inactive": func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.TeamMember.Status = service.TeamMemberStatusSuspended
+		},
+		"team_member_quota_exhausted": func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.TeamMember.QuotaLimit = 10
+			k.TeamMember.QuotaUsed = 10
+		},
+		"team_budget_exhausted": func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.Team.DailyLimitUSD = &dailyLimit
+			k.Team.DailyUsageUSD = 20
+			k.Team.DailyWindowStart = &recentWin
+		},
+	} {
+		t.Run(cause, func(t *testing.T) {
+			code, body, _ := f.call(t, "/v1/sub2api/key", f.handler.KeyInfo, mutate)
+			require.Equal(t, http.StatusOK, code)
+			require.Equal(t, false, body["is_usable"])
+			require.Equal(t, cause, body["unusable_cause"])
+		})
+	}
+
+	t.Run("nil team context reports team_disabled", func(t *testing.T) {
+		code, body, _ := f.call(t, "/v1/sub2api/key", f.handler.KeyInfo, func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.Team = nil
+		})
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, false, body["is_usable"])
+		require.Equal(t, "team_disabled", body["unusable_cause"])
+	})
+
+	t.Run("nil team member context reports team_member_inactive", func(t *testing.T) {
+		code, body, _ := f.call(t, "/v1/sub2api/key", f.handler.KeyInfo, func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.TeamMember = nil
+		})
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, false, body["is_usable"])
+		require.Equal(t, "team_member_inactive", body["unusable_cause"])
+	})
+
+	t.Run("monthly team budget exhausted reports team_budget_exhausted", func(t *testing.T) {
+		code, body, _ := f.call(t, "/v1/sub2api/key", f.handler.KeyInfo, func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.Team.MonthlyLimitUSD = &monthlyLimit
+			k.Team.MonthlyUsageUSD = 100
+			k.Team.MonthlyWindowStart = &recentWin
+		})
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, false, body["is_usable"])
+		require.Equal(t, "team_budget_exhausted", body["unusable_cause"])
+	})
+
+	t.Run("expired team daily budget window is usable again", func(t *testing.T) {
+		code, body, _ := f.call(t, "/v1/sub2api/key", f.handler.KeyInfo, func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.Team.DailyLimitUSD = &dailyLimit
+			k.Team.DailyUsageUSD = 20
+			k.Team.DailyWindowStart = &expiredDailyWin
+		})
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, true, body["is_usable"])
+		require.NotContains(t, body, "unusable_cause")
+	})
+
+	t.Run("key quota exhausted takes precedence over team budget exhausted", func(t *testing.T) {
+		code, body, _ := f.call(t, "/v1/sub2api/key", f.handler.KeyInfo, func(k *service.APIKey) {
+			attachActiveTeam(k)
+			k.QuotaUsed = k.Quota
+			k.Team.DailyLimitUSD = &dailyLimit
+			k.Team.DailyUsageUSD = 20
+			k.Team.DailyWindowStart = &recentWin
+		})
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, false, body["is_usable"])
+		require.Equal(t, "quota_exhausted", body["unusable_cause"])
+	})
+
+	t.Run("nil api key is handled defensively", func(t *testing.T) {
+		usable, cause := keyUsability(nil, nil)
+		require.False(t, usable)
+		require.Equal(t, "disabled", cause)
+	})
+}
+
 // ---------- /groups ----------
 
 func TestKeyGroupsReportStateAndTheMultiplierTheKeyPays(t *testing.T) {
