@@ -43,6 +43,7 @@
                 {{ item.incident_title }}
               </span>
               <a
+                v-if="incidentHref(item)"
                 :href="incidentHref(item)"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -104,6 +105,6 @@ function localizedName(item: VendorStatusItem): string {
 
 function incidentHref(item: VendorStatusItem): string {
   if (isSafeExternalStatusUrl(item.incident_url)) return item.incident_url!
-  return item.url
+  return isSafeExternalStatusUrl(item.url) ? item.url : ''
 }
 </script>

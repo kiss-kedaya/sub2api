@@ -31,7 +31,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { VendorHealthStatus, VendorStatusItem } from '@/api/vendorStatus'
+import { isSafeExternalStatusUrl, type VendorHealthStatus, type VendorStatusItem } from '@/api/vendorStatus'
 import { useVendorStatus } from '@/composables/useVendorStatus'
 
 const props = defineProps<{
@@ -42,7 +42,9 @@ const { t, locale } = useI18n()
 const { vendorsForPlatform } = useVendorStatus()
 
 const isZh = computed(() => (locale.value || 'zh').toLowerCase().startsWith('zh'))
-const matchedVendors = computed(() => vendorsForPlatform(props.platform))
+const matchedVendors = computed(() =>
+  vendorsForPlatform(props.platform).filter((item) => isSafeExternalStatusUrl(item.url)),
+)
 
 const SHORT_NAMES: Record<string, { zh: string; en: string }> = {
   openai: { zh: 'OpenAI', en: 'OpenAI' },

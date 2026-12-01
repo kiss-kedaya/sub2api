@@ -152,7 +152,8 @@
                 </span>
 
                 <a
-                  :href="item.url"
+                  v-if="officialHref(item)"
+                  :href="officialHref(item)"
                   target="_blank"
                   rel="noopener noreferrer"
                   :data-testid="`vendor-link-${item.id}`"
@@ -317,9 +318,13 @@ function incidentBoxClass(status: VendorHealthStatus): string {
   }
 }
 
+function officialHref(item: VendorStatusItem): string {
+  return isSafeExternalStatusUrl(item.url) ? item.url : ''
+}
+
 function incidentHref(item: VendorStatusItem): string {
   if (isSafeExternalStatusUrl(item.incident_url)) return item.incident_url!
-  return isSafeExternalStatusUrl(item.url) ? item.url : ''
+  return officialHref(item)
 }
 
 function displayHost(raw: string): string {

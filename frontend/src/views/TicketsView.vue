@@ -191,7 +191,7 @@
             type="button"
             class="ticket-text-button shrink-0"
             data-testid="tickets-open-vendor-status"
-            @click="vendorStatusDrawerOpen = true"
+            @click="openVendorStatusDrawer"
           >
             {{ t('tickets.vendorStatusAction') }}<Icon name="arrowRight" size="xs" />
           </button>
@@ -256,7 +256,7 @@
       <template #footer><button class="btn btn-secondary" type="button" :disabled="proactiveSending" @click="closeProactive">{{ t('tickets.cancel') }}</button><button class="btn btn-primary" type="submit" form="proactive-ticket-form" :disabled="proactiveSending || !canSubmitProactive"><Icon :name="proactiveSending ? 'refresh' : 'arrowUp'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': proactiveSending }" />{{ t('tickets.proactiveSend') }}</button></template>
     </BaseDialog>
     <ConfirmDialog :show="closeDialogOpen" :title="t('tickets.closeTitle')" :message="t('tickets.closeMessage')" :confirm-text="t('tickets.close')" @cancel="closeDialogOpen = false" @confirm="closeTicket" />
-    <VendorStatusDrawer v-if="!admin && vendorStatusDrawerOpen" :open="vendorStatusDrawerOpen" @close="vendorStatusDrawerOpen = false" />
+    <VendorStatusDrawer v-if="!admin && vendorStatusDrawerMounted" :open="vendorStatusDrawerOpen" @close="vendorStatusDrawerOpen = false" />
   </AppLayout>
 </template>
 
@@ -398,7 +398,12 @@ const newTicketCategoryOptions = computed(() =>
   ticketCategories.map((category) => ({ value: category, label: t(`tickets.categories.${category}`) }))
 )
 const newTicketOpen = ref(false)
+const vendorStatusDrawerMounted = ref(false)
 const vendorStatusDrawerOpen = ref(false)
+function openVendorStatusDrawer() {
+  vendorStatusDrawerMounted.value = true
+  vendorStatusDrawerOpen.value = true
+}
 const {
   activeIncidents: vendorActiveIncidents,
   worstIncidentSeverity: vendorWorstSeverity,

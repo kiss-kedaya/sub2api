@@ -9,6 +9,7 @@ import {
 } from '@/api/vendorStatus'
 
 const CACHE_TTL_MS = 2 * 60 * 1000
+const REFRESHING_CACHE_TTL_MS = 5 * 1000
 
 const snapshot = ref<VendorStatusSnapshot>(buildFallbackVendorStatusSnapshot())
 const loading = ref(false)
@@ -38,7 +39,8 @@ function mergeWithCatalog(incoming: VendorStatusSnapshot | null | undefined): Ve
 
 async function fetchVendorStatus(force = false): Promise<VendorStatusSnapshot> {
   const now = Date.now()
-  if (!force && hasLiveData.value && now - lastFetchedAt < CACHE_TTL_MS) {
+  const activeTTL = snapshot.value.refreshing ? REFRESHING_CACHE_TTL_MS : CACHE_TTL_MS
+  if (!force && hasLiveData.value && now - lastFetchedAt < activeTTL) {
     return snapshot.value
   }
   if (inflight && !force) {
@@ -57,6 +59,9 @@ async function fetchVendorStatus(force = false): Promise<VendorStatusSnapshot> {
   const request = (async () => {
     try {
       const data = await getVendorStatus({ refresh: force })
+      if (seq !== inflightSeq) {
+        return snapshot.value
+      }
       const merged = mergeWithCatalog(data)
       snapshot.value = merged
       hasLiveData.value = true
@@ -64,12 +69,15 @@ async function fetchVendorStatus(force = false): Promise<VendorStatusSnapshot> {
       lastFetchedAt = Date.now()
       return merged
     } catch {
+      if (seq !== inflightSeq) {
+        return snapshot.value
+      }
       loadFailed.value = true
       return snapshot.value
     } finally {
-      loading.value = false
-      refreshing.value = false
       if (inflightSeq === seq) {
+        loading.value = false
+        refreshing.value = false
         inflight = null
       }
     }

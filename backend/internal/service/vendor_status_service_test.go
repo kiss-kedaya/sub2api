@@ -468,12 +468,21 @@ func TestVendorStatusRedirectGuardAndIncidentURLSanitizer(t *testing.T) {
 		t.Fatal("expected redirect beyond limit to be rejected")
 	}
 
-	// Sanitizer rejects dangerous / non-HTTPS / private incident links.
+	// Sanitizer rejects dangerous / non-HTTPS / private / non-canonical IPv4 / protocol-relative incident links.
 	for _, bad := range []string{
 		"http://status.openai.com/incidents/1",
 		"javascript:alert(1)",
+		"//evil.com/phish",
 		"https://127.0.0.1/incidents/1",
+		"https://127.1/incidents/1",
+		"https://2130706433/incidents/1",
+		"https://0xa9fea9fe/latest/meta-data",
+		"https://0177.0.0.1/incidents/1",
 		"https://localhost/incidents/1",
+		"https://localhost./incidents/1",
+		"https://meta.internal/incidents/1",
+		"https://printer.local/incidents/1",
+		"https://intranet/incidents/1",
 		"https://user:pass@status.openai.com/incidents/1",
 		"https://status.openai.com/inc\nid",
 		"https://status.openai.com\\evil",
@@ -484,5 +493,139 @@ func TestVendorStatusRedirectGuardAndIncidentURLSanitizer(t *testing.T) {
 	}
 	if got := sanitizeIncidentURL("https://stspg.io/abc", "https://status.openai.com"); got != "https://stspg.io/abc" {
 		t.Errorf("expected valid https shortlink preserved, got %q", got)
+	}
+}
+
+func TestVendorStatusSWRAndTimeoutFallbackRespect10mRetentionCap(t *testing.T) {
+	block := make(chan struct{})
+	var phase atomic.Int32 // 0 = outage, 1 = hang
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if phase.Load() == 1 {
+			<-block
+		}
+		_, _ = w.Write([]byte(`{
+			"status": {"indicator": "major", "description": "Major Outage"},
+			"incidents": [{"name": "API Down", "status": "investigating", "shortlink": "https://status.openai.com/incidents/1", "updated_at": "2026-12-01T12:00:00Z"}]
+		}`))
+	}))
+	defer srv.Close()
+	defer close(block)
+
+	clock := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	svc := NewVendorStatusService(nil)
+	defer svc.Stop()
+	svc.httpClient = srv.Client()
+	svc.coldStartWait = 30 * time.Millisecond
+	svc.now = func() time.Time { return clock }
+	svc.sources = []VendorStatusSource{
+		{ID: "openai", URL: "https://status.openai.com", ProbeMode: VendorProbeStatuspageV2, PrimaryProbeURL: srv.URL + "/summary.json"},
+	}
+
+	// t=0: live outage recorded
+	snap0 := svc.GetSnapshot(context.Background(), false)
+	if snap0.Vendors[0].Status != VendorStatusOutage || snap0.ActiveIncidentCount != 1 {
+		t.Fatalf("expected initial outage, got %+v", snap0)
+	}
+
+	// Switch upstream to hang so async SWR / cold fallback cannot update immediately.
+	phase.Store(1)
+
+	// t=12m: still within staleTTL (15m) but past 10m lastGoodRetention -> MUST degrade to unknown!
+	clock = clock.Add(12 * time.Minute)
+	snap12 := svc.GetSnapshot(context.Background(), false)
+	if snap12.Vendors[0].Status != VendorStatusUnknown || snap12.ActiveIncidentCount != 0 || snap12.Vendors[0].IncidentTitle != "" {
+		t.Fatalf("SWR snapshot past 10m retention leaked stale outage: %+v", snap12)
+	}
+
+	// t=20m: past staleTTL (15m), cold-start wait times out -> fallback MUST ALSO degrade to unknown!
+	clock = clock.Add(8 * time.Minute)
+	snap20 := svc.GetSnapshot(context.Background(), false)
+	if snap20.Vendors[0].Status != VendorStatusUnknown || snap20.ActiveIncidentCount != 0 {
+		t.Fatalf("expired timeout fallback leaked stale outage: %+v", snap20)
+	}
+}
+
+func TestVendorStatusGoogleWorkspaceMarkdownTitleCleaned(t *testing.T) {
+	body := []byte(`[{
+		"id": "gem1",
+		"external_desc": "**Summary:**\nMitigated intermittent elevated error rates with Gemini 3.1 Pro models on Gemini App.\n**Description:**\nThe issue started at 10:00 UTC.",
+		"end": "",
+		"modified": "2026-12-01T12:00:00Z",
+		"uri": "incidents/gem1",
+		"severity": "medium",
+		"status_impact": "SERVICE_DISRUPTION",
+		"affected_products": [{"title": "Gemini"}]
+	}]`)
+	src := VendorStatusSource{
+		ID:              "google_gemini_app",
+		URL:             "https://www.google.com/appsstatus/dashboard/",
+		ProbeMode:       VendorProbeGoogleIncidents,
+		ProductKeywords: []string{"gemini"},
+	}
+	got, err := parseGoogleIncidents(src, body, "2026-12-01T12:05:00Z")
+	if err != nil {
+		t.Fatalf("parseGoogleIncidents error: %v", err)
+	}
+	wantTitle := "Mitigated intermittent elevated error rates with Gemini 3.1 Pro models on Gemini App."
+	if got.IncidentTitle != wantTitle {
+		t.Fatalf("IncidentTitle = %q, want %q", got.IncidentTitle, wantTitle)
+	}
+	if got.IncidentURL != "https://www.google.com/appsstatus/dashboard/incidents/gem1" {
+		t.Fatalf("IncidentURL = %q", got.IncidentURL)
+	}
+}
+
+func TestVendorStatusOperationalOmitsStaleIncidentTitle(t *testing.T) {
+	body := []byte(`{
+		"status": {"indicator": "none", "description": "All Systems Operational"},
+		"incidents": [{"name": "Informational notice", "status": "monitoring", "shortlink": "https://status.openai.com/incidents/1"}]
+	}`)
+	src := VendorStatusSource{
+		ID:        "openai",
+		URL:       "https://status.openai.com",
+		ProbeMode: VendorProbeStatuspageV2,
+	}
+	got, err := parseStatuspageV2(src, body, "2026-12-01T12:05:00Z")
+	if err != nil {
+		t.Fatalf("parseStatuspageV2 error: %v", err)
+	}
+	if got.Status != VendorStatusOperational || got.IncidentTitle != "" || got.IncidentURL != "" {
+		t.Fatalf("expected operational status with empty incident fields, got %+v", got)
+	}
+}
+
+func TestVendorStatusOlderRedisSnapshotDoesNotOverwriteNewerMemory(t *testing.T) {
+	clock := time.Date(2026, 12, 1, 12, 20, 0, 0, time.UTC)
+	svc := NewVendorStatusService(nil)
+	defer svc.Stop()
+	svc.now = func() time.Time { return clock }
+
+	newerTime := clock.Add(-1 * time.Minute)
+	olderTime := clock.Add(-10 * time.Minute)
+
+	svc.storeSnapshot(VendorStatusSnapshot{
+		UpdatedAt: newerTime.Format(time.RFC3339),
+		Vendors: []VendorStatusItem{{
+			ID:        "openai",
+			ProbeMode: VendorProbeStatuspageV2,
+			Status:    VendorStatusOperational,
+			CheckedAt: newerTime.Format(time.RFC3339),
+		}},
+	}, newerTime)
+
+	// Attempt to store an older snapshot (e.g. stale Redis replica)
+	svc.storeSnapshot(VendorStatusSnapshot{
+		UpdatedAt: olderTime.Format(time.RFC3339),
+		Vendors: []VendorStatusItem{{
+			ID:        "openai",
+			ProbeMode: VendorProbeStatuspageV2,
+			Status:    VendorStatusOutage,
+			CheckedAt: olderTime.Format(time.RFC3339),
+		}},
+	}, olderTime)
+
+	snap := svc.GetSnapshot(context.Background(), false)
+	if snap.Vendors[0].Status != VendorStatusOperational {
+		t.Fatalf("older snapshot regressed newer in-memory state: %+v", snap)
 	}
 }

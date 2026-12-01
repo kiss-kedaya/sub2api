@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -412,7 +413,11 @@ func vendorStatusRedirectGuard(req *http.Request, via []*http.Request) error {
 	if !strings.EqualFold(req.URL.Scheme, "https") {
 		return urlvalidator.ErrOutboundTargetNotAllowed
 	}
-	return urlvalidator.ValidateOutboundHost(req.Context(), req.URL.Hostname(), false)
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.URL.Hostname())), ".")
+	if isNonCanonicalIPv4Host(host) {
+		return urlvalidator.ErrOutboundTargetNotAllowed
+	}
+	return urlvalidator.ValidateOutboundHost(req.Context(), host, false)
 }
 
 // GetSnapshot returns the current vendor status snapshot.
@@ -436,14 +441,14 @@ func (s *VendorStatusService) GetSnapshot(ctx context.Context, forceRefresh bool
 	if cached != nil {
 		age := now.Sub(fetchedAt)
 		if age < s.freshTTL {
-			snap := cloneVendorStatusSnapshot(*cached)
+			snap := enforceRetentionWindow(cloneVendorStatusSnapshot(*cached), fetchedAt, now, s.lastGoodRetention)
 			snap.Stale = false
 			snap.Refreshing = false
 			return snap
 		}
 		if age < s.staleTTL {
 			s.triggerAsyncRefresh()
-			snap := cloneVendorStatusSnapshot(*cached)
+			snap := enforceRetentionWindow(cloneVendorStatusSnapshot(*cached), fetchedAt, now, s.lastGoodRetention)
 			snap.Stale = true
 			snap.Refreshing = true
 			return snap
@@ -453,16 +458,16 @@ func (s *VendorStatusService) GetSnapshot(ctx context.Context, forceRefresh bool
 	// 2. Try optional shared Redis cache on in-memory miss / expiry.
 	if redisSnap, redisFetchedAt, ok := s.loadFromSharedCache(ctx); ok {
 		age := now.Sub(redisFetchedAt)
-		s.storeSnapshot(redisSnap, redisFetchedAt)
-		if age < s.freshTTL {
-			snap := cloneVendorStatusSnapshot(redisSnap)
-			snap.Stale = false
-			snap.Refreshing = false
-			return snap
-		}
-		if age < s.staleTTL {
+		if age < s.staleTTL && !redisFetchedAt.After(now.Add(time.Minute)) {
+			s.storeSnapshot(redisSnap, redisFetchedAt)
+			if age < s.freshTTL {
+				snap := enforceRetentionWindow(cloneVendorStatusSnapshot(redisSnap), redisFetchedAt, now, s.lastGoodRetention)
+				snap.Stale = false
+				snap.Refreshing = false
+				return snap
+			}
 			s.triggerAsyncRefresh()
-			snap := cloneVendorStatusSnapshot(redisSnap)
+			snap := enforceRetentionWindow(cloneVendorStatusSnapshot(redisSnap), redisFetchedAt, now, s.lastGoodRetention)
 			snap.Stale = true
 			snap.Refreshing = true
 			return snap
@@ -490,9 +495,10 @@ func (s *VendorStatusService) GetSnapshot(ctx context.Context, forceRefresh bool
 	// Return best available snapshot or immediate static catalog while background refresh finishes.
 	s.mu.RLock()
 	fallback := s.snapshot
+	fallbackFetchedAt := s.fetchedAt
 	s.mu.RUnlock()
 	if fallback != nil {
-		snap := cloneVendorStatusSnapshot(*fallback)
+		snap := enforceRetentionWindow(cloneVendorStatusSnapshot(*fallback), fallbackFetchedAt, now, s.lastGoodRetention)
 		snap.Stale = true
 		snap.Refreshing = true
 		return snap
@@ -513,7 +519,7 @@ func (s *VendorStatusService) getForcedSnapshot(ctx context.Context, now time.Ti
 	s.mu.Unlock()
 
 	if withinCooldown && cached != nil {
-		snap := cloneVendorStatusSnapshot(*cached)
+		snap := enforceRetentionWindow(cloneVendorStatusSnapshot(*cached), fetchedAt, now, s.lastGoodRetention)
 		snap.Stale = now.Sub(fetchedAt) >= s.freshTTL
 		snap.Refreshing = false
 		return snap
@@ -538,9 +544,11 @@ func (s *VendorStatusService) getForcedSnapshot(ctx context.Context, now time.Ti
 
 	s.mu.RLock()
 	fallback := s.snapshot
+	fallbackFetchedAt := s.fetchedAt
 	s.mu.RUnlock()
 	if fallback != nil {
-		snap := cloneVendorStatusSnapshot(*fallback)
+		snap := enforceRetentionWindow(cloneVendorStatusSnapshot(*fallback), fallbackFetchedAt, now, s.lastGoodRetention)
+		snap.Stale = now.Sub(fallbackFetchedAt) >= s.freshTTL
 		snap.Refreshing = true
 		return snap
 	}
@@ -570,18 +578,57 @@ func (s *VendorStatusService) startRefreshChan() <-chan singleflight.Result {
 func (s *VendorStatusService) storeSnapshot(snap VendorStatusSnapshot, fetchedAt time.Time) {
 	cloned := cloneVendorStatusSnapshot(snap)
 	s.mu.Lock()
-	s.snapshot = &cloned
-	s.fetchedAt = fetchedAt
+	if s.snapshot == nil || !fetchedAt.Before(s.fetchedAt) {
+		s.snapshot = &cloned
+		s.fetchedAt = fetchedAt
+	}
 	for _, item := range cloned.Vendors {
 		if item.ProbeMode == VendorProbeLinkOnly || item.Status == VendorStatusUnknown || item.Stale {
 			continue
 		}
+		observedAt := parseFlexibleRFC3339(item.CheckedAt)
+		if observedAt.IsZero() {
+			observedAt = fetchedAt
+		}
+		if prev, exists := s.lastGood[item.ID]; exists && observedAt.Before(prev.observedAt) {
+			continue
+		}
 		s.lastGood[item.ID] = vendorLastGood{
 			item:       cloneVendorStatusItem(item),
-			observedAt: fetchedAt,
+			observedAt: observedAt,
 		}
 	}
 	s.mu.Unlock()
+}
+
+// enforceRetentionWindow enforces the zero-false-positive 10m retention cap on any
+// cached, SWR, or timeout-fallback snapshot before returning it to callers.
+func enforceRetentionWindow(snap VendorStatusSnapshot, fetchedAt, now time.Time, retention time.Duration) VendorStatusSnapshot {
+	if retention <= 0 {
+		return snap
+	}
+	activeIncidents := 0
+	for i := range snap.Vendors {
+		item := &snap.Vendors[i]
+		if item.ProbeMode != VendorProbeLinkOnly && item.Status != VendorStatusUnknown {
+			observedAt := parseFlexibleRFC3339(item.CheckedAt)
+			if observedAt.IsZero() {
+				observedAt = fetchedAt
+			}
+			if !observedAt.IsZero() && now.Sub(observedAt) > retention {
+				item.Status = VendorStatusUnknown
+				item.StatusDescription = ""
+				item.IncidentTitle = ""
+				item.IncidentURL = ""
+				item.Stale = false
+			}
+		}
+		if item.Status == VendorStatusDegraded || item.Status == VendorStatusOutage {
+			activeIncidents++
+		}
+	}
+	snap.ActiveIncidentCount = activeIncidents
+	return snap
 }
 
 func (s *VendorStatusService) refreshAll(ctx context.Context) (VendorStatusSnapshot, time.Time) {
@@ -761,9 +808,11 @@ func parseStatuspageV2(src VendorStatusSource, body []byte, checkedAt string) (V
 	item.CheckedAt = checkedAt
 	item.Stale = false
 
-	if latest, found := pickLatestUnresolvedStatuspageIncident(payload.Incidents); found {
-		item.IncidentTitle = truncateText(strings.TrimSpace(latest.Name), vendorStatusMaxTitleRunes)
-		item.IncidentURL = sanitizeIncidentURL(latest.Shortlink, src.URL)
+	if status != VendorStatusOperational {
+		if latest, found := pickLatestUnresolvedStatuspageIncident(payload.Incidents); found {
+			item.IncidentTitle = truncateText(strings.TrimSpace(latest.Name), vendorStatusMaxTitleRunes)
+			item.IncidentURL = sanitizeIncidentURL(latest.Shortlink, src.URL)
+		}
 	}
 
 	return item, nil
@@ -863,9 +912,9 @@ func parseGoogleIncidents(src VendorStatusSource, body []byte, checkedAt string)
 	}
 
 	if chosen != nil {
-		title := strings.TrimSpace(chosen.ExternalDesc)
+		title := extractGoogleIncidentTitle(chosen.ExternalDesc)
 		if title == "" {
-			title = firstNonEmptyLine(chosen.MostRecentUpdate.Text)
+			title = extractGoogleIncidentTitle(chosen.MostRecentUpdate.Text)
 		}
 		item.IncidentTitle = truncateText(title, vendorStatusMaxTitleRunes)
 		item.IncidentURL = sanitizeIncidentURL(chosen.URI, src.URL)
@@ -910,7 +959,7 @@ func mapGoogleIncidentSeverity(inc *googleIncidentEntry) (VendorHealthStatus, in
 // (supporting relative paths resolved against the vendor's official base URL).
 func sanitizeIncidentURL(raw string, baseURL string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || strings.HasPrefix(trimmed, "//") {
 		return ""
 	}
 	for i := 0; i < len(trimmed); i++ {
@@ -925,6 +974,9 @@ func sanitizeIncidentURL(raw string, baseURL string) string {
 		return ""
 	}
 	if !parsed.IsAbs() {
+		if parsed.Host != "" {
+			return ""
+		}
 		base, baseErr := url.Parse(baseURL)
 		if baseErr != nil || !strings.EqualFold(base.Scheme, "https") {
 			return ""
@@ -941,11 +993,24 @@ func sanitizeIncidentURL(raw string, baseURL string) string {
 	if parsed.User != nil {
 		return ""
 	}
-	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
-	if host == "" || urlvalidator.IsBlockedHost(host) {
+	if port := parsed.Port(); port != "" {
+		num, portErr := strconv.Atoi(port)
+		if portErr != nil || num <= 0 || num > 65535 {
+			return ""
+		}
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(parsed.Hostname())), ".")
+	if host == "" || strings.Contains(host, "%") || urlvalidator.IsBlockedHost(host) ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return ""
 	}
-	if ip, ipErr := netip.ParseAddr(host); ipErr == nil && !urlvalidator.IsPublicResolvedIP(ip) {
+	if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
+		if !urlvalidator.IsPublicResolvedIP(ip) {
+			return ""
+		}
+		return parsed.String()
+	}
+	if isNonCanonicalIPv4Host(host) || !strings.Contains(host, ".") {
 		return ""
 	}
 	return parsed.String()
@@ -1046,11 +1111,28 @@ func parseFlexibleRFC3339(candidates ...string) time.Time {
 	return time.Time{}
 }
 
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			return trimmed
+func extractGoogleIncidentTitle(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		cleaned := strings.TrimSpace(line)
+		cleaned = strings.TrimLeft(cleaned, "#*- ")
+		cleaned = strings.TrimSpace(cleaned)
+		cleaned = strings.ReplaceAll(cleaned, "**", "")
+		cleaned = strings.TrimSpace(cleaned)
+		if cleaned == "" {
+			continue
+		}
+		lower := strings.ToLower(cleaned)
+		if lower == "summary:" || lower == "title:" || lower == "description:" {
+			continue
+		}
+		for _, prefix := range []string{"summary:", "title:"} {
+			if strings.HasPrefix(lower, prefix) {
+				cleaned = strings.TrimSpace(cleaned[len(prefix):])
+				break
+			}
+		}
+		if cleaned != "" {
+			return cleaned
 		}
 	}
 	return ""
