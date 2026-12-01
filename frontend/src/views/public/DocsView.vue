@@ -40,7 +40,7 @@
           <router-link v-if="showModels" :to="modelsPath" class="hidden text-muted transition-colors hover:text-highlighted sm:block">{{ t('docs.models') }}</router-link>
           <span class="hidden font-medium text-highlighted sm:block" aria-current="page">{{ t('nav.docs') }}</span>
           <LocaleSwitcher />
-          <button type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full p-2 text-muted hover:bg-elevated hover:text-highlighted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary sm:min-h-9 sm:min-w-9" :aria-label="t('docs.theme')" @click="toggleTheme">
+          <button type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full p-2 text-muted hover:bg-elevated hover:text-highlighted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary [@media(pointer:fine)]:sm:min-h-9 [@media(pointer:fine)]:sm:min-w-9" :aria-label="t('docs.theme')" @click="toggleTheme">
             <Icon :name="isDark ? 'sun' : 'moon'" size="sm" />
           </button>
         </nav>

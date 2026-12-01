@@ -21,6 +21,8 @@ export function resolveRouteLocaleScopes(
     isAuthenticated &&
     (path === '/subsite-admin' ||
       path.startsWith('/subsite-admin/') ||
+      path === '/subsite-apply' ||
+      path.startsWith('/subsite-apply/') ||
       (isAdmin && (path === '/admin/subsites' || path.startsWith('/admin/subsites/'))))
   ) {
     scopes.push('subsiteAdmin')

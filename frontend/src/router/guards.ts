@@ -65,6 +65,10 @@ router.beforeEach(async (to, _from, next) => {
     try {
       await ensureLocaleScopes(localeScopes)
     } catch (error) {
+      if (isChunkLoadError(error) && recoverFromChunkLoadError(to.fullPath)) {
+        next(false)
+        return
+      }
       console.warn('Failed to load scoped locale messages in route guard', error)
     }
   }

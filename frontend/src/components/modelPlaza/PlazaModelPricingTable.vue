@@ -165,6 +165,20 @@
                   </span>
                 </div>
               </div>
+              <div
+                v-if="!hasTierCachePricing(tokenIntervals(m)) && hasCachePricing(m)"
+                class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-default/55 px-2.5 py-1.5 font-mono text-xs text-default"
+              >
+                <span class="font-sans text-[11px] text-dimmed">{{ t('modelPlaza.table.cache') }}:</span>
+                <span>
+                  <span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.cacheWrite') }}</span>
+                  {{ paidPerMillion(m.pricing?.cache_write_price) }}<template v-if="m.pricing?.cache_write_1h_price != null"><span class="font-sans text-dimmed"> (1h </span>{{ paidPerMillion(m.pricing.cache_write_1h_price) }}<span class="font-sans text-dimmed">)</span></template><template v-if="m.pricing?.cache_write_12h_price != null"><span class="font-sans text-dimmed"> (12h </span>{{ paidPerMillion(m.pricing.cache_write_12h_price) }}<span class="font-sans text-dimmed">)</span></template>
+                </span>
+                <span>
+                  <span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.cacheRead') }}</span>
+                  {{ paidPerMillion(m.pricing?.cache_read_price) }}
+                </span>
+              </div>
             </div>
 
             <!-- 平价 token 模式 -->
@@ -242,11 +256,24 @@
               <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                 <span><span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.input') }}</span>{{ official(iv.input_price) }}</span>
                 <span><span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.output') }}</span>{{ official(iv.output_price) }}</span>
-                <template v-if="hasTierCachePricing(officialIntervals(m)) && (iv.cache_write_price != null || iv.cache_read_price != null)">
-                  <span><span class="font-sans text-dimmed">{{ t('modelPlaza.table.cacheWriteShort') }}</span>{{ official(iv.cache_write_price) }}</span>
+                <template v-if="hasTierCachePricing(officialIntervals(m)) && (iv.cache_write_price != null || iv.cache_write_1h_price != null || iv.cache_write_12h_price != null || iv.cache_read_price != null)">
+                  <span>
+                    <span class="font-sans text-dimmed">{{ t('modelPlaza.table.cacheWriteShort') }}</span>{{ official(iv.cache_write_price) }}<template v-if="iv.cache_write_1h_price != null"><span class="font-sans text-dimmed"> (1h </span>{{ official(iv.cache_write_1h_price) }}<span class="font-sans text-dimmed">)</span></template><template v-if="iv.cache_write_12h_price != null"><span class="font-sans text-dimmed"> (12h </span>{{ official(iv.cache_write_12h_price) }}<span class="font-sans text-dimmed">)</span></template>
+                  </span>
                   <span><span class="font-sans text-dimmed">{{ t('modelPlaza.table.cacheReadShort') }}</span>{{ official(iv.cache_read_price) }}</span>
                 </template>
               </div>
+            </div>
+            <div
+              v-if="!hasTierCachePricing(officialIntervals(m)) && hasOfficialCache(m.official_pricing)"
+              class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5 font-mono text-[11px]"
+            >
+              <span>
+                <span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.cacheWrite') }}</span>{{ official(m.official_pricing.cache_write_price) }}<template v-if="m.official_pricing.cache_write_1h_price != null"><span class="font-sans text-dimmed"> (1h </span>{{ official(m.official_pricing.cache_write_1h_price) }}<span class="font-sans text-dimmed">)</span></template><template v-if="m.official_pricing.cache_write_12h_price != null"><span class="font-sans text-dimmed"> (12h </span>{{ official(m.official_pricing.cache_write_12h_price) }}<span class="font-sans text-dimmed">)</span></template>
+              </span>
+              <span>
+                <span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.cacheRead') }}</span>{{ official(m.official_pricing.cache_read_price) }}
+              </span>
             </div>
           </div>
 

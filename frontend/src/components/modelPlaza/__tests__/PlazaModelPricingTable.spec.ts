@@ -1031,4 +1031,85 @@ describe('PlazaModelPricingTable 移动端卡片视图 (< 768px)', () => {
       vp.restore()
     }
   })
+
+  it('手机卡片在阶梯模型下展示官方 1h/12h 缓存价，并在阶梯未配缓存价时回退顶层缓存价', () => {
+    const vp = mockMobileViewport()
+    try {
+      const durationTierModel = tokenModel({
+        name: 'claude-tiered-duration',
+        pricing: {
+          billing_mode: 'token',
+          input_price: 3e-6,
+          output_price: 1.5e-5,
+          cache_write_price: 3.75e-6,
+          cache_read_price: 3e-7,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [
+            { min_tokens: 0, max_tokens: 200000, input_price: 3e-6, output_price: 1.5e-5 }
+          ]
+        },
+        official_pricing: {
+          input_price: 3e-6,
+          output_price: 1.5e-5,
+          cache_write_price: 3.75e-6,
+          cache_read_price: 3e-7,
+          intervals: [
+            {
+              min_tokens: 0,
+              max_tokens: 200000,
+              input_price: 3e-6,
+              output_price: 1.5e-5,
+              cache_write_1h_price: 6e-6,
+              cache_write_12h_price: 9e-6
+            }
+          ]
+        }
+      })
+      const fallbackTierModel = tokenModel({
+        name: 'claude-tiered-fallback',
+        pricing: {
+          billing_mode: 'token',
+          input_price: 3e-6,
+          output_price: 1.5e-5,
+          cache_write_price: 3.75e-6,
+          cache_read_price: 3e-7,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [
+            { min_tokens: 0, max_tokens: 200000, input_price: 3e-6, output_price: 1.5e-5 }
+          ]
+        },
+        official_pricing: {
+          input_price: 3e-6,
+          output_price: 1.5e-5,
+          cache_write_price: 3.75e-6,
+          cache_read_price: 3e-7,
+          intervals: [
+            { min_tokens: 0, max_tokens: 200000, input_price: 3e-6, output_price: 1.5e-5 }
+          ]
+        }
+      })
+
+      const wrapper = mountTable([durationTierModel, fallbackTierModel], 1)
+      const cards = wrapper.findAll('[data-testid="plaza-mobile-card"]')
+      expect(cards).toHaveLength(2)
+      const durationCard = cards.find((c) => c.text().includes('claude-tiered-duration'))
+      const fallbackCard = cards.find((c) => c.text().includes('claude-tiered-fallback'))
+      expect(durationCard).toBeDefined()
+      expect(fallbackCard).toBeDefined()
+      // durationCard: paid side falls back to top-level cache ($3.75 / $0.30); official tier shows 1h ($6.00) & 12h ($9.00)
+      expect(durationCard!.text()).toContain('$3.75')
+      expect(durationCard!.text()).toContain('$0.30')
+      expect(durationCard!.text()).toContain('(1h $6.00)')
+      expect(durationCard!.text()).toContain('(12h $9.00)')
+      // fallbackCard: official intervals have no cache prices -> falls back to top-level official cache ($3.75 / $0.30)
+      expect(fallbackCard!.text()).toContain('$3.75')
+      expect(fallbackCard!.text()).toContain('$0.30')
+    } finally {
+      vp.restore()
+    }
+  })
 })

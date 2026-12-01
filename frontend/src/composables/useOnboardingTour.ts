@@ -1,6 +1,7 @@
 import { onMounted, onUnmounted, nextTick } from 'vue'
 import type { Driver, DriveStep } from 'driver.js'
 import { useAuthStore as useUserStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useI18n } from 'vue-i18n'
 
@@ -12,6 +13,7 @@ export interface OnboardingOptions {
 export function useOnboardingTour(options: OnboardingOptions) {
   const { t } = useI18n()
   const userStore = useUserStore()
+  const appStore = useAppStore()
   const onboardingStore = useOnboardingStore()
   const storageVersion = 'v4_interactive' // Bump version for new tour type
 
@@ -54,6 +56,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
   } | null = null
   let autoStartTimer: ReturnType<typeof setTimeout> | null = null
   let globalKeyboardHandler: ((e: KeyboardEvent) => void) | null = null
+  let isUnmounted = false
 
   const getStorageKey = () => {
     const baseKey = options.storageKey ?? 'onboarding_tour'
@@ -91,24 +94,41 @@ export function useOnboardingTour(options: OnboardingOptions) {
 
   const startTour = async (startIndex = 0) => {
     // 懒加载 driver.js、样式与步骤定义，避免阻塞首屏与未触发引导的移动端访客
-    const [{ driver }, , { getAdminSteps, getUserSteps }] = await Promise.all([
-      import('driver.js'),
-      import('driver.js/dist/driver.css'),
-      import('@/components/Guide/steps')
-    ])
+    let driverFactory: (typeof import('driver.js'))['driver']
+    let getAdminStepsFn: (typeof import('@/components/Guide/steps'))['getAdminSteps']
+    let getUserStepsFn: (typeof import('@/components/Guide/steps'))['getUserSteps']
+    try {
+      const [{ driver }, , { getAdminSteps, getUserSteps }] = await Promise.all([
+        import('driver.js'),
+        import('driver.js/dist/driver.css'),
+        import('@/components/Guide/steps')
+      ])
+      driverFactory = driver
+      getAdminStepsFn = getAdminSteps
+      getUserStepsFn = getUserSteps
+    } catch (error) {
+      console.warn('Failed to load onboarding tour assets', error)
+      if (!isUnmounted) {
+        appStore.showError(t('common.error'))
+      }
+      return
+    }
+    if (isUnmounted) return
 
     // 动态获取当前用户角色和步骤
     const isAdmin = userStore.user?.role === 'admin'
     const isSimpleMode = userStore.isSimpleMode
-    const steps = isAdmin ? getAdminSteps(t, isSimpleMode) : getUserSteps(t)
+    const steps = isAdmin ? getAdminStepsFn(t, isSimpleMode) : getUserStepsFn(t)
 
     // 确保 DOM 就绪
     await nextTick()
+    if (isUnmounted) return
 
     // 如果指定了起始步骤，确保元素可见
     const currentStep = steps[startIndex]
     if (currentStep?.element && typeof currentStep.element === 'string') {
       await ensureElement(currentStep.element, TIMING.ELEMENT_TIMEOUT_MS)
+      if (isUnmounted) return
     }
 
     if (driverInstance) {
@@ -116,7 +136,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
     }
 
     // 创建新的 driver 实例并存储到 store
-    driverInstance = driver({
+    driverInstance = driverFactory({
       showProgress: true,
       steps,
       animate: true,
@@ -554,6 +574,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
   })
 
   onUnmounted(() => {
+    isUnmounted = true
     if (autoStartTimer) {
       clearTimeout(autoStartTimer)
       autoStartTimer = null
