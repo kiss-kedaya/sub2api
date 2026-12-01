@@ -148,7 +148,9 @@ func TestDeepSeekStreamSilenceReviewHandlersSettleOnce(t *testing.T) {
 					require.True(t, gjson.Valid(rec.Body.String()), rec.Body.String())
 					require.NotContains(t, rec.Body.String(), "event:")
 				}
-				require.Eventually(t, func() bool { return len(ledger.snapshot()) == 1 }, 3*time.Second, 10*time.Millisecond)
+				require.Eventually(t, func() bool {
+					return len(ledger.snapshot()) == 1 && ledger.finalizations.Load() == 1 && ledger.refunds.Load() == 1
+				}, 3*time.Second, 10*time.Millisecond)
 				rows, settlements := usage.snapshot(), ledger.snapshot()
 				require.Empty(t, rows, "non-billable upstream silence errors must not pollute usage_logs")
 				require.Len(t, settlements, 1)
