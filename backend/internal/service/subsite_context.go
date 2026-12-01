@@ -36,6 +36,7 @@ const (
 	SubsiteRebateModeSpreadOnly = "spread_only"
 	SubsiteRebateModeHybrid     = "hybrid"
 
+	SubsiteDefaultRebateMode          = SubsiteRebateModeHybrid
 	SubsiteDefaultMaxMarkupRatio      = 3.0
 	SubsiteDefaultCommissionFreezeDay = 7
 	SubsiteDefaultDailyTransferLimit  = 1000.0

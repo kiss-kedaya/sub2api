@@ -603,13 +603,14 @@ func TestSubsiteConsole_AdminApproveApplication_EmailNotificationAndDefaults(t *
 	notifSvc.SetSubsiteService(subSvc)
 	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, emailSvc, nil, nil, nil, settingSvc)
 
-	// 1. AdminCreateSubsite defaults AutoApproveDomains to true
+	// 1. AdminCreateSubsite defaults AutoApproveDomains to true and RebateMode to hybrid
 	directView, err := consoleSvc.AdminCreateSubsite(ctx, 1, AdminCreateSubsiteInput{
 		OwnerUserID: 204,
 		SiteName:    "DirectDefaultTrue",
 	})
 	require.NoError(t, err)
 	require.True(t, directView.Subsite.AutoApproveDomains)
+	require.Equal(t, SubsiteRebateModeHybrid, directView.Subsite.RebateMode)
 
 	// 2. Approving an application sends email asynchronously via main-site SMTP (never subsite SMTP)
 	view201, err := consoleSvc.SubmitSubsiteApplication(ctx, 201, "猫盒ai", "申请开通分站", appTestPtrFloat64(0))

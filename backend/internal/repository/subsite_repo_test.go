@@ -1312,6 +1312,7 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		require.Equal(t, service.SubsiteApplicationStatusApproved, approvedApp.Status)
 		require.Equal(t, int64(201), createdSub.ID)
 		require.Equal(t, service.SubsiteStatusActive, createdSub.Status)
+		require.Equal(t, service.SubsiteRebateModeHybrid, createdSub.RebateMode)
 		require.True(t, createdSub.AutoApproveDomains)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

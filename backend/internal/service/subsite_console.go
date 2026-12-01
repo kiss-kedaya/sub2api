@@ -1737,7 +1737,7 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 
 	rebateMode := strings.TrimSpace(input.RebateMode)
 	if rebateMode == "" {
-		rebateMode = SubsiteRebateModeSpreadOnly
+		rebateMode = SubsiteDefaultRebateMode
 	}
 	if rebateMode != SubsiteRebateModeSpreadOnly && rebateMode != SubsiteRebateModeHybrid {
 		return nil, infraerrors.BadRequest("INVALID_REBATE_MODE", "rebate_mode must be spread_only or hybrid")

@@ -2004,8 +2004,8 @@ const subsiteStatusFilterOptions = computed(() => [
 ])
 
 const rebateModeOptions = computed(() => [
-  { value: 'spread_only', label: t('subsiteAdmin.rebateMode.spread_only') },
   { value: 'hybrid', label: t('subsiteAdmin.rebateMode.hybrid') },
+  { value: 'spread_only', label: t('subsiteAdmin.rebateMode.spread_only') },
 ])
 
 function rebateModeLabel(mode: string): string {
@@ -2329,7 +2329,7 @@ const createForm = reactive({
   owner_user_id: undefined as number | undefined,
   site_name: '',
   initial_domain: '',
-  rebate_mode: 'spread_only' as SubsiteRebateMode,
+  rebate_mode: 'hybrid' as SubsiteRebateMode,
   max_markup_ratio: 3,
   commission_freeze_days: 7,
 })
@@ -2434,7 +2434,7 @@ function openCreateDialog() {
   clearSelectedOwner()
   createForm.site_name = ''
   createForm.initial_domain = ''
-  createForm.rebate_mode = 'spread_only'
+  createForm.rebate_mode = 'hybrid'
   createForm.max_markup_ratio = 3
   createForm.commission_freeze_days = 7
   createDialogOpen.value = true
@@ -2508,7 +2508,7 @@ const policyTarget = ref<AdminSubsiteItem | null>(null)
 const savingPolicy = ref(false)
 const policyForm = reactive({
   site_name: '',
-  rebate_mode: 'spread_only' as SubsiteRebateMode,
+  rebate_mode: 'hybrid' as SubsiteRebateMode,
   max_markup_ratio: 3,
   commission_freeze_days: 7,
 })
@@ -2516,7 +2516,7 @@ const policyForm = reactive({
 function openPolicyDialog(item: AdminSubsiteItem) {
   policyTarget.value = item
   policyForm.site_name = item.site_name || ''
-  policyForm.rebate_mode = item.rebate_mode || 'spread_only'
+  policyForm.rebate_mode = item.rebate_mode || 'hybrid'
   policyForm.max_markup_ratio = item.max_markup_ratio || 3
   policyForm.commission_freeze_days = item.commission_freeze_days ?? 7
 }

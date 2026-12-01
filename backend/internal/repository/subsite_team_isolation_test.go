@@ -149,12 +149,14 @@ func TestSubsiteRepo_CreateSubsite_BlocksOwnedSubsiteTeamAndDetachesMember(t *te
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
 
-		err = repo.CreateSubsite(context.Background(), &service.Subsite{
+		sub := &service.Subsite{
 			OwnerUserID: 12,
 			SiteName:    "Allowed Subsite",
 			Status:      service.SubsiteStatusActive,
-		})
+		}
+		err = repo.CreateSubsite(context.Background(), sub)
 		require.NoError(t, err)
+		require.Equal(t, service.SubsiteRebateModeHybrid, sub.RebateMode)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

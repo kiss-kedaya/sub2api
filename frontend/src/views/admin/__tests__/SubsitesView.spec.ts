@@ -710,6 +710,7 @@ describe('Admin SubsitesView', () => {
         expect.objectContaining({
           owner_user_id: 900123,
           site_name: 'Partner Gamma',
+          rebate_mode: 'hybrid',
         }),
       )
       wrapper.unmount()
