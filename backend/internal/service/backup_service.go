@@ -169,6 +169,11 @@ type BackupOptions struct {
 	// (skipping high-volume log/monitoring/trace/ephemeral table rows while
 	// keeping all table schemas and core business data).
 	CriticalOnly bool
+	// StorageProvider selects the destination backend ("s3" or "github"). Empty defaults to "s3".
+	StorageProvider string
+	// PreserveRemote prevents trimRecordsLocked from deleting remote objects when
+	// the local record list rolls past maxBackupRecords (used for "no cleanup" archiving).
+	PreserveRemote bool
 }
 
 // DefaultCriticalExcludeTableData lists the high-volume log, telemetry,
@@ -299,13 +304,15 @@ func (c *BackupS3Config) IsConfigured() bool {
 
 // BackupScheduleConfig 定时备份配置
 type BackupScheduleConfig struct {
-	Enabled       bool     `json:"enabled"`
-	CronExpr      string   `json:"cron_expr"`                // cron 表达式，如 "0 2 * * *" 每天凌晨2点
-	RetainDays    int      `json:"retain_days"`              // 备份文件过期天数，默认14，0=不自动清理
-	RetainCount   int      `json:"retain_count"`             // 最多保留份数，0=不限制
-	CriticalOnly  bool     `json:"critical_only"`            // 仅备份关键表（跳过用量日志、监控、抓包等大表数据，保留全部表结构）
-	AgeRecipients []string `json:"age_recipients,omitempty"` // 管理员后台配置的 age X25519 公钥（age1...），服务端仅存公钥不存私钥
-	MaxRateMBps   int      `json:"max_rate_mbps,omitempty"`  // 备份导出限速（MB/s），0=不限速，上限 500
+	Enabled         bool     `json:"enabled"`
+	CronExpr        string   `json:"cron_expr"`                  // cron 表达式，如 "0 2 * * *" 每天凌晨2点
+	RetainDays      int      `json:"retain_days"`                // 备份文件过期天数，默认14，0=不自动清理
+	RetainCount     int      `json:"retain_count"`               // 最多保留份数，0=不限制
+	DisableCleanup  bool     `json:"disable_cleanup,omitempty"`  // 一键关闭自动清理：永不过期、不删除远端备份资产
+	StorageProvider string   `json:"storage_provider,omitempty"` // ""/"s3"（S3/R2）或 "github"（GitHub 私有仓库 Releases）
+	CriticalOnly    bool     `json:"critical_only"`              // 仅备份关键表（跳过用量日志、监控、抓包等大表数据，保留全部表结构）
+	AgeRecipients   []string `json:"age_recipients,omitempty"`   // 管理员后台配置的 age X25519 公钥（age1...），服务端仅存公钥不存私钥
+	MaxRateMBps     int      `json:"max_rate_mbps,omitempty"`    // 备份导出限速（MB/s），0=不限速，上限 500
 }
 
 // BackupRecord 备份记录
@@ -337,6 +344,20 @@ type BackupRecord struct {
 	// The record lives in the database, not in the bucket, so an object fetched for
 	// a manual restore can be checked against it.
 	SHA256 string `json:"sha256,omitempty"`
+	// StorageProvider identifies where the archive is hosted: "" / "s3" or "github".
+	StorageProvider string `json:"storage_provider,omitempty"`
+	// StorageLocation records a human-readable location for non-S3 targets (e.g. "owner/repo@sub2api-backup-2026-12").
+	StorageLocation string `json:"storage_location,omitempty"`
+	// PreserveRemote marks archives created under "no cleanup" mode so rolling the
+	// local 100-entry record list never deletes the remote archive object/asset.
+	PreserveRemote bool `json:"preserve_remote,omitempty"`
+}
+
+func recordStorageProvider(record *BackupRecord) string {
+	if record != nil && strings.EqualFold(strings.TrimSpace(record.StorageProvider), BackupStorageProviderGitHub) {
+		return BackupStorageProviderGitHub
+	}
+	return BackupStorageProviderS3
 }
 
 // hasCriticalArchiveSuffix reports whether a backup filename or object key ends
@@ -389,6 +410,11 @@ type BackupService struct {
 	store   BackupObjectStore
 	s3Cfg   *BackupS3Config
 
+	githubStoreFactory BackupGitHubStoreFactory
+	githubStoreMu      sync.Mutex // 保护 githubStore/githubCfg 缓存
+	githubStore        BackupObjectStore
+	githubCfg          *BackupGitHubConfig
+
 	recordsMu sync.Mutex // 保护 records 的 load/save 操作
 
 	cronMu      sync.Mutex
@@ -436,6 +462,7 @@ func NewBackupService(
 		encryptor:               encryptor,
 		encryptionKeyConfigured: cfg.Totp.HasPersistentEncryptionKey(),
 		storeFactory:            storeFactory,
+		githubStoreFactory:      defaultGitHubBackupStoreFactory,
 		dumper:                  dumper,
 		bgCtx:                   bgCtx,
 		bgCancel:                bgCancel,
@@ -445,6 +472,22 @@ func NewBackupService(
 		criticalMaxArchiveBytes: defaultCriticalMaxArchiveBytes,
 		createArchiveFile:       createStagedArchive,
 	}
+}
+
+// SetGitHubStoreFactory overrides the GitHub Releases object store factory (used in tests).
+func (s *BackupService) SetGitHubStoreFactory(factory BackupGitHubStoreFactory) {
+	if s == nil {
+		return
+	}
+	s.githubStoreMu.Lock()
+	defer s.githubStoreMu.Unlock()
+	if factory == nil {
+		s.githubStoreFactory = defaultGitHubBackupStoreFactory
+	} else {
+		s.githubStoreFactory = factory
+	}
+	s.githubStore = nil
+	s.githubCfg = nil
 }
 
 // ServerCriticalModeForced reports whether deployment config
@@ -1005,6 +1048,152 @@ func (s *BackupService) TestS3Connection(ctx context.Context, cfg BackupS3Config
 	return store.HeadBucket(ctx)
 }
 
+// ─── GitHub Releases 存储配置管理 ───
+
+// IsS3Configured reports whether S3 backup storage currently has usable credentials stored.
+func (s *BackupService) IsS3Configured(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	cfg, err := s.loadS3Config(ctx)
+	return err == nil && cfg != nil && cfg.IsConfigured()
+}
+
+// IsGitHubConfigured reports whether GitHub Releases backup storage currently has repository + token stored.
+func (s *BackupService) IsGitHubConfigured(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	cfg, err := s.loadGitHubConfig(ctx)
+	return err == nil && cfg != nil && cfg.IsConfigured()
+}
+
+func (s *BackupService) GetGitHubConfig(ctx context.Context) (*BackupGitHubConfig, error) {
+	cfg, err := s.loadGitHubConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return &BackupGitHubConfig{
+			TagPrefix:  defaultGitHubTagPrefix,
+			APIBaseURL: defaultGitHubAPIBaseURL,
+		}, nil
+	}
+	tokenConfigured := strings.TrimSpace(cfg.Token) != ""
+	cfg.Token = ""
+	cfg.TokenConfigured = tokenConfigured
+	if strings.TrimSpace(cfg.TagPrefix) == "" {
+		cfg.TagPrefix = defaultGitHubTagPrefix
+	}
+	if strings.TrimSpace(cfg.APIBaseURL) == "" {
+		cfg.APIBaseURL = defaultGitHubAPIBaseURL
+	}
+	return cfg, nil
+}
+
+func (s *BackupService) UpdateGitHubConfig(ctx context.Context, cfg BackupGitHubConfig) (*BackupGitHubConfig, error) {
+	apiBaseURL, err := validateGitHubAPIBaseURL(ctx, cfg.APIBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.APIBaseURL = apiBaseURL
+
+	tagPrefix, err := normalizeGitHubTagPrefix(cfg.TagPrefix)
+	if err != nil {
+		return nil, err
+	}
+	cfg.TagPrefix = tagPrefix
+
+	if strings.TrimSpace(cfg.Repository) != "" {
+		owner, repo, parseErr := parseGitHubRepository(cfg.Repository)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		cfg.Repository = owner + "/" + repo
+	} else {
+		cfg.Repository = ""
+	}
+
+	cfg.Token = strings.TrimSpace(cfg.Token)
+	// Credential-origin binding: only inherit previously stored token when the API origin has NOT changed.
+	if cfg.Token == "" {
+		old, _ := s.loadGitHubConfig(ctx)
+		if old != nil && githubURLOrigin(old.APIBaseURL) == githubURLOrigin(cfg.APIBaseURL) {
+			cfg.Token = old.Token
+		}
+	}
+
+	tokenConfigured := cfg.Token != ""
+	if tokenConfigured {
+		if !s.encryptionKeyConfigured {
+			return nil, ErrSecretEncryptionKeyNotConfigured
+		}
+		encrypted, encErr := s.encryptor.Encrypt(cfg.Token)
+		if encErr != nil {
+			return nil, fmt.Errorf("encrypt github token: %w", encErr)
+		}
+		cfg.Token = encrypted
+	}
+	cfg.TokenConfigured = false
+
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("marshal github config: %w", err)
+	}
+	if err := s.settingRepo.Set(ctx, settingKeyBackupGitHubConfig, string(data)); err != nil {
+		return nil, fmt.Errorf("save github config: %w", err)
+	}
+
+	s.githubStoreMu.Lock()
+	s.githubStore = nil
+	s.githubCfg = nil
+	s.githubStoreMu.Unlock()
+
+	cfg.Token = ""
+	cfg.TokenConfigured = tokenConfigured
+	return &cfg, nil
+}
+
+func (s *BackupService) TestGitHubConnection(ctx context.Context, cfg BackupGitHubConfig) error {
+	apiBaseURL, err := validateGitHubAPIBaseURL(ctx, cfg.APIBaseURL)
+	if err != nil {
+		return err
+	}
+	cfg.APIBaseURL = apiBaseURL
+
+	owner, repo, err := parseGitHubRepository(cfg.Repository)
+	if err != nil {
+		return err
+	}
+	cfg.Repository = owner + "/" + repo
+
+	if _, err := normalizeGitHubTagPrefix(cfg.TagPrefix); err != nil {
+		return err
+	}
+
+	cfg.Token = strings.TrimSpace(cfg.Token)
+	if cfg.Token == "" {
+		old, _ := s.loadGitHubConfig(ctx)
+		if old != nil && githubURLOrigin(old.APIBaseURL) == githubURLOrigin(cfg.APIBaseURL) {
+			cfg.Token = old.Token
+		}
+	}
+	if cfg.Token == "" {
+		return fmt.Errorf("incomplete GitHub config: repository and token are required")
+	}
+
+	factory := s.githubStoreFactory
+	if factory == nil {
+		factory = defaultGitHubBackupStoreFactory
+	}
+	probeCtx := WithAdminOutboundHTTPClient(ctx, newGitHubBackupHTTPClient(15*time.Second))
+	store, err := factory(probeCtx, &cfg)
+	if err != nil {
+		return err
+	}
+	return store.HeadBucket(probeCtx)
+}
+
 // ─── 定时备份管理 ───
 
 func (s *BackupService) GetSchedule(ctx context.Context) (*BackupScheduleConfig, error) {
@@ -1041,10 +1230,24 @@ func (s *BackupService) UpdateSchedule(ctx context.Context, cfg BackupScheduleCo
 			return nil, infraerrors.BadRequest("INVALID_CRON", fmt.Sprintf("invalid cron expression: %v", err))
 		}
 	}
+	if strings.TrimSpace(cfg.StorageProvider) != "" {
+		provider, provErr := normalizeBackupStorageProvider(cfg.StorageProvider)
+		if provErr != nil {
+			return nil, provErr
+		}
+		cfg.StorageProvider = provider
+	}
+	if cfg.DisableCleanup {
+		cfg.RetainDays = 0
+		cfg.RetainCount = 0
+	}
+	if cfg.RetainDays < 0 || cfg.RetainCount < 0 {
+		return nil, infraerrors.BadRequest("INVALID_RETENTION", "retain_days and retain_count must be non-negative")
+	}
 	// A schedule that keeps more completed backups than the record list can hold
 	// would push the oldest ones out of the list. A disabled schedule never runs,
 	// so it may still carry an old value and must stay switchable off.
-	if cfg.Enabled && cfg.RetainCount > maxBackupRetainCount {
+	if cfg.Enabled && !cfg.DisableCleanup && cfg.RetainCount > maxBackupRetainCount {
 		return nil, infraerrors.BadRequest("INVALID_RETENTION", fmt.Sprintf("retain_count must be at most %d", maxBackupRetainCount))
 	}
 	if cfg.MaxRateMBps < 0 || cfg.MaxRateMBps > maxBackupRateMBps {
@@ -1055,6 +1258,19 @@ func (s *BackupService) UpdateSchedule(ctx context.Context, cfg BackupScheduleCo
 		return nil, err
 	}
 	cfg.AgeRecipients = normalizedRecipients
+
+	if cfg.Enabled && cfg.StorageProvider == BackupStorageProviderGitHub {
+		ghCfg, ghErr := s.loadGitHubConfig(ctx)
+		if ghErr != nil {
+			return nil, ghErr
+		}
+		if ghCfg == nil || !ghCfg.IsConfigured() {
+			return nil, ErrBackupGitHubNotConfigured
+		}
+		if len(mergeBackupAgeRecipients(s.backupCfg.AgeRecipients, cfg.AgeRecipients)) == 0 {
+			return nil, ErrBackupGitHubNeedsRecipient
+		}
+	}
 
 	data, err := json.Marshal(cfg)
 	if err != nil {
@@ -1100,10 +1316,16 @@ func (s *BackupService) applyCronSchedule(cfg *BackupScheduleConfig) error {
 		return infraerrors.BadRequest("INVALID_CRON", fmt.Sprintf("failed to schedule: %v", err))
 	}
 	s.cronEntryID = entryID
-	logger.LegacyPrintf("service.backup", "[Backup] 定时备份已启用: %s (仅关键表: %v, 加密: %v, 限速MB/s: %d)",
+	provider := cfg.StorageProvider
+	if provider == "" {
+		provider = BackupStorageProviderS3
+	}
+	logger.LegacyPrintf("service.backup", "[Backup] 定时备份已启用: %s (存储: %s, 仅关键表: %v, 加密: %v, 不自动清理: %v, 限速MB/s: %d)",
 		cfg.CronExpr,
+		provider,
 		cfg.CriticalOnly || s.ServerCriticalModeForced(),
 		s.AgeEncryptionEnabledForSchedule(cfg),
+		cfg.DisableCleanup,
 		cfg.MaxRateMBps,
 	)
 	return nil
@@ -1145,16 +1367,31 @@ func (s *BackupService) runScheduledBackup() {
 	}
 	expireDays := 14 // 默认14天过期
 	criticalOnly := false
+	storageProvider := ""
+	preserveRemote := false
 	if schedule != nil {
-		if schedule.RetainDays > 0 {
+		storageProvider = schedule.StorageProvider
+		if schedule.DisableCleanup {
+			expireDays = 0
+			preserveRemote = true
+		} else {
 			expireDays = schedule.RetainDays
+			if expireDays < 0 {
+				expireDays = 0
+			}
+			if storageProvider == BackupStorageProviderGitHub && schedule.RetainDays == 0 && schedule.RetainCount == 0 {
+				preserveRemote = true
+			}
 		}
 		criticalOnly = schedule.CriticalOnly
 	}
 
-	logger.LegacyPrintf("service.backup", "[Backup] 开始执行定时备份, 过期天数: %d, 仅关键表: %v", expireDays, criticalOnly || s.ServerCriticalModeForced())
+	logger.LegacyPrintf("service.backup", "[Backup] 开始执行定时备份, 存储: %s, 过期天数: %d, 仅关键表: %v, 保留远端: %v",
+		storageProvider, expireDays, criticalOnly || s.ServerCriticalModeForced(), preserveRemote)
 	record, err := s.CreateBackupWithOptions(ctx, "scheduled", expireDays, BackupOptions{
-		CriticalOnly: criticalOnly,
+		CriticalOnly:    criticalOnly,
+		StorageProvider: storageProvider,
+		PreserveRemote:  preserveRemote,
 	})
 	if err != nil {
 		if errors.Is(err, ErrBackupInProgress) {
@@ -1164,10 +1401,11 @@ func (s *BackupService) runScheduledBackup() {
 		}
 		return
 	}
-	logger.LegacyPrintf("service.backup", "[Backup] 定时备份完成: id=%s scope=%s size=%d", record.ID, record.Scope, record.SizeBytes)
+	logger.LegacyPrintf("service.backup", "[Backup] 定时备份完成: id=%s storage=%s scope=%s size=%d",
+		record.ID, recordStorageProvider(record), record.Scope, record.SizeBytes)
 
 	// 清理过期备份（复用已加载的 schedule）
-	if schedule == nil {
+	if schedule == nil || schedule.DisableCleanup {
 		return
 	}
 	if err := s.cleanupOldBackups(ctx, schedule); err != nil {
@@ -1183,7 +1421,81 @@ func (s *BackupService) CreateBackup(ctx context.Context, triggeredBy string, ex
 	return s.CreateBackupWithOptions(ctx, triggeredBy, expireDays, BackupOptions{})
 }
 
-// CreateBackupWithOptions 创建数据库备份并上传到 S3，支持单次备份范围选项（如仅备份关键表）。
+type resolvedBackupTarget struct {
+	provider string
+	store    BackupObjectStore
+	s3Cfg    *BackupS3Config
+	ghCfg    *BackupGitHubConfig
+}
+
+func (s *BackupService) resolveBackupTarget(ctx context.Context, rawProvider string) (resolvedBackupTarget, error) {
+	provider, err := normalizeBackupStorageProvider(rawProvider)
+	if err != nil {
+		return resolvedBackupTarget{}, err
+	}
+	if provider == BackupStorageProviderGitHub {
+		ghCfg, loadErr := s.loadGitHubConfig(ctx)
+		if loadErr != nil {
+			return resolvedBackupTarget{}, loadErr
+		}
+		if ghCfg == nil || !ghCfg.IsConfigured() {
+			return resolvedBackupTarget{}, ErrBackupGitHubNotConfigured
+		}
+		store, storeErr := s.getOrCreateGitHubStore(ctx, ghCfg)
+		if storeErr != nil {
+			return resolvedBackupTarget{}, fmt.Errorf("init GitHub backup store: %w", storeErr)
+		}
+		return resolvedBackupTarget{
+			provider: BackupStorageProviderGitHub,
+			store:    store,
+			ghCfg:    ghCfg,
+		}, nil
+	}
+
+	s3Cfg, loadErr := s.loadS3Config(ctx)
+	if loadErr != nil {
+		return resolvedBackupTarget{}, loadErr
+	}
+	if s3Cfg == nil || !s3Cfg.IsConfigured() {
+		return resolvedBackupTarget{}, ErrBackupS3NotConfigured
+	}
+	store, storeErr := s.getOrCreateStore(ctx, s3Cfg)
+	if storeErr != nil {
+		return resolvedBackupTarget{}, fmt.Errorf("init object store: %w", storeErr)
+	}
+	return resolvedBackupTarget{
+		provider: BackupStorageProviderS3,
+		store:    store,
+		s3Cfg:    s3Cfg,
+	}, nil
+}
+
+func (s *BackupService) buildGitHubMonthlyTag(cfg *BackupGitHubConfig, now time.Time) string {
+	prefix := defaultGitHubTagPrefix
+	if cfg != nil && strings.TrimSpace(cfg.TagPrefix) != "" {
+		prefix = strings.TrimSpace(cfg.TagPrefix)
+	}
+	return fmt.Sprintf("%s-%s", prefix, now.Format("2006-01"))
+}
+
+func (s *BackupService) buildGitHubKey(cfg *BackupGitHubConfig, now time.Time, backupID string, fileName string) (key string, location string) {
+	tag := s.buildGitHubMonthlyTag(cfg, now)
+	assetName := fileName
+	if backupID != "" {
+		if idx := strings.Index(fileName, "."); idx > 0 {
+			assetName = fileName[:idx] + "_" + backupID + fileName[idx:]
+		} else {
+			assetName = fileName + "_" + backupID
+		}
+	}
+	repo := ""
+	if cfg != nil {
+		repo = strings.TrimSpace(cfg.Repository)
+	}
+	return tag + "/" + assetName, fmt.Sprintf("%s@%s", repo, tag)
+}
+
+// CreateBackupWithOptions 创建数据库备份并上传到所选存储（S3 或 GitHub Releases），支持单次备份范围选项（如仅备份关键表）。
 func (s *BackupService) CreateBackupWithOptions(ctx context.Context, triggeredBy string, expireDays int, opts BackupOptions) (*BackupRecord, error) {
 	if s.shuttingDown.Load() {
 		return nil, infraerrors.ServiceUnavailable("SERVER_SHUTTING_DOWN", "server is shutting down")
@@ -1202,27 +1514,28 @@ func (s *BackupService) CreateBackupWithOptions(ctx context.Context, triggeredBy
 		s.opMu.Unlock()
 	}()
 
-	s3Cfg, err := s.loadS3Config(ctx)
+	target, err := s.resolveBackupTarget(ctx, opts.StorageProvider)
 	if err != nil {
 		return nil, err
-	}
-	if s3Cfg == nil || !s3Cfg.IsConfigured() {
-		return nil, ErrBackupS3NotConfigured
-	}
-
-	objectStore, err := s.getOrCreateStore(ctx, s3Cfg)
-	if err != nil {
-		return nil, fmt.Errorf("init object store: %w", err)
 	}
 
 	run, err := s.resolveBackupRun(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
+	if target.provider == BackupStorageProviderGitHub && !run.encrypted() {
+		return nil, ErrBackupGitHubNeedsRecipient
+	}
 	now := time.Now()
 	backupID := uuid.New().String()[:8]
 	fileName := s.backupFileNameForScope(now, run.mode.scope, run.encrypted())
-	s3Key := s.buildS3Key(s3Cfg, fileName)
+	var objectKey, storageProvider, storageLocation string
+	if target.provider == BackupStorageProviderGitHub {
+		objectKey, storageLocation = s.buildGitHubKey(target.ghCfg, now, backupID, fileName)
+		storageProvider = BackupStorageProviderGitHub
+	} else {
+		objectKey = s.buildS3Key(target.s3Cfg, fileName)
+	}
 
 	var expiresAt string
 	if expireDays > 0 {
@@ -1230,16 +1543,19 @@ func (s *BackupService) CreateBackupWithOptions(ctx context.Context, triggeredBy
 	}
 
 	record := &BackupRecord{
-		ID:          backupID,
-		Status:      "running",
-		BackupType:  "postgres",
-		Scope:       run.mode.scope,
-		Encrypted:   run.encrypted(),
-		FileName:    fileName,
-		S3Key:       s3Key,
-		TriggeredBy: triggeredBy,
-		StartedAt:   now.Format(time.RFC3339),
-		ExpiresAt:   expiresAt,
+		ID:              backupID,
+		Status:          "running",
+		BackupType:      "postgres",
+		Scope:           run.mode.scope,
+		Encrypted:       run.encrypted(),
+		FileName:        fileName,
+		S3Key:           objectKey,
+		TriggeredBy:     triggeredBy,
+		StartedAt:       now.Format(time.RFC3339),
+		ExpiresAt:       expiresAt,
+		StorageProvider: storageProvider,
+		StorageLocation: storageLocation,
+		PreserveRemote:  opts.PreserveRemote,
 	}
 
 	archivePath, sizeBytes, digest, err := s.createCompressedBackupFileForRun(ctx, run)
@@ -1256,7 +1572,7 @@ func (s *BackupService) CreateBackupWithOptions(ctx context.Context, triggeredBy
 	if err := s.saveRecord(ctx, record); err != nil {
 		return nil, fmt.Errorf("save initial record: %w", err)
 	}
-	if err := s.uploadBackupArchive(ctx, record, objectStore, s3Cfg, archivePath); err != nil {
+	if err := s.uploadBackupArchiveForTarget(ctx, record, target, now, archivePath); err != nil {
 		record.Status = "failed"
 		record.ErrorMsg = err.Error()
 		record.FinishedAt = time.Now().Format(time.RFC3339)
@@ -1278,7 +1594,7 @@ func (s *BackupService) StartBackup(ctx context.Context, triggeredBy string, exp
 	return s.StartBackupWithOptions(ctx, triggeredBy, expireDays, BackupOptions{})
 }
 
-// StartBackupWithOptions 异步创建备份，支持单次备份范围选项（如仅备份关键表）。
+// StartBackupWithOptions 异步创建备份，支持单次备份范围选项（如仅备份关键表）与存储目标。
 func (s *BackupService) StartBackupWithOptions(ctx context.Context, triggeredBy string, expireDays int, opts BackupOptions) (*BackupRecord, error) {
 	if s.shuttingDown.Load() {
 		return nil, infraerrors.ServiceUnavailable("SERVER_SHUTTING_DOWN", "server is shutting down")
@@ -1302,18 +1618,10 @@ func (s *BackupService) StartBackupWithOptions(ctx context.Context, triggeredBy 
 		}
 	}()
 
-	// 在返回前加载 S3 配置和创建 store，避免 goroutine 中配置被修改
-	s3Cfg, err := s.loadS3Config(ctx)
+	// 在返回前加载存储配置和创建 store，避免 goroutine 中配置被修改
+	target, err := s.resolveBackupTarget(ctx, opts.StorageProvider)
 	if err != nil {
 		return nil, err
-	}
-	if s3Cfg == nil || !s3Cfg.IsConfigured() {
-		return nil, ErrBackupS3NotConfigured
-	}
-
-	objectStore, err := s.getOrCreateStore(ctx, s3Cfg)
-	if err != nil {
-		return nil, fmt.Errorf("init object store: %w", err)
 	}
 
 	run, err := s.resolveBackupRun(ctx, opts)
@@ -1327,11 +1635,20 @@ func (s *BackupService) StartBackupWithOptions(ctx context.Context, triggeredBy 
 	if run.mode.requireRecipient && len(recipients) == 0 {
 		return nil, ErrBackupCriticalNeedsRecipient
 	}
+	if target.provider == BackupStorageProviderGitHub && len(recipients) == 0 {
+		return nil, ErrBackupGitHubNeedsRecipient
+	}
 
 	now := time.Now()
 	backupID := uuid.New().String()[:8]
 	fileName := s.backupFileNameForScope(now, run.mode.scope, run.encrypted())
-	s3Key := s.buildS3Key(s3Cfg, fileName)
+	var objectKey, storageProvider, storageLocation string
+	if target.provider == BackupStorageProviderGitHub {
+		objectKey, storageLocation = s.buildGitHubKey(target.ghCfg, now, backupID, fileName)
+		storageProvider = BackupStorageProviderGitHub
+	} else {
+		objectKey = s.buildS3Key(target.s3Cfg, fileName)
+	}
 
 	var expiresAt string
 	if expireDays > 0 {
@@ -1339,17 +1656,20 @@ func (s *BackupService) StartBackupWithOptions(ctx context.Context, triggeredBy 
 	}
 
 	record := &BackupRecord{
-		ID:          backupID,
-		Status:      "running",
-		BackupType:  "postgres",
-		Scope:       run.mode.scope,
-		Encrypted:   run.encrypted(),
-		FileName:    fileName,
-		S3Key:       s3Key,
-		TriggeredBy: triggeredBy,
-		StartedAt:   now.Format(time.RFC3339),
-		ExpiresAt:   expiresAt,
-		Progress:    "pending",
+		ID:              backupID,
+		Status:          "running",
+		BackupType:      "postgres",
+		Scope:           run.mode.scope,
+		Encrypted:       run.encrypted(),
+		FileName:        fileName,
+		S3Key:           objectKey,
+		TriggeredBy:     triggeredBy,
+		StartedAt:       now.Format(time.RFC3339),
+		ExpiresAt:       expiresAt,
+		Progress:        "pending",
+		StorageProvider: storageProvider,
+		StorageLocation: storageLocation,
+		PreserveRemote:  opts.PreserveRemote,
 	}
 
 	if err := s.saveRecord(ctx, record); err != nil {
@@ -1378,14 +1698,14 @@ func (s *BackupService) StartBackupWithOptions(ctx context.Context, triggeredBy 
 				_ = s.saveRecord(context.Background(), record)
 			}
 		}()
-		s.executeBackup(record, objectStore, s3Cfg, run)
+		s.executeBackup(record, target, now, run)
 	}()
 
 	return &result, nil
 }
 
 // executeBackup 后台执行备份（独立于 HTTP context）
-func (s *BackupService) executeBackup(record *BackupRecord, objectStore BackupObjectStore, s3Cfg *BackupS3Config, run resolvedBackupRun) {
+func (s *BackupService) executeBackup(record *BackupRecord, target resolvedBackupTarget, now time.Time, run resolvedBackupRun) {
 	ctx, cancel := context.WithTimeout(s.bgCtx, 30*time.Minute)
 	defer cancel()
 
@@ -1408,7 +1728,7 @@ func (s *BackupService) executeBackup(record *BackupRecord, objectStore BackupOb
 	// 阶段2: 单对象或分卷上传
 	record.Progress = "uploading"
 	_ = s.saveRecord(ctx, record)
-	if err := s.uploadBackupArchive(ctx, record, objectStore, s3Cfg, archivePath); err != nil {
+	if err := s.uploadBackupArchiveForTarget(ctx, record, target, now, archivePath); err != nil {
 		record.Status = "failed"
 		record.ErrorMsg = err.Error()
 		record.Progress = ""
@@ -1680,7 +2000,25 @@ func (l *limitedArchiveWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *BackupService) uploadBackupArchive(ctx context.Context, record *BackupRecord, objectStore BackupObjectStore, cfg *BackupS3Config, archivePath string) error {
+func (s *BackupService) uploadSingleObject(ctx context.Context, objectStore BackupObjectStore, key string, filePath string, contentType string) (string, error) {
+	if located, ok := objectStore.(BackupObjectStoreWithLocator); ok {
+		_, resolvedKey, err := located.UploadFileLocated(ctx, key, filePath, contentType)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(resolvedKey) != "" {
+			return resolvedKey, nil
+		}
+		return key, nil
+	}
+	if _, err := objectStore.UploadFile(ctx, key, filePath, contentType); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+func (s *BackupService) uploadBackupArchiveForTarget(ctx context.Context, record *BackupRecord, target resolvedBackupTarget, now time.Time, archivePath string) error {
+	objectStore := target.store
 	info, err := os.Stat(archivePath)
 	if err != nil {
 		return fmt.Errorf("stat backup archive: %w", err)
@@ -1689,12 +2027,22 @@ func (s *BackupService) uploadBackupArchive(ctx context.Context, record *BackupR
 	if partSize <= 0 {
 		partSize = defaultBackupPartSizeBytes
 	}
+	if target.provider == BackupStorageProviderGitHub && partSize > githubMaxAssetPartBytes {
+		partSize = githubMaxAssetPartBytes
+	}
 	if info.Size() <= partSize {
-		if _, err := objectStore.UploadFile(ctx, record.S3Key, archivePath, backupContentType(record)); err != nil {
+		resolvedKey, upErr := s.uploadSingleObject(ctx, objectStore, record.S3Key, archivePath, backupContentType(record))
+		if upErr != nil {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), backupObjectCleanupTimeout)
 			cleanupErr := deleteBackupObjectKeys(cleanupCtx, objectStore, record)
 			cleanupCancel()
-			return errors.Join(fmt.Errorf("backup upload: %w", err), cleanupErr)
+			return errors.Join(fmt.Errorf("backup upload: %w", upErr), cleanupErr)
+		}
+		record.S3Key = resolvedKey
+		if target.provider == BackupStorageProviderGitHub && target.ghCfg != nil {
+			if _, actualTag, _ := parseGitHubObjectKey(resolvedKey); actualTag != "" {
+				record.StorageLocation = fmt.Sprintf("%s@%s", target.ghCfg.Repository, actualTag)
+			}
 		}
 		record.Parts = nil
 		return nil
@@ -1711,17 +2059,29 @@ func (s *BackupService) uploadBackupArchive(ctx context.Context, record *BackupR
 		}
 		_ = cleanupBackupFiles(paths...)
 	}()
-	if cfg == nil {
+	if target.provider == BackupStorageProviderS3 && target.s3Cfg == nil {
 		return errors.New("backup S3 config is unavailable for split upload")
 	}
 
 	record.S3Key = ""
 	record.Parts = make([]BackupPart, 0, len(localParts))
-	partRoot := strings.TrimRight(s.buildS3Key(cfg, record.ID), "/")
+	var partRoot string
+	var ghTag string
+	if target.provider == BackupStorageProviderGitHub {
+		ghTag = s.buildGitHubMonthlyTag(target.ghCfg, now)
+	} else {
+		partRoot = strings.TrimRight(s.buildS3Key(target.s3Cfg, record.ID), "/")
+	}
 	for _, part := range localParts {
+		var partKey string
+		if target.provider == BackupStorageProviderGitHub {
+			partKey = fmt.Sprintf("%s/%s.part-%06d", ghTag, record.FileName+"_"+record.ID, part.Index)
+		} else {
+			partKey = s.buildBackupPartKey(partRoot, part.Index)
+		}
 		record.Parts = append(record.Parts, BackupPart{
 			Index:     part.Index,
-			S3Key:     s.buildBackupPartKey(partRoot, part.Index),
+			S3Key:     partKey,
 			SizeBytes: part.SizeBytes,
 			SHA256:    part.SHA256,
 		})
@@ -1730,14 +2090,16 @@ func (s *BackupService) uploadBackupArchive(ctx context.Context, record *BackupR
 		return fmt.Errorf("save split backup plan: %w", err)
 	}
 	for i, part := range localParts {
-		if _, err := objectStore.UploadFile(ctx, record.Parts[i].S3Key, part.Path, "application/octet-stream"); err != nil {
+		resolvedKey, upErr := s.uploadSingleObject(ctx, objectStore, record.Parts[i].S3Key, part.Path, "application/octet-stream")
+		if upErr != nil {
 			// PUT 可能已经在对象存储端成功、但客户端因超时收到错误；
 			// 因此失败时清理整份分卷计划，而不只清理此前返回成功的卷。
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), backupObjectCleanupTimeout)
 			cleanupErr := deleteBackupObjectKeys(cleanupCtx, objectStore, record)
 			cleanupCancel()
-			return errors.Join(fmt.Errorf("upload backup part %d: %w", part.Index, err), cleanupErr)
+			return errors.Join(fmt.Errorf("upload backup part %d: %w", part.Index, upErr), cleanupErr)
 		}
+		record.Parts[i].S3Key = resolvedKey
 	}
 	return nil
 }
@@ -2146,11 +2508,7 @@ func (s *BackupService) GetBackupDownloadURL(ctx context.Context, backupID strin
 		return download, infraerrors.BadRequest("BACKUP_NOT_COMPLETED", "backup is not completed")
 	}
 
-	s3Cfg, err := s.loadS3Config(ctx)
-	if err != nil {
-		return download, err
-	}
-	objectStore, err := s.getOrCreateStore(ctx, s3Cfg)
+	objectStore, err := s.getStoreForRecord(ctx, record)
 	if err != nil {
 		return download, err
 	}
@@ -2186,6 +2544,75 @@ func (s *BackupService) GetBackupDownloadURL(ctx context.Context, backupID strin
 }
 
 // ─── 内部方法 ───
+
+func (s *BackupService) loadGitHubConfig(ctx context.Context) (*BackupGitHubConfig, error) {
+	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupGitHubConfig)
+	if err != nil || raw == "" {
+		return nil, nil //nolint:nilnil // no config is a valid state
+	}
+	var cfg BackupGitHubConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, ErrBackupGitHubConfigCorrupt
+	}
+	if cfg.Token != "" {
+		decrypted, decErr := s.encryptor.Decrypt(cfg.Token)
+		if decErr != nil {
+			logger.LegacyPrintf("service.backup", "[Backup] GitHub Token 解密失败: %v", decErr)
+		} else {
+			cfg.Token = decrypted
+		}
+	}
+	return &cfg, nil
+}
+
+func (s *BackupService) getOrCreateGitHubStore(ctx context.Context, cfg *BackupGitHubConfig) (BackupObjectStore, error) {
+	s.githubStoreMu.Lock()
+	defer s.githubStoreMu.Unlock()
+
+	if s.githubStore != nil && s.githubCfg != nil {
+		return s.githubStore, nil
+	}
+	if cfg == nil || !cfg.IsConfigured() {
+		return nil, ErrBackupGitHubNotConfigured
+	}
+	validated := *cfg
+	apiBaseURL, err := validateGitHubAPIBaseURL(ctx, validated.APIBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	validated.APIBaseURL = apiBaseURL
+
+	storeCtx := ctx
+	if ObjectStoreHTTPClientFromContext(storeCtx) == nil && adminOutboundHTTPClientFromContext(storeCtx) == nil {
+		storeCtx = WithObjectStoreHTTPClient(storeCtx, newGitHubBackupHTTPClient(0))
+	}
+	factory := s.githubStoreFactory
+	if factory == nil {
+		factory = defaultGitHubBackupStoreFactory
+	}
+	store, err := factory(storeCtx, &validated)
+	if err != nil {
+		return nil, err
+	}
+	s.githubStore = store
+	s.githubCfg = &validated
+	return store, nil
+}
+
+func (s *BackupService) getStoreForRecord(ctx context.Context, record *BackupRecord) (BackupObjectStore, error) {
+	if recordStorageProvider(record) == BackupStorageProviderGitHub {
+		ghCfg, err := s.loadGitHubConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.getOrCreateGitHubStore(ctx, ghCfg)
+	}
+	s3Cfg, err := s.loadS3Config(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.getOrCreateStore(ctx, s3Cfg)
+}
 
 func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, error) {
 	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupS3Config)
@@ -2367,7 +2794,7 @@ func (s *BackupService) trimRecordsLocked(records []BackupRecord) []BackupRecord
 			if records[i].Status != status {
 				continue
 			}
-			if status == "completed" {
+			if status == "completed" && !records[i].PreserveRemote {
 				if err := s.deleteBackupObjects(ctx, &records[i]); err != nil {
 					logger.LegacyPrintf("service.backup", "[Backup] 记录数已达上限，但备份 %s 的对象删除失败，保留记录待下次重试: %v", records[i].ID, err)
 					continue
@@ -2390,7 +2817,7 @@ func (s *BackupService) trimRecordsLocked(records []BackupRecord) []BackupRecord
 }
 
 func (s *BackupService) cleanupOldBackups(ctx context.Context, schedule *BackupScheduleConfig) error {
-	if schedule == nil {
+	if schedule == nil || schedule.DisableCleanup {
 		return nil
 	}
 
@@ -2411,6 +2838,10 @@ func (s *BackupService) cleanupOldBackups(ctx context.Context, schedule *BackupS
 	var toKeep []BackupRecord
 
 	for i, r := range records {
+		if r.PreserveRemote {
+			toKeep = append(toKeep, r)
+			continue
+		}
 		shouldDelete := false
 
 		// 按保留份数清理
@@ -2488,6 +2919,20 @@ func backupObjectKeys(record *BackupRecord) []string {
 func (s *BackupService) deleteBackupObjects(ctx context.Context, record *BackupRecord) error {
 	if len(backupObjectKeys(record)) == 0 {
 		return nil
+	}
+	if recordStorageProvider(record) == BackupStorageProviderGitHub {
+		ghCfg, err := s.loadGitHubConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if ghCfg == nil || !ghCfg.IsConfigured() {
+			return nil
+		}
+		objectStore, err := s.getOrCreateGitHubStore(ctx, ghCfg)
+		if err != nil {
+			return err
+		}
+		return deleteBackupObjectKeys(ctx, objectStore, record)
 	}
 	s3Cfg, err := s.loadS3Config(ctx)
 	if err != nil {

@@ -5,6 +5,9 @@ import BackupView from '../BackupView.vue'
 
 const {
   getS3Config,
+  getGitHubConfig,
+  updateGitHubConfig,
+  testGitHubConnection,
   getImageStorageConfig,
   getSchedule,
   updateSchedule,
@@ -13,6 +16,9 @@ const {
   getDownloadURL,
 } = vi.hoisted(() => ({
   getS3Config: vi.fn(),
+  getGitHubConfig: vi.fn(),
+  updateGitHubConfig: vi.fn(),
+  testGitHubConnection: vi.fn(),
   getImageStorageConfig: vi.fn(),
   getSchedule: vi.fn(),
   updateSchedule: vi.fn(),
@@ -27,6 +33,9 @@ vi.mock('@/api', () => ({
       getS3Config,
       updateS3Config: vi.fn(),
       testS3Connection: vi.fn(),
+      getGitHubConfig,
+      updateGitHubConfig,
+      testGitHubConnection,
       getImageStorageConfig,
       updateImageStorageConfig: vi.fn(),
       testImageStorageConnection: vi.fn(),
@@ -95,6 +104,9 @@ function mountBackupView() {
 describe('admin BackupView 分卷备份', () => {
   beforeEach(() => {
     getS3Config.mockResolvedValue({})
+    getGitHubConfig.mockResolvedValue({ repository: '', token_configured: false, tag_prefix: 'sub2api-backup', api_base_url: 'https://api.github.com' })
+    updateGitHubConfig.mockReset()
+    testGitHubConnection.mockReset()
     getImageStorageConfig.mockResolvedValue({ config: {}, secret_configured: false })
     getSchedule.mockResolvedValue({ enabled: false, cron_expr: '', retain_days: 14, retain_count: 10 })
     updateSchedule.mockReset()
@@ -204,10 +216,9 @@ describe('admin BackupView 分卷备份', () => {
     await flushPromises()
     expect(scheduleToggle.attributes('aria-checked')).toBe('true')
 
-    // 点击定时备份卡片的保存按钮（页面中第 3 个 common.save 按钮：S3 / 异步生图 / 定时备份）
-    const saveButtons = wrapper.findAll('button').filter(button => button.text().includes('common.save'))
-    expect(saveButtons).toHaveLength(3)
-    await saveButtons[2].trigger('click')
+    const saveScheduleBtn = wrapper.find('[data-testid="save-schedule-btn"]')
+    expect(saveScheduleBtn.exists()).toBe(true)
+    await saveScheduleBtn.trigger('click')
     await flushPromises()
 
     expect(updateSchedule).toHaveBeenCalledWith({
@@ -215,6 +226,8 @@ describe('admin BackupView 分卷备份', () => {
       cron_expr: '0 2 * * *',
       retain_days: 14,
       retain_count: 10,
+      disable_cleanup: false,
+      storage_provider: 's3',
       critical_only: true,
       age_recipients: [],
       max_rate_mbps: 0,
@@ -377,16 +390,16 @@ describe('admin BackupView 分卷备份', () => {
     const textareaEl = ageTextarea.exists() ? ageTextarea : wrapper.find('[data-testid="schedule-age-recipients-input"]')
     const rateInput = wrapper.find('[data-testid="schedule-max-rate-input"] input')
     const rateEl = rateInput.exists() ? rateInput : wrapper.find('[data-testid="schedule-max-rate-input"]')
-    const saveButtons = wrapper.findAll('button').filter(button => button.text().includes('common.save'))
-    expect(saveButtons).toHaveLength(3)
+    const saveScheduleBtn = wrapper.find('[data-testid="save-schedule-btn"]')
+    expect(saveScheduleBtn.exists()).toBe(true)
 
     // 整份粘贴 age-keygen 输出（含前两行注释 + 第 3 行私钥）时立即展示私钥拦截告警并禁止提交
     await textareaEl.setValue(`# created: 2026-11-27T00:00:00Z\n# public key: ${validKey}\nAGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ`)
     await flushPromises()
     expect(wrapper.find('[data-testid="schedule-age-error-alert"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('admin.backup.schedule.agePrivateKeyForbidden')
-    expect(saveButtons[2].attributes('disabled')).toBeDefined()
-    await saveButtons[2].trigger('click')
+    expect(saveScheduleBtn.attributes('disabled')).toBeDefined()
+    await saveScheduleBtn.trigger('click')
     await flushPromises()
     expect(updateSchedule).not.toHaveBeenCalled()
 
@@ -395,18 +408,20 @@ describe('admin BackupView 分卷备份', () => {
     await rateEl.setValue('15')
     await flushPromises()
     expect(wrapper.find('[data-testid="schedule-age-error-alert"]').exists()).toBe(false)
-    expect(saveButtons[2].attributes('disabled')).toBeUndefined()
+    expect(saveScheduleBtn.attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[data-testid="schedule-age-status-badge"]').text()).toContain('admin.backup.schedule.ageStatusDisabled')
     expect(wrapper.find('[data-testid="schedule-age-unsaved-badge"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('admin.backup.schedule.ageEncryptionActive')
 
-    await saveButtons[2].trigger('click')
+    await saveScheduleBtn.trigger('click')
     await flushPromises()
     expect(updateSchedule).toHaveBeenCalledWith({
       enabled: false,
       cron_expr: '0 2 * * *',
       retain_days: 14,
       retain_count: 10,
+      disable_cleanup: false,
+      storage_provider: 's3',
       critical_only: false,
       age_recipients: [validKey],
       max_rate_mbps: 15,
@@ -434,6 +449,101 @@ describe('admin BackupView 分卷备份', () => {
 
     expect(wrapper.find('[data-testid="schedule-age-server-forced-alert"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="schedule-age-status-badge"]').text()).toContain('admin.backup.schedule.ageStatusServerForced')
+    wrapper.unmount()
+  })
+
+  it('支持配置 GitHub Releases 私有仓库、不自动清理（永久保留）与 0 天回显', async () => {
+    const validKey = `age1${'q'.repeat(58)}`
+    getGitHubConfig.mockResolvedValue({
+      repository: 'acme/backups',
+      token_configured: true,
+      tag_prefix: 'sub2api-backup',
+      api_base_url: 'https://api.github.com',
+    })
+    getSchedule.mockResolvedValue({
+      enabled: true,
+      cron_expr: '2 * * * *',
+      retain_days: 0,
+      retain_count: 0,
+      disable_cleanup: true,
+      storage_provider: 'github',
+      critical_only: true,
+      age_recipients: [validKey],
+      age_encryption_enabled: true,
+    })
+    listBackups.mockResolvedValue({
+      items: [
+        {
+          ...baseRecord('gh-1'),
+          file_name: 'sub2api_20261201_020000.critical.sql.gz.age',
+          s3_key: 'asset:9001/sub2api-backup-2026-12/sub2api_20261201_020000.critical.sql.gz.age',
+          scope: 'critical',
+          encrypted: true,
+          storage_provider: 'github',
+          storage_location: 'acme/backups@sub2api-backup-2026-12',
+          preserve_remote: true,
+          expires_at: '',
+        },
+      ],
+    })
+    updateGitHubConfig.mockResolvedValue({
+      repository: 'acme/backups',
+      token_configured: true,
+      tag_prefix: 'crit',
+      api_base_url: 'https://api.github.com',
+    })
+    testGitHubConnection.mockResolvedValue({ ok: true, message: 'connection successful' })
+    updateSchedule.mockResolvedValue({
+      enabled: true,
+      cron_expr: '2 * * * *',
+      retain_days: 0,
+      retain_count: 0,
+      disable_cleanup: true,
+      storage_provider: 'github',
+      critical_only: true,
+      age_recipients: [validKey],
+      max_rate_mbps: 0,
+      age_encryption_enabled: true,
+    })
+    createBackup.mockResolvedValue({
+      ...baseRecord('gh-manual'),
+      status: 'completed',
+      storage_provider: 'github',
+    })
+
+    const wrapper = mountBackupView()
+    await flushPromises()
+
+    // 0 天/0 份不被误覆盖为 14/10，且不自动清理开关处于开启态并禁用输入框
+    const disableToggle = wrapper.find('[data-testid="schedule-disable-cleanup-toggle"]')
+    expect(disableToggle.attributes('aria-checked')).toBe('true')
+    const retainDaysInput = wrapper.find('[data-testid="schedule-retain-days-input"] input')
+    const retainDaysEl = retainDaysInput.exists() ? retainDaysInput : wrapper.find('[data-testid="schedule-retain-days-input"]')
+    expect((retainDaysEl.element as HTMLInputElement).value).toBe('0')
+    expect(retainDaysEl.attributes('disabled')).toBeDefined()
+
+    // 表格展示 GitHub 与永久保留标签
+    expect(wrapper.text()).toContain('admin.backup.scope.github')
+    expect(wrapper.text()).toContain('admin.backup.scope.permanent')
+
+    // 保存并测试 GitHub 配置
+    await wrapper.find('[data-testid="test-github-btn"]').trigger('click')
+    await wrapper.find('[data-testid="save-github-btn"]').trigger('click')
+    await flushPromises()
+    expect(testGitHubConnection).toHaveBeenCalled()
+    expect(updateGitHubConfig).toHaveBeenCalled()
+
+    // 手动创建备份沿用 github 存储目标与 0 过期天数
+    const createBtn = wrapper.findAll('button').find(button =>
+      button.text().includes('admin.backup.operations.createBackup'),
+    )
+    await createBtn!.trigger('click')
+    await flushPromises()
+    expect(createBackup).toHaveBeenCalledWith({
+      expire_days: 0,
+      critical_only: true,
+      storage_provider: 'github',
+    })
     wrapper.unmount()
   })
 })

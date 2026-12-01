@@ -105,6 +105,25 @@ export default {
         testFailed: 'S3 connection test failed',
         saved: 'S3 configuration saved'
       },
+      github: {
+        title: 'GitHub Releases Storage',
+        descriptionPrefix: 'Host age-encrypted critical snapshots as private GitHub Release assets with zero storage fees (see',
+        guideLink: 'GitHub Private Repo Setup Guide',
+        descriptionSuffix: ')',
+        repository: 'Private Repository (owner/repo)',
+        repositoryPlaceholder: 'e.g. your-org/sub2api-backups',
+        token: 'Personal Access Token',
+        tokenConfigured: 'Already configured, leave empty to keep',
+        tokenPlaceholder: 'Fine-grained PAT scoped to this private repo with Contents: Read and write',
+        tagPrefix: 'Release Tag Prefix',
+        tagPrefixHint: 'Automatically rolls monthly releases (e.g. sub2api-backup-2026-12), rolls over at 950 assets per release, and splits files above 1.9 GiB.',
+        apiBaseUrl: 'API Base URL (Optional)',
+        apiBaseUrlPlaceholder: 'Defaults to https://api.github.com',
+        securityNotice: 'Security invariant: only Private repositories are allowed and age public-key encryption is mandatory — plaintext backups are never uploaded. Downloads use short-lived signed GitHub URLs without exposing the token.',
+        testSuccess: 'GitHub private repository connection verified',
+        testFailed: 'GitHub connection test failed',
+        saved: 'GitHub storage configuration saved'
+      },
       imageStorage: {
         title: 'Async image object storage',
         description: 'Enables the asynchronous image endpoints and offloads generated images to object storage, keeping only short links in Redis. Shares the S3 client with backups and takes effect on save — no restart needed.',
@@ -122,13 +141,23 @@ export default {
         title: 'Scheduled Backup',
         description: 'Configure automatic scheduled backups',
         enabled: 'Enable Scheduled Backup',
+        storageProvider: 'Backup Storage Target',
+        storageProviderHint: 'Choose where backups are uploaded. Encrypted critical-table snapshots can be hosted on private GitHub Releases at zero storage cost, optionally with automatic cleanup disabled.',
+        storageS3: 'S3 / Cloudflare R2',
+        storageGitHub: 'GitHub Releases (Private Repo)',
+        storageGitHubMissingConfig: 'GitHub private repository and token are not configured yet. Configure and save them in "GitHub Releases Storage" above first.',
+        storageGitHubNeedsAge: 'GitHub Releases backups require age public-key encryption. Enter at least one age1... public key below.',
+        storageGitHubNotice: 'Critical snapshots are archived into monthly releases of your private GitHub repository at zero storage cost. For high-frequency schedules (e.g. hourly), keep cadence reasonable to respect GitHub Acceptable Use policies.',
+        disableCleanup: 'Disable Auto-Cleanup (Keep Forever)',
+        disableCleanupHint: 'Backups never expire and remote assets are never auto-deleted. Even when the local table rolls past 100 entries, remote GitHub Release assets or S3 objects remain intact.',
+        disableCleanupActiveNotice: 'Auto-cleanup is disabled: expire days and max retain count are set to 0, and remote archives are kept permanently unless deleted manually.',
         criticalOnly: 'Critical Tables Only',
         criticalOnlyHint: 'Preserves all table schemas and backs up core business data (users, balances, API keys, accounts, groups, orders, settings, etc.), while skipping high-volume log, monitoring, capture/trace, and ephemeral tables. Critical snapshots must be restored manually into an empty database and cannot use one-click online restore.',
         criticalForcedByServer: 'Critical snapshot mode is enforced by server config (backup.exclude_table_data). All scheduled and manual backups use the server exclude list.',
-        ageEncryptionActive: 'age public-key encryption is active. Backup archives are encrypted (.age) before staging and upload to S3/R2.',
+        ageEncryptionActive: 'age public-key encryption is active. Backup archives are encrypted (.age) before staging and upload.',
         ageRecipients: 'age Public-Key Encryption',
         ageRecipientsPlaceholder: 'One age1... public key per line; leave empty for none',
-        ageRecipientsHint: 'The server stores public keys only and never holds private keys. When configured, both scheduled and manual backups are X25519-encrypted (.age) before staging and upload, protecting data even if R2/S3 credentials leak.',
+        ageRecipientsHint: 'The server stores public keys only and never holds private keys. When configured, both scheduled and manual backups are X25519-encrypted (.age) before staging and upload, protecting data even if storage credentials leak.',
         ageKeygenHint: 'Generate a keypair locally (keep the private key offline):',
         ageDecryptHint: 'Decrypt and restore manually into an empty database:',
         ageStatusEnabled: 'Enabled ({count} key(s))',
@@ -153,6 +182,7 @@ export default {
       operations: {
         title: 'Backup Records',
         description: 'Create manual backups and manage existing backup records',
+        storageProvider: 'Storage Target',
         criticalOnly: 'Critical Only',
         createBackup: 'Create Backup',
         backing: 'Backing up...',
@@ -166,7 +196,10 @@ export default {
       },
       scope: {
         critical: 'Critical',
-        encrypted: 'Encrypted'
+        encrypted: 'Encrypted',
+        github: 'GitHub',
+        s3: 'S3/R2',
+        permanent: 'Permanent'
       },
       columns: {
         status: 'Status',
@@ -239,6 +272,29 @@ export default {
           unchecked: 'Unchecked'
         },
         freeTier: 'R2 Free Tier: 10GB storage + 1M Class A requests + 10M Class B requests per month — more than enough for database backups.'
+      },
+      githubGuide: {
+        title: 'GitHub Private Releases Backup Guide',
+        intro: 'Host age-encrypted critical snapshots as private GitHub Release assets at zero storage cost: supports up to 2 GiB per asset (auto-split at 1.9 GiB) and optional "Disable Auto-Cleanup" archival.',
+        step1: {
+          title: 'Create a Private Repository (with README)',
+          line1: 'Sign in to GitHub and create a dedicated repository (e.g. your-org/sub2api-backups)',
+          line2: 'Set visibility to Private — the server strictly refuses public repositories',
+          line3: 'Check "Add a README file" so the repository has an initial commit (empty repos cannot create Releases)'
+        },
+        step2: {
+          title: 'Create a Scoped Fine-grained PAT',
+          line1: 'Go to GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens',
+          line2: 'Under Repository access, choose "Only select repositories" and pick only your backup repo',
+          line3: 'Grant only Contents: Read and write permission',
+          line4: 'Copy the generated token and save it on this page (encrypted at rest with AES-256-GCM)'
+        },
+        step3: {
+          title: 'Configure Mandatory age Public-Key Encryption',
+          line1: 'Enter at least one age1... public key in Scheduled Backup below (keep the private key offline)',
+          line2: 'Select GitHub Releases as the Backup Storage Target, optionally enable "Disable Auto-Cleanup", and save'
+        },
+        limitsNote: 'Note: Releases automatically roll monthly (e.g. sub2api-backup-2026-12, rolling to -p2 after 950 assets). Pick a reasonable Cron cadence for long-term archival.'
       }
     },
 

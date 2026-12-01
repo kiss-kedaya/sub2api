@@ -676,29 +676,57 @@ export function createMockApi(now = new Date()) {
     })
   }
   // Stateful backup, usage cleanup, and ticket preview stores so every upgraded workflow works interactively.
+  let demoBackupGitHubConfig = {
+    repository: 'kedaya-ops/sub2api-backups-private',
+    token_configured: true,
+    tag_prefix: 'sub2api-backup',
+    api_base_url: 'https://api.github.com',
+  }
   let demoBackupSchedule = {
     enabled: true,
-    cron_expr: '0 3 * * *',
+    cron_expr: '2 * * * *',
     retain_days: 7,
-    retain_count: 5,
+    retain_count: 35,
+    disable_cleanup: false,
+    storage_provider: 's3' as 's3' | 'github',
     critical_only: true,
-    age_recipients: [] as string[],
-    max_rate_mbps: 10,
+    age_recipients: [`age1${'q'.repeat(58)}`] as string[],
+    max_rate_mbps: 15,
     server_critical_forced: false,
-    age_encryption_enabled: false,
+    age_encryption_enabled: true,
     server_age_encryption_forced: false,
     server_age_recipient_count: 0,
+    s3_configured: true,
+    github_configured: true,
   }
   const demoBackups: Array<Record<string, unknown>> = [
+    {
+      id: 'bk-demo-gh',
+      status: 'completed',
+      backup_type: 'postgres',
+      scope: 'critical',
+      encrypted: true,
+      storage_provider: 'github',
+      storage_location: 'kedaya-ops/sub2api-backups-private@sub2api-backup-2026-12',
+      preserve_remote: true,
+      file_name: `sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_040200.critical.sql.gz.age`,
+      s3_key: `asset:9001/sub2api-backup-2026-12/sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_040200_bk-demo-gh.critical.sql.gz.age`,
+      size_bytes: 78_019_550,
+      triggered_by: 'scheduled',
+      started_at: new Date(now.getTime() - 2 * 3600_000).toISOString(),
+      finished_at: new Date(now.getTime() - 2 * 3600_000 + 31_000).toISOString(),
+      expires_at: '',
+    },
     {
       id: 'bk-demo-crit',
       status: 'completed',
       backup_type: 'postgres',
       scope: 'critical',
-      encrypted: false,
-      file_name: `sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_030000.critical.sql.gz`,
-      s3_key: `backups/2026/11/26/sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_030000.critical.sql.gz`,
-      size_bytes: 18_420_736,
+      encrypted: true,
+      storage_provider: 's3',
+      file_name: `sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_030200.critical.sql.gz.age`,
+      s3_key: `backups/2026/12/01/sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_030200.critical.sql.gz.age`,
+      size_bytes: 78_019_550,
       triggered_by: 'scheduled',
       started_at: new Date(now.getTime() - 6 * 3600_000).toISOString(),
       finished_at: new Date(now.getTime() - 6 * 3600_000 + 24_000).toISOString(),
@@ -710,8 +738,9 @@ export function createMockApi(now = new Date()) {
       backup_type: 'postgres',
       scope: '',
       encrypted: false,
+      storage_provider: 's3',
       file_name: `sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_010000.sql.gz`,
-      s3_key: `backups/2026/11/25/sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_010000.sql.gz`,
+      s3_key: `backups/2026/12/01/sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_010000.sql.gz`,
       size_bytes: 642_180_096,
       triggered_by: 'manual',
       started_at: new Date(now.getTime() - 26 * 3600_000).toISOString(),
@@ -1098,6 +1127,7 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/admin/settings/gateway-ip-notice') return { enabled: false, ips: [], message: '', rpm: 0, auto_add_enabled: false, sharing_window_minutes: 60, sharing_threshold: 3, key_disable_enabled: false, auto_entries: [] }
         if (path === '/api/v1/admin/settings/key-rotation-risk-ack') return { enabled: false, hours: 24 }
         if (path === '/api/v1/admin/backups/s3-config') return { endpoint: 'https://demo.r2.cloudflarestorage.com', region: 'auto', bucket: 'kedaya-preview-backups', access_key_id: 'DEMOKEY', prefix: 'backups/', force_path_style: false }
+        if (path === '/api/v1/admin/backups/github-config') return copy(demoBackupGitHubConfig)
         if (path === '/api/v1/admin/backups/image-storage') return { config: { enabled: false, reuse_backup_s3: false, bucket: '', prefix: '', public_base_url: '', presign_expiry_hours: 24, max_download_bytes: 10485760, endpoint: '', region: '', access_key_id: '', force_path_style: false }, secret_configured: false }
         if (path === '/api/v1/admin/backups/schedule') return copy(demoBackupSchedule)
         if (path === '/api/v1/admin/backups') return { items: copy(demoBackups) }
@@ -2505,6 +2535,27 @@ export function createMockApi(now = new Date()) {
         data.user.balance = Math.round((data.user.balance + amount) * 100) / 100
         return { transferred_quota: amount, balance: data.user.balance }
       }
+      if (method === 'PUT' && path === '/api/v1/admin/backups/github-config') {
+        const repo = typeof body.repository === 'string' ? body.repository.trim() : ''
+        const token = typeof body.token === 'string' ? body.token.trim() : ''
+        const tagPrefix = typeof body.tag_prefix === 'string' && body.tag_prefix.trim() ? body.tag_prefix.trim() : 'sub2api-backup'
+        const apiBaseUrl = typeof body.api_base_url === 'string' && body.api_base_url.trim() ? body.api_base_url.trim() : 'https://api.github.com'
+        demoBackupGitHubConfig = {
+          repository: repo,
+          token_configured: Boolean(token) || (demoBackupGitHubConfig.token_configured && apiBaseUrl === demoBackupGitHubConfig.api_base_url),
+          tag_prefix: tagPrefix,
+          api_base_url: apiBaseUrl,
+        }
+        demoBackupSchedule.github_configured = Boolean(demoBackupGitHubConfig.repository && demoBackupGitHubConfig.token_configured)
+        return copy(demoBackupGitHubConfig)
+      }
+      if (method === 'POST' && path === '/api/v1/admin/backups/github-config/test') {
+        const repo = typeof body.repository === 'string' ? body.repository.trim() : ''
+        if (!repo || !repo.includes('/')) {
+          return { ok: false, message: 'repository must be in owner/repo format' }
+        }
+        return { ok: true, message: 'connection successful' }
+      }
       if (method === 'PUT' && path === '/api/v1/admin/backups/schedule') {
         const rawRecipients = Array.isArray(body.age_recipients) ? body.age_recipients : []
         for (const item of rawRecipients) {
@@ -2533,12 +2584,16 @@ export function createMockApi(now = new Date()) {
         if (!Number.isInteger(rawRate) || rawRate < 0 || rawRate > 500) {
           throw new PreviewError(400, 'max_rate_mbps must be between 0 and 500')
         }
+        const disableCleanup = Boolean(body.disable_cleanup)
+        const storageProvider = body.storage_provider === 'github' ? 'github' : 's3'
         demoBackupSchedule = {
           ...demoBackupSchedule,
           enabled: Boolean(body.enabled),
           cron_expr: typeof body.cron_expr === 'string' && body.cron_expr.trim() ? body.cron_expr.trim() : demoBackupSchedule.cron_expr,
-          retain_days: Number.isFinite(Number(body.retain_days)) ? Number(body.retain_days) : demoBackupSchedule.retain_days,
-          retain_count: Number.isFinite(Number(body.retain_count)) ? Number(body.retain_count) : demoBackupSchedule.retain_count,
+          retain_days: disableCleanup ? 0 : (Number.isFinite(Number(body.retain_days)) ? Number(body.retain_days) : demoBackupSchedule.retain_days),
+          retain_count: disableCleanup ? 0 : (Number.isFinite(Number(body.retain_count)) ? Number(body.retain_count) : demoBackupSchedule.retain_count),
+          disable_cleanup: disableCleanup,
+          storage_provider: storageProvider,
           critical_only: Boolean(body.critical_only),
           age_recipients: recipients,
           max_rate_mbps: rawRate,
@@ -2548,6 +2603,7 @@ export function createMockApi(now = new Date()) {
       }
       if (method === 'POST' && path === '/api/v1/admin/backups') {
         const critical = Boolean(body.critical_only)
+        const storageProvider = body.storage_provider === 'github' ? 'github' : 's3'
         const encrypted = Boolean(demoBackupSchedule.age_encryption_enabled)
         const expireDays = Number.isFinite(Number(body.expire_days)) ? Number(body.expire_days) : 14
         const id = `bk-demo-${nextBackupSeq++}`
@@ -2560,9 +2616,12 @@ export function createMockApi(now = new Date()) {
           backup_type: 'postgres',
           scope: critical ? 'critical' : '',
           encrypted,
+          storage_provider: storageProvider,
+          storage_location: storageProvider === 'github' ? `${demoBackupGitHubConfig.repository}@${demoBackupGitHubConfig.tag_prefix}-${now.toISOString().slice(0, 7)}` : '',
+          preserve_remote: storageProvider === 'github' && expireDays === 0,
           file_name: fileName,
-          s3_key: `backups/2026/11/26/${fileName}`,
-          size_bytes: critical ? 19_120_000 : 655_000_000,
+          s3_key: storageProvider === 'github' ? `asset:${9100 + nextBackupSeq}/${demoBackupGitHubConfig.tag_prefix}-${now.toISOString().slice(0, 7)}/${fileName}` : `backups/2026/12/01/${fileName}`,
+          size_bytes: critical ? 78_019_550 : 655_000_000,
           triggered_by: 'manual',
           started_at: new Date().toISOString(),
           finished_at: new Date().toISOString(),

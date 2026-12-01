@@ -105,6 +105,25 @@ export default {
         testFailed: 'S3 连接测试失败',
         saved: 'S3 配置已保存'
       },
+      github: {
+        title: 'GitHub Releases 存储配置',
+        descriptionPrefix: '将 age 加密后的关键表快照托管到 GitHub 私有仓库 Releases（免存储费，查看',
+        guideLink: 'GitHub 私有仓库配置教程',
+        descriptionSuffix: '）',
+        repository: '私有仓库（owner/repo）',
+        repositoryPlaceholder: '例如 your-org/sub2api-backups',
+        token: 'Personal Access Token',
+        tokenConfigured: '已配置，留空保持不变',
+        tokenPlaceholder: '填写仅限该私有仓库 Contents 读写权限的 Fine-grained PAT',
+        tagPrefix: 'Release 标签前缀',
+        tagPrefixHint: '按月自动滚动创建 Release（如 sub2api-backup-2026-12），单 Release 满 950 份自动续卷，单文件上限 1.9 GiB（超限自动分卷）。',
+        apiBaseUrl: 'API 地址（可选）',
+        apiBaseUrlPlaceholder: '默认 https://api.github.com',
+        securityNotice: '安全强约束：仅允许 Private 私有仓库且必须配置 age 非对称公钥加密，严禁上传明文备份；下载走 GitHub 临时签名链接，不暴露 Token。',
+        testSuccess: 'GitHub 私有仓库连接测试成功',
+        testFailed: 'GitHub 连接测试失败',
+        saved: 'GitHub 存储配置已保存'
+      },
       imageStorage: {
         title: '异步生图对象存储',
         description: '开启后，异步生图接口可用，生成结果转存到对象存储，只把短链接写入 Redis。与备份共用同一套 S3 客户端，保存后立即生效，无需重启。',
@@ -122,13 +141,23 @@ export default {
         title: '定时备份',
         description: '配置自动定时备份',
         enabled: '启用定时备份',
+        storageProvider: '备份存储目标',
+        storageProviderHint: '选择备份上传目标。关键表加密快照可直接托管到 GitHub 私有仓库 Releases，免对象存储费用，也可配合下方「不自动清理」长期归档。',
+        storageS3: 'S3 / Cloudflare R2',
+        storageGitHub: 'GitHub Releases（私有仓库）',
+        storageGitHubMissingConfig: '尚未配置 GitHub 私有仓库与 Token，请先在上方「GitHub Releases 存储配置」中填写并保存。',
+        storageGitHubNeedsAge: '托管到 GitHub Releases 必须启用 age 公钥加密，请在下方填写至少一把 age1... 公钥。',
+        storageGitHubNotice: '关键表快照将自动按月归档到 GitHub 私有仓库 Releases（免费无存储计费）；如长期高频备份（如每小时一次），建议合理控制频率或周期归档以免触碰 GitHub 服务条款限流。',
+        disableCleanup: '不自动清理（永久保留）',
+        disableCleanupHint: '开启后所有备份永不过期且不自动删除远端文件；后台列表仅保留最近 100 条展示记录，滚动时也不会删除 GitHub Releases 或对象存储中的历史归档。',
+        disableCleanupActiveNotice: '已启用「不自动清理」：过期天数与保留份数已置为 0，远端归档将永久保留（需手动点击删除才会移除远端资产）。',
         criticalOnly: '只备份关键表',
         criticalOnlyHint: '保留全部表结构并完整备份用户、余额、API Key、账号、分组、订单、设置等核心业务数据，跳过用量日志、监控指标、抓包/追踪与临时队列等大表数据以大幅减小备份体积。此类快照仅支持手动恢复到空库，不支持页面一键在线恢复。',
         criticalForcedByServer: '服务端已通过 backup.exclude_table_data 强制开启关键表快照模式，所有定时与手动备份均按服务端排除清单执行。',
-        ageEncryptionActive: '已启用 age 非对称公钥加密，备份归档将在写入临时文件并上传 S3/R2 前自动加密（.age）。',
+        ageEncryptionActive: '已启用 age 非对称公钥加密，备份归档将在写入临时文件并上传前自动加密（.age）。',
         ageRecipients: 'age 非对称加密公钥',
         ageRecipientsPlaceholder: '每行粘贴一把 age1... 公钥，留空则不在后台额外配置',
-        ageRecipientsHint: '服务端仅保存公钥、绝不存储私钥。配置后，定时与手动备份都会在落盘和上传前自动使用 X25519 加密（.age），即使 R2/S3 凭证泄露也无法读取库内明文。',
+        ageRecipientsHint: '服务端仅保存公钥、绝不存储私钥。配置后，定时与手动备份都会在落盘和上传前自动使用 X25519 加密（.age），即使存储凭证泄露也无法读取库内明文。',
         ageKeygenHint: '本机生成密钥对（私钥仅离线保管）：',
         ageDecryptHint: '手动解密恢复到空库：',
         ageStatusEnabled: '已启用（{count} 把公钥）',
@@ -153,6 +182,7 @@ export default {
       operations: {
         title: '备份记录',
         description: '创建手动备份和管理已有备份记录',
+        storageProvider: '存储目标',
         criticalOnly: '仅关键表',
         createBackup: '创建备份',
         backing: '备份中...',
@@ -166,7 +196,10 @@ export default {
       },
       scope: {
         critical: '关键表',
-        encrypted: '已加密'
+        encrypted: '已加密',
+        github: 'GitHub',
+        s3: 'S3/R2',
+        permanent: '永久保留'
       },
       columns: {
         status: '状态',
@@ -239,6 +272,29 @@ export default {
           unchecked: '不勾选'
         },
         freeTier: 'R2 免费额度：10GB 存储 + 每月 100 万次 A 类请求 + 1000 万次 B 类请求，对数据库备份完全够用。'
+      },
+      githubGuide: {
+        title: 'GitHub 私有仓库 Releases 备份教程',
+        intro: '借助 GitHub 私有仓库的 Releases 资产免费托管 age 加密后的关键表快照：单文件支持最大 2 GiB（自动在 1.9 GiB 分卷），无需对象存储费用，且可开启「不自动清理」长期归档。',
+        step1: {
+          title: '创建私有仓库（务必勾选 Private 与 README）',
+          line1: '登录 GitHub，新建一个专用仓库（例如 your-org/sub2api-backups）',
+          line2: '可见性务必选择 Private（私有），服务端会强制拦截公开仓库',
+          line3: '勾选「Add a README file」初始化仓库（空仓库无法直接创建 Release）'
+        },
+        step2: {
+          title: '创建最小权限 Fine-grained PAT',
+          line1: '打开 GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens',
+          line2: 'Repository access 选择「Only select repositories」，仅勾选刚创建的私有备份仓库',
+          line3: 'Repository permissions 中仅授予 Contents: Read and write（无需其他权限）',
+          line4: '生成后复制 Token 粘贴到本页保存（服务端 AES-256-GCM 加密存储，不回显明文）'
+        },
+        step3: {
+          title: '配置 age 非对称公钥加密（强制）',
+          line1: '在下方「定时备份」填写至少一把 age1... 公钥（私钥仅保存在你本地离线设备）',
+          line2: '将「备份存储目标」切换为 GitHub Releases，按需打开「不自动清理（永久保留）」并保存'
+        },
+        limitsNote: '说明：备份会自动按月创建 Release（如 sub2api-backup-2026-12，单 Release 满 950 份自动续卷），无需手动维护；长期高频归档请结合实际恢复需求设置合理 Cron 频率。'
       }
     },
 

@@ -88,6 +88,108 @@
       </SettingPanel>
     </SettingsSection>
 
+    <!-- GitHub Releases Storage Config -->
+    <SettingsSection :title="t('admin.backup.github.title')">
+      <template #description>
+        {{ t('admin.backup.github.descriptionPrefix') }}
+        <UButton variant="link" class="p-0 align-baseline" @click="showGitHubGuide = true">
+          {{ t('admin.backup.github.guideLink') }}
+        </UButton>
+        {{ t('admin.backup.github.descriptionSuffix') }}
+      </template>
+      <template #actions>
+        <UButton
+          color="neutral"
+          variant="outline"
+          :loading="testingGitHub"
+          :disabled="testingGitHub"
+          data-testid="test-github-btn"
+          @click="testGitHub"
+        >
+          {{ testingGitHub ? t('common.loading') : t('admin.backup.s3.testConnection') }}
+        </UButton>
+        <UButton
+          :loading="savingGitHub"
+          :disabled="savingGitHub"
+          data-testid="save-github-btn"
+          @click="saveGitHubConfig"
+        >
+          {{ savingGitHub ? t('common.loading') : t('common.save') }}
+        </UButton>
+      </template>
+      <SettingPanel hide-summary>
+        <SettingGroup>
+          <div class="px-4 py-3">
+            <UAlert
+              color="info"
+              variant="subtle"
+              icon="i-lucide-shield-check"
+              :description="t('admin.backup.github.securityNotice')"
+            />
+          </div>
+          <SettingRow
+            :label="t('admin.backup.github.repository')"
+            :in-summary="false"
+            wide-control
+          >
+            <template #control>
+              <UInput
+                v-model="githubForm.repository"
+                :placeholder="t('admin.backup.github.repositoryPlaceholder')"
+                class="w-full font-mono"
+                data-testid="github-repository-input"
+              />
+            </template>
+          </SettingRow>
+          <SettingRow
+            :label="t('admin.backup.github.token')"
+            :in-summary="false"
+            wide-control
+          >
+            <template #control>
+              <UInput
+                v-model="githubForm.token"
+                type="password"
+                autocomplete="off"
+                :placeholder="githubTokenConfigured ? t('admin.backup.github.tokenConfigured') : t('admin.backup.github.tokenPlaceholder')"
+                class="w-full"
+                data-testid="github-token-input"
+              />
+            </template>
+          </SettingRow>
+          <SettingRow
+            :label="t('admin.backup.github.tagPrefix')"
+            :hint="t('admin.backup.github.tagPrefixHint')"
+            :in-summary="false"
+            wide-control
+          >
+            <template #control>
+              <UInput
+                v-model="githubForm.tag_prefix"
+                placeholder="sub2api-backup"
+                class="w-full font-mono"
+                data-testid="github-tag-prefix-input"
+              />
+            </template>
+          </SettingRow>
+          <SettingRow
+            :label="t('admin.backup.github.apiBaseUrl')"
+            :in-summary="false"
+            wide-control
+          >
+            <template #control>
+              <UInput
+                v-model="githubForm.api_base_url"
+                :placeholder="t('admin.backup.github.apiBaseUrlPlaceholder')"
+                class="w-full font-mono"
+                data-testid="github-api-base-url-input"
+              />
+            </template>
+          </SettingRow>
+        </SettingGroup>
+      </SettingPanel>
+    </SettingsSection>
+
     <!-- Async image object storage -->
     <SettingsSection :title="t('admin.backup.imageStorage.title')" :description="t('admin.backup.imageStorage.description')">
       <template #actions>
@@ -213,7 +315,12 @@
     <!-- Schedule Config -->
     <SettingsSection :title="t('admin.backup.schedule.title')" :description="t('admin.backup.schedule.description')">
       <template #actions>
-        <UButton :loading="savingSchedule" :disabled="savingSchedule || Boolean(ageRecipientsClientError)" @click="saveSchedule">
+        <UButton
+          :loading="savingSchedule"
+          :disabled="savingSchedule || Boolean(ageRecipientsClientError)"
+          data-testid="save-schedule-btn"
+          @click="saveSchedule"
+        >
           {{ savingSchedule ? t('common.loading') : t('common.save') }}
         </UButton>
       </template>
@@ -225,6 +332,48 @@
           >
             <template #control>
                 <Toggle v-model="scheduleForm.enabled" />
+            </template>
+          </SettingRow>
+          <SettingRow
+            :label="t('admin.backup.schedule.storageProvider')"
+            :hint="t('admin.backup.schedule.storageProviderHint')"
+            :in-summary="false"
+            default-open
+            test-id="schedule-storage-provider-row"
+          >
+            <template #status>
+              <div v-if="isGitHubTargetSelected" class="flex flex-col gap-2 pb-2">
+                <UAlert
+                  v-if="!githubConfigured"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-triangle-alert"
+                  :description="t('admin.backup.schedule.storageGitHubMissingConfig')"
+                  data-testid="schedule-github-missing-alert"
+                />
+                <UAlert
+                  v-if="!hasDraftOrPersistedAgeEncryption"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-lock"
+                  :description="t('admin.backup.schedule.storageGitHubNeedsAge')"
+                  data-testid="schedule-github-needs-age-alert"
+                />
+                <UAlert
+                  color="info"
+                  variant="subtle"
+                  icon="i-lucide-github"
+                  :description="t('admin.backup.schedule.storageGitHubNotice')"
+                />
+              </div>
+            </template>
+            <template #control>
+              <Select
+                v-model="scheduleStorageProvider"
+                :options="storageProviderOptions"
+                class="w-64"
+                data-testid="schedule-storage-provider-select"
+              />
             </template>
           </SettingRow>
           <SettingRow
@@ -368,12 +517,45 @@
             </template>
           </SettingRow>
           <SettingRow
+            :label="t('admin.backup.schedule.disableCleanup')"
+            :hint="t('admin.backup.schedule.disableCleanupHint')"
+            :on="Boolean(scheduleForm.disable_cleanup)"
+            :default-open="Boolean(scheduleForm.disable_cleanup)"
+            test-id="schedule-disable-cleanup-row"
+          >
+            <template #status>
+              <UAlert
+                v-if="scheduleForm.disable_cleanup"
+                color="success"
+                variant="subtle"
+                icon="i-lucide-archive"
+                class="mb-2"
+                :description="t('admin.backup.schedule.disableCleanupActiveNotice')"
+                data-testid="schedule-disable-cleanup-alert"
+              />
+            </template>
+            <template #control>
+              <Toggle
+                :model-value="Boolean(scheduleForm.disable_cleanup)"
+                data-testid="schedule-disable-cleanup-toggle"
+                @update:model-value="onDisableCleanupChange"
+              />
+            </template>
+          </SettingRow>
+          <SettingRow
             :label="t('admin.backup.schedule.retainDays')"
             :hint="t('admin.backup.schedule.retainDaysHint')"
             :in-summary="false"
           >
             <template #control>
-                <UInput v-model.number="scheduleForm.retain_days" type="number" min="0" class="w-32" />
+                <UInput
+                  v-model.number="scheduleForm.retain_days"
+                  type="number"
+                  min="0"
+                  :disabled="Boolean(scheduleForm.disable_cleanup)"
+                  class="w-32"
+                  data-testid="schedule-retain-days-input"
+                />
             </template>
           </SettingRow>
           <SettingRow
@@ -382,7 +564,15 @@
             :in-summary="false"
           >
             <template #control>
-                <UInput v-model.number="scheduleForm.retain_count" type="number" min="0" :max="MAX_RETAIN_COUNT" class="w-32" />
+                <UInput
+                  v-model.number="scheduleForm.retain_count"
+                  type="number"
+                  min="0"
+                  :max="MAX_RETAIN_COUNT"
+                  :disabled="Boolean(scheduleForm.disable_cleanup)"
+                  class="w-32"
+                  data-testid="schedule-retain-count-input"
+                />
             </template>
           </SettingRow>
         </SettingGroup>
@@ -392,6 +582,13 @@
     <!-- Backup Operations -->
     <SettingsSection :title="t('admin.backup.operations.title')" :description="t('admin.backup.operations.description')">
       <template #actions>
+        <Select
+          v-model="manualStorageProvider"
+          :options="manualStorageProviderOptions"
+          class="w-40"
+          :aria-label="t('admin.backup.operations.storageProvider')"
+          data-testid="manual-storage-provider-select"
+        />
         <div
           class="inline-flex items-center gap-2 text-xs text-toned select-none"
           :class="serverCriticalForced ? 'cursor-not-allowed opacity-60' : ''"
@@ -433,11 +630,24 @@
         <template #file_name-cell="{ row: { original: record } }">
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="font-mono wrap-anywhere">{{ record.file_name }}</span>
+            <UBadge
+              v-if="record.storage_provider === 'github'"
+              color="primary"
+              variant="subtle"
+              size="sm"
+              icon="i-lucide-github"
+              :title="record.storage_location || undefined"
+            >
+              {{ t('admin.backup.scope.github') }}
+            </UBadge>
             <UBadge v-if="isCriticalRecord(record)" color="warning" variant="subtle" size="sm">
               {{ t('admin.backup.scope.critical') }}
             </UBadge>
             <UBadge v-if="isEncryptedRecord(record)" color="neutral" variant="subtle" size="sm">
               {{ t('admin.backup.scope.encrypted') }}
+            </UBadge>
+            <UBadge v-if="record.preserve_remote" color="success" variant="subtle" size="sm">
+              {{ t('admin.backup.scope.permanent') }}
             </UBadge>
           </div>
         </template>
@@ -529,6 +739,52 @@
     </template>
   </BaseDialog>
 
+  <!-- GitHub Private Releases Setup Guide -->
+  <BaseDialog :show="showGitHubGuide" :title="t('admin.backup.githubGuide.title')" width="wide" @close="showGitHubGuide = false">
+    <div class="space-y-5 text-sm">
+      <p class="text-muted">{{ t('admin.backup.githubGuide.intro') }}</p>
+      <section>
+        <p class="mb-2 flex items-center gap-2 font-medium text-highlighted">
+          <UBadge color="primary" variant="subtle" size="sm" class="size-5 justify-center rounded-full p-0">1</UBadge>
+          {{ t('admin.backup.githubGuide.step1.title') }}
+        </p>
+        <ol class="ml-7 list-decimal space-y-1 text-toned">
+          <li>{{ t('admin.backup.githubGuide.step1.line1') }}</li>
+          <li>{{ t('admin.backup.githubGuide.step1.line2') }}</li>
+          <li>{{ t('admin.backup.githubGuide.step1.line3') }}</li>
+        </ol>
+      </section>
+      <section>
+        <p class="mb-2 flex items-center gap-2 font-medium text-highlighted">
+          <UBadge color="primary" variant="subtle" size="sm" class="size-5 justify-center rounded-full p-0">2</UBadge>
+          {{ t('admin.backup.githubGuide.step2.title') }}
+        </p>
+        <ol class="ml-7 list-decimal space-y-1 text-toned">
+          <li>{{ t('admin.backup.githubGuide.step2.line1') }}</li>
+          <li>{{ t('admin.backup.githubGuide.step2.line2') }}</li>
+          <li>{{ t('admin.backup.githubGuide.step2.line3') }}</li>
+          <li>{{ t('admin.backup.githubGuide.step2.line4') }}</li>
+        </ol>
+      </section>
+      <section>
+        <p class="mb-2 flex items-center gap-2 font-medium text-highlighted">
+          <UBadge color="primary" variant="subtle" size="sm" class="size-5 justify-center rounded-full p-0">3</UBadge>
+          {{ t('admin.backup.githubGuide.step3.title') }}
+        </p>
+        <ol class="ml-7 list-decimal space-y-1 text-toned">
+          <li>{{ t('admin.backup.githubGuide.step3.line1') }}</li>
+          <li>{{ t('admin.backup.githubGuide.step3.line2') }}</li>
+        </ol>
+      </section>
+      <UAlert color="info" variant="subtle" icon="i-lucide-github" :description="t('admin.backup.githubGuide.limitsNote')" />
+    </div>
+    <template #footer>
+      <div class="flex justify-end">
+        <UButton @click="showGitHubGuide = false">{{ t('common.close') }}</UButton>
+      </div>
+    </template>
+  </BaseDialog>
+
   <!-- 分卷下载链接 -->
   <BaseDialog :show="downloadPartsModalOpen" :title="t('admin.backup.actions.downloadParts')" @close="closeDownloadParts">
     <p class="mb-3 text-sm text-muted">{{ t('admin.backup.actions.downloadPartsHint') }}</p>
@@ -559,6 +815,8 @@ import { adminAPI } from '@/api'
 import { useAppStore } from '@/stores'
 import type {
   BackupS3Config,
+  BackupGitHubConfig,
+  BackupStorageProvider,
   BackupScheduleConfig,
   BackupRecord,
   BackupDownloadPart,
@@ -567,6 +825,7 @@ import type {
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import SettingsSection from '@/views/admin/settings/SettingsSection.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
@@ -604,6 +863,51 @@ const s3SecretConfigured = ref(false)
 const savingS3 = ref(false)
 const testingS3 = ref(false)
 
+// GitHub Releases config
+const githubForm = ref<BackupGitHubConfig>({
+  repository: '',
+  token: '',
+  tag_prefix: 'sub2api-backup',
+  api_base_url: 'https://api.github.com',
+})
+const githubTokenConfigured = ref(false)
+const savingGitHub = ref(false)
+const testingGitHub = ref(false)
+const showGitHubGuide = ref(false)
+const githubConfigured = computed(() =>
+  Boolean(githubForm.value.repository.trim() && (githubTokenConfigured.value || githubForm.value.token?.trim())),
+)
+
+const storageProviderOptions = computed(() => [
+  {
+    value: 's3' as BackupStorageProvider,
+    label: t('admin.backup.schedule.storageS3'),
+    icon: 'i-lucide-hard-drive',
+    iconClass: 'text-sky-500',
+  },
+  {
+    value: 'github' as BackupStorageProvider,
+    label: t('admin.backup.schedule.storageGitHub'),
+    icon: 'i-lucide-github',
+    iconClass: 'text-highlighted',
+  },
+])
+
+const manualStorageProviderOptions = computed(() => [
+  {
+    value: 's3' as BackupStorageProvider,
+    label: t('admin.backup.scope.s3'),
+    icon: 'i-lucide-hard-drive',
+    iconClass: 'text-sky-500',
+  },
+  {
+    value: 'github' as BackupStorageProvider,
+    label: t('admin.backup.scope.github'),
+    icon: 'i-lucide-github',
+    iconClass: 'text-highlighted',
+  },
+])
+
 // Async image object storage. Shares the S3 client with backups, so the default is
 // to reuse the credentials configured above and only differ by prefix.
 const imageStorageForm = ref<ImageStorageConfig>({
@@ -637,6 +941,8 @@ const scheduleForm = ref<BackupScheduleConfig>({
   cron_expr: '0 2 * * *',
   retain_days: 14,
   retain_count: 10,
+  disable_cleanup: false,
+  storage_provider: 's3',
   critical_only: false,
   age_recipients: [],
   max_rate_mbps: 0,
@@ -647,6 +953,14 @@ const ageEncryptionEnabled = ref(false)
 const serverAgeEncryptionForced = ref(false)
 const serverAgeRecipientCount = ref(0)
 const savingSchedule = ref(false)
+
+const scheduleStorageProvider = computed<BackupStorageProvider>({
+  get: () => (scheduleForm.value.storage_provider === 'github' ? 'github' : 's3'),
+  set: (val) => {
+    scheduleForm.value.storage_provider = val === 'github' ? 'github' : 's3'
+  },
+})
+const isGitHubTargetSelected = computed(() => scheduleStorageProvider.value === 'github')
 
 const ageRecipientsValidation = computed(() => {
   const lines = ageRecipientsText.value.split(/\r?\n/)
@@ -687,6 +1001,9 @@ const ageRecipientsDirty = computed(() => {
 const persistedAgeEncryptionEnabled = computed(
   () => serverAgeEncryptionForced.value || savedAgeRecipients.value.length > 0 || ageEncryptionEnabled.value,
 )
+const hasDraftOrPersistedAgeEncryption = computed(
+  () => persistedAgeEncryptionEnabled.value || parsedAgeRecipients.value.length > 0,
+)
 
 const effectiveScheduleCriticalOnly = computed(
   () => serverCriticalForced.value || Boolean(scheduleForm.value.critical_only),
@@ -708,6 +1025,14 @@ function onScheduleCriticalOnlyChange(value: boolean) {
   scheduleForm.value.critical_only = value
 }
 
+function onDisableCleanupChange(value: boolean) {
+  scheduleForm.value.disable_cleanup = value
+  if (value) {
+    scheduleForm.value.retain_days = 0
+    scheduleForm.value.retain_count = 0
+  }
+}
+
 // Backups
 const backups = ref<BackupRecord[]>([])
 const loadingBackups = ref(false)
@@ -715,6 +1040,7 @@ const creatingBackup = ref(false)
 const restoringId = ref('')
 const manualExpireDays = ref(14)
 const manualCriticalOnly = ref(false)
+const manualStorageProvider = ref<BackupStorageProvider>('s3')
 const manualCriticalOnlyId = useId()
 const downloadParts = ref<BackupDownloadPart[]>([])
 const downloadPartsModalOpen = ref(false)
@@ -968,15 +1294,76 @@ async function testS3() {
   }
 }
 
+async function loadGitHubConfig() {
+  if (typeof adminAPI.backup.getGitHubConfig !== 'function') return
+  try {
+    const cfg = await adminAPI.backup.getGitHubConfig()
+    githubForm.value = {
+      repository: cfg.repository || '',
+      token: '',
+      tag_prefix: cfg.tag_prefix || 'sub2api-backup',
+      api_base_url: cfg.api_base_url || 'https://api.github.com',
+    }
+    githubTokenConfigured.value = Boolean(cfg.token_configured)
+  } catch (error) {
+    appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
+  }
+}
+
+async function saveGitHubConfig() {
+  savingGitHub.value = true
+  try {
+    const saved = await backupStepUp.run(() => adminAPI.backup.updateGitHubConfig(githubForm.value))
+    if (saved) {
+      githubForm.value = {
+        repository: saved.repository || '',
+        token: '',
+        tag_prefix: saved.tag_prefix || 'sub2api-backup',
+        api_base_url: saved.api_base_url || 'https://api.github.com',
+      }
+      githubTokenConfigured.value = Boolean(saved.token_configured)
+    }
+    appStore.showSuccess(t('admin.backup.github.saved'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    if (reportStepUpBlocked(error)) return
+    appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
+  } finally {
+    savingGitHub.value = false
+  }
+}
+
+async function testGitHub() {
+  testingGitHub.value = true
+  try {
+    const result = await backupStepUp.run(() => adminAPI.backup.testGitHubConnection(githubForm.value))
+    if (result?.ok) {
+      appStore.showSuccess(result.message || t('admin.backup.github.testSuccess'))
+    } else if (result) {
+      appStore.showError(result.message || t('admin.backup.github.testFailed'))
+    }
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    if (reportStepUpBlocked(error)) return
+    appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
+  } finally {
+    testingGitHub.value = false
+  }
+}
+
 async function loadSchedule() {
   try {
     const cfg = await adminAPI.backup.getSchedule()
     const recipients = Array.isArray(cfg.age_recipients) ? cfg.age_recipients : []
+    const disableCleanup = Boolean(cfg.disable_cleanup)
+    const storageProvider: BackupStorageProvider = cfg.storage_provider === 'github' ? 'github' : 's3'
     scheduleForm.value = {
       enabled: cfg.enabled,
       cron_expr: cfg.cron_expr || '0 2 * * *',
-      retain_days: cfg.retain_days || 14,
-      retain_count: cfg.retain_count || 10,
+      retain_days: disableCleanup ? 0 : (typeof cfg.retain_days === 'number' ? cfg.retain_days : 14),
+      retain_count: disableCleanup ? 0 : (typeof cfg.retain_count === 'number' ? cfg.retain_count : 10),
+      disable_cleanup: disableCleanup,
+      storage_provider: storageProvider,
       critical_only: Boolean(cfg.critical_only),
       age_recipients: recipients,
       max_rate_mbps: Number(cfg.max_rate_mbps || 0),
@@ -987,6 +1374,10 @@ async function loadSchedule() {
     serverAgeEncryptionForced.value = Boolean(cfg.server_age_encryption_forced)
     serverAgeRecipientCount.value = Number(cfg.server_age_recipient_count || 0)
     manualCriticalOnly.value = Boolean(cfg.server_critical_forced || cfg.critical_only)
+    manualStorageProvider.value = storageProvider
+    if (disableCleanup) {
+      manualExpireDays.value = 0
+    }
   } catch (error) {
     appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
   }
@@ -999,14 +1390,18 @@ async function saveSchedule() {
   }
   const rawRate = Number(scheduleForm.value.max_rate_mbps || 0)
   const normalizedRate = Math.max(0, Math.min(MAX_RATE_MBPS, Math.trunc(Number.isFinite(rawRate) ? rawRate : 0)))
+  const disableCleanup = Boolean(scheduleForm.value.disable_cleanup)
+  const storageProvider: BackupStorageProvider = scheduleForm.value.storage_provider === 'github' ? 'github' : 's3'
   savingSchedule.value = true
   try {
     const saved = await backupStepUp.run(() =>
       adminAPI.backup.updateSchedule({
         enabled: scheduleForm.value.enabled,
         cron_expr: scheduleForm.value.cron_expr,
-        retain_days: scheduleForm.value.retain_days,
-        retain_count: scheduleForm.value.retain_count,
+        retain_days: disableCleanup ? 0 : scheduleForm.value.retain_days,
+        retain_count: disableCleanup ? 0 : scheduleForm.value.retain_count,
+        disable_cleanup: disableCleanup,
+        storage_provider: storageProvider,
         critical_only: Boolean(scheduleForm.value.critical_only),
         age_recipients: parsedAgeRecipients.value,
         max_rate_mbps: normalizedRate,
@@ -1014,14 +1409,24 @@ async function saveSchedule() {
     )
     if (saved) {
       const savedRecipients = Array.isArray(saved.age_recipients) ? saved.age_recipients : []
+      const savedDisableCleanup = Boolean(saved.disable_cleanup)
+      const savedProvider: BackupStorageProvider = saved.storage_provider === 'github' ? 'github' : 's3'
       serverCriticalForced.value = Boolean(saved.server_critical_forced)
       ageEncryptionEnabled.value = Boolean(saved.age_encryption_enabled)
       serverAgeEncryptionForced.value = Boolean(saved.server_age_encryption_forced)
       serverAgeRecipientCount.value = Number(saved.server_age_recipient_count || 0)
       scheduleForm.value.critical_only = Boolean(saved.critical_only)
+      scheduleForm.value.disable_cleanup = savedDisableCleanup
+      scheduleForm.value.storage_provider = savedProvider
+      scheduleForm.value.retain_days = savedDisableCleanup ? 0 : (typeof saved.retain_days === 'number' ? saved.retain_days : scheduleForm.value.retain_days)
+      scheduleForm.value.retain_count = savedDisableCleanup ? 0 : (typeof saved.retain_count === 'number' ? saved.retain_count : scheduleForm.value.retain_count)
       scheduleForm.value.age_recipients = savedRecipients
       scheduleForm.value.max_rate_mbps = Number(saved.max_rate_mbps || 0)
       ageRecipientsText.value = savedRecipients.join('\n')
+      manualStorageProvider.value = savedProvider
+      if (savedDisableCleanup) {
+        manualExpireDays.value = 0
+      }
     }
     manualCriticalOnly.value = Boolean(serverCriticalForced.value || scheduleForm.value.critical_only)
     appStore.showSuccess(t('admin.backup.schedule.saved'))
@@ -1049,11 +1454,13 @@ async function loadBackups() {
 async function createBackup() {
   creatingBackup.value = true
   try {
+    const payload = {
+      expire_days: manualExpireDays.value,
+      critical_only: effectiveManualCriticalOnly.value,
+      ...(manualStorageProvider.value === 'github' ? { storage_provider: 'github' as BackupStorageProvider } : {}),
+    }
     const record = await backupStepUp.run(() =>
-      adminAPI.backup.createBackup({
-        expire_days: manualExpireDays.value,
-        critical_only: effectiveManualCriticalOnly.value,
-      }),
+      adminAPI.backup.createBackup(payload),
     )
     // 插入到列表顶部
     backups.value.unshift(record)
@@ -1178,7 +1585,7 @@ function formatDate(value?: string): string {
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
-  await Promise.all([loadS3Config(), loadImageStorageConfig(), loadSchedule(), loadBackups()])
+  await Promise.all([loadS3Config(), loadGitHubConfig(), loadImageStorageConfig(), loadSchedule(), loadBackups()])
 
   // 如果有正在 running 的备份，恢复轮询
   const runningBackup = backups.value.find(r => r.status === 'running')

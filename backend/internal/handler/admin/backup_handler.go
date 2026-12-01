@@ -63,6 +63,45 @@ func (h *BackupHandler) TestS3Connection(c *gin.Context) {
 	response.Success(c, gin.H{"ok": true, "message": "connection successful"})
 }
 
+// ─── GitHub Releases 存储配置 ───
+
+func (h *BackupHandler) GetGitHubConfig(c *gin.Context) {
+	cfg, err := h.backupService.GetGitHubConfig(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, cfg)
+}
+
+func (h *BackupHandler) UpdateGitHubConfig(c *gin.Context) {
+	var req service.BackupGitHubConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	cfg, err := h.backupService.UpdateGitHubConfig(c.Request.Context(), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, cfg)
+}
+
+func (h *BackupHandler) TestGitHubConnection(c *gin.Context) {
+	var req service.BackupGitHubConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	err := h.backupService.TestGitHubConnection(c.Request.Context(), req)
+	if err != nil {
+		response.Success(c, gin.H{"ok": false, "message": err.Error()})
+		return
+	}
+	response.Success(c, gin.H{"ok": true, "message": "connection successful"})
+}
+
 // ─── 定时备份 ───
 
 // BackupScheduleResponse extends BackupScheduleConfig with read-only server
@@ -74,19 +113,24 @@ type BackupScheduleResponse struct {
 	AgeEncryptionEnabled      bool `json:"age_encryption_enabled,omitempty"`
 	ServerAgeEncryptionForced bool `json:"server_age_encryption_forced,omitempty"`
 	ServerAgeRecipientCount   int  `json:"server_age_recipient_count,omitempty"`
+	S3Configured              bool `json:"s3_configured,omitempty"`
+	GitHubConfigured          bool `json:"github_configured,omitempty"`
 }
 
-func (h *BackupHandler) scheduleResponse(cfg *service.BackupScheduleConfig) BackupScheduleResponse {
+func (h *BackupHandler) scheduleResponse(c *gin.Context, cfg *service.BackupScheduleConfig) BackupScheduleResponse {
 	var base service.BackupScheduleConfig
 	if cfg != nil {
 		base = *cfg
 	}
+	ctx := c.Request.Context()
 	return BackupScheduleResponse{
 		BackupScheduleConfig:      base,
 		ServerCriticalForced:      h.backupService.ServerCriticalModeForced(),
 		AgeEncryptionEnabled:      h.backupService.AgeEncryptionEnabledForSchedule(cfg),
 		ServerAgeEncryptionForced: h.backupService.ServerAgeEncryptionForced(),
 		ServerAgeRecipientCount:   h.backupService.ServerAgeRecipientCount(),
+		S3Configured:              h.backupService.IsS3Configured(ctx),
+		GitHubConfigured:          h.backupService.IsGitHubConfigured(ctx),
 	}
 }
 
@@ -96,7 +140,7 @@ func (h *BackupHandler) GetSchedule(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.scheduleResponse(cfg))
+	response.Success(c, h.scheduleResponse(c, cfg))
 }
 
 func (h *BackupHandler) UpdateSchedule(c *gin.Context) {
@@ -110,14 +154,15 @@ func (h *BackupHandler) UpdateSchedule(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, h.scheduleResponse(cfg))
+	response.Success(c, h.scheduleResponse(c, cfg))
 }
 
 // ─── 备份操作 ───
 
 type CreateBackupRequest struct {
-	ExpireDays   *int  `json:"expire_days"`   // nil=使用默认值14，0=永不过期
-	CriticalOnly *bool `json:"critical_only"` // true=仅备份关键表（跳过大表/日志表数据）
+	ExpireDays      *int    `json:"expire_days"`      // nil=使用默认值14，0=永不过期
+	CriticalOnly    *bool   `json:"critical_only"`    // true=仅备份关键表（跳过大表/日志表数据）
+	StorageProvider *string `json:"storage_provider"` // "s3" 或 "github"，缺省沿用定时备份配置（默认 s3）
 }
 
 func (h *BackupHandler) CreateBackup(c *gin.Context) {
@@ -132,9 +177,16 @@ func (h *BackupHandler) CreateBackup(c *gin.Context) {
 		expireDays = *req.ExpireDays
 	}
 	criticalOnly := req.CriticalOnly != nil && *req.CriticalOnly
+	storageProvider := ""
+	if req.StorageProvider != nil {
+		storageProvider = *req.StorageProvider
+	}
+	preserveRemote := expireDays == 0 && storageProvider == service.BackupStorageProviderGitHub
 
 	record, err := h.backupService.StartBackupWithOptions(c.Request.Context(), "manual", expireDays, service.BackupOptions{
-		CriticalOnly: criticalOnly,
+		CriticalOnly:    criticalOnly,
+		StorageProvider: storageProvider,
+		PreserveRemote:  preserveRemote,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
