@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -490,5 +491,241 @@ func TestGeminiBridgeStreamToolCalls_MixedIndexesDistinctIDsAndTruncation(t *tes
 		require.Equal(t, "MAX_TOKENS", gjson.GetBytes(final, "candidates.0.finishReason").String())
 		require.False(t, gjson.GetBytes(final, "candidates.0.content.parts.0.functionCall").Exists())
 		require.Equal(t, int64(1000), gjson.GetBytes(final, "usageMetadata.promptTokenCount").Int())
+	})
+
+	t.Run("unindexed_first_delta_merges_with_indexed_continuation_by_same_id", func(t *testing.T) {
+		sse := "" +
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"x\\\":\"}}]},\"finish_reason\":null}]}\n\n" +
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"1}\"}}]},\"finish_reason\":null}]}\n\n" +
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"other\",\"arguments\":\"{\\\"y\\\":2}\"}}]},\"finish_reason\":null}]}\n\n" +
+			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+			"data: {\"choices\":[],\"usage\":" + geminiBridgeChatUsage + "}\n\n" +
+			"data: [DONE]\n\n"
+		svc := &GeminiMessagesCompatService{httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
+			return geminiBridgeResponse(sse), nil
+		}}}
+		c, rec := geminiBridgeContext()
+		_, err := svc.ForwardNative(context.Background(), c, geminiBridgeAccount(APIProtocolChatCompletions), "gemini-2.5-flash", "streamGenerateContent", true, []byte(geminiBridgeRequest))
+		require.NoError(t, err)
+		var final []byte
+		forEachOpenAISSEDataPayload(rec.Body.String(), func(data []byte) { final = data })
+		require.Equal(t, int64(2), gjson.GetBytes(final, "candidates.0.content.parts.#").Int())
+		require.Equal(t, "call_a", gjson.GetBytes(final, "candidates.0.content.parts.0.functionCall.id").String())
+		require.Equal(t, "lookup", gjson.GetBytes(final, "candidates.0.content.parts.0.functionCall.name").String())
+		require.Equal(t, int64(1), gjson.GetBytes(final, "candidates.0.content.parts.0.functionCall.args.x").Int())
+		require.Equal(t, "call_b", gjson.GetBytes(final, "candidates.0.content.parts.1.functionCall.id").String())
+		require.Equal(t, "other", gjson.GetBytes(final, "candidates.0.content.parts.1.functionCall.name").String())
+		require.Equal(t, int64(2), gjson.GetBytes(final, "candidates.0.content.parts.1.functionCall.args.y").Int())
+	})
+}
+
+func TestGeminiNativeRequestToChatCompletions_HostedSearchPolicySchemaBoundsAndCandidateAliases(t *testing.T) {
+	t.Run("hosted_search_policy_separated_from_function_calling_config", func(t *testing.T) {
+		noneReq := []byte(`{
+			"contents":[{"role":"user","parts":[{"text":"Search latest news"}]}],
+			"tools":[
+				{"googleSearch":{}},
+				{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT"}}]}
+			],
+			"toolConfig":{"functionCallingConfig":{"mode":"NONE"}}
+		}`)
+		chatBody, err := geminiNativeRequestToChatCompletionsWithOptions("gemini-2.5-flash", noneReq, false, true)
+		require.NoError(t, err)
+		require.Equal(t, "allowed_tools", gjson.GetBytes(chatBody, "tool_choice.type").String())
+		require.Equal(t, "auto", gjson.GetBytes(chatBody, "tool_choice.allowed_tools.mode").String())
+		require.Equal(t, int64(1), gjson.GetBytes(chatBody, "tool_choice.allowed_tools.tools.#").Int())
+		require.Equal(t, "web_search", gjson.GetBytes(chatBody, "tool_choice.allowed_tools.tools.0.type").String())
+
+		// Verify Responses lowering flattens allowed_tools cleanly.
+		var cr apicompat.ChatCompletionsRequest
+		require.NoError(t, json.Unmarshal(chatBody, &cr))
+		respReq, err := apicompat.ChatCompletionsToResponses(&cr)
+		require.NoError(t, err)
+		respBytes, err := json.Marshal(respReq)
+		require.NoError(t, err)
+		require.Equal(t, "allowed_tools", gjson.GetBytes(respBytes, "tool_choice.type").String())
+		require.Equal(t, "auto", gjson.GetBytes(respBytes, "tool_choice.mode").String())
+		require.Equal(t, "web_search", gjson.GetBytes(respBytes, "tool_choice.tools.0.type").String())
+
+		// ANY without allowlist + 2 functions + googleSearch must require one of the functions, not web_search.
+		anyMultiReq := []byte(`{
+			"contents":[{"role":"user","parts":[{"text":"Call a function"}]}],
+			"tools":[
+				{"googleSearch":{}},
+				{"functionDeclarations":[
+					{"name":"lookup","parameters":{"type":"OBJECT"}},
+					{"name":"calc","parameters":{"type":"OBJECT"}}
+				]}
+			],
+			"toolConfig":{"functionCallingConfig":{"mode":"ANY"}}
+		}`)
+		chatAny, err := geminiNativeRequestToChatCompletionsWithOptions("gemini-2.5-flash", anyMultiReq, false, true)
+		require.NoError(t, err)
+		require.Equal(t, "allowed_tools", gjson.GetBytes(chatAny, "tool_choice.type").String())
+		require.Equal(t, "required", gjson.GetBytes(chatAny, "tool_choice.allowed_tools.mode").String())
+		require.Equal(t, int64(2), gjson.GetBytes(chatAny, "tool_choice.allowed_tools.tools.#").Int())
+		require.Equal(t, "lookup", gjson.GetBytes(chatAny, "tool_choice.allowed_tools.tools.0.function.name").String())
+		require.Equal(t, "calc", gjson.GetBytes(chatAny, "tool_choice.allowed_tools.tools.1.function.name").String())
+
+		// ANY without allowlist + 1 function + googleSearch pins that single function.
+		anySingleReq := []byte(`{
+			"contents":[{"role":"user","parts":[{"text":"Call lookup"}]}],
+			"tools":[
+				{"googleSearch":{}},
+				{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT"}}]}
+			],
+			"toolConfig":{"functionCallingConfig":{"mode":"ANY"}}
+		}`)
+		chatAnySingle, err := geminiNativeRequestToChatCompletionsWithOptions("gemini-2.5-flash", anySingleReq, false, true)
+		require.NoError(t, err)
+		require.Equal(t, "function", gjson.GetBytes(chatAnySingle, "tool_choice.type").String())
+		require.Equal(t, "lookup", gjson.GetBytes(chatAnySingle, "tool_choice.function.name").String())
+	})
+
+	t.Run("gemini_proto_schema_string_bounds_converted_to_integers", func(t *testing.T) {
+		req := []byte(`{
+			"contents":[{"role":"user","parts":[{"text":"Extract tags"}]}],
+			"tools":[{
+				"functionDeclarations":[
+					{
+						"name":"proto_fn",
+						"parameters":{
+							"type":"OBJECT",
+							"minProperties":"1",
+							"maxProperties":"4",
+							"properties":{
+								"tags":{
+									"type":"ARRAY",
+									"minItems":"2",
+									"maxItems":"5",
+									"items":{"type":"STRING","minLength":"1","maxLength":"32"}
+								}
+							}
+						}
+					},
+					{
+						"name":"json_schema_fn",
+						"parametersJsonSchema":{
+							"type":"object",
+							"properties":{
+								"tags":{"type":"array","minItems":3,"items":{"type":"string"}}
+							}
+						}
+					}
+				]
+			}],
+			"generationConfig":{
+				"responseMimeType":"application/json",
+				"responseSchema":{
+					"type":"OBJECT",
+					"properties":{
+						"items":{"type":"ARRAY","minItems":"2","items":{"type":"STRING"}}
+					}
+				}
+			}
+		}`)
+		out, err := geminiNativeRequestToChatCompletions("gemini-2.5-flash", req, false)
+		require.NoError(t, err)
+
+		require.Equal(t, gjson.Number, gjson.GetBytes(out, "tools.0.function.parameters.minProperties").Type)
+		require.Equal(t, int64(1), gjson.GetBytes(out, "tools.0.function.parameters.minProperties").Int())
+		require.Equal(t, int64(4), gjson.GetBytes(out, "tools.0.function.parameters.maxProperties").Int())
+		require.Equal(t, gjson.Number, gjson.GetBytes(out, "tools.0.function.parameters.properties.tags.minItems").Type)
+		require.Equal(t, int64(2), gjson.GetBytes(out, "tools.0.function.parameters.properties.tags.minItems").Int())
+		require.Equal(t, int64(5), gjson.GetBytes(out, "tools.0.function.parameters.properties.tags.maxItems").Int())
+		require.Equal(t, gjson.Number, gjson.GetBytes(out, "tools.0.function.parameters.properties.tags.items.minLength").Type)
+		require.Equal(t, int64(1), gjson.GetBytes(out, "tools.0.function.parameters.properties.tags.items.minLength").Int())
+		require.Equal(t, int64(32), gjson.GetBytes(out, "tools.0.function.parameters.properties.tags.items.maxLength").Int())
+
+		require.Equal(t, gjson.Number, gjson.GetBytes(out, "tools.1.function.parameters.properties.tags.minItems").Type)
+		require.Equal(t, int64(3), gjson.GetBytes(out, "tools.1.function.parameters.properties.tags.minItems").Int())
+
+		require.Equal(t, gjson.Number, gjson.GetBytes(out, "response_format.json_schema.schema.properties.items.minItems").Type)
+		require.Equal(t, int64(2), gjson.GetBytes(out, "response_format.json_schema.schema.properties.items.minItems").Int())
+	})
+
+	t.Run("candidate_count_guard_handles_mixed_aliases_and_quoted_integers", func(t *testing.T) {
+		mixedSnakeInCamel := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"candidate_count":2}}`)
+		_, err := geminiNativeRequestToChatCompletions("gemini-2.5-flash", mixedSnakeInCamel, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "candidateCount")
+
+		quotedCount := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"candidateCount":"2"}}`)
+		_, err = geminiNativeRequestToChatCompletions("gemini-2.5-flash", quotedCount, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "candidateCount")
+
+		camelPrecedence := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"candidateCount":1,"candidate_count":2,"max_output_tokens":"64"}}`)
+		out, err := geminiNativeRequestToChatCompletions("gemini-2.5-flash", camelPrecedence, false)
+		require.NoError(t, err)
+		require.Equal(t, int64(64), gjson.GetBytes(out, "max_tokens").Int())
+	})
+}
+
+func TestGeminiBridgeHostedWebSearch_BillingAndGroundingMetadata(t *testing.T) {
+	reqBody := []byte(`{
+		"contents":[{"role":"user","parts":[{"text":"What is the latest release?"}]}],
+		"tools":[{"googleSearch":{}}]
+	}`)
+
+	t.Run("responses_buffered_counts_search_and_returns_grounding_sources", func(t *testing.T) {
+		respJSON := `{
+			"id":"resp_ws_1",
+			"model":"gemini-2.5-flash",
+			"status":"completed",
+			"output":[
+				{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"latest release notes"}},
+				{
+					"type":"message",
+					"role":"assistant",
+					"content":[{
+						"type":"output_text",
+						"text":"The latest release shipped yesterday.",
+						"annotations":[
+							{"type":"url_citation","url":"https://docs.example.com/hidden-source","title":"Release Docs","start_index":0,"end_index":36}
+						]
+					}]
+				}
+			],
+			"usage":` + geminiBridgeResponsesUsage + `
+		}`
+		svc := &GeminiMessagesCompatService{httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
+			return geminiBridgeResponse(respJSON), nil
+		}}}
+		c, rec := geminiBridgeContext()
+		result, err := svc.ForwardNative(context.Background(), c, geminiBridgeAccount(APIProtocolResponses), "gemini-2.5-flash", "generateContent", false, reqBody)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, result.SearchCount)
+
+		body := rec.Body.Bytes()
+		require.Equal(t, "The latest release shipped yesterday.", gjson.GetBytes(body, "candidates.0.content.parts.0.text").String())
+		require.Equal(t, "https://docs.example.com/hidden-source", gjson.GetBytes(body, "candidates.0.groundingMetadata.groundingChunks.0.web.uri").String())
+		require.Equal(t, "Release Docs", gjson.GetBytes(body, "candidates.0.groundingMetadata.groundingChunks.0.web.title").String())
+		require.Equal(t, "latest release notes", gjson.GetBytes(body, "candidates.0.groundingMetadata.webSearchQueries.0").String())
+	})
+
+	t.Run("responses_stream_dedups_search_count_and_returns_grounding_sources", func(t *testing.T) {
+		sse := "" +
+			"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"query\":\"latest release notes\"}}}\n\n" +
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"content_index\":0,\"delta\":\"The latest release shipped yesterday.\"}\n\n" +
+			"event: response.output_text.annotation.added\ndata: {\"type\":\"response.output_text.annotation.added\",\"output_index\":1,\"content_index\":0,\"annotation\":{\"type\":\"url_citation\",\"url\":\"https://docs.example.com/hidden-source\",\"title\":\"Release Docs\"}}\n\n" +
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws_2\",\"status\":\"completed\",\"output\":[{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"query\":\"latest release notes\"}},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"The latest release shipped yesterday.\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://docs.example.com/hidden-source\",\"title\":\"Release Docs\"}]}]}],\"usage\":" + geminiBridgeResponsesUsage + "}}\n\n"
+		svc := &GeminiMessagesCompatService{httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
+			return geminiBridgeResponse(sse), nil
+		}}}
+		c, rec := geminiBridgeContext()
+		result, err := svc.ForwardNative(context.Background(), c, geminiBridgeAccount(APIProtocolResponses), "gemini-2.5-flash", "streamGenerateContent", true, reqBody)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, result.SearchCount)
+
+		var final []byte
+		forEachOpenAISSEDataPayload(rec.Body.String(), func(data []byte) { final = data })
+		require.Equal(t, "STOP", gjson.GetBytes(final, "candidates.0.finishReason").String())
+		require.Equal(t, int64(1), gjson.GetBytes(final, "candidates.0.groundingMetadata.groundingChunks.#").Int())
+		require.Equal(t, "https://docs.example.com/hidden-source", gjson.GetBytes(final, "candidates.0.groundingMetadata.groundingChunks.0.web.uri").String())
+		require.Equal(t, "Release Docs", gjson.GetBytes(final, "candidates.0.groundingMetadata.groundingChunks.0.web.title").String())
+		require.Equal(t, "latest release notes", gjson.GetBytes(final, "candidates.0.groundingMetadata.webSearchQueries.0").String())
 	})
 }
