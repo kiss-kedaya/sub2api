@@ -16,7 +16,7 @@
             </div>
             <div class="usage-control-cluster">
               <span class="text-sm font-medium text-default">{{ t('admin.dashboard.granularity') }}:</span>
-              <div class="w-28">
+              <div class="w-36">
                 <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
               </div>
             </div>
@@ -308,7 +308,10 @@ const handleRankingSelectUser = (userId: number, email: string) => {
   applyFilters()
 }
 
-const granularityOptions = computed(() => [{ value: 'day', label: t('admin.dashboard.day') }, { value: 'hour', label: t('admin.dashboard.hour') }])
+const granularityOptions = computed(() => [
+  { value: 'day', label: t('admin.dashboard.day'), icon: 'i-lucide-calendar-days' },
+  { value: 'hour', label: t('admin.dashboard.hour'), icon: 'i-lucide-clock' }
+])
 // Use local timezone to avoid UTC timezone issues
 const formatLD = (d: Date) => {
   const year = d.getFullYear()

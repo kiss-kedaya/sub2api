@@ -580,8 +580,8 @@ describe('UsageFilters — native compaction filter', () => {
     )
     expect(compactionSelect).toBeDefined()
     expect(compactionSelect!.props('options')).toEqual([
-      { value: null, label: 'All Requests' },
-      { value: true, label: 'Compaction Only' },
+      { value: null, label: 'All Requests', icon: 'i-lucide-layers' },
+      { value: true, label: 'Compaction Only', icon: 'i-lucide-minimize-2' },
     ])
     // 刻意不提供 false：「全部」本身就是“不过滤”，false 没有意义
     expect(compactionSelect!.props('options')).not.toEqual(
@@ -608,7 +608,9 @@ describe('UsageFilters — request type filter', () => {
     )
     expect(typeSelect).toBeDefined()
     expect(typeSelect!.props('options')).toEqual(
-      expect.arrayContaining([{ value: 'claude_refusal', label: 'Claude policy refusal' }])
+      expect.arrayContaining([
+        expect.objectContaining({ value: 'claude_refusal', label: 'Claude policy refusal' }),
+      ])
     )
 
     typeSelect!.vm.$emit('update:modelValue', 'claude_refusal')

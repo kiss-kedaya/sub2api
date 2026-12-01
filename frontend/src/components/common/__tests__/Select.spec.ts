@@ -452,4 +452,17 @@ describe('Select option icons', () => {
     expect(wrapper.find('.custom-selected').exists()).toBe(true)
     expect(wrapper.find('.select-value-icon').exists()).toBe(false)
   })
+
+  it('renders brand PlatformIcon SVG when option specifies platformIcon', async () => {
+    const options = [
+      { value: '', label: 'All Platforms', icon: 'i-lucide-layers' },
+      { value: 'anthropic', label: 'Anthropic', platformIcon: 'anthropic' },
+      { value: 'openai', label: 'OpenAI', platformIcon: 'openai' },
+    ]
+    const { wrapper, dropdown } = await openSelect({ modelValue: 'anthropic', options })
+
+    expect(wrapper.find('.select-value-icon.platform-icon--anthropic').exists()).toBe(true)
+    expect(dropdown!.querySelector('.select-option-icon.platform-icon--anthropic')).not.toBeNull()
+    expect(dropdown!.querySelector('.select-option-icon.platform-icon--openai')).not.toBeNull()
+  })
 })

@@ -276,21 +276,21 @@ const sortState = reactive({
 })
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('admin.announcements.allStatus') },
-  { value: 'draft', label: t('admin.announcements.statusLabels.draft') },
-  { value: 'active', label: t('admin.announcements.statusLabels.active') },
-  { value: 'archived', label: t('admin.announcements.statusLabels.archived') }
+  { value: '', label: t('admin.announcements.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'draft', label: t('admin.announcements.statusLabels.draft'), icon: 'i-lucide-file-edit' },
+  { value: 'active', label: t('admin.announcements.statusLabels.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'archived', label: t('admin.announcements.statusLabels.archived'), icon: 'i-lucide-archive' }
 ])
 
 const statusOptions = computed(() => [
-  { value: 'draft', label: t('admin.announcements.statusLabels.draft') },
-  { value: 'active', label: t('admin.announcements.statusLabels.active') },
-  { value: 'archived', label: t('admin.announcements.statusLabels.archived') }
+  { value: 'draft', label: t('admin.announcements.statusLabels.draft'), icon: 'i-lucide-file-edit' },
+  { value: 'active', label: t('admin.announcements.statusLabels.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'archived', label: t('admin.announcements.statusLabels.archived'), icon: 'i-lucide-archive' }
 ])
 
 const notifyModeOptions = computed(() => [
-  { value: 'silent', label: t('admin.announcements.notifyModeLabels.silent') },
-  { value: 'popup', label: t('admin.announcements.notifyModeLabels.popup') }
+  { value: 'silent', label: t('admin.announcements.notifyModeLabels.silent'), icon: 'i-lucide-bell-off' },
+  { value: 'popup', label: t('admin.announcements.notifyModeLabels.popup'), icon: 'i-lucide-bell-ring', iconClass: 'text-primary' }
 ])
 
 const allColumns = computed<Column[]>(() => [

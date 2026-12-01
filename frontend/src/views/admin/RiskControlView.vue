@@ -1204,9 +1204,9 @@ const settingsTabs = computed<Array<{ id: SettingsTab; label: string }>>(() => [
 ])
 
 const modeOptions = computed<SelectOption[]>(() => [
-  { value: 'pre_block', label: t('admin.riskControl.modePreBlock') },
-  { value: 'observe', label: t('admin.riskControl.modeObserve') },
-  { value: 'off', label: t('admin.riskControl.modeOff') },
+  { value: 'pre_block', label: t('admin.riskControl.modePreBlock'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+  { value: 'observe', label: t('admin.riskControl.modeObserve'), icon: 'i-lucide-eye', iconClass: 'text-amber-500' },
+  { value: 'off', label: t('admin.riskControl.modeOff'), icon: 'i-lucide-circle-slash' },
 ])
 
 const keywordBlockingModeOptions = computed<Array<{ value: KeywordBlockingMode; label: string; description: string }>>(() => [
@@ -1288,11 +1288,11 @@ const keywordNotice = computed<KeywordNoticeView>(() => {
 })
 
 const resultOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('admin.riskControl.result.all') },
-  { value: 'hit', label: t('admin.riskControl.result.hit') },
-  { value: 'blocked', label: t('admin.riskControl.result.blocked') },
-  { value: 'pass', label: t('admin.riskControl.result.pass') },
-  { value: 'error', label: t('admin.riskControl.result.error') },
+  { value: '', label: t('admin.riskControl.result.all'), icon: 'i-lucide-layers' },
+  { value: 'hit', label: t('admin.riskControl.result.hit'), icon: 'i-lucide-triangle-alert', iconClass: 'text-amber-500' },
+  { value: 'blocked', label: t('admin.riskControl.result.blocked'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+  { value: 'pass', label: t('admin.riskControl.result.pass'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'error', label: t('admin.riskControl.result.error'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
 ])
 
 const endpointOptions = computed<SelectOption[]>(() => [

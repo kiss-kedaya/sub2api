@@ -787,31 +787,31 @@ const fallbackModeOptions = computed(() => [
 
 // Filter options
 const protocolOptions = computed(() => [
-  { value: '', label: t('admin.proxies.allProtocols') },
-  { value: 'http', label: 'HTTP' },
-  { value: 'https', label: 'HTTPS' },
-  { value: 'socks5', label: 'SOCKS5' },
-  { value: 'socks5h', label: 'SOCKS5H' }
+  { value: '', label: t('admin.proxies.allProtocols'), icon: 'i-lucide-layers' },
+  { value: 'http', label: 'HTTP', icon: 'i-lucide-globe' },
+  { value: 'https', label: 'HTTPS', icon: 'i-lucide-lock', iconClass: 'text-emerald-500' },
+  { value: 'socks5', label: 'SOCKS5', icon: 'i-lucide-shield', iconClass: 'text-primary' },
+  { value: 'socks5h', label: 'SOCKS5H', icon: 'i-lucide-shield-check', iconClass: 'text-primary' }
 ])
 
 const statusOptions = computed(() => [
-  { value: '', label: t('admin.proxies.allStatus') },
-  { value: 'active', label: t('admin.accounts.status.active') },
-  { value: 'inactive', label: t('admin.accounts.status.inactive') },
-  { value: 'expired', label: t('admin.proxies.expired') }
+  { value: '', label: t('admin.proxies.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
+  { value: 'expired', label: t('admin.proxies.expired'), icon: 'i-lucide-calendar-off' }
 ])
 
 // Form options
 const protocolSelectOptions = computed(() => [
-  { value: 'http', label: t('admin.proxies.protocols.http') },
-  { value: 'https', label: t('admin.proxies.protocols.https') },
-  { value: 'socks5', label: t('admin.proxies.protocols.socks5') },
-  { value: 'socks5h', label: t('admin.proxies.protocols.socks5h') }
+  { value: 'http', label: t('admin.proxies.protocols.http'), icon: 'i-lucide-globe' },
+  { value: 'https', label: t('admin.proxies.protocols.https'), icon: 'i-lucide-lock', iconClass: 'text-emerald-500' },
+  { value: 'socks5', label: t('admin.proxies.protocols.socks5'), icon: 'i-lucide-shield', iconClass: 'text-primary' },
+  { value: 'socks5h', label: t('admin.proxies.protocols.socks5h'), icon: 'i-lucide-shield-check', iconClass: 'text-primary' }
 ])
 
 const editStatusOptions = computed(() => [
-  { value: 'active', label: t('admin.accounts.status.active') },
-  { value: 'inactive', label: t('admin.accounts.status.inactive') }
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' }
 ])
 
 const proxies = ref<Proxy[]>([])
