@@ -1424,6 +1424,7 @@ export interface UpstreamBalanceData {
   // Account-level wallet balance, a different number from the key's remaining quota.
   wallet_balance?: number
   wallet_used?: number
+  wallet_unit?: string
   windows?: UpstreamBalanceWindow[]
   expires_at?: string
 }

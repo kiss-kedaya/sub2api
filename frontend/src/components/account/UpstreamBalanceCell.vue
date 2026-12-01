@@ -105,9 +105,12 @@ const isAmount = computed(() => view.value.state === 'value' || view.value.state
 
 const newAPIWallet = computed(() => {
   const data = view.value.data
-  if (data?.unlimited) return t('admin.accounts.upstreamBalance.unlimited')
+  if (typeof data?.wallet_balance === 'number' && Number.isFinite(data.wallet_balance)) {
+    return money(data.wallet_balance)
+  }
   if (data?.wallet_status === 'forbidden') return t('admin.accounts.upstreamBalance.forbidden')
-  return typeof data?.wallet_balance === 'number' ? money(data.wallet_balance) : t('admin.accounts.upstreamBalance.notRead')
+  if (data?.unlimited || data?.wallet_status === 'unlimited') return t('admin.accounts.upstreamBalance.unlimited')
+  return t('admin.accounts.upstreamBalance.notRead')
 })
 
 const headline = computed(() => {

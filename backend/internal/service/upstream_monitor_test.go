@@ -423,6 +423,47 @@ func TestParseUpstreamUsageSummarySkipsWalletOnlyAndFailed(t *testing.T) {
 	require.Nil(t, ParseUpstreamUsageSummary(`{"status":"ok","data":{"unit":"USD"}}`))
 }
 
+func TestParseUpstreamUsageSummaryPreservesPlanNameWhenStatusNotOK(t *testing.T) {
+	for _, status := range []string{"failed", "pending", "unsupported"} {
+		usage := ParseUpstreamUsageSummary(`{"status":"` + status + `","received_at":"2026-11-05T04:00:00Z","data":{"plan_name":"Pro 200","unit":"USD","remaining":12,"windows":[{"window":"daily","limit":5,"used":4.9}]}}`)
+		require.NotNil(t, usage, status)
+		require.Equal(t, "Pro 200", usage.PlanName, status)
+		require.Equal(t, status, usage.Status)
+		require.Empty(t, usage.Windows, "%s snapshots must not expose stale quota windows", status)
+		require.Nil(t, usage.Limit, status)
+
+		// Non-ok usage summary must never trigger quota/expiry alerts.
+		alerts := buildUpstreamUsageAlerts([]UpstreamProbeSnapshot{{AccountID: 7, Usage: usage}}, map[int64]UpstreamAlertRule{7: {Enabled: true, UsageMinPct: 20}}, time.Date(2026, 11, 5, 4, 5, 0, 0, time.UTC))
+		require.Empty(t, alerts, status)
+	}
+}
+
+func TestBuildUpstreamSampleWritesSkipsFailedBalanceSnapshots(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	prevRate := 1.0
+	writes := buildUpstreamSampleWrites([]UpstreamProbeSnapshot{
+		{AccountID: 1, BalanceStatus: UpstreamBalanceStatusFailed, BalanceText: "99.5", Unit: "USD"},
+		{AccountID: 2, BalanceStatus: UpstreamBalanceStatusFailed, BalanceText: "99.5", Unit: "USD", RateText: "1.2"},
+		{AccountID: 3, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "15.0", Unit: "USD"},
+		{AccountID: 4, BalanceStatus: UpstreamBalanceStatusPending, BalanceText: "88.0", Unit: "USD"},
+	}, map[int64]UpstreamMonitorState{
+		2: {LastRate: &prevRate},
+	}, now)
+	require.Len(t, writes, 2)
+	require.Equal(t, int64(2), writes[0].AccountID)
+	require.False(t, writes[0].HasBalance, "failed balance must not be sampled")
+	require.Nil(t, writes[0].SampledAt)
+	require.True(t, writes[0].RateChanged)
+	require.Equal(t, int64(3), writes[1].AccountID)
+	require.True(t, writes[1].HasBalance)
+	require.Equal(t, 15.0, writes[1].Balance)
+}
+
+func TestNormalizeUpstreamMonitorFilterAcceptsPending(t *testing.T) {
+	filter := normalizeUpstreamMonitorFilter(UpstreamMonitorFilter{BalanceStatus: "pending"})
+	require.Equal(t, UpstreamBalanceStatusPending, filter.BalanceStatus)
+}
+
 func TestParseUpstreamUsageSummaryUsesKeyQuotaWhenNoWindows(t *testing.T) {
 	usage := ParseUpstreamUsageSummary(`{"status":"ok","data":{"mode":"quota_limited","unit":"USD","quota_limit":10,"quota_used":7.5}}`)
 	require.NotNil(t, usage)
@@ -484,4 +525,47 @@ func TestBuildUpstreamUsageAlertsRespectsRulesAndFreshness(t *testing.T) {
 		"an account without a rule stays silent")
 	require.Empty(t, buildUpstreamUsageAlerts([]UpstreamProbeSnapshot{{AccountID: 7, Usage: &freshUsage}}, map[int64]UpstreamAlertRule{7: {Enabled: true, UsageMinPct: 10}}, now),
 		"50% remaining stays above a 10% threshold")
+}
+
+func TestBuildUpstreamSampleWritesDoesNotRecordSpendAcrossBalanceScopes(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	prevTime := now.Add(-10 * time.Minute)
+	prevRemaining := 19.5
+
+	// Switching from a key-remaining baseline ("USD") to wallet scope ("USD|w")
+	// must reset the baseline without counting the scope change as spend.
+	writes := buildUpstreamSampleWrites([]UpstreamProbeSnapshot{
+		{AccountID: 7, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "3.0", BalanceScope: "wallet", Unit: "USD"},
+	}, map[int64]UpstreamMonitorState{
+		7: {LastBalance: &prevRemaining, LastUnit: "USD", LastSampleAt: &prevTime},
+	}, now)
+	require.Len(t, writes, 1)
+	require.Equal(t, "USD", writes[0].Unit, "persisted sample/daily display unit must stay clean")
+	require.Equal(t, "USD|w", writes[0].BalanceStateUnit)
+	require.Zero(t, writes[0].Spend, "scope switch from remaining to wallet must not record bogus spend")
+
+	// Subsequent drop within the same wallet scope records real spend.
+	prevWallet := 3.0
+	writes = buildUpstreamSampleWrites([]UpstreamProbeSnapshot{
+		{AccountID: 7, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "2.25", BalanceScope: "wallet", Unit: "USD"},
+	}, map[int64]UpstreamMonitorState{
+		7: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+	}, now)
+	require.Len(t, writes, 1)
+	require.InDelta(t, 0.75, writes[0].Spend, 0.0001)
+
+	// Switching back from wallet scope ("USD|w") to finite remaining ("USD")
+	// also resets baseline with zero spend and still triggers depletion at 0.
+	writes = buildUpstreamSampleWrites([]UpstreamProbeSnapshot{
+		{AccountID: 7, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "0", BalanceScope: "", Unit: "USD"},
+	}, map[int64]UpstreamMonitorState{
+		7: {LastBalance: &prevRemaining, LastUnit: "USD|w", LastSampleAt: &prevTime},
+	}, now)
+	require.Len(t, writes, 1)
+	require.Zero(t, writes[0].Spend)
+	alerts := buildUpstreamAlerts(writes, map[int64]UpstreamAlertRule{
+		7: {AccountID: 7, Threshold: 0, Unit: "USD", Enabled: true},
+	})
+	require.Len(t, alerts, 1)
+	require.Equal(t, UpstreamAlertKindBalanceDepleted, alerts[0].Kind)
 }

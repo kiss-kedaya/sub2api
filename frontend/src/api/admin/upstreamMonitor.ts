@@ -2,7 +2,9 @@ import { apiClient } from '../client'
 // 上游监控页首屏的只读聚合/列表：静默降级，不弹 TOTP。
 import { SILENT_STEP_UP } from '../silentStepUp'
 
-export type UpstreamBalanceStatus = 'ok' | 'stale' | 'failed' | 'unsupported' | 'unknown'
+export type UpstreamBalanceStatus = 'ok' | 'pending' | 'stale' | 'failed' | 'unsupported' | 'unknown'
+
+export type UpstreamSiteKind = 'sub2api' | 'newapi' | 'openai_compatible' | 'official' | 'custom'
 
 export interface UpstreamMonitorAccount {
   account_id: number
@@ -11,7 +13,11 @@ export interface UpstreamMonitorAccount {
   platform: string
   type: string
   status: string
+  upstream_kind?: UpstreamSiteKind | string
   balance: number | null
+  wallet_balance?: number | null
+  wallet_status?: 'available' | 'forbidden' | 'unlimited' | string
+  unit_assumed?: boolean
   unlimited: boolean
   unit: string
   balance_status: UpstreamBalanceStatus
@@ -73,6 +79,7 @@ export interface UpstreamMonitorOverview {
   total_accounts: number
   with_balance: number
   healthy: number
+  pending?: number
   stale: number
   failed: number
   unsupported: number

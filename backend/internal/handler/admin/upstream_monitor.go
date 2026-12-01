@@ -362,7 +362,8 @@ func (h *UpstreamMonitorHandler) Export(c *gin.Context) {
 	_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
 	writer := csv.NewWriter(c.Writer)
 	_ = writer.Write([]string{
-		"account_id", "name", "notes", "platform", "type", "status", "balance", "unit", "unlimited",
+		"account_id", "name", "notes", "platform", "type", "status", "upstream_kind",
+		"balance", "wallet_balance", "wallet_status", "unit", "unit_assumed", "unlimited",
 		"balance_status", "balance_read_at", "rate", "rate_synced", "rate_sync_enabled",
 		"alert_threshold", "alert_enabled", "last_sampled_at", "balance_error",
 		"plan_name", "usage_mode", "key_status", "min_remaining_pct", "expires_at",
@@ -373,6 +374,10 @@ func (h *UpstreamMonitorHandler) Export(c *gin.Context) {
 			balance = "unlimited"
 		} else if item.Balance != nil {
 			balance = strconv.FormatFloat(*item.Balance, 'f', -1, 64)
+		}
+		walletBalance := ""
+		if item.WalletBalance != nil {
+			walletBalance = strconv.FormatFloat(*item.WalletBalance, 'f', -1, 64)
 		}
 		rate := ""
 		if item.Rate != nil {
@@ -407,8 +412,8 @@ func (h *UpstreamMonitorHandler) Export(c *gin.Context) {
 			}
 		}
 		_ = writer.Write([]string{
-			strconv.FormatInt(item.AccountID, 10), csvSafe(item.Name), csvSafe(item.Notes), csvSafe(item.Platform), csvSafe(item.Type), csvSafe(item.Status),
-			balance, csvSafe(item.Unit), strconv.FormatBool(item.Unlimited),
+			strconv.FormatInt(item.AccountID, 10), csvSafe(item.Name), csvSafe(item.Notes), csvSafe(item.Platform), csvSafe(item.Type), csvSafe(item.Status), csvSafe(item.UpstreamKind),
+			balance, walletBalance, csvSafe(item.WalletStatus), csvSafe(item.Unit), strconv.FormatBool(item.UnitAssumed), strconv.FormatBool(item.Unlimited),
 			csvSafe(item.BalanceStatus), readAt, rate, synced, strconv.FormatBool(item.RateSyncEnabled),
 			threshold, strconv.FormatBool(item.AlertEnabled), sampledAt, csvSafe(item.BalanceError),
 			planName, usageMode, keyStatus, minPct, expiresAt,

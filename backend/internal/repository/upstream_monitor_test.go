@@ -26,16 +26,16 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	accountRow := func() *sqlmock.Rows {
 		return sqlmock.NewRows([]string{
-			"id", "name", "notes", "platform", "type", "status",
-			"balance_text", "unit", "unlimited_text", "balance_status", "balance_received_at", "balance_fresh_until", "balance_error",
+			"id", "name", "notes", "platform", "type", "status", "upstream_kind",
+			"balance_text", "wallet_balance_text", "wallet_status", "unit_assumed_text", "unit", "unlimited_text", "balance_status", "balance_received_at", "balance_fresh_until", "balance_error",
 			"rate_text", "rate_status", "rate_received_at", "rate_error", "rate_synced_text", "rate_sync_text",
 			"last_sample_at", "threshold", "enabled", "balance_json",
-		}).AddRow(7, "monitor", "notes", "openai", "apikey", "active",
-			"7.25", "USD", "false", "failed", now.Format(time.RFC3339), now.Format(time.RFC3339), "unavailable",
-			"0.75", "ok", now.Format(time.RFC3339), "", "0.7", "true", now, 10.0, true, "{}")
+		}).AddRow(7, "monitor", "notes", "openai", "apikey", "active", "newapi",
+			"7.25", "19.6", "available", "true", "USD", "false", "failed", now.Format(time.RFC3339), now.Format(time.RFC3339), "unavailable",
+			"0.75", "ok", now.Format(time.RFC3339), "", "0.7", "true", now, 10.0, true, `{"status":"failed","data":{"plan_name":"my-key"}}`)
 	}
-	mock.ExpectQuery("overview").WillReturnRows(sqlmock.NewRows([]string{"total", "balance", "healthy", "failed", "unsupported", "stale", "rate"}).AddRow(1, 1, 0, 1, 0, 0, 1))
-	mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts"}).AddRow("USD", 7.25, 1))
+	mock.ExpectQuery("overview").WillReturnRows(sqlmock.NewRows([]string{"total", "balance", "healthy", "pending", "failed", "unsupported", "stale", "rate"}).AddRow(1, 0, 0, 0, 1, 0, 0, 1))
+	mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts"}))
 	mock.ExpectQuery("attention").WillReturnRows(accountRow())
 	mock.ExpectQuery("rate count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery("last sample").WillReturnRows(sqlmock.NewRows([]string{"sampled_at"}).AddRow(now))
@@ -56,7 +56,14 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	require.Equal(t, items, overview.Attention)
 	require.Equal(t, items, exported)
 	require.Equal(t, "notes", items[0].Notes)
+	require.Equal(t, "newapi", items[0].UpstreamKind)
 	require.Equal(t, 7.25, *items[0].Balance)
+	require.NotNil(t, items[0].WalletBalance)
+	require.Equal(t, 19.6, *items[0].WalletBalance)
+	require.Equal(t, "available", items[0].WalletStatus)
+	require.True(t, items[0].UnitAssumed)
+	require.NotNil(t, items[0].Usage)
+	require.Equal(t, "my-key", items[0].Usage.PlanName)
 	require.Equal(t, 0.75, *items[0].Rate)
 	require.Equal(t, 0.7, *items[0].RateSynced)
 	require.True(t, items[0].RateSyncEnabled)
@@ -64,10 +71,16 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	require.Equal(t, 10.0, *items[0].AlertThreshold)
 	require.True(t, items[0].AlertEnabled)
 
+	// Verify overview & currencies queries exclude failed/unsupported/pending snapshots and use effective_balance_num.
+	require.Contains(t, queries[0], "NOT IN ('', 'failed', 'unsupported', 'pending')")
+	require.Contains(t, queries[1], "SUM(v.effective_balance_num)::float8")
+	require.Contains(t, queries[1], "NOT IN ('', 'failed', 'unsupported', 'pending')")
+	require.Contains(t, queries[1], "COALESCE(")
+
 	shaped := regexp.MustCompile(`(?s)shaped AS \(\s*SELECT (.*?)\s+FROM (src|accounts)\b`)
 	alias := regexp.MustCompile(`\bAS ([a-z_]+)$`)
 	bare := regexp.MustCompile(`^[a-z_]+$`)
-	expected := strings.Fields(`id name notes platform type status rate_sync_text balance_text unit unlimited_text balance_status balance_received_at balance_fresh_until balance_error rate_text rate_status rate_received_at rate_error rate_synced_text balance_json`)
+	expected := strings.Fields(`id name notes platform type status rate_sync_text upstream_kind balance_text wallet_balance_text wallet_status unit_assumed_text unit unlimited_text balance_status balance_received_at balance_fresh_until balance_error rate_text rate_status rate_received_at rate_error rate_synced_text balance_json`)
 	checked := 0
 	for _, query := range queries {
 		if !strings.HasPrefix(strings.TrimSpace(query), "WITH") {
@@ -102,10 +115,36 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 			require.True(t, seen[name], "missing CTE output %s", name)
 		}
 		for _, ref := range regexp.MustCompile(`\bv\.([a-z_]+)`).FindAllStringSubmatch(query, -1) {
-			require.True(t, seen[ref[1]] || ref[1] == "balance_num", "undefined projected column %s", ref[1])
+			require.True(t, seen[ref[1]] || ref[1] == "balance_num" || ref[1] == "wallet_balance_num" || ref[1] == "effective_balance_num", "undefined projected column %s", ref[1])
 		}
 	}
 	require.Equal(t, 6, checked, "overview, currencies, attention, list count, list and export must be checked")
+}
+
+func TestUpstreamMonitorListProbeSnapshotsExcludesFailedAndUsesWalletFallback(t *testing.T) {
+	var captured string
+	matcher := sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		captured = actual
+		return nil
+	})
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectQuery("snapshots").WillReturnRows(sqlmock.NewRows([]string{
+		"id", "balance_status", "balance_text", "balance_scope", "unit", "rate_text", "balance_json",
+	}).AddRow(11, "ok", "209.88", "wallet", "USD", "", `{"status":"ok","data":{"plan_name":"默认令牌"}}`))
+
+	items, err := NewUpstreamMonitorRepository(db).ListProbeSnapshots(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, items, 1)
+	require.Equal(t, "ok", items[0].BalanceStatus)
+	require.Equal(t, "209.88", items[0].BalanceText)
+	require.Equal(t, "wallet", items[0].BalanceScope)
+	require.Contains(t, captured, "NOT IN ('', 'failed', 'unsupported', 'pending')")
+	require.Contains(t, captured, "wallet_balance")
+	require.Contains(t, captured, "'wallet'")
 }
 
 func TestUpstreamMonitorRateChangesAcceptsFractionalPercentage(t *testing.T) {

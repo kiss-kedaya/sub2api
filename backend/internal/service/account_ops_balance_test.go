@@ -30,6 +30,22 @@ func TestAccountOpsFreshBalanceBoundary(t *testing.T) {
 	snapshot.Balance.FreshUntil = &fresh
 	snapshot.Balance.Data["unlimited"] = true
 	require.Nil(t, opsBalanceAccount(a, now).Balance)
+	// New API with unlimited_quota=true and user_quota still monitors the account wallet.
+	snapshot.UpstreamKind = UpstreamKindNewAPI
+	snapshot.Balance.Data["wallet_balance"] = 209.88
+	snapshot.Balance.Data["wallet_status"] = "available"
+	newAPIItem := opsBalanceAccount(a, now)
+	require.Equal(t, "ok", newAPIItem.BalanceStatus)
+	require.True(t, newAPIItem.KeyUnlimited)
+	require.NotNil(t, newAPIItem.Balance)
+	require.Equal(t, 209.88, *newAPIItem.Balance)
+	require.NotNil(t, newAPIItem.WalletBalance)
+	require.Equal(t, 209.88, *newAPIItem.WalletBalance)
+	delete(snapshot.Balance.Data, "wallet_balance")
+	snapshot.Balance.Data["wallet_status"] = "unlimited"
+	unlimitedOnly := opsBalanceAccount(a, now)
+	require.Equal(t, "unlimited", unlimitedOnly.BalanceStatus)
+	require.Nil(t, unlimitedOnly.Balance)
 	a.Type = AccountTypeOAuth
 	require.Nil(t, opsBalanceAccount(a, now).Balance)
 }

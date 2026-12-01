@@ -91,7 +91,7 @@ func TestR4RealProjectionScannerRefreshAndThreshold(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	extra := `{"upstream_billing_provider":"sub2api","upstream_billing_user_id":7,"upstream_billing_probe_enabled":false,"upstream_billing_probe":{"status":"ok","upstream_kind":"sub2api"}}`
 	for i := 0; i < 3; i++ {
-		mock.ExpectQuery(`SELECT .*"accounts"\."status", "accounts"\."schedulable".*FROM "accounts"`).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "extra", "session_window_end", "status", "schedulable"}).AddRow(int64(9101), "synthetic-active", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key","base_url":"https://example.invalid"}`), []byte(extra), nil, service.StatusActive, true))
+		mock.ExpectQuery(`SELECT .*"accounts"\."status", "accounts"\."schedulable".*FROM "accounts"`).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "extra", "session_window_end", "status", "schedulable", "proxy_id"}).AddRow(int64(9101), "synthetic-active", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key","base_url":"https://example.invalid"}`), []byte(extra), nil, service.StatusActive, true, nil))
 	}
 	a := service.Account{ID: 9101, Name: "synthetic-active", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "synthetic-r4-key", "base_url": "https://example.invalid"}}
 	require.NoError(t, json.Unmarshal([]byte(extra), &a.Extra))

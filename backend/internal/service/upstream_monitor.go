@@ -56,6 +56,7 @@ var UpstreamMonitorBeijingZone = time.FixedZone("CST", int(upstreamMonitorBeijin
 
 const (
 	UpstreamBalanceStatusOK          = "ok"
+	UpstreamBalanceStatusPending     = "pending"
 	UpstreamBalanceStatusStale       = "stale"
 	UpstreamBalanceStatusFailed      = "failed"
 	UpstreamBalanceStatusUnsupported = "unsupported"
@@ -84,7 +85,11 @@ type UpstreamMonitorAccount struct {
 	Platform        string     `json:"platform"`
 	Type            string     `json:"type"`
 	Status          string     `json:"status"`
+	UpstreamKind    string     `json:"upstream_kind,omitempty"`
 	Balance         *float64   `json:"balance"`
+	WalletBalance   *float64   `json:"wallet_balance,omitempty"`
+	WalletStatus    string     `json:"wallet_status,omitempty"`
+	UnitAssumed     bool       `json:"unit_assumed,omitempty"`
 	Unlimited       bool       `json:"unlimited"`
 	Unit            string     `json:"unit"`
 	BalanceStatus   string     `json:"balance_status"`
@@ -120,6 +125,7 @@ type UpstreamMonitorOverview struct {
 	TotalAccounts  int64                    `json:"total_accounts"`
 	WithBalance    int64                    `json:"with_balance"`
 	Healthy        int64                    `json:"healthy"`
+	Pending        int64                    `json:"pending,omitempty"`
 	Stale          int64                    `json:"stale"`
 	Failed         int64                    `json:"failed"`
 	Unsupported    int64                    `json:"unsupported"`
@@ -266,10 +272,15 @@ type UpstreamRateFilter struct {
 
 // UpstreamProbeSnapshot is the raw text projection read from accounts.extra.
 type UpstreamProbeSnapshot struct {
-	AccountID   int64
-	BalanceText string
-	Unit        string
-	RateText    string
+	AccountID     int64
+	BalanceStatus string
+	BalanceText   string
+	// BalanceScope identifies which balance field BalanceText came from:
+	// "" / "remaining" for the key/account remaining quota, "wallet" when
+	// falling back to wallet_balance (for example an unlimited New API key).
+	BalanceScope string
+	Unit         string
+	RateText     string
 	// BalanceJSON is the raw upstream_billing_probe.balance object. The probe
 	// already parsed /v1/usage into it, so plan and quota state cost no extra
 	// request; ParseUpstreamUsageSummary only reshapes it for readers.
@@ -288,15 +299,16 @@ type UpstreamMonitorState struct {
 
 // UpstreamSampleWrite is one change the sampler applies in a transaction.
 type UpstreamSampleWrite struct {
-	AccountID    int64
-	HasBalance   bool
-	Balance      float64
-	Unit         string
-	SampledAt    *time.Time
-	HasRate      bool
-	Rate         float64
-	PreviousRate *float64
-	RateChanged  bool
+	AccountID        int64
+	HasBalance       bool
+	Balance          float64
+	Unit             string
+	BalanceStateUnit string
+	SampledAt        *time.Time
+	HasRate          bool
+	Rate             float64
+	PreviousRate     *float64
+	RateChanged      bool
 	// Spend is the balance drop since the previous sample, in the sample unit.
 	// A top-up or a currency change leaves it at zero.
 	Spend float64
@@ -724,7 +736,7 @@ func normalizeUpstreamMonitorFilter(filter UpstreamMonitorFilter) UpstreamMonito
 	switch strings.TrimSpace(filter.BalanceStatus) {
 	case "", "all":
 		filter.BalanceStatus = ""
-	case UpstreamBalanceStatusOK, UpstreamBalanceStatusStale, UpstreamBalanceStatusFailed, UpstreamBalanceStatusUnsupported, UpstreamBalanceStatusUnknown:
+	case UpstreamBalanceStatusOK, UpstreamBalanceStatusPending, UpstreamBalanceStatusStale, UpstreamBalanceStatusFailed, UpstreamBalanceStatusUnsupported, UpstreamBalanceStatusUnknown:
 		filter.BalanceStatus = strings.TrimSpace(filter.BalanceStatus)
 	default:
 		filter.BalanceStatus = ""
@@ -766,6 +778,11 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 	writes := make([]UpstreamSampleWrite, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		balance, balanceOK := ParseUpstreamMonitorNumber(snapshot.BalanceText)
+		if snapshot.BalanceStatus == UpstreamBalanceStatusFailed ||
+			snapshot.BalanceStatus == UpstreamBalanceStatusUnsupported ||
+			snapshot.BalanceStatus == UpstreamBalanceStatusPending {
+			balanceOK = false
+		}
 		rate, rateOK := ParseUpstreamMonitorNumber(snapshot.RateText)
 		if !balanceOK && !rateOK {
 			continue
@@ -775,19 +792,21 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 		write := UpstreamSampleWrite{AccountID: snapshot.AccountID}
 
 		if balanceOK {
+			stateUnit := upstreamMonitorStateUnit(unit, snapshot.BalanceScope)
 			write.HasBalance = true
 			write.Balance = balance
 			write.Unit = unit
+			write.BalanceStateUnit = stateUnit
 			needsSample := !hasState ||
 				state.LastBalance == nil ||
-				state.LastUnit != unit ||
+				state.LastUnit != stateUnit ||
 				!upstreamMonitorSameNumber(*state.LastBalance, balance) ||
 				state.LastSampleAt == nil ||
 				now.Sub(*state.LastSampleAt) >= upstreamMonitorSampleMaxAge
 			if needsSample {
 				sampledAt := now
 				write.SampledAt = &sampledAt
-				if hasState && state.LastBalance != nil && state.LastUnit == unit && *state.LastBalance > balance {
+				if hasState && state.LastBalance != nil && state.LastUnit == stateUnit && *state.LastBalance > balance {
 					write.Spend = *state.LastBalance - balance
 				}
 			}
@@ -808,6 +827,17 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 		}
 	}
 	return writes
+}
+
+func upstreamMonitorStateUnit(unit, scope string) string {
+	if strings.TrimSpace(scope) != "wallet" {
+		return unit
+	}
+	const suffix = "|w"
+	if len(unit) > 16-len(suffix) {
+		unit = unit[:16-len(suffix)]
+	}
+	return unit + suffix
 }
 
 func ParseUpstreamMonitorNumber(raw string) (float64, bool) {
@@ -991,6 +1021,18 @@ func ParseUpstreamUsageSummary(raw string) *UpstreamUsageSummary {
 		return nil
 	}
 	if stored.Status != UpstreamBillingProbeStatusOK {
+		// Preserve the previously observed plan_name across non-ok snapshots
+		// (failed/pending/unsupported/stale) so the operations table keeps
+		// showing the token/plan label without exposing stale quota windows.
+		// buildUpstreamUsageAlerts only alerts on status == "ok".
+		if planName := strings.TrimSpace(stored.Data.PlanName); planName != "" {
+			return &UpstreamUsageSummary{
+				PlanName:   planName,
+				Unit:       strings.TrimSpace(stored.Data.Unit),
+				Status:     stored.Status,
+				ReceivedAt: ParseUpstreamSnapshotTime(stored.ReceivedAt),
+			}
+		}
 		return nil
 	}
 	summary := &UpstreamUsageSummary{

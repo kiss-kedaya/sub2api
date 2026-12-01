@@ -117,7 +117,8 @@ func parseUpstreamNewAPIUsageResponse(body []byte, quotaPerUnit ...float64) (map
 	}
 	unlimited := usage.UnlimitedQuota != nil && *usage.UnlimitedQuota
 	// The key cap and account wallet are different scopes. An unlimited key
-	// must never turn a finite wallet into a fabricated key quota.
+	// must never turn a finite wallet into a fabricated key quota, but when
+	// user_quota is present we still parse the account wallet balance separately.
 	if unlimited {
 		data["unlimited"] = true
 		data["wallet_status"] = "unlimited"
@@ -132,14 +133,15 @@ func parseUpstreamNewAPIUsageResponse(body []byte, quotaPerUnit ...float64) (map
 		if granted, ok := amount(usage.TotalGranted); ok {
 			data["quota_limit"] = granted
 		}
-		if usage.UserQuota != nil {
-			if balance, ok := amount(usage.UserQuota.TotalAvailable); ok {
-				data["wallet_balance"] = balance
-				data["wallet_status"] = "available"
-			}
-			if used, ok := amount(usage.UserQuota.TotalUsed); ok {
-				data["wallet_used"] = used
-			}
+	}
+	if usage.UserQuota != nil {
+		if balance, ok := amount(usage.UserQuota.TotalAvailable); ok {
+			data["wallet_balance"] = balance
+			data["wallet_status"] = "available"
+			data["wallet_unit"] = "USD"
+		}
+		if used, ok := amount(usage.UserQuota.TotalUsed); ok {
+			data["wallet_used"] = used
 		}
 	}
 	// expires_at is a Unix timestamp in seconds; 0 means the token never expires.

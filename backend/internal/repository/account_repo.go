@@ -1168,6 +1168,16 @@ func lockAndMergeAccountProbeExtra(
 			extra[service.UpstreamBillingProbeExtraKey] = snapshot
 		}
 	}
+	if !identityUnchanged {
+		// Clearing the probe snapshot on credential/identity changes must also
+		// drop any stale upstream_billing_user_id carried over from the old key
+		// so a re-probed replacement key cannot join the previous user's wallet.
+		if incomingUID, hasIncoming := extra[service.UpstreamBillingUserIDExtraKey]; hasIncoming {
+			if prevUID, hasPrev := currentExtra[service.UpstreamBillingUserIDExtraKey]; hasPrev && sameUpstreamBillingUserID(incomingUID, prevUID) {
+				delete(extra, service.UpstreamBillingUserIDExtraKey)
+			}
+		}
+	}
 
 	if service.IsOllamaCloudUsageAccount(account) && ollamaGroupIdentityUnchanged {
 		for key, raw := range map[string][]byte{
@@ -1200,6 +1210,31 @@ func decodeAccountExtraJSON(raw []byte) (any, bool, error) {
 		return nil, false, err
 	}
 	return value, true, nil
+}
+
+func parseUpstreamBillingUserID(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int64:
+		return v, v > 0
+	case int:
+		return int64(v), v > 0
+	case float64:
+		return int64(v), v > 0 && float64(int64(v)) == v
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return parsed, err == nil && parsed > 0
+	default:
+		return 0, false
+	}
+}
+
+func sameUpstreamBillingUserID(a, b any) bool {
+	if ai, aok := parseUpstreamBillingUserID(a); aok {
+		if bi, bok := parseUpstreamBillingUserID(b); bok {
+			return ai == bi
+		}
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
 }
 
 func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, credentials map[string]any) error {
@@ -1257,14 +1292,15 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 					)
 				THEN COALESCE(extra, '{}'::jsonb)
 					- 'upstream_billing_probe'
+					- 'upstream_billing_user_id'
 					- 'ollama_cloud_usage_session'
 					- 'ollama_cloud_usage_auto_refresh'
 					- 'ollama_cloud_usage_snapshot'
 				-- 上游倍率探测已放宽到全部 API-key 平台：凭证变化即视为探测
-				-- 身份变化，丢弃 stale 快照。
+				-- 身份变化，丢弃 stale 快照与旧用户归属 ID。
 				WHEN type = 'apikey'
 					AND credentials IS DISTINCT FROM $1::jsonb
-				THEN COALESCE(extra, '{}'::jsonb) - 'upstream_billing_probe'
+				THEN COALESCE(extra, '{}'::jsonb) - 'upstream_billing_probe' - 'upstream_billing_user_id'
 				ELSE extra
 			END,
 			updated_at = NOW()
@@ -1384,6 +1420,7 @@ func (r *accountRepository) updateCredentialsAtRest(ctx context.Context, id int6
 				extraChanged = true
 				for _, key := range []string{
 					service.UpstreamBillingProbeExtraKey,
+					service.UpstreamBillingUserIDExtraKey,
 					service.OllamaCloudUsageSessionExtraKey,
 					service.OllamaCloudUsageAutoRefreshExtraKey,
 					service.OllamaCloudUsageSnapshotExtraKey,
@@ -1394,6 +1431,7 @@ func (r *accountRepository) updateCredentialsAtRest(ctx context.Context, id int6
 		} else if accountType == service.AccountTypeAPIKey {
 			extraChanged = true
 			delete(extra, service.UpstreamBillingProbeExtraKey)
+			delete(extra, service.UpstreamBillingUserIDExtraKey)
 		}
 	}
 
@@ -3759,6 +3797,7 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 					extraChanged = true
 					for _, key := range []string{
 						service.UpstreamBillingProbeExtraKey,
+						service.UpstreamBillingUserIDExtraKey,
 						service.OllamaCloudUsageSessionExtraKey,
 						service.OllamaCloudUsageAutoRefreshExtraKey,
 						service.OllamaCloudUsageSnapshotExtraKey,
@@ -3769,6 +3808,7 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 			} else if row.accountType == service.AccountTypeAPIKey {
 				extraChanged = true
 				delete(extra, service.UpstreamBillingProbeExtraKey)
+				delete(extra, service.UpstreamBillingUserIDExtraKey)
 			}
 		}
 		plainJSON, sealedJSON, cipherValue, err := credentialsStorageParams(next)
@@ -3940,16 +3980,21 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 
 	ollamaGroupIdentityChanges := make([]string, 0, 2)
+	apiKeyCredentialIdentityChanges := make([]string, 0, 2)
 	if _, ok := updates.Credentials["api_key"]; ok {
-		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges, "credentials -> 'api_key' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> 'api_key'")
+		clause := "credentials -> 'api_key' IS DISTINCT FROM " + credentialPlaceholder + "::jsonb -> 'api_key'"
+		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges, clause)
+		apiKeyCredentialIdentityChanges = append(apiKeyCredentialIdentityChanges, clause)
 	}
 	if _, ok := updates.Credentials["base_url"]; ok {
 		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges,
 			"NOT ("+ollamaCloudBaseURLMatchesSQL("credentials ->> 'base_url'")+
 				" AND "+ollamaCloudBaseURLMatchesSQL(credentialPlaceholder+"::jsonb ->> 'base_url'")+")")
+		apiKeyCredentialIdentityChanges = append(apiKeyCredentialIdentityChanges,
+			"credentials -> 'base_url' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> 'base_url'")
 	}
 
-	if len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || manualSchedulingOverride {
+	if len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(apiKeyCredentialIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || manualSchedulingOverride {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
 		if len(updates.Extra) > 0 {
 			patchExtra := copyJSONMap(updates.Extra)
@@ -3969,6 +4014,10 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			if ollamaCloudUsageSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'ollama_cloud_usage_snapshot'"
 			}
+		}
+		if len(apiKeyCredentialIdentityChanges) > 0 {
+			cond := "(type = 'apikey' AND (" + joinClauses(apiKeyCredentialIdentityChanges, " OR ") + "))"
+			extraExpression = "CASE WHEN " + cond + " THEN (" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_user_id' ELSE " + extraExpression + " END"
 		}
 		eligibleAccount := "platform IN (" + ollamaCloudUsagePlatformsSQL + ") AND type = 'apikey'"
 		groupIdentityChanged := ""
@@ -4680,7 +4729,7 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 			OR probe_status IS NULL
 			OR next_probe_at IS NULL
 			OR NOT valid_next_probe_at
-			OR CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz <= $1 ELSE FALSE END
+			OR CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz <= $1 OR parsed_next_probe_at::timestamptz >= '9999-01-01T00:00:00Z'::timestamptz ELSE FALSE END
 		ORDER BY
 			CASE
 				WHEN probe_status NOT IN ('ok', 'unsupported', 'failed')

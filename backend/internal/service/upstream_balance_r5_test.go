@@ -292,3 +292,83 @@ func TestR5PanicReleasesSlotAndInvalidatesOldResult(t *testing.T) {
 	now = now.Add(upstreamNewAPIMinInterval)
 	require.Equal(t, 200, probe.fetchNewAPIBalance(context.Background(), a, target, a.GetCredential("base_url")).statusCode)
 }
+
+// Two individually proven New API keys belonging to the same user on the same
+// site and effective route (same non-auth headers & proxy) must share one
+// wallet identity, while different tenants/proxies/users remain isolated.
+func TestR5SharedWalletIdentityAcrossProvenMultiKeySameUser(t *testing.T) {
+	now := time.Date(2026, time.November, 18, 8, 0, 0, 0, time.UTC)
+	proxyID := int64(1)
+	proxy := &Proxy{ID: proxyID, Protocol: "http", Host: "shared-proxy.example.invalid", Port: 8080}
+
+	makeAcc := func(id int64, platform, baseURL, apiKey, route string, userID int64, p *Proxy) *Account {
+		creds := map[string]any{"base_url": baseURL, "api_key": apiKey}
+		if route != "" {
+			creds[credKeyHeaderOverrideEnabled] = true
+			creds[credKeyHeaderOverrides] = map[string]any{"x-route": route}
+		}
+		acc := &Account{
+			ID: id, Name: fmt.Sprintf("key-%d", id), Type: AccountTypeAPIKey, Platform: platform, Status: StatusActive, Schedulable: true,
+			Credentials: creds,
+			Extra: map[string]any{
+				accountOpsProviderExtraKey:    "new_api",
+				UpstreamBillingUserIDExtraKey: userID,
+				UpstreamBillingProbeExtraKey:  &UpstreamBillingProbeSnapshot{Status: "ok", UpstreamKind: UpstreamKindNewAPI},
+			},
+		}
+		if p != nil {
+			pid := p.ID
+			acc.ProxyID = &pid
+			acc.Proxy = p
+		}
+		return acc
+	}
+
+	keyA := makeAcc(99601, PlatformOpenAI, "https://shared.example.invalid/v1", "synthetic-key-a", "tenant-a", 7, proxy)
+	keyB := makeAcc(99602, PlatformAnthropic, "https://shared.example.invalid", "synthetic-key-b", "tenant-a", 7, proxy)
+	keyOtherTenant := makeAcc(99603, PlatformOpenAI, "https://shared.example.invalid/v1", "synthetic-key-c", "tenant-b", 7, proxy)
+	keyOtherUser := makeAcc(99604, PlatformOpenAI, "https://shared.example.invalid/v1", "synthetic-key-d", "tenant-a", 8, proxy)
+	keyOtherProxy := makeAcc(99605, PlatformOpenAI, "https://shared.example.invalid/v1", "synthetic-key-e", "tenant-a", 7, &Proxy{ID: 2, Protocol: "http", Host: "other-proxy.example.invalid", Port: 8080})
+
+	upstream := &reviewBalanceTransport{}
+	accounts := map[int64]*Account{
+		keyA.ID: keyA, keyB.ID: keyB, keyOtherTenant.ID: keyOtherTenant, keyOtherUser.ID: keyOtherUser, keyOtherProxy.ID: keyOtherProxy,
+	}
+	probe := newUpstreamBillingProbeTestService(&upstreamBillingProbeAccountRepo{accounts: accounts}, upstream, &upstreamBillingProbeSettingRepo{})
+	probe.now = func() time.Time { return now }
+
+	for _, id := range []int64{keyA.ID, keyB.ID, keyOtherTenant.ID, keyOtherUser.ID, keyOtherProxy.ID} {
+		snap, err := probe.ProbeAccount(context.Background(), id)
+		require.NoError(t, err)
+		require.Equal(t, UpstreamBillingProbeStatusOK, snap.Balance.Status)
+		accounts[id].Extra[UpstreamBillingProbeExtraKey] = snap
+		now = now.Add(upstreamNewAPIMinInterval)
+	}
+
+	idA := opsBalanceWalletIdentity(keyA)
+	idB := opsBalanceWalletIdentity(keyB)
+	require.NotEmpty(t, idA)
+	require.Equal(t, idA, idB, "two proven keys for the same user on the same site & route must share wallet identity")
+	require.NotEqual(t, idA, opsBalanceWalletIdentity(keyOtherTenant), "different routing header must not share wallet")
+	require.NotEqual(t, idA, opsBalanceWalletIdentity(keyOtherUser), "different user_id must not share wallet")
+	require.NotEqual(t, idA, opsBalanceWalletIdentity(keyOtherProxy), "different proxy must not share wallet")
+
+	// Simulate keyA failing transiently (while keeping its own wallet_route_identity proof):
+	// keyB's fresh wallet balance ($2.00 <= $5.00 threshold) stands in for the group!
+	snapA := decodeUpstreamBillingProbeSnapshot(keyA.Extra)
+	snapA.Balance.Status = UpstreamBillingProbeStatusFailed
+	keyA.Extra[UpstreamBillingProbeExtraKey] = snapA
+	c := defaultAccountOpsConfig()
+	c.Enabled, c.GroupsInitialized, c.Recipient = true, true, "synthetic@example.invalid"
+	c.Groups = []AccountOpsGroup{{ID: "manual-multi-key", Name: "Shared New API", AccountIDs: []int64{keyA.ID, keyB.ID}}}
+	c.BalanceThresholds = []AccountOpsBalanceRule{{AccountID: keyA.ID, Enabled: true, Threshold: 5, Unit: "USD"}}
+	svc := NewAccountOpsService(nil, nil, nil)
+	svc.accounts = &opsMultiAccountsStub{accounts: accounts}
+	group, members, err := svc.loadThresholdGroupMembers(context.Background(), c.Groups[0].ID, "balance_threshold", c)
+	require.NoError(t, err)
+	event, state := svc.assessThresholdGroup(context.Background(), group, members, "balance_threshold", c, now)
+	require.Equal(t, "active", state)
+	require.NotNil(t, event.Details)
+	require.NotNil(t, event.Details.Balance)
+	require.Equal(t, 2.0, *event.Details.Balance)
+}

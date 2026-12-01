@@ -420,7 +420,7 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 			continue
 		}
 		snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
-		if snapshot != nil && !snapshot.NextProbeAt.IsZero() && now.Before(snapshot.NextProbeAt) {
+		if upstreamBillingProbeNotDueYet(snapshot, now) {
 			continue
 		}
 		due = append(due, account)
@@ -497,6 +497,26 @@ func (s *UpstreamBillingProbeService) ProbeAccount(ctx context.Context, accountI
 	return s.probeAccount(ctx, accountID, settings.IntervalMinutes)
 }
 
+type upstreamProbeAutomatedContextKey struct{}
+
+// withUpstreamProbeAutomated marks automated background probes (periodic runner
+// and AccountOps balance refresh) so auth failure exponential backoff keeps
+// progressing instead of resetting to 30m like an explicit admin manual refresh.
+func withUpstreamProbeAutomated(ctx context.Context) context.Context {
+	return context.WithValue(ctx, upstreamProbeAutomatedContextKey{}, true)
+}
+
+func upstreamProbeIsAutomated(ctx context.Context) bool {
+	automated, _ := ctx.Value(upstreamProbeAutomatedContextKey{}).(bool)
+	return automated
+}
+
+// probeAutomatedAccount performs one automated background refresh without the
+// rate-probe opt-in gate or 1s/3s/9s retry sleeps (used by AccountOps scanner).
+func (s *UpstreamBillingProbeService) probeAutomatedAccount(ctx context.Context, accountID int64) (*UpstreamBillingProbeSnapshot, error) {
+	return s.ProbeAccount(withUpstreamProbeAutomated(ctx), accountID)
+}
+
 func (s *UpstreamBillingProbeService) probeAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
 	return s.probeAccountWithMode(ctx, accountID, intervalMinutes, false)
 }
@@ -505,7 +525,7 @@ func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context,
 	// Scheduled rounds are allowed to sleep between balance read attempts.
 	// Manual probes (ProbeAccount) run on the admin request path and are not
 	// marked, so they never block on a retry.
-	return s.probeAccountWithMode(withUpstreamBalanceRetry(ctx), accountID, intervalMinutes, true)
+	return s.probeAccountWithMode(withUpstreamProbeAutomated(withUpstreamBalanceRetry(ctx)), accountID, intervalMinutes, true)
 }
 
 func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, accountID int64, intervalMinutes int, requireEnabled bool) (*UpstreamBillingProbeSnapshot, error) {
@@ -528,8 +548,7 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 			if !account.IsActive() || !upstreamBillingProbeScheduled(account) {
 				return nil, nil
 			}
-			if snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra); snapshot != nil &&
-				!snapshot.NextProbeAt.IsZero() && s.currentTime().Before(snapshot.NextProbeAt) {
+			if snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra); upstreamBillingProbeNotDueYet(snapshot, s.currentTime()) {
 				return nil, nil
 			}
 		}
@@ -700,8 +719,8 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 	if snapshot.Status == UpstreamBillingProbeStatusOK {
 		snapshot.UpstreamKind = UpstreamKindSub2API
 	}
-	if upstreamBalanceProbeAllowed(normalizedBaseURL, rateResult) {
-		s.identifyUpstreamAndReadBalance(ctx, account, target, normalizedBaseURL, intervalMinutes, now, rateResult, snapshot)
+	if upstreamBalanceProbeAllowedForSnapshot(normalizedBaseURL, rateResult, previous) {
+		s.identifyUpstreamAndReadBalance(ctx, account, target, normalizedBaseURL, intervalMinutes, now, rateResult, previous, snapshot)
 	} else if upstreamProbeRejectedKey(rateResult) {
 		snapshot.Balance = upstreamBalanceSnapshotFromResult(rateResult, snapshot.Balance, intervalMinutes, now)
 	}
@@ -762,9 +781,11 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	intervalMinutes int,
 	now time.Time,
 	rateResult upstreamBillingProbeHTTPResult,
+	previous *UpstreamBillingProbeSnapshot,
 	snapshot *UpstreamBillingProbeSnapshot,
 ) {
 	previousBalance := snapshot.Balance
+	manualProbe := !upstreamProbeIsAutomated(ctx)
 	// Status of the first balance endpoint asked, kept for the "custom" verdict.
 	lastStatusCode := 0
 	fresh := func(data map[string]any, source string, statusCode int) *UpstreamBalanceSnapshot {
@@ -796,6 +817,57 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			snapshot.FailureCount = 0
 		}
 		snapshot.NextProbeAt = now.Add(nextProbeDelay(intervalMinutes, retryAfter(rateResult.header, now)))
+	}
+	// deferNewAPILocalPacing handles the in-process 61s per-site pacing lock:
+	// never overwrite a healthy balance snapshot with failed/rate_limited or
+	// mislabel an unidentified site as unsupported/balance_unavailable.
+	deferNewAPILocalPacing := func(kind string) {
+		if kind != "" {
+			snapshot.UpstreamKind = kind
+		}
+		if previous != nil {
+			snapshot.Status = previous.Status
+			snapshot.LastError = previous.LastError
+			snapshot.FailureCount = previous.FailureCount
+			snapshot.HTTPStatus = previous.HTTPStatus
+		}
+		if previousBalance != nil {
+			preserved := *previousBalance
+			preserved.LastAttemptAt = now
+			snapshot.Balance = &preserved
+			if previousBalance.Status == UpstreamBillingProbeStatusOK {
+				snapshot.Status = UpstreamBillingProbeStatusOK
+				snapshot.LastError = ""
+				snapshot.FailureCount = 0
+			}
+		} else {
+			snapshot.Balance = &UpstreamBalanceSnapshot{
+				Status:        UpstreamBillingProbeStatusPending,
+				LastAttemptAt: now,
+			}
+		}
+		snapshot.NextProbeAt = now.Add(upstreamNewAPILocalDeferralDelay)
+	}
+	// applyNewAPIAuthFailure schedules bounded exponential backoff (30m -> 2h ->
+	// 6h -> 24h) on 401/403 instead of parking at 9999-12-31, preserving the
+	// failure reason for the UI and resetting to 30m on manual refresh.
+	applyNewAPIAuthFailure := func(result upstreamBillingProbeHTTPResult) {
+		reason := upstreamBalanceFailureStatus(result)
+		retryCount := 1
+		if !manualProbe && previousBalance != nil && previousBalance.RetryCount > 0 &&
+			(previousBalance.LastError == "invalid_key" || previousBalance.LastError == "ip_forbidden") {
+			retryCount = previousBalance.RetryCount + 1
+		}
+		balance := upstreamBalanceSnapshotFromResult(result, previousBalance, intervalMinutes, now)
+		balance.Status = UpstreamBillingProbeStatusFailed
+		balance.LastError = reason
+		balance.RetryCount = retryCount
+		snapshot.Balance = balance
+		backoff := upstreamNewAPIAuthFailureBackoff(retryCount)
+		if requested := retryAfter(result.header, now); requested > backoff {
+			backoff = requested
+		}
+		snapshot.NextProbeAt = now.Add(backoff)
 	}
 
 	// newAPISignal is the first new-api fingerprint this probe saw. It outranks
@@ -852,6 +924,10 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	adoptNewAPIFromEvidence := func(legacyUsageBody []byte) {
 		usage := fetchNewAPIUsage()
 		snapshot.UpstreamKind = UpstreamKindNewAPI
+		if upstreamNewAPIIsLocalDeferral(usage) {
+			deferNewAPILocalPacing(UpstreamKindNewAPI)
+			return
+		}
 		if upstreamProbeAnswered(usage) {
 			if data, err := parseNewAPI(usage.body); err == nil {
 				snapshot.Balance = fresh(data, UpstreamBalanceSourceNewAPITokenUsage, usage.statusCode)
@@ -861,7 +937,16 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			}
 		}
 		if upstreamProbeRejectedKey(usage) {
-			snapshot.Balance = upstreamBalanceSnapshotFromResult(usage, previousBalance, intervalMinutes, now)
+			if usage.statusCode == http.StatusUnauthorized || usage.statusCode == http.StatusForbidden {
+				applyNewAPIAuthFailure(usage)
+			} else {
+				snapshot.Balance = upstreamBalanceSnapshotFromResult(usage, previousBalance, intervalMinutes, now)
+				delay := upstreamNewAPIMinInterval
+				if requested := retryAfter(usage.header, now); requested > delay {
+					delay = requested
+				}
+				snapshot.NextProbeAt = now.Add(delay)
+			}
 			return
 		}
 		if custom, ok := s.customUsageBalanceSnapshot(ctx, account, intervalMinutes, now); ok {
@@ -873,6 +958,11 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		// spend the upstream did report instead of a fabricated limit, and keep
 		// probing on the ten-minute cadence rather than the old multi-hour delay.
 		data := map[string]any{"is_valid": true, "unit": "USD", "balance_unavailable": true}
+		if previousBalance != nil && previousBalance.Data != nil {
+			if planName, ok := previousBalance.Data["plan_name"].(string); ok && strings.TrimSpace(planName) != "" {
+				data["plan_name"] = planName
+			}
+		}
 		if used, ok := upstreamLegacyBillingUsedUSD(legacyUsageBody); ok {
 			data["quota_used"] = used
 		}
@@ -923,8 +1013,16 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			readable()
 			return
 		}
+		if kind == UpstreamKindNewAPI && upstreamNewAPIIsLocalDeferral(result) {
+			deferNewAPILocalPacing(UpstreamKindNewAPI)
+			return
+		}
 		snapshot.UpstreamKind = kind
 		reason := upstreamBalanceFailureStatus(result)
+		if kind == UpstreamKindNewAPI && (reason == "invalid_key" || reason == "ip_forbidden") {
+			applyNewAPIAuthFailure(result)
+			return
+		}
 		snapshot.Balance = upstreamBalanceRetryPendingSnapshot(previousBalance, now, result.statusCode, reason)
 		if kind == UpstreamKindNewAPI {
 			snapshot.Balance.Status = UpstreamBillingProbeStatusFailed
@@ -960,14 +1058,23 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		case "unsupported", "invalid_response":
 			delay = unsupportedProbeDelay(retryAfter(result.header, now))
 		}
-		if kind == UpstreamKindNewAPI && (reason == "invalid_key" || reason == "ip_forbidden") {
-			// Credential/base/proxy edits clear the snapshot; manual refresh remains
-			// available. Do not consume the IP budget retrying unchanged rejections.
-			snapshot.NextProbeAt = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+		if kind == UpstreamKindNewAPI {
+			// New API probes skip /v1/sub2api/billing, so snapshot.NextProbeAt
+			// only held the synthetic 404 unsupported delay; honour the full
+			// New API backoff and any explicit upstream Retry-After.
+			snapshot.NextProbeAt = now.Add(delay)
 		} else if retryAt := now.Add(delay); snapshot.NextProbeAt.IsZero() || retryAt.Before(snapshot.NextProbeAt) {
 			snapshot.NextProbeAt = retryAt
 		}
 	}
+
+	var rejectedSub2APIResult *upstreamBillingProbeHTTPResult
+	if upstreamProbeRejectedKey(rateResult) {
+		r := rateResult
+		rejectedSub2APIResult = &r
+	}
+	newAPILocallyDeferred := false
+
 	trySub2API := func() (done bool) {
 		fetchBalance := func() upstreamBillingProbeHTTPResult {
 			return s.fetchUpstreamProbeBody(ctx, account, target, upstreamBalanceProbeURL(baseURL, now), upstreamBalanceProbeMaxBodyBytes)
@@ -975,6 +1082,11 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		if snapshot.UpstreamKind == UpstreamKindSub2API {
 			readRecognisedBalance(UpstreamKindSub2API, UpstreamBalanceSourceSub2APIUsage, fetchBalance, parseUpstreamBalanceResponse)
 			return true
+		}
+		if rejectedSub2APIResult != nil {
+			// /v1/sub2api/billing already returned 401/403/429 on this
+			// unidentified site: skip /v1/usage and let New API identification run.
+			return false
 		}
 		result := fetchBalance()
 		noteResponse(result)
@@ -988,10 +1100,11 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			}
 		}
 		if upstreamProbeRejectedKey(result) {
-			// The key was rejected before the upstream was identified: record this
-			// attempt and stop asking more paths, as before.
-			snapshot.Balance = upstreamBalanceSnapshotFromResult(result, previousBalance, intervalMinutes, now)
-			return true
+			// Do not block an unidentified account from trying New API when
+			// /v1/usage rejects with 401/403/429 (common on New API relays/WAFs).
+			r := result
+			rejectedSub2APIResult = &r
+			return false
 		}
 		return false
 	}
@@ -1003,6 +1116,10 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			return true
 		}
 		result := fetchBalance()
+		if upstreamNewAPIIsLocalDeferral(result) {
+			newAPILocallyDeferred = true
+			return false
+		}
 		if upstreamProbeAnswered(result) {
 			if data, err := parseNewAPI(result.body); err == nil {
 				snapshot.UpstreamKind = UpstreamKindNewAPI
@@ -1013,6 +1130,20 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			}
 		}
 		if upstreamProbeRejectedKey(result) {
+			if newAPISignal != "" || checkNewAPIStatus() {
+				snapshot.UpstreamKind = UpstreamKindNewAPI
+				if result.statusCode == http.StatusUnauthorized || result.statusCode == http.StatusForbidden {
+					applyNewAPIAuthFailure(result)
+				} else {
+					snapshot.Balance = upstreamBalanceSnapshotFromResult(result, previousBalance, intervalMinutes, now)
+					delay := upstreamNewAPIMinInterval
+					if requested := retryAfter(result.header, now); requested > delay {
+						delay = requested
+					}
+					snapshot.NextProbeAt = now.Add(delay)
+				}
+				return true
+			}
 			snapshot.Balance = upstreamBalanceSnapshotFromResult(result, previousBalance, intervalMinutes, now)
 			return true
 		}
@@ -1113,7 +1244,28 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		adoptNewAPIFromEvidence(nil)
 		return
 	}
+	if rejectedSub2APIResult != nil {
+		// /v1/sub2api/billing or /v1/usage returned 401/403/429 and
+		// /api/usage/token/ did not answer with New API schema. Check the
+		// unauthenticated /api/status fingerprint before persisting rejection.
+		if checkNewAPIStatus() {
+			adoptNewAPIFromEvidence(nil)
+			return
+		}
+		if newAPILocallyDeferred {
+			deferNewAPILocalPacing("")
+			return
+		}
+		snapshot.Balance = upstreamBalanceSnapshotFromResult(*rejectedSub2APIResult, previousBalance, intervalMinutes, now)
+		return
+	}
 	if tryLegacy() {
+		return
+	}
+	if newAPILocallyDeferred {
+		// /api/usage/token/ was skipped due to the local 61s site pacing budget,
+		// so defer instead of mislabeling the site as custom/unsupported.
+		deferNewAPILocalPacing("")
 		return
 	}
 	// Reached the upstream, the key was not rejected, and no known endpoint
@@ -1798,6 +1950,19 @@ func (s *UpstreamBillingProbeService) currentTime() time.Time {
 		return s.now()
 	}
 	return time.Now()
+}
+
+// upstreamBillingProbeNotDueYet reports whether snapshot's NextProbeAt is still
+// in the future. Legacy builds parked New API 401/403 rejections at year 9999;
+// treat that sentinel as immediately due so upgraded instances recover.
+func upstreamBillingProbeNotDueYet(snapshot *UpstreamBillingProbeSnapshot, now time.Time) bool {
+	if snapshot == nil || snapshot.NextProbeAt.IsZero() {
+		return false
+	}
+	if snapshot.NextProbeAt.Year() >= 9999 {
+		return false
+	}
+	return now.Before(snapshot.NextProbeAt)
 }
 
 func nextProbeDelay(intervalMinutes int, retryAfterDuration time.Duration) time.Duration {
