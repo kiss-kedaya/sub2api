@@ -35,7 +35,7 @@ WITH src AS (
     NULLIF(probe->'balance'->'data'->>'wallet_balance','') AS wallet_balance_text,
     NULLIF(probe->'balance'->'data'->>'wallet_status','') AS wallet_status,
     NULLIF(probe->'balance'->'data'->>'unit_assumed','') AS unit_assumed_text,
-    NULLIF(probe->'balance'->'data'->>'unit','') AS unit,
+    COALESCE(NULLIF(probe->'balance'->'data'->>'unit',''), NULLIF(probe->'balance'->'data'->>'wallet_unit','')) AS unit,
     NULLIF(probe->'balance'->'data'->>'unlimited','') AS unlimited_text,
     NULLIF(probe->'balance'->>'status','') AS balance_status,
     NULLIF(probe->'balance'->>'received_at','') AS balance_received_at,
@@ -52,10 +52,16 @@ WITH src AS (
   SELECT *,
     CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END AS balance_num,
     CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END AS wallet_balance_num,
-    COALESCE(
-      CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
-      CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
-    ) AS effective_balance_num
+    CASE
+      WHEN upstream_kind = 'newapi' THEN COALESCE(
+        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END,
+        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END
+      )
+      ELSE COALESCE(
+        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
+        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
+      )
+    END AS effective_balance_num
   FROM shaped
 )`
 
@@ -67,7 +73,7 @@ WITH shaped AS (
     NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance','') AS wallet_balance_text,
     NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_status','') AS wallet_status,
     NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'unit_assumed','') AS unit_assumed_text,
-    NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'unit','') AS unit,
+    COALESCE(NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'unit',''), NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_unit','')) AS unit,
     NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'unlimited','') AS unlimited_text,
     NULLIF(extra->'upstream_billing_probe'->'balance'->>'status','') AS balance_status,
     NULLIF(extra->'upstream_billing_probe'->'balance'->>'received_at','') AS balance_received_at,
@@ -86,10 +92,16 @@ WITH shaped AS (
   SELECT *,
     CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END AS balance_num,
     CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END AS wallet_balance_num,
-    COALESCE(
-      CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
-      CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
-    ) AS effective_balance_num
+    CASE
+      WHEN upstream_kind = 'newapi' THEN COALESCE(
+        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END,
+        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END
+      )
+      ELSE COALESCE(
+        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
+        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
+      )
+    END AS effective_balance_num
   FROM shaped
 )`
 
@@ -221,7 +233,7 @@ func (r *upstreamMonitorRepository) Overview(ctx context.Context, now time.Time)
 	err := r.db.QueryRowContext(ctx, upstreamMonitorOverviewCTE+`
 SELECT
   COUNT(*),
-  COUNT(*) FILTER (WHERE v.effective_balance_num IS NOT NULL AND COALESCE(v.balance_status, '') NOT IN ('', 'failed', 'unsupported')),
+  COUNT(*) FILTER (WHERE v.effective_balance_num IS NOT NULL AND COALESCE(v.balance_status, '') NOT IN ('', 'failed', 'unsupported', 'pending')),
   COUNT(*) FILTER (WHERE v.balance_status = 'ok' AND (v.balance_fresh_until IS NULL OR v.balance_fresh_until::timestamptz >= NOW())),
   COUNT(*) FILTER (WHERE v.balance_status = 'pending'),
   COUNT(*) FILTER (WHERE v.balance_status = 'failed'),
@@ -246,7 +258,7 @@ FROM valued v`).Scan(
 SELECT COALESCE(v.unit,''), SUM(v.effective_balance_num)::float8, COUNT(*)
 FROM valued v
 WHERE v.effective_balance_num IS NOT NULL
-  AND COALESCE(v.balance_status, '') NOT IN ('', 'failed', 'unsupported')
+  AND COALESCE(v.balance_status, '') NOT IN ('', 'failed', 'unsupported', 'pending')
 GROUP BY COALESCE(v.unit,'')
 ORDER BY SUM(v.effective_balance_num) DESC`)
 	if err != nil {
@@ -376,15 +388,22 @@ func (r *upstreamMonitorRepository) ListProbeSnapshots(ctx context.Context) ([]s
 	rows, err := r.db.QueryContext(ctx, `
 SELECT a.id,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'balance'->>'status',''),''),
-  CASE WHEN COALESCE(a.extra->'upstream_billing_probe'->'balance'->>'status','') NOT IN ('', 'failed', 'unsupported')
-    THEN COALESCE(
-      NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'remaining',''),
-      NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance',''),
-      ''
-    )
+  CASE WHEN COALESCE(a.extra->'upstream_billing_probe'->'balance'->>'status','') NOT IN ('', 'failed', 'unsupported', 'pending')
+    THEN CASE
+      WHEN COALESCE(a.extra->'upstream_billing_probe'->>'upstream_kind','') = 'newapi' THEN COALESCE(
+        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance',''),
+        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'remaining',''),
+        ''
+      )
+      ELSE COALESCE(
+        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'remaining',''),
+        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance',''),
+        ''
+      )
+    END
     ELSE ''
   END,
-  COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'unit',''),''),
+  COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'unit',''), NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_unit',''), ''),
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'data'->>'effective_rate_multiplier',''),''),
   COALESCE((a.extra->'upstream_billing_probe'->'balance')::text,'')
 FROM accounts a

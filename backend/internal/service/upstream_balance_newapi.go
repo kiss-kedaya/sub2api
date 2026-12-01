@@ -173,10 +173,23 @@ func (s *UpstreamBillingProbeService) fetchNewAPIBalance(ctx context.Context, a 
 	}
 }
 
+// upstreamNewAPIStatusHasEvidence reports whether a /api/status response is a
+// genuine New API / One API status document worth long-lived caching. HTTP 200
+// HTML maintenance pages, WAF challenges, or non-status JSON envelopes must
+// use the short negative TTL instead of poisoning the cache for the process
+// lifetime.
+func upstreamNewAPIStatusHasEvidence(result upstreamBillingProbeHTTPResult) bool {
+	if !upstreamProbeAnswered(result) {
+		return false
+	}
+	_, ok := upstreamNewAPIStatusEvidence(result.body)
+	return ok
+}
+
 // newAPIStatus is public metadata. Cache it per effective route, without the key;
 // each waiter can cancel without being held by another caller's network I/O.
-// Successful reads stay cached for the service lifetime; failed reads use a
-// short TTL so transient /api/status outages recover without restarting.
+// Valid New API / One API status documents stay cached; failures and non-status
+// responses use a short TTL so transient outages recover without restarting.
 func (s *UpstreamBillingProbeService) newAPIStatus(ctx context.Context, a *Account, target upstreamBillingProbeTarget, base string) upstreamBillingProbeHTTPResult {
 	id := upstreamNewAPIResponseIdentity(a, target, base, true)
 	loadCached := func() (upstreamBillingProbeHTTPResult, bool) {
@@ -209,7 +222,7 @@ func (s *UpstreamBillingProbeService) newAPIStatus(ctx context.Context, a *Accou
 		defer cancel()
 		result := s.fetchUpstreamProbeBody(fetchCtx, a, public, upstreamSiteRootURL(base, upstreamNewAPIStatusPath), upstreamKindProbeMaxBodyBytes)
 		entry := upstreamNewAPIStatusCacheEntry{result: result}
-		if !upstreamProbeAnswered(result) {
+		if !upstreamNewAPIStatusHasEvidence(result) {
 			entry.expiresAt = s.currentTime().Add(upstreamNewAPIStatusFailureTTL)
 		}
 		s.statusCache.Store(id, entry)

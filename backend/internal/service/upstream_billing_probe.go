@@ -497,6 +497,26 @@ func (s *UpstreamBillingProbeService) ProbeAccount(ctx context.Context, accountI
 	return s.probeAccount(ctx, accountID, settings.IntervalMinutes)
 }
 
+type upstreamProbeAutomatedContextKey struct{}
+
+// withUpstreamProbeAutomated marks automated background probes (periodic runner
+// and AccountOps balance refresh) so auth failure exponential backoff keeps
+// progressing instead of resetting to 30m like an explicit admin manual refresh.
+func withUpstreamProbeAutomated(ctx context.Context) context.Context {
+	return context.WithValue(ctx, upstreamProbeAutomatedContextKey{}, true)
+}
+
+func upstreamProbeIsAutomated(ctx context.Context) bool {
+	automated, _ := ctx.Value(upstreamProbeAutomatedContextKey{}).(bool)
+	return automated
+}
+
+// probeAutomatedAccount performs one automated background refresh without the
+// rate-probe opt-in gate or 1s/3s/9s retry sleeps (used by AccountOps scanner).
+func (s *UpstreamBillingProbeService) probeAutomatedAccount(ctx context.Context, accountID int64) (*UpstreamBillingProbeSnapshot, error) {
+	return s.ProbeAccount(withUpstreamProbeAutomated(ctx), accountID)
+}
+
 func (s *UpstreamBillingProbeService) probeAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
 	return s.probeAccountWithMode(ctx, accountID, intervalMinutes, false)
 }
@@ -505,7 +525,7 @@ func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context,
 	// Scheduled rounds are allowed to sleep between balance read attempts.
 	// Manual probes (ProbeAccount) run on the admin request path and are not
 	// marked, so they never block on a retry.
-	return s.probeAccountWithMode(withUpstreamBalanceRetry(ctx), accountID, intervalMinutes, true)
+	return s.probeAccountWithMode(withUpstreamProbeAutomated(withUpstreamBalanceRetry(ctx)), accountID, intervalMinutes, true)
 }
 
 func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, accountID int64, intervalMinutes int, requireEnabled bool) (*UpstreamBillingProbeSnapshot, error) {
@@ -765,7 +785,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	snapshot *UpstreamBillingProbeSnapshot,
 ) {
 	previousBalance := snapshot.Balance
-	manualProbe := !upstreamBalanceRetryAllowed(ctx)
+	manualProbe := !upstreamProbeIsAutomated(ctx)
 	// Status of the first balance endpoint asked, kept for the "custom" verdict.
 	lastStatusCode := 0
 	fresh := func(data map[string]any, source string, statusCode int) *UpstreamBalanceSnapshot {
@@ -805,11 +825,17 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		if kind != "" {
 			snapshot.UpstreamKind = kind
 		}
+		if previous != nil {
+			snapshot.Status = previous.Status
+			snapshot.LastError = previous.LastError
+			snapshot.FailureCount = previous.FailureCount
+			snapshot.HTTPStatus = previous.HTTPStatus
+		}
 		if previousBalance != nil {
 			preserved := *previousBalance
+			preserved.LastAttemptAt = now
 			snapshot.Balance = &preserved
-			if previousBalance.Status == UpstreamBillingProbeStatusOK ||
-				(previous != nil && previous.Status == UpstreamBillingProbeStatusOK) {
+			if previousBalance.Status == UpstreamBillingProbeStatusOK {
 				snapshot.Status = UpstreamBillingProbeStatusOK
 				snapshot.LastError = ""
 				snapshot.FailureCount = 0
@@ -828,7 +854,8 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	applyNewAPIAuthFailure := func(result upstreamBillingProbeHTTPResult) {
 		reason := upstreamBalanceFailureStatus(result)
 		retryCount := 1
-		if !manualProbe && previousBalance != nil && previousBalance.RetryCount > 0 {
+		if !manualProbe && previousBalance != nil && previousBalance.RetryCount > 0 &&
+			(previousBalance.LastError == "invalid_key" || previousBalance.LastError == "ip_forbidden") {
 			retryCount = previousBalance.RetryCount + 1
 		}
 		balance := upstreamBalanceSnapshotFromResult(result, previousBalance, intervalMinutes, now)
@@ -1031,7 +1058,12 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		case "unsupported", "invalid_response":
 			delay = unsupportedProbeDelay(retryAfter(result.header, now))
 		}
-		if retryAt := now.Add(delay); snapshot.NextProbeAt.IsZero() || retryAt.Before(snapshot.NextProbeAt) {
+		if kind == UpstreamKindNewAPI {
+			// New API probes skip /v1/sub2api/billing, so snapshot.NextProbeAt
+			// only held the synthetic 404 unsupported delay; honour the full
+			// New API backoff and any explicit upstream Retry-After.
+			snapshot.NextProbeAt = now.Add(delay)
+		} else if retryAt := now.Add(delay); snapshot.NextProbeAt.IsZero() || retryAt.Before(snapshot.NextProbeAt) {
 			snapshot.NextProbeAt = retryAt
 		}
 	}

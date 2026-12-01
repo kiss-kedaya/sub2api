@@ -773,7 +773,9 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 	writes := make([]UpstreamSampleWrite, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		balance, balanceOK := ParseUpstreamMonitorNumber(snapshot.BalanceText)
-		if snapshot.BalanceStatus == UpstreamBalanceStatusFailed || snapshot.BalanceStatus == UpstreamBalanceStatusUnsupported {
+		if snapshot.BalanceStatus == UpstreamBalanceStatusFailed ||
+			snapshot.BalanceStatus == UpstreamBalanceStatusUnsupported ||
+			snapshot.BalanceStatus == UpstreamBalanceStatusPending {
 			balanceOK = false
 		}
 		rate, rateOK := ParseUpstreamMonitorNumber(snapshot.RateText)
@@ -1000,11 +1002,11 @@ func ParseUpstreamUsageSummary(raw string) *UpstreamUsageSummary {
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 		return nil
 	}
-	if stored.Status != UpstreamBillingProbeStatusOK && stored.Status != UpstreamBillingProbeStatusPending {
-		// Preserve the previously observed plan_name across failed/unsupported/stale
-		// snapshots so the operations table keeps showing the token/plan label.
-		// Quota windows and limits are omitted, and buildUpstreamUsageAlerts only
-		// alerts on status == "ok".
+	if stored.Status != UpstreamBillingProbeStatusOK {
+		// Preserve the previously observed plan_name across non-ok snapshots
+		// (failed/pending/unsupported/stale) so the operations table keeps
+		// showing the token/plan label without exposing stale quota windows.
+		// buildUpstreamUsageAlerts only alerts on status == "ok".
 		if planName := strings.TrimSpace(stored.Data.PlanName); planName != "" {
 			return &UpstreamUsageSummary{
 				PlanName:   planName,

@@ -40,7 +40,7 @@
             <p v-if="!overview?.currencies?.length" class="text-2xl font-semibold text-muted">—</p>
           </div>
           <p class="mt-2 text-xs tabular-nums text-muted">{{ overview?.with_balance ?? 0 }} / {{ overview?.total_accounts ?? 0 }} {{ text('个账号有余额', 'accounts with a balance') }}</p>
-          <p class="mt-1 text-[11px] leading-snug text-muted">{{ tr('admin.upstreamMonitor.balanceNote', '仅统计有效余额快照（已排除读取失败账号）；New API 令牌不限额时取账户钱包余额，同钱包多 Key 按账号分别统计', 'Includes valid balance snapshots only (failed reads excluded); unlimited New API keys use account wallet balance, counted per account when keys share a wallet') }}</p>
+          <p class="mt-1 text-[11px] leading-snug text-muted">{{ tr('admin.upstreamMonitor.balanceNote', '仅统计有效余额快照（已排除读取失败/待重试账号）；New API 优先取账户钱包余额（无钱包余额时取 Key 额度），同钱包多 Key 按账号分别统计', 'Includes valid balance snapshots only (failed and pending reads excluded); New API prefers account wallet balance (falling back to key quota), counted per account when keys share a wallet') }}</p>
         </article>
 
         <article class="card p-4">
@@ -247,18 +247,18 @@
           <template v-if="row.original.upstream_kind === 'newapi'">
             <div v-if="row.original.wallet_balance != null" class="space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="font-medium tabular-nums text-highlighted">{{ formatMoney(row.original.wallet_balance, row.original.unit) }}</span>
+                <span class="font-medium tabular-nums" :class="row.original.balance_status === 'failed' || row.original.balance_status === 'stale' ? 'text-muted' : 'text-highlighted'">{{ formatMoney(row.original.wallet_balance, row.original.unit) }}</span>
                 <UBadge color="info" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.badge', '账户钱包', 'Wallet') }}</UBadge>
                 <UBadge v-if="row.original.unit_assumed" color="warning" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.unitAssumedShort', '默认换算', 'Default ratio') }}</UBadge>
               </div>
-              <p class="text-xs tabular-nums text-muted">
+              <p v-if="row.original.unlimited || row.original.balance !== null" class="text-xs tabular-nums text-muted">
                 <template v-if="row.original.unlimited">{{ tr('admin.upstreamMonitor.wallet.keyUnlimited', 'Key 不限额', 'Key unlimited') }}</template>
                 <template v-else-if="row.original.balance !== null">{{ tr('admin.upstreamMonitor.wallet.keyQuota', 'Key 额度', 'Key quota') }} {{ formatMoney(row.original.balance, row.original.unit) }}</template>
               </p>
             </div>
             <div v-else class="space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="font-medium tabular-nums text-highlighted">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</span>
+                <span class="font-medium tabular-nums" :class="row.original.balance_status === 'failed' || row.original.balance_status === 'stale' ? 'text-muted' : 'text-highlighted'">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</span>
                 <UBadge v-if="row.original.unit_assumed && row.original.balance !== null" color="warning" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.unitAssumedShort', '默认换算', 'Default ratio') }}</UBadge>
               </div>
               <p v-if="row.original.wallet_status === 'forbidden'" class="text-xs text-warning">
@@ -267,7 +267,7 @@
             </div>
           </template>
           <template v-else>
-            <p class="font-medium tabular-nums text-highlighted">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</p>
+            <p class="font-medium tabular-nums" :class="row.original.balance_status === 'failed' || row.original.balance_status === 'stale' ? 'text-muted' : 'text-highlighted'">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</p>
             <p v-if="row.original.wallet_balance != null && (row.original.balance === null || Math.abs(row.original.wallet_balance - row.original.balance) > 0.005)" class="text-xs tabular-nums text-muted">
               {{ tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') }} {{ formatMoney(row.original.wallet_balance, row.original.unit) }}
             </p>
@@ -675,16 +675,16 @@ const trendUnits = computed(() => {
 const trendUnitItems = computed(() => trendUnits.value.map(unit => ({ label: unit || '—', value: unit })))
 
 const columns = computed<TableColumn<UpstreamMonitorAccount>[]>(() => [
-  { id: 'account', header: text('账号', 'Account') },
-  { id: 'balance', header: text('余额', 'Balance') },
-  { id: 'status', header: text('状态', 'Status') },
-  { id: 'plan', header: text('套餐 / 额度', 'Plan / quota'), meta: { class: { th: 'w-44', td: 'w-44' } } },
-  { id: 'rate', header: text('上游倍率', 'Upstream rate') },
+  { id: 'account', header: text('账号', 'Account'), meta: { class: { th: 'w-56', td: 'w-56' } } },
+  { id: 'balance', header: text('余额', 'Balance'), meta: { class: { th: 'w-52', td: 'w-52' } } },
+  { id: 'status', header: text('状态', 'Status'), meta: { class: { th: 'w-36', td: 'w-36' } } },
+  { id: 'plan', header: text('套餐 / 额度', 'Plan / quota'), meta: { class: { th: 'w-40', td: 'w-40' } } },
+  { id: 'rate', header: text('上游倍率', 'Upstream rate'), meta: { class: { th: 'w-36', td: 'w-36' } } },
   { id: 'sampled', header: text('最近采样', 'Last sample'), meta: { class: { th: 'w-40', td: 'w-40' } } },
   { id: 'actions', header: () => text('操作', 'Actions'), meta: { class: { th: 'w-28 text-right', td: 'w-28' } } },
 ])
 const tableUi = {
-  base: 'min-w-[880px] table-fixed border-separate border-spacing-0',
+  base: 'min-w-[1000px] table-fixed border-separate border-spacing-0',
   thead: '[&>tr]:bg-elevated/50 [&>tr]:after:content-none',
   tbody: '[&>tr]:last:[&>td]:border-b-0',
   th: 'py-2 first:rounded-l-lg last:rounded-r-lg border-y border-default first:border-l last:border-r',
@@ -993,6 +993,8 @@ async function probeAccount(row: UpstreamMonitorAccount) {
     await sampleNow()
     await Promise.all([refresh(), loadRateChanges(ratePage.value), loadTrend(), loadAlerts(alertPage.value)])
     if (selected.value?.account_id === row.account_id) {
+      const updated = rows.value.find(item => item.account_id === row.account_id)
+      if (updated) selected.value = updated
       await loadDetail(row.account_id)
     }
   } catch (cause) {

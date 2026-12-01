@@ -424,16 +424,18 @@ func TestParseUpstreamUsageSummarySkipsWalletOnlyAndFailed(t *testing.T) {
 }
 
 func TestParseUpstreamUsageSummaryPreservesPlanNameWhenStatusNotOK(t *testing.T) {
-	usage := ParseUpstreamUsageSummary(`{"status":"failed","received_at":"2026-11-05T04:00:00Z","data":{"plan_name":"Pro 200","unit":"USD","remaining":12,"windows":[{"window":"daily","limit":5,"used":4.9}]}}`)
-	require.NotNil(t, usage)
-	require.Equal(t, "Pro 200", usage.PlanName)
-	require.Equal(t, "failed", usage.Status)
-	require.Empty(t, usage.Windows, "failed snapshots must not expose stale quota windows")
-	require.Nil(t, usage.Limit)
+	for _, status := range []string{"failed", "pending", "unsupported"} {
+		usage := ParseUpstreamUsageSummary(`{"status":"` + status + `","received_at":"2026-11-05T04:00:00Z","data":{"plan_name":"Pro 200","unit":"USD","remaining":12,"windows":[{"window":"daily","limit":5,"used":4.9}]}}`)
+		require.NotNil(t, usage, status)
+		require.Equal(t, "Pro 200", usage.PlanName, status)
+		require.Equal(t, status, usage.Status)
+		require.Empty(t, usage.Windows, "%s snapshots must not expose stale quota windows", status)
+		require.Nil(t, usage.Limit, status)
 
-	// Failed usage summary must never trigger quota/expiry alerts.
-	alerts := buildUpstreamUsageAlerts([]UpstreamProbeSnapshot{{AccountID: 7, Usage: usage}}, map[int64]UpstreamAlertRule{7: {Enabled: true, UsageMinPct: 20}}, time.Date(2026, 11, 5, 4, 5, 0, 0, time.UTC))
-	require.Empty(t, alerts)
+		// Non-ok usage summary must never trigger quota/expiry alerts.
+		alerts := buildUpstreamUsageAlerts([]UpstreamProbeSnapshot{{AccountID: 7, Usage: usage}}, map[int64]UpstreamAlertRule{7: {Enabled: true, UsageMinPct: 20}}, time.Date(2026, 11, 5, 4, 5, 0, 0, time.UTC))
+		require.Empty(t, alerts, status)
+	}
 }
 
 func TestBuildUpstreamSampleWritesSkipsFailedBalanceSnapshots(t *testing.T) {
@@ -443,6 +445,7 @@ func TestBuildUpstreamSampleWritesSkipsFailedBalanceSnapshots(t *testing.T) {
 		{AccountID: 1, BalanceStatus: UpstreamBalanceStatusFailed, BalanceText: "99.5", Unit: "USD"},
 		{AccountID: 2, BalanceStatus: UpstreamBalanceStatusFailed, BalanceText: "99.5", Unit: "USD", RateText: "1.2"},
 		{AccountID: 3, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "15.0", Unit: "USD"},
+		{AccountID: 4, BalanceStatus: UpstreamBalanceStatusPending, BalanceText: "88.0", Unit: "USD"},
 	}, map[int64]UpstreamMonitorState{
 		2: {LastRate: &prevRate},
 	}, now)

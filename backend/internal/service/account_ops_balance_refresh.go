@@ -87,14 +87,17 @@ func (s *AccountOpsService) opsRefreshNativeBalances(ctx context.Context, member
 			if snap.Balance != nil && now.Sub(snap.Balance.LastAttemptAt) < time.Minute {
 				continue
 			}
-			if upstreamBillingProbeNotDueYet(snap, now) && snap.Balance != nil && snap.Balance.LastError != "" {
+			if upstreamBillingProbeNotDueYet(snap, now) && snap.Balance != nil &&
+				(snap.Balance.LastError != "" ||
+					snap.Balance.Status == UpstreamBillingProbeStatusPending ||
+					snap.Balance.Status == UpstreamBillingProbeStatusOK) {
 				continue
 			}
 		}
 		seen[group.ID] = true
 		attempts++
 		query, cancel := context.WithTimeout(ctx, accountOpsCustomUsageTimeout)
-		snapshot, err := s.balanceProbe.ProbeAccount(query, id)
+		snapshot, err := s.balanceProbe.probeAutomatedAccount(query, id)
 		cancel()
 		if err != nil || snapshot == nil {
 			continue

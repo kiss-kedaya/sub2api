@@ -42,17 +42,46 @@ func TestUpstreamMonitorOverviewExecutesAllQueries(t *testing.T) {
 		},
 	})
 	t.Cleanup(func() { require.NoError(t, integrationEntClient.Account.DeleteOneID(healthyAccount.ID).Exec(ctx)) })
+	pendingAccount := mustCreateAccount(t, integrationEntClient, &service.Account{
+		Name: "002-upstream-overview-pending",
+		Extra: map[string]any{
+			"upstream_billing_probe": map[string]any{
+				"status": "ok", "upstream_kind": "sub2api", "received_at": now.Format(time.RFC3339),
+				"balance": map[string]any{
+					"status": "pending", "received_at": now.Format(time.RFC3339),
+					"data": map[string]any{"remaining": 99.0, "unit": "MONITOR"},
+				},
+			},
+		},
+	})
+	t.Cleanup(func() { require.NoError(t, integrationEntClient.Account.DeleteOneID(pendingAccount.ID).Exec(ctx)) })
+	newAPIFiniteAndWallet := mustCreateAccount(t, integrationEntClient, &service.Account{
+		Name: "003-upstream-overview-newapi-wallet",
+		Extra: map[string]any{
+			"upstream_billing_probe": map[string]any{
+				"status": "ok", "upstream_kind": "newapi", "received_at": now.Format(time.RFC3339),
+				"balance": map[string]any{
+					"status": "ok", "received_at": now.Format(time.RFC3339),
+					"data": map[string]any{"remaining": 3.0, "wallet_balance": 19.5, "wallet_status": "available", "unit": "MONITOR"},
+				},
+			},
+		},
+	})
+	t.Cleanup(func() {
+		require.NoError(t, integrationEntClient.Account.DeleteOneID(newAPIFiniteAndWallet.ID).Exec(ctx))
+	})
 	repo := NewUpstreamMonitorRepository(integrationDB)
 	overview, err := repo.Overview(ctx, now)
 	require.NoError(t, err, "the real PostgreSQL parser must accept every overview query")
-	require.GreaterOrEqual(t, overview.TotalAccounts, int64(2))
+	require.GreaterOrEqual(t, overview.TotalAccounts, int64(4))
 	require.GreaterOrEqual(t, overview.Failed, int64(1))
+	require.GreaterOrEqual(t, overview.Pending, int64(1))
 	currencyFound := false
 	for _, currency := range overview.Currencies {
 		if currency.Unit == "MONITOR" {
 			currencyFound = true
-			require.Equal(t, 12.5, currency.Total, "failed snapshots must be excluded while healthy New API wallet balances are included")
-			require.EqualValues(t, 1, currency.Accounts)
+			require.Equal(t, 32.0, currency.Total, "failed and pending snapshots must be excluded while healthy New API wallet balances (12.5 + 19.5) are preferred")
+			require.EqualValues(t, 2, currency.Accounts)
 		}
 	}
 	require.True(t, currencyFound)

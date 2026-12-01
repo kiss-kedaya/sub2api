@@ -71,10 +71,11 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	require.Equal(t, 10.0, *items[0].AlertThreshold)
 	require.True(t, items[0].AlertEnabled)
 
-	// Verify overview & currencies queries exclude failed/unsupported snapshots and use effective_balance_num.
-	require.Contains(t, queries[0], "NOT IN ('', 'failed', 'unsupported')")
+	// Verify overview & currencies queries exclude failed/unsupported/pending snapshots and use effective_balance_num.
+	require.Contains(t, queries[0], "NOT IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, queries[1], "SUM(v.effective_balance_num)::float8")
-	require.Contains(t, queries[1], "NOT IN ('', 'failed', 'unsupported')")
+	require.Contains(t, queries[1], "NOT IN ('', 'failed', 'unsupported', 'pending')")
+	require.Contains(t, queries[1], "WHEN upstream_kind = 'newapi'")
 
 	shaped := regexp.MustCompile(`(?s)shaped AS \(\s*SELECT (.*?)\s+FROM (src|accounts)\b`)
 	alias := regexp.MustCompile(`\bAS ([a-z_]+)$`)
@@ -140,8 +141,9 @@ func TestUpstreamMonitorListProbeSnapshotsExcludesFailedAndUsesWalletFallback(t 
 	require.Len(t, items, 1)
 	require.Equal(t, "ok", items[0].BalanceStatus)
 	require.Equal(t, "209.88", items[0].BalanceText)
-	require.Contains(t, captured, "NOT IN ('', 'failed', 'unsupported')")
+	require.Contains(t, captured, "NOT IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, captured, "wallet_balance")
+	require.Contains(t, captured, "'newapi'")
 }
 
 func TestUpstreamMonitorRateChangesAcceptsFractionalPercentage(t *testing.T) {
