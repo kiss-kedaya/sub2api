@@ -113,6 +113,7 @@ func main() {
 	atRestTables := flag.String("atrest-tables", atrestmigrate.DefaultTables, "Comma-separated tables for -atrest-migrate/-atrest-verify (accounts,proxies,settings)")
 	atRestBatch := flag.Int("atrest-batch", atrestmigrate.DefaultBatchSize, "Rows per batch for -atrest-migrate")
 	atRestDryRun := flag.Bool("atrest-dry-run", true, "Only count rows for -atrest-migrate; set =false to write (dry-run by default)")
+	atRestForceLegacyPrefix := flag.Bool("atrest-force-legacy-prefix", false, "Explicitly seal undecryptable enc:v2:-prefixed legacy plaintext values in JSON settings (default false keeps fail-closed verification)")
 	resetAdmin2FA := flag.Bool("reset-admin-2fa", false, "Recover a forgotten administrator TOTP configuration and exit")
 	clearAdminPasskeys := flag.Bool("clear-admin-passkeys", false, admin2FAClearPasskeysUsage)
 	issueAdmin2FACode := flag.Bool("issue-admin-2fa-code", false, "Issue a one-time administrator TOTP disable authorization code and exit")
@@ -124,7 +125,7 @@ func main() {
 		if *atRestMigrate && *atRestVerify {
 			log.Fatal("-atrest-migrate and -atrest-verify are mutually exclusive")
 		}
-		runAtRestCommand(*atRestMigrate, *atRestVerify, *atRestTables, *atRestBatch, *atRestDryRun)
+		runAtRestCommand(*atRestMigrate, *atRestVerify, *atRestTables, *atRestBatch, *atRestDryRun, *atRestForceLegacyPrefix)
 		return
 	}
 	if handled, err := dispatchTOTPKeyExport(flag.CommandLine, *exportTOTPKey, *confirmAdmin2FAReset, runTOTPKeyExportCommand); handled {

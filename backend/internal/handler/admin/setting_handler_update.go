@@ -568,30 +568,37 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 			maxPerHour = 100000
 		}
 
-		// 凭据-源绑定：仅当未传新密码且同 ID 中继的 (host, port) 未变更时，才保留已有密码。
+		// 凭据-源绑定：仅当未传新密码且同 ID 中继的 (host, port) 未变更时，才保留已有密码
+		// （含未能解密的不透明密文，避免管理员改其它设置时静默丢失原有中继密文）。
 		password := strings.TrimSpace(in.Password)
+		opaquePassword := ""
 		if password == "" {
-			if prev, ok := prevByID[idKey]; ok && prev.Password != "" && service.SameSMTPOrigin(host, port, prev.Host, prev.Port) {
-				password = prev.Password
+			if prev, ok := prevByID[idKey]; ok && service.SameSMTPOrigin(host, port, prev.Host, prev.Port) {
+				if prev.Password != "" {
+					password = prev.Password
+				} else if prev.EncryptedPasswordOpaque != "" {
+					opaquePassword = prev.EncryptedPasswordOpaque
+				}
 			}
 		}
 
 		out = append(out, service.SMTPRelayConfig{
-			ID:                 id,
-			Name:               name,
-			Enabled:            in.Enabled,
-			Priority:           priority,
-			Weight:             weight,
-			Host:               host,
-			Port:               port,
-			Username:           username,
-			Password:           password,
-			PasswordConfigured: password != "",
-			From:               from,
-			FromName:           fromName,
-			UseTLS:             in.UseTLS,
-			MaxPerMinute:       maxPerMinute,
-			MaxPerHour:         maxPerHour,
+			ID:                      id,
+			Name:                    name,
+			Enabled:                 in.Enabled,
+			Priority:                priority,
+			Weight:                  weight,
+			Host:                    host,
+			Port:                    port,
+			Username:                username,
+			Password:                password,
+			PasswordConfigured:      password != "" || opaquePassword != "",
+			EncryptedPasswordOpaque: opaquePassword,
+			From:                    from,
+			FromName:                fromName,
+			UseTLS:                  in.UseTLS,
+			MaxPerMinute:            maxPerMinute,
+			MaxPerHour:              maxPerHour,
 		})
 	}
 	return out, ""

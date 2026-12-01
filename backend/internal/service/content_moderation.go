@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -751,7 +752,7 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	}
 	cfg.normalize()
 	cfg.normalizeEnabledGates()
-	raw, err := json.Marshal(cfg)
+	raw, err := marshalContentModerationConfigForStorage(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("marshal content moderation config: %w", err)
 	}
@@ -1583,12 +1584,120 @@ func parseContentModerationConfig(raw string) (*ContentModerationConfig, error) 
 			cfg.CyberPolicyExcludeFromBanCount = *overrides.CyberPolicyExcludeFromBanCount
 		}
 	}
+	if err := decryptContentModerationConfigSecrets(cfg); err != nil {
+		return nil, err
+	}
 	cfg.normalize()
 	cfg.normalizeEnabledGates()
 	if !validModerationEngine(cfg.Engine) {
 		return nil, infraerrors.BadRequest("INVALID_CONTENT_MODERATION_ENGINE", "内容审计引擎无效")
 	}
 	return cfg, nil
+}
+
+func decryptContentModerationAPIKey(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	decrypted, err := atrest.DecryptString(trimmed)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(decrypted), nil
+}
+
+func decryptContentModerationConfigSecrets(cfg *ContentModerationConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if strings.TrimSpace(cfg.APIKey) != "" {
+		decrypted, err := decryptContentModerationAPIKey(cfg.APIKey)
+		if err != nil {
+			return fmt.Errorf("decrypt content moderation api_key: %w", err)
+		}
+		cfg.APIKey = decrypted
+	}
+	for i, rawKey := range cfg.APIKeys {
+		decrypted, err := decryptContentModerationAPIKey(rawKey)
+		if err != nil {
+			return fmt.Errorf("decrypt content moderation api_keys[%d]: %w", i, err)
+		}
+		cfg.APIKeys[i] = decrypted
+	}
+	if cfg.TypeSafe != nil {
+		for i, rawKey := range cfg.TypeSafe.APIKeys {
+			decrypted, err := decryptContentModerationAPIKey(rawKey)
+			if err != nil {
+				return fmt.Errorf("decrypt content moderation typesafe.api_keys[%d]: %w", i, err)
+			}
+			cfg.TypeSafe.APIKeys[i] = decrypted
+		}
+		cfg.TypeSafe.APIKeys = normalizeModerationAPIKeys(cfg.TypeSafe.APIKeys)
+	}
+	return nil
+}
+
+func encryptContentModerationAPIKeysForStorage(keys []string, scope string) ([]string, error) {
+	if len(keys) == 0 {
+		return append([]string(nil), keys...), nil
+	}
+	if !atrest.Enabled() {
+		for i, rawKey := range keys {
+			if atrest.IsEncrypted(strings.TrimSpace(rawKey)) {
+				return nil, fmt.Errorf("content moderation %s[%d] cannot start with %q while at-rest encryption is disabled", scope, i, atrest.Prefix)
+			}
+		}
+		return append([]string(nil), keys...), nil
+	}
+	out := make([]string, len(keys))
+	for i, rawKey := range keys {
+		trimmed := strings.TrimSpace(rawKey)
+		if trimmed == "" {
+			out[i] = ""
+			continue
+		}
+		encrypted, err := atrest.EncryptString(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("encrypt content moderation %s[%d]: %w", scope, i, err)
+		}
+		out[i] = encrypted
+	}
+	return out, nil
+}
+
+// marshalContentModerationConfigForStorage serializes content_moderation_config
+// for persistence in settings. When at-rest sealing is enabled, API key fields
+// (legacy api_key, api_keys, and typesafe.api_keys) are encrypted as enc:v2:
+// ciphertexts on a cloned copy so the caller's in-memory plaintext config stays
+// intact for runtime execution and masked view generation.
+func marshalContentModerationConfigForStorage(cfg *ContentModerationConfig) ([]byte, error) {
+	storageCfg := cloneContentModerationConfig(cfg)
+	if storageCfg != nil {
+		if trimmed := strings.TrimSpace(storageCfg.APIKey); trimmed != "" {
+			if atrest.Enabled() {
+				encrypted, err := atrest.EncryptString(trimmed)
+				if err != nil {
+					return nil, fmt.Errorf("encrypt content moderation api_key: %w", err)
+				}
+				storageCfg.APIKey = encrypted
+			} else if atrest.IsEncrypted(trimmed) {
+				return nil, fmt.Errorf("content moderation api_key cannot start with %q while at-rest encryption is disabled", atrest.Prefix)
+			}
+		}
+		var err error
+		storageCfg.APIKeys, err = encryptContentModerationAPIKeysForStorage(storageCfg.APIKeys, "api_keys")
+		if err != nil {
+			return nil, err
+		}
+		if storageCfg.TypeSafe != nil {
+			storageCfg.TypeSafe.APIKeys, err = encryptContentModerationAPIKeysForStorage(storageCfg.TypeSafe.APIKeys, "typesafe.api_keys")
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return json.Marshal(storageCfg)
 }
 
 // contentModerationConfigHasKey 判断原始配置 JSON 顶层是否存在指定键。

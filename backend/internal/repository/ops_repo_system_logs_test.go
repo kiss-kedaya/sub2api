@@ -99,6 +99,21 @@ func TestBuildOpsSystemLogsCleanupWhere_WithClientRequestIDAndUserID(t *testing.
 	}
 }
 
+func TestBuildOpsSystemLogsWhere_EscapesLikeWildcardsInQuery(t *testing.T) {
+	where, args, hasConstraint := buildOpsSystemLogsWhere(&service.OpsSystemLogFilter{
+		Query: `warn_99%\path`,
+	})
+	if !hasConstraint {
+		t.Fatalf("expected hasConstraint=true")
+	}
+	if !contains(where, "(l.message ILIKE $1 OR COALESCE(l.request_id,'') ILIKE $1 OR COALESCE(l.client_request_id,'') ILIKE $1 OR COALESCE(l.extra::text,'') ILIKE $1)") {
+		t.Fatalf("unexpected where clause: %s", where)
+	}
+	if len(args) != 1 || args[0] != `%warn\_99\%\\path%` {
+		t.Fatalf("unexpected escaped query arg: %v", args)
+	}
+}
+
 func contains(s string, sub string) bool {
 	return strings.Contains(s, sub)
 }

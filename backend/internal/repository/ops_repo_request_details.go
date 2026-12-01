@@ -103,7 +103,7 @@ func (r *opsRepository) listRequestDetailsWithMode(ctx context.Context, filter *
 			errConds = append(errConds, fmt.Sprintf("COALESCE(NULLIF(o.request_id,''), NULLIF(o.client_request_id,''), '') = $%d", pos))
 		}
 		if q := strings.TrimSpace(filter.Query); q != "" {
-			like := "%" + strings.ToLower(q) + "%"
+			like := "%" + escapeLikePattern(strings.ToLower(q)) + "%"
 			pos := len(args) + 1
 			args = append(args, like)
 			ulConds = append(ulConds, fmt.Sprintf("(LOWER(COALESCE(ul.request_id,'')) LIKE $%d OR LOWER(COALESCE(ul.model,'')) LIKE $%d)", pos, pos))

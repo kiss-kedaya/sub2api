@@ -7,6 +7,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -395,17 +396,86 @@ func TestSettingValueDecodesHistoricalCipherWhenSealingDisabled(t *testing.T) {
 
 func TestSettingSensitiveKeyListMatchesServiceContract(t *testing.T) {
 	expected := []string{
-		"github_oauth_client_secret",
-		"google_oauth_client_secret",
-		"oidc_connect_client_secret",
-		"smtp_password",
-		"tencent_captcha_app_secret_key",
-		"tencent_captcha_cloud_secret_id",
-		"tencent_captcha_cloud_secret_key",
-		"turnstile_secret_key",
+		service.SettingKeyAliyunCaptchaAccessKeySecret,
+		service.SettingKeyDingTalkConnectClientSecret,
+		service.SettingKeyGitHubOAuthClientSecret,
+		service.SettingKeyGoogleOAuthClientSecret,
+		service.SettingKeyLinuxDoConnectClientSecret,
+		service.SettingKeyOIDCConnectClientSecret,
+		service.SettingKeySMTPPassword,
+		service.SettingKeyTencentCaptchaAppSecretKey,
+		service.SettingKeyTencentCaptchaCloudSecretID,
+		service.SettingKeyTencentCaptchaCloudSecretKey,
+		service.SettingKeyTurnstileSecretKey,
+		service.SettingKeyWeChatConnectAppSecret,
+		service.SettingKeyWeChatConnectMobileAppSecret,
+		service.SettingKeyWeChatConnectMPAppSecret,
+		service.SettingKeyWeChatConnectOpenAppSecret,
 		"notification_email_unsubscribe_secret",
 	}
 	require.Equal(t, expected, SensitiveSettingKeys)
+	for _, key := range expected {
+		require.True(t, IsSensitiveSettingKey(key), "key %s must be in sensitive whitelist", key)
+	}
+}
+
+func TestSettingValueCodecCoversOAuthAndCaptchaSecrets(t *testing.T) {
+	addedKeys := []string{
+		service.SettingKeyAliyunCaptchaAccessKeySecret,
+		service.SettingKeyDingTalkConnectClientSecret,
+		service.SettingKeyLinuxDoConnectClientSecret,
+		service.SettingKeyWeChatConnectAppSecret,
+		service.SettingKeyWeChatConnectOpenAppSecret,
+		service.SettingKeyWeChatConnectMPAppSecret,
+		service.SettingKeyWeChatConnectMobileAppSecret,
+	}
+
+	// Sealing enabled: encrypts every newly covered OAuth/Captcha secret and round-trips cleanly.
+	configureRepositoryAtRest(t)
+	ciphertexts := make(map[string]string, len(addedKeys))
+	for _, key := range addedKeys {
+		plain := "secret-val-for-" + key
+		encoded, err := encodeSettingValue(key, plain)
+		require.NoError(t, err)
+		require.True(t, atrest.IsEncrypted(encoded), "key %s must encrypt when sealing enabled", key)
+		require.NotContains(t, encoded, plain)
+
+		decoded, err := decodeSettingValue(key, encoded)
+		require.NoError(t, err)
+		require.Equal(t, plain, decoded)
+
+		// Legacy plaintext remains readable even when sealing is enabled.
+		legacyDecoded, err := decodeSettingValue(key, plain)
+		require.NoError(t, err)
+		require.Equal(t, plain, legacyDecoded)
+
+		ciphertexts[key] = encoded
+	}
+
+	// Key configured with sealing disabled: historical ciphertexts still decrypt, new writes stay plaintext.
+	configureRepositoryAtRestSealing(t, false)
+	for _, key := range addedKeys {
+		plain := "secret-val-for-" + key
+		decoded, err := decodeSettingValue(key, ciphertexts[key])
+		require.NoError(t, err)
+		require.Equal(t, plain, decoded)
+
+		encoded, err := encodeSettingValue(key, plain)
+		require.NoError(t, err)
+		require.Equal(t, plain, encoded)
+	}
+
+	// No key configured: plaintext still works, ciphertext fails closed.
+	atrest.Reset()
+	for _, key := range addedKeys {
+		plain := "secret-val-for-" + key
+		encoded, err := encodeSettingValue(key, plain)
+		require.NoError(t, err)
+		require.Equal(t, plain, encoded)
+
+		_, err = decodeSettingValue(key, ciphertexts[key])
+		require.ErrorIs(t, err, atrest.ErrNoKey)
+	}
 }
 
 func mustJSON(t *testing.T, value any) string {
