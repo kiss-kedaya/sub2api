@@ -30,7 +30,7 @@
               <span>{{ t('vendorStatus.summary.activeIncidents', { count: summaryCounts.incidents }) }}</span>
             </span>
             <span
-              v-else-if="summaryCounts.operational > 0"
+              v-else-if="summaryCounts.operational > 0 && summaryCounts.maintenance === 0"
               class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/12 dark:text-emerald-300"
             >
               <span class="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
@@ -325,17 +325,20 @@ const STATUS_SORT_WEIGHT: Record<VendorHealthStatus, number> = {
 const summaryCounts = computed(() => {
   let outages = 0
   let degraded = 0
+  let maintenance = 0
   let operational = 0
   let directory = 0
   for (const v of vendors.value) {
     if (v.status === 'outage') outages += 1
     else if (v.status === 'degraded') degraded += 1
+    else if (v.status === 'maintenance') maintenance += 1
     else if (v.status === 'operational') operational += 1
     else if (v.status === 'unknown') directory += 1
   }
   return {
     outages,
     incidents: outages + degraded,
+    maintenance,
     operational,
     directory,
   }

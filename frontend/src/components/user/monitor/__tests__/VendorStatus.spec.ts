@@ -146,6 +146,27 @@ describe('VendorStatus components & composable', () => {
     expect(wrapper.get('[data-testid="vendor-link-openai"]').attributes('href')).toBe('https://status.openai.com')
   })
 
+  it('hides the all-operational summary badge while any vendor is under maintenance', async () => {
+    getVendorStatusMock.mockResolvedValue(
+      snapshotWithOverrides({
+        openai: { status: 'operational' },
+        anthropic: { status: 'maintenance', incident_title: 'Scheduled API maintenance' },
+      }),
+    )
+
+    const wrapper = mount(VendorStatusDrawer, {
+      props: { open: true },
+      global: {
+        plugins: [createTestI18n('zh')],
+        stubs: commonStubs,
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('已监测厂商运行正常')
+    expect(wrapper.text()).toContain('1 家正常')
+  })
+
   it('VendorStatusBanner renders only on active degraded/outage incidents and emits open-drawer', async () => {
     getVendorStatusMock.mockResolvedValue(
       snapshotWithOverrides({
