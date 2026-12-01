@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -1112,4 +1114,52 @@ func TestFailoverClientGone(t *testing.T) {
 	t.Run("nil安全", func(t *testing.T) {
 		require.False(t, failoverClientGone(nil))
 	})
+}
+
+func TestApplyFailoverErrorRedaction_ConcurrentGinContextReadsNoRace(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	baseGroup := &service.Group{ID: 7, Name: "open-group", RedactUpstreamErrors: false}
+	baseCtx := context.WithValue(context.Background(), ctxkey.Group, baseGroup)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(baseCtx)
+	c.Set(service.UsageInflightRequestContextKey, baseCtx)
+	c.Set("_gateway_inbound_endpoint", "/v1/messages")
+
+	// Before applying failover redaction, ContextShouldRedactUpstreamErrors follows the non-redacting group.
+	require.False(t, service.ContextShouldRedactUpstreamErrors(c))
+
+	// Single-threaded behavior: enforces redaction during scope, restores fall-through after cleanup.
+	failoverErr := &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway, RedactUpstreamErrors: true}
+	restore := applyFailoverErrorRedaction(c, failoverErr)
+	require.True(t, service.ContextShouldRedactUpstreamErrors(c))
+	restore()
+	require.False(t, service.ContextShouldRedactUpstreamErrors(c))
+
+	// Regression for production fatal error: concurrent map read and map write between
+	// usageInflightSweeper calling c.Get() and applyFailoverErrorRedaction restoring the key.
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_, _ = c.Get(service.UsageInflightRequestContextKey)
+				_, _ = c.Get("_gateway_inbound_endpoint")
+				_ = service.GetActualOpenAIUpstreamEndpoint(c)
+			}
+		}
+	}()
+
+	for i := 0; i < 4000; i++ {
+		cleanup := applyFailoverErrorRedaction(c, failoverErr)
+		cleanup()
+	}
+	close(done)
+	wg.Wait()
+	require.False(t, service.ContextShouldRedactUpstreamErrors(c))
 }
