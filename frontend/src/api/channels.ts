@@ -20,6 +20,8 @@ export interface UserAvailableGroup {
   peak_rate_multiplier: number
   /** true = 专属分组（小范围授权）；false = 公开分组。 */
   is_exclusive: boolean
+  is_self_operated?: boolean
+  self_operated_funding_mode?: 'bonus_only' | 'balance_only' | null
 }
 
 export interface UserPricingInterval {

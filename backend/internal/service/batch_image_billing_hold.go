@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
@@ -13,6 +14,7 @@ const (
 	batchImageHoldRequestPrefix    = "batch_image_hold:"
 	batchImageCaptureRequestPrefix = "batch_image_capture:"
 	batchImageReleaseRequestPrefix = "batch_image_release:"
+	batchImageBonusHoldTTL         = 24 * time.Hour
 )
 
 func BatchImageHoldRequestID(batchID string) string {
@@ -172,6 +174,9 @@ func releaseBatchImageBalanceHold(ctx context.Context, repo UsageBillingReposito
 	if repo == nil || job == nil {
 		return nil
 	}
+	if isBatchImageJobBonusOnly(job) {
+		return nil
+	}
 	cmd, err := buildBatchImageHoldCommand(job, BatchImageReleaseRequestID(job.BatchID), 0, payloadHash)
 	if err != nil {
 		return err
@@ -192,4 +197,89 @@ func releaseBatchImageBalanceHold(ctx context.Context, repo UsageBillingReposito
 		return ErrBatchImageBillingHoldFailed.WithCause(err)
 	}
 	return nil
+}
+
+func isBatchImageJobBonusOnly(job *BatchImageJob) bool {
+	return job != nil && job.SubsiteSelfOperated &&
+		job.SubsiteFundingMode != nil && *job.SubsiteFundingMode == SubsiteFundingModeBonusOnly
+}
+
+func reserveBatchImageBonusHold(
+	ctx context.Context,
+	billingCache *BillingCacheService,
+	preauth *BalancePreauthorizationService,
+	fallbackStore *subsiteBonusHoldStore,
+	subsiteID, userID int64,
+	batchID string,
+	bonusBalance, holdAmount float64,
+) error {
+	if holdAmount <= 0 {
+		return nil
+	}
+	if subsiteID <= 0 || userID <= 0 || strings.TrimSpace(batchID) == "" {
+		return ErrBatchImageBillingHoldFailed
+	}
+	requestID := BatchImageHoldRequestID(batchID)
+	if billingCache != nil {
+		return billingCache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, requestID, bonusBalance, holdAmount, batchImageBonusHoldTTL)
+	}
+	if preauth != nil {
+		if bonusBalance <= 0 || bonusBalance+1e-12 < holdAmount {
+			return ErrSubsiteBonusInsufficient
+		}
+		if rc := preauth.bonusHoldCache(); rc != nil {
+			allowed, _, err := rc.ReserveSubsiteBonusHold(ctx, subsiteID, userID, requestID, holdAmount, bonusBalance, batchImageBonusHoldTTL)
+			if err != nil {
+				return ErrBillingServiceUnavailable.WithCause(err)
+			}
+			if !allowed {
+				return ErrSubsiteBonusInsufficient
+			}
+			return nil
+		}
+		if store := preauth.resolveBonusHoldStore(); store != nil {
+			if allowed, _ := store.Reserve(subsiteID, userID, requestID, bonusBalance, holdAmount, batchImageBonusHoldTTL); !allowed {
+				return ErrSubsiteBonusInsufficient
+			}
+			return nil
+		}
+	}
+	if fallbackStore != nil {
+		if allowed, _ := fallbackStore.Reserve(subsiteID, userID, requestID, bonusBalance, holdAmount, batchImageBonusHoldTTL); !allowed {
+			return ErrSubsiteBonusInsufficient
+		}
+		return nil
+	}
+	return ErrBatchImageBillingHoldFailed
+}
+
+func releaseBatchImageBonusHold(
+	ctx context.Context,
+	billingCache *BillingCacheService,
+	preauth *BalancePreauthorizationService,
+	fallbackStore *subsiteBonusHoldStore,
+	job *BatchImageJob,
+) {
+	if !isBatchImageJobBonusOnly(job) || job.SubsiteID == nil || *job.SubsiteID <= 0 || job.UserID <= 0 || strings.TrimSpace(job.BatchID) == "" {
+		return
+	}
+	requestID := BatchImageHoldRequestID(job.BatchID)
+	releaseCtx := context.Background()
+	if ctx != nil {
+		releaseCtx = context.WithoutCancel(ctx)
+	}
+	releaseCtx, cancel := context.WithTimeout(releaseCtx, 5*time.Second)
+	defer cancel()
+
+	if billingCache != nil {
+		billingCache.ReleaseSubsiteBonusHold(releaseCtx, *job.SubsiteID, job.UserID, requestID)
+		return
+	}
+	if preauth != nil {
+		preauth.releaseSubsiteBonusHold(releaseCtx, *job.SubsiteID, job.UserID, requestID)
+		return
+	}
+	if fallbackStore != nil {
+		fallbackStore.Release(*job.SubsiteID, job.UserID, requestID)
+	}
 }

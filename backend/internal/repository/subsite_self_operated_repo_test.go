@@ -1,0 +1,479 @@
+//go:build unit
+
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"regexp"
+	"testing"
+	"time"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/enttest"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
+)
+
+func newSelfOperatedSQLiteClient(t *testing.T, dsn string) *dbent.Client {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.Exec("PRAGMA foreign_keys = ON")
+	require.NoError(t, err)
+	drv := entsql.OpenDB(dialect.SQLite, db)
+	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func TestSubsiteRepository_InviteRebateConfigAndUserRates(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewSubsiteRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Reject negative rate
+	_, err = repo.UpdateSubsiteInviteRebateConfig(ctx, 9, service.SubsiteInviteRebateConfigUpdateInput{
+		InviteRebateRatePercent: ptrFloat64(-1),
+	})
+	require.ErrorIs(t, err, service.ErrSubsiteInviteRateInvalid)
+
+	_, err = repo.UpsertSubsiteUserInviteRate(ctx, &service.SubsiteUserInviteRate{
+		SubsiteID:   9,
+		UserID:      21,
+		RatePercent: -0.5,
+	})
+	require.ErrorIs(t, err, service.ErrSubsiteInviteRateInvalid)
+
+	// Valid config update
+	enabled := false
+	ratePct := 12.5
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsites SET updated_at = NOW(), invite_rebate_enabled = $1, invite_rebate_rate_percent = $2 WHERE id = $3`)).
+		WithArgs(enabled, ratePct, int64(9)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM subsites s`)).
+		WithArgs(int64(9)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "owner_user_id", "email", "username", "status",
+			"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
+			"show_main_announcements", "auto_approve_domains",
+			"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
+			"max_markup_ratio", "commission_freeze_days",
+			"daily_transfer_limit", "admin_note",
+			"approved_at", "approved_by", "suspended_at", "closed_at",
+			"created_at", "updated_at",
+		}).AddRow(
+			int64(9), int64(42), "owner@example.test", "owner42", service.SubsiteStatusActive,
+			"Site", "", "", "", "", true, false,
+			service.SubsiteRebateModeHybrid, false, 12.5, 3.0, 7, 1000.0, "",
+			nil, nil, nil, nil, now, now,
+		))
+
+	updated, err := repo.UpdateSubsiteInviteRebateConfig(ctx, 9, service.SubsiteInviteRebateConfigUpdateInput{
+		InviteRebateEnabled:     &enabled,
+		InviteRebateRatePercent: &ratePct,
+	})
+	require.NoError(t, err)
+	require.False(t, updated.IsInviteRebateEnabled())
+	require.NotNil(t, updated.InviteRebateRatePercent)
+	require.InDelta(t, 12.5, *updated.InviteRebateRatePercent, 1e-9)
+
+	// Upsert + Get + List + Delete user invite rate
+	actor := int64(42)
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_user_invite_rates`)).
+		WithArgs(int64(9), int64(21), 15.0, &actor).
+		WillReturnRows(sqlmock.NewRows([]string{"subsite_id", "user_id", "rate_percent", "updated_by", "created_at", "updated_at"}).
+			AddRow(int64(9), int64(21), 15.0, int64(42), now, now))
+
+	upserted, err := repo.UpsertSubsiteUserInviteRate(ctx, &service.SubsiteUserInviteRate{
+		SubsiteID:   9,
+		UserID:      21,
+		RatePercent: 15.0,
+		UpdatedBy:   &actor,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 15.0, upserted.RatePercent, 1e-9)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_user_invite_rates`)).
+		WithArgs(int64(9), int64(999)).
+		WillReturnError(sql.ErrNoRows)
+	missing, err := repo.GetSubsiteUserInviteRate(ctx, 9, 999)
+	require.NoError(t, err)
+	require.Nil(t, missing)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM subsite_user_invite_rates WHERE subsite_id = $1`)).
+		WithArgs(int64(9)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_user_invite_rates`)).
+		WithArgs(int64(9), 20, 0).
+		WillReturnRows(sqlmock.NewRows([]string{"subsite_id", "user_id", "rate_percent", "updated_by", "created_at", "updated_at"}).
+			AddRow(int64(9), int64(21), 15.0, int64(42), now, now))
+	listed, pageRes, err := repo.ListSubsiteUserInviteRates(ctx, 9, pagination.PaginationParams{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, int64(1), pageRes.Total)
+
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM subsite_user_invite_rates WHERE subsite_id = $1 AND user_id = $2`)).
+		WithArgs(int64(9), int64(21)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.DeleteSubsiteUserInviteRate(ctx, 9, 21))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepository_DistributableGroupListsExcludeSelfOperated(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewSubsiteRepository(db)
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE deleted_at IS NULL AND subsite_id IS NULL AND status = 'active' AND subsite_distributable = TRUE`)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "name", "description", "platform", "status", "subscription_type",
+			"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
+		}))
+	_, err = repo.ListDistributableGroups(context.Background())
+	require.NoError(t, err)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`AND g.subsite_id IS NULL`)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "name", "description", "platform", "status", "subscription_type",
+			"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier", "active_subsites_count",
+		}))
+	_, err = repo.ListAllGroupsForSubsiteAdmin(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPrepareNonTransactionalMigration_SubsiteSelfOperatedIndexes(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	for _, tc := range []struct {
+		migration string
+		indexName string
+	}{
+		{migration: groupsSubsiteIDIndexMigration, indexName: groupsSubsiteIDIndex},
+		{migration: accountsSubsiteIDIndexMigration, indexName: accountsSubsiteIDIndex},
+	} {
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM pg_class idx`)).
+			WithArgs(tc.indexName).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectExec(regexp.QuoteMeta(`DROP INDEX CONCURRENTLY IF EXISTS ` + tc.indexName)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		require.NoError(t, prepareNonTransactionalMigration(context.Background(), db, tc.migration))
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAPIKeyRepository_GetByKeyForAuth_PreservesSelfOperatedGroup_SQLite(t *testing.T) {
+	repo, client := newAPIKeyRepoSQLite(t)
+	ctx := context.Background()
+	subsiteID := int64(77)
+
+	u, err := client.User.Create().
+		SetEmail("getbykey-selfop@test.com").
+		SetPasswordHash("hash").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		SetConcurrency(5).
+		SetSubsiteID(subsiteID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	g, err := client.Group.Create().
+		SetName("g-selfop-auth").
+		SetPlatform(service.PlatformOpenAI).
+		SetStatus(service.StatusActive).
+		SetSubscriptionType(service.SubscriptionTypeStandard).
+		SetRateMultiplier(1.25).
+		SetSubsiteID(subsiteID).
+		SetSelfOperatedFundingMode(service.SubsiteFundingModeBonusOnly).
+		Save(ctx)
+	require.NoError(t, err)
+
+	key := &service.APIKey{
+		UserID:  u.ID,
+		Key:     "test-key-selfop-auth-proj",
+		Name:    "Self-Operated Auth Key",
+		GroupID: &g.ID,
+		Status:  service.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, key))
+
+	got, err := repo.GetByKeyForAuth(ctx, key.Key)
+	require.NoError(t, err)
+	require.NotNil(t, got.Group)
+	require.NotNil(t, got.Group.SubsiteID)
+	require.Equal(t, subsiteID, *got.Group.SubsiteID)
+	require.NotNil(t, got.Group.SelfOperatedFundingMode)
+	require.Equal(t, service.SubsiteFundingModeBonusOnly, *got.Group.SelfOperatedFundingMode)
+	require.True(t, got.Group.IsSelfOperated())
+	require.Equal(t, service.SubsiteFundingModeBonusOnly, got.Group.NormalizedSelfOperatedFundingMode())
+}
+
+func TestGroupAndAccountRepositories_SelfOperatedIsolation_SQLite(t *testing.T) {
+	client := newSelfOperatedSQLiteClient(t, "file:self_operated_iso?mode=memory&cache=shared")
+	ctx := context.Background()
+
+	groupRepo := newGroupRepositoryWithSQL(client, nil)
+	var scopedGroupRepo service.SubsiteScopedGroupRepository = groupRepo
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+	var scopedAccountRepo service.SubsiteScopedAccountRepository = accountRepo
+
+	sub1 := int64(101)
+	sub2 := int64(202)
+	modeBonus := service.SubsiteFundingModeBonusOnly
+	modeBal := service.SubsiteFundingModeBalanceOnly
+
+	mainGroup := &service.Group{
+		Name:             "main-openai",
+		Platform:         service.PlatformOpenAI,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+	}
+	require.NoError(t, groupRepo.Create(ctx, mainGroup))
+
+	sub1Group := &service.Group{
+		Name:                    "sub1-openai",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.5,
+		SubsiteID:               &sub1,
+		SelfOperatedFundingMode: &modeBonus,
+	}
+	require.NoError(t, groupRepo.Create(ctx, sub1Group))
+
+	// Update funding mode on self-operated group
+	sub1Group.SelfOperatedFundingMode = &modeBal
+	require.NoError(t, groupRepo.Update(ctx, sub1Group))
+	reloadedGroup, err := scopedGroupRepo.GetByIDForSubsite(ctx, sub1Group.ID, sub1)
+	require.NoError(t, err)
+	require.NotNil(t, reloadedGroup.SubsiteID)
+	require.Equal(t, sub1, *reloadedGroup.SubsiteID)
+	require.NotNil(t, reloadedGroup.SelfOperatedFundingMode)
+	require.Equal(t, service.SubsiteFundingModeBalanceOnly, *reloadedGroup.SelfOperatedFundingMode)
+
+	_, err = scopedGroupRepo.GetByIDForSubsite(ctx, sub1Group.ID, sub2)
+	require.ErrorIs(t, err, service.ErrGroupNotFound)
+
+	mainOnlyGroups, _, err := groupRepo.ListWithGroupFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, service.GroupListFilters{MainSiteOnly: true})
+	require.NoError(t, err)
+	require.Len(t, mainOnlyGroups, 1)
+	require.Equal(t, mainGroup.ID, mainOnlyGroups[0].ID)
+
+	sub1Groups, _, err := scopedGroupRepo.ListBySubsiteID(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", "")
+	require.NoError(t, err)
+	require.Len(t, sub1Groups, 1)
+	require.Equal(t, sub1Group.ID, sub1Groups[0].ID)
+
+	// Accounts: main, sub1, sub2
+	mainAcc := &service.Account{
+		Name:        "main-acc",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Concurrency: 5,
+		Priority:    1,
+		Status:      service.StatusActive,
+		Schedulable: true,
+	}
+	require.NoError(t, accountRepo.Create(ctx, mainAcc))
+
+	sub1Acc := &service.Account{
+		Name:        "sub1-acc",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Concurrency: 5,
+		Priority:    1,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub1,
+	}
+	require.NoError(t, accountRepo.Create(ctx, sub1Acc))
+
+	sub2Acc := &service.Account{
+		Name:        "sub2-acc",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Concurrency: 5,
+		Priority:    1,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub2,
+	}
+	require.NoError(t, accountRepo.Create(ctx, sub2Acc))
+
+	// Even if mis-bound in account_groups, queryAccountsByGroup (exercised via ListByGroup on SQLite) enforces subsite_id parity
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(mainAcc.ID).SetGroupID(mainGroup.ID).SetPriority(1).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(sub1Acc.ID).SetGroupID(mainGroup.ID).SetPriority(2).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(sub1Acc.ID).SetGroupID(sub1Group.ID).SetPriority(1).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(sub2Acc.ID).SetGroupID(sub1Group.ID).SetPriority(2).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(mainAcc.ID).SetGroupID(sub1Group.ID).SetPriority(3).Exec(ctx))
+
+	mainSched, err := accountRepo.ListByGroup(ctx, mainGroup.ID)
+	require.NoError(t, err)
+	require.Len(t, mainSched, 1)
+	require.Equal(t, mainAcc.ID, mainSched[0].ID)
+
+	sub1Sched, err := accountRepo.ListByGroup(ctx, sub1Group.ID)
+	require.NoError(t, err)
+	require.Len(t, sub1Sched, 1)
+	require.Equal(t, sub1Acc.ID, sub1Sched[0].ID)
+
+	// Verify global schedulable queries emit subsite_id IS NULL and group scheduling emits subsite parity via sqlmock
+	pgCounter := &countingQueryMatcher{}
+	pgMockRepo, pgMock := newModelAvailabilityCandidateRepo(t, pgCounter)
+	emptyAccountRows := sqlmock.NewRows([]string{"id"})
+	var capturedSQLs []string
+	pgCounter.sql = new(string)
+	for _, call := range []struct {
+		name string
+		fn   func() error
+		want string
+	}{
+		{
+			name: "ListSchedulableByPlatform",
+			fn: func() error {
+				pgMock.ExpectQuery("accounts").WillReturnRows(emptyAccountRows)
+				_, err := pgMockRepo.ListSchedulableByPlatform(ctx, service.PlatformOpenAI)
+				return err
+			},
+			want: `"subsite_id" IS NULL`,
+		},
+		{
+			name: "ListSchedulableByPlatforms",
+			fn: func() error {
+				pgMock.ExpectQuery("accounts").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+				_, err := pgMockRepo.ListSchedulableByPlatforms(ctx, []string{service.PlatformOpenAI})
+				return err
+			},
+			want: `"subsite_id" IS NULL`,
+		},
+		{
+			name: "ListSchedulableUngroupedByPlatform",
+			fn: func() error {
+				pgMock.ExpectQuery("accounts").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+				_, err := pgMockRepo.ListSchedulableUngroupedByPlatform(ctx, service.PlatformOpenAI)
+				return err
+			},
+			want: `"subsite_id" IS NULL`,
+		},
+		{
+			name: "ListSchedulableUngroupedByPlatforms",
+			fn: func() error {
+				pgMock.ExpectQuery("accounts").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+				_, err := pgMockRepo.ListSchedulableUngroupedByPlatforms(ctx, []string{service.PlatformOpenAI})
+				return err
+			},
+			want: `"subsite_id" IS NULL`,
+		},
+		{
+			name: "ListSchedulableByGroupID",
+			fn: func() error {
+				pgMock.ExpectQuery("account_groups").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+				_, err := pgMockRepo.ListSchedulableByGroupID(ctx, sub1Group.ID)
+				return err
+			},
+			want: `SELECT g.subsite_id FROM groups g WHERE g.id =`,
+		},
+	} {
+		require.NoError(t, call.fn(), call.name)
+		capturedSQLs = append(capturedSQLs, *pgCounter.sql)
+		require.Contains(t, *pgCounter.sql, call.want, call.name)
+	}
+	require.Len(t, capturedSQLs, 5)
+	require.NoError(t, pgMock.ExpectationsWereMet())
+
+	// Scoped account reads
+	gotSub1Acc, err := scopedAccountRepo.GetByIDForSubsite(ctx, sub1Acc.ID, sub1)
+	require.NoError(t, err)
+	require.NotNil(t, gotSub1Acc.SubsiteID)
+	require.Equal(t, sub1, *gotSub1Acc.SubsiteID)
+
+	_, err = scopedAccountRepo.GetByIDForSubsite(ctx, sub1Acc.ID, sub2)
+	require.ErrorIs(t, err, service.ErrAccountNotFound)
+
+	sub1AccList, _, err := scopedAccountRepo.ListBySubsiteID(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", "", "")
+	require.NoError(t, err)
+	require.Len(t, sub1AccList, 1)
+	require.Equal(t, sub1Acc.ID, sub1AccList[0].ID)
+
+	allSelfOpAccs, _, err := scopedAccountRepo.ListAllSelfOperated(ctx, nil, pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", "", "")
+	require.NoError(t, err)
+	require.Len(t, allSelfOpAccs, 2)
+}
+
+func TestListModelAvailabilityCandidates_ProjectedSQL_EnforcesSubsiteIsolation(t *testing.T) {
+	// Grouped path enforces a.subsite_id IS NOT DISTINCT FROM g.subsite_id
+	{
+		var captured string
+		counter := &countingQueryMatcher{sql: &captured}
+		repo, mock := newModelAvailabilityCandidateRepo(t, counter)
+		mock.ExpectQuery("model availability candidates").
+			WillReturnRows(addOAuthCandidateRow(modelAvailabilityCandidateRow()))
+		gid := int64(42)
+		_, err := repo.ListModelAvailabilityCandidates(context.Background(), &gid, []string{service.PlatformOpenAI}, false)
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		norm := normalizeSQLWhitespace(captured)
+		require.Contains(t, norm, "JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL")
+		require.Contains(t, norm, "a.subsite_id IS NOT DISTINCT FROM g.subsite_id")
+	}
+
+	// Ungrouped path enforces a.subsite_id IS NULL
+	{
+		var captured string
+		counter := &countingQueryMatcher{sql: &captured}
+		repo, mock := newModelAvailabilityCandidateRepo(t, counter)
+		mock.ExpectQuery("model availability candidates").
+			WillReturnRows(modelAvailabilityCandidateRow())
+		_, err := repo.ListModelAvailabilityCandidates(context.Background(), nil, []string{service.PlatformOpenAI}, false)
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		norm := normalizeSQLWhitespace(captured)
+		require.Contains(t, norm, "a.subsite_id IS NULL")
+	}
+}
+
+func TestUsageLogInsert_PreservesSubsiteSelfOperatedFields(t *testing.T) {
+	subsiteID := int64(55)
+	fundingMode := service.SubsiteFundingModeBonusOnly
+	log := &service.UsageLog{
+		UserID:               1,
+		APIKeyID:             2,
+		AccountID:            3,
+		RequestID:            "req-selfop-1",
+		Model:                "gpt-5",
+		SubsiteID:            &subsiteID,
+		SubsiteFundingMode:   &fundingMode,
+		SubsiteBonusDeducted: 1.25,
+	}
+	prepared := prepareUsageLogInsert(log)
+	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
+	require.Equal(t, "bigint", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-4])
+	require.Equal(t, "text", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-3])
+	require.Equal(t, "numeric", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-2])
+	require.Equal(t, &subsiteID, prepared.args[len(prepared.args)-4])
+	require.Equal(t, &fundingMode, prepared.args[len(prepared.args)-3])
+	require.Equal(t, 1.25, prepared.args[len(prepared.args)-2])
+
+	key := usageLogBatchKey(prepared.requestID, log.APIKeyID)
+	batchQuery, batchArgs := buildUsageLogBatchInsertQuery([]string{key}, map[string]usageLogInsertPrepared{key: prepared})
+	require.Contains(t, batchQuery, "subsite_bonus_deducted")
+	require.Len(t, batchArgs, len(usageLogInsertArgTypes)+1)
+
+	bestEffortQuery, bestEffortArgs := buildUsageLogBestEffortInsertQuery([]usageLogInsertPrepared{prepared})
+	require.Contains(t, bestEffortQuery, "subsite_funding_mode")
+	require.Len(t, bestEffortArgs, len(usageLogInsertArgTypes))
+}

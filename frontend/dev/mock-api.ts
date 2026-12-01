@@ -2466,7 +2466,26 @@ export function createMockApi(now = new Date()) {
       }
       if (method === 'POST' && path === '/api/v1/redeem') {
         const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : ''
-        if (!['DEMO-BALANCE-10', 'DEMO-SUB-30'].includes(code)) throw new PreviewError(422, '请输入本地演示兑换码 DEMO-BALANCE-10 或 DEMO-SUB-30')
+        const bonusRedeemed = subsiteMock.tryRedeemBonusCode(code)
+        if (bonusRedeemed) {
+          data.redeemHistory.unshift({
+            id: nextRedeemId++,
+            code,
+            type: 'subsite_bonus',
+            value: bonusRedeemed.value,
+            status: 'used',
+            used_at: now.toISOString(),
+            created_at: now.toISOString(),
+          })
+          return {
+            message: '本地演示分站赠金已到账',
+            type: 'subsite_bonus',
+            value: bonusRedeemed.value,
+            new_subsite_bonus_balance: bonusRedeemed.new_subsite_bonus_balance,
+            subsite_id: bonusRedeemed.subsite_id,
+          }
+        }
+        if (!['DEMO-BALANCE-10', 'DEMO-SUB-30'].includes(code)) throw new PreviewError(422, '请输入本地演示兑换码 DEMO-BALANCE-10、DEMO-SUB-30 或 DEMO-BONUS-15')
         if (usedDemoCodes.has(code)) throw new PreviewError(409, '该本地演示兑换码已在当前进程使用')
         usedDemoCodes.add(code)
         if (code === 'DEMO-BALANCE-10') {

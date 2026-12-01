@@ -1,0 +1,540 @@
+<template>
+  <div class="space-y-5" data-testid="subsite-panel-affiliate">
+    <!-- Top Section: Unified Invite Rebate Config + Owner Liquidity -->
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-5">
+      <form
+        class="surface-card space-y-4 p-5 lg:col-span-3"
+        data-testid="affiliate-config-form"
+        @submit.prevent="handleSaveConfig"
+      >
+        <div class="space-y-1">
+          <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.title') }}</h2>
+          <p class="text-xs leading-5 text-muted">{{ t('subsiteAdmin.affiliate.description') }}</p>
+        </div>
+
+        <UFormField
+          :label="t('subsiteAdmin.affiliate.enabledLabel')"
+          :description="t('subsiteAdmin.affiliate.enabledHint')"
+          class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-4 py-3"
+        >
+          <USwitch
+            v-model="configForm.enabled"
+            :disabled="readOnly || configLoading"
+            data-testid="affiliate-enabled-switch"
+          />
+        </UFormField>
+
+        <UFormField :label="t('subsiteAdmin.affiliate.rateLabel')">
+          <div class="flex flex-wrap items-center gap-2">
+            <UInput
+              v-model="configForm.rateInput"
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              class="min-w-0 flex-1"
+              :disabled="readOnly || configLoading"
+              :placeholder="t('subsiteAdmin.affiliate.ratePlaceholder', { baseline: baselinePercent })"
+              data-testid="affiliate-rate-input"
+            />
+            <UButton
+              v-if="configForm.rateInput !== ''"
+              type="button"
+              color="neutral"
+              variant="subtle"
+              :disabled="readOnly || savingConfig"
+              :label="t('subsiteAdmin.affiliate.resetToDefault')"
+              data-testid="affiliate-reset-default-btn"
+              @click="handleResetToDefault"
+            />
+          </div>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <UBadge color="neutral" variant="subtle" size="xs" class="tabular-nums">
+              {{ t('subsiteAdmin.affiliate.baselineLabel', { baseline: baselinePercent }) }}
+            </UBadge>
+            <UBadge
+              :color="excessPercent > 0 ? 'warning' : 'success'"
+              variant="subtle"
+              size="xs"
+              class="tabular-nums"
+              data-testid="affiliate-excess-badge"
+            >
+              {{ t('subsiteAdmin.affiliate.ownerCutLabel', { excess: excessPercent }) }}
+            </UBadge>
+          </div>
+        </UFormField>
+
+        <div class="flex justify-end pt-1">
+          <UButton
+            type="submit"
+            color="primary"
+            :loading="savingConfig"
+            :disabled="readOnly || configLoading"
+            :label="t('subsiteAdmin.affiliate.saveButton')"
+            data-testid="affiliate-config-save-btn"
+          />
+        </div>
+      </form>
+
+      <div class="surface-card flex flex-col justify-between space-y-4 p-5 lg:col-span-2">
+        <div class="space-y-3">
+          <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.walletSummaryTitle') }}</h3>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="rounded-xl border border-default bg-muted/20 p-3">
+              <p class="text-xs text-muted">{{ t('subsiteAdmin.affiliate.availableCommissionLabel') }}</p>
+              <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
+                {{ formatSubsiteUsd(config?.available_commission ?? 0) }}
+              </p>
+            </div>
+            <div class="rounded-xl border border-default bg-muted/20 p-3">
+              <p class="text-xs text-muted">{{ t('subsiteAdmin.affiliate.ownerBalanceLabel') }}</p>
+              <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
+                {{ formatSubsiteUsd(config?.owner_balance ?? 0) }}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <UAlert
+          color="info"
+          variant="subtle"
+          icon="i-lucide-info"
+          :description="t('subsiteAdmin.affiliate.fundingOrderNote', { baseline: baselinePercent })"
+        />
+      </div>
+    </div>
+
+    <!-- Bottom Section: Per-User Invite Rebate Overrides -->
+    <div class="surface-card overflow-hidden">
+      <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.userOverridesTitle') }}</h3>
+          <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.userOverridesDescription') }}</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-default">
+            <USwitch
+              v-model="query.configured_only"
+              size="sm"
+              data-testid="affiliate-configured-only-switch"
+              @update:model-value="handleFilterChange"
+            />
+            <span>{{ t('subsiteAdmin.affiliate.configuredOnlyLabel') }}</span>
+          </label>
+          <SearchInput
+            v-model="query.search"
+            class="w-full sm:w-64"
+            :placeholder="t('subsiteAdmin.affiliate.searchPlaceholder')"
+            data-testid="affiliate-user-search"
+            @update:model-value="handleSearchInput"
+          />
+        </div>
+      </div>
+
+      <div class="max-md:p-3">
+        <DataTable
+          :columns="columns"
+          :data="userRates"
+          :loading="usersLoading"
+          row-key="user_id"
+        >
+          <template #cell-user="{ row }">
+            <div class="min-w-0 whitespace-normal break-words">
+              <div class="font-medium text-highlighted wrap-anywhere">{{ row.email }}</div>
+              <div class="text-xs text-muted wrap-anywhere">{{ row.username || '—' }} · #{{ row.user_id }}</div>
+            </div>
+          </template>
+
+          <template #cell-status="{ row }">
+            <UBadge :color="row.status === 'active' ? 'success' : 'neutral'" variant="subtle" size="sm">
+              {{ row.status === 'active' ? t('subsiteAdmin.users.statusActive') : (row.status || '—') }}
+            </UBadge>
+          </template>
+
+          <template #cell-effectiveRate="{ row }">
+            <UBadge
+              :color="row.rate_percent !== null && row.rate_percent !== undefined ? 'primary' : 'neutral'"
+              variant="subtle"
+              size="sm"
+              class="tabular-nums"
+            >
+              {{ effectiveUserRate(row) }}%
+            </UBadge>
+          </template>
+
+          <template #cell-customRate="{ row }">
+            <span
+              v-if="row.rate_percent !== null && row.rate_percent !== undefined"
+              class="font-medium tabular-nums text-primary"
+              :data-testid="`affiliate-user-custom-rate-${row.user_id}`"
+            >
+              {{ Number(row.rate_percent) }}%
+            </span>
+            <span v-else class="text-xs text-muted">
+              {{ t('subsiteAdmin.affiliate.inheritedBadge', { rate: effectiveDefaultPercent }) }}
+            </span>
+          </template>
+
+          <template #cell-updated_at="{ row }">
+            <span class="text-xs tabular-nums text-muted">
+              {{ row.updated_at ? formatSubsiteDateTime(row.updated_at) : '—' }}
+            </span>
+          </template>
+
+          <template #cell-actions="{ row }">
+            <div class="flex items-center justify-end gap-1.5">
+              <UButton
+                size="xs"
+                color="primary"
+                variant="subtle"
+                :disabled="readOnly"
+                :label="row.rate_percent !== null && row.rate_percent !== undefined
+                  ? t('subsiteAdmin.affiliate.editRateButton')
+                  : t('subsiteAdmin.affiliate.setRateButton')"
+                :data-testid="`affiliate-set-user-rate-${row.user_id}`"
+                @click="openUserRateDialog(row)"
+              />
+              <UButton
+                v-if="row.rate_percent !== null && row.rate_percent !== undefined"
+                size="xs"
+                color="error"
+                variant="ghost"
+                :disabled="readOnly"
+                :label="t('subsiteAdmin.affiliate.clearRateButton')"
+                :data-testid="`affiliate-clear-user-rate-${row.user_id}`"
+                @click="pendingClearRow = row"
+              />
+            </div>
+          </template>
+
+          <template #empty>
+            <EmptyState icon="i-lucide-users" :title="t('subsiteAdmin.affiliate.empty')" />
+          </template>
+        </DataTable>
+      </div>
+
+      <Pagination
+        v-if="usersTotal > 0"
+        :page="query.page"
+        :total="usersTotal"
+        :page-size="query.page_size"
+        @update:page="handlePageChange"
+        @update:pageSize="handlePageSizeChange"
+      />
+    </div>
+
+    <!-- Set/Edit User Override Dialog -->
+    <BaseDialog
+      :show="Boolean(editingUser)"
+      width="normal"
+      :title="editingUser ? t('subsiteAdmin.affiliate.dialogTitle', { email: editingUser.email }) : ''"
+      @close="editingUser = null"
+    >
+      <form v-if="editingUser" id="subsite-affiliate-user-form" class="space-y-4" @submit.prevent="handleSaveUserRate">
+        <UFormField
+          :label="t('subsiteAdmin.affiliate.dialogRateLabel')"
+          :description="t('subsiteAdmin.affiliate.dialogRateHint')"
+        >
+          <UInput
+            v-model="editingRateInput"
+            type="number"
+            min="0"
+            max="100"
+            step="0.01"
+            class="w-full"
+            placeholder="0 - 100"
+            data-testid="affiliate-user-rate-dialog-input"
+          />
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="editingUser = null" />
+          <UButton
+            type="submit"
+            form="subsite-affiliate-user-form"
+            color="primary"
+            :loading="savingUserRate"
+            :label="t('subsiteAdmin.affiliate.dialogSave')"
+            data-testid="affiliate-user-rate-dialog-submit"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Clear Confirmation -->
+    <ConfirmDialog
+      :show="Boolean(pendingClearRow)"
+      :title="t('subsiteAdmin.affiliate.clearRateButton')"
+      :message="pendingClearRow ? t('subsiteAdmin.affiliate.clearConfirm', { email: pendingClearRow.email }) : ''"
+      :confirm-text="t('subsiteAdmin.affiliate.clearRateButton')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @cancel="pendingClearRow = null"
+      @confirm="confirmClearUserRate"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onUnmounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import type { Column } from '@/components/common/types'
+import { useAppStore } from '@/stores'
+import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteUsd } from '@/utils/subsiteFormat'
+import {
+  subsiteAdminAPI,
+  type SubsiteAffiliateConfig,
+  type SubsiteAffiliateUserRate,
+} from '@/api/subsiteAdmin'
+
+const props = withDefaults(defineProps<{ readOnly?: boolean }>(), {
+  readOnly: false,
+})
+const emit = defineEmits<{ updated: [] }>()
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const loaded = ref(false)
+const configLoading = ref(false)
+const savingConfig = ref(false)
+const usersLoading = ref(false)
+const savingUserRate = ref(false)
+
+const config = ref<SubsiteAffiliateConfig | null>(null)
+const configForm = reactive({
+  enabled: true,
+  rateInput: '',
+})
+
+const query = reactive({
+  page: 1,
+  page_size: 20,
+  search: '',
+  configured_only: false,
+})
+const userRates = ref<SubsiteAffiliateUserRate[]>([])
+const usersTotal = ref(0)
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
+const editingUser = ref<SubsiteAffiliateUserRate | null>(null)
+const editingRateInput = ref('')
+const pendingClearRow = ref<SubsiteAffiliateUserRate | null>(null)
+
+const baselinePercent = computed(() => Number(config.value?.platform_baseline_percent ?? 3))
+const effectiveDefaultPercent = computed(() => {
+  if (config.value?.rate_percent !== null && config.value?.rate_percent !== undefined) {
+    return Number(config.value.rate_percent)
+  }
+  return baselinePercent.value
+})
+const excessPercent = computed(() => {
+  const raw = String(configForm.rateInput ?? '').trim()
+  const target = raw === '' ? effectiveDefaultPercent.value : Number(raw)
+  if (!Number.isFinite(target) || target <= baselinePercent.value) return 0
+  return Number((target - baselinePercent.value).toFixed(2))
+})
+
+const columns = computed<Column[]>(() => [
+  { key: 'user', label: t('subsiteAdmin.affiliate.columns.user') },
+  { key: 'status', label: t('subsiteAdmin.affiliate.columns.status') },
+  { key: 'effectiveRate', label: t('subsiteAdmin.affiliate.columns.effectiveRate') },
+  { key: 'customRate', label: t('subsiteAdmin.affiliate.columns.customRate') },
+  { key: 'updated_at', label: t('subsiteAdmin.affiliate.columns.updatedAt') },
+  { key: 'actions', label: t('subsiteAdmin.affiliate.columns.actions'), class: 'text-right' },
+])
+
+function effectiveUserRate(row: SubsiteAffiliateUserRate): number {
+  if (row.rate_percent !== null && row.rate_percent !== undefined) {
+    return Number(row.rate_percent)
+  }
+  return effectiveDefaultPercent.value
+}
+
+async function loadConfig() {
+  configLoading.value = true
+  try {
+    const res = await subsiteAdminAPI.getAffiliateConfig()
+    config.value = res
+    configForm.enabled = Boolean(res.enabled)
+    configForm.rateInput = res.rate_percent === null || res.rate_percent === undefined ? '' : String(res.rate_percent)
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    configLoading.value = false
+  }
+}
+
+async function loadUserRates() {
+  usersLoading.value = true
+  try {
+    const res = await subsiteAdminAPI.listAffiliateUserRates({
+      page: query.page,
+      page_size: query.page_size,
+      search: query.search.trim() || undefined,
+      configured_only: query.configured_only || undefined,
+    })
+    userRates.value = res.items ?? []
+    usersTotal.value = res.total ?? 0
+  } catch (error) {
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    usersLoading.value = false
+  }
+}
+
+async function refresh() {
+  await Promise.all([loadConfig(), loadUserRates()])
+  loaded.value = true
+}
+
+async function ensureLoaded() {
+  if (!loaded.value) {
+    await refresh()
+  }
+}
+
+async function handleSaveConfig() {
+  if (props.readOnly) return
+  const trimmed = String(configForm.rateInput ?? '').trim()
+  let parsedRate: number | null = null
+  let clearRatePercent = false
+
+  if (trimmed === '') {
+    clearRatePercent = true
+  } else {
+    const num = Number(trimmed)
+    if (!Number.isFinite(num) || num < 0 || num > 100) {
+      appStore.showError(t('subsiteAdmin.affiliate.invalidRate'))
+      return
+    }
+    parsedRate = num
+  }
+
+  savingConfig.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateAffiliateConfig({
+      enabled: configForm.enabled,
+      ...(clearRatePercent ? { clear_rate_percent: true } : { rate_percent: parsedRate }),
+    })
+    config.value = updated
+    configForm.enabled = Boolean(updated.enabled)
+    configForm.rateInput = updated.rate_percent === null || updated.rate_percent === undefined ? '' : String(updated.rate_percent)
+    appStore.showSuccess(t('subsiteAdmin.affiliate.saveSuccess'))
+    emit('updated')
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingConfig.value = false
+  }
+}
+
+async function handleResetToDefault() {
+  configForm.rateInput = ''
+  await handleSaveConfig()
+}
+
+function handleFilterChange() {
+  query.page = 1
+  void loadUserRates()
+}
+
+function handleSearchInput() {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    query.page = 1
+    void loadUserRates()
+  }, 250)
+}
+
+function handlePageChange(page: number) {
+  query.page = page
+  void loadUserRates()
+}
+
+function handlePageSizeChange(pageSize: number) {
+  query.page_size = pageSize
+  query.page = 1
+  void loadUserRates()
+}
+
+function openUserRateDialog(row: SubsiteAffiliateUserRate) {
+  editingUser.value = row
+  editingRateInput.value = row.rate_percent === null || row.rate_percent === undefined ? '' : String(row.rate_percent)
+}
+
+async function handleSaveUserRate() {
+  if (!editingUser.value || props.readOnly) return
+  const targetUser = editingUser.value
+  const trimmed = String(editingRateInput.value ?? '').trim()
+  if (trimmed === '') {
+    savingUserRate.value = true
+    try {
+      await subsiteAdminAPI.deleteUserAffiliateRate(targetUser.user_id)
+      editingUser.value = null
+      appStore.showSuccess(t('subsiteAdmin.affiliate.clearedSuccess'))
+      await loadUserRates()
+    } catch (error) {
+      if (isStepUpCancelled(error)) return
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    } finally {
+      savingUserRate.value = false
+    }
+    return
+  }
+
+  const rateNum = Number(trimmed)
+  if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 100) {
+    appStore.showError(t('subsiteAdmin.affiliate.invalidRate'))
+    return
+  }
+
+  savingUserRate.value = true
+  try {
+    await subsiteAdminAPI.setUserAffiliateRate(targetUser.user_id, rateNum)
+    editingUser.value = null
+    appStore.showSuccess(t('subsiteAdmin.affiliate.savedSuccess'))
+    await loadUserRates()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingUserRate.value = false
+  }
+}
+
+async function confirmClearUserRate() {
+  if (!pendingClearRow.value || props.readOnly) return
+  const target = pendingClearRow.value
+  pendingClearRow.value = null
+  try {
+    await subsiteAdminAPI.deleteUserAffiliateRate(target.user_id)
+    appStore.showSuccess(t('subsiteAdmin.affiliate.clearedSuccess'))
+    await loadUserRates()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  }
+}
+
+onUnmounted(() => {
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+})
+
+defineExpose({
+  ensureLoaded,
+  refresh,
+})
+</script>

@@ -1060,11 +1060,12 @@ func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
 // reuse window can cache it without re-marshalling on every poll.
 type currentUserResponse struct {
 	userProfileResponse
-	RunMode        string `json:"run_mode"`
-	SubsiteID      *int64 `json:"subsite_id,omitempty"`
-	IsSubsiteUser  bool   `json:"is_subsite_user"`
-	OwnsSubsite    *bool  `json:"owns_subsite,omitempty"`
-	OwnedSubsiteID *int64 `json:"owned_subsite_id,omitempty"`
+	RunMode             string   `json:"run_mode"`
+	SubsiteID           *int64   `json:"subsite_id,omitempty"`
+	IsSubsiteUser       bool     `json:"is_subsite_user"`
+	OwnsSubsite         *bool    `json:"owns_subsite,omitempty"`
+	OwnedSubsiteID      *int64   `json:"owned_subsite_id,omitempty"`
+	SubsiteBonusBalance *float64 `json:"subsite_bonus_balance,omitempty"`
 }
 
 func shouldBypassCurrentUserCache(c *gin.Context) bool {
@@ -1090,6 +1091,17 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 
 	if !shouldBypassCurrentUserCache(c) {
 		if cached, ok := h.currentUserCache.get(subject.UserID); ok {
+			if cached.IsSubsiteUser && cached.SubsiteID != nil && *cached.SubsiteID > 0 && h.subsiteService != nil {
+				if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
+					if balDec, bErr := bonusRepo.GetBalance(c.Request.Context(), *cached.SubsiteID, subject.UserID); bErr == nil {
+						bal, _ := balDec.Float64()
+						respCopy := *cached
+						respCopy.SubsiteBonusBalance = &bal
+						response.Success(c, &respCopy)
+						return
+					}
+				}
+			}
 			response.Success(c, cached)
 			return
 		}
@@ -1120,6 +1132,14 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		sid := *user.SubsiteID
 		payload.SubsiteID = &sid
 		payload.IsSubsiteUser = true
+		if h.subsiteService != nil {
+			if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
+				if balDec, bErr := bonusRepo.GetBalance(c.Request.Context(), sid, user.ID); bErr == nil {
+					bal, _ := balDec.Float64()
+					payload.SubsiteBonusBalance = &bal
+				}
+			}
+		}
 	}
 	if h.subsiteService != nil {
 		if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(c.Request.Context(), subject.UserID); subErr == nil {

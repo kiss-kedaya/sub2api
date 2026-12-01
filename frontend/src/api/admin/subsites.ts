@@ -11,6 +11,7 @@ import type {
   SubsiteDomain,
   SubsiteRebateMode,
   SubsiteSecurityConfigDTO,
+  SubsiteSelfOperatedFundingMode,
   SubsiteStatus,
 } from '../subsiteAdmin'
 import type { SubsiteApplication } from '../subsiteApplication'
@@ -348,6 +349,101 @@ export async function resetSubsiteSecurity(
   return data
 }
 
+// ==================== R2: Self-Operated Supervision ====================
+
+export interface AdminSelfOperatedGroup {
+  id: number
+  subsite_id: number
+  subsite_name?: string
+  name: string
+  description?: string | null
+  platform: string
+  rate_multiplier: number
+  is_exclusive: boolean
+  status: 'active' | 'disabled' | string
+  is_self_operated: boolean
+  self_operated_funding_mode: SubsiteSelfOperatedFundingMode | string
+  account_count: number
+  active_account_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface AdminSelfOperatedAccount {
+  id: number
+  subsite_id: number
+  subsite_name?: string
+  name: string
+  platform: string
+  type: string
+  status: 'active' | 'disabled' | 'error' | string
+  schedulable: boolean
+  concurrency: number
+  priority: number
+  rate_multiplier?: number | null
+  group_ids?: number[]
+  last_used_at?: string | null
+  expires_at?: number | null
+  error_message?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AdminSelfOperatedGroupQuery {
+  page?: number
+  page_size?: number
+  subsite_id?: number
+  platform?: string
+  status?: string
+  search?: string
+}
+
+export interface AdminSelfOperatedAccountQuery extends AdminSelfOperatedGroupQuery {
+  type?: string
+}
+
+export async function listSelfOperatedGroups(
+  params?: AdminSelfOperatedGroupQuery,
+): Promise<PaginatedResponse<AdminSelfOperatedGroup>> {
+  const { data } = await apiClient.get<PaginatedResponse<AdminSelfOperatedGroup>>(
+    '/admin/subsites/self-operated/groups',
+    { params },
+  )
+  return data
+}
+
+export async function updateSelfOperatedGroupStatus(
+  id: number,
+  payload: { status: 'active' | 'disabled'; reason?: string },
+): Promise<AdminSelfOperatedGroup> {
+  const { data } = await apiClient.patch<AdminSelfOperatedGroup>(
+    `/admin/subsites/self-operated/groups/${id}/status`,
+    payload,
+  )
+  return data
+}
+
+export async function listSelfOperatedAccounts(
+  params?: AdminSelfOperatedAccountQuery,
+): Promise<PaginatedResponse<AdminSelfOperatedAccount>> {
+  const { data } = await apiClient.get<PaginatedResponse<AdminSelfOperatedAccount>>(
+    '/admin/subsites/self-operated/accounts',
+    { params },
+  )
+  return data
+}
+
+export async function updateSelfOperatedAccountStatus(
+  id: number,
+  payload: { status?: 'active' | 'disabled'; schedulable?: boolean; reason?: string },
+): Promise<AdminSelfOperatedAccount> {
+  const { data } = await apiClient.patch<AdminSelfOperatedAccount>(
+    `/admin/subsites/self-operated/accounts/${id}/status`,
+    payload,
+  )
+  return data
+}
+
 export const subsitesAPI = {
   getConfig: getSubsiteConfig,
   updateConfig: updateSubsiteConfig,
@@ -373,6 +469,10 @@ export const subsitesAPI = {
   closeApplication: closeSubsiteApplication,
   getSecurityStatus: getSubsiteSecurityStatus,
   resetSecurity: resetSubsiteSecurity,
+  listSelfOperatedGroups,
+  updateSelfOperatedGroupStatus,
+  listSelfOperatedAccounts,
+  updateSelfOperatedAccountStatus,
 }
 
 export default subsitesAPI

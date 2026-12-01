@@ -175,6 +175,15 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 403, "API Key 所属专属分组不再允许当前用户使用")
 			return
 		}
+		var selfOperatedSnap *service.SubsiteSelfOperatedSnapshot
+		if apiKey.Group != nil && apiKey.Group.IsSelfOperated() {
+			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+				abortWithGoogleError(c, http.StatusForbidden, "Team API keys are not supported on subsite self-operated groups")
+				return
+			}
+			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)
+			c.Request = c.Request.WithContext(service.WithSubsiteSelfOperatedSnapshot(c.Request.Context(), selfOperatedSnap))
+		}
 
 		// 简易模式：跳过余额和订阅检查
 		if cfg.RunMode == config.RunModeSimple {
@@ -250,6 +259,22 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			}
 
 			c.Set(string(ContextKeySubscription), subscription)
+		} else if service.IsSelfOperatedBonusOnly(selfOperatedSnap) {
+			var bonusBalance float64
+			if subSvc := apiKeyService.SubsiteService(); subSvc != nil {
+				if bonusRepo := subSvc.BonusRepository(); bonusRepo != nil {
+					balDec, balErr := bonusRepo.GetBalance(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
+					if balErr != nil {
+						abortWithGoogleError(c, http.StatusServiceUnavailable, "Billing service temporarily unavailable. Please retry later.")
+						return
+					}
+					bonusBalance, _ = balDec.Float64()
+				}
+			}
+			if bonusBalance <= 0 {
+				abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient subsite bonus balance")
+				return
+			}
 		} else {
 			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 				abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient account balance")

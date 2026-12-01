@@ -2914,6 +2914,8 @@ type AccountMutation struct {
 	session_window_end          *time.Time
 	session_window_status       *string
 	quota_dimension             *account.QuotaDimension
+	subsite_id                  *int64
+	addsubsite_id               *int64
 	clearedFields               map[string]struct{}
 	groups                      map[int64]struct{}
 	removedgroups               map[int64]struct{}
@@ -4519,6 +4521,76 @@ func (m *AccountMutation) ResetQuotaDimension() {
 	m.quota_dimension = nil
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (m *AccountMutation) SetSubsiteID(i int64) {
+	m.subsite_id = &i
+	m.addsubsite_id = nil
+}
+
+// SubsiteID returns the value of the "subsite_id" field in the mutation.
+func (m *AccountMutation) SubsiteID() (r int64, exists bool) {
+	v := m.subsite_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteID returns the old "subsite_id" field's value of the Account entity.
+// If the Account object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AccountMutation) OldSubsiteID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteID: %w", err)
+	}
+	return oldValue.SubsiteID, nil
+}
+
+// AddSubsiteID adds i to the "subsite_id" field.
+func (m *AccountMutation) AddSubsiteID(i int64) {
+	if m.addsubsite_id != nil {
+		*m.addsubsite_id += i
+	} else {
+		m.addsubsite_id = &i
+	}
+}
+
+// AddedSubsiteID returns the value that was added to the "subsite_id" field in this mutation.
+func (m *AccountMutation) AddedSubsiteID() (r int64, exists bool) {
+	v := m.addsubsite_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (m *AccountMutation) ClearSubsiteID() {
+	m.subsite_id = nil
+	m.addsubsite_id = nil
+	m.clearedFields[account.FieldSubsiteID] = struct{}{}
+}
+
+// SubsiteIDCleared returns if the "subsite_id" field was cleared in this mutation.
+func (m *AccountMutation) SubsiteIDCleared() bool {
+	_, ok := m.clearedFields[account.FieldSubsiteID]
+	return ok
+}
+
+// ResetSubsiteID resets all changes to the "subsite_id" field.
+func (m *AccountMutation) ResetSubsiteID() {
+	m.subsite_id = nil
+	m.addsubsite_id = nil
+	delete(m.clearedFields, account.FieldSubsiteID)
+}
+
 // AddGroupIDs adds the "groups" edge to the Group entity by ids.
 func (m *AccountMutation) AddGroupIDs(ids ...int64) {
 	if m.groups == nil {
@@ -4782,7 +4854,7 @@ func (m *AccountMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AccountMutation) Fields() []string {
-	fields := make([]string, 0, 32)
+	fields := make([]string, 0, 33)
 	if m.created_at != nil {
 		fields = append(fields, account.FieldCreatedAt)
 	}
@@ -4879,6 +4951,9 @@ func (m *AccountMutation) Fields() []string {
 	if m.quota_dimension != nil {
 		fields = append(fields, account.FieldQuotaDimension)
 	}
+	if m.subsite_id != nil {
+		fields = append(fields, account.FieldSubsiteID)
+	}
 	return fields
 }
 
@@ -4951,6 +5026,8 @@ func (m *AccountMutation) Field(name string) (ent.Value, bool) {
 		return m.ParentAccountID()
 	case account.FieldQuotaDimension:
 		return m.QuotaDimension()
+	case account.FieldSubsiteID:
+		return m.SubsiteID()
 	}
 	return nil, false
 }
@@ -5024,6 +5101,8 @@ func (m *AccountMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldParentAccountID(ctx)
 	case account.FieldQuotaDimension:
 		return m.OldQuotaDimension(ctx)
+	case account.FieldSubsiteID:
+		return m.OldSubsiteID(ctx)
 	}
 	return nil, fmt.Errorf("unknown Account field %s", name)
 }
@@ -5257,6 +5336,13 @@ func (m *AccountMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetQuotaDimension(v)
 		return nil
+	case account.FieldSubsiteID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteID(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Account field %s", name)
 }
@@ -5280,6 +5366,9 @@ func (m *AccountMutation) AddedFields() []string {
 	if m.addrate_multiplier != nil {
 		fields = append(fields, account.FieldRateMultiplier)
 	}
+	if m.addsubsite_id != nil {
+		fields = append(fields, account.FieldSubsiteID)
+	}
 	return fields
 }
 
@@ -5298,6 +5387,8 @@ func (m *AccountMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedPriority()
 	case account.FieldRateMultiplier:
 		return m.AddedRateMultiplier()
+	case account.FieldSubsiteID:
+		return m.AddedSubsiteID()
 	}
 	return nil, false
 }
@@ -5341,6 +5432,13 @@ func (m *AccountMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddRateMultiplier(v)
+		return nil
+	case account.FieldSubsiteID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSubsiteID(v)
 		return nil
 	}
 	return fmt.Errorf("unknown Account numeric field %s", name)
@@ -5403,6 +5501,9 @@ func (m *AccountMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(account.FieldParentAccountID) {
 		fields = append(fields, account.FieldParentAccountID)
+	}
+	if m.FieldCleared(account.FieldSubsiteID) {
+		fields = append(fields, account.FieldSubsiteID)
 	}
 	return fields
 }
@@ -5471,6 +5572,9 @@ func (m *AccountMutation) ClearField(name string) error {
 		return nil
 	case account.FieldParentAccountID:
 		m.ClearParentAccountID()
+		return nil
+	case account.FieldSubsiteID:
+		m.ClearSubsiteID()
 		return nil
 	}
 	return fmt.Errorf("unknown Account nullable field %s", name)
@@ -5575,6 +5679,9 @@ func (m *AccountMutation) ResetField(name string) error {
 		return nil
 	case account.FieldQuotaDimension:
 		m.ResetQuotaDimension()
+		return nil
+	case account.FieldSubsiteID:
+		m.ResetSubsiteID()
 		return nil
 	}
 	return fmt.Errorf("unknown Account field %s", name)
@@ -23361,6 +23468,9 @@ type GroupMutation struct {
 	subsite_distributable                   *bool
 	subsite_min_rate_multiplier             *float64
 	addsubsite_min_rate_multiplier          *float64
+	subsite_id                              *int64
+	addsubsite_id                           *int64
+	self_operated_funding_mode              *string
 	clearedFields                           map[string]struct{}
 	api_keys                                map[int64]struct{}
 	removedapi_keys                         map[int64]struct{}
@@ -27573,6 +27683,125 @@ func (m *GroupMutation) ResetSubsiteMinRateMultiplier() {
 	delete(m.clearedFields, group.FieldSubsiteMinRateMultiplier)
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (m *GroupMutation) SetSubsiteID(i int64) {
+	m.subsite_id = &i
+	m.addsubsite_id = nil
+}
+
+// SubsiteID returns the value of the "subsite_id" field in the mutation.
+func (m *GroupMutation) SubsiteID() (r int64, exists bool) {
+	v := m.subsite_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteID returns the old "subsite_id" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldSubsiteID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteID: %w", err)
+	}
+	return oldValue.SubsiteID, nil
+}
+
+// AddSubsiteID adds i to the "subsite_id" field.
+func (m *GroupMutation) AddSubsiteID(i int64) {
+	if m.addsubsite_id != nil {
+		*m.addsubsite_id += i
+	} else {
+		m.addsubsite_id = &i
+	}
+}
+
+// AddedSubsiteID returns the value that was added to the "subsite_id" field in this mutation.
+func (m *GroupMutation) AddedSubsiteID() (r int64, exists bool) {
+	v := m.addsubsite_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (m *GroupMutation) ClearSubsiteID() {
+	m.subsite_id = nil
+	m.addsubsite_id = nil
+	m.clearedFields[group.FieldSubsiteID] = struct{}{}
+}
+
+// SubsiteIDCleared returns if the "subsite_id" field was cleared in this mutation.
+func (m *GroupMutation) SubsiteIDCleared() bool {
+	_, ok := m.clearedFields[group.FieldSubsiteID]
+	return ok
+}
+
+// ResetSubsiteID resets all changes to the "subsite_id" field.
+func (m *GroupMutation) ResetSubsiteID() {
+	m.subsite_id = nil
+	m.addsubsite_id = nil
+	delete(m.clearedFields, group.FieldSubsiteID)
+}
+
+// SetSelfOperatedFundingMode sets the "self_operated_funding_mode" field.
+func (m *GroupMutation) SetSelfOperatedFundingMode(s string) {
+	m.self_operated_funding_mode = &s
+}
+
+// SelfOperatedFundingMode returns the value of the "self_operated_funding_mode" field in the mutation.
+func (m *GroupMutation) SelfOperatedFundingMode() (r string, exists bool) {
+	v := m.self_operated_funding_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSelfOperatedFundingMode returns the old "self_operated_funding_mode" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldSelfOperatedFundingMode(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSelfOperatedFundingMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSelfOperatedFundingMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSelfOperatedFundingMode: %w", err)
+	}
+	return oldValue.SelfOperatedFundingMode, nil
+}
+
+// ClearSelfOperatedFundingMode clears the value of the "self_operated_funding_mode" field.
+func (m *GroupMutation) ClearSelfOperatedFundingMode() {
+	m.self_operated_funding_mode = nil
+	m.clearedFields[group.FieldSelfOperatedFundingMode] = struct{}{}
+}
+
+// SelfOperatedFundingModeCleared returns if the "self_operated_funding_mode" field was cleared in this mutation.
+func (m *GroupMutation) SelfOperatedFundingModeCleared() bool {
+	_, ok := m.clearedFields[group.FieldSelfOperatedFundingMode]
+	return ok
+}
+
+// ResetSelfOperatedFundingMode resets all changes to the "self_operated_funding_mode" field.
+func (m *GroupMutation) ResetSelfOperatedFundingMode() {
+	m.self_operated_funding_mode = nil
+	delete(m.clearedFields, group.FieldSelfOperatedFundingMode)
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by ids.
 func (m *GroupMutation) AddAPIKeyIDs(ids ...int64) {
 	if m.api_keys == nil {
@@ -27931,7 +28160,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 82)
+	fields := make([]string, 0, 84)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -28178,6 +28407,12 @@ func (m *GroupMutation) Fields() []string {
 	if m.subsite_min_rate_multiplier != nil {
 		fields = append(fields, group.FieldSubsiteMinRateMultiplier)
 	}
+	if m.subsite_id != nil {
+		fields = append(fields, group.FieldSubsiteID)
+	}
+	if m.self_operated_funding_mode != nil {
+		fields = append(fields, group.FieldSelfOperatedFundingMode)
+	}
 	return fields
 }
 
@@ -28350,6 +28585,10 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.SubsiteDistributable()
 	case group.FieldSubsiteMinRateMultiplier:
 		return m.SubsiteMinRateMultiplier()
+	case group.FieldSubsiteID:
+		return m.SubsiteID()
+	case group.FieldSelfOperatedFundingMode:
+		return m.SelfOperatedFundingMode()
 	}
 	return nil, false
 }
@@ -28523,6 +28762,10 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldSubsiteDistributable(ctx)
 	case group.FieldSubsiteMinRateMultiplier:
 		return m.OldSubsiteMinRateMultiplier(ctx)
+	case group.FieldSubsiteID:
+		return m.OldSubsiteID(ctx)
+	case group.FieldSelfOperatedFundingMode:
+		return m.OldSelfOperatedFundingMode(ctx)
 	}
 	return nil, fmt.Errorf("unknown Group field %s", name)
 }
@@ -29106,6 +29349,20 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSubsiteMinRateMultiplier(v)
 		return nil
+	case group.FieldSubsiteID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteID(v)
+		return nil
+	case group.FieldSelfOperatedFundingMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSelfOperatedFundingMode(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Group field %s", name)
 }
@@ -29216,6 +29473,9 @@ func (m *GroupMutation) AddedFields() []string {
 	if m.addsubsite_min_rate_multiplier != nil {
 		fields = append(fields, group.FieldSubsiteMinRateMultiplier)
 	}
+	if m.addsubsite_id != nil {
+		fields = append(fields, group.FieldSubsiteID)
+	}
 	return fields
 }
 
@@ -29292,6 +29552,8 @@ func (m *GroupMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedProfitSafetyBuffer()
 	case group.FieldSubsiteMinRateMultiplier:
 		return m.AddedSubsiteMinRateMultiplier()
+	case group.FieldSubsiteID:
+		return m.AddedSubsiteID()
 	}
 	return nil, false
 }
@@ -29539,6 +29801,13 @@ func (m *GroupMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddSubsiteMinRateMultiplier(v)
 		return nil
+	case group.FieldSubsiteID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSubsiteID(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Group numeric field %s", name)
 }
@@ -29636,6 +29905,12 @@ func (m *GroupMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(group.FieldSubsiteMinRateMultiplier) {
 		fields = append(fields, group.FieldSubsiteMinRateMultiplier)
+	}
+	if m.FieldCleared(group.FieldSubsiteID) {
+		fields = append(fields, group.FieldSubsiteID)
+	}
+	if m.FieldCleared(group.FieldSelfOperatedFundingMode) {
+		fields = append(fields, group.FieldSelfOperatedFundingMode)
 	}
 	return fields
 }
@@ -29740,6 +30015,12 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldSubsiteMinRateMultiplier:
 		m.ClearSubsiteMinRateMultiplier()
+		return nil
+	case group.FieldSubsiteID:
+		m.ClearSubsiteID()
+		return nil
+	case group.FieldSelfOperatedFundingMode:
+		m.ClearSelfOperatedFundingMode()
 		return nil
 	}
 	return fmt.Errorf("unknown Group nullable field %s", name)
@@ -29994,6 +30275,12 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldSubsiteMinRateMultiplier:
 		m.ResetSubsiteMinRateMultiplier()
+		return nil
+	case group.FieldSubsiteID:
+		m.ResetSubsiteID()
+		return nil
+	case group.FieldSelfOperatedFundingMode:
+		m.ResetSelfOperatedFundingMode()
 		return nil
 	}
 	return fmt.Errorf("unknown Group field %s", name)
@@ -47868,6 +48155,11 @@ type UsageLogMutation struct {
 	model_mapping_chain          *string
 	billing_tier                 *string
 	billing_mode                 *string
+	subsite_id                   *int64
+	addsubsite_id                *int64
+	subsite_funding_mode         *string
+	subsite_bonus_deducted       *float64
+	addsubsite_bonus_deducted    *float64
 	input_tokens                 *int
 	addinput_tokens              *int
 	output_tokens                *int
@@ -48723,6 +49015,181 @@ func (m *UsageLogMutation) SubscriptionIDCleared() bool {
 func (m *UsageLogMutation) ResetSubscriptionID() {
 	m.subscription = nil
 	delete(m.clearedFields, usagelog.FieldSubscriptionID)
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (m *UsageLogMutation) SetSubsiteID(i int64) {
+	m.subsite_id = &i
+	m.addsubsite_id = nil
+}
+
+// SubsiteID returns the value of the "subsite_id" field in the mutation.
+func (m *UsageLogMutation) SubsiteID() (r int64, exists bool) {
+	v := m.subsite_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteID returns the old "subsite_id" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldSubsiteID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteID: %w", err)
+	}
+	return oldValue.SubsiteID, nil
+}
+
+// AddSubsiteID adds i to the "subsite_id" field.
+func (m *UsageLogMutation) AddSubsiteID(i int64) {
+	if m.addsubsite_id != nil {
+		*m.addsubsite_id += i
+	} else {
+		m.addsubsite_id = &i
+	}
+}
+
+// AddedSubsiteID returns the value that was added to the "subsite_id" field in this mutation.
+func (m *UsageLogMutation) AddedSubsiteID() (r int64, exists bool) {
+	v := m.addsubsite_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (m *UsageLogMutation) ClearSubsiteID() {
+	m.subsite_id = nil
+	m.addsubsite_id = nil
+	m.clearedFields[usagelog.FieldSubsiteID] = struct{}{}
+}
+
+// SubsiteIDCleared returns if the "subsite_id" field was cleared in this mutation.
+func (m *UsageLogMutation) SubsiteIDCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldSubsiteID]
+	return ok
+}
+
+// ResetSubsiteID resets all changes to the "subsite_id" field.
+func (m *UsageLogMutation) ResetSubsiteID() {
+	m.subsite_id = nil
+	m.addsubsite_id = nil
+	delete(m.clearedFields, usagelog.FieldSubsiteID)
+}
+
+// SetSubsiteFundingMode sets the "subsite_funding_mode" field.
+func (m *UsageLogMutation) SetSubsiteFundingMode(s string) {
+	m.subsite_funding_mode = &s
+}
+
+// SubsiteFundingMode returns the value of the "subsite_funding_mode" field in the mutation.
+func (m *UsageLogMutation) SubsiteFundingMode() (r string, exists bool) {
+	v := m.subsite_funding_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteFundingMode returns the old "subsite_funding_mode" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldSubsiteFundingMode(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteFundingMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteFundingMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteFundingMode: %w", err)
+	}
+	return oldValue.SubsiteFundingMode, nil
+}
+
+// ClearSubsiteFundingMode clears the value of the "subsite_funding_mode" field.
+func (m *UsageLogMutation) ClearSubsiteFundingMode() {
+	m.subsite_funding_mode = nil
+	m.clearedFields[usagelog.FieldSubsiteFundingMode] = struct{}{}
+}
+
+// SubsiteFundingModeCleared returns if the "subsite_funding_mode" field was cleared in this mutation.
+func (m *UsageLogMutation) SubsiteFundingModeCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldSubsiteFundingMode]
+	return ok
+}
+
+// ResetSubsiteFundingMode resets all changes to the "subsite_funding_mode" field.
+func (m *UsageLogMutation) ResetSubsiteFundingMode() {
+	m.subsite_funding_mode = nil
+	delete(m.clearedFields, usagelog.FieldSubsiteFundingMode)
+}
+
+// SetSubsiteBonusDeducted sets the "subsite_bonus_deducted" field.
+func (m *UsageLogMutation) SetSubsiteBonusDeducted(f float64) {
+	m.subsite_bonus_deducted = &f
+	m.addsubsite_bonus_deducted = nil
+}
+
+// SubsiteBonusDeducted returns the value of the "subsite_bonus_deducted" field in the mutation.
+func (m *UsageLogMutation) SubsiteBonusDeducted() (r float64, exists bool) {
+	v := m.subsite_bonus_deducted
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteBonusDeducted returns the old "subsite_bonus_deducted" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldSubsiteBonusDeducted(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteBonusDeducted is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteBonusDeducted requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteBonusDeducted: %w", err)
+	}
+	return oldValue.SubsiteBonusDeducted, nil
+}
+
+// AddSubsiteBonusDeducted adds f to the "subsite_bonus_deducted" field.
+func (m *UsageLogMutation) AddSubsiteBonusDeducted(f float64) {
+	if m.addsubsite_bonus_deducted != nil {
+		*m.addsubsite_bonus_deducted += f
+	} else {
+		m.addsubsite_bonus_deducted = &f
+	}
+}
+
+// AddedSubsiteBonusDeducted returns the value that was added to the "subsite_bonus_deducted" field in this mutation.
+func (m *UsageLogMutation) AddedSubsiteBonusDeducted() (r float64, exists bool) {
+	v := m.addsubsite_bonus_deducted
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSubsiteBonusDeducted resets all changes to the "subsite_bonus_deducted" field.
+func (m *UsageLogMutation) ResetSubsiteBonusDeducted() {
+	m.subsite_bonus_deducted = nil
+	m.addsubsite_bonus_deducted = nil
 }
 
 // SetInputTokens sets the "input_tokens" field.
@@ -50606,7 +51073,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 47)
+	fields := make([]string, 0, 50)
 	if m.user != nil {
 		fields = append(fields, usagelog.FieldUserID)
 	}
@@ -50651,6 +51118,15 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.subscription != nil {
 		fields = append(fields, usagelog.FieldSubscriptionID)
+	}
+	if m.subsite_id != nil {
+		fields = append(fields, usagelog.FieldSubsiteID)
+	}
+	if m.subsite_funding_mode != nil {
+		fields = append(fields, usagelog.FieldSubsiteFundingMode)
+	}
+	if m.subsite_bonus_deducted != nil {
+		fields = append(fields, usagelog.FieldSubsiteBonusDeducted)
 	}
 	if m.input_tokens != nil {
 		fields = append(fields, usagelog.FieldInputTokens)
@@ -50786,6 +51262,12 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.GroupID()
 	case usagelog.FieldSubscriptionID:
 		return m.SubscriptionID()
+	case usagelog.FieldSubsiteID:
+		return m.SubsiteID()
+	case usagelog.FieldSubsiteFundingMode:
+		return m.SubsiteFundingMode()
+	case usagelog.FieldSubsiteBonusDeducted:
+		return m.SubsiteBonusDeducted()
 	case usagelog.FieldInputTokens:
 		return m.InputTokens()
 	case usagelog.FieldOutputTokens:
@@ -50889,6 +51371,12 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldGroupID(ctx)
 	case usagelog.FieldSubscriptionID:
 		return m.OldSubscriptionID(ctx)
+	case usagelog.FieldSubsiteID:
+		return m.OldSubsiteID(ctx)
+	case usagelog.FieldSubsiteFundingMode:
+		return m.OldSubsiteFundingMode(ctx)
+	case usagelog.FieldSubsiteBonusDeducted:
+		return m.OldSubsiteBonusDeducted(ctx)
 	case usagelog.FieldInputTokens:
 		return m.OldInputTokens(ctx)
 	case usagelog.FieldOutputTokens:
@@ -51066,6 +51554,27 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSubscriptionID(v)
+		return nil
+	case usagelog.FieldSubsiteID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteID(v)
+		return nil
+	case usagelog.FieldSubsiteFundingMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteFundingMode(v)
+		return nil
+	case usagelog.FieldSubsiteBonusDeducted:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteBonusDeducted(v)
 		return nil
 	case usagelog.FieldInputTokens:
 		v, ok := value.(int)
@@ -51302,6 +51811,12 @@ func (m *UsageLogMutation) AddedFields() []string {
 	if m.addchannel_id != nil {
 		fields = append(fields, usagelog.FieldChannelID)
 	}
+	if m.addsubsite_id != nil {
+		fields = append(fields, usagelog.FieldSubsiteID)
+	}
+	if m.addsubsite_bonus_deducted != nil {
+		fields = append(fields, usagelog.FieldSubsiteBonusDeducted)
+	}
 	if m.addinput_tokens != nil {
 		fields = append(fields, usagelog.FieldInputTokens)
 	}
@@ -51372,6 +51887,10 @@ func (m *UsageLogMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case usagelog.FieldChannelID:
 		return m.AddedChannelID()
+	case usagelog.FieldSubsiteID:
+		return m.AddedSubsiteID()
+	case usagelog.FieldSubsiteBonusDeducted:
+		return m.AddedSubsiteBonusDeducted()
 	case usagelog.FieldInputTokens:
 		return m.AddedInputTokens()
 	case usagelog.FieldOutputTokens:
@@ -51427,6 +51946,20 @@ func (m *UsageLogMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddChannelID(v)
+		return nil
+	case usagelog.FieldSubsiteID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSubsiteID(v)
+		return nil
+	case usagelog.FieldSubsiteBonusDeducted:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSubsiteBonusDeducted(v)
 		return nil
 	case usagelog.FieldInputTokens:
 		v, ok := value.(int)
@@ -51606,6 +52139,12 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldSubscriptionID) {
 		fields = append(fields, usagelog.FieldSubscriptionID)
 	}
+	if m.FieldCleared(usagelog.FieldSubsiteID) {
+		fields = append(fields, usagelog.FieldSubsiteID)
+	}
+	if m.FieldCleared(usagelog.FieldSubsiteFundingMode) {
+		fields = append(fields, usagelog.FieldSubsiteFundingMode)
+	}
 	if m.FieldCleared(usagelog.FieldAccountRateMultiplier) {
 		fields = append(fields, usagelog.FieldAccountRateMultiplier)
 	}
@@ -51685,6 +52224,12 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldSubscriptionID:
 		m.ClearSubscriptionID()
+		return nil
+	case usagelog.FieldSubsiteID:
+		m.ClearSubsiteID()
+		return nil
+	case usagelog.FieldSubsiteFundingMode:
+		m.ClearSubsiteFundingMode()
 		return nil
 	case usagelog.FieldAccountRateMultiplier:
 		m.ClearAccountRateMultiplier()
@@ -51774,6 +52319,15 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldSubscriptionID:
 		m.ResetSubscriptionID()
+		return nil
+	case usagelog.FieldSubsiteID:
+		m.ResetSubsiteID()
+		return nil
+	case usagelog.FieldSubsiteFundingMode:
+		m.ResetSubsiteFundingMode()
+		return nil
+	case usagelog.FieldSubsiteBonusDeducted:
+		m.ResetSubsiteBonusDeducted()
 		return nil
 	case usagelog.FieldInputTokens:
 		m.ResetInputTokens()

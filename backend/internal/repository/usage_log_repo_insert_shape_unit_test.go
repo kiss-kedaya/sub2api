@@ -129,7 +129,7 @@ func TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring(t *testing.T) {
 	})
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
 
-	idx := len(prepared.args) - 5
+	idx := len(prepared.args) - 8
 	arg, ok := prepared.args[idx].(sql.NullString)
 	require.True(t, ok, "upstream_request_id arg should be sql.NullString, got %T", prepared.args[idx])
 	require.True(t, arg.Valid)
@@ -154,7 +154,7 @@ func TestPrepareUsageLogInsert_ServiceTierMultiplierArgWiring(t *testing.T) {
 	})
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
 
-	idx := len(prepared.args) - 2
+	idx := len(prepared.args) - 5
 	require.Equal(t, "numeric", usageLogInsertArgTypes[idx])
 	require.Equal(t, "timestamptz", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-1], "created_at stays last")
 	got, ok := prepared.args[idx].(*float64)
@@ -191,9 +191,9 @@ func TestPrepareUsageLogInsert_ResponseIDsArgWiring(t *testing.T) {
 		idx  int
 		want string
 	}{
-		{"response_request_id", len(prepared.args) - 8, respID},
-		{"client_request_id", len(prepared.args) - 7, clientID},
-		{"response_msg_id", len(prepared.args) - 6, msgID},
+		{"response_request_id", len(prepared.args) - 11, respID},
+		{"client_request_id", len(prepared.args) - 10, clientID},
+		{"response_msg_id", len(prepared.args) - 9, msgID},
 	}
 	for _, tc := range checks {
 		require.Equal(t, "text", usageLogInsertArgTypes[tc.idx], tc.name)

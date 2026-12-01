@@ -21,6 +21,7 @@ import type {
   ApiKeyVerificationPayload,
   UserPersonalApiKeyStatus,
   CreateUserPersonalApiKeyResponse,
+  PaginatedResponse,
 } from '@/types'
 
 /**
@@ -280,6 +281,36 @@ export async function deletePersonalApiKey(): Promise<{ deleted: boolean; messag
   return data
 }
 
+export interface SubsiteBonusLedgerItem {
+  id: number
+  subsite_id: number
+  user_id: number
+  action: string
+  amount: number
+  balance_before: number
+  balance_after: number
+  redeem_code_id?: number | null
+  request_id?: string | null
+  remark?: string | null
+  created_at: string
+}
+
+export interface SubsiteBonusWalletSummary {
+  subsite_id: number
+  balance: number
+  total_redeemed: number
+  total_consumed: number
+  ledger: PaginatedResponse<SubsiteBonusLedgerItem>
+}
+
+export async function getSubsiteBonusSummary(params?: {
+  page?: number
+  page_size?: number
+}): Promise<SubsiteBonusWalletSummary> {
+  const { data } = await apiClient.get<SubsiteBonusWalletSummary>('/user/subsite-bonus', { params })
+  return data
+}
+
 export const userAPI = {
   getProfile,
   updateProfile,
@@ -303,6 +334,7 @@ export const userAPI = {
   getPersonalApiKey,
   createOrRegeneratePersonalApiKey,
   deletePersonalApiKey,
+  getSubsiteBonusSummary,
 }
 
 export default userAPI

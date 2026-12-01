@@ -38,6 +38,9 @@ func (s *adminServiceImpl) ListGroups(ctx context.Context, page, pageSize int, p
 
 func (s *adminServiceImpl) ListGroupsWithFilters(ctx context.Context, page, pageSize int, filters GroupListFilters, sortBy, sortOrder string) ([]Group, int64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}
+	if !filters.SelfOperatedOnly && filters.SubsiteID == nil {
+		filters.MainSiteOnly = true
+	}
 	isSimpleMode := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
 	if isSimpleMode {
 		filters.BindableOnly = true
@@ -80,25 +83,50 @@ func (s *adminServiceImpl) ListGroupsWithFilters(ctx context.Context, page, page
 	return groups, result.Total, nil
 }
 
+func filterMainSiteGroups(groups []Group) []Group {
+	out := make([]Group, 0, len(groups))
+	for i := range groups {
+		if groups[i].SubsiteID != nil && *groups[i].SubsiteID > 0 {
+			continue
+		}
+		out = append(out, groups[i])
+	}
+	return out
+}
+
 func (s *adminServiceImpl) GetAllGroups(ctx context.Context) ([]Group, error) {
-	return s.groupRepo.ListActive(ctx)
+	groups, err := s.groupRepo.ListActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return filterMainSiteGroups(groups), nil
 }
 
 func (s *adminServiceImpl) GetAllGroupsByPlatform(ctx context.Context, platform string) ([]Group, error) {
-	return s.groupRepo.ListActiveByPlatform(ctx, platform)
+	groups, err := s.groupRepo.ListActiveByPlatform(ctx, platform)
+	if err != nil {
+		return nil, err
+	}
+	return filterMainSiteGroups(groups), nil
 }
 
 func (s *adminServiceImpl) GetAllGroupsIncludingInactive(ctx context.Context) ([]Group, error) {
 	// ListWithFilters with empty status = no status filter, so active + disabled groups are returned.
 	// PageSize 10000 is intentionally large; group count is O(dozens) in practice.
 	groups, _, err := s.groupRepo.ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 10000}, "", "", "", nil)
-	return groups, err
+	if err != nil {
+		return nil, err
+	}
+	return filterMainSiteGroups(groups), nil
 }
 
 func (s *adminServiceImpl) GetGroup(ctx context.Context, id int64) (*Group, error) {
 	group, err := s.groupRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if group.SubsiteID != nil && *group.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
 	}
 	if err := s.validateSimpleModeGroupAccess(group); err != nil {
 		return nil, err
@@ -646,6 +674,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 			if err != nil {
 				return nil, fmt.Errorf("source group %d not found: %w", srcGroupID, err)
 			}
+			if srcGroup.SubsiteID != nil && *srcGroup.SubsiteID > 0 {
+				return nil, ErrSubsiteSelfOperatedIsolation
+			}
 			if !canCopyAccountsFromGroupPlatform(platform, srcGroup.Platform) {
 				return nil, fmt.Errorf("source group %d platform mismatch: expected %s, got %s", srcGroupID, platform, srcGroup.Platform)
 			}
@@ -863,6 +894,9 @@ func (s *adminServiceImpl) validateFallbackGroup(ctx context.Context, currentGro
 		if err != nil {
 			return fmt.Errorf("fallback group not found: %w", err)
 		}
+		if fallbackGroup.SubsiteID != nil && *fallbackGroup.SubsiteID > 0 {
+			return ErrSubsiteSelfOperatedIsolation
+		}
 
 		// 降级分组不能启用 claude_code_only，否则会造成死循环
 		if nextID == fallbackGroupID && fallbackGroup.ClaudeCodeOnly {
@@ -894,6 +928,9 @@ func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Con
 	fallbackGroup, err := s.groupRepo.GetByIDLite(ctx, fallbackGroupID)
 	if err != nil {
 		return fmt.Errorf("fallback group not found: %w", err)
+	}
+	if fallbackGroup.SubsiteID != nil && *fallbackGroup.SubsiteID > 0 {
+		return ErrSubsiteSelfOperatedIsolation
 	}
 	if fallbackGroup.Platform != PlatformAnthropic {
 		return fmt.Errorf("fallback group must be anthropic platform")
@@ -952,6 +989,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	group, err := s.groupRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if group.SubsiteID != nil && *group.SubsiteID > 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
 	}
 	if err := s.validateSimpleModeGroupAccess(group); err != nil {
 		return nil, err
@@ -1394,6 +1434,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			srcGroup, err := s.groupRepo.GetByIDLite(ctx, srcGroupID)
 			if err != nil {
 				return nil, fmt.Errorf("source group %d not found: %w", srcGroupID, err)
+			}
+			if srcGroup.SubsiteID != nil && *srcGroup.SubsiteID > 0 {
+				return nil, ErrSubsiteSelfOperatedIsolation
 			}
 			if !canCopyAccountsFromGroupPlatform(group.Platform, srcGroup.Platform) {
 				return nil, fmt.Errorf("source group %d platform mismatch: expected %s, got %s", srcGroupID, group.Platform, srcGroup.Platform)

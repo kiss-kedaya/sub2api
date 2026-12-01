@@ -197,6 +197,48 @@ func (_c *UsageLogCreate) SetNillableSubscriptionID(v *int64) *UsageLogCreate {
 	return _c
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_c *UsageLogCreate) SetSubsiteID(v int64) *UsageLogCreate {
+	_c.mutation.SetSubsiteID(v)
+	return _c
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableSubsiteID(v *int64) *UsageLogCreate {
+	if v != nil {
+		_c.SetSubsiteID(*v)
+	}
+	return _c
+}
+
+// SetSubsiteFundingMode sets the "subsite_funding_mode" field.
+func (_c *UsageLogCreate) SetSubsiteFundingMode(v string) *UsageLogCreate {
+	_c.mutation.SetSubsiteFundingMode(v)
+	return _c
+}
+
+// SetNillableSubsiteFundingMode sets the "subsite_funding_mode" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableSubsiteFundingMode(v *string) *UsageLogCreate {
+	if v != nil {
+		_c.SetSubsiteFundingMode(*v)
+	}
+	return _c
+}
+
+// SetSubsiteBonusDeducted sets the "subsite_bonus_deducted" field.
+func (_c *UsageLogCreate) SetSubsiteBonusDeducted(v float64) *UsageLogCreate {
+	_c.mutation.SetSubsiteBonusDeducted(v)
+	return _c
+}
+
+// SetNillableSubsiteBonusDeducted sets the "subsite_bonus_deducted" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableSubsiteBonusDeducted(v *float64) *UsageLogCreate {
+	if v != nil {
+		_c.SetSubsiteBonusDeducted(*v)
+	}
+	return _c
+}
+
 // SetInputTokens sets the "input_tokens" field.
 func (_c *UsageLogCreate) SetInputTokens(v int) *UsageLogCreate {
 	_c.mutation.SetInputTokens(v)
@@ -697,6 +739,10 @@ func (_c *UsageLogCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *UsageLogCreate) defaults() {
+	if _, ok := _c.mutation.SubsiteBonusDeducted(); !ok {
+		v := usagelog.DefaultSubsiteBonusDeducted
+		_c.mutation.SetSubsiteBonusDeducted(v)
+	}
 	if _, ok := _c.mutation.InputTokens(); !ok {
 		v := usagelog.DefaultInputTokens
 		_c.mutation.SetInputTokens(v)
@@ -835,6 +881,14 @@ func (_c *UsageLogCreate) check() error {
 		if err := usagelog.BillingModeValidator(v); err != nil {
 			return &ValidationError{Name: "billing_mode", err: fmt.Errorf(`ent: validator failed for field "UsageLog.billing_mode": %w`, err)}
 		}
+	}
+	if v, ok := _c.mutation.SubsiteFundingMode(); ok {
+		if err := usagelog.SubsiteFundingModeValidator(v); err != nil {
+			return &ValidationError{Name: "subsite_funding_mode", err: fmt.Errorf(`ent: validator failed for field "UsageLog.subsite_funding_mode": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.SubsiteBonusDeducted(); !ok {
+		return &ValidationError{Name: "subsite_bonus_deducted", err: errors.New(`ent: missing required field "UsageLog.subsite_bonus_deducted"`)}
 	}
 	if _, ok := _c.mutation.InputTokens(); !ok {
 		return &ValidationError{Name: "input_tokens", err: errors.New(`ent: missing required field "UsageLog.input_tokens"`)}
@@ -1006,6 +1060,18 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.BillingMode(); ok {
 		_spec.SetField(usagelog.FieldBillingMode, field.TypeString, value)
 		_node.BillingMode = &value
+	}
+	if value, ok := _c.mutation.SubsiteID(); ok {
+		_spec.SetField(usagelog.FieldSubsiteID, field.TypeInt64, value)
+		_node.SubsiteID = &value
+	}
+	if value, ok := _c.mutation.SubsiteFundingMode(); ok {
+		_spec.SetField(usagelog.FieldSubsiteFundingMode, field.TypeString, value)
+		_node.SubsiteFundingMode = &value
+	}
+	if value, ok := _c.mutation.SubsiteBonusDeducted(); ok {
+		_spec.SetField(usagelog.FieldSubsiteBonusDeducted, field.TypeFloat64, value)
+		_node.SubsiteBonusDeducted = value
 	}
 	if value, ok := _c.mutation.InputTokens(); ok {
 		_spec.SetField(usagelog.FieldInputTokens, field.TypeInt, value)
@@ -1515,6 +1581,66 @@ func (u *UsageLogUpsert) UpdateSubscriptionID() *UsageLogUpsert {
 // ClearSubscriptionID clears the value of the "subscription_id" field.
 func (u *UsageLogUpsert) ClearSubscriptionID() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldSubscriptionID)
+	return u
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *UsageLogUpsert) SetSubsiteID(v int64) *UsageLogUpsert {
+	u.Set(usagelog.FieldSubsiteID, v)
+	return u
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateSubsiteID() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldSubsiteID)
+	return u
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *UsageLogUpsert) AddSubsiteID(v int64) *UsageLogUpsert {
+	u.Add(usagelog.FieldSubsiteID, v)
+	return u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *UsageLogUpsert) ClearSubsiteID() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldSubsiteID)
+	return u
+}
+
+// SetSubsiteFundingMode sets the "subsite_funding_mode" field.
+func (u *UsageLogUpsert) SetSubsiteFundingMode(v string) *UsageLogUpsert {
+	u.Set(usagelog.FieldSubsiteFundingMode, v)
+	return u
+}
+
+// UpdateSubsiteFundingMode sets the "subsite_funding_mode" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateSubsiteFundingMode() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldSubsiteFundingMode)
+	return u
+}
+
+// ClearSubsiteFundingMode clears the value of the "subsite_funding_mode" field.
+func (u *UsageLogUpsert) ClearSubsiteFundingMode() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldSubsiteFundingMode)
+	return u
+}
+
+// SetSubsiteBonusDeducted sets the "subsite_bonus_deducted" field.
+func (u *UsageLogUpsert) SetSubsiteBonusDeducted(v float64) *UsageLogUpsert {
+	u.Set(usagelog.FieldSubsiteBonusDeducted, v)
+	return u
+}
+
+// UpdateSubsiteBonusDeducted sets the "subsite_bonus_deducted" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateSubsiteBonusDeducted() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldSubsiteBonusDeducted)
+	return u
+}
+
+// AddSubsiteBonusDeducted adds v to the "subsite_bonus_deducted" field.
+func (u *UsageLogUpsert) AddSubsiteBonusDeducted(v float64) *UsageLogUpsert {
+	u.Add(usagelog.FieldSubsiteBonusDeducted, v)
 	return u
 }
 
@@ -2411,6 +2537,76 @@ func (u *UsageLogUpsertOne) UpdateSubscriptionID() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearSubscriptionID() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearSubscriptionID()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *UsageLogUpsertOne) SetSubsiteID(v int64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *UsageLogUpsertOne) AddSubsiteID(v int64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateSubsiteID() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *UsageLogUpsertOne) ClearSubsiteID() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearSubsiteID()
+	})
+}
+
+// SetSubsiteFundingMode sets the "subsite_funding_mode" field.
+func (u *UsageLogUpsertOne) SetSubsiteFundingMode(v string) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSubsiteFundingMode(v)
+	})
+}
+
+// UpdateSubsiteFundingMode sets the "subsite_funding_mode" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateSubsiteFundingMode() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSubsiteFundingMode()
+	})
+}
+
+// ClearSubsiteFundingMode clears the value of the "subsite_funding_mode" field.
+func (u *UsageLogUpsertOne) ClearSubsiteFundingMode() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearSubsiteFundingMode()
+	})
+}
+
+// SetSubsiteBonusDeducted sets the "subsite_bonus_deducted" field.
+func (u *UsageLogUpsertOne) SetSubsiteBonusDeducted(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSubsiteBonusDeducted(v)
+	})
+}
+
+// AddSubsiteBonusDeducted adds v to the "subsite_bonus_deducted" field.
+func (u *UsageLogUpsertOne) AddSubsiteBonusDeducted(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddSubsiteBonusDeducted(v)
+	})
+}
+
+// UpdateSubsiteBonusDeducted sets the "subsite_bonus_deducted" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateSubsiteBonusDeducted() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSubsiteBonusDeducted()
 	})
 }
 
@@ -3567,6 +3763,76 @@ func (u *UsageLogUpsertBulk) UpdateSubscriptionID() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearSubscriptionID() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearSubscriptionID()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *UsageLogUpsertBulk) SetSubsiteID(v int64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *UsageLogUpsertBulk) AddSubsiteID(v int64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateSubsiteID() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *UsageLogUpsertBulk) ClearSubsiteID() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearSubsiteID()
+	})
+}
+
+// SetSubsiteFundingMode sets the "subsite_funding_mode" field.
+func (u *UsageLogUpsertBulk) SetSubsiteFundingMode(v string) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSubsiteFundingMode(v)
+	})
+}
+
+// UpdateSubsiteFundingMode sets the "subsite_funding_mode" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateSubsiteFundingMode() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSubsiteFundingMode()
+	})
+}
+
+// ClearSubsiteFundingMode clears the value of the "subsite_funding_mode" field.
+func (u *UsageLogUpsertBulk) ClearSubsiteFundingMode() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearSubsiteFundingMode()
+	})
+}
+
+// SetSubsiteBonusDeducted sets the "subsite_bonus_deducted" field.
+func (u *UsageLogUpsertBulk) SetSubsiteBonusDeducted(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSubsiteBonusDeducted(v)
+	})
+}
+
+// AddSubsiteBonusDeducted adds v to the "subsite_bonus_deducted" field.
+func (u *UsageLogUpsertBulk) AddSubsiteBonusDeducted(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddSubsiteBonusDeducted(v)
+	})
+}
+
+// UpdateSubsiteBonusDeducted sets the "subsite_bonus_deducted" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateSubsiteBonusDeducted() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSubsiteBonusDeducted()
 	})
 }
 

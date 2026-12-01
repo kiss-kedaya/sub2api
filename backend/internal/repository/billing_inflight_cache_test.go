@@ -285,3 +285,107 @@ func TestInflightReservation_RenewDoesNotResurrectExpiredMember(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, exists)
 }
+
+func TestSubsiteBonusHold_FreshReservationSetsTTLAndPreservesLongerTTL(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cache := &billingCache{rdb: rdb}
+	ctx := context.Background()
+
+	const subsiteID int64 = 10
+	const userID int64 = 200
+	zkey, hkey := subsiteBonusInflightKeys(subsiteID, userID)
+
+	// (a) Fresh reservation (24h TTL) must set positive PTTL on both KEYS[1] and KEYS[2].
+	allowed, held, err := cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "batch-1", 5.0, 20.0, 24*time.Hour)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.InDelta(t, 5.0, held, 1e-9)
+
+	zttl, err := rdb.PTTL(ctx, zkey).Result()
+	require.NoError(t, err)
+	require.Greater(t, zttl, 23*time.Hour, "fresh zset key must have ~24h PTTL, not -1")
+	require.LessOrEqual(t, zttl, 24*time.Hour)
+
+	httl, err := rdb.PTTL(ctx, hkey).Result()
+	require.NoError(t, err)
+	require.Greater(t, httl, 23*time.Hour, "fresh hash key must have ~24h PTTL, not -1")
+	require.LessOrEqual(t, httl, 24*time.Hour)
+
+	// (b) Subsequent shorter-TTL reservation (15m) must NOT shrink the existing 24h TTL.
+	allowed, held, err = cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "stream-1", 2.0, 20.0, 15*time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.InDelta(t, 7.0, held, 1e-9)
+
+	zttlAfter, err := rdb.PTTL(ctx, zkey).Result()
+	require.NoError(t, err)
+	require.Greater(t, zttlAfter, 23*time.Hour, "shorter 15m hold must not shrink existing 24h zset TTL")
+
+	httlAfter, err := rdb.PTTL(ctx, hkey).Result()
+	require.NoError(t, err)
+	require.Greater(t, httlAfter, 23*time.Hour, "shorter 15m hold must not shrink existing 24h hash TTL")
+
+	// Exceeding remaining balance (20 - 7 = 13 < 14) must be rejected without altering held sum.
+	allowed, held, err = cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "stream-2", 14.0, 20.0, 15*time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed)
+	require.InDelta(t, 7.0, held, 1e-9)
+}
+
+func TestSubsiteBonusHold_ReleaseAndHeldTotal(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cache := &billingCache{rdb: rdb}
+	ctx := context.Background()
+
+	const subsiteID int64 = 11
+	const userID int64 = 201
+
+	allowed, held, err := cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "req-1", 4.0, 15.0, 10*time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.InDelta(t, 4.0, held, 1e-9)
+
+	allowed, held, err = cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "req-2", 6.0, 15.0, 10*time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.InDelta(t, 10.0, held, 1e-9)
+
+	total, err := cache.SubsiteBonusHeldTotal(ctx, subsiteID, userID)
+	require.NoError(t, err)
+	require.InDelta(t, 10.0, total, 1e-9)
+
+	ok, err := cache.TopUpSubsiteBonusHold(ctx, subsiteID, userID, "req-1", 7.0, 15.0, 10*time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	total, err = cache.SubsiteBonusHeldTotal(ctx, subsiteID, userID)
+	require.NoError(t, err)
+	require.InDelta(t, 13.0, total, 1e-9)
+
+	require.NoError(t, cache.ReleaseSubsiteBonusHold(ctx, subsiteID, userID, "req-1"))
+	require.NoError(t, cache.ReleaseSubsiteBonusHold(ctx, subsiteID, userID, "req-1")) // idempotent
+
+	total, err = cache.SubsiteBonusHeldTotal(ctx, subsiteID, userID)
+	require.NoError(t, err)
+	require.InDelta(t, 6.0, total, 1e-9)
+
+	require.NoError(t, cache.ReleaseSubsiteBonusHold(ctx, subsiteID, userID, "req-2"))
+
+	total, err = cache.SubsiteBonusHeldTotal(ctx, subsiteID, userID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, total, 1e-9)
+
+	// Expired hold is lazily evicted by SubsiteBonusHeldTotal.
+	allowed, _, err = cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "req-short", 3.0, 15.0, 50*time.Millisecond)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	time.Sleep(80 * time.Millisecond)
+
+	total, err = cache.SubsiteBonusHeldTotal(ctx, subsiteID, userID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, total, 1e-9)
+}

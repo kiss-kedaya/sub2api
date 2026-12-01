@@ -992,6 +992,11 @@
         </div>
       </section>
 
+      <!-- ==================== TAB 2B: SELF-OPERATED SUPERVISION ==================== -->
+      <section v-show="activeTab === 'selfOperated'">
+        <AdminSelfOperatedPanel ref="adminSelfOperatedPanelRef" />
+      </section>
+
       <!-- ==================== TAB 3: GLOBAL COMMISSION LEDGER ==================== -->
       <section v-show="activeTab === 'ledger'" class="space-y-4" data-testid="admin-panel-ledger">
         <div class="surface-card overflow-hidden">
@@ -2041,6 +2046,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
+import AdminSelfOperatedPanel from '@/components/admin/subsites/AdminSelfOperatedPanel.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -2089,7 +2095,7 @@ import {
   toGroupPlatform,
 } from '@/utils/subsiteFormat'
 
-type AdminTab = 'subsites' | 'applications' | 'groups' | 'ledger' | 'audit'
+type AdminTab = 'subsites' | 'applications' | 'groups' | 'selfOperated' | 'ledger' | 'audit'
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
@@ -2117,11 +2123,13 @@ function auditTargetLabel(targetType: string | null | undefined): string {
 
 const activeTab = ref<AdminTab>('subsites')
 const refreshing = ref(false)
+const adminSelfOperatedPanelRef = ref<InstanceType<typeof AdminSelfOperatedPanel> | null>(null)
 
 const tabItems = computed(() => [
   { label: t('admin.subsites.tabs.subsites'), value: 'subsites', icon: 'i-lucide-network' },
   { label: t('admin.subsites.tabs.applications'), value: 'applications', icon: 'i-lucide-file-check-2' },
   { label: t('admin.subsites.tabs.groups'), value: 'groups', icon: 'i-lucide-layers' },
+  { label: t('admin.subsites.tabs.selfOperated'), value: 'selfOperated', icon: 'i-lucide-server-cog' },
   { label: t('admin.subsites.tabs.ledger'), value: 'ledger', icon: 'i-lucide-book-open-text' },
   { label: t('admin.subsites.tabs.audit'), value: 'audit', icon: 'i-lucide-scroll-text' },
 ])
@@ -3618,6 +3626,7 @@ async function refreshActiveTab() {
     if (activeTab.value === 'subsites') await Promise.all([loadSubsiteConfig(), loadSubsites()])
     else if (activeTab.value === 'applications') await loadApplications()
     else if (activeTab.value === 'groups') await loadDistributableGroups()
+    else if (activeTab.value === 'selfOperated') await adminSelfOperatedPanelRef.value?.refresh()
     else if (activeTab.value === 'ledger') await loadLedger()
     else if (activeTab.value === 'audit') await loadAuditLogs()
   } finally {
@@ -3628,6 +3637,7 @@ async function refreshActiveTab() {
 watch(activeTab, (tab) => {
   if (tab === 'applications' && !applicationsLoaded.value) void loadApplications()
   else if (tab === 'groups' && !groupsLoaded.value) void loadDistributableGroups()
+  else if (tab === 'selfOperated') void adminSelfOperatedPanelRef.value?.ensureLoaded()
   else if (tab === 'ledger' && !ledgerLoaded.value) void loadLedger()
   else if (tab === 'audit' && !auditLoaded.value) void loadAuditLogs()
 })

@@ -152,6 +152,9 @@ type UsageLog struct {
 	// priority/ultrafast request: the group's override, else the official tier
 	// ratio. nil when the row has no premium tier or predates the column.
 	ServiceTierMultiplier *float64
+	SubsiteID             *int64
+	SubsiteFundingMode    *string
+	SubsiteBonusDeducted  float64
 	// ReasoningEffort is the effective effort recorded for this request after
 	// group policy rewriting and model-family remapping (e.g. max -> xhigh).
 	// OpenAI: "low" / "medium" / "high" / "xhigh"; Claude: "low" / "medium" / "high" / "max".

@@ -141,6 +141,7 @@ func RegisterUserRoutes(
 			if h.Subsite != nil {
 				user.GET("/subsite-application", h.Subsite.GetMyApplication)
 				user.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+				user.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
 			}
 		}
 

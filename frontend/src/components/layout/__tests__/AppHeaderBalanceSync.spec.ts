@@ -177,4 +177,16 @@ describe('balance chip in the header: refresh light', () => {
     expect(styleSrc).toContain('.header-balance::after')
     expect(styleSrc).toContain('.header-balance-detail')
   })
+
+  it('shows subsite bonus balance inside header balance detail when user is a subsite user or holds bonus', async () => {
+    const auth = await renderShell()
+    expect(wrapper!.find('[data-testid="header-subsite-bonus"]').exists()).toBe(false)
+
+    auth.user = { ...USER, is_subsite_user: true, subsite_bonus_balance: 18.5 } as NonNullable<typeof auth.user>
+    await nextTick()
+
+    const bonusRow = wrapper!.find('[data-testid="header-subsite-bonus"]')
+    expect(bonusRow.exists()).toBe(true)
+    expect(bonusRow.text()).toContain('$18.50')
+  })
 })

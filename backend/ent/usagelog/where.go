@@ -130,6 +130,21 @@ func SubscriptionID(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldSubscriptionID, v))
 }
 
+// SubsiteID applies equality check predicate on the "subsite_id" field. It's identical to SubsiteIDEQ.
+func SubsiteID(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// SubsiteFundingMode applies equality check predicate on the "subsite_funding_mode" field. It's identical to SubsiteFundingModeEQ.
+func SubsiteFundingMode(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteBonusDeducted applies equality check predicate on the "subsite_bonus_deducted" field. It's identical to SubsiteBonusDeductedEQ.
+func SubsiteBonusDeducted(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldSubsiteBonusDeducted, v))
+}
+
 // InputTokens applies equality check predicate on the "input_tokens" field. It's identical to InputTokensEQ.
 func InputTokens(v int) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldInputTokens, v))
@@ -1053,6 +1068,171 @@ func SubscriptionIDIsNil() predicate.UsageLog {
 // SubscriptionIDNotNil applies the NotNil predicate on the "subscription_id" field.
 func SubscriptionIDNotNil() predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotNull(FieldSubscriptionID))
+}
+
+// SubsiteIDEQ applies the EQ predicate on the "subsite_id" field.
+func SubsiteIDEQ(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDNEQ applies the NEQ predicate on the "subsite_id" field.
+func SubsiteIDNEQ(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldSubsiteID, v))
+}
+
+// SubsiteIDIn applies the In predicate on the "subsite_id" field.
+func SubsiteIDIn(vs ...int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDNotIn applies the NotIn predicate on the "subsite_id" field.
+func SubsiteIDNotIn(vs ...int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldSubsiteID, vs...))
+}
+
+// SubsiteIDGT applies the GT predicate on the "subsite_id" field.
+func SubsiteIDGT(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldSubsiteID, v))
+}
+
+// SubsiteIDGTE applies the GTE predicate on the "subsite_id" field.
+func SubsiteIDGTE(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDLT applies the LT predicate on the "subsite_id" field.
+func SubsiteIDLT(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldSubsiteID, v))
+}
+
+// SubsiteIDLTE applies the LTE predicate on the "subsite_id" field.
+func SubsiteIDLTE(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldSubsiteID, v))
+}
+
+// SubsiteIDIsNil applies the IsNil predicate on the "subsite_id" field.
+func SubsiteIDIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldSubsiteID))
+}
+
+// SubsiteIDNotNil applies the NotNil predicate on the "subsite_id" field.
+func SubsiteIDNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldSubsiteID))
+}
+
+// SubsiteFundingModeEQ applies the EQ predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeNEQ applies the NEQ predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeNEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeIn applies the In predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldSubsiteFundingMode, vs...))
+}
+
+// SubsiteFundingModeNotIn applies the NotIn predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeNotIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldSubsiteFundingMode, vs...))
+}
+
+// SubsiteFundingModeGT applies the GT predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeGT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeGTE applies the GTE predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeGTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeLT applies the LT predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeLT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeLTE applies the LTE predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeLTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeContains applies the Contains predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeContains(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContains(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeHasPrefix applies the HasPrefix predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeHasPrefix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasPrefix(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeHasSuffix applies the HasSuffix predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeHasSuffix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasSuffix(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeIsNil applies the IsNil predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldSubsiteFundingMode))
+}
+
+// SubsiteFundingModeNotNil applies the NotNil predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldSubsiteFundingMode))
+}
+
+// SubsiteFundingModeEqualFold applies the EqualFold predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeEqualFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEqualFold(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteFundingModeContainsFold applies the ContainsFold predicate on the "subsite_funding_mode" field.
+func SubsiteFundingModeContainsFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContainsFold(FieldSubsiteFundingMode, v))
+}
+
+// SubsiteBonusDeductedEQ applies the EQ predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldSubsiteBonusDeducted, v))
+}
+
+// SubsiteBonusDeductedNEQ applies the NEQ predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedNEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldSubsiteBonusDeducted, v))
+}
+
+// SubsiteBonusDeductedIn applies the In predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldSubsiteBonusDeducted, vs...))
+}
+
+// SubsiteBonusDeductedNotIn applies the NotIn predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedNotIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldSubsiteBonusDeducted, vs...))
+}
+
+// SubsiteBonusDeductedGT applies the GT predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedGT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldSubsiteBonusDeducted, v))
+}
+
+// SubsiteBonusDeductedGTE applies the GTE predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedGTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldSubsiteBonusDeducted, v))
+}
+
+// SubsiteBonusDeductedLT applies the LT predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedLT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldSubsiteBonusDeducted, v))
+}
+
+// SubsiteBonusDeductedLTE applies the LTE predicate on the "subsite_bonus_deducted" field.
+func SubsiteBonusDeductedLTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldSubsiteBonusDeducted, v))
 }
 
 // InputTokensEQ applies the EQ predicate on the "input_tokens" field.

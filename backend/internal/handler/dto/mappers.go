@@ -299,7 +299,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 }
 
 func groupFromServiceBase(g *service.Group) Group {
-	return Group{
+	out := Group{
 		ID:                             g.ID,
 		Name:                           g.Name,
 		Description:                    g.Description,
@@ -352,6 +352,11 @@ func groupFromServiceBase(g *service.Group) Group {
 		CreatedAt:                      g.CreatedAt,
 		UpdatedAt:                      g.UpdatedAt,
 	}
+	if g.SubsiteID != nil && *g.SubsiteID > 0 {
+		out.IsSelfOperated = true
+		out.SelfOperatedFundingMode = g.SelfOperatedFundingMode
+	}
+	return out
 }
 
 func AccountFromServiceShallow(a *service.Account) *Account {
@@ -794,20 +799,25 @@ func redeemCodeFromServiceBase(rc *service.RedeemCode) RedeemCode {
 		ID:   rc.ID,
 		Code: rc.DisplayCode(),
 		// 前缀只对「真实卡密」有意义；合成展示行（返利流水）没有凭据前缀。
-		CodePrefix:     displayPrefixForDTO(rc),
-		Type:           rc.Type,
-		Value:          rc.Value,
-		Status:         rc.Status,
-		UsedBy:         rc.UsedBy,
-		UsedAt:         rc.UsedAt,
-		CreatedAt:      rc.CreatedAt,
-		ExpiresAt:      rc.ExpiresAt,
-		GroupID:        rc.GroupID,
-		ValidityDays:   rc.ValidityDays,
-		User:           UserFromServiceShallow(rc.User),
-		Group:          GroupFromServiceShallow(rc.Group),
-		NewBalance:     rc.NewBalance,
-		NewConcurrency: rc.NewConcurrency,
+		CodePrefix:             displayPrefixForDTO(rc),
+		Type:                   rc.Type,
+		Value:                  rc.Value,
+		Status:                 rc.Status,
+		UsedBy:                 rc.UsedBy,
+		UsedAt:                 rc.UsedAt,
+		CreatedAt:              rc.CreatedAt,
+		ExpiresAt:              rc.ExpiresAt,
+		GroupID:                rc.GroupID,
+		ValidityDays:           rc.ValidityDays,
+		User:                   UserFromServiceShallow(rc.User),
+		Group:                  GroupFromServiceShallow(rc.Group),
+		SubsiteID:              rc.SubsiteID,
+		NewBalance:             rc.NewBalance,
+		NewSubsiteBonusBalance: rc.NewSubsiteBonusBalance,
+		NewConcurrency:         rc.NewConcurrency,
+	}
+	if rc.Type == service.RedeemTypeSubsiteBonus && rc.NewSubsiteBonusBalance != nil {
+		out.Message = "Subsite bonus redeemed successfully"
 	}
 	if rc.IsExpired() {
 		out.Status = service.StatusExpired

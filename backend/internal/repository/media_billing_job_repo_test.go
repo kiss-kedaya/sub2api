@@ -17,12 +17,22 @@ import (
 )
 
 var mediaBillingTestColumns = []string{
-	"id", "kind", "user_id", "api_key_id", "account_id", "group_id", "subscription_id",
+	"id", "kind", "user_id", "api_key_id", "account_id", "group_id",
+	"subsite_id", "subsite_self_operated", "subsite_funding_mode",
+	"subscription_id",
 	"upstream_task_id", "status", "reserved_amount", "snapshot", "intent",
 	"created_at", "updated_at", "available_at", "attempts",
 }
 
 func mediaBillingTestRow(job service.MediaBillingJob) *sqlmock.Rows {
+	var subsiteID any
+	if job.SubsiteID != nil {
+		subsiteID = *job.SubsiteID
+	}
+	var subsiteFundingMode any
+	if job.SubsiteFundingMode != nil {
+		subsiteFundingMode = *job.SubsiteFundingMode
+	}
 	var subscriptionID any
 	if job.SubscriptionID != nil {
 		subscriptionID = *job.SubscriptionID
@@ -52,7 +62,9 @@ func mediaBillingTestRow(job service.MediaBillingJob) *sqlmock.Rows {
 		availableAt = job.AvailableAt
 	}
 	return sqlmock.NewRows(mediaBillingTestColumns).AddRow(
-		job.ID, job.Kind, job.UserID, job.APIKeyID, job.AccountID, job.GroupID, subscriptionID,
+		job.ID, job.Kind, job.UserID, job.APIKeyID, job.AccountID, job.GroupID,
+		subsiteID, job.SubsiteSelfOperated, subsiteFundingMode,
+		subscriptionID,
 		job.UpstreamTaskID, job.Status, job.ReservedAmount, snapshot, intent,
 		now, updatedAt, availableAt, job.Attempts,
 	)

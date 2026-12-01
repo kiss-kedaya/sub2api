@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -126,7 +127,12 @@ func (r *affiliateRepository) GetAffiliateByCode(ctx context.Context, code strin
 	return queryAffiliateByCode(ctx, client, code)
 }
 
+const affiliateMaxCycleHops = 16
+
 func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID int64, code string) (bool, error) {
+	if userID <= 0 || inviterID <= 0 || userID == inviterID {
+		return false, service.ErrSubsiteAffiliateCycle
+	}
 	var bound bool
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		if _, err := ensureUserAffiliateWithClient(txCtx, txClient, userID); err != nil {
@@ -134,6 +140,78 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 		}
 		if _, err := ensureUserAffiliateWithClient(txCtx, txClient, inviterID); err != nil {
 			return err
+		}
+
+		// Lock target invitee affiliate row first to make binding atomic & idempotent.
+		lockRows, err := txClient.QueryContext(txCtx,
+			"SELECT inviter_id FROM user_affiliates WHERE user_id = $1 FOR UPDATE",
+			userID,
+		)
+		if err != nil {
+			return fmt.Errorf("lock invitee affiliate row: %w", err)
+		}
+		var existingInviter sql.NullInt64
+		if lockRows.Next() {
+			if scanErr := lockRows.Scan(&existingInviter); scanErr != nil {
+				_ = lockRows.Close()
+				return fmt.Errorf("scan invitee inviter_id: %w", scanErr)
+			}
+		}
+		if err := lockRows.Err(); err != nil {
+			_ = lockRows.Close()
+			return fmt.Errorf("lock invitee affiliate row: %w", err)
+		}
+		if err := lockRows.Close(); err != nil {
+			return fmt.Errorf("close invitee lock rows: %w", err)
+		}
+		if existingInviter.Valid && existingInviter.Int64 > 0 {
+			bound = false
+			return nil
+		}
+
+		// Enforce subsite tenant isolation on invite binding.
+		if err := validateInviterSubsiteBoundaryTx(txCtx, txClient, userID, inviterID); err != nil {
+			return err
+		}
+
+		// Cycle check: walk up to 16 ancestor hops starting from inviterID.
+		cur := inviterID
+		visited := make(map[int64]struct{}, affiliateMaxCycleHops)
+		visited[cur] = struct{}{}
+		for hop := 0; hop < affiliateMaxCycleHops; hop++ {
+			hopRows, hErr := txClient.QueryContext(txCtx,
+				"SELECT inviter_id FROM user_affiliates WHERE user_id = $1 FOR SHARE",
+				cur,
+			)
+			if hErr != nil {
+				return fmt.Errorf("walk affiliate ancestor chain: %w", hErr)
+			}
+			var parent sql.NullInt64
+			hasRow := hopRows.Next()
+			if hasRow {
+				if scanErr := hopRows.Scan(&parent); scanErr != nil {
+					_ = hopRows.Close()
+					return fmt.Errorf("scan affiliate ancestor: %w", scanErr)
+				}
+			}
+			if hErr := hopRows.Err(); hErr != nil {
+				_ = hopRows.Close()
+				return fmt.Errorf("walk affiliate ancestor chain: %w", hErr)
+			}
+			if closeErr := hopRows.Close(); closeErr != nil {
+				return fmt.Errorf("close affiliate ancestor rows: %w", closeErr)
+			}
+			if !hasRow || !parent.Valid || parent.Int64 <= 0 {
+				break
+			}
+			if parent.Int64 == userID {
+				return service.ErrSubsiteAffiliateCycle
+			}
+			if _, seen := visited[parent.Int64]; seen {
+				return service.ErrSubsiteAffiliateCycle
+			}
+			visited[parent.Int64] = struct{}{}
+			cur = parent.Int64
 		}
 
 		res, err := txClient.ExecContext(txCtx,
@@ -162,6 +240,88 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 		return false, err
 	}
 	return bound, nil
+}
+
+func validateInviterSubsiteBoundaryTx(ctx context.Context, txClient *dbent.Client, inviteeID, inviterID int64) error {
+	rows, err := txClient.QueryContext(ctx,
+		`SELECT id, subsite_id FROM users WHERE id IN ($1, $2)`,
+		inviteeID, inviterID,
+	)
+	if err != nil {
+		return fmt.Errorf("query users subsite boundary: %w", err)
+	}
+	var (
+		inviteeFound bool
+		inviterFound bool
+		inviteeSubID sql.NullInt64
+		inviterSubID sql.NullInt64
+	)
+	for rows.Next() {
+		var uid int64
+		var sid sql.NullInt64
+		if scanErr := rows.Scan(&uid, &sid); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan user subsite boundary: %w", scanErr)
+		}
+		if uid == inviteeID {
+			inviteeFound = true
+			inviteeSubID = sid
+		}
+		if uid == inviterID {
+			inviterFound = true
+			inviterSubID = sid
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("query users subsite boundary: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close user subsite boundary rows: %w", err)
+	}
+	if !inviteeFound || !inviterFound {
+		return nil
+	}
+
+	if !inviteeSubID.Valid || inviteeSubID.Int64 <= 0 {
+		if inviterSubID.Valid && inviterSubID.Int64 > 0 {
+			return service.ErrSubsiteUserNotMember
+		}
+		return nil
+	}
+
+	subRows, err := txClient.QueryContext(ctx,
+		`SELECT status, owner_user_id FROM subsites WHERE id = $1`,
+		inviteeSubID.Int64,
+	)
+	if err != nil {
+		return fmt.Errorf("query invitee subsite owner: %w", err)
+	}
+	var status string
+	var ownerID int64
+	hasSub := subRows.Next()
+	if hasSub {
+		if scanErr := subRows.Scan(&status, &ownerID); scanErr != nil {
+			_ = subRows.Close()
+			return fmt.Errorf("scan invitee subsite owner: %w", scanErr)
+		}
+	}
+	if err := subRows.Err(); err != nil {
+		_ = subRows.Close()
+		return fmt.Errorf("query invitee subsite owner: %w", err)
+	}
+	if err := subRows.Close(); err != nil {
+		return fmt.Errorf("close invitee subsite owner rows: %w", err)
+	}
+	if !hasSub || status == service.SubsiteStatusClosed {
+		return nil
+	}
+	sameSubsite := inviterSubID.Valid && inviterSubID.Int64 == inviteeSubID.Int64
+	isOwner := inviterID == ownerID
+	if !sameSubsite && !isOwner {
+		return service.ErrSubsiteUserNotMember
+	}
+	return nil
 }
 
 func roundAffiliateQuota(v float64) float64 {
@@ -300,6 +460,310 @@ VALUES ($1, 'accrue', $2, $3, $4, NOW(), NOW())`, inviterID, accrueAmount, invit
 	return applied, nil
 }
 
+// AccrueSubsiteSplitQuotaWithCap atomically accrues a subsite invite rebate
+// split between platform share (up to baseline rate) and subsite owner excess
+// share (funded from subsite_wallets.available_commission first, then owner
+// users.balance). Zero-overdraft is strictly enforced: if the owner lacks
+// available funds or carries debt, only platformAmount is accrued and an audit
+// warning is written to subsite_audit_logs so buyer recharge never fails.
+func (r *affiliateRepository) AccrueSubsiteSplitQuotaWithCap(ctx context.Context, input service.AffiliateSubsiteSplitAccrualInput) (service.AffiliateSubsiteSplitAccrualResult, error) {
+	platformDec := input.PlatformAmount.Truncate(8)
+	if platformDec.IsNegative() {
+		platformDec = decimal.Zero
+	}
+	excessDec := input.OwnerExcessAmount.Truncate(8)
+	if excessDec.IsNegative() {
+		excessDec = decimal.Zero
+	}
+	if platformDec.IsZero() && excessDec.IsZero() {
+		return service.AffiliateSubsiteSplitAccrualResult{}, nil
+	}
+
+	var result service.AffiliateSubsiteSplitAccrualResult
+	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
+		// Step 1: Lock inviter user_affiliates row first (canonical lock order:
+		// user_affiliates -> subsite_wallets -> users).
+		lockRows, err := txClient.QueryContext(txCtx,
+			`SELECT user_id FROM user_affiliates WHERE user_id = $1 FOR UPDATE`,
+			input.InviterID,
+		)
+		if err != nil {
+			return fmt.Errorf("lock affiliate inviter: %w", err)
+		}
+		hasInviter := lockRows.Next()
+		if err := lockRows.Err(); err != nil {
+			_ = lockRows.Close()
+			return fmt.Errorf("lock affiliate inviter: %w", err)
+		}
+		if err := lockRows.Close(); err != nil {
+			return fmt.Errorf("close affiliate inviter lock: %w", err)
+		}
+		if !hasInviter {
+			return nil
+		}
+
+		// Step 2: Enforce per-invitee cap inside the lock across total accrued rebate.
+		if input.PerInviteeCap > 0 && !math.IsNaN(input.PerInviteeCap) && !math.IsInf(input.PerInviteeCap, 0) {
+			capRows, cErr := txClient.QueryContext(txCtx,
+				`SELECT COALESCE(SUM(amount), 0)::double precision FROM user_affiliate_ledger WHERE user_id = $1 AND source_user_id = $2 AND action = 'accrue'`,
+				input.InviterID, input.InviteeUserID,
+			)
+			if cErr != nil {
+				return fmt.Errorf("query accrued rebate under lock: %w", cErr)
+			}
+			var existing float64
+			if capRows.Next() {
+				if scanErr := capRows.Scan(&existing); scanErr != nil {
+					_ = capRows.Close()
+					return fmt.Errorf("scan accrued rebate under lock: %w", scanErr)
+				}
+			}
+			if cErr := capRows.Err(); cErr != nil {
+				_ = capRows.Close()
+				return fmt.Errorf("query accrued rebate under lock: %w", cErr)
+			}
+			if closeErr := capRows.Close(); closeErr != nil {
+				return fmt.Errorf("close accrued rebate lock rows: %w", closeErr)
+			}
+			remaining := decimal.NewFromFloat(input.PerInviteeCap).Sub(decimal.NewFromFloat(existing)).Truncate(8)
+			if !remaining.IsPositive() {
+				return nil
+			}
+			if platformDec.GreaterThan(remaining) {
+				platformDec = remaining
+			}
+			remAfterPlat := remaining.Sub(platformDec).Truncate(8)
+			if remAfterPlat.IsNegative() {
+				remAfterPlat = decimal.Zero
+			}
+			if excessDec.GreaterThan(remAfterPlat) {
+				excessDec = remAfterPlat
+			}
+		}
+
+		if platformDec.IsZero() && excessDec.IsZero() {
+			return nil
+		}
+
+		// Step 3: Fund owner excess share without ever causing overdraft or debt.
+		commDeducted := decimal.Zero
+		balDeducted := decimal.Zero
+		insufficientFunds := false
+		if excessDec.IsPositive() {
+			if _, err := txClient.ExecContext(txCtx,
+				`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+				input.SubsiteID,
+			); err != nil {
+				return fmt.Errorf("ensure subsite wallet: %w", err)
+			}
+			wRows, wErr := txClient.QueryContext(txCtx,
+				`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
+				input.SubsiteID,
+			)
+			if wErr != nil {
+				return fmt.Errorf("lock subsite wallet: %w", wErr)
+			}
+			var availRaw, withdrawnRaw, debtRaw string
+			hasWallet := wRows.Next()
+			if hasWallet {
+				if scanErr := wRows.Scan(&availRaw, &withdrawnRaw, &debtRaw); scanErr != nil {
+					_ = wRows.Close()
+					return fmt.Errorf("scan subsite wallet: %w", scanErr)
+				}
+			}
+			if wErr := wRows.Err(); wErr != nil {
+				_ = wRows.Close()
+				return fmt.Errorf("lock subsite wallet: %w", wErr)
+			}
+			if closeErr := wRows.Close(); closeErr != nil {
+				return fmt.Errorf("close subsite wallet rows: %w", closeErr)
+			}
+
+			uRows, uErr := txClient.QueryContext(txCtx,
+				`SELECT balance::text, frozen_balance::text FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+				input.OwnerUserID,
+			)
+			if uErr != nil {
+				return fmt.Errorf("lock subsite owner balance: %w", uErr)
+			}
+			var balRaw, frozenRaw string
+			hasOwner := uRows.Next()
+			if hasOwner {
+				if scanErr := uRows.Scan(&balRaw, &frozenRaw); scanErr != nil {
+					_ = uRows.Close()
+					return fmt.Errorf("scan subsite owner balance: %w", scanErr)
+				}
+			}
+			if uErr := uRows.Err(); uErr != nil {
+				_ = uRows.Close()
+				return fmt.Errorf("lock subsite owner balance: %w", uErr)
+			}
+			if closeErr := uRows.Close(); closeErr != nil {
+				return fmt.Errorf("close subsite owner balance rows: %w", closeErr)
+			}
+
+			availComm := decimal.Zero
+			totalWithdrawn := decimal.Zero
+			debtBal := decimal.Zero
+			if hasWallet {
+				availComm, _ = decimal.NewFromString(strings.TrimSpace(availRaw))
+				totalWithdrawn, _ = decimal.NewFromString(strings.TrimSpace(withdrawnRaw))
+				debtBal, _ = decimal.NewFromString(strings.TrimSpace(debtRaw))
+			}
+			ownerSpendable := decimal.Zero
+			if hasOwner {
+				ownerBal, _ := decimal.NewFromString(strings.TrimSpace(balRaw))
+				ownerFrozen, _ := decimal.NewFromString(strings.TrimSpace(frozenRaw))
+				ownerSpendable = ownerBal.Sub(ownerFrozen)
+				if ownerSpendable.IsNegative() {
+					ownerSpendable = decimal.Zero
+				}
+			}
+
+			totalSpendable := availComm.Add(ownerSpendable)
+			if !hasWallet || !hasOwner || debtBal.IsPositive() || totalSpendable.LessThan(excessDec) {
+				insufficientFunds = true
+				auditDetail, _ := json.Marshal(map[string]any{
+					"inviter_id":           input.InviterID,
+					"invitee_user_id":      input.InviteeUserID,
+					"source_order_id":      nullableInt64Arg(input.SourceOrderID),
+					"requested_excess":     excessDec.StringFixed(8),
+					"available_commission": availComm.StringFixed(8),
+					"owner_spendable":      ownerSpendable.StringFixed(8),
+					"debt_balance":         debtBal.StringFixed(8),
+					"effective_rate":       input.EffectiveRatePercent,
+					"baseline_rate":        input.BaselineRatePercent,
+					"platform_amount_kept": platformDec.StringFixed(8),
+				})
+				targetType := "affiliate_accrual"
+				targetID := fmt.Sprintf("invitee:%d", input.InviteeUserID)
+				if input.SourceOrderID != nil && *input.SourceOrderID > 0 {
+					targetType = "order"
+					targetID = fmt.Sprintf("%d", *input.SourceOrderID)
+				}
+				if _, aErr := txClient.ExecContext(txCtx,
+					`INSERT INTO subsite_audit_logs (subsite_id, actor_user_id, action, target_type, target_id, detail_json, ip)
+					 VALUES ($1, $2, 'invite_rebate_excess_insufficient_funds', $3, $4, $5::jsonb, '')`,
+					input.SubsiteID, input.OwnerUserID, targetType, targetID, string(auditDetail),
+				); aErr != nil {
+					return fmt.Errorf("insert insufficient-funds invite audit: %w", aErr)
+				}
+				excessDec = decimal.Zero
+			} else {
+				commDeducted = decimal.Min(availComm, excessDec).Truncate(8)
+				balDeducted = excessDec.Sub(commDeducted).Truncate(8)
+				if commDeducted.IsPositive() {
+					nextAvail := availComm.Sub(commDeducted).Truncate(8)
+					nextWithdrawn := totalWithdrawn.Add(commDeducted).Truncate(8)
+					if _, wUpdErr := txClient.ExecContext(txCtx,
+						`UPDATE subsite_wallets SET available_commission = $1, total_withdrawn = $2, updated_at = NOW() WHERE subsite_id = $3`,
+						nextAvail.StringFixed(8), nextWithdrawn.StringFixed(8), input.SubsiteID,
+					); wUpdErr != nil {
+						return fmt.Errorf("deduct subsite wallet commission for invite excess: %w", wUpdErr)
+					}
+				}
+				if balDeducted.IsPositive() {
+					if _, uUpdErr := txClient.ExecContext(txCtx,
+						`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`,
+						balDeducted.StringFixed(8), input.OwnerUserID,
+					); uUpdErr != nil {
+						return fmt.Errorf("deduct subsite owner balance for invite excess: %w", uUpdErr)
+					}
+				}
+			}
+		}
+
+		totalDec := platformDec.Add(excessDec).Truncate(8)
+		totalFloat, _ := totalDec.Float64()
+		if !totalDec.IsPositive() || totalFloat <= 0 {
+			result.OwnerInsufficientFunds = insufficientFunds
+			return nil
+		}
+
+		var updateSQL string
+		if input.FreezeHours > 0 {
+			updateSQL = "UPDATE user_affiliates SET aff_frozen_quota = aff_frozen_quota + $1, aff_history_quota = aff_history_quota + $1, updated_at = NOW() WHERE user_id = $2"
+		} else {
+			updateSQL = "UPDATE user_affiliates SET aff_quota = aff_quota + $1, aff_history_quota = aff_history_quota + $1, updated_at = NOW() WHERE user_id = $2"
+		}
+		res, err := txClient.ExecContext(txCtx, updateSQL, totalDec.StringFixed(8), input.InviterID)
+		if err != nil {
+			return err
+		}
+		affected, _ := res.RowsAffected()
+		if affected == 0 {
+			return nil
+		}
+
+		var affLedgerID int64
+		if input.FreezeHours > 0 {
+			lRows, lErr := txClient.QueryContext(txCtx, `
+INSERT INTO user_affiliate_ledger (
+    user_id, action, amount, source_user_id, source_order_id, frozen_until,
+    platform_amount, subsite_owner_excess_amount, subsite_id, owner_commission_deducted, owner_balance_deducted,
+    created_at, updated_at
+) VALUES ($1, 'accrue', $2, $3, $4, NOW() + make_interval(hours => $5), $6, $7, $8, $9, $10, NOW(), NOW())
+RETURNING id`,
+				input.InviterID, totalDec.StringFixed(8), input.InviteeUserID, nullableInt64Arg(input.SourceOrderID), input.FreezeHours,
+				platformDec.StringFixed(8), excessDec.StringFixed(8), input.SubsiteID, commDeducted.StringFixed(8), balDeducted.StringFixed(8),
+			)
+			if lErr != nil {
+				return fmt.Errorf("insert subsite affiliate accrue ledger: %w", lErr)
+			}
+			if lRows.Next() {
+				_ = lRows.Scan(&affLedgerID)
+			}
+			_ = lRows.Close()
+		} else {
+			lRows, lErr := txClient.QueryContext(txCtx, `
+INSERT INTO user_affiliate_ledger (
+    user_id, action, amount, source_user_id, source_order_id,
+    platform_amount, subsite_owner_excess_amount, subsite_id, owner_commission_deducted, owner_balance_deducted,
+    created_at, updated_at
+) VALUES ($1, 'accrue', $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
+RETURNING id`,
+				input.InviterID, totalDec.StringFixed(8), input.InviteeUserID, nullableInt64Arg(input.SourceOrderID),
+				platformDec.StringFixed(8), excessDec.StringFixed(8), input.SubsiteID, commDeducted.StringFixed(8), balDeducted.StringFixed(8),
+			)
+			if lErr != nil {
+				return fmt.Errorf("insert subsite affiliate accrue ledger: %w", lErr)
+			}
+			if lRows.Next() {
+				_ = lRows.Scan(&affLedgerID)
+			}
+			_ = lRows.Close()
+		}
+
+		if commDeducted.IsPositive() {
+			sourceRef := fmt.Sprintf("aff:ledger:%d", affLedgerID)
+			note := fmt.Sprintf("invite rebate excess for user #%d (inviter #%d)", input.InviteeUserID, input.InviterID)
+			if _, cErr := txClient.ExecContext(txCtx,
+				`INSERT INTO subsite_commission_ledger (
+					subsite_id, source_type, source_ref_id, user_id, order_id, spread_amount, status, note
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
+				input.SubsiteID, service.SubsiteLedgerSourceInviteRebateExcess, sourceRef,
+				input.InviterID, nullableInt64Arg(input.SourceOrderID),
+				commDeducted.Neg().StringFixed(8), service.SubsiteLedgerStatusSettled, note,
+			); cErr != nil {
+				return fmt.Errorf("insert subsite commission ledger for invite excess: %w", cErr)
+			}
+		}
+
+		result.TotalAccrued = totalFloat
+		result.PlatformAmount, _ = platformDec.Float64()
+		result.OwnerExcessAmount, _ = excessDec.Float64()
+		result.OwnerCommissionDeducted, _ = commDeducted.Float64()
+		result.OwnerBalanceDeducted, _ = balDeducted.Float64()
+		result.OwnerInsufficientFunds = insufficientFunds
+		return nil
+	})
+	if err != nil {
+		return service.AffiliateSubsiteSplitAccrualResult{}, err
+	}
+	return result, nil
+}
+
 // ReverseQuotaForOrder claws back the rebate accrued for one payment order.
 // ratio is the cumulative refunded share of the order (1 for a full refund).
 // Multiple partial refunds deduct only the incremental delta beyond prior
@@ -391,9 +855,13 @@ LIMIT 1`, sourceOrderID)
 			frozenQuota = roundAffiliateQuota(math.Max(frozenQuota-thawed, 0))
 		}
 
-		// Lock this order's accrual ledger rows and compute total accrued + still-frozen totals.
+		// Lock this order's accrual ledger rows and compute total accrued + still-frozen totals + subsite split deductions.
 		accrueRows, err := txClient.QueryContext(txCtx, `
-SELECT amount::double precision, (frozen_until IS NOT NULL)
+SELECT amount::double precision,
+       (frozen_until IS NOT NULL),
+       subsite_id,
+       COALESCE(owner_commission_deducted, 0)::text,
+       COALESCE(owner_balance_deducted, 0)::text
 FROM user_affiliate_ledger
 WHERE source_order_id = $1 AND user_id = $2 AND action = 'accrue'
 ORDER BY id ASC
@@ -401,17 +869,33 @@ FOR UPDATE`, sourceOrderID, inviterID)
 		if err != nil {
 			return fmt.Errorf("load affiliate accrual rows: %w", err)
 		}
-		var accrued, frozenAccrued float64
+		var (
+			accrued, frozenAccrued float64
+			accruedSubsiteID       sql.NullInt64
+			accruedOwnerCommDec    decimal.Decimal
+			accruedOwnerBalDec     decimal.Decimal
+		)
 		for accrueRows.Next() {
 			var amt float64
 			var isFrozen bool
-			if err := accrueRows.Scan(&amt, &isFrozen); err != nil {
+			var sid sql.NullInt64
+			var commRaw, balRaw string
+			if err := accrueRows.Scan(&amt, &isFrozen, &sid, &commRaw, &balRaw); err != nil {
 				_ = accrueRows.Close()
 				return fmt.Errorf("scan affiliate accrual row: %w", err)
 			}
 			accrued += amt
 			if isFrozen {
 				frozenAccrued += amt
+			}
+			if sid.Valid && sid.Int64 > 0 {
+				accruedSubsiteID = sid
+			}
+			if cDec, cErr := decimal.NewFromString(strings.TrimSpace(commRaw)); cErr == nil {
+				accruedOwnerCommDec = accruedOwnerCommDec.Add(cDec)
+			}
+			if bDec, bErr := decimal.NewFromString(strings.TrimSpace(balRaw)); bErr == nil {
+				accruedOwnerBalDec = accruedOwnerBalDec.Add(bDec)
 			}
 		}
 		if err := accrueRows.Err(); err != nil {
@@ -429,8 +913,11 @@ FOR UPDATE`, sourceOrderID, inviterID)
 		}
 
 		var alreadyReversed float64
+		var alreadyCommRaw, alreadyBalRaw string
 		revRows, err := txClient.QueryContext(txCtx, `
-SELECT COALESCE(SUM(ABS(amount)), 0)::double precision
+SELECT COALESCE(SUM(ABS(amount)), 0)::double precision,
+       COALESCE(SUM(ABS(owner_commission_deducted)), 0)::text,
+       COALESCE(SUM(ABS(owner_balance_deducted)), 0)::text
 FROM user_affiliate_ledger
 WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 			sourceOrderID, inviterID)
@@ -438,7 +925,7 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 			return fmt.Errorf("query prior affiliate reversals: %w", err)
 		}
 		if revRows.Next() {
-			if err := revRows.Scan(&alreadyReversed); err != nil {
+			if err := revRows.Scan(&alreadyReversed, &alreadyCommRaw, &alreadyBalRaw); err != nil {
 				_ = revRows.Close()
 				return fmt.Errorf("scan prior affiliate reversals: %w", err)
 			}
@@ -452,6 +939,8 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 		}
 		alreadyReversed = roundAffiliateQuota(alreadyReversed)
 		detail.AlreadyReversed = alreadyReversed
+		alreadyCommDec, _ := decimal.NewFromString(strings.TrimSpace(alreadyCommRaw))
+		alreadyBalDec, _ := decimal.NewFromString(strings.TrimSpace(alreadyBalRaw))
 
 		targetTotal := math.Min(accrued, roundAffiliateQuota(accrued*ratio))
 		delta := roundAffiliateQuota(targetTotal - alreadyReversed)
@@ -472,34 +961,126 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 		frozenTake := roundAffiliateQuota(orderFrozenTake + otherFrozenTake)
 		remaining = roundAffiliateQuota(remaining - otherFrozenTake)
 
+		ratioDec := decimal.NewFromFloat(ratio)
+		commRefundDec := decimal.Zero
+		balRefundDec := decimal.Zero
+		var ownerUserID int64
+		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && (accruedOwnerCommDec.IsPositive() || accruedOwnerBalDec.IsPositive()) {
+			commTarget := decimal.Min(accruedOwnerCommDec, accruedOwnerCommDec.Mul(ratioDec).Truncate(8))
+			if d := commTarget.Sub(alreadyCommDec).Truncate(8); d.IsPositive() {
+				commRefundDec = d
+			}
+			balTarget := decimal.Min(accruedOwnerBalDec, accruedOwnerBalDec.Mul(ratioDec).Truncate(8))
+			if d := balTarget.Sub(alreadyBalDec).Truncate(8); d.IsPositive() {
+				balRefundDec = d
+			}
+			if commRefundDec.IsPositive() || balRefundDec.IsPositive() {
+				subRows, subErr := txClient.QueryContext(txCtx,
+					`SELECT owner_user_id FROM subsites WHERE id = $1`,
+					accruedSubsiteID.Int64,
+				)
+				if subErr != nil {
+					return fmt.Errorf("query subsite owner for rebate reversal: %w", subErr)
+				}
+				if subRows.Next() {
+					if scanErr := subRows.Scan(&ownerUserID); scanErr != nil {
+						_ = subRows.Close()
+						return fmt.Errorf("scan subsite owner for rebate reversal: %w", scanErr)
+					}
+				}
+				if subErr := subRows.Err(); subErr != nil {
+					_ = subRows.Close()
+					return fmt.Errorf("query subsite owner for rebate reversal: %w", subErr)
+				}
+				if closeErr := subRows.Close(); closeErr != nil {
+					return fmt.Errorf("close subsite owner rows: %w", closeErr)
+				}
+			}
+		}
+
+		// Lock subsite_wallets BEFORE any users rows (canonical lock order:
+		// user_affiliates -> subsite_wallets -> users).
+		var walletLocked bool
+		var walletAvailDec, walletWithdrawnDec, walletDebtDec decimal.Decimal
+		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && commRefundDec.IsPositive() {
+			if _, wInsErr := txClient.ExecContext(txCtx,
+				`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+				accruedSubsiteID.Int64,
+			); wInsErr != nil {
+				return fmt.Errorf("ensure subsite wallet for rebate reversal: %w", wInsErr)
+			}
+			wRows, wErr := txClient.QueryContext(txCtx,
+				`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
+				accruedSubsiteID.Int64,
+			)
+			if wErr != nil {
+				return fmt.Errorf("lock subsite wallet for rebate reversal: %w", wErr)
+			}
+			if wRows.Next() {
+				var availRaw, withdrawnRaw, debtRaw string
+				if scanErr := wRows.Scan(&availRaw, &withdrawnRaw, &debtRaw); scanErr != nil {
+					_ = wRows.Close()
+					return fmt.Errorf("scan subsite wallet for rebate reversal: %w", scanErr)
+				}
+				walletLocked = true
+				walletAvailDec, _ = decimal.NewFromString(strings.TrimSpace(availRaw))
+				walletWithdrawnDec, _ = decimal.NewFromString(strings.TrimSpace(withdrawnRaw))
+				walletDebtDec, _ = decimal.NewFromString(strings.TrimSpace(debtRaw))
+			}
+			if wErr := wRows.Err(); wErr != nil {
+				_ = wRows.Close()
+				return fmt.Errorf("lock subsite wallet for rebate reversal: %w", wErr)
+			}
+			if closeErr := wRows.Close(); closeErr != nil {
+				return fmt.Errorf("close subsite wallet rows for rebate reversal: %w", closeErr)
+			}
+		}
+
+		// Lock required users rows in ascending ID order to prevent AB-BA deadlocks
+		// when inviterID != ownerUserID.
+		var lockUserIDs []int64
+		if remaining > 0 {
+			lockUserIDs = append(lockUserIDs, inviterID)
+		}
+		if balRefundDec.IsPositive() && ownerUserID > 0 && (remaining <= 0 || ownerUserID != inviterID) {
+			lockUserIDs = append(lockUserIDs, ownerUserID)
+		}
+		if len(lockUserIDs) == 2 && lockUserIDs[0] > lockUserIDs[1] {
+			lockUserIDs[0], lockUserIDs[1] = lockUserIDs[1], lockUserIDs[0]
+		}
+		lockedUsers := make(map[int64]float64, len(lockUserIDs))
+		for _, lockUID := range lockUserIDs {
+			uRows, uErr := txClient.QueryContext(txCtx,
+				`SELECT balance::double precision FROM users WHERE id = $1 FOR UPDATE`,
+				lockUID,
+			)
+			if uErr != nil {
+				return fmt.Errorf("lock user balance for affiliate reversal: %w", uErr)
+			}
+			if uRows.Next() {
+				var curBal float64
+				if scanErr := uRows.Scan(&curBal); scanErr != nil {
+					_ = uRows.Close()
+					return fmt.Errorf("scan user balance for affiliate reversal: %w", scanErr)
+				}
+				lockedUsers[lockUID] = curBal
+			}
+			if uErr := uRows.Err(); uErr != nil {
+				_ = uRows.Close()
+				return fmt.Errorf("lock user balance for affiliate reversal: %w", uErr)
+			}
+			if closeErr := uRows.Close(); closeErr != nil {
+				return fmt.Errorf("close user balance lock rows: %w", closeErr)
+			}
+		}
+
 		// If the inviter already transferred the rebate to users.balance (so
 		// aff_quota and aff_frozen_quota cannot cover delta), claw back the
 		// remainder directly from users.balance inside this same transaction.
 		balanceTake := 0.0
 		var balanceAfter sql.NullFloat64
 		if remaining > 0 {
-			userRows, err := txClient.QueryContext(txCtx,
-				`SELECT balance::double precision FROM users WHERE id = $1 FOR UPDATE`,
-				inviterID)
-			if err != nil {
-				return fmt.Errorf("lock affiliate inviter balance: %w", err)
-			}
-			hasUser := userRows.Next()
-			if hasUser {
-				var currentBal float64
-				if err := userRows.Scan(&currentBal); err != nil {
-					_ = userRows.Close()
-					return fmt.Errorf("scan affiliate inviter balance: %w", err)
-				}
-			}
-			if err := userRows.Err(); err != nil {
-				_ = userRows.Close()
-				return fmt.Errorf("lock affiliate inviter balance: %w", err)
-			}
-			if err := userRows.Close(); err != nil {
-				return fmt.Errorf("close affiliate inviter balance rows: %w", err)
-			}
-			if hasUser {
+			if _, hasUser := lockedUsers[inviterID]; hasUser {
 				updRows, err := txClient.QueryContext(txCtx, `
 UPDATE users
 SET balance = balance - $1, updated_at = NOW()
@@ -533,6 +1114,71 @@ RETURNING balance::double precision`,
 			return nil
 		}
 
+		// If inviter clawback was partial (e.g. inviter deleted), scale owner refunds accordingly.
+		if totalReversed < delta && delta > 0 {
+			scale := decimal.NewFromFloat(totalReversed).Div(decimal.NewFromFloat(delta))
+			commRefundDec = commRefundDec.Mul(scale).Truncate(8)
+			balRefundDec = balRefundDec.Mul(scale).Truncate(8)
+		}
+
+		actualCommRefundDec := decimal.Zero
+		actualBalRefundDec := decimal.Zero
+		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && commRefundDec.IsPositive() && walletLocked {
+			debtOffset := decimal.Min(walletDebtDec, commRefundDec)
+			newDebt := walletDebtDec.Sub(debtOffset).Truncate(8)
+			newAvail := walletAvailDec.Add(commRefundDec.Sub(debtOffset)).Truncate(8)
+			if newAvail.IsPositive() && newDebt.IsPositive() {
+				settle := decimal.Min(newAvail, newDebt)
+				newAvail = newAvail.Sub(settle).Truncate(8)
+				newDebt = newDebt.Sub(settle).Truncate(8)
+			}
+			newWithdrawn := walletWithdrawnDec.Sub(commRefundDec).Truncate(8)
+			if newWithdrawn.IsNegative() {
+				newWithdrawn = decimal.Zero
+			}
+			if _, wUpdErr := txClient.ExecContext(txCtx, `
+UPDATE subsite_wallets
+SET available_commission = $1, total_withdrawn = $2, debt_balance = $3, updated_at = NOW()
+WHERE subsite_id = $4`,
+				newAvail.StringFixed(8), newWithdrawn.StringFixed(8), newDebt.StringFixed(8), accruedSubsiteID.Int64,
+			); wUpdErr != nil {
+				return fmt.Errorf("refund subsite wallet commission on rebate reversal: %w", wUpdErr)
+			}
+			actualCommRefundDec = commRefundDec
+		}
+		if balRefundDec.IsPositive() && ownerUserID > 0 {
+			if _, hasOwner := lockedUsers[ownerUserID]; hasOwner {
+				updOwnerRows, oErr := txClient.QueryContext(txCtx, `
+UPDATE users
+SET balance = balance + $1, updated_at = NOW()
+WHERE id = $2 AND deleted_at IS NULL
+RETURNING balance::double precision`,
+					balRefundDec.StringFixed(8), ownerUserID,
+				)
+				if oErr != nil {
+					return fmt.Errorf("refund subsite owner balance on rebate reversal: %w", oErr)
+				}
+				if updOwnerRows.Next() {
+					var nextOwnerBal float64
+					if scanErr := updOwnerRows.Scan(&nextOwnerBal); scanErr != nil {
+						_ = updOwnerRows.Close()
+						return fmt.Errorf("scan refunded subsite owner balance: %w", scanErr)
+					}
+					if ownerUserID == inviterID {
+						balanceAfter = sql.NullFloat64{Float64: nextOwnerBal, Valid: true}
+					}
+					actualBalRefundDec = balRefundDec
+				}
+				if oErr := updOwnerRows.Err(); oErr != nil {
+					_ = updOwnerRows.Close()
+					return fmt.Errorf("refund subsite owner balance on rebate reversal: %w", oErr)
+				}
+				if closeErr := updOwnerRows.Close(); closeErr != nil {
+					return fmt.Errorf("close refunded subsite owner balance rows: %w", closeErr)
+				}
+			}
+		}
+
 		if !balanceAfter.Valid {
 			bal, balErr := queryUserBalance(txCtx, txClient, inviterID)
 			if balErr != nil && !errors.Is(balErr, service.ErrUserNotFound) {
@@ -563,7 +1209,12 @@ WHERE user_id = $1`,
 		if balanceAfter.Valid {
 			balanceAfterArg = balanceAfter.Float64
 		}
-		if _, err := txClient.ExecContext(txCtx, `
+		var subsiteIDArg any
+		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 {
+			subsiteIDArg = accruedSubsiteID.Int64
+		}
+		var revLedgerID int64
+		revInsRows, revInsErr := txClient.QueryContext(txCtx, `
 INSERT INTO user_affiliate_ledger (
     user_id,
     action,
@@ -574,12 +1225,40 @@ INSERT INTO user_affiliate_ledger (
     aff_quota_after,
     aff_frozen_quota_after,
     aff_history_quota_after,
+    subsite_id,
+    owner_commission_deducted,
+    owner_balance_deducted,
     created_at,
     updated_at
 )
-VALUES ($1, 'refund_reversal', $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
-			inviterID, -totalReversed, sourceUserArg, sourceOrderID, balanceAfterArg, nextAvailable, nextFrozen, nextHistory); err != nil {
-			return fmt.Errorf("insert affiliate reversal ledger: %w", err)
+VALUES ($1, 'refund_reversal', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())
+RETURNING id`,
+			inviterID, -totalReversed, sourceUserArg, sourceOrderID, balanceAfterArg,
+			nextAvailable, nextFrozen, nextHistory, subsiteIDArg,
+			actualCommRefundDec.Neg().StringFixed(8), actualBalRefundDec.Neg().StringFixed(8))
+		if revInsErr != nil {
+			return fmt.Errorf("insert affiliate reversal ledger: %w", revInsErr)
+		}
+		if revInsRows.Next() {
+			_ = revInsRows.Scan(&revLedgerID)
+		}
+		if closeErr := revInsRows.Close(); closeErr != nil {
+			return fmt.Errorf("close affiliate reversal ledger rows: %w", closeErr)
+		}
+
+		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && actualCommRefundDec.IsPositive() {
+			sourceRef := fmt.Sprintf("aff:rev:order:%d:ledger:%d", sourceOrderID, revLedgerID)
+			note := fmt.Sprintf("invite rebate reversal for order #%d", sourceOrderID)
+			if _, cErr := txClient.ExecContext(txCtx,
+				`INSERT INTO subsite_commission_ledger (
+					subsite_id, source_type, source_ref_id, user_id, order_id, spread_amount, status, note
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
+				accruedSubsiteID.Int64, service.SubsiteLedgerSourceInviteRebateReversal, sourceRef,
+				inviterID, sourceOrderID, actualCommRefundDec.StringFixed(8), service.SubsiteLedgerStatusSettled, note,
+			); cErr != nil {
+				return fmt.Errorf("insert subsite commission reversal ledger: %w", cErr)
+			}
 		}
 
 		// Once this order's entire frozen accrual has been clawed back, clear
@@ -598,6 +1277,13 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_unt
 		detail.QuotaDeducted = availableTake
 		detail.FrozenDeducted = frozenTake
 		detail.BalanceDeducted = balanceTake
+		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 {
+			sid := accruedSubsiteID.Int64
+			detail.SubsiteID = &sid
+		}
+		detail.OwnerUserID = ownerUserID
+		detail.OwnerCommissionRefunded, _ = actualCommRefundDec.Float64()
+		detail.OwnerBalanceRefunded, _ = actualBalRefundDec.Float64()
 		return nil
 	})
 	if err != nil {

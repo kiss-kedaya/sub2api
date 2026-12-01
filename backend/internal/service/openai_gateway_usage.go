@@ -47,7 +47,8 @@ type OpenAIRecordUsageInput struct {
 	// TierPolicy is the group's service-tier billing policy captured while the
 	// request was in flight, from the same group object that decided any forced
 	// tier. nil falls back to the key's routed group.
-	TierPolicy *OpenAITierBillingPolicy
+	TierPolicy      *OpenAITierBillingPolicy
+	SubsiteSnapshot *SubsiteSelfOperatedSnapshot
 	ChannelUsageFields
 }
 
@@ -292,6 +293,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if apiKey.GroupID != nil && apiKey.Group != nil {
 		multiplier, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, user, apiKey.Group, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
 	}
+	subsiteSnap := input.SubsiteSnapshot
+	if subsiteSnap == nil || !subsiteSnap.IsSelfOperated {
+		subsiteSnap = SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil)
+	}
+	if subsiteSnap != nil && subsiteSnap.IsSelfOperated && subsiteSnap.EffectiveRate != nil {
+		multiplier = *subsiteSnap.EffectiveRate
+	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。
 	// 高峰因子按请求级 PricingAt 现算（与利润门 D 同源同刻，跨峰谷请求不中途
 	// 变价）；未装配 PricingAt 的路径回退记录时刻，保持既有行为。不并入上面的
@@ -467,6 +475,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Determine billing type
 	isSubscriptionBilling := subscription != nil && apiKey.Group != nil &&
 		apiKey.Group.IsSubscriptionType() && !result.ForceBalanceBilling
+	if IsSelfOperatedBonusOnly(subsiteSnap) {
+		isSubscriptionBilling = false
+	}
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
@@ -576,6 +587,17 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.ActualCost = canonicalUsageActualCost(cost)
 		usageLog.LongContextBillingApplied = cost.LongContextBillingApplied
 	}
+	if subsiteSnap != nil && subsiteSnap.IsSelfOperated {
+		sid := subsiteSnap.SubsiteID
+		mode := subsiteSnap.FundingMode
+		usageLog.SubsiteID = &sid
+		usageLog.SubsiteFundingMode = &mode
+		if IsSelfOperatedBonusOnly(subsiteSnap) {
+			usageLog.SubsiteBonusDeducted = usageLog.ActualCost
+		} else {
+			usageLog.SubsiteBonusDeducted = 0
+		}
+	}
 	isDeepSeekToolOnlyCharge := result.FixedToolBilling && (result.WebSearchCalls > 0 ||
 		result.AudioUsage != nil ||
 		result.OCRPages > 0 ||
@@ -674,7 +696,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 
-	if capturePreparedMediaUsage(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible) {
+	if capturePreparedMediaUsage(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible, subsiteSnap) {
 		return nil
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
@@ -709,6 +731,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			SubsiteEffectiveRate:  subsiteEff,
 			SubsiteFloorRate:      subsiteFloor,
 			SubsiteSpreadEligible: subsiteEligible,
+			SubsiteSnapshot:       subsiteSnap,
 		}, s.billingDeps(), s.usageBillingRepo)
 		return err
 	}()

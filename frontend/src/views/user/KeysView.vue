@@ -349,6 +349,24 @@
               />
               <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
               <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
+              <UBadge
+                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated"
+                color="info"
+                variant="subtle"
+                size="xs"
+                data-test="key-self-operated-badge"
+              >
+                {{ t('keys.selfOperatedBadge') }}
+              </UBadge>
+              <UBadge
+                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated && groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode"
+                :color="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? 'success' : 'primary'"
+                variant="subtle"
+                size="xs"
+                data-test="key-funding-mode-badge"
+              >
+                {{ groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? t('keys.fundingModeBonusOnly') : t('keys.fundingModeBalanceOnly') }}
+              </UBadge>
               <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                 {{ t('keys.smartRouting') }}
                 {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
@@ -387,6 +405,24 @@
                 :signals="availableGroupsById.get(primaryGroupId(row) ?? -1)"
                 :show-rate-change="showRateChangeFor(groupForKey(row, primaryGroupId(row)))"
               />
+              <UBadge
+                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated"
+                color="info"
+                variant="subtle"
+                size="xs"
+                data-test="key-self-operated-badge"
+              >
+                {{ t('keys.selfOperatedBadge') }}
+              </UBadge>
+              <UBadge
+                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated && groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode"
+                :color="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? 'success' : 'primary'"
+                variant="subtle"
+                size="xs"
+                data-test="key-funding-mode-badge"
+              >
+                {{ groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? t('keys.fundingModeBonusOnly') : t('keys.fundingModeBalanceOnly') }}
+              </UBadge>
               <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                 {{ t('keys.smartRouting') }}
                 {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
@@ -912,18 +948,35 @@
             data-tour="key-form-group"
           >
             <template #selected="{ option }">
-              <GroupBadge
-                v-if="option"
-                :name="(option as unknown as GroupOption).label"
-                :platform="(option as unknown as GroupOption).platform"
-                :subscription-type="(option as unknown as GroupOption).subscriptionType"
-                :rate-multiplier="(option as unknown as GroupOption).rate"
-                :user-rate-multiplier="(option as unknown as GroupOption).userRate"
-                :peak-rate-enabled="(option as unknown as GroupOption).peakRateEnabled"
-                :peak-start="(option as unknown as GroupOption).peakStart"
-                :peak-end="(option as unknown as GroupOption).peakEnd"
-                :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
-              />
+              <div v-if="option" class="flex min-w-0 flex-wrap items-center gap-1.5">
+                <GroupBadge
+                  :name="(option as unknown as GroupOption).label"
+                  :platform="(option as unknown as GroupOption).platform"
+                  :subscription-type="(option as unknown as GroupOption).subscriptionType"
+                  :rate-multiplier="(option as unknown as GroupOption).rate"
+                  :user-rate-multiplier="(option as unknown as GroupOption).userRate"
+                  :peak-rate-enabled="(option as unknown as GroupOption).peakRateEnabled"
+                  :peak-start="(option as unknown as GroupOption).peakStart"
+                  :peak-end="(option as unknown as GroupOption).peakEnd"
+                  :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
+                />
+                <UBadge
+                  v-if="(option as unknown as GroupOption).isSelfOperated"
+                  color="info"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ t('keys.selfOperatedBadge') }}
+                </UBadge>
+                <UBadge
+                  v-if="(option as unknown as GroupOption).isSelfOperated && (option as unknown as GroupOption).selfOperatedFundingMode"
+                  :color="(option as unknown as GroupOption).selfOperatedFundingMode === 'bonus_only' ? 'success' : 'primary'"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ (option as unknown as GroupOption).selfOperatedFundingMode === 'bonus_only' ? t('keys.fundingModeBonusOnly') : t('keys.fundingModeBalanceOnly') }}
+                </UBadge>
+              </div>
               <span v-else class="text-dimmed">{{ t('keys.selectGroup') }}</span>
             </template>
             <template #option="{ option, selected }">
@@ -1905,6 +1958,8 @@ interface GroupOption {
   platform: GroupPlatform
   signals: GroupSignalSource
   showRateChange: boolean
+  isSelfOperated?: boolean
+  selfOperatedFundingMode?: 'bonus_only' | 'balance_only' | null
 }
 
 const appStore = useAppStore()
@@ -2543,7 +2598,9 @@ const groupOptions = computed(() =>
     subscriptionType: group.subscription_type,
     platform: group.platform,
     signals: group,
-    showRateChange: showRateChangeFor(group)
+    showRateChange: showRateChangeFor(group),
+    isSelfOperated: Boolean(group.is_self_operated),
+    selfOperatedFundingMode: group.self_operated_funding_mode ?? null
   }))
 )
 
@@ -2568,7 +2625,9 @@ const groupOptionRowProps = (option: GroupOption, selected: boolean) => ({
   signals: option.signals,
   showRateChange: option.showRateChange,
   statusClass: groupStatusClasses.value[option.value] ?? null,
-  selected
+  selected,
+  isSelfOperated: option.isSelfOperated,
+  selfOperatedFundingMode: option.selfOperatedFundingMode
 })
 
 // DeepSeek 工具注入只对 DeepSeek 平台的分组有意义：非该平台隐藏开关，

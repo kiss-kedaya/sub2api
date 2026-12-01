@@ -6,6 +6,7 @@ export default {
       subsites: 'Subsites & Domains',
       applications: 'Applications',
       groups: 'Groups',
+      selfOperated: 'Self-Operated',
       ledger: 'Ledger',
       audit: 'Audit Logs'
     },
@@ -314,6 +315,65 @@ export default {
       submit: 'Execute Security Action',
       resetSuccess: 'Subsite security configuration reset',
       disableSuccess: 'Subsite security configuration disabled'
+    },
+    selfOperated: {
+      description: 'Inspect and regulate subsite-hosted self-operated groups and upstream accounts across all subsites.',
+      subtabs: {
+        groups: 'Self-Operated Groups',
+        accounts: 'Upstream Accounts'
+      },
+      filters: {
+        subsiteIdPlaceholder: 'Subsite ID',
+        searchPlaceholder: 'Search name...',
+        allPlatforms: 'All Platforms',
+        allTypes: 'All Types',
+        allStatuses: 'All Statuses'
+      },
+      groups: {
+        empty: 'No self-operated groups found.',
+        columns: {
+          subsite: 'Subsite',
+          name: 'Group Name',
+          platform: 'Platform',
+          fundingMode: 'Funding Mode',
+          rate: 'Rate',
+          accounts: 'Accounts',
+          status: 'Status',
+          actions: 'Actions'
+        },
+        fundingModes: {
+          bonus_only: 'Bonus Only',
+          balance_only: 'Balance Only'
+        }
+      },
+      accounts: {
+        empty: 'No self-operated upstream accounts found.',
+        columns: {
+          subsite: 'Subsite',
+          name: 'Account Name',
+          platform: 'Platform',
+          type: 'Type',
+          concurrency: 'Concurrency / Priority',
+          schedulable: 'Schedulable',
+          status: 'Status',
+          actions: 'Actions'
+        },
+        schedulableOn: 'Schedulable',
+        schedulableOff: 'Paused'
+      },
+      actions: {
+        enable: 'Enable',
+        disable: 'Disable'
+      },
+      statusDialog: {
+        groupTitle: '{action} Self-Operated Group: {name}',
+        accountTitle: '{action} Self-Operated Account: {name}',
+        reasonLabel: 'Audit Reason (optional)',
+        reasonPlaceholder: 'Optional note recorded in subsite audit logs',
+        confirmEnable: 'Confirm Enable',
+        confirmDisable: 'Confirm Disable',
+        success: 'Self-operated resource status updated'
+      }
     }
   }
 }

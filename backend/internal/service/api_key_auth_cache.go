@@ -203,9 +203,12 @@ type APIKeyAuthGroupSnapshot struct {
 	SearchProviderAPIKey       *string `json:"search_provider_api_key,omitempty"`
 	SearchProviderConfigLoaded bool    `json:"search_provider_config_loaded,omitempty"`
 
-	// Subsite distribution metadata for zero-PG-query rate clamping.
+	// Subsite distribution & self-operated metadata for zero-PG-query rate clamping and R4 isolation.
 	SubsiteDistributable     bool     `json:"subsite_distributable,omitempty"`
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
+	SubsiteID                *int64   `json:"subsite_id,omitempty"`
+	SelfOperatedFundingMode  *string  `json:"self_operated_funding_mode,omitempty"`
+	SelfOperatedConfigLoaded bool     `json:"self_operated_config_loaded,omitempty"`
 }
 
 // APIKeyAuthTeamSnapshot 团队上下文快照

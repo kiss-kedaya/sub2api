@@ -2556,3 +2556,36 @@ func (l *fallbackLimiter) Allow() bool {
 	l.count++
 	return true
 }
+
+// InvalidateGroup evicts cached group metadata and decoded snapshots, and
+// best-effort reconciles/rebuilds the scheduler bucket for groupID.
+func (s *SchedulerSnapshotService) InvalidateGroup(ctx context.Context, groupID int64) {
+	if s == nil || groupID <= 0 {
+		return
+	}
+	s.deleteCachedGroup(groupID)
+	s.invalidateSnapshotDecodeCache()
+	if s.cache != nil && s.accountRepo != nil {
+		if ctx == nil || ctx.Err() != nil {
+			ctx = context.Background()
+		}
+		_ = s.rebuildByGroupIDs(ctx, []int64{groupID}, "subsite_self_operated_group_changed", nil)
+	}
+}
+
+// InvalidateAccount evicts decoded snapshots and refreshes account-level cache/buckets.
+func (s *SchedulerSnapshotService) InvalidateAccount(ctx context.Context, account *Account) {
+	if s == nil {
+		return
+	}
+	s.invalidateSnapshotDecodeCache()
+	if account != nil && s.cache != nil && s.accountRepo != nil {
+		if ctx == nil || ctx.Err() != nil {
+			ctx = context.Background()
+		}
+		_ = s.UpdateAccountInCache(ctx, account)
+		if len(account.GroupIDs) > 0 {
+			_ = s.rebuildByGroupIDs(ctx, account.GroupIDs, "subsite_self_operated_account_changed", nil)
+		}
+	}
+}

@@ -104,6 +104,25 @@
                     always-show-rate
                   />
                   <span
+                    v-if="g.is_self_operated"
+                    class="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                    :title="t('availableChannels.selfOperatedTooltip')"
+                    data-test="channel-self-operated-badge"
+                  >
+                    {{ t('availableChannels.selfOperated') }}
+                  </span>
+                  <span
+                    v-if="g.is_self_operated && g.self_operated_funding_mode"
+                    class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                    :class="g.self_operated_funding_mode === 'bonus_only'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                      : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'"
+                    :title="g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnlyTooltip') : t('availableChannels.fundingModeBalanceOnlyTooltip')"
+                    data-test="channel-funding-mode-badge"
+                  >
+                    {{ g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnly') : t('availableChannels.fundingModeBalanceOnly') }}
+                  </span>
+                  <span
                     v-if="hasPeakRate(g)"
                     class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
                     :title="peakRateTitle(g)"
@@ -137,6 +156,25 @@
                     :user-rate-multiplier="userGroupRates[g.id] ?? null"
                     always-show-rate
                   />
+                  <span
+                    v-if="g.is_self_operated"
+                    class="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                    :title="t('availableChannels.selfOperatedTooltip')"
+                    data-test="channel-self-operated-badge"
+                  >
+                    {{ t('availableChannels.selfOperated') }}
+                  </span>
+                  <span
+                    v-if="g.is_self_operated && g.self_operated_funding_mode"
+                    class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                    :class="g.self_operated_funding_mode === 'bonus_only'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                      : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'"
+                    :title="g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnlyTooltip') : t('availableChannels.fundingModeBalanceOnlyTooltip')"
+                    data-test="channel-funding-mode-badge"
+                  >
+                    {{ g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnly') : t('availableChannels.fundingModeBalanceOnly') }}
+                  </span>
                   <span
                     v-if="hasPeakRate(g)"
                     class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -243,6 +281,23 @@
                         always-show-rate
                       />
                       <span
+                        v-if="g.is_self_operated"
+                        class="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                        :title="t('availableChannels.selfOperatedTooltip')"
+                      >
+                        {{ t('availableChannels.selfOperated') }}
+                      </span>
+                      <span
+                        v-if="g.is_self_operated && g.self_operated_funding_mode"
+                        class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                        :class="g.self_operated_funding_mode === 'bonus_only'
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                          : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'"
+                        :title="g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnlyTooltip') : t('availableChannels.fundingModeBalanceOnlyTooltip')"
+                      >
+                        {{ g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnly') : t('availableChannels.fundingModeBalanceOnly') }}
+                      </span>
+                      <span
                         v-if="hasPeakRate(g)"
                         class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
                         :title="peakRateTitle(g)"
@@ -277,6 +332,23 @@
                         :user-rate-multiplier="userGroupRates[g.id] ?? null"
                         always-show-rate
                       />
+                      <span
+                        v-if="g.is_self_operated"
+                        class="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                        :title="t('availableChannels.selfOperatedTooltip')"
+                      >
+                        {{ t('availableChannels.selfOperated') }}
+                      </span>
+                      <span
+                        v-if="g.is_self_operated && g.self_operated_funding_mode"
+                        class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                        :class="g.self_operated_funding_mode === 'bonus_only'
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                          : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'"
+                        :title="g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnlyTooltip') : t('availableChannels.fundingModeBalanceOnlyTooltip')"
+                      >
+                        {{ g.self_operated_funding_mode === 'bonus_only' ? t('availableChannels.fundingModeBonusOnly') : t('availableChannels.fundingModeBalanceOnly') }}
+                      </span>
                       <span
                         v-if="hasPeakRate(g)"
                         class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"

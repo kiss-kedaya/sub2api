@@ -1641,6 +1641,15 @@ func (s *PaymentService) reverseAffiliateRebateForRefund(ctx context.Context, p 
 		if detail.InviterID > 0 {
 			auditDetail["inviterID"] = detail.InviterID
 		}
+		if detail.SubsiteID != nil && *detail.SubsiteID > 0 {
+			auditDetail["subsiteID"] = *detail.SubsiteID
+		}
+		if detail.OwnerCommissionRefunded > 0 {
+			auditDetail["ownerCommissionRefunded"] = detail.OwnerCommissionRefunded
+		}
+		if detail.OwnerBalanceRefunded > 0 {
+			auditDetail["ownerBalanceRefunded"] = detail.OwnerBalanceRefunded
+		}
 		s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSED", "system", seed, auditDetail)
 		return
 	}

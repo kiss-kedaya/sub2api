@@ -68,11 +68,11 @@ func TestAffiliateRepository_ReverseQuotaForOrder_FullFrozenRefundClearsFrozenUn
 	// Lock this order's accrue rows (10.0, still frozen).
 	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\).*FROM user_affiliate_ledger.*FOR UPDATE`).
 		WithArgs(int64(100), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen"}).AddRow(10.0, true))
+		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
 	// Prior reversals = 0.
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision.*action = 'refund_reversal'`).
 		WithArgs(int64(100), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"already_reversed"}).AddRow(0.0))
+		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
 	// Snapshot inviter's current balance for audit columns (no balance deduction needed).
 	mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 LIMIT 1`).
 		WithArgs(int64(7)).
@@ -82,9 +82,9 @@ func TestAffiliateRepository_ReverseQuotaForOrder_FullFrozenRefundClearsFrozenUn
 		WithArgs(int64(7), 0.0, 0.0, 10.0).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// Insert refund_reversal ledger entry (-10.0) with full snapshots.
-	mock.ExpectExec(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'`).
-		WithArgs(int64(7), -10.0, int64(8), int64(100), 50.0, 0.0, 0.0, 0.0).
-		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+		WithArgs(int64(7), -10.0, int64(8), int64(100), 50.0, 0.0, 0.0, 0.0, nil, "0.00000000", "0.00000000").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	// Full frozen accrual reversed -> clear frozen_until immediately.
 	mock.ExpectExec(`(?s)UPDATE user_affiliate_ledger.*SET frozen_until = NULL.*source_order_id = \$1 AND user_id = \$2 AND action = 'accrue' AND frozen_until IS NOT NULL`).
 		WithArgs(int64(100), int64(7)).
@@ -136,19 +136,19 @@ func TestAffiliateRepository_ReverseQuotaForOrder_TwoPartialRefundsAndIdempotent
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
 	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen"}).AddRow(10.0, true))
+		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"already_reversed"}).AddRow(0.0))
+		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
 	mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 LIMIT 1`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(20.0))
 	mock.ExpectExec(`(?s)UPDATE user_affiliates`).
 		WithArgs(int64(7), 0.0, 6.0, 4.0).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'`).
-		WithArgs(int64(7), -4.0, int64(8), int64(200), 20.0, 0.0, 6.0, 6.0).
-		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+		WithArgs(int64(7), -4.0, int64(8), int64(200), 20.0, 0.0, 6.0, 6.0, nil, "0.00000000", "0.00000000").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectCommit()
 
 	rev1, err := repo.ReverseQuotaForOrder(ctx, 200, 0.4)
@@ -168,10 +168,10 @@ func TestAffiliateRepository_ReverseQuotaForOrder_TwoPartialRefundsAndIdempotent
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
 	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen"}).AddRow(10.0, true))
+		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"already_reversed"}).AddRow(4.0))
+		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(4.0, "0", "0"))
 	mock.ExpectCommit()
 
 	retry1, err := repo.ReverseQuotaForOrder(ctx, 200, 0.4)
@@ -191,19 +191,19 @@ func TestAffiliateRepository_ReverseQuotaForOrder_TwoPartialRefundsAndIdempotent
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
 	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen"}).AddRow(10.0, true))
+		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"already_reversed"}).AddRow(4.0))
+		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(4.0, "0", "0"))
 	mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 LIMIT 1`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(20.0))
 	mock.ExpectExec(`(?s)UPDATE user_affiliates`).
 		WithArgs(int64(7), 0.0, 3.0, 3.0).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'`).
-		WithArgs(int64(7), -3.0, int64(8), int64(200), 20.0, 0.0, 3.0, 3.0).
-		WillReturnResult(sqlmock.NewResult(2, 1))
+	mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+		WithArgs(int64(7), -3.0, int64(8), int64(200), 20.0, 0.0, 3.0, 3.0, nil, "0.00000000", "0.00000000").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(2)))
 	mock.ExpectCommit()
 
 	rev2, err := repo.ReverseQuotaForOrder(ctx, 200, 0.7)
@@ -343,10 +343,10 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
 		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(401), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen"}).AddRow(2.0, false))
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(2.0, false, nil, "0", "0"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(401), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"already_reversed"}).AddRow(0.0))
+			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
 		// aff_quota=0, aff_frozen_quota=0 -> lock users FOR UPDATE & deduct 2.0 from balance (12.0 -> 10.0).
 		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
@@ -357,9 +357,9 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectExec(`(?s)UPDATE user_affiliates`).
 			WithArgs(int64(7), 0.0, 0.0, 2.0).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'`).
-			WithArgs(int64(7), -2.0, int64(8), int64(401), 10.0, 0.0, 0.0, 0.0).
-			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+			WithArgs(int64(7), -2.0, int64(8), int64(401), 10.0, 0.0, 0.0, 0.0, nil, "0.00000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 		mock.ExpectCommit()
 
 		detail, err := repo.ReverseQuotaForOrderDetailed(ctx, 401, 1.0)
@@ -388,10 +388,10 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
 		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(402), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen"}).AddRow(5.0, false))
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(5.0, false, nil, "0", "0"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(402), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"already_reversed"}).AddRow(0.0))
+			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
 		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(0.5))
@@ -401,9 +401,9 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectExec(`(?s)UPDATE user_affiliates`).
 			WithArgs(int64(7), 0.0, 0.0, 5.0).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'`).
-			WithArgs(int64(7), -5.0, int64(8), int64(402), -2.5, 0.0, 0.0, 0.0).
-			WillReturnResult(sqlmock.NewResult(2, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+			WithArgs(int64(7), -5.0, int64(8), int64(402), -2.5, 0.0, 0.0, 0.0, nil, "0.00000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(2)))
 		mock.ExpectCommit()
 
 		detail, err := repo.ReverseQuotaForOrderDetailed(ctx, 402, 1.0)

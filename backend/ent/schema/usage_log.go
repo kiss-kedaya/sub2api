@@ -74,6 +74,16 @@ func (UsageLog) Fields() []ent.Field {
 		field.Int64("subscription_id").
 			Optional().
 			Nillable(),
+		field.Int64("subsite_id").
+			Optional().
+			Nillable(),
+		field.String("subsite_funding_mode").
+			Optional().
+			Nillable().
+			MaxLen(20),
+		field.Float("subsite_bonus_deducted").
+			Default(0).
+			SchemaType(map[string]string{dialect.Postgres: "numeric(20,8)"}),
 
 		// Token 计数字段
 		field.Int("input_tokens").

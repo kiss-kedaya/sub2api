@@ -1130,6 +1130,34 @@ func (_c *GroupCreate) SetNillableSubsiteMinRateMultiplier(v *float64) *GroupCre
 	return _c
 }
 
+// SetSubsiteID sets the "subsite_id" field.
+func (_c *GroupCreate) SetSubsiteID(v int64) *GroupCreate {
+	_c.mutation.SetSubsiteID(v)
+	return _c
+}
+
+// SetNillableSubsiteID sets the "subsite_id" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteID(v *int64) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteID(*v)
+	}
+	return _c
+}
+
+// SetSelfOperatedFundingMode sets the "self_operated_funding_mode" field.
+func (_c *GroupCreate) SetSelfOperatedFundingMode(v string) *GroupCreate {
+	_c.mutation.SetSelfOperatedFundingMode(v)
+	return _c
+}
+
+// SetNillableSelfOperatedFundingMode sets the "self_operated_funding_mode" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSelfOperatedFundingMode(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetSelfOperatedFundingMode(*v)
+	}
+	return _c
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_c *GroupCreate) AddAPIKeyIDs(ids ...int64) *GroupCreate {
 	_c.mutation.AddAPIKeyIDs(ids...)
@@ -1718,6 +1746,11 @@ func (_c *GroupCreate) check() error {
 	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
 		return &ValidationError{Name: "subsite_distributable", err: errors.New(`ent: missing required field "Group.subsite_distributable"`)}
 	}
+	if v, ok := _c.mutation.SelfOperatedFundingMode(); ok {
+		if err := group.SelfOperatedFundingModeValidator(v); err != nil {
+			return &ValidationError{Name: "self_operated_funding_mode", err: fmt.Errorf(`ent: validator failed for field "Group.self_operated_funding_mode": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -2072,6 +2105,14 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.SubsiteMinRateMultiplier(); ok {
 		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)
 		_node.SubsiteMinRateMultiplier = &value
+	}
+	if value, ok := _c.mutation.SubsiteID(); ok {
+		_spec.SetField(group.FieldSubsiteID, field.TypeInt64, value)
+		_node.SubsiteID = &value
+	}
+	if value, ok := _c.mutation.SelfOperatedFundingMode(); ok {
+		_spec.SetField(group.FieldSelfOperatedFundingMode, field.TypeString, value)
+		_node.SelfOperatedFundingMode = &value
 	}
 	if nodes := _c.mutation.APIKeysIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -3564,6 +3605,48 @@ func (u *GroupUpsert) AddSubsiteMinRateMultiplier(v float64) *GroupUpsert {
 // ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
 func (u *GroupUpsert) ClearSubsiteMinRateMultiplier() *GroupUpsert {
 	u.SetNull(group.FieldSubsiteMinRateMultiplier)
+	return u
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *GroupUpsert) SetSubsiteID(v int64) *GroupUpsert {
+	u.Set(group.FieldSubsiteID, v)
+	return u
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteID() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteID)
+	return u
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *GroupUpsert) AddSubsiteID(v int64) *GroupUpsert {
+	u.Add(group.FieldSubsiteID, v)
+	return u
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *GroupUpsert) ClearSubsiteID() *GroupUpsert {
+	u.SetNull(group.FieldSubsiteID)
+	return u
+}
+
+// SetSelfOperatedFundingMode sets the "self_operated_funding_mode" field.
+func (u *GroupUpsert) SetSelfOperatedFundingMode(v string) *GroupUpsert {
+	u.Set(group.FieldSelfOperatedFundingMode, v)
+	return u
+}
+
+// UpdateSelfOperatedFundingMode sets the "self_operated_funding_mode" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSelfOperatedFundingMode() *GroupUpsert {
+	u.SetExcluded(group.FieldSelfOperatedFundingMode)
+	return u
+}
+
+// ClearSelfOperatedFundingMode clears the value of the "self_operated_funding_mode" field.
+func (u *GroupUpsert) ClearSelfOperatedFundingMode() *GroupUpsert {
+	u.SetNull(group.FieldSelfOperatedFundingMode)
 	return u
 }
 
@@ -5173,6 +5256,55 @@ func (u *GroupUpsertOne) UpdateSubsiteMinRateMultiplier() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearSubsiteMinRateMultiplier() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearSubsiteMinRateMultiplier()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *GroupUpsertOne) SetSubsiteID(v int64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *GroupUpsertOne) AddSubsiteID(v int64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteID() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *GroupUpsertOne) ClearSubsiteID() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteID()
+	})
+}
+
+// SetSelfOperatedFundingMode sets the "self_operated_funding_mode" field.
+func (u *GroupUpsertOne) SetSelfOperatedFundingMode(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSelfOperatedFundingMode(v)
+	})
+}
+
+// UpdateSelfOperatedFundingMode sets the "self_operated_funding_mode" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSelfOperatedFundingMode() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSelfOperatedFundingMode()
+	})
+}
+
+// ClearSelfOperatedFundingMode clears the value of the "self_operated_funding_mode" field.
+func (u *GroupUpsertOne) ClearSelfOperatedFundingMode() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSelfOperatedFundingMode()
 	})
 }
 
@@ -6948,6 +7080,55 @@ func (u *GroupUpsertBulk) UpdateSubsiteMinRateMultiplier() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearSubsiteMinRateMultiplier() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearSubsiteMinRateMultiplier()
+	})
+}
+
+// SetSubsiteID sets the "subsite_id" field.
+func (u *GroupUpsertBulk) SetSubsiteID(v int64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteID(v)
+	})
+}
+
+// AddSubsiteID adds v to the "subsite_id" field.
+func (u *GroupUpsertBulk) AddSubsiteID(v int64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteID(v)
+	})
+}
+
+// UpdateSubsiteID sets the "subsite_id" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteID() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteID()
+	})
+}
+
+// ClearSubsiteID clears the value of the "subsite_id" field.
+func (u *GroupUpsertBulk) ClearSubsiteID() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteID()
+	})
+}
+
+// SetSelfOperatedFundingMode sets the "self_operated_funding_mode" field.
+func (u *GroupUpsertBulk) SetSelfOperatedFundingMode(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSelfOperatedFundingMode(v)
+	})
+}
+
+// UpdateSelfOperatedFundingMode sets the "self_operated_funding_mode" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSelfOperatedFundingMode() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSelfOperatedFundingMode()
+	})
+}
+
+// ClearSelfOperatedFundingMode clears the value of the "self_operated_funding_mode" field.
+func (u *GroupUpsertBulk) ClearSelfOperatedFundingMode() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSelfOperatedFundingMode()
 	})
 }
 

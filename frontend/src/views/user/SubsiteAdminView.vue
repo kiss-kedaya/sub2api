@@ -1857,6 +1857,23 @@
           </div>
         </section>
 
+        <!-- ==================== TAB 4B: SELF-OPERATED ACCOUNTS & GROUPS ==================== -->
+        <section v-show="activeTab === 'selfOperated'">
+          <SubsiteSelfOperatedPanel
+            ref="selfOperatedPanelRef"
+            :read-only="isSubsiteReadOnly"
+          />
+        </section>
+
+        <!-- ==================== TAB 4C: CUSTOM INVITE REBATE ==================== -->
+        <section v-show="activeTab === 'affiliate'">
+          <SubsiteAffiliatePanel
+            ref="affiliatePanelRef"
+            :read-only="isSubsiteReadOnly"
+            @updated="void loadOverview()"
+          />
+        </section>
+
         <!-- ==================== TAB 5: DOWNSTREAM USERS ==================== -->
         <section v-show="activeTab === 'users'" class="space-y-4" data-testid="subsite-panel-users">
           <div class="surface-card overflow-hidden">
@@ -2247,6 +2264,13 @@
               </div>
             </div>
           </div>
+
+          <!-- Sub-panel A2: Zero-Cost Bonus Redeem Codes -->
+          <SubsiteBonusCodesPanel
+            v-else-if="financeSubtab === 'bonusCodes'"
+            ref="bonusCodesPanelRef"
+            :read-only="isSubsiteReadOnly"
+          />
 
           <!-- Sub-panel B: Commission Ledger -->
           <div v-else-if="financeSubtab === 'ledger'" class="surface-card overflow-hidden">
@@ -3506,6 +3530,52 @@
           </ul>
         </div>
 
+        <!-- Section 2B: Per-User Invite Rebate Override -->
+        <div class="space-y-3 rounded-lg border border-default p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.users.inviteRebateSection') }}</h3>
+              <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.users.inviteRebateHint') }}</p>
+            </div>
+            <UBadge v-if="managingUserHasAffiliateOverride" color="primary" variant="subtle" size="xs" class="tabular-nums">
+              {{ managingUserAffiliateRateInput }}%
+            </UBadge>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <UInput
+              v-model="managingUserAffiliateRateInput"
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              class="min-w-0 flex-1"
+              :disabled="isSubsiteReadOnly || savingUserAffiliateRate"
+              :placeholder="t('subsiteAdmin.users.inviteRebateRatePlaceholder')"
+              data-testid="manage-user-affiliate-rate-input"
+            />
+            <UButton
+              color="primary"
+              :loading="savingUserAffiliateRate"
+              :disabled="isSubsiteReadOnly"
+              :label="t('subsiteAdmin.users.inviteRebateSave')"
+              data-testid="manage-user-affiliate-rate-save-btn"
+              @click="handleSaveManagedUserAffiliateRate"
+            />
+            <UButton
+              v-if="managingUserHasAffiliateOverride"
+              color="neutral"
+              variant="subtle"
+              :disabled="isSubsiteReadOnly || savingUserAffiliateRate"
+              :label="t('subsiteAdmin.users.inviteRebateClear')"
+              data-testid="manage-user-affiliate-rate-clear-btn"
+              @click="handleClearManagedUserAffiliateRate"
+            />
+          </div>
+          <p v-if="!managingUserHasAffiliateOverride" class="text-xs text-muted">
+            {{ t('subsiteAdmin.users.inviteRebateInherited') }}
+          </p>
+        </div>
+
         <!-- Section 3: 2FA-Gated High-Sensitivity Controls -->
         <div class="space-y-4 rounded-lg border border-warning/40 bg-warning/5 p-4">
           <div class="flex items-start gap-2.5">
@@ -3980,6 +4050,9 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
+import SubsiteAffiliatePanel from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
+import SubsiteBonusCodesPanel from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
+import SubsiteSelfOperatedPanel from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -4069,8 +4142,8 @@ import {
   type UiBadgeColor,
 } from '@/utils/subsiteFormat'
 
-type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'users' | 'tickets' | 'finance' | 'security'
-type FinanceSubtab = 'codesAndTransfer' | 'ledger' | 'orders' | 'audit'
+type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'selfOperated' | 'affiliate' | 'users' | 'tickets' | 'finance' | 'security'
+type FinanceSubtab = 'codesAndTransfer' | 'bonusCodes' | 'ledger' | 'orders' | 'audit'
 type PeriodKey = 'today' | 'd7' | 'd30'
 
 const { t, te } = useI18n()
@@ -4159,6 +4232,13 @@ const refreshingCurrentTab = ref(false)
 const notOwnerError = ref(false)
 const loadError = ref('')
 const overview = ref<SubsiteOverview | null>(null)
+const isSubsiteReadOnly = computed(() => {
+  const st = overview.value?.subsite?.status
+  return st === 'suspended' || st === 'closed'
+})
+const selfOperatedPanelRef = ref<InstanceType<typeof SubsiteSelfOperatedPanel> | null>(null)
+const affiliatePanelRef = ref<InstanceType<typeof SubsiteAffiliatePanel> | null>(null)
+const bonusCodesPanelRef = ref<InstanceType<typeof SubsiteBonusCodesPanel> | null>(null)
 const selectedPeriod = ref<PeriodKey>('d7')
 
 const tabItems = computed(() => [
@@ -4166,6 +4246,8 @@ const tabItems = computed(() => [
   { label: t('subsiteAdmin.tabs.domains'), value: 'domains', icon: 'i-lucide-globe' },
   { label: t('subsiteAdmin.tabs.brand'), value: 'brand', icon: 'i-lucide-palette' },
   { label: t('subsiteAdmin.tabs.pricing'), value: 'pricing', icon: 'i-lucide-percent' },
+  { label: t('subsiteAdmin.tabs.selfOperated'), value: 'selfOperated', icon: 'i-lucide-server-cog' },
+  { label: t('subsiteAdmin.tabs.affiliate'), value: 'affiliate', icon: 'i-lucide-user-plus' },
   { label: t('subsiteAdmin.tabs.users'), value: 'users', icon: 'i-lucide-users' },
   { label: t('subsiteAdmin.tabs.tickets'), value: 'tickets', icon: 'i-lucide-message-circle' },
   { label: t('subsiteAdmin.tabs.finance'), value: 'finance', icon: 'i-lucide-receipt-text' },
@@ -4180,6 +4262,7 @@ const periodOptions = computed(() => [
 
 const financeSubtabs = computed(() => [
   { value: 'codesAndTransfer' as const, label: t('subsiteAdmin.finance.subtabs.codesAndTransfer') },
+  { value: 'bonusCodes' as const, label: t('subsiteAdmin.finance.subtabs.bonusCodes') },
   { value: 'ledger' as const, label: t('subsiteAdmin.finance.subtabs.ledger') },
   { value: 'orders' as const, label: t('subsiteAdmin.finance.subtabs.orders') },
   { value: 'audit' as const, label: t('subsiteAdmin.finance.subtabs.audit') },
@@ -5736,6 +5819,9 @@ const savingAllowedGroups = ref(false)
 const newUserRateGroupId = ref<number | null>(null)
 const newUserRateValue = ref<number>(1)
 const savingUserRate = ref(false)
+const managingUserAffiliateRateInput = ref('')
+const managingUserHasAffiliateOverride = ref(false)
+const savingUserAffiliateRate = ref(false)
 const resettingPassword = ref(false)
 const resetPasswordReceipt = ref<ResetSubsiteUserPasswordResponse | null>(null)
 const pendingDisableKey = ref<SubsiteDownstreamUserApiKey | null>(null)
@@ -5823,6 +5909,8 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
   resetPasswordForm.mode = 'reset_link'
   resetPasswordForm.reason = ''
   resetPasswordReceipt.value = null
+  managingUserAffiliateRateInput.value = ''
+  managingUserHasAffiliateOverride.value = false
 
   if (!groupsLoaded.value) {
     await loadGroups()
@@ -5832,15 +5920,21 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
   newUserRateValue.value = groups.value[0]?.rate_multiplier ?? 1
 
   try {
-    const [detail, keys] = await Promise.all([
+    const [detail, keys, affiliateRates] = await Promise.all([
       subsiteAdminAPI.getUser(user.id).catch(() => user),
       subsiteAdminAPI.listUserApiKeys(user.id),
+      subsiteAdminAPI.listAffiliateUserRates?.({ page: 1, page_size: 20, search: user.email || String(user.id) }).catch(() => null),
     ])
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
     managingUser.value = { ...detail, group_rates: { ...(detail.group_rates || {}) } }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
     managingUserKeys.value = keys
+    const matchAffiliate = affiliateRates?.items?.find((item) => item.user_id === user.id)
+    if (matchAffiliate && matchAffiliate.rate_percent !== null && matchAffiliate.rate_percent !== undefined) {
+      managingUserHasAffiliateOverride.value = true
+      managingUserAffiliateRateInput.value = String(matchAffiliate.rate_percent)
+    }
   } catch (error) {
     if (reqSeq !== manageUserRequestSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -5848,6 +5942,48 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
     if (reqSeq === manageUserRequestSeq) {
       managingUserKeysLoading.value = false
     }
+  }
+}
+
+async function handleSaveManagedUserAffiliateRate() {
+  if (!managingUser.value || isSubsiteReadOnly.value) return
+  const targetUserId = managingUser.value.id
+  const trimmed = String(managingUserAffiliateRateInput.value ?? '').trim()
+  const parsed = Number(trimmed)
+  if (trimmed === '' || !Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    appStore.showError(t('subsiteAdmin.users.inviteRebateInvalid'))
+    return
+  }
+  savingUserAffiliateRate.value = true
+  try {
+    await subsiteAdminAPI.setUserAffiliateRate(targetUserId, parsed)
+    managingUserHasAffiliateOverride.value = true
+    managingUserAffiliateRateInput.value = String(parsed)
+    appStore.showSuccess(t('subsiteAdmin.users.inviteRebateSaved'))
+    void affiliatePanelRef.value?.refresh?.()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingUserAffiliateRate.value = false
+  }
+}
+
+async function handleClearManagedUserAffiliateRate() {
+  if (!managingUser.value || isSubsiteReadOnly.value) return
+  const targetUserId = managingUser.value.id
+  savingUserAffiliateRate.value = true
+  try {
+    await subsiteAdminAPI.deleteUserAffiliateRate(targetUserId)
+    managingUserHasAffiliateOverride.value = false
+    managingUserAffiliateRateInput.value = ''
+    appStore.showSuccess(t('subsiteAdmin.users.inviteRebateCleared'))
+    void affiliatePanelRef.value?.refresh?.()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingUserAffiliateRate.value = false
   }
 }
 
@@ -6791,6 +6927,7 @@ function handleAuditPageSizeChange(pageSize: number) {
 async function switchFinanceSubtab(next: FinanceSubtab): Promise<void> {
   financeSubtab.value = next
   if (next === 'codesAndTransfer') await loadRedeemCodes()
+  else if (next === 'bonusCodes') await bonusCodesPanelRef.value?.ensureLoaded()
   else if (next === 'ledger') await loadLedger()
   else if (next === 'orders') await loadOrders()
   else if (next === 'audit') await loadAuditLogs()
@@ -7213,9 +7350,14 @@ async function refreshActiveTab() {
     else if (activeTab.value === 'domains') await loadDomains()
     else if (activeTab.value === 'brand') await loadBrandAndAnnouncements()
     else if (activeTab.value === 'pricing') await loadGroups()
+    else if (activeTab.value === 'selfOperated') await selfOperatedPanelRef.value?.refresh()
+    else if (activeTab.value === 'affiliate') await affiliatePanelRef.value?.refresh()
     else if (activeTab.value === 'users') await loadUsers()
     else if (activeTab.value === 'tickets') await loadTickets()
-    else if (activeTab.value === 'finance') await switchFinanceSubtab(financeSubtab.value)
+    else if (activeTab.value === 'finance') {
+      if (financeSubtab.value === 'bonusCodes') await bonusCodesPanelRef.value?.refresh()
+      else await switchFinanceSubtab(financeSubtab.value)
+    }
     else if (activeTab.value === 'security') await loadSecurityConfig()
   } finally {
     refreshingCurrentTab.value = false
@@ -7232,6 +7374,8 @@ watch(activeTab, (tab) => {
   if (tab === 'domains' && !domainsLoaded.value) void loadDomains()
   else if (tab === 'brand' && !brandLoaded.value) void loadBrandAndAnnouncements()
   else if (tab === 'pricing' && !groupsLoaded.value) void loadGroups()
+  else if (tab === 'selfOperated') void selfOperatedPanelRef.value?.ensureLoaded()
+  else if (tab === 'affiliate') void affiliatePanelRef.value?.ensureLoaded()
   else if (tab === 'users' && !usersLoaded.value) void loadUsers()
   else if (tab === 'tickets' && !ticketsLoaded.value) void loadTickets()
   else if (tab === 'finance') void switchFinanceSubtab(financeSubtab.value)

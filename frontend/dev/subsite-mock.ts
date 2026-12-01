@@ -1,7 +1,10 @@
 import type { Group, PaginatedResponse, User } from '../src/types'
 import type {
+  SubsiteAffiliateConfig,
+  SubsiteAffiliateUserRate,
   SubsiteAnnouncement,
   SubsiteAuditLogItem,
+  SubsiteBonusRedeemCode,
   SubsiteCommissionLedgerItem,
   SubsiteDomain,
   SubsiteDownstreamUser,
@@ -11,9 +14,19 @@ import type {
   SubsiteOverview,
   SubsiteRedeemCode,
   SubsiteSecurityConfigDTO,
+  SubsiteSelfOperatedAccount,
+  SubsiteSelfOperatedFundingMode,
+  SubsiteSelfOperatedGroup,
   SubsiteTicketDetail,
 } from '../src/api/subsiteAdmin'
-import type { AdminDistributableGroup, AdminSubsiteConfig, AdminSubsiteItem } from '../src/api/admin/subsites'
+import type {
+  AdminDistributableGroup,
+  AdminSelfOperatedAccount,
+  AdminSelfOperatedGroup,
+  AdminSubsiteConfig,
+  AdminSubsiteItem,
+} from '../src/api/admin/subsites'
+import type { SubsiteBonusLedgerItem, SubsiteBonusWalletSummary } from '../src/api/user'
 import type { SubsiteApplication, SubsiteApplicationStatusView } from '../src/api/subsiteApplication'
 import { normalizeAndValidateSubsiteDomain } from '../src/utils/subsiteFormat'
 import { PreviewError } from './mock-api'
@@ -348,6 +361,159 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       ],
     ],
   ])
+
+  let affiliateEnabled = true
+  let affiliateRatePercent: number | null = 5
+  const affiliateBaselinePercent = 3
+  const affiliateUserRateOverrides = new Map<number, { rate_percent: number; updated_at: string }>([
+    [910001, { rate_percent: 8, updated_at: at(-2 * DAY) }],
+  ])
+
+  const selfOperatedGroups: SubsiteSelfOperatedGroup[] = [
+    {
+      id: 8101,
+      name: '自营 Claude 赠金专线',
+      description: '分站自营低延迟专线，仅扣减分站赠金余额',
+      platform: 'anthropic',
+      rate_multiplier: 1.0,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 1,
+      active_account_count: 1,
+      subsite_id: 101,
+      is_self_operated: true,
+      created_at: at(-9 * DAY),
+      updated_at: at(-2 * 3600_000),
+    },
+    {
+      id: 8102,
+      name: '自营 GPT 余额高速线',
+      description: '分站自营 OpenAI 上游，扣减标准余额（4% 平台技术服务费）',
+      platform: 'openai',
+      rate_multiplier: 1.2,
+      is_exclusive: true,
+      status: 'active',
+      self_operated_funding_mode: 'balance_only',
+      account_count: 1,
+      active_account_count: 1,
+      subsite_id: 101,
+      is_self_operated: true,
+      created_at: at(-6 * DAY),
+      updated_at: at(-3600_000),
+    },
+  ]
+
+  const selfOperatedAccounts: SubsiteSelfOperatedAccount[] = [
+    {
+      id: 9101,
+      name: 'Anthropic 自备直连密钥 #1',
+      notes: '主力赠金通道使用',
+      platform: 'anthropic',
+      type: 'apikey',
+      credentials: { base_url: 'https://api.anthropic.com' },
+      credentials_status: { api_key: true },
+      concurrency: 20,
+      priority: 50,
+      rate_multiplier: 1,
+      status: 'active',
+      schedulable: true,
+      group_ids: [8101],
+      created_at: at(-9 * DAY),
+      updated_at: at(-2 * 3600_000),
+    },
+    {
+      id: 9102,
+      name: 'OpenAI 自营中转节点 #2',
+      notes: '高并发平衡通道',
+      platform: 'openai',
+      type: 'upstream',
+      credentials: { base_url: 'https://api.openai.com' },
+      credentials_status: { api_key: true },
+      concurrency: 40,
+      priority: 60,
+      rate_multiplier: 1,
+      status: 'active',
+      schedulable: true,
+      group_ids: [8102],
+      created_at: at(-6 * DAY),
+      updated_at: at(-3600_000),
+    },
+  ]
+
+  const syncSelfOperatedGroupCounts = () => {
+    for (const grp of selfOperatedGroups) {
+      const bound = selfOperatedAccounts.filter((acc) => Array.isArray(acc.group_ids) && acc.group_ids.includes(grp.id))
+      grp.account_count = bound.length
+      grp.active_account_count = bound.filter((acc) => acc.status === 'active' && acc.schedulable).length
+    }
+  }
+
+  const bonusRedeemCodes: Array<SubsiteBonusRedeemCode & { full_code: string }> = [
+    {
+      id: 6201,
+      code_prefix: 'BONUS-DEMO-15',
+      full_code: 'DEMO-BONUS-15',
+      code: 'DEMO-BONUS-15',
+      value: 15,
+      status: 'unused',
+      notes: '新客体验赠金（零站长成本）',
+      expires_at: at(30 * DAY),
+      used_by: null,
+      used_by_email: null,
+      used_at: null,
+      created_at: at(-3 * DAY),
+    },
+    {
+      id: 6202,
+      code_prefix: 'BONUS-8F1A',
+      full_code: 'BONUS-8F1A-USED',
+      code: 'BONUS-8F1A-USED',
+      value: 20,
+      status: 'used',
+      notes: '社群活动发放',
+      expires_at: at(15 * DAY),
+      used_by: 910001,
+      used_by_email: 'sub-user-1@example.test',
+      used_at: at(-DAY),
+      created_at: at(-5 * DAY),
+    },
+  ]
+
+  const bonusLedger: SubsiteBonusLedgerItem[] = [
+    {
+      id: 7302,
+      subsite_id: 101,
+      user_id: ownerUser.id,
+      action: 'consume',
+      amount: -5.0,
+      balance_before: 20.0,
+      balance_after: 15.0,
+      request_id: 'req-demo-bonus-consume-02',
+      remark: '自营赠金组推理扣费',
+      created_at: at(-4 * 3600_000),
+    },
+    {
+      id: 7301,
+      subsite_id: 101,
+      user_id: ownerUser.id,
+      action: 'grant',
+      amount: 20.0,
+      balance_before: 0,
+      balance_after: 20.0,
+      redeem_code_id: 6202,
+      remark: '兑换分站赠金码 BONUS-8F1A-USED',
+      created_at: at(-3 * DAY),
+    },
+  ]
+
+  const buildAffiliateConfig = (subsiteItem: AdminSubsiteItem): SubsiteAffiliateConfig => ({
+    enabled: affiliateEnabled,
+    rate_percent: affiliateRatePercent,
+    platform_baseline_percent: affiliateBaselinePercent,
+    available_commission: subsiteItem.available_commission,
+    owner_balance: ownerUser.balance,
+  })
 
   const orders: SubsiteOrderItem[] = [
     {
@@ -1779,6 +1945,410 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         }
         return { ok: true }
       }
+
+      // ==================== R1: Custom Invite Rebate ====================
+      if (method === 'GET' && path === '/api/v1/subsite-admin/affiliate-config') {
+        return clone(buildAffiliateConfig(s))
+      }
+      if (method === 'PUT' && path === '/api/v1/subsite-admin/affiliate-config') {
+        if (typeof body.enabled === 'boolean') {
+          affiliateEnabled = body.enabled
+        }
+        if (body.clear_rate_percent) {
+          affiliateRatePercent = null
+        } else if (body.rate_percent !== undefined) {
+          if (body.rate_percent === null) {
+            affiliateRatePercent = null
+          } else {
+            const parsed = Number(body.rate_percent)
+            if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+              throw new PreviewError(400, '邀请返利比例须在 0 至 100 之间', 'SUBSITE_INVITE_RATE_INVALID')
+            }
+            affiliateRatePercent = parsed
+          }
+        }
+        recordAudit(s.id, 'subsite.affiliate_config.update', 'affiliate_config', String(s.id), {
+          enabled: affiliateEnabled,
+          rate_percent: affiliateRatePercent,
+        })
+        return clone(buildAffiliateConfig(s))
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/affiliate-user-rates') {
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const statusFilter = (query.get('status') || '').trim().toLowerCase()
+        const configuredOnly = query.get('configured_only') === 'true'
+        const rows: SubsiteAffiliateUserRate[] = downstreamUsers
+          .map((u) => {
+            const ov = affiliateUserRateOverrides.get(u.id)
+            return {
+              subsite_id: s.id,
+              user_id: u.id,
+              email: u.email,
+              username: u.username,
+              status: u.status,
+              rate_percent: ov ? ov.rate_percent : null,
+              updated_at: ov ? ov.updated_at : null,
+            }
+          })
+          .filter((item) => {
+            if (configuredOnly && item.rate_percent === null) return false
+            if (statusFilter && (item.status || '').toLowerCase() !== statusFilter) return false
+            if (search) {
+              return (
+                item.email.toLowerCase().includes(search) ||
+                item.username.toLowerCase().includes(search) ||
+                String(item.user_id).includes(search)
+              )
+            }
+            return true
+          })
+        return clone(paginate(rows, query))
+      }
+      const affUserRateMatch = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/affiliate-rate$/)
+      if (affUserRateMatch) {
+        const targetUid = Number(affUserRateMatch[1])
+        const targetUser = downstreamUsers.find((u) => u.id === targetUid)
+        if (!targetUser) throw new PreviewError(404, '用户不属于本分站', 'SUBSITE_USER_NOT_MEMBER')
+        if (method === 'PUT') {
+          const parsed = Number(body.rate_percent)
+          if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+            throw new PreviewError(400, '邀请返利比例须在 0 至 100 之间', 'SUBSITE_INVITE_RATE_INVALID')
+          }
+          const updatedAt = new Date().toISOString()
+          affiliateUserRateOverrides.set(targetUid, { rate_percent: parsed, updated_at: updatedAt })
+          recordAudit(s.id, 'subsite.user.affiliate_rate.set', 'user', String(targetUid), {
+            rate_percent: parsed,
+          })
+          return clone({
+            subsite_id: s.id,
+            user_id: targetUid,
+            email: targetUser.email,
+            username: targetUser.username,
+            status: targetUser.status,
+            rate_percent: parsed,
+            updated_at: updatedAt,
+          })
+        }
+        if (method === 'DELETE') {
+          affiliateUserRateOverrides.delete(targetUid)
+          recordAudit(s.id, 'subsite.user.affiliate_rate.delete', 'user', String(targetUid))
+          return { message: 'deleted' }
+        }
+      }
+
+      // ==================== R2: Owner Self-Operated Accounts & Groups ====================
+      if (path === '/api/v1/subsite-admin/self-operated/accounts') {
+        if (method === 'GET') {
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const platform = (query.get('platform') || '').trim().toLowerCase()
+          const typeFilter = (query.get('type') || '').trim().toLowerCase()
+          const statusFilter = (query.get('status') || '').trim().toLowerCase()
+          const filtered = selfOperatedAccounts.filter((acc) => {
+            if (platform && acc.platform.toLowerCase() !== platform) return false
+            if (typeFilter && acc.type.toLowerCase() !== typeFilter) return false
+            if (statusFilter && acc.status.toLowerCase() !== statusFilter) return false
+            if (search && !acc.name.toLowerCase().includes(search)) return false
+            return true
+          })
+          return clone(paginate(filtered, query))
+        }
+        if (method === 'POST') {
+          const name = String(body.name || '').trim()
+          const platform = String(body.platform || '').trim().toLowerCase()
+          const accType = String(body.type || '').trim().toLowerCase()
+          if (!name) throw new PreviewError(400, '请输入账号名称', 'SELF_OPERATED_ACCOUNT_NAME_REQUIRED')
+          if (!platform || platform === 'composite') {
+            throw new PreviewError(400, '不支持的自营平台', 'SELF_OPERATED_GROUP_PLATFORM_INVALID')
+          }
+          const rawBaseUrl = String((body.credentials as Record<string, unknown> | undefined)?.base_url || '')
+          if (rawBaseUrl && /127\.0\.0\.1|localhost|169\.254\./i.test(rawBaseUrl)) {
+            throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+          }
+          const createdAt = new Date().toISOString()
+          const item: SubsiteSelfOperatedAccount = {
+            id: nextId++,
+            name,
+            notes: typeof body.notes === 'string' ? body.notes : null,
+            platform,
+            type: accType || 'apikey',
+            credentials: rawBaseUrl ? { base_url: rawBaseUrl } : {},
+            credentials_status: { configured: true },
+            concurrency: Number(body.concurrency || 10),
+            priority: Number(body.priority ?? 50),
+            rate_multiplier: body.rate_multiplier ? Number(body.rate_multiplier) : 1,
+            status: 'active',
+            schedulable: true,
+            group_ids: Array.isArray(body.group_ids) ? body.group_ids.map(Number) : [],
+            created_at: createdAt,
+            updated_at: createdAt,
+          }
+          selfOperatedAccounts.unshift(item)
+          syncSelfOperatedGroupCounts()
+          recordAudit(s.id, 'subsite.self_operated_account.create', 'self_operated_account', String(item.id), {
+            name: item.name,
+            platform: item.platform,
+          })
+          return clone(item)
+        }
+      }
+      const selfAccStatusMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/status$/)
+      if (method === 'PATCH' && selfAccStatusMatch) {
+        const acc = selfOperatedAccounts.find((a) => a.id === Number(selfAccStatusMatch[1]))
+        if (!acc) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        if (body.status === 'active' || body.status === 'disabled') acc.status = body.status
+        if (typeof body.schedulable === 'boolean') acc.schedulable = body.schedulable
+        acc.updated_at = new Date().toISOString()
+        syncSelfOperatedGroupCounts()
+        recordAudit(s.id, 'subsite.self_operated_account.status.update', 'self_operated_account', String(acc.id), {
+          status: acc.status,
+          schedulable: acc.schedulable,
+        })
+        return clone(acc)
+      }
+      const selfAccMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)$/)
+      if (selfAccMatch) {
+        const accId = Number(selfAccMatch[1])
+        const idx = selfOperatedAccounts.findIndex((a) => a.id === accId)
+        if (idx < 0) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        if (method === 'GET') return clone(selfOperatedAccounts[idx])
+        if (method === 'PUT') {
+          const acc = selfOperatedAccounts[idx]
+          if (typeof body.name === 'string' && body.name.trim()) acc.name = body.name.trim()
+          if (typeof body.type === 'string' && body.type.trim()) acc.type = body.type.trim()
+          if (typeof body.notes === 'string' || body.notes === null) acc.notes = body.notes
+          if (typeof body.concurrency === 'number') acc.concurrency = body.concurrency
+          if (typeof body.priority === 'number') acc.priority = body.priority
+          if (typeof body.rate_multiplier === 'number') acc.rate_multiplier = body.rate_multiplier
+          if (typeof body.schedulable === 'boolean') acc.schedulable = body.schedulable
+          if (body.status === 'active' || body.status === 'disabled') acc.status = body.status
+          const nextBaseUrl = (body.credentials as Record<string, unknown> | undefined)?.base_url
+          if (typeof nextBaseUrl === 'string' && nextBaseUrl.trim()) {
+            if (/127\.0\.0\.1|localhost|169\.254\./i.test(nextBaseUrl)) {
+              throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+            }
+            acc.credentials = { ...(acc.credentials || {}), base_url: nextBaseUrl.trim() }
+          }
+          acc.updated_at = new Date().toISOString()
+          syncSelfOperatedGroupCounts()
+          recordAudit(s.id, 'subsite.self_operated_account.update', 'self_operated_account', String(acc.id))
+          return clone(acc)
+        }
+        if (method === 'DELETE') {
+          const [removed] = selfOperatedAccounts.splice(idx, 1)
+          syncSelfOperatedGroupCounts()
+          recordAudit(s.id, 'subsite.self_operated_account.delete', 'self_operated_account', String(removed.id))
+          return { message: 'deleted' }
+        }
+      }
+
+      if (path === '/api/v1/subsite-admin/self-operated/groups') {
+        if (method === 'GET') {
+          syncSelfOperatedGroupCounts()
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const platform = (query.get('platform') || '').trim().toLowerCase()
+          const statusFilter = (query.get('status') || '').trim().toLowerCase()
+          const filtered = selfOperatedGroups.filter((grp) => {
+            if (platform && grp.platform.toLowerCase() !== platform) return false
+            if (statusFilter && grp.status.toLowerCase() !== statusFilter) return false
+            if (search && !grp.name.toLowerCase().includes(search)) return false
+            return true
+          })
+          return clone(paginate(filtered, query))
+        }
+        if (method === 'POST') {
+          const name = String(body.name || '').trim()
+          const platform = String(body.platform || '').trim().toLowerCase()
+          const fundingMode: SubsiteSelfOperatedFundingMode =
+            body.self_operated_funding_mode === 'balance_only' ? 'balance_only' : 'bonus_only'
+          if (!name) throw new PreviewError(400, '请输入分组名称', 'SELF_OPERATED_GROUP_NAME_REQUIRED')
+          if (!platform || platform === 'composite') {
+            throw new PreviewError(400, '不支持的自营平台', 'SELF_OPERATED_GROUP_PLATFORM_INVALID')
+          }
+          const createdAt = new Date().toISOString()
+          const grp: SubsiteSelfOperatedGroup = {
+            id: nextId++,
+            name,
+            description: typeof body.description === 'string' ? body.description : null,
+            platform,
+            rate_multiplier: Number(body.rate_multiplier || 1),
+            is_exclusive: Boolean(body.is_exclusive),
+            status: 'active',
+            self_operated_funding_mode: fundingMode,
+            daily_limit_usd: typeof body.daily_limit_usd === 'number' ? body.daily_limit_usd : null,
+            weekly_limit_usd: typeof body.weekly_limit_usd === 'number' ? body.weekly_limit_usd : null,
+            monthly_limit_usd: typeof body.monthly_limit_usd === 'number' ? body.monthly_limit_usd : null,
+            account_count: 0,
+            active_account_count: 0,
+            subsite_id: s.id,
+            is_self_operated: true,
+            created_at: createdAt,
+            updated_at: createdAt,
+          }
+          selfOperatedGroups.unshift(grp)
+          syncSelfOperatedGroupCounts()
+          recordAudit(s.id, 'subsite.self_operated_group.create', 'self_operated_group', String(grp.id), {
+            name: grp.name,
+            funding_mode: grp.self_operated_funding_mode,
+          })
+          return clone(grp)
+        }
+      }
+      const selfGrpStatusMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/groups\/(\d+)\/status$/)
+      if (method === 'PATCH' && selfGrpStatusMatch) {
+        const grp = selfOperatedGroups.find((g) => g.id === Number(selfGrpStatusMatch[1]))
+        if (!grp) throw new PreviewError(404, '自营分组不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        grp.status = body.status === 'disabled' ? 'disabled' : 'active'
+        grp.updated_at = new Date().toISOString()
+        recordAudit(s.id, 'subsite.self_operated_group.status.update', 'self_operated_group', String(grp.id), {
+          status: grp.status,
+        })
+        return clone(grp)
+      }
+      const selfGrpModeMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/groups\/(\d+)\/funding-mode$/)
+      if (method === 'PATCH' && selfGrpModeMatch) {
+        const grp = selfOperatedGroups.find((g) => g.id === Number(selfGrpModeMatch[1]))
+        if (!grp) throw new PreviewError(404, '自营分组不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        if (body.self_operated_funding_mode !== 'bonus_only' && body.self_operated_funding_mode !== 'balance_only') {
+          throw new PreviewError(400, '资金扣费模式无效', 'SUBSITE_FUNDING_MODE_INVALID')
+        }
+        grp.self_operated_funding_mode = body.self_operated_funding_mode
+        grp.updated_at = new Date().toISOString()
+        recordAudit(s.id, 'subsite.self_operated_group.funding_mode.update', 'self_operated_group', String(grp.id), {
+          funding_mode: grp.self_operated_funding_mode,
+        })
+        return clone(grp)
+      }
+      const selfGrpBindMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/groups\/(\d+)\/accounts$/)
+      if (method === 'PUT' && selfGrpBindMatch) {
+        const grp = selfOperatedGroups.find((g) => g.id === Number(selfGrpBindMatch[1]))
+        if (!grp) throw new PreviewError(404, '自营分组不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        const accountIds = Array.isArray(body.account_ids) ? body.account_ids.map(Number) : []
+        const selected = new Set(accountIds)
+        for (const acc of selfOperatedAccounts) {
+          const existing = new Set(acc.group_ids || [])
+          if (selected.has(acc.id)) {
+            if (acc.platform !== grp.platform) {
+              throw new PreviewError(400, '仅可绑定同平台自营账号', 'SUBSITE_SELF_OPERATED_ISOLATION')
+            }
+            existing.add(grp.id)
+          } else {
+            existing.delete(grp.id)
+          }
+          acc.group_ids = [...existing]
+        }
+        syncSelfOperatedGroupCounts()
+        recordAudit(s.id, 'subsite.self_operated_group.accounts.bind', 'self_operated_group', String(grp.id), {
+          account_ids: accountIds,
+        })
+        return { group_id: grp.id, account_ids: accountIds }
+      }
+      const selfGrpMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/groups\/(\d+)$/)
+      if (selfGrpMatch) {
+        const grpId = Number(selfGrpMatch[1])
+        const idx = selfOperatedGroups.findIndex((g) => g.id === grpId)
+        if (idx < 0) throw new PreviewError(404, '自营分组不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        if (method === 'GET') return clone(selfOperatedGroups[idx])
+        if (method === 'PUT') {
+          const grp = selfOperatedGroups[idx]
+          if (typeof body.name === 'string' && body.name.trim()) grp.name = body.name.trim()
+          if (typeof body.description === 'string' || body.description === null) grp.description = body.description
+          if (typeof body.rate_multiplier === 'number' && body.rate_multiplier > 0) grp.rate_multiplier = body.rate_multiplier
+          if (typeof body.is_exclusive === 'boolean') grp.is_exclusive = body.is_exclusive
+          if (body.self_operated_funding_mode === 'bonus_only' || body.self_operated_funding_mode === 'balance_only') {
+            grp.self_operated_funding_mode = body.self_operated_funding_mode
+          }
+          if (body.daily_limit_usd !== undefined) grp.daily_limit_usd = body.daily_limit_usd as number | null
+          if (body.weekly_limit_usd !== undefined) grp.weekly_limit_usd = body.weekly_limit_usd as number | null
+          if (body.monthly_limit_usd !== undefined) grp.monthly_limit_usd = body.monthly_limit_usd as number | null
+          grp.updated_at = new Date().toISOString()
+          recordAudit(s.id, 'subsite.self_operated_group.update', 'self_operated_group', String(grp.id))
+          return clone(grp)
+        }
+        if (method === 'DELETE') {
+          const [removed] = selfOperatedGroups.splice(idx, 1)
+          for (const acc of selfOperatedAccounts) {
+            acc.group_ids = (acc.group_ids || []).filter((id) => id !== removed.id)
+          }
+          recordAudit(s.id, 'subsite.self_operated_group.delete', 'self_operated_group', String(removed.id))
+          return { message: 'deleted' }
+        }
+      }
+
+      // ==================== R3: Owner Zero-Cost Bonus Redeem Codes ====================
+      if (path === '/api/v1/subsite-admin/bonus-redeem-codes') {
+        if (method === 'GET') {
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const statusFilter = (query.get('status') || '').trim().toLowerCase()
+          const filtered = bonusRedeemCodes
+            .filter((item) => {
+              if (statusFilter && item.status.toLowerCase() !== statusFilter) return false
+              if (search) {
+                return (
+                  item.code_prefix.toLowerCase().includes(search) ||
+                  item.full_code.toLowerCase().includes(search) ||
+                  (item.notes || '').toLowerCase().includes(search)
+                )
+              }
+              return true
+            })
+            .map(({ full_code: _hidden, ...pub }) => pub)
+          return clone(paginate(filtered, query))
+        }
+        if (method === 'POST') {
+          const value = Number(body.value)
+          const count = Number(body.count)
+          if (!Number.isFinite(value) || value <= 0 || !Number.isInteger(count) || count < 1 || count > 100) {
+            throw new PreviewError(400, '请输入有效的赠金面额和数量')
+          }
+          const createdCodes: string[] = []
+          const createdAt = new Date().toISOString()
+          for (let i = 0; i < count; i++) {
+            const id = nextId++
+            const fullCode = `BONUS-DEMO-${id}`
+            createdCodes.push(fullCode)
+            bonusRedeemCodes.unshift({
+              id,
+              code_prefix: `BONUS-DEMO-${id}`,
+              full_code: fullCode,
+              code: fullCode,
+              value,
+              status: 'unused',
+              notes: typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null,
+              expires_at: typeof body.expires_at === 'string' ? body.expires_at : at(30 * DAY),
+              used_by: null,
+              used_by_email: null,
+              used_at: null,
+              created_at: createdAt,
+            })
+          }
+          recordAudit(s.id, 'subsite.bonus_redeem_codes.create', 'bonus_redeem_code', String(count), {
+            value,
+            count,
+          })
+          return { codes: createdCodes, count, value }
+        }
+      }
+      const bonusRevokeMatch = path.match(/^\/api\/v1\/subsite-admin\/bonus-redeem-codes\/(\d+)\/revoke$/)
+      if (method === 'POST' && bonusRevokeMatch) {
+        const item = bonusRedeemCodes.find((c) => c.id === Number(bonusRevokeMatch[1]))
+        if (!item) throw new PreviewError(404, '赠金码不存在')
+        if (item.status !== 'unused') throw new PreviewError(409, '仅可作废未核销的赠金码')
+        item.status = 'revoked'
+        recordAudit(s.id, 'subsite.bonus_redeem_code.revoke', 'bonus_redeem_code', String(item.id))
+        return { message: 'revoked' }
+      }
+    }
+
+    // ==================== User Subsite Bonus Summary ====================
+    if (method === 'GET' && path === '/api/v1/user/subsite-bonus') {
+      const summary: SubsiteBonusWalletSummary = {
+        subsite_id: Number(ownerUser.subsite_id || ownerUser.owned_subsite_id || 101),
+        balance: Number(ownerUser.subsite_bonus_balance || 0),
+        total_redeemed: bonusLedger.filter((e) => e.amount > 0).reduce((sum, e) => sum + e.amount, 0),
+        total_consumed: bonusLedger.filter((e) => e.amount < 0).reduce((sum, e) => sum + Math.abs(e.amount), 0),
+        ledger: paginate(bonusLedger, query),
+      }
+      return clone(summary)
     }
 
     // ==================== Super-Admin Subsites (`/api/v1/admin/subsites*`) ====================
@@ -2160,10 +2730,153 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         })
         return toSecurityDTO(item.id)
       }
+
+      // ==================== Super-Admin Self-Operated Supervision ====================
+      if (method === 'GET' && path === '/api/v1/admin/subsites/self-operated/groups') {
+        syncSelfOperatedGroupCounts()
+        const subsiteIdFilter = Number(query.get('subsite_id') || 0)
+        const platform = (query.get('platform') || '').trim().toLowerCase()
+        const statusFilter = (query.get('status') || '').trim().toLowerCase()
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const rows: AdminSelfOperatedGroup[] = selfOperatedGroups
+          .map((grp) => {
+            const sub = subsites.find((s) => s.id === (grp.subsite_id || 101))
+            return {
+              id: grp.id,
+              subsite_id: grp.subsite_id || 101,
+              subsite_name: sub?.site_name || 'Partner Demo AI',
+              name: grp.name,
+              description: grp.description ?? null,
+              platform: grp.platform,
+              rate_multiplier: grp.rate_multiplier,
+              is_exclusive: grp.is_exclusive,
+              status: grp.status,
+              is_self_operated: true,
+              self_operated_funding_mode: grp.self_operated_funding_mode,
+              account_count: grp.account_count,
+              active_account_count: grp.active_account_count,
+              created_at: grp.created_at,
+              updated_at: grp.updated_at,
+            }
+          })
+          .filter((item) => {
+            if (subsiteIdFilter > 0 && item.subsite_id !== subsiteIdFilter) return false
+            if (platform && item.platform.toLowerCase() !== platform) return false
+            if (statusFilter && item.status.toLowerCase() !== statusFilter) return false
+            if (search && !item.name.toLowerCase().includes(search)) return false
+            return true
+          })
+        return clone(paginate(rows, query))
+      }
+      const adminSelfGrpMatch = path.match(/^\/api\/v1\/admin\/subsites\/self-operated\/groups\/(\d+)\/status$/)
+      if (method === 'PATCH' && adminSelfGrpMatch) {
+        const grp = selfOperatedGroups.find((g) => g.id === Number(adminSelfGrpMatch[1]))
+        if (!grp) throw new PreviewError(404, '自营分组不存在')
+        grp.status = body.status === 'disabled' ? 'disabled' : 'active'
+        grp.updated_at = new Date().toISOString()
+        recordAudit(grp.subsite_id || 101, 'admin.subsite.self_operated_group.status.update', 'self_operated_group', String(grp.id), {
+          status: grp.status,
+          reason: typeof body.reason === 'string' ? body.reason : undefined,
+        })
+        return clone({
+          ...grp,
+          subsite_id: grp.subsite_id || 101,
+          subsite_name: 'Partner Demo AI',
+          is_self_operated: true,
+        })
+      }
+      if (method === 'GET' && path === '/api/v1/admin/subsites/self-operated/accounts') {
+        const subsiteIdFilter = Number(query.get('subsite_id') || 0)
+        const platform = (query.get('platform') || '').trim().toLowerCase()
+        const typeFilter = (query.get('type') || '').trim().toLowerCase()
+        const statusFilter = (query.get('status') || '').trim().toLowerCase()
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const rows: AdminSelfOperatedAccount[] = selfOperatedAccounts
+          .map((acc) => ({
+            id: acc.id,
+            subsite_id: 101,
+            subsite_name: 'Partner Demo AI',
+            name: acc.name,
+            platform: acc.platform,
+            type: acc.type,
+            status: acc.status,
+            schedulable: acc.schedulable,
+            concurrency: acc.concurrency,
+            priority: acc.priority,
+            rate_multiplier: acc.rate_multiplier ?? 1,
+            group_ids: acc.group_ids ?? [],
+            last_used_at: acc.last_used_at ?? null,
+            expires_at: acc.expires_at ?? null,
+            error_message: acc.error_message,
+            created_at: acc.created_at,
+            updated_at: acc.updated_at,
+          }))
+          .filter((item) => {
+            if (subsiteIdFilter > 0 && item.subsite_id !== subsiteIdFilter) return false
+            if (platform && item.platform.toLowerCase() !== platform) return false
+            if (typeFilter && item.type.toLowerCase() !== typeFilter) return false
+            if (statusFilter && item.status.toLowerCase() !== statusFilter) return false
+            if (search && !item.name.toLowerCase().includes(search)) return false
+            return true
+          })
+        return clone(paginate(rows, query))
+      }
+      const adminSelfAccMatch = path.match(/^\/api\/v1\/admin\/subsites\/self-operated\/accounts\/(\d+)\/status$/)
+      if (method === 'PATCH' && adminSelfAccMatch) {
+        const acc = selfOperatedAccounts.find((a) => a.id === Number(adminSelfAccMatch[1]))
+        if (!acc) throw new PreviewError(404, '自营上游账号不存在')
+        if (body.status === 'active' || body.status === 'disabled') acc.status = body.status
+        if (typeof body.schedulable === 'boolean') acc.schedulable = body.schedulable
+        acc.updated_at = new Date().toISOString()
+        syncSelfOperatedGroupCounts()
+        recordAudit(101, 'admin.subsite.self_operated_account.status.update', 'self_operated_account', String(acc.id), {
+          status: acc.status,
+          schedulable: acc.schedulable,
+          reason: typeof body.reason === 'string' ? body.reason : undefined,
+        })
+        return clone({
+          ...acc,
+          subsite_id: 101,
+          subsite_name: 'Partner Demo AI',
+        })
+      }
     }
 
     return undefined
   }
 
-  return { handle, getSelfApplyEnabled: () => selfApplyEnabled }
+  function tryRedeemBonusCode(code: string): { value: number; new_subsite_bonus_balance: number; subsite_id: number } | null {
+    const normalized = code.trim().toUpperCase()
+    const match = bonusRedeemCodes.find((c) => c.full_code.toUpperCase() === normalized)
+    if (!match) return null
+    if (match.status !== 'unused') {
+      throw new PreviewError(409, '该本地演示赠金码已在当前进程使用或已作废')
+    }
+    match.status = 'used'
+    match.used_by = ownerUser.id
+    match.used_by_email = ownerUser.email
+    match.used_at = new Date().toISOString()
+    const before = Number(ownerUser.subsite_bonus_balance || 0)
+    const after = Math.round((before + match.value) * 100) / 100
+    ownerUser.subsite_bonus_balance = after
+    bonusLedger.unshift({
+      id: nextId++,
+      subsite_id: 101,
+      user_id: ownerUser.id,
+      action: 'grant',
+      amount: match.value,
+      balance_before: before,
+      balance_after: after,
+      redeem_code_id: match.id,
+      remark: `兑换分站赠金码 ${match.full_code}`,
+      created_at: match.used_at,
+    })
+    return {
+      value: match.value,
+      new_subsite_bonus_balance: after,
+      subsite_id: 101,
+    }
+  }
+
+  return { handle, getSelfApplyEnabled: () => selfApplyEnabled, tryRedeemBonusCode }
 }

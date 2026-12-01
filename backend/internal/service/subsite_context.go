@@ -45,19 +45,27 @@ const (
 	SubsiteMaxMonetaryAmount = 1e9
 	SubsiteMaxRateMultiplier = 1000.0
 
-	SubsiteLedgerSourceUsage             = "usage"
-	SubsiteLedgerSourceMedia             = "media"
-	SubsiteLedgerSourceBatchImage        = "batch_image"
-	SubsiteLedgerSourceVideo             = "video"
-	SubsiteLedgerSourceWS                = "ws"
-	SubsiteLedgerSourceTool              = "tool"
-	SubsiteLedgerSourceRefundReversal    = "refund_reversal"
-	SubsiteLedgerSourceThaw              = "thaw"
-	SubsiteLedgerSourceTransferToBalance = "transfer_to_balance"
-	SubsiteLedgerSourceRedeemCodeIssue   = "redeem_code_issue"
-	SubsiteLedgerSourceRedeemCodeRevoke  = "redeem_code_revoke"
-	SubsiteLedgerSourceSubUserTransfer   = "sub_user_transfer"
-	SubsiteLedgerSourceAdminAdjust       = "admin_adjust"
+	SubsiteLedgerSourceUsage                = "usage"
+	SubsiteLedgerSourceMedia                = "media"
+	SubsiteLedgerSourceBatchImage           = "batch_image"
+	SubsiteLedgerSourceVideo                = "video"
+	SubsiteLedgerSourceWS                   = "ws"
+	SubsiteLedgerSourceTool                 = "tool"
+	SubsiteLedgerSourceRefundReversal       = "refund_reversal"
+	SubsiteLedgerSourceThaw                 = "thaw"
+	SubsiteLedgerSourceTransferToBalance    = "transfer_to_balance"
+	SubsiteLedgerSourceRedeemCodeIssue      = "redeem_code_issue"
+	SubsiteLedgerSourceRedeemCodeRevoke     = "redeem_code_revoke"
+	SubsiteLedgerSourceSubUserTransfer      = "sub_user_transfer"
+	SubsiteLedgerSourceAdminAdjust          = "admin_adjust"
+	SubsiteLedgerSourceInviteRebateExcess   = "invite_rebate_excess"
+	SubsiteLedgerSourceInviteRebateReversal = "invite_rebate_reversal"
+
+	SubsiteBonusActionRedeem       = "redeem"
+	SubsiteBonusActionConsume      = "consume"
+	SubsiteBonusActionClampConsume = "clamp_consume"
+	SubsiteBonusActionRefund       = "refund"
+	SubsiteBonusActionAdjust       = "adjust"
 
 	SubsiteLedgerStatusFrozen   = "frozen"
 	SubsiteLedgerStatusThawed   = "thawed"
@@ -105,6 +113,11 @@ var (
 	ErrSubsiteOwnerInSubsiteTeam         = infraerrors.Conflict("SUBSITE_OWNER_IN_SUBSITE_TEAM", "user owns a subsite-scoped team and must dissolve or transfer it first")
 	ErrSubsiteMainAccountLoginForbidden  = infraerrors.Forbidden("SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN", "该账号归属主站，请在主站登录或在此分站注册新账号")
 	ErrSubsiteCrossTenantLoginForbidden  = infraerrors.Forbidden("SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN", "该账号归属其他分站，请在对应站点登录或在此分站注册新账号")
+	ErrSubsiteBonusInsufficient          = infraerrors.BadRequest("SUBSITE_BONUS_INSUFFICIENT", "insufficient subsite bonus balance")
+	ErrSubsiteSelfOperatedIsolation      = infraerrors.Forbidden("SUBSITE_SELF_OPERATED_ISOLATION", "self-operated group and account cannot be mixed across sites")
+	ErrSubsiteFundingModeInvalid         = infraerrors.BadRequest("SUBSITE_FUNDING_MODE_INVALID", "invalid self-operated funding mode")
+	ErrSubsiteInviteRateInvalid          = infraerrors.BadRequest("SUBSITE_INVITE_RATE_INVALID", "invalid subsite invite rebate rate")
+	ErrSubsiteAffiliateCycle             = infraerrors.BadRequest("SUBSITE_AFFILIATE_CYCLE", "subsite owner cannot invite themselves or form a circular invite chain")
 )
 
 // IsSubsiteLoginForbiddenError reports whether err is a subsite-domain login
@@ -144,21 +157,23 @@ func EnsureSubsiteAllowsUser(ctx context.Context, user *User) error {
 
 // SubsiteTenant represents the immutable resolved tenant context attached to a request.
 type SubsiteTenant struct {
-	ID                    int64   `json:"id"`
-	OwnerUserID           int64   `json:"owner_user_id"`
-	Status                string  `json:"status"`
-	Domain                string  `json:"domain"`
-	DomainStatus          string  `json:"domain_status"`
-	SiteName              string  `json:"site_name"`
-	SiteSubtitle          string  `json:"site_subtitle"`
-	LogoURL               string  `json:"logo_url"`
-	ContactURL            string  `json:"contact_url"`
-	FooterText            string  `json:"footer_text"`
-	ShowMainAnnouncements *bool   `json:"show_main_announcements,omitempty"`
-	RebateMode            string  `json:"rebate_mode"`
-	MaxMarkupRatio        float64 `json:"max_markup_ratio"`
-	CommissionFreezeDays  int     `json:"commission_freeze_days"`
-	DailyTransferLimit    float64 `json:"daily_transfer_limit"`
+	ID                      int64    `json:"id"`
+	OwnerUserID             int64    `json:"owner_user_id"`
+	Status                  string   `json:"status"`
+	Domain                  string   `json:"domain"`
+	DomainStatus            string   `json:"domain_status"`
+	SiteName                string   `json:"site_name"`
+	SiteSubtitle            string   `json:"site_subtitle"`
+	LogoURL                 string   `json:"logo_url"`
+	ContactURL              string   `json:"contact_url"`
+	FooterText              string   `json:"footer_text"`
+	ShowMainAnnouncements   *bool    `json:"show_main_announcements,omitempty"`
+	RebateMode              string   `json:"rebate_mode"`
+	InviteRebateEnabled     bool     `json:"invite_rebate_enabled"`
+	InviteRebateRatePercent *float64 `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio          float64  `json:"max_markup_ratio"`
+	CommissionFreezeDays    int      `json:"commission_freeze_days"`
+	DailyTransferLimit      float64  `json:"daily_transfer_limit"`
 }
 
 // ShouldShowMainAnnouncements reports whether main-site announcements marked

@@ -333,6 +333,8 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 					group.FieldProfitSafetyBuffer,
 					group.FieldSubsiteDistributable,
 					group.FieldSubsiteMinRateMultiplier,
+					group.FieldSubsiteID,
+					group.FieldSelfOperatedFundingMode,
 				)
 			})
 	})
@@ -1448,6 +1450,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		ProfitSafetyBuffer:              g.ProfitSafetyBuffer,
 		SubsiteDistributable:            g.SubsiteDistributable,
 		SubsiteMinRateMultiplier:        g.SubsiteMinRateMultiplier,
+		SubsiteID:                       g.SubsiteID,
+		SelfOperatedFundingMode:         g.SelfOperatedFundingMode,
 		CreatedAt:                       g.CreatedAt,
 		UpdatedAt:                       g.UpdatedAt,
 	}

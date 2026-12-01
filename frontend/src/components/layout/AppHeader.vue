@@ -71,6 +71,16 @@
             <span class="text-muted">{{ balanceTotalText }}</span>
             <span class="font-semibold text-highlighted">{{ formatHeaderMoney(totalBalance) }}</span>
           </div>
+          <div
+            v-if="showSubsiteBonus"
+            class="mt-2 flex items-center justify-between border-t border-dashed border-default pt-2"
+            data-testid="header-subsite-bonus"
+          >
+            <span class="text-muted">{{ balanceSubsiteBonusText }}</span>
+            <span class="font-semibold text-emerald-600 dark:text-emerald-400">
+              {{ formatHeaderMoney(subsiteBonusBalance) }}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -119,9 +129,12 @@ const balanceSync = useBalanceSyncIndicator(() => authStore.userSyncState)
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
 const totalBalance = computed(() => availableBalance.value + frozenBalance.value)
+const subsiteBonusBalance = computed(() => Number(user.value?.subsite_bonus_balance || 0))
+const showSubsiteBonus = computed(() => authStore.isSubsiteUser || subsiteBonusBalance.value > 0)
 const balanceAvailableText = computed(() => t('common.availableBalance') === 'common.availableBalance' ? '可用余额' : t('common.availableBalance'))
 const balanceFrozenText = computed(() => t('common.frozenBalance') === 'common.frozenBalance' ? '冻结金额' : t('common.frozenBalance'))
 const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
+const balanceSubsiteBonusText = computed(() => t('common.subsiteBonusBalance') === 'common.subsiteBonusBalance' ? '分站赠金' : t('common.subsiteBonusBalance'))
 const balanceFrozenLabel = computed(() => `${balanceFrozenText.value} ${formatHeaderMoney(frozenBalance.value)}`)
 
 // Nuxt UI's own strings (zh_cn / en follow the app locale through UApp).

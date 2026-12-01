@@ -74,9 +74,16 @@ func RegisterSubsiteAdminRoutes(
 	group.PUT("/users/:id/allowed-groups", h.SubsiteAdmin.UpdateUserAllowedGroups)
 	group.PUT("/users/:id/group-rates/:group_id", h.SubsiteAdmin.SetUserGroupRate)
 	group.DELETE("/users/:id/group-rates/:group_id", h.SubsiteAdmin.DeleteUserGroupRate)
+	group.PUT("/users/:id/affiliate-rate", stepUp, h.SubsiteAdmin.SetUserAffiliateRate)
+	group.DELETE("/users/:id/affiliate-rate", stepUp, h.SubsiteAdmin.DeleteUserAffiliateRate)
 	group.POST("/users/:id/reset-password", stepUp, h.SubsiteAdmin.ResetUserPassword)
 	group.GET("/users/:id/api-keys", h.SubsiteAdmin.ListUserAPIKeys)
 	group.POST("/users/:id/api-keys/:key_id/disable", stepUp, h.SubsiteAdmin.DisableUserAPIKey)
+
+	// Subsite Custom Invite Rebate Config & Per-User Rates (R1)
+	group.GET("/affiliate-config", h.SubsiteAdmin.GetAffiliateConfig)
+	group.PUT("/affiliate-config", stepUp, h.SubsiteAdmin.UpdateAffiliateConfig)
+	group.GET("/affiliate-user-rates", h.SubsiteAdmin.ListAffiliateUserRates)
 
 	// Orders, Commission Ledger & Wallet
 	group.GET("/orders", h.SubsiteAdmin.ListOrders)
@@ -87,6 +94,9 @@ func RegisterSubsiteAdminRoutes(
 	group.GET("/redeem-codes", h.SubsiteAdmin.ListRedeemCodes)
 	group.POST("/redeem-codes", stepUp, h.SubsiteAdmin.CreateRedeemCodes)
 	group.POST("/redeem-codes/:id/revoke", stepUp, h.SubsiteAdmin.RevokeRedeemCode)
+	group.GET("/bonus-redeem-codes", h.SubsiteAdmin.ListBonusRedeemCodes)
+	group.POST("/bonus-redeem-codes", stepUp, h.SubsiteAdmin.CreateBonusRedeemCodes)
+	group.POST("/bonus-redeem-codes/:id/revoke", stepUp, h.SubsiteAdmin.RevokeBonusRedeemCode)
 	group.POST("/balance-transfers", stepUp, h.SubsiteAdmin.CreateBalanceTransfer)
 
 	// Tickets
@@ -112,4 +122,26 @@ func RegisterSubsiteAdminRoutes(
 	} else {
 		group.POST("/security/smtp/test", stepUp, h.SubsiteAdmin.TestSecuritySMTP)
 	}
+
+	// Self-Operated Upstream Accounts & Groups (R2)
+	selfAccounts := group.Group("/self-operated/accounts")
+	selfAccounts.GET("", h.SubsiteAdmin.ListSelfOperatedAccounts)
+	selfAccounts.GET("/:id", h.SubsiteAdmin.GetSelfOperatedAccount)
+	selfAccounts.POST("", stepUp, h.SubsiteAdmin.CreateSelfOperatedAccount)
+	selfAccounts.PUT("/:id", stepUp, h.SubsiteAdmin.UpdateSelfOperatedAccount)
+	selfAccounts.PATCH("/:id/status", stepUp, h.SubsiteAdmin.ToggleSelfOperatedAccountStatus)
+	selfAccounts.PUT("/:id/status", stepUp, h.SubsiteAdmin.ToggleSelfOperatedAccountStatus)
+	selfAccounts.DELETE("/:id", stepUp, h.SubsiteAdmin.DeleteSelfOperatedAccount)
+
+	selfGroups := group.Group("/self-operated/groups")
+	selfGroups.GET("", h.SubsiteAdmin.ListSelfOperatedGroups)
+	selfGroups.GET("/:id", h.SubsiteAdmin.GetSelfOperatedGroup)
+	selfGroups.POST("", h.SubsiteAdmin.CreateSelfOperatedGroup)
+	selfGroups.PUT("/:id", h.SubsiteAdmin.UpdateSelfOperatedGroup)
+	selfGroups.PATCH("/:id/status", h.SubsiteAdmin.ToggleSelfOperatedGroupStatus)
+	selfGroups.PUT("/:id/status", h.SubsiteAdmin.ToggleSelfOperatedGroupStatus)
+	selfGroups.PATCH("/:id/funding-mode", h.SubsiteAdmin.SwitchSelfOperatedGroupFundingMode)
+	selfGroups.PUT("/:id/funding-mode", h.SubsiteAdmin.SwitchSelfOperatedGroupFundingMode)
+	selfGroups.PUT("/:id/accounts", h.SubsiteAdmin.BindSelfOperatedGroupAccounts)
+	selfGroups.DELETE("/:id", h.SubsiteAdmin.DeleteSelfOperatedGroup)
 }

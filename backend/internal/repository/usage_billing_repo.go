@@ -13,13 +13,15 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"github.com/shopspring/decimal"
 )
 
 // usageBillingMergeFallbackLogInterval 限制「要求合并结算但没有消费者」日志的频率。
 const usageBillingMergeFallbackLogInterval = time.Minute
 
 type usageBillingRepository struct {
-	db *sql.DB
+	db               *sql.DB
+	subsiteBonusRepo service.SubsiteBonusRepository
 
 	// mergeBalanceSettlement 把普通余额扣费改走持久化队列 billing_balance_settlements，
 	// 由 UsageBalanceSettlementWorker 按用户合并成一次 users.balance 更新。
@@ -27,6 +29,13 @@ type usageBillingRepository struct {
 	mergeBalanceSettlement bool
 
 	lastMergeFallbackLog atomic.Int64
+}
+
+// SetSubsiteBonusRepository overrides the bonus wallet repository used inside atomic usage billing transactions.
+func (r *usageBillingRepository) SetSubsiteBonusRepository(repo service.SubsiteBonusRepository) {
+	if r != nil {
+		r.subsiteBonusRepo = repo
+	}
 }
 
 // NewUsageBillingRepository builds the billing repository with the legacy
@@ -48,8 +57,13 @@ func newUsageBillingRepository(sqlDB *sql.DB, cfg *config.Config) service.UsageB
 	if cfg != nil {
 		mergeBalanceSettlement = cfg.Billing.BalanceMergeSettlementEnabled
 	}
+	var bonusRepo service.SubsiteBonusRepository
+	if sqlDB != nil {
+		bonusRepo = NewSubsiteBonusRepository(sqlDB)
+	}
 	return &usageBillingRepository{
 		db:                     sqlDB,
+		subsiteBonusRepo:       bonusRepo,
 		mergeBalanceSettlement: mergeBalanceSettlement,
 	}
 }
@@ -252,51 +266,77 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 }
 
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
-	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
+	if cmd.SubsiteSelfOperated && cmd.SubsiteFundingMode == service.SubsiteFundingModeBonusOnly {
+		if cmd.SubsiteBonusCost > 0 && cmd.SubsiteID != nil && *cmd.SubsiteID > 0 {
+			if r.subsiteBonusRepo == nil {
+				return errors.New("subsite bonus repository is unavailable")
+			}
+			debitRes, err := r.subsiteBonusRepo.DebitForConsumptionAtomic(withBonusSQLTx(ctx, tx), service.SubsiteBonusDebitInput{
+				SubsiteID:         *cmd.SubsiteID,
+				UserID:            cmd.UserID,
+				Amount:            decimal.NewFromFloat(cmd.SubsiteBonusCost).Truncate(8),
+				RequestID:         cmd.RequestID,
+				Action:            service.SubsiteBonusActionConsume,
+				Remark:            "gateway usage",
+				AllowPartialClamp: true,
+			})
+			if err != nil {
+				return err
+			}
+			if debitRes != nil {
+				deducted, _ := debitRes.Deducted.Float64()
+				after, _ := debitRes.BalanceAfter.Float64()
+				result.SubsiteBonusDeducted = deducted
+				result.SubsiteBonusAfter = &after
+			}
+		}
+	} else if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
 		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost); err != nil {
 			return err
 		}
 	}
 
-	if cmd.BalancePreauthorized {
-		if err := beginUsageBillingBalanceFinalization(ctx, tx, cmd); err != nil {
-			return err
-		}
-		result.BalanceFinalizationPending = true
-		if cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 {
-			_, _, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, false)
-			if err != nil {
+	if !cmd.SubsiteSelfOperated || cmd.SubsiteFundingMode != service.SubsiteFundingModeBonusOnly {
+		if cmd.BalancePreauthorized {
+			if err := beginUsageBillingBalanceFinalization(ctx, tx, cmd); err != nil {
 				return err
 			}
-			result.TeamBudgetExhausted = budgetExhausted
-			result.TeamMemberQuotaExhausted = memberQuotaExhausted
-		}
-	} else if cmd.BalanceCost > 0 {
-		if cmd.TeamID != nil && *cmd.TeamID > 0 {
-			newBalance, sufficient, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, true)
-			if err != nil {
-				return err
+			result.BalanceFinalizationPending = true
+			if cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 {
+				_, _, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, false)
+				if err != nil {
+					return err
+				}
+				result.TeamBudgetExhausted = budgetExhausted
+				result.TeamMemberQuotaExhausted = memberQuotaExhausted
 			}
-			result.NewBalance = &newBalance
-			result.BalanceOverdrafted = !sufficient
-			result.TeamBudgetExhausted = budgetExhausted
-			result.TeamMemberQuotaExhausted = memberQuotaExhausted
-		} else if r.balanceMergeSettlementActive() {
-			// 合并结算：只把扣费作为不可变事件持久化到队列（与 dedup 认领同一事务，
-			// 因此和直接扣费一样精确一次）。真正的 users.balance 更新由
-			// UsageBalanceSettlementWorker 按用户合并执行，同一用户的并发扣费不再
-			// 争抢同一行锁。金额、最终余额和失败语义与直接扣费一致。
-			if err := enqueueUsageBillingBalance(ctx, tx, cmd); err != nil {
-				return err
+		} else if cmd.BalanceCost > 0 {
+			if cmd.TeamID != nil && *cmd.TeamID > 0 {
+				newBalance, sufficient, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, true)
+				if err != nil {
+					return err
+				}
+				result.NewBalance = &newBalance
+				result.BalanceOverdrafted = !sufficient
+				result.TeamBudgetExhausted = budgetExhausted
+				result.TeamMemberQuotaExhausted = memberQuotaExhausted
+			} else if r.balanceMergeSettlementActive() {
+				// 合并结算：只把扣费作为不可变事件持久化到队列（与 dedup 认领同一事务，
+				// 因此和直接扣费一样精确一次）。真正的 users.balance 更新由
+				// UsageBalanceSettlementWorker 按用户合并执行，同一用户的并发扣费不再
+				// 争抢同一行锁。金额、最终余额和失败语义与直接扣费一致。
+				if err := enqueueUsageBillingBalance(ctx, tx, cmd); err != nil {
+					return err
+				}
+				result.BalanceSettlementDeferred = true
+			} else {
+				newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+				if err != nil {
+					return err
+				}
+				result.NewBalance = &newBalance
+				result.BalanceOverdrafted = !sufficient
 			}
-			result.BalanceSettlementDeferred = true
-		} else {
-			newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
-			if err != nil {
-				return err
-			}
-			result.NewBalance = &newBalance
-			result.BalanceOverdrafted = !sufficient
 		}
 	}
 

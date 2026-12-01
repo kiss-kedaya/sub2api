@@ -44,6 +44,12 @@ const (
 	FieldGroupID = "group_id"
 	// FieldSubscriptionID holds the string denoting the subscription_id field in the database.
 	FieldSubscriptionID = "subscription_id"
+	// FieldSubsiteID holds the string denoting the subsite_id field in the database.
+	FieldSubsiteID = "subsite_id"
+	// FieldSubsiteFundingMode holds the string denoting the subsite_funding_mode field in the database.
+	FieldSubsiteFundingMode = "subsite_funding_mode"
+	// FieldSubsiteBonusDeducted holds the string denoting the subsite_bonus_deducted field in the database.
+	FieldSubsiteBonusDeducted = "subsite_bonus_deducted"
 	// FieldInputTokens holds the string denoting the input_tokens field in the database.
 	FieldInputTokens = "input_tokens"
 	// FieldOutputTokens holds the string denoting the output_tokens field in the database.
@@ -175,6 +181,9 @@ var Columns = []string{
 	FieldBillingMode,
 	FieldGroupID,
 	FieldSubscriptionID,
+	FieldSubsiteID,
+	FieldSubsiteFundingMode,
+	FieldSubsiteBonusDeducted,
 	FieldInputTokens,
 	FieldOutputTokens,
 	FieldCacheCreationTokens,
@@ -236,6 +245,10 @@ var (
 	BillingTierValidator func(string) error
 	// BillingModeValidator is a validator for the "billing_mode" field. It is called by the builders before save.
 	BillingModeValidator func(string) error
+	// SubsiteFundingModeValidator is a validator for the "subsite_funding_mode" field. It is called by the builders before save.
+	SubsiteFundingModeValidator func(string) error
+	// DefaultSubsiteBonusDeducted holds the default value on creation for the "subsite_bonus_deducted" field.
+	DefaultSubsiteBonusDeducted float64
 	// DefaultInputTokens holds the default value on creation for the "input_tokens" field.
 	DefaultInputTokens int
 	// DefaultOutputTokens holds the default value on creation for the "output_tokens" field.
@@ -373,6 +386,21 @@ func ByGroupID(opts ...sql.OrderTermOption) OrderOption {
 // BySubscriptionID orders the results by the subscription_id field.
 func BySubscriptionID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSubscriptionID, opts...).ToFunc()
+}
+
+// BySubsiteID orders the results by the subsite_id field.
+func BySubsiteID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteID, opts...).ToFunc()
+}
+
+// BySubsiteFundingMode orders the results by the subsite_funding_mode field.
+func BySubsiteFundingMode(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteFundingMode, opts...).ToFunc()
+}
+
+// BySubsiteBonusDeducted orders the results by the subsite_bonus_deducted field.
+func BySubsiteBonusDeducted(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteBonusDeducted, opts...).ToFunc()
 }
 
 // ByInputTokens orders the results by the input_tokens field.

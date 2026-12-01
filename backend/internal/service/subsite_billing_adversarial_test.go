@@ -417,6 +417,10 @@ func (r *advSubsiteRepo) TransferFromOwnerToSubUserAtomic(_ context.Context, _ S
 	return nil
 }
 
+func (r *advSubsiteRepo) GetSubsiteUserInviteRate(_ context.Context, _, _ int64) (*SubsiteUserInviteRate, error) {
+	return nil, nil
+}
+
 type advAffiliateRepo struct {
 	AffiliateRepository
 	mu          sync.Mutex

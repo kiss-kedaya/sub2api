@@ -29,6 +29,10 @@ const { apiMock, searchUsersMock, showSuccessMock, showErrorMock } = vi.hoisted(
     closeApplication: vi.fn(),
     getSecurityStatus: vi.fn(),
     resetSecurity: vi.fn(),
+    listSelfOperatedGroups: vi.fn(),
+    updateSelfOperatedGroupStatus: vi.fn(),
+    listSelfOperatedAccounts: vi.fn(),
+    updateSelfOperatedAccountStatus: vi.fn(),
   },
   searchUsersMock: vi.fn(),
   showSuccessMock: vi.fn(),
@@ -1224,7 +1228,78 @@ describe('Admin SubsitesView', () => {
     expect(wrapper.find('[data-testid="save-distributable-group-1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="save-distributable-group-2"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="save-distributable-group-3"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 
+  it('supervises subsite self-operated groups and accounts with force status toggles', async () => {
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8101,
+          subsite_id: 101,
+          subsite_name: 'Partner Alpha',
+          name: 'Self Claude Bonus',
+          platform: 'anthropic',
+          rate_multiplier: 1.0,
+          is_exclusive: false,
+          status: 'active',
+          is_self_operated: true,
+          self_operated_funding_mode: 'bonus_only',
+          account_count: 1,
+          active_account_count: 1,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9101,
+          subsite_id: 101,
+          subsite_name: 'Partner Alpha',
+          name: 'Upstream Node #1',
+          platform: 'anthropic',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 20,
+          priority: 50,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.updateSelfOperatedGroupStatus.mockResolvedValue({ id: 8101, status: 'disabled' })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    await clickAdminTab(wrapper, 'admin.subsites.tabs.selfOperated')
+    expect(apiMock.listSelfOperatedGroups).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Self Claude Bonus')
+
+    await wrapper.get('[data-testid="admin-toggle-self-operated-group-8101"]').trigger('click')
+    await wrapper.get('[data-testid="admin-self-operated-status-reason"]').setValue('Policy audit')
+    await wrapper.get('#admin-self-operated-status-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSelfOperatedGroupStatus).toHaveBeenCalledWith(8101, {
+      status: 'disabled',
+      reason: 'Policy audit',
+    })
+
+    await wrapper.get('[data-testid="admin-self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Upstream Node #1')
     wrapper.unmount()
   })
 })

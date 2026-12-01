@@ -281,6 +281,9 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	// parent resolution can re-enter PostgreSQL once the worker starts.
 	base = service.WithSchedulerSnapshotContext(parent, base)
 	base = requestcapture.WithSmallHandle(base, requestcapture.SmallFromContext(parent))
+	if snap, ok := service.SubsiteSelfOperatedSnapshotFromContext(parent); ok && snap != nil {
+		base = service.WithSubsiteSelfOperatedSnapshot(base, snap)
+	}
 	// 计费结算（finalizePostUsageBilling）需要在扣费落地后更新 key 配额的实时用量镜像；
 	// 把请求级预留句柄带进 worker context，Release 仍由 wrapUsageRecordTaskContext 的
 	// Acquire 引用控制（这里只传值，不改变引用计数）。
@@ -2476,6 +2479,21 @@ func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, lookup openAIWSA
 	return withOpenAIWSTurnBillingGroup(ctx, turnKey), turnKey, nil
 }
 
+func resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx context.Context, turnKey *service.APIKey) (context.Context, context.Context, error) {
+	if turnKey != nil && turnKey.Group != nil && turnKey.Group.IsSelfOperated() {
+		if turnKey.TeamID != nil && *turnKey.TeamID > 0 {
+			return ctx, turnBillingCtx, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "team api keys are not supported on self-operated groups", service.ErrTeamSelfOperatedNotSupported)
+		}
+		snap := service.ResolveSubsiteSelfOperatedSnapshot(turnKey.Group, nil)
+		ctx = service.WithSubsiteSelfOperatedSnapshot(ctx, snap)
+		turnBillingCtx = service.WithSubsiteSelfOperatedSnapshot(turnBillingCtx, snap)
+		return ctx, turnBillingCtx, nil
+	}
+	ctx = service.ClearSubsiteSelfOperatedSnapshot(ctx)
+	turnBillingCtx = service.ClearSubsiteSelfOperatedSnapshot(turnBillingCtx)
+	return ctx, turnBillingCtx, nil
+}
+
 func (k *openAIWSTurnBillingAPIKeys) set(turn int, key *service.APIKey) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -3880,6 +3898,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						turnUser = apiKey.User
 					}
 					if turn > 1 {
+						var soErr error
+						ctx, turnBillingCtx, soErr = resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx, turnKey)
+						if soErr != nil {
+							return soErr
+						}
+						c.Request = c.Request.WithContext(ctx)
 						if err := h.billingCacheService.CheckBillingEligibility(
 							turnBillingCtx,
 							turnUser,

@@ -262,6 +262,9 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 	if account.ParentAccountID != nil {
 		builder.SetParentAccountID(*account.ParentAccountID)
 	}
+	if account.SubsiteID != nil {
+		builder.SetSubsiteID(*account.SubsiteID)
+	}
 
 	created, err := builder.Save(ctx)
 	if err != nil {
@@ -304,6 +307,34 @@ func (r *accountRepository) CreateWithAccountGroups(ctx context.Context, account
 	}
 	if err := lockLiveGroups(ctx, txClient, groupIDs); err != nil {
 		return err
+	}
+	if len(groupIDs) > 0 && account != nil {
+		uniqueGroupIDs := make([]int64, 0, len(groupIDs))
+		seenGroupIDs := make(map[int64]struct{}, len(groupIDs))
+		for _, gid := range groupIDs {
+			if gid <= 0 {
+				return service.ErrGroupNotFound
+			}
+			if _, ok := seenGroupIDs[gid]; !ok {
+				seenGroupIDs[gid] = struct{}{}
+				uniqueGroupIDs = append(uniqueGroupIDs, gid)
+			}
+		}
+		grpRows, grpErr := txClient.Group.Query().
+			Where(dbgroup.IDIn(uniqueGroupIDs...)).
+			Select(dbgroup.FieldID, dbgroup.FieldSubsiteID).
+			All(ctx)
+		if grpErr != nil {
+			return grpErr
+		}
+		if len(grpRows) != len(uniqueGroupIDs) {
+			return service.ErrGroupNotFound
+		}
+		for _, g := range grpRows {
+			if !subsiteIDPtrEqual(account.SubsiteID, g.SubsiteID) {
+				return service.ErrSubsiteSelfOperatedIsolation
+			}
+		}
 	}
 
 	if err := createAccountRecord(ctx, txClient, account); err != nil {
@@ -950,6 +981,7 @@ func (r *accountRepository) updateLockedAccount(
 
 	builder.SetQuotaDimension(dbaccount.QuotaDimension(account.QuotaDimensionOrDefault()))
 	builder.SetNillableParentAccountID(account.ParentAccountID)
+	builder.SetNillableSubsiteID(account.SubsiteID)
 
 	return builder.Save(ctx)
 }
@@ -1533,6 +1565,11 @@ func (r *accountRepository) List(ctx context.Context, params pagination.Paginati
 }
 
 func (r *accountRepository) accountListFilteredQuery(platform, accountType, status, search string, groupID int64, privacyMode string) *dbent.AccountQuery {
+	return r.accountListFilteredBaseQuery(platform, accountType, status, search, groupID, privacyMode).
+		Where(dbaccount.SubsiteIDIsNil())
+}
+
+func (r *accountRepository) accountListFilteredBaseQuery(platform, accountType, status, search string, groupID int64, privacyMode string) *dbent.AccountQuery {
 	q := r.client.Account.Query()
 
 	if platform != "" {
@@ -2544,6 +2581,41 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 	if err := lockLiveGroups(ctx, txClient, groupIDs); err != nil {
 		return err
 	}
+	if len(groupIDs) > 0 {
+		accRow, accErr := txClient.Account.Query().
+			Where(dbaccount.IDEQ(accountID)).
+			Select(dbaccount.FieldID, dbaccount.FieldSubsiteID).
+			Only(ctx)
+		if accErr != nil {
+			return translatePersistenceError(accErr, service.ErrAccountNotFound, nil)
+		}
+		uniqueGroupIDs := make([]int64, 0, len(groupIDs))
+		seenGroupIDs := make(map[int64]struct{}, len(groupIDs))
+		for _, gid := range groupIDs {
+			if gid <= 0 {
+				return service.ErrGroupNotFound
+			}
+			if _, ok := seenGroupIDs[gid]; !ok {
+				seenGroupIDs[gid] = struct{}{}
+				uniqueGroupIDs = append(uniqueGroupIDs, gid)
+			}
+		}
+		grpRows, grpErr := txClient.Group.Query().
+			Where(dbgroup.IDIn(uniqueGroupIDs...)).
+			Select(dbgroup.FieldID, dbgroup.FieldSubsiteID).
+			All(ctx)
+		if grpErr != nil {
+			return grpErr
+		}
+		if len(grpRows) != len(uniqueGroupIDs) {
+			return service.ErrGroupNotFound
+		}
+		for _, g := range grpRows {
+			if !subsiteIDPtrEqual(accRow.SubsiteID, g.SubsiteID) {
+				return service.ErrSubsiteSelfOperatedIsolation
+			}
+		}
+	}
 
 	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID)).Exec(ctx); err != nil {
 		return err
@@ -2731,6 +2803,7 @@ func (r *accountRepository) ListSchedulableByPlatform(ctx context.Context, platf
 			dbaccount.PlatformEQ(platform),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			dbaccount.SubsiteIDIsNil(),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
 			dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)),
@@ -2765,6 +2838,7 @@ func (r *accountRepository) ListSchedulableByPlatforms(ctx context.Context, plat
 			dbaccount.PlatformIn(platforms...),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			dbaccount.SubsiteIDIsNil(),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
 			dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)),
@@ -2785,6 +2859,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatform(ctx context.Conte
 			dbaccount.PlatformEQ(platform),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			dbaccount.SubsiteIDIsNil(),
 			dbaccount.Not(dbaccount.HasAccountGroups()),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
@@ -2809,6 +2884,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatforms(ctx context.Cont
 			dbaccount.PlatformIn(platforms...),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			dbaccount.SubsiteIDIsNil(),
 			dbaccount.Not(dbaccount.HasAccountGroups()),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
@@ -2928,6 +3004,7 @@ func (r *accountRepository) listModelAvailabilityCandidatesEnt(
 	preds := []dbpredicate.Account{
 		dbaccount.StatusEQ(service.StatusActive),
 		dbaccount.SchedulableEQ(true),
+		dbaccount.SubsiteIDIsNil(),
 		dbaccount.PlatformIn(platforms...),
 	}
 	if !includeGrouped {
@@ -4205,8 +4282,8 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 		Where(dbaccountgroup.GroupIDEQ(groupID))
 
 	// 通过 account_groups 中间表查询账号，并按需叠加状态/平台/调度能力过滤。
-	preds := make([]dbpredicate.Account, 0, 6)
-	preds = append(preds, dbaccount.DeletedAtIsNil())
+	preds := make([]dbpredicate.Account, 0, 7)
+	preds = append(preds, dbaccount.DeletedAtIsNil(), sameGroupSubsitePredicate(groupID))
 	if opts.status != "" {
 		preds = append(preds, dbaccount.StatusEQ(opts.status))
 	}
@@ -4570,6 +4647,7 @@ func accountEntityToService(m *dbent.Account) (*service.Account, error) {
 		SessionWindowStatus:     derefString(m.SessionWindowStatus),
 		ParentAccountID:         m.ParentAccountID,
 		QuotaDimension:          string(m.QuotaDimension),
+		SubsiteID:               m.SubsiteID,
 	}
 	return out, nil
 }
@@ -5011,4 +5089,74 @@ func (r *accountRepository) ListShadowsByParent(ctx context.Context, parentID in
 		out = append(out, account)
 	}
 	return out, nil
+}
+
+func sameGroupSubsitePredicate(groupID int64) dbpredicate.Account {
+	return func(s *entsql.Selector) {
+		s.Where(entsql.P(func(b *entsql.Builder) {
+			col := s.C(dbaccount.FieldSubsiteID)
+			b.WriteString("((")
+			b.WriteString(col)
+			b.WriteString(" IS NULL AND (SELECT g.subsite_id FROM groups g WHERE g.id = ")
+			b.Arg(groupID)
+			b.WriteString(" AND g.deleted_at IS NULL) IS NULL) OR (")
+			b.WriteString(col)
+			b.WriteString(" = (SELECT g.subsite_id FROM groups g WHERE g.id = ")
+			b.Arg(groupID)
+			b.WriteString(" AND g.deleted_at IS NULL)))")
+		}))
+	}
+}
+
+func (r *accountRepository) listSubsiteScopedAccounts(ctx context.Context, q *dbent.AccountQuery, params pagination.PaginationParams) ([]service.Account, *pagination.PaginationResult, error) {
+	total, err := q.Clone().Count(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	accountsQuery := q.Offset(params.Offset()).Limit(params.Limit())
+	for _, order := range accountListOrder(params) {
+		accountsQuery = accountsQuery.Order(order)
+	}
+	accounts, err := accountsQuery.All(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	outAccounts, err := r.accountsToService(ctx, accounts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return outAccounts, paginationResultFromTotal(int64(total), params), nil
+}
+
+func (r *accountRepository) ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {
+	if subsiteID <= 0 {
+		return []service.Account{}, paginationResultFromTotal(0, params), nil
+	}
+	q := r.accountListFilteredBaseQuery(platform, accountType, status, search, 0, "").
+		Where(dbaccount.SubsiteIDEQ(subsiteID))
+	return r.listSubsiteScopedAccounts(ctx, q, params)
+}
+
+func (r *accountRepository) ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {
+	q := r.accountListFilteredBaseQuery(platform, accountType, status, search, 0, "")
+	if subsiteID != nil && *subsiteID > 0 {
+		q = q.Where(dbaccount.SubsiteIDEQ(*subsiteID))
+	} else {
+		q = q.Where(dbaccount.SubsiteIDNotNil())
+	}
+	return r.listSubsiteScopedAccounts(ctx, q, params)
+}
+
+func (r *accountRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID int64) (*service.Account, error) {
+	if id <= 0 || subsiteID <= 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	m, err := r.client.Account.Query().
+		Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
+		WithProxy().
+		Only(ctx)
+	if err != nil {
+		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+	return accountEntityToService(m)
 }

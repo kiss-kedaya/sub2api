@@ -30,6 +30,20 @@ type balancePreauthorizationRequirement interface {
 	RequiresPreauthorization(billingType int8) bool
 }
 
+type balancePreauthorizationContextRequirement interface {
+	RequiresPreauthorizationForContext(ctx context.Context, billingType int8) bool
+}
+
+func requiresGatewayPreauthorization(ctx context.Context, preauthorizer balancePreauthorizer, billingType int8) bool {
+	if ctxReq, ok := preauthorizer.(balancePreauthorizationContextRequirement); ok {
+		return ctxReq.RequiresPreauthorizationForContext(ctx, billingType)
+	}
+	if req, ok := preauthorizer.(balancePreauthorizationRequirement); ok {
+		return req.RequiresPreauthorization(billingType)
+	}
+	return true
+}
+
 func preauthorizeTextGatewayRequest(
 	ctx context.Context,
 	preauthorizer balancePreauthorizer,
@@ -65,8 +79,7 @@ func preauthorizeTextGatewayRequestWithID(
 		return nil, nil
 	}
 	billingType := service.BalancePreauthorizationBillingType(apiKey, subscription)
-	if requirement, ok := preauthorizer.(balancePreauthorizationRequirement); ok &&
-		!requirement.RequiresPreauthorization(billingType) {
+	if !requiresGatewayPreauthorization(ctx, preauthorizer, billingType) {
 		return nil, nil
 	}
 	userID := apiKey.UserID
@@ -118,8 +131,7 @@ func preauthorizeFixedAmountGatewayRequest(
 	if billingType != service.BillingTypeBalance {
 		return nil, nil
 	}
-	if requirement, ok := preauthorizer.(balancePreauthorizationRequirement); ok &&
-		!requirement.RequiresPreauthorization(billingType) {
+	if !requiresGatewayPreauthorization(ctx, preauthorizer, billingType) {
 		return nil, nil
 	}
 	fixed, ok := preauthorizer.(balanceFixedAmountPreauthorizer)
@@ -177,8 +189,7 @@ func preauthorizePerRequestGatewayRequest(
 		return nil, nil
 	}
 	billingType := service.BalancePreauthorizationBillingType(apiKey, subscription)
-	if requirement, ok := preauthorizer.(balancePreauthorizationRequirement); ok &&
-		!requirement.RequiresPreauthorization(billingType) {
+	if !requiresGatewayPreauthorization(ctx, preauthorizer, billingType) {
 		return nil, nil
 	}
 	userID := apiKey.UserID

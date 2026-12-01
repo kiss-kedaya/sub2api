@@ -435,6 +435,13 @@ func (s *BillingCacheService) reserveBalanceInflight(
 	if !isTeamKey && group != nil && group.IsSubscriptionType() && subscription != nil {
 		return nil, nil, 0, nil
 	}
+	if snap := SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil); IsSelfOperatedBonusOnly(snap) {
+		// bonus_only isolates consumption strictly to subsite_bonus_wallets; never hold or check users.balance.
+		return nil, nil, 0, nil
+	}
+	if snap := ResolveSubsiteSelfOperatedSnapshot(group, nil); IsSelfOperatedBonusOnly(snap) {
+		return nil, nil, 0, nil
+	}
 	amount := estimate
 	if cfg.MaxReservationUSD > 0 && amount > cfg.MaxReservationUSD {
 		amount = cfg.MaxReservationUSD

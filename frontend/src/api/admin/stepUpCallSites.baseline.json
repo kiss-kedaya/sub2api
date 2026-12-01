@@ -285,6 +285,8 @@
     "POST /admin/subsites/${id}/resume :: src/api/admin/subsites.ts#resumeSubsite",
     "POST /admin/subsites/${id}/suspend :: src/api/admin/subsites.ts#suspendSubsite",
     "PUT /admin/subsites/distributable-groups/${groupId} :: src/api/admin/subsites.ts#updateDistributableGroup",
+    "PATCH /admin/subsites/self-operated/accounts/${id}/status :: src/api/admin/subsites.ts#updateSelfOperatedAccountStatus",
+    "PATCH /admin/subsites/self-operated/groups/${id}/status :: src/api/admin/subsites.ts#updateSelfOperatedGroupStatus",
     "PUT /admin/subsites/config :: src/api/admin/subsites.ts#updateSubsiteConfig",
     "PUT /admin/subsites/${id}/policy :: src/api/admin/subsites.ts#updateSubsitePolicy",
     "POST /admin/system/update :: src/api/admin/system.ts#performUpdate",

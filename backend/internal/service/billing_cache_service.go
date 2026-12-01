@@ -37,10 +37,11 @@ var (
 	ErrUserPlatformWeeklyQuotaExhausted  = infraerrors.TooManyRequests("USER_PLATFORM_WEEKLY_QUOTA_EXHAUSTED", "Weekly usage quota exhausted for this platform.")
 	ErrUserPlatformMonthlyQuotaExhausted = infraerrors.TooManyRequests("USER_PLATFORM_MONTHLY_QUOTA_EXHAUSTED", "Monthly usage quota exhausted for this platform.")
 
-	ErrInsufficientTeamBalance  = infraerrors.TooManyRequests("INSUFFICIENT_TEAM_BALANCE", "Insufficient team balance")
-	ErrTeamMemberQuotaExhausted = infraerrors.TooManyRequests("TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted")
-	ErrTeamBudgetExhausted      = infraerrors.TooManyRequests("TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded")
-	ErrTeamSubscriptionDenied   = infraerrors.Forbidden("TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys")
+	ErrInsufficientTeamBalance      = infraerrors.TooManyRequests("INSUFFICIENT_TEAM_BALANCE", "Insufficient team balance")
+	ErrTeamMemberQuotaExhausted     = infraerrors.TooManyRequests("TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted")
+	ErrTeamBudgetExhausted          = infraerrors.TooManyRequests("TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded")
+	ErrTeamSubscriptionDenied       = infraerrors.Forbidden("TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys")
+	ErrTeamSelfOperatedNotSupported = infraerrors.Forbidden("TEAM_SELF_OPERATED_NOT_SUPPORTED", "Team API keys are not supported on subsite self-operated groups")
 )
 
 // subscriptionCacheData 订阅缓存数据结构（内部使用）
@@ -127,6 +128,9 @@ type BillingCacheService struct {
 	cfg                   *config.Config
 	circuitBreaker        *billingCircuitBreaker
 	userPlatformQuotaRepo UserPlatformQuotaRepository
+	subsiteBonusRepo      SubsiteBonusRepository
+	bonusHoldsMu          sync.Mutex
+	bonusHolds            *subsiteBonusHoldStore
 	// settingService 可选注入；用于读取设置页里的「预扣费系统运行时开关」。
 	// 未注入时这些开关回退部署配置，行为与改动前一致。
 	settingService *SettingService
@@ -182,6 +186,7 @@ func NewBillingCacheService(
 		userGroupRateRepo:     userGroupRateRepo,
 		cfg:                   cfg,
 		userPlatformQuotaRepo: userPlatformQuotaRepo,
+		bonusHolds:            newSubsiteBonusHoldStore(),
 	}
 	svc.circuitBreaker = newBillingCircuitBreaker(cfg.Billing.CircuitBreaker)
 	svc.startCacheWriteWorkers()
@@ -972,6 +977,45 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 
 	// 判断计费模式
 	isTeamKey := apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0
+	selfOperatedSnap := SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil)
+	if selfOperatedSnap == nil && group != nil && group.IsSelfOperated() {
+		selfOperatedSnap = ResolveSubsiteSelfOperatedSnapshot(group, nil)
+	}
+	if selfOperatedSnap != nil && selfOperatedSnap.IsSelfOperated {
+		if isTeamKey {
+			return ErrTeamSelfOperatedNotSupported
+		}
+		if IsSelfOperatedBonusOnly(selfOperatedSnap) {
+			if err := s.CheckSubsiteBonusEligibility(ctx, selfOperatedSnap.SubsiteID, user.ID); err != nil {
+				return err
+			}
+			if apiKey != nil && apiKey.HasRateLimits() {
+				if err := s.checkAPIKeyRateLimits(ctx, apiKey); err != nil {
+					return err
+				}
+			}
+			if err := s.checkRPM(ctx, user, group); err != nil {
+				return err
+			}
+			return nil
+		}
+		// balance_only: personal users.balance exclusive (ignore bonus wallet)
+		if err := s.checkBalanceEligibility(ctx, user.ID); err != nil {
+			return err
+		}
+		if err := s.checkUserPlatformQuotaEligibility(ctx, user.ID, platform); err != nil {
+			return err
+		}
+		if apiKey != nil && apiKey.HasRateLimits() {
+			if err := s.checkAPIKeyRateLimits(ctx, apiKey); err != nil {
+				return err
+			}
+		}
+		if err := s.checkRPM(ctx, user, group); err != nil {
+			return err
+		}
+		return nil
+	}
 	isSubscriptionMode := !isTeamKey && group != nil && group.IsSubscriptionType() && subscription != nil
 
 	if isTeamKey {
@@ -1184,6 +1228,51 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userI
 		return ErrInsufficientBalance
 	}
 
+	return nil
+}
+
+// SetSubsiteBonusRepository attaches the subsite bonus repository for R4 admission & hold checks.
+func (s *BillingCacheService) SetSubsiteBonusRepository(repo SubsiteBonusRepository) {
+	if s == nil {
+		return
+	}
+	s.subsiteBonusRepo = repo
+}
+
+// SubsiteBonusRepository returns the wired SubsiteBonusRepository, if any.
+func (s *BillingCacheService) SubsiteBonusRepository() SubsiteBonusRepository {
+	if s == nil {
+		return nil
+	}
+	return s.subsiteBonusRepo
+}
+
+// CheckSubsiteBonusEligibility verifies the user has positive spendable bonus balance
+// (after subtracting inflight bonus holds) for self-operated bonus_only groups.
+func (s *BillingCacheService) CheckSubsiteBonusEligibility(ctx context.Context, subsiteID, userID int64) error {
+	if s == nil || s.subsiteBonusRepo == nil || subsiteID <= 0 || userID <= 0 {
+		return ErrSubsiteBonusInsufficient
+	}
+	balDec, err := s.subsiteBonusRepo.GetBalance(ctx, subsiteID, userID)
+	if err != nil {
+		logger.LegacyPrintf("service.billing_cache", "ALERT: subsite bonus balance check failed subsite=%d user=%d: %v", subsiteID, userID, err)
+		return ErrBillingServiceUnavailable.WithCause(err)
+	}
+	bal, _ := balDec.Float64()
+	if bal <= 0 {
+		return ErrSubsiteBonusInsufficient
+	}
+	held := 0.0
+	if rc, ok := s.cache.(SubsiteBonusInflightCache); ok && rc != nil {
+		if v, hErr := rc.SubsiteBonusHeldTotal(ctx, subsiteID, userID); hErr == nil {
+			held = v
+		}
+	} else if s.bonusHolds != nil {
+		held = s.bonusHolds.HeldTotal(subsiteID, userID)
+	}
+	if bal-held <= 0 {
+		return ErrSubsiteBonusInsufficient
+	}
 	return nil
 }
 

@@ -559,6 +559,10 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 		!group.GrokModerationRefusalConfigLoaded {
 		return nil, false, nil
 	}
+	if group := entry.Snapshot.Group; group != nil && !group.SelfOperatedConfigLoaded &&
+		entry.Snapshot.User.SubsiteID != nil && *entry.Snapshot.User.SubsiteID > 0 {
+		return nil, false, nil
+	}
 	if !entry.Snapshot.TeamIdentityLoaded {
 		return nil, false, nil
 	}
@@ -710,6 +714,9 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ProfitSafetyBuffer:                apiKey.Group.ProfitSafetyBuffer,
 			SubsiteDistributable:              apiKey.Group.SubsiteDistributable,
 			SubsiteMinRateMultiplier:          cloneGroupValuePointer(apiKey.Group.SubsiteMinRateMultiplier),
+			SubsiteID:                         cloneInt64Pointer(apiKey.Group.SubsiteID),
+			SelfOperatedFundingMode:           cloneStringPtr(apiKey.Group.SelfOperatedFundingMode),
+			SelfOperatedConfigLoaded:          true,
 		}
 	}
 	if apiKey.Team != nil {
@@ -865,6 +872,8 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ProfitSafetyBuffer:              snapshot.Group.ProfitSafetyBuffer,
 			SubsiteDistributable:            snapshot.Group.SubsiteDistributable,
 			SubsiteMinRateMultiplier:        cloneGroupValuePointer(snapshot.Group.SubsiteMinRateMultiplier),
+			SubsiteID:                       cloneInt64Pointer(snapshot.Group.SubsiteID),
+			SelfOperatedFundingMode:         cloneStringPtr(snapshot.Group.SelfOperatedFundingMode),
 		}
 	}
 	if snapshot.Team != nil {
@@ -913,6 +922,14 @@ func cloneTimePointer(v *time.Time) *time.Time {
 	}
 	t := *v
 	return &t
+}
+
+func cloneStringPtr(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 // snapshotRedactUpstreamErrors 解析认证快照里的上游报错脱敏开关。

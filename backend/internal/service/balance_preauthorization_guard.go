@@ -39,6 +39,8 @@ type balancePreauthorizationGuardCore struct {
 	outputObserved    bool
 	ownerToken        uint64
 	terminalState     balancePreauthorizationGuardState
+	isSubsiteBonus    bool
+	subsiteID         int64
 }
 
 // BalancePreauthorizationGuard is an ownership handle, not a copyable money
@@ -98,6 +100,32 @@ func (g *BalancePreauthorizationGuard) RequestID() string {
 	return g.core.requestID
 }
 
+// MatchesSelfOperatedPolicy reports whether the guard's underlying wallet target
+// (subsite bonus hold vs standard/team live_wallet, and subsiteID for bonus holds)
+// matches the given group.
+func (g *BalancePreauthorizationGuard) MatchesSelfOperatedPolicy(group *Group) bool {
+	if g == nil || g.core == nil {
+		return true
+	}
+	targetBonus := false
+	var targetSubsiteID int64
+	if group != nil && group.IsSelfOperated() && group.NormalizedSelfOperatedFundingMode() == SubsiteFundingModeBonusOnly {
+		targetBonus = true
+		if group.SubsiteID != nil {
+			targetSubsiteID = *group.SubsiteID
+		}
+	}
+	g.core.mu.Lock()
+	defer g.core.mu.Unlock()
+	if g.core.isSubsiteBonus != targetBonus {
+		return false
+	}
+	if targetBonus && g.core.subsiteID != targetSubsiteID {
+		return false
+	}
+	return true
+}
+
 // TopUpFixedAmount raises an active guard's cumulative live_wallet hold to at
 // least targetHold without touching output-window tracking. Callers use it for
 // fixed/variable non-token holds (e.g. Gemini CachedContent exact upstream
@@ -127,7 +155,7 @@ func (g *BalancePreauthorizationGuard) TopUpFixedAmount(ctx context.Context, tar
 	if target <= g.core.holdAmount {
 		return nil
 	}
-	if g.core.service == nil || g.core.service.wallet == nil {
+	if g.core.service == nil || (!g.core.isSubsiteBonus && g.core.service.wallet == nil) {
 		return balancePreauthorizationUnavailable(errors.New("balance preauthorization dependency is unavailable"))
 	}
 	walletCtx, cancel := context.WithTimeout(ctx, balancePreauthorizationWalletTimeout)
@@ -158,6 +186,13 @@ func (g *BalancePreauthorizationGuard) FinalizeDirectPGHold(ctx context.Context)
 		return nil
 	case balancePreauthorizationGuardRefunded:
 		return ErrBalancePreauthorizationAlreadyRefunded
+	}
+	if g.core.isSubsiteBonus {
+		if g.core.service != nil {
+			g.core.service.releaseSubsiteBonusHold(ctx, g.core.subsiteID, g.core.userID, g.core.attemptID)
+		}
+		g.core.terminalState = balancePreauthorizationGuardFinalized
+		return nil
 	}
 	actual := QuantizeUsageBillingAmount(g.core.holdAmount)
 	if actual == 0 {
@@ -220,7 +255,7 @@ func (g *BalancePreauthorizationGuard) RepriceForRoute(ctx context.Context, requ
 		request.EstimatedInputTokens < 0 || request.InitialOutputWindowTokens < 0 {
 		return balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
 	}
-	if g.core.service == nil || g.core.service.costCalculator == nil || g.core.service.wallet == nil {
+	if g.core.service == nil || g.core.service.costCalculator == nil || (!g.core.isSubsiteBonus && g.core.service.wallet == nil) {
 		return balancePreauthorizationUnavailable(errors.New("balance preauthorization dependency is unavailable"))
 	}
 	estimate, err := g.core.service.estimateHold(ctx, request)
@@ -313,6 +348,13 @@ func (g *BalancePreauthorizationGuard) ObserveStreamingOutput(ctx context.Contex
 // topUpHold requires core.mu. The wallet's cumulative target makes retries
 // after an ambiguous failure idempotent, including a zero-hold attempt.
 func (g *BalancePreauthorizationGuard) topUpHold(ctx context.Context, target float64) error {
+	if g.core.isSubsiteBonus {
+		if err := g.core.service.topUpSubsiteBonusHold(ctx, g.core.subsiteID, g.core.userID, g.core.attemptID, target); err != nil {
+			return err
+		}
+		g.core.holdAmount = math.Max(g.core.holdAmount, target)
+		return nil
+	}
 	var result LiveBalanceResult
 	var err error
 	if g.core.teamID != nil && *g.core.teamID > 0 {
@@ -379,6 +421,13 @@ func (g *BalancePreauthorizationGuard) Finalize(ctx context.Context, actual floa
 		return nil
 	case balancePreauthorizationGuardRefunded:
 		return ErrBalancePreauthorizationAlreadyRefunded
+	}
+	if g.core.isSubsiteBonus {
+		if g.core.service != nil {
+			g.core.service.releaseSubsiteBonusHold(ctx, g.core.subsiteID, g.core.userID, g.core.attemptID)
+		}
+		g.core.terminalState = balancePreauthorizationGuardFinalized
+		return nil
 	}
 
 	if err := g.core.service.repo.BeginBalancePreauthorizationFinalization(
@@ -462,6 +511,13 @@ func (g *BalancePreauthorizationGuard) Refund(ctx context.Context) error {
 		return nil
 	case balancePreauthorizationGuardFinalized:
 		return ErrBalancePreauthorizationAlreadyFinalized
+	}
+	if g.core.isSubsiteBonus {
+		if g.core.service != nil {
+			g.core.service.releaseSubsiteBonusHold(ctx, g.core.subsiteID, g.core.userID, g.core.attemptID)
+		}
+		g.core.terminalState = balancePreauthorizationGuardRefunded
+		return nil
 	}
 	if err := g.core.service.repo.BeginBalancePreauthorizationRefund(ctx, g.core.requestID, g.core.apiKeyID); err != nil {
 		return balancePreauthorizationUnavailable(err)
