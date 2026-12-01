@@ -40,7 +40,7 @@
             <p v-if="!overview?.currencies?.length" class="text-2xl font-semibold text-muted">—</p>
           </div>
           <p class="mt-2 text-xs tabular-nums text-muted">{{ overview?.with_balance ?? 0 }} / {{ overview?.total_accounts ?? 0 }} {{ text('个账号有余额', 'accounts with a balance') }}</p>
-          <p class="mt-1 text-[11px] leading-snug text-muted">{{ tr('admin.upstreamMonitor.balanceNote', '仅统计有效余额快照（已排除读取失败/待重试账号）；New API 优先取账户钱包余额（无钱包余额时取 Key 额度），同钱包多 Key 按账号分别统计', 'Includes valid balance snapshots only (failed and pending reads excluded); New API prefers account wallet balance (falling back to key quota), counted per account when keys share a wallet') }}</p>
+          <p class="mt-1 text-[11px] leading-snug text-muted">{{ tr('admin.upstreamMonitor.balanceNote', '仅统计有效余额快照（已排除读取失败/待重试账号）；New API 优先取 Key 剩余额度（Key 不限额时取账户钱包余额），同钱包多 Key 按账号分别统计', 'Includes valid balance snapshots only (failed and pending reads excluded); New API counts key remaining quota first and falls back to the account wallet balance when the key is unlimited, counted per account when keys share a wallet') }}</p>
         </article>
 
         <article class="card p-4">
@@ -1004,7 +1004,15 @@ async function probeAccount(row: UpstreamMonitorAccount) {
     await sampleNow()
     await Promise.all([refresh(), loadRateChanges(ratePage.value), loadTrend(), loadAlerts(alertPage.value)])
     if (selected.value?.account_id === row.account_id) {
-      const updated = rows.value.find(item => item.account_id === row.account_id)
+      let updated = rows.value.find(item => item.account_id === row.account_id)
+      if (!updated) {
+        try {
+          const unfiltered = await listAccounts({ page: 1, pageSize: 20, search: row.name })
+          updated = unfiltered.items.find(item => item.account_id === row.account_id)
+        } catch {
+          // Keep existing selection if fallback lookup fails.
+        }
+      }
       if (updated) selected.value = updated
       await loadDetail(row.account_id)
     }

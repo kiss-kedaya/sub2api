@@ -1,6 +1,6 @@
 export default {
   upstreamMonitor: {
-    balanceNote: 'Includes valid balance snapshots only (failed and pending reads excluded); New API prefers account wallet balance (falling back to key quota), counted per account when keys share a wallet',
+    balanceNote: 'Includes valid balance snapshots only (failed and pending reads excluded); New API counts key remaining quota first and falls back to the account wallet balance when the key is unlimited, counted per account when keys share a wallet',
     pendingShort: 'Pending',
     siteKind: {
       label: 'Site type',
