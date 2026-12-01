@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +55,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		return s.writeGeminiCountTokensFromBody(c, mappedModel, body)
 	}
 
-	chatBody, err := geminiNativeRequestToChatCompletions(mappedModel, body, stream)
+	chatBody, err := geminiNativeRequestToChatCompletionsWithOptions(mappedModel, body, stream, protocol == APIProtocolResponses)
 	if err != nil {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, err.Error())
 	}
@@ -78,6 +80,8 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		}
 		endpoint = "/v1/responses"
 	}
+	skipSearchFnNames := declaredClientFunctionToolNames(nil, chatBody)
+	countHostedSearch := protocol == APIProtocolResponses && openAINativeSearchBillingApplies(account)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -148,7 +152,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			chatBody = nil
 		})
 		TriggerRequestBodyRelease(ctx, c, account)
-		result, outputTokens, hasFinalOutput, err := s.pipeOpenAIStreamAsGemini(ctx, c, resp.Body, mappedModel, protocol, start)
+		result, outputTokens, hasFinalOutput, err := s.pipeOpenAIStreamAsGemini(ctx, c, resp.Body, mappedModel, protocol, start, countHostedSearch, skipSearchFnNames)
 		popRelease()
 		result.RequestID = resp.Header.Get("x-request-id")
 		result.UpstreamHeaders = resp.Header
@@ -192,7 +196,14 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		return result, s.writeGoogleError(c, status, sanitizeUpstreamErrorMessage(extractGeminiBridgeErrorMessage(raw)))
 	}
 	usageMetadata := geminiBridgeUsageMetadata(usage, geminiBridgeUsageObject(raw))
+	var grounding map[string]any
 	if protocol == APIProtocolResponses {
+		if countHostedSearch {
+			result.SearchCount = countNativeSearchCallsFromJSONBytes(raw, skipSearchFnNames)
+		}
+		var ga geminiGroundingAccumulator
+		ga.collectFromResponsesJSON(raw)
+		grounding = ga.metadata()
 		var response apicompat.ResponsesResponse
 		responseBody := raw
 		if root := gjson.ParseBytes(raw); root.Get("error").Type == gjson.String && geminiBridgeJSONHasAnswer(root) {
@@ -210,8 +221,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 	if !gjson.GetBytes(raw, "choices").IsArray() || len(gjson.GetBytes(raw, "choices").Array()) == 0 {
 		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Empty Gemini upstream response")
 	}
-	geminiBody := geminiBridgePayload(gjson.GetBytes(raw, "choices.0.message.content").String(), mappedModel,
-		geminiBridgeFinishReason(gjson.GetBytes(raw, "choices.0.finish_reason").String()), usageMetadata)
+	geminiBody := chatCompletionsChoiceToGeminiPayloadWithGrounding(raw, mappedModel, usageMetadata, grounding)
 	c.Data(http.StatusOK, "application/json", geminiBody)
 	return result, nil
 }
@@ -234,11 +244,44 @@ func (s *GeminiMessagesCompatService) writeGeminiCountTokensFromBody(c *gin.Cont
 }
 
 func geminiNativeRequestToChatCompletions(model string, body []byte, stream bool) ([]byte, error) {
+	return geminiNativeRequestToChatCompletionsWithOptions(model, body, stream, false)
+}
+
+func geminiNativeRequestToChatCompletionsWithOptions(model string, body []byte, stream bool, includeHostedWebSearch bool) ([]byte, error) {
 	contents := gjson.GetBytes(body, "contents")
 	if !contents.IsArray() {
 		return nil, fmt.Errorf("missing contents")
 	}
-	msgs := make([]map[string]any, 0)
+
+	pendingCallIDsByName := make(map[string][]string)
+	reservedCallIDs := make(map[string]struct{})
+	for _, content := range contents.Array() {
+		for _, part := range content.Get("parts").Array() {
+			if fc := firstExistingGJSON(part, "functionCall", "function_call"); fc.IsObject() {
+				if id := strings.TrimSpace(fc.Get("id").String()); id != "" {
+					reservedCallIDs[id] = struct{}{}
+				}
+			}
+			if fr := firstExistingGJSON(part, "functionResponse", "function_response"); fr.IsObject() {
+				if id := strings.TrimSpace(fr.Get("id").String()); id != "" {
+					reservedCallIDs[id] = struct{}{}
+				}
+			}
+		}
+	}
+	callSeq := 0
+	nextCallID := func() string {
+		for {
+			callSeq++
+			id := fmt.Sprintf("call_%d", callSeq)
+			if _, exists := reservedCallIDs[id]; !exists {
+				reservedCallIDs[id] = struct{}{}
+				return id
+			}
+		}
+	}
+
+	msgs := make([]map[string]any, 0, len(contents.Array())+1)
 	for _, content := range contents.Array() {
 		role := strings.ToLower(strings.TrimSpace(content.Get("role").String()))
 		switch role {
@@ -248,23 +291,136 @@ func geminiNativeRequestToChatCompletions(model string, body []byte, stream bool
 		default:
 			role = "user"
 		}
-		var parts []string
+
+		var textParts []string
+		var orderedParts []map[string]any
+		hasMedia := false
+		var toolCalls []map[string]any
+		var toolMessages []map[string]any
+
 		for _, part := range content.Get("parts").Array() {
+			if part.Get("thought").Bool() {
+				continue
+			}
+
+			if fc := firstExistingGJSON(part, "functionCall", "function_call"); fc.IsObject() {
+				fnName := strings.TrimSpace(fc.Get("name").String())
+				if fnName == "" {
+					continue
+				}
+				callID := strings.TrimSpace(fc.Get("id").String())
+				if callID == "" {
+					callID = nextCallID()
+				}
+				pendingCallIDsByName[fnName] = append(pendingCallIDsByName[fnName], callID)
+				toolCalls = append(toolCalls, map[string]any{
+					"id":   callID,
+					"type": "function",
+					"function": map[string]any{
+						"name":      fnName,
+						"arguments": serializeGeminiFunctionArgs(fc.Get("args")),
+					},
+				})
+				continue
+			}
+
+			if fr := firstExistingGJSON(part, "functionResponse", "function_response"); fr.IsObject() {
+				fnName := strings.TrimSpace(fr.Get("name").String())
+				callID := resolveGeminiFunctionResponseCallID(fr, fnName, pendingCallIDsByName, nextCallID)
+				toolMsg := map[string]any{
+					"role":         "tool",
+					"tool_call_id": callID,
+					"content":      serializeGeminiFunctionResponse(fr),
+				}
+				if fnName != "" {
+					toolMsg["name"] = fnName
+				}
+				toolMessages = append(toolMessages, toolMsg)
+				continue
+			}
+
+			if inline := firstExistingGJSON(part, "inlineData", "inline_data"); inline.IsObject() {
+				mimeType := strings.TrimSpace(firstNonEmptyGJSONString(inline, "mimeType", "mime_type"))
+				data := strings.TrimSpace(inline.Get("data").String())
+				if mimeType != "" && data != "" {
+					dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, data)
+					if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+						orderedParts = append(orderedParts, map[string]any{
+							"type":      "image_url",
+							"image_url": map[string]any{"url": dataURI},
+						})
+					} else {
+						orderedParts = append(orderedParts, map[string]any{
+							"type": "file",
+							"file": map[string]any{"file_data": dataURI},
+						})
+					}
+					hasMedia = true
+				}
+				continue
+			}
+
+			if fileData := firstExistingGJSON(part, "fileData", "file_data"); fileData.IsObject() {
+				mimeType := strings.TrimSpace(firstNonEmptyGJSONString(fileData, "mimeType", "mime_type"))
+				fileURI := strings.TrimSpace(firstNonEmptyGJSONString(fileData, "fileUri", "file_uri"))
+				lowerURI := strings.ToLower(fileURI)
+				if fileURI != "" {
+					if strings.HasPrefix(strings.ToLower(mimeType), "image/") &&
+						(strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://") || strings.HasPrefix(lowerURI, "data:")) {
+						orderedParts = append(orderedParts, map[string]any{
+							"type":      "image_url",
+							"image_url": map[string]any{"url": fileURI},
+						})
+						hasMedia = true
+						continue
+					}
+					return nil, fmt.Errorf("unsupported Gemini fileData reference (mimeType=%q) on OpenAI-compatible upstream; use inlineData or a native Gemini upstream", mimeType)
+				}
+				continue
+			}
+
 			if text := strings.TrimSpace(part.Get("text").String()); text != "" {
-				parts = append(parts, text)
+				textParts = append(textParts, text)
+				orderedParts = append(orderedParts, map[string]any{
+					"type": "text",
+					"text": text,
+				})
 			}
 		}
-		if len(parts) == 0 {
+
+		// Tool responses must immediately follow the preceding assistant tool_calls turn.
+		if len(toolMessages) > 0 {
+			msgs = append(msgs, toolMessages...)
+		}
+
+		if len(toolCalls) > 0 {
+			assistantMsg := map[string]any{
+				"role":       "assistant",
+				"tool_calls": toolCalls,
+			}
+			if hasMedia {
+				assistantMsg["content"] = orderedParts
+			} else if len(textParts) > 0 {
+				assistantMsg["content"] = strings.Join(textParts, "\n")
+			}
+			msgs = append(msgs, assistantMsg)
 			continue
 		}
-		msgs = append(msgs, map[string]any{"role": role, "content": strings.Join(parts, "\n")})
+
+		if hasMedia {
+			msgs = append(msgs, map[string]any{"role": role, "content": orderedParts})
+		} else if len(textParts) > 0 {
+			msgs = append(msgs, map[string]any{"role": role, "content": strings.Join(textParts, "\n")})
+		}
 	}
-	if sys := strings.TrimSpace(gjson.GetBytes(body, "systemInstruction.parts.0.text").String()); sys != "" {
+
+	if sys := extractGeminiSystemInstructionText(body); sys != "" {
 		msgs = append([]map[string]any{{"role": "system", "content": sys}}, msgs...)
 	}
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("empty Gemini contents")
 	}
+
 	out := map[string]any{
 		"model":    model,
 		"messages": msgs,
@@ -273,22 +429,732 @@ func geminiNativeRequestToChatCompletions(model string, body []byte, stream bool
 	if stream {
 		out["stream_options"] = map[string]bool{"include_usage": true}
 	}
-	if temp := gjson.GetBytes(body, "generationConfig.temperature"); temp.Exists() {
-		out["temperature"] = temp.Value()
+
+	if tools, declaredFuncs, hasHostedWebSearch := convertGeminiToolsToChatCompletions(gjson.GetBytes(body, "tools"), includeHostedWebSearch); len(tools) > 0 {
+		out["tools"] = tools
+		if choice := convertGeminiToolConfigToChatChoice(body, declaredFuncs, hasHostedWebSearch); choice != nil {
+			out["tool_choice"] = choice
+		}
 	}
-	if maxTok := gjson.GetBytes(body, "generationConfig.maxOutputTokens"); maxTok.Exists() {
-		out["max_tokens"] = maxTok.Value()
-	} else if maxTok := gjson.GetBytes(body, "generation_config.max_output_tokens"); maxTok.Exists() {
-		out["max_tokens"] = maxTok.Value()
+
+	if err := applyGeminiGenerationConfigToChatCompletions(body, out); err != nil {
+		return nil, err
 	}
 	return json.Marshal(out)
 }
 
+func firstExistingGJSON(parent gjson.Result, paths ...string) gjson.Result {
+	for _, p := range paths {
+		if v := parent.Get(p); v.Exists() {
+			return v
+		}
+	}
+	return gjson.Result{}
+}
+
+func firstNonEmptyGJSONString(parent gjson.Result, paths ...string) string {
+	for _, p := range paths {
+		if s := strings.TrimSpace(parent.Get(p).String()); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func extractGeminiSystemInstructionText(body []byte) string {
+	sys := gjson.GetBytes(body, "systemInstruction")
+	if !sys.Exists() {
+		sys = gjson.GetBytes(body, "system_instruction")
+	}
+	if !sys.Exists() {
+		return ""
+	}
+	if sys.Type == gjson.String {
+		return strings.TrimSpace(sys.String())
+	}
+	var parts []string
+	for _, part := range sys.Get("parts").Array() {
+		if text := strings.TrimSpace(part.Get("text").String()); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func serializeGeminiFunctionArgs(args gjson.Result) string {
+	if !args.Exists() || args.Type == gjson.Null {
+		return "{}"
+	}
+	if args.Type == gjson.String {
+		trimmed := strings.TrimSpace(args.String())
+		if trimmed == "" {
+			return "{}"
+		}
+		return trimmed
+	}
+	raw := strings.TrimSpace(args.Raw)
+	if raw == "" {
+		return "{}"
+	}
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, []byte(raw)); err == nil {
+		return compacted.String()
+	}
+	return raw
+}
+
+func resolveGeminiFunctionResponseCallID(
+	fr gjson.Result,
+	fnName string,
+	pendingByName map[string][]string,
+	nextCallID func() string,
+) string {
+	if explicit := strings.TrimSpace(fr.Get("id").String()); explicit != "" {
+		if queue := pendingByName[fnName]; len(queue) > 0 {
+			for i, candidate := range queue {
+				if candidate == explicit {
+					pendingByName[fnName] = append(queue[:i], queue[i+1:]...)
+					break
+				}
+			}
+		}
+		return explicit
+	}
+	if queue := pendingByName[fnName]; len(queue) > 0 {
+		id := queue[0]
+		pendingByName[fnName] = queue[1:]
+		return id
+	}
+	return nextCallID()
+}
+
+func serializeGeminiFunctionResponse(fr gjson.Result) string {
+	resp := fr.Get("response")
+	if resp.Exists() && resp.Type != gjson.Null {
+		if resp.Type == gjson.String {
+			return resp.String()
+		}
+		raw := strings.TrimSpace(resp.Raw)
+		if raw != "" {
+			var compacted bytes.Buffer
+			if err := json.Compact(&compacted, []byte(raw)); err == nil {
+				return compacted.String()
+			}
+			return raw
+		}
+	}
+	var textParts []string
+	for _, p := range fr.Get("parts").Array() {
+		if text := strings.TrimSpace(p.Get("text").String()); text != "" {
+			textParts = append(textParts, text)
+		}
+	}
+	if len(textParts) > 0 {
+		return strings.Join(textParts, "\n")
+	}
+	return "{}"
+}
+
+func convertGeminiToolsToChatCompletions(tools gjson.Result, includeHostedWebSearch bool) ([]map[string]any, []string, bool) {
+	if !tools.IsArray() {
+		return nil, nil, false
+	}
+	out := make([]map[string]any, 0)
+	declaredFuncs := make([]string, 0)
+	seenFuncs := make(map[string]struct{})
+	recordFunc := func(name string) {
+		if _, exists := seenFuncs[name]; !exists {
+			seenFuncs[name] = struct{}{}
+			declaredFuncs = append(declaredFuncs, name)
+		}
+	}
+	seenWebSearch := false
+	for _, entry := range tools.Array() {
+		if decls := firstExistingGJSON(entry, "functionDeclarations", "function_declarations"); decls.IsArray() {
+			for _, decl := range decls.Array() {
+				name := strings.TrimSpace(decl.Get("name").String())
+				if name == "" {
+					continue
+				}
+				fn := map[string]any{"name": name}
+				if desc := strings.TrimSpace(decl.Get("description").String()); desc != "" {
+					fn["description"] = desc
+				}
+				if schema := firstExistingGJSON(decl, "parametersJsonSchema", "parameters_json_schema"); schema.IsObject() {
+					if normalized := normalizeGeminiSchemaToOpenAIJSONSchema(schema.Raw, true, false); normalized != nil {
+						fn["parameters"] = normalized
+					}
+				} else if schema := decl.Get("parameters"); schema.IsObject() {
+					if normalized := normalizeGeminiSchemaToOpenAIJSONSchema(schema.Raw, true, true); normalized != nil {
+						fn["parameters"] = normalized
+					}
+				}
+				recordFunc(name)
+				out = append(out, map[string]any{
+					"type":     "function",
+					"function": fn,
+				})
+			}
+		}
+
+		// Pass through already-formatted OpenAI function tool entries if provided.
+		if strings.EqualFold(strings.TrimSpace(entry.Get("type").String()), "function") && entry.Get("function").IsObject() {
+			fnObj := entry.Get("function")
+			if name := strings.TrimSpace(fnObj.Get("name").String()); name != "" {
+				fn := map[string]any{"name": name}
+				if desc := strings.TrimSpace(fnObj.Get("description").String()); desc != "" {
+					fn["description"] = desc
+				}
+				if params := fnObj.Get("parameters"); params.IsObject() {
+					if normalized := normalizeGeminiSchemaToOpenAIJSONSchema(params.Raw, true, false); normalized != nil {
+						fn["parameters"] = normalized
+					}
+				}
+				recordFunc(name)
+				out = append(out, map[string]any{
+					"type":     "function",
+					"function": fn,
+				})
+			}
+		}
+
+		// On OpenAI /v1/responses, googleSearch maps cleanly to the hosted web_search tool.
+		// Gemini codeExecution is intentionally omitted here because OpenAI Responses requires
+		// code_interpreter + an explicit container configuration rather than a bare code_execution type.
+		if includeHostedWebSearch && !seenWebSearch &&
+			firstExistingGJSON(entry, "googleSearch", "google_search", "googleSearchRetrieval", "google_search_retrieval").Exists() {
+			seenWebSearch = true
+			out = append(out, map[string]any{"type": "web_search"})
+		}
+	}
+	return out, declaredFuncs, seenWebSearch
+}
+
+func convertGeminiToolConfigToChatChoice(body []byte, declaredFuncs []string, hasHostedWebSearch bool) any {
+	tc := gjson.GetBytes(body, "toolConfig")
+	if !tc.Exists() {
+		tc = gjson.GetBytes(body, "tool_config")
+	}
+	if !tc.IsObject() {
+		return nil
+	}
+	fcc := firstExistingGJSON(tc, "functionCallingConfig", "function_calling_config")
+	if !fcc.IsObject() {
+		return nil
+	}
+	mode := strings.ToUpper(strings.TrimSpace(fcc.Get("mode").String()))
+	var allowedNames []string
+	if names := firstExistingGJSON(fcc, "allowedFunctionNames", "allowed_function_names"); names.IsArray() {
+		for _, n := range names.Array() {
+			if s := strings.TrimSpace(n.String()); s != "" {
+				allowedNames = append(allowedNames, s)
+			}
+		}
+	}
+
+	buildAllowedTools := func(fnNames []string, allowedMode string, includeWebSearch bool) map[string]any {
+		extra := 0
+		if includeWebSearch {
+			extra = 1
+		}
+		allowed := make([]map[string]any, 0, len(fnNames)+extra)
+		for _, name := range fnNames {
+			allowed = append(allowed, map[string]any{
+				"type":     "function",
+				"function": map[string]any{"name": name},
+			})
+		}
+		if includeWebSearch {
+			allowed = append(allowed, map[string]any{"type": "web_search"})
+		}
+		return map[string]any{
+			"type": "allowed_tools",
+			"allowed_tools": map[string]any{
+				"mode":  allowedMode,
+				"tools": allowed,
+			},
+		}
+	}
+
+	switch mode {
+	case "NONE":
+		if hasHostedWebSearch {
+			// Gemini functionCallingConfig.mode=NONE disables function calling, not googleSearch.
+			if len(declaredFuncs) > 0 {
+				return buildAllowedTools(nil, "auto", true)
+			}
+			return nil
+		}
+		return "none"
+	case "ANY":
+		targets := allowedNames
+		if len(targets) == 0 && hasHostedWebSearch {
+			// Require one of the declared functions rather than allowing hosted search alone to satisfy ANY.
+			targets = declaredFuncs
+		}
+		if len(targets) == 1 {
+			return map[string]any{
+				"type":     "function",
+				"function": map[string]any{"name": targets[0]},
+			}
+		}
+		if len(targets) > 1 {
+			return buildAllowedTools(targets, "required", false)
+		}
+		if hasHostedWebSearch {
+			return nil
+		}
+		return "required"
+	case "AUTO", "VALIDATED":
+		// VALIDATED permits normal text responses as well as schema-validated calls to allowed functions.
+		if len(allowedNames) > 0 {
+			return buildAllowedTools(allowedNames, "auto", hasHostedWebSearch)
+		}
+		return "auto"
+	default:
+		if len(allowedNames) > 0 {
+			return buildAllowedTools(allowedNames, "auto", hasHostedWebSearch)
+		}
+		return nil
+	}
+}
+
+func normalizeGeminiSchemaToOpenAIJSONSchema(raw string, isRoot bool, isGeminiProtoSchema bool) map[string]any {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var schema map[string]any
+	if err := dec.Decode(&schema); err != nil || schema == nil {
+		return nil
+	}
+	normalizeGeminiSchemaMap(schema, isGeminiProtoSchema)
+	if isRoot {
+		if _, hasType := schema["type"]; !hasType {
+			if _, hasProps := schema["properties"]; hasProps {
+				schema["type"] = "object"
+			}
+		}
+	}
+	return schema
+}
+
+func normalizeGeminiSchemaTypeString(raw string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "OBJECT":
+		return "object", true
+	case "STRING":
+		return "string", true
+	case "NUMBER":
+		return "number", true
+	case "INTEGER":
+		return "integer", true
+	case "BOOLEAN":
+		return "boolean", true
+	case "ARRAY":
+		return "array", true
+	case "NULL":
+		return "null", true
+	case "TYPE_UNSPECIFIED", "":
+		return "", false
+	default:
+		return raw, true
+	}
+}
+
+func normalizeGeminiSchemaMap(m map[string]any, isGeminiProtoSchema bool) {
+	if rawType, ok := m["type"].(string); ok {
+		if norm, keep := normalizeGeminiSchemaTypeString(rawType); keep {
+			m["type"] = norm
+		} else {
+			delete(m, "type")
+		}
+	} else if typeArr, ok := m["type"].([]any); ok {
+		normalized := make([]any, 0, len(typeArr))
+		for _, elem := range typeArr {
+			if s, ok := elem.(string); ok {
+				if norm, keep := normalizeGeminiSchemaTypeString(s); keep {
+					normalized = append(normalized, norm)
+				}
+			} else {
+				normalized = append(normalized, elem)
+			}
+		}
+		if len(normalized) > 0 {
+			m["type"] = normalized
+		} else {
+			delete(m, "type")
+		}
+	}
+
+	if isGeminiProtoSchema {
+		for _, boundKey := range []string{"minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"} {
+			if rawBound, ok := m[boundKey].(string); ok {
+				if parsed, err := strconv.ParseInt(strings.TrimSpace(rawBound), 10, 64); err == nil && parsed >= 0 {
+					m[boundKey] = parsed
+				}
+			}
+		}
+	}
+
+	nullable, _ := m["nullable"].(bool)
+	delete(m, "nullable")
+
+	for _, mapKey := range []string{"properties", "$defs", "definitions"} {
+		if childMap, ok := m[mapKey].(map[string]any); ok {
+			for _, v := range childMap {
+				if sub, ok := v.(map[string]any); ok {
+					normalizeGeminiSchemaMap(sub, isGeminiProtoSchema)
+				}
+			}
+		}
+	}
+	if itemsObj, ok := m["items"].(map[string]any); ok {
+		normalizeGeminiSchemaMap(itemsObj, isGeminiProtoSchema)
+	} else if itemsArr, ok := m["items"].([]any); ok {
+		for _, elem := range itemsArr {
+			if sub, ok := elem.(map[string]any); ok {
+				normalizeGeminiSchemaMap(sub, isGeminiProtoSchema)
+			}
+		}
+	}
+	if addProps, ok := m["additionalProperties"].(map[string]any); ok {
+		normalizeGeminiSchemaMap(addProps, isGeminiProtoSchema)
+	}
+	for _, listKey := range []string{"anyOf", "oneOf", "allOf", "prefixItems"} {
+		if arr, ok := m[listKey].([]any); ok {
+			for _, elem := range arr {
+				if sub, ok := elem.(map[string]any); ok {
+					normalizeGeminiSchemaMap(sub, isGeminiProtoSchema)
+				}
+			}
+		}
+	}
+
+	if nullable {
+		applyNullabilityToJSONSchema(m)
+	}
+}
+
+func applyNullabilityToJSONSchema(m map[string]any) {
+	if t, ok := m["type"].(string); ok && t != "" {
+		if t != "null" {
+			m["type"] = []any{t, "null"}
+		}
+		return
+	}
+	if types, ok := m["type"].([]any); ok {
+		for _, elem := range types {
+			if s, ok := elem.(string); ok && s == "null" {
+				return
+			}
+		}
+		m["type"] = append(types, "null")
+		return
+	}
+	for _, listKey := range []string{"anyOf", "oneOf"} {
+		if branches, ok := m[listKey].([]any); ok {
+			for _, elem := range branches {
+				if sub, ok := elem.(map[string]any); ok && sub["type"] == "null" {
+					return
+				}
+			}
+			m[listKey] = append(branches, map[string]any{"type": "null"})
+			return
+		}
+	}
+}
+
+func parseGeminiProtoInt64(v gjson.Result) (int64, bool) {
+	switch v.Type {
+	case gjson.Number:
+		raw := strings.TrimSpace(v.Raw)
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return parsed, true
+		}
+		f := v.Float()
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f {
+			return int64(f), true
+		}
+		return 0, false
+	case gjson.String:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(v.String()), 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
+	default:
+		return 0, false
+	}
+}
+
+func applyGeminiGenerationConfigToChatCompletions(body []byte, out map[string]any) error {
+	camelCfg := gjson.GetBytes(body, "generationConfig")
+	snakeCfg := gjson.GetBytes(body, "generation_config")
+	if !camelCfg.IsObject() && !snakeCfg.IsObject() {
+		return nil
+	}
+	getCfg := func(camelKey, snakeKey string) gjson.Result {
+		for _, container := range []gjson.Result{camelCfg, snakeCfg} {
+			if !container.IsObject() {
+				continue
+			}
+			if v := container.Get(camelKey); v.Exists() {
+				return v
+			}
+			if snakeKey != camelKey {
+				if v := container.Get(snakeKey); v.Exists() {
+					return v
+				}
+			}
+		}
+		return gjson.Result{}
+	}
+
+	if n := getCfg("candidateCount", "candidate_count"); n.Exists() {
+		if count, ok := parseGeminiProtoInt64(n); ok && count > 1 {
+			return fmt.Errorf("candidateCount > 1 is not supported on OpenAI-compatible upstream")
+		}
+	}
+
+	if temp := getCfg("temperature", "temperature"); temp.Exists() && temp.Type == gjson.Number {
+		out["temperature"] = temp.Value()
+	}
+	if topP := getCfg("topP", "top_p"); topP.Exists() && topP.Type == gjson.Number {
+		out["top_p"] = topP.Value()
+	}
+	if maxTok := getCfg("maxOutputTokens", "max_output_tokens"); maxTok.Exists() {
+		if maxTok.Type == gjson.Number {
+			out["max_tokens"] = maxTok.Value()
+		} else if parsed, ok := parseGeminiProtoInt64(maxTok); ok {
+			out["max_tokens"] = parsed
+		}
+	}
+	if stops := getCfg("stopSequences", "stop_sequences"); stops.IsArray() {
+		stopList := make([]string, 0, len(stops.Array()))
+		for _, s := range stops.Array() {
+			if s.Type == gjson.String && s.String() != "" {
+				stopList = append(stopList, s.String())
+			}
+		}
+		if len(stopList) > 0 {
+			out["stop"] = stopList
+		}
+	}
+	if pp := getCfg("presencePenalty", "presence_penalty"); pp.Exists() && pp.Type == gjson.Number {
+		out["presence_penalty"] = pp.Value()
+	}
+	if fp := getCfg("frequencyPenalty", "frequency_penalty"); fp.Exists() && fp.Type == gjson.Number {
+		out["frequency_penalty"] = fp.Value()
+	}
+	if seed := getCfg("seed", "seed"); seed.Exists() {
+		if parsed, ok := parseGeminiProtoInt64(seed); ok {
+			out["seed"] = parsed
+		}
+	}
+
+	responseMime := strings.ToLower(strings.TrimSpace(getCfg("responseMimeType", "response_mime_type").String()))
+	responseSchema := getCfg("responseJsonSchema", "response_json_schema")
+	isGeminiProtoSchema := false
+	if !responseSchema.IsObject() {
+		responseSchema = getCfg("responseSchema", "response_schema")
+		isGeminiProtoSchema = responseSchema.IsObject()
+	}
+	if responseMime == "application/json" || responseSchema.IsObject() {
+		if responseSchema.IsObject() {
+			if normalized := normalizeGeminiSchemaToOpenAIJSONSchema(responseSchema.Raw, true, isGeminiProtoSchema); normalized != nil {
+				out["response_format"] = map[string]any{
+					"type": "json_schema",
+					"json_schema": map[string]any{
+						"name":   "response",
+						"schema": normalized,
+					},
+				}
+			} else {
+				out["response_format"] = map[string]any{"type": "json_object"}
+			}
+		} else {
+			out["response_format"] = map[string]any{"type": "json_object"}
+		}
+	}
+	return nil
+}
+
 func chatCompletionsToGeminiNative(raw []byte, model string) ([]byte, ClaudeUsage) {
-	text := gjson.GetBytes(raw, "choices.0.message.content").String()
-	finish := gjson.GetBytes(raw, "choices.0.finish_reason").String()
 	usage, _ := extractOpenAIUsageFromJSONBytes(raw)
-	return geminiBridgePayload(text, model, geminiBridgeFinishReason(finish), geminiBridgeUsageMetadata(usage, geminiBridgeUsageObject(raw))), geminiBridgeClaudeUsage(usage)
+	metadata := geminiBridgeUsageMetadata(usage, geminiBridgeUsageObject(raw))
+	return chatCompletionsChoiceToGeminiPayload(raw, model, metadata), geminiBridgeClaudeUsage(usage)
+}
+
+func chatCompletionsChoiceToGeminiPayload(raw []byte, model string, metadata map[string]any) []byte {
+	return chatCompletionsChoiceToGeminiPayloadWithGrounding(raw, model, metadata, nil)
+}
+
+func chatCompletionsChoiceToGeminiPayloadWithGrounding(raw []byte, model string, metadata map[string]any, grounding map[string]any) []byte {
+	choice := gjson.GetBytes(raw, "choices.0")
+	msg := choice.Get("message")
+	finish := geminiBridgeFinishReason(choice.Get("finish_reason").String())
+	parts := extractGeminiPartsFromChatMessage(msg, finish)
+	return geminiBridgePartsPayloadWithGrounding(parts, model, finish, metadata, grounding)
+}
+
+func extractGeminiPartsFromChatMessage(msg gjson.Result, finish string) []map[string]any {
+	parts := make([]map[string]any, 0, 2)
+	dropTruncatedTools := finish == "MAX_TOKENS"
+
+	reasoning := msg.Get("reasoning_content").String()
+	if reasoning == "" {
+		reasoning = msg.Get("reasoning").String()
+	}
+	if reasoning != "" {
+		parts = append(parts, map[string]any{
+			"text":    reasoning,
+			"thought": true,
+		})
+	}
+
+	content := msg.Get("content")
+	switch {
+	case content.Type == gjson.String && content.String() != "":
+		parts = append(parts, map[string]any{"text": content.String()})
+	case content.IsArray():
+		for _, item := range content.Array() {
+			typ := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+			switch typ {
+			case "text", "output_text", "":
+				if t := item.Get("text").String(); t != "" {
+					parts = append(parts, map[string]any{"text": t})
+				}
+			case "image_url":
+				if mime, b64, ok := parseBase64DataURI(item.Get("image_url.url").String()); ok {
+					parts = append(parts, map[string]any{
+						"inlineData": map[string]any{
+							"mimeType": mime,
+							"data":     b64,
+						},
+					})
+				}
+			}
+		}
+	}
+
+	toolCalls := msg.Get("tool_calls")
+	if toolCalls.IsArray() && len(toolCalls.Array()) > 0 {
+		for _, tc := range toolCalls.Array() {
+			fnName := strings.TrimSpace(tc.Get("function.name").String())
+			if fnName == "" {
+				continue
+			}
+			args, complete := parseGeminiToolCallArgs(tc.Get("function.arguments"))
+			if dropTruncatedTools && !complete {
+				continue
+			}
+			fc := map[string]any{
+				"name": fnName,
+				"args": args,
+			}
+			if id := strings.TrimSpace(tc.Get("id").String()); id != "" {
+				fc["id"] = id
+			}
+			parts = append(parts, map[string]any{"functionCall": fc})
+		}
+	} else if legacyFC := msg.Get("function_call"); legacyFC.IsObject() {
+		if fnName := strings.TrimSpace(legacyFC.Get("name").String()); fnName != "" {
+			args, complete := parseGeminiToolCallArgs(legacyFC.Get("arguments"))
+			if !dropTruncatedTools || complete {
+				parts = append(parts, map[string]any{
+					"functionCall": map[string]any{
+						"name": fnName,
+						"args": args,
+					},
+				})
+			}
+		}
+	}
+
+	if len(parts) == 0 {
+		parts = append(parts, map[string]any{"text": ""})
+	}
+	return parts
+}
+
+func parseBase64DataURI(raw string) (mimeType string, data string, ok bool) {
+	if !strings.HasPrefix(raw, "data:") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(raw, "data:")
+	semi := strings.Index(rest, ";base64,")
+	if semi <= 0 {
+		return "", "", false
+	}
+	mimeType = strings.TrimSpace(rest[:semi])
+	data = strings.TrimSpace(rest[semi+len(";base64,"):])
+	if mimeType == "" || data == "" {
+		return "", "", false
+	}
+	return mimeType, data, true
+}
+
+func decodeJSONObjectUseNumber(raw string) (map[string]any, bool) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return obj, true
+}
+
+func decodeJSONAnyUseNumber(raw string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var val any
+	if err := dec.Decode(&val); err != nil {
+		return nil, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return val, true
+}
+
+func parseGeminiToolCallArgs(raw gjson.Result) (map[string]any, bool) {
+	if !raw.Exists() || raw.Type == gjson.Null {
+		return map[string]any{}, true
+	}
+	if raw.IsObject() {
+		if obj, ok := decodeJSONObjectUseNumber(raw.Raw); ok {
+			return obj, true
+		}
+		return map[string]any{}, false
+	}
+	if raw.Type == gjson.String {
+		return parseGeminiToolCallArgsString(raw.String())
+	}
+	if val, ok := decodeJSONAnyUseNumber(raw.Raw); ok {
+		return map[string]any{"value": val}, false
+	}
+	return map[string]any{"raw": raw.Raw}, false
+}
+
+func parseGeminiToolCallArgsString(s string) (map[string]any, bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return map[string]any{}, true
+	}
+	if obj, ok := decodeJSONObjectUseNumber(trimmed); ok {
+		return obj, true
+	}
+	if anyVal, ok := decodeJSONAnyUseNumber(trimmed); ok {
+		if anyVal == nil {
+			return map[string]any{}, true
+		}
+		return map[string]any{"value": anyVal}, false
+	}
+	return map[string]any{"raw": trimmed}, false
 }
 
 func geminiBridgeClaudeUsage(usage OpenAIUsage) ClaudeUsage {
@@ -332,11 +1198,25 @@ func geminiBridgeFinishReason(finish string) string {
 }
 
 func geminiBridgePayload(text, model, finish string, metadata map[string]any) []byte {
+	return geminiBridgePartsPayload([]map[string]any{{"text": text}}, model, finish, metadata)
+}
+
+func geminiBridgePartsPayload(parts []map[string]any, model, finish string, metadata map[string]any) []byte {
+	return geminiBridgePartsPayloadWithGrounding(parts, model, finish, metadata, nil)
+}
+
+func geminiBridgePartsPayloadWithGrounding(parts []map[string]any, model, finish string, metadata map[string]any, grounding map[string]any) []byte {
+	if len(parts) == 0 {
+		parts = []map[string]any{{"text": ""}}
+	}
 	candidate := map[string]any{
-		"content": map[string]any{"role": "model", "parts": []map[string]string{{"text": text}}},
+		"content": map[string]any{"role": "model", "parts": parts},
 	}
 	if finish != "" {
 		candidate["finishReason"] = finish
+	}
+	if len(grounding) > 0 {
+		candidate["groundingMetadata"] = grounding
 	}
 	payload := map[string]any{
 		"candidates": []map[string]any{
@@ -351,7 +1231,153 @@ func geminiBridgePayload(text, model, finish string, metadata map[string]any) []
 	return data
 }
 
-func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Context, c *gin.Context, body io.Reader, model, protocol string, start time.Time) (*ForwardResult, int, bool, error) {
+type geminiGroundingAccumulator struct {
+	chunks     []map[string]any
+	uriToIndex map[string]int
+	queries    []string
+	seenQuery  map[string]struct{}
+}
+
+func (g *geminiGroundingAccumulator) addCitation(uri, title string) {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return
+	}
+	title = strings.TrimSpace(title)
+	if g.uriToIndex == nil {
+		g.uriToIndex = make(map[string]int)
+	}
+	if idx, exists := g.uriToIndex[uri]; exists {
+		if title != "" {
+			if web, ok := g.chunks[idx]["web"].(map[string]any); ok {
+				if existingTitle, _ := web["title"].(string); existingTitle == "" {
+					web["title"] = title
+				}
+			}
+		}
+		return
+	}
+	web := map[string]any{"uri": uri}
+	if title != "" {
+		web["title"] = title
+	}
+	g.uriToIndex[uri] = len(g.chunks)
+	g.chunks = append(g.chunks, map[string]any{"web": web})
+}
+
+func (g *geminiGroundingAccumulator) addQuery(query string) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return
+	}
+	if g.seenQuery == nil {
+		g.seenQuery = make(map[string]struct{})
+	}
+	if _, exists := g.seenQuery[query]; exists {
+		return
+	}
+	g.seenQuery[query] = struct{}{}
+	g.queries = append(g.queries, query)
+}
+
+func (g *geminiGroundingAccumulator) collectFromAnnotation(ann gjson.Result) {
+	if !ann.IsObject() {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(ann.Get("type").String()), "url_citation") {
+		return
+	}
+	uri := strings.TrimSpace(ann.Get("url").String())
+	title := strings.TrimSpace(ann.Get("title").String())
+	if uri == "" {
+		uri = strings.TrimSpace(ann.Get("url_citation.url").String())
+		if title == "" {
+			title = strings.TrimSpace(ann.Get("url_citation.title").String())
+		}
+	}
+	g.addCitation(uri, title)
+}
+
+func (g *geminiGroundingAccumulator) collectFromOutputItem(item gjson.Result) {
+	if !item.IsObject() {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(item.Get("type").String())) {
+	case "web_search_call", "web_search_preview_call":
+		g.addQuery(item.Get("action.query").String())
+		for _, q := range item.Get("action.queries").Array() {
+			g.addQuery(q.String())
+		}
+	case "message":
+		for _, part := range item.Get("content").Array() {
+			for _, ann := range part.Get("annotations").Array() {
+				g.collectFromAnnotation(ann)
+			}
+		}
+	}
+}
+
+func (g *geminiGroundingAccumulator) collectFromOutputArray(arr gjson.Result) {
+	if !arr.IsArray() {
+		return
+	}
+	for _, item := range arr.Array() {
+		g.collectFromOutputItem(item)
+	}
+}
+
+func (g *geminiGroundingAccumulator) collectFromResponsesJSON(raw []byte) {
+	if nested := gjson.GetBytes(raw, "response.output"); nested.IsArray() {
+		g.collectFromOutputArray(nested)
+		return
+	}
+	g.collectFromOutputArray(gjson.GetBytes(raw, "output"))
+}
+
+func (g *geminiGroundingAccumulator) collectFromResponsesSSEFrame(parsed openAISSEDataFrame) {
+	switch parsed.eventType {
+	case "response.output_text.annotation.added":
+		g.collectFromAnnotation(parsed.root.Get("annotation"))
+	case "response.content_part.done":
+		for _, ann := range parsed.root.Get("part.annotations").Array() {
+			g.collectFromAnnotation(ann)
+		}
+	case "response.output_item.done":
+		g.collectFromOutputItem(parsed.root.Get("item"))
+	case "response.completed", "response.done", "response.incomplete":
+		g.collectFromOutputArray(parsed.root.Get("response.output"))
+	}
+}
+
+func (g *geminiGroundingAccumulator) metadata() map[string]any {
+	if len(g.chunks) == 0 && len(g.queries) == 0 {
+		return nil
+	}
+	m := make(map[string]any, 2)
+	if len(g.chunks) > 0 {
+		m["groundingChunks"] = g.chunks
+	}
+	if len(g.queries) > 0 {
+		m["webSearchQueries"] = g.queries
+	}
+	return m
+}
+
+type geminiStreamToolCallAccumulator struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
+func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
+	ctx context.Context,
+	c *gin.Context,
+	body io.Reader,
+	model, protocol string,
+	start time.Time,
+	countHostedSearch bool,
+	skipSearchFnNames map[string]struct{},
+) (*ForwardResult, int, bool, error) {
 	result := &ForwardResult{Model: model, UpstreamModel: model, Stream: true}
 	var meter geminiOutputMeter
 	hasFinalOutput := false
@@ -365,6 +1391,8 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 	state := apicompat.NewResponsesEventToChatState()
 	state.Model = model
 	var metadata map[string]any
+	var grounding geminiGroundingAccumulator
+	seenSearchCalls := make(map[string]struct{})
 	var streamErr error
 	streamStatus := http.StatusBadGateway
 	financialFailure := false
@@ -372,6 +1400,16 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 	streamMessage := "Gemini upstream stream did not complete"
 	finish := ""
 	terminal := false
+	toolCalls := make([]*geminiStreamToolCallAccumulator, 0)
+	explicitIndexToSlot := make(map[int]int)
+	idToSlot := make(map[string]int)
+	lastUnindexedSlot := -1
+	recordFirstToken := func() {
+		if result.FirstTokenMs == nil {
+			ms := int(time.Since(start).Milliseconds())
+			result.FirstTokenMs = &ms
+		}
+	}
 	write := func(data []byte) error {
 		if result.ClientDisconnect {
 			return io.ErrClosedPipe
@@ -428,6 +1466,12 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 			return
 		}
 		// A pending provider prelude must not discard later answer deltas.
+		if protocol == APIProtocolResponses {
+			if countHostedSearch {
+				result.SearchCount += countNativeSearchCallsInSSEFrameDedup(parsed, seenSearchCalls, skipSearchFnNames)
+			}
+			grounding.collectFromResponsesSSEFrame(parsed)
+		}
 		var chunks []apicompat.ChatCompletionsChunk
 		successfulChatFinish := false
 		if protocol == APIProtocolResponses {
@@ -476,13 +1520,31 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 					reasoningText = *choice.Delta.Reasoning
 				}
 				if reasoningText != "" {
+					if err := ctx.Err(); err != nil {
+						result.ClientDisconnect = true
+						streamErr = err
+						terminal = true
+						return
+					}
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(ctx, len(reasoningText)); topUpErr != nil {
 						abortTopUp(topUpErr)
 						return
 					}
 					meter.addText(reasoningText)
+					recordFirstToken()
+					if err := write(geminiBridgePartsPayload([]map[string]any{{"text": reasoningText, "thought": true}}, model, "", nil)); err != nil {
+						streamErr = err
+						terminal = true
+						return
+					}
 				}
 				if len(choice.Delta.ToolCalls) > 0 {
+					if err := ctx.Err(); err != nil {
+						result.ClientDisconnect = true
+						streamErr = err
+						terminal = true
+						return
+					}
 					toolBytes := 0
 					for _, tc := range choice.Delta.ToolCalls {
 						toolBytes += len(tc.Function.Name) + len(tc.Function.Arguments)
@@ -492,6 +1554,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 							abortTopUp(topUpErr)
 							return
 						}
+						recordFirstToken()
 						for _, tc := range choice.Delta.ToolCalls {
 							if tc.Function.Name != "" {
 								meter.addText(tc.Function.Name)
@@ -499,6 +1562,67 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 							if tc.Function.Arguments != "" {
 								meter.addText(tc.Function.Arguments)
 							}
+						}
+					}
+					for _, tc := range choice.Delta.ToolCalls {
+						trimmedID := strings.TrimSpace(tc.ID)
+						slot := -1
+						if trimmedID != "" {
+							if existingSlot, exists := idToSlot[trimmedID]; exists {
+								slot = existingSlot
+								if tc.Index != nil {
+									explicitIndexToSlot[*tc.Index] = slot
+								}
+							}
+						}
+						if slot < 0 {
+							if tc.Index != nil {
+								idx := *tc.Index
+								if existingSlot, exists := explicitIndexToSlot[idx]; exists {
+									existing := toolCalls[existingSlot]
+									if trimmedID != "" && existing.id != "" && existing.id != trimmedID {
+										slot = len(toolCalls)
+										toolCalls = append(toolCalls, &geminiStreamToolCallAccumulator{})
+										explicitIndexToSlot[idx] = slot
+									} else {
+										slot = existingSlot
+									}
+								} else {
+									slot = len(toolCalls)
+									toolCalls = append(toolCalls, &geminiStreamToolCallAccumulator{})
+									explicitIndexToSlot[idx] = slot
+								}
+							} else {
+								if lastUnindexedSlot >= 0 {
+									existing := toolCalls[lastUnindexedSlot]
+									if trimmedID != "" && existing.id != "" && existing.id != trimmedID {
+										slot = len(toolCalls)
+										toolCalls = append(toolCalls, &geminiStreamToolCallAccumulator{})
+										lastUnindexedSlot = slot
+									} else {
+										slot = lastUnindexedSlot
+									}
+								} else {
+									slot = len(toolCalls)
+									toolCalls = append(toolCalls, &geminiStreamToolCallAccumulator{})
+									lastUnindexedSlot = slot
+								}
+							}
+						}
+						acc := toolCalls[slot]
+						if trimmedID != "" {
+							acc.id = trimmedID
+							idToSlot[trimmedID] = slot
+						}
+						if name := strings.TrimSpace(tc.Function.Name); name != "" {
+							if acc.name == "" {
+								acc.name = name
+							} else if trimmedID == "" && !strings.HasPrefix(name, acc.name) {
+								acc.name += name
+							}
+						}
+						if tc.Function.Arguments != "" {
+							_, _ = acc.args.WriteString(tc.Function.Arguments)
 						}
 					}
 				}
@@ -514,10 +1638,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 						return
 					}
 					meter.addText(*choice.Delta.Content)
-					if result.FirstTokenMs == nil {
-						ms := int(time.Since(start).Milliseconds())
-						result.FirstTokenMs = &ms
-					}
+					recordFirstToken()
 					if err := write(geminiBridgePayload(*choice.Delta.Content, model, "", nil)); err != nil {
 						streamErr = err
 						terminal = true
@@ -572,7 +1693,30 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(ctx context.Conte
 		}
 		return result, meter.tokens(), hasFinalOutput, streamErr
 	}
-	return result, meter.tokens(), hasFinalOutput, write(geminiBridgePayload("", model, finish, metadata))
+	dropTruncatedTools := finish == "MAX_TOKENS"
+	finalParts := make([]map[string]any, 0, len(toolCalls))
+	for _, acc := range toolCalls {
+		if acc == nil || acc.name == "" {
+			continue
+		}
+		args, complete := parseGeminiToolCallArgsString(acc.args.String())
+		if dropTruncatedTools && !complete {
+			continue
+		}
+		fc := map[string]any{
+			"name": acc.name,
+			"args": args,
+		}
+		if acc.id != "" {
+			fc["id"] = acc.id
+		}
+		finalParts = append(finalParts, map[string]any{"functionCall": fc})
+	}
+	groundingMeta := grounding.metadata()
+	if len(finalParts) > 0 {
+		return result, meter.tokens(), hasFinalOutput, write(geminiBridgePartsPayloadWithGrounding(finalParts, model, finish, metadata, groundingMeta))
+	}
+	return result, meter.tokens(), hasFinalOutput, write(geminiBridgePartsPayloadWithGrounding([]map[string]any{{"text": ""}}, model, finish, metadata, groundingMeta))
 }
 
 func extractGeminiBridgeErrorMessage(raw []byte) string {
