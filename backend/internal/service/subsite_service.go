@@ -1716,7 +1716,7 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 		FooterText:            cleanFooter,
 		ShowMainAnnouncements: true,
 		AutoApproveDomains:    true,
-		RebateMode:            SubsiteRebateModeSpreadOnly,
+		RebateMode:            SubsiteDefaultRebateMode,
 		MaxMarkupRatio:        SubsiteDefaultMaxMarkupRatio,
 		CommissionFreezeDays:  SubsiteDefaultCommissionFreezeDay,
 		DailyTransferLimit:    SubsiteDefaultDailyTransferLimit,

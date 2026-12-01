@@ -19,6 +19,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"368_batch_image_jobs_subsite_rates.sql",
 		"370_subsite_applications.sql",
 		"371_subsite_security_configs.sql",
+		"384_subsite_default_rebate_mode_hybrid.sql",
 	}
 
 	for _, name := range txFiles {
@@ -230,6 +231,14 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Contains(t, sql, "admin_reset_reason VARCHAR(500) NOT NULL DEFAULT ''")
 		require.Contains(t, sql, "admin_updated_by BIGINT NULL REFERENCES users(id) ON DELETE SET NULL")
 		require.NotContains(t, strings.ToUpper(sql), "ALTER TABLE")
+	})
+
+	t.Run("384_subsite_default_rebate_mode_hybrid", func(t *testing.T) {
+		raw, err := FS.ReadFile("384_subsite_default_rebate_mode_hybrid.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		require.Contains(t, sql, "ALTER TABLE subsites ALTER COLUMN rebate_mode SET DEFAULT 'hybrid';")
+		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
 	})
 }
 

@@ -60,7 +60,7 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 		subsite.Status = service.SubsiteStatusPending
 	}
 	if subsite.RebateMode == "" {
-		subsite.RebateMode = service.SubsiteRebateModeSpreadOnly
+		subsite.RebateMode = service.SubsiteDefaultRebateMode
 	}
 	if subsite.MaxMarkupRatio <= 0 {
 		subsite.MaxMarkupRatio = service.SubsiteDefaultMaxMarkupRatio
@@ -4593,7 +4593,7 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		return nil, nil, fmt.Errorf("check existing subsite on approve: %w", err)
 	}
 
-	rebateMode := service.SubsiteRebateModeSpreadOnly
+	rebateMode := service.SubsiteDefaultRebateMode
 	maxMarkup := service.SubsiteDefaultMaxMarkupRatio
 	freezeDays := service.SubsiteDefaultCommissionFreezeDay
 	dailyLimit := service.SubsiteDefaultDailyTransferLimit
