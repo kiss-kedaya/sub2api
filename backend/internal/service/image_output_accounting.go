@@ -142,7 +142,7 @@ func (c *openAIImageOutputCounter) addDataArray(data gjson.Result) {
 		}
 		imageCount++
 		if size := strings.TrimSpace(item.Get("size").String()); size != "" {
-			sizes = append(sizes, size)
+			sizes = append(sizes, strings.Clone(size))
 		}
 	}
 	if imageCount > c.maxDataCount {
@@ -197,14 +197,15 @@ func (c *openAIImageOutputCounter) addImageOutputItem(item gjson.Result) {
 	size := strings.TrimSpace(item.Get("size").String())
 	if _, exists := c.seen[key]; exists {
 		if size != "" && strings.TrimSpace(c.seenSizes[key]) == "" {
-			c.seenSizes[key] = size
+			c.seenSizes[strings.Clone(key)] = strings.Clone(size)
 		}
 		return
 	}
-	c.seen[key] = struct{}{}
-	c.seenOrder = append(c.seenOrder, key)
+	ownedKey := strings.Clone(key)
+	c.seen[ownedKey] = struct{}{}
+	c.seenOrder = append(c.seenOrder, ownedKey)
 	if size != "" {
-		c.seenSizes[key] = size
+		c.seenSizes[ownedKey] = strings.Clone(size)
 	}
 	c.count++
 }

@@ -246,7 +246,9 @@ func (r *deepSeekNativeReasoningRecorder) item(index int, id string) *deepSeekNa
 		r.items[index] = item
 	}
 	if id != "" && len(id) <= 1024 && len(item.ids) < 4 {
-		item.ids[id] = true
+		if !item.ids[id] {
+			item.ids[strings.Clone(id)] = true
+		}
 	}
 	return item
 }
@@ -316,7 +318,7 @@ func (r *deepSeekNativeReasoningRecorder) observeItem(index int, raw gjson.Resul
 	if encrypted := raw.Get("encrypted_content").String(); encrypted != "" {
 		item.encrypted = deepSeekNativeReasoningDigest(encrypted)
 		if id := raw.Get("id").String(); item.ids[id] {
-			item.opaqueIDs[id] = item.encrypted
+			item.opaqueIDs[strings.Clone(id)] = item.encrypted
 		}
 	}
 	content := raw.Get("content")
@@ -349,7 +351,7 @@ func (r *deepSeekNativeReasoningRecorder) observeItem(index int, raw gjson.Resul
 	if r.bytes > deepSeekNativeReasoningMaxBytes {
 		return
 	}
-	item.content = content.Raw
+	item.content = strings.Clone(content.Raw)
 	remaining := 2*time.Second - r.cacheWriteTime
 	if remaining <= 0 {
 		r.cacheFailed = true

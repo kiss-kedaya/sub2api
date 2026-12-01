@@ -39,7 +39,7 @@ func newOpenAISSEDataFrame(data []byte, fallbackEventType string, trustedJSON bo
 		trimmed: trimmed,
 	}
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
-		frame.eventType = strings.TrimSpace(fallbackEventType)
+		frame.eventType = canonicalOpenAISSEEventTypeString(fallbackEventType)
 		return frame
 	}
 
@@ -56,7 +56,7 @@ func newOpenAISSEDataFrame(data []byte, fallbackEventType string, trustedJSON bo
 			if payloadType, ok := extractOpenAISSETypeTrusted(trimmed); ok {
 				frame.payloadEventType = payloadType
 			} else {
-				frame.payloadEventType = strings.TrimSpace(frame.root.Get("type").String())
+				frame.payloadEventType = canonicalOpenAISSEEventTypeString(frame.root.Get("type").String())
 			}
 		} else {
 			valid, payloadType, needFallback := validateAndExtractSSEEventType(trimmed)
@@ -64,17 +64,17 @@ func newOpenAISSEDataFrame(data []byte, fallbackEventType string, trustedJSON bo
 			if valid && !needFallback {
 				frame.payloadEventType = payloadType
 			} else {
-				frame.payloadEventType = strings.TrimSpace(frame.root.Get("type").String())
+				frame.payloadEventType = canonicalOpenAISSEEventTypeString(frame.root.Get("type").String())
 			}
 		}
 	} else {
 		frame.root = gjson.Parse(view)
 		frame.validJSON = trustedJSON || validJSON(trimmed)
-		frame.payloadEventType = strings.TrimSpace(frame.root.Get("type").String())
+		frame.payloadEventType = canonicalOpenAISSEEventTypeString(frame.root.Get("type").String())
 	}
 	frame.eventType = frame.payloadEventType
 	if frame.eventType == "" {
-		frame.eventType = strings.TrimSpace(fallbackEventType)
+		frame.eventType = canonicalOpenAISSEEventTypeString(fallbackEventType)
 	}
 	return frame
 }

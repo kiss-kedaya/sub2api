@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/anthropicfp"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
@@ -521,7 +522,7 @@ func generateSessionUUID(seed string) string {
 	if seed == "" {
 		return uuid.NewString()
 	}
-	hash := sha256.Sum256([]byte(seed))
+	hash := sha256.Sum256(unsafe.Slice(unsafe.StringData(seed), len(seed)))
 	bytes := hash[:16]
 	bytes[6] = (bytes[6] & 0x0f) | 0x40
 	bytes[8] = (bytes[8] & 0x3f) | 0x80

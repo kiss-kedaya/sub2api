@@ -150,7 +150,7 @@ func countNativeSearchCallsInSSEFrameDedup(frame openAISSEDataFrame, seen map[st
 				}
 			}
 		}
-		seen[k] = struct{}{}
+		seen[strings.Clone(k)] = struct{}{}
 		added++
 	}
 	return added
