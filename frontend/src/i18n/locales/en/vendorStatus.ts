@@ -42,5 +42,11 @@ export default {
       singleLabel: '{name} Status',
       openAria: 'Open {name} official status page in a new tab',
     },
+    summary: {
+      allOperational: 'Monitored vendors operational',
+      activeIncidents: '{count} incident(s)',
+      operationalCount: '{count} operational',
+      directoryOnlyCount: '{count} direct pages',
+    },
   },
 }

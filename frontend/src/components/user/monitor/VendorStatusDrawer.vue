@@ -8,10 +8,70 @@
     @close="emit('close')"
   >
     <div class="space-y-4" data-testid="vendor-status-drawer">
-      <!-- Top filter pills & refresh bar -->
-      <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-default bg-muted/40 p-2.5">
+      <!-- Health summary + filter & refresh bar -->
+      <div class="space-y-2.5 rounded-xl border border-default bg-muted/45 p-3">
+        <!-- Compact status overview -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+            <span
+              v-if="summaryCounts.incidents > 0"
+              class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums"
+              :class="
+                summaryCounts.outages > 0
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:border-rose-400/25 dark:bg-rose-500/14 dark:text-rose-200'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-200'
+              "
+            >
+              <span
+                class="size-1.5 shrink-0 rounded-full"
+                :class="summaryCounts.outages > 0 ? 'bg-rose-500' : 'bg-amber-500'"
+                aria-hidden="true"
+              />
+              <span>{{ t('vendorStatus.summary.activeIncidents', { count: summaryCounts.incidents }) }}</span>
+            </span>
+            <span
+              v-else-if="summaryCounts.operational > 0"
+              class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/12 dark:text-emerald-300"
+            >
+              <span class="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span>{{ t('vendorStatus.summary.allOperational') }}</span>
+            </span>
+
+            <span
+              v-if="summaryCounts.operational > 0"
+              class="inline-flex items-center gap-1 rounded-full border border-default bg-default px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted"
+            >
+              <span class="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span>{{ t('vendorStatus.summary.operationalCount', { count: summaryCounts.operational }) }}</span>
+            </span>
+
+            <span
+              v-if="summaryCounts.directory > 0"
+              class="inline-flex items-center gap-1 rounded-full border border-default bg-default px-2 py-0.5 text-[11px] font-medium tabular-nums text-dimmed"
+            >
+              <span>{{ t('vendorStatus.summary.directoryOnlyCount', { count: summaryCounts.directory }) }}</span>
+            </span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span class="tabular-nums">{{ updatedLabel }}</span>
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="xs"
+              icon="i-lucide-refresh-cw"
+              data-testid="vendor-status-refresh-btn"
+              :label="refreshing ? t('vendorStatus.refreshing') : t('vendorStatus.refresh')"
+              :ui="{ leadingIcon: refreshing ? 'animate-spin motion-reduce:animate-none' : '' }"
+              :disabled="refreshing"
+              @click="refresh()"
+            />
+          </div>
+        </div>
+
+        <!-- Category segmented tabs -->
         <div
-          class="flex flex-wrap items-center gap-1.5"
+          class="flex flex-wrap items-center gap-1.5 border-t border-default/70 pt-2.5"
           role="group"
           :aria-label="t('vendorStatus.categories.all')"
         >
@@ -41,21 +101,6 @@
               {{ tab.count }}
             </span>
           </button>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
-          <span class="tabular-nums">{{ updatedLabel }}</span>
-          <UButton
-            color="neutral"
-            variant="outline"
-            size="xs"
-            icon="i-lucide-refresh-cw"
-            data-testid="vendor-status-refresh-btn"
-            :label="refreshing ? t('vendorStatus.refreshing') : t('vendorStatus.refresh')"
-            :ui="{ leadingIcon: refreshing ? 'animate-spin motion-reduce:animate-none' : '' }"
-            :disabled="refreshing"
-            @click="refresh()"
-          />
         </div>
       </div>
 
@@ -92,27 +137,72 @@
               v-for="item in group.items"
               :key="item.id"
               :data-testid="`vendor-card-${item.id}`"
-              class="flex min-w-0 flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition-colors"
+              class="relative flex min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-xl border bg-default p-3.5 shadow-(--app-shadow-card) transition-colors hover:border-accented"
               :class="cardSurfaceClass(item.status)"
             >
-              <div class="space-y-2">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex min-w-0 items-center gap-2">
+              <!-- Crisp 3px accent strip on active incident cards -->
+              <span
+                v-if="item.status === 'outage' || item.status === 'degraded'"
+                class="pointer-events-none absolute inset-y-0 left-0 w-[3px]"
+                :class="item.status === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
+                aria-hidden="true"
+              />
+
+              <div class="space-y-2.5">
+                <div class="flex items-start justify-between gap-2.5">
+                  <div class="flex min-w-0 items-center gap-2.5">
                     <span
-                      class="size-2.5 shrink-0 rounded-full"
-                      :class="statusDotClass(item.status)"
+                      class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-default bg-muted/60"
                       aria-hidden="true"
-                    />
-                    <span class="truncate text-sm font-semibold text-highlighted">
-                      {{ localizedName(item) }}
+                    >
+                      <PlatformIcon
+                        v-if="brandVisual(item.id).platform"
+                        :platform="brandVisual(item.id).platform"
+                        size="sm"
+                      />
+                      <UIcon
+                        v-else
+                        :name="brandVisual(item.id).icon || 'i-lucide-globe'"
+                        class="size-4 shrink-0"
+                        :class="brandVisual(item.id).accentClass"
+                      />
                     </span>
+
+                    <div class="min-w-0">
+                      <span class="block truncate text-sm font-semibold text-highlighted">
+                        {{ localizedName(item) }}
+                      </span>
+                      <span class="block truncate font-mono text-[11px] text-dimmed">
+                        {{ displayHost(item.url) }}
+                      </span>
+                    </div>
                   </div>
 
                   <span
-                    class="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+                    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4"
                     :class="statusPillClass(item.status)"
                   >
-                    {{ statusLabel(item.status) }}
+                    <span
+                      v-if="item.status === 'outage' || item.status === 'degraded'"
+                      class="relative flex size-1.5 shrink-0"
+                      aria-hidden="true"
+                    >
+                      <span
+                        class="absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:animate-none"
+                        :class="statusDotClass(item.status)"
+                      />
+                      <span
+                        class="relative inline-flex size-1.5 rounded-full"
+                        :class="statusDotClass(item.status)"
+                      />
+                    </span>
+                    <span
+                      v-else
+                      class="size-1.5 shrink-0 rounded-full"
+                      :class="statusDotClass(item.status)"
+                      aria-hidden="true"
+                    />
+                    <span>{{ statusLabel(item.status) }}</span>
                   </span>
                 </div>
 
@@ -123,11 +213,11 @@
                 <!-- Active incident callout -->
                 <div
                   v-if="item.incident_title && (item.status === 'degraded' || item.status === 'outage' || item.status === 'maintenance')"
-                  class="rounded-lg border px-2.5 py-2 text-xs leading-snug"
+                  class="rounded-lg border px-3 py-2.5 text-xs leading-snug"
                   :class="incidentBoxClass(item.status)"
                   :data-testid="`vendor-incident-${item.id}`"
                 >
-                  <div class="font-medium break-words">
+                  <div class="font-medium text-highlighted break-words">
                     {{ item.incident_title }}
                   </div>
                   <a
@@ -135,20 +225,20 @@
                     :href="incidentHref(item)"
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold underline decoration-current/50 underline-offset-2 hover:decoration-current"
+                    class="mt-2 inline-flex items-center gap-1 rounded-md border border-default bg-default px-2 py-1 text-[11px] font-medium text-highlighted transition-colors hover:border-primary/45 hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
                   >
                     <span>{{ t('vendorStatus.viewIncident') }}</span>
-                    <UIcon name="i-lucide-arrow-up-right" class="size-3 shrink-0" />
+                    <UIcon name="i-lucide-arrow-up-right" class="size-3 shrink-0 opacity-75" />
                   </a>
                 </div>
               </div>
 
-              <div class="flex items-center justify-between gap-2 border-t border-default/70 pt-2">
+              <div class="flex items-center justify-between gap-2 border-t border-default/70 pt-2.5">
                 <span v-if="item.stale" class="text-[11px] text-dimmed">
                   {{ t('vendorStatus.staleTag') }}
                 </span>
-                <span v-else class="truncate font-mono text-[11px] text-dimmed">
-                  {{ displayHost(item.url) }}
+                <span v-else class="text-[11px] text-dimmed">
+                  {{ item.status_description || '' }}
                 </span>
 
                 <a
@@ -157,7 +247,7 @@
                   target="_blank"
                   rel="noopener noreferrer"
                   :data-testid="`vendor-link-${item.id}`"
-                  class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-default bg-muted/40 px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
                 >
                   <span>{{ t('vendorStatus.openOfficialPage') }}</span>
                   <UIcon name="i-lucide-external-link" class="size-3.5 shrink-0" />
@@ -175,6 +265,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import {
   isSafeExternalStatusUrl,
   type VendorHealthStatus,
@@ -182,6 +273,7 @@ import {
   type VendorStatusItem,
 } from '@/api/vendorStatus'
 import { useVendorStatus } from '@/composables/useVendorStatus'
+import { resolveVendorBrandVisual, type VendorBrandVisual } from './vendorIcon'
 
 const props = defineProps<{
   open: boolean
@@ -208,6 +300,10 @@ watch(
 
 const isZh = computed(() => (locale.value || 'zh').toLowerCase().startsWith('zh'))
 
+function brandVisual(id: string): VendorBrandVisual {
+  return resolveVendorBrandVisual(id)
+}
+
 function localizedName(item: VendorStatusItem): string {
   return isZh.value ? item.name_zh : item.name_en
 }
@@ -217,6 +313,33 @@ function localizedDescription(item: VendorStatusItem): string {
 }
 
 const categoryOrder: VendorStatusCategory[] = ['overseas', 'domestic', 'gateway']
+
+const STATUS_SORT_WEIGHT: Record<VendorHealthStatus, number> = {
+  outage: 0,
+  degraded: 1,
+  maintenance: 2,
+  operational: 3,
+  unknown: 4,
+}
+
+const summaryCounts = computed(() => {
+  let outages = 0
+  let degraded = 0
+  let operational = 0
+  let directory = 0
+  for (const v of vendors.value) {
+    if (v.status === 'outage') outages += 1
+    else if (v.status === 'degraded') degraded += 1
+    else if (v.status === 'operational') operational += 1
+    else if (v.status === 'unknown') directory += 1
+  }
+  return {
+    outages,
+    incidents: outages + degraded,
+    operational,
+    directory,
+  }
+})
 
 const categoryTabs = computed(() => {
   const counts: Record<VendorStatusCategory, number> = {
@@ -243,7 +366,9 @@ const visibleGroups = computed(() => {
     .map((category) => ({
       category,
       label: t(`vendorStatus.categories.${category}`),
-      items: vendors.value.filter((item) => item.category === category),
+      items: vendors.value
+        .filter((item) => item.category === category)
+        .sort((a, b) => STATUS_SORT_WEIGHT[a.status] - STATUS_SORT_WEIGHT[b.status]),
     }))
     .filter((group) => group.items.length > 0)
 })
@@ -284,37 +409,37 @@ function statusDotClass(status: VendorHealthStatus): string {
 function statusPillClass(status: VendorHealthStatus): string {
   switch (status) {
     case 'operational':
-      return 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300'
+      return 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/12 dark:text-emerald-300'
     case 'degraded':
-      return 'bg-amber-500/15 text-amber-800 dark:bg-amber-400/18 dark:text-amber-200'
+      return 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200'
     case 'outage':
-      return 'bg-rose-500/15 text-rose-700 dark:bg-rose-500/20 dark:text-rose-200'
+      return 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:border-rose-400/25 dark:bg-rose-500/12 dark:text-rose-200'
     case 'maintenance':
-      return 'bg-sky-500/15 text-sky-700 dark:bg-sky-400/18 dark:text-sky-200'
+      return 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:border-sky-400/25 dark:bg-sky-500/12 dark:text-sky-200'
     default:
-      return 'bg-elevated text-muted'
+      return 'border-default bg-muted/60 text-muted'
   }
 }
 
 function cardSurfaceClass(status: VendorHealthStatus): string {
   switch (status) {
     case 'outage':
-      return 'border-rose-500/35 bg-rose-500/[0.04] dark:border-rose-400/35 dark:bg-rose-500/[0.07]'
+      return 'border-rose-500/35 dark:border-rose-400/30'
     case 'degraded':
-      return 'border-amber-500/35 bg-amber-500/[0.04] dark:border-amber-400/35 dark:bg-amber-400/[0.07]'
+      return 'border-amber-500/35 dark:border-amber-400/25'
     default:
-      return 'border-default bg-default'
+      return 'border-default'
   }
 }
 
 function incidentBoxClass(status: VendorHealthStatus): string {
   switch (status) {
     case 'outage':
-      return 'border-rose-500/30 bg-rose-500/10 text-rose-800 dark:border-rose-400/30 dark:bg-rose-500/15 dark:text-rose-100'
+      return 'border-default border-l-2 border-l-rose-500 bg-muted/55 dark:bg-muted/75'
     case 'degraded':
-      return 'border-amber-500/30 bg-amber-500/10 text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/12 dark:text-amber-100'
+      return 'border-default border-l-2 border-l-amber-500 bg-muted/55 dark:bg-muted/75'
     default:
-      return 'border-sky-500/30 bg-sky-500/10 text-sky-800 dark:border-sky-400/30 dark:bg-sky-500/15 dark:text-sky-100'
+      return 'border-default border-l-2 border-l-sky-500 bg-muted/55 dark:bg-muted/75'
   }
 }
 

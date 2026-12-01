@@ -105,10 +105,12 @@ describe('VendorStatus components & composable', () => {
     expect(wrapper.find('[data-testid="vendor-status-group-domestic"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vendor-status-group-gateway"]').exists()).toBe(true)
 
-    // Active incident callout rendered for Anthropic
+    // Active incident callout rendered for Anthropic, sorted ahead of healthy cards in overseas group
     const incident = wrapper.get('[data-testid="vendor-incident-anthropic"]')
     expect(incident.text()).toContain('Elevated Claude API latency')
     expect(incident.get('a').attributes('href')).toBe('https://status.claude.com/incidents/123')
+    const overseasCards = wrapper.findAll('[data-testid="vendor-status-group-overseas"] [data-testid^="vendor-card-"]')
+    expect(overseasCards[0]?.attributes('data-testid')).toBe('vendor-card-anthropic')
 
     // Filter to domestic (5 items)
     await wrapper.get('[data-testid="vendor-category-tab-domestic"]').trigger('click')

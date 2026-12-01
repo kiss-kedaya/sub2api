@@ -13,17 +13,43 @@
       :title="badgeTitle(item)"
       :aria-label="t('vendorStatus.platformBadge.openAria', { name: localizedName(item) })"
       :data-testid="`vendor-platform-link-${item.id}`"
-      class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+      class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
       :class="pillClass(item.status)"
     >
       <span
-        v-if="item.status !== 'unknown'"
+        v-if="item.status === 'outage' || item.status === 'degraded'"
+        class="relative flex size-1.5 shrink-0"
+        aria-hidden="true"
+      >
+        <span
+          class="absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:animate-none"
+          :class="dotClass(item.status)"
+        />
+        <span
+          class="relative inline-flex size-1.5 rounded-full"
+          :class="dotClass(item.status)"
+        />
+      </span>
+      <span
+        v-else-if="item.status !== 'unknown'"
         class="size-1.5 shrink-0 rounded-full"
         :class="dotClass(item.status)"
         aria-hidden="true"
       />
       <span>{{ pillLabel(item, matchedVendors.length) }}</span>
-      <span aria-hidden="true" class="text-[10px] opacity-75">↗</span>
+      <svg
+        class="size-3 shrink-0 opacity-70"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M7 7h10v10" />
+        <path d="M7 17 17 7" />
+      </svg>
     </a>
   </span>
 </template>
@@ -105,11 +131,11 @@ function dotClass(status: VendorHealthStatus): string {
 function pillClass(status: VendorHealthStatus): string {
   switch (status) {
     case 'outage':
-      return 'border-rose-500/40 bg-rose-500/12 text-rose-700 hover:bg-rose-500/18 dark:border-rose-400/40 dark:bg-rose-500/18 dark:text-rose-200 dark:hover:bg-rose-500/25'
+      return 'border-rose-500/40 bg-rose-500/[0.09] text-rose-700 hover:bg-rose-500/15 dark:border-rose-400/35 dark:bg-rose-500/12 dark:text-rose-200 dark:hover:bg-rose-500/20'
     case 'degraded':
-      return 'border-amber-500/40 bg-amber-500/12 text-amber-800 hover:bg-amber-500/18 dark:border-amber-400/40 dark:bg-amber-400/16 dark:text-amber-200 dark:hover:bg-amber-400/24'
+      return 'border-amber-500/40 bg-amber-500/[0.09] text-amber-800 hover:bg-amber-500/15 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200 dark:hover:bg-amber-400/18'
     case 'maintenance':
-      return 'border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/16 dark:border-sky-400/35 dark:bg-sky-500/16 dark:text-sky-200'
+      return 'border-sky-500/35 bg-sky-500/[0.08] text-sky-700 hover:bg-sky-500/14 dark:border-sky-400/30 dark:bg-sky-500/12 dark:text-sky-200'
     default:
       return 'border-default bg-default text-muted hover:border-accented hover:text-highlighted'
   }
