@@ -1061,6 +1061,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				UpstreamResponseModel:         responseModelObserver.Model(),
 				UpstreamResponseModelConflict: responseModelObserver.Conflict(),
 				UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
+				UpstreamEndpoint:              "/v1/responses",
 				ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(nil, payload)),
 				ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(nil, payload, mappedModel, originalModel), payload, mappedModel),
 				Stream:                        reqStream,

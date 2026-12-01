@@ -69,14 +69,15 @@ func TestOpenAIGaps3StreamHandlerBilling(t *testing.T) {
 						h.Messages(c)
 					}
 					logs, commands := usage.snapshot(), ledger.snapshot()
-					require.Len(t, logs, 1, rec.Body.String())
 					require.Len(t, commands, 1)
-					require.Positive(t, logs[0].InputTokens)
+					require.Positive(t, commands[0].InputTokens)
 					if mode == "failure" {
+						require.Empty(t, logs, "non-billable upstream errors must not pollute usage_logs")
 						require.Zero(t, commands[0].BalanceCost)
-						require.Zero(t, logs[0].ActualCost)
 						require.Equal(t, 1, strings.Count(rec.Body.String(), "synthetic rejection"), rec.Body.String())
 					} else {
+						require.Len(t, logs, 1, rec.Body.String())
+						require.Positive(t, logs[0].InputTokens)
 						require.Positive(t, commands[0].BalanceCost)
 						if mode != "empty_success" {
 							require.Contains(t, rec.Body.String(), "synthetic answer")

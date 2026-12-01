@@ -67,9 +67,10 @@ func requireGeminiBridgeBilling(t *testing.T, result *ForwardResult, account *Ac
 	require.NotNil(t, repo.lastCmd)
 	if result.NonBillableUpstreamError {
 		require.Zero(t, repo.lastCmd.BalanceCost, "explicit upstream errors waive the whole request, even after output")
-		require.Zero(t, logs.lastLog.ActualCost)
-		require.Equal(t, result.Usage.InputTokens, logs.lastLog.InputTokens)
-		require.Equal(t, result.Usage.OutputTokens, logs.lastLog.OutputTokens)
+		require.Equal(t, 0, logs.calls, "non-billable upstream errors must not pollute usage_logs")
+		require.Nil(t, logs.lastLog)
+		require.Equal(t, result.Usage.InputTokens, repo.lastCmd.InputTokens)
+		require.Equal(t, result.Usage.OutputTokens, repo.lastCmd.OutputTokens)
 		return
 	}
 	require.Positive(t, repo.lastCmd.BalanceCost)
@@ -615,16 +616,17 @@ func TestGeminiBridgeRejectedRequestBilling(t *testing.T) {
 			require.NoError(t, gateway.RecordUsage(context.Background(), &RecordUsageInput{
 				Result: result, APIKey: &APIKey{ID: 7}, User: &User{ID: 42}, Account: account,
 			}))
-			require.NotNil(t, logs.lastLog)
 			require.NotNil(t, repo.lastCmd)
-			require.Equal(t, 1000, logs.lastLog.InputTokens)
-			require.Equal(t, tc.output, logs.lastLog.OutputTokens)
+			require.Equal(t, 1000, repo.lastCmd.InputTokens)
+			require.Equal(t, tc.output, repo.lastCmd.OutputTokens)
 			if tc.free {
-				require.Zero(t, logs.lastLog.InputCost)
-				require.Zero(t, logs.lastLog.TotalCost)
-				require.Zero(t, logs.lastLog.ActualCost)
+				require.Equal(t, 0, logs.calls, "non-billable upstream errors must not pollute usage_logs")
+				require.Nil(t, logs.lastLog)
 				require.Zero(t, repo.lastCmd.BalanceCost)
 			} else {
+				require.NotNil(t, logs.lastLog)
+				require.Equal(t, 1000, logs.lastLog.InputTokens)
+				require.Equal(t, tc.output, logs.lastLog.OutputTokens)
 				expected, err := billing.CalculateCost(result.Model, UsageTokens{InputTokens: 1000, OutputTokens: tc.output}, 1)
 				require.NoError(t, err)
 				require.Positive(t, repo.lastCmd.BalanceCost)

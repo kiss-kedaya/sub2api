@@ -163,13 +163,10 @@ func TestGeminiBridgeGatewayNonBillableFlagPreservesUsage(t *testing.T) {
 		Result: converted, APIKey: &service.APIKey{ID: 7}, User: &service.User{ID: 42},
 		Account: &service.Account{ID: 9, Platform: service.PlatformGemini},
 	}))
-	require.NotNil(t, logs.last)
+	require.Nil(t, logs.last, "non-billable upstream errors must not pollute usage_logs")
 	require.NotNil(t, repo.last)
-	require.Equal(t, 1000, logs.last.InputTokens)
-	require.Zero(t, logs.last.OutputTokens)
-	require.Zero(t, logs.last.InputCost)
-	require.Zero(t, logs.last.TotalCost)
-	require.Zero(t, logs.last.ActualCost)
+	require.Equal(t, 1000, repo.last.InputTokens)
+	require.Zero(t, repo.last.OutputTokens)
 	require.Zero(t, repo.last.BalanceCost)
 	require.Equal(t, 1000, converted.Usage.InputTokens)
 	require.Equal(t, 1000, upstream.Usage.InputTokens)

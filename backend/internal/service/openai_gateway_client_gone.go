@@ -49,6 +49,7 @@ func newClientGoneOpenAIForwardResult(
 		Model:            originalModel,
 		BillingModel:     billingModel,
 		UpstreamModel:    upstreamModel,
+		UpstreamEndpoint: GetActualOpenAIUpstreamEndpoint(c),
 		ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, requestBody)),
 		ReasoningEffort:  reasoningEffort,
 		Stream:           stream,

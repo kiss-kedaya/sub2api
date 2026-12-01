@@ -96,10 +96,9 @@ func TestBufferedFallbackErrorEnvelopeIsOneErrorAndFree(t *testing.T) {
 				require.True(t, gjson.Valid(rec.Body.String()), "one JSON error, nothing appended after it: %s", rec.Body.String())
 				require.True(t, gjson.Get(rec.Body.String(), "error").Exists())
 				require.NotContains(t, rec.Body.String(), "event:")
-				require.Len(t, rows, 1, "the usage row is kept")
+				require.Empty(t, rows, "non-billable upstream errors must not pollute usage_logs")
 				require.Len(t, settlements, 1)
-				require.Equal(t, 1000, rows[0].InputTokens)
-				require.Zero(t, rows[0].ActualCost)
+				require.Equal(t, 1000, settlements[0].InputTokens)
 				require.Zero(t, settlements[0].BalanceCost)
 			})
 		}

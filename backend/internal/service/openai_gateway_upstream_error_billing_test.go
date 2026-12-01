@@ -16,8 +16,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Explicit provider failures retain their usage row and settle at zero; do not
-// replace this with skipping RecordUsage, which also owns preauthorization cleanup.
+// Explicit provider failures settle at zero and skip persisting a usage_logs row
+// (issue #802); do not replace this with skipping RecordUsage, which also owns
+// preauthorization cleanup and billing dedup.
 func assertExplicitUpstreamErrorFree(t *testing.T, result *OpenAIForwardResult) {
 	t.Helper()
 	require.NotNil(t, result)
@@ -42,13 +43,12 @@ func assertExplicitUpstreamErrorFree(t *testing.T, result *OpenAIForwardResult) 
 		APIKey: &APIKey{ID: 1000, Group: &Group{RateMultiplier: 1}},
 		User:   &User{ID: 2000}, Account: &Account{ID: 3000, Type: AccountTypeAPIKey},
 	}))
-	require.Equal(t, 1, usageRepo.calls)
-	require.Equal(t, max(result.Usage.InputTokens-result.Usage.CacheReadInputTokens-result.Usage.CacheCreationInputTokens, 0), usageRepo.lastLog.InputTokens)
-	require.Equal(t, result.Usage.OutputTokens, usageRepo.lastLog.OutputTokens)
-	require.Equal(t, result.Usage.CacheCreationInputTokens, usageRepo.lastLog.CacheCreationTokens)
-	require.Zero(t, usageRepo.lastLog.ActualCost)
-	require.Zero(t, usageRepo.lastLog.TotalCost)
+	require.Equal(t, 0, usageRepo.calls, "non-billable upstream errors must not pollute usage_logs")
+	require.Nil(t, usageRepo.lastLog)
 	require.Equal(t, 1, billingRepo.calls, "zero-cost settlement must still run")
+	require.Equal(t, max(result.Usage.InputTokens-result.Usage.CacheReadInputTokens-result.Usage.CacheCreationInputTokens, 0), billingRepo.lastCmd.InputTokens)
+	require.Equal(t, result.Usage.OutputTokens, billingRepo.lastCmd.OutputTokens)
+	require.Equal(t, result.Usage.CacheCreationInputTokens, billingRepo.lastCmd.CacheCreationTokens)
 	require.Zero(t, billingRepo.lastCmd.BalanceCost)
 	require.Zero(t, billingRepo.lastCmd.SubscriptionCost)
 	require.Zero(t, billingRepo.lastCmd.APIKeyQuotaCost)

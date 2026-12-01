@@ -129,6 +129,7 @@ func TestOpenAITierBillingPolicyFromRequestPrefersTheForcingGroup(t *testing.T) 
 type tierBillingFixture struct {
 	svc      *OpenAIGatewayService
 	usage    *openAIRecordUsageLogRepoStub
+	users    *openAIRecordUsageUserRepoStub
 	groupID  int64
 	standard float64 // token cost at the Standard price, before any multiplier
 }
@@ -136,7 +137,8 @@ type tierBillingFixture struct {
 func newTierBillingFixture(t *testing.T, model string, group func(*Group)) (*tierBillingFixture, *APIKey) {
 	t.Helper()
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
-	svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
 	svc.resolver = NewModelPricingResolver(nil, svc.billingService)
 
 	groupID := int64(77)
@@ -152,7 +154,7 @@ func newTierBillingFixture(t *testing.T, model string, group func(*Group)) (*tie
 	if group != nil {
 		group(g)
 	}
-	return &tierBillingFixture{svc: svc, usage: usageRepo, groupID: groupID, standard: 100*inputPrice + 50*outputPrice},
+	return &tierBillingFixture{svc: svc, usage: usageRepo, users: userRepo, groupID: groupID, standard: 100*inputPrice + 50*outputPrice},
 		&APIKey{ID: 1020, GroupID: &groupID, Group: g}
 }
 
@@ -280,10 +282,27 @@ func TestRecordUsage_TierPolicyLeavesOtherTrafficAlone(t *testing.T) {
 		require.InDelta(t, row.TotalCost*0.5, row.ActualCost, 1e-9)
 	})
 	t.Run("a rejected upstream request is not billed at all", func(t *testing.T) {
-		row := f.record(t, apiKey, model, "priority", func(in *OpenAIRecordUsageInput) { in.Result.NonBillableUpstreamError = true })
-		require.Zero(t, row.TotalCost)
-		require.Zero(t, row.ActualCost)
-		require.Nil(t, row.ServiceTierMultiplier)
+		beforeUsageCalls := f.usage.calls
+		beforeLastLog := f.usage.lastLog
+		beforeDeductCalls := f.users.deductCalls
+		tier := "priority"
+		in := &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:                "resp_tier_priority_rejected",
+				ServiceTier:              &tier,
+				Usage:                    OpenAIUsage{InputTokens: 100, OutputTokens: 50},
+				Model:                    model,
+				Duration:                 time.Second,
+				NonBillableUpstreamError: true,
+			},
+			APIKey:  apiKey,
+			User:    &User{ID: 2020},
+			Account: &Account{ID: 3020, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		}
+		require.NoError(t, f.svc.RecordUsage(context.Background(), in))
+		require.Equal(t, beforeUsageCalls, f.usage.calls, "non-billable upstream errors must not pollute usage_logs")
+		require.Same(t, beforeLastLog, f.usage.lastLog)
+		require.Equal(t, beforeDeductCalls, f.users.deductCalls, "non-billable upstream errors must not deduct balance")
 	})
 }
 

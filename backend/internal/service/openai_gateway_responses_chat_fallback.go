@@ -27,6 +27,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	body []byte,
 ) (*OpenAIForwardResult, error) {
 	startTime := time.Now()
+	SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
 	body = normalizeDeepSeekResponsesRequestBody(account, body)
 
 	var responsesReq apicompat.ResponsesRequest
@@ -242,6 +243,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,
+		UpstreamEndpoint:            "/v1/chat/completions",
 		ReasoningEffort:             reasoningEffort,
 		UpstreamResponseServiceTier: observedUpstreamResponseServiceTier(c),
 		ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
@@ -343,6 +345,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			Model:                       originalModel,
 			BillingModel:                billingModel,
 			UpstreamModel:               upstreamModel,
+			UpstreamEndpoint:            "/v1/chat/completions",
 			ReasoningEffort:             reasoningEffort,
 			UpstreamResponseServiceTier: observedUpstreamResponseServiceTier(c),
 			ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
@@ -388,6 +391,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			Model:                       originalModel,
 			BillingModel:                billingModel,
 			UpstreamModel:               upstreamModel,
+			UpstreamEndpoint:            "/v1/chat/completions",
 			ReasoningEffort:             reasoningEffort,
 			UpstreamResponseServiceTier: observedUpstreamResponseServiceTier(c),
 			ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
@@ -421,6 +425,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,
+		UpstreamEndpoint:            "/v1/chat/completions",
 		ReasoningEffort:             reasoningEffort,
 		UpstreamResponseServiceTier: observedUpstreamResponseServiceTier(c),
 		ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),

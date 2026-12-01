@@ -638,9 +638,22 @@ func resolveOpenAIUpstreamEndpoint(c *gin.Context, account *service.Account, res
 	if endpoint := service.GetActualOpenAIUpstreamEndpoint(c); endpoint != "" {
 		return endpoint
 	}
-	if account != nil && (account.IsCloudflareOpenAI() ||
-		(account.Type == service.AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(account.Extra))) {
-		return EndpointChatCompletions
+	if account != nil {
+		inbound := GetInboundEndpoint(c)
+		switch {
+		case inbound == EndpointResponsesInputTokens:
+			// Native input_tokens counting never converts to /v1/chat/completions.
+		case inbound == EndpointResponses || inbound == EndpointResponsesCompact || strings.HasPrefix(inbound, EndpointResponses+"/"):
+			// Inbound /v1/responses does NOT preemptively downgrade on probe=false;
+			// only accounts that preemptively convert to chat use /v1/chat/completions
+			// by default (issue #802).
+			if service.ShouldPreemptivelyConvertInboundResponsesToChat(account) {
+				return EndpointChatCompletions
+			}
+		case account.IsCloudflareOpenAI() ||
+			(account.Type == service.AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(account.Extra)):
+			return EndpointChatCompletions
+		}
 	}
 	return GetUpstreamEndpoint(c, account.Platform)
 }

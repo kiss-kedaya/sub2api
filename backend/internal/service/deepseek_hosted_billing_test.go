@@ -29,17 +29,19 @@ func requireDeepSeekHostedBilling(t *testing.T, result *OpenAIForwardResult, fre
 		Result: &priced, APIKey: &APIKey{ID: 82, GroupID: &group.ID, Group: group},
 		User: &User{ID: 83}, Account: &Account{ID: 84, Platform: PlatformDeepseek, Type: AccountTypeAPIKey},
 	}))
-	require.Equal(t, 1, logs.calls)
 	require.Equal(t, 1, settlement.calls)
-	require.NotNil(t, logs.lastLog)
 	require.NotNil(t, settlement.lastCmd)
-	require.Equal(t, max(result.Usage.InputTokens-result.Usage.CacheReadInputTokens-result.Usage.CacheCreationInputTokens, 0), logs.lastLog.InputTokens)
-	require.Equal(t, result.Usage.OutputTokens, logs.lastLog.OutputTokens)
+	require.Equal(t, max(result.Usage.InputTokens-result.Usage.CacheReadInputTokens-result.Usage.CacheCreationInputTokens, 0), settlement.lastCmd.InputTokens)
+	require.Equal(t, result.Usage.OutputTokens, settlement.lastCmd.OutputTokens)
 	if free {
-		require.Zero(t, logs.lastLog.TotalCost)
-		require.Zero(t, logs.lastLog.ActualCost)
+		require.Equal(t, 0, logs.calls, "non-billable upstream errors must not pollute usage_logs")
+		require.Nil(t, logs.lastLog)
 		require.Zero(t, settlement.lastCmd.BalanceCost)
 	} else {
+		require.Equal(t, 1, logs.calls)
+		require.NotNil(t, logs.lastLog)
+		require.Equal(t, max(result.Usage.InputTokens-result.Usage.CacheReadInputTokens-result.Usage.CacheCreationInputTokens, 0), logs.lastLog.InputTokens)
+		require.Equal(t, result.Usage.OutputTokens, logs.lastLog.OutputTokens)
 		require.Positive(t, logs.lastLog.ActualCost)
 		require.Equal(t, logs.lastLog.ActualCost, settlement.lastCmd.BalanceCost)
 	}

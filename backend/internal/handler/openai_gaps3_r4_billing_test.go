@@ -62,14 +62,16 @@ func r4RunHandler(t *testing.T, protocol, route, wire, marker string, stream, fr
 		h.Messages(c)
 	}
 	rows, commands := usage.snapshot(), ledger.snapshot()
-	require.Len(t, rows, 1, rec.Body.String())
 	require.Len(t, commands, 1, rec.Body.String())
-	t.Logf("R4 cost=%.9f actual=%.9f input=%d output=%d status=%d body=%s", commands[0].BalanceCost, rows[0].ActualCost,
-		rows[0].InputTokens, rows[0].OutputTokens, rec.Code, rec.Body.String())
 	if free {
+		require.Empty(t, rows, "non-billable upstream errors must not pollute usage_logs")
 		require.Zero(t, commands[0].BalanceCost)
-		require.Zero(t, rows[0].ActualCost)
+		t.Logf("R4 cost=%.9f input=%d output=%d status=%d body=%s", commands[0].BalanceCost,
+			commands[0].InputTokens, commands[0].OutputTokens, rec.Code, rec.Body.String())
 	} else {
+		require.Len(t, rows, 1, rec.Body.String())
+		t.Logf("R4 cost=%.9f actual=%.9f input=%d output=%d status=%d body=%s", commands[0].BalanceCost, rows[0].ActualCost,
+			rows[0].InputTokens, rows[0].OutputTokens, rec.Code, rec.Body.String())
 		require.Positive(t, commands[0].BalanceCost)
 	}
 	require.Contains(t, rec.Body.String(), marker)
@@ -165,10 +167,9 @@ func TestOpenAIR4BufferedExplicitErrorWithChoices(t *testing.T) {
 			t.Run(marker+endpoint, func(t *testing.T) {
 				rec, rows, commands := runBufferedEnvelopeRequest(t, endpoint,
 					`{`+marker+`"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"error"}],"error":{"type":"invalid_request_error","message":"synthetic rejection"},"usage":{"prompt_tokens":1000,"completion_tokens":2}}`)
-				require.Len(t, rows, 1)
+				require.Empty(t, rows, "non-billable upstream errors must not pollute usage_logs")
 				require.Len(t, commands, 1)
 				require.Zero(t, commands[0].BalanceCost)
-				require.Zero(t, rows[0].ActualCost)
 				require.GreaterOrEqual(t, rec.Code, http.StatusBadRequest)
 				require.True(t, json.Valid(rec.Body.Bytes()), rec.Body.String())
 				require.Contains(t, rec.Body.String(), "synthetic rejection")

@@ -100,15 +100,16 @@ func TestDSHostedBufferedGapsHandlerSettlement(t *testing.T) {
 			logs, commands := usage.snapshot(), ledger.snapshot()
 			require.Equal(t, 2, upstream.turns)
 			require.Equal(t, 1, upstream.searches)
-			require.Len(t, logs, 1)
 			require.Len(t, commands, 1)
-			require.Equal(t, tc.input, logs[0].InputTokens)
-			require.Equal(t, tc.output, logs[0].OutputTokens)
+			require.Equal(t, tc.input, commands[0].InputTokens)
+			require.Equal(t, tc.output, commands[0].OutputTokens)
 			if tc.free {
-				require.Zero(t, logs[0].ActualCost)
-				require.Zero(t, logs[0].TotalCost)
+				require.Empty(t, logs, "non-billable upstream errors must not pollute usage_logs")
 				require.Zero(t, commands[0].BalanceCost)
 			} else {
+				require.Len(t, logs, 1)
+				require.Equal(t, tc.input, logs[0].InputTokens)
+				require.Equal(t, tc.output, logs[0].OutputTokens)
 				require.Greater(t, commands[0].BalanceCost, 0.005, "successful search surcharge and model tokens must both be billed")
 			}
 			require.True(t, json.Valid(recorder.Body.Bytes()), recorder.Body.String())

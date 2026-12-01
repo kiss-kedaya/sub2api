@@ -557,6 +557,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if buildErr != nil {
 			return nil, buildErr
 		}
+		SetActualOpenAIUpstreamEndpoint(c, openAIActualResponsesUpstreamEndpoint(c))
 		resp, err = s.doOpenAIUpstreamWithHeaderCancel(bridgeClientCtx, upstreamReq, proxyURL, account)
 		if err != nil {
 			if clientErr := openAIClientErr(bridgeClientCtx); clientErr != nil {
@@ -723,6 +724,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			UpstreamResponseModel:         responseModelObserver.Model(),
 			UpstreamResponseModelConflict: responseModelObserver.Conflict(),
 			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
+			UpstreamEndpoint:              openAIActualResponsesUpstreamEndpoint(c),
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(nil, body)),
 			ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(nil, body, mappedModel, originalModel), body, mappedModel),
 			RequestedReasoningEffort:      CanonicalRequestedReasoningEffort(nil, body, originalModel, mappedModel),

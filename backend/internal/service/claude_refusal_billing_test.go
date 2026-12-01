@@ -208,13 +208,16 @@ func TestGatewayServiceRecordUsage_ClaudeRefusalIsBilledAndTagged(t *testing.T) 
 		require.InDelta(t, log.ActualCost, f.billingRepo.lastCmd.BalanceCost, 1e-9)
 	})
 
-	// 对照组：上游真错误（NonBillableUpstreamError）仍走原有分支，且不会被打成拒答类型。
+	// 对照组：上游真错误（NonBillableUpstreamError）不扣费也不写 usage_logs（issue #802），与拒答区分开。
 	t.Run("control_upstream_error_keeps_existing_behavior", func(t *testing.T) {
-		f := newClaudeRefusalBillingFixture(t, normal, true, false, false)
+		f := newClaudeRefusalBillingFixture(t, normal, true, false, true)
 		f.input.Result.NonBillableUpstreamError = true
-		log := f.record(t)
-		require.Zero(t, log.ActualCost)
-		require.Equal(t, RequestTypeUnknown, log.RequestType)
+		require.NoError(t, f.svc.RecordUsage(context.Background(), f.input))
+		require.Equal(t, 0, f.usageRepo.calls)
+		require.Nil(t, f.usageRepo.lastLog)
+		require.NotNil(t, f.billingRepo.lastCmd)
+		require.Zero(t, f.billingRepo.lastCmd.BalanceCost)
+		require.Equal(t, 0, f.userRepo.deductCalls)
 	})
 }
 

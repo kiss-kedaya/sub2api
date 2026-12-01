@@ -256,14 +256,13 @@ func TestGatewayHandlerMessagesPassthroughStreamFailureIsTerminal(t *testing.T) 
 				require.Empty(t, commands, "terminal errors must not fabricate a charge")
 				return
 			}
-			require.Len(t, logs, 1, "partial usage must be recorded once through the handler's error branch")
-			require.Len(t, commands, 1, "partial usage must be settled once, never again as success")
-			require.Equal(t, 11, logs[0].InputTokens)
-			require.Equal(t, 7, logs[0].CacheReadTokens)
-			require.Equal(t, 3, logs[0].OutputTokens)
-			require.Zero(t, logs[0].ActualCost, "explicit upstream errors are free even after measured usage")
-			require.InDelta(t, logs[0].ActualCost, commands[0].BalanceCost, 1e-12)
-			require.Equal(t, logs[0].RequestID, commands[0].RequestID)
+			require.Empty(t, logs, "non-billable upstream stream failures must not pollute usage_logs")
+			require.Len(t, commands, 1, "partial usage must be settled once at zero, never again as success")
+			require.Equal(t, 11, commands[0].InputTokens)
+			require.Equal(t, 7, commands[0].CacheReadTokens)
+			require.Equal(t, 3, commands[0].OutputTokens)
+			require.Zero(t, commands[0].BalanceCost, "explicit upstream errors are free even after measured usage")
+			require.NotEmpty(t, commands[0].RequestID)
 		})
 	}
 }
