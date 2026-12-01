@@ -150,6 +150,7 @@ func (s *GatewayService) forwardBedrock(
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var nonBillableUpstreamError bool
 	if reqStream {
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
@@ -168,8 +169,8 @@ func (s *GatewayService) forwardBedrock(
 		// 请求体已去掉 model，估算用客户端原始请求体）。
 		outputTokens, inputTokens := applyIncompleteAnthropicStreamUsageWithEstimate(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, reqModel, resp.Header.Get("x-request-id"), err)
 		if err != nil {
-			// 估算出了东西或流式预扣补扣中止时带结果返回；其余读错误保持原行为。
-			if outputTokens > 0 || inputTokens > 0 || isBalanceHoldTopUpError(err) {
+			// 估算出了东西、上游显式报错保留诊断用量、或流式预扣补扣中止时带结果返回；其余读错误保持原行为。
+			if outputTokens > 0 || inputTokens > 0 || isBalanceHoldTopUpError(err) || (streamResult != nil && streamResult.nonBillableUpstreamError) {
 				if partial := partialStreamUsageResult(c, resp, streamResult, reqModel, mappedModel, startTime, err); partial != nil {
 					return partial, err
 				}
@@ -179,8 +180,9 @@ func (s *GatewayService) forwardBedrock(
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
+		nonBillableUpstreamError = streamResult.nonBillableUpstreamError
 	} else {
-		usage, err = s.handleBedrockNonStreamingResponse(ctx, resp, c, account)
+		nonStreamResult, err := s.handleBedrockNonStreamingResponse(ctx, resp, c, account)
 		if err != nil {
 			// 上游已受理，客户端在最终 JSON 读完前离开：没有 usage 可读，输入按估算计费。
 			if upstream.departedClient(err) {
@@ -188,22 +190,25 @@ func (s *GatewayService) forwardBedrock(
 			}
 			return nil, err
 		}
+		usage = nonStreamResult.ClaudeUsage
+		nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
 	}
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
 
 	return &ForwardResult{
-		RequestID:        resp.Header.Get("x-amzn-requestid"),
-		ResponseMsgID:    observedUpstreamResponseMessageID(c),
-		UpstreamHeaders:  resp.Header,
-		Usage:            *usage,
-		Model:            reqModel,
-		UpstreamModel:    mappedModel,
-		Stream:           reqStream,
-		Duration:         time.Since(startTime),
-		FirstTokenMs:     firstTokenMs,
-		ClientDisconnect: clientDisconnect,
+		RequestID:                resp.Header.Get("x-amzn-requestid"),
+		ResponseMsgID:            observedUpstreamResponseMessageID(c),
+		UpstreamHeaders:          resp.Header,
+		Usage:                    *usage,
+		Model:                    reqModel,
+		UpstreamModel:            mappedModel,
+		NonBillableUpstreamError: nonBillableUpstreamError,
+		Stream:                   reqStream,
+		Duration:                 time.Since(startTime),
+		FirstTokenMs:             firstTokenMs,
+		ClientDisconnect:         clientDisconnect,
 		// Bedrock 目前不支持 Anthropic 服务端 web_search，字段恒为 0；
 		// 一并接线，避免上游以后支持时又变成一条只对某平台开着的计费口子。
 		SearchCount: usage.WebSearchRequests,
@@ -427,7 +432,7 @@ func (s *GatewayService) handleBedrockNonStreamingResponse(
 	resp *http.Response,
 	c *gin.Context,
 	account *Account,
-) (*ClaudeUsage, error) {
+) (*anthropicNonStreamingResult, error) {
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
 	if err != nil {
 		return nil, err
@@ -444,11 +449,26 @@ func (s *GatewayService) handleBedrockNonStreamingResponse(
 	observer.ObserveAnthropic(body)
 
 	usage := parseClaudeUsageFromResponseBody(body)
+	nonBillable := anthropicNonStreamingUpstreamError(body)
 
 	c.Header("Content-Type", "application/json")
 	if v := resp.Header.Get("x-amzn-requestid"); v != "" {
 		c.Header("x-request-id", v)
 	}
-	c.Data(resp.StatusCode, "application/json", body)
-	return usage, nil
+	if upstreamFinancialFailureEnvelope(body) {
+		WriteUpstreamFinancialError(c, resp.StatusCode, body)
+		return &anthropicNonStreamingResult{
+			ClaudeUsage:              usage,
+			nonBillableUpstreamError: true,
+		}, nil
+	}
+	clientBody := body
+	if nonBillable {
+		clientBody = sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body)
+	}
+	c.Data(resp.StatusCode, "application/json", clientBody)
+	return &anthropicNonStreamingResult{
+		ClaudeUsage:              usage,
+		nonBillableUpstreamError: nonBillable,
+	}, nil
 }

@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -17,7 +19,67 @@ import (
 	"github.com/tidwall/sjson"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 )
+
+type bedrockEventStreamError struct {
+	exceptionType   string
+	fromMessageType bool
+	payload         []byte
+}
+
+func (e *bedrockEventStreamError) Error() string {
+	if e == nil {
+		return "bedrock error"
+	}
+	if e.fromMessageType {
+		return fmt.Sprintf("bedrock error: %s", string(e.payload))
+	}
+	return fmt.Sprintf("bedrock exception: %s: %s", e.exceptionType, string(e.payload))
+}
+
+func bedrockExceptionSemantics(exceptionType string) (status int, errType string) {
+	switch strings.ToLower(strings.TrimSpace(exceptionType)) {
+	case "throttlingexception":
+		return http.StatusTooManyRequests, "rate_limit_error"
+	case "validationexception":
+		return http.StatusBadRequest, "invalid_request_error"
+	case "accessdeniedexception":
+		return http.StatusBadGateway, "permission_error"
+	case "resourcenotfoundexception":
+		return http.StatusNotFound, "not_found_error"
+	case "modeltimeoutexception":
+		return http.StatusGatewayTimeout, "timeout_error"
+	case "serviceunavailableexception":
+		return http.StatusServiceUnavailable, "overloaded_error"
+	default:
+		return http.StatusBadGateway, "upstream_error"
+	}
+}
+
+func bedrockStreamExceptionNormalized(streamEx *bedrockEventStreamError) (origStatus int, finPayload []byte, rawMsg string) {
+	if streamEx == nil {
+		return 0, nil, ""
+	}
+	var origMsg string
+	if gjson.ValidBytes(streamEx.payload) {
+		if sc := gjson.GetBytes(streamEx.payload, "originalStatusCode").Int(); sc >= 100 && sc <= 599 {
+			origStatus = int(sc)
+		}
+		origMsg = strings.TrimSpace(gjson.GetBytes(streamEx.payload, "originalMessage").String())
+	}
+	rawMsg = strings.TrimSpace(extractUpstreamErrorMessage(streamEx.payload))
+	if rawMsg == "" {
+		rawMsg = origMsg
+	}
+	if IsUpstreamFinancialError(origStatus, streamEx.payload) {
+		return origStatus, streamEx.payload, rawMsg
+	}
+	if origMsg != "" && IsUpstreamFinancialError(origStatus, []byte(origMsg)) {
+		return origStatus, []byte(origMsg), rawMsg
+	}
+	return origStatus, nil, rawMsg
+}
 
 // handleBedrockStreamingResponse 处理 Bedrock InvokeModelWithResponseStream 的 EventStream 响应
 // Bedrock 返回 AWS EventStream 二进制格式，每个事件的 payload 中 chunk.bytes 是 base64 编码的
@@ -56,10 +118,11 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 	clientWatch := newAnthropicClientWatch(ctx, c, resp.Body)
 	defer clientWatch.stop()
 	// 没有终帧就结束的流不会再有 usage；调用方据此按已产出内容估算。
+	// 上游显式报错（nonBillableUpstreamError）不走不完整流估算，避免误扣费。
 	defer func() {
 		if result != nil {
 			result.progress = progress
-			result.incompleteStream = !sawTerminal
+			result.incompleteStream = !sawTerminal && !result.nonBillableUpstreamError
 		}
 	}()
 	// 客户端已走：立刻关上游。已读入队列的帧仍会处理，已到达的终帧保留真实 usage。
@@ -144,6 +207,72 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				if sawTerminal {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 				}
+				var streamEx *bedrockEventStreamError
+				if errors.As(ev.err, &streamEx) {
+					origStatus, finPayload, rawMsg := bedrockStreamExceptionNormalized(streamEx)
+					if finPayload != nil {
+						opsMsg := rawMsg
+						if opsMsg == "" {
+							opsMsg = extractUpstreamErrorMessage(finPayload)
+						}
+						setOpsUpstreamError(c, http.StatusBadGateway, opsMsg, "")
+						if !clientDisconnected {
+							WriteUpstreamFinancialError(c, origStatus, finPayload)
+						}
+						return &streamingResult{
+							usage:                    usage,
+							firstTokenMs:             firstTokenMs,
+							clientDisconnect:         clientDisconnected,
+							nonBillableUpstreamError: true,
+						}, nil
+					}
+					status, errType := bedrockExceptionSemantics(streamEx.exceptionType)
+					if rawMsg == "" {
+						rawMsg = strings.TrimSpace(string(streamEx.payload))
+					}
+					if rawMsg == "" {
+						rawMsg = streamEx.Error()
+					}
+					setOpsUpstreamError(c, status, rawMsg, "")
+					MarkOpsStreamFailure(c, errType, streamEx.exceptionType, rawMsg, status)
+					clientErrType := errType
+					clientErrMsg := rawMsg
+					if ContextShouldRedactUpstreamErrors(c) {
+						clientErrType = clientprivacy.ErrorType(status, clientprivacy.Text(errType))
+						clientErrMsg = ClientUpstreamErrorMessage(clientprivacy.Text(rawMsg))
+					}
+					responseWritten := false
+					if !clientDisconnected {
+						errBody, _ := json.Marshal(gin.H{
+							"type": "error",
+							"error": gin.H{
+								"type":    clientErrType,
+								"message": clientErrMsg,
+							},
+						})
+						if _, writeErr := fmt.Fprintf(w, "event: error\ndata: %s\n\n", errBody); writeErr != nil {
+							markClientGone("client write failed")
+						} else {
+							flusher.Flush()
+							responseWritten = true
+							MarkResponseCommitted(c)
+						}
+					}
+					streamRes := &streamingResult{
+						usage:                    usage,
+						firstTokenMs:             firstTokenMs,
+						clientDisconnect:         clientDisconnected,
+						nonBillableUpstreamError: true,
+					}
+					streamErr := &AnthropicPassthroughStreamError{
+						StatusCode:      status,
+						ErrorType:       errType,
+						Message:         rawMsg,
+						RawData:         string(streamEx.payload),
+						ResponseWritten: responseWritten,
+					}
+					return streamRes, streamErr
+				}
 				if clientDisconnected || clientWatch.isGone() {
 					markClientGone("request context ended")
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
@@ -183,6 +312,61 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 			eventType := gjson.GetBytes(sseData, "type").String()
 			if eventType == "message_stop" {
 				sawTerminal = true
+			}
+
+			// 上游显式错误事件：金融类错误恒脱敏为通用 502，非金融类按分组 RedactUpstreamErrors 脱敏；
+			// 同时标记 nonBillableUpstreamError=true 避免落入不完整流估算误扣费。
+			isErrorChunk := eventType == "error" ||
+				(eventType == "" && anthropicNonStreamingUpstreamError(sseData)) ||
+				(eventType != "content_block_delta" && eventType != "content_block_start" && eventType != "content_block_stop" && eventType != "ping" && upstreamFinancialFailureEnvelope(sseData))
+			if isErrorChunk {
+				if upstreamFinancialFailureEnvelope(sseData) || IsUpstreamFinancialError(0, sseData) {
+					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(sseData), "")
+					if !clientDisconnected {
+						WriteUpstreamFinancialError(c, 0, sseData)
+					}
+					return &streamingResult{
+						usage:                    usage,
+						firstTokenMs:             firstTokenMs,
+						clientDisconnect:         clientDisconnected,
+						nonBillableUpstreamError: true,
+					}, nil
+				}
+				status, errType, errMsg := anthropicStreamErrorSemantics(string(sseData))
+				setOpsUpstreamError(c, status, errMsg, "")
+				MarkOpsStreamFailure(c, errType, "", errMsg, status)
+				clientData := sseData
+				if ContextShouldRedactUpstreamErrors(c) {
+					clientData = clientprivacy.JSONWithStatus(sseData, status)
+				}
+				responseWritten := false
+				if !clientDisconnected {
+					outEventType := eventType
+					if outEventType == "" {
+						outEventType = "error"
+					}
+					if _, writeErr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", outEventType, clientData); writeErr != nil {
+						markClientGone("client write failed")
+					} else {
+						flusher.Flush()
+						responseWritten = true
+						MarkResponseCommitted(c)
+					}
+				}
+				streamRes := &streamingResult{
+					usage:                    usage,
+					firstTokenMs:             firstTokenMs,
+					clientDisconnect:         clientDisconnected,
+					nonBillableUpstreamError: true,
+				}
+				streamErr := &AnthropicPassthroughStreamError{
+					StatusCode:      status,
+					ErrorType:       errType,
+					Message:         errMsg,
+					RawData:         string(sseData),
+					ResponseWritten: responseWritten,
+				}
+				return streamRes, streamErr
 			}
 
 			// 写入标准 SSE 格式
@@ -358,12 +542,19 @@ func (d *bedrockEventStreamDecoder) Decode() ([]byte, error) {
 		// 检查异常事件
 		exceptionType := extractEventStreamHeaderValue(headers, ":exception-type")
 		if exceptionType != "" {
-			return nil, fmt.Errorf("bedrock exception: %s: %s", exceptionType, string(payload))
+			return nil, &bedrockEventStreamError{
+				exceptionType: exceptionType,
+				payload:       append([]byte(nil), payload...),
+			}
 		}
 
 		messageType := extractEventStreamHeaderValue(headers, ":message-type")
 		if messageType == "exception" || messageType == "error" {
-			return nil, fmt.Errorf("bedrock error: %s", string(payload))
+			return nil, &bedrockEventStreamError{
+				exceptionType:   messageType,
+				fromMessageType: true,
+				payload:         append([]byte(nil), payload...),
+			}
 		}
 
 		// 跳过其他事件类型（如 initial-response）
