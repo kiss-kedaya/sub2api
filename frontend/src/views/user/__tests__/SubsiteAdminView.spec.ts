@@ -551,7 +551,7 @@ describe('SubsiteAdminView', () => {
     wrapper2.unmount()
   })
 
-  it('resumes multi-stage server domains, toggles prefix/full TXT host, runs check-cname and check-https, and collapses live DNS details', async () => {
+  it('resumes multi-stage server domains in the 3-step TXT-free wizard, toggles prefix/full CNAME host, runs check-cname (including A-record match) and check-https, and collapses live DNS details', async () => {
     apiMock.listDomains.mockResolvedValue({
       items: [
         {
@@ -605,9 +605,10 @@ describe('SubsiteAdminView', () => {
       domain: { id: 204, status: 'dns_verified', cert_status: 'pending_dns' },
       matched: true,
       cname_target: 'cname.example.test',
-      resolved_cname: 'cname.example.test',
+      resolved_cname: '',
       target_configured: true,
-      message: 'CNAME matched',
+      reason_code: 'a_record_matched',
+      message: 'A/AAAA matched edge IP',
     })
     apiMock.checkDomainHTTPS.mockResolvedValue({
       domain: { id: 205, status: 'active', cert_status: 'active' },
@@ -621,54 +622,57 @@ describe('SubsiteAdminView', () => {
     await flushPromises()
     await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
 
-    // Live domain 201 has DNS collapsed by default until toggled
+    // Live domain 201 has DNS collapsed by default until toggled (CNAME-only, no TXT block)
     expect(wrapper.find('[data-testid="domain-dns-details-201"]').exists()).toBe(false)
     await wrapper.get('[data-testid="toggle-dns-domain-201"]').trigger('click')
     const dnsDetails = wrapper.get('[data-testid="domain-dns-details-201"]')
     expect(dnsDetails.exists()).toBe(true)
-    expect(dnsDetails.text()).toContain('TXT')
-    expect(dnsDetails.text()).toContain('_kedaya-verify.partner.example.test')
-    expect(dnsDetails.text()).toContain('tok-201')
+    expect(dnsDetails.text()).not.toContain('_kedaya-verify')
     expect(dnsDetails.text()).toContain('CNAME')
     expect(dnsDetails.text()).toContain('partner.example.test')
     expect(dnsDetails.text()).toContain('cname.example.test')
     const copyButtons = dnsDetails.findAll('button[aria-label="common.copy"]')
-    expect(copyButtons).toHaveLength(4)
-    await copyButtons[2].trigger('click')
+    expect(copyButtons).toHaveLength(2)
+    await copyButtons[0].trigger('click')
     expect(copyToClipboardMock).toHaveBeenCalledWith('partner.example.test')
-    await copyButtons[3].trigger('click')
+    await copyButtons[1].trigger('click')
     expect(copyToClipboardMock).toHaveBeenCalledWith('cname.example.test')
 
-    // Auto-resumed pending domain 202 on Step 2; check full vs prefix toggle
+    // Auto-resumed pending domain 202 on Step 2 (TXT-free); check full vs prefix toggle on CNAME host
     expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="wizard-txt-host"]').text()).toBe('_kedaya-verify.staging.partner.example.test')
+    expect(wrapper.find('[data-testid="wizard-no-txt-badge"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="wizard-cname-host"]').text()).toBe('staging.partner.example.test')
     await wrapper.get('[data-testid="dns-host-mode-prefix"]').trigger('click')
-    expect(wrapper.get('[data-testid="wizard-txt-host"]').text()).toBe('_kedaya-verify.staging.partner')
+    expect(wrapper.get('[data-testid="wizard-cname-host"]').text()).toBe('staging.partner')
 
-    // Resume dns_verified domain 204 -> Step 3 + proxy-off badge + check-cname
+    // Resume dns_verified domain 204 -> Step 2 with dns_verified badge + proxy-off badge + check-cname (a_record_matched)
     await wrapper.get('[data-testid="resume-domain-204"]').trigger('click')
-    expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-dns-verified-badge"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="cname-proxy-off-badge"]').exists()).toBe(true)
     await wrapper.get('[data-testid="wizard-check-cname-btn"]').trigger('click')
     await flushPromises()
     expect(apiMock.checkDomainCNAME).toHaveBeenCalledWith(204)
-    expect(wrapper.find('[data-testid="wizard-cname-check-result"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="wizard-cname-check-result"]').text()).toContain(
+      'subsiteAdmin.domains.aRecordMatched',
+    )
 
-    // Resume active + pending_cert domain 205 -> keeps Step 3 CNAME reachable, advances to Step 4 HTTPS, and supports Back to Step 3
+    // Resume active + pending_cert domain 205 -> Step 3 HTTPS, supports Back to Step 2 and nextCheckHttps back to Step 3
     await wrapper.get('[data-testid="resume-domain-205"]').trigger('click')
     expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wizard-auto-activated-badge"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="wizard-next-https-btn"]').trigger('click')
-    expect(wrapper.find('[data-testid="domain-wizard-step-4"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wizard-step4-back-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-step3-back-btn"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="wizard-visit-https-link"]').attributes('href')).toBe('https://edge.partner.example.test')
+    await wrapper.get('[data-testid="wizard-step3-back-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="wizard-next-https-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
     await wrapper.get('[data-testid="wizard-check-https-btn"]').trigger('click')
     await flushPromises()
     expect(apiMock.checkDomainHTTPS).toHaveBeenCalledWith(205)
     wrapper.unmount()
   })
 
-  it('preserves edited drafts after going Back, guards against late verify responses, and keeps CNAME step on auto-approve', async () => {
+  it('preserves edited drafts after going Back, guards against late verify responses, and advances directly to Step 3 on auto-activate', async () => {
     const { extractSubsiteDnsHostPrefix } = await import('@/utils/subsiteFormat')
     expect(extractSubsiteDnsHostPrefix('api.example.id.au')).toBe('api')
     expect(extractSubsiteDnsHostPrefix('_kedaya-verify.api.example.id.au')).toBe('_kedaya-verify.api')
@@ -715,7 +719,7 @@ describe('SubsiteAdminView', () => {
 
     // Start verifying domain 301 (pending), then switch wizard selection to domain 302 before 301 resolves
     expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
-    const verifyClick = wrapper.get('[data-testid="wizard-verify-txt-btn"]').trigger('click')
+    const verifyClick = wrapper.get('[data-testid="wizard-verify-dns-btn"]').trigger('click')
     await wrapper.get('[data-testid="resume-domain-302"]').trigger('click')
     resolveVerifyA({
       verified: true,
@@ -724,9 +728,22 @@ describe('SubsiteAdminView', () => {
     await verifyClick
     await flushPromises()
     // Wizard must stay on domain 302 (Step 2) instead of snapping back to 301
-    expect(wrapper.get('[data-testid="wizard-txt-host"]').text()).toContain('b.partner.example.test')
+    expect(wrapper.get('[data-testid="wizard-cname-host"]').text()).toContain('b.partner.example.test')
 
-    // Auto-approved TXT verification for currently selected 302 advances to Step 3 (CNAME), not skipping to Step 4
+    // Unmatched DNS surfaces localized verifyDnsNotMatched warning
+    apiMock.verifyDomainDNS.mockResolvedValueOnce({
+      verified: false,
+      reason_code: 'dns_not_matched',
+      domain: { id: 302, status: 'pending', cert_status: 'pending_dns' },
+    })
+    await wrapper.get('[data-testid="wizard-verify-dns-btn"]').trigger('click')
+    await flushPromises()
+    expect(showWarningMock).toHaveBeenCalledWith(
+      expect.stringContaining('subsiteAdmin.domains.verifyDnsNotMatched'),
+    )
+    expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
+
+    // Auto-activated DNS verification for currently selected 302 advances directly to Step 3 (Active & HTTPS)
     apiMock.verifyDomainDNS.mockResolvedValueOnce({
       verified: true,
       domain: { id: 302, status: 'active', cert_status: 'pending_cert' },
@@ -758,12 +775,11 @@ describe('SubsiteAdminView', () => {
       ],
       cname_target: 'cname.example.test',
     })
-    await wrapper.get('[data-testid="wizard-verify-txt-btn"]').trigger('click')
+    await wrapper.get('[data-testid="wizard-verify-dns-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wizard-auto-activated-badge"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wizard-next-https-btn"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="domain-wizard-step-3"]').text()).not.toContain('subsiteAdmin.domains.awaitingAdminActivate')
+    expect(wrapper.find('[data-testid="wizard-visit-https-link"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wizard-check-https-btn"]').exists()).toBe(true)
 
     // Going Back to Step 1 and editing domain name clears activeDomainId in saved draft
     await wrapper.get('[data-testid="resume-domain-301"]').trigger('click')
@@ -1127,7 +1143,7 @@ describe('SubsiteAdminView', () => {
     wrapper.unmount()
   })
 
-  it('gives visible feedback on clicking resume for an active wizard domain, localizes all domain errors without raw English leaks, disables CNAME check when unset, and handles Step 4 cert errors', async () => {
+  it('gives visible feedback on clicking resume for an active wizard domain, localizes all domain errors without raw English leaks, disables CNAME check when unset, and handles Step 3 cert errors', async () => {
     apiMock.getOverview.mockResolvedValue({
       ...sampleOverview,
       cname_target: '',
@@ -1171,8 +1187,8 @@ describe('SubsiteAdminView', () => {
       await flushPromises()
       await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
 
-      // Domain 311 (active + cert error) auto-resumes to Step 4 with error title + localized error code (never raw English)
-      expect(wrapper.find('[data-testid="domain-wizard-step-4"]').exists()).toBe(true)
+      // Domain 311 (active + cert error) auto-resumes to Step 3 with error title + localized error code (never raw English)
+      expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
       expect(wrapper.text()).toContain('subsiteAdmin.domains.errors.disallowed_address')
       expect(wrapper.text()).not.toContain('Domain resolved to a disallowed address')
       expect(wrapper.find('[data-testid="domain-wizard-active-badge-311"]').exists()).toBe(true)
@@ -1183,19 +1199,15 @@ describe('SubsiteAdminView', () => {
       expect(scrollIntoViewMock).toHaveBeenCalled()
       expect(showInfoMock).toHaveBeenCalledWith('subsiteAdmin.domains.alreadyInWizardToast')
 
-      // Switching to dns_verified domain 312 with unset CNAME target disables check-cname button and shows single unset alert
+      // Switching to dns_verified domain 312 with unset CNAME target loads Step 2, disables check-cname button, and shows single unset alert
       await wrapper.get('[data-testid="resume-domain-312"]').trigger('click')
       await flushPromises()
-      expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="wizard-cname-unset-alert"]').exists()).toBe(true)
       expect(wrapper.get('[data-testid="wizard-check-cname-btn"]').attributes('disabled')).toBeDefined()
       expect(wrapper.find('[data-testid="wizard-cname-check-result"]').exists()).toBe(false)
 
-      // Going back to Step 1 and re-submitting unchanged domain advances straight without duplicate POST /domains
-      const backStep3 = wrapper
-        .findAll('[data-testid="domain-wizard-step-3"] button')
-        .find((b) => b.text().includes('subsiteAdmin.domains.backStep'))
-      await backStep3!.trigger('click')
+      // Going back to Step 1 and re-submitting unchanged domain advances straight to Step 2 without duplicate POST /domains
       const backStep2 = wrapper
         .findAll('[data-testid="domain-wizard-step-2"] button')
         .find((b) => b.text().includes('subsiteAdmin.domains.backStep'))
@@ -1204,7 +1216,7 @@ describe('SubsiteAdminView', () => {
       await wrapper.get('[data-testid="domain-wizard-step-1"]').trigger('submit')
       await flushPromises()
       expect(apiMock.addDomain).not.toHaveBeenCalled()
-      expect(wrapper.find('[data-testid="domain-wizard-step-3"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="domain-wizard-step-2"]').exists()).toBe(true)
 
       wrapper.unmount()
     } finally {
@@ -2170,5 +2182,289 @@ describe('SubsiteAdminView', () => {
     )
 
     wrapper.unmount()
+  })
+
+  it('guides novice users through apex HTTPS errors, inline DNS checks, URL cleaning, Step 2 verify failures, and prefilled support tickets', async () => {
+    apiMock.listDomains.mockResolvedValue({
+      items: [
+        {
+          id: 401,
+          subsite_id: 101,
+          domain: 'demo-apex.example',
+          verify_token: 'tok-401',
+          cert_status: 'error',
+          cert_error_code: 'dns_not_resolved',
+          cert_error: 'Domain DNS is not resolved yet; verify CNAME record propagation and retry',
+          is_primary: true,
+          status: 'active',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+        {
+          id: 402,
+          subsite_id: 101,
+          domain: 'pending.partner.example.test',
+          verify_token: 'tok-402',
+          cert_status: 'pending_dns',
+          is_primary: false,
+          status: 'pending',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      cname_target: 'cname.example.test',
+    })
+    apiMock.checkDomainCNAME.mockResolvedValue({
+      domain: { id: 401, status: 'active', cert_status: 'error' },
+      matched: false,
+      cname_target: 'cname.example.test',
+      resolved_cname: '',
+      target_configured: true,
+      reason_code: 'cname_not_detected',
+      message: 'Not detected',
+    })
+    apiMock.verifyDomainDNS.mockResolvedValue({
+      verified: false,
+      reason_code: 'dns_not_matched',
+      domain: { id: 402, status: 'pending', cert_status: 'pending_dns' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
+
+    // 1. Auto-resumed apex HTTPS error renders full troubleshooting card with apex warning + 3 fix steps + inline DNS check
+    expect(wrapper.find('[data-testid="wizard-step3-troubleshoot-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="troubleshoot-apex-warning"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="troubleshoot-fix-steps"]').exists()).toBe(true)
+
+    // Switch DNS provider inline to Aliyun -> host format updates from full domain to '@'
+    await wrapper.get('[data-testid="troubleshoot-provider-aliyun"]').trigger('click')
+    expect(wrapper.get('[data-testid="troubleshoot-dns-host"]').text()).toBe('@')
+
+    // Run inline DNS probe right inside Step 3 without navigating away
+    await wrapper.get('[data-testid="troubleshoot-check-dns-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.checkDomainCNAME).toHaveBeenCalledWith(401)
+    expect(wrapper.get('[data-testid="troubleshoot-dns-check-result"]').text()).toContain(
+      'subsiteAdmin.domains.cnameNotDetected',
+    )
+
+    // 2. One-click support ticket pre-fills subject & diagnostic content
+    await wrapper.get('[data-testid="troubleshoot-support-ticket-btn"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="create-ticket-subject-input"]').element as HTMLInputElement).value).toBe(
+      'subsiteAdmin.domains.troubleshoot.supportTicketSubject',
+    )
+    expect((wrapper.get('[data-testid="create-ticket-content-input"]').element as HTMLTextAreaElement).value).toBe(
+      'subsiteAdmin.domains.troubleshoot.supportTicketTemplate',
+    )
+
+    // 3. One-click switch from failing apex domain to suggested subdomain in Step 1 + URL paste cleaner
+    await wrapper.get('[data-testid="troubleshoot-switch-subdomain-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="domain-wizard-step-1"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="add-domain-input"]').element as HTMLInputElement).value).toBe('api.demo-apex.example')
+
+    await wrapper.get('[data-testid="add-domain-input"]').setValue('https://sub.demo-apex.example/login')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="domain-clean-url-hint"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="domain-clean-url-btn"]').trigger('click')
+    expect((wrapper.get('[data-testid="add-domain-input"]').element as HTMLInputElement).value).toBe('sub.demo-apex.example')
+
+    // 4. Step 2 verification failure renders persistent inline troubleshoot card with inline Check DNS button,
+    // and successful DNS check clears the stale failure card
+    await wrapper.get('[data-testid="resume-domain-402"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="domain-provider-guide"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="wizard-verify-dns-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wizard-step2-troubleshoot-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="troubleshoot-step2-inline-probe"]').exists()).toBe(true)
+
+    apiMock.checkDomainCNAME.mockResolvedValueOnce({
+      domain: { id: 402, status: 'pending', cert_status: 'pending_dns' },
+      matched: true,
+      cname_target: 'cname.example.test',
+      resolved_cname: 'cname.example.test',
+      target_configured: true,
+      reason_code: 'cname_matched',
+      message: 'Matched',
+    })
+    await wrapper.get('[data-testid="troubleshoot-step2-inline-probe"] [data-testid="troubleshoot-check-dns-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wizard-step2-troubleshoot-card"]').exists()).toBe(false)
+
+    // 5. FAQ accordion toggles answers cleanly
+    expect(wrapper.find('[data-testid="domain-faq-panel"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="domain-faq-item-apexDomain"]').trigger('click')
+    expect(wrapper.find('[data-testid="domain-faq-answer-apexDomain"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('shows initial overview domain error alert & mobile alert dot before visiting Domains and deep-jumps directly to errored domain', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+
+    try {
+      apiMock.getOverview.mockResolvedValueOnce({
+        ...sampleOverview,
+        errored_domains_count: 1,
+      })
+      apiMock.listDomains.mockResolvedValue({
+        items: [
+          {
+            id: 601,
+            subsite_id: 101,
+            domain: 'pending-first.example.test',
+            verify_token: 'tok-601',
+            cert_status: 'pending_dns',
+            is_primary: false,
+            status: 'pending',
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-02T00:00:00Z',
+          },
+          {
+            id: 602,
+            subsite_id: 101,
+            domain: 'broken-apex.example',
+            verify_token: 'tok-602',
+            cert_status: 'error',
+            cert_error_code: 'dns_not_resolved',
+            is_primary: true,
+            status: 'active',
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-02T00:00:00Z',
+          },
+          {
+            id: 603,
+            subsite_id: 101,
+            domain: 'banned.example.test',
+            verify_token: 'tok-603',
+            cert_status: 'error',
+            is_primary: false,
+            status: 'disabled',
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-02T00:00:00Z',
+          },
+        ],
+        cname_target: 'cname.example.test',
+      })
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      // Immediately visible on Overview BEFORE domains have ever been fetched
+      expect(apiMock.listDomains).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="overview-domain-error-alert"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="mobile-section-switcher-btn"] .bg-error').exists()).toBe(true)
+
+      // Clicking "Fix Now" fetches domains ONCE and jumps straight to broken-apex.example (602), not pending-first (601)
+      await wrapper.get('[data-testid="overview-fix-domain-btn"]').trigger('click')
+      await flushPromises()
+      expect(apiMock.listDomains).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-testid="wizard-step3-troubleshoot-card"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="domain-wizard-card"]').text()).toContain('broken-apex.example')
+
+      // Mobile expanded DNS card shows explicit field labels + apex hint; disabled domain omits empty action row
+      await wrapper.get('[data-testid="toggle-dns-domain-602"]').trigger('click')
+      const dnsPanelText = wrapper.get('[data-testid="domain-dns-details-602"]').text()
+      expect(dnsPanelText).toContain('subsiteAdmin.domains.tableHeaders.name')
+      expect(dnsPanelText).toContain('subsiteAdmin.domains.tableHeaders.value')
+      expect(dnsPanelText).toContain('subsiteAdmin.domains.apexRecordHint')
+      expect(wrapper.find('[data-testid="mobile-domain-card-603"] .border-t').exists()).toBe(false)
+
+      // Step 2 proactive apex tip shows on pending apex domain before verification fails
+      apiMock.listDomains.mockResolvedValueOnce({
+        items: [
+          {
+            id: 604,
+            subsite_id: 101,
+            domain: 'new-apex.example',
+            verify_token: 'tok-604',
+            cert_status: 'pending_dns',
+            is_primary: false,
+            status: 'pending',
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-02T00:00:00Z',
+          },
+        ],
+        cname_target: 'cname.example.test',
+      })
+      await wrapper.get('[data-testid="subsite-refresh-btn"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="resume-domain-604"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="wizard-step2-apex-tip"]').exists()).toBe(true)
+
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  })
+
+  it('renders dedicated single-level mobile domain cards and section switcher on narrow viewports', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+
+    try {
+      apiMock.listDomains.mockResolvedValue({
+        items: [
+          {
+            id: 501,
+            subsite_id: 101,
+            domain: 'mobile-apex.example',
+            verify_token: 'tok-501',
+            cert_status: 'error',
+            cert_error_code: 'dns_not_resolved',
+            is_primary: true,
+            status: 'active',
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-02T00:00:00Z',
+          },
+        ],
+        cname_target: 'cname.example.test',
+      })
+
+      const wrapper = mountView()
+      await flushPromises()
+      expect(wrapper.find('[data-testid="mobile-section-switcher-btn"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="subsite-refresh-btn"]').exists()).toBe(true)
+
+      await clickTab(wrapper, 'subsiteAdmin.tabs.domains')
+      expect(wrapper.find('[data-testid="mobile-domains-list"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="mobile-domain-card-501"]').exists()).toBe(true)
+      // Deduplicates error message when domain 501 is already active in Step 3 wizard above
+      expect(wrapper.get('[data-testid="domain-cert-error-501"]').text()).toContain(
+        'subsiteAdmin.domains.inWizardAboveHint',
+      )
+
+      // Expand DNS details inline in mobile card
+      await wrapper.get('[data-testid="toggle-dns-domain-501"]').trigger('click')
+      expect(wrapper.find('[data-testid="domain-dns-details-501"]').exists()).toBe(true)
+
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
   })
 })

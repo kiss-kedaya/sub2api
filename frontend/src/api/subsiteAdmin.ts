@@ -85,6 +85,7 @@ export interface SubsiteOverview {
   primary_domain?: string
   cname_target?: string
   domains_count?: number
+  errored_domains_count?: number
   active_groups_count?: number
   open_tickets_count?: number
   two_factor_enabled?: boolean
@@ -122,7 +123,7 @@ export interface SubsiteDomain {
 export interface VerifySubsiteDomainResponse {
   domain: SubsiteDomain
   verified: boolean
-  reason_code?: 'verified' | 'domain_disabled' | 'txt_not_found' | string
+  reason_code?: 'verified' | 'domain_disabled' | 'dns_not_matched' | 'txt_not_found' | string
   message?: string
 }
 
@@ -132,7 +133,7 @@ export interface SubsiteDomainCNAMECheckResult {
   cname_target: string
   resolved_cname: string
   target_configured: boolean
-  reason_code?: 'target_not_configured' | 'cname_matched' | 'cname_not_detected' | 'cname_mismatch' | string
+  reason_code?: 'target_not_configured' | 'cname_matched' | 'a_record_matched' | 'cname_not_detected' | 'cname_mismatch' | string
   message: string
 }
 
@@ -935,8 +936,13 @@ export interface SubsiteAffiliateConfig {
   enabled: boolean
   rate_percent: number | null
   platform_baseline_percent: number
+  platform_affiliate_enabled?: boolean
+  rebate_freeze_hours?: number
   available_commission: number
+  debt_balance?: number
   owner_balance: number
+  owner_frozen_balance?: number
+  owner_spendable_balance?: number
 }
 
 export interface UpdateSubsiteAffiliateConfigRequest {

@@ -8,6 +8,7 @@ import SubsiteApplyView from '@/views/user/SubsiteApplyView.vue'
 const {
   getMySubsiteApplicationMock,
   submitSubsiteApplicationMock,
+  refreshSubsiteOwnerAccessMock,
   showSuccessMock,
   showErrorMock,
   refreshUserMock,
@@ -16,6 +17,7 @@ const {
 } = vi.hoisted(() => ({
   getMySubsiteApplicationMock: vi.fn(),
   submitSubsiteApplicationMock: vi.fn(),
+  refreshSubsiteOwnerAccessMock: vi.fn(),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
   refreshUserMock: vi.fn(),
@@ -72,6 +74,12 @@ vi.mock('@/api/subsiteApplication', () => ({
   submitSubsiteApplication: (...args: unknown[]) => submitSubsiteApplicationMock(...args),
 }))
 
+vi.mock('@/composables/useSubsiteOwnerAccess', () => ({
+  useSubsiteOwnerAccess: () => ({
+    refreshSubsiteOwnerAccess: (...args: unknown[]) => refreshSubsiteOwnerAccessMock(...args),
+  }),
+}))
+
 function mountApplyView() {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -101,6 +109,8 @@ describe('SubsiteApplyView', () => {
   beforeEach(() => {
     getMySubsiteApplicationMock.mockReset()
     submitSubsiteApplicationMock.mockReset()
+    refreshSubsiteOwnerAccessMock.mockReset()
+    refreshSubsiteOwnerAccessMock.mockResolvedValue(true)
     showSuccessMock.mockReset()
     showErrorMock.mockReset()
     refreshUserMock.mockReset()
@@ -420,6 +430,64 @@ describe('SubsiteApplyView', () => {
     )
     expect(getMySubsiteApplicationMock).toHaveBeenCalledTimes(2)
     expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('$260.00')
+    wrapper.unmount()
+  })
+
+  it('shows auto-approve instant badge and refreshes owner access on immediate activation', async () => {
+    getMySubsiteApplicationMock.mockResolvedValue({
+      self_apply_enabled: true,
+      auto_approve: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      total_recharged: 1200,
+      spendable_balance: 500,
+      qualification_mode: 'cumulative_recharge',
+      can_apply: true,
+      block_reason: '',
+      owns_subsite: false,
+    })
+    submitSubsiteApplicationMock.mockResolvedValue({
+      self_apply_enabled: true,
+      auto_approve: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      total_recharged: 1200,
+      spendable_balance: 500,
+      qualification_mode: 'cumulative_recharge',
+      can_apply: false,
+      block_reason: 'already_owns_subsite',
+      owns_subsite: true,
+      owned_subsite_status: 'active',
+      owned_subsite_id: 202,
+      application: {
+        id: 105,
+        user_id: 900001,
+        site_name: 'Instant Cloud',
+        apply_reason: 'Immediate launch',
+        status: 'approved',
+        qualification_type: 'cumulative_recharge',
+        threshold_snapshot: 1000,
+        total_recharged_snapshot: 1200,
+        fee_amount: 0,
+        created_at: '2026-12-01T12:00:00Z',
+        updated_at: '2026-12-01T12:00:00Z',
+      },
+    })
+
+    const wrapper = mountApplyView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-apply-auto-approve-badge"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="subsite-apply-submit"]').text()).toContain('subsiteApply.actions.submitFreeInstant')
+
+    await wrapper.get('[data-testid="subsite-apply-site-name"]').setValue('Instant Cloud')
+    await wrapper.get('[data-testid="subsite-apply-reason"]').setValue('Immediate launch')
+    await wrapper.get('[data-testid="subsite-apply-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteApply.alerts.submitAutoApproved')
+    expect(refreshSubsiteOwnerAccessMock).toHaveBeenCalledWith(true)
+    expect(wrapper.find('[data-testid="subsite-apply-owns-subsite"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

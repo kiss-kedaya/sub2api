@@ -26,8 +26,8 @@
 
     <!-- ==================== SUBTAB A: SELF-OPERATED GROUPS ==================== -->
     <div v-if="activeSubtab === 'groups'" class="surface-card overflow-hidden">
-      <div class="space-y-4 border-b border-default p-5">
-        <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 class="text-base font-semibold text-highlighted">
               {{ t('subsiteAdmin.selfOperated.groups.title') }}
@@ -39,7 +39,7 @@
           <UButton
             color="primary"
             icon="i-lucide-plus"
-            class="shrink-0"
+            class="w-full shrink-0 justify-center sm:w-auto"
             :disabled="readOnly"
             :label="t('subsiteAdmin.selfOperated.groups.createButton')"
             data-testid="open-create-self-operated-group-btn"
@@ -47,7 +47,7 @@
           />
         </div>
 
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <SearchInput
             v-model="groupsQuery.search"
             class="min-w-0 flex-1"
@@ -55,26 +55,28 @@
             data-testid="self-operated-groups-search"
             @update:model-value="handleGroupsSearch"
           />
-          <div class="w-full sm:w-44">
-            <Select
-              v-model="groupsQuery.platform"
-              :options="platformFilterOptions"
-              :searchable="false"
-              @update:model-value="handleGroupsFilter"
-            />
-          </div>
-          <div class="w-full sm:w-40">
-            <Select
-              v-model="groupsQuery.status"
-              :options="statusFilterOptions"
-              :searchable="false"
-              @update:model-value="handleGroupsFilter"
-            />
+          <div class="grid grid-cols-2 gap-2 sm:contents">
+            <div class="w-full sm:w-44">
+              <Select
+                v-model="groupsQuery.platform"
+                :options="platformFilterOptions"
+                :searchable="false"
+                @update:model-value="handleGroupsFilter"
+              />
+            </div>
+            <div class="w-full sm:w-40">
+              <Select
+                v-model="groupsQuery.status"
+                :options="statusFilterOptions"
+                :searchable="false"
+                @update:model-value="handleGroupsFilter"
+              />
+            </div>
           </div>
         </div>
       </div>
 
-      <div class="max-md:p-3">
+      <div class="max-md:bg-elevated/35 max-md:p-3">
         <DataTable
           :columns="groupColumns"
           :data="groups"
@@ -128,12 +130,23 @@
           </template>
 
           <template #cell-accounts="{ row }">
-            <span class="text-xs tabular-nums text-muted">
-              {{ t('subsiteAdmin.selfOperated.groups.boundCountLabel', {
-                active: row.active_account_count ?? 0,
-                total: row.account_count ?? 0,
-              }) }}
-            </span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-xs tabular-nums text-muted">
+                {{ t('subsiteAdmin.selfOperated.groups.boundCountLabel', {
+                  active: row.active_account_count ?? 0,
+                  total: row.account_count ?? 0,
+                }) }}
+              </span>
+              <UBadge
+                v-if="row.status === 'active' && (row.active_account_count ?? 0) === 0"
+                color="warning"
+                variant="subtle"
+                size="xs"
+                :data-testid="`self-operated-group-zero-accounts-${row.id}`"
+              >
+                {{ t('subsiteAdmin.selfOperated.groups.zeroActiveAccountsBadge') }}
+              </UBadge>
+            </div>
           </template>
 
           <template #cell-status="{ row }">
@@ -200,8 +213,8 @@
 
     <!-- ==================== SUBTAB B: SELF-OPERATED UPSTREAM ACCOUNTS ==================== -->
     <div v-else class="surface-card overflow-hidden">
-      <div class="space-y-4 border-b border-default p-5">
-        <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 class="text-base font-semibold text-highlighted">
               {{ t('subsiteAdmin.selfOperated.accounts.title') }}
@@ -213,7 +226,7 @@
           <UButton
             color="primary"
             icon="i-lucide-plus"
-            class="shrink-0"
+            class="w-full shrink-0 justify-center sm:w-auto"
             :disabled="readOnly"
             :label="t('subsiteAdmin.selfOperated.accounts.createButton')"
             data-testid="open-create-self-operated-account-btn"
@@ -221,7 +234,7 @@
           />
         </div>
 
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <SearchInput
             v-model="accountsQuery.search"
             class="min-w-0 flex-1"
@@ -229,34 +242,36 @@
             data-testid="self-operated-accounts-search"
             @update:model-value="handleAccountsSearch"
           />
-          <div class="w-full sm:w-40">
-            <Select
-              v-model="accountsQuery.platform"
-              :options="platformFilterOptions"
-              :searchable="false"
-              @update:model-value="handleAccountsFilter"
-            />
-          </div>
-          <div class="w-full sm:w-40">
-            <Select
-              v-model="accountsQuery.type"
-              :options="accountTypeFilterOptions"
-              :searchable="false"
-              @update:model-value="handleAccountsFilter"
-            />
-          </div>
-          <div class="w-full sm:w-36">
-            <Select
-              v-model="accountsQuery.status"
-              :options="statusFilterOptions"
-              :searchable="false"
-              @update:model-value="handleAccountsFilter"
-            />
+          <div class="grid grid-cols-2 gap-2 sm:contents">
+            <div class="w-full sm:w-40">
+              <Select
+                v-model="accountsQuery.platform"
+                :options="platformFilterOptions"
+                :searchable="false"
+                @update:model-value="handleAccountsFilter"
+              />
+            </div>
+            <div class="w-full sm:w-40">
+              <Select
+                v-model="accountsQuery.type"
+                :options="accountTypeFilterOptions"
+                :searchable="false"
+                @update:model-value="handleAccountsFilter"
+              />
+            </div>
+            <div class="col-span-2 w-full sm:col-span-1 sm:w-36">
+              <Select
+                v-model="accountsQuery.status"
+                :options="statusFilterOptions"
+                :searchable="false"
+                @update:model-value="handleAccountsFilter"
+              />
+            </div>
           </div>
         </div>
       </div>
 
-      <div class="max-md:p-3">
+      <div class="max-md:bg-elevated/35 max-md:p-3">
         <DataTable
           :columns="accountColumns"
           :data="accounts"
@@ -554,6 +569,9 @@
           </div>
           <p v-if="editingAccount" class="text-xs text-muted">
             {{ t('subsiteAdmin.selfOperated.accounts.credentialsKeepHint') }}
+          </p>
+          <p v-if="editingAccount" class="text-xs text-warning">
+            {{ t('subsiteAdmin.selfOperated.accounts.credentialsOriginWipeHint') }}
           </p>
 
           <UFormField
@@ -1154,6 +1172,8 @@ function openCreateAccountDialog() {
   accountDialogOpen.value = true
 }
 
+const initialEditBaseUrl = ref('')
+
 function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
   editingAccount.value = account
   accountForm.name = account.name
@@ -1162,6 +1182,7 @@ function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
   accountForm.apiKey = ''
   accountForm.token = ''
   accountForm.baseUrl = typeof account.credentials?.base_url === 'string' ? account.credentials.base_url : ''
+  initialEditBaseUrl.value = accountForm.baseUrl.trim()
   accountForm.extraCredsJson = ''
   accountForm.concurrency = account.concurrency ?? 10
   accountForm.priority = account.priority ?? 50
@@ -1173,7 +1194,13 @@ function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
 
 function buildCredentialsPayload(): Record<string, unknown> | null {
   const creds: Record<string, unknown> = {}
-  if (accountForm.extraCredsJson.trim()) {
+  const hasExtraJson = Boolean(accountForm.extraCredsJson.trim())
+  const hasApiKey = Boolean(accountForm.apiKey.trim())
+  const hasToken = Boolean(accountForm.token.trim())
+  const trimmedBaseUrl = accountForm.baseUrl.trim()
+  const baseUrlChanged = !editingAccount.value || trimmedBaseUrl !== initialEditBaseUrl.value
+
+  if (hasExtraJson) {
     try {
       const parsed = JSON.parse(accountForm.extraCredsJson.trim()) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1186,9 +1213,13 @@ function buildCredentialsPayload(): Record<string, unknown> | null {
       return null
     }
   }
-  if (accountForm.apiKey.trim()) creds.api_key = accountForm.apiKey.trim()
-  if (accountForm.token.trim()) creds.access_token = accountForm.token.trim()
-  if (accountForm.baseUrl.trim()) creds.base_url = accountForm.baseUrl.trim()
+  if (hasApiKey) creds.api_key = accountForm.apiKey.trim()
+  if (hasToken) creds.access_token = accountForm.token.trim()
+  // On metadata-only edits, omit unchanged base_url so accounts with extra origin keys (e.g. api_base_urls)
+  // do not falsely trigger credential-origin-change validation.
+  if (trimmedBaseUrl && (baseUrlChanged || hasExtraJson || hasApiKey || hasToken)) {
+    creds.base_url = trimmedBaseUrl
+  }
   return creds
 }
 

@@ -42,6 +42,7 @@ export interface SubsiteApplication {
 
 export interface SubsiteApplicationStatusView {
   self_apply_enabled: boolean
+  auto_approve?: boolean
   min_total_recharged: number
   balance_fee: number
   total_recharged: number

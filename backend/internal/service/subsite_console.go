@@ -227,17 +227,18 @@ func (s *SubsiteConsoleService) RecordAuditLog(
 // --- Overview & Dashboard ---
 
 type SubsiteOverviewResult struct {
-	Subsite           *Subsite
-	Wallet            *SubsiteWallet
-	OwnerBalance      float64
-	Summary           *SubsiteDashboardSummary
-	DailyTrend        []SubsiteUsageDaily
-	PrimaryDomain     string
-	CnameTarget       string
-	DomainsCount      int
-	ActiveGroupsCount int
-	OpenTicketsCount  int64
-	TwoFactorEnabled  bool
+	Subsite             *Subsite
+	Wallet              *SubsiteWallet
+	OwnerBalance        float64
+	Summary             *SubsiteDashboardSummary
+	DailyTrend          []SubsiteUsageDaily
+	PrimaryDomain       string
+	CnameTarget         string
+	DomainsCount        int
+	ErroredDomainsCount int
+	ActiveGroupsCount   int
+	OpenTicketsCount    int64
+	TwoFactorEnabled    bool
 }
 
 func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *Subsite) (*SubsiteOverviewResult, error) {
@@ -267,10 +268,13 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 		return nil, err
 	}
 	primaryDomain := ""
+	erroredDomainsCount := 0
 	for _, dom := range domains {
-		if dom.Status == SubsiteDomainStatusActive && dom.IsPrimary {
+		if dom.Status == SubsiteDomainStatusActive && dom.CertStatus == SubsiteCertStatusError {
+			erroredDomainsCount++
+		}
+		if primaryDomain == "" && dom.Status == SubsiteDomainStatusActive && dom.IsPrimary {
 			primaryDomain = dom.Domain
-			break
 		}
 	}
 	if primaryDomain == "" {
@@ -319,17 +323,18 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 
 	cnameTarget, _, _ := s.subsiteService.ResolveCnameTarget(ctx)
 	return &SubsiteOverviewResult{
-		Subsite:           subsite,
-		Wallet:            wallet,
-		OwnerBalance:      ownerBalance,
-		Summary:           summary,
-		DailyTrend:        trend,
-		PrimaryDomain:     primaryDomain,
-		CnameTarget:       cnameTarget,
-		DomainsCount:      len(domains),
-		ActiveGroupsCount: activeGroupsCount,
-		OpenTicketsCount:  openTicketsCount,
-		TwoFactorEnabled:  twoFactorEnabled,
+		Subsite:             subsite,
+		Wallet:              wallet,
+		OwnerBalance:        ownerBalance,
+		Summary:             summary,
+		DailyTrend:          trend,
+		PrimaryDomain:       primaryDomain,
+		CnameTarget:         cnameTarget,
+		DomainsCount:        len(domains),
+		ErroredDomainsCount: erroredDomainsCount,
+		ActiveGroupsCount:   activeGroupsCount,
+		OpenTicketsCount:    openTicketsCount,
+		TwoFactorEnabled:    twoFactorEnabled,
 	}, nil
 }
 
@@ -374,7 +379,11 @@ func (s *SubsiteConsoleService) VerifyOwnerDomainDNS(ctx context.Context, subsit
 		if dom.Status == SubsiteDomainStatusRevoked || dom.Status == SubsiteDomainStatusDisabled {
 			return dom, false, "domain_disabled", "Domain is disabled and cannot be verified", nil
 		}
-		return dom, false, "txt_not_found", "DNS record not matched yet; please confirm TXT record propagation and retry", nil
+		cnameTarget, _, _ := s.subsiteService.ResolveCnameTarget(ctx)
+		if strings.TrimSpace(cnameTarget) != "" {
+			return dom, false, "dns_not_matched", fmt.Sprintf("Domain DNS does not point to %s yet; confirm CNAME/A propagation and disable CDN proxy if enabled", cnameTarget), nil
+		}
+		return dom, false, "txt_not_found", "DNS record not matched yet; please confirm DNS propagation and retry", nil
 	}
 	return nil, false, "", "", err
 }
@@ -2598,6 +2607,7 @@ func (s *SubsiteConsoleService) GetMySubsiteApplicationStatus(ctx context.Contex
 
 	view := &SubsiteApplicationStatusView{
 		SelfApplyEnabled:  cfg.SelfApplyEnabled,
+		AutoApprove:       cfg.AutoApprove,
 		MinTotalRecharged: cfg.MinTotalRecharged,
 		BalanceFee:        cfg.BalanceFee,
 		TotalRecharged:    user.TotalRecharged,
@@ -2676,12 +2686,42 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 		s.invalidateAuthCache(ctx, userID)
 	}
 
+	var autoApprovedSub *Subsite
+	if cfg.AutoApprove && app != nil && app.ID > 0 {
+		approvedApp, createdSub, approveErr := repo.ApproveApplicationAtomic(ctx, app.ID, 0, "auto-approved", nil)
+		if approveErr != nil {
+			slog.Warn("subsite self-apply auto-approve failed; keeping application pending for admin review",
+				"application_id", app.ID,
+				"user_id", userID,
+				"error", approveErr,
+			)
+		} else {
+			if approvedApp != nil {
+				app = approvedApp
+			}
+			autoApprovedSub = createdSub
+			s.subsiteService.InvalidateCaches(ctx)
+			s.invalidateAuthCache(ctx, userID)
+			s.dispatchSubsiteApplicationApprovedEmail(app, createdSub)
+			if createdSub != nil {
+				s.RecordAuditLog(ctx, createdSub.ID, userID, "subsite_application.auto_approve", "subsite_application", strconv.FormatInt(app.ID, 10), map[string]any{
+					"user_id":            app.UserID,
+					"site_name":          app.SiteName,
+					"qualification_type": app.QualificationType,
+					"fee_amount":         app.FeeAmount,
+					"auto_approved":      true,
+				}, "")
+			}
+		}
+	}
+
 	view, viewErr := s.GetMySubsiteApplicationStatus(ctx, userID)
 	if viewErr == nil && view != nil {
 		return view, nil
 	}
-	return &SubsiteApplicationStatusView{
+	fallbackView := &SubsiteApplicationStatusView{
 		SelfApplyEnabled:  cfg.SelfApplyEnabled,
+		AutoApprove:       cfg.AutoApprove,
 		MinTotalRecharged: cfg.MinTotalRecharged,
 		BalanceFee:        cfg.BalanceFee,
 		TotalRecharged:    app.TotalRechargedSnapshot,
@@ -2689,7 +2729,15 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 		CanApply:          false,
 		BlockReason:       "pending_application",
 		Application:       app,
-	}, nil
+	}
+	if autoApprovedSub != nil {
+		id := autoApprovedSub.ID
+		fallbackView.OwnsSubsite = true
+		fallbackView.OwnedSubsiteID = &id
+		fallbackView.OwnedSubsiteStatus = autoApprovedSub.Status
+		fallbackView.BlockReason = "already_owns_subsite"
+	}
+	return fallbackView, nil
 }
 
 func (s *SubsiteConsoleService) AdminListSubsiteApplications(ctx context.Context, filter SubsiteApplicationFilter) ([]SubsiteApplication, *pagination.PaginationResult, error) {
@@ -2951,11 +2999,16 @@ func generateSubsiteTempPassword(length int) (string, error) {
 // --- R1: Subsite Custom Invite Rebate Config & Per-User Rates ---
 
 type SubsiteOwnerAffiliateConfig struct {
-	Enabled                 bool     `json:"enabled"`
-	RatePercent             *float64 `json:"rate_percent"`
-	PlatformBaselinePercent float64  `json:"platform_baseline_percent"`
-	AvailableCommission     float64  `json:"available_commission"`
-	OwnerBalance            float64  `json:"owner_balance"`
+	Enabled                  bool     `json:"enabled"`
+	RatePercent              *float64 `json:"rate_percent"`
+	PlatformBaselinePercent  float64  `json:"platform_baseline_percent"`
+	PlatformAffiliateEnabled bool     `json:"platform_affiliate_enabled"`
+	RebateFreezeHours        int      `json:"rebate_freeze_hours"`
+	AvailableCommission      float64  `json:"available_commission"`
+	DebtBalance              float64  `json:"debt_balance"`
+	OwnerBalance             float64  `json:"owner_balance"`
+	OwnerFrozenBalance       float64  `json:"owner_frozen_balance"`
+	OwnerSpendableBalance    float64  `json:"owner_spendable_balance"`
 }
 
 type SubsiteAffiliateUserRateView struct {
@@ -2989,13 +3042,14 @@ func (s *SubsiteConsoleService) GetOwnerAffiliateConfig(ctx context.Context, sub
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	var availComm float64
+	var availComm, debtBalance float64
 	if wallet, err := repo.EnsureWallet(ctx, subsite.ID); err != nil {
 		return nil, err
 	} else if wallet != nil {
 		availComm = wallet.AvailableCommission
+		debtBalance = wallet.DebtBalance
 	}
-	var ownerBalance float64
+	var ownerBalance, ownerFrozen, ownerSpendable float64
 	if s.userRepo != nil {
 		owner, err := s.userRepo.GetByID(ctx, subsite.OwnerUserID)
 		if err != nil && !errors.Is(err, ErrUserNotFound) {
@@ -3003,14 +3057,31 @@ func (s *SubsiteConsoleService) GetOwnerAffiliateConfig(ctx context.Context, sub
 		}
 		if owner != nil {
 			ownerBalance = owner.Balance
+			ownerFrozen = owner.FrozenBalance
+			spendDec := decimal.NewFromFloat(owner.Balance).Sub(decimal.NewFromFloat(owner.FrozenBalance)).Truncate(8)
+			if spendDec.IsNegative() {
+				spendDec = decimal.Zero
+			}
+			ownerSpendable, _ = spendDec.Float64()
 		}
 	}
+	platformAffiliateEnabled := true
+	rebateFreezeHours := 0
+	if s.settingService != nil {
+		platformAffiliateEnabled = s.settingService.IsAffiliateEnabled(ctx)
+		rebateFreezeHours = s.settingService.GetAffiliateRebateFreezeHours(ctx)
+	}
 	return &SubsiteOwnerAffiliateConfig{
-		Enabled:                 subsite.IsInviteRebateEnabled(),
-		RatePercent:             subsite.InviteRebateRatePercent,
-		PlatformBaselinePercent: s.resolvePlatformBaselineInviteRate(ctx),
-		AvailableCommission:     availComm,
-		OwnerBalance:            ownerBalance,
+		Enabled:                  subsite.IsInviteRebateEnabled(),
+		RatePercent:              subsite.InviteRebateRatePercent,
+		PlatformBaselinePercent:  s.resolvePlatformBaselineInviteRate(ctx),
+		PlatformAffiliateEnabled: platformAffiliateEnabled,
+		RebateFreezeHours:        rebateFreezeHours,
+		AvailableCommission:      availComm,
+		DebtBalance:              debtBalance,
+		OwnerBalance:             ownerBalance,
+		OwnerFrozenBalance:       ownerFrozen,
+		OwnerSpendableBalance:    ownerSpendable,
 	}, nil
 }
 

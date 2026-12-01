@@ -9,8 +9,8 @@
     />
 
     <div class="surface-card overflow-hidden">
-      <div class="space-y-4 border-b border-default p-5">
-        <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div class="space-y-1">
             <div class="flex flex-wrap items-center gap-2">
               <h3 class="text-base font-semibold text-highlighted">
@@ -27,7 +27,7 @@
           <UButton
             color="primary"
             icon="i-lucide-gift"
-            class="shrink-0"
+            class="w-full shrink-0 justify-center sm:w-auto"
             :disabled="readOnly"
             :label="t('subsiteAdmin.finance.bonusCodes.createButton')"
             data-testid="open-create-bonus-redeem-btn"
@@ -87,7 +87,7 @@
         </div>
       </div>
 
-      <div class="max-md:p-3">
+      <div class="max-md:bg-elevated/35 max-md:p-3">
         <DataTable
           :columns="columns"
           :data="codes"

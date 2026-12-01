@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -127,6 +128,84 @@ func normalizeSelfOperatedStatus(raw string) (string, error) {
 	default:
 		return "", infraerrors.BadRequest("INVALID_STATUS", "status must be active or disabled")
 	}
+}
+
+func normalizedCredOrigin(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.ToLower(trimmed)
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+func extractCredURLOrigins(creds map[string]any) map[string]string {
+	out := make(map[string]string)
+	if len(creds) == 0 {
+		return out
+	}
+	if rawBase, ok := creds["base_url"].(string); ok {
+		if orig := normalizedCredOrigin(rawBase); orig != "" {
+			out["base_url"] = orig
+		}
+	}
+	if rawMap, ok := creds["api_base_urls"].(map[string]any); ok {
+		for k, v := range rawMap {
+			if rawURL, ok := v.(string); ok {
+				if orig := normalizedCredOrigin(rawURL); orig != "" {
+					out["api_base_urls."+strings.TrimSpace(k)] = orig
+				}
+			}
+		}
+	}
+	if rawStrMap, ok := creds["api_base_urls"].(map[string]string); ok {
+		for k, rawURL := range rawStrMap {
+			if orig := normalizedCredOrigin(rawURL); orig != "" {
+				out["api_base_urls."+strings.TrimSpace(k)] = orig
+			}
+		}
+	}
+	return out
+}
+
+func selfOperatedCredOriginsChanged(existing, incoming map[string]any) bool {
+	if len(incoming) == 0 {
+		return false
+	}
+	oldOrigins := extractCredURLOrigins(existing)
+	newOrigins := extractCredURLOrigins(incoming)
+	if len(oldOrigins) != len(newOrigins) {
+		return true
+	}
+	for k, v := range newOrigins {
+		if oldOrigins[k] != v {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSelfOperatedSensitiveCred(creds map[string]any) bool {
+	if len(creds) == 0 {
+		return false
+	}
+	for _, key := range SensitiveCredentialKeys {
+		v, ok := creds[key]
+		if !ok || v == nil {
+			continue
+		}
+		if s, isStr := v.(string); isStr {
+			if strings.TrimSpace(s) != "" {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func validateSelfOperatedAccountCredentialsOutbound(ctx context.Context, creds map[string]any) error {
@@ -353,8 +432,12 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 				continue
 			}
 			seen[gid] = struct{}{}
-			if _, gErr := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, gid); gErr != nil {
+			grp, gErr := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, gid)
+			if gErr != nil {
 				return nil, ErrSubsiteSelfOperatedIsolation
+			}
+			if !strings.EqualFold(strings.TrimSpace(grp.Platform), strings.TrimSpace(input.Platform)) {
+				return nil, infraerrors.BadRequest("SELF_OPERATED_PLATFORM_MISMATCH", "bound self-operated group platform must match account platform")
 			}
 			uniqueGroups = append(uniqueGroups, gid)
 		}
@@ -449,7 +532,20 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if err := validateSelfOperatedAccountCredentialsOutbound(ctx, incomingCreds); err != nil {
 			return nil, err
 		}
-		merged := MergePreservingSensitiveCreds(account.Credentials, incomingCreds)
+		// Credential-Origin Binding: if base_url / api_base_urls origin changed, never
+		// retain previously stored secrets unless explicitly re-supplied in incomingCreds.
+		var merged map[string]any
+		if selfOperatedCredOriginsChanged(account.Credentials, incomingCreds) {
+			if hasSelfOperatedSensitiveCred(account.Credentials) && !hasSelfOperatedSensitiveCred(incomingCreds) {
+				return nil, infraerrors.BadRequest(
+					"SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE",
+					"changing upstream base_url origin requires re-entering account credentials",
+				)
+			}
+			merged = incomingCreds
+		} else {
+			merged = MergePreservingSensitiveCreds(account.Credentials, incomingCreds)
+		}
 		if err := validateSelfOperatedAccountCredentialsOutbound(ctx, merged); err != nil {
 			return nil, err
 		}
@@ -510,8 +606,12 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 				continue
 			}
 			seen[gid] = struct{}{}
-			if _, gErr := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, gid); gErr != nil {
+			grp, gErr := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, gid)
+			if gErr != nil {
 				return nil, ErrSubsiteSelfOperatedIsolation
+			}
+			if !strings.EqualFold(strings.TrimSpace(grp.Platform), strings.TrimSpace(account.Platform)) {
+				return nil, infraerrors.BadRequest("SELF_OPERATED_PLATFORM_MISMATCH", "bound self-operated group platform must match account platform")
 			}
 			nextGroupIDs = append(nextGroupIDs, gid)
 		}
@@ -652,8 +752,12 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 				continue
 			}
 			seen[aid] = struct{}{}
-			if _, aErr := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, aid); aErr != nil {
+			acc, aErr := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, aid)
+			if aErr != nil {
 				return nil, ErrSubsiteSelfOperatedIsolation
+			}
+			if !strings.EqualFold(strings.TrimSpace(acc.Platform), strings.TrimSpace(input.Platform)) {
+				return nil, infraerrors.BadRequest("SELF_OPERATED_PLATFORM_MISMATCH", "bound self-operated account platform must match group platform")
 			}
 			uniqueAccounts = append(uniqueAccounts, aid)
 		}
@@ -722,10 +826,14 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 		group.Description = SanitizeSubsitePlainText(*input.Description, 500)
 	}
 	if input.Platform != nil && strings.TrimSpace(*input.Platform) != "" {
-		if !isValidSelfOperatedPlatform(*input.Platform) {
+		nextPlatform := strings.TrimSpace(*input.Platform)
+		if !isValidSelfOperatedPlatform(nextPlatform) {
 			return nil, infraerrors.BadRequest("INVALID_PLATFORM", "unsupported self-operated group platform")
 		}
-		group.Platform = strings.TrimSpace(*input.Platform)
+		if !strings.EqualFold(strings.TrimSpace(group.Platform), nextPlatform) && group.AccountCount > 0 {
+			return nil, infraerrors.BadRequest("SELF_OPERATED_PLATFORM_MISMATCH", "unbind accounts before changing self-operated group platform")
+		}
+		group.Platform = nextPlatform
 	}
 	if input.RateMultiplier != nil {
 		r := *input.RateMultiplier
@@ -853,7 +961,8 @@ func (s *SubsiteConsoleService) BindOwnerSelfOperatedGroupAccounts(
 	if s == nil || s.groupRepo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	if _, err := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, groupID); err != nil {
+	grp, err := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, groupID)
+	if err != nil {
 		return nil, err
 	}
 	unique := make([]int64, 0, len(accountIDs))
@@ -866,8 +975,12 @@ func (s *SubsiteConsoleService) BindOwnerSelfOperatedGroupAccounts(
 			continue
 		}
 		seen[aid] = struct{}{}
-		if _, err := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, aid); err != nil {
+		acc, err := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, aid)
+		if err != nil {
 			return nil, ErrSubsiteSelfOperatedIsolation
+		}
+		if !strings.EqualFold(strings.TrimSpace(acc.Platform), strings.TrimSpace(grp.Platform)) {
+			return nil, infraerrors.BadRequest("SELF_OPERATED_PLATFORM_MISMATCH", "bound self-operated account platform must match group platform")
 		}
 		unique = append(unique, aid)
 	}

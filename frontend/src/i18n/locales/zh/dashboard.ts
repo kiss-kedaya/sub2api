@@ -1134,6 +1134,8 @@ export default {
     transferFailed: '转入余额失败',
     disabledNoticeTitle: '当前站点暂未开启邀请返利',
     disabledNoticeDescription: '暂无法新建自定义邀请码或产生新的邀请返利；历史已到账的可转返利额度仍可随时转入账户余额。',
+    zeroRateNoticeTitle: '当前生效返利比例为 0%',
+    zeroRateNoticeDescription: '新邀请用户仍可正常绑定邀请关系，历史可转返利额度不受影响；站点恢复返利比例后将自动按新比例结算。',
     stats: {
       rebateRate: '我的返利比例',
       rebateRateHint: '被邀请用户每次充值后你可获得的返利比例',
@@ -1191,7 +1193,8 @@ export default {
       line1: '将邀请码或邀请链接分享给新用户。',
       line2: '被邀请用户充值后，你可获得 {rate} 的返利额度。',
       line3: '返利额度可随时转入账户余额。',
-      line4: '新产生的返利需要经过冻结期后才能提现。'
+      line4: '新产生的返利需要经过冻结期后才能提现。',
+      line5: '仅在线充值订单产生邀请返利（赠金码与站长划转不参与）；若被邀请人订单退款，对应返利将按比例回冲。'
     }
   },
 

@@ -13,6 +13,11 @@ export default {
     finance: 'Codes & Ledger',
     security: 'Security'
   },
+  mobileNav: {
+    allSections: 'Menu',
+    sectionsTitle: 'Jump to Section',
+    domainAlertBadge: 'Issue'
+  },
   status: {
     pending: 'Pending Approval',
     active: 'Active',
@@ -81,17 +86,41 @@ export default {
     openTickets: 'Open Tickets',
     stepUpReady: 'Two-Factor Check',
     stepUpEnabled: '2FA Enabled',
-    stepUpRequired: '2FA Required'
+    stepUpRequired: '2FA Required',
+    domainErrorAlertTitle: '{count} domain(s) have HTTPS errors and cannot be opened yet',
+    domainErrorAlertDesc: 'Open the guided fix checklist to verify DNS records and restore access.',
+    fixDomainNow: 'Fix Now',
+    goBindDomain: 'Bind Domain'
   },
   domains: {
     wizardTitle: 'Add Custom Domain',
+    stepShort1: 'Domain',
+    stepShort2: 'DNS Setup',
+    stepShort3: 'HTTPS',
+    summary: {
+      total: '{count} Domains',
+      live: '{count} Live',
+      attention: '{count} Needs Action',
+      faqShortcut: 'Help Guide'
+    },
+    listSectionTitle: 'Bound Domains',
+    inWizardAboveHint: 'Currently open in the fix wizard above',
+    jumpToWizard: 'Back to Wizard',
+    viewFixSteps: 'How to Fix',
+    recommendedFormatHint: 'Subdomains like api.yourdomain.com work with every DNS provider. Apex domains also work via Cloudflare DNS-Only flattening or edge A records.',
+    cleanUrlHint: 'Detected a URL or formatting typo — enter only the domain name:',
+    cleanUrlAction: 'Use {domain}',
+    apexInputNotice: "You entered a root/apex domain ({'@'}). If your DNS provider blocks root CNAME records, switch to a subdomain like {suggested}.",
+    useSuggestedSubdomain: 'Use {suggested} (Recommended)',
     draftBanner: 'Unsaved draft: {domain}',
     resumeDraft: 'Resume',
     discardDraft: 'Discard',
     step1Title: 'Domain & DNS Provider',
-    step2Title: 'Add TXT Record',
-    step3Title: 'Configure CNAME',
+    step2Title: 'Configure CNAME & Activate',
+    step3Title: 'Active & HTTPS Check',
     step4Title: 'Activation & HTTPS',
+    noTxtBadge: 'No TXT Required',
+    dnsVerifiedBadge: 'DNS Verified',
     providerLabel: 'DNS Provider',
     providers: {
       cloudflare: 'Cloudflare',
@@ -115,13 +144,15 @@ export default {
       proxy: 'Proxy'
     },
     proxyOffBadge: 'Proxy Off (DNS Only / Grey Cloud)',
+    apexRecordHint: 'Apex domains (e.g. example.com) support DNS CNAME flattening or an A record pointing to {target}’s edge IP — no TXT record required.',
     cheatSheetToggle: 'Provider Tips',
     cheatSheet: {
-      cloudflare: 'Cloudflare accepts the full name; set CNAME proxy status to DNS Only (grey cloud).',
-      aliyun: 'Aliyun DNS expects only the host prefix without the root domain.',
-      dnspod: 'DNSPod expects only the host prefix for TXT and CNAME records.',
-      other: 'Use Prefix if your provider appends the root domain automatically; otherwise use Full Name.'
+      cloudflare: 'Cloudflare accepts the full name; set CNAME proxy status to DNS Only (grey cloud). Root domains can use CNAME flattening directly.',
+      aliyun: "Aliyun DNS expects only the host prefix without the root domain (use {'@'} for apex domains).",
+      dnspod: "DNSPod expects only the host prefix (use {'@'} for apex domains) pointing to the CNAME target.",
+      other: 'Use Prefix if your provider appends the root domain automatically; otherwise use Full Name. Apex domains can use an A record to the edge IP.'
     },
+    nextConfigureDns: 'Next · DNS Setup',
     nextGenerateTxt: 'Next · Generate TXT',
     nextCheckHttps: 'Next · Check HTTPS',
     backStep: 'Back',
@@ -135,22 +166,26 @@ export default {
     domainPlaceholder: 'e.g. api.partner.example.com',
     setAsPrimary: 'Set as primary',
     addButton: 'Add Domain',
-    addSuccess: 'Domain added. Add the TXT record below to verify.',
+    addSuccess: 'Domain added. Point its CNAME to the edge target and click Verify DNS & Activate (no TXT needed).',
     invalidDomain: 'Enter a valid domain name (no IP, wildcard, scheme, or path)',
+    verifyDns: 'Verify DNS & Activate',
     verifyTxt: 'Verify TXT',
-    txtVerifiedBadge: 'TXT Verified',
-    verifySuccess: 'TXT ownership verified. Domain is now active.',
-    verifyPending: 'TXT record not found yet. Wait for propagation and retry.',
-    verifyDomainDisabled: 'Domain is disabled and cannot verify TXT',
-    checkCname: 'Check CNAME',
+    txtVerifiedBadge: 'DNS Verified',
+    verifySuccess: 'DNS routing verified. Domain is now active.',
+    verifyPending: 'DNS record not detected yet. Wait for propagation and retry.',
+    verifyDnsNotMatched: 'No CNAME or edge A record pointing to {target} detected yet. Ensure CDN proxy is off (DNS Only / grey cloud) and retry shortly.',
+    verifyDomainDisabled: 'Domain is disabled and cannot verify DNS',
+    checkCname: 'Check DNS',
     cnameCheckDisabledHint: 'Configure the platform CNAME target first to enable checking',
     cnamePending: 'CNAME target not configured',
+    cnameTargetFallback: 'the platform edge target',
     cnameUnsetHint: 'Platform CNAME target is unset. Contact the admin to configure it.',
     cnameMatched: 'CNAME active ({resolved})',
-    cnameNotDetected: 'No CNAME record detected yet. Verify your DNS entry and wait for propagation.',
+    aRecordMatched: 'Edge A/AAAA record matched ({target})',
+    cnameNotDetected: 'No CNAME or edge A record detected yet. Verify DNS propagation and ensure CDN proxy is off.',
     cnameMismatch: 'Resolved {resolved}, expected {target}',
-    awaitingAdminActivate: 'TXT verified. Awaiting platform activation.',
-    autoApproveHint: 'Domains activate automatically once TXT verification passes.',
+    awaitingAdminActivate: 'DNS verified. Domain activates automatically once the subsite is active.',
+    autoApproveHint: 'Domains activate automatically once DNS routing passes — no TXT record or manual review required.',
     visitHttps: 'Open Site',
     checkHttps: 'Check HTTPS',
     httpsPendingDesc: 'Active · HTTPS auto-issued on first visit',
@@ -181,8 +216,8 @@ export default {
       actions: 'Actions'
     },
     domainStatus: {
-      pending: 'Pending TXT',
-      dns_verified: 'TXT Verified · Awaiting Activation',
+      pending: 'Pending DNS',
+      dns_verified: 'DNS Verified · Awaiting Activation',
       active: 'Active',
       disabled: 'Disabled'
     },
@@ -191,6 +226,150 @@ export default {
       pending_cert: 'Active · HTTPS on First Visit',
       active: 'Live',
       error: 'HTTPS Error'
+    },
+    copied: 'Copied',
+    copyHost: 'Copy Host',
+    copyValue: 'Copy Target',
+    copySubsiteLink: 'Copy Site Link',
+    guide: {
+      title: '3-Step DNS Guide',
+      toggleShow: 'Show',
+      toggleHide: 'Hide',
+      providerSwitchHint: 'Pick where your domain DNS is hosted to auto-format the host field:',
+      cloudflareProxyTip: 'Important: Turn OFF the Cloudflare orange cloud — use Grey Cloud (DNS Only)',
+      aliyunPrefixTip: "Important: Enter only the host prefix ({'@'} for root) — never repeat your root domain",
+      cloudflare: {
+        step1: 'Sign in to Cloudflare → select your domain → go to "DNS → Records" → click "Add record".',
+        step2: 'Select Type CNAME, set Name to {host}, and Target to {target}.',
+        step3: 'Toggle Proxy status OFF (Grey Cloud / DNS Only) and save. Wait ~1 minute, then click "Verify DNS & Activate" below.'
+      },
+      aliyun: {
+        step1: 'Open Aliyun DNS Console → select your domain → click "Add Record".',
+        step2: 'Select Type CNAME, set Host to {host} (prefix only, do not append root domain), and Value to {target}.',
+        step3: "Save and wait 1–5 minutes for propagation, then click \"Verify DNS & Activate\". If {'@'} conflicts with MX/NS, use a subdomain or edge A record."
+      },
+      dnspod: {
+        step1: 'Open Tencent DNSPod → select your domain → click "Add Record".',
+        step2: 'Select Type CNAME, set Host to {host}, keep default line, and set Value to {target}.',
+        step3: 'Save and wait 1–5 minutes for propagation, then return here and click "Verify DNS & Activate".'
+      },
+      other: {
+        step1: 'Open your DNS provider dashboard and create a new CNAME record.',
+        step2: 'Set Host/Name to {host} (use Prefix if your provider appends the root domain automatically, else Full Name) and Target to {target}.',
+        step3: 'Disable any CDN proxy toggle (DNS Only), wait 1–5 minutes, then click "Verify DNS & Activate".'
+      }
+    },
+    httpsGuide: {
+      title: 'Final 2 Steps to Go Live with HTTPS',
+      step1: 'Click "Open Site" below once so our edge automatically issues your HTTPS certificate (takes ~5–15 seconds).',
+      step2: 'Come back and click "Check HTTPS". If the cert is still provisioning, wait 15 seconds and click again.',
+      liveNextTitle: 'Your domain is live! Next recommended steps:',
+      goBrandSetup: 'Customize Branding',
+      goPricingSetup: 'Configure Pricing'
+    },
+    troubleshoot: {
+      howToFixTitle: 'How to Fix (Follow These 3 Steps)',
+      verifyRecordTitle: 'Verify Your Expected DNS Record',
+      checkDnsFirst: 'Check DNS First',
+      recheckHttps: 'Re-check HTTPS',
+      tryOpenDomain: 'Try Opening Site',
+      backToEditDns: 'View Full DNS Setup',
+      apexWarningTitle: "Apex / Root Domain Detected ({'@'})",
+      apexWarningDesc: "Many DNS providers block CNAME records on root domains ({'@'}) due to MX/NS conflicts. Switch to a subdomain like {suggested}, or use Cloudflare DNS-Only flattening / edge A records.",
+      switchToSubdomain: 'Switch to {suggested}',
+      stillStuckHint: 'Still stuck after checking for 5 minutes?',
+      openSupportTicket: 'Submit Ticket with Error Details',
+      supportTicketSubject: 'Domain troubleshooting: {domain}',
+      supportTicketTemplate: 'Domain: {domain}\nDomain Status: {status}\nHTTPS Status: {certStatus}\nCurrent Error: {error}\nExpected Target: {target}\nDNS Provider: {provider}\nLatest DNS Check: {dnsCheck}\n\nPlease help inspect the DNS or HTTPS issue for this domain.',
+      verifyFailedTitle: 'Active DNS Record Not Detected Yet',
+      verifyFailedDesc: 'Confirm you saved the CNAME (or edge A) record at your DNS provider, then check these 3 common causes:',
+      verifySteps: {
+        step1: 'Verify host format: for {provider} enter {host}; on Aliyun / DNSPod enter only the prefix {prefixHost} (never repeat your root domain).',
+        step2: 'Confirm the target is exactly {target} and Cloudflare Proxy is OFF (Grey Cloud / DNS Only).',
+        step3: 'Fresh DNS changes take 1–5 minutes to propagate. Tap "Check DNS First" below to inspect what public DNS currently sees.'
+      },
+      causes: {
+        dns_not_resolved: {
+          title: 'Cause: Public DNS cannot resolve this domain yet',
+          step1: 'In your DNS dashboard, verify a CNAME record exists with Host {host} pointing to {target} (on Aliyun / DNSPod enter only {prefixHost} without repeating the root domain).',
+          step2: 'Delete any stale or conflicting A, AAAA, or URL forwarding records for the same host.',
+          step3: 'Wait 1–5 minutes for propagation, click "Check DNS First", and once matched click "Re-check HTTPS".'
+        },
+        tls_cert_not_ready: {
+          title: 'Cause: TLS certificate is still provisioning or blocked by proxy',
+          step1: 'If using Cloudflare, switch Proxy status from Orange Cloud to Grey Cloud (DNS Only) so our edge can issue the certificate.',
+          step2: 'Click "Try Opening Site" once to trigger automatic certificate issuance and wait 15–30 seconds.',
+          step3: 'Click "Re-check HTTPS". If it still fails, run "Check DNS First" to confirm it points to {target}.'
+        },
+        no_tls_cert: {
+          title: 'Cause: Endpoint did not present a valid TLS certificate',
+          step1: 'Click "Check DNS First" to verify your domain resolves to {target} instead of an old server.',
+          step2: 'Disable any third-party CDN or WAF proxy (set to DNS Only).',
+          step3: 'Once DNS matches, wait 15–30 seconds and click "Re-check HTTPS".'
+        },
+        disallowed_address: {
+          title: 'Cause: Domain resolves to a private or disallowed IP address',
+          step1: 'Open your DNS dashboard and remove any A / AAAA records pointing to 127.0.0.1 or private LAN IPs.',
+          step2: 'Add a CNAME record with Host {host} pointing to {target} and save.',
+          step3: 'Wait 1–2 minutes, click "Check DNS First", then click "Re-check HTTPS".'
+        },
+        timeout: {
+          title: 'Cause: HTTPS connection to port 443 timed out',
+          step1: 'Click "Check DNS First" to ensure no leftover A / AAAA records point to an unreachable server.',
+          step2: 'Disable CDN/proxy toggles (e.g. Cloudflare orange cloud → DNS Only).',
+          step3: 'Wait 1–3 minutes and click "Re-check HTTPS".'
+        },
+        connection_failed: {
+          title: 'Cause: Unable to establish an HTTPS connection',
+          step1: 'Click "Check DNS First" to verify your domain resolves to {target}.',
+          step2: 'Remove conflicting old A / AAAA records and any proxy blocking port 443.',
+          step3: 'Wait 15–30 seconds after DNS propagates, then click "Re-check HTTPS".'
+        },
+        unsafe_redirect: {
+          title: 'Cause: Domain returned an unsafe or looping redirect',
+          step1: 'Disable URL forwarding or registrar parking rules and keep only the CNAME pointing to {target}.',
+          step2: 'If using Cloudflare, turn Proxy OFF (DNS Only) to avoid Flexible SSL redirect loops.',
+          step3: 'Wait 1–2 minutes, run "Check DNS First", then click "Re-check HTTPS".'
+        },
+        http_status_error: {
+          title: 'Cause: Endpoint returned an unexpected HTTP error status',
+          step1: 'Click "Check DNS First" to confirm the domain points to {target} and not an old website or parking page.',
+          step2: 'Turn off any CDN proxy (set to DNS Only) so the Host header reaches our edge intact.',
+          step3: 'Wait 1–2 minutes and click "Re-check HTTPS", or submit a support ticket below.'
+        },
+        probe_failed: {
+          title: 'Cause: HTTPS connectivity probe did not succeed',
+          step1: 'Click "Check DNS First" below to verify public DNS points to {target}.',
+          step2: 'Ensure CDN proxy is disabled (DNS Only) and remove conflicting A / AAAA records.',
+          step3: 'Wait 1–3 minutes and click "Re-check HTTPS", or submit a ticket with diagnostics below.'
+        }
+      }
+    },
+    faq: {
+      title: 'Quick Troubleshooting & FAQ',
+      subtitle: 'Stuck on an error? Tap any question for exact fix instructions',
+      items: {
+        propagation: {
+          q: 'Why does it still say "Not detected" or "Does not resolve to a public IP" after adding DNS?',
+          a: "(1) DNS propagation typically takes 1–5 minutes; (2) check for doubled host prefixes (on Aliyun/DNSPod use only \"api\" or \"{'@'}\", not the full domain); (3) remove conflicting old A/AAAA records for the same host."
+        },
+        cloudflareProxy: {
+          q: 'Why must Cloudflare Proxy (Orange Cloud) be turned off?',
+          a: 'When Orange Cloud is enabled, public DNS returns Cloudflare proxy IPs instead of our edge target, blocking DNS verification, on-demand TLS issuance, and causing redirect loops. Switch it to Grey Cloud (DNS Only).'
+        },
+        apexDomain: {
+          q: 'My root domain (e.g. example.com) cannot add a CNAME or keeps failing — what should I do?',
+          a: "Standard DNS forbids mixing CNAME with MX/NS records at the root ({'@'}). The easiest fix is using a subdomain like api.example.com. If you must use the root domain, use Cloudflare DNS-Only CNAME flattening or an A record pointing to the edge IP."
+        },
+        httpsError: {
+          q: 'The domain shows "Active", so why is HTTPS still showing an error?',
+          a: '"Active" means our platform enabled routing for your domain, but public DNS must resolve to our edge so port 443 can issue your certificate. Run "Check DNS First" in the troubleshooting card, disable any proxy, open the site once, wait 15s, then click "Re-check HTTPS".'
+        },
+        autoApprove: {
+          q: 'Do I still need a TXT record or manual admin approval?',
+          a: 'No! Verification is completely TXT-free and automatic. Once your CNAME or edge A record points to our target and passes verification, the domain activates immediately.'
+        }
+      }
     }
   },
   brand: {
@@ -487,7 +666,7 @@ export default {
       title: 'Zero-Cost Bonus Codes',
       description: 'Issue subsite bonus codes at zero owner cost. Redeemed bonus is strictly isolated to your bonus-only self-operated groups.',
       zeroCostBadge: 'Zero Owner Cost · Bonus-Only Groups',
-      isolationNote: 'Bonus balance can only be consumed on this subsite’s bonus-only self-operated groups. It cannot be transferred, withdrawn, or used for subscriptions.',
+      isolationNote: 'Bonus balance can only be consumed on this subsite’s bonus-only self-operated groups (make sure at least one bonus-only group is active with active upstream accounts). It cannot be transferred, withdrawn, used for subscriptions, and does not trigger invite rebates.',
       createButton: 'Issue Bonus Codes',
       createTitle: 'Issue Zero-Cost Bonus Codes',
       valueLabel: 'Bonus Value (USD)',
@@ -605,7 +784,10 @@ export default {
       subsite_domain_add: 'Add Custom Domain',
       subsite_domain_check_https: 'Check Domain HTTPS',
       subsite_domain_delete: 'Delete Custom Domain',
-      subsite_domain_verify_dns: 'Verify Domain TXT',
+      subsite_domain_verify_dns: 'Verify Domain DNS',
+      subsite_application_auto_approve: 'Auto-Approve Subsite Application',
+      admin_subsite_application_approve: 'Approve Subsite Application',
+      invite_rebate_excess_insufficient_funds: 'Excess Invite Rebate Downgraded (Insufficient Funds)',
       subsite_group_batch_update: 'Batch Update Group Pricing',
       subsite_group_update: 'Update Group Pricing',
       subsite_redeem_codes_create: 'Generate Redeem Codes',
@@ -665,7 +847,10 @@ export default {
       security_config: 'Security Config',
       affiliate_config: 'Invite Rebate Config',
       self_operated_account: 'Self-Operated Account',
-      self_operated_group: 'Self-Operated Group'
+      self_operated_group: 'Self-Operated Group',
+      affiliate_accrual: 'Affiliate Accrual',
+      order: 'Order',
+      subsite_application: 'Subsite Application'
     }
   },
   security: {
@@ -834,7 +1019,7 @@ export default {
     SUBSITE_DEBT_OUTSTANDING: 'Outstanding refund debt must be offset first.',
     SUBSITE_DOMAIN_DISABLED: 'This domain is disabled. Contact the platform admin.',
     SUBSITE_DOMAIN_DISABLED_CANNOT_DELETE: 'Admin-disabled domains cannot be deleted. Contact the platform admin.',
-    SUBSITE_DOMAIN_DNS_NOT_VERIFIED: 'Verify the domain TXT record first.',
+    SUBSITE_DOMAIN_DNS_NOT_VERIFIED: 'Verify domain CNAME/A DNS routing first.',
     SUBSITE_DOMAIN_EXISTS: 'This domain is already bound.',
     SUBSITE_DOMAIN_INVALID: 'Invalid domain format (no IP, scheme, wildcard, or path).',
     SUBSITE_DOMAIN_NOT_ACTIVE: 'Domain is not activated yet.',
@@ -900,13 +1085,16 @@ export default {
     SELF_OPERATED_GROUP_NAME_REQUIRED: 'Self-operated group name is required.',
     SELF_OPERATED_GROUP_PLATFORM_INVALID: 'Selected platform is not supported for self-operated groups.',
     SELF_OPERATED_ACCOUNT_NAME_REQUIRED: 'Upstream account name is required.',
-    SELF_OPERATED_ACCOUNT_TYPE_INVALID: 'Unsupported upstream account type.'
+    SELF_OPERATED_ACCOUNT_TYPE_INVALID: 'Unsupported upstream account type.',
+    SELF_OPERATED_PLATFORM_MISMATCH: 'Self-operated account and group platforms must match (and groups with bound accounts cannot change platform).',
+    SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE: 'Changing the upstream Base URL origin requires re-entering a new API Key or Token.'
   },
   affiliate: {
     title: 'Subsite Invite Rebate Settings',
     description: 'Configure your subsite’s default invite rebate rate and review per-user rate overrides.',
     enabledLabel: 'Enable Invite Rebate on This Subsite',
     enabledHint: 'When on, your subsite registration shows an optional invite code input, downstream users see the Affiliate entry, and recharges accrue rebates below. When off, entries are hidden and no new rebates accrue.',
+    platformDisabledNotice: 'The global platform affiliate switch is currently OFF. Even if enabled here, no new referral rebates will accrue until the platform administrator re-enables it.',
     disabledNotice: 'Invite rebate is currently off for this subsite: registration invite code input and the downstream Affiliate menu are hidden, and no new rebates will accrue until re-enabled.',
     pausedRateBadge: 'Paused (0%)',
     rateLabel: 'Subsite Rebate Rate (%)',
@@ -917,10 +1105,21 @@ export default {
     invalidRate: 'Enter a rebate percentage between 0 and 100',
     baselineLabel: 'Platform Baseline: {baseline}%',
     ownerCutLabel: 'Owner Excess Share: {excess}%',
+    zeroRatePauseNote: 'Setting 0% pauses new rebates for this user without hiding their affiliate menu',
     walletSummaryTitle: 'Owner Funding Liquidity',
+    freezeHoursBadge: '{hours}h rebate freeze',
     ownerBalanceLabel: 'Owner Balance',
+    ownerSpendableBalanceLabel: 'Owner Spendable Balance',
+    ownerFrozenHint: 'Excludes {frozen} frozen balance',
     availableCommissionLabel: 'Available Commission',
-    fundingOrderNote: 'The platform covers up to {baseline}%. Any configured rate above {baseline}% is funded automatically from Available Commission first, then Owner Balance.',
+    debtDowngradeAlert: 'Outstanding refund debt ({debt}): until cleared, all excess owner subsidies above {baseline}% automatically downgrade to 0 (platform baseline only).',
+    insufficientLiquidityWarning: 'Insufficient owner subsidy liquidity: whenever Available Commission + Owner Spendable Balance cannot cover the full excess subsidy on an order, that order atomically downgrades to the {baseline}% platform baseline with zero overdraft or debt, logged in Audit Logs.',
+    fundingRulesTitle: 'Funding Split & Insufficient-Funds Fallback',
+    fundingRule1: '1. Rates up to {baseline}% are fully funded by the platform; 0% pauses new rebates without hiding the Affiliate menu.',
+    fundingRule2: '2. Any excess above {baseline}% deducts Available Commission first, then Owner Spendable Balance (excluding frozen balance).',
+    fundingRule3: '3. If funds cannot cover the full excess or refund debt exists, the order atomically downgrades to {baseline}% (all-or-nothing, never overdrafts or creates debt) and records an audit log.',
+    fundingRule4: '4. Downstream order refunds proportionally return deducted owner subsidies; bonus codes and manual transfers never accrue invite rebates.',
+    fundingOrderNote: 'The platform covers up to {baseline}%. Any excess above {baseline}% deducts Available Commission first, then Owner Spendable Balance, downgrading cleanly to the baseline if funds are insufficient or debt exists.',
     userOverridesTitle: 'Per-User Invite Rebate Overrides',
     userOverridesDescription: 'Inspect downstream users and assign custom invite rebate percentages.',
     configuredOnlyLabel: 'Overrides Only',
@@ -967,8 +1166,8 @@ export default {
         balance_only: 'Balance Only'
       },
       fundingModeHints: {
-        bonus_only: 'Users pay with subsite bonus balance only (0% platform commission cut).',
-        balance_only: 'Users pay with standard account balance only (4% platform service cut; 96% credited to owner).'
+        bonus_only: 'Users pay with subsite bonus balance only (0% platform cut; pair with zero-cost bonus codes; strictly isolated from standard balance).',
+        balance_only: 'Users pay with standard account balance only (4% platform service fee; 96% accrues to owner commission subject to the freeze window).'
       },
       switchModeConfirmTitle: 'Switch Group Funding Mode',
       switchModeConfirmMessage: 'Switch "{name}" to "{mode}"? Future requests will immediately follow the new funding isolation rule.',
@@ -991,6 +1190,7 @@ export default {
       bindAccountsEmpty: 'No self-operated upstream accounts found for this platform. Create one in the Upstream Accounts tab first.',
       bindAccountsSaved: 'Group upstream accounts updated',
       boundCountLabel: '{active} active / {total} bound',
+      zeroActiveAccountsBadge: 'No active accounts',
       columns: {
         name: 'Group',
         platform: 'Platform',
@@ -1041,8 +1241,9 @@ export default {
       tokenLabel: 'Access / Setup Token',
       tokenPlaceholder: 'Paste token value',
       credentialsJsonLabel: 'Extra Credentials JSON (optional)',
-      credentialsJsonPlaceholder: '{"region":"us-east-1"}',
-      credentialsKeepHint: 'Leave secret fields blank when editing to preserve existing encrypted credentials.',
+      credentialsJsonPlaceholder: "{'{'}\"region\":\"us-east-1\"{'}'}",
+      credentialsKeepHint: 'Leave secret fields blank when editing to preserve existing encrypted credentials (when Base URL origin is unchanged).',
+      credentialsOriginWipeHint: 'Security: changing the Base URL origin never reuses stored secrets across origins — re-enter a new API Key or Token.',
       invalidCredentialsJson: 'Credentials JSON must be a valid JSON object',
       concurrencyLabel: 'Concurrency',
       priorityLabel: 'Priority',

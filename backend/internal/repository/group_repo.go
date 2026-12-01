@@ -1407,7 +1407,16 @@ func (r *groupRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID i
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
-	return groupEntityToService(m), nil
+	out := groupEntityToService(m)
+	counts, err := r.loadAccountCounts(ctx, []int64{out.ID})
+	if err != nil {
+		return nil, err
+	}
+	c := counts[out.ID]
+	out.AccountCount = c.Total
+	out.ActiveAccountCount = c.Active
+	out.RateLimitedAccountCount = c.RateLimited
+	return out, nil
 }
 
 func (r *groupRepository) ListSelfOperatedActiveBySubsite(ctx context.Context, subsiteID int64) ([]service.Group, error) {

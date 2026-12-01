@@ -27,6 +27,15 @@
           :description="t('affiliate.disabledNoticeDescription')"
           data-testid="affiliate-disabled-banner"
         />
+        <UAlert
+          v-else-if="Number(detail.effective_rebate_rate_percent ?? 0) <= 0"
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-info"
+          :title="t('affiliate.zeroRateNoticeTitle')"
+          :description="t('affiliate.zeroRateNoticeDescription')"
+          data-testid="affiliate-zero-rate-banner"
+        />
         <div class="signal-affiliate-metrics affiliate-metrics grid rounded-lg sm:grid-cols-2 lg:grid-cols-4">
           <div class="surface-card p-5">
             <p class="flex items-center gap-1.5 text-sm text-muted">
@@ -115,6 +124,7 @@
                 <li>2. {{ t('affiliate.tips.line2', { rate: `${formattedRebateRate}%` }) }}</li>
                 <li>3. {{ t('affiliate.tips.line3') }}</li>
                 <li v-if="detail.aff_frozen_quota > 0">4. {{ t('affiliate.tips.line4') }}</li>
+                <li>{{ detail.aff_frozen_quota > 0 ? '5.' : '4.' }} {{ t('affiliate.tips.line5') }}</li>
               </ul>
             </template>
           </UAlert>

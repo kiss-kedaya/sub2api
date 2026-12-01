@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest'
+import { baseCompile } from '@intlify/message-compiler'
+import zhSubsiteAdmin from '@/i18n/locales/zh/subsiteAdmin'
+import enSubsiteAdmin from '@/i18n/locales/en/subsiteAdmin'
 import type { SubsiteDomain } from '@/api/subsiteAdmin'
 import {
+  cleanSubsiteDomainCandidate,
   domainWizardStepForState,
   extractSubsiteErrorMessage,
   formatSubsiteDomainCertError,
+  isSubsiteApexDomain,
   localizeSubsiteDomainError,
   normalizeAndValidateSubsiteDomain,
+  resolveSubsiteDomainErrorCode,
   sanitizeSubsiteLogoUrl,
+  suggestSubsiteSubdomain,
 } from '../subsiteFormat'
 
 const fakeT = (key: string, params?: Record<string, unknown>) =>
@@ -88,17 +95,14 @@ describe('subsiteFormat helpers', () => {
   })
 
   describe('domainWizardStepForState', () => {
-    it('maps every domain lifecycle state deterministically', () => {
+    it('maps every domain lifecycle state deterministically to the 3-step TXT-free wizard', () => {
       expect(domainWizardStepForState(baseDomain({ status: 'disabled', cert_status: 'error' }))).toBe(1)
       expect(domainWizardStepForState(baseDomain({ status: 'pending', cert_status: 'pending_dns' }))).toBe(2)
-      expect(domainWizardStepForState(baseDomain({ status: 'dns_verified', cert_status: 'pending_dns' }))).toBe(3)
-      // Active + pending_cert without cert_checked_at stays on Step 3 unless CNAME confirmed
-      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'pending_cert', cert_checked_at: null }), false)).toBe(3)
-      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'pending_cert', cert_checked_at: null }), true)).toBe(4)
-      // Active + cert error or previously checked advances directly to Step 4
-      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'error', cert_checked_at: null }))).toBe(4)
-      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'pending_cert', cert_checked_at: '2026-10-01T00:00:00Z' }))).toBe(4)
-      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'active' }))).toBe(4)
+      expect(domainWizardStepForState(baseDomain({ status: 'dns_verified', cert_status: 'pending_dns' }))).toBe(2)
+      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'pending_cert', cert_checked_at: null }))).toBe(3)
+      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'error', cert_checked_at: null }))).toBe(3)
+      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'pending_cert', cert_checked_at: '2026-10-01T00:00:00Z' }))).toBe(3)
+      expect(domainWizardStepForState(baseDomain({ status: 'active', cert_status: 'active' }))).toBe(3)
     })
   })
 
@@ -147,11 +151,78 @@ describe('subsiteFormat helpers', () => {
       'SUBSITE_TICKET_CLOSED',
       'SUBSITE_PASSWORD_RESET_COOLDOWN',
       'SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE',
+      'SELF_OPERATED_PLATFORM_MISMATCH',
+      'SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE',
     ])('maps new backend security/validation error code %s to subsiteAdmin.errors', (code) => {
       const t = (key: string) => (key === `subsiteAdmin.errors.${code}` ? `localized:${code}` : key)
       expect(
         extractSubsiteErrorMessage({ status: 400, reason: code, message: 'Raw English error' }, 'Fallback', t),
       ).toBe(`localized:${code}`)
+    })
+  })
+
+  describe('apex detection, URL candidate cleaning, and structured error resolution', () => {
+    it('detects root/apex domains and suggests safe subdomains', () => {
+      expect(isSubsiteApexDomain('example.bond')).toBe(true)
+      expect(isSubsiteApexDomain('example.co.uk')).toBe(true)
+      expect(isSubsiteApexDomain('api.example.bond')).toBe(false)
+      expect(isSubsiteApexDomain('127.0.0.1')).toBe(false)
+      expect(suggestSubsiteSubdomain('example.bond')).toBe('api.example.bond')
+      expect(suggestSubsiteSubdomain('api.example.bond')).toBe('api.example.bond')
+      expect(suggestSubsiteSubdomain('127.0.0.1')).toBe('')
+    })
+
+    it('extracts clean domain candidates from pasted URLs and full-width mobile typos while ignoring valid bare domains and IPs', () => {
+      expect(cleanSubsiteDomainCandidate('https://api.example.bond/dashboard?x=1')).toBe('api.example.bond')
+      expect(cleanSubsiteDomainCandidate('http://example.bond:443/login')).toBe('example.bond')
+      expect(cleanSubsiteDomainCandidate('example.bond/')).toBe('example.bond')
+      expect(cleanSubsiteDomainCandidate('api。example。bond')).toBe('api.example.bond')
+      expect(cleanSubsiteDomainCandidate('  api . example.bond  ')).toBe('api.example.bond')
+      expect(cleanSubsiteDomainCandidate('example.bond')).toBeNull()
+      expect(cleanSubsiteDomainCandidate('https://127.0.0.1/test')).toBeNull()
+      expect(cleanSubsiteDomainCandidate('https://localhost:3000')).toBeNull()
+    })
+
+    it('resolves machine-readable cert error codes from both structured fields and legacy DB strings', () => {
+      expect(resolveSubsiteDomainErrorCode({ cert_error_code: 'dns_not_resolved', cert_error: '' })).toBe('dns_not_resolved')
+      expect(
+        resolveSubsiteDomainErrorCode({
+          cert_error_code: '',
+          cert_error: 'TLS certificate is not ready yet: x509: certificate signed by unknown authority',
+        }),
+      ).toBe('tls_cert_not_ready')
+      expect(resolveSubsiteDomainErrorCode({ cert_error_code: '', cert_error: 'Unknown vendor error' })).toBe('probe_failed')
+      expect(resolveSubsiteDomainErrorCode({ cert_error_code: '', cert_error: '' })).toBeNull()
+    })
+  })
+
+  describe('subsiteAdmin i18n message compilation safety', () => {
+    function collectStrings(obj: unknown, prefix = ''): Array<[string, string]> {
+      if (typeof obj === 'string') return [[prefix, obj]]
+      if (!obj || typeof obj !== 'object') return []
+      return Object.entries(obj as Record<string, unknown>).flatMap(([k, v]) =>
+        collectStrings(v, prefix ? `${prefix}.${k}` : k),
+      )
+    }
+
+    it.each([
+      ['zh', zhSubsiteAdmin],
+      ['en', enSubsiteAdmin],
+    ])('compiles every %s subsiteAdmin locale message without vue-i18n syntax errors (e.g. unescaped @)', (_locale, messages) => {
+      const entries = collectStrings(messages)
+      expect(entries.length).toBeGreaterThan(100)
+      const failures: string[] = []
+      for (const [path, msg] of entries) {
+        let hadError = false
+        baseCompile(msg, {
+          onError: (err) => {
+            hadError = true
+            failures.push(`${path}: ${err.message}`)
+          },
+        })
+        if (hadError) continue
+      }
+      expect(failures).toEqual([])
     })
   })
 })
