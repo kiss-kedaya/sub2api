@@ -149,9 +149,11 @@ func sensitiveStepUpRoutes() []stepUpRouteCase {
 		{http.MethodGet, "/api/v1/admin/groups/1/api-keys", "admin"},
 		// 改 Key 分组会改它的可用分组与路由授权：要求 step-up，机器凭据一律 403。
 		{http.MethodPut, "/api/v1/admin/api-keys/1", "admin"},
-		// 管理面出站探测入口：S3/图床"测试连接"、风控"测试 Key"会以服务端身份
+		// 管理面出站探测入口：S3/图床/GitHub"测试连接"、风控"测试 Key"会以服务端身份
 		// 向管理员填写的任意地址发请求（SSRF 探测原语），与改配置同级。
 		{http.MethodPost, "/api/v1/admin/backups/s3-config/test", "admin"},
+		{http.MethodPut, "/api/v1/admin/backups/github-config", "admin"},
+		{http.MethodPost, "/api/v1/admin/backups/github-config/test", "admin"},
 		{http.MethodPost, "/api/v1/admin/backups/image-storage/test", "admin"},
 		{http.MethodPost, "/api/v1/admin/risk-control/api-keys/test", "admin"},
 		// 上游失败 dump 的正文含客户端请求体与上游响应体

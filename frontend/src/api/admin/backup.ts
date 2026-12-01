@@ -1,5 +1,7 @@
 import { apiClient } from '../client'
 
+export type BackupStorageProvider = 's3' | 'github'
+
 export interface BackupS3Config {
   endpoint: string
   region: string
@@ -10,11 +12,21 @@ export interface BackupS3Config {
   force_path_style: boolean
 }
 
+export interface BackupGitHubConfig {
+  repository: string
+  token?: string
+  token_configured?: boolean
+  tag_prefix: string
+  api_base_url?: string
+}
+
 export interface BackupScheduleConfig {
   enabled: boolean
   cron_expr: string
   retain_days: number
   retain_count: number
+  disable_cleanup?: boolean
+  storage_provider?: BackupStorageProvider
   critical_only?: boolean
   age_recipients?: string[]
   max_rate_mbps?: number
@@ -22,6 +34,8 @@ export interface BackupScheduleConfig {
   age_encryption_enabled?: boolean
   server_age_encryption_forced?: boolean
   server_age_recipient_count?: number
+  s3_configured?: boolean
+  github_configured?: boolean
 }
 
 export interface BackupRecord {
@@ -44,6 +58,9 @@ export interface BackupRecord {
   scope?: 'critical' | ''
   encrypted?: boolean
   sha256?: string
+  storage_provider?: BackupStorageProvider | ''
+  storage_location?: string
+  preserve_remote?: boolean
 }
 
 export interface BackupPart {
@@ -67,6 +84,7 @@ export interface BackupDownloadResponse {
 export interface CreateBackupRequest {
   expire_days?: number
   critical_only?: boolean
+  storage_provider?: BackupStorageProvider
 }
 
 export interface TestS3Response {
@@ -87,6 +105,22 @@ export async function updateS3Config(config: BackupS3Config): Promise<BackupS3Co
 
 export async function testS3Connection(config: BackupS3Config): Promise<TestS3Response> {
   const { data } = await apiClient.post<TestS3Response>('/admin/backups/s3-config/test', config)
+  return data
+}
+
+// GitHub Releases Config
+export async function getGitHubConfig(): Promise<BackupGitHubConfig> {
+  const { data } = await apiClient.get<BackupGitHubConfig>('/admin/backups/github-config')
+  return data
+}
+
+export async function updateGitHubConfig(config: BackupGitHubConfig): Promise<BackupGitHubConfig> {
+  const { data } = await apiClient.put<BackupGitHubConfig>('/admin/backups/github-config', config)
+  return data
+}
+
+export async function testGitHubConnection(config: BackupGitHubConfig): Promise<TestS3Response> {
+  const { data } = await apiClient.post<TestS3Response>('/admin/backups/github-config/test', config)
   return data
 }
 
@@ -182,6 +216,9 @@ export const backupAPI = {
   getS3Config,
   updateS3Config,
   testS3Connection,
+  getGitHubConfig,
+  updateGitHubConfig,
+  testGitHubConnection,
   getImageStorageConfig,
   updateImageStorageConfig,
   testImageStorageConnection,

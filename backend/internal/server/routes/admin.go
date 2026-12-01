@@ -863,6 +863,11 @@ func registerBackupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAut
 		// 与改配置同级：要求 step-up 2FA。
 		backup.POST("/s3-config/test", gin.HandlerFunc(stepUpAuth), h.Admin.Backup.TestS3Connection)
 
+		// GitHub Releases 私有仓库备份存储配置（GET 仅返脱敏元数据，PUT/测试探测要求 step-up 2FA）
+		backup.GET("/github-config", h.Admin.Backup.GetGitHubConfig)
+		backup.PUT("/github-config", gin.HandlerFunc(stepUpAuth), h.Admin.Backup.UpdateGitHubConfig)
+		backup.POST("/github-config/test", gin.HandlerFunc(stepUpAuth), h.Admin.Backup.TestGitHubConnection)
+
 		// 异步生图对象存储配置（与备份共用 S3 客户端，可直接复用备份凭证）
 		backup.GET("/image-storage", h.Admin.Backup.GetImageStorageConfig)
 		// 同 S3 配置：改写对象存储目标可将生成内容导向外部账号——要求 step-up 2FA

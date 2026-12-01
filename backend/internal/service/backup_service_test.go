@@ -595,7 +595,11 @@ func TestBackupService_UploadFailureCleanupUsesDetachedContext(t *testing.T) {
 	}
 	record := &BackupRecord{ID: "cancel-cleanup", S3Key: "backups/cancel-cleanup.sql.gz"}
 
-	err = svc.uploadBackupArchive(ctx, record, store, &BackupS3Config{Prefix: "backups"}, archivePath)
+	err = svc.uploadBackupArchiveForTarget(ctx, record, resolvedBackupTarget{
+		provider: BackupStorageProviderS3,
+		store:    store,
+		s3Cfg:    &BackupS3Config{Prefix: "backups"},
+	}, time.Now(), archivePath)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "context canceled")
 
