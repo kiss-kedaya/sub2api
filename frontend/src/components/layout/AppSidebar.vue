@@ -129,7 +129,7 @@ import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/fea
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplicationAccess'
-import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/steps'
+import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/anchors'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
 

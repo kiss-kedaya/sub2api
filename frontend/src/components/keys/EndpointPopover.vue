@@ -150,15 +150,17 @@ onBeforeUnmount(() => {
     <div
       v-for="(item, index) in allEndpoints"
       :key="index"
-      class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-md border border-default bg-default px-2.5 py-1.5 text-xs shadow-xs transition-colors [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
+      class="flex w-full min-w-0 max-w-full flex-col items-start gap-1 rounded-md border border-default bg-default px-2.5 py-1.5 text-xs shadow-xs transition-colors sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
     >
-      <span class="font-medium text-toned">{{ item.name }}</span>
-      <span
-        v-if="item.isDefault"
-        class="rounded-sm bg-elevated px-1 py-px text-[10px] font-medium leading-tight text-primary"
-      >{{ t('keys.endpoints.default') }}</span>
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-toned">{{ item.name }}</span>
+        <span
+          v-if="item.isDefault"
+          class="rounded-sm bg-elevated px-1 py-px text-[10px] font-medium leading-tight text-primary"
+        >{{ t('keys.endpoints.default') }}</span>
+      </div>
 
-      <span class="text-dimmed">|</span>
+      <span class="hidden text-dimmed sm:inline" aria-hidden="true">|</span>
 
       <div
         class="relative flex min-w-0 max-w-full flex-wrap items-center gap-1.5"

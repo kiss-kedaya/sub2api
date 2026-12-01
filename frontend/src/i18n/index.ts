@@ -3,6 +3,9 @@ import { getAppRuntimeContext } from '@runtime/context'
 import { registerGlobalErrorTranslator } from '@/utils/ticketErrors'
 import { registerStepUpTranslator } from '@/utils/stepUpErrors'
 import { registerPasskeyTranslator } from '@/utils/passkeyErrors'
+import { registerLocaleScopeLoader, type LocaleScope } from './scopes'
+
+export type { LocaleScope } from './scopes'
 
 type LocaleCode = 'en' | 'zh'
 
@@ -11,9 +14,20 @@ type LocaleMessages = Record<string, any>
 const LOCALE_KEY = 'sub2api_locale'
 const DEFAULT_LOCALE: LocaleCode = 'en'
 
-const localeLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
-  en: () => import('./locales/en'),
-  zh: () => import('./locales/zh')
+const coreLocaleLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
+  en: () => import('./locales/en/core'),
+  zh: () => import('./locales/zh/core')
+}
+
+const scopeLocaleLoaders: Record<LocaleScope, Record<LocaleCode, () => Promise<{ default: LocaleMessages }>>> = {
+  admin: {
+    en: () => import('./locales/en/adminLazy'),
+    zh: () => import('./locales/zh/adminLazy')
+  },
+  subsiteAdmin: {
+    en: () => import('./locales/en/subsiteAdminLazy'),
+    zh: () => import('./locales/zh/subsiteAdminLazy')
+  }
 }
 
 function isLocaleCode(value: string): value is LocaleCode {
@@ -90,21 +104,119 @@ registerGlobalErrorTranslator((key, params) => {
   return typeof text === 'string' && text !== key ? text : undefined
 })
 
-const loadedLocales = new WeakMap<object, Set<LocaleCode>>()
+interface InstanceLocaleState {
+  loadedCore: Set<LocaleCode>
+  loadedScopes: Map<LocaleCode, Set<LocaleScope>>
+  activeScopes: Set<LocaleScope>
+  inflight: Map<string, Promise<void>>
+}
+
+const instanceLocaleStates = new WeakMap<object, InstanceLocaleState>()
+
+function getInstanceState(instance: object): InstanceLocaleState {
+  let state = instanceLocaleStates.get(instance)
+  if (!state) {
+    state = {
+      loadedCore: new Set(),
+      loadedScopes: new Map(),
+      activeScopes: new Set(),
+      inflight: new Map()
+    }
+    instanceLocaleStates.set(instance, state)
+  }
+  return state
+}
+
+function cloneLocaleMessages(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(cloneLocaleMessages)
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = cloneLocaleMessages(child)
+    }
+    return out
+  }
+  return value
+}
+
+async function loadCoreLocale(instance: typeof standaloneI18n, state: InstanceLocaleState, locale: LocaleCode): Promise<void> {
+  if (state.loadedCore.has(locale)) return
+  const inflightKey = `core:${locale}`
+  const existing = state.inflight.get(inflightKey)
+  if (existing) return existing
+
+  const task = (async () => {
+    const module = await coreLocaleLoaders[locale]()
+    instance.global.mergeLocaleMessage(locale, cloneLocaleMessages(module.default) as LocaleMessages)
+    state.loadedCore.add(locale)
+  })()
+
+  state.inflight.set(inflightKey, task)
+  try {
+    await task
+  } finally {
+    if (state.inflight.get(inflightKey) === task) {
+      state.inflight.delete(inflightKey)
+    }
+  }
+}
+
+async function loadSingleScope(
+  instance: typeof standaloneI18n,
+  state: InstanceLocaleState,
+  locale: LocaleCode,
+  scope: LocaleScope
+): Promise<void> {
+  let loadedForLocale = state.loadedScopes.get(locale)
+  if (!loadedForLocale) {
+    loadedForLocale = new Set()
+    state.loadedScopes.set(locale, loadedForLocale)
+  }
+  if (loadedForLocale.has(scope)) return
+
+  const inflightKey = `scope:${scope}:${locale}`
+  const existing = state.inflight.get(inflightKey)
+  if (existing) return existing
+
+  const task = (async () => {
+    const module = await scopeLocaleLoaders[scope][locale]()
+    instance.global.mergeLocaleMessage(locale, cloneLocaleMessages(module.default) as LocaleMessages)
+    loadedForLocale!.add(scope)
+  })()
+
+  state.inflight.set(inflightKey, task)
+  try {
+    await task
+  } finally {
+    if (state.inflight.get(inflightKey) === task) {
+      state.inflight.delete(inflightKey)
+    }
+  }
+}
+
+export async function loadLocaleScopes(scopes: LocaleScope[], locale: LocaleCode = getLocale()): Promise<void> {
+  if (scopes.length === 0) return
+  const instance = getAppRuntimeContext()?.i18n ?? standaloneI18n
+  const state = getInstanceState(instance)
+  for (const scope of scopes) {
+    state.activeScopes.add(scope)
+  }
+  await Promise.all(scopes.map((scope) => loadSingleScope(instance, state, locale, scope)))
+}
 
 export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
   const instance = getAppRuntimeContext()?.i18n ?? standaloneI18n
-  let loaded = loadedLocales.get(instance)
-  if (!loaded) { loaded = new Set(); loadedLocales.set(instance, loaded) }
-  if (loaded.has(locale)) {
-    return
+  const state = getInstanceState(instance)
+  const tasks: Promise<void>[] = [loadCoreLocale(instance, state, locale)]
+  for (const scope of state.activeScopes) {
+    tasks.push(loadSingleScope(instance, state, locale, scope))
   }
-
-  const loader = localeLoaders[locale]
-  const module = await loader()
-  instance.global.setLocaleMessage(locale, module.default)
-  loaded.add(locale)
+  await Promise.all(tasks)
 }
+
+registerLocaleScopeLoader((scopes) => loadLocaleScopes(scopes))
 
 export async function initI18n(): Promise<void> {
   const current = getLocale()
