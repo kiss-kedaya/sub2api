@@ -3621,6 +3621,7 @@
     <BaseDialog
       :show="ticketDetailOpen"
       width="wide"
+      :close-on-escape="!ticketLightbox"
       :title="activeTicket ? t('subsiteAdmin.tickets.detailTitle', { id: activeTicket.id, subject: activeTicket.subject }) : t('subsiteAdmin.tickets.viewButton')"
       @close="closeTicketDetail"
     >
@@ -3739,7 +3740,7 @@
     <Teleport to="body">
       <div
         v-if="ticketLightbox"
-        class="ticket-lightbox"
+        class="ticket-lightbox z-[70]"
         role="dialog"
         aria-modal="true"
         :aria-label="ticketLightbox.attachment.file_name || t('tickets.imagePreview')"
@@ -6044,6 +6045,7 @@ const createTicketDragging = ref(false)
 let replyDragDepth = 0
 let createDragDepth = 0
 let ticketImageSeq = 0
+let createTicketDialogSeq = 0
 const ticketLightbox = ref<{ url: string; attachment: TicketAttachment } | null>(null)
 
 const canSubmitTicketReply = computed(() => {
@@ -6062,18 +6064,20 @@ function onTicketLightboxKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
+    event.stopImmediatePropagation()
     closeTicketLightbox()
   }
 }
 
 function openTicketLightbox(payload: { url: string; attachment: TicketAttachment }) {
   ticketLightbox.value = payload
-  window.addEventListener('keydown', onTicketLightboxKeydown)
+  // Capture phase so Escape closes only the lightbox before BaseDialog's document listener runs.
+  window.addEventListener('keydown', onTicketLightboxKeydown, true)
 }
 
 function closeTicketLightbox() {
   ticketLightbox.value = null
-  window.removeEventListener('keydown', onTicketLightboxKeydown)
+  window.removeEventListener('keydown', onTicketLightboxKeydown, true)
 }
 
 async function uploadSubsiteTicketImages(
@@ -6265,6 +6269,7 @@ function ticketStatusLabel(status: string): string {
 }
 
 function openCreateTicketDialog() {
+  createTicketDialogSeq += 1
   discardSubsitePendingImages(createTicketImages.value, createUploadControllers, true)
   createDragDepth = 0
   createTicketDragging.value = false
@@ -6274,6 +6279,7 @@ function openCreateTicketDialog() {
 }
 
 function closeCreateTicketDialog() {
+  createTicketDialogSeq += 1
   createTicketOpen.value = false
   createDragDepth = 0
   createTicketDragging.value = false
@@ -6286,6 +6292,7 @@ async function handleCreateTicket() {
   const attachmentIDs = readyAttachmentIDs(createTicketImages.value)
   if (!subject || (!content && attachmentIDs.length === 0)) return
   if (hasUploadingImages(createTicketImages.value) || hasErroredImages(createTicketImages.value)) return
+  const dialogSeq = createTicketDialogSeq
   creatingTicket.value = true
   try {
     await subsiteAdminAPI.createTicket({
@@ -6293,8 +6300,10 @@ async function handleCreateTicket() {
       content,
       ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {}),
     })
-    discardSubsitePendingImages(createTicketImages.value, createUploadControllers, false)
-    createTicketOpen.value = false
+    if (createTicketDialogSeq === dialogSeq) {
+      discardSubsitePendingImages(createTicketImages.value, createUploadControllers, false)
+      createTicketOpen.value = false
+    }
     appStore.showSuccess(t('subsiteAdmin.tickets.createSuccess'))
     ticketsQuery.page = 1
     await Promise.all([loadTickets(), loadOverview()])
@@ -6391,8 +6400,8 @@ async function handleReplyTicket() {
       content,
       ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {}),
     })
-    discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, false)
     if (activeTicket.value?.id === targetTicketId) {
+      discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, false)
       activeTicket.value.messages = [...(activeTicket.value.messages || []), msg]
       ticketReplyText.value = ''
     }

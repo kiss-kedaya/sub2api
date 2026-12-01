@@ -1811,6 +1811,24 @@ describe('SubsiteAdminView', () => {
       expect(lightbox).toBeTruthy()
       const downloadLink = document.body.querySelector('[data-testid="subsite-ticket-lightbox-download"]') as HTMLAnchorElement | null
       expect(downloadLink?.getAttribute('download')).toBe('error-shot.png')
+      // Pressing Escape while lightbox is open must close ONLY the lightbox (not the underlying ticket dialog)
+      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      const docBubbleSpy = vi.fn()
+      document.addEventListener('keydown', docBubbleSpy)
+      try {
+        document.dispatchEvent(escEvent)
+      } finally {
+        document.removeEventListener('keydown', docBubbleSpy)
+      }
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="subsite-ticket-lightbox"]')).toBeNull()
+      expect(docBubbleSpy).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="ticket-reply-form"]').exists()).toBe(true)
+
+      // Re-open lightbox and verify close button works as well
+      await thumb.trigger('click')
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="subsite-ticket-lightbox"]')).toBeTruthy()
       const closeBtn = document.body.querySelector('[data-testid="subsite-ticket-lightbox-close"]') as HTMLButtonElement | null
       closeBtn?.click()
       await flushPromises()

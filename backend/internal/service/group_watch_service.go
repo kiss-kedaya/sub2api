@@ -947,6 +947,17 @@ func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before,
 	}()
 }
 
+func formatGroupWatchRate(v float64) string {
+	rounded := roundGroupRate(v)
+	if math.Abs(rounded) < 1e-9 {
+		rounded = 0
+	}
+	if math.Abs(rounded*100-math.Round(rounded*100)) < 1e-6 {
+		return fmt.Sprintf("%.2f", rounded)
+	}
+	return strings.TrimRight(strconv.FormatFloat(rounded, 'f', 4, 64), "0")
+}
+
 // NotifySubsiteGroupPriceChanged notifies active authorized subscribers belonging
 // strictly to change.SubsiteID after a subsite group retail rate change commits.
 // Main-site users and users of other subsites are never notified, and platform
@@ -979,7 +990,13 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 		dir = "下调"
 		sign = ""
 	}
-	summaryText := fmt.Sprintf("基础倍率 %.2fx → %.2fx（%s %s%.2fx）", change.OldRate, change.NewRate, dir, sign, delta)
+	summaryText := fmt.Sprintf("基础倍率 %sx → %sx（%s %s%sx）",
+		formatGroupWatchRate(change.OldRate),
+		formatGroupWatchRate(change.NewRate),
+		dir,
+		sign,
+		formatGroupWatchRate(delta),
+	)
 	groupName := strings.TrimSpace(change.GroupName)
 	if groupName == "" {
 		groupName = fmt.Sprintf("分组 #%d", change.GroupID)
@@ -1469,9 +1486,24 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 			cloned.EmailVariables = vars
 		}
 		if displayName != event.GroupName && event.GroupName != "" {
-			cloned.Title = strings.ReplaceAll(event.Title, event.GroupName, displayName)
-			cloned.Content = strings.ReplaceAll(event.Content, event.GroupName, displayName)
-			cloned.BarkBody = strings.ReplaceAll(event.BarkBody, event.GroupName, displayName)
+			if event.EventType == GroupWatchEventPriceChanged && len(event.Changes) > 0 {
+				summaries := make([]string, 0, len(event.Changes))
+				for _, ch := range event.Changes {
+					summaries = append(summaries, ch.Summary)
+				}
+				summaryText := strings.Join(summaries, "；")
+				platformLabel := event.PlatformLabel
+				if platformLabel == "" {
+					platformLabel = groupWatchPlatformLabel(event.Platform)
+				}
+				cloned.Title = fmt.Sprintf("分组改价：%s", displayName)
+				cloned.Content = fmt.Sprintf("您订阅的分组「%s」（%s）发生价格调整：%s。", displayName, platformLabel, summaryText)
+				cloned.BarkBody = fmt.Sprintf("%s：%s", displayName, summaryText)
+			} else {
+				cloned.Title = strings.ReplaceAll(event.Title, event.GroupName, displayName)
+				cloned.Content = strings.ReplaceAll(event.Content, event.GroupName, displayName)
+				cloned.BarkBody = strings.ReplaceAll(event.BarkBody, event.GroupName, displayName)
+			}
 		}
 		return cloned, userStatusURL, true, nil
 	}

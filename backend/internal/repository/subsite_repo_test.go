@@ -1582,3 +1582,83 @@ func TestSubsiteRepo_ReplySubsiteTicketWithAttachments_RollsBackOnUnauthorizedAt
 	require.ErrorIs(t, err, service.ErrTicketAttachmentInvalid)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestSubsiteRepo_CreateSubsiteOwnerTicketWithAttachments_RollsBackOnIDOR(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	attRepo, ok := NewSubsiteRepository(db).(service.SubsiteTicketAttachmentRepository)
+	require.True(t, ok)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_tickets`)).
+		WithArgs(int64(20), int64(2), "subject", "normal", sqlmock.AnyArg(), service.TicketImageOnlyContent).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(88)))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_messages`)).
+		WithArgs(int64(88), int64(20), service.TicketImageOnlyContent, `{"has_attachments":true,"image_only":true}`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(199)))
+	mock.ExpectExec(`(?s)UPDATE support_ticket_attachments.*SET ticket_id = \$1, message_id = \$2.*WHERE id = ANY\(\$3\).*AND uploader_id = \$4.*AND message_id IS NULL.*AND ticket_id IS NULL`).
+		WithArgs(int64(88), int64(199), pq.Array([]int64{701}), int64(20)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	_, err = attRepo.CreateSubsiteOwnerTicketWithAttachments(context.Background(), 2, 20, "subject", service.TicketImageOnlyContent, "normal", []int64{701}, true)
+	require.ErrorIs(t, err, service.ErrTicketAttachmentInvalid)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepo_UploadAndDeletePendingSubsiteTicketAttachment(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	attRepo, ok := NewSubsiteRepository(db).(service.SubsiteTicketAttachmentRepository)
+	require.True(t, ok)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	// 1) Successful upload
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_rate_limits`)).
+		WithArgs(int64(10), "write", 60).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM support_ticket_attachments`)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM support_ticket_attachments`)).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_attachments`)).
+		WithArgs(int64(10), "shot.png", "image/png", 4, 2, 2, "abc", []byte("PNG!")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(601), now))
+	mock.ExpectCommit()
+
+	att, err := attRepo.UploadSubsiteTicketAttachment(context.Background(), 1, 10, service.TicketAttachmentRecord{
+		FileName: "shot.png", ContentType: "image/png", SizeBytes: 4, Width: 2, Height: 2, SHA256: "abc", Data: []byte("PNG!"),
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(601), att.ID)
+
+	// 2) Pending quota exceeded (>= 30) returns ErrTicketRateLimit and rolls back
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_rate_limits`)).
+		WithArgs(int64(10), "write", 60).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM support_ticket_attachments`)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM support_ticket_attachments`)).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(service.TicketMaxPendingAttachmentsPerUser))
+	mock.ExpectRollback()
+
+	_, err = attRepo.UploadSubsiteTicketAttachment(context.Background(), 1, 10, service.TicketAttachmentRecord{
+		FileName: "shot2.png", ContentType: "image/png", SizeBytes: 4, Width: 2, Height: 2, SHA256: "def", Data: []byte("PNG!"),
+	})
+	require.ErrorIs(t, err, service.ErrTicketRateLimit)
+
+	// 3) Delete pending attachment scopes strictly by uploader_id and unbound state
+	mock.ExpectExec(`(?s)DELETE FROM support_ticket_attachments.*WHERE id = \$1 AND uploader_id = \$2 AND message_id IS NULL AND ticket_id IS NULL`).
+		WithArgs(int64(601), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, attRepo.DeletePendingSubsiteTicketAttachment(context.Background(), 1, 10, 601))
+	require.NoError(t, mock.ExpectationsWereMet())
+}

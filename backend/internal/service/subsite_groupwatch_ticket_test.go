@@ -277,6 +277,84 @@ func TestSubsiteGroupPriceChange_SingleAndBatchIsolationAndNoFloorLeak(t *testin
 	require.Len(t, gwRepo.notifications, 2, "suspended subsite must not emit price notifications")
 }
 
+func TestSubsiteGroupPriceChange_SmallDecimalsAndSafeDisplayNameRewrite(t *testing.T) {
+	ctx := context.Background()
+	subAID := int64(31)
+	gid := int64(91)
+	smallFloor := 0.01
+
+	gwRepo := newMemoryGroupWatchRepo()
+	gwRepo.subscribers[gid] = []GroupWatchSubscriber{
+		{UserID: 401, Email: "sub31@example.test", Username: "sub31_u", Role: RoleUser},
+	}
+	authz := &stubGroupWatchAuthorizer{
+		byUser: map[int64][]Group{
+			401: {{ID: gid, Name: "Claude-1"}},
+		},
+	}
+	subA := &Subsite{ID: subAID, OwnerUserID: 3, Status: SubsiteStatusActive, SiteName: "Sub31", MaxMarkupRatio: 10.0}
+	repo := &subsiteWatchBatchRepo{
+		gwSubsiteRepoStub: gwSubsiteRepoStub{
+			advSubsiteRepo: advSubsiteRepo{
+				subsites: map[int64]*Subsite{subAID: subA},
+				distGroups: []SubsiteDistributableGroup{
+					{ID: gid, Name: "1", Platform: PlatformDeepseek, RateMultiplier: 0.02, SubsiteDistributable: true, SubsiteMinRateMultiplier: &smallFloor},
+				},
+				groupConfigs: map[int64][]SubsiteGroupConfig{
+					subAID: {
+						{SubsiteID: subAID, GroupID: gid, Enabled: true, DisplayName: "Claude-1", RateMultiplier: 0.02},
+					},
+				},
+				userSubsite: map[int64]*int64{401: &subAID},
+			},
+		},
+		primaryDomains: map[int64]string{subAID: "sub31.example.test"},
+	}
+
+	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	gwSvc := NewGroupWatchService(gwRepo, nil, authz, nil, nil)
+	gwSvc.SetSubsiteService(subSvc)
+	gwSvc.syncDispatch = true
+
+	// 1) Small decimal rate change 0.02 -> 0.024 must NOT collapse to 0.02x -> 0.02x (+0.00x).
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetGroupPriceChangeNotifier(gwSvc)
+
+	_, err := consoleSvc.UpdateOwnerGroup(ctx, subA, gid, SubsiteOwnerGroupUpdateInput{
+		Enabled:        true,
+		DisplayName:    "Claude-1",
+		RateMultiplier: 0.024,
+	})
+	require.NoError(t, err)
+	require.Len(t, gwRepo.notifications, 1)
+	require.Contains(t, gwRepo.notifications[0].Content, "0.02x → 0.024x")
+	require.Contains(t, gwRepo.notifications[0].Content, "上涨 +0.004x")
+
+	// 2) Short event GroupName ("1") rewritten to subsite DisplayName ("Claude-1") must NOT corrupt rate digits ("1.50x").
+	customized, subURL, ok, err := gwSvc.customizeEventForSubsiteSubscriber(ctx, 401, groupWatchDispatchEvent{
+		TargetSubsiteID: subAID,
+		GroupID:         gid,
+		GroupName:       "1",
+		Platform:        PlatformAnthropic,
+		PlatformLabel:   "Anthropic",
+		EventType:       GroupWatchEventPriceChanged,
+		Changes: []GroupPriceChangeItem{{
+			Field:   "rate_multiplier",
+			Summary: "基础倍率 1.50x → 2.10x（上涨 +0.60x）",
+		}},
+		Title:    "分组改价：1",
+		Content:  "您订阅的分组「1」（Anthropic）发生价格调整：基础倍率 1.50x → 2.10x（上涨 +0.60x）。",
+		BarkBody: "1：基础倍率 1.50x → 2.10x（上涨 +0.60x）",
+		Metadata: map[string]string{"group_name": "1"},
+	}, "https://main.example.test/monitor")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "https://sub31.example.test/monitor", subURL)
+	require.Equal(t, "分组改价：Claude-1", customized.Title)
+	require.Equal(t, "您订阅的分组「Claude-1」（Anthropic）发生价格调整：基础倍率 1.50x → 2.10x（上涨 +0.60x）。", customized.Content)
+	require.Equal(t, "Claude-1：基础倍率 1.50x → 2.10x（上涨 +0.60x）", customized.BarkBody)
+}
+
 func TestSubsiteGroupPriceChange_NotificationFailureOrPanicNeverRollsBackPricing(t *testing.T) {
 	ctx := context.Background()
 	subAID := int64(11)
