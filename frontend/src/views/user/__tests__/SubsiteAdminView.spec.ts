@@ -1811,6 +1811,11 @@ describe('SubsiteAdminView', () => {
       expect(lightbox).toBeTruthy()
       const downloadLink = document.body.querySelector('[data-testid="subsite-ticket-lightbox-download"]') as HTMLAnchorElement | null
       expect(downloadLink?.getAttribute('download')).toBe('error-shot.png')
+      const initialCloseBtn = document.body.querySelector('[data-testid="subsite-ticket-lightbox-close"]') as HTMLButtonElement | null
+      expect(document.activeElement).toBe(initialCloseBtn)
+      // Tab from close button wraps to download link inside the lightbox instead of getting trapped in BaseDialog
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(downloadLink)
       // Pressing Escape while lightbox is open must close ONLY the lightbox (not the underlying ticket dialog)
       const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
       const docBubbleSpy = vi.fn()

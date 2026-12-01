@@ -330,6 +330,30 @@ func TestSubsiteGroupPriceChange_SmallDecimalsAndSafeDisplayNameRewrite(t *testi
 	require.Contains(t, gwRepo.notifications[0].Content, "0.02x → 0.024x")
 	require.Contains(t, gwRepo.notifications[0].Content, "上涨 +0.004x")
 
+	// 1b) Sub-4-decimal rate change 0.01996 -> 0.02004 must expand precision so endpoints differ and delta matches.
+	repo.groupConfigs[subAID] = []SubsiteGroupConfig{
+		{SubsiteID: subAID, GroupID: gid, Enabled: true, DisplayName: "Claude-1", RateMultiplier: 0.01996},
+	}
+	_, err = consoleSvc.UpdateOwnerGroup(ctx, subA, gid, SubsiteOwnerGroupUpdateInput{
+		Enabled:        true,
+		DisplayName:    "Claude-1",
+		RateMultiplier: 0.02004,
+	})
+	require.NoError(t, err)
+	require.Len(t, gwRepo.notifications, 2)
+	require.Contains(t, gwRepo.notifications[1].Content, "0.01996x → 0.02004x")
+	require.Contains(t, gwRepo.notifications[1].Content, "上涨 +0.00008x")
+
+	// 1c) Fresh subsite with ZERO existing group configs enabling its first group must NOT emit a wholesale-floor diff.
+	repo.groupConfigs[subAID] = nil
+	_, err = consoleSvc.UpdateOwnerGroup(ctx, subA, gid, SubsiteOwnerGroupUpdateInput{
+		Enabled:        true,
+		DisplayName:    "Claude-1",
+		RateMultiplier: 0.05,
+	})
+	require.NoError(t, err)
+	require.Len(t, gwRepo.notifications, 2, "unconfigured group on fresh subsite is hidden by default and must never emit floor diff")
+
 	// 2) Short event GroupName ("1") rewritten to subsite DisplayName ("Claude-1") must NOT corrupt rate digits ("1.50x").
 	customized, subURL, ok, err := gwSvc.customizeEventForSubsiteSubscriber(ctx, 401, groupWatchDispatchEvent{
 		TargetSubsiteID: subAID,

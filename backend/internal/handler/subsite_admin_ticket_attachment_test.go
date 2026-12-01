@@ -367,8 +367,20 @@ func TestSubsiteAdminHandler_TicketAttachmentsLifecycleAndCrossSubsiteIDOR(t *te
 	routerA.ServeHTTP(wStealReply, reqStealReply)
 	require.Equal(t, http.StatusBadRequest, wStealReply.Code)
 
-	// 11) Delete pending attachment works for Owner B on #3, and Owner A cannot delete others' pending attachments
+	// 11) Foreign owner A cannot delete Owner B's pending attachment #3; Owner B can delete #3
+	wForeignDel := httptest.NewRecorder()
+	routerA.ServeHTTP(wForeignDel, httptest.NewRequest(http.MethodDelete, "/api/v1/subsite-admin/tickets/attachments/3", nil))
+	require.Equal(t, http.StatusOK, wForeignDel.Code)
+	repo.mu.Lock()
+	_, stillExists := repo.attachments[3]
+	repo.mu.Unlock()
+	require.True(t, stillExists, "foreign owner DELETE must not remove another owner's pending attachment")
+
 	wDel := httptest.NewRecorder()
 	routerB.ServeHTTP(wDel, httptest.NewRequest(http.MethodDelete, "/api/v1/subsite-admin/tickets/attachments/3", nil))
 	require.Equal(t, http.StatusOK, wDel.Code)
+	repo.mu.Lock()
+	_, afterOwnDelete := repo.attachments[3]
+	repo.mu.Unlock()
+	require.False(t, afterOwnDelete, "owner DELETE must remove their own pending attachment")
 }

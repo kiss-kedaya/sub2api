@@ -650,11 +650,10 @@ func computeSubsiteGroupPriceChange(
 		wasVisible = existing.Enabled
 		oldEffective = ComputeSubsiteEffectiveRate(floor, existing.RateMultiplier, maxMarkup)
 	} else {
-		// When the subsite has no group configs at all, distributable groups are
-		// visible at floor rate; once any group config exists, unconfigured groups
-		// are hidden by default so enabling them must not emit a wholesale-floor diff.
-		wasVisible = len(existingByGroup) == 0
-		oldEffective = floor
+		// Unconfigured distributable groups are hidden by default even when the
+		// subsite has no group configs yet, so enabling them for the first time
+		// must never emit a price-change diff against the wholesale floor.
+		wasVisible = false
 	}
 	newEffective := ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, maxMarkup)
 	if !wasVisible || !floatDiffers(oldEffective, newEffective) {

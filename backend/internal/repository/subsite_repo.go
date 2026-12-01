@@ -4020,16 +4020,9 @@ func (r *subsiteRepository) UploadSubsiteTicketAttachment(ctx context.Context, s
 	if r == nil || r.db == nil || subsiteID <= 0 || ownerUserID <= 0 {
 		return nil, service.ErrSubsiteNotFound
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := ticketTakeRate(ctx, tx, service.TicketActor{UserID: ownerUserID, Admin: true}, "write"); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM support_ticket_attachments
+	// Run expired-orphan cleanup outside the upload transaction so a pending-cap
+	// rollback cannot undo cleanup progress.
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM support_ticket_attachments
 		WHERE id IN (
 			SELECT id FROM support_ticket_attachments
 			WHERE message_id IS NULL AND created_at < clock_timestamp() - INTERVAL '24 hours'
@@ -4039,9 +4032,18 @@ func (r *subsiteRepository) UploadSubsiteTicketAttachment(ctx context.Context, s
 		)`); err != nil {
 		return nil, err
 	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ticketTakeRate(ctx, tx, service.TicketActor{UserID: ownerUserID, Admin: true}, "write"); err != nil {
+		return nil, err
+	}
 	var pending int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM support_ticket_attachments
-		WHERE uploader_id = $1 AND message_id IS NULL`, ownerUserID).Scan(&pending); err != nil {
+		WHERE uploader_id = $1 AND message_id IS NULL AND created_at >= clock_timestamp() - INTERVAL '24 hours'`, ownerUserID).Scan(&pending); err != nil {
 		return nil, err
 	}
 	if pending >= service.TicketMaxPendingAttachmentsPerUser {

@@ -3740,7 +3740,8 @@
     <Teleport to="body">
       <div
         v-if="ticketLightbox"
-        class="ticket-lightbox z-[70]"
+        class="ticket-lightbox"
+        :style="{ zIndex: ticketLightboxZIndex }"
         role="dialog"
         aria-modal="true"
         :aria-label="ticketLightbox.attachment.file_name || t('tickets.imagePreview')"
@@ -3757,6 +3758,7 @@
             </span>
             <div class="ticket-lightbox-actions">
               <a
+                ref="ticketLightboxDownloadRef"
                 class="ticket-lightbox-btn"
                 :href="ticketLightbox.url"
                 :download="ticketLightbox.attachment.file_name || 'image'"
@@ -3767,6 +3769,7 @@
                 <Icon name="download" size="sm" />
               </a>
               <button
+                ref="ticketLightboxCloseRef"
                 type="button"
                 class="ticket-lightbox-btn"
                 :title="t('tickets.imageClosePreview')"
@@ -4010,6 +4013,7 @@ import type { Column } from '@/components/common/types'
 import '@/styles/tickets.css'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDialogStack } from '@/composables/useDialogStack'
 import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
@@ -6047,6 +6051,14 @@ let createDragDepth = 0
 let ticketImageSeq = 0
 let createTicketDialogSeq = 0
 const ticketLightbox = ref<{ url: string; attachment: TicketAttachment } | null>(null)
+const ticketLightboxDownloadRef = ref<HTMLAnchorElement | null>(null)
+const ticketLightboxCloseRef = ref<HTMLButtonElement | null>(null)
+let ticketLightboxPreviousFocus: HTMLElement | null = null
+const {
+  zIndex: ticketLightboxZIndex,
+  open: openTicketLightboxLayer,
+  close: closeTicketLightboxLayer,
+} = useDialogStack(() => 70)
 
 const canSubmitTicketReply = computed(() => {
   if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value) return false
@@ -6066,18 +6078,51 @@ function onTicketLightboxKeydown(event: KeyboardEvent) {
     event.stopPropagation()
     event.stopImmediatePropagation()
     closeTicketLightbox()
+    return
+  }
+  if (event.key === 'Tab') {
+    const focusables = [ticketLightboxDownloadRef.value, ticketLightboxCloseRef.value].filter(
+      (el): el is HTMLAnchorElement | HTMLButtonElement => Boolean(el && el.isConnected),
+    )
+    if (!focusables.length) return
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const active = document.activeElement
+    if (!focusables.includes(active as HTMLAnchorElement | HTMLButtonElement)) {
+      event.preventDefault()
+      ;(event.shiftKey ? last : first).focus()
+      return
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault()
+      first.focus()
+    }
   }
 }
 
 function openTicketLightbox(payload: { url: string; attachment: TicketAttachment }) {
+  ticketLightboxPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  openTicketLightboxLayer()
   ticketLightbox.value = payload
   // Capture phase so Escape closes only the lightbox before BaseDialog's document listener runs.
   window.addEventListener('keydown', onTicketLightboxKeydown, true)
+  void nextTick(() => {
+    ticketLightboxCloseRef.value?.focus()
+  })
 }
 
 function closeTicketLightbox() {
+  const wasOpen = ticketLightbox.value !== null
   ticketLightbox.value = null
   window.removeEventListener('keydown', onTicketLightboxKeydown, true)
+  closeTicketLightboxLayer()
+  if (wasOpen && ticketLightboxPreviousFocus?.isConnected) {
+    ticketLightboxPreviousFocus.focus()
+  }
+  ticketLightboxPreviousFocus = null
 }
 
 async function uploadSubsiteTicketImages(

@@ -1617,14 +1617,14 @@ func TestSubsiteRepo_UploadAndDeletePendingSubsiteTicketAttachment(t *testing.T)
 	require.True(t, ok)
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
-	// 1) Successful upload
+	// 1) Successful upload (cleanup runs before tx so quota rejection cannot roll it back)
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM support_ticket_attachments`)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_rate_limits`)).
 		WithArgs(int64(10), "write", 60).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM support_ticket_attachments`)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM support_ticket_attachments`)).
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_ticket_attachments.*created_at >= clock_timestamp\(\) - INTERVAL '24 hours'`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_attachments`)).
@@ -1638,14 +1638,14 @@ func TestSubsiteRepo_UploadAndDeletePendingSubsiteTicketAttachment(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, int64(601), att.ID)
 
-	// 2) Pending quota exceeded (>= 30) returns ErrTicketRateLimit and rolls back
+	// 2) Pending quota exceeded (>= 30) returns ErrTicketRateLimit and rolls back without undoing cleanup
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM support_ticket_attachments`)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_rate_limits`)).
 		WithArgs(int64(10), "write", 60).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM support_ticket_attachments`)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM support_ticket_attachments`)).
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_ticket_attachments.*created_at >= clock_timestamp\(\) - INTERVAL '24 hours'`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(service.TicketMaxPendingAttachmentsPerUser))
 	mock.ExpectRollback()

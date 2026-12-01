@@ -947,15 +947,41 @@ func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before,
 	}()
 }
 
-func formatGroupWatchRate(v float64) string {
-	rounded := roundGroupRate(v)
-	if math.Abs(rounded) < 1e-9 {
+func formatGroupWatchRateWithPrecision(v float64, decimals int) string {
+	scale := math.Pow10(decimals)
+	rounded := math.Round(v*scale) / scale
+	if math.Abs(rounded) < 1e-12 {
 		rounded = 0
 	}
 	if math.Abs(rounded*100-math.Round(rounded*100)) < 1e-6 {
 		return fmt.Sprintf("%.2f", rounded)
 	}
-	return strings.TrimRight(strconv.FormatFloat(rounded, 'f', 4, 64), "0")
+	return strings.TrimRight(strconv.FormatFloat(rounded, 'f', decimals, 64), "0")
+}
+
+func formatGroupWatchRateChange(oldRate, newRate float64) (oldStr, newStr, dir, sign, deltaStr string) {
+	decimals := 4
+	scale := 1e4
+	oldRounded := math.Round(oldRate*scale) / scale
+	newRounded := math.Round(newRate*scale) / scale
+	if math.Abs(newRounded-oldRounded) < 1e-9 {
+		decimals = 6
+		scale = 1e6
+		oldRounded = math.Round(oldRate*scale) / scale
+		newRounded = math.Round(newRate*scale) / scale
+	}
+	delta := math.Round((newRounded-oldRounded)*scale) / scale
+	dir = "上涨"
+	sign = "+"
+	if delta < 0 {
+		dir = "下调"
+		sign = ""
+	}
+	return formatGroupWatchRateWithPrecision(oldRounded, decimals),
+		formatGroupWatchRateWithPrecision(newRounded, decimals),
+		dir,
+		sign,
+		formatGroupWatchRateWithPrecision(delta, decimals)
 }
 
 // NotifySubsiteGroupPriceChanged notifies active authorized subscribers belonging
@@ -983,19 +1009,13 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 	if change.UpdatedAt.IsZero() {
 		change.UpdatedAt = now
 	}
-	delta := roundGroupRate(change.NewRate - change.OldRate)
-	dir := "上涨"
-	sign := "+"
-	if delta < 0 {
-		dir = "下调"
-		sign = ""
-	}
+	oldStr, newStr, dir, sign, deltaStr := formatGroupWatchRateChange(change.OldRate, change.NewRate)
 	summaryText := fmt.Sprintf("基础倍率 %sx → %sx（%s %s%sx）",
-		formatGroupWatchRate(change.OldRate),
-		formatGroupWatchRate(change.NewRate),
+		oldStr,
+		newStr,
 		dir,
 		sign,
-		formatGroupWatchRate(delta),
+		deltaStr,
 	)
 	groupName := strings.TrimSpace(change.GroupName)
 	if groupName == "" {
@@ -1028,8 +1048,8 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 			"platform":       change.Platform,
 			"changed_fields": "rate_multiplier",
 			"summary":        summaryText,
-			"old_rate":       fmt.Sprintf("%.4g", change.OldRate),
-			"new_rate":       fmt.Sprintf("%.4g", change.NewRate),
+			"old_rate":       fmt.Sprintf("%.6g", change.OldRate),
+			"new_rate":       fmt.Sprintf("%.6g", change.NewRate),
 			"scope":          "subsite",
 		},
 		EmailVariables: map[string]string{
