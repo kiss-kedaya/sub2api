@@ -107,6 +107,12 @@ func Decrypt(ciphertext string, key []byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create GCM: %w", err)
 	}
+	if len(nonce) != gcm.NonceSize() {
+		return "", fmt.Errorf("invalid IV length: expected %d bytes, got %d", gcm.NonceSize(), len(nonce))
+	}
+	if len(authTag) != gcm.Overhead() {
+		return "", fmt.Errorf("invalid auth tag length: expected %d bytes, got %d", gcm.Overhead(), len(authTag))
+	}
 
 	// Reconstruct the sealed data: ciphertext + authTag
 	sealed := append(encrypted, authTag...)
