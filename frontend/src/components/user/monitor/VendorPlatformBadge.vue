@@ -1,0 +1,115 @@
+<template>
+  <span
+    v-if="matchedVendors.length > 0"
+    class="ml-auto inline-flex flex-wrap items-center gap-1.5 normal-case tracking-normal"
+    :data-testid="`vendor-platform-badge-${platform}`"
+  >
+    <a
+      v-for="item in matchedVendors"
+      :key="item.id"
+      :href="item.url"
+      target="_blank"
+      rel="noopener noreferrer"
+      :title="badgeTitle(item)"
+      :aria-label="t('vendorStatus.platformBadge.openAria', { name: localizedName(item) })"
+      :data-testid="`vendor-platform-link-${item.id}`"
+      class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+      :class="pillClass(item.status)"
+    >
+      <span
+        v-if="item.status !== 'unknown'"
+        class="size-1.5 shrink-0 rounded-full"
+        :class="dotClass(item.status)"
+        aria-hidden="true"
+      />
+      <span>{{ pillLabel(item, matchedVendors.length) }}</span>
+      <span aria-hidden="true" class="text-[10px] opacity-75">↗</span>
+    </a>
+  </span>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { VendorHealthStatus, VendorStatusItem } from '@/api/vendorStatus'
+import { useVendorStatus } from '@/composables/useVendorStatus'
+
+const props = defineProps<{
+  platform: string
+}>()
+
+const { t, locale } = useI18n()
+const { vendorsForPlatform } = useVendorStatus()
+
+const isZh = computed(() => (locale.value || 'zh').toLowerCase().startsWith('zh'))
+const matchedVendors = computed(() => vendorsForPlatform(props.platform))
+
+const SHORT_NAMES: Record<string, { zh: string; en: string }> = {
+  openai: { zh: 'OpenAI', en: 'OpenAI' },
+  anthropic: { zh: 'Anthropic', en: 'Anthropic' },
+  google_ai_studio: { zh: 'AI Studio', en: 'AI Studio' },
+  google_vertex_ai: { zh: 'Vertex AI', en: 'Vertex AI' },
+  google_gemini_app: { zh: 'Gemini App', en: 'Gemini App' },
+  xai: { zh: 'xAI', en: 'xAI' },
+  mistral: { zh: 'Mistral', en: 'Mistral' },
+  cohere: { zh: 'Cohere', en: 'Cohere' },
+  perplexity: { zh: 'Perplexity', en: 'Perplexity' },
+  deepseek: { zh: 'DeepSeek', en: 'DeepSeek' },
+  moonshot: { zh: 'Kimi', en: 'Kimi' },
+  zhipu: { zh: '智谱 BigModel', en: 'BigModel' },
+  aliyun: { zh: '阿里云百炼', en: 'Alibaba Cloud' },
+  baidu: { zh: '百度千帆', en: 'Baidu Qianfan' },
+  openrouter: { zh: 'OpenRouter', en: 'OpenRouter' },
+}
+
+function localizedName(item: VendorStatusItem): string {
+  return isZh.value ? item.name_zh : item.name_en
+}
+
+function shortName(item: VendorStatusItem): string {
+  const mapped = SHORT_NAMES[item.id]
+  if (mapped) return isZh.value ? mapped.zh : mapped.en
+  return localizedName(item)
+}
+
+function pillLabel(item: VendorStatusItem, total: number): string {
+  if (total > 1) return shortName(item)
+  return t('vendorStatus.platformBadge.singleLabel', { name: shortName(item) })
+}
+
+function badgeTitle(item: VendorStatusItem): string {
+  const base = localizedName(item)
+  if (item.incident_title && (item.status === 'degraded' || item.status === 'outage')) {
+    return `${base} · ${item.incident_title}`
+  }
+  return `${base} · ${t(`vendorStatus.status.${item.status}`)}`
+}
+
+function dotClass(status: VendorHealthStatus): string {
+  switch (status) {
+    case 'operational':
+      return 'bg-emerald-500'
+    case 'degraded':
+      return 'bg-amber-500'
+    case 'outage':
+      return 'bg-rose-500'
+    case 'maintenance':
+      return 'bg-sky-500'
+    default:
+      return 'bg-zinc-400'
+  }
+}
+
+function pillClass(status: VendorHealthStatus): string {
+  switch (status) {
+    case 'outage':
+      return 'border-rose-500/40 bg-rose-500/12 text-rose-700 hover:bg-rose-500/18 dark:border-rose-400/40 dark:bg-rose-500/18 dark:text-rose-200 dark:hover:bg-rose-500/25'
+    case 'degraded':
+      return 'border-amber-500/40 bg-amber-500/12 text-amber-800 hover:bg-amber-500/18 dark:border-amber-400/40 dark:bg-amber-400/16 dark:text-amber-200 dark:hover:bg-amber-400/24'
+    case 'maintenance':
+      return 'border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/16 dark:border-sky-400/35 dark:bg-sky-500/16 dark:text-sky-200'
+    default:
+      return 'border-default bg-default text-muted hover:border-accented hover:text-highlighted'
+  }
+}
+</script>

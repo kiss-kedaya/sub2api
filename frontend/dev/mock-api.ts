@@ -11,6 +11,7 @@ import type {
   ApiKey,
 } from '../src/types'
 import type { MonitorMatrixGroupBy, MonitorMatrixRow } from '../src/api/channelMonitorV2'
+import { VENDOR_STATUS_CATALOG, type VendorStatusSnapshot } from '../src/api/vendorStatusCatalog'
 import type { DashboardStats as PaymentDashboardStats, PaymentOrder } from '../src/types/payment'
 import type { PluginInstallation } from '../src/api/admin/plugins'
 import type { TrafficDeliveryHealth, TrafficPeriod, TrafficReport } from '../src/api/traffic'
@@ -2059,6 +2060,42 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/user/platform-quotas') return { platform_quotas: [] }
         if (['/api/v1/announcements', '/api/v1/user/custom-endpoints'].includes(path)) return []
         if (path === '/api/v1/channel-monitors') return { items: data.monitorViews }
+        if (path === '/api/v1/vendor-status') {
+          const checkedAt = now.toISOString()
+          const vendors = VENDOR_STATUS_CATALOG.map((item) => {
+            if (item.probe_mode === 'link_only') {
+              return { ...item, platforms: [...item.platforms] }
+            }
+            if (item.id === 'anthropic') {
+              return {
+                ...item,
+                platforms: [...item.platforms],
+                status: 'degraded' as const,
+                status_description: 'Minor Service Outage',
+                incident_title: 'Elevated error rates on Claude API (preview fixture)',
+                incident_url: 'https://status.claude.com',
+                checked_at: checkedAt,
+                stale: false,
+              }
+            }
+            return {
+              ...item,
+              platforms: [...item.platforms],
+              status: 'operational' as const,
+              status_description: 'All Systems Operational',
+              checked_at: checkedAt,
+              stale: false,
+            }
+          })
+          const snapshot: VendorStatusSnapshot = {
+            updated_at: checkedAt,
+            stale: false,
+            refreshing: false,
+            active_incident_count: vendors.filter((v) => v.status === 'degraded' || v.status === 'outage').length,
+            vendors,
+          }
+          return snapshot
+        }
         const monitorDetail = path.match(/^\/api\/v1\/channel-monitors\/(\d+)\/status$/)
         if (monitorDetail) {
           const detail = data.monitorDetails[Number(monitorDetail[1])]

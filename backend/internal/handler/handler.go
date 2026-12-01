@@ -71,6 +71,7 @@ type Handlers struct {
 	Ticket            *TicketHandler
 	ChannelMonitor    *ChannelMonitorUserHandler
 	ChannelMonitorV2  *ChannelMonitorV2Handler
+	VendorStatus      *VendorStatusHandler
 	GroupWatch        *GroupWatchHandler
 	Admin             *AdminHandlers
 	Gateway           *GatewayHandler

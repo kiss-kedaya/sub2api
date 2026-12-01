@@ -1308,6 +1308,7 @@ var ProviderSet = wire.NewSet(
 	ProvideGroupWatchService,
 	ProvideChannelMonitorV2Aggregator,
 	NewChannelMonitorRequestTemplateService,
+	ProvideVendorStatusService,
 	ProvideUserPlatformQuotaUsageFlusher,
 	NewUserPersonalAPIKeyService,
 )
@@ -1666,4 +1667,25 @@ func ProvideClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeT
 // remain disabled until explicitly configured by the primary administrator.
 func NewIPRiskManager(settings *SettingService, client *redis.Client) *iprisk.Manager {
 	return iprisk.New(settings.IPRiskStore(), client, iprisk.NewGeoJSResolver(client), false)
+}
+
+type redisVendorStatusCache struct {
+	client *redis.Client
+}
+
+func (c *redisVendorStatusCache) Get(ctx context.Context, key string) ([]byte, error) {
+	return c.client.Get(ctx, key).Bytes()
+}
+
+func (c *redisVendorStatusCache) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	return c.client.Set(ctx, key, value, ttl).Err()
+}
+
+// ProvideVendorStatusService constructs VendorStatusService with optional Redis shared cache.
+func ProvideVendorStatusService(rdb *redis.Client) *VendorStatusService {
+	var cache VendorStatusSnapshotCache
+	if rdb != nil {
+		cache = &redisVendorStatusCache{client: rdb}
+	}
+	return NewVendorStatusService(cache)
 }
