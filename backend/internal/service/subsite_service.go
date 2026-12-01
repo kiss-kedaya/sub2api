@@ -35,6 +35,10 @@ const (
 	subsiteCacheCleanupInterval   = 2 * time.Minute
 	subsiteDefaultRatePerDay      = 5
 	subsiteDefaultGlobalPerMin    = 10
+
+	// SubsiteMaxModelPlazaDescriptionRunes bounds per-subsite Model Plaza Markdown notes
+	// (matching subsite announcement content limit).
+	SubsiteMaxModelPlazaDescriptionRunes = 10000
 )
 
 // --- Domain Models (M1–M4) ---
@@ -50,6 +54,7 @@ type Subsite struct {
 	LogoURL                 string     `json:"logo_url"`
 	ContactURL              string     `json:"contact_url"`
 	FooterText              string     `json:"footer_text"`
+	ModelPlazaDescription   string     `json:"model_plaza_description"`
 	ShowMainAnnouncements   bool       `json:"show_main_announcements"`
 	AutoApproveDomains      bool       `json:"auto_approve_domains"`
 	RebateMode              string     `json:"rebate_mode"`
@@ -83,6 +88,7 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		LogoURL:                 s.LogoURL,
 		ContactURL:              s.ContactURL,
 		FooterText:              s.FooterText,
+		ModelPlazaDescription:   s.ModelPlazaDescription,
 		ShowMainAnnouncements:   &showMain,
 		RebateMode:              s.RebateMode,
 		InviteRebateEnabled:     s.IsInviteRebateEnabled(),
@@ -361,6 +367,7 @@ type SubsiteBrandUpdateInput struct {
 	LogoURL               *string
 	ContactURL            *string
 	FooterText            *string
+	ModelPlazaDescription *string
 	ShowMainAnnouncements *bool
 }
 
@@ -1923,6 +1930,10 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 	if input.FooterText != nil {
 		v := SanitizeSubsitePlainText(*input.FooterText, 500)
 		sanitized.FooterText = &v
+	}
+	if input.ModelPlazaDescription != nil {
+		v := SanitizeSubsitePlainText(*input.ModelPlazaDescription, SubsiteMaxModelPlazaDescriptionRunes)
+		sanitized.ModelPlazaDescription = &v
 	}
 	if input.LogoURL != nil {
 		v, err := SanitizeSubsiteBrandURL(*input.LogoURL, true)

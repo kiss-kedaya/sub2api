@@ -85,6 +85,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       logo_url: '',
       contact_url: 'https://support.example.test',
       footer_text: 'Powered by Partner Demo AI',
+      model_plaza_description: '### 分站计费说明\n- **实时折算**：按官方目录价 × 本分站分组倍率扣费\n- **专属优惠**：查看分站公告获取最新活动与客服入口',
       rebate_mode: 'spread_only',
       max_markup_ratio: 3.0,
       commission_freeze_days: 7,
@@ -760,6 +761,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         logo_url: s.logo_url || '',
         contact_url: s.contact_url || '',
         footer_text: s.footer_text || '',
+        model_plaza_description: s.model_plaza_description || '',
         show_main_announcements: true,
         rebate_mode: s.rebate_mode,
         max_markup_ratio: s.max_markup_ratio,
@@ -1147,6 +1149,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             logo_url: s.logo_url || '',
             contact_url: s.contact_url || '',
             footer_text: s.footer_text || '',
+            model_plaza_description: s.model_plaza_description || '',
             show_main_announcements: true,
           }
         }
@@ -1156,6 +1159,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           s.logo_url = String(body.logo_url || '').trim()
           s.contact_url = String(body.contact_url || '').trim()
           s.footer_text = String(body.footer_text || '').trim()
+          if (typeof body.model_plaza_description === 'string') {
+            s.model_plaza_description = body.model_plaza_description.trim()
+          }
           s.updated_at = new Date().toISOString()
           recordAudit(s.id, 'subsite.brand.update', 'subsite', String(s.id))
           return {
@@ -1164,6 +1170,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             logo_url: s.logo_url,
             contact_url: s.contact_url,
             footer_text: s.footer_text,
+            model_plaza_description: s.model_plaza_description || '',
             show_main_announcements: body.show_main_announcements !== false,
           }
         }

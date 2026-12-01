@@ -2113,4 +2113,62 @@ describe('SubsiteAdminView', () => {
       URL.revokeObjectURL = origRevokeObjectURL
     }
   })
+
+  it('edits, safely previews, clears, and saves custom model plaza pricing description in brand tab', async () => {
+    apiMock.getBrand.mockResolvedValueOnce({
+      site_name: 'Partner Demo AI',
+      site_subtitle: 'Fast relay',
+      logo_url: '',
+      contact_url: 'https://support.example.test',
+      footer_text: 'Partner Footer',
+      model_plaza_description: '### 初始价格说明\n- **1R=1USD**',
+      show_main_announcements: true,
+    })
+    apiMock.updateBrand.mockImplementationOnce(async (payload: any) => ({
+      ...payload,
+    }))
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.brand')
+    await flushPromises()
+
+    const textarea = wrapper.get('[data-testid="brand-model-plaza-description"]')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('### 初始价格说明\n- **1R=1USD**')
+    expect(wrapper.get('[data-testid="brand-model-plaza-description-badge"]').text()).toContain(
+      'subsiteAdmin.brand.modelPlazaDescriptionCustomBadge',
+    )
+
+    // Update Markdown including an untrusted external image and switch to Preview
+    await textarea.setValue('### 分站定价\n- 按倍率 **1.2x** 折算\n![pixel](https://evil.example.test/beacon.png)')
+    await wrapper.get('[data-testid="brand-model-plaza-desc-preview-btn"]').trigger('click')
+    await flushPromises()
+
+    const preview = wrapper.get('[data-testid="brand-model-plaza-description-preview"]')
+    expect(preview.html()).toContain('分站定价')
+    expect(preview.html()).toContain('<strong>1.2x</strong>')
+    expect(preview.find('img').exists()).toBe(false)
+
+    // Save brand persists model_plaza_description
+    await wrapper.get('[data-testid="brand-save-btn"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateBrand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        site_name: 'Partner Demo AI',
+        model_plaza_description: '### 分站定价\n- 按倍率 **1.2x** 折算\n![pixel](https://evil.example.test/beacon.png)',
+      }),
+    )
+
+    // Clear resets badge to inherit-main and shows empty preview hint
+    await wrapper.get('[data-testid="brand-model-plaza-desc-clear-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="brand-model-plaza-description-badge"]').text()).toContain(
+      'subsiteAdmin.brand.modelPlazaDescriptionInheritBadge',
+    )
+    expect(wrapper.get('[data-testid="brand-model-plaza-description-preview"]').text()).toContain(
+      'subsiteAdmin.brand.modelPlazaDescriptionEmptyPreview',
+    )
+
+    wrapper.unmount()
+  })
 })

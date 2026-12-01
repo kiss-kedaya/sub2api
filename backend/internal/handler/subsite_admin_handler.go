@@ -37,6 +37,7 @@ type subsiteProfileDTO struct {
 	LogoURL               string    `json:"logo_url"`
 	ContactURL            string    `json:"contact_url"`
 	FooterText            string    `json:"footer_text"`
+	ModelPlazaDescription string    `json:"model_plaza_description"`
 	ShowMainAnnouncements bool      `json:"show_main_announcements"`
 	RebateMode            string    `json:"rebate_mode"`
 	MaxMarkupRatio        float64   `json:"max_markup_ratio"`
@@ -100,6 +101,7 @@ type subsiteBrandDTO struct {
 	LogoURL               string `json:"logo_url"`
 	ContactURL            string `json:"contact_url"`
 	FooterText            string `json:"footer_text"`
+	ModelPlazaDescription string `json:"model_plaza_description"`
 	ShowMainAnnouncements bool   `json:"show_main_announcements"`
 }
 
@@ -335,6 +337,7 @@ func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 		LogoURL:               s.LogoURL,
 		ContactURL:            s.ContactURL,
 		FooterText:            s.FooterText,
+		ModelPlazaDescription: s.ModelPlazaDescription,
 		ShowMainAnnouncements: s.ShowMainAnnouncements,
 		RebateMode:            s.RebateMode,
 		MaxMarkupRatio:        s.MaxMarkupRatio,
@@ -562,6 +565,7 @@ func (h *SubsiteAdminHandler) GetBrand(c *gin.Context) {
 		LogoURL:               subsite.LogoURL,
 		ContactURL:            subsite.ContactURL,
 		FooterText:            subsite.FooterText,
+		ModelPlazaDescription: subsite.ModelPlazaDescription,
 		ShowMainAnnouncements: subsite.ShowMainAnnouncements,
 	})
 }
@@ -578,6 +582,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		LogoURL               *string `json:"logo_url"`
 		ContactURL            *string `json:"contact_url"`
 		FooterText            *string `json:"footer_text"`
+		ModelPlazaDescription *string `json:"model_plaza_description"`
 		ShowMainAnnouncements *bool   `json:"show_main_announcements"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -590,6 +595,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		LogoURL:               req.LogoURL,
 		ContactURL:            req.ContactURL,
 		FooterText:            req.FooterText,
+		ModelPlazaDescription: req.ModelPlazaDescription,
 		ShowMainAnnouncements: req.ShowMainAnnouncements,
 	})
 	if err != nil {
@@ -597,8 +603,9 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.brand.update", "subsite", strconv.FormatInt(subsite.ID, 10), map[string]any{
-		"site_name":               updated.SiteName,
-		"show_main_announcements": updated.ShowMainAnnouncements,
+		"site_name":                   updated.SiteName,
+		"show_main_announcements":     updated.ShowMainAnnouncements,
+		"model_plaza_description_len": len([]rune(updated.ModelPlazaDescription)),
 	}, ip.GetClientIP(c))
 
 	response.Success(c, subsiteBrandDTO{
@@ -607,6 +614,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		LogoURL:               updated.LogoURL,
 		ContactURL:            updated.ContactURL,
 		FooterText:            updated.FooterText,
+		ModelPlazaDescription: updated.ModelPlazaDescription,
 		ShowMainAnnouncements: updated.ShowMainAnnouncements,
 	})
 }

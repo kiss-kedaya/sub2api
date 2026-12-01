@@ -101,6 +101,46 @@ func (r *stubSubsiteRepo) UpdateSubsiteStatus(_ context.Context, id int64, statu
 	return &cp, nil
 }
 
+func (r *stubSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int64, input SubsiteBrandUpdateInput) (*Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sub, ok := r.subsitesByID[id]
+	if !ok {
+		return nil, ErrSubsiteNotFound
+	}
+	if input.SiteName != nil {
+		sub.SiteName = *input.SiteName
+	}
+	if input.SiteSubtitle != nil {
+		sub.SiteSubtitle = *input.SiteSubtitle
+	}
+	if input.LogoURL != nil {
+		sub.LogoURL = *input.LogoURL
+	}
+	if input.ContactURL != nil {
+		sub.ContactURL = *input.ContactURL
+	}
+	if input.FooterText != nil {
+		sub.FooterText = *input.FooterText
+	}
+	if input.ModelPlazaDescription != nil {
+		sub.ModelPlazaDescription = *input.ModelPlazaDescription
+	}
+	if input.ShowMainAnnouncements != nil {
+		sub.ShowMainAnnouncements = *input.ShowMainAnnouncements
+	}
+	cp := *sub
+	return &cp, nil
+}
+
+func (r *stubSubsiteRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]SubsiteGroupConfig, error) {
+	return nil, nil
+}
+
+func (r *stubSubsiteRepo) ListUserGroupRatesBySubsiteID(_ context.Context, _ int64) ([]SubsiteUserGroupRate, error) {
+	return nil, nil
+}
+
 func (r *stubSubsiteRepo) GetDomainByID(_ context.Context, domainID int64) (*SubsiteDomain, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1725,4 +1765,72 @@ func TestSubsiteService_CheckDomainHTTPS_TOCTOUDoesNotReenableDisabledDomain(t *
 	require.Contains(t, err.Error(), "no longer active")
 	require.Equal(t, SubsiteDomainStatusDisabled, repo.domainsByName["race.example.com"].Status)
 	require.Equal(t, SubsiteCertStatusPendingCert, repo.domainsByName["race.example.com"].CertStatus)
+}
+
+func TestSubsiteService_ModelPlazaDescriptionSanitizeAndCache(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[77] = &Subsite{
+		ID:                    77,
+		OwnerUserID:           700,
+		Status:                SubsiteStatusActive,
+		SiteName:              "PlazaSub",
+		ShowMainAnnouncements: true,
+	}
+	repo.domainsByName["plaza.example.com"] = &SubsiteDomain{
+		ID:        1,
+		SubsiteID: 77,
+		Domain:    "plaza.example.com",
+		Status:    SubsiteDomainStatusActive,
+		IsPrimary: true,
+	}
+	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+
+	// Default empty -> fallback (ok=false)
+	desc, ok := svc.GetModelPlazaDescriptionForSubsite(ctx, 77)
+	require.False(t, ok)
+	require.Empty(t, desc)
+
+	// Update with Markdown + XSS payload -> preserves Markdown, strips tags & dangerous schemes
+	raw := "### 分站价格说明\n- **1R=1USD**，按分组倍率折算\n- [客服](https://support.example.com)\n<script>alert(1)</script><img src=x onerror=alert(2)>javascript:evil()"
+	updated, err := svc.UpdateSubsiteBranding(ctx, 77, SubsiteBrandUpdateInput{
+		ModelPlazaDescription: &raw,
+	})
+	require.NoError(t, err)
+	require.Contains(t, updated.ModelPlazaDescription, "### 分站价格说明")
+	require.Contains(t, updated.ModelPlazaDescription, "**1R=1USD**")
+	require.Contains(t, updated.ModelPlazaDescription, "[客服](https://support.example.com)")
+	require.NotContains(t, updated.ModelPlazaDescription, "<script")
+	require.NotContains(t, updated.ModelPlazaDescription, "<img")
+	require.NotContains(t, strings.ToLower(updated.ModelPlazaDescription), "javascript:")
+
+	// Cache invalidated: both GetModelPlazaDescriptionForSubsite and ResolveTenantByHost see the new value
+	desc, ok = svc.GetModelPlazaDescriptionForSubsite(ctx, 77)
+	require.True(t, ok)
+	require.Equal(t, updated.ModelPlazaDescription, desc)
+
+	tenant, err := svc.ResolveActiveTenantByDomain(ctx, "plaza.example.com")
+	require.NoError(t, err)
+	require.NotNil(t, tenant)
+	require.Equal(t, updated.ModelPlazaDescription, tenant.ModelPlazaDescription)
+
+	// Suspended subsite does not serve custom description
+	_, err = svc.repo.UpdateSubsiteStatus(ctx, 77, SubsiteStatusSuspended, nil, nil)
+	require.NoError(t, err)
+	svc.InvalidateCaches(ctx)
+	desc, ok = svc.GetModelPlazaDescriptionForSubsite(ctx, 77)
+	require.False(t, ok)
+	require.Empty(t, desc)
+
+	// Re-activate and clear back to empty -> falls back cleanly
+	_, err = svc.repo.UpdateSubsiteStatus(ctx, 77, SubsiteStatusActive, nil, nil)
+	require.NoError(t, err)
+	empty := "   "
+	_, err = svc.UpdateSubsiteBranding(ctx, 77, SubsiteBrandUpdateInput{
+		ModelPlazaDescription: &empty,
+	})
+	require.NoError(t, err)
+	desc, ok = svc.GetModelPlazaDescriptionForSubsite(ctx, 77)
+	require.False(t, ok)
+	require.Empty(t, desc)
 }

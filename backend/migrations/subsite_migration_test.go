@@ -20,6 +20,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"370_subsite_applications.sql",
 		"371_subsite_security_configs.sql",
 		"384_subsite_default_rebate_mode_hybrid.sql",
+		"398_subsites_model_plaza_description.sql",
 	}
 
 	for _, name := range txFiles {

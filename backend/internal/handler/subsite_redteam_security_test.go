@@ -107,6 +107,12 @@ func (r *rtSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int64, input
 	if input.FooterText != nil {
 		s.FooterText = *input.FooterText
 	}
+	if input.ModelPlazaDescription != nil {
+		s.ModelPlazaDescription = *input.ModelPlazaDescription
+	}
+	if input.ShowMainAnnouncements != nil {
+		s.ShowMainAnnouncements = *input.ShowMainAnnouncements
+	}
 	cp := *s
 	return &cp, nil
 }

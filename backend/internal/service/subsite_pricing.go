@@ -720,6 +720,24 @@ func (s *SubsiteService) ShouldShowMainAnnouncementsForSubsite(ctx context.Conte
 	return snap.subsite.ShowMainAnnouncements
 }
 
+// GetModelPlazaDescriptionForSubsite returns the cached custom Model Plaza
+// Markdown pricing description for an active subsite. Returns ("", false) when
+// the subsite is inactive, unavailable, or left empty so callers fall back to
+// the platform description.
+func (s *SubsiteService) GetModelPlazaDescriptionForSubsite(ctx context.Context, subsiteID int64) (string, bool) {
+	if s == nil || subsiteID <= 0 {
+		return "", false
+	}
+	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status != SubsiteStatusActive {
+		return "", false
+	}
+	if strings.TrimSpace(snap.subsite.ModelPlazaDescription) == "" {
+		return "", false
+	}
+	return snap.subsite.ModelPlazaDescription, true
+}
+
 // SettleConsumptionSpread records idempotent frozen spread commission (when the
 // user belongs to an active subsite and paid above platform floor) and accumulates
 // hourly/daily subsite usage rollups. Strictly fail-safe: errors are logged and

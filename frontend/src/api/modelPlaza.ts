@@ -110,8 +110,10 @@ export interface ModelPlazaGroup {
 }
 
 export interface ModelPlazaResponse {
-  /** 管理员配置的全局价格说明（Markdown）。 */
+  /** 管理员配置的全局价格说明或分站自定义价格说明（Markdown）。 */
   description: string
+  /** 为 true 时表示当前价格说明来自分站站长自定义内容，前端渲染需禁用外链图片。 */
+  description_is_subsite?: boolean
   groups: ModelPlazaGroup[]
 }
 
