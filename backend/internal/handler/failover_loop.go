@@ -339,8 +339,14 @@ func applyFailoverErrorRedaction(c *gin.Context, failoverErr *service.UpstreamFa
 		}
 		if hadPrevForce {
 			c.Set(service.ForceRedactUpstreamErrorsGinKey, prevForce)
-		} else if c.Keys != nil {
-			delete(c.Keys, service.ForceRedactUpstreamErrorsGinKey)
+		} else {
+			// Never mutate c.Keys directly without gin.Context's unexported mu:
+			// usageInflightSweeper concurrently calls c.Get() while requests are
+			// active, so an unlocked delete(c.Keys, ...) crashes the process with
+			// "fatal error: concurrent map read and map write". Setting false
+			// restores fall-through behavior in ContextShouldRedactUpstreamErrors
+			// under gin.Context.mu.
+			c.Set(service.ForceRedactUpstreamErrorsGinKey, false)
 		}
 	}
 }
