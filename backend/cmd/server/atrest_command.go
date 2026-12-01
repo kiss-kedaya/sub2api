@@ -16,7 +16,7 @@ import (
 // 只连 PostgreSQL，不启动应用、Redis、worker，职责单一可审计。
 // 写库前提：SUB2API_ATREST_ENABLED=true 且 SUB2API_ATREST_KEY 有效；
 // 总开关默认关闭（默认部署不会产生任何新密文）。开启前必须先跑真实网关请求验收。
-func runAtRestCommand(migrate, verify bool, tablesRaw string, batchSize int, dryRun bool) {
+func runAtRestCommand(migrate, verify bool, tablesRaw string, batchSize int, dryRun, forceLegacyPrefix bool) {
 	cfg, err := config.LoadForBootstrap()
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
@@ -44,10 +44,11 @@ func runAtRestCommand(migrate, verify bool, tablesRaw string, batchSize int, dry
 	}
 
 	result, runErr := atrestmigrate.Run(ctx, db, atrestmigrate.Options{
-		Tables:    tables,
-		BatchSize: batchSize,
-		DryRun:    dryRun || verify,
-		Verify:    verify,
+		Tables:                       tables,
+		BatchSize:                    batchSize,
+		DryRun:                       dryRun || verify,
+		Verify:                       verify,
+		ForceSealUndecryptablePrefix: forceLegacyPrefix,
 	})
 	printAtRestResult(result)
 	if runErr != nil {

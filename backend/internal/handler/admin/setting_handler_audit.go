@@ -800,6 +800,7 @@ func equalSMTPRelays(a, b []service.SMTPRelayConfig) bool {
 			a[i].Port != b[i].Port ||
 			a[i].Username != b[i].Username ||
 			a[i].Password != b[i].Password ||
+			a[i].EncryptedPasswordOpaque != b[i].EncryptedPasswordOpaque ||
 			a[i].From != b[i].From ||
 			a[i].FromName != b[i].FromName ||
 			a[i].UseTLS != b[i].UseTLS ||

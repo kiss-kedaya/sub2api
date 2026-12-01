@@ -626,10 +626,7 @@ func (s *SettingService) GetAllSettings(ctx context.Context) (*SystemSettings, e
 	if err != nil {
 		return nil, fmt.Errorf("get all settings: %w", err)
 	}
-	relays, err := ParseSMTPRelaysStrict(settings[SettingKeySMTPRelays])
-	if err != nil {
-		return nil, fmt.Errorf("parse smtp relays: %w", err)
-	}
+	relays := ParseSMTPRelaysForAdmin(settings[SettingKeySMTPRelays])
 
 	return s.parseSettingsWithRelays(settings, relays), nil
 }

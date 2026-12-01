@@ -337,6 +337,47 @@ func TestMigrateSettingsSealsAndVerifiesSMTPRelaysAndContentModerationJSON(t *te
 	require.Equal(t, int64(1), brokenRes.Tables[0].RemainingPlaintext)
 	require.Equal(t, int64(2), brokenRes.Tables[0].Broken)
 	require.NoError(t, mockBroken.ExpectationsWereMet())
+
+	// 5. CAS conflict (0 rows affected) must keep RemainingPlaintext=1 instead of reporting 0.
+	dbCAS, mockCAS := newMigrateTestDB(t)
+	mockCAS.ExpectQuery(regexp.QuoteMeta("SELECT key, value")).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow(service.SettingKeySMTPRelays, rawRelays))
+	mockCAS.ExpectExec(regexp.QuoteMeta("UPDATE settings")).
+		WithArgs(sqlmock.AnyArg(), service.SettingKeySMTPRelays, rawRelays).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	casRes, err := Run(context.Background(), dbCAS, Options{Tables: []string{TableSettings}, BatchGap: time.Millisecond})
+	require.NoError(t, err)
+	require.Zero(t, casRes.Tables[0].Migrated)
+	require.Equal(t, int64(1), casRes.Tables[0].RemainingPlaintext, "unresolved CAS conflict must stay counted as remaining plaintext")
+	require.NoError(t, mockCAS.ExpectationsWereMet())
+
+	// 6. Explicit ForceSealUndecryptablePrefix converts prefix-shaped legacy plaintext while default stays fail-closed.
+	var forcedRelays string
+	legacyPrefixRelays := `[{"id":"relay-prefix","host":"smtp.prefix.example","port":587,"password":"enc:v2:legacy-plaintext"}]`
+	dbForce, mockForce := newMigrateTestDB(t)
+	mockForce.ExpectQuery(regexp.QuoteMeta("SELECT key, value")).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow(service.SettingKeySMTPRelays, legacyPrefixRelays))
+	mockForce.ExpectExec(regexp.QuoteMeta("UPDATE settings")).
+		WithArgs(captureStringArg(&forcedRelays), service.SettingKeySMTPRelays, legacyPrefixRelays).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	forceRes, err := Run(context.Background(), dbForce, Options{
+		Tables:                       []string{TableSettings},
+		BatchGap:                     time.Millisecond,
+		ForceSealUndecryptablePrefix: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), forceRes.Tables[0].Migrated)
+	require.Zero(t, forceRes.Tables[0].Broken)
+	require.Zero(t, forceRes.Tables[0].RemainingPlaintext)
+	parsedForced, err := service.ParseSMTPRelaysStrict(forcedRelays)
+	require.NoError(t, err)
+	require.Len(t, parsedForced, 1)
+	require.Equal(t, "enc:v2:legacy-plaintext", parsedForced[0].Password)
+	require.NoError(t, mockForce.ExpectationsWereMet())
 }
 
 type stringArgCapture struct {

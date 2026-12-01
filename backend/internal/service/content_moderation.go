@@ -1639,7 +1639,15 @@ func decryptContentModerationConfigSecrets(cfg *ContentModerationConfig) error {
 }
 
 func encryptContentModerationAPIKeysForStorage(keys []string, scope string) ([]string, error) {
-	if !atrest.Enabled() || len(keys) == 0 {
+	if len(keys) == 0 {
+		return append([]string(nil), keys...), nil
+	}
+	if !atrest.Enabled() {
+		for i, rawKey := range keys {
+			if atrest.IsEncrypted(strings.TrimSpace(rawKey)) {
+				return nil, fmt.Errorf("content moderation %s[%d] cannot start with %q while at-rest encryption is disabled", scope, i, atrest.Prefix)
+			}
+		}
 		return append([]string(nil), keys...), nil
 	}
 	out := make([]string, len(keys))
@@ -1665,13 +1673,17 @@ func encryptContentModerationAPIKeysForStorage(keys []string, scope string) ([]s
 // intact for runtime execution and masked view generation.
 func marshalContentModerationConfigForStorage(cfg *ContentModerationConfig) ([]byte, error) {
 	storageCfg := cloneContentModerationConfig(cfg)
-	if storageCfg != nil && atrest.Enabled() {
+	if storageCfg != nil {
 		if trimmed := strings.TrimSpace(storageCfg.APIKey); trimmed != "" {
-			encrypted, err := atrest.EncryptString(trimmed)
-			if err != nil {
-				return nil, fmt.Errorf("encrypt content moderation api_key: %w", err)
+			if atrest.Enabled() {
+				encrypted, err := atrest.EncryptString(trimmed)
+				if err != nil {
+					return nil, fmt.Errorf("encrypt content moderation api_key: %w", err)
+				}
+				storageCfg.APIKey = encrypted
+			} else if atrest.IsEncrypted(trimmed) {
+				return nil, fmt.Errorf("content moderation api_key cannot start with %q while at-rest encryption is disabled", atrest.Prefix)
 			}
-			storageCfg.APIKey = encrypted
 		}
 		var err error
 		storageCfg.APIKeys, err = encryptContentModerationAPIKeysForStorage(storageCfg.APIKeys, "api_keys")

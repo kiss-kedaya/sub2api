@@ -33,6 +33,14 @@ func TestContentModerationConfigAtRestEncryptionAndPlaintextCompatibility(t *tes
 		require.Equal(t, 1, view.APIKeyCount)
 		require.Contains(t, repo.values[SettingKeyContentModerationConfig], "new-plain-moderation-key")
 		require.NotContains(t, repo.values[SettingKeyContentModerationConfig], atrest.Prefix)
+
+		// Reject ambiguous enc:v2:-prefixed plaintext keys when sealing is disabled.
+		badKeys := []string{atrest.Prefix + "literal-while-disabled"}
+		_, err = svc.UpdateConfig(context.Background(), UpdateContentModerationConfigInput{
+			APIKeys:     &badKeys,
+			APIKeysMode: mode,
+		})
+		require.Error(t, err)
 	})
 
 	t.Run("sealing enabled encrypts openai and typesafe keys at rest and keeps runtime decrypted", func(t *testing.T) {

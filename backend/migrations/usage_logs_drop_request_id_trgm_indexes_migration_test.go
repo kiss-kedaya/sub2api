@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMigration385DropsUsageLogsRequestIDTrgmIndexesConcurrently(t *testing.T) {
-	const migrationFile = "385_drop_usage_logs_request_id_trgm_indexes_notx.sql"
+func TestMigration386DropsUsageLogsRequestIDTrgmIndexesConcurrently(t *testing.T) {
+	const migrationFile = "386_drop_usage_logs_request_id_trgm_indexes_notx.sql"
 	content, err := FS.ReadFile(migrationFile)
 	require.NoError(t, err)
 	sql := string(content)
@@ -76,11 +76,14 @@ func TestMigration385DropsUsageLogsRequestIDTrgmIndexesConcurrently(t *testing.T
 	sort.Strings(names)
 	idx256b := sort.SearchStrings(names, "256b_add_usage_logs_request_id_trgm_indexes_notx.sql")
 	idx348 := sort.SearchStrings(names, "348_usage_log_response_ids_indexes_notx.sql")
-	idx385 := sort.SearchStrings(names, migrationFile)
+	idx385 := sort.SearchStrings(names, "385_upstream_channels_site_kind.sql")
+	idx386 := sort.SearchStrings(names, migrationFile)
 	require.Less(t, idx256b, len(names))
 	require.Less(t, idx348, len(names))
 	require.Less(t, idx385, len(names))
-	require.Equal(t, migrationFile, names[idx385])
-	require.Greater(t, idx385, idx256b)
-	require.Greater(t, idx385, idx348)
+	require.Less(t, idx386, len(names))
+	require.Equal(t, migrationFile, names[idx386])
+	require.Greater(t, idx386, idx256b)
+	require.Greater(t, idx386, idx348)
+	require.Greater(t, idx386, idx385)
 }

@@ -45,6 +45,10 @@ type Options struct {
 	DryRun    bool
 	Verify    bool
 	BatchGap  time.Duration
+	// ForceSealUndecryptablePrefix 显式开启时，将已知历史明文字段中无法解密的
+	// enc:v2: 前缀值当作历史明文封存（仅用于显式转换碰撞前缀的历史明文；默认
+	// false，保持对损坏密文的 fail-closed 行为）。
+	ForceSealUndecryptablePrefix bool
 }
 
 // TableResult 是单表迁移/校验统计。
@@ -538,7 +542,6 @@ func casUpdateSettingValue(ctx context.Context, db *sql.DB, stats *TableResult, 
 	}
 	if affected == 0 {
 		slog.Warn("at-rest migrate: setting changed concurrently, skipped", "table", TableSettings, "key", key)
-		stats.RemainingPlaintext--
 		return nil
 	}
 	stats.Migrated++
@@ -547,16 +550,18 @@ func casUpdateSettingValue(ctx context.Context, db *sql.DB, stats *TableResult, 
 	return nil
 }
 
-func inspectOrSealSecretField(raw string, seal bool) (updated string, isPlain, isEncrypted, isBroken bool, err error) {
+func inspectOrSealSecretField(raw string, seal, forceLegacyPrefix bool) (updated string, isPlain, isEncrypted, isBroken bool, err error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return raw, false, false, false, nil
 	}
 	if atrest.IsEncrypted(trimmed) {
-		if _, decErr := atrest.DecryptString(trimmed); decErr != nil {
+		if _, decErr := atrest.DecryptString(trimmed); decErr == nil {
+			return raw, false, true, false, nil
+		}
+		if !forceLegacyPrefix {
 			return raw, false, false, true, nil
 		}
-		return raw, false, true, false, nil
 	}
 	if !seal {
 		return raw, true, false, false, nil
@@ -600,7 +605,7 @@ func migrateSMTPRelaysSetting(ctx context.Context, db *sql.DB, stats *TableResul
 			hasBroken = true
 			continue
 		}
-		updated, plain, enc, broken, err := inspectOrSealSecretField(passStr, shouldSeal)
+		updated, plain, enc, broken, err := inspectOrSealSecretField(passStr, shouldSeal, opts.ForceSealUndecryptablePrefix)
 		if err != nil {
 			return fmt.Errorf("setting %s[%d]: %w", key, i, err)
 		}
@@ -679,7 +684,7 @@ func migrateContentModerationSetting(ctx context.Context, db *sql.DB, stats *Tab
 				hasBroken = true
 				continue
 			}
-			updated, plain, enc, broken, err := inspectOrSealSecretField(s, shouldSeal)
+			updated, plain, enc, broken, err := inspectOrSealSecretField(s, shouldSeal, opts.ForceSealUndecryptablePrefix)
 			if err != nil {
 				return fmt.Errorf("setting %s.%s[%d]: %w", key, scope, i, err)
 			}
@@ -707,7 +712,7 @@ func migrateContentModerationSetting(ctx context.Context, db *sql.DB, stats *Tab
 		if !ok {
 			hasBroken = true
 		} else {
-			updated, plain, enc, broken, err := inspectOrSealSecretField(s, shouldSeal)
+			updated, plain, enc, broken, err := inspectOrSealSecretField(s, shouldSeal, opts.ForceSealUndecryptablePrefix)
 			if err != nil {
 				return fmt.Errorf("setting %s.api_key: %w", key, err)
 			}

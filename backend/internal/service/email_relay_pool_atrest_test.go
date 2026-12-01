@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,6 +23,9 @@ func configureServiceAtRest(t *testing.T, sealing bool) {
 }
 
 func TestSMTPRelaysAtRestEncryptionAndPlaintextCompatibility(t *testing.T) {
+	origXAI := xai.RuntimeModelMappingOptions()
+	t.Cleanup(func() { xai.SetRuntimeModelMappingOptions(origXAI) })
+
 	t.Run("disabled without key stays plaintext and reads legacy plaintext", func(t *testing.T) {
 		atrest.Reset()
 		t.Cleanup(atrest.Reset)
@@ -60,6 +64,17 @@ func TestSMTPRelaysAtRestEncryptionAndPlaintextCompatibility(t *testing.T) {
 		require.True(t, relays[0].PasswordConfigured)
 		require.Equal(t, "", relays[1].Password)
 		require.False(t, relays[1].PasswordConfigured)
+
+		// Reject ambiguous enc:v2:-prefixed plaintext while sealing is disabled.
+		_, err = MarshalSMTPRelaysForStorage([]SMTPRelayConfig{
+			{
+				ID:       "relay-ambiguous",
+				Host:     "smtp.ambiguous.example",
+				Port:     587,
+				Password: atrest.Prefix + "literal-while-disabled",
+			},
+		})
+		require.Error(t, err)
 	})
 
 	t.Run("sealing enabled encrypts relay password at rest and decrypts on read", func(t *testing.T) {
@@ -200,14 +215,46 @@ func TestSMTPRelaysAtRestEncryptionAndPlaintextCompatibility(t *testing.T) {
 		require.ErrorIs(t, err, atrest.ErrNoKey)
 
 		repo := &contentModerationTestSettingRepo{values: map[string]string{
-			SettingKeySMTPRelays: encryptedJSON,
+			SettingKeySMTPHost:     "smtp.primary.example",
+			SettingKeySMTPPort:     "587",
+			SettingKeySMTPUsername: "primary-user",
+			SettingKeySMTPPassword: "primary-plain-password",
+			SettingKeySMTPRelays:   encryptedJSON,
 		}}
 		emailSvc := NewEmailService(repo, nil)
+		// Broken backup relay fails closed when queried directly...
 		_, err = emailSvc.GetSavedSMTPRelayByID(context.Background(), "relay-enc")
 		require.ErrorIs(t, err, atrest.ErrNoKey)
+		// ...but MUST NOT block healthy primary SMTP configuration reads.
+		primaryCfg, err := emailSvc.GetPrimarySMTPConfig(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, "smtp.primary.example", primaryCfg.Host)
+		require.Equal(t, "primary-plain-password", primaryCfg.Password)
 
+		// Admin GetAllSettings MUST NOT lock out when one relay is undecryptable;
+		// it preserves the opaque ciphertext for lossless round-trip without exposing it.
 		settingSvc := NewSettingService(repo, &config.Config{})
-		_, err = settingSvc.GetAllSettings(context.Background())
+		allSettings, err := settingSvc.GetAllSettings(context.Background())
+		require.NoError(t, err)
+		require.Len(t, allSettings.SMTPRelays, 1)
+		require.Equal(t, "", allSettings.SMTPRelays[0].Password)
+		require.True(t, allSettings.SMTPRelays[0].PasswordConfigured)
+		require.True(t, atrest.IsEncrypted(allSettings.SMTPRelays[0].EncryptedPasswordOpaque))
+		maskedOpaque := CloneSMTPRelaysMasked(allSettings.SMTPRelays)
+		require.Equal(t, "", maskedOpaque[0].Password)
+		require.Equal(t, "", maskedOpaque[0].EncryptedPasswordOpaque)
+		require.True(t, maskedOpaque[0].PasswordConfigured)
+		// Saving untouched relays preserves the original ciphertext without dropping the relay.
+		roundTripped, err := MarshalSMTPRelaysForStorage(allSettings.SMTPRelays)
+		require.NoError(t, err)
+		require.Contains(t, roundTripped, allSettings.SMTPRelays[0].EncryptedPasswordOpaque)
+
+		// If NO primary or healthy relay exists, sendViaPlatformPool still fails closed.
+		onlyBrokenRepo := &contentModerationTestSettingRepo{values: map[string]string{
+			SettingKeySMTPRelays: encryptedJSON,
+		}}
+		onlyBrokenSvc := NewEmailService(onlyBrokenRepo, nil)
+		err = onlyBrokenSvc.sendViaPlatformPool(context.Background(), "user@example.com", "subj", "body")
 		require.ErrorIs(t, err, atrest.ErrNoKey)
 
 		// Tolerant ParseSMTPRelays skips undecryptable relays and never leaks ciphertext,

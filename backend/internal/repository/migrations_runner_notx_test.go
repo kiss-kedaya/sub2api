@@ -595,8 +595,8 @@ func TestApplyMigrationsFS_NonTransactionalMigration317InvalidIndexRepairAndNumb
 	}
 }
 
-func TestMigration385DropUsageLogsRequestIDTrgmIndexesThroughRunner(t *testing.T) {
-	const migrationFile = "385_drop_usage_logs_request_id_trgm_indexes_notx.sql"
+func TestMigration386DropUsageLogsRequestIDTrgmIndexesThroughRunner(t *testing.T) {
+	const migrationFile = "386_drop_usage_logs_request_id_trgm_indexes_notx.sql"
 	content, err := migrations.FS.ReadFile(migrationFile)
 	require.NoError(t, err)
 
