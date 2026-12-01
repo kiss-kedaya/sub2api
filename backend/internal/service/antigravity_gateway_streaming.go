@@ -361,9 +361,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					usage = u
 				}
 				observedBytes := meter.observe(rawBytes)
-				if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope(origBytes) {
+				if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
 					if !cw.Disconnected() {
-						WriteUpstreamFinancialError(c, sig.Status, rawBytes)
+						WriteUpstreamFinancialError(c, sig.Status, finBytes)
 					}
 					return &antigravityStreamResult{
 						usage:                    usage,
@@ -371,6 +371,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 						clientDisconnect:         cw.Disconnected(),
 						nonBillableUpstreamError: true,
 					}, nil
+				}
+				if observedBytes > 0 && sig.Kind != geminiSignalError {
+					nonBillableUpstreamError = false
 				}
 				var parsed map[string]any
 				if json.Unmarshal(inner, &parsed) == nil {
@@ -612,8 +615,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			}
 			sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
 			nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
-			if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope(origBytes) {
-				WriteUpstreamFinancialError(c, sig.Status, rawBytes)
+			if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
+				WriteUpstreamFinancialError(c, sig.Status, finBytes)
 				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, nil
 			}
 			if parseErr != nil {
@@ -1200,16 +1203,17 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 			}
 
 			// 解包 v1internal 响应
-			inner, parseErr := s.unwrapV1InternalResponse([]byte(payload))
-			rawBytes := []byte(payload)
+			origBytes := []byte(payload)
+			inner, parseErr := s.unwrapV1InternalResponse(origBytes)
+			rawBytes := origBytes
 			if parseErr == nil && inner != nil {
 				rawBytes = inner
 			}
-			if upstreamEventType == "error" || geminiPayloadMayCarrySignal(rawBytes) || bytes.Contains(rawBytes, []byte(`"failed"`)) || bytes.Contains(rawBytes, []byte(`"response.failed"`)) {
+			if upstreamEventType == "error" || geminiPayloadMayCarrySignal(rawBytes) || geminiPayloadMayCarrySignal(origBytes) || bytes.Contains(rawBytes, []byte(`"failed"`)) || bytes.Contains(rawBytes, []byte(`"response.failed"`)) {
 				sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
-				if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope([]byte(payload)) {
-					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(rawBytes), "")
-					WriteUpstreamFinancialError(c, sig.Status, rawBytes)
+				if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
+					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(finBytes), "")
+					WriteUpstreamFinancialError(c, sig.Status, finBytes)
 					u := observedUsage
 					if u == nil {
 						u = extractGeminiUsage(rawBytes)
@@ -1244,6 +1248,9 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 				observedUsage = u
 			}
 			if observedBytes > 0 {
+				nonBillableUpstreamError = false
+				errorSignal = geminiResponseSignal{}
+				errorRaw = nil
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
 					_ = resp.Body.Close()
 					u := observedUsage
@@ -1579,18 +1586,20 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				MarkResponseCommitted(c)
 			}
 		}
-		return &antigravityStreamResult{
-				usage:                    u,
-				firstTokenMs:             firstTokenMs,
-				clientDisconnect:         cw.Disconnected(),
-				nonBillableUpstreamError: true,
-			}, &AnthropicPassthroughStreamError{
-				StatusCode:      status,
-				ErrorType:       errType,
-				Message:         errMsg,
-				RawData:         errorSignal.Detail,
-				ResponseWritten: responseWritten,
-			}
+		streamRes := &antigravityStreamResult{
+			usage:                    u,
+			firstTokenMs:             firstTokenMs,
+			clientDisconnect:         cw.Disconnected(),
+			nonBillableUpstreamError: true,
+		}
+		streamErr := &AnthropicPassthroughStreamError{
+			StatusCode:      status,
+			ErrorType:       errType,
+			Message:         errMsg,
+			RawData:         errorSignal.Detail,
+			ResponseWritten: responseWritten,
+		}
+		return streamRes, streamErr
 	}
 
 	for {
@@ -1673,10 +1682,10 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 							rawBytes = inner
 						}
 						sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
-						if upstreamFinancialFailureEnvelope(rawBytes) || upstreamFinancialFailureEnvelope(payloadBytes) {
-							setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(rawBytes), "")
+						if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, payloadBytes); ok {
+							setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(finBytes), "")
 							if !cw.Disconnected() {
-								WriteUpstreamFinancialError(c, sig.Status, rawBytes)
+								WriteUpstreamFinancialError(c, sig.Status, finBytes)
 							}
 							u := finishUsage()
 							if eu := extractGeminiUsage(rawBytes); eu != nil && !u.hasObservedTokens() {
@@ -1732,6 +1741,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				cw.Write(claudeEvents)
 			}
 			if observedBytes > 0 {
+				nonBillableUpstreamError = false
+				errorSignal = geminiResponseSignal{}
+				errorRaw = nil
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
 					_ = resp.Body.Close()
 					logger.LegacyPrintf("service.antigravity_gateway", "Stream output hold top-up failed, aborting upstream (antigravity claude): error=%v", topUpErr)
@@ -1797,6 +1809,26 @@ func (s *AntigravityGatewayService) extractImageInputSize(body []byte) string {
 	}
 
 	return ""
+}
+
+// antigravityFinancialErrorPayload picks the exact payload (unwrapped or original)
+// that triggered financial-error detection, including flat named `event: error` frames.
+func antigravityFinancialErrorPayload(sig geminiResponseSignal, rawBytes, origBytes []byte) ([]byte, bool) {
+	if upstreamFinancialFailureEnvelope(rawBytes) {
+		return rawBytes, true
+	}
+	if upstreamFinancialFailureEnvelope(origBytes) {
+		return origBytes, true
+	}
+	if sig.Kind == geminiSignalError {
+		if IsUpstreamFinancialError(sig.Status, rawBytes) {
+			return rawBytes, true
+		}
+		if IsUpstreamFinancialError(sig.Status, origBytes) {
+			return origBytes, true
+		}
+	}
+	return nil, false
 }
 
 // isImageGenerationModel 判断模型是否为图片生成模型

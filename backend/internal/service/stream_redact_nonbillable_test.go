@@ -1295,4 +1295,208 @@ func TestStreamRedactAndNonBillable_ReviewRegressionCases(t *testing.T) {
 		require.NotContains(t, rec.Body.String(), "余额不足")
 		require.NotContains(t, rec.Body.String(), "relay.internal.example")
 	})
+
+	t.Run("antigravity_outer_financial_envelope_writes_generic_error_after_unwrap", func(t *testing.T) {
+		sse := "data: {\"response\":{},\"error\":{\"code\":402,\"message\":\"insufficient balance: 12.50\"}}\n\n"
+		svc := NewAntigravityGatewayService(
+			nil, nil, nil, nil, nil, nil,
+			NewSettingService(&antigravitySettingRepoStub{}, &config.Config{
+				Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+			}),
+			nil,
+		)
+
+		// 1) handleGeminiStreamToNonStreaming
+		{
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", nil)
+			bindGroupRedactOnContext(c, PlatformAntigravity, false)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}
+			res, err := svc.handleGeminiStreamToNonStreaming(c, resp, time.Now())
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.nonBillableUpstreamError)
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+			require.Contains(t, rec.Body.String(), UpstreamUnavailableMessage)
+			require.NotContains(t, rec.Body.String(), "12.50")
+		}
+
+		// 2) handleClaudeStreamingResponse
+		{
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			bindGroupRedactOnContext(c, PlatformAntigravity, false)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}
+			res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.nonBillableUpstreamError)
+			require.Contains(t, rec.Body.String(), UpstreamUnavailableMessage)
+			require.NotContains(t, rec.Body.String(), "12.50")
+		}
+	})
+
+	t.Run("antigravity_flat_named_error_financial_redacted_even_with_group_redact_off", func(t *testing.T) {
+		sse := "event: error\ndata: {\"code\":402,\"message\":\"balance: 12.50\"}\n\n"
+		svc := NewAntigravityGatewayService(
+			nil, nil, nil, nil, nil, nil,
+			NewSettingService(&antigravitySettingRepoStub{}, &config.Config{
+				Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+			}),
+			nil,
+		)
+
+		// 1) handleClaudeStreamingResponse
+		{
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			bindGroupRedactOnContext(c, PlatformAntigravity, false)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}
+			res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.nonBillableUpstreamError)
+			require.Contains(t, rec.Body.String(), UpstreamUnavailableMessage)
+			require.NotContains(t, rec.Body.String(), "12.50")
+		}
+
+		// 2) handleGeminiStreamToNonStreaming
+		{
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", nil)
+			bindGroupRedactOnContext(c, PlatformAntigravity, false)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}
+			res, err := svc.handleGeminiStreamToNonStreaming(c, resp, time.Now())
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.nonBillableUpstreamError)
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+			require.Contains(t, rec.Body.String(), UpstreamUnavailableMessage)
+			require.NotContains(t, rec.Body.String(), "12.50")
+		}
+	})
+
+	t.Run("antigravity_claude_streaming_disconnect_after_error_then_delivered_output_stays_billable", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		defer cancelReq()
+
+		svc := NewAntigravityGatewayService(
+			nil, nil, nil, nil, nil, nil,
+			NewSettingService(&antigravitySettingRepoStub{}, &config.Config{
+				Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+			}),
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(reqCtx)
+		bindGroupRedactOnContext(c, PlatformAntigravity, true)
+
+		go func() {
+			_, _ = pw.Write([]byte("event: error\ndata: {\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"transient\"}\n\n"))
+			_, _ = pw.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"delivered output before client disconnect\"}]}}]}}\n\n"))
+			time.Sleep(30 * time.Millisecond)
+			cancelReq()
+			_ = pw.CloseWithError(context.Canceled)
+		}()
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       pr,
+		}
+		res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.clientDisconnect)
+		require.False(t, res.nonBillableUpstreamError, "delivered output after a transient error must stay billable on disconnect")
+		require.Contains(t, rec.Body.String(), "delivered output before client disconnect")
+	})
+
+	t.Run("bedrock_model_stream_error_original_fields_financial_redacted_even_with_group_redact_off", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "originalStatusCode_402",
+				payload: `{"originalStatusCode":402,"originalMessage":"upstream payment required"}`,
+			},
+			{
+				name:    "originalMessage_balance_with_500",
+				payload: `{"originalStatusCode":500,"originalMessage":"insufficient balance; balance=12.34"}`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				frame := buildBedrockExceptionEventStreamFrame(":exception-type", "modelStreamErrorException", []byte(tc.payload))
+				svc := &GatewayService{cfg: &config.Config{}}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				bindGroupRedactOnContext(c, PlatformAnthropic, false)
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}},
+					Body:       io.NopCloser(bytes.NewReader(frame)),
+				}
+				res, err := svc.handleBedrockStreamingResponse(context.Background(), resp, c, &Account{ID: 6105, Platform: PlatformAnthropic}, time.Now(), "claude-sonnet-4-5")
+				require.NoError(t, err)
+				require.NotNil(t, res)
+				require.True(t, res.nonBillableUpstreamError)
+				require.Contains(t, rec.Body.String(), UpstreamUnavailableMessage)
+				require.NotContains(t, rec.Body.String(), "12.34")
+				require.NotContains(t, rec.Body.String(), "upstream payment required")
+			})
+		}
+	})
+
+	t.Run("openai_ws_http_bridge_grok_response_done_failed_403_refusal_returns_refusal_error", func(t *testing.T) {
+		refusalDone := `{"type":"response.done","response":{"id":"resp_grok_refusal","status":"failed","usage":{"input_tokens":50,"output_tokens":0},"error":{"status_code":403,"code":"content_policy_violation","message":"I'm sorry, I can't help with that request."}}}`
+		body := "data: " + refusalDone + "\n\n"
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}},
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		bindGroupRedactOnContext(c, PlatformGrok, true)
+		payload := []byte(`{"type":"response.create","model":"grok-4","input":"hi"}`)
+		var writes [][]byte
+		res, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, &Account{ID: 6106, Platform: PlatformGrok, Type: AccountTypeAPIKey, Concurrency: 1}, "test-key-must-not-leak", payload, len(payload), "grok-4", "", "", "", "", 2, func(frame []byte) error {
+			writes = append(writes, append([]byte(nil), frame...))
+			return nil
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), grokContentPolicyRejectionPrefix)
+		require.NotNil(t, res)
+		require.False(t, res.NonBillableUpstreamError, "Grok 403 refusal must stay billable so refusal fee runs")
+		require.Len(t, writes, 1)
+	})
 }

@@ -888,6 +888,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			grokModerationRefusal = IsGrokModerationRefusalFailure(account.Platform, upstreamMessage, nil)
 			nonBillableUpstreamError = !cyberHit && !grokModerationRefusal
 			bareErrorPending = false
+			if grokModerationRefusal {
+				errMessage := extractOpenAISSEErrorMessage(upstreamMessage)
+				if errMessage == "" {
+					errMessage = "upstream error event"
+				}
+				upstreamEventErr = fmt.Errorf("%s %s", grokContentPolicyRejectionPrefix, errMessage)
+			}
 		}
 		if eventType == "error" || eventType == "response.failed" {
 			errMessage := extractOpenAISSEErrorMessage(upstreamMessage)

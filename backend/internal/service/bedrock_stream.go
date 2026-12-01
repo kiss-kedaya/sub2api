@@ -57,6 +57,30 @@ func bedrockExceptionSemantics(exceptionType string) (status int, errType string
 	}
 }
 
+func bedrockStreamExceptionNormalized(streamEx *bedrockEventStreamError) (origStatus int, finPayload []byte, rawMsg string) {
+	if streamEx == nil {
+		return 0, nil, ""
+	}
+	var origMsg string
+	if gjson.ValidBytes(streamEx.payload) {
+		if sc := gjson.GetBytes(streamEx.payload, "originalStatusCode").Int(); sc >= 100 && sc <= 599 {
+			origStatus = int(sc)
+		}
+		origMsg = strings.TrimSpace(gjson.GetBytes(streamEx.payload, "originalMessage").String())
+	}
+	rawMsg = strings.TrimSpace(extractUpstreamErrorMessage(streamEx.payload))
+	if rawMsg == "" {
+		rawMsg = origMsg
+	}
+	if IsUpstreamFinancialError(origStatus, streamEx.payload) {
+		return origStatus, streamEx.payload, rawMsg
+	}
+	if origMsg != "" && IsUpstreamFinancialError(origStatus, []byte(origMsg)) {
+		return origStatus, []byte(origMsg), rawMsg
+	}
+	return origStatus, nil, rawMsg
+}
+
 // handleBedrockStreamingResponse 处理 Bedrock InvokeModelWithResponseStream 的 EventStream 响应
 // Bedrock 返回 AWS EventStream 二进制格式，每个事件的 payload 中 chunk.bytes 是 base64 编码的
 // Claude SSE 事件 JSON。本方法解码后转换为标准 SSE 格式写入客户端。
@@ -185,10 +209,15 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				}
 				var streamEx *bedrockEventStreamError
 				if errors.As(ev.err, &streamEx) {
-					if IsUpstreamFinancialError(0, streamEx.payload) {
-						setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(streamEx.payload), "")
+					origStatus, finPayload, rawMsg := bedrockStreamExceptionNormalized(streamEx)
+					if finPayload != nil {
+						opsMsg := rawMsg
+						if opsMsg == "" {
+							opsMsg = extractUpstreamErrorMessage(finPayload)
+						}
+						setOpsUpstreamError(c, http.StatusBadGateway, opsMsg, "")
 						if !clientDisconnected {
-							WriteUpstreamFinancialError(c, 0, streamEx.payload)
+							WriteUpstreamFinancialError(c, origStatus, finPayload)
 						}
 						return &streamingResult{
 							usage:                    usage,
@@ -198,7 +227,6 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 						}, nil
 					}
 					status, errType := bedrockExceptionSemantics(streamEx.exceptionType)
-					rawMsg := strings.TrimSpace(extractUpstreamErrorMessage(streamEx.payload))
 					if rawMsg == "" {
 						rawMsg = strings.TrimSpace(string(streamEx.payload))
 					}
@@ -325,18 +353,20 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 						MarkResponseCommitted(c)
 					}
 				}
-				return &streamingResult{
-						usage:                    usage,
-						firstTokenMs:             firstTokenMs,
-						clientDisconnect:         clientDisconnected,
-						nonBillableUpstreamError: true,
-					}, &AnthropicPassthroughStreamError{
-						StatusCode:      status,
-						ErrorType:       errType,
-						Message:         errMsg,
-						RawData:         string(sseData),
-						ResponseWritten: responseWritten,
-					}
+				streamRes := &streamingResult{
+					usage:                    usage,
+					firstTokenMs:             firstTokenMs,
+					clientDisconnect:         clientDisconnected,
+					nonBillableUpstreamError: true,
+				}
+				streamErr := &AnthropicPassthroughStreamError{
+					StatusCode:      status,
+					ErrorType:       errType,
+					Message:         errMsg,
+					RawData:         string(sseData),
+					ResponseWritten: responseWritten,
+				}
+				return streamRes, streamErr
 			}
 
 			// 写入标准 SSE 格式
