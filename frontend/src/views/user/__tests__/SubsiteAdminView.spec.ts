@@ -50,6 +50,9 @@ const {
     createTicket: vi.fn(),
     getTicket: vi.fn(),
     replyTicket: vi.fn(),
+    uploadTicketAttachment: vi.fn(),
+    deletePendingTicketAttachment: vi.fn(),
+    fetchTicketAttachmentBlob: vi.fn(),
     updateTicketStatus: vi.fn(),
     listAuditLogs: vi.fn(),
     getSecurityConfig: vi.fn(),
@@ -1690,5 +1693,191 @@ describe('SubsiteAdminView', () => {
     )
 
     wrapper.unmount()
+  })
+
+  it('renders ticket message attachments with authenticated blob preview, lightbox download, and image-enabled reply/create', async () => {
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:mock-subsite-img')
+    URL.revokeObjectURL = vi.fn()
+    try {
+      apiMock.listTickets.mockResolvedValue({
+        items: [
+          {
+            id: 55,
+            user_id: 301,
+            user_email: 'subuser@example.test',
+            subject: '带图工单测试',
+            status: 'open',
+            unread_count: 1,
+            created_at: '2026-12-01T00:00:00Z',
+            updated_at: '2026-12-01T00:00:00Z',
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+      apiMock.getTicket.mockResolvedValue({
+        id: 55,
+        user_id: 301,
+        user_email: 'subuser@example.test',
+        subject: '带图工单测试',
+        status: 'open',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        messages: [
+          {
+            id: 501,
+            sender_id: 301,
+            sender_role: 'user',
+            sender_name: 'subuser',
+            content: '[图片]',
+            image_only: true,
+            attachments: [
+              {
+                id: 901,
+                ticket_id: 55,
+                message_id: 501,
+                file_name: 'error-shot.png',
+                content_type: 'image/png',
+                size_bytes: 128,
+                width: 640,
+                height: 480,
+                created_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+            created_at: '2026-12-01T00:00:00Z',
+          },
+        ],
+      })
+      apiMock.fetchTicketAttachmentBlob.mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
+      apiMock.uploadTicketAttachment.mockResolvedValue({
+        id: 902,
+        file_name: 'reply.png',
+        content_type: 'image/png',
+        size_bytes: 64,
+        width: 100,
+        height: 100,
+        created_at: '2026-12-01T00:01:00Z',
+      })
+      apiMock.replyTicket.mockResolvedValue({
+        id: 502,
+        sender_id: 900001,
+        sender_role: 'subsite_owner',
+        sender_name: 'owner',
+        content: '[图片]',
+        image_only: true,
+        attachments: [
+          {
+            id: 902,
+            ticket_id: 55,
+            message_id: 502,
+            file_name: 'reply.png',
+            content_type: 'image/png',
+            size_bytes: 64,
+            width: 100,
+            height: 100,
+            created_at: '2026-12-01T00:01:00Z',
+          },
+        ],
+        created_at: '2026-12-01T00:01:00Z',
+      })
+      apiMock.createTicket.mockResolvedValue({
+        id: 56,
+        user_id: 900001,
+        subject: '新建带图工单',
+        status: 'open',
+        created_at: '2026-12-01T00:02:00Z',
+        updated_at: '2026-12-01T00:02:00Z',
+        messages: [],
+      })
+      apiMock.deletePendingTicketAttachment.mockResolvedValue(undefined)
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      await clickTab(wrapper, 'subsiteAdmin.tabs.tickets')
+      await wrapper.get('[data-testid="open-ticket-55"]').trigger('click')
+      await flushPromises()
+
+      expect(apiMock.fetchTicketAttachmentBlob).toHaveBeenCalledWith(55, 901, expect.any(AbortSignal))
+      const thumb = wrapper.get('[data-testid="subsite-ticket-message-attachments"] button.timeline-image-thumb')
+      await thumb.trigger('click')
+      await flushPromises()
+
+      const lightbox = document.body.querySelector('[data-testid="subsite-ticket-lightbox"]')
+      expect(lightbox).toBeTruthy()
+      const downloadLink = document.body.querySelector('[data-testid="subsite-ticket-lightbox-download"]') as HTMLAnchorElement | null
+      expect(downloadLink?.getAttribute('download')).toBe('error-shot.png')
+      const initialCloseBtn = document.body.querySelector('[data-testid="subsite-ticket-lightbox-close"]') as HTMLButtonElement | null
+      expect(document.activeElement).toBe(initialCloseBtn)
+      // Tab from close button wraps to download link inside the lightbox instead of getting trapped in BaseDialog
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(downloadLink)
+      // Pressing Escape while lightbox is open must close ONLY the lightbox (not the underlying ticket dialog)
+      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      const docBubbleSpy = vi.fn()
+      document.addEventListener('keydown', docBubbleSpy)
+      try {
+        document.dispatchEvent(escEvent)
+      } finally {
+        document.removeEventListener('keydown', docBubbleSpy)
+      }
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="subsite-ticket-lightbox"]')).toBeNull()
+      expect(docBubbleSpy).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="ticket-reply-form"]').exists()).toBe(true)
+
+      // Re-open lightbox and verify close button works as well
+      await thumb.trigger('click')
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="subsite-ticket-lightbox"]')).toBeTruthy()
+      const closeBtn = document.body.querySelector('[data-testid="subsite-ticket-lightbox-close"]') as HTMLButtonElement | null
+      closeBtn?.click()
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="subsite-ticket-lightbox"]')).toBeNull()
+
+      // Upload image in reply form and submit image-only reply
+      const replyPicker = wrapper.getComponent('[data-testid="ticket-reply-image-picker"]')
+      const file = new File([new Uint8Array([1, 2, 3])], 'reply.png', { type: 'image/png' })
+      replyPicker.vm.$emit('select', [file])
+      await flushPromises()
+      expect(apiMock.uploadTicketAttachment).toHaveBeenCalledWith(file, expect.any(AbortSignal))
+
+      await wrapper.get('[data-testid="ticket-reply-form"]').trigger('submit')
+      await flushPromises()
+      expect(apiMock.replyTicket).toHaveBeenCalledWith(55, { content: '', attachment_ids: [902] })
+
+      // Create ticket with image attachment
+      apiMock.uploadTicketAttachment.mockResolvedValueOnce({
+        id: 903,
+        file_name: 'new.png',
+        content_type: 'image/png',
+        size_bytes: 64,
+        width: 100,
+        height: 100,
+        created_at: '2026-12-01T00:02:00Z',
+      })
+      await wrapper.get('[data-testid="open-create-ticket-btn"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="create-ticket-subject-input"]').setValue('新建带图工单')
+      const createPicker = wrapper.getComponent('[data-testid="create-ticket-image-picker"]')
+      createPicker.vm.$emit('select', [file])
+      await flushPromises()
+      await wrapper.get('#create-subsite-ticket-form').trigger('submit')
+      await flushPromises()
+      expect(apiMock.createTicket).toHaveBeenCalledWith({
+        subject: '新建带图工单',
+        content: '',
+        attachment_ids: [903],
+      })
+
+      wrapper.unmount()
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
   })
 })

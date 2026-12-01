@@ -288,12 +288,14 @@ type SubsiteRedeemCodeSummary struct {
 }
 
 type SubsiteTicketMessageItem struct {
-	ID         int64     `json:"id"`
-	SenderID   int64     `json:"sender_id"`
-	SenderRole string    `json:"sender_role"`
-	SenderName string    `json:"sender_name,omitempty"`
-	Content    string    `json:"content"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID          int64              `json:"id"`
+	SenderID    int64              `json:"sender_id"`
+	SenderRole  string             `json:"sender_role"`
+	SenderName  string             `json:"sender_name,omitempty"`
+	Content     string             `json:"content"`
+	ImageOnly   bool               `json:"image_only,omitempty"`
+	Attachments []TicketAttachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time          `json:"created_at"`
 }
 
 type SubsiteTicketDetail struct {

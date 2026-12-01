@@ -3856,7 +3856,7 @@ func (r *subsiteRepository) GetSubsiteTicketDetail(ctx context.Context, subsiteI
 	}
 
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT m.id, COALESCE(m.author_id, 0), m.author_role, COALESCE(NULLIF(u.username, ''), u.email, ''), m.content, m.created_at
+		`SELECT m.id, COALESCE(m.author_id, 0), m.author_role, COALESCE(NULLIF(u.username, ''), u.email, ''), m.content, COALESCE(m.event_data, '{}'::jsonb), m.created_at
 		   FROM support_ticket_messages m
 		   LEFT JOIN users u ON u.id = m.author_id
 		  WHERE m.ticket_id = $1 AND m.kind = 'reply'
@@ -3869,18 +3869,61 @@ func (r *subsiteRepository) GetSubsiteTicketDetail(ctx context.Context, subsiteI
 	defer func() { _ = rows.Close() }()
 
 	msgs := make([]service.SubsiteTicketMessageItem, 0)
+	attachmentMsgIDs := make([]int64, 0)
+	msgIndexByID := make(map[int64]int)
 	for rows.Next() {
 		var item service.SubsiteTicketMessageItem
-		if err := rows.Scan(&item.ID, &item.SenderID, &item.SenderRole, &item.SenderName, &item.Content, &item.CreatedAt); err != nil {
+		var eventDataRaw []byte
+		if err := rows.Scan(&item.ID, &item.SenderID, &item.SenderRole, &item.SenderName, &item.Content, &eventDataRaw, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		if ownerUserID > 0 && item.SenderID == ownerUserID {
 			item.SenderRole = "subsite_owner"
 		}
+		if len(eventDataRaw) > 0 {
+			var eventData map[string]any
+			if json.Unmarshal(eventDataRaw, &eventData) == nil && len(eventData) > 0 {
+				if imageOnly, ok := eventData["image_only"].(bool); ok && imageOnly {
+					item.ImageOnly = true
+				}
+				if hasAttachments, ok := eventData["has_attachments"].(bool); ok && hasAttachments {
+					msgIndexByID[item.ID] = len(msgs)
+					attachmentMsgIDs = append(attachmentMsgIDs, item.ID)
+				}
+			}
+		}
 		msgs = append(msgs, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(attachmentMsgIDs) > 0 {
+		attRows, err := r.db.QueryContext(ctx,
+			`SELECT id, ticket_id, message_id, file_name, content_type, size_bytes, width, height, created_at
+			   FROM support_ticket_attachments
+			  WHERE ticket_id = $1 AND message_id = ANY($2)
+			  ORDER BY id ASC`,
+			ticketID, pq.Array(attachmentMsgIDs),
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = attRows.Close() }()
+		for attRows.Next() {
+			var att service.TicketAttachment
+			var attTicketID, attMessageID int64
+			if err := attRows.Scan(&att.ID, &attTicketID, &attMessageID, &att.FileName, &att.ContentType, &att.SizeBytes, &att.Width, &att.Height, &att.CreatedAt); err != nil {
+				return nil, err
+			}
+			att.TicketID = &attTicketID
+			att.MessageID = &attMessageID
+			if idx, ok := msgIndexByID[attMessageID]; ok {
+				msgs[idx].Attachments = append(msgs[idx].Attachments, att)
+			}
+		}
+		if err := attRows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return &service.SubsiteTicketDetail{Ticket: tk, Messages: msgs}, nil
 }
@@ -3896,7 +3939,186 @@ func truncateSubsiteTicketPreview(s string, maxRunes int) string {
 	return string(runes[:maxRunes])
 }
 
+func formatSubsiteTicketPreview(content string, hasAttachments, imageOnly bool) string {
+	previewText := content
+	if hasAttachments && !imageOnly {
+		previewText = service.TicketImageOnlyContent + " " + previewText
+	}
+	return truncateSubsiteTicketPreview(previewText, 120)
+}
+
+func marshalSubsiteTicketAttachmentEventData(hasAttachments, imageOnly bool) (string, error) {
+	if !hasAttachments {
+		return "{}", nil
+	}
+	data := map[string]any{"has_attachments": true}
+	if imageOnly {
+		data["image_only"] = true
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func bindSubsiteTicketMessageAttachments(ctx context.Context, tx *sql.Tx, ticketID, messageID, uploaderID int64, attachmentIDs []int64) ([]service.TicketAttachment, error) {
+	if len(attachmentIDs) == 0 {
+		return nil, nil
+	}
+	if uploaderID <= 0 || ticketID <= 0 || messageID <= 0 {
+		return nil, service.ErrTicketAttachmentInvalid
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE support_ticket_attachments
+		    SET ticket_id = $1, message_id = $2
+		  WHERE id = ANY($3)
+		    AND uploader_id = $4
+		    AND message_id IS NULL
+		    AND ticket_id IS NULL`,
+		ticketID, messageID, pq.Array(attachmentIDs), uploaderID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected != int64(len(attachmentIDs)) {
+		return nil, service.ErrTicketAttachmentInvalid
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, ticket_id, message_id, file_name, content_type, size_bytes, width, height, created_at
+		   FROM support_ticket_attachments
+		  WHERE ticket_id = $1 AND message_id = $2
+		  ORDER BY id ASC`,
+		ticketID, messageID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]service.TicketAttachment, 0, len(attachmentIDs))
+	for rows.Next() {
+		var att service.TicketAttachment
+		var tid, mid int64
+		if err := rows.Scan(&att.ID, &tid, &mid, &att.FileName, &att.ContentType, &att.SizeBytes, &att.Width, &att.Height, &att.CreatedAt); err != nil {
+			return nil, err
+		}
+		att.TicketID = &tid
+		att.MessageID = &mid
+		out = append(out, att)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *subsiteRepository) UploadSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID int64, record service.TicketAttachmentRecord) (*service.TicketAttachment, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 || ownerUserID <= 0 {
+		return nil, service.ErrSubsiteNotFound
+	}
+	// Run expired-orphan cleanup outside the upload transaction so a pending-cap
+	// rollback cannot undo cleanup progress.
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM support_ticket_attachments
+		WHERE id IN (
+			SELECT id FROM support_ticket_attachments
+			WHERE message_id IS NULL AND created_at < clock_timestamp() - INTERVAL '24 hours'
+			ORDER BY created_at ASC
+			LIMIT 50
+			FOR UPDATE SKIP LOCKED
+		)`); err != nil {
+		return nil, err
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ticketTakeRate(ctx, tx, service.TicketActor{UserID: ownerUserID, Admin: true}, "write"); err != nil {
+		return nil, err
+	}
+	var pending int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM support_ticket_attachments
+		WHERE uploader_id = $1 AND message_id IS NULL AND created_at >= clock_timestamp() - INTERVAL '24 hours'`, ownerUserID).Scan(&pending); err != nil {
+		return nil, err
+	}
+	if pending >= service.TicketMaxPendingAttachmentsPerUser {
+		return nil, service.ErrTicketRateLimit
+	}
+	var id int64
+	var createdAt time.Time
+	if err := tx.QueryRowContext(ctx, `INSERT INTO support_ticket_attachments
+		(uploader_id, file_name, content_type, size_bytes, width, height, sha256, data)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING id, created_at`,
+		ownerUserID, record.FileName, record.ContentType, record.SizeBytes, record.Width, record.Height, record.SHA256, record.Data,
+	).Scan(&id, &createdAt); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &service.TicketAttachment{
+		ID:          id,
+		FileName:    record.FileName,
+		ContentType: record.ContentType,
+		SizeBytes:   record.SizeBytes,
+		Width:       record.Width,
+		Height:      record.Height,
+		CreatedAt:   createdAt,
+	}, nil
+}
+
+func (r *subsiteRepository) GetSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID, ticketID, attachmentID int64) (*service.TicketAttachmentContent, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 || ticketID <= 0 || attachmentID <= 0 {
+		return nil, service.ErrTicketAttachmentNotFound
+	}
+	var out service.TicketAttachmentContent
+	var tid, mid int64
+	err := r.db.QueryRowContext(ctx,
+		`SELECT a.id, a.ticket_id, a.message_id, a.file_name, a.content_type, a.size_bytes, a.width, a.height, a.created_at, a.data
+		   FROM support_ticket_attachments a
+		   JOIN support_tickets t ON t.id = a.ticket_id
+		   JOIN users u ON u.id = t.user_id
+		  WHERE a.id = $1
+		    AND a.ticket_id = $2
+		    AND a.message_id IS NOT NULL
+		    AND t.subsite_id = $3
+		    AND (u.subsite_id = $3 OR t.user_id = $4)`,
+		attachmentID, ticketID, subsiteID, ownerUserID,
+	).Scan(&out.ID, &tid, &mid, &out.FileName, &out.ContentType, &out.SizeBytes, &out.Width, &out.Height, &out.CreatedAt, &out.Data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTicketAttachmentNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out.TicketID = &tid
+	out.MessageID = &mid
+	return &out, nil
+}
+
+func (r *subsiteRepository) DeletePendingSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID, attachmentID int64) error {
+	if r == nil || r.db == nil || subsiteID <= 0 || ownerUserID <= 0 || attachmentID <= 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx,
+		`DELETE FROM support_ticket_attachments
+		  WHERE id = $1 AND uploader_id = $2 AND message_id IS NULL AND ticket_id IS NULL`,
+		attachmentID, ownerUserID,
+	)
+	return err
+}
+
 func (r *subsiteRepository) CreateSubsiteOwnerTicket(ctx context.Context, subsiteID, ownerUserID int64, subject, content, priority string) (*service.SubsiteTicketDetail, error) {
+	return r.CreateSubsiteOwnerTicketWithAttachments(ctx, subsiteID, ownerUserID, subject, content, priority, nil, false)
+}
+
+func (r *subsiteRepository) CreateSubsiteOwnerTicketWithAttachments(ctx context.Context, subsiteID, ownerUserID int64, subject, content, priority string, attachmentIDs []int64, imageOnly bool) (*service.SubsiteTicketDetail, error) {
 	if r == nil || r.db == nil || subsiteID <= 0 || ownerUserID <= 0 {
 		return nil, service.ErrSubsiteNotFound
 	}
@@ -3906,7 +4128,8 @@ func (r *subsiteRepository) CreateSubsiteOwnerTicket(ctx context.Context, subsit
 	default:
 		priority = "normal"
 	}
-	preview := truncateSubsiteTicketPreview(content, 120)
+	hasAttachments := len(attachmentIDs) > 0
+	preview := formatSubsiteTicketPreview(content, hasAttachments, imageOnly)
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -3932,13 +4155,31 @@ func (r *subsiteRepository) CreateSubsiteOwnerTicket(ctx context.Context, subsit
 	}
 
 	var msgID int64
-	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO support_ticket_messages (ticket_id, author_id, author_role, content, kind, event_type, event_data, request_hash)
-		 VALUES ($1, $2, 'user', $3, 'reply', '', '{}'::jsonb, '')
-		 RETURNING id`,
-		ticketID, ownerUserID, content,
-	).Scan(&msgID); err != nil {
-		return nil, err
+	if hasAttachments {
+		eventDataJSON, mErr := marshalSubsiteTicketAttachmentEventData(true, imageOnly)
+		if mErr != nil {
+			return nil, mErr
+		}
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO support_ticket_messages (ticket_id, author_id, author_role, content, kind, event_type, event_data, request_hash)
+			 VALUES ($1, $2, 'user', $3, 'reply', '', $4::jsonb, '')
+			 RETURNING id`,
+			ticketID, ownerUserID, content, eventDataJSON,
+		).Scan(&msgID); err != nil {
+			return nil, err
+		}
+		if _, err := bindSubsiteTicketMessageAttachments(ctx, tx, ticketID, msgID, ownerUserID, attachmentIDs); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO support_ticket_messages (ticket_id, author_id, author_role, content, kind, event_type, event_data, request_hash)
+			 VALUES ($1, $2, 'user', $3, 'reply', '', '{}'::jsonb, '')
+			 RETURNING id`,
+			ticketID, ownerUserID, content,
+		).Scan(&msgID); err != nil {
+			return nil, err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -3955,10 +4196,15 @@ func (r *subsiteRepository) CreateSubsiteOwnerTicket(ctx context.Context, subsit
 }
 
 func (r *subsiteRepository) ReplySubsiteTicket(ctx context.Context, subsiteID, ownerUserID, ticketID int64, content string) (*service.SubsiteTicketMessageItem, error) {
+	return r.ReplySubsiteTicketWithAttachments(ctx, subsiteID, ownerUserID, ticketID, content, nil, false)
+}
+
+func (r *subsiteRepository) ReplySubsiteTicketWithAttachments(ctx context.Context, subsiteID, ownerUserID, ticketID int64, content string, attachmentIDs []int64, imageOnly bool) (*service.SubsiteTicketMessageItem, error) {
 	if r == nil || r.db == nil || subsiteID <= 0 || ownerUserID <= 0 || ticketID <= 0 {
 		return nil, service.ErrTicketNotFound
 	}
-	preview := truncateSubsiteTicketPreview(content, 120)
+	hasAttachments := len(attachmentIDs) > 0
+	preview := formatSubsiteTicketPreview(content, hasAttachments, imageOnly)
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -3994,13 +4240,33 @@ func (r *subsiteRepository) ReplySubsiteTicket(ctx context.Context, subsiteID, o
 	}
 
 	var item service.SubsiteTicketMessageItem
-	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO support_ticket_messages (ticket_id, author_id, author_role, content, kind, event_type, event_data, request_hash)
-		 VALUES ($1, $2, $3, $4, 'reply', '', '{}'::jsonb, '')
-		 RETURNING id, created_at`,
-		ticketID, ownerUserID, authorRole, content,
-	).Scan(&item.ID, &item.CreatedAt); err != nil {
-		return nil, err
+	var boundAttachments []service.TicketAttachment
+	if hasAttachments {
+		eventDataJSON, mErr := marshalSubsiteTicketAttachmentEventData(true, imageOnly)
+		if mErr != nil {
+			return nil, mErr
+		}
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO support_ticket_messages (ticket_id, author_id, author_role, content, kind, event_type, event_data, request_hash)
+			 VALUES ($1, $2, $3, $4, 'reply', '', $5::jsonb, '')
+			 RETURNING id, created_at`,
+			ticketID, ownerUserID, authorRole, content, eventDataJSON,
+		).Scan(&item.ID, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		boundAttachments, err = bindSubsiteTicketMessageAttachments(ctx, tx, ticketID, item.ID, ownerUserID, attachmentIDs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO support_ticket_messages (ticket_id, author_id, author_role, content, kind, event_type, event_data, request_hash)
+			 VALUES ($1, $2, $3, $4, 'reply', '', '{}'::jsonb, '')
+			 RETURNING id, created_at`,
+			ticketID, ownerUserID, authorRole, content,
+		).Scan(&item.ID, &item.CreatedAt); err != nil {
+			return nil, err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -4025,6 +4291,8 @@ func (r *subsiteRepository) ReplySubsiteTicket(ctx context.Context, subsiteID, o
 	item.SenderRole = "subsite_owner"
 	item.SenderName = senderName
 	item.Content = content
+	item.ImageOnly = imageOnly
+	item.Attachments = boundAttachments
 	return &item, nil
 }
 

@@ -562,6 +562,7 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/subsite-admin/users/:id/reset-password": {},
 	"POST /api/v1/subsite-admin/redeem-codes":             {},
 	"POST /api/v1/subsite-admin/tickets":                  {},
+	"POST /api/v1/subsite-admin/tickets/attachments":      {},
 	"POST /api/v1/subsite-admin/tickets/:id/reply":        {},
 }
 

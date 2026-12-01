@@ -1398,7 +1398,8 @@ func ProvideSubsiteSecurityService(
 	return svc
 }
 
-// ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches SubsiteSecurityService.
+// ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches
+// SubsiteSecurityService and GroupWatch subsite price-change notifications.
 func ProvideSubsiteConsoleService(
 	subsiteService *SubsiteService,
 	userRepo UserRepository,
@@ -1411,9 +1412,16 @@ func ProvideSubsiteConsoleService(
 	authCache APIKeyAuthCacheInvalidator,
 	settingService *SettingService,
 	securityService *SubsiteSecurityService,
+	groupWatchService *GroupWatchService,
 ) *SubsiteConsoleService {
 	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
 	svc.SetSecurityService(securityService)
+	if groupWatchService != nil {
+		if subsiteService != nil {
+			groupWatchService.SetSubsiteService(subsiteService)
+		}
+		svc.SetGroupPriceChangeNotifier(groupWatchService)
+	}
 	return svc
 }
 

@@ -92,7 +92,10 @@ func RegisterSubsiteAdminRoutes(
 	// Tickets
 	group.GET("/tickets", h.SubsiteAdmin.ListTickets)
 	group.POST("/tickets", h.SubsiteAdmin.CreateTicket)
+	group.POST("/tickets/attachments", h.SubsiteAdmin.UploadTicketAttachment)
+	group.DELETE("/tickets/attachments/:attachmentId", h.SubsiteAdmin.DeletePendingTicketAttachment)
 	group.GET("/tickets/:id", h.SubsiteAdmin.GetTicket)
+	group.GET("/tickets/:id/attachments/:attachmentId", h.SubsiteAdmin.GetTicketAttachment)
 	group.POST("/tickets/:id/reply", h.SubsiteAdmin.ReplyTicket)
 	group.PUT("/tickets/:id/status", h.SubsiteAdmin.UpdateTicketStatus)
 

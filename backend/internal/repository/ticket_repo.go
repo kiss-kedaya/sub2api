@@ -811,24 +811,26 @@ func (r *ticketRepository) loadMessageAttachments(ctx context.Context, messages 
 }
 
 func (r *ticketRepository) UploadAttachment(ctx context.Context, actor service.TicketActor, record service.TicketAttachmentRecord) (*service.TicketAttachment, error) {
+	// Run expired-orphan cleanup outside the upload transaction so a pending-cap
+	// rollback cannot undo cleanup progress.
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM support_ticket_attachments
+		WHERE id IN (
+			SELECT id FROM support_ticket_attachments
+			WHERE message_id IS NULL AND created_at < clock_timestamp() - INTERVAL '24 hours'
+			ORDER BY created_at ASC
+			LIMIT 50
+			FOR UPDATE SKIP LOCKED
+		)`); err != nil {
+		return nil, err
+	}
 	var att *service.TicketAttachment
 	err := r.transaction(ctx, func(tx *sql.Tx) error {
 		if err := ticketTakeRate(ctx, tx, actor, "write"); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM support_ticket_attachments
-			WHERE id IN (
-				SELECT id FROM support_ticket_attachments
-				WHERE message_id IS NULL AND created_at < clock_timestamp() - INTERVAL '24 hours'
-				ORDER BY created_at ASC
-				LIMIT 50
-				FOR UPDATE SKIP LOCKED
-			)`); err != nil {
-			return err
-		}
 		var pending int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM support_ticket_attachments
-			WHERE uploader_id = $1 AND message_id IS NULL`, actor.UserID).Scan(&pending); err != nil {
+			WHERE uploader_id = $1 AND message_id IS NULL AND created_at >= clock_timestamp() - INTERVAL '24 hours'`, actor.UserID).Scan(&pending); err != nil {
 			return err
 		}
 		if pending >= service.TicketMaxPendingAttachmentsPerUser {
