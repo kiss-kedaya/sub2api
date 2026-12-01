@@ -230,18 +230,20 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 							MarkResponseCommitted(c)
 						}
 					}
-					return &streamingResult{
-							usage:                    usage,
-							firstTokenMs:             firstTokenMs,
-							clientDisconnect:         clientDisconnected,
-							nonBillableUpstreamError: true,
-						}, &AnthropicPassthroughStreamError{
-							StatusCode:      status,
-							ErrorType:       errType,
-							Message:         rawMsg,
-							RawData:         string(streamEx.payload),
-							ResponseWritten: responseWritten,
-						}
+					streamRes := &streamingResult{
+						usage:                    usage,
+						firstTokenMs:             firstTokenMs,
+						clientDisconnect:         clientDisconnected,
+						nonBillableUpstreamError: true,
+					}
+					streamErr := &AnthropicPassthroughStreamError{
+						StatusCode:      status,
+						ErrorType:       errType,
+						Message:         rawMsg,
+						RawData:         string(streamEx.payload),
+						ResponseWritten: responseWritten,
+					}
+					return streamRes, streamErr
 				}
 				if clientDisconnected || clientWatch.isGone() {
 					markClientGone("request context ended")

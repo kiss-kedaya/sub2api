@@ -1318,17 +1318,19 @@ returnResponse:
 		if u == nil {
 			u = &ClaudeUsage{}
 		}
-		return nil, &antigravityStreamResult{
-				usage:                    u,
-				firstTokenMs:             firstTokenMs,
-				nonBillableUpstreamError: true,
-			}, &AnthropicPassthroughStreamError{
-				StatusCode:      status,
-				ErrorType:       errType,
-				Message:         errMsg,
-				RawData:         errorSignal.Detail,
-				ResponseWritten: true,
-			}
+		streamRes := &antigravityStreamResult{
+			usage:                    u,
+			firstTokenMs:             firstTokenMs,
+			nonBillableUpstreamError: true,
+		}
+		streamErr := &AnthropicPassthroughStreamError{
+			StatusCode:      status,
+			ErrorType:       errType,
+			Message:         errMsg,
+			RawData:         errorSignal.Detail,
+			ResponseWritten: true,
+		}
+		return nil, streamRes, streamErr
 	}
 	// 处理空响应情况 — 触发同账号重试 + failover 切换账号
 	if !meaningfulResponse {
