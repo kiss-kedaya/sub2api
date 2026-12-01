@@ -9,6 +9,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
 )
@@ -33,9 +34,24 @@ func ProvideGitHubReleaseClient(cfg *config.Config) service.GitHubReleaseClient 
 }
 
 // ProvidePricingRemoteClient 创建定价数据远程客户端
-// 从配置中读取代理设置，支持国内服务器通过代理访问 GitHub 上的定价数据
+// 从配置中读取代理设置、出站私网策略与主机白名单，默认强制通过 urlvalidator 安全拨号。
 func ProvidePricingRemoteClient(cfg *config.Config) service.PricingRemoteClient {
-	return NewPricingRemoteClient(cfg.Update.ProxyURL, cfg.Security.ProxyFallback.AllowDirectOnError)
+	var (
+		proxyURL         string
+		allowDirect      bool
+		policy           urlvalidator.OutboundPolicy
+		allowlistEnabled bool
+		allowedHosts     []string
+	)
+	if cfg != nil {
+		proxyURL = cfg.Update.ProxyURL
+		allowDirect = cfg.Security.ProxyFallback.AllowDirectOnError
+		allowlistEnabled = cfg.Security.URLAllowlist.Enabled
+		allowedHosts = cfg.Security.URLAllowlist.PricingHosts
+		policy.AllowPrivate = cfg.Security.URLAllowlist.Enabled && cfg.Security.URLAllowlist.AllowPrivateHosts
+		policy.AllowInsecureHTTP = !cfg.Security.URLAllowlist.Enabled && cfg.Security.URLAllowlist.AllowInsecureHTTP
+	}
+	return NewPricingRemoteClientWithOptions(proxyURL, allowDirect, policy, allowlistEnabled, allowedHosts)
 }
 
 // ProvideSessionLimitCache 创建会话限制缓存

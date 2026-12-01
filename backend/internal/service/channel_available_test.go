@@ -188,9 +188,13 @@ func TestPricingNeedsFallback(t *testing.T) {
 			Intervals:   []PricingInterval{{TierLabel: "1K"}, {TierLabel: "2K"}},
 		}, true},
 		{"flat input set", &ChannelModelPricing{InputPrice: testPtrFloat64(3e-6)}, false},
+		{"flat image input set", &ChannelModelPricing{ImageInputPrice: testPtrFloat64(8e-6)}, false},
 		{"flat per_request set", &ChannelModelPricing{PerRequestPrice: testPtrFloat64(0.04)}, false},
 		{"interval with price", &ChannelModelPricing{
 			Intervals: []PricingInterval{{TierLabel: "1K", PerRequestPrice: testPtrFloat64(0.04)}},
+		}, false},
+		{"interval with multiplier", &ChannelModelPricing{
+			Intervals: []PricingInterval{{MinTokens: 200000, InputMultiplier: testPtrFloat64(2.0)}},
 		}, false},
 	}
 	for _, tt := range tests {
