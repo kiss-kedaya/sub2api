@@ -52,16 +52,10 @@ WITH src AS (
   SELECT *,
     CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END AS balance_num,
     CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END AS wallet_balance_num,
-    CASE
-      WHEN upstream_kind = 'newapi' THEN COALESCE(
-        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END,
-        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END
-      )
-      ELSE COALESCE(
-        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
-        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
-      )
-    END AS effective_balance_num
+    COALESCE(
+      CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
+      CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
+    ) AS effective_balance_num
   FROM shaped
 )`
 
@@ -92,16 +86,10 @@ WITH shaped AS (
   SELECT *,
     CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END AS balance_num,
     CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END AS wallet_balance_num,
-    CASE
-      WHEN upstream_kind = 'newapi' THEN COALESCE(
-        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END,
-        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END
-      )
-      ELSE COALESCE(
-        CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
-        CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
-      )
-    END AS effective_balance_num
+    COALESCE(
+      CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END,
+      CASE WHEN wallet_balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN wallet_balance_text::numeric END
+    ) AS effective_balance_num
   FROM shaped
 )`
 
@@ -389,18 +377,17 @@ func (r *upstreamMonitorRepository) ListProbeSnapshots(ctx context.Context) ([]s
 SELECT a.id,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'balance'->>'status',''),''),
   CASE WHEN COALESCE(a.extra->'upstream_billing_probe'->'balance'->>'status','') NOT IN ('', 'failed', 'unsupported', 'pending')
-    THEN CASE
-      WHEN COALESCE(a.extra->'upstream_billing_probe'->>'upstream_kind','') = 'newapi' THEN COALESCE(
-        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance',''),
-        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'remaining',''),
-        ''
-      )
-      ELSE COALESCE(
-        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'remaining',''),
-        NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance',''),
-        ''
-      )
-    END
+    THEN COALESCE(
+      NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'remaining',''),
+      NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance',''),
+      ''
+    )
+    ELSE ''
+  END,
+  CASE WHEN COALESCE(a.extra->'upstream_billing_probe'->'balance'->>'status','') NOT IN ('', 'failed', 'unsupported', 'pending')
+    AND NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'remaining','') IS NULL
+    AND NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance','') IS NOT NULL
+    THEN 'wallet'
     ELSE ''
   END,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'unit',''), NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_unit',''), ''),
@@ -415,7 +402,7 @@ WHERE a.deleted_at IS NULL AND a.extra ? 'upstream_billing_probe'`)
 	items := make([]service.UpstreamProbeSnapshot, 0, 256)
 	for rows.Next() {
 		var item service.UpstreamProbeSnapshot
-		if err := rows.Scan(&item.AccountID, &item.BalanceStatus, &item.BalanceText, &item.Unit, &item.RateText, &item.BalanceJSON); err != nil {
+		if err := rows.Scan(&item.AccountID, &item.BalanceStatus, &item.BalanceText, &item.BalanceScope, &item.Unit, &item.RateText, &item.BalanceJSON); err != nil {
 			return nil, err
 		}
 		item.Usage = service.ParseUpstreamUsageSummary(item.BalanceJSON)
@@ -497,6 +484,10 @@ ON CONFLICT (day, account_id) DO UPDATE SET
 		if write.SampledAt != nil {
 			sampleArg = *write.SampledAt
 		}
+		stateUnit := write.BalanceStateUnit
+		if stateUnit == "" {
+			stateUnit = write.Unit
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO upstream_monitor_state(account_id, last_balance, last_unit, last_rate, last_sample_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, NOW())
@@ -508,7 +499,7 @@ ON CONFLICT (account_id) DO UPDATE SET
   updated_at = NOW()`,
 			write.AccountID,
 			nullableUpstreamFloat(write.HasBalance, write.Balance),
-			write.Unit,
+			stateUnit,
 			nullableUpstreamFloat(write.HasRate, write.Rate),
 			sampleArg,
 			write.HasBalance,

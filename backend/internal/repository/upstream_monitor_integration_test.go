@@ -80,7 +80,7 @@ func TestUpstreamMonitorOverviewExecutesAllQueries(t *testing.T) {
 	for _, currency := range overview.Currencies {
 		if currency.Unit == "MONITOR" {
 			currencyFound = true
-			require.Equal(t, 32.0, currency.Total, "failed and pending snapshots must be excluded while healthy New API wallet balances (12.5 + 19.5) are preferred")
+			require.Equal(t, 15.5, currency.Total, "failed and pending snapshots must be excluded while unlimited New API wallet (12.5) and finite key remaining (3.0) are summed")
 			require.EqualValues(t, 2, currency.Accounts)
 		}
 	}

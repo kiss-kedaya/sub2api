@@ -75,7 +75,7 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	require.Contains(t, queries[0], "NOT IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, queries[1], "SUM(v.effective_balance_num)::float8")
 	require.Contains(t, queries[1], "NOT IN ('', 'failed', 'unsupported', 'pending')")
-	require.Contains(t, queries[1], "WHEN upstream_kind = 'newapi'")
+	require.Contains(t, queries[1], "COALESCE(")
 
 	shaped := regexp.MustCompile(`(?s)shaped AS \(\s*SELECT (.*?)\s+FROM (src|accounts)\b`)
 	alias := regexp.MustCompile(`\bAS ([a-z_]+)$`)
@@ -132,8 +132,8 @@ func TestUpstreamMonitorListProbeSnapshotsExcludesFailedAndUsesWalletFallback(t 
 	t.Cleanup(func() { _ = db.Close() })
 
 	mock.ExpectQuery("snapshots").WillReturnRows(sqlmock.NewRows([]string{
-		"id", "balance_status", "balance_text", "unit", "rate_text", "balance_json",
-	}).AddRow(11, "ok", "209.88", "USD", "", `{"status":"ok","data":{"plan_name":"默认令牌"}}`))
+		"id", "balance_status", "balance_text", "balance_scope", "unit", "rate_text", "balance_json",
+	}).AddRow(11, "ok", "209.88", "wallet", "USD", "", `{"status":"ok","data":{"plan_name":"默认令牌"}}`))
 
 	items, err := NewUpstreamMonitorRepository(db).ListProbeSnapshots(context.Background())
 	require.NoError(t, err)
@@ -141,9 +141,10 @@ func TestUpstreamMonitorListProbeSnapshotsExcludesFailedAndUsesWalletFallback(t 
 	require.Len(t, items, 1)
 	require.Equal(t, "ok", items[0].BalanceStatus)
 	require.Equal(t, "209.88", items[0].BalanceText)
+	require.Equal(t, "wallet", items[0].BalanceScope)
 	require.Contains(t, captured, "NOT IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, captured, "wallet_balance")
-	require.Contains(t, captured, "'newapi'")
+	require.Contains(t, captured, "'wallet'")
 }
 
 func TestUpstreamMonitorRateChangesAcceptsFractionalPercentage(t *testing.T) {

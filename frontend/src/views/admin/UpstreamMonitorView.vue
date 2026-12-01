@@ -245,21 +245,31 @@
         </template>
         <template #balance-cell="{ row }">
           <template v-if="row.original.upstream_kind === 'newapi'">
-            <div v-if="row.original.wallet_balance != null" class="space-y-0.5">
+            <div v-if="row.original.balance !== null" class="space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-medium tabular-nums" :class="row.original.balance_status === 'failed' || row.original.balance_status === 'stale' ? 'text-muted' : 'text-highlighted'">{{ formatMoney(row.original.balance, row.original.unit) }}</span>
+                <UBadge v-if="row.original.unit_assumed" color="warning" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.unitAssumedShort', '默认换算', 'Default ratio') }}</UBadge>
+              </div>
+              <p v-if="row.original.wallet_balance != null" class="text-xs tabular-nums text-muted">
+                {{ tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') }} {{ formatMoney(row.original.wallet_balance, row.original.unit) }}
+              </p>
+              <p v-else-if="row.original.wallet_status === 'forbidden'" class="text-xs text-warning">
+                {{ tr('admin.upstreamMonitor.wallet.unauthorized', '账户余额未授权', 'Wallet unauthorized') }}
+              </p>
+            </div>
+            <div v-else-if="row.original.wallet_balance != null" class="space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-medium tabular-nums" :class="row.original.balance_status === 'failed' || row.original.balance_status === 'stale' ? 'text-muted' : 'text-highlighted'">{{ formatMoney(row.original.wallet_balance, row.original.unit) }}</span>
                 <UBadge color="info" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.badge', '账户钱包', 'Wallet') }}</UBadge>
                 <UBadge v-if="row.original.unit_assumed" color="warning" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.unitAssumedShort', '默认换算', 'Default ratio') }}</UBadge>
               </div>
-              <p v-if="row.original.unlimited || row.original.balance !== null" class="text-xs tabular-nums text-muted">
-                <template v-if="row.original.unlimited">{{ tr('admin.upstreamMonitor.wallet.keyUnlimited', 'Key 不限额', 'Key unlimited') }}</template>
-                <template v-else-if="row.original.balance !== null">{{ tr('admin.upstreamMonitor.wallet.keyQuota', 'Key 额度', 'Key quota') }} {{ formatMoney(row.original.balance, row.original.unit) }}</template>
+              <p v-if="row.original.unlimited" class="text-xs tabular-nums text-muted">
+                {{ tr('admin.upstreamMonitor.wallet.keyUnlimited', 'Key 不限额', 'Key unlimited') }}
               </p>
             </div>
             <div v-else class="space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="font-medium tabular-nums" :class="row.original.balance_status === 'failed' || row.original.balance_status === 'stale' ? 'text-muted' : 'text-highlighted'">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</span>
-                <UBadge v-if="row.original.unit_assumed && row.original.balance !== null" color="warning" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.unitAssumedShort', '默认换算', 'Default ratio') }}</UBadge>
+                <span class="font-medium tabular-nums" :class="row.original.balance_status === 'failed' || row.original.balance_status === 'stale' ? 'text-muted' : 'text-highlighted'">{{ row.original.unlimited ? text('不限', 'Unlimited') : '—' }}</span>
               </div>
               <p v-if="row.original.wallet_status === 'forbidden'" class="text-xs text-warning">
                 {{ tr('admin.upstreamMonitor.wallet.unauthorized', '账户余额未授权', 'Wallet unauthorized') }}
@@ -386,13 +396,14 @@
       <div v-if="selected" class="space-y-4">
         <div class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
           <div class="rounded-lg border border-default p-3">
-            <p class="text-xs text-muted">{{ selected.upstream_kind === 'newapi' && selected.wallet_balance != null ? tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') : text('当前余额', 'Current balance') }}</p>
+            <p class="text-xs text-muted">{{ selected.upstream_kind === 'newapi' && selected.balance === null && selected.wallet_balance != null ? tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') : text('当前余额', 'Current balance') }}</p>
             <p class="mt-1 text-xl font-semibold tabular-nums text-highlighted">
-              <template v-if="selected.upstream_kind === 'newapi' && selected.wallet_balance != null">{{ formatMoney(selected.wallet_balance, selected.unit) }}</template>
+              <template v-if="selected.upstream_kind === 'newapi' && selected.balance === null && selected.wallet_balance != null">{{ formatMoney(selected.wallet_balance, selected.unit) }}</template>
               <template v-else>{{ selected.unlimited ? text('不限', 'Unlimited') : selected.balance === null ? '—' : formatMoney(selected.balance, selected.unit) }}</template>
             </p>
             <p v-if="selected.upstream_kind === 'newapi'" class="mt-1 text-xs tabular-nums text-muted">
-              {{ tr('admin.upstreamMonitor.wallet.keyQuota', 'Key 额度', 'Key quota') }}：{{ selected.unlimited ? tr('admin.upstreamMonitor.wallet.unlimited', '不限', 'Unlimited') : selected.balance === null ? '—' : formatMoney(selected.balance, selected.unit) }}
+              <template v-if="selected.balance !== null && selected.wallet_balance != null">{{ tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') }}：{{ formatMoney(selected.wallet_balance, selected.unit) }}</template>
+              <template v-else>{{ tr('admin.upstreamMonitor.wallet.keyQuota', 'Key 额度', 'Key quota') }}：{{ selected.unlimited ? tr('admin.upstreamMonitor.wallet.unlimited', '不限', 'Unlimited') : selected.balance === null ? '—' : formatMoney(selected.balance, selected.unit) }}</template>
               <template v-if="selected.wallet_balance == null && selected.wallet_status === 'forbidden'"> · {{ tr('admin.upstreamMonitor.wallet.unauthorized', '账户余额未授权', 'Wallet unauthorized') }}</template>
             </p>
             <p v-if="selected.unit_assumed" class="mt-1 text-[11px] text-warning">{{ tr('admin.upstreamMonitor.wallet.unitAssumedNote', '按 New API 默认比例（500,000 点 = $1）换算；若上游修改比例或币种，金额仅供参考。', 'Converted at New API default ratio (500,000 points = $1); if the upstream changed its ratio or display currency, amounts are approximate.') }}</p>
@@ -1020,7 +1031,7 @@ async function openDetail(row: UpstreamMonitorAccount, focusRule = false) {
   detailRateChanges.value = []
   const rule = rulesByAccount.value[row.account_id]
   ruleForm.account_id = row.account_id
-  const baseBalance = row.upstream_kind === 'newapi' ? (row.wallet_balance ?? row.balance ?? 0) : (row.balance ?? 0)
+  const baseBalance = row.balance ?? row.wallet_balance ?? 0
   ruleForm.threshold = rule?.threshold ?? Number((baseBalance * 0.2).toFixed(2))
   ruleForm.unit = rule?.unit ?? (row.unit || '')
   ruleForm.rate_min_pct = rule?.rate_min_pct ?? 10

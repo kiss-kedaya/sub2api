@@ -275,8 +275,12 @@ type UpstreamProbeSnapshot struct {
 	AccountID     int64
 	BalanceStatus string
 	BalanceText   string
-	Unit          string
-	RateText      string
+	// BalanceScope identifies which balance field BalanceText came from:
+	// "" / "remaining" for the key/account remaining quota, "wallet" when
+	// falling back to wallet_balance (for example an unlimited New API key).
+	BalanceScope string
+	Unit         string
+	RateText     string
 	// BalanceJSON is the raw upstream_billing_probe.balance object. The probe
 	// already parsed /v1/usage into it, so plan and quota state cost no extra
 	// request; ParseUpstreamUsageSummary only reshapes it for readers.
@@ -295,15 +299,16 @@ type UpstreamMonitorState struct {
 
 // UpstreamSampleWrite is one change the sampler applies in a transaction.
 type UpstreamSampleWrite struct {
-	AccountID    int64
-	HasBalance   bool
-	Balance      float64
-	Unit         string
-	SampledAt    *time.Time
-	HasRate      bool
-	Rate         float64
-	PreviousRate *float64
-	RateChanged  bool
+	AccountID        int64
+	HasBalance       bool
+	Balance          float64
+	Unit             string
+	BalanceStateUnit string
+	SampledAt        *time.Time
+	HasRate          bool
+	Rate             float64
+	PreviousRate     *float64
+	RateChanged      bool
 	// Spend is the balance drop since the previous sample, in the sample unit.
 	// A top-up or a currency change leaves it at zero.
 	Spend float64
@@ -787,19 +792,21 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 		write := UpstreamSampleWrite{AccountID: snapshot.AccountID}
 
 		if balanceOK {
+			stateUnit := upstreamMonitorStateUnit(unit, snapshot.BalanceScope)
 			write.HasBalance = true
 			write.Balance = balance
 			write.Unit = unit
+			write.BalanceStateUnit = stateUnit
 			needsSample := !hasState ||
 				state.LastBalance == nil ||
-				state.LastUnit != unit ||
+				state.LastUnit != stateUnit ||
 				!upstreamMonitorSameNumber(*state.LastBalance, balance) ||
 				state.LastSampleAt == nil ||
 				now.Sub(*state.LastSampleAt) >= upstreamMonitorSampleMaxAge
 			if needsSample {
 				sampledAt := now
 				write.SampledAt = &sampledAt
-				if hasState && state.LastBalance != nil && state.LastUnit == unit && *state.LastBalance > balance {
+				if hasState && state.LastBalance != nil && state.LastUnit == stateUnit && *state.LastBalance > balance {
 					write.Spend = *state.LastBalance - balance
 				}
 			}
@@ -820,6 +827,17 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 		}
 	}
 	return writes
+}
+
+func upstreamMonitorStateUnit(unit, scope string) string {
+	if strings.TrimSpace(scope) != "wallet" {
+		return unit
+	}
+	const suffix = "|w"
+	if len(unit) > 16-len(suffix) {
+		unit = unit[:16-len(suffix)]
+	}
+	return unit + suffix
 }
 
 func ParseUpstreamMonitorNumber(raw string) (float64, bool) {

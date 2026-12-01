@@ -427,4 +427,50 @@ describe('upstream monitor site kind, New API wallet and pending state', () => {
     expect(dialog.text()).toContain('500,000')
     wrapper.unmount()
   })
+
+  it('derives default alert threshold from key remaining quota for finite New API keys', async () => {
+    vi.mocked(api.saveAlertRule).mockImplementation(async rule => ({
+      ...rule,
+      updated_at: '2026-12-01T05:00:00Z',
+    }))
+    vi.mocked(api.listAccounts).mockResolvedValue({
+      items: [
+        account({
+          account_id: 24,
+          name: 'newapi-finite-key',
+          upstream_kind: 'newapi',
+          balance: 3,
+          wallet_balance: 200,
+          wallet_status: 'available',
+          unlimited: false,
+          unit: 'USD',
+          balance_status: 'ok',
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mount(UpstreamMonitorView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('$3.00')
+    expect(wrapper.text()).toContain('账户余额')
+    expect(wrapper.text()).toContain('$200.00')
+
+    await wrapper.findAll('button[aria-label="告警设置"]')[0].trigger('click')
+    await flushPromises()
+    const saveButton = wrapper.findAll('button').find(button => button.text().includes('保存规则'))
+    expect(saveButton).toBeTruthy()
+    await saveButton!.trigger('click')
+    await flushPromises()
+
+    expect(api.saveAlertRule).toHaveBeenCalledWith(expect.objectContaining({
+      account_id: 24,
+      threshold: 0.6,
+      unit: 'USD',
+    }))
+    wrapper.unmount()
+  })
 })
