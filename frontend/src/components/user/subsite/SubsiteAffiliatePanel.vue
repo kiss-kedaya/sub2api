@@ -24,6 +24,15 @@
           />
         </UFormField>
 
+        <UAlert
+          v-if="config && !config.enabled"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-pause-circle"
+          :description="t('subsiteAdmin.affiliate.disabledNotice')"
+          data-testid="affiliate-disabled-notice"
+        />
+
         <UFormField :label="t('subsiteAdmin.affiliate.rateLabel')">
           <div class="flex flex-wrap items-center gap-2">
             <UInput
@@ -153,10 +162,22 @@
 
           <template #cell-effectiveRate="{ row }">
             <UBadge
+              v-if="config && !config.enabled"
+              color="neutral"
+              variant="subtle"
+              size="sm"
+              class="tabular-nums"
+              :data-testid="`affiliate-user-effective-rate-${row.user_id}`"
+            >
+              {{ t('subsiteAdmin.affiliate.pausedRateBadge') }}
+            </UBadge>
+            <UBadge
+              v-else
               :color="row.rate_percent !== null && row.rate_percent !== undefined ? 'primary' : 'neutral'"
               variant="subtle"
               size="sm"
               class="tabular-nums"
+              :data-testid="`affiliate-user-effective-rate-${row.user_id}`"
             >
               {{ effectiveUserRate(row) }}%
             </UBadge>
@@ -429,6 +450,7 @@ async function handleSaveConfig() {
     configForm.enabled = Boolean(updated.enabled)
     configForm.rateInput = updated.rate_percent === null || updated.rate_percent === undefined ? '' : String(updated.rate_percent)
     appStore.showSuccess(t('subsiteAdmin.affiliate.saveSuccess'))
+    void appStore.fetchPublicSettings?.(true)
     emit('updated')
   } catch (error) {
     if (isStepUpCancelled(error)) return

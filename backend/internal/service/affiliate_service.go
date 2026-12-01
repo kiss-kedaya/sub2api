@@ -334,6 +334,10 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		return nil, err
 	}
 	defCount, defRebate, customCodes := s.attachAffiliateCodeStats(ctx, userID, summary.AffCode, customCodes)
+	effectiveRate, err := s.resolveEffectiveRebateRatePercentForUser(ctx, summary)
+	if err != nil {
+		return nil, err
+	}
 	return &AffiliateDetail{
 		UserID:                     summary.UserID,
 		AffCode:                    summary.AffCode,
@@ -342,7 +346,7 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		AffQuota:                   summary.AffQuota,
 		AffFrozenQuota:             summary.AffFrozenQuota,
 		AffHistoryQuota:            summary.AffHistoryQuota,
-		EffectiveRebateRatePercent: s.resolveRebateRatePercent(ctx, summary),
+		EffectiveRebateRatePercent: effectiveRate,
 		Invitees:                   invitees,
 		AffCodeInviteCount:         defCount,
 		AffCodeRebateAmount:        defRebate,
@@ -362,6 +366,22 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 	// 总开关关闭时，注册阶段静默忽略 aff 参数（不报错，避免阻断注册流程）
 	if !s.IsEnabled(ctx) {
 		return nil
+	}
+	// 分站关闭邀请返利时，静默忽略显式下游 aff 参数（交由分站归属流程回退绑定站长，不阻断注册）
+	if s.subsiteService != nil && s.subsiteService.Repository() != nil {
+		inviteeSubID, subErr := s.subsiteService.GetUserSubsiteIDCached(ctx, userID)
+		if subErr != nil {
+			return subErr
+		}
+		if inviteeSubID != nil && *inviteeSubID > 0 {
+			sub, getSubErr := s.subsiteService.Repository().GetSubsiteByID(ctx, *inviteeSubID)
+			if getSubErr != nil && !errors.Is(getSubErr, ErrSubsiteNotFound) {
+				return getSubErr
+			}
+			if sub != nil && sub.Status != SubsiteStatusClosed && !sub.IsInviteRebateEnabled() {
+				return nil
+			}
+		}
 	}
 	if !isValidAffiliateCodeFormat(code) {
 		return ErrAffiliateCodeInvalid
@@ -893,6 +913,71 @@ func (s *AffiliateService) resolveRebateRatePercent(ctx context.Context, inviter
 	return s.globalRebateRatePercent(ctx)
 }
 
+// resolveSubsiteAffiliateContext identifies whether userID should be evaluated
+// under a non-closed subsite's invite-rebate settings (either as a downstream
+// member of that subsite or as the subsite owner viewing their own subsite domain).
+func (s *AffiliateService) resolveSubsiteAffiliateContext(ctx context.Context, userID int64) (*Subsite, bool, error) {
+	if s == nil || s.subsiteService == nil || s.subsiteService.Repository() == nil || userID <= 0 {
+		return nil, false, nil
+	}
+	subID, err := s.subsiteService.GetUserSubsiteIDCached(ctx, userID)
+	if err != nil {
+		return nil, false, err
+	}
+	var targetSubsiteID int64
+	if subID != nil && *subID > 0 {
+		targetSubsiteID = *subID
+	} else if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && tenant.OwnerUserID == userID {
+		targetSubsiteID = tenant.ID
+	}
+	if targetSubsiteID <= 0 {
+		return nil, false, nil
+	}
+	sub, err := s.subsiteService.Repository().GetSubsiteByID(ctx, targetSubsiteID)
+	if err != nil {
+		if errors.Is(err, ErrSubsiteNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if sub == nil || sub.Status == SubsiteStatusClosed {
+		return nil, false, nil
+	}
+	return sub, true, nil
+}
+
+// resolveEffectiveRebateRatePercentForUser aligns GetAffiliateDetail's displayed
+// rebate percentage with AccrueInviteRebateForOrderDetailed:
+//   - Subsite context: 0 when global or subsite invite rebate is off; otherwise
+//     per-user subsite override > subsite unified rate > global baseline.
+//   - Main-site context: inviter's exclusive rate > global rate.
+func (s *AffiliateService) resolveEffectiveRebateRatePercentForUser(ctx context.Context, summary *AffiliateSummary) (float64, error) {
+	if summary == nil || summary.UserID <= 0 {
+		return s.resolveRebateRatePercent(ctx, summary), nil
+	}
+	sub, inSubsite, err := s.resolveSubsiteAffiliateContext(ctx, summary.UserID)
+	if err != nil {
+		return 0, err
+	}
+	if !inSubsite || sub == nil {
+		return s.resolveRebateRatePercent(ctx, summary), nil
+	}
+	if !s.IsEnabled(ctx) || !sub.IsInviteRebateEnabled() {
+		return 0, nil
+	}
+	userOverride, err := s.subsiteService.Repository().GetSubsiteUserInviteRate(ctx, sub.ID, summary.UserID)
+	if err != nil {
+		return 0, err
+	}
+	if userOverride != nil && !math.IsNaN(userOverride.RatePercent) && !math.IsInf(userOverride.RatePercent, 0) {
+		return clampAffiliateRebateRate(userOverride.RatePercent), nil
+	}
+	if sub.InviteRebateRatePercent != nil && !math.IsNaN(*sub.InviteRebateRatePercent) && !math.IsInf(*sub.InviteRebateRatePercent, 0) {
+		return clampAffiliateRebateRate(*sub.InviteRebateRatePercent), nil
+	}
+	return clampAffiliateRebateRate(s.globalRebateRatePercent(ctx)), nil
+}
+
 // globalRebateRatePercent reads the system-wide rebate rate via SettingService,
 // returning the documented default when SettingService is unavailable.
 func (s *AffiliateService) globalRebateRatePercent(ctx context.Context) float64 {
@@ -1348,6 +1433,15 @@ func (s *AffiliateService) CreateUserAffiliateCode(ctx context.Context, userID i
 	code := NormalizeAffiliateCode(rawCode)
 	if !isValidAffiliateCodeFormat(code) {
 		return nil, ErrAffiliateCodeInvalid
+	}
+	if !byAdmin {
+		sub, inSubsite, err := s.resolveSubsiteAffiliateContext(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if inSubsite && sub != nil && !sub.IsInviteRebateEnabled() {
+			return nil, infraerrors.Forbidden("SUBSITE_INVITE_REBATE_DISABLED", "subsite invite rebate is disabled")
+		}
 	}
 	// 数量上限和跨表唯一都在 repo 的同一事务里加锁判断，这里不再先查一次。
 	return s.repo.CreateUserAffiliateCode(ctx, userID, code, true, byAdmin)

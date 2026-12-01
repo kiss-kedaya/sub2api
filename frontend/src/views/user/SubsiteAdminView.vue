@@ -3659,7 +3659,10 @@
               @click="handleClearManagedUserAffiliateRate"
             />
           </div>
-          <p v-if="!managingUserHasAffiliateOverride" class="text-xs text-muted">
+          <p v-if="managingUserAffiliateRateLoadFailed" class="text-xs text-error" data-testid="manage-user-affiliate-rate-load-error">
+            {{ t('subsiteAdmin.users.inviteRebateLoadFailed') }}
+          </p>
+          <p v-else-if="!managingUserHasAffiliateOverride" class="text-xs text-muted">
             {{ t('subsiteAdmin.users.inviteRebateInherited') }}
           </p>
         </div>
@@ -5924,6 +5927,7 @@ const newUserRateValue = ref<number>(1)
 const savingUserRate = ref(false)
 const managingUserAffiliateRateInput = ref('')
 const managingUserHasAffiliateOverride = ref(false)
+const managingUserAffiliateRateLoadFailed = ref(false)
 const savingUserAffiliateRate = ref(false)
 const resettingPassword = ref(false)
 const resetPasswordReceipt = ref<ResetSubsiteUserPasswordResponse | null>(null)
@@ -6014,6 +6018,7 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
   resetPasswordReceipt.value = null
   managingUserAffiliateRateInput.value = ''
   managingUserHasAffiliateOverride.value = false
+  managingUserAffiliateRateLoadFailed.value = false
 
   if (!groupsLoaded.value) {
     await loadGroups()
@@ -6023,20 +6028,29 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
   newUserRateValue.value = groups.value[0]?.rate_multiplier ?? 1
 
   try {
-    const [detail, keys, affiliateRates] = await Promise.all([
+    const [detail, keys, affiliateRatesResult] = await Promise.all([
       subsiteAdminAPI.getUser(user.id).catch(() => user),
       subsiteAdminAPI.listUserApiKeys(user.id),
-      subsiteAdminAPI.listAffiliateUserRates?.({ page: 1, page_size: 20, search: user.email || String(user.id) }).catch(() => null),
+      subsiteAdminAPI.listAffiliateUserRates
+        ? subsiteAdminAPI
+            .listAffiliateUserRates({ page: 1, page_size: 20, search: user.email || String(user.id) })
+            .then((data) => ({ ok: true as const, data }))
+            .catch(() => ({ ok: false as const, data: null }))
+        : Promise.resolve({ ok: true as const, data: null }),
     ])
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
     managingUser.value = { ...detail, group_rates: { ...(detail.group_rates || {}) } }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
     managingUserKeys.value = keys
-    const matchAffiliate = affiliateRates?.items?.find((item) => item.user_id === user.id)
-    if (matchAffiliate && matchAffiliate.rate_percent !== null && matchAffiliate.rate_percent !== undefined) {
-      managingUserHasAffiliateOverride.value = true
-      managingUserAffiliateRateInput.value = String(matchAffiliate.rate_percent)
+    if (!affiliateRatesResult.ok) {
+      managingUserAffiliateRateLoadFailed.value = true
+    } else {
+      const matchAffiliate = affiliateRatesResult.data?.items?.find((item) => item.user_id === user.id)
+      if (matchAffiliate && matchAffiliate.rate_percent !== null && matchAffiliate.rate_percent !== undefined) {
+        managingUserHasAffiliateOverride.value = true
+        managingUserAffiliateRateInput.value = String(matchAffiliate.rate_percent)
+      }
     }
   } catch (error) {
     if (reqSeq !== manageUserRequestSeq) return
@@ -6050,6 +6064,7 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
 
 async function handleSaveManagedUserAffiliateRate() {
   if (!managingUser.value || isSubsiteReadOnly.value) return
+  const reqSeq = manageUserRequestSeq
   const targetUserId = managingUser.value.id
   const trimmed = String(managingUserAffiliateRateInput.value ?? '').trim()
   const parsed = Number(trimmed)
@@ -6060,8 +6075,11 @@ async function handleSaveManagedUserAffiliateRate() {
   savingUserAffiliateRate.value = true
   try {
     await subsiteAdminAPI.setUserAffiliateRate(targetUserId, parsed)
-    managingUserHasAffiliateOverride.value = true
-    managingUserAffiliateRateInput.value = String(parsed)
+    if (reqSeq === manageUserRequestSeq && managingUser.value?.id === targetUserId) {
+      managingUserHasAffiliateOverride.value = true
+      managingUserAffiliateRateLoadFailed.value = false
+      managingUserAffiliateRateInput.value = String(parsed)
+    }
     appStore.showSuccess(t('subsiteAdmin.users.inviteRebateSaved'))
     void affiliatePanelRef.value?.refresh?.()
   } catch (error) {
@@ -6074,12 +6092,16 @@ async function handleSaveManagedUserAffiliateRate() {
 
 async function handleClearManagedUserAffiliateRate() {
   if (!managingUser.value || isSubsiteReadOnly.value) return
+  const reqSeq = manageUserRequestSeq
   const targetUserId = managingUser.value.id
   savingUserAffiliateRate.value = true
   try {
     await subsiteAdminAPI.deleteUserAffiliateRate(targetUserId)
-    managingUserHasAffiliateOverride.value = false
-    managingUserAffiliateRateInput.value = ''
+    if (reqSeq === manageUserRequestSeq && managingUser.value?.id === targetUserId) {
+      managingUserHasAffiliateOverride.value = false
+      managingUserAffiliateRateLoadFailed.value = false
+      managingUserAffiliateRateInput.value = ''
+    }
     appStore.showSuccess(t('subsiteAdmin.users.inviteRebateCleared'))
     void affiliatePanelRef.value?.refresh?.()
   } catch (error) {

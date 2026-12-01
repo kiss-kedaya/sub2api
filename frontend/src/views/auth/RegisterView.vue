@@ -481,8 +481,12 @@ const emailVerifyEnabled = ref<boolean>(false)
 const promoCodeEnabled = ref<boolean>(
   appStore.cachedPublicSettings?.promo_code_enabled === true
 )
-const invitationCodeEnabled = ref<boolean>(false)
-const affiliateEnabled = ref<boolean>(false)
+const invitationCodeEnabled = ref<boolean>(
+  appStore.cachedPublicSettings?.invitation_code_enabled === true
+)
+const affiliateEnabled = ref<boolean>(
+  appStore.cachedPublicSettings?.affiliate_enabled === true
+)
 const turnstileEnabled = ref<boolean>(false)
 const subsiteBroker = ref<SubsiteOAuthBrokerContext | undefined>(undefined)
 const turnstileSiteKey = ref<string>('')

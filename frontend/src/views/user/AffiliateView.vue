@@ -18,6 +18,15 @@
       </div>
 
       <template v-else-if="detail">
+        <UAlert
+          v-if="affiliateDisabled"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-pause-circle"
+          :title="t('affiliate.disabledNoticeTitle')"
+          :description="t('affiliate.disabledNoticeDescription')"
+          data-testid="affiliate-disabled-banner"
+        />
         <div class="signal-affiliate-metrics affiliate-metrics grid rounded-lg sm:grid-cols-2 lg:grid-cols-4">
           <div class="surface-card p-5">
             <p class="flex items-center gap-1.5 text-sm text-muted">
@@ -198,7 +207,7 @@
             </li>
           </ul>
 
-          <div v-if="customCodeQuota.limit > 0" class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div v-if="customCodeQuota.limit > 0 && !affiliateDisabled" class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
             <UInput
               v-model="newCode"
               type="text"
@@ -338,6 +347,7 @@ const inviteeColumns = computed<Column[]>(() => [
 
 const customCodes = computed<UserAffiliateCode[]>(() => detail.value?.custom_codes ?? [])
 const customCodeQuota = computed(() => detail.value?.custom_code_quota ?? { max: 9, used: 0, limit: 9 })
+const affiliateDisabled = computed(() => appStore.cachedPublicSettings?.affiliate_enabled === false)
 
 const inviteLink = computed(() => {
   if (!detail.value) return ''

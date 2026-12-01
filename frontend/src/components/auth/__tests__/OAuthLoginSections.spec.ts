@@ -22,6 +22,7 @@ describe('OAuth login sections', () => {
   beforeEach(() => {
     routeState.query = { redirect: '/billing?plan=pro', aff: 'AFF123' }
     window.sessionStorage.clear()
+    window.localStorage.clear()
   })
 
   it.each([
@@ -36,13 +37,13 @@ describe('OAuth login sections', () => {
 
     expect(wrapper.emitted('start')?.[0]?.[0]).toEqual({
       provider,
-      params: { redirect: '/billing?plan=pro' }
+      params: { redirect: '/billing?plan=pro', aff_code: 'AFF456' }
     })
     expect(window.sessionStorage.getItem('oauth_aff_code')).toBe('AFF456')
     expect(window.location.href).toBe(originalHref)
   })
 
-  it('includes a trimmed promo code in the LinuxDo OAuth request', async () => {
+  it('includes a trimmed promo code and aff_code in the LinuxDo OAuth request', async () => {
     const wrapper = mount(LinuxDoOAuthSection, {
       props: {
         affCode: 'AFF456',
@@ -56,6 +57,7 @@ describe('OAuth login sections', () => {
       provider: 'linuxdo',
       params: {
         redirect: '/billing?plan=pro',
+        aff_code: 'AFF456',
         promo_code: 'PROMO789'
       }
     })

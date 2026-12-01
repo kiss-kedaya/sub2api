@@ -245,4 +245,25 @@ describe('WechatOAuthSection', () => {
 
     expect(wrapper.find('button svg').exists()).toBe(true)
   })
+
+  it('forwards aff_code in start params for cross-origin subsite OAuth broker parity', async () => {
+    seedPublicSettings({
+      wechat_oauth_open_enabled: true,
+      wechat_oauth_mp_enabled: false,
+    })
+
+    const wrapper = mount(WechatOAuthSection, {
+      props: { affCode: 'SUBWECHAT1' },
+      global: {
+        plugins: [pinia],
+      },
+    })
+
+    await wrapper.get('button').trigger('click')
+
+    expect(wrapper.emitted('start')?.[0]?.[0]).toEqual({
+      provider: 'wechat',
+      params: { mode: 'open', redirect: '/billing?plan=pro', aff_code: 'SUBWECHAT1' },
+    })
+  })
 })

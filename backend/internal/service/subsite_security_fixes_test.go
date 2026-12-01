@@ -437,6 +437,21 @@ func TestSubsiteSecurity_H7_B6_PublicSettingsAndSubsitePasskey2FA(t *testing.T) 
 	require.False(t, pub.PasskeyEnabled)
 	require.False(t, pub.AffiliateEnabled)
 
+	// When subsite enables invite rebate AND platform affiliate switch is on, expose AffiliateEnabled=true on subsite domain.
+	tenant.InviteRebateEnabled = true
+	pubEnabled, err := settingSvc.GetPublicSettings(WithSubsiteTenant(context.Background(), tenant))
+	require.NoError(t, err)
+	require.True(t, pubEnabled.AffiliateEnabled)
+	require.False(t, pubEnabled.PasskeyEnabled)
+
+	// Platform master switch disabled still forces AffiliateEnabled=false even when subsite toggle is true.
+	settingRepo.values[SettingKeyAffiliateEnabled] = "false"
+	pubPlatformOff, err := settingSvc.GetPublicSettings(WithSubsiteTenant(context.Background(), tenant))
+	require.NoError(t, err)
+	require.False(t, pubPlatformOff.AffiliateEnabled)
+	settingRepo.values[SettingKeyAffiliateEnabled] = "true"
+	tenant.InviteRebateEnabled = false
+
 	// H-7: LoginRequiredFactors
 	totpSvc := NewTotpService(nil, nil, nil, settingSvc, nil, nil)
 	totpSvc.SetPasskeyRepository(&h7PasskeyRepoStub{

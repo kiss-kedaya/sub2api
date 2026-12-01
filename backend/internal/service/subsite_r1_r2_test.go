@@ -4,12 +4,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -22,9 +24,10 @@ type r1r2SubsiteRepo struct {
 	userSubsite map[int64]*int64
 	subUsers    map[int64][]SubsiteUserSummary
 	wallets     map[int64]*SubsiteWallet
-	userRates   map[int64]map[int64]SubsiteUserInviteRate
-	auditLogs   []SubsiteAuditLog
-	dailyUsers  map[int64]int
+	userRates         map[int64]map[int64]SubsiteUserInviteRate
+	listRatesErr      error
+	auditLogs         []SubsiteAuditLog
+	dailyUsers        map[int64]int
 }
 
 func newR1R2SubsiteRepo() *r1r2SubsiteRepo {
@@ -172,6 +175,9 @@ func (r *r1r2SubsiteRepo) GetSubsiteUserInviteRate(_ context.Context, subsiteID,
 func (r *r1r2SubsiteRepo) ListSubsiteUserInviteRates(_ context.Context, subsiteID int64, params pagination.PaginationParams) ([]SubsiteUserInviteRate, *pagination.PaginationResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.listRatesErr != nil {
+		return nil, nil, r.listRatesErr
+	}
 	m := r.userRates[subsiteID]
 	out := make([]SubsiteUserInviteRate, 0, len(m))
 	for _, v := range m {
@@ -298,12 +304,40 @@ func (r *r1r2AffiliateRepo) ReverseQuotaForOrderDetailed(_ context.Context, _ in
 	return r.revDetail, nil
 }
 
+func (r *r1r2AffiliateRepo) ThawFrozenQuota(_ context.Context, _ int64) (float64, error) {
+	return 0, nil
+}
+
+func (r *r1r2AffiliateRepo) ListInvitees(_ context.Context, _ int64, _ int) ([]AffiliateInvitee, error) {
+	return []AffiliateInvitee{}, nil
+}
+
+func (r *r1r2AffiliateRepo) ListUserAffiliateCodes(_ context.Context, _ int64) ([]UserAffiliateCode, error) {
+	return []UserAffiliateCode{}, nil
+}
+
+func (r *r1r2AffiliateRepo) CountUserAffiliateCodes(_ context.Context, _ int64) (int, error) {
+	return 0, nil
+}
+
+func (r *r1r2AffiliateRepo) ListAffiliateCodeStats(_ context.Context, _ int64) (map[string]AffiliateCodeStat, error) {
+	return map[string]AffiliateCodeStat{}, nil
+}
+
+func (r *r1r2AffiliateRepo) CreateUserAffiliateCode(_ context.Context, userID int64, code string, isCustom, byAdmin bool) (*UserAffiliateCode, error) {
+	return &UserAffiliateCode{ID: 1, UserID: userID, Code: code, IsCustom: isCustom, CreatedByAdmin: byAdmin}, nil
+}
+
 type r1r2UserRepo struct {
 	UserRepository
-	users map[int64]*User
+	users    map[int64]*User
+	getByErr error
 }
 
 func (r *r1r2UserRepo) GetByID(_ context.Context, id int64) (*User, error) {
+	if r.getByErr != nil {
+		return nil, r.getByErr
+	}
 	if u, ok := r.users[id]; ok {
 		cp := *u
 		return &cp, nil
@@ -573,8 +607,9 @@ func r1r2PtrF64(v float64) *float64 {
 func TestSubsiteR1_InviteBindingAntiAbuse_CyclesAndBoundaries(t *testing.T) {
 	ctx := context.Background()
 	subRepo := newR1R2SubsiteRepo()
-	subRepo.subsites[10] = &Subsite{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive}
-	subRepo.subsites[20] = &Subsite{ID: 20, OwnerUserID: 2, Status: SubsiteStatusActive}
+	subRepo.subsites[10] = &Subsite{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive, InviteRebateEnabled: r1r2PtrBool(true)}
+	subRepo.subsites[20] = &Subsite{ID: 20, OwnerUserID: 2, Status: SubsiteStatusActive, InviteRebateEnabled: r1r2PtrBool(true)}
+	subRepo.subsites[30] = &Subsite{ID: 30, OwnerUserID: 3, Status: SubsiteStatusActive, InviteRebateEnabled: r1r2PtrBool(false)}
 	subRepo.userSubsite[101] = r1r2PtrInt64(10)
 	subRepo.userSubsite[102] = r1r2PtrInt64(10)
 	subRepo.userSubsite[201] = r1r2PtrInt64(20)
@@ -609,6 +644,7 @@ func TestSubsiteR1_InviteBindingAntiAbuse_CyclesAndBoundaries(t *testing.T) {
 	}}, &config.Config{})
 	affSvc := NewAffiliateService(affRepo, settingSvc, nil, nil)
 	affSvc.SetSubsiteService(subSvc)
+	subSvc.SetAffiliateBinder(affSvc)
 
 	// 1. Self-invite blocked
 	require.ErrorIs(t, affSvc.BindInviterByCode(ctx, 101, "INV101"), ErrSubsiteAffiliateCycle)
@@ -645,6 +681,158 @@ func TestSubsiteR1_InviteBindingAntiAbuse_CyclesAndBoundaries(t *testing.T) {
 	require.True(t, authSvc.bindSubsitePostRegistrationWithCode(subCtx, u108, "INV101"))
 	require.NotNil(t, affRepo.summaries[108].InviterID)
 	require.Equal(t, int64(101), *affRepo.summaries[108].InviterID, "explicit subsite invite code must win over owner auto-bind")
+
+	// 9. When subsite invite_rebate_enabled=false, explicit peer aff code is silently ignored and owner attribution applies
+	subRepo.userSubsite[302] = r1r2PtrInt64(30)
+	subRepo.userSubsite[303] = r1r2PtrInt64(30)
+	affRepo.summaries[302] = &AffiliateSummary{UserID: 302, AffCode: "INV302"}
+	affRepo.summaries[303] = &AffiliateSummary{UserID: 303, AffCode: "INV303"}
+	affRepo.summaries[3] = &AffiliateSummary{UserID: 3, AffCode: "OWN003"}
+	affRepo.byCode["INV302"] = 302
+	affRepo.byCode["OWN003"] = 3
+	require.NoError(t, affSvc.BindInviterByCode(ctx, 303, "INV302"))
+	require.Nil(t, affRepo.summaries[303].InviterID, "disabled subsite must ignore explicit peer invite code")
+	disabledSubCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 30, OwnerUserID: 3, Status: SubsiteStatusActive, InviteRebateEnabled: false})
+	u303 := &User{ID: 303, SubsiteID: r1r2PtrInt64(30)}
+	require.True(t, authSvc.bindSubsitePostRegistrationWithCode(disabledSubCtx, u303, "INV302"))
+	require.NotNil(t, affRepo.summaries[303].InviterID)
+	require.Equal(t, int64(3), *affRepo.summaries[303].InviterID, "disabled subsite must fall back to owner attribution")
+}
+
+func TestSubsiteR1_EffectiveRebateRateDetailAndCodeCreationGate(t *testing.T) {
+	ctx := context.Background()
+	subRepo := newR1R2SubsiteRepo()
+	subRepo.subsites[10] = &Subsite{
+		ID:                      10,
+		OwnerUserID:             1,
+		Status:                  SubsiteStatusActive,
+		InviteRebateEnabled:     r1r2PtrBool(true),
+		InviteRebateRatePercent: r1r2PtrF64(10),
+	}
+	subRepo.subsites[11] = &Subsite{
+		ID:                  11,
+		OwnerUserID:         2,
+		Status:              SubsiteStatusActive,
+		InviteRebateEnabled: r1r2PtrBool(true),
+	}
+	subRepo.userSubsite[101] = r1r2PtrInt64(10)
+	subRepo.userSubsite[102] = r1r2PtrInt64(10)
+	subRepo.userSubsite[111] = r1r2PtrInt64(11)
+	subRepo.userRates[10] = map[int64]SubsiteUserInviteRate{
+		101: {SubsiteID: 10, UserID: 101, RatePercent: 18},
+	}
+
+	settingRepo := &r1r2SettingRepo{vals: map[string]string{
+		SettingKeyAffiliateEnabled:    "true",
+		SettingKeyAffiliateRebateRate: "3",
+	}}
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	affRepo := newR1R2AffiliateRepo()
+	affRepo.summaries[1] = &AffiliateSummary{UserID: 1, AffCode: "OWN001", AffRebateRatePercent: r1r2PtrF64(7)}
+	affRepo.summaries[101] = &AffiliateSummary{UserID: 101, AffCode: "INV101", AffRebateRatePercent: r1r2PtrF64(50)}
+	affRepo.summaries[102] = &AffiliateSummary{UserID: 102, AffCode: "INV102"}
+	affRepo.summaries[111] = &AffiliateSummary{UserID: 111, AffCode: "INV111"}
+	affSvc := NewAffiliateService(affRepo, settingSvc, nil, nil)
+	affSvc.SetSubsiteService(subSvc)
+	subSvc.SetAffiliateBinder(affSvc)
+
+	// Per-user subsite override (18%) wins over subsite unified (10%) and main-site exclusive (50%).
+	d101, err := affSvc.GetAffiliateDetail(ctx, 101)
+	require.NoError(t, err)
+	require.InDelta(t, 18.0, d101.EffectiveRebateRatePercent, 1e-9)
+
+	// Member without override gets subsite unified rate (10%).
+	d102, err := affSvc.GetAffiliateDetail(ctx, 102)
+	require.NoError(t, err)
+	require.InDelta(t, 10.0, d102.EffectiveRebateRatePercent, 1e-9)
+
+	// Subsite with nil unified rate falls back to global baseline (3%).
+	d111, err := affSvc.GetAffiliateDetail(ctx, 111)
+	require.NoError(t, err)
+	require.InDelta(t, 3.0, d111.EffectiveRebateRatePercent, 1e-9)
+
+	// Subsite owner on main site sees main-site rate (7%), on own subsite domain sees subsite rate (10%).
+	dOwnerMain, err := affSvc.GetAffiliateDetail(ctx, 1)
+	require.NoError(t, err)
+	require.InDelta(t, 7.0, dOwnerMain.EffectiveRebateRatePercent, 1e-9)
+
+	ownerSubCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive, InviteRebateEnabled: true})
+	dOwnerSub, err := affSvc.GetAffiliateDetail(ownerSubCtx, 1)
+	require.NoError(t, err)
+	require.InDelta(t, 10.0, dOwnerSub.EffectiveRebateRatePercent, 1e-9)
+
+	// Enabled subsite allows creating custom invite code.
+	created, err := affSvc.CreateUserAffiliateCode(ctx, 102, "TEAM102", false)
+	require.NoError(t, err)
+	require.Equal(t, "TEAM102", created.Code)
+
+	// Disabling subsite invite rebate drops effective rate to 0% and blocks non-admin custom code creation.
+	subRepo.subsites[10].InviteRebateEnabled = r1r2PtrBool(false)
+	d101Off, err := affSvc.GetAffiliateDetail(ctx, 101)
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, d101Off.EffectiveRebateRatePercent, 1e-9)
+
+	_, err = affSvc.CreateUserAffiliateCode(ctx, 102, "BLOCKED1", false)
+	require.Error(t, err)
+	require.Equal(t, "SUBSITE_INVITE_REBATE_DISABLED", infraerrors.Reason(err))
+
+	// Admin override still permitted even while subsite invite rebate is off.
+	adminCreated, err := affSvc.CreateUserAffiliateCode(ctx, 102, "ADM102", true)
+	require.NoError(t, err)
+	require.Equal(t, "ADM102", adminCreated.Code)
+}
+
+func TestSubsiteR1_ConsoleAffiliateErrorsAndConfiguredOnlySearch(t *testing.T) {
+	ctx := context.Background()
+	subRepo := newR1R2SubsiteRepo()
+	subRepo.subsites[10] = &Subsite{
+		ID:                  10,
+		OwnerUserID:         1,
+		Status:              SubsiteStatusActive,
+		InviteRebateEnabled: r1r2PtrBool(true),
+	}
+	subRepo.wallets[10] = &SubsiteWallet{SubsiteID: 10, AvailableCommission: 12}
+	subRepo.subUsers[10] = []SubsiteUserSummary{
+		{ID: 101, Email: "alice@partner.test", Username: "alice", Status: StatusActive},
+		{ID: 102, Email: "bob@partner.test", Username: "bob", Status: StatusDisabled},
+	}
+	subRepo.userRates[10] = map[int64]SubsiteUserInviteRate{
+		101: {SubsiteID: 10, UserID: 101, RatePercent: 12},
+		102: {SubsiteID: 10, UserID: 102, RatePercent: 8},
+	}
+	userRepo := &r1r2UserRepo{users: map[int64]*User{
+		1:   {ID: 1, Balance: 50},
+		101: {ID: 101, Email: "alice@partner.test", Username: "alice", Status: StatusActive},
+		102: {ID: 102, Email: "bob@partner.test", Username: "bob", Status: StatusDisabled},
+	}}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	// configuredOnly + search filters by email/username/id and status accurately.
+	items, pageRes, err := consoleSvc.ListOwnerAffiliateUserRates(ctx, subRepo.subsites[10], SubsiteUserFilter{
+		Search:           "alice",
+		Status:           StatusActive,
+		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
+	}, true)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, int64(101), items[0].UserID)
+	require.Equal(t, int64(1), pageRes.Total)
+
+	// DB error on owner balance lookup propagates instead of returning silent 0.
+	dbErr := errors.New("db unavailable")
+	userRepo.getByErr = dbErr
+	_, err = consoleSvc.GetOwnerAffiliateConfig(ctx, subRepo.subsites[10])
+	require.ErrorIs(t, err, dbErr)
+	userRepo.getByErr = nil
+
+	// DB error on ListSubsiteUserInviteRates propagates instead of silently showing inherited.
+	subRepo.listRatesErr = dbErr
+	_, _, err = consoleSvc.ListOwnerAffiliateUserRates(ctx, subRepo.subsites[10], SubsiteUserFilter{
+		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
+	}, false)
+	require.ErrorIs(t, err, dbErr)
 }
 
 func TestSubsiteR1_RatePrecedence_SplitAndOwnerConfig(t *testing.T) {
@@ -701,6 +889,7 @@ func TestSubsiteR1_RatePrecedence_SplitAndOwnerConfig(t *testing.T) {
 	affRepo.summaries[102] = &AffiliateSummary{UserID: 102, AffCode: "INV102", InviterID: r1r2PtrInt64(101), CreatedAt: time.Now()}
 	affSvc := NewAffiliateService(affRepo, settingSvc, nil, nil)
 	affSvc.SetSubsiteService(subSvc)
+	subSvc.SetAffiliateBinder(affSvc)
 
 	orderID := int64(777)
 	amt, err := affSvc.AccrueInviteRebateForOrder(ctx, 102, 100, &orderID)
