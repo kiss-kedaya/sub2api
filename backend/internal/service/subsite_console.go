@@ -372,6 +372,7 @@ type SubsiteOwnerGroupView struct {
 	MaxRateMultiplier   float64
 	RateMultiplier      float64
 	Enabled             bool
+	Configured          bool
 	DisplayName         string
 	Description         string
 	SortOrder           int
@@ -556,6 +557,7 @@ func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Su
 		}
 		if cfg, ok := cfgByGroup[dg.ID]; ok {
 			item.Enabled = cfg.Enabled
+			item.Configured = true
 			if strings.TrimSpace(cfg.DisplayName) != "" {
 				item.DisplayName = cfg.DisplayName
 			}
@@ -669,6 +671,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		MaxRateMultiplier:   maxRate,
 		RateMultiplier:      cfg.RateMultiplier,
 		Enabled:             cfg.Enabled,
+		Configured:          true,
 		DisplayName:         displayName,
 		Description:         cfg.Description,
 		SortOrder:           cfg.SortOrder,
@@ -754,6 +757,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplayName(ctx context.Context,
 		MaxRateMultiplier:   maxRate,
 		RateMultiplier:      ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, maxMarkup),
 		Enabled:             cfg.Enabled,
+		Configured:          true,
 		DisplayName:         displayName,
 		Description:         cfg.Description,
 		SortOrder:           cfg.SortOrder,

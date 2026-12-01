@@ -413,6 +413,7 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	g.POST("/domains/:id/verify-dns", h.VerifyDomainDNS)
 	g.POST("/domains/:id/check-cname", h.CheckDomainCNAME)
 	g.POST("/domains/:id/check-https", h.CheckDomainHTTPS)
+	g.GET("/groups", h.ListGroups)
 	g.PUT("/groups/batch", h.BatchUpdateGroups)
 	g.PUT("/groups/:group_id", h.UpdateGroup)
 	g.GET("/users/:id/api-keys", h.ListUserAPIKeys)
@@ -846,4 +847,94 @@ func TestSubsiteAdminHandler_UpdateGroupDisplayNameOnlyPreservesRateAndFields(t 
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestSubsiteAdminHandler_ListGroupsReportsConfiguredState(t *testing.T) {
+	subID := int64(15)
+	sub := &service.Subsite{
+		ID:                   subID,
+		OwnerUserID:          105,
+		Status:               service.SubsiteStatusActive,
+		SiteName:             "Gamma Relay",
+		RebateMode:           service.SubsiteRebateModeHybrid,
+		MaxMarkupRatio:       3.0,
+		CommissionFreezeDays: 7,
+		DailyTransferLimit:   1000,
+	}
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		distGroups: []service.SubsiteDistributableGroup{
+			{ID: 10, Name: "Claude Visible", Platform: "anthropic", RateMultiplier: 1.0, SubsiteDistributable: true},
+			{ID: 11, Name: "OpenAI Newly Added", Platform: "openai", RateMultiplier: 1.2, SubsiteDistributable: true},
+			{ID: 12, Name: "Gemini Hidden", Platform: "gemini", RateMultiplier: 0.8, SubsiteDistributable: true},
+		},
+		groupConfigs: map[int64]service.SubsiteGroupConfig{
+			10: {
+				SubsiteID:      subID,
+				GroupID:        10,
+				Enabled:        true,
+				DisplayName:    "Claude Visible",
+				RateMultiplier: 1.5,
+			},
+			12: {
+				SubsiteID:      subID,
+				GroupID:        12,
+				Enabled:        false,
+				DisplayName:    "Gemini Hidden",
+				RateMultiplier: 1.1,
+			},
+		},
+		wallets: map[int64]*service.SubsiteWallet{subID: {SubsiteID: subID}},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/groups", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var listResp struct {
+		Data struct {
+			Items []subsiteGroupConfigDTO `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Data.Items, 3)
+
+	byID := make(map[int64]subsiteGroupConfigDTO, 3)
+	for _, item := range listResp.Data.Items {
+		byID[item.GroupID] = item
+	}
+	require.True(t, byID[10].Configured)
+	require.True(t, byID[10].Enabled)
+	require.False(t, byID[11].Configured)
+	require.False(t, byID[11].Enabled)
+	require.True(t, byID[12].Configured)
+	require.False(t, byID[12].Enabled)
+
+	// Saving pricing on the new group marks configured=true in both PUT and subsequent GET responses.
+	w = httptest.NewRecorder()
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/11", bytes.NewBufferString(`{"enabled":true,"display_name":"OpenAI Pro","description":"","rate_multiplier":1.8,"sort_order":2}`))
+	putReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, putReq)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var putResp struct {
+		Data subsiteGroupConfigDTO `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &putResp))
+	require.True(t, putResp.Data.Configured)
+	require.True(t, putResp.Data.Enabled)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/groups", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &listResp))
+	for _, item := range listResp.Data.Items {
+		byID[item.GroupID] = item
+	}
+	require.True(t, byID[11].Configured)
+	require.True(t, byID[11].Enabled)
 }

@@ -154,8 +154,18 @@ export default {
     policyDaysFormat: '{days} 天',
     empty: '暂无分站记录',
     groups: {
-      description: '配置可分销分组及平台批发底价（支持低于基础倍率的优惠底价或上浮底价）。',
+      description: '配置可分销分组及平台批发底价（支持低于基础倍率的优惠底价或上浮底价）。新开放的分组在各分站侧默认隐藏，分站长手动定价上架后才会对下级用户可见。',
       empty: '暂无分组',
+      filters: {
+        all: '全部',
+        distributable: '已开放分销',
+        closed: '未开放',
+        searchPlaceholder: '搜索分组名称或 ID...',
+        platformAll: '全部平台',
+        reset: '重置筛选',
+        emptyFiltered: '当前筛选条件下没有匹配的分组',
+        filteredScopeHint: '当前仅作用于筛选出的 {filtered} / {total} 个分组'
+      },
       columns: {
         group: '分组',
         platform: '平台',
@@ -190,6 +200,7 @@ export default {
         deltaPlaceholder: '如 0.05',
         uniformPlaceholder: '如 0.5',
         applyButton: '一键应用 ({count})',
+        applyFilteredButton: '应用到筛选 ({count})',
         saveDirtyButton: '保存已修改 ({count})',
         nothingToApply: '请先选择至少一项变更',
         invalidDiscountRatio: '优惠倍率系数须大于 0 且小于 1（如 0.8 表示 8 折）',

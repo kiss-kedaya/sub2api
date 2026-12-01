@@ -154,8 +154,18 @@ export default {
     policyDaysFormat: '{days}d',
     empty: 'No subsites yet.',
     groups: {
-      description: 'Manage distributable groups and wholesale floor multipliers (supports discounted or marked-up floors).',
+      description: 'Manage distributable groups and wholesale floor multipliers (supports discounted or marked-up floors). Newly opened groups stay hidden on subsites by default until each owner configures pricing and publishes them.',
       empty: 'No groups available.',
+      filters: {
+        all: 'All',
+        distributable: 'Distributable',
+        closed: 'Not Distributable',
+        searchPlaceholder: 'Search group name or ID...',
+        platformAll: 'All Platforms',
+        reset: 'Reset',
+        emptyFiltered: 'No groups match the current filters',
+        filteredScopeHint: 'Applies only to {filtered} / {total} filtered groups'
+      },
       columns: {
         group: 'Group',
         platform: 'Platform',
@@ -190,6 +200,7 @@ export default {
         deltaPlaceholder: 'e.g. 0.05',
         uniformPlaceholder: 'e.g. 0.5',
         applyButton: 'Apply to All ({count})',
+        applyFilteredButton: 'Apply to Filtered ({count})',
         saveDirtyButton: 'Save Modified ({count})',
         nothingToApply: 'Select at least one change to apply',
         invalidDiscountRatio: 'Discount multiplier must be > 0 and < 1 (e.g. 0.8 for 20% off)',

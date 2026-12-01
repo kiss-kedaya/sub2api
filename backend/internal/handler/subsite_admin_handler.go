@@ -149,6 +149,7 @@ type subsiteGroupConfigDTO struct {
 	MaxRateMultiplier   float64    `json:"max_rate_multiplier"`
 	RateMultiplier      float64    `json:"rate_multiplier"`
 	Enabled             bool       `json:"enabled"`
+	Configured          bool       `json:"configured"`
 	DisplayName         string     `json:"display_name"`
 	Description         string     `json:"description"`
 	SortOrder           int        `json:"sort_order"`
@@ -351,6 +352,7 @@ func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfig
 		MaxRateMultiplier:   v.MaxRateMultiplier,
 		RateMultiplier:      v.RateMultiplier,
 		Enabled:             v.Enabled,
+		Configured:          v.Configured,
 		DisplayName:         v.DisplayName,
 		Description:         v.Description,
 		SortOrder:           v.SortOrder,
