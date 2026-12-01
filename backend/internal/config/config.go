@@ -788,10 +788,13 @@ type TokenRefreshConfig struct {
 // DefaultPricingFallbackFile 是模型定价回退文件的默认相对路径。
 const DefaultPricingFallbackFile = "./resources/model-pricing/model_prices_and_context_window.json"
 
+// DefaultPricingRemoteURL 是模型定价数据的默认远程地址（models.dev 公开 API）。
+const DefaultPricingRemoteURL = "https://models.dev/api.json"
+
 type PricingConfig struct {
-	// 价格数据远程URL（默认使用LiteLLM镜像）
+	// 价格数据远程URL（默认使用 models.dev API，亦兼容 LiteLLM 扁平 JSON）
 	RemoteURL string `mapstructure:"remote_url"`
-	// 哈希校验文件URL
+	// 哈希校验文件URL（可选；留空时自动使用 ETag/If-None-Match 条件刷新，旧 LiteLLM 源可配置 .sha256）
 	HashURL string `mapstructure:"hash_url"`
 	// 本地数据目录
 	DataDir string `mapstructure:"data_dir"`
@@ -2644,6 +2647,7 @@ func setDefaults() {
 		"*.openai.azure.com",
 	})
 	viper.SetDefault("security.url_allowlist.pricing_hosts", []string{
+		"models.dev",
 		"raw.githubusercontent.com",
 	})
 	viper.SetDefault("security.url_allowlist.crs_hosts", []string{})
@@ -2944,9 +2948,10 @@ func setDefaults() {
 	viper.SetDefault("rate_limit.overload_cooldown_minutes", 10)
 	viper.SetDefault("rate_limit.oauth_401_cooldown_minutes", 10)
 
-	// Pricing - 从 model-price-repo main 分支同步模型定价和上下文窗口数据
-	viper.SetDefault("pricing.remote_url", "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.json")
-	viper.SetDefault("pricing.hash_url", "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.sha256")
+	// Pricing - 默认从 models.dev 同步模型定价与上下文窗口数据（ETag 条件刷新），
+	// 显式配置旧 LiteLLM JSON + hash_url 时仍完整兼容。
+	viper.SetDefault("pricing.remote_url", DefaultPricingRemoteURL)
+	viper.SetDefault("pricing.hash_url", "")
 	viper.SetDefault("pricing.data_dir", "./data")
 	viper.SetDefault("pricing.fallback_file", DefaultPricingFallbackFile)
 	viper.SetDefault("pricing.override_file", "")

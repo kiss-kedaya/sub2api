@@ -3,12 +3,14 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -617,4 +619,73 @@ func TestGetModelDefaultPricing_OmitsUnsupportedCache1hPrice(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.True(t, body.Data.Found)
 	require.Nil(t, body.Data.CacheWrite1hPrice)
+}
+
+type stubAdminPricingRemoteClient struct {
+	body string
+}
+
+func (s stubAdminPricingRemoteClient) FetchPricingJSON(context.Context, string) ([]byte, error) {
+	return []byte(s.body), nil
+}
+
+func (s stubAdminPricingRemoteClient) FetchHashText(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func TestSyncPricingModels_ModelsDevCatalogReturnsAllPlatforms(t *testing.T) {
+	cfg := &config.Config{
+		Pricing: config.PricingConfig{
+			RemoteURL: config.DefaultPricingRemoteURL,
+			DataDir:   t.TempDir(),
+		},
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				Enabled:      true,
+				PricingHosts: []string{"models.dev"},
+			},
+		},
+	}
+	svc := service.NewPricingService(cfg, stubAdminPricingRemoteClient{
+		body: `{
+			"openai":     {"id": "openai",     "models": {"gpt-5.4":          {"id": "gpt-5.4",          "cost": {"input": 2.5,  "output": 15.0}}}},
+			"anthropic":  {"id": "anthropic",  "models": {"claude-opus-5-5":  {"id": "claude-opus-5-5",  "cost": {"input": 4.0,  "output": 20.0}}}},
+			"google":     {"id": "google",     "models": {"gemini-2.5-pro":   {"id": "gemini-2.5-pro",   "cost": {"input": 1.25, "output": 10.0}}}},
+			"xai":        {"id": "xai",        "models": {"grok-4.6":         {"id": "grok-4.6",         "cost": {"input": 2.0,  "output": 6.0}}}},
+			"moonshotai": {"id": "moonshotai", "models": {"kimi-k3":          {"id": "kimi-k3",          "cost": {"input": 3.0,  "output": 15.0}}}},
+			"zai":        {"id": "zai",        "models": {"glm-5.3":          {"id": "glm-5.3",          "cost": {"input": 1.4,  "output": 4.4}}}},
+			"deepseek":   {"id": "deepseek",   "models": {"deepseek-v4-flash":{"id": "deepseek-v4-flash","cost": {"input": 0.15, "output": 0.6}}}},
+			"minimax":    {"id": "minimax",    "models": {"MiniMax-M2.7":     {"id": "MiniMax-M2.7",     "cost": {"input": 0.3,  "output": 1.2}}}},
+			"openrouter": {"id": "openrouter", "models": {"reseller-fake":    {"id": "reseller-fake",    "cost": {"input": 0.01, "output": 0.01}}}}
+		}`,
+	})
+	require.NoError(t, svc.ForceUpdate())
+
+	router := setupSyncPricingModelsRouter(svc)
+	expected := map[string][]string{
+		"openai":      {"gpt-5.4"},
+		"anthropic":   {"claude-opus-5-5"},
+		"antigravity": {"claude-opus-5-5"},
+		"gemini":      {"gemini-2.5-pro"},
+		"grok":        {"grok-4.6"},
+		"kimi":        {"kimi-k3"},
+		"zhipu":       {"glm-5.3"},
+		"deepseek":    {"deepseek-v4-flash"},
+		"minimax":     {"minimax-m2.7"},
+	}
+
+	for platform, wantModels := range expected {
+		req := httptest.NewRequest(http.MethodGet, "/channels/pricing/sync-models?platform="+platform, nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, "platform=%s", platform)
+		var body struct {
+			Data struct {
+				Models []string `json:"models"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		require.Equal(t, wantModels, body.Data.Models, "platform=%s", platform)
+	}
 }

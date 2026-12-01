@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -257,14 +258,20 @@ type LiteLLMModelPricing struct {
 	LongContextInputTokenThreshold      int     `json:"long_context_input_token_threshold,omitempty"`
 	LongContextInputCostMultiplier      float64 `json:"long_context_input_cost_multiplier,omitempty"`
 	LongContextOutputCostMultiplier     float64 `json:"long_context_output_cost_multiplier,omitempty"`
-	SupportsServiceTier                 bool    `json:"supports_service_tier"`
-	LiteLLMProvider                     string  `json:"litellm_provider"`
-	Mode                                string  `json:"mode"`
-	SupportsPromptCaching               bool    `json:"supports_prompt_caching"`
-	OutputCostPerImage                  float64 `json:"output_cost_per_image"`             // 图片生成模型每张图片价格
-	OutputCostPerImageToken             float64 `json:"output_cost_per_image_token"`       // 图片输出 token 价格
-	InputCostPerImageToken              float64 `json:"input_cost_per_image_token"`        // 图片输入 token 价格（如 gpt-image-2 图片编辑）
-	CacheReadInputImageTokenCost        float64 `json:"cache_read_input_image_token_cost"` // 图片缓存输入 token 价格
+	// LongContextExplicit 为真表示价格表或 override 显式给出了 long_context_* 字段
+	// （含显式 0 禁用阶梯），阻止回退层在字段级合并时重新注入阶梯。
+	LongContextExplicit          bool    `json:"-"`
+	SupportsServiceTier          bool    `json:"supports_service_tier"`
+	LiteLLMProvider              string  `json:"litellm_provider"`
+	Mode                         string  `json:"mode"`
+	SupportsPromptCaching        bool    `json:"supports_prompt_caching"`
+	MaxTokens                    int     `json:"max_tokens,omitempty"`
+	MaxInputTokens               int     `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens              int     `json:"max_output_tokens,omitempty"`
+	OutputCostPerImage           float64 `json:"output_cost_per_image"`             // 图片生成模型每张图片价格
+	OutputCostPerImageToken      float64 `json:"output_cost_per_image_token"`       // 图片输出 token 价格
+	InputCostPerImageToken       float64 `json:"input_cost_per_image_token"`        // 图片输入 token 价格（如 gpt-image-2 图片编辑）
+	CacheReadInputImageTokenCost float64 `json:"cache_read_input_image_token_cost"` // 图片缓存输入 token 价格
 
 	// TokenPricingAbsent 表示源数据中 input/output token 价格均缺失（仅有图片价）。
 	// 此类条目只可用于图片计费，token 计费必须回退到 fallback 或 fail-closed，
@@ -276,6 +283,19 @@ type LiteLLMModelPricing struct {
 type PricingRemoteClient interface {
 	FetchPricingJSON(ctx context.Context, url string) ([]byte, error)
 	FetchHashText(ctx context.Context, url string) (string, error)
+}
+
+// PricingConditionalFetchResult 表示带 ETag 条件刷新的远程拉取结果。
+type PricingConditionalFetchResult struct {
+	Body        []byte
+	ETag        string
+	NotModified bool
+}
+
+// PricingConditionalRemoteClient 是 PricingRemoteClient 的可选扩展接口，
+// 支持通过 HTTP If-None-Match / ETag 条件刷新（304 Not Modified）。
+type PricingConditionalRemoteClient interface {
+	FetchPricingJSONConditional(ctx context.Context, url string, ifNoneMatch string) (*PricingConditionalFetchResult, error)
 }
 
 // LiteLLMRawEntry 用于解析原始JSON数据
@@ -297,6 +317,9 @@ type LiteLLMRawEntry struct {
 	LiteLLMProvider                     string   `json:"litellm_provider"`
 	Mode                                string   `json:"mode"`
 	SupportsPromptCaching               bool     `json:"supports_prompt_caching"`
+	MaxTokens                           *int     `json:"max_tokens"`
+	MaxInputTokens                      *int     `json:"max_input_tokens"`
+	MaxOutputTokens                     *int     `json:"max_output_tokens"`
 	OutputCostPerImage                  *float64 `json:"output_cost_per_image"`
 	OutputCostPerImageToken             *float64 `json:"output_cost_per_image_token"`
 	InputCostPerImageToken              *float64 `json:"input_cost_per_image_token"`
@@ -320,6 +343,7 @@ type PricingService struct {
 	baseNameIndexSourceLen int
 	lastUpdated            time.Time
 	localHash              string
+	localETag              string
 	// fallback/override 文件在最近一次成功重建时的内容指纹，定时器据此判断是否
 	// 需要从本地目录缓存重建叠加层。
 	customFilesHash string
@@ -443,7 +467,7 @@ func (s *PricingService) checkAndUpdatePricing() error {
 	}
 
 	// 如果配置了哈希URL，通过远程哈希检查是否有更新
-	if s.cfg.Pricing.HashURL != "" {
+	if strings.TrimSpace(s.cfg.Pricing.HashURL) != "" {
 		remoteHash, err := s.fetchRemoteHash()
 		if err != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash on startup: %v", err)
@@ -464,7 +488,22 @@ func (s *PricingService) checkAndUpdatePricing() error {
 		return nil
 	}
 
-	// 没有哈希URL时，基于文件年龄检查
+	if strings.TrimSpace(s.cfg.Pricing.RemoteURL) == "" {
+		return nil
+	}
+
+	// 没有哈希URL时：若已有 ETag 且客户端支持条件刷新，走 If-None-Match 轻量校验；
+	// 否则按文件年龄检查是否需要更新。
+	s.mu.RLock()
+	localETag := s.localETag
+	s.mu.RUnlock()
+	if _, supportsConditional := s.remoteClient.(PricingConditionalRemoteClient); supportsConditional && localETag != "" {
+		if err := s.downloadPricingDataWithCondition(true); err != nil {
+			logger.LegacyPrintf("service.pricing", "[Pricing] Conditional ETag check failed on startup, using existing file: %v", err)
+		}
+		return nil
+	}
+
 	info, err := os.Stat(pricingFile)
 	if err != nil {
 		return nil // 已加载本地文件
@@ -475,7 +514,7 @@ func (s *PricingService) checkAndUpdatePricing() error {
 
 	if fileAge > maxAge {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Local file is %v old, updating...", fileAge.Round(time.Hour))
-		if err := s.downloadPricingData(); err != nil {
+		if err := s.downloadPricingDataWithCondition(true); err != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Download failed, using existing file: %v", err)
 		}
 	}
@@ -483,10 +522,10 @@ func (s *PricingService) checkAndUpdatePricing() error {
 	return nil
 }
 
-// syncWithRemote 与远程同步（基于哈希校验）
+// syncWithRemote 与远程同步（配置 hash_url 时走哈希比对；否则支持 ETag/If-None-Match 条件刷新并回退文件年龄）
 func (s *PricingService) syncWithRemote() error {
 	// 如果配置了哈希URL，从远程获取哈希进行比对
-	if s.cfg.Pricing.HashURL != "" {
+	if strings.TrimSpace(s.cfg.Pricing.HashURL) != "" {
 		remoteHash, err := s.fetchRemoteHash()
 		if err != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash: %v", err)
@@ -506,19 +545,27 @@ func (s *PricingService) syncWithRemote() error {
 		return nil
 	}
 
-	// 没有哈希URL时，基于时间检查
 	pricingFile := s.getPricingFilePath()
 	info, err := os.Stat(pricingFile)
 	if err != nil {
-		return s.downloadPricingData()
+		return s.downloadPricingDataWithCondition(false)
 	}
 
+	// 未配置 hash_url 时，若服务端提供了 ETag，每次定时周期做轻量 If-None-Match 校验（304 零正文传输）。
+	s.mu.RLock()
+	localETag := s.localETag
+	s.mu.RUnlock()
+	if _, supportsConditional := s.remoteClient.(PricingConditionalRemoteClient); supportsConditional && localETag != "" {
+		return s.downloadPricingDataWithCondition(true)
+	}
+
+	// 服务端未提供 ETag（或旧客户端不支持条件请求）时，基于文件年龄刷新。
 	fileAge := time.Since(info.ModTime())
 	maxAge := time.Duration(s.cfg.Pricing.UpdateIntervalHours) * time.Hour
 
 	if fileAge > maxAge {
 		logger.LegacyPrintf("service.pricing", "[Pricing] File is %v old, downloading...", fileAge.Round(time.Hour))
-		return s.downloadPricingData()
+		return s.downloadPricingDataWithCondition(true)
 	}
 
 	return nil
@@ -641,11 +688,23 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 	return nil
 }
 
-// downloadPricingData 从远程下载价格数据
+// downloadPricingData 从远程下载价格数据（强制全量拉取，不附带 If-None-Match）
 func (s *PricingService) downloadPricingData() error {
+	return s.downloadPricingDataWithCondition(false)
+}
+
+// downloadPricingDataWithCondition 从远程下载价格数据；useETag 为 true 且未配置 hash_url 时
+// 通过 If-None-Match 请求条件刷新，收到 304 Not Modified 时跳过重建。
+func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
+	if s == nil || s.cfg == nil {
+		return fmt.Errorf("pricing service config is nil")
+	}
 	remoteURL, err := s.validatePricingURL(s.cfg.Pricing.RemoteURL)
 	if err != nil {
 		return err
+	}
+	if s.remoteClient == nil {
+		return fmt.Errorf("pricing remote client is nil")
 	}
 	logger.LegacyPrintf("service.pricing", "[Pricing] Downloading from %s", remoteURL)
 
@@ -654,16 +713,55 @@ func (s *PricingService) downloadPricingData() error {
 
 	// 获取远程哈希（用于同步锚点，不作为完整性校验）
 	var remoteHash string
-	if strings.TrimSpace(s.cfg.Pricing.HashURL) != "" {
+	hasHashURL := strings.TrimSpace(s.cfg.Pricing.HashURL) != ""
+	if hasHashURL {
 		remoteHash, err = s.fetchRemoteHash()
 		if err != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash (continuing): %v", err)
 		}
 	}
 
-	body, err := s.remoteClient.FetchPricingJSON(ctx, remoteURL)
-	if err != nil {
-		return fmt.Errorf("download failed: %w", err)
+	var (
+		body    []byte
+		newETag string
+	)
+	if condClient, ok := s.remoteClient.(PricingConditionalRemoteClient); ok {
+		ifNoneMatch := ""
+		if useETag && !hasHashURL {
+			s.mu.RLock()
+			ifNoneMatch = strings.TrimSpace(s.localETag)
+			s.mu.RUnlock()
+		}
+		res, fetchErr := condClient.FetchPricingJSONConditional(ctx, remoteURL, ifNoneMatch)
+		if fetchErr != nil {
+			return fmt.Errorf("download failed: %w", fetchErr)
+		}
+		if res == nil {
+			return fmt.Errorf("download failed: empty conditional response")
+		}
+		if res.NotModified {
+			now := time.Now()
+			etag := strings.TrimSpace(res.ETag)
+			s.mu.Lock()
+			s.lastUpdated = now
+			if etag != "" {
+				s.localETag = etag
+			}
+			s.mu.Unlock()
+			if etag != "" {
+				s.saveLocalETag(remoteURL, etag)
+			}
+			_ = os.Chtimes(s.getPricingFilePath(), now, now)
+			logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Remote ETag unchanged (304 Not Modified), skipping download")
+			return nil
+		}
+		body = res.Body
+		newETag = strings.TrimSpace(res.ETag)
+	} else {
+		body, err = s.remoteClient.FetchPricingJSON(ctx, remoteURL)
+		if err != nil {
+			return fmt.Errorf("download failed: %w", err)
+		}
 	}
 
 	// 哈希校验：不匹配时仅告警，不阻止更新
@@ -696,6 +794,7 @@ func (s *PricingService) downloadPricingData() error {
 	if err := os.WriteFile(hashFile, []byte(syncHash+"\n"), 0644); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save hash: %v", err)
 	}
+	s.saveLocalETag(remoteURL, newETag)
 
 	baseNameIndex := s.buildBaseNameIndex(data)
 
@@ -707,6 +806,7 @@ func (s *PricingService) downloadPricingData() error {
 	s.baseNameIndexSourceLen = len(data)
 	s.lastUpdated = time.Now()
 	s.localHash = syncHash
+	s.localETag = newETag
 	s.customFilesHash = customFilesHash
 	s.resetImageFallbackLogCache()
 	s.mu.Unlock()
@@ -715,12 +815,16 @@ func (s *PricingService) downloadPricingData() error {
 	return nil
 }
 
-// parsePricingData 解析价格数据（处理各种格式）
+// parsePricingData 解析价格数据（自动识别 models.dev 嵌套 JSON 与 LiteLLM 扁平 JSON 两种格式）
 func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModelPricing, error) {
 	// 首先解析为 map[string]json.RawMessage
 	var rawData map[string]json.RawMessage
 	if err := json.Unmarshal(body, &rawData); err != nil {
 		return nil, fmt.Errorf("parse raw JSON: %w", err)
+	}
+	skipped := 0
+	if isModelsDevPricingPayload(rawData) {
+		rawData, skipped = convertModelsDevToFlatRawMap(rawData)
 	}
 	// The remote catalog can retain the older Sonnet 5.5 cache-read rate.
 	// Correct its base card before explicit local overrides are merged so both
@@ -737,7 +841,6 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 	rawData = s.applyPricingOverrides(rawData)
 
 	result := make(map[string]*LiteLLMModelPricing)
-	skipped := 0
 	var orphanCacheTiers, lopsidedLadders []string
 
 	for modelName, rawEntry := range rawData {
@@ -755,6 +858,25 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 
 		// 只保留有有效价格的条目
 		if entry.InputCostPerToken == nil && entry.OutputCostPerToken == nil && entry.OutputCostPerImage == nil && entry.OutputCostPerImageToken == nil && entry.InputCostPerImageToken == nil {
+			continue
+		}
+
+		// 过滤负价、NaN、Inf 等脏数据，防止损坏账单。
+		if !isValidPricingFloatPtr(entry.InputCostPerToken) ||
+			!isValidPricingFloatPtr(entry.OutputCostPerToken) ||
+			!isValidPricingFloatPtr(entry.InputCostPerTokenPriority) ||
+			!isValidPricingFloatPtr(entry.OutputCostPerTokenPriority) ||
+			!isValidPricingFloatPtr(entry.CacheCreationInputTokenCost) ||
+			!isValidPricingFloatPtr(entry.CacheCreationInputTokenCostPriority) ||
+			!isValidPricingFloatPtr(entry.CacheCreationInputTokenCostAbove1hr) ||
+			!isValidPricingFloatPtr(entry.CacheStorageCostPerTokenPerHour) ||
+			!isValidPricingFloatPtr(entry.CacheReadInputTokenCost) ||
+			!isValidPricingFloatPtr(entry.CacheReadInputTokenCostPriority) ||
+			!isValidPricingFloatPtr(entry.OutputCostPerImage) ||
+			!isValidPricingFloatPtr(entry.OutputCostPerImageToken) ||
+			!isValidPricingFloatPtr(entry.InputCostPerImageToken) ||
+			!isValidPricingFloatPtr(entry.CacheReadInputImageTokenCost) {
+			skipped++
 			continue
 		}
 
@@ -797,14 +919,29 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 		if entry.CacheReadInputTokenCostPriority != nil {
 			pricing.CacheReadInputTokenCostPriority = *entry.CacheReadInputTokenCostPriority
 		}
+		hasExplicitLongContext := false
 		if entry.LongContextInputTokenThreshold != nil {
-			pricing.LongContextInputTokenThreshold = *entry.LongContextInputTokenThreshold
+			if *entry.LongContextInputTokenThreshold == 0 || (*entry.LongContextInputTokenThreshold >= minSaneLongContextThreshold && *entry.LongContextInputTokenThreshold <= maxSaneModelTokens) {
+				pricing.LongContextInputTokenThreshold = *entry.LongContextInputTokenThreshold
+				hasExplicitLongContext = true
+			}
 		}
-		if entry.LongContextInputCostMultiplier != nil {
+		if entry.LongContextInputCostMultiplier != nil && isValidPricingFloatPtr(entry.LongContextInputCostMultiplier) {
 			pricing.LongContextInputCostMultiplier = *entry.LongContextInputCostMultiplier
+			hasExplicitLongContext = true
 		}
-		if entry.LongContextOutputCostMultiplier != nil {
+		if entry.LongContextOutputCostMultiplier != nil && isValidPricingFloatPtr(entry.LongContextOutputCostMultiplier) {
 			pricing.LongContextOutputCostMultiplier = *entry.LongContextOutputCostMultiplier
+			hasExplicitLongContext = true
+		}
+		if entry.MaxTokens != nil && isValidModelsDevTokenLimit(int64(*entry.MaxTokens)) {
+			pricing.MaxTokens = *entry.MaxTokens
+		}
+		if entry.MaxInputTokens != nil && isValidModelsDevTokenLimit(int64(*entry.MaxInputTokens)) {
+			pricing.MaxInputTokens = *entry.MaxInputTokens
+		}
+		if entry.MaxOutputTokens != nil && isValidModelsDevTokenLimit(int64(*entry.MaxOutputTokens)) {
+			pricing.MaxOutputTokens = *entry.MaxOutputTokens
 		}
 		if entry.OutputCostPerImage != nil {
 			pricing.OutputCostPerImage = *entry.OutputCostPerImage
@@ -819,9 +956,7 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 			pricing.CacheReadInputImageTokenCost = *entry.CacheReadInputImageTokenCost
 		}
 
-		hasExplicitLongContext := entry.LongContextInputTokenThreshold != nil ||
-			entry.LongContextInputCostMultiplier != nil ||
-			entry.LongContextOutputCostMultiplier != nil
+		pricing.LongContextExplicit = hasExplicitLongContext
 		if !hasExplicitLongContext {
 			deriveLongContextFromAboveTierFields(rawEntry, pricing)
 			if isLopsidedLongContextLadder(pricing) {
@@ -1145,12 +1280,21 @@ func (s *PricingService) loadPricingData(filePath string) error {
 
 	baseNameIndex := s.buildBaseNameIndex(pricingData)
 
+	var loadedETag string
+	if s.cfg != nil && strings.TrimSpace(s.cfg.Pricing.DataDir) != "" &&
+		filepath.Clean(filePath) == filepath.Clean(s.getPricingFilePath()) {
+		loadedETag = s.loadLocalETag(s.cfg.Pricing.RemoteURL)
+	}
+
 	s.mu.Lock()
 	warnDroppedLongContextLadders(s.pricingData, pricingData)
 	s.pricingData = pricingData
 	s.baseNameIndex = baseNameIndex
 	s.baseNameIndexSourceLen = len(pricingData)
 	s.localHash = hashStr
+	if loadedETag != "" {
+		s.localETag = loadedETag
+	}
 	s.customFilesHash = customFilesHash
 	s.resetImageFallbackLogCache()
 
@@ -1193,15 +1337,27 @@ func (s *PricingService) mergeFallbackPricingData(data map[string]*LiteLLMModelP
 		return data
 	}
 	merged := 0
+	enriched := 0
 	for modelName, pricing := range fallbackData {
-		if _, ok := data[modelName]; ok {
+		if existing, ok := data[modelName]; ok {
+			if mergeMissingAdvancedPricingFields(existing, pricing) {
+				enriched++
+			}
 			continue
+		}
+		if lower := strings.ToLower(modelName); lower != modelName {
+			if existing, ok := data[lower]; ok {
+				if mergeMissingAdvancedPricingFields(existing, pricing) {
+					enriched++
+				}
+				continue
+			}
 		}
 		data[modelName] = pricing
 		merged++
 	}
-	if merged > 0 {
-		logger.LegacyPrintf("service.pricing", "[Pricing] Merged %d fallback-only models", merged)
+	if merged > 0 || enriched > 0 {
+		logger.LegacyPrintf("service.pricing", "[Pricing] Merged %d fallback-only models and enriched %d models with advanced pricing fields", merged, enriched)
 	}
 	return data
 }
@@ -1263,6 +1419,9 @@ func (s *PricingService) fetchRemoteHash() (string, error) {
 	hashURL, err := s.validatePricingURL(s.cfg.Pricing.HashURL)
 	if err != nil {
 		return "", err
+	}
+	if s.remoteClient == nil {
+		return "", fmt.Errorf("pricing remote client is nil")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1959,6 +2118,54 @@ func (s *PricingService) getHashFilePath() string {
 	return filepath.Join(s.cfg.Pricing.DataDir, "model_pricing.sha256")
 }
 
+// getETagFilePath 获取 ETag 缓存文件路径
+func (s *PricingService) getETagFilePath() string {
+	return filepath.Join(s.cfg.Pricing.DataDir, "model_pricing.etag")
+}
+
+func pricingURLFingerprint(rawURL string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(rawURL)))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (s *PricingService) loadLocalETag(remoteURL string) string {
+	if s == nil || s.cfg == nil || strings.TrimSpace(remoteURL) == "" || strings.TrimSpace(s.cfg.Pricing.DataDir) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(s.getETagFilePath())
+	if err != nil {
+		return ""
+	}
+	fp, etag, ok := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	if !ok || fp != pricingURLFingerprint(remoteURL) {
+		return ""
+	}
+	return strings.TrimSpace(etag)
+}
+
+func (s *PricingService) saveLocalETag(remoteURL, etag string) {
+	if s == nil || s.cfg == nil || strings.TrimSpace(s.cfg.Pricing.DataDir) == "" {
+		return
+	}
+	etagFile := s.getETagFilePath()
+	etag = strings.TrimSpace(etag)
+	if etag == "" || strings.TrimSpace(remoteURL) == "" {
+		_ = os.Remove(etagFile)
+		return
+	}
+	payload := pricingURLFingerprint(remoteURL) + " " + etag + "\n"
+	if err := os.WriteFile(etagFile, []byte(payload), 0644); err != nil {
+		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save ETag: %v", err)
+	}
+}
+
+func isValidPricingFloatPtr(v *float64) bool {
+	if v == nil {
+		return true
+	}
+	return !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0
+}
+
 // ListModelNamesByProvider returns all model names in the catalog whose
 // LiteLLMProvider matches the given provider string (case-insensitive).
 // The returned slice is sorted alphabetically.
@@ -1969,6 +2176,9 @@ func (s *PricingService) ListModelNamesByProvider(provider string) []string {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	names := make([]string, 0)
 	for name, p := range s.pricingData {
+		if p == nil {
+			continue
+		}
 		if strings.ToLower(p.LiteLLMProvider) == provider {
 			names = append(names, name)
 		}

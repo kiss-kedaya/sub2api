@@ -252,6 +252,7 @@ security:
     # Allowed hosts for pricing data download
     # 允许下载定价数据的主机列表
     pricing_hosts:
+      - "models.dev"
       - "raw.githubusercontent.com"
     # Allowed hosts for CRS sync (required when using CRS sync)
     # 允许 CRS 同步的主机列表（使用 CRS 同步功能时必须配置）
@@ -1378,18 +1379,22 @@ plugins:
 # 定价数据源（可选）
 # =============================================================================
 pricing:
-  # URL to fetch model pricing data (default: model-price-repo main branch)
-  # 获取模型定价数据的 URL（默认：model-price-repo main 分支）
-  remote_url: "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/refs/heads/main//model_prices_and_context_window.json"
-  # Hash verification URL (optional)
-  # 哈希校验 URL（可选）
-  hash_url: "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/refs/heads/main//model_prices_and_context_window.sha256"
+  # URL to fetch model pricing data (default: models.dev public API; legacy LiteLLM flat JSON also supported)
+  # 获取模型定价数据的 URL（默认：models.dev 公开 API；同时兼容旧 LiteLLM 扁平 JSON）
+  remote_url: "https://models.dev/api.json"
+  # Hash verification URL (optional; leave empty for ETag/If-None-Match conditional refresh on models.dev,
+  # or configure a .sha256 URL when pointing remote_url at a legacy LiteLLM JSON mirror)
+  # 哈希校验 URL（可选；使用 models.dev 时留空并自动走 ETag/If-None-Match 条件刷新，
+  # 指向旧 LiteLLM JSON 镜像时可一并填写 .sha256 地址）
+  hash_url: ""
   # Local data directory for caching
   # 本地数据缓存目录
   data_dir: "./data"
-  # Fallback pricing file: fills in models missing from the catalog. Edits are
-  # detected by content hash at the next hash check and reloaded without restart.
-  # 备用定价文件：只补目录缺失的模型。修改后在下一次哈希检查时按内容哈希自动重载，无需重启。
+  # Fallback pricing file: fills in missing models AND inherits advanced pricing fields
+  # (priority/flex tiers, 1h cache, long-context ladders, per-image rates) absent from models.dev.
+  # Edits are detected by content hash at the next hash check and reloaded without restart.
+  # 备用定价文件：补齐缺失模型，并按字段级继承 models.dev 中缺失的高阶计费字段
+  # （Priority 档价、1h 缓存、长上下文阶梯、图片按张/Token 价）。修改后自动热重载，无需重启。
   fallback_file: "./resources/model-pricing/model_prices_and_context_window.json"
   # Override patch file (optional, highest priority): entries are shallow-merged
   # field-by-field over catalog/fallback data; a null field value removes that field.

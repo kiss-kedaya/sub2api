@@ -151,20 +151,22 @@ func fillGlobalPricingFallback(pricingService *PricingService, models []Supporte
 }
 
 // pricingNeedsFallback 判定一个 ChannelModelPricing 是否需要走全局回落。
-// 价格全部缺失（无 flat 字段且无任何带价 interval）即视为未配置。
+// 价格全部缺失（无 flat 字段且无任何带价/带倍率 interval）即视为未配置；
+// 只要管理员配置了任一价格或倍率字段，绝不用全局定价覆盖。
 func pricingNeedsFallback(p *ChannelModelPricing) bool {
 	if p == nil {
 		return true
 	}
 	if p.InputPrice != nil || p.OutputPrice != nil ||
 		p.CacheWritePrice != nil || p.CacheWrite1hPrice != nil || p.CacheWrite12hPrice != nil || p.CacheReadPrice != nil ||
-		p.ImageOutputPrice != nil || p.PerRequestPrice != nil {
+		p.ImageInputPrice != nil || p.ImageOutputPrice != nil || p.PerRequestPrice != nil {
 		return false
 	}
 	for _, iv := range p.Intervals {
 		if iv.InputPrice != nil || iv.OutputPrice != nil ||
 			iv.CacheWritePrice != nil || iv.CacheWrite1hPrice != nil || iv.CacheWrite12hPrice != nil || iv.CacheReadPrice != nil ||
-			iv.PerRequestPrice != nil {
+			iv.PerRequestPrice != nil || iv.InputMultiplier != nil || iv.OutputMultiplier != nil ||
+			iv.CacheWriteMultiplier != nil || iv.CacheReadMultiplier != nil {
 			return false
 		}
 	}
