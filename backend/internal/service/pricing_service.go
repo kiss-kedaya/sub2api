@@ -340,6 +340,7 @@ type openAIImageFallbackLogKey struct {
 type PricingService struct {
 	cfg                    *config.Config
 	remoteClient           PricingRemoteClient
+	downloadMu             sync.Mutex
 	mu                     sync.RWMutex
 	pricingData            map[string]*LiteLLMModelPricing
 	baseNameIndex          map[string]*LiteLLMModelPricing
@@ -719,6 +720,9 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	if s == nil || s.cfg == nil {
 		return fmt.Errorf("pricing service config is nil")
 	}
+	s.downloadMu.Lock()
+	defer s.downloadMu.Unlock()
+
 	remoteURL, err := s.validatePricingURL(s.cfg.Pricing.RemoteURL)
 	if err != nil {
 		return err
@@ -747,9 +751,11 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	)
 	if condClient, ok := s.remoteClient.(PricingConditionalRemoteClient); ok {
 		ifNoneMatch := ""
+		var requestGen uint64
 		if useETag && !hasHashURL {
 			s.mu.RLock()
 			ifNoneMatch = strings.TrimSpace(s.localETag)
+			requestGen = s.catalogGen
 			s.mu.RUnlock()
 		}
 		res, fetchErr := condClient.FetchPricingJSONConditional(ctx, remoteURL, ifNoneMatch)
@@ -766,15 +772,19 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 			now := time.Now()
 			etag := strings.TrimSpace(res.ETag)
 			s.mu.Lock()
+			if s.catalogGen != requestGen {
+				s.mu.Unlock()
+				return nil
+			}
 			s.lastUpdated = now
 			if etag != "" {
 				s.localETag = etag
 			}
 			diskDigest := s.localBodyDigest
-			s.mu.Unlock()
 			if etag != "" && diskDigest != "" {
 				s.saveLocalETag(remoteURL, diskDigest, etag)
 			}
+			s.mu.Unlock()
 			_ = os.Chtimes(s.getPricingFilePath(), now, now)
 			logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Remote ETag unchanged (304 Not Modified), skipping download")
 			return nil
@@ -840,7 +850,11 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	s.baseNameIndexSourceLen = len(data)
 	s.lastUpdated = time.Now()
 	s.localHash = syncHash
-	s.localETag = newETag
+	if bodySaved {
+		s.localETag = newETag
+	} else {
+		s.localETag = ""
+	}
 	s.localBodyDigest = diskDigest
 	s.catalogGen++
 	s.customFilesHash = customFilesHash
@@ -1199,10 +1213,16 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 		lk := strings.ToLower(key)
 		lowerKeys[lk] = append(lowerKeys[lk], key)
 	}
-	for name, patch := range overrides {
+	overrideNames := make([]string, 0, len(overrides))
+	for name := range overrides {
+		overrideNames = append(overrideNames, name)
+	}
+	sort.Strings(overrideNames)
+	for _, name := range overrideNames {
 		if _, exact := rawData[name]; exact {
 			continue
 		}
+		patch := overrides[name]
 		targets := lowerKeys[strings.ToLower(name)]
 		sort.Strings(targets)
 		for _, target := range targets {
@@ -1417,6 +1437,14 @@ func (s *PricingService) mergeFallbackPricingData(data map[string]*LiteLLMModelP
 	}
 	merged := 0
 	enriched := 0
+	lowerIndex := make(map[string]string, len(data))
+	for key := range data {
+		lower := strings.ToLower(key)
+		prev, ok := lowerIndex[lower]
+		if !ok || (key == lower && prev != lower) || (prev != lower && key < prev) {
+			lowerIndex[lower] = key
+		}
+	}
 	for modelName, pricing := range fallbackData {
 		if existing, ok := data[modelName]; ok {
 			if mergeMissingAdvancedPricingFields(existing, pricing) {
@@ -1424,13 +1452,11 @@ func (s *PricingService) mergeFallbackPricingData(data map[string]*LiteLLMModelP
 			}
 			continue
 		}
-		if lower := strings.ToLower(modelName); lower != modelName {
-			if existing, ok := data[lower]; ok {
-				if mergeMissingAdvancedPricingFields(existing, pricing) {
-					enriched++
-				}
-				continue
+		if primaryKey, ok := lowerIndex[strings.ToLower(modelName)]; ok {
+			if mergeMissingAdvancedPricingFields(data[primaryKey], pricing) {
+				enriched++
 			}
+			continue
 		}
 		data[modelName] = pricing
 		merged++

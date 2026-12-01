@@ -638,6 +638,10 @@ func mergeMissingAdvancedPricingFields(dst, fb *LiteLLMModelPricing) bool {
 			dst.OutputCostPerTokenExplicit = fb.OutputCostPerTokenExplicit
 			changed = true
 		}
+		if dst.TokenPricingAbsent && !fb.TokenPricingAbsent && (dst.InputCostPerToken > 0 || dst.OutputCostPerToken > 0) {
+			dst.TokenPricingAbsent = false
+			changed = true
+		}
 	}
 
 	// Priority / Flex service tier fields.
