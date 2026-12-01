@@ -145,6 +145,74 @@ func TestPrepareGrokModerationRefusalOpenAIResult(t *testing.T) {
 
 func ptrGrokPrice(v float64) *float64 { return &v }
 
+func TestGrokModerationRefusalPriceSurvivesSnapshotAndCopy(t *testing.T) {
+	svc := &APIKeyService{}
+	for _, tc := range []struct {
+		name     string
+		price    *float64
+		wantCost float64
+	}{
+		{name: "nil uses default", price: nil, wantCost: 0.1},
+		{name: "explicit zero disables", price: ptrGrokPrice(0), wantCost: 0},
+		{name: "custom price", price: ptrGrokPrice(0.25), wantCost: 0.25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := &Group{ID: 25, Platform: PlatformGrok, GrokModerationRefusalPrice: tc.price}
+			key := &APIKey{Group: group, GroupID: &group.ID, User: &User{ID: 1}}
+			snapshot := svc.snapshotFromAPIKey(t.Context(), key)
+			require.NotNil(t, snapshot)
+			require.NotNil(t, snapshot.Group)
+			require.True(t, snapshot.Group.GrokModerationRefusalConfigLoaded)
+
+			encoded, err := json.Marshal(snapshot)
+			require.NoError(t, err)
+			var decoded APIKeyAuthSnapshot
+			require.NoError(t, json.Unmarshal(encoded, &decoded))
+
+			loaded, used, err := svc.applyAuthCacheEntry("local-auth-fixture", &APIKeyAuthCacheEntry{Snapshot: &decoded})
+			require.NoError(t, err)
+			require.True(t, used)
+			require.NotNil(t, loaded)
+			require.NotNil(t, loaded.Group)
+			require.Equal(t, tc.price, loaded.Group.GrokModerationRefusalPrice)
+			require.InDelta(t, tc.wantCost, GrokModerationRefusalBilledCost(loaded.Group), 1e-12)
+
+			for _, clone := range []*Group{cloneSchedulerGroup(group), cloneGroupForDuplicate(group, "local-copy")} {
+				require.Equal(t, tc.price, clone.GrokModerationRefusalPrice)
+				require.InDelta(t, tc.wantCost, GrokModerationRefusalBilledCost(clone), 1e-12)
+				if tc.price != nil {
+					require.NotSame(t, tc.price, clone.GrokModerationRefusalPrice)
+				}
+			}
+		})
+	}
+
+	// Rolling upgrade guard: legacy Grok snapshots written before this fix lack
+	// grok_moderation_refusal_config_loaded and must miss cache to reload from DB.
+	var legacyGrok APIKeyAuthGroupSnapshot
+	require.NoError(t, json.Unmarshal([]byte(`{"id":25,"platform":"grok"}`), &legacyGrok))
+	require.Nil(t, legacyGrok.GrokModerationRefusalPrice)
+	require.False(t, legacyGrok.GrokModerationRefusalConfigLoaded)
+	_, used, err := svc.applyAuthCacheEntry("local-auth-fixture", &APIKeyAuthCacheEntry{
+		Snapshot: &APIKeyAuthSnapshot{Version: apiKeyAuthSnapshotVersion, TeamIdentityLoaded: true, Group: &legacyGrok},
+	})
+	require.NoError(t, err)
+	require.False(t, used, "legacy Grok snapshots without grok_moderation_refusal_config_loaded must reload from DB")
+
+	// Non-Grok snapshots without grok_moderation_refusal_config_loaded remain valid.
+	var legacyOpenAI APIKeyAuthGroupSnapshot
+	require.NoError(t, json.Unmarshal([]byte(`{"id":1,"platform":"openai"}`), &legacyOpenAI))
+	loadedOpenAI, used, err := svc.applyAuthCacheEntry("local-auth-fixture", &APIKeyAuthCacheEntry{
+		Snapshot: &APIKeyAuthSnapshot{Version: apiKeyAuthSnapshotVersion, TeamIdentityLoaded: true, Group: &legacyOpenAI},
+	})
+	require.NoError(t, err)
+	require.True(t, used)
+	require.NotNil(t, loadedOpenAI)
+
+	// Explicit 0 in GrokModerationRefusalPrice counts as a hydrated pricing field.
+	require.False(t, groupMediaPricingLooksIncomplete(&Group{GrokModerationRefusalPrice: ptrGrokPrice(0)}))
+}
+
 func TestIsGrokPlatformContentPolicyRejection(t *testing.T) {
 	if !IsGrokPlatformContentPolicyRejection(PlatformGrok,
 		errors.New("grok content policy rejection: text is sensitive")) {

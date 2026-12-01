@@ -117,15 +117,20 @@ type APIKeyAuthGroupSnapshot struct {
 	// ToolPricingConfigLoaded distinguishes snapshots written by binaries that
 	// include ToolRateIndependent / ToolRateMultiplier / FetchPricePer1k from
 	// older shared-Redis snapshots written during blue-green rollout.
-	ToolPricingConfigLoaded         bool                  `json:"tool_pricing_config_loaded,omitempty"`
-	AudioRealtimePricePerMin        *float64              `json:"audio_realtime_price_per_min,omitempty"`
-	AudioTTSPricePerMillionChars    *float64              `json:"audio_tts_price_per_million_chars,omitempty"`
-	AudioSTTPricePerHour            *float64              `json:"audio_stt_price_per_hour,omitempty"`
-	LongContextPricingEnabled       bool                  `json:"long_context_pricing_enabled"`
-	ModelPricing                    []ChannelModelPricing `json:"model_pricing,omitempty"`
-	ClaudeCodeOnly                  bool                  `json:"claude_code_only"`
-	FallbackGroupID                 *int64                `json:"fallback_group_id,omitempty"`
-	FallbackGroupIDOnInvalidRequest *int64                `json:"fallback_group_id_on_invalid_request,omitempty"`
+	ToolPricingConfigLoaded    bool     `json:"tool_pricing_config_loaded,omitempty"`
+	GrokModerationRefusalPrice *float64 `json:"grok_moderation_refusal_price,omitempty"`
+	// GrokModerationRefusalConfigLoaded distinguishes snapshots written by binaries
+	// that select and serialize GrokModerationRefusalPrice from legacy shared-Redis
+	// snapshots written before the fix (where nil would silently fall back to $0.10).
+	GrokModerationRefusalConfigLoaded bool                  `json:"grok_moderation_refusal_config_loaded,omitempty"`
+	AudioRealtimePricePerMin          *float64              `json:"audio_realtime_price_per_min,omitempty"`
+	AudioTTSPricePerMillionChars      *float64              `json:"audio_tts_price_per_million_chars,omitempty"`
+	AudioSTTPricePerHour              *float64              `json:"audio_stt_price_per_hour,omitempty"`
+	LongContextPricingEnabled         bool                  `json:"long_context_pricing_enabled"`
+	ModelPricing                      []ChannelModelPricing `json:"model_pricing,omitempty"`
+	ClaudeCodeOnly                    bool                  `json:"claude_code_only"`
+	FallbackGroupID                   *int64                `json:"fallback_group_id,omitempty"`
+	FallbackGroupIDOnInvalidRequest   *int64                `json:"fallback_group_id_on_invalid_request,omitempty"`
 
 	// Model routing is used by gateway account selection, so it must be part of auth cache snapshot.
 	// Only anthropic groups use these fields; others may leave them empty.

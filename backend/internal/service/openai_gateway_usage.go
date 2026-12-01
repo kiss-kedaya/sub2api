@@ -1217,7 +1217,7 @@ func groupMediaPricingLooksIncomplete(group *Group) bool {
 	if len(group.ModelPricing) > 0 || group.LongContextPricingEnabled {
 		return false
 	}
-	if group.OCRPricePer1kPages != nil || group.SearchPricePer1k != nil || group.FetchPricePer1k != nil ||
+	if group.OCRPricePer1kPages != nil || group.GrokModerationRefusalPrice != nil || group.SearchPricePer1k != nil || group.FetchPricePer1k != nil ||
 		group.AudioRealtimePricePerMin != nil ||
 		group.AudioTTSPricePerMillionChars != nil ||
 		group.AudioSTTPricePerHour != nil ||
