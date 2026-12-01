@@ -333,17 +333,25 @@ func TestUpstreamChannelClientNewAPITokensCRUDRevealAndRedeem(t *testing.T) {
 	require.True(t, statusOnlyCalled.Load())
 	require.Equal(t, "disabled", updatedStatus.Status)
 
-	// Metadata-only edit on active finite-quota key is refused to prevent live quota overwrite
+	// Metadata-only edit on active finite-quota key (even combined with disable) is refused to prevent live quota overwrite
 	newName := "prod-renamed"
+	statusOnlyCalled.Store(false)
 	_, err = client.NewAPIUpdateAPIKey(context.Background(), server.URL, "", sess, 10, UpstreamAPIKeyUpdateRequest{Name: &newName})
 	require.ErrorContains(t, err, "active finite-quota")
-
-	// Disabling + editing metadata succeeds safely (disables first via status_only, then PUTs merged metadata)
 	_, err = client.NewAPIUpdateAPIKey(context.Background(), server.URL, "", sess, 10, UpstreamAPIKeyUpdateRequest{Name: &newName, Status: &disabled})
+	require.ErrorContains(t, err, "active finite-quota")
+	require.False(t, statusOnlyCalled.Load(), "refused combined edit must not prematurely disable the key")
+
+	// Editing metadata with explicit remain_quota succeeds and preserves model_limits while applying status via status_only
+	explicitRemain := 3.0
+	_, err = client.NewAPIUpdateAPIKey(context.Background(), server.URL, "", sess, 10, UpstreamAPIKeyUpdateRequest{
+		Name: &newName, Status: &disabled, RemainQuota: &explicitRemain,
+	})
 	require.NoError(t, err)
 	require.Equal(t, "prod-renamed", fullUpdatePayload["name"])
 	require.Equal(t, true, fullUpdatePayload["model_limits_enabled"])
 	require.Equal(t, "gpt-4o", fullUpdatePayload["model_limits"])
+	require.True(t, statusOnlyCalled.Load())
 
 	// Reveal falls through masked GET /api/token/10 to POST /api/token/10/key and adds sk- prefix
 	revealed, err := client.NewAPIRevealAPIKey(context.Background(), server.URL, "", sess, 10)
@@ -463,7 +471,7 @@ func TestUpstreamChannelClientNewAPIReviewHardening(t *testing.T) {
 			case r.URL.Path == "/api/status":
 				writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000}})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/token/":
-				if r.URL.Query().Get("p") == "1" {
+				if r.URL.Query().Get("p") == "2" {
 					writeJSON(w, http.StatusOK, map[string]any{
 						"success": true,
 						"data": map[string]any{

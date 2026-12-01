@@ -710,7 +710,7 @@ func (c *UpstreamChannelClient) fetchAllNewAPITokens(
 ) ([]newAPITokenWire, error) {
 	collected := make([]newAPITokenWire, 0, newAPITokenListPageSize)
 	seen := make(map[int64]struct{}, newAPITokenListPageSize)
-	for p := 0; p < newAPITokenMaxScanPages; p++ {
+	for p := 1; p <= newAPITokenMaxScanPages; p++ {
 		body, _, err := c.doNewAPI(ctx, siteURL, proxyURL, http.MethodGet,
 			fmt.Sprintf("/api/token/?p=%d&size=%d", p, newAPITokenListPageSize), session, nil)
 		if err != nil {
@@ -747,7 +747,25 @@ func (c *UpstreamChannelClient) fetchAllNewAPITokens(
 	return collected, nil
 }
 
-// NewAPIListAPIKeys lists New API tokens via GET /api/token/?p=<page-1>&size=<pageSize>.
+func safePageSliceBounds(total, page, pageSize int) (int, int) {
+	if total <= 0 || page < 1 || pageSize < 1 {
+		return 0, 0
+	}
+	if page-1 > total/pageSize {
+		return total, total
+	}
+	start := (page - 1) * pageSize
+	if start >= total {
+		return total, total
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	return start, end
+}
+
+// NewAPIListAPIKeys lists New API tokens via GET /api/token/?p=<page>&size=<pageSize> (1-based).
 // Unfiltered calls use upstream server-side pagination; filtered calls scan upstream
 // pages (bounded) so tokens beyond page 1 remain searchable and reachable.
 func (c *UpstreamChannelClient) NewAPIListAPIKeys(
@@ -764,8 +782,8 @@ func (c *UpstreamChannelClient) NewAPIListAPIKeys(
 	if pageSize < 1 {
 		pageSize = 20
 	}
-	if pageSize > 200 {
-		pageSize = 200
+	if pageSize > newAPITokenListPageSize {
+		pageSize = newAPITokenListPageSize
 	}
 
 	searchLower := strings.ToLower(strings.TrimSpace(query.Search))
@@ -783,7 +801,7 @@ func (c *UpstreamChannelClient) NewAPIListAPIKeys(
 
 	if !hasFilters {
 		body, _, err := c.doNewAPI(ctx, siteURL, proxyURL, http.MethodGet,
-			fmt.Sprintf("/api/token/?p=%d&size=%d", page-1, pageSize), session, nil)
+			fmt.Sprintf("/api/token/?p=%d&size=%d", page, pageSize), session, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -796,15 +814,19 @@ func (c *UpstreamChannelClient) NewAPIListAPIKeys(
 			items = append(items, decodeNewAPIToken(raw, quotaPerUnit))
 		}
 		if hasTotal {
+			effectiveSize := pageSize
+			if len(items) > 0 && len(items) < effectiveSize && upstreamTotal > int64(len(items)) && page == 1 {
+				effectiveSize = len(items)
+			}
 			pages := 0
-			if pageSize > 0 && upstreamTotal > 0 {
-				pages = int((upstreamTotal + int64(pageSize) - 1) / int64(pageSize))
+			if effectiveSize > 0 && upstreamTotal > 0 {
+				pages = int((upstreamTotal + int64(effectiveSize) - 1) / int64(effectiveSize))
 			}
 			return &UpstreamAPIKeyPage{
 				Items:    items,
 				Total:    upstreamTotal,
 				Page:     page,
-				PageSize: pageSize,
+				PageSize: effectiveSize,
 				Pages:    pages,
 			}, nil
 		}
@@ -813,14 +835,7 @@ func (c *UpstreamChannelClient) NewAPIListAPIKeys(
 		if len(items) > pageSize {
 			total := int64(len(items))
 			pages := int((total + int64(pageSize) - 1) / int64(pageSize))
-			start := (page - 1) * pageSize
-			if start > len(items) {
-				start = len(items)
-			}
-			end := start + pageSize
-			if end > len(items) {
-				end = len(items)
-			}
+			start, end := safePageSliceBounds(len(items), page, pageSize)
 			return &UpstreamAPIKeyPage{
 				Items:    items[start:end],
 				Total:    total,
@@ -829,7 +844,7 @@ func (c *UpstreamChannelClient) NewAPIListAPIKeys(
 				Pages:    pages,
 			}, nil
 		}
-		total := int64((page-1)*pageSize + len(items))
+		total := int64(page-1)*int64(pageSize) + int64(len(items))
 		pages := page
 		if len(items) == 0 && page > 1 {
 			pages = page - 1
@@ -875,14 +890,7 @@ func (c *UpstreamChannelClient) NewAPIListAPIKeys(
 	if pageSize > 0 {
 		pages = int((total + int64(pageSize) - 1) / int64(pageSize))
 	}
-	start := (page - 1) * pageSize
-	if start > len(filtered) {
-		start = len(filtered)
-	}
-	end := start + pageSize
-	if end > len(filtered) {
-		end = len(filtered)
-	}
+	start, end := safePageSliceBounds(len(filtered), page, pageSize)
 	return &UpstreamAPIKeyPage{
 		Items:    filtered[start:end],
 		Total:    total,
@@ -1069,51 +1077,48 @@ func (c *UpstreamChannelClient) NewAPIUpdateAPIKey(
 	if req.Quota != nil && *req.Quota < 0 {
 		return nil, errors.New("quota must be non-negative")
 	}
-
-	// When disabling along with metadata edits, disable first via ?status_only=true
-	// so live traffic stops consuming quota before we read remain_quota for PUT /api/token/.
-	disabledFirst := false
-	if hasStatus && statusCode == 2 {
-		body, _, err := c.doNewAPI(ctx, siteURL, proxyURL, http.MethodPut, "/api/token/?status_only=true", session, map[string]any{
-			"id":     id,
-			"status": statusCode,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if err := decodeNewAPIJSON(body, nil); err != nil {
-			return nil, err
-		}
-		disabledFirst = true
-	}
-
-	existing, err := c.fetchNewAPITokenByID(ctx, siteURL, proxyURL, session, id)
-	if err != nil {
-		if disabledFirst {
-			return nil, fmt.Errorf("key status disabled, but failed to load key for metadata update: %w", err)
-		}
-		return nil, err
-	}
-
-	explicitQuota := req.RemainQuota != nil || req.Quota != nil || req.UnlimitedQuota != nil
-	// New API PUT /api/token/ unconditionally overwrites remain_quota with no CAS or
-	// partial-update API; refuse metadata-only read-merge-write on an active finite key
-	// so concurrent usage cannot be overwritten with a stale remain_quota snapshot.
-	if !explicitQuota && !disabledFirst && existing.Status == 1 && !existing.UnlimitedQuota {
-		return nil, errInvalidUpstreamChannel("cannot safely edit metadata on an active finite-quota New API key without risking quota overwrite; disable the key first or explicitly set remain_quota")
-	}
-
-	merged := *existing
-	merged.ID = id
-	if disabledFirst {
-		merged.Status = 2
-	}
+	var validatedName *string
 	if req.Name != nil {
 		trimmed := strings.TrimSpace(*req.Name)
 		if trimmed == "" {
 			return nil, errors.New("api key name is required")
 		}
-		merged.Name = trimmed
+		validatedName = &trimmed
+	}
+	var validatedExpiredTime *int64
+	if req.ExpiresAt != nil {
+		rawExp := strings.TrimSpace(*req.ExpiresAt)
+		if rawExp == "" {
+			v := int64(-1)
+			validatedExpiredTime = &v
+		} else {
+			parsed := parseUpstreamChannelTime(rawExp)
+			if parsed == nil {
+				return nil, errors.New("invalid expires_at timestamp")
+			}
+			v := parsed.Unix()
+			validatedExpiredTime = &v
+		}
+	}
+
+	existing, err := c.fetchNewAPITokenByID(ctx, siteURL, proxyURL, session, id)
+	if err != nil {
+		return nil, err
+	}
+
+	explicitQuota := req.RemainQuota != nil || req.Quota != nil || req.UnlimitedQuota != nil
+	// New API PUT /api/token/ unconditionally overwrites remain_quota with no CAS or
+	// partial-update API; even disabling immediately before PUT does not lock in-flight
+	// quota settlement. Refuse metadata-only read-merge-write while the key is active
+	// with finite quota; disable it separately first or explicitly set remain_quota.
+	if !explicitQuota && existing.Status == 1 && !existing.UnlimitedQuota {
+		return nil, errInvalidUpstreamChannel("cannot safely edit metadata on an active finite-quota New API key without risking quota overwrite; disable the key first via status toggle or explicitly set remain_quota")
+	}
+
+	merged := *existing
+	merged.ID = id
+	if validatedName != nil {
+		merged.Name = *validatedName
 	}
 	if req.GroupName != nil {
 		merged.Group = strings.TrimSpace(*req.GroupName)
@@ -1148,17 +1153,8 @@ func (c *UpstreamChannelClient) NewAPIUpdateAPIKey(
 			merged.RemainQuota = int64(math.Round(remainUSD * quotaPerUnit))
 		}
 	}
-	if req.ExpiresAt != nil {
-		rawExp := strings.TrimSpace(*req.ExpiresAt)
-		if rawExp == "" {
-			merged.ExpiredTime = -1
-		} else {
-			parsed := parseUpstreamChannelTime(rawExp)
-			if parsed == nil {
-				return nil, errors.New("invalid expires_at timestamp")
-			}
-			merged.ExpiredTime = parsed.Unix()
-		}
+	if validatedExpiredTime != nil {
+		merged.ExpiredTime = *validatedExpiredTime
 	}
 	allowIPs := ""
 	if merged.AllowIPs != nil {
@@ -1182,21 +1178,15 @@ func (c *UpstreamChannelClient) NewAPIUpdateAPIKey(
 	}
 	body, _, err := c.doNewAPI(ctx, siteURL, proxyURL, http.MethodPut, "/api/token/", session, payload)
 	if err != nil {
-		if disabledFirst {
-			return nil, fmt.Errorf("key status disabled, but metadata update failed: %w", err)
-		}
 		return nil, err
 	}
 	var updated newAPITokenWire
 	if err := decodeNewAPIJSON(body, &updated); err != nil {
-		if disabledFirst {
-			return nil, fmt.Errorf("key status disabled, but metadata response decode failed: %w", err)
-		}
 		return nil, err
 	}
 
 	// Regular PUT /api/token/ on New API v0.9+ ignores status changes unless ?status_only=true is called.
-	if hasStatus && !disabledFirst && statusCode != existing.Status {
+	if hasStatus && statusCode != existing.Status {
 		statusBody, _, statusErr := c.doNewAPI(ctx, siteURL, proxyURL, http.MethodPut, "/api/token/?status_only=true", session, map[string]any{
 			"id":     id,
 			"status": statusCode,

@@ -501,11 +501,12 @@ describe('ApiKeysPanel New API tokens & pool import', () => {
     await saveBtn!.trigger('click')
     await flushPromises()
 
-    expect(upstreamApi.updateUpstreamAPIKey).toHaveBeenCalledWith(
-      2,
-      21,
-      expect.not.objectContaining({ remain_quota: expect.anything(), unlimited_quota: expect.anything() })
-    )
+    expect(upstreamApi.updateUpstreamAPIKey).toHaveBeenCalledTimes(1)
+    const [callChannelID, callKeyID, callPayload] = vi.mocked(upstreamApi.updateUpstreamAPIKey).mock.calls[0]
+    expect(callChannelID).toBe(2)
+    expect(callKeyID).toBe(21)
+    expect(callPayload).not.toHaveProperty('remain_quota')
+    expect(callPayload).not.toHaveProperty('unlimited_quota')
 
     // Start import, cancel before reveal resolves -> accountsAPI.create must NOT run
     await wrapper.find('[data-test="import-key-btn"]').trigger('click')

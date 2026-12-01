@@ -11,7 +11,7 @@
         />
       </template>
       <template #right>
-        <div class="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+        <div class="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
           <Select
             v-model="siteKindFilter"
             :options="siteKindFilterOptions"
@@ -41,7 +41,115 @@
     <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
     <UAlert v-if="notice" color="success" variant="subtle" icon="i-lucide-check-circle-2" :title="notice" />
 
-    <div class="card overflow-x-auto rounded-xl">
+    <div class="card overflow-hidden rounded-xl">
+      <div class="divide-y divide-default md:hidden">
+        <article v-for="channel in rows" :key="`mobile-${channel.id}`" class="space-y-2.5 p-3.5 text-sm">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <p class="font-medium text-highlighted">{{ channel.name }}</p>
+                <UBadge
+                  :color="channel.site_kind === 'newapi' ? 'primary' : 'neutral'"
+                  :variant="channel.site_kind === 'newapi' ? 'soft' : 'subtle'"
+                  size="sm"
+                >
+                  {{ siteKindLabel(channel.site_kind) }}
+                </UBadge>
+              </div>
+              <p class="mt-0.5 break-all text-xs text-muted">{{ channel.site_url }}</p>
+            </div>
+            <UBadge :color="channel.status === 'active' ? 'success' : 'neutral'" variant="subtle" size="sm" class="shrink-0">
+              {{ channel.status === 'active' ? t('upstreamChannels.common.active') : t('upstreamChannels.common.disabled') }}
+            </UBadge>
+          </div>
+          <p v-if="channel.tags?.length" class="flex flex-wrap gap-1">
+            <UBadge v-for="tag in channel.tags" :key="tag" size="sm" variant="subtle" color="neutral">{{ tag }}</UBadge>
+          </p>
+          <div class="space-y-1 text-xs text-muted">
+            <p class="text-highlighted">
+              <span v-if="channel.site_kind === 'newapi' && channel.auth_user_id" class="font-mono">
+                UID #{{ channel.auth_user_id }}
+              </span>
+              <span
+                v-if="displayUsername(channel)"
+                :class="channel.site_kind === 'newapi' && channel.auth_user_id ? 'ml-1.5 text-muted' : ''"
+              >
+                {{ displayUsername(channel) }}
+              </span>
+              <span v-if="!displayUsername(channel) && !(channel.site_kind === 'newapi' && channel.auth_user_id)">—</span>
+            </p>
+            <p>
+              <template v-if="channel.site_kind === 'newapi'">
+                <span v-if="channel.has_access_token">{{ t('upstreamChannels.channels.tokenStored') }}</span>
+                <span v-else-if="channel.has_password">{{ t('upstreamChannels.channels.passwordStored') }}</span>
+                <span v-else>{{ t('upstreamChannels.channels.noCredential') }}</span>
+              </template>
+              <template v-else>
+                {{ channel.has_password ? t('upstreamChannels.channels.passwordStored') : t('upstreamChannels.channels.noCredential') }}
+              </template>
+              <span v-if="channel.turnstile_enabled">
+                · {{ t('upstreamChannels.channels.captchaLabel') }} {{ channel.captcha_provider || '—' }}
+              </span>
+            </p>
+            <p class="tabular-nums">
+              {{ t('upstreamChannels.channels.sessionLabel') }}:
+              <span :class="channel.has_session ? 'text-emerald-600 dark:text-emerald-400' : ''">
+                {{ channel.has_session ? t('upstreamChannels.channels.signedIn') : t('upstreamChannels.channels.signedOut') }}
+              </span>
+              <span v-if="channel.last_login_at"> · {{ t('upstreamChannels.channels.lastLogin') }} {{ formatTime(channel.last_login_at) }}</span>
+            </p>
+            <p class="tabular-nums">
+              {{ t('upstreamChannels.channels.announcementSync') }}:
+              {{ channel.sync_announcements ? t('upstreamChannels.common.on') : t('upstreamChannels.common.off') }}
+              <span v-if="channel.last_sync_at"> · {{ formatTime(channel.last_sync_at) }}</span>
+            </p>
+            <p v-if="channel.session_error" class="text-red-500">{{ channel.session_error }}</p>
+            <p v-if="channel.last_login_error" class="text-red-500">{{ channel.last_login_error }}</p>
+            <p v-if="channel.last_sync_error" class="text-red-500">{{ channel.last_sync_error }}</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5 border-t border-default/60 pt-2">
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              class="min-h-9"
+              :loading="busyId === channel.id && busyAction === 'login'"
+              :label="channel.site_kind === 'newapi' ? t('upstreamChannels.channels.testConnection') : t('upstreamChannels.channels.signIn')"
+              @click="signIn(channel)"
+            />
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              class="min-h-9"
+              :loading="busyId === channel.id && busyAction === 'balance'"
+              :label="t('upstreamChannels.channels.syncBalance')"
+              @click="readBalance(channel)"
+            />
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              class="min-h-9"
+              :label="t('upstreamChannels.common.edit')"
+              @click="openEdit(channel)"
+            />
+            <UButton
+              size="xs"
+              color="error"
+              variant="outline"
+              class="min-h-9"
+              :label="t('upstreamChannels.common.delete')"
+              @click="askDelete(channel)"
+            />
+          </div>
+        </article>
+        <p v-if="!rows.length && !loading" class="p-8 text-center text-sm text-muted">
+          {{ t('upstreamChannels.channels.empty') }}
+        </p>
+      </div>
+
+      <div class="hidden overflow-x-auto md:block">
       <table class="w-full min-w-[920px] text-sm">
         <thead>
           <tr class="border-b border-default text-left text-xs text-muted">
@@ -167,6 +275,7 @@
           </tr>
         </tbody>
       </table>
+      </div>
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default p-3 text-sm text-muted">
         <span class="tabular-nums">{{ t('upstreamChannels.channels.countSummary', { total }) }}</span>
         <div class="flex items-center gap-2">

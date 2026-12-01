@@ -229,20 +229,32 @@ func (r *upstreamChannelRepository) UpdateUpstreamChannelSession(ctx context.Con
 	return affected > 0, nil
 }
 
-func (r *upstreamChannelRepository) RecordUpstreamChannelLoginFailure(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error {
-	if id <= 0 {
+func (r *upstreamChannelRepository) RecordUpstreamChannelLoginFailure(ctx context.Context, failure service.UpstreamChannelLoginFailure) error {
+	if failure.ChannelID <= 0 {
 		return service.ErrUpstreamChannelInvalid
 	}
-	expectedKind := strings.TrimSpace(expectedSiteKind)
+	expectedKind := strings.TrimSpace(failure.ExpectedSiteKind)
 	if expectedKind == "" {
 		expectedKind = service.UpstreamChannelSiteKindSub2API
 	}
+	recordedAt := failure.RecordedAt.UTC()
+	if recordedAt.IsZero() {
+		recordedAt = time.Now().UTC()
+	}
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE upstream_channels SET
-			last_login_error = $4,
+			last_login_error = $7,
 			updated_at = NOW()
-		WHERE id = $1 AND site_kind = $2 AND site_url = $3`,
-		id, expectedKind, expectedSiteURL, lastLoginError,
+		WHERE id = $1
+		  AND site_kind = $2
+		  AND site_url = $3
+		  AND username = $4
+		  AND password_cipher = $5
+		  AND access_token_cipher = $6
+		  AND (last_login_at IS NULL OR last_login_at < $8)`,
+		failure.ChannelID, expectedKind, failure.ExpectedSiteURL,
+		failure.ExpectedUsername, failure.ExpectedPassword, failure.ExpectedAccessToken,
+		failure.LastLoginError, recordedAt,
 	)
 	return err
 }

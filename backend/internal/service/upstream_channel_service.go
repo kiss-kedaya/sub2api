@@ -252,6 +252,19 @@ type UpstreamChannelSessionUpdate struct {
 	SessionError     string
 }
 
+// UpstreamChannelLoginFailure records a login failure only when the persisted
+// credentials still match the snapshot and no newer login has succeeded.
+type UpstreamChannelLoginFailure struct {
+	ChannelID           int64
+	ExpectedSiteKind    string
+	ExpectedSiteURL     string
+	ExpectedUsername    string
+	ExpectedPassword    string
+	ExpectedAccessToken string
+	RecordedAt          time.Time
+	LastLoginError      string
+}
+
 // UpstreamChannelRepository persists channels, announcements and the shared
 // notification delivery log.
 type UpstreamChannelRepository interface {
@@ -260,7 +273,7 @@ type UpstreamChannelRepository interface {
 	CreateUpstreamChannel(ctx context.Context, channel *UpstreamChannel) error
 	UpdateUpstreamChannel(ctx context.Context, channel *UpstreamChannel) error
 	UpdateUpstreamChannelSession(ctx context.Context, update UpstreamChannelSessionUpdate) (bool, error)
-	RecordUpstreamChannelLoginFailure(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error
+	RecordUpstreamChannelLoginFailure(ctx context.Context, failure UpstreamChannelLoginFailure) error
 	UpdateUpstreamChannelSyncState(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL string, lastSyncAt *time.Time, lastSyncError string) error
 	DeleteUpstreamChannel(ctx context.Context, id int64) error
 	ListUpstreamChannelsForSync(ctx context.Context) ([]UpstreamChannel, error)
@@ -582,10 +595,11 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 			site = checked
 			if existing != nil && strings.TrimSpace(existing.SiteURL) != "" && !sameUpstreamOrigin(existing.SiteURL, site) {
 				originChanged = true
-				// Never reuse encrypted credentials across different origins.
+				// Never reuse encrypted credentials or upstream user IDs across different origins.
 				channel.Password = ""
 				channel.AccessToken = ""
 				channel.RefreshToken = ""
+				channel.AuthUserID = nil
 				channel.SessionExpiresAt = nil
 				channel.SessionError = ""
 				channel.LastLoginAt = nil
@@ -1023,9 +1037,16 @@ func (s *UpstreamChannelService) recordLoginFailure(ctx context.Context, channel
 	if channel == nil || channel.ID <= 0 || err == nil {
 		return
 	}
-	if updateErr := s.repo.RecordUpstreamChannelLoginFailure(
-		ctx, channel.ID, channel.SiteKind, channel.SiteURL, truncateUpstreamChannelText(err.Error()),
-	); updateErr != nil {
+	if updateErr := s.repo.RecordUpstreamChannelLoginFailure(ctx, UpstreamChannelLoginFailure{
+		ChannelID:           channel.ID,
+		ExpectedSiteKind:    channel.SiteKind,
+		ExpectedSiteURL:     channel.SiteURL,
+		ExpectedUsername:    channel.Username,
+		ExpectedPassword:    channel.Password,
+		ExpectedAccessToken: channel.AccessToken,
+		RecordedAt:          time.Now().UTC(),
+		LastLoginError:      truncateUpstreamChannelText(err.Error()),
+	}); updateErr != nil {
 		slog.Warn("upstream_channel_login_record_failed", "channel", channel.ID, "error", updateErr)
 	}
 }
@@ -1443,11 +1464,6 @@ func (s *UpstreamChannelService) syncAll(ctx context.Context) {
 			slog.Warn("upstream_channel_sync_failed", "channel", channel.ID, "error", err)
 		}
 	}
-}
-
-func timePtrUTC(value time.Time) *time.Time {
-	utc := value.UTC()
-	return &utc
 }
 
 func (s *UpstreamChannelService) channelSession(ctx context.Context, id int64) (*UpstreamChannel, *UpstreamChannelSession, string, error) {

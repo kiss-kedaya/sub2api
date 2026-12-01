@@ -28,7 +28,7 @@
         </div>
       </template>
       <template #right>
-        <div class="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+        <div class="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
           <Select
             v-model="statusFilter"
             :options="statusFilterOptions"
@@ -86,7 +86,102 @@
       </div>
     </UAlert>
 
-    <div class="card overflow-x-auto rounded-xl">
+    <div class="card overflow-hidden rounded-xl">
+      <div class="divide-y divide-default md:hidden">
+        <article v-for="key in rows" :key="`mobile-${key.id}`" class="space-y-2.5 p-3.5 text-sm">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="font-medium tabular-nums text-highlighted">{{ key.name || `#${key.id}` }}</p>
+              <p v-if="key.key_masked" class="mt-0.5 break-all font-mono text-xs text-muted">{{ key.key_masked }}</p>
+            </div>
+            <UBadge :color="statusBadgeColor(key.status)" size="sm" variant="subtle" class="shrink-0">
+              {{ statusBadgeLabel(key.status) }}
+            </UBadge>
+          </div>
+          <div class="space-y-1 text-xs tabular-nums">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="whitespace-nowrap text-muted">
+                {{ t('upstreamChannels.apiKeys.colGroup') }}:
+                <span class="text-highlighted">{{ key.group_name || (key.group_id ? `#${key.group_id}` : '—') }}</span>
+                <span v-if="key.group_ratio"> × {{ key.group_ratio }}</span>
+              </span>
+              <span class="text-muted">
+                {{ t('upstreamChannels.apiKeys.expires') }}:
+                {{ key.expires_at ? formatTime(key.expires_at) : t('upstreamChannels.common.never') }}
+              </span>
+            </div>
+            <div class="text-highlighted">
+              <template v-if="isNewAPI">
+                <p v-if="key.unlimited_quota">
+                  {{ t('upstreamChannels.common.unlimited') }}
+                  <span class="text-muted"> · {{ t('upstreamChannels.apiKeys.used') }} ${{ formatMoney(key.quota_used) }}</span>
+                </p>
+                <p v-else>
+                  ${{ formatMoney(key.quota_used) }} / ${{ formatMoney(key.quota) }}
+                  <span class="text-muted"> · {{ t('upstreamChannels.apiKeys.remain') }} ${{ formatMoney(key.remain_quota ?? Math.max(0, key.quota - key.quota_used)) }}</span>
+                </p>
+              </template>
+              <p v-else>
+                {{ formatMoney(key.quota_used) }} / {{ key.quota > 0 ? formatMoney(key.quota) : t('upstreamChannels.common.unlimited') }}
+              </p>
+            </div>
+            <p v-if="!isNewAPI" class="text-muted">
+              5h {{ formatMoney(key.rate_limit_5h) }} · 1d {{ formatMoney(key.rate_limit_1d) }} · 7d {{ formatMoney(key.rate_limit_7d) }}
+            </p>
+            <p v-if="key.ip_whitelist?.length" class="text-muted">{{ t('upstreamChannels.apiKeys.allowIps') }}: {{ key.ip_whitelist.join(', ') }}</p>
+            <p v-if="key.ip_blacklist?.length" class="text-muted">{{ t('upstreamChannels.apiKeys.denyIps') }}: {{ key.ip_blacklist.join(', ') }}</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5 border-t border-default/60 pt-2">
+            <UButton
+              v-if="key.status === 'active' || key.status === 'disabled'"
+              size="xs"
+              color="neutral"
+              variant="outline"
+              class="min-h-9"
+              :loading="togglingId === key.id"
+              :label="key.status === 'active' ? t('upstreamChannels.apiKeys.disable') : t('upstreamChannels.apiKeys.enable')"
+              @click="toggleStatus(key)"
+            />
+            <UButton
+              size="xs"
+              color="primary"
+              variant="soft"
+              class="min-h-9"
+              :label="t('upstreamChannels.apiKeys.importPool')"
+              @click="openImport(key)"
+            />
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              class="min-h-9"
+              :label="t('upstreamChannels.apiKeys.reveal')"
+              @click="reveal(key)"
+            />
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              class="min-h-9"
+              :label="t('upstreamChannels.common.edit')"
+              @click="openEdit(key)"
+            />
+            <UButton
+              size="xs"
+              color="error"
+              variant="outline"
+              class="min-h-9"
+              :label="t('upstreamChannels.common.delete')"
+              @click="askDelete(key)"
+            />
+          </div>
+        </article>
+        <p v-if="!rows.length && !loading" class="p-8 text-center text-sm text-muted">
+          {{ channelId ? t('upstreamChannels.apiKeys.empty') : t('upstreamChannels.apiKeys.pickChannelFirst') }}
+        </p>
+      </div>
+
+      <div class="hidden overflow-x-auto md:block">
       <table class="w-full min-w-[920px] text-sm">
         <thead>
           <tr class="border-b border-default text-left text-xs text-muted">
@@ -111,7 +206,7 @@
                 </span>
               </p>
             </td>
-            <td class="p-3 text-xs">
+            <td class="whitespace-nowrap p-3 text-xs">
               {{ key.group_name || (key.group_id ? `#${key.group_id}` : '—') }}
               <span v-if="key.group_ratio" class="text-muted"> × {{ key.group_ratio }}</span>
             </td>
@@ -200,6 +295,7 @@
           </tr>
         </tbody>
       </table>
+      </div>
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default p-3 text-sm text-muted">
         <span class="tabular-nums">{{ t('upstreamChannels.apiKeys.countSummary', { total }) }}</span>
         <div class="flex items-center gap-2">
@@ -866,12 +962,13 @@ async function confirmImport() {
   const opId = ++importOpSeq
   const cid = channelId.value
   const target = importTarget.value
+  const parsedPriority = String(importForm.priority ?? '').trim() === '' ? NaN : Number(importForm.priority)
   const snapshot = {
     name: importForm.name.trim(),
     platform: importForm.platform,
     base_url: importForm.base_url.trim().replace(/\/+$/, ''),
     concurrency: Math.max(1, Number(importForm.concurrency) || 5),
-    priority: Math.max(0, Number(importForm.priority) || 50),
+    priority: Number.isFinite(parsedPriority) ? Math.max(0, parsedPriority) : 50,
     upstream_billing_probe_enabled: importForm.upstream_billing_probe_enabled,
   }
   importing.value = true

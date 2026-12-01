@@ -136,18 +136,25 @@ func (r *memoryUpstreamChannelRepo) UpdateUpstreamChannelSession(_ context.Conte
 	return true, nil
 }
 
-func (r *memoryUpstreamChannelRepo) RecordUpstreamChannelLoginFailure(_ context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error {
-	ch, ok := r.channels[id]
+func (r *memoryUpstreamChannelRepo) RecordUpstreamChannelLoginFailure(_ context.Context, failure UpstreamChannelLoginFailure) error {
+	ch, ok := r.channels[failure.ChannelID]
 	if !ok {
 		return nil
 	}
-	if ch.SiteKind != expectedSiteKind || ch.SiteURL != expectedSiteURL {
+	if ch.SiteKind != failure.ExpectedSiteKind ||
+		ch.SiteURL != failure.ExpectedSiteURL ||
+		ch.Username != failure.ExpectedUsername ||
+		ch.Password != failure.ExpectedPassword ||
+		ch.AccessToken != failure.ExpectedAccessToken {
+		return nil
+	}
+	if ch.LastLoginAt != nil && !ch.LastLoginAt.Before(failure.RecordedAt) {
 		return nil
 	}
 	cp := cloneChannel(ch)
-	cp.LastLoginError = lastLoginError
+	cp.LastLoginError = failure.LastLoginError
 	cp.UpdatedAt = time.Now().UTC()
-	r.channels[id] = cp
+	r.channels[failure.ChannelID] = cp
 	return nil
 }
 

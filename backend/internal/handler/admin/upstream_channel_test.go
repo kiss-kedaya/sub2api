@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,11 +98,20 @@ func (r *stubUpstreamChannelRepo) UpdateUpstreamChannelSession(_ context.Context
 	return true, nil
 }
 
-func (r *stubUpstreamChannelRepo) RecordUpstreamChannelLoginFailure(_ context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error {
-	if ch, ok := r.channels[id]; ok && ch.SiteKind == expectedSiteKind && ch.SiteURL == expectedSiteURL {
+func (r *stubUpstreamChannelRepo) RecordUpstreamChannelLoginFailure(_ context.Context, failure service.UpstreamChannelLoginFailure) error {
+	ch, ok := r.channels[failure.ChannelID]
+	if !ok {
+		return nil
+	}
+	if ch.SiteKind == failure.ExpectedSiteKind &&
+		ch.SiteURL == failure.ExpectedSiteURL &&
+		ch.Username == failure.ExpectedUsername &&
+		ch.Password == failure.ExpectedPassword &&
+		ch.AccessToken == failure.ExpectedAccessToken &&
+		(ch.LastLoginAt == nil || ch.LastLoginAt.Before(failure.RecordedAt)) {
 		cp := *ch
-		cp.LastLoginError = lastLoginError
-		r.channels[id] = &cp
+		cp.LastLoginError = failure.LastLoginError
+		r.channels[failure.ChannelID] = &cp
 	}
 	return nil
 }
@@ -154,12 +164,14 @@ func (r *stubUpstreamChannelRepo) PruneNotificationDeliveries(_ context.Context,
 func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	var selfHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000, "system_name": "DemoNew"}})
 		case "/api/user/self":
+			selfHits.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"id": 5, "quota": 1500000, "used_quota": 500000, "request_count": 10, "group": "pro"}})
 		case "/api/token/":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -266,8 +278,11 @@ func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T)
 			},
 		},
 	})
+	selfHits.Store(0)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/upstream-monitor/channels/1/balance", nil)
 	router.ServeHTTP(rec, req)
 	require.NotEqual(t, http.StatusOK, rec.Code)
+	require.Zero(t, selfHits.Load(), "authenticated /api/user/self must never be called over plaintext HTTP")
+	require.Contains(t, rec.Body.String(), "HTTPS")
 }
