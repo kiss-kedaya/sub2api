@@ -10,7 +10,37 @@ import (
 	"time"
 )
 
-const upstreamNewAPIMinInterval = time.Minute + time.Second
+const (
+	upstreamNewAPIMinInterval        = time.Minute + time.Second
+	upstreamNewAPILocalDeferralDelay = 65 * time.Second
+	upstreamNewAPIStatusFailureTTL   = 5 * time.Minute
+)
+
+// upstreamNewAPIIsLocalDeferral reports whether result came from this process's
+// per-site 61s pacing budget rather than an upstream HTTP error.
+func upstreamNewAPIIsLocalDeferral(result upstreamBillingProbeHTTPResult) bool {
+	return result.statusCode == 0 && result.failure == "rate_limited"
+}
+
+// upstreamNewAPIAuthFailureBackoff bounds retries for New API 401/403
+// rejections (30m -> 2h -> 6h -> 24h) instead of permanently stopping probes.
+func upstreamNewAPIAuthFailureBackoff(retryCount int) time.Duration {
+	switch {
+	case retryCount <= 1:
+		return 30 * time.Minute
+	case retryCount == 2:
+		return 2 * time.Hour
+	case retryCount == 3:
+		return 6 * time.Hour
+	default:
+		return 24 * time.Hour
+	}
+}
+
+type upstreamNewAPIStatusCacheEntry struct {
+	result    upstreamBillingProbeHTTPResult
+	expiresAt time.Time
+}
 
 type upstreamNewAPICachedRead struct {
 	mu       sync.Mutex
@@ -40,6 +70,31 @@ func upstreamNewAPIResponseIdentity(a *Account, target upstreamBillingProbeTarge
 	identity["effective_headers"] = headers
 	identity["effective_proxy"] = target.proxyURL
 	identity["effective_base"] = base
+	raw, _ := json.Marshal(identity)
+	return sha256.Sum256(raw)
+}
+
+// upstreamNewAPIPublicWalletRoute hashes the effective non-key route (site root,
+// non-Authorization effective headers, and actual proxy URL). Two individually
+// proven keys of the same user on the same site & route share this identity while
+// different tenants (routing headers) or different proxies remain isolated.
+func upstreamNewAPIPublicWalletRoute(a *Account, target upstreamBillingProbeTarget, base string) [32]byte {
+	headers := make(http.Header)
+	headers.Set("Accept", "application/json")
+	if target.apiKey != "" {
+		headers.Set("Authorization", "Bearer "+target.apiKey)
+	}
+	a.ApplyHeaderOverrides(headers)
+	headers.Del("Authorization")
+	siteRoot := upstreamSiteRootURL(base, "/")
+	if canonical := canonicalAccountOpsSite(siteRoot); canonical != "" {
+		siteRoot = canonical
+	}
+	identity := map[string]any{
+		"site_root":         siteRoot,
+		"effective_headers": headers,
+		"effective_proxy":   target.proxyURL,
+	}
 	raw, _ := json.Marshal(identity)
 	return sha256.Sum256(raw)
 }
@@ -120,23 +175,44 @@ func (s *UpstreamBillingProbeService) fetchNewAPIBalance(ctx context.Context, a 
 
 // newAPIStatus is public metadata. Cache it per effective route, without the key;
 // each waiter can cancel without being held by another caller's network I/O.
-// The cache and coalescing are service-instance-local (including failed reads),
-// retained for that service lifetime; they are not a cross-instance site budget.
+// Successful reads stay cached for the service lifetime; failed reads use a
+// short TTL so transient /api/status outages recover without restarting.
 func (s *UpstreamBillingProbeService) newAPIStatus(ctx context.Context, a *Account, target upstreamBillingProbeTarget, base string) upstreamBillingProbeHTTPResult {
 	id := upstreamNewAPIResponseIdentity(a, target, base, true)
-	if cached, ok := s.statusCache.Load(id); ok {
-		if result, ok := cached.(upstreamBillingProbeHTTPResult); ok {
-			return result
+	loadCached := func() (upstreamBillingProbeHTTPResult, bool) {
+		raw, ok := s.statusCache.Load(id)
+		if !ok {
+			return upstreamBillingProbeHTTPResult{}, false
 		}
+		entry, ok := raw.(upstreamNewAPIStatusCacheEntry)
+		if !ok {
+			return upstreamBillingProbeHTTPResult{}, false
+		}
+		if !entry.expiresAt.IsZero() && !s.currentTime().Before(entry.expiresAt) {
+			return upstreamBillingProbeHTTPResult{}, false
+		}
+		return entry.result, true
+	}
+	if cached, ok := loadCached(); ok {
+		return cached
+	}
+	if ctx.Err() != nil {
+		return upstreamBillingProbeHTTPResult{failure: "request_failed"}
 	}
 	pending := s.probeGroup.DoChan(fmt.Sprintf("status:%x", id), func() (any, error) {
-		if cached, ok := s.statusCache.Load(id); ok {
+		if cached, ok := loadCached(); ok {
 			return cached, nil
 		}
 		public := target
 		public.apiKey = ""
-		result := s.fetchUpstreamProbeBody(ctx, a, public, upstreamSiteRootURL(base, upstreamNewAPIStatusPath), upstreamKindProbeMaxBodyBytes)
-		s.statusCache.Store(id, result)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBillingProbeRequestTimeout)
+		defer cancel()
+		result := s.fetchUpstreamProbeBody(fetchCtx, a, public, upstreamSiteRootURL(base, upstreamNewAPIStatusPath), upstreamKindProbeMaxBodyBytes)
+		entry := upstreamNewAPIStatusCacheEntry{result: result}
+		if !upstreamProbeAnswered(result) {
+			entry.expiresAt = s.currentTime().Add(upstreamNewAPIStatusFailureTTL)
+		}
+		s.statusCache.Store(id, entry)
 		return result, nil
 	})
 	select {

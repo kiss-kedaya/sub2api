@@ -14,12 +14,12 @@ import (
 func TestUpstreamMonitorOverviewExecutesAllQueries(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
-	account := mustCreateAccount(t, integrationEntClient, &service.Account{
+	failedAccount := mustCreateAccount(t, integrationEntClient, &service.Account{
 		Name: "000-upstream-overview",
 		Extra: map[string]any{
 			"upstream_billing_rate_sync_enabled": true,
 			"upstream_billing_probe": map[string]any{
-				"status": "ok", "received_at": now.Format(time.RFC3339), "synced_rate_multiplier": 0.7,
+				"status": "ok", "upstream_kind": "sub2api", "received_at": now.Format(time.RFC3339), "synced_rate_multiplier": 0.7,
 				"data": map[string]any{"effective_rate_multiplier": 0.75},
 				"balance": map[string]any{
 					"status": "failed", "received_at": now.Format(time.RFC3339), "last_error": "unavailable",
@@ -28,25 +28,39 @@ func TestUpstreamMonitorOverviewExecutesAllQueries(t *testing.T) {
 			},
 		},
 	})
-	t.Cleanup(func() { require.NoError(t, integrationEntClient.Account.DeleteOneID(account.ID).Exec(ctx)) })
+	t.Cleanup(func() { require.NoError(t, integrationEntClient.Account.DeleteOneID(failedAccount.ID).Exec(ctx)) })
+	healthyAccount := mustCreateAccount(t, integrationEntClient, &service.Account{
+		Name: "001-upstream-overview-ok",
+		Extra: map[string]any{
+			"upstream_billing_probe": map[string]any{
+				"status": "ok", "upstream_kind": "newapi", "received_at": now.Format(time.RFC3339),
+				"balance": map[string]any{
+					"status": "ok", "received_at": now.Format(time.RFC3339),
+					"data": map[string]any{"unlimited": true, "wallet_balance": 12.5, "wallet_status": "available", "unit": "MONITOR"},
+				},
+			},
+		},
+	})
+	t.Cleanup(func() { require.NoError(t, integrationEntClient.Account.DeleteOneID(healthyAccount.ID).Exec(ctx)) })
 	repo := NewUpstreamMonitorRepository(integrationDB)
 	overview, err := repo.Overview(ctx, now)
 	require.NoError(t, err, "the real PostgreSQL parser must accept every overview query")
-	require.GreaterOrEqual(t, overview.TotalAccounts, int64(1))
+	require.GreaterOrEqual(t, overview.TotalAccounts, int64(2))
 	require.GreaterOrEqual(t, overview.Failed, int64(1))
 	currencyFound := false
 	for _, currency := range overview.Currencies {
 		if currency.Unit == "MONITOR" {
 			currencyFound = true
-			require.Equal(t, 7.25, currency.Total)
+			require.Equal(t, 12.5, currency.Total, "failed snapshots must be excluded while healthy New API wallet balances are included")
 			require.EqualValues(t, 1, currency.Accounts)
 		}
 	}
 	require.True(t, currencyFound)
 	found := false
 	for _, item := range overview.Attention {
-		if item.AccountID == account.ID {
+		if item.AccountID == failedAccount.ID {
 			found = true
+			require.Equal(t, "sub2api", item.UpstreamKind)
 			require.Equal(t, 7.25, *item.Balance)
 			require.Equal(t, 0.75, *item.Rate)
 			require.Equal(t, 0.7, *item.RateSynced)

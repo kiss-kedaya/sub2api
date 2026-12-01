@@ -30,4 +30,11 @@ describe('New API balance display', () => {
     expect(wrapper.text()).not.toContain('$0.00')
     wrapper.unmount()
   })
+  it('shows wallet balance alongside unlimited key quota when user_quota is present', () => {
+    const wrapper = render({ unlimited: true, wallet_balance: 209.88, wallet_used: 104.32, wallet_status: 'available', unit: 'USD' })
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toContain('upstreamBalance.unlimited')
+    expect(wrapper.get('[data-testid="upstream-balance-wallet-state"]').text()).toContain('$209.88')
+    expect(wrapper.get('[data-testid="upstream-balance-details"]').get('[data-detail="wallet"]').text()).toContain('$209.88')
+    wrapper.unmount()
+  })
 })

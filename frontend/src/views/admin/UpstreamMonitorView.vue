@@ -34,12 +34,13 @@
         <article class="card p-4">
           <p class="text-xs font-medium text-muted">{{ text('上游总余额', 'Total upstream balance') }}</p>
           <div class="mt-2 space-y-1">
-            <p v-for="currency in overview?.currencies ?? []" :key="currency.unit" class="text-2xl font-semibold tabular-nums">
+            <p v-for="currency in overview?.currencies ?? []" :key="currency.unit" class="text-2xl font-semibold tabular-nums text-highlighted">
               {{ formatMoney(currency.total, currency.unit) }}
             </p>
             <p v-if="!overview?.currencies?.length" class="text-2xl font-semibold text-muted">—</p>
           </div>
           <p class="mt-2 text-xs tabular-nums text-muted">{{ overview?.with_balance ?? 0 }} / {{ overview?.total_accounts ?? 0 }} {{ text('个账号有余额', 'accounts with a balance') }}</p>
+          <p class="mt-1 text-[11px] leading-snug text-muted">{{ tr('admin.upstreamMonitor.balanceNote', '仅统计有效余额快照（已排除读取失败账号）；New API 令牌不限额时取账户钱包余额，同钱包多 Key 按账号分别统计', 'Includes valid balance snapshots only (failed reads excluded); unlimited New API keys use account wallet balance, counted per account when keys share a wallet') }}</p>
         </article>
 
         <article class="card p-4">
@@ -70,7 +71,9 @@
             {{ overview?.healthy ?? 0 }}
             <span class="text-sm font-normal text-muted">/ {{ overview?.total_accounts ?? 0 }}</span>
           </p>
-          <p class="mt-2 text-xs tabular-nums text-muted">{{ text('过期', 'Stale') }} {{ overview?.stale ?? 0 }} · {{ text('失败', 'Failed') }} {{ overview?.failed ?? 0 }} · {{ text('不支持', 'Unsupported') }} {{ overview?.unsupported ?? 0 }}</p>
+          <p class="mt-2 text-xs tabular-nums text-muted">
+            {{ text('过期', 'Stale') }} {{ overview?.stale ?? 0 }} · {{ text('失败', 'Failed') }} {{ overview?.failed ?? 0 }} · {{ text('不支持', 'Unsupported') }} {{ overview?.unsupported ?? 0 }}<template v-if="(overview?.pending ?? 0) > 0"> · {{ tr('admin.upstreamMonitor.pendingShort', '待重试', 'Pending') }} {{ overview?.pending }}</template>
+          </p>
         </article>
 
         <article class="card p-4">
@@ -100,8 +103,10 @@
             @click="openDetail(item)"
           >
             <span class="truncate font-medium">{{ item.name }}</span>
+            <UBadge v-if="item.upstream_kind" :color="kindColor(item.upstream_kind)" variant="subtle" size="xs">{{ kindLabel(item.upstream_kind) }}</UBadge>
             <UBadge :color="statusColor(item.balance_status)" variant="subtle" size="sm">{{ statusLabel(item.balance_status) }}</UBadge>
-            <span v-if="item.unlimited" class="text-muted">{{ text('不限', 'Unlimited') }}</span>
+            <span v-if="item.upstream_kind === 'newapi' && item.wallet_balance != null" class="tabular-nums text-muted">{{ formatMoney(item.wallet_balance, item.unit) }}</span>
+            <span v-else-if="item.unlimited" class="text-muted">{{ text('不限', 'Unlimited') }}</span>
             <span v-else-if="item.balance !== null" class="tabular-nums text-muted">{{ formatMoney(item.balance, item.unit) }}</span>
           </button>
         </div>
@@ -220,17 +225,53 @@
         </template>
       </PageToolbar>
 
+      <div class="overflow-x-auto">
       <UTable :data="rows" :columns="columns" :loading="busy" :ui="tableUi">
         <template #account-cell="{ row }">
-          <p class="flex items-center gap-2 font-medium text-highlighted">
-            <span class="truncate">{{ row.original.name }}</span>
-            <UIcon v-if="row.original.alert_enabled" name="i-lucide-bell-ring" class="size-3.5 text-amber-500" :title="text('已设置余额告警', 'Balance alert enabled')" />
-          </p>
+          <div class="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-highlighted">
+            <span class="min-w-0 truncate">{{ row.original.name }}</span>
+            <UBadge
+              v-if="row.original.upstream_kind"
+              :color="kindColor(row.original.upstream_kind)"
+              variant="subtle"
+              size="xs"
+              class="shrink-0"
+              data-testid="upstream-monitor-kind-badge"
+            >{{ kindLabel(row.original.upstream_kind) }}</UBadge>
+            <UIcon v-if="row.original.alert_enabled" name="i-lucide-bell-ring" class="size-3.5 shrink-0 text-amber-500" :title="text('已设置余额告警', 'Balance alert enabled')" />
+          </div>
           <p class="truncate text-xs tabular-nums text-muted">{{ row.original.notes || `#${row.original.account_id} · ${row.original.platform} · ${row.original.type}` }}</p>
           <p v-if="row.original.notes" class="truncate text-xs tabular-nums text-muted">#{{ row.original.account_id }} · {{ row.original.platform }} · {{ row.original.type }}</p>
         </template>
         <template #balance-cell="{ row }">
-          <p class="font-medium tabular-nums">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</p>
+          <template v-if="row.original.upstream_kind === 'newapi'">
+            <div v-if="row.original.wallet_balance != null" class="space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-medium tabular-nums text-highlighted">{{ formatMoney(row.original.wallet_balance, row.original.unit) }}</span>
+                <UBadge color="info" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.badge', '账户钱包', 'Wallet') }}</UBadge>
+                <UBadge v-if="row.original.unit_assumed" color="warning" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.unitAssumedShort', '默认换算', 'Default ratio') }}</UBadge>
+              </div>
+              <p class="text-xs tabular-nums text-muted">
+                <template v-if="row.original.unlimited">{{ tr('admin.upstreamMonitor.wallet.keyUnlimited', 'Key 不限额', 'Key unlimited') }}</template>
+                <template v-else-if="row.original.balance !== null">{{ tr('admin.upstreamMonitor.wallet.keyQuota', 'Key 额度', 'Key quota') }} {{ formatMoney(row.original.balance, row.original.unit) }}</template>
+              </p>
+            </div>
+            <div v-else class="space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-medium tabular-nums text-highlighted">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</span>
+                <UBadge v-if="row.original.unit_assumed && row.original.balance !== null" color="warning" variant="subtle" size="xs">{{ tr('admin.upstreamMonitor.wallet.unitAssumedShort', '默认换算', 'Default ratio') }}</UBadge>
+              </div>
+              <p v-if="row.original.wallet_status === 'forbidden'" class="text-xs text-warning">
+                {{ tr('admin.upstreamMonitor.wallet.unauthorized', '账户余额未授权', 'Wallet unauthorized') }}
+              </p>
+            </div>
+          </template>
+          <template v-else>
+            <p class="font-medium tabular-nums text-highlighted">{{ row.original.unlimited ? text('不限', 'Unlimited') : row.original.balance === null ? '—' : formatMoney(row.original.balance, row.original.unit) }}</p>
+            <p v-if="row.original.wallet_balance != null && (row.original.balance === null || Math.abs(row.original.wallet_balance - row.original.balance) > 0.005)" class="text-xs tabular-nums text-muted">
+              {{ tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') }} {{ formatMoney(row.original.wallet_balance, row.original.unit) }}
+            </p>
+          </template>
           <p class="text-xs tabular-nums text-muted">{{ row.original.balance_read_at ? new Date(row.original.balance_read_at).toLocaleString() : text('尚未采集', 'Not sampled yet') }}</p>
         </template>
         <template #status-cell="{ row }">
@@ -280,6 +321,7 @@
           </div>
         </template>
       </UTable>
+      </div>
 
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-3 text-sm text-muted">
         <span class="tabular-nums">{{ text(`共 ${total} 个账号`, `${total} accounts`) }}</span>
@@ -342,15 +384,23 @@
 
     <BaseDialog :show="detailOpen" :title="selected ? `${selected.name} · #${selected.account_id}` : ''" @close="closeDetail">
       <div v-if="selected" class="space-y-4">
-        <div class="grid grid-cols-2 gap-3 text-sm">
+        <div class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
           <div class="rounded-lg border border-default p-3">
-            <p class="text-xs text-muted">{{ text('当前余额', 'Current balance') }}</p>
-            <p class="mt-1 text-xl font-semibold tabular-nums">{{ selected.unlimited ? text('不限', 'Unlimited') : selected.balance === null ? '—' : formatMoney(selected.balance, selected.unit) }}</p>
+            <p class="text-xs text-muted">{{ selected.upstream_kind === 'newapi' && selected.wallet_balance != null ? tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') : text('当前余额', 'Current balance') }}</p>
+            <p class="mt-1 text-xl font-semibold tabular-nums text-highlighted">
+              <template v-if="selected.upstream_kind === 'newapi' && selected.wallet_balance != null">{{ formatMoney(selected.wallet_balance, selected.unit) }}</template>
+              <template v-else>{{ selected.unlimited ? text('不限', 'Unlimited') : selected.balance === null ? '—' : formatMoney(selected.balance, selected.unit) }}</template>
+            </p>
+            <p v-if="selected.upstream_kind === 'newapi'" class="mt-1 text-xs tabular-nums text-muted">
+              {{ tr('admin.upstreamMonitor.wallet.keyQuota', 'Key 额度', 'Key quota') }}：{{ selected.unlimited ? tr('admin.upstreamMonitor.wallet.unlimited', '不限', 'Unlimited') : selected.balance === null ? '—' : formatMoney(selected.balance, selected.unit) }}
+              <template v-if="selected.wallet_balance == null && selected.wallet_status === 'forbidden'"> · {{ tr('admin.upstreamMonitor.wallet.unauthorized', '账户余额未授权', 'Wallet unauthorized') }}</template>
+            </p>
+            <p v-if="selected.unit_assumed" class="mt-1 text-[11px] text-warning">{{ tr('admin.upstreamMonitor.wallet.unitAssumedNote', '按 New API 默认比例（500,000 点 = $1）换算；若上游修改比例或币种，金额仅供参考。', 'Converted at New API default ratio (500,000 points = $1); if the upstream changed its ratio or display currency, amounts are approximate.') }}</p>
             <UBadge class="mt-2" :color="statusColor(selected.balance_status)" variant="subtle">{{ statusLabel(selected.balance_status) }}</UBadge>
           </div>
           <div class="rounded-lg border border-default p-3">
             <p class="text-xs text-muted">{{ text('上游倍率', 'Upstream rate') }}</p>
-            <p class="mt-1 text-xl font-semibold tabular-nums">{{ selected.rate === null ? '—' : `× ${selected.rate.toFixed(4)}` }}</p>
+            <p class="mt-1 text-xl font-semibold tabular-nums text-highlighted">{{ selected.rate === null ? '—' : `× ${selected.rate.toFixed(4)}` }}</p>
             <p class="mt-2 text-xs text-muted">{{ selected.rate_sync_enabled ? text('已开启倍率同步', 'Rate sync enabled') : text('仅观察，不写回', 'Observe only') }}</p>
           </div>
         </div>
@@ -389,8 +439,15 @@
           <p v-else class="mt-2 text-xs text-muted">{{ text('上游没有返回额度窗口；余额模式账号只有钱包余额。', 'The upstream reported no quota window; wallet accounts only carry a balance.') }}</p>
         </section>
 
-        <dl class="grid grid-cols-2 gap-2 text-sm">
+        <dl class="grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
           <div><dt class="text-xs text-muted">{{ text('平台', 'Platform') }}</dt><dd>{{ selected.platform }} · {{ selected.type }}</dd></div>
+          <div>
+            <dt class="text-xs text-muted">{{ tr('admin.upstreamMonitor.siteKind.label', '站点类型', 'Site type') }}</dt>
+            <dd class="mt-0.5">
+              <UBadge v-if="selected.upstream_kind" :color="kindColor(selected.upstream_kind)" variant="subtle" size="xs">{{ kindLabel(selected.upstream_kind) }}</UBadge>
+              <span v-else class="text-muted">—</span>
+            </dd>
+          </div>
           <div><dt class="text-xs text-muted">{{ text('账号状态', 'Account status') }}</dt><dd>{{ selected.status }}</dd></div>
         </dl>
 
@@ -520,6 +577,10 @@ import {
 
 const { t, locale } = useI18n()
 const text = (zh: string, en: string) => (locale.value.startsWith('zh') ? zh : en)
+const tr = (key: string, zh: string, en: string) => {
+  const translated = t(key)
+  return translated && translated !== key ? translated : text(zh, en)
+}
 
 // Tabs keep the overview light: new panels are mounted only when opened, so the
 // first paint still issues the same five bounded requests as before.
@@ -578,11 +639,12 @@ const detailRateChanges = ref<UpstreamRateChange[]>([])
 
 const statusItems = computed(() => [
   { label: text('全部状态', 'All statuses'), value: 'all' },
-  { label: text('正常', 'OK'), value: 'ok' },
-  { label: text('数据过期', 'Stale'), value: 'stale' },
-  { label: text('读取失败', 'Failed'), value: 'failed' },
-  { label: text('不支持', 'Unsupported'), value: 'unsupported' },
-  { label: text('未采集', 'Not sampled'), value: 'unknown' },
+  { label: tr('admin.upstreamMonitor.status.ok', '正常', 'OK'), value: 'ok' },
+  { label: tr('admin.upstreamMonitor.status.pending', '读取中', 'Reading'), value: 'pending' },
+  { label: tr('admin.upstreamMonitor.status.stale', '数据过期', 'Stale'), value: 'stale' },
+  { label: tr('admin.upstreamMonitor.status.failed', '读取失败', 'Failed'), value: 'failed' },
+  { label: tr('admin.upstreamMonitor.status.unsupported', '不支持', 'Unsupported'), value: 'unsupported' },
+  { label: tr('admin.upstreamMonitor.status.unknown', '未采集', 'Not sampled'), value: 'unknown' },
 ])
 const platformItems = computed(() => [
   { label: text('全部平台', 'All platforms'), value: 'all' },
@@ -622,7 +684,7 @@ const columns = computed<TableColumn<UpstreamMonitorAccount>[]>(() => [
   { id: 'actions', header: () => text('操作', 'Actions'), meta: { class: { th: 'w-28 text-right', td: 'w-28' } } },
 ])
 const tableUi = {
-  base: 'table-fixed border-separate border-spacing-0',
+  base: 'min-w-[880px] table-fixed border-separate border-spacing-0',
   thead: '[&>tr]:bg-elevated/50 [&>tr]:after:content-none',
   tbody: '[&>tr]:last:[&>td]:border-b-0',
   th: 'py-2 first:rounded-l-lg last:rounded-r-lg border-y border-default first:border-l last:border-r',
@@ -645,19 +707,45 @@ function formatPct(value: number): string {
   return `${value > 0 ? '+' : ''}${value.toFixed(1)}%`
 }
 
+function kindLabel(kind?: string): string {
+  switch (kind) {
+    case 'sub2api':
+      return tr('admin.upstreamMonitor.siteKind.sub2api', 'Sub2API', 'Sub2API')
+    case 'newapi':
+      return tr('admin.upstreamMonitor.siteKind.newapi', 'New API', 'New API')
+    case 'openai_compatible':
+      return tr('admin.upstreamMonitor.siteKind.openai_compatible', 'OpenAI 账单', 'OpenAI billing')
+    case 'official':
+      return tr('admin.upstreamMonitor.siteKind.official', '官方', 'Official')
+    case 'custom':
+      return tr('admin.upstreamMonitor.siteKind.custom', '自定义', 'Custom')
+    default:
+      return kind || ''
+  }
+}
+function kindColor(kind?: string) {
+  if (kind === 'sub2api') return 'primary' as const
+  if (kind === 'newapi') return 'info' as const
+  if (kind === 'openai_compatible') return 'warning' as const
+  if (kind === 'official') return 'success' as const
+  return 'neutral' as const
+}
+
 function statusLabel(status: string): string {
-  const labels: Record<string, [string, string]> = {
-    ok: ['正常', 'OK'],
-    stale: ['数据过期', 'Stale'],
-    failed: ['读取失败', 'Failed'],
-    unsupported: ['不支持', 'Unsupported'],
-    unknown: ['未采集', 'Not sampled'],
+  const labels: Record<string, [string, string, string]> = {
+    ok: ['admin.upstreamMonitor.status.ok', '正常', 'OK'],
+    pending: ['admin.upstreamMonitor.status.pending', '读取中', 'Reading'],
+    stale: ['admin.upstreamMonitor.status.stale', '数据过期', 'Stale'],
+    failed: ['admin.upstreamMonitor.status.failed', '读取失败', 'Failed'],
+    unsupported: ['admin.upstreamMonitor.status.unsupported', '不支持', 'Unsupported'],
+    unknown: ['admin.upstreamMonitor.status.unknown', '未采集', 'Not sampled'],
   }
   const label = labels[status]
-  return label ? text(label[0], label[1]) : status
+  return label ? tr(label[0], label[1], label[2]) : status
 }
 function statusColor(status: string) {
   if (status === 'ok') return 'success' as const
+  if (status === 'pending') return 'info' as const
   if (status === 'failed') return 'error' as const
   if (status === 'stale') return 'warning' as const
   return 'neutral' as const
@@ -930,7 +1018,8 @@ async function openDetail(row: UpstreamMonitorAccount, focusRule = false) {
   detailRateChanges.value = []
   const rule = rulesByAccount.value[row.account_id]
   ruleForm.account_id = row.account_id
-  ruleForm.threshold = rule?.threshold ?? Number(((row.balance ?? 0) * 0.2).toFixed(2))
+  const baseBalance = row.upstream_kind === 'newapi' ? (row.wallet_balance ?? row.balance ?? 0) : (row.balance ?? 0)
+  ruleForm.threshold = rule?.threshold ?? Number((baseBalance * 0.2).toFixed(2))
   ruleForm.unit = rule?.unit ?? (row.unit || '')
   ruleForm.rate_min_pct = rule?.rate_min_pct ?? 10
   ruleForm.usage_min_pct = rule?.usage_min_pct ?? 20

@@ -78,16 +78,16 @@ func (s *AccountOpsService) opsRefreshNativeBalances(ctx context.Context, member
 		now := s.balanceProbe.currentTime()
 		item := opsBalanceAccount(a, now)
 		if item.BalanceStatus == "ok" || item.BalanceStatus == "unlimited" || item.BalanceStatus == "forbidden" {
-			if snap := decodeUpstreamBillingProbeSnapshot(a.Extra); snap != nil && snap.NextProbeAt.After(now) {
+			if snap := decodeUpstreamBillingProbeSnapshot(a.Extra); snap != nil && upstreamBillingProbeNotDueYet(snap, now) {
 				seen[group.ID] = true
 				continue
 			}
 		}
 		if snap := decodeUpstreamBillingProbeSnapshot(a.Extra); snap != nil {
-			if snap.Balance != nil && (now.Sub(snap.Balance.LastAttemptAt) < time.Minute || snap.Balance.LastError == "invalid_key" || snap.Balance.LastError == "ip_forbidden") {
+			if snap.Balance != nil && now.Sub(snap.Balance.LastAttemptAt) < time.Minute {
 				continue
 			}
-			if snap.NextProbeAt.After(now) && snap.Balance != nil && snap.Balance.LastError != "" {
+			if upstreamBillingProbeNotDueYet(snap, now) && snap.Balance != nil && snap.Balance.LastError != "" {
 				continue
 			}
 		}

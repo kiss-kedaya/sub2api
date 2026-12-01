@@ -101,6 +101,43 @@ func upstreamBalanceProbeAllowed(baseURL string, rate upstreamBillingProbeHTTPRe
 	return !upstreamBillingProbeTargetIsOfficialAPI(baseURL)
 }
 
+// upstreamSnapshotIsKnownSub2API reports whether an existing probe snapshot
+// already proved the upstream is Sub2API (either by upstream_kind or by a
+// previous successful /v1/sub2api/billing payload).
+func upstreamSnapshotIsKnownSub2API(previous *UpstreamBillingProbeSnapshot) bool {
+	if previous == nil {
+		return false
+	}
+	if normalizeUpstreamKind(previous.UpstreamKind) == UpstreamKindSub2API {
+		return true
+	}
+	if previous.Data != nil {
+		if obj, _ := previous.Data["object"].(string); obj == "sub2api.key_billing" {
+			return true
+		}
+	}
+	return false
+}
+
+// upstreamBalanceProbeAllowedForSnapshot lets unidentified upstreams whose
+// /v1/sub2api/billing request returned 401/403/429 continue into New API
+// identification (/api/usage/token/ + /api/status) instead of short-circuiting.
+func upstreamBalanceProbeAllowedForSnapshot(
+	baseURL string,
+	rate upstreamBillingProbeHTTPResult,
+	previous *UpstreamBillingProbeSnapshot,
+) bool {
+	if upstreamBalanceProbeAllowed(baseURL, rate) {
+		return true
+	}
+	if rate.statusCode != 0 && upstreamProbeRejectedKey(rate) &&
+		!upstreamBillingProbeTargetIsOfficialAPI(baseURL) &&
+		!upstreamSnapshotIsKnownSub2API(previous) {
+		return true
+	}
+	return false
+}
+
 // upstreamBalanceProbeURL asks for the smallest statistics windows /v1/usage
 // accepts, so reading a balance does not make the upstream aggregate its
 // default 30 days of per-model and per-day logs. Upstreams that predate these
@@ -166,6 +203,8 @@ func upstreamBalanceSnapshotFromResult(
 		snapshot.Data = previous.Data
 		snapshot.ReceivedAt = previous.ReceivedAt
 		snapshot.FreshUntil = previous.FreshUntil
+		snapshot.Source = previous.Source
+		snapshot.RetryCount = previous.RetryCount
 	}
 	return snapshot
 }

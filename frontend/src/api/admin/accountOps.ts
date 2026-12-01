@@ -46,6 +46,7 @@ export interface AccountOpsThresholdAccount {
   type: 'apikey' | 'oauth'
   balance: number | null
   key_balance?: number
+  key_unlimited?: boolean
   wallet_balance?: number
   wallet_status?: 'available' | 'forbidden' | 'unlimited'
   wallet_identity?: string

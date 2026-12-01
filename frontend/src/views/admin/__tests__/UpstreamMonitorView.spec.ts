@@ -357,3 +357,74 @@ describe('upstream monitor plan and quota', () => {
     wrapper.unmount()
   })
 })
+
+describe('upstream monitor site kind, New API wallet and pending state', () => {
+  it('renders Sub2API/New API badges, New API wallet balance for unlimited tokens, and pending status', async () => {
+    vi.mocked(api.getOverview).mockResolvedValue({
+      ...overview(),
+      pending: 1,
+    })
+    vi.mocked(api.listAccounts).mockResolvedValue({
+      items: [
+        account({
+          account_id: 21,
+          name: 'newapi-unlimited-wallet',
+          upstream_kind: 'newapi',
+          balance: null,
+          wallet_balance: 209.88,
+          wallet_status: 'available',
+          unit_assumed: true,
+          unlimited: true,
+          unit: 'USD',
+          balance_status: 'ok',
+        }),
+        account({
+          account_id: 22,
+          name: 'sub2api-relay',
+          upstream_kind: 'sub2api',
+          balance: 42,
+          unlimited: false,
+          unit: 'USD',
+          balance_status: 'pending',
+        }),
+        account({
+          account_id: 23,
+          name: 'newapi-forbidden-wallet',
+          upstream_kind: 'newapi',
+          balance: 3.3,
+          wallet_balance: null,
+          wallet_status: 'forbidden',
+          unlimited: false,
+          unit: 'USD',
+          balance_status: 'ok',
+        }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mount(UpstreamMonitorView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const badges = wrapper.findAll('[data-testid="upstream-monitor-kind-badge"]').map(el => el.text())
+    expect(badges).toEqual(['New API', 'Sub2API', 'New API'])
+    expect(wrapper.text()).toContain('$209.88')
+    expect(wrapper.text()).toContain('账户钱包')
+    expect(wrapper.text()).toContain('Key 不限额')
+    expect(wrapper.text()).toContain('默认换算')
+    expect(wrapper.text()).toContain('读取中')
+    expect(wrapper.text()).toContain('账户余额未授权')
+    expect(wrapper.text()).toContain('待重试 1')
+
+    await wrapper.findAll('button[aria-label="详情"]')[0].trigger('click')
+    await flushPromises()
+    const dialog = wrapper.find('[data-test="dialog"]')
+    expect(dialog.text()).toContain('New API')
+    expect(dialog.text()).toContain('$209.88')
+    expect(dialog.text()).toContain('Key 额度')
+    expect(dialog.text()).toContain('500,000')
+    wrapper.unmount()
+  })
+})

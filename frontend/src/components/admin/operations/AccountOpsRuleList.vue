@@ -173,7 +173,7 @@ function metricValue(account: AccountOpsThresholdAccount, rule: GroupRow['balanc
   if ('unit' in rule) {
     const observed = account.balance_status === 'ok' && account.balance != null ? `${account.balance.toFixed(2)} ${account.unit}` : t(`accountOps.observations.${account.balance_status}`)
     if (account.upstream_kind !== 'newapi') return observed
-    const key = account.wallet_status === 'unlimited' ? t('accountOps.observations.unlimited') : account.key_balance != null ? `${account.key_balance.toFixed(2)} ${account.unit}` : t('accountOps.observations.unknown')
+    const key = account.key_unlimited || account.wallet_status === 'unlimited' ? t('accountOps.observations.unlimited') : account.key_balance != null ? `${account.key_balance.toFixed(2)} ${account.unit}` : t('accountOps.observations.unknown')
     const wallet = account.wallet_status === 'forbidden' ? t('accountOps.observations.forbidden') : observed
     return `${t('accountOps.keyQuota')}: ${key} · ${t('accountOps.accountBalance')}: ${wallet}`
   }

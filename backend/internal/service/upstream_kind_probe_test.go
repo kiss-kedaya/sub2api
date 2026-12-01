@@ -295,19 +295,68 @@ func TestUpstreamKindProbeCustomUpstreamRetriesEveryTenMinutes(t *testing.T) {
 	requireTenMinuteProbeInterval(t, snapshot)
 }
 
-// A rejected key must not be replayed against more paths: relays count
-// rejected keys against the caller's IP.
+// When /v1/usage rejects an unidentified key with 401/403/429, the probe still
+// tries New API (/api/usage/token/ and /api/status). Only when neither identifies
+// New API does it stop before legacy billing and persist the rejection.
 func TestUpstreamKindProbeStopsWhenTheKeyIsRejected(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests} {
-		upstream := &upstreamKindRouteStub{routes: map[string]upstreamKindRoute{
-			upstreamKindTestUsagePath: {status, `{"error":"rejected"}`},
-			upstreamNewAPIUsagePath:   {http.StatusOK, upstreamKindTestNewAPIUsage},
-		}}
+		t.Run(http.StatusText(status)+"_both_rejected_stops_before_legacy", func(t *testing.T) {
+			upstream := &upstreamKindRouteStub{routes: map[string]upstreamKindRoute{
+				upstreamKindTestUsagePath:      {status, `{"error":"rejected"}`},
+				upstreamNewAPIUsagePath:        {status, `{"error":"rejected"}`},
+				upstreamLegacySubscriptionPath: {http.StatusOK, `{"hard_limit_usd":20}`},
+			}}
 
-		snapshot := runUpstreamKindProbe(t, newUpstreamBalanceProbeTestAccount(77, nil), upstream)
+			snapshot := runUpstreamKindProbe(t, newUpstreamBalanceProbeTestAccount(77, nil), upstream)
 
-		require.Empty(t, snapshot.UpstreamKind, "status %d: a rejected key identifies nothing", status)
-		require.Equal(t, []string{upstreamKindTestBillingPath, upstreamKindTestUsagePath}, upstream.requested(), "status %d", status)
+			require.Empty(t, snapshot.UpstreamKind, "status %d: a rejected key identifies nothing", status)
+			require.Equal(t, UpstreamBillingProbeStatusFailed, snapshot.Balance.Status)
+			require.Equal(t, []string{upstreamKindTestBillingPath, upstreamKindTestUsagePath, upstreamNewAPIUsagePath, upstreamNewAPIStatusPath}, upstream.requested(), "status %d", status)
+			require.NotContains(t, upstream.requested(), upstreamLegacySubscriptionPath)
+		})
+
+		t.Run(http.StatusText(status)+"_usage_rejected_still_identifies_newapi", func(t *testing.T) {
+			upstream := &upstreamKindRouteStub{routes: map[string]upstreamKindRoute{
+				upstreamKindTestUsagePath: {status, `{"error":"rejected"}`},
+				upstreamNewAPIUsagePath:   {http.StatusOK, upstreamKindTestNewAPIUsage},
+			}}
+
+			snapshot := runUpstreamKindProbe(t, newUpstreamBalanceProbeTestAccount(770, nil), upstream)
+
+			require.Equal(t, UpstreamKindNewAPI, snapshot.UpstreamKind)
+			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Status)
+			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Balance.Status)
+			require.InDelta(t, 7.6, snapshot.Balance.Data["remaining"], 1e-9)
+		})
+
+		t.Run(http.StatusText(status)+"_billing_rejected_still_identifies_newapi", func(t *testing.T) {
+			upstream := &upstreamKindRouteStub{routes: map[string]upstreamKindRoute{
+				upstreamKindTestBillingPath: {status, `{"error":"rejected"}`},
+				upstreamNewAPIUsagePath:     {http.StatusOK, upstreamKindTestNewAPIUsage},
+			}}
+
+			snapshot := runUpstreamKindProbe(t, newUpstreamBalanceProbeTestAccount(771, nil), upstream)
+
+			require.Equal(t, UpstreamKindNewAPI, snapshot.UpstreamKind)
+			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Status)
+			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Balance.Status)
+			require.InDelta(t, 24.691356, snapshot.Balance.Data["wallet_balance"], 1e-6)
+			require.Equal(t, []string{upstreamKindTestBillingPath, upstreamNewAPIUsagePath, upstreamNewAPIStatusPath}, upstream.requested())
+		})
+
+		t.Run(http.StatusText(status)+"_billing_and_newapi_rejected_with_status_fingerprint_adopts_newapi", func(t *testing.T) {
+			upstream := &upstreamKindRouteStub{routes: map[string]upstreamKindRoute{
+				upstreamKindTestBillingPath: {status, `{"error":"rejected"}`},
+				upstreamNewAPIUsagePath:     {status, `{"success":false}`},
+				upstreamNewAPIStatusPath:    {http.StatusOK, upstreamKindTestNewAPIStatus},
+			}}
+
+			snapshot := runUpstreamKindProbe(t, newUpstreamBalanceProbeTestAccount(772, nil), upstream)
+
+			require.Equal(t, UpstreamKindNewAPI, snapshot.UpstreamKind)
+			require.Equal(t, UpstreamBillingProbeStatusFailed, snapshot.Balance.Status)
+			require.NotEqual(t, 9999, snapshot.NextProbeAt.Year())
+		})
 	}
 }
 
@@ -889,9 +938,9 @@ func TestUpstreamNewAPIHeaderEvidence(t *testing.T) {
 	require.False(t, ok)
 }
 
-// new-api forces unlimited_quota on the default token it creates for a user. The
-// token has no cap of its own, but the account does, and that is the balance the
-// operator is looking at. Reporting "unlimited" hid the money on most relays.
+// new-api forces unlimited_quota on the default token it creates for a user.
+// The token has no cap of its own, so unlimited stays true without fabricating
+// a key remaining/quota_limit, while user_quota is still parsed into wallet_balance.
 func TestParseUpstreamNewAPIUsagePrefersAccountQuotaOverUnlimitedToken(t *testing.T) {
 	body := []byte(`{"code":true,"message":"ok","data":{"object":"token_usage","name":"默认令牌","total_granted":0,"total_used":0,"total_available":0,"unlimited_quota":true,"expires_at":0,"user_quota":{"total_available":104941429.0,"total_used":52161124.0}}}`)
 
@@ -899,11 +948,13 @@ func TestParseUpstreamNewAPIUsagePrefersAccountQuotaOverUnlimitedToken(t *testin
 	require.NoError(t, err)
 
 	require.Equal(t, true, data["unlimited"])
-	require.Equal(t, "unlimited", data["wallet_status"])
+	require.Equal(t, "available", data["wallet_status"])
+	require.Equal(t, "USD", data["wallet_unit"])
 	require.NotContains(t, data, "remaining")
 	require.NotContains(t, data, "quota_limit")
 	require.InDelta(t, 0.0, data["quota_used"], 1e-6)
-	require.NotContains(t, data, "wallet_balance")
+	require.InDelta(t, 209.882858, data["wallet_balance"], 1e-6)
+	require.InDelta(t, 104.322248, data["wallet_used"], 1e-6)
 }
 
 // The account quota is unknown when the token predates allow_user_quota_query or

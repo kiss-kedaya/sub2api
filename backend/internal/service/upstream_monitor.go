@@ -56,6 +56,7 @@ var UpstreamMonitorBeijingZone = time.FixedZone("CST", int(upstreamMonitorBeijin
 
 const (
 	UpstreamBalanceStatusOK          = "ok"
+	UpstreamBalanceStatusPending     = "pending"
 	UpstreamBalanceStatusStale       = "stale"
 	UpstreamBalanceStatusFailed      = "failed"
 	UpstreamBalanceStatusUnsupported = "unsupported"
@@ -84,7 +85,11 @@ type UpstreamMonitorAccount struct {
 	Platform        string     `json:"platform"`
 	Type            string     `json:"type"`
 	Status          string     `json:"status"`
+	UpstreamKind    string     `json:"upstream_kind,omitempty"`
 	Balance         *float64   `json:"balance"`
+	WalletBalance   *float64   `json:"wallet_balance,omitempty"`
+	WalletStatus    string     `json:"wallet_status,omitempty"`
+	UnitAssumed     bool       `json:"unit_assumed,omitempty"`
 	Unlimited       bool       `json:"unlimited"`
 	Unit            string     `json:"unit"`
 	BalanceStatus   string     `json:"balance_status"`
@@ -120,6 +125,7 @@ type UpstreamMonitorOverview struct {
 	TotalAccounts  int64                    `json:"total_accounts"`
 	WithBalance    int64                    `json:"with_balance"`
 	Healthy        int64                    `json:"healthy"`
+	Pending        int64                    `json:"pending,omitempty"`
 	Stale          int64                    `json:"stale"`
 	Failed         int64                    `json:"failed"`
 	Unsupported    int64                    `json:"unsupported"`
@@ -266,10 +272,11 @@ type UpstreamRateFilter struct {
 
 // UpstreamProbeSnapshot is the raw text projection read from accounts.extra.
 type UpstreamProbeSnapshot struct {
-	AccountID   int64
-	BalanceText string
-	Unit        string
-	RateText    string
+	AccountID     int64
+	BalanceStatus string
+	BalanceText   string
+	Unit          string
+	RateText      string
 	// BalanceJSON is the raw upstream_billing_probe.balance object. The probe
 	// already parsed /v1/usage into it, so plan and quota state cost no extra
 	// request; ParseUpstreamUsageSummary only reshapes it for readers.
@@ -724,7 +731,7 @@ func normalizeUpstreamMonitorFilter(filter UpstreamMonitorFilter) UpstreamMonito
 	switch strings.TrimSpace(filter.BalanceStatus) {
 	case "", "all":
 		filter.BalanceStatus = ""
-	case UpstreamBalanceStatusOK, UpstreamBalanceStatusStale, UpstreamBalanceStatusFailed, UpstreamBalanceStatusUnsupported, UpstreamBalanceStatusUnknown:
+	case UpstreamBalanceStatusOK, UpstreamBalanceStatusPending, UpstreamBalanceStatusStale, UpstreamBalanceStatusFailed, UpstreamBalanceStatusUnsupported, UpstreamBalanceStatusUnknown:
 		filter.BalanceStatus = strings.TrimSpace(filter.BalanceStatus)
 	default:
 		filter.BalanceStatus = ""
@@ -766,6 +773,9 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 	writes := make([]UpstreamSampleWrite, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		balance, balanceOK := ParseUpstreamMonitorNumber(snapshot.BalanceText)
+		if snapshot.BalanceStatus == UpstreamBalanceStatusFailed || snapshot.BalanceStatus == UpstreamBalanceStatusUnsupported {
+			balanceOK = false
+		}
 		rate, rateOK := ParseUpstreamMonitorNumber(snapshot.RateText)
 		if !balanceOK && !rateOK {
 			continue
@@ -990,7 +1000,19 @@ func ParseUpstreamUsageSummary(raw string) *UpstreamUsageSummary {
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 		return nil
 	}
-	if stored.Status != UpstreamBillingProbeStatusOK {
+	if stored.Status != UpstreamBillingProbeStatusOK && stored.Status != UpstreamBillingProbeStatusPending {
+		// Preserve the previously observed plan_name across failed/unsupported/stale
+		// snapshots so the operations table keeps showing the token/plan label.
+		// Quota windows and limits are omitted, and buildUpstreamUsageAlerts only
+		// alerts on status == "ok".
+		if planName := strings.TrimSpace(stored.Data.PlanName); planName != "" {
+			return &UpstreamUsageSummary{
+				PlanName:   planName,
+				Unit:       strings.TrimSpace(stored.Data.Unit),
+				Status:     stored.Status,
+				ReceivedAt: ParseUpstreamSnapshotTime(stored.ReceivedAt),
+			}
+		}
 		return nil
 	}
 	summary := &UpstreamUsageSummary{

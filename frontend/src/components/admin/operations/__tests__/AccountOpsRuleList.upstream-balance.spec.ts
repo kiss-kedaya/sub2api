@@ -43,4 +43,20 @@ describe('upstream balance rules', () => {
     wrapper.unmount()
     vi.useRealTimers()
   })
+
+  it('shows unlimited key quota alongside finite New API wallet balance', () => {
+    const wrapper = create([{
+      ...account,
+      upstream_kind: 'newapi',
+      key_unlimited: true,
+      balance: 209.88,
+      wallet_balance: 209.88,
+      wallet_status: 'available',
+      balance_status: 'ok'
+    }])
+    expect(wrapper.text()).toContain('accountOps.observations.unlimited')
+    expect(wrapper.text()).toContain('209.88 USD')
+    expect(wrapper.text()).toContain('accountOps.ruleStates.normal')
+    wrapper.unmount()
+  })
 })

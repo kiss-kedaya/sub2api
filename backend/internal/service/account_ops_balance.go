@@ -33,6 +33,7 @@ type AccountOpsBalanceAccount struct {
 	Type           string                  `json:"type"`
 	Balance        *float64                `json:"balance"`
 	KeyBalance     *float64                `json:"key_balance,omitempty"`
+	KeyUnlimited   bool                    `json:"key_unlimited,omitempty"`
 	WalletBalance  *float64                `json:"wallet_balance,omitempty"`
 	WalletStatus   string                  `json:"wallet_status,omitempty"`
 	WalletIdentity string                  `json:"wallet_identity,omitempty"`
@@ -115,6 +116,9 @@ func opsBalanceAccount(a *Account, now time.Time) AccountOpsBalanceAccount {
 	if unit, ok := b.Data["unit"].(string); ok && unit != "" {
 		item.Unit = unit
 	}
+	if unlimited, ok := b.Data["unlimited"].(bool); ok && unlimited {
+		item.KeyUnlimited = true
+	}
 	if b.Status != "ok" {
 		switch b.LastError {
 		case "invalid_key", "ip_forbidden", "rate_limited":
@@ -126,20 +130,25 @@ func opsBalanceAccount(a *Account, now time.Time) AccountOpsBalanceAccount {
 		item.BalanceStatus = "stale"
 		return item
 	}
-	if unlimited, ok := b.Data["unlimited"].(bool); ok && unlimited {
-		item.BalanceStatus = "unlimited"
-		return item
-	}
 	if snap.UpstreamKind == UpstreamKindNewAPI {
-		if item.WalletStatus == "forbidden" {
-			item.BalanceStatus = "forbidden"
-			return item
-		}
-		// Account rules monitor a wallet, not an independently capped API key.
+		// Account rules monitor the account wallet, even when the API key
+		// itself has unlimited_quota=true.
 		if item.WalletBalance != nil {
 			item.Balance = item.WalletBalance
 			return item
 		}
+		if item.WalletStatus == "forbidden" {
+			item.BalanceStatus = "forbidden"
+			return item
+		}
+		if item.KeyUnlimited {
+			item.BalanceStatus = "unlimited"
+			return item
+		}
+	}
+	if item.KeyUnlimited {
+		item.BalanceStatus = "unlimited"
+		return item
 	}
 	n, ok := opsNumber(b.Data["remaining"])
 	if !ok {
@@ -741,12 +750,18 @@ func opsBalanceWalletIdentity(a *Account) string {
 		}
 		target.proxyURL = a.Proxy.URL()
 	}
-	id := upstreamNewAPIResponseIdentity(a, target, strings.TrimRight(strings.TrimSpace(base), "/"), false)
-	proof := fmt.Sprintf("v2:%x", id)
-	if snapshot.Balance.Data["wallet_route_identity"] != proof {
+	trimmedBase := strings.TrimRight(strings.TrimSpace(base), "/")
+	authID := upstreamNewAPIResponseIdentity(a, target, trimmedBase, false)
+	authProof := fmt.Sprintf("v2:%x", authID)
+	if snapshot.Balance.Data["wallet_route_identity"] != authProof {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("v2\x00%s\x00%s\x00%d\x00%s", provider, site, userID, proof)))
+	// Once this account's own snapshot is proven for its current authenticated
+	// route, derive the shared wallet identity from the public route (without
+	// api_key/Authorization) plus provider/site/userID so multiple proven keys
+	// of the same user on the same site and route share one wallet identity.
+	routeID := upstreamNewAPIPublicWalletRoute(a, target, trimmedBase)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("v2\x00%s\x00%s\x00%d\x00%x", provider, site, userID, routeID)))
 	return hex.EncodeToString(sum[:])
 }
 

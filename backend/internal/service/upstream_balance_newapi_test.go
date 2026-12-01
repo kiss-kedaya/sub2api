@@ -198,14 +198,123 @@ func TestUpstreamBalanceNewAPIRetryAfterServerFailure(t *testing.T) {
 	require.Equal(t, int32(2), calls.Load())
 }
 
-func TestUpstreamBalanceNewAPIPermanentRejectionStopsScheduledRetries(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		a := &Account{ID: 8501, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Credentials: map[string]any{"base_url": "https://example.invalid", "api_key": "synthetic-key"}, Extra: map[string]any{UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{Status: "ok", UpstreamKind: UpstreamKindNewAPI}}}
-		upstream := &upstreamKindRouteStub{routes: map[string]upstreamKindRoute{upstreamNewAPIUsagePath: {status: status, body: `{"success":false}`}}}
-		snapshot := runUpstreamKindProbe(t, a, upstream)
-		require.Equal(t, 9999, snapshot.NextProbeAt.Year())
-		require.Equal(t, UpstreamBillingProbeStatusFailed, snapshot.Balance.Status)
+func TestUpstreamBalanceNewAPIAuthRejectionUsesBoundedExponentialBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reason string
+	}{
+		{http.StatusUnauthorized, "invalid_key"},
+		{http.StatusForbidden, "ip_forbidden"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			a := &Account{
+				ID: 8501, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true,
+				Credentials: map[string]any{"base_url": "https://example.invalid", "api_key": "synthetic-key"},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBillingProbeExtraKey:        &UpstreamBillingProbeSnapshot{Status: "ok", UpstreamKind: UpstreamKindNewAPI},
+				},
+			}
+			upstream := &upstreamKindRouteStub{routes: map[string]upstreamKindRoute{
+				upstreamNewAPIUsagePath: {status: tc.status, body: `{"success":false}`},
+			}}
+			repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{a.ID: a}}
+			svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+			now := time.Date(2026, time.November, 18, 0, 0, 0, 0, time.UTC)
+			svc.now = func() time.Time { return now }
+
+			expectedDelays := []time.Duration{30 * time.Minute, 2 * time.Hour, 6 * time.Hour, 24 * time.Hour, 24 * time.Hour}
+			for i, wantDelay := range expectedDelays {
+				snapshot, err := svc.probeScheduledAccount(context.Background(), a.ID, 30)
+				require.NoError(t, err)
+				require.NotNil(t, snapshot)
+				require.NotNil(t, snapshot.Balance)
+				require.Equal(t, UpstreamBillingProbeStatusFailed, snapshot.Balance.Status)
+				require.Equal(t, tc.reason, snapshot.Balance.LastError)
+				require.Equal(t, i+1, snapshot.Balance.RetryCount)
+				require.Equal(t, now.Add(wantDelay), snapshot.NextProbeAt, "attempt %d", i+1)
+				require.NotEqual(t, 9999, snapshot.NextProbeAt.Year())
+				now = snapshot.NextProbeAt
+			}
+
+			// Manual refresh resets backoff to 30m even after hitting the 24h cap.
+			now = now.Add(upstreamNewAPIMinInterval)
+			manual, err := svc.ProbeAccount(context.Background(), a.ID)
+			require.NoError(t, err)
+			require.NotNil(t, manual)
+			require.Equal(t, 1, manual.Balance.RetryCount)
+			require.Equal(t, tc.reason, manual.Balance.LastError)
+			require.Equal(t, now.Add(30*time.Minute), manual.NextProbeAt)
+		})
 	}
+}
+
+func TestUpstreamBalanceNewAPIRuleRefreshRetriesAuthFailureAfterBackoffAndLegacy9999(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == upstreamNewAPIStatusPath {
+			_, _ = io.WriteString(w, `{"data":{"quota_per_unit":500000}}`)
+			return
+		}
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{"code":true,"data":{"object":"token_usage","total_available":500000,"unlimited_quota":false,"user_quota":{"total_available":2500000,"total_used":0}}}`)
+	}))
+	defer server.Close()
+
+	now := time.Date(2026, time.November, 18, 12, 0, 0, 0, time.UTC)
+	past := now.Add(-10 * time.Minute)
+	future := now.Add(20 * time.Minute)
+	parked := time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+
+	makeAcc := func(id int64, nextProbe time.Time) *Account {
+		return &Account{
+			ID: id, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "synthetic-key", "base_url": server.URL},
+			Extra: map[string]any{
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:       "ok",
+					UpstreamKind: UpstreamKindNewAPI,
+					NextProbeAt:  nextProbe,
+					Balance: &UpstreamBalanceSnapshot{
+						Status:        UpstreamBillingProbeStatusFailed,
+						LastAttemptAt: now.Add(-2 * time.Hour),
+						HTTPStatus:    http.StatusUnauthorized,
+						LastError:     "invalid_key",
+					},
+				},
+			},
+		}
+	}
+
+	// Not due yet: still respected.
+	aNotDue := makeAcc(8511, future)
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{aNotDue.ID: aNotDue}}
+	probe := newUpstreamBillingProbeTestService(repo, upstreamBalanceNewAPIHTTP{server.Client()}, &upstreamBillingProbeSettingRepo{})
+	probe.now = func() time.Time { return now }
+	ops := NewAccountOpsService(nil, nil, nil)
+	probe.SetAccountOpsService(ops)
+	cfg := defaultAccountOpsConfig()
+	cfg.BalanceThresholds = []AccountOpsBalanceRule{{AccountID: aNotDue.ID, Enabled: true, Threshold: 5, Unit: "USD"}}
+	ops.opsRefreshNativeBalances(context.Background(), map[int64]accountOpsThresholdMember{aNotDue.ID: {id: aNotDue.ID, account: aNotDue}}, cfg)
+	require.Equal(t, int32(0), calls.Load(), "must respect NextProbeAt before backoff elapses")
+
+	// Due after backoff elapsed: must retry even though LastError was invalid_key.
+	aDue := makeAcc(8512, past)
+	repo.accounts[aDue.ID] = aDue
+	cfg.BalanceThresholds = []AccountOpsBalanceRule{{AccountID: aDue.ID, Enabled: true, Threshold: 5, Unit: "USD"}}
+	members := map[int64]accountOpsThresholdMember{aDue.ID: {id: aDue.ID, account: aDue}}
+	ops.opsRefreshNativeBalances(context.Background(), members, cfg)
+	require.Equal(t, int32(1), calls.Load(), "must retry invalid_key once NextProbeAt elapsed")
+	require.Equal(t, "ok", opsBalanceAccount(members[aDue.ID].account, now).BalanceStatus)
+
+	// Legacy year-9999 parked snapshot: automatically wakes up on upgraded build.
+	now = now.Add(2 * time.Minute)
+	aLegacy := makeAcc(8513, parked)
+	repo.accounts[aLegacy.ID] = aLegacy
+	cfg.BalanceThresholds = []AccountOpsBalanceRule{{AccountID: aLegacy.ID, Enabled: true, Threshold: 5, Unit: "USD"}}
+	members = map[int64]accountOpsThresholdMember{aLegacy.ID: {id: aLegacy.ID, account: aLegacy}}
+	ops.opsRefreshNativeBalances(context.Background(), members, cfg)
+	require.Equal(t, int32(2), calls.Load(), "legacy year-9999 snapshot must recover automatically")
 }
 
 func TestUpstreamBalanceNewAPIRejectsBusinessFailure(t *testing.T) {
@@ -213,12 +322,151 @@ func TestUpstreamBalanceNewAPIRejectsBusinessFailure(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestUpstreamBalanceNewAPIUnlimitedDoesNotPromoteWallet(t *testing.T) {
-	data, err := parseUpstreamNewAPIUsageResponse([]byte(`{"code":true,"data":{"object":"token_usage","unlimited_quota":true,"total_available":0,"user_quota":{"total_available":5000000,"total_used":0}}}`))
+func TestUpstreamBalanceNewAPIUnlimitedKeepsWalletWithoutPromotingKeyQuota(t *testing.T) {
+	data, err := parseUpstreamNewAPIUsageResponse([]byte(`{"code":true,"data":{"object":"token_usage","unlimited_quota":true,"total_available":0,"user_quota":{"total_available":5000000,"total_used":1000000}}}`))
 	require.NoError(t, err)
 	require.Equal(t, true, data["unlimited"])
 	require.NotContains(t, data, "remaining")
-	require.NotContains(t, data, "wallet_balance")
+	require.NotContains(t, data, "quota_limit")
+	require.Equal(t, 10.0, data["wallet_balance"])
+	require.Equal(t, 2.0, data["wallet_used"])
+	require.Equal(t, "available", data["wallet_status"])
+	require.Equal(t, "USD", data["wallet_unit"])
+}
+
+func TestUpstreamBalanceNewAPILocalPacingDeferralPreservesHealthySnapshotAndUnidentifiedKind(t *testing.T) {
+	now := time.Date(2026, time.November, 18, 1, 0, 0, 0, time.UTC)
+	freshUntil := now.Add(time.Hour)
+	receivedAt := now.Add(-10 * time.Minute)
+	a := &Account{
+		ID: 8601, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive,
+		Credentials: map[string]any{"base_url": "https://shared-newapi.example.invalid/v1", "api_key": "synthetic-key-a"},
+		Extra: map[string]any{
+			UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{Status: "ok", UpstreamKind: UpstreamKindNewAPI},
+		},
+	}
+	bHealthy := &Account{
+		ID: 8602, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive,
+		Credentials: map[string]any{"base_url": "https://shared-newapi.example.invalid/v1", "api_key": "synthetic-key-b"},
+		Extra: map[string]any{
+			UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+				Status:       UpstreamBillingProbeStatusOK,
+				UpstreamKind: UpstreamKindNewAPI,
+				Balance: &UpstreamBalanceSnapshot{
+					Status:        UpstreamBillingProbeStatusOK,
+					ReceivedAt:    &receivedAt,
+					FreshUntil:    &freshUntil,
+					LastAttemptAt: receivedAt,
+					Source:        UpstreamBalanceSourceNewAPITokenUsage,
+					Data:          map[string]any{"is_valid": true, "remaining": 8.5, "wallet_balance": 50.0, "wallet_status": "available", "unit": "USD"},
+				},
+			},
+		},
+	}
+	cUnidentifiedWithHeader := &Account{
+		ID: 8603, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive,
+		Credentials: map[string]any{"base_url": "https://shared-newapi.example.invalid/v1", "api_key": "synthetic-key-c"},
+		Extra:       map[string]any{},
+	}
+	dUnidentifiedNoSignal := &Account{
+		ID: 8604, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive,
+		Credentials: map[string]any{"base_url": "https://shared-newapi.example.invalid/v1", "api_key": "synthetic-key-d"},
+		Extra:       map[string]any{},
+	}
+
+	upstream := &upstreamKindRouteStub{
+		routes: map[string]upstreamKindRoute{
+			upstreamNewAPIUsagePath:  {status: http.StatusOK, body: `{"code":true,"data":{"object":"token_usage","total_available":1000000,"unlimited_quota":false,"user_quota":{"total_available":5000000,"total_used":0}}}`},
+			upstreamNewAPIStatusPath: {status: http.StatusOK, body: `{"data":{"quota_per_unit":500000}}`},
+		},
+		headers: map[string]http.Header{
+			upstreamKindTestBillingPath: {"X-New-Api-Version": []string{"v1.0"}},
+		},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{
+		a.ID: a, bHealthy.ID: bHealthy, cUnidentifiedWithHeader.ID: cUnidentifiedWithHeader, dUnidentifiedNoSignal.ID: dUnidentifiedNoSignal,
+	}}
+	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return now }
+
+	// Account A consumes the site's 61s budget.
+	snapA, err := svc.ProbeAccount(context.Background(), a.ID)
+	require.NoError(t, err)
+	require.Equal(t, UpstreamBillingProbeStatusOK, snapA.Balance.Status)
+
+	// Account B (healthy New API) hits local 61s lock: must keep healthy snapshot and defer +65s.
+	snapB, err := svc.ProbeAccount(context.Background(), bHealthy.ID)
+	require.NoError(t, err)
+	require.Equal(t, UpstreamKindNewAPI, snapB.UpstreamKind)
+	require.Equal(t, UpstreamBillingProbeStatusOK, snapB.Status)
+	require.Equal(t, UpstreamBillingProbeStatusOK, snapB.Balance.Status)
+	require.Empty(t, snapB.Balance.LastError)
+	require.Equal(t, 8.5, snapB.Balance.Data["remaining"])
+	require.Equal(t, 50.0, snapB.Balance.Data["wallet_balance"])
+	require.Equal(t, now.Add(upstreamNewAPILocalDeferralDelay), snapB.NextProbeAt)
+
+	// Account C (unidentified, with New API header -> adoptNewAPIFromEvidence) hits local 61s lock:
+	// must NOT be marked unsupported/balance_unavailable; must stay pending + defer +65s.
+	snapC, err := svc.ProbeAccount(context.Background(), cUnidentifiedWithHeader.ID)
+	require.NoError(t, err)
+	require.Equal(t, UpstreamKindNewAPI, snapC.UpstreamKind)
+	require.Equal(t, UpstreamBillingProbeStatusPending, snapC.Balance.Status)
+	require.Empty(t, snapC.Balance.LastError)
+	require.Nil(t, snapC.Balance.Data)
+	require.Equal(t, now.Add(upstreamNewAPILocalDeferralDelay), snapC.NextProbeAt)
+
+	// Account D (unidentified, no header/status) hits local 61s lock:
+	// must NOT be mislabeled custom/unsupported; must stay pending + defer +65s.
+	upstream.headers = nil
+	upstream.routes[upstreamNewAPIStatusPath] = upstreamKindRoute{status: http.StatusNotFound, body: `{}`}
+	dUnidentifiedNoSignal.Credentials["base_url"] = "https://shared-newapi.example.invalid/v1"
+	snapD, err := svc.ProbeAccount(context.Background(), dUnidentifiedNoSignal.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, UpstreamKindCustom, snapD.UpstreamKind)
+	require.Equal(t, UpstreamBillingProbeStatusPending, snapD.Balance.Status)
+	require.Equal(t, now.Add(upstreamNewAPILocalDeferralDelay), snapD.NextProbeAt)
+}
+
+func TestUpstreamBalanceNewAPIStatusFailureCacheExpiresAfterShortTTL(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, upstreamNewAPIStatusPath, r.URL.Path)
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `bad gateway`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"quota_per_unit":250000}}`)
+	}))
+	defer server.Close()
+
+	a := &Account{ID: 8701, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Credentials: map[string]any{"base_url": server.URL, "api_key": "synthetic-key"}}
+	svc := newUpstreamBillingProbeTestService(&upstreamBillingProbeAccountRepo{}, upstreamBalanceNewAPIHTTP{server.Client()}, &upstreamBillingProbeSettingRepo{})
+	now := time.Date(2026, time.November, 18, 2, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	target := upstreamBillingProbeTarget{apiKey: "synthetic-key"}
+
+	first := svc.newAPIStatus(context.Background(), a, target, server.URL)
+	require.Equal(t, http.StatusBadGateway, first.statusCode)
+	require.Equal(t, int32(1), calls.Load())
+
+	// Within the negative cache TTL, the failure is served from cache.
+	now = now.Add(upstreamNewAPIStatusFailureTTL - time.Second)
+	cached := svc.newAPIStatus(context.Background(), a, target, server.URL)
+	require.Equal(t, http.StatusBadGateway, cached.statusCode)
+	require.Equal(t, int32(1), calls.Load())
+
+	// Once the short negative TTL expires, /api/status is fetched again and recovers.
+	now = now.Add(2 * time.Second)
+	recovered := svc.newAPIStatus(context.Background(), a, target, server.URL)
+	require.Equal(t, http.StatusOK, recovered.statusCode)
+	require.Equal(t, int32(2), calls.Load())
+
+	// Successful status reads remain cached across subsequent calls.
+	now = now.Add(time.Hour)
+	stillCached := svc.newAPIStatus(context.Background(), a, target, server.URL)
+	require.Equal(t, http.StatusOK, stillCached.statusCode)
+	require.Equal(t, int32(2), calls.Load())
 }
 
 func TestUpstreamBalanceNewAPIGroupRejectsUnprovenRepresentative(t *testing.T) {

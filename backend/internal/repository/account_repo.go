@@ -4680,7 +4680,7 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 			OR probe_status IS NULL
 			OR next_probe_at IS NULL
 			OR NOT valid_next_probe_at
-			OR CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz <= $1 ELSE FALSE END
+			OR CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz <= $1 OR parsed_next_probe_at::timestamptz >= '9999-01-01T00:00:00Z'::timestamptz ELSE FALSE END
 		ORDER BY
 			CASE
 				WHEN probe_status NOT IN ('ok', 'unsupported', 'failed')

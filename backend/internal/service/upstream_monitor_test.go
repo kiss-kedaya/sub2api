@@ -423,6 +423,44 @@ func TestParseUpstreamUsageSummarySkipsWalletOnlyAndFailed(t *testing.T) {
 	require.Nil(t, ParseUpstreamUsageSummary(`{"status":"ok","data":{"unit":"USD"}}`))
 }
 
+func TestParseUpstreamUsageSummaryPreservesPlanNameWhenStatusNotOK(t *testing.T) {
+	usage := ParseUpstreamUsageSummary(`{"status":"failed","received_at":"2026-11-05T04:00:00Z","data":{"plan_name":"Pro 200","unit":"USD","remaining":12,"windows":[{"window":"daily","limit":5,"used":4.9}]}}`)
+	require.NotNil(t, usage)
+	require.Equal(t, "Pro 200", usage.PlanName)
+	require.Equal(t, "failed", usage.Status)
+	require.Empty(t, usage.Windows, "failed snapshots must not expose stale quota windows")
+	require.Nil(t, usage.Limit)
+
+	// Failed usage summary must never trigger quota/expiry alerts.
+	alerts := buildUpstreamUsageAlerts([]UpstreamProbeSnapshot{{AccountID: 7, Usage: usage}}, map[int64]UpstreamAlertRule{7: {Enabled: true, UsageMinPct: 20}}, time.Date(2026, 11, 5, 4, 5, 0, 0, time.UTC))
+	require.Empty(t, alerts)
+}
+
+func TestBuildUpstreamSampleWritesSkipsFailedBalanceSnapshots(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	prevRate := 1.0
+	writes := buildUpstreamSampleWrites([]UpstreamProbeSnapshot{
+		{AccountID: 1, BalanceStatus: UpstreamBalanceStatusFailed, BalanceText: "99.5", Unit: "USD"},
+		{AccountID: 2, BalanceStatus: UpstreamBalanceStatusFailed, BalanceText: "99.5", Unit: "USD", RateText: "1.2"},
+		{AccountID: 3, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "15.0", Unit: "USD"},
+	}, map[int64]UpstreamMonitorState{
+		2: {LastRate: &prevRate},
+	}, now)
+	require.Len(t, writes, 2)
+	require.Equal(t, int64(2), writes[0].AccountID)
+	require.False(t, writes[0].HasBalance, "failed balance must not be sampled")
+	require.Nil(t, writes[0].SampledAt)
+	require.True(t, writes[0].RateChanged)
+	require.Equal(t, int64(3), writes[1].AccountID)
+	require.True(t, writes[1].HasBalance)
+	require.Equal(t, 15.0, writes[1].Balance)
+}
+
+func TestNormalizeUpstreamMonitorFilterAcceptsPending(t *testing.T) {
+	filter := normalizeUpstreamMonitorFilter(UpstreamMonitorFilter{BalanceStatus: "pending"})
+	require.Equal(t, UpstreamBalanceStatusPending, filter.BalanceStatus)
+}
+
 func TestParseUpstreamUsageSummaryUsesKeyQuotaWhenNoWindows(t *testing.T) {
 	usage := ParseUpstreamUsageSummary(`{"status":"ok","data":{"mode":"quota_limited","unit":"USD","quota_limit":10,"quota_used":7.5}}`)
 	require.NotNil(t, usage)
