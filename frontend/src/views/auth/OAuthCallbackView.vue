@@ -65,6 +65,21 @@
               @keyup.enter="handleSubmitRegistration"
             />
           </div>
+          <div v-else-if="affiliateEnabled">
+            <label class="input-label">
+              {{ t('auth.invitationCodeLabel') }}
+              <span class="ml-1 text-xs font-normal text-muted">({{ t('common.optional') }})</span>
+            </label>
+            <input
+              v-model="affiliateCodeInput"
+              data-testid="oauth-complete-aff-code"
+              type="text"
+              class="input w-full"
+              :placeholder="t('auth.invitationCodePlaceholder')"
+              :disabled="isSubmitting"
+              @keyup.enter="handleSubmitRegistration"
+            />
+          </div>
           <p v-if="registrationError" class="text-sm text-error">
             {{ registrationError }}
           </p>
@@ -249,6 +264,8 @@ const registrationEmail = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const invitationCode = ref('')
+const affiliateCodeInput = ref(loadOAuthAffiliateCode())
+const affiliateEnabled = computed(() => appStore.cachedPublicSettings?.affiliate_enabled === true)
 const registrationError = ref('')
 const pendingProvider = ref<'github' | 'google'>('github')
 const redirectTo = ref('/dashboard')
@@ -590,7 +607,7 @@ async function handleSubmitRegistration() {
   try {
     const payload: { password: string; invitation_code?: string; aff_code?: string } = {
       password: password.value,
-      ...oauthAffiliatePayload(loadOAuthAffiliateCode())
+      ...oauthAffiliatePayload(affiliateCodeInput.value.trim() || loadOAuthAffiliateCode())
     }
     if (invitationRequired.value) {
       payload.invitation_code = code

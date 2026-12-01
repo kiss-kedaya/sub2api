@@ -39,11 +39,13 @@ const (
 	oauthPendingSessionCookiePath = "/api/v1/auth/oauth"
 	oauthPendingSessionCookieName = "oauth_pending_session"
 	oauthPromoCodeCookieName      = "oauth_promo_code"
+	oauthAffiliateCodeCookieName  = "oauth_aff_code"
 	oauthPendingCookieMaxAgeSec   = 10 * 60
 	oauthPendingChoiceStep        = "choose_account_action_required"
 
 	oauthCompletionResponseKey       = "completion_response"
 	oauthPromoCodeStateKey           = "promo_code"
+	oauthAffiliateCodeStateKey       = "aff_code"
 	oauthBindTokenIssuedAtStateKey   = "bind_token_iat"
 	oauthBindTokenVersionStateKey    = "bind_token_version"
 	oauthPendingBindAfter2FAStateKey = "pending_bind_after_2fa"
@@ -235,6 +237,60 @@ func pendingOAuthPromoCode(session *dbent.PendingAuthSession) string {
 	return pendingSessionStringValue(session.LocalFlowState, oauthPromoCodeStateKey)
 }
 
+func captureOAuthAffiliateCode(c *gin.Context, secure bool) {
+	affCode := strings.TrimSpace(firstNonEmpty(c.Query("aff_code"), c.Query("aff")))
+	if affCode == "" {
+		clearOAuthAffiliateCodeCookie(c, secure)
+		return
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oauthAffiliateCodeCookieName,
+		Value:    encodeCookieValue(affCode),
+		Path:     oauthPendingBrowserCookiePath,
+		MaxAge:   oauthPendingCookieMaxAgeSec,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearOAuthAffiliateCodeCookie(c *gin.Context, secure bool) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oauthAffiliateCodeCookieName,
+		Value:    "",
+		Path:     oauthPendingBrowserCookiePath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func readOAuthAffiliateCode(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if affCode, err := readCookieDecoded(c, oauthAffiliateCodeCookieName); err == nil {
+		if trimmed := strings.TrimSpace(affCode); trimmed != "" {
+			return trimmed
+		}
+	}
+	if affCode, err := readCookieDecoded(c, emailOAuthAffiliateCookie); err == nil {
+		return strings.TrimSpace(affCode)
+	}
+	return ""
+}
+
+func pendingOAuthAffiliateCode(session *dbent.PendingAuthSession) string {
+	if session == nil {
+		return ""
+	}
+	if code := pendingSessionStringValue(session.LocalFlowState, oauthAffiliateCodeStateKey); code != "" {
+		return code
+	}
+	return pendingSessionStringValue(session.UpstreamIdentityClaims, oauthAffiliateCodeStateKey)
+}
+
 func redirectToFrontendCallback(c *gin.Context, frontendCallback string) {
 	u, err := url.Parse(frontendCallback)
 	if err != nil {
@@ -266,6 +322,9 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 	}
 	if promoCode := readOAuthPromoCode(c); promoCode != "" {
 		localFlowState[oauthPromoCodeStateKey] = promoCode
+	}
+	if affCode := readOAuthAffiliateCode(c); affCode != "" {
+		localFlowState[oauthAffiliateCodeStateKey] = affCode
 	}
 	// 以十进制字符串落库 subsite_id，遵循 64-bit JSONB 不截断约束。
 	if subsiteTenant := h.readValidatedOAuthSubsiteOrigin(c); subsiteTenant != nil && subsiteTenant.IsActive() {
@@ -2568,7 +2627,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		user,
 		strings.TrimSpace(req.InvitationCode),
 		strings.TrimSpace(session.ProviderType),
-		strings.TrimSpace(req.AffCode),
+		firstNonEmpty(strings.TrimSpace(req.AffCode), pendingOAuthAffiliateCode(session)),
 	); err != nil {
 		_ = tx.Rollback()
 		if rollbackCreatedUser(err) {

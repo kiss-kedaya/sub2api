@@ -3,9 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AffiliateView from '../AffiliateView.vue'
 
-const { copyToClipboard, getAffiliateDetail } = vi.hoisted(() => ({
+const { copyToClipboard, getAffiliateDetail, appStoreState } = vi.hoisted(() => ({
   copyToClipboard: vi.fn(),
   getAffiliateDetail: vi.fn(),
+  appStoreState: {
+    cachedPublicSettings: { affiliate_enabled: true } as { affiliate_enabled?: boolean } | null,
+    showError: vi.fn(),
+    showSuccess: vi.fn(),
+  },
 }))
 
 vi.mock('@/api/user', () => ({
@@ -16,10 +21,7 @@ vi.mock('@/api/user', () => ({
 }))
 
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({
-    showError: vi.fn(),
-    showSuccess: vi.fn(),
-  }),
+  useAppStore: () => appStoreState,
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -47,6 +49,7 @@ describe('AffiliateView', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    appStoreState.cachedPublicSettings = { affiliate_enabled: true }
     copyToClipboard.mockResolvedValue(true)
     getAffiliateDetail.mockResolvedValue({
       user_id: 1,
@@ -190,5 +193,36 @@ describe('AffiliateView', () => {
     expect(getAffiliateDetail).toHaveBeenCalledTimes(2)
     expect(errorWrapper.find('[data-testid="affiliate-error"]').exists()).toBe(false)
     errorWrapper.unmount()
+  })
+
+  it('shows disabled notice and hides custom code creation input when site affiliate_enabled is false', async () => {
+    appStoreState.cachedPublicSettings = { affiliate_enabled: false }
+    getAffiliateDetail.mockResolvedValueOnce({
+      user_id: 1,
+      aff_code: 'SUBCODE1',
+      inviter_id: null,
+      aff_count: 2,
+      aff_quota: 5.5,
+      aff_frozen_quota: 0,
+      aff_history_quota: 5.5,
+      effective_rebate_rate_percent: 0,
+      invitees: [],
+      custom_codes: [],
+      custom_code_quota: { max: 9, used: 0, limit: 9 },
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-disabled-banner"]').exists()).toBe(true)
+    expect(wrapper.find('input').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

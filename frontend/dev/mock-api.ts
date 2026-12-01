@@ -1056,7 +1056,11 @@ export function createMockApi(now = new Date()) {
         if (operations !== undefined) return operations
         if (path === '/setup/status') return { needs_setup: false, step: 'complete' }
         if (path === '/api/v1/settings/public') {
-          return { ...settings, subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled() }
+          return {
+            ...settings,
+            affiliate_enabled: settings.affiliate_enabled && subsiteMock.getAffiliateEnabled(),
+            subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled(),
+          }
         }
         if (path === '/api/v1/announcements/summary') return { total: 0, unread: 0 }
         if (path === '/api/v1/announcements/popups') return []
@@ -2254,7 +2258,12 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/redeem/history') {
           return query.has('page') || query.has('page_size') ? page(data.redeemHistory, query) : data.redeemHistory
         }
-        if (path === '/api/v1/user/aff') return data.affiliateDetail
+        if (path === '/api/v1/user/aff') {
+          return {
+            ...data.affiliateDetail,
+            effective_rebate_rate_percent: subsiteMock.getEffectiveAffiliateRate(),
+          }
+        }
         if (path === '/api/v1/user/totp/status') return { enabled: false, enabled_at: null, feature_enabled: false }
         if (path === '/api/v1/user/totp/verification-method') return { method: 'password' }
         if (path === '/api/v1/user/passkeys') return []

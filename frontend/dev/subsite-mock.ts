@@ -2885,5 +2885,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     }
   }
 
-  return { handle, getSelfApplyEnabled: () => selfApplyEnabled, tryRedeemBonusCode }
+  return {
+    handle,
+    getSelfApplyEnabled: () => selfApplyEnabled,
+    getAffiliateEnabled: () => affiliateEnabled,
+    getEffectiveAffiliateRate: () => (affiliateEnabled ? (affiliateRatePercent ?? affiliateBaselinePercent) : 0),
+    tryRedeemBonusCode,
+  }
 }

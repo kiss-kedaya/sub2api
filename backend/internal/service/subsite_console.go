@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -2996,7 +2997,11 @@ func (s *SubsiteConsoleService) GetOwnerAffiliateConfig(ctx context.Context, sub
 	}
 	var ownerBalance float64
 	if s.userRepo != nil {
-		if owner, err := s.userRepo.GetByID(ctx, subsite.OwnerUserID); err == nil && owner != nil {
+		owner, err := s.userRepo.GetByID(ctx, subsite.OwnerUserID)
+		if err != nil && !errors.Is(err, ErrUserNotFound) {
+			return nil, err
+		}
+		if owner != nil {
 			ownerBalance = owner.Balance
 		}
 	}
@@ -3055,6 +3060,41 @@ func (s *SubsiteConsoleService) ensureSubsiteInviteRateTarget(ctx context.Contex
 	return err
 }
 
+func (s *SubsiteConsoleService) hydrateAffiliateUserRateViews(
+	ctx context.Context,
+	subsiteID int64,
+	rates []SubsiteUserInviteRate,
+) ([]SubsiteAffiliateUserRateView, error) {
+	out := make([]SubsiteAffiliateUserRateView, 0, len(rates))
+	for i := range rates {
+		r := rates[i]
+		rp := r.RatePercent
+		ca := r.CreatedAt
+		ua := r.UpdatedAt
+		view := SubsiteAffiliateUserRateView{
+			SubsiteID:   subsiteID,
+			UserID:      r.UserID,
+			RatePercent: &rp,
+			UpdatedBy:   r.UpdatedBy,
+			CreatedAt:   &ca,
+			UpdatedAt:   &ua,
+		}
+		if s.userRepo != nil {
+			u, uErr := s.userRepo.GetByID(ctx, r.UserID)
+			if uErr != nil && !errors.Is(uErr, ErrUserNotFound) {
+				return nil, uErr
+			}
+			if u != nil {
+				view.Email = u.Email
+				view.Username = u.Username
+				view.Status = u.Status
+			}
+		}
+		out = append(out, view)
+	}
+	return out, nil
+}
+
 func (s *SubsiteConsoleService) ListOwnerAffiliateUserRates(
 	ctx context.Context,
 	subsite *Subsite,
@@ -3065,35 +3105,84 @@ func (s *SubsiteConsoleService) ListOwnerAffiliateUserRates(
 	if repo == nil || subsite == nil {
 		return nil, nil, ErrServiceUnavailable
 	}
+	searchTrim := strings.ToLower(strings.TrimSpace(filter.Search))
+	statusTrim := strings.ToLower(strings.TrimSpace(filter.Status))
 	if configuredOnly {
-		rates, pageRes, err := repo.ListSubsiteUserInviteRates(ctx, subsite.ID, filter.PaginationParams)
+		if searchTrim == "" && statusTrim == "" {
+			rates, pageRes, err := repo.ListSubsiteUserInviteRates(ctx, subsite.ID, filter.PaginationParams)
+			if err != nil {
+				return nil, nil, err
+			}
+			out, err := s.hydrateAffiliateUserRateViews(ctx, subsite.ID, rates)
+			if err != nil {
+				return nil, nil, err
+			}
+			return out, pageRes, nil
+		}
+
+		// When filtering configured overrides by search/status, fetch configured rows
+		// in bounded pages so the search filter is actually applied before pagination.
+		const fetchBatchSize = 500
+		var allRates []SubsiteUserInviteRate
+		for page := 1; ; page++ {
+			batch, batchPage, err := repo.ListSubsiteUserInviteRates(ctx, subsite.ID, pagination.PaginationParams{
+				Page:     page,
+				PageSize: fetchBatchSize,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			allRates = append(allRates, batch...)
+			if len(batch) < fetchBatchSize || batchPage == nil || int64(len(allRates)) >= batchPage.Total {
+				break
+			}
+		}
+		hydrated, err := s.hydrateAffiliateUserRateViews(ctx, subsite.ID, allRates)
 		if err != nil {
 			return nil, nil, err
 		}
-		out := make([]SubsiteAffiliateUserRateView, 0, len(rates))
-		for i := range rates {
-			r := rates[i]
-			rp := r.RatePercent
-			ca := r.CreatedAt
-			ua := r.UpdatedAt
-			view := SubsiteAffiliateUserRateView{
-				SubsiteID:   subsite.ID,
-				UserID:      r.UserID,
-				RatePercent: &rp,
-				UpdatedBy:   r.UpdatedBy,
-				CreatedAt:   &ca,
-				UpdatedAt:   &ua,
+		matched := make([]SubsiteAffiliateUserRateView, 0, len(hydrated))
+		for _, item := range hydrated {
+			if statusTrim != "" && strings.ToLower(strings.TrimSpace(item.Status)) != statusTrim {
+				continue
 			}
-			if s.userRepo != nil {
-				if u, uErr := s.userRepo.GetByID(ctx, r.UserID); uErr == nil && u != nil {
-					view.Email = u.Email
-					view.Username = u.Username
-					view.Status = u.Status
+			if searchTrim != "" {
+				uidStr := strconv.FormatInt(item.UserID, 10)
+				if !strings.Contains(strings.ToLower(item.Email), searchTrim) &&
+					!strings.Contains(strings.ToLower(item.Username), searchTrim) &&
+					!strings.Contains(uidStr, searchTrim) {
+					continue
 				}
 			}
-			out = append(out, view)
+			matched = append(matched, item)
 		}
-		return out, pageRes, nil
+		page := filter.Page
+		if page <= 0 {
+			page = 1
+		}
+		pageSize := filter.PageSize
+		if pageSize <= 0 {
+			pageSize = 20
+		}
+		total := int64(len(matched))
+		start := (page - 1) * pageSize
+		if start > len(matched) {
+			start = len(matched)
+		}
+		end := start + pageSize
+		if end > len(matched) {
+			end = len(matched)
+		}
+		pages := int((total + int64(pageSize) - 1) / int64(pageSize))
+		if pages < 1 && total > 0 {
+			pages = 1
+		}
+		return matched[start:end], &pagination.PaginationResult{
+			Total:    total,
+			Page:     page,
+			PageSize: pageSize,
+			Pages:    pages,
+		}, nil
 	}
 
 	users, pageRes, err := repo.ListSubsiteUsers(ctx, subsite.ID, filter)
@@ -3101,47 +3190,37 @@ func (s *SubsiteConsoleService) ListOwnerAffiliateUserRates(
 		return nil, nil, err
 	}
 	if len(users) == 0 && (pageRes == nil || pageRes.Total == 0) &&
-		strings.TrimSpace(filter.Search) == "" && strings.TrimSpace(filter.Status) == "" {
+		searchTrim == "" && statusTrim == "" {
 		rates, ratePage, rErr := repo.ListSubsiteUserInviteRates(ctx, subsite.ID, filter.PaginationParams)
-		if rErr == nil && len(rates) > 0 {
-			out := make([]SubsiteAffiliateUserRateView, 0, len(rates))
-			for i := range rates {
-				r := rates[i]
-				rp := r.RatePercent
-				ca := r.CreatedAt
-				ua := r.UpdatedAt
-				view := SubsiteAffiliateUserRateView{
-					SubsiteID:   subsite.ID,
-					UserID:      r.UserID,
-					RatePercent: &rp,
-					UpdatedBy:   r.UpdatedBy,
-					CreatedAt:   &ca,
-					UpdatedAt:   &ua,
-				}
-				if s.userRepo != nil {
-					if u, uErr := s.userRepo.GetByID(ctx, r.UserID); uErr == nil && u != nil {
-						view.Email = u.Email
-						view.Username = u.Username
-						view.Status = u.Status
-					}
-				}
-				out = append(out, view)
+		if rErr != nil {
+			return nil, nil, rErr
+		}
+		if len(rates) > 0 {
+			out, err := s.hydrateAffiliateUserRateViews(ctx, subsite.ID, rates)
+			if err != nil {
+				return nil, nil, err
 			}
 			return out, ratePage, nil
 		}
 	}
 
 	rateMap := make(map[int64]SubsiteUserInviteRate)
-	if rates, rPage, rErr := repo.ListSubsiteUserInviteRates(ctx, subsite.ID, pagination.PaginationParams{Page: 1, PageSize: 500}); rErr == nil {
-		for i := range rates {
-			rateMap[rates[i].UserID] = rates[i]
-		}
-		if rPage != nil && rPage.Total > int64(len(rates)) {
-			for i := range users {
-				if _, ok := rateMap[users[i].ID]; !ok {
-					if r, gErr := repo.GetSubsiteUserInviteRate(ctx, subsite.ID, users[i].ID); gErr == nil && r != nil {
-						rateMap[users[i].ID] = *r
-					}
+	rates, rPage, rErr := repo.ListSubsiteUserInviteRates(ctx, subsite.ID, pagination.PaginationParams{Page: 1, PageSize: 500})
+	if rErr != nil {
+		return nil, nil, rErr
+	}
+	for i := range rates {
+		rateMap[rates[i].UserID] = rates[i]
+	}
+	if rPage != nil && rPage.Total > int64(len(rates)) {
+		for i := range users {
+			if _, ok := rateMap[users[i].ID]; !ok {
+				r, gErr := repo.GetSubsiteUserInviteRate(ctx, subsite.ID, users[i].ID)
+				if gErr != nil {
+					return nil, nil, gErr
+				}
+				if r != nil {
+					rateMap[users[i].ID] = *r
 				}
 			}
 		}

@@ -423,4 +423,42 @@ describe('PendingOAuthCreateAccountForm', () => {
       turnstileToken: 'turnstile-token'
     })
   })
+
+  it('shows optional affiliate invite code input when affiliate_enabled is true and emits trimmed affCode', async () => {
+    window.sessionStorage.clear()
+    getPublicSettings.mockResolvedValue({
+      email_verify_enabled: false,
+      invitation_code_enabled: false,
+      affiliate_enabled: true,
+      turnstile_enabled: false,
+      turnstile_site_key: ''
+    })
+
+    const wrapper = mount(PendingOAuthCreateAccountForm, {
+      props: {
+        testIdPrefix: 'linuxdo',
+        initialEmail: 'subuser@example.com',
+        isSubmitting: false
+      }
+    })
+
+    await flushPromises()
+    const affInput = wrapper.get('[data-testid="linuxdo-create-account-aff-code"]')
+    await affInput.setValue('  SUBAFF88  ')
+    await wrapper.get('[data-testid="linuxdo-create-account-password"]').setValue('secret-123')
+    await wrapper.get('[data-testid="linuxdo-create-account-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('submit')).toEqual([
+      [
+        {
+          email: 'subuser@example.com',
+          password: 'secret-123',
+          verifyCode: '',
+          invitationCode: undefined,
+          affCode: 'SUBAFF88'
+        }
+      ]
+    ])
+  })
 })

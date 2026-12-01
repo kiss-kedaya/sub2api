@@ -76,6 +76,15 @@
       :placeholder="t('auth.invitationCodePlaceholder')"
       :disabled="isSubmitting"
     />
+    <input
+      v-else-if="affiliateEnabled"
+      v-model="affCode"
+      :data-testid="`${testIdPrefix}-create-account-aff-code`"
+      type="text"
+      class="input w-full"
+      :placeholder="`${t('auth.invitationCodePlaceholder')} (${t('common.optional')})`"
+      :disabled="isSubmitting"
+    />
     <button
       :data-testid="`${testIdPrefix}-create-account-submit`"
       type="button"
@@ -102,6 +111,7 @@ import { useI18n } from 'vue-i18n'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
 import { getPublicSettings, sendPendingOAuthVerifyCode } from '@/api/auth'
 import { useAppStore } from '@/stores'
+import { loadOAuthAffiliateCode } from '@/utils/oauthAffiliate'
 
 export type PendingOAuthCreateAccountPayload = {
   email: string
@@ -111,6 +121,7 @@ export type PendingOAuthCreateAccountPayload = {
   tencentCaptchaTicket?: string
   tencentCaptchaRandstr?: string
   invitationCode?: string
+  affCode?: string
 }
 
 const props = defineProps<{
@@ -132,11 +143,13 @@ const email = ref('')
 const password = ref('')
 const verifyCode = ref('')
 const invitationCode = ref('')
+const affCode = ref(loadOAuthAffiliateCode())
 const isSendingCode = ref(false)
 const sendCodeError = ref('')
 const sendCodeSuccess = ref(false)
 const countdown = ref(0)
 const invitationCodeEnabled = ref(false)
+const affiliateEnabled = ref(false)
 const emailVerifyEnabled = ref(true)
 const turnstileEnabled = ref(false)
 const turnstileSiteKey = ref('')
@@ -318,6 +331,7 @@ async function handleSubmit() {
     return
   }
 
+  const trimmedAffCode = affCode.value.trim()
   emit('submit', {
     email: trimmedEmail,
     password: password.value,
@@ -331,7 +345,8 @@ async function handleSubmit() {
           tencentCaptchaRandstr: tencentCaptchaRandstr.value
         }
       : {}),
-    invitationCode: invitationCode.value.trim() || undefined
+    invitationCode: invitationCode.value.trim() || undefined,
+    ...(trimmedAffCode ? { affCode: trimmedAffCode } : {})
   })
 
   if (actionCaptchaEnabled.value) {
@@ -347,6 +362,7 @@ onMounted(async () => {
   try {
     const settings = await getPublicSettings()
     invitationCodeEnabled.value = settings.invitation_code_enabled === true
+    affiliateEnabled.value = settings.affiliate_enabled === true
     emailVerifyEnabled.value = settings.email_verify_enabled !== false
     turnstileEnabled.value = settings.turnstile_enabled === true
     turnstileSiteKey.value = settings.turnstile_site_key || ''

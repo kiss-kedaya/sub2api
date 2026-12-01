@@ -36,7 +36,11 @@ import {
   persistOAuthTokenContext,
   type PendingOAuthExchangeResponse
 } from '@/api/auth'
-import { clearAllAffiliateReferralCodes } from '@/utils/oauthAffiliate'
+import {
+  clearAllAffiliateReferralCodes,
+  loadOAuthAffiliateCode,
+  oauthAffiliatePayload
+} from '@/utils/oauthAffiliate'
 import { completeSubsiteHandoffIfNeeded } from '@/utils/oauthCallback'
 import { sanitizeInternalRedirectPath } from '@/utils/url'
 
@@ -88,7 +92,8 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
               tencent_captcha_randstr: payload.tencentCaptchaRandstr
           }
           : {}),
-        invitation_code: payload.invitationCode || undefined
+        invitation_code: payload.invitationCode || undefined,
+        ...oauthAffiliatePayload(payload.affCode || loadOAuthAffiliateCode())
       }
     )
 

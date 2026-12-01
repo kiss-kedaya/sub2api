@@ -1,0 +1,175 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import SubsiteAffiliatePanel from '../SubsiteAffiliatePanel.vue'
+
+const {
+  getAffiliateConfig,
+  updateAffiliateConfig,
+  listAffiliateUserRates,
+  setUserAffiliateRate,
+  deleteUserAffiliateRate,
+  showSuccess,
+  showError,
+  fetchPublicSettings,
+} = vi.hoisted(() => ({
+  getAffiliateConfig: vi.fn(),
+  updateAffiliateConfig: vi.fn(),
+  listAffiliateUserRates: vi.fn(),
+  setUserAffiliateRate: vi.fn(),
+  deleteUserAffiliateRate: vi.fn(),
+  showSuccess: vi.fn(),
+  showError: vi.fn(),
+  fetchPublicSettings: vi.fn(),
+}))
+
+vi.mock('@/api/subsiteAdmin', () => ({
+  subsiteAdminAPI: {
+    getAffiliateConfig,
+    updateAffiliateConfig,
+    listAffiliateUserRates,
+    setUserAffiliateRate,
+    deleteUserAffiliateRate,
+  },
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({
+    showSuccess,
+    showError,
+    fetchPublicSettings,
+  }),
+}))
+
+vi.mock('vue-i18n', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-i18n')>()
+  return {
+    ...actual,
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        params ? `${key}:${JSON.stringify(params)}` : key,
+    }),
+  }
+})
+
+describe('SubsiteAffiliatePanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fetchPublicSettings.mockResolvedValue({})
+    getAffiliateConfig.mockResolvedValue({
+      enabled: true,
+      rate_percent: 8,
+      platform_baseline_percent: 3,
+      available_commission: 120,
+      owner_balance: 50,
+    })
+    listAffiliateUserRates.mockResolvedValue({
+      items: [
+        {
+          subsite_id: 101,
+          user_id: 1001,
+          email: 'alice@partner.test',
+          username: 'alice',
+          status: 'active',
+          rate_percent: 15,
+          updated_at: '2026-12-01T10:00:00Z',
+        },
+        {
+          subsite_id: 101,
+          user_id: 1002,
+          email: 'bob@partner.test',
+          username: 'bob',
+          status: 'active',
+          rate_percent: null,
+          updated_at: null,
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+  })
+
+  function mountPanel() {
+    return mount(SubsiteAffiliatePanel, {
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" data-testid="base-dialog"><slot /><slot name="footer" /></div>',
+          },
+          ConfirmDialog: {
+            props: ['show', 'title', 'message'],
+            emits: ['confirm', 'cancel'],
+            template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-ok" @click="$emit(\'confirm\')">ok</button></div>',
+          },
+        },
+      },
+    })
+  }
+
+  it('loads config and downstream user rates, updates switch and rate, and refreshes public settings', async () => {
+    updateAffiliateConfig.mockResolvedValueOnce({
+      enabled: false,
+      rate_percent: 12,
+      platform_baseline_percent: 3,
+      available_commission: 120,
+      owner_balance: 50,
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-disabled-notice"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="affiliate-excess-badge"]').text()).toContain('"excess":5')
+    expect(wrapper.get('[data-testid="affiliate-user-effective-rate-1001"]').text()).toContain('15%')
+    expect(wrapper.get('[data-testid="affiliate-user-effective-rate-1002"]').text()).toContain('8%')
+
+    // Toggle switch off, change rate to 12%, and submit
+    const switchEl = wrapper.get('[data-testid="affiliate-enabled-switch"]')
+    await switchEl.trigger('click')
+    const rateInput = wrapper.get('[data-testid="affiliate-rate-input"]')
+    await rateInput.setValue('12')
+    await wrapper.get('[data-testid="affiliate-config-form"]').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAffiliateConfig).toHaveBeenCalledWith({
+      enabled: false,
+      rate_percent: 12,
+    })
+    expect(fetchPublicSettings).toHaveBeenCalledWith(true)
+    expect(wrapper.find('[data-testid="affiliate-disabled-notice"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="affiliate-user-effective-rate-1001"]').text()).toContain(
+      'subsiteAdmin.affiliate.pausedRateBadge',
+    )
+    wrapper.unmount()
+  })
+
+  it('allows setting and clearing per-user custom invite rebate overrides', async () => {
+    setUserAffiliateRate.mockResolvedValueOnce({
+      subsite_id: 101,
+      user_id: 1002,
+      rate_percent: 18,
+    })
+    deleteUserAffiliateRate.mockResolvedValueOnce({ message: 'deleted' })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="affiliate-set-user-rate-1002"]').trigger('click')
+    await wrapper.get('[data-testid="affiliate-user-rate-dialog-input"]').setValue('18')
+    await wrapper.get('#subsite-affiliate-user-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(setUserAffiliateRate).toHaveBeenCalledWith(1002, 18)
+
+    await wrapper.get('[data-testid="affiliate-clear-user-rate-1001"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(deleteUserAffiliateRate).toHaveBeenCalledWith(1001)
+    wrapper.unmount()
+  })
+})

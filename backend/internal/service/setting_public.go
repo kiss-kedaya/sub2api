@@ -425,8 +425,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.SubsiteContactURL = tenant.ContactURL
 		// H-7: WebAuthn Passkey RPID is bound to the main domain; disable Passkey UI on custom subsite domains.
 		pub.PasskeyEnabled = false
-		// B-6: Hide main-site affiliate entry and clear main-site branding/link fallbacks on subsite domains.
-		pub.AffiliateEnabled = false
+		// B-6: Clear main-site branding/link fallbacks on subsite domains; subsite invite rebate
+		// requires both the platform affiliate switch and the subsite's invite_rebate_enabled toggle.
+		pub.AffiliateEnabled = pub.AffiliateEnabled && tenant.InviteRebateEnabled
 		pub.SubsiteSelfApplyEnabled = false
 		pub.DocURL = ""
 		pub.HomeContent = ""

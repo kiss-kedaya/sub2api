@@ -1132,6 +1132,8 @@ export default {
     linkCopied: '邀请链接已复制',
     loadFailed: '加载邀请返利数据失败',
     transferFailed: '转入余额失败',
+    disabledNoticeTitle: '当前站点暂未开启邀请返利',
+    disabledNoticeDescription: '暂无法新建自定义邀请码或产生新的邀请返利；历史已到账的可转返利额度仍可随时转入账户余额。',
     stats: {
       rebateRate: '我的返利比例',
       rebateRateHint: '被邀请用户每次充值后你可获得的返利比例',

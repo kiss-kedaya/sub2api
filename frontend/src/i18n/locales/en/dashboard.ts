@@ -1129,6 +1129,8 @@ export default {
     linkCopied: 'Invite link copied',
     loadFailed: 'Failed to load affiliate data',
     transferFailed: 'Failed to transfer affiliate quota',
+    disabledNoticeTitle: 'Invite Rebate Is Currently Disabled',
+    disabledNoticeDescription: 'New custom invite codes and new referral rebates are paused for this site. Any existing available rebate quota can still be transferred to your balance.',
     stats: {
       rebateRate: 'My Rebate Rate',
       rebateRateHint: 'What you earn each time an invitee recharges',

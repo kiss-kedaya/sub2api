@@ -53,7 +53,12 @@ const providers = computed<SocialLoginProvider[]>(() => [{
 
 function startLogin(): void {
   const redirectTo = sanitizeInternalRedirectPath(route.query.redirect, '/dashboard')
-  storeOAuthAffiliateCode(resolveAffiliateReferralCode(props.affCode, route.query.aff, route.query.aff_code))
-  emit('start', { provider: 'oidc', params: { redirect: redirectTo } })
+  const affiliateCode = resolveAffiliateReferralCode(props.affCode, route.query.aff, route.query.aff_code)
+  storeOAuthAffiliateCode(affiliateCode)
+  const params: Record<string, string> = { redirect: redirectTo }
+  if (affiliateCode) {
+    params.aff_code = affiliateCode
+  }
+  emit('start', { provider: 'oidc', params })
 }
 </script>
