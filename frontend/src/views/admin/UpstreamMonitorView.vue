@@ -1013,6 +1013,7 @@ async function probeAccount(row: UpstreamMonitorAccount) {
           // Keep existing selection if fallback lookup fails.
         }
       }
+      if (selected.value?.account_id !== row.account_id) return
       if (updated) selected.value = updated
       await loadDetail(row.account_id)
     }
