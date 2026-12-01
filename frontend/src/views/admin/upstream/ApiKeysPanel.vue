@@ -117,7 +117,7 @@
             </td>
             <td class="p-3 text-xs tabular-nums">
               <template v-if="isNewAPI">
-                <p v-if="key.unlimited_quota || key.quota <= 0">
+                <p v-if="key.unlimited_quota">
                   {{ t('upstreamChannels.common.unlimited') }}
                   <span class="text-muted"> · {{ t('upstreamChannels.apiKeys.used') }} ${{ formatMoney(key.quota_used) }}</span>
                 </p>
@@ -340,7 +340,7 @@
     <BaseDialog
       :show="importTarget !== null"
       :title="t('upstreamChannels.apiKeys.importTitle')"
-      @close="importTarget = null"
+      @close="closeImport"
     >
       <div class="space-y-4">
         <p class="text-xs leading-5 text-muted">{{ t('upstreamChannels.apiKeys.importDescription') }}</p>
@@ -378,7 +378,7 @@
       </div>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="outline" :label="t('upstreamChannels.common.cancel')" @click="importTarget = null" />
+          <UButton color="neutral" variant="outline" :label="t('upstreamChannels.common.cancel')" @click="closeImport" />
           <UButton
             icon="i-lucide-upload"
             :loading="importing"
@@ -685,16 +685,24 @@ function openCreate() {
   dialogOpen.value = true
 }
 
+const initialEditQuota = ref(0)
+const initialEditUnlimited = ref(true)
+let importOpSeq = 0
+
 function openEdit(key: UpstreamAPIKey) {
   editingKey.value = key
+  const initialUnlimited = isNewAPI.value ? Boolean(key.unlimited_quota) : Boolean(key.unlimited_quota || key.quota <= 0)
+  const initialQuota = isNewAPI.value ? (key.remain_quota ?? key.quota) : key.quota
+  initialEditUnlimited.value = initialUnlimited
+  initialEditQuota.value = initialQuota
   Object.assign(form, {
     name: key.name,
     group_id: key.group_id,
     group_name: key.group_name ?? '',
     custom_key: '',
     status: key.status || 'active',
-    quota: isNewAPI.value ? (key.remain_quota ?? key.quota) : key.quota,
-    unlimited_quota: Boolean(key.unlimited_quota || key.quota <= 0),
+    quota: initialQuota,
+    unlimited_quota: initialUnlimited,
     expires_in_days: null,
     expires_at: key.expires_at ? new Date(key.expires_at).toISOString().slice(0, 16) : '',
     rate_limit_5h: key.rate_limit_5h,
@@ -715,30 +723,56 @@ async function save() {
   error.value = ''
   try {
     if (editingKey.value) {
-      const updatePayload = isNewAPI.value
-        ? {
+      let updatePayload: Record<string, unknown>
+      if (isNewAPI.value) {
+        const key = editingKey.value
+        const quotaChanged =
+          form.unlimited_quota !== initialEditUnlimited.value ||
+          (!form.unlimited_quota && Number(form.quota) !== Number(initialEditQuota.value))
+        const initialExpires = key.expires_at ? new Date(key.expires_at).toISOString().slice(0, 16) : ''
+        const initialAllowIPs = (key.ip_whitelist ?? []).join(', ')
+        const metaChanged =
+          form.name !== key.name ||
+          form.group_name !== (key.group_name ?? '') ||
+          form.expires_at !== initialExpires ||
+          form.ip_whitelist !== initialAllowIPs
+        const statusChanged = form.status !== (key.status || 'active')
+
+        if (!metaChanged && !quotaChanged && statusChanged) {
+          updatePayload = { status: form.status }
+        } else {
+          updatePayload = {
             name: form.name,
             group_name: form.group_name,
-            status: form.status,
-            unlimited_quota: form.unlimited_quota,
-            remain_quota: form.unlimited_quota ? 0 : form.quota,
             expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : '',
             ip_whitelist: splitList(form.ip_whitelist),
           }
-        : {
-            name: form.name,
-            group_id: form.group_id,
-            status: form.status,
-            quota: form.quota,
-            expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
-            ip_whitelist: splitList(form.ip_whitelist),
-            ip_blacklist: splitList(form.ip_blacklist),
-            reset_quota: form.reset_quota,
-            reset_rate_limit_usage: form.reset_rate_limit_usage,
-            rate_limit_5h: form.rate_limit_5h,
-            rate_limit_1d: form.rate_limit_1d,
-            rate_limit_7d: form.rate_limit_7d,
+          if (statusChanged) {
+            updatePayload.status = form.status
           }
+          if (quotaChanged) {
+            updatePayload.unlimited_quota = form.unlimited_quota
+            if (!form.unlimited_quota) {
+              updatePayload.remain_quota = form.quota
+            }
+          }
+        }
+      } else {
+        updatePayload = {
+          name: form.name,
+          group_id: form.group_id,
+          status: form.status,
+          quota: form.quota,
+          expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
+          ip_whitelist: splitList(form.ip_whitelist),
+          ip_blacklist: splitList(form.ip_blacklist),
+          reset_quota: form.reset_quota,
+          reset_rate_limit_usage: form.reset_rate_limit_usage,
+          rate_limit_5h: form.rate_limit_5h,
+          rate_limit_1d: form.rate_limit_1d,
+          rate_limit_7d: form.rate_limit_7d,
+        }
+      }
       const updated = await withStepUp(() => updateUpstreamAPIKey(channelId.value!, editingKey.value!.id, updatePayload))
       if (!updated) return
       notice.value = t('upstreamChannels.apiKeys.updated')
@@ -808,6 +842,8 @@ async function reveal(key: UpstreamAPIKey) {
 }
 
 function openImport(key: UpstreamAPIKey) {
+  importOpSeq++
+  importing.value = false
   const ch = selectedChannel.value
   importTarget.value = key
   importForm.name = ch ? `${ch.name} - ${key.name || `#${key.id}`}` : key.name || `#${key.id}`
@@ -819,35 +855,54 @@ function openImport(key: UpstreamAPIKey) {
   error.value = ''
 }
 
+function closeImport() {
+  importOpSeq++
+  importing.value = false
+  importTarget.value = null
+}
+
 async function confirmImport() {
   if (!channelId.value || !importTarget.value) return
+  const opId = ++importOpSeq
+  const cid = channelId.value
   const target = importTarget.value
+  const snapshot = {
+    name: importForm.name.trim(),
+    platform: importForm.platform,
+    base_url: importForm.base_url.trim().replace(/\/+$/, ''),
+    concurrency: Math.max(1, Number(importForm.concurrency) || 5),
+    priority: Math.max(0, Number(importForm.priority) || 50),
+    upstream_billing_probe_enabled: importForm.upstream_billing_probe_enabled,
+  }
   importing.value = true
   error.value = ''
   try {
-    const revealedKey = await withStepUp(() => revealUpstreamAPIKey(channelId.value!, target.id))
-    if (!revealedKey?.key) return
+    const revealedKey = await withStepUp(() => revealUpstreamAPIKey(cid, target.id))
+    if (opId !== importOpSeq || !revealedKey?.key) return
     const created = await withStepUp(() =>
       accountsAPI.create({
-        name: importForm.name.trim(),
-        platform: importForm.platform,
+        name: snapshot.name,
+        platform: snapshot.platform,
         type: 'apikey',
         credentials: {
           api_key: revealedKey.key,
-          base_url: importForm.base_url.trim().replace(/\/+$/, ''),
+          base_url: snapshot.base_url,
         },
-        concurrency: Math.max(1, Number(importForm.concurrency) || 5),
-        priority: Math.max(0, Number(importForm.priority) || 50),
-        upstream_billing_probe_enabled: importForm.upstream_billing_probe_enabled,
+        concurrency: snapshot.concurrency,
+        priority: snapshot.priority,
+        upstream_billing_probe_enabled: snapshot.upstream_billing_probe_enabled,
       })
     )
-    if (!created) return
+    if (opId !== importOpSeq || !created) return
     notice.value = t('upstreamChannels.apiKeys.importSuccess', { name: created.name, id: created.id })
     importTarget.value = null
   } catch (err) {
+    if (opId !== importOpSeq) return
     error.value = reason(err, t('upstreamChannels.apiKeys.importFailed'))
   } finally {
-    importing.value = false
+    if (opId === importOpSeq) {
+      importing.value = false
+    }
   }
 }
 

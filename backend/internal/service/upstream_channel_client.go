@@ -77,7 +77,7 @@ type UpstreamAPIKey struct {
 	GroupRatio     float64    `json:"group_ratio,omitempty"`
 	Quota          float64    `json:"quota"`
 	QuotaUsed      float64    `json:"quota_used"`
-	RemainQuota    float64    `json:"remain_quota,omitempty"`
+	RemainQuota    *float64   `json:"remain_quota,omitempty"`
 	UnlimitedQuota bool       `json:"unlimited_quota,omitempty"`
 	ExpiresAt      *time.Time `json:"expires_at"`
 	CreatedAt      *time.Time `json:"created_at"`
@@ -392,6 +392,16 @@ func (c *UpstreamChannelClient) doRaw(
 	headers http.Header,
 	payload any,
 ) ([]byte, http.Header, int, error) {
+	return c.doRawChecked(ctx, siteURL, proxyURL, method, path, headers, payload, false)
+}
+
+func (c *UpstreamChannelClient) doRawChecked(
+	ctx context.Context,
+	siteURL, proxyURL, method, path string,
+	headers http.Header,
+	payload any,
+	requireHTTPS bool,
+) ([]byte, http.Header, int, error) {
 	site := strings.TrimRight(strings.TrimSpace(siteURL), "/")
 	if site == "" {
 		return nil, nil, 0, errors.New("upstream site url is empty")
@@ -404,6 +414,11 @@ func (c *UpstreamChannelClient) doRaw(
 			return nil, nil, 0, checkErr
 		}
 		site = strings.TrimRight(checked, "/")
+	}
+	if requireHTTPS && !strings.HasPrefix(strings.ToLower(site), "https://") {
+		if c.urlCheck != nil || !c.allowPrivateTargets.Load() || !isLoopbackHTTPTestSite(site) {
+			return nil, nil, 0, errors.New("refusing to send New API credentials over insecure HTTP; use HTTPS")
+		}
 	}
 	client, err := c.httpClient(proxyURL)
 	if err != nil {

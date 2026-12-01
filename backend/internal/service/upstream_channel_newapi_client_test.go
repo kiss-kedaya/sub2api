@@ -215,7 +215,7 @@ func TestUpstreamChannelClientNewAPITokensCRUDRevealAndRedeem(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/token/":
 			require.Equal(t, "0", r.URL.Query().Get("p"))
-			require.Equal(t, "100", r.URL.Query().Get("size"))
+			require.Contains(t, []string{"20", "100"}, r.URL.Query().Get("size"))
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success": true,
 				"data": map[string]any{
@@ -296,12 +296,14 @@ func TestUpstreamChannelClientNewAPITokensCRUDRevealAndRedeem(t *testing.T) {
 	require.Equal(t, "active", page.Items[0].Status)
 	require.Equal(t, 4.0, page.Items[0].Quota)
 	require.Equal(t, 1.0, page.Items[0].QuotaUsed)
-	require.Equal(t, 3.0, page.Items[0].RemainQuota)
+	require.NotNil(t, page.Items[0].RemainQuota)
+	require.Equal(t, 3.0, *page.Items[0].RemainQuota)
 	require.False(t, page.Items[0].UnlimitedQuota)
 	require.Equal(t, "sk-abcd...5678", page.Items[0].KeyMasked)
 	require.Equal(t, []string{"1.1.1.1", "2.2.2.2"}, page.Items[0].IPWhitelist)
 	require.Equal(t, "disabled", page.Items[1].Status)
 	require.True(t, page.Items[1].UnlimitedQuota)
+	require.Nil(t, page.Items[1].RemainQuota)
 
 	// Filter by status
 	filtered, err := client.NewAPIListAPIKeys(context.Background(), server.URL, "", sess, UpstreamAPIKeyQuery{Status: "disabled"})
@@ -309,7 +311,7 @@ func TestUpstreamChannelClientNewAPITokensCRUDRevealAndRedeem(t *testing.T) {
 	require.Len(t, filtered.Items, 1)
 	require.Equal(t, int64(11), filtered.Items[0].ID)
 
-	// Create token
+	// Create token (POST without data returns acknowledgement with ID=0 instead of guessing by name)
 	quota := 12.5
 	unlimited := false
 	days := 7
@@ -319,6 +321,7 @@ func TestUpstreamChannelClientNewAPITokensCRUDRevealAndRedeem(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, created)
+	require.Zero(t, created.ID)
 	require.Equal(t, float64(6250000), createdPayload["remain_quota"])
 	require.Equal(t, false, createdPayload["unlimited_quota"])
 	require.Equal(t, "vip", createdPayload["group"])
@@ -330,9 +333,13 @@ func TestUpstreamChannelClientNewAPITokensCRUDRevealAndRedeem(t *testing.T) {
 	require.True(t, statusOnlyCalled.Load())
 	require.Equal(t, "disabled", updatedStatus.Status)
 
-	// Full edit merges existing model_limits without clobbering
+	// Metadata-only edit on active finite-quota key is refused to prevent live quota overwrite
 	newName := "prod-renamed"
 	_, err = client.NewAPIUpdateAPIKey(context.Background(), server.URL, "", sess, 10, UpstreamAPIKeyUpdateRequest{Name: &newName})
+	require.ErrorContains(t, err, "active finite-quota")
+
+	// Disabling + editing metadata succeeds safely (disables first via status_only, then PUTs merged metadata)
+	_, err = client.NewAPIUpdateAPIKey(context.Background(), server.URL, "", sess, 10, UpstreamAPIKeyUpdateRequest{Name: &newName, Status: &disabled})
 	require.NoError(t, err)
 	require.Equal(t, "prod-renamed", fullUpdatePayload["name"])
 	require.Equal(t, true, fullUpdatePayload["model_limits_enabled"])
@@ -384,4 +391,135 @@ func TestUpstreamChannelClientNewAPIBlocksRedirectsAndEnforcesURLCheck(t *testin
 	strictClient := NewUpstreamChannelClient()
 	_, err = strictClient.NewAPIStatus(context.Background(), redirectServer.URL, "")
 	require.Error(t, err)
+}
+
+func TestUpstreamChannelClientNewAPIReviewHardening(t *testing.T) {
+	t.Run("requires HTTPS before sending credentials when outbound policy is wired", func(t *testing.T) {
+		var authedHits atomic.Int32
+		server := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/status" {
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"system_name": "HTTP Public"}})
+				return
+			}
+			authedHits.Add(1)
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": 1}})
+		})
+		client := newLocalUpstreamChannelClient()
+		// Simulate AllowInsecureHTTP=true wired via SetOutboundURLPolicy: public status works, credentials rejected.
+		client.SetURLCheck(func(raw string) (string, error) { return raw, nil })
+
+		status, err := client.NewAPIStatus(context.Background(), server.URL, "")
+		require.NoError(t, err)
+		require.Equal(t, "HTTP Public", status.SystemName)
+
+		_, err = client.NewAPILogin(context.Background(), server.URL, "alice", "pw", "", "")
+		require.ErrorContains(t, err, "HTTPS")
+		_, err = client.NewAPISelf(context.Background(), server.URL, "", &UpstreamChannelSession{
+			AccessToken: "secret-tok", UserID: 9, AuthKind: newAPIAuthKindToken,
+		})
+		require.ErrorContains(t, err, "HTTPS")
+		require.Zero(t, authedHits.Load())
+	})
+
+	t.Run("rejects malformed HTML delete, preserves protected notice/reveal 401, and rejects invalid redeem amount", func(t *testing.T) {
+		server := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/token/5":
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("<html><body>502 Bad Gateway</body></html>"))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/notice":
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "expired session"})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/status":
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"system_name": "Demo"}})
+			case r.URL.Path == "/api/token/9" || r.URL.Path == "/api/token/9/key" || r.URL.Path == "/api/token/":
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "unauthorized"})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/user/topup":
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "ok", "data": "not-a-number"})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		client := newLocalUpstreamChannelClient()
+		sess := &UpstreamChannelSession{AccessToken: "session=old", UserID: 7, AuthKind: newAPIAuthKindCookie}
+
+		err := client.NewAPIDeleteAPIKey(context.Background(), server.URL, "", sess, 5)
+		require.Error(t, err, "HTML 200 error page must never be treated as successful delete")
+
+		_, err = client.NewAPIAnnouncements(context.Background(), server.URL, "", sess)
+		require.Equal(t, http.StatusUnauthorized, upstreamHTTPStatus(err), "protected /api/notice 401 must surface for re-login")
+
+		_, err = client.NewAPIRevealAPIKey(context.Background(), server.URL, "", sess, 9)
+		require.Equal(t, http.StatusUnauthorized, upstreamHTTPStatus(err), "reveal 401 must surface for re-login")
+
+		_, err = client.NewAPIRedeem(context.Background(), server.URL, "", sess, "CODE-1")
+		require.ErrorContains(t, err, "refresh channel balance")
+	})
+
+	t.Run("serializes zero remain_quota, keeps remain_quota=0 finite, and paginates beyond page 1", func(t *testing.T) {
+		var lastPut map[string]any
+		server := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/api/status":
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/token/":
+				if r.URL.Query().Get("p") == "1" {
+					writeJSON(w, http.StatusOK, map[string]any{
+						"success": true,
+						"data": map[string]any{
+							"total": 2,
+							"items": []map[string]any{{
+								"id": 101, "name": "page2-zero-key", "key": "k2", "status": 2,
+								"remain_quota": 0, "used_quota": 5000000, "unlimited_quota": false, "group": "default",
+							}},
+						},
+					})
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"success": true,
+					"data": map[string]any{
+						"total": 2,
+						"items": []map[string]any{{
+							"id": 1, "name": "page1-key", "key": "k1", "status": 1,
+							"remain_quota": 500000, "used_quota": 0, "unlimited_quota": false, "group": "default",
+						}},
+					},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/token/101":
+				writeJSON(w, http.StatusOK, map[string]any{
+					"success": true,
+					"data": map[string]any{
+						"id": 101, "name": "page2-zero-key", "status": 2,
+						"remain_quota": 500000, "used_quota": 5000000, "unlimited_quota": false, "group": "default",
+					},
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/token/":
+				body, _ := io.ReadAll(r.Body)
+				require.NoError(t, json.Unmarshal(body, &lastPut))
+				writeJSON(w, http.StatusOK, map[string]any{"success": true})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		client := newLocalUpstreamChannelClient()
+		sess := &UpstreamChannelSession{AccessToken: "tok", UserID: 7, AuthKind: newAPIAuthKindToken}
+
+		page2, err := client.NewAPIListAPIKeys(context.Background(), server.URL, "", sess, UpstreamAPIKeyQuery{Page: 2, PageSize: 1})
+		require.NoError(t, err)
+		require.Equal(t, int64(2), page2.Total)
+		require.Len(t, page2.Items, 1)
+		require.Equal(t, int64(101), page2.Items[0].ID)
+		require.NotNil(t, page2.Items[0].RemainQuota)
+		require.Zero(t, *page2.Items[0].RemainQuota)
+		rawJSON, err := json.Marshal(page2.Items[0])
+		require.NoError(t, err)
+		require.Contains(t, string(rawJSON), `"remain_quota":0`)
+
+		zero := 0.0
+		_, err = client.NewAPIUpdateAPIKey(context.Background(), server.URL, "", sess, 101, UpstreamAPIKeyUpdateRequest{RemainQuota: &zero})
+		require.NoError(t, err)
+		require.Equal(t, false, lastPut["unlimited_quota"], "remain_quota=0 without unlimited_quota must stay finite")
+		require.Equal(t, float64(0), lastPut["remain_quota"])
+	})
 }

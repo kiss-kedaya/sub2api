@@ -419,6 +419,107 @@ describe('ApiKeysPanel New API tokens & pool import', () => {
     )
     wrapper.unmount()
   })
+
+  it('keeps 0-quota finite New API key finite, omits remain_quota on rename-only save, and discards cancelled import', async () => {
+    vi.mocked(upstreamApi.listChannels).mockResolvedValue({
+      items: [newAPIChannel],
+      total: 1,
+      page: 1,
+      page_size: 100,
+      pages: 1,
+    })
+    vi.mocked(upstreamApi.listUpstreamAPIKeyGroups).mockResolvedValue({
+      items: [{ id: 1, name: 'vip', description: 'VIP', ratio: 0.8 }],
+    })
+    vi.mocked(upstreamApi.listUpstreamAPIKeys).mockResolvedValue({
+      items: [
+        {
+          id: 21,
+          name: 'zero-finite-key',
+          key_masked: 'sk-zero...0000',
+          status: 'disabled',
+          group_id: null,
+          group_name: 'vip',
+          quota: 0,
+          quota_used: 0,
+          remain_quota: 0,
+          unlimited_quota: false,
+          ip_whitelist: [],
+          ip_blacklist: [],
+          rate_limit_5h: 0,
+          rate_limit_1d: 0,
+          rate_limit_7d: 0,
+          usage_5h: 0,
+          usage_1d: 0,
+          usage_7d: 0,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    vi.mocked(upstreamApi.updateUpstreamAPIKey).mockResolvedValue({
+      id: 21,
+      name: 'zero-finite-renamed',
+      status: 'disabled',
+      group_id: null,
+      quota: 0,
+      quota_used: 0,
+      remain_quota: 0,
+      unlimited_quota: false,
+      ip_whitelist: [],
+      ip_blacklist: [],
+      rate_limit_5h: 0,
+      rate_limit_1d: 0,
+      rate_limit_7d: 0,
+      usage_5h: 0,
+      usage_1d: 0,
+      usage_7d: 0,
+    })
+
+    let resolveReveal!: (value: { key: string }) => void
+    vi.mocked(upstreamApi.revealUpstreamAPIKey).mockImplementation(
+      () => new Promise(resolve => { resolveReveal = resolve })
+    )
+
+    const wrapper = mount(ApiKeysPanel, { global: { plugins: [router], stubs } })
+    await flushPromises()
+
+    // Finite zero-quota New API key must NOT display as unlimited
+    expect(wrapper.text()).toContain('$0.00 / $0.00')
+
+    // Edit name only: must NOT send remain_quota or unlimited_quota
+    const editBtn = wrapper.findAll('button').find(b => b.text() === '编辑')
+    expect(editBtn).toBeTruthy()
+    await editBtn!.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.find('[data-test="dialog"]')
+    const nameInput = dialog.find('input')
+    await nameInput.setValue('zero-finite-renamed')
+    const saveBtn = dialog.findAll('button').find(b => b.text() === '保存')
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(upstreamApi.updateUpstreamAPIKey).toHaveBeenCalledWith(
+      2,
+      21,
+      expect.not.objectContaining({ remain_quota: expect.anything(), unlimited_quota: expect.anything() })
+    )
+
+    // Start import, cancel before reveal resolves -> accountsAPI.create must NOT run
+    await wrapper.find('[data-test="import-key-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="confirm-import-key"]').trigger('click')
+    const cancelBtn = wrapper.find('[data-test="dialog"]').findAll('button').find(b => b.text() === '取消')
+    expect(cancelBtn).toBeTruthy()
+    await cancelBtn!.trigger('click')
+    resolveReveal({ key: 'sk-cancelled-reveal' })
+    await flushPromises()
+
+    expect(accountsAPI.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })
 
 describe('BillingPanel New API vs Sub2API adaptation', () => {

@@ -230,6 +230,28 @@ type UpstreamAnnouncementSyncResult struct {
 	Unread    int64 `json:"unread"`
 }
 
+// UpstreamChannelSessionUpdate conditionally updates session/login columns only
+// when the channel's site kind, origin, username, and stored credentials still
+// match the snapshot captured when authentication started.
+type UpstreamChannelSessionUpdate struct {
+	ChannelID           int64
+	ExpectedSiteKind    string
+	ExpectedSiteURL     string
+	ExpectedUsername    string
+	ExpectedPassword    string
+	ExpectedAccessToken string
+
+	UpdateTokens     bool
+	AccessToken      string
+	RefreshToken     string
+	UpdateAuthUserID bool
+	AuthUserID       *int64
+	SessionExpiresAt *time.Time
+	LastLoginAt      *time.Time
+	LastLoginError   string
+	SessionError     string
+}
+
 // UpstreamChannelRepository persists channels, announcements and the shared
 // notification delivery log.
 type UpstreamChannelRepository interface {
@@ -237,6 +259,9 @@ type UpstreamChannelRepository interface {
 	GetUpstreamChannel(ctx context.Context, id int64) (*UpstreamChannel, error)
 	CreateUpstreamChannel(ctx context.Context, channel *UpstreamChannel) error
 	UpdateUpstreamChannel(ctx context.Context, channel *UpstreamChannel) error
+	UpdateUpstreamChannelSession(ctx context.Context, update UpstreamChannelSessionUpdate) (bool, error)
+	RecordUpstreamChannelLoginFailure(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error
+	UpdateUpstreamChannelSyncState(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL string, lastSyncAt *time.Time, lastSyncError string) error
 	DeleteUpstreamChannel(ctx context.Context, id int64) error
 	ListUpstreamChannelsForSync(ctx context.Context) ([]UpstreamChannel, error)
 
@@ -311,9 +336,16 @@ func (s *UpstreamChannelService) checkOutboundURL(subject, raw string) (string, 
 }
 
 func NewUpstreamChannelService(repo UpstreamChannelRepository, encryptor SecretEncryptor) *UpstreamChannelService {
+	return NewUpstreamChannelServiceWithClient(repo, encryptor, NewUpstreamChannelClient())
+}
+
+func NewUpstreamChannelServiceWithClient(repo UpstreamChannelRepository, encryptor SecretEncryptor, client *UpstreamChannelClient) *UpstreamChannelService {
+	if client == nil {
+		client = NewUpstreamChannelClient()
+	}
 	return &UpstreamChannelService{
 		repo:       repo,
-		client:     NewUpstreamChannelClient(),
+		client:     client,
 		encryptor:  encryptor,
 		hub:        DefaultNotificationHub(),
 		instanceID: uuid.NewString(),
@@ -482,6 +514,13 @@ func (s *UpstreamChannelService) applyInput(existing *UpstreamChannel, input Ups
 	return s.applyInputWithContext(context.Background(), existing, input, creating)
 }
 
+func effectiveCaptchaSolverEndpoint(provider, endpoint string) string {
+	if trimmed := strings.TrimRight(strings.TrimSpace(endpoint), "/"); trimmed != "" {
+		return trimmed
+	}
+	return UpstreamCaptchaDefaultEndpoint(provider)
+}
+
 func (s *UpstreamChannelService) hasStoredNewAPIStaticToken(channel *UpstreamChannel) bool {
 	if channel == nil || channel.SiteKind != UpstreamChannelSiteKindNewAPI || strings.TrimSpace(channel.AccessToken) == "" {
 		return false
@@ -511,6 +550,8 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 		}
 		if existing != nil && channel.SiteKind != kind {
 			siteKindChanged = true
+			channel.Password = ""
+			channel.AuthUserID = nil
 			channel.AccessToken = ""
 			channel.RefreshToken = ""
 			channel.SessionExpiresAt = nil
@@ -554,7 +595,11 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 		channel.SiteURL = site
 	}
 
+	usernameChanged := false
 	if username := strings.TrimSpace(input.Username); username != "" || creating {
+		if existing != nil && username != existing.Username {
+			usernameChanged = true
+		}
 		channel.Username = username
 	}
 	if creating {
@@ -586,6 +631,31 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 		prevAuthUserID = *existing.AuthUserID
 	}
 
+	passwordChanged := false
+	if password := input.Password; strings.TrimSpace(password) != "" {
+		encrypted, err := s.encrypt(password)
+		if err != nil || encrypted == "" {
+			return nil, errors.New("password encryption failed")
+		}
+		channel.Password = encrypted
+		passwordChanged = true
+	}
+
+	// Changing password-backed login credentials must discard any previously
+	// cached session/cookie (and cookie-derived New API AuthUserID) so later
+	// operations cannot act on the previous account.
+	if existing != nil && !originChanged && !siteKindChanged && (passwordChanged || usernameChanged) && strings.TrimSpace(input.AccessToken) == "" {
+		if channel.SiteKind != UpstreamChannelSiteKindNewAPI || !s.hasStoredNewAPIStaticToken(channel) {
+			channel.AccessToken = ""
+			channel.RefreshToken = ""
+			channel.SessionExpiresAt = nil
+			channel.SessionError = ""
+			if channel.SiteKind == UpstreamChannelSiteKindNewAPI && input.AuthUserID == nil {
+				channel.AuthUserID = nil
+			}
+		}
+	}
+
 	if channel.SiteKind == UpstreamChannelSiteKindNewAPI {
 		if input.AuthUserID != nil {
 			if *input.AuthUserID <= 0 {
@@ -596,14 +666,6 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 		}
 	} else {
 		channel.AuthUserID = nil
-	}
-
-	if password := input.Password; strings.TrimSpace(password) != "" {
-		encrypted, err := s.encrypt(password)
-		if err != nil || encrypted == "" {
-			return nil, errors.New("password encryption failed")
-		}
-		channel.Password = encrypted
 	}
 
 	newAccessTokenProvided := false
@@ -669,12 +731,14 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 		if err != nil {
 			return nil, err
 		}
-		if existing != nil && strings.TrimSpace(existing.CaptchaEndpoint) != "" &&
-			!sameUpstreamOrigin(existing.CaptchaEndpoint, checked) &&
-			strings.TrimSpace(input.CaptchaAPIKey) == "" {
+		channel.CaptchaEndpoint = checked
+	}
+	if existing != nil && strings.TrimSpace(input.CaptchaAPIKey) == "" && strings.TrimSpace(channel.CaptchaAPIKey) != "" {
+		oldOrigin := effectiveCaptchaSolverEndpoint(existing.CaptchaProvider, existing.CaptchaEndpoint)
+		newOrigin := effectiveCaptchaSolverEndpoint(channel.CaptchaProvider, channel.CaptchaEndpoint)
+		if newOrigin != "" && (oldOrigin == "" || !sameUpstreamOrigin(oldOrigin, newOrigin)) {
 			channel.CaptchaAPIKey = ""
 		}
-		channel.CaptchaEndpoint = checked
 	}
 	if key := strings.TrimSpace(input.CaptchaAPIKey); key != "" {
 		encrypted, err := s.encrypt(key)
@@ -786,7 +850,7 @@ func (s *UpstreamChannelService) loginNewAPI(
 	if secret != "" && authKind == newAPIAuthKindToken {
 		if channel.AuthUserID == nil || *channel.AuthUserID <= 0 {
 			err := errInvalidUpstreamChannel("auth_user_id (New-Api-User) is required for New API access token")
-			s.recordLoginFailure(ctx, channel.ID, err)
+			s.recordLoginFailure(ctx, channel, err)
 			return nil, err
 		}
 		session := &UpstreamChannelSession{
@@ -795,14 +859,27 @@ func (s *UpstreamChannelService) loginNewAPI(
 			AuthKind:    newAPIAuthKindToken,
 		}
 		if _, err := s.client.NewAPISelf(ctx, channel.SiteURL, proxyURL, session); err != nil {
-			s.recordLoginFailure(ctx, channel.ID, err)
+			s.recordLoginFailure(ctx, channel, err)
 			return nil, err
 		}
-		channel.LastLoginAt = timePtrUTC(time.Now())
-		channel.LastLoginError = ""
-		channel.SessionError = ""
-		if err := s.repo.UpdateUpstreamChannel(ctx, channel); err != nil {
+		now := time.Now().UTC()
+		applied, err := s.repo.UpdateUpstreamChannelSession(ctx, UpstreamChannelSessionUpdate{
+			ChannelID:           channel.ID,
+			ExpectedSiteKind:    channel.SiteKind,
+			ExpectedSiteURL:     channel.SiteURL,
+			ExpectedUsername:    channel.Username,
+			ExpectedPassword:    channel.Password,
+			ExpectedAccessToken: channel.AccessToken,
+			UpdateTokens:        false,
+			LastLoginAt:         &now,
+			LastLoginError:      "",
+			SessionError:        "",
+		})
+		if err != nil {
 			return nil, err
+		}
+		if !applied {
+			return nil, errors.New("channel settings changed during login; please retry")
 		}
 		return s.Get(ctx, channel.ID)
 	}
@@ -820,14 +897,14 @@ func (s *UpstreamChannelService) loginNewAPI(
 			var err error
 			turnstileToken, err = s.solveTurnstileIfNeeded(ctx, channel, creds, proxyURL, status.TurnstileSiteKey)
 			if err != nil {
-				s.recordLoginFailure(ctx, channel.ID, err)
+				s.recordLoginFailure(ctx, channel, err)
 				return nil, err
 			}
 		}
 	}
 	session, err := s.client.NewAPILogin(ctx, channel.SiteURL, channel.Username, creds.password, turnstileToken, proxyURL)
 	if err != nil {
-		s.recordLoginFailure(ctx, channel.ID, err)
+		s.recordLoginFailure(ctx, channel, err)
 		return nil, err
 	}
 	if err := s.storeNewAPICookieSession(ctx, channel, session); err != nil {
@@ -844,21 +921,58 @@ func (s *UpstreamChannelService) storeNewAPICookieSession(ctx context.Context, c
 	if err != nil {
 		return err
 	}
-	channel.AccessToken = encrypted
-	channel.RefreshToken = ""
+	expectedAccessToken := channel.AccessToken
 	expires := session.ExpiresAt.UTC()
-	channel.SessionExpiresAt = &expires
+	now := time.Now().UTC()
+	update := UpstreamChannelSessionUpdate{
+		ChannelID:           channel.ID,
+		ExpectedSiteKind:    channel.SiteKind,
+		ExpectedSiteURL:     channel.SiteURL,
+		ExpectedUsername:    channel.Username,
+		ExpectedPassword:    channel.Password,
+		ExpectedAccessToken: expectedAccessToken,
+		UpdateTokens:        true,
+		AccessToken:         encrypted,
+		RefreshToken:        "",
+		SessionExpiresAt:    &expires,
+		LastLoginAt:         &now,
+		LastLoginError:      "",
+		SessionError:        "",
+	}
 	if session.UserID > 0 {
 		uid := session.UserID
-		channel.AuthUserID = &uid
+		update.UpdateAuthUserID = true
+		update.AuthUserID = &uid
 	}
-	channel.LastLoginAt = timePtrUTC(time.Now())
-	channel.LastLoginError = ""
-	channel.SessionError = ""
 	if channel.ID <= 0 {
+		channel.AccessToken = encrypted
+		channel.RefreshToken = ""
+		channel.SessionExpiresAt = &expires
+		if update.UpdateAuthUserID {
+			channel.AuthUserID = update.AuthUserID
+		}
+		channel.LastLoginAt = &now
+		channel.LastLoginError = ""
+		channel.SessionError = ""
 		return s.repo.CreateUpstreamChannel(ctx, channel)
 	}
-	return s.repo.UpdateUpstreamChannel(ctx, channel)
+	applied, err := s.repo.UpdateUpstreamChannelSession(ctx, update)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return errors.New("channel settings changed during login; please retry")
+	}
+	channel.AccessToken = encrypted
+	channel.RefreshToken = ""
+	channel.SessionExpiresAt = &expires
+	if update.UpdateAuthUserID {
+		channel.AuthUserID = update.AuthUserID
+	}
+	channel.LastLoginAt = &now
+	channel.LastLoginError = ""
+	channel.SessionError = ""
+	return nil
 }
 
 // Login authenticates one channel (or verifies a New API System Access Token)
@@ -890,13 +1004,13 @@ func (s *UpstreamChannelService) Login(ctx context.Context, id int64) (*Upstream
 	if settingsErr == nil && needsTurnstile {
 		turnstileToken, err = s.solveTurnstileIfNeeded(ctx, channel, creds, proxyURL, siteKey)
 		if err != nil {
-			s.recordLoginFailure(ctx, id, err)
+			s.recordLoginFailure(ctx, channel, err)
 			return nil, err
 		}
 	}
 	session, err := s.client.Login(ctx, channel.SiteURL, channel.Username, creds.password, turnstileToken, proxyURL)
 	if err != nil {
-		s.recordLoginFailure(ctx, id, err)
+		s.recordLoginFailure(ctx, channel, err)
 		return nil, err
 	}
 	if err := s.storeSession(ctx, channel, session); err != nil {
@@ -905,14 +1019,14 @@ func (s *UpstreamChannelService) Login(ctx context.Context, id int64) (*Upstream
 	return s.Get(ctx, id)
 }
 
-func (s *UpstreamChannelService) recordLoginFailure(ctx context.Context, id int64, err error) {
-	channel, getErr := s.Get(ctx, id)
-	if getErr != nil || channel == nil {
+func (s *UpstreamChannelService) recordLoginFailure(ctx context.Context, channel *UpstreamChannel, err error) {
+	if channel == nil || channel.ID <= 0 || err == nil {
 		return
 	}
-	channel.LastLoginError = truncateUpstreamChannelText(err.Error())
-	if updateErr := s.repo.UpdateUpstreamChannel(ctx, channel); updateErr != nil {
-		slog.Warn("upstream_channel_login_record_failed", "channel", id, "error", updateErr)
+	if updateErr := s.repo.RecordUpstreamChannelLoginFailure(
+		ctx, channel.ID, channel.SiteKind, channel.SiteURL, truncateUpstreamChannelText(err.Error()),
+	); updateErr != nil {
+		slog.Warn("upstream_channel_login_record_failed", "channel", channel.ID, "error", updateErr)
 	}
 }
 
@@ -928,17 +1042,46 @@ func (s *UpstreamChannelService) storeSession(ctx context.Context, channel *Upst
 	if err != nil {
 		return err
 	}
-	channel.AccessToken = access
-	channel.RefreshToken = refresh
+	expectedAccessToken := channel.AccessToken
 	expires := session.ExpiresAt.UTC()
-	channel.SessionExpiresAt = &expires
-	channel.LastLoginAt = timePtrUTC(time.Now())
-	channel.LastLoginError = ""
-	channel.SessionError = ""
+	now := time.Now().UTC()
 	if channel.ID <= 0 {
+		channel.AccessToken = access
+		channel.RefreshToken = refresh
+		channel.SessionExpiresAt = &expires
+		channel.LastLoginAt = &now
+		channel.LastLoginError = ""
+		channel.SessionError = ""
 		return s.repo.CreateUpstreamChannel(ctx, channel)
 	}
-	return s.repo.UpdateUpstreamChannel(ctx, channel)
+	applied, err := s.repo.UpdateUpstreamChannelSession(ctx, UpstreamChannelSessionUpdate{
+		ChannelID:           channel.ID,
+		ExpectedSiteKind:    channel.SiteKind,
+		ExpectedSiteURL:     channel.SiteURL,
+		ExpectedUsername:    channel.Username,
+		ExpectedPassword:    channel.Password,
+		ExpectedAccessToken: expectedAccessToken,
+		UpdateTokens:        true,
+		AccessToken:         access,
+		RefreshToken:        refresh,
+		SessionExpiresAt:    &expires,
+		LastLoginAt:         &now,
+		LastLoginError:      "",
+		SessionError:        "",
+	})
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return errors.New("channel settings changed during login; please retry")
+	}
+	channel.AccessToken = access
+	channel.RefreshToken = refresh
+	channel.SessionExpiresAt = &expires
+	channel.LastLoginAt = &now
+	channel.LastLoginError = ""
+	channel.SessionError = ""
+	return nil
 }
 
 func newAPISessionFromCreds(channel *UpstreamChannel, creds upstreamChannelCredentials) (*UpstreamChannelSession, bool) {
@@ -1189,8 +1332,9 @@ func (s *UpstreamChannelService) SyncAnnouncements(ctx context.Context, id int64
 		items, err = s.client.Announcements(ctx, channel.SiteURL, proxyURL, session)
 	}
 	if err != nil {
-		channel.LastSyncError = truncateUpstreamChannelText(err.Error())
-		if updateErr := s.repo.UpdateUpstreamChannel(ctx, channel); updateErr != nil {
+		if updateErr := s.repo.UpdateUpstreamChannelSyncState(
+			ctx, id, channel.SiteKind, channel.SiteURL, nil, truncateUpstreamChannelText(err.Error()),
+		); updateErr != nil {
 			slog.Warn("upstream_channel_sync_record_failed", "channel", id, "error", updateErr)
 		}
 		return result, err
@@ -1214,9 +1358,8 @@ func (s *UpstreamChannelService) SyncAnnouncements(ctx context.Context, id int64
 	} else if added > 0 {
 		result.Pushed = s.publishAnnouncements(ctx, channel, items, false)
 	}
-	channel.LastSyncAt = timePtrUTC(time.Now())
-	channel.LastSyncError = ""
-	if err := s.repo.UpdateUpstreamChannel(ctx, channel); err != nil {
+	syncedAt := time.Now().UTC()
+	if err := s.repo.UpdateUpstreamChannelSyncState(ctx, id, channel.SiteKind, channel.SiteURL, &syncedAt, ""); err != nil {
 		slog.Warn("upstream_channel_sync_state_failed", "channel", id, "error", err)
 	}
 	return result, nil

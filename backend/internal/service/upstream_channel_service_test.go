@@ -99,6 +99,76 @@ func (r *memoryUpstreamChannelRepo) UpdateUpstreamChannel(_ context.Context, cha
 	return nil
 }
 
+func (r *memoryUpstreamChannelRepo) UpdateUpstreamChannelSession(_ context.Context, update UpstreamChannelSessionUpdate) (bool, error) {
+	ch, ok := r.channels[update.ChannelID]
+	if !ok {
+		return false, nil
+	}
+	expectedKind := strings.TrimSpace(update.ExpectedSiteKind)
+	if expectedKind == "" {
+		expectedKind = UpstreamChannelSiteKindSub2API
+	}
+	chKind := strings.TrimSpace(ch.SiteKind)
+	if chKind == "" {
+		chKind = UpstreamChannelSiteKindSub2API
+	}
+	if chKind != expectedKind || ch.SiteURL != update.ExpectedSiteURL ||
+		ch.Username != update.ExpectedUsername || ch.Password != update.ExpectedPassword ||
+		ch.AccessToken != update.ExpectedAccessToken {
+		return false, nil
+	}
+	cp := cloneChannel(ch)
+	if update.UpdateTokens {
+		cp.AccessToken = update.AccessToken
+		cp.RefreshToken = update.RefreshToken
+		cp.SessionExpiresAt = update.SessionExpiresAt
+	}
+	if update.UpdateAuthUserID {
+		cp.AuthUserID = update.AuthUserID
+	}
+	if update.LastLoginAt != nil {
+		cp.LastLoginAt = update.LastLoginAt
+	}
+	cp.LastLoginError = update.LastLoginError
+	cp.SessionError = update.SessionError
+	cp.UpdatedAt = time.Now().UTC()
+	r.channels[update.ChannelID] = cp
+	return true, nil
+}
+
+func (r *memoryUpstreamChannelRepo) RecordUpstreamChannelLoginFailure(_ context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error {
+	ch, ok := r.channels[id]
+	if !ok {
+		return nil
+	}
+	if ch.SiteKind != expectedSiteKind || ch.SiteURL != expectedSiteURL {
+		return nil
+	}
+	cp := cloneChannel(ch)
+	cp.LastLoginError = lastLoginError
+	cp.UpdatedAt = time.Now().UTC()
+	r.channels[id] = cp
+	return nil
+}
+
+func (r *memoryUpstreamChannelRepo) UpdateUpstreamChannelSyncState(_ context.Context, id int64, expectedSiteKind, expectedSiteURL string, lastSyncAt *time.Time, lastSyncError string) error {
+	ch, ok := r.channels[id]
+	if !ok {
+		return nil
+	}
+	if ch.SiteKind != expectedSiteKind || ch.SiteURL != expectedSiteURL {
+		return nil
+	}
+	cp := cloneChannel(ch)
+	if lastSyncAt != nil {
+		cp.LastSyncAt = lastSyncAt
+	}
+	cp.LastSyncError = lastSyncError
+	cp.UpdatedAt = time.Now().UTC()
+	r.channels[id] = cp
+	return nil
+}
+
 func (r *memoryUpstreamChannelRepo) DeleteUpstreamChannel(_ context.Context, id int64) error {
 	delete(r.channels, id)
 	delete(r.announcements, id)
@@ -423,4 +493,98 @@ func TestUpstreamChannelAuditBodyRedactsSecrets(t *testing.T) {
 	require.True(t, strings.Contains(redacted, `"access_token":"***"`))
 	require.True(t, strings.Contains(redacted, `"password":"***"`))
 	require.True(t, strings.Contains(redacted, `"captcha_api_key":"***"`))
+}
+
+func TestUpstreamChannelServiceCredentialAndConcurrencyGuards(t *testing.T) {
+	t.Run("site kind switch clears password, credential edit clears cookie, and captcha default override clears key", func(t *testing.T) {
+		svc, repo := newTestUpstreamChannelService(t)
+		sub, err := svc.Create(context.Background(), UpstreamChannelInput{
+			Name:            "Guard Sub",
+			SiteKind:        UpstreamChannelSiteKindSub2API,
+			SiteURL:         "https://sub.example.com",
+			Username:        "alice",
+			Password:        "sub-pw-1",
+			CaptchaProvider: UpstreamCaptchaProviderCapSolver,
+			CaptchaAPIKey:   "capsolver-default-secret",
+		})
+		require.NoError(t, err)
+
+		// Switching site_kind sub2api -> newapi without new password/token must NOT retain Sub2API password.
+		_, err = svc.Update(context.Background(), sub.ID, UpstreamChannelInput{
+			SiteKind: UpstreamChannelSiteKindNewAPI,
+		})
+		require.ErrorContains(t, err, "New API channel requires")
+
+		// Overriding blank default captcha endpoint with a custom origin without new key must clear stored key.
+		updatedCap, err := svc.Update(context.Background(), sub.ID, UpstreamChannelInput{
+			CaptchaEndpoint: "https://custom-solver.example.com",
+		})
+		require.NoError(t, err)
+		require.False(t, updatedCap.HasCaptchaKey)
+		require.Empty(t, repo.channels[sub.ID].CaptchaAPIKey)
+
+		// Password/username change on cookie-backed New API channel discards previous cookie and AuthUserID.
+		newCh, err := svc.Create(context.Background(), UpstreamChannelInput{
+			Name:     "Cookie Switch",
+			SiteKind: UpstreamChannelSiteKindNewAPI,
+			SiteURL:  "https://new.example.com",
+			Username: "alice",
+			Password: "alice-pw",
+		})
+		require.NoError(t, err)
+		encCookie, err := svc.encrypt(newAPICookieSecretPrefix + "session=alice-cookie")
+		require.NoError(t, err)
+		aliceUID := int64(42)
+		exp := time.Now().UTC().Add(time.Hour)
+		repo.channels[newCh.ID].AccessToken = encCookie
+		repo.channels[newCh.ID].AuthUserID = &aliceUID
+		repo.channels[newCh.ID].SessionExpiresAt = &exp
+
+		updatedCreds, err := svc.Update(context.Background(), newCh.ID, UpstreamChannelInput{
+			Username: "bob",
+			Password: "bob-pw",
+		})
+		require.NoError(t, err)
+		require.False(t, updatedCreds.HasSession)
+		require.Nil(t, updatedCreds.AuthUserID)
+		require.Empty(t, repo.channels[newCh.ID].AccessToken)
+	})
+
+	t.Run("late login cannot overwrite concurrent origin change", func(t *testing.T) {
+		svc, repo := newTestUpstreamChannelService(t)
+		var channelID int64
+		serverA := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/user/login" {
+				// Simulate admin changing channel origin A -> B while login to A is in-flight.
+				uidB := int64(200)
+				_, updateErr := svc.Update(context.Background(), channelID, UpstreamChannelInput{
+					SiteURL:     "https://origin-b.example.com",
+					AuthUserID:  &uidB,
+					AccessToken: "origin-b-token",
+				})
+				require.NoError(t, updateErr)
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "stale-a-cookie", MaxAge: 3600})
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": 100}})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		ch, err := svc.Create(context.Background(), UpstreamChannelInput{
+			Name:     "Race NewAPI",
+			SiteKind: UpstreamChannelSiteKindNewAPI,
+			SiteURL:  serverA.URL,
+			Username: "alice",
+			Password: "pw",
+		})
+		require.NoError(t, err)
+		channelID = ch.ID
+
+		_, err = svc.Login(context.Background(), channelID)
+		require.ErrorContains(t, err, "channel settings changed during login")
+		require.Equal(t, "https://origin-b.example.com", repo.channels[channelID].SiteURL)
+		plain, decErr := svc.decrypt(repo.channels[channelID].AccessToken)
+		require.NoError(t, decErr)
+		require.Equal(t, newAPITokenSecretPrefix+"origin-b-token", plain)
+	})
 }

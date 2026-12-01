@@ -189,6 +189,83 @@ func (r *upstreamChannelRepository) UpdateUpstreamChannel(ctx context.Context, c
 	return err
 }
 
+func (r *upstreamChannelRepository) UpdateUpstreamChannelSession(ctx context.Context, update service.UpstreamChannelSessionUpdate) (bool, error) {
+	if update.ChannelID <= 0 {
+		return false, service.ErrUpstreamChannelInvalid
+	}
+	expectedKind := strings.TrimSpace(update.ExpectedSiteKind)
+	if expectedKind == "" {
+		expectedKind = service.UpstreamChannelSiteKindSub2API
+	}
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE upstream_channels SET
+			access_token_cipher = CASE WHEN $7 THEN $8 ELSE access_token_cipher END,
+			refresh_token_cipher = CASE WHEN $7 THEN $9 ELSE refresh_token_cipher END,
+			auth_user_id = CASE WHEN $10 THEN $11 ELSE auth_user_id END,
+			session_expires_at = CASE WHEN $7 THEN $12 ELSE session_expires_at END,
+			last_login_at = COALESCE($13, last_login_at),
+			last_login_error = $14,
+			session_error = $15,
+			updated_at = NOW()
+		WHERE id = $1
+			AND site_kind = $2
+			AND site_url = $3
+			AND username = $4
+			AND password_cipher = $5
+			AND access_token_cipher = $6`,
+		update.ChannelID, expectedKind, update.ExpectedSiteURL, update.ExpectedUsername,
+		update.ExpectedPassword, update.ExpectedAccessToken,
+		update.UpdateTokens, update.AccessToken, update.RefreshToken,
+		update.UpdateAuthUserID, update.AuthUserID, update.SessionExpiresAt,
+		update.LastLoginAt, update.LastLoginError, update.SessionError,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+func (r *upstreamChannelRepository) RecordUpstreamChannelLoginFailure(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error {
+	if id <= 0 {
+		return service.ErrUpstreamChannelInvalid
+	}
+	expectedKind := strings.TrimSpace(expectedSiteKind)
+	if expectedKind == "" {
+		expectedKind = service.UpstreamChannelSiteKindSub2API
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE upstream_channels SET
+			last_login_error = $4,
+			updated_at = NOW()
+		WHERE id = $1 AND site_kind = $2 AND site_url = $3`,
+		id, expectedKind, expectedSiteURL, lastLoginError,
+	)
+	return err
+}
+
+func (r *upstreamChannelRepository) UpdateUpstreamChannelSyncState(ctx context.Context, id int64, expectedSiteKind, expectedSiteURL string, lastSyncAt *time.Time, lastSyncError string) error {
+	if id <= 0 {
+		return service.ErrUpstreamChannelInvalid
+	}
+	expectedKind := strings.TrimSpace(expectedSiteKind)
+	if expectedKind == "" {
+		expectedKind = service.UpstreamChannelSiteKindSub2API
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE upstream_channels SET
+			last_sync_at = COALESCE($4, last_sync_at),
+			last_sync_error = $5,
+			updated_at = NOW()
+		WHERE id = $1 AND site_kind = $2 AND site_url = $3`,
+		id, expectedKind, expectedSiteURL, lastSyncAt, lastSyncError,
+	)
+	return err
+}
+
 func (r *upstreamChannelRepository) DeleteUpstreamChannel(ctx context.Context, id int64) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM upstream_channels WHERE id = $1`, id)
 	return err

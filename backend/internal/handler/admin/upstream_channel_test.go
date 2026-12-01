@@ -69,6 +69,55 @@ func (r *stubUpstreamChannelRepo) UpdateUpstreamChannel(_ context.Context, ch *s
 	return nil
 }
 
+func (r *stubUpstreamChannelRepo) UpdateUpstreamChannelSession(_ context.Context, update service.UpstreamChannelSessionUpdate) (bool, error) {
+	ch, ok := r.channels[update.ChannelID]
+	if !ok {
+		return false, nil
+	}
+	if ch.SiteKind != update.ExpectedSiteKind || ch.SiteURL != update.ExpectedSiteURL ||
+		ch.Username != update.ExpectedUsername || ch.Password != update.ExpectedPassword ||
+		ch.AccessToken != update.ExpectedAccessToken {
+		return false, nil
+	}
+	cp := *ch
+	if update.UpdateTokens {
+		cp.AccessToken = update.AccessToken
+		cp.RefreshToken = update.RefreshToken
+		cp.SessionExpiresAt = update.SessionExpiresAt
+	}
+	if update.UpdateAuthUserID {
+		cp.AuthUserID = update.AuthUserID
+	}
+	if update.LastLoginAt != nil {
+		cp.LastLoginAt = update.LastLoginAt
+	}
+	cp.LastLoginError = update.LastLoginError
+	cp.SessionError = update.SessionError
+	r.channels[update.ChannelID] = &cp
+	return true, nil
+}
+
+func (r *stubUpstreamChannelRepo) RecordUpstreamChannelLoginFailure(_ context.Context, id int64, expectedSiteKind, expectedSiteURL, lastLoginError string) error {
+	if ch, ok := r.channels[id]; ok && ch.SiteKind == expectedSiteKind && ch.SiteURL == expectedSiteURL {
+		cp := *ch
+		cp.LastLoginError = lastLoginError
+		r.channels[id] = &cp
+	}
+	return nil
+}
+
+func (r *stubUpstreamChannelRepo) UpdateUpstreamChannelSyncState(_ context.Context, id int64, expectedSiteKind, expectedSiteURL string, lastSyncAt *time.Time, lastSyncError string) error {
+	if ch, ok := r.channels[id]; ok && ch.SiteKind == expectedSiteKind && ch.SiteURL == expectedSiteURL {
+		cp := *ch
+		if lastSyncAt != nil {
+			cp.LastSyncAt = lastSyncAt
+		}
+		cp.LastSyncError = lastSyncError
+		r.channels[id] = &cp
+	}
+	return nil
+}
+
 func (r *stubUpstreamChannelRepo) DeleteUpstreamChannel(_ context.Context, id int64) error {
 	delete(r.channels, id)
 	return nil
@@ -127,15 +176,9 @@ func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T)
 	t.Cleanup(upstream.Close)
 
 	repo := newStubUpstreamChannelRepo()
-	svc := service.NewUpstreamChannelService(repo, upstreamChannelHandlerTestEncryptor{})
-	svc.SetOutboundURLPolicy(&config.Config{
-		Security: config.SecurityConfig{
-			URLAllowlist: config.URLAllowlistConfig{
-				AllowInsecureHTTP:                true,
-				UpstreamChannelAllowPrivateHosts: true,
-			},
-		},
-	})
+	client := service.NewUpstreamChannelClient()
+	client.SetPrivateTargetsAllowed(true)
+	svc := service.NewUpstreamChannelServiceWithClient(repo, upstreamChannelHandlerTestEncryptor{}, client)
 	h := NewUpstreamChannelHandler(svc)
 
 	router := gin.New()
@@ -213,4 +256,18 @@ func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T)
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 		require.Equal(t, "UNSUPPORTED_FOR_SITE_KIND", resp.Reason)
 	}
+
+	// Wiring outbound URL policy with AllowInsecureHTTP still refuses sending New API credentials over HTTP.
+	svc.SetOutboundURLPolicy(&config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				AllowInsecureHTTP:                true,
+				UpstreamChannelAllowPrivateHosts: true,
+			},
+		},
+	})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/upstream-monitor/channels/1/balance", nil)
+	router.ServeHTTP(rec, req)
+	require.NotEqual(t, http.StatusOK, rec.Code)
 }
