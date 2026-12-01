@@ -143,6 +143,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		SearchPricePer1k:                cloneGroupValuePointer(source.SearchPricePer1k),
 		FetchPricePer1k:                 cloneGroupValuePointer(source.FetchPricePer1k),
 		OCRPricePer1kPages:              cloneGroupValuePointer(source.OCRPricePer1kPages),
+		GrokModerationRefusalPrice:      cloneGroupValuePointer(source.GrokModerationRefusalPrice),
 		AudioRealtimePricePerMin:        cloneGroupValuePointer(source.AudioRealtimePricePerMin),
 		AudioTTSPricePerMillionChars:    cloneGroupValuePointer(source.AudioTTSPricePerMillionChars),
 		AudioSTTPricePerHour:            cloneGroupValuePointer(source.AudioSTTPricePerHour),

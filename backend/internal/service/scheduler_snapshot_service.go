@@ -999,6 +999,7 @@ func cloneSchedulerGroup(group *Group) *Group {
 	cp.SearchPricePer1k = cloneGroupValuePointer(group.SearchPricePer1k)
 	cp.FetchPricePer1k = cloneGroupValuePointer(group.FetchPricePer1k)
 	cp.OCRPricePer1kPages = cloneGroupValuePointer(group.OCRPricePer1kPages)
+	cp.GrokModerationRefusalPrice = cloneGroupValuePointer(group.GrokModerationRefusalPrice)
 	cp.AudioRealtimePricePerMin = cloneGroupValuePointer(group.AudioRealtimePricePerMin)
 	cp.AudioTTSPricePerMillionChars = cloneGroupValuePointer(group.AudioTTSPricePerMillionChars)
 	cp.AudioSTTPricePerHour = cloneGroupValuePointer(group.AudioSTTPricePerHour)
