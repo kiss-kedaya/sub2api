@@ -306,7 +306,7 @@ func MarshalSMTPRelaysForStorage(relays []SMTPRelayConfig) (string, error) {
 	for _, r := range relays {
 		norm := normalizeSMTPRelayItem(r, true)
 		norm.PasswordConfigured = false
-		if norm.Password != "" && !atrest.IsEncrypted(norm.Password) && atrest.Enabled() {
+		if norm.Password != "" && atrest.Enabled() {
 			encrypted, err := atrest.EncryptString(norm.Password)
 			if err != nil {
 				return "", fmt.Errorf("encrypt smtp relay %s password: %w", norm.ID, err)

@@ -1645,8 +1645,8 @@ func encryptContentModerationAPIKeysForStorage(keys []string, scope string) ([]s
 	out := make([]string, len(keys))
 	for i, rawKey := range keys {
 		trimmed := strings.TrimSpace(rawKey)
-		if trimmed == "" || atrest.IsEncrypted(trimmed) {
-			out[i] = trimmed
+		if trimmed == "" {
+			out[i] = ""
 			continue
 		}
 		encrypted, err := atrest.EncryptString(trimmed)
@@ -1666,7 +1666,7 @@ func encryptContentModerationAPIKeysForStorage(keys []string, scope string) ([]s
 func marshalContentModerationConfigForStorage(cfg *ContentModerationConfig) ([]byte, error) {
 	storageCfg := cloneContentModerationConfig(cfg)
 	if storageCfg != nil && atrest.Enabled() {
-		if trimmed := strings.TrimSpace(storageCfg.APIKey); trimmed != "" && !atrest.IsEncrypted(trimmed) {
+		if trimmed := strings.TrimSpace(storageCfg.APIKey); trimmed != "" {
 			encrypted, err := atrest.EncryptString(trimmed)
 			if err != nil {
 				return nil, fmt.Errorf("encrypt content moderation api_key: %w", err)

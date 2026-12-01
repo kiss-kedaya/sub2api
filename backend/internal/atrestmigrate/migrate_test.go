@@ -3,6 +3,7 @@ package atrestmigrate
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -243,4 +245,113 @@ func TestSealedProjectionIsDeterministic(t *testing.T) {
 	again, err := marshalSealed(credentials)
 	require.NoError(t, err)
 	require.Equal(t, sealed, again)
+}
+
+func TestMigrateSettingsSealsAndVerifiesSMTPRelaysAndContentModerationJSON(t *testing.T) {
+	configureAtRestForTest(t)
+
+	rawRelays := `[{"id":"relay-1","name":"Backup","enabled":true,"host":"smtp.backup.example","port":587,"password":"plain-relay-pass"},{"id":"relay-nopass","host":"smtp.nopass.example","port":25,"password":""}]`
+	rawModeration := `{"enabled":true,"mode":"pre_block","base_url":"https://openai.example","model":"omni","proxy_id":9007199254740993,"api_key":"legacy-mod-key","api_keys":["openai-mod-key-1"],"typesafe":{"base_url":"https://typesafe.example","model":"jev-latest","api_keys":["ts-mod-key-1","ts-mod-key-2"]},"cyber_policy_exclude_from_ban_count":false}`
+
+	// 1. Dry-run detects both plaintext JSON settings without writing.
+	dbDry, mockDry := newMigrateTestDB(t)
+	mockDry.ExpectQuery(regexp.QuoteMeta("SELECT key, value")).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow(service.SettingKeyContentModerationConfig, rawModeration).
+			AddRow(service.SettingKeySMTPRelays, rawRelays))
+	dryRes, err := Run(context.Background(), dbDry, Options{Tables: []string{TableSettings}, DryRun: true, BatchGap: time.Millisecond})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), dryRes.Tables[0].Scanned)
+	require.Equal(t, int64(2), dryRes.Tables[0].RemainingPlaintext)
+	require.Zero(t, dryRes.Tables[0].Migrated)
+	require.Zero(t, dryRes.Tables[0].Broken)
+	require.NoError(t, mockDry.ExpectationsWereMet())
+
+	// 2. Migrate seals plaintext fields inside both JSON configs while preserving
+	// non-secret fields (including int64 proxy_id and cyber_policy_exclude_from_ban_count).
+	var savedModeration, savedRelays string
+	dbMig, mockMig := newMigrateTestDB(t)
+	mockMig.ExpectQuery(regexp.QuoteMeta("SELECT key, value")).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow(service.SettingKeyContentModerationConfig, rawModeration).
+			AddRow(service.SettingKeySMTPRelays, rawRelays))
+	mockMig.ExpectExec(regexp.QuoteMeta("UPDATE settings")).
+		WithArgs(captureStringArg(&savedModeration), service.SettingKeyContentModerationConfig, rawModeration).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mockMig.ExpectExec(regexp.QuoteMeta("UPDATE settings")).
+		WithArgs(captureStringArg(&savedRelays), service.SettingKeySMTPRelays, rawRelays).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	migRes, err := Run(context.Background(), dbMig, Options{Tables: []string{TableSettings}, BatchGap: time.Millisecond})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), migRes.Tables[0].Migrated)
+	require.Equal(t, int64(2), migRes.Tables[0].Sealed)
+	require.Zero(t, migRes.Tables[0].RemainingPlaintext)
+	require.Zero(t, migRes.Tables[0].Broken)
+	require.NoError(t, mockMig.ExpectationsWereMet())
+
+	// Verify saved JSONs contain zero plaintext secrets and preserve non-secret fields.
+	require.NotContains(t, savedRelays, "plain-relay-pass")
+	parsedRelays, err := service.ParseSMTPRelaysStrict(savedRelays)
+	require.NoError(t, err)
+	require.Len(t, parsedRelays, 2)
+	require.Equal(t, "plain-relay-pass", parsedRelays[0].Password)
+	require.Equal(t, "", parsedRelays[1].Password)
+
+	require.NotContains(t, savedModeration, "legacy-mod-key")
+	require.NotContains(t, savedModeration, "openai-mod-key-1")
+	require.NotContains(t, savedModeration, "ts-mod-key-1")
+	require.NotContains(t, savedModeration, "ts-mod-key-2")
+	require.Contains(t, savedModeration, `"proxy_id":9007199254740993`)
+	require.Contains(t, savedModeration, `"cyber_policy_exclude_from_ban_count":false`)
+
+	// 3. Re-running verify on the sealed rows reports Already=2, RemainingPlaintext=0, Broken=0.
+	dbVerify, mockVerify := newMigrateTestDB(t)
+	mockVerify.ExpectQuery(regexp.QuoteMeta("SELECT key, value")).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow(service.SettingKeyContentModerationConfig, savedModeration).
+			AddRow(service.SettingKeySMTPRelays, savedRelays))
+	verifyRes, err := Run(context.Background(), dbVerify, Options{Tables: []string{TableSettings}, Verify: true, BatchGap: time.Millisecond})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), verifyRes.Tables[0].Already)
+	require.Zero(t, verifyRes.Tables[0].RemainingPlaintext)
+	require.Zero(t, verifyRes.Tables[0].Broken)
+	require.NoError(t, mockVerify.ExpectationsWereMet())
+
+	// 4. Verify detects broken ciphertexts and mixed plaintext+encrypted rows without writing.
+	validCipher, err := atrest.EncryptString("valid-key")
+	require.NoError(t, err)
+	brokenRelays := `[{"id":"relay-bad","host":"smtp.bad.example","port":587,"password":"enc:v2:corrupt"}]`
+	mixedModeration := `{"enabled":true,"api_keys":["` + validCipher + `","still-plain-key"],"typesafe":{"api_keys":["enc:v2:corrupt"]}}`
+	dbBroken, mockBroken := newMigrateTestDB(t)
+	mockBroken.ExpectQuery(regexp.QuoteMeta("SELECT key, value")).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow(service.SettingKeyContentModerationConfig, mixedModeration).
+			AddRow(service.SettingKeySMTPRelays, brokenRelays))
+	brokenRes, err := Run(context.Background(), dbBroken, Options{Tables: []string{TableSettings}, Verify: true, BatchGap: time.Millisecond})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), brokenRes.Tables[0].RemainingPlaintext)
+	require.Equal(t, int64(2), brokenRes.Tables[0].Broken)
+	require.NoError(t, mockBroken.ExpectationsWereMet())
+}
+
+type stringArgCapture struct {
+	dst *string
+}
+
+func captureStringArg(dst *string) stringArgCapture {
+	return stringArgCapture{dst: dst}
+}
+
+func (c stringArgCapture) Match(v driver.Value) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	*c.dst = s
+	return true
 }

@@ -101,6 +101,22 @@ func TestContentModerationConfigAtRestEncryptionAndPlaintextCompatibility(t *tes
 		freshView, err := freshSvc.GetConfig(context.Background())
 		require.NoError(t, err)
 		require.Equal(t, scopedModerationKeyHash("typesafe-mod-secret-alpha", ContentModerationEngineTypeSafe), freshView.APIKeyStatuses[0].KeyHash)
+
+		// A literal plaintext API key starting with enc:v2: must still be encrypted
+		// on save so subsequent reads decrypt back cleanly instead of failing closed.
+		literalPrefixKey := atrest.Prefix + "literal-moderation-key"
+		prefixKeys := []string{literalPrefixKey}
+		mode := contentModerationAPIKeysModeReplace
+		_, err = svc.UpdateConfig(context.Background(), UpdateContentModerationConfigInput{
+			APIKeys:     &prefixKeys,
+			APIKeysMode: mode,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, repo.values[SettingKeyContentModerationConfig], literalPrefixKey)
+		reloadedPrefix, err := freshSvc.loadConfig(context.Background())
+		require.NoError(t, err)
+		require.NotNil(t, reloadedPrefix.TypeSafe)
+		require.Equal(t, []string{literalPrefixKey}, reloadedPrefix.TypeSafe.APIKeys)
 	})
 
 	t.Run("key configured with sealing disabled decrypts historical ciphertext and writes plaintext", func(t *testing.T) {

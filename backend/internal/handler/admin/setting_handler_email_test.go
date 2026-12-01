@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -264,4 +265,71 @@ func TestUpdateSettings_SMTPRelaysAndOriginBinding(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "weighted_round_robin", repo.values[service.SettingKeySMTPDispatchStrategy])
 	require.Len(t, service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays]), 1)
+}
+
+func TestUpdateSettings_SMTPRelaysAtRestEncryptionAndOriginBinding(t *testing.T) {
+	cipher, err := atrest.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	require.NoError(t, err)
+	atrest.Configure(cipher)
+	t.Cleanup(atrest.Reset)
+
+	// Start with a legacy plaintext relay in settings to verify transparent upgrade on save.
+	legacyRelays := `[{"id":"relay-1","name":"Legacy","enabled":true,"priority":10,"weight":2,"host":"relay1.example.test","port":587,"username":"r1","password":"legacy-relay-secret","use_tls":true}]`
+	h, repo := newSMTPTestHandler(t, map[string]string{
+		service.SettingKeySMTPRelays: legacyRelays,
+	})
+
+	// 1. Updating relay weight without supplying password preserves the legacy secret and encrypts it at rest.
+	rec := doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":       "relay-1",
+				"name":     "Legacy Upgraded",
+				"enabled":  true,
+				"priority": 10,
+				"weight":   7,
+				"host":     "relay1.example.test",
+				"port":     587,
+				"username": "r1",
+				"use_tls":  true,
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	rawStored := repo.values[service.SettingKeySMTPRelays]
+	require.NotContains(t, rawStored, "legacy-relay-secret", "stored smtp_relays must not contain plaintext password when at-rest sealing is enabled")
+	require.Contains(t, rawStored, atrest.Prefix)
+	require.NotContains(t, rec.Body.String(), "legacy-relay-secret")
+	require.NotContains(t, rec.Body.String(), atrest.Prefix)
+	require.Contains(t, rec.Body.String(), `"password_configured":true`)
+
+	decrypted, err := service.ParseSMTPRelaysStrict(rawStored)
+	require.NoError(t, err)
+	require.Len(t, decrypted, 1)
+	require.Equal(t, "legacy-relay-secret", decrypted[0].Password)
+	require.Equal(t, 7, decrypted[0].Weight)
+
+	// 2. Changing relay host without supplying password clears the encrypted password (credential-origin binding).
+	rec = doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":       "relay-1",
+				"name":     "Moved Host",
+				"enabled":  true,
+				"priority": 10,
+				"weight":   7,
+				"host":     "relay2.example.test",
+				"port":     587,
+				"username": "r1",
+				"use_tls":  true,
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"password_configured":false`)
+	decrypted, err = service.ParseSMTPRelaysStrict(repo.values[service.SettingKeySMTPRelays])
+	require.NoError(t, err)
+	require.Len(t, decrypted, 1)
+	require.Empty(t, decrypted[0].Password)
+	require.False(t, decrypted[0].PasswordConfigured)
 }

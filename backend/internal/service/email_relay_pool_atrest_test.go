@@ -99,19 +99,23 @@ func TestSMTPRelaysAtRestEncryptionAndPlaintextCompatibility(t *testing.T) {
 		require.True(t, atrest.IsEncrypted(stored[0].Password), "stored relay password must be enc:v2:")
 		require.Empty(t, stored[1].Password, "empty relay password must stay empty")
 
-		// Double-marshaling already encrypted value must not double-encrypt.
-		remarshaled, err := MarshalSMTPRelaysForStorage([]SMTPRelayConfig{
+		// A literal plaintext password starting with the ciphertext prefix must
+		// still be encrypted so it round-trips cleanly instead of bricking reads.
+		literalPrefixPass := atrest.Prefix + "literal-not-ciphertext"
+		prefixRaw, err := MarshalSMTPRelaysForStorage([]SMTPRelayConfig{
 			{
-				ID:       stored[0].ID,
-				Host:     stored[0].Host,
-				Port:     stored[0].Port,
-				Password: stored[0].Password,
+				ID:       "relay-prefix",
+				Host:     "smtp.prefix.example",
+				Port:     587,
+				Password: literalPrefixPass,
 			},
 		})
 		require.NoError(t, err)
-		var remarshaledStored []rawSMTPRelayJSON
-		require.NoError(t, json.Unmarshal([]byte(remarshaled), &remarshaledStored))
-		require.Equal(t, stored[0].Password, remarshaledStored[0].Password)
+		require.NotContains(t, prefixRaw, literalPrefixPass)
+		prefixRelays, err := ParseSMTPRelaysStrict(prefixRaw)
+		require.NoError(t, err)
+		require.Len(t, prefixRelays, 1)
+		require.Equal(t, literalPrefixPass, prefixRelays[0].Password)
 
 		// Both strict and tolerant parsers decrypt cleanly.
 		strictRelays, err := ParseSMTPRelaysStrict(raw)

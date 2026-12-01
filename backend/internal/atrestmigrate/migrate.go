@@ -439,6 +439,13 @@ func clearProxyPlaintext(ctx context.Context, db *sql.DB, id int64, password str
 
 // ── settings ────────────────────────────────────────────────────────────────
 
+func settingsMigrationKeys() []string {
+	keys := make([]string, 0, len(repository.SensitiveSettingKeys)+2)
+	keys = append(keys, repository.SensitiveSettingKeys...)
+	keys = append(keys, service.SettingKeySMTPRelays, service.SettingKeyContentModerationConfig)
+	return keys
+}
+
 func migrateSettings(ctx context.Context, db *sql.DB, opts Options) (TableResult, error) {
 	var stats TableResult
 	rows, err := db.QueryContext(ctx, `
@@ -446,7 +453,7 @@ func migrateSettings(ctx context.Context, db *sql.DB, opts Options) (TableResult
 		FROM settings
 		WHERE key = ANY($1)
 		ORDER BY key ASC
-	`, pq.Array(repository.SensitiveSettingKeys))
+	`, pq.Array(settingsMigrationKeys()))
 	if err != nil {
 		return stats, err
 	}
@@ -473,6 +480,18 @@ func migrateSettings(ctx context.Context, db *sql.DB, opts Options) (TableResult
 		if row.value == "" {
 			continue
 		}
+		switch row.key {
+		case service.SettingKeySMTPRelays:
+			if err := migrateSMTPRelaysSetting(ctx, db, &stats, row.key, row.value, opts); err != nil {
+				return stats, err
+			}
+			continue
+		case service.SettingKeyContentModerationConfig:
+			if err := migrateContentModerationSetting(ctx, db, &stats, row.key, row.value, opts); err != nil {
+				return stats, err
+			}
+			continue
+		}
 		// SQL 已过滤白名单；这里再校验一次，防止误把非密钥配置改成密文。
 		if !repository.IsSensitiveSettingKey(row.key) {
 			continue
@@ -497,28 +516,250 @@ func migrateSettings(ctx context.Context, db *sql.DB, opts Options) (TableResult
 		if err != nil || readBack != row.value {
 			return stats, fmt.Errorf("setting %s: encrypt read-back verification failed: %v", row.key, err)
 		}
-		result, err := db.ExecContext(ctx, `
-			UPDATE settings
-			SET value = $1, updated_at = NOW()
-			WHERE key = $2 AND value = $3
-		`, newCipher, row.key, row.value)
-		if err != nil {
+		if err := casUpdateSettingValue(ctx, db, &stats, row.key, row.value, newCipher); err != nil {
 			return stats, err
 		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return stats, err
-		}
-		if affected == 0 {
-			slog.Warn("at-rest migrate: setting changed concurrently, skipped", "table", TableSettings, "key", row.key)
-			stats.RemainingPlaintext--
-			continue
-		}
-		stats.Migrated++
-		stats.Sealed++
-		stats.RemainingPlaintext--
 	}
 	return stats, nil
+}
+
+func casUpdateSettingValue(ctx context.Context, db *sql.DB, stats *TableResult, key, oldValue, newValue string) error {
+	result, err := db.ExecContext(ctx, `
+		UPDATE settings
+		SET value = $1, updated_at = NOW()
+		WHERE key = $2 AND value = $3
+	`, newValue, key, oldValue)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		slog.Warn("at-rest migrate: setting changed concurrently, skipped", "table", TableSettings, "key", key)
+		stats.RemainingPlaintext--
+		return nil
+	}
+	stats.Migrated++
+	stats.Sealed++
+	stats.RemainingPlaintext--
+	return nil
+}
+
+func inspectOrSealSecretField(raw string, seal bool) (updated string, isPlain, isEncrypted, isBroken bool, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw, false, false, false, nil
+	}
+	if atrest.IsEncrypted(trimmed) {
+		if _, decErr := atrest.DecryptString(trimmed); decErr != nil {
+			return raw, false, false, true, nil
+		}
+		return raw, false, true, false, nil
+	}
+	if !seal {
+		return raw, true, false, false, nil
+	}
+	newCipher, encErr := atrest.EncryptString(trimmed)
+	if encErr != nil {
+		return "", false, false, false, encErr
+	}
+	readBack, decErr := atrest.DecryptString(newCipher)
+	if decErr != nil || readBack != trimmed {
+		return "", false, false, false, fmt.Errorf("encrypt read-back verification failed: %v", decErr)
+	}
+	return newCipher, true, false, false, nil
+}
+
+func migrateSMTPRelaysSetting(ctx context.Context, db *sql.DB, stats *TableResult, key, raw string, opts Options) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var items []map[string]any
+	if err := dec.Decode(&items); err != nil {
+		stats.Broken++
+		slog.Error("at-rest verify: smtp_relays is not valid JSON array", "table", TableSettings, "key", key, "err", err)
+		return nil
+	}
+	shouldSeal := !opts.Verify && !opts.DryRun
+	var hasPlain, hasEncrypted, hasBroken bool
+	for i := range items {
+		if items[i] == nil {
+			continue
+		}
+		passVal, ok := items[i]["password"]
+		if !ok || passVal == nil {
+			continue
+		}
+		passStr, ok := passVal.(string)
+		if !ok {
+			hasBroken = true
+			continue
+		}
+		updated, plain, enc, broken, err := inspectOrSealSecretField(passStr, shouldSeal)
+		if err != nil {
+			return fmt.Errorf("setting %s[%d]: %w", key, i, err)
+		}
+		if plain {
+			hasPlain = true
+			if shouldSeal {
+				items[i]["password"] = updated
+			}
+		}
+		if enc {
+			hasEncrypted = true
+		}
+		if broken {
+			hasBroken = true
+		}
+	}
+	if hasPlain {
+		stats.RemainingPlaintext++
+	}
+	if hasBroken {
+		stats.Broken++
+		slog.Error("at-rest verify: smtp_relays contains undecryptable password ciphertext", "table", TableSettings, "key", key)
+		return nil
+	}
+	if !hasPlain {
+		if hasEncrypted {
+			stats.Already++
+		}
+		return nil
+	}
+	if !shouldSeal {
+		return nil
+	}
+	marshaled, err := json.Marshal(items)
+	if err != nil {
+		return fmt.Errorf("setting %s: marshal sealed json: %w", key, err)
+	}
+	if _, err := service.ParseSMTPRelaysStrict(string(marshaled)); err != nil {
+		return fmt.Errorf("setting %s: verify sealed smtp relays failed: %w", key, err)
+	}
+	return casUpdateSettingValue(ctx, db, stats, key, raw, string(marshaled))
+}
+
+func migrateContentModerationSetting(ctx context.Context, db *sql.DB, stats *TableResult, key, raw string, opts Options) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		stats.Broken++
+		slog.Error("at-rest verify: content_moderation_config is not valid JSON object", "table", TableSettings, "key", key, "err", err)
+		return nil
+	}
+	shouldSeal := !opts.Verify && !opts.DryRun
+	var hasPlain, hasEncrypted, hasBroken bool
+
+	sealKeySlice := func(container map[string]any, field, scope string) error {
+		val, ok := container[field]
+		if !ok || val == nil {
+			return nil
+		}
+		arr, ok := val.([]any)
+		if !ok {
+			hasBroken = true
+			return nil
+		}
+		for i, elem := range arr {
+			if elem == nil {
+				continue
+			}
+			s, ok := elem.(string)
+			if !ok {
+				hasBroken = true
+				continue
+			}
+			updated, plain, enc, broken, err := inspectOrSealSecretField(s, shouldSeal)
+			if err != nil {
+				return fmt.Errorf("setting %s.%s[%d]: %w", key, scope, i, err)
+			}
+			if plain {
+				hasPlain = true
+				if shouldSeal {
+					arr[i] = updated
+				}
+			}
+			if enc {
+				hasEncrypted = true
+			}
+			if broken {
+				hasBroken = true
+			}
+		}
+		if shouldSeal {
+			container[field] = arr
+		}
+		return nil
+	}
+
+	if val, ok := obj["api_key"]; ok && val != nil {
+		s, ok := val.(string)
+		if !ok {
+			hasBroken = true
+		} else {
+			updated, plain, enc, broken, err := inspectOrSealSecretField(s, shouldSeal)
+			if err != nil {
+				return fmt.Errorf("setting %s.api_key: %w", key, err)
+			}
+			if plain {
+				hasPlain = true
+				if shouldSeal {
+					obj["api_key"] = updated
+				}
+			}
+			if enc {
+				hasEncrypted = true
+			}
+			if broken {
+				hasBroken = true
+			}
+		}
+	}
+	if err := sealKeySlice(obj, "api_keys", "api_keys"); err != nil {
+		return err
+	}
+	if tsVal, ok := obj["typesafe"]; ok && tsVal != nil {
+		if tsObj, ok := tsVal.(map[string]any); ok {
+			if err := sealKeySlice(tsObj, "api_keys", "typesafe.api_keys"); err != nil {
+				return err
+			}
+		} else {
+			hasBroken = true
+		}
+	}
+
+	if hasPlain {
+		stats.RemainingPlaintext++
+	}
+	if hasBroken {
+		stats.Broken++
+		slog.Error("at-rest verify: content_moderation_config contains undecryptable API key ciphertext", "table", TableSettings, "key", key)
+		return nil
+	}
+	if !hasPlain {
+		if hasEncrypted {
+			stats.Already++
+		}
+		return nil
+	}
+	if !shouldSeal {
+		return nil
+	}
+	marshaled, err := json.Marshal(obj)
+	if err != nil {
+		return fmt.Errorf("setting %s: marshal sealed json: %w", key, err)
+	}
+	return casUpdateSettingValue(ctx, db, stats, key, raw, string(marshaled))
 }
 
 // ── shared ──────────────────────────────────────────────────────────────────
