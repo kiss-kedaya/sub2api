@@ -579,6 +579,7 @@ func TestBalanceNotifyService_SetPushNotifierConcurrentWithAlerts(t *testing.T) 
 	wg.Wait()
 
 	// Final steady state: setting pushA must deliver subsequent alerts cleanly.
+	f.advance(balanceLowRepeatPushInterval + time.Second)
 	f.svc.SetPushNotifier(pushA)
 	before := pushA.forUser(1)
 	f.svc.CheckBalanceAfterDeduction(context.Background(), &User{

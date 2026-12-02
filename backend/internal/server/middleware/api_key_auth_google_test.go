@@ -951,3 +951,51 @@ func TestGoogleAPIKeyAuthRejectsExpiredKeyInSimpleMode(t *testing.T) {
 		})
 	}
 }
+
+func TestGoogleAPIKeyAuthNotifiesBalanceExhausted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prev := balanceExhaustedNotifier
+	t.Cleanup(func() { SetBalanceExhaustedNotifier(prev) })
+
+	var notifiedUserID atomic.Int64
+	SetBalanceExhaustedNotifier(func(_ context.Context, u *service.User) {
+		if u != nil {
+			notifiedUserID.Store(u.ID)
+		}
+	})
+
+	threshold := 100.0
+	user := &service.User{
+		ID:                     10814,
+		Role:                   service.RoleUser,
+		Status:                 service.StatusActive,
+		Balance:                0,
+		BalanceNotifyEnabled:   true,
+		BalanceNotifyThreshold: &threshold,
+	}
+	apiKey := &service.APIKey{
+		ID:     88,
+		UserID: user.ID,
+		Key:    "google-balance-zero",
+		Status: service.StatusActive,
+		User:   user,
+	}
+	svc := newTestAPIKeyService(fakeAPIKeyRepo{
+		getByKey: func(context.Context, string) (*service.APIKey, error) {
+			clone := *apiKey
+			return &clone, nil
+		},
+	})
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	r := gin.New()
+	r.Use(APIKeyAuthGoogle(svc, cfg))
+	r.GET("/v1beta/models", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	req := httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
+	req.Header.Set("x-goog-api-key", apiKey.Key)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	require.Equal(t, int64(10814), notifiedUserID.Load())
+}

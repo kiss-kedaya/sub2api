@@ -326,6 +326,7 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 			NotifyEnabled:       settled.notifyEnabled,
 			NotifyThresholdType: settled.notifyThresholdType,
 			TotalRecharged:      settled.totalRecharged,
+			BarkNotifyEnabled:   settled.barkNotifyEnabled,
 		}
 		if settled.notifyThreshold.Valid {
 			threshold := settled.notifyThreshold.Float64
@@ -359,6 +360,7 @@ type settledUserBalance struct {
 	notifyThreshold     sql.NullFloat64
 	notifyThresholdType string
 	totalRecharged      float64
+	barkNotifyEnabled   bool
 }
 
 func applyUsageBalanceSettlementTotals(
@@ -386,7 +388,8 @@ func applyUsageBalanceSettlementTotals(
 		FROM deltas AS d
 		WHERE u.id = d.user_id AND u.deleted_at IS NULL
 		RETURNING u.id, u.balance, u.balance_notify_enabled, u.balance_notify_threshold,
-			u.balance_notify_threshold_type, u.total_recharged
+			u.balance_notify_threshold_type, u.total_recharged,
+			(u.bark_notify_enabled AND u.bark_device_key_encrypted <> '')
 	`, pq.Array(userIDs), pq.Array(amounts))
 	if err != nil {
 		return nil, err
@@ -402,6 +405,7 @@ func applyUsageBalanceSettlementTotals(
 			&settled.notifyThreshold,
 			&settled.notifyThresholdType,
 			&settled.totalRecharged,
+			&settled.barkNotifyEnabled,
 		); err != nil {
 			return nil, err
 		}

@@ -123,3 +123,30 @@ func TestUpdateProfile_RejectsMalformedEmailChange(t *testing.T) {
 	}
 	require.Empty(t, repo.updateFields, "rejected email must not reach the repository")
 }
+
+type spyAuthCacheInvalidator struct {
+	APIKeyAuthCacheInvalidator
+	userIDs []int64
+}
+
+func (s *spyAuthCacheInvalidator) InvalidateAuthCacheByUserID(_ context.Context, userID int64) {
+	s.userIDs = append(s.userIDs, userID)
+}
+
+func TestUpdateProfile_InvalidatesAuthCacheOnBalanceNotifySettingsChange(t *testing.T) {
+	inv := &spyAuthCacheInvalidator{}
+	repo := &mockUserRepo{getByIDUser: &User{ID: 10814, Balance: 50, Status: StatusActive, BalanceNotifyEnabled: true}}
+	svc := NewUserService(repo, nil, inv, nil)
+
+	_, err := svc.UpdateProfile(context.Background(), 10814, UpdateProfileRequest{
+		BalanceNotifyThreshold: float64Ptr(100),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{10814}, inv.userIDs)
+
+	_, err = svc.UpdateProfile(context.Background(), 10814, UpdateProfileRequest{
+		BalanceNotifyEnabled: boolPtr(false),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{10814, 10814}, inv.userIDs)
+}

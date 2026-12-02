@@ -77,6 +77,14 @@ func (t *settlementAlertTracker) claim(userID int64, now time.Time, cooldown tim
 	return true
 }
 
+// inCooldown 判断用户当前是否处于冷却期内（只读不登记）。
+func (t *settlementAlertTracker) inCooldown(userID int64, now time.Time, cooldown time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	last, ok := t.at[userID]
+	return ok && now.Sub(last) < cooldown
+}
+
 // release 撤销一次登记（提醒没能真正发出时，让下一次穿越仍有机会提醒）。
 // 仅在记录的时间戳与本次登记一致时删除，避免慢路径回滚误删更新的冷却占位。
 func (t *settlementAlertTracker) release(userID int64, claimedAt time.Time) {
@@ -84,6 +92,21 @@ func (t *settlementAlertTracker) release(userID int64, claimedAt time.Time) {
 	defer t.mu.Unlock()
 	if last, ok := t.at[userID]; ok && last.Equal(claimedAt) {
 		delete(t.at, userID)
+	}
+}
+
+// syncCooldown 将本地冷却截止点对齐到集群 Redis 剩余 TTL，避免跨节点命中冷却后本地窗口漂移。
+func (t *settlementAlertTracker) syncCooldown(userID int64, claimedAt, now time.Time, cooldown, retryAfter time.Duration) {
+	if retryAfter <= 0 {
+		retryAfter = time.Second
+	}
+	if retryAfter > cooldown {
+		retryAfter = cooldown
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if last, ok := t.at[userID]; ok && last.Equal(claimedAt) {
+		t.at[userID] = now.Add(retryAfter - cooldown)
 	}
 }
 
@@ -95,9 +118,10 @@ func (s *BalanceNotifyService) settlementNow() time.Time {
 }
 
 // ObserveBalanceSettlements 实现 UsageBalanceSettlementObserver：对一次已提交的结算 flush
-// 里的每个用户判断是否向下穿越了余额提醒阈值，穿越且不在冷却期内才发提醒。
+// 里的每个用户判断余额提醒：向下穿越阈值时发邮件（30m 冷却）并推 Bark；已低于阈值且开启
+// Bark 的用户每 1 分钟跨节点重复推送一次实时余额。
 func (s *BalanceNotifyService) ObserveBalanceSettlements(ctx context.Context, results []UsageBalanceSettlementResult) {
-	if s == nil || s.userReader == nil || s.emailService == nil || s.settingRepo == nil || len(results) == 0 {
+	if s == nil || s.userReader == nil || (s.emailService == nil && s.getPushNotifier() == nil) || s.settingRepo == nil || len(results) == 0 {
 		return
 	}
 	if ctx == nil {
@@ -140,7 +164,7 @@ func (s *BalanceNotifyService) observeSettledBalance(
 	siteName *string,
 	siteNameLoaded *bool,
 ) {
-	if !r.NotifyEnabled || (r.TeamID != nil && *r.TeamID > 0) {
+	if !r.NotifyEnabled || r.Amount <= 0 || (r.TeamID != nil && *r.TeamID > 0) {
 		return
 	}
 	// 提醒偏好来自结算那条 UPDATE 的 RETURNING，全局设置已在批次入口读过一次，
@@ -158,44 +182,57 @@ func (s *BalanceNotifyService) observeSettledBalance(
 	}
 	newBalance := r.NewBalance
 	oldBalance := newBalance + r.Amount
-	if !crossedDownward(oldBalance, newBalance, threshold) {
+	if newBalance >= threshold {
 		return
 	}
 	if ctx.Err() != nil {
 		return
 	}
+	crossed := crossedDownward(oldBalance, newBalance, threshold)
 	claimedAt := s.settlementNow()
-	if !s.settlementAlerts.claim(r.UserID, claimedAt, settlementLowBalanceCooldown) {
-		return
-	}
-	userCtx, cancel := context.WithTimeout(ctx, settlementLowBalanceLoadTimeout)
-	defer cancel()
 
-	user, err := s.loadAlertUser(userCtx, r.UserID)
-	if err != nil {
-		s.settlementAlerts.release(r.UserID, claimedAt)
-		slog.Warn("settlement low balance alert skipped: user unavailable", "user_id", r.UserID, "error", err)
-		return
-	}
-	if !user.BalanceNotifyEnabled {
-		// 用户在这次 flush 之后刚把提醒关掉；未发出提醒时释放冷却槽。
-		s.settlementAlerts.release(r.UserID, claimedAt)
-		return
-	}
-	if ctx.Err() != nil {
-		s.settlementAlerts.release(r.UserID, claimedAt)
-		return
-	}
-	if !*siteNameLoaded {
-		*siteName = s.getSiteName(WithoutSubsiteTenant(userCtx))
+	if crossed && s.settlementAlerts.claim(r.UserID, claimedAt, settlementLowBalanceCooldown) {
+		userCtx, cancel := context.WithTimeout(ctx, settlementLowBalanceLoadTimeout)
+		defer cancel()
+
+		user, err := s.loadAlertUser(userCtx, r.UserID)
+		if err != nil {
+			s.settlementAlerts.release(r.UserID, claimedAt)
+			slog.Warn("settlement low balance alert skipped: user unavailable", "user_id", r.UserID, "error", err)
+			return
+		}
+		if !user.BalanceNotifyEnabled {
+			// 用户在这次 flush 之后刚把提醒关掉；未发出提醒时释放冷却槽。
+			s.settlementAlerts.release(r.UserID, claimedAt)
+			return
+		}
 		if ctx.Err() != nil {
 			s.settlementAlerts.release(r.UserID, claimedAt)
 			return
 		}
-		*siteNameLoaded = true
+		if !*siteNameLoaded {
+			*siteName = s.getSiteName(WithoutSubsiteTenant(userCtx))
+			if ctx.Err() != nil {
+				s.settlementAlerts.release(r.UserID, claimedAt)
+				return
+			}
+			*siteNameLoaded = true
+		}
+		deductionKey := fmt.Sprintf("settlement:%d:%d", r.UserID, claimedAt.UnixNano())
+		sendPush := s.claimLocalPushCooldown(r.UserID, claimedAt)
+		s.dispatchBalanceLowWithContext(userCtx, user, newBalance, threshold, *siteName, rechargeURL, deductionKey, sendPush, s.emailService != nil, claimedAt)
+		return
 	}
-	deductionKey := fmt.Sprintf("settlement:%d:%d", r.UserID, claimedAt.UnixNano())
-	s.dispatchBalanceLowEmailWithContext(userCtx, user, newBalance, threshold, *siteName, rechargeURL, deductionKey)
+
+	// 已低于阈值（或穿越命中 30 分钟邮件冷却但距上次 Bark 已满 1 分钟）：仅对 RETURNING 确认
+	// 开启了 Bark 的用户每 1 分钟重复推送，非 Bark 用户零额外查库与零 Redis 开销。
+	if !r.BarkNotifyEnabled {
+		return
+	}
+	if !s.claimLocalPushCooldown(r.UserID, claimedAt) {
+		return
+	}
+	s.dispatchLowBalancePushAsync(r.UserID, newBalance, threshold, claimedAt)
 }
 
 // loadAlertUser 读取收件人所需的完整用户，瞬时失败时有限次重试。用户已不存在或上下文取消时不重试。
