@@ -103,7 +103,8 @@ func TestGatewayEntrypoints_NoAccount503HidesSchedulerInternals(t *testing.T) {
 	}
 }
 
-// 端到端：账号都不支持该模型时仍是 404 + MODEL_NOT_AVAILABLE，文案不带内部计数。
+// 端到端：账号都不支持该模型时仍是 404，/v1/messages 使用 Anthropic 官方 not_found_error（无自定义 code），
+// Responses / Chat Completions 保持 MODEL_NOT_AVAILABLE，文案均为英文且不带内部计数。
 func TestGatewayEntrypoints_ModelNotSupported404HidesSchedulerInternals(t *testing.T) {
 	for _, entry := range noAccountEntries("claude-not-mapped") {
 		t.Run(entry.name, func(t *testing.T) {
@@ -116,9 +117,13 @@ func TestGatewayEntrypoints_ModelNotSupported404HidesSchedulerInternals(t *testi
 			rec, code, message := runNoAccountEntry(t, entry, account)
 
 			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-			require.Equal(t, modelNotAvailableCode, code)
-			// 测试装配没有账号仓库，诊断走不到数据库，落在分类器的兜底 404 文案。
-			require.Equal(t, "分组内没有账号支持该模型，请更换模型后重试", message)
+			if entry.name == "messages" {
+				require.Empty(t, code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), `"type":"not_found_error"`)
+			} else {
+				require.Equal(t, modelNotAvailableCode, code)
+			}
+			require.Equal(t, "The requested model is not available.", message)
 			requireNoSchedulerInternals(t, rec.Body.String())
 		})
 	}

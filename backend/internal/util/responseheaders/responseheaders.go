@@ -14,23 +14,36 @@ import (
 //   - transfer-encoding: 由 HTTP 库根据需要自动添加/移除
 //   - connection: 由 HTTP 库管理连接复用
 var defaultAllowed = map[string]struct{}{
-	"content-type":                   {},
-	"content-encoding":               {},
-	"content-language":               {},
-	"cache-control":                  {},
-	"etag":                           {},
-	"last-modified":                  {},
-	"expires":                        {},
-	"vary":                           {},
-	"date":                           {},
-	"x-request-id":                   {},
-	"x-ratelimit-limit-requests":     {},
-	"x-ratelimit-limit-tokens":       {},
-	"x-ratelimit-remaining-requests": {},
-	"x-ratelimit-remaining-tokens":   {},
-	"x-ratelimit-reset-requests":     {},
-	"x-ratelimit-reset-tokens":       {},
-	"retry-after":                    {},
+	"content-type":                                {},
+	"content-encoding":                            {},
+	"content-language":                            {},
+	"cache-control":                               {},
+	"etag":                                        {},
+	"last-modified":                               {},
+	"expires":                                     {},
+	"vary":                                        {},
+	"date":                                        {},
+	"x-request-id":                                {},
+	"request-id":                                  {},
+	"x-ratelimit-limit-requests":                  {},
+	"x-ratelimit-limit-tokens":                    {},
+	"x-ratelimit-remaining-requests":              {},
+	"x-ratelimit-remaining-tokens":                {},
+	"x-ratelimit-reset-requests":                  {},
+	"x-ratelimit-reset-tokens":                    {},
+	"anthropic-ratelimit-requests-limit":          {},
+	"anthropic-ratelimit-requests-remaining":      {},
+	"anthropic-ratelimit-requests-reset":          {},
+	"anthropic-ratelimit-tokens-limit":            {},
+	"anthropic-ratelimit-tokens-remaining":        {},
+	"anthropic-ratelimit-tokens-reset":            {},
+	"anthropic-ratelimit-input-tokens-limit":      {},
+	"anthropic-ratelimit-input-tokens-remaining":  {},
+	"anthropic-ratelimit-input-tokens-reset":      {},
+	"anthropic-ratelimit-output-tokens-limit":     {},
+	"anthropic-ratelimit-output-tokens-remaining": {},
+	"anthropic-ratelimit-output-tokens-reset":     {},
+	"retry-after":                                 {},
 	// Codex uses this response header to avoid estimating reasoning tokens a
 	// second time when upstream usage already includes them.
 	"x-reasoning-included": {},
@@ -137,11 +150,21 @@ func FilterHeaders(src http.Header, filter *CompiledHeaderFilter) http.Header {
 	return filtered
 }
 
+// IsForceRemoved reports whether the operator explicitly blocked this header
+// via security.response_headers.force_remove.
+func (f *CompiledHeaderFilter) IsForceRemoved(name string) bool {
+	if f == nil {
+		return false
+	}
+	_, blocked := f.forceRemove[strings.ToLower(strings.TrimSpace(name))]
+	return blocked
+}
+
 func WritePreparedHeaders(dst http.Header, filtered http.Header) {
 	for key, values := range filtered {
-		if strings.EqualFold(key, "x-request-id") {
-			// Replace RequestLogger's default X-Request-Id cleanly and collapse
-			// duplicate upstream values so clients receive strictly one X-Request-Id.
+		if strings.EqualFold(key, "x-request-id") || strings.EqualFold(key, "request-id") {
+			// Replace default correlation headers cleanly and collapse
+			// duplicate upstream values so clients receive strictly one value.
 			for _, value := range values {
 				if v := strings.TrimSpace(value); v != "" {
 					dst.Set(key, v)

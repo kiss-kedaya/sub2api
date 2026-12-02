@@ -497,12 +497,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.String("protocol_diagnostics", service.SelectionFailureProtocolDiagnostics(c, apiKey, c.Request.URL.Path)),
 						zap.Error(err),
 					)
-					message := clientNoAccountMessage(cls)
-					if cls.Code != "" {
-						h.handleStreamingAwareErrorWithCode(c, cls.Status, cls.ErrType, cls.Code, message, streamStarted)
+					status, errType, errCode, message := anthropicMessagesNoAccountErrorParams(cls)
+					if errCode != "" {
+						h.handleStreamingAwareErrorWithCode(c, status, errType, errCode, message, streamStarted)
 						return
 					}
-					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
+					h.handleStreamingAwareError(c, status, errType, message, streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -903,12 +903,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.String("protocol_diagnostics", service.SelectionFailureProtocolDiagnostics(c, currentAPIKey, c.Request.URL.Path)),
 						zap.Error(err),
 					)
-					message := clientNoAccountMessage(cls)
-					if cls.Code != "" {
-						h.handleStreamingAwareErrorWithCode(c, cls.Status, cls.ErrType, cls.Code, message, streamStarted)
+					status, errType, errCode, message := anthropicMessagesNoAccountErrorParams(cls)
+					if errCode != "" {
+						h.handleStreamingAwareErrorWithCode(c, status, errType, errCode, message, streamStarted)
 						return
 					}
-					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
+					h.handleStreamingAwareError(c, status, errType, message, streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -2566,6 +2566,29 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 	// 记录原始上游状态码，以便 ops 错误日志捕获真实的上游错误
 	upstreamMsg := service.ExtractUpstreamErrorMessage(responseBody)
 	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
+
+	// Anthropic API-key passthrough + unredacted group: preserve raw upstream JSON
+	// error bodies (including request_id, details, or {"error":"Overloaded"}) while
+	// keeping financial, body-budget, and 401/403 credential-masking shields intact.
+	if failoverErr.AnthropicPassthrough &&
+		platform == service.PlatformAnthropic &&
+		failoverErr.ClientStatusCode == 0 &&
+		statusCode >= http.StatusBadRequest && statusCode <= 599 &&
+		statusCode != http.StatusUnauthorized && statusCode != http.StatusForbidden &&
+		!service.ContextShouldRedactUpstreamErrors(c) &&
+		!service.IsUpstreamFinancialError(statusCode, responseBody) &&
+		!service.IsUpstreamRequestBodyBudgetExhausted(responseBody) &&
+		service.IsPassthroughJSONErrorBody(responseBody) &&
+		!streamStarted && !c.Writer.Written() {
+		if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+			streamStarted = true
+		} else {
+			h.gatewayService.WriteAnthropicPassthroughErrorHeaders(c, c.Writer.Header(), failoverErr.ResponseHeaders)
+			contentType := service.ResolvePassthroughJSONContentType(failoverErr.ResponseHeaders)
+			c.Data(statusCode, contentType, service.SanitizeClientUpstreamErrorBodyForContext(c, statusCode, responseBody))
+			return
+		}
+	}
 
 	// 使用默认错误映射，保留上游状态码与消息。
 	status, errType, errMsg := wrapUpstreamClientError(c, statusCode, responseBody)

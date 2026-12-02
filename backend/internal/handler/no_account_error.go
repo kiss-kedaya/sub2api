@@ -77,6 +77,18 @@ func clientNoAccountMessage(cls noAccountErrorClassification) string {
 	}
 }
 
+// anthropicMessagesNoAccountErrorParams translates local 404 model_not_found
+// verdicts into Anthropic's official Messages API error envelope
+// (type: "not_found_error", no custom "code" field) so /v1/messages does not
+// expose relay-specific error types or codes.
+func anthropicMessagesNoAccountErrorParams(cls noAccountErrorClassification) (status int, errType, code, message string) {
+	message = clientNoAccountMessage(cls)
+	if cls.Status == http.StatusNotFound && cls.ModelNotFound {
+		return cls.Status, "not_found_error", "", message
+	}
+	return cls.Status, cls.ErrType, cls.Code, message
+}
+
 // modelNotAvailableMessage renders the user-facing MODEL_NOT_AVAILABLE text.
 // availableModels comes from ModelAvailabilityDiagnosis, already narrowed to
 // what the caller's group exposes (see groupVisibleModels), so a client asking
@@ -99,9 +111,9 @@ func modelNotAvailableMessage(displayModel string, availableModels []string) str
 		quoted = append(quoted, fmt.Sprintf("%q", model))
 	}
 	if len(quoted) == 0 {
-		return fmt.Sprintf("分组内没有账号支持模型 %q（当前分组没有可用的模型配置）", displayModel)
+		return fmt.Sprintf("Model %q is not available.", displayModel)
 	}
-	return fmt.Sprintf("分组内没有账号支持模型 %q（当前可用：%s）", displayModel, strings.Join(quoted, ", "))
+	return fmt.Sprintf("Model %q is not available (available: %s).", displayModel, strings.Join(quoted, ", "))
 }
 
 // groupVisibleModels narrows the account model_mapping aliases a 404 may quote
@@ -174,7 +186,7 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 			// 正常路径下 classifyNoAccountError 已经用数据库诊断给出带可用模型
 			// 列表的精确文案（此时 fallback.ModelNotFound=true 会在上面提前返回）。
 			// 走到这里说明调度快照与持久化配置不一致，给一句不含内部细节的兜底。
-			message = "分组内没有账号支持该模型，请更换模型后重试"
+			message = "The requested model is not available."
 		}
 		return noAccountErrorClassification{
 			Status:        http.StatusNotFound,

@@ -39,8 +39,8 @@ func TestMessagesSmartRouteSkippedGroupKeepsVerdict(t *testing.T) {
 		{
 			name:       "no account in the served group maps the model",
 			mapping:    map[string]any{"claude-other": "claude-other"},
-			wantStatus: http.StatusNotFound, wantType: "model_not_found",
-			wantText: "分组内没有账号支持该模型，请更换模型后重试",
+			wantStatus: http.StatusNotFound, wantType: "not_found_error",
+			wantText: "The requested model is not available.",
 		},
 		{
 			name:       "every account in the served group cools down for the model",
