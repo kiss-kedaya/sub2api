@@ -55,19 +55,21 @@ var (
 
 // UserPersonalAPIKey 是 user_personal_api_keys 表的领域模型。
 type UserPersonalAPIKey struct {
-	UserID     int64      `json:"user_id"`
-	KeyPrefix  string     `json:"key_prefix"`
-	KeyHash    string     `json:"-"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	LastUsedIP string     `json:"last_used_ip,omitempty"`
+	UserID           int64      `json:"user_id"`
+	KeyPrefix        string     `json:"key_prefix"`
+	KeyHash          string     `json:"-"`
+	AllowAPIKeyWrite bool       `json:"allow_api_key_write"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`
+	LastUsedIP       string     `json:"last_used_ip,omitempty"`
 }
 
 // UserPersonalAPIKeyStatus 是个人资料页展示的状态视图（永不含明文密钥）。
 type UserPersonalAPIKeyStatus struct {
 	Exists            bool       `json:"exists"`
 	KeyPrefix         string     `json:"key_prefix,omitempty"`
+	AllowAPIKeyWrite  bool       `json:"allow_api_key_write"`
 	CreatedAt         *time.Time `json:"created_at,omitempty"`
 	UpdatedAt         *time.Time `json:"updated_at,omitempty"`
 	LastUsedAt        *time.Time `json:"last_used_at,omitempty"`
@@ -81,6 +83,7 @@ type UserPersonalAPIKeyRepository interface {
 	GetByUserID(ctx context.Context, userID int64) (*UserPersonalAPIKey, error)
 	GetByHash(ctx context.Context, keyHash string) (*UserPersonalAPIKey, error)
 	Upsert(ctx context.Context, key *UserPersonalAPIKey) (replaced bool, err error)
+	UpdatePermissions(ctx context.Context, userID int64, allowAPIKeyWrite bool, updatedAt time.Time) (*UserPersonalAPIKey, error)
 	DeleteByUserID(ctx context.Context, userID int64) (deleted bool, err error)
 	TouchLastUsed(ctx context.Context, userID int64, expectedHash, clientIP string, usedAt time.Time) error
 }
@@ -192,7 +195,8 @@ func (s *UserPersonalAPIKeyService) GetStatus(ctx context.Context, userID int64)
 
 // CreateOrRegenerate 为用户创建或重置个人接口密钥。
 // 数据库仅保存 SHA-256 哈希与脱敏前缀，明文只在本次返回值中出现一次。
-func (s *UserPersonalAPIKeyService) CreateOrRegenerate(ctx context.Context, userID int64) (string, *UserPersonalAPIKeyStatus, bool, error) {
+// allowAPIKeyWrite 默认 false（严格只读），仅在用户经身份验证显式勾选时开启 /api/v1/keys* 写权限。
+func (s *UserPersonalAPIKeyService) CreateOrRegenerate(ctx context.Context, userID int64, allowAPIKeyWrite bool) (string, *UserPersonalAPIKeyStatus, bool, error) {
 	if s == nil || s.repo == nil || userID <= 0 {
 		return "", nil, false, ErrUserPersonalAPIKeyUnavailable
 	}
@@ -203,11 +207,12 @@ func (s *UserPersonalAPIKeyService) CreateOrRegenerate(ctx context.Context, user
 	plaintext := UserPersonalAPIKeyPrefix + hex.EncodeToString(rawBytes)
 	now := time.Now().UTC()
 	record := &UserPersonalAPIKey{
-		UserID:    userID,
-		KeyPrefix: MaskUserPersonalAPIKey(plaintext),
-		KeyHash:   HashUserPersonalAPIKey(plaintext),
-		CreatedAt: now,
-		UpdatedAt: now,
+		UserID:           userID,
+		KeyPrefix:        MaskUserPersonalAPIKey(plaintext),
+		KeyHash:          HashUserPersonalAPIKey(plaintext),
+		AllowAPIKeyWrite: allowAPIKeyWrite,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	replaced, err := s.repo.Upsert(ctx, record)
 	if err != nil {
@@ -217,6 +222,23 @@ func (s *UserPersonalAPIKeyService) CreateOrRegenerate(ctx context.Context, user
 	s.clearTouchDebounce(userID)
 	readRPM, writeRPM := s.EffectiveRateLimits(ctx)
 	return plaintext, statusFromPersonalAPIKey(record, readRPM, writeRPM), replaced, nil
+}
+
+// UpdatePermissions 原子更新现有个人接口密钥的权限范围（不轮换密钥本身）。
+// 若该用户尚未创建个人接口密钥，返回 ErrUserPersonalAPIKeyNotFound。
+func (s *UserPersonalAPIKeyService) UpdatePermissions(ctx context.Context, userID int64, allowAPIKeyWrite bool) (*UserPersonalAPIKeyStatus, error) {
+	if s == nil || s.repo == nil || userID <= 0 {
+		return nil, ErrUserPersonalAPIKeyUnavailable
+	}
+	record, err := s.repo.UpdatePermissions(ctx, userID, allowAPIKeyWrite, time.Now().UTC())
+	if err != nil {
+		if errors.Is(err, ErrUserPersonalAPIKeyNotFound) {
+			return nil, ErrUserPersonalAPIKeyNotFound
+		}
+		return nil, fmt.Errorf("update user personal api key permissions: %w", err)
+	}
+	readRPM, writeRPM := s.EffectiveRateLimits(ctx)
+	return statusFromPersonalAPIKey(record, readRPM, writeRPM), nil
 }
 
 // Delete 立即吊销并删除用户的个人接口密钥。
@@ -328,6 +350,7 @@ func statusFromPersonalAPIKey(record *UserPersonalAPIKey, readRPM, writeRPM int)
 	return &UserPersonalAPIKeyStatus{
 		Exists:            true,
 		KeyPrefix:         record.KeyPrefix,
+		AllowAPIKeyWrite:  record.AllowAPIKeyWrite,
 		CreatedAt:         &createdAt,
 		UpdatedAt:         &updatedAt,
 		LastUsedAt:        record.LastUsedAt,

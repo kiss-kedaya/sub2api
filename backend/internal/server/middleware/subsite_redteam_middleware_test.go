@@ -296,10 +296,15 @@ func TestRedTeamMiddleware_PersonalAPIKeyUAKBlocking(t *testing.T) {
 		}
 	}
 
-	// Path-cleaning traversal bypass check at matcher
-	require.True(t, isPersonalAPIKeyRouteForbidden(http.MethodGet, "", "/api/v1/subsite-admin//overview"))
-	require.True(t, isPersonalAPIKeyRouteForbidden(http.MethodPost, "", "/api/v1/user/../subsite-admin/redeem-codes"))
-	require.True(t, isPersonalAPIKeyRouteForbidden(http.MethodGet, "", "/api/v1/subsite-admin"))
+	// Path-cleaning traversal bypass check at matcher (blocked regardless of allowAPIKeyWrite)
+	for _, allowWrite := range []bool{false, true} {
+		forbidden, _, _ := checkPersonalAPIKeyRouteAccess(http.MethodGet, "", "/api/v1/subsite-admin//overview", allowWrite)
+		require.True(t, forbidden)
+		forbidden, _, _ = checkPersonalAPIKeyRouteAccess(http.MethodPost, "", "/api/v1/user/../subsite-admin/redeem-codes", allowWrite)
+		require.True(t, forbidden)
+		forbidden, _, _ = checkPersonalAPIKeyRouteAccess(http.MethodGet, "", "/api/v1/subsite-admin", allowWrite)
+		require.True(t, forbidden)
+	}
 
 	// Defense-in-depth directly at SubsiteOwnerAuthMiddleware (even if upstream skipped path check)
 	rDirect := newTestSubsiteOwnerEngine(subSvc, 10, service.AuditAuthMethodUserAPIKey)

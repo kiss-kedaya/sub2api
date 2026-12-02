@@ -24,3 +24,14 @@ func TestUserPersonalAPIKeysMigration(t *testing.T) {
 	require.NotContains(t, lower, "key_plaintext")
 	require.NotContains(t, lower, "key_secret")
 }
+
+func TestUserPersonalAPIKeysScopesMigration(t *testing.T) {
+	content, err := FS.ReadFile("399_user_personal_api_keys_scopes.sql")
+	require.NoError(t, err)
+
+	sql := strings.Join(strings.Fields(string(content)), " ")
+	require.Contains(t, sql, "SET LOCAL lock_timeout = '5s';")
+	require.Contains(t, sql, "ALTER TABLE user_personal_api_keys ADD COLUMN IF NOT EXISTS allow_api_key_write BOOLEAN NOT NULL DEFAULT FALSE;")
+	// 确保只碰单张表，且默认必须为 FALSE（不给既有密钥静默提权）。
+	require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE"))
+}

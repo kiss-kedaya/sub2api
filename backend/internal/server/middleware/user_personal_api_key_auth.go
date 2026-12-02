@@ -20,6 +20,8 @@ import (
 const (
 	// ContextKeyPersonalAPIKeyPrefix 记录当前请求使用的个人接口密钥脱敏前缀（不含完整明文）。
 	ContextKeyPersonalAPIKeyPrefix = "personal_api_key_prefix"
+	// ContextKeyPersonalAPIKeyAllowWrite 标识当前个人接口密钥是否经用户显式授权开启了 /api/v1/keys* 写权限。
+	ContextKeyPersonalAPIKeyAllowWrite = "personal_api_key_allow_api_key_write"
 
 	personalAPIKeyInvalidWindowPrefix = "personal_key:invalid:ip:"
 	personalAPIKeyBadFmtWindowPrefix  = "personal_key:badfmt:ip:"
@@ -265,14 +267,20 @@ func authenticatePersonalAPIKey(
 	c.Set(ContextKeyAuthEmail, user.Email)
 	c.Set("auth_method", service.AuditAuthMethodUserAPIKey)
 	c.Set(ContextKeyPersonalAPIKeyPrefix, record.KeyPrefix)
+	c.Set(ContextKeyPersonalAPIKeyAllowWrite, record.AllowAPIKeyWrite)
 
-	if isPersonalAPIKeyRouteForbidden(c.Request.Method, c.FullPath(), c.Request.URL.Path) {
-		recordPersonalAPIKeyForbiddenAudit(c, auditService, user, record.KeyPrefix)
+	if forbidden, denyReason, denyMessage := checkPersonalAPIKeyRouteAccess(
+		c.Request.Method,
+		c.FullPath(),
+		c.Request.URL.Path,
+		record.AllowAPIKeyWrite,
+	); forbidden {
+		recordPersonalAPIKeyForbiddenAudit(c, auditService, user, record.KeyPrefix, denyReason)
 		AbortWithError(
 			c,
 			http.StatusForbidden,
 			"PERSONAL_API_KEY_FORBIDDEN",
-			"Personal API key cannot access account security or credential management endpoints",
+			denyMessage,
 		)
 		return
 	}
@@ -283,22 +291,92 @@ func authenticatePersonalAPIKey(
 	c.Next()
 }
 
-// isPersonalAPIKeyRouteForbidden 判断某个用户端路由是否禁止由个人接口密钥调用。
+// checkPersonalAPIKeyRouteAccess 判断某个用户端路由是否禁止由个人接口密钥调用，并返回拒绝原因与错误文案。
 //
-// 个人接口密钥定位于「远程服务端免 AT/RT 自动化只读查询（余额/分组/渠道/用量/API Key 元数据列表/
-// 订阅/订单列表等）」：
-//  1. 任何非 GET/HEAD 写操作默认拒绝，仅显式白名单放行只读查询型 POST（/api/v1/usage/dashboard/api-keys-usage）；
-//  2. 对账户安全、凭证管理、工单会话与附件、安全风控事件、封存密文及分站管理面无论方法一律禁止（403 PERSONAL_API_KEY_FORBIDDEN）。
+// 个人接口密钥默认定位于「远程服务端免 AT/RT 自动化只读查询（余额/分组/渠道/用量/API Key 元数据列表/
+// 订阅/订单列表等）」，并支持用户经严格身份验证显式勾选开启推理 API Key 管理写权限：
+//  1. 对账户安全、凭证管理、个人密钥自身、工单会话与附件、安全风控事件、封存密文、团队及分站管理面无论方法一律禁止；
+//  2. GET/HEAD 与只读查询型 POST（/api/v1/usage/dashboard/api-keys-usage）始终放行；
+//  3. 仅当 allowAPIKeyWrite=true 时，白名单放行本人推理 API Key 管理写接口（/api/v1/keys* 的 5 条写路由）；
+//  4. 其余一切写操作（支付、兑换、邀请码/转出、资料修改、未知未来写路由等）默认拒绝。
 //
 // 同时匹配 Gin 路由模板与归一化原始路径，避免斜杠/路径清洗绕过。
-func isPersonalAPIKeyRouteForbidden(method, fullPath, rawPath string) bool {
+func checkPersonalAPIKeyRouteAccess(method, fullPath, rawPath string, allowAPIKeyWrite bool) (forbidden bool, denyReason, message string) {
 	if matchPersonalAPIKeyForbiddenPath(fullPath) || matchPersonalAPIKeyForbiddenPath(rawPath) {
-		return true
+		return true, "security_route", "Personal API key cannot access account security or credential management endpoints"
 	}
 	if strings.EqualFold(method, http.MethodGet) || strings.EqualFold(method, http.MethodHead) {
+		return false, "", ""
+	}
+	if isPersonalAPIKeyAllowedReadOnlyWrite(method, fullPath, rawPath) {
+		return false, "", ""
+	}
+	if isPersonalAPIKeyKeysWriteRoute(method, fullPath, rawPath) {
+		if allowAPIKeyWrite {
+			return false, "", ""
+		}
+		return true, "write_scope_disabled", "Personal API key is read-only; enable API key write permission in Profile > Personal API Key to create, update, rotate, or delete API keys"
+	}
+	return true, "write_not_permitted", "Personal API key does not permit write operations on this endpoint"
+}
+
+func isASCIIPositiveDigits(s string) bool {
+	if s == "" {
 		return false
 	}
-	return !isPersonalAPIKeyAllowedReadOnlyWrite(method, fullPath, rawPath)
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func matchPersonalAPIKeyKeysWriteTarget(method, target string, allowParam bool) bool {
+	cleaned := normalizePersonalAPIKeyRoutePath(target)
+	if cleaned == "" {
+		return false
+	}
+	switch {
+	case strings.EqualFold(method, http.MethodPost):
+		if cleaned == "/api/v1/keys" || cleaned == "/api/v1/keys/batch-rotate" {
+			return true
+		}
+		if strings.HasPrefix(cleaned, "/api/v1/keys/") && strings.HasSuffix(cleaned, "/block-datacenter-ips") {
+			mid := strings.TrimSuffix(strings.TrimPrefix(cleaned, "/api/v1/keys/"), "/block-datacenter-ips")
+			if allowParam && mid == ":id" {
+				return true
+			}
+			return isASCIIPositiveDigits(mid)
+		}
+		return false
+	case strings.EqualFold(method, http.MethodPut), strings.EqualFold(method, http.MethodDelete):
+		if !strings.HasPrefix(cleaned, "/api/v1/keys/") {
+			return false
+		}
+		idPart := strings.TrimPrefix(cleaned, "/api/v1/keys/")
+		if allowParam && idPart == ":id" {
+			return true
+		}
+		return isASCIIPositiveDigits(idPart)
+	default:
+		return false
+	}
+}
+
+func isPersonalAPIKeyKeysWriteRoute(method, fullPath, rawPath string) bool {
+	cleanFull := normalizePersonalAPIKeyRoutePath(fullPath)
+	cleanRaw := normalizePersonalAPIKeyRoutePath(rawPath)
+	if cleanFull == "" && cleanRaw == "" {
+		return false
+	}
+	if cleanFull != "" && !matchPersonalAPIKeyKeysWriteTarget(method, cleanFull, true) {
+		return false
+	}
+	if cleanRaw != "" && !matchPersonalAPIKeyKeysWriteTarget(method, cleanRaw, false) {
+		return false
+	}
+	return true
 }
 
 func normalizePersonalAPIKeyRoutePath(target string) string {
@@ -373,7 +451,7 @@ func matchPersonalAPIKeyForbiddenPath(target string) bool {
 	return false
 }
 
-func recordPersonalAPIKeyForbiddenAudit(c *gin.Context, auditService *service.AuditLogService, user *service.User, keyPrefix string) {
+func recordPersonalAPIKeyForbiddenAudit(c *gin.Context, auditService *service.AuditLogService, user *service.User, keyPrefix, denyReason string) {
 	if c == nil || auditService == nil || service.CryptoAdminTestReadOnly() {
 		return
 	}
@@ -390,6 +468,13 @@ func recordPersonalAPIKeyForbiddenAudit(c *gin.Context, auditService *service.Au
 		actorEmail = user.Email
 		actorRole = user.Role
 	}
+	extra := map[string]any{
+		"personal_api_key_prefix": keyPrefix,
+		"error_code":              "PERSONAL_API_KEY_FORBIDDEN",
+	}
+	if denyReason != "" {
+		extra["deny_reason"] = denyReason
+	}
 	entry := &service.AuditLog{
 		CreatedAt:        time.Now().UTC(),
 		ActorUserID:      actorID,
@@ -403,10 +488,7 @@ func recordPersonalAPIKeyForbiddenAudit(c *gin.Context, auditService *service.Au
 		ClientIP:         SecurityClientIP(c),
 		UserAgent:        c.Request.UserAgent(),
 		StatusCode:       http.StatusForbidden,
-		Extra: map[string]any{
-			"personal_api_key_prefix": keyPrefix,
-			"error_code":              "PERSONAL_API_KEY_FORBIDDEN",
-		},
+		Extra:            extra,
 	}
 	if requestID, ok := c.Request.Context().Value(ctxkey.RequestID).(string); ok {
 		entry.RequestID = requestID

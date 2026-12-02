@@ -64,6 +64,19 @@ func (r *memoryPersonalAPIKeyRepo) Upsert(_ context.Context, key *UserPersonalAP
 	return existed, nil
 }
 
+func (r *memoryPersonalAPIKeyRepo) UpdatePermissions(_ context.Context, userID int64, allowAPIKeyWrite bool, updatedAt time.Time) (*UserPersonalAPIKey, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item, ok := r.byUser[userID]
+	if !ok {
+		return nil, ErrUserPersonalAPIKeyNotFound
+	}
+	item.AllowAPIKeyWrite = allowAPIKeyWrite
+	item.UpdatedAt = updatedAt.UTC()
+	cp := *item
+	return &cp, nil
+}
+
 func (r *memoryPersonalAPIKeyRepo) DeleteByUserID(_ context.Context, userID int64) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -109,14 +122,15 @@ func TestUserPersonalAPIKeyLifecycleAndHashAuth(t *testing.T) {
 	require.Equal(t, UserPersonalAPIKeyFallbackReadRPM, status.RateLimitRPM)
 	require.Equal(t, UserPersonalAPIKeyFallbackWriteRPM, status.WriteRateLimitRPM)
 
-	// 创建密钥：返回一次明文，库内只存 SHA-256 哈希与脱敏前缀。
-	plain1, status1, replaced1, err := svc.CreateOrRegenerate(ctx, 42)
+	// 创建密钥：默认只读（allow_api_key_write=false），返回一次明文，库内只存 SHA-256 哈希与脱敏前缀。
+	plain1, status1, replaced1, err := svc.CreateOrRegenerate(ctx, 42, false)
 	require.NoError(t, err)
 	require.False(t, replaced1)
 	require.True(t, IsUserPersonalAPIKeyFormat(plain1))
 	require.True(t, strings.HasPrefix(plain1, UserPersonalAPIKeyPrefix))
 	require.Len(t, plain1, UserPersonalAPIKeyLength)
 	require.True(t, status1.Exists)
+	require.False(t, status1.AllowAPIKeyWrite)
 	require.NotEqual(t, plain1, status1.KeyPrefix)
 	require.True(t, strings.Contains(status1.KeyPrefix, "..."))
 
@@ -124,17 +138,34 @@ func TestUserPersonalAPIKeyLifecycleAndHashAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, HashUserPersonalAPIKey(plain1), stored.KeyHash)
 	require.NotEqual(t, plain1, stored.KeyHash)
+	require.False(t, stored.AllowAPIKeyWrite)
 
 	// GetStatus 永远不返回明文。
 	statusAgain, err := svc.GetStatus(ctx, 42)
 	require.NoError(t, err)
 	require.True(t, statusAgain.Exists)
+	require.False(t, statusAgain.AllowAPIKeyWrite)
 	require.Equal(t, status1.KeyPrefix, statusAgain.KeyPrefix)
+
+	// 原地开启与收回 API Key 写权限（不轮换密钥明文）。
+	statusUpgraded, err := svc.UpdatePermissions(ctx, 42, true)
+	require.NoError(t, err)
+	require.True(t, statusUpgraded.AllowAPIKeyWrite)
+	require.Equal(t, status1.KeyPrefix, statusUpgraded.KeyPrefix)
+
+	authUpgraded, err := svc.Authenticate(ctx, plain1, "203.0.113.8")
+	require.NoError(t, err)
+	require.True(t, authUpgraded.AllowAPIKeyWrite)
+
+	statusDowngraded, err := svc.UpdatePermissions(ctx, 42, false)
+	require.NoError(t, err)
+	require.False(t, statusDowngraded.AllowAPIKeyWrite)
 
 	// 哈希鉴权成功，并异步去抖记录 last_used_at / last_used_ip。
 	authRecord, err := svc.Authenticate(ctx, plain1, "203.0.113.9")
 	require.NoError(t, err)
 	require.Equal(t, int64(42), authRecord.UserID)
+	require.False(t, authRecord.AllowAPIKeyWrite)
 
 	select {
 	case <-repo.touchDoneCh:
@@ -143,7 +174,7 @@ func TestUserPersonalAPIKeyLifecycleAndHashAuth(t *testing.T) {
 	}
 	repo.mu.Lock()
 	require.Equal(t, 1, repo.touchCalls)
-	require.Equal(t, "203.0.113.9", repo.lastTouched.LastUsedIP)
+	require.Equal(t, "203.0.113.8", repo.lastTouched.LastUsedIP)
 	repo.mu.Unlock()
 
 	// 60 秒内重复鉴权不应再次写库（防止热行锁车队）。
@@ -154,10 +185,11 @@ func TestUserPersonalAPIKeyLifecycleAndHashAuth(t *testing.T) {
 	require.Equal(t, 1, repo.touchCalls)
 	repo.mu.Unlock()
 
-	// 重置密钥后旧密钥立即失效，新密钥立即生效。
-	plain2, status2, replaced2, err := svc.CreateOrRegenerate(ctx, 42)
+	// 重置密钥并显式开启 API Key 写权限后，旧密钥立即失效，新密钥立即带写权限生效。
+	plain2, status2, replaced2, err := svc.CreateOrRegenerate(ctx, 42, true)
 	require.NoError(t, err)
 	require.True(t, replaced2)
+	require.True(t, status2.AllowAPIKeyWrite)
 	require.NotEqual(t, plain1, plain2)
 	require.NotEqual(t, status1.KeyPrefix, status2.KeyPrefix)
 
@@ -167,6 +199,7 @@ func TestUserPersonalAPIKeyLifecycleAndHashAuth(t *testing.T) {
 	authRecord2, err := svc.Authenticate(ctx, plain2, "198.51.100.7")
 	require.NoError(t, err)
 	require.Equal(t, int64(42), authRecord2.UserID)
+	require.True(t, authRecord2.AllowAPIKeyWrite)
 
 	select {
 	case <-repo.touchDoneCh:
@@ -174,10 +207,13 @@ func TestUserPersonalAPIKeyLifecycleAndHashAuth(t *testing.T) {
 		t.Fatal("expected async TouchLastUsed to run after key regeneration")
 	}
 
-	// 删除密钥后立即失效。
+	// 删除密钥后立即失效，再更新权限返回 NotFound。
 	deleted, err := svc.Delete(ctx, 42)
 	require.NoError(t, err)
 	require.True(t, deleted)
+
+	_, err = svc.UpdatePermissions(ctx, 42, true)
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyNotFound)
 
 	_, err = svc.Authenticate(ctx, plain2, "198.51.100.7")
 	require.ErrorIs(t, err, ErrUserPersonalAPIKeyInvalid)

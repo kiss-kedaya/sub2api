@@ -12,26 +12,33 @@ import (
 
 const (
 	getUserPersonalAPIKeyByUserSQL = `
-SELECT user_id, key_prefix, key_hash, created_at, updated_at, last_used_at, last_used_ip
+SELECT user_id, key_prefix, key_hash, allow_api_key_write, created_at, updated_at, last_used_at, last_used_ip
 FROM user_personal_api_keys
 WHERE user_id = $1`
 
 	getUserPersonalAPIKeyByHashSQL = `
-SELECT user_id, key_prefix, key_hash, created_at, updated_at, last_used_at, last_used_ip
+SELECT user_id, key_prefix, key_hash, allow_api_key_write, created_at, updated_at, last_used_at, last_used_ip
 FROM user_personal_api_keys
 WHERE key_hash = $1`
 
 	upsertUserPersonalAPIKeySQL = `
-INSERT INTO user_personal_api_keys (user_id, key_prefix, key_hash, created_at, updated_at, last_used_at, last_used_ip)
-VALUES ($1, $2, $3, $4, $5, NULL, '')
+INSERT INTO user_personal_api_keys (user_id, key_prefix, key_hash, allow_api_key_write, created_at, updated_at, last_used_at, last_used_ip)
+VALUES ($1, $2, $3, $4, $5, $6, NULL, '')
 ON CONFLICT (user_id) DO UPDATE SET
     key_prefix = EXCLUDED.key_prefix,
     key_hash = EXCLUDED.key_hash,
+    allow_api_key_write = EXCLUDED.allow_api_key_write,
     created_at = EXCLUDED.created_at,
     updated_at = EXCLUDED.updated_at,
     last_used_at = NULL,
     last_used_ip = ''
 RETURNING (xmax <> 0)`
+
+	updateUserPersonalAPIKeyPermissionsSQL = `
+UPDATE user_personal_api_keys
+SET allow_api_key_write = $2, updated_at = $3
+WHERE user_id = $1
+RETURNING user_id, key_prefix, key_hash, allow_api_key_write, created_at, updated_at, last_used_at, last_used_ip`
 
 	deleteUserPersonalAPIKeySQL = `
 DELETE FROM user_personal_api_keys
@@ -59,6 +66,7 @@ func scanUserPersonalAPIKey(row interface{ Scan(...any) error }) (*service.UserP
 		&item.UserID,
 		&item.KeyPrefix,
 		&item.KeyHash,
+		&item.AllowAPIKeyWrite,
 		&item.CreatedAt,
 		&item.UpdatedAt,
 		&lastUsedAt,
@@ -103,6 +111,7 @@ func (r *userPersonalAPIKeyRepository) Upsert(ctx context.Context, key *service.
 		key.UserID,
 		key.KeyPrefix,
 		key.KeyHash,
+		key.AllowAPIKeyWrite,
 		key.CreatedAt.UTC(),
 		key.UpdatedAt.UTC(),
 	).Scan(&replaced)
@@ -110,6 +119,19 @@ func (r *userPersonalAPIKeyRepository) Upsert(ctx context.Context, key *service.
 		return false, fmt.Errorf("upsert user personal api key: %w", err)
 	}
 	return replaced, nil
+}
+
+func (r *userPersonalAPIKeyRepository) UpdatePermissions(ctx context.Context, userID int64, allowAPIKeyWrite bool, updatedAt time.Time) (*service.UserPersonalAPIKey, error) {
+	if r == nil || r.db == nil || userID <= 0 {
+		return nil, fmt.Errorf("update user personal api key permissions: invalid argument")
+	}
+	return scanUserPersonalAPIKey(r.db.QueryRowContext(
+		ctx,
+		updateUserPersonalAPIKeyPermissionsSQL,
+		userID,
+		allowAPIKeyWrite,
+		updatedAt.UTC(),
+	))
 }
 
 func (r *userPersonalAPIKeyRepository) DeleteByUserID(ctx context.Context, userID int64) (bool, error) {

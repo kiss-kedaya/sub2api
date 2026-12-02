@@ -250,6 +250,116 @@ func TestPersonalAPIKeyAuth_ForbiddenSecurityRoutesAndAllowedUserRoutes(t *testi
 		r.ServeHTTP(w, req)
 		require.Equal(t, http.StatusOK, w.Code, "expected 200 for %s %s", rt.method, rt.path)
 	}
+
+	// 只读密钥请求 /api/v1/keys 写接口时，错误文案应明确提示「当前只读，需开启写权限」，而非笼统的安全端点报错。
+	reqReadOnlyCreate := httptest.NewRequest(http.MethodPost, "/api/v1/keys", nil)
+	reqReadOnlyCreate.Header.Set("Authorization", "Bearer "+rawKey)
+	wReadOnlyCreate := httptest.NewRecorder()
+	r.ServeHTTP(wReadOnlyCreate, reqReadOnlyCreate)
+	require.Equal(t, http.StatusForbidden, wReadOnlyCreate.Code)
+	require.Contains(t, wReadOnlyCreate.Body.String(), "PERSONAL_API_KEY_FORBIDDEN")
+	require.Contains(t, wReadOnlyCreate.Body.String(), "read-only")
+}
+
+func TestPersonalAPIKeyAuth_WriteEnabledAllowsOnlyKeysManagementAndBlocksEverythingElse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rawKey := service.UserPersonalAPIKeyPrefix + strings.Repeat("cd", 32)
+	authStub := &stubPersonalKeyAuth{
+		records: map[string]*service.UserPersonalAPIKey{
+			rawKey: {
+				UserID:           12,
+				KeyPrefix:        service.MaskUserPersonalAPIKey(rawKey),
+				AllowAPIKeyWrite: true,
+			},
+		},
+	}
+	users := &stubJWTUserReader{
+		users: map[int64]*service.User{
+			12: {ID: 12, Email: "u12@example.com", Role: service.RoleUser, Status: service.StatusActive},
+		},
+	}
+
+	r := gin.New()
+	r.Use(jwtAuthWithPersonalKey(nil, users, nil, nil, nil, authStub, nil))
+	okHandler := func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"allow_write": c.GetBool(ContextKeyPersonalAPIKeyAllowWrite)})
+	}
+
+	// 真实路由模板（含 :id 参数）。
+	r.POST("/api/v1/keys", okHandler)
+	r.POST("/api/v1/keys/batch-rotate", okHandler)
+	r.PUT("/api/v1/keys/:id", okHandler)
+	r.DELETE("/api/v1/keys/:id", okHandler)
+	r.POST("/api/v1/keys/:id/block-datacenter-ips", okHandler)
+	r.PATCH("/api/v1/keys/:id", okHandler)
+	r.POST("/api/v1/keys/:id/unknown-action", okHandler)
+	r.PUT("/api/v1/user/personal-api-key", okHandler)
+	r.POST("/api/v1/user/personal-api-key", okHandler)
+	r.GET("/api/v1/user/personal-api-key", okHandler)
+	r.DELETE("/api/v1/user/personal-api-key", okHandler)
+	r.PUT("/api/v1/user/password", okHandler)
+	r.PUT("/api/v1/user", okHandler)
+	r.POST("/api/v1/user/aff/codes", okHandler)
+	r.POST("/api/v1/user/aff/transfer", okHandler)
+	r.POST("/api/v1/payment/orders", okHandler)
+	r.POST("/api/v1/redeem", okHandler)
+	r.POST("/api/v1/tickets", okHandler)
+	r.POST("/api/v1/teams", okHandler)
+	r.GET("/api/v1/user/api-keys/:id/secret-seal", okHandler)
+	r.POST("/api/v1/user/api-keys/:id/reveal-authorize", okHandler)
+	r.POST("/api/v1/future-unknown-write", okHandler)
+
+	allowedWriteCases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/keys"},
+		{http.MethodPost, "/api/v1/keys/batch-rotate"},
+		{http.MethodPut, "/api/v1/keys/42"},
+		{http.MethodDelete, "/api/v1/keys/42"},
+		{http.MethodPost, "/api/v1/keys/42/block-datacenter-ips"},
+	}
+	for _, tc := range allowedWriteCases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+rawKey)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, "expected 200 for %s %s", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), `"allow_write":true`, "context flag for %s %s", tc.method, tc.path)
+	}
+
+	stillForbiddenCases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPatch, "/api/v1/keys/42"},
+		{http.MethodPost, "/api/v1/keys/42/unknown-action"},
+		{http.MethodPut, "/api/v1/keys/not-a-number"},
+		{http.MethodPut, "/api/v1/keys/../user/password"},
+		{http.MethodGet, "/api/v1/user/personal-api-key"},
+		{http.MethodPost, "/api/v1/user/personal-api-key"},
+		{http.MethodPut, "/api/v1/user/personal-api-key"},
+		{http.MethodDelete, "/api/v1/user/personal-api-key"},
+		{http.MethodPut, "/api/v1/user/password"},
+		{http.MethodPut, "/api/v1/user"},
+		{http.MethodPost, "/api/v1/user/aff/codes"},
+		{http.MethodPost, "/api/v1/user/aff/transfer"},
+		{http.MethodPost, "/api/v1/payment/orders"},
+		{http.MethodPost, "/api/v1/redeem"},
+		{http.MethodPost, "/api/v1/tickets"},
+		{http.MethodPost, "/api/v1/teams"},
+		{http.MethodGet, "/api/v1/user/api-keys/42/secret-seal"},
+		{http.MethodPost, "/api/v1/user/api-keys/42/reveal-authorize"},
+		{http.MethodPost, "/api/v1/future-unknown-write"},
+	}
+	for _, tc := range stillForbiddenCases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("X-API-Key", rawKey)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusForbidden, w.Code, "expected 403 for %s %s", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), "PERSONAL_API_KEY_FORBIDDEN", "route %s %s", tc.method, tc.path)
+	}
 }
 
 func TestPersonalAPIKeyAuth_InvalidKeyBruteForceRateLimitedBeforeDB(t *testing.T) {
