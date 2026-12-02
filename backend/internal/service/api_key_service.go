@@ -1211,18 +1211,26 @@ func (s *APIKeyService) ListActiveKeysByUser(ctx context.Context, userID int64) 
 	return s.ListActiveKeysByUserIncludingTeams(ctx, userID)
 }
 
-// ListActiveKeysByUserIncludingTeams returns all active personal and team API
-// keys owned by userID without pagination.
+// ListActiveKeysByUserIncludingTeams returns all active personal and remediable
+// team API keys owned by userID without pagination.
 func (s *APIKeyService) ListActiveKeysByUserIncludingTeams(ctx context.Context, userID int64) ([]APIKey, error) {
 	if s == nil || s.apiKeyRepo == nil {
 		return nil, nil
 	}
-	if repo, ok := s.apiKeyRepo.(apiKeyAllByUserIDIncludingTeamsLister); ok {
-		keys, err := repo.ListAllByUserIDIncludingTeams(ctx, userID, APIKeyListFilters{Status: StatusAPIKeyActive})
-		if err != nil {
-			return nil, fmt.Errorf("list active api keys: %w", err)
+	includeTeams := true
+	if s.settingService != nil {
+		if enabled, err := s.settingService.IsTeamsEnabled(ctx); err == nil && !enabled {
+			includeTeams = false
 		}
-		return keys, nil
+	}
+	if includeTeams {
+		if repo, ok := s.apiKeyRepo.(apiKeyAllByUserIDIncludingTeamsLister); ok {
+			keys, err := repo.ListAllByUserIDIncludingTeams(ctx, userID, APIKeyListFilters{Status: StatusAPIKeyActive})
+			if err != nil {
+				return nil, fmt.Errorf("list active api keys: %w", err)
+			}
+			return keys, nil
+		}
 	}
 	repo, ok := s.apiKeyRepo.(apiKeyAllByUserIDLister)
 	if !ok {

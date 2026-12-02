@@ -17,6 +17,8 @@ type teamRepository struct {
 	db *sql.DB
 }
 
+var _ service.TeamWalletReplayReader = (*teamRepository)(nil)
+
 // NewTeamRepository creates the pure database/sql repository for teams core tables.
 func NewTeamRepository(db *sql.DB) service.TeamRepository {
 	return &teamRepository{db: db}
@@ -825,21 +827,11 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 	}, nil
 }
 
-func (r *teamRepository) findExistingLedgerByRefTx(
-	ctx context.Context,
-	tx *sql.Tx,
-	teamID int64,
-	refID string,
-) (*service.TeamWalletLedgerEntry, decimal.Decimal, error) {
+func scanWalletLedgerByRefRow(row *sql.Row) (*service.TeamWalletLedgerEntry, decimal.Decimal, error) {
 	var entry service.TeamWalletLedgerEntry
 	var amtRaw, teamBalRaw string
 	var userBalRaw sql.NullString
-	err := tx.QueryRowContext(ctx,
-		`SELECT id, team_id, actor_user_id, action, amount::text, team_balance_after::text, user_balance_after::text, ref_id, note, created_at
-		   FROM team_wallet_ledger
-		  WHERE team_id = $1 AND ref_id = $2`,
-		teamID, refID,
-	).Scan(
+	err := row.Scan(
 		&entry.ID, &entry.TeamID, &entry.ActorUserID, &entry.Action,
 		&amtRaw, &teamBalRaw, &userBalRaw, &entry.RefID, &entry.Note, &entry.CreatedAt,
 	)
@@ -857,6 +849,36 @@ func (r *teamRepository) findExistingLedgerByRefTx(
 		entry.UserBalanceAfter = &v
 	}
 	return &entry, amtDec, nil
+}
+
+func (r *teamRepository) GetWalletLedgerByRef(
+	ctx context.Context,
+	teamID int64,
+	refID string,
+) (*service.TeamWalletLedgerEntry, decimal.Decimal, error) {
+	if r == nil || r.db == nil || teamID <= 0 || refID == "" {
+		return nil, decimal.Zero, nil
+	}
+	return scanWalletLedgerByRefRow(r.db.QueryRowContext(ctx,
+		`SELECT id, team_id, actor_user_id, action, amount::text, team_balance_after::text, user_balance_after::text, ref_id, note, created_at
+		   FROM team_wallet_ledger
+		  WHERE team_id = $1 AND ref_id = $2`,
+		teamID, refID,
+	))
+}
+
+func (r *teamRepository) findExistingLedgerByRefTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	teamID int64,
+	refID string,
+) (*service.TeamWalletLedgerEntry, decimal.Decimal, error) {
+	return scanWalletLedgerByRefRow(tx.QueryRowContext(ctx,
+		`SELECT id, team_id, actor_user_id, action, amount::text, team_balance_after::text, user_balance_after::text, ref_id, note, created_at
+		   FROM team_wallet_ledger
+		  WHERE team_id = $1 AND ref_id = $2`,
+		teamID, refID,
+	))
 }
 
 func (r *teamRepository) DepositToTeamAtomic(

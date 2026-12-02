@@ -109,6 +109,42 @@ func (s *TeamService) acquireUserInflightFence(ctx context.Context, userID int64
 	return release, nil
 }
 
+func (s *TeamService) lookupCommittedWalletReplay(
+	ctx context.Context,
+	teamID, actorUserID int64,
+	expectedAction string,
+	expectedAmount decimal.Decimal,
+	refID string,
+) (*TeamWalletTransferResult, error) {
+	if s == nil || s.teamRepo == nil || teamID <= 0 || refID == "" {
+		return nil, nil
+	}
+	reader, ok := s.teamRepo.(TeamWalletReplayReader)
+	if !ok {
+		return nil, nil
+	}
+	existing, existingAmt, err := reader.GetWalletLedgerByRef(ctx, teamID, refID)
+	if err != nil {
+		return nil, fmt.Errorf("check %s ref_id: %w", expectedAction, err)
+	}
+	if existing == nil {
+		return nil, nil
+	}
+	if existing.Action != expectedAction || existing.ActorUserID != actorUserID || !existingAmt.Equal(expectedAmount) {
+		return nil, ErrTeamRefIDConflict
+	}
+	var uBal float64
+	if existing.UserBalanceAfter != nil {
+		uBal = *existing.UserBalanceAfter
+	}
+	return &TeamWalletTransferResult{
+		Ledger:           existing,
+		TeamBalance:      existing.TeamBalanceAfter,
+		UserBalance:      uBal,
+		IdempotentReplay: true,
+	}, nil
+}
+
 func validateTeamInviteeEmail(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -463,6 +499,13 @@ func (s *TeamService) DissolveTeam(ctx context.Context, teamID, ownerUserID int6
 	if err := s.ensureEnabled(ctx); err != nil {
 		return nil, err
 	}
+	team, err := s.teamRepo.GetTeamByID(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if team.OwnerUserID != ownerUserID {
+		return nil, ErrTeamForbidden
+	}
 	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
 	if err != nil {
 		return nil, err
@@ -514,12 +557,32 @@ func (s *TeamService) DepositToTeam(
 	if err != nil {
 		return nil, err
 	}
+	if _, err := s.teamRepo.GetTeamByID(ctx, teamID); err != nil {
+		return nil, err
+	}
+	member, err := s.teamRepo.GetMember(ctx, teamID, actorUserID)
+	if err != nil {
+		return nil, err
+	}
+	if member.Status != TeamMemberStatusActive {
+		return nil, ErrTeamNotMember
+	}
+	if member.Role != TeamRoleOwner && member.Role != TeamRoleAdmin {
+		return nil, ErrTeamForbidden
+	}
+	cleanRef := textsanitize.PlainTextMax(refID, 128)
+	if cleanRef != "" {
+		if replay, replayErr := s.lookupCommittedWalletReplay(ctx, teamID, actorUserID, TeamWalletActionDeposit, amtDec, cleanRef); replayErr != nil {
+			return nil, replayErr
+		} else if replay != nil {
+			return replay, nil
+		}
+	}
 	releaseFence, err := s.acquireUserInflightFence(ctx, actorUserID)
 	if err != nil {
 		return nil, err
 	}
 	defer releaseFence()
-	cleanRef := textsanitize.PlainTextMax(refID, 128)
 	if cleanRef == "" {
 		rnd, genErr := generateTeamRandomHex(12)
 		if genErr != nil {
@@ -562,12 +625,26 @@ func (s *TeamService) WithdrawFromTeam(
 	if err != nil {
 		return nil, err
 	}
+	team, err := s.teamRepo.GetTeamByID(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if team.OwnerUserID != ownerUserID {
+		return nil, ErrTeamForbidden
+	}
+	cleanRef := textsanitize.PlainTextMax(refID, 128)
+	if cleanRef != "" {
+		if replay, replayErr := s.lookupCommittedWalletReplay(ctx, teamID, ownerUserID, TeamWalletActionWithdraw, amtDec.Neg(), cleanRef); replayErr != nil {
+			return nil, replayErr
+		} else if replay != nil {
+			return replay, nil
+		}
+	}
 	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
 	defer releaseFence()
-	cleanRef := textsanitize.PlainTextMax(refID, 128)
 	if cleanRef == "" {
 		rnd, genErr := generateTeamRandomHex(12)
 		if genErr != nil {
@@ -787,6 +864,16 @@ func (s *TeamService) TransferOwnership(ctx context.Context, teamID, currentOwne
 	}
 	if targetUserID <= 0 || targetUserID == currentOwnerID {
 		return nil, teamInvalidInput("valid target user_id is required")
+	}
+	team, err := s.teamRepo.GetTeamByID(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if team.OwnerUserID != currentOwnerID {
+		return nil, ErrTeamForbidden
+	}
+	if team.Status != TeamStatusActive {
+		return nil, ErrTeamDisabled
 	}
 	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
 	if err != nil {

@@ -1255,13 +1255,14 @@ func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing
 	ctx := context.Background()
 	user := mustCreateAPIKeyRepoUser(t, ctx, client, "rotation-gate@test.com")
 
-	// Seed active, disabled, deleted, and inactive-membership teams in SQLite.
+	// Seed active, disabled, deleted, inactive-membership, and allow_member_key_creation=false teams in SQLite.
 	_, err := repo.sql.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS teams (
 		id INTEGER PRIMARY KEY,
 		name TEXT NOT NULL DEFAULT '',
 		owner_user_id INTEGER NOT NULL DEFAULT 0,
 		subsite_id INTEGER NULL,
 		status TEXT NOT NULL DEFAULT 'active',
+		allow_member_key_creation BOOLEAN NOT NULL DEFAULT 1,
 		daily_limit_usd REAL NULL,
 		daily_usage_usd REAL NOT NULL DEFAULT 0,
 		daily_window_start TIMESTAMP NULL,
@@ -1283,13 +1284,16 @@ func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing
 	)`)
 	require.NoError(t, err)
 	_, err = repo.sql.ExecContext(ctx, `
-		INSERT INTO teams (id, name, owner_user_id, status, deleted_at) VALUES
-			(88, 't88', ?, 'active', NULL),
-			(89, 't89', ?, 'disabled', NULL),
-			(90, 't90', ?, 'active', '2026-12-01 00:00:00'),
-			(91, 't91', ?, 'active', NULL),
-			(92, 't92', ?, 'active', NULL)
-	`, user.ID, user.ID, user.ID, user.ID, user.ID)
+		INSERT INTO teams (id, name, owner_user_id, status, allow_member_key_creation, deleted_at) VALUES
+			(88, 't88', ?, 'active', 1, NULL),
+			(89, 't89', ?, 'disabled', 1, NULL),
+			(90, 't90', ?, 'active', 1, '2026-12-01 00:00:00'),
+			(91, 't91', ?, 'active', 1, NULL),
+			(92, 't92', ?, 'active', 1, NULL),
+			(93, 't93', ?, 'active', 0, NULL),
+			(94, 't94', ?, 'active', 0, NULL),
+			(95, 't95', ?, 'active', 0, NULL)
+	`, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID)
 	require.NoError(t, err)
 	_, err = repo.sql.ExecContext(ctx, `
 		INSERT INTO team_members (team_id, user_id, role, status, deleted_at) VALUES
@@ -1297,8 +1301,11 @@ func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing
 			(89, ?, 'owner', 'active', NULL),
 			(90, ?, 'owner', 'active', NULL),
 			(91, ?, 'member', 'suspended', NULL),
-			(92, ?, 'member', 'active', '2026-12-01 00:00:00')
-	`, user.ID, user.ID, user.ID, user.ID, user.ID)
+			(92, ?, 'member', 'active', '2026-12-01 00:00:00'),
+			(93, ?, 'member', 'active', NULL),
+			(94, ?, 'admin', 'active', NULL),
+			(95, ?, 'owner', 'active', NULL)
+	`, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID)
 	require.NoError(t, err)
 
 	personalKey := &service.APIKey{
@@ -1326,6 +1333,9 @@ func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing
 	_ = makeTeamKey(90, "deleted-090")
 	_ = makeTeamKey(91, "suspended-mem-091")
 	_ = makeTeamKey(92, "removed-mem-092")
+	_ = makeTeamKey(93, "member-no-create-093")
+	adminNoCreateKey := makeTeamKey(94, "admin-no-create-094")
+	ownerNoCreateKey := makeTeamKey(95, "owner-no-create-095")
 
 	// ListAllByUserID MUST preserve personal-only semantics (TeamIDIsNil).
 	personalOnly, err := repo.ListAllByUserID(ctx, user.ID, service.APIKeyListFilters{Status: service.StatusActive})
@@ -1333,12 +1343,60 @@ func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing
 	require.Len(t, personalOnly, 1)
 	require.Equal(t, personalKey.ID, personalOnly[0].ID)
 
-	// ListAllByUserIDIncludingTeams MUST return personal keys + active keys in active teams
-	// with active memberships, while excluding disabled/deleted teams and suspended/removed memberships.
+	// ListAllByUserIDIncludingTeams MUST return personal keys + remediable active team keys
+	// (active team, active membership, and owner/admin role OR allow_member_key_creation=true),
+	// excluding disabled/deleted teams, suspended/removed memberships, and regular member keys
+	// in teams where allow_member_key_creation=false.
 	allKeys, err := repo.ListAllByUserIDIncludingTeams(ctx, user.ID, service.APIKeyListFilters{Status: service.StatusActive})
 	require.NoError(t, err)
-	require.Len(t, allKeys, 2)
-	ids := map[int64]bool{allKeys[0].ID: true, allKeys[1].ID: true}
+	require.Len(t, allKeys, 4)
+	ids := map[int64]bool{}
+	for i := range allKeys {
+		ids[allKeys[i].ID] = true
+	}
 	require.True(t, ids[personalKey.ID])
 	require.True(t, ids[activeTeamKey.ID])
+	require.True(t, ids[adminNoCreateKey.ID])
+	require.True(t, ids[ownerNoCreateKey.ID])
+}
+
+func TestTeamRepository_GetWalletLedgerByRef(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo, ok := NewTeamRepository(db).(service.TeamWalletReplayReader)
+	require.True(t, ok)
+	now := time.Now().UTC()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action, amount::text, team_balance_after::text, user_balance_after::text, ref_id, note, created_at
+		   FROM team_wallet_ledger
+		  WHERE team_id = $1 AND ref_id = $2`)).
+		WithArgs(int64(7), "dep-replay-1").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at",
+		}).AddRow(int64(101), int64(7), int64(3), service.TeamWalletActionDeposit, "25.50000000", "125.50000000", "74.50000000", "dep-replay-1", "ok", now))
+
+	entry, amtDec, err := repo.GetWalletLedgerByRef(ctx, 7, "dep-replay-1")
+	require.NoError(t, err)
+	require.NotNil(t, entry)
+	require.Equal(t, int64(101), entry.ID)
+	require.Equal(t, service.TeamWalletActionDeposit, entry.Action)
+	require.True(t, amtDec.Equal(decimal.RequireFromString("25.5")))
+	require.InDelta(t, 125.5, entry.TeamBalanceAfter, 1e-9)
+	require.NotNil(t, entry.UserBalanceAfter)
+	require.InDelta(t, 74.5, *entry.UserBalanceAfter, 1e-9)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action, amount::text, team_balance_after::text, user_balance_after::text, ref_id, note, created_at
+		   FROM team_wallet_ledger
+		  WHERE team_id = $1 AND ref_id = $2`)).
+		WithArgs(int64(7), "missing-ref").
+		WillReturnError(sql.ErrNoRows)
+
+	entry, amtDec, err = repo.GetWalletLedgerByRef(ctx, 7, "missing-ref")
+	require.NoError(t, err)
+	require.Nil(t, entry)
+	require.True(t, amtDec.IsZero())
+	require.NoError(t, mock.ExpectationsWereMet())
 }

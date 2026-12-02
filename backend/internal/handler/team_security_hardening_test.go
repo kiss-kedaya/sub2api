@@ -132,8 +132,14 @@ func TestOpenAIWSTurnBillingAPIKey_TeamRefreshAndValidation(t *testing.T) {
 	otherSubID := int64(8)
 	now := time.Now().UTC()
 	dailyLimit := 50.0
+	monthlyLimit := 200.0
 
 	baseConn := func() *service.APIKey {
+		subCopy := subID
+		dailyCopy := dailyLimit
+		monthlyCopy := monthlyLimit
+		dailyWin := now
+		monthlyWin := now.Add(-24 * time.Hour)
 		return &service.APIKey{
 			ID:      101,
 			UserID:  5,
@@ -141,16 +147,19 @@ func TestOpenAIWSTurnBillingAPIKey_TeamRefreshAndValidation(t *testing.T) {
 			GroupID: &groupID,
 			Key:     "test-key-must-not-leak-ws-team",
 			Status:  service.StatusActive,
-			User:    &service.User{ID: 5, Status: service.StatusActive, SubsiteID: &subID},
+			User:    &service.User{ID: 5, Status: service.StatusActive, SubsiteID: &subCopy},
 			Group:   &service.Group{ID: groupID, Status: service.StatusActive, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard},
 			Team: &service.APIKeyTeamContext{
-				ID:               teamID,
-				Status:           service.TeamStatusActive,
-				SubsiteID:        &subID,
-				Balance:          100.0,
-				DailyLimitUSD:    &dailyLimit,
-				DailyUsageUSD:    10.0,
-				DailyWindowStart: &now,
+				ID:                 teamID,
+				Status:             service.TeamStatusActive,
+				SubsiteID:          &subCopy,
+				Balance:            100.0,
+				DailyLimitUSD:      &dailyCopy,
+				DailyUsageUSD:      10.0,
+				DailyWindowStart:   &dailyWin,
+				MonthlyLimitUSD:    &monthlyCopy,
+				MonthlyUsageUSD:    25.0,
+				MonthlyWindowStart: &monthlyWin,
 			},
 			TeamMember: &service.APIKeyTeamMemberContext{
 				ID:         301,
@@ -162,13 +171,16 @@ func TestOpenAIWSTurnBillingAPIKey_TeamRefreshAndValidation(t *testing.T) {
 		}
 	}
 
-	// 1. Healthy turn refresh copies updated Team & TeamMember deeply without mutating conn
+	// 1. Healthy turn refresh copies updated Team & TeamMember deeply without mutating conn or aliasing latest
 	conn := baseConn()
 	newLimit := 80.0
+	newMonthlyLimit := 300.0
 	latest := baseConn()
 	latest.Team.Balance = 42.5
 	latest.Team.DailyLimitUSD = &newLimit
 	latest.Team.DailyUsageUSD = 15.0
+	latest.Team.MonthlyLimitUSD = &newMonthlyLimit
+	latest.Team.MonthlyUsageUSD = 60.0
 	latest.TeamMember.QuotaUsed = 12.0
 	lookup := &stubOpenAIWSTeamLookup{key: latest}
 
@@ -176,8 +188,23 @@ func TestOpenAIWSTurnBillingAPIKey_TeamRefreshAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, refreshed.Team)
 	require.NotNil(t, refreshed.TeamMember)
+
+	// Mutate latest (including pointer-backed fields) after refresh to prove deep snapshot copy
+	*latest.Team.DailyLimitUSD = 999.0
+	*latest.Team.MonthlyLimitUSD = 888.0
+	*latest.Team.SubsiteID = otherSubID
+	*latest.Team.DailyWindowStart = now.Add(48 * time.Hour)
+	*latest.Team.MonthlyWindowStart = now.Add(72 * time.Hour)
+	latest.Team.Balance = 1.0
+	latest.TeamMember.QuotaUsed = 19.5
+
 	require.InDelta(t, 42.5, refreshed.Team.Balance, 1e-9)
 	require.InDelta(t, 80.0, *refreshed.Team.DailyLimitUSD, 1e-9)
+	require.InDelta(t, 300.0, *refreshed.Team.MonthlyLimitUSD, 1e-9)
+	require.InDelta(t, 60.0, refreshed.Team.MonthlyUsageUSD, 1e-9)
+	require.Equal(t, subID, *refreshed.Team.SubsiteID)
+	require.True(t, refreshed.Team.DailyWindowStart.Equal(now))
+	require.True(t, refreshed.Team.MonthlyWindowStart.Equal(now.Add(-24*time.Hour)))
 	require.InDelta(t, 12.0, refreshed.TeamMember.QuotaUsed, 1e-9)
 	// Original conn snapshot remains untouched
 	require.InDelta(t, 100.0, conn.Team.Balance, 1e-9)

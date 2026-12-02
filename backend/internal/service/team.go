@@ -366,3 +366,11 @@ type TeamRepository interface {
 
 	GetTeamUsageSummary(ctx context.Context, teamID int64, startDate, endDate time.Time, onlyUserID *int64) (*TeamUsageSummary, error)
 }
+
+// TeamWalletReplayReader optionally resolves an already-committed wallet ledger entry
+// by (teamID, refID) before acquiring an in-flight balance fence, allowing authorized
+// callers to recover committed transfer receipts even during unrelated in-flight activity
+// or transient cache unavailability.
+type TeamWalletReplayReader interface {
+	GetWalletLedgerByRef(ctx context.Context, teamID int64, refID string) (*TeamWalletLedgerEntry, decimal.Decimal, error)
+}

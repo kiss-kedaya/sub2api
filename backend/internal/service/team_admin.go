@@ -311,15 +311,25 @@ func (s *TeamService) AdminAdjustTeamBalance(
 	if delta.IsZero() {
 		return nil, ErrTeamInvalidAmount
 	}
+
+	cleanRef := textsanitize.PlainTextMax(strings.TrimSpace(refID), 120)
 	if delta.IsNegative() {
+		if _, err := s.teamRepo.GetTeamByID(ctx, teamID); err != nil {
+			return nil, err
+		}
+		if cleanRef != "" {
+			if replay, replayErr := s.lookupCommittedWalletReplay(ctx, teamID, adminUserID, TeamWalletActionAdminAdjust, delta, cleanRef); replayErr != nil {
+				return nil, replayErr
+			} else if replay != nil {
+				return replay, nil
+			}
+		}
 		releaseFence, fenceErr := s.acquireTeamInflightFence(ctx, teamID)
 		if fenceErr != nil {
 			return nil, fenceErr
 		}
 		defer releaseFence()
 	}
-
-	cleanRef := textsanitize.PlainTextMax(strings.TrimSpace(refID), 120)
 	if cleanRef == "" {
 		suffix, err := generateTeamRandomHex(8)
 		if err != nil {
@@ -379,6 +389,9 @@ func (s *TeamService) AdminDissolveTeam(ctx context.Context, teamID int64) (*Tea
 	}
 	if teamID <= 0 {
 		return nil, ErrTeamNotFound
+	}
+	if _, err := s.teamRepo.GetTeamByID(ctx, teamID); err != nil {
+		return nil, err
 	}
 	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
 	if err != nil {

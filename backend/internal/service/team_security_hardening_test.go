@@ -461,6 +461,8 @@ type fenceTrackingBillingCache struct {
 	userFences   map[int64]string
 	teamInflight map[int64]bool
 	userInflight map[int64]bool
+	teamFenceErr error
+	userFenceErr error
 	teamAcquires int
 	teamReleases int
 	userAcquires int
@@ -470,6 +472,9 @@ type fenceTrackingBillingCache struct {
 func (c *fenceTrackingBillingCache) AcquireTeamInflightBalanceFence(_ context.Context, teamID int64, token string, _ time.Duration) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.teamFenceErr != nil {
+		return false, c.teamFenceErr
+	}
 	if c.teamInflight[teamID] || c.teamFences[teamID] != "" {
 		return false, nil
 	}
@@ -491,6 +496,9 @@ func (c *fenceTrackingBillingCache) ReleaseTeamInflightBalanceFence(_ context.Co
 func (c *fenceTrackingBillingCache) AcquireInflightBalanceFence(_ context.Context, userID int64, token string, _ time.Duration) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.userFenceErr != nil {
+		return false, c.userFenceErr
+	}
 	if c.userInflight[userID] || c.userFences[userID] != "" {
 		return false, nil
 	}
@@ -541,6 +549,21 @@ func (r *fenceObservingTeamRepo) WithdrawFromTeamAtomic(ctx context.Context, tea
 	return r.memAdminTeamRepo.WithdrawFromTeamAtomic(ctx, teamID, ownerUserID, amount, refID, note)
 }
 
+func (r *fenceObservingTeamRepo) GetWalletLedgerByRef(_ context.Context, teamID int64, refID string) (*TeamWalletLedgerEntry, decimal.Decimal, error) {
+	for i := range r.ledger[teamID] {
+		entry := r.ledger[teamID][i]
+		if entry.RefID == refID {
+			cp := entry
+			if entry.UserBalanceAfter != nil {
+				u := *entry.UserBalanceAfter
+				cp.UserBalanceAfter = &u
+			}
+			return &cp, decimal.NewFromFloat(entry.Amount).Truncate(8), nil
+		}
+	}
+	return nil, decimal.Zero, nil
+}
+
 func (r *fenceObservingTeamRepo) AdminAdjustTeamBalanceAtomic(ctx context.Context, teamID, adminUserID int64, delta decimal.Decimal, refID, note string) (*TeamWalletTransferResult, error) {
 	op := "admin_credit"
 	if delta.IsNegative() {
@@ -553,16 +576,21 @@ func (r *fenceObservingTeamRepo) AdminAdjustTeamBalanceAtomic(ctx context.Contex
 	}
 	next := decimal.NewFromFloat(t.Balance).Add(delta)
 	t.Balance, _ = next.Float64()
+	entry := TeamWalletLedgerEntry{
+		ID:               r.nextLedgerID,
+		TeamID:           teamID,
+		ActorUserID:      adminUserID,
+		Action:           TeamWalletActionAdminAdjust,
+		Amount:           delta.InexactFloat64(),
+		TeamBalanceAfter: t.Balance,
+		RefID:            refID,
+		Note:             note,
+	}
+	r.nextLedgerID++
+	r.ledger[teamID] = append(r.ledger[teamID], entry)
 	return &TeamWalletTransferResult{
 		TeamBalance: t.Balance,
-		Ledger: &TeamWalletLedgerEntry{
-			TeamID:           teamID,
-			ActorUserID:      adminUserID,
-			Action:           TeamWalletActionAdminAdjust,
-			Amount:           delta.InexactFloat64(),
-			TeamBalanceAfter: t.Balance,
-			RefID:            refID,
-		},
+		Ledger:      &entry,
 	}, nil
 }
 
@@ -620,4 +648,199 @@ func TestTeamService_InflightFenceHeldDuringMutationsAndAdminAdjustParity(t *tes
 	require.True(t, repo.observedTeamFenceOp["admin_debit"], "negative admin adjust must hold team inflight fence")
 	require.False(t, cache.isTeamFenced(team.ID), "team inflight fence must be released after AdminAdjustTeamBalance")
 	require.Equal(t, cache.teamAcquires, cache.teamReleases)
+}
+
+func TestTeamService_PreFenceAuthPreventsUnauthorizedFenceDoS(t *testing.T) {
+	baseRepo := newMemTeamRepo()
+	cache := &fenceTrackingBillingCache{
+		teamFences:   map[int64]string{},
+		userFences:   map[int64]string{},
+		teamInflight: map[int64]bool{},
+		userInflight: map[int64]bool{},
+	}
+	repo := &fenceObservingTeamRepo{
+		memAdminTeamRepo:    &memAdminTeamRepo{memTeamRepo: baseRepo},
+		cache:               cache,
+		observedTeamFenceOp: map[string]bool{},
+	}
+	repo.users[1] = &TeamUserRecord{ID: 1, Email: "owner@example.com", Username: "owner", Status: StatusActive, Balance: decimal.NewFromInt(100)}
+	repo.users[2] = &TeamUserRecord{ID: 2, Email: "admin@example.com", Username: "admin", Status: StatusActive, Balance: decimal.NewFromInt(50)}
+	repo.users[3] = &TeamUserRecord{ID: 3, Email: "member@example.com", Username: "member", Status: StatusActive, Balance: decimal.NewFromInt(50)}
+	repo.users[4] = &TeamUserRecord{ID: 4, Email: "outsider@example.com", Username: "outsider", Status: StatusActive, Balance: decimal.NewFromInt(50)}
+
+	billingCache := NewBillingCacheService(cache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(billingCache.Stop)
+
+	svc := NewTeamService(repo, billingCache, nil, nil)
+	ctx := context.Background()
+
+	team, err := svc.CreateTeam(ctx, 1, CreateTeamRequest{Name: "Victim Team"})
+	require.NoError(t, err)
+	repo.members[team.ID][2] = &TeamMember{ID: 22, TeamID: team.ID, UserID: 2, Role: TeamRoleAdmin, Status: TeamMemberStatusActive}
+	repo.members[team.ID][3] = &TeamMember{ID: 23, TeamID: team.ID, UserID: 3, Role: TeamRoleMember, Status: TeamMemberStatusActive}
+
+	// Non-owners (outsider, regular member, admin) must be rejected BEFORE touching the team's Redis fence.
+	for _, attackerID := range []int64{4, 3, 2} {
+		_, err = svc.WithdrawFromTeam(ctx, team.ID, attackerID, 5, "dos-wd", "")
+		require.ErrorIs(t, err, ErrTeamForbidden)
+		_, err = svc.DissolveTeam(ctx, team.ID, attackerID)
+		require.ErrorIs(t, err, ErrTeamForbidden)
+		_, err = svc.TransferOwnership(ctx, team.ID, attackerID, 1)
+		require.ErrorIs(t, err, ErrTeamForbidden)
+	}
+	// Missing team IDs must also fail without installing a Redis fence.
+	_, err = svc.WithdrawFromTeam(ctx, 99999, 1, 5, "missing-wd", "")
+	require.ErrorIs(t, err, ErrTeamNotFound)
+	_, err = svc.DissolveTeam(ctx, 99999, 1)
+	require.ErrorIs(t, err, ErrTeamNotFound)
+	_, err = svc.TransferOwnership(ctx, 99999, 1, 2)
+	require.ErrorIs(t, err, ErrTeamNotFound)
+	_, err = svc.AdminDissolveTeam(ctx, 99999)
+	require.ErrorIs(t, err, ErrTeamNotFound)
+	_, err = svc.AdminAdjustTeamBalance(ctx, 99999, 99, -5, "missing-adj", "")
+	require.ErrorIs(t, err, ErrTeamNotFound)
+
+	// Disabled team transfer fails before acquiring the team fence.
+	repo.teams[team.ID].Status = TeamStatusDisabled
+	_, err = svc.TransferOwnership(ctx, team.ID, 1, 2)
+	require.ErrorIs(t, err, ErrTeamDisabled)
+	repo.teams[team.ID].Status = TeamStatusActive
+
+	// Unauthorized deposit (outsider or regular member) fails before acquiring user fence.
+	_, err = svc.DepositToTeam(ctx, team.ID, 4, 10, "dos-dep-out", "")
+	require.ErrorIs(t, err, ErrTeamNotMember)
+	_, err = svc.DepositToTeam(ctx, team.ID, 3, 10, "dos-dep-mem", "")
+	require.ErrorIs(t, err, ErrTeamForbidden)
+
+	require.Zero(t, cache.teamAcquires, "unauthorized or invalid operations must never acquire team Redis fence")
+	require.Zero(t, cache.userAcquires, "unauthorized deposit must never acquire user Redis fence")
+}
+
+func TestTeamService_CommittedReplayBypassesInflightFenceAndPreservesAuth(t *testing.T) {
+	baseRepo := newMemTeamRepo()
+	cache := &fenceTrackingBillingCache{
+		teamFences:   map[int64]string{},
+		userFences:   map[int64]string{},
+		teamInflight: map[int64]bool{},
+		userInflight: map[int64]bool{},
+	}
+	repo := &fenceObservingTeamRepo{
+		memAdminTeamRepo:    &memAdminTeamRepo{memTeamRepo: baseRepo},
+		cache:               cache,
+		observedTeamFenceOp: map[string]bool{},
+	}
+	repo.users[1] = &TeamUserRecord{ID: 1, Email: "owner@example.com", Username: "owner", Status: StatusActive, Balance: decimal.NewFromInt(100)}
+	repo.users[2] = &TeamUserRecord{ID: 2, Email: "admin@example.com", Username: "admin", Status: StatusActive, Balance: decimal.NewFromInt(50)}
+	repo.users[3] = &TeamUserRecord{ID: 3, Email: "member@example.com", Username: "member", Status: StatusActive, Balance: decimal.NewFromInt(50)}
+
+	billingCache := NewBillingCacheService(cache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(billingCache.Stop)
+
+	svc := NewTeamService(repo, billingCache, nil, nil)
+	ctx := context.Background()
+
+	team, err := svc.CreateTeam(ctx, 1, CreateTeamRequest{Name: "Replay Team"})
+	require.NoError(t, err)
+	repo.members[team.ID][2] = &TeamMember{ID: 22, TeamID: team.ID, UserID: 2, Role: TeamRoleAdmin, Status: TeamMemberStatusActive}
+	repo.members[team.ID][3] = &TeamMember{ID: 23, TeamID: team.ID, UserID: 3, Role: TeamRoleMember, Status: TeamMemberStatusActive}
+
+	// Commit initial deposit, withdraw, and negative admin adjust while idle.
+	depRes, err := svc.DepositToTeam(ctx, team.ID, 1, 40, "dep-commit-1", "seed")
+	require.NoError(t, err)
+	require.False(t, depRes.IdempotentReplay)
+
+	wdRes, err := svc.WithdrawFromTeam(ctx, team.ID, 1, 10, "wd-commit-1", "cashout")
+	require.NoError(t, err)
+	require.False(t, wdRes.IdempotentReplay)
+
+	admRes, err := svc.AdminAdjustTeamBalance(ctx, team.ID, 99, -5, "adm-commit-1", "correction")
+	require.NoError(t, err)
+	require.False(t, admRes.IdempotentReplay)
+
+	teamAcqBefore := cache.teamAcquires
+	userAcqBefore := cache.userAcquires
+
+	// Simulate both active in-flight traffic AND Redis outage on the fence path.
+	cache.userInflight[1] = true
+	cache.teamInflight[team.ID] = true
+	cache.userFenceErr = errors.New("redis unavailable")
+	cache.teamFenceErr = errors.New("redis unavailable")
+
+	// Exact replays must recover the committed receipts without touching Redis.
+	depReplay, err := svc.DepositToTeam(ctx, team.ID, 1, 40, "dep-commit-1", "seed")
+	require.NoError(t, err)
+	require.True(t, depReplay.IdempotentReplay)
+	require.Equal(t, depRes.Ledger.ID, depReplay.Ledger.ID)
+	require.InDelta(t, depRes.TeamBalance, depReplay.TeamBalance, 1e-9)
+
+	wdReplay, err := svc.WithdrawFromTeam(ctx, team.ID, 1, 10, "wd-commit-1", "cashout")
+	require.NoError(t, err)
+	require.True(t, wdReplay.IdempotentReplay)
+	require.Equal(t, wdRes.Ledger.ID, wdReplay.Ledger.ID)
+	require.InDelta(t, wdRes.TeamBalance, wdReplay.TeamBalance, 1e-9)
+
+	admReplay, err := svc.AdminAdjustTeamBalance(ctx, team.ID, 99, -5, "adm-commit-1", "correction")
+	require.NoError(t, err)
+	require.True(t, admReplay.IdempotentReplay)
+	require.Equal(t, admRes.Ledger.ID, admReplay.Ledger.ID)
+
+	// Mismatched amount or different actor must return ErrTeamRefIDConflict, not leak the receipt.
+	_, err = svc.DepositToTeam(ctx, team.ID, 1, 41, "dep-commit-1", "")
+	require.ErrorIs(t, err, ErrTeamRefIDConflict)
+	_, err = svc.DepositToTeam(ctx, team.ID, 2, 40, "dep-commit-1", "")
+	require.ErrorIs(t, err, ErrTeamRefIDConflict)
+	_, err = svc.WithdrawFromTeam(ctx, team.ID, 1, 11, "wd-commit-1", "")
+	require.ErrorIs(t, err, ErrTeamRefIDConflict)
+	_, err = svc.AdminAdjustTeamBalance(ctx, team.ID, 99, -6, "adm-commit-1", "")
+	require.ErrorIs(t, err, ErrTeamRefIDConflict)
+
+	// Unauthorized caller must get ErrTeamForbidden even when supplying a valid committed ref_id.
+	_, err = svc.DepositToTeam(ctx, team.ID, 3, 40, "dep-commit-1", "")
+	require.ErrorIs(t, err, ErrTeamForbidden)
+	_, err = svc.WithdrawFromTeam(ctx, team.ID, 2, 10, "wd-commit-1", "")
+	require.ErrorIs(t, err, ErrTeamForbidden)
+
+	// A brand-new ref_id still hits the fence and fails closed during outage.
+	_, err = svc.DepositToTeam(ctx, team.ID, 1, 5, "dep-new-blocked", "")
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+	_, err = svc.WithdrawFromTeam(ctx, team.ID, 1, 5, "wd-new-blocked", "")
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+
+	require.Equal(t, teamAcqBefore, cache.teamAcquires)
+	require.Equal(t, userAcqBefore, cache.userAcquires)
+}
+
+type stubGateTeamAPIKeyRepo struct {
+	APIKeyRepository
+	personalKeys []APIKey
+	allKeys      []APIKey
+}
+
+func (r *stubGateTeamAPIKeyRepo) ListAllByUserID(_ context.Context, _ int64, _ APIKeyListFilters) ([]APIKey, error) {
+	return r.personalKeys, nil
+}
+
+func (r *stubGateTeamAPIKeyRepo) ListAllByUserIDIncludingTeams(_ context.Context, _ int64, _ APIKeyListFilters) ([]APIKey, error) {
+	return r.allKeys, nil
+}
+
+func TestAPIKeyService_ListActiveKeysByUserIncludingTeams_SkipsTeamsWhenFeatureDisabled(t *testing.T) {
+	teamID := int64(42)
+	repo := &stubGateTeamAPIKeyRepo{
+		personalKeys: []APIKey{{ID: 1, UserID: 7, Status: StatusAPIKeyActive}},
+		allKeys: []APIKey{
+			{ID: 1, UserID: 7, Status: StatusAPIKeyActive},
+			{ID: 2, UserID: 7, TeamID: &teamID, Status: StatusAPIKeyActive},
+		},
+	}
+	settingSvc := NewSettingService(&stubTeamSettingRepo{
+		values: map[string]string{SettingKeyTeamsEnabled: "false"},
+	}, nil)
+	svc := NewAPIKeyService(repo, nil, nil, nil, nil, nil, &config.Config{})
+	svc.SetTeamDependencies(nil, settingSvc)
+
+	keys, err := svc.ListActiveKeysByUserIncludingTeams(context.Background(), 7)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.Equal(t, int64(1), keys[0].ID)
 }

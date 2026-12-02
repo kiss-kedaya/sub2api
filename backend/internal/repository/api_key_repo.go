@@ -719,9 +719,12 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 }
 
 // ListAllByUserIDIncludingTeams returns all non-deleted API keys owned by userID
-// across personal keys and active memberships of active (non-deleted) teams.
-// Excluding disabled/deleted teams and inactive memberships prevents security gates
-// such as KeyRotationGate from deadlocking users on team keys that cannot be used or rotated.
+// across personal keys and active memberships of active (non-deleted) teams where
+// the user is authorized to manage/remediate their own team key (owner/admin, or
+// regular member while allow_member_key_creation is enabled).
+// Excluding disabled/deleted teams, inactive memberships, and member keys that the
+// creator cannot mutate prevents security gates such as KeyRotationGate from
+// deadlocking users on team keys they have no path to remediate.
 func (r *apiKeyRepository) ListAllByUserIDIncludingTeams(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
 	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
 	keys, err := r.applyAPIKeyListFilters(q, filters).
@@ -784,12 +787,27 @@ func (r *apiKeyRepository) filterActiveTeamIDsForUser(ctx context.Context, userI
 				AND tm.status = $2
 			WHERE t.id = ANY($3::bigint[])
 				AND t.deleted_at IS NULL
-				AND t.status = $4`
-		args = []any{userID, service.TeamMemberStatusActive, pq.Array(teamIDs), service.TeamStatusActive}
+				AND t.status = $4
+				AND (tm.role IN ($5, $6) OR t.allow_member_key_creation = TRUE)`
+		args = []any{
+			userID,
+			service.TeamMemberStatusActive,
+			pq.Array(teamIDs),
+			service.TeamStatusActive,
+			service.TeamRoleOwner,
+			service.TeamRoleAdmin,
+		}
 	} else {
 		placeholders := make([]string, len(teamIDs))
-		args = make([]any, 0, len(teamIDs)+3)
-		args = append(args, userID, service.TeamMemberStatusActive, service.TeamStatusActive)
+		args = make([]any, 0, len(teamIDs)+5)
+		args = append(
+			args,
+			userID,
+			service.TeamMemberStatusActive,
+			service.TeamStatusActive,
+			service.TeamRoleOwner,
+			service.TeamRoleAdmin,
+		)
 		for i, id := range teamIDs {
 			placeholders[i] = "?"
 			args = append(args, id)
@@ -804,6 +822,7 @@ func (r *apiKeyRepository) filterActiveTeamIDsForUser(ctx context.Context, userI
 				AND tm.status = ?
 			WHERE t.deleted_at IS NULL
 				AND t.status = ?
+				AND (tm.role IN (?, ?) OR t.allow_member_key_creation = TRUE)
 				AND t.id IN (%s)`, strings.Join(placeholders, ", "))
 	}
 	rows, err := r.sql.QueryContext(ctx, query, args...)
