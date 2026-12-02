@@ -1635,4 +1635,30 @@ describe('user deposit OKX C2C exchange rate display', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="deposit-rate-bonus-badge"]').text()).toContain('deposit.settlementBonusBadge {"percent":"1"}')
   })
+
+  it('suppresses +0% bonus badge for sub-display bonuses and keeps 6-decimal custom rates intact', async () => {
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        {
+          chain: 'bsc',
+          address: '0x' + '34'.repeat(20),
+          tokens: ['USDT'],
+          assets: [
+            { symbol: 'USDT', native: false, market_priced: false, rate: 6.123456 }
+          ]
+        }
+      ],
+      min_amount: 0.001,
+      max_amount: 10000,
+      rate_source: 'custom',
+      bonus_percent: 0.00004
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('.deposit-view__terms').text()).toContain('6.123456')
+    expect(wrapper.find('[data-testid="deposit-rate-bonus-badge"]').exists()).toBe(false)
+  })
 })

@@ -290,4 +290,76 @@ describe('CryptoView credit rate configuration', () => {
     expect(mocks.showError).toHaveBeenCalledWith('admin.crypto.creditBonusPercentInvalid')
     expect(mocks.put).toHaveBeenCalledTimes(1)
   })
+
+  it('guards okx preview mode switch, avoids double-bonus on legacy payloads, tracks cleared bonus as unsaved, and suppresses +0% badges', async () => {
+    let resolveOkx!: (v: any) => void
+    const pendingOkx = new Promise((r) => { resolveOkx = r })
+    const defaultGet = mocks.get.getMockImplementation()!
+    mocks.get.mockImplementation(async (path: string, config?: { params?: Record<string, string> }) => {
+      if (path.endsWith('/rate') && config?.params?.mode === 'okx_c2c') {
+        return pendingOkx
+      }
+      if (path.endsWith('/rate')) {
+        return {
+          data: {
+            data: {
+              mode: 'custom',
+              configured_mode: 'custom',
+              custom_rate: 6.7,
+              bonus_percent: 0,
+              base_rate: 6.7,
+              effective_rate: 6.7,
+              source: 'custom',
+              cache_ttl_seconds: 600
+            }
+          },
+          status: 200
+        }
+      }
+      return defaultGet(path, config)
+    })
+
+    serverConfig.credit_rate_mode = 'custom'
+    serverConfig.credit_bonus_percent = 0
+    const wrapper = await mountConfigTab()
+
+    // Sub-display-precision bonus 0.00004 must never render a "+0%" badge.
+    await wrapper.get('[data-testid="crypto-credit-bonus-percent"]').setValue('0.00004')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="crypto-credit-rate-bonus-badge"]').exists()).toBe(false)
+
+    // Clearing a saved 0% bonus to empty string marks the card unsaved.
+    await wrapper.get('[data-testid="crypto-credit-bonus-percent"]').setValue('')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="crypto-credit-rate-unsaved"]').exists()).toBe(true)
+
+    // Switching from custom to okx_c2c while OKX request is in-flight must NOT display custom 6.7 as OKX rate.
+    await wrapper.get('[data-testid="crypto-credit-bonus-preset-1"]').trigger('click')
+    await wrapper.get('[data-testid="crypto-credit-rate-mode"]').setValue('okx_c2c')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="crypto-credit-rate-value"]').exists()).toBe(false)
+
+    // Legacy OKX payload omitting base_rate while already including +1% bonus must NOT double-apply bonus.
+    resolveOkx({
+      data: {
+        data: {
+          mode: 'okx_c2c',
+          configured_mode: 'custom',
+          custom_rate: 6.7,
+          bonus_percent: 1,
+          effective_rate: 6.67206,
+          source: 'okx_c2c',
+          cached: false,
+          sample_count: 10,
+          total_orders: 10,
+          sample_prices: ['6.60', '6.61'],
+          cache_ttl_seconds: 600
+        }
+      },
+      status: 200
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="crypto-credit-rate-value"]').text()).toContain('"rate":"6.67206"')
+    expect(wrapper.get('[data-testid="crypto-credit-rate-bonus-breakdown"]').text()).toContain('"base":"6.606","percent":"1","effective":"6.67206"')
+  })
 })

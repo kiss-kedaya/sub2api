@@ -156,7 +156,7 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 		if baseRate := strings.TrimSpace(req.CreditBaseRate); baseRate != "" {
 			snapshot["credit_base_rate"] = baseRate
 		}
-		if req.CreditBonusPercent > 0 {
+		if !math.IsNaN(req.CreditBonusPercent) && !math.IsInf(req.CreditBonusPercent, 0) && req.CreditBonusPercent > 0 {
 			snapshot["credit_bonus_percent"] = req.CreditBonusPercent
 		}
 		if src := strings.TrimSpace(req.CreditRateSource); src != "" {

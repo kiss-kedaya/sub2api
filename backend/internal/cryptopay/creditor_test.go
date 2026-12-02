@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"math/big"
 	"strconv"
 	"testing"
@@ -277,4 +278,18 @@ func TestCreditDepositFreezesCreditBonusInSnapshot(t *testing.T) {
 	require.Equal(t, float64(1), order.ProviderSnapshot["credit_bonus_percent"])
 	require.Equal(t, CreditRateModeOKXC2C, order.ProviderSnapshot["credit_rate_source"])
 	require.Equal(t, observedAt.Format(time.RFC3339), order.ProviderSnapshot["credit_rate_at"])
+}
+
+func TestCreditDepositOmitsNonFiniteCreditBonusFromSnapshot(t *testing.T) {
+	for _, badBonus := range []float64{math.Inf(1), math.Inf(-1), math.NaN()} {
+		creditor, req := newCreditTest(t)
+		req.CreditUSDT = 67
+		req.CreditRate = "6.7"
+		req.CreditBonusPercent = badBonus
+		req.CreditRateSource = CreditRateModeCustom
+		require.NoError(t, creditor.CreditDeposit(t.Context(), req))
+		order, err := creditor.entClient.PaymentOrder.Query().Only(t.Context())
+		require.NoError(t, err)
+		require.NotContains(t, order.ProviderSnapshot, "credit_bonus_percent")
+	}
 }

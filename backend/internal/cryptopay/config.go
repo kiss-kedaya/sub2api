@@ -42,8 +42,10 @@ const (
 	// fetched from OKX's public C2C order book and cached for 10 minutes.
 	CreditRateModeOKXC2C = usdtrate.SourceOKXC2C
 
-	maxCreditMultiplier   = 1000
-	maxCreditBonusPercent = 100
+	maxCreditMultiplier       = 1000
+	maxCreditBonusPercent     = 100
+	creditRateDisplayScale    = 6
+	creditBonusPrecisionScale = 4
 )
 
 // Chain identifiers supported for deposits. EVM chains share one address.
@@ -223,7 +225,7 @@ type CryptoConfig struct {
 	// USDT/USD credit rate (0 = disabled; e.g. 1 means +1% => base_rate * 1.01).
 	// Applies uniformly to both custom fixed rate and OKX C2C modes, as well as
 	// both stablecoin and native-coin deposits.
-	CreditBonusPercent float64 `json:"credit_bonus_percent,omitempty"`
+	CreditBonusPercent float64 `json:"credit_bonus_percent"`
 	// CreditRateMode selects whether deposits convert 1 USDT / 1 USD notional
 	// using the fixed CreditMultiplier ("custom", default) or the lowest-10
 	// OKX C2C sell-order average cached for 10 minutes ("okx_c2c").
@@ -412,31 +414,55 @@ func (cfg CryptoConfig) EffectiveCreditRateMode() string {
 }
 
 // EffectiveCreditBonusPercent returns the sanitized deposit bonus percentage
-// in [0, maxCreditBonusPercent]. Non-finite or out-of-range values resolve to 0
-// so an unvalidated in-memory struct can never mint unbounded bonus credit.
+// in [0, maxCreditBonusPercent] rounded to creditBonusPrecisionScale. Non-finite,
+// out-of-range, or sub-display-precision values resolve to 0 so an unvalidated
+// in-memory struct can never mint unbounded bonus credit or render as "+0%".
 func (cfg CryptoConfig) EffectiveCreditBonusPercent() float64 {
 	if math.IsNaN(cfg.CreditBonusPercent) || math.IsInf(cfg.CreditBonusPercent, 0) ||
 		cfg.CreditBonusPercent <= 0 || cfg.CreditBonusPercent > maxCreditBonusPercent {
 		return 0
 	}
-	return cfg.CreditBonusPercent
+	rounded, _ := decimal.NewFromFloat(cfg.CreditBonusPercent).Round(creditBonusPrecisionScale).Float64()
+	if rounded <= 0 {
+		return 0
+	}
+	return rounded
 }
 
 // ApplyCreditBonus returns baseRate * (1 + bonusPercent/100) using exact decimal
-// arithmetic. When bonusPercent is non-positive or out of range, baseRate is
-// returned unchanged.
+// arithmetic (base-10 shift, unaffected by DivisionPrecision). When bonusPercent
+// is non-positive, sub-precision, or out of range, baseRate is returned unchanged.
 func ApplyCreditBonus(baseRate decimal.Decimal, bonusPercent float64) decimal.Decimal {
 	if baseRate.Sign() <= 0 || math.IsNaN(bonusPercent) || math.IsInf(bonusPercent, 0) ||
 		bonusPercent <= 0 || bonusPercent > maxCreditBonusPercent {
 		return baseRate
 	}
-	factor := decimal.NewFromInt(1).Add(decimal.NewFromFloat(bonusPercent).Div(decimal.NewFromInt(100)))
+	bonusDec := decimal.NewFromFloat(bonusPercent).Round(creditBonusPrecisionScale)
+	if bonusDec.Sign() <= 0 {
+		return baseRate
+	}
+	factor := decimal.NewFromInt(1).Add(bonusDec.Shift(-2))
 	return baseRate.Mul(factor)
 }
 
+// roundDisplayRate rounds a positive rate to creditRateDisplayScale for clean
+// preview/API display, while preserving the unrounded positive value if
+// rounding would collapse a tiny valid rate (such as 0.0000002) to zero.
+func roundDisplayRate(d decimal.Decimal) float64 {
+	if d.Sign() <= 0 {
+		return 0
+	}
+	if rounded := d.Round(creditRateDisplayScale); rounded.Sign() > 0 {
+		v, _ := rounded.Float64()
+		return v
+	}
+	v, _ := d.Float64()
+	return v
+}
+
 // ApplyCreditBonusFloat applies bonusPercent to a positive float64 base rate
-// with decimal arithmetic so preview/display values stay consistent with ledger
-// settlement without binary float noise.
+// with decimal arithmetic rounded to creditRateDisplayScale so preview/display
+// values stay consistent with ledger settlement without binary float noise.
 func ApplyCreditBonusFloat(baseRate, bonusPercent float64) float64 {
 	if math.IsNaN(baseRate) || math.IsInf(baseRate, 0) || baseRate <= 0 {
 		return baseRate
@@ -444,8 +470,7 @@ func ApplyCreditBonusFloat(baseRate, bonusPercent float64) float64 {
 	if math.IsNaN(bonusPercent) || math.IsInf(bonusPercent, 0) || bonusPercent <= 0 || bonusPercent > maxCreditBonusPercent {
 		return baseRate
 	}
-	v, _ := ApplyCreditBonus(decimal.NewFromFloat(baseRate), bonusPercent).Round(6).Float64()
-	return v
+	return roundDisplayRate(ApplyCreditBonus(decimal.NewFromFloat(baseRate), bonusPercent))
 }
 
 // EffectiveScanIntervalSeconds returns the periodic scan interval for chain,
@@ -853,8 +878,11 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if math.IsNaN(cfg.CreditBonusPercent) || math.IsInf(cfg.CreditBonusPercent, 0) || cfg.CreditBonusPercent < 0 || cfg.CreditBonusPercent > maxCreditBonusPercent {
 		return cfg, fmt.Errorf("crypto config: credit_bonus_percent must be between 0 and %d", maxCreditBonusPercent)
 	}
-	if cfg.CreditBonusPercent == 0 {
+	roundedBonus, _ := decimal.NewFromFloat(cfg.CreditBonusPercent).Round(creditBonusPrecisionScale).Float64()
+	if roundedBonus <= 0 {
 		cfg.CreditBonusPercent = 0
+	} else {
+		cfg.CreditBonusPercent = roundedBonus
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.CreditRateMode)) {
 	case "", CreditRateModeCustom:

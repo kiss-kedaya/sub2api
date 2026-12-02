@@ -336,7 +336,7 @@
                           :data-testid="`crypto-credit-bonus-preset-${preset}`"
                           :aria-pressed="isCreditBonusPresetActive(preset)"
                           :class="[
-                            'inline-flex items-center justify-center min-h-7 px-2.5 rounded-lg border text-xs tabular-nums transition-colors cursor-pointer',
+                            'inline-flex items-center justify-center min-h-7 px-2.5 rounded-lg border text-xs tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-1',
                             isCreditBonusPresetActive(preset)
                               ? 'border-primary/40 bg-primary/10 text-primary font-semibold'
                               : 'border-default bg-default/80 text-muted hover:text-highlighted hover:border-accented'
@@ -1382,6 +1382,13 @@ import type { SignerShardStatus } from '@/api/admin/cryptoSigner'
 import { detectSignerCrypto, detectSignerCryptoSupport, type SignerCrypto } from '@/utils/signer/cryptoProvider'
 import { buildSweepAuditInfo, type SweepAuditInfo } from '@/utils/signer/audit'
 import { isShareRequiredError } from '@/utils/signer/errors'
+import {
+  applyBonusToRate,
+  formatBonusPercent,
+  formatCreditRate,
+  normalizeCreditBonusPercent,
+  reverseBonusFromRate
+} from '@/utils/cryptoRate'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -2169,20 +2176,6 @@ let creditRateRequestSeq = 0
 
 const CREDIT_BONUS_PRESETS = [0, 1, 2, 5] as const
 
-function formatCreditRate(value: number | null | undefined): string {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—'
-  return Number(value.toFixed(5)).toString()
-}
-
-function formatBonusPercent(value: number): string {
-  return Number(value.toFixed(4)).toString()
-}
-
-function applyBonusToRate(base: number, bonusPercent: number): number {
-  if (bonusPercent <= 0) return base
-  return Number((base * (1 + bonusPercent / 100)).toFixed(5))
-}
-
 function validateCreditMultiplier(raw: unknown): string {
   const value = Number(raw)
   if (!Number.isFinite(value) || value <= 0 || value > 1000) {
@@ -2214,8 +2207,7 @@ const creditBonusPercentError = computed(() => {
 
 const effectiveCreditBonusPercent = computed(() => {
   if (!config.value || creditBonusPercentError.value) return 0
-  const value = Number(config.value.credit_bonus_percent)
-  return Number.isFinite(value) && value > 0 && value <= 100 ? value : 0
+  return normalizeCreditBonusPercent(Number(config.value.credit_bonus_percent))
 })
 
 function isCreditBonusPresetActive(preset: number): boolean {
@@ -2231,10 +2223,23 @@ function setCreditBonusPreset(preset: number) {
 const creditRateModeUnsaved = computed(() => {
   if (!config.value || !loadedSnapshot.value) return false
   const modeChanged = (config.value.credit_rate_mode ?? 'custom') !== (loadedSnapshot.value.credit_rate_mode ?? 'custom')
-  const bonusChanged = Number(config.value.credit_bonus_percent ?? 0) !== Number(loadedSnapshot.value.credit_bonus_percent ?? 0)
+  const rawBonus = config.value.credit_bonus_percent as unknown
+  const savedBonus = Number(loadedSnapshot.value.credit_bonus_percent ?? 0)
+  const bonusChanged =
+    rawBonus === '' || rawBonus === null
+      ? true
+      : rawBonus === undefined
+        ? savedBonus !== 0
+        : !Number.isFinite(Number(rawBonus)) || Number(rawBonus) !== savedBonus
+  const rawMultiplier = config.value.credit_multiplier as unknown
+  const savedMultiplier = Number(loadedSnapshot.value.credit_multiplier)
   const multiplierChanged =
     (config.value.credit_rate_mode ?? 'custom') !== 'okx_c2c' &&
-    Number(config.value.credit_multiplier) !== Number(loadedSnapshot.value.credit_multiplier)
+    (rawMultiplier === '' ||
+      rawMultiplier === null ||
+      rawMultiplier === undefined ||
+      !Number.isFinite(Number(rawMultiplier)) ||
+      Number(rawMultiplier) !== savedMultiplier)
   return modeChanged || bonusChanged || multiplierChanged
 })
 
@@ -2267,11 +2272,15 @@ const customBonusBreakdownText = computed(() => {
 
 const okxBaseRate = computed<number | null>(() => {
   const preview = creditRatePreview.value
-  if (!preview) return null
+  if (!preview || preview.mode !== 'okx_c2c') return null
   if (typeof preview.base_rate === 'number' && Number.isFinite(preview.base_rate) && preview.base_rate > 0) {
     return preview.base_rate
   }
   if (typeof preview.effective_rate === 'number' && Number.isFinite(preview.effective_rate) && preview.effective_rate > 0) {
+    const previewBonus = normalizeCreditBonusPercent(preview.bonus_percent)
+    if (previewBonus > 0) {
+      return reverseBonusFromRate(preview.effective_rate, previewBonus)
+    }
     return preview.effective_rate
   }
   return null
@@ -2601,6 +2610,16 @@ function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unkn
   if (key === 'gas_topup') return sanitizeNonNegativeMap(cfg[key], true)
   if (key === 'scan_interval_by_chain') return sanitizePositiveIntMap(cfg[key])
   if (key === 'okx_c2c_price_url') return String(cfg[key] ?? '').trim()
+  if (key === 'credit_bonus_percent' || key === 'credit_multiplier') {
+    const raw = cfg[key] as unknown
+    if (key === 'credit_bonus_percent' && raw === undefined) return 0
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      if (trimmed !== '' && Number.isFinite(Number(trimmed))) return Number(trimmed)
+      return raw
+    }
+    return raw
+  }
   if (isScanTuningIntKey(key)) return normalizeScanTuningInt(key, cfg[key])
   return cfg[key]
 }
@@ -2632,7 +2651,8 @@ function formatChange(value: unknown, key?: keyof CryptoConfig): string {
     return value === 'okx_c2c' ? t('admin.crypto.creditRateModeOkx') : t('admin.crypto.creditRateModeCustom')
   }
   if (key === 'credit_bonus_percent') {
-    return `${value}%`
+    const n = Number(value)
+    return Number.isFinite(n) ? `${formatBonusPercent(n)}%` : `${value}%`
   }
   if (typeof value === 'boolean') return value ? t('common.enabled') : t('common.disabled')
   if (typeof value === 'object') return JSON.stringify(value)

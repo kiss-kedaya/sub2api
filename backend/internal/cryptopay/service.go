@@ -1801,7 +1801,7 @@ func (a ledgerCreditRateAdapter) Quote(ctx context.Context) (ledger.CreditRateQu
 			Source:       q.Source,
 		}, nil
 	}
-	if a.multiplier <= 0 {
+	if math.IsNaN(a.multiplier) || math.IsInf(a.multiplier, 0) || a.multiplier <= 0 {
 		return ledger.CreditRateQuote{}, fmt.Errorf("credit multiplier must be positive")
 	}
 	baseRate := decimal.NewFromFloat(a.multiplier)
@@ -1867,7 +1867,7 @@ func (s *Service) CreditRatePreview(parent context.Context, modeOverride string,
 	cfg := DefaultCryptoConfig()
 	if s != nil {
 		cfg = s.Config()
-		if cfg.CreditMultiplier <= 0 {
+		if math.IsNaN(cfg.CreditMultiplier) || math.IsInf(cfg.CreditMultiplier, 0) || cfg.CreditMultiplier <= 0 {
 			cfg.CreditMultiplier = DefaultCryptoConfig().CreditMultiplier
 		}
 	}
@@ -1922,7 +1922,7 @@ func (s *Service) CreditRatePreview(parent context.Context, modeOverride string,
 		preview.BaseRate = &baseVal
 		effectiveVal := baseVal
 		if bonusPercent > 0 {
-			effectiveVal, _ = ApplyCreditBonus(quote.Rate, bonusPercent).Round(6).Float64()
+			effectiveVal = roundDisplayRate(ApplyCreditBonus(quote.Rate, bonusPercent))
 		}
 		if effectiveVal > 0 {
 			preview.EffectiveRate = &effectiveVal
@@ -2024,9 +2024,9 @@ func (s *Service) attachCreditRate(parent context.Context, cfg CryptoConfig, inf
 	bonusPercent := cfg.EffectiveCreditBonusPercent()
 	rateDec := quote.Rate
 	if bonusPercent > 0 {
-		rateDec = ApplyCreditBonus(quote.Rate, bonusPercent).Round(5)
+		rateDec = ApplyCreditBonus(quote.Rate, bonusPercent)
 	}
-	rateVal, _ := rateDec.Float64()
+	rateVal := roundDisplayRate(rateDec)
 	if rateVal <= 0 {
 		return
 	}
@@ -2072,9 +2072,13 @@ func (s *Service) attachDepositETAs(ctx context.Context, info *DepositInfo) {
 func buildDepositInfo(cfg CryptoConfig, assigned map[string]string) *DepositInfo {
 	rateMode := cfg.EffectiveCreditRateMode()
 	bonusPercent := cfg.EffectiveCreditBonusPercent()
-	rate := cfg.CreditMultiplier
-	if bonusPercent > 0 {
-		rate, _ = ApplyCreditBonus(decimal.NewFromFloat(cfg.CreditMultiplier), bonusPercent).Round(5).Float64()
+	var rate float64
+	if rateMode == CreditRateModeCustom {
+		base := cfg.CreditMultiplier
+		if math.IsNaN(base) || math.IsInf(base, 0) || base <= 0 {
+			base = DefaultCryptoConfig().CreditMultiplier
+		}
+		rate = ApplyCreditBonusFloat(base, bonusPercent)
 	}
 	info := &DepositInfo{
 		Enabled:      true,

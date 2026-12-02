@@ -651,7 +651,7 @@ func (l *Ledger) credit(ctx context.Context, t scanner.Transfer, decimals int, u
 	}
 	if rateQuote != nil && rateQuote.Rate.Sign() > 0 {
 		req.CreditRate = rateQuote.Rate.String()
-		if rateQuote.BonusPercent > 0 {
+		if !math.IsNaN(rateQuote.BonusPercent) && !math.IsInf(rateQuote.BonusPercent, 0) && rateQuote.BonusPercent > 0 {
 			req.CreditBonusPercent = rateQuote.BonusPercent
 			if rateQuote.BaseRate.Sign() > 0 {
 				req.CreditBaseRate = rateQuote.BaseRate.String()

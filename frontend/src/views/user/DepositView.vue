@@ -337,6 +337,7 @@ import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { explorerTxURL } from '@/utils/cryptoExplorer'
+import { formatBonusPercent, formatCreditRate, normalizeCreditBonusPercent } from '@/utils/cryptoRate'
 import {
   depositTransferIdentity, findNewDepositKeys, isSameDepositHistory, uniqueDepositRowKeys,
 } from '@/utils/depositHistorySync'
@@ -535,15 +536,12 @@ const selectedFixedRate = computed<number | null>(() => {
 
 const formattedFixedRate = computed(() => {
   if (selectedFixedRate.value === null) return ''
-  return Number(selectedFixedRate.value.toFixed(5)).toString()
+  return formatCreditRate(selectedFixedRate.value)
 })
 
-const creditBonusPercent = computed(() => {
-  const value = info.value?.bonus_percent
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
-})
+const creditBonusPercent = computed(() => normalizeCreditBonusPercent(info.value?.bonus_percent))
 
-const formattedBonusPercent = computed(() => Number(creditBonusPercent.value.toFixed(4)).toString())
+const formattedBonusPercent = computed(() => formatBonusPercent(creditBonusPercent.value))
 
 // Display-only market quote ("about $3210.12"). Empty when the backend could
 // not reach the price feed: the page then shows no reference line at all.
@@ -1250,9 +1248,9 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__address-block { grid-template-columns: minmax(0, 1fr); }
   .deposit-view__qr-wrap { justify-self: center; }
   .deposit-view__terms { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .deposit-view__terms > div { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-  .deposit-view__terms dt { flex-shrink: 0; white-space: nowrap; }
-  .deposit-view__terms dd { margin-top: 0; font-size: 1rem; text-align: right; }
+  .deposit-view__terms > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; }
+  .deposit-view__terms dt { flex: 0 1 auto; min-width: 0; overflow-wrap: break-word; }
+  .deposit-view__terms dd { flex: 0 1 auto; min-width: 0; margin-top: 0; margin-left: auto; font-size: 1rem; text-align: right; }
   .deposit-view__terms dd .deposit-view__bonus-badge { margin-left: auto; }
   .deposit-view__callout { max-width: none; }
   .deposit-view__hash-row { width: 100%; max-width: 100%; justify-content: space-between; }

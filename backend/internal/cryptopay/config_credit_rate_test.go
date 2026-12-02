@@ -281,4 +281,45 @@ func TestCreditBonusPercentNormalizationMathPreviewAndAdapter(t *testing.T) {
 	customUSDT := depositInfoAsset(t, customInfo, ChainEthereum, "USDT")
 	require.NotNil(t, customUSDT.Rate)
 	require.InDelta(t, 6.767, *customUSDT.Rate, 1e-9)
+
+	// Sub-display-precision bonus (< 0.00005%) normalizes to 0 so UI never shows "+0%".
+	tinyCfg, err := NormalizeConfig(CryptoConfig{CreditBonusPercent: 0.00004})
+	require.NoError(t, err)
+	require.Equal(t, 0.0, tinyCfg.CreditBonusPercent)
+	require.Equal(t, 0.0, (CryptoConfig{CreditBonusPercent: 0.00004}).EffectiveCreditBonusPercent())
+	require.Equal(t, "6.625", ApplyCreditBonus(decimal.RequireFromString("6.625"), 0.00004).String())
+
+	// Exact decimal shift & half-away-from-zero midpoint parity with frontend BigInt helper.
+	require.Equal(t, "6.658125", ApplyCreditBonus(decimal.RequireFromString("6.625"), 0.5).String())
+	require.InDelta(t, 6.658125, ApplyCreditBonusFloat(6.625, 0.5), 1e-12)
+	require.InDelta(t, 6.628313, ApplyCreditBonusFloat(6.625, 0.05), 1e-12)
+	// Tiny valid positive rates must never be rounded down to zero.
+	require.InDelta(t, 0.000002, ApplyCreditBonusFloat(0.000002, 1), 1e-12)
+	require.InDelta(t, 0.000000202, ApplyCreditBonusFloat(0.0000002, 1), 1e-15)
+
+	// Unvalidated in-memory configs with non-finite CreditMultiplier must never panic.
+	for _, badMult := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, -1} {
+		badOKX := depositInfoConfig()
+		badOKX.CreditRateMode = CreditRateModeOKXC2C
+		badOKX.CreditMultiplier = badMult
+		badOKX.CreditBonusPercent = 1
+		require.NotPanics(t, func() {
+			info := buildDepositInfo(badOKX, depositInfoAssigned())
+			require.Nil(t, depositInfoAsset(t, info, ChainEthereum, "USDT").Rate)
+		})
+
+		badCustom := depositInfoConfig()
+		badCustom.CreditRateMode = CreditRateModeCustom
+		badCustom.CreditMultiplier = badMult
+		badCustom.CreditBonusPercent = 1
+		require.NotPanics(t, func() {
+			info := buildDepositInfo(badCustom, depositInfoAssigned())
+			usdt := depositInfoAsset(t, info, ChainEthereum, "USDT")
+			require.NotNil(t, usdt.Rate)
+			require.InDelta(t, 6.767, *usdt.Rate, 1e-9)
+		})
+
+		_, qErr := newLedgerCreditRateProvider(badCustom, nil).Quote(t.Context())
+		require.Error(t, qErr)
+	}
 }
