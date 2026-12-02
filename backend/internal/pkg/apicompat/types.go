@@ -465,14 +465,21 @@ func (i *ResponsesInputItem) UnmarshalJSON(data []byte) error {
 	type alias ResponsesInputItem
 	var wire struct {
 		*alias
-		Output json.RawMessage `json:"output"`
-		Action json.RawMessage `json:"action"`
+		Arguments json.RawMessage `json:"arguments"`
+		Output    json.RawMessage `json:"output"`
+		Action    json.RawMessage `json:"action"`
 	}
 
 	*i = ResponsesInputItem{}
 	wire.alias = (*alias)(i)
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
+	}
+
+	if args := bytes.TrimSpace(wire.Arguments); len(args) > 0 && !bytes.Equal(args, []byte("null")) {
+		if err := json.Unmarshal(args, &i.Arguments); err != nil {
+			i.Arguments = string(args)
+		}
 	}
 
 	if action := bytes.TrimSpace(wire.Action); len(action) > 0 && !bytes.Equal(action, []byte("null")) {

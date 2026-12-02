@@ -82,7 +82,7 @@ func (s *GatewayService) handleAnthropicUpstreamTransportError(
 		// accounting from the previous inline implementation.
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 
-		if classifyUpstreamTransportError(err).Persistent {
+		if classifyUpstreamTransportError(err) != upstreamTransportTransient {
 			s.tempUnscheduleAnthropicTransportError(ctx, account, safeErr)
 		}
 	}

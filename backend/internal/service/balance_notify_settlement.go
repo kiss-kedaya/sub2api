@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -193,7 +194,8 @@ func (s *BalanceNotifyService) observeSettledBalance(
 		}
 		*siteNameLoaded = true
 	}
-	s.dispatchBalanceLowEmailWithSiteName(user, newBalance, threshold, *siteName, rechargeURL)
+	deductionKey := fmt.Sprintf("settlement:%d:%d", r.UserID, claimedAt.UnixNano())
+	s.dispatchBalanceLowEmailWithSiteName(user, newBalance, threshold, *siteName, rechargeURL, deductionKey)
 }
 
 // loadAlertUser 读取收件人所需的完整用户，瞬时失败时有限次重试。用户已不存在或上下文取消时不重试。

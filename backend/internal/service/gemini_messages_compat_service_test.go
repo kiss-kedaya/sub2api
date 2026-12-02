@@ -963,7 +963,7 @@ func TestGeminiStreamsRetainUsageAfterEmptyMetadata(t *testing.T) {
 			})
 			t.Run("Gemini native", func(t *testing.T) {
 				rec := httptest.NewRecorder()
-				result, err := svc.handleNativeStreamingResponse(newContext(rec), newResponse(), time.Now(), false, nil, "")
+				result, err := svc.handleNativeStreamingResponse(newContext(rec), newResponse(), time.Now(), false, nil, "", nil)
 				require.NoError(t, err)
 				require.Equal(t, &want, result.usage)
 				require.Equal(t, stream, rec.Body.String())
