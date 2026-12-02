@@ -42,9 +42,11 @@ type NativePricer interface {
 // CreditRateQuote is the resolved balance-units-per-USDT conversion rate used
 // to settle a deposit.
 type CreditRateQuote struct {
-	Rate   decimal.Decimal
-	At     time.Time
-	Source string
+	Rate         decimal.Decimal
+	BaseRate     decimal.Decimal
+	BonusPercent float64
+	At           time.Time
+	Source       string
 }
 
 // CreditRateProvider resolves the USDT/USD-to-balance conversion rate (either
@@ -77,9 +79,13 @@ type CreditRequest struct {
 	NativePriceSource string
 	// CreditRate/Source/At freeze the USDT-to-balance conversion rate used at
 	// settlement time (custom fixed rate or cached OKX C2C lowest-10 average).
-	CreditRate       string
-	CreditRateSource string
-	CreditRateAt     time.Time
+	// CreditBaseRate and CreditBonusPercent record the pre-bonus base rate and
+	// bonus percentage whenever a positive deposit bonus is applied.
+	CreditRate         string
+	CreditBaseRate     string
+	CreditBonusPercent float64
+	CreditRateSource   string
+	CreditRateAt       time.Time
 }
 
 // AddressResolver maps a deposit address back to its owner.
@@ -484,6 +490,7 @@ func (l *Ledger) processNative(ctx context.Context, t scanner.Transfer, decimals
 		"priced_at", quote.At.UTC().Format(time.RFC3339),
 		"price_source", quote.Source,
 		"credit_rate", rateQuote.Rate.String(),
+		"credit_bonus_percent", rateQuote.BonusPercent,
 		"credit_rate_source", rateQuote.Source,
 		"credit_usdt", creditUSDT)
 
@@ -644,6 +651,12 @@ func (l *Ledger) credit(ctx context.Context, t scanner.Transfer, decimals int, u
 	}
 	if rateQuote != nil && rateQuote.Rate.Sign() > 0 {
 		req.CreditRate = rateQuote.Rate.String()
+		if !math.IsNaN(rateQuote.BonusPercent) && !math.IsInf(rateQuote.BonusPercent, 0) && rateQuote.BonusPercent > 0 {
+			req.CreditBonusPercent = rateQuote.BonusPercent
+			if rateQuote.BaseRate.Sign() > 0 {
+				req.CreditBaseRate = rateQuote.BaseRate.String()
+			}
+		}
 		req.CreditRateSource = rateQuote.Source
 		if !rateQuote.At.IsZero() {
 			req.CreditRateAt = rateQuote.At.UTC()

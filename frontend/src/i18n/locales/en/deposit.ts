@@ -51,6 +51,8 @@ export default {
     creditDetails: 'Credit details',
     creditDetailsHint: 'Check the amount and credit rules before sending',
     rateLabel: 'Credit rate',
+    rateBonusBadge: 'Includes +{percent}% bonus',
+    settlementBonusBadge: '+{percent}% deposit bonus',
     rateSourceOkx: 'Indicative OKX C2C lowest-10 average (refreshed every 10 min)',
     rateSourceOkxUpdated: 'Indicative OKX C2C lowest-10 avg · updated {time}',
     settlementOkxPending: 'Settled automatically at the OKX C2C lowest-10 average when credited',

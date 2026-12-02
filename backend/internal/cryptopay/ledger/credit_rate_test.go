@@ -100,3 +100,51 @@ func TestNativeCreditUsesDynamicRateAndFailsClosedOnRateError(t *testing.T) {
 	require.Equal(t, "okx_c2c", creditor.requests[0].CreditRateSource)
 	require.Equal(t, observedAt, creditor.requests[0].CreditRateAt)
 }
+
+func TestStablecoinAndNativeCreditApplyDepositBonusRateAndAuditMetadata(t *testing.T) {
+	db := nativeDepositDB(t)
+	creditor := &countingCreditor{}
+	l := New(db, creditor, fixedResolver{userID: 42, ours: true}, 0.001, 10000, 6.7)
+	l.SetNativePricer(&stubPricer{price: decimal.NewFromInt(2000)})
+
+	observedAt := time.Date(2026, 12, 3, 2, 22, 34, 0, time.UTC)
+	// Base OKX C2C rate 6.606 with +1% bonus => exact 6.67206
+	provider := &stubCreditRateProvider{
+		quote: CreditRateQuote{
+			Rate:         decimal.RequireFromString("6.67206"),
+			BaseRate:     decimal.RequireFromString("6.606"),
+			BonusPercent: 1,
+			At:           observedAt,
+			Source:       "okx_c2c",
+		},
+	}
+	l.SetCreditRateProvider(provider)
+
+	// 100 USDT * 6.67206 = 667.206 balance units (+6.606 bonus over 660.600 base).
+	stable := scanner.Transfer{
+		Chain: "bsc", TxHash: "0xbonusstable", LogIndex: 1,
+		From: "0xsender", To: "0xdeposit",
+		Token:  "0x55d398326f99059ff775485246999027b3197955",
+		Amount: big.NewInt(100_000_000), BlockNumber: 101, BlockHash: "0xblock1",
+	}
+	credited, err := l.Process(t.Context(), stable, 6)
+	require.NoError(t, err)
+	require.True(t, credited)
+	require.Len(t, creditor.requests, 1)
+	require.InDelta(t, 667.206, creditor.requests[0].CreditUSDT, 1e-9)
+	require.Equal(t, "6.67206", creditor.requests[0].CreditRate)
+	require.Equal(t, "6.606", creditor.requests[0].CreditBaseRate)
+	require.Equal(t, 1.0, creditor.requests[0].CreditBonusPercent)
+
+	// 1 ETH ($2000 notional) * 6.67206 = 13344.12 balance units.
+	native := nativeLedgerTransfer(big.NewInt(1_000_000_000_000_000_000))
+	native.TxHash = "0xbonusnative"
+	credited, err = l.Process(t.Context(), native, 18)
+	require.NoError(t, err)
+	require.True(t, credited)
+	require.Len(t, creditor.requests, 2)
+	require.InDelta(t, 13344.12, creditor.requests[1].CreditUSDT, 1e-9)
+	require.Equal(t, "6.67206", creditor.requests[1].CreditRate)
+	require.Equal(t, "6.606", creditor.requests[1].CreditBaseRate)
+	require.Equal(t, 1.0, creditor.requests[1].CreditBonusPercent)
+}

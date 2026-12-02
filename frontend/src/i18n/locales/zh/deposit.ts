@@ -50,6 +50,8 @@ export default {
     creditDetails: '到账说明',
     creditDetailsHint: '转账前核对金额与入账规则',
     rateLabel: '入账汇率',
+    rateBonusBadge: '含 +{percent}% 赠送',
+    settlementBonusBadge: '充值加赠 +{percent}%',
     rateSourceOkx: '欧易 C2C 最低 10 档均价（仅供参考，每 10 分钟更新）',
     rateSourceOkxUpdated: '欧易 C2C 最低 10 档均价 · 更新于 {time}（仅供参考）',
     settlementOkxPending: '按入账时欧易 C2C 最低 10 档均价自动结算',

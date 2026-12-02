@@ -1631,6 +1631,7 @@ export function createMockApi(now = new Date()) {
             credit_min_amount: 0.001,
             credit_max_amount: 10000,
             credit_multiplier: 6.7,
+            credit_bonus_percent: 1,
             credit_rate_mode: 'okx_c2c',
             okx_c2c_price_url: '',
             native_price_url: '',
@@ -1648,7 +1649,9 @@ export function createMockApi(now = new Date()) {
                 mode: 'custom',
                 configured_mode: 'okx_c2c',
                 custom_rate: 6.7,
-                effective_rate: 6.7,
+                bonus_percent: 1,
+                base_rate: 6.7,
+                effective_rate: 6.767,
                 source: 'custom',
                 cached: false,
                 cache_ttl_seconds: 600,
@@ -1657,7 +1660,9 @@ export function createMockApi(now = new Date()) {
                 mode: 'okx_c2c',
                 configured_mode: 'okx_c2c',
                 custom_rate: 6.7,
-                effective_rate: 6.617,
+                bonus_percent: 1,
+                base_rate: 6.617,
+                effective_rate: 6.68317,
                 source: 'okx_c2c',
                 cached: !refresh,
                 cache_ttl_seconds: 600,
@@ -2212,7 +2217,7 @@ export function createMockApi(now = new Date()) {
         // asset, a native coin is market-priced (rate null, display-only quote)
         // and there is no response-wide rate any more.
         if (path === '/api/v1/crypto/deposit-info') {
-          const stable = { market_priced: false, rate: 6.617 }
+          const stable = { market_priced: false, rate: 6.68317 }
           const rateUpdatedAt = new Date(Math.max(now.getTime(), Date.now()) - 2 * 60_000).toISOString()
           return { data: {
             enabled: true,
@@ -2237,7 +2242,8 @@ export function createMockApi(now = new Date()) {
             ],
             min_amount: 0.001, max_amount: 10000,
             rate_source: 'okx_c2c',
-            rate_updated_at: rateUpdatedAt
+            rate_updated_at: rateUpdatedAt,
+            bonus_percent: 1
           } }
         }
         if (path === '/api/v1/crypto/deposit-history') {

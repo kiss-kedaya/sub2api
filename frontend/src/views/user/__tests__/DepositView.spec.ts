@@ -1600,4 +1600,65 @@ describe('user deposit OKX C2C exchange rate display', () => {
     expect(wrapper.get('.deposit-view__terms').text()).toContain('6.645')
     expect(wrapper.get('.deposit-view__address').text()).toBe(addr)
   })
+
+  it('displays deposit bonus badge on boosted stablecoin rates and native market-priced assets', async () => {
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        {
+          chain: 'ethereum',
+          address: '0x' + '12'.repeat(20),
+          tokens: ['USDT', 'ETH'],
+          assets: [
+            { symbol: 'USDT', native: false, market_priced: false, rate: 6.67206 },
+            { symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3200' }
+          ]
+        }
+      ],
+      min_amount: 0.001,
+      max_amount: 10000,
+      rate_source: 'okx_c2c',
+      rate_updated_at: '2026-12-03T02:22:34Z',
+      bonus_percent: 1
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('.deposit-view__terms').text()).toContain('6.67206')
+    expect(wrapper.get('[data-testid="deposit-rate-bonus-badge"]').text()).toContain('deposit.rateBonusBadge {"percent":"1"}')
+
+    // Switch to ETH (native market-priced asset): bonus badge still communicates +1% bonus.
+    const ethButton = wrapper.findAll('.deposit-view__asset').find(btn => btn.text().includes('ETH'))
+    expect(ethButton).toBeTruthy()
+    await ethButton!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="deposit-rate-bonus-badge"]').text()).toContain('deposit.settlementBonusBadge {"percent":"1"}')
+  })
+
+  it('suppresses +0% bonus badge for sub-display bonuses and keeps 6-decimal custom rates intact', async () => {
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        {
+          chain: 'bsc',
+          address: '0x' + '34'.repeat(20),
+          tokens: ['USDT'],
+          assets: [
+            { symbol: 'USDT', native: false, market_priced: false, rate: 6.123456 }
+          ]
+        }
+      ],
+      min_amount: 0.001,
+      max_amount: 10000,
+      rate_source: 'custom',
+      bonus_percent: 0.00004
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('.deposit-view__terms').text()).toContain('6.123456')
+    expect(wrapper.find('[data-testid="deposit-rate-bonus-badge"]').exists()).toBe(false)
+  })
 })

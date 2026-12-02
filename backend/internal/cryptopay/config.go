@@ -28,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/shopspring/decimal"
 )
 
 // Setting keys live under the "crypto." namespace so fork users who never
@@ -41,7 +42,10 @@ const (
 	// fetched from OKX's public C2C order book and cached for 10 minutes.
 	CreditRateModeOKXC2C = usdtrate.SourceOKXC2C
 
-	maxCreditMultiplier = 1000
+	maxCreditMultiplier       = 1000
+	maxCreditBonusPercent     = 100
+	creditRateDisplayScale    = 6
+	creditBonusPrecisionScale = 4
 )
 
 // Chain identifiers supported for deposits. EVM chains share one address.
@@ -217,6 +221,11 @@ type CryptoConfig struct {
 	CreditMinAmount  float64 `json:"credit_min_amount"`
 	CreditMaxAmount  float64 `json:"credit_max_amount"`
 	CreditMultiplier float64 `json:"credit_multiplier"`
+	// CreditBonusPercent adds an optional percentage bonus on top of the resolved
+	// USDT/USD credit rate (0 = disabled; e.g. 1 means +1% => base_rate * 1.01).
+	// Applies uniformly to both custom fixed rate and OKX C2C modes, as well as
+	// both stablecoin and native-coin deposits.
+	CreditBonusPercent float64 `json:"credit_bonus_percent"`
 	// CreditRateMode selects whether deposits convert 1 USDT / 1 USD notional
 	// using the fixed CreditMultiplier ("custom", default) or the lowest-10
 	// OKX C2C sell-order average cached for 10 minutes ("okx_c2c").
@@ -402,6 +411,66 @@ func (cfg CryptoConfig) EffectiveCreditRateMode() string {
 		return CreditRateModeOKXC2C
 	}
 	return CreditRateModeCustom
+}
+
+// EffectiveCreditBonusPercent returns the sanitized deposit bonus percentage
+// in [0, maxCreditBonusPercent] rounded to creditBonusPrecisionScale. Non-finite,
+// out-of-range, or sub-display-precision values resolve to 0 so an unvalidated
+// in-memory struct can never mint unbounded bonus credit or render as "+0%".
+func (cfg CryptoConfig) EffectiveCreditBonusPercent() float64 {
+	if math.IsNaN(cfg.CreditBonusPercent) || math.IsInf(cfg.CreditBonusPercent, 0) ||
+		cfg.CreditBonusPercent <= 0 || cfg.CreditBonusPercent > maxCreditBonusPercent {
+		return 0
+	}
+	rounded, _ := decimal.NewFromFloat(cfg.CreditBonusPercent).Round(creditBonusPrecisionScale).Float64()
+	if rounded <= 0 {
+		return 0
+	}
+	return rounded
+}
+
+// ApplyCreditBonus returns baseRate * (1 + bonusPercent/100) using exact decimal
+// arithmetic (base-10 shift, unaffected by DivisionPrecision). When bonusPercent
+// is non-positive, sub-precision, or out of range, baseRate is returned unchanged.
+func ApplyCreditBonus(baseRate decimal.Decimal, bonusPercent float64) decimal.Decimal {
+	if baseRate.Sign() <= 0 || math.IsNaN(bonusPercent) || math.IsInf(bonusPercent, 0) ||
+		bonusPercent <= 0 || bonusPercent > maxCreditBonusPercent {
+		return baseRate
+	}
+	bonusDec := decimal.NewFromFloat(bonusPercent).Round(creditBonusPrecisionScale)
+	if bonusDec.Sign() <= 0 {
+		return baseRate
+	}
+	factor := decimal.NewFromInt(1).Add(bonusDec.Shift(-2))
+	return baseRate.Mul(factor)
+}
+
+// roundDisplayRate rounds a positive rate to creditRateDisplayScale for clean
+// preview/API display, while preserving the unrounded positive value if
+// rounding would collapse a tiny valid rate (such as 0.0000002) to zero.
+func roundDisplayRate(d decimal.Decimal) float64 {
+	if d.Sign() <= 0 {
+		return 0
+	}
+	if rounded := d.Round(creditRateDisplayScale); rounded.Sign() > 0 {
+		v, _ := rounded.Float64()
+		return v
+	}
+	v, _ := d.Float64()
+	return v
+}
+
+// ApplyCreditBonusFloat applies bonusPercent to a positive float64 base rate
+// with decimal arithmetic rounded to creditRateDisplayScale so preview/display
+// values stay consistent with ledger settlement without binary float noise.
+func ApplyCreditBonusFloat(baseRate, bonusPercent float64) float64 {
+	if math.IsNaN(baseRate) || math.IsInf(baseRate, 0) || baseRate <= 0 {
+		return baseRate
+	}
+	if math.IsNaN(bonusPercent) || math.IsInf(bonusPercent, 0) || bonusPercent <= 0 || bonusPercent > maxCreditBonusPercent {
+		return baseRate
+	}
+	return roundDisplayRate(ApplyCreditBonus(decimal.NewFromFloat(baseRate), bonusPercent))
 }
 
 // EffectiveScanIntervalSeconds returns the periodic scan interval for chain,
@@ -806,6 +875,15 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if cfg.CreditMultiplier == 0 {
 		cfg.CreditMultiplier = def.CreditMultiplier
 	}
+	if math.IsNaN(cfg.CreditBonusPercent) || math.IsInf(cfg.CreditBonusPercent, 0) || cfg.CreditBonusPercent < 0 || cfg.CreditBonusPercent > maxCreditBonusPercent {
+		return cfg, fmt.Errorf("crypto config: credit_bonus_percent must be between 0 and %d", maxCreditBonusPercent)
+	}
+	roundedBonus, _ := decimal.NewFromFloat(cfg.CreditBonusPercent).Round(creditBonusPrecisionScale).Float64()
+	if roundedBonus <= 0 {
+		cfg.CreditBonusPercent = 0
+	} else {
+		cfg.CreditBonusPercent = roundedBonus
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.CreditRateMode)) {
 	case "", CreditRateModeCustom:
 		cfg.CreditRateMode = CreditRateModeCustom
@@ -1074,6 +1152,7 @@ type CryptoConfigPatch struct {
 	CreditMinAmount                   *float64                      `json:"credit_min_amount"`
 	CreditMaxAmount                   *float64                      `json:"credit_max_amount"`
 	CreditMultiplier                  *float64                      `json:"credit_multiplier"`
+	CreditBonusPercent                *float64                      `json:"credit_bonus_percent"`
 	CreditRateMode                    *string                       `json:"credit_rate_mode"`
 	OKXC2CPriceURL                    *string                       `json:"okx_c2c_price_url"`
 	NativePriceURL                    *string                       `json:"native_price_url"`
@@ -1199,6 +1278,9 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.CreditMultiplier != nil {
 		out.CreditMultiplier = *p.CreditMultiplier
+	}
+	if p.CreditBonusPercent != nil {
+		out.CreditBonusPercent = *p.CreditBonusPercent
 	}
 	if p.CreditRateMode != nil {
 		out.CreditRateMode = *p.CreditRateMode

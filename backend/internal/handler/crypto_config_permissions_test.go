@@ -321,3 +321,57 @@ func TestAdminGetCreditRateValidationAndCustomPreview(t *testing.T) {
 	router.ServeHTTP(badResp, httptest.NewRequest(http.MethodGet, "/rate?mode=invalid", nil))
 	require.Equal(t, http.StatusBadRequest, badResp.Code, badResp.Body.String())
 }
+
+func TestCryptoConfigCreditBonusPercentRequiresFresh2FAAndBoundsCheck(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+
+	// Out-of-bounds values must be rejected before 2FA verification.
+	for _, body := range []string{`{"credit_bonus_percent":-0.5}`, `{"credit_bonus_percent":100.01}`} {
+		store := &cryptoConfigStore{values: map[string]string{cryptopay.SettingKeyCryptoConfig: `{}`}}
+		security := &cryptoConfigTestSecurity{}
+		router := gin.New()
+		router.Use(cryptoConfigTestIdentity)
+		router.PUT("/config", (&CryptoHandler{store: store, security: security}).AdminUpdateConfig)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(body)))
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		require.Zero(t, security.calls.Load())
+		require.Empty(t, store.writes)
+	}
+
+	// Changing credit_bonus_percent requires fresh 2FA.
+	store := &cryptoConfigStore{values: map[string]string{cryptopay.SettingKeyCryptoConfig: `{"credit_multiplier":6.7}`}}
+	security := &cryptoConfigTestSecurity{}
+	router := gin.New()
+	router.Use(cryptoConfigTestIdentity)
+	router.PUT("/config", (&CryptoHandler{store: store, security: security}).AdminUpdateConfig)
+	router.GET("/rate", (&CryptoHandler{store: store}).AdminGetCreditRate)
+
+	noCode := httptest.NewRecorder()
+	router.ServeHTTP(noCode, httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(`{"credit_bonus_percent":1}`)))
+	require.Equal(t, http.StatusForbidden, noCode.Code, noCode.Body.String())
+	require.EqualValues(t, 1, security.calls.Load())
+	require.Empty(t, store.writes)
+
+	req := httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(`{"credit_bonus_percent":1}`))
+	req.Header.Set("X-Crypto-TOTP", "123456")
+	okSave := httptest.NewRecorder()
+	router.ServeHTTP(okSave, req)
+	require.Equal(t, http.StatusOK, okSave.Code, okSave.Body.String())
+	require.EqualValues(t, 2, security.calls.Load())
+	require.Equal(t, 1.0, gjson.Get(store.values[cryptopay.SettingKeyCryptoConfig], "credit_bonus_percent").Float())
+
+	// Preview reflects both base_rate and +1% boosted effective_rate (6.7 * 1.01 = 6.767).
+	rateResp := httptest.NewRecorder()
+	router.ServeHTTP(rateResp, httptest.NewRequest(http.MethodGet, "/rate", nil))
+	require.Equal(t, http.StatusOK, rateResp.Code, rateResp.Body.String())
+	require.Equal(t, 1.0, gjson.Get(rateResp.Body.String(), "data.bonus_percent").Float())
+	require.Equal(t, 6.7, gjson.Get(rateResp.Body.String(), "data.base_rate").Float())
+	require.InDelta(t, 6.767, gjson.Get(rateResp.Body.String(), "data.effective_rate").Float(), 1e-9)
+
+	// Unchanged credit_bonus_percent alongside an operational field needs no 2FA.
+	noRisk := httptest.NewRecorder()
+	router.ServeHTTP(noRisk, httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(`{"credit_bonus_percent":1,"credit_min_amount":0.5}`)))
+	require.Equal(t, http.StatusOK, noRisk.Code, noRisk.Body.String())
+	require.EqualValues(t, 2, security.calls.Load())
+}

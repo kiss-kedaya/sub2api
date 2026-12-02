@@ -56,6 +56,8 @@ export interface DepositInfo {
   rate_source?: 'custom' | 'okx_c2c'
   // RFC3339 timestamp when the cached OKX C2C rate was last observed.
   rate_updated_at?: string
+  // Optional extra bonus percentage applied on top of the base rate (e.g. 1 => +1%).
+  bonus_percent?: number
 }
 
 // 'slow' is a moderate, still self-healing backlog; 'delayed' is a real delay.
