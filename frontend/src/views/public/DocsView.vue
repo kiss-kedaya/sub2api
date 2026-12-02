@@ -450,6 +450,7 @@ import {
   type DocsSummaryCard,
 } from '@/data/apiDocs'
 import { resolveAgentGatewayOrigin } from '@/data/agentSetupGuides'
+import { resolveEffectiveApiBaseUrl, resolveSiteDisplayName } from '@/utils/siteBrand'
 
 const route = useRoute()
 const router = useRouter()
@@ -459,9 +460,16 @@ const { t, locale } = useI18n()
 const { copyToClipboard } = useClipboard()
 const { syncedHttpLang, resolveLanguage, selectLanguage } = useDocsSyncTabs()
 
+const isSubsite = computed(() => (appStore.subsiteId ?? 0) > 0)
 const origin = resolveDocsOrigin(typeof window !== 'undefined' ? window.location.origin : '')
-const agentSetupOrigin = computed(() => resolveAgentGatewayOrigin(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, origin))
-const pages = computed(() => getApiDocs(locale.value, origin))
+const agentSetupOrigin = computed(() => {
+  const configured = resolveEffectiveApiBaseUrl(
+    appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url,
+    { isSubsite: isSubsite.value, subsiteDomain: appStore.subsiteDomain },
+  )
+  return resolveAgentGatewayOrigin(configured, origin)
+})
+const pages = computed(() => getApiDocs(locale.value, agentSetupOrigin.value))
 const page = computed(() => resolveDocsPage(pages.value, route.query.page))
 const isAgentSetupPage = computed(() => page.value.id === 'agent-setup')
 const selectedAgentId = computed(() => (typeof route.query.agent === 'string' ? route.query.agent : ''))
@@ -474,7 +482,13 @@ const tocSections = computed<AgentTocItem[]>(() => (
 function onAgentTocChange(items: AgentTocItem[]) {
   agentToc.value = items
 }
-const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
+const siteName = computed(() =>
+  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: appStore.subsiteDomain,
+    fallbackOrigin: agentSetupOrigin.value,
+  }),
+)
 const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const showModels = computed(() => appStore.cachedPublicSettings?.model_plaza_enabled === true)
 const modelsPath = computed(() => (authStore.isAuthenticated ? { path: '/model-plaza', query: { embedded: '1' } } : '/model-plaza'))
@@ -787,7 +801,7 @@ async function copyExample(section: DocsSection) {
 
 async function copyEndpoint(section: DocsSection) {
   if (!section.endpoint) return
-  if (!await copyToClipboard(`${origin}${section.endpoint.path}`, t('docs.copied'))) return
+  if (!await copyToClipboard(`${agentSetupOrigin.value}${section.endpoint.path}`, t('docs.copied'))) return
   copiedEndpoint.value = section.id
   if (copiedEndpointTimer) clearTimeout(copiedEndpointTimer)
   copiedEndpointTimer = setTimeout(() => { copiedEndpoint.value = '' }, 2000)

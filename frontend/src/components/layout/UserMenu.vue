@@ -145,7 +145,7 @@ const items = computed<DropdownMenuItem[][]>(() => {
   const links: DropdownMenuItem[] = [
     { label: t('nav.profile'), icon: 'i-lucide-user', to: '/profile' },
     { label: t('nav.apiKeys'), icon: 'i-lucide-key-round', to: '/keys' },
-    ...(ownsSubsite.value && !authStore.isSimpleMode
+    ...(ownsSubsite.value && !authStore.isSimpleMode && !isSubsite.value && !authStore.isSubsiteUser
       ? [{ label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', to: '/subsite-admin' }]
       : [])
   ]

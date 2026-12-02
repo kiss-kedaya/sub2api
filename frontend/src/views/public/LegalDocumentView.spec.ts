@@ -96,6 +96,27 @@ describe('LegalDocumentView', () => {
     expect(wrapper.text()).toContain('legal.notFound')
   })
 
+  it('hides admin-compliance and never falls back to Sub2API on subsites', async () => {
+    const prev = { ...appStore.cachedPublicSettings }
+    const cached = appStore.cachedPublicSettings as Record<string, unknown>
+    try {
+      cached.subsite_id = 101
+      cached.subsite_domain = 'partner.example.test'
+      appStore.cachedPublicSettings.site_name = ''
+
+      const complianceWrapper = mountLegal('admin-compliance')
+      await flushPromises()
+      expect(complianceWrapper.text()).toContain('legal.notFound')
+      expect(complianceWrapper.text()).not.toContain('Sub2API')
+      expect(complianceWrapper.text()).toContain('partner.example.test')
+      complianceWrapper.unmount()
+    } finally {
+      Object.assign(appStore.cachedPublicSettings, prev)
+      delete cached.subsite_id
+      delete cached.subsite_domain
+    }
+  })
+
   it('enforces Studio Blue + Obsidian Graphite tokens, dvh, hover-gating, and reduced motion', () => {
     const source = readFileSync(resolve(__dirname, './LegalDocumentView.vue'), 'utf8')
     expect(source).toContain('min-height: 100dvh;')

@@ -671,4 +671,20 @@ describe('注入配置的 stale-while-revalidate', () => {
     expect(second?.crypto_enabled).toBe(false)
     expect(getPublicSettings).toHaveBeenCalledTimes(1)
   })
+
+  it('分站配置缺少站点名或返回默认 Sub2API 时回退到分站域名并标记 isSubsite', async () => {
+    vi.mocked(getPublicSettings).mockResolvedValueOnce(
+      createPublicSettings({
+        site_name: 'Sub2API',
+        subsite_id: 101,
+        subsite_domain: 'ai.partner.test',
+      }),
+    )
+
+    const store = useAppStore()
+    await store.fetchPublicSettings(true)
+
+    expect(store.isSubsite).toBe(true)
+    expect(store.siteName).toBe('ai.partner.test')
+  })
 })

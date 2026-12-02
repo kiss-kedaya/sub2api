@@ -5,6 +5,7 @@ import VersionBadge from '../VersionBadge.vue'
 const { auth, app, performUpdate, restartService } = vi.hoisted(() => ({
   auth: { isAdmin: false, isAdminObserver: false },
   app: {
+    subsiteId: 0,
     versionLoading: false,
     currentVersion: '2.0.0',
     latestVersion: '',
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   auth.isAdmin = false
   auth.isAdminObserver = false
+  app.subsiteId = 0
 })
 
 describe('version controls follow the owner permission', () => {
@@ -77,5 +79,25 @@ describe('version controls follow the owner permission', () => {
     expect(app.fetchVersion).toHaveBeenCalledWith(true)
     wrapper.unmount()
     document.body.innerHTML = ''
+  })
+
+  it.each([
+    { label: 'regular user', admin: false },
+    { label: 'owner administrator', admin: true },
+  ])('hides the version badge and skips version checks on subsites for a $label', async ({ admin }) => {
+    auth.isAdmin = admin
+    app.subsiteId = 101
+    const wrapper = mount(VersionBadge, { props: { version: '2.4.7' } })
+    await flushPromises()
+
+    expect(wrapper.html()).toBe('<!--v-if-->')
+    expect(wrapper.text()).toBe('')
+    expect(wrapper.find('button').exists()).toBe(false)
+    expect(app.fetchVersion).not.toHaveBeenCalled()
+
+    await (wrapper.vm as unknown as { handleUpdate: () => Promise<void> }).handleUpdate()
+    await (wrapper.vm as unknown as { handleRestart: () => Promise<void> }).handleRestart()
+    expect(performUpdate).not.toHaveBeenCalled()
+    expect(restartService).not.toHaveBeenCalled()
   })
 })

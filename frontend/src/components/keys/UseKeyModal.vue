@@ -315,6 +315,7 @@
 
 <script setup lang="ts">
 import { ref, computed, h, nextTick, watch, type Component } from 'vue'
+import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -329,12 +330,21 @@ import {
   parseCodexCatalogModels,
   selectCodexConfigReasoningEffort
 } from '@/utils/codexCatalogConfig'
+import {
+  resolveEffectiveApiBaseUrl,
+  resolveSiteDisplayName,
+  resolveSiteEnvKeyName,
+  resolveSiteProviderSlug,
+  sanitizeSingleLineComment
+} from '@/utils/siteBrand'
 
 interface Props {
   show: boolean
   apiKey: string
   baseUrl: string
   platform: GroupPlatform | null
+  siteName?: string
+  isSubsite?: boolean
   allowMessagesDispatch?: boolean
   showGuideLink?: boolean
 }
@@ -364,6 +374,68 @@ const emit = defineEmits<Emits>()
 
 const { t } = useI18n()
 const { copyToClipboard: clipboardCopy } = useClipboard()
+const activePinia = getActivePinia()
+
+interface AmbientAppState {
+  siteName?: string
+  cachedPublicSettings?: {
+    site_name?: string
+    subsite_id?: number
+    subsite_domain?: string
+  } | null
+}
+
+const ambientApp = computed(() => {
+  const fromPinia = activePinia?.state.value?.app as AmbientAppState | undefined
+  const fromWindow =
+    typeof window !== 'undefined'
+      ? (window as Window & {
+          __APP_CONFIG__?: {
+            site_name?: string
+            subsite_id?: number
+            subsite_domain?: string
+          }
+        }).__APP_CONFIG__
+      : undefined
+  return {
+    siteName:
+      fromPinia?.cachedPublicSettings?.site_name ||
+      fromPinia?.siteName ||
+      fromWindow?.site_name ||
+      '',
+    subsiteId:
+      fromPinia?.cachedPublicSettings?.subsite_id ??
+      fromWindow?.subsite_id ??
+      0,
+    subsiteDomain:
+      fromPinia?.cachedPublicSettings?.subsite_domain ||
+      fromWindow?.subsite_domain ||
+      ''
+  }
+})
+
+const isSubsite = computed(() => Boolean(props.isSubsite) || ambientApp.value.subsiteId > 0)
+const effectiveBaseUrl = computed(() => {
+  const resolved = resolveEffectiveApiBaseUrl(props.baseUrl, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: ambientApp.value.subsiteDomain
+  })
+  return resolved || (typeof window !== 'undefined' ? window.location.origin : '')
+})
+const effectiveSiteName = computed(() =>
+  resolveSiteDisplayName(props.siteName || ambientApp.value.siteName, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: ambientApp.value.subsiteDomain,
+    fallbackOrigin: effectiveBaseUrl.value
+  })
+)
+const providerSlug = computed(() =>
+  resolveSiteProviderSlug(effectiveSiteName.value, {
+    isSubsite: isSubsite.value,
+    fallbackOrigin: effectiveBaseUrl.value
+  })
+)
+const envKeyName = computed(() => resolveSiteEnvKeyName(providerSlug.value))
 
 const copiedIndex = ref<number | null>(null)
 const activeTab = ref<string>('unix')
@@ -764,7 +836,7 @@ async function loadCodexModelManifest() {
   codexModelManifestState.value = 'loading'
 
   try {
-    const result = await fetchCodexModelsManifest(props.baseUrl, props.apiKey, controller.signal)
+    const result = await fetchCodexModelsManifest(effectiveBaseUrl.value, props.apiKey, controller.signal)
     if (requestID !== codexModelManifestRequestID) return
     codexModelManifestContent.value = result.content
     codexModelManifestModelCount.value = result.modelCount
@@ -826,7 +898,7 @@ const comment = (value: string) => wrapToken('italic text-dimmed', value)
 // Syntax highlighting helpers
 // Generate file configs based on platform and active tab
 const currentFiles = computed((): FileConfig[] => {
-  const baseUrl = props.baseUrl || window.location.origin
+  const baseUrl = effectiveBaseUrl.value
   const apiKey = props.apiKey
   const baseRoot = baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
   const ensureV1 = (value: string) => {
@@ -1135,7 +1207,10 @@ function joinConfigPath(dir: string, file: string, windows: boolean): string {
 }
 
 function escapeTomlBasicString(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return value
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
 }
 
 function generateGrokFiles(baseUrl: string, apiKey: string): FileConfig[] {
@@ -1168,11 +1243,13 @@ export XAI_API_KEY="${apiKey}"`
   // Text models only (Responses). Image/video: Imagine model IDs on media endpoints / feature overrides.
   // Credential order: api_key field → env_key → signed-in session → XAI_API_KEY global fallback.
   const modelsListUrl = `${baseUrl.replace(/\/+$/, '')}/models`
-  const configContent = `# Grok Build CLI → Sub2API Grok group (API key auth).
+  const commentSiteName = sanitizeSingleLineComment(effectiveSiteName.value)
+  const tomlSiteName = escapeTomlBasicString(effectiveSiteName.value)
+  const configContent = `# Grok Build CLI → ${commentSiteName} Grok group (API key auth).
 # Docs: ~/.grok/docs/user-guide/05-configuration.md + 11-custom-models.md
 # Verify after save: grok inspect
 #
-# IMPORTANT: api_backend must be "responses" for Sub2API Grok (POST /v1/responses).
+# IMPORTANT: api_backend must be "responses" for ${commentSiteName} Grok (POST /v1/responses).
 # If omitted, Grok Build defaults to chat_completions (/v1/chat/completions).
 # Keep api_backend = "responses" on every model entry.
 #
@@ -1187,7 +1264,7 @@ models_list_url = "${modelsListUrl}"        # optional override (env: GROK_MODEL
 xai_api_base_url = "${baseUrl}"             # public xAI API base override for gateway routing
 cli_chat_proxy_base_url = "${baseUrl}"      # CLI chat-proxy base (env: GROK_CLI_CHAT_PROXY_BASE_URL)
 
-# Prefer API key when using a custom gateway (matches Sub2API).
+# Prefer API key when using a custom gateway (matches ${commentSiteName}).
 # Requires XAI_API_KEY env or per-model env_key / api_key.
 [auth]
 preferred_method = "api_key"
@@ -1195,7 +1272,7 @@ preferred_method = "api_key"
 [model."grok-4.5"]
 model = "grok-4.5"                          # id sent to the API
 name = "Grok 4.5"                           # shown in /model picker
-description = "Grok 4.5 via Sub2API (Responses)"
+description = "Grok 4.5 via ${tomlSiteName} (Responses)"
 # base_url inherits from [endpoints].models_base_url; override only if needed:
 # base_url = "${baseUrl}"
 env_key = "XAI_API_KEY"                     # or: api_key = "${apiKey}"  (not recommended)
@@ -1258,7 +1335,7 @@ image_description = "grok-4.5"              # vision/describe-image helper model
 [session]
 auto_compact_threshold_percent = 80         # auto-compact at this % of context_window (default 85)
 
-# Imagine tools: model IDs go to Sub2API media endpoints (not the text [model.*] catalog).
+# Imagine tools: model IDs go to ${commentSiteName} media endpoints (not the text [model.*] catalog).
 # Enable only if the Grok group allows image/video generation.
 [features]
 image_gen = true
@@ -1288,30 +1365,35 @@ function generateGrokCodexFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const configDir = isWindowsPath ? '%userprofile%\\.codex' : '~/.codex'
   const model = selectCodexCatalogModel('grok-4.5')
 
+  const commentSiteName = sanitizeSingleLineComment(effectiveSiteName.value)
+  const tomlSiteName = escapeTomlBasicString(effectiveSiteName.value)
+  const slug = providerSlug.value
+  const envKey = envKeyName.value
+
   let envPath: string
   let envContent: string
   switch (shell) {
     case 'cmd':
       envPath = 'Command Prompt'
-      envContent = `set SUB2API_API_KEY=${apiKey}`
+      envContent = `set ${envKey}=${apiKey}`
       break
     case 'powershell':
     case 'windows':
       envPath = 'PowerShell'
-      envContent = `$env:SUB2API_API_KEY="${apiKey}"`
+      envContent = `$env:${envKey}="${apiKey}"`
       break
     default:
       envPath = 'Terminal'
-      envContent = `export SUB2API_API_KEY="${apiKey}"`
+      envContent = `export ${envKey}="${apiKey}"`
   }
 
-  const configContent = `# Codex CLI → Sub2API Grok group
+  const configContent = `# Codex CLI → ${commentSiteName} Grok group
 # Docs: Codex config reference (model_providers.*, wire_api = "responses")
 #
 # Text models only. Image/video: grok-imagine-image / grok-imagine-video on media endpoints.
 # Switch model: grok-4.5 | grok-4.3 | grok-build-0.1 | grok-4.20-multi-agent-0309 (text / web_search)
 
-model_provider = "sub2api"
+model_provider = "${slug}"
 model = "${model}"
 ${codexLocalCatalogToml.value}# Optional:
 # review_model = "${model}"
@@ -1321,17 +1403,17 @@ ${codexLocalCatalogToml.value}# Optional:
 # network_access = "enabled"
 # windows_wsl_setup_acknowledged = true
 
-[model_providers.sub2api]
-name = "Sub2API Grok"
+[model_providers.${slug}]
+name = "${tomlSiteName} Grok"
 base_url = "${baseUrl}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}# Prefer env_key (variable NAME). Do not combine with experimental_bearer_token.
-env_key = "SUB2API_API_KEY"
+env_key = "${envKey}"
 # Fallback only if you cannot set env (discouraged — keeps secret on disk):
 # experimental_bearer_token = "${apiKey}"
 wire_api = "responses"
 # API-key providers: do not require ChatGPT OAuth login
 requires_openai_auth = false
-# Grok/Sub2API path is HTTP/SSE; disable WS (Codex may otherwise try WebSocket first)
+# Grok/${commentSiteName} path is HTTP/SSE; disable WS (Codex may otherwise try WebSocket first)
 supports_websockets = false
 
 # Optional:
@@ -1385,20 +1467,24 @@ function generateRoutedCodexFiles(
     composite: 'Composite'
   }
   const label = labels[platform]
+  const commentSiteName = sanitizeSingleLineComment(effectiveSiteName.value)
+  const tomlSiteName = escapeTomlBasicString(effectiveSiteName.value)
+  const slug = providerSlug.value
+  const envKey = envKeyName.value
   const envContent = isWindows
-    ? `$env:SUB2API_API_KEY="${apiKey}"`
-    : `export SUB2API_API_KEY="${apiKey}"`
+    ? `$env:${envKey}="${apiKey}"`
+    : `export ${envKey}="${apiKey}"`
 
-  const configContent = `# Codex CLI -> Sub2API ${label} group
-model_provider = "sub2api"
+  const configContent = `# Codex CLI -> ${commentSiteName} ${label} group
+model_provider = "${slug}"
 model = "${model}"
 review_model = "${model}"
 disable_response_storage = true
 ${codexLocalCatalogToml.value}
-[model_providers.sub2api]
-name = "Sub2API ${label}"
+[model_providers.${slug}]
+name = "${tomlSiteName} ${label}"
 base_url = "${baseUrl}"
-${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}env_key = "SUB2API_API_KEY"
+${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}env_key = "${envKey}"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false`
@@ -2073,9 +2159,9 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
   } else if (platform === 'openai') {
     provider[platform].models = openaiModels
   } else if (platform === 'grok') {
-    // Custom provider pointing at Sub2API OpenAI-compatible Responses/Chat endpoints.
+    // Custom provider pointing at the gateway's OpenAI-compatible Responses/Chat endpoints.
     provider[platform].npm = '@ai-sdk/openai-compatible'
-    provider[platform].name = 'Grok via Sub2API'
+    provider[platform].name = `Grok via ${effectiveSiteName.value}`
     provider[platform].models = grokModels
   }
 

@@ -65,7 +65,7 @@
             :app="activeAppSpec"
             :providers="activeAppProviders"
             :state="appStates[activeAppId]"
-            :site-name="siteName"
+            :site-name="resolvedSiteName"
             :masked-key-preview="maskedKeyPreview"
             :has-live-key="hasLiveKey"
             :imported-to-ccs="importedToCcs"
@@ -386,8 +386,10 @@ function selectApp(appId: string) {
   }
 }
 
+const resolvedSiteName = computed(() => resolveDemoSiteName(props.siteName, props.origin))
+
 provide(CCS_WORKBENCH_KEY, {
-  siteName: computed(() => resolveDemoSiteName(props.siteName, props.origin)),
+  siteName: resolvedSiteName,
   visibleApps,
   installedApps,
   setAppVisible,
@@ -462,7 +464,7 @@ const activeAppProviders = computed<CcsProviderItem[]>(() => {
   const customSite = customSiteProviders.value[app.id]
   const siteItem =
     customSite ??
-    createSiteProvider(props.origin, props.siteName, app.id, props.maskedKeyPreview)
+    createSiteProvider(props.origin, resolvedSiteName.value, app.id, props.maskedKeyPreview)
   const filtered = baseList.filter((p) => !p.isSiteProvider && p.name !== siteItem.name)
   return [siteItem, ...filtered]
 })
@@ -486,7 +488,7 @@ function openAddEditor() {
   editorDraft.value = {
     mode: 'add',
     appId,
-    name: resolveDemoSiteName(props.siteName, props.origin),
+    name: resolvedSiteName.value,
     endpoint: getAppDefaultEndpoint(appId, props.origin),
     apiKey: props.maskedKeyPreview || 'demo-••••-8a9f',
     model: getAppDefaultModel(appId),
@@ -511,8 +513,8 @@ function saveEditorDraft() {
   if (!d) return
   const app = CC_SWITCH_APP_MAP[d.appId]
   if (!app) return
-  const cleanName = d.name.trim() || resolveDemoSiteName(props.siteName, props.origin)
-  const isSite = d.mode === 'add' || cleanName === props.siteName.trim()
+  const cleanName = d.name.trim() || resolvedSiteName.value
+  const isSite = d.mode === 'add' || cleanName === resolvedSiteName.value
   if (isSite) {
     customSiteProviders.value = {
       ...customSiteProviders.value,

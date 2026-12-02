@@ -25,7 +25,7 @@
           <router-link :to="homePath" class="sidebar-brand-title-link" :title="siteName" @click="closeMobile">
             <span class="sidebar-brand-title">{{ siteName }}</span>
           </router-link>
-          <VersionBadge class="sidebar-version" :version="siteVersion" />
+          <VersionBadge v-if="!isSubsite" class="sidebar-version" :version="siteVersion" />
         </div>
       </div>
     </template>
@@ -124,7 +124,8 @@ import VersionBadge from '@/components/common/VersionBadge.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
-import { isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
+import { isExternalDocsUrl, INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
+import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/featureFlags'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
@@ -191,7 +192,13 @@ const sidebarNavRef = ref<HTMLElement | null>(null)
 const homePath = computed(() => authStore.isAdminObserver ? '/admin/usage' : isAdmin.value ? '/admin/dashboard' : '/dashboard')
 
 // Site settings from appStore (cached, no flicker)
-const siteName = computed(() => appStore.siteName)
+const isSubsite = computed(() => appStore.subsiteId > 0)
+const siteName = computed(() =>
+  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: appStore.subsiteDomain
+  })
+)
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
@@ -211,7 +218,8 @@ const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
-const flagSubsiteOwner = () => ownsSubsite.value && !showSubsiteSecondaryEntry.value
+const flagSubsiteOwner = () =>
+  appStore.subsiteId === 0 && !authStore.isSubsiteUser && ownsSubsite.value && !showSubsiteSecondaryEntry.value
 
 // This custom menu is embedded into /purchase and should not appear as a second sidebar entry.
 const RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
@@ -556,7 +564,7 @@ function onFlyoutSelect(path: string, close?: () => void) {
 }
 
 // Bottom group, like the template's Feedback / Help links: docs and the model plaza.
-const docUrl = computed(() => resolveDocsUrl(appStore.docUrl))
+const docUrl = computed(() => (isSubsite.value ? INTERNAL_DOCS_URL : resolveDocsUrl(appStore.docUrl)))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 const ownsSubsiteResolved = computed(() => ownsSubsite.value || subsiteAppOwns.value)
 const showSubsiteSecondaryEntry = computed(() => {

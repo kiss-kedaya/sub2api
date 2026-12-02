@@ -464,7 +464,8 @@ import Icon from '@/components/icons/Icon.vue'
 import { buildGatewayUrl } from '@/api/client'
 import { formatDateLocalInput } from '@/utils/format'
 import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
-import { isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
+import { INTERNAL_DOCS_URL, isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
+import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { PROJECT_GITHUB_URL } from '@/constants/project'
 
 const { t, locale } = useI18n()
@@ -472,11 +473,20 @@ const appStore = useAppStore()
 
 // ==================== Site Settings (same as HomeView) ====================
 
-const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
-const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
-const docUrl = computed(() => resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl))
-const docUrlExternal = computed(() => isExternalDocsUrl(docUrl.value))
 const isSubsite = computed(() => appStore.subsiteId > 0)
+const siteName = computed(() =>
+  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: appStore.subsiteDomain,
+  }),
+)
+const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
+const docUrl = computed(() =>
+  isSubsite.value
+    ? INTERNAL_DOCS_URL
+    : resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
+)
+const docUrlExternal = computed(() => isExternalDocsUrl(docUrl.value))
 const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
 const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
 const githubUrl = PROJECT_GITHUB_URL

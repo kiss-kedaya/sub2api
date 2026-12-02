@@ -70,6 +70,7 @@ import { getLocale } from '@/i18n'
 import { LEGAL_UPDATED_AT, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
+import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { useAppStore } from '@/stores/app'
 import type { LoginAgreementDocument } from '@/types'
 import zhAdminCompliance from '../../../../docs/legal/admin-compliance.zh.md?raw'
@@ -88,9 +89,15 @@ marked.setOptions({
 })
 
 const documentId = computed(() => String(route.params.documentId || ''))
-const isAdminComplianceDocument = computed(() => documentId.value === 'admin-compliance')
+const isSubsite = computed(() => (settings.value?.subsite_id ?? appStore.subsiteId ?? 0) > 0)
+const isAdminComplianceDocument = computed(() => !isSubsite.value && documentId.value === 'admin-compliance')
 const locale = computed(() => getLocale())
-const siteName = computed(() => settings.value?.site_name || 'Sub2API')
+const siteName = computed(() =>
+  resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
+  }),
+)
 const siteLogo = computed(() => sanitizeUrl(settings.value?.site_logo || '', {
   allowRelative: true,
   allowDataUrl: true,

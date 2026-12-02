@@ -670,4 +670,37 @@ describe('public API documentation page', () => {
 
     wrapper.unmount()
   })
+
+  it('uses subsite domain for API docs endpoints and never falls back to Sub2API on subsites', async () => {
+    const prev = { ...mocks.settings }
+    try {
+      Object.assign(mocks.settings, {
+        subsiteId: 101,
+        subsiteDomain: 'partner.example.test',
+        siteName: 'Sub2API',
+        apiBaseUrl: 'https://api.main-platform.test',
+        cachedPublicSettings: {
+          subsite_id: 101,
+          subsite_domain: 'partner.example.test',
+          site_name: '',
+          api_base_url: 'https://api.main-platform.test',
+        },
+      })
+      const { wrapper } = await openDocs('quick-start')
+      expect(wrapper.text()).toContain('partner.example.test')
+      expect(wrapper.text()).not.toContain('Sub2API')
+      expect(wrapper.text()).not.toContain('main-platform.test')
+
+      await wrapper.get('[data-testid="docs-copy-first-request"]').trigger('click')
+      await flushPromises()
+      expect(mocks.copy.mock.lastCall?.[0]).toContain('https://partner.example.test/v1/chat/completions')
+      expect(mocks.copy.mock.lastCall?.[0]).not.toContain('main-platform.test')
+      wrapper.unmount()
+    } finally {
+      Object.keys(mocks.settings).forEach((k) => {
+        if (!(k in prev)) delete (mocks.settings as Record<string, unknown>)[k]
+      })
+      Object.assign(mocks.settings, prev)
+    }
+  })
 })

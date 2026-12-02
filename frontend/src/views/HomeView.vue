@@ -576,8 +576,9 @@ import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
 import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
-import { resolveDocsUrl } from '@/utils/docsUrl'
+import { INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
+import { resolveEffectiveApiBaseUrl, resolveSiteDisplayName } from '@/utils/siteBrand'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency, formatNumber } from '@/utils/format'
 import { getModelPlaza, type ModelPlazaResponse } from '@/api/modelPlaza'
@@ -593,11 +594,20 @@ const authStore = useAuthStore()
 const appStore = useAppStore()
 
 // Site settings - directly from appStore (already initialized from injected config)
-const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
+const isSubsite = computed(() => appStore.subsiteId > 0)
+const siteName = computed(() =>
+  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: appStore.subsiteDomain,
+  }),
+)
 const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || t('auth.defaultSubtitle'))
-const docUrl = computed(() => resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl))
-const isSubsite = computed(() => appStore.subsiteId > 0)
+const docUrl = computed(() =>
+  isSubsite.value
+    ? INTERNAL_DOCS_URL
+    : resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
+)
 const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
 const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
@@ -667,7 +677,12 @@ const docsLink = computed(() => {
 // The configured address is usually written with its /v1 suffix (OpenAI SDK style), so it is reduced to the
 // site root first and /v1 is appended exactly once below; building from it as-is produced .../v1/v1/chat/completions.
 const endpointBase = computed(() => {
-  const configured = apiSiteRoot(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url)
+  const configured = apiSiteRoot(
+    resolveEffectiveApiBaseUrl(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, {
+      isSubsite: isSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+    }),
+  )
   if (configured) return configured
   if (typeof window !== 'undefined') return window.location.origin.replace(/\/+$/, '')
   return ''

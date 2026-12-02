@@ -1152,6 +1152,7 @@ import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import CcSwitchInteractiveDemo from '@/components/docs/CcSwitchInteractiveDemo.vue'
 import DocsApiKeyBar from '@/components/docs/DocsApiKeyBar.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { useAppStore } from '@/stores/app'
 import {
   isCcSwitchApp,
   parseCcSwitchModelsList,
@@ -1187,6 +1188,13 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 const { copyToClipboard } = useClipboard()
+let appStore: ReturnType<typeof useAppStore> | null = null
+try {
+  appStore = useAppStore()
+} catch {
+  appStore = null
+}
+const isSubsite = computed(() => (appStore?.subsiteId ?? 0) > 0)
 
 const keyBarRef = ref<InstanceType<typeof DocsApiKeyBar> | null>(null)
 const activeFilter = ref<AgentFilterKey>('all')
@@ -1227,11 +1235,17 @@ const displayApiKey = computed(() => {
 const rawApiKeyForCatalog = computed(() => liveApiKey.value.trim() || 'YOUR_API_KEY')
 
 const catalog = computed(() =>
-  getAgentSetupCatalog(locale.value, props.origin, customModel.value, displayApiKey.value),
+  getAgentSetupCatalog(locale.value, props.origin, customModel.value, displayApiKey.value, {
+    siteName: props.siteName,
+    isSubsite: isSubsite.value,
+  }),
 )
 const rawCatalog = computed(() =>
   maskKeyDisplay.value && hasLiveKey.value
-    ? getAgentSetupCatalog(locale.value, props.origin, customModel.value, rawApiKeyForCatalog.value)
+    ? getAgentSetupCatalog(locale.value, props.origin, customModel.value, rawApiKeyForCatalog.value, {
+        siteName: props.siteName,
+        isSubsite: isSubsite.value,
+      })
     : catalog.value,
 )
 const activeAgent = computed(() => resolveAgentGuide(catalog.value.agents, props.selectedAgentId))

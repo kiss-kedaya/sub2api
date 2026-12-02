@@ -140,6 +140,12 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { useAppStore } from '@/stores'
+import {
+  extractHostname,
+  resolveEffectiveApiBaseUrl,
+  resolveSiteDisplayName,
+} from '@/utils/siteBrand'
 import {
   buildCcSwitchImportDeeplink,
   CC_SWITCH_APP_LABEL_KEYS,
@@ -167,7 +173,7 @@ const props = withDefaults(
   {
     platform: 'anthropic',
     baseUrl: '',
-    siteName: 'sub2api',
+    siteName: '',
     defaultApp: undefined,
     allowedApps: undefined,
   },
@@ -180,6 +186,14 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
+let appStore: ReturnType<typeof useAppStore> | null = null
+try {
+  appStore = useAppStore()
+} catch {
+  appStore = null
+}
+
+const isSubsite = computed(() => (appStore?.subsiteId ?? 0) > 0)
 
 const LAUNCH_HINT_DELAY_MS = 1300
 
@@ -203,8 +217,11 @@ let copiedTimer: ReturnType<typeof setTimeout> | null = null
 let launchListenersCleanup: (() => void) | null = null
 
 const effectiveBaseUrl = computed(() => {
-  const trimmed = props.baseUrl.trim()
-  if (trimmed) return trimmed
+  const resolved = resolveEffectiveApiBaseUrl(props.baseUrl, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: appStore?.subsiteDomain,
+  })
+  if (resolved) return resolved
   return typeof window !== 'undefined' ? window.location.origin : ''
 })
 
@@ -255,7 +272,15 @@ const currentDeeplink = computed(() => {
       };
     }
   })`
-  const providerName = (props.siteName || 'sub2api').trim() || 'sub2api'
+  const providerName = resolveSiteDisplayName(
+    props.siteName || appStore?.cachedPublicSettings?.site_name || appStore?.siteName,
+    {
+      isSubsite: isSubsite.value,
+      subsiteDomain: appStore?.subsiteDomain,
+      fallbackOrigin: effectiveBaseUrl.value,
+      defaultMainName: extractHostname(effectiveBaseUrl.value) || 'Sub2API',
+    },
+  )
   const model = ccsImportModel.value.trim()
   return buildCcSwitchImportDeeplink({
     baseUrl: effectiveBaseUrl.value,

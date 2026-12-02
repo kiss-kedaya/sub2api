@@ -122,4 +122,24 @@ describe('agentSetupGuides data', () => {
     expect(highlights[0].id).toBe('claude-code')
     expect(highlights[1].id).toBe('codex')
   })
+
+  it('derives OpenClaw provider ID and Codex env_key note dynamically on subsites without leaking sub2api', () => {
+    const catalog = getAgentSetupCatalog('en', 'https://partner.example.test', '', '', {
+      siteName: 'Partner Cloud',
+      isSubsite: true,
+    })
+    const codex = resolveAgentGuide(catalog.agents, 'codex')!
+    const openclaw = resolveAgentGuide(catalog.agents, 'openclaw')!
+
+    const authNote = codex.manualSteps[0].snippets!.unix!.find((s) => s.path?.includes('auth.json'))?.note || ''
+    expect(authNote).toContain('env_key = "PARTNER_CLOUD_API_KEY"')
+    expect(authNote).not.toContain('SUB2API_API_KEY')
+
+    const openclawSnippet = openclaw.manualSteps[0].genericSnippets![0].code
+    expect(JSON.parse(openclawSnippet).provider).toBe('partner_cloud')
+    expect(openclawSnippet).not.toMatch(/sub2api/i)
+
+    // Real backend self-service endpoints must remain intact
+    expect(openclaw.troubleshooting[0].answer).toContain('/v1/sub2api/key')
+  })
 })

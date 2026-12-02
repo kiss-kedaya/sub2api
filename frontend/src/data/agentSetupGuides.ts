@@ -1,6 +1,7 @@
 import { resolveDocsOrigin } from '@/data/apiDocs'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
 import { CC_SWITCH_APPS, type CcSwitchApp } from '@/utils/ccswitchImport'
+import { resolveSiteEnvKeyName, resolveSiteProviderSlug } from '@/utils/siteBrand'
 import type { GroupPlatform } from '@/types'
 
 export type AgentWorkflow = 'terminal' | 'ide' | 'extension' | 'desktop'
@@ -147,11 +148,17 @@ export function resolveAgentGatewayOrigin(configuredBaseUrl: string | null | und
   return resolveDocsOrigin(browserOrigin)
 }
 
+export interface AgentSetupCatalogOptions {
+  siteName?: string
+  isSubsite?: boolean
+}
+
 export function getAgentSetupCatalog(
   locale: string,
   originValue: string,
   modelOverride = '',
   apiKeyOverride = '',
+  options: AgentSetupCatalogOptions = {},
 ): AgentSetupCatalog {
   const zh = locale.toLowerCase().startsWith('zh')
   const l = (cn: string, en: string) => (zh ? cn : en)
@@ -161,6 +168,12 @@ export function getAgentSetupCatalog(
   const pickModel = (fallback: string) => customModel || fallback
   const apiKey = apiKeyOverride.trim() || 'YOUR_API_KEY'
   const ccSwitchUrl = zh ? CC_SWITCH_HOME_ZH : CC_SWITCH_HOME_EN
+  const providerSlug = resolveSiteProviderSlug(options.siteName, {
+    isSubsite: options.isSubsite,
+    fallbackOrigin: origin,
+    defaultSlug: 'gateway',
+  })
+  const routedEnvKey = resolveSiteEnvKeyName(providerSlug)
 
   const claudeModel = customModel
   const claudeConcreteModel = pickModel('claude-sonnet-4-6')
@@ -486,7 +499,7 @@ export function getAgentSetupCatalog(
                 path: '~/.codex/auth.json',
                 copyKind: 'config',
                 code: JSON.stringify({ OPENAI_API_KEY: apiKey }, null, 2),
-                note: l('如走非 OpenAI 分组路由，把 requires_openai_auth 改为 false，并加 supports_websockets = false 与 env_key = "SUB2API_API_KEY"。', 'For non-OpenAI routed groups, set requires_openai_auth = false, supports_websockets = false, and env_key = "SUB2API_API_KEY".'),
+                note: l(`如走非 OpenAI 分组路由，把 requires_openai_auth 改为 false，并加 supports_websockets = false 与 env_key = "${routedEnvKey}"。`, `For non-OpenAI routed groups, set requires_openai_auth = false, supports_websockets = false, and env_key = "${routedEnvKey}".`),
               },
             ],
             powershell: [
@@ -1102,7 +1115,7 @@ export function getAgentSetupCatalog(
               copyKind: 'config',
               code: JSON.stringify(
                 {
-                  provider: 'sub2api',
+                  provider: providerSlug,
                   baseUrl: v1Base,
                   apiKey,
                   model: customModel || 'gpt-5.6-sol',

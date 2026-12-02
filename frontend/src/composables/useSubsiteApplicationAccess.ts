@@ -90,19 +90,24 @@ async function loadSubsiteApplicationAccess(
 
 export function useSubsiteApplicationAccess() {
   const authStore = useAuthStore()
+  const appStore = useAppStore()
+  const isSubsiteContext = computed(() => appStore.subsiteId > 0 || authStore.isSubsiteUser)
   const isCurrentUser = computed(
     () => (authStore.isAuthenticated ? (authStore.user?.id ?? null) : null) === cacheUserId.value,
   )
 
-  const subsiteAppStatus = computed(() => (isCurrentUser.value ? statusView.value : null))
+  const subsiteAppStatus = computed(() =>
+    !isSubsiteContext.value && isCurrentUser.value ? statusView.value : null,
+  )
   const subsiteAppPending = computed(
     () =>
+      !isSubsiteContext.value &&
       isCurrentUser.value &&
       statusView.value?.application?.status === 'pending' &&
       !statusView.value?.owns_subsite,
   )
   const subsiteAppOwns = computed(() =>
-    Boolean(isCurrentUser.value && statusView.value?.owns_subsite),
+    Boolean(!isSubsiteContext.value && isCurrentUser.value && statusView.value?.owns_subsite),
   )
 
   return {

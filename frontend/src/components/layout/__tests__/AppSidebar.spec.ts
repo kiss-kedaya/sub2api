@@ -314,7 +314,7 @@ function mountSidebar() {
         DashboardSearchButton: { template: '<button />' },
         UNavigationMenu: NavigationMenuStub,
         NavigationMenu: NavigationMenuStub,
-        VersionBadge: { template: '<span />' },
+        VersionBadge: { template: '<span data-testid="sidebar-version-badge" />' },
         SubscriptionProgressMini: { template: '<div />' },
         UserMenu: { template: '<div />' },
       },
@@ -327,6 +327,8 @@ describe('AppSidebar secondary subsite application entry', () => {
     refreshSubsiteApplicationAccessMock.mockReset()
     refreshSubsiteApplicationAccessMock.mockResolvedValue(null)
     sidebarAppState.subsiteId = 0
+    sidebarAppState.docUrl = ''
+    sidebarAppState.siteName = 'kedaya.ai'
     sidebarAppState.backendModeEnabled = false
     sidebarAppState.cachedPublicSettings = {
       model_plaza_enabled: true,
@@ -430,5 +432,28 @@ describe('AppSidebar secondary subsite application entry', () => {
     await flushPromises()
     expect(w5.find('[data-label="nav.openSubsite"]').exists()).toBe(false)
     w5.unmount()
+  })
+
+  it('hides VersionBadge, external main-site docUrl, and /subsite-admin on subsites', async () => {
+    // Main site keeps VersionBadge
+    sidebarAppState.subsiteId = 0
+    const mainWrapper = mountSidebar()
+    await flushPromises()
+    expect(mainWrapper.find('[data-testid="sidebar-version-badge"]').exists()).toBe(true)
+    mainWrapper.unmount()
+
+    // Subsite hides VersionBadge, blocks /subsite-admin even if ownsSubsite is stale, and forces internal docs
+    sidebarAppState.subsiteId = 101
+    sidebarAppState.docUrl = 'https://docs.main-platform.test'
+    sidebarAppState.siteName = 'Sub2API'
+    sidebarOwnerState.ownsSubsite = true
+    const subWrapper = mountSidebar()
+    await flushPromises()
+    expect(subWrapper.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(subWrapper.find('[data-to="/subsite-admin"]').exists()).toBe(false)
+    expect(subWrapper.find('[data-to="/subsite-apply"]').exists()).toBe(false)
+    expect(subWrapper.get('[data-label="nav.docs"]').attributes('data-to')).toBe('/docs?page=quick-start')
+    expect(subWrapper.get('.sidebar-brand-title').text()).not.toBe('Sub2API')
+    subWrapper.unmount()
   })
 })

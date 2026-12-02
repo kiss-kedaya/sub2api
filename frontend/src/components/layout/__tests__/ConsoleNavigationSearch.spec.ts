@@ -195,4 +195,22 @@ describe('console navigation search', () => {
     await search('/teams')
     expect(wrapper.text()).not.toContain('nav.teams')
   })
+
+  it('never exposes /subsite-admin or /subsite-apply on subsite domains or for subsite users', async () => {
+    const { wrapper } = await render('user')
+    const app = useAppStore()
+    const auth = useAuthStore()
+    app.cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      subsite_self_apply_enabled: true,
+      subsite_id: 101,
+    } as NonNullable<typeof app.cachedPublicSettings>
+    auth.user = { id: 900001, role: 'user', owns_subsite: true } as NonNullable<typeof auth.user>
+
+    await search('subsite')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('nav.subsiteAdmin')
+    expect(wrapper.text()).not.toContain('nav.openSubsite')
+  })
 })
