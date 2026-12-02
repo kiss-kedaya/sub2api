@@ -95,3 +95,24 @@ func (s *GatewayService) resolveAnthropicCacheTTLMode(ctx context.Context, c *gi
 	}
 	return mode, true
 }
+
+// applyAnthropicCacheTTLForRequest applies the effective Anthropic cache_control TTL
+// policy to body. When falling back to the global 1h injection switch (key mode =
+// inherit), it routes through injectAnthropicCacheControlTTL1h so Claude Code
+// compaction requests write 5m instead of 1h; explicit per-key 1h/5m modes preserve
+// strict request-and-billing parity via forceEphemeralCacheControlTTL.
+func (s *GatewayService) applyAnthropicCacheTTLForRequest(ctx context.Context, c *gin.Context, account *Account, body []byte) ([]byte, bool) {
+	apiKey := getAPIKeyFromContext(c)
+	keyMode := AnthropicCacheTTLModeInherit
+	if apiKey != nil {
+		keyMode = NormalizeAnthropicCacheTTLMode(apiKey.AnthropicCacheTTLMode)
+	}
+	ttlMode, applyTTL := s.resolveAnthropicCacheTTLMode(ctx, c, account)
+	if !applyTTL {
+		return body, false
+	}
+	if keyMode == AnthropicCacheTTLModeInherit && ttlMode == AnthropicCacheTTLMode1h {
+		return injectAnthropicCacheControlTTL1h(body), true
+	}
+	return forceEphemeralCacheControlTTL(body, ttlMode), true
+}

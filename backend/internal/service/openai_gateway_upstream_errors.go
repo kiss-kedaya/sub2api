@@ -247,6 +247,67 @@ func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
 	return !gjson.ValidBytes(upstreamBody) && match(string(upstreamBody))
 }
 
+// isOpenAIAccountScheduleOverloadFailure reports whether err is a retryable
+// upstream overload that should temporarily escape active sticky sessions.
+// Only HTTP 503/529 or an explicit server_is_overloaded capacity-shed body
+// qualify; request-level failures (400/401/403/429, context window, ...) must
+// not poison account stickiness.
+func isOpenAIAccountScheduleOverloadFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var failoverErr *UpstreamFailoverError
+	if !errors.As(err, &failoverErr) || failoverErr == nil {
+		return false
+	}
+	switch failoverErr.StatusCode {
+	case http.StatusServiceUnavailable, 529:
+		return true
+	}
+	return failoverErr.IsOpenAICapacityShed()
+}
+
+// ErrOpenAIInvalidEncryptedContent marks an upstream 400 caused by replayed
+// encrypted content that the selected account cannot hydrate (typically items
+// minted by another account in a multi-account pool). The rejection describes the
+// request payload, not account health, so callers must not record it as an
+// account scheduling failure.
+var ErrOpenAIInvalidEncryptedContent = errors.New("openai invalid encrypted content")
+
+// IsOpenAIInvalidEncryptedContentError reports whether err is the request-scoped
+// invalid_encrypted_content failure returned after same-account recovery was
+// exhausted.
+func IsOpenAIInvalidEncryptedContentError(err error) bool {
+	return errors.Is(err, ErrOpenAIInvalidEncryptedContent)
+}
+
+// openAIEncryptedContentHydrationFailedMessage recognizes upstream 400 text that
+// reports unhydratable replayed ciphertext even when the structured code is
+// absent ("... encrypted content hydration failed ...").
+func openAIEncryptedContentHydrationFailedMessage(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" || !strings.Contains(lower, "hydration failed") {
+		return false
+	}
+	return strings.Contains(lower, "encrypted content") || strings.Contains(lower, "encrypted_content")
+}
+
+func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, body []byte) bool {
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
+	if code == "invalid_encrypted_content" {
+		return true
+	}
+	lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
+	if code == "thinking_signature_invalid" {
+		return strings.Contains(lowerMsg, "encrypted content") &&
+			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
+	}
+	return openAIEncryptedContentHydrationFailedMessage(lowerMsg)
+}
+
 // isOpenAINonBillableRequestError identifies deterministic request failures
 // which can arrive as a HTTP-200 response.failed/error event with a usage
 // object attached. Those tokens describe a rejected request, not accepted
@@ -967,6 +1028,13 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 	if clientFailure {
 		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, clientUpstreamMsg)
+		// Unhydratable replayed ciphertext is a payload problem, not account
+		// health: the client still sees the upstream 400, but callers must not
+		// record it as an account scheduling failure (which would raise the
+		// account error rate and trigger more sticky escapes).
+		if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+			return nil, fmt.Errorf("%w: upstream error: %d message=%s", ErrOpenAIInvalidEncryptedContent, resp.StatusCode, upstreamMsg)
+		}
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}

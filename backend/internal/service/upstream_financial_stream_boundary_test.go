@@ -142,7 +142,7 @@ func TestUpstreamFinancialMultilineNativeBoundaries(t *testing.T) {
 						_, err := (&OpenAIGatewayService{}).handleNativeAnthropicStreamingResponse(context.Background(), response, ctx, account, "claude", "claude", "claude", nil, time.Now())
 						require.NoError(t, err)
 					case "gemini":
-						_, err := (&GeminiMessagesCompatService{}).handleNativeStreamingResponse(ctx, response, time.Now(), false, account, "")
+						_, err := (&GeminiMessagesCompatService{}).handleNativeStreamingResponse(ctx, response, time.Now(), false, account, "", nil)
 						require.NoError(t, err)
 					case "images":
 						_, _, _, _, err := (&OpenAIGatewayService{}).handleOpenAIImagesStreamingResponse(response, ctx, time.Now())
@@ -232,7 +232,7 @@ func TestUpstreamFinancialHTTPStreamingProtocols(t *testing.T) {
 						case "/v1/images/generations":
 							_, _, _, _, err = (&OpenAIGatewayService{}).handleOpenAIImagesStreamingResponse(response, ctx, time.Now())
 						default:
-							_, err = (&GeminiMessagesCompatService{}).handleNativeStreamingResponse(ctx, response, time.Now(), false, account, "")
+							_, err = (&GeminiMessagesCompatService{}).handleNativeStreamingResponse(ctx, response, time.Now(), false, account, "", nil)
 						}
 						_ = response.Body.Close()
 						var failover *UpstreamFailoverError
@@ -288,7 +288,7 @@ func TestUpstreamFinancialHTTPSuccessStatusErrorBody(t *testing.T) {
 			case "passthrough":
 				_, err = (&OpenAIGatewayService{}).handleNonStreamingResponsePassthrough(context.Background(), response, ctx, account, "model", "model")
 			case "gemini":
-				_, err = (&GeminiMessagesCompatService{}).handleNativeNonStreamingResponse(ctx, response, false, account, "")
+				_, err = (&GeminiMessagesCompatService{}).handleNativeNonStreamingResponse(ctx, response, false, account, "", nil)
 			}
 			require.NoError(t, err, family)
 			require.Equal(t, 502, recorder.Code, family)

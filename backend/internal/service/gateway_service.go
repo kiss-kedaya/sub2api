@@ -694,10 +694,12 @@ type ForwardResult struct {
 	ImageSizeSource    string
 	ImageSizeBreakdown map[string]int
 	SearchCount        int
-	FetchCount         int
-	FixedToolBilling   bool // tool surcharges use DeepSeek tool pricing & tool multiplier; model tokens retain their multiplier
-	AudioUsage         *AudioUsage
-	OCRPages           int
+	// Distinct Google Search grounding queries returned by a native Gemini response.
+	geminiGroundingQueryCount int
+	FetchCount                int
+	FixedToolBilling          bool // tool surcharges use DeepSeek tool pricing & tool multiplier; model tokens retain their multiplier
+	AudioUsage                *AudioUsage
+	OCRPages                  int
 }
 
 // GatewayFailureStage identifies which request stage failed. The zero value is

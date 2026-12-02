@@ -241,7 +241,7 @@ func TestUpstreamFinancialNativeStreams(t *testing.T) {
 				c.Writer.Flush()
 			}
 			resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + raw + "\n\ndata: " + raw + "\n\n"))}
-			_, err := (&GeminiMessagesCompatService{}).handleNativeStreamingResponse(c, resp, time.Now(), false, &Account{ID: 1, Platform: PlatformGemini}, "")
+			_, err := (&GeminiMessagesCompatService{}).handleNativeStreamingResponse(c, resp, time.Now(), false, &Account{ID: 1, Platform: PlatformGemini}, "", nil)
 			require.NoError(t, err)
 			require.Equal(t, 1, strings.Count(rec.Body.String(), UpstreamUnavailableMessage))
 			require.NotContains(t, rec.Body.String(), "sk-secret")
