@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,11 +167,27 @@ func TestCheckBalanceAfterDeduction_RepeatsBarkEveryMinuteBelowThreshold(t *test
 	require.Contains(t, f.push.snapshot()[1].body, "当前余额 80.00，已低于提醒阈值 100.00")
 }
 
-func TestBalanceLowPush_ClusterCooldownCoordinatesAcrossReplicasWithMiniredis(t *testing.T) {
-	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+type fakeClusterCooldownCache struct {
+	mu      sync.Mutex
+	expires map[string]time.Time
+	now     func() time.Time
+}
 
+func (c *fakeClusterCooldownCache) AcquireCooldown(_ context.Context, key string, ttl time.Duration) (bool, time.Duration, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if exp, ok := c.expires[key]; ok && exp.After(now) {
+		return false, exp.Sub(now), nil
+	}
+	if c.expires == nil {
+		c.expires = make(map[string]time.Time)
+	}
+	c.expires[key] = now.Add(ttl)
+	return true, ttl, nil
+}
+
+func TestBalanceLowPush_ClusterCooldownCoordinatesAcrossReplicas(t *testing.T) {
 	custom := 100.0
 	var nowMu sync.Mutex
 	sharedNow := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
@@ -186,16 +200,16 @@ func TestBalanceLowPush_ClusterCooldownCoordinatesAcrossReplicasWithMiniredis(t 
 		nowMu.Lock()
 		sharedNow = sharedNow.Add(d)
 		nowMu.Unlock()
-		mr.FastForward(d)
 	}
 
+	clusterCache := &fakeClusterCooldownCache{now: getNow}
 	newNode := func() (*BalanceNotifyService, *settlementPushSpy) {
 		svc, settings := newBalanceNotifyServiceForTest()
 		settings.data[SettingKeyBalanceLowNotifyEnabled] = "true"
 		settings.data[SettingKeyBalanceLowNotifyThreshold] = "10"
 		push := &settlementPushSpy{}
 		svc.SetPushNotifier(push)
-		svc.SetRedisClient(rdb)
+		svc.SetCooldownCache(clusterCache)
 		svc.SetUserReader(&settlementUserReaderStub{users: map[int64]*User{
 			10814: {
 				ID:                         10814,
@@ -213,21 +227,21 @@ func TestBalanceLowPush_ClusterCooldownCoordinatesAcrossReplicasWithMiniredis(t 
 	nodeNew, pushNew := newNode()
 	u := &User{ID: 10814, Balance: 0, BalanceNotifyEnabled: true, BalanceNotifyThreshold: &custom}
 
-	// T=0: nodeOld acquires Redis 1-minute cooldown and pushes once.
+	// T=0: nodeOld acquires cluster 1-minute cooldown and pushes once.
 	nodeOld.NotifyInsufficientBalance(context.Background(), u)
 	require.Eventually(t, func() bool { return pushOld.forUser(10814) == 1 }, 2*time.Second, 5*time.Millisecond)
 
-	// T=20s: nodeNew hits Redis cooldown (40s remaining) and must NOT push; its local gate syncs to remaining TTL.
+	// T=20s: nodeNew hits cluster cooldown (40s remaining) and must NOT push; its local gate syncs to remaining TTL.
 	advance(20 * time.Second)
 	nodeNew.NotifyInsufficientBalance(context.Background(), u)
 	require.Never(t, func() bool { return pushNew.forUser(10814) > 0 }, 150*time.Millisecond, 10*time.Millisecond)
 
-	// T=45s (still 15s left in Redis): nodeNew stays suppressed.
+	// T=45s (still 15s left in cluster cooldown): nodeNew stays suppressed.
 	advance(25 * time.Second)
 	nodeNew.NotifyInsufficientBalance(context.Background(), u)
 	require.Never(t, func() bool { return pushNew.forUser(10814) > 0 }, 150*time.Millisecond, 10*time.Millisecond)
 
-	// T=61s (1s after Redis TTL expired): nodeNew's synced local gate opens and it pushes right on the 1-minute mark.
+	// T=61s (1s after cluster TTL expired): nodeNew's synced local gate opens and it pushes right on the 1-minute mark.
 	advance(16 * time.Second)
 	nodeNew.NotifyInsufficientBalance(context.Background(), u)
 	require.Eventually(t, func() bool { return pushNew.forUser(10814) == 1 }, 2*time.Second, 5*time.Millisecond)

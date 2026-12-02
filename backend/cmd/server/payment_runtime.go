@@ -8,6 +8,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/notify"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -18,7 +19,7 @@ func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, r
 	bark := notify.NewUserBarkService(db, notify.AdaptEncryptor(encryptor))
 	push := notify.NewPushAdapter(bark)
 	balance.SetPushNotifier(push)
-	balance.SetRedisClient(rdb)
+	balance.SetCooldownCache(repository.NewBalanceNotifyCooldownCache(rdb))
 	cnBalance.SetPushNotifier(push)
 	groupWatch.SetPushNotifier(push)
 	middleware.SetBalanceExhaustedNotifier(balance.NotifyInsufficientBalance)

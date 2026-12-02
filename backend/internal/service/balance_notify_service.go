@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -43,42 +41,9 @@ const (
 	insufficientBalanceNotifyInterval = 24 * time.Hour
 )
 
-var balanceLowCooldownAcquireScript = redis.NewScript(`
-if redis.call("SET", KEYS[1], "1", "PX", ARGV[1], "NX") then
-	return {1, tonumber(ARGV[1])}
-end
-local pttl = redis.call("PTTL", KEYS[1])
-if pttl < 0 then
-	return {0, tonumber(ARGV[1])}
-end
-return {0, pttl}
-`)
-
-// balanceNotifyCooldownCache coordinates per-user push cooldowns across replicas.
-type balanceNotifyCooldownCache interface {
+// BalanceNotifyCooldownCache coordinates per-user push cooldowns across replicas.
+type BalanceNotifyCooldownCache interface {
 	AcquireCooldown(ctx context.Context, key string, ttl time.Duration) (acquired bool, retryAfter time.Duration, err error)
-}
-
-type redisBalanceNotifyCooldownCache struct {
-	rdb *redis.Client
-}
-
-func (c *redisBalanceNotifyCooldownCache) AcquireCooldown(ctx context.Context, key string, ttl time.Duration) (bool, time.Duration, error) {
-	if c == nil || c.rdb == nil {
-		return true, ttl, nil
-	}
-	ttlMs := ttl.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1000
-	}
-	res, err := balanceLowCooldownAcquireScript.Run(ctx, c.rdb, []string{key}, ttlMs).Int64Slice()
-	if err != nil {
-		return false, 0, err
-	}
-	if len(res) < 2 {
-		return true, ttl, nil
-	}
-	return res[0] == 1, time.Duration(res[1]) * time.Millisecond, nil
 }
 
 // quotaDimLabels maps dimension names to display labels.
@@ -111,12 +76,13 @@ type BalanceNotifyService struct {
 	pushNotifierMu           sync.RWMutex
 	pushNotifier             PushNotifier
 	cooldownCacheMu          sync.RWMutex
-	cooldownCache            balanceNotifyCooldownCache
+	cooldownCache            BalanceNotifyCooldownCache
 
 	// Merge-settlement and repeat low-balance alerts (see balance_notify_settlement.go).
 	userReader              balanceNotifyUserReader
 	settlementAlerts        settlementAlertTracker
 	pushAlerts              settlementAlertTracker
+	insufficientCheckAlerts settlementAlertTracker
 	insufficientEmailAlerts settlementAlertTracker
 	clock                   func() time.Time // test hook; nil means time.Now
 	loadRetryBackoff        time.Duration    // test hook; zero means the default backoff
@@ -155,16 +121,9 @@ func (s *BalanceNotifyService) getPushNotifier() PushNotifier {
 	return n
 }
 
-// SetRedisClient wires Redis to coordinate per-user low-balance push cooldowns across replicas.
-func (s *BalanceNotifyService) SetRedisClient(rdb *redis.Client) {
-	if rdb == nil {
-		s.setCooldownCache(nil)
-		return
-	}
-	s.setCooldownCache(&redisBalanceNotifyCooldownCache{rdb: rdb})
-}
-
-func (s *BalanceNotifyService) setCooldownCache(cache balanceNotifyCooldownCache) {
+// SetCooldownCache wires the cluster cooldown backend (Redis) used to keep
+// low-balance Bark pushes at most once per minute across replicas.
+func (s *BalanceNotifyService) SetCooldownCache(cache BalanceNotifyCooldownCache) {
 	if s == nil {
 		return
 	}
@@ -173,7 +132,7 @@ func (s *BalanceNotifyService) setCooldownCache(cache balanceNotifyCooldownCache
 	s.cooldownCacheMu.Unlock()
 }
 
-func (s *BalanceNotifyService) getCooldownCache() balanceNotifyCooldownCache {
+func (s *BalanceNotifyService) getCooldownCache() BalanceNotifyCooldownCache {
 	if s == nil {
 		return nil
 	}
@@ -203,7 +162,9 @@ func (s *BalanceNotifyService) acquireClusterPushCooldown(ctx context.Context, u
 		return true
 	}
 	if !acquired {
-		s.pushAlerts.syncCooldown(userID, claimedAt, s.settlementNow(), balanceLowRepeatPushInterval, retryAfter)
+		now := s.settlementNow()
+		s.pushAlerts.syncCooldown(userID, claimedAt, now, balanceLowRepeatPushInterval, retryAfter)
+		s.insufficientCheckAlerts.syncCooldown(userID, claimedAt, now, balanceLowRepeatPushInterval, retryAfter)
 		return false
 	}
 	return true
@@ -249,6 +210,9 @@ func (s *BalanceNotifyService) NotifyInsufficientBalance(_ context.Context, user
 		return
 	}
 	now := s.settlementNow()
+	if !s.insufficientCheckAlerts.claim(user.ID, now, balanceLowRepeatPushInterval) {
+		return
+	}
 	needPush := s.claimLocalPushCooldown(user.ID, now)
 	needEmail := s.emailService != nil && s.insufficientEmailAlerts.claim(user.ID, now, insufficientBalanceNotifyInterval)
 	if !needPush && !needEmail {
