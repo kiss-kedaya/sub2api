@@ -202,6 +202,7 @@ func ProvideOpenAIGatewayService(
 	if rec, ok := any(teamRepo).(TeamUsageDailyRecorder); ok {
 		svc.SetTeamUsageDailyRecorder(rec)
 	}
+	svc.EnableAsyncResponseBinding()
 	return svc
 }
 
@@ -627,6 +628,7 @@ func ProvideDeferredService(accountRepo AccountRepository, apiKeyRepo APIKeyRepo
 // ProvideConcurrencyService creates ConcurrencyService and starts slot cleanup worker.
 func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountRepository, cfg *config.Config) *ConcurrencyService {
 	svc := NewConcurrencyService(cache)
+	svc.EnableAsyncSlotRelease()
 	if cfg != nil {
 		svc.SetAPIKeyQueuePolicy(APIKeyQueuePolicy{MaxWaiting: cfg.Gateway.APIKeyQueue.MaxWaiting, Timeout: time.Duration(cfg.Gateway.APIKeyQueue.TimeoutSeconds) * time.Second})
 		svc.SetAccountLoadBatchCacheTTL(time.Duration(cfg.Gateway.Scheduling.LoadBatchCacheTTLMS) * time.Millisecond)

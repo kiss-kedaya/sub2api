@@ -23,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/cespare/xxhash/v2"
 	"github.com/gin-gonic/gin"
+	gocache "github.com/patrickmn/go-cache"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 )
@@ -550,6 +551,10 @@ type OpenAIGatewayService struct {
 	responseHeaderFilter                *responseheaders.CompiledHeaderFilter
 	codexSnapshotThrottle               *accountWriteThrottle
 	openAIModelsCache                   openAIModelsCache
+	modelsListCache                     *gocache.Cache
+	modelsListCacheTTL                  time.Duration
+	modelsListSF                        singleflight.Group
+	responseBindAsyncSem                chan struct{}
 	openaiCompatSessionResponses        sync.Map
 	openaiCompatAnthropicDigestSessions sync.Map
 	// openaiCompatSessionNextSweep: 下一次回收两张兼容会话绑定表的时间（unix 纳秒），见 openai_compat_session_sweep.go。
@@ -641,6 +646,8 @@ func NewOpenAIGatewayService(
 		codexSnapshotThrottle:               newAccountWriteThrottle(openAICodexSnapshotPersistMinInterval),
 		codexQuotaOverdraftFallbackThrottle: newAccountWriteThrottle(time.Second),
 		openaiModelTransient:                newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax),
+		modelsListCache:                     gocache.New(resolveModelsListCacheTTL(cfg), time.Minute),
+		modelsListCacheTTL:                  resolveModelsListCacheTTL(cfg),
 	}
 	if rateLimitService != nil {
 		rateLimitService.SetAccountRuntimeBlocker(svc)

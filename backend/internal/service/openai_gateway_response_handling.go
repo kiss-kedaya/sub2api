@@ -2414,6 +2414,21 @@ func (s *OpenAIGatewayService) BindOpenAIHTTPResponseOwner(
 	)
 }
 
+const openAIResponseBindAsyncLimit = 512
+
+// EnableAsyncResponseBinding enables bounded non-blocking Redis persistence for
+// post-stream HTTP response-id affinity writes after the local in-process maps
+// have been updated synchronously. Intended for production Wire bootstrap so
+// cross-region Redis RTTs do not delay HTTP/2 END_STREAM after response.completed.
+func (s *OpenAIGatewayService) EnableAsyncResponseBinding() {
+	if s == nil {
+		return
+	}
+	if s.responseBindAsyncSem == nil {
+		s.responseBindAsyncSem = make(chan struct{}, openAIResponseBindAsyncLimit)
+	}
+}
+
 func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *gin.Context, account *Account, responseID string) {
 	if s == nil || account == nil || account.ID <= 0 {
 		return
@@ -2434,25 +2449,59 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 	if ctx != nil {
 		bindBaseCtx = context.WithoutCancel(ctx)
 	}
-	bindCtx, cancel := context.WithTimeout(bindBaseCtx, openAIWSStateStoreRedisTimeout)
-	defer cancel()
 
 	groupID := getOpenAIGroupIDFromContext(c)
 	ttl := s.openAIWSResponseStickyTTL()
-	logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, store.BindResponseAccount(bindCtx, groupID, responseID, account.ID, ttl))
-	if rawOwner, ok := c.Get(openAIHTTPResponseOwnerContextKey); ok {
-		if owner, ok := rawOwner.(openAIHTTPResponseOwner); ok && owner.userID > 0 && owner.apiKeyID > 0 {
-			if err := s.BindOpenAIHTTPResponseOwner(bindCtx, groupID, responseID, owner.userID, owner.apiKeyID); err != nil {
-				logger.L().Warn(
-					"openai.http_bind_response_owner_failed",
-					zap.Int64("group_id", groupID),
-					zap.Int64("account_id", account.ID),
-					zap.Int64("user_id", owner.userID),
-					zap.Int64("api_key_id", owner.apiKeyID),
-					zap.String("response_id", truncateOpenAIWSLogValue(responseID, openAIWSIDValueMaxLen)),
-					zap.Error(err),
-				)
+	var ownerUserID, ownerAPIKeyID int64
+	if c != nil {
+		if rawOwner, ok := c.Get(openAIHTTPResponseOwnerContextKey); ok {
+			if owner, ok := rawOwner.(openAIHTTPResponseOwner); ok && owner.userID > 0 && owner.apiKeyID > 0 {
+				ownerUserID = owner.userID
+				ownerAPIKeyID = owner.apiKeyID
 			}
+		}
+	}
+
+	if batchBinder, ok := store.(openAIHTTPResponseLocalBatchBinder); ok {
+		persist := batchBinder.BindHTTPResponseAccountAndOwnerLocal(groupID, responseID, account.ID, ownerUserID, ownerAPIKeyID, ttl)
+		if persist == nil {
+			return
+		}
+		accountID := account.ID
+		runPersist := func() {
+			bindCtx, cancel := context.WithTimeout(bindBaseCtx, openAIWSStateStoreRedisTimeout)
+			defer cancel()
+			logOpenAIWSBindResponseAccountWarn(groupID, accountID, responseID, persist(bindCtx))
+		}
+		if s.responseBindAsyncSem != nil {
+			select {
+			case s.responseBindAsyncSem <- struct{}{}:
+				go func() {
+					defer func() { <-s.responseBindAsyncSem }()
+					runPersist()
+				}()
+				return
+			default:
+			}
+		}
+		runPersist()
+		return
+	}
+
+	bindCtx, cancel := context.WithTimeout(bindBaseCtx, openAIWSStateStoreRedisTimeout)
+	defer cancel()
+	logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, store.BindResponseAccount(bindCtx, groupID, responseID, account.ID, ttl))
+	if ownerUserID > 0 && ownerAPIKeyID > 0 {
+		if err := s.BindOpenAIHTTPResponseOwner(bindCtx, groupID, responseID, ownerUserID, ownerAPIKeyID); err != nil {
+			logger.L().Warn(
+				"openai.http_bind_response_owner_failed",
+				zap.Int64("group_id", groupID),
+				zap.Int64("account_id", account.ID),
+				zap.Int64("user_id", ownerUserID),
+				zap.Int64("api_key_id", ownerAPIKeyID),
+				zap.String("response_id", truncateOpenAIWSLogValue(responseID, openAIWSIDValueMaxLen)),
+				zap.Error(err),
+			)
 		}
 	}
 }

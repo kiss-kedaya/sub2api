@@ -172,9 +172,11 @@ func loadGroupModelsCatalogFromStore(ctx context.Context, repo AccountRepository
 
 	if snapshot != nil {
 		requestCtx := withSchedulerRequestMode(ctx, repo, snapshot)
-		for _, platform := range groupCatalogPlatforms() {
-			accounts, _, err := snapshot.listSchedulableAccountsForRequest(requestCtx, groupID, platform, false)
-			if err != nil {
+		platforms := groupCatalogPlatforms()
+		byPlatform := snapshot.listSchedulableAccountsBatchForRequest(requestCtx, groupID, platforms, false)
+		for _, platform := range platforms {
+			accounts, ok := byPlatform[platform]
+			if !ok {
 				// A cold/failed bucket leaves the catalog unknown. Recovery
 				// belongs to the snapshot service, never a direct repo scan.
 				continue

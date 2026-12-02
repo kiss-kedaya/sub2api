@@ -242,6 +242,14 @@ type snapshotVersionReader interface {
 	GetSnapshotVersion(context.Context, SchedulerBucket) (string, error)
 }
 
+// schedulerSnapshotBatchReader is an optional capability implemented by the
+// Redis scheduler cache so multi-platform catalog loads can read every missing
+// platform bucket for a group in a single pipelined Redis round-trip instead of
+// N serial per-platform reads.
+type schedulerSnapshotBatchReader interface {
+	GetSnapshotsBatch(ctx context.Context, buckets []SchedulerBucket) (map[SchedulerBucket][]*Account, map[SchedulerBucket]bool, error)
+}
+
 func NewSchedulerSnapshotService(
 	cache SchedulerCache,
 	outboxRepo SchedulerOutboxRepository,
@@ -342,6 +350,133 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsForRequest(ctx context
 		return s.ListSchedulableAccountsSnapshot(ctx, groupID, platform, hasForcePlatform)
 	}
 	return s.ListSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+}
+
+// listSchedulableAccountsBatchForRequest resolves multiple platform buckets for
+// one group. When the underlying cache supports GetSnapshotsBatch, all local
+// decodeCache misses are fetched in a single pipelined Redis round-trip instead
+// of serial per-platform reads (critical for cross-region replicas).
+func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
+	ctx context.Context,
+	groupID *int64,
+	platforms []string,
+	hasForcePlatform bool,
+) map[string][]Account {
+	out := make(map[string][]Account, len(platforms))
+	if s == nil || len(platforms) == 0 {
+		return out
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return out
+	}
+
+	batchReader, supportsBatch := s.cache.(schedulerSnapshotBatchReader)
+	_, hasVersionReader := s.cache.(snapshotVersionReader)
+	if !supportsBatch || hasVersionReader {
+		for _, platform := range platforms {
+			accounts, _, err := s.listSchedulableAccountsForRequest(ctx, groupID, platform, hasForcePlatform)
+			if err != nil {
+				continue
+			}
+			out[platform] = accounts
+		}
+		return out
+	}
+
+	snapshotOnly := schedulerSnapshotOnlyFromContext(ctx)
+	now := time.Now()
+	type pendingPlatform struct {
+		platform string
+		bucket   SchedulerBucket
+		cacheKey string
+	}
+	var missing []pendingPlatform
+	missingBuckets := make([]SchedulerBucket, 0, len(platforms))
+
+	for _, platform := range platforms {
+		mode := s.resolveMode(platform, hasForcePlatform)
+		bucket := s.bucketFor(groupID, platform, mode)
+		cacheKey := bucket.String()
+		if entry, ok := s.decodeCache.Load(cacheKey); ok {
+			if e, ok := entry.(*schedulerSnapshotDecodeCacheEntry); ok && now.Before(e.exp) {
+				if version, fresh := s.cachedSnapshotVersion(cacheKey, now); fresh && e.version == version {
+					out[platform] = derefAccounts(e.accounts)
+					continue
+				}
+				if s.snapshotVersionCacheTTL > 0 {
+					localVer := s.localSnapshotVersion(cacheKey)
+					s.storeSnapshotVersion(cacheKey, localVer, now)
+					if e.version == localVer {
+						out[platform] = derefAccounts(e.accounts)
+						continue
+					}
+				} else if e.version == "" {
+					out[platform] = derefAccounts(e.accounts)
+					continue
+				}
+			}
+		}
+		missing = append(missing, pendingPlatform{
+			platform: platform,
+			bucket:   bucket,
+			cacheKey: cacheKey,
+		})
+		missingBuckets = append(missingBuckets, bucket)
+	}
+
+	if len(missing) == 0 {
+		return out
+	}
+
+	snapshots, hits, err := batchReader.GetSnapshotsBatch(ctx, missingBuckets)
+	if ctx.Err() != nil {
+		return out
+	}
+	if err != nil {
+		logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] batch cache read failed: group=%d err=%v", derefGroupID(groupID), err)
+		if snapshotOnly {
+			return out
+		}
+		for _, item := range missing {
+			accounts, _, singleErr := s.listSchedulableAccountsForRequest(ctx, groupID, item.platform, hasForcePlatform)
+			if singleErr != nil {
+				continue
+			}
+			out[item.platform] = accounts
+		}
+		return out
+	}
+
+	loadedAt := time.Now()
+	for _, item := range missing {
+		if hits[item.bucket] {
+			cached := snapshots[item.bucket]
+			if len(cached) > 0 {
+				version := ""
+				if s.snapshotVersionCacheTTL > 0 {
+					version = s.localSnapshotVersion(item.cacheKey)
+					s.storeSnapshotVersion(item.cacheKey, version, loadedAt)
+				}
+				s.decodeCache.Store(item.cacheKey, &schedulerSnapshotDecodeCacheEntry{
+					accounts: cached,
+					version:  version,
+					exp:      loadedAt.Add(snapshotDecodeCacheTTL),
+				})
+			}
+			out[item.platform] = derefAccounts(cached)
+			continue
+		}
+		if !snapshotOnly {
+			accounts, _, fallbackErr := s.listSchedulableAccounts(ctx, groupID, item.platform, hasForcePlatform, true)
+			if fallbackErr == nil {
+				out[item.platform] = accounts
+			}
+		}
+	}
+	return out
 }
 
 func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool, allowDBFallback bool) ([]Account, bool, error) {

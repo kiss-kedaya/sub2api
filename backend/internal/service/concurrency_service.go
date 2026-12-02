@@ -247,6 +247,93 @@ type ConcurrencyService struct {
 	apiKeyQueuePolicy   atomic.Pointer[APIKeyQueuePolicy]
 	apiKeyQueueStop     *apiKeyQueueStopState
 	apiKeySlotRenewer   apiKeySlotRenewer
+
+	// Bounded async slot-release worker pool (enabled in production via Wire
+	// bootstrap so cross-region Redis release RTTs do not block HTTP/2 END_STREAM
+	// after SSE terminal frames are flushed). Unit tests default to synchronous
+	// releases for deterministic assertions.
+	slotReleaseMu      sync.RWMutex
+	slotReleaseQueue   chan func()
+	slotReleaseStarted bool
+	slotReleaseStopped bool
+	slotReleaseWG      sync.WaitGroup
+}
+
+const (
+	defaultAsyncSlotReleaseQueueSize = 4096
+	defaultAsyncSlotReleaseWorkers   = 32
+)
+
+// EnableAsyncSlotRelease starts the bounded background slot-release worker pool.
+// When the queue is saturated or stopped, releases fall back to synchronous
+// execution so no slot release is ever dropped.
+func (s *ConcurrencyService) EnableAsyncSlotRelease() {
+	if s == nil {
+		return
+	}
+	s.slotReleaseMu.Lock()
+	defer s.slotReleaseMu.Unlock()
+	if s.slotReleaseStarted || s.slotReleaseStopped {
+		return
+	}
+	queue := make(chan func(), defaultAsyncSlotReleaseQueueSize)
+	s.slotReleaseQueue = queue
+	s.slotReleaseStarted = true
+	for range defaultAsyncSlotReleaseWorkers {
+		s.slotReleaseWG.Add(1)
+		go func() {
+			defer s.slotReleaseWG.Done()
+			for fn := range queue {
+				if fn != nil {
+					fn()
+				}
+			}
+		}()
+	}
+}
+
+// StopAsyncSlotRelease closes the async slot-release queue and waits for all
+// queued releases to finish. Subsequent releases run synchronously.
+func (s *ConcurrencyService) StopAsyncSlotRelease() {
+	if s == nil {
+		return
+	}
+	s.slotReleaseMu.Lock()
+	if s.slotReleaseStopped {
+		s.slotReleaseMu.Unlock()
+		return
+	}
+	s.slotReleaseStopped = true
+	queue := s.slotReleaseQueue
+	s.slotReleaseQueue = nil
+	if queue != nil {
+		close(queue)
+	}
+	s.slotReleaseMu.Unlock()
+	s.slotReleaseWG.Wait()
+}
+
+func (s *ConcurrencyService) dispatchSlotRelease(fn func()) {
+	if fn == nil {
+		return
+	}
+	if s == nil {
+		fn()
+		return
+	}
+	s.slotReleaseMu.RLock()
+	queue := s.slotReleaseQueue
+	stopped := s.slotReleaseStopped
+	if queue != nil && !stopped {
+		select {
+		case queue <- fn:
+			s.slotReleaseMu.RUnlock()
+			return
+		default:
+		}
+	}
+	s.slotReleaseMu.RUnlock()
+	fn()
 }
 
 type cachedAccountLoadBatch struct {
@@ -371,16 +458,19 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	}
 
 	if acquired {
-		return &AcquireResult{
-			Acquired:  true,
-			RequestID: requestID,
-			ReleaseFunc: func() {
+		releaseOnce := sync.OnceFunc(func() {
+			s.dispatchSlotRelease(func() {
 				bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				if err := s.cache.ReleaseAccountSlot(bgCtx, accountID, requestID); err != nil {
 					logger.LegacyPrintf("service.concurrency", "Warning: failed to release account slot for %d (req=%s): %v", accountID, requestID, err)
 				}
-			},
+			})
+		})
+		return &AcquireResult{
+			Acquired:    true,
+			RequestID:   requestID,
+			ReleaseFunc: releaseOnce,
 		}, nil
 	}
 
@@ -410,16 +500,19 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 	}
 
 	if acquired {
-		return &AcquireResult{
-			Acquired:  true,
-			RequestID: requestID,
-			ReleaseFunc: func() {
+		releaseOnce := sync.OnceFunc(func() {
+			s.dispatchSlotRelease(func() {
 				bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				if err := s.cache.ReleaseUserSlot(bgCtx, userID, requestID); err != nil {
 					logger.LegacyPrintf("service.concurrency", "Warning: failed to release user slot for %d (req=%s): %v", userID, requestID, err)
 				}
-			},
+			})
+		})
+		return &AcquireResult{
+			Acquired:    true,
+			RequestID:   requestID,
+			ReleaseFunc: releaseOnce,
 		}, nil
 	}
 
@@ -464,7 +557,10 @@ func (s *ConcurrencyService) TrackAPIKeySlotOwned(ctx context.Context, apiKeyID 
 	}
 
 	release, pause := s.apiKeySlotRenewer.track(ctx, cache, apiKeyID, requestID)
-	return requestID, release, pause
+	dispatchedRelease := sync.OnceFunc(func() {
+		s.dispatchSlotRelease(release)
+	})
+	return requestID, dispatchedRelease, pause
 }
 
 // StopAPIKeySlotRenewer halts the shared stats-only API key slot renewer and
@@ -474,6 +570,7 @@ func (s *ConcurrencyService) StopAPIKeySlotRenewer() {
 		return
 	}
 	s.apiKeySlotRenewer.Stop()
+	s.StopAsyncSlotRelease()
 }
 
 // GetAPIKeyConcurrencyBatch gets real-time active request counts for API keys.
