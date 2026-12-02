@@ -18,6 +18,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 )
 
 // Shared by every scanner instance; distinct from the sweeper's CRYPTOSW key.
@@ -1898,6 +1899,14 @@ func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain Chai
 		// pending when it is not eligible; either way the observation is durable.
 		credited, handled, creditErr := w.creditProvisional(ctx, chain, transfer, decimals)
 		if creditErr != nil {
+			if errors.Is(creditErr, usdtrate.ErrUnavailable) {
+				// Ledger only returns usdtrate.ErrUnavailable after durably inserting
+				// the pending deposit row; keep discovering remaining transfers while
+				// retryPending settles this row once the rate feed recovers.
+				slog.Warn("[cryptopay] provisional credit deferred: credit rate unavailable; deposit queued pending retry",
+					"chain", transfer.Chain, "tx", transfer.TxHash, "log_index", transfer.LogIndex)
+				return nil
+			}
 			return fmt.Errorf("instant credit %s/%s/%d: %w", transfer.Chain, transfer.TxHash, transfer.LogIndex, creditErr)
 		}
 		if handled {
@@ -1916,6 +1925,14 @@ func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain Chai
 	}
 	credited, err := w.handler.Process(ctx, transfer, decimals)
 	if err != nil {
+		if errors.Is(err, usdtrate.ErrUnavailable) {
+			// Ledger only returns usdtrate.ErrUnavailable after durably inserting
+			// the pending deposit row; allow the range scan and cursor to continue
+			// discovering other deposits while retryPending settles this transfer.
+			slog.Warn("[cryptopay] deposit queued pending retry: credit rate unavailable",
+				"chain", transfer.Chain, "tx", transfer.TxHash, "log_index", transfer.LogIndex)
+			return nil
+		}
 		return fmt.Errorf("persist deposit %s/%s/%d: %w", transfer.Chain, transfer.TxHash, transfer.LogIndex, err)
 	}
 	if credited {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -167,7 +168,9 @@ func TestProviderCoalescesConcurrentCacheMisses(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
+	var entering atomic.Int32
 	p := New(srv.URL, WithBackoff(time.Millisecond))
+	p.onMissEnter = func() { entering.Add(1) }
 	const callers = 8
 	var wg sync.WaitGroup
 	errs := make(chan error, callers)
@@ -185,7 +188,9 @@ func TestProviderCoalescesConcurrentCacheMisses(t *testing.T) {
 			}
 		}()
 	}
-	require.Eventually(t, func() bool { return hits.Load() == 1 }, time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return hits.Load() == 1 && entering.Load() >= 2
+	}, time.Second, 5*time.Millisecond)
 	releaseGate()
 	wg.Wait()
 	close(errs)
@@ -267,9 +272,9 @@ func TestProviderFailsClosedOnBadPayloadsAndRedirects(t *testing.T) {
 			},
 		},
 		{
-			name: "invalid prices only",
+			name: "invalid prices and extreme exponents only",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write(okxPayload("0", "-6.5", "abc", "10000"))
+				_, _ = w.Write(okxPayload("0", "-6.5", "abc", "10000", "1e99999999", "1e-99999999", "6.1234567890123456789012345"))
 			},
 		},
 		{
@@ -327,4 +332,48 @@ func TestValidateURLRejectsPrivateAndInsecureTargets(t *testing.T) {
 	_, err := p.Quote(t.Context())
 	require.ErrorIs(t, err, ErrUnavailable)
 	_ = urlvalidator.ErrOutboundTargetNotAllowed
+}
+
+func TestProviderBoundedDecimalMonotonicStoreAndURLNormalization(t *testing.T) {
+	restore := SetAllowPrivateForTest(true)
+	t.Cleanup(restore)
+
+	// Mixed valid and scientific-notation adversarial prices must ignore extreme exponents instantaneously.
+	t.Run("ignores extreme exponent alongside valid prices", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(okxPayload("1e99999999", "1e-99999999", "6.61", "6.63"))
+		}))
+		t.Cleanup(srv.Close)
+		p := New(srv.URL, WithBackoff(time.Millisecond))
+		q, err := p.Quote(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "6.62", q.Rate.String())
+		require.Equal(t, 2, q.SampleCount)
+	})
+
+	// Monotonic store must not let an older observation overwrite a newer cached quote.
+	t.Run("store ignores older observation", func(t *testing.T) {
+		p := New(DefaultOKXC2CURL)
+		t1 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+		t2 := t1.Add(time.Minute)
+		p.store(Quote{Rate: mustTestDecimal(t, "6.70"), At: t2, ExpiresAt: t2.Add(CacheTTL)})
+		p.store(Quote{Rate: mustTestDecimal(t, "6.50"), At: t1, ExpiresAt: t1.Add(CacheTTL)})
+		got, ok := p.cached(t2.Add(time.Second))
+		require.True(t, ok)
+		require.Equal(t, "6.7", got.Rate.String())
+	})
+
+	// NormalizeURL trims surrounding Unicode whitespace (NBSP) consistently.
+	t.Run("NormalizeURL trims unicode whitespace", func(t *testing.T) {
+		got, err := NormalizeURL("\u00a0https://mirror.example.com/books?a=1%202\u00a0")
+		require.NoError(t, err)
+		require.Equal(t, "https://mirror.example.com/books?a=1%202", got)
+	})
+}
+
+func mustTestDecimal(t *testing.T, s string) decimal.Decimal {
+	t.Helper()
+	d, err := decimal.NewFromString(s)
+	require.NoError(t, err)
+	return d
 }

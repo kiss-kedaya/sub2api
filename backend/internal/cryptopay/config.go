@@ -814,13 +814,14 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	default:
 		return cfg, fmt.Errorf("crypto config: credit_rate_mode must be %q or %q", CreditRateModeCustom, CreditRateModeOKXC2C)
 	}
-	cfg.OKXC2CPriceURL = strings.Trim(cfg.OKXC2CPriceURL, " ")
-	if cfg.OKXC2CPriceURL == "" {
+	if strings.TrimSpace(cfg.OKXC2CPriceURL) == "" {
 		cfg.OKXC2CPriceURL = def.OKXC2CPriceURL
 	}
-	if err := usdtrate.ValidateURL(cfg.OKXC2CPriceURL); err != nil {
+	normalizedOKXURL, err := usdtrate.NormalizeURL(cfg.OKXC2CPriceURL)
+	if err != nil {
 		return cfg, fmt.Errorf("crypto config: %w", err)
 	}
+	cfg.OKXC2CPriceURL = normalizedOKXURL
 	// A stored config from before the instant-credit switch has no key; JSON
 	// leaves the pointer nil, which must mean "the shipped default", never OFF.
 	if cfg.InstantCreditEnabled == nil {

@@ -121,6 +121,7 @@ type Provider struct {
 	now          func() time.Time
 	sleep        func(time.Duration)
 	sleepBase    time.Duration
+	onMissEnter  func()
 
 	mu          sync.Mutex
 	cachedQuote Quote
@@ -197,7 +198,7 @@ func defaultHTTPClient() *http.Client {
 
 // New builds a Provider. An empty endpoint uses DefaultOKXC2CURL.
 func New(endpoint string, opts ...Option) *Provider {
-	endpoint = strings.Trim(endpoint, " ")
+	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		endpoint = DefaultOKXC2CURL
 	}
@@ -248,6 +249,9 @@ func (p *Provider) Refresh(ctx context.Context) (Quote, error) {
 func (p *Provider) fetchSingleflight(ctx context.Context, key string, allowCacheRecheck bool) (Quote, error) {
 	if err := ctx.Err(); err != nil {
 		return Quote{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if p.onMissEnter != nil {
+		p.onMissEnter()
 	}
 	ch := p.sf.DoChan(key, func() (any, error) {
 		if allowCacheRecheck {
@@ -340,8 +344,10 @@ func (p *Provider) cached(now time.Time) (Quote, bool) {
 
 func (p *Provider) store(quote Quote) {
 	p.mu.Lock()
-	p.cachedQuote = quote.clone(false)
-	p.hasCache = true
+	if !p.hasCache || !quote.At.Before(p.cachedQuote.At) {
+		p.cachedQuote = quote.clone(false)
+		p.hasCache = true
+	}
 	p.mu.Unlock()
 }
 
@@ -424,13 +430,30 @@ func isNonCanonicalIPv4Host(host string) bool {
 	return true
 }
 
+// NormalizeURL rejects control characters and backslashes, trims surrounding
+// whitespace (including Unicode spaces), validates the resulting public HTTPS
+// URL, and returns the exact normalized string to store and request.
+func NormalizeURL(raw string) (string, error) {
+	if containsControlOrBackslash(raw) {
+		return "", fmt.Errorf("okx c2c price url contains invalid characters")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("okx c2c price url must not be empty")
+	}
+	if err := ValidateURL(trimmed); err != nil {
+		return "", err
+	}
+	return trimmed, nil
+}
+
 // ValidateURL checks whether raw is a safe public HTTPS URL (or loopback HTTP
 // under SetAllowPrivateForTest) suitable for fetching OKX C2C rates.
 func ValidateURL(raw string) error {
 	if containsControlOrBackslash(raw) {
 		return fmt.Errorf("okx c2c price url contains invalid characters")
 	}
-	trimmed := strings.Trim(raw, " ")
+	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return fmt.Errorf("okx c2c price url must not be empty")
 	}
@@ -526,12 +549,8 @@ func (p *Provider) fetch(ctx context.Context) (Quote, error) {
 	maxRate := decimal.NewFromInt(maxValidRate)
 	prices := make([]decimal.Decimal, 0, len(decoded.Data.Sell))
 	for _, entry := range decoded.Data.Sell {
-		rawPrice := strings.TrimSpace(entry.Price)
-		if rawPrice == "" {
-			continue
-		}
-		parsedPrice, parseErr := decimal.NewFromString(rawPrice)
-		if parseErr != nil || parsedPrice.Sign() <= 0 || parsedPrice.GreaterThan(maxRate) {
+		parsedPrice, ok := parseBoundedPrice(entry.Price, maxRate)
+		if !ok {
 			continue
 		}
 		prices = append(prices, parsedPrice)
@@ -568,4 +587,48 @@ func (p *Provider) fetch(ctx context.Context) (Quote, error) {
 		SamplePrices: samplePrices,
 		Cached:       false,
 	}, nil
+}
+
+const (
+	maxPriceStringLen  = 24
+	maxPriceIntDigits  = 6
+	maxPriceFracDigits = 8
+)
+
+// parseBoundedPrice parses an unsigned plain decimal string (e.g. "6.62") and
+// rejects scientific notation (e.g. "1e99999999") or extreme scales before any
+// decimal arithmetic can allocate large powers of ten (CWE-400).
+func parseBoundedPrice(raw string, maxRate decimal.Decimal) (decimal.Decimal, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || len(s) > maxPriceStringLen {
+		return decimal.Zero, false
+	}
+	intDigits, fracDigits := 0, 0
+	seenDot := false
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == '.' {
+			if seenDot {
+				return decimal.Zero, false
+			}
+			seenDot = true
+			continue
+		}
+		if b < '0' || b > '9' {
+			return decimal.Zero, false
+		}
+		if seenDot {
+			fracDigits++
+		} else {
+			intDigits++
+		}
+	}
+	if (intDigits == 0 && fracDigits == 0) || intDigits > maxPriceIntDigits || fracDigits > maxPriceFracDigits {
+		return decimal.Zero, false
+	}
+	parsed, err := decimal.NewFromString(s)
+	if err != nil || parsed.Sign() <= 0 || parsed.GreaterThan(maxRate) {
+		return decimal.Zero, false
+	}
+	return parsed, true
 }

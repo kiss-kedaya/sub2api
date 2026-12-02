@@ -1809,7 +1809,7 @@ func (s *Service) liveUSDTRateProvider(cfg CryptoConfig) *usdtrate.Provider {
 	if s == nil {
 		return nil
 	}
-	endpoint := strings.Trim(cfg.OKXC2CPriceURL, " ")
+	endpoint := strings.TrimSpace(cfg.OKXC2CPriceURL)
 	if endpoint == "" {
 		endpoint = usdtrate.DefaultOKXC2CURL
 	}
@@ -1824,7 +1824,7 @@ func (s *Service) liveUSDTRateProvider(cfg CryptoConfig) *usdtrate.Provider {
 	if s.usdtRate != nil && s.usdtRate.Endpoint() == endpoint {
 		return s.usdtRate
 	}
-	currentEndpoint := strings.Trim(s.config.OKXC2CPriceURL, " ")
+	currentEndpoint := strings.TrimSpace(s.config.OKXC2CPriceURL)
 	if currentEndpoint == "" {
 		currentEndpoint = usdtrate.DefaultOKXC2CURL
 	}
