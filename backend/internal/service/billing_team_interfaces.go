@@ -42,6 +42,12 @@ type TeamInflightBalanceReservationRenewer interface {
 	RenewTeamInflightBalance(ctx context.Context, teamID int64, requestID string, ttl time.Duration) (bool, error)
 }
 
+// TeamInflightBalanceActivityChecker reports whether a team currently has any
+// unexpired in-flight balance reservations in Redis.
+type TeamInflightBalanceActivityChecker interface {
+	HasActiveTeamInflightBalance(ctx context.Context, teamID int64) (bool, error)
+}
+
 // TeamLiveBalanceWallet manages persistent Redis preauthorization wallets for teams.
 type TeamLiveBalanceWallet interface {
 	GetTeamLiveBalance(ctx context.Context, teamID int64) (balance float64, exists bool, err error)

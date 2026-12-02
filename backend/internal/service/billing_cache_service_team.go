@@ -657,6 +657,54 @@ func (s *BillingCacheService) invalidateTeamBalanceAtRevision(ctx context.Contex
 	return nil
 }
 
+// HasActiveTeamInflightBalance reports whether Redis holds any unexpired
+// in-flight balance reservation for teamID.
+func (s *BillingCacheService) HasActiveTeamInflightBalance(ctx context.Context, teamID int64) (bool, error) {
+	if s == nil || s.cache == nil || teamID <= 0 {
+		return false, nil
+	}
+	checker, ok := s.cache.(TeamInflightBalanceActivityChecker)
+	if !ok {
+		return false, nil
+	}
+	return checker.HasActiveTeamInflightBalance(ctx, teamID)
+}
+
+// HasActiveUserInflightBalance reports whether Redis holds any unexpired
+// in-flight balance reservation for userID.
+func (s *BillingCacheService) HasActiveUserInflightBalance(ctx context.Context, userID int64) (bool, error) {
+	if s == nil || s.cache == nil || userID <= 0 {
+		return false, nil
+	}
+	checker, ok := s.cache.(InflightBalanceActivityChecker)
+	if !ok {
+		return false, nil
+	}
+	return checker.HasActiveInflightBalance(ctx, userID)
+}
+
+// RetireTeamLiveBalanceIfIdle removes a dissolved team's persistent Redis live
+// wallet when no active holds remain. Best-effort post-commit cleanup.
+func (s *BillingCacheService) RetireTeamLiveBalanceIfIdle(ctx context.Context, teamID int64) {
+	if s == nil || s.cache == nil || teamID <= 0 {
+		return
+	}
+	retirer, ok := s.cache.(teamLiveBalanceRetirer)
+	if !ok {
+		return
+	}
+	retireCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+	defer cancel()
+	res, err := retirer.RetireTeamLiveBalanceIfIdle(retireCtx, teamID)
+	if err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: retire team live balance failed for team %d: %v", teamID, err)
+		return
+	}
+	if res.Outcome == LiveBalanceOutcomeConflict {
+		logger.LegacyPrintf("service.billing_cache", "Warning: retire team live balance deferred due to active holds for team %d", teamID)
+	}
+}
+
 func (s *BillingCacheService) checkTeamBillingEligibility(ctx context.Context, apiKey *APIKey, group *Group) error {
 	if apiKey == nil || apiKey.TeamID == nil || *apiKey.TeamID <= 0 {
 		return ErrTeamNotMember

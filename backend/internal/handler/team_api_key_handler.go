@@ -264,8 +264,13 @@ func (h *TeamAPIKeyHandler) Update(c *gin.Context) {
 		return
 	}
 
-	if _, _, _, authErr := h.apiKeyService.AuthorizeTeamAPIKeyEdit(c.Request.Context(), teamID, keyID, userID); authErr != nil {
+	_, _, targetKey, authErr := h.apiKeyService.AuthorizeTeamAPIKeyEdit(c.Request.Context(), teamID, keyID, userID)
+	if authErr != nil {
 		response.ErrorFrom(c, authErr)
+		return
+	}
+	if req.RegenerateKey && targetKey.UserID != userID {
+		response.ErrorFrom(c, service.ErrTeamForbidden)
 		return
 	}
 

@@ -164,6 +164,10 @@ type apiKeyAllByUserIDLister interface {
 	ListAllByUserID(ctx context.Context, userID int64, filters APIKeyListFilters) ([]APIKey, error)
 }
 
+type apiKeyAllByUserIDIncludingTeamsLister interface {
+	ListAllByUserIDIncludingTeams(ctx context.Context, userID int64, filters APIKeyListFilters) ([]APIKey, error)
+}
+
 type apiKeyGroupRouteStore interface {
 	ReplaceGroupRoutes(ctx context.Context, apiKeyID int64, groupIDs []int64) error
 	ListGroupRoutes(ctx context.Context, apiKeyIDs []int64) (map[int64][]int64, error)
@@ -1200,11 +1204,25 @@ func (s *APIKeyService) List(ctx context.Context, userID int64, params paginatio
 }
 
 // ListActiveKeysByUser returns every active API key of one user without
-// pagination. It backs the key-rotation gate, which must see all enabled keys
-// (a paginated read could miss old, possibly leaked credentials).
+// pagination (including team-scoped keys when supported by the repository).
+// It backs the key-rotation gate, which must see all enabled keys
+// (a paginated read or personal-only query could miss old, possibly leaked credentials).
 func (s *APIKeyService) ListActiveKeysByUser(ctx context.Context, userID int64) ([]APIKey, error) {
+	return s.ListActiveKeysByUserIncludingTeams(ctx, userID)
+}
+
+// ListActiveKeysByUserIncludingTeams returns all active personal and team API
+// keys owned by userID without pagination.
+func (s *APIKeyService) ListActiveKeysByUserIncludingTeams(ctx context.Context, userID int64) ([]APIKey, error) {
 	if s == nil || s.apiKeyRepo == nil {
 		return nil, nil
+	}
+	if repo, ok := s.apiKeyRepo.(apiKeyAllByUserIDIncludingTeamsLister); ok {
+		keys, err := repo.ListAllByUserIDIncludingTeams(ctx, userID, APIKeyListFilters{Status: StatusAPIKeyActive})
+		if err != nil {
+			return nil, fmt.Errorf("list active api keys: %w", err)
+		}
+		return keys, nil
 	}
 	repo, ok := s.apiKeyRepo.(apiKeyAllByUserIDLister)
 	if !ok {
@@ -1487,6 +1505,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 都不动。因风控被停用的 key 轮换后恢复可用——用户已经用新密钥自救。
 	rotatedFrom := ""
 	rotatedFromHash := ""
+	shouldClearRiskDisabled := false
 	if req.RegenerateKey {
 		next, err := s.regenerateAPIKeyValue(ctx)
 		if err != nil {
@@ -1504,7 +1523,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		if apiKey.Status == StatusAPIKeyInactive {
 			apiKey.Status = StatusActive
 		}
-		clearAPIKeyRiskDisabled(apiKey.ID)
+		shouldClearRiskDisabled = true
 	}
 	if req.ConcurrencyLimit != nil {
 		apiKey.ConcurrencyLimit = *req.ConcurrencyLimit
@@ -1551,8 +1570,8 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		apiKey.Status = *req.Status
 		fields.Status = true
 		if *req.Status == StatusActive {
-			// 手动重新启用后，用户端的"被盗用风险"提示必须一起消失。
-			clearAPIKeyRiskDisabled(apiKey.ID)
+			// 手动重新启用后，用户端的"被盗用风险"提示在 DB 提交成功后一起消失。
+			shouldClearRiskDisabled = true
 		}
 	}
 
@@ -1643,6 +1662,10 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
 		s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 		return nil, fmt.Errorf("update api key: %w", err)
+	}
+
+	if shouldClearRiskDisabled {
+		clearAPIKeyRiskDisabled(apiKey.ID)
 	}
 
 	s.InvalidateAuthCacheForAPIKey(ctx, apiKey)
@@ -1744,15 +1767,18 @@ func (s *APIKeyService) BatchRotate(ctx context.Context, userID int64, ids []int
 	return results, nil
 }
 
-// Delete 删除API Key
+// Delete 删除API Key（仅允许删除个人密钥，底层拒绝团队密钥）
 func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) error {
-	credential, ownerID, err := s.apiKeyRepo.GetKeyHashAndOwnerID(ctx, id)
+	apiKey, err := s.apiKeyRepo.GetByID(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get api key: %w", err)
 	}
+	if apiKey == nil || apiKey.TeamID != nil {
+		return ErrAPIKeyNotFound
+	}
 
 	// 验证当前用户是否为该 API Key 的所有者
-	if ownerID != userID {
+	if apiKey.UserID != userID {
 		return ErrInsufficientPerms
 	}
 
@@ -1765,6 +1791,10 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	// 注意:不清零创建相关计数,否则"删除后反复新建"即可绕过创建限流。
 	// credential 可能是 key_hash（新版行）或明文（尚未回填哈希的历史行），
 	// 两种形态都要能失效对应的认证缓存。
+	credential := apiKey.KeyHash
+	if credential == "" {
+		credential = apiKey.Key
+	}
 	s.InvalidateAuthCacheByCredential(ctx, credential)
 	s.lastUsedTouchL1.Delete(id)
 

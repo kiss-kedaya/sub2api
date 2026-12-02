@@ -110,8 +110,8 @@ func (r *usageBillingRepository) CreateMediaBillingJob(ctx context.Context, inpu
 		}
 	}()
 
-	if job.Intent != nil && job.Intent.Command.TeamID != nil && *job.Intent.Command.TeamID > 0 {
-		tid := *job.Intent.Command.TeamID
+	if teamID := resolveMediaBillingJobTeamID(job); teamID != nil && *teamID > 0 {
+		tid := *teamID
 		if _, lockErr := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(tid)); lockErr != nil {
 			return nil, lockErr
 		}

@@ -86,6 +86,20 @@ var (
 		return 1
 	`)
 
+	// KEYS: [1]=zset [2]=hash  ARGV: [1]=now_ms
+	// 先惰性清理已过期成员，再返回当前活跃在途预留条数。
+	activeInflightBalanceCountScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			for i = 1, #expired, 1000 do
+				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
+			end
+		end
+		return redis.call('ZCARD', KEYS[1])
+	`)
+
 	// KEYS: [1]=zset [2]=hash
 	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms [7]=allow_first_empty (1=always check balance)
 	reserveSubsiteBonusHoldScript = redis.NewScript(`
@@ -189,9 +203,24 @@ func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, r
 	return n == 1, nil
 }
 
+// HasActiveInflightBalance 实现 service.InflightBalanceActivityChecker。
+func (c *billingCache) HasActiveInflightBalance(ctx context.Context, userID int64) (bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return false, nil
+	}
+	zkey, hkey := billingInflightKeys(userID)
+	now := time.Now().UnixMilli()
+	n, err := activeInflightBalanceCountScript.Run(ctx, c.rdb, []string{zkey, hkey}, now).Int64()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 var (
 	_ service.InflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.InflightBalanceReservationRenewer = (*billingCache)(nil)
+	_ service.InflightBalanceActivityChecker    = (*billingCache)(nil)
 	_ service.SubsiteBonusInflightCache         = (*billingCache)(nil)
 )
 

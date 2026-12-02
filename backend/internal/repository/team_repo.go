@@ -445,8 +445,28 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 	if actorRole != service.TeamRoleOwner && actorRole != service.TeamRoleAdmin {
 		return nil, false, service.ErrTeamForbidden
 	}
-	if input.Status != nil && actorRole != service.TeamRoleOwner {
-		return nil, false, service.ErrTeamForbidden
+	if actorRole != service.TeamRoleOwner {
+		if input.Status != nil {
+			return nil, false, service.ErrTeamForbidden
+		}
+		if input.MaxMembers != nil && *input.MaxMembers != existing.MaxMembers {
+			return nil, false, service.ErrTeamForbidden
+		}
+		if input.MaxAPIKeys != nil && *input.MaxAPIKeys != existing.MaxAPIKeys {
+			return nil, false, service.ErrTeamForbidden
+		}
+		if input.ClearDailyLimit && existing.DailyLimitUSD != nil {
+			return nil, false, service.ErrTeamForbidden
+		}
+		if input.DailyLimitUSD != nil && (existing.DailyLimitUSD == nil || !teamTrunc8(*input.DailyLimitUSD).Equal(teamTrunc8(decimal.NewFromFloat(*existing.DailyLimitUSD)))) {
+			return nil, false, service.ErrTeamForbidden
+		}
+		if input.ClearMonthlyLimit && existing.MonthlyLimitUSD != nil {
+			return nil, false, service.ErrTeamForbidden
+		}
+		if input.MonthlyLimitUSD != nil && (existing.MonthlyLimitUSD == nil || !teamTrunc8(*input.MonthlyLimitUSD).Equal(teamTrunc8(decimal.NewFromFloat(*existing.MonthlyLimitUSD)))) {
+			return nil, false, service.ErrTeamForbidden
+		}
 	}
 
 	name := existing.Name
@@ -472,6 +492,10 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 	status := existing.Status
 	statusChanged := false
 	if input.Status != nil && *input.Status != existing.Status {
+		// Prevent team owners from self-re-enabling a team disabled by platform admin.
+		if existing.Status == service.TeamStatusDisabled && *input.Status == service.TeamStatusActive {
+			return nil, false, service.ErrTeamForbidden
+		}
 		status = *input.Status
 		statusChanged = true
 	}
@@ -542,6 +566,110 @@ func ensureNoUnsettledTeamBillingTx(ctx context.Context, tx *sql.Tx, teamID int6
 	if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check unsettled team media billing jobs: %w", err)
 	}
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM gemini_cached_contents c
+		   INNER JOIN api_keys k ON k.id = c.api_key_id
+		  WHERE k.team_id = $1
+		    AND c.deleted_at IS NULL
+		    AND (c.charge_intent IS NOT NULL OR NOT c.billing_ready)
+		  LIMIT 1`,
+		teamID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamFrozenBalanceNonZero
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check unsettled team gemini cached contents: %w", err)
+	}
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM batch_image_jobs
+		  WHERE team_id = $1
+		    AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')
+		  LIMIT 1`,
+		teamID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamFrozenBalanceNonZero
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check unsettled team batch image jobs: %w", err)
+	}
+	return nil
+}
+
+func sumUnsettledTeamSettlementsTx(ctx context.Context, tx *sql.Tx, teamID int64) (decimal.Decimal, error) {
+	var unsettledRaw string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
+				WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
+				WHEN s.status = 3 THEN s.amount_usd
+				ELSE 0
+			END
+		), 0)::text
+		FROM billing_balance_settlements AS s
+		WHERE s.team_id = $1
+			AND s.status IN (0, 1, 2, 3)
+	`, teamID).Scan(&unsettledRaw); err != nil {
+		return decimal.Zero, err
+	}
+	return teamTrunc8(teamParseDecimal(unsettledRaw)), nil
+}
+
+func sumUnsettledPersonalSettlementsTx(ctx context.Context, tx *sql.Tx, userID int64) (decimal.Decimal, error) {
+	var unsettledRaw string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
+				WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
+				WHEN s.status = 3 THEN s.amount_usd
+				ELSE 0
+			END
+		), 0)::text
+		FROM billing_balance_settlements AS s
+		WHERE s.user_id = $1
+			AND s.team_id IS NULL
+			AND s.status IN (0, 1, 2, 3)
+	`, userID).Scan(&unsettledRaw); err != nil {
+		return decimal.Zero, err
+	}
+	return teamTrunc8(teamParseDecimal(unsettledRaw)), nil
+}
+
+func revokePendingInvitationsByInviterTx(ctx context.Context, tx *sql.Tx, teamID, inviterUserID int64) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE team_invitations
+		    SET status = $1,
+		        updated_at = NOW()
+		  WHERE team_id = $2
+		    AND inviter_user_id = $3
+		    AND status = $4`,
+		service.TeamInviteStatusRevoked, teamID, inviterUserID, service.TeamInviteStatusPending,
+	); err != nil {
+		return fmt.Errorf("revoke pending invitations by inviter: %w", err)
+	}
+	return nil
+}
+
+func revokePendingAdminInvitationsByInviterTx(ctx context.Context, tx *sql.Tx, teamID, inviterUserID int64) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE team_invitations
+		    SET status = $1,
+		        updated_at = NOW()
+		  WHERE team_id = $2
+		    AND inviter_user_id = $3
+		    AND role = $4
+		    AND status = $5`,
+		service.TeamInviteStatusRevoked, teamID, inviterUserID, service.TeamRoleAdmin, service.TeamInviteStatusPending,
+	); err != nil {
+		return fmt.Errorf("revoke pending admin invitations by inviter: %w", err)
+	}
 	return nil
 }
 
@@ -590,6 +718,9 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 	}
 
 	balDec := teamTrunc8(teamParseDecimal(balRaw))
+	if balDec.IsNegative() {
+		return nil, service.ErrTeamNegativeBalance
+	}
 	var ownerBalFloat float64
 	var refundedFloat float64
 
@@ -635,9 +766,13 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 		if err := tx.QueryRowContext(ctx,
 			`SELECT balance::text FROM users WHERE id = $1 AND deleted_at IS NULL`,
 			ownerUserID,
-		).Scan(&curOwnerBalRaw); err == nil {
-			ownerBalFloat, _ = teamTrunc8(teamParseDecimal(curOwnerBalRaw)).Float64()
+		).Scan(&curOwnerBalRaw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrUserNotFound
+			}
+			return nil, fmt.Errorf("load owner balance for dissolve: %w", err)
 		}
+		ownerBalFloat, _ = teamTrunc8(teamParseDecimal(curOwnerBalRaw)).Float64()
 	}
 
 	if txHook != nil {
@@ -754,9 +889,7 @@ func (r *teamRepository) DepositToTeamAtomic(
 		}
 		return nil, fmt.Errorf("lock team for deposit: %w", err)
 	}
-	if teamStatus != service.TeamStatusActive {
-		return nil, service.ErrTeamDisabled
-	}
+	teamBalDec := teamTrunc8(teamParseDecimal(teamBalRaw))
 
 	var role, memberStatus string
 	if err := tx.QueryRowContext(ctx,
@@ -793,11 +926,23 @@ func (r *teamRepository) DepositToTeamAtomic(
 		}, nil
 	}
 
-	var userBalRaw, userFrozenRaw, userStatus string
+	if teamStatus != service.TeamStatusActive {
+		// Allow the team owner to repay debt on a disabled team with negative
+		// balance (capped at abs(balance)) so disabled indebted teams can settle
+		// debt and dissolve without deadlock.
+		if teamStatus != service.TeamStatusDisabled || role != service.TeamRoleOwner || !teamBalDec.IsNegative() {
+			return nil, service.ErrTeamDisabled
+		}
+		if amtDec.GreaterThan(teamBalDec.Abs()) {
+			return nil, service.ErrTeamInvalidAmount
+		}
+	}
+
+	var userBalRaw, userStatus string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT balance::text, frozen_balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		actorUserID,
-	).Scan(&userBalRaw, &userFrozenRaw, &userStatus); err != nil {
+	).Scan(&userBalRaw, &userStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrUserNotFound
 		}
@@ -807,7 +952,13 @@ func (r *teamRepository) DepositToTeamAtomic(
 		return nil, service.ErrTeamForbidden
 	}
 
-	userAvail := teamTrunc8(teamParseDecimal(userBalRaw)).Sub(teamTrunc8(teamParseDecimal(userFrozenRaw)))
+	// users.balance already reflects direct-PG frozen_balance holds; only subtract
+	// unsettled personal billing_balance_settlements (excluding pg-direct-hold:%).
+	unsettledPersonal, err := sumUnsettledPersonalSettlementsTx(ctx, tx, actorUserID)
+	if err != nil {
+		return nil, fmt.Errorf("sum unsettled personal settlements for deposit: %w", err)
+	}
+	userAvail := teamTrunc8(teamParseDecimal(userBalRaw)).Sub(unsettledPersonal)
 	if userAvail.LessThan(amtDec) {
 		return nil, service.ErrTeamUserInsufficientFunds
 	}
@@ -908,14 +1059,14 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 	}
 
 	var lockedOwnerID int64
-	var teamBalRaw, teamFrozenRaw string
+	var teamBalRaw string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT owner_user_id, balance::text, frozen_balance::text
+		`SELECT owner_user_id, balance::text
 		   FROM teams
 		  WHERE id = $1 AND deleted_at IS NULL
 		  FOR UPDATE`,
 		teamID,
-	).Scan(&lockedOwnerID, &teamBalRaw, &teamFrozenRaw); err != nil {
+	).Scan(&lockedOwnerID, &teamBalRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrTeamNotFound
 		}
@@ -944,28 +1095,14 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 	}
 
 	// Subtract unsettled team settlement charges/holds using the same status set as
-	// GetTeamEffectiveBalance, excluding direct-PG holds whose amount is already
-	// deducted from teams.balance and tracked in teams.frozen_balance.
-	var unsettledRaw string
-	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(
-			CASE
-				WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
-				WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
-				WHEN s.status = 3 THEN s.amount_usd
-				ELSE 0
-			END
-		), 0)::text
-		FROM billing_balance_settlements AS s
-		WHERE s.team_id = $1
-			AND s.status IN (0, 1, 2, 3)
-	`, teamID).Scan(&unsettledRaw); err != nil {
+	// GetTeamEffectiveBalance. teams.balance already reflects direct-PG frozen_balance
+	// holds, so do not subtract frozen_balance a second time.
+	unsettledDec, err := sumUnsettledTeamSettlementsTx(ctx, tx, teamID)
+	if err != nil {
 		return nil, fmt.Errorf("sum unsettled team settlements for withdraw: %w", err)
 	}
 
-	teamAvail := teamTrunc8(teamParseDecimal(teamBalRaw)).
-		Sub(teamTrunc8(teamParseDecimal(teamFrozenRaw))).
-		Sub(teamTrunc8(teamParseDecimal(unsettledRaw)))
+	teamAvail := teamTrunc8(teamParseDecimal(teamBalRaw)).Sub(unsettledDec)
 	if teamAvail.LessThan(amtDec) {
 		return nil, service.ErrTeamInsufficientBalance
 	}
@@ -1245,6 +1382,7 @@ func (r *teamRepository) UpdateMemberAtomic(
 	if input.Role != nil {
 		newRole = *input.Role
 	}
+	demotedToMember := input.Role != nil && newRole == service.TeamRoleMember && target.Role != service.TeamRoleMember
 	newStatus := target.Status
 	deactivated := false
 	if input.Status != nil {
@@ -1288,6 +1426,12 @@ func (r *teamRepository) UpdateMemberAtomic(
 	if invitedBy.Valid {
 		v := invitedBy.Int64
 		target.InvitedBy = &v
+	}
+
+	if deactivated || demotedToMember {
+		if err := revokePendingInvitationsByInviterTx(ctx, tx, teamID, targetUserID); err != nil {
+			return nil, false, err
+		}
 	}
 
 	if deactivated && deactivateHook != nil {
@@ -1453,6 +1597,10 @@ func (r *teamRepository) RemoveMemberAtomic(
 		return fmt.Errorf("soft remove team member: %w", err)
 	}
 
+	if err := revokePendingInvitationsByInviterTx(ctx, tx, teamID, targetUserID); err != nil {
+		return err
+	}
+
 	if deactivateHook != nil {
 		if err := deactivateHook(ctx, tx); err != nil {
 			return fmt.Errorf("remove member hook: %w", err)
@@ -1491,11 +1639,11 @@ func (r *teamRepository) LeaveTeamAtomic(
 	}
 
 	var memberID int64
-	var role string
+	var role, status string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT id, role FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT id, role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 		teamID, userID,
-	).Scan(&memberID, &role); err != nil {
+	).Scan(&memberID, &role, &status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrTeamNotMember
 		}
@@ -1503,6 +1651,9 @@ func (r *teamRepository) LeaveTeamAtomic(
 	}
 	if role == service.TeamRoleOwner {
 		return service.ErrTeamOwnerCannotLeave
+	}
+	if status != service.TeamMemberStatusActive {
+		return service.ErrTeamNotMember
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -1514,6 +1665,10 @@ func (r *teamRepository) LeaveTeamAtomic(
 		service.TeamMemberStatusRemoved, memberID,
 	); err != nil {
 		return fmt.Errorf("mark member removed on leave: %w", err)
+	}
+
+	if err := revokePendingInvitationsByInviterTx(ctx, tx, teamID, userID); err != nil {
+		return err
 	}
 
 	if deactivateHook != nil {
@@ -1541,6 +1696,10 @@ func (r *teamRepository) TransferOwnershipAtomic(ctx context.Context, teamID, cu
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, teamBalanceWithdrawLockKey(teamID)); err != nil {
+		return nil, fmt.Errorf("lock team transfer ownership settlement gate: %w", err)
+	}
+
 	team, err := scanTeamRow(tx.QueryRowContext(ctx,
 		`SELECT `+teamSelectColumns+` FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		teamID,
@@ -1553,6 +1712,18 @@ func (r *teamRepository) TransferOwnershipAtomic(ctx context.Context, teamID, cu
 	}
 	if team.OwnerUserID != currentOwnerID {
 		return nil, service.ErrTeamForbidden
+	}
+	if team.Status != service.TeamStatusActive {
+		return nil, service.ErrTeamDisabled
+	}
+	if !teamTrunc8(decimal.NewFromFloat(team.FrozenBalance)).IsZero() {
+		return nil, service.ErrTeamFrozenBalanceNonZero
+	}
+	if !teamTrunc8(decimal.NewFromFloat(team.Balance)).IsZero() {
+		return nil, service.ErrTeamTransferRequiresZeroBalance
+	}
+	if err := ensureNoUnsettledTeamBillingTx(ctx, tx, teamID); err != nil {
+		return nil, err
 	}
 
 	var curMemberID int64
@@ -1604,12 +1775,27 @@ func (r *teamRepository) TransferOwnershipAtomic(ctx context.Context, teamID, cu
 		return nil, service.ErrTeamSubsiteMismatch
 	}
 
+	var ownedCount int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM teams WHERE owner_user_id = $1 AND deleted_at IS NULL`,
+		targetUserID,
+	).Scan(&ownedCount); err != nil {
+		return nil, fmt.Errorf("count target owned teams for transfer: %w", err)
+	}
+	if ownedCount >= service.TeamDefaultMaxOwnedTeams {
+		return nil, service.ErrTeamLimitReached
+	}
+
 	// Demote current owner BEFORE promoting new owner to satisfy uq_team_members_owner.
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE team_members SET role = $1, updated_at = NOW() WHERE id = $2`,
 		service.TeamRoleAdmin, curMemberID,
 	); err != nil {
 		return nil, fmt.Errorf("demote current owner: %w", err)
+	}
+
+	if err := revokePendingAdminInvitationsByInviterTx(ctx, tx, teamID, currentOwnerID); err != nil {
+		return nil, err
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -1673,19 +1859,41 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 	if inviterRole != service.TeamRoleOwner && inviterRole != service.TeamRoleAdmin {
 		return nil, service.ErrTeamForbidden
 	}
+	if input.Role != service.TeamRoleAdmin && input.Role != service.TeamRoleMember {
+		return nil, service.ErrTeamInvalidInput
+	}
+	if input.Role == service.TeamRoleAdmin && inviterRole != service.TeamRoleOwner {
+		return nil, service.ErrTeamForbidden
+	}
+
+	var pendingCount int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*)
+		   FROM team_invitations
+		  WHERE team_id = $1
+		    AND status = $2
+		    AND expires_at > NOW()
+		    AND used_count < max_uses`,
+		input.TeamID, service.TeamInviteStatusPending,
+	).Scan(&pendingCount); err != nil {
+		return nil, fmt.Errorf("count pending team invitations: %w", err)
+	}
+	if pendingCount >= service.TeamMaxPendingInvitations {
+		return nil, service.ErrTeamPendingInvitationsLimit
+	}
 
 	var resolvedInviteeID sql.NullInt64
 	inviteeEmail := strings.TrimSpace(input.InviteeEmail)
 	if input.InviteType == service.TeamInviteTypeDirect {
 		if input.InviteeUserID != nil && *input.InviteeUserID > 0 {
-			var uEmail string
+			var uStatus string
 			var uSubsite sql.NullInt64
 			if err := tx.QueryRowContext(ctx,
-				`SELECT email, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`,
+				`SELECT status, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`,
 				*input.InviteeUserID,
-			).Scan(&uEmail, &uSubsite); err != nil {
+			).Scan(&uStatus, &uSubsite); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return nil, service.ErrUserNotFound
+					return nil, service.ErrTeamInviteeUnavailable
 				}
 				return nil, fmt.Errorf("load invitee user: %w", err)
 			}
@@ -1694,36 +1902,15 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 				v := uSubsite.Int64
 				uSubsitePtr = &v
 			}
-			if !int64PtrEqual(team.SubsiteID, uSubsitePtr) {
-				return nil, service.ErrTeamSubsiteMismatch
+			// Return a uniform error for inactive or cross-subsite users so callers
+			// cannot enumerate user status or tenant membership via UID probing.
+			if uStatus != service.StatusActive || !int64PtrEqual(team.SubsiteID, uSubsitePtr) {
+				return nil, service.ErrTeamInviteeUnavailable
 			}
 			resolvedInviteeID = sql.NullInt64{Int64: *input.InviteeUserID, Valid: true}
-			if inviteeEmail == "" {
-				inviteeEmail = uEmail
-			}
-		} else if inviteeEmail != "" {
-			var uID int64
-			var uSubsite sql.NullInt64
-			err := tx.QueryRowContext(ctx,
-				`SELECT id, subsite_id FROM users WHERE LOWER(email) = LOWER($1) AND deleted_at IS NULL LIMIT 1`,
-				inviteeEmail,
-			).Scan(&uID, &uSubsite)
-			if err == nil {
-				var uSubsitePtr *int64
-				if uSubsite.Valid {
-					v := uSubsite.Int64
-					uSubsitePtr = &v
-				}
-				if !int64PtrEqual(team.SubsiteID, uSubsitePtr) {
-					return nil, service.ErrTeamSubsiteMismatch
-				}
-				resolvedInviteeID = sql.NullInt64{Int64: uID, Valid: true}
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return nil, fmt.Errorf("lookup invitee by email: %w", err)
-			}
-		}
+			// Never copy or echo another user's email from users table into invitation DTOs.
+			inviteeEmail = ""
 
-		if resolvedInviteeID.Valid {
 			var existingID int64
 			if err := tx.QueryRowContext(ctx,
 				`SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL`,
@@ -1732,6 +1919,25 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 				return nil, service.ErrTeamAlreadyMember
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return nil, fmt.Errorf("check existing team member: %w", err)
+			}
+		} else if inviteeEmail != "" {
+			// Only check whether this email already belongs to a member of THIS team;
+			// do not resolve arbitrary global users or leak cross-site existence/UIDs.
+			var existingID int64
+			if err := tx.QueryRowContext(ctx,
+				`SELECT tm.id
+				   FROM team_members tm
+				   INNER JOIN users u ON u.id = tm.user_id
+				  WHERE tm.team_id = $1
+				    AND tm.deleted_at IS NULL
+				    AND u.deleted_at IS NULL
+				    AND LOWER(u.email) = LOWER($2)
+				  LIMIT 1`,
+				input.TeamID, inviteeEmail,
+			).Scan(&existingID); err == nil {
+				return nil, service.ErrTeamAlreadyMember
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("check existing team member by email: %w", err)
 			}
 		}
 	}
@@ -1888,15 +2094,18 @@ func (r *teamRepository) RevokeInvitationAtomic(ctx context.Context, teamID, act
 		return service.ErrTeamForbidden
 	}
 
-	var status string
+	var inviteRole, status string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT status FROM team_invitations WHERE id = $1 AND team_id = $2 FOR UPDATE`,
+		`SELECT role, status FROM team_invitations WHERE id = $1 AND team_id = $2 FOR UPDATE`,
 		inviteID, teamID,
-	).Scan(&status); err != nil {
+	).Scan(&inviteRole, &status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrTeamInvitationNotFound
 		}
 		return fmt.Errorf("lock invitation for revoke: %w", err)
+	}
+	if inviteRole == service.TeamRoleAdmin && actorRole != service.TeamRoleOwner {
+		return service.ErrTeamForbidden
 	}
 	if status != service.TeamInviteStatusPending {
 		return service.ErrTeamInvitationInvalid
@@ -1925,11 +2134,13 @@ func (r *teamRepository) ListMyInvitations(ctx context.Context, userID int64, us
 		        i.max_uses, i.used_count, i.status, i.expires_at, i.created_at, i.updated_at
 		   FROM team_invitations i
 		   INNER JOIN teams t ON t.id = i.team_id AND t.deleted_at IS NULL AND t.status = 'active'
+		   INNER JOIN users viewer ON viewer.id = $1 AND viewer.deleted_at IS NULL
 		   LEFT JOIN users u ON u.id = i.inviter_user_id
 		  WHERE i.status = 'pending'
 		    AND i.invite_type = 'direct'
 		    AND i.expires_at > NOW()
 		    AND i.used_count < i.max_uses
+		    AND t.subsite_id IS NOT DISTINCT FROM viewer.subsite_id
 		    AND (i.invitee_user_id = $1 OR ($2 <> '' AND i.invitee_user_id IS NULL AND LOWER(i.invitee_email) = LOWER($2)))
 		  ORDER BY i.created_at DESC, i.id DESC`,
 		userID, strings.TrimSpace(userEmail),
@@ -2130,6 +2341,37 @@ func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause
 	}
 
 	if invStatus != service.TeamInviteStatusPending || usedCount >= maxUses || !expiresAt.After(time.Now()) {
+		return nil, service.ErrTeamInvitationInvalid
+	}
+
+	// Re-verify that the inviter still holds active authority for the granted role
+	// so demoted/removed admins cannot leave usable backdoor invitations behind.
+	if !inviterUID.Valid || inviterUID.Int64 <= 0 {
+		return nil, service.ErrTeamInvitationInvalid
+	}
+	var inviterRole, inviterStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR SHARE`,
+		teamID, inviterUID.Int64,
+	).Scan(&inviterRole, &inviterStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrTeamInvitationInvalid
+		}
+		return nil, fmt.Errorf("verify inviter membership on accept: %w", err)
+	}
+	if inviterStatus != service.TeamMemberStatusActive {
+		return nil, service.ErrTeamInvitationInvalid
+	}
+	switch role {
+	case service.TeamRoleAdmin:
+		if inviterRole != service.TeamRoleOwner {
+			return nil, service.ErrTeamInvitationInvalid
+		}
+	case service.TeamRoleMember:
+		if inviterRole != service.TeamRoleOwner && inviterRole != service.TeamRoleAdmin {
+			return nil, service.ErrTeamInvitationInvalid
+		}
+	default:
 		return nil, service.ErrTeamInvitationInvalid
 	}
 

@@ -638,9 +638,7 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 	return deleteAPIKeySecretRow(ctx, exec, id)
 }
 
-func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
-	q := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
-
+func (r *apiKeyRepository) applyAPIKeyListFilters(q *dbent.APIKeyQuery, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
 	if filters.Search != "" {
 		// 明文列在阶段 B 清理后为 NULL，按前缀搜索必须落在 key_prefix 上，
 		// 否则列表搜索会在新版上静默失效。
@@ -662,6 +660,11 @@ func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service
 	}
 
 	return q
+}
+
+func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
+	q := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
+	return r.applyAPIKeyListFilters(q, filters)
 }
 
 func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, params pagination.PaginationParams, filters service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
@@ -698,6 +701,28 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 
 func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
 	keys, err := r.apiKeyListByUserIDQuery(userID, filters).
+		WithGroup().
+		Order(dbent.Asc(apikey.FieldID)).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	outKeys := make([]service.APIKey, 0, len(keys))
+	for i := range keys {
+		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+	}
+	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
+		return nil, err
+	}
+	return outKeys, nil
+}
+
+// ListAllByUserIDIncludingTeams returns all non-deleted API keys owned by userID
+// across both personal and team scopes (used by security gates such as KeyRotationGate).
+func (r *apiKeyRepository) ListAllByUserIDIncludingTeams(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
+	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
+	keys, err := r.applyAPIKeyListFilters(q, filters).
 		WithGroup().
 		Order(dbent.Asc(apikey.FieldID)).
 		All(ctx)

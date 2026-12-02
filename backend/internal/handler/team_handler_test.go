@@ -378,14 +378,19 @@ func TestTeamHandler_VerificationGatingAndFlow(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, wUak.Code)
 	require.Contains(t, wUak.Body.String(), "PERSONAL_API_KEY_FORBIDDEN")
 
-	// 2. Create team + deposit
+	// 2. Create team + deposit (requires sensitive verification)
 	r := setupTeamHandlerTestRouter(h, 11, service.AuditAuthMethodJWT)
 	wCreate := httptest.NewRecorder()
 	r.ServeHTTP(wCreate, httptest.NewRequest(http.MethodPost, "/api/v1/teams", bytes.NewBufferString(`{"name":"Team Rocket"}`)))
 	require.Equal(t, http.StatusOK, wCreate.Code)
 
+	wDepNoVerify := httptest.NewRecorder()
+	r.ServeHTTP(wDepNoVerify, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/wallet/deposit", bytes.NewBufferString(`{"amount":40}`)))
+	require.Equal(t, http.StatusBadRequest, wDepNoVerify.Code)
+	require.Contains(t, wDepNoVerify.Body.String(), "VERIFY_REQUIRED")
+
 	wDep := httptest.NewRecorder()
-	r.ServeHTTP(wDep, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/wallet/deposit", bytes.NewBufferString(`{"amount":40}`)))
+	r.ServeHTTP(wDep, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/wallet/deposit", bytes.NewBufferString(`{"amount":40,"verification":{"method":"password","password":"team-pass-123"}}`)))
 	require.Equal(t, http.StatusOK, wDep.Code)
 
 	// 3. Create invite + anonymous preview

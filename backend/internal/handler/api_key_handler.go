@@ -382,7 +382,12 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		response.BadRequest(c, "Invalid key ID")
 		return
 	}
-	if existing, gErr := h.apiKeyService.GetByID(c.Request.Context(), keyID); gErr == nil && existing != nil && existing.TeamID != nil {
+	existing, gErr := h.apiKeyService.GetByID(c.Request.Context(), keyID)
+	if gErr != nil {
+		response.ErrorFrom(c, gErr)
+		return
+	}
+	if existing == nil || existing.TeamID != nil {
 		response.NotFound(c, "API key not found")
 		return
 	}
@@ -585,7 +590,12 @@ func (h *APIKeyHandler) Delete(c *gin.Context) {
 		response.BadRequest(c, "Invalid key ID")
 		return
 	}
-	if existing, gErr := h.apiKeyService.GetByID(c.Request.Context(), keyID); gErr == nil && existing != nil && existing.TeamID != nil {
+	existing, gErr := h.apiKeyService.GetByID(c.Request.Context(), keyID)
+	if gErr != nil {
+		response.ErrorFrom(c, gErr)
+		return
+	}
+	if existing == nil || existing.TeamID != nil {
 		response.NotFound(c, "API key not found")
 		return
 	}

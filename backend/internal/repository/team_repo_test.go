@@ -135,9 +135,12 @@ func TestTeamRepo_DepositToTeamAtomic_TransfersAndIdempotentReplay(t *testing.T)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action, amount::text, team_balance_after::text, user_balance_after::text, ref_id, note, created_at`)).
 		WithArgs(int64(5), "ref-dep-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(22)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "status"}).AddRow("50.00000000", "5.00000000", service.StatusActive))
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL.*s\.status IN \(0, 1, 2, 3\)`).
+		WithArgs(int64(22)).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("5.00000000"))
 	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE users`)).
 		WithArgs("25.00000000", int64(22)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("25.00000000"))
@@ -179,7 +182,7 @@ func TestTeamRepo_DepositToTeamAtomic_TransfersAndIdempotentReplay(t *testing.T)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestTeamRepo_WithdrawFromTeamAtomic_RespectsFrozenBalance(t *testing.T) {
+func TestTeamRepo_WithdrawFromTeamAtomic_RespectsUnsettledWithoutDoubleDeductingFrozen(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -187,35 +190,51 @@ func TestTeamRepo_WithdrawFromTeamAtomic_RespectsFrozenBalance(t *testing.T) {
 
 	repo := NewTeamRepository(db)
 	ctx := context.Background()
+	now := time.Now().UTC()
 
-	// 1. Frozen balance alone blocks withdrawal (after acquiring per-team advisory xact lock and checking unsettled settlements).
+	// 1. teams.balance is already net of frozen_balance, so withdrawing 20 from balance=30
+	// with 0 unsettled settlements MUST succeed (no frozen_balance double-deduction).
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
 		WithArgs(teamBalanceWithdrawLockKey(5)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text`)).
 		WithArgs(int64(5)).
-		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "30.00000000", "12.00000000"))
+		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance"}).AddRow(int64(11), "30.00000000"))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 		WithArgs(int64(5), "ref-wd-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
 	mock.ExpectQuery(`(?s)NOT LIKE 'pg-direct-hold:%'.*FROM billing_balance_settlements AS s.*s\.status IN \(0, 1, 2, 3\)`).
 		WithArgs(int64(5)).
 		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
-	mock.ExpectRollback()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+		WithArgs(int64(11)).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.StatusActive))
+	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE teams`)).
+		WithArgs("20.00000000", int64(5)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("10.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE users`)).
+		WithArgs("20.00000000", int64(11)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("120.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO team_wallet_ledger`)).
+		WithArgs(int64(5), int64(11), service.TeamWalletActionWithdraw, "-20.00000000", "10.00000000", "120.00000000", "ref-wd-1", "").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(901), now))
+	mock.ExpectCommit()
 
-	_, err = repo.WithdrawFromTeamAtomic(ctx, 5, 11, decimal.NewFromInt(20), "ref-wd-1", "")
-	require.ErrorIs(t, err, service.ErrTeamInsufficientBalance)
+	wdRes, err := repo.WithdrawFromTeamAtomic(ctx, 5, 11, decimal.NewFromInt(20), "ref-wd-1", "")
+	require.NoError(t, err)
+	require.InDelta(t, 10.0, wdRes.TeamBalance, 1e-6)
+	require.InDelta(t, 120.0, wdRes.UserBalance, 1e-6)
 	require.NoError(t, mock.ExpectationsWereMet())
 
-	// 2. Unsettled team settlements (holds/deferred debits) also reduce withdrawable balance.
+	// 2. Unsettled team settlements (holds/deferred debits) reduce withdrawable balance.
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
 		WithArgs(teamBalanceWithdrawLockKey(5)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text`)).
 		WithArgs(int64(5)).
-		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "30.00000000", "0.00000000"))
+		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance"}).AddRow(int64(11), "30.00000000"))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 		WithArgs(int64(5), "ref-wd-2").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
@@ -251,7 +270,7 @@ func TestTeamRepo_DissolveTeamAtomic_ChecksFrozenAndRefundsOwner(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrTeamFrozenBalanceNonZero)
 	require.NoError(t, mock.ExpectationsWereMet())
 
-	// 2. Zero frozen_balance refunds remaining balance + invokes txHook
+	// 2. Zero frozen_balance and no unsettled billing refunds remaining balance + invokes txHook
 	hookCalled := false
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
@@ -264,6 +283,12 @@ func TestTeamRepo_DissolveTeamAtomic_ChecksFrozenAndRefundsOwner(t *testing.T) {
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM media_billing_jobs`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM gemini_cached_contents`)).
+		WithArgs(int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM batch_image_jobs`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
@@ -308,6 +333,9 @@ func TestTeamRepo_TransferOwnershipAtomic_DemotesFirstAndChecksSubsite(t *testin
 
 	// Subsite mismatch rejected
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+		WithArgs(teamBalanceWithdrawLockKey(3)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT `)).
 		WithArgs(int64(3)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -320,6 +348,18 @@ func TestTeamRepo_TransferOwnershipAtomic_DemotesFirstAndChecksSubsite(t *testin
 			int64(3), "SubTeam", "", int64(10), int64(4), service.TeamStatusActive,
 			0.0, 0.0, 20, 50, true, nil, 0.0, nil, nil, 0.0, nil, now, now, nil,
 		))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM billing_balance_settlements`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM media_billing_jobs`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM gemini_cached_contents`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM batch_image_jobs`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2 AND role = $3`)).
 		WithArgs(int64(3), int64(10), service.TeamRoleOwner, service.TeamMemberStatusActive).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(51)))
@@ -335,8 +375,11 @@ func TestTeamRepo_TransferOwnershipAtomic_DemotesFirstAndChecksSubsite(t *testin
 	require.ErrorIs(t, err, service.ErrTeamSubsiteMismatch)
 	require.NoError(t, mock.ExpectationsWereMet())
 
-	// Matching subsite demotes current owner before promoting target
+	// Matching subsite demotes current owner before promoting target and revokes demoted owner's pending admin invites
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+		WithArgs(teamBalanceWithdrawLockKey(3)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT `)).
 		WithArgs(int64(3)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -349,6 +392,18 @@ func TestTeamRepo_TransferOwnershipAtomic_DemotesFirstAndChecksSubsite(t *testin
 			int64(3), "SubTeam", "", int64(10), int64(4), service.TeamStatusActive,
 			0.0, 0.0, 20, 50, true, nil, 0.0, nil, nil, 0.0, nil, now, now, nil,
 		))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM billing_balance_settlements`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM media_billing_jobs`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM gemini_cached_contents`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM batch_image_jobs`)).
+		WithArgs(int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2 AND role = $3`)).
 		WithArgs(int64(3), int64(10), service.TeamRoleOwner, service.TeamMemberStatusActive).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(51)))
@@ -358,8 +413,14 @@ func TestTeamRepo_TransferOwnershipAtomic_DemotesFirstAndChecksSubsite(t *testin
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(20)).
 		WillReturnRows(sqlmock.NewRows([]string{"status", "subsite_id"}).AddRow(service.StatusActive, int64(4)))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM teams WHERE owner_user_id = $1 AND deleted_at IS NULL`)).
+		WithArgs(int64(20)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE team_members SET role = $1, updated_at = NOW() WHERE id = $2`)).
 		WithArgs(service.TeamRoleAdmin, int64(51)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE team_invitations`)).
+		WithArgs(service.TeamInviteStatusRevoked, int64(3), int64(10), service.TeamRoleAdmin, service.TeamInviteStatusPending).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE team_members SET role = $1, updated_at = NOW() WHERE id = $2`)).
 		WithArgs(service.TeamRoleOwner, int64(52)).
@@ -416,6 +477,9 @@ func TestTeamRepo_AcceptInvitationByTokenHashAtomic_SuccessAndMemberCap(t *testi
 			"id", "team_id", "inviter_user_id", "invitee_user_id", "invitee_email",
 			"invite_type", "role", "max_uses", "used_count", "status", "expires_at",
 		}).AddRow(int64(77), int64(5), int64(11), nil, "", service.TeamInviteTypeLink, service.TeamRoleMember, 5, 1, service.TeamInviteStatusPending, future))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR SHARE`)).
+		WithArgs(int64(5), int64(11)).
+		WillReturnRows(sqlmock.NewRows([]string{"role", "status"}).AddRow(service.TeamRoleOwner, service.TeamMemberStatusActive))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(5), int64(33)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))

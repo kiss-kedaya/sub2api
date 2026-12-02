@@ -67,7 +67,21 @@ func (c *billingCache) RenewTeamInflightBalance(ctx context.Context, teamID int6
 	return n == 1, nil
 }
 
+func (c *billingCache) HasActiveTeamInflightBalance(ctx context.Context, teamID int64) (bool, error) {
+	if c == nil || c.rdb == nil || teamID <= 0 {
+		return false, nil
+	}
+	zkey, hkey := billingTeamInflightKeys(teamID)
+	now := time.Now().UnixMilli()
+	n, err := activeInflightBalanceCountScript.Run(ctx, c.rdb, []string{zkey, hkey}, now).Int64()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 var (
 	_ service.TeamInflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.TeamInflightBalanceReservationRenewer = (*billingCache)(nil)
+	_ service.TeamInflightBalanceActivityChecker    = (*billingCache)(nil)
 )

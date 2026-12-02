@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -76,6 +77,66 @@ func (s *TeamService) invalidateUserAuthCache(ctx context.Context, userID int64)
 	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
 	defer cancel()
 	s.authCache.InvalidateAuthCacheByUserID(invCtx, userID)
+}
+
+func (s *TeamService) ensureNoActiveTeamInflight(ctx context.Context, teamID int64) error {
+	if s == nil || s.billingCache == nil || teamID <= 0 {
+		return nil
+	}
+	active, err := s.billingCache.HasActiveTeamInflightBalance(ctx, teamID)
+	if err != nil {
+		return ErrServiceUnavailable.WithCause(err)
+	}
+	if active {
+		return ErrTeamInflightRequestsActive
+	}
+	return nil
+}
+
+func (s *TeamService) ensureNoActiveUserInflight(ctx context.Context, userID int64) error {
+	if s == nil || s.billingCache == nil || userID <= 0 {
+		return nil
+	}
+	active, err := s.billingCache.HasActiveUserInflightBalance(ctx, userID)
+	if err != nil {
+		return ErrServiceUnavailable.WithCause(err)
+	}
+	if active {
+		return ErrUserInflightRequestsActive
+	}
+	return nil
+}
+
+func validateTeamInviteeEmail(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > 254 {
+		return "", teamInvalidInput("invitee_email must not exceed 254 characters")
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f || trimmed[i] == ' ' || trimmed[i] == '\t' || trimmed[i] == '<' || trimmed[i] == '>' {
+			return "", teamInvalidInput("invalid invitee_email format")
+		}
+	}
+	sanitized := textsanitize.PlainTextMax(trimmed, 254)
+	if sanitized != trimmed {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	parsed, err := mail.ParseAddress(sanitized)
+	if err != nil || parsed.Address != sanitized {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	at := strings.LastIndexByte(sanitized, '@')
+	if at <= 0 || at >= len(sanitized)-1 || strings.IndexByte(sanitized, '@') != at {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	domain := sanitized[at+1:]
+	if !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	return sanitized, nil
 }
 
 func generateTeamRandomHex(numBytes int) (string, error) {
@@ -400,6 +461,9 @@ func (s *TeamService) DissolveTeam(ctx context.Context, teamID, ownerUserID int6
 	if err := s.ensureEnabled(ctx); err != nil {
 		return nil, err
 	}
+	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
+		return nil, err
+	}
 	suffix, err := generateTeamRandomHex(8)
 	if err != nil {
 		return nil, fmt.Errorf("generate dissolve ref id: %w", err)
@@ -423,6 +487,9 @@ func (s *TeamService) DissolveTeam(ctx context.Context, teamID, ownerUserID int6
 		syncCommittedTeamLiveBalanceAdjustment(s.billingCache, teamID, refID+":team", -res.RefundedAmount)
 		s.invalidateUserAuthCache(ctx, ownerUserID)
 	}
+	if s.billingCache != nil {
+		s.billingCache.RetireTeamLiveBalanceIfIdle(ctx, teamID)
+	}
 	if s.hooks != nil {
 		s.hooks.AfterTeamDissolved(ctx, teamID)
 		s.hooks.OnTeamBalanceOrStatusChanged(ctx, teamID)
@@ -441,6 +508,9 @@ func (s *TeamService) DepositToTeam(
 	}
 	amtDec, err := validateTeamMonetaryFloat(amount, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureNoActiveUserInflight(ctx, actorUserID); err != nil {
 		return nil, err
 	}
 	cleanRef := textsanitize.PlainTextMax(refID, 128)
@@ -484,6 +554,9 @@ func (s *TeamService) WithdrawFromTeam(
 	}
 	amtDec, err := validateTeamMonetaryFloat(amount, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
 		return nil, err
 	}
 	cleanRef := textsanitize.PlainTextMax(refID, 128)
@@ -707,6 +780,9 @@ func (s *TeamService) TransferOwnership(ctx context.Context, teamID, currentOwne
 	if targetUserID <= 0 || targetUserID == currentOwnerID {
 		return nil, teamInvalidInput("valid target user_id is required")
 	}
+	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
+		return nil, err
+	}
 	updated, err := s.teamRepo.TransferOwnershipAtomic(ctx, teamID, currentOwnerID, targetUserID)
 	if err != nil {
 		return nil, err
@@ -745,11 +821,21 @@ func (s *TeamService) CreateInvitation(
 		return nil, teamInvalidInput("invitation role must be admin or member")
 	}
 
-	inviteeEmail := strings.TrimSpace(req.InviteeEmail)
 	var inviteeUserID *int64
-	if req.InviteeUserID != nil && *req.InviteeUserID > 0 {
+	if req.InviteeUserID != nil {
+		if *req.InviteeUserID <= 0 {
+			return nil, teamInvalidInput("invitee_user_id must be positive")
+		}
 		v := *req.InviteeUserID
 		inviteeUserID = &v
+	}
+	inviteeEmail := ""
+	if inviteType == TeamInviteTypeDirect && inviteeUserID == nil {
+		validatedEmail, emailErr := validateTeamInviteeEmail(req.InviteeEmail)
+		if emailErr != nil {
+			return nil, emailErr
+		}
+		inviteeEmail = validatedEmail
 	}
 
 	maxUses := 1

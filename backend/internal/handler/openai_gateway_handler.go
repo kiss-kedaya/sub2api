@@ -2364,11 +2364,26 @@ type openAIWSGroupLookup interface {
 }
 
 var (
-	errOpenAIWSAPIKeyDisabled    = errors.New("api key is no longer active")
-	errOpenAIWSUserDisabled      = errors.New("user is no longer active")
-	errOpenAIWSGroupDisabled     = errors.New("group is no longer active")
-	errOpenAIWSGroupUnauthorized = errors.New("group is no longer authorized")
+	errOpenAIWSAPIKeyDisabled         = errors.New("api key is no longer active")
+	errOpenAIWSUserDisabled           = errors.New("user is no longer active")
+	errOpenAIWSGroupDisabled          = errors.New("group is no longer active")
+	errOpenAIWSGroupUnauthorized      = errors.New("group is no longer authorized")
+	errOpenAIWSTeamDisabled           = errors.New("team is no longer active")
+	errOpenAIWSTeamMemberInactive     = errors.New("team member is no longer active")
+	errOpenAIWSTeamMemberQuotaExhaust = errors.New("team member quota exhausted")
+	errOpenAIWSTeamBudgetExhausted    = errors.New("team budget limit exceeded")
+	errOpenAIWSTeamSubsiteMismatch    = errors.New("team subsite mismatch")
 )
+
+func openAIWSInt64PtrEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
 
 func openAIWSLookupCanQuery(lookup openAIWSAPIKeyLookup) bool {
 	if lookup == nil {
@@ -2392,6 +2407,16 @@ func openAIWSAPIKeyCloseStatusAndReason(err error) (coderws.StatusCode, string) 
 		return coderws.StatusPolicyViolation, "group is no longer active"
 	case errors.Is(err, errOpenAIWSGroupUnauthorized):
 		return coderws.StatusPolicyViolation, "group is no longer authorized"
+	case errors.Is(err, errOpenAIWSTeamDisabled):
+		return coderws.StatusPolicyViolation, "team is no longer active"
+	case errors.Is(err, errOpenAIWSTeamMemberInactive):
+		return coderws.StatusPolicyViolation, "team member is no longer active"
+	case errors.Is(err, errOpenAIWSTeamMemberQuotaExhaust):
+		return coderws.StatusPolicyViolation, "team member quota exhausted"
+	case errors.Is(err, errOpenAIWSTeamBudgetExhausted):
+		return coderws.StatusPolicyViolation, "team budget limit exceeded"
+	case errors.Is(err, errOpenAIWSTeamSubsiteMismatch):
+		return coderws.StatusPolicyViolation, "team subsite mismatch"
 	case errors.Is(err, errOpenAIWSAPIKeyDisabled):
 		return coderws.StatusPolicyViolation, "api key disabled"
 	case errors.Is(err, service.ErrAPIKeyNotFound):
@@ -2438,14 +2463,45 @@ func validateOpenAIWSTurnAPIKey(key *service.APIKey, requireExplicitActive bool)
 		if requireExplicitActive {
 			return errOpenAIWSUserDisabled
 		}
-		return nil
-	}
-	if requireExplicitActive {
+	} else if requireExplicitActive {
 		if !key.User.IsActive() {
 			return errOpenAIWSUserDisabled
 		}
 	} else if key.User.Status != "" && !key.User.IsActive() {
 		return errOpenAIWSUserDisabled
+	}
+
+	if key.TeamID != nil && *key.TeamID > 0 {
+		if key.Team != nil && key.Team.ID > 0 && key.Team.ID != *key.TeamID {
+			return errOpenAIWSTeamDisabled
+		}
+		if requireExplicitActive {
+			if key.Team == nil || !key.Team.IsActive() {
+				return errOpenAIWSTeamDisabled
+			}
+			if key.TeamMember == nil || !key.TeamMember.IsActive() {
+				return errOpenAIWSTeamMemberInactive
+			}
+		} else {
+			if key.Team != nil && key.Team.Status != "" && !key.Team.IsActive() {
+				return errOpenAIWSTeamDisabled
+			}
+			if key.TeamMember != nil && key.TeamMember.Status != "" && !key.TeamMember.IsActive() {
+				return errOpenAIWSTeamMemberInactive
+			}
+		}
+		if key.Team != nil && key.User != nil && !openAIWSInt64PtrEqual(key.Team.SubsiteID, key.User.SubsiteID) {
+			return errOpenAIWSTeamSubsiteMismatch
+		}
+		if key.TeamMember != nil && key.TeamMember.IsQuotaExhausted() {
+			return errOpenAIWSTeamMemberQuotaExhaust
+		}
+		if key.Team != nil && key.Team.IsBudgetExhausted() {
+			return errOpenAIWSTeamBudgetExhausted
+		}
+		if key.Group != nil && (key.Group.IsSubscriptionType() || key.Group.IsSelfOperated()) {
+			return errOpenAIWSGroupUnauthorized
+		}
 	}
 	return nil
 }
@@ -2539,7 +2595,7 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 	if err != nil {
 		return nil, err
 	}
-	if latest == nil || latest.ID != conn.ID {
+	if latest == nil || latest.ID != conn.ID || !openAIWSInt64PtrEqual(conn.TeamID, latest.TeamID) {
 		return nil, service.ErrAPIKeyNotFound
 	}
 	if err := validateOpenAIWSTurnAPIKey(latest, true); err != nil {
@@ -2567,6 +2623,38 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 	}
 	if latest.User != nil {
 		turnKey.User = latest.User
+	}
+	if latest.Team != nil {
+		teamCopy := *latest.Team
+		if latest.Team.SubsiteID != nil {
+			subID := *latest.Team.SubsiteID
+			teamCopy.SubsiteID = &subID
+		}
+		if latest.Team.DailyLimitUSD != nil {
+			v := *latest.Team.DailyLimitUSD
+			teamCopy.DailyLimitUSD = &v
+		}
+		if latest.Team.DailyWindowStart != nil {
+			t := *latest.Team.DailyWindowStart
+			teamCopy.DailyWindowStart = &t
+		}
+		if latest.Team.MonthlyLimitUSD != nil {
+			v := *latest.Team.MonthlyLimitUSD
+			teamCopy.MonthlyLimitUSD = &v
+		}
+		if latest.Team.MonthlyWindowStart != nil {
+			t := *latest.Team.MonthlyWindowStart
+			teamCopy.MonthlyWindowStart = &t
+		}
+		turnKey.Team = &teamCopy
+	} else {
+		turnKey.Team = nil
+	}
+	if latest.TeamMember != nil {
+		memberCopy := *latest.TeamMember
+		turnKey.TeamMember = &memberCopy
+	} else {
+		turnKey.TeamMember = nil
 	}
 	var boundGroupID int64
 	if conn.GroupID != nil && *conn.GroupID > 0 {
@@ -2598,6 +2686,9 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 				return nil, errOpenAIWSGroupDisabled
 			}
 			if conn.Group != nil && (liveGroup.Platform != conn.Group.Platform || liveGroup.SubscriptionType != conn.Group.SubscriptionType) {
+				return nil, errOpenAIWSGroupUnauthorized
+			}
+			if turnKey.TeamID != nil && *turnKey.TeamID > 0 && (liveGroup.IsSubscriptionType() || liveGroup.IsSelfOperated()) {
 				return nil, errOpenAIWSGroupUnauthorized
 			}
 			turnKey.Group = liveGroup

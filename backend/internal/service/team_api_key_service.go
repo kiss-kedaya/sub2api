@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -121,6 +122,15 @@ func (s *APIKeyService) validateTeamAPIKeyGroupRoutes(
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("get group: %w", err)
 		}
+		if group == nil {
+			return nil, nil, nil, ErrGroupNotAllowed
+		}
+		if group.IsSelfOperated() {
+			return nil, nil, nil, ErrTeamSelfOperatedNotSupported
+		}
+		if group.Status != StatusActive {
+			return nil, nil, nil, ErrGroupNotAllowed
+		}
 		if group.IsSubscriptionType() {
 			return nil, nil, nil, ErrTeamSubscriptionNotSupported
 		}
@@ -198,13 +208,27 @@ func (s *APIKeyService) AuthorizeTeamAPIKeyEdit(ctx context.Context, teamID, key
 	if apiKey == nil || apiKey.TeamID == nil || *apiKey.TeamID != teamID {
 		return nil, nil, nil, ErrAPIKeyNotFound
 	}
+	if apiKey.UserID == callerUserID {
+		if member.Role != TeamRoleOwner && member.Role != TeamRoleAdmin && !team.AllowMemberKeyCreation {
+			return nil, nil, nil, ErrTeamForbidden
+		}
+		return team, member, apiKey, nil
+	}
 	if member.Role != TeamRoleOwner && member.Role != TeamRoleAdmin {
-		if !team.AllowMemberKeyCreation {
+		return nil, nil, nil, ErrTeamForbidden
+	}
+	keyOwnerMember, err := s.teamRepo.GetMember(ctx, teamID, apiKey.UserID)
+	if err != nil {
+		if errors.Is(err, ErrTeamNotMember) {
 			return nil, nil, nil, ErrTeamForbidden
 		}
-		if apiKey.UserID != callerUserID {
-			return nil, nil, nil, ErrTeamForbidden
-		}
+		return nil, nil, nil, fmt.Errorf("get team key owner membership: %w", err)
+	}
+	if keyOwnerMember == nil || keyOwnerMember.Status != TeamMemberStatusActive {
+		return nil, nil, nil, ErrTeamForbidden
+	}
+	if member.Role == TeamRoleAdmin && keyOwnerMember.Role != TeamRoleMember {
+		return nil, nil, nil, ErrTeamForbidden
 	}
 	return team, member, apiKey, nil
 }
@@ -350,9 +374,13 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 	if err := validateUpdateAPIKeyRequest(req); err != nil {
 		return nil, err
 	}
-	team, member, apiKey, err := s.AuthorizeTeamAPIKeyEdit(ctx, teamID, keyID, callerUserID)
+	team, _, apiKey, err := s.AuthorizeTeamAPIKeyEdit(ctx, teamID, keyID, callerUserID)
 	if err != nil {
 		return nil, err
+	}
+	// Only the creator of a team key may rotate it and receive a fresh plaintext credential.
+	if req.RegenerateKey && apiKey.UserID != callerUserID {
+		return nil, ErrTeamForbidden
 	}
 	if team.Status != TeamStatusActive && (req.RegenerateKey || (req.Status != nil && *req.Status == StatusActive)) {
 		return nil, ErrTeamDisabled
@@ -372,7 +400,9 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 	var fields APIKeyUpdateFields
 	originalStatus := apiKey.Status
 
-	if originalStatus == StatusAPIKeyDisabled && member.Role == TeamRoleMember {
+	// Keys disabled by platform admin / subsite owner / team deactivation cannot be
+	// reactivated, downgraded to inactive, or rotated by ANY team role (owner/admin/member).
+	if originalStatus == StatusAPIKeyDisabled {
 		if req.RegenerateKey || (req.Status != nil && *req.Status != StatusAPIKeyDisabled) {
 			return nil, ErrAPIKeyDisabledByAdmin
 		}
@@ -380,6 +410,7 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 
 	rotatedFrom := ""
 	rotatedFromHash := ""
+	shouldClearRiskDisabled := false
 	if req.RegenerateKey {
 		next, err := s.regenerateAPIKeyValue(ctx)
 		if err != nil {
@@ -392,10 +423,10 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 		apiKey.KeyPrefix = ""
 		apiKey.EnsureKeyHash()
 		fields.Key = true
-		if apiKey.Status == StatusAPIKeyInactive || (originalStatus == StatusAPIKeyDisabled && (member.Role == TeamRoleOwner || member.Role == TeamRoleAdmin)) {
+		if apiKey.Status == StatusAPIKeyInactive {
 			apiKey.Status = StatusActive
 		}
-		clearAPIKeyRiskDisabled(apiKey.ID)
+		shouldClearRiskDisabled = true
 	}
 	if req.ConcurrencyLimit != nil {
 		apiKey.ConcurrencyLimit = *req.ConcurrencyLimit
@@ -453,7 +484,7 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 		apiKey.Status = *req.Status
 		fields.Status = true
 		if *req.Status == StatusActive {
-			clearAPIKeyRiskDisabled(apiKey.ID)
+			shouldClearRiskDisabled = true
 		}
 	}
 	if req.Quota != nil {
@@ -550,6 +581,10 @@ func (s *APIKeyService) UpdateTeamAPIKey(ctx context.Context, teamID, keyID, cal
 	} else if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
 		s.invalidateTeamAuthCacheByPlaintext(ctx, apiKey.Key)
 		return nil, fmt.Errorf("update team api key: %w", err)
+	}
+
+	if shouldClearRiskDisabled {
+		clearAPIKeyRiskDisabled(apiKey.ID)
 	}
 
 	s.InvalidateAuthCacheForAPIKey(ctx, apiKey)

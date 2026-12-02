@@ -373,6 +373,9 @@ func (s *TeamService) AdminDissolveTeam(ctx context.Context, teamID int64) (*Tea
 	if teamID <= 0 {
 		return nil, ErrTeamNotFound
 	}
+	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
+		return nil, err
+	}
 	suffix, err := generateTeamRandomHex(8)
 	if err != nil {
 		return nil, fmt.Errorf("generate admin dissolve ref id: %w", err)
@@ -394,6 +397,9 @@ func (s *TeamService) AdminDissolveTeam(ctx context.Context, teamID int64) (*Tea
 		syncCommittedLiveBalanceAdjustment(s.billingCache, res.OwnerUserID, refID, res.RefundedAmount)
 		syncCommittedTeamLiveBalanceAdjustment(s.billingCache, teamID, refID+":team", -res.RefundedAmount)
 		s.invalidateUserAuthCache(ctx, res.OwnerUserID)
+	}
+	if s.billingCache != nil {
+		s.billingCache.RetireTeamLiveBalanceIfIdle(ctx, teamID)
 	}
 	if s.hooks != nil {
 		s.hooks.AfterTeamDissolved(ctx, teamID)

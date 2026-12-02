@@ -329,9 +329,13 @@ func (h *TeamHandler) DepositToTeam(c *gin.Context) {
 	if !ok {
 		return
 	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, teamSensitiveBodyMaxBytes)
 	var req teamWalletTransferRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request parameters")
+		return
+	}
+	if !h.requireSensitiveVerification(c, userID, req.Verification, req.Password) {
 		return
 	}
 	res, err := h.teamService.DepositToTeam(c.Request.Context(), teamID, userID, req.Amount, req.RefID, req.Note)

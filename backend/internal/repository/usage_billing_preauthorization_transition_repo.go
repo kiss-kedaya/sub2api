@@ -55,7 +55,6 @@ var (
 						AND t.deleted_at IS NULL
 						AND (
 							t.balance
-							- COALESCE(t.frozen_balance, 0)
 							- COALESCE((
 								SELECT SUM(
 									CASE
