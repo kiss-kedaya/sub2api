@@ -52,6 +52,7 @@ func TestAnthropicBridgesSampleSubscriptionWindows(t *testing.T) {
 					_, err = svc.ForwardAsChatCompletions(c.Request.Context(), c, account, []byte(body), nil)
 				}
 				require.NoError(t, err)
+				svc.rateLimitService.accountWrites.wait()
 				require.Len(t, repo.sessionWindowCalls, 1)
 				require.Equal(t, fiveReset.Unix(), repo.sessionWindowCalls[0].End.Unix())
 				require.NotEmpty(t, repo.updateExtraCalls)
@@ -83,6 +84,7 @@ func TestAnthropicBridgesSampleSubscriptionWindows(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 		_, err := svc.ForwardAsChatCompletions(c.Request.Context(), c, account, []byte(body), nil)
 		require.NoError(t, err)
+		svc.rateLimitService.accountWrites.wait()
 		require.Empty(t, repo.sessionWindowCalls)
 		require.Empty(t, repo.updateExtraCalls)
 	})
