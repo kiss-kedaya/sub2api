@@ -583,6 +583,10 @@ func (r *usageBillingRepository) ApplyMediaBillingJob(ctx context.Context, id st
 				return nil, captureErr
 			}
 			result.NewBalance = holdResult.NewBalance
+			if cmd.BalanceCost > 0 {
+				collected := service.QuantizeUsageBillingAmount(cmd.BalanceCost)
+				result.CollectedAmount = &collected
+			}
 			effectsCommand.BalanceCost = 0
 			effectsCommand.BalancePreauthorized = false
 		}

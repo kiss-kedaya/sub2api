@@ -50,9 +50,11 @@ var (
 )
 
 const (
-	maxNotifyEmails      = 3 // Maximum number of notification emails per user
-	maxInlineAvatarBytes = 100 * 1024
-	targetAvatarBytes    = 20 * 1024
+	maxNotifyEmails          = 3 // Maximum number of notification emails per user
+	maxInlineAvatarBytes     = 100 * 1024
+	targetAvatarBytes        = 20 * 1024
+	maxInlineAvatarDimension = 4096
+	maxInlineAvatarPixels    = 16_000_000
 
 	// User-level rate limiting for notify email verification codes
 	notifyCodeUserRateLimit  = 5
@@ -93,8 +95,22 @@ func isAllowedUserAvatarContentType(value string) bool {
 	return ok
 }
 
+func avatarMIMEForImageFormat(format string) (string, bool) {
+	switch format {
+	case "png":
+		return "image/png", true
+	case "jpeg":
+		return "image/jpeg", true
+	case "webp":
+		return "image/webp", true
+	default:
+		return "", false
+	}
+}
+
 // detectUserAvatarImageMIME 用真实字节判断图片类型，防止声明 image/png 但内容
-// 是 SVG/HTML 的伪造上传。只返回白名单内的 MIME。
+// 是 SVG/HTML 的伪造上传，并在真正解码像素前拦截超大宽高/总像素解压炸弹。
+// 只返回白名单内的 MIME。
 func detectUserAvatarImageMIME(decoded []byte) (string, error) {
 	if len(decoded) == 0 {
 		return "", ErrAvatarNotImage
@@ -103,16 +119,41 @@ func detectUserAvatarImageMIME(decoded []byte) (string, error) {
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return "", ErrAvatarNotImage
 	}
-	switch format {
-	case "png":
-		return "image/png", nil
-	case "jpeg":
-		return "image/jpeg", nil
-	case "webp":
-		return "image/webp", nil
-	default:
+	contentType, ok := avatarMIMEForImageFormat(format)
+	if !ok {
 		return "", ErrAvatarUnsupportedType
 	}
+	if cfg.Width > maxInlineAvatarDimension || cfg.Height > maxInlineAvatarDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxInlineAvatarPixels {
+		return "", ErrAvatarTooLarge
+	}
+	return contentType, nil
+}
+
+// decodeValidatedInlineAvatar 先通过 DecodeConfig 校验白名单格式与像素上限，
+// 再做完整 image.Decode 验证，拒绝畸形/截断或头部伪造载荷。
+func decodeValidatedInlineAvatar(decoded []byte) (image.Image, string, error) {
+	contentType, err := detectUserAvatarImageMIME(decoded)
+	if err != nil {
+		return nil, "", err
+	}
+	src, decodedFormat, err := image.Decode(bytes.NewReader(decoded))
+	if err != nil || src == nil {
+		return nil, "", ErrAvatarInvalid
+	}
+	decodedMIME, ok := avatarMIMEForImageFormat(decodedFormat)
+	if !ok || decodedMIME != contentType {
+		return nil, "", ErrAvatarInvalid
+	}
+	srcBounds := src.Bounds()
+	if srcBounds.Empty() || srcBounds.Dx() <= 0 || srcBounds.Dy() <= 0 {
+		return nil, "", ErrAvatarInvalid
+	}
+	if srcBounds.Dx() > maxInlineAvatarDimension || srcBounds.Dy() > maxInlineAvatarDimension ||
+		int64(srcBounds.Dx())*int64(srcBounds.Dy()) > maxInlineAvatarPixels {
+		return nil, "", ErrAvatarTooLarge
+	}
+	return src, contentType, nil
 }
 
 // isSupportedStoredUserAvatar 判断库里读出的头像还能不能回给前端。
@@ -807,6 +848,9 @@ func normalizeInlineUserAvatarInput(raw string) (UpsertUserAvatarInput, error) {
 		return UpsertUserAvatarInput{}, ErrAvatarUnsupportedType
 	}
 
+	if len(encoded) > base64.StdEncoding.EncodedLen(maxInlineAvatarBytes) {
+		return UpsertUserAvatarInput{}, ErrAvatarTooLarge
+	}
 	decoded, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return UpsertUserAvatarInput{}, ErrAvatarInvalid
@@ -815,9 +859,9 @@ func normalizeInlineUserAvatarInput(raw string) (UpsertUserAvatarInput, error) {
 		return UpsertUserAvatarInput{}, ErrAvatarTooLarge
 	}
 
-	// 以真实字节为准覆盖声明类型：声明的 image/png 必须真的能按 PNG/JPEG/WebP
-	// 解码，否则拒绝（防止用 SVG/HTML 字节伪装成图片落库）。
-	contentType, err = detectUserAvatarImageMIME(decoded)
+	// 以真实字节为准覆盖声明类型，并对所有内联头像（包括 <= targetAvatarBytes）
+	// 执行受像素边界保护的完整 image.Decode 验证，防止解压炸弹 OOM 或畸形载荷落库。
+	src, contentType, err := decodeValidatedInlineAvatar(decoded)
 	if err != nil {
 		return UpsertUserAvatarInput{}, err
 	}
@@ -826,7 +870,7 @@ func normalizeInlineUserAvatarInput(raw string) (UpsertUserAvatarInput, error) {
 	}
 
 	if len(decoded) > targetAvatarBytes {
-		decoded, contentType, err = compressInlineAvatar(decoded)
+		decoded, contentType, err = compressDecodedInlineAvatar(src)
 		if err != nil {
 			return UpsertUserAvatarInput{}, err
 		}
@@ -843,16 +887,10 @@ func normalizeInlineUserAvatarInput(raw string) (UpsertUserAvatarInput, error) {
 	}, nil
 }
 
-func compressInlineAvatar(decoded []byte) ([]byte, string, error) {
-	// 解码同时校验真实图片类型：只能重压白名单内的格式。
-	if _, err := detectUserAvatarImageMIME(decoded); err != nil {
-		return nil, "", err
-	}
-	src, _, err := image.Decode(bytes.NewReader(decoded))
-	if err != nil {
+func compressDecodedInlineAvatar(src image.Image) ([]byte, string, error) {
+	if src == nil {
 		return nil, "", ErrAvatarInvalid
 	}
-
 	srcBounds := src.Bounds()
 	if srcBounds.Empty() {
 		return nil, "", ErrAvatarInvalid

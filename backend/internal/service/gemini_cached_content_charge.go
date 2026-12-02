@@ -178,25 +178,29 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			s.deferredService.ScheduleLastUsedUpdate(cmd.AccountID)
 		}
 		if s.subsiteService != nil && !isBonusOnly {
-			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
-				UserID:                  cmd.UserID,
-				IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
-				TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
-				GroupID:                 intent.Usage.GroupID,
-				SourceType:              SubsiteLedgerSourceUsage,
-				SourceRefID:             cmd.RequestID,
-				BaseCostUSD:             intent.Usage.TotalCost,
-				BilledAmountUSD:         intent.Usage.ActualCost,
-				Tokens:                  int64(intent.Usage.TotalTokens()),
-				OccurredAt:              intent.Usage.CreatedAt,
-				IsSubscription:          cmd.SubscriptionID != nil,
-				HasFrozenRates:          intent.SubsiteHasFrozenRates,
-				AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
-				AppliedFloorRate:        intent.SubsiteFloorRate,
-				SpreadEligible:          intent.SubsiteSpreadEligible,
-				SelfOperated:            intent.SubsiteSelfOperated,
-				SelfOperatedFundingMode: intent.SubsiteFundingMode,
-			})
+			collectedUSD, skipSpread := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, cmd.SubscriptionID != nil)
+			if !skipSpread {
+				s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+					UserID:                  cmd.UserID,
+					IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
+					TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
+					GroupID:                 intent.Usage.GroupID,
+					SourceType:              SubsiteLedgerSourceUsage,
+					SourceRefID:             cmd.RequestID,
+					BaseCostUSD:             intent.Usage.TotalCost,
+					BilledAmountUSD:         intent.Usage.ActualCost,
+					CollectedAmountUSD:      collectedUSD,
+					Tokens:                  int64(intent.Usage.TotalTokens()),
+					OccurredAt:              intent.Usage.CreatedAt,
+					IsSubscription:          cmd.SubscriptionID != nil,
+					HasFrozenRates:          intent.SubsiteHasFrozenRates,
+					AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
+					AppliedFloorRate:        intent.SubsiteFloorRate,
+					SpreadEligible:          intent.SubsiteSpreadEligible,
+					SelfOperated:            intent.SubsiteSelfOperated,
+					SelfOperatedFundingMode: intent.SubsiteFundingMode,
+				})
+			}
 		}
 		if !result.TeamUsageDailyRecorded {
 			cachedUsage := intent.Usage
@@ -236,7 +240,15 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 		if !cmd.BalancePreauthorized {
 			if cmd.TeamID != nil && *cmd.TeamID > 0 {
 				teamID := *cmd.TeamID
-				if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+				if result != nil && result.FallbackChargedUserID > 0 {
+					ownerUID := result.FallbackChargedUserID
+					if result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+						s.billingCacheService.setBalanceCacheAtMost(ctx, ownerUID, *result.NewBalance)
+					} else {
+						_ = s.billingCacheService.InvalidateUserBalance(ctx, ownerUID)
+					}
+					_ = s.billingCacheService.InvalidateTeamBalance(ctx, teamID)
+				} else if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
 					s.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)
 				} else if result != nil && result.NewBalance != nil && !s.billingDeps().mergeSettlementEnabled() {
 					s.billingCacheService.QueueSetTeamBalance(teamID, *result.NewBalance)

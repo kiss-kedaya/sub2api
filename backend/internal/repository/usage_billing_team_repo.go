@@ -43,13 +43,22 @@ func upsertTeamUsageDailyTx(ctx context.Context, tx *sql.Tx, cmd *service.UsageB
 	return err
 }
 
+type teamUsageBillingDeductResult struct {
+	NewBalance           float64
+	Sufficient           bool
+	CollectedAmount      float64
+	FallbackOwnerUserID  int64
+	BudgetExhausted      bool
+	MemberQuotaExhausted bool
+}
+
 func deductTeamUsageBillingBalance(
 	ctx context.Context,
 	tx *sql.Tx,
 	teamID, userID int64,
 	amount float64,
 	deductBalance bool,
-) (newBalance float64, sufficient bool, budgetExhausted bool, memberQuotaExhausted bool, err error) {
+) (res teamUsageBillingDeductResult, err error) {
 	if deductBalance {
 		err = tx.QueryRowContext(ctx, `
 			UPDATE teams
@@ -74,7 +83,7 @@ func deductTeamUsageBillingBalance(
 					(daily_limit_usd IS NOT NULL AND daily_limit_usd > 0 AND daily_usage_usd >= daily_limit_usd)
 					OR (monthly_limit_usd IS NOT NULL AND monthly_limit_usd > 0 AND monthly_usage_usd >= monthly_limit_usd)
 				)
-		`, amount, teamID).Scan(&newBalance, &sufficient, &budgetExhausted)
+		`, amount, teamID).Scan(&res.NewBalance, &res.Sufficient, &res.BudgetExhausted)
 	} else {
 		err = tx.QueryRowContext(ctx, `
 			UPDATE teams
@@ -98,13 +107,48 @@ func deductTeamUsageBillingBalance(
 					(daily_limit_usd IS NOT NULL AND daily_limit_usd > 0 AND daily_usage_usd >= daily_limit_usd)
 					OR (monthly_limit_usd IS NOT NULL AND monthly_limit_usd > 0 AND monthly_usage_usd >= monthly_limit_usd)
 				)
-		`, amount, teamID).Scan(&newBalance, &sufficient, &budgetExhausted)
+		`, amount, teamID).Scan(&res.NewBalance, &res.Sufficient, &res.BudgetExhausted)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, false, false, service.ErrTeamNotFound
+		if !deductBalance {
+			return teamUsageBillingDeductResult{}, service.ErrTeamNotFound
+		}
+		// Team was dissolved while this request was in flight (PREAUTH=false):
+		// fall back to charging the team's owner personal balance atomically so
+		// in-flight requests cannot become 100% free via mid-request dissolution.
+		var ownerUserID int64
+		ownerErr := tx.QueryRowContext(ctx, `
+			SELECT owner_user_id
+			FROM teams
+			WHERE id = $1
+		`, teamID).Scan(&ownerUserID)
+		if errors.Is(ownerErr, sql.ErrNoRows) || ownerUserID <= 0 {
+			return teamUsageBillingDeductResult{}, service.ErrTeamNotFound
+		}
+		if ownerErr != nil {
+			return teamUsageBillingDeductResult{}, ownerErr
+		}
+		ownerNewBalance, ownerSufficient, deductErr := deductUsageBillingBalance(ctx, tx, ownerUserID, amount)
+		if deductErr != nil {
+			return teamUsageBillingDeductResult{}, deductErr
+		}
+		logger.LegacyPrintf(
+			"repository.usage_billing",
+			"[TeamBilling] team=%d dissolved in-flight; fell back usage charge %.8f to owner_user_id=%d (new_balance=%.8f sufficient=%v)",
+			teamID, amount, ownerUserID, ownerNewBalance, ownerSufficient,
+		)
+		return teamUsageBillingDeductResult{
+			NewBalance:          ownerNewBalance,
+			Sufficient:          ownerSufficient,
+			CollectedAmount:     computeUsageBillingCollectedAmount(amount, ownerNewBalance, ownerSufficient),
+			FallbackOwnerUserID: ownerUserID,
+		}, nil
 	}
 	if err != nil {
-		return 0, false, false, false, err
+		return teamUsageBillingDeductResult{}, err
+	}
+	if deductBalance {
+		res.CollectedAmount = computeUsageBillingCollectedAmount(amount, res.NewBalance, res.Sufficient)
 	}
 
 	if userID > 0 && amount > 0 {
@@ -114,13 +158,13 @@ func deductTeamUsageBillingBalance(
 				updated_at = NOW()
 			WHERE team_id = $2 AND user_id = $3 AND deleted_at IS NULL
 			RETURNING (quota_limit > 0 AND quota_used >= quota_limit)
-		`, amount, teamID, userID).Scan(&memberQuotaExhausted)
+		`, amount, teamID, userID).Scan(&res.MemberQuotaExhausted)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return 0, false, false, false, err
+			return teamUsageBillingDeductResult{}, err
 		}
 	}
 
-	return newBalance, sufficient, budgetExhausted, memberQuotaExhausted, nil
+	return res, nil
 }
 
 func reserveTeamBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
@@ -175,8 +219,7 @@ func captureTeamBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.
 	`, cmd.HoldAmount, cmd.ActualAmount, *cmd.TeamID).Scan(&balance, &frozen)
 	if err == nil {
 		if cmd.ActualAmount > 0 {
-			_, _, _, _, budgetErr := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.ActualAmount, false)
-			if budgetErr != nil {
+			if _, budgetErr := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.ActualAmount, false); budgetErr != nil {
 				return nil, budgetErr
 			}
 		}

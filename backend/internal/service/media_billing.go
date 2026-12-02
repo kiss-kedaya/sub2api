@@ -223,36 +223,40 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 			s.deferredService.ScheduleLastUsedUpdate(cmd.AccountID)
 		}
 		if s.subsiteService != nil && !isBonusOnly {
-			sourceType := SubsiteLedgerSourceMedia
-			if job.Kind == MediaBillingKindGrokVideo {
-				sourceType = SubsiteLedgerSourceVideo
+			collectedUSD, skipSpread := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, cmd.SubscriptionID != nil)
+			if !skipSpread {
+				sourceType := SubsiteLedgerSourceMedia
+				if job.Kind == MediaBillingKindGrokVideo {
+					sourceType = SubsiteLedgerSourceVideo
+				}
+				var gidPtr *int64
+				if intent.Usage.GroupID != nil {
+					gidPtr = intent.Usage.GroupID
+				} else if job.GroupID > 0 {
+					g := job.GroupID
+					gidPtr = &g
+				}
+				s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+					UserID:                  cmd.UserID,
+					IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
+					TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
+					GroupID:                 gidPtr,
+					SourceType:              sourceType,
+					SourceRefID:             cmd.RequestID,
+					BaseCostUSD:             intent.Usage.TotalCost,
+					BilledAmountUSD:         intent.Usage.ActualCost,
+					CollectedAmountUSD:      collectedUSD,
+					Tokens:                  int64(intent.Usage.TotalTokens()),
+					OccurredAt:              intent.Usage.CreatedAt,
+					IsSubscription:          cmd.SubscriptionID != nil,
+					HasFrozenRates:          intent.SubsiteHasFrozenRates,
+					AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
+					AppliedFloorRate:        intent.SubsiteFloorRate,
+					SpreadEligible:          intent.SubsiteSpreadEligible,
+					SelfOperated:            intent.SubsiteSelfOperated,
+					SelfOperatedFundingMode: intent.SubsiteFundingMode,
+				})
 			}
-			var gidPtr *int64
-			if intent.Usage.GroupID != nil {
-				gidPtr = intent.Usage.GroupID
-			} else if job.GroupID > 0 {
-				g := job.GroupID
-				gidPtr = &g
-			}
-			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
-				UserID:                  cmd.UserID,
-				IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
-				TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
-				GroupID:                 gidPtr,
-				SourceType:              sourceType,
-				SourceRefID:             cmd.RequestID,
-				BaseCostUSD:             intent.Usage.TotalCost,
-				BilledAmountUSD:         intent.Usage.ActualCost,
-				Tokens:                  int64(intent.Usage.TotalTokens()),
-				OccurredAt:              intent.Usage.CreatedAt,
-				IsSubscription:          cmd.SubscriptionID != nil,
-				HasFrozenRates:          intent.SubsiteHasFrozenRates,
-				AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
-				AppliedFloorRate:        intent.SubsiteFloorRate,
-				SpreadEligible:          intent.SubsiteSpreadEligible,
-				SelfOperated:            intent.SubsiteSelfOperated,
-				SelfOperatedFundingMode: intent.SubsiteFundingMode,
-			})
 		}
 		if !result.TeamUsageDailyRecorded {
 			mediaUsage := intent.Usage
@@ -283,7 +287,15 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 	if s.billingCacheService != nil && !isBonusOnly {
 		if cmd.TeamID != nil && *cmd.TeamID > 0 {
 			teamID := *cmd.TeamID
-			if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+			if result != nil && result.FallbackChargedUserID > 0 {
+				ownerUID := result.FallbackChargedUserID
+				if result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+					s.billingCacheService.setBalanceCacheAtMost(ctx, ownerUID, *result.NewBalance)
+				} else {
+					_ = s.billingCacheService.InvalidateUserBalance(ctx, ownerUID)
+				}
+				_ = s.billingCacheService.InvalidateTeamBalance(ctx, teamID)
+			} else if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
 				s.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)
 			} else if !cmd.BalancePreauthorized {
 				if result != nil && result.NewBalance != nil && !s.billingDeps().mergeSettlementEnabled() {

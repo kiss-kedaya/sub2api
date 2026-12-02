@@ -224,6 +224,8 @@ type UsageBillingApplyResult struct {
 	TeamUsageDailyRecorded    bool
 	NewBalance                *float64           // post-deduction balance (nil = no balance deduction)
 	BalanceOverdrafted        bool               // true when the sufficient-balance guard missed and debt was still recorded
+	CollectedAmount           *float64           // portion of BalanceCost collected from non-negative balance (nil = unknown/not applicable)
+	FallbackChargedUserID     int64              // owner user ID charged when a dissolved team fell back to owner balance
 	QuotaState                *AccountQuotaState // post-increment quota state (nil = no quota increment)
 	SubsiteBonusDeducted      float64            // actual deducted bonus amount (clamped if AllowPartialClamp)
 	SubsiteBonusAfter         *float64           // post-deduction bonus wallet balance

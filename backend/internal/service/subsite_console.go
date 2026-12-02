@@ -1393,7 +1393,9 @@ func (s *SubsiteConsoleService) DisableOwnerUserAPIKey(ctx context.Context, subs
 	}
 	if s.authCache != nil {
 		if key.KeyHash != "" {
-			s.authCache.InvalidateAuthCacheByKey(ctx, key.KeyHash)
+			s.authCache.InvalidateAuthCacheByHash(ctx, key.KeyHash)
+		} else {
+			s.authCache.InvalidateAuthCacheForAPIKey(ctx, key)
 		}
 		s.authCache.InvalidateAuthCacheByUserID(ctx, targetUserID)
 	}
@@ -1668,17 +1670,33 @@ func (s *SubsiteConsoleService) IssueOwnerRedeemCodes(
 	return res, nil
 }
 
+type subsiteAtomicRedeemCodeRevoker interface {
+	RevokeUnusedSubsiteRedeemCodeWithTargetAtomic(ctx context.Context, subsiteID, ownerUserID, codeID int64, refID string) (refunded decimal.Decimal, refundTarget string, err error)
+}
+
 func (s *SubsiteConsoleService) RevokeOwnerRedeemCode(ctx context.Context, subsite *Subsite, codeID int64) (float64, string, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return 0, "", ErrServiceUnavailable
 	}
-	refundTarget, err := repo.GetSubsiteRedeemCodeFundingSource(ctx, subsite.ID, codeID)
-	if err != nil {
-		return 0, "", err
-	}
 	refID := fmt.Sprintf("subsite-redeem-revoke:%d:%d:%s", subsite.ID, codeID, subsiteRandomHex(6))
-	refundedDec, err := repo.RevokeUnusedSubsiteRedeemCodeAtomic(ctx, subsite.ID, subsite.OwnerUserID, codeID, refundTarget, refID)
+	var (
+		refundedDec  decimal.Decimal
+		refundTarget string
+		err          error
+	)
+	if atomicRevoker, ok := repo.(subsiteAtomicRedeemCodeRevoker); ok {
+		refundedDec, refundTarget, err = atomicRevoker.RevokeUnusedSubsiteRedeemCodeWithTargetAtomic(ctx, subsite.ID, subsite.OwnerUserID, codeID, refID)
+	} else {
+		refundTarget, err = repo.GetSubsiteRedeemCodeFundingSource(ctx, subsite.ID, codeID)
+		if err != nil {
+			return 0, "", err
+		}
+		if refundTarget != "balance" && refundTarget != "commission" {
+			return 0, "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")
+		}
+		refundedDec, err = repo.RevokeUnusedSubsiteRedeemCodeAtomic(ctx, subsite.ID, subsite.OwnerUserID, codeID, refundTarget, refID)
+	}
 	if err != nil {
 		return 0, "", err
 	}
@@ -2278,6 +2296,7 @@ func (s *SubsiteConsoleService) AdminResumeSubsite(ctx context.Context, subsiteI
 	if _, err := repo.UpdateSubsiteStatus(ctx, subsiteID, SubsiteStatusActive, &adminUserID, &cleanReason); err != nil {
 		return nil, err
 	}
+	s.invalidateAuthCache(ctx, existing.OwnerUserID)
 	s.subsiteService.InvalidateCaches(ctx)
 	return s.AdminGetSubsite(ctx, subsiteID)
 }

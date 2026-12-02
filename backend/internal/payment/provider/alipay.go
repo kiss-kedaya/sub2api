@@ -36,6 +36,9 @@ var (
 	alipayTradePagePay = func(client *alipay.Client, param alipay.TradePagePay) (*url.URL, error) {
 		return client.TradePagePay(param)
 	}
+	alipayTradeRefund = func(ctx context.Context, client *alipay.Client, param alipay.TradeRefund) (*alipay.TradeRefundRsp, error) {
+		return client.TradeRefund(ctx, param)
+	}
 )
 
 // Alipay implements payment.Provider and payment.CancelableProvider using the smartwalle/alipay SDK.
@@ -341,7 +344,7 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 	if outRequestNo == "" {
 		outRequestNo = alipayRefundRequestNo(req.OrderID)
 	}
-	result, err := client.TradeRefund(ctx, alipay.TradeRefund{
+	result, err := alipayTradeRefund(ctx, client, alipay.TradeRefund{
 		OutTradeNo:   req.OrderID,
 		RefundAmount: req.Amount,
 		RefundReason: req.Reason,
@@ -359,9 +362,11 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		refundStatus = payment.ProviderStatusSuccess
 	}
 
-	refundID := result.TradeNo
+	// Prefer the per-installment outRequestNo as RefundID because result.TradeNo
+	// is the original payment's trade_no and is identical across partial refunds.
+	refundID := strings.TrimSpace(outRequestNo)
 	if refundID == "" {
-		refundID = outRequestNo
+		refundID = strings.TrimSpace(result.TradeNo)
 	}
 
 	return &payment.RefundResponse{

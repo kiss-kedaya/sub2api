@@ -198,6 +198,25 @@ func lockUserSubsiteTeamsForDetachTx(ctx context.Context, tx *sql.Tx, userID int
 		               AND tm.user_id = $1
 		               AND tm.deleted_at IS NULL
 		        )
+		        OR EXISTS (
+		            SELECT 1
+		              FROM team_invitations ti
+		             WHERE ti.team_id = t.id
+		               AND ti.status = 'pending'
+		               AND (
+		                   ti.invitee_user_id = $1
+		                   OR (
+		                       ti.invitee_email <> ''
+		                       AND EXISTS (
+		                           SELECT 1
+		                             FROM users u
+		                            WHERE u.id = $1
+		                              AND u.email <> ''
+		                              AND LOWER(u.email) = LOWER(ti.invitee_email)
+		                       )
+		                   )
+		               )
+		        )
 		    )
 		  ORDER BY t.id ASC
 		  FOR UPDATE`,
@@ -298,6 +317,32 @@ func detachUserFromSubsiteTeamsTx(ctx context.Context, tx *sql.Tx, userID int64)
 		userID,
 	); err != nil {
 		return fmt.Errorf("disable user subsite team keys: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE team_invitations ti
+		    SET status = 'revoked', updated_at = NOW()
+		   FROM teams t
+		  WHERE ti.team_id = t.id
+		    AND ti.status = 'pending'
+		    AND t.subsite_id IS NOT NULL
+		    AND t.deleted_at IS NULL
+		    AND (
+		        ti.invitee_user_id = $1
+		        OR (
+		            ti.invitee_email <> ''
+		            AND EXISTS (
+		                SELECT 1
+		                  FROM users u
+		                 WHERE u.id = $1
+		                   AND u.email <> ''
+		                   AND LOWER(u.email) = LOWER(ti.invitee_email)
+		            )
+		        )
+		    )`,
+		userID,
+	); err != nil {
+		return fmt.Errorf("revoke user subsite team invitations: %w", err)
 	}
 	return nil
 }
@@ -2245,48 +2290,79 @@ func (r *subsiteRepository) IssueSubsiteRedeemCodesAtomic(ctx context.Context, i
 	return tx.Commit()
 }
 
+func parseSubsiteRedeemCodeFundingSource(subsiteID int64, sourceRef string) (string, error) {
+	if subsiteID <= 0 {
+		return "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")
+	}
+	ref := strings.TrimSpace(sourceRef)
+	if strings.HasPrefix(ref, fmt.Sprintf("subsite:%d:fund:balance:", subsiteID)) {
+		return "balance", nil
+	}
+	if strings.HasPrefix(ref, fmt.Sprintf("subsite:%d:fund:commission:", subsiteID)) {
+		return "commission", nil
+	}
+	return "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")
+}
+
 func (r *subsiteRepository) RevokeUnusedSubsiteRedeemCodeAtomic(ctx context.Context, subsiteID, ownerUserID, codeID int64, refundTarget string, refID string) (decimal.Decimal, error) {
-	target := strings.TrimSpace(refundTarget)
-	if target != "" && target != "balance" && target != "commission" {
-		return decimal.Zero, fmt.Errorf("invalid subsite refund target: %q", refundTarget)
+	refunded, _, err := r.revokeUnusedSubsiteRedeemCodeAtomic(ctx, subsiteID, ownerUserID, codeID, refundTarget, refID)
+	return refunded, err
+}
+
+func (r *subsiteRepository) RevokeUnusedSubsiteRedeemCodeWithTargetAtomic(ctx context.Context, subsiteID, ownerUserID, codeID int64, refID string) (decimal.Decimal, string, error) {
+	return r.revokeUnusedSubsiteRedeemCodeAtomic(ctx, subsiteID, ownerUserID, codeID, "", refID)
+}
+
+func (r *subsiteRepository) revokeUnusedSubsiteRedeemCodeAtomic(ctx context.Context, subsiteID, ownerUserID, codeID int64, expectedTarget string, refID string) (decimal.Decimal, string, error) {
+	reqTarget := strings.TrimSpace(expectedTarget)
+	if reqTarget != "" && reqTarget != "balance" && reqTarget != "commission" {
+		return decimal.Zero, "", fmt.Errorf("invalid subsite refund target: %q", expectedTarget)
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var valueRaw string
+	var valueRaw, sourceRef string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT value::text FROM redeem_codes
-		  WHERE id = $1 AND subsite_id = $2 AND status = 'unused'
+		`SELECT value::text, COALESCE(source_ref, '') FROM redeem_codes
+		  WHERE id = $1 AND subsite_id = $2 AND type = 'balance' AND status = 'unused'
 		  FOR UPDATE`,
 		codeID, subsiteID,
-	).Scan(&valueRaw); err != nil {
+	).Scan(&valueRaw, &sourceRef); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return decimal.Zero, service.ErrRedeemCodeNotFound
+			return decimal.Zero, "", service.ErrRedeemCodeNotFound
 		}
-		return decimal.Zero, err
+		return decimal.Zero, "", err
+	}
+	target, err := parseSubsiteRedeemCodeFundingSource(subsiteID, sourceRef)
+	if err != nil {
+		return decimal.Zero, "", err
+	}
+	if reqTarget != "" && reqTarget != target {
+		return decimal.Zero, "", fmt.Errorf("subsite refund target mismatch: requested %q, code funded by %q", reqTarget, target)
 	}
 	refundAmt := subsiteTrunc8(subsiteParseDecimal(valueRaw))
 
 	res, err := tx.ExecContext(ctx,
-		`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND status = 'unused'`,
+		`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND type = 'balance' AND status = 'unused'`,
 		codeID, subsiteID,
 	)
 	if err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, "", err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return decimal.Zero, service.ErrRedeemCodeNotFound
+		return decimal.Zero, "", service.ErrRedeemCodeNotFound
 	}
 
-	if target == "commission" {
+	switch target {
+	case "commission":
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
 			subsiteID,
 		); err != nil {
-			return decimal.Zero, err
+			return decimal.Zero, "", err
 		}
 		var availRaw, withdrawnRaw, debtRaw string
 		if err := tx.QueryRowContext(ctx,
@@ -2294,7 +2370,7 @@ func (r *subsiteRepository) RevokeUnusedSubsiteRedeemCodeAtomic(ctx context.Cont
 			   FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
 			subsiteID,
 		).Scan(&availRaw, &withdrawnRaw, &debtRaw); err != nil {
-			return decimal.Zero, err
+			return decimal.Zero, "", err
 		}
 		// M-1: Offset outstanding debt_balance first before crediting available_commission,
 		// and clear any remaining positive debt against remaining positive available_commission
@@ -2318,19 +2394,21 @@ func (r *subsiteRepository) RevokeUnusedSubsiteRedeemCodeAtomic(ctx context.Cont
 			  WHERE subsite_id = $4`,
 			newAvail.StringFixed(8), newWithdrawn.StringFixed(8), newDebt.StringFixed(8), subsiteID,
 		); err != nil {
-			return decimal.Zero, err
+			return decimal.Zero, "", err
 		}
-	} else {
+	case "balance":
 		balRes, err := tx.ExecContext(ctx,
 			`UPDATE users SET balance = balance + $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`,
 			refundAmt.StringFixed(8), ownerUserID,
 		)
 		if err != nil {
-			return decimal.Zero, err
+			return decimal.Zero, "", err
 		}
 		if n, _ := balRes.RowsAffected(); n == 0 {
-			return decimal.Zero, service.ErrUserNotFound
+			return decimal.Zero, "", service.ErrUserNotFound
 		}
+	default:
+		return decimal.Zero, "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -2341,13 +2419,13 @@ func (r *subsiteRepository) RevokeUnusedSubsiteRedeemCodeAtomic(ctx context.Cont
 		subsiteID, service.SubsiteLedgerSourceRedeemCodeRevoke, refID, ownerUserID,
 		refundAmt.StringFixed(8), service.SubsiteLedgerStatusSettled, fmt.Sprintf("revoke unused code #%d", codeID),
 	); err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, "", err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, "", err
 	}
-	return refundAmt, nil
+	return refundAmt, target, nil
 }
 
 // IssueSubsiteBonusRedeemCodesAtomic persists zero-cost subsite_bonus redeem codes without
@@ -3937,11 +4015,11 @@ func (r *subsiteRepository) SumUserEarnedSpreadSince(ctx context.Context, subsit
 
 func (r *subsiteRepository) GetSubsiteRedeemCodeFundingSource(ctx context.Context, subsiteID, codeID int64) (string, error) {
 	if r == nil || r.db == nil || subsiteID <= 0 || codeID <= 0 {
-		return "balance", service.ErrRedeemCodeNotFound
+		return "", service.ErrRedeemCodeNotFound
 	}
 	var sourceRef string
 	err := r.db.QueryRowContext(ctx,
-		`SELECT COALESCE(source_ref, '') FROM redeem_codes WHERE id = $1 AND subsite_id = $2`,
+		`SELECT COALESCE(source_ref, '') FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND type = 'balance'`,
 		codeID, subsiteID,
 	).Scan(&sourceRef)
 	if err != nil {
@@ -3950,10 +4028,7 @@ func (r *subsiteRepository) GetSubsiteRedeemCodeFundingSource(ctx context.Contex
 		}
 		return "", err
 	}
-	if strings.Contains(sourceRef, ":fund:commission:") {
-		return "commission", nil
-	}
-	return "balance", nil
+	return parseSubsiteRedeemCodeFundingSource(subsiteID, sourceRef)
 }
 
 func (r *subsiteRepository) CountOpenSubsiteTickets(ctx context.Context, subsiteID int64) (int64, error) {

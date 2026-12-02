@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -580,7 +581,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 		postUsageBilling(ctx, p, deps)
 		if !p.NonBillableUpstreamError {
-			settleSubsiteSpreadForUsage(ctx, requestID, usageLog, p, deps)
+			settleSubsiteSpreadForUsage(ctx, requestID, usageLog, p, deps, nil)
 		}
 		return true, nil
 	}
@@ -629,7 +630,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 
 	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
 	if !p.NonBillableUpstreamError {
-		settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps)
+		settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps, result)
 	}
 	return true, nil
 }
@@ -677,7 +678,39 @@ func evictExhaustedUsageAuthCaches(ctx context.Context, p *postUsageBillingParam
 	}
 }
 
-func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps) {
+// resolveSubsiteSpreadCollectedAmount returns the overdraft-capped collected amount
+// for subsite spread settlement, and skip=true when zero positive balance was collected.
+func resolveSubsiteSpreadCollectedAmount(result *UsageBillingApplyResult, billedUSD float64, isSubscription bool) (*float64, bool) {
+	if isSubscription || billedUSD <= 0 || result == nil {
+		return nil, false
+	}
+	var collected float64
+	switch {
+	case result.CollectedAmount != nil:
+		collected = *result.CollectedAmount
+	case result.BalanceOverdrafted && result.NewBalance != nil:
+		amtDec := decimal.NewFromFloat(billedUSD).Round(UsageBillingMonetaryScale)
+		balBefore := decimal.NewFromFloat(*result.NewBalance).Add(amtDec)
+		if balBefore.IsPositive() {
+			if balBefore.GreaterThan(amtDec) {
+				balBefore = amtDec
+			}
+			collected, _ = balBefore.Round(UsageBillingMonetaryScale).Float64()
+		}
+	default:
+		return nil, false
+	}
+	if math.IsNaN(collected) || math.IsInf(collected, 0) || collected <= 0 {
+		return nil, true
+	}
+	if collected < billedUSD {
+		v := collected
+		return &v, false
+	}
+	return nil, false
+}
+
+func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
 	if deps == nil || deps.subsiteService == nil || p == nil || p.User == nil {
 		return
 	}
@@ -720,6 +753,10 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 		baseUSD = p.Cost.TotalCost
 		billedUSD = p.Cost.ActualCost
 	}
+	collectedUSD, skipSpread := resolveSubsiteSpreadCollectedAmount(result, billedUSD, p.IsSubscriptionBill)
+	if skipSpread {
+		return
+	}
 	deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    p.User,
 		UserID:                  p.User.ID,
@@ -731,6 +768,7 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 		SourceRefID:             requestID,
 		BaseCostUSD:             baseUSD,
 		BilledAmountUSD:         billedUSD,
+		CollectedAmountUSD:      collectedUSD,
 		Tokens:                  tokens,
 		OccurredAt:              occurredAt,
 		IsSubscription:          p.IsSubscriptionBill,
@@ -819,6 +857,16 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 	}
 	if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
 		teamID := *p.APIKey.TeamID
+		if result != nil && result.FallbackChargedUserID > 0 {
+			ownerUID := result.FallbackChargedUserID
+			if result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+				deps.billingCacheService.setBalanceCacheAtMost(ctx, ownerUID, *result.NewBalance)
+			} else {
+				_ = deps.billingCacheService.InvalidateUserBalance(ctx, ownerUID)
+			}
+			_ = deps.billingCacheService.InvalidateTeamBalance(ctx, teamID)
+			return
+		}
 		if result != nil && result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
 			deps.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)
 			return
@@ -1165,6 +1213,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		return err
 	}
 	ApplyForwardImageBillingResolution(result)
+	clampNonNegativeClaudeUsage(&result.Usage)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens

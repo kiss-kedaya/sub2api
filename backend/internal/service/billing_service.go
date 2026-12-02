@@ -229,6 +229,28 @@ type UsageTokens struct {
 	CacheReadEstimated bool
 }
 
+func clampNonNegativeInt(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func clampNonNegativeUsageTokens(tokens UsageTokens) UsageTokens {
+	tokens.InputTokens = clampNonNegativeInt(tokens.InputTokens)
+	tokens.ImageInputTokens = clampNonNegativeInt(tokens.ImageInputTokens)
+	tokens.ImageCacheReadTokens = clampNonNegativeInt(tokens.ImageCacheReadTokens)
+	tokens.OutputTokens = clampNonNegativeInt(tokens.OutputTokens)
+	tokens.CacheCreationTokens = clampNonNegativeInt(tokens.CacheCreationTokens)
+	tokens.CacheReadTokens = clampNonNegativeInt(tokens.CacheReadTokens)
+	tokens.CacheCreation5mTokens = clampNonNegativeInt(tokens.CacheCreation5mTokens)
+	tokens.CacheCreation1hTokens = clampNonNegativeInt(tokens.CacheCreation1hTokens)
+	tokens.CacheCreation30mTokens = clampNonNegativeInt(tokens.CacheCreation30mTokens)
+	tokens.CacheCreation12hTokens = clampNonNegativeInt(tokens.CacheCreation12hTokens)
+	tokens.ImageOutputTokens = clampNonNegativeInt(tokens.ImageOutputTokens)
+	return tokens
+}
+
 // CostBreakdown 费用明细
 type CostBreakdown struct {
 	InputCost                 float64 // 文本输入费用（不含图片输入，图片输入单独记入 ImageInputCost）
@@ -1684,6 +1706,7 @@ type CostInput struct {
 // CalculateCostUnified 统一计费入口，支持三种计费模式。
 // 使用 ModelPricingResolver 解析定价，然后根据 BillingMode 分发计算。
 func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, error) {
+	input.Tokens = clampNonNegativeUsageTokens(input.Tokens)
 	if input.Resolver == nil {
 		// 无 Resolver，回退到旧路径
 		applyLongContextBilling := true
@@ -1808,6 +1831,7 @@ func (s *BillingService) computeTokenBreakdownWithCacheTTL(
 	applyLongCtx bool,
 	cacheTTLHint string,
 ) *CostBreakdown {
+	tokens = clampNonNegativeUsageTokens(tokens)
 	// 保存时强制 > 0；若仍有负数泄漏，按 0 处理避免按 1x 误扣。
 	if rateMultiplier < 0 {
 		rateMultiplier = 0
@@ -2225,6 +2249,7 @@ func (s *BillingService) shouldApplySessionLongContextPricing(tokens UsageTokens
 	if pricing.LongContextInputMultiplier <= 1 && pricing.LongContextOutputMultiplier <= 1 {
 		return false
 	}
+	tokens = clampNonNegativeUsageTokens(tokens)
 	totalInputTokens := tokens.InputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
 	if pricing.LongContextThresholdInclusive {
 		return totalInputTokens >= pricing.LongContextInputThreshold
