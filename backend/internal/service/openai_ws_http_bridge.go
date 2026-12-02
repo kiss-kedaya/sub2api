@@ -784,6 +784,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		} else if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 			clientMessage = rewritten
 		}
+		if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
+			clientMessage = stripped
+		}
 		if ContextShouldRedactUpstreamErrors(c) {
 			clientMessage = clientprivacy.JSON(clientMessage)
 		}
@@ -979,6 +982,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				clientMessage = redactUpstreamFinancialEvent(clientMessage, redactType)
 			} else if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 				clientMessage = rewritten
+			}
+			if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
+				clientMessage = stripped
 			}
 			if ContextShouldRedactUpstreamErrors(c) {
 				clientMessage = clientprivacy.JSON(clientMessage)

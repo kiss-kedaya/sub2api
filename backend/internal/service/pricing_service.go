@@ -1813,6 +1813,10 @@ func normalizeGeminiThinkingTierAlias(model string) string {
 		switch level {
 		case "high", "low", "medium":
 			return base
+		case "tiered":
+			if base != "gemini-4-hydrogen" {
+				return base
+			}
 		case "sonar", "xhigh":
 			if base == "gemini-4-hydrogen" {
 				return base

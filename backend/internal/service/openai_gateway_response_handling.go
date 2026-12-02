@@ -3036,6 +3036,33 @@ func buildOpenAIResponseFailedSSEWithRedaction(responseID, model string, source 
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
+// stripOpenAISafetyReviewMisalignmentDetails removes cross-tenant safety-review
+// details from OpenAI OAuth response.failed / error payloads while preserving
+// stable status, code, and message. This runs unconditionally regardless of
+// groups.redact_upstream_errors.
+func stripOpenAISafetyReviewMisalignmentDetails(payload []byte) ([]byte, bool) {
+	if len(payload) == 0 || (!bytes.Contains(payload, []byte("misalignment")) && !bytes.Contains(payload, []byte(`\u`))) {
+		return payload, false
+	}
+	if !gjson.ValidBytes(payload) {
+		return payload, false
+	}
+	updated := payload
+	changed := false
+	for _, path := range []string{"response.error.misalignment", "error.misalignment"} {
+		if !gjson.GetBytes(updated, path).Exists() {
+			continue
+		}
+		next, err := sjson.DeleteBytes(updated, path)
+		if err != nil {
+			return updated, changed
+		}
+		updated = next
+		changed = true
+	}
+	return updated, changed
+}
+
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
 	return sanitizeOpenAIResponseFailedEventForClientWithRedaction(payload, eventType, clientOutputStarted, true)
 }
@@ -3091,6 +3118,13 @@ func sanitizeOpenAIResponseFailedEventForClientWithRedaction(payload []byte, eve
 	// 总是先推 error 帧再收 failed，两帧携带同一个错误。
 	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
 		updated = rewritten
+	}
+	// A shared OAuth account can return a safety-review explanation that
+	// belongs to another downstream user's session. Keep the stable status,
+	// code and message, but never forward the review body regardless of
+	// groups.redact_upstream_errors.
+	if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(updated); changed {
+		updated = stripped
 	}
 	if !isFailedEvent {
 		return updated, !bytes.Equal(updated, payload)
