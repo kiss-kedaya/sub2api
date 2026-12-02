@@ -1095,6 +1095,7 @@
 
                 <HeaderOverrideEditor
                   :rows="headerOverrideRows"
+                  :allow-variables="headerOverrideAllowVariables"
                   @update:rows="headerOverrideRows = $event"
                 />
               </div>
@@ -1333,37 +1334,124 @@
                 :label="t('admin.accounts.autoResetCredit.title')"
                 :hint="t('admin.accounts.autoResetCredit.hint')"
                 :on="autoResetCreditEnabled"
-                :summary="autoResetCreditEnabled ? `${t('admin.accounts.autoResetCredit.threshold5h')} ${autoResetCredit5hThreshold}% · ${t('admin.accounts.autoResetCredit.threshold7d')} ${autoResetCredit7dThreshold}%` : ''"
+                :summary="autoResetCreditSummary"
               >
                 <template #control>
                   <Toggle v-model="autoResetCreditEnabled" data-testid="auto-reset-credit-enabled" />
                 </template>
                 <template #fields>
-                  <div class="grid gap-3 sm:grid-cols-2">
-                    <UFormField :label="t('admin.accounts.autoResetCredit.threshold5h')">
-                      <UInput
-                        v-model.number="autoResetCredit5hThreshold"
-                        type="number"
-                        min="0.1"
-                        max="100"
-                        step="0.1"
+                  <div class="space-y-3">
+                    <div class="grid gap-3 sm:grid-cols-2">
+                      <div class="space-y-1.5">
+                        <UCheckbox
+                          v-model="autoResetCredit5hEnabled"
+                          :disabled="!autoResetCreditEnabled"
+                          :label="t('admin.accounts.autoResetCredit.threshold5h')"
+                          data-testid="auto-reset-credit-5h-enabled"
+                        />
+                        <UInput
+                          id="auto-reset-credit-5h-threshold"
+                          v-model.number="autoResetCredit5hThreshold"
+                          type="number"
+                          min="0.1"
+                          max="100"
+                          step="0.1"
+                          :disabled="!autoResetCreditEnabled || !autoResetCredit5hEnabled"
+                          data-testid="auto-reset-credit-5h-threshold"
+                          class="w-full"
+                        />
+                      </div>
+                      <div class="space-y-1.5">
+                        <UCheckbox
+                          v-model="autoResetCredit7dEnabled"
+                          :disabled="!autoResetCreditEnabled"
+                          :label="t('admin.accounts.autoResetCredit.threshold7d')"
+                          data-testid="auto-reset-credit-7d-enabled"
+                        />
+                        <UInput
+                          id="auto-reset-credit-7d-threshold"
+                          v-model.number="autoResetCredit7dThreshold"
+                          type="number"
+                          min="0.1"
+                          max="100"
+                          step="0.1"
+                          :disabled="!autoResetCreditEnabled || !autoResetCredit7dEnabled"
+                          data-testid="auto-reset-credit-7d-threshold"
+                          class="w-full"
+                        />
+                      </div>
+                    </div>
+                    <p class="text-xs text-muted">{{ t('admin.accounts.autoResetCredit.thresholdHint') }}</p>
+
+                    <div class="space-y-2 border-t border-default pt-3">
+                      <UCheckbox
+                        v-model="autoResetCreditExpiryEnabled"
                         :disabled="!autoResetCreditEnabled"
-                        data-testid="auto-reset-credit-5h-threshold"
-                        class="w-full"
+                        :label="t('admin.accounts.autoResetCredit.enableExpiry')"
+                        data-testid="auto-reset-credit-expiry-enabled"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.accounts.autoResetCredit.threshold7d')">
-                      <UInput
-                        v-model.number="autoResetCredit7dThreshold"
-                        type="number"
-                        min="0.1"
-                        max="100"
-                        step="0.1"
-                        :disabled="!autoResetCreditEnabled"
-                        data-testid="auto-reset-credit-7d-threshold"
-                        class="w-full"
-                      />
-                    </UFormField>
+                      <div class="grid grid-cols-2 gap-3">
+                        <UFormField :label="t('admin.accounts.autoResetCredit.expiryLeadTime')">
+                          <UInput
+                            id="auto-reset-credit-expiry-value"
+                            v-model.number="autoResetCreditExpiryValue"
+                            type="number"
+                            min="1"
+                            :max="Math.floor(525600 / autoResetCreditExpiryUnit)"
+                            step="1"
+                            :disabled="!autoResetCreditEnabled || !autoResetCreditExpiryEnabled"
+                            data-testid="auto-reset-credit-expiry-value"
+                            class="w-full"
+                          />
+                        </UFormField>
+                        <UFormField :label="t('admin.accounts.autoResetCredit.expiryUnit')">
+                          <Select
+                            id="auto-reset-credit-expiry-unit"
+                            :model-value="autoResetCreditExpiryUnit"
+                            :options="autoResetCreditExpiryUnitOptions"
+                            :disabled="!autoResetCreditEnabled || !autoResetCreditExpiryEnabled"
+                            data-testid="auto-reset-credit-expiry-unit"
+                            @update:model-value="autoResetCreditExpiryUnit = Number($event)"
+                          />
+                        </UFormField>
+                      </div>
+                      <p class="text-xs text-muted">{{ t('admin.accounts.autoResetCredit.expiryHint') }}</p>
+                      <div
+                        v-if="autoResetCreditEnabled && autoResetCreditExpiryEnabled"
+                        class="mt-2 space-y-1 rounded-lg bg-elevated/60 p-3 text-sm"
+                        aria-live="polite"
+                        data-testid="auto-reset-credit-expiry-preview"
+                      >
+                        <p v-if="!validAutoResetExpiry()" class="text-xs text-muted">
+                          {{ t('admin.accounts.autoResetCredit.expiryInvalid') }}
+                        </p>
+                        <template v-else-if="autoResetCreditExpiryPreview">
+                          <p
+                            v-if="autoResetCreditExpiryPreview.triggerAt.getTime() <= autoResetCreditPreviewNow"
+                            class="font-medium text-highlighted"
+                          >
+                            {{ t('admin.accounts.autoResetCredit.expiryPreviewDue') }}
+                          </p>
+                          <p v-else class="font-medium text-highlighted">
+                            {{ t('admin.accounts.autoResetCredit.expiryPreviewAt') }}
+                            <time
+                              :datetime="autoResetCreditExpiryPreview.triggerAt.toISOString()"
+                              data-testid="auto-reset-credit-trigger-at"
+                            >{{ formatDateTimeToMinute(autoResetCreditExpiryPreview.triggerAt) }}</time>
+                          </p>
+                          <p class="text-xs text-muted">
+                            {{ t('admin.accounts.autoResetCredit.expiryPreviewExpiresAt') }}
+                            <time :datetime="autoResetCreditExpiryPreview.expiresAt.toISOString()">{{ formatDateTimeToMinute(autoResetCreditExpiryPreview.expiresAt) }}</time>
+                          </p>
+                          <p class="text-xs text-muted">
+                            {{ t('admin.accounts.autoResetCredit.expiryPreviewHint', { timezone: getBrowserTimeZone() }) }}
+                          </p>
+                        </template>
+                        <p v-else class="text-xs text-muted">
+                          {{ t('admin.accounts.autoResetCredit.expiryPreviewUnavailable') }}
+                        </p>
+                      </div>
+                    </div>
                   </div>
                 </template>
               </SettingRow>
@@ -2344,9 +2432,11 @@ import { readGeminiCacheSettings, applyGeminiCacheSettings } from '@/components/
 
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useIntervalFn } from '@vueuse/core'
 import { useAppStore } from '@/stores/app'
 
 import { adminAPI } from '@/api/admin'
+import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import type {
   Account,
@@ -2417,6 +2507,7 @@ import {
 } from '@/components/account/credentialsBuilder'
 import {
   formatDateTime,
+  formatDateTimeToMinute,
   formatDateTimeLocalInput,
   getBrowserTimeZone,
   parseDateTimeLocalInput
@@ -2851,6 +2942,8 @@ const customErrorCodeInput = ref<number | null>(null)
 const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 
+// 身份上报变量仅 api_key 账号可用：OAuth 订阅上游不能收到网关用户身份
+const headerOverrideAllowVariables = computed(() => props.account?.type === 'apikey')
 const headerOverrideCapable = computed(
   () => !!props.account && isHeaderOverrideCapable(props.account.platform, props.account.type)
 )
@@ -2909,8 +3002,91 @@ const autoPause7dThreshold = ref<number | null>(null)
 const autoPause5hDisabled = ref(false)
 const autoPause7dDisabled = ref(false)
 const autoResetCreditEnabled = ref(false)
+const autoResetCredit5hEnabled = ref(true)
+const autoResetCredit7dEnabled = ref(true)
 const autoResetCredit5hThreshold = ref(100)
 const autoResetCredit7dThreshold = ref(100)
+const autoResetCreditExpiryEnabled = ref(false)
+const autoResetCreditExpiryValue = ref(1)
+const autoResetCreditExpiryUnit = ref(60)
+const autoResetCreditExpiryUnitOptions = computed(() => [
+  { value: 1, label: t('admin.accounts.autoResetCredit.minutes') },
+  { value: 60, label: t('admin.accounts.autoResetCredit.hours') },
+  { value: 1440, label: t('admin.accounts.autoResetCredit.days') }
+])
+const autoResetCreditExpiryMinutes = computed(() => autoResetCreditExpiryValue.value * autoResetCreditExpiryUnit.value)
+const validAutoResetThreshold = (value: number) => Number.isFinite(value) && value >= 0.1 && value <= 100
+const validAutoResetExpiry = () =>
+  Number.isInteger(autoResetCreditExpiryValue.value) &&
+  [1, 60, 1440].includes(autoResetCreditExpiryUnit.value) &&
+  autoResetCreditExpiryMinutes.value >= 1 &&
+  autoResetCreditExpiryMinutes.value <= 525600
+const autoResetCreditPreviewNow = ref(Date.now())
+const { pause: pauseAutoResetPreview, resume: resumeAutoResetPreview } = useIntervalFn(
+  () => {
+    autoResetCreditPreviewNow.value = Date.now()
+  },
+  60_000,
+  { immediate: false }
+)
+watch(
+  () => props.show && autoResetCreditEnabled.value && autoResetCreditExpiryEnabled.value,
+  (visible) => {
+    autoResetCreditPreviewNow.value = Date.now()
+    if (visible) resumeAutoResetPreview()
+    else pauseAutoResetPreview()
+  },
+  { immediate: true }
+)
+const autoResetCreditExpiryPreview = computed(() => {
+  if (!validAutoResetExpiry()) return null
+  const snapshot = props.account?.extra?.codex_reset_credit_snapshot
+  const available = snapshot?.available_count
+  if (
+    available == null ||
+    !Number.isInteger(available) ||
+    available <= 0 ||
+    !Array.isArray(snapshot?.credits) ||
+    snapshot.credits.length < available
+  ) {
+    return null
+  }
+  let earliest = Infinity
+  for (const credit of snapshot.credits) {
+    const raw = credit?.expires_at
+    // Incomplete card details cannot predict the backend's safe consumption decision.
+    if (
+      typeof raw !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw)
+    ) {
+      return null
+    }
+    const expiresAt = Date.parse(raw)
+    if (!Number.isFinite(expiresAt) || new Date(raw.slice(0, 10)).toISOString().slice(0, 10) !== raw.slice(0, 10)) {
+      return null
+    }
+    if (expiresAt > autoResetCreditPreviewNow.value) earliest = Math.min(earliest, expiresAt)
+  }
+  if (!Number.isFinite(earliest)) return null
+  return {
+    expiresAt: new Date(earliest),
+    triggerAt: new Date(earliest - autoResetCreditExpiryMinutes.value * 60_000)
+  }
+})
+const autoResetCreditSummary = computed(() => {
+  if (!autoResetCreditEnabled.value) return ''
+  const parts: string[] = []
+  if (autoResetCredit5hEnabled.value) {
+    parts.push(`${t('admin.accounts.autoResetCredit.threshold5h')} ${autoResetCredit5hThreshold.value}%`)
+  }
+  if (autoResetCredit7dEnabled.value) {
+    parts.push(`${t('admin.accounts.autoResetCredit.threshold7d')} ${autoResetCredit7dThreshold.value}%`)
+  }
+  if (autoResetCreditExpiryEnabled.value) {
+    parts.push(t('admin.accounts.autoResetCredit.expiryTrigger'))
+  }
+  return parts.join(' · ')
+})
 const upstreamBillingAutoProbeEnabled = ref(false)
 const upstreamBillingRateSyncEnabled = ref(false)
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
@@ -3456,6 +3632,12 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoPause5hDisabled.value = extra?.auto_pause_5h_disabled === true
 	autoPause7dDisabled.value = extra?.auto_pause_7d_disabled === true
 	autoResetCreditEnabled.value = extra?.auto_reset_credit_enabled === true
+	autoResetCredit5hEnabled.value = extra?.auto_reset_credit_5h_disabled !== true
+	autoResetCredit7dEnabled.value = extra?.auto_reset_credit_7d_disabled !== true
+	autoResetCreditExpiryEnabled.value = extra?.auto_reset_credit_expiry_enabled === true
+	const expiryMinutes = typeof extra?.auto_reset_credit_expiry_minutes === 'number' ? extra.auto_reset_credit_expiry_minutes : 60
+	autoResetCreditExpiryUnit.value = expiryMinutes > 0 && expiryMinutes % 1440 === 0 ? 1440 : expiryMinutes > 0 && expiryMinutes % 60 === 0 ? 60 : 1
+	autoResetCreditExpiryValue.value = expiryMinutes / autoResetCreditExpiryUnit.value
 	autoResetCredit5hThreshold.value =
 		typeof extra?.auto_reset_credit_5h_threshold === 'number' ? extra.auto_reset_credit_5h_threshold * 100 : 100
 	autoResetCredit7dThreshold.value =
@@ -4039,7 +4221,10 @@ const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
 
 
 function supportsAccountSchedulingThresholdOverridePlatform(platform: Account['platform'] | undefined) {
-  return platform === 'openai' || platform === 'anthropic' || platform === 'grok'
+  // 与后端 AllowedSchedulingThresholdPlatforms 共用同一清单（系统设置页也用这份），
+  // 避免前端入口与后端白名单再次漂移。
+  if (!platform) return false
+  return (SCHEDULING_THRESHOLD_PLATFORMS as readonly string[]).includes(platform)
 }
 
 function normalizeAccountSchedulingThresholdOverride(value: unknown): number | null {
@@ -4388,9 +4573,15 @@ const handleSubmit = async () => {
     return
   }
 	if (autoResetCreditEnabled.value) {
-		const thresholds = [autoResetCredit5hThreshold.value, autoResetCredit7dThreshold.value]
-		if (thresholds.some((value) => !Number.isFinite(value) || value < 0.1 || value > 100)) {
+		if (
+			(autoResetCredit5hEnabled.value && !validAutoResetThreshold(autoResetCredit5hThreshold.value)) ||
+			(autoResetCredit7dEnabled.value && !validAutoResetThreshold(autoResetCredit7dThreshold.value))
+		) {
 			appStore.showError(t('admin.accounts.autoResetCredit.thresholdInvalid'))
+			return
+		}
+		if (autoResetCreditExpiryEnabled.value && !validAutoResetExpiry()) {
+			appStore.showError(t('admin.accounts.autoResetCredit.expiryInvalid'))
 			return
 		}
 	}
@@ -4539,7 +4730,9 @@ const handleSubmit = async () => {
       // Add header override if enabled for this API-key platform
       if (isHeaderOverrideCapable(props.account.platform, props.account.type)) {
         if (headerOverrideEnabled.value) {
-          const headerError = validateHeaderOverrideRows(headerOverrideRows.value)
+          const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
+            allowVariables: headerOverrideAllowVariables.value
+          })
           if (headerError) {
             appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
             return
@@ -4742,7 +4935,9 @@ const handleSubmit = async () => {
       }
 
       if (headerOverrideEnabled.value) {
-        const headerError = validateHeaderOverrideRows(headerOverrideRows.value)
+        const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
+          allowVariables: headerOverrideAllowVariables.value
+        })
         if (headerError) {
           appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
           return
@@ -4997,8 +5192,12 @@ const handleSubmit = async () => {
 		}
 		if (props.account.type === 'oauth' && !isSparkShadow.value) {
 			newExtra.auto_reset_credit_enabled = autoResetCreditEnabled.value
-			newExtra.auto_reset_credit_5h_threshold = autoResetCredit5hThreshold.value / 100
-			newExtra.auto_reset_credit_7d_threshold = autoResetCredit7dThreshold.value / 100
+			newExtra.auto_reset_credit_5h_disabled = !autoResetCredit5hEnabled.value
+			newExtra.auto_reset_credit_7d_disabled = !autoResetCredit7dEnabled.value
+			newExtra.auto_reset_credit_5h_threshold = validAutoResetThreshold(autoResetCredit5hThreshold.value) ? autoResetCredit5hThreshold.value / 100 : 1
+			newExtra.auto_reset_credit_7d_threshold = validAutoResetThreshold(autoResetCredit7dThreshold.value) ? autoResetCredit7dThreshold.value / 100 : 1
+			newExtra.auto_reset_credit_expiry_enabled = autoResetCreditExpiryEnabled.value
+			newExtra.auto_reset_credit_expiry_minutes = validAutoResetExpiry() ? autoResetCreditExpiryMinutes.value : 60
 		}
 		// 运行态只允许后端服务更新，账号编辑不得回写旧状态。
 		delete newExtra.codex_auto_reset_credit_state

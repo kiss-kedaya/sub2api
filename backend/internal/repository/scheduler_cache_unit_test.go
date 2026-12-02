@@ -518,6 +518,44 @@ func TestBuildSchedulerMetadataAccount_KeepsQuotaAutoPauseFields(t *testing.T) {
 	require.Equal(t, false, got.Extra["auto_pause_7d_disabled"])
 }
 
+func TestBuildSchedulerMetadataAccount_KeepsOpenAIAutoResetCreditFields(t *testing.T) {
+	account := service.Account{
+		ID:          89,
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeOAuth,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			"codex_7d_used_percent":                            90.0,
+			service.OpenAIAutoResetCreditEnabledExtraKey:       true,
+			service.OpenAIAutoResetCredit5hThresholdExtraKey:   0.95,
+			service.OpenAIAutoResetCredit7dThresholdExtraKey:   0.98,
+			service.OpenAIAutoResetCredit5hDisabledExtraKey:    true,
+			service.OpenAIAutoResetCredit7dDisabledExtraKey:    true,
+			service.OpenAIAutoResetCreditExpiryEnabledExtraKey: true,
+			service.OpenAIAutoResetCreditExpiryMinutesExtraKey: 1440,
+			service.OpenAIAutoResetCreditStateExtraKey: map[string]any{
+				"status":          service.OpenAIAutoResetStatusAvailable,
+				"available_count": 3,
+			},
+		},
+	}
+
+	got := buildSchedulerMetadataAccount(account)
+	config := service.ResolveOpenAIAutoResetCreditConfig(&got)
+	require.True(t, config.Enabled)
+	require.Equal(t, 0.95, config.Threshold5h)
+	require.Equal(t, 0.98, config.Threshold7d)
+	require.True(t, config.Disabled5h)
+	require.True(t, config.Disabled7d)
+	require.True(t, config.ExpiryEnabled)
+	require.Equal(t, 1440, config.ExpiryMinutes)
+
+	state, ok := got.Extra[service.OpenAIAutoResetCreditStateExtraKey].(map[string]any)
+	require.True(t, ok, "卡状态必须进入调度投影")
+	require.Equal(t, service.OpenAIAutoResetStatusAvailable, state["status"])
+}
+
 func TestBuildSchedulerMetadataAccount_KeepsQuotaStateForCachedAccounts(t *testing.T) {
 	now := time.Now().UTC()
 	activeStart := now.Add(-time.Hour).Format(time.RFC3339)

@@ -156,6 +156,49 @@
         </div>
       </div>
 
+      <!-- 身份上报请求头：账号请求头覆写变量实际发给上游的值 -->
+      <div
+        v-if="reportedHeaderGroups.length"
+        class="rounded-xl border border-default bg-muted p-6"
+        data-testid="error-detail-reported-headers"
+      >
+        <h3 class="text-sm font-black uppercase tracking-wider text-highlighted">{{ t('admin.ops.errorDetail.reportedHeaders.title') }}</h3>
+        <p class="mt-1 text-xs text-muted">{{ t('admin.ops.errorDetail.reportedHeaders.hint') }}</p>
+        <div class="mt-4 space-y-3">
+          <div
+            v-for="group in reportedHeaderGroups"
+            :key="group.key"
+            class="overflow-hidden rounded-xl border border-default bg-default"
+          >
+            <div
+              v-if="group.accountName || group.accountId != null"
+              class="flex items-center gap-2 border-b border-muted px-4 py-2 text-xs"
+            >
+              <span class="text-dimmed">{{ t('admin.ops.errorDetail.account') }}</span>
+              <span class="font-medium text-highlighted">{{ group.accountName || '—' }}</span>
+              <span v-if="group.accountId != null" class="font-mono text-dimmed">#{{ group.accountId }}</span>
+            </div>
+            <div class="divide-y divide-default">
+              <div
+                v-for="header in group.headers"
+                :key="header.name"
+                class="flex items-center gap-3 px-4 py-2"
+              >
+                <span class="w-2/5 min-w-0 flex-shrink-0 break-all font-mono text-xs text-muted sm:w-1/3">{{ header.name }}</span>
+                <span class="min-w-0 flex-1 break-all font-mono text-sm font-medium text-highlighted">{{ header.value }}</span>
+                <button
+                  type="button"
+                  class="flex-shrink-0 rounded-md px-2 py-1 text-[10px] font-bold text-primary transition-colors hover:bg-primary/10"
+                  @click="copyReportedHeader(header.name, header.value)"
+                >
+                  {{ t('admin.ops.errorDetail.reportedHeaders.copy') }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="rounded-xl border border-default bg-muted p-6">
         <h3 class="text-sm font-black uppercase tracking-wider text-highlighted">{{ t('admin.ops.errorDetail.diagnosticPayloads') }}</h3>
         <div v-if="!diagnosticPayloadSections.length" class="mt-4 text-sm text-muted">{{ t('common.noData') }}</div>
@@ -259,7 +302,8 @@ import { useAppStore } from '@/stores'
 import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
 import { formatDateTime } from '@/utils/format'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
-import { resolveUpstreamPayload } from '../utils/errorDetailResponse'
+import { useClipboard } from '@/composables/useClipboard'
+import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
 import { classifyUpstreamFailureBody, type UpstreamFailureKind } from '@/utils/upstreamFailure'
 
 interface Props {
@@ -365,6 +409,14 @@ const diagnosticPayloadSections = computed(() => {
     return section.value && all.findIndex(candidate => candidate.value === section.value) === index
   })
 })
+
+const { copyToClipboard } = useClipboard()
+
+const reportedHeaderGroups = computed(() => extractReportedHeaderGroups(detail.value?.upstream_errors))
+
+function copyReportedHeader(name: string, value: string) {
+  void copyToClipboard(`${name}: ${value}`, t('admin.ops.errorDetail.reportedHeaders.copied'))
+}
 
 function meaningfulPayload(candidate: unknown): string {
   const value = String(candidate || '').trim()

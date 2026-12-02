@@ -191,6 +191,14 @@
               :ui="{ description: 'text-xs' }"
             />
 
+            <UCheckbox
+              v-model="form.expose_response_model"
+              data-testid="channel-expose-response-model"
+              :label="t('admin.channels.form.exposeResponseModel', 'Show Actual Model to Users')"
+              :description="t('admin.channels.form.exposeResponseModelHint')"
+              :ui="{ description: 'text-xs' }"
+            />
+
             <UFormField
               :label="t('admin.channels.form.billingModelSource', 'Billing Basis')"
               :description="t('admin.channels.form.billingModelSourceHint', 'Controls which model name is used for pricing lookup')"
@@ -759,6 +767,7 @@ const form = reactive({
   description: '',
   status: 'active',
   restrict_models: false,
+  expose_response_model: false,
   billing_model_source: 'channel_mapped' as string,
   platforms: [] as PlatformSection[],
   apply_pricing_to_account_stats: false,
@@ -1300,6 +1309,8 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
   } else {
     delete featuresConfig.bedrock_cc_compat
   }
+  // Channel-level boolean: lets users see the actual response model in usage records.
+  featuresConfig.expose_response_model = !!form.expose_response_model
 
   return { group_ids: uniqueGroupIds, model_pricing, model_mapping, features_config: featuresConfig }
 }
@@ -1470,6 +1481,7 @@ function resetForm() {
   form.description = ''
   form.status = 'active'
   form.restrict_models = false
+  form.expose_response_model = false
   form.billing_model_source = 'channel_mapped'
   form.platforms = []
   form.apply_pricing_to_account_stats = false
@@ -1492,6 +1504,7 @@ async function openEditDialog(channel: Channel) {
   form.description = channel.description || ''
   form.status = channel.status
   form.restrict_models = channel.restrict_models || false
+  form.expose_response_model = channel.features_config?.expose_response_model === true
   form.billing_model_source = channel.billing_model_source || 'channel_mapped'
   form.apply_pricing_to_account_stats = channel.apply_pricing_to_account_stats || false
   // Must load groups first so apiToForm can map groupID → platform

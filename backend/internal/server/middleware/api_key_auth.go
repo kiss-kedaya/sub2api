@@ -209,6 +209,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
+		ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
 		if selfOperatedSnap != nil {
 			ctx = service.WithSubsiteSelfOperatedSnapshot(ctx, selfOperatedSnap)
 		}

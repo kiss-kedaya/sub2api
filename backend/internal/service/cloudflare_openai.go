@@ -146,7 +146,7 @@ func fetchCloudflareModelNames(ctx context.Context, upstream HTTPUpstream, accou
 		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Authorization", "Bearer "+apiKey)
-		account.ApplyHeaderOverrides(req.Header)
+		account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
 
 		resp, err := upstream.Do(req, upstreamModelsProxyURL(account), account.ID, account.Concurrency)
 		if err != nil {

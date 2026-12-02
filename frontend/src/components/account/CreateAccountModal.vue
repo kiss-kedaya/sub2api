@@ -1731,6 +1731,38 @@
             </div>
           </SettingGroup>
   
+          <!-- 账号级自动停调阈值覆盖（可选）：留空/100 表示跟随系统平台阈值 -->
+          <SettingGroup v-if="supportsCreateSchedulingThresholdOverride" :title="t('admin.accounts.accountSchedulingThresholdOverride')">
+            <div data-testid="create-account-scheduling-threshold">
+              <SettingRow
+                :label="t('admin.accounts.accountSchedulingThresholdOverride')"
+                :hint="t('admin.accounts.cnProviders.schedulingThresholdCreateHint')"
+                :on="createSchedulingThresholdOverrideEnabled"
+                :summary="createSchedulingThresholdOverrideEnabled ? `${createSchedulingThresholdOverrideValue}%` : ''"
+              >
+                <template #control>
+                  <Toggle v-model="createSchedulingThresholdOverrideEnabled" data-testid="create-account-scheduling-threshold-enabled" />
+                </template>
+                <template #fields>
+                  <HintFormField
+                    v-if="createSchedulingThresholdOverrideEnabled"
+                    :label="t('admin.accounts.accountSchedulingThresholdOverrideValue')"
+                    :hint="t('admin.accounts.accountSchedulingThresholdOverrideDisabledHint')"
+                  >
+                    <UInput
+                      v-model.number="createSchedulingThresholdOverrideValue"
+                      data-testid="create-account-scheduling-threshold-value"
+                      type="number"
+                      min="1"
+                      max="100"
+                      class="w-full"
+                    />
+                  </HintFormField>
+                </template>
+              </SettingRow>
+            </div>
+          </SettingGroup>
+
           <!-- Header Override Section (eligible API-key platforms) -->
           <SettingGroup v-if="(isHeaderOverrideCapable(form.platform, 'apikey'))" :title="t('admin.accounts.formSections.forwarding')">
           <div
@@ -1820,6 +1852,7 @@
   
             <HeaderOverrideEditor
               :rows="headerOverrideRows"
+              :allow-variables="false"
               @update:rows="headerOverrideRows = $event"
             />
           </div>
@@ -2839,6 +2872,7 @@ import {
   isValidWildcardPattern
 } from '@/composables/useModelWhitelist'
 import { adminAPI } from '@/api/admin'
+import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import {
   useAccountOAuth,
@@ -3149,6 +3183,29 @@ const isGeminiProtocolAccount = computed(
 const isAdaptiveProtocolAccount = computed(
   () => isCNPlatform.value || isGeminiProtocolAccount.value
 )
+// 账号级自动停调阈值覆盖（创建时可选）：写入 credentials.account_scheduling_threshold。
+// 仅对后端白名单平台显示；关闭/留空 = 跟随系统平台阈值。
+const ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY = 'account_scheduling_threshold'
+const createSchedulingThresholdOverrideEnabled = ref(false)
+const createSchedulingThresholdOverrideValue = ref(100)
+// handleSubmit 中走到通用 apikey 创建分支的条件：其余分支（OAuth 流程、Cloudflare、
+// Bedrock、Antigravity upstream、service_account）都会先行返回，不会写入阈值。
+const submitsViaGenericApiKeyPath = computed(
+  () =>
+    !isOAuthFlow.value &&
+    !(form.platform === 'openai' && accountCategory.value === 'cloudflare') &&
+    !(form.platform === 'anthropic' && accountCategory.value === 'bedrock') &&
+    !(form.platform === 'antigravity' && antigravityAccountType.value === 'upstream') &&
+    !(
+      (form.platform === 'gemini' || form.platform === 'anthropic') &&
+      accountCategory.value === 'service_account'
+    )
+)
+const supportsCreateSchedulingThresholdOverride = computed(
+  () =>
+    (SCHEDULING_THRESHOLD_PLATFORMS as readonly string[]).includes(form.platform) &&
+    submitsViaGenericApiKeyPath.value
+)
 // CnBaseUrlPresets 的 platform prop 是平台字面量联合类型，模板里不能写
 // `as` 断言（其中的 `|` 会被 eslint 误判为 Vue2 filter 语法），经此 computed 传递。
 const cnPresetPlatform = computed<CnProviderPlatform>(() => {
@@ -3359,7 +3416,9 @@ const validateGrokOAuthUpstreamConfig = (): boolean => {
     }
   }
   if (headerOverrideEnabled.value) {
-    const headerError = validateHeaderOverrideRows(headerOverrideRows.value)
+    const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
+      allowVariables: false
+    })
     if (headerError) {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
       return false
@@ -4303,6 +4362,8 @@ const resetForm = () => {
   cloudflareAccountID.value = ''
   upstreamRequestIdHeader.value = ''
   upstreamBillingAutoProbeEnabled.value = true
+  createSchedulingThresholdOverrideEnabled.value = false
+  createSchedulingThresholdOverrideValue.value = 100
   editQuotaLimit.value = null
   editQuotaDailyLimit.value = null
   editQuotaWeeklyLimit.value = null
@@ -4838,6 +4899,17 @@ const handleSubmit = async () => {
       if (zhipuOrganization.value.trim()) credentials.zhipu_organization = zhipuOrganization.value.trim()
       if (zhipuProject.value.trim()) credentials.zhipu_project = zhipuProject.value.trim()
     }
+  }
+
+  // 账号级自动停调阈值覆盖：仅白名单平台、开启且值在 1..100 时写入
+  // （100 = 禁用当前账号自动停调，不写则跟随系统平台阈值）。
+  if (
+    supportsCreateSchedulingThresholdOverride.value &&
+    createSchedulingThresholdOverrideEnabled.value
+  ) {
+    const numeric = Math.trunc(Number(createSchedulingThresholdOverrideValue.value) || 100)
+    const clamped = Math.min(100, Math.max(1, numeric))
+    credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = clamped
   }
 
   // Add model mapping if configured（OpenAI 开启自动透传时不应用）

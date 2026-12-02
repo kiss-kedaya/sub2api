@@ -134,6 +134,9 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 401, "User account is not active")
 			return
 		}
+		// 请求头覆写变量（{{user_id}} 等）的取值来源，与 APIKeyAuth 保持一致。
+		c.Request = c.Request.WithContext(service.WithHeaderOverrideRequestScope(
+			c.Request.Context(), apiKey.User.ID, apiKey.ID, apiKey.GroupID))
 		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
 			if apiKey.Team == nil || !apiKey.Team.IsActive() {
 				abortWithGoogleError(c, http.StatusForbidden, "Team is disabled or unavailable")

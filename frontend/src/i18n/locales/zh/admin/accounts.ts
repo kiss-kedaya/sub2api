@@ -498,6 +498,7 @@ export default {
             example: '示例：…/organization/org-0610bE2D…/projects/proj_0798F20…/api_keys → org-0610bE2D… 填「组织 ID」，proj_0798F20… 填「项目 ID」',
           },
         },
+        schedulingThresholdCreateHint: '可选：为该账号覆盖平台级自动停调阈值（按上游原生窗口百分比）。不勾选则跟随系统设置。',
         balance: '余额 --',
         window5h: '5h',
         windowWeekly: '7d',
@@ -1085,7 +1086,25 @@ export default {
         blockedName: '该请求头不允许覆写（认证头与连接控制头由系统管理）',
         duplicateName: '存在重复的请求头名称（匹配不区分大小写）',
         invalidValue: '请求头值不合法（不允许控制字符，长度不超过 8192）',
-        tooManyEntries: '请求头覆写条目过多（最多 64 条）'
+        tooManyEntries: '请求头覆写条目过多（最多 64 条）',
+        invalidVariable: '变量写法不正确：请从下方「身份上报变量」中选择，不支持其它变量名',
+        variableNotAllowed: 'OAuth 账号不支持身份上报变量，请删除该行或改为固定值',
+        removeRow: '删除该请求头',
+        previewLabel: '发送示例',
+        variablesTitle: '身份上报变量',
+        variablesHint: '把网关内的用户身份随请求头报给上游，方便逐层定位到具体用户。光标在某个值输入框内时点击变量会插入到光标处，否则新增一行。',
+        variablesUnavailable: 'OAuth 账号不支持身份上报变量：订阅上游不会收到网关内的用户身份，这里只能填写固定值。',
+        variables: {
+          user_id: { label: '用户 ID', desc: '发起请求的网关用户' },
+          api_key_id: { label: 'API Key ID', desc: '本次请求使用的 Key，同一用户多把 Key 时可区分' },
+          group_id: { label: '分组 ID', desc: 'Key 绑定的分组；未绑定分组时该请求头不发送' },
+          request_id: { label: '请求 ID', desc: '与错误记录里的「请求 ID」一致，可直接对账；字母数字和 . _ - 以外的字符会替换为下划线' }
+        },
+        variableNotes: {
+          unresolved: '取不到值时（测试连接、模型同步等没有用户的后台请求）整条请求头不发送，也不会沿用客户端自带的同名头。',
+          apiKeyOnly: '仅对 API Key 账号生效，OAuth 账号永远不会上报。',
+          websocket: 'OpenAI WebSocket 模式下握手头按连接发送：含请求 ID 的请求头不发送，不同上报身份的请求不会共用上游连接。'
+        }
       },
       grokCustomBaseUrl: {
         title: '自定义上游地址',
@@ -1175,13 +1194,27 @@ export default {
 	    }
 	  },
       autoResetCredit: {
-	    title: '自动使用重置卡',
-	    hint: '仅在实际用量达到阈值时使用最早到期的可用卡；默认关闭。无卡或失败时账号保持暂停。',
-	    threshold5h: '5h 自动用卡阈值(%)',
-	    threshold7d: '7d 自动用卡阈值(%)',
-	    thresholdHint: '两个窗口独立判断，任一达到自身阈值即触发。可填写 0.1–100，默认均为 100。',
-	    thresholdInvalid: '自动使用重置卡阈值必须在 0.1% 到 100% 之间。'
-	  },
+        title: '自动使用重置卡',
+        hint: '任一已启用条件满足时，使用最早到期的可用卡；默认关闭。无卡或失败时仍遵守原有额度停调规则。',
+        threshold5h: '5h 用量阈值（%）',
+        threshold7d: '7d 用量阈值（%）',
+        thresholdHint: '仅勾选的窗口会触发用卡，阈值可填写 0.1–100，默认均为 100。关闭用卡条件不会关闭额度停调。',
+        thresholdInvalid: '自动使用重置卡阈值必须在 0.1% 到 100% 之间。',
+        enableExpiry: '重置卡到期前使用',
+        expiryLeadTime: '到期前提前量',
+        expiryUnit: '单位',
+        minutes: '分钟',
+        hours: '小时',
+        days: '天',
+        expiryHint: '进入到期前时间范围即使用卡，用量为 0 也触发。服务运行时每分钟检查，不保证精确时刻执行。请输入整数，范围为 1 分钟至 365 天；此条件默认关闭。',
+        expiryInvalid: '到期提前量须为正整数，范围为 1 分钟至 365 天。',
+        expiryPreviewAt: '预计到期触发时间：',
+        expiryPreviewDue: '已进入到期触发范围，保存后将在下次检查时尝试使用。',
+        expiryPreviewExpiresAt: '重置卡到期：',
+        expiryPreviewUnavailable: '暂无完整的可用重置卡到期信息，请先在账号列表查询额度后重新打开。',
+        expiryPreviewHint: '按本地时区 {timezone} 预览，仅表示到期条件；5h/7d 用量条件可能更早触发。',
+        expiryTrigger: '即将到期'
+      },
       // Quota control (Anthropic OAuth/SetupToken only)
       quotaControl: {
         title: '配额控制',

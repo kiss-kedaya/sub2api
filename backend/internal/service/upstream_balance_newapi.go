@@ -60,7 +60,7 @@ func upstreamNewAPIResponseIdentity(a *Account, target upstreamBillingProbeTarge
 	if target.apiKey != "" {
 		headers.Set("Authorization", "Bearer "+target.apiKey)
 	}
-	a.ApplyHeaderOverrides(headers)
+	a.ApplyHeaderOverrides(context.Background(), headers)
 	if public {
 		headers.Del("Authorization")
 		delete(identity, "api_key")
@@ -84,7 +84,7 @@ func upstreamNewAPIPublicWalletRoute(a *Account, target upstreamBillingProbeTarg
 	if target.apiKey != "" {
 		headers.Set("Authorization", "Bearer "+target.apiKey)
 	}
-	a.ApplyHeaderOverrides(headers)
+	a.ApplyHeaderOverrides(context.Background(), headers)
 	headers.Del("Authorization")
 	siteRoot := upstreamSiteRootURL(base, "/")
 	if canonical := canonicalAccountOpsSite(siteRoot); canonical != "" {

@@ -952,7 +952,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		upstreamReq.Header.Set("Content-Type", contentType)
 	}
 	// 账号级请求头覆写最后应用，配置值优先于内置默认头。
-	account.ApplyHeaderOverrides(upstreamReq.Header)
+	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -984,7 +984,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 			if account.IsGrokOAuth() && isGrokCLIProxyTarget(altURL) {
 				applyGrokCLIHeaders(altReq.Header)
 			}
-			account.ApplyHeaderOverrides(altReq.Header)
+			account.ApplyHeaderOverrides(altReq.Context(), altReq.Header)
 			altStart := time.Now()
 			altResp, altDoErr := s.httpUpstream.Do(altReq, proxyURL, account.ID, account.Concurrency)
 			SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds()+time.Since(altStart).Milliseconds())
@@ -1134,7 +1134,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 	if account.IsGrokOAuth() && isGrokCLIProxyTarget(statusURL) {
 		applyGrokCLIHeaders(statusReq.Header)
 	}
-	account.ApplyHeaderOverrides(statusReq.Header)
+	account.ApplyHeaderOverrides(statusReq.Context(), statusReq.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -1166,7 +1166,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 			if account.IsGrokOAuth() && isGrokCLIProxyTarget(altURL) {
 				applyGrokCLIHeaders(altReq.Header)
 			}
-			account.ApplyHeaderOverrides(altReq.Header)
+			account.ApplyHeaderOverrides(altReq.Context(), altReq.Header)
 			altResp, altDoErr := s.httpUpstream.Do(altReq, proxyURL, account.ID, account.Concurrency)
 			if altDoErr != nil {
 				SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -1237,7 +1237,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		if account.IsGrokOAuth() && isGrokCLIProxyTarget(contentURL) {
 			applyGrokCLIHeaders(contentReq.Header)
 		}
-		account.ApplyHeaderOverrides(contentReq.Header)
+		account.ApplyHeaderOverrides(contentReq.Context(), contentReq.Header)
 	}
 
 	contentResp, err := s.httpUpstream.Do(contentReq, proxyURL, account.ID, account.Concurrency)

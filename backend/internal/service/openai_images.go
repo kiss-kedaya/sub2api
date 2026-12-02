@@ -61,6 +61,7 @@ type OpenAIImagesCapability string
 const (
 	OpenAIImagesCapabilityBasic  OpenAIImagesCapability = "images-basic"
 	OpenAIImagesCapabilityNative OpenAIImagesCapability = "images-native"
+	OpenAIImagesCapabilityAPIKey OpenAIImagesCapability = "images-apikey"
 )
 
 type OpenAIImagesUpload struct {
@@ -105,6 +106,9 @@ type OpenAIImagesRequest struct {
 	MaskUpload         *OpenAIImagesUpload
 	Body               []byte
 	bodyHash           string
+	// extraModelPrefixes 记录解析时的 gateway.openai_images_extra_model_prefixes，
+	// 供 RequiredCapabilityForModel 在渠道映射后继续识别厂商生图模型。
+	extraModelPrefixes []string
 }
 
 func (r *OpenAIImagesRequest) ModerationBody() []byte {
@@ -235,7 +239,8 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	}
 
 	applyOpenAIImagesDefaults(req)
-	if err := validateOpenAIImagesModel(req.Model); err != nil {
+	req.extraModelPrefixes = s.imagesExtraModelPrefixes()
+	if err := validateCompatibleImagesModelWithExtras(req.Model, req.extraModelPrefixes); err != nil {
 		return nil, err
 	}
 	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
@@ -590,6 +595,65 @@ func validateOpenAIImagesModel(model string) error {
 	return fmt.Errorf("images endpoint requires an image model, got %q", model)
 }
 
+// imagesModelMatchesExtraPrefix 判断 model 是否落在配置的额外生图模型前缀里。
+// 前缀按不区分大小写匹配，条目既可以是厂商前缀（gemini-nano-），也可以是完整模型名。
+func imagesModelMatchesExtraPrefix(model string, extraPrefixes []string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return false
+	}
+	for _, prefix := range extraPrefixes {
+		p := strings.ToLower(strings.TrimSpace(prefix))
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(m, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateCompatibleImagesModelWithExtras 在内置白名单之外再放行
+// gateway.openai_images_extra_model_prefixes 里配置的模型名前缀。
+// 未配置时与 validateOpenAIImagesModel 完全等价。
+func validateCompatibleImagesModelWithExtras(model string, extraPrefixes []string) error {
+	if imagesModelMatchesExtraPrefix(model, extraPrefixes) {
+		return nil
+	}
+	return validateOpenAIImagesModel(model)
+}
+
+// imagesExtraModelPrefixes 读取配置的额外生图模型前缀；svc/cfg 为空时返回 nil，
+// 便于测试里直接构造 &OpenAIGatewayService{}。
+func (s *OpenAIGatewayService) imagesExtraModelPrefixes() []string {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	return s.cfg.Gateway.OpenAIImagesExtraModelPrefixes
+}
+
+// isProviderImageModel 判断该模型名是否属于「按原样转发给上游」的厂商生图模型：
+// 配置的额外前缀只允许 api_key 账号承接。
+func (req *OpenAIImagesRequest) isProviderImageModel(model string) bool {
+	if req == nil {
+		return false
+	}
+	return imagesModelMatchesExtraPrefix(model, req.extraModelPrefixes)
+}
+
+// RequiredCapabilityForModel also applies the API-key-only fence when channel
+// mapping introduces a compatible provider model after request parsing.
+func (req *OpenAIImagesRequest) RequiredCapabilityForModel(model string) OpenAIImagesCapability {
+	if req.isProviderImageModel(model) {
+		return OpenAIImagesCapabilityAPIKey
+	}
+	if req == nil {
+		return OpenAIImagesCapabilityNative
+	}
+	return req.RequiredCapability
+}
+
 func normalizeOpenAIImagesEndpointPath(path string) string {
 	trimmed := strings.TrimSpace(path)
 	switch {
@@ -605,6 +669,9 @@ func normalizeOpenAIImagesEndpointPath(path string) string {
 func classifyOpenAIImagesCapability(req *OpenAIImagesRequest) OpenAIImagesCapability {
 	if req == nil {
 		return OpenAIImagesCapabilityNative
+	}
+	if imagesModelMatchesExtraPrefix(req.Model, req.extraModelPrefixes) {
+		return OpenAIImagesCapabilityAPIKey
 	}
 	if req.ExplicitModel || req.ExplicitSize {
 		return OpenAIImagesCapabilityNative
@@ -693,11 +760,11 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
 		requestModel = mapped
 	}
-	if err := validateOpenAIImagesModel(requestModel); err != nil {
+	if err := validateCompatibleImagesModelWithExtras(requestModel, parsed.extraModelPrefixes); err != nil {
 		return nil, err
 	}
 	upstreamModel := account.GetMappedModel(requestModel)
-	if err := validateOpenAIImagesModel(upstreamModel); err != nil {
+	if err := validateCompatibleImagesModelWithExtras(upstreamModel, parsed.extraModelPrefixes); err != nil {
 		return nil, err
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
@@ -937,7 +1004,7 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 		req.Header.Set("Content-Type", contentType)
 	}
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）
-	account.ApplyHeaderOverrides(req.Header)
+	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	return req, nil
 }
 

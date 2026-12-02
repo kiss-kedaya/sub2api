@@ -192,6 +192,7 @@ export default {
             example: 'Example: …/organization/org-0610bE2D…/projects/proj_0798F20…/api_keys → org-0610bE2D… goes into "Organization ID", proj_0798F20… into "Project ID"',
           },
         },
+        schedulingThresholdCreateHint: 'Optional: override the platform auto-pause threshold for this account (upstream usage-window percent). Leave unchecked to follow the system setting.',
         balance: 'Balance --',
         window5h: '5h',
         windowWeekly: '7d',
@@ -1013,7 +1014,25 @@ export default {
         blockedName: 'This header cannot be overridden (auth and connection-control headers are managed by the system)',
         duplicateName: 'Duplicate header name (matching is case-insensitive)',
         invalidValue: 'Invalid header value (control characters are not allowed; max length 8192)',
-        tooManyEntries: 'Too many header override entries (max 64)'
+        tooManyEntries: 'Too many header override entries (max 64)',
+        invalidVariable: 'Invalid variable: pick one from "Identity variables" below; other variable names are not supported',
+        variableNotAllowed: 'OAuth accounts do not support identity variables. Remove this row or use a fixed value',
+        removeRow: 'Remove this header',
+        previewLabel: 'Sent as',
+        variablesTitle: 'Identity variables',
+        variablesHint: 'Report the gateway user behind each request to the upstream, so a request can be traced back layer by layer. Click a variable while editing a value to insert it at the cursor; otherwise a new row is added.',
+        variablesUnavailable: 'OAuth accounts do not support identity variables: subscription upstreams never receive gateway user identity. Only fixed values can be used here.',
+        variables: {
+          user_id: { label: 'User ID', desc: 'The gateway user who sent the request' },
+          api_key_id: { label: 'API Key ID', desc: 'The key used for this request; tells apart multiple keys of one user' },
+          group_id: { label: 'Group ID', desc: 'The group bound to the key; the header is not sent when no group is bound' },
+          request_id: { label: 'Request ID', desc: 'Same as the "Request ID" in error records, for direct cross-checking; characters other than letters, digits and . _ - become underscores' }
+        },
+        variableNotes: {
+          unresolved: 'When a value is unavailable (connection tests, model sync and other background requests without a user), the whole header is not sent, and a same-named header from the client is not passed through either.',
+          apiKeyOnly: 'Only applies to API key accounts. OAuth accounts never report identity.',
+          websocket: 'In OpenAI WebSocket mode handshake headers are per connection: headers containing the request ID are not sent, and requests with different reported identities never share an upstream connection.'
+        }
       },
       grokCustomBaseUrl: {
         title: 'Custom Upstream URL',
@@ -1103,13 +1122,27 @@ export default {
 	    }
 	  },
       autoResetCredit: {
-	    title: 'Automatically use reset credits',
-	    hint: 'Uses the earliest-expiring available credit only when actual usage reaches a threshold. Off by default; the account remains paused if no credit is available or reset fails.',
-	    threshold5h: '5h auto-reset threshold (%)',
-	    threshold7d: '7d auto-reset threshold (%)',
-	    thresholdHint: 'Each window is evaluated independently. Enter 0.1–100; both default to 100.',
-	    thresholdInvalid: 'Automatic reset-credit thresholds must be between 0.1% and 100%.'
-	  },
+        title: 'Automatically use reset credits',
+        hint: 'Uses the earliest-expiring available credit when any enabled condition is met. Off by default; existing quota-pause rules still apply when no credit is available or reset fails.',
+        threshold5h: '5h usage threshold (%)',
+        threshold7d: '7d usage threshold (%)',
+        thresholdHint: 'Only enabled windows can trigger a reset. Enter 0.1–100; both default to 100. Disabling a trigger does not disable quota-based pausing.',
+        thresholdInvalid: 'Automatic reset-credit thresholds must be between 0.1% and 100%.',
+        enableExpiry: 'Use before the reset credit expires',
+        expiryLeadTime: 'Time before expiry',
+        expiryUnit: 'Unit',
+        minutes: 'Minutes',
+        hours: 'Hours',
+        days: 'Days',
+        expiryHint: 'Consumes a credit within the expiry lead time, even with zero usage. Checked every minute while the service is running; not an exact-time guarantee. Enter a whole number from 1 minute to 365 days. This trigger is off by default.',
+        expiryInvalid: 'Enter a positive whole-number lead time from 1 minute to 365 days.',
+        expiryPreviewAt: 'Expected expiry trigger:',
+        expiryPreviewDue: 'The expiry trigger is already due. After saving, the next check will attempt to use a credit.',
+        expiryPreviewExpiresAt: 'Credit expires:',
+        expiryPreviewUnavailable: 'Complete expiry details are unavailable. Query quota in the account list, then reopen this editor.',
+        expiryPreviewHint: 'Preview uses your local time zone ({timezone}) and only the expiry condition. The 5h/7d usage conditions may trigger earlier.',
+        expiryTrigger: 'Expiring soon'
+      },
       // Quota control (Anthropic OAuth/SetupToken only)
       quotaControl: {
         title: 'Quota Control',

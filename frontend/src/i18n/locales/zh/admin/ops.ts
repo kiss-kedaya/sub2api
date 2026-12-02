@@ -359,6 +359,12 @@ export default {
           upstream_request_headers: '发往上游的请求头（网关 -> 上游）',
           upstream_response_headers: '上游响应头（上游 -> 网关）'
         },
+        reportedHeaders: {
+          title: '身份上报请求头',
+          hint: '本次请求转发时实际发给上游的身份请求头（由账号「请求头覆写」中的变量生成），可拿去与上游逐层对账。覆写值里混有固定文本时，固定文本以 … 代替、变量以「名称=值」显示，避免密钥进入日志。',
+          copy: '复制',
+          copied: '已复制'
+        },
         basicInfo: '基本信息',
         platform: '平台',
         model: '模型',
