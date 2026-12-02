@@ -1023,7 +1023,7 @@
                   v-model="settingsForm.status"
                   :options="teamStatusOptions"
                   :searchable="false"
-                  :disabled="!isOwner"
+                  :disabled="!isOwner || team.status === 'disabled'"
                 />
               </UFormField>
             </div>
@@ -1034,10 +1034,10 @@
 
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <UFormField :label="t('teams.fields.maxMembers')">
-                <UInput v-model.number="settingsForm.max_members" type="number" min="1" max="10000" step="1" class="w-full" />
+                <UInput v-model.number="settingsForm.max_members" type="number" min="1" max="10000" step="1" class="w-full" :disabled="!isOwner" />
               </UFormField>
               <UFormField :label="t('teams.fields.maxApiKeys')">
-                <UInput v-model.number="settingsForm.max_api_keys" type="number" min="1" max="10000" step="1" class="w-full" />
+                <UInput v-model.number="settingsForm.max_api_keys" type="number" min="1" max="10000" step="1" class="w-full" :disabled="!isOwner" />
               </UFormField>
             </div>
 
@@ -1049,6 +1049,7 @@
                   min="0"
                   step="any"
                   class="w-full"
+                  :disabled="!isOwner"
                   :placeholder="t('teams.common.unlimited')"
                 >
                   <template #leading>
@@ -1063,6 +1064,7 @@
                   min="0"
                   step="any"
                   class="w-full"
+                  :disabled="!isOwner"
                   :placeholder="t('teams.common.unlimited')"
                 >
                   <template #leading>
@@ -1433,6 +1435,17 @@
         </UFormField>
         <UFormField :label="t('teams.billing.noteLabel')" :hint="t('common.optional')">
           <UInput v-model.trim="depositForm.note" class="w-full" maxlength="500" />
+        </UFormField>
+        <div v-if="hasAnyVerificationFactor" class="rounded-xl border border-default bg-muted/25 p-3.5">
+          <KeyFactorVerification
+            ref="depositVerificationRef"
+            :factors="verificationFactors"
+            mode="create"
+            hide-description
+          />
+        </div>
+        <UFormField v-else :label="t('teams.security.passwordOptional')">
+          <UInput v-model="depositForm.password" type="password" class="w-full" autocomplete="current-password" />
         </UFormField>
       </form>
       <template #footer>
@@ -2834,8 +2847,9 @@ let depositDialogSession = 0
 let withdrawDialogSession = 0
 let transferReqSeq = 0
 const transferringFunds = ref(false)
-const depositForm = reactive<{ amount: string | number; note: string }>({ amount: '', note: '' })
+const depositForm = reactive<{ amount: string | number; note: string; password: string }>({ amount: '', note: '', password: '' })
 const withdrawForm = reactive<{ amount: string | number; note: string; password: string }>({ amount: '', note: '', password: '' })
+const depositVerificationRef = ref<FactorRef>(null)
 const withdrawVerificationRef = ref<FactorRef>(null)
 
 function createWalletTransferRefId(prefix: 'dep' | 'wd'): string {
@@ -2851,6 +2865,7 @@ function openDepositDialog(): void {
   depositRefId.value = createWalletTransferRefId('dep')
   depositForm.amount = ''
   depositForm.note = ''
+  depositForm.password = ''
   depositDialogOpen.value = true
 }
 
@@ -2886,6 +2901,14 @@ async function handleDeposit(): Promise<void> {
   }
   const amount = Number.parseFloat(String(depositForm.amount ?? '').trim())
   if (!Number.isFinite(amount) || amount <= 0 || transferringFunds.value) return
+
+  let verification: ApiKeyVerificationPayload | undefined
+  if (hasAnyVerificationFactor.value) {
+    const built = depositVerificationRef.value?.buildVerification()
+    if (!built) return
+    verification = built
+  }
+
   if (!depositRefId.value) {
     depositRefId.value = createWalletTransferRefId('dep')
   }
@@ -2899,6 +2922,8 @@ async function handleDeposit(): Promise<void> {
       amount,
       note: depositForm.note.trim() || undefined,
       ref_id: refId,
+      password: !verification && depositForm.password ? depositForm.password : undefined,
+      verification,
     })
     if (session === depositDialogSession) {
       depositDialogOpen.value = false
@@ -3033,26 +3058,28 @@ async function handleSaveSettings(): Promise<void> {
     const payload: UpdateTeamRequest = {
       name,
       description: settingsForm.description.trim(),
-      max_members: Number.parseInt(String(settingsForm.max_members ?? '').trim(), 10) || undefined,
-      max_api_keys: Number.parseInt(String(settingsForm.max_api_keys ?? '').trim(), 10) || undefined,
       allow_member_key_creation: settingsForm.allow_member_key_creation,
     }
     if (isOwner.value) {
-      payload.status = settingsForm.status
-    }
-    const dailyRaw = String(settingsForm.daily_limit_usd ?? '').trim()
-    if (!dailyRaw) {
-      payload.clear_daily_limit = true
-    } else {
-      const val = Number.parseFloat(dailyRaw)
-      if (Number.isFinite(val) && val >= 0) payload.daily_limit_usd = val
-    }
-    const monthlyRaw = String(settingsForm.monthly_limit_usd ?? '').trim()
-    if (!monthlyRaw) {
-      payload.clear_monthly_limit = true
-    } else {
-      const val = Number.parseFloat(monthlyRaw)
-      if (Number.isFinite(val) && val >= 0) payload.monthly_limit_usd = val
+      payload.max_members = Number.parseInt(String(settingsForm.max_members ?? '').trim(), 10) || undefined
+      payload.max_api_keys = Number.parseInt(String(settingsForm.max_api_keys ?? '').trim(), 10) || undefined
+      if (settingsForm.status !== team.value.status) {
+        payload.status = settingsForm.status
+      }
+      const dailyRaw = String(settingsForm.daily_limit_usd ?? '').trim()
+      if (!dailyRaw) {
+        payload.clear_daily_limit = true
+      } else {
+        const val = Number.parseFloat(dailyRaw)
+        if (Number.isFinite(val) && val >= 0) payload.daily_limit_usd = val
+      }
+      const monthlyRaw = String(settingsForm.monthly_limit_usd ?? '').trim()
+      if (!monthlyRaw) {
+        payload.clear_monthly_limit = true
+      } else {
+        const val = Number.parseFloat(monthlyRaw)
+        if (Number.isFinite(val) && val >= 0) payload.monthly_limit_usd = val
+      }
     }
 
     await teamsAPI.updateTeam(targetTeamId, payload)

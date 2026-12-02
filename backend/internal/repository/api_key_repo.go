@@ -719,7 +719,9 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 }
 
 // ListAllByUserIDIncludingTeams returns all non-deleted API keys owned by userID
-// across both personal and team scopes (used by security gates such as KeyRotationGate).
+// across personal keys and active memberships of active (non-deleted) teams.
+// Excluding disabled/deleted teams and inactive memberships prevents security gates
+// such as KeyRotationGate from deadlocking users on team keys that cannot be used or rotated.
 func (r *apiKeyRepository) ListAllByUserIDIncludingTeams(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
 	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
 	keys, err := r.applyAPIKeyListFilters(q, filters).
@@ -731,13 +733,100 @@ func (r *apiKeyRepository) ListAllByUserIDIncludingTeams(ctx context.Context, us
 	}
 
 	outKeys := make([]service.APIKey, 0, len(keys))
+	teamIDSet := make(map[int64]struct{})
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		k := *apiKeyEntityToService(keys[i])
+		if k.TeamID != nil && *k.TeamID > 0 {
+			teamIDSet[*k.TeamID] = struct{}{}
+		}
+		outKeys = append(outKeys, k)
+	}
+	if len(teamIDSet) > 0 && r.sql != nil {
+		activeTeams, err := r.filterActiveTeamIDsForUser(ctx, userID, teamIDSet)
+		if err != nil {
+			return nil, err
+		}
+		filtered := outKeys[:0]
+		for i := range outKeys {
+			if outKeys[i].TeamID == nil || *outKeys[i].TeamID <= 0 {
+				filtered = append(filtered, outKeys[i])
+				continue
+			}
+			if _, ok := activeTeams[*outKeys[i].TeamID]; ok {
+				filtered = append(filtered, outKeys[i])
+			}
+		}
+		outKeys = filtered
 	}
 	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err
 	}
 	return outKeys, nil
+}
+
+func (r *apiKeyRepository) filterActiveTeamIDsForUser(ctx context.Context, userID int64, teamIDSet map[int64]struct{}) (result map[int64]struct{}, err error) {
+	teamIDs := make([]int64, 0, len(teamIDSet))
+	for id := range teamIDSet {
+		teamIDs = append(teamIDs, id)
+	}
+	var (
+		query string
+		args  []any
+	)
+	if r.client != nil && r.client.Driver().Dialect() == dialect.Postgres {
+		query = `
+			SELECT t.id
+			FROM teams t
+			INNER JOIN team_members tm
+				ON tm.team_id = t.id
+				AND tm.user_id = $1
+				AND tm.deleted_at IS NULL
+				AND tm.status = $2
+			WHERE t.id = ANY($3::bigint[])
+				AND t.deleted_at IS NULL
+				AND t.status = $4`
+		args = []any{userID, service.TeamMemberStatusActive, pq.Array(teamIDs), service.TeamStatusActive}
+	} else {
+		placeholders := make([]string, len(teamIDs))
+		args = make([]any, 0, len(teamIDs)+3)
+		args = append(args, userID, service.TeamMemberStatusActive, service.TeamStatusActive)
+		for i, id := range teamIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		query = fmt.Sprintf(`
+			SELECT t.id
+			FROM teams t
+			INNER JOIN team_members tm
+				ON tm.team_id = t.id
+				AND tm.user_id = ?
+				AND tm.deleted_at IS NULL
+				AND tm.status = ?
+			WHERE t.deleted_at IS NULL
+				AND t.status = ?
+				AND t.id IN (%s)`, strings.Join(placeholders, ", "))
+	}
+	rows, err := r.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("filter active team api keys: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	active := make(map[int64]struct{}, len(teamIDs))
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, fmt.Errorf("scan active team id: %w", scanErr)
+		}
+		active[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active team ids: %w", err)
+	}
+	return active, nil
 }
 
 func (r *apiKeyRepository) attachRoutesAndLastUsedIPs(ctx context.Context, keys []service.APIKey) error {

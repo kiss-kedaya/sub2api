@@ -2187,19 +2187,23 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 	var teamSubsite sql.NullInt64
 	var inviteeUID sql.NullInt64
 	var inviteeEmail string
+	var inviterRole, inviterStatus sql.NullString
 	err := r.db.QueryRowContext(ctx,
 		`SELECT t.id, t.name, t.description, t.status, t.deleted_at, t.subsite_id,
 		        i.role, i.invite_type, COALESCE(NULLIF(u.username, ''), 'Team Admin'),
-		        i.expires_at, i.status, i.max_uses, i.used_count, i.invitee_user_id, i.invitee_email
+		        i.expires_at, i.status, i.max_uses, i.used_count, i.invitee_user_id, i.invitee_email,
+		        invm.role, invm.status
 		   FROM team_invitations i
 		   INNER JOIN teams t ON t.id = i.team_id
 		   LEFT JOIN users u ON u.id = i.inviter_user_id
+		   LEFT JOIN team_members invm ON invm.team_id = i.team_id AND invm.user_id = i.inviter_user_id AND invm.deleted_at IS NULL
 		  WHERE i.token_hash = $1`,
 		tokenHash,
 	).Scan(
 		&p.TeamID, &p.TeamName, &p.TeamDescription, &p.TeamStatus, &teamDeletedAt, &teamSubsite,
 		&p.Role, &p.InviteType, &p.InviterName,
 		&p.ExpiresAt, &status, &maxUses, &usedCount, &inviteeUID, &inviteeEmail,
+		&inviterRole, &inviterStatus,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -2225,6 +2229,15 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 	case usedCount >= maxUses:
 		p.Valid = false
 		p.InvalidReason = "INVITATION_MAX_USES_REACHED"
+	case !inviterRole.Valid || !inviterStatus.Valid || inviterStatus.String != service.TeamMemberStatusActive:
+		p.Valid = false
+		p.InvalidReason = "INVITATION_REVOKED"
+	case p.Role == service.TeamRoleAdmin && inviterRole.String != service.TeamRoleOwner:
+		p.Valid = false
+		p.InvalidReason = "INVITATION_REVOKED"
+	case p.Role == service.TeamRoleMember && inviterRole.String != service.TeamRoleOwner && inviterRole.String != service.TeamRoleAdmin:
+		p.Valid = false
+		p.InvalidReason = "INVITATION_REVOKED"
 	}
 
 	if viewerUserID > 0 {
@@ -2489,33 +2502,72 @@ func (r *teamRepository) DeclineInvitationAtomic(ctx context.Context, inviteID, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Look up team_id first without locking so we acquire teams -> team_invitations -> users
+	// in global lock order and prevent cross-subsite users from declining foreign invitations.
+	var teamID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT team_id FROM team_invitations WHERE id = $1`,
+		inviteID,
+	).Scan(&teamID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamInvitationNotFound
+		}
+		return fmt.Errorf("lookup invitation team for decline: %w", err)
+	}
+
+	var teamSubsite sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT subsite_id FROM teams WHERE id = $1 AND deleted_at IS NULL FOR SHARE`,
+		teamID,
+	).Scan(&teamSubsite); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamNotFound
+		}
+		return fmt.Errorf("lock team for decline invitation: %w", err)
+	}
+
+	var lockedTeamID int64
 	var inviteeUID sql.NullInt64
 	var inviteeEmail, inviteType, status string
+	var expiresAt time.Time
 	if err := tx.QueryRowContext(ctx,
-		`SELECT invitee_user_id, invitee_email, invite_type, status
+		`SELECT team_id, invitee_user_id, invitee_email, invite_type, status, expires_at
 		   FROM team_invitations
 		  WHERE id = $1
 		  FOR UPDATE`,
 		inviteID,
-	).Scan(&inviteeUID, &inviteeEmail, &inviteType, &status); err != nil {
+	).Scan(&lockedTeamID, &inviteeUID, &inviteeEmail, &inviteType, &status, &expiresAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrTeamInvitationNotFound
 		}
 		return fmt.Errorf("lock invitation for decline: %w", err)
 	}
-	if inviteType != service.TeamInviteTypeDirect || status != service.TeamInviteStatusPending {
+	if lockedTeamID != teamID || inviteType != service.TeamInviteTypeDirect || status != service.TeamInviteStatusPending || !expiresAt.After(time.Now()) {
 		return service.ErrTeamInvitationInvalid
 	}
 
 	var userEmail string
+	var userSubsite sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT email FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT email, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		userID,
-	).Scan(&userEmail); err != nil {
+	).Scan(&userEmail, &userSubsite); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrUserNotFound
 		}
 		return fmt.Errorf("lock user for decline: %w", err)
+	}
+	var tSub, uSub *int64
+	if teamSubsite.Valid {
+		v := teamSubsite.Int64
+		tSub = &v
+	}
+	if userSubsite.Valid {
+		v := userSubsite.Int64
+		uSub = &v
+	}
+	if !int64PtrEqual(tSub, uSub) {
+		return service.ErrTeamInvitationWrongTarget
 	}
 	if inviteeUID.Valid {
 		if inviteeUID.Int64 != userID {

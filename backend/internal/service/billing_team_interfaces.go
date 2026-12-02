@@ -48,6 +48,15 @@ type TeamInflightBalanceActivityChecker interface {
 	HasActiveTeamInflightBalance(ctx context.Context, teamID int64) (bool, error)
 }
 
+// TeamInflightBalanceFence atomically verifies that a team has no active in-flight
+// balance reservations and installs a short-lived Redis fence blocking concurrent
+// ReserveTeamInflightBalance admissions until the wallet mutation commits and
+// balance caches are invalidated.
+type TeamInflightBalanceFence interface {
+	AcquireTeamInflightBalanceFence(ctx context.Context, teamID int64, token string, ttl time.Duration) (bool, error)
+	ReleaseTeamInflightBalanceFence(ctx context.Context, teamID int64, token string) error
+}
+
 // TeamLiveBalanceWallet manages persistent Redis preauthorization wallets for teams.
 type TeamLiveBalanceWallet interface {
 	GetTeamLiveBalance(ctx context.Context, teamID int64) (balance float64, exists bool, err error)

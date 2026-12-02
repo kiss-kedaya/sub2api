@@ -79,32 +79,34 @@ func (s *TeamService) invalidateUserAuthCache(ctx context.Context, userID int64)
 	s.authCache.InvalidateAuthCacheByUserID(invCtx, userID)
 }
 
-func (s *TeamService) ensureNoActiveTeamInflight(ctx context.Context, teamID int64) error {
+func (s *TeamService) acquireTeamInflightFence(ctx context.Context, teamID int64) (func(), error) {
+	noop := func() {}
 	if s == nil || s.billingCache == nil || teamID <= 0 {
-		return nil
+		return noop, nil
 	}
-	active, err := s.billingCache.HasActiveTeamInflightBalance(ctx, teamID)
+	acquired, release, err := s.billingCache.AcquireTeamInflightBalanceFence(ctx, teamID, defaultInflightBalanceFenceTTL)
 	if err != nil {
-		return ErrServiceUnavailable.WithCause(err)
+		return noop, ErrServiceUnavailable.WithCause(err)
 	}
-	if active {
-		return ErrTeamInflightRequestsActive
+	if !acquired {
+		return noop, ErrTeamInflightRequestsActive
 	}
-	return nil
+	return release, nil
 }
 
-func (s *TeamService) ensureNoActiveUserInflight(ctx context.Context, userID int64) error {
+func (s *TeamService) acquireUserInflightFence(ctx context.Context, userID int64) (func(), error) {
+	noop := func() {}
 	if s == nil || s.billingCache == nil || userID <= 0 {
-		return nil
+		return noop, nil
 	}
-	active, err := s.billingCache.HasActiveUserInflightBalance(ctx, userID)
+	acquired, release, err := s.billingCache.AcquireUserInflightBalanceFence(ctx, userID, defaultInflightBalanceFenceTTL)
 	if err != nil {
-		return ErrServiceUnavailable.WithCause(err)
+		return noop, ErrServiceUnavailable.WithCause(err)
 	}
-	if active {
-		return ErrUserInflightRequestsActive
+	if !acquired {
+		return noop, ErrUserInflightRequestsActive
 	}
-	return nil
+	return release, nil
 }
 
 func validateTeamInviteeEmail(raw string) (string, error) {
@@ -461,9 +463,11 @@ func (s *TeamService) DissolveTeam(ctx context.Context, teamID, ownerUserID int6
 	if err := s.ensureEnabled(ctx); err != nil {
 		return nil, err
 	}
-	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
 		return nil, err
 	}
+	defer releaseFence()
 	suffix, err := generateTeamRandomHex(8)
 	if err != nil {
 		return nil, fmt.Errorf("generate dissolve ref id: %w", err)
@@ -510,9 +514,11 @@ func (s *TeamService) DepositToTeam(
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensureNoActiveUserInflight(ctx, actorUserID); err != nil {
+	releaseFence, err := s.acquireUserInflightFence(ctx, actorUserID)
+	if err != nil {
 		return nil, err
 	}
+	defer releaseFence()
 	cleanRef := textsanitize.PlainTextMax(refID, 128)
 	if cleanRef == "" {
 		rnd, genErr := generateTeamRandomHex(12)
@@ -556,9 +562,11 @@ func (s *TeamService) WithdrawFromTeam(
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
 		return nil, err
 	}
+	defer releaseFence()
 	cleanRef := textsanitize.PlainTextMax(refID, 128)
 	if cleanRef == "" {
 		rnd, genErr := generateTeamRandomHex(12)
@@ -780,9 +788,11 @@ func (s *TeamService) TransferOwnership(ctx context.Context, teamID, currentOwne
 	if targetUserID <= 0 || targetUserID == currentOwnerID {
 		return nil, teamInvalidInput("valid target user_id is required")
 	}
-	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
 		return nil, err
 	}
+	defer releaseFence()
 	updated, err := s.teamRepo.TransferOwnershipAtomic(ctx, teamID, currentOwnerID, targetUserID)
 	if err != nil {
 		return nil, err

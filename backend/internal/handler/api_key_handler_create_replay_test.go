@@ -18,6 +18,7 @@ import (
 type apiKeyCreateReceiptRepo struct {
 	service.APIKeyRepository
 	created *service.APIKey
+	seeded  map[int64]*service.APIKey
 	calls   int
 }
 
@@ -31,6 +32,10 @@ func (r *apiKeyCreateReceiptRepo) Create(_ context.Context, key *service.APIKey)
 func (r *apiKeyCreateReceiptRepo) GetByID(_ context.Context, id int64) (*service.APIKey, error) {
 	if r.created != nil && r.created.ID == id {
 		return r.created, nil
+	}
+	if k, ok := r.seeded[id]; ok && k != nil {
+		cp := *k
+		return &cp, nil
 	}
 	return nil, service.ErrAPIKeyNotFound
 }

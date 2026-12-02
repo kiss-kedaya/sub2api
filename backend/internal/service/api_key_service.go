@@ -1460,12 +1460,13 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
 
+	if apiKey == nil || apiKey.TeamID != nil {
+		return nil, ErrAPIKeyNotFound
+	}
+
 	// 验证所有权
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
-	}
-	if apiKey.TeamID != nil {
-		return nil, ErrAPIKeyNotFound
 	}
 
 	// 验证 IP 白名单格式

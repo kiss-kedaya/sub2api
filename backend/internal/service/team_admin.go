@@ -311,6 +311,13 @@ func (s *TeamService) AdminAdjustTeamBalance(
 	if delta.IsZero() {
 		return nil, ErrTeamInvalidAmount
 	}
+	if delta.IsNegative() {
+		releaseFence, fenceErr := s.acquireTeamInflightFence(ctx, teamID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		defer releaseFence()
+	}
 
 	cleanRef := textsanitize.PlainTextMax(strings.TrimSpace(refID), 120)
 	if cleanRef == "" {
@@ -373,9 +380,11 @@ func (s *TeamService) AdminDissolveTeam(ctx context.Context, teamID int64) (*Tea
 	if teamID <= 0 {
 		return nil, ErrTeamNotFound
 	}
-	if err := s.ensureNoActiveTeamInflight(ctx, teamID); err != nil {
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
 		return nil, err
 	}
+	defer releaseFence()
 	suffix, err := generateTeamRandomHex(8)
 	if err != nil {
 		return nil, fmt.Errorf("generate admin dissolve ref id: %w", err)

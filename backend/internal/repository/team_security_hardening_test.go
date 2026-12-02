@@ -1095,10 +1095,211 @@ func TestBillingInflightCache_HasActiveUserAndTeamInflightBalance(t *testing.T) 
 	require.False(t, exists)
 }
 
+func TestBillingInflightCache_FenceBlocksConcurrentReservationsAndUsesTokenCAS(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cache := &billingCache{rdb: rdb}
+	ctx := context.Background()
+
+	// 1. Active team reservation blocks fence acquisition
+	allowed, _, err := cache.ReserveTeamInflightBalance(ctx, 55, "req-team-active", 1.0, 10.0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	acquired, err := cache.AcquireTeamInflightBalanceFence(ctx, 55, "tok-1", 10*time.Second)
+	require.NoError(t, err)
+	require.False(t, acquired, "fence must fail while an active team reservation exists")
+
+	require.NoError(t, cache.ReleaseTeamInflightBalance(ctx, 55, "req-team-active"))
+
+	// Expired reservation is pruned lazily so fence acquisition succeeds
+	zkey, hkey := billingTeamInflightKeys(55)
+	require.NoError(t, rdb.ZAdd(ctx, zkey, redis.Z{Score: float64(time.Now().UnixMilli() - 500), Member: "expired-req"}).Err())
+	require.NoError(t, rdb.HSet(ctx, hkey, "expired-req", "5.0").Err())
+
+	acquired, err = cache.AcquireTeamInflightBalanceFence(ctx, 55, "tok-1", 10*time.Second)
+	require.NoError(t, err)
+	require.True(t, acquired)
+
+	// 2. While fence is held, concurrent ReserveTeamInflightBalance and competing fence are rejected
+	allowed, _, err = cache.ReserveTeamInflightBalance(ctx, 55, "req-during-fence", 1.0, 100.0, time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed, "team inflight reservation must be blocked while fence is held")
+
+	acquired2, err := cache.AcquireTeamInflightBalanceFence(ctx, 55, "tok-2", 10*time.Second)
+	require.NoError(t, err)
+	require.False(t, acquired2, "competing team fence must be rejected")
+
+	// 3. Wrong token release does not clear the fence
+	require.NoError(t, cache.ReleaseTeamInflightBalanceFence(ctx, 55, "wrong-token"))
+	allowed, _, err = cache.ReserveTeamInflightBalance(ctx, 55, "req-still-fenced", 1.0, 100.0, time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	// 4. Matching token release unblocks new reservations
+	require.NoError(t, cache.ReleaseTeamInflightBalanceFence(ctx, 55, "tok-1"))
+	allowed, _, err = cache.ReserveTeamInflightBalance(ctx, 55, "req-after-release", 1.0, 100.0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.NoError(t, cache.ReleaseTeamInflightBalance(ctx, 55, "req-after-release"))
+
+	// 5. Same invariants for personal user fence (used by DepositToTeam)
+	acquired, err = cache.AcquireInflightBalanceFence(ctx, 77, "utok-1", 10*time.Second)
+	require.NoError(t, err)
+	require.True(t, acquired)
+
+	allowed, _, err = cache.ReserveInflightBalance(ctx, 77, "ureq-fenced", 1.0, 100.0, time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed, "user inflight reservation must be blocked while fence is held")
+
+	require.NoError(t, cache.ReleaseInflightBalanceFence(ctx, 77, "utok-wrong"))
+	allowed, _, err = cache.ReserveInflightBalance(ctx, 77, "ureq-still-fenced", 1.0, 100.0, time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	require.NoError(t, cache.ReleaseInflightBalanceFence(ctx, 77, "utok-1"))
+	allowed, _, err = cache.ReserveInflightBalance(ctx, 77, "ureq-after-release", 1.0, 100.0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+}
+
+func TestTeamRepository_DeclineInvitationAtomic_EnforcesSubsiteAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	subsiteA := int64(10)
+	subsiteB := int64(20)
+	future := time.Now().Add(time.Hour)
+	past := time.Now().Add(-time.Hour)
+
+	t.Run("cross_subsite_user_cannot_decline_foreign_invite", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewTeamRepository(db)
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT team_id FROM team_invitations WHERE id = $1`)).
+			WithArgs(int64(700)).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id"}).AddRow(int64(11)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM teams WHERE id = $1 AND deleted_at IS NULL FOR SHARE`)).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(subsiteA))
+		mock.ExpectQuery(`SELECT team_id, invitee_user_id, invitee_email, invite_type, status, expires_at`).
+			WithArgs(int64(700)).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id", "invitee_user_id", "invitee_email", "invite_type", "status", "expires_at"}).
+				AddRow(int64(11), nil, "shared@example.com", service.TeamInviteTypeDirect, service.TeamInviteStatusPending, future))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT email, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"email", "subsite_id"}).AddRow("shared@example.com", subsiteB))
+		mock.ExpectRollback()
+
+		err = repo.DeclineInvitationAtomic(ctx, 700, 42)
+		require.ErrorIs(t, err, service.ErrTeamInvitationWrongTarget)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("expired_invite_rejected", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewTeamRepository(db)
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT team_id FROM team_invitations WHERE id = $1`)).
+			WithArgs(int64(701)).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id"}).AddRow(int64(11)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM teams WHERE id = $1 AND deleted_at IS NULL FOR SHARE`)).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(nil))
+		mock.ExpectQuery(`SELECT team_id, invitee_user_id, invitee_email, invite_type, status, expires_at`).
+			WithArgs(int64(701)).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id", "invitee_user_id", "invitee_email", "invite_type", "status", "expires_at"}).
+				AddRow(int64(11), int64(42), "", service.TeamInviteTypeDirect, service.TeamInviteStatusPending, past))
+		mock.ExpectRollback()
+
+		err = repo.DeclineInvitationAtomic(ctx, 701, 42)
+		require.ErrorIs(t, err, service.ErrTeamInvitationInvalid)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestTeamRepository_GetInvitationPreview_DemotedInviterInvalid(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewTeamRepository(db)
+	future := time.Now().Add(time.Hour)
+
+	mock.ExpectQuery(`(?s)FROM team_invitations i.*LEFT JOIN team_members invm`).
+		WithArgs("tokhash").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "name", "description", "status", "deleted_at", "subsite_id",
+			"role", "invite_type", "inviter_name",
+			"expires_at", "inv_status", "max_uses", "used_count", "invitee_user_id", "invitee_email",
+			"invm_role", "invm_status",
+		}).AddRow(
+			int64(11), "Team Alpha", "desc", service.TeamStatusActive, nil, nil,
+			service.TeamRoleAdmin, service.TeamInviteTypeLink, "former-owner",
+			future, service.TeamInviteStatusPending, 5, 0, nil, "",
+			service.TeamRoleAdmin, service.TeamMemberStatusActive,
+		))
+
+	preview, err := repo.GetInvitationPreviewByTokenHash(ctx, "tokhash", 0)
+	require.NoError(t, err)
+	require.False(t, preview.Valid)
+	require.Equal(t, "INVITATION_REVOKED", preview.InvalidReason)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing.T) {
 	repo, client := newAPIKeyRepoSQLite(t)
 	ctx := context.Background()
 	user := mustCreateAPIKeyRepoUser(t, ctx, client, "rotation-gate@test.com")
+
+	// Seed active, disabled, deleted, and inactive-membership teams in SQLite.
+	_, err := repo.sql.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS teams (
+		id INTEGER PRIMARY KEY,
+		name TEXT NOT NULL DEFAULT '',
+		owner_user_id INTEGER NOT NULL DEFAULT 0,
+		subsite_id INTEGER NULL,
+		status TEXT NOT NULL DEFAULT 'active',
+		daily_limit_usd REAL NULL,
+		daily_usage_usd REAL NOT NULL DEFAULT 0,
+		daily_window_start TIMESTAMP NULL,
+		monthly_limit_usd REAL NULL,
+		monthly_usage_usd REAL NOT NULL DEFAULT 0,
+		monthly_window_start TIMESTAMP NULL,
+		deleted_at TIMESTAMP NULL
+	)`)
+	require.NoError(t, err)
+	_, err = repo.sql.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS team_members (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		team_id INTEGER NOT NULL,
+		user_id INTEGER NOT NULL,
+		role TEXT NOT NULL DEFAULT 'member',
+		status TEXT NOT NULL DEFAULT 'active',
+		quota_limit REAL NULL,
+		quota_used REAL NULL,
+		deleted_at TIMESTAMP NULL
+	)`)
+	require.NoError(t, err)
+	_, err = repo.sql.ExecContext(ctx, `
+		INSERT INTO teams (id, name, owner_user_id, status, deleted_at) VALUES
+			(88, 't88', ?, 'active', NULL),
+			(89, 't89', ?, 'disabled', NULL),
+			(90, 't90', ?, 'active', '2026-12-01 00:00:00'),
+			(91, 't91', ?, 'active', NULL),
+			(92, 't92', ?, 'active', NULL)
+	`, user.ID, user.ID, user.ID, user.ID, user.ID)
+	require.NoError(t, err)
+	_, err = repo.sql.ExecContext(ctx, `
+		INSERT INTO team_members (team_id, user_id, role, status, deleted_at) VALUES
+			(88, ?, 'member', 'active', NULL),
+			(89, ?, 'owner', 'active', NULL),
+			(90, ?, 'owner', 'active', NULL),
+			(91, ?, 'member', 'suspended', NULL),
+			(92, ?, 'member', 'active', '2026-12-01 00:00:00')
+	`, user.ID, user.ID, user.ID, user.ID, user.ID)
+	require.NoError(t, err)
 
 	personalKey := &service.APIKey{
 		UserID: user.ID,
@@ -1108,15 +1309,23 @@ func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing
 	}
 	require.NoError(t, repo.Create(ctx, personalKey))
 
-	teamID := int64(88)
-	teamKey := &service.APIKey{
-		UserID: user.ID,
-		TeamID: &teamID,
-		Key:    "test-key-must-not-leak-team-002",
-		Name:   "team-key",
-		Status: service.StatusActive,
+	makeTeamKey := func(tid int64, suffix string) *service.APIKey {
+		teamID := tid
+		k := &service.APIKey{
+			UserID: user.ID,
+			TeamID: &teamID,
+			Key:    "test-key-must-not-leak-team-" + suffix,
+			Name:   "team-key-" + suffix,
+			Status: service.StatusActive,
+		}
+		require.NoError(t, repo.Create(ctx, k))
+		return k
 	}
-	require.NoError(t, repo.Create(ctx, teamKey))
+	activeTeamKey := makeTeamKey(88, "active-088")
+	_ = makeTeamKey(89, "disabled-089")
+	_ = makeTeamKey(90, "deleted-090")
+	_ = makeTeamKey(91, "suspended-mem-091")
+	_ = makeTeamKey(92, "removed-mem-092")
 
 	// ListAllByUserID MUST preserve personal-only semantics (TeamIDIsNil).
 	personalOnly, err := repo.ListAllByUserID(ctx, user.ID, service.APIKeyListFilters{Status: service.StatusActive})
@@ -1124,11 +1333,12 @@ func TestAPIKeyRepository_ListAllByUserIDIncludingTeamsVsPersonalOnly(t *testing
 	require.Len(t, personalOnly, 1)
 	require.Equal(t, personalKey.ID, personalOnly[0].ID)
 
-	// ListAllByUserIDIncludingTeams MUST return both personal and team active keys.
+	// ListAllByUserIDIncludingTeams MUST return personal keys + active keys in active teams
+	// with active memberships, while excluding disabled/deleted teams and suspended/removed memberships.
 	allKeys, err := repo.ListAllByUserIDIncludingTeams(ctx, user.ID, service.APIKeyListFilters{Status: service.StatusActive})
 	require.NoError(t, err)
 	require.Len(t, allKeys, 2)
 	ids := map[int64]bool{allKeys[0].ID: true, allKeys[1].ID: true}
 	require.True(t, ids[personalKey.ID])
-	require.True(t, ids[teamKey.ID])
+	require.True(t, ids[activeTeamKey.ID])
 }

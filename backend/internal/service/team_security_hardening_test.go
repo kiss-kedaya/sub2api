@@ -287,11 +287,16 @@ func TestTeamAPIKeyService_DisabledBypassAdminRBACSelfOperatedAndRiskMarkerOrder
 	require.NoError(t, err)
 	require.Equal(t, renamed, upd.Name)
 
-	// 4. Operating on suspended or removed member's legacy key is forbidden even for Owner
+	// 4. Editing a suspended or removed member's legacy key is forbidden even for Owner,
+	// while Owner CAN delete orphaned legacy keys to clean up the team (Admin still cannot).
 	_, err = apiKeySvc.UpdateTeamAPIKey(ctx, team.ID, 500, 1, UpdateAPIKeyRequest{Name: &newName})
 	require.ErrorIs(t, err, ErrTeamForbidden)
 	_, err = apiKeySvc.UpdateTeamAPIKey(ctx, team.ID, 501, 1, UpdateAPIKeyRequest{Name: &newName})
 	require.ErrorIs(t, err, ErrTeamForbidden)
+	require.ErrorIs(t, apiKeySvc.DeleteTeamAPIKey(ctx, team.ID, 500, 2), ErrTeamForbidden)
+	require.ErrorIs(t, apiKeySvc.DeleteTeamAPIKey(ctx, team.ID, 501, 2), ErrTeamForbidden)
+	require.NoError(t, apiKeySvc.DeleteTeamAPIKey(ctx, team.ID, 500, 1))
+	require.NoError(t, apiKeySvc.DeleteTeamAPIKey(ctx, team.ID, 501, 1))
 
 	// 5. ALL roles (Owner, Admin, Member) blocked from reactivating, downgrading to inactive, or rotating StatusAPIKeyDisabled key
 	baseKeyRepo.keys[ownerKey.ID].Status = StatusAPIKeyDisabled
@@ -360,7 +365,7 @@ func TestAPIKeyService_PersonalDeleteRejectsTeamKeyAndRiskMarkerClearedAfterComm
 	ctx := context.Background()
 	teamID := int64(77)
 
-	// 1. Delete rejects team key at service layer without invoking DeleteWithAudit
+	// 1. Delete and Update reject team key at service layer (even for non-owner userID -> ErrAPIKeyNotFound)
 	stub := &apiKeyRepoStub{
 		apiKey: &APIKey{
 			ID:     10,
@@ -374,6 +379,9 @@ func TestAPIKeyService_PersonalDeleteRejectsTeamKeyAndRiskMarkerClearedAfterComm
 	err := svc.Delete(ctx, 10, 1)
 	require.ErrorIs(t, err, ErrAPIKeyNotFound)
 	require.Empty(t, stub.deletedIDs, "DeleteWithAudit must not be called for a team key")
+	newName := "other-user-rename"
+	_, err = svc.Update(ctx, 10, 999, UpdateAPIKeyRequest{Name: &newName})
+	require.ErrorIs(t, err, ErrAPIKeyNotFound)
 
 	// 2. Personal Update preserves risk marker when DB Update fails, clears after success
 	personalRepo := &failingUpdateTeamAPIKeyRepo{fakeTeamAPIKeyRepo: newFakeTeamAPIKeyRepo()}
@@ -443,4 +451,173 @@ func TestKeyRotationGate_IncludesActiveTeamAPIKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, status.Required)
 	require.Equal(t, KeyRotationReasonAllKeysRotated, status.Reason)
+}
+
+type fenceTrackingBillingCache struct {
+	BillingCache
+
+	mu           sync.Mutex
+	teamFences   map[int64]string
+	userFences   map[int64]string
+	teamInflight map[int64]bool
+	userInflight map[int64]bool
+	teamAcquires int
+	teamReleases int
+	userAcquires int
+	userReleases int
+}
+
+func (c *fenceTrackingBillingCache) AcquireTeamInflightBalanceFence(_ context.Context, teamID int64, token string, _ time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.teamInflight[teamID] || c.teamFences[teamID] != "" {
+		return false, nil
+	}
+	c.teamFences[teamID] = token
+	c.teamAcquires++
+	return true, nil
+}
+
+func (c *fenceTrackingBillingCache) ReleaseTeamInflightBalanceFence(_ context.Context, teamID int64, token string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.teamFences[teamID] == token {
+		delete(c.teamFences, teamID)
+		c.teamReleases++
+	}
+	return nil
+}
+
+func (c *fenceTrackingBillingCache) AcquireInflightBalanceFence(_ context.Context, userID int64, token string, _ time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.userInflight[userID] || c.userFences[userID] != "" {
+		return false, nil
+	}
+	c.userFences[userID] = token
+	c.userAcquires++
+	return true, nil
+}
+
+func (c *fenceTrackingBillingCache) ReleaseInflightBalanceFence(_ context.Context, userID int64, token string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.userFences[userID] == token {
+		delete(c.userFences, userID)
+		c.userReleases++
+	}
+	return nil
+}
+
+func (c *fenceTrackingBillingCache) InvalidateUserBalance(context.Context, int64) error { return nil }
+func (c *fenceTrackingBillingCache) InvalidateTeamBalance(context.Context, int64) error { return nil }
+
+func (c *fenceTrackingBillingCache) isTeamFenced(teamID int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.teamFences[teamID] != ""
+}
+
+func (c *fenceTrackingBillingCache) isUserFenced(userID int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.userFences[userID] != ""
+}
+
+type fenceObservingTeamRepo struct {
+	*memAdminTeamRepo
+	cache                    *fenceTrackingBillingCache
+	observedUserFenceDeposit bool
+	observedTeamFenceOp      map[string]bool
+}
+
+func (r *fenceObservingTeamRepo) DepositToTeamAtomic(ctx context.Context, teamID, actorUserID int64, amount decimal.Decimal, refID, note string) (*TeamWalletTransferResult, error) {
+	r.observedUserFenceDeposit = r.cache.isUserFenced(actorUserID)
+	return r.memAdminTeamRepo.DepositToTeamAtomic(ctx, teamID, actorUserID, amount, refID, note)
+}
+
+func (r *fenceObservingTeamRepo) WithdrawFromTeamAtomic(ctx context.Context, teamID, ownerUserID int64, amount decimal.Decimal, refID, note string) (*TeamWalletTransferResult, error) {
+	r.observedTeamFenceOp["withdraw"] = r.cache.isTeamFenced(teamID)
+	return r.memAdminTeamRepo.WithdrawFromTeamAtomic(ctx, teamID, ownerUserID, amount, refID, note)
+}
+
+func (r *fenceObservingTeamRepo) AdminAdjustTeamBalanceAtomic(ctx context.Context, teamID, adminUserID int64, delta decimal.Decimal, refID, note string) (*TeamWalletTransferResult, error) {
+	op := "admin_credit"
+	if delta.IsNegative() {
+		op = "admin_debit"
+	}
+	r.observedTeamFenceOp[op] = r.cache.isTeamFenced(teamID)
+	t, ok := r.teams[teamID]
+	if !ok || t.DeletedAt != nil {
+		return nil, ErrTeamNotFound
+	}
+	next := decimal.NewFromFloat(t.Balance).Add(delta)
+	t.Balance, _ = next.Float64()
+	return &TeamWalletTransferResult{
+		TeamBalance: t.Balance,
+		Ledger: &TeamWalletLedgerEntry{
+			TeamID:           teamID,
+			ActorUserID:      adminUserID,
+			Action:           TeamWalletActionAdminAdjust,
+			Amount:           delta.InexactFloat64(),
+			TeamBalanceAfter: t.Balance,
+			RefID:            refID,
+		},
+	}, nil
+}
+
+func TestTeamService_InflightFenceHeldDuringMutationsAndAdminAdjustParity(t *testing.T) {
+	baseRepo := newMemTeamRepo()
+	cache := &fenceTrackingBillingCache{
+		teamFences:   map[int64]string{},
+		userFences:   map[int64]string{},
+		teamInflight: map[int64]bool{},
+		userInflight: map[int64]bool{},
+	}
+	repo := &fenceObservingTeamRepo{
+		memAdminTeamRepo:    &memAdminTeamRepo{memTeamRepo: baseRepo},
+		cache:               cache,
+		observedTeamFenceOp: map[string]bool{},
+	}
+	repo.users[1] = &TeamUserRecord{ID: 1, Email: "owner@example.com", Username: "owner", Status: StatusActive, Balance: decimal.NewFromInt(100)}
+
+	billingCache := NewBillingCacheService(cache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(billingCache.Stop)
+
+	svc := NewTeamService(repo, billingCache, nil, nil)
+	ctx := context.Background()
+
+	team, err := svc.CreateTeam(ctx, 1, CreateTeamRequest{Name: "Fence Team"})
+	require.NoError(t, err)
+
+	// Deposit holds user fence across repo call and releases afterward
+	_, err = svc.DepositToTeam(ctx, team.ID, 1, 25, "dep-fence-1", "")
+	require.NoError(t, err)
+	require.True(t, repo.observedUserFenceDeposit, "user inflight fence must be held during DepositToTeamAtomic")
+	require.False(t, cache.isUserFenced(1), "user inflight fence must be released after DepositToTeam")
+	require.Equal(t, 1, cache.userAcquires)
+	require.Equal(t, 1, cache.userReleases)
+
+	// Withdraw holds team fence across repo call and releases afterward
+	_, err = svc.WithdrawFromTeam(ctx, team.ID, 1, 10, "wd-fence-1", "")
+	require.NoError(t, err)
+	require.True(t, repo.observedTeamFenceOp["withdraw"], "team inflight fence must be held during WithdrawFromTeamAtomic")
+	require.False(t, cache.isTeamFenced(team.ID), "team inflight fence must be released after WithdrawFromTeam")
+
+	// Admin negative adjust is blocked by active team inflight, while positive adjust still succeeds
+	cache.teamInflight[team.ID] = true
+	_, err = svc.AdminAdjustTeamBalance(ctx, team.ID, 99, -5, "adm-deb-blocked", "")
+	require.ErrorIs(t, err, ErrTeamInflightRequestsActive)
+
+	_, err = svc.AdminAdjustTeamBalance(ctx, team.ID, 99, 5, "adm-cred-allowed", "")
+	require.NoError(t, err)
+	require.False(t, repo.observedTeamFenceOp["admin_credit"], "positive admin credit should not require team inflight fence")
+
+	// Once idle, admin negative adjust holds and releases the team fence
+	cache.teamInflight[team.ID] = false
+	_, err = svc.AdminAdjustTeamBalance(ctx, team.ID, 99, -5, "adm-deb-ok", "")
+	require.NoError(t, err)
+	require.True(t, repo.observedTeamFenceOp["admin_debit"], "negative admin adjust must hold team inflight fence")
+	require.False(t, cache.isTeamFenced(team.ID), "team inflight fence must be released after AdminAdjustTeamBalance")
+	require.Equal(t, cache.teamAcquires, cache.teamReleases)
 }

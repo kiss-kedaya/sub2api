@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	billingTeamInflightKeyPrefix    = "billing:team_inflight:"
-	billingTeamInflightAmtKeyPrefix = "billing:team_inflight_amt:"
+	billingTeamInflightKeyPrefix      = "billing:team_inflight:"
+	billingTeamInflightAmtKeyPrefix   = "billing:team_inflight_amt:"
+	billingTeamInflightFenceKeyPrefix = "billing:team_inflight_fence:"
 )
 
 func billingTeamInflightKeys(teamID int64) (string, string) {
@@ -19,14 +20,19 @@ func billingTeamInflightKeys(teamID int64) (string, string) {
 		fmt.Sprintf("%s{%d}", billingTeamInflightAmtKeyPrefix, teamID)
 }
 
+func billingTeamInflightFenceKey(teamID int64) string {
+	return fmt.Sprintf("%s{%d}", billingTeamInflightFenceKeyPrefix, teamID)
+}
+
 func (c *billingCache) ReserveTeamInflightBalance(ctx context.Context, teamID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
 	zkey, hkey := billingTeamInflightKeys(teamID)
+	fkey := billingTeamInflightFenceKey(teamID)
 	now := time.Now().UnixMilli()
 	ttlMs := ttl.Milliseconds()
 	if ttlMs <= 0 {
 		ttlMs = 1
 	}
-	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey},
+	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey, fkey},
 		now,
 		now+ttlMs,
 		requestID,
@@ -80,8 +86,35 @@ func (c *billingCache) HasActiveTeamInflightBalance(ctx context.Context, teamID 
 	return n > 0, nil
 }
 
+func (c *billingCache) AcquireTeamInflightBalanceFence(ctx context.Context, teamID int64, token string, ttl time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil || teamID <= 0 {
+		return true, nil
+	}
+	zkey, hkey := billingTeamInflightKeys(teamID)
+	fkey := billingTeamInflightFenceKey(teamID)
+	now := time.Now().UnixMilli()
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1
+	}
+	n, err := acquireInflightFenceScript.Run(ctx, c.rdb, []string{zkey, hkey, fkey}, now, token, ttlMs).Int64()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+func (c *billingCache) ReleaseTeamInflightBalanceFence(ctx context.Context, teamID int64, token string) error {
+	if c == nil || c.rdb == nil || teamID <= 0 || token == "" {
+		return nil
+	}
+	fkey := billingTeamInflightFenceKey(teamID)
+	return releaseInflightFenceScript.Run(ctx, c.rdb, []string{fkey}, token).Err()
+}
+
 var (
 	_ service.TeamInflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.TeamInflightBalanceReservationRenewer = (*billingCache)(nil)
 	_ service.TeamInflightBalanceActivityChecker    = (*billingCache)(nil)
+	_ service.TeamInflightBalanceFence              = (*billingCache)(nil)
 )
