@@ -2224,13 +2224,18 @@ const creditRateModeUnsaved = computed(() => {
   if (!config.value || !loadedSnapshot.value) return false
   const modeChanged = (config.value.credit_rate_mode ?? 'custom') !== (loadedSnapshot.value.credit_rate_mode ?? 'custom')
   const rawBonus = config.value.credit_bonus_percent as unknown
-  const savedBonus = Number(loadedSnapshot.value.credit_bonus_percent ?? 0)
+  const savedBonus = normalizeCreditBonusPercent(Number(loadedSnapshot.value.credit_bonus_percent ?? 0))
+  const parsedBonus = typeof rawBonus === 'string' && rawBonus.trim() !== '' ? Number(rawBonus.trim()) : rawBonus
   const bonusChanged =
     rawBonus === '' || rawBonus === null
       ? true
       : rawBonus === undefined
         ? savedBonus !== 0
-        : !Number.isFinite(Number(rawBonus)) || Number(rawBonus) !== savedBonus
+        : typeof parsedBonus !== 'number' ||
+          !Number.isFinite(parsedBonus) ||
+          parsedBonus < 0 ||
+          parsedBonus > 100 ||
+          normalizeCreditBonusPercent(parsedBonus) !== savedBonus
   const rawMultiplier = config.value.credit_multiplier as unknown
   const savedMultiplier = Number(loadedSnapshot.value.credit_multiplier)
   const multiplierChanged =
@@ -2613,10 +2618,12 @@ function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unkn
   if (key === 'credit_bonus_percent' || key === 'credit_multiplier') {
     const raw = cfg[key] as unknown
     if (key === 'credit_bonus_percent' && raw === undefined) return 0
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim()
-      if (trimmed !== '' && Number.isFinite(Number(trimmed))) return Number(trimmed)
-      return raw
+    const parsed = typeof raw === 'string' && raw.trim() !== '' ? Number(raw.trim()) : raw
+    if (typeof parsed === 'number' && Number.isFinite(parsed)) {
+      if (key === 'credit_bonus_percent' && parsed >= 0 && parsed <= 100) {
+        return normalizeCreditBonusPercent(parsed)
+      }
+      return parsed
     }
     return raw
   }
@@ -2738,6 +2745,10 @@ async function saveConfig() {
       if ('sweep_concurrency' in patch && patch.sweep_concurrency !== undefined) {
         snapshot.sweep_concurrency = patch.sweep_concurrency
         if (config.value) config.value.sweep_concurrency = patch.sweep_concurrency
+      }
+      if ('credit_bonus_percent' in patch && patch.credit_bonus_percent !== undefined) {
+        snapshot.credit_bonus_percent = patch.credit_bonus_percent
+        if (config.value) config.value.credit_bonus_percent = patch.credit_bonus_percent
       }
       loadedSnapshot.value = snapshot
       if (rpcUnlocked.value) configuredRPCChains.value = Object.keys(snapshot.rpc).filter(chain => snapshot.rpc[chain]?.trim())

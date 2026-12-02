@@ -323,10 +323,14 @@ describe('CryptoView credit rate configuration', () => {
     serverConfig.credit_bonus_percent = 0
     const wrapper = await mountConfigTab()
 
-    // Sub-display-precision bonus 0.00004 must never render a "+0%" badge.
+    // Sub-display-precision bonus 0.00004 must never render a "+0%" badge or trigger redundant 2FA when saved is 0.
     await wrapper.get('[data-testid="crypto-credit-bonus-percent"]').setValue('0.00004')
     await flushPromises()
     expect(wrapper.find('[data-testid="crypto-credit-rate-bonus-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="crypto-credit-rate-unsaved"]').exists()).toBe(false)
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    expect(mocks.put).not.toHaveBeenCalled()
 
     // Clearing a saved 0% bonus to empty string marks the card unsaved.
     await wrapper.get('[data-testid="crypto-credit-bonus-percent"]').setValue('')
