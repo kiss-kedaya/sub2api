@@ -14,6 +14,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 )
 
 type recordingHandler struct {
@@ -811,5 +812,27 @@ func TestReceiptAbsenceIsDistinctFromMalformedResponse(t *testing.T) {
 				t.Fatal("failed mined receipts must remain available for canonical checks")
 			}
 		})
+	}
+}
+
+func TestProcessTransferContinuesWhenCreditRateUnavailable(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	w, _, handler := workerFixture(t, fixture)
+
+	// When ledger returns usdtrate.ErrUnavailable, the pending row is already
+	// durably queued in deposit_transactions, so scanning must continue.
+	handler.processErr = fmt.Errorf("credit rate unavailable: %w", usdtrate.ErrUnavailable)
+	if err := w.processTransfer(t.Context(), w.pools["bsc"], w.chains[0], tr, 6); err != nil {
+		t.Fatalf("expected nil when deposit is queued pending credit rate, got %v", err)
+	}
+	if len(handler.processed) != 1 {
+		t.Fatalf("expected handler.Process to be called once, got %d", len(handler.processed))
+	}
+
+	// Non-rate persistence errors must still fail the range and block cursor advancement.
+	handler.processErr = errors.New("db write failed")
+	if err := w.processTransfer(t.Context(), w.pools["bsc"], w.chains[0], tr, 6); err == nil {
+		t.Fatal("expected persistence error to fail processTransfer")
 	}
 }

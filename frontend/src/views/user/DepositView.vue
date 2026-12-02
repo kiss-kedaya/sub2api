@@ -141,6 +141,10 @@
                 <dt>{{ t('deposit.rateLabel') }}</dt>
                 <dd>1 {{ rateUnit }} <span>= {{ selectedFixedRate }} {{ t('deposit.balanceUnits') }}</span></dd>
               </div>
+              <div v-else-if="isOkxC2CRate" data-testid="deposit-rate-okx-pending">
+                <dt>{{ t('deposit.rateLabel') }}</dt>
+                <dd class="deposit-view__settlement">{{ t('deposit.settlementOkxPending') }}</dd>
+              </div>
               <div>
                 <dt>{{ selectedMarketPriced ? t('deposit.minLabelUsd') : t('deposit.minLabel') }}</dt>
                 <dd>{{ info.min_amount }} <span>{{ limitUnit }}</span></dd>
@@ -152,6 +156,9 @@
             </dl>
             <p v-if="selectedMarketPriced && referencePrice" class="deposit-view__reference">
               {{ t('deposit.referencePrice', { price: '$' + referencePrice }) }}
+            </p>
+            <p v-else-if="!selectedMarketPriced && isOkxC2CRate && selectedFixedRate !== null" class="deposit-view__reference" data-testid="deposit-rate-source-note">
+              {{ okxRateCaption }}
             </p>
             <p v-if="selectedInstantCredit" class="deposit-view__instant-rule rounded-lg" data-testid="deposit-instant-credit-rule">
               {{ t('deposit.instantCreditRule') }}
@@ -517,6 +524,14 @@ const referencePrice = computed(() => {
   if (!selectedMarketPriced.value) return ''
   const price = selectedOption.value?.reference_price_usd
   return typeof price === 'string' ? price.trim() : ''
+})
+
+const isOkxC2CRate = computed(() => info.value?.rate_source === 'okx_c2c')
+
+const okxRateCaption = computed(() => {
+  const updatedAt = info.value?.rate_updated_at?.trim()
+  if (updatedAt) return t('deposit.rateSourceOkxUpdated', { time: formatTime(updatedAt) })
+  return t('deposit.rateSourceOkx')
 })
 
 const limitUnit = computed(() => (selectedMarketPriced.value ? 'USD' : rateUnit.value))
@@ -967,19 +982,56 @@ function resetNetworkStatuses() {
   applyNetworkStatuses([])
 }
 
+const OKX_RATE_REFRESH_MS = 10 * 60 * 1000
+let rateRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let rateRefreshInFlight = false
+
+function stopRateRefresh() {
+  if (rateRefreshTimer) clearTimeout(rateRefreshTimer)
+  rateRefreshTimer = null
+}
+
+function scheduleRateRefresh() {
+  stopRateRefresh()
+  if (disposed || depositBlocked.value || !isOkxC2CRate.value || document.visibilityState === 'hidden') return
+  rateRefreshTimer = setTimeout(() => void refreshDepositRate(), OKX_RATE_REFRESH_MS)
+}
+
+async function refreshDepositRate() {
+  if (disposed || depositBlocked.value || loading.value || !isOkxC2CRate.value || rateRefreshInFlight) return
+  stopRateRefresh()
+  rateRefreshInFlight = true
+  try {
+    const next = await getDepositInfo()
+    if (disposed || depositBlocked.value) return
+    info.value = next
+    if (!next.chains.some(c => c.chain === selectedChain.value)) {
+      selectedChain.value = next.chains[0]?.chain ?? ''
+    }
+  } catch (error) {
+    if (isKeyRotationRequiredError(error)) keyRotationDenied.value = true
+  } finally {
+    rateRefreshInFlight = false
+    scheduleRateRefresh()
+  }
+}
+
 function onVisibilityChange() {
   if (document.visibilityState === 'hidden') {
     stopPolling()
+    stopRateRefresh()
     return
   }
   // Browser timers can be throttled while the tab is hidden.
   applyNetworkStatuses(networkStatuses.value)
   void refreshNetworkStatuses()
+  if (isOkxC2CRate.value) void refreshDepositRate()
   if (canPollHistory.value) void refreshHistory()
 }
 
 async function load() {
   stopPolling()
+  stopRateRefresh()
   loading.value = true
   loadError.value = false
   void refreshNetworkStatuses()
@@ -995,6 +1047,7 @@ async function load() {
   } finally {
     loading.value = false
   }
+  scheduleRateRefresh()
   // Wait for deposit-info to reach the existing gate before reading history.
   // Closed funding and ordinary read errors still allow the history request.
   void refreshHistory()
@@ -1003,6 +1056,7 @@ async function load() {
 watch(depositBlocked, (blocked) => {
   if (blocked) {
     stopPolling()
+    stopRateRefresh()
     resetNetworkStatuses()
     clearFreshRecords()
     historyLoadedOnce.value = false
@@ -1010,6 +1064,7 @@ watch(depositBlocked, (blocked) => {
   } else {
     initialHistoryLoading.value = !historyLoadedOnce.value
     void refreshNetworkStatuses()
+    scheduleRateRefresh()
     void refreshHistory()
   }
 })
@@ -1037,6 +1092,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('focus', onWindowFocus)
   stopPolling()
+  stopRateRefresh()
   resetNetworkStatuses()
   clearFreshRecords()
   if (copyTimer) clearTimeout(copyTimer)

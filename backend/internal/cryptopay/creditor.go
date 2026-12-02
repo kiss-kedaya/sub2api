@@ -151,6 +151,15 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 		snapshot["native_price_at"] = req.NativePriceAt.UTC().Format(time.RFC3339)
 		snapshot["native_price_source"] = req.NativePriceSource
 	}
+	if rate := strings.TrimSpace(req.CreditRate); rate != "" {
+		snapshot["credit_rate"] = rate
+		if src := strings.TrimSpace(req.CreditRateSource); src != "" {
+			snapshot["credit_rate_source"] = src
+		}
+		if !req.CreditRateAt.IsZero() {
+			snapshot["credit_rate_at"] = req.CreditRateAt.UTC().Format(time.RFC3339)
+		}
+	}
 	paidToken := decimal.NewFromBigInt(req.Amount, -int32(req.Decimals))
 	for attempt := 0; attempt < payment.MaxOrderIDAllocationAttempts; attempt++ {
 		orderID, genErr := c.nextOrderID()

@@ -25,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
@@ -33,6 +34,14 @@ import (
 // enable the channel are unaffected.
 const (
 	SettingKeyCryptoConfig = "crypto.config"
+
+	// CreditRateModeCustom settles 1 USDT at the fixed CreditMultiplier.
+	CreditRateModeCustom = usdtrate.SourceCustom
+	// CreditRateModeOKXC2C settles 1 USDT at the lowest-10 average sell price
+	// fetched from OKX's public C2C order book and cached for 10 minutes.
+	CreditRateModeOKXC2C = usdtrate.SourceOKXC2C
+
+	maxCreditMultiplier = 1000
 )
 
 // Chain identifiers supported for deposits. EVM chains share one address.
@@ -208,6 +217,13 @@ type CryptoConfig struct {
 	CreditMinAmount  float64 `json:"credit_min_amount"`
 	CreditMaxAmount  float64 `json:"credit_max_amount"`
 	CreditMultiplier float64 `json:"credit_multiplier"`
+	// CreditRateMode selects whether deposits convert 1 USDT / 1 USD notional
+	// using the fixed CreditMultiplier ("custom", default) or the lowest-10
+	// OKX C2C sell-order average cached for 10 minutes ("okx_c2c").
+	CreditRateMode string `json:"credit_rate_mode,omitempty"`
+	// OKXC2CPriceURL optionally overrides OKX's public C2C order-book URL.
+	// Empty uses usdtrate.DefaultOKXC2CURL.
+	OKXC2CPriceURL string `json:"okx_c2c_price_url,omitempty"`
 
 	// NativePriceURL is the market feed that settles native-coin (ETH/BNB)
 	// deposits. It is a ticker endpoint: the symbol is passed either as
@@ -337,6 +353,8 @@ func DefaultCryptoConfig() CryptoConfig {
 		CreditMaxAmount: 10000,
 		// 1 USDT credits 6.7 balance units (operator-confirmed 2026-10-12).
 		CreditMultiplier: 6.7,
+		CreditRateMode:   CreditRateModeCustom,
+		OKXC2CPriceURL:   usdtrate.DefaultOKXC2CURL,
 		NativePriceURL:   nativeprice.DefaultBaseURL,
 		// The block scan is the default native source. The address poll is an
 		// operator choice: it costs one request per address per interval
@@ -375,6 +393,15 @@ func (cfg CryptoConfig) AutoGasOnDepositOn() bool {
 // A nil pointer (pre-feature stored config) reads as ON.
 func (cfg CryptoConfig) ObserveHeadOn() bool {
 	return cfg.ObserveHeadEnabled == nil || *cfg.ObserveHeadEnabled
+}
+
+// EffectiveCreditRateMode returns the normalized USDT credit rate mode
+// ("custom" or "okx_c2c"), defaulting to "custom" for legacy configs.
+func (cfg CryptoConfig) EffectiveCreditRateMode() string {
+	if strings.EqualFold(strings.TrimSpace(cfg.CreditRateMode), CreditRateModeOKXC2C) {
+		return CreditRateModeOKXC2C
+	}
+	return CreditRateModeCustom
 }
 
 // EffectiveScanIntervalSeconds returns the periodic scan interval for chain,
@@ -773,9 +800,28 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if cfg.CreditMaxAmount <= 0 {
 		cfg.CreditMaxAmount = def.CreditMaxAmount
 	}
-	if cfg.CreditMultiplier <= 0 {
+	if math.IsNaN(cfg.CreditMultiplier) || math.IsInf(cfg.CreditMultiplier, 0) || cfg.CreditMultiplier < 0 || cfg.CreditMultiplier > maxCreditMultiplier {
+		return cfg, fmt.Errorf("crypto config: credit_multiplier must be between 0 and %d", maxCreditMultiplier)
+	}
+	if cfg.CreditMultiplier == 0 {
 		cfg.CreditMultiplier = def.CreditMultiplier
 	}
+	switch strings.ToLower(strings.TrimSpace(cfg.CreditRateMode)) {
+	case "", CreditRateModeCustom:
+		cfg.CreditRateMode = CreditRateModeCustom
+	case CreditRateModeOKXC2C:
+		cfg.CreditRateMode = CreditRateModeOKXC2C
+	default:
+		return cfg, fmt.Errorf("crypto config: credit_rate_mode must be %q or %q", CreditRateModeCustom, CreditRateModeOKXC2C)
+	}
+	if strings.TrimSpace(cfg.OKXC2CPriceURL) == "" {
+		cfg.OKXC2CPriceURL = def.OKXC2CPriceURL
+	}
+	normalizedOKXURL, err := usdtrate.NormalizeURL(cfg.OKXC2CPriceURL)
+	if err != nil {
+		return cfg, fmt.Errorf("crypto config: %w", err)
+	}
+	cfg.OKXC2CPriceURL = normalizedOKXURL
 	// A stored config from before the instant-credit switch has no key; JSON
 	// leaves the pointer nil, which must mean "the shipped default", never OFF.
 	if cfg.InstantCreditEnabled == nil {
@@ -1028,6 +1074,8 @@ type CryptoConfigPatch struct {
 	CreditMinAmount                   *float64                      `json:"credit_min_amount"`
 	CreditMaxAmount                   *float64                      `json:"credit_max_amount"`
 	CreditMultiplier                  *float64                      `json:"credit_multiplier"`
+	CreditRateMode                    *string                       `json:"credit_rate_mode"`
+	OKXC2CPriceURL                    *string                       `json:"okx_c2c_price_url"`
 	NativePriceURL                    *string                       `json:"native_price_url"`
 	HotIndex                          *uint32                       `json:"hot_index"`
 	SweepAuto                         *bool                         `json:"sweep_auto"`
@@ -1151,6 +1199,12 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.CreditMultiplier != nil {
 		out.CreditMultiplier = *p.CreditMultiplier
+	}
+	if p.CreditRateMode != nil {
+		out.CreditRateMode = *p.CreditRateMode
+	}
+	if p.OKXC2CPriceURL != nil {
+		out.OKXC2CPriceURL = *p.OKXC2CPriceURL
 	}
 	if p.NativePriceURL != nil {
 		out.NativePriceURL = *p.NativePriceURL

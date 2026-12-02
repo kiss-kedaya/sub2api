@@ -59,6 +59,7 @@ func RegisterCryptoAdminRoutes(admin *gin.RouterGroup, cryptoHandler *handler.Cr
 		crypto.GET("/config", cryptoHandler.AdminGetConfig)
 		crypto.GET("/config/private", cryptoHandler.AdminGetPrivateConfig)
 		crypto.PUT("/config", cryptoHandler.AdminUpdateConfig)
+		crypto.GET("/rate", cryptoHandler.AdminGetCreditRate)
 		crypto.GET("/addresses", cryptoHandler.AdminListAddresses)
 		crypto.GET("/address-owners", cryptoHandler.AdminAddressOwners)
 		crypto.POST("/addresses/:id/status", cryptoHandler.AdminSetAddressStatus)

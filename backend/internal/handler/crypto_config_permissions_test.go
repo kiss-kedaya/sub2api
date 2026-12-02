@@ -143,6 +143,8 @@ func TestCryptoConfigSensitiveChangesVerifyBeforeNotificationAndPersistence(t *t
 		`{"hot_wallet_solana":"So11111111111111111111111111111111111111112"}`,
 		`{"confirmations":{"bsc":4}}`,
 		`{"credit_multiplier":7}`,
+		`{"credit_rate_mode":"okx_c2c"}`,
+		`{"okx_c2c_price_url":"https://mirror.example.test/v3/c2c/tradingOrders/books"}`,
 		`{"sweep_auto":true}`,
 		`{"auto_gas_on_deposit":false}`,
 		`{"sweep_concurrency":6}`,
@@ -273,4 +275,49 @@ func TestCryptoConfigPatchRejectsUnsafeRPCProtectionValues(t *testing.T) {
 			require.Empty(t, store.writes)
 		})
 	}
+}
+
+func TestCryptoConfigPublicViewHidesOKXC2CPriceURL(t *testing.T) {
+	const feed = "https://feed-user:feed-secret@okx-mirror.example.test/v3/c2c/books?token=feed-token"
+	store := &cryptoConfigStore{values: map[string]string{
+		cryptopay.SettingKeyCryptoConfig: `{"credit_rate_mode":"okx_c2c","credit_multiplier":6.85,"okx_c2c_price_url":"` + feed + `"}`,
+	}}
+	router := gin.New()
+	router.GET("/config", (&CryptoHandler{store: store}).AdminGetConfig)
+	router.GET("/private", (&CryptoHandler{store: store}).AdminGetPrivateConfig)
+
+	public := httptest.NewRecorder()
+	router.ServeHTTP(public, httptest.NewRequest(http.MethodGet, "/config", nil))
+	require.Equal(t, http.StatusOK, public.Code, public.Body.String())
+	require.Equal(t, cryptopay.CreditRateModeOKXC2C, gjson.Get(public.Body.String(), "data.credit_rate_mode").String())
+	require.Equal(t, 6.85, gjson.Get(public.Body.String(), "data.credit_multiplier").Float())
+	require.Equal(t, "", gjson.Get(public.Body.String(), "data.okx_c2c_price_url").String())
+	for _, secret := range []string{"feed-user", "feed-secret", "feed-token", "okx-mirror.example.test"} {
+		require.NotContains(t, public.Body.String(), secret)
+	}
+
+	private := httptest.NewRecorder()
+	router.ServeHTTP(private, httptest.NewRequest(http.MethodGet, "/private", nil))
+	require.Equal(t, http.StatusOK, private.Code, private.Body.String())
+	require.Equal(t, feed, gjson.Get(private.Body.String(), "data.okx_c2c_price_url").String())
+}
+
+func TestAdminGetCreditRateValidationAndCustomPreview(t *testing.T) {
+	store := &cryptoConfigStore{values: map[string]string{
+		cryptopay.SettingKeyCryptoConfig: `{"credit_rate_mode":"custom","credit_multiplier":6.95}`,
+	}}
+	router := gin.New()
+	router.GET("/rate", (&CryptoHandler{store: store}).AdminGetCreditRate)
+
+	okResp := httptest.NewRecorder()
+	router.ServeHTTP(okResp, httptest.NewRequest(http.MethodGet, "/rate", nil))
+	require.Equal(t, http.StatusOK, okResp.Code, okResp.Body.String())
+	require.Equal(t, "no-store", okResp.Header().Get("Cache-Control"))
+	require.Equal(t, cryptopay.CreditRateModeCustom, gjson.Get(okResp.Body.String(), "data.mode").String())
+	require.Equal(t, 6.95, gjson.Get(okResp.Body.String(), "data.effective_rate").Float())
+	require.Equal(t, int64(600), gjson.Get(okResp.Body.String(), "data.cache_ttl_seconds").Int())
+
+	badResp := httptest.NewRecorder()
+	router.ServeHTTP(badResp, httptest.NewRequest(http.MethodGet, "/rate?mode=invalid", nil))
+	require.Equal(t, http.StatusBadRequest, badResp.Code, badResp.Body.String())
 }
