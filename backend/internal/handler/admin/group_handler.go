@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/platform/liveattestation"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -1065,6 +1066,68 @@ func (h *GroupHandler) GetCapacitySummary(c *gin.Context) {
 		return
 	}
 	response.Success(c, results)
+}
+
+// GroupTopUserLoad is one user row in the admin group concurrency hover payload.
+type GroupTopUserLoad struct {
+	UserID   int64    `json:"user_id"`
+	Email    string   `json:"email,omitempty"`
+	Inflight int      `json:"inflight"`
+	Models   []string `json:"models,omitempty"`
+}
+
+// GroupLoadResponse is the lazy hover payload for /admin/groups/:id/load.
+// It reads the live in-flight Redis snapshots and aggregates the top 5 users
+// currently consuming concurrency in this group.
+type GroupLoadResponse struct {
+	GroupID         int64              `json:"group_id"`
+	TotalInflight   int                `json:"total_inflight"`
+	ActiveUserCount int                `json:"active_user_count"`
+	TopUsers        []GroupTopUserLoad `json:"top_users"`
+}
+
+// GetLoad returns the top concurrent users currently running requests in one
+// group. Fetched lazily when an admin hovers the group's concurrency badge.
+// GET /api/v1/admin/groups/:id/load
+func (h *GroupHandler) GetLoad(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.BadRequest(c, "Invalid group ID")
+		return
+	}
+	if _, err := h.adminService.GetGroup(c.Request.Context(), groupID); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	rows := service.VisibleUsageInflight(c.Request.Context(), 0, usagestats.UsageLogFilters{GroupID: groupID}, nil)
+	top, activeUsers, totalInflight := service.SummarizeGroupTopUsers(rows, service.DefaultGroupTopUsersLimit)
+
+	out := GroupLoadResponse{
+		GroupID:         groupID,
+		TotalInflight:   totalInflight,
+		ActiveUserCount: activeUsers,
+		TopUsers:        make([]GroupTopUserLoad, 0, len(top)),
+	}
+	for _, item := range top {
+		email := item.Email
+		if email == "" && h.adminService != nil {
+			if u, userErr := h.adminService.GetUser(c.Request.Context(), item.UserID); userErr == nil && u != nil {
+				email = strings.TrimSpace(u.Email)
+			}
+		}
+		out.TopUsers = append(out.TopUsers, GroupTopUserLoad{
+			UserID:   item.UserID,
+			Email:    email,
+			Inflight: item.Inflight,
+			Models:   item.Models,
+		})
+	}
+	response.Success(c, out)
 }
 
 // GetGroupAPIKeys handles getting API keys in a group

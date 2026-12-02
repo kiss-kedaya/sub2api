@@ -500,6 +500,29 @@ export async function getCapacitySummary(): Promise<
   return data
 }
 
+export interface GroupTopUserLoad {
+  user_id: number
+  email?: string
+  inflight: number
+  models?: string[]
+}
+
+export interface GroupLoadResponse {
+  group_id: number
+  total_inflight: number
+  active_user_count: number
+  top_users: GroupTopUserLoad[]
+}
+
+/**
+ * Get the top concurrent users currently running in-flight requests in a group.
+ * Fetched lazily on capacity badge hover.
+ */
+export async function getLoad(id: number): Promise<GroupLoadResponse> {
+  const { data } = await apiClient.get<GroupLoadResponse>(`/admin/groups/${id}/load`)
+  return data
+}
+
 export const groupsAPI = {
   list,
   getAll,
@@ -528,7 +551,8 @@ export const groupsAPI = {
   batchSetGroupRPMOverrides,
   updateSortOrder,
   getUsageSummary,
-  getCapacitySummary
+  getCapacitySummary,
+  getLoad
 }
 
 export default groupsAPI

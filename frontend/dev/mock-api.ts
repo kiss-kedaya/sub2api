@@ -1859,9 +1859,29 @@ export function createMockApi(now = new Date()) {
           group_id: group.id, today_cost: 3.4 + index * 1.7, yesterday_cost: 4.1 + index * 1.5, total_cost: 420 + index * 187,
         }))
         if (path === '/api/v1/admin/groups/capacity-summary') return data.adminGroups.map((group, index) => ({
-          group_id: group.id, concurrency_used: 4 + index, concurrency_max: 24 + index * 4,
+          group_id: group.id, concurrency_used: 4 + index * 18, concurrency_max: 24 + index * 100,
           sessions_used: 9 + index * 2, sessions_max: 60, rpm_used: 42 + index * 11, rpm_max: group.rpm_limit ?? 0,
+          active_users: 12 + index * 5, active_users_known: true, active_users_window_seconds: 300, runtime_known: true,
         }))
+        const groupLoad = path.match(/^\/api\/v1\/admin\/groups\/(\d+)\/load$/)
+        if (groupLoad) {
+          const groupId = Number(groupLoad[1])
+          const group = data.adminGroups.find(item => item.id === groupId)
+          if (!group) throw new PreviewError(404, '本地演示分组不存在')
+          const demoUsers = [
+            { user_id: 1001, email: 'studio-ops@demo.local', inflight: 18, models: ['claude-opus-4-6', 'claude-sonnet-4-6'] },
+            { user_id: 1008, email: 'builder-team@demo.local', inflight: 13, models: ['gpt-5', 'gpt-5-mini'] },
+            { user_id: 1015, email: 'agent-runner@demo.local', inflight: 10, models: ['claude-sonnet-4-6'] },
+            { user_id: 1024, email: 'coding-cli@demo.local', inflight: 8, models: ['gpt-5'] },
+            { user_id: 1039, email: 'qa-bot@demo.local', inflight: 5, models: ['claude-haiku-4-5'] },
+          ]
+          return {
+            group_id: groupId,
+            total_inflight: 68,
+            active_user_count: 14,
+            top_users: demoUsers,
+          }
+        }
         const modelCandidates = path.match(/^\/api\/v1\/admin\/groups\/(\d+)\/model-allowlist-candidates$/)
         if (modelCandidates) {
           const group = data.adminGroups.find(item => item.id === Number(modelCandidates[1]))
