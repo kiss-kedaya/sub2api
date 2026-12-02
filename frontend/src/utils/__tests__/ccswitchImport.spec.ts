@@ -351,4 +351,19 @@ describe('ccswitchImport utils', () => {
     expect(pickCcSwitchModel('grok-4.6', realKeyModels, 'grokbuild')).toBe('grok-4')
     expect(pickCcSwitchModel('claude-sonnet-4-6', realKeyModels, 'claude')).toBe('claude-sonnet-4-5')
   })
+
+  it('falls back to baseUrl hostname when providerName is blank', () => {
+    const params = paramsFromDeeplink(
+      buildCcSwitchImportDeeplink({
+        baseUrl: 'https://partner.example.test',
+        providerName: '   ',
+        apiKey: 'demo-key-1',
+        usageScript: 'return true',
+        platform: 'anthropic',
+      }),
+    )
+    expect(params.get('name')).toBe('partner.example.test')
+    expect(params.get('homepage')).toBe('https://partner.example.test')
+    expect(params.get('endpoint')).toBe('https://partner.example.test')
+  })
 })

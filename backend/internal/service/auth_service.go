@@ -1866,31 +1866,58 @@ func (s *AuthService) preparePasswordResetWithSubsite(ctx context.Context, email
 	}
 
 	// Get site name and reset URL base; ONLY resolve the user's own active subsite
-	// brand/origin for non-admin subsite-attributed users. Never trust the incoming
-	// request tenant context so main-site users and admins cannot receive a reset
-	// link pointing to another tenant's domain.
+	// brand/origin for non-admin subsite-attributed users. Never trust an unrelated
+	// incoming request tenant context so main-site users and admins cannot receive a
+	// reset link or branding from another tenant's domain. Active subsite users NEVER
+	// fall back to main-site branding or main-site reset URLs; suspended/closed
+	// subsites fall back to the main platform so stranded users can still recover.
+	if user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
+		var subsiteTenant *SubsiteTenant
+		if s.subsiteService != nil {
+			if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *user.SubsiteID); ok && tenant != nil && tenant.IsActive() {
+				subsiteTenant = tenant
+			}
+		} else if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() && reqTenant.ID == *user.SubsiteID {
+			subsiteTenant = reqTenant
+		}
+		if subsiteTenant != nil {
+			effectiveDomain := strings.TrimSpace(subsiteTenant.Domain)
+			// If the request arrived on another verified active domain belonging to this same subsite,
+			// preserve that domain for the reset link so users stay on the domain they visited.
+			if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() && reqTenant.ID == subsiteTenant.ID {
+				if reqDom := strings.TrimSpace(reqTenant.Domain); reqDom != "" {
+					effectiveDomain = reqDom
+					tenantCopy := *subsiteTenant
+					tenantCopy.Domain = reqDom
+					subsiteTenant = &tenantCopy
+				}
+			}
+			if effectiveDomain == "" {
+				logger.LegacyPrintf("service.auth", "[Auth] Password reset suppressed for subsite user %d: active subsite %d has no active domain", user.ID, subsiteTenant.ID)
+				return "", "", nil, false
+			}
+			siteName := subsiteTenant.DisplayName()
+			if siteName == "" {
+				siteName = defaultSiteName
+			}
+			resetURL := fmt.Sprintf("https://%s/reset-password", effectiveDomain)
+			return siteName, resetURL, subsiteTenant, true
+		}
+	}
+
 	siteName := "Sub2API"
 	if s.settingService != nil {
-		siteName = s.settingService.GetSiteName(ctx)
+		siteName = s.settingService.GetSiteName(WithoutSubsiteTenant(ctx))
 	}
 	effectiveBaseURL := strings.TrimSuffix(strings.TrimSpace(frontendBaseURL), "/")
-	var subsiteTenant *SubsiteTenant
-	if user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() && s.subsiteService != nil {
-		if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *user.SubsiteID); ok && tenant != nil {
-			subsiteTenant = tenant
-			if dom := strings.TrimSpace(tenant.Domain); dom != "" {
-				effectiveBaseURL = "https://" + dom
-			}
-			if name := strings.TrimSpace(tenant.SiteName); name != "" {
-				siteName = name
-			}
-		}
+	if effectiveBaseURL == "" {
+		return "", "", nil, false
 	}
 
 	// Build reset URL base
 	resetURL := fmt.Sprintf("%s/reset-password", effectiveBaseURL)
 
-	return siteName, resetURL, subsiteTenant, true
+	return siteName, resetURL, nil, true
 }
 
 // RequestPasswordReset 请求密码重置（同步发送）

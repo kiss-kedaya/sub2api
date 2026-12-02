@@ -120,7 +120,12 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string) g
 
 	return func(c *gin.Context) {
 		finalPolicy := policy
-		if getFrameSrcOrigins != nil {
+		// Main-site frame-src origins (home_content, purchase_subscription_url,
+		// custom_menu_items) belong exclusively to the main site and are cleared on
+		// subsites; skip injecting them on active subsite requests so main-site
+		// domains never leak into subsite CSP headers.
+		_, isSubsite := GetSubsiteTenantFromContext(c)
+		if getFrameSrcOrigins != nil && !isSubsite {
 			for _, origin := range getFrameSrcOrigins() {
 				if origin != "" {
 					finalPolicy = addToDirective(finalPolicy, "frame-src", origin)

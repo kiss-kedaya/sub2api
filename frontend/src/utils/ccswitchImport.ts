@@ -1,4 +1,5 @@
 import type { GroupPlatform } from '@/types'
+import { extractHostname } from '@/utils/siteBrand'
 
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-5.6-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.6'
@@ -259,10 +260,12 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
   const model =
     input.model !== undefined ? input.model.trim() : defaultCcSwitchModel(app)
   const endpoint = resolveCcSwitchEndpoint(input.platform, app, input.baseUrl)
+  const providerName =
+    input.providerName.trim() || extractHostname(input.baseUrl) || 'API Gateway'
   const entries: [string, string][] = [
     ['resource', 'provider'],
     ['app', app],
-    ['name', input.providerName],
+    ['name', providerName],
     ['homepage', input.baseUrl],
     ['endpoint', endpoint],
     ['apiKey', input.apiKey],

@@ -125,11 +125,32 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 		return err
 	}
 
+	var sendCtx context.Context
+	if currentUser != nil && currentUser.SubsiteID != nil && *currentUser.SubsiteID > 0 && !currentUser.IsAdmin() {
+		if s.subsiteService != nil {
+			if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *currentUser.SubsiteID); ok && tenant != nil && tenant.IsActive() {
+				sendCtx = WithSubsiteTenant(ctx, tenant)
+			} else {
+				sendCtx = WithoutSubsiteTenant(ctx)
+			}
+		} else if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() && reqTenant.ID == *currentUser.SubsiteID {
+			sendCtx = WithSubsiteTenant(ctx, reqTenant)
+		} else {
+			sendCtx = WithoutSubsiteTenant(ctx)
+		}
+	} else {
+		sendCtx = WithoutSubsiteTenant(ctx)
+	}
+
 	siteName := "Sub2API"
 	if s.settingService != nil {
-		siteName = s.settingService.GetSiteName(ctx)
+		siteName = s.settingService.GetSiteName(sendCtx)
+	} else if tenant, ok := SubsiteTenantFromContext(sendCtx); ok && tenant != nil && tenant.IsActive() {
+		if name := tenant.DisplayName(); name != "" {
+			siteName = name
+		}
 	}
-	return s.emailService.SendVerifyCode(ctx, normalizedEmail, siteName, firstEmailLocale(locale))
+	return s.emailService.SendVerifyCode(sendCtx, normalizedEmail, siteName, firstEmailLocale(locale))
 }
 
 // ensureEmailIdentityAvailableForUser 在发码 / 提交换绑前做快速查重。

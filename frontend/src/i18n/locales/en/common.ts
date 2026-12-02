@@ -301,7 +301,7 @@ export default {
       OAUTH_BROKER_REQUIRED: 'Please restart this third-party sign-in from the login page.',
       OAUTH_DISABLED: 'This third-party sign-in method is currently disabled on this site.',
       OAUTH_CUSTOM_DIRECT_REQUIRED: 'Please start this third-party sign-in directly from this site’s login page.',
-      SUBSITE_SECURITY_ADMIN_DISABLED: 'This security configuration has been disabled by the platform administrator.',
+      SUBSITE_SECURITY_ADMIN_DISABLED: 'This security configuration has been disabled by an administrator.',
       SUBSITE_SMTP_PASSWORD_REQUIRED: 'SMTP password is required when configuring or testing custom SMTP.',
       SMTP_HEADER_INJECTION_REJECTED: 'SMTP fields contain disallowed line breaks or control characters.',
       SMTP_TARGET_BLOCKED: 'The SMTP server target is blocked by security policy (private or disallowed network address).',

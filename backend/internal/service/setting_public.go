@@ -425,6 +425,11 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.SubsiteContactURL = tenant.ContactURL
 		// H-7: WebAuthn Passkey RPID is bound to the main domain; disable Passkey UI on custom subsite domains.
 		pub.PasskeyEnabled = false
+		// Isolate main-site legal agreements from subsites (they contain main-site brand/entity/URLs).
+		pub.LoginAgreementEnabled = false
+		pub.LoginAgreementDocuments = []LoginAgreementDocument{}
+		pub.LoginAgreementUpdatedAt = ""
+		pub.LoginAgreementRevision = ""
 		// B-6: Clear main-site branding/link fallbacks on subsite domains; subsite invite rebate
 		// requires both the platform affiliate switch and the subsite's invite_rebate_enabled toggle.
 		pub.AffiliateEnabled = pub.AffiliateEnabled && tenant.InviteRebateEnabled
@@ -546,7 +551,32 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 								pub.DingTalkOAuthEnabled = false
 							}
 						case SubsiteOAuthModeInheritPlatform:
-							hasInheritProvider = true
+							switch provider {
+							case SubsiteOAuthProviderGitHub:
+								if pub.GitHubOAuthEnabled {
+									hasInheritProvider = true
+								}
+							case SubsiteOAuthProviderGoogle:
+								if pub.GoogleOAuthEnabled {
+									hasInheritProvider = true
+								}
+							case SubsiteOAuthProviderLinuxDo:
+								if pub.LinuxDoOAuthEnabled {
+									hasInheritProvider = true
+								}
+							case SubsiteOAuthProviderOIDC:
+								if pub.OIDCOAuthEnabled {
+									hasInheritProvider = true
+								}
+							case SubsiteOAuthProviderWeChat:
+								if pub.WeChatOAuthEnabled {
+									hasInheritProvider = true
+								}
+							case SubsiteOAuthProviderDingTalk:
+								if pub.DingTalkOAuthEnabled {
+									hasInheritProvider = true
+								}
+							}
 						case SubsiteOAuthModeCustom:
 							if po.Ready {
 								customProviders = append(customProviders, provider)
@@ -581,6 +611,18 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 					}
 				}
 			}
+		} else {
+			if !pub.GitHubOAuthEnabled &&
+				!pub.GoogleOAuthEnabled &&
+				!pub.LinuxDoOAuthEnabled &&
+				!pub.OIDCOAuthEnabled &&
+				!pub.WeChatOAuthEnabled &&
+				!pub.DingTalkOAuthEnabled {
+				pub.OAuthBrokerOrigin = ""
+			}
+		}
+		if !pub.OIDCOAuthEnabled {
+			pub.OIDCOAuthProviderName = ""
 		}
 	}
 

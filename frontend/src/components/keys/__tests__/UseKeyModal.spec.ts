@@ -1343,4 +1343,100 @@ describe('UseKeyModal no-group warning', () => {
     expect(codexTab.attributes('tabindex')).toBe('0')
     expect(wrapper.get('#use-key-client-panel').attributes('aria-labelledby')).toBe('use-key-client-tab-codex')
   })
+
+  it('replaces Sub2API brand/env/provider identifiers with dynamic subsite brand and blocks cross-host main URLs', async () => {
+    const windowAny = window as Window & { __APP_CONFIG__?: Record<string, unknown> }
+    windowAny.__APP_CONFIG__ = {
+      subsite_id: 101,
+      subsite_domain: 'partner.example.test',
+      site_name: 'Partner "Cloud"\nAI',
+    }
+    try {
+      const grokWrapper = mount(UseKeyModal, {
+        props: {
+          show: true,
+          apiKey: 'test-key-partner-001',
+          baseUrl: 'https://api.main-platform.test/v1',
+          platform: 'grok',
+          isSubsite: true,
+        },
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: { template: '<span />' },
+            Select: SelectStub,
+          },
+        },
+      })
+
+      const grokBuildCode = grokWrapper.findAll('pre code').map((code) => code.text()).join('\n')
+      expect(grokBuildCode).toContain('https://partner.example.test/v1')
+      expect(grokBuildCode).not.toContain('main-platform.test')
+      expect(grokBuildCode).not.toMatch(/sub2api/i)
+      expect(grokBuildCode).toContain('description = "Grok 4.5 via Partner \\"Cloud\\" AI (Responses)"')
+
+      // Grok Codex tab
+      const codexTab = grokWrapper.findAll('button').find((b) =>
+        b.text().includes('keys.useKeyModal.cliTabs.codexCli'),
+      )!
+      await codexTab.trigger('click')
+      await nextTick()
+      const grokCodexCode = grokWrapper.findAll('pre code').map((code) => code.text()).join('\n')
+      expect(grokCodexCode).toContain('model_provider = "partner_cloud_ai"')
+      expect(grokCodexCode).toContain('[model_providers.partner_cloud_ai]')
+      expect(grokCodexCode).toContain('env_key = "PARTNER_CLOUD_AI_API_KEY"')
+      expect(grokCodexCode).toContain('base_url = "https://partner.example.test/v1"')
+      expect(grokCodexCode).not.toMatch(/sub2api/i)
+
+      // OpenCode tab
+      const opencodeTab = grokWrapper.findAll('button').find((b) =>
+        b.text().includes('keys.useKeyModal.cliTabs.opencode'),
+      )!
+      await opencodeTab.trigger('click')
+      await nextTick()
+      const opencodeJson = JSON.parse(grokWrapper.find('pre code').text())
+      expect(opencodeJson.provider.grok.name).toContain('Grok via Partner')
+      expect(opencodeJson.provider.grok.name).not.toMatch(/sub2api/i)
+      expect(opencodeJson.provider.grok.options.baseURL).toBe('https://partner.example.test/v1')
+      grokWrapper.unmount()
+
+      // Routed Codex (deepseek) with blank/fallback "Sub2API" siteName on subsite falls back to subsite hostname
+      windowAny.__APP_CONFIG__ = {
+        subsite_id: 101,
+        subsite_domain: 'relay.partner.test',
+        site_name: 'Sub2API',
+      }
+      const deepseekWrapper = mount(UseKeyModal, {
+        props: {
+          show: true,
+          apiKey: 'test-key-partner-002',
+          baseUrl: '',
+          siteName: 'Sub2API',
+          platform: 'deepseek',
+          isSubsite: true,
+        },
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: { template: '<span />' },
+            Select: SelectStub,
+          },
+        },
+      })
+      const dsCodexTab = deepseekWrapper.findAll('button').find((b) =>
+        b.text().includes('keys.useKeyModal.cliTabs.codexCli'),
+      )!
+      await dsCodexTab.trigger('click')
+      await nextTick()
+      const dsCodexCode = deepseekWrapper.findAll('pre code').map((code) => code.text()).join('\n')
+      expect(dsCodexCode).toContain('model_provider = "relay_partner_test"')
+      expect(dsCodexCode).toContain('name = "relay.partner.test DeepSeek"')
+      expect(dsCodexCode).toContain('env_key = "RELAY_PARTNER_TEST_API_KEY"')
+      expect(dsCodexCode).toContain('base_url = "https://relay.partner.test/v1"')
+      expect(dsCodexCode).not.toMatch(/sub2api/i)
+      deepseekWrapper.unmount()
+    } finally {
+      delete windowAny.__APP_CONFIG__
+    }
+  })
 })

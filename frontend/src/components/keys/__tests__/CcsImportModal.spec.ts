@@ -7,6 +7,13 @@ import Select from '@/components/common/Select.vue'
 const mocks = vi.hoisted(() => ({
   copyToClipboard: vi.fn().mockResolvedValue(true),
   showError: vi.fn(),
+  appStore: {
+    showError: vi.fn(),
+    subsiteId: 0,
+    subsiteDomain: '',
+    siteName: '',
+    cachedPublicSettings: null as Record<string, unknown> | null,
+  },
 }))
 
 vi.mock('@/composables/useClipboard', () => ({
@@ -14,7 +21,7 @@ vi.mock('@/composables/useClipboard', () => ({
 }))
 
 vi.mock('@/stores', () => ({
-  useAppStore: () => ({ showError: mocks.showError }),
+  useAppStore: () => mocks.appStore,
 }))
 
 vi.mock('vue-i18n', async (importOriginal) => ({
@@ -29,6 +36,11 @@ describe('CcsImportModal', () => {
     mocks.copyToClipboard.mockClear()
     mocks.copyToClipboard.mockResolvedValue(true)
     mocks.showError.mockClear()
+    mocks.appStore.showError = mocks.showError
+    mocks.appStore.subsiteId = 0
+    mocks.appStore.subsiteDomain = ''
+    mocks.appStore.siteName = ''
+    mocks.appStore.cachedPublicSettings = null
   })
 
   afterEach(() => {
@@ -159,6 +171,41 @@ describe('CcsImportModal', () => {
     expect(wrapper.emitted('close')).toHaveLength(2)
     expect(mocks.showError).not.toHaveBeenCalled()
 
+    wrapper.unmount()
+  })
+
+  it('uses subsite hostname/domain and never leaks sub2api or main-site baseUrl in ccswitch:// deeplinks on subsites', async () => {
+    mocks.appStore.subsiteId = 101
+    mocks.appStore.subsiteDomain = 'partner.example.test'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ id: 'claude-sonnet-4-6' }] }),
+      }),
+    )
+
+    const wrapper = mount(CcsImportModal, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        apiKey: 'demo-ccs-subsite-key',
+        baseUrl: 'https://api.main-platform.test',
+        siteName: '',
+        defaultApp: 'claude',
+      },
+      global: { stubs: { Transition: { template: '<slot />' }, teleport: true } },
+    })
+    await flushPromises()
+
+    const href = wrapper.get('[data-test="ccs-import-confirm"]').attributes('href') || ''
+    const params = new URLSearchParams(href.split('?')[1] || '')
+    expect(params.get('name')).toBe('partner.example.test')
+    expect(params.get('homepage')).toBe('https://partner.example.test')
+    expect(params.get('endpoint')).toBe('https://partner.example.test')
+    expect(href.toLowerCase()).not.toContain('sub2api')
+    expect(href).not.toContain('main-platform.test')
     wrapper.unmount()
   })
 })

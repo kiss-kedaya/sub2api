@@ -1,5 +1,5 @@
 <template>
-  <div class="relative">
+  <div v-if="!isSubsite" class="relative">
     <!-- Admin: Full version badge with dropdown -->
     <UPopover v-if="canManageSystem" v-model:open="dropdownOpen" :content="{ align: 'start' }">
       <UButton
@@ -351,7 +351,8 @@ const props = defineProps<{
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
-const canManageSystem = computed(() => authStore.isAdmin && !authStore.isAdminObserver)
+const isSubsite = computed(() => (appStore.subsiteId ?? 0) > 0)
+const canManageSystem = computed(() => !isSubsite.value && authStore.isAdmin && !authStore.isAdminObserver)
 
 const dropdownOpen = ref(false)
 

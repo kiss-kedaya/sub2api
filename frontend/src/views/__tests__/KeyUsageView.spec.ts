@@ -17,6 +17,7 @@ const { showInfo, showSuccess, showError, fetchPublicSettings, appStoreState } =
     siteLogo: '',
     docUrl: '',
     subsiteId: 0,
+    subsiteDomain: '',
     subsiteFooterText: '',
     subsiteContactUrl: '',
     publicSettingsLoaded: true,
@@ -102,6 +103,7 @@ vi.mock('@/stores', () => ({
     get siteLogo() { return appStoreState.siteLogo },
     get docUrl() { return appStoreState.docUrl },
     get subsiteId() { return appStoreState.subsiteId },
+    get subsiteDomain() { return appStoreState.subsiteDomain },
     get subsiteFooterText() { return appStoreState.subsiteFooterText },
     get subsiteContactUrl() { return appStoreState.subsiteContactUrl },
     get publicSettingsLoaded() { return appStoreState.publicSettingsLoaded },
@@ -273,13 +275,16 @@ describe('KeyUsageView daily detail', () => {
   it('hides main-site GitHub link and renders sanitized subsite footer/contact link on subsites', async () => {
     try {
       appStoreState.subsiteId = 101
+      appStoreState.subsiteDomain = 'partner.example.test'
+      appStoreState.siteName = 'Sub2API'
+      appStoreState.docUrl = 'https://docs.main-platform.test'
       appStoreState.subsiteFooterText = 'Subsite Legal Footer'
       appStoreState.subsiteContactUrl = 'https://help.partner.test'
 
       const wrapper = mount(KeyUsageView, {
         global: {
           stubs: {
-            RouterLink: { template: '<a><slot /></a>' },
+            RouterLink: { props: ['to'], template: '<a :href="typeof to === \'string\' ? to : \'\'"><slot /></a>' },
             LocaleSwitcher: true,
             Icon: true,
           },
@@ -289,11 +294,18 @@ describe('KeyUsageView daily detail', () => {
 
       const hrefs = wrapper.findAll('a').map((a) => a.attributes('href') ?? '')
       expect(hrefs.some((h) => h.includes('github.com'))).toBe(false)
+      expect(hrefs.some((h) => h.includes('docs.main-platform.test'))).toBe(false)
+      expect(hrefs).toContain('/docs?page=quick-start')
+      expect(wrapper.text()).toContain('partner.example.test')
+      expect(wrapper.text()).not.toContain('Sub2API')
       expect(wrapper.get('[data-testid="key-usage-subsite-footer"]').text()).toBe('Subsite Legal Footer')
       expect(wrapper.get('[data-testid="key-usage-subsite-contact"]').attributes('href')).toBe('https://help.partner.test/')
       wrapper.unmount()
     } finally {
       appStoreState.subsiteId = 0
+      appStoreState.subsiteDomain = ''
+      appStoreState.siteName = 'Sub2API'
+      appStoreState.docUrl = ''
       appStoreState.subsiteFooterText = ''
       appStoreState.subsiteContactUrl = ''
     }

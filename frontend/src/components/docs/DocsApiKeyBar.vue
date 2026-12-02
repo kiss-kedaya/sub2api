@@ -364,7 +364,7 @@ const props = withDefaults(
   }>(),
   {
     agentId: '',
-    siteName: 'sub2api',
+    siteName: '',
     preferredPlatform: null,
     defaultKeyName: '',
     defaultCcsApp: undefined,

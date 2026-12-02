@@ -2511,12 +2511,13 @@ func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx contex
 }
 
 func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
-	siteName := s.siteName(ctx)
+	userID := contentModerationEmailUserID(log)
+	siteName := s.siteNameForUser(ctx, userID)
 	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
 		Event:            NotificationEmailEventContentModerationViolation,
 		RecipientEmail:   log.UserEmail,
 		RecipientName:    emailRecipientName(log.UserEmail),
-		UserID:           contentModerationEmailUserID(log),
+		UserID:           userID,
 		SourceType:       "content_moderation",
 		SourceID:         contentModerationEmailSourceID(log),
 		CooldownOverride: contentModerationEmailCooldownOverride(cfg),
@@ -2532,12 +2533,13 @@ func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *
 }
 
 func (s *ContentModerationService) sendAccountDisabledEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
-	siteName := s.siteName(ctx)
+	userID := contentModerationEmailUserID(log)
+	siteName := s.siteNameForUser(ctx, userID)
 	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventContentModerationDisabled,
 		RecipientEmail: log.UserEmail,
 		RecipientName:  emailRecipientName(log.UserEmail),
-		UserID:         contentModerationEmailUserID(log),
+		UserID:         userID,
 		SourceType:     "content_moderation",
 		SourceID:       contentModerationEmailSourceID(log),
 		Variables:      contentModerationEmailVariables(log, cfg),
@@ -2594,14 +2596,14 @@ func contentModerationEmailVariables(log *ContentModerationLog, cfg *ContentMode
 }
 
 func (s *ContentModerationService) siteName(ctx context.Context) string {
-	if s == nil || s.settingRepo == nil {
-		return "Sub2API"
+	return s.siteNameForUser(ctx, 0)
+}
+
+func (s *ContentModerationService) siteNameForUser(ctx context.Context, userID int64) string {
+	if s == nil {
+		return defaultSiteName
 	}
-	name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
-	if err != nil || strings.TrimSpace(name) == "" {
-		return "Sub2API"
-	}
-	return strings.TrimSpace(name)
+	return s.emailService.resolveSiteNameForUser(ctx, userID, s.settingRepo)
 }
 
 func defaultContentModerationConfig() *ContentModerationConfig {
@@ -3721,7 +3723,8 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 }
 
 func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
-	siteName := s.siteName(ctx)
+	userID := contentModerationEmailUserID(log)
+	siteName := s.siteNameForUser(ctx, userID)
 	variables := map[string]string{
 		"triggered_at":     log.CreatedAt.UTC().Format(time.RFC3339),
 		"model":            defaultContentModerationString(log.Model, "-"),
@@ -3732,7 +3735,7 @@ func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, cfg
 		Event:            NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail:   log.UserEmail,
 		RecipientName:    emailRecipientName(log.UserEmail),
-		UserID:           contentModerationEmailUserID(log),
+		UserID:           userID,
 		SourceType:       "content_moderation",
 		SourceID:         contentModerationEmailSourceID(log),
 		CooldownOverride: contentModerationEmailCooldownOverride(cfg),

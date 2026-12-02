@@ -733,18 +733,59 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 	if subsiteOrigin != "" {
 		mainBaseURLs := s.mainBaseURLs(ctx)
 		cleanSubsiteOrigin := strings.TrimRight(strings.TrimSpace(subsiteOrigin), "/")
-		for _, urlKey := range []string{"recharge_url", "ticket_url", "channel_status_url", "rebind_url", "reset_url"} {
+		for _, urlKey := range []string{"recharge_url", "ticket_url", "channel_status_url", "rebind_url", "reset_url", "frontend_url", "login_url", "dashboard_url"} {
 			if rawLink := strings.TrimSpace(variables[urlKey]); rawLink != "" {
 				rewritten := rewriteURLOriginForSubsiteCandidates(rawLink, mainBaseURLs, cleanSubsiteOrigin)
-				if urlKey == "recharge_url" && !strings.EqualFold(extractOriginFromURL(rewritten), cleanSubsiteOrigin) {
-					rewritten = cleanSubsiteOrigin + "/purchase"
+				switch urlKey {
+				case "recharge_url":
+					if !strings.EqualFold(extractOriginFromURL(rewritten), cleanSubsiteOrigin) {
+						rewritten = cleanSubsiteOrigin + "/purchase"
+					}
+				case "ticket_url", "channel_status_url", "rebind_url", "reset_url", "frontend_url", "login_url", "dashboard_url":
+					// Internal console routes on subsite emails must always target the subsite's
+					// own origin even if the upstream link came from config.Server.FrontendURL.
+					if linkOrigin := extractOriginFromURL(rewritten); linkOrigin != "" && !strings.EqualFold(linkOrigin, cleanSubsiteOrigin) {
+						rewritten = cleanSubsiteOrigin + rewritten[len(linkOrigin):]
+					}
 				}
 				variables[urlKey] = rewritten
 			}
 		}
+		if event == NotificationEmailEventAdminSecurityTwoFactorReset {
+			if rebindURL := strings.TrimSpace(variables["rebind_url"]); rebindURL != "" && rebindURL != "-" {
+				if disp := strings.TrimSpace(variables["rebind_link_display"]); disp != "" && disp != "-" {
+					variables["rebind_link_display"] = rebindURL
+				}
+			}
+		}
+	} else if event != NotificationEmailEventSubsiteApplicationApproved {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			// Active subsite without an active custom domain: strip main-site URLs so they never leak.
+			for _, urlKey := range []string{"recharge_url", "ticket_url", "channel_status_url", "rebind_url", "reset_url", "frontend_url", "login_url", "dashboard_url"} {
+				if rawLink := strings.TrimSpace(variables[urlKey]); rawLink != "" && rawLink != "-" {
+					variables[urlKey] = ""
+				}
+			}
+			if event == NotificationEmailEventTicketReply {
+				variables["ticket_link_display"] = "none"
+			}
+			if event == NotificationEmailEventAdminSecurityTwoFactorReset {
+				variables["rebind_link_display"] = "-"
+			}
+		}
 	}
 	if notificationEmailEventDefinitions[event].Optional {
-		if unsubscribeURL, err := s.buildUnsubscribeURLWithBase(ctx, input.RecipientEmail, event, subsiteOrigin); err == nil {
+		if subsiteOrigin != "" {
+			if unsubscribeURL, err := s.buildUnsubscribeURLWithBase(ctx, input.RecipientEmail, event, subsiteOrigin); err == nil {
+				variables["unsubscribe_url"] = unsubscribeURL
+			}
+		} else if event != NotificationEmailEventSubsiteApplicationApproved {
+			if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+				variables["unsubscribe_url"] = ""
+			} else if unsubscribeURL, err := s.buildUnsubscribeURLWithBase(ctx, input.RecipientEmail, event, ""); err == nil {
+				variables["unsubscribe_url"] = unsubscribeURL
+			}
+		} else if unsubscribeURL, err := s.buildUnsubscribeURLWithBase(ctx, input.RecipientEmail, event, ""); err == nil {
 			variables["unsubscribe_url"] = unsubscribeURL
 		}
 	}
@@ -753,17 +794,13 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 
 func (s *NotificationEmailService) resolveSubsiteEmailBrand(ctx context.Context, userID int64) (siteName string, origin string) {
 	if s != nil && s.subsiteService != nil && userID > 0 {
-		if name, orig, ok := s.subsiteService.ResolveActiveBrandByUserID(ctx, userID); ok {
-			return name, orig
+		if tenant, ok := s.subsiteService.ResolveActiveTenantByUserID(ctx, userID); ok && tenant != nil && tenant.IsActive() {
+			return tenant.DisplayName(), tenant.Origin()
 		}
 		return "", ""
 	}
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-		orig := ""
-		if strings.TrimSpace(tenant.Domain) != "" {
-			orig = "https://" + tenant.Domain
-		}
-		return strings.TrimSpace(tenant.SiteName), orig
+		return tenant.DisplayName(), tenant.Origin()
 	}
 	return "", ""
 }
@@ -806,6 +843,12 @@ func (s *NotificationEmailService) mainBaseURLs(ctx context.Context) []string {
 }
 
 func (s *NotificationEmailService) siteName(ctx context.Context) string {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if name := tenant.DisplayName(); name != "" {
+			return name
+		}
+		return defaultSiteName
+	}
 	if s == nil || s.settingRepo == nil {
 		return defaultSiteName
 	}

@@ -1479,13 +1479,12 @@ func saveNotifyVerifyCode(ctx context.Context, cache EmailCache, email, code str
 
 // sendNotifyVerifyEmail builds and sends the verification email.
 func (s *UserService) sendNotifyVerifyEmail(ctx context.Context, emailService *EmailService, userID int64, email, code, locale string) error {
-	siteName := "Sub2API"
-	if s.settingRepo != nil {
-		if name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName); err == nil && name != "" {
-			siteName = name
-		}
+	siteName := emailService.resolveSiteNameForUser(ctx, userID, s.settingRepo)
+	var notifSvc *NotificationEmailService
+	if emailService != nil {
+		notifSvc = emailService.notificationEmailService
 	}
-	_, err := sendTemplatedOrFallbackEmail(ctx, emailService, emailService.notificationEmailService, NotificationEmailSendInput{
+	_, err := sendTemplatedOrFallbackEmail(ctx, emailService, notifSvc, NotificationEmailSendInput{
 		Event:          NotificationEmailEventNotificationEmailVerifyCode,
 		Locale:         locale,
 		RecipientEmail: email,
@@ -1498,7 +1497,7 @@ func (s *UserService) sendNotifyVerifyEmail(ctx context.Context, emailService *E
 	}, templatedEmailFallback{
 		LogMsg: "template notification email verification failed; falling back to built-in body",
 		Build: func() (string, string) {
-			return fmt.Sprintf("[%s] 通知邮箱验证码 / Notification Email Verification", siteName), buildNotifyVerifyEmailBody(code, siteName)
+			return fmt.Sprintf("[%s] 通知邮箱验证码 / Notification Email Verification", sanitizeEmailHeader(siteName)), buildNotifyVerifyEmailBody(code, siteName)
 		},
 	})
 	return err

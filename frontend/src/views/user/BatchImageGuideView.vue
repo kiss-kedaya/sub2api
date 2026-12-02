@@ -872,6 +872,11 @@ import {
 import type { ApiKey } from '@/types'
 import type { Column } from '@/components/common/types'
 import { confirm } from '@/composables/useConfirmation'
+import {
+  resolveEffectiveApiBaseUrl,
+  resolveSiteDisplayName,
+  resolveSiteProviderSlug,
+} from '@/utils/siteBrand'
 
 type BatchImageJobRow = Pick<BatchImageJob, 'id' | 'task_name' | 'parent_batch_id' | 'status' | 'model' | 'provider' | 'item_count' | 'success_count' | 'fail_count' | 'estimated_cost' | 'hold_amount' | 'actual_cost' | 'created_at' | 'downloaded_at'> & {
   api_key_id: number
@@ -1141,11 +1146,32 @@ const currentDisplayJob = computed(() => {
   return displayJob(currentJob.value)
 })
 
+const isSubsite = computed(() => (appStore.subsiteId ?? 0) > 0)
+
 const endpointBase = computed(() => {
-  const configured = appStore.apiBaseUrl?.trim()
+  const configured = resolveEffectiveApiBaseUrl(appStore.apiBaseUrl, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: appStore.subsiteDomain,
+  })
   if (configured) return configured.replace(/\/+$/, '')
   if (typeof window !== 'undefined') return window.location.origin.replace(/\/+$/, '')
   return '<你的 API 端点>'
+})
+
+const batchImageSkillName = computed(() => {
+  const siteDisplayName = resolveSiteDisplayName(
+    appStore.cachedPublicSettings?.site_name || appStore.siteName,
+    {
+      isSubsite: isSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+      fallbackOrigin: endpointBase.value,
+    },
+  )
+  const slug = resolveSiteProviderSlug(siteDisplayName, {
+    isSubsite: isSubsite.value,
+    fallbackOrigin: endpointBase.value,
+  })
+  return `${slug}-batch-image`
 })
 
 const selectedModelReferenceLimit = computed(() => referenceImageLimitForModel(form.model))
@@ -1180,7 +1206,7 @@ function referenceImageLimitForModel(model: string) {
 }
 
 const agentInstruction = computed(() => `---
-name: sub2api-batch-image
+name: ${batchImageSkillName.value}
 description: 当用户希望用 Gemini/Vertex 批量生成图片、批量跑提示词、下载批量生图结果、重试失败图片时使用。
 ---
 

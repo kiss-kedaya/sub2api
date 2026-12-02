@@ -78,8 +78,8 @@
           </div>
           <EndpointPopover
             class="signal-key-endpoints"
-            v-if="publicSettings?.api_base_url || visibleCustomEndpoints.length > 0"
-            :api-base-url="publicSettings?.api_base_url || ''"
+            v-if="effectiveApiBaseUrl || visibleCustomEndpoints.length > 0"
+            :api-base-url="effectiveApiBaseUrl"
             :custom-endpoints="visibleCustomEndpoints"
           />
         </div>
@@ -1700,7 +1700,9 @@
     <UseKeyModal
       :show="showUseKeyModal"
       :api-key="useKeyPlaintext"
-      :base-url="publicSettings?.api_base_url || ''"
+      :base-url="effectiveApiBaseUrl"
+      :site-name="effectiveSiteName"
+      :is-subsite="isSubsiteContext"
       :platform="selectedKey?.group?.platform || null"
       :allow-messages-dispatch="selectedKey?.group?.allow_messages_dispatch || false"
       show-guide-link
@@ -1752,8 +1754,8 @@
       :show="showCcsImportModal"
       :api-key="pendingCcsRow?.key || ''"
       :platform="pendingCcsRow?.group?.platform || 'anthropic'"
-      :base-url="publicSettings?.api_base_url || ''"
-      :site-name="publicSettings?.site_name || 'sub2api'"
+      :base-url="effectiveApiBaseUrl"
+      :site-name="effectiveSiteName"
       @close="closeCcsImportModal"
     />
 
@@ -1910,6 +1912,7 @@ import { accountLacksLoginPassword } from '@/utils/accountPassword'
 import { rateLimitWindows, RATE_LIMIT_BAR_CLASS, RATE_LIMIT_TEXT_CLASS } from '@/utils/keyRateLimits'
 import { platformBadgeLightClass } from '@/utils/platformColors'
 import { extractApiErrorCode } from '@/utils/apiError'
+import { resolveEffectiveApiBaseUrl, resolveSiteDisplayName } from '@/utils/siteBrand'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -2398,6 +2401,22 @@ const publicSettings = ref<PublicSettings | null>(null)
 const customEndpoints = ref<CustomEndpoint[]>([])
 const isSubsiteContext = computed(
   () => appStore.subsiteId > 0 || (publicSettings.value?.subsite_id ?? 0) > 0 || authStore.isSubsiteUser
+)
+const effectiveSubsiteDomain = computed(
+  () => publicSettings.value?.subsite_domain || appStore.subsiteDomain || ''
+)
+const effectiveApiBaseUrl = computed(() =>
+  resolveEffectiveApiBaseUrl(publicSettings.value?.api_base_url || appStore.apiBaseUrl, {
+    isSubsite: isSubsiteContext.value,
+    subsiteDomain: effectiveSubsiteDomain.value,
+  })
+)
+const effectiveSiteName = computed(() =>
+  resolveSiteDisplayName(publicSettings.value?.site_name || appStore.siteName, {
+    isSubsite: isSubsiteContext.value,
+    subsiteDomain: effectiveSubsiteDomain.value,
+    fallbackOrigin: effectiveApiBaseUrl.value,
+  })
 )
 const visibleCustomEndpoints = computed<CustomEndpoint[]>(() =>
   isSubsiteContext.value ? [] : customEndpoints.value

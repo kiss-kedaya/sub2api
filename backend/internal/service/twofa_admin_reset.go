@@ -361,10 +361,25 @@ func (s *Admin2FAResetService) sendNotice(
 		slog.Warn("admin 2fa reset: target user has no email", "target_user_id", user.ID)
 		return false
 	}
-	// 重新绑定入口在前端的个人资料页（/profile，ProfileTotpCard）。基址沿用工单邮件
-	// 同一套取法：站点前端地址（frontend_url）优先，取不到才回退 api_base_url，
-	// 并校验协议/主机，非法值一律当作没配。
-	rebindURL := ticketEmailLink(ctx, s.notifications.settingRepo, "/profile")
+	// 重新绑定入口在前端的个人资料页（/profile，ProfileTotpCard）。分站用户优先使用
+	// 其所属活跃分站域名（无活跃域名时留空，绝不泄露主站域名）；主站用户沿用工单邮件
+	// 同一套取法：站点前端地址（frontend_url）优先，取不到才回退 api_base_url。
+	var rebindURL string
+	if user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
+		if s.notifications.subsiteService != nil {
+			if tenant, ok := s.notifications.subsiteService.ResolveActiveTenantByUserID(ctx, user.ID); ok && tenant != nil && tenant.IsActive() {
+				if origin := tenant.Origin(); origin != "" {
+					rebindURL = origin + "/profile"
+				}
+			}
+		} else if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && tenant.ID == *user.SubsiteID {
+			if origin := tenant.Origin(); origin != "" {
+				rebindURL = origin + "/profile"
+			}
+		}
+	} else {
+		rebindURL = ticketEmailLink(ctx, s.notifications.settingRepo, "/profile")
+	}
 	variables := map[string]string{
 		"reset_reason":        result.Reason,
 		"reset_at":            result.ResetAt.Format("2006-01-02 15:04:05 UTC"),

@@ -106,6 +106,7 @@ type EmailService struct {
 	cache                    EmailCache
 	notificationEmailService *NotificationEmailService
 	subsiteSecurityReader    SubsiteSecurityReader
+	subsiteService           *SubsiteService
 
 	configCacheMu  sync.RWMutex
 	configCache    *smtpPoolSnapshot
@@ -133,6 +134,100 @@ func (s *EmailService) SetSubsiteSecurityReader(reader SubsiteSecurityReader) {
 		return
 	}
 	s.subsiteSecurityReader = reader
+}
+
+func (s *EmailService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
+}
+
+func (s *EmailService) resolveSubsiteService() *SubsiteService {
+	if s == nil {
+		return nil
+	}
+	if s.subsiteService != nil {
+		return s.subsiteService
+	}
+	if s.notificationEmailService != nil && s.notificationEmailService.subsiteService != nil {
+		return s.notificationEmailService.subsiteService
+	}
+	return nil
+}
+
+func (s *EmailService) resolveSiteNameForUser(ctx context.Context, userID int64, fallbackSettingRepo SettingRepository) string {
+	var subSvc *SubsiteService
+	var ownRepo SettingRepository
+	if s != nil {
+		subSvc = s.resolveSubsiteService()
+		ownRepo = s.settingRepo
+	}
+	if userID > 0 && subSvc != nil {
+		if tenant, ok := subSvc.ResolveActiveTenantByUserID(ctx, userID); ok && tenant != nil && tenant.IsActive() {
+			if name := tenant.DisplayName(); name != "" {
+				return name
+			}
+			return defaultSiteName
+		}
+		return resolveMainSiteNameFromRepo(WithoutSubsiteTenant(ctx), firstNonNilSettingRepo(fallbackSettingRepo, ownRepo))
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if name := tenant.DisplayName(); name != "" {
+			return name
+		}
+		return defaultSiteName
+	}
+	return resolveMainSiteNameFromRepo(ctx, firstNonNilSettingRepo(fallbackSettingRepo, ownRepo))
+}
+
+func firstNonNilSettingRepo(repos ...SettingRepository) SettingRepository {
+	for _, r := range repos {
+		if r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
+func resolveMainSiteNameFromRepo(ctx context.Context, repo SettingRepository) string {
+	if repo == nil {
+		return defaultSiteName
+	}
+	if name, err := repo.GetValue(ctx, SettingKeySiteName); err == nil && strings.TrimSpace(name) != "" {
+		return strings.TrimSpace(name)
+	}
+	return defaultSiteName
+}
+
+// applySubsiteSMTPFromName clones cfg and overrides/defaults FromName with the
+// active subsite tenant's brand name (or domain) so emails sent to subsite users
+// never expose the main platform's SMTP From display name.
+func applySubsiteSMTPFromName(ctx context.Context, cfg *SMTPConfig, forceOverride bool) *SMTPConfig {
+	if cfg == nil {
+		return nil
+	}
+	tenant, ok := SubsiteTenantFromContext(ctx)
+	if !ok || tenant == nil || !tenant.IsActive() {
+		return cfg
+	}
+	subsiteDisplay := sanitizeEmailHeader(tenant.DisplayName())
+	if !forceOverride {
+		if strings.TrimSpace(cfg.FromName) != "" || subsiteDisplay == "" {
+			return cfg
+		}
+		cp := *cfg
+		cp.FromName = subsiteDisplay
+		return &cp
+	}
+	cp := *cfg
+	cp.FromName = subsiteDisplay
+	if subsiteDisplay == "" {
+		if parsed, err := parseSMTPAddress(cp.From, "from"); err == nil && parsed != nil {
+			cp.From = parsed.Address
+		}
+	}
+	return &cp
 }
 
 func firstEmailLocale(locales []string) string {
@@ -166,12 +261,16 @@ func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
 				return nil, ErrEmailNotConfigured
 			case SubsiteSMTPModeCustom:
 				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
-					return subCfg, nil
+					return applySubsiteSMTPFromName(ctx, subCfg, false), nil
 				}
 			}
 		}
 	}
-	return s.getPlatformSMTPConfig(ctx)
+	cfg, err := s.getPlatformSMTPConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return applySubsiteSMTPFromName(ctx, cfg, true), nil
 }
 
 func (s *EmailService) getPlatformSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
@@ -203,7 +302,7 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 				return ErrEmailNotConfigured
 			case SubsiteSMTPModeCustom:
 				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
-					return s.SendEmailWithConfigContext(ctx, subCfg, to, subject, body)
+					return s.SendEmailWithConfigContext(ctx, applySubsiteSMTPFromName(ctx, subCfg, false), to, subject, body)
 				}
 			}
 		}
@@ -556,6 +655,16 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		return fmt.Errorf("save verify code: %w", err)
 	}
 
+	fallbackSiteName := strings.TrimSpace(siteName)
+	if fallbackSiteName == "" {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			fallbackSiteName = tenant.DisplayName()
+		}
+	}
+	if fallbackSiteName == "" {
+		fallbackSiteName = defaultSiteName
+	}
+
 	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthVerifyCode,
 		Locale:         firstEmailLocale(locale),
@@ -568,7 +677,7 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 	}, templatedEmailFallback{
 		LogMsg: "failed to send templated verification email, falling back to legacy template",
 		Build: func() (string, string) {
-			return fmt.Sprintf("[%s] Email Verification Code", siteName), s.buildVerifyCodeEmailBody(code, siteName)
+			return fmt.Sprintf("[%s] Email Verification Code", sanitizeEmailHeader(fallbackSiteName)), s.buildVerifyCodeEmailBody(code, fallbackSiteName)
 		},
 	}); err != nil {
 		return fmt.Errorf("send email: %w", err)
@@ -745,6 +854,16 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 	// Build full reset URL with URL-encoded token and email
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURL, url.QueryEscape(email), url.QueryEscape(token))
 
+	fallbackSiteName := strings.TrimSpace(siteName)
+	if fallbackSiteName == "" {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			fallbackSiteName = tenant.DisplayName()
+		}
+	}
+	if fallbackSiteName == "" {
+		fallbackSiteName = defaultSiteName
+	}
+
 	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthPasswordReset,
 		Locale:         firstEmailLocale(locale),
@@ -757,7 +876,7 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 	}, templatedEmailFallback{
 		LogMsg: "failed to send templated password reset email, falling back to legacy template",
 		Build: func() (string, string) {
-			return fmt.Sprintf("[%s] 密码重置请求", siteName), s.buildPasswordResetEmailBody(fullResetURL, siteName)
+			return fmt.Sprintf("[%s] 密码重置请求", sanitizeEmailHeader(fallbackSiteName)), s.buildPasswordResetEmailBody(fullResetURL, fallbackSiteName)
 		},
 	}); err != nil {
 		return fmt.Errorf("send email: %w", err)
@@ -878,12 +997,19 @@ func (s *EmailService) SendSubsitePasswordResetNotice(ctx context.Context, email
 	if s == nil {
 		return false
 	}
-	safeSite := html.EscapeString(strings.TrimSpace(siteName))
-	if safeSite == "" {
-		safeSite = "Sub2API"
+	cleanSite := strings.TrimSpace(siteName)
+	if cleanSite == "" {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			cleanSite = tenant.DisplayName()
+		}
 	}
+	if cleanSite == "" {
+		cleanSite = defaultSiteName
+	}
+	headerSite := sanitizeEmailHeader(cleanSite)
+	safeSite := html.EscapeString(cleanSite)
 	safeReason := html.EscapeString(strings.TrimSpace(reason))
-	subject := fmt.Sprintf("[%s] 账户密码已被重置", safeSite)
+	subject := fmt.Sprintf("[%s] 账户密码已被重置", headerSite)
 	body := fmt.Sprintf(
 		"<p>您好，您的 %s 账户密码已由站点管理员重置，所有历史登录会话与个人访问令牌已失效。</p><p>操作说明：%s</p><p>如非本人联系管理员操作，请立即重新设置密码并启用双因素认证。</p>",
 		safeSite,

@@ -147,7 +147,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				return
 			}
 			if !teamInt64PtrEqual(apiKey.Team.SubsiteID, apiKey.User.SubsiteID) {
-				abortWithGoogleError(c, http.StatusForbidden, "User subsite does not match team subsite")
+				abortWithGoogleError(c, http.StatusForbidden, "User does not belong to the same site as this team")
 				return
 			}
 			if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
@@ -181,7 +181,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 		var selfOperatedSnap *service.SubsiteSelfOperatedSnapshot
 		if apiKey.Group != nil && apiKey.Group.IsSelfOperated() {
 			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-				abortWithGoogleError(c, http.StatusForbidden, "Team API keys are not supported on subsite self-operated groups")
+				abortWithGoogleError(c, http.StatusForbidden, "Team API keys are not supported on this group")
 				return
 			}
 			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)

@@ -46,6 +46,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { sanitizeUrl } from '@/utils/url'
+import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
@@ -54,7 +55,13 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const settings = computed(() => appStore.cachedPublicSettings)
-const siteName = computed(() => settings.value?.site_name || 'Sub2API')
+const isSubsite = computed(() => (settings.value?.subsite_id ?? appStore.subsiteId ?? 0) > 0)
+const siteName = computed(() =>
+  resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
+    isSubsite: isSubsite.value,
+    subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
+  }),
+)
 const siteLogo = computed(() =>
   sanitizeUrl(settings.value?.site_logo || '', { allowRelative: true, allowDataUrl: true })
 )

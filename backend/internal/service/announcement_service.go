@@ -587,7 +587,13 @@ func (s *AnnouncementService) resolveAnnouncementScopeForUser(ctx context.Contex
 		}
 	} else if hasTenant && tenant != nil && tenant.IsActive() {
 		scope.SubsiteID = tenant.ID
-		scope.ShowMainAnnouncements = tenant.ShouldShowMainAnnouncements()
+		if tenant.ShowMainAnnouncements != nil {
+			scope.ShowMainAnnouncements = *tenant.ShowMainAnnouncements
+		} else if s != nil && s.subsiteService != nil {
+			scope.ShowMainAnnouncements = s.subsiteService.ShouldShowMainAnnouncementsForSubsite(ctx, tenant.ID)
+		} else {
+			scope.ShowMainAnnouncements = tenant.ShouldShowMainAnnouncements()
+		}
 	}
 	return scope
 }

@@ -63,7 +63,7 @@ func SubsiteTenant(subsiteService *service.SubsiteService, cfg *config.Config) g
 		// Fail closed on every non-active outcome to prevent WAF bypass & domain fronting.
 		rawHost := strings.TrimSpace(c.GetHeader(SubsiteHostHeader))
 		if rawHost == "" {
-			abortSubsiteNeutralError(c, http.StatusMisdirectedRequest, "SUBSITE_HOST_REQUIRED", "Subsite host header is required", neutralSubsiteNotFoundHTML)
+			abortSubsiteNeutralError(c, http.StatusMisdirectedRequest, "SUBSITE_HOST_REQUIRED", "Host header is required", neutralSubsiteNotFoundHTML)
 			return
 		}
 

@@ -580,6 +580,33 @@ describe('HomeView footer', () => {
       appStore.subsiteContactUrl = ''
     }
   })
+
+  it('forces internal docs link, subsite endpoint, and non-Sub2API brand fallback on subsites', async () => {
+    const prevSiteName = appStore.siteName
+    const prevDocUrl = appStore.docUrl
+    const prevApiBaseUrl = appStore.apiBaseUrl
+    try {
+      appStore.subsiteId = 101
+      ;(appStore as Record<string, unknown>).subsiteDomain = 'partner.example.test'
+      appStore.siteName = 'Sub2API'
+      appStore.docUrl = 'https://docs.main-platform.test'
+      appStore.apiBaseUrl = 'https://api.main-platform.test/v1'
+
+      const home = await mountHome({ site_name: '' })
+      expect(home.text()).toContain('partner.example.test')
+      expect(home.text()).not.toContain('Sub2API')
+      expect(hrefs(home).some((h) => h.includes('docs.main-platform.test'))).toBe(false)
+      expect(hrefs(home)).toContain(INTERNAL_DOCS_URL)
+      expect(byTestId(home, 'home-base-url-example').text()).toBe('https://partner.example.test/v1')
+      expect(byTestId(home, 'home-request-example').text()).not.toContain('main-platform.test')
+    } finally {
+      appStore.subsiteId = 0
+      delete (appStore as Record<string, unknown>).subsiteDomain
+      appStore.siteName = prevSiteName
+      appStore.docUrl = prevDocUrl
+      appStore.apiBaseUrl = prevApiBaseUrl
+    }
+  })
 })
 
 describe('HomeView i18n keys', () => {
