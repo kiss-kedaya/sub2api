@@ -1729,14 +1729,28 @@ func (s *PaymentService) reverseSubsiteCommissionForRefund(ctx context.Context, 
 
 func buildSubsiteRefundReversalRefID(p *RefundPlan) string {
 	deltaStr := strconv.FormatFloat(p.RefundAmount, 'f', 4, 64)
-	if eventID := strings.TrimSpace(p.RefundEventID); eventID != "" {
-		return fmt.Sprintf("refund:order:%d:ev:%s:delta:%s", p.OrderID, eventID, deltaStr)
+	instID := strings.TrimSpace(p.InstallmentID)
+	eventID := strings.TrimSpace(p.RefundEventID)
+	var refID string
+	switch {
+	case instID != "" && eventID != "" && eventID != instID:
+		refID = fmt.Sprintf("refund:order:%d:ev:%s:inst:%s:delta:%s", p.OrderID, eventID, instID, deltaStr)
+	case instID != "":
+		refID = fmt.Sprintf("refund:order:%d:inst:%s:delta:%s", p.OrderID, instID, deltaStr)
+	case eventID != "":
+		refID = fmt.Sprintf("refund:order:%d:ev:%s:delta:%s", p.OrderID, eventID, deltaStr)
+	case p.Order != nil && p.Order.RefundAt != nil && !p.Order.RefundAt.IsZero():
+		refID = fmt.Sprintf("refund:order:%d:at:%d:delta:%s", p.OrderID, p.Order.RefundAt.UnixNano(), deltaStr)
+	default:
+		cumRefunded := p.PriorRefundedAmount + p.RefundAmount
+		refID = fmt.Sprintf("refund:order:%d:cum:%s:delta:%s", p.OrderID, strconv.FormatFloat(cumRefunded, 'f', 4, 64), deltaStr)
 	}
-	if p.Order != nil && p.Order.RefundAt != nil && !p.Order.RefundAt.IsZero() {
-		return fmt.Sprintf("refund:order:%d:at:%d:delta:%s", p.OrderID, p.Order.RefundAt.UnixNano(), deltaStr)
+	// Keep within subsite_commission_ledger.source_ref_id VARCHAR(160).
+	if len(refID) > 160 {
+		sum := sha256.Sum256([]byte(refID))
+		refID = fmt.Sprintf("refund:order:%d:h:%s", p.OrderID, hex.EncodeToString(sum[:]))
 	}
-	cumRefunded := p.PriorRefundedAmount + p.RefundAmount
-	return fmt.Sprintf("refund:order:%d:cum:%s:delta:%s", p.OrderID, strconv.FormatFloat(cumRefunded, 'f', 4, 64), deltaStr)
+	return refID
 }
 
 func refundResponseID(resp *payment.RefundResponse) string {

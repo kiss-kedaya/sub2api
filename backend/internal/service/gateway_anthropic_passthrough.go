@@ -1061,17 +1061,17 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	case "message_start":
 		msgUsage = parsed.Get("message.usage")
 		if msgUsage.Exists() {
-			usage.InputTokens = int(msgUsage.Get("input_tokens").Int())
-			usage.OutputTokens = int(msgUsage.Get("output_tokens").Int())
-			usage.CacheCreationInputTokens = int(msgUsage.Get("cache_creation_input_tokens").Int())
-			usage.CacheReadInputTokens = int(msgUsage.Get("cache_read_input_tokens").Int())
+			usage.InputTokens = clampNonNegativeInt(int(msgUsage.Get("input_tokens").Int()))
+			usage.OutputTokens = clampNonNegativeInt(int(msgUsage.Get("output_tokens").Int()))
+			usage.CacheCreationInputTokens = clampNonNegativeInt(int(msgUsage.Get("cache_creation_input_tokens").Int()))
+			usage.CacheReadInputTokens = clampNonNegativeInt(int(msgUsage.Get("cache_read_input_tokens").Int()))
 
 			// 保持与通用解析一致：message_start 允许覆盖 5m/1h 明细（包括 0）。
 			cc5m := msgUsage.Get("cache_creation.ephemeral_5m_input_tokens")
 			cc1h := msgUsage.Get("cache_creation.ephemeral_1h_input_tokens")
 			if cc5m.Exists() || cc1h.Exists() {
-				usage.CacheCreation5mTokens = int(cc5m.Int())
-				usage.CacheCreation1hTokens = int(cc1h.Int())
+				usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
+				usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
 			}
 			mergeAnthropicWebSearchRequests(usage, msgUsage)
 		}
@@ -1087,31 +1087,34 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			// relays emit - must keep the message_start input, otherwise the
 			// whole uncached-input bucket disappears from billing.
 			if v := topUsage.Get("input_tokens"); v.Exists() && v.Type != gjson.Null {
-				if v.Int() != 0 || anthropicDeltaCarriesPositiveCacheUsage(topUsage) {
-					usage.InputTokens = int(v.Int())
+				raw := int(v.Int())
+				val := clampNonNegativeInt(raw)
+				if val != 0 || (raw == 0 && anthropicDeltaCarriesPositiveCacheUsage(topUsage)) {
+					usage.InputTokens = val
 				}
 			}
 			if v := topUsage.Get("output_tokens"); v.Exists() && v.Type != gjson.Null {
-				usage.OutputTokens = int(v.Int())
+				usage.OutputTokens = clampNonNegativeInt(int(v.Int()))
 			}
 			if v := topUsage.Get("cache_creation_input_tokens"); v.Exists() && v.Type != gjson.Null {
-				usage.CacheCreationInputTokens = int(v.Int())
-				if v.Int() == 0 && !topUsage.Get("cache_creation").IsObject() {
+				val := clampNonNegativeInt(int(v.Int()))
+				usage.CacheCreationInputTokens = val
+				if val == 0 && !topUsage.Get("cache_creation").IsObject() {
 					usage.CacheCreation5mTokens = 0
 					usage.CacheCreation1hTokens = 0
 				}
 			}
 			if v := topUsage.Get("cache_read_input_tokens"); v.Exists() && v.Type != gjson.Null {
-				usage.CacheReadInputTokens = int(v.Int())
+				usage.CacheReadInputTokens = clampNonNegativeInt(int(v.Int()))
 			}
 
 			cc5m := topUsage.Get("cache_creation.ephemeral_5m_input_tokens")
 			cc1h := topUsage.Get("cache_creation.ephemeral_1h_input_tokens")
 			if cc5m.Exists() {
-				usage.CacheCreation5mTokens = int(cc5m.Int())
+				usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
 			}
 			if cc1h.Exists() {
-				usage.CacheCreation1hTokens = int(cc1h.Int())
+				usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
 			}
 			mergeAnthropicWebSearchRequests(usage, topUsage)
 		}
@@ -1143,18 +1146,18 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 		}
 	}
 	if usage.CacheCreationInputTokens == 0 {
-		var cc5m, cc1h int64
+		var cc5m, cc1h int
 		if msgUsage.Exists() {
-			cc5m = msgUsage.Get("cache_creation.ephemeral_5m_input_tokens").Int()
-			cc1h = msgUsage.Get("cache_creation.ephemeral_1h_input_tokens").Int()
+			cc5m = clampNonNegativeInt(int(msgUsage.Get("cache_creation.ephemeral_5m_input_tokens").Int()))
+			cc1h = clampNonNegativeInt(int(msgUsage.Get("cache_creation.ephemeral_1h_input_tokens").Int()))
 		}
 		if cc5m == 0 && cc1h == 0 && topUsage.Exists() {
-			cc5m = topUsage.Get("cache_creation.ephemeral_5m_input_tokens").Int()
-			cc1h = topUsage.Get("cache_creation.ephemeral_1h_input_tokens").Int()
+			cc5m = clampNonNegativeInt(int(topUsage.Get("cache_creation.ephemeral_5m_input_tokens").Int()))
+			cc1h = clampNonNegativeInt(int(topUsage.Get("cache_creation.ephemeral_1h_input_tokens").Int()))
 		}
 		total := cc5m + cc1h
 		if total > 0 {
-			usage.CacheCreationInputTokens = int(total)
+			usage.CacheCreationInputTokens = total
 		}
 	}
 
@@ -1169,6 +1172,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	}
 	mergeAnthropicWebSearchRequests(usage, usageNode)
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
+	clampNonNegativeClaudeUsage(usage)
 }
 
 // anthropicDeltaCarriesPositiveCacheUsage reports whether a message_delta usage
@@ -1210,33 +1214,33 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 		return false
 	}
 
-	cacheReadTokens := usage.CacheReadInputTokens
+	cacheReadTokens := clampNonNegativeInt(usage.CacheReadInputTokens)
 	if v := usageNode.Get("cache_read_input_tokens"); v.Exists() {
-		cacheReadTokens = int(v.Int())
+		cacheReadTokens = clampNonNegativeInt(int(v.Int()))
 	}
 	if cacheReadTokens == 0 {
 		if v := usageNode.Get("cached_tokens"); v.Exists() {
-			cacheReadTokens = int(v.Int())
+			cacheReadTokens = clampNonNegativeInt(int(v.Int()))
 		}
 	}
 	if cacheReadTokens == 0 {
 		if v := usageNode.Get("prompt_tokens_details.cached_tokens"); v.Exists() {
-			cacheReadTokens = int(v.Int())
+			cacheReadTokens = clampNonNegativeInt(int(v.Int()))
 		}
 	}
 	if cacheReadTokens == 0 && promptCacheHitTokens.Exists() {
-		cacheReadTokens = max(int(promptCacheHitTokens.Int()), 0)
+		cacheReadTokens = clampNonNegativeInt(int(promptCacheHitTokens.Int()))
 	}
 
-	cacheCreationTokens := usage.CacheCreationInputTokens
+	cacheCreationTokens := clampNonNegativeInt(usage.CacheCreationInputTokens)
 	if v := usageNode.Get("cache_creation_input_tokens"); v.Exists() {
-		cacheCreationTokens = int(v.Int())
+		cacheCreationTokens = clampNonNegativeInt(int(v.Int()))
 	}
 	if cacheCreationTokens == 0 {
-		cc5m := usageNode.Get("cache_creation.ephemeral_5m_input_tokens").Int()
-		cc1h := usageNode.Get("cache_creation.ephemeral_1h_input_tokens").Int()
+		cc5m := clampNonNegativeInt(int(usageNode.Get("cache_creation.ephemeral_5m_input_tokens").Int()))
+		cc1h := clampNonNegativeInt(int(usageNode.Get("cache_creation.ephemeral_1h_input_tokens").Int()))
 		if cc5m > 0 || cc1h > 0 {
-			cacheCreationTokens = int(cc5m + cc1h)
+			cacheCreationTokens = cc5m + cc1h
 		}
 	}
 
@@ -1248,6 +1252,20 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 	usage.CacheReadInputTokens = cacheReadTokens
 	usage.CacheCreationInputTokens = cacheCreationTokens
 	return true
+}
+
+func clampNonNegativeClaudeUsage(u *ClaudeUsage) {
+	if u == nil {
+		return
+	}
+	u.InputTokens = clampNonNegativeInt(u.InputTokens)
+	u.OutputTokens = clampNonNegativeInt(u.OutputTokens)
+	u.CacheCreationInputTokens = clampNonNegativeInt(u.CacheCreationInputTokens)
+	u.CacheReadInputTokens = clampNonNegativeInt(u.CacheReadInputTokens)
+	u.CacheCreation5mTokens = clampNonNegativeInt(u.CacheCreation5mTokens)
+	u.CacheCreation1hTokens = clampNonNegativeInt(u.CacheCreation1hTokens)
+	u.ImageOutputTokens = clampNonNegativeInt(u.ImageOutputTokens)
+	u.WebSearchRequests = clampNonNegativeInt(u.WebSearchRequests)
 }
 
 // anthropicServerToolWebSearchRequests 从一段 usage 节点里读取
@@ -1304,19 +1322,19 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		return usage
 	}
 
-	usage.InputTokens = int(usageNode.Get("input_tokens").Int())
-	usage.OutputTokens = int(usageNode.Get("output_tokens").Int())
-	usage.CacheCreationInputTokens = int(usageNode.Get("cache_creation_input_tokens").Int())
-	usage.CacheReadInputTokens = int(usageNode.Get("cache_read_input_tokens").Int())
+	usage.InputTokens = clampNonNegativeInt(int(usageNode.Get("input_tokens").Int()))
+	usage.OutputTokens = clampNonNegativeInt(int(usageNode.Get("output_tokens").Int()))
+	usage.CacheCreationInputTokens = clampNonNegativeInt(int(usageNode.Get("cache_creation_input_tokens").Int()))
+	usage.CacheReadInputTokens = clampNonNegativeInt(int(usageNode.Get("cache_read_input_tokens").Int()))
 
-	cc5m := usageNode.Get("cache_creation.ephemeral_5m_input_tokens").Int()
-	cc1h := usageNode.Get("cache_creation.ephemeral_1h_input_tokens").Int()
+	cc5m := clampNonNegativeInt(int(usageNode.Get("cache_creation.ephemeral_5m_input_tokens").Int()))
+	cc1h := clampNonNegativeInt(int(usageNode.Get("cache_creation.ephemeral_1h_input_tokens").Int()))
 	if cc5m > 0 || cc1h > 0 {
-		usage.CacheCreation5mTokens = int(cc5m)
-		usage.CacheCreation1hTokens = int(cc1h)
+		usage.CacheCreation5mTokens = cc5m
+		usage.CacheCreation1hTokens = cc1h
 	}
 	if usage.CacheCreationInputTokens == 0 && (cc5m > 0 || cc1h > 0) {
-		usage.CacheCreationInputTokens = int(cc5m + cc1h)
+		usage.CacheCreationInputTokens = cc5m + cc1h
 	}
 	if usage.CacheReadInputTokens == 0 {
 		if cached := usageNode.Get("cached_tokens").Int(); cached > 0 {
@@ -1327,6 +1345,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		usage.WebSearchRequests = n
 	}
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
+	clampNonNegativeClaudeUsage(usage)
 	return usage
 }
 

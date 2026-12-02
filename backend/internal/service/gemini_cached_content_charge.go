@@ -20,7 +20,7 @@ func capturePreparedCachedContentCharge(ctx context.Context, usage *UsageLog, in
 	cmd := buildUsageBillingCommand(usage.RequestID, usage, &postUsageBillingParams{
 		Cost: cost, User: input.User, APIKey: input.APIKey, Account: input.Account, Subscription: input.Subscription,
 		IsSubscriptionBill: subscriptionBill, AccountRateMultiplier: accountRate, APIKeyService: input.APIKeyService,
-		RequestPayloadHash: input.RequestPayloadHash, SubsiteSnapshot: subsiteSnap,
+		RequestPayloadHash: input.RequestPayloadHash, SubsiteSpreadEligible: subsiteEligible, SubsiteSnapshot: subsiteSnap,
 	})
 	if cmd == nil {
 		return true
@@ -120,6 +120,19 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	if !strings.HasPrefix(cmd.RequestID, GeminiCachedContentUsageRequestIDPrefix) || cmd.RequestID != intent.Usage.RequestID || cmd.UserID != intent.Usage.UserID || cmd.APIKeyID != intent.Usage.APIKeyID || cmd.AccountID != intent.Usage.AccountID {
 		return errors.New("cached content charge identity conflict")
 	}
+	isBonusOnly := intent.SubsiteSelfOperated && intent.SubsiteFundingMode == SubsiteFundingModeBonusOnly
+	if !isBonusOnly && !cmd.BalancePreauthorized && cmd.SubscriptionCost <= 0 &&
+		cmd.BalanceCost > 0 && (cmd.TeamID == nil || *cmd.TeamID <= 0) {
+		if intent.SubsiteSpreadEligible ||
+			(intent.SubsiteSelfOperated && intent.SubsiteFundingMode == SubsiteFundingModeBalanceOnly) ||
+			(intent.Usage.SubsiteID != nil && *intent.Usage.SubsiteID > 0) {
+			cmd.SyncBalanceForSubsiteSpread = true
+		} else if !cmd.SyncBalanceForSubsiteSpread && s.subsiteService != nil {
+			if sid, sidErr := s.subsiteService.GetUserSubsiteIDCached(ctx, cmd.UserID); sidErr == nil && sid != nil && *sid > 0 {
+				cmd.SyncBalanceForSubsiteSpread = true
+			}
+		}
+	}
 	result, err := s.usageBillingRepo.Apply(ctx, cmd)
 	if err != nil {
 		return err
@@ -128,7 +141,6 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	// exhausted-key auth eviction, rate-limit counters, and user-platform quota)
 	// as soon as Apply commits, before guard.Finalize / preauth recovery can fail
 	// transiently and return early (a subsequent retry sees Applied=false).
-	isBonusOnly := intent.SubsiteSelfOperated && intent.SubsiteFundingMode == SubsiteFundingModeBonusOnly
 	if result != nil && result.Applied {
 		if isBonusOnly {
 			intent.Usage.SubsiteBonusDeducted = result.SubsiteBonusDeducted
@@ -177,27 +189,6 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 		} else if isBonusOnly && s.deferredService != nil {
 			s.deferredService.ScheduleLastUsedUpdate(cmd.AccountID)
 		}
-		if s.subsiteService != nil && !isBonusOnly {
-			s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
-				UserID:                  cmd.UserID,
-				IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
-				TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
-				GroupID:                 intent.Usage.GroupID,
-				SourceType:              SubsiteLedgerSourceUsage,
-				SourceRefID:             cmd.RequestID,
-				BaseCostUSD:             intent.Usage.TotalCost,
-				BilledAmountUSD:         intent.Usage.ActualCost,
-				Tokens:                  int64(intent.Usage.TotalTokens()),
-				OccurredAt:              intent.Usage.CreatedAt,
-				IsSubscription:          cmd.SubscriptionID != nil,
-				HasFrozenRates:          intent.SubsiteHasFrozenRates,
-				AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
-				AppliedFloorRate:        intent.SubsiteFloorRate,
-				SpreadEligible:          intent.SubsiteSpreadEligible,
-				SelfOperated:            intent.SubsiteSelfOperated,
-				SelfOperatedFundingMode: intent.SubsiteFundingMode,
-			})
-		}
 		if !result.TeamUsageDailyRecorded {
 			cachedUsage := intent.Usage
 			if cachedUsage.TeamID == nil && cmd.TeamID != nil {
@@ -206,6 +197,36 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &cachedUsage)
 		}
 	}
+	isSubBill := cmd.SubscriptionID != nil && cmd.BalanceCost <= 0
+	spreadSettled := false
+	settleCachedSpread := func(skipRollupWhenNoSpread bool) {
+		if result == nil || s.subsiteService == nil || isBonusOnly {
+			return
+		}
+		collectedUSD := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, isSubBill)
+		s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+			UserID:                  cmd.UserID,
+			IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
+			TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
+			GroupID:                 intent.Usage.GroupID,
+			SourceType:              SubsiteLedgerSourceUsage,
+			SourceRefID:             cmd.RequestID,
+			BaseCostUSD:             intent.Usage.TotalCost,
+			BilledAmountUSD:         intent.Usage.ActualCost,
+			CollectedAmountUSD:      collectedUSD,
+			Tokens:                  int64(intent.Usage.TotalTokens()),
+			OccurredAt:              intent.Usage.CreatedAt,
+			IsSubscription:          isSubBill,
+			HasFrozenRates:          intent.SubsiteHasFrozenRates,
+			AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
+			AppliedFloorRate:        intent.SubsiteFloorRate,
+			SpreadEligible:          intent.SubsiteSpreadEligible,
+			SelfOperated:            intent.SubsiteSelfOperated,
+			SelfOperatedFundingMode: intent.SubsiteFundingMode,
+			SkipRollupWhenNoSpread:  skipRollupWhenNoSpread,
+		})
+		spreadSettled = true
+	}
 	if isBonusOnly {
 		if guard, ok := BalancePreauthorizationGuardFromContext(ctx); ok {
 			if finalizeErr := guard.Finalize(ctx, cmd.SubsiteBonusCost, cmd.RequestFingerprint); finalizeErr != nil {
@@ -213,12 +234,25 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			}
 		}
 	} else if cmd.BalancePreauthorized {
-		var finalizeErr error
+		var (
+			finalizeErr error
+			live        LiveBalanceResult
+			hasLive     bool
+		)
+		onSettled := func(settled LiveBalanceResult) {
+			applyPreauthFinalizedCollection(result, cmd.BalanceCost, settled, true)
+			if result != nil && (result.Applied || result.BalanceFinalizationPending) {
+				settleCachedSpread(false)
+			}
+		}
 		if guard, ok := BalancePreauthorizationGuardFromContext(ctx); ok {
-			finalizeErr = guard.Finalize(ctx, cmd.BalanceCost, cmd.RequestFingerprint)
+			finalizeErr = guard.FinalizeWithHook(ctx, cmd.BalanceCost, cmd.RequestFingerprint, onSettled)
+			if finalizeErr == nil {
+				live, hasLive = guard.FinalizedLiveBalanceResult()
+			}
 		} else if result != nil && (result.Applied || result.BalanceFinalizationPending) {
 			preauthorizer := NewBalancePreauthorizationService(s.cfg, s.billingService, s.billingCacheService, s.usageBillingRepo)
-			finalizeErr = preauthorizer.RecoverBalancePreauthorization(ctx, BalancePreauthorizationRecord{
+			live, hasLive, finalizeErr = preauthorizer.recoverBalancePreauthorizationWithHook(ctx, BalancePreauthorizationRecord{
 				RequestID:          cmd.RequestID,
 				APIKeyID:           cmd.APIKeyID,
 				UserID:             cmd.UserID,
@@ -226,17 +260,38 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 				RequestFingerprint: cmd.RequestFingerprint,
 				Amount:             cmd.BalanceCost,
 				Status:             BalanceSettlementFinalizationPending,
-			})
+			}, onSettled)
+		} else if result != nil && s.subsiteService != nil && !isBonusOnly {
+			// Crash/out-of-band recovery fallback: PG settlement already left FinalizationPending
+			// before CompleteCharge ran. Read the retained finalized attempt (with wallet_after) and
+			// idempotently recover any uncredited spread commission without duplicating zero-spread rollups.
+			preauthorizer := NewBalancePreauthorizationService(s.cfg, s.billingService, s.billingCacheService, s.usageBillingRepo)
+			if attempt, ok := preauthorizer.readFinalizedAttempt(ctx, cmd.RequestID, cmd.APIKeyID, cmd.UserID, cmd.TeamID); ok {
+				applyPreauthFinalizedCollection(result, cmd.BalanceCost, attempt, true)
+				settleCachedSpread(true)
+			}
 		}
 		if finalizeErr != nil {
 			return finalizeErr
 		}
+		if !spreadSettled {
+			applyPreauthFinalizedCollection(result, cmd.BalanceCost, live, hasLive)
+		}
+	}
+	if !spreadSettled && result != nil && (result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending)) {
+		settleCachedSpread(false)
 	}
 	if s.billingCacheService != nil && !isBonusOnly {
 		if !cmd.BalancePreauthorized {
 			if cmd.TeamID != nil && *cmd.TeamID > 0 {
 				teamID := *cmd.TeamID
-				if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
+				if result != nil && result.FallbackChargedUserID > 0 {
+					syncFallbackOwnerBalanceCache(
+						ctx, s.billingCacheService, s.billingDeps().mergeSettlementEnabled(),
+						result.FallbackChargedUserID, cmd.BalanceCost, result.NewBalance, "service.gemini_cached_content",
+					)
+					_ = s.billingCacheService.InvalidateTeamBalance(ctx, teamID)
+				} else if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
 					s.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)
 				} else if result != nil && result.NewBalance != nil && !s.billingDeps().mergeSettlementEnabled() {
 					s.billingCacheService.QueueSetTeamBalance(teamID, *result.NewBalance)

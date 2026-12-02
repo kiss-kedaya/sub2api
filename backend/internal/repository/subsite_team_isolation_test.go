@@ -144,6 +144,9 @@ func TestSubsiteRepo_CreateSubsite_BlocksOwnedSubsiteTeamAndDetachesMember(t *te
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE api_keys k`)).
 			WithArgs(int64(12)).
 			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE team_invitations ti`)).
+			WithArgs(int64(12)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`)).
 			WithArgs(int64(12)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -215,6 +218,9 @@ func TestSubsiteRepo_ClearUserSubsiteID_BlocksOwnedSubsiteTeamAndDetachesMember(
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE api_keys k`)).
 			WithArgs(int64(22)).
 			WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE team_invitations ti`)).
+			WithArgs(int64(22)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`)).
 			WithArgs(int64(22)).
 			WillReturnResult(sqlmock.NewResult(0, 1))

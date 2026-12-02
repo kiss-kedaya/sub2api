@@ -456,3 +456,66 @@ func TestParseAlipayAmount(t *testing.T) {
 		t.Fatal("expected error when no valid amount field exists")
 	}
 }
+
+func TestAlipayRefundReturnsDistinctOutRequestNoPerInstallment(t *testing.T) {
+	origRefund := alipayTradeRefund
+	t.Cleanup(func() {
+		alipayTradeRefund = origRefund
+	})
+
+	var observedOutRequestNos []string
+	alipayTradeRefund = func(_ context.Context, _ *alipay.Client, param alipay.TradeRefund) (*alipay.TradeRefundRsp, error) {
+		observedOutRequestNos = append(observedOutRequestNos, param.OutRequestNo)
+		return &alipay.TradeRefundRsp{
+			TradeNo:    "2026120222001400001",
+			FundChange: alipayFundChangeYes,
+		}, nil
+	}
+
+	prov := &Alipay{client: &alipay.Client{}}
+	resp1, err := prov.Refund(context.Background(), payment.RefundRequest{
+		OrderID:        "sub2_ord_500",
+		Amount:         "50.00",
+		Reason:         "partial-1",
+		IdempotencyKey: "rf-500-inst-1",
+	})
+	if err != nil {
+		t.Fatalf("first partial refund failed: %v", err)
+	}
+	resp2, err := prov.Refund(context.Background(), payment.RefundRequest{
+		OrderID:        "sub2_ord_500",
+		Amount:         "50.00",
+		Reason:         "partial-2",
+		IdempotencyKey: "rf-500-inst-2",
+	})
+	if err != nil {
+		t.Fatalf("second partial refund failed: %v", err)
+	}
+
+	if resp1.RefundID != "rf-500-inst-1" {
+		t.Fatalf("first RefundID = %q, want %q", resp1.RefundID, "rf-500-inst-1")
+	}
+	if resp2.RefundID != "rf-500-inst-2" {
+		t.Fatalf("second RefundID = %q, want %q", resp2.RefundID, "rf-500-inst-2")
+	}
+	if resp1.RefundID == resp2.RefundID {
+		t.Fatal("equal-amount partial refunds must produce distinct RefundIDs")
+	}
+	if resp1.Status != payment.ProviderStatusSuccess || resp2.Status != payment.ProviderStatusSuccess {
+		t.Fatalf("unexpected statuses: %q, %q", resp1.Status, resp2.Status)
+	}
+	if len(observedOutRequestNos) != 2 || observedOutRequestNos[0] != "rf-500-inst-1" || observedOutRequestNos[1] != "rf-500-inst-2" {
+		t.Fatalf("unexpected out_request_nos: %#v", observedOutRequestNos)
+	}
+
+	// Empty IdempotencyKey and empty OrderID falls back to result.TradeNo (not bare "_refund").
+	respFallback, err := prov.Refund(context.Background(), payment.RefundRequest{
+		Amount: "10.00",
+	})
+	if err != nil {
+		t.Fatalf("fallback refund failed: %v", err)
+	}
+	if respFallback.RefundID != "2026120222001400001" {
+		t.Fatalf("fallback RefundID = %q, want %q", respFallback.RefundID, "2026120222001400001")
+	}
+}

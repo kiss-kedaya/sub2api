@@ -154,10 +154,10 @@ func TestSubsiteRepo_RevokeUnusedRedeemCode_CommissionDecrementsTotalWithdrawn(t
 	require.Error(t, err)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value::text FROM redeem_codes`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value::text, COALESCE(source_ref, '') FROM redeem_codes`)).
 		WithArgs(int64(9001), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow("10.00000000"))
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND status = 'unused'`)).
+		WillReturnRows(sqlmock.NewRows([]string{"value", "source_ref"}).AddRow("10.00000000", "subsite:7:fund:commission:issue-1"))
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND type = 'balance' AND status = 'unused'`)).
 		WithArgs(int64(9001), int64(7)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
@@ -551,10 +551,10 @@ func TestSubsiteRepo_M1_ReverseAndRevokeAutoOffsetAvailableAndDebt(t *testing.T)
 	// Part B: Revoke unused $10 redeem code back to commission when wallet has available=$0, total_withdrawn=$12, debt=$7.
 	// Expect debt drops $7 -> $0, remaining $3 credits available ($0 -> $3), total_withdrawn drops $12 -> $2.
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value::text FROM redeem_codes`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value::text, COALESCE(source_ref, '') FROM redeem_codes`)).
 		WithArgs(int64(9002), int64(1)).
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow("10.00000000"))
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND status = 'unused'`)).
+		WillReturnRows(sqlmock.NewRows([]string{"value", "source_ref"}).AddRow("10.00000000", "subsite:1:fund:commission:issue-2"))
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND type = 'balance' AND status = 'unused'`)).
 		WithArgs(int64(9002), int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
@@ -848,10 +848,10 @@ func TestSubsiteRepo_DebtOffsetOnReversalAndCodeRevocation(t *testing.T) {
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT value::text FROM redeem_codes`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT value::text, COALESCE(source_ref, '') FROM redeem_codes`)).
 			WithArgs(int64(66), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow("2.00000000"))
-		mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND status = 'unused'`)).
+			WillReturnRows(sqlmock.NewRows([]string{"value", "source_ref"}).AddRow("2.00000000", "subsite:7:fund:commission:issue-66"))
+		mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM redeem_codes WHERE id = $1 AND subsite_id = $2 AND type = 'balance' AND status = 'unused'`)).
 			WithArgs(int64(66), int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
@@ -1292,6 +1292,9 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 			WithArgs(int64(16)).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE api_keys k`)).
+			WithArgs(int64(16)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE team_invitations ti`)).
 			WithArgs(int64(16)).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`)).

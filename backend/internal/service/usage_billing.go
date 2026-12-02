@@ -74,6 +74,12 @@ type UsageBillingCommand struct {
 	SubsiteSelfOperated bool    `json:"subsite_self_operated,omitempty"`
 	SubsiteFundingMode  string  `json:"subsite_funding_mode,omitempty"`
 	SubsiteBonusCost    float64 `json:"subsite_bonus_cost,omitempty"`
+
+	// SyncBalanceForSubsiteSpread forces synchronous users.balance deduction even when
+	// balance merge settlement is enabled so subsite spread settlement always receives
+	// an authoritative CollectedAmount and never credits uncapped overdraft commissions.
+	// Excluded from buildUsageBillingFingerprint for cross-version retry compatibility.
+	SyncBalanceForSubsiteSpread bool `json:"sync_balance_for_subsite_spread,omitempty"`
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -224,6 +230,8 @@ type UsageBillingApplyResult struct {
 	TeamUsageDailyRecorded    bool
 	NewBalance                *float64           // post-deduction balance (nil = no balance deduction)
 	BalanceOverdrafted        bool               // true when the sufficient-balance guard missed and debt was still recorded
+	CollectedAmount           *float64           // portion of BalanceCost collected from non-negative balance (nil = unknown/not applicable)
+	FallbackChargedUserID     int64              // owner user ID charged when a dissolved team fell back to owner balance
 	QuotaState                *AccountQuotaState // post-increment quota state (nil = no quota increment)
 	SubsiteBonusDeducted      float64            // actual deducted bonus amount (clamped if AllowPartialClamp)
 	SubsiteBonusAfter         *float64           // post-deduction bonus wallet balance

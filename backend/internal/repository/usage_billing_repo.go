@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -303,24 +304,28 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 			}
 			result.BalanceFinalizationPending = true
 			if cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 {
-				_, _, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, false)
+				teamRes, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, false)
 				if err != nil {
 					return err
 				}
-				result.TeamBudgetExhausted = budgetExhausted
-				result.TeamMemberQuotaExhausted = memberQuotaExhausted
+				result.TeamBudgetExhausted = teamRes.BudgetExhausted
+				result.TeamMemberQuotaExhausted = teamRes.MemberQuotaExhausted
 			}
 		} else if cmd.BalanceCost > 0 {
 			if cmd.TeamID != nil && *cmd.TeamID > 0 {
-				newBalance, sufficient, budgetExhausted, memberQuotaExhausted, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, true)
+				teamRes, err := deductTeamUsageBillingBalance(ctx, tx, *cmd.TeamID, cmd.UserID, cmd.BalanceCost, true)
 				if err != nil {
 					return err
 				}
+				newBalance := teamRes.NewBalance
+				collected := teamRes.CollectedAmount
 				result.NewBalance = &newBalance
-				result.BalanceOverdrafted = !sufficient
-				result.TeamBudgetExhausted = budgetExhausted
-				result.TeamMemberQuotaExhausted = memberQuotaExhausted
-			} else if r.balanceMergeSettlementActive() {
+				result.BalanceOverdrafted = !teamRes.Sufficient
+				result.CollectedAmount = &collected
+				result.FallbackChargedUserID = teamRes.FallbackOwnerUserID
+				result.TeamBudgetExhausted = teamRes.BudgetExhausted
+				result.TeamMemberQuotaExhausted = teamRes.MemberQuotaExhausted
+			} else if !cmd.SyncBalanceForSubsiteSpread && r.balanceMergeSettlementActive() {
 				// 合并结算：只把扣费作为不可变事件持久化到队列（与 dedup 认领同一事务，
 				// 因此和直接扣费一样精确一次）。真正的 users.balance 更新由
 				// UsageBalanceSettlementWorker 按用户合并执行，同一用户的并发扣费不再
@@ -334,8 +339,10 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 				if err != nil {
 					return err
 				}
+				collected := computeUsageBillingCollectedAmount(cmd.BalanceCost, newBalance, sufficient)
 				result.NewBalance = &newBalance
 				result.BalanceOverdrafted = !sufficient
+				result.CollectedAmount = &collected
 			}
 		}
 	}
@@ -557,6 +564,31 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 		return nil
 	}
 	return service.ErrSubscriptionNotFound
+}
+
+// computeUsageBillingCollectedAmount returns max(0, min(amount, max(0, balanceBefore)))
+// where balanceBefore = newBalance + amount.
+func computeUsageBillingCollectedAmount(amount, newBalance float64, sufficient bool) float64 {
+	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return 0
+	}
+	amtDec := decimal.NewFromFloat(amount).Round(service.UsageBillingMonetaryScale)
+	if sufficient {
+		v, _ := amtDec.Float64()
+		return v
+	}
+	if math.IsNaN(newBalance) || math.IsInf(newBalance, 0) {
+		return 0
+	}
+	balBefore := decimal.NewFromFloat(newBalance).Add(amtDec)
+	if !balBefore.IsPositive() {
+		return 0
+	}
+	if balBefore.GreaterThan(amtDec) {
+		balBefore = amtDec
+	}
+	v, _ := balBefore.Round(service.UsageBillingMonetaryScale).Float64()
+	return v
 }
 
 func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, bool, error) {

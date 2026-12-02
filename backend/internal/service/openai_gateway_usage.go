@@ -92,8 +92,8 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 		Model:     in.Model,
 		Stream:    in.Stream,
 		Usage: OpenAIUsage{
-			InputTokens:  in.InputTokens,
-			OutputTokens: in.OutputTokens,
+			InputTokens:  clampNonNegativeInt(in.InputTokens),
+			OutputTokens: clampNonNegativeInt(in.OutputTokens),
 		},
 	}
 	if err := s.RecordUsage(ctx, &OpenAIRecordUsageInput{
@@ -197,6 +197,23 @@ func openAIUsagePricingAt(input *OpenAIRecordUsageInput) time.Time {
 	return timezone.Now()
 }
 
+func clampNonNegativeOpenAIUsage(u *OpenAIUsage) {
+	if u == nil {
+		return
+	}
+	u.InputTokens = clampNonNegativeInt(u.InputTokens)
+	u.ImageInputTokens = clampNonNegativeInt(u.ImageInputTokens)
+	u.ImageCacheReadTokens = clampNonNegativeInt(u.ImageCacheReadTokens)
+	u.OutputTokens = clampNonNegativeInt(u.OutputTokens)
+	u.CacheCreationInputTokens = clampNonNegativeInt(u.CacheCreationInputTokens)
+	u.CacheCreation5mTokens = clampNonNegativeInt(u.CacheCreation5mTokens)
+	u.CacheCreation1hTokens = clampNonNegativeInt(u.CacheCreation1hTokens)
+	u.CacheCreation30mInputTokens = clampNonNegativeInt(u.CacheCreation30mInputTokens)
+	u.CacheCreation12hInputTokens = clampNonNegativeInt(u.CacheCreation12hInputTokens)
+	u.CacheReadInputTokens = clampNonNegativeInt(u.CacheReadInputTokens)
+	u.ImageOutputTokens = clampNonNegativeInt(u.ImageOutputTokens)
+}
+
 // openAITierPolicyForUsage picks the policy that bills this request: the one
 // captured at request time when it belongs to the billed group, else the policy
 // of the key's routed group.
@@ -234,6 +251,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if err != nil {
 		return err
 	}
+	clampNonNegativeOpenAIUsage(&result.Usage)
 	if !isGrokVideoUsageResult(result, nil) {
 		ApplyOpenAIImageBillingResolution(result)
 	}

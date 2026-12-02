@@ -27,20 +27,22 @@ const (
 type balancePreauthorizationGuardCore struct {
 	mu sync.Mutex
 
-	service           *BalancePreauthorizationService
-	requestID         string
-	apiKeyID          int64
-	userID            int64
-	teamID            *int64
-	attemptID         string
-	holdAmount        float64
-	outputWindow      int
-	outputHoldTracker *BillingOutputHoldTracker
-	outputObserved    bool
-	ownerToken        uint64
-	terminalState     balancePreauthorizationGuardState
-	isSubsiteBonus    bool
-	subsiteID         int64
+	service                *BalancePreauthorizationService
+	requestID              string
+	apiKeyID               int64
+	userID                 int64
+	teamID                 *int64
+	attemptID              string
+	holdAmount             float64
+	outputWindow           int
+	outputHoldTracker      *BillingOutputHoldTracker
+	outputObserved         bool
+	ownerToken             uint64
+	terminalState          balancePreauthorizationGuardState
+	isSubsiteBonus         bool
+	subsiteID              int64
+	finalizedLiveResult    LiveBalanceResult
+	hasFinalizedLiveResult bool
 }
 
 // BalancePreauthorizationGuard is an ownership handle, not a copyable money
@@ -196,10 +198,10 @@ func (g *BalancePreauthorizationGuard) FinalizeDirectPGHold(ctx context.Context)
 	}
 	actual := QuantizeUsageBillingAmount(g.core.holdAmount)
 	if actual == 0 {
-		if err := g.finalizeZeroCost(ctx); err != nil {
+		if err := g.finalizeZeroCost(ctx, nil); err != nil {
 			return err
 		}
-	} else if err := g.finalizePositiveCost(ctx, actual); err != nil {
+	} else if err := g.finalizePositiveCost(ctx, actual, nil); err != nil {
 		return err
 	}
 	g.core.terminalState = balancePreauthorizationGuardFinalized
@@ -397,6 +399,21 @@ func (g *BalancePreauthorizationGuard) topUpHold(ctx context.Context, target flo
 }
 
 func (g *BalancePreauthorizationGuard) Finalize(ctx context.Context, actual float64, requestFingerprint string) error {
+	return g.FinalizeWithHook(ctx, actual, requestFingerprint, nil)
+}
+
+// FinalizeWithHook settles the Redis live-wallet hold and, when onSettled is
+// non-nil, invokes it with the live-wallet observation AFTER Redis transitions
+// to finalized/refunded and BEFORE PG marks the settlement row out of
+// FinalizationPending. Callers use this so crash-recoverable accounting (such as
+// subsite spread settlement) cannot be dropped by a crash between PG completion
+// and downstream persistence. onSettled must NOT call methods on g that lock core.mu.
+func (g *BalancePreauthorizationGuard) FinalizeWithHook(
+	ctx context.Context,
+	actual float64,
+	requestFingerprint string,
+	onSettled func(LiveBalanceResult),
+) error {
 	if g == nil || g.core == nil {
 		return nil
 	}
@@ -436,17 +453,17 @@ func (g *BalancePreauthorizationGuard) Finalize(ctx context.Context, actual floa
 		return balancePreauthorizationUnavailable(err)
 	}
 	if actual == 0 {
-		if err := g.finalizeZeroCost(ctx); err != nil {
+		if err := g.finalizeZeroCost(ctx, onSettled); err != nil {
 			return err
 		}
-	} else if err := g.finalizePositiveCost(ctx, actual); err != nil {
+	} else if err := g.finalizePositiveCost(ctx, actual, onSettled); err != nil {
 		return err
 	}
 	g.core.terminalState = balancePreauthorizationGuardFinalized
 	return nil
 }
 
-func (g *BalancePreauthorizationGuard) finalizeZeroCost(ctx context.Context) error {
+func (g *BalancePreauthorizationGuard) finalizeZeroCost(ctx context.Context, onSettled func(LiveBalanceResult)) error {
 	var result LiveBalanceResult
 	var err error
 	if g.core.teamID != nil && *g.core.teamID > 0 {
@@ -464,13 +481,18 @@ func (g *BalancePreauthorizationGuard) finalizeZeroCost(ctx context.Context) err
 	if !liveBalanceRefundSucceeded(result) {
 		return balancePreauthorizationUnavailable(fmt.Errorf("refund zero-cost live balance returned outcome=%d state=%d", result.Outcome, result.State))
 	}
+	g.core.finalizedLiveResult = result
+	g.core.hasFinalizedLiveResult = true
+	if onSettled != nil {
+		onSettled(result)
+	}
 	if err := g.core.service.repo.CompleteBalancePreauthorizationRefund(ctx, g.core.requestID, g.core.apiKeyID); err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
 	return nil
 }
 
-func (g *BalancePreauthorizationGuard) finalizePositiveCost(ctx context.Context, actual float64) error {
+func (g *BalancePreauthorizationGuard) finalizePositiveCost(ctx context.Context, actual float64, onSettled func(LiveBalanceResult)) error {
 	var result LiveBalanceResult
 	var err error
 	if g.core.teamID != nil && *g.core.teamID > 0 {
@@ -488,10 +510,27 @@ func (g *BalancePreauthorizationGuard) finalizePositiveCost(ctx context.Context,
 	if !liveBalanceFinalizationSucceeded(result, actual) {
 		return balancePreauthorizationUnavailable(fmt.Errorf("finalize live balance returned outcome=%d state=%d", result.Outcome, result.State))
 	}
+	g.core.finalizedLiveResult = result
+	g.core.hasFinalizedLiveResult = true
+	if onSettled != nil {
+		onSettled(result)
+	}
 	if err := g.core.service.repo.CompleteBalancePreauthorizationSettlement(ctx, g.core.requestID, g.core.apiKeyID); err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
 	return nil
+}
+
+// FinalizedLiveBalanceResult returns the Redis live-wallet result observed when
+// Finalize settled this guard's hold, including the reserved hold and post-debit
+// wallet balance so downstream spread settlement can cap overdrafted commissions.
+func (g *BalancePreauthorizationGuard) FinalizedLiveBalanceResult() (LiveBalanceResult, bool) {
+	if g == nil || g.core == nil {
+		return LiveBalanceResult{}, false
+	}
+	g.core.mu.Lock()
+	defer g.core.mu.Unlock()
+	return g.core.finalizedLiveResult, g.core.hasFinalizedLiveResult
 }
 
 // Refund is idempotent for the current owner. A stale, transferred handle is a

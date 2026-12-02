@@ -219,6 +219,14 @@ func TestRedisTeamBillingCachesAndInflightWithMiniredis(t *testing.T) {
 	fin, err := cacheImpl.FinalizeTeamLiveBalance(ctx, teamID, "att-1", 1.5)
 	require.NoError(t, err)
 	require.InDelta(t, 8.5, fin.AvailableBalance, 1e-9)
+
+	// Replay of team finalization must preserve wallet_after even after subsequent balance mutations.
+	_, err = cacheImpl.AdjustTeamLiveBalance(ctx, teamID, "adj-after-fin", -50.0)
+	require.NoError(t, err)
+	replay, err := cacheImpl.FinalizeTeamLiveBalance(ctx, teamID, "att-1", 1.5)
+	require.NoError(t, err)
+	require.Equal(t, service.LiveBalanceOutcomeIdempotent, replay.Outcome)
+	require.InDelta(t, 8.5, replay.AvailableBalance, 1e-9)
 }
 
 func TestUsageBillingRepositoryApplyTeamDeductsTeamOnly(t *testing.T) {

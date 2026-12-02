@@ -586,6 +586,17 @@ func TestFinalizeLiveBalanceDebitsBoundedOverageEvenBelowZero(t *testing.T) {
 	require.Equal(t, LiveBalanceOutcomeApplied, result.Outcome)
 	require.Equal(t, -0.15, result.AvailableBalance)
 	require.Equal(t, 1.25, result.ActualAmount)
+
+	// Subsequent external top-up must NOT erase the overdrafted wallet_after snapshot
+	// on an idempotent FinalizeLiveBalance replay (crash recovery path).
+	_, err = cache.AdjustLiveBalance(ctx, 11, "topup-after-overdraft", 100.0)
+	require.NoError(t, err)
+	replay, err := cache.FinalizeLiveBalance(ctx, 11, "request-overage", 1.25)
+	require.NoError(t, err)
+	require.Equal(t, LiveBalanceOutcomeIdempotent, replay.Outcome)
+	require.Equal(t, -0.15, replay.AvailableBalance, "idempotent replay must return wallet_after captured at finalization, not later top-up balance")
+	require.Equal(t, 1.0, replay.ReservedAmount)
+	require.Equal(t, 1.25, replay.ActualAmount)
 }
 
 func TestRefundLiveBalanceReleasesHoldOnce(t *testing.T) {
