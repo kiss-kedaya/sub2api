@@ -402,8 +402,8 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	// 密钥级 cache TTL 覆盖（见 anthropic_cache_ttl_override.go）：正常 Forward 路径在
 	// 透传分支之前就 return 了，这里必须自己补上，否则密钥上设的「强制 1h/5m」对
 	// passthrough 账号完全无效。inherit 时 resolve 返回 apply=false，一字不改。
-	if ttlMode, applyTTL := s.resolveAnthropicCacheTTLMode(ctx, c, account); applyTTL {
-		body = forceEphemeralCacheControlTTL(body, ttlMode)
+	if updatedBody, applyTTL := s.applyAnthropicCacheTTLForRequest(ctx, c, account, body); applyTTL {
+		body = updatedBody
 	}
 	// 透传路径只替换认证，但这两条是上游硬约束，不规整就是必然 400：
 	//   - cache_control 的 ttl 顺序（1h 不得跟在 5m 后面）

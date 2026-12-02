@@ -1230,6 +1230,11 @@ export default {
         searchProviderApiKeyConfigured: '已配置密钥；留空表示保持不变',
         searchProviderApiKeyClear: '清除已保存的搜索 Key'
       },
+      geminiGroundingPricing: {
+        title: 'Gemini Google Search 搜索定价',
+        description: '为 Gemini 3 及以上原生文本响应中返回的去重 Google Search 查询叠加费用。留空或填 0 可关闭这项收费。',
+        price: '每千条搜索查询价格（USD）'
+      },
       moderationRefusalPricing: {
         title: 'Grok 安全拒绝扣费',
         hint: '命中 SAFETY_CHECK_TYPE 安全拒绝时每次扣多少（USD）。留空使用默认 0.1；填 0 表示不扣费。',

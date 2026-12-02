@@ -665,7 +665,7 @@ export default {
         cacheTTL5m: '5 minutes',
         cacheTTL1h: '1 hour',
         anthropicCacheTTL1hInjection: 'Anthropic Cache TTL Injection',
-        anthropicCacheTTL1hInjectionHint: 'When enabled, existing ephemeral cache_control blocks in Anthropic OAuth/Setup Token request bodies are forced to 1h and response usage is billed as 5m. This is the fallback: an account with Cache TTL Override bills at the TTL it selects, and an API key set to force 1h / force 5m / off decides both the request and the billing. Priority: API key, then account, then the global switch.',
+        anthropicCacheTTL1hInjectionHint: 'When enabled, existing ephemeral cache_control blocks in Anthropic OAuth/Setup Token request bodies are forced to 1h (except Claude Code compaction requests, which use 5m) and response usage is billed as 5m. This is the fallback: an account with Cache TTL Override bills at the TTL it selects, and an API key set to force 1h / force 5m / off decides both the request and the billing. Priority: API key, then account, then the global switch.',
         balancePreauthorizationEnabled: 'Balance preauthorization (hold)',
         balancePreauthorizationEnabledHint: 'Off by default. When on, the entry point freezes a predicted amount of balance and settles against actual usage at the end of the request. This and in-flight reservation below are two independent mechanisms; enabling both counts the same available balance twice, so pick one.',
         inflightReservationEnabled: 'In-flight balance reservation',

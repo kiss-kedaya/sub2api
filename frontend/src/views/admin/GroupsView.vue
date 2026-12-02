@@ -1110,18 +1110,18 @@
                 </UFormField>
               </div>
             </div>
-            <!-- Grok 搜索单价 -->
+            <!-- Gemini grounding / Grok 搜索单价 -->
             <div
-              v-if="createForm.platform === 'grok'"
+              v-if="['gemini', 'grok'].includes(createForm.platform)"
             >
               <h4 class="text-sm font-medium text-default mb-1">
-                {{ t("admin.groups.explicitPricing.title") }}
+                {{ t(createForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.title" : "admin.groups.explicitPricing.title") }}
               </h4>
               <p class="text-xs text-muted mb-3">
-                {{ t("admin.groups.explicitPricing.description") }}
+                {{ t(createForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.description" : "admin.groups.explicitPricing.description") }}
               </p>
               <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <UFormField :label="t('admin.groups.explicitPricing.searchPricePer1k')">
+                <UFormField :label="t(createForm.platform === 'gemini' ? 'admin.groups.geminiGroundingPricing.price' : 'admin.groups.explicitPricing.searchPricePer1k')">
                   <UInput
                     v-model.number="createForm.search_price_per_1k"
                     type="number"
@@ -2607,18 +2607,18 @@
                 </UFormField>
               </div>
             </div>
-            <!-- Grok 搜索单价 -->
+            <!-- Gemini grounding / Grok 搜索单价 -->
             <div
-              v-if="editForm.platform === 'grok'"
+              v-if="['gemini', 'grok'].includes(editForm.platform)"
             >
               <h4 class="text-sm font-medium text-default mb-1">
-                {{ t("admin.groups.explicitPricing.title") }}
+                {{ t(editForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.title" : "admin.groups.explicitPricing.title") }}
               </h4>
               <p class="text-xs text-muted mb-3">
-                {{ t("admin.groups.explicitPricing.description") }}
+                {{ t(editForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.description" : "admin.groups.explicitPricing.description") }}
               </p>
               <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <UFormField :label="t('admin.groups.explicitPricing.searchPricePer1k')">
+                <UFormField :label="t(editForm.platform === 'gemini' ? 'admin.groups.geminiGroundingPricing.price' : 'admin.groups.explicitPricing.searchPricePer1k')">
                   <UInput
                     v-model.number="editForm.search_price_per_1k"
                     type="number"

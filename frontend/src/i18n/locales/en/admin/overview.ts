@@ -1233,6 +1233,11 @@ export default {
         searchProviderApiKeyConfigured: 'A key is configured. Leave empty to keep it.',
         searchProviderApiKeyClear: 'Clear the saved search key'
       },
+      geminiGroundingPricing: {
+        title: 'Gemini Google Search Grounding',
+        description: 'Adds a fee for distinct Google Search queries returned by native Gemini 3 and newer text requests. Leave blank or enter zero to disable the fee.',
+        price: 'Price per 1,000 search queries (USD)'
+      },
       moderationRefusalPricing: {
         title: 'Grok Safety-Refusal Billing',
         hint: 'Charge per request rejected with SAFETY_CHECK_TYPE (USD). Leave empty for the default 0.1; set 0 to disable the charge.',

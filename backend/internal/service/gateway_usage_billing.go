@@ -1280,7 +1280,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		input.BillingModelSource,
 		result.UpstreamResponseModel,
 		result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.AudioUsage != nil || result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0 || result.CacheStorageTokenHours > 0,
+		result.ImageCount > 0 || result.AudioUsage != nil || result.OCRPages > 0 || result.SearchCount > 0 || (result.geminiGroundingQueryCount > 0 && configuredGeminiGroundingPrice(apiKey) != nil) || result.FetchCount > 0 || result.CacheStorageTokenHours > 0,
 	); responseModel != "" && !strings.EqualFold(responseModel, strings.TrimSpace(billingModel)) {
 		if identified, responseChannelPriced := s.hasIdentifiedResponseModelPricing(billingCtx, responseModel, apiKey); identified {
 			responseCost := s.calculateRecordUsageCostWithToolMultiplier(billingCtx, result, apiKey, responseModel, multiplier, imageMultiplier, toolMultiplier, pricingAt)
@@ -1514,23 +1514,32 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplier(
 	} else {
 		tokenCost = s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
 	}
-	if result.SearchCount > 0 || result.FetchCount > 0 {
+	searchCount := result.SearchCount
+	var searchPrice *float64
+	if searchCount > 0 {
+		searchPrice = groupSearchPricePer1kFromAPIKey(apiKey)
+	} else if result.geminiGroundingQueryCount > 0 {
+		searchPrice = configuredGeminiGroundingPrice(apiKey)
+		if searchPrice != nil {
+			searchCount = result.geminiGroundingQueryCount
+		}
+	}
+	if searchCount > 0 || result.FetchCount > 0 {
 		group := apiKeyGroup(apiKey)
 		isDeepSeekHosted := result.FixedToolBilling || (group != nil && group.Platform == PlatformDeepseek)
 		var surchargeTotal, surchargeActual float64
-		if result.SearchCount > 0 {
-			price := groupSearchPricePer1kFromAPIKey(apiKey)
+		if searchCount > 0 {
 			var sc *CostBreakdown
 			if isDeepSeekHosted {
-				sc = CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelSearch, float64(result.SearchCount), toolMultiplier)
-				if price != nil && *price == 0 && (sc == nil || sc.TotalCost == 0) {
-					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, result.SearchCount)
+				sc = CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelSearch, float64(searchCount), toolMultiplier)
+				if searchPrice != nil && *searchPrice == 0 && (sc == nil || sc.TotalCost == 0) {
+					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
 				}
 			} else if s.billingService != nil {
-				if price != nil && *price == 0 {
-					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, result.SearchCount)
+				if searchPrice != nil && *searchPrice == 0 {
+					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
 				}
-				sc = s.billingService.CalculateSearchCost(result.SearchCount, price, multiplier)
+				sc = s.billingService.CalculateSearchCost(searchCount, searchPrice, multiplier)
 			}
 			if sc != nil {
 				surchargeTotal += sc.TotalCost
