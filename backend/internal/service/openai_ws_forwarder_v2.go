@@ -524,8 +524,13 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 					redactType = "response.failed"
 				}
 				message = redactUpstreamFinancialEvent(message, redactType)
-			} else if ContextShouldRedactUpstreamErrors(c) {
-				message = clientprivacy.JSON(message)
+			} else {
+				if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(message); changed {
+					message = stripped
+				}
+				if ContextShouldRedactUpstreamErrors(c) {
+					message = clientprivacy.JSON(message)
+				}
 			}
 		}
 		frame := make([]byte, 0, len(message)+8)
@@ -927,8 +932,13 @@ readLoop:
 			nonBillableUpstreamError = true
 			WriteUpstreamFinancialError(c, 0, finalResponse)
 		} else {
-			if finalFailed && ContextShouldRedactUpstreamErrors(c) {
-				clientResponse = clientprivacy.JSON(finalResponse)
+			if finalFailed {
+				if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientResponse); changed {
+					clientResponse = stripped
+				}
+				if ContextShouldRedactUpstreamErrors(c) {
+					clientResponse = clientprivacy.JSON(clientResponse)
+				}
 			}
 			c.Data(http.StatusOK, "application/json", clientResponse)
 		}

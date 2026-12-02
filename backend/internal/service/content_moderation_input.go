@@ -817,10 +817,15 @@ func (collector moderationTextCollector) collectContentValue(value gjson.Result,
 			addModerationImage(images, urlVal)
 		}
 		if hasSource && sourceObj.IsObject() {
-			var srcMediaType, srcMediaTypeAlt, srcData string
-			var hasSrcMT, hasSrcMTAlt, hasSrcData bool
+			var srcURL, srcMediaType, srcMediaTypeAlt, srcData string
+			var hasSrcURL, hasSrcMT, hasSrcMTAlt, hasSrcData bool
 			sourceObj.ForEach(func(sk, sv gjson.Result) bool {
 				switch sk.Str {
+				case "url":
+					if !hasSrcURL {
+						srcURL = sv.String()
+						hasSrcURL = true
+					}
 				case "media_type":
 					if !hasSrcMT {
 						srcMediaType = sv.String()
@@ -837,8 +842,13 @@ func (collector moderationTextCollector) collectContentValue(value gjson.Result,
 						hasSrcData = true
 					}
 				}
-				return !hasSrcMT || !hasSrcMTAlt || !hasSrcData
+				return !hasSrcURL || !hasSrcMT || !hasSrcMTAlt || !hasSrcData
 			})
+			// Anthropic URL image sources ({"type":"url","url":...}) are forwarded
+			// upstream as-is, so they must be moderated like any other image URL.
+			if hasSrcURL {
+				addModerationImage(images, srcURL)
+			}
 			addModerationImageData(images, srcMediaType, srcData)
 			addModerationImageData(images, srcMediaTypeAlt, srcData)
 			addModerationImageData(images, mediaType, dataVal)

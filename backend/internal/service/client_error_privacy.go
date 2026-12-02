@@ -69,6 +69,9 @@ func ContextShouldRedactUpstreamErrors(c *gin.Context) bool {
 }
 
 func sanitizeClientUpstreamErrorBodyForContext(c *gin.Context, status int, body []byte) []byte {
+	if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(body); changed {
+		body = stripped
+	}
 	if !ContextShouldRedactUpstreamErrors(c) {
 		return body
 	}

@@ -257,38 +257,67 @@ func applyCostBreakdownMultiplier(cost *CostBreakdown, multiplier float64) {
 	cost.ActualCost *= multiplier
 }
 
-// isGemini4ArgonModel 只接受基础型号与上游公布的 high/low/medium 三档，
-// 不认识的档位一律不兜底，避免把未公布型号按已知价计费。
-func isGemini4ArgonModel(model string) bool {
-	return isGemini4ArgonSuffixModel(model, false)
-}
-
-// isGemini4ArgonCyberModel 匹配 Vertex 价的 Cyber 变体（不享受 Argon 优惠价）。
-func isGemini4ArgonCyberModel(model string) bool {
-	return isGemini4ArgonSuffixModel(model, true)
-}
-
-func isGemini4ArgonSuffixModel(model string, cyber bool) bool {
+func stripKnownGeminiProviderPrefix(model string) (string, bool) {
 	id := strings.ToLower(strings.TrimSpace(model))
-	if cyber {
-		id = strings.TrimSuffix(id, "-cyber-permissive")
-		if id == strings.ToLower(model) || !strings.HasSuffix(strings.ToLower(strings.TrimSpace(model)), "-cyber-permissive") {
-			return false
+	switch {
+	case strings.HasPrefix(id, "models/"):
+		id = strings.TrimPrefix(id, "models/")
+	case strings.HasPrefix(id, "publishers/google/models/"):
+		id = strings.TrimPrefix(id, "publishers/google/models/")
+	case strings.HasPrefix(id, "projects/"):
+		idx := strings.Index(id, "/publishers/google/models/")
+		if idx < 0 {
+			return "", false
 		}
-		id = strings.TrimSuffix(id, "/")
+		id = id[idx+len("/publishers/google/models/"):]
+	default:
+		for _, prefix := range []string{"google/", "vertex_ai/", "vertex/", "openrouter/"} {
+			if strings.HasPrefix(id, prefix) {
+				id = strings.TrimPrefix(id, prefix)
+				break
+			}
+		}
 	}
-	// 去掉 provider 前缀与 models/ 前缀
-	for _, prefix := range []string{"models/", "google/", "vertex_ai/", "vertex/", "openrouter/"} {
-		id = strings.TrimPrefix(id, prefix)
+	if id == "" || strings.Contains(id, "/") {
+		return "", false
 	}
-	if slash := strings.LastIndexByte(id, '/'); slash >= 0 {
-		id = id[slash+1:]
+	return id, true
+}
+
+// isGemini4ArgonModel 只接受基础型号与上游公布的 high/low/medium/tiered 档位，
+// 不认识的档位或未知命名空间一律不兜底，避免把未公布型号按已知价计费。
+func isGemini4ArgonModel(model string) bool {
+	id, ok := stripKnownGeminiProviderPrefix(model)
+	if !ok {
+		return false
 	}
-	switch id {
-	case "gemini-4-argon", "gemini-4-argon-high", "gemini-4-argon-low", "gemini-4-argon-medium":
+	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-argon"
+}
+
+// isGemini4CarbonModel 只接受基础型号与上游公布的 high/low/medium/tiered 档位，
+// 拒绝未知命名空间与未公布后缀。
+func isGemini4CarbonModel(model string) bool {
+	id, ok := stripKnownGeminiProviderPrefix(model)
+	if !ok {
+		return false
+	}
+	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-carbon"
+}
+
+// isGemini4ArgonCyberModel 匹配 Vertex 价的 Cyber 变体。
+func isGemini4ArgonCyberModel(model string) bool {
+	id, ok := stripKnownGeminiProviderPrefix(model)
+	if !ok {
+		return false
+	}
+	if id == "gemini-4-argon-cyber" {
 		return true
 	}
-	return false
+	if !strings.HasSuffix(id, "-cyber-permissive") {
+		return false
+	}
+	base := strings.TrimSuffix(id, "-cyber-permissive")
+	return normalizeGeminiThinkingTierAlias(base) == "gemini-4-argon"
 }
 
 func isClaudeFable51Model(model string) bool {
@@ -596,25 +625,33 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 
-	// Gemini 4 Argon (Google AI pricing: $2 input / $10 output / $0.10 cached
-	// input per MTok, promotional through 2026-11-30; official rates double to
-	// $4/$20/$0.20 from 2026-12-01). One rate covers every prompt length, no
+	// Gemini 4 Argon (Google AI pricing: $4 input / $20 output / $0.20 cached
+	// input per MTok; Priority is 1.8x). One rate covers every prompt length, no
 	// long-context ladder, implicit cache only. Antigravity's -high/-low/-medium
 	// aliases are normalized to this entry by normalizeGeminiThinkingTierAlias.
-	s.fallbackPrices["gemini-4-argon"] = &ModelPricing{
-		InputPricePerToken:     2e-6,
-		OutputPricePerToken:    10e-6,
-		CacheReadPricePerToken: 0.1e-6,
-		SupportsCacheBreakdown: false,
-	}
-	// Gemini 4 Argon Cyber Permissive (Vertex AI pricing: $4 input / $20 output /
-	// $0.20 cached input per MTok). The Gemini 4 Argon promotion does not apply.
-	s.fallbackPrices["gemini-4-argon-cyber-permissive"] = &ModelPricing{
+	s.fallbackPrices["gemini-4-argon"] = pricingWithPriorityMultiplier(&ModelPricing{
 		InputPricePerToken:     4e-6,
 		OutputPricePerToken:    20e-6,
 		CacheReadPricePerToken: 0.2e-6,
 		SupportsCacheBreakdown: false,
-	}
+	}, 1.8)
+	// Gemini 4 Carbon (Google AI pricing: $4 input / $20 output / $0.20 cached
+	// input per MTok; Priority is 1.8x). One rate covers every prompt length.
+	// Only implicit caching is supported (no storage fee).
+	s.fallbackPrices["gemini-4-carbon"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     4e-6,
+		OutputPricePerToken:    20e-6,
+		CacheReadPricePerToken: 0.2e-6,
+		SupportsCacheBreakdown: false,
+	}, 1.8)
+	// Gemini 4 Argon Cyber Permissive (Vertex AI pricing: $4 input / $20 output /
+	// $0.20 cached input per MTok; Priority is 1.8x).
+	s.fallbackPrices["gemini-4-argon-cyber-permissive"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     4e-6,
+		OutputPricePerToken:    20e-6,
+		CacheReadPricePerToken: 0.2e-6,
+		SupportsCacheBreakdown: false,
+	}, 1.8)
 
 	// OpenAI GPT-5.4（业务指定价格）
 	s.fallbackPrices["gpt-5.4"] = &ModelPricing{
@@ -1201,10 +1238,12 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if strings.Contains(modelLower, "gemini-3.8-flash") || strings.Contains(modelLower, "gemini-3-8-flash") {
 		return s.fallbackPrices["gemini-3.8-flash"]
 	}
-	// Cyber 变体不享受 Gemini 4 Argon 的优惠价，必须先于基础型号判。
-	// 只认白名单后缀：`gemini-4-argon-image` / `-xhigh` 这类未公布型号必须继续
-	// 返回「无定价」，否则会被兜底价静默计费（TestGemini4ThinkingTierPricingDoesNotGuessUnknownModels
-	// 就是防这个）。provider 前缀（google/、vertex_ai/、models/）在归一化后已被裁掉。
+	// Cyber 变体按独立条目匹配，须先于基础型号判断。
+	// 只认白名单后缀与已知命名空间：`gemini-4-argon-image` / `-xhigh` / `other/gemini-4-carbon`
+	// 这类未公布型号或未知命名空间必须继续返回「无定价」。
+	if isGemini4CarbonModel(modelLower) {
+		return s.fallbackPrices["gemini-4-carbon"]
+	}
 	if isGemini4ArgonCyberModel(modelLower) {
 		return s.fallbackPrices["gemini-4-argon-cyber-permissive"]
 	}

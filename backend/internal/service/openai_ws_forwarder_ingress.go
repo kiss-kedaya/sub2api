@@ -1303,6 +1303,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					} else if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 						clientMessage = rewritten
 					}
+					if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
+						clientMessage = stripped
+					}
 					if ContextShouldRedactUpstreamErrors(c) {
 						clientMessage = clientprivacy.JSON(clientMessage)
 					}

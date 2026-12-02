@@ -92,10 +92,18 @@ func TestGemini4ThinkingTierPricingKeepsQualifiedQuotePreference(t *testing.T) {
 
 func TestGemini4ThinkingTierPricingDoesNotGuessUnknownModels(t *testing.T) {
 	svc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
-		"gemini-4-argon": {InputCostPerToken: 2e-6},
+		"gemini-4-argon": {InputCostPerToken: 4e-6},
 	}}
 	billing := NewBillingService(&config.Config{}, svc)
-	for _, name := range []string{"gemini-4-carbon-high", "gemini-4-hydrogen-sonar", "gemini-4-argon-image", "gemini-4-argon-xhigh", "qwen4-max-high"} {
+	// When gemini-4-carbon is absent from PricingService catalog, PricingService
+	// must not borrow gemini-4-argon's quote (BillingService still uses its own
+	// dedicated gemini-4-carbon fallback rate).
+	require.Nil(t, svc.GetIdentifiedModelPricing("gemini-4-carbon-high"))
+	carbonModels := []SupportedModel{{Name: "gemini-4-carbon-high"}}
+	fillGlobalPricingFallback(svc, carbonModels)
+	require.Nil(t, carbonModels[0].Pricing)
+
+	for _, name := range []string{"gemini-4-carbon-xhigh", "gemini-4-carbon-image", "gemini-4-hydrogen-sonar", "gemini-4-argon-image", "gemini-4-argon-xhigh", "qwen4-max-high"} {
 		require.Nil(t, svc.GetIdentifiedModelPricing(name), name)
 		models := []SupportedModel{{Name: name}}
 		fillGlobalPricingFallback(svc, models)
