@@ -543,6 +543,12 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 		},
 	}
 	subSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	secSvc := service.NewSubsiteSecurityService(newHandlerStubSubsiteSecurityRepo(), nil, nil, nil, nil)
+	_, secErr := secSvc.UpdateOAuthConfig(context.Background(), 2, 20, map[string]service.SubsiteOAuthProviderUpdateInput{
+		service.SubsiteOAuthProviderWeChat: {Mode: service.SubsiteOAuthModeInheritPlatform},
+	}, "127.0.0.1")
+	require.NoError(t, secErr)
+	authH.settingSvc.SetSubsiteSecurityReader(secSvc)
 	broker := service.NewSubsiteOAuthBrokerService(&stubHandlerTicketStore{tickets: map[string]*service.SubsiteOAuthTicket{}}, subSvc)
 	authH.SetSubsiteServices(subSvc, broker)
 

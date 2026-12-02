@@ -418,12 +418,12 @@ func (s *SettingService) OIDCSecurityWriteDefaults(ctx context.Context) (bool, b
 }
 
 func (s *SettingService) resolveSubsiteOAuthCustomGate(ctx context.Context, provider string) (*SubsiteTenant, *SubsiteResolvedOAuthConfig, bool, error) {
-	if s == nil || s.subsiteSecurityReader == nil {
-		return nil, nil, false, nil
-	}
 	tenant, ok := SubsiteTenantFromContext(ctx)
 	if !ok || tenant == nil || !tenant.IsActive() {
 		return nil, nil, false, nil
+	}
+	if s == nil || s.subsiteSecurityReader == nil {
+		return nil, nil, true, infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
 	}
 	resolved, err := s.subsiteSecurityReader.GetOAuthProviderConfig(ctx, tenant.ID, provider)
 	if err != nil {
@@ -448,10 +448,7 @@ func (s *SettingService) CheckSubsiteOAuthPolicy(ctx context.Context, subsiteID 
 		return ErrSubsiteDomainInvalid
 	}
 	if s == nil || s.subsiteSecurityReader == nil {
-		if requireCustom {
-			return infraerrors.BadRequest("OAUTH_BROKER_REQUIRED", "third-party sign-in must be started from the login page")
-		}
-		return nil
+		return infraerrors.NotFound("OAUTH_DISABLED", "oauth login is disabled")
 	}
 	resolved, err := s.subsiteSecurityReader.GetOAuthProviderConfig(ctx, subsiteID, provider)
 	if err != nil {

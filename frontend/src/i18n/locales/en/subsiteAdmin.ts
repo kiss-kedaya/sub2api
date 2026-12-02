@@ -897,7 +897,7 @@ export default {
     },
     oauth: {
       title: 'Third-Party OAuth Providers',
-      description: 'Choose disabled, inherit main-site broker, or configure custom OAuth credentials bound to your primary domain.',
+      description: 'Disabled by default (no main-site OAuth inheritance, keeping your subsite white-labeled). Configure custom OAuth bound to your primary domain or opt into the main-site broker per provider.',
       adminDisabledBanner: 'OAuth customization has been disabled by the platform administrator.',
       modeLabel: 'Provider Mode',
       modes: {
@@ -913,8 +913,8 @@ export default {
         wechat: 'WeChat',
         dingtalk: 'DingTalk'
       },
-      inheritHint: 'Users authenticate via the main-site broker and hand off back to your subsite domain.',
-      disabledHint: 'This provider is hidden on your subsite login and registration pages.',
+      inheritHint: 'Users authenticate via the main-site broker and hand off back to your subsite domain (the redirect briefly passes through the main-site origin).',
+      disabledHint: 'Disabled by default; this provider is hidden on your subsite login and registration pages with no main-site domain exposure.',
       callbackUrlLabel: 'Callback URL (Read-Only)',
       callbackUrlEmpty: 'Activate a primary domain first to generate callback URL.',
       copyCallbackSuccess: 'Callback URL copied',

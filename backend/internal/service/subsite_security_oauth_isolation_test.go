@@ -96,19 +96,20 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 		SiteName:     "Sub Ten",
 	})
 
-	// 1. Default (no config saved -> all inherit_platform): all 6 enabled + OAuthBrokerOrigin set + OAuthCustomProviders empty
+	// 1. Default (no config saved -> all disabled, never inherit main-site OAuth by default)
 	pub, err := settingSvc.GetPublicSettings(subCtx)
 	require.NoError(t, err)
-	require.True(t, pub.GitHubOAuthEnabled)
-	require.True(t, pub.GoogleOAuthEnabled)
-	require.True(t, pub.LinuxDoOAuthEnabled)
-	require.True(t, pub.OIDCOAuthEnabled)
-	require.Equal(t, "Platform SSO", pub.OIDCOAuthProviderName)
-	require.True(t, pub.WeChatOAuthEnabled)
-	require.True(t, pub.WeChatOAuthOpenEnabled)
-	require.True(t, pub.WeChatOAuthMPEnabled)
-	require.True(t, pub.DingTalkOAuthEnabled)
-	require.Equal(t, "https://main.example.test", pub.OAuthBrokerOrigin)
+	require.False(t, pub.GitHubOAuthEnabled)
+	require.False(t, pub.GoogleOAuthEnabled)
+	require.False(t, pub.LinuxDoOAuthEnabled)
+	require.False(t, pub.OIDCOAuthEnabled)
+	require.Empty(t, pub.OIDCOAuthProviderName)
+	require.False(t, pub.WeChatOAuthEnabled)
+	require.False(t, pub.WeChatOAuthOpenEnabled)
+	require.False(t, pub.WeChatOAuthMPEnabled)
+	require.False(t, pub.WeChatOAuthMobileEnabled)
+	require.False(t, pub.DingTalkOAuthEnabled)
+	require.Empty(t, pub.OAuthBrokerOrigin)
 	require.Empty(t, pub.OAuthCustomProviders)
 
 	// 2. Mixed: github=custom, google=disabled, linuxdo=inherit_platform, oidc=custom(subsite name), wechat=custom(open only), dingtalk=disabled

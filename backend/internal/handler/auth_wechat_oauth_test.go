@@ -2358,6 +2358,12 @@ func TestWeChatOAuthCallbackBind_SameTenantLegacyOwnershipIsolation(t *testing.T
 			},
 		}
 		subSvc := service.NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+		secSvc := service.NewSubsiteSecurityService(newHandlerStubSubsiteSecurityRepo(), subSvc, nil, nil, nil)
+		_, secErr := secSvc.UpdateOAuthConfig(context.Background(), 42, 10, map[string]service.SubsiteOAuthProviderUpdateInput{
+			service.SubsiteOAuthProviderWeChat: {Mode: service.SubsiteOAuthModeInheritPlatform},
+		}, "127.0.0.1")
+		require.NoError(t, secErr)
+		handler.settingSvc.SetSubsiteSecurityReader(secSvc)
 		handler.authService.SetSubsiteService(subSvc)
 		handler.SetSubsiteServices(subSvc, nil)
 		return handler, client, sub42Tenant

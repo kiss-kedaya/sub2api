@@ -527,7 +527,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 					hasInheritProvider := false
 					for _, provider := range subsiteOAuthProviderOrder {
 						po, exists := sec.OAuthProviders[provider]
-						mode := SubsiteOAuthModeInheritPlatform
+						mode := SubsiteOAuthModeDisabled
 						if exists {
 							mode = normalizeSubsiteOAuthMode(po.Mode)
 						}
@@ -612,14 +612,18 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 				}
 			}
 		} else {
-			if !pub.GitHubOAuthEnabled &&
-				!pub.GoogleOAuthEnabled &&
-				!pub.LinuxDoOAuthEnabled &&
-				!pub.OIDCOAuthEnabled &&
-				!pub.WeChatOAuthEnabled &&
-				!pub.DingTalkOAuthEnabled {
-				pub.OAuthBrokerOrigin = ""
-			}
+			// Default subsite OAuth posture is disabled (never inherit platform OAuth by default).
+			pub.GitHubOAuthEnabled = false
+			pub.GoogleOAuthEnabled = false
+			pub.LinuxDoOAuthEnabled = false
+			pub.OIDCOAuthEnabled = false
+			pub.WeChatOAuthEnabled = false
+			pub.WeChatOAuthOpenEnabled = false
+			pub.WeChatOAuthMPEnabled = false
+			pub.WeChatOAuthMobileEnabled = false
+			pub.DingTalkOAuthEnabled = false
+			pub.OAuthBrokerOrigin = ""
+			pub.OAuthCustomProviders = nil
 		}
 		if !pub.OIDCOAuthEnabled {
 			pub.OIDCOAuthProviderName = ""

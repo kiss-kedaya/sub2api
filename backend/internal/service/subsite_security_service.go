@@ -525,12 +525,12 @@ func normalizeSubsiteCaptchaProvider(raw string) string {
 
 func normalizeSubsiteOAuthMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case SubsiteOAuthModeDisabled:
-		return SubsiteOAuthModeDisabled
+	case SubsiteOAuthModeInheritPlatform:
+		return SubsiteOAuthModeInheritPlatform
 	case SubsiteOAuthModeCustom:
 		return SubsiteOAuthModeCustom
 	default:
-		return SubsiteOAuthModeInheritPlatform
+		return SubsiteOAuthModeDisabled
 	}
 }
 
