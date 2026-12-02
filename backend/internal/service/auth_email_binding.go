@@ -125,7 +125,7 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 		return err
 	}
 
-	sendCtx := ctx
+	var sendCtx context.Context
 	if currentUser != nil && currentUser.SubsiteID != nil && *currentUser.SubsiteID > 0 && !currentUser.IsAdmin() {
 		if s.subsiteService != nil {
 			if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *currentUser.SubsiteID); ok && tenant != nil && tenant.IsActive() {
