@@ -1940,14 +1940,14 @@
                   :color="
                     securityStatus.oauth_providers?.[pKey]?.mode === 'custom'
                       ? 'primary'
-                      : securityStatus.oauth_providers?.[pKey]?.mode === 'disabled'
-                        ? 'neutral'
-                        : 'success'
+                      : securityStatus.oauth_providers?.[pKey]?.mode === 'inherit_platform'
+                        ? 'success'
+                        : 'neutral'
                   "
                   variant="subtle"
                   size="xs"
                 >
-                  {{ t(`subsiteAdmin.security.oauth.modes.${securityStatus.oauth_providers?.[pKey]?.mode || 'inherit_platform'}`) }}
+                  {{ t(`subsiteAdmin.security.oauth.modes.${securityStatus.oauth_providers?.[pKey]?.mode || 'disabled'}`) }}
                 </UBadge>
                 <UBadge
                   v-if="securityStatus.oauth_providers?.[pKey]?.mode === 'custom'"

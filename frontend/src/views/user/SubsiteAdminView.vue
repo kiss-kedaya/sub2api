@@ -7862,7 +7862,7 @@ interface SubsiteOAuthFormState {
 
 function defaultOAuthFormState(provider: SubsiteOAuthProviderKey): SubsiteOAuthFormState {
   return {
-    mode: 'inherit_platform',
+    mode: 'disabled',
     client_id: '',
     client_secret: '',
     scopes: provider === 'oidc' ? 'openid profile email' : '',

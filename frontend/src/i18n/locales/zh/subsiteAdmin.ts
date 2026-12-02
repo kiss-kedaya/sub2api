@@ -897,7 +897,7 @@ export default {
     },
     oauth: {
       title: '第三方登录配置',
-      description: '可按登录方式分别设置禁用、继承主站代理，或使用绑定本分站主域名的独立 OAuth 应用。',
+      description: '默认全部关闭（不继承主站第三方登录，避免暴露主站域名）；如需开启，建议使用绑定本分站主域名的独立 OAuth 应用，或按需手动切换为继承主站代理。',
       adminDisabledBanner: '平台管理员已强制禁用本分站的自定义第三方登录配置。',
       modeLabel: '接入模式',
       modes: {
@@ -913,8 +913,8 @@ export default {
         wechat: '微信登录',
         dingtalk: '钉钉登录'
       },
-      inheritHint: '用户将通过主站授权代理完成登录后自动回跳至当前分站。',
-      disabledHint: '该登录方式不会在当前分站登录和注册页展示。',
+      inheritHint: '用户将通过主站授权代理完成登录后自动回跳至当前分站（授权跳转过程会短暂经过主站域名）。',
+      disabledHint: '默认关闭，该登录方式不会在当前分站登录和注册页展示（零主站域名暴露）。',
       callbackUrlLabel: '回调地址（只读）',
       callbackUrlEmpty: '请先启用分站主域名以生成回调地址。',
       copyCallbackSuccess: '回调地址已复制',

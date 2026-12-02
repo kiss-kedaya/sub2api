@@ -2693,7 +2693,15 @@ func TestSubsiteOAuth_BrokerStateBindsTenantAcrossConcurrentProviderStarts(t *te
 		service.SettingKeyGitHubOAuthRedirectURL:         "https://main.example.test/api/v1/auth/oauth/github/callback",
 		service.SettingKeyGitHubOAuthFrontendRedirectURL: "/auth/oauth/callback",
 	})
-	_ = secSvc
+	_, err := secSvc.UpdateOAuthConfig(ctx, 1, 10, map[string]service.SubsiteOAuthProviderUpdateInput{
+		service.SubsiteOAuthProviderOIDC: {Mode: service.SubsiteOAuthModeInheritPlatform},
+	}, "127.0.0.1")
+	require.NoError(t, err)
+	_, err = secSvc.UpdateOAuthConfig(ctx, 2, 20, map[string]service.SubsiteOAuthProviderUpdateInput{
+		service.SubsiteOAuthProviderGitHub: {Mode: service.SubsiteOAuthModeInheritPlatform},
+		service.SubsiteOAuthProviderWeChat: {Mode: service.SubsiteOAuthModeInheritPlatform},
+	}, "127.0.0.1")
+	require.NoError(t, err)
 	_ = subSvc
 	_ = settingSvc
 
@@ -2832,7 +2840,10 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 		service.SettingKeyGitHubOAuthRedirectURL:         "https://main.example.test/api/v1/auth/oauth/github/callback",
 		service.SettingKeyGitHubOAuthFrontendRedirectURL: "/auth/oauth/callback",
 	})
-	_ = secSvc
+	_, err := secSvc.UpdateOAuthConfig(ctx, 1, 10, map[string]service.SubsiteOAuthProviderUpdateInput{
+		service.SubsiteOAuthProviderOIDC: {Mode: service.SubsiteOAuthModeInheritPlatform},
+	}, "127.0.0.1")
+	require.NoError(t, err)
 	client := authH.entClient()
 
 	createLegacyUser := func(email string, role string, subsiteID *int64, subj string) (*dbent.User, *dbent.AuthIdentity) {
@@ -2949,6 +2960,10 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 	})
 
 	authH, secSvc, _, _, _ := newSubsiteOAuthSecurityEnv(t, nil)
+	_, err := secSvc.UpdateOAuthConfig(ctx, 1, 10, map[string]service.SubsiteOAuthProviderUpdateInput{
+		service.SubsiteOAuthProviderWeChat: {Mode: service.SubsiteOAuthModeInheritPlatform},
+	}, "127.0.0.1")
+	require.NoError(t, err)
 	client := authH.entClient()
 
 	createLegacyWeChatUser := func(email, role string, subsiteID *int64, unionID, openID string) (*dbent.User, *dbent.AuthIdentity, *dbent.AuthIdentityChannel) {
