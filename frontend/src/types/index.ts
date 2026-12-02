@@ -965,12 +965,23 @@ export interface ApiKeyPasskeyVerificationTicket {
 export interface UserPersonalApiKeyStatus {
   exists: boolean
   key_prefix?: string
+  allow_api_key_write: boolean
   created_at?: string | null
   updated_at?: string | null
   last_used_at?: string | null
   last_used_ip?: string
   rate_limit_rpm: number
   write_rate_limit_rpm: number
+}
+
+export interface CreateUserPersonalApiKeyRequest {
+  verification?: ApiKeyVerificationPayload
+  allow_api_key_write?: boolean
+}
+
+export interface UpdateUserPersonalApiKeyPermissionsRequest {
+  allow_api_key_write: boolean
+  verification?: ApiKeyVerificationPayload
 }
 
 export interface CreateUserPersonalApiKeyResponse {

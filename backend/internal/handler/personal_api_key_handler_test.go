@@ -46,6 +46,16 @@ func (r *stubPersonalKeyRepoHandler) Upsert(_ context.Context, key *service.User
 	r.byUser[key.UserID] = &cp
 	return existed, nil
 }
+func (r *stubPersonalKeyRepoHandler) UpdatePermissions(_ context.Context, userID int64, allowAPIKeyWrite bool, updatedAt time.Time) (*service.UserPersonalAPIKey, error) {
+	item, ok := r.byUser[userID]
+	if !ok {
+		return nil, service.ErrUserPersonalAPIKeyNotFound
+	}
+	item.AllowAPIKeyWrite = allowAPIKeyWrite
+	item.UpdatedAt = updatedAt.UTC()
+	cp := *item
+	return &cp, nil
+}
 func (r *stubPersonalKeyRepoHandler) DeleteByUserID(_ context.Context, userID int64) (bool, error) {
 	_, existed := r.byUser[userID]
 	delete(r.byUser, userID)
@@ -63,6 +73,7 @@ func newPersonalAPIKeyTestRouter(h *APIKeyHandler, userID int64) *gin.Engine {
 	})
 	r.GET("/api/v1/user/personal-api-key", h.GetPersonalAPIKey)
 	r.POST("/api/v1/user/personal-api-key", h.CreateOrRegeneratePersonalAPIKey)
+	r.PUT("/api/v1/user/personal-api-key", h.UpdatePersonalAPIKeyPermissions)
 	r.DELETE("/api/v1/user/personal-api-key", h.DeletePersonalAPIKey)
 	return r
 }
@@ -116,7 +127,7 @@ func TestPersonalAPIKeyHandler_CreateRegenerateDelete_WithStrictVerification(t *
 	require.Equal(t, http.StatusBadRequest, wNoVerify.Code)
 	require.Equal(t, "VERIFY_REQUIRED", handlerVerificationErrorReason(t, wNoVerify))
 
-	// 3. 带正确密码首次生成：返回一次明文 key，regenerated=false。
+	// 3. 带正确密码首次生成：默认 allow_api_key_write=false，返回一次明文 key，regenerated=false。
 	validBody := `{"verification":{"method":"password","password":"my-secret-pass"}}`
 	w1 := httptest.NewRecorder()
 	r.ServeHTTP(w1, httptest.NewRequest(http.MethodPost, "/api/v1/user/personal-api-key", bytes.NewBufferString(validBody)))
@@ -134,34 +145,70 @@ func TestPersonalAPIKeyHandler_CreateRegenerateDelete_WithStrictVerification(t *
 	require.True(t, service.IsUserPersonalAPIKeyFormat(createResp.Data.Key))
 	require.False(t, createResp.Data.Regenerated)
 	require.True(t, createResp.Data.Status.Exists)
+	require.False(t, createResp.Data.Status.AllowAPIKeyWrite)
 	require.NotEqual(t, createResp.Data.Key, createResp.Data.Status.KeyPrefix)
 
-	// 4. 再次 GET 不含明文。
+	// 4. 再次 GET 不含明文，且 allow_api_key_write=false。
 	wGet := httptest.NewRecorder()
 	r.ServeHTTP(wGet, httptest.NewRequest(http.MethodGet, "/api/v1/user/personal-api-key", nil))
 	require.Equal(t, http.StatusOK, wGet.Code)
 	require.NotContains(t, wGet.Body.String(), createResp.Data.Key)
 	require.Contains(t, wGet.Body.String(), createResp.Data.Status.KeyPrefix)
+	require.Contains(t, wGet.Body.String(), `"allow_api_key_write":false`)
 
-	// 5. 再次 POST 标记 regenerated=true 并生成不同明文。
+	// 4.1 PUT 原地提权（false -> true）：缺字段 400、不带验证 400 VERIFY_REQUIRED、带密码通过且不换 Key。
+	wBadPut := httptest.NewRecorder()
+	r.ServeHTTP(wBadPut, httptest.NewRequest(http.MethodPut, "/api/v1/user/personal-api-key", bytes.NewBufferString(`{}`)))
+	require.Equal(t, http.StatusBadRequest, wBadPut.Code)
+
+	wEscNoVerify := httptest.NewRecorder()
+	r.ServeHTTP(wEscNoVerify, httptest.NewRequest(http.MethodPut, "/api/v1/user/personal-api-key", bytes.NewBufferString(`{"allow_api_key_write":true}`)))
+	require.Equal(t, http.StatusBadRequest, wEscNoVerify.Code)
+	require.Equal(t, "VERIFY_REQUIRED", handlerVerificationErrorReason(t, wEscNoVerify))
+
+	wEscOK := httptest.NewRecorder()
+	r.ServeHTTP(wEscOK, httptest.NewRequest(http.MethodPut, "/api/v1/user/personal-api-key", bytes.NewBufferString(`{"allow_api_key_write":true,"verification":{"method":"password","password":"my-secret-pass"}}`)))
+	require.Equal(t, http.StatusOK, wEscOK.Code)
+	require.Contains(t, wEscOK.Body.String(), `"allow_api_key_write":true`)
+	require.Contains(t, wEscOK.Body.String(), createResp.Data.Status.KeyPrefix)
+
+	// 4.2 已是 true 时重复传 true 属幂等无写库，无需再验；降权（true -> false）直接放行立即收回。
+	wNoop := httptest.NewRecorder()
+	r.ServeHTTP(wNoop, httptest.NewRequest(http.MethodPut, "/api/v1/user/personal-api-key", bytes.NewBufferString(`{"allow_api_key_write":true}`)))
+	require.Equal(t, http.StatusOK, wNoop.Code)
+	require.Contains(t, wNoop.Body.String(), `"allow_api_key_write":true`)
+
+	wDowngrade := httptest.NewRecorder()
+	r.ServeHTTP(wDowngrade, httptest.NewRequest(http.MethodPut, "/api/v1/user/personal-api-key", bytes.NewBufferString(`{"allow_api_key_write":false}`)))
+	require.Equal(t, http.StatusOK, wDowngrade.Code)
+	require.Contains(t, wDowngrade.Body.String(), `"allow_api_key_write":false`)
+
+	// 5. 再次 POST 并显式传 allow_api_key_write=true：标记 regenerated=true、生成不同明文且带写权限。
+	regenWithWriteBody := `{"allow_api_key_write":true,"verification":{"method":"password","password":"my-secret-pass"}}`
 	w2 := httptest.NewRecorder()
-	r.ServeHTTP(w2, httptest.NewRequest(http.MethodPost, "/api/v1/user/personal-api-key", bytes.NewBufferString(validBody)))
+	r.ServeHTTP(w2, httptest.NewRequest(http.MethodPost, "/api/v1/user/personal-api-key", bytes.NewBufferString(regenWithWriteBody)))
 	require.Equal(t, http.StatusOK, w2.Code)
 	var regenResp struct {
 		Data struct {
-			Key         string `json:"key"`
-			Regenerated bool   `json:"regenerated"`
+			Key         string                           `json:"key"`
+			Regenerated bool                             `json:"regenerated"`
+			Status      service.UserPersonalAPIKeyStatus `json:"status"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w2.Body.Bytes(), &regenResp))
 	require.True(t, regenResp.Data.Regenerated)
+	require.True(t, regenResp.Data.Status.AllowAPIKeyWrite)
 	require.NotEqual(t, createResp.Data.Key, regenResp.Data.Key)
 
-	// 6. DELETE 后状态回到 exists=false。
+	// 6. DELETE 后状态回到 exists=false，再调 PUT 返回 404。
 	wDel := httptest.NewRecorder()
 	r.ServeHTTP(wDel, httptest.NewRequest(http.MethodDelete, "/api/v1/user/personal-api-key", nil))
 	require.Equal(t, http.StatusOK, wDel.Code)
 	require.Contains(t, wDel.Body.String(), `"deleted":true`)
+
+	wPutMissing := httptest.NewRecorder()
+	r.ServeHTTP(wPutMissing, httptest.NewRequest(http.MethodPut, "/api/v1/user/personal-api-key", bytes.NewBufferString(`{"allow_api_key_write":false}`)))
+	require.Equal(t, http.StatusNotFound, wPutMissing.Code)
 
 	wAfter := httptest.NewRecorder()
 	r.ServeHTTP(wAfter, httptest.NewRequest(http.MethodGet, "/api/v1/user/personal-api-key", nil))
@@ -199,40 +246,66 @@ func TestPersonalAPIKeyHandler_ZeroFactorOAuthUserAllowedWithoutPayload(t *testi
 
 func TestKeyVerificationGuard_PersonalAPIKeyForbidden(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	teamID := int64(500)
 	keys := &handlerSecretRepo{keys: map[int64]*service.APIKey{
 		1: {ID: 1, UserID: 88, KeyPrefix: "sk-owner", Status: service.StatusAPIKeyActive},
 		2: {ID: 2, UserID: 99, KeyPrefix: "sk-other", Status: service.StatusAPIKeyActive},
+		3: {ID: 3, UserID: 88, TeamID: &teamID, KeyPrefix: "sk-team", Status: service.StatusAPIKeyActive},
 	}}
 	verifySvc := service.NewAPIKeyVerificationService(nil, keys, nil, nil, nil, nil)
 	h := NewAPIKeyHandler(nil, nil)
 	h.SetVerificationService(verifySvc)
 
-	newCtx := func(method, target string) *gin.Context {
+	newCtx := func(method, target string, allowWrite bool) *gin.Context {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(method, target, strings.NewReader(`{}`))
 		c.Set("auth_method", service.AuditAuthMethodUserAPIKey)
+		if allowWrite {
+			c.Set(middleware2.ContextKeyPersonalAPIKeyAllowWrite, true)
+		}
 		return c
 	}
 
-	// 1. 即使绕过路由中间件，个人接口密钥（uak_）在创建推理密钥门禁也必须 403 拒绝。
-	cCreate := newCtx(http.MethodPost, "/api/v1/keys")
+	// 1. 只读个人接口密钥（未开启 allow_api_key_write）：创建与轮换一律 403 拒绝。
+	cCreate := newCtx(http.MethodPost, "/api/v1/keys", false)
 	_, err := h.keyVerificationGuard(cCreate, 88, 0, nil)
 	require.Error(t, err)
 	require.Equal(t, "PERSONAL_API_KEY_FORBIDDEN", infraerrors.Reason(err))
 	require.False(t, cCreate.GetBool(service.ApiKeyVerificationGuardPassedKey))
 
-	// 2. 轮换本人 Key（apiKeyID=1）同样必须被拒绝。
-	cOwn := newCtx(http.MethodPut, "/api/v1/keys/1")
+	cOwn := newCtx(http.MethodPut, "/api/v1/keys/1", false)
 	_, err = h.keyVerificationGuard(cOwn, 88, 1, nil)
 	require.Error(t, err)
 	require.Equal(t, "PERSONAL_API_KEY_FORBIDDEN", infraerrors.Reason(err))
 	require.False(t, cOwn.GetBool(service.ApiKeyVerificationGuardPassedKey))
 
-	// 3. 轮换他人 Key（apiKeyID=2）同样必须被拒绝。
-	cForeign := newCtx(http.MethodPut, "/api/v1/keys/2")
+	cForeign := newCtx(http.MethodPut, "/api/v1/keys/2", false)
 	_, err = h.keyVerificationGuard(cForeign, 88, 2, nil)
 	require.Error(t, err)
 	require.Equal(t, "PERSONAL_API_KEY_FORBIDDEN", infraerrors.Reason(err))
 	require.False(t, cForeign.GetBool(service.ApiKeyVerificationGuardPassedKey))
+
+	// 2. 开启了 allow_api_key_write 的个人接口密钥：放行创建与本人个人 Key，但仍严拒他人 Key 与团队 Key。
+	cCreateAllowed := newCtx(http.MethodPost, "/api/v1/keys", true)
+	method, err := h.keyVerificationGuard(cCreateAllowed, 88, 0, nil)
+	require.NoError(t, err)
+	require.Equal(t, service.AuditAuthMethodUserAPIKey, method)
+	require.True(t, cCreateAllowed.GetBool(service.ApiKeyVerificationGuardPassedKey))
+
+	cOwnAllowed := newCtx(http.MethodPut, "/api/v1/keys/1", true)
+	method, err = h.keyVerificationGuard(cOwnAllowed, 88, 1, nil)
+	require.NoError(t, err)
+	require.Equal(t, service.AuditAuthMethodUserAPIKey, method)
+	require.True(t, cOwnAllowed.GetBool(service.ApiKeyVerificationGuardPassedKey))
+
+	cForeignAllowed := newCtx(http.MethodPut, "/api/v1/keys/2", true)
+	_, err = h.keyVerificationGuard(cForeignAllowed, 88, 2, nil)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	require.False(t, cForeignAllowed.GetBool(service.ApiKeyVerificationGuardPassedKey))
+
+	cTeamAllowed := newCtx(http.MethodPut, "/api/v1/keys/3", true)
+	_, err = h.keyVerificationGuard(cTeamAllowed, 88, 3, nil)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	require.False(t, cTeamAllowed.GetBool(service.ApiKeyVerificationGuardPassedKey))
 }

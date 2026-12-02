@@ -18,7 +18,8 @@ import type {
   UserAffiliateCodeQuota,
   AffiliateTransferResponse,
   PlatformQuotasResponse,
-  ApiKeyVerificationPayload,
+  CreateUserPersonalApiKeyRequest,
+  UpdateUserPersonalApiKeyPermissionsRequest,
   UserPersonalApiKeyStatus,
   CreateUserPersonalApiKeyResponse,
   PaginatedResponse,
@@ -264,10 +265,29 @@ export async function getPersonalApiKey(): Promise<UserPersonalApiKeyStatus> {
  * Plaintext key is returned once in the response and never stored or shown again.
  */
 export async function createOrRegeneratePersonalApiKey(
-  verification?: ApiKeyVerificationPayload,
+  options?: CreateUserPersonalApiKeyRequest,
 ): Promise<CreateUserPersonalApiKeyResponse> {
-  const payload = verification ? { verification } : {}
+  const payload: Record<string, unknown> = {}
+  if (options?.verification) {
+    payload.verification = options.verification
+  }
+  if (typeof options?.allow_api_key_write === 'boolean') {
+    payload.allow_api_key_write = options.allow_api_key_write
+  }
   const { data } = await apiClient.post<CreateUserPersonalApiKeyResponse>('/user/personal-api-key', payload, {
+    headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+  })
+  return data
+}
+
+/**
+ * Update permission scope on the current personal API key in place (no key rotation).
+ * Enabling write access requires strict identity verification; reverting to read-only applies immediately.
+ */
+export async function updatePersonalApiKeyPermissions(
+  payload: UpdateUserPersonalApiKeyPermissionsRequest,
+): Promise<UserPersonalApiKeyStatus> {
+  const { data } = await apiClient.put<UserPersonalApiKeyStatus>('/user/personal-api-key', payload, {
     headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' },
   })
   return data
@@ -333,6 +353,7 @@ export const userAPI = {
   getMyPlatformQuotas,
   getPersonalApiKey,
   createOrRegeneratePersonalApiKey,
+  updatePersonalApiKeyPermissions,
   deletePersonalApiKey,
   getSubsiteBonusSummary,
 }

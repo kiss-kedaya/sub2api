@@ -86,9 +86,13 @@ func TestSubsiteOwnerAuth_RejectsUnauthenticatedAndPersonalAPIKey(t *testing.T) 
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.Equal(t, "PERSONAL_API_KEY_FORBIDDEN", body["code"])
 
-	// Defense-in-depth at personal API key auth path matcher
-	require.True(t, isPersonalAPIKeyRouteForbidden(http.MethodGet, "/api/v1/subsite-admin/overview", "/api/v1/subsite-admin/overview"))
-	require.True(t, isPersonalAPIKeyRouteForbidden(http.MethodPost, "/api/v1/subsite-admin/users/:id/reset-password", "/api/v1/subsite-admin/users/7/reset-password"))
+	// Defense-in-depth at personal API key auth path matcher (blocked regardless of allowAPIKeyWrite)
+	for _, allowWrite := range []bool{false, true} {
+		forbidden, _, _ := checkPersonalAPIKeyRouteAccess(http.MethodGet, "/api/v1/subsite-admin/overview", "/api/v1/subsite-admin/overview", allowWrite)
+		require.True(t, forbidden)
+		forbidden, _, _ = checkPersonalAPIKeyRouteAccess(http.MethodPost, "/api/v1/subsite-admin/users/:id/reset-password", "/api/v1/subsite-admin/users/7/reset-password", allowWrite)
+		require.True(t, forbidden)
+	}
 }
 
 func TestSubsiteOwnerAuth_NonOwnerReturnsSubsiteNotOwner(t *testing.T) {

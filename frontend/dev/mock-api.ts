@@ -304,6 +304,7 @@ export function createMockApi(now = new Date()) {
   let demoPersonalApiKey: {
     exists: boolean
     key_prefix?: string
+    allow_api_key_write: boolean
     created_at?: string | null
     updated_at?: string | null
     last_used_at?: string | null
@@ -312,6 +313,7 @@ export function createMockApi(now = new Date()) {
     write_rate_limit_rpm: number
   } = {
     exists: false,
+    allow_api_key_write: false,
     rate_limit_rpm: 240,
     write_rate_limit_rpm: 60,
   }
@@ -3061,6 +3063,7 @@ export function createMockApi(now = new Date()) {
         if (!hasVerification) {
           throw new PreviewError(400, '请先完成身份验证', 'VERIFY_REQUIRED')
         }
+        const allowWrite = body.allow_api_key_write === true
         const regenerated = demoPersonalApiKey.exists
         const suffix = String(demoPersonalKeySeq++).padStart(8, '0')
         const hexBody = `${suffix}${'a1b2c3d4e5f60718'.repeat(3)}${suffix}`.slice(0, 64)
@@ -3069,6 +3072,7 @@ export function createMockApi(now = new Date()) {
         demoPersonalApiKey = {
           exists: true,
           key_prefix: `${plaintext.slice(0, 12)}...${plaintext.slice(-4)}`,
+          allow_api_key_write: allowWrite,
           created_at: nowIso,
           updated_at: nowIso,
           last_used_at: null,
@@ -3082,10 +3086,38 @@ export function createMockApi(now = new Date()) {
           status: copy(demoPersonalApiKey),
         }
       }
+      if (method === 'PUT' && path === '/api/v1/user/personal-api-key') {
+        if (typeof body.allow_api_key_write !== 'boolean') {
+          throw new PreviewError(400, 'Invalid request')
+        }
+        if (!demoPersonalApiKey.exists) {
+          throw new PreviewError(404, 'Personal API key not found', 'PERSONAL_API_KEY_NOT_FOUND')
+        }
+        const desired = body.allow_api_key_write
+        if (desired && !demoPersonalApiKey.allow_api_key_write) {
+          const verification = body.verification as Record<string, unknown> | undefined
+          const hasVerification = Boolean(
+            verification &&
+              typeof verification === 'object' &&
+              typeof verification.method === 'string' &&
+              verification.method.trim(),
+          )
+          if (!hasVerification) {
+            throw new PreviewError(400, '请先完成身份验证', 'VERIFY_REQUIRED')
+          }
+        }
+        demoPersonalApiKey = {
+          ...demoPersonalApiKey,
+          allow_api_key_write: desired,
+          updated_at: new Date().toISOString(),
+        }
+        return copy(demoPersonalApiKey)
+      }
       if (method === 'DELETE' && path === '/api/v1/user/personal-api-key') {
         const deleted = demoPersonalApiKey.exists
         demoPersonalApiKey = {
           exists: false,
+          allow_api_key_write: false,
           rate_limit_rpm: 240,
           write_rate_limit_rpm: 60,
         }

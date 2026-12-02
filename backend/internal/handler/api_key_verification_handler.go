@@ -347,13 +347,24 @@ func (h *APIKeyHandler) keyVerificationGuard(
 	if userID <= 0 {
 		return "", service.ErrAPIKeyVerificationUnavailable
 	}
-	// 纵深防御：即使路由中间件被绕过，个人接口密钥（uak_）也不得通过创建/修改/轮换推理密钥的身份校验门禁。
+	// 纵深防御：个人接口密钥（uak_）默认只读；仅当该密钥经用户显式授权开启了 allow_api_key_write
+	// 时放行推理密钥创建/修改/轮换门禁，并仍严格 fail-closed 校验归属权（且拒绝团队密钥）。
 	if c != nil && c.GetString("auth_method") == service.AuditAuthMethodUserAPIKey {
-		setVerificationAudit(c, nil, auditVerificationRejected, "PERSONAL_API_KEY_FORBIDDEN")
-		return "", infraerrors.Forbidden(
-			"PERSONAL_API_KEY_FORBIDDEN",
-			"Personal API key cannot create, modify, or rotate API keys",
-		)
+		if !c.GetBool(middleware2.ContextKeyPersonalAPIKeyAllowWrite) {
+			setVerificationAudit(c, nil, auditVerificationRejected, "PERSONAL_API_KEY_FORBIDDEN")
+			return "", infraerrors.Forbidden(
+				"PERSONAL_API_KEY_FORBIDDEN",
+				"Personal API key is read-only; enable API key write permission to create, modify, or rotate API keys",
+			)
+		}
+		if apiKeyID > 0 {
+			if err := h.verificationService.VerifyAPIKeyOwnership(c.Request.Context(), userID, apiKeyID); err != nil {
+				setVerificationAudit(c, nil, auditVerificationRejected, infraerrors.Reason(err))
+				return "", err
+			}
+		}
+		c.Set(service.ApiKeyVerificationGuardPassedKey, true)
+		return service.AuditAuthMethodUserAPIKey, nil
 	}
 	var (
 		result *service.APIKeyVerificationResult

@@ -552,7 +552,7 @@ func (s *APIKeyVerificationService) VerifyAPIKeyOwnership(ctx context.Context, u
 	if err != nil {
 		return err
 	}
-	if key == nil || key.UserID != userID {
+	if key == nil || key.UserID != userID || key.TeamID != nil {
 		return ErrAPIKeyNotFound
 	}
 	return nil

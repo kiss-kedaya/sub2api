@@ -5,6 +5,7 @@ import ProfilePersonalApiKeyCard from '@/components/user/profile/ProfilePersonal
 const {
   getPersonalApiKeyMock,
   createOrRegeneratePersonalApiKeyMock,
+  updatePersonalApiKeyPermissionsMock,
   deletePersonalApiKeyMock,
   getVerificationFactorsMock,
   showSuccessMock,
@@ -13,6 +14,7 @@ const {
 } = vi.hoisted(() => ({
   getPersonalApiKeyMock: vi.fn(),
   createOrRegeneratePersonalApiKeyMock: vi.fn(),
+  updatePersonalApiKeyPermissionsMock: vi.fn(),
   deletePersonalApiKeyMock: vi.fn(),
   getVerificationFactorsMock: vi.fn(),
   showSuccessMock: vi.fn(),
@@ -24,6 +26,7 @@ vi.mock('@/api', () => ({
   userAPI: {
     getPersonalApiKey: getPersonalApiKeyMock,
     createOrRegeneratePersonalApiKey: createOrRegeneratePersonalApiKeyMock,
+    updatePersonalApiKeyPermissions: updatePersonalApiKeyPermissionsMock,
     deletePersonalApiKey: deletePersonalApiKeyMock,
   },
   keysAPI: {
@@ -97,11 +100,12 @@ describe('ProfilePersonalApiKeyCard', () => {
     })
   })
 
-  it('renders empty state, verifies identity on create, reveals secret once, and clears secret on close', async () => {
+  it('renders empty state, defaults to read-only on create, reveals read-only snippet, and clears secret on close', async () => {
     vi.useFakeTimers()
     try {
       getPersonalApiKeyMock.mockResolvedValue({
         exists: false,
+        allow_api_key_write: false,
         rate_limit_rpm: 240,
         write_rate_limit_rpm: 60,
       })
@@ -112,6 +116,7 @@ describe('ProfilePersonalApiKeyCard', () => {
         status: {
           exists: true,
           key_prefix: 'uak_abababab...abab',
+          allow_api_key_write: false,
           created_at: '2026-11-27T08:00:00Z',
           updated_at: '2026-11-27T08:00:00Z',
           last_used_at: null,
@@ -129,14 +134,22 @@ describe('ProfilePersonalApiKeyCard', () => {
       await flushPromises()
 
       expect(wrapper.find('[data-test="personal-api-key-verify-dialog"]').exists()).toBe(true)
+      const writeCheckbox = wrapper.get('[data-test="personal-api-key-write-checkbox"]')
+      expect((writeCheckbox.element as HTMLInputElement).checked).toBe(false)
+
       await wrapper.get('[data-test="personal-api-key-verify-confirm"]').trigger('click')
       await flushPromises()
 
       expect(createOrRegeneratePersonalApiKeyMock).toHaveBeenCalledWith({
-        method: 'password',
-        password: 'test-password',
+        verification: {
+          method: 'password',
+          password: 'test-password',
+        },
+        allow_api_key_write: false,
       })
       expect(wrapper.get('[data-test="personal-api-key-reveal-value"]').text()).toBe(plaintext)
+      expect(wrapper.get('[data-test="personal-api-key-reveal-dialog"]').text()).toContain('/api/v1/auth/me')
+      expect(wrapper.get('[data-test="personal-api-key-reveal-dialog"]').text()).not.toContain('POST ')
       expect(wrapper.get('[data-test="personal-api-key-prefix"]').text()).toBe('uak_abababab...abab')
 
       // Unlock close button after brief guard and close: plaintext must vanish from DOM.
@@ -152,10 +165,55 @@ describe('ProfilePersonalApiKeyCard', () => {
     }
   })
 
-  it('toggles integration examples and revokes an existing key on delete confirmation', async () => {
+  it('allows opting into API key write permission on create and shows POST /api/v1/keys example', async () => {
+    getPersonalApiKeyMock.mockResolvedValue({
+      exists: false,
+      allow_api_key_write: false,
+      rate_limit_rpm: 240,
+      write_rate_limit_rpm: 60,
+    })
+    const plaintext = `uak_${'cd'.repeat(32)}`
+    createOrRegeneratePersonalApiKeyMock.mockResolvedValue({
+      key: plaintext,
+      regenerated: false,
+      status: {
+        exists: true,
+        key_prefix: 'uak_cdcdcdcd...cdcd',
+        allow_api_key_write: true,
+        created_at: '2026-12-02T08:00:00Z',
+        updated_at: '2026-12-02T08:00:00Z',
+        last_used_at: null,
+        last_used_ip: '',
+        rate_limit_rpm: 240,
+        write_rate_limit_rpm: 60,
+      },
+    })
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    await wrapper.get('[data-test="personal-api-key-create"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="personal-api-key-write-checkbox"]').setValue(true)
+    await wrapper.get('[data-test="personal-api-key-verify-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(createOrRegeneratePersonalApiKeyMock).toHaveBeenCalledWith({
+      verification: {
+        method: 'password',
+        password: 'test-password',
+      },
+      allow_api_key_write: true,
+    })
+    expect(wrapper.get('[data-test="personal-api-key-reveal-dialog"]').text()).toContain('/api/v1/keys')
+    expect(wrapper.get('[data-test="personal-api-key-reveal-dialog"]').text()).toContain('"group_id":1')
+  })
+
+  it('toggles scope in place (enable with verification, revert without verification), matches examples to scope, and revokes on delete', async () => {
     getPersonalApiKeyMock.mockResolvedValue({
       exists: true,
       key_prefix: 'uak_12345678...90ab',
+      allow_api_key_write: false,
       created_at: '2026-11-27T08:00:00Z',
       updated_at: '2026-11-27T08:00:00Z',
       last_used_at: '2026-11-27T08:15:00Z',
@@ -163,6 +221,29 @@ describe('ProfilePersonalApiKeyCard', () => {
       rate_limit_rpm: 240,
       write_rate_limit_rpm: 60,
     })
+    updatePersonalApiKeyPermissionsMock
+      .mockResolvedValueOnce({
+        exists: true,
+        key_prefix: 'uak_12345678...90ab',
+        allow_api_key_write: true,
+        created_at: '2026-11-27T08:00:00Z',
+        updated_at: '2026-12-02T10:00:00Z',
+        last_used_at: '2026-11-27T08:15:00Z',
+        last_used_ip: '203.0.113.5',
+        rate_limit_rpm: 240,
+        write_rate_limit_rpm: 60,
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        key_prefix: 'uak_12345678...90ab',
+        allow_api_key_write: false,
+        created_at: '2026-11-27T08:00:00Z',
+        updated_at: '2026-12-02T10:01:00Z',
+        last_used_at: '2026-11-27T08:15:00Z',
+        last_used_ip: '203.0.113.5',
+        rate_limit_rpm: 240,
+        write_rate_limit_rpm: 60,
+      })
     deletePersonalApiKeyMock.mockResolvedValue({
       deleted: true,
       message: 'Personal API key deleted successfully',
@@ -173,14 +254,44 @@ describe('ProfilePersonalApiKeyCard', () => {
 
     expect(wrapper.find('[data-test="personal-api-key-active"]').exists()).toBe(true)
     expect(wrapper.get('[data-test="personal-api-key-prefix"]').text()).toBe('uak_12345678...90ab')
+    expect(wrapper.get('[data-test="personal-api-key-scope-badge"]').text()).toBe('profile.personalApiKey.scopeBadgeReadOnly')
 
+    // Read-only key must NOT show POST /api/v1/keys create snippet; shows read-only hint instead.
     await wrapper.get('[data-test="personal-api-key-toggle-examples"]').trigger('click')
     expect(wrapper.find('[data-test="personal-api-key-examples"]').exists()).toBe(true)
     expect(wrapper.get('[data-test="personal-api-key-examples"]').text()).toContain('Authorization: Bearer uak_YOUR_PERSONAL_KEY')
+    expect(wrapper.get('[data-test="personal-api-key-examples"]').text()).not.toContain('"group_id":1')
+    expect(wrapper.find('[data-test="personal-api-key-readonly-examples-hint"]').exists()).toBe(true)
+
+    // Enable write permission in place (requires factor verification).
+    await wrapper.get('[data-test="personal-api-key-toggle-write"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="personal-api-key-verify-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="factor-stub"]').exists()).toBe(true)
+    await wrapper.get('[data-test="personal-api-key-verify-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(updatePersonalApiKeyPermissionsMock).toHaveBeenNthCalledWith(1, {
+      allow_api_key_write: true,
+      verification: { method: 'password', password: 'test-password' },
+    })
+    expect(wrapper.get('[data-test="personal-api-key-scope-badge"]').text()).toBe('profile.personalApiKey.scopeBadgeReadWrite')
     expect(wrapper.get('[data-test="personal-api-key-examples"]').text()).toContain('"group_id":1')
 
     await wrapper.get('[data-test="personal-api-key-mode-apikey"]').trigger('click')
     expect(wrapper.get('[data-test="personal-api-key-examples"]').text()).toContain('X-API-Key: uak_YOUR_PERSONAL_KEY')
+
+    // Revert back to read-only (no factor verification required).
+    await wrapper.get('[data-test="personal-api-key-toggle-write"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="factor-stub"]').exists()).toBe(false)
+    await wrapper.get('[data-test="personal-api-key-verify-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(updatePersonalApiKeyPermissionsMock).toHaveBeenNthCalledWith(2, {
+      allow_api_key_write: false,
+    })
+    expect(wrapper.get('[data-test="personal-api-key-scope-badge"]').text()).toBe('profile.personalApiKey.scopeBadgeReadOnly')
 
     await wrapper.get('[data-test="personal-api-key-delete"]').trigger('click')
     await wrapper.get('[data-test="personal-api-key-delete-confirm"]').trigger('click')
@@ -194,6 +305,7 @@ describe('ProfilePersonalApiKeyCard', () => {
   it('resets factor verification inputs when verification fails on create', async () => {
     getPersonalApiKeyMock.mockResolvedValue({
       exists: false,
+      allow_api_key_write: false,
       rate_limit_rpm: 240,
       write_rate_limit_rpm: 60,
     })

@@ -100,6 +100,7 @@ const (
 	// 只记录脱敏前缀与事件类型，明文密钥永不入库。
 	AuditActionUserPersonalAPIKeyCreate     = "user.personal_api_key.create"
 	AuditActionUserPersonalAPIKeyRegenerate = "user.personal_api_key.regenerate"
+	AuditActionUserPersonalAPIKeyUpdate     = "user.personal_api_key.update"
 	AuditActionUserPersonalAPIKeyDelete     = "user.personal_api_key.delete"
 	AuditActionUserPersonalAPIKeyForbidden  = "user.personal_api_key.forbidden"
 

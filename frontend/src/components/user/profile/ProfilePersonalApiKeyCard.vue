@@ -19,6 +19,19 @@
           >
             {{ status.exists ? t('profile.personalApiKey.badgeActive') : t('profile.personalApiKey.badgeInactive') }}
           </UBadge>
+          <UBadge
+            v-if="!loading && status && status.exists"
+            :color="status.allow_api_key_write ? 'warning' : 'info'"
+            variant="soft"
+            size="sm"
+            data-test="personal-api-key-scope-badge"
+          >
+            {{
+              status.allow_api_key_write
+                ? t('profile.personalApiKey.scopeBadgeReadWrite')
+                : t('profile.personalApiKey.scopeBadgeReadOnly')
+            }}
+          </UBadge>
         </div>
         <p class="mt-1 text-sm text-muted">
           {{ t('profile.personalApiKey.description') }}
@@ -138,10 +151,14 @@
             <div class="text-xs text-muted">{{ t('profile.personalApiKey.rateLimitLabel') }}</div>
             <div class="text-xs font-medium text-highlighted" data-test="personal-api-key-rate-limit">
               {{
-                t('profile.personalApiKey.rateLimitValue', {
-                  read: status.rate_limit_rpm,
-                  write: status.write_rate_limit_rpm,
-                })
+                status.allow_api_key_write
+                  ? t('profile.personalApiKey.rateLimitValue', {
+                      read: status.rate_limit_rpm,
+                      write: status.write_rate_limit_rpm,
+                    })
+                  : t('profile.personalApiKey.rateLimitReadOnlyValue', {
+                      read: status.rate_limit_rpm,
+                    })
               }}
             </div>
           </div>
@@ -157,6 +174,52 @@
             <div class="text-xs text-muted">{{ t('profile.personalApiKey.lastUsedLabel') }}</div>
             <div class="text-xs text-highlighted" data-test="personal-api-key-last-used">
               {{ lastUsedDisplay }}
+            </div>
+          </div>
+
+          <!-- Permission scope & in-place toggle -->
+          <div class="space-y-2 border-t border-default/70 pt-3 sm:col-span-2">
+            <div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-xs text-muted">{{ t('profile.personalApiKey.scopeLabel') }}</span>
+                  <UBadge
+                    :color="status.allow_api_key_write ? 'warning' : 'info'"
+                    variant="soft"
+                    size="sm"
+                  >
+                    {{
+                      status.allow_api_key_write
+                        ? t('profile.personalApiKey.scopeBadgeReadWrite')
+                        : t('profile.personalApiKey.scopeBadgeReadOnly')
+                    }}
+                  </UBadge>
+                </div>
+                <p class="text-xs leading-5 text-muted">
+                  {{
+                    status.allow_api_key_write
+                      ? t('profile.personalApiKey.scopeReadWriteDesc')
+                      : t('profile.personalApiKey.scopeReadOnlyDesc')
+                  }}
+                </p>
+              </div>
+              <UButton
+                type="button"
+                :color="status.allow_api_key_write ? 'neutral' : 'primary'"
+                :variant="status.allow_api_key_write ? 'outline' : 'soft'"
+                size="xs"
+                :icon="status.allow_api_key_write ? 'i-lucide-shield-minus' : 'i-lucide-shield-plus'"
+                class="shrink-0 self-start"
+                :disabled="submitting || deleting"
+                data-test="personal-api-key-toggle-write"
+                @click="startToggleWritePermission(!status.allow_api_key_write)"
+              >
+                {{
+                  status.allow_api_key_write
+                    ? t('profile.personalApiKey.disableWriteAction')
+                    : t('profile.personalApiKey.enableWriteAction')
+                }}
+              </UButton>
             </div>
           </div>
         </div>
@@ -280,6 +343,25 @@
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-medium text-muted">
+                {{ t('profile.personalApiKey.exampleListKeysLabel') }}
+              </span>
+              <UButton
+                type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-copy"
+                @click="copySnippet(listKeysCurlExample('uak_YOUR_PERSONAL_KEY'))"
+              >
+                {{ t('profile.personalApiKey.copyExample') }}
+              </UButton>
+            </div>
+            <pre class="overflow-x-auto rounded-md bg-default p-3 font-mono text-xs leading-5 text-highlighted ring ring-inset ring-default">{{ listKeysCurlExample('uak_YOUR_PERSONAL_KEY') }}</pre>
+          </div>
+
+          <div v-if="status.allow_api_key_write" class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-muted">
                 {{ t('profile.personalApiKey.exampleCreateKeyLabel') }}
               </span>
               <UButton
@@ -295,11 +377,34 @@
             </div>
             <pre class="overflow-x-auto rounded-md bg-default p-3 font-mono text-xs leading-5 text-highlighted ring ring-inset ring-default">{{ createKeyCurlExample('uak_YOUR_PERSONAL_KEY') }}</pre>
           </div>
+
+          <div
+            v-else
+            class="flex flex-col gap-2.5 rounded-lg border border-default bg-default/80 p-3 text-xs leading-5 text-muted sm:flex-row sm:items-center sm:justify-between"
+            data-test="personal-api-key-readonly-examples-hint"
+          >
+            <div class="flex items-start gap-2">
+              <UIcon name="i-lucide-info" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+              <span>{{ t('profile.personalApiKey.readOnlyExamplesNotice') }}</span>
+            </div>
+            <UButton
+              type="button"
+              color="primary"
+              variant="soft"
+              size="xs"
+              icon="i-lucide-shield-plus"
+              class="shrink-0 self-start sm:self-center"
+              :disabled="submitting || deleting"
+              @click="startToggleWritePermission(true)"
+            >
+              {{ t('profile.personalApiKey.enableWriteAction') }}
+            </UButton>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- Step 1: Identity verification / Regenerate confirmation dialog -->
+    <!-- Step 1: Identity verification / Scope & confirmation dialog -->
     <BaseDialog
       :show="showVerifyDialog"
       :title="verifyDialogTitle"
@@ -309,8 +414,56 @@
         <p class="text-sm text-muted">
           {{ verifyDialogHint }}
         </p>
+
+        <!-- Scope selection during create / regenerate -->
+        <div v-if="dialogMode === 'create' || dialogMode === 'regenerate'" class="space-y-2.5">
+          <label
+            class="flex cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-3 transition-colors"
+            :class="
+              draftAllowWrite
+                ? 'border-amber-500/60 bg-amber-50/70 dark:border-amber-400/50 dark:bg-amber-950/30'
+                : 'border-default bg-elevated/50 hover:border-primary-500/40 dark:bg-elevated/40'
+            "
+          >
+            <input
+              v-model="draftAllowWrite"
+              type="checkbox"
+              :disabled="submitting"
+              class="mt-0.5 size-4 shrink-0 rounded border-gray-300 bg-white accent-primary-600 focus:ring-2 focus:ring-primary-500/40 dark:border-gray-600 dark:bg-gray-900"
+              data-test="personal-api-key-write-checkbox"
+            />
+            <span class="min-w-0 flex-1 space-y-1">
+              <span class="block text-sm font-medium text-highlighted">
+                {{ t('profile.personalApiKey.writeOptionLabel') }}
+              </span>
+              <span class="block text-xs leading-5 text-muted">
+                {{ t('profile.personalApiKey.writeOptionHint') }}
+              </span>
+            </span>
+          </label>
+
+          <div
+            v-if="draftAllowWrite"
+            class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+            data-test="personal-api-key-write-risk-notice"
+          >
+            <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <span>{{ t('profile.personalApiKey.writeRiskNotice') }}</span>
+          </div>
+        </div>
+
+        <!-- Risk notice when upgrading an existing key in place -->
+        <div
+          v-else-if="dialogMode === 'enableWrite'"
+          class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+          data-test="personal-api-key-write-risk-notice"
+        >
+          <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          <span>{{ t('profile.personalApiKey.writeRiskNotice') }}</span>
+        </div>
+
         <KeyFactorVerification
-          v-if="requiresFactorVerification && factors"
+          v-if="dialogNeedsVerification && factors"
           ref="verificationRef"
           :factors="factors"
           mode="create"
@@ -340,11 +493,11 @@
           </UButton>
           <UButton
             type="button"
-            :color="pendingRegenerate ? 'warning' : 'primary'"
+            :color="verifyConfirmColor"
             :loading="submitting"
             :disabled="submitting"
             data-test="personal-api-key-verify-confirm"
-            @click="confirmCreateOrRegenerate"
+            @click="confirmDialogAction"
           >
             {{ verifyConfirmLabel }}
           </UButton>
@@ -371,10 +524,23 @@
 
       <div class="space-y-4" data-test="personal-api-key-reveal-dialog">
         <div class="overflow-hidden rounded-xl border border-default bg-elevated/70 shadow-xs">
-          <div class="flex items-center justify-between gap-2 border-b border-default/70 bg-muted/50 px-3.5 py-2">
-            <span class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
-              Personal API Key
-            </span>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default/70 bg-muted/50 px-3.5 py-2">
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+                Personal API Key
+              </span>
+              <UBadge
+                :color="status?.allow_api_key_write ? 'warning' : 'info'"
+                variant="soft"
+                size="xs"
+              >
+                {{
+                  status?.allow_api_key_write
+                    ? t('profile.personalApiKey.scopeBadgeReadWrite')
+                    : t('profile.personalApiKey.scopeBadgeReadOnly')
+                }}
+              </UBadge>
+            </div>
             <UButton
               type="button"
               :color="copiedSecret ? 'success' : 'primary'"
@@ -395,11 +561,11 @@
           </div>
         </div>
 
-        <!-- Ready-to-paste server command -->
+        <!-- Ready-to-paste server command (strictly matched to the key's actual permission scope) -->
         <div class="space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-medium text-muted">
-              {{ t('profile.personalApiKey.exampleCreateKeyLabel') }}
+              {{ revealExampleLabel }}
             </span>
             <div class="flex items-center gap-2">
               <div class="inline-flex rounded-md bg-default p-0.5 ring ring-inset ring-default">
@@ -434,13 +600,13 @@
                 variant="ghost"
                 size="xs"
                 icon="i-lucide-copy"
-                @click="copySnippet(createKeyCurlExample(revealedSecret))"
+                @click="copySnippet(revealCurlExample(revealedSecret))"
               >
                 {{ t('profile.personalApiKey.copyExample') }}
               </UButton>
             </div>
           </div>
-          <pre class="overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-elevated/60 p-3 font-mono text-xs leading-5 text-highlighted ring ring-inset ring-default">{{ createKeyCurlExample(revealedSecret) }}</pre>
+          <pre class="overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-elevated/60 p-3 font-mono text-xs leading-5 text-highlighted ring ring-inset ring-default">{{ revealCurlExample(revealedSecret) }}</pre>
         </div>
 
         <p v-if="!canCloseReveal" class="sr-only" role="status">
@@ -524,10 +690,13 @@ const loadError = ref('')
 const status = ref<UserPersonalApiKeyStatus | null>(null)
 const factors = ref<ApiKeyVerificationFactors | null>(null)
 
+type DialogMode = 'create' | 'regenerate' | 'enableWrite' | 'disableWrite'
+
 const submitting = ref(false)
 const deleting = ref(false)
 const showVerifyDialog = ref(false)
-const pendingRegenerate = ref(false)
+const dialogMode = ref<DialogMode>('create')
+const draftAllowWrite = ref(false)
 const verifyError = ref('')
 const verificationRef = ref<InstanceType<typeof KeyFactorVerification> | null>(null)
 
@@ -544,6 +713,10 @@ let disposed = false
 
 const requiresFactorVerification = computed(() =>
   Boolean(factors.value && Array.isArray(factors.value.available_methods) && factors.value.available_methods.length > 0),
+)
+
+const dialogNeedsVerification = computed(() =>
+  dialogMode.value !== 'disableWrite' && requiresFactorVerification.value,
 )
 
 const apiOrigin = computed(() => {
@@ -566,31 +739,73 @@ const lastUsedDisplay = computed(() => {
 })
 
 const verifyDialogTitle = computed(() => {
-  if (!requiresFactorVerification.value) {
-    return t('profile.personalApiKey.confirmRegenerateTitle')
+  switch (dialogMode.value) {
+    case 'enableWrite':
+      return t('profile.personalApiKey.enableWriteTitle')
+    case 'disableWrite':
+      return t('profile.personalApiKey.disableWriteTitle')
+    case 'regenerate':
+      return requiresFactorVerification.value
+        ? t('profile.personalApiKey.verifyRegenerateTitle')
+        : t('profile.personalApiKey.confirmRegenerateTitle')
+    default:
+      return t('profile.personalApiKey.verifyCreateTitle')
   }
-  return pendingRegenerate.value
-    ? t('profile.personalApiKey.verifyRegenerateTitle')
-    : t('profile.personalApiKey.verifyCreateTitle')
 })
 
 const verifyDialogHint = computed(() => {
-  if (!requiresFactorVerification.value) {
-    return t('profile.personalApiKey.confirmRegenerateHint')
+  switch (dialogMode.value) {
+    case 'enableWrite':
+      return requiresFactorVerification.value
+        ? t('profile.personalApiKey.enableWriteHint')
+        : t('profile.personalApiKey.enableWritePlainHint')
+    case 'disableWrite':
+      return t('profile.personalApiKey.disableWriteHint')
+    case 'regenerate':
+      return requiresFactorVerification.value
+        ? t('profile.personalApiKey.verifyRegenerateHint')
+        : t('profile.personalApiKey.confirmRegenerateHint')
+    default:
+      return requiresFactorVerification.value
+        ? t('profile.personalApiKey.verifyCreateHint')
+        : t('profile.personalApiKey.verifyCreatePlainHint')
   }
-  return pendingRegenerate.value
-    ? t('profile.personalApiKey.verifyRegenerateHint')
-    : t('profile.personalApiKey.verifyCreateHint')
 })
 
 const verifyConfirmLabel = computed(() => {
-  if (!requiresFactorVerification.value) {
-    return t('profile.personalApiKey.confirmRegeneratePlainAction')
+  switch (dialogMode.value) {
+    case 'enableWrite':
+      return requiresFactorVerification.value
+        ? t('profile.personalApiKey.confirmEnableWriteAction')
+        : t('profile.personalApiKey.confirmEnableWritePlainAction')
+    case 'disableWrite':
+      return t('profile.personalApiKey.confirmDisableWriteAction')
+    case 'regenerate':
+      return requiresFactorVerification.value
+        ? t('profile.personalApiKey.confirmRegenerateAction')
+        : t('profile.personalApiKey.confirmRegeneratePlainAction')
+    default:
+      return requiresFactorVerification.value
+        ? t('profile.personalApiKey.confirmCreateAction')
+        : t('profile.personalApiKey.confirmCreatePlainAction')
   }
-  return pendingRegenerate.value
-    ? t('profile.personalApiKey.confirmRegenerateAction')
-    : t('profile.personalApiKey.confirmCreateAction')
 })
+
+const verifyConfirmColor = computed(() => {
+  if (dialogMode.value === 'regenerate' || dialogMode.value === 'enableWrite') {
+    return 'warning'
+  }
+  if (dialogMode.value === 'disableWrite') {
+    return 'neutral'
+  }
+  return 'primary'
+})
+
+const revealExampleLabel = computed(() =>
+  status.value?.allow_api_key_write
+    ? t('profile.personalApiKey.exampleCreateKeyLabel')
+    : t('profile.personalApiKey.exampleProfileLabel'),
+)
 
 function formatTimestamp(iso?: string | null): string {
   if (!iso) return '—'
@@ -608,8 +823,16 @@ function profileCurlExample(token: string): string {
   return `curl -s ${apiOrigin.value}/api/v1/auth/me \\\n  ${authHeaderFlag(token)}`
 }
 
+function listKeysCurlExample(token: string): string {
+  return `curl -s "${apiOrigin.value}/api/v1/keys?page=1&page_size=20" \\\n  ${authHeaderFlag(token)}`
+}
+
 function createKeyCurlExample(token: string): string {
   return `curl -s -X POST ${apiOrigin.value}/api/v1/keys \\\n  ${authHeaderFlag(token)} \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"channel-auto-key","group_id":1}'`
+}
+
+function revealCurlExample(token: string): string {
+  return status.value?.allow_api_key_write ? createKeyCurlExample(token) : profileCurlExample(token)
 }
 
 async function load() {
@@ -644,29 +867,42 @@ onUnmounted(() => {
   revealedSecret.value = ''
 })
 
+async function ensureFactorsLoaded(): Promise<boolean> {
+  if (factors.value) return true
+  try {
+    factors.value = await keysAPI.getVerificationFactors()
+    return true
+  } catch {
+    factors.value = null
+    appStore.showError(t('profile.personalApiKey.loadFailed'))
+    return false
+  }
+}
+
 async function startCreateOrRegenerate(isRegenerate: boolean) {
   if (submitting.value) return
-  pendingRegenerate.value = isRegenerate
+  dialogMode.value = isRegenerate ? 'regenerate' : 'create'
+  draftAllowWrite.value = isRegenerate ? Boolean(status.value?.allow_api_key_write) : false
   verifyError.value = ''
 
-  if (!factors.value) {
-    try {
-      factors.value = await keysAPI.getVerificationFactors()
-    } catch {
-      factors.value = null
-      appStore.showError(t('profile.personalApiKey.loadFailed'))
-      return
-    }
-  }
-
-  // 有可用验证因子时，创建与重置都必须经过身份校验；
-  // 无任何验证因子（纯第三方登录）且为首次创建时直接生成，重置时仍弹二次确认避免误操作。
-  if (requiresFactorVerification.value || isRegenerate) {
-    showVerifyDialog.value = true
+  if (!(await ensureFactorsLoaded())) {
     return
   }
 
-  await submitCreateOrRegenerate()
+  // 无论账号是否有验证因子，创建/重置都弹确认窗让用户显式确认权限范围（默认仅只读）。
+  showVerifyDialog.value = true
+}
+
+async function startToggleWritePermission(enableWrite: boolean) {
+  if (submitting.value || deleting.value) return
+  dialogMode.value = enableWrite ? 'enableWrite' : 'disableWrite'
+  verifyError.value = ''
+
+  if (enableWrite && !(await ensureFactorsLoaded())) {
+    return
+  }
+
+  showVerifyDialog.value = true
 }
 
 function closeVerifyDialog() {
@@ -676,15 +912,19 @@ function closeVerifyDialog() {
   verificationRef.value?.reset()
 }
 
-async function confirmCreateOrRegenerate() {
+async function confirmDialogAction() {
   if (submitting.value) return
   let payload: ApiKeyVerificationPayload | undefined
-  if (requiresFactorVerification.value) {
+  if (dialogNeedsVerification.value) {
     const built = verificationRef.value?.buildVerification() ?? null
     if (!built) return
     payload = built
   }
-  await submitCreateOrRegenerate(payload)
+  if (dialogMode.value === 'create' || dialogMode.value === 'regenerate') {
+    await submitCreateOrRegenerate(payload, draftAllowWrite.value)
+    return
+  }
+  await submitUpdateScope(dialogMode.value === 'enableWrite', payload)
 }
 
 function verificationErrorText(reason: string): string {
@@ -731,11 +971,17 @@ function closeRevealDialog() {
   copiedSecret.value = false
 }
 
-async function submitCreateOrRegenerate(verification?: ApiKeyVerificationPayload) {
+async function submitCreateOrRegenerate(
+  verification: ApiKeyVerificationPayload | undefined,
+  allowAPIKeyWrite: boolean,
+) {
   submitting.value = true
   verifyError.value = ''
   try {
-    const res = await userAPI.createOrRegeneratePersonalApiKey(verification)
+    const res = await userAPI.createOrRegeneratePersonalApiKey({
+      verification,
+      allow_api_key_write: allowAPIKeyWrite,
+    })
     if (disposed) return
     status.value = res.status
     showVerifyDialog.value = false
@@ -761,6 +1007,46 @@ async function submitCreateOrRegenerate(verification?: ApiKeyVerificationPayload
   }
 }
 
+async function submitUpdateScope(
+  allowAPIKeyWrite: boolean,
+  verification?: ApiKeyVerificationPayload,
+) {
+  submitting.value = true
+  verifyError.value = ''
+  try {
+    const updated = await userAPI.updatePersonalApiKeyPermissions(
+      verification
+        ? { allow_api_key_write: allowAPIKeyWrite, verification }
+        : { allow_api_key_write: allowAPIKeyWrite },
+    )
+    if (disposed) return
+    status.value = updated
+    showVerifyDialog.value = false
+    verificationRef.value?.reset()
+    appStore.showSuccess(
+      t(
+        allowAPIKeyWrite
+          ? 'profile.personalApiKey.writeEnabledSuccess'
+          : 'profile.personalApiKey.writeDisabledSuccess',
+      ),
+    )
+  } catch (err: unknown) {
+    const reason = extractApiErrorCode(err) ?? ''
+    const mapped = verificationErrorText(reason)
+    const message = mapped || extractApiErrorMessage(err) || t('profile.personalApiKey.updateScopeFailed')
+    if (showVerifyDialog.value) {
+      verifyError.value = message
+      verificationRef.value?.reset()
+    } else if (!disposed) {
+      appStore.showError(message)
+    }
+  } finally {
+    if (!disposed) {
+      submitting.value = false
+    }
+  }
+}
+
 async function confirmDelete() {
   if (deleting.value) return
   deleting.value = true
@@ -771,6 +1057,7 @@ async function confirmDelete() {
     showExamples.value = false
     status.value = {
       exists: false,
+      allow_api_key_write: false,
       rate_limit_rpm: status.value?.rate_limit_rpm ?? 120,
       write_rate_limit_rpm: status.value?.write_rate_limit_rpm ?? 30,
     }
