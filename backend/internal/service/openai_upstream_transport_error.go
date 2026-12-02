@@ -140,7 +140,7 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 			s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, openAITransportReachabilityCooldown)
 		}
 	case upstreamTransportProxyAuth:
-		s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, openAITransportProxyAuthCooldown)
+		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr)
 	}
 
 	return &UpstreamFailoverError{
