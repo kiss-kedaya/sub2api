@@ -371,6 +371,79 @@ func TestFilterThinkingBlocks_KeepsSignatureWithoutTopLevelThinking(t *testing.T
 	require.NotContains(t, string(FilterThinkingBlocks([]byte(missingSig), "claude-opus-5")), `"type":"thinking"`)
 }
 
+func TestFilterThinkingBlocks_PreservesRedactedThinkingWithData(t *testing.T) {
+	t.Run("keeps official assistant redacted_thinking byte-for-byte via fast path", func(t *testing.T) {
+		bodies := []string{
+			`{"model":"claude-opus-5-5","thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"q"},{"role":"assistant","content":[{"type":"redacted_thinking","data":"EmwKAhgBEgy3va3pzix/LafPsn4a"},{"type":"text","text":"a"}]},{"role":"user","content":"q2"}]}`,
+			`{"model":"claude-sonnet-5-5","messages":[{"role":"user","content":"q"},{"role":"assistant","content":[{"type":"redacted_thinking","data":"EmwKAhgBEgy3va3pzix+LafPsn4a=="},{"type":"thinking","thinking":"ok","signature":"EqQBCkYIBRgCIkD"},{"type":"text","text":"a"}]},{"role":"user","content":"q2"}]}`,
+		}
+		for _, raw := range bodies {
+			in := []byte(raw)
+			require.False(t, thinkingFilterMayChange(in), "plain redacted_thinking.data should stay on zero-decode fast path")
+			got := FilterThinkingBlocks(in, "claude-opus-5-5")
+			require.Equal(t, raw, string(got))
+			require.Same(t, &in[0], &got[0], "untouched payload must return original backing bytes to preserve cache prefix")
+		}
+	})
+
+	t.Run("keeps escaped redacted_thinking data byte-for-byte on decoder fallback", func(t *testing.T) {
+		raw := `{"model":"claude-opus-5-5","messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"EmwK\/AhgBEgy3va3pzix"},{"type":"text","text":"a"}]}]}`
+		in := []byte(raw)
+		require.True(t, thinkingFilterMayChange(in), "escaped data conservatively falls back to decoder")
+		got := FilterThinkingBlocks(in, "claude-opus-5-5")
+		require.Equal(t, raw, string(got))
+		require.Same(t, &in[0], &got[0], "valid escaped redacted_thinking must not trigger json.Marshal rewrite")
+	})
+
+	t.Run("keeps valid redacted_thinking when sibling unsigned thinking is stripped", func(t *testing.T) {
+		raw := `{"model":"claude-opus-5-5","messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"EmwKAhgB"},{"type":"thinking","thinking":"unsigned"},{"type":"text","text":"a"}]}]}`
+		got := FilterThinkingBlocks([]byte(raw), "claude-opus-5-5")
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal(got, &parsed))
+		msgs := parsed["messages"].([]any)
+		content := msgs[0].(map[string]any)["content"].([]any)
+		require.Len(t, content, 2)
+		require.Equal(t, "redacted_thinking", content[0].(map[string]any)["type"])
+		require.Equal(t, "EmwKAhgB", content[0].(map[string]any)["data"])
+		require.Equal(t, "text", content[1].(map[string]any)["type"])
+	})
+
+	t.Run("strips invalid or non-assistant redacted_thinking blocks", func(t *testing.T) {
+		cases := []struct {
+			name string
+			body string
+		}{
+			{
+				name: "missing data",
+				body: `{"messages":[{"role":"assistant","content":[{"type":"redacted_thinking"},{"type":"text","text":"a"}]}]}`,
+			},
+			{
+				name: "empty data",
+				body: `{"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":""},{"type":"text","text":"a"}]}]}`,
+			},
+			{
+				name: "non-string data",
+				body: `{"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":123},{"type":"text","text":"a"}]}]}`,
+			},
+			{
+				name: "signature without data",
+				body: `{"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","signature":"EqQBCkYIBRgCIkD"},{"type":"text","text":"a"}]}]}`,
+			},
+			{
+				name: "user role with data",
+				body: `{"messages":[{"role":"user","content":[{"type":"redacted_thinking","data":"EmwKAhgB"},{"type":"text","text":"q"}]}]}`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := FilterThinkingBlocks([]byte(tc.body), "claude-opus-5-5")
+				require.NotContains(t, string(got), `"redacted_thinking"`)
+				require.Contains(t, string(got), `"type":"text"`)
+			})
+		}
+	})
+}
+
 func TestFilterThinkingBlocksForRetry_DisablesThinkingAndPreservesAsText(t *testing.T) {
 	input := []byte(`{
 		"model":"claude-3-5-sonnet-20241022",
