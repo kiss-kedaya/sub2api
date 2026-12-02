@@ -516,6 +516,14 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		}
 	}
 
+	if cmd.BalanceCost > 0 && cmd.SubscriptionID == nil && !IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && (cmd.TeamID == nil || *cmd.TeamID <= 0) {
+		if p.SubsiteSpreadEligible ||
+			(p.SubsiteSnapshot != nil && p.SubsiteSnapshot.IsSelfOperated && p.SubsiteSnapshot.FundingMode == SubsiteFundingModeBalanceOnly) ||
+			(p.User != nil && p.User.SubsiteID != nil && *p.User.SubsiteID > 0) {
+			cmd.SyncBalanceForSubsiteSpread = true
+		}
+	}
+
 	if p.shouldDeductAPIKeyQuota() {
 		cmd.APIKeyQuotaCost = p.Cost.ActualCost
 	}
@@ -612,6 +620,10 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		if applyErr != nil || finalizeErr != nil {
 			return false, errors.Join(applyErr, finalizeErr)
 		}
+		if !IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
+			live, hasLive := guard.FinalizedLiveBalanceResult()
+			applyPreauthFinalizedCollection(result, finalizeAmount, live, hasLive)
+		}
 	} else if applyErr != nil {
 		return false, applyErr
 	}
@@ -678,11 +690,76 @@ func evictExhaustedUsageAuthCaches(ctx context.Context, p *postUsageBillingParam
 	}
 }
 
+// computePreauthFinalizedCollectedAmount computes the portion of billed that was
+// actually collected from positive balance during balance preauthorization.
+// Because Authorize/TopUp strictly require wallet >= hold (never overdrafting),
+// min(billed, reserved) is guaranteed collected from positive balance; only the
+// unheld excess (max(0, billed - reserved)) can overdraft the live wallet.
+func computePreauthFinalizedCollectedAmount(billed, reserved, walletAfter float64) (collected float64, overdrafted bool) {
+	if billed <= 0 || math.IsNaN(billed) || math.IsInf(billed, 0) {
+		return 0, false
+	}
+	billedDec := decimal.NewFromFloat(billed).Round(UsageBillingMonetaryScale)
+	if !billedDec.IsPositive() {
+		return 0, false
+	}
+	reservedDec := decimal.Zero
+	if reserved > 0 && !math.IsNaN(reserved) && !math.IsInf(reserved, 0) {
+		reservedDec = decimal.NewFromFloat(reserved).Round(UsageBillingMonetaryScale)
+		if reservedDec.GreaterThan(billedDec) {
+			reservedDec = billedDec
+		}
+	}
+	excessDec := billedDec.Sub(reservedDec)
+	if !excessDec.IsPositive() {
+		v, _ := billedDec.Float64()
+		return v, false
+	}
+	if math.IsNaN(walletAfter) || math.IsInf(walletAfter, 0) {
+		v, _ := reservedDec.Float64()
+		return v, true
+	}
+	walletAfterDec := decimal.NewFromFloat(walletAfter).Round(UsageBillingMonetaryScale)
+	if !walletAfterDec.IsNegative() {
+		v, _ := billedDec.Float64()
+		return v, false
+	}
+	excessCollected := walletAfterDec.Add(excessDec)
+	if !excessCollected.IsPositive() {
+		excessCollected = decimal.Zero
+	} else if excessCollected.GreaterThan(excessDec) {
+		excessCollected = excessDec
+	}
+	totalCollected := reservedDec.Add(excessCollected)
+	if totalCollected.GreaterThan(billedDec) {
+		totalCollected = billedDec
+	}
+	v, _ := totalCollected.Round(UsageBillingMonetaryScale).Float64()
+	return v, totalCollected.LessThan(billedDec)
+}
+
+func applyPreauthFinalizedCollection(result *UsageBillingApplyResult, billed float64, live LiveBalanceResult, hasLive bool) {
+	if result == nil || !hasLive || billed <= 0 {
+		return
+	}
+	collected, overdrafted := computePreauthFinalizedCollectedAmount(billed, live.ReservedAmount, live.AvailableBalance)
+	result.CollectedAmount = &collected
+	if overdrafted {
+		result.BalanceOverdrafted = true
+	}
+}
+
 // resolveSubsiteSpreadCollectedAmount returns the overdraft-capped collected amount
-// for subsite spread settlement, and skip=true when zero positive balance was collected.
-func resolveSubsiteSpreadCollectedAmount(result *UsageBillingApplyResult, billedUSD float64, isSubscription bool) (*float64, bool) {
+// for subsite spread settlement:
+//   - nil when no overdraft cap applies (subscription, zero billed, or fully collected),
+//   - pointer to 0.0 when zero positive balance was collected (or deferred settlement lacks collection metadata),
+//   - pointer to collected when 0 < collected < billedUSD.
+//
+// Callers always pass this to SettleConsumptionSpread so zero collection suppresses
+// owner commission while still preserving subsite hourly/daily usage rollups.
+func resolveSubsiteSpreadCollectedAmount(result *UsageBillingApplyResult, billedUSD float64, isSubscription bool) *float64 {
 	if isSubscription || billedUSD <= 0 || result == nil {
-		return nil, false
+		return nil
 	}
 	var collected float64
 	switch {
@@ -697,17 +774,23 @@ func resolveSubsiteSpreadCollectedAmount(result *UsageBillingApplyResult, billed
 			}
 			collected, _ = balBefore.Round(UsageBillingMonetaryScale).Float64()
 		}
+	case result.BalanceSettlementDeferred:
+		// Fail closed: a queued merge-settlement debit has not checked users.balance yet
+		// and must never grant uncapped spread commission.
+		zero := 0.0
+		return &zero
 	default:
-		return nil, false
+		return nil
 	}
 	if math.IsNaN(collected) || math.IsInf(collected, 0) || collected <= 0 {
-		return nil, true
+		zero := 0.0
+		return &zero
 	}
 	if collected < billedUSD {
 		v := collected
-		return &v, false
+		return &v
 	}
-	return nil, false
+	return nil
 }
 
 func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
@@ -753,10 +836,7 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 		baseUSD = p.Cost.TotalCost
 		billedUSD = p.Cost.ActualCost
 	}
-	collectedUSD, skipSpread := resolveSubsiteSpreadCollectedAmount(result, billedUSD, p.IsSubscriptionBill)
-	if skipSpread {
-		return
-	}
+	collectedUSD := resolveSubsiteSpreadCollectedAmount(result, billedUSD, p.IsSubscriptionBill)
 	deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    p.User,
 		UserID:                  p.User.ID,
@@ -1212,8 +1292,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if err := validateAPIKeyRouteSubscriptionIdentity(apiKey, user, subscription); err != nil {
 		return err
 	}
-	ApplyForwardImageBillingResolution(result)
 	clampNonNegativeClaudeUsage(&result.Usage)
+	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens

@@ -44,6 +44,8 @@ func TestSubsiteRepo_P0_1_RevokeUnusedRedeemCode_TypeAndSourceRefWhitelist(t *te
 			"subsite:7:fund:unknown:ref-1",
 			"evil:subsite:7:fund:balance:ref-1",
 			"subsite:7:bonus:foo:fund:commission:bar",
+			"subsite:7:fund:balance:",
+			"subsite:7:fund:commission:   ",
 		}
 		for _, badRef := range badSourceRefs {
 			db, mock, err := sqlmock.New()
@@ -372,12 +374,54 @@ func TestSubsiteRepo_P0_1_DetachUserFromSubsiteTeamsRevokesPendingInvitations(t 
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE api_keys k`)).
 		WithArgs(int64(44)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)UPDATE team_invitations ti\s+SET status = 'revoked', updated_at = NOW\(\)\s+FROM teams t\s+WHERE ti\.team_id = t\.id\s+AND ti\.status = 'pending'\s+AND t\.subsite_id IS NOT NULL\s+AND t\.deleted_at IS NULL`).
+	mock.ExpectExec(`(?s)UPDATE team_invitations ti\s+SET status = 'revoked', updated_at = NOW\(\)\s+FROM teams t\s+WHERE ti\.team_id = t\.id\s+AND ti\.status = 'pending'\s+AND t\.subsite_id IS NOT NULL\s+AND t\.deleted_at IS NULL.*ti\.invitee_user_id IS NULL`).
 		WithArgs(int64(44)).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()
 
 	require.NoError(t, detachUserFromSubsiteTeamsTx(ctx, tx, 44))
+	require.NoError(t, tx.Commit())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageBilling_P0_5_SyncBalanceForSubsiteSpreadBypassesMergeQueue(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Simulate an active merge-settlement consumer so balanceMergeSettlementActive() would be true.
+	startSettlementConsumerForTest(t)
+
+	repo := &usageBillingRepository{
+		db:                     db,
+		mergeBalanceSettlement: true,
+	}
+
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	// Because SyncBalanceForSubsiteSpread=true, applyUsageBillingEffects must deduct users.balance
+	// synchronously instead of enqueuing into billing_balance_settlements.
+	mock.ExpectQuery(conditionalBalanceDeductSQL).
+		WithArgs(50.0, int64(42)).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(overdraftBalanceDeductSQL).
+		WithArgs(50.0, int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(-48.0))
+	mock.ExpectCommit()
+
+	res := &service.UsageBillingApplyResult{Applied: true}
+	err = repo.applyUsageBillingEffects(ctx, tx, &service.UsageBillingCommand{
+		UserID:                      42,
+		BalanceCost:                 50.0,
+		SyncBalanceForSubsiteSpread: true,
+	}, res)
+	require.NoError(t, err)
+	require.False(t, res.BalanceSettlementDeferred)
+	require.True(t, res.BalanceOverdrafted)
+	require.NotNil(t, res.CollectedAmount)
+	require.InDelta(t, 2.0, *res.CollectedAmount, 1e-9)
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
 }

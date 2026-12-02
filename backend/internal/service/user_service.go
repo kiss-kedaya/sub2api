@@ -865,17 +865,14 @@ func normalizeInlineUserAvatarInput(raw string) (UpsertUserAvatarInput, error) {
 	if err != nil {
 		return UpsertUserAvatarInput{}, err
 	}
-	if contentType != declaredType {
-		raw = "data:" + contentType + ";base64," + encoded
-	}
 
 	if len(decoded) > targetAvatarBytes {
 		decoded, contentType, err = compressDecodedInlineAvatar(src)
 		if err != nil {
 			return UpsertUserAvatarInput{}, err
 		}
-		raw = "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(decoded)
 	}
+	raw = "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(decoded)
 
 	sum := sha256.Sum256(decoded)
 	return UpsertUserAvatarInput{

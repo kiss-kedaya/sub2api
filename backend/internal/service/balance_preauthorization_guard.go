@@ -27,20 +27,22 @@ const (
 type balancePreauthorizationGuardCore struct {
 	mu sync.Mutex
 
-	service           *BalancePreauthorizationService
-	requestID         string
-	apiKeyID          int64
-	userID            int64
-	teamID            *int64
-	attemptID         string
-	holdAmount        float64
-	outputWindow      int
-	outputHoldTracker *BillingOutputHoldTracker
-	outputObserved    bool
-	ownerToken        uint64
-	terminalState     balancePreauthorizationGuardState
-	isSubsiteBonus    bool
-	subsiteID         int64
+	service                *BalancePreauthorizationService
+	requestID              string
+	apiKeyID               int64
+	userID                 int64
+	teamID                 *int64
+	attemptID              string
+	holdAmount             float64
+	outputWindow           int
+	outputHoldTracker      *BillingOutputHoldTracker
+	outputObserved         bool
+	ownerToken             uint64
+	terminalState          balancePreauthorizationGuardState
+	isSubsiteBonus         bool
+	subsiteID              int64
+	finalizedLiveResult    LiveBalanceResult
+	hasFinalizedLiveResult bool
 }
 
 // BalancePreauthorizationGuard is an ownership handle, not a copyable money
@@ -467,6 +469,8 @@ func (g *BalancePreauthorizationGuard) finalizeZeroCost(ctx context.Context) err
 	if err := g.core.service.repo.CompleteBalancePreauthorizationRefund(ctx, g.core.requestID, g.core.apiKeyID); err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
+	g.core.finalizedLiveResult = result
+	g.core.hasFinalizedLiveResult = true
 	return nil
 }
 
@@ -491,7 +495,21 @@ func (g *BalancePreauthorizationGuard) finalizePositiveCost(ctx context.Context,
 	if err := g.core.service.repo.CompleteBalancePreauthorizationSettlement(ctx, g.core.requestID, g.core.apiKeyID); err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
+	g.core.finalizedLiveResult = result
+	g.core.hasFinalizedLiveResult = true
 	return nil
+}
+
+// FinalizedLiveBalanceResult returns the Redis live-wallet result observed when
+// Finalize settled this guard's hold, including the reserved hold and post-debit
+// wallet balance so downstream spread settlement can cap overdrafted commissions.
+func (g *BalancePreauthorizationGuard) FinalizedLiveBalanceResult() (LiveBalanceResult, bool) {
+	if g == nil || g.core == nil {
+		return LiveBalanceResult{}, false
+	}
+	g.core.mu.Lock()
+	defer g.core.mu.Unlock()
+	return g.core.finalizedLiveResult, g.core.hasFinalizedLiveResult
 }
 
 // Refund is idempotent for the current owner. A stale, transferred handle is a

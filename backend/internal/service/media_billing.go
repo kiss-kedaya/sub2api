@@ -222,42 +222,6 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 		} else if isBonusOnly && s.deferredService != nil {
 			s.deferredService.ScheduleLastUsedUpdate(cmd.AccountID)
 		}
-		if s.subsiteService != nil && !isBonusOnly {
-			collectedUSD, skipSpread := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, cmd.SubscriptionID != nil)
-			if !skipSpread {
-				sourceType := SubsiteLedgerSourceMedia
-				if job.Kind == MediaBillingKindGrokVideo {
-					sourceType = SubsiteLedgerSourceVideo
-				}
-				var gidPtr *int64
-				if intent.Usage.GroupID != nil {
-					gidPtr = intent.Usage.GroupID
-				} else if job.GroupID > 0 {
-					g := job.GroupID
-					gidPtr = &g
-				}
-				s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
-					UserID:                  cmd.UserID,
-					IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
-					TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
-					GroupID:                 gidPtr,
-					SourceType:              sourceType,
-					SourceRefID:             cmd.RequestID,
-					BaseCostUSD:             intent.Usage.TotalCost,
-					BilledAmountUSD:         intent.Usage.ActualCost,
-					CollectedAmountUSD:      collectedUSD,
-					Tokens:                  int64(intent.Usage.TotalTokens()),
-					OccurredAt:              intent.Usage.CreatedAt,
-					IsSubscription:          cmd.SubscriptionID != nil,
-					HasFrozenRates:          intent.SubsiteHasFrozenRates,
-					AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
-					AppliedFloorRate:        intent.SubsiteFloorRate,
-					SpreadEligible:          intent.SubsiteSpreadEligible,
-					SelfOperated:            intent.SubsiteSelfOperated,
-					SelfOperatedFundingMode: intent.SubsiteFundingMode,
-				})
-			}
-		}
 		if !result.TeamUsageDailyRecorded {
 			mediaUsage := intent.Usage
 			if mediaUsage.TeamID == nil && cmd.TeamID != nil {
@@ -271,11 +235,18 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 			return finErr
 		}
 	} else if cmd.BalancePreauthorized {
+		var (
+			live    LiveBalanceResult
+			hasLive bool
+		)
 		if guard != nil {
 			err = guard.Finalize(ctx, cmd.BalanceCost, cmd.RequestFingerprint)
+			if err == nil {
+				live, hasLive = guard.FinalizedLiveBalanceResult()
+			}
 		} else if result != nil && (result.Applied || result.BalanceFinalizationPending) {
 			preauthorizer := NewBalancePreauthorizationService(s.cfg, s.billingService, s.billingCacheService, s.usageBillingRepo)
-			err = preauthorizer.RecoverBalancePreauthorization(ctx, BalancePreauthorizationRecord{
+			live, hasLive, err = preauthorizer.recoverBalancePreauthorizationWithResult(ctx, BalancePreauthorizationRecord{
 				RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID, UserID: cmd.UserID, TeamID: cloneInt64Pointer(cmd.TeamID),
 				RequestFingerprint: cmd.RequestFingerprint, Amount: cmd.BalanceCost, Status: BalanceSettlementFinalizationPending,
 			})
@@ -283,6 +254,41 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 		if err != nil {
 			return err
 		}
+		applyPreauthFinalizedCollection(result, cmd.BalanceCost, live, hasLive)
+	}
+	if result != nil && (result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending)) && s.subsiteService != nil && !isBonusOnly {
+		collectedUSD := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, cmd.SubscriptionID != nil)
+		sourceType := SubsiteLedgerSourceMedia
+		if job.Kind == MediaBillingKindGrokVideo {
+			sourceType = SubsiteLedgerSourceVideo
+		}
+		var gidPtr *int64
+		if intent.Usage.GroupID != nil {
+			gidPtr = intent.Usage.GroupID
+		} else if job.GroupID > 0 {
+			g := job.GroupID
+			gidPtr = &g
+		}
+		s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+			UserID:                  cmd.UserID,
+			IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
+			TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
+			GroupID:                 gidPtr,
+			SourceType:              sourceType,
+			SourceRefID:             cmd.RequestID,
+			BaseCostUSD:             intent.Usage.TotalCost,
+			BilledAmountUSD:         intent.Usage.ActualCost,
+			CollectedAmountUSD:      collectedUSD,
+			Tokens:                  int64(intent.Usage.TotalTokens()),
+			OccurredAt:              intent.Usage.CreatedAt,
+			IsSubscription:          cmd.SubscriptionID != nil,
+			HasFrozenRates:          intent.SubsiteHasFrozenRates,
+			AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
+			AppliedFloorRate:        intent.SubsiteFloorRate,
+			SpreadEligible:          intent.SubsiteSpreadEligible,
+			SelfOperated:            intent.SubsiteSelfOperated,
+			SelfOperatedFundingMode: intent.SubsiteFundingMode,
+		})
 	}
 	if s.billingCacheService != nil && !isBonusOnly {
 		if cmd.TeamID != nil && *cmd.TeamID > 0 {

@@ -2558,13 +2558,13 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 	if !value.Exists() || !value.IsObject() {
 		return OpenAIUsage{}, false
 	}
-	inputTokens := value.Get("input_tokens").Int()
+	inputTokens := clampNonNegativeInt(int(value.Get("input_tokens").Int()))
 	if inputTokens == 0 {
-		inputTokens = value.Get("prompt_tokens").Int()
+		inputTokens = clampNonNegativeInt(int(value.Get("prompt_tokens").Int()))
 	}
-	outputTokens := value.Get("output_tokens").Int()
+	outputTokens := clampNonNegativeInt(int(value.Get("output_tokens").Int()))
 	if outputTokens == 0 {
-		outputTokens = value.Get("completion_tokens").Int()
+		outputTokens = clampNonNegativeInt(int(value.Get("completion_tokens").Int()))
 	}
 	// xAI reports visible output separately from reasoning_tokens; OpenAI
 	// folds reasoning into completion/output. Use total_tokens to tell them apart.
@@ -2573,28 +2573,35 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		value.Get("output_tokens_details.reasoning_tokens"),
 	)), 0)
 	if reasoningTokens > 0 {
-		outputTokens = xai.IncludeIndependentReasoningTokens(
-			inputTokens, outputTokens, value.Get("total_tokens").Int(), int64(reasoningTokens),
-		)
+		totalTokens := value.Get("total_tokens").Int()
+		if totalTokens < 0 {
+			totalTokens = 0
+		}
+		outputTokens = clampNonNegativeInt(int(xai.IncludeIndependentReasoningTokens(
+			int64(inputTokens), int64(outputTokens), totalTokens, int64(reasoningTokens),
+		)))
 	}
-	cacheReadTokens := openAICacheReadTokensFromUsage(value)
+	cacheReadTokens := clampNonNegativeInt(openAICacheReadTokensFromUsage(value))
 	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsage(value)
+	cacheCreationTokens = clampNonNegativeInt(cacheCreationTokens)
 	cache30m, cache12h, cacheTTLPresent := openAICacheCreationTTLTokensFromUsage(value, cacheCreationTokens)
-	imageOutputTokens := value.Get("output_tokens_details.image_tokens").Int()
+	cache30m = clampNonNegativeInt(cache30m)
+	cache12h = clampNonNegativeInt(cache12h)
+	imageOutputTokens := clampNonNegativeInt(int(value.Get("output_tokens_details.image_tokens").Int()))
 	if imageOutputTokens == 0 {
-		imageOutputTokens = value.Get("completion_tokens_details.image_tokens").Int()
+		imageOutputTokens = clampNonNegativeInt(int(value.Get("completion_tokens_details.image_tokens").Int()))
 	}
 	// 图片输入 token（如 gpt-image-2 的 /v1/images/edits 带图请求），
 	// 上游在 input_tokens_details.image_tokens 单独回传，用于图/文输入分价计费。
 	// 普通文本请求该字段为 0，走原路径行为不变。
-	imageInputTokens := firstPositiveGJSONInt(
+	imageInputTokens := clampNonNegativeInt(firstPositiveGJSONInt(
 		value.Get("input_tokens_details.image_tokens"),
 		value.Get("prompt_tokens_details.image_tokens"),
-	)
+	))
 	return OpenAIUsage{
-		InputTokens:                    int(inputTokens),
+		InputTokens:                    inputTokens,
 		ImageInputTokens:               imageInputTokens,
-		OutputTokens:                   int(outputTokens),
+		OutputTokens:                   outputTokens,
 		CacheCreationInputTokens:       cacheCreationTokens,
 		CacheCreation5mTokens:          max(int(value.Get("cache_creation.ephemeral_5m_input_tokens").Int()), 0),
 		CacheCreation1hTokens:          max(int(value.Get("cache_creation.ephemeral_1h_input_tokens").Int()), 0),
@@ -2605,7 +2612,7 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		cacheCreation1hTokensZero:      value.Get("cache_creation.ephemeral_1h_input_tokens").Exists() && value.Get("cache_creation.ephemeral_1h_input_tokens").Int() <= 0,
 		cacheCreationTTLDetailsPresent: cacheTTLPresent,
 		CacheReadInputTokens:           cacheReadTokens,
-		ImageOutputTokens:              int(imageOutputTokens),
+		ImageOutputTokens:              imageOutputTokens,
 	}, true
 }
 

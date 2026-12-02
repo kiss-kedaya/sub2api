@@ -577,6 +577,15 @@ func (r *usageBillingRepository) ApplyMediaBillingJob(ctx context.Context, id st
 		}
 	} else {
 		effectsCommand := cmd
+		if !bonusOnly && !effectsCommand.BalancePreauthorized && effectsCommand.SubscriptionID == nil &&
+			effectsCommand.BalanceCost > 0 && (effectsCommand.TeamID == nil || *effectsCommand.TeamID <= 0) {
+			if job.Intent.SubsiteSpreadEligible ||
+				(job.Intent.SubsiteSelfOperated && job.Intent.SubsiteFundingMode == service.SubsiteFundingModeBalanceOnly) ||
+				(job.SubsiteID != nil && *job.SubsiteID > 0) ||
+				(job.Intent.Usage.SubsiteID != nil && *job.Intent.Usage.SubsiteID > 0) {
+				effectsCommand.SyncBalanceForSubsiteSpread = true
+			}
+		}
 		if !bonusOnly && job.Kind == service.MediaBillingKindGrokVideo && job.SubscriptionID == nil {
 			holdResult, captureErr := r.captureMediaBillingVideoBalance(ctx, tx, job, cmd.BalanceCost)
 			if captureErr != nil {

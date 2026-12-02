@@ -763,13 +763,6 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 		// bonus_only consumption is already recorded in subsite_bonus_ledger; 0% platform cut, 0% owner commission.
 		return
 	}
-	if !input.IsSubscription && input.CollectedAmountUSD != nil {
-		collected := *input.CollectedAmountUSD
-		if math.IsNaN(collected) || math.IsInf(collected, 0) || collected <= 0 {
-			// Nothing was collected from positive balance (full overdraft): skip commission.
-			return
-		}
-	}
 
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -869,52 +862,63 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 
 	var billedDec, platformDec, spreadDec decimal.Decimal
 	if !input.IsSubscription && input.BilledAmountUSD > 0 {
-		var collectedDec *decimal.Decimal
+		var (
+			collectedDec *decimal.Decimal
+			zeroCollect  bool
+		)
 		if input.CollectedAmountUSD != nil {
-			c := decimal.NewFromFloat(*input.CollectedAmountUSD).Truncate(8)
-			if !c.IsPositive() {
-				return
-			}
-			collectedDec = &c
-		}
-		if input.SelfOperated && strings.TrimSpace(input.SelfOperatedFundingMode) == SubsiteFundingModeBalanceOnly {
-			effectiveBilledUSD := input.BilledAmountUSD
-			if collectedDec != nil && *input.CollectedAmountUSD < effectiveBilledUSD {
-				effectiveBilledUSD = *input.CollectedAmountUSD
-			}
-			if res.SubsiteStatus == SubsiteStatusActive {
-				billedDec, platformDec, spreadDec = ComputeSubsiteSelfOperatedSplitDecimal(effectiveBilledUSD)
+			collected := *input.CollectedAmountUSD
+			if math.IsNaN(collected) || math.IsInf(collected, 0) || collected <= 0 {
+				zeroCollect = true
 			} else {
-				billedDec = decimal.NewFromFloat(effectiveBilledUSD).Truncate(8)
-				platformDec = billedDec
-				spreadDec = decimal.Zero
-			}
-		} else {
-			fullBilled, fullPlatform, fullSpread := ComputeSubsiteSpreadDecimal(
-				input.BilledAmountUSD,
-				input.BaseCostUSD,
-				res.EffectiveRate,
-				res.FloorRate,
-				res.EligibleForSpread && res.SubsiteStatus == SubsiteStatusActive,
-			)
-			if collectedDec != nil && collectedDec.LessThan(fullBilled) {
-				// Overdraft cap: platform recovers its wholesale floor cost first from
-				// actually collected positive balance; only real collected surplus above
-				// platform floor generates owner spread commission.
-				billedDec = *collectedDec
-				if collectedDec.LessThanOrEqual(fullPlatform) {
-					platformDec = *collectedDec
-					spreadDec = decimal.Zero
+				c := decimal.NewFromFloat(collected).Truncate(8)
+				if !c.IsPositive() {
+					zeroCollect = true
 				} else {
-					platformDec = fullPlatform
-					maxSpread := collectedDec.Sub(fullPlatform).Truncate(8)
-					spreadDec = decimal.Min(fullSpread, maxSpread)
-					if spreadDec.IsNegative() {
-						spreadDec = decimal.Zero
-					}
+					collectedDec = &c
+				}
+			}
+		}
+		if !zeroCollect {
+			if input.SelfOperated && strings.TrimSpace(input.SelfOperatedFundingMode) == SubsiteFundingModeBalanceOnly {
+				effectiveBilledUSD := input.BilledAmountUSD
+				if collectedDec != nil && *input.CollectedAmountUSD < effectiveBilledUSD {
+					effectiveBilledUSD = *input.CollectedAmountUSD
+				}
+				if res.SubsiteStatus == SubsiteStatusActive {
+					billedDec, platformDec, spreadDec = ComputeSubsiteSelfOperatedSplitDecimal(effectiveBilledUSD)
+				} else {
+					billedDec = decimal.NewFromFloat(effectiveBilledUSD).Truncate(8)
+					platformDec = billedDec
+					spreadDec = decimal.Zero
 				}
 			} else {
-				billedDec, platformDec, spreadDec = fullBilled, fullPlatform, fullSpread
+				fullBilled, fullPlatform, fullSpread := ComputeSubsiteSpreadDecimal(
+					input.BilledAmountUSD,
+					input.BaseCostUSD,
+					res.EffectiveRate,
+					res.FloorRate,
+					res.EligibleForSpread && res.SubsiteStatus == SubsiteStatusActive,
+				)
+				if collectedDec != nil && collectedDec.LessThan(fullBilled) {
+					// Overdraft cap: platform recovers its wholesale floor cost first from
+					// actually collected positive balance; only real collected surplus above
+					// platform floor generates owner spread commission.
+					billedDec = *collectedDec
+					if collectedDec.LessThanOrEqual(fullPlatform) {
+						platformDec = *collectedDec
+						spreadDec = decimal.Zero
+					} else {
+						platformDec = fullPlatform
+						maxSpread := collectedDec.Sub(fullPlatform).Truncate(8)
+						spreadDec = decimal.Min(fullSpread, maxSpread)
+						if spreadDec.IsNegative() {
+							spreadDec = decimal.Zero
+						}
+					}
+				} else {
+					billedDec, platformDec, spreadDec = fullBilled, fullPlatform, fullSpread
+				}
 			}
 		}
 	}

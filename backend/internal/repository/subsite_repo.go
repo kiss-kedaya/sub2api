@@ -206,7 +206,8 @@ func lockUserSubsiteTeamsForDetachTx(ctx context.Context, tx *sql.Tx, userID int
 		               AND (
 		                   ti.invitee_user_id = $1
 		                   OR (
-		                       ti.invitee_email <> ''
+		                       ti.invitee_user_id IS NULL
+		                       AND ti.invitee_email <> ''
 		                       AND EXISTS (
 		                           SELECT 1
 		                             FROM users u
@@ -219,7 +220,7 @@ func lockUserSubsiteTeamsForDetachTx(ctx context.Context, tx *sql.Tx, userID int
 		        )
 		    )
 		  ORDER BY t.id ASC
-		  FOR UPDATE`,
+		  FOR UPDATE OF t`,
 		userID,
 	)
 	if err != nil {
@@ -330,7 +331,8 @@ func detachUserFromSubsiteTeamsTx(ctx context.Context, tx *sql.Tx, userID int64)
 		    AND (
 		        ti.invitee_user_id = $1
 		        OR (
-		            ti.invitee_email <> ''
+		            ti.invitee_user_id IS NULL
+		            AND ti.invitee_email <> ''
 		            AND EXISTS (
 		                SELECT 1
 		                  FROM users u
@@ -2295,10 +2297,12 @@ func parseSubsiteRedeemCodeFundingSource(subsiteID int64, sourceRef string) (str
 		return "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")
 	}
 	ref := strings.TrimSpace(sourceRef)
-	if strings.HasPrefix(ref, fmt.Sprintf("subsite:%d:fund:balance:", subsiteID)) {
+	balPrefix := fmt.Sprintf("subsite:%d:fund:balance:", subsiteID)
+	if strings.HasPrefix(ref, balPrefix) && strings.TrimSpace(strings.TrimPrefix(ref, balPrefix)) != "" {
 		return "balance", nil
 	}
-	if strings.HasPrefix(ref, fmt.Sprintf("subsite:%d:fund:commission:", subsiteID)) {
+	commPrefix := fmt.Sprintf("subsite:%d:fund:commission:", subsiteID)
+	if strings.HasPrefix(ref, commPrefix) && strings.TrimSpace(strings.TrimPrefix(ref, commPrefix)) != "" {
 		return "commission", nil
 	}
 	return "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")

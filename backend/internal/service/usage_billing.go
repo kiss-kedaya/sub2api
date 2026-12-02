@@ -74,6 +74,12 @@ type UsageBillingCommand struct {
 	SubsiteSelfOperated bool    `json:"subsite_self_operated,omitempty"`
 	SubsiteFundingMode  string  `json:"subsite_funding_mode,omitempty"`
 	SubsiteBonusCost    float64 `json:"subsite_bonus_cost,omitempty"`
+
+	// SyncBalanceForSubsiteSpread forces synchronous users.balance deduction even when
+	// balance merge settlement is enabled so subsite spread settlement always receives
+	// an authoritative CollectedAmount and never credits uncapped overdraft commissions.
+	// Excluded from buildUsageBillingFingerprint for cross-version retry compatibility.
+	SyncBalanceForSubsiteSpread bool `json:"sync_balance_for_subsite_spread,omitempty"`
 }
 
 func (c *UsageBillingCommand) Normalize() {

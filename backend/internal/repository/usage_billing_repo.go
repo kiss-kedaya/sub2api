@@ -325,7 +325,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 				result.FallbackChargedUserID = teamRes.FallbackOwnerUserID
 				result.TeamBudgetExhausted = teamRes.BudgetExhausted
 				result.TeamMemberQuotaExhausted = teamRes.MemberQuotaExhausted
-			} else if r.balanceMergeSettlementActive() {
+			} else if !cmd.SyncBalanceForSubsiteSpread && r.balanceMergeSettlementActive() {
 				// 合并结算：只把扣费作为不可变事件持久化到队列（与 dedup 认领同一事务，
 				// 因此和直接扣费一样精确一次）。真正的 users.balance 更新由
 				// UsageBalanceSettlementWorker 按用户合并执行，同一用户的并发扣费不再

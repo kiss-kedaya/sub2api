@@ -16,22 +16,30 @@ func (s *BalancePreauthorizationService) RecoverBalancePreauthorization(
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
 ) error {
+	_, _, err := s.recoverBalancePreauthorizationWithResult(ctx, record)
+	return err
+}
+
+func (s *BalancePreauthorizationService) recoverBalancePreauthorizationWithResult(
+	ctx context.Context,
+	record BalancePreauthorizationRecord,
+) (LiveBalanceResult, bool, error) {
 	if s == nil || s.wallet == nil || s.repo == nil {
-		return balancePreauthorizationUnavailable(errors.New("balance preauthorization recovery dependency is unavailable"))
+		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(errors.New("balance preauthorization recovery dependency is unavailable"))
 	}
 	if strings.TrimSpace(record.RequestID) == "" || record.APIKeyID <= 0 || record.UserID <= 0 ||
 		record.HoldAmount < 0 || record.Amount < 0 ||
 		math.IsNaN(record.HoldAmount) || math.IsInf(record.HoldAmount, 0) ||
 		math.IsNaN(record.Amount) || math.IsInf(record.Amount, 0) {
-		return balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
+		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
 	}
 	ctx = nonNilContext(ctx)
 	switch record.Status {
 	case BalanceSettlementPrepared:
 		if err := s.repo.BeginBalancePreauthorizationRefund(ctx, record.RequestID, record.APIKeyID); err != nil {
-			return balancePreauthorizationUnavailable(err)
+			return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 		}
-		return s.recoverBalancePreauthorizationRefund(ctx, record)
+		return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
 	case BalanceSettlementAuthorized:
 		if strings.HasPrefix(strings.TrimSpace(record.RequestID), BalancePreauthorizationDirectPGHoldPrefix) {
 			// Direct PG holds (batch image / async video) atomically transition
@@ -40,14 +48,14 @@ func (s *BalancePreauthorizationService) RecoverBalancePreauthorization(
 			// crashed BEFORE the PG hold tx committed, so refunding Redis is
 			// exact and avoids charging for a hold that never occurred in PG.
 			if err := s.repo.BeginBalancePreauthorizationRefund(ctx, record.RequestID, record.APIKeyID); err != nil {
-				return balancePreauthorizationUnavailable(err)
+				return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 			}
-			return s.recoverBalancePreauthorizationRefund(ctx, record)
+			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
 		}
 		var err error
 		record, err = s.reconcileAuthorizedBalancePreauthorizationHold(ctx, record)
 		if err != nil {
-			return err
+			return LiveBalanceResult{}, false, err
 		}
 		// Redis authorization succeeded, but the process may have crashed after
 		// returning a successful provider response and before its in-memory usage
@@ -60,19 +68,19 @@ func (s *BalancePreauthorizationService) RecoverBalancePreauthorization(
 		if err := s.repo.BeginBalancePreauthorizationFinalization(
 			ctx, record.RequestID, record.APIKeyID, record.Amount, record.RequestFingerprint,
 		); err != nil {
-			return balancePreauthorizationUnavailable(err)
+			return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 		}
 		if record.Amount == 0 {
-			return s.recoverBalancePreauthorizationRefund(ctx, record)
+			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
 		}
-		return s.recoverBalancePreauthorizationSettlement(ctx, record)
+		return s.recoverBalancePreauthorizationSettlementWithResult(ctx, record)
 	case BalanceSettlementFinalizationPending:
 		if QuantizeUsageBillingAmount(record.Amount) == 0 {
-			return s.recoverBalancePreauthorizationRefund(ctx, record)
+			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
 		}
-		return s.recoverBalancePreauthorizationSettlement(ctx, record)
+		return s.recoverBalancePreauthorizationSettlementWithResult(ctx, record)
 	default:
-		return balancePreauthorizationUnavailable(fmt.Errorf("unsupported recoverable balance preauthorization status %d", record.Status))
+		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(fmt.Errorf("unsupported recoverable balance preauthorization status %d", record.Status))
 	}
 }
 
@@ -176,13 +184,13 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationRefund(
 	return nil
 }
 
-func (s *BalancePreauthorizationService) recoverBalancePreauthorizationSettlement(
+func (s *BalancePreauthorizationService) recoverBalancePreauthorizationSettlementWithResult(
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
-) error {
+) (LiveBalanceResult, bool, error) {
 	actual := QuantizeUsageBillingAmount(record.Amount)
 	if strings.TrimSpace(record.RequestFingerprint) == "" {
-		return balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
+		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(ErrInvalidBillingPreauthorizationEstimate)
 	}
 	attemptID := BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID)
 	var result LiveBalanceResult
@@ -190,20 +198,20 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationSettlemen
 	if record.TeamID != nil && *record.TeamID > 0 {
 		teamWallet, ok := s.wallet.(TeamLiveBalanceWallet)
 		if !ok {
-			return balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
+			return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(errors.New("team live balance wallet is unavailable"))
 		}
 		result, err = teamWallet.FinalizeTeamLiveBalance(ctx, *record.TeamID, attemptID, actual)
 	} else {
 		result, err = s.wallet.FinalizeLiveBalance(ctx, record.UserID, attemptID, actual)
 	}
 	if err != nil {
-		return balancePreauthorizationUnavailable(err)
+		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 	}
 	if !liveBalanceFinalizationSucceeded(result, actual) {
-		return balancePreauthorizationUnavailable(fmt.Errorf("recover settlement returned outcome=%d state=%d", result.Outcome, result.State))
+		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(fmt.Errorf("recover settlement returned outcome=%d state=%d", result.Outcome, result.State))
 	}
 	if err := s.repo.CompleteBalancePreauthorizationSettlement(ctx, record.RequestID, record.APIKeyID); err != nil {
-		return balancePreauthorizationUnavailable(err)
+		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 	}
-	return nil
+	return result, true, nil
 }

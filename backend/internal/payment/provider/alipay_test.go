@@ -507,4 +507,15 @@ func TestAlipayRefundReturnsDistinctOutRequestNoPerInstallment(t *testing.T) {
 	if len(observedOutRequestNos) != 2 || observedOutRequestNos[0] != "rf-500-inst-1" || observedOutRequestNos[1] != "rf-500-inst-2" {
 		t.Fatalf("unexpected out_request_nos: %#v", observedOutRequestNos)
 	}
+
+	// Empty IdempotencyKey and empty OrderID falls back to result.TradeNo (not bare "_refund").
+	respFallback, err := prov.Refund(context.Background(), payment.RefundRequest{
+		Amount: "10.00",
+	})
+	if err != nil {
+		t.Fatalf("fallback refund failed: %v", err)
+	}
+	if respFallback.RefundID != "2026120222001400001" {
+		t.Fatalf("fallback RefundID = %q, want %q", respFallback.RefundID, "2026120222001400001")
+	}
 }

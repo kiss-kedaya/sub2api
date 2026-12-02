@@ -1435,28 +1435,28 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 
 		patch := &sseUsagePatch{}
 		if v, ok := parseSSEUsageInt(usageObj["output_tokens"]); ok {
-			patch.outputTokens = v
+			patch.outputTokens = clampNonNegativeInt(v)
 			patch.hasOutputTokens = true
 		}
 		patch.hasInputTokens = true
 		if v, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok {
-			patch.inputTokens = v
+			patch.inputTokens = clampNonNegativeInt(v)
 		}
 		patch.hasCacheCreationInput = true
 		if v, ok := parseSSEUsageInt(usageObj["cache_creation_input_tokens"]); ok {
-			patch.cacheCreationInputTokens = v
+			patch.cacheCreationInputTokens = clampNonNegativeInt(v)
 		}
 		patch.hasCacheReadInput = true
 		if v, ok := parseSSEUsageInt(usageObj["cache_read_input_tokens"]); ok {
-			patch.cacheReadInputTokens = v
+			patch.cacheReadInputTokens = clampNonNegativeInt(v)
 		}
 		if cc, ok := usageObj["cache_creation"].(map[string]any); ok {
 			if v, exists := parseSSEUsageInt(cc["ephemeral_5m_input_tokens"]); exists {
-				patch.cacheCreation5mTokens = v
+				patch.cacheCreation5mTokens = clampNonNegativeInt(v)
 				patch.hasCacheCreation5m = true
 			}
 			if v, exists := parseSSEUsageInt(cc["ephemeral_1h_input_tokens"]); exists {
-				patch.cacheCreation1hTokens = v
+				patch.cacheCreation1hTokens = clampNonNegativeInt(v)
 				patch.hasCacheCreation1h = true
 			}
 		}
@@ -1488,22 +1488,25 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		// uncached-input bucket disappears from billing.
 		hasPositiveInputUsage := sseDeltaReportsPositiveInputUsage(usageObj)
 		if v, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok {
+			v = clampNonNegativeInt(v)
 			if v != 0 || sseDeltaReportsPositiveCacheUsage(usageObj) {
 				patch.inputTokens = v
 				patch.hasInputTokens = true
 			}
 		}
 		if v, ok := parseSSEUsageInt(usageObj["output_tokens"]); ok {
-			patch.outputTokens = v
+			patch.outputTokens = clampNonNegativeInt(v)
 			patch.hasOutputTokens = true
 		}
 		if v, ok := parseSSEUsageInt(usageObj["cache_creation_input_tokens"]); ok {
+			v = clampNonNegativeInt(v)
 			if v != 0 || hasPositiveInputUsage {
 				patch.cacheCreationInputTokens = v
 				patch.hasCacheCreationInput = true
 			}
 		}
 		if v, ok := parseSSEUsageInt(usageObj["cache_read_input_tokens"]); ok {
+			v = clampNonNegativeInt(v)
 			if v != 0 || hasPositiveInputUsage {
 				patch.cacheReadInputTokens = v
 				patch.hasCacheReadInput = true
@@ -1511,11 +1514,11 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		}
 		if cc, ok := usageObj["cache_creation"].(map[string]any); ok {
 			if v, exists := parseSSEUsageInt(cc["ephemeral_5m_input_tokens"]); exists {
-				patch.cacheCreation5mTokens = v
+				patch.cacheCreation5mTokens = clampNonNegativeInt(v)
 				patch.hasCacheCreation5m = true
 			}
 			if v, exists := parseSSEUsageInt(cc["ephemeral_1h_input_tokens"]); exists {
-				patch.cacheCreation1hTokens = v
+				patch.cacheCreation1hTokens = clampNonNegativeInt(v)
 				patch.hasCacheCreation1h = true
 			}
 		}
@@ -1800,9 +1803,10 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	cc5m := gjson.GetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens")
 	cc1h := gjson.GetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens")
 	if cc5m.Exists() || cc1h.Exists() {
-		response.Usage.CacheCreation5mTokens = int(cc5m.Int())
-		response.Usage.CacheCreation1hTokens = int(cc1h.Int())
+		response.Usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
+		response.Usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
 	}
+	clampNonNegativeClaudeUsage(&response.Usage)
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens
 	if response.Usage.CacheReadInputTokens == 0 {

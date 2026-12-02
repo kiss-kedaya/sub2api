@@ -17,6 +17,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // --- Helpers for P0 security unit tests ---
@@ -81,6 +82,8 @@ type p0SecSubsiteRepoStub struct {
 	subsites         map[int64]*Subsite
 	wallet           *SubsiteWallet
 	credits          []SubsiteCommissionCreditInput
+	hourlyDeltas     []SubsiteUsageDeltaInput
+	dailyDeltas      []SubsiteUsageDeltaInput
 	atomicTarget     string
 	atomicRefunded   decimal.Decimal
 	atomicErr        error
@@ -165,11 +168,13 @@ func (r *p0SecSubsiteRepoStub) CreditFrozenCommissionAtomic(_ context.Context, i
 	return true, nil
 }
 
-func (r *p0SecSubsiteRepoStub) UpsertUsageHourlyDelta(_ context.Context, _ SubsiteUsageDeltaInput) error {
+func (r *p0SecSubsiteRepoStub) UpsertUsageHourlyDelta(_ context.Context, in SubsiteUsageDeltaInput) error {
+	r.hourlyDeltas = append(r.hourlyDeltas, in)
 	return nil
 }
 
-func (r *p0SecSubsiteRepoStub) UpsertUsageDailyDelta(_ context.Context, _ SubsiteUsageDeltaInput) error {
+func (r *p0SecSubsiteRepoStub) UpsertUsageDailyDelta(_ context.Context, in SubsiteUsageDeltaInput) error {
+	r.dailyDeltas = append(r.dailyDeltas, in)
 	return nil
 }
 
@@ -409,15 +414,17 @@ func TestP0_3_InlineAvatar_DecompressionBombAndCorruptPNGRejected(t *testing.T) 
 		require.ErrorIs(t, err, ErrAvatarTooLarge)
 	})
 
-	t.Run("accepts valid small PNG avatar", func(t *testing.T) {
+	t.Run("accepts valid small PNG avatar and strips arbitrary data-URL parameters", func(t *testing.T) {
 		var buf bytes.Buffer
 		require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 16, 16))))
-		payload := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+		cleanB64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+		payload := "data:image/png;charset=utf-8;foo=bar;base64," + cleanB64
 
 		out, err := normalizeInlineUserAvatarInput(payload)
 		require.NoError(t, err)
 		require.Equal(t, "image/png", out.ContentType)
 		require.Equal(t, buf.Len(), out.ByteSize)
+		require.Equal(t, "data:image/png;base64,"+cleanB64, out.URL)
 	})
 }
 
@@ -437,7 +444,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 		return repo, NewSubsiteService(repo, nil, nil, nil, nil, nil)
 	}
 
-	t.Run("zero collected amount skips spread commission completely", func(t *testing.T) {
+	t.Run("zero collected amount skips spread commission completely while preserving usage rollups", func(t *testing.T) {
 		repo, subSvc := newFixture()
 		collected := 0.0
 		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
@@ -449,12 +456,39 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 			BaseCostUSD:          1.0,
 			BilledAmountUSD:      100.0,
 			CollectedAmountUSD:   &collected,
+			Tokens:               4321,
 			HasFrozenRates:       true,
 			AppliedEffectiveRate: 100.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
 		})
 		require.Empty(t, repo.credits, "zero collected balance must yield zero owner commission")
+		require.Len(t, repo.hourlyDeltas, 1, "zero collection must preserve hourly request/token rollup")
+		require.Len(t, repo.dailyDeltas, 1, "zero collection must preserve daily request/token rollup")
+		require.Equal(t, int64(4321), repo.hourlyDeltas[0].Tokens)
+		require.True(t, repo.hourlyDeltas[0].BilledAmount.IsZero())
+		require.True(t, repo.hourlyDeltas[0].SpreadAmount.IsZero())
+
+		// Sub-1e-8 positive collected value that truncates to 0 must also preserve rollups with zero commission.
+		tiny := 1e-10
+		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+			User:                 &User{ID: 101, SubsiteID: &subID},
+			UserID:               101,
+			GroupID:              &gid,
+			SourceType:           SubsiteLedgerSourceUsage,
+			SourceRefID:          "req-overdraft-tiny-trunc-zero",
+			BaseCostUSD:          1.0,
+			BilledAmountUSD:      100.0,
+			CollectedAmountUSD:   &tiny,
+			Tokens:               123,
+			HasFrozenRates:       true,
+			AppliedEffectiveRate: 100.0,
+			AppliedFloorRate:     1.0,
+			SpreadEligible:       true,
+		})
+		require.Empty(t, repo.credits)
+		require.Len(t, repo.hourlyDeltas, 2)
+		require.Equal(t, int64(123), repo.hourlyDeltas[1].Tokens)
 	})
 
 	t.Run("high-markup overdraft where collected <= platform floor yields zero commission", func(t *testing.T) {
@@ -646,6 +680,270 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 			SubsiteSpreadEligible: true,
 		}))
 		require.Len(t, repo.credits, 1, "cached content with zero collected must not add a second commission credit")
+		require.Len(t, repo.hourlyDeltas, 2, "cached content with zero collected must still record usage rollup")
+	})
+
+	t.Run("deferred merge-settlement result without CollectedAmount fails closed and buildUsageBillingCommand forces sync for subsite users", func(t *testing.T) {
+		repo, subSvc := newFixture()
+		// Even if a deferred result with nil CollectedAmount reaches gateway/media/cached-content callers,
+		// it must fail closed (0 commission) rather than granting uncapped spread.
+		deferredRes := &UsageBillingApplyResult{
+			Applied:                   true,
+			BalanceSettlementDeferred: true,
+		}
+		collectedPtr := resolveSubsiteSpreadCollectedAmount(deferredRes, 100.0, false)
+		require.NotNil(t, collectedPtr)
+		require.Equal(t, 0.0, *collectedPtr)
+
+		billingRepo := &p0SecUsageBillingRepoStub{res: deferredRes}
+		applied, err := applyUsageBilling(ctx, "req-deferred-fail-closed", &UsageLog{
+			RequestID:  "req-deferred-fail-closed",
+			UserID:     101,
+			GroupID:    &gid,
+			TotalCost:  1.0,
+			ActualCost: 100.0,
+			CreatedAt:  time.Now(),
+		}, &postUsageBillingParams{
+			Cost:                  &CostBreakdown{TotalCost: 1.0, ActualCost: 100.0},
+			User:                  &User{ID: 101, SubsiteID: &subID},
+			APIKey:                &APIKey{ID: 1, UserID: 101, GroupID: &gid},
+			Account:               &Account{ID: 1},
+			SubsiteHasFrozenRates: true,
+			SubsiteEffectiveRate:  100.0,
+			SubsiteFloorRate:      1.0,
+			SubsiteSpreadEligible: true,
+		}, &billingDeps{
+			deferredService: &DeferredService{},
+			subsiteService:  subSvc,
+		}, billingRepo)
+		require.NoError(t, err)
+		require.True(t, applied)
+		require.Empty(t, repo.credits, "deferred debit without collection info must not credit uncapped commission")
+		require.Len(t, repo.hourlyDeltas, 1)
+
+		// buildUsageBillingCommand marks subsite balance charges SyncBalanceForSubsiteSpread=true
+		// without changing RequestFingerprint, while leaving main-site users on merge settlement.
+		subCmd := buildUsageBillingCommand("req-fp-1", nil, &postUsageBillingParams{
+			Cost:                  &CostBreakdown{TotalCost: 1.0, ActualCost: 10.0},
+			User:                  &User{ID: 101, SubsiteID: &subID},
+			APIKey:                &APIKey{ID: 1, UserID: 101, GroupID: &gid},
+			Account:               &Account{ID: 1},
+			SubsiteSpreadEligible: true,
+		})
+		mainCmd := buildUsageBillingCommand("req-fp-1", nil, &postUsageBillingParams{
+			Cost:    &CostBreakdown{TotalCost: 1.0, ActualCost: 10.0},
+			User:    &User{ID: 101},
+			APIKey:  &APIKey{ID: 1, UserID: 101, GroupID: &gid},
+			Account: &Account{ID: 1},
+		})
+		require.True(t, subCmd.SyncBalanceForSubsiteSpread)
+		require.False(t, mainCmd.SyncBalanceForSubsiteSpread)
+		require.Equal(t, mainCmd.RequestFingerprint, subCmd.RequestFingerprint, "SyncBalanceForSubsiteSpread must not alter RequestFingerprint")
+	})
+
+	t.Run("preauthorized overdraft caps commission across gateway, media, and cached content without penalizing concurrent held requests", func(t *testing.T) {
+		// Unit verification of exact preauth collection math:
+		// 1) User had $4, held $0.01, finalized $10 -> walletAfter = -$6 -> collected = $4.
+		c1, od1 := computePreauthFinalizedCollectedAmount(10.0, 0.01, -6.0)
+		require.True(t, od1)
+		require.InDelta(t, 4.0, c1, 1e-9)
+
+		// 2) Concurrent hold preservation: Req B held $9.99 (fully pre-paid), Req A overdrafted wallet to -$99.99.
+		// Req B finalizes $9.99 -> excess=0 -> full $9.99 collected, NOT overdrafted.
+		c2, od2 := computePreauthFinalizedCollectedAmount(9.99, 9.99, -99.99)
+		require.False(t, od2)
+		require.InDelta(t, 9.99, c2, 1e-9)
+
+		// 3) End-to-end gateway applyUsageBilling with PREAUTH=true overdraft:
+		// User had $1.00, held $0.01, billed $100.00 (floor $0.01, 10000x markup) -> walletAfter = -$99.00.
+		// Spread must be capped at $1.00 - $0.01 = $0.99 (NOT $99.99).
+		repo, subSvc := newFixture()
+		preauthWallet := &p0SecPreauthWalletStub{
+			finalizeRes: LiveBalanceResult{
+				Outcome:          LiveBalanceOutcomeApplied,
+				State:            LiveBalanceAttemptFinalized,
+				AvailableBalance: -99.00,
+				ReservedAmount:   0.01,
+				ActualAmount:     100.0,
+			},
+		}
+		preauthRepo := &p0SecPreauthRepoStub{}
+		preauthSvc := &BalancePreauthorizationService{
+			wallet: preauthWallet,
+			repo:   preauthRepo,
+		}
+		guard := &BalancePreauthorizationGuard{
+			core: &balancePreauthorizationGuardCore{
+				service:    preauthSvc,
+				requestID:  "req-preauth-overdraft-1",
+				apiKeyID:   1,
+				userID:     101,
+				attemptID:  "att-1",
+				holdAmount: 0.01,
+				ownerToken: 1,
+			},
+			ownerToken: 1,
+		}
+		preauthCtx := ContextWithBalancePreauthorizationGuard(ctx, guard)
+		applied, err := applyUsageBilling(preauthCtx, "req-preauth-overdraft-1", &UsageLog{
+			RequestID:  "req-preauth-overdraft-1",
+			UserID:     101,
+			GroupID:    &gid,
+			TotalCost:  0.01,
+			ActualCost: 100.0,
+			CreatedAt:  time.Now(),
+		}, &postUsageBillingParams{
+			Cost:                  &CostBreakdown{TotalCost: 0.01, ActualCost: 100.0},
+			User:                  &User{ID: 101, SubsiteID: &subID},
+			APIKey:                &APIKey{ID: 1, UserID: 101, GroupID: &gid},
+			Account:               &Account{ID: 1},
+			SubsiteHasFrozenRates: true,
+			SubsiteEffectiveRate:  10000.0,
+			SubsiteFloorRate:      1.0,
+			SubsiteSpreadEligible: true,
+		}, &billingDeps{
+			deferredService: &DeferredService{},
+			subsiteService:  subSvc,
+		}, &p0SecUsageBillingRepoStub{
+			res: &UsageBillingApplyResult{
+				Applied:                    true,
+				BalanceFinalizationPending: true,
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, applied)
+		require.Len(t, repo.credits, 1)
+		require.True(t, repo.credits[0].BilledAmount.Equal(decimal.RequireFromString("1")), "billed capped to collected $1")
+		require.True(t, repo.credits[0].PlatformCost.Equal(decimal.RequireFromString("0.01")), "platform floor $0.01 recovered first")
+		require.True(t, repo.credits[0].SpreadAmount.Equal(decimal.RequireFromString("0.99")), "spread capped to $0.99 instead of $99.99")
+
+		// 4) End-to-end media billing with PREAUTH=true overdraft (SettleConsumptionSpread runs AFTER guard.Finalize):
+		mediaGuard := &BalancePreauthorizationGuard{
+			core: &balancePreauthorizationGuardCore{
+				service:    preauthSvc,
+				requestID:  "req-media-preauth-od",
+				apiKeyID:   1,
+				userID:     101,
+				attemptID:  "att-media-1",
+				holdAmount: 0.01,
+				ownerToken: 1,
+			},
+			ownerToken: 1,
+		}
+		preauthWallet.finalizeRes = LiveBalanceResult{
+			Outcome:          LiveBalanceOutcomeApplied,
+			State:            LiveBalanceAttemptFinalized,
+			AvailableBalance: -9.0,
+			ReservedAmount:   0.01,
+			ActualAmount:     10.0,
+		}
+		mediaRepo := &p0SecMediaBillingRepoStub{
+			applyRes: &UsageBillingApplyResult{
+				Applied:                    true,
+				BalanceFinalizationPending: true,
+			},
+		}
+		openaiSvc := &OpenAIGatewayService{
+			mediaBillingJobs: mediaRepo,
+			usageLogRepo:     &p0SecUsageLogRepoStub{},
+			subsiteService:   subSvc,
+		}
+		mediaJob := &MediaBillingJob{
+			ID:      "media_preauth_od",
+			Kind:    MediaBillingKindImage,
+			UserID:  101,
+			GroupID: gid,
+			Intent: &MediaBillingIntent{
+				Command: UsageBillingCommand{
+					RequestID:            "req-media-preauth-od",
+					RequestFingerprint:   "fp-media-preauth-od",
+					UserID:               101,
+					APIKeyID:             1,
+					AccountID:            1,
+					BalanceCost:          10.0,
+					BalancePreauthorized: true,
+				},
+				Usage: UsageLog{
+					RequestID:  "req-media-preauth-od",
+					UserID:     101,
+					APIKeyID:   1,
+					AccountID:  1,
+					GroupID:    &gid,
+					TotalCost:  1.0,
+					ActualCost: 10.0,
+					CreatedAt:  time.Now(),
+				},
+				SubsiteHasFrozenRates: true,
+				SubsiteEffectiveRate:  10.0,
+				SubsiteFloorRate:      1.0,
+				SubsiteSpreadEligible: true,
+			},
+		}
+		// User had $1.00, floor=$1.00, billed=$10.00 -> collected=$1.00 <= floor=$1.00 -> 0 commission!
+		require.NoError(t, openaiSvc.settleMediaBillingJob(ctx, mediaJob, mediaGuard))
+		require.Len(t, repo.credits, 1, "media preauth overdraft collecting <= floor must not credit commission")
+
+		// 5) End-to-end cached content charge with PREAUTH=true partial overdraft:
+		// User had $4.00, held $0.01, billed $10.00 (floor=$1.00) -> walletAfter = -$6.00 -> collected=$4.00 -> spread=$3.00.
+		preauthWallet.finalizeRes = LiveBalanceResult{
+			Outcome:          LiveBalanceOutcomeApplied,
+			State:            LiveBalanceAttemptFinalized,
+			AvailableBalance: -6.0,
+			ReservedAmount:   0.01,
+			ActualAmount:     10.0,
+		}
+		ccReqID := GeminiCachedContentUsageRequestIDPrefix + "preauth-od"
+		ccGuard := &BalancePreauthorizationGuard{
+			core: &balancePreauthorizationGuardCore{
+				service:    preauthSvc,
+				requestID:  ccReqID,
+				apiKeyID:   1,
+				userID:     101,
+				attemptID:  "att-cc-1",
+				holdAmount: 0.01,
+				ownerToken: 1,
+			},
+			ownerToken: 1,
+		}
+		gwSvc := &GatewayService{
+			usageBillingRepo: &p0SecUsageBillingRepoStub{
+				res: &UsageBillingApplyResult{
+					Applied:                    true,
+					BalanceFinalizationPending: true,
+				},
+			},
+			usageLogRepo:   &p0SecUsageLogRepoStub{},
+			subsiteService: subSvc,
+		}
+		require.NoError(t, gwSvc.ApplyCachedContentCharge(ContextWithBalancePreauthorizationGuard(ctx, ccGuard), &MediaBillingIntent{
+			Command: UsageBillingCommand{
+				RequestID:            ccReqID,
+				RequestFingerprint:   "fp-cc-preauth-od",
+				UserID:               101,
+				APIKeyID:             1,
+				AccountID:            1,
+				BalanceCost:          10.0,
+				BalancePreauthorized: true,
+			},
+			Usage: UsageLog{
+				RequestID:  ccReqID,
+				UserID:     101,
+				APIKeyID:   1,
+				AccountID:  1,
+				GroupID:    &gid,
+				TotalCost:  1.0,
+				ActualCost: 10.0,
+				CreatedAt:  time.Now(),
+			},
+			SubsiteHasFrozenRates: true,
+			SubsiteEffectiveRate:  10.0,
+			SubsiteFloorRate:      1.0,
+			SubsiteSpreadEligible: true,
+		}))
+		require.Len(t, repo.credits, 2)
+		require.True(t, repo.credits[1].BilledAmount.Equal(decimal.NewFromInt(4)))
+		require.True(t, repo.credits[1].PlatformCost.Equal(decimal.NewFromInt(1)))
+		require.True(t, repo.credits[1].SpreadAmount.Equal(decimal.NewFromInt(3)), "cached content preauth overdraft must cap spread at collected(4)-floor(1)=3")
 	})
 }
 
@@ -769,6 +1067,94 @@ func TestP0_5_NegativeTokensClampedToZero(t *testing.T) {
 		require.Equal(t, 0, capturedCmd.OutputTokens)
 		require.GreaterOrEqual(t, capturedCmd.BalanceCost, 0.0)
 	})
+
+	t.Run("non-passthrough Anthropic SSE and OpenAI GJSON clamp negative tokens without wiping message_start", func(t *testing.T) {
+		gw := &GatewayService{}
+		sseUsage := &ClaudeUsage{}
+		p1 := gw.extractSSEUsagePatch(map[string]any{
+			"type": "message_start",
+			"message": map[string]any{
+				"usage": map[string]any{
+					"input_tokens":                float64(1000),
+					"output_tokens":               float64(-5),
+					"cache_creation_input_tokens": float64(-10),
+					"cache_read_input_tokens":     float64(-20),
+				},
+			},
+		})
+		mergeSSEUsagePatch(sseUsage, p1)
+		require.Equal(t, 1000, sseUsage.InputTokens)
+		require.Equal(t, 0, sseUsage.OutputTokens)
+		require.Equal(t, 0, sseUsage.CacheCreationInputTokens)
+		require.Equal(t, 0, sseUsage.CacheReadInputTokens)
+
+		// Negative input_tokens in message_delta clamps to 0 and must NOT wipe valid message_start input_tokens.
+		p2 := gw.extractSSEUsagePatch(map[string]any{
+			"type": "message_delta",
+			"usage": map[string]any{
+				"input_tokens":  float64(-50),
+				"output_tokens": float64(-200),
+			},
+		})
+		mergeSSEUsagePatch(sseUsage, p2)
+		require.Equal(t, 1000, sseUsage.InputTokens, "negative message_delta input_tokens must not wipe message_start input_tokens")
+		require.Equal(t, 0, sseUsage.OutputTokens)
+
+		// openAIUsageFromGJSON clamps negative input/output/image tokens before reasoning adjustments.
+		parsed := gjson.Parse(`{"input_tokens":-100,"output_tokens":-200,"total_tokens":-50,"output_tokens_details":{"image_tokens":-15,"reasoning_tokens":50}}`)
+		ou, ok := openAIUsageFromGJSON(parsed)
+		require.True(t, ok)
+		require.Equal(t, 0, ou.InputTokens)
+		require.GreaterOrEqual(t, ou.OutputTokens, 0)
+		require.Equal(t, 0, ou.ImageOutputTokens)
+	})
+}
+
+type p0SecPreauthWalletStub struct {
+	finalizeRes LiveBalanceResult
+	refundRes   LiveBalanceResult
+}
+
+func (w *p0SecPreauthWalletStub) AuthorizeLiveBalance(_ context.Context, _ int64, _ string, _, _ float64) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+
+func (w *p0SecPreauthWalletStub) TopUpLiveBalance(_ context.Context, _ int64, _ string, _ float64) (LiveBalanceResult, error) {
+	return LiveBalanceResult{}, nil
+}
+
+func (w *p0SecPreauthWalletStub) FinalizeLiveBalance(_ context.Context, _ int64, _ string, _ float64) (LiveBalanceResult, error) {
+	return w.finalizeRes, nil
+}
+
+func (w *p0SecPreauthWalletStub) RefundLiveBalance(_ context.Context, _ int64, _ string) (LiveBalanceResult, error) {
+	return w.refundRes, nil
+}
+
+type p0SecPreauthRepoStub struct{}
+
+func (r *p0SecPreauthRepoStub) PrepareBalancePreauthorization(_ context.Context, _ *BalancePreauthorizationCommand) (*BalancePreauthorizationRecord, error) {
+	return nil, nil
+}
+
+func (r *p0SecPreauthRepoStub) MarkBalancePreauthorizationAuthorized(_ context.Context, _ string, _ int64) error {
+	return nil
+}
+
+func (r *p0SecPreauthRepoStub) BeginBalancePreauthorizationFinalization(_ context.Context, _ string, _ int64, _ float64, _ string) error {
+	return nil
+}
+
+func (r *p0SecPreauthRepoStub) CompleteBalancePreauthorizationSettlement(_ context.Context, _ string, _ int64) error {
+	return nil
+}
+
+func (r *p0SecPreauthRepoStub) BeginBalancePreauthorizationRefund(_ context.Context, _ string, _ int64) error {
+	return nil
+}
+
+func (r *p0SecPreauthRepoStub) CompleteBalancePreauthorizationRefund(_ context.Context, _ string, _ int64) error {
+	return nil
 }
 
 type p0SecCapturingUsageBillingRepo struct {

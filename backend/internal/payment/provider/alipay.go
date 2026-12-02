@@ -376,7 +376,11 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 }
 
 func alipayRefundRequestNo(orderID string) string {
-	return strings.TrimSpace(orderID) + alipayRefundSuffix
+	trimmed := strings.TrimSpace(orderID)
+	if trimmed == "" {
+		return ""
+	}
+	return trimmed + alipayRefundSuffix
 }
 
 // CancelPayment closes a pending trade on Alipay.
