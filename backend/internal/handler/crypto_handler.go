@@ -165,6 +165,7 @@ func (h *CryptoHandler) AdminGetConfig(c *gin.Context) {
 	// private view returns it. A blank value on save keeps the stored one
 	// because the console saves a diff, not the whole object.
 	cfg.NativePriceURL = ""
+	cfg.OKXC2CPriceURL = ""
 	// The explorer key authenticates paid account-API quota: like RPC
 	// credentials it is returned only from the fresh-2FA private view. The
 	// endpoints themselves may embed a provider key in the path, so they are
@@ -198,6 +199,48 @@ func (h *CryptoHandler) AdminGetPrivateConfig(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": cfg})
+}
+
+// AdminGetCreditRate returns the effective USDT/balance conversion rate and,
+// in OKX C2C mode, the sampled lowest-10 order prices and 10-minute cache
+// metadata. Supports ?mode=custom|okx_c2c and ?refresh=1 without mutating config.
+// GET /api/v1/admin/crypto/rate
+func (h *CryptoHandler) AdminGetCreditRate(c *gin.Context) {
+	cryptoNoStore(c)
+	mode := strings.ToLower(strings.TrimSpace(c.Query("mode")))
+	if mode != "" && mode != cryptopay.CreditRateModeCustom && mode != cryptopay.CreditRateModeOKXC2C {
+		response.BadRequest(c, "Invalid credit_rate_mode")
+		return
+	}
+	refresh := strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "1") ||
+		strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true")
+	if h.service != nil {
+		preview := h.service.CreditRatePreview(c.Request.Context(), mode, refresh)
+		c.JSON(http.StatusOK, gin.H{"data": preview})
+		return
+	}
+	cfg, err := cryptopay.LoadConfig(c.Request.Context(), h.store)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	effectiveMode := cfg.EffectiveCreditRateMode()
+	if mode != "" {
+		effectiveMode = mode
+	}
+	preview := cryptopay.CreditRatePreview{
+		Mode:            effectiveMode,
+		ConfiguredMode:  cfg.EffectiveCreditRateMode(),
+		CustomRate:      cfg.CreditMultiplier,
+		CacheTTLSeconds: cryptopay.OKXC2CRateCacheTTLSeconds,
+	}
+	if effectiveMode == cryptopay.CreditRateModeCustom {
+		rate := cfg.CreditMultiplier
+		preview.EffectiveRate = &rate
+		preview.Source = cryptopay.CreditRateModeCustom
+	} else {
+		preview.Error = "crypto rate service unavailable"
+	}
+	c.JSON(http.StatusOK, gin.H{"data": preview})
 }
 
 // AdminUpdateConfig validates and persists the channel config (admin).

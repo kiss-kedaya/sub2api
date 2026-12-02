@@ -24,10 +24,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"github.com/shopspring/decimal"
 )
 
 // TokenConfig is one watched asset on a chain. Symbol is display-only:
@@ -319,6 +321,9 @@ type Service struct {
 	// configured endpoint changes, so its 60s cache survives scan passes and
 	// manual confirmations share the same observations.
 	nativePrice *nativeprice.Provider
+	// usdtRate caches the OKX C2C lowest-10 USDT/CNY average for 10 minutes.
+	// Reused across config reloads unless okx_c2c_price_url changes.
+	usdtRate *usdtrate.Provider
 
 	// configCancel/configDone own the independent config watcher across reloads.
 	configCancel context.CancelFunc
@@ -487,6 +492,13 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// A queued run must not retain an executor built from obsolete config.
 	// The feed is cheap to build; its quote cache lives inside the provider.
 	priceProvider := nativeprice.New(cfg.NativePriceURL)
+	s.mu.RLock()
+	existingUSDTRate := s.usdtRate
+	s.mu.RUnlock()
+	usdtRateProvider := existingUSDTRate
+	if usdtRateProvider == nil || usdtRateProvider.Endpoint() != cfg.OKXC2CPriceURL {
+		usdtRateProvider = usdtrate.New(cfg.OKXC2CPriceURL)
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -532,6 +544,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// uninitialized guard must be checked again even if it paused the channel.
 	s.reloadFailed = guardErr != nil && !errors.Is(guardErr, wallet.ErrSecurityLocked)
 	s.nativePrice = priceProvider
+	s.usdtRate = usdtRateProvider
 	// An imported hot mnemonic changes the gas wallet address; the next poll
 	// must derive it again instead of trusting the cached one.
 	if s.hotResolver != nil {
@@ -597,6 +610,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	led := ledger.New(s.db, s.creditor, newAddressResolver(s.addresses),
 		cfg.CreditMinAmount, cfg.CreditMaxAmount, cfg.CreditMultiplier)
 	led.SetNativePricer(priceProvider)
+	led.SetCreditRateProvider(newLedgerCreditRateProvider(cfg, usdtRateProvider))
 	// Instant credit: the first verified observation lands the balance and a
 	// reorg/failed transaction revokes exactly that credit. Disabled = the
 	// previous confirmation-gated behaviour, unchanged.
@@ -1724,6 +1738,172 @@ type DepositInfo struct {
 	// client must label them as USD for that asset, never as a coin amount.
 	MinAmount float64 `json:"min_amount"`
 	MaxAmount float64 `json:"max_amount"`
+	// RateSource reports whether stablecoin deposits settle at the operator's
+	// fixed custom rate ("custom") or OKX's C2C lowest-10 average ("okx_c2c").
+	RateSource string `json:"rate_source,omitempty"`
+	// RateUpdatedAt is the RFC3339 observation timestamp for the cached OKX
+	// C2C rate when RateSource == "okx_c2c".
+	RateUpdatedAt string `json:"rate_updated_at,omitempty"`
+}
+
+// OKXC2CRateCacheTTLSeconds exposes the 10-minute OKX C2C cache TTL in seconds.
+const OKXC2CRateCacheTTLSeconds = int(usdtrate.CacheTTL / time.Second)
+
+// CreditRatePreview summarizes the active or previewed USDT conversion rate
+// for the admin panel.
+type CreditRatePreview struct {
+	Mode            string   `json:"mode"`
+	ConfiguredMode  string   `json:"configured_mode"`
+	CustomRate      float64  `json:"custom_rate"`
+	EffectiveRate   *float64 `json:"effective_rate,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	Cached          bool     `json:"cached"`
+	CacheTTLSeconds int      `json:"cache_ttl_seconds"`
+	ObservedAt      string   `json:"observed_at,omitempty"`
+	ExpiresAt       string   `json:"expires_at,omitempty"`
+	SampleCount     int      `json:"sample_count,omitempty"`
+	TotalOrders     int      `json:"total_orders,omitempty"`
+	SamplePrices    []string `json:"sample_prices,omitempty"`
+	Error           string   `json:"error,omitempty"`
+}
+
+type ledgerCreditRateAdapter struct {
+	mode       string
+	multiplier float64
+	provider   *usdtrate.Provider
+}
+
+func (a ledgerCreditRateAdapter) Quote(ctx context.Context) (ledger.CreditRateQuote, error) {
+	if a.mode == CreditRateModeOKXC2C {
+		if a.provider == nil {
+			return ledger.CreditRateQuote{}, fmt.Errorf("%w: okx c2c provider unavailable", usdtrate.ErrUnavailable)
+		}
+		q, err := a.provider.Quote(ctx)
+		if err != nil {
+			return ledger.CreditRateQuote{}, err
+		}
+		return ledger.CreditRateQuote{
+			Rate:   q.Rate,
+			At:     q.At,
+			Source: q.Source,
+		}, nil
+	}
+	if a.multiplier <= 0 {
+		return ledger.CreditRateQuote{}, fmt.Errorf("credit multiplier must be positive")
+	}
+	return ledger.CreditRateQuote{
+		Rate:   decimal.NewFromFloat(a.multiplier),
+		Source: CreditRateModeCustom,
+	}, nil
+}
+
+func newLedgerCreditRateProvider(cfg CryptoConfig, provider *usdtrate.Provider) ledger.CreditRateProvider {
+	return ledgerCreditRateAdapter{
+		mode:       cfg.EffectiveCreditRateMode(),
+		multiplier: cfg.CreditMultiplier,
+		provider:   provider,
+	}
+}
+
+func (s *Service) liveUSDTRateProvider(cfg CryptoConfig) *usdtrate.Provider {
+	if s == nil {
+		return nil
+	}
+	endpoint := strings.Trim(cfg.OKXC2CPriceURL, " ")
+	if endpoint == "" {
+		endpoint = usdtrate.DefaultOKXC2CURL
+	}
+	s.mu.RLock()
+	p := s.usdtRate
+	s.mu.RUnlock()
+	if p != nil && p.Endpoint() == endpoint {
+		return p
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.usdtRate != nil && s.usdtRate.Endpoint() == endpoint {
+		return s.usdtRate
+	}
+	s.usdtRate = usdtrate.New(endpoint)
+	return s.usdtRate
+}
+
+func (s *Service) liveCreditRateProvider(cfg CryptoConfig) ledger.CreditRateProvider {
+	return newLedgerCreditRateProvider(cfg, s.liveUSDTRateProvider(cfg))
+}
+
+const (
+	usdtRateDisplayTimeout = 3 * time.Second
+	usdtRatePreviewTimeout = 10 * time.Second
+)
+
+// CreditRatePreview computes the effective USDT credit rate for the admin UI,
+// optionally overriding the mode or forcing a live refresh of the OKX C2C cache.
+func (s *Service) CreditRatePreview(parent context.Context, modeOverride string, refresh bool) CreditRatePreview {
+	cfg := DefaultCryptoConfig()
+	if s != nil {
+		cfg = s.Config()
+		if cfg.CreditMultiplier <= 0 {
+			cfg.CreditMultiplier = DefaultCryptoConfig().CreditMultiplier
+		}
+	}
+	configuredMode := cfg.EffectiveCreditRateMode()
+	effectiveMode := configuredMode
+	switch strings.ToLower(strings.TrimSpace(modeOverride)) {
+	case CreditRateModeCustom:
+		effectiveMode = CreditRateModeCustom
+	case CreditRateModeOKXC2C:
+		effectiveMode = CreditRateModeOKXC2C
+	}
+	preview := CreditRatePreview{
+		Mode:            effectiveMode,
+		ConfiguredMode:  configuredMode,
+		CustomRate:      cfg.CreditMultiplier,
+		CacheTTLSeconds: OKXC2CRateCacheTTLSeconds,
+	}
+	if effectiveMode == CreditRateModeCustom {
+		rate := cfg.CreditMultiplier
+		preview.EffectiveRate = &rate
+		preview.Source = CreditRateModeCustom
+		return preview
+	}
+	provider := s.liveUSDTRateProvider(cfg)
+	if provider == nil {
+		preview.Source = CreditRateModeOKXC2C
+		preview.Error = usdtrate.ErrUnavailable.Error()
+		return preview
+	}
+	ctx, cancel := context.WithTimeout(parent, usdtRatePreviewTimeout)
+	defer cancel()
+	var (
+		quote usdtrate.Quote
+		err   error
+	)
+	if refresh {
+		quote, err = provider.Refresh(ctx)
+	} else {
+		quote, err = provider.Quote(ctx)
+	}
+	preview.Source = CreditRateModeOKXC2C
+	if err != nil {
+		preview.Error = rpc.SanitizeNodeMessage(err.Error())
+		return preview
+	}
+	rateVal, _ := quote.Rate.Float64()
+	if rateVal > 0 {
+		preview.EffectiveRate = &rateVal
+	}
+	preview.Cached = quote.Cached
+	if !quote.At.IsZero() {
+		preview.ObservedAt = quote.At.UTC().Format(time.RFC3339)
+	}
+	if !quote.ExpiresAt.IsZero() {
+		preview.ExpiresAt = quote.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	preview.SampleCount = quote.SampleCount
+	preview.TotalOrders = quote.TotalOrders
+	preview.SamplePrices = slices.Clone(quote.SamplePrices)
+	return preview
 }
 
 // DepositAsset is one asset a user can send to a chain's deposit address.
@@ -1781,11 +1961,48 @@ func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, 
 		return nil, err
 	}
 	info := buildDepositInfo(cfg, assigned)
+	s.attachCreditRate(ctx, cfg, info)
 	s.attachNativeReferencePrices(ctx, info)
 	// ETA decoration is best effort: a missing measurement leaves the field
 	// null, and the page must render without it.
 	s.attachDepositETAs(ctx, info)
 	return info, nil
+}
+
+// attachCreditRate populates stablecoin rates when okx_c2c mode is enabled.
+// Failures are silent by design so an OKX blip never blocks users from viewing
+// their deposit addresses; the UI falls back to settlement-time rate wording.
+func (s *Service) attachCreditRate(parent context.Context, cfg CryptoConfig, info *DepositInfo) {
+	if s == nil || info == nil || cfg.EffectiveCreditRateMode() != CreditRateModeOKXC2C {
+		return
+	}
+	provider := s.liveUSDTRateProvider(cfg)
+	if provider == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, usdtRateDisplayTimeout)
+	defer cancel()
+	quote, err := provider.Quote(ctx)
+	if err != nil || quote.Rate.Sign() <= 0 {
+		return
+	}
+	rateVal, _ := quote.Rate.Float64()
+	if rateVal <= 0 {
+		return
+	}
+	if !quote.At.IsZero() {
+		info.RateUpdatedAt = quote.At.UTC().Format(time.RFC3339)
+	}
+	for ci := range info.Chains {
+		for ai := range info.Chains[ci].Assets {
+			asset := &info.Chains[ci].Assets[ai]
+			if asset.MarketPriced {
+				continue
+			}
+			v := rateVal
+			asset.Rate = &v
+		}
+	}
 }
 
 // attachDepositETAs decorates the deposit page with the same normal-path ETA
@@ -1811,13 +2028,15 @@ func (s *Service) attachDepositETAs(ctx context.Context, info *DepositInfo) {
 
 // buildDepositInfo renders the public deposit page from config alone. Kept
 // pure so the pricing contract can be tested without a database: every asset
-// declares how it is priced, and only fixed-rate assets carry a rate.
+// declares how it is priced, and only fixed-rate assets carry a rate directly.
 func buildDepositInfo(cfg CryptoConfig, assigned map[string]string) *DepositInfo {
+	rateMode := cfg.EffectiveCreditRateMode()
 	rate := cfg.CreditMultiplier
 	info := &DepositInfo{
-		Enabled:   true,
-		MinAmount: cfg.CreditMinAmount,
-		MaxAmount: cfg.CreditMaxAmount,
+		Enabled:    true,
+		MinAmount:  cfg.CreditMinAmount,
+		MaxAmount:  cfg.CreditMaxAmount,
+		RateSource: rateMode,
 	}
 	for _, chain := range cfg.Chains {
 		family := addresses.FamilyEVM
@@ -1840,9 +2059,10 @@ func buildDepositInfo(cfg CryptoConfig, assigned map[string]string) *DepositInfo
 				// Native coin: settled at the market price at credit time, so
 				// no fixed rate is exposed at all.
 				asset.MarketPriced = true
-			} else {
-				// Stablecoin: the token amount is the USD amount, so the
-				// configured multiplier still applies directly.
+			} else if rateMode == CreditRateModeCustom {
+				// Stablecoin: under custom mode, the configured fixed multiplier
+				// applies directly. Under okx_c2c mode, attachCreditRate fills the
+				// live cached lowest-10 average (or leaves nil if unavailable).
 				fixed := rate
 				asset.Rate = &fixed
 			}

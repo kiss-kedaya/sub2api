@@ -25,7 +25,9 @@ import type { DepositNetworkStatus } from '../src/api/crypto'
 import type {
   AdminAddressSummary,
   ChainStatusReport,
+  CreditRateMode,
   CryptoConfig,
+  CryptoCreditRatePreview,
   DepositSummary,
   HotWalletAddress,
   PoolStatus,
@@ -1627,9 +1629,43 @@ export function createMockApi(now = new Date()) {
             credit_min_amount: 0.001,
             credit_max_amount: 10000,
             credit_multiplier: 6.7,
+            credit_rate_mode: 'okx_c2c',
+            okx_c2c_price_url: '',
             native_price_url: '',
           }
           return { data: cfg }
+        }
+        if (path === '/api/v1/admin/crypto/rate') {
+          const requestedMode = (query.get('mode') === 'custom' || query.get('mode') === 'okx_c2c'
+            ? query.get('mode')
+            : 'okx_c2c') as CreditRateMode
+          const refresh = query.get('refresh') === '1' || query.get('refresh') === 'true'
+          const observedMs = Math.max(now.getTime(), Date.now()) - (refresh ? 0 : 2 * 60_000)
+          const preview: CryptoCreditRatePreview = requestedMode === 'custom'
+            ? {
+                mode: 'custom',
+                configured_mode: 'okx_c2c',
+                custom_rate: 6.7,
+                effective_rate: 6.7,
+                source: 'custom',
+                cached: false,
+                cache_ttl_seconds: 600,
+              }
+            : {
+                mode: 'okx_c2c',
+                configured_mode: 'okx_c2c',
+                custom_rate: 6.7,
+                effective_rate: 6.617,
+                source: 'okx_c2c',
+                cached: !refresh,
+                cache_ttl_seconds: 600,
+                observed_at: new Date(observedMs).toISOString(),
+                expires_at: new Date(observedMs + 10 * 60_000).toISOString(),
+                sample_count: 10,
+                total_orders: 190,
+                sample_prices: ['6.61', '6.61', '6.61', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62'],
+              }
+          return { data: preview }
         }
         if (path === '/api/v1/admin/crypto/addresses') {
           if (query.has('user_id') && !query.has('page')) return { data: [] }
@@ -2174,7 +2210,8 @@ export function createMockApi(now = new Date()) {
         // asset, a native coin is market-priced (rate null, display-only quote)
         // and there is no response-wide rate any more.
         if (path === '/api/v1/crypto/deposit-info') {
-          const stable = { market_priced: false, rate: 6.7 }
+          const stable = { market_priced: false, rate: 6.617 }
+          const rateUpdatedAt = new Date(Math.max(now.getTime(), Date.now()) - 2 * 60_000).toISOString()
           return { data: {
             enabled: true,
             chains: [
@@ -2196,7 +2233,9 @@ export function createMockApi(now = new Date()) {
                   { symbol: 'USDC', native: false, ...stable }
                 ] }
             ],
-            min_amount: 0.001, max_amount: 10000
+            min_amount: 0.001, max_amount: 10000,
+            rate_source: 'okx_c2c',
+            rate_updated_at: rateUpdatedAt
           } }
         }
         if (path === '/api/v1/crypto/deposit-history') {

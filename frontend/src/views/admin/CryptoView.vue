@@ -248,6 +248,162 @@
                 </UPageCard>
               </section>
 
+              <section class="crypto-view__group scroll-mt-24 min-w-0 max-w-full" data-testid="crypto-credit-rate-section">
+                <UPageCard :title="t('admin.crypto.groupCreditRate')" :description="t('admin.crypto.groupCreditRateDesc')" variant="naked" class="mb-4" />
+                <UPageCard
+                  variant="subtle"
+                  :ui="{ root: 'min-w-0 max-w-full', container: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', body: 'min-w-0 max-w-full' }"
+                >
+                  <UFormField
+                    :label="t('admin.crypto.creditRateMode')"
+                    :description="t('admin.crypto.creditRateModeHint')"
+                    class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
+                    :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
+                  >
+                    <Select
+                      data-testid="crypto-credit-rate-mode"
+                      class="w-full min-w-0 max-w-full"
+                      :model-value="config.credit_rate_mode ?? 'custom'"
+                      :options="creditRateModeOptions"
+                      :searchable="false"
+                      :aria-label="t('admin.crypto.creditRateMode')"
+                      @update:model-value="onCreditRateModeChange"
+                    />
+                  </UFormField>
+                  <USeparator />
+                  <UFormField
+                    v-if="(config.credit_rate_mode ?? 'custom') !== 'okx_c2c'"
+                    :label="t('admin.crypto.creditMultiplier')"
+                    :description="t('admin.crypto.creditMultiplierHint')"
+                    :error="creditMultiplierError || false"
+                    class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
+                    :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-40 sm:shrink-0' }"
+                  >
+                    <UInput
+                      v-model.number="config.credit_multiplier"
+                      data-testid="crypto-credit-multiplier"
+                      type="number"
+                      step="0.001"
+                      min="0.001"
+                      max="1000"
+                      placeholder="6.7"
+                      class="w-full sm:w-40"
+                    />
+                  </UFormField>
+                  <UFormField
+                    v-else
+                    :label="t('admin.crypto.okxC2cPriceUrl')"
+                    :description="t('admin.crypto.okxC2cPriceUrlHint')"
+                    class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
+                    :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
+                  >
+                    <UInput
+                      v-model="config.okx_c2c_price_url"
+                      data-testid="crypto-okx-c2c-url"
+                      type="url"
+                      placeholder="https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=sell"
+                      class="w-full min-w-0 max-w-full"
+                    />
+                  </UFormField>
+                  <USeparator />
+                  <div
+                    class="min-w-0 max-w-full rounded-xl border border-default bg-elevated/40 p-4 space-y-3"
+                    data-testid="crypto-credit-rate-preview"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-xs font-medium text-muted">{{ t('admin.crypto.creditRatePreviewTitle') }}</span>
+                        <UBadge
+                          v-if="(config.credit_rate_mode ?? 'custom') !== 'okx_c2c'"
+                          color="primary"
+                          variant="subtle"
+                          size="xs"
+                          icon="i-lucide-sliders-horizontal"
+                        >
+                          {{ t('admin.crypto.creditRateSourceCustom') }}
+                        </UBadge>
+                        <UBadge
+                          v-else-if="creditRatePreview?.effective_rate"
+                          :color="creditRatePreview.cached ? 'success' : 'primary'"
+                          variant="subtle"
+                          size="xs"
+                          :icon="creditRatePreview.cached ? 'i-lucide-database' : 'i-lucide-sparkles'"
+                        >
+                          {{ creditRatePreview.cached ? t('admin.crypto.creditRateSourceOkxCached') : t('admin.crypto.creditRateSourceOkxFresh') }}
+                        </UBadge>
+                        <UBadge
+                          v-if="creditRateModeUnsaved"
+                          color="warning"
+                          variant="soft"
+                          size="xs"
+                          data-testid="crypto-credit-rate-unsaved"
+                        >
+                          {{ t('admin.crypto.creditRateUnsavedHint') }}
+                        </UBadge>
+                      </div>
+                      <UButton
+                        v-if="(config.credit_rate_mode ?? 'custom') === 'okx_c2c'"
+                        color="neutral"
+                        variant="outline"
+                        size="xs"
+                        icon="i-lucide-refresh-cw"
+                        data-testid="crypto-credit-rate-refresh"
+                        :loading="loadingCreditRate"
+                        :disabled="loadingCreditRate"
+                        @click="loadCreditRatePreview({ mode: 'okx_c2c', refresh: true })"
+                      >
+                        {{ loadingCreditRate ? t('admin.crypto.creditRatePreviewRefreshing') : t('admin.crypto.creditRatePreviewRefresh') }}
+                      </UButton>
+                    </div>
+                    <template v-if="(config.credit_rate_mode ?? 'custom') !== 'okx_c2c'">
+                      <p class="text-base font-semibold tabular-nums text-highlighted" data-testid="crypto-credit-rate-value">
+                        {{ customRatePreviewText }}
+                      </p>
+                    </template>
+                    <template v-else>
+                      <p v-if="loadingCreditRate && !creditRatePreview" class="text-sm text-muted">
+                        {{ t('admin.crypto.creditRatePreviewRefreshing') }}
+                      </p>
+                      <template v-else-if="creditRatePreview?.effective_rate">
+                        <p class="text-base font-semibold tabular-nums text-highlighted" data-testid="crypto-credit-rate-value">
+                          {{ t('admin.crypto.creditRateEffective', { rate: formatCreditRate(creditRatePreview.effective_rate) }) }}
+                        </p>
+                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+                          <span v-if="creditRatePreview.sample_count">
+                            {{ t('admin.crypto.creditRateSamples', { count: creditRatePreview.sample_count, total: creditRatePreview.total_orders ?? creditRatePreview.sample_count }) }}
+                          </span>
+                          <span v-if="creditRatePreview.observed_at">
+                            {{ t('admin.crypto.creditRateObservedAt', { time: fmtTime(creditRatePreview.observed_at) }) }}
+                          </span>
+                          <span v-if="creditRatePreview.expires_at">
+                            {{ t('admin.crypto.creditRateExpiresAt', { time: fmtTime(creditRatePreview.expires_at) }) }}
+                          </span>
+                        </div>
+                        <div v-if="creditRatePreview.sample_prices?.length" class="flex flex-wrap gap-1.5" data-testid="crypto-credit-rate-samples">
+                          <span
+                            v-for="(price, idx) in creditRatePreview.sample_prices"
+                            :key="`${idx}-${price}`"
+                            class="inline-flex items-center rounded-md border border-default bg-default/80 px-2 py-0.5 font-mono text-xs tabular-nums text-toned"
+                          >
+                            #{{ idx + 1 }} · {{ price }}
+                          </span>
+                        </div>
+                      </template>
+                      <div
+                        v-else
+                        class="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-toned space-y-1"
+                        data-testid="crypto-credit-rate-error"
+                      >
+                        <p class="font-medium text-highlighted">{{ t('admin.crypto.creditRateUnavailable') }}</p>
+                        <p v-if="creditRatePreview?.error || creditRateError" class="font-mono break-all">
+                          {{ creditRatePreview?.error || creditRateError }}
+                        </p>
+                      </div>
+                    </template>
+                  </div>
+                </UPageCard>
+              </section>
+
               <section class="crypto-view__group">
                 <UPageCard :title="t('admin.crypto.groupSweep')" :description="t('admin.crypto.groupSweepDesc')" variant="naked" class="mb-4" />
                 <UPageCard variant="subtle">
@@ -263,13 +419,18 @@
                     <UInput v-model.number="config.credit_max_amount" data-testid="crypto-credit-max" type="number" step="1" min="0" class="w-40" />
                   </UFormField>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.nativePriceUrl')" :description="t('admin.crypto.nativePriceUrlHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                  <UFormField
+                    :label="t('admin.crypto.nativePriceUrl')"
+                    :description="t('admin.crypto.nativePriceUrlHint')"
+                    class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
+                    :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
+                  >
                     <UInput
                       v-model="config.native_price_url"
                       data-testid="crypto-native-price-url"
                       type="url"
                       placeholder="https://api.binance.com/api/v3/ticker/price"
-                      class="w-80"
+                      class="w-full min-w-0 max-w-full"
                     />
                   </UFormField>
                   <template v-for="chain in config.chains" :key="`scan-limits-${chain}`">
@@ -1088,6 +1249,7 @@ import CryptoScanProgress from '@/components/crypto/CryptoScanProgress.vue'
 import { cryptoScanKey, useCryptoScan } from '@/composables/useCryptoScan'
 import ProfileBarkCard from '@/components/user/profile/ProfileBarkCard.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import CryptoOwnerCell from '@/components/crypto/CryptoOwnerCell.vue'
 import CryptoSweepRecordsPanel from '@/components/crypto/CryptoSweepRecordsPanel.vue'
@@ -1102,6 +1264,7 @@ import { depositRevokeReasonCopy } from '@/utils/depositRevoke'
 import {
   getCryptoConfig,
   getCryptoConfigPrivate,
+  getCryptoCreditRate,
   getHotWalletAddress,
   getHotWalletStatus,
   getPoolStatus,
@@ -1128,9 +1291,11 @@ import {
   reportWalletOperationIntent,
   type AddressSortKey,
   type AdminAddressSummary,
+  type CreditRateMode,
   type CryptoConfig,
   type CryptoConfigPatch,
   type CryptoConfigSaveResult,
+  type CryptoCreditRatePreview,
   type DepositConfirmOutcome,
   type DepositRecord,
   type DepositSummary,
@@ -1911,6 +2076,9 @@ function switchTab(id: string) {
   }
   activeTab.value = id
   // Load on entry: an empty table on first visit reads as "no data".
+  if (id === 'config' && config.value?.credit_rate_mode === 'okx_c2c') {
+    void loadCreditRatePreview({ mode: 'okx_c2c' })
+  }
   if (id === 'addresses') {
     void loadAddresses()
   }
@@ -1920,6 +2088,72 @@ function switchTab(id: string) {
   if (id === 'deposits') {
     void loadDeposits()
     void resumeScanRun()
+  }
+}
+
+const creditRateModeOptions = computed<SelectOption[]>(() => [
+  { value: 'custom', label: t('admin.crypto.creditRateModeCustom'), icon: 'i-lucide-sliders-horizontal' },
+  { value: 'okx_c2c', label: t('admin.crypto.creditRateModeOkx'), icon: 'i-lucide-line-chart' }
+])
+const creditRatePreview = ref<CryptoCreditRatePreview | null>(null)
+const loadingCreditRate = ref(false)
+const creditRateError = ref('')
+let creditRateRequestSeq = 0
+
+function formatCreditRate(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—'
+  return Number(value.toFixed(4)).toString()
+}
+
+const creditMultiplierError = computed(() => {
+  if (!config.value || (config.value.credit_rate_mode ?? 'custom') === 'okx_c2c') return ''
+  const value = Number(config.value.credit_multiplier)
+  if (!Number.isFinite(value) || value <= 0 || value > 1000) {
+    return t('admin.crypto.creditRateCustomInputInvalid')
+  }
+  return ''
+})
+
+const creditRateModeUnsaved = computed(() => {
+  if (!config.value || !loadedSnapshot.value) return false
+  return (config.value.credit_rate_mode ?? 'custom') !== (loadedSnapshot.value.credit_rate_mode ?? 'custom')
+})
+
+const customRatePreviewText = computed(() => {
+  if (!config.value) return '—'
+  const rate = Number(config.value.credit_multiplier)
+  if (!Number.isFinite(rate) || rate <= 0 || rate > 1000) return '—'
+  return t('admin.crypto.creditRateEffective', { rate: formatCreditRate(rate) })
+})
+
+async function loadCreditRatePreview(options?: { mode?: CreditRateMode; refresh?: boolean }) {
+  const mode = options?.mode ?? config.value?.credit_rate_mode ?? 'custom'
+  const seq = ++creditRateRequestSeq
+  loadingCreditRate.value = true
+  creditRateError.value = ''
+  try {
+    const result = await getCryptoCreditRate({ mode, refresh: options?.refresh })
+    if (disposed || seq !== creditRateRequestSeq) return
+    if (result && typeof result === 'object') {
+      creditRatePreview.value = result
+    }
+  } catch (err) {
+    if (disposed || seq !== creditRateRequestSeq) return
+    creditRatePreview.value = null
+    creditRateError.value = extractApiErrorMessage(err, t('admin.crypto.creditRateUnavailable'))
+  } finally {
+    if (!disposed && seq === creditRateRequestSeq) {
+      loadingCreditRate.value = false
+    }
+  }
+}
+
+function onCreditRateModeChange(value: unknown) {
+  if (!config.value) return
+  const next: CreditRateMode = value === 'okx_c2c' ? 'okx_c2c' : 'custom'
+  config.value.credit_rate_mode = next
+  if (next === 'okx_c2c') {
+    void loadCreditRatePreview({ mode: 'okx_c2c' })
   }
 }
 
@@ -2107,6 +2341,9 @@ async function loadConfig() {
       hot_index: 0,
       credit_min_amount: loaded.credit_min_amount ?? 0.001,
       credit_max_amount: loaded.credit_max_amount ?? 10000,
+      credit_multiplier: loaded.credit_multiplier ?? 6.7,
+      credit_rate_mode: loaded.credit_rate_mode === 'okx_c2c' ? 'okx_c2c' : 'custom',
+      okx_c2c_price_url: loaded.okx_c2c_price_url ?? '',
       native_price_url: loaded.native_price_url ?? '',
       sweep_auto: loaded.sweep_auto ?? false,
       auto_gas_on_deposit: loaded.auto_gas_on_deposit ?? true,
@@ -2117,6 +2354,9 @@ async function loadConfig() {
     rpcError.value = ''
     loadedSnapshot.value = JSON.parse(JSON.stringify(config.value))
     syncRPCRows()
+    if (activeTab.value === 'config' && config.value.credit_rate_mode === 'okx_c2c') {
+      void loadCreditRatePreview({ mode: 'okx_c2c' })
+    }
   } catch (err) {
     configError.value = extractApiErrorMessage(err, t('admin.crypto.configLoadFailed'))
   } finally {
@@ -2162,7 +2402,9 @@ const RISKY_FIELDS: Array<{ key: keyof CryptoConfig; label: string }> = [
   { key: 'sweep_auto', label: 'admin.crypto.sweepAuto' },
   { key: 'auto_gas_on_deposit', label: 'admin.crypto.autoGasOnDeposit' },
   { key: 'sweep_concurrency', label: 'admin.crypto.sweepConcurrency' },
+  { key: 'credit_rate_mode', label: 'admin.crypto.creditRateMode' },
   { key: 'credit_multiplier', label: 'admin.crypto.creditMultiplier' },
+  { key: 'okx_c2c_price_url', label: 'admin.crypto.okxC2cPriceUrl' },
   { key: 'native_price_url', label: 'admin.crypto.nativePriceUrl' },
   { key: 'chains', label: 'admin.crypto.chains' },
   { key: 'rpc', label: 'admin.crypto.rpc' },
@@ -2208,13 +2450,16 @@ const riskyChanges = computed<string[]>(() => {
       out.push(t('admin.crypto.rpcChanged'))
       continue
     }
-    out.push(`${t(field.label)}: ${formatChange(a)} → ${formatChange(b)}`)
+    out.push(`${t(field.label)}: ${formatChange(a, field.key)} → ${formatChange(b, field.key)}`)
   }
   return out
 })
 
-function formatChange(value: unknown): string {
+function formatChange(value: unknown, key?: keyof CryptoConfig): string {
   if (value === null || value === undefined || value === '') return '—'
+  if (key === 'credit_rate_mode') {
+    return value === 'okx_c2c' ? t('admin.crypto.creditRateModeOkx') : t('admin.crypto.creditRateModeCustom')
+  }
   if (typeof value === 'boolean') return value ? t('common.enabled') : t('common.disabled')
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
@@ -2224,6 +2469,10 @@ async function saveConfig() {
   if (!config.value || savingConfig.value) return
   const patch = JSON.parse(JSON.stringify(buildConfigPatch())) as CryptoConfigPatch
   if (!Object.keys(patch).length) return
+  if ('credit_multiplier' in patch && creditMultiplierError.value) {
+    appStore.showError(creditMultiplierError.value)
+    return
+  }
   if (
     creditedRecheckIntervalError.value &&
     ('credited_recheck_interval_seconds' in patch || 'credited_recheck_window_minutes' in patch)
@@ -2291,6 +2540,9 @@ async function saveConfig() {
       configSaved.value = true
       // Stored, but a sweep or scan in progress delays the apply. It is not a failure.
       if (!result.applied) appStore.showInfo(t('admin.crypto.saveApplyDeferred'), 10000)
+      if (snapshot.credit_rate_mode === 'okx_c2c' && ('credit_rate_mode' in patch || 'okx_c2c_price_url' in patch)) {
+        void loadCreditRatePreview({ mode: 'okx_c2c', refresh: 'okx_c2c_price_url' in patch })
+      }
       await loadWalletStatus()
     }
     const requiresVerification = Object.keys(patch).some(key => !LOW_RISK_CONFIG_FIELDS.has(key as keyof CryptoConfigPatch))

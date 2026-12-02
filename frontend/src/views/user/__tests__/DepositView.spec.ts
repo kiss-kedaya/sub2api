@@ -1510,3 +1510,52 @@ describe('user deposit revoked support entry', () => {
     expect(wrapper.find('.deposit-view__support').exists()).toBe(false)
   })
 })
+
+describe('user deposit OKX C2C exchange rate display', () => {
+  it('renders live cached OKX C2C rate with source caption', async () => {
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        {
+          chain: 'bsc',
+          address: '0x' + '12'.repeat(20),
+          tokens: ['USDT'],
+          assets: [{ symbol: 'USDT', native: false, market_priced: false, rate: 6.617 }]
+        }
+      ],
+      min_amount: 0.001,
+      max_amount: 10000,
+      rate_source: 'okx_c2c',
+      rate_updated_at: '2026-12-02T12:00:00Z'
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('.deposit-view__terms').text()).toContain('6.617')
+    expect(wrapper.get('[data-testid="deposit-rate-source-note"]').text()).toContain('deposit.rateSourceOkxUpdated')
+    expect(wrapper.find('[data-testid="deposit-rate-okx-pending"]').exists()).toBe(false)
+  })
+
+  it('keeps deposit address visible with calm settlement fallback when OKX C2C quote is temporarily unavailable', async () => {
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        {
+          chain: 'bsc',
+          address: '0x' + '12'.repeat(20),
+          tokens: ['USDT'],
+          assets: [{ symbol: 'USDT', native: false, market_priced: false, rate: null }]
+        }
+      ],
+      min_amount: 0.001,
+      max_amount: 10000,
+      rate_source: 'okx_c2c'
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('.deposit-view__address-block').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="deposit-rate-okx-pending"]').text()).toContain('deposit.settlementOkxPending')
+    expect(wrapper.find('[data-testid="deposit-rate-source-note"]').exists()).toBe(false)
+  })
+})

@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"strconv"
 	"testing"
+	"time"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -234,4 +235,22 @@ func TestCreditDepositPropagatesUserSubsiteID(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, order.SubsiteID)
 	require.Equal(t, subID, *order.SubsiteID)
+}
+
+func TestCreditDepositFreezesCreditRateInSnapshot(t *testing.T) {
+	creditor, req := newCreditTest(t)
+	ctx := t.Context()
+	observedAt := time.Date(2026, 12, 2, 12, 15, 0, 0, time.UTC)
+	req.CreditUSDT = 66.17
+	req.CreditRate = "6.617"
+	req.CreditRateSource = CreditRateModeOKXC2C
+	req.CreditRateAt = observedAt
+
+	require.NoError(t, creditor.CreditDeposit(ctx, req))
+
+	order, err := creditor.entClient.PaymentOrder.Query().Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "6.617", order.ProviderSnapshot["credit_rate"])
+	require.Equal(t, CreditRateModeOKXC2C, order.ProviderSnapshot["credit_rate_source"])
+	require.Equal(t, observedAt.Format(time.RFC3339), order.ProviderSnapshot["credit_rate_at"])
 }

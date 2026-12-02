@@ -474,6 +474,7 @@ func (s *Service) newDepositConfirmer(adminID int64, cfg CryptoConfig) *depositC
 	// Manual confirmation settles native deposits too: a missing feed would
 	// leave them pending instead of booking them at a guessed price.
 	processor.SetNativePricer(s.liveNativePricer())
+	processor.SetCreditRateProvider(s.liveCreditRateProvider(cfg))
 	return &depositConfirmer{
 		db:        s.db,
 		processor: processor,
