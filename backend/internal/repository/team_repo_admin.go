@@ -394,11 +394,15 @@ func (r *teamRepository) AdminAdjustTeamBalanceAtomic(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var balRaw, frozenRaw string
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, teamBalanceWithdrawLockKey(teamID)); err != nil {
+		return nil, fmt.Errorf("lock team admin adjust settlement gate: %w", err)
+	}
+
+	var balRaw string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT balance::text, frozen_balance::text FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT balance::text FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		teamID,
-	).Scan(&balRaw, &frozenRaw); err != nil {
+	).Scan(&balRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrTeamNotFound
 		}
@@ -419,9 +423,16 @@ func (r *teamRepository) AdminAdjustTeamBalanceAtomic(
 	}
 
 	balDec := teamTrunc8(teamParseDecimal(balRaw))
-	frozenDec := teamTrunc8(teamParseDecimal(frozenRaw))
-	if delta.IsNegative() && balDec.Add(delta).LessThan(frozenDec) {
-		return nil, service.ErrTeamInsufficientBalance
+	if delta.IsNegative() {
+		// teams.balance already reflects direct-PG frozen_balance holds; only subtract
+		// unsettled team billing_balance_settlements (excluding pg-direct-hold:%).
+		unsettledDec, err := sumUnsettledTeamSettlementsTx(ctx, tx, teamID)
+		if err != nil {
+			return nil, fmt.Errorf("sum unsettled team settlements for admin adjust: %w", err)
+		}
+		if balDec.Sub(unsettledDec).Add(delta).IsNegative() {
+			return nil, service.ErrTeamInsufficientBalance
+		}
 	}
 
 	var newTeamBalRaw string
@@ -450,6 +461,9 @@ func (r *teamRepository) AdminAdjustTeamBalanceAtomic(
 		&ledger.ID, &ledger.TeamID, &ledger.ActorUserID, &ledger.Action,
 		&amtFloat, &teamBalFloat, &ledger.RefID, &ledger.Note, &ledger.CreatedAt,
 	); err != nil {
+		if isPGUniqueViolation(err) {
+			return nil, service.ErrTeamRefIDConflict
+		}
 		return nil, fmt.Errorf("insert admin adjust ledger: %w", err)
 	}
 	ledger.Amount = amtFloat
@@ -515,6 +529,10 @@ func (r *teamRepository) AdminRemoveMemberAtomic(
 		return fmt.Errorf("admin soft remove team member: %w", err)
 	}
 
+	if err := revokePendingInvitationsByInviterTx(ctx, tx, teamID, targetUserID); err != nil {
+		return err
+	}
+
 	if deactivateHook != nil {
 		if err := deactivateHook(ctx, tx); err != nil {
 			return fmt.Errorf("admin remove member hook: %w", err)
@@ -542,6 +560,10 @@ func (r *teamRepository) AdminDissolveTeamAtomic(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, teamBalanceWithdrawLockKey(teamID)); err != nil {
+		return nil, fmt.Errorf("lock team admin dissolution settlement gate: %w", err)
+	}
+
 	var ownerUserID int64
 	var balRaw, frozenRaw string
 	if err := tx.QueryRowContext(ctx,
@@ -566,6 +588,9 @@ func (r *teamRepository) AdminDissolveTeamAtomic(
 	}
 
 	balDec := teamTrunc8(teamParseDecimal(balRaw))
+	if balDec.IsNegative() {
+		return nil, service.ErrTeamNegativeBalance
+	}
 	var ownerBalFloat, refundedFloat float64
 
 	if balDec.IsPositive() {
@@ -610,9 +635,13 @@ func (r *teamRepository) AdminDissolveTeamAtomic(
 		if err := tx.QueryRowContext(ctx,
 			`SELECT balance::text FROM users WHERE id = $1 AND deleted_at IS NULL`,
 			ownerUserID,
-		).Scan(&curOwnerBalRaw); err == nil {
-			ownerBalFloat, _ = teamTrunc8(teamParseDecimal(curOwnerBalRaw)).Float64()
+		).Scan(&curOwnerBalRaw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrUserNotFound
+			}
+			return nil, fmt.Errorf("load owner balance for admin dissolve: %w", err)
 		}
+		ownerBalFloat, _ = teamTrunc8(teamParseDecimal(curOwnerBalRaw)).Float64()
 	}
 
 	if txHook != nil {

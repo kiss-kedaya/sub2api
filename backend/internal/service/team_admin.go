@@ -313,6 +313,23 @@ func (s *TeamService) AdminAdjustTeamBalance(
 	}
 
 	cleanRef := textsanitize.PlainTextMax(strings.TrimSpace(refID), 120)
+	if delta.IsNegative() {
+		if _, err := s.teamRepo.GetTeamByID(ctx, teamID); err != nil {
+			return nil, err
+		}
+		if cleanRef != "" {
+			if replay, replayErr := s.lookupCommittedWalletReplay(ctx, teamID, adminUserID, TeamWalletActionAdminAdjust, delta, cleanRef); replayErr != nil {
+				return nil, replayErr
+			} else if replay != nil {
+				return replay, nil
+			}
+		}
+		releaseFence, fenceErr := s.acquireTeamInflightFence(ctx, teamID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		defer releaseFence()
+	}
 	if cleanRef == "" {
 		suffix, err := generateTeamRandomHex(8)
 		if err != nil {
@@ -373,6 +390,14 @@ func (s *TeamService) AdminDissolveTeam(ctx context.Context, teamID int64) (*Tea
 	if teamID <= 0 {
 		return nil, ErrTeamNotFound
 	}
+	if _, err := s.teamRepo.GetTeamByID(ctx, teamID); err != nil {
+		return nil, err
+	}
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseFence()
 	suffix, err := generateTeamRandomHex(8)
 	if err != nil {
 		return nil, fmt.Errorf("generate admin dissolve ref id: %w", err)
@@ -394,6 +419,9 @@ func (s *TeamService) AdminDissolveTeam(ctx context.Context, teamID int64) (*Tea
 		syncCommittedLiveBalanceAdjustment(s.billingCache, res.OwnerUserID, refID, res.RefundedAmount)
 		syncCommittedTeamLiveBalanceAdjustment(s.billingCache, teamID, refID+":team", -res.RefundedAmount)
 		s.invalidateUserAuthCache(ctx, res.OwnerUserID)
+	}
+	if s.billingCache != nil {
+		s.billingCache.RetireTeamLiveBalanceIfIdle(ctx, teamID)
 	}
 	if s.hooks != nil {
 		s.hooks.AfterTeamDissolved(ctx, teamID)

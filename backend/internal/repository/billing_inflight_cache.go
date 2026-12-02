@@ -11,13 +11,15 @@ import (
 )
 
 // 余额在途预留：
-//   - billing:inflight:{uid}      ZSET  member=requestID score=过期时间(ms)
-//   - billing:inflight_amt:{uid}  HASH  field=requestID value=预留金额(USD)
+//   - billing:inflight:{uid}        ZSET    member=requestID score=过期时间(ms)
+//   - billing:inflight_amt:{uid}    HASH    field=requestID value=预留金额(USD)
+//   - billing:inflight_fence:{uid}  STRING  token（钱包提现/转出/解散期间的短期准入栅栏）
 //
-// 两个 key 使用同一 hash tag，保证 Redis Cluster 下 Lua 可同时访问。
+// 三个 key 使用同一 hash tag，保证 Redis Cluster 下 Lua 可同时访问。
 const (
-	billingInflightKeyPrefix    = "billing:inflight:"
-	billingInflightAmtKeyPrefix = "billing:inflight_amt:"
+	billingInflightKeyPrefix      = "billing:inflight:"
+	billingInflightAmtKeyPrefix   = "billing:inflight_amt:"
+	billingInflightFenceKeyPrefix = "billing:inflight_fence:"
 )
 
 func billingInflightKeys(userID int64) (string, string) {
@@ -25,18 +27,27 @@ func billingInflightKeys(userID int64) (string, string) {
 		fmt.Sprintf("%s{%d}", billingInflightAmtKeyPrefix, userID)
 }
 
+func billingInflightFenceKey(userID int64) string {
+	return fmt.Sprintf("%s{%d}", billingInflightFenceKeyPrefix, userID)
+}
+
 var (
-	// KEYS: [1]=zset [2]=hash
+	// KEYS: [1]=zset [2]=hash [3]=fence(可选)
 	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms
 	// 返回 {allowed, inflight_sum(string), inflight_count}
-	// 规则：先清理已过期成员；若无在途预留则直接放行（与旧行为一致，外层已校验余额 > 阈值）；
+	// 规则：若存在活跃的钱包变更栅栏则立即拒绝；否则先清理已过期成员；若无在途预留则直接放行（与旧行为一致，外层已校验余额 > 阈值）；
 	// 否则要求 balance - sum(在途) >= amount。放行时登记预留。
 	reserveInflightBalanceScript = redis.NewScript(`
+		if #KEYS >= 3 and redis.call('EXISTS', KEYS[3]) == 1 then
+			return {0, '0', -1}
+		end
 		local now = tonumber(ARGV[1])
 		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
 		if #expired > 0 then
 			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-			redis.call('HDEL', KEYS[2], unpack(expired))
+			for i = 1, #expired, 1000 do
+				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
+			end
 		end
 		local vals = redis.call('HVALS', KEYS[2])
 		local sum = 0
@@ -54,6 +65,36 @@ var (
 		redis.call('PEXPIRE', KEYS[1], ARGV[6])
 		redis.call('PEXPIRE', KEYS[2], ARGV[6])
 		return {1, tostring(sum), count}
+	`)
+
+	// KEYS: [1]=zset [2]=hash [3]=fence
+	// ARGV: [1]=now_ms [2]=token [3]=fence_ttl_ms
+	// 返回 1=成功持栅栏；0=存在未过期在途预留；-1=已有并发栅栏占用。
+	acquireInflightFenceScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			for i = 1, #expired, 1000 do
+				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
+			end
+		end
+		if redis.call('ZCARD', KEYS[1]) > 0 then
+			return 0
+		end
+		if redis.call('SET', KEYS[3], ARGV[2], 'PX', tonumber(ARGV[3]), 'NX') then
+			return 1
+		end
+		return -1
+	`)
+
+	// KEYS: [1]=fence  ARGV: [1]=token
+	// 仅释放属于当前持有者的栅栏，防止慢请求误删后续调用者的新栅栏。
+	releaseInflightFenceScript = redis.NewScript(`
+		if redis.call('GET', KEYS[1]) == ARGV[1] then
+			return redis.call('DEL', KEYS[1])
+		end
+		return 0
 	`)
 
 	// KEYS: [1]=zset [2]=hash  ARGV: [1]=member [2]=expire_at_ms [3]=key_ttl_ms [4]=now_ms
@@ -84,6 +125,20 @@ var (
 		redis.call('ZREM', KEYS[1], ARGV[1])
 		redis.call('HDEL', KEYS[2], ARGV[1])
 		return 1
+	`)
+
+	// KEYS: [1]=zset [2]=hash  ARGV: [1]=now_ms
+	// 先惰性清理已过期成员，再返回当前活跃在途预留条数。
+	activeInflightBalanceCountScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			for i = 1, #expired, 1000 do
+				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
+			end
+		end
+		return redis.call('ZCARD', KEYS[1])
 	`)
 
 	// KEYS: [1]=zset [2]=hash
@@ -141,12 +196,13 @@ var (
 // ReserveInflightBalance 实现 service.InflightBalanceReservationCache。
 func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
 	zkey, hkey := billingInflightKeys(userID)
+	fkey := billingInflightFenceKey(userID)
 	now := time.Now().UnixMilli()
 	ttlMs := ttl.Milliseconds()
 	if ttlMs <= 0 {
 		ttlMs = 1
 	}
-	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey},
+	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey, fkey},
 		now,
 		now+ttlMs,
 		requestID,
@@ -189,9 +245,53 @@ func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, r
 	return n == 1, nil
 }
 
+// HasActiveInflightBalance 实现 service.InflightBalanceActivityChecker。
+func (c *billingCache) HasActiveInflightBalance(ctx context.Context, userID int64) (bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return false, nil
+	}
+	zkey, hkey := billingInflightKeys(userID)
+	now := time.Now().UnixMilli()
+	n, err := activeInflightBalanceCountScript.Run(ctx, c.rdb, []string{zkey, hkey}, now).Int64()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// AcquireInflightBalanceFence 实现 service.InflightBalanceFence。
+func (c *billingCache) AcquireInflightBalanceFence(ctx context.Context, userID int64, token string, ttl time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return true, nil
+	}
+	zkey, hkey := billingInflightKeys(userID)
+	fkey := billingInflightFenceKey(userID)
+	now := time.Now().UnixMilli()
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1
+	}
+	n, err := acquireInflightFenceScript.Run(ctx, c.rdb, []string{zkey, hkey, fkey}, now, token, ttlMs).Int64()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// ReleaseInflightBalanceFence 实现 service.InflightBalanceFence。
+func (c *billingCache) ReleaseInflightBalanceFence(ctx context.Context, userID int64, token string) error {
+	if c == nil || c.rdb == nil || userID <= 0 || token == "" {
+		return nil
+	}
+	fkey := billingInflightFenceKey(userID)
+	return releaseInflightFenceScript.Run(ctx, c.rdb, []string{fkey}, token).Err()
+}
+
 var (
 	_ service.InflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.InflightBalanceReservationRenewer = (*billingCache)(nil)
+	_ service.InflightBalanceActivityChecker    = (*billingCache)(nil)
+	_ service.InflightBalanceFence              = (*billingCache)(nil)
 	_ service.SubsiteBonusInflightCache         = (*billingCache)(nil)
 )
 

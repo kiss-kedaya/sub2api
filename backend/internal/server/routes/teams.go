@@ -80,7 +80,7 @@ func RegisterTeamRoutes(
 	teams.DELETE("/:id", keyVerifyLimit, h.Team.DissolveTeam)
 
 	// Team wallet
-	teams.POST("/:id/wallet/deposit", h.Team.DepositToTeam)
+	teams.POST("/:id/wallet/deposit", keyVerifyLimit, h.Team.DepositToTeam)
 	teams.POST("/:id/wallet/withdraw", keyVerifyLimit, h.Team.WithdrawFromTeam)
 	teams.GET("/:id/wallet/ledger", h.Team.ListWalletLedger)
 

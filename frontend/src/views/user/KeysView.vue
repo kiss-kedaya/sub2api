@@ -2241,9 +2241,12 @@ const startRotationRemediation = async () => {
   showRotationOnly.value = true
   rotationOnlyLoading.value = true
   try {
-    rotationOnlyRows.value = await fetchRotationOnlyRows()
+    const [rows] = await Promise.all([fetchRotationOnlyRows(), loadRotationSummary()])
+    rotationOnlyRows.value = rows
     if (rotationOnlyRows.value.length === 0) {
-      appStore.showSuccess(t('keys.rotationAllClear'))
+      if (rotationSummaryPending.value === null || rotationSummaryPending.value === 0) {
+        appStore.showSuccess(t('keys.rotationAllClear'))
+      }
       showRotationOnly.value = false
     }
   } catch {
@@ -2262,12 +2265,18 @@ const stopRotationRemediation = async () => {
 
 // 整改动作成功后：刷新汇总数字；如果正处在"只看待整改"视图里，同步收拢剩余行。
 const syncRotationRemediation = async () => {
-  void loadRotationSummary()
-  if (!showRotationOnly.value || isTeamScope.value) return
+  const summaryPromise = loadRotationSummary()
+  if (!showRotationOnly.value || isTeamScope.value) {
+    void summaryPromise
+    return
+  }
   try {
-    rotationOnlyRows.value = await fetchRotationOnlyRows()
+    const [rows] = await Promise.all([fetchRotationOnlyRows(), summaryPromise])
+    rotationOnlyRows.value = rows
     if (rotationOnlyRows.value.length === 0) {
-      appStore.showSuccess(t('keys.rotationAllClear'))
+      if (rotationSummaryPending.value === null || rotationSummaryPending.value === 0) {
+        appStore.showSuccess(t('keys.rotationAllClear'))
+      }
       showRotationOnly.value = false
       await loadApiKeys()
     }

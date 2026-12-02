@@ -2472,6 +2472,20 @@ describe('user KeysView ephemeral and sealed keys', () => {
     wrapper.unmount()
   })
 
+  it('does not toast rotationAllClear when personal keys are compliant but team keys remain pending', async () => {
+    listKeys.mockResolvedValue(pageOf([createApiKey()]))
+    getKeyRotationGateStatus.mockResolvedValue({ pending_key_count: 1 })
+    const wrapper = await mountView()
+
+    expect(wrapper.get('[data-test="keys-rotation-count"]').text()).toContain('1 keys need rotation')
+    await wrapper.get('[data-test="keys-rotation-process"]').trigger('click')
+    await flushPromises()
+
+    expect(showSuccess).not.toHaveBeenCalledWith('All keys are remediated')
+    expect(wrapper.get('[data-test="keys-rotation-count"]').text()).toContain('1 keys need rotation')
+    wrapper.unmount()
+  })
+
   it('always renders a uniform mask instead of the full plaintext, including after a refresh', async () => {
     listKeys.mockResolvedValue(pageOf([createApiKey()]))
     const first = await mountView()

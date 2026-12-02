@@ -401,7 +401,8 @@ func TestPrepareBalancePreauthorizationTeamAcquiresSharedWithdrawLock(t *testing
 	}
 
 	// Team hold advance acquires the exclusive per-team advisory lock in a tx and
-	// re-checks spendable balance (balance - frozen_balance - other unsettled holds >= hold_usd).
+	// re-checks spendable balance (balance - other unsettled holds >= hold_usd;
+	// teams.balance already reflects direct-PG frozen_balance holds).
 	t.Run("advance_hold_team_exclusive_lock_and_spendable_guard", func(t *testing.T) {
 		tdb, tmock, err := sqlmock.New()
 		require.NoError(t, err)
@@ -415,13 +416,14 @@ func TestPrepareBalancePreauthorizationTeamAcquiresSharedWithdrawLock(t *testing
 		tmock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1::bigint\)`).
 			WithArgs(teamBalanceWithdrawLockKey(teamID)).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		tmock.ExpectExec(`(?s)UPDATE billing_balance_settlements AS b.*t\.balance.*COALESCE\(t\.frozen_balance, 0\).*NOT LIKE 'pg-direct-hold:%'.*>= \$3`).
+		tmock.ExpectExec(`(?s)UPDATE billing_balance_settlements AS b.*t\.balance - COALESCE\(.*NOT LIKE 'pg-direct-hold:%'.*>= \$3`).
 			WithArgs("req-team-preauth-1", int64(7), 3.0, service.BalanceSettlementAuthorized, teamID).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		tmock.ExpectCommit()
 
 		require.NoError(t, (&usageBillingRepository{db: tdb}).AdvanceBalancePreauthorizationHold(context.Background(), "req-team-preauth-1", 7, 3.0))
 		require.NoError(t, tmock.ExpectationsWereMet())
+		require.NotContains(t, advanceTeamBalancePreauthHoldSQL, "frozen_balance", "teams.balance already nets out frozen_balance and must not double-subtract it")
 
 		// Unfunded increase returns conflict and rolls back.
 		tmock.ExpectBegin()

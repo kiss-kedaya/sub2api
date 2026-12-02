@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -76,6 +77,104 @@ func (s *TeamService) invalidateUserAuthCache(ctx context.Context, userID int64)
 	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
 	defer cancel()
 	s.authCache.InvalidateAuthCacheByUserID(invCtx, userID)
+}
+
+func (s *TeamService) acquireTeamInflightFence(ctx context.Context, teamID int64) (func(), error) {
+	noop := func() {}
+	if s == nil || s.billingCache == nil || teamID <= 0 {
+		return noop, nil
+	}
+	acquired, release, err := s.billingCache.AcquireTeamInflightBalanceFence(ctx, teamID, defaultInflightBalanceFenceTTL)
+	if err != nil {
+		return noop, ErrServiceUnavailable.WithCause(err)
+	}
+	if !acquired {
+		return noop, ErrTeamInflightRequestsActive
+	}
+	return release, nil
+}
+
+func (s *TeamService) acquireUserInflightFence(ctx context.Context, userID int64) (func(), error) {
+	noop := func() {}
+	if s == nil || s.billingCache == nil || userID <= 0 {
+		return noop, nil
+	}
+	acquired, release, err := s.billingCache.AcquireUserInflightBalanceFence(ctx, userID, defaultInflightBalanceFenceTTL)
+	if err != nil {
+		return noop, ErrServiceUnavailable.WithCause(err)
+	}
+	if !acquired {
+		return noop, ErrUserInflightRequestsActive
+	}
+	return release, nil
+}
+
+func (s *TeamService) lookupCommittedWalletReplay(
+	ctx context.Context,
+	teamID, actorUserID int64,
+	expectedAction string,
+	expectedAmount decimal.Decimal,
+	refID string,
+) (*TeamWalletTransferResult, error) {
+	if s == nil || s.teamRepo == nil || teamID <= 0 || refID == "" {
+		return nil, nil
+	}
+	reader, ok := s.teamRepo.(TeamWalletReplayReader)
+	if !ok {
+		return nil, nil
+	}
+	existing, existingAmt, err := reader.GetWalletLedgerByRef(ctx, teamID, refID)
+	if err != nil {
+		return nil, fmt.Errorf("check %s ref_id: %w", expectedAction, err)
+	}
+	if existing == nil {
+		return nil, nil
+	}
+	if existing.Action != expectedAction || existing.ActorUserID != actorUserID || !existingAmt.Equal(expectedAmount) {
+		return nil, ErrTeamRefIDConflict
+	}
+	var uBal float64
+	if existing.UserBalanceAfter != nil {
+		uBal = *existing.UserBalanceAfter
+	}
+	return &TeamWalletTransferResult{
+		Ledger:           existing,
+		TeamBalance:      existing.TeamBalanceAfter,
+		UserBalance:      uBal,
+		IdempotentReplay: true,
+	}, nil
+}
+
+func validateTeamInviteeEmail(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > 254 {
+		return "", teamInvalidInput("invitee_email must not exceed 254 characters")
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f || trimmed[i] == ' ' || trimmed[i] == '\t' || trimmed[i] == '<' || trimmed[i] == '>' {
+			return "", teamInvalidInput("invalid invitee_email format")
+		}
+	}
+	sanitized := textsanitize.PlainTextMax(trimmed, 254)
+	if sanitized != trimmed {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	parsed, err := mail.ParseAddress(sanitized)
+	if err != nil || parsed.Address != sanitized {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	at := strings.LastIndexByte(sanitized, '@')
+	if at <= 0 || at >= len(sanitized)-1 || strings.IndexByte(sanitized, '@') != at {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	domain := sanitized[at+1:]
+	if !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return "", teamInvalidInput("invalid invitee_email format")
+	}
+	return sanitized, nil
 }
 
 func generateTeamRandomHex(numBytes int) (string, error) {
@@ -400,6 +499,18 @@ func (s *TeamService) DissolveTeam(ctx context.Context, teamID, ownerUserID int6
 	if err := s.ensureEnabled(ctx); err != nil {
 		return nil, err
 	}
+	team, err := s.teamRepo.GetTeamByID(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if team.OwnerUserID != ownerUserID {
+		return nil, ErrTeamForbidden
+	}
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseFence()
 	suffix, err := generateTeamRandomHex(8)
 	if err != nil {
 		return nil, fmt.Errorf("generate dissolve ref id: %w", err)
@@ -423,6 +534,9 @@ func (s *TeamService) DissolveTeam(ctx context.Context, teamID, ownerUserID int6
 		syncCommittedTeamLiveBalanceAdjustment(s.billingCache, teamID, refID+":team", -res.RefundedAmount)
 		s.invalidateUserAuthCache(ctx, ownerUserID)
 	}
+	if s.billingCache != nil {
+		s.billingCache.RetireTeamLiveBalanceIfIdle(ctx, teamID)
+	}
 	if s.hooks != nil {
 		s.hooks.AfterTeamDissolved(ctx, teamID)
 		s.hooks.OnTeamBalanceOrStatusChanged(ctx, teamID)
@@ -443,7 +557,32 @@ func (s *TeamService) DepositToTeam(
 	if err != nil {
 		return nil, err
 	}
+	if _, err := s.teamRepo.GetTeamByID(ctx, teamID); err != nil {
+		return nil, err
+	}
+	member, err := s.teamRepo.GetMember(ctx, teamID, actorUserID)
+	if err != nil {
+		return nil, err
+	}
+	if member.Status != TeamMemberStatusActive {
+		return nil, ErrTeamNotMember
+	}
+	if member.Role != TeamRoleOwner && member.Role != TeamRoleAdmin {
+		return nil, ErrTeamForbidden
+	}
 	cleanRef := textsanitize.PlainTextMax(refID, 128)
+	if cleanRef != "" {
+		if replay, replayErr := s.lookupCommittedWalletReplay(ctx, teamID, actorUserID, TeamWalletActionDeposit, amtDec, cleanRef); replayErr != nil {
+			return nil, replayErr
+		} else if replay != nil {
+			return replay, nil
+		}
+	}
+	releaseFence, err := s.acquireUserInflightFence(ctx, actorUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseFence()
 	if cleanRef == "" {
 		rnd, genErr := generateTeamRandomHex(12)
 		if genErr != nil {
@@ -486,7 +625,26 @@ func (s *TeamService) WithdrawFromTeam(
 	if err != nil {
 		return nil, err
 	}
+	team, err := s.teamRepo.GetTeamByID(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if team.OwnerUserID != ownerUserID {
+		return nil, ErrTeamForbidden
+	}
 	cleanRef := textsanitize.PlainTextMax(refID, 128)
+	if cleanRef != "" {
+		if replay, replayErr := s.lookupCommittedWalletReplay(ctx, teamID, ownerUserID, TeamWalletActionWithdraw, amtDec.Neg(), cleanRef); replayErr != nil {
+			return nil, replayErr
+		} else if replay != nil {
+			return replay, nil
+		}
+	}
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseFence()
 	if cleanRef == "" {
 		rnd, genErr := generateTeamRandomHex(12)
 		if genErr != nil {
@@ -707,6 +865,21 @@ func (s *TeamService) TransferOwnership(ctx context.Context, teamID, currentOwne
 	if targetUserID <= 0 || targetUserID == currentOwnerID {
 		return nil, teamInvalidInput("valid target user_id is required")
 	}
+	team, err := s.teamRepo.GetTeamByID(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if team.OwnerUserID != currentOwnerID {
+		return nil, ErrTeamForbidden
+	}
+	if team.Status != TeamStatusActive {
+		return nil, ErrTeamDisabled
+	}
+	releaseFence, err := s.acquireTeamInflightFence(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseFence()
 	updated, err := s.teamRepo.TransferOwnershipAtomic(ctx, teamID, currentOwnerID, targetUserID)
 	if err != nil {
 		return nil, err
@@ -745,11 +918,21 @@ func (s *TeamService) CreateInvitation(
 		return nil, teamInvalidInput("invitation role must be admin or member")
 	}
 
-	inviteeEmail := strings.TrimSpace(req.InviteeEmail)
 	var inviteeUserID *int64
-	if req.InviteeUserID != nil && *req.InviteeUserID > 0 {
+	if req.InviteeUserID != nil {
+		if *req.InviteeUserID <= 0 {
+			return nil, teamInvalidInput("invitee_user_id must be positive")
+		}
 		v := *req.InviteeUserID
 		inviteeUserID = &v
+	}
+	inviteeEmail := ""
+	if inviteType == TeamInviteTypeDirect && inviteeUserID == nil {
+		validatedEmail, emailErr := validateTeamInviteeEmail(req.InviteeEmail)
+		if emailErr != nil {
+			return nil, emailErr
+		}
+		inviteeEmail = validatedEmail
 	}
 
 	maxUses := 1

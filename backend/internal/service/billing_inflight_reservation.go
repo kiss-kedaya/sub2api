@@ -30,6 +30,18 @@ type InflightBalanceReservationRenewer interface {
 	RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error)
 }
 
+// InflightBalanceActivityChecker 可选：检查用户是否存在尚未过期的在途余额预留。
+type InflightBalanceActivityChecker interface {
+	HasActiveInflightBalance(ctx context.Context, userID int64) (bool, error)
+}
+
+// InflightBalanceFence 可选：原子校验用户无活跃在途预留并挂起短期互斥栅栏，
+// 在钱包扣款事务提交且余额缓存失效前阻断新的 ReserveInflightBalance 准入。
+type InflightBalanceFence interface {
+	AcquireInflightBalanceFence(ctx context.Context, userID int64, token string, ttl time.Duration) (bool, error)
+	ReleaseInflightBalanceFence(ctx context.Context, userID int64, token string) error
+}
+
 const (
 	defaultInflightReservationTTL      = 15 * time.Minute
 	defaultInflightDefaultMaxTokens    = 8192

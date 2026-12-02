@@ -139,7 +139,7 @@ func newHandlerVerificationEngine(t *testing.T, user *service.User) *handlerVeri
 		9: {ID: 9, UserID: 8, KeyPrefix: "sk-other", Status: service.StatusAPIKeyActive},
 	}}
 	secretStore := newHandlerSecretStore()
-	createRepo := &apiKeyCreateReceiptRepo{}
+	createRepo := &apiKeyCreateReceiptRepo{seeded: keys.keys}
 
 	apiKeyService := service.NewAPIKeyService(createRepo, availableGroupsUserRepoStub{}, nil, nil, nil, nil, &config.Config{})
 	secretService := service.NewAPIKeySecretService(keys, secretStore)

@@ -592,6 +592,15 @@ func (r *memTeamRepo) TransferOwnershipAtomic(_ context.Context, teamID, current
 	if t.OwnerUserID != currentOwnerID {
 		return nil, ErrTeamForbidden
 	}
+	if t.Status != TeamStatusActive {
+		return nil, ErrTeamDisabled
+	}
+	if t.FrozenBalance != 0 {
+		return nil, ErrTeamFrozenBalanceNonZero
+	}
+	if t.Balance != 0 {
+		return nil, ErrTeamTransferRequiresZeroBalance
+	}
 	cur := r.members[teamID][currentOwnerID]
 	tgt, ok := r.members[teamID][targetUserID]
 	if !ok || tgt.Status != TeamMemberStatusActive {
@@ -1077,16 +1086,30 @@ func TestTeamService_FullLifecycleRBACWalletAndSubsiteIsolation(t *testing.T) {
 	require.InDelta(t, 15.0, wd.TeamBalance, 1e-6)
 	require.InDelta(t, 85.0, wd.UserBalance, 1e-6)
 
-	// Transfer ownership from 1 -> 2
+	// Transfer ownership with non-zero balance must be rejected to prevent P2P balance laundering
+	_, err = svc.TransferOwnership(ctx, detail.ID, 1, 2)
+	require.ErrorIs(t, err, ErrTeamTransferRequiresZeroBalance)
+
+	// Withdraw remaining 15 to 0, then transfer ownership from 1 -> 2
+	wd2, err := svc.WithdrawFromTeam(ctx, detail.ID, 1, 15, "", "clear before transfer")
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, wd2.TeamBalance, 1e-6)
+	require.InDelta(t, 100.0, wd2.UserBalance, 1e-6)
+
 	transferred, err := svc.TransferOwnership(ctx, detail.ID, 1, 2)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), transferred.OwnerUserID)
 
-	// Dissolve by new owner (2) refunds remaining 15 to user 2 (50 + 15 = 65)
+	// New owner (2) deposits 15 (50 -> 35), then dissolves and receives 15 refund (35 -> 50)
+	depNewOwner, err := svc.DepositToTeam(ctx, detail.ID, 2, 15, "", "new owner deposit")
+	require.NoError(t, err)
+	require.InDelta(t, 15.0, depNewOwner.TeamBalance, 1e-6)
+	require.InDelta(t, 35.0, depNewOwner.UserBalance, 1e-6)
+
 	dissolved, err := svc.DissolveTeam(ctx, detail.ID, 2)
 	require.NoError(t, err)
 	require.InDelta(t, 15.0, dissolved.RefundedAmount, 1e-6)
-	require.InDelta(t, 65.0, dissolved.OwnerBalance, 1e-6)
+	require.InDelta(t, 50.0, dissolved.OwnerBalance, 1e-6)
 	require.Equal(t, 1, hooks.dissolvedTx)
 	require.Equal(t, 1, hooks.dissolved)
 }

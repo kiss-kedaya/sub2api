@@ -41,9 +41,13 @@ const (
 var ErrKeyRotationRequired = infraerrors.Forbidden(KeyRotationRequiredCode, KeyRotationRequiredMessage)
 
 // KeyRotationActiveKeyLister lists a user's active ("启用中") API keys without
-// pagination. *APIKeyService implements it.
+// pagination (including team-scoped active keys). *APIKeyService implements it.
 type KeyRotationActiveKeyLister interface {
 	ListActiveKeysByUser(ctx context.Context, userID int64) ([]APIKey, error)
+}
+
+type keyRotationActiveKeysIncludingTeamsLister interface {
+	ListActiveKeysByUserIncludingTeams(ctx context.Context, userID int64) ([]APIKey, error)
 }
 
 // KeyRotationGateStatus is the evaluation result, exposed to the console so the
@@ -204,7 +208,15 @@ func (s *KeyRotationGateService) Evaluate(ctx context.Context, userID int64) (*K
 		return status, nil
 	}
 
-	keys, err := s.keys.ListActiveKeysByUser(ctx, userID)
+	var (
+		keys []APIKey
+		err  error
+	)
+	if teamAware, ok := s.keys.(keyRotationActiveKeysIncludingTeamsLister); ok {
+		keys, err = teamAware.ListActiveKeysByUserIncludingTeams(ctx, userID)
+	} else {
+		keys, err = s.keys.ListActiveKeysByUser(ctx, userID)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("key rotation gate: list active api keys for user %d: %w", userID, err)
 	}

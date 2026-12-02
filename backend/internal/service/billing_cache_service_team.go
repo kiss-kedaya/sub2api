@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -655,6 +658,144 @@ func (s *BillingCacheService) invalidateTeamBalanceAtRevision(ctx context.Contex
 		s.clearTeamBalanceInvalidationRetry(teamID, ownedRev)
 	}
 	return nil
+}
+
+const defaultInflightBalanceFenceTTL = 15 * time.Second
+
+func generateInflightFenceToken() (string, error) {
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+// AcquireTeamInflightBalanceFence atomically verifies no unexpired team in-flight
+// reservation exists and installs a short-lived fence blocking concurrent admissions
+// until the returned release callback runs. Falls back to HasActiveTeamInflightBalance
+// when the underlying cache does not implement TeamInflightBalanceFence.
+func (s *BillingCacheService) AcquireTeamInflightBalanceFence(ctx context.Context, teamID int64, ttl time.Duration) (bool, func(), error) {
+	noop := func() {}
+	if s == nil || s.cache == nil || teamID <= 0 {
+		return true, noop, nil
+	}
+	if ttl <= 0 {
+		ttl = defaultInflightBalanceFenceTTL
+	}
+	if fence, ok := s.cache.(TeamInflightBalanceFence); ok {
+		token, err := generateInflightFenceToken()
+		if err != nil {
+			return false, noop, fmt.Errorf("generate team inflight fence token: %w", err)
+		}
+		acquired, err := fence.AcquireTeamInflightBalanceFence(ctx, teamID, token, ttl)
+		if err != nil || !acquired {
+			return acquired, noop, err
+		}
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReleaseTimeout)
+				defer cancel()
+				if relErr := fence.ReleaseTeamInflightBalanceFence(relCtx, teamID, token); relErr != nil {
+					logger.LegacyPrintf("service.billing_cache", "Warning: release team inflight fence failed for team %d: %v", teamID, relErr)
+				}
+			})
+		}
+		return true, release, nil
+	}
+	active, err := s.HasActiveTeamInflightBalance(ctx, teamID)
+	if err != nil {
+		return false, noop, err
+	}
+	return !active, noop, nil
+}
+
+// AcquireUserInflightBalanceFence atomically verifies no unexpired user in-flight
+// reservation exists and installs a short-lived fence blocking concurrent admissions
+// until the returned release callback runs. Falls back to HasActiveUserInflightBalance
+// when the underlying cache does not implement InflightBalanceFence.
+func (s *BillingCacheService) AcquireUserInflightBalanceFence(ctx context.Context, userID int64, ttl time.Duration) (bool, func(), error) {
+	noop := func() {}
+	if s == nil || s.cache == nil || userID <= 0 {
+		return true, noop, nil
+	}
+	if ttl <= 0 {
+		ttl = defaultInflightBalanceFenceTTL
+	}
+	if fence, ok := s.cache.(InflightBalanceFence); ok {
+		token, err := generateInflightFenceToken()
+		if err != nil {
+			return false, noop, fmt.Errorf("generate user inflight fence token: %w", err)
+		}
+		acquired, err := fence.AcquireInflightBalanceFence(ctx, userID, token, ttl)
+		if err != nil || !acquired {
+			return acquired, noop, err
+		}
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReleaseTimeout)
+				defer cancel()
+				if relErr := fence.ReleaseInflightBalanceFence(relCtx, userID, token); relErr != nil {
+					logger.LegacyPrintf("service.billing_cache", "Warning: release user inflight fence failed for user %d: %v", userID, relErr)
+				}
+			})
+		}
+		return true, release, nil
+	}
+	active, err := s.HasActiveUserInflightBalance(ctx, userID)
+	if err != nil {
+		return false, noop, err
+	}
+	return !active, noop, nil
+}
+
+// HasActiveTeamInflightBalance reports whether Redis holds any unexpired
+// in-flight balance reservation for teamID.
+func (s *BillingCacheService) HasActiveTeamInflightBalance(ctx context.Context, teamID int64) (bool, error) {
+	if s == nil || s.cache == nil || teamID <= 0 {
+		return false, nil
+	}
+	checker, ok := s.cache.(TeamInflightBalanceActivityChecker)
+	if !ok {
+		return false, nil
+	}
+	return checker.HasActiveTeamInflightBalance(ctx, teamID)
+}
+
+// HasActiveUserInflightBalance reports whether Redis holds any unexpired
+// in-flight balance reservation for userID.
+func (s *BillingCacheService) HasActiveUserInflightBalance(ctx context.Context, userID int64) (bool, error) {
+	if s == nil || s.cache == nil || userID <= 0 {
+		return false, nil
+	}
+	checker, ok := s.cache.(InflightBalanceActivityChecker)
+	if !ok {
+		return false, nil
+	}
+	return checker.HasActiveInflightBalance(ctx, userID)
+}
+
+// RetireTeamLiveBalanceIfIdle removes a dissolved team's persistent Redis live
+// wallet when no active holds remain. Best-effort post-commit cleanup.
+func (s *BillingCacheService) RetireTeamLiveBalanceIfIdle(ctx context.Context, teamID int64) {
+	if s == nil || s.cache == nil || teamID <= 0 {
+		return
+	}
+	retirer, ok := s.cache.(teamLiveBalanceRetirer)
+	if !ok {
+		return
+	}
+	retireCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+	defer cancel()
+	res, err := retirer.RetireTeamLiveBalanceIfIdle(retireCtx, teamID)
+	if err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: retire team live balance failed for team %d: %v", teamID, err)
+		return
+	}
+	if res.Outcome == LiveBalanceOutcomeConflict {
+		logger.LegacyPrintf("service.billing_cache", "Warning: retire team live balance deferred due to active holds for team %d", teamID)
+	}
 }
 
 func (s *BillingCacheService) checkTeamBillingEligibility(ctx context.Context, apiKey *APIKey, group *Group) error {

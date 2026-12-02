@@ -147,9 +147,11 @@ vi.mock('@/api/teams', () => ({
   },
 }))
 
+const mockGetVerificationFactors = vi.fn().mockResolvedValue({ available_methods: [] })
+
 vi.mock('@/api/keys', () => ({
   keysAPI: {
-    getVerificationFactors: vi.fn().mockResolvedValue({ available_methods: [] }),
+    getVerificationFactors: (...args: unknown[]) => mockGetVerificationFactors(...args),
   },
 }))
 
@@ -371,6 +373,7 @@ const samplePendingInvite: TeamInvitation = {
 describe('TeamsView (User)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockGetVerificationFactors.mockResolvedValue({ available_methods: [] })
     mockRoute.params = { id: '1' }
     mockRoute.query = {}
     mockTeamsStoreState.myTeams = [sampleTeamSummary]
@@ -606,6 +609,7 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockGetVerificationFactors.mockResolvedValue({ available_methods: [] })
     mockRoute.params = { id: '1' }
     mockRoute.query = {}
     mockTeamsStoreState.myTeams = [sampleTeamSummary]
@@ -1104,5 +1108,105 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     const wsWrapper = mountWorkspace()
     await flushPromises()
     expect(wsWrapper.text()).not.toContain('teams.badges.subsite')
+  })
+
+  it('sends verification payload on team deposit when verification factors are available', async () => {
+    mockGetVerificationFactors.mockResolvedValue({
+      available_methods: ['password'],
+      password_available: true,
+      totp_enabled: false,
+      passkey_count: 0,
+      preferred: 'password',
+    })
+    const transferResult: TeamWalletTransferResult = {
+      ledger: {
+        id: 502,
+        team_id: 1,
+        actor_user_id: 10,
+        action: 'deposit',
+        amount: 30,
+        team_balance_after: 130,
+        user_balance_after: 70,
+        ref_id: 'dep-verified',
+        note: '',
+        created_at: '2026-12-02T00:00:00Z',
+      },
+      team_balance: 130,
+      user_balance: 70,
+    }
+    mockDepositToTeam.mockResolvedValue(transferResult)
+
+    const VerificationStub = defineComponent({
+      name: 'KeyFactorVerification',
+      setup(_, { expose }) {
+        expose({
+          buildVerification: () => ({ method: 'password', password: 'owner-login-pass' }),
+        })
+        return () => h('div', { 'data-testid': 'key-factor-verification-stub' })
+      },
+    })
+    const wrapper = mount(TeamWorkspaceView, {
+      global: {
+        stubs: {
+          ...commonStubs,
+          KeyFactorVerification: VerificationStub,
+        },
+      },
+    })
+    activeWrappers.push(wrapper)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-billing"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="open-deposit-btn"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="key-factor-verification-stub"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="deposit-amount-input"]').setValue('30')
+    await wrapper.find('#team-deposit-form').trigger('submit')
+    await flushPromises()
+
+    expect(mockDepositToTeam).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        amount: 30,
+        verification: { method: 'password', password: 'owner-login-pass' },
+      }),
+    )
+    expect(mockShowSuccess).toHaveBeenCalledWith('teams.billing.depositSuccess')
+  })
+
+  it('omits owner-only quota and status fields when a team admin saves settings', async () => {
+    const adminDetail: TeamDetail = {
+      ...sampleDetail,
+      my_role: 'admin',
+      max_members: 20,
+      max_api_keys: 50,
+      daily_limit_usd: 15,
+      monthly_limit_usd: 100,
+    }
+    mockGetTeamDetail.mockResolvedValue(adminDetail)
+    mockUpdateTeam.mockResolvedValue(adminDetail)
+
+    const wrapper = mountWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-settings"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="team-settings-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(mockUpdateTeam).toHaveBeenCalledTimes(1)
+    const sentPayload = mockUpdateTeam.mock.calls[0][1]
+    expect(sentPayload).toEqual({
+      name: 'Alpha Research',
+      description: 'Workspace description',
+      allow_member_key_creation: true,
+    })
+    expect(sentPayload).not.toHaveProperty('status')
+    expect(sentPayload).not.toHaveProperty('max_members')
+    expect(sentPayload).not.toHaveProperty('max_api_keys')
+    expect(sentPayload).not.toHaveProperty('daily_limit_usd')
+    expect(sentPayload).not.toHaveProperty('monthly_limit_usd')
   })
 })
