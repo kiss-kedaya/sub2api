@@ -73,7 +73,7 @@ export default {
 	    availableBalance: 'Available balance',
 	    frozenBalance: 'Frozen balance',
 	    totalBalance: 'Total balance',
-	    subsiteBonusBalance: 'Subsite bonus',
+	    subsiteBonusBalance: 'Bonus balance',
 	    available: 'Available',
     copiedToClipboard: 'Copied to clipboard',
     copied: 'Copied',
@@ -295,12 +295,12 @@ export default {
       USER_NOT_ACTIVE: 'Account has been disabled.',
       EMAIL_FORMAT_INVALID: 'Invalid email address: check the length or special characters.',
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
-      ADMIN_SUBSITE_LOGIN_FORBIDDEN: 'Platform administrators cannot sign in on subsite domains. Please sign in on the main site.',
-      SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN: 'This account belongs to the main site. Please sign in on the main site or register a new account on this subsite.',
-      SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN: 'This account belongs to another subsite. Please sign in on its original site or register a new account here.',
-      OAUTH_BROKER_REQUIRED: 'This third-party sign-in must be initiated via the main-site broker.',
+      ADMIN_SUBSITE_LOGIN_FORBIDDEN: 'This administrator account cannot sign in on this domain.',
+      SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN: 'This account cannot sign in on this site. Please sign in with an account for this site or register a new one.',
+      SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN: 'This account belongs to another site. Please sign in on its original site or register a new account here.',
+      OAUTH_BROKER_REQUIRED: 'Please restart this third-party sign-in from the login page.',
       OAUTH_DISABLED: 'This third-party sign-in method is currently disabled on this site.',
-      OAUTH_CUSTOM_DIRECT_REQUIRED: 'This subsite uses custom OAuth configuration and must start sign-in directly on its own domain.',
+      OAUTH_CUSTOM_DIRECT_REQUIRED: 'Please start this third-party sign-in directly from this site’s login page.',
       SUBSITE_SECURITY_ADMIN_DISABLED: 'This security configuration has been disabled by the platform administrator.',
       SUBSITE_SMTP_PASSWORD_REQUIRED: 'SMTP password is required when configuring or testing custom SMTP.',
       SMTP_HEADER_INJECTION_REJECTED: 'SMTP fields contain disallowed line breaks or control characters.',
@@ -508,7 +508,7 @@ export default {
     defaultSubtitle: 'Subscription to API Conversion Platform',
     invalidAuthorizeUrl: 'Invalid OAuth authorization URL. Please try again.',
     subsiteCallback: {
-      pageTitle: 'Subsite Sign-In',
+      pageTitle: 'Sign-In',
       processingTitle: 'Signing in...',
       processingHint: 'Verifying your sign-in session.',
       errorTitle: 'Sign-In Failed',
@@ -522,9 +522,9 @@ export default {
         expiredTicket: 'Sign-in ticket expired. Please sign in again.',
         invalidState: 'Sign-in state verification failed. Please start again.',
         oauthFailed: 'Third-party sign-in failed. Please try again.',
-        subsiteUnavailable: 'This subsite is currently unavailable. Contact the subsite owner.',
+        subsiteUnavailable: 'This site is currently unavailable. Contact the site administrator.',
         userDisabled: 'Your account has been disabled. Contact support.',
-        handoffFailed: 'Subsite sign-in handoff failed. Please return to login and try again.'
+        handoffFailed: 'Sign-in callback failed. Please return to login and try again.'
       }
     }
   },

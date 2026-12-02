@@ -223,6 +223,7 @@ import {
   createSiteProvider,
   getAppDefaultEndpoint,
   getAppDefaultModel,
+  resolveDemoSiteName,
 } from './ccswitch/ccswitchDemoData'
 import CcSwitchAppsPane from './ccswitch/CcSwitchAppsPane.vue'
 import CcSwitchExtraPanes from './ccswitch/CcSwitchExtraPanes.vue'
@@ -386,7 +387,7 @@ function selectApp(appId: string) {
 }
 
 provide(CCS_WORKBENCH_KEY, {
-  siteName: computed(() => props.siteName.trim() || 'kedaya.ai'),
+  siteName: computed(() => resolveDemoSiteName(props.siteName, props.origin)),
   visibleApps,
   installedApps,
   setAppVisible,
@@ -485,7 +486,7 @@ function openAddEditor() {
   editorDraft.value = {
     mode: 'add',
     appId,
-    name: props.siteName.trim() || 'kedaya.ai',
+    name: resolveDemoSiteName(props.siteName, props.origin),
     endpoint: getAppDefaultEndpoint(appId, props.origin),
     apiKey: props.maskedKeyPreview || 'demo-••••-8a9f',
     model: getAppDefaultModel(appId),
@@ -510,7 +511,7 @@ function saveEditorDraft() {
   if (!d) return
   const app = CC_SWITCH_APP_MAP[d.appId]
   if (!app) return
-  const cleanName = d.name.trim() || props.siteName.trim() || 'kedaya.ai'
+  const cleanName = d.name.trim() || resolveDemoSiteName(props.siteName, props.origin)
   const isSite = d.mode === 'add' || cleanName === props.siteName.trim()
   if (isSite) {
     customSiteProviders.value = {

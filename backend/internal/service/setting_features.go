@@ -18,7 +18,11 @@ import (
 
 // GetConfiguredCustomEndpoints returns the admin-configured custom endpoints.
 // Callers must enforce the authenticated business eligibility policy before exposing this value.
+// Active subsite domains never inherit main-site custom endpoints (which would leak main-site nodes/domains).
 func (s *SettingService) GetConfiguredCustomEndpoints(ctx context.Context) (string, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return "[]", nil
+	}
 	return s.settingRepo.GetValue(ctx, SettingKeyCustomEndpoints)
 }
 
@@ -574,12 +578,16 @@ func decodeAuditLogRetentionDays(value string) (int, error) {
 	return max(days, 0), nil
 }
 
-// GetSiteName 获取网站名称（分站上下文下优先返回活跃分站站名）
+// GetSiteName 获取网站名称（分站上下文下返回活跃分站站名或域名，绝不回退主站名称）
 func (s *SettingService) GetSiteName(ctx context.Context) string {
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		if name := strings.TrimSpace(tenant.SiteName); name != "" {
 			return name
 		}
+		if domain := strings.TrimSpace(tenant.Domain); domain != "" {
+			return domain
+		}
+		return "Sub2API"
 	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
 	if err != nil || value == "" {

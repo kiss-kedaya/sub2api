@@ -686,6 +686,18 @@ export function getAppDefaultModel(appId: string): string {
   }
 }
 
+export function resolveDemoSiteName(siteName: string, origin: string): string {
+  const trimmed = siteName.trim()
+  if (trimmed) return trimmed
+  try {
+    const parsed = new URL(origin)
+    if (parsed.host) return parsed.host
+  } catch {
+    // ignore malformed origin
+  }
+  return 'API Gateway'
+}
+
 export function createSiteProvider(
   origin: string,
   siteName: string,
@@ -694,7 +706,7 @@ export function createSiteProvider(
   customEndpoint?: string,
   customModel?: string,
 ): CcsProviderItem {
-  const cleanName = siteName.trim() || 'kedaya.ai'
+  const cleanName = resolveDemoSiteName(siteName, origin)
   return {
     id: `site-provider-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
     name: cleanName,

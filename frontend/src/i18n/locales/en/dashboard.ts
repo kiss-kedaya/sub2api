@@ -11,18 +11,21 @@ export default {
     welcomeMessage: "Welcome back! Here's an overview of your account.",
     balance: 'Balance',
     subsiteBonus: {
-      title: 'Subsite Bonus Wallet',
-      subtitle: 'Usable only on this subsite’s bonus-only self-operated groups',
+      title: 'Bonus Wallet',
+      subtitle: 'Usable only on groups marked Bonus Only',
       balance: 'Available Bonus',
       totalRedeemed: 'Total Redeemed',
       totalConsumed: 'Total Consumed',
-      isolationHint: 'Subsite bonus cannot be transferred, withdrawn, or used to purchase subscriptions.',
+      isolationHint: 'Bonus balance cannot be transferred, withdrawn, or used to purchase subscriptions.',
       viewLedger: 'View Ledger',
-      ledgerTitle: 'Subsite Bonus Ledger',
-      ledgerEmpty: 'No subsite bonus activity yet',
+      ledgerTitle: 'Bonus Ledger',
+      ledgerEmpty: 'No bonus activity yet',
       ledgerActions: {
         grant: 'Bonus Grant',
+        redeem: 'Bonus Redeemed',
         consume: 'API Usage',
+        clamp_consume: 'API Usage',
+        refund: 'Usage Refund',
         revoke: 'Revoked',
         adjust: 'Adjustment'
       },
@@ -172,7 +175,7 @@ export default {
     providerCN: 'Chinese models',
     providerOther: 'Other',
     selectGroup: 'Select a group',
-    selfOperatedBadge: 'Self-Operated',
+    selfOperatedBadge: 'Dedicated',
     fundingModeBonusOnly: 'Bonus Only',
     fundingModeBalanceOnly: 'Balance Only',
     smartRouting: 'Smart routing',
@@ -1000,11 +1003,11 @@ export default {
     public: 'Public',
     exclusiveTooltip: 'Exclusive groups granted to you by an admin',
     publicTooltip: 'Groups open to all users',
-    selfOperated: 'Self-Operated',
-    selfOperatedTooltip: 'Hosted directly by this subsite owner',
+    selfOperated: 'Dedicated',
+    selfOperatedTooltip: 'Dedicated group provided by this site',
     fundingModeBonusOnly: 'Bonus Only',
     fundingModeBalanceOnly: 'Balance Only',
-    fundingModeBonusOnlyTooltip: 'Consumes subsite bonus balance only',
+    fundingModeBonusOnlyTooltip: 'Consumes bonus balance only',
     fundingModeBalanceOnlyTooltip: 'Consumes standard account balance only',
     columns: {
       name: 'Channel',
@@ -1191,7 +1194,7 @@ export default {
       line2: 'When invitees recharge, you receive {rate} of the recharge as rebate quota.',
       line3: 'Transfer rebate quota to balance at any time.',
       line4: 'Newly earned rebates may have a waiting period before they can be transferred.',
-      line5: 'Only online recharge orders accrue rebates (bonus codes and owner transfers are excluded). Refunds proportionally reverse accrued rebates.'
+      line5: 'Only online recharge orders accrue rebates (bonus codes and manual transfers are excluded). Refunds proportionally reverse accrued rebates.'
     }
   },
 
@@ -1238,11 +1241,11 @@ export default {
     concurrentRequests: 'concurrent requests',
     newBalance: 'New Balance',
     newConcurrency: 'New Concurrency',
-    subsiteBonusBalance: 'Subsite Bonus',
-    subsiteBonusAdded: 'Subsite Bonus Credited',
-    newSubsiteBonusBalance: 'New Subsite Bonus',
-    codeRuleSubsiteBonus: 'Subsite bonus codes only credit subsite bonus for bonus-only self-operated groups on this subsite (cannot be transferred, withdrawn, or used for subscriptions)',
-    subsiteBonusIsolationBanner: 'Isolation rule: Subsite bonus can only be used on this subsite’s bonus-only self-operated groups. It cannot be transferred, withdrawn, or used to purchase subscriptions.',
+    subsiteBonusBalance: 'Bonus Balance',
+    subsiteBonusAdded: 'Bonus Credited',
+    newSubsiteBonusBalance: 'New Bonus Balance',
+    codeRuleSubsiteBonus: 'Bonus codes only credit bonus balance for Bonus-Only groups (cannot be transferred, withdrawn, or used for subscriptions)',
+    subsiteBonusIsolationBanner: 'Note: Bonus balance can only be used on groups marked Bonus Only. It cannot be transferred, withdrawn, or used to purchase subscriptions.',
     aboutCodes: 'About Redeem Codes',
     codeRule1: 'Each code can only be used once',
     codeRule2: 'Codes may add balance, increase concurrency, or grant trial access',
@@ -1279,7 +1282,7 @@ export default {
     subscriptionRefreshFailed: 'Redeemed successfully, but failed to refresh subscription status.',
     pleaseEnterCode: 'Please enter a redeem code',
     errors: {
-      REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code cannot be used on this site or account. Please redeem it on its issuing site.'
+      REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code cannot be used on this site or account. Please verify the code and try again.'
     }
   },
 
@@ -1568,7 +1571,7 @@ export default {
       bindAction: 'Bind {providerName}',
       bindSuccess: 'Account linked successfully',
       bindFailed: 'Failed to start third-party account binding. Please try again.',
-      subsiteBindUnsupported: 'Third-party account binding is unavailable on custom subsite domains. Please link your account on the main site.',
+      subsiteBindUnsupported: 'Direct third-party account binding is currently unavailable on this site. Please link your email or contact support.',
       emailPlaceholder: 'Enter email address',
       codePlaceholder: 'Enter verification code',
       passwordPlaceholder: 'Set a login password',

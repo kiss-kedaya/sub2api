@@ -62,7 +62,15 @@ type FrontendServer struct {
 	settings    PublicSettingsProvider
 	overrideDir string // local file override directory
 	logoMu      sync.RWMutex
-	logoCache   *siteLogoAsset
+	logoCache   map[string]*siteLogoCacheEntry
+}
+
+const maxCachedSiteLogos = 512
+
+type siteLogoCacheEntry struct {
+	version   uint64
+	expiresAt time.Time
+	asset     *siteLogoAsset
 }
 
 type siteLogoAsset struct {
@@ -318,10 +326,10 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 }
 
 func (s *FrontendServer) serveSiteLogo(c *gin.Context) {
-	asset := s.cachedSiteLogo()
+	middleware.AppendVaryHeader(c, "Host")
+	asset := s.cachedSiteLogo(c.Request.Context())
 	if asset == nil {
-		c.Status(http.StatusNotFound)
-		c.Abort()
+		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 
@@ -336,15 +344,23 @@ func (s *FrontendServer) serveSiteLogo(c *gin.Context) {
 	c.Abort()
 }
 
-func (s *FrontendServer) cachedSiteLogo() *siteLogoAsset {
+func (s *FrontendServer) cachedSiteLogo(reqCtx context.Context) *siteLogoAsset {
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	tenantKey := htmlCacheTenantKey(reqCtx)
+	version := s.settingsInjectionVersion()
+	now := time.Now()
+
 	s.logoMu.RLock()
-	asset := s.logoCache
-	s.logoMu.RUnlock()
-	if asset != nil {
+	if entry, ok := s.logoCache[tenantKey]; ok && entry != nil && entry.version == version && now.Before(entry.expiresAt) {
+		asset := entry.asset
+		s.logoMu.RUnlock()
 		return asset
 	}
+	s.logoMu.RUnlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(reqCtx, 2*time.Second)
 	defer cancel()
 	settings, err := s.settings.GetPublicSettingsForInjection(ctx)
 	if err != nil {
@@ -360,19 +376,29 @@ func (s *FrontendServer) cachedSiteLogo() *siteLogoAsset {
 	if err := json.Unmarshal(settingsJSON, &cfg); err != nil {
 		return nil
 	}
-	contentType, content, ok := decodeSiteLogoDataURL(cfg.SiteLogo)
-	if !ok {
-		return nil
+	var asset *siteLogoAsset
+	if contentType, content, ok := decodeSiteLogoDataURL(cfg.SiteLogo); ok {
+		digest := sha256.Sum256(content)
+		asset = &siteLogoAsset{
+			contentType: contentType,
+			etag:        `"` + fmt.Sprintf("%x", digest[:]) + `"`,
+			content:     content,
+		}
 	}
 
-	digest := sha256.Sum256(content)
-	asset = &siteLogoAsset{
-		contentType: contentType,
-		etag:        `"` + fmt.Sprintf("%x", digest[:]) + `"`,
-		content:     content,
+	ttl := settingsInjectionCacheTTL(s.settings)
+	if ttl <= 0 {
+		ttl = defaultInjectedHTMLCacheTTL
 	}
 	s.logoMu.Lock()
-	s.logoCache = asset
+	if s.logoCache == nil || len(s.logoCache) >= maxCachedSiteLogos {
+		s.logoCache = make(map[string]*siteLogoCacheEntry)
+	}
+	s.logoCache[tenantKey] = &siteLogoCacheEntry{
+		version:   version,
+		expiresAt: now.Add(ttl),
+		asset:     asset,
+	}
 	s.logoMu.Unlock()
 	return asset
 }

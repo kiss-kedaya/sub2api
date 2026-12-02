@@ -667,4 +667,17 @@ describe('RedeemView balance history and negative balance', () => {
     expect(wrapper.get('[data-testid="redeem-history"]').text()).toContain('redeem.subsiteBonusAdded')
     wrapper.unmount()
   })
+
+  it('hides bonus wallet card and isolation banner for zero-bonus subsite users without bonus history', async () => {
+    authStoreState.instance.user = { balance: 10, concurrency: 2, is_subsite_user: true, subsite_bonus_balance: 0 }
+    getHistory.mockResolvedValue({ items: [], total: 0 })
+
+    const wrapper = mountRedeemView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="redeem-subsite-bonus-balance"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="redeem-subsite-bonus-banner"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('redeem.codeRuleSubsiteBonus')
+    wrapper.unmount()
+  })
 })

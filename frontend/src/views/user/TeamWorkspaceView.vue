@@ -13,9 +13,6 @@
           <UBadge :color="teamStatusColor(team.status)" variant="outline" size="sm" data-testid="workspace-status-badge">
             {{ t(`teams.status.${team.status}`) }}
           </UBadge>
-          <UBadge v-if="team.subsite_id" color="neutral" variant="soft" size="sm">
-            {{ t('teams.badges.subsite', { id: team.subsite_id }) }}
-          </UBadge>
         </template>
         <template #actions>
           <UButton

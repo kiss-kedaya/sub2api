@@ -387,7 +387,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 				holdAmount,
 			); holdErr != nil {
 				if errors.Is(holdErr, ErrSubsiteBonusInsufficient) || errors.Is(holdErr, ErrBalanceWithholdingFailed) {
-					_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "INSUFFICIENT_BALANCE", "insufficient subsite bonus balance", true)
+					_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "INSUFFICIENT_BALANCE", "insufficient bonus balance", true)
 					s.hidePreUpstreamSubmitFailure(ctx, owner, job)
 					return nil, ErrBatchImageInsufficientBalance
 				}

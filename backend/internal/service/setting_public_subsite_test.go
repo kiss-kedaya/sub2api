@@ -106,3 +106,56 @@ func TestSettingService_GetPublicSettings_SubsiteCaptchaDefaultOffAndCustomOverl
 	require.False(t, subPub.AliyunCaptchaEnabled)
 	require.Empty(t, subPub.AliyunCaptchaSceneID)
 }
+
+func TestSettingService_SubsiteWhiteLabelIsolation_EndpointsSiteNameAndAPIBaseURL(t *testing.T) {
+	ctx := context.Background()
+	repo := &settingPublicRepoStub{
+		values: map[string]string{
+			SettingKeySiteName:        "Main Platform Secret Brand",
+			SettingKeyAPIBaseURL:      "https://main.example.com",
+			SettingKeyCustomEndpoints: `[{"name":"LA Edge","endpoint":"https://edge.main.example.com","min_recharge":0}]`,
+		},
+	}
+	svc := NewSettingService(repo, &config.Config{})
+
+	subBlankNameCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID:           22,
+		Status:       SubsiteStatusActive,
+		Domain:       "partner.example.net",
+		DomainStatus: SubsiteDomainStatusActive,
+		SiteName:     "   ",
+	})
+
+	// Subsite with blank SiteName must fall back to its own domain, never main site's SiteName.
+	pub, err := svc.GetPublicSettings(subBlankNameCtx)
+	require.NoError(t, err)
+	require.Equal(t, "partner.example.net", pub.SiteName)
+	require.Equal(t, "https://partner.example.net", pub.APIBaseURL)
+	require.Equal(t, "[]", pub.CustomEndpoints)
+	require.Equal(t, "partner.example.net", svc.GetSiteName(subBlankNameCtx))
+
+	// Active subsite never inherits main-site custom endpoints.
+	raw, err := svc.GetConfiguredCustomEndpoints(subBlankNameCtx)
+	require.NoError(t, err)
+	require.Equal(t, "[]", raw)
+
+	// Subsite with blank Domain and blank SiteName must still clear main-site APIBaseURL and SiteName.
+	subNoDomainCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID:           23,
+		Status:       SubsiteStatusActive,
+		Domain:       "",
+		DomainStatus: SubsiteDomainStatusActive,
+		SiteName:     "",
+	})
+	pubNoDomain, err := svc.GetPublicSettings(subNoDomainCtx)
+	require.NoError(t, err)
+	require.Empty(t, pubNoDomain.APIBaseURL)
+	require.NotEqual(t, "Main Platform Secret Brand", pubNoDomain.SiteName)
+	require.NotEqual(t, "Main Platform Secret Brand", svc.GetSiteName(subNoDomainCtx))
+
+	// Main site retains its configured custom endpoints and branding.
+	mainRaw, err := svc.GetConfiguredCustomEndpoints(ctx)
+	require.NoError(t, err)
+	require.Contains(t, mainRaw, "edge.main.example.com")
+	require.Equal(t, "Main Platform Secret Brand", svc.GetSiteName(ctx))
+}

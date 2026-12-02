@@ -403,7 +403,13 @@ const riskAckActive = computed(
 )
 
 const user = computed(() => authStore.user)
-const showSubsiteBonusCard = computed(() => authStore.isSubsiteUser || (user.value?.subsite_bonus_balance ?? 0) > 0)
+const hasSubsiteBonusHistory = computed(() => history.value.some((item) => item.type === 'subsite_bonus'))
+const showSubsiteBonusCard = computed(
+  () =>
+    (user.value?.subsite_bonus_balance ?? 0) > 0 ||
+    (redeemSubsiteBonusAfter.value ?? 0) > 0 ||
+    hasSubsiteBonusHistory.value
+)
 // 允许余额为负（临时入账被回滚后用户已消费的部分）；这里只负责解释，不改口径。
 const isNegativeBalance = computed(() => (user.value?.balance ?? 0) < 0)
 

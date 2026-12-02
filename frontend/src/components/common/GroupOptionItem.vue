@@ -15,19 +15,10 @@
           class="groupOptionItemBadge"
         />
         <span
-          v-if="isSelfOperated"
-          class="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+          v-if="selfOperatedFundingMode === 'bonus_only'"
+          class="inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
         >
-          {{ t('keys.selfOperatedBadge') }}
-        </span>
-        <span
-          v-if="isSelfOperated && selfOperatedFundingMode"
-          class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium"
-          :class="selfOperatedFundingMode === 'bonus_only'
-            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-            : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'"
-        >
-          {{ selfOperatedFundingMode === 'bonus_only' ? t('keys.fundingModeBonusOnly') : t('keys.fundingModeBalanceOnly') }}
+          {{ t('keys.fundingModeBonusOnly') }}
         </span>
       </div>
       <!-- Row 2: description with top spacing -->

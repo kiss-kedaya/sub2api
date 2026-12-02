@@ -133,4 +133,18 @@ describe('CcSwitchInteractiveDemo (1:1 ccswitch.io workbench)', () => {
 
     wrapper.unmount()
   })
+
+  it('falls back to origin host when siteName is blank and never leaks kedaya.ai', () => {
+    const wrapper = mount(CcSwitchInteractiveDemo, {
+      props: {
+        origin: 'https://partner.example.test',
+        siteName: '   ',
+        activeStep: 1,
+      },
+    })
+
+    expect(wrapper.text()).toContain('partner.example.test')
+    expect(wrapper.text().toLowerCase()).not.toContain('kedaya')
+    wrapper.unmount()
+  })
 })

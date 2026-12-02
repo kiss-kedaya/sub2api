@@ -425,7 +425,7 @@ func abortWithInsufficientBalance(c *gin.Context) {
 }
 
 func abortWithInsufficientSubsiteBonus(c *gin.Context) {
-	const message = "Insufficient subsite bonus balance"
+	const message = "Insufficient bonus balance"
 	if isOpenAICompatibleAPIKeyRequest(c) || isOpenAIV1APIKeyRequest(c) {
 		abortWithOpenAIQuotaError(c, http.StatusTooManyRequests, message)
 		return

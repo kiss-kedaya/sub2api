@@ -11,18 +11,21 @@ export default {
     welcomeMessage: '欢迎回来！这是您账户的概览。',
     balance: '余额',
     subsiteBonus: {
-      title: '分站赠金钱包',
-      subtitle: '仅限在本分站「仅使用赠金」自营分组消费使用',
+      title: '赠金钱包',
+      subtitle: '仅限用于标记「仅使用赠金」的分组消费',
       balance: '当前赠金余额',
       totalRedeemed: '累计兑换入账',
       totalConsumed: '累计消费消耗',
-      isolationHint: '分站赠金不可划转、不可提现，也不可用于购买订阅套餐。',
+      isolationHint: '赠金余额不可划转、不可提现，也不可用于购买订阅套餐。',
       viewLedger: '查看赠金流水',
-      ledgerTitle: '分站赠金明细',
-      ledgerEmpty: '暂无分站赠金流水记录',
+      ledgerTitle: '赠金明细',
+      ledgerEmpty: '暂无赠金流水记录',
       ledgerActions: {
         grant: '兑换发放',
+        redeem: '兑换入账',
         consume: '接口消费',
+        clamp_consume: '接口消费',
+        refund: '消费退回',
         revoke: '作废扣回',
         adjust: '管理员调整'
       },
@@ -172,7 +175,7 @@ export default {
     providerCN: '国产模型',
     providerOther: '其他',
     selectGroup: '选择分组',
-    selfOperatedBadge: '站长自营',
+    selfOperatedBadge: '专属渠道',
     fundingModeBonusOnly: '仅使用赠金',
     fundingModeBalanceOnly: '仅使用余额',
     smartRouting: '智能路由',
@@ -1004,12 +1007,12 @@ export default {
     public: '公开',
     exclusiveTooltip: '管理员授权给你的专属分组',
     publicTooltip: '对所有用户公开的分组',
-    selfOperated: '站长自营',
-    selfOperatedTooltip: '由当前分站长独立配置上游账号提供的自营分组',
+    selfOperated: '专属渠道',
+    selfOperatedTooltip: '由当前站点独立配置的专属渠道分组',
     fundingModeBonusOnly: '仅使用赠金',
     fundingModeBalanceOnly: '仅使用余额',
-    fundingModeBonusOnlyTooltip: '仅扣减本分站赠金余额，不扣正常余额',
-    fundingModeBalanceOnlyTooltip: '仅扣减账户正常余额，不扣分站赠金',
+    fundingModeBonusOnlyTooltip: '仅扣减赠金余额，不扣常规余额',
+    fundingModeBalanceOnlyTooltip: '仅扣减账户常规余额，不扣赠金余额',
     columns: {
       name: '渠道名',
       description: '描述',
@@ -1194,7 +1197,7 @@ export default {
       line2: '被邀请用户充值后，你可获得 {rate} 的返利额度。',
       line3: '返利额度可随时转入账户余额。',
       line4: '新产生的返利需要经过冻结期后才能提现。',
-      line5: '仅在线充值订单产生邀请返利（赠金码与站长划转不参与）；若被邀请人订单退款，对应返利将按比例回冲。'
+      line5: '仅在线充值订单产生邀请返利（赠金码与人工划转不参与）；若被邀请人订单退款，对应返利将按比例回冲。'
     }
   },
 
@@ -1241,11 +1244,11 @@ export default {
     concurrentRequests: '并发请求',
     newBalance: '新余额',
     newConcurrency: '新并发数',
-    subsiteBonusBalance: '分站赠金',
-    subsiteBonusAdded: '分站赠金到账',
-    newSubsiteBonusBalance: '最新分站赠金',
-    codeRuleSubsiteBonus: '分站赠金码仅可用于本分站「仅使用赠金」自营分组，不可提现、不可划转、不可购买订阅',
-    subsiteBonusIsolationBanner: '隔离说明：分站赠金仅可用于本分站标记为「仅使用赠金」的自营分组，不可划转、不可提现、不可用于购买订阅套餐。',
+    subsiteBonusBalance: '赠金余额',
+    subsiteBonusAdded: '赠金到账',
+    newSubsiteBonusBalance: '最新赠金余额',
+    codeRuleSubsiteBonus: '赠金码仅可用于标记「仅使用赠金」的分组，不可提现、不可划转、不可购买订阅',
+    subsiteBonusIsolationBanner: '说明：赠金余额仅可用于标记为「仅使用赠金」的分组，不可划转、不可提现、不可用于购买订阅套餐。',
     aboutCodes: '关于兑换码',
     codeRule1: '每个兑换码只能使用一次',
     codeRule2: '兑换码可以增加余额、并发数或试用权限',
@@ -1281,7 +1284,7 @@ export default {
     subscriptionRefreshFailed: '兑换成功，但订阅状态刷新失败。',
     pleaseEnterCode: '请输入兑换码',
     errors: {
-      REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请前往对应主站或所属分站核销。'
+      REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请确认兑换码来源后重试。'
     }
   },
 
@@ -1569,7 +1572,7 @@ export default {
       bindAction: '绑定 {providerName}',
       bindSuccess: '账号绑定成功',
       bindFailed: '发起第三方账号绑定失败，请稍后重试',
-      subsiteBindUnsupported: '当前为分站自定义域名，暂不支持直接发起第三方账号绑定，请前往主站个人资料页绑定。',
+      subsiteBindUnsupported: '当前站点暂不支持直接发起该第三方账号绑定，请使用邮箱绑定或联系站点管理员。',
       emailPlaceholder: '输入邮箱地址',
       codePlaceholder: '输入验证码',
       passwordPlaceholder: '设置登录密码',

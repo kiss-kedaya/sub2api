@@ -188,7 +188,7 @@ func abortSubsiteLoginForbidden(c *gin.Context, err error) {
 	}
 	msg := strings.TrimSpace(infraerrors.Message(err))
 	if msg == "" {
-		msg = "Sign-in is not allowed on this subsite domain"
+		msg = "Sign-in is not allowed on this domain"
 	}
 	AbortWithError(c, 403, code, msg)
 }

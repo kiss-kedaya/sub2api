@@ -78,9 +78,9 @@
           </div>
           <EndpointPopover
             class="signal-key-endpoints"
-            v-if="publicSettings?.api_base_url || customEndpoints.length > 0"
+            v-if="publicSettings?.api_base_url || visibleCustomEndpoints.length > 0"
             :api-base-url="publicSettings?.api_base_url || ''"
-            :custom-endpoints="customEndpoints"
+            :custom-endpoints="visibleCustomEndpoints"
           />
         </div>
       </template>
@@ -350,22 +350,13 @@
               <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
               <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
               <UBadge
-                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated"
-                color="info"
-                variant="subtle"
-                size="xs"
-                data-test="key-self-operated-badge"
-              >
-                {{ t('keys.selfOperatedBadge') }}
-              </UBadge>
-              <UBadge
-                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated && groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode"
-                :color="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? 'success' : 'primary'"
+                v-if="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only'"
+                color="success"
                 variant="subtle"
                 size="xs"
                 data-test="key-funding-mode-badge"
               >
-                {{ groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? t('keys.fundingModeBonusOnly') : t('keys.fundingModeBalanceOnly') }}
+                {{ t('keys.fundingModeBonusOnly') }}
               </UBadge>
               <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                 {{ t('keys.smartRouting') }}
@@ -406,22 +397,13 @@
                 :show-rate-change="showRateChangeFor(groupForKey(row, primaryGroupId(row)))"
               />
               <UBadge
-                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated"
-                color="info"
-                variant="subtle"
-                size="xs"
-                data-test="key-self-operated-badge"
-              >
-                {{ t('keys.selfOperatedBadge') }}
-              </UBadge>
-              <UBadge
-                v-if="groupForKey(row, primaryGroupId(row))?.is_self_operated && groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode"
-                :color="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? 'success' : 'primary'"
+                v-if="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only'"
+                color="success"
                 variant="subtle"
                 size="xs"
                 data-test="key-funding-mode-badge"
               >
-                {{ groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only' ? t('keys.fundingModeBonusOnly') : t('keys.fundingModeBalanceOnly') }}
+                {{ t('keys.fundingModeBonusOnly') }}
               </UBadge>
               <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                 {{ t('keys.smartRouting') }}
@@ -961,20 +943,12 @@
                   :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
                 />
                 <UBadge
-                  v-if="(option as unknown as GroupOption).isSelfOperated"
-                  color="info"
+                  v-if="(option as unknown as GroupOption).selfOperatedFundingMode === 'bonus_only'"
+                  color="success"
                   variant="subtle"
                   size="xs"
                 >
-                  {{ t('keys.selfOperatedBadge') }}
-                </UBadge>
-                <UBadge
-                  v-if="(option as unknown as GroupOption).isSelfOperated && (option as unknown as GroupOption).selfOperatedFundingMode"
-                  :color="(option as unknown as GroupOption).selfOperatedFundingMode === 'bonus_only' ? 'success' : 'primary'"
-                  variant="subtle"
-                  size="xs"
-                >
-                  {{ (option as unknown as GroupOption).selfOperatedFundingMode === 'bonus_only' ? t('keys.fundingModeBonusOnly') : t('keys.fundingModeBalanceOnly') }}
+                  {{ t('keys.fundingModeBonusOnly') }}
                 </UBadge>
               </div>
               <span v-else class="text-dimmed">{{ t('keys.selectGroup') }}</span>
@@ -2422,6 +2396,12 @@ const useKeyPlaintext = ref('')
 const groupStatusClasses = ref<Record<number, string>>({})
 const publicSettings = ref<PublicSettings | null>(null)
 const customEndpoints = ref<CustomEndpoint[]>([])
+const isSubsiteContext = computed(
+  () => appStore.subsiteId > 0 || (publicSettings.value?.subsite_id ?? 0) > 0 || authStore.isSubsiteUser
+)
+const visibleCustomEndpoints = computed<CustomEndpoint[]>(() =>
+  isSubsiteContext.value ? [] : customEndpoints.value
+)
 const dropdownRef = ref<HTMLElement | null>(null)
 const columnDropdownRef = ref<HTMLElement | null>(null)
 const columnDropdownMenuRef = ref<HTMLElement | null>(null)
@@ -2901,8 +2881,13 @@ const loadPublicSettings = async () => {
 }
 
 const loadCustomEndpoints = async () => {
+  if (isSubsiteContext.value) {
+    customEndpoints.value = []
+    return
+  }
   try {
-    customEndpoints.value = await endpointsAPI.getCustomEndpoints()
+    const endpoints = await endpointsAPI.getCustomEndpoints()
+    customEndpoints.value = isSubsiteContext.value ? [] : endpoints
   } catch (error) {
     // Ineligible users and transient auth failures should not expose or retain stale URLs.
     customEndpoints.value = []

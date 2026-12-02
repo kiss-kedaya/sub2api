@@ -189,7 +189,7 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/auth/SubsiteCallbackView.vue'),
     meta: {
       requiresAuth: false,
-      title: 'Subsite Sign-In Callback',
+      title: 'Sign-In Callback',
       titleKey: 'auth.subsiteCallback.pageTitle'
     }
   },

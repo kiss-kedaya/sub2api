@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,9 +162,9 @@ func TestMiddleware_R4_SelfOperatedAdmissionAndFundingIsolation(t *testing.T) {
 
 	keyRepo := &r4MWAPIKeyRepo{
 		keys: map[string]*service.APIKey{
-			"test-bonus-key":   buildKey("test-bonus-key", 10000, bonusGroupID, &bonusMode, false),
-			"test-balance-key": buildKey("test-balance-key", 0, balGroupID, &balanceMode, false),
-			"test-team-on-self-op":        buildKey("test-team-on-self-op", 1000, bonusGroupID, &bonusMode, true),
+			"test-bonus-key":       buildKey("test-bonus-key", 10000, bonusGroupID, &bonusMode, false),
+			"test-balance-key":     buildKey("test-balance-key", 0, balGroupID, &balanceMode, false),
+			"test-team-on-self-op": buildKey("test-team-on-self-op", 1000, bonusGroupID, &bonusMode, true),
 		},
 	}
 
@@ -211,13 +212,16 @@ func TestMiddleware_R4_SelfOperatedAdmissionAndFundingIsolation(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer test-bonus-key")
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), "Insufficient subsite bonus balance")
+	require.Contains(t, w.Body.String(), "Insufficient bonus balance")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 
 	wG := httptest.NewRecorder()
 	reqG := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-pro:generateContent", nil)
 	reqG.Header.Set("x-api-key", "test-bonus-key")
 	rg.ServeHTTP(wG, reqG)
 	require.Equal(t, http.StatusTooManyRequests, wG.Code, wG.Body.String())
+	require.Contains(t, wG.Body.String(), "Insufficient bonus balance")
+	require.NotContains(t, strings.ToLower(wG.Body.String()), "subsite")
 
 	// 2. When bonus > 0, bonus_only passes (even on L1 auth cache hit!) and attaches snapshot
 	bonusRepo.balance = decimal.NewFromFloat(5.0)

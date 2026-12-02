@@ -178,8 +178,13 @@ describe('balance chip in the header: refresh light', () => {
     expect(styleSrc).toContain('.header-balance-detail')
   })
 
-  it('shows subsite bonus balance inside header balance detail when user is a subsite user or holds bonus', async () => {
+  it('shows bonus balance inside header balance detail only when user holds positive bonus', async () => {
     const auth = await renderShell()
+    expect(wrapper!.find('[data-testid="header-subsite-bonus"]').exists()).toBe(false)
+
+    // Subsite user with zero bonus must NOT see a $0.00 bonus row.
+    auth.user = { ...USER, is_subsite_user: true, subsite_bonus_balance: 0 } as NonNullable<typeof auth.user>
+    await nextTick()
     expect(wrapper!.find('[data-testid="header-subsite-bonus"]').exists()).toBe(false)
 
     auth.user = { ...USER, is_subsite_user: true, subsite_bonus_balance: 18.5 } as NonNullable<typeof auth.user>
@@ -188,5 +193,6 @@ describe('balance chip in the header: refresh light', () => {
     const bonusRow = wrapper!.find('[data-testid="header-subsite-bonus"]')
     expect(bonusRow.exists()).toBe(true)
     expect(bonusRow.text()).toContain('$18.50')
+    expect(bonusRow.text()).not.toContain('分站')
   })
 })

@@ -1851,7 +1851,7 @@ func (s *SubsiteConsoleService) GetUserSubsiteBonusOverview(
 		return nil, err
 	}
 	if user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
-		return nil, infraerrors.Forbidden("SUBSITE_USER_REQUIRED", "subsite bonus wallet is available only for subsite users")
+		return nil, infraerrors.Forbidden("SUBSITE_USER_REQUIRED", "bonus wallet is not available for this account")
 	}
 	subsiteID := *user.SubsiteID
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID > 0 && tenant.ID != subsiteID {

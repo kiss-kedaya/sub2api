@@ -1091,4 +1091,18 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
 
     expect(mockGetTeamDetail.mock.calls.length).toBe(detailCallsBeforeResolve)
   })
+
+  it('does not render internal subsite ID badge for subsite-scoped teams in end-user views', async () => {
+    mockTeamsStoreState.myTeams = [{ ...sampleTeamSummary, subsite_id: 12 }]
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, subsite_id: 12 })
+
+    const listWrapper = mount(TeamsView, { global: { stubs: commonStubs } })
+    await flushPromises()
+    expect(listWrapper.text()).not.toContain('teams.badges.subsite')
+    listWrapper.unmount()
+
+    const wsWrapper = mountWorkspace()
+    await flushPromises()
+    expect(wsWrapper.text()).not.toContain('teams.badges.subsite')
+  })
 })
