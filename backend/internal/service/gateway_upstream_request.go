@@ -131,9 +131,6 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	if sanitized, changed := sanitizeAnthropicFallbackFields(body, finalBetaHeader); changed {
 		body = sanitized
 	}
-	if hoisted, changed := hoistAnthropicSystemRoleMessages(body, finalBetaHeader); changed {
-		body = normalizeCacheControlTTLOrder(enforceCacheControlLimit(hoisted))
-	}
 
 	// Ollama Cloud DeepSeek 出站 max_tokens clamp：判定与上方 targetURL 的
 	// base 取值同源（GetBaseURL），仅实际上游为 ollama.com 且映射后出站模型
@@ -331,9 +328,6 @@ func (s *GatewayService) buildUpstreamRequestAnthropicVertex(
 	}
 	if sanitized, changed := sanitizeAnthropicFallbackFields(vertexBody, finalBeta); changed {
 		vertexBody = sanitized
-	}
-	if hoisted, changed := hoistAnthropicSystemRoleMessages(vertexBody, finalBeta); changed {
-		vertexBody = normalizeCacheControlTTLOrder(enforceCacheControlLimit(hoisted))
 	}
 	fullURL, err := buildVertexAnthropicURL(account.VertexProjectID(), account.VertexLocation(modelID), modelID, reqStream)
 	if err != nil {
