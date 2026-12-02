@@ -160,9 +160,10 @@ func TestHTTPUpstreamModelSyncMarkersNeverFollowRedirects(t *testing.T) {
 
 // 「公网主机 302 到回环」端到端：用 httptest 代理充当公网字面量 IP 的主机（请求前校验放行，
 // 拨号目标是代理本身），它回 302 指向回环地址。
-//   - 只有仅公网标记：逐跳校验拒绝跳转，回环目标没收到请求；
-//   - 模型同步用的两个标记：直接返回 302 本身，不跟随；
-//   - 不挂标记（对照）：跳转被跟随，回环目标收到请求，这就是改动前的漏洞形态。
+//   - 默认无标记：拒绝自动跟随 3xx，直接返回 302，回环目标零请求；
+//   - 仅公网 + 显式允许重定向：逐跳校验拒绝跳转，回环目标零请求；
+//   - 仅公网 + 禁重定向（即使同时带允许重定向）：直接返回 302 本身，不跟随；
+//   - 显式允许重定向（无公网标记，对照）：跳转被跟随，回环目标收到请求，证明代理链路本身打通。
 func TestHTTPUpstreamPublicHostRedirectToLoopbackIsNotFollowed(t *testing.T) {
 	const publicHost = "93.184.216.34"
 	var internalHits atomic.Int64
@@ -185,19 +186,29 @@ func TestHTTPUpstreamPublicHostRedirectToLoopbackIsNotFollowed(t *testing.T) {
 		return upstream.Do(req, proxy.URL, 1, 1)
 	}
 
-	resp, err := do(service.WithHTTPUpstreamPublicHostsOnly(t.Context()))
+	// Default secure behavior: 3xx is not followed automatically.
+	resp, err := do(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+	require.Zero(t, internalHits.Load(), "default client must not follow 3xx redirects")
+
+	// PublicHostsOnly + explicit RedirectsAllowed: hop to loopback must be rejected.
+	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(service.WithHTTPUpstreamRedirectsAllowed(t.Context())))
 	require.Error(t, err, "redirect hop to loopback must be rejected")
 	require.Nil(t, resp)
 	require.Zero(t, internalHits.Load())
 
-	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(service.WithHTTPUpstreamRedirectsDisabled(t.Context())))
+	// RedirectsDisabled always overrides RedirectsAllowed.
+	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(service.WithHTTPUpstreamRedirectsDisabled(service.WithHTTPUpstreamRedirectsAllowed(t.Context()))))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 	require.Zero(t, internalHits.Load())
 
-	resp, err = do(t.Context())
+	// Control: explicit RedirectsAllowed without PublicHostsOnly follows http->http redirect.
+	resp, err = do(service.WithHTTPUpstreamRedirectsAllowed(t.Context()))
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
-	require.Equal(t, int64(1), internalHits.Load(), "control: without markers the redirect is followed")
+	require.Equal(t, int64(1), internalHits.Load(), "control: explicitly allowed redirect without public-only marker is followed")
 }

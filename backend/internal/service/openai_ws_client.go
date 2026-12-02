@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	coderws "github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -93,16 +96,86 @@ type openAIWSTransportMetricsDialer interface {
 }
 
 func newDefaultOpenAIWSClientDialer() openAIWSClientDialer {
+	return newOpenAIWSClientDialer(nil)
+}
+
+func newOpenAIWSClientDialer(cfg *config.Config) openAIWSClientDialer {
 	return &coderOpenAIWSClientDialer{
+		cfg:          cfg,
 		proxyClients: make(map[string]*openAIWSProxyClientEntry),
 	}
 }
 
+func disallowOpenAIWSRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 type coderOpenAIWSClientDialer struct {
-	proxyMu      sync.Mutex
-	proxyClients map[string]*openAIWSProxyClientEntry
-	proxyHits    atomic.Int64
-	proxyMisses  atomic.Int64
+	cfg                *config.Config
+	directOnce         sync.Once
+	directClient       *http.Client
+	directPublicOnce   sync.Once
+	directPublicClient *http.Client
+	proxyMu            sync.Mutex
+	proxyClients       map[string]*openAIWSProxyClientEntry
+	proxyHits          atomic.Int64
+	proxyMisses        atomic.Int64
+}
+
+func (d *coderOpenAIWSClientDialer) enforcePublicHostsOnly(ctx context.Context) bool {
+	if HTTPUpstreamPublicHostsOnly(ctx) {
+		return true
+	}
+	return d != nil && d.cfg != nil && !d.cfg.Security.URLAllowlist.AllowPrivateHosts
+}
+
+func (d *coderOpenAIWSClientDialer) directHTTPClient() *http.Client {
+	d.directOnce.Do(func() {
+		baseDial := (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
+		safeDial := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+		transport := &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if d.enforcePublicHostsOnly(ctx) {
+					return safeDial(ctx, network, addr)
+				}
+				return baseDial(ctx, network, addr)
+			},
+			MaxIdleConns:        openAIWSProxyTransportMaxIdleConns,
+			MaxIdleConnsPerHost: openAIWSProxyTransportMaxIdleConnsPerHost,
+			IdleConnTimeout:     openAIWSProxyTransportIdleConnTimeout,
+			TLSHandshakeTimeout: 10 * time.Second,
+		}
+		d.directClient = &http.Client{
+			Transport:     transport,
+			CheckRedirect: disallowOpenAIWSRedirects,
+		}
+	})
+	return d.directClient
+}
+
+// directPublicHTTPClient returns an isolated direct client whose transport
+// unconditionally dials via urlvalidator.NewSafeDialContext so public-only WS
+// dials never share an idle connection pool with unrestricted dials.
+func (d *coderOpenAIWSClientDialer) directPublicHTTPClient() *http.Client {
+	d.directPublicOnce.Do(func() {
+		transport := &http.Transport{
+			Proxy:               nil,
+			DialContext:         urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{}),
+			MaxIdleConns:        openAIWSProxyTransportMaxIdleConns,
+			MaxIdleConnsPerHost: openAIWSProxyTransportMaxIdleConnsPerHost,
+			IdleConnTimeout:     openAIWSProxyTransportIdleConnTimeout,
+			TLSHandshakeTimeout: 10 * time.Second,
+		}
+		d.directPublicClient = &http.Client{
+			Transport:     transport,
+			CheckRedirect: disallowOpenAIWSRedirects,
+		}
+	})
+	return d.directPublicClient
 }
 
 // openAIWSHandshakeError keeps a bounded, non-logged HTTP error body so the
@@ -142,6 +215,21 @@ func (d *coderOpenAIWSClientDialer) Dial(
 	if targetURL == "" {
 		return nil, 0, nil, errors.New("ws url is empty")
 	}
+	publicHostsOnly := d.enforcePublicHostsOnly(ctx)
+	if publicHostsOnly {
+		parsedTarget, err := url.Parse(targetURL)
+		if err != nil || parsedTarget == nil || strings.TrimSpace(parsedTarget.Hostname()) == "" {
+			return nil, 0, nil, urlvalidator.ErrOutboundTargetNotAllowed
+		}
+		switch strings.ToLower(strings.TrimSpace(parsedTarget.Scheme)) {
+		case "ws", "wss", "http", "https":
+		default:
+			return nil, 0, nil, urlvalidator.ErrOutboundTargetNotAllowed
+		}
+		if err := urlvalidator.ValidateOutboundHost(ctx, parsedTarget.Hostname(), false); err != nil {
+			return nil, 0, nil, err
+		}
+	}
 
 	wrapped := &coderOpenAIWSClientConn{}
 	opts := &coderws.DialOptions{
@@ -158,6 +246,10 @@ func (d *coderOpenAIWSClientDialer) Dial(
 			return nil, 0, nil, err
 		}
 		opts.HTTPClient = proxyClient
+	} else if publicHostsOnly {
+		opts.HTTPClient = d.directPublicHTTPClient()
+	} else {
+		opts.HTTPClient = d.directHTTPClient()
 	}
 
 	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
@@ -209,14 +301,21 @@ func (d *coderOpenAIWSClientDialer) proxyHTTPClient(proxy string) (*http.Client,
 	}
 	d.cleanupProxyClientsLocked(now)
 	transport := &http.Transport{
-		Proxy:               http.ProxyURL(parsedProxyURL),
+		Proxy: http.ProxyURL(parsedProxyURL),
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
 		MaxIdleConns:        openAIWSProxyTransportMaxIdleConns,
 		MaxIdleConnsPerHost: openAIWSProxyTransportMaxIdleConnsPerHost,
 		IdleConnTimeout:     openAIWSProxyTransportIdleConnTimeout,
 		TLSHandshakeTimeout: 10 * time.Second,
 		ForceAttemptHTTP2:   true,
 	}
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: disallowOpenAIWSRedirects,
+	}
 	d.proxyClients[normalizedProxy] = &openAIWSProxyClientEntry{
 		client:           client,
 		lastUsedUnixNano: now,

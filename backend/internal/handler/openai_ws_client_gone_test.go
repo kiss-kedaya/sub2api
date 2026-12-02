@@ -299,6 +299,7 @@ func newWSGoneHarness(t *testing.T, mode wsGoneMode) *wsGoneHarness {
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	cfg.Default.RateMultiplier = 1
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Security.URLAllowlist.AllowPrivateHosts = true
 	cfg.Gateway.MaxAccountSwitches = 1
 	ws := &cfg.Gateway.OpenAIWS
 	ws.Enabled = true

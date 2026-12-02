@@ -221,3 +221,32 @@ func TestOutboundDNSLookupFailedDistinctFromPrivateAddress(t *testing.T) {
 	require.NotErrorIs(t, privErr, ErrOutboundDNSLookupFailed)
 	require.True(t, IsOutboundTargetRejected(privErr))
 }
+
+func TestRedirectGuardBlocksNonHTTPSchemesAndHTTPSDowngrade(t *testing.T) {
+	t.Parallel()
+
+	publicCtx := fakeResolverContext(t, "93.184.216.34")
+	httpsStart := httptest.NewRequest(http.MethodGet, "https://api.example.com/start", nil).WithContext(publicCtx)
+	httpStart := httptest.NewRequest(http.MethodGet, "http://api.example.com/start", nil).WithContext(publicCtx)
+	httpNext := httptest.NewRequest(http.MethodGet, "http://api.example.com/next", nil).WithContext(publicCtx)
+	httpsNext := httptest.NewRequest(http.MethodGet, "https://api.example.com/next", nil).WithContext(publicCtx)
+
+	// Non-http/https schemes and empty hosts are always blocked, even when AllowPrivate and AllowInsecureHTTP are enabled.
+	permissive := NewRedirectGuard(OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true})
+	for _, raw := range []string{"file:///etc/passwd", "ftp://files.example.com/a", "gopher://127.0.0.1:6379/_INFO", "https:///missing-host"} {
+		badReq := httptest.NewRequest(http.MethodGet, raw, nil).WithContext(publicCtx)
+		require.ErrorIs(t, permissive(badReq, []*http.Request{httpsStart}), ErrOutboundTargetNotAllowed, raw)
+	}
+
+	// Default policy (!AllowInsecureHTTP) rejects http redirects even from http origin.
+	strict := NewRedirectGuard(OutboundPolicy{})
+	require.ErrorIs(t, strict(httpNext, []*http.Request{httpStart}), ErrOutboundTargetNotAllowed)
+	require.NoError(t, strict(httpsNext, []*http.Request{httpsStart}))
+
+	// AllowInsecureHTTP permits http -> http, but still blocks https -> http downgrade (single & multi-hop).
+	allowHTTP := NewRedirectGuard(OutboundPolicy{AllowInsecureHTTP: true})
+	require.NoError(t, allowHTTP(httpNext, []*http.Request{httpStart}))
+	require.ErrorIs(t, allowHTTP(httpNext, []*http.Request{httpsStart}), ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, allowHTTP(httpNext, []*http.Request{httpsStart, httpsNext}), ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, permissive(httpNext, []*http.Request{httpsStart}), ErrOutboundTargetNotAllowed)
+}

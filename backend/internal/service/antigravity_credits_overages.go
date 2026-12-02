@@ -195,6 +195,7 @@ func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(
 		return &creditsOveragesRetryResult{handled: true}
 	}
 
+	creditsReq = applySelfOperatedAccountOutboundGuard(creditsReq, p.account)
 	creditsResp, err := p.httpUpstream.Do(creditsReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 	if err != nil && geminiClientGoneCtx(p.ctx, p.c) {
 		if creditsResp != nil && creditsResp.Body != nil {

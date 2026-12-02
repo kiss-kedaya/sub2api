@@ -710,6 +710,7 @@ func TestOpenAIWSResponses_MultiTurnFailsClosedWhenKeyRevokedOrQuotaExhausted(t 
 			cfg := &config.Config{RunMode: config.RunModeStandard}
 			cfg.Default.RateMultiplier = 1
 			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			cfg.Security.URLAllowlist.AllowPrivateHosts = true
 			cfg.Gateway.OpenAIWS.Enabled = true
 			cfg.Gateway.OpenAIWS.APIKeyEnabled = true
 			cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
@@ -1040,6 +1041,7 @@ func TestGrokRealtime_BillsTextOnlyAbnormalCloseAndMalformedFrame(t *testing.T) 
 			cfg := &config.Config{RunMode: config.RunModeStandard}
 			cfg.Default.RateMultiplier = 1
 			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			cfg.Security.URLAllowlist.AllowPrivateHosts = true
 
 			cache := &liveP0WSBillingCache{wsBillingAuditCache: wsBillingAuditCache{balance: 50}}
 			billingCache := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)

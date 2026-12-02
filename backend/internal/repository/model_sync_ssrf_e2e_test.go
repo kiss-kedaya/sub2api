@@ -101,14 +101,22 @@ func TestModelSyncPreviewDoesNotFollowRedirectToLoopback(t *testing.T) {
 	require.NotContains(t, syncErr.SafeMessage(), "internal-only-model")
 	require.Zero(t, env.internalHits.Load(), "the loopback side must not receive any request")
 
-	// 对照：同一个请求不挂标记（改动前模型同步的形态）会跟随跳转，内网侧收到请求。
-	// 没有这条对照，上面的「零请求」可能只是测试环境本身没有走通。
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+modelSyncE2EPublicHost+"/v1/models", nil)
+	// 默认安全行为：不挂标记的普通出站请求也默认禁止自动跟随 3xx。
+	defaultReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+modelSyncE2EPublicHost+"/v1/models", nil)
+	require.NoError(t, err)
+	defaultResp, err := env.upstream.Do(defaultReq, env.proxy.URL(), 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusFound, defaultResp.StatusCode)
+	require.NoError(t, defaultResp.Body.Close())
+	require.Zero(t, env.internalHits.Load(), "default upstream client must not follow 3xx redirects")
+
+	// 对照：显式允许重定向且无公网标记时才会跟随跳转，证明测试代理本身已打通。
+	req, err := http.NewRequestWithContext(service.WithHTTPUpstreamRedirectsAllowed(t.Context()), http.MethodGet, "http://"+modelSyncE2EPublicHost+"/v1/models", nil)
 	require.NoError(t, err)
 	resp, err := env.upstream.Do(req, env.proxy.URL(), 1, 1)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
-	require.Equal(t, int64(1), env.internalHits.Load(), "control: without the guard the redirect is followed")
+	require.Equal(t, int64(1), env.internalHits.Load(), "control: explicitly allowed redirect reaches target")
 }
 
 // 正常的公网上游不受影响：同步照常拿到模型列表。

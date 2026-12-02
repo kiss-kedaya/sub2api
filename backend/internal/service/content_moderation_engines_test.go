@@ -364,3 +364,47 @@ func TestContentModerationSafeHTTPClientBlocksPrivateTargets(t *testing.T) {
 	}
 	require.Error(t, err, "proxy client with ValidateResolvedIP must reject loopback target before forwarding")
 }
+
+func TestContentModerationInjectedClientCannotWeakenRedirectGuard(t *testing.T) {
+	restore := SetAdminOutboundAllowPrivateForTest(false)
+	defer restore()
+
+	s := &ContentModerationService{}
+	publicCtx := urlvalidator.WithResolver(context.Background(), func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	originReq, err := http.NewRequestWithContext(publicCtx, http.MethodPost, "https://mod.example.com/v1/moderations", nil)
+	require.NoError(t, err)
+	downgradeReq, err := http.NewRequestWithContext(publicCtx, http.MethodPost, "http://mod.example.com/v1/moderations", nil)
+	require.NoError(t, err)
+	crossOriginReq, err := http.NewRequestWithContext(publicCtx, http.MethodPost, "https://evil.example.com/v1/moderations", nil)
+	require.NoError(t, err)
+	privateReq, err := http.NewRequestWithContext(publicCtx, http.MethodPost, "https://127.0.0.1/v1/moderations", nil)
+	require.NoError(t, err)
+	sameOriginReq, err := http.NewRequestWithContext(publicCtx, http.MethodPost, "https://mod.example.com/v2/moderations", nil)
+	require.NoError(t, err)
+
+	// Inject a permissive client whose CheckRedirect returns nil; moderationHTTPClient must NOT weaken its guard
+	// and must NOT mutate the caller's injected client.
+	permissive := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+	}
+	ctxPermissive := WithAdminOutboundHTTPClient(publicCtx, permissive)
+	client, err := s.moderationHTTPClient(ctxPermissive, &ContentModerationConfig{})
+	require.NoError(t, err)
+	require.NotSame(t, permissive, client)
+	require.ErrorIs(t, client.CheckRedirect(downgradeReq, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, client.CheckRedirect(crossOriginReq, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, client.CheckRedirect(privateReq, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
+	require.NoError(t, client.CheckRedirect(sameOriginReq, []*http.Request{originReq}))
+	// Original injected client remains untouched.
+	require.NoError(t, permissive.CheckRedirect(downgradeReq, []*http.Request{originReq}))
+
+	// A stricter injected CheckRedirect (e.g. refusing all redirects) is still chained after modGuard.
+	stricter := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	clientStrict, err := s.moderationHTTPClient(WithAdminOutboundHTTPClient(publicCtx, stricter), &ContentModerationConfig{})
+	require.NoError(t, err)
+	require.ErrorIs(t, clientStrict.CheckRedirect(sameOriginReq, []*http.Request{originReq}), http.ErrUseLastResponse)
+}

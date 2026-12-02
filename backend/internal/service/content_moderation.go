@@ -2082,8 +2082,23 @@ func defaultContentModerationSafeHTTPClient() *http.Client {
 func (s *ContentModerationService) moderationHTTPClient(ctx context.Context, cfg *ContentModerationConfig) (*http.Client, error) {
 	if cfg == nil || cfg.ProxyID == nil {
 		// 管理面测试入口注入的安全客户端优先：它带拨号期 IP 校验与重定向守卫。
+		// 为防止调用方传入更弱（或 nil）的重定向守卫覆盖 contentModerationRedirectGuard，
+		// 这里浅拷贝客户端并强制前置执行 contentModerationRedirectGuard。
 		if injected := adminOutboundHTTPClientFromContext(ctx); injected != nil {
-			return injected, nil
+			allowPrivate := adminOutboundAllowPrivateForTest.Load()
+			guarded := *injected
+			prevRedirect := injected.CheckRedirect
+			modGuard := contentModerationRedirectGuard(allowPrivate)
+			guarded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+				if err := modGuard(req, via); err != nil {
+					return err
+				}
+				if prevRedirect != nil {
+					return prevRedirect(req, via)
+				}
+				return nil
+			}
+			return &guarded, nil
 		}
 		if s.httpClient != nil {
 			return s.httpClient, nil

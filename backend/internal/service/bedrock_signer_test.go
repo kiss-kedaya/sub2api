@@ -33,3 +33,20 @@ func TestFilterBetaTokens(t *testing.T) {
 	assert.Equal(t, tokens, filterBetaTokens(tokens, nil))
 	assert.Nil(t, filterBetaTokens(nil, filterSet))
 }
+
+func TestNewBedrockSignerFromAccount_RejectsInjectedRegion(t *testing.T) {
+	account := &Account{
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeBedrock,
+		Credentials: map[string]any{
+			"aws_access_key_id":     "test-akid",
+			"aws_secret_access_key": "test-secret",
+			"aws_region":            "us-east-1@127.0.0.1#",
+		},
+	}
+
+	signer, err := NewBedrockSignerFromAccount(account)
+	require.Error(t, err)
+	require.Nil(t, signer)
+	assert.Contains(t, err.Error(), "invalid aws_region")
+}

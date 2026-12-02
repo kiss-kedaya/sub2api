@@ -17,3 +17,19 @@ import "github.com/Wei-Shaw/sub2api/internal/config"
 func cnValidateProbeURL(cfg *config.Config, raw string) (string, error) {
 	return ValidateOperatorOutboundURL(cfg, "probe", raw)
 }
+
+// cnProbeAllowsPrivateHosts 与 cnValidateProbeURL 保持同一套私网放行口径：
+// 分站自营账号恒拒绝私网，主站账号在白名单开启时看 AllowPrivateHosts、
+// 白名单关闭时看 UpstreamChannelAllowPrivateHosts。
+func cnProbeAllowsPrivateHosts(cfg *config.Config, account *Account) bool {
+	if account != nil && account.SubsiteID != nil {
+		return false
+	}
+	if cfg == nil {
+		return false
+	}
+	if cfg.Security.URLAllowlist.Enabled {
+		return cfg.Security.URLAllowlist.AllowPrivateHosts
+	}
+	return cfg.Security.URLAllowlist.UpstreamChannelAllowPrivateHosts
+}

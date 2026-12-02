@@ -285,6 +285,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 				}
 			}
 
+			retryReq = applySelfOperatedAccountOutboundGuard(retryReq, p.account)
 			retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 			releaseUpstreamRequestPayload(retryReq, retryResp)
 			if retryErr != nil && geminiClientGoneCtx(p.ctx, p.c) {
@@ -479,6 +480,7 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 			break
 		}
 
+		retryReq = applySelfOperatedAccountOutboundGuard(retryReq, p.account)
 		retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 		releaseUpstreamRequestPayload(retryReq, retryResp)
 		if retryErr != nil && geminiClientGoneCtx(p.ctx, p.c) {
@@ -634,6 +636,7 @@ urlFallbackLoop:
 				return nil, err
 			}
 
+			upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, p.account)
 			resp, err = p.httpUpstream.Do(upstreamReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 			releaseUpstreamRequestPayload(upstreamReq, resp)
 			if err == nil && resp == nil {

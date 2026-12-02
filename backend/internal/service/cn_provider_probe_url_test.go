@@ -59,16 +59,28 @@ func TestCNValidateProbeURL_AllowlistPolicy(t *testing.T) {
 	require.Error(t, err)
 }
 
-// recordingHTTPUpstream 断言探测被策略拒绝时没有任何上游请求发出。
-type recordingHTTPUpstream struct{ calls int }
+// recordingHTTPUpstream 断言探测被策略拒绝时没有任何上游请求发出，并记录最后一次请求的上下文标记。
+type recordingHTTPUpstream struct {
+	calls           int
+	lastPublicOnly  bool
+	lastNoRedirects bool
+}
 
 func (u *recordingHTTPUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	u.calls++
+	if req != nil {
+		u.lastPublicOnly = HTTPUpstreamPublicHostsOnly(req.Context())
+		u.lastNoRedirects = HTTPUpstreamRedirectsDisabled(req.Context())
+	}
 	return nil, context.DeadlineExceeded
 }
 
 func (u *recordingHTTPUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
 	u.calls++
+	if req != nil {
+		u.lastPublicOnly = HTTPUpstreamPublicHostsOnly(req.Context())
+		u.lastNoRedirects = HTTPUpstreamRedirectsDisabled(req.Context())
+	}
 	return nil, context.DeadlineExceeded
 }
 
@@ -135,4 +147,89 @@ func TestCNProviderBalanceService_OfficialHostPassesValidation(t *testing.T) {
 
 	_, _ = svc.QueryBalance(context.Background(), 3)
 	require.Equal(t, 1, upstream.calls, "official host must pass URL policy and reach the upstream layer")
+}
+
+func TestCNProviderBalanceService_RejectsSubsiteProxiedProbe(t *testing.T) {
+	subsiteID := int64(42)
+	proxyID := int64(7)
+	repo := &fakeCNProbeAccountRepo{account: &Account{
+		ID: 4, SubsiteID: &subsiteID, ProxyID: &proxyID,
+		Proxy:    &Proxy{Protocol: "http", Host: "proxy.example.com", Port: 8080},
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{
+			"account_mode": "payg",
+			"api_key":      "test-key",
+		},
+	}}
+	upstream := &recordingHTTPUpstream{}
+	svc := NewCNProviderBalanceService(repo, nil, upstream, cnProbeAllowlistConfig("api.deepseek.com"))
+
+	_, err := svc.QueryBalance(context.Background(), 4)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "CN_BALANCE_URL_REJECTED")
+	require.Zero(t, upstream.calls, "subsite balance probe must reject proxy mode before dialing")
+}
+
+func TestCNProviderQuotaService_RejectsSubsiteProxiedProbe(t *testing.T) {
+	subsiteID := int64(42)
+	proxyID := int64(7)
+	repo := &fakeCNProbeAccountRepo{account: &Account{
+		ID: 5, SubsiteID: &subsiteID, ProxyID: &proxyID,
+		Proxy:    &Proxy{Protocol: "http", Host: "proxy.example.com", Port: 8080},
+		Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{
+			"account_mode": "coding",
+			"api_key":      "test-key",
+		},
+	}}
+	upstream := &recordingHTTPUpstream{}
+	svc := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("api.kimi.com"))
+
+	_, err := svc.QueryUsage(context.Background(), 5)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "CN_QUOTA_URL_REJECTED")
+	require.Zero(t, upstream.calls, "subsite quota probe must reject proxy mode before dialing")
+}
+
+func TestCNProviderProbe_PublicOnlyMarkerMatchesAllowPrivatePolicy(t *testing.T) {
+	cfg := &config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				Enabled:                          false,
+				AllowInsecureHTTP:                true,
+				UpstreamChannelAllowPrivateHosts: true,
+			},
+		},
+	}
+
+	// Main-site account with UpstreamChannelAllowPrivateHosts=true should not force public-only marker.
+	mainRepo := &fakeCNProbeAccountRepo{account: &Account{
+		ID: 6, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{
+			"account_mode": "payg",
+			"api_key":      "test-key",
+			"base_url":     "http://10.0.0.8:8080",
+		},
+	}}
+	mainUpstream := &recordingHTTPUpstream{}
+	_, _ = NewCNProviderBalanceService(mainRepo, nil, mainUpstream, cfg).QueryBalance(context.Background(), 6)
+	require.Equal(t, 1, mainUpstream.calls)
+	require.False(t, mainUpstream.lastPublicOnly)
+	require.True(t, mainUpstream.lastNoRedirects)
+
+	// Subsite account must still force public-only marker even when operator private-channel flag is enabled.
+	subsiteID := int64(99)
+	subRepo := &fakeCNProbeAccountRepo{account: &Account{
+		ID: 7, SubsiteID: &subsiteID, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{
+			"account_mode": "payg",
+			"api_key":      "test-key",
+			"base_url":     "http://10.0.0.8:8080",
+		},
+	}}
+	subUpstream := &recordingHTTPUpstream{}
+	_, _ = NewCNProviderBalanceService(subRepo, nil, subUpstream, cfg).QueryBalance(context.Background(), 7)
+	require.Equal(t, 1, subUpstream.calls)
+	require.True(t, subUpstream.lastPublicOnly)
+	require.True(t, subUpstream.lastNoRedirects)
 }

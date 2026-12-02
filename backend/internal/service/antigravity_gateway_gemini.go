@@ -213,6 +213,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 					fallbackAttemptCtx, fallbackTrace := trackGeminiAttempt(ctx)
 					fallbackReq, err := antigravity.NewAPIRequest(fallbackAttemptCtx, upstreamAction, accessToken, fallbackWrapped)
 					if err == nil {
+						fallbackReq = applySelfOperatedAccountOutboundGuard(fallbackReq, account)
 						fallbackResp, err := s.httpUpstream.Do(fallbackReq, proxyURL, account.ID, account.Concurrency)
 						releaseUpstreamRequestPayload(fallbackReq, fallbackResp)
 						if err == nil && fallbackResp.StatusCode < 400 {

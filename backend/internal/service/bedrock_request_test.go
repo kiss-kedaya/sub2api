@@ -1129,3 +1129,52 @@ func TestSanitizeBedrockCCBetaTokens(t *testing.T) {
 		assert.Contains(t, []string{tokens[0].String(), tokens[1].String()}, "context-1m-2025-08-07")
 	})
 }
+
+func TestValidateBedrockRegionAndBuildURLSafe(t *testing.T) {
+	validCases := []struct {
+		in   string
+		want string
+	}{
+		{"", defaultBedrockRegion},
+		{"   ", defaultBedrockRegion},
+		{"us-east-1", "us-east-1"},
+		{" eu-west-1 ", "eu-west-1"},
+		{"ap-southeast-2", "ap-southeast-2"},
+		{"us-gov-west-1", "us-gov-west-1"},
+		{"us-iso-east-1", "us-iso-east-1"},
+		{"cn-northwest-1", "cn-northwest-1"},
+	}
+	for _, tc := range validCases {
+		got, err := ValidateBedrockRegion(tc.in)
+		require.NoError(t, err, "region=%q", tc.in)
+		assert.Equal(t, tc.want, got)
+
+		u, err := BuildBedrockURLSafe(tc.in, "us.anthropic.claude-sonnet-4-5-20250929-v1:0", false)
+		require.NoError(t, err)
+		assert.Equal(t, "https://bedrock-runtime."+tc.want+".amazonaws.com/model/us.anthropic.claude-sonnet-4-5-20250929-v1%3A0/invoke", u)
+		assert.Equal(t, u, BuildBedrockURL(tc.in, "us.anthropic.claude-sonnet-4-5-20250929-v1:0", false))
+	}
+
+	invalidRegions := []string{
+		"us-east-1@127.0.0.1#",
+		"127.0.0.1:8080/?",
+		"us-east-1.evil.com",
+		"us-east-1/evil",
+		"us-east-1?x=1",
+		"us-east-1#frag",
+		"us-east-1:443",
+		"global",
+		"US-EAST-1",
+		"us-east",
+		"us-east-1-extra-too-long-region-name-99",
+		"us-east-1\r\nX-Injected: 1",
+	}
+	for _, bad := range invalidRegions {
+		_, err := ValidateBedrockRegion(bad)
+		require.Error(t, err, "region=%q must be rejected", bad)
+
+		_, err = BuildBedrockURLSafe(bad, "us.anthropic.claude-sonnet-4-5-20250929-v1:0", true)
+		require.Error(t, err, "BuildBedrockURLSafe must reject %q", bad)
+		assert.Empty(t, BuildBedrockURL(bad, "us.anthropic.claude-sonnet-4-5-20250929-v1:0", true))
+	}
+}

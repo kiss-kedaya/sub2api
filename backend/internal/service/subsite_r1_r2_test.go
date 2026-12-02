@@ -19,15 +19,15 @@ import (
 
 type r1r2SubsiteRepo struct {
 	SubsiteRepository
-	mu          sync.Mutex
-	subsites    map[int64]*Subsite
-	userSubsite map[int64]*int64
-	subUsers    map[int64][]SubsiteUserSummary
-	wallets     map[int64]*SubsiteWallet
-	userRates         map[int64]map[int64]SubsiteUserInviteRate
-	listRatesErr      error
-	auditLogs         []SubsiteAuditLog
-	dailyUsers        map[int64]int
+	mu           sync.Mutex
+	subsites     map[int64]*Subsite
+	userSubsite  map[int64]*int64
+	subUsers     map[int64][]SubsiteUserSummary
+	wallets      map[int64]*SubsiteWallet
+	userRates    map[int64]map[int64]SubsiteUserInviteRate
+	listRatesErr error
+	auditLogs    []SubsiteAuditLog
+	dailyUsers   map[int64]int
 }
 
 func newR1R2SubsiteRepo() *r1r2SubsiteRepo {
@@ -1179,6 +1179,141 @@ func TestSubsiteR2_SelfOperatedCRUD_AndTenantIsolation(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Equal(t, "SELF_OPERATED_PLATFORM_MISMATCH", infraerrors.Reason(err))
+}
+
+func TestSubsiteR2_SelfOperatedExtraCustomBaseURLAndBedrockRegionHardening(t *testing.T) {
+	ctx := context.Background()
+	subRepo := newR1R2SubsiteRepo()
+	subRepo.subsites[10] = &Subsite{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	accRepo := newR1R2AccountRepo()
+	grpRepo := newR1R2GroupRepo()
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(accRepo, grpRepo, nil)
+	sub10 := subRepo.subsites[10]
+
+	restoreOutbound := SetAdminOutboundAllowPrivateForTest(false)
+	defer restoreOutbound()
+
+	// 1. Extra["custom_base_url"] pointing to private/metadata or non-string must be rejected on create.
+	for _, badVal := range []any{
+		"http://127.0.0.1:8080/v1",
+		"https://169.254.169.254/latest/meta-data",
+		"http://10.0.0.5:9000",
+		12345,
+	} {
+		_, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+			Name:        "bad-extra-url",
+			Platform:    PlatformAnthropic,
+			Type:        AccountTypeOAuth,
+			Credentials: map[string]any{"access_token": "test-key-must-not-leak"},
+			Extra: map[string]any{
+				"custom_base_url_enabled": true,
+				"custom_base_url":         badVal,
+			},
+		})
+		require.Error(t, err, "bad custom_base_url=%v", badVal)
+		require.Equal(t, "SUBSITE_ACCOUNT_SSRF_REJECTED", infraerrors.Reason(err))
+	}
+
+	// 2. Bedrock aws_region authority injection must be rejected on create; valid region succeeds.
+	_, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:     "bad-bedrock-region",
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeBedrock,
+		Credentials: map[string]any{
+			"aws_access_key_id":     "test-akid",
+			"aws_secret_access_key": "test-secret",
+			"aws_region":            "us-east-1@127.0.0.1#",
+		},
+	})
+	require.Error(t, err)
+	require.Equal(t, "SUBSITE_ACCOUNT_SSRF_REJECTED", infraerrors.Reason(err))
+
+	validBedrock, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:     "ok-bedrock-region",
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeBedrock,
+		Credentials: map[string]any{
+			"aws_access_key_id":     "test-akid",
+			"aws_secret_access_key": "test-secret",
+			"aws_region":            "us-west-2",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "us-west-2", validBedrock.Credentials["aws_region"])
+
+	// 3. Create valid account with public Extra["custom_base_url"] and verify update SSRF + credential-origin binding.
+	acc, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-custom-relay",
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "test-key-must-not-leak-orig"},
+		Extra: map[string]any{
+			"custom_base_url_enabled": true,
+			"custom_base_url":         "https://1.1.1.1/v1",
+		},
+	})
+	require.NoError(t, err)
+
+	// Reject private Extra["custom_base_url"] on update (even when custom_base_url_enabled is false).
+	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, acc.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Extra: map[string]any{
+			"custom_base_url_enabled": false,
+			"custom_base_url":         "http://127.0.0.1:18080/v1",
+		},
+	})
+	require.Error(t, err)
+	require.Equal(t, "SUBSITE_ACCOUNT_SSRF_REJECTED", infraerrors.Reason(err))
+
+	// Same-origin path update keeps stored access_token.
+	sameUpd, err := consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, acc.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Extra: map[string]any{
+			"custom_base_url_enabled": true,
+			"custom_base_url":         "https://1.1.1.1:443/v2",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "test-key-must-not-leak-orig", sameUpd.Credentials["access_token"])
+
+	// Switching Extra["custom_base_url"] to a different public origin without re-entering credentials MUST fail.
+	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, acc.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Extra: map[string]any{
+			"custom_base_url_enabled": true,
+			"custom_base_url":         "https://8.8.8.8/v1",
+		},
+	})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE", infraerrors.Reason(err))
+
+	// Switching Extra["custom_base_url"] origin WITH newly supplied credentials succeeds and replaces secret.
+	diffUpd, err := consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, acc.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: map[string]any{"access_token": "test-key-must-not-leak-new"},
+		Extra: map[string]any{
+			"custom_base_url_enabled": true,
+			"custom_base_url":         "https://8.8.8.8/v1",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "test-key-must-not-leak-new", diffUpd.Credentials["access_token"])
+	require.Equal(t, "https://8.8.8.8/v1", diffUpd.Extra["custom_base_url"])
+
+	// Enabling custom_base_url on an account that previously had none without re-supplying secret MUST fail.
+	accNoCustom, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-no-custom",
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "test-key-must-not-leak-oauth"},
+	})
+	require.NoError(t, err)
+	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, accNoCustom.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Extra: map[string]any{
+			"custom_base_url_enabled": true,
+			"custom_base_url":         "https://1.1.1.1/v1",
+		},
+	})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE", infraerrors.Reason(err))
 }
 
 type r1r2UserSubRepo struct {
