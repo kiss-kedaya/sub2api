@@ -1099,6 +1099,13 @@ export default {
         rpm: '本分钟请求数 / 该分组每分钟请求上限之和',
         unknown: '实时计数暂不可用：— 表示未配置或读取失败，不代表 0。'
       },
+      liveLoad: {
+        loading: '正在读取实时高并发用户…',
+        failed: '实时负载读取失败',
+        empty: '当前没有在途请求',
+        hint: '按正在进行的请求统计；展示该分组当前并发最高的 5 位用户',
+        hintWithTotal: '按正在进行的请求统计；仅展示并发最高的 {count} 位用户（当前共 {users} 位用户、{inflight} 个在途请求）'
+      },
       accountFilters: {
         title: '账号过滤控制',
         oauthOnly: '仅允许 OAuth 账号',

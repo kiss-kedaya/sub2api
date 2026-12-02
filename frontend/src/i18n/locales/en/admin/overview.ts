@@ -1005,6 +1005,13 @@ export default {
         rpm: 'Requests in this minute / sum of per-minute limits for this group.',
         unknown: 'Live counters are unavailable: — means not configured or failed, not zero.'
       },
+      liveLoad: {
+        loading: 'Loading live top users…',
+        failed: 'Failed to load live concurrency',
+        empty: 'No in-flight requests right now',
+        hint: 'Based on active in-flight requests; shows the top 5 users by concurrency in this group.',
+        hintWithTotal: 'Based on active in-flight requests; showing top {count} of {users} active users ({inflight} in-flight).'
+      },
       accountFilters: {
         title: 'Account Filter Controls',
         oauthOnly: 'Only allow OAuth accounts',
