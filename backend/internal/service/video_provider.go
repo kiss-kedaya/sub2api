@@ -115,7 +115,9 @@ func (s *OpenAIGatewayService) forwardVideoProviderContent(ctx context.Context, 
 	if !validMiniMaxH3OutputURL(rawURL) {
 		return nil, fmt.Errorf("video provider returned an invalid content URL")
 	}
-	req, err := http.NewRequestWithContext(WithHTTPUpstreamPublicHostsOnly(ctx), http.MethodGet, rawURL, nil)
+	reqCtx := WithHTTPUpstreamRedirectsAllowed(WithHTTPUpstreamPublicHostsOnly(ctx))
+	reqCtx = WithSelfOperatedAccountOutboundGuard(reqCtx, account)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid video content request")
 	}

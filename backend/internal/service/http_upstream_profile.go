@@ -1,6 +1,9 @@
 package service
 
-import "context"
+import (
+	"context"
+	"net/http"
+)
 
 // HTTPUpstreamProfile marks HTTP upstream requests that need provider-specific
 // transport policy.
@@ -19,6 +22,7 @@ const (
 
 type httpUpstreamProfileContextKey struct{}
 type httpUpstreamDisableRedirectsContextKey struct{}
+type httpUpstreamAllowRedirectsContextKey struct{}
 type httpUpstreamPublicHostsOnlyContextKey struct{}
 
 // WithHTTPUpstreamProfile injects an upstream transport profile into ctx.
@@ -62,6 +66,23 @@ func HTTPUpstreamRedirectsDisabled(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(httpUpstreamDisableRedirectsContextKey{}) == true
 }
 
+// WithHTTPUpstreamRedirectsAllowed explicitly opts a request into following
+// guarded HTTP redirects (for example signed media CDN downloads). The shared
+// upstream client refuses automatic 3xx redirects by default; even when opted
+// in, WithHTTPUpstreamRedirectsDisabled always takes precedence, non-http(s)
+// schemes and https->http downgrades are rejected, and sensitive auth headers
+// are stripped across origins.
+func WithHTTPUpstreamRedirectsAllowed(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, httpUpstreamAllowRedirectsContextKey{}, true)
+}
+
+func HTTPUpstreamRedirectsAllowed(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(httpUpstreamAllowRedirectsContextKey{}) == true
+}
+
 // WithHTTPUpstreamPublicHostsOnly marks a request whose destination, and every
 // redirect hop after it, must resolve to a public address. The shared upstream
 // client enforces it regardless of the security.url_allowlist configuration
@@ -77,4 +98,21 @@ func WithHTTPUpstreamPublicHostsOnly(ctx context.Context) context.Context {
 
 func HTTPUpstreamPublicHostsOnly(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(httpUpstreamPublicHostsOnlyContextKey{}) == true
+}
+
+// WithSelfOperatedAccountOutboundGuard enforces public-hosts-only dialing and
+// disables automatic 3xx redirects whenever account belongs to a subsite's
+// self-operated pool (account.SubsiteID != nil).
+func WithSelfOperatedAccountOutboundGuard(ctx context.Context, account *Account) context.Context {
+	if account == nil || account.SubsiteID == nil {
+		return ctx
+	}
+	return WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(ctx))
+}
+
+func applySelfOperatedAccountOutboundGuard(req *http.Request, account *Account) *http.Request {
+	if req == nil || account == nil || account.SubsiteID == nil {
+		return req
+	}
+	return req.WithContext(WithSelfOperatedAccountOutboundGuard(req.Context(), account))
 }

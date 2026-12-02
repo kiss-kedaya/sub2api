@@ -1064,33 +1064,44 @@ func TestHTTPUpstreamDoPublicHostsOnlyRejectsPrivateDestinationBeforeConnecting(
 func TestHTTPUpstreamPublicHostsOnlyValidatesEveryRedirectHop(t *testing.T) {
 	upstream, ok := NewHTTPUpstream(nil).(*httpUpstreamService)
 	require.True(t, ok)
-	base := &http.Client{}
+	base := &http.Client{CheckRedirect: disallowUpstreamRedirects}
 
 	plain, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://cdn.example.com/a.png", nil)
 	require.NoError(t, err)
 	require.Same(t, base, upstream.httpClientForUpstreamRequest(base, plain))
 
-	guarded, err := http.NewRequestWithContext(service.WithHTTPUpstreamPublicHostsOnly(t.Context()), http.MethodGet, "https://cdn.example.com/a.png", nil)
+	guardedCtx := service.WithHTTPUpstreamRedirectsAllowed(service.WithHTTPUpstreamPublicHostsOnly(t.Context()))
+	guarded, err := http.NewRequestWithContext(guardedCtx, http.MethodGet, "https://cdn.example.com/a.png", nil)
 	require.NoError(t, err)
 	client := upstream.httpClientForUpstreamRequest(base, guarded)
 	require.NotSame(t, base, client)
 	require.NotNil(t, client.CheckRedirect)
-	require.Nil(t, base.CheckRedirect, "the cached client must stay untouched")
+	require.ErrorIs(t, base.CheckRedirect(guarded, nil), http.ErrUseLastResponse, "the cached client must stay untouched")
 
 	via := []*http.Request{guarded}
 	for _, hop := range []string{
-		"http://127.0.0.1:8080/a.png",
-		"http://[::1]:8080/a.png",
-		"http://10.0.0.8/a.png",
-		"http://169.254.169.254/latest/meta-data/",
-		"http://0.0.0.0/a.png",
+		"https://127.0.0.1:8080/a.png",
+		"https://[::1]:8080/a.png",
+		"https://10.0.0.8/a.png",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://0.0.0.0/a.png",
+		"http://93.184.216.34/a.png", // https -> http downgrade must be rejected
+		"file:///etc/passwd",         // non-http(s) scheme must be rejected
 	} {
 		hopReq, err := http.NewRequestWithContext(guarded.Context(), http.MethodGet, hop, nil)
 		require.NoError(t, err)
 		require.Error(t, client.CheckRedirect(hopReq, via), "hop=%s", hop)
 	}
-	publicHop, err := http.NewRequestWithContext(guarded.Context(), http.MethodGet, "http://93.184.216.34/a.png", nil)
+	publicHop, err := http.NewRequestWithContext(guarded.Context(), http.MethodGet, "https://93.184.216.34/a.png", nil)
 	require.NoError(t, err)
+	publicHop.Header.Set("Authorization", "Bearer test-token")
+	publicHop.Header.Set("x-api-key", "test-key-must-not-leak")
+	publicHop.Header.Set("x-goog-api-key", "test-goog-key")
+	publicHop.Header.Set("api-key", "test-azure-key")
 	require.NoError(t, client.CheckRedirect(publicHop, via))
+	require.Empty(t, publicHop.Header.Get("Authorization"))
+	require.Empty(t, publicHop.Header.Get("x-api-key"))
+	require.Empty(t, publicHop.Header.Get("x-goog-api-key"))
+	require.Empty(t, publicHop.Header.Get("api-key"))
 	require.Error(t, client.CheckRedirect(publicHop, make([]*http.Request, 10)), "redirect chain stays capped")
 }

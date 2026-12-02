@@ -399,6 +399,7 @@ func (s *OpenAIGatewayService) ForwardMiniMaxH3WithContentType(ctx context.Conte
 		}
 	}
 	SetActualOpenAIUpstreamEndpoint(c, "/v1/videos")
+	req = applySelfOperatedAccountOutboundGuard(req, account)
 	resp, err := s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(started).Milliseconds())
 	if err != nil {

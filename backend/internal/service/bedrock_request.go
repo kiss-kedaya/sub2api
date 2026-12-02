@@ -17,6 +17,27 @@ import (
 
 const defaultBedrockRegion = "us-east-1"
 
+// validBedrockRegionPattern strictly whitelists AWS region identifiers (e.g.
+// us-east-1, eu-west-1, ap-southeast-2, us-gov-west-1, us-iso-east-1) so
+// aws_region can never inject authority/path/query/fragment delimiters
+// (@, /, ?, #, :, .) into https://bedrock-runtime.%s.amazonaws.com.
+var validBedrockRegionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
+
+const maxBedrockRegionLen = 32
+
+// ValidateBedrockRegion validates an AWS region for Bedrock runtime endpoints.
+// Empty region defaults to defaultBedrockRegion ("us-east-1").
+func ValidateBedrockRegion(raw string) (string, error) {
+	region := strings.TrimSpace(raw)
+	if region == "" {
+		return defaultBedrockRegion, nil
+	}
+	if len(region) > maxBedrockRegionLen || !validBedrockRegionPattern.MatchString(region) {
+		return "", fmt.Errorf("invalid aws_region")
+	}
+	return region, nil
+}
+
 // featureKeyBedrockCCCompat is the key used in Channel.FeaturesConfig for Bedrock CC compatibility.
 const featureKeyBedrockCCCompat = "bedrock_cc_compat"
 
@@ -71,14 +92,19 @@ func AdjustBedrockModelRegionPrefix(modelID, region string) string {
 	return modelID
 }
 
-func bedrockRuntimeRegion(account *Account) string {
+func resolveBedrockRuntimeRegion(account *Account) (string, error) {
 	if account == nil {
+		return defaultBedrockRegion, nil
+	}
+	return ValidateBedrockRegion(account.GetCredential("aws_region"))
+}
+
+func bedrockRuntimeRegion(account *Account) string {
+	region, err := resolveBedrockRuntimeRegion(account)
+	if err != nil {
 		return defaultBedrockRegion
 	}
-	if region := account.GetCredential("aws_region"); region != "" {
-		return region
-	}
-	return defaultBedrockRegion
+	return region
 }
 
 func shouldForceBedrockGlobal(account *Account) bool {
@@ -161,21 +187,33 @@ func ResolveBedrockModelID(account *Account, requestedModel string) (string, boo
 	return modelID, true
 }
 
-// BuildBedrockURL 构建 Bedrock InvokeModel 的 URL
-// stream=true 时使用 invoke-with-response-stream 端点
-// modelID 中的特殊字符会被 URL 编码（与 litellm 的 urllib.parse.quote(safe="") 对齐）
-func BuildBedrockURL(region, modelID string, stream bool) string {
-	if region == "" {
-		region = defaultBedrockRegion
+// BuildBedrockURLSafe 校验 aws_region 并构建 Bedrock InvokeModel 的 URL。
+// 非法 region 会返回错误，避免 authority/path 注入到 bedrock-runtime.<region>.amazonaws.com。
+func BuildBedrockURLSafe(region, modelID string, stream bool) (string, error) {
+	validatedRegion, err := ValidateBedrockRegion(region)
+	if err != nil {
+		return "", err
 	}
 	encodedModelID := url.PathEscape(modelID)
 	// url.PathEscape 不编码冒号（RFC 允许 path 中出现 ":"），
 	// 但 AWS Bedrock 期望模型 ID 中的冒号被编码为 %3A
 	encodedModelID = strings.ReplaceAll(encodedModelID, ":", "%3A")
 	if stream {
-		return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com/model/%s/invoke-with-response-stream", region, encodedModelID)
+		return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com/model/%s/invoke-with-response-stream", validatedRegion, encodedModelID), nil
 	}
-	return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com/model/%s/invoke", region, encodedModelID)
+	return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com/model/%s/invoke", validatedRegion, encodedModelID), nil
+}
+
+// BuildBedrockURL 构建 Bedrock InvokeModel 的 URL
+// stream=true 时使用 invoke-with-response-stream 端点
+// modelID 中的特殊字符会被 URL 编码（与 litellm 的 urllib.parse.quote(safe="") 对齐）
+// 若 region 不合法则返回空字符串（绝不将非法字符拼入主机名）。
+func BuildBedrockURL(region, modelID string, stream bool) string {
+	targetURL, err := BuildBedrockURLSafe(region, modelID, stream)
+	if err != nil {
+		return ""
+	}
+	return targetURL
 }
 
 // PrepareBedrockRequestBody 处理请求体以适配 Bedrock API

@@ -172,7 +172,10 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	targetURL = validatedURL
 
 	proxyURL := s.resolveProxyURL(ctx, account)
-	callCtx, cancel := context.WithTimeout(ctx, cnQuotaUpstreamTimeout)
+	callCtx, cancel := context.WithTimeout(
+		WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(ctx)),
+		cnQuotaUpstreamTimeout,
+	)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, targetURL, nil)
 	if err != nil {

@@ -213,7 +213,7 @@ func validateResolvedHostAllowed(ctx context.Context, host string) error {
 }
 
 // NewRedirectGuard 返回 http.Client.CheckRedirect 处理器：每一跳都重新做
-// 字面量 + 解析校验，禁止跳到私网/环回，并限制最大跳数。
+// scheme 校验、禁止 https -> http 降级与字面量+解析校验，禁止跳到私网/环回，并限制最大跳数。
 func NewRedirectGuard(policy OutboundPolicy) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= outboundMaxRedirects {
@@ -221,6 +221,18 @@ func NewRedirectGuard(policy OutboundPolicy) func(req *http.Request, via []*http
 		}
 		if req == nil || req.URL == nil {
 			return ErrOutboundTargetNotAllowed
+		}
+		scheme := strings.ToLower(strings.TrimSpace(req.URL.Scheme))
+		if scheme != "http" && scheme != "https" {
+			return ErrOutboundTargetNotAllowed
+		}
+		if !policy.AllowInsecureHTTP && scheme != "https" {
+			return ErrOutboundTargetNotAllowed
+		}
+		for _, prev := range via {
+			if prev != nil && prev.URL != nil && strings.EqualFold(prev.URL.Scheme, "https") && scheme != "https" {
+				return ErrOutboundTargetNotAllowed
+			}
 		}
 		if policy.AllowPrivate {
 			return nil

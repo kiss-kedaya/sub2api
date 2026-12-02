@@ -40,7 +40,7 @@ func driveAntigravityUpstreamGone(t *testing.T, stream bool, events []string, wa
 	account := &Account{
 		ID: 8203, Name: "antigravity-upstream-gone", Platform: PlatformAntigravity, Type: AccountTypeUpstream,
 		Status: StatusActive, Concurrency: 1,
-		Credentials: map[string]any{"base_url": up.server.URL, "api_key": "test-key"},
+		Credentials: map[string]any{"base_url": "https://upstream.example", "api_key": "test-key"},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

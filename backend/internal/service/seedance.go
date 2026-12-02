@@ -144,6 +144,7 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 		}
 	}
 	SetActualOpenAIUpstreamEndpoint(c, "/api/v3/contents/generations/tasks")
+	req = applySelfOperatedAccountOutboundGuard(req, account)
 	resp, err := s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(started).Milliseconds())
 	if err != nil {

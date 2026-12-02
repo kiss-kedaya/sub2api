@@ -139,7 +139,9 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBase64(ctx context.Context, ac
 	if err := rejectPrivateImageHost(downloadURL); err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(WithHTTPUpstreamPublicHostsOnly(ctx), openAIImageURLDownloadTimeout)
+	downloadCtx := WithHTTPUpstreamRedirectsAllowed(WithHTTPUpstreamPublicHostsOnly(ctx))
+	downloadCtx = WithSelfOperatedAccountOutboundGuard(downloadCtx, account)
+	ctx, cancel := context.WithTimeout(downloadCtx, openAIImageURLDownloadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {

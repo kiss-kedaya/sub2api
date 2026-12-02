@@ -59,7 +59,7 @@ func (s *OpenAIGatewayService) forwardSelectedExcelBPS(ctx context.Context, c *g
 	// BPS has its own resource-server grant. Codex OAuth plugins, ticket
 	// acquisition and cookie injection must never run on this request.
 	upstreamStart := time.Now()
-	request := prepared.Request.WithContext(WithHTTPUpstreamProfile(upstreamCtx, HTTPUpstreamProfileOpenAI))
+	request := prepared.Request.WithContext(WithSelfOperatedAccountOutboundGuard(WithHTTPUpstreamProfile(upstreamCtx, HTTPUpstreamProfileOpenAI), account))
 	resp, err := s.doOpenAIRequestWithHeaderCancel(clientCtx, request, func(req *http.Request) (*http.Response, error) {
 		return s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)
 	})

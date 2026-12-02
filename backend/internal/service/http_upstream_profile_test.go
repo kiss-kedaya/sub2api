@@ -65,3 +65,38 @@ func TestWithHTTPUpstreamProfile_OpenAIImages(t *testing.T) {
 		t.Fatalf("expected profile %q, got %q", HTTPUpstreamProfileOpenAIImages, profile)
 	}
 }
+
+func TestWithHTTPUpstreamRedirectsAllowed(t *testing.T) {
+	//nolint:staticcheck // Exercises the defensive nil-context fallback.
+	ctx := WithHTTPUpstreamRedirectsAllowed(nil)
+	if !HTTPUpstreamRedirectsAllowed(ctx) {
+		t.Fatal("expected redirects-allowed marker to be set")
+	}
+	if HTTPUpstreamRedirectsAllowed(context.Background()) {
+		t.Fatal("redirects-allowed marker must be absent by default")
+	}
+}
+
+func TestWithSelfOperatedAccountOutboundGuard(t *testing.T) {
+	base := WithHTTPUpstreamRedirectsAllowed(context.Background())
+
+	// Nil or main-site account (SubsiteID == nil) must not be altered.
+	if got := WithSelfOperatedAccountOutboundGuard(base, nil); got != base {
+		t.Fatal("nil account should not alter context")
+	}
+	mainAcc := &Account{ID: 1}
+	if got := WithSelfOperatedAccountOutboundGuard(base, mainAcc); got != base {
+		t.Fatal("main-site account should not be forced into public-only guard")
+	}
+
+	// Subsite self-operated account must force both PublicHostsOnly and RedirectsDisabled.
+	subID := int64(42)
+	subAcc := &Account{ID: 2, SubsiteID: &subID}
+	guarded := WithSelfOperatedAccountOutboundGuard(base, subAcc)
+	if !HTTPUpstreamPublicHostsOnly(guarded) {
+		t.Fatal("self-operated account must enforce PublicHostsOnly")
+	}
+	if !HTTPUpstreamRedirectsDisabled(guarded) {
+		t.Fatal("self-operated account must enforce RedirectsDisabled")
+	}
+}

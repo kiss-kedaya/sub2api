@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -727,5 +728,56 @@ func TestGeminiBridgeHostedWebSearch_BillingAndGroundingMetadata(t *testing.T) {
 		require.Equal(t, "https://docs.example.com/hidden-source", gjson.GetBytes(final, "candidates.0.groundingMetadata.groundingChunks.0.web.uri").String())
 		require.Equal(t, "Release Docs", gjson.GetBytes(final, "candidates.0.groundingMetadata.groundingChunks.0.web.title").String())
 		require.Equal(t, "latest release notes", gjson.GetBytes(final, "candidates.0.groundingMetadata.webSearchQueries.0").String())
+	})
+}
+
+func TestGeminiNativeOpenAICompat_BaseURLValidationAndSelfOperatedGuard(t *testing.T) {
+	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+
+	t.Run("rejects_invalid_or_disallowed_base_url_before_dial", func(t *testing.T) {
+		called := false
+		svc := &GeminiMessagesCompatService{
+			cfg: &config.Config{
+				Security: config.SecurityConfig{
+					URLAllowlist: config.URLAllowlistConfig{
+						Enabled:           true,
+						UpstreamHosts:     []string{"api.allowed.example"},
+						AllowPrivateHosts: false,
+						AllowInsecureHTTP: false,
+					},
+				},
+			},
+			httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
+				called = true
+				return geminiBridgeResponse(`{}`), nil
+			}},
+		}
+		acc := geminiBridgeAccount(APIProtocolChatCompletions)
+		acc.Credentials["base_url"] = "http://127.0.0.1:8080/v1"
+		c, rec := geminiBridgeContext()
+		_, err := svc.ForwardNative(context.Background(), c, acc, "gemini-2.5-flash", "generateContent", false, reqBody)
+		require.Error(t, err)
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.False(t, called, "invalid base_url must be rejected before httpUpstream.Do")
+	})
+
+	t.Run("subsite_self_operated_account_enforces_public_only_and_no_redirects", func(t *testing.T) {
+		var captured *http.Request
+		svc := &GeminiMessagesCompatService{
+			httpUpstream: &geminiBridgeUpstream{do: func(req *http.Request) (*http.Response, error) {
+				captured = req
+				return geminiBridgeResponse(`{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":` + geminiBridgeChatUsage + `}`), nil
+			}},
+		}
+		subID := int64(55)
+		acc := geminiBridgeAccount(APIProtocolChatCompletions)
+		acc.SubsiteID = &subID
+		c, rec := geminiBridgeContext()
+		_, err := svc.ForwardNative(context.Background(), c, acc, "gemini-2.5-flash", "generateContent", false, reqBody)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotNil(t, captured)
+		require.True(t, HTTPUpstreamPublicHostsOnly(captured.Context()))
+		require.True(t, HTTPUpstreamRedirectsDisabled(captured.Context()))
 	})
 }

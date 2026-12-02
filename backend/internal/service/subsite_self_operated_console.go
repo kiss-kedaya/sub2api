@@ -139,7 +139,22 @@ func normalizedCredOrigin(raw string) string {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return strings.ToLower(trimmed)
 	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		if strings.Contains(host, ":") {
+			return scheme + "://[" + host + "]:" + port
+		}
+		return scheme + "://" + host + ":" + port
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]"
+	}
+	return scheme + "://" + host
 }
 
 func extractCredURLOrigins(creds map[string]any) map[string]string {
@@ -150,6 +165,11 @@ func extractCredURLOrigins(creds map[string]any) map[string]string {
 	if rawBase, ok := creds["base_url"].(string); ok {
 		if orig := normalizedCredOrigin(rawBase); orig != "" {
 			out["base_url"] = orig
+		}
+	}
+	if rawCustom, ok := creds["custom_base_url"].(string); ok {
+		if orig := normalizedCredOrigin(rawCustom); orig != "" {
+			out["custom_base_url"] = orig
 		}
 	}
 	if rawMap, ok := creds["api_base_urls"].(map[string]any); ok {
@@ -171,12 +191,23 @@ func extractCredURLOrigins(creds map[string]any) map[string]string {
 	return out
 }
 
-func selfOperatedCredOriginsChanged(existing, incoming map[string]any) bool {
-	if len(incoming) == 0 {
-		return false
+func extractExtraURLOrigins(extra map[string]any) map[string]string {
+	out := make(map[string]string)
+	if len(extra) == 0 {
+		return out
 	}
-	oldOrigins := extractCredURLOrigins(existing)
-	newOrigins := extractCredURLOrigins(incoming)
+	if rawCustom, ok := extra["custom_base_url"].(string); ok {
+		if orig := normalizedCredOrigin(rawCustom); orig != "" {
+			out["extra.custom_base_url"] = orig
+		}
+	}
+	if enabled, ok := extra["custom_base_url_enabled"].(bool); ok && enabled {
+		out["extra.custom_base_url_enabled"] = "true"
+	}
+	return out
+}
+
+func originsMapsDiffer(oldOrigins, newOrigins map[string]string) bool {
 	if len(oldOrigins) != len(newOrigins) {
 		return true
 	}
@@ -186,6 +217,20 @@ func selfOperatedCredOriginsChanged(existing, incoming map[string]any) bool {
 		}
 	}
 	return false
+}
+
+func selfOperatedCredOriginsChanged(existing, incoming map[string]any) bool {
+	if len(incoming) == 0 {
+		return false
+	}
+	return originsMapsDiffer(extractCredURLOrigins(existing), extractCredURLOrigins(incoming))
+}
+
+func selfOperatedExtraOriginsChanged(existing, incoming map[string]any) bool {
+	if incoming == nil {
+		return false
+	}
+	return originsMapsDiffer(extractExtraURLOrigins(existing), extractExtraURLOrigins(incoming))
 }
 
 func hasSelfOperatedSensitiveCred(creds map[string]any) bool {
@@ -219,6 +264,32 @@ func validateSelfOperatedAccountCredentialsOutbound(ctx context.Context, creds m
 		}
 		creds["base_url"] = normalized
 	}
+	if rawCustom, exists := creds["custom_base_url"]; exists && rawCustom != nil {
+		rawStr, ok := rawCustom.(string)
+		if !ok {
+			return infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", ErrAdminOutboundTargetRejected.Error())
+		}
+		if strings.TrimSpace(rawStr) != "" {
+			normalized, err := validateAdminOutboundTarget(ctx, rawStr)
+			if err != nil {
+				return infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", err.Error())
+			}
+			creds["custom_base_url"] = normalized
+		}
+	}
+	if rawRegion, exists := creds["aws_region"]; exists && rawRegion != nil {
+		rawStr, ok := rawRegion.(string)
+		if !ok {
+			return infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", "invalid aws_region")
+		}
+		if strings.TrimSpace(rawStr) != "" {
+			normalizedRegion, err := ValidateBedrockRegion(rawStr)
+			if err != nil {
+				return infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", err.Error())
+			}
+			creds["aws_region"] = normalizedRegion
+		}
+	}
 	if rawMap, ok := creds["api_base_urls"].(map[string]any); ok && len(rawMap) > 0 {
 		for k, v := range rawMap {
 			if rawURL, ok := v.(string); ok && strings.TrimSpace(rawURL) != "" {
@@ -241,6 +312,29 @@ func validateSelfOperatedAccountCredentialsOutbound(ctx context.Context, creds m
 			}
 		}
 	}
+	return nil
+}
+
+func validateSelfOperatedAccountExtraOutbound(ctx context.Context, extra map[string]any) error {
+	if len(extra) == 0 {
+		return nil
+	}
+	rawCustom, exists := extra["custom_base_url"]
+	if !exists || rawCustom == nil {
+		return nil
+	}
+	rawStr, ok := rawCustom.(string)
+	if !ok {
+		return infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", ErrAdminOutboundTargetRejected.Error())
+	}
+	if strings.TrimSpace(rawStr) == "" {
+		return nil
+	}
+	normalized, err := validateAdminOutboundTarget(ctx, rawStr)
+	if err != nil {
+		return infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", err.Error())
+	}
+	extra["custom_base_url"] = normalized
 	return nil
 }
 
@@ -422,6 +516,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err != nil {
 			return nil, infraerrors.BadRequest("INVALID_EXTRA", "invalid extra format")
 		}
+		if err := validateSelfOperatedAccountExtraOutbound(ctx, extra); err != nil {
+			return nil, err
+		}
 	}
 
 	uniqueGroups := make([]int64, 0, len(input.GroupIDs))
@@ -527,24 +624,42 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		}
 		account.Type = strings.TrimSpace(*input.Type)
 	}
+	var incomingCreds map[string]any
 	if len(input.Credentials) > 0 {
-		incomingCreds, cErr := cloneAccountJSONMap(input.Credentials)
+		var cErr error
+		incomingCreds, cErr = cloneAccountJSONMap(input.Credentials)
 		if cErr != nil {
 			return nil, infraerrors.BadRequest("INVALID_CREDENTIALS", "invalid credentials format")
 		}
 		if err := validateSelfOperatedAccountCredentialsOutbound(ctx, incomingCreds); err != nil {
 			return nil, err
 		}
-		// Credential-Origin Binding: if base_url / api_base_urls origin changed, never
-		// retain previously stored secrets unless explicitly re-supplied in incomingCreds.
+	}
+	var clonedExtra map[string]any
+	if input.Extra != nil {
+		var eErr error
+		clonedExtra, eErr = cloneAccountJSONMap(input.Extra)
+		if eErr != nil {
+			return nil, infraerrors.BadRequest("INVALID_EXTRA", "invalid extra format")
+		}
+		if err := validateSelfOperatedAccountExtraOutbound(ctx, clonedExtra); err != nil {
+			return nil, err
+		}
+	}
+	// Credential-Origin Binding: if base_url / api_base_urls / Extra["custom_base_url"]
+	// origin changed (including enabling custom_base_url), never retain previously stored
+	// secrets unless explicitly re-supplied in incomingCreds.
+	originsChanged := selfOperatedCredOriginsChanged(account.Credentials, incomingCreds) ||
+		selfOperatedExtraOriginsChanged(account.Extra, clonedExtra)
+	if originsChanged && hasSelfOperatedSensitiveCred(account.Credentials) && !hasSelfOperatedSensitiveCred(incomingCreds) {
+		return nil, infraerrors.BadRequest(
+			"SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE",
+			"changing upstream base_url origin requires re-entering account credentials",
+		)
+	}
+	if len(incomingCreds) > 0 {
 		var merged map[string]any
-		if selfOperatedCredOriginsChanged(account.Credentials, incomingCreds) {
-			if hasSelfOperatedSensitiveCred(account.Credentials) && !hasSelfOperatedSensitiveCred(incomingCreds) {
-				return nil, infraerrors.BadRequest(
-					"SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE",
-					"changing upstream base_url origin requires re-entering account credentials",
-				)
-			}
+		if originsChanged {
 			merged = incomingCreds
 		} else {
 			merged = MergePreservingSensitiveCreds(account.Credentials, incomingCreds)
@@ -560,11 +675,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		}
 		account.Credentials = SanitizeStoredCredentials(account.Platform, merged)
 	}
-	if input.Extra != nil {
-		clonedExtra, eErr := cloneAccountJSONMap(input.Extra)
-		if eErr != nil {
-			return nil, infraerrors.BadRequest("INVALID_EXTRA", "invalid extra format")
-		}
+	if clonedExtra != nil {
 		account.Extra = clonedExtra
 	}
 	if input.Concurrency != nil {

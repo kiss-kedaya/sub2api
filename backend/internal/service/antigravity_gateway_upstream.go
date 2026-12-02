@@ -5,17 +5,53 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
 )
+
+func (s *AntigravityGatewayService) upstreamConfig() *config.Config {
+	if s != nil && s.settingService != nil {
+		return s.settingService.cfg
+	}
+	return nil
+}
+
+func (s *AntigravityGatewayService) validateUpstreamBaseURL(raw string) (string, error) {
+	cfg := s.upstreamConfig()
+	if cfg == nil {
+		normalized, err := urlvalidator.ValidateURLFormat(raw, false)
+		if err != nil {
+			return "", fmt.Errorf("invalid base_url: %w", err)
+		}
+		return normalized, nil
+	}
+	if !cfg.Security.URLAllowlist.Enabled {
+		normalized, err := urlvalidator.ValidateURLFormat(raw, cfg.Security.URLAllowlist.AllowInsecureHTTP)
+		if err != nil {
+			return "", fmt.Errorf("invalid base_url: %w", err)
+		}
+		return normalized, nil
+	}
+	normalized, err := urlvalidator.ValidateHTTPSURL(raw, urlvalidator.ValidationOptions{
+		AllowedHosts:     cfg.Security.URLAllowlist.UpstreamHosts,
+		RequireAllowlist: true,
+		AllowPrivate:     cfg.Security.URLAllowlist.AllowPrivateHosts,
+	})
+	if err != nil {
+		return "", fmt.Errorf("invalid base_url: %w", err)
+	}
+	return normalized, nil
+}
 
 // ForwardUpstream 使用 base_url + /v1/messages + 双 header 认证透传上游 Claude 请求
 func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.Context, account *Account, body []byte) (*ForwardResult, error) {
@@ -30,7 +66,11 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	if baseURL == "" || apiKey == "" {
 		return nil, fmt.Errorf("upstream account missing base_url or api_key")
 	}
-	baseURL = strings.TrimSuffix(baseURL, "/")
+	validatedBaseURL, err := s.validateUpstreamBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	baseURL = strings.TrimSuffix(validatedBaseURL, "/")
 
 	// 解析请求获取模型信息
 	var claudeReq antigravity.ClaudeRequest
@@ -87,6 +127,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	}
 
 	// 发送请求
+	req = applySelfOperatedAccountOutboundGuard(req, account)
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	releaseUpstreamRequestPayload(req, resp)
 	if err != nil {
@@ -165,9 +206,12 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		balanceAborted = streamRes.balanceAborted
 		responseErr = streamRes.balanceAbortErr
 	} else {
-		// 非流式响应：直接透传
-		respBody, err := io.ReadAll(resp.Body)
+		// 非流式响应：有界读取后透传，防止超大上游响应体导致 OOM
+		respBody, err := ReadUpstreamResponseBody(resp.Body, s.upstreamConfig(), c, anthropicTooLargeError)
 		if err != nil {
+			if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+				return nil, err
+			}
 			if !geminiClientGoneCtx(ctx, c) {
 				return nil, fmt.Errorf("read upstream response: %w", err)
 			}

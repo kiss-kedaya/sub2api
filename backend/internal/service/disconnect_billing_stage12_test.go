@@ -550,7 +550,7 @@ func TestGeminiFamily_ClientLeavesBeforeHeadersBillsInputAndSkipsCountTokens(t *
 			ID: 8109, Name: "gemini-openai-compat", Platform: PlatformGemini, Type: AccountTypeAPIKey, Concurrency: 1,
 			Credentials: map[string]any{
 				"api_key":      "test-key",
-				"base_url":     "http://upstream.example",
+				"base_url":     "https://upstream.example",
 				"api_protocol": APIProtocolChatCompletions,
 			},
 		}
@@ -701,7 +701,7 @@ func TestAntigravity_ClientLeavesBeforeHeadersAndMidStream(t *testing.T) {
 			ID: 8298, Name: "antigravity-upstream-stage12", Platform: PlatformAntigravity, Type: AccountTypeUpstream,
 			Status: StatusActive, Concurrency: 1,
 			Credentials: map[string]any{
-				"base_url": "http://upstream.example",
+				"base_url": "https://upstream.example",
 				"api_key":  "test-key",
 			},
 		}

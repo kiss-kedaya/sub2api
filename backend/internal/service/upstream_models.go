@@ -2209,6 +2209,7 @@ func (s *AccountTestService) guardModelSyncRequest(req *http.Request) *http.Requ
 }
 
 func (s *AccountTestService) doUpstreamModelsRequest(req *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+	req = applySelfOperatedAccountOutboundGuard(req, account)
 	if s.tlsFPProfileService == nil {
 		return s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, nil)
 	}
