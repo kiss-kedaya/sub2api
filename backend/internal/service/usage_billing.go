@@ -359,6 +359,10 @@ type UsageBalanceSettlementResult struct {
 	NotifyThreshold     *float64
 	NotifyThresholdType string
 	TotalRecharged      float64
+	// BarkNotifyEnabled reports whether the user has Bark push notifications
+	// enabled with a non-empty encrypted device key, read from the same
+	// UPDATE ... RETURNING row so repeat low-balance pushes need no extra DB read.
+	BarkNotifyEnabled bool
 }
 
 // UsageBalanceSettlementRepository is the durable consumer side of balance

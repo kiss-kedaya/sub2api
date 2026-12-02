@@ -14,10 +14,11 @@ import (
 )
 
 // provideNotificationRuntime preserves the gateway notifications in both payment roles.
-func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, balance *service.BalanceNotifyService, cnBalance *service.CNProviderBalanceCheckService, groupWatch *service.GroupWatchService) *notify.UserBarkService {
+func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, rdb *redis.Client, balance *service.BalanceNotifyService, cnBalance *service.CNProviderBalanceCheckService, groupWatch *service.GroupWatchService) *notify.UserBarkService {
 	bark := notify.NewUserBarkService(db, notify.AdaptEncryptor(encryptor))
 	push := notify.NewPushAdapter(bark)
 	balance.SetPushNotifier(push)
+	balance.SetRedisClient(rdb)
 	cnBalance.SetPushNotifier(push)
 	groupWatch.SetPushNotifier(push)
 	middleware.SetBalanceExhaustedNotifier(balance.NotifyInsufficientBalance)
