@@ -231,10 +231,22 @@ func legacyFilterThinkingBlocksInternal(body []byte) []byte {
 				continue
 			}
 			blockType, _ := blockMap["type"].(string)
-			if blockType == "thinking" || blockType == "redacted_thinking" {
+			if blockType == "thinking" {
 				if role == "assistant" {
 					signature, _ := blockMap["signature"].(string)
 					if signature != "" && signature != antigravity.DummyThoughtSignature {
+						newContent = append(newContent, block)
+						continue
+					}
+				}
+				filtered = true
+				filteredThisMessage = true
+				continue
+			}
+			if blockType == "redacted_thinking" {
+				if role == "assistant" {
+					data, _ := blockMap["data"].(string)
+					if data != "" {
 						newContent = append(newContent, block)
 						continue
 					}
@@ -539,8 +551,8 @@ func (g *probeGen) thinkingBlock() string {
 	switch g.r.Intn(9) {
 	case 0, 1:
 		m = append(m, g.member("type", `"text"`), g.member("text", g.text()))
-	case 2, 3, 4:
-		m = append(m, g.member("type", g.pick(`"thinking"`, `"redacted_thinking"`)), g.member("thinking", g.text()))
+	case 2, 3:
+		m = append(m, g.member("type", `"thinking"`), g.member("thinking", g.text()))
 		switch g.r.Intn(7) {
 		case 0, 1, 2:
 			m = append(m, g.member("signature", `"EqQBCkYIBRgCIkD"`))
@@ -550,6 +562,21 @@ func (g *probeGen) thinkingBlock() string {
 			m = append(m, g.member("signature", `"`+antigravity.DummyThoughtSignature+`"`))
 		case 5:
 			m = append(m, g.member("signature", g.pick(`null`, `5`, `"skip_thought_signature_validator"`, `"EqQ\/Bk"`)))
+		}
+	case 4:
+		m = append(m, g.member("type", `"redacted_thinking"`))
+		switch g.r.Intn(7) {
+		case 0, 1, 2:
+			m = append(m, g.member("data", `"EmwKAhgBEgy3va3pzix/LafPsn4a=="`))
+		case 3:
+			m = append(m, g.member("data", `""`))
+		case 4:
+			m = append(m, g.member("data", `"EmwK\/AhgB"`))
+		case 5:
+			m = append(m, g.member("data", g.pick(`null`, `5`, `"{}"`)))
+		}
+		if g.chance(0.2) {
+			m = append(m, g.member("signature", g.pick(`"EqQBCkYIBRgCIkD"`, `""`)))
 		}
 	case 5:
 		m = append(m, g.member("type", `"tool_use"`), g.member("id", `"toolu_1"`), g.member("name", `"f"`), g.member("input", `{}`))

@@ -338,8 +338,9 @@ func strictChatRolesMayChange(body []byte) bool {
 }
 
 // thinkingFilterMayChange reports whether filterThinkingBlocksInternal could
-// drop a block: a thinking / redacted_thinking block that is not an assistant
-// block with a real signature, or an untyped block with a "thinking" key.
+// drop a block: a thinking block that is not an assistant block with a real
+// signature, a redacted_thinking block that is not an assistant block with
+// non-empty data, or an untyped block with a "thinking" key.
 func thinkingFilterMayChange(body []byte) bool {
 	var messages string
 	var hasMessages, dup bool
@@ -379,8 +380,8 @@ func thinkingFilterMayChange(body []byte) bool {
 		}
 		assistant := role == "assistant"
 		if !jsonForEachObject(content, func(block string) bool {
-			var typ, signature string
-			var seenType, seenSig, seenThinking, plainType bool
+			var typ, signature, data string
+			var seenType, seenSig, seenData, seenThinking, plainType bool
 			if !jsonForEachMember(block, func(key, val string) bool {
 				switch key {
 				case "type":
@@ -392,6 +393,10 @@ func thinkingFilterMayChange(body []byte) bool {
 					mayChange = mayChange || seenSig
 					seenSig = true
 					signature = val
+				case "data":
+					mayChange = mayChange || seenData
+					seenData = true
+					data = val
 				case "thinking":
 					mayChange = mayChange || seenThinking
 					seenThinking = true
@@ -402,8 +407,10 @@ func thinkingFilterMayChange(body []byte) bool {
 				return false
 			}
 			switch typ {
-			case "thinking", "redacted_thinking":
+			case "thinking":
 				mayChange = !assistant || !jsonSignatureKept(signature)
+			case "redacted_thinking":
+				mayChange = !assistant || !jsonRedactedDataKept(data)
 			case "":
 				mayChange = seenThinking
 			}
@@ -428,6 +435,17 @@ func jsonSignatureKept(raw string) bool {
 		return false
 	}
 	return content != antigravity.DummyThoughtSignature
+}
+
+// jsonRedactedDataKept reports whether a raw "data" value on a redacted_thinking
+// block is a non-empty unescaped JSON string that the filter keeps. Escaped
+// strings conservatively fall back to the full decoder (which still preserves
+// them byte-for-byte when unescaped data is non-empty).
+func jsonRedactedDataKept(raw string) bool {
+	if len(raw) < 3 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return false // absent, non-string or empty
+	}
+	return strings.IndexByte(raw[1:len(raw)-1], '\\') < 0
 }
 
 // geminiEmptyPartsMayChange reports whether filterEmptyPartsFromGeminiRequest has
