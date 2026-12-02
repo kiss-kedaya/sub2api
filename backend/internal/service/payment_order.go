@@ -576,17 +576,37 @@ func (s *PaymentService) canonicalizeOrderReturnURL(ctx context.Context, req Cre
 // tryCanonicalizeActiveSubsiteReturnURL permits an HTTPS return URL pointing to
 // /payment/result on a verified active subsite domain belonging to the current
 // verified subsite tenant or the paying user's attributed subsite.
+// When raw is empty or the relative default /payment/result on an active subsite,
+// it defaults to https://<verified-subsite-domain>/payment/result instead of leaking
+// the main site's frontend_url.
 // Rejects control chars, backslashes, credentials, queries, HTTP downgrade, and
 // unverified/inactive domains.
 func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURL(ctx context.Context, raw string, user *User) (string, bool, error) {
 	if hasUnsafePaymentRedirectChars(raw) {
 		return "", false, infraerrors.BadRequest("INVALID_RETURN_URL", "return_url contains invalid characters")
 	}
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if s == nil || s.subsiteService == nil {
 		return "", false, nil
 	}
-	if s == nil || s.subsiteService == nil {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == paymentResultReturnPath {
+		if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() {
+			userBelongsToOtherSubsite := user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && *user.SubsiteID != reqTenant.ID
+			if !userBelongsToOtherSubsite {
+				if normDomain, err := NormalizeSubsiteDomain(reqTenant.Domain); err == nil {
+					if resolved, err := s.subsiteService.ResolveActiveTenantByDomain(ctx, normDomain); err == nil && resolved != nil && resolved.IsActive() && resolved.ID == reqTenant.ID {
+						return "https://" + resolved.Domain + paymentResultReturnPath, true, nil
+					}
+				}
+			}
+		}
+		if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
+			if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *user.SubsiteID); ok && tenant != nil && tenant.IsActive() {
+				if normDomain, err := NormalizeSubsiteDomain(tenant.Domain); err == nil {
+					return "https://" + normDomain + paymentResultReturnPath, true, nil
+				}
+			}
+		}
 		return "", false, nil
 	}
 	parsed, err := url.Parse(raw)
@@ -644,7 +664,7 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 		return nil, infraerrors.ServiceUnavailable("PAYMENT_PROVIDER_MISCONFIGURED", "provider_misconfigured").
 			WithMetadata(map[string]string{"provider": sel.ProviderKey, "instance_id": sel.InstanceID})
 	}
-	subject := s.buildPaymentSubject(plan, limitAmount, cfg, sel)
+	subject := s.buildPaymentSubjectForOrder(ctx, order, plan, limitAmount, cfg, sel)
 	outTradeNo := order.OutTradeNo
 	resumeToken := ""
 	if resume := s.paymentResume(); resume != nil {
@@ -790,6 +810,49 @@ func selectedInstanceSupportedTypes(sel *payment.InstanceSelection) string {
 }
 
 func (s *PaymentService) buildPaymentSubject(plan *dbent.SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
+	return s.buildPaymentSubjectForOrder(context.Background(), nil, plan, limitAmount, cfg, sel)
+}
+
+func (s *PaymentService) resolveActiveSubsiteTenantForPayment(ctx context.Context, order *dbent.PaymentOrder) *SubsiteTenant {
+	if order != nil && order.SubsiteID != nil && *order.SubsiteID > 0 {
+		if s != nil && s.subsiteService != nil {
+			if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *order.SubsiteID); ok && tenant != nil && tenant.IsActive() {
+				return tenant
+			}
+		}
+		if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() && reqTenant.ID == *order.SubsiteID {
+			return reqTenant
+		}
+	}
+	if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() {
+		return reqTenant
+	}
+	return nil
+}
+
+func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order *dbent.PaymentOrder, plan *dbent.SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
+	subsiteTenant := s.resolveActiveSubsiteTenantForPayment(ctx, order)
+	if subsiteTenant != nil {
+		brand := subsiteTenant.DisplayName()
+		if brand == "" {
+			brand = defaultSiteName
+		}
+		if plan != nil {
+			productName := strings.TrimSpace(plan.ProductName)
+			if productName == "" {
+				productName = brand + " Subscription " + plan.Name
+			}
+			// Never prepend/append main-site ProductNamePrefix/Suffix onto subsite orders.
+			return productName
+		}
+		currency := payment.DefaultPaymentCurrency
+		if sel != nil {
+			currency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
+		}
+		amountStr := payment.FormatAmountForCurrency(limitAmount, currency)
+		return brand + " " + amountStr + " " + currency
+	}
+
 	if plan != nil {
 		productName := plan.ProductName
 		if productName == "" {

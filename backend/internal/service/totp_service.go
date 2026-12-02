@@ -159,6 +159,105 @@ type TotpService struct {
 	passkeys PasskeyRepository
 	// personalAPIKeyRevoker 在关闭/重置 2FA 等高危安全状态变更时同步吊销个人接口密钥（uak_）。
 	personalAPIKeyRevoker PersonalAPIKeyRevoker
+	// subsiteService 用于在 TOTP 绑定二维码与验证码邮件中解析分站品牌与发信路由。
+	subsiteService *SubsiteService
+}
+
+// SetSubsiteService attaches SubsiteService for subsite TOTP issuer and verify-code routing.
+func (s *TotpService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
+}
+
+func (s *TotpService) resolveSubsiteService() *SubsiteService {
+	if s == nil {
+		return nil
+	}
+	if s.subsiteService != nil {
+		return s.subsiteService
+	}
+	if s.emailQueueService != nil && s.emailQueueService.subsiteService != nil {
+		return s.emailQueueService.subsiteService
+	}
+	if s.emailService != nil {
+		return s.emailService.resolveSubsiteService()
+	}
+	return nil
+}
+
+func (s *TotpService) resolveActiveSubsiteTenant(ctx context.Context, user *User) *SubsiteTenant {
+	if user != nil && user.IsAdmin() {
+		return nil
+	}
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		if subSvc := s.resolveSubsiteService(); subSvc != nil {
+			if tenant, ok := subSvc.GetActiveTenantByID(ctx, *user.SubsiteID); ok && tenant != nil && tenant.IsActive() {
+				return tenant
+			}
+			return nil
+		}
+		if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() && reqTenant.ID == *user.SubsiteID {
+			return reqTenant
+		}
+		return nil
+	}
+	if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() {
+		return reqTenant
+	}
+	return nil
+}
+
+// resolveTotpIssuer resolves the authenticator issuer label:
+//   - Subsite users & active subsite domains use the subsite's SiteName (falling back
+//     to its custom Domain, then default totpIssuer) and NEVER leak the main site name.
+//   - Main-site users & admins use the platform site_name (falling back to totpIssuer).
+func (s *TotpService) resolveTotpIssuer(ctx context.Context, user *User) string {
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
+		if tenant := s.resolveActiveSubsiteTenant(ctx, user); tenant != nil {
+			if issuer := sanitizeTotpIssuer(tenant.DisplayName()); issuer != "" {
+				return issuer
+			}
+		}
+		return totpIssuer
+	}
+	if user == nil || !user.IsAdmin() {
+		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			if issuer := sanitizeTotpIssuer(tenant.DisplayName()); issuer != "" {
+				return issuer
+			}
+			return totpIssuer
+		}
+	}
+	if s != nil && s.settingService != nil {
+		if issuer := sanitizeTotpIssuer(s.settingService.GetSiteName(WithoutSubsiteTenant(ctx))); issuer != "" {
+			return issuer
+		}
+	}
+	return totpIssuer
+}
+
+// sanitizeTotpIssuer normalizes the otpauth:// issuer label by stripping ASCII
+// control characters and replacing ':' (which separates issuer:account in Key URI Format).
+func sanitizeTotpIssuer(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if r == ':' {
+			_, _ = b.WriteRune('-')
+			continue
+		}
+		_, _ = b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // SetPersonalAPIKeyRevoker 注入个人接口密钥吊销器，供 2FA 关闭/重置路径同步吊销 uak_。
@@ -325,7 +424,7 @@ func (s *TotpService) initiateSetup(ctx context.Context, userID int64, emailCode
 
 	// Generate a new TOTP key
 	key, err := totp.Generate(totp.GenerateOpts{
-		Issuer:      totpIssuer,
+		Issuer:      s.resolveTotpIssuer(ctx, user),
 		AccountName: user.Email,
 	})
 	if err != nil {
@@ -1070,9 +1169,22 @@ func (s *TotpService) SendVerifyCode(ctx context.Context, userID int64, locale .
 		return fmt.Errorf("get user: %w", err)
 	}
 
-	// Get site name for email
-	siteName := s.settingService.GetSiteName(ctx)
+	// Resolve subsite context & branding for non-admin subsite users; strip ambient
+	// subsite tenant for main-site users and platform admins.
+	var subsiteID int64
+	var siteName string
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
+		if tenant := s.resolveActiveSubsiteTenant(ctx, user); tenant != nil && tenant.IsActive() {
+			subsiteID = tenant.ID
+			siteName = tenant.DisplayName()
+		}
+		if siteName == "" {
+			siteName = defaultSiteName
+		}
+	} else {
+		siteName = s.settingService.GetSiteName(WithoutSubsiteTenant(ctx))
+	}
 
-	// Send verification code via queue
-	return s.emailQueueService.EnqueueVerifyCode(user.Email, siteName, firstEmailLocale(locale))
+	// Send verification code via queue with subsite SMTP/brand propagation
+	return s.emailQueueService.EnqueueVerifyCodeWithSubsite(subsiteID, user.Email, siteName, firstEmailLocale(locale))
 }

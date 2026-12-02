@@ -1475,7 +1475,7 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 			return event, statusURL, false, nil
 		}
 
-		userStatusURL := statusURL
+		userStatusURL := ""
 		if _, origin, ok := subsiteSvc.ResolveActiveBrandByUserID(ctx, userID); ok {
 			if trimmed := strings.TrimRight(strings.TrimSpace(origin), "/"); trimmed != "" {
 				userStatusURL = trimmed + "/monitor"
@@ -1541,7 +1541,7 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 		return event, statusURL, true, nil
 	}
 
-	userStatusURL := statusURL
+	userStatusURL := ""
 	if _, origin, ok := subsiteSvc.ResolveActiveBrandByUserID(ctx, userID); ok {
 		if trimmed := strings.TrimRight(strings.TrimSpace(origin), "/"); trimmed != "" {
 			userStatusURL = trimmed + "/monitor"

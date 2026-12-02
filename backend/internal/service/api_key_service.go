@@ -812,6 +812,25 @@ func (s *APIKeyService) ResolveSubsitePlazaDescription(
 	return "", false
 }
 
+// IsSubsiteScopedPlazaView reports whether the Model Plaza request belongs to an
+// active subsite domain or a subsite-attributed user, in which case main-site
+// Model Plaza copy must never leak when the subsite has no custom description.
+func (s *APIKeyService) IsSubsiteScopedPlazaView(
+	ctx context.Context,
+	userID int64,
+	tenant *SubsiteTenant,
+) bool {
+	if tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if s != nil && userID > 0 && s.userRepo != nil {
+		if user, err := s.userRepo.GetByID(ctx, userID); err == nil && user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // SetLastUsedScheduler routes authentication activity timestamps to the
 // process-wide deferred batcher. It is intentionally a narrow callback so the
 // API-key service does not depend on the DeferredService concrete type.

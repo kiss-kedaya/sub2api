@@ -237,17 +237,55 @@ func crossedDownward(oldV, newV, threshold float64) bool {
 
 // dispatchBalanceLowEmail collects recipients and sends the alert in a goroutine.
 func (s *BalanceNotifyService) dispatchBalanceLowEmail(ctx context.Context, user *User, newBalance, threshold float64, rechargeURL, deductionKey string) {
-	siteName := s.getSiteName(ctx)
-	s.dispatchBalanceLowEmailWithSiteName(user, newBalance, threshold, siteName, rechargeURL, deductionKey)
+	siteName := s.getSiteName(WithoutSubsiteTenant(ctx))
+	s.dispatchBalanceLowEmailWithContext(ctx, user, newBalance, threshold, siteName, rechargeURL, deductionKey)
 }
 
-func (s *BalanceNotifyService) dispatchBalanceLowEmailWithSiteName(user *User, newBalance, threshold float64, siteName, rechargeURL, deductionKey string) {
+func (s *BalanceNotifyService) resolveSubsiteTenantForUser(ctx context.Context, user *User) *SubsiteTenant {
+	if user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
+		return nil
+	}
+	subID := *user.SubsiteID
+	var subSvc *SubsiteService
+	if s.notificationEmailService != nil && s.notificationEmailService.subsiteService != nil {
+		subSvc = s.notificationEmailService.subsiteService
+	} else if s.emailService != nil {
+		subSvc = s.emailService.resolveSubsiteService()
+	}
+	if subSvc != nil {
+		if tenant, ok := subSvc.GetActiveTenantByID(ctx, subID); ok && tenant != nil && tenant.IsActive() {
+			return tenant
+		}
+		return nil
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && tenant.ID == subID {
+		return tenant
+	}
+	return nil
+}
+
+func (s *BalanceNotifyService) dispatchBalanceLowEmailWithContext(ctx context.Context, user *User, newBalance, threshold float64, siteName, rechargeURL, deductionKey string) {
 	recipients := s.collectBalanceNotifyRecipients(user)
 	slog.Info("CheckBalanceAfterDeduction: sending notification",
 		"user_id", user.ID, "recipients", recipients, "new_balance", newBalance, "threshold", threshold)
+	effectiveSiteName := siteName
+	effectiveRechargeURL := rechargeURL
 	fallbackRechargeURL := rechargeURL
+	var subsiteTenant *SubsiteTenant
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		effectiveSiteName = defaultSiteName
+		effectiveRechargeURL = ""
 		fallbackRechargeURL = ""
+		if tenant := s.resolveSubsiteTenantForUser(ctx, user); tenant != nil && tenant.IsActive() {
+			subsiteTenant = tenant
+			if name := tenant.DisplayName(); name != "" {
+				effectiveSiteName = name
+			}
+			if origin := tenant.Origin(); origin != "" {
+				effectiveRechargeURL = origin + "/purchase"
+				fallbackRechargeURL = effectiveRechargeURL
+			}
+		}
 	}
 	go func() {
 		defer func() {
@@ -257,7 +295,7 @@ func (s *BalanceNotifyService) dispatchBalanceLowEmailWithSiteName(user *User, n
 		}()
 		// Push first: it reaches a phone and needs no SMTP configuration.
 		s.pushUserBalanceLow(user, newBalance, threshold)
-		s.sendBalanceLowEmails(recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL, fallbackRechargeURL, deductionKey)
+		s.sendBalanceLowEmails(recipients, user.ID, user.Username, user.Email, newBalance, threshold, effectiveSiteName, effectiveRechargeURL, fallbackRechargeURL, deductionKey, subsiteTenant)
 	}()
 }
 
@@ -335,7 +373,7 @@ func (s *BalanceNotifyService) CheckAccountQuotaAfterIncrement(ctx context.Conte
 		return
 	}
 
-	siteName := s.getSiteName(ctx)
+	siteName := s.getSiteName(WithoutSubsiteTenant(ctx))
 	var dims []quotaDim
 	if quotaState != nil {
 		dims = buildQuotaDimsFromState(account, quotaState)
@@ -481,7 +519,7 @@ func (s *BalanceNotifyService) collectBalanceNotifyRecipients(user *User) []stri
 }
 
 // sendBalanceLowEmails sends balance low notification to all recipients.
-func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL, fallbackRechargeURL, deductionKey string) {
+func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL, fallbackRechargeURL, deductionKey string, subsiteTenant *SubsiteTenant) {
 	if len(recipients) == 0 {
 		slog.Warn("sendBalanceLowEmails: no recipients", "user_id", userID)
 		return
@@ -495,6 +533,9 @@ func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID 
 
 	for _, to := range recipients {
 		ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
+		if subsiteTenant != nil {
+			ctx = WithSubsiteTenant(ctx, subsiteTenant)
+		}
 		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, s.notificationEmailService, NotificationEmailSendInput{
 			Event:          NotificationEmailEventBalanceLow,
 			RecipientEmail: to,

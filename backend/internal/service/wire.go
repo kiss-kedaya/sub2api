@@ -70,6 +70,9 @@ func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, b
 func ProvideEmailQueueService(emailService *EmailService, subsiteService *SubsiteService) *EmailQueueService {
 	svc := NewEmailQueueService(emailService, 3)
 	svc.SetSubsiteService(subsiteService)
+	if emailService != nil {
+		emailService.SetSubsiteService(subsiteService)
+	}
 	return svc
 }
 
@@ -1443,6 +1446,9 @@ func ProvideSubsiteConsoleService(
 ) *SubsiteConsoleService {
 	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
 	svc.SetSecurityService(securityService)
+	if totpService != nil && subsiteService != nil {
+		totpService.SetSubsiteService(subsiteService)
+	}
 	if groupWatchService != nil {
 		if subsiteService != nil {
 			groupWatchService.SetSubsiteService(subsiteService)
@@ -1491,6 +1497,9 @@ func ProvideTurnstileService(settingService *SettingService, verifier TurnstileV
 func ProvideNotificationEmailService(settingRepo SettingRepository, emailService *EmailService, subsiteService *SubsiteService) *NotificationEmailService {
 	svc := NewNotificationEmailService(settingRepo, emailService)
 	svc.SetSubsiteService(subsiteService)
+	if emailService != nil && subsiteService != nil {
+		emailService.SetSubsiteService(subsiteService)
+	}
 	return svc
 }
 

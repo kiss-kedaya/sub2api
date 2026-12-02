@@ -187,7 +187,7 @@ func (s *BalanceNotifyService) observeSettledBalance(
 		return
 	}
 	if !*siteNameLoaded {
-		*siteName = s.getSiteName(userCtx)
+		*siteName = s.getSiteName(WithoutSubsiteTenant(userCtx))
 		if ctx.Err() != nil {
 			s.settlementAlerts.release(r.UserID, claimedAt)
 			return
@@ -195,7 +195,7 @@ func (s *BalanceNotifyService) observeSettledBalance(
 		*siteNameLoaded = true
 	}
 	deductionKey := fmt.Sprintf("settlement:%d:%d", r.UserID, claimedAt.UnixNano())
-	s.dispatchBalanceLowEmailWithSiteName(user, newBalance, threshold, *siteName, rechargeURL, deductionKey)
+	s.dispatchBalanceLowEmailWithContext(userCtx, user, newBalance, threshold, *siteName, rechargeURL, deductionKey)
 }
 
 // loadAlertUser 读取收件人所需的完整用户，瞬时失败时有限次重试。用户已不存在或上下文取消时不重试。

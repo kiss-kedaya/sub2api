@@ -475,8 +475,25 @@ func sendTemplatedOrFallbackEmail(
 	}
 	subject, body := fallback.Build()
 	sendCtx := ctx
+	if input.Event == NotificationEmailEventSubsiteApplicationApproved {
+		sendCtx = WithoutSubsiteTenant(ctx)
+	} else if input.UserID > 0 {
+		subSvc := emailSvc.resolveSubsiteService()
+		if subSvc == nil && notifSvc != nil {
+			subSvc = notifSvc.subsiteService
+		}
+		if subSvc != nil {
+			if tenant, ok := subSvc.ResolveActiveTenantByUserID(ctx, input.UserID); ok && tenant != nil && tenant.IsActive() {
+				sendCtx = WithSubsiteTenant(ctx, tenant)
+			} else {
+				sendCtx = WithoutSubsiteTenant(ctx)
+			}
+		}
+	} else if input.Event != NotificationEmailEventAuthVerifyCode && input.Event != NotificationEmailEventAuthPasswordReset {
+		sendCtx = WithoutSubsiteTenant(ctx)
+	}
 	if IsTransactionalEmailEvent(input.Event) {
-		sendCtx = WithTransactionalEmail(ctx)
+		sendCtx = WithTransactionalEmail(sendCtx)
 	}
 	if err := emailSvc.SendEmail(sendCtx, input.RecipientEmail, subject, body); err != nil {
 		return false, err

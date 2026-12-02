@@ -1300,25 +1300,30 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 		return nil, ErrSubsiteUserNotMember
 	}
 
-	siteName := strings.TrimSpace(subsite.SiteName)
-	if siteName == "" {
-		siteName = "Sub2API"
-	}
 	resetBaseURL := ""
 	primaryDomain := ""
 	if primaryDom, pErr := repo.GetPrimaryActiveDomain(ctx, subsite.ID); pErr == nil && strings.TrimSpace(primaryDom) != "" {
 		primaryDomain = strings.TrimSpace(primaryDom)
 		resetBaseURL = "https://" + primaryDomain
 	}
-	if resetBaseURL == "" && s.settingService != nil {
-		resetBaseURL = strings.TrimSuffix(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/")
+
+	siteName := strings.TrimSpace(subsite.SiteName)
+	if siteName == "" {
+		siteName = primaryDomain
+	}
+	if siteName == "" {
+		siteName = defaultSiteName
 	}
 
 	subsiteCtx := ctx
 	if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, subsite.ID); ok && tenant != nil {
 		subsiteCtx = WithSubsiteTenant(ctx, tenant)
 	} else if subsite.Status == SubsiteStatusActive {
-		subsiteCtx = WithSubsiteTenant(ctx, subsite.ToTenant(primaryDomain, SubsiteDomainStatusActive))
+		domainStatus := ""
+		if primaryDomain != "" {
+			domainStatus = SubsiteDomainStatusActive
+		}
+		subsiteCtx = WithSubsiteTenant(ctx, subsite.ToTenant(primaryDomain, domainStatus))
 	}
 
 	if mode == "reset_link" {
@@ -1326,7 +1331,7 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 			return nil, ErrServiceUnavailable
 		}
 		if resetBaseURL == "" {
-			return nil, infraerrors.BadRequest("SUBSITE_ORIGIN_UNAVAILABLE", "no active subsite domain or frontend_url configured for reset link")
+			return nil, infraerrors.BadRequest("SUBSITE_ORIGIN_UNAVAILABLE", "no active subsite domain configured for reset link")
 		}
 		// H-3: Deliver reset link via email ONLY (passing user.ID for subsite branding
 		// and enforcing cooldown); NEVER return plaintext reset_url token to the subsite owner.

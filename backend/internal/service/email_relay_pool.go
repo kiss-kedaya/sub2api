@@ -1067,7 +1067,8 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				continue
 			}
 
-			sendErr := s.SendEmailWithConfigContext(ctx, relay.toSMTPConfig(snap.primary), to, subject, body)
+			relayCfg := applySubsiteSMTPFromName(ctx, relay.toSMTPConfig(snap.primary), true)
+			sendErr := s.SendEmailWithConfigContext(ctx, relayCfg, to, subject, body)
 			if sendErr == nil {
 				pool.recordSuccess(relay, pool.currentTime())
 				return nil
@@ -1130,7 +1131,8 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			if !acquired {
 				continue
 			}
-			sendErr := s.SendEmailWithConfigContext(ctx, cand.relay.toSMTPConfig(snap.primary), to, subject, body)
+			relayCfg := applySubsiteSMTPFromName(ctx, cand.relay.toSMTPConfig(snap.primary), true)
+			sendErr := s.SendEmailWithConfigContext(ctx, relayCfg, to, subject, body)
 			if sendErr == nil {
 				pool.recordSuccess(cand.relay, pool.currentTime())
 				return nil

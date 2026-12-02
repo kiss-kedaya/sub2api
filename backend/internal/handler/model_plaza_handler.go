@@ -235,10 +235,18 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		if customDesc, ok := h.apiKeyService.ResolveSubsitePlazaDescription(c.Request.Context(), userID, tenant); ok {
 			description = customDesc
 			descriptionIsSubsite = true
+		} else if h.apiKeyService.IsSubsiteScopedPlazaView(c.Request.Context(), userID, tenant) {
+			// Active subsite or subsite-attributed user with empty subsite description
+			// must NEVER fall back to main-site Model Plaza copy (which may contain main brand/URLs).
+			description = ""
 		}
-	} else if tenant != nil && tenant.IsActive() && strings.TrimSpace(tenant.ModelPlazaDescription) != "" {
-		description = tenant.ModelPlazaDescription
-		descriptionIsSubsite = true
+	} else if tenant != nil && tenant.IsActive() {
+		if strings.TrimSpace(tenant.ModelPlazaDescription) != "" {
+			description = tenant.ModelPlazaDescription
+			descriptionIsSubsite = true
+		} else {
+			description = ""
+		}
 	}
 
 	out := make([]modelPlazaGroup, 0, len(visible))

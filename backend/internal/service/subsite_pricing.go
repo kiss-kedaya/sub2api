@@ -708,14 +708,15 @@ func (s *SubsiteService) ResolveWithSubsiteSpread(ctx context.Context, user *Use
 }
 
 // ShouldShowMainAnnouncementsForSubsite returns the cached show_main_announcements
-// preference for subsiteID (defaults to true when unavailable).
+// preference for subsiteID (fails closed on lookup errors so main-site announcements
+// never leak to subsites that disabled them).
 func (s *SubsiteService) ShouldShowMainAnnouncementsForSubsite(ctx context.Context, subsiteID int64) bool {
 	if s == nil || subsiteID <= 0 {
 		return true
 	}
 	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
 	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-		return true
+		return false
 	}
 	return snap.subsite.ShowMainAnnouncements
 }

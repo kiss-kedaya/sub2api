@@ -206,6 +206,34 @@ func (t *SubsiteTenant) IsBlocked() bool {
 	return t.Status == SubsiteStatusSuspended || t.Status == SubsiteStatusClosed
 }
 
+// DisplayName returns the subsite's non-empty brand name, falling back to its
+// active custom domain, or empty string if neither is configured.
+// Callers on an active subsite MUST NEVER fall back to the main site's brand name.
+func (t *SubsiteTenant) DisplayName() string {
+	if t == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(t.SiteName); name != "" {
+		return name
+	}
+	if domain := strings.TrimSpace(t.Domain); domain != "" {
+		return domain
+	}
+	return ""
+}
+
+// Origin returns the canonical HTTPS origin ("https://<domain>") when the
+// tenant has a non-empty domain, or empty string otherwise.
+func (t *SubsiteTenant) Origin() string {
+	if t == nil {
+		return ""
+	}
+	if domain := strings.TrimSpace(t.Domain); domain != "" {
+		return "https://" + domain
+	}
+	return ""
+}
+
 type subsiteTenantContextKey struct{}
 
 // WithSubsiteTenant attaches a resolved SubsiteTenant to ctx.
