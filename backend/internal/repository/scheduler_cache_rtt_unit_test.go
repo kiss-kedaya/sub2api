@@ -4,7 +4,10 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,4 +228,184 @@ func TestGatewayCacheBatchSessionAccountIDsSingleRTT(t *testing.T) {
 	require.NoError(t, cache.SetSessionAccountIDs(ctx, 12, map[string]int64{"resp:acct:resp_1": 77}, time.Minute))
 	_, err = cache.GetSessionAccountID(ctx, 12, "resp:acct:resp_1")
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
+type unitKeyPrefixHook struct {
+	prefix string
+}
+
+func (h unitKeyPrefixHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h unitKeyPrefixHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		h.prefixCmd(cmd)
+		return next(ctx, cmd)
+	}
+}
+
+func (h unitKeyPrefixHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		for _, cmd := range cmds {
+			h.prefixCmd(cmd)
+		}
+		return next(ctx, cmds)
+	}
+}
+
+func (h unitKeyPrefixHook) prefixCmd(cmd redis.Cmder) {
+	args := cmd.Args()
+	if len(args) < 2 {
+		return
+	}
+	prefixOne := func(i int) {
+		if i < 0 || i >= len(args) {
+			return
+		}
+		if s, ok := args[i].(string); ok && s != "" && !strings.HasPrefix(s, h.prefix) {
+			args[i] = h.prefix + s
+		}
+	}
+	switch strings.ToLower(cmd.Name()) {
+	case "get", "set", "exists", "zadd", "zrange", "expire":
+		prefixOne(1)
+	case "mget", "del", "unlink":
+		for i := 1; i < len(args); i++ {
+			prefixOne(i)
+		}
+	case "eval", "evalsha":
+		if len(args) < 3 {
+			return
+		}
+		numKeys, err := strconv.Atoi(fmt.Sprint(args[2]))
+		if err != nil || numKeys <= 0 {
+			return
+		}
+		for i := 0; i < numKeys && 3+i < len(args); i++ {
+			prefixOne(3 + i)
+		}
+	}
+}
+
+func TestSchedulerCacheGetSnapshotAndBatchWorkWithKeyPrefixHook(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	rdb.AddHook(unitKeyPrefixHook{prefix: "ns:test:"})
+
+	cache, ok := newSchedulerCacheWithChunkSizes(rdb, defaultSchedulerSnapshotMGetChunkSize, defaultSchedulerSnapshotWriteChunkSize).(*schedulerCache)
+	require.True(t, ok)
+
+	bucket := service.SchedulerBucket{GroupID: 7, Platform: service.PlatformGemini, Mode: service.SchedulerModeSingle}
+	token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+	require.NoError(t, err)
+	require.NoError(t, cache.SetSnapshot(ctx, bucket, token, []service.Account{
+		{ID: 701, Name: "prefixed", Platform: service.PlatformGemini, Type: service.AccountTypeOAuth, Status: service.StatusActive, Schedulable: true},
+	}))
+	usedAt := time.Date(2026, 12, 2, 6, 0, 0, 0, time.UTC)
+	require.NoError(t, cache.UpdateLastUsed(ctx, map[int64]time.Time{701: usedAt}))
+
+	accounts, hit, err := cache.GetSnapshot(ctx, bucket)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Len(t, accounts, 1)
+	require.Equal(t, int64(701), accounts[0].ID)
+	require.NotNil(t, accounts[0].LastUsedAt)
+	require.Equal(t, usedAt.UnixMilli(), accounts[0].LastUsedAt.UnixMilli())
+
+	other := service.SchedulerBucket{GroupID: 7, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+	snaps, hits, err := cache.GetSnapshotsBatch(ctx, []service.SchedulerBucket{bucket, other})
+	require.NoError(t, err)
+	require.True(t, hits[bucket])
+	require.False(t, hits[other])
+	require.Len(t, snaps[bucket], 1)
+	require.Equal(t, int64(701), snaps[bucket][0].ID)
+}
+
+type blockFirstEvalAfterReturnHook struct {
+	evals   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *blockFirstEvalAfterReturnHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *blockFirstEvalAfterReturnHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		name := strings.ToLower(cmd.Name())
+		if (name == "evalsha" || name == "eval") && h.evals.Add(1) == 1 {
+			// Execute Redis read on v1 FIRST, then stall before returning so a
+			// remote peer activates v2 and a follower joins this stale v1 flight.
+			err := next(ctx, cmd)
+			close(h.entered)
+			<-h.release
+			return err
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (h *blockFirstEvalAfterReturnHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func TestSchedulerCacheFollowerRejectsStaleActiveVersion(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	readerRDB := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	writerRDB := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() {
+		_ = readerRDB.Close()
+		_ = writerRDB.Close()
+	})
+
+	readerCache := NewSchedulerCache(readerRDB)
+	writerCache := NewSchedulerCache(writerRDB)
+	bucket := service.SchedulerBucket{GroupID: 88, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+
+	token, err := writerCache.CaptureBucketWriteToken(ctx, bucket)
+	require.NoError(t, err)
+	require.NoError(t, writerCache.SetSnapshot(ctx, bucket, token, []service.Account{
+		{ID: 1, Name: "v1", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true},
+	}))
+	require.NoError(t, getSnapshotInlineScript.Load(ctx, readerRDB).Err())
+
+	hook := &blockFirstEvalAfterReturnHook{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	readerRDB.AddHook(hook)
+
+	leaderDone := make(chan []*service.Account, 1)
+	go func() {
+		accs, hit, getErr := readerCache.GetSnapshot(ctx, bucket)
+		require.NoError(t, getErr)
+		require.True(t, hit)
+		leaderDone <- accs
+	}()
+
+	<-hook.entered
+	// Remote peer activates v2 after the leader already read v1.
+	require.NoError(t, writerCache.SetSnapshot(ctx, bucket, token, []service.Account{
+		{ID: 2, Name: "v2", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true},
+	}))
+
+	followerDone := make(chan []*service.Account, 1)
+	go func() {
+		accs, hit, getErr := readerCache.GetSnapshot(ctx, bucket)
+		require.NoError(t, getErr)
+		require.True(t, hit)
+		followerDone <- accs
+	}()
+
+	// Give follower time to join the leader's in-flight singleflight call.
+	time.Sleep(25 * time.Millisecond)
+	close(hook.release)
+
+	leaderRes := <-leaderDone
+	followerRes := <-followerDone
+	require.Len(t, leaderRes, 1)
+	require.Equal(t, int64(1), leaderRes[0].ID)
+	require.Len(t, followerRes, 1)
+	require.Equal(t, int64(2), followerRes[0].ID, "follower that started after v2 activation must not accept v1 result")
 }

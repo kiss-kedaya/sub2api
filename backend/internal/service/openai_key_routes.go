@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -102,6 +103,15 @@ func (s *OpenAIGatewayService) catalogModels(ctx context.Context, groupID *int64
 	return s.routeModelsCatalog(ctx, groupID).modelsFor(platform)
 }
 
+func (s *OpenAIGatewayService) modelsListCatalogVersionedKey(groupID *int64) string {
+	gid := derefGroupID(groupID)
+	s.modelsListGenMu.RLock()
+	globalGen := s.modelsListGlobalGen
+	groupGen := s.modelsListGroupGen[gid]
+	s.modelsListGenMu.RUnlock()
+	return fmt.Sprintf("%d:%d|%s", globalGen, groupGen, modelsListCatalogCacheKey(groupID))
+}
+
 func (s *OpenAIGatewayService) routeModelsCatalog(ctx context.Context, groupID *int64) groupModelsCatalog {
 	if s == nil {
 		return groupModelsCatalog{}
@@ -112,7 +122,7 @@ func (s *OpenAIGatewayService) routeModelsCatalog(ctx context.Context, groupID *
 	if s.modelsListCache == nil {
 		return loadGroupModelsCatalogFromStore(ctx, s.accountRepo, s.schedulerSnapshot, groupID)
 	}
-	catalogKey := modelsListCatalogCacheKey(groupID)
+	catalogKey := s.modelsListCatalogVersionedKey(groupID)
 	if cached, found := s.modelsListCache.Get(catalogKey); found {
 		if cat, ok := cached.(groupModelsCatalog); ok {
 			return cat
@@ -152,14 +162,33 @@ func (s *OpenAIGatewayService) routeModelsCatalog(ctx context.Context, groupID *
 
 // InvalidateAvailableModelsCache clears cached route catalogs for one group or all groups.
 func (s *OpenAIGatewayService) InvalidateAvailableModelsCache(groupID *int64) {
-	if s == nil || s.modelsListCache == nil {
+	if s == nil {
+		return
+	}
+	var oldKey string
+	s.modelsListGenMu.Lock()
+	if groupID == nil {
+		s.modelsListGlobalGen++
+	} else {
+		gid := *groupID
+		oldKey = fmt.Sprintf("%d:%d|%s", s.modelsListGlobalGen, s.modelsListGroupGen[gid], modelsListCatalogCacheKey(groupID))
+		if s.modelsListGroupGen == nil {
+			s.modelsListGroupGen = make(map[int64]uint64)
+		}
+		s.modelsListGroupGen[gid]++
+	}
+	s.modelsListGenMu.Unlock()
+
+	if s.modelsListCache == nil {
 		return
 	}
 	if groupID == nil {
 		s.modelsListCache.Flush()
 		return
 	}
-	s.modelsListCache.Delete(modelsListCatalogCacheKey(groupID))
+	if oldKey != "" {
+		s.modelsListCache.Delete(oldKey)
+	}
 }
 
 func (s *OpenAIGatewayService) selectAlongKeyRoutes(

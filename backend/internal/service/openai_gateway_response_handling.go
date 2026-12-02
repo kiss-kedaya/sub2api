@@ -2424,8 +2424,64 @@ func (s *OpenAIGatewayService) EnableAsyncResponseBinding() {
 	if s == nil {
 		return
 	}
+	s.responseBindMu.Lock()
+	defer s.responseBindMu.Unlock()
+	if s.responseBindStopped {
+		return
+	}
 	if s.responseBindAsyncSem == nil {
 		s.responseBindAsyncSem = make(chan struct{}, openAIResponseBindAsyncLimit)
+	}
+}
+
+func (s *OpenAIGatewayService) dispatchAsyncResponseBind(fn func()) bool {
+	if s == nil || fn == nil {
+		return false
+	}
+	s.responseBindMu.RLock()
+	sem := s.responseBindAsyncSem
+	stopped := s.responseBindStopped
+	if sem != nil && !stopped {
+		select {
+		case sem <- struct{}{}:
+			s.responseBindWG.Add(1)
+			s.responseBindMu.RUnlock()
+			go func() {
+				defer s.responseBindWG.Done()
+				defer func() { <-sem }()
+				fn()
+			}()
+			return true
+		default:
+		}
+	}
+	s.responseBindMu.RUnlock()
+	return false
+}
+
+// DrainAsyncResponseBindings stops admitting new asynchronous response-binding
+// goroutines and waits for already-admitted Redis writes to complete, bounded
+// by ctx so graceful shutdown flushes affinity writes before Redis closes.
+func (s *OpenAIGatewayService) DrainAsyncResponseBindings(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.responseBindMu.Lock()
+	s.responseBindStopped = true
+	s.responseBindMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.responseBindWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -2473,16 +2529,8 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 			defer cancel()
 			logOpenAIWSBindResponseAccountWarn(groupID, accountID, responseID, persist(bindCtx))
 		}
-		if s.responseBindAsyncSem != nil {
-			select {
-			case s.responseBindAsyncSem <- struct{}{}:
-				go func() {
-					defer func() { <-s.responseBindAsyncSem }()
-					runPersist()
-				}()
-				return
-			default:
-			}
+		if s.dispatchAsyncResponseBind(runPersist) {
+			return
 		}
 		runPersist()
 		return

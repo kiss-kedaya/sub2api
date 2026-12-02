@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -231,11 +232,13 @@ return 1
 	// getSnapshotInlineScript collapses ready + active + ZRANGE (and up to
 	// inlineLimit meta/last_used GETs) into a single Redis round-trip so
 	// cross-region replicas avoid 3-5 serial RTTs per bucket.
+	// Key prefixes are passed in KEYS[3..5] so Redis key-prefix hooks (e.g.
+	// integration test namespaces) rewrite them identically to KEYS[1..2].
 	// Return format:
-	//   {0}                          -> not ready / missing metadata (miss)
-	//   {1}                          -> ready but empty snapshot (miss)
-	//   {2, id1, id2, ...}           -> large snapshot (> inlineLimit); caller pipelines MGETs
-	//   {3, meta1, last1, meta2, ...}-> complete snapshot payload inline (1 RTT)
+	//   {0[, active]}                           -> not ready / missing metadata (miss)
+	//   {1, active}                             -> ready but empty snapshot (miss)
+	//   {2, active, id1, id2, ...}              -> large snapshot (> inlineLimit); caller pipelines MGETs
+	//   {3, active, meta1, last1, meta2, ...}   -> complete snapshot payload inline (1 RTT)
 	getSnapshotInlineScript = redis.NewScript(`
 local ready = redis.call('GET', KEYS[1])
 if ready ~= '1' then
@@ -247,23 +250,23 @@ if not active or active == '' then
     return {0}
 end
 
-local ids = redis.call('ZRANGE', ARGV[1] .. active, 0, -1)
+local ids = redis.call('ZRANGE', KEYS[3] .. active, 0, -1)
 local count = #ids
 if count == 0 then
-    return {1}
+    return {1, active}
 end
 
-local inlineLimit = tonumber(ARGV[4]) or 0
+local inlineLimit = tonumber(ARGV[1]) or 0
 if inlineLimit > 0 and count <= inlineLimit then
-    local out = {3}
-    local pos = 2
+    local out = {3, active}
+    local pos = 3
     for i = 1, count do
         local id = ids[i]
-        local meta = redis.call('GET', ARGV[2] .. id)
+        local meta = redis.call('GET', KEYS[4] .. id)
         if meta == false then
-            return {0}
+            return {0, active}
         end
-        local lastUsed = redis.call('GET', ARGV[3] .. id)
+        local lastUsed = redis.call('GET', KEYS[5] .. id)
         out[pos] = meta
         out[pos + 1] = lastUsed
         pos = pos + 2
@@ -271,21 +274,30 @@ if inlineLimit > 0 and count <= inlineLimit then
     return out
 end
 
-local out = {2}
+local out = {2, active}
 for i = 1, count do
-    out[i + 1] = ids[i]
+    out[i + 2] = ids[i]
 end
 return out
 `)
 )
+
+type schedulerSnapshotFlightResult struct {
+	accounts []*service.Account
+	active   string
+	flightID uint64
+}
 
 type schedulerCache struct {
 	rdb            *redis.Client
 	mgetChunkSize  int
 	writeChunkSize int
 
-	// snapshotLoads 合并同一 (bucket, active) 的并发快照读取。
+	// snapshotLoads 合并同一 bucket 的并发快照读取。
 	snapshotLoads singleflight.Group
+	// activeChecks 合并同一 flightID 跟随者的活跃版本复核，避免并发击穿放大为多次 GET。
+	activeChecks     singleflight.Group
+	snapshotFlightID atomic.Uint64
 }
 
 func NewSchedulerCache(rdb *redis.Client) service.SchedulerCache {
@@ -307,44 +319,99 @@ func newSchedulerCacheWithChunkSizes(rdb *redis.Client, mgetChunkSize, writeChun
 }
 
 func (c *schedulerCache) GetSnapshot(ctx context.Context, bucket service.SchedulerBucket) ([]*service.Account, bool, error) {
+	const maxStaleFollowerRetries = 2
 	loadKey := bucket.String()
-	loadCtx := context.WithoutCancel(ctx)
-	results := c.snapshotLoads.DoChan(loadKey, recoverSchedulerSharedLoad("scheduler snapshot load", func() (any, error) {
-		sharedCtx, cancel := context.WithTimeout(loadCtx, schedulerSharedLoadTimeout)
+	for attempt := 0; attempt <= maxStaleFollowerRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		var isLeader atomic.Bool
+		loadCtx := context.WithoutCancel(ctx)
+		results := c.snapshotLoads.DoChan(loadKey, recoverSchedulerSharedLoad("scheduler snapshot load", func() (any, error) {
+			isLeader.Store(true)
+			flightID := c.snapshotFlightID.Add(1)
+			sharedCtx, cancel := context.WithTimeout(loadCtx, schedulerSharedLoadTimeout)
+			defer cancel()
+			accounts, active, hit, err := c.loadSnapshotInline(sharedCtx, bucket)
+			if err != nil {
+				return nil, err
+			}
+			if !hit {
+				return schedulerSnapshotFlightResult{active: active, flightID: flightID}, nil
+			}
+			return schedulerSnapshotFlightResult{accounts: accounts, active: active, flightID: flightID}, nil
+		}))
+		var result singleflight.Result
+		select {
+		case result = <-results:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+		if result.Err != nil {
+			return nil, false, result.Err
+		}
+		loaded, _ := result.Val.(schedulerSnapshotFlightResult)
+		// Leader issued the Redis read after entering GetSnapshot, so its
+		// observation is already linearizable without an extra round-trip.
+		// Followers that joined an in-flight load confirm the current active
+		// version (coalesced per flightID) so a newer activation or retirement
+		// cannot be masked by an earlier version's payload.
+		if !isLeader.Load() {
+			currentActive, checkErr := c.confirmActiveVersion(ctx, bucket, loaded.flightID)
+			if checkErr != nil {
+				return nil, false, checkErr
+			}
+			if currentActive != loaded.active {
+				continue
+			}
+		}
+		if loaded.accounts == nil {
+			return nil, false, nil
+		}
+		if !result.Shared {
+			return loaded.accounts, true, nil
+		}
+		// 并发合并命中时为每个等待方提供独立副本，防止调用方原地修改嵌套 map/指针互相污染。
+		cloned := make([]*service.Account, len(loaded.accounts))
+		for i, acc := range loaded.accounts {
+			cloned[i] = cloneDecodedCachedAccount(acc)
+		}
+		return cloned, true, nil
+	}
+	// After repeated consecutive mid-flight version flips, bypass shared flights
+	// and perform a direct read so the caller observes a linearizable snapshot.
+	accounts, _, hit, err := c.loadSnapshotInline(ctx, bucket)
+	return accounts, hit, err
+}
+
+func (c *schedulerCache) confirmActiveVersion(ctx context.Context, bucket service.SchedulerBucket, flightID uint64) (string, error) {
+	checkKey := fmt.Sprintf("%s\x00%d", bucket.String(), flightID)
+	checkCtx := context.WithoutCancel(ctx)
+	results := c.activeChecks.DoChan(checkKey, recoverSchedulerSharedLoad("scheduler active version confirm", func() (any, error) {
+		sharedCtx, cancel := context.WithTimeout(checkCtx, schedulerSharedLoadTimeout)
 		defer cancel()
-		accounts, hit, err := c.loadSnapshotInline(sharedCtx, bucket)
+		val, err := c.rdb.Get(sharedCtx, schedulerBucketKey(schedulerActivePrefix, bucket)).Result()
+		if err == redis.Nil {
+			return "", nil
+		}
 		if err != nil {
-			return nil, err
+			return "", err
 		}
-		if !hit {
-			return nil, nil
-		}
-		return accounts, nil
+		return val, nil
 	}))
 	select {
 	case result := <-results:
 		if result.Err != nil {
-			return nil, false, result.Err
+			return "", result.Err
 		}
-		loaded, _ := result.Val.([]*service.Account)
-		if loaded == nil {
-			return nil, false, nil
-		}
-		if !result.Shared {
-			return loaded, true, nil
-		}
-		// 并发合并命中时为每个等待方提供独立副本，防止调用方原地修改嵌套 map/指针互相污染。
-		cloned := make([]*service.Account, len(loaded))
-		for i, acc := range loaded {
-			cloned[i] = cloneDecodedCachedAccount(acc)
-		}
-		return cloned, true, nil
+		val, _ := result.Val.(string)
+		return val, nil
 	case <-ctx.Done():
-		return nil, false, ctx.Err()
+		return "", ctx.Err()
 	}
 }
 
-func (c *schedulerCache) loadSnapshotInline(ctx context.Context, bucket service.SchedulerBucket) ([]*service.Account, bool, error) {
+func (c *schedulerCache) loadSnapshotInline(ctx context.Context, bucket service.SchedulerBucket) ([]*service.Account, string, bool, error) {
 	snapshotKeyPrefix := fmt.Sprintf("%s%d:%s:%s:v", schedulerSnapshotPrefix, bucket.GroupID, bucket.Platform, bucket.Mode)
 	raw, err := getSnapshotInlineScript.Run(
 		ctx,
@@ -352,32 +419,34 @@ func (c *schedulerCache) loadSnapshotInline(ctx context.Context, bucket service.
 		[]string{
 			schedulerBucketKey(schedulerReadyPrefix, bucket),
 			schedulerBucketKey(schedulerActivePrefix, bucket),
+			snapshotKeyPrefix,
+			schedulerAccountMetaPrefix,
+			schedulerAccountLastUsedPrefix,
 		},
-		snapshotKeyPrefix,
-		schedulerAccountMetaPrefix,
-		schedulerAccountLastUsedPrefix,
 		defaultSchedulerSnapshotInlineLuaLimit,
 	).Result()
 	if err == redis.Nil {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	status, ids, pairs, err := parseSnapshotScriptReply(raw)
+	status, active, ids, pairs, err := parseSnapshotScriptReply(raw)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	switch status {
 	case 0, 1:
 		// 未就绪或空快照均视为缓存未命中，保持与原有回退语义一致。
-		return nil, false, nil
+		return nil, active, false, nil
 	case 3:
-		return decodeInlineSnapshotPairs(pairs)
+		accounts, hit, decErr := decodeInlineSnapshotPairs(pairs)
+		return accounts, active, hit, decErr
 	case 2:
-		return c.decodeSnapshotFromIDs(ctx, ids)
+		accounts, hit, decErr := c.decodeSnapshotFromIDs(ctx, ids)
+		return accounts, active, hit, decErr
 	default:
-		return nil, false, fmt.Errorf("unexpected scheduler snapshot script status %d", status)
+		return nil, "", false, fmt.Errorf("unexpected scheduler snapshot script status %d", status)
 	}
 }
 
@@ -426,10 +495,10 @@ func (c *schedulerCache) GetSnapshotsBatch(
 				[]string{
 					schedulerBucketKey(schedulerReadyPrefix, bucket),
 					schedulerBucketKey(schedulerActivePrefix, bucket),
+					snapshotKeyPrefix,
+					schedulerAccountMetaPrefix,
+					schedulerAccountLastUsedPrefix,
 				},
-				snapshotKeyPrefix,
-				schedulerAccountMetaPrefix,
-				schedulerAccountLastUsedPrefix,
 				defaultSchedulerSnapshotInlineLuaLimit,
 			)
 		}
@@ -462,7 +531,7 @@ func (c *schedulerCache) GetSnapshotsBatch(
 		if cmdErr != nil {
 			return nil, nil, cmdErr
 		}
-		status, ids, pairs, parseErr := parseSnapshotScriptReply(raw)
+		status, _, ids, pairs, parseErr := parseSnapshotScriptReply(raw)
 		if parseErr != nil {
 			return nil, nil, parseErr
 		}
@@ -552,35 +621,49 @@ func (c *schedulerCache) GetSnapshotsBatch(
 	return snapshots, hits, nil
 }
 
-func parseSnapshotScriptReply(raw any) (int64, []string, []any, error) {
+func parseSnapshotScriptReply(raw any) (int64, string, []string, []any, error) {
 	arr, ok := raw.([]any)
 	if !ok || len(arr) == 0 {
-		return 0, nil, nil, fmt.Errorf("unexpected scheduler snapshot script reply type: %T", raw)
+		return 0, "", nil, nil, fmt.Errorf("unexpected scheduler snapshot script reply type: %T", raw)
 	}
 	status, ok := arr[0].(int64)
 	if !ok {
-		return 0, nil, nil, fmt.Errorf("unexpected scheduler snapshot script status type: %T", arr[0])
+		return 0, "", nil, nil, fmt.Errorf("unexpected scheduler snapshot script status type: %T", arr[0])
+	}
+	var active string
+	if len(arr) >= 2 && arr[1] != nil {
+		var activeErr error
+		active, activeErr = schedulerCachePayload(arr[1])
+		if activeErr != nil {
+			return 0, "", nil, nil, fmt.Errorf("unexpected scheduler snapshot active type: %T", arr[1])
+		}
 	}
 	switch status {
 	case 0, 1:
-		return status, nil, nil, nil
+		return status, active, nil, nil, nil
 	case 3:
-		return 3, nil, arr[1:], nil
+		if len(arr) < 2 {
+			return 0, "", nil, nil, fmt.Errorf("malformed inline scheduler snapshot reply length: %d", len(arr))
+		}
+		return 3, active, nil, arr[2:], nil
 	case 2:
-		ids := make([]string, 0, len(arr)-1)
-		for _, item := range arr[1:] {
+		if len(arr) < 2 {
+			return 0, "", nil, nil, fmt.Errorf("malformed overflow scheduler snapshot reply length: %d", len(arr))
+		}
+		ids := make([]string, 0, len(arr)-2)
+		for _, item := range arr[2:] {
 			switch v := item.(type) {
 			case string:
 				ids = append(ids, v)
 			case []byte:
 				ids = append(ids, string(v))
 			default:
-				return 0, nil, nil, fmt.Errorf("unexpected scheduler snapshot id type: %T", item)
+				return 0, "", nil, nil, fmt.Errorf("unexpected scheduler snapshot id type: %T", item)
 			}
 		}
-		return 2, ids, nil, nil
+		return 2, active, ids, nil, nil
 	default:
-		return 0, nil, nil, fmt.Errorf("unexpected scheduler snapshot script status: %d", status)
+		return 0, "", nil, nil, fmt.Errorf("unexpected scheduler snapshot script status: %d", status)
 	}
 }
 
@@ -694,6 +777,7 @@ func (c *schedulerCache) RetireBucket(ctx context.Context, bucket service.Schedu
 	if result < 1 {
 		return fmt.Errorf("retire scheduler bucket %s returned invalid epoch %d", bucket.String(), result)
 	}
+	c.snapshotLoads.Forget(bucket.String())
 	return nil
 }
 
@@ -712,6 +796,7 @@ func (c *schedulerCache) ReopenBucket(ctx context.Context, bucket service.Schedu
 	if err := schedulerBucketWriteResultError(result, bucket); err != nil {
 		return service.SchedulerBucketWriteToken{}, err
 	}
+	c.snapshotLoads.Forget(bucket.String())
 	return service.SchedulerBucketWriteToken{Bucket: bucket, Epoch: result}, nil
 }
 
@@ -908,7 +993,13 @@ func (c *schedulerCache) activateSnapshotVersion(ctx context.Context, bucket ser
 	if err != nil {
 		return err
 	}
-	return schedulerBucketWriteResultError(result, bucket)
+	if err := schedulerBucketWriteResultError(result, bucket); err != nil {
+		return err
+	}
+	if result == 1 {
+		c.snapshotLoads.Forget(bucket.String())
+	}
+	return nil
 }
 
 func schedulerBucketWriteResultError(result int64, bucket service.SchedulerBucket) error {

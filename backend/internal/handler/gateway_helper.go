@@ -274,7 +274,7 @@ func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKey(ctx context.Context, use
 // WebSocket turns.
 func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKeyFromGin(c *gin.Context, userID int64, maxConcurrency int, apiKeyID int64) (func(), bool, error) {
 	if c == nil || c.Request == nil {
-		return h.TryAcquireUserSlotForAPIKey(context.Background(), userID, maxConcurrency, apiKeyID)
+		return h.TryAcquireUserSlotForAPIKey(service.WithSyncSlotRelease(context.Background()), userID, maxConcurrency, apiKeyID)
 	}
 	keyLimit := 0
 	if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key != nil {
@@ -288,13 +288,14 @@ func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKeyFromGin(c *gin.Context, u
 // the handshake-time APIKey snapshot from Gin context.
 func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKeyWithLimit(c *gin.Context, userID int64, maxConcurrency int, apiKeyID int64, apiKeyLimit int) (func(), bool, error) {
 	if c == nil || c.Request == nil {
-		return h.TryAcquireUserSlotForAPIKey(context.Background(), userID, maxConcurrency, apiKeyID)
+		return h.TryAcquireUserSlotForAPIKey(service.WithSyncSlotRelease(context.Background()), userID, maxConcurrency, apiKeyID)
 	}
-	reservation, err := h.ReserveWSAPIKeySlotWithWait(c.Request.Context(), apiKeyID, apiKeyLimit)
+	syncCtx := service.WithSyncSlotRelease(c.Request.Context())
+	reservation, err := h.ReserveWSAPIKeySlotWithWait(syncCtx, apiKeyID, apiKeyLimit)
 	if err != nil {
 		return nil, false, err
 	}
-	userRelease, acquired, err := h.TryAcquireUserSlot(c.Request.Context(), userID, maxConcurrency)
+	userRelease, acquired, err := h.TryAcquireUserSlot(syncCtx, userID, maxConcurrency)
 	if err != nil || !acquired {
 		reservation.Release()
 		return userRelease, acquired, err

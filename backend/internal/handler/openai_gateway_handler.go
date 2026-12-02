@@ -3300,6 +3300,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	channelMappingWS, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, reqModel)
 	wsForwardModel := openAIChannelForwardModel(channelMappingWS, reqModel)
 
+	// Multi-turn WebSocket turns immediately reacquire user/key/account slots in
+	// BeforeTurn with zero wait budget; ensure all slot releases on this socket
+	// complete synchronously before AfterTurn returns.
+	ctx = service.WithSyncSlotRelease(ctx)
+	c.Request = c.Request.WithContext(ctx)
+
 	var currentUserRelease func()
 	var currentAccountRelease func()
 	releaseAccountSlot := func() {
@@ -3309,11 +3315,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 	}
 	releaseTurnSlots := func() {
-		releaseAccountSlot()
-		if currentUserRelease != nil {
-			currentUserRelease()
-			currentUserRelease = nil
-		}
+		accountRel := currentAccountRelease
+		currentAccountRelease = nil
+		userRel := currentUserRelease
+		currentUserRelease = nil
+		releaseConcurrent(accountRel, userRel)
 	}
 	// 必须尽早注册，确保任何 early return 都能释放已获取的并发槽位。
 	defer releaseTurnSlots()

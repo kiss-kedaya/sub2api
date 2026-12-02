@@ -160,6 +160,8 @@ type SchedulerSnapshotService struct {
 	snapshotVersionCache    sync.Map // bucket.String() -> *schedulerSnapshotVersionCacheEntry
 	snapshotGenerationMu    sync.Mutex
 	snapshotGenerations     map[string]uint64
+	invalidationListenersMu sync.RWMutex
+	invalidationListeners   []func(groupID *int64)
 
 	// A cold bucket can be observed as a miss by many concurrent requests.  Keep
 	// the database fallback and cache write single-flight per bucket; callers
@@ -431,16 +433,26 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 		return out
 	}
 
+	capturedVersions := make(map[SchedulerBucket]string, len(missing))
+	if s.snapshotVersionCacheTTL > 0 {
+		captureAt := time.Now()
+		for _, item := range missing {
+			version := s.localSnapshotVersion(item.cacheKey)
+			capturedVersions[item.bucket] = version
+			s.storeSnapshotVersion(item.cacheKey, version, captureAt)
+		}
+	}
+
 	snapshots, hits, err := batchReader.GetSnapshotsBatch(ctx, missingBuckets)
 	if ctx.Err() != nil {
 		return out
 	}
 	if err != nil {
 		logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] batch cache read failed: group=%d err=%v", derefGroupID(groupID), err)
-		if snapshotOnly {
-			return out
-		}
 		for _, item := range missing {
+			if ctx.Err() != nil {
+				return out
+			}
 			accounts, _, singleErr := s.listSchedulableAccountsForRequest(ctx, groupID, item.platform, hasForcePlatform)
 			if singleErr != nil {
 				continue
@@ -457,8 +469,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 			if len(cached) > 0 {
 				version := ""
 				if s.snapshotVersionCacheTTL > 0 {
-					version = s.localSnapshotVersion(item.cacheKey)
-					s.storeSnapshotVersion(item.cacheKey, version, loadedAt)
+					version = capturedVersions[item.bucket]
 				}
 				s.decodeCache.Store(item.cacheKey, &schedulerSnapshotDecodeCacheEntry{
 					accounts: cached,
@@ -470,7 +481,8 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 			continue
 		}
 		if !snapshotOnly {
-			accounts, _, fallbackErr := s.listSchedulableAccounts(ctx, groupID, item.platform, hasForcePlatform, true)
+			useMixed := (item.platform == PlatformAnthropic || item.platform == PlatformGemini) && !hasForcePlatform
+			accounts, _, fallbackErr := s.listSchedulableAccountsFallback(ctx, item.bucket, useMixed)
 			if fallbackErr == nil {
 				out[item.platform] = accounts
 			}
@@ -555,6 +567,13 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 		return nil, useMixed, ErrSchedulerCacheNotReady
 	}
 
+	return s.listSchedulableAccountsFallback(ctx, bucket, useMixed)
+}
+
+func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, useMixed, err
+	}
 	// Cold misses are a shared slow path.  Only one caller performs the DB
 	// query and fenced cache publication for this bucket; waiters reuse its
 	// result and retain their own cancellation semantics.
@@ -766,6 +785,30 @@ func (s *SchedulerSnapshotService) localSnapshotVersion(cacheKey string) string 
 	return "local:" + strconv.FormatUint(version, 10)
 }
 
+// RegisterBucketInvalidationListener registers a callback invoked whenever a
+// snapshot bucket or decoded account cache is invalidated locally.
+func (s *SchedulerSnapshotService) RegisterBucketInvalidationListener(fn func(groupID *int64)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.invalidationListenersMu.Lock()
+	s.invalidationListeners = append(s.invalidationListeners, fn)
+	s.invalidationListenersMu.Unlock()
+}
+
+func (s *SchedulerSnapshotService) notifyBucketInvalidation(groupID *int64) {
+	if s == nil {
+		return
+	}
+	s.invalidationListenersMu.RLock()
+	listeners := make([]func(groupID *int64), len(s.invalidationListeners))
+	copy(listeners, s.invalidationListeners)
+	s.invalidationListenersMu.RUnlock()
+	for _, fn := range listeners {
+		fn(groupID)
+	}
+}
+
 func (s *SchedulerSnapshotService) bumpSnapshotGeneration(bucket SchedulerBucket) {
 	if s == nil {
 		return
@@ -781,6 +824,12 @@ func (s *SchedulerSnapshotService) bumpSnapshotGeneration(bucket SchedulerBucket
 	// Refresh the version cache timestamp so the just-published generation is
 	// immediately visible to concurrent readers without a Redis lookup.
 	s.storeSnapshotVersion(key, version, time.Now())
+	if bucket.GroupID > 0 {
+		gid := bucket.GroupID
+		s.notifyBucketInvalidation(&gid)
+	} else {
+		s.notifyBucketInvalidation(nil)
+	}
 }
 
 func (s *SchedulerSnapshotService) invalidateSnapshotDecodeCache() {
@@ -791,6 +840,7 @@ func (s *SchedulerSnapshotService) invalidateSnapshotDecodeCache() {
 		s.decodeCache.Delete(key)
 		return true
 	})
+	s.notifyBucketInvalidation(nil)
 }
 
 func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int64) (*Account, error) {

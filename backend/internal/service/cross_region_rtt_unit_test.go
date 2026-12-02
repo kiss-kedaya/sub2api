@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -302,4 +303,183 @@ func TestConcurrencyServiceAsyncSlotReleaseNonBlockingAndDrains(t *testing.T) {
 	require.Equal(t, int64(1), cache.accountReleased.Load())
 	require.Equal(t, int64(1), cache.userReleased.Load())
 	require.Equal(t, int64(1), cache.apiKeyReleased.Load())
+}
+
+func TestConcurrencyServiceSyncSlotReleaseBypassesAsyncQueue(t *testing.T) {
+	cache := &blockingSlotReleaseCache{
+		stubConcurrencyCacheForTest: stubConcurrencyCacheForTest{acquireResult: true},
+		gate:                        make(chan struct{}),
+	}
+	svc := NewConcurrencyService(cache)
+	svc.EnableAsyncSlotRelease()
+	t.Cleanup(svc.StopAsyncSlotRelease)
+
+	syncCtx := WithSyncSlotRelease(context.Background())
+	userRes, err := svc.AcquireUserSlot(syncCtx, 20, 1)
+	require.NoError(t, err)
+	require.True(t, userRes.Acquired)
+	accRes, err := svc.AcquireAccountSlot(syncCtx, 10, 1)
+	require.NoError(t, err)
+	require.True(t, accRes.Acquired)
+
+	// Synchronous release must wait for Redis completion (unlike async HTTP path).
+	done := make(chan struct{})
+	go func() {
+		userRes.ReleaseFunc()
+		accRes.ReleaseFunc()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("WithSyncSlotRelease must wait for Redis release to finish before returning")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(cache.gate)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("synchronous release did not complete after unblocking Redis")
+	}
+	require.Equal(t, int64(1), cache.userReleased.Load())
+	require.Equal(t, int64(1), cache.accountReleased.Load())
+}
+
+func TestOpenAIAsyncResponseBindingDrainWaitsForInFlightWrites(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cache := &batchGatewayCacheStub{
+		writeGate:   make(chan struct{}),
+		writeDoneCh: make(chan struct{}, 1),
+	}
+	svc := &OpenAIGatewayService{cache: cache}
+	svc.EnableAsyncResponseBinding()
+
+	c, _ := gin.CreateTestContext(nil)
+	SetOpenAIHTTPResponseOwner(c, 501, 601)
+	svc.bindHTTPResponseAccount(context.Background(), c, &Account{ID: 701}, "resp_drain_1")
+
+	drainDone := make(chan struct{})
+	go func() {
+		svc.DrainAsyncResponseBindings(context.Background())
+		close(drainDone)
+	}()
+
+	select {
+	case <-drainDone:
+		t.Fatal("DrainAsyncResponseBindings returned while Redis write was still in flight")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(cache.writeGate)
+	select {
+	case <-drainDone:
+	case <-time.After(time.Second):
+		t.Fatal("DrainAsyncResponseBindings did not finish after write completed")
+	}
+	require.Equal(t, int64(1), cache.batchSets.Load())
+}
+
+type gatedBatchSnapshotCache struct {
+	batchSnapshotCacheStub
+	firstBatchEntered chan struct{}
+	firstBatchRelease chan struct{}
+	batchErr          error
+}
+
+func (c *gatedBatchSnapshotCache) GetSnapshotsBatch(ctx context.Context, buckets []SchedulerBucket) (map[SchedulerBucket][]*Account, map[SchedulerBucket]bool, error) {
+	if c.batchErr != nil {
+		c.batchCalls.Add(1)
+		return nil, nil, c.batchErr
+	}
+	if c.batchCalls.Add(1) == 1 && c.firstBatchEntered != nil {
+		snaps, hits, err := c.batchSnapshotCacheStub.GetSnapshotsBatch(ctx, buckets)
+		close(c.firstBatchEntered)
+		<-c.firstBatchRelease
+		return snaps, hits, err
+	}
+	return c.batchSnapshotCacheStub.GetSnapshotsBatch(ctx, buckets)
+}
+
+func TestOpenAIRouteModelsCatalogGenerationPreventsStaleRepopulation(t *testing.T) {
+	groupID := int64(66)
+	bucket := SchedulerBucket{GroupID: groupID, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}
+	cache := &gatedBatchSnapshotCache{
+		batchSnapshotCacheStub: batchSnapshotCacheStub{
+			buckets: map[SchedulerBucket][]*Account{
+				bucket: {{
+					ID:          1,
+					Platform:    PlatformOpenAI,
+					Status:      StatusActive,
+					Schedulable: true,
+					Credentials: map[string]any{"model_mapping": map[string]any{"old-model": "old-model"}},
+				}},
+			},
+		},
+		firstBatchEntered: make(chan struct{}),
+		firstBatchRelease: make(chan struct{}),
+	}
+	snapshot := NewSchedulerSnapshotService(cache, nil, nil, nil, &config.Config{})
+	svc := &OpenAIGatewayService{
+		schedulerSnapshot:  snapshot,
+		modelsListCache:    gocache.New(time.Minute, time.Minute),
+		modelsListCacheTTL: time.Minute,
+	}
+	snapshot.RegisterBucketInvalidationListener(svc.InvalidateAvailableModelsCache)
+
+	firstDone := make(chan groupModelsCatalog, 1)
+	go func() {
+		firstDone <- svc.routeModelsCatalog(withSchedulerSnapshotOnly(context.Background()), &groupID)
+	}()
+
+	<-cache.firstBatchEntered
+	// Update bucket data and invalidate via snapshot generation bump while first load is in flight.
+	cache.mu.Lock()
+	cache.buckets[bucket] = []*Account{{
+		ID:          2,
+		Platform:    PlatformOpenAI,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"model_mapping": map[string]any{"new-model": "new-model"}},
+	}}
+	cache.mu.Unlock()
+	snapshot.bumpSnapshotGeneration(bucket)
+
+	// Caller arriving after invalidation must NOT join the stale flight and must see new-model.
+	fresh := svc.routeModelsCatalog(withSchedulerSnapshotOnly(context.Background()), &groupID)
+	require.Equal(t, []string{"new-model"}, fresh.modelsFor(PlatformOpenAI))
+
+	// Release stale in-flight load; it must NOT overwrite the newer catalog generation.
+	close(cache.firstBatchRelease)
+	<-firstDone
+
+	after := svc.routeModelsCatalog(withSchedulerSnapshotOnly(context.Background()), &groupID)
+	require.Equal(t, []string{"new-model"}, after.modelsFor(PlatformOpenAI))
+}
+
+func TestSchedulerSnapshotBatchErrorSnapshotOnlyStillRecoversHealthyPlatforms(t *testing.T) {
+	groupID := int64(77)
+	bucket := SchedulerBucket{GroupID: groupID, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}
+	cache := &gatedBatchSnapshotCache{
+		batchSnapshotCacheStub: batchSnapshotCacheStub{
+			buckets: map[SchedulerBucket][]*Account{
+				bucket: {{
+					ID:          99,
+					Platform:    PlatformOpenAI,
+					Status:      StatusActive,
+					Schedulable: true,
+				}},
+			},
+		},
+		batchErr: errors.New("corrupt sibling bucket"),
+	}
+	snapshot := NewSchedulerSnapshotService(cache, nil, nil, nil, &config.Config{})
+	out := snapshot.listSchedulableAccountsBatchForRequest(
+		withSchedulerSnapshotOnly(context.Background()),
+		&groupID,
+		[]string{PlatformOpenAI, PlatformAnthropic},
+		false,
+	)
+	require.Len(t, out[PlatformOpenAI], 1)
+	require.Equal(t, int64(99), out[PlatformOpenAI][0].ID)
+	require.Empty(t, out[PlatformAnthropic])
 }

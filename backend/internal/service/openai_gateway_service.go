@@ -554,7 +554,13 @@ type OpenAIGatewayService struct {
 	modelsListCache                     *gocache.Cache
 	modelsListCacheTTL                  time.Duration
 	modelsListSF                        singleflight.Group
+	modelsListGenMu                     sync.RWMutex
+	modelsListGlobalGen                 uint64
+	modelsListGroupGen                  map[int64]uint64
+	responseBindMu                      sync.RWMutex
 	responseBindAsyncSem                chan struct{}
+	responseBindStopped                 bool
+	responseBindWG                      sync.WaitGroup
 	openaiCompatSessionResponses        sync.Map
 	openaiCompatAnthropicDigestSessions sync.Map
 	// openaiCompatSessionNextSweep: 下一次回收两张兼容会话绑定表的时间（unix 纳秒），见 openai_compat_session_sweep.go。
@@ -664,6 +670,9 @@ func NewOpenAIGatewayService(
 	}
 	if openAITokenProvider != nil {
 		openAITokenProvider.SetAccountRuntimeBlocker(svc)
+	}
+	if schedulerSnapshot != nil {
+		schedulerSnapshot.RegisterBucketInvalidationListener(svc.InvalidateAvailableModelsCache)
 	}
 	svc.logOpenAIWSModeBootstrap()
 	startBackgroundJob(svc.StartOpenAICodexTicketHarvester)
@@ -784,12 +793,25 @@ func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 // CloseOpenAIWSPool 关闭 OpenAI WebSocket 连接池的后台 worker 和空闲连接。
 // 应在应用优雅关闭时调用。
 func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
+	if s != nil {
+		drainCtx, cancel := context.WithTimeout(context.Background(), openAIWSStateStoreRedisTimeout+time.Second)
+		s.DrainAsyncResponseBindings(drainCtx)
+		cancel()
+	}
 	if s != nil && s.mediaBillingCancel != nil {
 		s.mediaBillingCancel()
 		<-s.mediaBillingDone
 	}
 	if s != nil && s.openaiWSPool != nil {
 		s.openaiWSPool.Close()
+	}
+}
+
+// DrainAsyncSlotReleases stops and drains background concurrency slot releases
+// before Redis closes during graceful shutdown.
+func (s *OpenAIGatewayService) DrainAsyncSlotReleases() {
+	if s != nil && s.concurrencyService != nil {
+		s.concurrencyService.StopAsyncSlotRelease()
 	}
 }
 

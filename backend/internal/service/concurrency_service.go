@@ -264,6 +264,27 @@ const (
 	defaultAsyncSlotReleaseWorkers   = 32
 )
 
+type syncSlotReleaseContextKey struct{}
+
+// WithSyncSlotRelease marks slot acquisitions made with the returned context so
+// their Release callbacks execute synchronously against Redis rather than via
+// the async release worker pool. Used by multi-turn WebSocket handlers where
+// the next turn immediately reacquires slots with zero wait budget.
+func WithSyncSlotRelease(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, syncSlotReleaseContextKey{}, true)
+}
+
+func syncSlotReleaseFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	syncRelease, _ := ctx.Value(syncSlotReleaseContextKey{}).(bool)
+	return syncRelease
+}
+
 // EnableAsyncSlotRelease starts the bounded background slot-release worker pool.
 // When the queue is saturated or stopped, releases fall back to synchronous
 // execution so no slot release is ever dropped.
@@ -458,14 +479,20 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	}
 
 	if acquired {
+		syncRelease := syncSlotReleaseFromContext(ctx)
+		releaseTask := func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.cache.ReleaseAccountSlot(bgCtx, accountID, requestID); err != nil {
+				logger.LegacyPrintf("service.concurrency", "Warning: failed to release account slot for %d (req=%s): %v", accountID, requestID, err)
+			}
+		}
 		releaseOnce := sync.OnceFunc(func() {
-			s.dispatchSlotRelease(func() {
-				bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if err := s.cache.ReleaseAccountSlot(bgCtx, accountID, requestID); err != nil {
-					logger.LegacyPrintf("service.concurrency", "Warning: failed to release account slot for %d (req=%s): %v", accountID, requestID, err)
-				}
-			})
+			if syncRelease {
+				releaseTask()
+				return
+			}
+			s.dispatchSlotRelease(releaseTask)
 		})
 		return &AcquireResult{
 			Acquired:    true,
@@ -500,14 +527,20 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 	}
 
 	if acquired {
+		syncRelease := syncSlotReleaseFromContext(ctx)
+		releaseTask := func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.cache.ReleaseUserSlot(bgCtx, userID, requestID); err != nil {
+				logger.LegacyPrintf("service.concurrency", "Warning: failed to release user slot for %d (req=%s): %v", userID, requestID, err)
+			}
+		}
 		releaseOnce := sync.OnceFunc(func() {
-			s.dispatchSlotRelease(func() {
-				bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if err := s.cache.ReleaseUserSlot(bgCtx, userID, requestID); err != nil {
-					logger.LegacyPrintf("service.concurrency", "Warning: failed to release user slot for %d (req=%s): %v", userID, requestID, err)
-				}
-			})
+			if syncRelease {
+				releaseTask()
+				return
+			}
+			s.dispatchSlotRelease(releaseTask)
 		})
 		return &AcquireResult{
 			Acquired:    true,
@@ -557,7 +590,13 @@ func (s *ConcurrencyService) TrackAPIKeySlotOwned(ctx context.Context, apiKeyID 
 	}
 
 	release, pause := s.apiKeySlotRenewer.track(ctx, cache, apiKeyID, requestID)
+	syncRelease := syncSlotReleaseFromContext(ctx)
 	dispatchedRelease := sync.OnceFunc(func() {
+		pause()
+		if syncRelease {
+			release()
+			return
+		}
 		s.dispatchSlotRelease(release)
 	})
 	return requestID, dispatchedRelease, pause
