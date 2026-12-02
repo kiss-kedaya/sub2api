@@ -2105,13 +2105,17 @@ function formatCreditRate(value: number | null | undefined): string {
   return Number(value.toFixed(4)).toString()
 }
 
-const creditMultiplierError = computed(() => {
-  if (!config.value || (config.value.credit_rate_mode ?? 'custom') === 'okx_c2c') return ''
-  const value = Number(config.value.credit_multiplier)
+function validateCreditMultiplier(raw: unknown): string {
+  const value = Number(raw)
   if (!Number.isFinite(value) || value <= 0 || value > 1000) {
     return t('admin.crypto.creditRateCustomInputInvalid')
   }
   return ''
+}
+
+const creditMultiplierError = computed(() => {
+  if (!config.value || (config.value.credit_rate_mode ?? 'custom') === 'okx_c2c') return ''
+  return validateCreditMultiplier(config.value.credit_multiplier)
 })
 
 const creditRateModeUnsaved = computed(() => {
@@ -2431,6 +2435,7 @@ function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unkn
   if (key === 'sweep_concurrency') return normalizeSweepConcurrency(cfg[key])
   if (key === 'gas_topup') return sanitizeNonNegativeMap(cfg[key], true)
   if (key === 'scan_interval_by_chain') return sanitizePositiveIntMap(cfg[key])
+  if (key === 'okx_c2c_price_url') return String(cfg[key] ?? '').trim()
   if (isScanTuningIntKey(key)) return normalizeScanTuningInt(key, cfg[key])
   return cfg[key]
 }
@@ -2443,6 +2448,7 @@ const riskyChanges = computed<string[]>(() => {
   if (!before || !after) return []
   const out: string[] = []
   for (const field of RISKY_FIELDS) {
+    if (field.key === 'okx_c2c_price_url' && !String(after[field.key] ?? '').trim()) continue
     const a = normalizeFieldForDiff(before, field.key)
     const b = normalizeFieldForDiff(after, field.key)
     if (JSON.stringify(a) === JSON.stringify(b)) continue
@@ -2469,9 +2475,12 @@ async function saveConfig() {
   if (!config.value || savingConfig.value) return
   const patch = JSON.parse(JSON.stringify(buildConfigPatch())) as CryptoConfigPatch
   if (!Object.keys(patch).length) return
-  if ('credit_multiplier' in patch && creditMultiplierError.value) {
-    appStore.showError(creditMultiplierError.value)
-    return
+  if ('credit_multiplier' in patch) {
+    const multiplierErr = validateCreditMultiplier(patch.credit_multiplier)
+    if (multiplierErr) {
+      appStore.showError(multiplierErr)
+      return
+    }
   }
   if (
     creditedRecheckIntervalError.value &&
@@ -2566,6 +2575,8 @@ function buildConfigPatch(): CryptoConfigPatch {
     // Metadata is read-only; a hidden public RPC placeholder cannot erase
     // configured endpoints when another setting is saved.
     if (key === 'hot_index' || key === 'rpc_configured' || (key === 'rpc' && !rpcUnlocked.value)) continue
+    // A blank feed URL preserves the currently stored endpoint, matching the hint copy.
+    if (key === 'okx_c2c_price_url' && !String(after[key] ?? '').trim()) continue
     const nextVal = normalizeFieldForDiff(after, key)
     const prevVal = normalizeFieldForDiff(before, key)
     if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {

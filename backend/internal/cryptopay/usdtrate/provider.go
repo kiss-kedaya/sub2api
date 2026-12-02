@@ -9,6 +9,7 @@
 package usdtrate
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -344,9 +345,39 @@ func (p *Provider) store(quote Quote) {
 	p.mu.Unlock()
 }
 
+// okxAPICode accepts both OKX's live numeric code ({"code":0}) and legacy
+// string code ({"code":"0"}), rejecting null, booleans, floats, and objects.
+type okxAPICode string
+
+func (c *okxAPICode) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return fmt.Errorf("missing okx api code")
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*c = okxAPICode(strings.TrimSpace(s))
+		return nil
+	}
+	var num json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&num); err != nil {
+		return err
+	}
+	if _, err := strconv.ParseInt(num.String(), 10, 64); err != nil {
+		return fmt.Errorf("invalid okx api numeric code %q", num.String())
+	}
+	*c = okxAPICode(num.String())
+	return nil
+}
+
 type okxC2CResponse struct {
-	Code string `json:"code"`
-	Msg  string `json:"msg"`
+	Code okxAPICode `json:"code"`
+	Msg  string     `json:"msg"`
 	Data struct {
 		Sell []struct {
 			Price string `json:"price"`
@@ -450,6 +481,10 @@ func (p *Provider) fetch(ctx context.Context) (Quote, error) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, p.endpoint, nil)
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			return Quote{}, fmt.Errorf("build request: %w", urlErr.Err)
+		}
 		return Quote{}, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
@@ -477,19 +512,15 @@ func (p *Provider) fetch(ctx context.Context) (Quote, error) {
 		return Quote{}, fmt.Errorf("response body exceeds %d bytes", maxBodyBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
-		snippet := strings.TrimSpace(string(body))
-		if len(snippet) > 200 {
-			snippet = snippet[:200] + "..."
-		}
-		return Quote{}, fmt.Errorf("status %d: %s", resp.StatusCode, snippet)
+		return Quote{}, fmt.Errorf("status %d", resp.StatusCode)
 	}
 
 	var decoded okxC2CResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return Quote{}, fmt.Errorf("decode body: %w", err)
 	}
-	if strings.TrimSpace(decoded.Code) != "0" {
-		return Quote{}, fmt.Errorf("okx c2c api returned code %q", strings.TrimSpace(decoded.Code))
+	if strings.TrimSpace(string(decoded.Code)) != "0" {
+		return Quote{}, fmt.Errorf("okx c2c api returned code %q", strings.TrimSpace(string(decoded.Code)))
 	}
 
 	maxRate := decimal.NewFromInt(maxValidRate)

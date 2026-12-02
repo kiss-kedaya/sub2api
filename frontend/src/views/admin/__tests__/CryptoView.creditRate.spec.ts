@@ -209,4 +209,39 @@ describe('CryptoView credit rate configuration', () => {
     expect(mocks.put).toHaveBeenCalledOnce()
     expect(mocks.put.mock.calls[0][1]).toEqual({ credit_rate_mode: 'okx_c2c' })
   })
+
+  it('preserves stored okx_c2c_price_url when cleared and validates dirty credit_multiplier even after switching mode', async () => {
+    serverConfig.credit_rate_mode = 'okx_c2c'
+    const wrapper = await mountConfigTab()
+
+    // Save a custom mirror URL first
+    const urlInput = wrapper.get('[data-testid="crypto-okx-c2c-url"]')
+    await urlInput.setValue('https://mirror.example.com/okx/books')
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    await verify(wrapper, '345678')
+    expect(mocks.put).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { okx_c2c_price_url: 'https://mirror.example.com/okx/books' },
+      expect.anything()
+    )
+
+    // Clearing the mirror URL input must NOT send okx_c2c_price_url:"" (preserves stored URL)
+    await urlInput.setValue('   ')
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    expect(mocks.put).toHaveBeenCalledTimes(1)
+
+    // Corrupting custom multiplier and switching back to okx_c2c still blocks invalid multiplier patch
+    const select = wrapper.get('[data-testid="crypto-credit-rate-mode"]')
+    await select.setValue('custom')
+    await flushPromises()
+    await wrapper.get('[data-testid="crypto-credit-multiplier"]').setValue('0')
+    await select.setValue('okx_c2c')
+    await flushPromises()
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    expect(mocks.showError).toHaveBeenCalledWith('admin.crypto.creditRateCustomInputInvalid')
+    expect(mocks.put).toHaveBeenCalledTimes(1)
+  })
 })

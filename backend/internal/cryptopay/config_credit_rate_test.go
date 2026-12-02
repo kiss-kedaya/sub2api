@@ -21,7 +21,7 @@ func okxC2CFixturePayload(prices ...string) []byte {
 		sell = append(sell, order{Price: price})
 	}
 	raw, err := json.Marshal(map[string]any{
-		"code": "0",
+		"code": 0,
 		"msg":  "",
 		"data": map[string]any{"sell": sell},
 	})

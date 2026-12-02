@@ -456,6 +456,11 @@ func (l *Ledger) processNative(ctx context.Context, t scanner.Transfer, decimals
 		l.touchPending(ctx, t)
 		return false, err
 	}
+	if recheckNow := time.Now(); !quote.Usable(recheckNow) {
+		l.touchPending(ctx, t)
+		return false, fmt.Errorf("%w: %s quote from %s is %s old",
+			nativeprice.ErrStale, t.Chain, quote.At.UTC().Format(time.RFC3339), quote.Age(recheckNow).Round(time.Second))
+	}
 
 	creditDecimal := notional.Mul(rateQuote.Rate).Truncate(balanceScale)
 	creditUSDT, _ := creditDecimal.Float64()

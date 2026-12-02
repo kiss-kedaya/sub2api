@@ -41,7 +41,7 @@ func cryptoTestModeRouteAllowed(method, path string) bool {
 	}
 	if method == http.MethodGet {
 		switch path {
-		case "/api/v1/admin/crypto/config", "/api/v1/admin/crypto/addresses",
+		case "/api/v1/admin/crypto/config", "/api/v1/admin/crypto/rate", "/api/v1/admin/crypto/addresses",
 			"/api/v1/admin/crypto/sweep/plan", "/api/v1/admin/crypto/sweep/records",
 			"/api/v1/admin/crypto/address-owners",
 			"/api/v1/admin/crypto/deposits", "/api/v1/admin/crypto/wallet/status",

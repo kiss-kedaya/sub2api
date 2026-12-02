@@ -20,7 +20,7 @@ func TestCryptoAdminTestModeGuardAllowsOnlyReviewRoutes(t *testing.T) {
 	router.Use(servermiddleware.CryptoAdminTestModeGuard())
 	for _, path := range []string{
 		"/api/v1/auth/login", "/api/v1/auth/login/2fa", "/api/v1/auth/me", "/api/v1/settings/public",
-		"/api/v1/admin/crypto/security/status", "/api/v1/admin/crypto/config", "/api/v1/admin/crypto/addresses",
+		"/api/v1/admin/crypto/security/status", "/api/v1/admin/crypto/config", "/api/v1/admin/crypto/rate", "/api/v1/admin/crypto/addresses",
 		"/api/v1/admin/crypto/deposits.csv", "/api/v1/admin/users", "/api/v1/admin/crypto/security/setup",
 		"/api/v1/admin/crypto/wallet/export-mnemonics", "/v1/models", "/admin/crypto", "/assets/index.js",
 		"/metrics", "/api/v1/admin/crypto/future-risk-read", "/site-logo",
@@ -36,6 +36,7 @@ func TestCryptoAdminTestModeGuardAllowsOnlyReviewRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/auth/login", http.StatusNoContent},
 		{http.MethodGet, "/api/v1/auth/me", http.StatusNoContent},
 		{http.MethodGet, "/api/v1/admin/crypto/config", http.StatusNoContent},
+		{http.MethodGet, "/api/v1/admin/crypto/rate", http.StatusNoContent},
 		{http.MethodGet, "/admin/crypto", http.StatusNoContent},
 		{http.MethodGet, "/assets/index.js", http.StatusNoContent},
 		{http.MethodGet, "/site-logo", http.StatusNoContent},

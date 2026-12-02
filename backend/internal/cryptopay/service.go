@@ -1824,8 +1824,15 @@ func (s *Service) liveUSDTRateProvider(cfg CryptoConfig) *usdtrate.Provider {
 	if s.usdtRate != nil && s.usdtRate.Endpoint() == endpoint {
 		return s.usdtRate
 	}
-	s.usdtRate = usdtrate.New(endpoint)
-	return s.usdtRate
+	currentEndpoint := strings.Trim(s.config.OKXC2CPriceURL, " ")
+	if currentEndpoint == "" {
+		currentEndpoint = usdtrate.DefaultOKXC2CURL
+	}
+	provider := usdtrate.New(endpoint)
+	if endpoint == currentEndpoint {
+		s.usdtRate = provider
+	}
+	return provider
 }
 
 func (s *Service) liveCreditRateProvider(cfg CryptoConfig) ledger.CreditRateProvider {

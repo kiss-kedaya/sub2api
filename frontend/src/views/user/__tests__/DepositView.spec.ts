@@ -1558,4 +1558,46 @@ describe('user deposit OKX C2C exchange rate display', () => {
     expect(wrapper.get('[data-testid="deposit-rate-okx-pending"]').text()).toContain('deposit.settlementOkxPending')
     expect(wrapper.find('[data-testid="deposit-rate-source-note"]').exists()).toBe(false)
   })
+
+  it('silently refreshes OKX C2C rate when tab returns visible while keeping selected network and address', async () => {
+    const addr = '0x' + '34'.repeat(20)
+    mocks.getDepositInfo
+      .mockResolvedValueOnce({
+        enabled: true,
+        chains: [
+          { chain: 'bsc', address: '0x' + '12'.repeat(20), tokens: ['USDT'], assets: [{ symbol: 'USDT', native: false, market_priced: false, rate: 6.617 }] },
+          { chain: 'base', address: addr, tokens: ['USDC'], assets: [{ symbol: 'USDC', native: false, market_priced: false, rate: 6.617 }] }
+        ],
+        min_amount: 0.001,
+        max_amount: 10000,
+        rate_source: 'okx_c2c',
+        rate_updated_at: '2026-12-02T12:00:00Z'
+      })
+      .mockResolvedValueOnce({
+        enabled: true,
+        chains: [
+          { chain: 'bsc', address: '0x' + '12'.repeat(20), tokens: ['USDT'], assets: [{ symbol: 'USDT', native: false, market_priced: false, rate: 6.645 }] },
+          { chain: 'base', address: addr, tokens: ['USDC'], assets: [{ symbol: 'USDC', native: false, market_priced: false, rate: 6.645 }] }
+        ],
+        min_amount: 0.001,
+        max_amount: 10000,
+        rate_source: 'okx_c2c',
+        rate_updated_at: '2026-12-02T12:10:00Z'
+      })
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.findAll('.deposit-view__chain')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.deposit-view__terms').text()).toContain('6.617')
+    expect(wrapper.get('.deposit-view__address').text()).toBe(addr)
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(mocks.getDepositInfo).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.deposit-view__terms').text()).toContain('6.645')
+    expect(wrapper.get('.deposit-view__address').text()).toBe(addr)
+  })
 })

@@ -22,7 +22,7 @@ func okxPayload(prices ...string) []byte {
 		sell = append(sell, order{Price: price})
 	}
 	raw, err := json.Marshal(map[string]any{
-		"code": "0",
+		"code": 0,
 		"msg":  "",
 		"data": map[string]any{"sell": sell},
 	})
@@ -158,6 +158,8 @@ func TestProviderCoalescesConcurrentCacheMisses(t *testing.T) {
 
 	var hits atomic.Int32
 	gate := make(chan struct{})
+	releaseGate := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(releaseGate)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		<-gate
@@ -184,7 +186,7 @@ func TestProviderCoalescesConcurrentCacheMisses(t *testing.T) {
 		}()
 	}
 	require.Eventually(t, func() bool { return hits.Load() == 1 }, time.Second, 5*time.Millisecond)
-	close(gate)
+	releaseGate()
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -193,24 +195,75 @@ func TestProviderCoalescesConcurrentCacheMisses(t *testing.T) {
 	require.EqualValues(t, 1, hits.Load(), "concurrent callers must share one upstream request")
 }
 
+func TestProviderAcceptsStringAndNumericZeroCode(t *testing.T) {
+	restore := SetAllowPrivateForTest(true)
+	t.Cleanup(restore)
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "live numeric zero", body: `{"code":0,"msg":"","data":{"sell":[{"price":"6.61"},{"price":"6.63"}]}}`},
+		{name: "legacy string zero", body: `{"code":"0","msg":"","data":{"sell":[{"price":"6.61"},{"price":"6.63"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			p := New(srv.URL, WithBackoff(time.Millisecond))
+			q, err := p.Quote(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "6.62", q.Rate.String())
+		})
+	}
+}
+
 func TestProviderFailsClosedOnBadPayloadsAndRedirects(t *testing.T) {
 	restore := SetAllowPrivateForTest(true)
 	t.Cleanup(restore)
 
 	for _, tc := range []struct {
-		name    string
-		handler http.HandlerFunc
+		name      string
+		handler   http.HandlerFunc
+		forbidStr string
 	}{
 		{
-			name: "non-zero okx code",
+			name: "non-zero okx string code",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(`{"code":"50001","msg":"busy","data":{"sell":[{"price":"6.65"}]}}`))
 			},
 		},
 		{
+			name: "non-zero okx numeric code",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"code":50001,"msg":"busy","data":{"sell":[{"price":"6.65"}]}}`))
+			},
+		},
+		{
+			name: "null okx code",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"code":null,"msg":"","data":{"sell":[{"price":"6.65"}]}}`))
+			},
+		},
+		{
+			name: "boolean okx code",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"code":true,"msg":"","data":{"sell":[{"price":"6.65"}]}}`))
+			},
+		},
+		{
+			name: "non-200 error omits raw body",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte("mirror-secret-token-should-not-leak"))
+			},
+			forbidStr: "mirror-secret-token-should-not-leak",
+		},
+		{
 			name: "empty sell list",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"code":"0","msg":"","data":{"sell":[]}}`))
+				_, _ = w.Write([]byte(`{"code":0,"msg":"","data":{"sell":[]}}`))
 			},
 		},
 		{
@@ -232,6 +285,9 @@ func TestProviderFailsClosedOnBadPayloadsAndRedirects(t *testing.T) {
 			p := New(srv.URL, WithBackoff(time.Millisecond))
 			_, err := p.Quote(t.Context())
 			require.ErrorIs(t, err, ErrUnavailable)
+			if tc.forbidStr != "" {
+				require.NotContains(t, err.Error(), tc.forbidStr)
+			}
 		})
 	}
 }
