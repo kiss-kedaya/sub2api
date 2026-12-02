@@ -577,7 +577,7 @@ func (r *usageBillingRepository) ApplyMediaBillingJob(ctx context.Context, id st
 		}
 	} else {
 		effectsCommand := cmd
-		if !bonusOnly && !effectsCommand.BalancePreauthorized && effectsCommand.SubscriptionID == nil &&
+		if !bonusOnly && !effectsCommand.BalancePreauthorized && effectsCommand.SubscriptionCost <= 0 &&
 			effectsCommand.BalanceCost > 0 && (effectsCommand.TeamID == nil || *effectsCommand.TeamID <= 0) {
 			if job.Intent.SubsiteSpreadEligible ||
 				(job.Intent.SubsiteSelfOperated && job.Intent.SubsiteFundingMode == service.SubsiteFundingModeBalanceOnly) ||

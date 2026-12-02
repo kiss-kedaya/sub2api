@@ -16,13 +16,14 @@ func (s *BalancePreauthorizationService) RecoverBalancePreauthorization(
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
 ) error {
-	_, _, err := s.recoverBalancePreauthorizationWithResult(ctx, record)
+	_, _, err := s.recoverBalancePreauthorizationWithHook(ctx, record, nil)
 	return err
 }
 
-func (s *BalancePreauthorizationService) recoverBalancePreauthorizationWithResult(
+func (s *BalancePreauthorizationService) recoverBalancePreauthorizationWithHook(
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
+	onSettled func(LiveBalanceResult),
 ) (LiveBalanceResult, bool, error) {
 	if s == nil || s.wallet == nil || s.repo == nil {
 		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(errors.New("balance preauthorization recovery dependency is unavailable"))
@@ -39,7 +40,7 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationWithResul
 		if err := s.repo.BeginBalancePreauthorizationRefund(ctx, record.RequestID, record.APIKeyID); err != nil {
 			return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 		}
-		return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
+		return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefundWithHook(ctx, record, nil)
 	case BalanceSettlementAuthorized:
 		if strings.HasPrefix(strings.TrimSpace(record.RequestID), BalancePreauthorizationDirectPGHoldPrefix) {
 			// Direct PG holds (batch image / async video) atomically transition
@@ -50,7 +51,7 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationWithResul
 			if err := s.repo.BeginBalancePreauthorizationRefund(ctx, record.RequestID, record.APIKeyID); err != nil {
 				return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 			}
-			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
+			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefundWithHook(ctx, record, nil)
 		}
 		var err error
 		record, err = s.reconcileAuthorizedBalancePreauthorizationHold(ctx, record)
@@ -71,14 +72,14 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationWithResul
 			return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 		}
 		if record.Amount == 0 {
-			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
+			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefundWithHook(ctx, record, onSettled)
 		}
-		return s.recoverBalancePreauthorizationSettlementWithResult(ctx, record)
+		return s.recoverBalancePreauthorizationSettlementWithHook(ctx, record, onSettled)
 	case BalanceSettlementFinalizationPending:
 		if QuantizeUsageBillingAmount(record.Amount) == 0 {
-			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefund(ctx, record)
+			return LiveBalanceResult{}, false, s.recoverBalancePreauthorizationRefundWithHook(ctx, record, onSettled)
 		}
-		return s.recoverBalancePreauthorizationSettlementWithResult(ctx, record)
+		return s.recoverBalancePreauthorizationSettlementWithHook(ctx, record, onSettled)
 	default:
 		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(fmt.Errorf("unsupported recoverable balance preauthorization status %d", record.Status))
 	}
@@ -153,9 +154,10 @@ func balancePreauthorizationRecoveryHoldFingerprint(record BalancePreauthorizati
 	return cmd.RequestFingerprint
 }
 
-func (s *BalancePreauthorizationService) recoverBalancePreauthorizationRefund(
+func (s *BalancePreauthorizationService) recoverBalancePreauthorizationRefundWithHook(
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
+	onSettled func(LiveBalanceResult),
 ) error {
 	attemptID := BalancePreauthorizationAttemptID(record.RequestID, record.APIKeyID)
 	var result LiveBalanceResult
@@ -178,15 +180,19 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationRefund(
 	if result.Outcome != LiveBalanceOutcomeNotFound && !liveBalanceRefundSucceeded(result) {
 		return balancePreauthorizationUnavailable(fmt.Errorf("recover refund returned outcome=%d state=%d", result.Outcome, result.State))
 	}
+	if onSettled != nil {
+		onSettled(result)
+	}
 	if err := s.repo.CompleteBalancePreauthorizationRefund(ctx, record.RequestID, record.APIKeyID); err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
 	return nil
 }
 
-func (s *BalancePreauthorizationService) recoverBalancePreauthorizationSettlementWithResult(
+func (s *BalancePreauthorizationService) recoverBalancePreauthorizationSettlementWithHook(
 	ctx context.Context,
 	record BalancePreauthorizationRecord,
+	onSettled func(LiveBalanceResult),
 ) (LiveBalanceResult, bool, error) {
 	actual := QuantizeUsageBillingAmount(record.Amount)
 	if strings.TrimSpace(record.RequestFingerprint) == "" {
@@ -210,8 +216,50 @@ func (s *BalancePreauthorizationService) recoverBalancePreauthorizationSettlemen
 	if !liveBalanceFinalizationSucceeded(result, actual) {
 		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(fmt.Errorf("recover settlement returned outcome=%d state=%d", result.Outcome, result.State))
 	}
+	if onSettled != nil {
+		onSettled(result)
+	}
 	if err := s.repo.CompleteBalancePreauthorizationSettlement(ctx, record.RequestID, record.APIKeyID); err != nil {
 		return LiveBalanceResult{}, false, balancePreauthorizationUnavailable(err)
 	}
 	return result, true, nil
+}
+
+// readFinalizedAttempt reads the retained Redis live-wallet attempt for a charge
+// whose PG settlement row already left FinalizationPending (e.g., after a crash
+// between PG completion and downstream spread settlement, or after out-of-band
+// preauthorization recovery). Returns (result, true) only when the attempt is
+// still present in state=finalized with its preserved wallet_after observation.
+func (s *BalancePreauthorizationService) readFinalizedAttempt(
+	ctx context.Context,
+	requestID string,
+	apiKeyID, userID int64,
+	teamID *int64,
+) (LiveBalanceResult, bool) {
+	if s == nil || s.wallet == nil || strings.TrimSpace(requestID) == "" || apiKeyID <= 0 || userID <= 0 {
+		return LiveBalanceResult{}, false
+	}
+	ctx = nonNilContext(ctx)
+	attemptID := BalancePreauthorizationAttemptID(requestID, apiKeyID)
+	var (
+		res LiveBalanceResult
+		err error
+	)
+	if teamID != nil && *teamID > 0 {
+		teamWallet, ok := s.wallet.(TeamLiveBalanceWallet)
+		if !ok {
+			return LiveBalanceResult{}, false
+		}
+		res, err = teamWallet.ReadTeamLiveBalanceAttempt(ctx, *teamID, attemptID)
+	} else {
+		reader, ok := s.wallet.(balancePreauthorizationAttemptReader)
+		if !ok {
+			return LiveBalanceResult{}, false
+		}
+		res, err = reader.ReadLiveBalanceAttempt(ctx, userID, attemptID)
+	}
+	if err != nil || res.Outcome == LiveBalanceOutcomeNotFound || res.State != LiveBalanceAttemptFinalized {
+		return LiveBalanceResult{}, false
+	}
+	return res, true
 }

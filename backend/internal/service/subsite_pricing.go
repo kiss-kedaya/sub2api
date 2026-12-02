@@ -76,6 +76,10 @@ type SubsiteSpreadSettlementInput struct {
 	// SettleConsumptionSpread caps spread commission so overdrafted/unpaid
 	// balances never generate phantom owner commissions.
 	CollectedAmountUSD *float64
+	// SkipRollupWhenNoSpread suppresses hourly/daily rollup accumulation when
+	// spreadDec == 0. Used exclusively by post-finalization crash-recovery retries
+	// so idempotent commission recovery never double-counts zero-spread rollups.
+	SkipRollupWhenNoSpread bool
 }
 
 // ComputeSubsiteFloorRate returns the explicit positive subsiteMinRate override
@@ -957,6 +961,8 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 		if !inserted {
 			return
 		}
+	} else if input.SkipRollupWhenNoSpread {
+		return
 	}
 
 	occurredAt := input.OccurredAt

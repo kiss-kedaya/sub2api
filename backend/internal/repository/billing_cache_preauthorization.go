@@ -159,6 +159,10 @@ local actual = redis.call('HGET', KEYS[2], 'actual') or '0'
 if wallet == false then
   return {3, state, '0', reserved, actual}
 end
+if tonumber(state) == 2 then
+  local settled_wallet = redis.call('HGET', KEYS[2], 'wallet_after')
+  return {2, state, settled_wallet or wallet, reserved, actual}
+end
 return {2, state, wallet, reserved, actual}
 `)
 
@@ -177,7 +181,8 @@ end
 redis.call('PERSIST', KEYS[1])
 if tonumber(state) == 2 then
   if actual == ARGV[1] then
-    return {2, state, wallet, reserved, actual}
+    local settled_wallet = redis.call('HGET', KEYS[2], 'wallet_after')
+    return {2, state, settled_wallet or wallet, reserved, actual}
   end
   return {3, state, wallet, reserved, actual}
 end
@@ -190,7 +195,7 @@ if adjustment ~= 0 then
   redis.call('INCRBY', KEYS[1], adjustment)
   wallet = redis.call('GET', KEYS[1])
 end
-redis.call('HSET', KEYS[2], 'state', '2', 'actual', ARGV[1])
+redis.call('HSET', KEYS[2], 'state', '2', 'actual', ARGV[1], 'wallet_after', tostring(wallet))
 redis.call('EXPIRE', KEYS[2], ARGV[2])
 return {1, 2, tostring(wallet), reserved, ARGV[1]}
 `)

@@ -53,7 +53,8 @@ func capturePreparedMediaUsage(ctx context.Context, usage *UsageLog, input *Open
 		Cost: cost, APIKey: input.APIKey, User: input.User, Account: input.Account,
 		Subscription: input.Subscription, IsSubscriptionBill: subscriptionBill,
 		AccountRateMultiplier: accountRate, APIKeyService: input.APIKeyService,
-		RequestPayloadHash: input.RequestPayloadHash, SubsiteSnapshot: subsiteSnap,
+		RequestPayloadHash: input.RequestPayloadHash, SubsiteSpreadEligible: subsiteEligible,
+		SubsiteSnapshot: subsiteSnap,
 	})
 	if command != nil {
 		if _, preauth := BalancePreauthorizationGuardFromContext(ctx); preauth && !IsSelfOperatedBonusOnly(subsiteSnap) {
@@ -230,34 +231,13 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, &mediaUsage)
 		}
 	}
-	if isBonusOnly && guard != nil {
-		if finErr := guard.Finalize(ctx, cmd.SubsiteBonusCost, cmd.RequestFingerprint); finErr != nil {
-			return finErr
+	isSubBill := cmd.SubscriptionID != nil && cmd.BalanceCost <= 0
+	spreadSettled := false
+	settleMediaSpread := func(skipRollupWhenNoSpread bool) {
+		if result == nil || s.subsiteService == nil || isBonusOnly {
+			return
 		}
-	} else if cmd.BalancePreauthorized {
-		var (
-			live    LiveBalanceResult
-			hasLive bool
-		)
-		if guard != nil {
-			err = guard.Finalize(ctx, cmd.BalanceCost, cmd.RequestFingerprint)
-			if err == nil {
-				live, hasLive = guard.FinalizedLiveBalanceResult()
-			}
-		} else if result != nil && (result.Applied || result.BalanceFinalizationPending) {
-			preauthorizer := NewBalancePreauthorizationService(s.cfg, s.billingService, s.billingCacheService, s.usageBillingRepo)
-			live, hasLive, err = preauthorizer.recoverBalancePreauthorizationWithResult(ctx, BalancePreauthorizationRecord{
-				RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID, UserID: cmd.UserID, TeamID: cloneInt64Pointer(cmd.TeamID),
-				RequestFingerprint: cmd.RequestFingerprint, Amount: cmd.BalanceCost, Status: BalanceSettlementFinalizationPending,
-			})
-		}
-		if err != nil {
-			return err
-		}
-		applyPreauthFinalizedCollection(result, cmd.BalanceCost, live, hasLive)
-	}
-	if result != nil && (result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending)) && s.subsiteService != nil && !isBonusOnly {
-		collectedUSD := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, cmd.SubscriptionID != nil)
+		collectedUSD := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, isSubBill)
 		sourceType := SubsiteLedgerSourceMedia
 		if job.Kind == MediaBillingKindGrokVideo {
 			sourceType = SubsiteLedgerSourceVideo
@@ -281,25 +261,71 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 			CollectedAmountUSD:      collectedUSD,
 			Tokens:                  int64(intent.Usage.TotalTokens()),
 			OccurredAt:              intent.Usage.CreatedAt,
-			IsSubscription:          cmd.SubscriptionID != nil,
+			IsSubscription:          isSubBill,
 			HasFrozenRates:          intent.SubsiteHasFrozenRates,
 			AppliedEffectiveRate:    intent.SubsiteEffectiveRate,
 			AppliedFloorRate:        intent.SubsiteFloorRate,
 			SpreadEligible:          intent.SubsiteSpreadEligible,
 			SelfOperated:            intent.SubsiteSelfOperated,
 			SelfOperatedFundingMode: intent.SubsiteFundingMode,
+			SkipRollupWhenNoSpread:  skipRollupWhenNoSpread,
 		})
+		spreadSettled = true
+	}
+	if isBonusOnly && guard != nil {
+		if finErr := guard.Finalize(ctx, cmd.SubsiteBonusCost, cmd.RequestFingerprint); finErr != nil {
+			return finErr
+		}
+	} else if cmd.BalancePreauthorized {
+		var (
+			live    LiveBalanceResult
+			hasLive bool
+		)
+		onSettled := func(settled LiveBalanceResult) {
+			applyPreauthFinalizedCollection(result, cmd.BalanceCost, settled, true)
+			if result != nil && (result.Applied || result.BalanceFinalizationPending) {
+				settleMediaSpread(false)
+			}
+		}
+		if guard != nil {
+			err = guard.FinalizeWithHook(ctx, cmd.BalanceCost, cmd.RequestFingerprint, onSettled)
+			if err == nil {
+				live, hasLive = guard.FinalizedLiveBalanceResult()
+			}
+		} else if result != nil && (result.Applied || result.BalanceFinalizationPending) {
+			preauthorizer := NewBalancePreauthorizationService(s.cfg, s.billingService, s.billingCacheService, s.usageBillingRepo)
+			live, hasLive, err = preauthorizer.recoverBalancePreauthorizationWithHook(ctx, BalancePreauthorizationRecord{
+				RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID, UserID: cmd.UserID, TeamID: cloneInt64Pointer(cmd.TeamID),
+				RequestFingerprint: cmd.RequestFingerprint, Amount: cmd.BalanceCost, Status: BalanceSettlementFinalizationPending,
+			}, onSettled)
+		} else if result != nil && s.subsiteService != nil && !isBonusOnly {
+			// Crash/out-of-band recovery fallback: PG settlement already left FinalizationPending
+			// before job completion. Read the retained finalized attempt (with wallet_after) and
+			// idempotently recover any uncredited spread commission without duplicating zero-spread rollups.
+			preauthorizer := NewBalancePreauthorizationService(s.cfg, s.billingService, s.billingCacheService, s.usageBillingRepo)
+			if attempt, ok := preauthorizer.readFinalizedAttempt(ctx, cmd.RequestID, cmd.APIKeyID, cmd.UserID, cmd.TeamID); ok {
+				applyPreauthFinalizedCollection(result, cmd.BalanceCost, attempt, true)
+				settleMediaSpread(true)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if !spreadSettled {
+			applyPreauthFinalizedCollection(result, cmd.BalanceCost, live, hasLive)
+		}
+	}
+	if !spreadSettled && result != nil && (result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending)) {
+		settleMediaSpread(false)
 	}
 	if s.billingCacheService != nil && !isBonusOnly {
 		if cmd.TeamID != nil && *cmd.TeamID > 0 {
 			teamID := *cmd.TeamID
 			if result != nil && result.FallbackChargedUserID > 0 {
-				ownerUID := result.FallbackChargedUserID
-				if result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
-					s.billingCacheService.setBalanceCacheAtMost(ctx, ownerUID, *result.NewBalance)
-				} else {
-					_ = s.billingCacheService.InvalidateUserBalance(ctx, ownerUID)
-				}
+				syncFallbackOwnerBalanceCache(
+					ctx, s.billingCacheService, s.billingDeps().mergeSettlementEnabled(),
+					result.FallbackChargedUserID, cmd.BalanceCost, result.NewBalance, "service.media_billing",
+				)
 				_ = s.billingCacheService.InvalidateTeamBalance(ctx, teamID)
 			} else if result != nil && result.NewBalance != nil && s.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
 				s.billingCacheService.setTeamBalanceCacheAtMost(ctx, teamID, *result.NewBalance)

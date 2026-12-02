@@ -80,6 +80,7 @@ func (s *p0SecAuthCacheSpy) InvalidateAuthCacheByGroupID(_ context.Context, _ in
 type p0SecSubsiteRepoStub struct {
 	SubsiteRepository
 	subsites         map[int64]*Subsite
+	userSubsiteIDs   map[int64]*int64
 	wallet           *SubsiteWallet
 	credits          []SubsiteCommissionCreditInput
 	hourlyDeltas     []SubsiteUsageDeltaInput
@@ -155,7 +156,14 @@ func (r *p0SecSubsiteRepoStub) ListDistributableGroups(_ context.Context) ([]Sub
 	return nil, nil
 }
 
-func (r *p0SecSubsiteRepoStub) GetUserSubsiteID(_ context.Context, _ int64) (*int64, error) {
+func (r *p0SecSubsiteRepoStub) GetUserSubsiteID(_ context.Context, userID int64) (*int64, error) {
+	if r.userSubsiteIDs != nil {
+		if sid, ok := r.userSubsiteIDs[userID]; ok && sid != nil {
+			v := *sid
+			return &v, nil
+		}
+		return nil, nil
+	}
 	for id := range r.subsites {
 		v := id
 		return &v, nil
@@ -944,6 +952,237 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 		require.True(t, repo.credits[1].BilledAmount.Equal(decimal.NewFromInt(4)))
 		require.True(t, repo.credits[1].PlatformCost.Equal(decimal.NewFromInt(1)))
 		require.True(t, repo.credits[1].SpreadAmount.Equal(decimal.NewFromInt(3)), "cached content preauth overdraft must cap spread at collected(4)-floor(1)=3")
+
+		// 6) Unfinalized BalanceFinalizationPending without CollectedAmount must fail closed (0 commission),
+		// never falling through to uncapped nil.
+		pendingNoCollection := &UsageBillingApplyResult{
+			Applied:                    true,
+			BalanceFinalizationPending: true,
+		}
+		pendingCollected := resolveSubsiteSpreadCollectedAmount(pendingNoCollection, 100.0, false)
+		require.NotNil(t, pendingCollected)
+		require.Equal(t, 0.0, *pendingCollected)
+
+		// 7) Gateway preauth retry (Applied=false, BalanceFinalizationPending=true) still settles
+		// capped spread once guard.Finalize succeeds; a subsequent duplicate (BalanceFinalizationPending=false) does not.
+		preauthWallet.finalizeRes = LiveBalanceResult{
+			Outcome:          LiveBalanceOutcomeIdempotent,
+			State:            LiveBalanceAttemptFinalized,
+			AvailableBalance: -96.0,
+			ReservedAmount:   0.01,
+			ActualAmount:     100.0,
+		}
+		retryGuard := &BalancePreauthorizationGuard{
+			core: &balancePreauthorizationGuardCore{
+				service:    preauthSvc,
+				requestID:  "req-preauth-retry-1",
+				apiKeyID:   1,
+				userID:     101,
+				attemptID:  "att-retry-1",
+				holdAmount: 0.01,
+				ownerToken: 1,
+			},
+			ownerToken: 1,
+		}
+		appliedRetry, err := applyUsageBilling(ContextWithBalancePreauthorizationGuard(ctx, retryGuard), "req-preauth-retry-1", &UsageLog{
+			RequestID:  "req-preauth-retry-1",
+			UserID:     101,
+			GroupID:    &gid,
+			TotalCost:  1.0,
+			ActualCost: 100.0,
+			CreatedAt:  time.Now(),
+		}, &postUsageBillingParams{
+			Cost:                  &CostBreakdown{TotalCost: 1.0, ActualCost: 100.0},
+			User:                  &User{ID: 101, SubsiteID: &subID},
+			APIKey:                &APIKey{ID: 1, UserID: 101, GroupID: &gid},
+			Account:               &Account{ID: 1},
+			SubsiteHasFrozenRates: true,
+			SubsiteEffectiveRate:  100.0,
+			SubsiteFloorRate:      1.0,
+			SubsiteSpreadEligible: true,
+		}, &billingDeps{
+			deferredService: &DeferredService{},
+			subsiteService:  subSvc,
+		}, &p0SecUsageBillingRepoStub{
+			res: &UsageBillingApplyResult{
+				Applied:                    false,
+				BalanceFinalizationPending: true,
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, appliedRetry)
+		require.Len(t, repo.credits, 3)
+		require.True(t, repo.credits[2].BilledAmount.Equal(decimal.NewFromInt(4)))
+		require.True(t, repo.credits[2].SpreadAmount.Equal(decimal.NewFromInt(3)), "preauth retry must settle capped spread collected(4)-floor(1)=3")
+
+		// Duplicate after finalization completed (BalanceFinalizationPending=false) must not call SettleConsumptionSpread again.
+		deltasBeforeDup := len(repo.hourlyDeltas)
+		dupGuard := &BalancePreauthorizationGuard{
+			core: &balancePreauthorizationGuardCore{
+				service:    preauthSvc,
+				requestID:  "req-preauth-retry-1",
+				apiKeyID:   1,
+				userID:     101,
+				attemptID:  "att-retry-1",
+				holdAmount: 0.01,
+				ownerToken: 1,
+			},
+			ownerToken: 1,
+		}
+		appliedDup, err := applyUsageBilling(ContextWithBalancePreauthorizationGuard(ctx, dupGuard), "req-preauth-retry-1", &UsageLog{
+			RequestID:  "req-preauth-retry-1",
+			UserID:     101,
+			GroupID:    &gid,
+			TotalCost:  1.0,
+			ActualCost: 100.0,
+			CreatedAt:  time.Now(),
+		}, &postUsageBillingParams{
+			Cost:                  &CostBreakdown{TotalCost: 1.0, ActualCost: 100.0},
+			User:                  &User{ID: 101, SubsiteID: &subID},
+			APIKey:                &APIKey{ID: 1, UserID: 101, GroupID: &gid},
+			Account:               &Account{ID: 1},
+			SubsiteHasFrozenRates: true,
+			SubsiteEffectiveRate:  100.0,
+			SubsiteFloorRate:      1.0,
+			SubsiteSpreadEligible: true,
+		}, &billingDeps{
+			deferredService: &DeferredService{},
+			subsiteService:  subSvc,
+		}, &p0SecUsageBillingRepoStub{
+			res: &UsageBillingApplyResult{
+				Applied:                    false,
+				BalanceFinalizationPending: false,
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, appliedDup)
+		require.Len(t, repo.credits, 3)
+		require.Equal(t, deltasBeforeDup, len(repo.hourlyDeltas))
+	})
+
+	t.Run("partial-user gateway, prepared media/cached-content, and floor-rate cached-content charges set SyncBalanceForSubsiteSpread accurately", func(t *testing.T) {
+		repo, subSvc := newFixture()
+		repo.userSubsiteIDs = map[int64]*int64{101: &subID}
+
+		// 1) Gateway applyUsageBilling with partial User{ID: 101} (SubsiteID/Email/Role unset)
+		// resolves subsite via GetUserSubsiteIDCached and enables SyncBalanceForSubsiteSpread.
+		var capturedPartial *UsageBillingCommand
+		_, err := applyUsageBilling(ctx, "req-partial-subsite-user", &UsageLog{
+			RequestID:  "req-partial-subsite-user",
+			UserID:     101,
+			GroupID:    &gid,
+			TotalCost:  1.0,
+			ActualCost: 10.0,
+			CreatedAt:  time.Now(),
+		}, &postUsageBillingParams{
+			Cost:    &CostBreakdown{TotalCost: 1.0, ActualCost: 10.0},
+			User:    &User{ID: 101},
+			APIKey:  &APIKey{ID: 1, UserID: 101, GroupID: &gid},
+			Account: &Account{ID: 1},
+		}, &billingDeps{
+			deferredService: &DeferredService{},
+			subsiteService:  subSvc,
+		}, &p0SecCapturingUsageBillingRepo{
+			onApply: func(cmd *UsageBillingCommand) {
+				cp := *cmd
+				capturedPartial = &cp
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, capturedPartial)
+		require.True(t, capturedPartial.SyncBalanceForSubsiteSpread, "partial User belonging to a subsite must opt into synchronous deduction")
+
+		// Loaded main-site user (SubsiteID=nil, Email set) stays on merge settlement.
+		var capturedMain *UsageBillingCommand
+		_, err = applyUsageBilling(ctx, "req-loaded-main-user", &UsageLog{
+			RequestID:  "req-loaded-main-user",
+			UserID:     202,
+			GroupID:    &gid,
+			TotalCost:  1.0,
+			ActualCost: 10.0,
+			CreatedAt:  time.Now(),
+		}, &postUsageBillingParams{
+			Cost:    &CostBreakdown{TotalCost: 1.0, ActualCost: 10.0},
+			User:    &User{ID: 202, Email: "main@example.com"},
+			APIKey:  &APIKey{ID: 2, UserID: 202, GroupID: &gid},
+			Account: &Account{ID: 1},
+		}, &billingDeps{
+			deferredService: &DeferredService{},
+			subsiteService:  subSvc,
+		}, &p0SecCapturingUsageBillingRepo{
+			onApply: func(cmd *UsageBillingCommand) {
+				cp := *cmd
+				capturedMain = &cp
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, capturedMain)
+		require.False(t, capturedMain.SyncBalanceForSubsiteSpread, "loaded main-site user must keep merge settlement enabled")
+
+		// 2) capturePreparedMediaUsage and capturePreparedCachedContentCharge propagate SubsiteSpreadEligible
+		// into buildUsageBillingCommand at prepare time.
+		mediaCap := &preparedMediaUsage{}
+		require.True(t, capturePreparedMediaUsage(
+			context.WithValue(ctx, preparedMediaUsageKey{}, mediaCap),
+			&UsageLog{RequestID: "req-prep-media", UserID: 101, APIKeyID: 1, AccountID: 1, GroupID: &gid, ActualCost: 5.0},
+			&OpenAIRecordUsageInput{User: &User{ID: 101}, APIKey: &APIKey{ID: 1, UserID: 101, GroupID: &gid}, Account: &Account{ID: 1}},
+			&CostBreakdown{TotalCost: 1.0, ActualCost: 5.0},
+			1.0, false, true, 5.0, 1.0, true, nil,
+		))
+		require.NotNil(t, mediaCap.intent)
+		require.True(t, mediaCap.intent.Command.SyncBalanceForSubsiteSpread)
+
+		ccCap := &preparedCachedContentCharge{}
+		ccReqPrep := GeminiCachedContentUsageRequestIDPrefix + "prep-1"
+		require.True(t, capturePreparedCachedContentCharge(
+			context.WithValue(ctx, preparedCachedContentChargeKey{}, ccCap),
+			&UsageLog{RequestID: ccReqPrep, UserID: 101, APIKeyID: 1, AccountID: 1, GroupID: &gid, ActualCost: 5.0},
+			&recordUsageCoreInput{Result: &ForwardResult{RequestID: ccReqPrep}, User: &User{ID: 101}, APIKey: &APIKey{ID: 1, UserID: 101, GroupID: &gid}, Account: &Account{ID: 1}},
+			&CostBreakdown{TotalCost: 1.0, ActualCost: 5.0},
+			1.0, false, true, 5.0, 1.0, true, nil,
+		))
+		require.NotNil(t, ccCap.intent)
+		require.True(t, ccCap.intent.Command.SyncBalanceForSubsiteSpread)
+
+		// 3) ApplyCachedContentCharge sets SyncBalanceForSubsiteSpread=true for floor-rate
+		// (SubsiteHasFrozenRates=true, SubsiteSpreadEligible=false) subsite users while keeping main-site users false.
+		var capturedCCSub, capturedCCMain *UsageBillingCommand
+		gwSub := &GatewayService{
+			usageBillingRepo: &p0SecCapturingUsageBillingRepo{onApply: func(cmd *UsageBillingCommand) {
+				cp := *cmd
+				capturedCCSub = &cp
+			}},
+			usageLogRepo:   &p0SecUsageLogRepoStub{},
+			subsiteService: subSvc,
+		}
+		ccFloorReq := GeminiCachedContentUsageRequestIDPrefix + "floor-sub"
+		require.NoError(t, gwSub.ApplyCachedContentCharge(ctx, &MediaBillingIntent{
+			Command:               UsageBillingCommand{RequestID: ccFloorReq, UserID: 101, APIKeyID: 1, AccountID: 1, BalanceCost: 2.0},
+			Usage:                 UsageLog{RequestID: ccFloorReq, UserID: 101, APIKeyID: 1, AccountID: 1, GroupID: &gid, TotalCost: 2.0, ActualCost: 2.0, CreatedAt: time.Now()},
+			SubsiteHasFrozenRates: true,
+			SubsiteEffectiveRate:  1.0,
+			SubsiteFloorRate:      1.0,
+			SubsiteSpreadEligible: false,
+		}))
+		require.NotNil(t, capturedCCSub)
+		require.True(t, capturedCCSub.SyncBalanceForSubsiteSpread)
+
+		gwMain := &GatewayService{
+			usageBillingRepo: &p0SecCapturingUsageBillingRepo{onApply: func(cmd *UsageBillingCommand) {
+				cp := *cmd
+				capturedCCMain = &cp
+			}},
+			usageLogRepo:   &p0SecUsageLogRepoStub{},
+			subsiteService: subSvc,
+		}
+		ccMainReq := GeminiCachedContentUsageRequestIDPrefix + "floor-main"
+		require.NoError(t, gwMain.ApplyCachedContentCharge(ctx, &MediaBillingIntent{
+			Command:               UsageBillingCommand{RequestID: ccMainReq, UserID: 202, APIKeyID: 2, AccountID: 1, BalanceCost: 2.0},
+			Usage:                 UsageLog{RequestID: ccMainReq, UserID: 202, APIKeyID: 2, AccountID: 1, GroupID: &gid, TotalCost: 2.0, ActualCost: 2.0, CreatedAt: time.Now()},
+			SubsiteHasFrozenRates: false,
+		}))
+		require.NotNil(t, capturedCCMain)
+		require.False(t, capturedCCMain.SyncBalanceForSubsiteSpread)
 	})
 }
 

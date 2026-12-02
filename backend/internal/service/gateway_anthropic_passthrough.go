@@ -1108,8 +1108,9 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			// relays emit - must keep the message_start input, otherwise the
 			// whole uncached-input bucket disappears from billing.
 			if v := topUsage.Get("input_tokens"); v.Exists() && v.Type != gjson.Null {
-				val := clampNonNegativeInt(int(v.Int()))
-				if val != 0 || anthropicDeltaCarriesPositiveCacheUsage(topUsage) {
+				raw := int(v.Int())
+				val := clampNonNegativeInt(raw)
+				if val != 0 || (raw == 0 && anthropicDeltaCarriesPositiveCacheUsage(topUsage)) {
 					usage.InputTokens = val
 				}
 			}

@@ -1487,9 +1487,9 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		// must keep the message_start input, otherwise the whole
 		// uncached-input bucket disappears from billing.
 		hasPositiveInputUsage := sseDeltaReportsPositiveInputUsage(usageObj)
-		if v, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok {
-			v = clampNonNegativeInt(v)
-			if v != 0 || sseDeltaReportsPositiveCacheUsage(usageObj) {
+		if raw, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok {
+			v := clampNonNegativeInt(raw)
+			if v != 0 || (raw == 0 && sseDeltaReportsPositiveCacheUsage(usageObj)) {
 				patch.inputTokens = v
 				patch.hasInputTokens = true
 			}
@@ -1498,16 +1498,16 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 			patch.outputTokens = clampNonNegativeInt(v)
 			patch.hasOutputTokens = true
 		}
-		if v, ok := parseSSEUsageInt(usageObj["cache_creation_input_tokens"]); ok {
-			v = clampNonNegativeInt(v)
-			if v != 0 || hasPositiveInputUsage {
+		if raw, ok := parseSSEUsageInt(usageObj["cache_creation_input_tokens"]); ok {
+			v := clampNonNegativeInt(raw)
+			if v != 0 || (raw == 0 && hasPositiveInputUsage) {
 				patch.cacheCreationInputTokens = v
 				patch.hasCacheCreationInput = true
 			}
 		}
-		if v, ok := parseSSEUsageInt(usageObj["cache_read_input_tokens"]); ok {
-			v = clampNonNegativeInt(v)
-			if v != 0 || hasPositiveInputUsage {
+		if raw, ok := parseSSEUsageInt(usageObj["cache_read_input_tokens"]); ok {
+			v := clampNonNegativeInt(raw)
+			if v != 0 || (raw == 0 && hasPositiveInputUsage) {
 				patch.cacheReadInputTokens = v
 				patch.hasCacheReadInput = true
 			}

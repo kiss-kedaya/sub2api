@@ -516,10 +516,11 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		}
 	}
 
-	if cmd.BalanceCost > 0 && cmd.SubscriptionID == nil && !IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && (cmd.TeamID == nil || *cmd.TeamID <= 0) {
+	if cmd.BalanceCost > 0 && cmd.SubscriptionCost <= 0 && !p.IsSubscriptionBill && !IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && (cmd.TeamID == nil || *cmd.TeamID <= 0) {
 		if p.SubsiteSpreadEligible ||
 			(p.SubsiteSnapshot != nil && p.SubsiteSnapshot.IsSelfOperated && p.SubsiteSnapshot.FundingMode == SubsiteFundingModeBalanceOnly) ||
-			(p.User != nil && p.User.SubsiteID != nil && *p.User.SubsiteID > 0) {
+			(p.User != nil && p.User.SubsiteID != nil && *p.User.SubsiteID > 0) ||
+			(usageLog != nil && usageLog.SubsiteID != nil && *usageLog.SubsiteID > 0) {
 			cmd.SyncBalanceForSubsiteSpread = true
 		}
 	}
@@ -597,6 +598,17 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	billingCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
 
+	if !balancePreauthorized && !cmd.SyncBalanceForSubsiteSpread &&
+		cmd.BalanceCost > 0 && cmd.SubscriptionID == nil &&
+		!IsSelfOperatedBonusOnly(p.SubsiteSnapshot) &&
+		(cmd.TeamID == nil || *cmd.TeamID <= 0) &&
+		deps.subsiteService != nil &&
+		p.User != nil && p.User.SubsiteID == nil && p.User.Email == "" && p.User.Role == "" {
+		if sid, sidErr := deps.subsiteService.GetUserSubsiteIDCached(billingCtx, p.User.ID); sidErr == nil && sid != nil && *sid > 0 {
+			cmd.SyncBalanceForSubsiteSpread = true
+		}
+	}
+
 	result, applyErr := repo.Apply(billingCtx, cmd)
 	if applyErr == nil && result != nil {
 		if result.Applied && IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && usageLog != nil {
@@ -629,6 +641,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	if result == nil || !result.Applied {
+		if balancePreauthorized && result != nil && result.BalanceFinalizationPending && !p.NonBillableUpstreamError {
+			settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps, result)
+		}
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
 		return false, nil
 	}
@@ -752,7 +767,7 @@ func applyPreauthFinalizedCollection(result *UsageBillingApplyResult, billed flo
 // resolveSubsiteSpreadCollectedAmount returns the overdraft-capped collected amount
 // for subsite spread settlement:
 //   - nil when no overdraft cap applies (subscription, zero billed, or fully collected),
-//   - pointer to 0.0 when zero positive balance was collected (or deferred settlement lacks collection metadata),
+//   - pointer to 0.0 when zero positive balance was collected (or deferred/pending settlement lacks collection metadata),
 //   - pointer to collected when 0 < collected < billedUSD.
 //
 // Callers always pass this to SettleConsumptionSpread so zero collection suppresses
@@ -774,9 +789,10 @@ func resolveSubsiteSpreadCollectedAmount(result *UsageBillingApplyResult, billed
 			}
 			collected, _ = balBefore.Round(UsageBillingMonetaryScale).Float64()
 		}
-	case result.BalanceSettlementDeferred:
-		// Fail closed: a queued merge-settlement debit has not checked users.balance yet
-		// and must never grant uncapped spread commission.
+	case result.BalanceSettlementDeferred || result.BalanceFinalizationPending:
+		// Fail closed: neither a queued merge-settlement debit nor an unfinalized
+		// preauthorization has collection metadata, so neither may ever grant
+		// uncapped spread commission.
 		zero := 0.0
 		return &zero
 	default:
@@ -931,6 +947,38 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	go notifyAccountQuota(p, deps, result)
 }
 
+func syncFallbackOwnerBalanceCache(
+	ctx context.Context,
+	billingCache *BillingCacheService,
+	mergeSettlementEnabled bool,
+	ownerUID int64,
+	chargeAmount float64,
+	newBalance *float64,
+	logTag string,
+) {
+	if billingCache == nil || ownerUID <= 0 {
+		return
+	}
+	if mergeSettlementEnabled {
+		// Under merge settlement, newBalance comes from raw users.balance and may
+		// omit queued personal debits already subtracted in cache. Apply a relative
+		// decrement first (no-op on cache miss) to preserve queued debits, then clamp
+		// downward if the raw DB balance is already below the eligibility threshold.
+		if chargeAmount > 0 {
+			billingCache.deductBalanceCacheRelative(ctx, ownerUID, chargeAmount, logTag)
+		}
+		if newBalance != nil && billingCache.balanceBelowEligibilityThreshold(*newBalance) {
+			billingCache.setBalanceCacheAtMost(ctx, ownerUID, *newBalance)
+		}
+		return
+	}
+	if newBalance != nil && billingCache.balanceBelowEligibilityThreshold(*newBalance) {
+		billingCache.setBalanceCacheAtMost(ctx, ownerUID, *newBalance)
+		return
+	}
+	_ = billingCache.InvalidateUserBalance(ctx, ownerUID)
+}
+
 func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
 	if p == nil || p.Cost == nil || p.User == nil || deps == nil || deps.billingCacheService == nil {
 		return
@@ -938,12 +986,10 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 	if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
 		teamID := *p.APIKey.TeamID
 		if result != nil && result.FallbackChargedUserID > 0 {
-			ownerUID := result.FallbackChargedUserID
-			if result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
-				deps.billingCacheService.setBalanceCacheAtMost(ctx, ownerUID, *result.NewBalance)
-			} else {
-				_ = deps.billingCacheService.InvalidateUserBalance(ctx, ownerUID)
-			}
+			syncFallbackOwnerBalanceCache(
+				ctx, deps.billingCacheService, deps.mergeSettlementEnabled(),
+				result.FallbackChargedUserID, p.Cost.ActualCost, result.NewBalance, "service.gateway",
+			)
 			_ = deps.billingCacheService.InvalidateTeamBalance(ctx, teamID)
 			return
 		}
