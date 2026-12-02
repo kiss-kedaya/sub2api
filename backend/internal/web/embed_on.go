@@ -157,8 +157,19 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		// Try local override first
-		if s.tryServeOverride(c, cleanPath) {
+		subsiteTenant, isSubsite := activeSubsiteTenant(c.Request.Context())
+
+		if cleanPath == "logo.svg" {
+			middleware.AppendVaryHeader(c, "Host")
+			if isSubsite {
+				s.serveSubsiteDefaultLogo(c, subsiteTenant)
+				return
+			}
+		}
+
+		// Try local override first on main site only so main-site data/public files
+		// (such as custom main-site logo.svg / favicon.ico) never bleed onto subsites.
+		if !isSubsite && s.tryServeOverride(c, cleanPath) {
 			return
 		}
 
@@ -216,8 +227,15 @@ func (s *FrontendServer) tryServeOverride(c *gin.Context, cleanPath string) bool
 	return true
 }
 
-func htmlCacheTenantKey(ctx context.Context) string {
+func activeSubsiteTenant(ctx context.Context) (*service.SubsiteTenant, bool) {
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return tenant, true
+	}
+	return nil, false
+}
+
+func htmlCacheTenantKey(ctx context.Context) string {
+	if tenant, ok := activeSubsiteTenant(ctx); ok {
 		if domain := strings.TrimSpace(tenant.Domain); domain != "" {
 			return fmt.Sprintf("subsite:%d:%s", tenant.ID, domain)
 		}
@@ -259,16 +277,16 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 
 	settings, err := s.settings.GetPublicSettingsForInjection(ctx)
 	if err != nil {
-		// Fallback: serve without injection
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.baseHTML)
+		// Fallback: serve without injection, still neutralizing subsite branding.
+		c.Data(http.StatusOK, "text/html; charset=utf-8", s.fallbackIndexHTML(c.Request.Context()))
 		c.Abort()
 		return
 	}
 
 	settingsJSON, err := json.Marshal(settings)
 	if err != nil {
-		// Fallback: serve without injection
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.baseHTML)
+		// Fallback: serve without injection, still neutralizing subsite branding.
+		c.Data(http.StatusOK, "text/html; charset=utf-8", s.fallbackIndexHTML(c.Request.Context()))
 		c.Abort()
 		return
 	}
@@ -285,6 +303,34 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	c.Header("Cache-Control", "no-cache")
 	c.Data(http.StatusOK, "text/html; charset=utf-8", content)
 	c.Abort()
+}
+
+// fallbackIndexHTML renders a safe fallback index.html when settings injection
+// cannot load from the provider, ensuring active subsites never flash main-site
+// titles or the default Sub2API logo.
+func (s *FrontendServer) fallbackIndexHTML(ctx context.Context) []byte {
+	tenant, isSubsite := activeSubsiteTenant(ctx)
+	if !isSubsite {
+		return s.baseHTML
+	}
+	logo := strings.TrimSpace(tenant.LogoURL)
+	if strings.HasPrefix(strings.ToLower(logo), "data:image/") {
+		logo = "/site-logo"
+	} else {
+		logo = safeImageURL(logo)
+	}
+	fallbackCfg, err := json.Marshal(map[string]any{
+		"site_name":      strings.TrimSpace(tenant.SiteName),
+		"site_logo":      logo,
+		"subsite_id":     tenant.ID,
+		"subsite_domain": strings.TrimSpace(tenant.Domain),
+	})
+	if err != nil {
+		return s.baseHTML
+	}
+	result := injectSiteTitle(s.baseHTML, fallbackCfg)
+	result = injectSiteFavicon(result, fallbackCfg)
+	return result
 }
 
 func (s *FrontendServer) injectSettings(settingsJSON []byte) []byte {
@@ -305,7 +351,9 @@ func (s *FrontendServer) injectSettings(settingsJSON []byte) []byte {
 	return result
 }
 
-// normalizeInjectedSettings keeps large data URLs out of the HTML document.
+// normalizeInjectedSettings keeps large data URLs out of the HTML document and
+// applies defense-in-depth white-label normalization on subsite payloads so
+// main-site defaults/links never leak into window.__APP_CONFIG__.
 // The browser still receives the same configured logo through /site-logo.
 func normalizeInjectedSettings(settingsJSON []byte) []byte {
 	var settings map[string]json.RawMessage
@@ -313,16 +361,134 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 		return settingsJSON
 	}
 
+	changed := false
+
 	var logo string
 	if raw, ok := settings["site_logo"]; ok && json.Unmarshal(raw, &logo) == nil {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(logo)), "data:image/") {
 			settings["site_logo"] = json.RawMessage(`"/site-logo"`)
-			if normalized, err := json.Marshal(settings); err == nil {
-				return normalized
+			changed = true
+		}
+	}
+
+	var subsiteID int64
+	if raw, ok := settings["subsite_id"]; ok {
+		_ = json.Unmarshal(raw, &subsiteID)
+	}
+	var subsiteDomain string
+	if raw, ok := settings["subsite_domain"]; ok {
+		_ = json.Unmarshal(raw, &subsiteDomain)
+		subsiteDomain = strings.TrimSpace(subsiteDomain)
+	}
+	isSubsite := subsiteID > 0 || subsiteDomain != ""
+	if isSubsite {
+		var siteName string
+		if raw, ok := settings["site_name"]; ok {
+			_ = json.Unmarshal(raw, &siteName)
+			siteName = strings.TrimSpace(siteName)
+		}
+		if siteName == "" || strings.EqualFold(siteName, "Sub2API") {
+			fallbackName := subsiteDomain
+			if fallbackName == "" {
+				fallbackName = "AI API Gateway"
+			}
+			if encoded, err := json.Marshal(fallbackName); err == nil {
+				settings["site_name"] = encoded
+				changed = true
+			}
+		}
+
+		// Defense-in-depth: clear main-site-only link/content fields if ever populated.
+		for _, stringKey := range []string{
+			"doc_url",
+			"home_content",
+			"purchase_subscription_url",
+			"balance_low_notify_recharge_url",
+		} {
+			if raw, ok := settings[stringKey]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte(`""`)) {
+				settings[stringKey] = json.RawMessage(`""`)
+				changed = true
+			}
+		}
+		for _, boolKey := range []string{
+			"purchase_subscription_enabled",
+			"subsite_self_apply_enabled",
+		} {
+			if raw, ok := settings[boolKey]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte(`false`)) {
+				settings[boolKey] = json.RawMessage(`false`)
+				changed = true
+			}
+		}
+		if raw, ok := settings["custom_menu_items"]; ok {
+			trimmed := bytes.TrimSpace(raw)
+			if !bytes.Equal(trimmed, []byte(`[]`)) && !bytes.Equal(trimmed, []byte(`""`)) {
+				settings["custom_menu_items"] = json.RawMessage(`[]`)
+				changed = true
 			}
 		}
 	}
+
+	if changed {
+		if normalized, err := json.Marshal(settings); err == nil {
+			return normalized
+		}
+	}
 	return settingsJSON
+}
+
+func (s *FrontendServer) serveSubsiteDefaultLogo(c *gin.Context, tenant *service.SubsiteTenant) {
+	siteName, domain := "", ""
+	if tenant != nil {
+		siteName = tenant.SiteName
+		domain = tenant.Domain
+	}
+	content := subsiteDefaultLogoSVG(siteName, domain)
+	digest := sha256.Sum256(content)
+	etag := `"` + fmt.Sprintf("%x", digest[:16]) + `"`
+
+	c.Header("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400")
+	c.Header("ETag", etag)
+	if c.GetHeader("If-None-Match") == etag {
+		c.Status(http.StatusNotModified)
+		c.Abort()
+		return
+	}
+	c.Data(http.StatusOK, "image/svg+xml; charset=utf-8", content)
+	c.Abort()
+}
+
+func subsiteLogoInitial(siteName, domain string) byte {
+	for _, candidate := range []string{siteName, domain} {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" || strings.EqualFold(trimmed, "Sub2API") {
+			continue
+		}
+		for i := 0; i < len(trimmed); i++ {
+			b := trimmed[i]
+			if b >= 'a' && b <= 'z' {
+				return b - 'a' + 'A'
+			}
+			if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+				return b
+			}
+		}
+	}
+	return 0
+}
+
+// subsiteDefaultLogoSVG generates a neutral, white-label Studio Blue SVG mark
+// for subsites that have not uploaded a custom logo, containing strictly either
+// one ASCII alphanumeric initial or a neutral geometric emblem (never raw user text).
+func subsiteDefaultLogoSVG(siteName, domain string) []byte {
+	ch := subsiteLogoInitial(siteName, domain)
+	if ch != 0 {
+		return []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Site icon"><defs><linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse"><stop stop-color="#2563EB"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)"/><text x="32" y="42" text-anchor="middle" fill="#FFFFFF" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="30" font-weight="700">` + string(ch) + `</text></svg>`)
+	}
+	return []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Site icon"><defs><linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse"><stop stop-color="#2563EB"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)"/><path d="M32 16L37 27L48 32L37 37L32 48L27 37L16 32L27 27Z" fill="#FFFFFF"/></svg>`)
+}
+
+func subsiteDefaultLogoDataURI(siteName, domain string) string {
+	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(subsiteDefaultLogoSVG(siteName, domain))
 }
 
 func (s *FrontendServer) serveSiteLogo(c *gin.Context) {
@@ -425,16 +591,28 @@ func decodeSiteLogoDataURL(value string) (string, []byte, bool) {
 }
 
 // injectSiteFavicon replaces the static favicon with a configured, browser-safe image URL.
+// On subsites without a custom logo, it replaces the static /logo.svg reference with a
+// neutral white-label SVG data URI so main-site branding never appears in the browser tab.
 func injectSiteFavicon(html, settingsJSON []byte) []byte {
 	var cfg struct {
-		SiteLogo string `json:"site_logo"`
+		SiteLogo      string `json:"site_logo"`
+		SiteName      string `json:"site_name"`
+		SubsiteID     *int64 `json:"subsite_id"`
+		SubsiteDomain string `json:"subsite_domain"`
 	}
 	if err := json.Unmarshal(settingsJSON, &cfg); err != nil {
 		return html
 	}
 
+	isSubsite := (cfg.SubsiteID != nil && *cfg.SubsiteID > 0) || strings.TrimSpace(cfg.SubsiteDomain) != ""
 	logoURL := safeImageURL(cfg.SiteLogo)
-	if logoURL == "" {
+	var replacement []byte
+	switch {
+	case logoURL != "":
+		replacement = []byte(`<link rel="icon" href="` + htmlpkg.EscapeString(logoURL) + `" />`)
+	case isSubsite:
+		replacement = []byte(`<link rel="icon" type="image/svg+xml" href="` + subsiteDefaultLogoDataURI(cfg.SiteName, cfg.SubsiteDomain) + `" />`)
+	default:
 		return html
 	}
 
@@ -447,7 +625,6 @@ func injectSiteFavicon(html, settingsJSON []byte) []byte {
 		return html
 	}
 	linkEnd := linkStart + linkEndOffset + 1
-	replacement := []byte(`<link rel="icon" href="` + htmlpkg.EscapeString(logoURL) + `" />`)
 
 	var buf bytes.Buffer
 	buf.Write(html[:linkStart])
@@ -477,11 +654,23 @@ func safeImageURL(value string) string {
 
 // injectSiteTitle replaces the static <title> in HTML with the configured site name.
 // This ensures the browser tab shows the correct title before JS executes.
+// On subsites, it never allows a "Sub2API" fallback title to survive.
 func injectSiteTitle(html, settingsJSON []byte) []byte {
 	var cfg struct {
-		SiteName string `json:"site_name"`
+		SiteName      string `json:"site_name"`
+		SubsiteID     *int64 `json:"subsite_id"`
+		SubsiteDomain string `json:"subsite_domain"`
 	}
-	if err := json.Unmarshal(settingsJSON, &cfg); err != nil || cfg.SiteName == "" {
+	if err := json.Unmarshal(settingsJSON, &cfg); err != nil {
+		return html
+	}
+
+	isSubsite := (cfg.SubsiteID != nil && *cfg.SubsiteID > 0) || strings.TrimSpace(cfg.SubsiteDomain) != ""
+	siteName := strings.TrimSpace(cfg.SiteName)
+	if isSubsite && (siteName == "" || strings.EqualFold(siteName, "Sub2API")) {
+		siteName = strings.TrimSpace(cfg.SubsiteDomain)
+	}
+	if siteName == "" && !isSubsite {
 		return html
 	}
 
@@ -492,7 +681,12 @@ func injectSiteTitle(html, settingsJSON []byte) []byte {
 		return html
 	}
 
-	newTitle := []byte("<title>" + htmlpkg.EscapeString(cfg.SiteName) + " - AI API Gateway</title>")
+	var newTitle []byte
+	if siteName != "" {
+		newTitle = []byte("<title>" + htmlpkg.EscapeString(siteName) + " - AI API Gateway</title>")
+	} else {
+		newTitle = []byte("<title>AI API Gateway</title>")
+	}
 	var buf bytes.Buffer
 	buf.Write(html[:titleStart])
 	buf.Write(newTitle)

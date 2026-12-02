@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -560,6 +561,44 @@ func TestAllowSameOriginEmbedHeaders(t *testing.T) {
 	csp := header.Get("Content-Security-Policy")
 	assert.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'self'"))
 	assert.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+}
+
+func TestSecurityHeaders_SkipsMainSiteFrameSrcOriginsOnSubsites(t *testing.T) {
+	cfg := config.CSPConfig{
+		Enabled: true,
+		Policy:  "default-src 'self'; script-src 'self' __CSP_NONCE__; frame-src 'self'",
+	}
+	mw := SecurityHeaders(cfg, func() []string {
+		return []string{"https://pay.main-site.test", "https://docs.main-site.test"}
+	})
+
+	// Main-site request receives configured main-site frame-src origins.
+	wMain := httptest.NewRecorder()
+	cMain, _ := gin.CreateTestContext(wMain)
+	cMain.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	mw(cMain)
+	mainCSP := wMain.Header().Get("Content-Security-Policy")
+	require.Contains(t, mainCSP, "https://pay.main-site.test")
+	require.Contains(t, mainCSP, "https://docs.main-site.test")
+
+	// Active subsite request MUST NOT leak main-site frame-src origins into CSP.
+	wSub := httptest.NewRecorder()
+	cSub, _ := gin.CreateTestContext(wSub)
+	reqSub := httptest.NewRequest(http.MethodGet, "/", nil)
+	tenant := &service.SubsiteTenant{
+		ID:           9,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "partner.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	reqSub = reqSub.WithContext(service.WithSubsiteTenant(reqSub.Context(), tenant))
+	cSub.Request = reqSub
+	cSub.Set(SubsiteTenantContextKey, tenant)
+	mw(cSub)
+	subCSP := wSub.Header().Get("Content-Security-Policy")
+	require.NotEmpty(t, subCSP)
+	require.NotContains(t, subCSP, "https://pay.main-site.test")
+	require.NotContains(t, subCSP, "https://docs.main-site.test")
 }
 
 // Benchmark tests

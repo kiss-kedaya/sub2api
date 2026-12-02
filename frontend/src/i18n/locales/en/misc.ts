@@ -76,7 +76,7 @@ export default {
   // Infinite Canvas (iframe embed)
   infiniteCanvas: {
     title: 'Infinite Canvas',
-    description: 'Create images, video, and chat in the sidebar using your Sub2API key',
+    description: 'Create images, video, and chat in the sidebar using a smart-routing API key',
     preparing: 'Preparing a smart-routing key…',
     errorTitle: 'Unable to open Infinite Canvas',
     noGroups: 'You have no available groups, so a smart-routing API key cannot be created.',
@@ -289,8 +289,8 @@ export default {
     // User tour steps
     user: {
       welcome: {
-        title: '👋 Welcome to Sub2API',
-        description: '<div style="line-height: 1.8;"><p style="margin-bottom: 16px;">Hello! Welcome to the Sub2API AI service platform.</p><p style="margin-bottom: 12px;"><b>🎯 Quick Start:</b></p><ul style="margin-left: 20px; margin-bottom: 16px;"><li>🔑 Create API Key</li><li>📋 Copy key to your application</li><li>🚀 Start using AI services</li></ul><p style="color: var(--tour-accent, #2f2a2c); font-weight: 600;">Just 1 minute, let\'s get started →</p></div>',
+        title: '👋 Welcome',
+        description: '<div style="line-height: 1.8;"><p style="margin-bottom: 16px;">Hello! Welcome to this AI service platform.</p><p style="margin-bottom: 12px;"><b>🎯 Quick Start:</b></p><ul style="margin-left: 20px; margin-bottom: 16px;"><li>🔑 Create API Key</li><li>📋 Copy key to your application</li><li>🚀 Start using AI services</li></ul><p style="color: var(--tour-accent, #2f2a2c); font-weight: 600;">Just 1 minute, let\'s get started →</p></div>',
         nextBtn: 'Start 🚀',
         prevBtn: 'Skip'
       },

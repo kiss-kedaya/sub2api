@@ -105,7 +105,7 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_MEMBER_INACTIVE", "User is not an active member of this team"))
 			}
 			if !teamInt64PtrEqual(latest.Team.SubsiteID, latest.User.SubsiteID) {
-				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SUBSITE_MISMATCH", "User subsite does not match team subsite"))
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SUBSITE_MISMATCH", "User does not belong to the same site as this team"))
 			}
 			if latest.Group != nil && latest.Group.IsSubscriptionType() {
 				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys"))

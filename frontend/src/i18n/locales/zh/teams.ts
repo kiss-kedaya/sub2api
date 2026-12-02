@@ -7,7 +7,7 @@ export default {
     openWorkspace: '进入工作台',
   },
   badges: {
-    subsite: '分站 #{id}',
+    subsite: '站点 #{id}',
   },
   common: {
     unlimited: '无限制',

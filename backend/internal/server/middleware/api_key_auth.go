@@ -186,7 +186,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				return
 			}
 			if !teamInt64PtrEqual(apiKey.Team.SubsiteID, apiKey.User.SubsiteID) {
-				AbortWithError(c, http.StatusForbidden, "TEAM_SUBSITE_MISMATCH", "User subsite does not match team subsite")
+				AbortWithError(c, http.StatusForbidden, "TEAM_SUBSITE_MISMATCH", "User does not belong to the same site as this team")
 				return
 			}
 			if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
@@ -203,7 +203,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		var selfOperatedSnap *service.SubsiteSelfOperatedSnapshot
 		if apiKey.Group != nil && apiKey.Group.IsSelfOperated() {
 			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-				AbortWithError(c, http.StatusForbidden, "TEAM_SELF_OPERATED_NOT_SUPPORTED", "Team API keys are not supported on subsite self-operated groups")
+				AbortWithError(c, http.StatusForbidden, "TEAM_SELF_OPERATED_NOT_SUPPORTED", "Team API keys are not supported on this group")
 				return
 			}
 			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)
@@ -432,7 +432,7 @@ func abortWithInsufficientSubsiteBonus(c *gin.Context) {
 		abortWithOpenAIQuotaError(c, http.StatusTooManyRequests, message)
 		return
 	}
-	AbortWithError(c, http.StatusTooManyRequests, "INSUFFICIENT_SUBSITE_BONUS", message)
+	AbortWithError(c, http.StatusTooManyRequests, "INSUFFICIENT_BONUS_BALANCE", message)
 }
 
 func abortWithAPIKeyAuthError(c *gin.Context, statusCode int, code, message string) {

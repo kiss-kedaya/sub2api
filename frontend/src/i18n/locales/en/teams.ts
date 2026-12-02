@@ -7,7 +7,7 @@ export default {
     openWorkspace: 'Open Workspace',
   },
   badges: {
-    subsite: 'Subsite #{id}',
+    subsite: 'Site #{id}',
   },
   common: {
     unlimited: 'Unlimited',

@@ -196,6 +196,9 @@ func TestMiddleware_R4_SelfOperatedAdmissionAndFundingIsolation(t *testing.T) {
 			"funding_mode": snap.FundingMode,
 		})
 	})
+	r.POST("/messages", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
 
 	rg := gin.New()
 	rg.Use(tenantMiddleware)
@@ -214,6 +217,16 @@ func TestMiddleware_R4_SelfOperatedAdmissionAndFundingIsolation(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "Insufficient bonus balance")
 	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
+
+	// Bare /messages (non-/v1/ fallback branch) must also never leak "subsite" in error code or message.
+	wMsg := httptest.NewRecorder()
+	reqMsg := httptest.NewRequest(http.MethodPost, "/messages", nil)
+	reqMsg.Header.Set("x-api-key", "test-bonus-key")
+	r.ServeHTTP(wMsg, reqMsg)
+	require.Equal(t, http.StatusTooManyRequests, wMsg.Code, wMsg.Body.String())
+	require.Contains(t, wMsg.Body.String(), "INSUFFICIENT_BONUS_BALANCE")
+	require.Contains(t, wMsg.Body.String(), "Insufficient bonus balance")
+	require.NotContains(t, strings.ToLower(wMsg.Body.String()), "subsite")
 
 	wG := httptest.NewRecorder()
 	reqG := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-pro:generateContent", nil)
@@ -255,11 +268,14 @@ func TestMiddleware_R4_SelfOperatedAdmissionAndFundingIsolation(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Contains(t, w.Body.String(), "TEAM_SELF_OPERATED_NOT_SUPPORTED")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 
 	wG = httptest.NewRecorder()
 	reqG = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-pro:generateContent", nil)
 	reqG.Header.Set("x-api-key", "test-team-on-self-op")
 	rg.ServeHTTP(wG, reqG)
 	require.Equal(t, http.StatusForbidden, wG.Code)
+	require.NotContains(t, strings.ToLower(wG.Body.String()), "subsite")
+	require.NotContains(t, strings.ToLower(wG.Body.String()), "self-operated")
 	_ = time.Second
 }

@@ -301,7 +301,7 @@ export default {
       OAUTH_BROKER_REQUIRED: '该第三方登录需从登录页重新发起，请返回登录页重试。',
       OAUTH_DISABLED: '当前站点未启用该第三方登录方式。',
       OAUTH_CUSTOM_DIRECT_REQUIRED: '请直接在本站登录页发起该第三方登录。',
-      SUBSITE_SECURITY_ADMIN_DISABLED: '该安全配置已被平台管理员禁用，暂不可修改。',
+      SUBSITE_SECURITY_ADMIN_DISABLED: '该安全配置已被管理员禁用，暂不可修改。',
       SUBSITE_SMTP_PASSWORD_REQUIRED: '配置或测试自定义 SMTP 时必须填写 SMTP 密码。',
       SMTP_HEADER_INJECTION_REJECTED: 'SMTP 字段包含不允许的换行符或控制字符，已被拒绝。',
       SMTP_TARGET_BLOCKED: 'SMTP 目标地址被安全策略拦截（禁止内网、回环或受限地址）。',
