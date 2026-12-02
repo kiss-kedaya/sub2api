@@ -339,3 +339,99 @@ func TestHTTPUpstream_ZstdDecoderEnforcesWindowAndMemoryLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }
+
+func TestHTTPUpstream_PublicHostsOnly_DoesNotReuseUnmarkedIdlePrivateConnection(t *testing.T) {
+	server, hits := countingServer(t)
+	serverURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+
+	// Main-site default: AllowPrivateHosts=true, proxy isolation (shared across accounts).
+	upstream, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation: config.ConnectionPoolIsolationProxy,
+		},
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				Enabled:           false,
+				AllowPrivateHosts: true,
+			},
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	// 1. Unmarked main-site request opens a keep-alive TCP connection to 127.0.0.1 and leaves it idle.
+	plainReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:"+serverURL.Port()+"/warm", nil)
+	require.NoError(t, err)
+	resp, err := upstream.Do(plainReq, "", 1, 1)
+	require.NoError(t, err)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, int64(1), hits.Load())
+
+	// 2. Marked PublicHostsOnly request MUST acquire an isolated transport/client entry and NEVER share the unmarked pool.
+	unmarkedEntry, err := upstream.getClientEntryWithPolicy("", 1, 1, service.HTTPUpstreamProfileDefault, false, false, "", false)
+	require.NoError(t, err)
+	publicEntry, err := upstream.getClientEntryWithPolicy("", 1, 1, service.HTTPUpstreamProfileDefault, false, false, "", true)
+	require.NoError(t, err)
+	require.NotSame(t, unmarkedEntry, publicEntry, "public-only requests must not share client entry with unmarked requests")
+	require.NotSame(t, unmarkedEntry.client.Transport, publicEntry.client.Transport, "public-only requests must not share idle Transport pool")
+
+	// Same isolation holds for TLS fingerprint pools.
+	profile := &tlsfingerprint.Profile{Name: "pool-iso-tls"}
+	unmarkedTLS, err := upstream.getClientEntryWithTLSPolicy("", 1, 1, profile, service.HTTPUpstreamProfileDefault, false, false, false)
+	require.NoError(t, err)
+	publicTLS, err := upstream.getClientEntryWithTLSPolicy("", 1, 1, profile, service.HTTPUpstreamProfileDefault, false, false, true)
+	require.NoError(t, err)
+	require.NotSame(t, unmarkedTLS, publicTLS, "public-only TLS requests must not share client entry with unmarked TLS requests")
+	require.NotSame(t, unmarkedTLS.client.Transport, publicTLS.client.Transport, "public-only TLS requests must not share idle Transport pool")
+
+	// 3. Even if DNS rebinds between validateRequestHost (public) and dial (loopback),
+	// a marked PublicHostsOnly request to an authority with an idle unmarked connection MUST fail closed.
+	var lookups atomic.Int32
+	rebindCtx := urlvalidator.WithResolver(service.WithHTTPUpstreamPublicHostsOnly(t.Context()), func(context.Context, string) ([]netip.Addr, error) {
+		if lookups.Add(1) == 1 {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		return []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1})}, nil
+	})
+	rebindReq, err := http.NewRequestWithContext(rebindCtx, http.MethodGet, "http://rebind.pool.test:"+serverURL.Port()+"/v1/models", nil)
+	require.NoError(t, err)
+	resp, err = upstream.Do(rebindReq, "", 2, 1)
+	require.Nil(t, resp)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Equal(t, int64(1), hits.Load(), "marked request must never reach loopback")
+}
+
+func TestHTTPUpstream_RedirectChecker_EnforcesUpstreamAllowlistWhenEnabled(t *testing.T) {
+	upstream, ok := NewHTTPUpstream(&config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				Enabled:           true,
+				UpstreamHosts:     []string{"cdn.allowed.example", "*.images.example"},
+				AllowPrivateHosts: false,
+			},
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	publicCtx := urlvalidator.WithResolver(
+		service.WithHTTPUpstreamPublicHostsOnly(t.Context()),
+		func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+	)
+	origin, err := http.NewRequestWithContext(publicCtx, http.MethodGet, "https://cdn.allowed.example/start", nil)
+	require.NoError(t, err)
+
+	// Redirect to public host outside UpstreamHosts must be rejected.
+	outside, err := http.NewRequestWithContext(publicCtx, http.MethodGet, "https://evil.outside.example/img.png", nil)
+	require.NoError(t, err)
+	require.Error(t, upstream.redirectChecker(outside, []*http.Request{origin}))
+
+	// Redirect to wildcard-matched allowlisted public host succeeds (and strips cross-origin credentials).
+	inside, err := http.NewRequestWithContext(publicCtx, http.MethodGet, "https://a.images.example/img.png", nil)
+	require.NoError(t, err)
+	inside.Header.Set("Authorization", "Bearer test-key-must-not-leak")
+	require.NoError(t, upstream.redirectChecker(inside, []*http.Request{origin}))
+	require.Empty(t, inside.Header.Get("Authorization"))
+}

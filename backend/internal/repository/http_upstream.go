@@ -305,8 +305,9 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	if req != nil && req.URL != nil {
 		destHost = req.URL.Hostname()
 	}
+	publicHostsOnly := req != nil && service.HTTPUpstreamPublicHostsOnly(req.Context())
 	// 获取或创建对应的客户端，并标记请求占用
-	entry, err := s.acquireClientWithProfile(proxyURL, accountID, accountConcurrency, profile, destHost)
+	entry, err := s.acquireClientWithProfile(proxyURL, accountID, accountConcurrency, profile, destHost, publicHostsOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +385,8 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 		return nil, err
 	}
 
-	entry, err := s.acquireClientWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile)
+	publicHostsOnly := req != nil && service.HTTPUpstreamPublicHostsOnly(req.Context())
+	entry, err := s.acquireClientWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile, publicHostsOnly)
 	if err != nil {
 		slog.Debug("tls_fingerprint_acquire_client_failed", "account_id", accountID, "error", err)
 		return nil, err
@@ -616,13 +618,17 @@ func isSupportedGrokCLIVersion(version string) bool {
 }
 
 // acquireClientWithTLS 获取或创建带 TLS 指纹的客户端
-func (s *httpUpstreamService) acquireClientWithTLS(proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile, upstreamProfile service.HTTPUpstreamProfile) (*upstreamClientEntry, error) {
-	return s.getClientEntryWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile, true, true)
+func (s *httpUpstreamService) acquireClientWithTLS(proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile, upstreamProfile service.HTTPUpstreamProfile, publicHostsOnly bool) (*upstreamClientEntry, error) {
+	return s.getClientEntryWithTLSPolicy(proxyURL, accountID, accountConcurrency, profile, upstreamProfile, true, true, publicHostsOnly)
 }
 
 // getClientEntryWithTLS 获取或创建带 TLS 指纹的客户端条目
 // TLS 指纹客户端使用独立的缓存键，与普通客户端隔离
 func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile, upstreamProfile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool) (*upstreamClientEntry, error) {
+	return s.getClientEntryWithTLSPolicy(proxyURL, accountID, accountConcurrency, profile, upstreamProfile, markInFlight, enforceLimit, false)
+}
+
+func (s *httpUpstreamService) getClientEntryWithTLSPolicy(proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile, upstreamProfile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool, publicHostsOnly bool) (*upstreamClientEntry, error) {
 	isolation := s.getIsolationMode()
 	proxyKey, parsedProxy, err := normalizeProxyURL(proxyURL)
 	if err != nil {
@@ -630,11 +636,13 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 	}
 	settings := s.resolvePoolSettings(isolation, accountConcurrency)
 	settings = s.applyProfilePoolSettings(settings, upstreamProfile)
-	enforcePublicHosts := s.shouldValidateResolvedIP()
-	// TLS 指纹客户端使用独立的缓存键，加 "tls:" 前缀
+	enforcePublicHosts := s.shouldValidateResolvedIP() || publicHostsOnly
+	// TLS 指纹客户端使用独立的缓存键，加 "tls:" 前缀；
+	// 仅公网请求必须与未强制公网校验的连接池隔离，防止复用先前打开到私网/回环的空闲连接。
 	cacheKey := "tls:" + buildCacheKey(isolation, proxyKey, accountID, upstreamProtocolModeDefault)
 	poolKey := buildPoolKey(settings, upstreamProtocolModeDefault) + ":tls"
 	if enforcePublicHosts {
+		cacheKey += "|public_only"
 		poolKey += "|public_only:true"
 	}
 
@@ -779,6 +787,9 @@ func stripCrossOriginRedirectCredentials(req *http.Request) {
 		case "authorization",
 			"proxy-authorization",
 			"x-api-key",
+			"x-api-token",
+			"x-access-token",
+			"x-session-token",
 			"x-goog-api-key",
 			"api-key",
 			"x-auth-token",
@@ -808,6 +819,16 @@ func (s *httpUpstreamService) redirectChecker(req *http.Request, via []*http.Req
 			return errors.New("redirect from https to non-https is not allowed")
 		}
 	}
+	if s.cfg != nil && s.cfg.Security.URLAllowlist.Enabled {
+		allowPrivate := s.cfg.Security.URLAllowlist.AllowPrivateHosts && !service.HTTPUpstreamPublicHostsOnly(req.Context())
+		if _, err := urlvalidator.ValidateHTTPSURL(req.URL.String(), urlvalidator.ValidationOptions{
+			AllowedHosts:     s.cfg.Security.URLAllowlist.UpstreamHosts,
+			RequireAllowlist: true,
+			AllowPrivate:     allowPrivate,
+		}); err != nil {
+			return fmt.Errorf("redirect target is not in allowlist: %w", err)
+		}
+	}
 	if err := s.validateRequestHost(req); err != nil {
 		return err
 	}
@@ -826,12 +847,12 @@ func (s *httpUpstreamService) redirectChecker(req *http.Request, via []*http.Req
 // acquireClient 获取或创建客户端，并标记为进行中请求
 // 用于请求路径，避免在获取后被淘汰
 func (s *httpUpstreamService) acquireClient(proxyURL string, accountID int64, accountConcurrency int) (*upstreamClientEntry, error) {
-	return s.acquireClientWithProfile(proxyURL, accountID, accountConcurrency, service.HTTPUpstreamProfileDefault, "")
+	return s.acquireClientWithProfile(proxyURL, accountID, accountConcurrency, service.HTTPUpstreamProfileDefault, "", false)
 }
 
 // acquireClientWithProfile 获取或创建客户端，并按请求 profile 选择协议策略。
-func (s *httpUpstreamService) acquireClientWithProfile(proxyURL string, accountID int64, accountConcurrency int, profile service.HTTPUpstreamProfile, destHost string) (*upstreamClientEntry, error) {
-	return s.getClientEntry(proxyURL, accountID, accountConcurrency, profile, true, true, destHost)
+func (s *httpUpstreamService) acquireClientWithProfile(proxyURL string, accountID int64, accountConcurrency int, profile service.HTTPUpstreamProfile, destHost string, publicHostsOnly bool) (*upstreamClientEntry, error) {
+	return s.getClientEntryWithPolicy(proxyURL, accountID, accountConcurrency, profile, true, true, destHost, publicHostsOnly)
 }
 
 // getOrCreateClient 获取或创建客户端
@@ -857,6 +878,10 @@ func (s *httpUpstreamService) getOrCreateClient(proxyURL string, accountID int64
 // markInFlight=true 时会标记进行中请求，用于请求路径防止被淘汰
 // enforceLimit=true 时会限制客户端数量，超限且无法淘汰时返回错误
 func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, accountConcurrency int, profile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool, destHost string) (*upstreamClientEntry, error) {
+	return s.getClientEntryWithPolicy(proxyURL, accountID, accountConcurrency, profile, markInFlight, enforceLimit, destHost, false)
+}
+
+func (s *httpUpstreamService) getClientEntryWithPolicy(proxyURL string, accountID int64, accountConcurrency int, profile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool, destHost string, publicHostsOnly bool) (*upstreamClientEntry, error) {
 	// 获取隔离模式
 	isolation := s.getIsolationMode()
 	// 标准化代理 URL 并解析
@@ -868,12 +893,14 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 	protocolMode := s.resolveProtocolMode(profile, proxyKey, parsedProxy, destHost)
 	settings := s.resolvePoolSettings(isolation, accountConcurrency)
 	settings = s.applyProfilePoolSettings(settings, profile)
-	enforcePublicHosts := s.shouldValidateResolvedIP()
-	// 构建缓存键（根据隔离策略不同）
+	enforcePublicHosts := s.shouldValidateResolvedIP() || publicHostsOnly
+	// 构建缓存键（根据隔离策略不同）；仅公网请求与未强制公网校验的连接池隔离，
+	// 防止标记请求复用未标记请求留下的私网/回环空闲连接。
 	cacheKey := buildCacheKey(isolation, proxyKey, accountID, protocolMode)
 	// 构建连接池配置键（用于检测配置变更）
 	poolKey := buildPoolKey(settings, protocolMode)
 	if enforcePublicHosts {
+		cacheKey += "|public_only"
 		poolKey += "|public_only:true"
 	}
 
@@ -1565,20 +1592,20 @@ func newUpstreamDialer() *net.Dialer {
 // 不存在「校验一个地址、连接另一个地址」的窗口，失败只返回固定的 ErrOutboundTargetNotAllowed。
 // 未标记的请求原样走 base，行为不变。
 func publicHostsOnlyDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return upstreamDirectDialContext(base, false)
-}
-
-func upstreamDirectDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error), enforcePublicHosts bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	guarded := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
-	if enforcePublicHosts {
-		return guarded
-	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if service.HTTPUpstreamPublicHostsOnly(ctx) {
 			return guarded(ctx, network, addr)
 		}
 		return base(ctx, network, addr)
 	}
+}
+
+func upstreamDirectDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error), enforcePublicHosts bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if enforcePublicHosts {
+		return urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+	}
+	return publicHostsOnlyDialContext(base)
 }
 
 // buildUpstreamTransport 构建上游请求的 Transport

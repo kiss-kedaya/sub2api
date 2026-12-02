@@ -681,6 +681,7 @@ func (c *CodexQuotaOverdraftCoordinator) runProbeAttempt(ctx context.Context, ac
 	if c.tlsFPProfileService != nil {
 		tlsProfile = c.tlsFPProfileService.ResolveTLSProfile(account)
 	}
+	req = applySelfOperatedAccountOutboundGuard(req, account)
 	resp, err := c.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, tlsProfile)
 	if err != nil {
 		result.Status = "inconclusive"

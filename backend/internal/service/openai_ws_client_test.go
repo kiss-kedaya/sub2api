@@ -196,3 +196,23 @@ func TestCoderOpenAIWSClientDialer_PublicHostsOnlyAndAllowPrivateHostsFalseBlock
 	require.Equal(t, http.StatusUpgradeRequired, status)
 	require.Equal(t, int64(1), hits.Load())
 }
+
+func TestCoderOpenAIWSClientDialer_IsolatesPublicDirectPoolAndRejectsBadScheme(t *testing.T) {
+	dialer, ok := newOpenAIWSClientDialer(&config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true},
+		},
+	}).(*coderOpenAIWSClientDialer)
+	require.True(t, ok)
+
+	normalClient := dialer.directHTTPClient()
+	publicClient := dialer.directPublicHTTPClient()
+	require.NotNil(t, normalClient)
+	require.NotNil(t, publicClient)
+	require.NotSame(t, normalClient, publicClient, "public-only WS client must be isolated from unrestricted client")
+	require.NotSame(t, normalClient.Transport, publicClient.Transport, "public-only WS transport must not share idle pool")
+
+	conn, _, _, err := dialer.Dial(WithHTTPUpstreamPublicHostsOnly(context.Background()), "file:///etc/passwd", nil, "")
+	require.Nil(t, conn)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+}

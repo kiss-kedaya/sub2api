@@ -264,6 +264,7 @@ func runWSBillingAdmissionCase(t *testing.T, tc wsBillingAdmissionCase) wsBillin
 	cfg.Default.RateMultiplier = 1
 	cfg.Billing.BalancePreauthorizationEnabled = false
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Security.URLAllowlist.AllowPrivateHosts = true
 	cfg.Gateway.OpenAIWS.Enabled = true
 	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
 	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true

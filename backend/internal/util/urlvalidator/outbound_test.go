@@ -231,9 +231,9 @@ func TestRedirectGuardBlocksNonHTTPSchemesAndHTTPSDowngrade(t *testing.T) {
 	httpNext := httptest.NewRequest(http.MethodGet, "http://api.example.com/next", nil).WithContext(publicCtx)
 	httpsNext := httptest.NewRequest(http.MethodGet, "https://api.example.com/next", nil).WithContext(publicCtx)
 
-	// Non-http/https schemes are always blocked, even when AllowPrivate and AllowInsecureHTTP are enabled.
+	// Non-http/https schemes and empty hosts are always blocked, even when AllowPrivate and AllowInsecureHTTP are enabled.
 	permissive := NewRedirectGuard(OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true})
-	for _, raw := range []string{"file:///etc/passwd", "ftp://files.example.com/a", "gopher://127.0.0.1:6379/_INFO"} {
+	for _, raw := range []string{"file:///etc/passwd", "ftp://files.example.com/a", "gopher://127.0.0.1:6379/_INFO", "https:///missing-host"} {
 		badReq := httptest.NewRequest(http.MethodGet, raw, nil).WithContext(publicCtx)
 		require.ErrorIs(t, permissive(badReq, []*http.Request{httpsStart}), ErrOutboundTargetNotAllowed, raw)
 	}

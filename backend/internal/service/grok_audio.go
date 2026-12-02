@@ -191,7 +191,8 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	conn, status, handshakeHeaders, err := s.getOpenAIWSPassthroughDialer().Dial(ctx, u.String(), headers, proxyURL)
+	dialCtx := WithSelfOperatedAccountOutboundGuard(ctx, account)
+	conn, status, handshakeHeaders, err := s.getOpenAIWSPassthroughDialer().Dial(dialCtx, u.String(), headers, proxyURL)
 	if err != nil {
 		return nil, &GrokRealtimeDialError{StatusCode: status, Headers: handshakeHeaders.Clone(), Err: err}
 	}
@@ -326,7 +327,8 @@ func (s *OpenAIGatewayService) ProbeGrokRealtime(ctx context.Context, account *A
 		proxyURL = account.Proxy.URL()
 	}
 	dialer := s.getOpenAIWSPassthroughDialer()
-	conn, _, _, err := dialer.Dial(ctx, u.String(), headers, proxyURL)
+	dialCtx := WithSelfOperatedAccountOutboundGuard(ctx, account)
+	conn, _, _, err := dialer.Dial(dialCtx, u.String(), headers, proxyURL)
 	if err != nil {
 		return err
 	}

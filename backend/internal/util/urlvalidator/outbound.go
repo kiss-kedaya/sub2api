@@ -226,6 +226,9 @@ func NewRedirectGuard(policy OutboundPolicy) func(req *http.Request, via []*http
 		if scheme != "http" && scheme != "https" {
 			return ErrOutboundTargetNotAllowed
 		}
+		if strings.TrimSpace(req.URL.Hostname()) == "" {
+			return ErrOutboundTargetNotAllowed
+		}
 		if !policy.AllowInsecureHTTP && scheme != "https" {
 			return ErrOutboundTargetNotAllowed
 		}

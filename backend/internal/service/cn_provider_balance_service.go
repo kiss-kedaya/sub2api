@@ -142,10 +142,11 @@ func (s *CNProviderBalanceService) queryBalanceForAccount(ctx context.Context, a
 	}
 	targetURL = validatedURL
 	proxyURL := s.resolveProxyURL(ctx, account)
-	callCtx, cancel := context.WithTimeout(
-		WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(ctx)),
-		cnBalanceUpstreamTimeout,
-	)
+	probeCtx := WithHTTPUpstreamRedirectsDisabled(ctx)
+	if account.SubsiteID != nil || !(s.cfg != nil && s.cfg.Security.URLAllowlist.Enabled && s.cfg.Security.URLAllowlist.AllowPrivateHosts) {
+		probeCtx = WithHTTPUpstreamPublicHostsOnly(probeCtx)
+	}
+	callCtx, cancel := context.WithTimeout(probeCtx, cnBalanceUpstreamTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, targetURL, nil)
 	if err != nil {

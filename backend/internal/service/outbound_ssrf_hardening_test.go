@@ -204,8 +204,9 @@ func TestGatewayBedrock_RejectsInjectedRegion(t *testing.T) {
 			Platform: PlatformAnthropic,
 			Type:     AccountTypeBedrock,
 			Credentials: map[string]any{
-				"bedrock_api_key": "test-key-must-not-leak",
-				"aws_region":      "127.0.0.1:8080/?",
+				"auth_mode":  "apikey",
+				"api_key":    "test-key-must-not-leak",
+				"aws_region": "127.0.0.1:8080/?",
 			},
 		},
 	} {
@@ -311,5 +312,139 @@ func TestCNProbesAndAccountTest_ForcePublicHostsOnlyAndRedirectsDisabled(t *test
 		ctxMainRelaxed := svc.guardTestOutboundContext(context.Background(), mainAcc)
 		require.False(t, HTTPUpstreamPublicHostsOnly(ctxMainRelaxed))
 		require.True(t, HTTPUpstreamRedirectsDisabled(ctxMainRelaxed))
+	})
+
+	t.Run("cn_probes_preserve_allowlisted_main_site_private_while_guarding_subsite", func(t *testing.T) {
+		allowPrivateCfg := &config.Config{
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{
+					Enabled:           true,
+					UpstreamHosts:     []string{"127.0.0.1"},
+					AllowPrivateHosts: true,
+				},
+			},
+		}
+		up := &captureHTTPUpstream{
+			response: func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"5.00"}]}`)),
+				}, nil
+			},
+		}
+		balSvc := NewCNProviderBalanceService(&noopOutboundAccountRepo{}, nil, up, allowPrivateCfg)
+		mainAcc := &Account{
+			ID:       303,
+			Platform: PlatformDeepseek,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key-must-not-leak",
+				"base_url": "https://127.0.0.1:18080",
+			},
+		}
+		_, err := balSvc.QueryBalanceForAccount(context.Background(), mainAcc)
+		require.NoError(t, err)
+		require.NotNil(t, up.lastReq)
+		require.False(t, HTTPUpstreamPublicHostsOnly(up.lastReq.Context()), "main-site allowlisted private host stays reachable")
+		require.True(t, HTTPUpstreamRedirectsDisabled(up.lastReq.Context()))
+
+		subID := int64(12)
+		subAcc := *mainAcc
+		subAcc.ID = 304
+		subAcc.SubsiteID = &subID
+		_, err = balSvc.QueryBalanceForAccount(context.Background(), &subAcc)
+		require.NoError(t, err)
+		require.True(t, HTTPUpstreamPublicHostsOnly(up.lastReq.Context()), "subsite account must stay PublicHostsOnly")
+		require.True(t, HTTPUpstreamRedirectsDisabled(up.lastReq.Context()))
+	})
+}
+
+type captureWSClientDialer struct {
+	lastCtx context.Context
+}
+
+func (c *captureWSClientDialer) Dial(ctx context.Context, _ string, _ http.Header, _ string) (openAIWSClientConn, int, http.Header, error) {
+	c.lastCtx = ctx
+	return nil, http.StatusBadGateway, nil, io.EOF
+}
+
+func TestSelfOperatedAccountOutboundGuard_CoversCodexModelsTicketAndGrokWS(t *testing.T) {
+	subID := int64(88)
+	subAcc := &Account{
+		ID:          501,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Concurrency: 1,
+		SubsiteID:   &subID,
+		Credentials: map[string]any{
+			"api_key":  "test-key-must-not-leak",
+			"base_url": "https://relay.example.com",
+		},
+	}
+
+	t.Run("fetchOpenAIModelsUpstream_guards_self_operated_apikey", func(t *testing.T) {
+		up := &captureHTTPUpstream{
+			response: func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"gpt-5"}]}`)),
+				}, nil
+			},
+		}
+		svc := &OpenAIGatewayService{httpUpstream: up}
+		_, err := svc.fetchOpenAIModelsUpstream(context.Background(), openAIModelsRequest{
+			url:                "https://relay.example.com/v1/models",
+			headers:            http.Header{"Authorization": []string{"Bearer test-key-must-not-leak"}},
+			accountID:          subAcc.ID,
+			credentialAccount:  subAcc,
+			accountConcurrency: 1,
+			useAPIKeyUpstream:  true,
+			selfOperated:       true,
+		}, "")
+		require.NoError(t, err)
+		require.NotNil(t, up.lastReq)
+		require.True(t, HTTPUpstreamPublicHostsOnly(up.lastReq.Context()))
+		require.True(t, HTTPUpstreamRedirectsDisabled(up.lastReq.Context()))
+	})
+
+	t.Run("fireOpenAICodexTicketProbe_guards_self_operated", func(t *testing.T) {
+		up := &captureHTTPUpstream{}
+		svc := &OpenAIGatewayService{httpUpstream: up}
+		_, _, err := svc.fireOpenAICodexTicketProbe(context.Background(), subAcc, "test-key-must-not-leak", "gpt-5.1", "", time.Second)
+		require.NoError(t, err)
+		require.NotNil(t, up.lastReq)
+		require.True(t, HTTPUpstreamPublicHostsOnly(up.lastReq.Context()))
+		require.True(t, HTTPUpstreamRedirectsDisabled(up.lastReq.Context()))
+	})
+
+	t.Run("grok_realtime_ws_dial_and_probe_guard_self_operated", func(t *testing.T) {
+		wsCap := &captureWSClientDialer{}
+		svc := &OpenAIGatewayService{
+			cfg:                       &config.Config{},
+			openaiWSPassthroughDialer: wsCap,
+		}
+		svc.openaiWSPassthroughDialerOnce.Do(func() {})
+		grokSub := &Account{
+			ID:        502,
+			Platform:  PlatformGrok,
+			Type:      AccountTypeAPIKey,
+			SubsiteID: &subID,
+			Credentials: map[string]any{
+				"api_key":  "test-key-must-not-leak",
+				"base_url": "https://api.x.ai",
+			},
+		}
+		_, _ = svc.OpenGrokRealtime(context.Background(), grokSub, "test-key-must-not-leak", "grok-voice-latest")
+		require.NotNil(t, wsCap.lastCtx)
+		require.True(t, HTTPUpstreamPublicHostsOnly(wsCap.lastCtx))
+		require.True(t, HTTPUpstreamRedirectsDisabled(wsCap.lastCtx))
+
+		wsCap.lastCtx = nil
+		_ = svc.ProbeGrokRealtime(context.Background(), grokSub, "test-key-must-not-leak", "grok-voice-latest")
+		require.NotNil(t, wsCap.lastCtx)
+		require.True(t, HTTPUpstreamPublicHostsOnly(wsCap.lastCtx))
+		require.True(t, HTTPUpstreamRedirectsDisabled(wsCap.lastCtx))
 	})
 }
