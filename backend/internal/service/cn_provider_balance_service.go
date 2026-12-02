@@ -142,8 +142,11 @@ func (s *CNProviderBalanceService) queryBalanceForAccount(ctx context.Context, a
 	}
 	targetURL = validatedURL
 	proxyURL := s.resolveProxyURL(ctx, account)
+	if account.SubsiteID != nil && strings.TrimSpace(proxyURL) != "" {
+		return nil, infraerrors.New(http.StatusForbidden, "CN_BALANCE_URL_REJECTED", "proxied balance probes are not allowed for subsite accounts")
+	}
 	probeCtx := WithHTTPUpstreamRedirectsDisabled(ctx)
-	if account.SubsiteID != nil || s.cfg == nil || !s.cfg.Security.URLAllowlist.Enabled || !s.cfg.Security.URLAllowlist.AllowPrivateHosts {
+	if !cnProbeAllowsPrivateHosts(s.cfg, account) {
 		probeCtx = WithHTTPUpstreamPublicHostsOnly(probeCtx)
 	}
 	callCtx, cancel := context.WithTimeout(probeCtx, cnBalanceUpstreamTimeout)

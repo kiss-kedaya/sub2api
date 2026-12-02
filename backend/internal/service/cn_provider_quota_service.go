@@ -172,8 +172,11 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	targetURL = validatedURL
 
 	proxyURL := s.resolveProxyURL(ctx, account)
+	if account.SubsiteID != nil && strings.TrimSpace(proxyURL) != "" {
+		return nil, infraerrors.New(http.StatusForbidden, "CN_QUOTA_URL_REJECTED", "proxied quota probes are not allowed for subsite accounts")
+	}
 	probeCtx := WithHTTPUpstreamRedirectsDisabled(ctx)
-	if account.SubsiteID != nil || s.cfg == nil || !s.cfg.Security.URLAllowlist.Enabled || !s.cfg.Security.URLAllowlist.AllowPrivateHosts {
+	if !cnProbeAllowsPrivateHosts(s.cfg, account) {
 		probeCtx = WithHTTPUpstreamPublicHostsOnly(probeCtx)
 	}
 	callCtx, cancel := context.WithTimeout(probeCtx, cnQuotaUpstreamTimeout)
