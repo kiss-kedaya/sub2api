@@ -748,6 +748,34 @@ func TestNotificationEmailMemorySettingRepoSatisfiesInterface(t *testing.T) {
 	require.False(t, strings.Contains(notificationEmailPreferenceKey(NotificationEmailEventBalanceLow, "User@Example.com"), "User@Example.com"))
 }
 
+func TestNotificationEmailService_SubsiteBlankNameAndExternalRechargeURL(t *testing.T) {
+	repo := newNotificationEmailMemorySettingRepo()
+	repo.values[SettingKeySiteName] = "Main Secret Brand"
+	repo.values[SettingKeyFrontendURL] = "https://main.example.com"
+	repo.values[SettingKeyAPIBaseURL] = "https://api.main.example.com"
+
+	svc := NewNotificationEmailService(repo, nil)
+	subCtx := WithSubsiteTenant(context.Background(), &SubsiteTenant{
+		ID:           77,
+		Status:       SubsiteStatusActive,
+		Domain:       "brand.partner.test",
+		DomainStatus: SubsiteDomainStatusActive,
+		SiteName:     "",
+	})
+
+	vars := svc.runtimeVariables(subCtx, NotificationEmailEventBalanceLow, notificationEmailLocaleChinese, NotificationEmailSendInput{
+		Event:          NotificationEmailEventBalanceLow,
+		RecipientEmail: "u@partner.test",
+		Variables: map[string]string{
+			"current_balance": "1.00",
+			"threshold":       "5.00",
+			"recharge_url":    "https://shop.main.example.com/pay",
+		},
+	})
+	require.Equal(t, "brand.partner.test", vars["site_name"], "blank subsite site_name must fall back to subsite host, not main brand")
+	require.Equal(t, "https://brand.partner.test/purchase", vars["recharge_url"], "external main-site recharge URL must not leak to subsite users")
+}
+
 type notificationEmailTestSMTPServer struct {
 	listener      net.Listener
 	wg            sync.WaitGroup

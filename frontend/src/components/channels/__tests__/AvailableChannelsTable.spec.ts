@@ -223,9 +223,11 @@ describe('AvailableChannelsTable responsive surfaces', () => {
       ],
     })
 
-    expect(wrapper.findAll('[data-test="channel-self-operated-badge"]').length).toBeGreaterThanOrEqual(2)
-    expect(wrapper.text()).toContain('availableChannels.selfOperated')
+    // White-label guard: end-users see only the functional bonus_only badge,
+    // never "站长自营" (selfOperated) or redundant balance_only badges that expose reseller architecture.
+    expect(wrapper.findAll('[data-test="channel-self-operated-badge"]')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('availableChannels.selfOperated')
     expect(wrapper.text()).toContain('availableChannels.fundingModeBonusOnly')
-    expect(wrapper.text()).toContain('availableChannels.fundingModeBalanceOnly')
+    expect(wrapper.text()).not.toContain('availableChannels.fundingModeBalanceOnly')
   })
 })

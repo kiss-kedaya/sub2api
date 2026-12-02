@@ -107,4 +107,33 @@ describe('useSubsiteOwnerAccess', () => {
     expect(await access.refreshSubsiteOwnerAccess()).toBe(false)
     expect(access.subsiteOwnerAccessLoaded.value).toBe(false)
   })
+
+  it('never probes /subsite-admin/overview for subsite end-users', async () => {
+    const authStore = useAuthStore()
+    authStore.token = 'demo-token'
+    authStore.user = {
+      id: 205,
+      email: 'enduser@partner.test',
+      username: 'enduser',
+      role: 'user',
+      is_subsite_user: true,
+      balance: 0,
+      concurrency: 1,
+      status: 'active',
+      allowed_groups: null,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    } as any
+
+    const { useSubsiteOwnerAccess } = await import('../useSubsiteOwnerAccess')
+    const access = useSubsiteOwnerAccess()
+
+    expect(await access.refreshSubsiteOwnerAccess()).toBe(false)
+    expect(access.ownsSubsite.value).toBe(false)
+    expect(getOverviewMock).not.toHaveBeenCalled()
+
+    // Even if owns_subsite is somehow flagged on a subsite user, subsite console entry stays hidden.
+    authStore.user = { ...authStore.user!, owns_subsite: true } as any
+    expect(access.ownsSubsite.value).toBe(false)
+  })
 })

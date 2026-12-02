@@ -230,9 +230,6 @@
                   <UBadge :color="teamStatusColor(team.status)" variant="outline" size="xs">
                     {{ t(`teams.status.${team.status}`) }}
                   </UBadge>
-                  <UBadge v-if="team.subsite_id" color="neutral" variant="soft" size="xs">
-                    {{ t('teams.badges.subsite', { id: team.subsite_id }) }}
-                  </UBadge>
                 </div>
               </div>
 

@@ -28,6 +28,7 @@ const {
   finishKeyPasskeyVerification,
   getKeyRotationGateStatus,
   getPublicSettings,
+  getCustomEndpoints,
   getDashboardApiKeysUsage,
   getAvailableGroups,
   getUserGroupRates,
@@ -56,6 +57,7 @@ const {
   finishKeyPasskeyVerification: vi.fn(),
   getKeyRotationGateStatus: vi.fn(),
   getPublicSettings: vi.fn(),
+  getCustomEndpoints: vi.fn().mockResolvedValue([]),
   getDashboardApiKeysUsage: vi.fn(),
   getAvailableGroups: vi.fn(),
   getUserGroupRates: vi.fn(),
@@ -228,7 +230,7 @@ vi.mock('@/api', () => ({
     getUserGroupRates,
   },
   endpointsAPI: {
-    getCustomEndpoints: vi.fn().mockResolvedValue([]),
+    getCustomEndpoints,
   },
   keyRotationGateAPI: {
     getStatus: getKeyRotationGateStatus,
@@ -3991,6 +3993,59 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
       await flushPromises()
       expect(rotateKey).toHaveBeenCalledWith(82, undefined)
       expect(showError).toHaveBeenCalledWith('keys.errors.API_KEY_DISABLED_BY_ADMIN')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('never displays main-site custom endpoints on subsite context and hides selfOperated/balance_only badges', async () => {
+    getPublicSettings.mockResolvedValue({
+      api_base_url: 'https://partner.example.net',
+      subsite_id: 42,
+    })
+    getCustomEndpoints.mockResolvedValue([
+      { name: 'LA Node', endpoint: 'https://edge.main.example.com', description: 'Main accelerated node' },
+    ])
+    getAvailableGroups.mockResolvedValue([
+      {
+        id: 21,
+        name: 'Bonus Group',
+        platform: 'anthropic',
+        subscription_type: 'standard',
+        rate_multiplier: 1,
+        is_self_operated: true,
+        self_operated_funding_mode: 'bonus_only',
+      },
+      {
+        id: 22,
+        name: 'Standard Self Group',
+        platform: 'anthropic',
+        subscription_type: 'standard',
+        rate_multiplier: 1,
+        is_self_operated: true,
+        self_operated_funding_mode: 'balance_only',
+      },
+    ])
+    listKeys.mockResolvedValue({
+      items: [
+        { ...createApiKey(), id: 91, name: 'Bonus Key', group_id: 21, group_ids: [21] },
+        { ...createApiKey(), id: 92, name: 'Balance Key', group_id: 22, group_ids: [22] },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = await mountView()
+    try {
+      expect(wrapper.text()).not.toContain('edge.main.example.com')
+      expect(wrapper.text()).not.toContain('LA Node')
+      expect(wrapper.findAll('[data-test="key-self-operated-badge"]')).toHaveLength(0)
+      expect(wrapper.text()).not.toContain('keys.selfOperatedBadge')
+      expect(wrapper.text()).not.toContain('keys.fundingModeBalanceOnly')
+      expect(wrapper.findAll('[data-test="key-funding-mode-badge"]')).toHaveLength(1)
+      expect(wrapper.text()).toContain('keys.fundingModeBonusOnly')
     } finally {
       wrapper.unmount()
     }

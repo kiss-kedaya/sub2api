@@ -817,7 +817,7 @@ func redeemCodeFromServiceBase(rc *service.RedeemCode) RedeemCode {
 		NewConcurrency:         rc.NewConcurrency,
 	}
 	if rc.Type == service.RedeemTypeSubsiteBonus && rc.NewSubsiteBonusBalance != nil {
-		out.Message = "Subsite bonus redeemed successfully"
+		out.Message = "Bonus balance redeemed successfully"
 	}
 	if rc.IsExpired() {
 		out.Status = service.StatusExpired

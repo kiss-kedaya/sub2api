@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { subsiteAdminAPI } from '@/api/subsiteAdmin'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorCode } from '@/utils/apiError'
 
@@ -28,6 +29,7 @@ function isDefinitiveNonOwnerError(error: unknown): boolean {
 
 async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
   const authStore = useAuthStore()
+  const appStore = useAppStore()
   const user = authStore.user
   const userId = authStore.isAuthenticated ? user?.id ?? null : null
 
@@ -40,7 +42,7 @@ async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
     requestId += 1
   }
 
-  if (userId === null) {
+  if (userId === null || appStore.subsiteId > 0 || authStore.isSubsiteUser) {
     loaded.value = true
     probedOwnsSubsite.value = false
     return false
@@ -99,12 +101,14 @@ async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
 
 export function useSubsiteOwnerAccess() {
   const authStore = useAuthStore()
+  const appStore = useAppStore()
   const isCurrentUser = computed(
     () => (authStore.isAuthenticated ? authStore.user?.id ?? null : null) === cacheUserId.value,
   )
 
   const ownsSubsite = computed(() => {
     if (!authStore.isAuthenticated) return false
+    if (appStore.subsiteId > 0 || authStore.isSubsiteUser) return false
     if (authStore.ownsSubsite) return true
     if (isCurrentUser.value && loaded.value) return probedOwnsSubsite.value
     if (authStore.user?.owns_subsite === false) return false

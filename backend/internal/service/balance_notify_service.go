@@ -213,6 +213,10 @@ func (s *BalanceNotifyService) dispatchBalanceLowEmailWithSiteName(user *User, n
 	recipients := s.collectBalanceNotifyRecipients(user)
 	slog.Info("CheckBalanceAfterDeduction: sending notification",
 		"user_id", user.ID, "recipients", recipients, "new_balance", newBalance, "threshold", threshold)
+	fallbackRechargeURL := rechargeURL
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		fallbackRechargeURL = ""
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -221,7 +225,7 @@ func (s *BalanceNotifyService) dispatchBalanceLowEmailWithSiteName(user *User, n
 		}()
 		// Push first: it reaches a phone and needs no SMTP configuration.
 		s.pushUserBalanceLow(user, newBalance, threshold)
-		s.sendBalanceLowEmails(recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)
+		s.sendBalanceLowEmails(recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL, fallbackRechargeURL)
 	}()
 }
 
@@ -400,6 +404,15 @@ func (s *BalanceNotifyService) getAccountQuotaNotifyEmails(ctx context.Context) 
 
 // getSiteName reads site name from settings with fallback.
 func (s *BalanceNotifyService) getSiteName(ctx context.Context) string {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if name := strings.TrimSpace(tenant.SiteName); name != "" {
+			return name
+		}
+		if domain := strings.TrimSpace(tenant.Domain); domain != "" {
+			return domain
+		}
+		return defaultSiteName
+	}
 	name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
 	if err != nil || name == "" {
 		return defaultSiteName
@@ -436,7 +449,7 @@ func (s *BalanceNotifyService) collectBalanceNotifyRecipients(user *User) []stri
 }
 
 // sendBalanceLowEmails sends balance low notification to all recipients.
-func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL string) {
+func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL, fallbackRechargeURL string) {
 	if len(recipients) == 0 {
 		slog.Warn("sendBalanceLowEmails: no recipients", "user_id", userID)
 		return
@@ -446,7 +459,7 @@ func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID 
 		displayName = userEmail
 	}
 	fallbackSubject := fmt.Sprintf("[%s] 余额不足提醒 / Balance Low Alert", sanitizeEmailHeader(siteName))
-	fallbackBody := s.buildBalanceLowEmailBody(html.EscapeString(displayName), balance, threshold, html.EscapeString(siteName), rechargeURL)
+	fallbackBody := s.buildBalanceLowEmailBody(html.EscapeString(displayName), balance, threshold, html.EscapeString(siteName), fallbackRechargeURL)
 
 	for _, to := range recipients {
 		ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)

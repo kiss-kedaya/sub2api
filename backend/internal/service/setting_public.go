@@ -440,12 +440,17 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		}
 		if name := strings.TrimSpace(tenant.SiteName); name != "" {
 			pub.SiteName = name
+		} else if domain := strings.TrimSpace(tenant.Domain); domain != "" {
+			pub.SiteName = domain
+		} else {
+			pub.SiteName = "Sub2API"
 		}
 		pub.SiteSubtitle = strings.TrimSpace(tenant.SiteSubtitle)
 		pub.SiteLogo = strings.TrimSpace(tenant.LogoURL)
 		pub.ContactInfo = strings.TrimSpace(tenant.ContactURL)
-		if tenant.Domain != "" {
-			pub.APIBaseURL = "https://" + tenant.Domain
+		pub.APIBaseURL = ""
+		if domain := strings.TrimSpace(tenant.Domain); domain != "" {
+			pub.APIBaseURL = "https://" + domain
 		}
 
 		// Subsite captcha isolation: always zero platform captcha keys first so

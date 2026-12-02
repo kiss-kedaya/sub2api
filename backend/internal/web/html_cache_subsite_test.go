@@ -64,6 +64,7 @@ func (p *tenantAwareInjectionProvider) GetPublicSettingsForInjection(ctx context
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		return map[string]any{
 			"site_name":      tenant.SiteName,
+			"site_logo":      tenant.LogoURL,
 			"subsite_id":     tenant.ID,
 			"subsite_domain": tenant.Domain,
 			"api_base_url":   "https://" + tenant.Domain,
@@ -71,6 +72,7 @@ func (p *tenantAwareInjectionProvider) GetPublicSettingsForInjection(ctx context
 	}
 	return map[string]any{
 		"site_name": "MainSite",
+		"site_logo": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
 	}, nil
 }
 
@@ -130,4 +132,60 @@ func TestReplaceNoncePlaceholder_DoesNotReflectIntoAppConfigJSON(t *testing.T) {
 	require.Contains(t, got, `"site_name":"hello __CSP_NONCE_VALUE__ world"`)
 	require.Contains(t, got, `"site_subtitle":"__CSP_NONCE_VALUE__"`)
 	require.NotContains(t, got, `"site_name":"hello secret-req-nonce-42 world"`)
+}
+
+func TestFrontendServer_SiteLogoTenantIsolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	provider := &tenantAwareInjectionProvider{}
+	server, err := NewFrontendServer(provider)
+	require.NoError(t, err)
+
+	serveLogo := func(tenant *service.SubsiteTenant) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodGet, "/site-logo", nil)
+		if tenant != nil {
+			req = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+		}
+		c.Request = req
+		server.serveSiteLogo(c)
+		return w
+	}
+
+	// Main site serves its own data:image logo and sets Vary: Host.
+	mainResp := serveLogo(nil)
+	require.Equal(t, http.StatusOK, mainResp.Code)
+	require.Equal(t, "image/png", mainResp.Header().Get("Content-Type"))
+	require.Contains(t, mainResp.Header().Get("Vary"), "Host")
+	require.NotEmpty(t, mainResp.Body.Bytes())
+
+	// Subsite without a data:image logo MUST return 404 (never leak main site's logo).
+	subNoLogo := &service.SubsiteTenant{
+		ID:           31,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "nologo.example.com",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "NoLogo",
+		LogoURL:      "",
+	}
+	subNoLogoResp := serveLogo(subNoLogo)
+	require.Equal(t, http.StatusNotFound, subNoLogoResp.Code)
+	require.Contains(t, subNoLogoResp.Header().Get("Vary"), "Host")
+	require.Empty(t, subNoLogoResp.Body.Bytes())
+
+	// Subsite with its own data:image logo serves its own bytes and distinct ETag.
+	subWithLogo := &service.SubsiteTenant{
+		ID:           32,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "withlogo.example.com",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "WithLogo",
+		LogoURL:      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+	}
+	subWithLogoResp := serveLogo(subWithLogo)
+	require.Equal(t, http.StatusOK, subWithLogoResp.Code)
+	require.Equal(t, "image/gif", subWithLogoResp.Header().Get("Content-Type"))
+	require.Contains(t, subWithLogoResp.Header().Get("Vary"), "Host")
+	require.NotEqual(t, mainResp.Header().Get("ETag"), subWithLogoResp.Header().Get("ETag"))
+	require.NotEqual(t, mainResp.Body.Bytes(), subWithLogoResp.Body.Bytes())
 }

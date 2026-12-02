@@ -543,7 +543,7 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 			return nil, ErrRedeemCodeSubsiteMismatch
 		}
 		if redeemCode.Value <= 0 {
-			return nil, infraerrors.BadRequest("REDEEM_CODE_INVALID", "invalid subsite bonus redeem code: value must be positive")
+			return nil, infraerrors.BadRequest("REDEEM_CODE_INVALID", "invalid bonus redeem code: value must be positive")
 		}
 		if s.subsiteBonusRepo == nil {
 			return nil, ErrServiceUnavailable

@@ -319,7 +319,7 @@ const showTeamsBanner = computed(
   () => teamsEnabled.value && !!teamsStore && (pendingInvitesCount.value > 0 || myTeamsCount.value > 0)
 )
 const user = computed(() => authStore.user)
-const showSubsiteBonusCard = computed(() => authStore.isSubsiteUser || (user.value?.subsite_bonus_balance ?? 0) > 0)
+const shouldFetchSubsiteBonus = computed(() => authStore.isSubsiteUser || (user.value?.subsite_bonus_balance ?? 0) > 0)
 const subsiteBonusSummary = ref<SubsiteBonusWalletSummary | null>(null)
 const showSubsiteBonusDialog = ref(false)
 const loadingBonusLedger = ref(false)
@@ -327,6 +327,12 @@ const bonusLedgerPage = ref(1)
 const bonusLedgerPageSize = 10
 const effectiveSubsiteBonusBalance = computed(() =>
   Number(subsiteBonusSummary.value?.balance ?? user.value?.subsite_bonus_balance ?? 0)
+)
+const showSubsiteBonusCard = computed(() =>
+  effectiveSubsiteBonusBalance.value > 0 ||
+  Number(subsiteBonusSummary.value?.total_redeemed ?? 0) > 0 ||
+  Number(subsiteBonusSummary.value?.total_consumed ?? 0) > 0 ||
+  Number(subsiteBonusSummary.value?.ledger?.total ?? 0) > 0
 )
 const bonusLedgerItems = computed(() => subsiteBonusSummary.value?.ledger?.items ?? [])
 const bonusLedgerTotal = computed(() => subsiteBonusSummary.value?.ledger?.total ?? 0)
@@ -479,11 +485,11 @@ function refreshAll() {
   quotasLoaded = false
   if (recentOpen.value) void loadRecent()
   if (platformsOpen.value) void loadQuotas(true)
-  if (showSubsiteBonusCard.value) void loadSubsiteBonusSummary(1)
+  if (shouldFetchSubsiteBonus.value) void loadSubsiteBonusSummary(1)
 }
 
 async function loadSubsiteBonusSummary(page = 1) {
-  if (!showSubsiteBonusCard.value) return
+  if (!shouldFetchSubsiteBonus.value) return
   loadingBonusLedger.value = true
   try {
     const res = await getSubsiteBonusSummary({ page, page_size: bonusLedgerPageSize })

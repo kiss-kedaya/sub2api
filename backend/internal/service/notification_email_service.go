@@ -720,6 +720,10 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 	siteName := s.siteName(ctx)
 	if subsiteName != "" {
 		siteName = subsiteName
+	} else if subsiteOrigin != "" {
+		if parsed, err := url.Parse(subsiteOrigin); err == nil && strings.TrimSpace(parsed.Host) != "" {
+			siteName = strings.TrimSpace(parsed.Host)
+		}
 	}
 	variables["site_name"] = siteName
 	variables["recipient_email"] = input.RecipientEmail
@@ -728,9 +732,14 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 	}
 	if subsiteOrigin != "" {
 		mainBaseURLs := s.mainBaseURLs(ctx)
+		cleanSubsiteOrigin := strings.TrimRight(strings.TrimSpace(subsiteOrigin), "/")
 		for _, urlKey := range []string{"recharge_url", "ticket_url", "channel_status_url", "rebind_url", "reset_url"} {
 			if rawLink := strings.TrimSpace(variables[urlKey]); rawLink != "" {
-				variables[urlKey] = rewriteURLOriginForSubsiteCandidates(rawLink, mainBaseURLs, subsiteOrigin)
+				rewritten := rewriteURLOriginForSubsiteCandidates(rawLink, mainBaseURLs, cleanSubsiteOrigin)
+				if urlKey == "recharge_url" && !strings.EqualFold(extractOriginFromURL(rewritten), cleanSubsiteOrigin) {
+					rewritten = cleanSubsiteOrigin + "/purchase"
+				}
+				variables[urlKey] = rewritten
 			}
 		}
 	}

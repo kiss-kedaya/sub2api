@@ -272,7 +272,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				}
 			}
 			if bonusBalance <= 0 {
-				abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient subsite bonus balance")
+				abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient bonus balance")
 				return
 			}
 		} else {
