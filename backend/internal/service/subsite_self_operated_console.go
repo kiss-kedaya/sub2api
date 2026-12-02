@@ -411,6 +411,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 	if err := NormalizeHeaderOverrideCredentials(creds); err != nil {
 		return nil, err
 	}
+	if err := ValidateHeaderOverrideVariableUsage(input.Type, creds); err != nil {
+		return nil, err
+	}
 	creds = SanitizeStoredCredentials(input.Platform, creds)
 
 	var extra map[string]any
@@ -550,6 +553,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 		if err := NormalizeHeaderOverrideCredentials(merged); err != nil {
+			return nil, err
+		}
+		if err := ValidateHeaderOverrideVariableUsage(account.Type, merged); err != nil {
 			return nil, err
 		}
 		account.Credentials = SanitizeStoredCredentials(account.Platform, merged)

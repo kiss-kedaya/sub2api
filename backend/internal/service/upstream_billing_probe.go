@@ -1322,7 +1322,7 @@ func (s *UpstreamBillingProbeService) fetchUpstreamProbeBody(
 	if target.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+target.apiKey)
 	}
-	account.ApplyHeaderOverrides(req.Header)
+	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	if target.apiKey == "" {
 		req.Header.Del("Authorization")
 	}

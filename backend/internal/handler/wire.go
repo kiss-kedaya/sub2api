@@ -439,16 +439,18 @@ func ProvideSubsiteHandler(
 	return h
 }
 
-// ProvideUsageHandler attaches TeamService for validated optional team_id filtering.
+// ProvideUsageHandler attaches TeamService and ChannelService to UsageHandler.
 func ProvideUsageHandler(
 	usageService *service.UsageService,
 	apiKeyService *service.APIKeyService,
 	opsService *service.OpsService,
 	settingService *service.SettingService,
 	teamService *service.TeamService,
+	channelService *service.ChannelService,
 ) *UsageHandler {
 	h := NewUsageHandler(usageService, apiKeyService, opsService, settingService)
 	h.SetTeamService(teamService)
+	h.SetChannelService(channelService)
 	return h
 }
 

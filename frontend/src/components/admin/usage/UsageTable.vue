@@ -63,6 +63,14 @@
                 <span class="mr-0.5">↳</span>{{ row.upstream_model }}
               </div>
             </div>
+            <div v-else-if="row.response_model && row.response_model !== row.model" class="space-y-0.5">
+              <div class="wrap-anywhere font-medium text-highlighted">
+                {{ row.model }}
+              </div>
+              <div class="wrap-anywhere text-muted" :title="t('usage.responseModel')">
+                <span class="mr-0.5">↳</span>{{ row.response_model }}
+              </div>
+            </div>
             <span v-else class="font-medium text-highlighted">{{ row.model }}</span>
             <div
               v-if="row.upstream_model_mismatch === true && row.upstream_response_model"
