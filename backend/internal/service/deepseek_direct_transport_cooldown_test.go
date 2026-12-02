@@ -36,11 +36,12 @@ func TestDeepSeekDirectTransportCooldownKeepsDurableFaultProtection(t *testing.T
 	for _, tc := range []struct {
 		account *Account
 		cause   error
+		want    time.Duration
 	}{
-		{&Account{ID: 1, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, ProxyID: &proxyID}, syscall.ECONNREFUSED},
-		{&Account{ID: 2, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}, errors.New("username/password authentication failed")},
-		{&Account{ID: 3, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}, errors.New("no such host")},
-		{&Account{ID: 4, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, syscall.ECONNREFUSED},
+		{&Account{ID: 1, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, ProxyID: &proxyID}, syscall.ECONNREFUSED, openAITransportReachabilityCooldown},
+		{&Account{ID: 2, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}, errors.New("username/password authentication failed"), openAITransportProxyAuthCooldown},
+		{&Account{ID: 3, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}, errors.New("no such host"), openAITransportReachabilityCooldown},
+		{&Account{ID: 4, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, syscall.ECONNREFUSED, openAITransportReachabilityCooldown},
 	} {
 		repo := &openaiTransportAccountRepoStub{}
 		svc := &OpenAIGatewayService{accountRepo: repo}
@@ -48,6 +49,6 @@ func TestDeepSeekDirectTransportCooldownKeepsDurableFaultProtection(t *testing.T
 		before := time.Now()
 		_ = svc.handleOpenAIUpstreamTransportError(context.Background(), c, tc.account, tc.cause, false)
 		require.Len(t, repo.tempUnschedCalls, 1)
-		require.WithinDuration(t, before.Add(openAITransportErrorTempUnschedDuration), repo.tempUnschedCalls[0].until, time.Second)
+		require.WithinDuration(t, before.Add(tc.want), repo.tempUnschedCalls[0].until, time.Second)
 	}
 }

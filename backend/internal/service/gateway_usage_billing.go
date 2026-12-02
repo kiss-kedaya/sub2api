@@ -161,6 +161,11 @@ type postUsageBillingParams struct {
 	SubsiteFloorRate         float64
 	SubsiteSpreadEligible    bool
 	SubsiteSnapshot          *SubsiteSelfOperatedSnapshot
+	// DeductionKey identifies the committed billing request for balance-low
+	// notification dedup. It is set from the billing command so replays of the
+	// same deduction keep one notification key, while a later deduction that
+	// crosses the threshold again gets its own key.
+	DeductionKey string
 }
 
 // PlatformFromAPIKey 从 APIKey 关联的 Group 推导 platform 名称。
@@ -549,6 +554,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	// zero actual cost therefore finalizes through the refund transition even
 	// when the request completed or emitted output without a usage frame.
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if cmd != nil {
+		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
+	}
 	// buildUsageBillingCommand fingerprints the raw calculated amount before it
 	// quantizes the database command. Preserve that ordering for cross-version
 	// retries, then make every post-command consumer use the same NUMERIC(20,8)
@@ -877,7 +885,7 @@ func notifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result *Usag
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.CheckBalanceAfterDeduction(context.Background(), p.User, oldBalance, p.Cost.ActualCost)
+	deps.balanceNotifyService.CheckBalanceAfterDeductionWithKey(context.Background(), p.User, oldBalance, p.Cost.ActualCost, p.DeductionKey)
 }
 
 // resolveOldBalance returns the pre-deduction balance.

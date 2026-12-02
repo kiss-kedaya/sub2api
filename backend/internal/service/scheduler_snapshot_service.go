@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -422,7 +423,13 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 	// Cold misses are a shared slow path.  Only one caller performs the DB
 	// query and fenced cache publication for this bucket; waiters reuse its
 	// result and retain their own cancellation semantics.
-	resultCh := s.snapshotFallbackGroup.DoChan(bucket.String(), func() (any, error) {
+	resultCh := s.snapshotFallbackGroup.DoChan(bucket.String(), func() (result any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("scheduler db fallback panicked", "bucket", bucket.String(), "panic", recovered, "stack", string(debug.Stack()))
+				result, err = nil, fmt.Errorf("scheduler db fallback panicked: %v", recovered)
+			}
+		}()
 		fallbackCtx, cancel := s.fallbackQueryContext(ctx)
 		defer cancel()
 

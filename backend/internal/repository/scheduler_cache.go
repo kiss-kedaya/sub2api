@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/cespare/xxhash/v2"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -39,6 +41,9 @@ const (
 	// snapshotGraceTTLSeconds 旧快照过期的宽限期（秒）。
 	// 替代立即 DEL，让正在读取旧版本的 reader 有足够时间完成 ZRANGE。
 	snapshotGraceTTLSeconds = 60
+
+	// schedulerSharedLoadTimeout 是并发合并读取快照的上下文时限，不随单个调用方取消。
+	schedulerSharedLoadTimeout = 10 * time.Second
 )
 
 const (
@@ -227,6 +232,9 @@ type schedulerCache struct {
 	rdb            *redis.Client
 	mgetChunkSize  int
 	writeChunkSize int
+
+	// snapshotLoads 合并同一 (bucket, active) 的并发快照读取。
+	snapshotLoads singleflight.Group
 }
 
 func NewSchedulerCache(rdb *redis.Client) service.SchedulerCache {
@@ -249,35 +257,66 @@ func newSchedulerCacheWithChunkSizes(rdb *redis.Client, mgetChunkSize, writeChun
 
 func (c *schedulerCache) GetSnapshot(ctx context.Context, bucket service.SchedulerBucket) ([]*service.Account, bool, error) {
 	readyKey := schedulerBucketKey(schedulerReadyPrefix, bucket)
-	readyVal, err := c.rdb.Get(ctx, readyKey).Result()
-	if err == redis.Nil {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if readyVal != "1" {
-		return nil, false, nil
-	}
-
 	activeKey := schedulerBucketKey(schedulerActivePrefix, bucket)
-	activeVal, err := c.rdb.Get(ctx, activeKey).Result()
-	if err == redis.Nil {
-		return nil, false, nil
-	}
+	tags, err := c.rdb.MGet(ctx, readyKey, activeKey).Result()
 	if err != nil {
 		return nil, false, err
 	}
+	if len(tags) != 2 {
+		return nil, false, fmt.Errorf("unexpected scheduler snapshot tag count: got %d, want 2", len(tags))
+	}
+	readyVal, err := schedulerCacheOptionalString(tags[0])
+	if err != nil {
+		return nil, false, err
+	}
+	activeVal, err := schedulerCacheOptionalString(tags[1])
+	if err != nil {
+		return nil, false, err
+	}
+	if readyVal != "1" || activeVal == "" {
+		return nil, false, nil
+	}
 
+	loadKey := bucket.String() + "\x00" + activeVal
+	loadCtx := context.WithoutCancel(ctx)
+	results := c.snapshotLoads.DoChan(loadKey, recoverSchedulerSharedLoad("scheduler snapshot load", func() (any, error) {
+		sharedCtx, cancel := context.WithTimeout(loadCtx, schedulerSharedLoadTimeout)
+		defer cancel()
+		return c.loadSnapshotAccounts(sharedCtx, bucket, activeVal)
+	}))
+	select {
+	case result := <-results:
+		if result.Err != nil {
+			return nil, false, result.Err
+		}
+		loaded, _ := result.Val.([]*service.Account)
+		if loaded == nil {
+			return nil, false, nil
+		}
+		if !result.Shared {
+			return loaded, true, nil
+		}
+		// 并发合并命中时为每个等待方提供独立副本，防止调用方原地修改嵌套 map/指针互相污染。
+		cloned := make([]*service.Account, len(loaded))
+		for i, acc := range loaded {
+			cloned[i] = cloneDecodedCachedAccount(acc)
+		}
+		return cloned, true, nil
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+}
+
+func (c *schedulerCache) loadSnapshotAccounts(ctx context.Context, bucket service.SchedulerBucket, activeVal string) ([]*service.Account, error) {
 	snapshotKey := schedulerSnapshotKey(bucket, activeVal)
 	ids, err := c.rdb.ZRange(ctx, snapshotKey, 0, -1).Result()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if len(ids) == 0 {
 		// 空快照视为缓存未命中，触发数据库回退查询
 		// 这解决了新分组创建后立即绑定账号时的竞态条件问题
-		return nil, false, nil
+		return nil, nil
 	}
 
 	keys := make([]string, 0, len(ids))
@@ -288,29 +327,66 @@ func (c *schedulerCache) GetSnapshot(ctx context.Context, bucket service.Schedul
 	}
 	values, err := c.mgetChunked(ctx, keys)
 	if err != nil {
-		return nil, false, err
+		return nil, err
+	}
+	if len(values) != len(ids) {
+		return nil, fmt.Errorf("unexpected scheduler account metadata count: got %d, want %d", len(values), len(ids))
 	}
 	lastUsedValues, err := c.mgetChunked(ctx, lastUsedKeys)
 	if err != nil {
-		return nil, false, err
+		return nil, err
+	}
+	if len(lastUsedValues) != len(ids) {
+		return nil, fmt.Errorf("unexpected scheduler last_used value count: got %d, want %d", len(lastUsedValues), len(ids))
 	}
 
 	accounts := make([]*service.Account, 0, len(values))
 	for i, val := range values {
 		if val == nil {
-			return nil, false, nil
+			return nil, nil
 		}
 		account, err := decodeCachedAccount(val)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if err := applySchedulerLastUsed(account, lastUsedValues[i]); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		accounts = append(accounts, account)
 	}
+	return accounts, nil
+}
 
-	return accounts, true, nil
+// recoverSchedulerSharedLoad 包装合并加载：加载 panic 时记录堆栈并转成错误交给全部等待方。
+func recoverSchedulerSharedLoad(name string, load func() (any, error)) func() (any, error) {
+	return func() (result any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("scheduler shared load panicked", "load", name, "panic", recovered, "stack", string(debug.Stack()))
+				result, err = nil, fmt.Errorf("%s panicked: %v", name, recovered)
+			}
+		}()
+		return load()
+	}
+}
+
+func schedulerCacheOptionalString(val any) (string, error) {
+	if val == nil {
+		return "", nil
+	}
+	return schedulerCachePayload(val)
+}
+
+// schedulerCachePayload 取出 Redis 返回的字符串或字节载荷原文。
+func schedulerCachePayload(val any) (string, error) {
+	switch raw := val.(type) {
+	case string:
+		return raw, nil
+	case []byte:
+		return string(raw), nil
+	default:
+		return "", fmt.Errorf("unexpected account cache type: %T", val)
+	}
 }
 
 func (c *schedulerCache) CaptureBucketWriteToken(ctx context.Context, bucket service.SchedulerBucket) (service.SchedulerBucketWriteToken, error) {
@@ -1005,26 +1081,44 @@ func decodeCachedAccount(val any) (*service.Account, error) {
 	}
 }
 
+// schedulerAccountCacheWrite 是一个已编码、待写入的账号载荷。
+type schedulerAccountCacheWrite struct {
+	keyID       string
+	fullPayload []byte
+	metaPayload []byte
+}
+
+// schedulerCachedAccountPayload 是写前从 Redis 读回的旧载荷；present 为 false 表示键不存在。
+type schedulerCachedAccountPayload struct {
+	full        string
+	fullPresent bool
+	meta        string
+	metaPresent bool
+}
+
+// schedulerAccountCacheChange 描述一个账号相对 Redis 中旧载荷的变化。
+type schedulerAccountCacheChange struct {
+	fullChanged bool
+	metaChanged bool
+}
+
+// writeAccountIDs 分块写入整账号与精简记录，返回成功编码并写入的有序账号 ID。
+// 写入前按块读回旧载荷（完整记录与精简记录同批 MGET），只写入发生变化的账号：
+// 调度刷新反复写入相同内容时不再产生整键 SET，避免 AOF/复制放大。
+// 未变化的账号仍返回其 ID，调用方需要的成员列表不因此改变。
+// 读取失败时降级为原全量写（fail-open），确保缓存不会停留在旧值。
 func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service.Account) ([]int64, error) {
 	if len(accounts) == 0 {
 		return nil, nil
 	}
 
-	pipe := c.rdb.Pipeline()
-	accountIDs := make([]int64, 0, len(accounts))
-	pending := 0
-	flush := func() error {
-		if pending == 0 {
-			return nil
-		}
-		if _, err := pipe.Exec(ctx); err != nil {
-			return err
-		}
-		pipe = c.rdb.Pipeline()
-		pending = 0
-		return nil
+	chunkSize := c.writeChunkSize
+	if chunkSize <= 0 {
+		chunkSize = defaultSchedulerSnapshotWriteChunkSize
 	}
 
+	writes := make([]schedulerAccountCacheWrite, 0, len(accounts))
+	accountIDs := make([]int64, 0, len(accounts))
 	for _, account := range accounts {
 		fullPayload, metaPayload, err := marshalSchedulerCacheAccount(account)
 		if err != nil {
@@ -1034,28 +1128,130 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 			)
 			continue
 		}
-
-		id := strconv.FormatInt(account.ID, 10)
-		pipe.Set(ctx, schedulerAccountKey(id), fullPayload, 0)
-		pipe.Set(ctx, schedulerAccountMetaKey(id), metaPayload, 0)
+		writes = append(writes, schedulerAccountCacheWrite{
+			keyID:       strconv.FormatInt(account.ID, 10),
+			fullPayload: fullPayload,
+			metaPayload: metaPayload,
+		})
 		// Keep the hot LastUsedAt side key untouched: a lagging snapshot rebuild
 		// must not overwrite a newer scheduler update.
 		accountIDs = append(accountIDs, account.ID)
-		pending++
-		if pending >= c.writeChunkSize {
-			if err := flush(); err != nil {
-				return nil, err
-			}
-		}
+	}
+	if len(writes) == 0 {
+		return accountIDs, nil
 	}
 
-	if err := flush(); err != nil {
-		return nil, err
+	changes, hasChanges := c.planSchedulerAccountWrites(ctx, writes, chunkSize)
+	if !hasChanges {
+		return accountIDs, nil
+	}
+
+	for start := 0; start < len(writes); start += chunkSize {
+		end := min(start+chunkSize, len(writes))
+		chunk := writes[start:end]
+		pipe := c.rdb.Pipeline()
+		queued := 0
+		for offset := range chunk {
+			change := changes[start+offset]
+			if !change.fullChanged && !change.metaChanged {
+				continue
+			}
+			write := chunk[offset]
+			if change.fullChanged {
+				pipe.Set(ctx, schedulerAccountKey(write.keyID), write.fullPayload, 0)
+				queued++
+			}
+			if change.metaChanged {
+				pipe.Set(ctx, schedulerAccountMetaKey(write.keyID), write.metaPayload, 0)
+				queued++
+			}
+		}
+		if queued == 0 {
+			continue
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return accountIDs, nil
 }
 
+// planSchedulerAccountWrites 按块读回旧载荷并标记需要写入的账号。
+// 读取失败时把剩余块标记为全量写（fail-open），确保不漏写。
+func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes []schedulerAccountCacheWrite, chunkSize int) ([]schedulerAccountCacheChange, bool) {
+	changes := make([]schedulerAccountCacheChange, len(writes))
+	unconditional := false
+	hasChanges := false
+	for start := 0; start < len(writes); start += chunkSize {
+		end := min(start+chunkSize, len(writes))
+		chunk := writes[start:end]
+		var previous []schedulerCachedAccountPayload
+		if !unconditional {
+			cached, err := c.readSchedulerAccountPayloads(ctx, chunk)
+			if err != nil {
+				// 读失败时不能跳过任何账号，否则缓存可能停留在旧值；降级为原全量写。
+				slog.Warn("scheduler cache falls back to unconditional account writes", "error", err)
+				unconditional = true
+			} else {
+				previous = cached
+			}
+		}
+		for offset := range chunk {
+			change := schedulerAccountCacheChange{fullChanged: true, metaChanged: true}
+			if !unconditional {
+				cached := previous[offset]
+				change.fullChanged = !cached.fullPresent || cached.full != string(chunk[offset].fullPayload)
+				change.metaChanged = !cached.metaPresent || cached.meta != string(chunk[offset].metaPayload)
+			}
+			changes[start+offset] = change
+			if change.fullChanged || change.metaChanged {
+				hasChanges = true
+			}
+		}
+	}
+	return changes, hasChanges
+}
+
+// readSchedulerAccountPayloads 读回一批账号的完整与精简记录旧值，键顺序与 writes 一致。
+func (c *schedulerCache) readSchedulerAccountPayloads(ctx context.Context, writes []schedulerAccountCacheWrite) ([]schedulerCachedAccountPayload, error) {
+	keys := make([]string, 0, len(writes)*2)
+	for _, write := range writes {
+		keys = append(keys, schedulerAccountKey(write.keyID), schedulerAccountMetaKey(write.keyID))
+	}
+	values, err := c.mgetChunked(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	if len(values) != len(keys) {
+		return nil, fmt.Errorf("scheduler cache read %d cached payloads for %d keys", len(values), len(keys))
+	}
+	cached := make([]schedulerCachedAccountPayload, len(writes))
+	for index := range writes {
+		if raw := values[index*2]; raw != nil {
+			payload, err := schedulerCachePayload(raw)
+			if err != nil {
+				return nil, err
+			}
+			cached[index].full = payload
+			cached[index].fullPresent = true
+		}
+		if raw := values[index*2+1]; raw != nil {
+			payload, err := schedulerCachePayload(raw)
+			if err != nil {
+				return nil, err
+			}
+			cached[index].meta = payload
+			cached[index].metaPresent = true
+		}
+	}
+	return cached, nil
+}
+
 func marshalSchedulerCacheAccount(account service.Account) ([]byte, []byte, error) {
+	// Hydration needs account configuration and group membership, not expanded
+	// group objects (also repeated in AccountGroups). Keep the caller's graph intact.
+	account.Groups = nil
+	account.AccountGroups = filterSchedulerAccountGroups(account.AccountGroups)
 	fullPayload, err := json.Marshal(account)
 	if err != nil {
 		return nil, nil, fmt.Errorf("marshal account: %w", err)
@@ -1072,21 +1268,29 @@ func (c *schedulerCache) mgetChunked(ctx context.Context, keys []string) ([]any,
 		return []any{}, nil
 	}
 
-	out := make([]any, 0, len(keys))
 	chunkSize := c.mgetChunkSize
 	if chunkSize <= 0 {
 		chunkSize = defaultSchedulerSnapshotMGetChunkSize
 	}
+	if len(keys) <= chunkSize {
+		return c.rdb.MGet(ctx, keys...).Result()
+	}
+	// 多个分块的 MGET 放在同一个 pipeline 里，一次往返发出。
+	pipe := c.rdb.Pipeline()
+	cmds := make([]*redis.SliceCmd, 0, (len(keys)+chunkSize-1)/chunkSize)
 	for start := 0; start < len(keys); start += chunkSize {
 		end := start + chunkSize
 		if end > len(keys) {
 			end = len(keys)
 		}
-		part, err := c.rdb.MGet(ctx, keys[start:end]...).Result()
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, part...)
+		cmds = append(cmds, pipe.MGet(ctx, keys[start:end]...))
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(keys))
+	for _, cmd := range cmds {
+		out = append(out, cmd.Val()...)
 	}
 	return out, nil
 }
