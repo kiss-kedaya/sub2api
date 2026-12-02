@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"strconv"
@@ -311,8 +312,9 @@ func isPassthroughJSONErrorBody(body []byte) bool {
 func ResolvePassthroughJSONContentType(headers http.Header) string {
 	if headers != nil {
 		if ct := strings.TrimSpace(headers.Get("Content-Type")); ct != "" && !strings.ContainsAny(ct, "\r\n") {
-			lower := strings.ToLower(ct)
-			if strings.HasPrefix(lower, "application/json") || strings.Contains(lower, "+json") {
+			mediaType, _, err := mime.ParseMediaType(ct)
+			if err == nil && (mediaType == "application/json" ||
+				(strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))) {
 				return ct
 			}
 		}

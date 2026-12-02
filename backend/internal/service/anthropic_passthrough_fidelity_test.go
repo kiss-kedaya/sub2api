@@ -454,6 +454,32 @@ func TestExtractUpstreamErrorMessage_StringErrorField(t *testing.T) {
 	require.Equal(t, "Overloaded", msg)
 }
 
+func TestResolvePassthroughJSONContentType(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "plain application/json", raw: "application/json", want: "application/json"},
+		{name: "with charset", raw: "application/json; charset=utf-8", want: "application/json; charset=utf-8"},
+		{name: "application problem+json", raw: "application/problem+json; charset=utf-8", want: "application/problem+json; charset=utf-8"},
+		{name: "rejects html smuggling +json in parameter", raw: `text/html; profile="+json"`, want: "application/json"},
+		{name: "rejects application/json-seq", raw: "application/json-seq", want: "application/json"},
+		{name: "rejects text/plain", raw: "text/plain; charset=utf-8", want: "application/json"},
+		{name: "rejects CRLF injection", raw: "application/json\r\nX-Test: 1", want: "application/json"},
+		{name: "empty defaults", raw: "", want: "application/json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			if tc.raw != "" {
+				h.Set("Content-Type", tc.raw)
+			}
+			require.Equal(t, tc.want, ResolvePassthroughJSONContentType(h))
+		})
+	}
+}
+
 func TestAnthropicPassthrough_FailoverStampsAnthropicPassthroughAndCountTokensErrorPassthrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
