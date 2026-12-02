@@ -231,11 +231,14 @@ func (h *CryptoHandler) AdminGetCreditRate(c *gin.Context) {
 		Mode:            effectiveMode,
 		ConfiguredMode:  cfg.EffectiveCreditRateMode(),
 		CustomRate:      cfg.CreditMultiplier,
+		BonusPercent:    cfg.EffectiveCreditBonusPercent(),
 		CacheTTLSeconds: cryptopay.OKXC2CRateCacheTTLSeconds,
 	}
 	if effectiveMode == cryptopay.CreditRateModeCustom {
-		rate := cfg.CreditMultiplier
-		preview.EffectiveRate = &rate
+		baseRate := cfg.CreditMultiplier
+		effectiveRate := cryptopay.ApplyCreditBonusFloat(baseRate, preview.BonusPercent)
+		preview.BaseRate = &baseRate
+		preview.EffectiveRate = &effectiveRate
 		preview.Source = cryptopay.CreditRateModeCustom
 	} else {
 		preview.Error = "crypto rate service unavailable"

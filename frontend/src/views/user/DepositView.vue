@@ -135,15 +135,30 @@
             <dl class="deposit-view__terms">
               <div v-if="selectedMarketPriced">
                 <dt>{{ t('deposit.settlementLabel') }}</dt>
-                <dd class="deposit-view__settlement">{{ t('deposit.settlementMarket') }}</dd>
+                <dd class="deposit-view__settlement">
+                  {{ t('deposit.settlementMarket') }}
+                  <span v-if="creditBonusPercent > 0" class="deposit-view__bonus-badge" data-testid="deposit-rate-bonus-badge">
+                    {{ t('deposit.settlementBonusBadge', { percent: formattedBonusPercent }) }}
+                  </span>
+                </dd>
               </div>
               <div v-else-if="selectedFixedRate !== null">
                 <dt>{{ t('deposit.rateLabel') }}</dt>
-                <dd>1 {{ rateUnit }} <span>= {{ selectedFixedRate }} {{ t('deposit.balanceUnits') }}</span></dd>
+                <dd>
+                  1 {{ rateUnit }} <span>= {{ formattedFixedRate }} {{ t('deposit.balanceUnits') }}</span>
+                  <span v-if="creditBonusPercent > 0" class="deposit-view__bonus-badge" data-testid="deposit-rate-bonus-badge">
+                    {{ t('deposit.rateBonusBadge', { percent: formattedBonusPercent }) }}
+                  </span>
+                </dd>
               </div>
               <div v-else-if="isOkxC2CRate" data-testid="deposit-rate-okx-pending">
                 <dt>{{ t('deposit.rateLabel') }}</dt>
-                <dd class="deposit-view__settlement">{{ t('deposit.settlementOkxPending') }}</dd>
+                <dd class="deposit-view__settlement">
+                  {{ t('deposit.settlementOkxPending') }}
+                  <span v-if="creditBonusPercent > 0" class="deposit-view__bonus-badge" data-testid="deposit-rate-bonus-badge">
+                    {{ t('deposit.settlementBonusBadge', { percent: formattedBonusPercent }) }}
+                  </span>
+                </dd>
               </div>
               <div>
                 <dt>{{ selectedMarketPriced ? t('deposit.minLabelUsd') : t('deposit.minLabel') }}</dt>
@@ -517,6 +532,18 @@ const selectedFixedRate = computed<number | null>(() => {
   const legacyRate = info.value?.rate
   return typeof legacyRate === 'number' && Number.isFinite(legacyRate) ? legacyRate : null
 })
+
+const formattedFixedRate = computed(() => {
+  if (selectedFixedRate.value === null) return ''
+  return Number(selectedFixedRate.value.toFixed(5)).toString()
+})
+
+const creditBonusPercent = computed(() => {
+  const value = info.value?.bonus_percent
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+})
+
+const formattedBonusPercent = computed(() => Number(creditBonusPercent.value.toFixed(4)).toString())
 
 // Display-only market quote ("about $3210.12"). Empty when the backend could
 // not reach the price feed: the page then shows no reference line at all.
@@ -1148,6 +1175,7 @@ onUnmounted(() => {
 .deposit-view__terms dd { margin-top: .5rem; font-size: 1.1875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .deposit-view__terms dd span { font-size: .8125rem; font-weight: 400; }
 .deposit-view__terms dd.deposit-view__settlement { font-size: .9375rem; line-height: 1.55; font-weight: 600; }
+.deposit-view__terms dd .deposit-view__bonus-badge { display: flex; align-items: center; width: fit-content; margin-top: .375rem; padding: .15rem .55rem; border-radius: 999px; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 28%, transparent); background: color-mix(in oklab, var(--app-amount-positive) 12%, transparent); color: var(--app-amount-positive); font-size: .75rem; font-weight: 600; line-height: 1.4; }
 .deposit-view__reference { margin-top: .75rem; color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; font-variant-numeric: tabular-nums; line-height: 1.6; }
 .deposit-view__confirmation { display: flex; align-items: flex-start; gap: .625rem; margin-top: .5rem; padding: 1rem; border-radius: .5rem; background: color-mix(in oklab, var(--app-amount-positive) 7%, transparent); }
 .deposit-view__confirmation-dot { width: .375rem; height: .375rem; flex-shrink: 0; margin-top: .4rem; background: var(--app-amount-positive); border-radius: 50%; }
@@ -1223,7 +1251,9 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__qr-wrap { justify-self: center; }
   .deposit-view__terms { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .deposit-view__terms > div { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  .deposit-view__terms dt { flex-shrink: 0; white-space: nowrap; }
   .deposit-view__terms dd { margin-top: 0; font-size: 1rem; text-align: right; }
+  .deposit-view__terms dd .deposit-view__bonus-badge { margin-left: auto; }
   .deposit-view__callout { max-width: none; }
   .deposit-view__hash-row { width: 100%; max-width: 100%; justify-content: space-between; }
   .deposit-view__progress { max-width: none; }

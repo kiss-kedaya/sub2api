@@ -253,4 +253,28 @@ func TestCreditDepositFreezesCreditRateInSnapshot(t *testing.T) {
 	require.Equal(t, "6.617", order.ProviderSnapshot["credit_rate"])
 	require.Equal(t, CreditRateModeOKXC2C, order.ProviderSnapshot["credit_rate_source"])
 	require.Equal(t, observedAt.Format(time.RFC3339), order.ProviderSnapshot["credit_rate_at"])
+	require.NotContains(t, order.ProviderSnapshot, "credit_base_rate")
+	require.NotContains(t, order.ProviderSnapshot, "credit_bonus_percent")
+}
+
+func TestCreditDepositFreezesCreditBonusInSnapshot(t *testing.T) {
+	creditor, req := newCreditTest(t)
+	ctx := t.Context()
+	observedAt := time.Date(2026, 12, 3, 2, 22, 34, 0, time.UTC)
+	req.CreditUSDT = 667.206
+	req.CreditRate = "6.67206"
+	req.CreditBaseRate = "6.606"
+	req.CreditBonusPercent = 1
+	req.CreditRateSource = CreditRateModeOKXC2C
+	req.CreditRateAt = observedAt
+
+	require.NoError(t, creditor.CreditDeposit(ctx, req))
+
+	order, err := creditor.entClient.PaymentOrder.Query().Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "6.67206", order.ProviderSnapshot["credit_rate"])
+	require.Equal(t, "6.606", order.ProviderSnapshot["credit_base_rate"])
+	require.Equal(t, float64(1), order.ProviderSnapshot["credit_bonus_percent"])
+	require.Equal(t, CreditRateModeOKXC2C, order.ProviderSnapshot["credit_rate_source"])
+	require.Equal(t, observedAt.Format(time.RFC3339), order.ProviderSnapshot["credit_rate_at"])
 }

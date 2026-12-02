@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -178,4 +179,106 @@ func TestServiceCreditRatePreviewAndDepositInfoOKXC2C(t *testing.T) {
 	sFail.attachCreditRate(t.Context(), cfg, failInfo)
 	require.Nil(t, depositInfoAsset(t, failInfo, ChainEthereum, "USDT").Rate)
 	require.Equal(t, CreditRateModeOKXC2C, failInfo.RateSource)
+}
+
+func TestCreditBonusPercentNormalizationMathPreviewAndAdapter(t *testing.T) {
+	restore := usdtrate.SetAllowPrivateForTest(true)
+	t.Cleanup(restore)
+
+	// Bounds and -0 normalization.
+	negZero := math.Copysign(0, -1)
+	normZero, err := NormalizeConfig(CryptoConfig{CreditBonusPercent: negZero})
+	require.NoError(t, err)
+	require.Equal(t, 0.0, normZero.CreditBonusPercent)
+	require.False(t, math.Signbit(normZero.CreditBonusPercent))
+
+	normOne, err := NormalizeConfig(CryptoConfig{CreditBonusPercent: 1.5})
+	require.NoError(t, err)
+	require.Equal(t, 1.5, normOne.CreditBonusPercent)
+
+	normMax, err := NormalizeConfig(CryptoConfig{CreditBonusPercent: 100})
+	require.NoError(t, err)
+	require.Equal(t, 100.0, normMax.CreditBonusPercent)
+
+	for _, bad := range []float64{-0.01, -1, 100.01, 500, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		_, err := NormalizeConfig(CryptoConfig{CreditBonusPercent: bad})
+		require.Error(t, err, "invalid bonus percent must fail: %v", bad)
+	}
+
+	// Patch preserves omitted bonus and applies explicit updates (including reset to 0).
+	base := DefaultCryptoConfig()
+	base.CreditBonusPercent = 1.0
+	minAmt := 2.0
+	kept := CryptoConfigPatch{CreditMinAmount: &minAmt}.Apply(base)
+	require.Equal(t, 1.0, kept.CreditBonusPercent)
+	zero := 0.0
+	cleared := CryptoConfigPatch{CreditBonusPercent: &zero}.Apply(base)
+	require.Equal(t, 0.0, cleared.CreditBonusPercent)
+
+	// Exact decimal math: 6.606 * 1.01 = 6.67206; 6.7 * 1.01 = 6.767.
+	require.Equal(t, "6.67206", ApplyCreditBonus(decimal.RequireFromString("6.606"), 1).String())
+	require.Equal(t, "6.767", ApplyCreditBonus(decimal.RequireFromString("6.7"), 1).String())
+	require.Equal(t, "6.606", ApplyCreditBonus(decimal.RequireFromString("6.606"), 0).String())
+	require.Equal(t, "6.606", ApplyCreditBonus(decimal.RequireFromString("6.606"), -5).String())
+	require.Equal(t, "6.606", ApplyCreditBonus(decimal.RequireFromString("6.606"), 101).String())
+	require.InDelta(t, 6.67206, ApplyCreditBonusFloat(6.606, 1), 1e-12)
+
+	// End-to-end with OKX C2C feed returning average 6.606 (6.60 x4 + 6.61 x6) and +1% bonus.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(okxC2CFixturePayload(
+			"6.60", "6.60", "6.60", "6.60", "6.61", "6.61", "6.61", "6.61", "6.61", "6.61",
+		))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := depositInfoConfig()
+	cfg.CreditMultiplier = 6.7
+	cfg.CreditBonusPercent = 1
+	cfg.CreditRateMode = CreditRateModeOKXC2C
+	cfg.OKXC2CPriceURL = srv.URL
+	s := &Service{config: cfg}
+
+	// Custom mode preview reflects +1% bonus (6.7 -> 6.767).
+	customPreview := s.CreditRatePreview(t.Context(), CreditRateModeCustom, false)
+	require.Equal(t, 1.0, customPreview.BonusPercent)
+	require.NotNil(t, customPreview.BaseRate)
+	require.Equal(t, 6.7, *customPreview.BaseRate)
+	require.NotNil(t, customPreview.EffectiveRate)
+	require.InDelta(t, 6.767, *customPreview.EffectiveRate, 1e-9)
+
+	// OKX C2C mode preview reflects +1% bonus (6.606 -> 6.67206).
+	okxPreview := s.CreditRatePreview(t.Context(), CreditRateModeOKXC2C, false)
+	require.Empty(t, okxPreview.Error)
+	require.Equal(t, 1.0, okxPreview.BonusPercent)
+	require.NotNil(t, okxPreview.BaseRate)
+	require.InDelta(t, 6.606, *okxPreview.BaseRate, 1e-9)
+	require.NotNil(t, okxPreview.EffectiveRate)
+	require.InDelta(t, 6.67206, *okxPreview.EffectiveRate, 1e-9)
+
+	// Ledger adapter quotes full-precision effective rate + base rate + bonus metadata.
+	ledgerQuote, err := s.liveCreditRateProvider(cfg).Quote(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "6.67206", ledgerQuote.Rate.String())
+	require.Equal(t, "6.606", ledgerQuote.BaseRate.String())
+	require.Equal(t, 1.0, ledgerQuote.BonusPercent)
+
+	// User DepositInfo carries boosted stablecoin rate + bonus_percent while leaving ETH market_priced.
+	info := buildDepositInfo(cfg, depositInfoAssigned())
+	require.Equal(t, 1.0, info.BonusPercent)
+	s.attachCreditRate(t.Context(), cfg, info)
+	usdt := depositInfoAsset(t, info, ChainEthereum, "USDT")
+	require.NotNil(t, usdt.Rate)
+	require.InDelta(t, 6.67206, *usdt.Rate, 1e-9)
+	eth := depositInfoAsset(t, info, ChainEthereum, "ETH")
+	require.True(t, eth.MarketPriced)
+	require.Nil(t, eth.Rate)
+
+	// Custom mode DepositInfo also carries boosted rate (6.7 -> 6.767) and bonus_percent.
+	customCfg := cfg
+	customCfg.CreditRateMode = CreditRateModeCustom
+	customInfo := buildDepositInfo(customCfg, depositInfoAssigned())
+	require.Equal(t, 1.0, customInfo.BonusPercent)
+	customUSDT := depositInfoAsset(t, customInfo, ChainEthereum, "USDT")
+	require.NotNil(t, customUSDT.Rate)
+	require.InDelta(t, 6.767, *customUSDT.Rate, 1e-9)
 }

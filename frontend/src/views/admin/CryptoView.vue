@@ -306,6 +306,49 @@
                     />
                   </UFormField>
                   <USeparator />
+                  <UFormField
+                    :label="t('admin.crypto.creditBonusPercent')"
+                    :description="t('admin.crypto.creditBonusPercentHint')"
+                    :error="creditBonusPercentError || false"
+                    class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
+                    :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
+                  >
+                    <div class="w-full space-y-2">
+                      <UInput
+                        v-model.number="config.credit_bonus_percent"
+                        data-testid="crypto-credit-bonus-percent"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        placeholder="0"
+                        class="w-full"
+                      >
+                        <template #trailing>
+                          <span class="text-xs font-medium text-muted select-none">%</span>
+                        </template>
+                      </UInput>
+                      <div class="flex flex-wrap gap-1.5" data-testid="crypto-credit-bonus-presets">
+                        <button
+                          v-for="preset in CREDIT_BONUS_PRESETS"
+                          :key="preset"
+                          type="button"
+                          :data-testid="`crypto-credit-bonus-preset-${preset}`"
+                          :aria-pressed="isCreditBonusPresetActive(preset)"
+                          :class="[
+                            'inline-flex items-center justify-center min-h-7 px-2.5 rounded-lg border text-xs tabular-nums transition-colors cursor-pointer',
+                            isCreditBonusPresetActive(preset)
+                              ? 'border-primary/40 bg-primary/10 text-primary font-semibold'
+                              : 'border-default bg-default/80 text-muted hover:text-highlighted hover:border-accented'
+                          ]"
+                          @click="setCreditBonusPreset(preset)"
+                        >
+                          {{ preset === 0 ? '0%' : `+${preset}%` }}
+                        </button>
+                      </div>
+                    </div>
+                  </UFormField>
+                  <USeparator />
                   <div
                     class="min-w-0 max-w-full rounded-xl border border-default bg-elevated/40 p-4 space-y-3"
                     data-testid="crypto-credit-rate-preview"
@@ -323,13 +366,23 @@
                           {{ t('admin.crypto.creditRateSourceCustom') }}
                         </UBadge>
                         <UBadge
-                          v-else-if="creditRatePreview?.effective_rate"
-                          :color="creditRatePreview.cached ? 'success' : 'primary'"
+                          v-else-if="okxBaseRate !== null"
+                          :color="creditRatePreview?.cached ? 'success' : 'primary'"
                           variant="subtle"
                           size="xs"
-                          :icon="creditRatePreview.cached ? 'i-lucide-database' : 'i-lucide-sparkles'"
+                          :icon="creditRatePreview?.cached ? 'i-lucide-database' : 'i-lucide-sparkles'"
                         >
-                          {{ creditRatePreview.cached ? t('admin.crypto.creditRateSourceOkxCached') : t('admin.crypto.creditRateSourceOkxFresh') }}
+                          {{ creditRatePreview?.cached ? t('admin.crypto.creditRateSourceOkxCached') : t('admin.crypto.creditRateSourceOkxFresh') }}
+                        </UBadge>
+                        <UBadge
+                          v-if="effectiveCreditBonusPercent > 0"
+                          color="success"
+                          variant="subtle"
+                          size="xs"
+                          icon="i-lucide-gift"
+                          data-testid="crypto-credit-rate-bonus-badge"
+                        >
+                          {{ t('admin.crypto.creditRateBonusBadge', { percent: formatBonusPercent(effectiveCreditBonusPercent) }) }}
                         </UBadge>
                         <UBadge
                           v-if="creditRateModeUnsaved"
@@ -359,27 +412,41 @@
                       <p class="text-base font-semibold tabular-nums text-highlighted" data-testid="crypto-credit-rate-value">
                         {{ customRatePreviewText }}
                       </p>
+                      <p
+                        v-if="customBonusBreakdownText"
+                        class="text-xs tabular-nums text-muted"
+                        data-testid="crypto-credit-rate-bonus-breakdown"
+                      >
+                        {{ customBonusBreakdownText }}
+                      </p>
                     </template>
                     <template v-else>
                       <p v-if="loadingCreditRate && !creditRatePreview" class="text-sm text-muted">
                         {{ t('admin.crypto.creditRatePreviewRefreshing') }}
                       </p>
-                      <template v-else-if="creditRatePreview?.effective_rate">
+                      <template v-else-if="okxEffectiveRate !== null">
                         <p class="text-base font-semibold tabular-nums text-highlighted" data-testid="crypto-credit-rate-value">
-                          {{ t('admin.crypto.creditRateEffective', { rate: formatCreditRate(creditRatePreview.effective_rate) }) }}
+                          {{ t('admin.crypto.creditRateEffective', { rate: formatCreditRate(okxEffectiveRate) }) }}
+                        </p>
+                        <p
+                          v-if="okxBonusBreakdownText"
+                          class="text-xs tabular-nums text-muted"
+                          data-testid="crypto-credit-rate-bonus-breakdown"
+                        >
+                          {{ okxBonusBreakdownText }}
                         </p>
                         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-                          <span v-if="creditRatePreview.sample_count">
+                          <span v-if="creditRatePreview?.sample_count">
                             {{ t('admin.crypto.creditRateSamples', { count: creditRatePreview.sample_count, total: creditRatePreview.total_orders ?? creditRatePreview.sample_count }) }}
                           </span>
-                          <span v-if="creditRatePreview.observed_at">
+                          <span v-if="creditRatePreview?.observed_at">
                             {{ t('admin.crypto.creditRateObservedAt', { time: fmtTime(creditRatePreview.observed_at) }) }}
                           </span>
-                          <span v-if="creditRatePreview.expires_at">
+                          <span v-if="creditRatePreview?.expires_at">
                             {{ t('admin.crypto.creditRateExpiresAt', { time: fmtTime(creditRatePreview.expires_at) }) }}
                           </span>
                         </div>
-                        <div v-if="creditRatePreview.sample_prices?.length" class="flex flex-wrap gap-1.5" data-testid="crypto-credit-rate-samples">
+                        <div v-if="creditRatePreview?.sample_prices?.length" class="flex flex-wrap gap-1.5" data-testid="crypto-credit-rate-samples">
                           <span
                             v-for="(price, idx) in creditRatePreview.sample_prices"
                             :key="`${idx}-${price}`"
@@ -2100,9 +2167,20 @@ const loadingCreditRate = ref(false)
 const creditRateError = ref('')
 let creditRateRequestSeq = 0
 
+const CREDIT_BONUS_PRESETS = [0, 1, 2, 5] as const
+
 function formatCreditRate(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—'
+  return Number(value.toFixed(5)).toString()
+}
+
+function formatBonusPercent(value: number): string {
   return Number(value.toFixed(4)).toString()
+}
+
+function applyBonusToRate(base: number, bonusPercent: number): number {
+  if (bonusPercent <= 0) return base
+  return Number((base * (1 + bonusPercent / 100)).toFixed(5))
 }
 
 function validateCreditMultiplier(raw: unknown): string {
@@ -2113,21 +2191,106 @@ function validateCreditMultiplier(raw: unknown): string {
   return ''
 }
 
+function validateCreditBonusPercent(raw: unknown): string {
+  if (raw === '' || raw === null || raw === undefined) {
+    return t('admin.crypto.creditBonusPercentInvalid')
+  }
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value < 0 || value > 100) {
+    return t('admin.crypto.creditBonusPercentInvalid')
+  }
+  return ''
+}
+
 const creditMultiplierError = computed(() => {
   if (!config.value || (config.value.credit_rate_mode ?? 'custom') === 'okx_c2c') return ''
   return validateCreditMultiplier(config.value.credit_multiplier)
 })
 
+const creditBonusPercentError = computed(() => {
+  if (!config.value) return ''
+  return validateCreditBonusPercent(config.value.credit_bonus_percent)
+})
+
+const effectiveCreditBonusPercent = computed(() => {
+  if (!config.value || creditBonusPercentError.value) return 0
+  const value = Number(config.value.credit_bonus_percent)
+  return Number.isFinite(value) && value > 0 && value <= 100 ? value : 0
+})
+
+function isCreditBonusPresetActive(preset: number): boolean {
+  if (!config.value || creditBonusPercentError.value) return false
+  return Number(config.value.credit_bonus_percent ?? 0) === preset
+}
+
+function setCreditBonusPreset(preset: number) {
+  if (!config.value) return
+  config.value.credit_bonus_percent = preset
+}
+
 const creditRateModeUnsaved = computed(() => {
   if (!config.value || !loadedSnapshot.value) return false
-  return (config.value.credit_rate_mode ?? 'custom') !== (loadedSnapshot.value.credit_rate_mode ?? 'custom')
+  const modeChanged = (config.value.credit_rate_mode ?? 'custom') !== (loadedSnapshot.value.credit_rate_mode ?? 'custom')
+  const bonusChanged = Number(config.value.credit_bonus_percent ?? 0) !== Number(loadedSnapshot.value.credit_bonus_percent ?? 0)
+  const multiplierChanged =
+    (config.value.credit_rate_mode ?? 'custom') !== 'okx_c2c' &&
+    Number(config.value.credit_multiplier) !== Number(loadedSnapshot.value.credit_multiplier)
+  return modeChanged || bonusChanged || multiplierChanged
+})
+
+const customBaseRate = computed<number | null>(() => {
+  if (!config.value) return null
+  const rate = Number(config.value.credit_multiplier)
+  return Number.isFinite(rate) && rate > 0 && rate <= 1000 ? rate : null
+})
+
+const customEffectiveRate = computed<number | null>(() => {
+  if (customBaseRate.value === null) return null
+  return applyBonusToRate(customBaseRate.value, effectiveCreditBonusPercent.value)
 })
 
 const customRatePreviewText = computed(() => {
-  if (!config.value) return '—'
-  const rate = Number(config.value.credit_multiplier)
-  if (!Number.isFinite(rate) || rate <= 0 || rate > 1000) return '—'
-  return t('admin.crypto.creditRateEffective', { rate: formatCreditRate(rate) })
+  if (customEffectiveRate.value === null) return '—'
+  return t('admin.crypto.creditRateEffective', { rate: formatCreditRate(customEffectiveRate.value) })
+})
+
+const customBonusBreakdownText = computed(() => {
+  if (customBaseRate.value === null || customEffectiveRate.value === null || effectiveCreditBonusPercent.value <= 0) {
+    return ''
+  }
+  return t('admin.crypto.creditRateBonusBreakdown', {
+    base: formatCreditRate(customBaseRate.value),
+    percent: formatBonusPercent(effectiveCreditBonusPercent.value),
+    effective: formatCreditRate(customEffectiveRate.value)
+  })
+})
+
+const okxBaseRate = computed<number | null>(() => {
+  const preview = creditRatePreview.value
+  if (!preview) return null
+  if (typeof preview.base_rate === 'number' && Number.isFinite(preview.base_rate) && preview.base_rate > 0) {
+    return preview.base_rate
+  }
+  if (typeof preview.effective_rate === 'number' && Number.isFinite(preview.effective_rate) && preview.effective_rate > 0) {
+    return preview.effective_rate
+  }
+  return null
+})
+
+const okxEffectiveRate = computed<number | null>(() => {
+  if (okxBaseRate.value === null) return null
+  return applyBonusToRate(okxBaseRate.value, effectiveCreditBonusPercent.value)
+})
+
+const okxBonusBreakdownText = computed(() => {
+  if (okxBaseRate.value === null || okxEffectiveRate.value === null || effectiveCreditBonusPercent.value <= 0) {
+    return ''
+  }
+  return t('admin.crypto.creditRateBonusBreakdown', {
+    base: formatCreditRate(okxBaseRate.value),
+    percent: formatBonusPercent(effectiveCreditBonusPercent.value),
+    effective: formatCreditRate(okxEffectiveRate.value)
+  })
 })
 
 async function loadCreditRatePreview(options?: { mode?: CreditRateMode; refresh?: boolean }) {
@@ -2346,6 +2509,7 @@ async function loadConfig() {
       credit_min_amount: loaded.credit_min_amount ?? 0.001,
       credit_max_amount: loaded.credit_max_amount ?? 10000,
       credit_multiplier: loaded.credit_multiplier ?? 6.7,
+      credit_bonus_percent: loaded.credit_bonus_percent ?? 0,
       credit_rate_mode: loaded.credit_rate_mode === 'okx_c2c' ? 'okx_c2c' : 'custom',
       okx_c2c_price_url: loaded.okx_c2c_price_url ?? '',
       native_price_url: loaded.native_price_url ?? '',
@@ -2408,6 +2572,7 @@ const RISKY_FIELDS: Array<{ key: keyof CryptoConfig; label: string }> = [
   { key: 'sweep_concurrency', label: 'admin.crypto.sweepConcurrency' },
   { key: 'credit_rate_mode', label: 'admin.crypto.creditRateMode' },
   { key: 'credit_multiplier', label: 'admin.crypto.creditMultiplier' },
+  { key: 'credit_bonus_percent', label: 'admin.crypto.creditBonusPercent' },
   { key: 'okx_c2c_price_url', label: 'admin.crypto.okxC2cPriceUrl' },
   { key: 'native_price_url', label: 'admin.crypto.nativePriceUrl' },
   { key: 'chains', label: 'admin.crypto.chains' },
@@ -2466,6 +2631,9 @@ function formatChange(value: unknown, key?: keyof CryptoConfig): string {
   if (key === 'credit_rate_mode') {
     return value === 'okx_c2c' ? t('admin.crypto.creditRateModeOkx') : t('admin.crypto.creditRateModeCustom')
   }
+  if (key === 'credit_bonus_percent') {
+    return `${value}%`
+  }
   if (typeof value === 'boolean') return value ? t('common.enabled') : t('common.disabled')
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
@@ -2479,6 +2647,13 @@ async function saveConfig() {
     const multiplierErr = validateCreditMultiplier(patch.credit_multiplier)
     if (multiplierErr) {
       appStore.showError(multiplierErr)
+      return
+    }
+  }
+  if ('credit_bonus_percent' in patch) {
+    const bonusErr = validateCreditBonusPercent(patch.credit_bonus_percent)
+    if (bonusErr) {
+      appStore.showError(bonusErr)
       return
     }
   }
@@ -2549,7 +2724,7 @@ async function saveConfig() {
       configSaved.value = true
       // Stored, but a sweep or scan in progress delays the apply. It is not a failure.
       if (!result.applied) appStore.showInfo(t('admin.crypto.saveApplyDeferred'), 10000)
-      if (snapshot.credit_rate_mode === 'okx_c2c' && ('credit_rate_mode' in patch || 'okx_c2c_price_url' in patch)) {
+      if (snapshot.credit_rate_mode === 'okx_c2c' && ('credit_rate_mode' in patch || 'okx_c2c_price_url' in patch || 'credit_bonus_percent' in patch)) {
         void loadCreditRatePreview({ mode: 'okx_c2c', refresh: 'okx_c2c_price_url' in patch })
       }
       await loadWalletStatus()

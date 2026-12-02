@@ -8,6 +8,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"log/slog"
 	"maps"
+	"math"
 	"math/big"
 	"slices"
 	"sort"
@@ -1744,6 +1745,9 @@ type DepositInfo struct {
 	// RateUpdatedAt is the RFC3339 observation timestamp for the cached OKX
 	// C2C rate when RateSource == "okx_c2c".
 	RateUpdatedAt string `json:"rate_updated_at,omitempty"`
+	// BonusPercent is the optional extra bonus percentage (e.g. 1 => +1%)
+	// applied on top of the base USDT/USD conversion rate. Omitted when 0.
+	BonusPercent float64 `json:"bonus_percent,omitempty"`
 }
 
 // OKXC2CRateCacheTTLSeconds exposes the 10-minute OKX C2C cache TTL in seconds.
@@ -1755,6 +1759,8 @@ type CreditRatePreview struct {
 	Mode            string   `json:"mode"`
 	ConfiguredMode  string   `json:"configured_mode"`
 	CustomRate      float64  `json:"custom_rate"`
+	BonusPercent    float64  `json:"bonus_percent"`
+	BaseRate        *float64 `json:"base_rate,omitempty"`
 	EffectiveRate   *float64 `json:"effective_rate,omitempty"`
 	Source          string   `json:"source,omitempty"`
 	Cached          bool     `json:"cached"`
@@ -1768,12 +1774,17 @@ type CreditRatePreview struct {
 }
 
 type ledgerCreditRateAdapter struct {
-	mode       string
-	multiplier float64
-	provider   *usdtrate.Provider
+	mode         string
+	multiplier   float64
+	bonusPercent float64
+	provider     *usdtrate.Provider
 }
 
 func (a ledgerCreditRateAdapter) Quote(ctx context.Context) (ledger.CreditRateQuote, error) {
+	bonus := a.bonusPercent
+	if bonus <= 0 || bonus > maxCreditBonusPercent || math.IsNaN(bonus) || math.IsInf(bonus, 0) {
+		bonus = 0
+	}
 	if a.mode == CreditRateModeOKXC2C {
 		if a.provider == nil {
 			return ledger.CreditRateQuote{}, fmt.Errorf("%w: okx c2c provider unavailable", usdtrate.ErrUnavailable)
@@ -1783,25 +1794,31 @@ func (a ledgerCreditRateAdapter) Quote(ctx context.Context) (ledger.CreditRateQu
 			return ledger.CreditRateQuote{}, err
 		}
 		return ledger.CreditRateQuote{
-			Rate:   q.Rate,
-			At:     q.At,
-			Source: q.Source,
+			Rate:         ApplyCreditBonus(q.Rate, bonus),
+			BaseRate:     q.Rate,
+			BonusPercent: bonus,
+			At:           q.At,
+			Source:       q.Source,
 		}, nil
 	}
 	if a.multiplier <= 0 {
 		return ledger.CreditRateQuote{}, fmt.Errorf("credit multiplier must be positive")
 	}
+	baseRate := decimal.NewFromFloat(a.multiplier)
 	return ledger.CreditRateQuote{
-		Rate:   decimal.NewFromFloat(a.multiplier),
-		Source: CreditRateModeCustom,
+		Rate:         ApplyCreditBonus(baseRate, bonus),
+		BaseRate:     baseRate,
+		BonusPercent: bonus,
+		Source:       CreditRateModeCustom,
 	}, nil
 }
 
 func newLedgerCreditRateProvider(cfg CryptoConfig, provider *usdtrate.Provider) ledger.CreditRateProvider {
 	return ledgerCreditRateAdapter{
-		mode:       cfg.EffectiveCreditRateMode(),
-		multiplier: cfg.CreditMultiplier,
-		provider:   provider,
+		mode:         cfg.EffectiveCreditRateMode(),
+		multiplier:   cfg.CreditMultiplier,
+		bonusPercent: cfg.EffectiveCreditBonusPercent(),
+		provider:     provider,
 	}
 }
 
@@ -1862,15 +1879,19 @@ func (s *Service) CreditRatePreview(parent context.Context, modeOverride string,
 	case CreditRateModeOKXC2C:
 		effectiveMode = CreditRateModeOKXC2C
 	}
+	bonusPercent := cfg.EffectiveCreditBonusPercent()
 	preview := CreditRatePreview{
 		Mode:            effectiveMode,
 		ConfiguredMode:  configuredMode,
 		CustomRate:      cfg.CreditMultiplier,
+		BonusPercent:    bonusPercent,
 		CacheTTLSeconds: OKXC2CRateCacheTTLSeconds,
 	}
 	if effectiveMode == CreditRateModeCustom {
-		rate := cfg.CreditMultiplier
-		preview.EffectiveRate = &rate
+		baseRate := cfg.CreditMultiplier
+		effectiveRate := ApplyCreditBonusFloat(baseRate, bonusPercent)
+		preview.BaseRate = &baseRate
+		preview.EffectiveRate = &effectiveRate
 		preview.Source = CreditRateModeCustom
 		return preview
 	}
@@ -1896,9 +1917,16 @@ func (s *Service) CreditRatePreview(parent context.Context, modeOverride string,
 		preview.Error = rpc.SanitizeNodeMessage(err.Error())
 		return preview
 	}
-	rateVal, _ := quote.Rate.Float64()
-	if rateVal > 0 {
-		preview.EffectiveRate = &rateVal
+	baseVal, _ := quote.Rate.Float64()
+	if baseVal > 0 {
+		preview.BaseRate = &baseVal
+		effectiveVal := baseVal
+		if bonusPercent > 0 {
+			effectiveVal, _ = ApplyCreditBonus(quote.Rate, bonusPercent).Round(6).Float64()
+		}
+		if effectiveVal > 0 {
+			preview.EffectiveRate = &effectiveVal
+		}
 	}
 	preview.Cached = quote.Cached
 	if !quote.At.IsZero() {
@@ -1993,7 +2021,12 @@ func (s *Service) attachCreditRate(parent context.Context, cfg CryptoConfig, inf
 	if err != nil || quote.Rate.Sign() <= 0 {
 		return
 	}
-	rateVal, _ := quote.Rate.Float64()
+	bonusPercent := cfg.EffectiveCreditBonusPercent()
+	rateDec := quote.Rate
+	if bonusPercent > 0 {
+		rateDec = ApplyCreditBonus(quote.Rate, bonusPercent).Round(5)
+	}
+	rateVal, _ := rateDec.Float64()
 	if rateVal <= 0 {
 		return
 	}
@@ -2038,12 +2071,17 @@ func (s *Service) attachDepositETAs(ctx context.Context, info *DepositInfo) {
 // declares how it is priced, and only fixed-rate assets carry a rate directly.
 func buildDepositInfo(cfg CryptoConfig, assigned map[string]string) *DepositInfo {
 	rateMode := cfg.EffectiveCreditRateMode()
+	bonusPercent := cfg.EffectiveCreditBonusPercent()
 	rate := cfg.CreditMultiplier
+	if bonusPercent > 0 {
+		rate, _ = ApplyCreditBonus(decimal.NewFromFloat(cfg.CreditMultiplier), bonusPercent).Round(5).Float64()
+	}
 	info := &DepositInfo{
-		Enabled:    true,
-		MinAmount:  cfg.CreditMinAmount,
-		MaxAmount:  cfg.CreditMaxAmount,
-		RateSource: rateMode,
+		Enabled:      true,
+		MinAmount:    cfg.CreditMinAmount,
+		MaxAmount:    cfg.CreditMaxAmount,
+		RateSource:   rateMode,
+		BonusPercent: bonusPercent,
 	}
 	for _, chain := range cfg.Chains {
 		family := addresses.FamilyEVM

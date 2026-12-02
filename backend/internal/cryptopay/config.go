@@ -28,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/shopspring/decimal"
 )
 
 // Setting keys live under the "crypto." namespace so fork users who never
@@ -41,7 +42,8 @@ const (
 	// fetched from OKX's public C2C order book and cached for 10 minutes.
 	CreditRateModeOKXC2C = usdtrate.SourceOKXC2C
 
-	maxCreditMultiplier = 1000
+	maxCreditMultiplier   = 1000
+	maxCreditBonusPercent = 100
 )
 
 // Chain identifiers supported for deposits. EVM chains share one address.
@@ -217,6 +219,11 @@ type CryptoConfig struct {
 	CreditMinAmount  float64 `json:"credit_min_amount"`
 	CreditMaxAmount  float64 `json:"credit_max_amount"`
 	CreditMultiplier float64 `json:"credit_multiplier"`
+	// CreditBonusPercent adds an optional percentage bonus on top of the resolved
+	// USDT/USD credit rate (0 = disabled; e.g. 1 means +1% => base_rate * 1.01).
+	// Applies uniformly to both custom fixed rate and OKX C2C modes, as well as
+	// both stablecoin and native-coin deposits.
+	CreditBonusPercent float64 `json:"credit_bonus_percent,omitempty"`
 	// CreditRateMode selects whether deposits convert 1 USDT / 1 USD notional
 	// using the fixed CreditMultiplier ("custom", default) or the lowest-10
 	// OKX C2C sell-order average cached for 10 minutes ("okx_c2c").
@@ -402,6 +409,43 @@ func (cfg CryptoConfig) EffectiveCreditRateMode() string {
 		return CreditRateModeOKXC2C
 	}
 	return CreditRateModeCustom
+}
+
+// EffectiveCreditBonusPercent returns the sanitized deposit bonus percentage
+// in [0, maxCreditBonusPercent]. Non-finite or out-of-range values resolve to 0
+// so an unvalidated in-memory struct can never mint unbounded bonus credit.
+func (cfg CryptoConfig) EffectiveCreditBonusPercent() float64 {
+	if math.IsNaN(cfg.CreditBonusPercent) || math.IsInf(cfg.CreditBonusPercent, 0) ||
+		cfg.CreditBonusPercent <= 0 || cfg.CreditBonusPercent > maxCreditBonusPercent {
+		return 0
+	}
+	return cfg.CreditBonusPercent
+}
+
+// ApplyCreditBonus returns baseRate * (1 + bonusPercent/100) using exact decimal
+// arithmetic. When bonusPercent is non-positive or out of range, baseRate is
+// returned unchanged.
+func ApplyCreditBonus(baseRate decimal.Decimal, bonusPercent float64) decimal.Decimal {
+	if baseRate.Sign() <= 0 || math.IsNaN(bonusPercent) || math.IsInf(bonusPercent, 0) ||
+		bonusPercent <= 0 || bonusPercent > maxCreditBonusPercent {
+		return baseRate
+	}
+	factor := decimal.NewFromInt(1).Add(decimal.NewFromFloat(bonusPercent).Div(decimal.NewFromInt(100)))
+	return baseRate.Mul(factor)
+}
+
+// ApplyCreditBonusFloat applies bonusPercent to a positive float64 base rate
+// with decimal arithmetic so preview/display values stay consistent with ledger
+// settlement without binary float noise.
+func ApplyCreditBonusFloat(baseRate, bonusPercent float64) float64 {
+	if math.IsNaN(baseRate) || math.IsInf(baseRate, 0) || baseRate <= 0 {
+		return baseRate
+	}
+	if math.IsNaN(bonusPercent) || math.IsInf(bonusPercent, 0) || bonusPercent <= 0 || bonusPercent > maxCreditBonusPercent {
+		return baseRate
+	}
+	v, _ := ApplyCreditBonus(decimal.NewFromFloat(baseRate), bonusPercent).Round(6).Float64()
+	return v
 }
 
 // EffectiveScanIntervalSeconds returns the periodic scan interval for chain,
@@ -806,6 +850,12 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if cfg.CreditMultiplier == 0 {
 		cfg.CreditMultiplier = def.CreditMultiplier
 	}
+	if math.IsNaN(cfg.CreditBonusPercent) || math.IsInf(cfg.CreditBonusPercent, 0) || cfg.CreditBonusPercent < 0 || cfg.CreditBonusPercent > maxCreditBonusPercent {
+		return cfg, fmt.Errorf("crypto config: credit_bonus_percent must be between 0 and %d", maxCreditBonusPercent)
+	}
+	if cfg.CreditBonusPercent == 0 {
+		cfg.CreditBonusPercent = 0
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.CreditRateMode)) {
 	case "", CreditRateModeCustom:
 		cfg.CreditRateMode = CreditRateModeCustom
@@ -1074,6 +1124,7 @@ type CryptoConfigPatch struct {
 	CreditMinAmount                   *float64                      `json:"credit_min_amount"`
 	CreditMaxAmount                   *float64                      `json:"credit_max_amount"`
 	CreditMultiplier                  *float64                      `json:"credit_multiplier"`
+	CreditBonusPercent                *float64                      `json:"credit_bonus_percent"`
 	CreditRateMode                    *string                       `json:"credit_rate_mode"`
 	OKXC2CPriceURL                    *string                       `json:"okx_c2c_price_url"`
 	NativePriceURL                    *string                       `json:"native_price_url"`
@@ -1199,6 +1250,9 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.CreditMultiplier != nil {
 		out.CreditMultiplier = *p.CreditMultiplier
+	}
+	if p.CreditBonusPercent != nil {
+		out.CreditBonusPercent = *p.CreditBonusPercent
 	}
 	if p.CreditRateMode != nil {
 		out.CreditRateMode = *p.CreditRateMode

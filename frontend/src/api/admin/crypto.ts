@@ -11,6 +11,8 @@ export interface CryptoCreditRatePreview {
   mode: CreditRateMode
   configured_mode: CreditRateMode
   custom_rate: number
+  bonus_percent?: number
+  base_rate?: number | null
   effective_rate?: number | null
   source?: string
   cached: boolean
@@ -58,6 +60,8 @@ export interface CryptoConfig {
   credit_min_amount: number
   credit_max_amount: number
   credit_multiplier: number
+  // Optional percentage bonus added on top of the resolved credit rate (0 = disabled, e.g. 1 => +1%).
+  credit_bonus_percent?: number
   // USDT-to-balance conversion mode: fixed custom multiplier or OKX C2C lowest-10 average (10m cache).
   credit_rate_mode?: CreditRateMode
   // Optional override for OKX's public C2C order-book URL; blank keeps the stored URL.
