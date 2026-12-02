@@ -403,9 +403,6 @@ func (s *GatewayService) buildCountTokensRequestAnthropicAPIKeyPassthrough(
 	if sanitized, changed := sanitizeAnthropicFallbackFields(body, clientBeta); changed {
 		body = sanitized
 	}
-	if hoisted, changed := hoistAnthropicSystemRoleMessages(body, clientBeta); changed {
-		body = hoisted
-	}
 	// Claude 5.x 只认 adaptive thinking；count_tokens 与 messages 用同一套
 	// thinking 校验，enabled/disabled 会直接 400。模型名取请求体里的出站值。
 	// 改写受「请求整流器 → Anthropic thinking 改写」开关控制，默认关闭即原样透传。
@@ -535,9 +532,6 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 	}
 	if sanitized, changed := sanitizeAnthropicFallbackFields(body, finalBetaHeader); changed {
 		body = sanitized
-	}
-	if hoisted, changed := hoistAnthropicSystemRoleMessages(body, finalBetaHeader); changed {
-		body = hoisted
 	}
 
 	// 同 buildCountTokensRequestAnthropicAPIKeyPassthrough：Claude 5.x 的
