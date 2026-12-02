@@ -205,6 +205,29 @@ func wrapReleaseOnDone(ctx context.Context, releaseFunc func()) func() {
 	}
 }
 
+// releaseConcurrent runs two independent slot-release callbacks in parallel so
+// cross-region Redis RTTs do not stack serially when releasing user + API-key slots.
+func releaseConcurrent(first, second func()) {
+	switch {
+	case first == nil && second == nil:
+		return
+	case first == nil:
+		second()
+		return
+	case second == nil:
+		first()
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		second()
+	}()
+	first()
+	wg.Wait()
+}
+
 // IncrementWaitCount increments the wait count for a user
 func (h *ConcurrencyHelper) IncrementWaitCount(ctx context.Context, userID int64, maxWait int) (bool, error) {
 	return h.concurrencyService.IncrementWaitCount(ctx, userID, maxWait)
@@ -251,7 +274,7 @@ func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKey(ctx context.Context, use
 // WebSocket turns.
 func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKeyFromGin(c *gin.Context, userID int64, maxConcurrency int, apiKeyID int64) (func(), bool, error) {
 	if c == nil || c.Request == nil {
-		return h.TryAcquireUserSlotForAPIKey(context.Background(), userID, maxConcurrency, apiKeyID)
+		return h.TryAcquireUserSlotForAPIKey(service.WithSyncSlotRelease(context.Background()), userID, maxConcurrency, apiKeyID)
 	}
 	keyLimit := 0
 	if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key != nil {
@@ -265,22 +288,20 @@ func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKeyFromGin(c *gin.Context, u
 // the handshake-time APIKey snapshot from Gin context.
 func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKeyWithLimit(c *gin.Context, userID int64, maxConcurrency int, apiKeyID int64, apiKeyLimit int) (func(), bool, error) {
 	if c == nil || c.Request == nil {
-		return h.TryAcquireUserSlotForAPIKey(context.Background(), userID, maxConcurrency, apiKeyID)
+		return h.TryAcquireUserSlotForAPIKey(service.WithSyncSlotRelease(context.Background()), userID, maxConcurrency, apiKeyID)
 	}
-	reservation, err := h.ReserveWSAPIKeySlotWithWait(c.Request.Context(), apiKeyID, apiKeyLimit)
+	syncCtx := service.WithSyncSlotRelease(c.Request.Context())
+	reservation, err := h.ReserveWSAPIKeySlotWithWait(syncCtx, apiKeyID, apiKeyLimit)
 	if err != nil {
 		return nil, false, err
 	}
-	userRelease, acquired, err := h.TryAcquireUserSlot(c.Request.Context(), userID, maxConcurrency)
+	userRelease, acquired, err := h.TryAcquireUserSlot(syncCtx, userID, maxConcurrency)
 	if err != nil || !acquired {
 		reservation.Release()
 		return userRelease, acquired, err
 	}
 	return sync.OnceFunc(func() {
-		if userRelease != nil {
-			userRelease()
-		}
-		reservation.Release()
+		releaseConcurrent(userRelease, reservation.Release)
 	}), true, nil
 }
 
@@ -333,10 +354,7 @@ func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userI
 	combine := func(userRelease func()) func() {
 		transferred = true
 		return wrapReleaseOnDone(ctx, sync.OnceFunc(func() {
-			if userRelease != nil {
-				userRelease()
-			}
-			keyRelease()
+			releaseConcurrent(userRelease, keyRelease)
 		}))
 	}
 

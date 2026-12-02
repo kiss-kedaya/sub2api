@@ -159,6 +159,15 @@ func NewOpenAIWSStateStore(cache GatewayCache) OpenAIWSStateStore {
 	return store
 }
 
+type sessionAccountBatchCache interface {
+	GetSessionAccountIDs(ctx context.Context, groupID int64, sessionHashes []string) (map[string]int64, error)
+	SetSessionAccountIDs(ctx context.Context, groupID int64, entries map[string]int64, ttl time.Duration) error
+}
+
+type openAIHTTPResponseLocalBatchBinder interface {
+	BindHTTPResponseAccountAndOwnerLocal(groupID int64, responseID string, accountID, userID, apiKeyID int64, ttl time.Duration) func(context.Context) error
+}
+
 func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64, ttl time.Duration) error {
 	id := normalizeOpenAIWSResponseID(responseID)
 	if id == "" || userID <= 0 || apiKeyID <= 0 {
@@ -166,7 +175,28 @@ func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, g
 	}
 	ttl = normalizeOpenAIWSTTL(ttl)
 	s.maybeCleanup()
+	s.storeHTTPResponseOwnerLocal(groupID, id, userID, apiKeyID, time.Now().Add(ttl))
 
+	if s.cache == nil {
+		return nil
+	}
+	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
+	defer cancel()
+	userKey := openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id)
+	apiKeyKey := openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id)
+	if batch, ok := s.cache.(sessionAccountBatchCache); ok {
+		return batch.SetSessionAccountIDs(cacheCtx, groupID, map[string]int64{
+			userKey:   userID,
+			apiKeyKey: apiKeyID,
+		}, ttl)
+	}
+	if err := s.cache.SetSessionAccountID(cacheCtx, groupID, userKey, userID, ttl); err != nil {
+		return err
+	}
+	return s.cache.SetSessionAccountID(cacheCtx, groupID, apiKeyKey, apiKeyID, ttl)
+}
+
+func (s *defaultOpenAIWSStateStore) storeHTTPResponseOwnerLocal(groupID int64, id string, userID, apiKeyID int64, expiresAt time.Time) {
 	mapKey := openAIWSResponseKey{groupID: groupID, responseID: id}
 	s.responseOwnerMu.Lock()
 	if existing, exists := s.responseOwners[mapKey]; exists && existing.responseID != "" {
@@ -178,22 +208,82 @@ func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, g
 		mapKey.responseID = strings.Clone(id)
 	}
 	s.responseOwners[mapKey] = openAIHTTPResponseOwnerBinding{
-		responseID: mapKey.responseID, userID: userID, apiKeyID: apiKeyID, expiresAt: time.Now().Add(ttl),
+		responseID: mapKey.responseID, userID: userID, apiKeyID: apiKeyID, expiresAt: expiresAt,
 	}
 	if n := len(s.responseOwners); n > s.responseOwnersPeak {
 		s.responseOwnersPeak = n
 	}
 	s.responseOwnerMu.Unlock()
+}
 
+func (s *defaultOpenAIWSStateStore) storeResponseAccountLocal(groupID int64, id string, accountID int64, expiresAt time.Time) {
+	mapKey := openAIWSResponseKey{groupID: groupID, responseID: id}
+	s.responseToAccountMu.Lock()
+	if existing, exists := s.responseToAccount[mapKey]; exists && existing.responseID != "" {
+		mapKey.responseID = existing.responseID
+	} else {
+		if !exists {
+			ensureBindingCapacity(s.responseToAccount, mapKey, openAIWSStateStoreMaxEntriesPerMap)
+		}
+		mapKey.responseID = strings.Clone(id)
+	}
+	s.responseToAccount[mapKey] = openAIWSAccountBinding{
+		responseID: mapKey.responseID, accountID: accountID, expiresAt: expiresAt,
+	}
+	if n := len(s.responseToAccount); n > s.responseToAccountPeak {
+		s.responseToAccountPeak = n
+	}
+	s.responseToAccountMu.Unlock()
+}
+
+// BindHTTPResponseAccountAndOwnerLocal updates the in-process response-to-account
+// and response-owner maps synchronously and returns a single-RTT Redis persistence
+// callback covering all three keys (account + user + apiKey).
+func (s *defaultOpenAIWSStateStore) BindHTTPResponseAccountAndOwnerLocal(
+	groupID int64,
+	responseID string,
+	accountID, userID, apiKeyID int64,
+	ttl time.Duration,
+) func(context.Context) error {
+	id := normalizeOpenAIWSResponseID(responseID)
+	if id == "" || accountID <= 0 {
+		return nil
+	}
+	ttl = normalizeOpenAIWSTTL(ttl)
+	s.maybeCleanup()
+	expiresAt := time.Now().Add(ttl)
+	s.storeResponseAccountLocal(groupID, id, accountID, expiresAt)
+	hasOwner := userID > 0 && apiKeyID > 0
+	if hasOwner {
+		s.storeHTTPResponseOwnerLocal(groupID, id, userID, apiKeyID, expiresAt)
+	}
 	if s.cache == nil {
 		return nil
 	}
-	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
-	defer cancel()
-	if err := s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id), userID, ttl); err != nil {
-		return err
+	return func(ctx context.Context) error {
+		cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
+		defer cancel()
+		accountKey := openAIWSResponseAccountCacheKey(id)
+		if batch, ok := s.cache.(sessionAccountBatchCache); ok {
+			entries := make(map[string]int64, 3)
+			entries[accountKey] = accountID
+			if hasOwner {
+				entries[openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id)] = userID
+				entries[openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id)] = apiKeyID
+			}
+			return batch.SetSessionAccountIDs(cacheCtx, groupID, entries, ttl)
+		}
+		if err := s.cache.SetSessionAccountID(cacheCtx, groupID, accountKey, accountID, ttl); err != nil {
+			return err
+		}
+		if hasOwner {
+			if err := s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id), userID, ttl); err != nil {
+				return err
+			}
+			return s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id), apiKeyID, ttl)
+		}
+		return nil
 	}
-	return s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id), apiKeyID, ttl)
 }
 
 func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) (int64, int64, bool, error) {
@@ -217,31 +307,32 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 	}
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
-	userID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id))
-	if err != nil || userID <= 0 {
-		return 0, 0, false, err
-	}
-	apiKeyID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id))
-	if err != nil || apiKeyID <= 0 {
-		return 0, 0, false, err
+	userKey := openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id)
+	apiKeyKey := openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id)
+	var userID, apiKeyID int64
+	if batch, ok := s.cache.(sessionAccountBatchCache); ok {
+		values, err := batch.GetSessionAccountIDs(cacheCtx, groupID, []string{userKey, apiKeyKey})
+		if err != nil {
+			return 0, 0, false, err
+		}
+		userID = values[userKey]
+		apiKeyID = values[apiKeyKey]
+		if userID <= 0 || apiKeyID <= 0 {
+			return 0, 0, false, nil
+		}
+	} else {
+		var err error
+		userID, err = s.cache.GetSessionAccountID(cacheCtx, groupID, userKey)
+		if err != nil || userID <= 0 {
+			return 0, 0, false, err
+		}
+		apiKeyID, err = s.cache.GetSessionAccountID(cacheCtx, groupID, apiKeyKey)
+		if err != nil || apiKeyID <= 0 {
+			return 0, 0, false, err
+		}
 	}
 
-	s.responseOwnerMu.Lock()
-	if existing, exists := s.responseOwners[mapKey]; exists && existing.responseID != "" {
-		mapKey.responseID = existing.responseID
-	} else {
-		if !exists {
-			ensureBindingCapacity(s.responseOwners, mapKey, openAIWSStateStoreMaxEntriesPerMap)
-		}
-		mapKey.responseID = strings.Clone(id)
-	}
-	s.responseOwners[mapKey] = openAIHTTPResponseOwnerBinding{
-		responseID: mapKey.responseID, userID: userID, apiKeyID: apiKeyID, expiresAt: now.Add(time.Minute),
-	}
-	if n := len(s.responseOwners); n > s.responseOwnersPeak {
-		s.responseOwnersPeak = n
-	}
-	s.responseOwnerMu.Unlock()
+	s.storeHTTPResponseOwnerLocal(groupID, id, userID, apiKeyID, now.Add(time.Minute))
 	return userID, apiKeyID, true, nil
 }
 

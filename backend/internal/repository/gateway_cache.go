@@ -67,6 +67,86 @@ func (c *gatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, s
 	return setHealthySessionScript.Run(ctx, c.rdb, []string{key, fmt.Sprintf("%s:failed:%d", key, accountID)}, accountID, ttl.Milliseconds()).Err()
 }
 
+// GetSessionAccountIDs fetches multiple sticky-session bindings in a single MGET round-trip.
+func (c *gatewayCache) GetSessionAccountIDs(ctx context.Context, groupID int64, sessionHashes []string) (map[string]int64, error) {
+	result := make(map[string]int64, len(sessionHashes))
+	if len(sessionHashes) == 0 {
+		return result, nil
+	}
+	keys := make([]string, len(sessionHashes))
+	for i, hash := range sessionHashes {
+		keys[i] = buildSessionKey(groupID, hash)
+	}
+	values, err := c.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, raw := range values {
+		if raw == nil || i >= len(sessionHashes) {
+			continue
+		}
+		var text string
+		switch v := raw.(type) {
+		case string:
+			text = v
+		case []byte:
+			text = string(v)
+		default:
+			return nil, fmt.Errorf("unexpected sticky session cache type: %T", raw)
+		}
+		id, parseErr := strconv.ParseInt(text, 10, 64)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		result[sessionHashes[i]] = id
+	}
+	return result, nil
+}
+
+// SetSessionAccountIDs writes multiple sticky-session bindings in one Redis pipeline round-trip.
+func (c *gatewayCache) SetSessionAccountIDs(ctx context.Context, groupID int64, entries map[string]int64, ttl time.Duration) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	type binding struct {
+		key       string
+		failedKey string
+		accountID int64
+	}
+	items := make([]binding, 0, len(entries))
+	for hash, accountID := range entries {
+		if hash == "" || accountID <= 0 {
+			continue
+		}
+		key := buildSessionKey(groupID, hash)
+		items = append(items, binding{
+			key:       key,
+			failedKey: fmt.Sprintf("%s:failed:%d", key, accountID),
+			accountID: accountID,
+		})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	ttlMs := ttl.Milliseconds()
+	execPipeline := func() error {
+		pipe := c.rdb.Pipeline()
+		for _, item := range items {
+			setHealthySessionScript.EvalSha(ctx, pipe, []string{item.key, item.failedKey}, item.accountID, ttlMs)
+		}
+		_, err := pipe.Exec(ctx)
+		return err
+	}
+	err := execPipeline()
+	if err != nil && strings.Contains(err.Error(), "NOSCRIPT") {
+		if loadErr := setHealthySessionScript.Load(ctx, c.rdb).Err(); loadErr != nil {
+			return loadErr
+		}
+		return execPipeline()
+	}
+	return err
+}
+
 // buildBlockedSessionKey keeps blocked sessions in their own namespace so a
 // block can never be mistaken for a sticky-account binding (and vice versa).
 func buildBlockedSessionKey(groupID int64, sessionHash string) string {

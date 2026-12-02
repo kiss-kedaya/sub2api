@@ -46,8 +46,9 @@ const (
 	routeBoundMinSuccessRate = 0.5
 
 	// Redis is consulted on the request path: never wait long, never fail a request
-	// because of it.
-	routeGroupBindingTimeout = 50 * time.Millisecond
+	// because of it. Allow enough headroom for cross-region replicas (~70ms RTT)
+	// while still failing open well under a second when Redis stalls.
+	routeGroupBindingTimeout = 250 * time.Millisecond
 )
 
 // RouteGroupBindingCache remembers which of a key's groups served a session. The

@@ -408,6 +408,13 @@ func provideCleanup(
 				}
 				return nil
 			}},
+			{"OpenAIAsyncResponseBindings", func() error {
+				if openAIGateway != nil {
+					openAIGateway.DrainAsyncResponseBindings(ctx)
+					openAIGateway.DrainAsyncSlotReleases()
+				}
+				return nil
+			}},
 			{"OpenAICodexTicketHarvester", func() error {
 				if openAIGateway != nil {
 					openAIGateway.StopOpenAICodexTicketHarvester()

@@ -711,11 +711,19 @@ func (s *ConcurrencyService) adoptAPIKeyGrantOrRelease(ctx context.Context, cach
 		release()
 		return nil, apiKeyQueueError(APIKeyQueueErrorUnavailable, ErrAPIKeySlotLeaseLost)
 	}
+	syncRelease := syncSlotReleaseFromContext(ctx)
 	return &APIKeySlotReservation{
-		apiKeyID:     apiKeyID,
-		requestID:    requestID,
-		limit:        limit,
-		release:      release,
+		apiKeyID:  apiKeyID,
+		requestID: requestID,
+		limit:     limit,
+		release: sync.OnceFunc(func() {
+			pauseRenewal()
+			if syncRelease {
+				release()
+				return
+			}
+			s.dispatchSlotRelease(release)
+		}),
 		pauseRenewal: pauseRenewal,
 	}, nil
 }
