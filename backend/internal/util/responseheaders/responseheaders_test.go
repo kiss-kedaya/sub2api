@@ -229,3 +229,78 @@ func TestWriteFilteredHeadersReplacesExistingAndDeduplicatesXRequestID(t *testin
 		}
 	})
 }
+
+func TestFilterHeadersAllowsAnthropicRequestIDAndRateLimitHeadersByDefault(t *testing.T) {
+	src := http.Header{}
+	src.Set("Request-Id", "req_011Cabc123")
+	src.Set("Anthropic-Ratelimit-Requests-Limit", "1000")
+	src.Set("Anthropic-Ratelimit-Requests-Remaining", "999")
+	src.Set("Anthropic-Ratelimit-Requests-Reset", "2026-12-02T12:00:00Z")
+	src.Set("Anthropic-Ratelimit-Tokens-Limit", "400000")
+	src.Set("Anthropic-Ratelimit-Tokens-Remaining", "399000")
+	src.Set("Anthropic-Ratelimit-Tokens-Reset", "2026-12-02T12:00:00Z")
+	src.Set("Anthropic-Ratelimit-Input-Tokens-Limit", "320000")
+	src.Set("Anthropic-Ratelimit-Input-Tokens-Remaining", "319500")
+	src.Set("Anthropic-Ratelimit-Input-Tokens-Reset", "2026-12-02T12:00:00Z")
+	src.Set("Anthropic-Ratelimit-Output-Tokens-Limit", "80000")
+	src.Set("Anthropic-Ratelimit-Output-Tokens-Remaining", "79500")
+	src.Set("Anthropic-Ratelimit-Output-Tokens-Reset", "2026-12-02T12:00:00Z")
+	src.Set("Anthropic-Organization-Id", "org_upstream_private")
+
+	filtered := FilterHeaders(src, CompileHeaderFilter(config.ResponseHeaderConfig{}))
+	for _, key := range []string{
+		"Request-Id",
+		"Anthropic-Ratelimit-Requests-Limit",
+		"Anthropic-Ratelimit-Requests-Remaining",
+		"Anthropic-Ratelimit-Requests-Reset",
+		"Anthropic-Ratelimit-Tokens-Limit",
+		"Anthropic-Ratelimit-Tokens-Remaining",
+		"Anthropic-Ratelimit-Tokens-Reset",
+		"Anthropic-Ratelimit-Input-Tokens-Limit",
+		"Anthropic-Ratelimit-Input-Tokens-Remaining",
+		"Anthropic-Ratelimit-Input-Tokens-Reset",
+		"Anthropic-Ratelimit-Output-Tokens-Limit",
+		"Anthropic-Ratelimit-Output-Tokens-Remaining",
+		"Anthropic-Ratelimit-Output-Tokens-Reset",
+	} {
+		if got := filtered.Get(key); got != src.Get(key) {
+			t.Fatalf("expected %s=%q, got %q", key, src.Get(key), got)
+		}
+	}
+	if got := filtered.Get("Anthropic-Organization-Id"); got != "" {
+		t.Fatalf("Anthropic-Organization-Id must not be globally allowlisted, got %q", got)
+	}
+
+	blocked := CompileHeaderFilter(config.ResponseHeaderConfig{
+		Enabled:     true,
+		ForceRemove: []string{"request-id", "anthropic-ratelimit-tokens-remaining", "anthropic-organization-id"},
+	})
+	if !blocked.IsForceRemoved("Anthropic-Organization-Id") {
+		t.Fatal("expected IsForceRemoved to match case-insensitively")
+	}
+	var nilFilter *CompiledHeaderFilter
+	if nilFilter.IsForceRemoved("request-id") {
+		t.Fatal("nil filter must not report force removed")
+	}
+	filteredBlocked := FilterHeaders(src, blocked)
+	if filteredBlocked.Get("Request-Id") != "" {
+		t.Fatalf("expected ForceRemove to block Request-Id, got %q", filteredBlocked.Get("Request-Id"))
+	}
+	if filteredBlocked.Get("Anthropic-Ratelimit-Tokens-Remaining") != "" {
+		t.Fatalf("expected ForceRemove to block Anthropic-Ratelimit-Tokens-Remaining, got %q", filteredBlocked.Get("Anthropic-Ratelimit-Tokens-Remaining"))
+	}
+}
+
+func TestWriteFilteredHeadersDeduplicatesRequestID(t *testing.T) {
+	dst := http.Header{}
+	dst.Set("Request-Id", "req_local")
+	src := http.Header{}
+	src.Add("Request-Id", "req_upstream_1")
+	src.Add("Request-Id", "req_upstream_2")
+
+	WriteFilteredHeaders(dst, src, nil)
+	vals := dst.Values("Request-Id")
+	if len(vals) != 1 || vals[0] != "req_upstream_1" {
+		t.Fatalf("expected single upstream Request-Id, got %v", vals)
+	}
+}

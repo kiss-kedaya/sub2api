@@ -264,26 +264,23 @@ func TestBuildUpstreamRequestOAuthMimic_MidConversationOutputConfig(t *testing.T
 	}
 }
 
-// API-key passthrough 透传路径：客户端 header 带/不带该 beta 时，
-// 出站 header 与 body 的 message-level output_config 必须同进同退。
-func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_MidConversationOutputConfigConsistentWithClientHeader(t *testing.T) {
+// API-key passthrough 透传路径：严格原样转发客户端 body 与 anthropic-beta，
+// 无论是否携带 mid-conversation-output-config beta 都不静默删除消息或字段。
+func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_PreservesMidConversationOutputConfig(t *testing.T) {
 	cases := []struct {
-		name       string
-		clientBeta string
-		wantField  bool
-		wantMsgLen int
+		name           string
+		clientBeta     string
+		wantHeaderBeta bool
 	}{
 		{
-			name:       "client_header_has_beta",
-			clientBeta: "oauth-2025-04-20," + claude.BetaMidConversationOutputConfig,
-			wantField:  true,
-			wantMsgLen: 2,
+			name:           "client_header_has_beta",
+			clientBeta:     "oauth-2025-04-20," + claude.BetaMidConversationOutputConfig,
+			wantHeaderBeta: true,
 		},
 		{
-			name:       "client_header_missing_beta",
-			clientBeta: "oauth-2025-04-20",
-			wantField:  false,
-			wantMsgLen: 1,
+			name:           "client_header_missing_beta",
+			clientBeta:     "oauth-2025-04-20",
+			wantHeaderBeta: false,
 		},
 	}
 	for _, tc := range cases {
@@ -307,12 +304,10 @@ func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_MidConversationOutputCon
 			outBody := readUpstreamBodyForTest(t, req)
 			outBeta := getHeaderRaw(req.Header, "anthropic-beta")
 
-			require.Equalf(t, tc.wantField, anthropicBetaTokensContains(outBeta, claude.BetaMidConversationOutputConfig),
+			require.Equalf(t, tc.wantHeaderBeta, anthropicBetaTokensContains(outBeta, claude.BetaMidConversationOutputConfig),
 				"出站 header 必须与客户端传入的 beta 一致（outgoing beta=%q）", outBeta)
-			require.Equal(t, tc.wantField, gjson.GetBytes(outBody, "messages.0.output_config").Exists(),
-				"header/body 必须一致")
-			require.Len(t, gjson.GetBytes(outBody, "messages").Array(), tc.wantMsgLen,
-				"缺 beta 时空控制 system 消息整条删除；带 beta 时保留")
+			require.Equal(t, string(body), string(outBody),
+				"API-key passthrough 必须字节级原样保留 messages[].output_config")
 		})
 	}
 }

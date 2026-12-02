@@ -68,6 +68,12 @@ func ContextShouldRedactUpstreamErrors(c *gin.Context) bool {
 	return true
 }
 
+// SanitizeClientUpstreamErrorBodyForContext applies group-scoped upstream error
+// body redaction at client response write boundaries.
+func SanitizeClientUpstreamErrorBodyForContext(c *gin.Context, status int, body []byte) []byte {
+	return sanitizeClientUpstreamErrorBodyForContext(c, status, body)
+}
+
 func sanitizeClientUpstreamErrorBodyForContext(c *gin.Context, status int, body []byte) []byte {
 	if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(body); changed {
 		body = stripped

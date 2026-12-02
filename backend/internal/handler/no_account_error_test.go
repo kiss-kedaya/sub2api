@@ -403,7 +403,7 @@ func TestClassifyNoAccountError_ModelNotAvailable_NoConfiguredModels(t *testing.
 
 	require.Equal(t, "MODEL_NOT_AVAILABLE", cls.Code)
 	require.Contains(t, cls.Message, "claude-opus-9")
-	require.Contains(t, cls.Message, "没有可用的模型配置")
+	require.Equal(t, `Model "claude-opus-9" is not available.`, cls.Message)
 }
 
 // 协议不匹配：400 PROTOCOL_MISMATCH，body 带 path / group_platform / hint。

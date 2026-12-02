@@ -38,7 +38,7 @@ func requireNoSchedulerInternals(t *testing.T, message string) {
 func TestClientNoAccountMessage(t *testing.T) {
 	capacity := noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error", Message: "Service temporarily unavailable"}
 	rateLimited := noAccountErrorClassification{Status: http.StatusTooManyRequests, ErrType: "rate_limit_error", Message: "All available accounts are currently rate-limited. Please retry later."}
-	modelMissing := noAccountErrorClassification{Status: http.StatusNotFound, ErrType: "model_not_found", Code: modelNotAvailableCode, Message: `分组内没有账号支持模型 "x"`, ModelNotFound: true}
+	modelMissing := noAccountErrorClassification{Status: http.StatusNotFound, ErrType: "model_not_found", Code: modelNotAvailableCode, Message: `Model "x" is not available.`, ModelNotFound: true}
 	planGated := noAccountErrorClassification{Status: http.StatusForbidden, ErrType: "permission_error", Message: "The requested model is not available under the configured upstream plans.", ModelNotFound: true}
 	securityPenalty := noAccountErrorClassification{Status: http.StatusForbidden, ErrType: "security_penalty_group_restricted", Message: "This conversation is restricted to the configured group; review your security records"}
 
@@ -107,7 +107,7 @@ func TestClassifyNoAccountError_ModelListFollowsGroupAllowlist(t *testing.T) {
 
 		require.Equal(t, modelNotAvailableCode, cls.Code)
 		require.NotContains(t, cls.Message, "hidden-alias")
-		require.Contains(t, cls.Message, "没有可用的模型配置")
+		require.Equal(t, `Model "claude-opus-9" is not available.`, cls.Message)
 	})
 
 	t.Run("group not established means no list at all", func(t *testing.T) {
@@ -118,7 +118,7 @@ func TestClassifyNoAccountError_ModelListFollowsGroupAllowlist(t *testing.T) {
 			cls := classify(key, []string{"hidden-alias"})
 			require.Equal(t, modelNotAvailableCode, cls.Code, name)
 			require.NotContains(t, cls.Message, "hidden-alias", name)
-			require.Contains(t, cls.Message, "没有可用的模型配置", name)
+			require.Equal(t, `Model "claude-opus-9" is not available.`, cls.Message, name)
 		}
 	})
 

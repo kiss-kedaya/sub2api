@@ -182,8 +182,8 @@ func TestBuildUpstreamRequest_OAuthMimicHaiku_StripsFallbacksEndToEnd(t *testing
 		"mimic beta 集合本身不受影响")
 }
 
-// API-key passthrough + 客户端 header 未带 fallback beta → strip
-func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_StripsFallbacksWhenClientHeaderMissingBeta(t *testing.T) {
+// API-key passthrough + 客户端 header 未带 fallback beta → 透传模式原样保留，由上游校验
+func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_PreservesFallbacksWhenClientHeaderMissingBeta(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -191,14 +191,14 @@ func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_StripsFallbacksWhenClien
 	// 客户端仅带 oauth beta，不带 server-side-fallback-2026-07-01
 	c.Request.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
 
-	body := []byte(`{"model":"claude-haiku-4-5","fallbacks":"default","messages":[]}`)
+	body := []byte(`{"model":"claude-haiku-4-5","fallbacks":"default","fallback_credit_token":"tok_123","messages":[]}`)
 	svc := &GatewayService{cfg: &config.Config{}}
 	req, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(
 		context.Background(), c, newAnthropicAPIKeyPassthroughAccountForBetaTest(), body, "token",
 	)
 	require.NoError(t, err)
-	require.False(t, gjson.GetBytes(readUpstreamBodyForTest(t, req), "fallbacks").Exists(),
-		"API-key passthrough + 客户端未带 fallback beta → strip body 字段")
+	require.Equal(t, string(body), string(readUpstreamBodyForTest(t, req)),
+		"API-key passthrough 必须原样保留 fallbacks/fallback_credit_token，不做静默删改")
 }
 
 // API-key passthrough + 客户端 header 带 fallback beta → 保留（不过度删除）

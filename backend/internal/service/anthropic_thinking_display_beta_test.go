@@ -42,29 +42,6 @@ func TestEnsureThinkingDisplayUpdatesBeta(t *testing.T) {
 	}
 }
 
-func TestApplyThinkingDisplayUpdatesBetaHeader_MergesMultiLineClientBeta(t *testing.T) {
-	h := http.Header{}
-	h["anthropic-beta"] = []string{"a-1", "b-2"}
-	h["Anthropic-Beta"] = []string{"c-3"}
-
-	applyThinkingDisplayUpdatesBetaHeader(h, []byte(thinkingDisplayUpdatesBody))
-
-	require.Equal(t, []string{"a-1,b-2,c-3," + claude.BetaThinkingDisplayUpdates}, h["anthropic-beta"])
-	require.Empty(t, h["Anthropic-Beta"], "canonical duplicate must be collapsed")
-}
-
-func TestApplyThinkingDisplayUpdatesBetaHeader_LeavesHeaderByteIdenticalWhenNotNeeded(t *testing.T) {
-	h := http.Header{}
-	h["anthropic-beta"] = []string{"a-1", "b-2"}
-
-	applyThinkingDisplayUpdatesBetaHeader(h, []byte(`{"thinking":{"display":"summarized"}}`))
-	require.Equal(t, []string{"a-1", "b-2"}, h["anthropic-beta"], "requests without display=updates stay byte-identical")
-
-	h["anthropic-beta"] = []string{"a-1", claude.BetaThinkingDisplayUpdates}
-	applyThinkingDisplayUpdatesBetaHeader(h, []byte(thinkingDisplayUpdatesBody))
-	require.Equal(t, []string{"a-1", claude.BetaThinkingDisplayUpdates}, h["anthropic-beta"], "client-supplied token is forwarded as-is")
-}
-
 // OAuth 伪装路径会整份替换客户端 beta：补的 token 必须出现在最终上游头里。
 func TestBuildUpstreamRequest_OAuthMimicAddsThinkingDisplayUpdatesBeta(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -100,8 +77,8 @@ func TestBuildUpstreamRequest_OAuthMimicWithoutDisplayUpdatesKeepsMimicBetas(t *
 		"the token must not leak into requests that do not use display=updates, beta=%s", beta)
 }
 
-// API Key 透传路径原样转发客户端 beta：只在 display=updates 时补 token。
-func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_AddsThinkingDisplayUpdatesBeta(t *testing.T) {
+// API Key 透传路径严格原样转发客户端 anthropic-beta，不静默注入 thinking-display-updates beta。
+func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_PreservesClientBetaWithoutInjectingThinkingDisplayUpdates(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
@@ -117,8 +94,9 @@ func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_AddsThinkingDisplayUpdat
 		Extra:       map[string]any{"anthropic_passthrough": true},
 	}
 
-	req, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, account,
+	req, wireBody, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, account,
 		[]byte(thinkingDisplayUpdatesBody), "k")
 	require.NoError(t, err)
-	require.Equal(t, "client-beta-1,"+claude.BetaThinkingDisplayUpdates, getHeaderRaw(req.Header, "anthropic-beta"))
+	require.Equal(t, "client-beta-1", getHeaderRaw(req.Header, "anthropic-beta"))
+	require.Equal(t, thinkingDisplayUpdatesBody, string(wireBody))
 }

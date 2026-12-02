@@ -68,23 +68,6 @@ func withThinkingDisplayUpdatesBeta(betaHeader string, drop map[string]struct{})
 	return betaHeader + "," + token
 }
 
-// applyThinkingDisplayUpdatesBetaHeader 是透传路径用的版本：直接在已组好的上游
-// 请求头上补 beta。客户端可能分多行发 anthropic-beta，这里先把所有写法（原样小写 /
-// 规范大小写）的值按逗号合并再判断；只有确实需要追加时才把它们收成一行，
-// 不需要时一个字节都不动，保持"原样转发"。
-func applyThinkingDisplayUpdatesBetaHeader(h http.Header, body []byte) {
-	if h == nil || !requestNeedsThinkingDisplayUpdatesBeta(body) {
-		return
-	}
-	current := strings.Join(anthropicBetaHeaderValues(h), ",")
-	next := withThinkingDisplayUpdatesBeta(current, nil)
-	if next == current {
-		return
-	}
-	deleteHeaderAllForms(h, "anthropic-beta")
-	setHeaderRaw(h, "anthropic-beta", next)
-}
-
 func anthropicBetaHeaderValues(h http.Header) []string {
 	keys := []string{"anthropic-beta", resolveWireCasing("anthropic-beta"), http.CanonicalHeaderKey("anthropic-beta")}
 	seen := make(map[string]struct{}, len(keys))
