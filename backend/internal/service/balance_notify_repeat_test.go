@@ -247,3 +247,71 @@ func TestBalanceLowPush_ClusterCooldownCoordinatesAcrossReplicas(t *testing.T) {
 	require.Eventually(t, func() bool { return pushNew.forUser(10814) == 1 }, 2*time.Second, 5*time.Millisecond)
 	require.Contains(t, pushNew.snapshot()[0].body, "当前余额 0.00，已低于提醒阈值 100.00")
 }
+
+type deadlinePushSpy struct {
+	mu          sync.Mutex
+	hasDeadline []bool
+}
+
+func (s *deadlinePushSpy) PushToUser(ctx context.Context, _ int64, _, _, _ string) error {
+	_, ok := ctx.Deadline()
+	s.mu.Lock()
+	s.hasDeadline = append(s.hasDeadline, ok)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *deadlinePushSpy) PushToAdmins(context.Context, string, string, string) error { return nil }
+
+func (s *deadlinePushSpy) count() (total int, allHaveDeadline bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all := true
+	for _, ok := range s.hasDeadline {
+		if !ok {
+			all = false
+		}
+	}
+	return len(s.hasDeadline), all
+}
+
+func TestBalanceLowPush_EnforcesDeadlineAndNoExtendOnEmailOnlyCheck(t *testing.T) {
+	f := newSettlementNotifyFixture(t, 10814)
+	dspy := &deadlinePushSpy{}
+	f.svc.SetPushNotifier(dspy)
+	custom := 100.0
+	f.users.users[10814] = &User{
+		ID:                                10814,
+		Balance:                           0,
+		BalanceNotifyEnabled:              true,
+		BalanceNotifyThresholdType:        thresholdTypeFixed,
+		BalanceNotifyThreshold:            &custom,
+		BalanceNotifyPrimaryEmailDisabled: true,
+	}
+
+	// T=0: settlement triggers initial push.
+	r := settled(10814, 105, 95)
+	r.NotifyThreshold = &custom
+	r.BarkNotifyEnabled = true
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+	require.Eventually(t, func() bool {
+		n, ok := dspy.count()
+		return n == 1 && ok
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// T=30s: email-only insufficient check runs (push in cooldown, 0 email recipients -> vetoEmail).
+	f.advance(30 * time.Second)
+	f.svc.NotifyInsufficientBalance(context.Background(), f.users.users[10814])
+	require.Never(t, func() bool {
+		n, _ := dspy.count()
+		return n > 1
+	}, 120*time.Millisecond, 10*time.Millisecond)
+
+	// T=60s: 1 minute after T=0 push, NotifyInsufficientBalance must still fire on time (not delayed to T=90s).
+	f.advance(30 * time.Second)
+	f.svc.NotifyInsufficientBalance(context.Background(), f.users.users[10814])
+	require.Eventually(t, func() bool {
+		n, ok := dspy.count()
+		return n == 2 && ok
+	}, 2*time.Second, 5*time.Millisecond)
+}

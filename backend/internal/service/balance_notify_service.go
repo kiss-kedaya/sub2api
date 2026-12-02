@@ -37,6 +37,9 @@ const (
 	// balanceLowInsufficientTimeout bounds async DB/Redis lookups triggered by
 	// 429 insufficient-balance rejections so auth responses never stall.
 	balanceLowInsufficientTimeout = 5 * time.Second
+	// balanceLowPushTimeout bounds each Bark push delivery (DB key read + HTTP POST),
+	// matching the Bark HTTP client's 10-second timeout so stalled lookups never pile up.
+	balanceLowPushTimeout = 10 * time.Second
 	// insufficientBalanceNotifyInterval dedupes rejection-triggered emails per user.
 	insufficientBalanceNotifyInterval = 24 * time.Hour
 )
@@ -82,7 +85,7 @@ type BalanceNotifyService struct {
 	userReader              balanceNotifyUserReader
 	settlementAlerts        settlementAlertTracker
 	pushAlerts              settlementAlertTracker
-	insufficientCheckAlerts settlementAlertTracker
+	insufficientEmailVeto   settlementAlertTracker
 	insufficientEmailAlerts settlementAlertTracker
 	clock                   func() time.Time // test hook; nil means time.Now
 	loadRetryBackoff        time.Duration    // test hook; zero means the default backoff
@@ -162,9 +165,7 @@ func (s *BalanceNotifyService) acquireClusterPushCooldown(ctx context.Context, u
 		return true
 	}
 	if !acquired {
-		now := s.settlementNow()
-		s.pushAlerts.syncCooldown(userID, claimedAt, now, balanceLowRepeatPushInterval, retryAfter)
-		s.insufficientCheckAlerts.syncCooldown(userID, claimedAt, now, balanceLowRepeatPushInterval, retryAfter)
+		s.pushAlerts.syncCooldown(userID, claimedAt, s.settlementNow(), balanceLowRepeatPushInterval, retryAfter)
 		return false
 	}
 	return true
@@ -210,11 +211,10 @@ func (s *BalanceNotifyService) NotifyInsufficientBalance(_ context.Context, user
 		return
 	}
 	now := s.settlementNow()
-	if !s.insufficientCheckAlerts.claim(user.ID, now, balanceLowRepeatPushInterval) {
-		return
-	}
 	needPush := s.claimLocalPushCooldown(user.ID, now)
-	needEmail := s.emailService != nil && s.insufficientEmailAlerts.claim(user.ID, now, insufficientBalanceNotifyInterval)
+	needEmail := s.emailService != nil &&
+		!s.insufficientEmailVeto.inCooldown(user.ID, now, balanceLowRepeatPushInterval) &&
+		s.insufficientEmailAlerts.claim(user.ID, now, insufficientBalanceNotifyInterval)
 	if !needPush && !needEmail {
 		return
 	}
@@ -228,15 +228,16 @@ func (s *BalanceNotifyService) NotifyInsufficientBalance(_ context.Context, user
 		bgCtx, cancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
 		defer cancel()
 
-		releaseEmailClaim := func() {
+		vetoEmail := func() {
 			if needEmail {
 				s.insufficientEmailAlerts.release(snapshot.ID, now)
+				s.insufficientEmailVeto.claim(snapshot.ID, now, balanceLowRepeatPushInterval)
 			}
 		}
 
 		globalEnabled, globalThreshold, rechargeURL := s.getBalanceNotifyConfig(bgCtx)
 		if !globalEnabled {
-			releaseEmailClaim()
+			vetoEmail()
 			return
 		}
 		alertUser := snapshot
@@ -244,7 +245,7 @@ func (s *BalanceNotifyService) NotifyInsufficientBalance(_ context.Context, user
 		if s.userReader != nil {
 			loaded, err := s.userReader.GetByID(bgCtx, snapshot.ID)
 			if errors.Is(err, ErrUserNotFound) {
-				releaseEmailClaim()
+				vetoEmail()
 				return
 			}
 			if err == nil && loaded != nil && loaded.ID == snapshot.ID {
@@ -253,16 +254,16 @@ func (s *BalanceNotifyService) NotifyInsufficientBalance(_ context.Context, user
 			}
 		}
 		if !alertUser.BalanceNotifyEnabled {
-			releaseEmailClaim()
+			vetoEmail()
 			return
 		}
 		effectiveThreshold, ok := resolveUserEffectiveThresholdFromGlobal(alertUser, globalThreshold)
 		if !ok {
-			releaseEmailClaim()
+			vetoEmail()
 			return
 		}
 		if freshLoaded && alertUser.Balance >= effectiveThreshold {
-			releaseEmailClaim()
+			vetoEmail()
 			return
 		}
 		displayBalance := alertUser.Balance
@@ -270,11 +271,15 @@ func (s *BalanceNotifyService) NotifyInsufficientBalance(_ context.Context, user
 			displayBalance = 0
 		}
 		if needPush && s.acquireClusterPushCooldown(bgCtx, alertUser.ID, now) {
-			s.pushUserBalanceLow(alertUser, displayBalance, effectiveThreshold)
+			pushCtx, pushCancel := context.WithTimeout(context.Background(), balanceLowPushTimeout)
+			s.pushUserBalanceLowCtx(pushCtx, alertUser, displayBalance, effectiveThreshold)
+			pushCancel()
 		}
 		if needEmail {
 			siteName := s.getSiteName(WithoutSubsiteTenant(bgCtx))
-			s.sendBalanceLowEmailWithContextSync(bgCtx, alertUser, displayBalance, effectiveThreshold, siteName, rechargeURL, "")
+			if !s.sendBalanceLowEmailWithContextSync(bgCtx, alertUser, displayBalance, effectiveThreshold, siteName, rechargeURL, "") {
+				vetoEmail()
+			}
 		}
 	}()
 }
@@ -440,11 +445,16 @@ func (s *BalanceNotifyService) resolveSubsiteTenantForUser(ctx context.Context, 
 	return nil
 }
 
-func (s *BalanceNotifyService) sendBalanceLowEmailWithContextSync(ctx context.Context, user *User, newBalance, threshold float64, siteName, rechargeURL, deductionKey string) {
+func (s *BalanceNotifyService) sendBalanceLowEmailWithContextSync(ctx context.Context, user *User, newBalance, threshold float64, siteName, rechargeURL, deductionKey string) bool {
 	target := s.resolveBalanceLowEmailTarget(ctx, user, siteName, rechargeURL)
+	if len(target.recipients) == 0 {
+		slog.Warn("sendBalanceLowEmails: no recipients", "user_id", user.ID)
+		return false
+	}
 	slog.Info("CheckBalanceAfterDeduction: sending notification",
 		"user_id", user.ID, "recipients", target.recipients, "new_balance", newBalance, "threshold", threshold)
 	s.sendBalanceLowEmails(target.recipients, user.ID, user.Username, user.Email, newBalance, threshold, target.effectiveSiteName, target.effectiveRecharge, target.fallbackRechargeURL, deductionKey, target.subsiteTenant)
+	return true
 }
 
 func (s *BalanceNotifyService) dispatchBalanceLowWithContext(ctx context.Context, user *User, newBalance, threshold float64, siteName, rechargeURL, deductionKey string, sendPush, sendEmail bool, pushClaimedAt time.Time) {
@@ -463,11 +473,13 @@ func (s *BalanceNotifyService) dispatchBalanceLowWithContext(ctx context.Context
 		}()
 		// Push first: it reaches a phone and needs no SMTP configuration.
 		if sendPush {
-			pushCtx, cancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
-			allowed := s.acquireClusterPushCooldown(pushCtx, userSnapshot.ID, pushClaimedAt)
-			cancel()
+			cdCtx, cdCancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
+			allowed := s.acquireClusterPushCooldown(cdCtx, userSnapshot.ID, pushClaimedAt)
+			cdCancel()
 			if allowed {
-				s.pushUserBalanceLow(userSnapshot, newBalance, threshold)
+				pushCtx, pushCancel := context.WithTimeout(context.Background(), balanceLowPushTimeout)
+				s.pushUserBalanceLowCtx(pushCtx, userSnapshot, newBalance, threshold)
+				pushCancel()
 			}
 		}
 		if sendEmail {
@@ -483,23 +495,32 @@ func (s *BalanceNotifyService) dispatchLowBalancePushAsync(userID int64, newBala
 				slog.Error("panic in balance push notification", "recover", r)
 			}
 		}()
-		pushCtx, cancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
-		defer cancel()
-		if !s.acquireClusterPushCooldown(pushCtx, userID, claimedAt) {
+		cdCtx, cdCancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
+		allowed := s.acquireClusterPushCooldown(cdCtx, userID, claimedAt)
+		cdCancel()
+		if !allowed {
 			return
 		}
-		s.pushUserBalanceLow(&User{ID: userID}, newBalance, threshold)
+		pushCtx, pushCancel := context.WithTimeout(context.Background(), balanceLowPushTimeout)
+		defer pushCancel()
+		s.pushUserBalanceLowCtx(pushCtx, &User{ID: userID}, newBalance, threshold)
 	}()
 }
 
-// pushUserBalanceLow sends the phone push for a low balance. Push failures
-// are logged, never fatal: the email path still runs.
+// pushUserBalanceLow sends the phone push for a low balance with a bounded deadline.
+// Push failures are logged, never fatal: the email path still runs.
 func (s *BalanceNotifyService) pushUserBalanceLow(user *User, newBalance, threshold float64) {
+	ctx, cancel := context.WithTimeout(context.Background(), balanceLowPushTimeout)
+	defer cancel()
+	s.pushUserBalanceLowCtx(ctx, user, newBalance, threshold)
+}
+
+func (s *BalanceNotifyService) pushUserBalanceLowCtx(ctx context.Context, user *User, newBalance, threshold float64) {
 	notifier := s.getPushNotifier()
 	if notifier == nil {
 		return
 	}
-	err := notifier.PushToUser(context.Background(), user.ID,
+	err := notifier.PushToUser(ctx, user.ID,
 		"余额不足",
 		fmt.Sprintf("当前余额 %.2f，已低于提醒阈值 %.2f，请及时充值", newBalance, threshold),
 		"balance")

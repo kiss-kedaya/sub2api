@@ -77,6 +77,14 @@ func (t *settlementAlertTracker) claim(userID int64, now time.Time, cooldown tim
 	return true
 }
 
+// inCooldown 判断用户当前是否处于冷却期内（只读不登记）。
+func (t *settlementAlertTracker) inCooldown(userID int64, now time.Time, cooldown time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	last, ok := t.at[userID]
+	return ok && now.Sub(last) < cooldown
+}
+
 // release 撤销一次登记（提醒没能真正发出时，让下一次穿越仍有机会提醒）。
 // 仅在记录的时间戳与本次登记一致时删除，避免慢路径回滚误删更新的冷却占位。
 func (t *settlementAlertTracker) release(userID int64, claimedAt time.Time) {
