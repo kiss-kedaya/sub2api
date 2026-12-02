@@ -41,9 +41,10 @@ const (
 	SubsiteDefaultCommissionFreezeDay = 7
 	SubsiteDefaultDailyTransferLimit  = 1000.0
 
-	// Safe upper bounds preventing PostgreSQL NUMERIC(20,8) overflow errors (M-5).
-	SubsiteMaxMonetaryAmount = 1e9
-	SubsiteMaxRateMultiplier = 1000.0
+	// Safe upper bounds preventing PostgreSQL NUMERIC(20,8) / NUMERIC(12,6) / DECIMAL(10,4) overflow errors (M-5).
+	SubsiteMaxMonetaryAmount   = 1e9
+	SubsiteMaxRateMultiplier   = 1000.0
+	subsiteMaxDBRateMultiplier = 999999.0
 
 	SubsiteLedgerSourceUsage                = "usage"
 	SubsiteLedgerSourceMedia                = "media"
@@ -97,7 +98,7 @@ var (
 	ErrSubsiteInsufficientBalance        = infraerrors.BadRequest("SUBSITE_INSUFFICIENT_BALANCE", "insufficient available balance or commission")
 	ErrSubsiteDailyTransferLimit         = infraerrors.BadRequest("SUBSITE_DAILY_TRANSFER_LIMIT", "daily subsite transfer limit exceeded")
 	ErrSubsiteUserNotMember              = infraerrors.NotFound("SUBSITE_USER_NOT_MEMBER", "user does not belong to this subsite")
-	ErrSubsiteRateOutOfBounds            = infraerrors.BadRequest("SUBSITE_RATE_OUT_OF_BOUNDS", "rate multiplier violates platform floor or markup cap")
+	ErrSubsiteRateOutOfBounds            = infraerrors.BadRequest("SUBSITE_RATE_OUT_OF_BOUNDS", "rate multiplier must not be below platform floor")
 	ErrSubsiteGroupNotDistributable      = infraerrors.Forbidden("SUBSITE_GROUP_NOT_DISTRIBUTABLE", "group is not open for subsite distribution")
 	ErrSubsiteDomainDisabledCannotDelete = infraerrors.Forbidden("SUBSITE_DOMAIN_DISABLED_CANNOT_DELETE", "disabled domain cannot be deleted")
 	ErrSubsiteTicketClosed               = infraerrors.BadRequest("SUBSITE_TICKET_CLOSED", "closed ticket cannot be replied to")

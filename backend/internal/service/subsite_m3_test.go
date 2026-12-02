@@ -155,7 +155,7 @@ func TestSubsiteM3_RateResolutionHardClampingAndMainSiteInvariance(t *testing.T)
 		userRates: map[int64][]SubsiteUserGroupRate{
 			subID: {
 				{SubsiteID: subID, UserID: 201, GroupID: 5, RateMultiplier: 0.5},  // Below floor 1.5 -> clamp up to 1.5
-				{SubsiteID: subID, UserID: 202, GroupID: 5, RateMultiplier: 99.0}, // Above ceiling 1.5*3=4.5 -> clamp down to 4.5
+				{SubsiteID: subID, UserID: 202, GroupID: 5, RateMultiplier: 99.0}, // Above old 3x ceiling -> no upper cap
 				{SubsiteID: subID, UserID: 203, GroupID: 5, RateMultiplier: 3.2},  // Valid L2 override > L1 (2.2)
 			},
 		},
@@ -176,9 +176,9 @@ func TestSubsiteM3_RateResolutionHardClampingAndMainSiteInvariance(t *testing.T)
 	effLow, _, _, _ := svc.ResolveWithSubsiteSpread(ctx, &User{ID: 201, SubsiteID: &subID}, group)
 	require.InDelta(t, 1.5, effLow, 1e-9)
 
-	// L2 above ceiling -> hard clamped to floor * maxMarkup (4.5)
+	// L2 high rate -> no upper markup cap
 	effHigh, _, _, _ := svc.ResolveWithSubsiteSpread(ctx, &User{ID: 202, SubsiteID: &subID}, group)
-	require.InDelta(t, 4.5, effHigh, 1e-9)
+	require.InDelta(t, 99.0, effHigh, 1e-9)
 
 	// L2 valid override takes precedence over L1 (3.2 > 2.2)
 	effL2, _, _, _ := svc.ResolveWithSubsiteSpread(ctx, &User{ID: 203, SubsiteID: &subID}, group)

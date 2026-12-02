@@ -87,25 +87,17 @@ func ComputeSubsiteFloorRate(groupDefault float64, subsiteMinRate *float64) floa
 	return floor
 }
 
-// ComputeSubsiteEffectiveRate clamps configuredRate strictly within
-// [floorRate, floorRate * maxMarkupRatio]. Never returns below platform floor
-// or above the configured markup ceiling.
-func ComputeSubsiteEffectiveRate(floorRate, configuredRate, maxMarkupRatio float64) float64 {
+// ComputeSubsiteEffectiveRate ensures configuredRate never drops below floorRate.
+// No upper markup ceiling is enforced; invalid/non-positive values fall back to floorRate.
+func ComputeSubsiteEffectiveRate(floorRate, configuredRate, _ float64) float64 {
 	if math.IsNaN(floorRate) || math.IsInf(floorRate, 0) || floorRate < 0 {
 		floorRate = 0
 	}
-	if maxMarkupRatio < 1.0 || math.IsNaN(maxMarkupRatio) || math.IsInf(maxMarkupRatio, 0) {
-		maxMarkupRatio = 1.0
-	}
-	maxRate := floorRate * maxMarkupRatio
 	if math.IsNaN(configuredRate) || math.IsInf(configuredRate, 0) || configuredRate <= 0 {
 		return floorRate
 	}
 	if configuredRate < floorRate {
 		return floorRate
-	}
-	if configuredRate > maxRate {
-		return maxRate
 	}
 	return configuredRate
 }

@@ -255,7 +255,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           group_name: g.group_name,
           platform: g.platform,
           floor_rate_multiplier: g.effective_floor_rate,
-          max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
+          max_rate_multiplier: 0,
           rate_multiplier: g.effective_floor_rate,
           enabled: false,
           configured: false,
@@ -271,7 +271,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           group_name: g.group_name,
           platform: g.platform,
           floor_rate_multiplier: g.effective_floor_rate,
-          max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
+          max_rate_multiplier: 0,
           rate_multiplier: Number((g.effective_floor_rate * 1.2).toFixed(4)),
           enabled: false,
           configured: true,
@@ -286,7 +286,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         group_name: g.group_name,
         platform: g.platform,
         floor_rate_multiplier: g.effective_floor_rate,
-        max_rate_multiplier: Number((g.effective_floor_rate * 3).toFixed(4)),
+        max_rate_multiplier: 0,
         rate_multiplier: Number((g.effective_floor_rate * 1.25).toFixed(4)),
         enabled: true,
         configured: true,
@@ -1394,10 +1394,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           const rate = Number(row.rate_multiplier)
           if (
             !Number.isFinite(rate) ||
-            rate < target.floor_rate_multiplier - 1e-9 ||
-            rate > target.max_rate_multiplier + 1e-9
+            rate <= 0 ||
+            rate < target.floor_rate_multiplier - 1e-9
           ) {
-            throw new PreviewError(422, '倍率超出平台护栏范围')
+            throw new PreviewError(422, '倍率不能低于平台底价')
           }
           validated.push({ target, row, rate })
         }
@@ -1437,8 +1437,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           return clone(target)
         }
         const rate = Number(body.rate_multiplier)
-        if (!Number.isFinite(rate) || rate < target.floor_rate_multiplier || rate > target.max_rate_multiplier) {
-          throw new PreviewError(422, '倍率超出平台护栏范围')
+        if (!Number.isFinite(rate) || rate <= 0 || rate < target.floor_rate_multiplier - 1e-9) {
+          throw new PreviewError(422, '倍率不能低于平台底价')
         }
         target.enabled = body.enabled !== false
         target.configured = true

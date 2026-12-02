@@ -571,31 +571,34 @@ func TestAdversarialBilling_PricingFloorCeilingAndMainSiteBypassPrevention(t *te
 	require.InDelta(t, 2.4, eff, 1e-9)
 	require.InDelta(t, 2.4, resolver.Resolve(mainCtx, 1001, 7, 1.0), 1e-9)
 
-	// 2. L1 below floor clamps to floor (1.5); L1 above ceiling clamps to floor*max_markup (4.5)
+	// 2. L1 below floor clamps to floor (1.5); L1 above old floor*max_markup is NOT capped
 	effLow, _, _, eligLow := svc.ResolveWithSubsiteSpread(mainCtx, &User{ID: 1005, SubsiteID: &subLow}, group)
 	require.InDelta(t, 1.5, effLow, 1e-9)
 	require.False(t, eligLow)
 	effHigh, _, _, eligHigh := svc.ResolveWithSubsiteSpread(mainCtx, &User{ID: 1006, SubsiteID: &subHigh}, group)
-	require.InDelta(t, 4.5, effHigh, 1e-9)
+	require.InDelta(t, 9.9, effHigh, 1e-9)
 	require.True(t, eligHigh)
 
-	// 3. L2 per-user overrides cannot undercut floor or exceed floor*max_markup
+	// 3. L2 per-user overrides cannot undercut floor, and have no upper markup cap
 	effL2Low, _, _, _ := svc.ResolveWithSubsiteSpread(mainCtx, &User{ID: 1002, SubsiteID: &subA}, group)
 	require.InDelta(t, 1.5, effL2Low, 1e-9)
 	effL2High, _, _, _ := svc.ResolveWithSubsiteSpread(mainCtx, &User{ID: 1003, SubsiteID: &subA}, group)
-	require.InDelta(t, 4.5, effL2High, 1e-9)
+	require.InDelta(t, 50.0, effL2High, 1e-9)
 	effL2Valid, _, _, _ := svc.ResolveWithSubsiteSpread(mainCtx, &User{ID: 1004, SubsiteID: &subA}, group)
 	require.InDelta(t, 3.3, effL2Valid, 1e-9)
 
-	// Write-time validation rejects below floor & above ceiling for both L1 and L2
+	// Write-time validation rejects below floor, while allowing rates above old floor*max_markup for both L1 and L2
 	_, err := consoleSvc.UpdateOwnerGroup(mainCtx, repo.subsites[subA], 7, SubsiteOwnerGroupUpdateInput{Enabled: true, RateMultiplier: 1.49})
 	require.ErrorIs(t, err, ErrSubsiteRateOutOfBounds)
-	_, err = consoleSvc.UpdateOwnerGroup(mainCtx, repo.subsites[subA], 7, SubsiteOwnerGroupUpdateInput{Enabled: true, RateMultiplier: 4.51})
-	require.ErrorIs(t, err, ErrSubsiteRateOutOfBounds)
+	updatedHigh, err := consoleSvc.UpdateOwnerGroup(mainCtx, repo.subsites[subA], 7, SubsiteOwnerGroupUpdateInput{Enabled: true, RateMultiplier: 12.5})
+	require.NoError(t, err)
+	require.InDelta(t, 12.5, updatedHigh.RateMultiplier, 1e-9)
+	require.Zero(t, updatedHigh.MaxRateMultiplier)
 	_, err = consoleSvc.SetOwnerUserGroupRate(mainCtx, repo.subsites[subA], 1001, 7, 1.49)
 	require.ErrorIs(t, err, ErrSubsiteRateOutOfBounds)
-	_, err = consoleSvc.SetOwnerUserGroupRate(mainCtx, repo.subsites[subA], 1001, 7, 4.51)
-	require.ErrorIs(t, err, ErrSubsiteRateOutOfBounds)
+	userRateHigh, err := consoleSvc.SetOwnerUserGroupRate(mainCtx, repo.subsites[subA], 1001, 7, 25.0)
+	require.NoError(t, err)
+	require.InDelta(t, 25.0, userRateHigh.RateMultiplier, 1e-9)
 
 	// NaN / Inf / negative inputs clamp safely to floor
 	require.InDelta(t, 1.5, ComputeSubsiteEffectiveRate(1.5, math.NaN(), 3.0), 1e-9)

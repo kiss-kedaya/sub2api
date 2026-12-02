@@ -2053,7 +2053,6 @@
             icon="i-lucide-shield-check"
             :title="t('subsiteAdmin.pricing.guardrailTitle')"
             :description="t('subsiteAdmin.pricing.guardrailDescription', {
-              maxRatio: overview.subsite.max_markup_ratio,
               freezeDays: overview.subsite.commission_freeze_days
             })"
           />
@@ -2290,10 +2289,7 @@
 
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
                 <span>
-                  {{ t('subsiteAdmin.pricing.quickSetup.hint', { maxRatio: overview.subsite.max_markup_ratio }) }}
-                  <span v-if="ownerQuickClampedCount > 0" class="text-warning">
-                    {{ t('subsiteAdmin.pricing.quickSetup.clampedNotice', { count: ownerQuickClampedCount }) }}
-                  </span>
+                  {{ t('subsiteAdmin.pricing.quickSetup.hint') }}
                 </span>
                 <span
                   v-if="hasActiveOwnerPricingFilter"
@@ -2404,7 +2400,6 @@
                 <template #cell-floor_rate="{ row }">
                   <div class="text-right tabular-nums text-muted">
                     <div>{{ formatSubsiteRate(row.floor_rate_multiplier) }}</div>
-                    <div class="text-[11px] text-dimmed">≤ {{ formatSubsiteRate(effectiveMaxRate(row)) }}</div>
                   </div>
                 </template>
 
@@ -4022,8 +4017,7 @@
         <UFormField
           :label="t('subsiteAdmin.pricing.rateLabel')"
           :description="t('subsiteAdmin.pricing.rateRangeHint', {
-            floor: editingGroup.floor_rate_multiplier,
-            cap: effectiveMaxRate(editingGroup)
+            floor: editingGroup.floor_rate_multiplier
           })"
           required
         >
@@ -4031,7 +4025,6 @@
             v-model.number="groupForm.rate_multiplier"
             type="number"
             :min="editingGroup.floor_rate_multiplier"
-            :max="effectiveMaxRate(editingGroup)"
             step="any"
             class="w-full"
             data-testid="edit-group-rate-input"
@@ -4148,7 +4141,6 @@
               v-model.number="newUserRateValue"
               type="number"
               :min="selectedUserRateGroup?.floor_rate_multiplier"
-              :max="selectedUserRateGroup ? effectiveMaxRate(selectedUserRateGroup) : undefined"
               step="any"
               class="w-full sm:w-32"
               :placeholder="t('subsiteAdmin.users.exclusiveRatePlaceholder')"
@@ -4167,8 +4159,7 @@
           <p v-if="selectedUserRateGroup" class="text-xs tabular-nums text-muted">
             {{
               t('subsiteAdmin.users.exclusiveRateRangeHint', {
-                floor: selectedUserRateGroup.floor_rate_multiplier,
-                cap: effectiveMaxRate(selectedUserRateGroup)
+                floor: selectedUserRateGroup.floor_rate_multiplier
               })
             }}
           </p>
@@ -6265,23 +6256,13 @@ async function handleSaveInlineGroupName(group: SubsiteGroupConfig) {
   }
 }
 
-function effectiveMaxRate(group: SubsiteGroupConfig): number {
-  if (Number.isFinite(group.max_rate_multiplier) && group.max_rate_multiplier > 0) {
-    return group.max_rate_multiplier
-  }
-  const ratio = overview.value?.subsite.max_markup_ratio || 3
-  return Number((group.floor_rate_multiplier * ratio).toFixed(4))
-}
-
 const groupRateError = computed(() => {
   const g = editingGroup.value
   if (!g) return ''
-  const cap = effectiveMaxRate(g)
   const val = Number(groupForm.rate_multiplier)
-  if (!Number.isFinite(val) || val < g.floor_rate_multiplier || val > cap) {
+  if (!Number.isFinite(val) || val <= 0 || val < g.floor_rate_multiplier) {
     return t('subsiteAdmin.pricing.rateOutOfBounds', {
       floor: g.floor_rate_multiplier,
-      cap,
     })
   }
   return ''
@@ -6337,8 +6318,7 @@ async function handleQuickToggleGroupVisibility(group: SubsiteGroupConfig) {
       rate_multiplier: clampSubsiteGroupRate(
         group.rate_multiplier,
         group.floor_rate_multiplier,
-        effectiveMaxRate(group),
-      ).rate,
+      ),
       sort_order: group.sort_order ?? 0,
     })
     const idx = groups.value.findIndex((item) => item.group_id === group.group_id)
@@ -6396,53 +6376,11 @@ const ownerQuickTargetGroups = computed(() =>
   hasActiveOwnerPricingFilter.value ? filteredGroups.value : groups.value,
 )
 
-function clampSubsiteGroupRate(raw: number, floor: number, cap: number): { rate: number; clamped: boolean } {
-  const safeCap = Math.max(floor, cap)
-  const clamped = raw > safeCap + 1e-9 || raw < floor - 1e-9
-  const bounded = Math.min(safeCap, Math.max(floor, raw))
-  let rounded = Math.round(bounded * 10000) / 10000
-  if (rounded > safeCap) {
-    rounded = Math.max(floor, Math.floor(safeCap * 10000) / 10000)
-  }
-  if (rounded < floor) {
-    rounded = floor
-  }
-  return { rate: rounded, clamped }
+function clampSubsiteGroupRate(raw: number, floor: number): number {
+  const bounded = Math.max(floor, raw)
+  const rounded = Math.round(bounded * 10000) / 10000
+  return rounded < floor ? floor : rounded
 }
-
-const ownerQuickClampedCount = computed(() => {
-  const target = ownerQuickTargetGroups.value
-  if (!target.length) return 0
-  if (ownerQuickSetup.pricingMode === 'percent') {
-    const raw = String(ownerQuickSetup.percentInput ?? '').trim()
-    if (raw === '') return 0
-    const pct = Number(raw)
-    if (!Number.isFinite(pct) || pct < 0) return 0
-    return target.reduce((acc, g) => {
-      const { clamped } = clampSubsiteGroupRate(
-        g.floor_rate_multiplier * (1 + pct / 100),
-        g.floor_rate_multiplier,
-        effectiveMaxRate(g),
-      )
-      return acc + (clamped ? 1 : 0)
-    }, 0)
-  }
-  if (ownerQuickSetup.pricingMode === 'fixed_delta') {
-    const raw = String(ownerQuickSetup.deltaInput ?? '').trim()
-    if (raw === '') return 0
-    const delta = Number(raw)
-    if (!Number.isFinite(delta) || delta < 0) return 0
-    return target.reduce((acc, g) => {
-      const { clamped } = clampSubsiteGroupRate(
-        g.floor_rate_multiplier + delta,
-        g.floor_rate_multiplier,
-        effectiveMaxRate(g),
-      )
-      return acc + (clamped ? 1 : 0)
-    }, 0)
-  }
-  return 0
-})
 
 function handleQuickApplyGroups() {
   const target = ownerQuickTargetGroups.value
@@ -6480,24 +6418,21 @@ function handleQuickApplyGroups() {
           ? false
           : g.enabled
 
-    const cap = effectiveMaxRate(g)
     let rate = g.rate_multiplier
     if (ownerQuickSetup.pricingMode === 'percent') {
       rate = clampSubsiteGroupRate(
         g.floor_rate_multiplier * (1 + percentValue / 100),
         g.floor_rate_multiplier,
-        cap,
-      ).rate
+      )
     } else if (ownerQuickSetup.pricingMode === 'fixed_delta') {
       rate = clampSubsiteGroupRate(
         g.floor_rate_multiplier + deltaValue,
         g.floor_rate_multiplier,
-        cap,
-      ).rate
+      )
     } else if (ownerQuickSetup.pricingMode === 'reset_floor') {
       rate = g.floor_rate_multiplier
     } else {
-      rate = clampSubsiteGroupRate(g.rate_multiplier, g.floor_rate_multiplier, cap).rate
+      rate = clampSubsiteGroupRate(g.rate_multiplier, g.floor_rate_multiplier)
     }
 
     return {
@@ -6522,11 +6457,6 @@ function handleQuickApplyGroups() {
     summaryParts.push(`${t('subsiteAdmin.pricing.quickSetup.pricingFixedDelta')} +${deltaValue}x`)
   } else if (ownerQuickSetup.pricingMode === 'reset_floor') {
     summaryParts.push(t('subsiteAdmin.pricing.quickSetup.pricingResetFloor'))
-  }
-  if (ownerQuickClampedCount.value > 0) {
-    summaryParts.push(
-      t('subsiteAdmin.pricing.quickSetup.clampedNotice', { count: ownerQuickClampedCount.value }).trim(),
-    )
   }
 
   pendingBulkGroupsMessage.value = t('subsiteAdmin.pricing.quickSetup.confirmMessage', {
@@ -6876,16 +6806,14 @@ async function handleSetUserGroupRate() {
   const targetRateValue = Number(newUserRateValue.value)
   const group = groups.value.find((g) => g.group_id === targetGroupId)
   if (group) {
-    const cap = effectiveMaxRate(group)
     if (
       !Number.isFinite(targetRateValue) ||
-      targetRateValue < group.floor_rate_multiplier ||
-      targetRateValue > cap
+      targetRateValue <= 0 ||
+      targetRateValue < group.floor_rate_multiplier
     ) {
       appStore.showError(
         t('subsiteAdmin.pricing.rateOutOfBounds', {
           floor: group.floor_rate_multiplier,
-          cap,
         }),
       )
       return

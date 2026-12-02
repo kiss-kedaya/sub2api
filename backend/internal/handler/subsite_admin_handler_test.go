@@ -553,20 +553,20 @@ func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPassword
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"verified":true`)
 
-	// 3. PUT /groups/5 rejects below floor (1.2) and above ceiling (1.2*3=3.6), accepts 2.0
+	// 3. PUT /groups/5 rejects below floor (1.2), accepts rates above old 3x ceiling (3.7 / 10.0) and normal 2.0
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":1.1}`)))
 	require.Equal(t, http.StatusBadRequest, w.Code)
 
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":3.7}`)))
-	require.Equal(t, http.StatusBadRequest, w.Code)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":10.0}`)))
+	require.Equal(t, http.StatusOK, w.Code)
 
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/5", bytes.NewBufferString(`{"enabled":true,"display_name":"Pro","description":"Fast","rate_multiplier":2.0}`)))
 	require.Equal(t, http.StatusOK, w.Code)
 
-	// 3b. PUT /groups/batch enforces floor/ceiling + distributable guardrails atomically
+	// 3b. PUT /groups/batch enforces floor + distributable guardrails atomically without an upper markup cap
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[]}`)))
 	require.Equal(t, http.StatusBadRequest, w.Code)
@@ -576,8 +576,12 @@ func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPassword
 	require.Equal(t, http.StatusForbidden, w.Code)
 
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[{"group_id":5,"enabled":true,"display_name":"Pro","rate_multiplier":3.9}]}`)))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[{"group_id":5,"enabled":true,"display_name":"Pro","rate_multiplier":1.1}]}`)))
 	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[{"group_id":5,"enabled":true,"display_name":"Pro High","rate_multiplier":15.5}]}`)))
+	require.Equal(t, http.StatusOK, w.Code)
 
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/groups/batch", bytes.NewBufferString(`{"items":[{"group_id":5,"enabled":true,"display_name":"Pro Bulk","description":"Fast","rate_multiplier":2.4,"sort_order":1}]}`)))

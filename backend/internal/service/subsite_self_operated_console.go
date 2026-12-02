@@ -733,7 +733,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 	if rateMult == 0 {
 		rateMult = 1.0
 	}
-	if math.IsNaN(rateMult) || math.IsInf(rateMult, 0) || rateMult <= 0 || rateMult > SubsiteMaxRateMultiplier {
+	if math.IsNaN(rateMult) || math.IsInf(rateMult, 0) || rateMult <= 0 || rateMult > subsiteMaxDBRateMultiplier {
 		return nil, ErrSubsiteRateOutOfBounds
 	}
 	fundingMode, err := normalizeSelfOperatedFundingMode(input.SelfOperatedFundingMode)
@@ -843,7 +843,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	if input.RateMultiplier != nil {
 		r := *input.RateMultiplier
-		if math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 || r > SubsiteMaxRateMultiplier {
+		if math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 || r > subsiteMaxDBRateMultiplier {
 			return nil, ErrSubsiteRateOutOfBounds
 		}
 		group.RateMultiplier = r

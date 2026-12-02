@@ -574,21 +574,15 @@ func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Su
 		cfgByGroup[cfg.GroupID] = cfg
 	}
 
-	maxMarkup := subsite.MaxMarkupRatio
-	if maxMarkup < 1.0 {
-		maxMarkup = 1.0
-	}
-
 	out := make([]SubsiteOwnerGroupView, 0, len(distGroups))
 	for _, dg := range distGroups {
 		floor := ComputeSubsiteFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier)
-		maxRate := floor * maxMarkup
 		item := SubsiteOwnerGroupView{
 			GroupID:             dg.ID,
 			GroupName:           dg.Name,
 			Platform:            dg.Platform,
 			FloorRateMultiplier: floor,
-			MaxRateMultiplier:   maxRate,
+			MaxRateMultiplier:   0,
 			RateMultiplier:      floor,
 			Enabled:             false,
 			DisplayName:         dg.Name,
@@ -602,7 +596,7 @@ func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Su
 				item.DisplayName = cfg.DisplayName
 			}
 			item.Description = cfg.Description
-			item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, maxMarkup)
+			item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
 			item.SortOrder = cfg.SortOrder
 			t := cfg.UpdatedAt
 			item.UpdatedAt = &t
@@ -739,14 +733,9 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	}
 
 	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
-	maxMarkup := subsite.MaxMarkupRatio
-	if maxMarkup < 1.0 {
-		maxMarkup = 1.0
-	}
-	maxRate := floor * maxMarkup
 	if math.IsNaN(input.RateMultiplier) || math.IsInf(input.RateMultiplier, 0) ||
-		input.RateMultiplier < floor-1e-9 || input.RateMultiplier > maxRate+1e-9 || input.RateMultiplier <= 0 ||
-		input.RateMultiplier > SubsiteMaxRateMultiplier {
+		input.RateMultiplier < floor-1e-9 || input.RateMultiplier <= 0 ||
+		input.RateMultiplier > subsiteMaxDBRateMultiplier {
 		return nil, ErrSubsiteRateOutOfBounds
 	}
 
@@ -773,7 +762,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 			for _, ec := range existingCfgs {
 				existingByGroup[ec.GroupID] = ec
 			}
-			priceChange, shouldNotify = computeSubsiteGroupPriceChange(subsite, *target, existingByGroup, cfg, floor, maxMarkup)
+			priceChange, shouldNotify = computeSubsiteGroupPriceChange(subsite, *target, existingByGroup, cfg, floor, 0)
 		}
 	}
 
@@ -799,7 +788,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		GroupName:           target.Name,
 		Platform:            target.Platform,
 		FloorRateMultiplier: floor,
-		MaxRateMultiplier:   maxRate,
+		MaxRateMultiplier:   0,
 		RateMultiplier:      cfg.RateMultiplier,
 		Enabled:             cfg.Enabled,
 		Configured:          true,
@@ -833,11 +822,6 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplayName(ctx context.Context,
 	}
 
 	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
-	maxMarkup := subsite.MaxMarkupRatio
-	if maxMarkup < 1.0 {
-		maxMarkup = 1.0
-	}
-	maxRate := floor * maxMarkup
 	sanitizedName := SanitizeSubsitePlainText(rawDisplayName, 120)
 
 	var cfg *SubsiteGroupConfig
@@ -885,8 +869,8 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplayName(ctx context.Context,
 		GroupName:           target.Name,
 		Platform:            target.Platform,
 		FloorRateMultiplier: floor,
-		MaxRateMultiplier:   maxRate,
-		RateMultiplier:      ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, maxMarkup),
+		MaxRateMultiplier:   0,
+		RateMultiplier:      ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0),
 		Enabled:             cfg.Enabled,
 		Configured:          true,
 		DisplayName:         displayName,
@@ -915,11 +899,6 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 	distByID := make(map[int64]SubsiteDistributableGroup, len(distGroups))
 	for _, g := range distGroups {
 		distByID[g.ID] = g
-	}
-
-	maxMarkup := subsite.MaxMarkupRatio
-	if maxMarkup < 1.0 {
-		maxMarkup = 1.0
 	}
 
 	var (
@@ -956,10 +935,9 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 			return ErrSubsiteGroupNotDistributable
 		}
 		floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
-		maxRate := floor * maxMarkup
 		if math.IsNaN(item.RateMultiplier) || math.IsInf(item.RateMultiplier, 0) ||
-			item.RateMultiplier < floor-1e-9 || item.RateMultiplier > maxRate+1e-9 || item.RateMultiplier <= 0 ||
-			item.RateMultiplier > SubsiteMaxRateMultiplier {
+			item.RateMultiplier < floor-1e-9 || item.RateMultiplier <= 0 ||
+			item.RateMultiplier > subsiteMaxDBRateMultiplier {
 			return ErrSubsiteRateOutOfBounds
 		}
 		cfg := &SubsiteGroupConfig{
@@ -973,7 +951,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 		}
 		cfgs = append(cfgs, cfg)
 		if hasExistingSnapshot {
-			if change, shouldNotify := computeSubsiteGroupPriceChange(subsite, target, existingByGroup, cfg, floor, maxMarkup); shouldNotify {
+			if change, shouldNotify := computeSubsiteGroupPriceChange(subsite, target, existingByGroup, cfg, floor, 0); shouldNotify {
 				pendingPriceChanges = append(pendingPriceChanges, change)
 			}
 		}
@@ -1213,14 +1191,9 @@ func (s *SubsiteConsoleService) SetOwnerUserGroupRate(ctx context.Context, subsi
 		return nil, ErrSubsiteGroupNotDistributable
 	}
 	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
-	maxMarkup := subsite.MaxMarkupRatio
-	if maxMarkup < 1.0 {
-		maxMarkup = 1.0
-	}
-	maxRate := floor * maxMarkup
 	if math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
-		rateMultiplier < floor-1e-9 || rateMultiplier > maxRate+1e-9 || rateMultiplier <= 0 ||
-		rateMultiplier > SubsiteMaxRateMultiplier {
+		rateMultiplier < floor-1e-9 || rateMultiplier <= 0 ||
+		rateMultiplier > subsiteMaxDBRateMultiplier {
 		return nil, ErrSubsiteRateOutOfBounds
 	}
 

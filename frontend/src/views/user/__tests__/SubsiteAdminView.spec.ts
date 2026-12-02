@@ -1019,10 +1019,12 @@ describe('SubsiteAdminView', () => {
       },
     ])
 
-    // Setting 500% markup auto-clamps safely to each group's 3x ceiling (0.9 and 0.06)
+    // Setting 500% markup applies uncapped rates (1.8 and 0.12) without clamping at old 3x ceiling
     // and closes any open single-group editor so stale pre-batch rates cannot overwrite it.
     await wrapper.get('[data-testid="edit-group-10"]').trigger('click')
     expect(wrapper.find('#subsite-group-form').exists()).toBe(true)
+    await wrapper.get('[data-testid="edit-group-rate-input"]').setValue('10')
+    expect(wrapper.find('[data-testid="edit-group-rate-error"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="owner-quick-pricing-value"]').setValue('   ')
     await wrapper.get('[data-testid="owner-quick-apply-groups-btn"]').trigger('click')
@@ -1035,8 +1037,8 @@ describe('SubsiteAdminView', () => {
     await flushPromises()
     expect(wrapper.find('#subsite-group-form').exists()).toBe(false)
     expect(apiMock.batchUpdateGroups).toHaveBeenLastCalledWith([
-      expect.objectContaining({ group_id: 10, enabled: true, rate_multiplier: 0.9 }),
-      expect.objectContaining({ group_id: 11, enabled: true, rate_multiplier: 0.06 }),
+      expect.objectContaining({ group_id: 10, enabled: true, rate_multiplier: 1.8 }),
+      expect.objectContaining({ group_id: 11, enabled: true, rate_multiplier: 0.12 }),
     ])
     wrapper.unmount()
   })
