@@ -959,15 +959,28 @@ export default {
       saveSuccess: 'OAuth settings saved'
     },
     smtp: {
-      title: 'Custom Email SMTP',
-      description: 'Use platform default SMTP or configure your own outbound SMTP server (strictly public-network validated).',
-      adminDisabledBanner: 'Custom SMTP has been disabled by the platform administrator (falling back to platform SMTP).',
-      modeLabel: 'SMTP Mode',
+      title: 'Custom Outbound Email (SMTP / Cloudflare)',
+      description: 'Inherit platform email delivery or configure your own SMTP server / Cloudflare Email Service (strictly public-network validated).',
+      adminDisabledBanner: 'Custom outbound email has been disabled by the platform administrator (falling back to platform email).',
+      modeLabel: 'Email Delivery Mode',
       modes: {
-        inherit_platform: 'Inherit Platform SMTP',
-        custom: 'Custom SMTP Server',
+        inherit_platform: 'Inherit Platform Email',
+        custom: 'Custom Email Delivery',
         disabled: 'Disabled'
       },
+      providerLabel: 'Delivery Provider',
+      providers: {
+        smtp: 'SMTP Server',
+        cloudflare: 'Cloudflare Email Service (Official REST API)'
+      },
+      providerBadgeCloudflare: 'Cloudflare API',
+      cloudflareAccountIdLabel: 'Cloudflare Account ID',
+      cloudflareAccountIdPlaceholder: '32-char Account ID (from Cloudflare dashboard URL)',
+      cloudflareAccountIdHint: '32-character hexadecimal ID found in dash.cloudflare.com/<Account ID>/email-service.',
+      cloudflareApiTokenLabel: 'Cloudflare API Token',
+      cloudflareApiTokenPlaceholder: 'Enter API Token with Email Sending: Edit permission',
+      cloudflareFromEmailHint: 'Required: must use an address on a domain onboarded and DNS-verified in Cloudflare Email Sending.',
+      cloudflareOriginWipeNote: 'Switching providers or changing the Cloudflare Account ID without entering a new API token clears the previously stored credential.',
       hostLabel: 'SMTP Host',
       hostPlaceholder: 'e.g. smtp.example.com',
       portLabel: 'SMTP Port',
@@ -976,14 +989,15 @@ export default {
       fromNameLabel: 'Sender Name (optional)',
       useTlsLabel: 'Use TLS / STARTTLS',
       passwordLabel: 'SMTP Password',
-      originWipeNote: 'Changing SMTP host, port, username, or TLS setting without entering a new password clears the saved password.',
-      save: 'Save SMTP Settings',
-      saveSuccess: 'SMTP settings saved',
-      testSectionTitle: 'Send Test Email',
+      originWipeNote: 'Switching providers or changing SMTP host, port, username, or TLS setting without entering a new password clears the saved credential.',
+      save: 'Save Email Settings',
+      saveSuccess: 'Email settings saved',
+      testSectionTitle: 'Connectivity & Test Email',
       testEmailLabel: 'Recipient Email (optional)',
       testEmailPlaceholder: 'Leave blank to test SMTP handshake only, or enter recipient email',
-      testSend: 'Test SMTP',
-      testSuccess: 'SMTP test succeeded'
+      cloudflareTestEmailPlaceholder: 'Leave blank to verify Account ID & API token only, or enter a recipient email to send a test',
+      testSend: 'Run Test',
+      testSuccess: 'Email test succeeded'
     }
   },
   errors: {
@@ -1066,6 +1080,10 @@ export default {
     OAUTH_CUSTOM_DIRECT_REQUIRED: 'Custom OAuth must be initiated directly on the subsite domain.',
     SUBSITE_SECURITY_ADMIN_DISABLED: 'This security configuration has been disabled by the platform administrator.',
     SUBSITE_SMTP_PASSWORD_REQUIRED: 'SMTP password is required when configuring or testing custom SMTP.',
+    SUBSITE_SMTP_PROVIDER_INVALID: 'Invalid email provider. Choose SMTP or Cloudflare Email Service.',
+    SUBSITE_CLOUDFLARE_ACCOUNT_ID_INVALID: 'Invalid Cloudflare Account ID (expected 32 hexadecimal characters).',
+    SUBSITE_CLOUDFLARE_TOKEN_REQUIRED: 'Cloudflare API Token is required when configuring or testing Cloudflare Email Service.',
+    SUBSITE_EMAIL_TEST_FAILED: 'Email test failed. Check your credentials, sender domain, and permissions.',
     SMTP_HEADER_INJECTION_REJECTED: 'SMTP fields contain disallowed line breaks or control characters.',
     SMTP_TARGET_BLOCKED: 'SMTP server target is blocked by security policy.',
     SUBSITE_SMTP_HOST_INVALID: 'Invalid SMTP host, port, or sender email address.',

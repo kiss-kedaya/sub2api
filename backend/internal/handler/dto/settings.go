@@ -30,10 +30,12 @@ type CustomEndpoint struct {
 	MinRecharge *float64 `json:"min_recharge,omitempty"`
 }
 
-// SMTPRelayConfig represents one backup SMTP relay in API responses (never returns plaintext password).
+// SMTPRelayConfig represents one backup email relay in API responses (never returns plaintext password/token).
 type SMTPRelayConfig struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
+	Provider           string `json:"provider"`
+	AccountID          string `json:"account_id,omitempty"`
 	Enabled            bool   `json:"enabled"`
 	Priority           int    `json:"priority"`
 	Weight             int    `json:"weight"`
@@ -48,10 +50,12 @@ type SMTPRelayConfig struct {
 	MaxPerHour         int    `json:"max_per_hour"`
 }
 
-// SMTPRelayInput represents one backup SMTP relay submitted in PUT /api/v1/admin/settings.
+// SMTPRelayInput represents one backup email relay submitted in PUT /api/v1/admin/settings.
 type SMTPRelayInput struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
+	Provider     string `json:"provider"`
+	AccountID    string `json:"account_id"`
 	Enabled      bool   `json:"enabled"`
 	Priority     *int   `json:"priority"`
 	Weight       int    `json:"weight"`
@@ -66,10 +70,12 @@ type SMTPRelayInput struct {
 	MaxPerHour   int    `json:"max_per_hour"`
 }
 
-// SMTPRelayStatus represents live runtime health metrics for an SMTP relay.
+// SMTPRelayStatus represents live runtime health metrics for an email relay.
 type SMTPRelayStatus struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
+	Provider            string `json:"provider"`
+	AccountID           string `json:"account_id,omitempty"`
 	Host                string `json:"host"`
 	Port                int    `json:"port"`
 	Priority            int    `json:"priority"`

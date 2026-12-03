@@ -585,5 +585,26 @@ export default {
     dialogAction: 'Refresh page'
   },
 
+  // Cloudflare Email Service setup guide (shared across email configuration panels)
+  cloudflareEmailGuide: {
+    title: 'Cloudflare Email Service Setup Guide',
+    badge: '4 Steps',
+    subtitle: 'Send verification codes and notifications over the official HTTPS REST API without needing SMTP ports',
+    expand: 'Show steps',
+    collapse: 'Hide steps',
+    step1Title: 'Onboard and verify your sending domain:',
+    step1Desc: 'Open Cloudflare Dashboard → Email Service → Email Sending, click Onboard domain, and publish the required SPF / DKIM / MX DNS records until the domain status is Active / Configured.',
+    step2Title: 'Copy your 32-character Account ID:',
+    step2Desc: 'Find the 32-character hexadecimal Account ID in the right-hand account sidebar or directly in the dashboard URL:',
+    step3Title: 'Create a scoped API Token:',
+    step3Desc: 'Go to Manage Account → Account API Tokens → Create Token → Create Custom Token, grant the following account permission, and copy the generated token (shown once):',
+    step4Title: 'Fill credentials and test delivery:',
+    step4Desc: "Enter your Account ID, API Token, and a sender address on your verified domain (e.g. noreply{'@'}yourdomain.com). Test the connection first, then send a test email before saving.",
+    planNoteTitle: 'Plan limitation:',
+    planNoteDesc: 'Cloudflare Workers Free only delivers to verified destination addresses. To send verification codes or notifications to arbitrary users, upgrade to Workers Paid or configure an SMTP server.',
+    openDashboard: 'Open Cloudflare Dashboard',
+    openDocs: 'View Official REST API Docs',
+  },
+
   // Dashboard
 }

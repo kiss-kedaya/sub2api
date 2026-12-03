@@ -60,6 +60,7 @@ func TestSubsiteSecurityRepo_AESGCMRoundtripAndNoPlaintextLeak(t *testing.T) {
 			"github": {ClientSecret: oauthSecret},
 		},
 		SMTPMode:      service.SubsiteSMTPModeCustom,
+		SMTPProvider:  service.EmailRelayProviderSMTP,
 		SMTPHost:      "smtp.example.com",
 		SMTPPort:      587,
 		SMTPUsername:  "mailer",
@@ -82,6 +83,8 @@ func TestSubsiteSecurityRepo_AESGCMRoundtripAndNoPlaintextLeak(t *testing.T) {
 			sqlmock.AnyArg(),
 			sqlmock.AnyArg(),
 			service.SubsiteSMTPModeCustom,
+			service.EmailRelayProviderSMTP,
+			"",
 			"smtp.example.com",
 			587,
 			"mailer",
@@ -121,13 +124,13 @@ func TestSubsiteSecurityRepo_AESGCMRoundtripAndNoPlaintextLeak(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(42), service.SubsiteCaptchaProviderTurnstile, capturedCaptchaPub, capturedCaptchaEnc,
 			capturedOAuthCfg, capturedOAuthEnc,
-			service.SubsiteSMTPModeCustom, "smtp.example.com", 587, "mailer", "noreply@example.com", "Subsite Mail", true, capturedSMTPEnc,
+			service.SubsiteSMTPModeCustom, service.EmailRelayProviderSMTP, "", "smtp.example.com", 587, "mailer", "noreply@example.com", "Subsite Mail", true, capturedSMTPEnc,
 			false, false, false, "", nil,
 			now, now,
 		))
@@ -163,13 +166,13 @@ func TestSubsiteSecurityRepo_FailsClosedWhenEncryptorNilOrCiphertextCorrupt(t *t
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(10), service.SubsiteCaptchaProviderTurnstile, []byte(`{}`), "ciphertext-present",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "",
 			false, false, false, "", nil,
 			now, now,
 		))
@@ -183,13 +186,13 @@ func TestSubsiteSecurityRepo_FailsClosedWhenEncryptorNilOrCiphertextCorrupt(t *t
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(11), service.SubsiteCaptchaProviderDisabled, []byte(`{}`), "",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeCustom, "smtp.example.com", 587, "u", "a@b.com", "", true, "not-valid-base64!!!",
+			service.SubsiteSMTPModeCustom, service.EmailRelayProviderSMTP, "", "smtp.example.com", 587, "u", "a@b.com", "", true, "not-valid-base64!!!",
 			false, false, false, "", nil,
 			now, now,
 		))
@@ -235,13 +238,13 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableWipesSecretsInTx(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(7), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "",
 			false, false, true, "abuse", int64(1),
 			now, now,
 		))
@@ -289,13 +292,13 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableSucceedsWhenCiphertextCorrupt(t 
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(8), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "corrupt-captcha-ciphertext!!!",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "",
 			false, false, false, "clear bad smtp", int64(1),
 			now, now,
 		))
@@ -331,13 +334,13 @@ func TestSubsiteSecurityRepo_AdminResetOrDisableSucceedsWhenCiphertextCorrupt(t 
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(8), service.SubsiteCaptchaProviderDisabled, []byte(`{}`), "",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "",
 			true, true, true, "emergency wipe", int64(1),
 			now, now,
 		))
@@ -362,12 +365,12 @@ func TestSubsiteSecurityRepo_GetSMTPSettingsBySubsiteIDIsolatesSMTPFromUnrelated
 
 	// After an SMTP-only admin reset, GetSMTPSettingsBySubsiteID queries only SMTP columns
 	// and succeeds even though captcha_secrets_enc may remain corrupt on the row.
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
 		}).AddRow(
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "", false,
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "", false,
 		))
 
 	mode, cfg, disabled, err := repo.GetSMTPSettingsBySubsiteID(ctx, 8)
@@ -376,13 +379,34 @@ func TestSubsiteSecurityRepo_GetSMTPSettingsBySubsiteIDIsolatesSMTPFromUnrelated
 	require.Nil(t, cfg)
 	require.False(t, disabled)
 
+	// Custom Cloudflare Email Service config resolves cleanly with decrypted token.
+	cfEncToken, err := encryptor.Encrypt("cf-subsite-token-abc")
+	require.NoError(t, err)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
+		WithArgs(int64(12)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
+		}).AddRow(
+			service.SubsiteSMTPModeCustom, service.EmailRelayProviderCloudflare, "0123456789abcdef0123456789abcdef", "", 587, "", "noreply@sub12.example.test", "Sub12", true, cfEncToken, false,
+		))
+
+	mode, cfg, disabled, err = repo.GetSMTPSettingsBySubsiteID(ctx, 12)
+	require.NoError(t, err)
+	require.Equal(t, service.SubsiteSMTPModeCustom, mode)
+	require.False(t, disabled)
+	require.NotNil(t, cfg)
+	require.Equal(t, service.EmailRelayProviderCloudflare, cfg.Provider)
+	require.Equal(t, "0123456789abcdef0123456789abcdef", cfg.AccountID)
+	require.Equal(t, "cf-subsite-token-abc", cfg.Password)
+	require.Equal(t, "noreply@sub12.example.test", cfg.From)
+
 	// Custom SMTP with corrupt smtp_password_enc MUST still fail closed.
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
 		WithArgs(int64(9)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
 		}).AddRow(
-			service.SubsiteSMTPModeCustom, "smtp.example.com", 587, "mailer", "noreply@example.com", "Mail", true, "corrupt-smtp-ciphertext!!!", false,
+			service.SubsiteSMTPModeCustom, service.EmailRelayProviderSMTP, "", "smtp.example.com", 587, "mailer", "noreply@example.com", "Mail", true, "corrupt-smtp-ciphertext!!!", false,
 		))
 
 	_, _, _, err = repo.GetSMTPSettingsBySubsiteID(ctx, 9)
@@ -461,13 +485,13 @@ func TestSubsiteSecurityRepo_EmailServiceGetSMTPConfigSucceedsAfterSMTPResetDesp
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(8), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "corrupt-captcha-ciphertext!!!",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "",
 			false, false, false, "reset smtp", int64(1),
 			now, now,
 		))
@@ -483,22 +507,22 @@ func TestSubsiteSecurityRepo_EmailServiceGetSMTPConfigSucceedsAfterSMTPResetDesp
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "captcha_provider", "captcha_public_json", "captcha_secrets_enc",
 			"oauth_configs_json", "oauth_secrets_enc",
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc",
 			"admin_disabled_captcha", "admin_disabled_oauth", "admin_disabled_smtp", "admin_reset_reason", "admin_updated_by",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(8), service.SubsiteCaptchaProviderTurnstile, []byte(`{"turnstile_site_key":"k1"}`), "corrupt-captcha-ciphertext!!!",
 			[]byte(`{}`), "",
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "",
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "",
 			false, false, false, "reset smtp", int64(1),
 			now, now,
 		))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp`)).
 		WithArgs(int64(8)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"smtp_mode", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
+			"smtp_mode", "smtp_provider", "smtp_cloudflare_account_id", "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls", "smtp_password_enc", "admin_disabled_smtp",
 		}).AddRow(
-			service.SubsiteSMTPModeInheritPlatform, "", 587, "", "", "", true, "", false,
+			service.SubsiteSMTPModeInheritPlatform, service.EmailRelayProviderSMTP, "", "", 587, "", "", "", true, "", false,
 		))
 
 	subCtx := service.WithSubsiteTenant(ctx, &service.SubsiteTenant{

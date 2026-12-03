@@ -583,5 +583,26 @@ export default {
     dialogAction: '刷新页面'
   },
 
+  // Cloudflare Email Service 配置教程指引（平台后台与独立站点后台共用）
+  cloudflareEmailGuide: {
+    title: 'Cloudflare Email Service 接入教程',
+    badge: '4 步完成',
+    subtitle: '无需开放 SMTP 端口，通过官方 HTTPS REST API 发送验证码与通知邮件',
+    expand: '展开步骤',
+    collapse: '收起步骤',
+    step1Title: '接入发件域名并完成 DNS 验证：',
+    step1Desc: '登录 Cloudflare 控制台，左侧进入「电子邮件服务 → 电子邮件发送」，点击「接入域名」并按引导完成 SPF / DKIM / MX DNS 记录配置，待状态显示「已启用 / 已配置」。',
+    step2Title: '获取 32 位 Account ID：',
+    step2Desc: '在控制台地址栏或账户概览右侧复制 32 位十六进制 Account ID，URL 格式如下：',
+    step3Title: '创建专用 API 令牌（Token）：',
+    step3Desc: '点击左下角「管理账户 → API 令牌 → 创建令牌 → 创建自定义令牌」，授予以下账户权限后生成并复制令牌（仅展示一次）：',
+    step4Title: '填写参数并测试发信：',
+    step4Desc: "将 Account ID、API 令牌及已验证域名下的发件人邮箱（如 noreply{'@'}yourdomain.com）填入表单；先测试连接确认鉴权通过，再填收件邮箱发一封测试邮件，确认无误后保存。",
+    planNoteTitle: '计划限制提醒：',
+    planNoteDesc: 'Cloudflare Workers Free 计划仅允许向已验证的目标邮箱发信；如需向任意注册用户发送验证码、找回密码或系统通知，请升级至 Workers Paid 计划或改用自有 SMTP 服务器。',
+    openDashboard: '打开 Cloudflare 控制台',
+    openDocs: '查看官方 REST API 文档',
+  },
+
   // Dashboard
 }

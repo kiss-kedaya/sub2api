@@ -1100,10 +1100,13 @@ export async function updateSettings(
 }
 
 export type SmtpDispatchStrategy = "failover" | "weighted_round_robin";
+export type EmailRelayProvider = "smtp" | "cloudflare";
 
 export interface SmtpRelayConfig {
   id: string;
   name: string;
+  provider?: EmailRelayProvider;
+  account_id?: string;
   enabled: boolean;
   priority: number;
   weight: number;
@@ -1121,6 +1124,8 @@ export interface SmtpRelayConfig {
 export interface SmtpRelayInput {
   id: string;
   name: string;
+  provider?: EmailRelayProvider;
+  account_id?: string;
   enabled: boolean;
   priority: number;
   weight: number;
@@ -1138,6 +1143,8 @@ export interface SmtpRelayInput {
 export interface SmtpRelayStatus {
   id: string;
   name: string;
+  provider?: EmailRelayProvider;
+  account_id?: string;
   host: string;
   port: number;
   priority: number;
@@ -1153,15 +1160,18 @@ export interface SmtpRelayStatus {
 }
 
 /**
- * Test SMTP connection request
+ * Test SMTP or Cloudflare email connection request
  */
 export interface TestSmtpRequest {
   relay_id?: string;
-  smtp_host: string;
-  smtp_port: number;
-  smtp_username: string;
+  provider?: EmailRelayProvider;
+  cloudflare_account_id?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_username?: string;
   smtp_password: string;
-  smtp_use_tls: boolean;
+  smtp_from_email?: string;
+  smtp_use_tls?: boolean;
 }
 
 /**
@@ -1184,14 +1194,16 @@ export async function testSmtpConnection(
  */
 export interface SendTestEmailRequest {
   relay_id?: string;
+  provider?: EmailRelayProvider;
+  cloudflare_account_id?: string;
   email: string;
-  smtp_host: string;
-  smtp_port: number;
-  smtp_username: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_username?: string;
   smtp_password: string;
   smtp_from_email: string;
   smtp_from_name: string;
-  smtp_use_tls: boolean;
+  smtp_use_tls?: boolean;
 }
 
 /**

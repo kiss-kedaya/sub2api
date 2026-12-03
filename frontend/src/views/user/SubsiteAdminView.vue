@@ -3710,20 +3710,31 @@
               </div>
             </form>
 
-            <!-- 3. Custom SMTP Isolation -->
+            <!-- 3. Custom SMTP / Cloudflare Email Isolation -->
             <form class="surface-card space-y-4 p-4 sm:p-5" data-testid="security-smtp-card" @submit.prevent="handleSaveSecuritySMTP">
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div class="space-y-1">
                   <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.security.smtp.title') }}</h2>
                   <p class="text-xs text-muted">{{ t('subsiteAdmin.security.smtp.description') }}</p>
                 </div>
-                <UBadge
-                  :color="securityConfig.admin_disabled_smtp ? 'error' : smtpForm.smtp_mode === 'custom' ? 'primary' : 'neutral'"
-                  variant="subtle"
-                  size="sm"
-                >
-                  {{ t(`subsiteAdmin.security.smtp.modes.${smtpForm.smtp_mode}`) }}
-                </UBadge>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <UBadge
+                    v-if="smtpForm.smtp_mode === 'custom' && smtpForm.smtp_provider === 'cloudflare'"
+                    color="warning"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="security-smtp-provider-badge"
+                  >
+                    {{ t('subsiteAdmin.security.smtp.providerBadgeCloudflare') }}
+                  </UBadge>
+                  <UBadge
+                    :color="securityConfig.admin_disabled_smtp ? 'error' : smtpForm.smtp_mode === 'custom' ? 'primary' : 'neutral'"
+                    variant="subtle"
+                    size="sm"
+                  >
+                    {{ t(`subsiteAdmin.security.smtp.modes.${smtpForm.smtp_mode}`) }}
+                  </UBadge>
+                </div>
               </div>
 
               <UAlert
@@ -3746,60 +3757,144 @@
               </UFormField>
 
               <div v-if="smtpForm.smtp_mode === 'custom'" class="space-y-4">
+                <UFormField :label="t('subsiteAdmin.security.smtp.providerLabel')">
+                  <Select
+                    v-model="smtpForm.smtp_provider"
+                    :options="smtpProviderOptions"
+                    :searchable="false"
+                    :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                    data-testid="security-smtp-provider-select"
+                  />
+                </UFormField>
+
+                <!-- Step-by-Step Cloudflare Email Service Setup Tutorial -->
+                <CloudflareEmailGuide
+                  v-if="smtpForm.smtp_provider === 'cloudflare'"
+                  :default-open="true"
+                />
+
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <UFormField :label="t('subsiteAdmin.security.smtp.hostLabel')" required>
-                    <UInput
-                      v-model.trim="smtpForm.smtp_host"
-                      class="w-full"
-                      :placeholder="t('subsiteAdmin.security.smtp.hostPlaceholder')"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-host"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.security.smtp.portLabel')" required>
-                    <UInput
-                      v-model.number="smtpForm.smtp_port"
-                      type="number"
-                      min="1"
-                      max="65535"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-port"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.security.smtp.usernameLabel')">
-                    <UInput
-                      v-model.trim="smtpForm.smtp_username"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-username"
-                    />
-                  </UFormField>
-                  <UFormField>
-                    <template #label>
-                      <div class="flex items-center gap-2">
-                        <span>{{ t('subsiteAdmin.security.smtp.passwordLabel') }}</span>
-                        <UBadge
-                          :color="securityConfig.smtp_password_configured ? 'success' : 'neutral'"
-                          variant="subtle"
-                          size="xs"
-                          data-testid="security-smtp-password-badge"
-                        >
-                          {{ securityConfig.smtp_password_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                        </UBadge>
-                      </div>
-                    </template>
-                    <UInput
-                      v-model="smtpForm.smtp_password"
-                      type="password"
-                      autocomplete="new-password"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      :placeholder="securityConfig.smtp_password_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                      data-testid="security-smtp-password"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.security.smtp.fromEmailLabel')" required>
+                  <template v-if="smtpForm.smtp_provider === 'cloudflare'">
+                    <UFormField
+                      :label="t('subsiteAdmin.security.smtp.cloudflareAccountIdLabel')"
+                      :help="t('subsiteAdmin.security.smtp.cloudflareAccountIdHint')"
+                      required
+                    >
+                      <UInput
+                        v-model.trim="smtpForm.smtp_cloudflare_account_id"
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        class="w-full font-mono"
+                        :placeholder="t('subsiteAdmin.security.smtp.cloudflareAccountIdPlaceholder')"
+                        :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                        data-testid="security-smtp-cf-account-id"
+                      />
+                    </UFormField>
+                    <UFormField>
+                      <template #label>
+                        <div class="flex items-center gap-2">
+                          <span>{{ t('subsiteAdmin.security.smtp.cloudflareApiTokenLabel') }}</span>
+                          <UBadge
+                            :color="securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'cloudflare' ? 'success' : 'neutral'"
+                            variant="subtle"
+                            size="xs"
+                            data-testid="security-smtp-password-badge"
+                          >
+                            {{
+                              securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'cloudflare'
+                                ? t('subsiteAdmin.security.configuredBadge')
+                                : t('subsiteAdmin.security.notConfiguredBadge')
+                            }}
+                          </UBadge>
+                        </div>
+                      </template>
+                      <UInput
+                        v-model="smtpForm.smtp_password"
+                        type="password"
+                        autocomplete="new-password"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        class="w-full"
+                        :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                        :placeholder="
+                          securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'cloudflare'
+                            ? t('subsiteAdmin.security.secretPlaceholder')
+                            : t('subsiteAdmin.security.smtp.cloudflareApiTokenPlaceholder')
+                        "
+                        data-testid="security-smtp-password"
+                      />
+                    </UFormField>
+                  </template>
+
+                  <template v-else>
+                    <UFormField :label="t('subsiteAdmin.security.smtp.hostLabel')" required>
+                      <UInput
+                        v-model.trim="smtpForm.smtp_host"
+                        class="w-full"
+                        :placeholder="t('subsiteAdmin.security.smtp.hostPlaceholder')"
+                        :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                        data-testid="security-smtp-host"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('subsiteAdmin.security.smtp.portLabel')" required>
+                      <UInput
+                        v-model.number="smtpForm.smtp_port"
+                        type="number"
+                        min="1"
+                        max="65535"
+                        class="w-full"
+                        :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                        data-testid="security-smtp-port"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('subsiteAdmin.security.smtp.usernameLabel')">
+                      <UInput
+                        v-model.trim="smtpForm.smtp_username"
+                        class="w-full"
+                        :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                        data-testid="security-smtp-username"
+                      />
+                    </UFormField>
+                    <UFormField>
+                      <template #label>
+                        <div class="flex items-center gap-2">
+                          <span>{{ t('subsiteAdmin.security.smtp.passwordLabel') }}</span>
+                          <UBadge
+                            :color="securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'smtp' ? 'success' : 'neutral'"
+                            variant="subtle"
+                            size="xs"
+                            data-testid="security-smtp-password-badge"
+                          >
+                            {{
+                              securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'smtp'
+                                ? t('subsiteAdmin.security.configuredBadge')
+                                : t('subsiteAdmin.security.notConfiguredBadge')
+                            }}
+                          </UBadge>
+                        </div>
+                      </template>
+                      <UInput
+                        v-model="smtpForm.smtp_password"
+                        type="password"
+                        autocomplete="new-password"
+                        class="w-full"
+                        :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                        :placeholder="
+                          securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'smtp'
+                            ? t('subsiteAdmin.security.secretPlaceholder')
+                            : t('subsiteAdmin.security.secretEmptyPlaceholder')
+                        "
+                        data-testid="security-smtp-password"
+                      />
+                    </UFormField>
+                  </template>
+
+                  <UFormField
+                    :label="t('subsiteAdmin.security.smtp.fromEmailLabel')"
+                    :help="smtpForm.smtp_provider === 'cloudflare' ? t('subsiteAdmin.security.smtp.cloudflareFromEmailHint') : undefined"
+                    required
+                  >
                     <UInput
                       v-model.trim="smtpForm.smtp_from_email"
                       type="email"
@@ -3819,7 +3914,10 @@
                   </UFormField>
                 </div>
 
-                <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5">
+                <div
+                  v-if="smtpForm.smtp_provider !== 'cloudflare'"
+                  class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5"
+                >
                   <span class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.security.smtp.useTlsLabel') }}</span>
                   <USwitch
                     v-model="smtpForm.smtp_use_tls"
@@ -3838,7 +3936,11 @@
                         v-model.trim="smtpForm.test_email"
                         type="email"
                         class="w-full"
-                        :placeholder="t('subsiteAdmin.security.smtp.testEmailPlaceholder')"
+                        :placeholder="
+                          smtpForm.smtp_provider === 'cloudflare'
+                            ? t('subsiteAdmin.security.smtp.cloudflareTestEmailPlaceholder')
+                            : t('subsiteAdmin.security.smtp.testEmailPlaceholder')
+                        "
                         :disabled="Boolean(securityConfig.admin_disabled_smtp)"
                         data-testid="security-smtp-test-email"
                       />
@@ -3850,7 +3952,7 @@
                       icon="i-lucide-send"
                       class="w-full shrink-0 justify-center sm:w-auto"
                       :loading="testingSecuritySMTP"
-                      :disabled="testingSecuritySMTP || Boolean(securityConfig.admin_disabled_smtp) || !smtpForm.smtp_host.trim()"
+                      :disabled="testingSecuritySMTP || Boolean(securityConfig.admin_disabled_smtp) || !canTestSecuritySMTP"
                       :label="t('subsiteAdmin.security.smtp.testSend')"
                       data-testid="security-smtp-test-btn"
                       @click="handleTestSecuritySMTP"
@@ -3860,7 +3962,13 @@
               </div>
 
               <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-                <p class="text-xs text-muted">{{ t('subsiteAdmin.security.smtp.originWipeNote') }}</p>
+                <p class="text-xs text-muted">
+                  {{
+                    smtpForm.smtp_provider === 'cloudflare'
+                      ? t('subsiteAdmin.security.smtp.cloudflareOriginWipeNote')
+                      : t('subsiteAdmin.security.smtp.originWipeNote')
+                  }}
+                </p>
                 <UButton
                   type="submit"
                   color="primary"
@@ -4756,6 +4864,7 @@ import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { marked } from 'marked'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
+import CloudflareEmailGuide from '@/components/common/CloudflareEmailGuide.vue'
 import {
   subsiteAdminAPI,
   type BatchSubsiteGroupItem,
@@ -4777,6 +4886,7 @@ import {
   type SubsiteOverview,
   type SubsiteRedeemCode,
   type SubsiteSMTPMode,
+  type SubsiteSMTPProvider,
   type SubsiteSecurityConfigDTO,
   type SubsiteTicketDetail,
   type SubsiteTicketSummary,
@@ -7741,6 +7851,11 @@ const smtpModeOptions = computed(() => [
   { value: 'disabled', label: t('subsiteAdmin.security.smtp.modes.disabled') },
 ])
 
+const smtpProviderOptions = computed(() => [
+  { value: 'smtp', label: t('subsiteAdmin.security.smtp.providers.smtp') },
+  { value: 'cloudflare', label: t('subsiteAdmin.security.smtp.providers.cloudflare') },
+])
+
 const captchaForm = reactive({
   captcha_provider: 'disabled' as SubsiteCaptchaProvider,
   turnstile_site_key: '',
@@ -7832,6 +7947,8 @@ const oauthForms = reactive<Record<SubsiteOAuthProviderKey, SubsiteOAuthFormStat
 
 const smtpForm = reactive({
   smtp_mode: 'inherit_platform' as SubsiteSMTPMode,
+  smtp_provider: 'smtp' as SubsiteSMTPProvider,
+  smtp_cloudflare_account_id: '',
   smtp_host: '',
   smtp_port: 587,
   smtp_username: '',
@@ -7840,6 +7957,13 @@ const smtpForm = reactive({
   smtp_use_tls: true,
   smtp_password: '',
   test_email: '',
+})
+
+const canTestSecuritySMTP = computed(() => {
+  if (smtpForm.smtp_provider === 'cloudflare') {
+    return smtpForm.smtp_cloudflare_account_id.trim().length > 0
+  }
+  return smtpForm.smtp_host.trim().length > 0
 })
 
 function hydrateSecurityForm(dto: SubsiteSecurityConfigDTO) {
@@ -7893,6 +8017,8 @@ function hydrateSecurityForm(dto: SubsiteSecurityConfigDTO) {
   }
 
   smtpForm.smtp_mode = dto.smtp_mode || 'inherit_platform'
+  smtpForm.smtp_provider = dto.smtp_provider === 'cloudflare' ? 'cloudflare' : 'smtp'
+  smtpForm.smtp_cloudflare_account_id = dto.smtp_cloudflare_account_id || ''
   smtpForm.smtp_host = dto.smtp_host || ''
   smtpForm.smtp_port = dto.smtp_port > 0 ? dto.smtp_port : 587
   smtpForm.smtp_username = dto.smtp_username || ''
@@ -8020,16 +8146,29 @@ async function handleSaveSecurityOAuth() {
 async function handleSaveSecuritySMTP() {
   savingSecuritySMTP.value = true
   try {
-    const updated = await subsiteAdminAPI.updateSecuritySMTP({
-      smtp_mode: smtpForm.smtp_mode,
-      smtp_host: smtpForm.smtp_host,
-      smtp_port: Number(smtpForm.smtp_port || 587),
-      smtp_username: smtpForm.smtp_username,
-      smtp_from_email: smtpForm.smtp_from_email,
-      smtp_from_name: smtpForm.smtp_from_name,
-      smtp_use_tls: smtpForm.smtp_use_tls,
-      ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
-    })
+    const isCloudflare = smtpForm.smtp_provider === 'cloudflare'
+    const updated = await subsiteAdminAPI.updateSecuritySMTP(
+      isCloudflare
+        ? {
+            smtp_mode: smtpForm.smtp_mode,
+            smtp_provider: 'cloudflare',
+            smtp_cloudflare_account_id: smtpForm.smtp_cloudflare_account_id,
+            smtp_from_email: smtpForm.smtp_from_email,
+            smtp_from_name: smtpForm.smtp_from_name,
+            ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
+          }
+        : {
+            smtp_mode: smtpForm.smtp_mode,
+            smtp_provider: 'smtp',
+            smtp_host: smtpForm.smtp_host,
+            smtp_port: Number(smtpForm.smtp_port || 587),
+            smtp_username: smtpForm.smtp_username,
+            smtp_from_email: smtpForm.smtp_from_email,
+            smtp_from_name: smtpForm.smtp_from_name,
+            smtp_use_tls: smtpForm.smtp_use_tls,
+            ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
+          },
+    )
     hydrateSecurityForm(updated)
     appStore.showSuccess(t('subsiteAdmin.security.smtp.saveSuccess'))
   } catch (error) {
@@ -8043,16 +8182,29 @@ async function handleSaveSecuritySMTP() {
 async function handleTestSecuritySMTP() {
   testingSecuritySMTP.value = true
   try {
-    await subsiteAdminAPI.testSecuritySMTP({
-      smtp_host: smtpForm.smtp_host,
-      smtp_port: Number(smtpForm.smtp_port || 587),
-      smtp_username: smtpForm.smtp_username,
-      smtp_from_email: smtpForm.smtp_from_email,
-      smtp_from_name: smtpForm.smtp_from_name,
-      smtp_use_tls: smtpForm.smtp_use_tls,
-      ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
-      ...(smtpForm.test_email ? { to_email: smtpForm.test_email } : {}),
-    })
+    const isCloudflare = smtpForm.smtp_provider === 'cloudflare'
+    await subsiteAdminAPI.testSecuritySMTP(
+      isCloudflare
+        ? {
+            smtp_provider: 'cloudflare',
+            smtp_cloudflare_account_id: smtpForm.smtp_cloudflare_account_id,
+            smtp_from_email: smtpForm.smtp_from_email,
+            smtp_from_name: smtpForm.smtp_from_name,
+            ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
+            ...(smtpForm.test_email ? { to_email: smtpForm.test_email } : {}),
+          }
+        : {
+            smtp_provider: 'smtp',
+            smtp_host: smtpForm.smtp_host,
+            smtp_port: Number(smtpForm.smtp_port || 587),
+            smtp_username: smtpForm.smtp_username,
+            smtp_from_email: smtpForm.smtp_from_email,
+            smtp_from_name: smtpForm.smtp_from_name,
+            smtp_use_tls: smtpForm.smtp_use_tls,
+            ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
+            ...(smtpForm.test_email ? { to_email: smtpForm.test_email } : {}),
+          },
+    )
     appStore.showSuccess(t('subsiteAdmin.security.smtp.testSuccess'))
   } catch (error) {
     if (isStepUpCancelled(error)) return

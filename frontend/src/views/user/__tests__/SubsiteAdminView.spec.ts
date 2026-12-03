@@ -1675,6 +1675,52 @@ describe('SubsiteAdminView', () => {
     )
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.security.smtp.testSuccess')
 
+    // Switch custom email delivery to Cloudflare Email Service: tutorial renders, SMTP fields hide, Cloudflare payload saves & tests
+    wrapper.getComponent('[data-testid="security-smtp-provider-select"]').vm.$emit('update:modelValue', 'cloudflare')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="cloudflare-email-guide"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="cloudflare-email-guide-body"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="security-smtp-host"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="security-smtp-use-tls"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="security-smtp-provider-badge"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="security-smtp-cf-account-id"]').setValue('0123456789abcdef0123456789abcdef')
+    await wrapper.get('[data-testid="security-smtp-password"]').setValue('cf-subsite-token-demo')
+    await wrapper.get('[data-testid="security-smtp-from-email"]').setValue('noreply@partner.example.test')
+    await wrapper.get('[data-testid="security-smtp-test-email"]').setValue('qa@example.test')
+
+    apiMock.updateSecuritySMTP.mockResolvedValueOnce({
+      ...sampleSecurity,
+      smtp_mode: 'custom',
+      smtp_provider: 'cloudflare',
+      smtp_cloudflare_account_id: '0123456789abcdef0123456789abcdef',
+      smtp_host: '',
+      smtp_from_email: 'noreply@partner.example.test',
+      smtp_password_configured: true,
+    })
+    await wrapper.get('[data-testid="security-smtp-card"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSecuritySMTP).toHaveBeenCalledWith(
+      expect.objectContaining({
+        smtp_mode: 'custom',
+        smtp_provider: 'cloudflare',
+        smtp_cloudflare_account_id: '0123456789abcdef0123456789abcdef',
+        smtp_from_email: 'noreply@partner.example.test',
+        smtp_password: 'cf-subsite-token-demo',
+      }),
+    )
+
+    await wrapper.get('[data-testid="security-smtp-test-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.testSecuritySMTP).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        smtp_provider: 'cloudflare',
+        smtp_cloudflare_account_id: '0123456789abcdef0123456789abcdef',
+        smtp_from_email: 'noreply@partner.example.test',
+        to_email: 'qa@example.test',
+      }),
+    )
+
     // Admin disabled flags show banners & disable saves
     apiMock.getSecurityConfig.mockResolvedValueOnce({
       ...sampleSecurity,

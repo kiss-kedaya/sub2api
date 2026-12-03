@@ -473,6 +473,8 @@ func smtpRelaysToDTO(items []service.SMTPRelayConfig) []dto.SMTPRelayConfig {
 		result = append(result, dto.SMTPRelayConfig{
 			ID:                 item.ID,
 			Name:               item.Name,
+			Provider:           service.NormalizeEmailRelayProvider(item.Provider),
+			AccountID:          item.AccountID,
 			Enabled:            item.Enabled,
 			Priority:           item.Priority,
 			Weight:             item.Weight,
@@ -500,6 +502,8 @@ func (h *SettingHandler) smtpRelayStatusesToDTO(c *gin.Context) []dto.SMTPRelayS
 		item := dto.SMTPRelayStatus{
 			ID:                  st.ID,
 			Name:                st.Name,
+			Provider:            service.NormalizeEmailRelayProvider(st.Provider),
+			AccountID:           st.AccountID,
 			Host:                st.Host,
 			Port:                st.Port,
 			Priority:            st.Priority,

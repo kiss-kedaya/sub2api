@@ -959,15 +959,28 @@ export default {
       saveSuccess: '第三方登录配置已保存'
     },
     smtp: {
-      title: '自定义发信 SMTP',
-      description: '可继承平台默认 SMTP 或配置分站独立发信服务器（强制公网拨号校验，阻断内网 SSRF 与邮件头注入）。',
-      adminDisabledBanner: '平台管理员已禁用本分站自定义 SMTP，当前已回退平台默认发信。',
-      modeLabel: 'SMTP 模式',
+      title: '自定义发信服务（SMTP / Cloudflare 邮件）',
+      description: '可继承平台默认发信，或配置分站独立 SMTP / Cloudflare Email Service（均强制公网安全校验，阻断内网 SSRF 与邮件头注入）。',
+      adminDisabledBanner: '平台管理员已禁用本分站自定义发信，当前已回退平台默认发信。',
+      modeLabel: '发信模式',
       modes: {
-        inherit_platform: '继承平台默认 SMTP',
-        custom: '分站自定义 SMTP',
+        inherit_platform: '继承平台默认发信',
+        custom: '分站自定义发信',
         disabled: '关闭邮件发送'
       },
+      providerLabel: '发信方式',
+      providers: {
+        smtp: 'SMTP 服务器',
+        cloudflare: 'Cloudflare Email Service（官方 REST API）'
+      },
+      providerBadgeCloudflare: 'Cloudflare API',
+      cloudflareAccountIdLabel: 'Cloudflare Account ID',
+      cloudflareAccountIdPlaceholder: '32 位 Account ID（在 Cloudflare 控制台地址栏可见）',
+      cloudflareAccountIdHint: '格式为 32 位十六进制字符，可从 dash.cloudflare.com/<Account ID>/email-service 复制。',
+      cloudflareApiTokenLabel: 'Cloudflare API 令牌（Token）',
+      cloudflareApiTokenPlaceholder: '输入具备 Email Sending: Edit 权限的 API 令牌',
+      cloudflareFromEmailHint: '必填：须使用已在 Cloudflare 接入并完成 DNS 验证的域名邮箱。',
+      cloudflareOriginWipeNote: '切换发信方式或修改 Cloudflare Account ID 且未输入新令牌时，已保存的旧密钥将自动失效，请重新填写令牌后再保存。',
       hostLabel: 'SMTP 主机地址',
       hostPlaceholder: '例如：smtp.example.com',
       portLabel: 'SMTP 端口',
@@ -976,14 +989,15 @@ export default {
       fromNameLabel: '发件人名称（可选）',
       useTlsLabel: '启用 TLS / STARTTLS',
       passwordLabel: 'SMTP 密码',
-      originWipeNote: '修改 SMTP 主机、端口、用户名或 TLS 开关且未填写新密码时，已保存的旧密码将被清除。',
-      save: '保存 SMTP 配置',
-      saveSuccess: 'SMTP 配置已保存',
+      originWipeNote: '修改发信方式、SMTP 主机、端口、用户名或 TLS 开关且未填写新密码时，已保存的旧密码将被清除。',
+      save: '保存发信配置',
+      saveSuccess: '发信配置已保存',
       testSectionTitle: '连通性与发信测试',
       testEmailLabel: '测试收件邮箱（可选）',
       testEmailPlaceholder: '留空仅测试 SMTP 握手鉴权，填写则发送一封测试邮件',
+      cloudflareTestEmailPlaceholder: '留空仅校验 Account ID 与 API 令牌权限，填写则发送一封测试邮件',
       testSend: '发送测试',
-      testSuccess: 'SMTP 测试通过'
+      testSuccess: '发信测试通过'
     }
   },
   errors: {
@@ -1066,6 +1080,10 @@ export default {
     OAUTH_CUSTOM_DIRECT_REQUIRED: '该分站已启用独立 OAuth 配置，请直接在分站域名发起登录',
     SUBSITE_SECURITY_ADMIN_DISABLED: '该安全配置已被平台管理员禁用，暂不可修改',
     SUBSITE_SMTP_PASSWORD_REQUIRED: '配置或测试自定义 SMTP 时必须填写 SMTP 密码',
+    SUBSITE_SMTP_PROVIDER_INVALID: '发信方式无效，仅支持 SMTP 或 Cloudflare Email Service',
+    SUBSITE_CLOUDFLARE_ACCOUNT_ID_INVALID: 'Cloudflare Account ID 格式无效（需为 32 位十六进制字符）',
+    SUBSITE_CLOUDFLARE_TOKEN_REQUIRED: '配置或测试 Cloudflare Email Service 时必须填写 API 令牌',
+    SUBSITE_EMAIL_TEST_FAILED: '发信测试失败，请检查配置参数与权限后重试',
     SMTP_HEADER_INJECTION_REJECTED: 'SMTP 字段包含不允许的换行符或控制字符，已被拒绝',
     SMTP_TARGET_BLOCKED: 'SMTP 目标地址被安全策略拦截（禁止内网、回环或受限地址）',
     SUBSITE_SMTP_HOST_INVALID: 'SMTP 主机、端口或发件人邮箱格式无效',

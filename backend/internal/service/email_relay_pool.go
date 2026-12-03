@@ -71,10 +71,12 @@ func isTransactionalEmailContext(ctx context.Context) bool {
 	return v
 }
 
-// SMTPRelayConfig describes one backup SMTP relay stored in settings[smtp_relays].
+// SMTPRelayConfig describes one backup email relay stored in settings[smtp_relays].
 type SMTPRelayConfig struct {
 	ID                      string `json:"id"`
 	Name                    string `json:"name"`
+	Provider                string `json:"provider,omitempty"`
+	AccountID               string `json:"account_id,omitempty"`
 	Enabled                 bool   `json:"enabled"`
 	Priority                int    `json:"priority"`
 	Weight                  int    `json:"weight"`
@@ -91,10 +93,12 @@ type SMTPRelayConfig struct {
 	MaxPerHour              int    `json:"max_per_hour"`
 }
 
-// SMTPRelayStatus describes live runtime health and throughput stats for an SMTP relay.
+// SMTPRelayStatus describes live runtime health and throughput stats for an email relay.
 type SMTPRelayStatus struct {
 	ID                  string     `json:"id"`
 	Name                string     `json:"name"`
+	Provider            string     `json:"provider"`
+	AccountID           string     `json:"account_id,omitempty"`
 	Host                string     `json:"host"`
 	Port                int        `json:"port"`
 	Priority            int        `json:"priority"`
@@ -147,6 +151,22 @@ func SameSMTPOrigin(hostA string, portA int, hostB string, portB int) bool {
 	return a == b && portA == portB
 }
 
+// SameSMTPRelayOrigin compares two relay origins to enforce credential-origin binding
+// across both SMTP (host, port) and Cloudflare Email Service (account_id).
+func SameSMTPRelayOrigin(a, b SMTPRelayConfig) bool {
+	provA := NormalizeEmailRelayProvider(a.Provider)
+	provB := NormalizeEmailRelayProvider(b.Provider)
+	if provA != provB {
+		return false
+	}
+	if provA == EmailRelayProviderCloudflare {
+		accA := strings.TrimSpace(a.AccountID)
+		accB := strings.TrimSpace(b.AccountID)
+		return accA != "" && accB != "" && strings.EqualFold(accA, accB)
+	}
+	return SameSMTPOrigin(a.Host, a.Port, b.Host, b.Port)
+}
+
 // GenerateSMTPRelayID generates a short random identifier for a newly added relay.
 func GenerateSMTPRelayID() string {
 	b := make([]byte, 6)
@@ -159,6 +179,8 @@ func GenerateSMTPRelayID() string {
 func normalizeSMTPRelayItem(item SMTPRelayConfig, priorityExplicit bool) SMTPRelayConfig {
 	item.ID = strings.TrimSpace(item.ID)
 	item.Name = strings.TrimSpace(item.Name)
+	item.Provider = NormalizeEmailRelayProvider(item.Provider)
+	item.AccountID = strings.TrimSpace(item.AccountID)
 	item.Host = strings.TrimSpace(item.Host)
 	item.Username = strings.TrimSpace(item.Username)
 	item.Password = strings.TrimSpace(item.Password)
@@ -176,10 +198,18 @@ func normalizeSMTPRelayItem(item SMTPRelayConfig, priorityExplicit bool) SMTPRel
 	} else if item.Weight > maxSMTPRelayWeight {
 		item.Weight = maxSMTPRelayWeight
 	}
-	if item.Port <= 0 {
-		item.Port = 587
-	} else if item.Port > 65535 {
-		item.Port = 65535
+	if item.Provider == EmailRelayProviderCloudflare {
+		item.Host = cloudflareEmailAPIHost
+		item.Port = 443
+		item.Username = ""
+		item.UseTLS = true
+	} else {
+		item.AccountID = ""
+		if item.Port <= 0 {
+			item.Port = 587
+		} else if item.Port > 65535 {
+			item.Port = 65535
+		}
 	}
 	if item.MaxPerMinute < 0 {
 		item.MaxPerMinute = 0
@@ -198,6 +228,8 @@ func normalizeSMTPRelayItem(item SMTPRelayConfig, priorityExplicit bool) SMTPRel
 type rawSMTPRelayJSON struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
+	Provider     string `json:"provider,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
 	Enabled      bool   `json:"enabled"`
 	Priority     *int   `json:"priority"`
 	Weight       int    `json:"weight"`
@@ -309,6 +341,8 @@ func parseSMTPRelays(raw string, mode smtpRelayParseMode) ([]SMTPRelayConfig, ma
 		item := normalizeSMTPRelayItem(SMTPRelayConfig{
 			ID:           id,
 			Name:         r.Name,
+			Provider:     r.Provider,
+			AccountID:    r.AccountID,
 			Enabled:      r.Enabled,
 			Priority:     priority,
 			Weight:       r.Weight,
@@ -396,7 +430,17 @@ func (r SMTPRelayConfig) effectiveMaxPerHour() int {
 	return defaultSMTPRelayMaxPerHour
 }
 
+func (r SMTPRelayConfig) isConfigured() bool {
+	if NormalizeEmailRelayProvider(r.Provider) == EmailRelayProviderCloudflare {
+		return IsValidCloudflareAccountID(r.AccountID) && strings.TrimSpace(r.Password) != ""
+	}
+	return strings.TrimSpace(r.Host) != ""
+}
+
 func (r SMTPRelayConfig) runtimeKey() string {
+	if NormalizeEmailRelayProvider(r.Provider) == EmailRelayProviderCloudflare {
+		return strings.ToLower(strings.TrimSpace(r.ID)) + "|cloudflare:" + strings.ToLower(strings.TrimSpace(r.AccountID))
+	}
 	port := r.Port
 	if port <= 0 {
 		port = 587
@@ -413,11 +457,25 @@ func (r SMTPRelayConfig) toSMTPConfig(primary *SMTPConfig) *SMTPConfig {
 	if fromName == "" && primary != nil {
 		fromName = primary.FromName
 	}
+	provider := NormalizeEmailRelayProvider(r.Provider)
+	if provider == EmailRelayProviderCloudflare {
+		return &SMTPConfig{
+			Provider:  EmailRelayProviderCloudflare,
+			AccountID: strings.TrimSpace(r.AccountID),
+			Host:      cloudflareEmailAPIHost,
+			Port:      443,
+			Password:  strings.TrimSpace(r.Password),
+			From:      from,
+			FromName:  fromName,
+			UseTLS:    true,
+		}
+	}
 	port := r.Port
 	if port <= 0 {
 		port = 587
 	}
 	return &SMTPConfig{
+		Provider: EmailRelayProviderSMTP,
 		Host:     strings.TrimSpace(r.Host),
 		Port:     port,
 		Username: strings.TrimSpace(r.Username),
@@ -636,12 +694,14 @@ func (p *smtpRelayPool) statusFor(relay SMTPRelayConfig, now time.Time) SMTPRela
 	status := SMTPRelayStatus{
 		ID:                  relay.ID,
 		Name:                relay.Name,
+		Provider:            NormalizeEmailRelayProvider(relay.Provider),
+		AccountID:           relay.AccountID,
 		Host:                relay.Host,
 		Port:                relay.Port,
 		Priority:            relay.Priority,
 		Weight:              relay.Weight,
 		Enabled:             relay.Enabled,
-		Healthy:             relay.Enabled && strings.TrimSpace(relay.Host) != "" && !inCooldown,
+		Healthy:             relay.Enabled && relay.isConfigured() && !inCooldown,
 		ConsecutiveFailures: st.consecutiveFailures,
 		LastErrorClass:      st.lastErrorClass,
 		SentLastMinute:      countTimestampsSince(st.sentTimestamps, now.Add(-time.Minute)),
@@ -709,6 +769,10 @@ func classifySMTPError(err error, recipients ...string) (class string, recipient
 	}
 	if isSMTPSecurityRejection(err) {
 		return "policy_blocked", false, 10 * time.Minute
+	}
+	var cfErr *cloudflareEmailAPIError
+	if errors.As(err, &cfErr) && cfErr != nil {
+		return classifyCloudflareEmailAPIError(cfErr)
 	}
 
 	msg := strings.ToLower(err.Error())
@@ -943,6 +1007,7 @@ func buildEffectiveSMTPRelays(snap *smtpPoolSnapshot, includeDisabled bool) []SM
 		relays = append(relays, SMTPRelayConfig{
 			ID:                 SMTPPrimaryRelayID,
 			Name:               "Primary SMTP",
+			Provider:           EmailRelayProviderSMTP,
 			Enabled:            true,
 			Priority:           0,
 			Weight:             defaultSMTPRelayWeight,
@@ -960,7 +1025,7 @@ func buildEffectiveSMTPRelays(snap *smtpPoolSnapshot, includeDisabled bool) []SM
 	}
 	seen := map[string]struct{}{SMTPPrimaryRelayID: {}}
 	for _, r := range snap.relays {
-		if !includeDisabled && (!r.Enabled || strings.TrimSpace(r.Host) == "") {
+		if !includeDisabled && (!r.Enabled || !r.isConfigured()) {
 			continue
 		}
 		idKey := strings.ToLower(strings.TrimSpace(r.ID))

@@ -6918,39 +6918,58 @@
             :description="t('admin.settings.testEmail.description')"
           >
             <SettingPanel hide-summary>
-              <div class="flex flex-wrap items-center gap-x-4 gap-y-2 [&>.setting-row]:min-w-0 [&>.setting-row]:flex-1">
+              <SettingGroup>
                 <SettingRow
+                  v-if="smtpRelayItems.length > 0"
                   wide-control
-                  :label="t('admin.settings.testEmail.recipientEmail')"
+                  :label="t('admin.settings.testEmail.channel')"
                   :on="true"
-                  :in-summary="false">
+                  :in-summary="false"
+                >
                   <template #control>
-                    <UInput
-                      v-model="testEmailAddress"
-                      type="email"
-                      :placeholder="
-                        t('admin.settings.testEmail.recipientEmailPlaceholder')
-                      "
-                      class="w-full"
+                    <Select
+                      v-model="testEmailChannel"
+                      :options="testEmailChannelOptions"
+                      :searchable="false"
+                      class="w-full sm:w-96"
+                      data-testid="test-email-channel-select"
                     />
                   </template>
                 </SettingRow>
-                <UButton
-                  :loading="sendingTestEmail"
-                  @click="sendTestEmail"
-                  :disabled="
-                    sendingTestEmail || !testEmailAddress || loadFailed
-                  "
-                  color="neutral"
-                  variant="outline"
-                >
-                  {{
-                    sendingTestEmail
-                      ? t("admin.settings.testEmail.sending")
-                      : t("admin.settings.testEmail.sendTestEmail")
-                  }}
-                </UButton>
-              </div>
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-2 [&>.setting-row]:min-w-0 [&>.setting-row]:flex-1">
+                  <SettingRow
+                    wide-control
+                    :label="t('admin.settings.testEmail.recipientEmail')"
+                    :on="true"
+                    :in-summary="false">
+                    <template #control>
+                      <UInput
+                        v-model="testEmailAddress"
+                        type="email"
+                        :placeholder="
+                          t('admin.settings.testEmail.recipientEmailPlaceholder')
+                        "
+                        class="w-full"
+                      />
+                    </template>
+                  </SettingRow>
+                  <UButton
+                    :loading="sendingTestEmail"
+                    @click="sendTestEmail"
+                    :disabled="
+                      sendingTestEmail || !testEmailAddress || loadFailed
+                    "
+                    color="neutral"
+                    variant="outline"
+                  >
+                    {{
+                      sendingTestEmail
+                        ? t("admin.settings.testEmail.sending")
+                        : t("admin.settings.testEmail.sendTestEmail")
+                    }}
+                  </UButton>
+                </div>
+              </SettingGroup>
             </SettingPanel>
           </SettingsSection>
 
@@ -7373,38 +7392,47 @@ function mapSmtpRelaysToFormItems(
   relays: import("@/api/admin/settings").SmtpRelayConfig[] | undefined,
 ): SmtpRelayFormItem[] {
   if (!Array.isArray(relays)) return [];
-  return relays.map((r) => ({
-    id: r.id,
-    name: r.name || "",
-    enabled: Boolean(r.enabled),
-    priority: typeof r.priority === "number" ? r.priority : 10,
-    weight: typeof r.weight === "number" && r.weight > 0 ? r.weight : 1,
-    host: r.host || "",
-    port: typeof r.port === "number" && r.port > 0 ? r.port : 587,
-    username: r.username || "",
-    password: "",
-    password_configured: Boolean(r.password_configured),
-    password_dirty: false,
-    saved_host: r.host || "",
-    saved_port: typeof r.port === "number" && r.port > 0 ? r.port : 587,
-    from: r.from || "",
-    from_name: r.from_name || "",
-    use_tls: Boolean(r.use_tls),
-    max_per_minute: typeof r.max_per_minute === "number" ? r.max_per_minute : 0,
-    max_per_hour: typeof r.max_per_hour === "number" ? r.max_per_hour : 0,
-  }));
+  return relays.map((r) => {
+    const provider = r.provider === "cloudflare" ? "cloudflare" : "smtp";
+    return {
+      id: r.id,
+      name: r.name || "",
+      provider,
+      account_id: r.account_id || "",
+      enabled: Boolean(r.enabled),
+      priority: typeof r.priority === "number" ? r.priority : 10,
+      weight: typeof r.weight === "number" && r.weight > 0 ? r.weight : 1,
+      host: r.host || "",
+      port: typeof r.port === "number" && r.port > 0 ? r.port : 587,
+      username: r.username || "",
+      password: "",
+      password_configured: Boolean(r.password_configured),
+      password_dirty: false,
+      saved_provider: provider,
+      saved_account_id: r.account_id || "",
+      saved_host: r.host || "",
+      saved_port: typeof r.port === "number" && r.port > 0 ? r.port : 587,
+      from: r.from || "",
+      from_name: r.from_name || "",
+      use_tls: Boolean(r.use_tls),
+      max_per_minute: typeof r.max_per_minute === "number" ? r.max_per_minute : 0,
+      max_per_hour: typeof r.max_per_hour === "number" ? r.max_per_hour : 0,
+    };
+  });
 }
 
 function serializeSmtpRelaysForSave(): import("@/api/admin/settings").SmtpRelayInput[] {
   return smtpRelayItems.value.map((r) => ({
     id: r.id,
     name: r.name.trim(),
+    provider: r.provider === "cloudflare" ? "cloudflare" : "smtp",
+    account_id: r.provider === "cloudflare" ? r.account_id.trim() : "",
     enabled: Boolean(r.enabled),
     priority: Number.isFinite(r.priority) ? r.priority : 10,
     weight: Number.isFinite(r.weight) && r.weight > 0 ? r.weight : 1,
-    host: r.host.trim(),
+    host: r.provider === "cloudflare" ? "" : r.host.trim(),
     port: Number.isFinite(r.port) && r.port > 0 ? r.port : 587,
-    username: r.username.trim(),
+    username: r.provider === "cloudflare" ? "" : r.username.trim(),
     password: r.password_dirty && r.password ? r.password : undefined,
     from: r.from.trim(),
     from_name: r.from_name.trim(),
@@ -7416,6 +7444,47 @@ function serializeSmtpRelaysForSave(): import("@/api/admin/settings").SmtpRelayI
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
 const testEmailAddress = ref("");
+const testEmailChannel = ref("primary");
+
+const testEmailChannelOptions = computed(() => {
+  const primaryLabel = form.smtp_host.trim()
+    ? `${t("admin.settings.testEmail.primarySmtpOption")} (${form.smtp_host.trim()})`
+    : t("admin.settings.testEmail.primarySmtpOption");
+  const options = [{ value: "primary", label: primaryLabel }];
+  for (let i = 0; i < smtpRelayItems.value.length; i += 1) {
+    const relay = smtpRelayItems.value[i];
+    const badge =
+      relay.provider === "cloudflare"
+        ? t("admin.settings.smtp.relays.providerBadgeCloudflare")
+        : t("admin.settings.smtp.relays.providerBadgeSmtp");
+    const name =
+      relay.name.trim() ||
+      t(
+        relay.provider === "cloudflare"
+          ? "admin.settings.smtp.relays.defaultCloudflareName"
+          : "admin.settings.smtp.relays.defaultName",
+        { index: i + 1 },
+      );
+    options.push({
+      value: relay.id,
+      label: `[${badge}] ${name}`,
+    });
+  }
+  return options;
+});
+
+watch(
+  smtpRelayItems,
+  (items) => {
+    if (
+      testEmailChannel.value !== "primary" &&
+      !items.some((r) => r.id === testEmailChannel.value)
+    ) {
+      testEmailChannel.value = "primary";
+    }
+  },
+  { deep: false },
+);
 const registrationEmailSuffixWhitelistTags = ref<string[]>([]);
 const registrationEmailSuffixWhitelistDraft = ref("");
 const forwardedClientIpHeaderDraft = ref("");
@@ -9437,6 +9506,13 @@ async function loadSettings() {
     smtpRelayStatuses.value = Array.isArray(settings.smtp_relay_statuses)
       ? settings.smtp_relay_statuses
       : [];
+    if (!form.smtp_host.trim() && smtpRelayItems.value.length > 0) {
+      const preferred =
+        smtpRelayItems.value.find((r) => r.enabled) || smtpRelayItems.value[0];
+      testEmailChannel.value = preferred.id;
+    } else {
+      testEmailChannel.value = "primary";
+    }
     form.turnstile_secret_key = "";
     form.tencent_captcha_app_secret_key = "";
     form.tencent_captcha_cloud_secret_id = "";
@@ -10321,19 +10397,55 @@ async function sendTestEmail() {
 
   sendingTestEmail.value = true;
   try {
-    const smtpPasswordForSend = smtpPasswordManuallyEdited.value
-      ? form.smtp_password
-      : "";
-    const result = await adminAPI.settings.sendTestEmail({
-      email: testEmailAddress.value,
-      smtp_host: form.smtp_host,
-      smtp_port: form.smtp_port,
-      smtp_username: form.smtp_username,
-      smtp_password: smtpPasswordForSend,
-      smtp_from_email: form.smtp_from_email,
-      smtp_from_name: form.smtp_from_name,
-      smtp_use_tls: form.smtp_use_tls,
-    });
+    const selectedRelay =
+      testEmailChannel.value !== "primary"
+        ? smtpRelayItems.value.find((r) => r.id === testEmailChannel.value)
+        : undefined;
+    let result: { message: string };
+    if (selectedRelay) {
+      if (selectedRelay.provider === "cloudflare") {
+        result = await adminAPI.settings.sendTestEmail({
+          email: testEmailAddress.value,
+          relay_id: selectedRelay.id,
+          provider: "cloudflare",
+          cloudflare_account_id: selectedRelay.account_id.trim(),
+          smtp_password: selectedRelay.password_dirty
+            ? selectedRelay.password
+            : "",
+          smtp_from_email: selectedRelay.from.trim(),
+          smtp_from_name: selectedRelay.from_name.trim(),
+        });
+      } else {
+        result = await adminAPI.settings.sendTestEmail({
+          email: testEmailAddress.value,
+          relay_id: selectedRelay.id,
+          provider: "smtp",
+          smtp_host: selectedRelay.host.trim(),
+          smtp_port: selectedRelay.port || 587,
+          smtp_username: selectedRelay.username.trim(),
+          smtp_password: selectedRelay.password_dirty
+            ? selectedRelay.password
+            : "",
+          smtp_from_email: selectedRelay.from.trim(),
+          smtp_from_name: selectedRelay.from_name.trim(),
+          smtp_use_tls: selectedRelay.use_tls,
+        });
+      }
+    } else {
+      const smtpPasswordForSend = smtpPasswordManuallyEdited.value
+        ? form.smtp_password
+        : "";
+      result = await adminAPI.settings.sendTestEmail({
+        email: testEmailAddress.value,
+        smtp_host: form.smtp_host,
+        smtp_port: form.smtp_port,
+        smtp_username: form.smtp_username,
+        smtp_password: smtpPasswordForSend,
+        smtp_from_email: form.smtp_from_email,
+        smtp_from_name: form.smtp_from_name,
+        smtp_use_tls: form.smtp_use_tls,
+      });
+    }
     // API returns { message: "..." } on success, errors are thrown as exceptions
     appStore.showSuccess(result.message || t("admin.settings.testEmailSent"));
   } catch (error: unknown) {

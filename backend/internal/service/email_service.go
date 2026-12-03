@@ -89,15 +89,17 @@ const (
 	passwordResetEmailCooldown = 30 * time.Second
 )
 
-// SMTPConfig SMTP配置
+// SMTPConfig SMTP/邮件通道配置（支持标准 SMTP 与 Cloudflare Email Service REST API）
 type SMTPConfig struct {
-	Host     string
-	Port     int
-	Username string
-	Password string
-	From     string
-	FromName string
-	UseTLS   bool
+	Provider  string
+	AccountID string
+	Host      string
+	Port      int
+	Username  string
+	Password  string
+	From      string
+	FromName  string
+	UseTLS    bool
 }
 
 // EmailService 邮件服务
@@ -248,6 +250,20 @@ func emailRecipientName(email string) string {
 	return trimmed
 }
 
+// IsConfigured reports whether this email transport config has the minimum fields
+// required to send mail (either SMTP host or Cloudflare Account ID + API token + sender).
+func (c *SMTPConfig) IsConfigured() bool {
+	if c == nil {
+		return false
+	}
+	if NormalizeEmailRelayProvider(c.Provider) == EmailRelayProviderCloudflare {
+		return IsValidCloudflareAccountID(c.AccountID) &&
+			strings.TrimSpace(c.Password) != "" &&
+			strings.TrimSpace(c.From) != ""
+	}
+	return strings.TrimSpace(c.Host) != ""
+}
+
 // GetSMTPConfig 从数据库获取SMTP配置（分站上下文下优先解析分站自定义配置，未配置或被超管禁用时回退平台默认 SMTP）
 func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && s != nil && s.subsiteSecurityReader != nil {
@@ -260,7 +276,7 @@ func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
 			case SubsiteSMTPModeDisabled:
 				return nil, ErrEmailNotConfigured
 			case SubsiteSMTPModeCustom:
-				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
+				if subCfg.IsConfigured() {
 					return applySubsiteSMTPFromName(ctx, subCfg, false), nil
 				}
 			}
@@ -301,7 +317,7 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 			case SubsiteSMTPModeDisabled:
 				return ErrEmailNotConfigured
 			case SubsiteSMTPModeCustom:
-				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
+				if subCfg.IsConfigured() {
 					return s.SendEmailWithConfigContext(ctx, applySubsiteSMTPFromName(ctx, subCfg, false), to, subject, body)
 				}
 			}
@@ -335,8 +351,11 @@ func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body
 	return s.SendEmailWithConfigContext(context.Background(), config, to, subject, body)
 }
 
-// SendEmailWithConfigContext 使用指定配置与上下文发送邮件（强制走 urlvalidator.NewSafeDialContext）
+// SendEmailWithConfigContext 使用指定配置与上下文发送邮件（SMTP 强制走 urlvalidator.NewSafeDialContext，Cloudflare 走官方 REST API）
 func (s *EmailService) SendEmailWithConfigContext(ctx context.Context, config *SMTPConfig, to, subject, body string) error {
+	if config != nil && NormalizeEmailRelayProvider(config.Provider) == EmailRelayProviderCloudflare {
+		return s.sendViaCloudflareEmailAPI(ctx, config, to, subject, body)
+	}
 	if config != nil {
 		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 			if err := ValidateSMTPNoCRLF(config.Host, config.Username, config.From, config.FromName, to, subject); err != nil {
@@ -790,8 +809,11 @@ func (s *EmailService) TestSMTPConnectionWithConfig(config *SMTPConfig) error {
 	return s.TestSMTPConnectionWithConfigContext(context.Background(), config)
 }
 
-// TestSMTPConnectionWithConfigContext 使用指定配置与上下文测试SMTP连接。
+// TestSMTPConnectionWithConfigContext 使用指定配置与上下文测试邮件通道连接。
 func (s *EmailService) TestSMTPConnectionWithConfigContext(ctx context.Context, config *SMTPConfig) error {
+	if config != nil && NormalizeEmailRelayProvider(config.Provider) == EmailRelayProviderCloudflare {
+		return s.testCloudflareEmailConnection(ctx, config)
+	}
 	client, err := s.connectSMTP(ctx, config)
 	if err != nil {
 		if isSMTPSecurityRejection(err) {
