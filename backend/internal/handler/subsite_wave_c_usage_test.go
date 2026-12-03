@@ -19,6 +19,8 @@ import (
 
 type waveCUsageChartStubRepo struct {
 	m1StubUsageRepo
+	trendCalls       int
+	modelCalls       int
 	lastTrendFilters usagestats.UsageLogFilters
 	lastGranularity  string
 	lastModelFilters usagestats.UsageLogFilters
@@ -28,12 +30,14 @@ type waveCUsageChartStubRepo struct {
 }
 
 func (r *waveCUsageChartStubRepo) GetUsageTrendWithUsageFilters(_ context.Context, _, _ time.Time, granularity string, filters usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, error) {
+	r.trendCalls++
 	r.lastTrendFilters = filters
 	r.lastGranularity = granularity
 	return r.trendResult, nil
 }
 
 func (r *waveCUsageChartStubRepo) GetModelStatsWithUsageFiltersBySource(_ context.Context, _, _ time.Time, filters usagestats.UsageLogFilters, source string) ([]usagestats.ModelStat, error) {
+	r.modelCalls++
 	r.lastModelFilters = filters
 	r.lastModelSource = source
 	return r.modelResult, nil
@@ -129,6 +133,46 @@ func TestSubsiteUsageCharts_TenantIsolationAndZeroCostLeakage(t *testing.T) {
 		require.Equal(t, "claude-sonnet-4-6", resp.Data.Models[0]["model"])
 		_, hasAccountCost := resp.Data.Models[0]["account_cost"]
 		require.False(t, hasAccountCost)
+	})
+
+	t.Run("chart endpoints enforce exact 90-day range limit without extra 24h allowance", func(t *testing.T) {
+		// 90-day inclusive date range (2026-09-01..2026-11-29 => 30+31+29 = 90 days) passes.
+		wTrendOk := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?start_date=2026-09-01&end_date=2026-11-29&granularity=day", nil)
+		require.Equal(t, http.StatusOK, wTrendOk.Code, wTrendOk.Body.String())
+
+		wModelsOk := runSubsiteHandlerReq(h.GetUsageModels, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models?start_date=2026-09-01&end_date=2026-11-29", nil)
+		require.Equal(t, http.StatusOK, wModelsOk.Code, wModelsOk.Body.String())
+
+		// 91-day inclusive date range (2026-09-01..2026-11-30 => 30+31+30 = 91 days) is rejected.
+		prevTrendCalls := chartRepo.trendCalls
+		prevModelCalls := chartRepo.modelCalls
+
+		wTrendTooWide := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?start_date=2026-09-01&end_date=2026-11-30&granularity=day", nil)
+		require.Equal(t, http.StatusBadRequest, wTrendTooWide.Code, wTrendTooWide.Body.String())
+		require.Contains(t, wTrendTooWide.Body.String(), "INVALID_DATE_RANGE")
+		require.Equal(t, prevTrendCalls, chartRepo.trendCalls)
+
+		wModelsTooWide := runSubsiteHandlerReq(h.GetUsageModels, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models?start_date=2026-09-01&end_date=2026-11-30", nil)
+		require.Equal(t, http.StatusBadRequest, wModelsTooWide.Code, wModelsTooWide.Body.String())
+		require.Contains(t, wModelsTooWide.Body.String(), "INVALID_DATE_RANGE")
+		require.Equal(t, prevModelCalls, chartRepo.modelCalls)
+	})
+
+	t.Run("chart endpoints reject non-empty request_id with 400 instead of returning unfiltered aggregates", func(t *testing.T) {
+		prevTrendCalls := chartRepo.trendCalls
+		prevModelCalls := chartRepo.modelCalls
+
+		wTrend := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?start_date=2026-11-18&end_date=2026-11-20&request_id=req-abc-123", nil)
+		require.Equal(t, http.StatusBadRequest, wTrend.Code, wTrend.Body.String())
+		require.Contains(t, wTrend.Body.String(), "INVALID_REQUEST")
+		require.Contains(t, wTrend.Body.String(), "request_id")
+		require.Equal(t, prevTrendCalls, chartRepo.trendCalls)
+
+		wModels := runSubsiteHandlerReq(h.GetUsageModels, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models?start_date=2026-11-18&end_date=2026-11-20&request_id=req-abc-123", nil)
+		require.Equal(t, http.StatusBadRequest, wModels.Code, wModels.Body.String())
+		require.Contains(t, wModels.Body.String(), "INVALID_REQUEST")
+		require.Contains(t, wModels.Body.String(), "request_id")
+		require.Equal(t, prevModelCalls, chartRepo.modelCalls)
 	})
 
 	t.Run("mismatched ActorScope in request context fails closed with 403", func(t *testing.T) {

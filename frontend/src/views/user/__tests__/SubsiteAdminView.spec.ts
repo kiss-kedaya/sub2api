@@ -2932,4 +2932,203 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('preserves lastGeneratedCodes receipt across finance subtab switches and emits overview refresh before reload finishes', async () => {
+    apiMock.createRedeemCodes.mockResolvedValueOnce({
+      codes: [
+        {
+          id: 9501,
+          code: 'SUB-RECEIPT-ALPHA',
+          value: 10,
+          status: 'unused',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total_deducted: 10,
+    })
+
+    let resolveReloadAfterCreate!: (value: unknown) => void
+    apiMock.listRedeemCodes
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReloadAfterCreate = resolve
+          }),
+      )
+      .mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.finance')
+
+    const overviewCallsBefore = apiMock.getOverview.mock.calls.length
+    await wrapper.get('[data-testid="open-create-redeem-btn"]').trigger('click')
+    await wrapper.get('[data-testid="redeem-value-input"]').setValue('10')
+    await wrapper.get('[data-testid="redeem-count-input"]').setValue('1')
+    await wrapper.get('#create-redeem-form').trigger('submit')
+    await flushPromises()
+
+    // overview-changed must fire BEFORE listRedeemCodes reload finishes
+    expect(apiMock.getOverview.mock.calls.length).toBeGreaterThan(overviewCallsBefore)
+    expect(wrapper.text()).toContain('SUB-RECEIPT-ALPHA')
+
+    resolveReloadAfterCreate({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    await flushPromises()
+
+    // Switch away to Ledger subtab and return to Codes & Transfer -> receipt must persist
+    await wrapper.get('[data-testid="finance-subtab-ledger"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="finance-subtab-codesAndTransfer"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('SUB-RECEIPT-ALPHA')
+    wrapper.unmount()
+  })
+
+  it('retries failed announcements on Brand tab revisit without clobbering loaded brand form while Refresh reloads both', async () => {
+    apiMock.getBrand
+      .mockResolvedValueOnce({
+        site_name: 'Initial Brand Name',
+        site_subtitle: 'Subtitle',
+        logo_url: '',
+        contact_url: 'https://support.example.test',
+        footer_text: 'Footer',
+        model_plaza_description: '',
+        show_main_announcements: true,
+      })
+      .mockResolvedValueOnce({
+        site_name: 'Refreshed Brand Name',
+        site_subtitle: 'Subtitle',
+        logo_url: '',
+        contact_url: 'https://support.example.test',
+        footer_text: 'Footer',
+        model_plaza_description: '',
+        show_main_announcements: true,
+      })
+
+    apiMock.listAnnouncements
+      .mockRejectedValueOnce(new Error('announcements temporary outage'))
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 401,
+            title: 'Recovered Announcement',
+            content: 'Now loaded on revisit',
+            status: 'active',
+            notify_mode: 'silent',
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-01T00:00:00Z',
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 402,
+            title: 'Refreshed Announcement',
+            content: 'After explicit refresh',
+            status: 'active',
+            notify_mode: 'silent',
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-01T00:00:00Z',
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+      })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // First visit to Brand tab: getBrand succeeds, listAnnouncements fails
+    await clickTab(wrapper, 'subsiteAdmin.tabs.brand')
+    expect(apiMock.getBrand).toHaveBeenCalledTimes(1)
+    expect(apiMock.listAnnouncements).toHaveBeenCalledTimes(1)
+    expect((wrapper.get('[data-testid="brand-site-name"]').element as HTMLInputElement).value).toBe('Initial Brand Name')
+
+    // User edits brand form locally
+    await wrapper.get('[data-testid="brand-site-name"]').setValue('Unsaved Owner Edit')
+
+    // Switch away to Overview and return to Brand tab
+    await clickTab(wrapper, 'subsiteAdmin.tabs.overview')
+    await clickTab(wrapper, 'subsiteAdmin.tabs.brand')
+
+    // Announcements must retry, while getBrand is NOT re-called and unsaved brand edit is preserved
+    expect(apiMock.listAnnouncements).toHaveBeenCalledTimes(2)
+    expect(apiMock.getBrand).toHaveBeenCalledTimes(1)
+    expect((wrapper.get('[data-testid="brand-site-name"]').element as HTMLInputElement).value).toBe('Unsaved Owner Edit')
+    expect(wrapper.text()).toContain('Recovered Announcement')
+
+    // Explicit Refresh reloads both brand and announcements
+    await wrapper.get('[data-testid="subsite-refresh-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.getBrand).toHaveBeenCalledTimes(2)
+    expect(apiMock.listAnnouncements).toHaveBeenCalledTimes(3)
+    expect((wrapper.get('[data-testid="brand-site-name"]').element as HTMLInputElement).value).toBe('Refreshed Brand Name')
+    expect(wrapper.text()).toContain('Refreshed Announcement')
+    wrapper.unmount()
+  })
+
+  it('allows Security tab ensureLoaded retry when an earlier pending load later fails', async () => {
+    let rejectFirstSecurity!: (err: unknown) => void
+    apiMock.getSecurityConfig
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirstSecurity = reject
+          }),
+      )
+      .mockResolvedValueOnce({
+        captcha_provider: 'turnstile',
+        turnstile_site_key: 'site-key-retry-ok',
+        has_turnstile_secret_key: false,
+        tencent_app_id: '',
+        tencent_region: 'cn',
+        has_tencent_app_secret_key: false,
+        has_tencent_cloud_secret_id: false,
+        has_tencent_cloud_secret_key: false,
+        aliyun_scene_id: '',
+        aliyun_prefix: '',
+        aliyun_region: 'cn',
+        has_aliyun_access_key_id: false,
+        has_aliyun_access_key_secret: false,
+        oauth_providers: {},
+        smtp_mode: 'inherit_platform',
+        smtp_provider: 'smtp',
+        smtp_port: 587,
+        smtp_use_tls: true,
+        has_smtp_password: false,
+      })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // First entry starts slow security config request
+    await clickTab(wrapper, 'subsiteAdmin.tabs.security')
+    expect(apiMock.getSecurityConfig).toHaveBeenCalledTimes(1)
+
+    // Leave and revisit Security tab while first request is still pending -> must retry
+    await clickTab(wrapper, 'subsiteAdmin.tabs.overview')
+    await clickTab(wrapper, 'subsiteAdmin.tabs.security')
+    expect(apiMock.getSecurityConfig).toHaveBeenCalledTimes(2)
+
+    // First stale request fails later -> must be ignored without clobbering or popping stale error
+    rejectFirstSecurity(new Error('stale security failure'))
+    await flushPromises()
+    expect(showErrorMock).not.toHaveBeenCalled()
+
+    // Revisit again after successful load -> skipped because securityLoaded is now true
+    await clickTab(wrapper, 'subsiteAdmin.tabs.overview')
+    await clickTab(wrapper, 'subsiteAdmin.tabs.security')
+    expect(apiMock.getSecurityConfig).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
 })

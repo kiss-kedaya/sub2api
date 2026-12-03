@@ -75,21 +75,22 @@ function mountPanel() {
         },
         TokenUsageTrend: {
           name: 'TokenUsageTrend',
-          props: ['trendData', 'loading'],
-          template: '<div data-testid="token-usage-trend-stub" />',
+          props: ['trendData', 'loading', 'error'],
+          template: '<div data-testid="token-usage-trend-stub" :data-error="String(Boolean(error))" />',
         },
         ModelDistributionChart: {
           name: 'ModelDistributionChart',
           props: [
             'modelStats',
             'loading',
+            'modelStatsError',
             'metric',
             'showSourceToggle',
             'showMetricToggle',
             'enableBreakdown',
             'showAccountCost',
           ],
-          template: '<div data-testid="model-distribution-chart-stub" />',
+          template: '<div data-testid="model-distribution-chart-stub" :data-error="String(Boolean(modelStatsError))" />',
         },
         Select: {
           name: 'Select',
@@ -330,5 +331,46 @@ describe('SubsiteUsagePanel', () => {
     ])
 
     wrapper.unmount()
+  })
+
+  it('tracks trendError and modelStatsError independently and suppresses step-up cancellation errors', async () => {
+    // 1. Trend fails while model stats succeeds
+    getUsageTrendMock.mockRejectedValueOnce(new Error('trend backend timeout'))
+    const wrapper1 = mountPanel()
+    await flushPromises()
+
+    expect(wrapper1.findComponent({ name: 'TokenUsageTrend' }).props('error')).toBe(true)
+    expect(wrapper1.findComponent({ name: 'TokenUsageTrend' }).props('trendData')).toEqual([])
+    expect(wrapper1.findComponent({ name: 'ModelDistributionChart' }).props('modelStatsError')).toBe(false)
+    expect(wrapper1.findComponent({ name: 'ModelDistributionChart' }).props('modelStats')).toHaveLength(1)
+    expect(showErrorMock).toHaveBeenCalledWith('trend backend timeout')
+    wrapper1.unmount()
+
+    vi.clearAllMocks()
+
+    // 2. Model stats fails while trend succeeds
+    getUsageModelsMock.mockRejectedValueOnce(new Error('models backend failure'))
+    const wrapper2 = mountPanel()
+    await flushPromises()
+
+    expect(wrapper2.findComponent({ name: 'TokenUsageTrend' }).props('error')).toBe(false)
+    expect(wrapper2.findComponent({ name: 'TokenUsageTrend' }).props('trendData')).toHaveLength(1)
+    expect(wrapper2.findComponent({ name: 'ModelDistributionChart' }).props('modelStatsError')).toBe(true)
+    expect(wrapper2.findComponent({ name: 'ModelDistributionChart' }).props('modelStats')).toEqual([])
+    expect(showErrorMock).toHaveBeenCalledWith('models backend failure')
+    wrapper2.unmount()
+
+    vi.clearAllMocks()
+
+    // 3. Step-up cancellation errors are suppressed (neither error prop nor error toast)
+    getUsageTrendMock.mockRejectedValueOnce({ code: 'STEP_UP_CANCELLED' })
+    getUsageModelsMock.mockRejectedValueOnce({ code: 'STEP_UP_CANCELLED' })
+    const wrapper3 = mountPanel()
+    await flushPromises()
+
+    expect(wrapper3.findComponent({ name: 'TokenUsageTrend' }).props('error')).toBe(false)
+    expect(wrapper3.findComponent({ name: 'ModelDistributionChart' }).props('modelStatsError')).toBe(false)
+    expect(showErrorMock).not.toHaveBeenCalled()
+    wrapper3.unmount()
   })
 })

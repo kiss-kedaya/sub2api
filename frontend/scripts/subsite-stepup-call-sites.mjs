@@ -102,6 +102,18 @@ function findMatchingCloseParen(source, openParenIdx) {
       if (ch === quote) quote = null
       continue
     }
+    if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i + 2)
+      if (nl === -1) return -1
+      i = nl
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      if (end === -1) return -1
+      i = end + 1
+      continue
+    }
     if (ch === '\'' || ch === '"' || ch === '`') {
       quote = ch
       continue
@@ -115,9 +127,88 @@ function findMatchingCloseParen(source, openParenIdx) {
   return -1
 }
 
+function stripLeadingTrivia(text) {
+  let i = 0
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i += 1
+      continue
+    }
+    if (text[i] === '/' && text[i + 1] === '/') {
+      const nl = text.indexOf('\n', i + 2)
+      i = nl === -1 ? text.length : nl + 1
+      continue
+    }
+    if (text[i] === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      if (end === -1) return ''
+      i = end + 2
+      continue
+    }
+    break
+  }
+  return text.slice(i)
+}
+
+function stripCommentsPreservingStrings(text) {
+  let out = ''
+  let quote = null
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote) {
+      out += ch
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[i + 1]
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      const nl = text.indexOf('\n', i + 2)
+      if (nl === -1) break
+      out += '\n'
+      i = nl
+      continue
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      if (end === -1) break
+      out += ' '
+      i = end + 1
+      continue
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch
+    }
+    out += ch
+  }
+  return out
+}
+
 function firstStringArg(callBody) {
-  const match = callBody.match(/^\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/)
+  const trimmed = stripLeadingTrivia(callBody)
+  const match = trimmed.match(/^(['"`])((?:\\.|(?!\1)[\s\S])*)\1/)
   return match ? match[2] : ''
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function resolveSilentStepUpHelperPattern(source) {
+  const names = new Set(['withSilentStepUp'])
+  const importRe = /import\s*\{([^}]*)\}\s*from\s*['"][^'"]*silentStepUp['"]/g
+  let importMatch
+  while ((importMatch = importRe.exec(source)) !== null) {
+    for (const part of importMatch[1].split(',')) {
+      const aliasMatch = part.trim().match(/^withSilentStepUp\s+as\s+([A-Za-z0-9_$]+)$/)
+      if (aliasMatch) names.add(aliasMatch[1])
+    }
+  }
+  const helperAlt = [...names].map(escapeRegExp).join('|')
+  return new RegExp(`\\bSILENT_STEP_UP\\b|\\bsilentStepUp\\s*:|\\b(?:${helperAlt})\\s*\\(`)
 }
 
 export function normalizeRouteTemplate(rawPath) {
@@ -133,6 +224,7 @@ export function normalizeRouteTemplate(rawPath) {
  */
 export function scanAllSubsiteAdminCalls(file = SUBSITE_API_FILE) {
   const source = readFileSync(file, 'utf8')
+  const silentStepUpRe = resolveSilentStepUpHelperPattern(source)
   const calls = []
   const pattern = /apiClient\s*\.\s*(get|post|put|patch|delete)\b/g
   let match
@@ -144,13 +236,14 @@ export function scanAllSubsiteAdminCalls(file = SUBSITE_API_FILE) {
     const callBody = closeParen === -1 ? source.slice(openParen + 1) : source.slice(openParen + 1, closeParen)
     const rawPath = firstStringArg(callBody)
     if (!rawPath.startsWith('/subsite-admin')) continue
+    const codeBody = stripCommentsPreservingStrings(callBody)
     calls.push({
       file: relative(FRONTEND_ROOT, file).replace(/\\/g, '/'),
       owner: ownerNameOf(source, match.index),
       method: method.toUpperCase(),
       path: rawPath,
       normalizedPath: normalizeRouteTemplate(rawPath),
-      usesSilentStepUp: /\bSILENT_STEP_UP\b|\bsilentStepUp\s*:/.test(callBody),
+      usesSilentStepUp: silentStepUpRe.test(codeBody),
     })
   }
   return calls.sort((a, b) => {

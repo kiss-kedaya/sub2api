@@ -1997,6 +1997,10 @@ function toVisualAccount(row: SubsiteSelfOperatedAccount): Account {
     extra: row.extra ?? {},
     proxy_id: null,
     concurrency: row.concurrency ?? 0,
+    current_concurrency:
+      typeof row.current_concurrency === 'number' && Number.isFinite(row.current_concurrency)
+        ? row.current_concurrency
+        : undefined,
     priority: row.priority ?? 0,
     rate_multiplier: row.rate_multiplier ?? 1,
     status: (row.status === 'active' || row.status === 'inactive' || row.status === 'error'

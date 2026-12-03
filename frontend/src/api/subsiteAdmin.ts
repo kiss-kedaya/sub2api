@@ -1241,6 +1241,7 @@ export interface SubsiteSelfOperatedAccount {
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
   } & Record<string, unknown>)
   concurrency: number
+  current_concurrency?: number | null
   load_factor?: number | null
   priority: number
   rate_multiplier?: number | null
@@ -1799,7 +1800,7 @@ export async function getUsageStats(
   return data
 }
 
-export interface SubsiteUsageChartParams extends SubsiteUsageQueryParams {
+export interface SubsiteUsageChartParams extends Omit<SubsiteUsageQueryParams, 'request_id'> {
   granularity?: 'day' | 'hour'
   timezone?: string
 }

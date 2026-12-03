@@ -834,8 +834,8 @@ async function handleCreateTicket() {
     }
     appStore.showSuccess(t('subsiteAdmin.tickets.createSuccess'))
     ticketsQuery.page = 1
-    await loadTickets()
     emit('overview-changed')
+    await loadTickets()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -958,6 +958,7 @@ async function handleUpdateTicketStatus(nextStatus: unknown) {
       activeTicket.value.status = updated.status
     }
     appStore.showSuccess(t('subsiteAdmin.tickets.statusUpdated'))
+    emit('overview-changed')
     await loadTickets()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -991,8 +992,8 @@ async function confirmTicketsBatch() {
     })
     notifySubsiteBatchResult(res, appStore, t)
     if (res.success_ids.length > 0) ticketSelection.removeMany(res.success_ids)
-    await loadTickets()
     emit('overview-changed')
+    await loadTickets()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))

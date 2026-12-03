@@ -2745,6 +2745,7 @@
           <SubsiteRedeemCodesPanel
             v-if="financeSubtab === 'codesAndTransfer'"
             ref="redeemCodesPanelRef"
+            v-model:last-generated-codes="lastGeneratedRedeemCodes"
             :read-only="isSubsiteReadOnly"
             :wallet="overview?.wallet ?? null"
             @open-clawback="openClawbackModal(null)"
@@ -3638,6 +3639,7 @@ import {
   type SubsiteDownstreamUserApiKey,
   type SubsiteGroupConfig,
   type SubsiteOverview,
+  type SubsiteRedeemCode,
 } from '@/api/subsiteAdmin'
 import {
   cleanSubsiteDomainCandidate,
@@ -3726,6 +3728,7 @@ function apiKeyStatusColor(status: string | null | undefined): UiBadgeColor {
 // ==================== Top-level State ====================
 const activeTab = ref<MainTab>('overview')
 const financeSubtab = ref<FinanceSubtab>('codesAndTransfer')
+const lastGeneratedRedeemCodes = ref<SubsiteRedeemCode[]>([])
 const isDesktopViewport = useMediaQuery('(min-width: 768px)')
 const isWideNavbar = useMediaQuery(NAVBAR_ACTIONS_QUERY)
 const tabsScrollRef = ref<HTMLElement | null>(null)
@@ -4679,6 +4682,7 @@ async function confirmDeleteDomain() {
 
 // ==================== Brand & Announcements ====================
 const brandLoaded = ref(false)
+const announcementsLoaded = ref(false)
 const savingBrand = ref(false)
 const brandLogoLoadFailed = ref(false)
 const brandPlazaDescMode = ref<'edit' | 'preview'>('edit')
@@ -4718,12 +4722,9 @@ watch(safeBrandLogoPreview, () => {
   brandLogoLoadFailed.value = false
 })
 
-async function loadBrandAndAnnouncements() {
+async function loadBrand() {
   try {
-    const [brand] = await Promise.all([
-      subsiteAdminAPI.getBrand(),
-      announcementsPanelRef.value?.reload(),
-    ])
+    const brand = await subsiteAdminAPI.getBrand()
     brandForm.site_name = brand.site_name || ''
     brandForm.site_subtitle = brand.site_subtitle || ''
     brandForm.logo_url = brand.logo_url || ''
@@ -4735,6 +4736,29 @@ async function loadBrandAndAnnouncements() {
     brandLoaded.value = true
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  }
+}
+
+async function loadAnnouncementsPanel(force = false) {
+  const panel = announcementsPanelRef.value
+  if (!panel) return
+  const ok = force ? await panel.reload() : await panel.ensureLoaded()
+  if (ok) {
+    announcementsLoaded.value = true
+  }
+}
+
+async function loadBrandAndAnnouncements(options: { force?: boolean } = {}) {
+  const force = Boolean(options.force)
+  const tasks: Promise<unknown>[] = []
+  if (force || !brandLoaded.value) {
+    tasks.push(loadBrand())
+  }
+  if (force || !announcementsLoaded.value) {
+    tasks.push(loadAnnouncementsPanel(force))
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks)
   }
 }
 
@@ -6069,7 +6093,7 @@ async function refreshActiveTab() {
   try {
     if (activeTab.value === 'overview') await loadOverview()
     else if (activeTab.value === 'domains') await loadDomains()
-    else if (activeTab.value === 'brand') await loadBrandAndAnnouncements()
+    else if (activeTab.value === 'brand') await loadBrandAndAnnouncements({ force: true })
     else if (activeTab.value === 'pricing') await loadGroups()
     else if (activeTab.value === 'selfOperated') await selfOperatedPanelRef.value?.refresh()
     else if (activeTab.value === 'affiliate') await affiliatePanelRef.value?.refresh()
@@ -6099,7 +6123,7 @@ watch(activeTab, (tab) => {
   })
   if (!overview.value) return
   if (tab === 'domains' && !domainsLoaded.value && !domainsLoading.value) void loadDomains()
-  else if (tab === 'brand' && !brandLoaded.value) void loadBrandAndAnnouncements()
+  else if (tab === 'brand' && (!brandLoaded.value || !announcementsLoaded.value)) void loadBrandAndAnnouncements()
   else if (tab === 'pricing' && !groupsLoaded.value) void loadGroups()
   else if (tab === 'selfOperated') void selfOperatedPanelRef.value?.ensureLoaded()
   else if (tab === 'affiliate') void affiliatePanelRef.value?.ensureLoaded()

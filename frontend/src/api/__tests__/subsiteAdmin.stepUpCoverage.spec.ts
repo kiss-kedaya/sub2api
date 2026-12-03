@@ -16,7 +16,8 @@
  *     exist in `SubsiteAdminView.vue` or `src/components/user/subsite/`.
  *  5. Confirms global `<StepUpGate />` wiring in `App.vue` and `src/api/client.ts`.
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -154,5 +155,69 @@ describe('subsiteAdmin step-up call-site coverage', () => {
       offenders,
       '子站后台视图与组件不得绕过统一 apiClient 直接发起 subsite-admin fetch/axios 请求',
     ).toEqual([])
+  })
+
+  it('extracts commented first URL args and recognizes withSilentStepUp helper calls in scanner', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'subsite-stepup-scanner-'))
+    const fixtureFile = join(tempDir, 'fixture.ts')
+    try {
+      writeFileSync(
+        fixtureFile,
+        `import { withSilentStepUp, withSilentStepUp as silentCfg } from './silentStepUp'
+
+export async function blockCommentedWrite() {
+  return apiClient.post(
+    /* leading block comment with ) paren */
+    '/subsite-admin/orders/1/refund',
+    { amount: 1 },
+    withSilentStepUp({ timeout: 5000 }),
+  )
+}
+
+export async function lineCommentedTemplate(id: number) {
+  return apiClient.patch<void>(
+    // line comment with ) paren
+    /* second block comment */
+    \`/subsite-admin/tickets/\${id}/status\`,
+    { status: 'closed' },
+    silentCfg({ headers: {} }),
+  )
+}
+
+export async function ordinaryWithCommentedSilentHint() {
+  return apiClient.post(
+    '/subsite-admin/domains',
+    { domain: 'example.test' },
+    // withSilentStepUp({ ignored: true })
+  )
+}
+`,
+      )
+
+      const calls = scanAllSubsiteAdminCalls(fixtureFile)
+      expect(calls).toHaveLength(3)
+
+      const byOwner = new Map(calls.map((c) => [c.owner, c]))
+      expect(byOwner.get('blockCommentedWrite')).toMatchObject({
+        method: 'POST',
+        path: '/subsite-admin/orders/1/refund',
+        normalizedPath: '/subsite-admin/orders/1/refund',
+        usesSilentStepUp: true,
+      })
+      expect(byOwner.get('lineCommentedTemplate')).toMatchObject({
+        method: 'PATCH',
+        path: '/subsite-admin/tickets/${id}/status',
+        normalizedPath: '/subsite-admin/tickets/:param/status',
+        usesSilentStepUp: true,
+      })
+      expect(byOwner.get('ordinaryWithCommentedSilentHint')).toMatchObject({
+        method: 'POST',
+        path: '/subsite-admin/domains',
+        normalizedPath: '/subsite-admin/domains',
+        usesSilentStepUp: false,
+      })
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 })

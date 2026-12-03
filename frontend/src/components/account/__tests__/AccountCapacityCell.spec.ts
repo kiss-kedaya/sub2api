@@ -80,4 +80,28 @@ describe('AccountCapacityCell', () => {
     expect(meters(wrapper)).toHaveLength(1)
     expect(wrapper.findAll('[title]').length).toBeGreaterThan(2)
   })
+
+  it('displays unknown usage instead of 0 when current_concurrency is missing', () => {
+    const wrapperUndefined = mount(AccountCapacityCell, {
+      props: { account: buildAccount({ concurrency: 10, current_concurrency: undefined }) },
+    })
+    const rowsUndefined = meters(wrapperUndefined)
+    expect(rowsUndefined).toHaveLength(1)
+    expect(rowsUndefined[0].text).toBe('—/10')
+    expect(rowsUndefined[0].tone).toBe('unknown')
+    expect(rowsUndefined[0].label).not.toContain('admin.accounts.capacity.concurrency.full')
+
+    const wrapperNullZeroMax = mount(AccountCapacityCell, {
+      props: {
+        account: buildAccount({
+          concurrency: 0,
+          current_concurrency: null as unknown as number,
+        }),
+      },
+    })
+    const rowsNull = meters(wrapperNullZeroMax)
+    expect(rowsNull).toHaveLength(1)
+    expect(rowsNull[0].text).toBe('—/0')
+    expect(rowsNull[0].tone).toBe('unknown')
+  })
 })

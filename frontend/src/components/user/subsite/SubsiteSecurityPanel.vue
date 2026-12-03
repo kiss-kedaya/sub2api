@@ -852,7 +852,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CloudflareEmailGuide from '@/components/common/CloudflareEmailGuide.vue'
 import Select from '@/components/common/Select.vue'
@@ -1117,23 +1117,34 @@ function hydrateSecurityForm(dto: SubsiteSecurityConfigDTO) {
   smtpForm.cloudflare_api_token = ''
 }
 
+let securityLoadSeq = 0
+
 async function loadSecurityConfig() {
+  const seq = ++securityLoadSeq
   securityLoading.value = true
   try {
     const dto = await subsiteAdminAPI.getSecurityConfig()
+    if (seq !== securityLoadSeq) return
     hydrateSecurityForm(dto)
     securityLoaded.value = true
   } catch (error) {
+    if (seq !== securityLoadSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('subsiteAdmin.security.loadFailed'), t))
   } finally {
-    securityLoading.value = false
+    if (seq === securityLoadSeq) {
+      securityLoading.value = false
+    }
   }
 }
 
 async function ensureLoaded() {
-  if (securityLoaded.value || securityLoading.value) return
+  if (securityLoaded.value) return
   await loadSecurityConfig()
 }
+
+onUnmounted(() => {
+  securityLoadSeq += 1
+})
 
 async function handleSaveSecurityCaptcha() {
   savingSecurityCaptcha.value = true

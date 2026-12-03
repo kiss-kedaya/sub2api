@@ -188,7 +188,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
@@ -235,6 +235,8 @@ const announcementColumns = computed<Column[]>(() => [
 
 const announcements = ref<SubsiteAnnouncement[]>([])
 const announcementsLoading = ref(false)
+const announcementsLoaded = ref(false)
+let announcementsLoadSeq = 0
 const announcementDialogOpen = ref(false)
 const editingAnnouncement = ref<SubsiteAnnouncement | null>(null)
 const savingAnnouncement = ref(false)
@@ -256,16 +258,29 @@ const announcementNotifyOptions = computed(() => [
   { value: 'popup', label: t('subsiteAdmin.brand.announcementNotify.popup') },
 ])
 
-async function loadAnnouncements() {
+async function loadAnnouncements(): Promise<boolean> {
+  const seq = ++announcementsLoadSeq
   announcementsLoading.value = true
   try {
     const annRes = await subsiteAdminAPI.listAnnouncements({ page: 1, page_size: 50 })
+    if (seq !== announcementsLoadSeq) return announcementsLoaded.value
     announcements.value = annRes.items || []
+    announcementsLoaded.value = true
+    return true
   } catch (error) {
+    if (seq !== announcementsLoadSeq) return announcementsLoaded.value
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    return false
   } finally {
-    announcementsLoading.value = false
+    if (seq === announcementsLoadSeq) {
+      announcementsLoading.value = false
+    }
   }
+}
+
+async function ensureLoaded(): Promise<boolean> {
+  if (announcementsLoaded.value) return true
+  return loadAnnouncements()
 }
 
 function openAnnouncementDialog(item: SubsiteAnnouncement | null) {
@@ -355,7 +370,12 @@ async function confirmAnnouncementBatch() {
   }
 }
 
+onUnmounted(() => {
+  announcementsLoadSeq += 1
+})
+
 defineExpose({
+  ensureLoaded,
   reload: loadAnnouncements,
 })
 </script>

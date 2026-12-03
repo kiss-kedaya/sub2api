@@ -27,11 +27,12 @@
         </div>
       </div>
       <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
+        <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :error="trendError" />
         <ModelDistributionChart
           v-model:metric="modelDistributionMetric"
           :model-stats="modelStats"
           :loading="chartsLoading"
+          :model-stats-error="modelStatsError"
           :show-source-toggle="false"
           :show-metric-toggle="true"
           :enable-breakdown="false"
@@ -187,6 +188,8 @@ const modelDistributionMetric = ref<'tokens' | 'actual_cost'>('tokens')
 const loading = ref(false)
 const statsLoading = ref(false)
 const chartsLoading = ref(false)
+const trendError = ref(false)
+const modelStatsError = ref(false)
 const exporting = ref(false)
 
 const granularityOptions = computed(() => [
@@ -380,22 +383,53 @@ const loadStats = async () => {
 const loadCharts = async () => {
   const seq = ++chartsSeq
   chartsLoading.value = true
+  trendError.value = false
+  modelStatsError.value = false
+  const { request_id: _ignoredRequestId, ...chartQuery } = buildQueryParams(false)
   const baseParams = {
-    ...buildQueryParams(false),
+    ...chartQuery,
     timezone: browserTimezone,
   }
   try {
-    const [trendRes, modelsRes] = await Promise.all([
+    const [trendOutcome, modelsOutcome] = await Promise.allSettled([
       typeof subsiteAdminAPI.getUsageTrend === 'function'
-        ? subsiteAdminAPI.getUsageTrend({ ...baseParams, granularity: granularity.value }).catch(() => null)
+        ? subsiteAdminAPI.getUsageTrend({ ...baseParams, granularity: granularity.value })
         : Promise.resolve(null),
       typeof subsiteAdminAPI.getUsageModels === 'function'
-        ? subsiteAdminAPI.getUsageModels(baseParams).catch(() => null)
+        ? subsiteAdminAPI.getUsageModels(baseParams)
         : Promise.resolve(null),
     ])
     if (seq !== chartsSeq) return
-    trendData.value = Array.isArray(trendRes?.trend) ? trendRes.trend : []
-    modelStats.value = Array.isArray(modelsRes?.models) ? modelsRes.models : []
+
+    let firstErrorMessage: string | null = null
+
+    if (trendOutcome.status === 'fulfilled') {
+      trendData.value = Array.isArray(trendOutcome.value?.trend) ? trendOutcome.value.trend : []
+      trendError.value = false
+    } else if (!isStepUpCancelled(trendOutcome.reason)) {
+      trendData.value = []
+      trendError.value = true
+      firstErrorMessage =
+        (trendOutcome.reason as { message?: string } | null)?.message ||
+        t('admin.dashboard.failedToLoad')
+    }
+
+    if (modelsOutcome.status === 'fulfilled') {
+      modelStats.value = Array.isArray(modelsOutcome.value?.models) ? modelsOutcome.value.models : []
+      modelStatsError.value = false
+    } else if (!isStepUpCancelled(modelsOutcome.reason)) {
+      modelStats.value = []
+      modelStatsError.value = true
+      if (!firstErrorMessage) {
+        firstErrorMessage =
+          (modelsOutcome.reason as { message?: string } | null)?.message ||
+          t('admin.dashboard.failedToLoad')
+      }
+    }
+
+    if (firstErrorMessage) {
+      appStore.showError(firstErrorMessage)
+    }
   } finally {
     if (seq === chartsSeq) chartsLoading.value = false
   }

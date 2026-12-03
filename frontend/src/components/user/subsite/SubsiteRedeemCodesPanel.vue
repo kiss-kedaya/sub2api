@@ -312,10 +312,12 @@ const props = withDefaults(
   defineProps<{
     readOnly?: boolean
     wallet?: SubsiteWallet | null
+    lastGeneratedCodes?: SubsiteRedeemCode[]
   }>(),
   {
     readOnly: false,
     wallet: null,
+    lastGeneratedCodes: undefined,
   },
 )
 
@@ -323,6 +325,7 @@ const emit = defineEmits<{
   (e: 'open-clawback'): void
   (e: 'overview-changed'): void
   (e: 'users-invalidated'): void
+  (e: 'update:lastGeneratedCodes', codes: SubsiteRedeemCode[]): void
 }>()
 
 const { t } = useI18n()
@@ -354,7 +357,14 @@ const redeemLoading = ref(false)
 const redeemQuery = reactive({ page: 1, page_size: 20 })
 const createRedeemOpen = ref(false)
 const creatingRedeem = ref(false)
-const lastGeneratedCodes = ref<SubsiteRedeemCode[]>([])
+const localLastGeneratedCodes = ref<SubsiteRedeemCode[]>([])
+const lastGeneratedCodes = computed<SubsiteRedeemCode[]>({
+  get: () => props.lastGeneratedCodes ?? localLastGeneratedCodes.value,
+  set: (codes) => {
+    localLastGeneratedCodes.value = codes
+    emit('update:lastGeneratedCodes', codes)
+  },
+})
 const pendingRevokeRedeem = ref<SubsiteRedeemCode | null>(null)
 const redeemForm = reactive({
   value: 10,
@@ -452,9 +462,9 @@ async function handleCreateRedeemCodes() {
       }),
     )
     redeemQuery.page = 1
-    await loadRedeemCodes()
     emit('overview-changed')
     void authStore.refreshUser?.({ force: true })
+    await loadRedeemCodes()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -470,9 +480,9 @@ async function confirmRevokeRedeemCode() {
   try {
     await subsiteAdminAPI.revokeRedeemCode(target.id)
     appStore.showSuccess(t('subsiteAdmin.finance.revokeCodeSuccess'))
-    await loadRedeemCodes()
     emit('overview-changed')
     void authStore.refreshUser?.({ force: true })
+    await loadRedeemCodes()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -558,9 +568,9 @@ async function confirmBatchRevokeRedeemCodes() {
     const res = await subsiteAdminAPI.batchRevokeRedeemCodes(redeemCodeSelection.selectedIds.value)
     notifySubsiteBatchResult(res, appStore, t)
     if (res.success_ids.length > 0) redeemCodeSelection.removeMany(res.success_ids)
-    await loadRedeemCodes()
     emit('overview-changed')
     void authStore.refreshUser?.({ force: true })
+    await loadRedeemCodes()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))

@@ -393,6 +393,10 @@ func (h *SubsiteAdminHandler) resolveSubsiteUsageChartFilters(
 			return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
 		}
 	}
+	if strings.TrimSpace(c.Query("request_id")) != "" {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "request_id filter is not supported on usage chart endpoints", "INVALID_REQUEST", nil)
+		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
+	}
 	filters, valid := h.parseSubsiteUsageFilters(c, subsite, false, false)
 	if !valid {
 		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
@@ -422,7 +426,7 @@ func (h *SubsiteAdminHandler) resolveSubsiteUsageChartFilters(
 		response.ErrorWithDetails(c, http.StatusBadRequest, "start_date must be before end_date", "INVALID_DATE_RANGE", nil)
 		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
 	}
-	if endTime.Sub(startTime) > subsiteMaxUsageExportDays+24*time.Hour {
+	if endTime.Sub(startTime) > subsiteMaxUsageExportDays+time.Second {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Date range cannot exceed 90 days", "INVALID_DATE_RANGE", nil)
 		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
 	}

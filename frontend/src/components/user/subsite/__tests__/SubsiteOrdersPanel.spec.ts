@@ -633,4 +633,114 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.finance.ordersExportSuccess')
     wrapper.unmount()
   })
+
+  it('does not reuse stale cached rows for CSV export after a failed filter reload and snapshots filters across pagination', async () => {
+    const page1Items = Array.from({ length: 100 }, (_, i) => ({
+      ...sampleOrders[0],
+      id: 8000 + i,
+      out_trade_no: `SUB-EXPORT-${8000 + i}`,
+      status: 'COMPLETED',
+      payment_type: 'stripe',
+    }))
+    const page2Items = [
+      {
+        ...sampleOrders[0],
+        id: 8100,
+        out_trade_no: 'SUB-EXPORT-8100',
+        status: 'COMPLETED',
+        payment_type: 'stripe',
+      },
+    ]
+
+    let resolveExportPage1!: (value: unknown) => void
+    apiMock.listOrders
+      // 1. Initial unfiltered load succeeds with 5 rows
+      .mockResolvedValueOnce({
+        items: sampleOrders,
+        total: sampleOrders.length,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+      // 2. Filtered table load fails -> cached rows belong to old unfiltered query
+      .mockRejectedValueOnce(new Error('filter load failed'))
+      // 3. Export page 1 (must NOT reuse cached rows; must pass active filters)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveExportPage1 = resolve
+          }),
+      )
+      // 4. Mid-export table filter mutation triggers listOrders for the mutated filter
+      .mockResolvedValueOnce({
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+      // 5. Export page 2 (must still use the original export snapshot, not mutated query.*)
+      .mockResolvedValueOnce({
+        items: page2Items,
+        total: 101,
+        page: 2,
+        page_size: 100,
+        pages: 2,
+      })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Trigger filter change whose load fails
+    const orderTable = wrapper.findComponent({ name: 'AdminOrderTable' })
+    orderTable.vm.$emit('filter', {
+      keyword: '  alpha  ',
+      status: 'COMPLETED',
+      payment_type: 'stripe',
+    })
+    await flushPromises()
+    expect(showErrorMock).toHaveBeenCalledTimes(1)
+
+    // Start CSV export: must NOT reuse unfiltered sampleOrders cache
+    const exportPromise = wrapper.get('[data-testid="subsite-orders-export-csv"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.listOrders).toHaveBeenNthCalledWith(3, {
+      page: 1,
+      page_size: 100,
+      search: 'alpha',
+      status: 'COMPLETED',
+      payment_type: 'stripe',
+    })
+
+    // Mutate filters mid-export before page 1 resolves
+    orderTable.vm.$emit('filter', {
+      keyword: 'beta',
+      status: 'FAILED',
+      payment_type: 'alipay',
+    })
+    await flushPromises()
+
+    // Finish export page 1 -> page 2 must keep original snapshot ('alpha' / 'COMPLETED' / 'stripe')
+    resolveExportPage1({
+      items: page1Items,
+      total: 101,
+      page: 1,
+      page_size: 100,
+      pages: 2,
+    })
+    await exportPromise
+    await flushPromises()
+
+    expect(apiMock.listOrders).toHaveBeenNthCalledWith(5, {
+      page: 2,
+      page_size: 100,
+      search: 'alpha',
+      status: 'COMPLETED',
+      payment_type: 'stripe',
+    })
+    expect(saveAsMock).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
 })

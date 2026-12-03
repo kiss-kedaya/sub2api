@@ -453,8 +453,16 @@ const detailLoading = ref(false)
 const detailOrder = ref<SubsiteOrderItem | null>(null)
 const detailUserBalance = ref<number | null>(null)
 const detailAuditLogs = ref<SubsiteOrderAuditLog[]>([])
+interface OrderFilterSnapshot {
+  search: string
+  status: string
+  payment_type: string
+}
+
 let detailLookupSeq = 0
 let listLoadSeq = 0
+let lastLoadedFilters: OrderFilterSnapshot | null = null
+let lastLoadedPage: number | null = null
 
 const requestDialogOpen = ref(false)
 const requestTargetOrder = ref<SubsiteOrderItem | null>(null)
@@ -623,18 +631,26 @@ function copyValue(value: string) {
 async function loadOrders() {
   const seq = ++listLoadSeq
   loading.value = true
+  const reqPage = query.page
+  const reqPageSize = query.page_size
+  const reqFilters: OrderFilterSnapshot = {
+    search: query.search.trim(),
+    status: query.status,
+    payment_type: query.payment_type,
+  }
   try {
-    const search = query.search.trim()
     const res = await subsiteAdminAPI.listOrders({
-      page: query.page,
-      page_size: query.page_size,
-      ...(search ? { search } : {}),
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.payment_type ? { payment_type: query.payment_type } : {}),
+      page: reqPage,
+      page_size: reqPageSize,
+      ...(reqFilters.search ? { search: reqFilters.search } : {}),
+      ...(reqFilters.status ? { status: reqFilters.status } : {}),
+      ...(reqFilters.payment_type ? { payment_type: reqFilters.payment_type } : {}),
     })
     if (seq !== listLoadSeq) return
     orders.value = res.items || []
     total.value = res.total ?? orders.value.length
+    lastLoadedFilters = reqFilters
+    lastLoadedPage = reqPage
     loaded.value = true
   } catch (error) {
     if (seq !== listLoadSeq) return
@@ -671,9 +687,23 @@ async function handleExportCsv() {
   if (exportingCsv.value) return
   exportingCsv.value = true
   try {
-    const search = query.search.trim()
+    const exportFilters: OrderFilterSnapshot = {
+      search: query.search.trim(),
+      status: query.status,
+      payment_type: query.payment_type,
+    }
+    const canReuseCachedRows =
+      loaded.value &&
+      lastLoadedPage === 1 &&
+      query.page === 1 &&
+      orders.value.length >= total.value &&
+      lastLoadedFilters !== null &&
+      lastLoadedFilters.search === exportFilters.search &&
+      lastLoadedFilters.status === exportFilters.status &&
+      lastLoadedFilters.payment_type === exportFilters.payment_type
+
     let rows: SubsiteOrderItem[] = []
-    if (query.page === 1 && loaded.value && orders.value.length >= total.value) {
+    if (canReuseCachedRows) {
       rows = [...orders.value]
     } else {
       let currentPage = 1
@@ -681,9 +711,9 @@ async function handleExportCsv() {
         const res = await subsiteAdminAPI.listOrders({
           page: currentPage,
           page_size: ORDER_EXPORT_PAGE_SIZE,
-          ...(search ? { search } : {}),
-          ...(query.status ? { status: query.status } : {}),
-          ...(query.payment_type ? { payment_type: query.payment_type } : {}),
+          ...(exportFilters.search ? { search: exportFilters.search } : {}),
+          ...(exportFilters.status ? { status: exportFilters.status } : {}),
+          ...(exportFilters.payment_type ? { payment_type: exportFilters.payment_type } : {}),
         })
         const items = res.items || []
         if (items.length === 0) break
