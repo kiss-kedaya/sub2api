@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"fmt"
 	"net/http"
@@ -29,16 +30,18 @@ const (
 
 // SubsiteUsageLogDTO is the subsite-scoped usage log response.
 // Distributed (main-site) rows redact upstream/account/channel/cost internals;
-// self-operated rows expose the subsite's own account and upstream fields while
-// never returning channel_id or account_stats_cost.
+// self-operated rows expose the subsite's own account, upstream diagnostics,
+// and verified owned channel_id while never returning account_stats_cost.
 type SubsiteUsageLogDTO struct {
 	*dto.UsageLog
 	IsSelfOperated          bool                `json:"is_self_operated"`
 	AccountID               *int64              `json:"account_id,omitempty"`
 	Account                 *dto.AccountSummary `json:"account,omitempty"`
 	AccountRateMultiplier   *float64            `json:"account_rate_multiplier,omitempty"`
+	ChannelID               *int64              `json:"channel_id,omitempty"`
 	UpstreamModel           *string             `json:"upstream_model,omitempty"`
 	UpstreamResponseModel   *string             `json:"upstream_response_model,omitempty"`
+	UpstreamModelMismatch   *bool               `json:"upstream_model_mismatch,omitempty"`
 	UpstreamRequestID       *string             `json:"upstream_request_id,omitempty"`
 	UpstreamReasoningEffort *string             `json:"upstream_reasoning_effort,omitempty"`
 	ModelMappingChain       *string             `json:"model_mapping_chain,omitempty"`
@@ -77,7 +80,7 @@ func subsiteUpstreamReasoningEffort(l *service.UsageLog) *string {
 	return &forwarded
 }
 
-func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map[int64]string) SubsiteUsageLogDTO {
+func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map[int64]string, ownedChannelIDs map[int64]struct{}) SubsiteUsageLogDTO {
 	base := dto.UsageLogFromService(l)
 	if base != nil && len(groupNameMap) > 0 {
 		if base.GroupSummary != nil && base.GroupSummary.ID > 0 {
@@ -114,13 +117,51 @@ func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map
 	}
 	out.Account = dto.AccountSummaryFromService(l.Account)
 	out.AccountRateMultiplier = l.AccountRateMultiplier
+	if l.ChannelID != nil && *l.ChannelID > 0 && ownedChannelIDs != nil {
+		if _, owned := ownedChannelIDs[*l.ChannelID]; owned {
+			cid := *l.ChannelID
+			out.ChannelID = &cid
+		}
+	}
 	out.UpstreamModel = l.UpstreamModel
 	out.UpstreamResponseModel = l.UpstreamResponseModel
+	if l.UpstreamModelMismatch != nil {
+		mismatch := *l.UpstreamModelMismatch
+		out.UpstreamModelMismatch = &mismatch
+	}
 	out.UpstreamRequestID = l.UpstreamRequestID
 	out.UpstreamReasoningEffort = subsiteUpstreamReasoningEffort(l)
 	out.ModelMappingChain = l.ModelMappingChain
 	out.BillingTier = l.BillingTier
 	return out
+}
+
+func (h *SubsiteAdminHandler) resolveOwnedUsageChannelIDs(ctx context.Context, subsiteID int64, records []service.UsageLog) map[int64]struct{} {
+	if h == nil || h.channelSvc == nil || subsiteID <= 0 || len(records) == 0 {
+		return nil
+	}
+	checked := make(map[int64]bool)
+	var owned map[int64]struct{}
+	for i := range records {
+		r := &records[i]
+		if r.SubsiteID == nil || *r.SubsiteID != subsiteID || r.ChannelID == nil || *r.ChannelID <= 0 {
+			continue
+		}
+		cid := *r.ChannelID
+		if _, seen := checked[cid]; seen {
+			continue
+		}
+		ch, err := h.channelSvc.GetByIDForSubsite(ctx, subsiteID, cid)
+		isOwned := err == nil && ch != nil && ch.SubsiteID != nil && *ch.SubsiteID == subsiteID
+		checked[cid] = isOwned
+		if isOwned {
+			if owned == nil {
+				owned = make(map[int64]struct{})
+			}
+			owned[cid] = struct{}{}
+		}
+	}
+	return owned
 }
 
 func parseSubsiteUsageDateBoundary(value, userTZ string, end bool) (time.Time, error) {
@@ -401,9 +442,10 @@ func (h *SubsiteAdminHandler) ListUsage(c *gin.Context) {
 		return
 	}
 	groupNameMap := h.consoleSvc.OwnerUsageGroupNameMap(c.Request.Context(), subsite)
+	ownedChannelIDs := h.resolveOwnedUsageChannelIDs(c.Request.Context(), subsite.ID, records)
 	out := make([]SubsiteUsageLogDTO, 0, len(records))
 	for i := range records {
-		out = append(out, toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap))
+		out = append(out, toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, ownedChannelIDs))
 	}
 	var total int64
 	if pageRes != nil {
@@ -507,7 +549,7 @@ func (h *SubsiteAdminHandler) ExportUsage(c *gin.Context) {
 				truncated = true
 				break
 			}
-			rowDTO := toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap)
+			rowDTO := toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, nil)
 			var userEmail, apiKeyName, groupIDStr, groupName, accountName string
 			if rowDTO.UserSummary != nil {
 				userEmail = rowDTO.UserSummary.Email

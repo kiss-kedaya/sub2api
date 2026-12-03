@@ -26,7 +26,7 @@ func (h *SubsiteAdminHandler) buildSelfOperatedMonitorFilter(c *gin.Context, sub
 		response.BadRequest(c, err.Error())
 		return service.ChannelMonitorV2Filter{}, false
 	}
-	ownedGroupIDs, err := h.consoleSvc.ListOwnerSelfOperatedGroupIDs(c.Request.Context(), subsite)
+	ownedGroupIDs, activePlatforms, err := h.consoleSvc.ListOwnerSelfOperatedMonitorScope(c.Request.Context(), subsite)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return service.ChannelMonitorV2Filter{}, false
@@ -34,7 +34,9 @@ func (h *SubsiteAdminHandler) buildSelfOperatedMonitorFilter(c *gin.Context, sub
 	subID := subsite.ID
 	filter.RestrictGroups = true
 	filter.BypassGlobalGroupFilter = true
+	filter.BypassGlobalEnabled = true
 	filter.AllowedGroupIDs = ownedGroupIDs
+	filter.AllowedPlatforms = activePlatforms
 	filter.SubsiteID = &subID
 	return filter, true
 }
@@ -193,15 +195,35 @@ func (h *SubsiteAdminHandler) GetSelfOperatedChannelMonitorQualityEvents(c *gin.
 		response.ErrorFrom(c, err)
 		return
 	}
-	sanitized := make([]*service.GroupQualityEvent, 0, len(events))
+	type subsiteQualityEventDTO struct {
+		*service.GroupQualityEvent
+		AccountID int64 `json:"account_id,omitempty"`
+	}
+	ownedAccounts := make(map[int64]bool)
+	sanitized := make([]subsiteQualityEventDTO, 0, len(events))
 	for _, ev := range events {
 		if ev == nil {
 			continue
 		}
 		cp := *ev
-		cp.AccountID = 0
+		var ownedAccountID int64
+		if cp.AccountID > 0 {
+			owned, checked := ownedAccounts[cp.AccountID]
+			if !checked {
+				acc, accErr := h.consoleSvc.GetOwnerSelfOperatedAccount(c.Request.Context(), subsite, cp.AccountID)
+				owned = accErr == nil && acc != nil && acc.SubsiteID != nil && *acc.SubsiteID == subsite.ID
+				ownedAccounts[cp.AccountID] = owned
+			}
+			if owned {
+				ownedAccountID = cp.AccountID
+			}
+		}
+		cp.AccountID = ownedAccountID
 		cp.ErrorMessage = service.SanitizePublicQualityErrorMessage(cp.Status, cp.ErrorMessage)
-		sanitized = append(sanitized, &cp)
+		sanitized = append(sanitized, subsiteQualityEventDTO{
+			GroupQualityEvent: &cp,
+			AccountID:         ownedAccountID,
+		})
 	}
 	response.Success(c, gin.H{"group_id": groupID, "events": sanitized})
 }

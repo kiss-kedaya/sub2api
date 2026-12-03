@@ -79,6 +79,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 
 	// Distributable Groups & L1 Pricing
 	group.GET("/groups", h.SubsiteAdmin.ListGroups)
+	group.GET("/assignable-groups", h.SubsiteAdmin.ListAssignableGroups)
 	group.PUT("/groups/batch", h.SubsiteAdmin.BatchUpdateGroups)
 	group.PUT("/groups/:group_id", h.SubsiteAdmin.UpdateGroup)
 
@@ -209,16 +210,18 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfChannels.GET("/pricing/sync-models", h.SubsiteAdmin.SyncSelfOperatedChannelPricingModels)
 	selfChannels.GET("/:id", h.SubsiteAdmin.GetSelfOperatedChannel)
 	selfChannels.POST("", stepUp, h.SubsiteAdmin.CreateSelfOperatedChannel)
+	selfChannels.POST("/batch", stepUp, h.SubsiteAdmin.BatchSelfOperatedChannels)
+	selfChannels.POST("/:id/duplicate", stepUp, h.SubsiteAdmin.DuplicateSelfOperatedChannel)
 	selfChannels.PUT("/:id", stepUp, h.SubsiteAdmin.UpdateSelfOperatedChannel)
 	selfChannels.DELETE("/:id", stepUp, h.SubsiteAdmin.DeleteSelfOperatedChannel)
 
 	// Self-Operated Channel Monitoring V2 (R5 Part B)
+	// Decoupled from main-site channel_monitor_mode / global enabled toggle:
+	// subsite self-operated monitoring runs purely on tenant-owned self-operated groups.
+	_ = settingService
 	selfMonitorV2 := group.Group("/self-operated/channel-monitor-v2")
 	if panelRateLimiter != nil {
 		selfMonitorV2.Use(panelRateLimiter.Heavy())
-	}
-	if settingService != nil {
-		selfMonitorV2.Use(channelMonitorModeV2Guard(settingService))
 	}
 	selfMonitorV2.GET("/dimensions", h.SubsiteAdmin.GetSelfOperatedChannelMonitorDimensions)
 	selfMonitorV2.GET("/snapshot", h.SubsiteAdmin.GetSelfOperatedChannelMonitorSnapshot)

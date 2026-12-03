@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -499,9 +500,24 @@ func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPassword
 	cfg := &config.Config{}
 	cfg.Subsite.CnameTarget = "cname.example.test"
 
+	service.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+	smtpPort, smtpConns := startHandlerFakeSMTPServer(t)
+	emailSettingRepo := &oauthPendingFlowSettingRepoStub{
+		values: map[string]string{
+			service.SettingKeySMTPHost:     "127.0.0.1",
+			service.SettingKeySMTPPort:     strconv.Itoa(smtpPort),
+			service.SettingKeySMTPUsername: "subsite-test",
+			service.SettingKeySMTPPassword: "subsite-test-pass",
+			service.SettingKeySMTPFrom:     "noreply@alpha.example.test",
+			service.SettingKeySMTPUseTLS:   "false",
+		},
+	}
+	emailSvc := service.NewEmailService(emailSettingRepo, &waveAEmailCache{})
+
 	subsiteSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
 	subsiteSvc.SetDNSResolver(dns)
-	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, userRepo, apiKeyRepo, annSvc, nil, nil, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, userRepo, apiKeyRepo, annSvc, nil, emailSvc, nil, nil, nil, nil)
 	h := NewSubsiteAdminHandler(consoleSvc)
 	r := mountSubsiteAdminTestRouter(h, sub)
 
@@ -600,30 +616,40 @@ func TestSubsiteAdminHandler_OverviewVerifyDNSGroupClampingAPIKeyMaskAndPassword
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/users/201/api-keys", nil))
 	require.Equal(t, http.StatusNotFound, w.Code)
 
-	// 5. POST /users/:id/reset-password issues one-time temp_password, no-store, NEVER writes secret to audit logs, rejects cross-subsite IDOR
+	// 5. POST /users/:id/reset-password rejects temp_password (400), rejects cross-subsite IDOR (404),
+	// delivers reset_link via email only with no-store, and NEVER returns TempPassword/ResetURL or writes secrets to audit logs.
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/201/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"support"}`)))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/101/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"user forgot password"}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "INVALID_RESET_MODE")
+	require.Equal(t, int32(0), smtpConns.Load())
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/201/reset-password", bytes.NewBufferString(`{"mode":"reset_link","reason":"support"}`)))
 	require.Equal(t, http.StatusNotFound, w.Code)
 
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/101/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"user forgot password"}`)))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/101/reset-password", bytes.NewBufferString(`{"mode":"reset_link","reason":"user forgot password"}`)))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.NotContains(t, w.Body.String(), `"temp_password"`)
+	require.NotContains(t, w.Body.String(), `"reset_url"`)
 	var resetResp struct {
 		Data struct {
-			TempPassword    string `json:"temp_password"`
-			SessionsRevoked bool   `json:"sessions_revoked"`
+			EmailSent       bool `json:"email_sent"`
+			SessionsRevoked bool `json:"sessions_revoked"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resetResp))
-	require.GreaterOrEqual(t, len(resetResp.Data.TempPassword), 12)
+	require.True(t, resetResp.Data.EmailSent)
 	require.True(t, resetResp.Data.SessionsRevoked)
-	require.True(t, userRepo.users[memberID].CheckPassword(resetResp.Data.TempPassword))
+	require.GreaterOrEqual(t, smtpConns.Load(), int32(1))
 
-	// Audit log MUST NOT contain temp_password
+	// Audit log MUST NOT contain temp_password or reset_url
 	auditBytes, err := json.Marshal(repo.auditLogs)
 	require.NoError(t, err)
-	require.NotContains(t, string(auditBytes), resetResp.Data.TempPassword)
+	require.NotContains(t, string(auditBytes), "temp_password")
+	require.NotContains(t, string(auditBytes), "reset_url")
 
 	// 6. POST /redeem-codes returns plaintext once & audit scrubbed; GET /redeem-codes returns masked
 	w = httptest.NewRecorder()

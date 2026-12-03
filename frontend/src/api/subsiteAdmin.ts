@@ -183,6 +183,17 @@ export interface SubsiteGroupConfig {
   updated_at?: string
 }
 
+export interface SubsiteAssignableGroup {
+  group_id: number
+  group_name: string
+  display_name: string
+  platform: string
+  floor_rate_multiplier: number
+  rate_multiplier: number
+  enabled: boolean
+  is_self_operated: boolean
+}
+
 export interface UpdateSubsiteGroupRequest {
   enabled: boolean
   display_name: string
@@ -264,14 +275,13 @@ export interface SubsiteDownstreamUserApiKey {
 }
 
 export interface ResetSubsiteUserPasswordRequest {
-  mode: 'reset_link' | 'temp_password'
+  mode: 'reset_link'
   reason: string
 }
 
 export interface ResetSubsiteUserPasswordResponse {
   message: string
   reset_url?: string
-  temp_password?: string
   email_sent?: boolean
   sessions_revoked?: boolean
 }
@@ -578,6 +588,18 @@ export async function listGroups(): Promise<{ items: SubsiteGroupConfig[]; max_m
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     max_markup_ratio: data?.max_markup_ratio,
+  }
+}
+
+export async function listAssignableGroups(): Promise<{ items: SubsiteAssignableGroup[] }> {
+  const { data } = await apiClient.get<{ items?: SubsiteAssignableGroup[] } | SubsiteAssignableGroup[]>(
+    '/subsite-admin/assignable-groups',
+  )
+  if (Array.isArray(data)) {
+    return { items: data }
+  }
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
   }
 }
 
@@ -1243,6 +1265,7 @@ export interface CreateSubsiteSelfOperatedAccountRequest {
   platform: string
   type: string
   credentials: Record<string, unknown>
+  model_mapping?: Record<string, string>
   extra?: Record<string, unknown>
   concurrency?: number
   priority?: number
@@ -1260,6 +1283,7 @@ export interface UpdateSubsiteSelfOperatedAccountRequest {
   notes?: string | null
   type?: string
   credentials?: Record<string, unknown>
+  model_mapping?: Record<string, string>
   extra?: Record<string, unknown>
   concurrency?: number
   priority?: number
@@ -1636,6 +1660,32 @@ export async function deleteSelfOperatedChannel(id: number): Promise<void> {
   await apiClient.delete(`/subsite-admin/self-operated/channels/${id}`)
 }
 
+export async function duplicateSelfOperatedChannel(
+  id: number,
+  req?: { name?: string },
+): Promise<Channel> {
+  const { data } = await apiClient.post<Channel>(
+    `/subsite-admin/self-operated/channels/${id}/duplicate`,
+    req ?? {},
+  )
+  return data
+}
+
+export interface BatchSelfOperatedChannelsRequest {
+  ids: number[]
+  action: 'enable' | 'disable' | 'delete'
+}
+
+export async function batchSelfOperatedChannels(
+  payload: BatchSelfOperatedChannelsRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/self-operated/channels/batch',
+    payload,
+  )
+  return data
+}
+
 export async function getSelfOperatedChannelModelPricing(model: string): Promise<ModelDefaultPricing> {
   const { data } = await apiClient.get<ModelDefaultPricing>(
     '/subsite-admin/self-operated/channels/model-pricing',
@@ -1809,11 +1859,21 @@ export type SubsiteSelfOperatedAccountBatchAction =
   | 'set_schedulable'
   | 'delete'
   | 'clear_error'
+  | 'batch_update'
+
+export interface BatchSelfOperatedAccountUpdates {
+  rate_multiplier?: number
+  concurrency?: number
+  priority?: number
+  group_ids?: number[]
+  schedulable?: boolean
+}
 
 export interface BatchSelfOperatedAccountsRequest {
   ids: number[]
   action: SubsiteSelfOperatedAccountBatchAction
   schedulable?: boolean
+  updates?: BatchSelfOperatedAccountUpdates
 }
 
 export type SubsiteSelfOperatedGroupBatchAction =
@@ -2010,6 +2070,7 @@ export const subsiteAdminAPI = {
   checkDomainHTTPS,
   deleteDomain,
   listGroups,
+  listAssignableGroups,
   updateGroup,
   batchUpdateGroups,
   listAnnouncements,
@@ -2080,6 +2141,8 @@ export const subsiteAdminAPI = {
   getSelfOperatedChannel,
   createSelfOperatedChannel,
   updateSelfOperatedChannel,
+  duplicateSelfOperatedChannel,
+  batchSelfOperatedChannels,
   deleteSelfOperatedChannel,
   getSelfOperatedChannelModelPricing,
   syncSelfOperatedChannelPricingModels,

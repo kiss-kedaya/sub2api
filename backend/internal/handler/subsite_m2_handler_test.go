@@ -101,6 +101,18 @@ func (r *m2HandlerChannelRepo) Update(_ context.Context, ch *service.Channel) er
 	return nil
 }
 
+func (r *m2HandlerChannelRepo) UpdateStatusForScope(_ context.Context, id int64, subsiteID *int64, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ch, ok := r.channels[id]
+	if !ok || !m2SameSubsite(ch.SubsiteID, subsiteID) {
+		return service.ErrChannelNotFound
+	}
+	ch.Status = status
+	ch.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 func (r *m2HandlerChannelRepo) Delete(_ context.Context, id int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

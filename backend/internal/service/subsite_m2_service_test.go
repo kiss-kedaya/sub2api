@@ -214,6 +214,18 @@ func (r *m2ScopedChannelRepo) Update(_ context.Context, ch *Channel) error {
 	return nil
 }
 
+func (r *m2ScopedChannelRepo) UpdateStatusForScope(_ context.Context, id int64, subsiteID *int64, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ch, ok := r.channels[id]
+	if !ok || !sameChannelSubsiteScope(ch.SubsiteID, subsiteID) {
+		return ErrChannelNotFound
+	}
+	ch.Status = status
+	ch.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 func (r *m2ScopedChannelRepo) Delete(_ context.Context, id int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

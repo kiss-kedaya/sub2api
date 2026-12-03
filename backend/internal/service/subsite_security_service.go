@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -1969,9 +1971,34 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 		if smtpCfg.Provider == EmailRelayProviderCloudflare {
 			return infraerrors.BadRequest("SUBSITE_EMAIL_TEST_FAILED", CloudflareEmailPublicTestMessage(err))
 		}
-		return err
+		return sanitizeSubsiteSMTPTestError(err)
 	}
 	return nil
+}
+
+func sanitizeSubsiteSMTPTestError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return infraerrors.BadRequest("SUBSITE_SMTP_TEST_FAILED", "SMTP connection timed out")
+	}
+	var unknownAuthErr x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalidErr x509.CertificateInvalidError
+	if errors.As(err, &unknownAuthErr) || errors.As(err, &hostErr) || errors.As(err, &certInvalidErr) {
+		return infraerrors.BadRequest("SUBSITE_SMTP_TEST_FAILED", "SMTP TLS certificate verification failed")
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "tls") || strings.Contains(lower, "x509") || strings.Contains(lower, "certificate") || strings.Contains(lower, "handshake"):
+		return infraerrors.BadRequest("SUBSITE_SMTP_TEST_FAILED", "SMTP TLS handshake or certificate verification failed")
+	case strings.Contains(lower, "535") || strings.Contains(lower, "auth") || strings.Contains(lower, "username and password not accepted"):
+		return infraerrors.BadRequest("SUBSITE_SMTP_TEST_FAILED", "SMTP authentication failed")
+	default:
+		return infraerrors.BadRequest("SUBSITE_SMTP_TEST_FAILED", "SMTP connection or delivery test failed")
+	}
 }
 
 func (s *SubsiteSecurityService) AdminResetOrDisableSecurity(

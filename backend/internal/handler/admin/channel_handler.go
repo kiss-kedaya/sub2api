@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -605,6 +607,31 @@ func (h *ChannelHandler) Delete(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"message": "Channel deleted successfully"})
+}
+
+// Duplicate handles duplicating an existing channel (starts disabled with empty groups)
+// POST /api/v1/admin/channels/:id/duplicate
+func (h *ChannelHandler) Duplicate(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.ErrorFrom(c, infraerrors.BadRequest("INVALID_CHANNEL_ID", "Invalid channel ID"))
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
+			response.ErrorFrom(c, infraerrors.BadRequest("VALIDATION_ERROR", bindErr.Error()))
+			return
+		}
+	}
+	dup, err := h.channelService.DuplicateChannel(c.Request.Context(), id, nil, req.Name)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, channelToResponse(dup))
 }
 
 type CreateChannelRequest = createChannelRequest

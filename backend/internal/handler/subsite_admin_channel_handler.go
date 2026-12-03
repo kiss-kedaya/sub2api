@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -223,6 +225,76 @@ func (h *SubsiteAdminHandler) DeleteSelfOperatedChannel(c *gin.Context) {
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_channel.delete", "channel", strconv.FormatInt(id, 10), map[string]any{}, ip.GetClientIP(c))
 	response.Success(c, gin.H{"message": "Self-operated channel deleted"})
+}
+
+// DuplicateSelfOperatedChannel POST /api/v1/subsite-admin/self-operated/channels/:id/duplicate
+func (h *SubsiteAdminHandler) DuplicateSelfOperatedChannel(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	if h.channelSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	id, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
+	subID := subsite.ID
+	dup, err := h.channelSvc.DuplicateChannel(c.Request.Context(), id, &subID, req.Name)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_channel.duplicate", "channel", strconv.FormatInt(dup.ID, 10), map[string]any{
+		"source_id": id,
+		"new_id":    dup.ID,
+		"name":      dup.Name,
+	}, ip.GetClientIP(c))
+	response.Success(c, admin.ChannelToResponse(dup))
+}
+
+// BatchSelfOperatedChannels POST /api/v1/subsite-admin/self-operated/channels/batch
+func (h *SubsiteAdminHandler) BatchSelfOperatedChannels(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	if h.channelSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req struct {
+		IDs    []int64 `json:"ids" binding:"required"`
+		Action string  `json:"action" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.channelSvc.BatchForSubsite(c.Request.Context(), subsite.ID, req.IDs, req.Action)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_channel.batch", "channel", "batch", map[string]any{
+		"action":        strings.TrimSpace(strings.ToLower(req.Action)),
+		"total":         res.Total,
+		"success_count": res.SuccessCount,
+		"failed_count":  res.FailedCount,
+		"success_ids":   res.SuccessIDs,
+	}, ip.GetClientIP(c))
+	response.Success(c, toSubsiteBatchActionResponse(res))
 }
 
 // GetSelfOperatedChannelModelDefaultPricing GET /api/v1/subsite-admin/self-operated/channels/model-pricing

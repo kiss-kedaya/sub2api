@@ -191,7 +191,20 @@ func TestChannelRepository_SubsiteScopeSQL(t *testing.T) {
 	require.Empty(t, list)
 	require.Equal(t, int64(0), pag.Total)
 
-	// 4. DeleteForScope enforces subsite_id = $2 and returns ErrChannelNotFound when 0 rows affected.
+	// 4. UpdateStatusForScope updates ONLY status/updated_at scoped to subsite_id = $3 and returns ErrChannelNotFound on 0 rows.
+	mock.ExpectExec(`UPDATE channels SET status = \$1, updated_at = NOW\(\) WHERE id = \$2 AND subsite_id = \$3`).
+		WithArgs(service.StatusDisabled, int64(12), subID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	err = repo.UpdateStatusForScope(context.Background(), 12, &subID, service.StatusDisabled)
+	require.NoError(t, err)
+
+	mock.ExpectExec(`UPDATE channels SET status = \$1, updated_at = NOW\(\) WHERE id = \$2 AND subsite_id = \$3`).
+		WithArgs(service.StatusActive, int64(12), subID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	err = repo.UpdateStatusForScope(context.Background(), 12, &subID, service.StatusActive)
+	require.ErrorIs(t, err, service.ErrChannelNotFound)
+
+	// 5. DeleteForScope enforces subsite_id = $2 and returns ErrChannelNotFound when 0 rows affected.
 	mock.ExpectExec(`DELETE FROM channels WHERE id = \$1 AND subsite_id = \$2`).
 		WithArgs(int64(12), subID).
 		WillReturnResult(sqlmock.NewResult(0, 0))

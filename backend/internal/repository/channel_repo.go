@@ -206,6 +206,32 @@ func (r *channelRepository) Update(ctx context.Context, channel *service.Channel
 	})
 }
 
+func (r *channelRepository) UpdateStatusForScope(ctx context.Context, id int64, subsiteID *int64, status string) error {
+	var (
+		result sql.Result
+		err    error
+	)
+	if subsiteID == nil {
+		result, err = r.db.ExecContext(ctx,
+			`UPDATE channels SET status = $1, updated_at = NOW() WHERE id = $2 AND subsite_id IS NULL`,
+			status, id,
+		)
+	} else {
+		result, err = r.db.ExecContext(ctx,
+			`UPDATE channels SET status = $1, updated_at = NOW() WHERE id = $2 AND subsite_id = $3`,
+			status, id, *subsiteID,
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("update channel status: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return service.ErrChannelNotFound
+	}
+	return nil
+}
+
 func (r *channelRepository) Delete(ctx context.Context, id int64) error {
 	result, err := r.db.ExecContext(ctx, `DELETE FROM channels WHERE id = $1`, id)
 	if err != nil {

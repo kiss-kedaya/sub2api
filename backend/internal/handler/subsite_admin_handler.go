@@ -874,6 +874,22 @@ func (h *SubsiteAdminHandler) ListGroups(c *gin.Context) {
 	})
 }
 
+// ListAssignableGroups GET /api/v1/subsite-admin/assignable-groups
+func (h *SubsiteAdminHandler) ListAssignableGroups(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	views, err := h.consoleSvc.ListOwnerAssignableGroups(c.Request.Context(), subsite)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"items": views,
+	})
+}
+
 // UpdateGroup PUT /api/v1/subsite-admin/groups/:group_id
 func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 	subsite, actorID, ok := h.requireSubsite(c)
@@ -1364,9 +1380,6 @@ func (h *SubsiteAdminHandler) ResetUserPassword(c *gin.Context) {
 		"message":          res.Message,
 		"email_sent":       res.EmailSent,
 		"sessions_revoked": res.SessionsRevoked,
-	}
-	if res.TempPassword != "" {
-		payload["temp_password"] = res.TempPassword
 	}
 	response.Success(c, payload)
 }

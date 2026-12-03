@@ -23,12 +23,7 @@ import (
 const (
 	subsiteMaxRedeemBatchCount    = 100
 	subsiteMaxGroupBatchSize      = 500
-	subsiteTempPasswordLength     = 16
 	subsiteRedeemCodeAlphabet     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	subsiteTempUpperAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ"
-	subsiteTempLowerAlphabet      = "abcdefghjkmnpqrstuvwxyz"
-	subsiteTempDigitAlphabet      = "23456789"
-	subsiteTempSymbolAlphabet     = "!@#$%^&*-_=+"
 	subsiteClosePolicyFallback    = "fallback_main_standard"
 	subsiteClosePolicyKeepDisable = "keep_disabled"
 )
@@ -536,8 +531,154 @@ func filterSubsiteUserSummaryAuthorizedGroups(u *SubsiteUserSummary, authorizedS
 	}
 }
 
+type subsiteOwnerAssignableGroup struct {
+	ID                       int64
+	Name                     string
+	Description              string
+	Platform                 string
+	RateMultiplier           float64
+	SubsiteMinRateMultiplier *float64
+	IsExclusive              bool
+	IsSelfOperated           bool
+}
+
+// SubsiteAssignableGroupView describes a group a subsite owner may assign to
+// downstream users (allowed_groups allowlist or L2 per-user rate override),
+// combining authorized distributable groups and active self-operated groups.
+type SubsiteAssignableGroupView struct {
+	GroupID             int64   `json:"group_id"`
+	GroupName           string  `json:"group_name"`
+	DisplayName         string  `json:"display_name"`
+	Platform            string  `json:"platform"`
+	FloorRateMultiplier float64 `json:"floor_rate_multiplier"`
+	RateMultiplier      float64 `json:"rate_multiplier"`
+	Enabled             bool    `json:"enabled"`
+	IsSelfOperated      bool    `json:"is_self_operated"`
+}
+
+// listOwnerAssignableGroups returns the union of authorized platform distributable
+// groups and active self-operated groups owned by subsite.ID. It deliberately keeps
+// ListDistributableGroups untouched so wholesale pricing/caches stay isolated.
+func (s *SubsiteConsoleService) listOwnerAssignableGroups(ctx context.Context, subsite *Subsite) ([]subsiteOwnerAssignableGroup, error) {
+	if s == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]subsiteOwnerAssignableGroup, 0, len(distGroups))
+	seen := make(map[int64]struct{}, len(distGroups))
+	for _, dg := range distGroups {
+		if dg.ID <= 0 {
+			continue
+		}
+		if _, dup := seen[dg.ID]; dup {
+			continue
+		}
+		seen[dg.ID] = struct{}{}
+		out = append(out, subsiteOwnerAssignableGroup{
+			ID:                       dg.ID,
+			Name:                     dg.Name,
+			Description:              dg.Description,
+			Platform:                 dg.Platform,
+			RateMultiplier:           dg.RateMultiplier,
+			SubsiteMinRateMultiplier: dg.SubsiteMinRateMultiplier,
+			IsExclusive:              dg.IsExclusive,
+			IsSelfOperated:           false,
+		})
+	}
+	if scoped := s.scopedGroupRepo(); scoped != nil {
+		selfGroups, sErr := scoped.ListSelfOperatedActiveBySubsite(ctx, subsite.ID)
+		if sErr != nil {
+			return nil, sErr
+		}
+		for i := range selfGroups {
+			g := selfGroups[i]
+			if g.ID <= 0 || g.SubsiteID == nil || *g.SubsiteID != subsite.ID {
+				continue
+			}
+			if g.Status != StatusActive || g.IsSubscriptionType() {
+				continue
+			}
+			if _, dup := seen[g.ID]; dup {
+				continue
+			}
+			seen[g.ID] = struct{}{}
+			out = append(out, subsiteOwnerAssignableGroup{
+				ID:             g.ID,
+				Name:           g.Name,
+				Description:    g.Description,
+				Platform:       g.Platform,
+				RateMultiplier: g.RateMultiplier,
+				IsExclusive:    g.IsExclusive,
+				IsSelfOperated: true,
+			})
+		}
+	}
+	return out, nil
+}
+
+// ListOwnerAssignableGroups returns owner-facing group options for downstream user
+// allowlists and L2 user-specific rates (distributable + active self-operated groups).
+func (s *SubsiteConsoleService) ListOwnerAssignableGroups(ctx context.Context, subsite *Subsite) ([]SubsiteAssignableGroupView, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	assignable, err := s.listOwnerAssignableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	configs, err := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID)
+	if err != nil {
+		return nil, err
+	}
+	cfgByGroup := make(map[int64]SubsiteGroupConfig, len(configs))
+	for _, cfg := range configs {
+		cfgByGroup[cfg.GroupID] = cfg
+	}
+
+	out := make([]SubsiteAssignableGroupView, 0, len(assignable))
+	for _, ag := range assignable {
+		if ag.IsSelfOperated {
+			out = append(out, SubsiteAssignableGroupView{
+				GroupID:             ag.ID,
+				GroupName:           ag.Name,
+				DisplayName:         ag.Name,
+				Platform:            ag.Platform,
+				FloorRateMultiplier: 0,
+				RateMultiplier:      ag.RateMultiplier,
+				Enabled:             true,
+				IsSelfOperated:      true,
+			})
+			continue
+		}
+		floor := ComputeSubsiteFloorRate(ag.RateMultiplier, ag.SubsiteMinRateMultiplier)
+		item := SubsiteAssignableGroupView{
+			GroupID:             ag.ID,
+			GroupName:           ag.Name,
+			DisplayName:         ag.Name,
+			Platform:            ag.Platform,
+			FloorRateMultiplier: floor,
+			RateMultiplier:      floor,
+			Enabled:             false,
+			IsSelfOperated:      false,
+		}
+		if cfg, ok := cfgByGroup[ag.ID]; ok {
+			item.Enabled = cfg.Enabled
+			if strings.TrimSpace(cfg.DisplayName) != "" {
+				item.DisplayName = cfg.DisplayName
+			}
+			item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
 func (s *SubsiteConsoleService) ownerAuthorizedGroupIDSet(ctx context.Context, subsite *Subsite) (map[int64]struct{}, error) {
-	groups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	groups, err := s.listOwnerAssignableGroups(ctx, subsite)
 	if err != nil {
 		return nil, err
 	}
@@ -1166,17 +1307,17 @@ func (s *SubsiteConsoleService) UpdateOwnerUserAllowedGroups(ctx context.Context
 	restrictPublic := false
 	if allowedGroups != nil {
 		restrictPublic = true
-		distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+		assignableGroups, err := s.listOwnerAssignableGroups(ctx, subsite)
 		if err != nil {
 			return nil, err
 		}
-		distSet := make(map[int64]struct{}, len(distGroups))
-		for _, dg := range distGroups {
-			distSet[dg.ID] = struct{}{}
+		assignableSet := make(map[int64]struct{}, len(assignableGroups))
+		for _, ag := range assignableGroups {
+			assignableSet[ag.ID] = struct{}{}
 		}
 		seen := make(map[int64]struct{}, len(*allowedGroups))
 		for _, gid := range *allowedGroups {
-			if _, ok := distSet[gid]; !ok {
+			if _, ok := assignableSet[gid]; !ok {
 				return nil, ErrSubsiteGroupNotDistributable
 			}
 			if _, dup := seen[gid]; dup {
@@ -1204,25 +1345,32 @@ func (s *SubsiteConsoleService) SetOwnerUserGroupRate(ctx context.Context, subsi
 	if _, err := repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID); err != nil {
 		return nil, err
 	}
-	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	assignableGroups, err := s.listOwnerAssignableGroups(ctx, subsite)
 	if err != nil {
 		return nil, err
 	}
-	var target *SubsiteDistributableGroup
-	for i := range distGroups {
-		if distGroups[i].ID == groupID {
-			target = &distGroups[i]
+	var target *subsiteOwnerAssignableGroup
+	for i := range assignableGroups {
+		if assignableGroups[i].ID == groupID {
+			target = &assignableGroups[i]
 			break
 		}
 	}
 	if target == nil {
 		return nil, ErrSubsiteGroupNotDistributable
 	}
-	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
-	if math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
-		rateMultiplier < floor-1e-9 || rateMultiplier <= 0 ||
-		rateMultiplier > subsiteMaxDBRateMultiplier {
-		return nil, ErrSubsiteRateOutOfBounds
+	if target.IsSelfOperated {
+		if math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
+			rateMultiplier <= 0 || rateMultiplier > subsiteMaxDBRateMultiplier {
+			return nil, ErrSubsiteRateOutOfBounds
+		}
+	} else {
+		floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
+		if math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
+			rateMultiplier < floor-1e-9 || rateMultiplier <= 0 ||
+			rateMultiplier > subsiteMaxDBRateMultiplier {
+			return nil, ErrSubsiteRateOutOfBounds
+		}
 	}
 
 	rate := &SubsiteUserGroupRate{
@@ -1279,8 +1427,8 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 		return nil, ErrServiceUnavailable
 	}
 	mode = strings.TrimSpace(strings.ToLower(mode))
-	if mode != "reset_link" && mode != "temp_password" {
-		return nil, infraerrors.BadRequest("INVALID_RESET_MODE", "mode must be reset_link or temp_password")
+	if mode != "reset_link" {
+		return nil, infraerrors.BadRequest("INVALID_RESET_MODE", "only reset_link mode is supported for subsite owners")
 	}
 	cleanReason := SanitizeSubsitePlainText(reason, 500)
 	if cleanReason == "" {
@@ -1327,48 +1475,23 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 		subsiteCtx = WithSubsiteTenant(ctx, subsite.ToTenant(primaryDomain, domainStatus))
 	}
 
-	if mode == "reset_link" {
-		if s.emailService == nil {
-			return nil, ErrServiceUnavailable
-		}
-		if resetBaseURL == "" {
-			return nil, infraerrors.BadRequest("SUBSITE_ORIGIN_UNAVAILABLE", "no active subsite domain configured for reset link")
-		}
-		// H-3: Deliver reset link via email ONLY (passing user.ID for subsite branding
-		// and enforcing cooldown); NEVER return plaintext reset_url token to the subsite owner.
-		if linkErr := s.emailService.SendPasswordResetLinkForSubsiteUser(subsiteCtx, user.ID, user.Email, siteName, resetBaseURL+"/reset-password", locale); linkErr != nil {
-			return nil, linkErr
-		}
-		s.revokeUserAccessEverywhere(ctx, user.ID, "subsite_owner_password_reset_link")
-		return &SubsitePasswordResetResult{
-			Message:         "Password reset link sent via email and existing sessions revoked.",
-			ResetURL:        "",
-			EmailSent:       true,
-			SessionsRevoked: true,
-		}, nil
+	if s.emailService == nil {
+		return nil, ErrServiceUnavailable
 	}
-
-	// mode == "temp_password"
-	tempPassword, genErr := generateSubsiteTempPassword(subsiteTempPasswordLength)
-	if genErr != nil {
-		return nil, fmt.Errorf("generate temp password: %w", genErr)
+	if resetBaseURL == "" {
+		return nil, infraerrors.BadRequest("SUBSITE_ORIGIN_UNAVAILABLE", "no active subsite domain configured for reset link")
 	}
-	if err := user.SetPassword(tempPassword); err != nil {
-		return nil, fmt.Errorf("hash temp password: %w", err)
+	// H-3 / Account-takeover hardening: Deliver reset link via email ONLY (passing user.ID for
+	// subsite branding and enforcing cooldown); NEVER return plaintext credentials or reset tokens to the subsite owner.
+	if linkErr := s.emailService.SendPasswordResetLinkForSubsiteUser(subsiteCtx, user.ID, user.Email, siteName, resetBaseURL+"/reset-password", locale); linkErr != nil {
+		return nil, linkErr
 	}
-	if err := s.userRepo.Update(ctx, user, UserUpdateFields{PasswordHash: true}); err != nil {
-		return nil, err
-	}
-	s.revokeUserAccessEverywhere(ctx, user.ID, "subsite_owner_temp_password")
-
-	emailSent := false
-	if s.emailService != nil {
-		emailSent = s.emailService.SendSubsitePasswordResetNotice(subsiteCtx, user.Email, siteName, cleanReason)
-	}
+	s.revokeUserAccessEverywhere(ctx, user.ID, "subsite_owner_password_reset_link")
 	return &SubsitePasswordResetResult{
-		Message:         "Temporary password issued and all active sessions revoked.",
-		TempPassword:    tempPassword,
-		EmailSent:       emailSent,
+		Message:         "Password reset link sent via email and existing sessions revoked.",
+		ResetURL:        "",
+		TempPassword:    "",
+		EmailSent:       true,
 		SessionsRevoked: true,
 	}, nil
 }
@@ -2980,45 +3103,6 @@ func generateSubsitePrefixedCode(prefix string) (string, error) {
 		parts[g] = string(buf)
 	}
 	return prefix + "-" + strings.Join(parts, "-"), nil
-}
-
-func generateSubsiteTempPassword(length int) (string, error) {
-	if length < 12 {
-		length = 12
-	}
-	pools := []string{
-		subsiteTempUpperAlphabet,
-		subsiteTempLowerAlphabet,
-		subsiteTempDigitAlphabet,
-		subsiteTempSymbolAlphabet,
-	}
-	all := strings.Join(pools, "")
-	chars := make([]byte, 0, length)
-	for _, pool := range pools {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
-		if err != nil {
-			return "", err
-		}
-		chars = append(chars, pool[n.Int64()])
-	}
-	allMax := big.NewInt(int64(len(all)))
-	for len(chars) < length {
-		n, err := rand.Int(rand.Reader, allMax)
-		if err != nil {
-			return "", err
-		}
-		chars = append(chars, all[n.Int64()])
-	}
-	// Fisher-Yates shuffle using crypto/rand
-	for i := len(chars) - 1; i > 0; i-- {
-		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
-		if err != nil {
-			return "", err
-		}
-		j := int(jBig.Int64())
-		chars[i], chars[j] = chars[j], chars[i]
-	}
-	return string(chars), nil
 }
 
 // --- R1: Subsite Custom Invite Rebate Config & Per-User Rates ---

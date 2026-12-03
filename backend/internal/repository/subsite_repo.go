@@ -3711,15 +3711,17 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 	if n, _ := res.RowsAffected(); n == 0 {
 		return service.ErrSubsiteUserNotMember
 	}
-	// N-3: Only replace distributable groups; preserve non-distributable platform exclusive
-	// groups so owner edits cannot wipe platform-assigned exclusive grants, while ensuring
-	// distributable exclusive grants are never retained when an owner resets restrict_public_groups.
+	// N-3: Only replace distributable and this subsite's self-operated groups; preserve
+	// non-distributable platform exclusive groups so owner edits cannot wipe platform-assigned
+	// exclusive grants, while ensuring distributable exclusive grants are never retained when
+	// an owner resets restrict_public_groups.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM user_allowed_groups
 		  WHERE user_id = $1
 		    AND group_id NOT IN (
 		        SELECT g.id FROM groups g
 		         WHERE g.deleted_at IS NULL
+		           AND g.subsite_id IS NULL
 		           AND g.is_exclusive = TRUE
 		           AND g.subsite_distributable = FALSE
 		    )`,
@@ -3745,15 +3747,21 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 				 WHERE g.id = $2
 				   AND g.deleted_at IS NULL
 				   AND g.status = 'active'
-				   AND g.subsite_distributable = TRUE
 				   AND COALESCE(g.subscription_type, '') <> 'subscription'
 				   AND (
-				       g.is_exclusive = FALSE
-				       OR EXISTS (
-				           SELECT 1 FROM subsites s
-				           JOIN user_allowed_groups owner_uag
-				             ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
-				          WHERE s.id = $3
+				       g.subsite_id = $3
+				       OR (
+				           g.subsite_id IS NULL
+				           AND g.subsite_distributable = TRUE
+				           AND (
+				               g.is_exclusive = FALSE
+				               OR EXISTS (
+				                   SELECT 1 FROM subsites s
+				                   JOIN user_allowed_groups owner_uag
+				                     ON owner_uag.user_id = s.owner_user_id AND owner_uag.group_id = g.id
+				                  WHERE s.id = $3
+				               )
+				           )
 				       )
 				   )
 				 FOR SHARE OF g
@@ -3767,6 +3775,32 @@ func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, sub
 		}
 	}
 	return tx.Commit()
+}
+
+func (r *subsiteRepository) ListActiveSelfOperatedGroupIDsBySubsite(ctx context.Context, subsiteID int64) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id
+		   FROM groups
+		  WHERE deleted_at IS NULL
+		    AND subsite_id = $1
+		    AND status = 'active'
+		    AND COALESCE(subscription_type, '') <> 'subscription'
+		  ORDER BY sort_order ASC, id ASC`,
+		subsiteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r *subsiteRepository) ListDistributableGroups(ctx context.Context) ([]service.SubsiteDistributableGroup, error) {

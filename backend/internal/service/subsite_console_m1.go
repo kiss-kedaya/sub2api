@@ -339,17 +339,17 @@ func (s *SubsiteConsoleService) BatchOwnerUsers(
 	restrictPublic := false
 	if act == "set_allowed_groups" && allowedGroups != nil {
 		restrictPublic = true
-		distGroups, gErr := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+		assignableGroups, gErr := s.listOwnerAssignableGroups(ctx, subsite)
 		if gErr != nil {
 			return nil, gErr
 		}
-		distSet := make(map[int64]struct{}, len(distGroups))
-		for _, dg := range distGroups {
-			distSet[dg.ID] = struct{}{}
+		assignableSet := make(map[int64]struct{}, len(assignableGroups))
+		for _, ag := range assignableGroups {
+			assignableSet[ag.ID] = struct{}{}
 		}
 		seen := make(map[int64]struct{}, len(*allowedGroups))
 		for _, gid := range *allowedGroups {
-			if _, ok := distSet[gid]; !ok {
+			if _, ok := assignableSet[gid]; !ok {
 				return nil, ErrSubsiteGroupNotDistributable
 			}
 			if _, dup := seen[gid]; dup {

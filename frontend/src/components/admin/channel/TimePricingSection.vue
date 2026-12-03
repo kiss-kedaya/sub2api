@@ -42,6 +42,33 @@
       />
     </div>
 
+    <!-- Domestic Peak/Valley One-Click Presets -->
+    <div class="flex flex-wrap items-center gap-1.5" data-testid="time-pricing-presets">
+      <span class="text-xs text-muted">{{ t('admin.channels.form.timePricingPresetsLabel') }}</span>
+      <UButton
+        v-for="preset in domesticPresets"
+        :key="preset.key"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-sparkles"
+        :data-testid="`time-pricing-preset-${preset.key}`"
+        :label="preset.label"
+        :title="preset.hint"
+        @click="applyPreset(preset)"
+      />
+      <UButton
+        v-if="modelValue.periods.length > 0"
+        size="xs"
+        color="error"
+        variant="ghost"
+        icon="i-lucide-rotate-ccw"
+        data-testid="time-pricing-clear-periods"
+        :label="t('admin.channels.form.timePricingClearPeriods')"
+        @click="clearPeriods"
+      />
+    </div>
+
     <div v-if="modelValue.periods.length > 0" class="space-y-2">
       <div
         v-for="(period, index) in modelValue.periods"
@@ -169,6 +196,64 @@ function updatePeriod(index: number, field: keyof TimePricingPeriodFormEntry, va
 function formatMultiplier(index: number, value: string) {
   if (!isValidTimePricingMultiplier(value)) return
   updatePeriod(index, 'multiplier', Number(value).toFixed(2))
+}
+
+interface TimePricingPreset {
+  key: 'deepseek' | 'zhipu' | 'qwen'
+  label: string
+  hint: string
+  timezone: string
+  weekdays_only: boolean
+  periods: TimePricingPeriodFormEntry[]
+}
+
+const domesticPresets = computed<TimePricingPreset[]>(() => [
+  {
+    key: 'deepseek',
+    label: t('admin.channels.form.timePricingPresetDeepSeek'),
+    hint: t('admin.channels.form.timePricingPresetDeepSeekHint'),
+    timezone: 'Asia/Shanghai',
+    weekdays_only: false,
+    periods: [
+      { start_time: '00:30:00', end_time: '08:30:00', multiplier: '0.50' },
+    ],
+  },
+  {
+    key: 'zhipu',
+    label: t('admin.channels.form.timePricingPresetZhipu'),
+    hint: t('admin.channels.form.timePricingPresetZhipuHint'),
+    timezone: 'Asia/Shanghai',
+    weekdays_only: false,
+    periods: [
+      { start_time: '00:00:00', end_time: '08:00:00', multiplier: '0.50' },
+      { start_time: '14:00:00', end_time: '18:00:00', multiplier: '1.20' },
+    ],
+  },
+  {
+    key: 'qwen',
+    label: t('admin.channels.form.timePricingPresetQwen'),
+    hint: t('admin.channels.form.timePricingPresetQwenHint'),
+    timezone: 'Asia/Shanghai',
+    weekdays_only: false,
+    periods: [
+      { start_time: '00:00:00', end_time: '08:00:00', multiplier: '0.50' },
+    ],
+  },
+])
+
+function applyPreset(preset: TimePricingPreset) {
+  emit('update:modelValue', {
+    timezone: preset.timezone,
+    weekdays_only: preset.weekdays_only,
+    periods: preset.periods.map(period => ({ ...period })),
+  })
+}
+
+function clearPeriods() {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    periods: [],
+  })
 }
 
 function removePeriod(index: number) {

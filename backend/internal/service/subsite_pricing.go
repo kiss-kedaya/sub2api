@@ -19,15 +19,20 @@ const (
 	subsiteUserSubsiteNegativeCacheTTL = 2 * time.Minute
 )
 
+type subsiteSelfOperatedGroupIDsReader interface {
+	ListActiveSelfOperatedGroupIDsBySubsite(ctx context.Context, subsiteID int64) ([]int64, error)
+}
+
 // cachedSubsitePricingSnapshot holds the immutable in-memory pricing state for
 // one subsite so hot-path rate resolution requires zero PostgreSQL round trips.
 type cachedSubsitePricingSnapshot struct {
-	found             bool
-	subsite           *Subsite
-	groupConfigs      map[int64]SubsiteGroupConfig
-	userRates         map[string]float64 // "userID:groupID" -> multiplier
-	ownerAllowedSet   map[int64]struct{} // owner's user_allowed_groups for exclusive-group distribution gate
-	ownerAllowedKnown bool
+	found                bool
+	subsite              *Subsite
+	groupConfigs         map[int64]SubsiteGroupConfig
+	userRates            map[string]float64 // "userID:groupID" -> multiplier
+	ownerAllowedSet      map[int64]struct{} // owner's user_allowed_groups for exclusive-group distribution gate
+	ownerAllowedKnown    bool
+	selfOperatedGroupIDs map[int64]struct{} // active self-operated groups owned by this subsite
 }
 
 type cachedUserSubsiteEntry struct {
@@ -335,6 +340,24 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 			ownerAllowedKnown = true
 		}
 
+		var selfOperatedGroupIDs map[int64]struct{}
+		selfOperatedKnown := true
+		if selfReader, ok := s.repo.(subsiteSelfOperatedGroupIDsReader); ok {
+			selfIDs, selfErr := selfReader.ListActiveSelfOperatedGroupIDsBySubsite(sfCtx, subsiteID)
+			if selfErr != nil {
+				selfOperatedKnown = false
+				slog.Warn("subsite pricing snapshot failed to load self-operated group IDs; keeping platform pricing snapshot",
+					"subsite_id", subsiteID, "error", selfErr)
+			} else if len(selfIDs) > 0 {
+				selfOperatedGroupIDs = make(map[int64]struct{}, len(selfIDs))
+				for _, gid := range selfIDs {
+					if gid > 0 {
+						selfOperatedGroupIDs[gid] = struct{}{}
+					}
+				}
+			}
+		}
+
 		cfgMap := make(map[int64]SubsiteGroupConfig, len(groupCfgs))
 		for _, c := range groupCfgs {
 			cfgMap[c.GroupID] = c
@@ -345,14 +368,15 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 		}
 		subCopy := *sub
 		snap := &cachedSubsitePricingSnapshot{
-			found:             true,
-			subsite:           &subCopy,
-			groupConfigs:      cfgMap,
-			userRates:         uMap,
-			ownerAllowedSet:   ownerAllowedSet,
-			ownerAllowedKnown: ownerAllowedKnown,
+			found:                true,
+			subsite:              &subCopy,
+			groupConfigs:         cfgMap,
+			userRates:            uMap,
+			ownerAllowedSet:      ownerAllowedSet,
+			ownerAllowedKnown:    ownerAllowedKnown,
+			selfOperatedGroupIDs: selfOperatedGroupIDs,
 		}
-		if s.pricingCache != nil && s.pricingCacheGen.Load() == gen {
+		if s.pricingCache != nil && s.pricingCacheGen.Load() == gen && selfOperatedKnown {
 			s.pricingCache.Set(cacheKey, snap, subsitePricingCachePositiveTTL)
 		}
 		return snap, nil
@@ -459,6 +483,36 @@ func evaluateSubsiteRate(
 			Applied:           false,
 			EffectiveRate:     groupDefaultMultiplier,
 			FloorRate:         groupDefaultMultiplier,
+			SubsiteID:         &sid,
+			SubsiteStatus:     sub.Status,
+			EligibleForSpread: false,
+			FreezeDays:        sub.CommissionFreezeDays,
+		}
+	}
+
+	// Self-operated groups owned by this subsite use the group's own default rate
+	// with optional L2 per-user overrides (no platform wholesale floor or spread).
+	isSelfOperated := group != nil && group.SubsiteID != nil && *group.SubsiteID == sub.ID
+	if !isSelfOperated && group == nil && snap.selfOperatedGroupIDs != nil {
+		_, isSelfOperated = snap.selfOperatedGroupIDs[groupID]
+	}
+	if isSelfOperated {
+		baseRate := groupDefaultMultiplier
+		if math.IsNaN(baseRate) || math.IsInf(baseRate, 0) || baseRate < 0 {
+			baseRate = 0
+		}
+		effectiveRate := baseRate
+		if sub.Status == SubsiteStatusActive && userID > 0 {
+			if userRate, ok := snap.userRates[fmt.Sprintf("%d:%d", userID, groupID)]; ok &&
+				!math.IsNaN(userRate) && !math.IsInf(userRate, 0) &&
+				userRate > 0 && userRate <= subsiteMaxDBRateMultiplier {
+				effectiveRate = userRate
+			}
+		}
+		return SubsiteRateResolution{
+			Applied:           true,
+			EffectiveRate:     effectiveRate,
+			FloorRate:         effectiveRate,
 			SubsiteID:         &sid,
 			SubsiteStatus:     sub.Status,
 			EligibleForSpread: false,
@@ -1337,14 +1391,22 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 // OverlaySubsiteGroupForUser applies subsite display_name, description, and clamped
 // effective rate multiplier to a copy of group for subsite downstream users.
 func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *User, group Group) Group {
-	if group.SubsiteID != nil && *group.SubsiteID > 0 {
-		return group
-	}
 	if s == nil || s.repo == nil || user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
 		return group
 	}
 	snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
 	if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status != SubsiteStatusActive {
+		return group
+	}
+	if group.SubsiteID != nil && *group.SubsiteID > 0 {
+		if *group.SubsiteID != *user.SubsiteID {
+			return group
+		}
+		if userRate, ok := snap.userRates[fmt.Sprintf("%d:%d", user.ID, group.ID)]; ok &&
+			!math.IsNaN(userRate) && !math.IsInf(userRate, 0) &&
+			userRate > 0 && userRate <= subsiteMaxDBRateMultiplier {
+			group.RateMultiplier = userRate
+		}
 		return group
 	}
 	distGroups, _ := s.loadDistributableGroupsMap(ctx)
@@ -1573,7 +1635,15 @@ func (s *SubsiteService) ResolveUserSubsiteGroupRates(ctx context.Context, user 
 			continue
 		}
 		if g.SubsiteID != nil && *g.SubsiteID > 0 {
-			out[g.ID] = g.RateMultiplier
+			rate := g.RateMultiplier
+			if snap.subsite.Status == SubsiteStatusActive && *g.SubsiteID == *user.SubsiteID {
+				if userRate, ok := snap.userRates[fmt.Sprintf("%d:%d", user.ID, g.ID)]; ok &&
+					!math.IsNaN(userRate) && !math.IsInf(userRate, 0) &&
+					userRate > 0 && userRate <= subsiteMaxDBRateMultiplier {
+					rate = userRate
+				}
+			}
+			out[g.ID] = rate
 			continue
 		}
 		res := evaluateSubsiteRate(snap, distGroups, &g, user.ID, g.ID, g.RateMultiplier)

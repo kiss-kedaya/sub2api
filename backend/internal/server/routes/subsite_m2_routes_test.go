@@ -169,13 +169,16 @@ func TestSubsiteAdminM2Routes_RegistrationStepUpAndGuards(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, w.Code, "global probe settings must not be mounted on subsite-admin")
 	}
 
-	// 3. Monitor V2 routes enforce channelMonitorModeV2Guard when settingService != nil.
+	// 3. Subsite self-operated monitor V2 routes are decoupled from main-site channel_monitor_mode:
+	// even when main-site channel_monitor_mode is unset or "v1", requests pass straight to the
+	// subsite monitor handler (which returns 503 here because channelMonitorV2Svc is nil in this route test).
 	w := doReq(http.MethodGet, "/api/v1/subsite-admin/self-operated/channel-monitor-v2/dimensions", nil)
 	require.NotEqual(t, http.StatusNotFound, w.Code)
-	require.Contains(t, w.Body.String(), "CHANNEL_MONITOR_MODE_MISMATCH")
+	require.NotContains(t, w.Body.String(), "CHANNEL_MONITOR_MODE_MISMATCH")
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 
-	settingRepo.vals[service.SettingKeyChannelMonitorMode] = "v2"
+	settingRepo.vals[service.SettingKeyChannelMonitorMode] = "v1"
 	w = doReq(http.MethodGet, "/api/v1/subsite-admin/self-operated/channel-monitor-v2/snapshot", nil)
-	// Passes mode guard and hits handler (503 because channelMonitorV2Svc is nil in this route test).
+	require.NotContains(t, w.Body.String(), "CHANNEL_MONITOR_MODE_MISMATCH")
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 }

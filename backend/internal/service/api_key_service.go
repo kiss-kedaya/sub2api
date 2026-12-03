@@ -691,7 +691,14 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 				}
 			}
 			if pg.SubsiteID != nil && *pg.SubsiteID > 0 {
-				if r, ok := userRates[pg.ID]; ok {
+				if s.subsiteService != nil {
+					proj := s.subsiteService.ProjectSubsiteGroupForUser(ctx, user.ID, user.SubsiteID, pg.ID, pg.Name, pg.Description, pg.RateMultiplier)
+					if proj.Applied && proj.EffectiveRate != pg.RateMultiplier {
+						overlaidUserRates[pg.ID] = proj.EffectiveRate
+					} else if r, ok := userRates[pg.ID]; ok {
+						overlaidUserRates[pg.ID] = r
+					}
+				} else if r, ok := userRates[pg.ID]; ok {
 					overlaidUserRates[pg.ID] = r
 				}
 				out = append(out, pg)
