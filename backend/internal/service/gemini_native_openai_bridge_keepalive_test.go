@@ -54,7 +54,7 @@ func (r *flushObservingRecorder) WriteString(s string) (int, error) {
 func (r *flushObservingRecorder) Flush() {
 	r.mu.Lock()
 	r.ResponseRecorder.Flush()
-	raw := r.ResponseRecorder.Body.String()
+	raw := r.Body.String()
 	delta := raw[r.flushed:]
 	r.flushed = len(raw)
 	r.mu.Unlock()
@@ -69,7 +69,7 @@ func (r *flushObservingRecorder) Flush() {
 func (r *flushObservingRecorder) bodyString() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.ResponseRecorder.Body.String()
+	return r.Body.String()
 }
 
 func newFlushObservingGinContext() (*gin.Context, *flushObservingRecorder) {
@@ -272,7 +272,7 @@ func TestGeminiBridgeStreamKeepalive_MidStreamIdle(t *testing.T) {
 			var got bytes.Buffer
 			var final []byte
 			forEachOpenAISSEDataPayload(rec.bodyString(), func(data []byte) {
-				got.WriteString(gjson.GetBytes(data, "candidates.0.content.parts.0.text").String())
+				_, _ = got.WriteString(gjson.GetBytes(data, "candidates.0.content.parts.0.text").String())
 				final = data
 			})
 			require.Equal(t, "part1part2", got.String())
