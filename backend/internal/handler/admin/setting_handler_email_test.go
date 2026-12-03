@@ -443,3 +443,135 @@ func TestAdminSettings_UndecryptableSMTPRelayDoesNotLockOutAndCanBeRepairedOrPre
 	require.Len(t, repaired, 1)
 	require.Equal(t, "fresh-working-password", repaired[0].Password)
 }
+
+func doSMTPPost(t *testing.T, fn gin.HandlerFunc, path string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	c.Request.Header.Set("Content-Type", "application/json")
+	fn(c)
+	return rec
+}
+
+func TestUpdateAndTestCloudflareEmailRelay(t *testing.T) {
+	service.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() {
+		service.SetSMTPAllowPrivateTargetsForTest(false)
+		service.SetCloudflareEmailAPIBaseURLForTest("")
+	})
+
+	const testToken = "cf-live-tok-123"
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+testToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10101,"message":"email.sending.error.authentication.unauthorized"}],"result":null}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/accounts/0123456789abcdef0123456789abcdef/email/sending/suppressions" {
+			_, _ = w.Write([]byte(`{"success":true,"errors":[],"result":[]}`))
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/accounts/0123456789abcdef0123456789abcdef/email/sending/send" {
+			_, _ = w.Write([]byte(`{"success":true,"errors":[],"result":{"message_id":"<cf-1@example.test>","delivered":["admin@example.test"],"queued":[],"permanent_bounces":[],"suppressed_recipients":[]}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer cfSrv.Close()
+	service.SetCloudflareEmailAPIBaseURLForTest(cfSrv.URL)
+
+	h, repo := newSMTPTestHandler(t, map[string]string{
+		service.SettingKeySiteName: "DemoRelay",
+	})
+
+	// 1. Reject invalid Cloudflare account_id.
+	rec := doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":         "cf-1",
+				"name":       "Cloudflare Email",
+				"provider":   "cloudflare",
+				"account_id": "../bad/path",
+				"enabled":    true,
+				"password":   testToken,
+				"from":       "noreply@example.test",
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// 2. Save valid Cloudflare relay without requiring smtp host/port.
+	rec = doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":             "cf-1",
+				"name":           "Cloudflare Email",
+				"provider":       "cloudflare",
+				"account_id":     "0123456789abcdef0123456789abcdef",
+				"enabled":        true,
+				"priority":       0,
+				"weight":         1,
+				"password":       testToken,
+				"from":           "noreply@example.test",
+				"from_name":      "DemoRelay",
+				"max_per_minute": 20,
+				"max_per_hour":   180,
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotContains(t, rec.Body.String(), testToken)
+	require.Contains(t, rec.Body.String(), `"provider":"cloudflare"`)
+	require.Contains(t, rec.Body.String(), `"password_configured":true`)
+
+	// 3. Test connection reusing saved Cloudflare API token via relay_id.
+	rec = doSMTPPost(t, h.TestSMTPConnection, "/api/v1/admin/settings/test-smtp", map[string]any{
+		"relay_id":              "cf-1",
+		"provider":              "cloudflare",
+		"cloudflare_account_id": "0123456789abcdef0123456789abcdef",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "Cloudflare Email Service connection successful")
+
+	// 4. Reject test connection when account_id changes without supplying a new token.
+	rec = doSMTPPost(t, h.TestSMTPConnection, "/api/v1/admin/settings/test-smtp", map[string]any{
+		"relay_id":              "cf-1",
+		"provider":              "cloudflare",
+		"cloudflare_account_id": "fedcba9876543210fedcba9876543210",
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "Cloudflare API token is required")
+
+	// 5. Send test email via saved Cloudflare relay.
+	rec = doSMTPPost(t, h.SendTestEmail, "/api/v1/admin/settings/send-test-email", map[string]any{
+		"relay_id":              "cf-1",
+		"provider":              "cloudflare",
+		"cloudflare_account_id": "0123456789abcdef0123456789abcdef",
+		"email":                 "admin@example.test",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "Test email sent successfully")
+
+	// 6. Changing Cloudflare account_id on save without new token clears stored token (origin binding).
+	rec = doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":         "cf-1",
+				"name":       "Cloudflare Email",
+				"provider":   "cloudflare",
+				"account_id": "fedcba9876543210fedcba9876543210",
+				"enabled":    true,
+				"from":       "noreply@example.test",
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	savedRelays := service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
+	require.Len(t, savedRelays, 1)
+	require.Empty(t, savedRelays[0].Password)
+	require.False(t, savedRelays[0].PasswordConfigured)
+}

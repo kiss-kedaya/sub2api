@@ -5,15 +5,28 @@
     :description="t('admin.settings.smtp.relays.description')"
   >
     <template #actions>
-      <UButton
-        color="primary"
-        variant="soft"
-        icon="i-lucide-plus"
-        :disabled="disabled || relays.length >= 20"
-        @click="addRelay"
-      >
-        {{ t("admin.settings.smtp.relays.addRelay") }}
-      </UButton>
+      <div class="flex flex-wrap items-center gap-2">
+        <UButton
+          color="primary"
+          variant="soft"
+          icon="i-lucide-cloud"
+          data-testid="add-cloudflare-email-relay"
+          :disabled="disabled || relays.length >= 20"
+          @click="addRelay('cloudflare')"
+        >
+          {{ t("admin.settings.smtp.relays.addCloudflareRelay") }}
+        </UButton>
+        <UButton
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-plus"
+          data-testid="add-smtp-relay"
+          :disabled="disabled || relays.length >= 20"
+          @click="addRelay('smtp')"
+        >
+          {{ t("admin.settings.smtp.relays.addRelay") }}
+        </UButton>
+      </div>
     </template>
 
     <SettingPanel hide-summary>
@@ -76,6 +89,9 @@
           </div>
         </div>
 
+        <!-- Cloudflare Email Service Step-by-Step Guide -->
+        <CloudflareEmailGuide :default-open="guideExpanded" />
+
         <!-- Empty State -->
         <div
           v-if="relays.length === 0"
@@ -104,8 +120,27 @@
                   @update:model-value="(val: boolean) => updateRelayField(idx, 'enabled', val)"
                 />
                 <span class="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                  {{ relay.name.trim() || t("admin.settings.smtp.relays.defaultName", { index: idx + 1 }) }}
+                  {{
+                    relay.name.trim() ||
+                    t(
+                      relay.provider === "cloudflare"
+                        ? "admin.settings.smtp.relays.defaultCloudflareName"
+                        : "admin.settings.smtp.relays.defaultName",
+                      { index: idx + 1 },
+                    )
+                  }}
                 </span>
+                <UBadge
+                  :color="relay.provider === 'cloudflare' ? 'warning' : 'neutral'"
+                  variant="subtle"
+                  size="sm"
+                >
+                  {{
+                    relay.provider === "cloudflare"
+                      ? t("admin.settings.smtp.relays.providerBadgeCloudflare")
+                      : t("admin.settings.smtp.relays.providerBadgeSmtp")
+                  }}
+                </UBadge>
                 <UBadge :color="relayBadgeColor(relay)" variant="subtle" size="sm">
                   {{ relayBadgeLabel(relay) }}
                 </UBadge>
@@ -138,7 +173,7 @@
                   color="neutral"
                   variant="outline"
                   :loading="testingRelayId === relay.id"
-                  :disabled="disabled || testingRelayId !== '' || !relay.host.trim()"
+                  :disabled="disabled || testingRelayId !== '' || !canTestRelay(relay)"
                   @click="testRelay(relay)"
                 >
                   {{
@@ -160,8 +195,30 @@
               </div>
             </div>
 
+            <!-- Cloudflare Email Service Guidance -->
+            <div
+              v-if="relay.provider === 'cloudflare'"
+              class="mt-3 flex items-start gap-2 rounded-lg border border-gray-200/80 bg-gray-50/80 px-3 py-2 text-xs leading-relaxed text-gray-600 dark:border-dark-700/80 dark:bg-dark-800/60 dark:text-gray-300"
+            >
+              <UIcon name="i-lucide-info" class="mt-0.5 size-3.5 shrink-0 text-primary" />
+              <span>{{ t("admin.settings.smtp.relays.cloudflareGuide") }}</span>
+            </div>
+
             <!-- Card Fields Grid -->
             <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                  {{ t("admin.settings.smtp.relays.provider") }}
+                </label>
+                <Select
+                  :model-value="relay.provider"
+                  :options="providerOptions"
+                  :searchable="false"
+                  class="w-full"
+                  @update:model-value="(val) => onRelayProviderChange(idx, val)"
+                />
+              </div>
+
               <div>
                 <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
                   {{ t("admin.settings.smtp.relays.name") }}
@@ -175,78 +232,135 @@
                 />
               </div>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                  {{ t("admin.settings.smtp.host") }}
-                </label>
-                <UInput
-                  :model-value="relay.host"
-                  type="text"
-                  :placeholder="t('admin.settings.smtp.hostPlaceholder')"
-                  class="w-full"
-                  @update:model-value="(val: string) => updateRelayField(idx, 'host', val)"
-                />
-              </div>
+              <!-- Cloudflare Email Service Fields -->
+              <template v-if="relay.provider === 'cloudflare'">
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {{ t("admin.settings.smtp.relays.cloudflareAccountId") }}
+                  </label>
+                  <UInput
+                    :model-value="relay.account_id"
+                    type="text"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    :placeholder="t('admin.settings.smtp.relays.cloudflareAccountIdPlaceholder')"
+                    class="w-full font-mono"
+                    @update:model-value="(val: string) => updateRelayField(idx, 'account_id', val)"
+                  />
+                  <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.smtp.relays.cloudflareAccountIdHint") }}
+                  </p>
+                </div>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                  {{ t("admin.settings.smtp.port") }}
-                </label>
-                <UInput
-                  :model-value="relay.port"
-                  type="number"
-                  min="1"
-                  max="65535"
-                  :placeholder="t('admin.settings.smtp.portPlaceholder')"
-                  class="w-full"
-                  @update:model-value="(val: string | number) => updateRelayField(idx, 'port', Number(val) || 587)"
-                />
-              </div>
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {{ t("admin.settings.smtp.relays.cloudflareApiToken") }}
+                  </label>
+                  <UInput
+                    :model-value="relay.password"
+                    type="password"
+                    autocomplete="new-password"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    :placeholder="
+                      relay.password_configured && !isOriginChanged(relay)
+                        ? t('admin.settings.smtp.passwordConfiguredPlaceholder')
+                        : t('admin.settings.smtp.relays.cloudflareApiTokenPlaceholder')
+                    "
+                    class="w-full"
+                    @update:model-value="(val: string) => onRelayPasswordInput(idx, val)"
+                  />
+                  <p
+                    v-if="isOriginChanged(relay) && !relay.password"
+                    class="mt-1 text-[11px] text-amber-600 dark:text-amber-400"
+                  >
+                    {{ t("admin.settings.smtp.relays.cloudflareOriginChangedHint") }}
+                  </p>
+                  <p
+                    v-else-if="relay.password_configured"
+                    class="mt-1 text-[11px] text-gray-500 dark:text-gray-400"
+                  >
+                    {{ t("admin.settings.smtp.relays.cloudflareApiTokenConfiguredHint") }}
+                  </p>
+                </div>
+              </template>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                  {{ t("admin.settings.smtp.username") }}
-                </label>
-                <UInput
-                  :model-value="relay.username"
-                  type="text"
-                  :placeholder="t('admin.settings.smtp.usernamePlaceholder')"
-                  class="w-full"
-                  @update:model-value="(val: string) => updateRelayField(idx, 'username', val)"
-                />
-              </div>
+              <!-- Standard SMTP Fields -->
+              <template v-else>
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {{ t("admin.settings.smtp.host") }}
+                  </label>
+                  <UInput
+                    :model-value="relay.host"
+                    type="text"
+                    :placeholder="t('admin.settings.smtp.hostPlaceholder')"
+                    class="w-full"
+                    @update:model-value="(val: string) => updateRelayField(idx, 'host', val)"
+                  />
+                </div>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                  {{ t("admin.settings.smtp.password") }}
-                </label>
-                <UInput
-                  :model-value="relay.password"
-                  type="password"
-                  autocomplete="new-password"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  :placeholder="
-                    relay.password_configured && !isOriginChanged(relay)
-                      ? t('admin.settings.smtp.passwordConfiguredPlaceholder')
-                      : t('admin.settings.smtp.passwordPlaceholder')
-                  "
-                  class="w-full"
-                  @update:model-value="(val: string) => onRelayPasswordInput(idx, val)"
-                />
-                <p
-                  v-if="isOriginChanged(relay) && !relay.password"
-                  class="mt-1 text-[11px] text-amber-600 dark:text-amber-400"
-                >
-                  {{ t("admin.settings.smtp.relays.originChangedHint") }}
-                </p>
-                <p
-                  v-else-if="relay.password_configured"
-                  class="mt-1 text-[11px] text-gray-500 dark:text-gray-400"
-                >
-                  {{ t("admin.settings.smtp.passwordConfiguredHint") }}
-                </p>
-              </div>
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {{ t("admin.settings.smtp.port") }}
+                  </label>
+                  <UInput
+                    :model-value="relay.port"
+                    type="number"
+                    min="1"
+                    max="65535"
+                    :placeholder="t('admin.settings.smtp.portPlaceholder')"
+                    class="w-full"
+                    @update:model-value="(val: string | number) => updateRelayField(idx, 'port', Number(val) || 587)"
+                  />
+                </div>
+
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {{ t("admin.settings.smtp.username") }}
+                  </label>
+                  <UInput
+                    :model-value="relay.username"
+                    type="text"
+                    :placeholder="t('admin.settings.smtp.usernamePlaceholder')"
+                    class="w-full"
+                    @update:model-value="(val: string) => updateRelayField(idx, 'username', val)"
+                  />
+                </div>
+
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {{ t("admin.settings.smtp.password") }}
+                  </label>
+                  <UInput
+                    :model-value="relay.password"
+                    type="password"
+                    autocomplete="new-password"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    :placeholder="
+                      relay.password_configured && !isOriginChanged(relay)
+                        ? t('admin.settings.smtp.passwordConfiguredPlaceholder')
+                        : t('admin.settings.smtp.passwordPlaceholder')
+                    "
+                    class="w-full"
+                    @update:model-value="(val: string) => onRelayPasswordInput(idx, val)"
+                  />
+                  <p
+                    v-if="isOriginChanged(relay) && !relay.password"
+                    class="mt-1 text-[11px] text-amber-600 dark:text-amber-400"
+                  >
+                    {{ t("admin.settings.smtp.relays.originChangedHint") }}
+                  </p>
+                  <p
+                    v-else-if="relay.password_configured"
+                    class="mt-1 text-[11px] text-gray-500 dark:text-gray-400"
+                  >
+                    {{ t("admin.settings.smtp.passwordConfiguredHint") }}
+                  </p>
+                </div>
+              </template>
 
               <div>
                 <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
@@ -260,7 +374,11 @@
                   @update:model-value="(val: string) => updateRelayField(idx, 'from', val)"
                 />
                 <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.smtp.relays.fromEmailHint") }}
+                  {{
+                    relay.provider === "cloudflare"
+                      ? t("admin.settings.smtp.relays.cloudflareFromEmailHint")
+                      : t("admin.settings.smtp.relays.fromEmailHint")
+                  }}
                 </p>
               </div>
 
@@ -345,7 +463,10 @@
                 </p>
               </div>
 
-              <div class="flex items-center justify-between rounded-xl border border-gray-200/80 px-3 py-2.5 dark:border-dark-700/80">
+              <div
+                v-if="relay.provider !== 'cloudflare'"
+                class="flex items-center justify-between rounded-xl border border-gray-200/80 px-3 py-2.5 dark:border-dark-700/80"
+              >
                 <div>
                   <span class="block text-xs font-medium text-gray-700 dark:text-gray-200">
                     {{ t("admin.settings.smtp.useTls") }}
@@ -372,11 +493,13 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
 import type {
+  EmailRelayProvider,
   SmtpDispatchStrategy,
   SmtpRelayStatus,
 } from "@/api/admin/settings";
 import { useAppStore } from "@/stores";
 import { extractApiErrorMessage } from "@/utils/apiError";
+import CloudflareEmailGuide from "@/components/common/CloudflareEmailGuide.vue";
 import Select from "@/components/common/Select.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import SettingPanel from "@/components/common/SettingPanel.vue";
@@ -387,6 +510,8 @@ import SettingsSection from "@/views/admin/settings/SettingsSection.vue";
 export interface SmtpRelayFormItem {
   id: string;
   name: string;
+  provider: EmailRelayProvider;
+  account_id: string;
   enabled: boolean;
   priority: number;
   weight: number;
@@ -396,6 +521,8 @@ export interface SmtpRelayFormItem {
   password: string;
   password_configured: boolean;
   password_dirty: boolean;
+  saved_provider: EmailRelayProvider;
+  saved_account_id: string;
   saved_host: string;
   saved_port: number;
   from: string;
@@ -420,6 +547,7 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const appStore = useAppStore();
 const testingRelayId = ref("");
+const guideExpanded = ref(false);
 
 const strategyOptions = computed(() => [
   {
@@ -429,6 +557,17 @@ const strategyOptions = computed(() => [
   {
     value: "weighted_round_robin",
     label: t("admin.settings.smtp.relays.strategyWeightedRoundRobin"),
+  },
+]);
+
+const providerOptions = computed(() => [
+  {
+    value: "smtp",
+    label: t("admin.settings.smtp.relays.providerSmtp"),
+  },
+  {
+    value: "cloudflare",
+    label: t("admin.settings.smtp.relays.providerCloudflare"),
   },
 ]);
 
@@ -452,19 +591,30 @@ function onStrategyChange(value: string | number | boolean | null) {
   emit("update:strategy", normalized);
 }
 
-function generateRelayId(): string {
+function generateRelayId(provider: EmailRelayProvider = "smtp"): string {
   const rand = Math.random().toString(16).slice(2, 10);
-  return `relay-${Date.now().toString(36)}-${rand}`;
+  const prefix = provider === "cloudflare" ? "cf-email" : "relay";
+  return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
 
-function addRelay() {
+function addRelay(provider: EmailRelayProvider = "smtp") {
   if (props.relays.length >= 20) return;
   const nextIndex = props.relays.length + 1;
+  if (provider === "cloudflare") {
+    guideExpanded.value = true;
+  }
   const next: SmtpRelayFormItem = {
-    id: generateRelayId(),
-    name: t("admin.settings.smtp.relays.defaultName", { index: nextIndex }),
+    id: generateRelayId(provider),
+    name: t(
+      provider === "cloudflare"
+        ? "admin.settings.smtp.relays.defaultCloudflareName"
+        : "admin.settings.smtp.relays.defaultName",
+      { index: nextIndex },
+    ),
+    provider,
+    account_id: "",
     enabled: true,
-    priority: 10,
+    priority: provider === "cloudflare" ? 0 : 10,
     weight: 1,
     host: "",
     port: 587,
@@ -472,6 +622,8 @@ function addRelay() {
     password: "",
     password_configured: false,
     password_dirty: false,
+    saved_provider: provider,
+    saved_account_id: "",
     saved_host: "",
     saved_port: 587,
     from: "",
@@ -481,6 +633,28 @@ function addRelay() {
     max_per_hour: 300,
   };
   emit("update:relays", [...props.relays, next]);
+}
+
+function onRelayProviderChange(
+  idx: number,
+  value: string | number | boolean | null,
+) {
+  const nextProvider: EmailRelayProvider =
+    value === "cloudflare" ? "cloudflare" : "smtp";
+  if (nextProvider === "cloudflare") {
+    guideExpanded.value = true;
+  }
+  const next = props.relays.map((item, i) => {
+    if (i !== idx) return item;
+    if (item.provider === nextProvider) return item;
+    return {
+      ...item,
+      provider: nextProvider,
+      password: "",
+      password_dirty: false,
+    };
+  });
+  emit("update:relays", next);
 }
 
 function removeRelay(idx: number) {
@@ -507,11 +681,27 @@ function onRelayPasswordInput(idx: number, value: string) {
 }
 
 function isOriginChanged(relay: SmtpRelayFormItem): boolean {
-  if (!relay.password_configured || !relay.saved_host) return false;
+  if (!relay.password_configured) return false;
+  if (relay.provider !== relay.saved_provider) return true;
+  if (relay.provider === "cloudflare") {
+    if (!relay.saved_account_id) return false;
+    return (
+      relay.account_id.trim().toLowerCase() !==
+      relay.saved_account_id.trim().toLowerCase()
+    );
+  }
+  if (!relay.saved_host) return false;
   return (
     relay.host.trim().toLowerCase() !== relay.saved_host.trim().toLowerCase() ||
     (relay.port || 587) !== (relay.saved_port || 587)
   );
+}
+
+function canTestRelay(relay: SmtpRelayFormItem): boolean {
+  if (relay.provider === "cloudflare") {
+    return relay.account_id.trim().length > 0;
+  }
+  return relay.host.trim().length > 0;
 }
 
 function statusBadgeColor(status: SmtpRelayStatus): "success" | "warning" | "neutral" {
@@ -549,14 +739,25 @@ function formatCooldownTime(iso: string): string {
 async function testRelay(relay: SmtpRelayFormItem) {
   testingRelayId.value = relay.id;
   try {
-    const result = await adminAPI.settings.testSmtpConnection({
-      relay_id: relay.id,
-      smtp_host: relay.host,
-      smtp_port: relay.port || 587,
-      smtp_username: relay.username,
-      smtp_password: relay.password_dirty ? relay.password : "",
-      smtp_use_tls: relay.use_tls,
-    });
+    const payload =
+      relay.provider === "cloudflare"
+        ? {
+            relay_id: relay.id,
+            provider: "cloudflare" as const,
+            cloudflare_account_id: relay.account_id.trim(),
+            smtp_password: relay.password_dirty ? relay.password : "",
+            smtp_from_email: relay.from.trim(),
+          }
+        : {
+            relay_id: relay.id,
+            provider: "smtp" as const,
+            smtp_host: relay.host.trim(),
+            smtp_port: relay.port || 587,
+            smtp_username: relay.username.trim(),
+            smtp_password: relay.password_dirty ? relay.password : "",
+            smtp_use_tls: relay.use_tls,
+          };
+    const result = await adminAPI.settings.testSmtpConnection(payload);
     appStore.showSuccess(
       result.message || t("admin.settings.smtpConnectionSuccess"),
     );

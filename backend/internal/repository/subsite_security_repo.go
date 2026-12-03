@@ -98,6 +98,8 @@ func (r *subsiteSecurityRepository) scanRowInternal(scanner interface{ Scan(...a
 		&oauthCfgRaw,
 		&oauthSecretsEnc,
 		&cfg.SMTPMode,
+		&cfg.SMTPProvider,
+		&cfg.SMTPCloudflareAccountID,
 		&cfg.SMTPHost,
 		&cfg.SMTPPort,
 		&cfg.SMTPUsername,
@@ -178,7 +180,7 @@ func (r *subsiteSecurityRepository) scanRowInternal(scanner interface{ Scan(...a
 const subsiteSecuritySelectCols = `
 	SELECT subsite_id, captcha_provider, captcha_public_json, captcha_secrets_enc,
 	       oauth_configs_json, oauth_secrets_enc,
-	       smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc,
+	       smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc,
 	       admin_disabled_captcha, admin_disabled_oauth, admin_disabled_smtp, admin_reset_reason, admin_updated_by,
 	       created_at, updated_at
 	  FROM subsite_security_configs`
@@ -202,23 +204,27 @@ func (r *subsiteSecurityRepository) GetSMTPSettingsBySubsiteID(
 		return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
 	}
 	var (
-		smtpMode        string
-		smtpHost        string
-		smtpPort        int
-		smtpUsername    string
-		smtpFromEmail   string
-		smtpFromName    string
-		smtpUseTLS      bool
-		smtpPasswordEnc string
-		adminDisabled   bool
+		smtpMode                string
+		smtpProvider            string
+		smtpCloudflareAccountID string
+		smtpHost                string
+		smtpPort                int
+		smtpUsername            string
+		smtpFromEmail           string
+		smtpFromName            string
+		smtpUseTLS              bool
+		smtpPasswordEnc         string
+		adminDisabled           bool
 	)
 	err := r.db.QueryRowContext(ctx, `
-		SELECT smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp
+		SELECT smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc, admin_disabled_smtp
 		  FROM subsite_security_configs
 		 WHERE subsite_id = $1`,
 		subsiteID,
 	).Scan(
 		&smtpMode,
+		&smtpProvider,
+		&smtpCloudflareAccountID,
 		&smtpHost,
 		&smtpPort,
 		&smtpUsername,
@@ -245,6 +251,30 @@ func (r *subsiteSecurityRepository) GetSMTPSettingsBySubsiteID(
 	default:
 		return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
 	}
+	provider := service.NormalizeEmailRelayProvider(smtpProvider)
+	// Mixed-version safety: new Cloudflare writers always store an empty smtp_host;
+	// if a pre-upgrade SMTP writer overwrote smtp_host + smtp_password_enc without
+	// resetting smtp_provider, never send that SMTP password as a Cloudflare Bearer token.
+	if provider == service.EmailRelayProviderCloudflare && strings.TrimSpace(smtpHost) == "" {
+		accountID := strings.ToLower(strings.TrimSpace(smtpCloudflareAccountID))
+		if !service.IsValidCloudflareAccountID(accountID) || strings.TrimSpace(smtpFromEmail) == "" {
+			return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
+		}
+		password, err := r.unsealString(smtpPasswordEnc)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if strings.TrimSpace(password) == "" {
+			return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
+		}
+		return service.SubsiteSMTPModeCustom, &service.SMTPConfig{
+			Provider:  service.EmailRelayProviderCloudflare,
+			AccountID: accountID,
+			Password:  password,
+			From:      smtpFromEmail,
+			FromName:  smtpFromName,
+		}, false, nil
+	}
 	if strings.TrimSpace(smtpHost) == "" {
 		return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
 	}
@@ -256,6 +286,7 @@ func (r *subsiteSecurityRepository) GetSMTPSettingsBySubsiteID(
 		smtpPort = 587
 	}
 	return service.SubsiteSMTPModeCustom, &service.SMTPConfig{
+		Provider: service.EmailRelayProviderSMTP,
 		Host:     smtpHost,
 		Port:     smtpPort,
 		Username: smtpUsername,
@@ -310,6 +341,7 @@ func (r *subsiteSecurityRepository) Upsert(ctx context.Context, cfg *service.Sub
 	if cfg.SMTPPort <= 0 || cfg.SMTPPort > 65535 {
 		cfg.SMTPPort = 587
 	}
+	cfg.SMTPProvider = service.NormalizeEmailRelayProvider(cfg.SMTPProvider)
 	captchaPubJSON, captchaSecretsEnc, oauthCfgJSON, oauthSecretsEnc, smtpPasswordEnc, err := r.marshalAndSeal(cfg)
 	if err != nil {
 		return err
@@ -320,10 +352,10 @@ func (r *subsiteSecurityRepository) Upsert(ctx context.Context, cfg *service.Sub
 			subsite_id,
 			captcha_provider, captcha_public_json, captcha_secrets_enc,
 			oauth_configs_json, oauth_secrets_enc,
-			smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc,
+			smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc,
 			admin_disabled_captcha, admin_disabled_oauth, admin_disabled_smtp, admin_reset_reason, admin_updated_by
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
 		)
 		ON CONFLICT (subsite_id) DO UPDATE SET
 			captcha_provider = EXCLUDED.captcha_provider,
@@ -332,6 +364,8 @@ func (r *subsiteSecurityRepository) Upsert(ctx context.Context, cfg *service.Sub
 			oauth_configs_json = EXCLUDED.oauth_configs_json,
 			oauth_secrets_enc = EXCLUDED.oauth_secrets_enc,
 			smtp_mode = EXCLUDED.smtp_mode,
+			smtp_provider = EXCLUDED.smtp_provider,
+			smtp_cloudflare_account_id = EXCLUDED.smtp_cloudflare_account_id,
 			smtp_host = EXCLUDED.smtp_host,
 			smtp_port = EXCLUDED.smtp_port,
 			smtp_username = EXCLUDED.smtp_username,
@@ -349,7 +383,7 @@ func (r *subsiteSecurityRepository) Upsert(ctx context.Context, cfg *service.Sub
 		cfg.SubsiteID,
 		cfg.CaptchaProvider, captchaPubJSON, captchaSecretsEnc,
 		oauthCfgJSON, oauthSecretsEnc,
-		cfg.SMTPMode, cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUsername, cfg.SMTPFromEmail, cfg.SMTPFromName, cfg.SMTPUseTLS, smtpPasswordEnc,
+		cfg.SMTPMode, cfg.SMTPProvider, cfg.SMTPCloudflareAccountID, cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUsername, cfg.SMTPFromEmail, cfg.SMTPFromName, cfg.SMTPUseTLS, smtpPasswordEnc,
 		cfg.AdminDisabledCaptcha, cfg.AdminDisabledOAuth, cfg.AdminDisabledSMTP, cfg.AdminResetReason, cfg.AdminUpdatedBy,
 	).Scan(&cfg.CreatedAt, &cfg.UpdatedAt)
 }
@@ -388,6 +422,7 @@ func (r *subsiteSecurityRepository) UpsertScopeAtomic(
 	if cur.SMTPPort <= 0 || cur.SMTPPort > 65535 {
 		cur.SMTPPort = 587
 	}
+	cur.SMTPProvider = service.NormalizeEmailRelayProvider(cur.SMTPProvider)
 
 	captchaPubJSON, captchaSecretsEnc, oauthCfgJSON, oauthSecretsEnc, smtpPasswordEnc, err := r.marshalAndSeal(cur)
 	if err != nil {
@@ -402,25 +437,27 @@ func (r *subsiteSecurityRepository) UpsertScopeAtomic(
 			oauth_configs_json = $5,
 			oauth_secrets_enc = $6,
 			smtp_mode = $7,
-			smtp_host = $8,
-			smtp_port = $9,
-			smtp_username = $10,
-			smtp_from_email = $11,
-			smtp_from_name = $12,
-			smtp_use_tls = $13,
-			smtp_password_enc = $14,
-			admin_disabled_captcha = $15,
-			admin_disabled_oauth = $16,
-			admin_disabled_smtp = $17,
-			admin_reset_reason = $18,
-			admin_updated_by = $19,
+			smtp_provider = $8,
+			smtp_cloudflare_account_id = $9,
+			smtp_host = $10,
+			smtp_port = $11,
+			smtp_username = $12,
+			smtp_from_email = $13,
+			smtp_from_name = $14,
+			smtp_use_tls = $15,
+			smtp_password_enc = $16,
+			admin_disabled_captcha = $17,
+			admin_disabled_oauth = $18,
+			admin_disabled_smtp = $19,
+			admin_reset_reason = $20,
+			admin_updated_by = $21,
 			updated_at = NOW()
 		WHERE subsite_id = $1
 		RETURNING created_at, updated_at`,
 		subsiteID,
 		cur.CaptchaProvider, captchaPubJSON, captchaSecretsEnc,
 		oauthCfgJSON, oauthSecretsEnc,
-		cur.SMTPMode, cur.SMTPHost, cur.SMTPPort, cur.SMTPUsername, cur.SMTPFromEmail, cur.SMTPFromName, cur.SMTPUseTLS, smtpPasswordEnc,
+		cur.SMTPMode, cur.SMTPProvider, cur.SMTPCloudflareAccountID, cur.SMTPHost, cur.SMTPPort, cur.SMTPUsername, cur.SMTPFromEmail, cur.SMTPFromName, cur.SMTPUseTLS, smtpPasswordEnc,
 		cur.AdminDisabledCaptcha, cur.AdminDisabledOAuth, cur.AdminDisabledSMTP, cur.AdminResetReason, cur.AdminUpdatedBy,
 	).Scan(&cur.CreatedAt, &cur.UpdatedAt); err != nil {
 		return nil, fmt.Errorf("update subsite security config: %w", err)
@@ -496,6 +533,8 @@ func (r *subsiteSecurityRepository) AdminResetOrDisable(
 	if touchSMTP {
 		setClauses = append(setClauses,
 			fmt.Sprintf("smtp_mode = $%d", nextArg),
+			"smtp_provider = 'smtp'",
+			"smtp_cloudflare_account_id = ''",
 			"smtp_host = ''",
 			"smtp_port = 587",
 			"smtp_username = ''",
@@ -514,7 +553,7 @@ func (r *subsiteSecurityRepository) AdminResetOrDisable(
 		WHERE subsite_id = $1
 		RETURNING subsite_id, captcha_provider, captcha_public_json, captcha_secrets_enc,
 		          oauth_configs_json, oauth_secrets_enc,
-		          smtp_mode, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc,
+		          smtp_mode, smtp_provider, smtp_cloudflare_account_id, smtp_host, smtp_port, smtp_username, smtp_from_email, smtp_from_name, smtp_use_tls, smtp_password_enc,
 		          admin_disabled_captcha, admin_disabled_oauth, admin_disabled_smtp, admin_reset_reason, admin_updated_by,
 		          created_at, updated_at`
 

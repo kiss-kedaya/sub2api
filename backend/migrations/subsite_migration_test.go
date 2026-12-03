@@ -21,6 +21,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"371_subsite_security_configs.sql",
 		"384_subsite_default_rebate_mode_hybrid.sql",
 		"398_subsites_model_plaza_description.sql",
+		"400_subsite_security_smtp_cloudflare.sql",
 	}
 
 	for _, name := range txFiles {
@@ -239,6 +240,16 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.NoError(t, err)
 		sql := strings.Join(strings.Fields(string(raw)), " ")
 		require.Contains(t, sql, "ALTER TABLE subsites ALTER COLUMN rebate_mode SET DEFAULT 'hybrid';")
+		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
+	})
+
+	t.Run("400_subsite_security_smtp_cloudflare", func(t *testing.T) {
+		raw, err := FS.ReadFile("400_subsite_security_smtp_cloudflare.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		require.Contains(t, sql, "ALTER TABLE subsite_security_configs")
+		require.Contains(t, sql, "ADD COLUMN IF NOT EXISTS smtp_provider VARCHAR(24) NOT NULL DEFAULT 'smtp'")
+		require.Contains(t, sql, "ADD COLUMN IF NOT EXISTS smtp_cloudflare_account_id VARCHAR(64) NOT NULL DEFAULT ''")
 		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
 	})
 }

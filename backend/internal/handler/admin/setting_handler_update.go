@@ -515,21 +515,39 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 		}
 		seenIDs[idKey] = struct{}{}
 
+		if !service.IsValidEmailRelayProvider(in.Provider) {
+			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].provider must be 'smtp' or 'cloudflare'"
+		}
+		provider := service.NormalizeEmailRelayProvider(in.Provider)
+		accountID := strings.TrimSpace(in.AccountID)
 		host := strings.TrimSpace(in.Host)
-		if host == "" {
-			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].host is required"
-		}
 		port := in.Port
-		if port == 0 {
-			port = 587
-		}
-		if port < 1 || port > 65535 {
-			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].port must be between 1 and 65535"
-		}
 		name := strings.TrimSpace(in.Name)
 		username := strings.TrimSpace(in.Username)
 		from := strings.TrimSpace(in.From)
 		fromName := strings.TrimSpace(in.FromName)
+		useTLS := in.UseTLS
+
+		if provider == service.EmailRelayProviderCloudflare {
+			if !service.IsValidCloudflareAccountID(accountID) {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].account_id must be a valid Cloudflare account ID"
+			}
+			host = "api.cloudflare.com"
+			port = 443
+			username = ""
+			useTLS = true
+		} else {
+			accountID = ""
+			if host == "" {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].host is required"
+			}
+			if port == 0 {
+				port = 587
+			}
+			if port < 1 || port > 65535 {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].port must be between 1 and 65535"
+			}
+		}
 		if err := service.ValidateSMTPNoCRLF(host, username, from, fromName, id, name); err != nil {
 			return nil, "smtp_relays[" + strconv.Itoa(idx) + "] contains invalid control characters"
 		}
@@ -568,12 +586,18 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 			maxPerHour = 100000
 		}
 
-		// 凭据-源绑定：仅当未传新密码且同 ID 中继的 (host, port) 未变更时，才保留已有密码
-		// （含未能解密的不透明密文，避免管理员改其它设置时静默丢失原有中继密文）。
+		// 凭据-源绑定：仅当未传新密码/Token 且同 ID 通道的 (provider, host/port 或 account_id) 未变更时，
+		// 才保留已有密文（含未能解密的不透明密文，避免管理员改其它设置时静默丢失原有中继密文）。
+		candidate := service.SMTPRelayConfig{
+			Provider:  provider,
+			AccountID: accountID,
+			Host:      host,
+			Port:      port,
+		}
 		password := strings.TrimSpace(in.Password)
 		opaquePassword := ""
 		if password == "" {
-			if prev, ok := prevByID[idKey]; ok && service.SameSMTPOrigin(host, port, prev.Host, prev.Port) {
+			if prev, ok := prevByID[idKey]; ok && service.SameSMTPRelayOrigin(candidate, prev) {
 				if prev.Password != "" {
 					password = prev.Password
 				} else if prev.EncryptedPasswordOpaque != "" {
@@ -585,6 +609,8 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 		out = append(out, service.SMTPRelayConfig{
 			ID:                      id,
 			Name:                    name,
+			Provider:                provider,
+			AccountID:               accountID,
 			Enabled:                 in.Enabled,
 			Priority:                priority,
 			Weight:                  weight,
@@ -596,7 +622,7 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 			EncryptedPasswordOpaque: opaquePassword,
 			From:                    from,
 			FromName:                fromName,
-			UseTLS:                  in.UseTLS,
+			UseTLS:                  useTLS,
 			MaxPerMinute:            maxPerMinute,
 			MaxPerHour:              maxPerHour,
 		})

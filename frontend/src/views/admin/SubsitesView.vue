@@ -1995,11 +1995,20 @@
             </div>
           </div>
           <div v-if="securityStatus.smtp_mode === 'custom'" class="flex flex-wrap items-center gap-2 text-xs text-default">
-            <code class="font-mono">{{ securityStatus.smtp_host || '—' }}:{{ securityStatus.smtp_port || 587 }}</code>
-            <span class="text-muted">{{ securityStatus.smtp_from_email || '—' }}</span>
-            <UBadge color="neutral" variant="outline" size="xs">
-              {{ t('admin.subsites.securityDialog.smtpUseTls') }}: {{ securityStatus.smtp_use_tls ? 'ON' : 'OFF' }}
-            </UBadge>
+            <template v-if="securityStatus.smtp_provider === 'cloudflare'">
+              <UBadge color="warning" variant="subtle" size="xs">
+                {{ t('subsiteAdmin.security.smtp.providerBadgeCloudflare') }}
+              </UBadge>
+              <code class="font-mono">{{ securityStatus.smtp_cloudflare_account_id || '—' }}</code>
+              <span class="text-muted">{{ securityStatus.smtp_from_email || '—' }}</span>
+            </template>
+            <template v-else>
+              <code class="font-mono">{{ securityStatus.smtp_host || '—' }}:{{ securityStatus.smtp_port || 587 }}</code>
+              <span class="text-muted">{{ securityStatus.smtp_from_email || '—' }}</span>
+              <UBadge color="neutral" variant="outline" size="xs">
+                {{ t('admin.subsites.securityDialog.smtpUseTls') }}: {{ securityStatus.smtp_use_tls ? 'ON' : 'OFF' }}
+              </UBadge>
+            </template>
             <UBadge :color="securityStatus.smtp_password_configured ? 'success' : 'neutral'" variant="outline" size="xs">
               {{ securityStatus.smtp_password_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
             </UBadge>

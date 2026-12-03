@@ -793,6 +793,8 @@ func equalSMTPRelays(a, b []service.SMTPRelayConfig) bool {
 	for i := range a {
 		if a[i].ID != b[i].ID ||
 			a[i].Name != b[i].Name ||
+			service.NormalizeEmailRelayProvider(a[i].Provider) != service.NormalizeEmailRelayProvider(b[i].Provider) ||
+			a[i].AccountID != b[i].AccountID ||
 			a[i].Enabled != b[i].Enabled ||
 			a[i].Priority != b[i].Priority ||
 			a[i].Weight != b[i].Weight ||

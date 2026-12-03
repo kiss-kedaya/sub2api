@@ -780,6 +780,8 @@ export interface SubsiteOAuthProviderConfigDTO {
   internal_corp_id?: string
 }
 
+export type SubsiteSMTPProvider = 'smtp' | 'cloudflare'
+
 export interface SubsiteSecurityConfigDTO {
   subsite_id: number
   captcha_provider: SubsiteCaptchaProvider
@@ -797,6 +799,8 @@ export interface SubsiteSecurityConfigDTO {
   aliyun_access_key_secret_configured: boolean
   oauth_providers: Record<string, SubsiteOAuthProviderConfigDTO>
   smtp_mode: SubsiteSMTPMode
+  smtp_provider?: SubsiteSMTPProvider
+  smtp_cloudflare_account_id?: string
   smtp_host: string
   smtp_port: number
   smtp_username: string
@@ -865,6 +869,8 @@ export interface UpdateSubsiteOAuthSecurityRequest {
 
 export interface UpdateSubsiteSMTPSecurityRequest {
   smtp_mode: SubsiteSMTPMode
+  smtp_provider?: SubsiteSMTPProvider
+  smtp_cloudflare_account_id?: string
   smtp_host?: string
   smtp_port?: number
   smtp_username?: string
@@ -875,12 +881,14 @@ export interface UpdateSubsiteSMTPSecurityRequest {
 }
 
 export interface TestSubsiteSMTPSecurityRequest {
-  smtp_host: string
-  smtp_port: number
+  smtp_provider?: SubsiteSMTPProvider
+  smtp_cloudflare_account_id?: string
+  smtp_host?: string
+  smtp_port?: number
   smtp_username?: string
-  smtp_from_email: string
+  smtp_from_email?: string
   smtp_from_name?: string
-  smtp_use_tls: boolean
+  smtp_use_tls?: boolean
   smtp_password?: string
   to_email?: string
 }
