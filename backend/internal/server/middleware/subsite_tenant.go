@@ -63,27 +63,27 @@ func SubsiteTenant(subsiteService *service.SubsiteService, cfg *config.Config) g
 		// Fail closed on every non-active outcome to prevent WAF bypass & domain fronting.
 		rawHost := strings.TrimSpace(c.GetHeader(SubsiteHostHeader))
 		if rawHost == "" {
-			abortSubsiteNeutralError(c, http.StatusMisdirectedRequest, "SUBSITE_HOST_REQUIRED", "Host header is required", neutralSubsiteNotFoundHTML)
+			abortSubsiteNeutralError(c, http.StatusMisdirectedRequest, "HOST_REQUIRED", "Host header is required", neutralSubsiteNotFoundHTML)
 			return
 		}
 
 		tenant, found, err := subsiteService.ResolveTenantForMiddleware(c.Request.Context(), rawHost)
 		if err != nil {
-			abortSubsiteNeutralError(c, http.StatusServiceUnavailable, "SUBSITE_UNAVAILABLE", "This site is temporarily unavailable", neutralSubsiteUnavailableHTML)
+			abortSubsiteNeutralError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "This site is temporarily unavailable", neutralSubsiteUnavailableHTML)
 			return
 		}
 		if !found || tenant == nil {
-			abortSubsiteNeutralError(c, http.StatusNotFound, "SUBSITE_NOT_FOUND", "Site not found", neutralSubsiteNotFoundHTML)
+			abortSubsiteNeutralError(c, http.StatusNotFound, "SITE_NOT_FOUND", "Site not found", neutralSubsiteNotFoundHTML)
 			return
 		}
 
 		if tenant.IsBlocked() {
-			abortSubsiteNeutralError(c, http.StatusServiceUnavailable, "SUBSITE_UNAVAILABLE", "This site is temporarily unavailable", neutralSubsiteUnavailableHTML)
+			abortSubsiteNeutralError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "This site is temporarily unavailable", neutralSubsiteUnavailableHTML)
 			return
 		}
 
 		if !tenant.IsActive() {
-			abortSubsiteNeutralError(c, http.StatusNotFound, "SUBSITE_NOT_FOUND", "Site not found", neutralSubsiteNotFoundHTML)
+			abortSubsiteNeutralError(c, http.StatusNotFound, "SITE_NOT_FOUND", "Site not found", neutralSubsiteNotFoundHTML)
 			return
 		}
 

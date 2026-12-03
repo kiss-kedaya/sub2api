@@ -193,7 +193,7 @@ try {
   appStore = null
 }
 
-const isSubsite = computed(() => (appStore?.subsiteId ?? 0) > 0)
+const isSubsite = computed(() => Boolean(appStore?.isSubsite) || (appStore?.subsiteId ?? 0) > 0)
 
 const LAUNCH_HINT_DELAY_MS = 1300
 
@@ -278,7 +278,7 @@ const currentDeeplink = computed(() => {
       isSubsite: isSubsite.value,
       subsiteDomain: appStore?.subsiteDomain,
       fallbackOrigin: effectiveBaseUrl.value,
-      defaultMainName: extractHostname(effectiveBaseUrl.value) || 'Sub2API',
+      defaultMainName: extractHostname(effectiveBaseUrl.value) || 'AI API Gateway',
     },
   )
   const model = ccsImportModel.value.trim()

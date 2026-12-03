@@ -7,7 +7,7 @@
   >
     <!-- Nuxt UI dashboard: UDashboardGroup > sidebar + one panel (navbar, optional toolbar,
          body). The panel body is the scroll container. -->
-    <UDashboardGroup unit="rem" storage="local" storage-key="sub2api-console">
+    <UDashboardGroup unit="rem" storage="local" storage-key="app-console">
       <AppSidebar />
 
       <UDashboardPanel id="console" class="console-panel" :ui="{ body: 'console-panel-body' }">

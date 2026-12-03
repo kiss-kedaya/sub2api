@@ -50,6 +50,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	}
 
 	group := v1.Group("/subsite-admin")
+	group.Use(middleware.NewMainSiteOnlyMiddleware())
 	group.Use(gin.HandlerFunc(jwtAuth))
 	if panelRateLimiter != nil {
 		group.Use(panelRateLimiter.Global())

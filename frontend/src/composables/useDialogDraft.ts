@@ -22,7 +22,8 @@ import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
  * never drags in the API client and the whole i18n bundle.
  */
 
-const STORAGE_PREFIX = 'sub2api:dialog-draft:v1'
+const STORAGE_PREFIX = 'app:dialog-draft:v1'
+const LEGACY_STORAGE_PREFIX = 'sub2api:dialog-draft:v1'
 const THROTTLE_MS = 300
 
 export type DialogDraftValue = string | number | boolean | null
@@ -119,11 +120,12 @@ export function clearUserDialogDrafts(
   if (!hasIdentity(userId)) return
   if (!storage) return
   const prefix = `${STORAGE_PREFIX}:${userId}:`
+  const legacyPrefix = `${LEGACY_STORAGE_PREFIX}:${userId}:`
   try {
     const doomed: string[] = []
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index)
-      if (key && key.startsWith(prefix)) doomed.push(key)
+      if (key && (key.startsWith(prefix) || key.startsWith(legacyPrefix))) doomed.push(key)
     }
     for (const key of doomed) storage.removeItem(key)
   } catch {

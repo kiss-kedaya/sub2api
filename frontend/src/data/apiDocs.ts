@@ -116,10 +116,22 @@ function multipartToolExamples(origin: string, path: string, fileName: string, m
   }
 }
 
-export function getApiDocs(locale: string, originValue: string): DocsPage[] {
+export function getApiDocs(
+  locale: string,
+  originValue: string,
+  options: { isSubsite?: boolean } = {},
+): DocsPage[] {
   const zh = locale.toLowerCase().startsWith('zh')
   const l = (cn: string, en: string) => zh ? cn : en
   const origin = resolveDocsOrigin(originValue)
+  const isSubsite = Boolean(options.isSubsite)
+  const selfServiceBase = isSubsite ? '/v1/account' : '/v1/sub2api'
+  const selfServiceKeyPath = `${selfServiceBase}/key`
+  const selfServiceGroupsPath = `${selfServiceBase}/groups`
+  const selfServiceUsagePath = `${selfServiceBase}/usage`
+  const selfServiceAccountPath = isSubsite ? '/v1/account' : '/v1/sub2api/account'
+  const selfServiceObjPrefix = isSubsite ? 'account' : 'sub2api'
+  const selfServiceAccountObj = isSubsite ? 'account.summary' : 'sub2api.account'
   const textRequest = { model: 'YOUR_MODEL_ID', messages: [{ role: 'user', content: 'Hello!' }] }
   const responseRequest = { model: 'YOUR_MODEL_ID', input: 'Hello!' }
   const messageRequest = { ...textRequest, max_tokens: 1024 }
@@ -417,30 +429,30 @@ print(response.json())`,
         { kind: 'doc', variant: 'ghost', page: 'manage-keys', label: l('查看控制台管理接口', 'Console management API') },
       ],
       summaryCards: [
-        { sectionId: 'key-info-key', method: 'GET', path: '/v1/sub2api/key', badge: l('单把密钥', 'Key scope'), badgeTone: 'emerald', title: l('密钥状态与限额', 'Key status & limits'), subtitle: l('状态、是否可用及原因、到期、总额度、5h / 1d / 7d 限速窗口与路由分组。', 'Status, usability cause, expiry, quota, 5h / 1d / 7d windows and bound groups.') },
-        { sectionId: 'key-info-groups', method: 'GET', path: '/v1/sub2api/groups', badge: l('单把密钥', 'Key scope'), badgeTone: 'emerald', title: l('可用分组与实时倍率', 'Groups & live multipliers'), subtitle: l('已绑定与可绑定分组状态、专属倍率与高峰倍率生效值。', 'Bound and available groups, personal rates and active peak multipliers.') },
-        { sectionId: 'key-info-usage', method: 'GET', path: '/v1/sub2api/usage', badge: l('单把密钥', 'Key scope'), badgeTone: 'emerald', title: l('单密钥用量统计', 'Per-key usage'), subtitle: l('今日、近 7 天、本月与最长 90 天自定义区间，支持按日明细。', 'Today, last 7 days, this month, custom 90-day range and optional daily series.') },
-        { sectionId: 'key-info-account', method: 'GET', path: '/v1/sub2api/account', badge: l('整个账号', 'Account scope'), badgeTone: 'amber', title: l('账号余额与今日合计', 'Account balance & today'), subtitle: l('钱包可用与冻结余额、有效订阅剩余额度及账号下全部密钥今日用量。', 'Wallet and frozen balance, active subscription allowance and today’s total across all keys.') },
+        { sectionId: 'key-info-key', method: 'GET', path: selfServiceKeyPath, badge: l('单把密钥', 'Key scope'), badgeTone: 'emerald', title: l('密钥状态与限额', 'Key status & limits'), subtitle: l('状态、是否可用及原因、到期、总额度、5h / 1d / 7d 限速窗口与路由分组。', 'Status, usability cause, expiry, quota, 5h / 1d / 7d windows and bound groups.') },
+        { sectionId: 'key-info-groups', method: 'GET', path: selfServiceGroupsPath, badge: l('单把密钥', 'Key scope'), badgeTone: 'emerald', title: l('可用分组与实时倍率', 'Groups & live multipliers'), subtitle: l('已绑定与可绑定分组状态、专属倍率与高峰倍率生效值。', 'Bound and available groups, personal rates and active peak multipliers.') },
+        { sectionId: 'key-info-usage', method: 'GET', path: selfServiceUsagePath, badge: l('单把密钥', 'Key scope'), badgeTone: 'emerald', title: l('单密钥用量统计', 'Per-key usage'), subtitle: l('今日、近 7 天、本月与最长 90 天自定义区间，支持按日明细。', 'Today, last 7 days, this month, custom 90-day range and optional daily series.') },
+        { sectionId: 'key-info-account', method: 'GET', path: selfServiceAccountPath, badge: l('整个账号', 'Account scope'), badgeTone: 'amber', title: l('账号余额与今日合计', 'Account balance & today'), subtitle: l('钱包可用与冻结余额、有效订阅剩余额度及账号下全部密钥今日用量。', 'Wallet and frozen balance, active subscription allowance and today’s total across all keys.') },
       ],
       sections: [
         {
           id: 'key-info-overview', title: l('概览', 'Overview'),
           paragraphs: [
-            l('四个只读接口，使用与模型请求相同的 API 密钥（Authorization: Bearer 或 x-api-key）。前三个回答「这把密钥是什么、做过什么」；GET /v1/sub2api/account 回答「这个账号还剩多少钱、今天一共用了多少」。任何一个都不返回密钥明文、IP 名单、邮箱与用户名、上游账号、渠道或上游成本。', 'Four read-only endpoints that use the same API key as model requests (Authorization: Bearer or x-api-key). The first three answer what this key is and what it has done; GET /v1/sub2api/account answers how much the account has left and how much it used today. None of them returns the key plaintext, IP lists, email or username, upstream accounts, channels or upstream cost.'),
+            l(`四个只读接口，使用与模型请求相同的 API 密钥（Authorization: Bearer 或 x-api-key）。前三个回答「这把密钥是什么、做过什么」；GET ${selfServiceAccountPath} 回答「这个账号还剩多少钱、今天一共用了多少」。任何一个都不返回密钥明文、IP 名单、邮箱与用户名、上游账号、渠道或上游成本。`, `Four read-only endpoints that use the same API key as model requests (Authorization: Bearer or x-api-key). The first three answer what this key is and what it has done; GET ${selfServiceAccountPath} answers how much the account has left and how much it used today. None of them returns the key plaintext, IP lists, email or username, upstream accounts, channels or upstream cost.`),
             l('已过期、额度用完或账号余额为 0 的密钥也可以查询，/key 会说明原因；已停用的密钥、被停用的账号、不在 IP 白名单内的请求仍会被拒绝。查询不会刷新密钥的「最近使用」时间。', 'A key that is expired, out of quota or whose account has no balance left can still ask, and /key says why. A switched-off key, a disabled account, or a request from an IP outside the key’s allow-list is still refused. Asking does not refresh the key’s last-used time.'),
           ],
           note: l('四个接口响应均携带 Cache-Control: no-store，支持 Authorization: Bearer $API_KEY 或 x-api-key: $API_KEY，可直接用于状态栏、CLI 探针或监控脚本。', 'All four endpoints respond with Cache-Control: no-store and accept Authorization: Bearer $API_KEY or x-api-key: $API_KEY, ready for status bars, CLI probes and monitoring scripts.'),
           fields: [
-            { name: 'GET /v1/sub2api/key', type: l('密钥', 'key'), description: l('密钥本身：状态、是否可用及原因、到期、额度、限速窗口、绑定分组。', 'The key itself: status, whether it is usable and why not, expiry, quota, rate-limit windows, bound groups.') },
-            { name: 'GET /v1/sub2api/groups', type: l('分组', 'groups'), description: l('这把密钥已路由的分组，以及该用户还能绑定的分组：状态与实际支付的倍率。', 'The groups this key routes to, plus the ones its owner may still bind: state and the multiplier actually paid.') },
-            { name: 'GET /v1/sub2api/usage', type: l('用量', 'usage'), description: l('这把密钥的今日、近 7 天、本月与自选区间用量。', 'This key’s usage today, over the last 7 days, this month and a range you choose.') },
-            { name: 'GET /v1/sub2api/account', type: l('账号', 'account'), description: l('这个账号的钱包余额、订阅剩余额度，以及今日用量（账号下所有密钥合计，不只这一把）。', 'The account’s wallet balance, what is left of its subscriptions, and today’s usage across all of its keys, not just this one.') },
+            { name: `GET ${selfServiceKeyPath}`, type: l('密钥', 'key'), description: l('密钥本身：状态、是否可用及原因、到期、额度、限速窗口、绑定分组。', 'The key itself: status, whether it is usable and why not, expiry, quota, rate-limit windows, bound groups.') },
+            { name: `GET ${selfServiceGroupsPath}`, type: l('分组', 'groups'), description: l('这把密钥已路由的分组，以及该用户还能绑定的分组：状态与实际支付的倍率。', 'The groups this key routes to, plus the ones its owner may still bind: state and the multiplier actually paid.') },
+            { name: `GET ${selfServiceUsagePath}`, type: l('用量', 'usage'), description: l('这把密钥的今日、近 7 天、本月与自选区间用量。', 'This key’s usage today, over the last 7 days, this month and a range you choose.') },
+            { name: `GET ${selfServiceAccountPath}`, type: l('账号', 'account'), description: l('这个账号的钱包余额、订阅剩余额度，以及今日用量（账号下所有密钥合计，不只这一把）。', 'The account’s wallet balance, what is left of its subscriptions, and today’s usage across all of its keys, not just this one.') },
           ],
-          examples: getExamples(origin, '/v1/sub2api/key'),
+          examples: getExamples(origin, selfServiceKeyPath),
         },
         {
           id: 'key-info-key', title: l('密钥本身', 'The key'),
-          endpoint: { method: 'GET', path: '/v1/sub2api/key', auth: 'apiKey' },
+          endpoint: { method: 'GET', path: selfServiceKeyPath, auth: 'apiKey' },
           paragraphs: [
             l('返回当前密钥的状态、可用性诊断、总额度、滚动限速窗口与路由分组。客户端发起正式模型请求前检查 is_usable，能直接区分到期、超额、停用或分组不可用。', 'Returns this key’s status, usability diagnosis, total quota, rolling spend windows and routing groups. Inspect is_usable before sending model requests to distinguish expiry, quota exhaustion, disabled state or unavailable groups.'),
           ],
@@ -455,13 +467,13 @@ print(response.json())`,
             { name: 'key_prefix', type: 'string', description: l('只有展示用前缀，用来认出是哪一把密钥。', 'A display prefix only, enough to recognise which key it is.') },
           ],
           examples: {
-            ...getExamples(origin, '/v1/sub2api/key'),
-            json: JSON.stringify({ object: 'sub2api.key', schema_version: 1, id: 12, name: 'ci-bot', key_prefix: 'sk-a1b2c', status: 'active', is_usable: true, created_at: '2026-11-01T08:00:00Z', expires_at: null, quota: { limited: true, limit: 20, used: 3.2, remaining: 16.8, unit: 'USD' }, rate_limits: [{ window: '5h', limit: 2, used: 0.4, remaining: 1.6, window_start: '2026-11-24T09:12:00Z', reset_at: '2026-11-24T14:12:00Z' }], route_mode: 'single', groups: [{ id: 3, name: 'Claude', platform: 'anthropic', status: 'active', primary: true }], concurrency_limit: 0, observed_at: '2026-11-24T10:00:00Z' }, null, 2),
+            ...getExamples(origin, selfServiceKeyPath),
+            json: JSON.stringify({ object: `${selfServiceObjPrefix}.key`, schema_version: 1, id: 12, name: 'ci-bot', key_prefix: 'sk-a1b2c', status: 'active', is_usable: true, created_at: '2026-11-01T08:00:00Z', expires_at: null, quota: { limited: true, limit: 20, used: 3.2, remaining: 16.8, unit: 'USD' }, rate_limits: [{ window: '5h', limit: 2, used: 0.4, remaining: 1.6, window_start: '2026-11-24T09:12:00Z', reset_at: '2026-11-24T14:12:00Z' }], route_mode: 'single', groups: [{ id: 3, name: 'Claude', platform: 'anthropic', status: 'active', primary: true }], concurrency_limit: 0, observed_at: '2026-11-24T10:00:00Z' }, null, 2),
           },
         },
         {
           id: 'key-info-groups', title: l('可用分组与倍率', 'Groups and multipliers'),
-          endpoint: { method: 'GET', path: '/v1/sub2api/groups', auth: 'apiKey' },
+          endpoint: { method: 'GET', path: selfServiceGroupsPath, auth: 'apiKey' },
           paragraphs: [
             l('按路由顺序先列出当前密钥已绑定的分组（bound_to_key: true），再列出账号还可以绑定的其他分组。估算此刻实际计费倍率时，请以 effective_rate_multiplier 为准。', 'Lists groups bound to this key first in routing order (bound_to_key: true), followed by other groups the account may bind. Use effective_rate_multiplier for the live billing rate.'),
           ],
@@ -475,13 +487,13 @@ print(response.json())`,
             { name: 'peak_*', type: 'object', description: l('启用高峰倍率时给出 peak_start、peak_end、peak_rate_multiplier，时间按响应里的 timezone。', 'When a peak factor is enabled: peak_start, peak_end and peak_rate_multiplier, in the response timezone.') },
           ],
           examples: {
-            ...getExamples(origin, '/v1/sub2api/groups'),
-            json: JSON.stringify({ object: 'sub2api.key_groups', schema_version: 1, groups: [{ id: 3, name: 'Claude', description: 'Anthropic Claude', platform: 'anthropic', status: 'active', bound_to_key: true, primary: true, subscription_type: 'standard', rate_multiplier: 1, user_rate_multiplier: 0.8, resolved_rate_multiplier: 0.8, peak_rate_enabled: false, effective_rate_multiplier: 0.8 }], timezone: 'Asia/Shanghai', observed_at: '2026-11-26T04:00:00Z' }, null, 2),
+            ...getExamples(origin, selfServiceGroupsPath),
+            json: JSON.stringify({ object: `${selfServiceObjPrefix}.key_groups`, schema_version: 1, groups: [{ id: 3, name: 'Claude', description: 'Anthropic Claude', platform: 'anthropic', status: 'active', bound_to_key: true, primary: true, subscription_type: 'standard', rate_multiplier: 1, user_rate_multiplier: 0.8, resolved_rate_multiplier: 0.8, peak_rate_enabled: false, effective_rate_multiplier: 0.8 }], timezone: 'Asia/Shanghai', observed_at: '2026-11-26T04:00:00Z' }, null, 2),
           },
         },
         {
           id: 'key-info-usage', title: l('用量', 'Usage'),
-          endpoint: { method: 'GET', path: '/v1/sub2api/usage', auth: 'apiKey' },
+          endpoint: { method: 'GET', path: selfServiceUsagePath, auth: 'apiKey' },
           paragraphs: [
             l('仅统计当前这一把密钥的请求、Token 与费用，固定返回 today、last_7_days 与 this_month 三段；传入 start_date / end_date（含首尾两天、最长 90 天）可附加 range，传 daily=1 可返回按日明细。', 'Aggregates requests, tokens and charges for this single key only. Always returns today, last_7_days and this_month; add start_date / end_date (inclusive, up to 90 days) for range and daily=1 for per-day points.'),
           ],
@@ -493,15 +505,15 @@ print(response.json())`,
             { name: 'partial', type: 'array', description: l('某个统计块没能在时限内算出来时，这里写出它的名字，该块不会被当成 0 返回。', 'When a block could not be computed in time its name is listed here; it is left out instead of being reported as zero.') },
           ],
           examples: {
-            ...getExamples(origin, '/v1/sub2api/usage?start_date=2026-11-01&end_date=2026-11-07&daily=1'),
-            json: JSON.stringify({ object: 'sub2api.key_usage', schema_version: 1, timezone: 'Asia/Shanghai', today: { label: 'today', start: '2026-11-26', end: '2026-11-26', requests: 24, input_tokens: 18000, output_tokens: 5200, cache_read_tokens: 32000, cache_write_tokens: 800, total_tokens: 56000, cost: 0.28, actual_cost: 0.22 }, last_7_days: { label: 'last_7_days', start: '2026-11-20', end: '2026-11-26', requests: 140, input_tokens: 96000, output_tokens: 28000, cache_read_tokens: 180000, cache_write_tokens: 4000, total_tokens: 308000, cost: 1.52, actual_cost: 1.18 }, this_month: { label: 'this_month', start: '2026-11-01', end: '2026-11-26', requests: 410, input_tokens: 290000, output_tokens: 84000, cache_read_tokens: 520000, cache_write_tokens: 12000, total_tokens: 906000, cost: 4.6, actual_cost: 3.55 }, range: { label: 'range', start: '2026-11-01', end: '2026-11-07', requests: 95, input_tokens: 68000, output_tokens: 19000, cache_read_tokens: 110000, cache_write_tokens: 2500, total_tokens: 199500, cost: 1.05, actual_cost: 0.82 }, daily: [{ date: '2026-11-01', requests: 14, input_tokens: 10200, output_tokens: 2800, cache_read_tokens: 15000, cache_write_tokens: 500, total_tokens: 28500, cost: 0.15, actual_cost: 0.12 }], observed_at: '2026-11-26T04:00:00Z' }, null, 2),
+            ...getExamples(origin, `${selfServiceUsagePath}?start_date=2026-11-01&end_date=2026-11-07&daily=1`),
+            json: JSON.stringify({ object: `${selfServiceObjPrefix}.key_usage`, schema_version: 1, timezone: 'Asia/Shanghai', today: { label: 'today', start: '2026-11-26', end: '2026-11-26', requests: 24, input_tokens: 18000, output_tokens: 5200, cache_read_tokens: 32000, cache_write_tokens: 800, total_tokens: 56000, cost: 0.28, actual_cost: 0.22 }, last_7_days: { label: 'last_7_days', start: '2026-11-20', end: '2026-11-26', requests: 140, input_tokens: 96000, output_tokens: 28000, cache_read_tokens: 180000, cache_write_tokens: 4000, total_tokens: 308000, cost: 1.52, actual_cost: 1.18 }, this_month: { label: 'this_month', start: '2026-11-01', end: '2026-11-26', requests: 410, input_tokens: 290000, output_tokens: 84000, cache_read_tokens: 520000, cache_write_tokens: 12000, total_tokens: 906000, cost: 4.6, actual_cost: 3.55 }, range: { label: 'range', start: '2026-11-01', end: '2026-11-07', requests: 95, input_tokens: 68000, output_tokens: 19000, cache_read_tokens: 110000, cache_write_tokens: 2500, total_tokens: 199500, cost: 1.05, actual_cost: 0.82 }, daily: [{ date: '2026-11-01', requests: 14, input_tokens: 10200, output_tokens: 2800, cache_read_tokens: 15000, cache_write_tokens: 500, total_tokens: 28500, cost: 0.15, actual_cost: 0.12 }], observed_at: '2026-11-26T04:00:00Z' }, null, 2),
           },
         },
         {
           id: 'key-info-account', title: l('账号余额与今日用量', 'Account balance and today’s usage'),
-          endpoint: { method: 'GET', path: '/v1/sub2api/account', auth: 'apiKey' },
+          endpoint: { method: 'GET', path: selfServiceAccountPath, auth: 'apiKey' },
           paragraphs: [
-            l('这是整个账号的数字，不是这把密钥的：余额是账号的钱包，今日用量是账号下所有密钥的合计。持有这把密钥的人就能读到这些数字，请像保管钱一样保管密钥；只想让脚本看到单把密钥的用量，用 /v1/sub2api/usage。', 'These are the account’s figures, not this key’s: the balance is the account’s wallet, and today’s usage adds up every key of the account. Anyone holding this key can read them, so keep the key like money. To let a script see only one key’s usage, use /v1/sub2api/usage.'),
+            l(`这是整个账号的数字，不是这把密钥的：余额是账号的钱包，今日用量是账号下所有密钥的合计。持有这把密钥的人就能读到这些数字，请像保管钱一样保管密钥；只想让脚本看到单把密钥的用量，用 ${selfServiceUsagePath}。`, `These are the account’s figures, not this key’s: the balance is the account’s wallet, and today’s usage adds up every key of the account. Anyone holding this key can read them, so keep the key like money. To let a script see only one key’s usage, use ${selfServiceUsagePath}.`),
           ],
           noteTone: 'warning',
           note: l('该接口不返回邮箱、用户名或其他密钥列表，但仍会暴露账号级余额与订阅额度。把密钥交给外部脚本或协作者前，建议在控制台为其设置额度上限、到期时间与 IP 白名单。', 'This endpoint omits email, username and other keys, but it still exposes account-wide balance and subscriptions. Before sharing a key with a script or collaborator, set a quota cap, expiry and IP allow-list in the console.'),
@@ -510,12 +522,12 @@ print(response.json())`,
             { name: 'balance.frozen', type: 'number', description: l('被仍在运行的异步批量任务冻结、暂时不能花的金额，USD。', 'USD held by asynchronous batch jobs that are still running; it cannot be spent meanwhile.') },
             { name: 'subscriptions', type: 'array', description: l('有效订阅，没有时是空数组。每项含 group_id、group_name、expires_at 与 remaining：日、周、月限额里最紧的那个还剩多少（USD）。套餐没有任何限额时没有 remaining，unlimited 为 true。', 'Active subscriptions; an empty array when there are none. Each has group_id, group_name, expires_at and remaining: what is left of the tightest of its daily, weekly and monthly limits (USD). A plan with no limit has no remaining, and unlimited is true.') },
             { name: 'today', type: 'object', description: l('label、start、end（YYYY-MM-DD，同一天）、requests、各类 token、cost（标准价）与 actual_cost（实际扣费），账号下所有密钥合计。', 'label, start and end (YYYY-MM-DD, the same day), requests, the token counts, cost (list price) and actual_cost (what was charged), for all keys of the account together.') },
-            { name: 'timezone', type: 'string', description: l('查询参数，如 Asia/Shanghai，决定「今日」从何时算起，规则与 /v1/sub2api/usage 相同；无效时用站点时区。响应里的 timezone 是实际采用的时区。', 'A query parameter such as Asia/Shanghai that decides when "today" starts, with the same rules as /v1/sub2api/usage; an invalid value falls back to the site timezone. The timezone in the response is the one actually used.') },
+            { name: 'timezone', type: 'string', description: l(`查询参数，如 Asia/Shanghai，决定「今日」从何时算起，规则与 ${selfServiceUsagePath} 相同；无效时用站点时区。响应里的 timezone 是实际采用的时区。`, `A query parameter such as Asia/Shanghai that decides when "today" starts, with the same rules as ${selfServiceUsagePath}; an invalid value falls back to the site timezone. The timezone in the response is the one actually used.`) },
             { name: 'partial', type: 'array', description: l('balance、subscriptions、today 里没能在时限内读出来的块会在这里列出，该块不会出现在响应里，也不会被当成 0 或空。', 'A block among balance, subscriptions and today that could not be read in time is listed here and left out of the response; it is never reported as zero or empty.') },
           ],
           examples: {
-            ...getExamples(origin, '/v1/sub2api/account'),
-            json: JSON.stringify({ object: 'sub2api.account', schema_version: 1, timezone: 'Asia/Shanghai', balance: { wallet: 12.34567891, frozen: 0, unit: 'USD' }, subscriptions: [{ group_id: 5, group_name: 'Claude Pro', expires_at: '2026-12-31T16:00:00Z', remaining: 4.2, unlimited: false }], today: { label: 'today', start: '2026-11-26', end: '2026-11-26', requests: 120, input_tokens: 80000, output_tokens: 24000, cache_read_tokens: 150000, cache_write_tokens: 3000, total_tokens: 257000, cost: 1.25, actual_cost: 0.9 }, observed_at: '2026-11-26T04:00:00Z' }, null, 2),
+            ...getExamples(origin, selfServiceAccountPath),
+            json: JSON.stringify({ object: selfServiceAccountObj, schema_version: 1, timezone: 'Asia/Shanghai', balance: { wallet: 12.34567891, frozen: 0, unit: 'USD' }, subscriptions: [{ group_id: 5, group_name: 'Claude Pro', expires_at: '2026-12-31T16:00:00Z', remaining: 4.2, unlimited: false }], today: { label: 'today', start: '2026-11-26', end: '2026-11-26', requests: 120, input_tokens: 80000, output_tokens: 24000, cache_read_tokens: 150000, cache_write_tokens: 3000, total_tokens: 257000, cost: 1.25, actual_cost: 0.9 }, observed_at: '2026-11-26T04:00:00Z' }, null, 2),
           },
         },
         {
@@ -561,7 +573,7 @@ print(response.json())`,
             l('这些接口属于账号，不属于某把 API 密钥：请求头用登录后得到的 access_token（Authorization: Bearer），API 密钥不能调用它们。令牌默认约 60 分钟有效，用登录时一并返回的 refresh_token 调用 POST /api/v1/auth/refresh 续期。', 'These endpoints belong to your account, not to an API key: send the access_token you receive when you sign in (Authorization: Bearer). An API key cannot call them. The token lasts about 60 minutes by default; renew it with the refresh_token from the same response through POST /api/v1/auth/refresh.'),
             l('本站登录带人机验证，开启了 TOTP 或 Passkey 的账号还要多一步，所以无人值守的脚本通常拿不到令牌。需要自动化时，优先用「用密钥查询自身信息」的四个接口；创建与轮换密钥请在控制台里做。登录令牌的权限远大于 API 密钥，不要写进代码仓库或日志。', 'Sign-in on this site includes a human check, and accounts with TOTP or a Passkey have one more step, so an unattended script usually cannot obtain a token. For automation prefer the four key self-service endpoints, and create or rotate keys in the console. A login token is far more powerful than an API key: keep it out of repositories and logs.'),
           ],
-          note: l('响应统一为 {"code":0,"message":"success","data":…}；出错时 code 非 0，reason 给出机器可读的原因（例如 VERIFY_REQUIRED）。列表接口的 data 是 {items,total,page,page_size,pages}。网关里的 /v1/sub2api/* 接口用的是另一种错误格式（type 与 error 对象），见上一页。', 'Responses share one envelope: {"code":0,"message":"success","data":…}. On failure code is non-zero and reason carries a machine-readable cause such as VERIFY_REQUIRED. List endpoints return {items,total,page,page_size,pages} in data. The /v1/sub2api/* gateway endpoints use a different error format (a type and an error object); see the previous page.'),
+          note: l(`响应统一为 {"code":0,"message":"success","data":…}；出错时 code 非 0，reason 给出机器可读的原因（例如 VERIFY_REQUIRED）。列表接口的 data 是 {items,total,page,page_size,pages}。网关里的 ${selfServiceBase}/* 接口用的是另一种错误格式（type 与 error 对象），见上一页。`, `Responses share one envelope: {"code":0,"message":"success","data":…}. On failure code is non-zero and reason carries a machine-readable cause such as VERIFY_REQUIRED. List endpoints return {items,total,page,page_size,pages} in data. The ${selfServiceBase}/* gateway endpoints use a different error format (a type and an error object); see the previous page.`),
           examples: {
             curl: `curl "${origin}/api/v1/keys?page=1&page_size=20" \\\n  -H "Authorization: Bearer $ACCESS_TOKEN"`,
             shell: `# ${l('access_token 即将过期时用 refresh_token 续期', 'Renew access_token before expiry with refresh_token')}\ncurl -X POST ${origin}/api/v1/auth/refresh \\\n  -H "Content-Type: application/json" \\\n  -d '{"refresh_token":"YOUR_REFRESH_TOKEN"}'`,

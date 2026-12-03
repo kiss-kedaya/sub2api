@@ -629,7 +629,7 @@ func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context) {
 	signals := h.apiKeyService.GetGroupSignals(c.Request.Context(), subject.UserID, groups, time.Now())
 	out := make([]dto.Group, 0, len(groups))
 	for i := range groups {
-		item := dto.GroupFromService(&groups[i])
+		item := dto.GroupFromServiceForUser(&groups[i])
 		dto.ApplyGroupSignals(item, signals[groups[i].ID])
 		out = append(out, *item)
 	}

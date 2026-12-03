@@ -149,7 +149,7 @@ export function billFromUsage(log: AdminUsageLog): CacheBill {
     firstTokenMs: nonnegative(log.first_token_ms), durationMs: nonnegative(log.duration_ms)
   }
 }
-const HISTORY_PREFIX = 'sub2api-group-cache-tests:v1:'
+const HISTORY_PREFIX = 'app-group-cache-tests:v1:'
 const tokenFields = ['input', 'output', 'read', 'write'] as const
 const roundFields = ['index', 'status', 'startedAt', 'requestId', 'responseModel', 'serviceTier', 'firstTextMs', 'durationMs', 'error', 'httpStatus', 'billingState'] as const
 const billFields = ['id', 'requestId', 'groupId', 'accountId', 'model', 'upstreamModel', 'serviceTier', 'reasoningEffort', 'inputCost', 'outputCost', 'readCost', 'writeCost', 'totalCost', 'actualCost', 'multiplier', 'firstTokenMs', 'durationMs'] as const

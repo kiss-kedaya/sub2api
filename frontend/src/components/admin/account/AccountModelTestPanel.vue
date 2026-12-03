@@ -227,7 +227,7 @@ import { STEP_UP_CANCELLED, isStepUpCancelled, localizeStepUpErrorCode } from '@
 type RowStatus = 'idle' | 'running' | 'success' | 'failed' | 'skipped'
 type TestScope = 'all' | 'selected'
 
-const CONCURRENCY_STORAGE_KEY = 'sub2api.accountModelTest.concurrency'
+const CONCURRENCY_STORAGE_KEY = 'app.accountModelTest.concurrency'
 
 interface ModelTestRow extends AccountModelTestOutput {
   key: string

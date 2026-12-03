@@ -104,15 +104,18 @@ export interface ModelPlazaGroup {
   tool_rate_multiplier?: number
   /** 分组是否启用长上下文阶梯计费；false 时实付列只展示最低档，官方阶梯仅供参考。 */
   long_context_pricing_enabled: boolean
+  wallet_mode?: 'bonus_only' | null
   models: PlazaModel[]
   /** 降智检测状态；未开启检测的分组省略。'healthy' | 'suspect' */
   quality_status?: 'healthy' | 'suspect'
 }
 
 export interface ModelPlazaResponse {
-  /** 管理员配置的全局价格说明或分站自定义价格说明（Markdown）。 */
+  /** 管理员配置的全局价格说明或自定义价格说明（Markdown）。 */
   description: string
-  /** 为 true 时表示当前价格说明来自分站站长自定义内容，前端渲染需禁用外链图片。 */
+  /** 为 true 时表示当前价格说明来自站点自定义内容，前端渲染需禁用外链图片。 */
+  custom_description?: boolean
+  /** 兼容字段 */
   description_is_subsite?: boolean
   groups: ModelPlazaGroup[]
 }

@@ -93,8 +93,31 @@ type keyInfoResponse struct {
 	ObservedAt       time.Time         `json:"observed_at"`
 }
 
+func useNeutralSelfServiceObject(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	if c.Request.URL != nil {
+		p := c.Request.URL.Path
+		if p == "/v1/account" || strings.HasPrefix(p, "/v1/account/") {
+			return true
+		}
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	return false
+}
+
+func keySelfServiceObjectName(c *gin.Context, neutralObject, legacyObject string) string {
+	if useNeutralSelfServiceObject(c) {
+		return neutralObject
+	}
+	return legacyObject
+}
+
 // KeyInfo returns what the authenticated API key is.
-// GET /v1/sub2api/key
+// GET /v1/sub2api/key (alias: GET /v1/account/key)
 func (h *GatewayHandler) KeyInfo(c *gin.Context) {
 	apiKey, ok := h.keyInfoSubject(c)
 	if !ok {
@@ -102,7 +125,7 @@ func (h *GatewayHandler) KeyInfo(c *gin.Context) {
 	}
 	now := timezone.Now()
 	resp := keyInfoResponse{
-		Object:           "sub2api.key",
+		Object:           keySelfServiceObjectName(c, "account.key", "sub2api.key"),
 		SchemaVersion:    keyInfoSchemaVersion,
 		ID:               apiKey.ID,
 		Name:             apiKey.Name,
@@ -387,7 +410,7 @@ func (h *GatewayHandler) KeyGroups(c *gin.Context) {
 
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, keyInfoGroupsResponse{
-		Object:        "sub2api.key_groups",
+		Object:        keySelfServiceObjectName(c, "account.key_groups", "sub2api.key_groups"),
 		SchemaVersion: keyInfoSchemaVersion,
 		Groups:        out,
 		Timezone:      timezone.Location().String(),
@@ -642,7 +665,7 @@ func (h *GatewayHandler) KeyUsage(c *gin.Context) {
 
 	statsCtx, cancel := context.WithTimeout(c.Request.Context(), keyInfoQueryBudget*2)
 	defer cancel()
-	resp := keyUsageResponse{Object: "sub2api.key_usage", SchemaVersion: keyInfoSchemaVersion, Timezone: loc.String(), ObservedAt: now.UTC()}
+	resp := keyUsageResponse{Object: keySelfServiceObjectName(c, "account.key_usage", "sub2api.key_usage"), SchemaVersion: keyInfoSchemaVersion, Timezone: loc.String(), ObservedAt: now.UTC()}
 	partial := make([]string, 0, 3)
 
 	block := func(label string, start, endExclusive time.Time) (keyUsageBlock, bool) {

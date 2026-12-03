@@ -26,6 +26,7 @@ const BACKEND_MODE_CALLBACK_PATHS = [
   '/auth/wechat/callback',
   '/auth/wechat/payment/callback',
   '/auth/subsite-callback',
+  '/auth/handoff-callback',
 ]
 const BACKEND_MODE_PENDING_AUTH_PATHS = ['/register', '/email-verify']
 
@@ -50,6 +51,7 @@ router.beforeEach(async (to, _from, next) => {
   if (typeof window !== 'undefined') navigationLoading.startNavigation()
 
   const authStore = useAuthStore()
+  const appStore = useAppStore()
 
   // Restore auth state from localStorage on first navigation (page refresh)
   if (!authInitialized && restoreAuth) {
@@ -57,10 +59,27 @@ router.beforeEach(async (to, _from, next) => {
     authInitialized = true
   }
 
+  // Silently hide main-site-only routes on isolated tenant hosts BEFORE loading
+  // any scoped locale chunks or lazy route views (never reveal main-site-only copy).
+  if (to.meta.mainSiteOnly === true) {
+    if (!appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate) {
+      try {
+        await appStore.fetchPublicSettings()
+      } catch (error) {
+        console.warn('Failed to load public settings in route guard', error)
+      }
+    }
+    if (appStore.isSubsite || authStore.isSubsiteUser) {
+      next(authStore.isAuthenticated ? '/dashboard' : '/home')
+      return
+    }
+  }
+
   // Load route/role-scoped locale chunks on demand before resolving titles or mounting views.
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
   const requiresAdmin = to.meta.requiresAdmin === true
-  const localeScopes = resolveRouteLocaleScopes(to.path, authStore.isAuthenticated, authStore.isAdmin)
+  const isTenantIsolated = appStore.isSubsite || authStore.isSubsiteUser
+  const localeScopes = resolveRouteLocaleScopes(to.path, authStore.isAuthenticated, authStore.isAdmin, isTenantIsolated)
   if (localeScopes.length > 0) {
     try {
       await ensureLocaleScopes(localeScopes)
@@ -74,7 +93,6 @@ router.beforeEach(async (to, _from, next) => {
   }
 
   // Set page title
-  const appStore = useAppStore()
   applyDocumentTitle(to)
 
   if (to.path === '/setup') {

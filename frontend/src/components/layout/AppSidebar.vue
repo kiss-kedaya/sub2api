@@ -192,7 +192,7 @@ const sidebarNavRef = ref<HTMLElement | null>(null)
 const homePath = computed(() => authStore.isAdminObserver ? '/admin/usage' : isAdmin.value ? '/admin/dashboard' : '/dashboard')
 
 // Site settings from appStore (cached, no flicker)
-const isSubsite = computed(() => appStore.subsiteId > 0)
+const isSubsite = computed(() => appStore.isSubsite)
 const siteName = computed(() =>
   resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
     isSubsite: isSubsite.value,
@@ -219,7 +219,7 @@ const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
 const flagSubsiteOwner = () =>
-  appStore.subsiteId === 0 && !authStore.isSubsiteUser && ownsSubsite.value && !showSubsiteSecondaryEntry.value
+  !appStore.isSubsite && !authStore.isSubsiteUser && ownsSubsite.value && !showSubsiteSecondaryEntry.value
 
 // This custom menu is embedded into /purchase and should not appear as a second sidebar entry.
 const RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
@@ -571,7 +571,7 @@ const showSubsiteSecondaryEntry = computed(() => {
   if (!authStore.user) return false
   if (authStore.isAdminObserver) return false
   if (appStore.backendModeEnabled && !isAdmin.value) return false
-  if (appStore.subsiteId > 0 || authStore.isSubsiteUser) return false
+  if (appStore.isSubsite || authStore.isSubsiteUser) return false
   if (authStore.isSimpleMode) return false
   const enabled = isFeatureFlagEnabled(FeatureFlags.subsiteSelfApply)
   return enabled || ownsSubsiteResolved.value || subsiteAppPending.value
@@ -645,7 +645,7 @@ watch(
   (userId, prevUserId) => {
     if (userId !== prevUserId) {
       void refreshSubsiteOwnerAccess()
-      if (authStore.user && !authStore.isAdminObserver && appStore.subsiteId === 0 && !authStore.isSubsiteUser && !ownsSubsite.value) {
+      if (authStore.user && !authStore.isAdminObserver && !appStore.isSubsite && !authStore.isSubsiteUser && !ownsSubsite.value) {
         void refreshSubsiteApplicationAccess()
       }
     }
@@ -655,7 +655,7 @@ watch(
 onMounted(() => {
   void refreshBatchImageAccess()
   void refreshSubsiteOwnerAccess()
-  if (authStore.user && !authStore.isAdminObserver && appStore.subsiteId === 0 && !authStore.isSubsiteUser && !ownsSubsite.value) {
+  if (authStore.user && !authStore.isAdminObserver && !appStore.isSubsite && !authStore.isSubsiteUser && !ownsSubsite.value) {
     void refreshSubsiteApplicationAccess()
   }
   if (authStore.user && !authStore.isSimpleMode && !appStore.backendModeEnabled && isFeatureFlagEnabled(FeatureFlags.teams)) {

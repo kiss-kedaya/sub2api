@@ -109,13 +109,17 @@ func TestFrontendServer_MultiTenantAndMultiDomainIsolation(t *testing.T) {
 	sub10B := &service.SubsiteTenant{ID: 10, Status: service.SubsiteStatusActive, Domain: "b.example.com", DomainStatus: service.SubsiteDomainStatusActive, SiteName: "Alpha"}
 
 	respA := serveForTenant(sub10A)
-	require.Contains(t, respA.Body.String(), `"subsite_domain":"a.example.com"`)
+	require.Contains(t, respA.Body.String(), `"tenant_isolated":true`)
+	require.NotContains(t, respA.Body.String(), `"subsite_domain"`)
+	require.NotContains(t, respA.Body.String(), `"subsite_id"`)
 	require.Contains(t, respA.Body.String(), `"api_base_url":"https://a.example.com"`)
 	require.Contains(t, respA.Header().Get("Vary"), "Host")
 
 	// Second domain on the SAME subsite ID must NOT collide with first domain's cache entry.
 	respB := serveForTenant(sub10B)
-	require.Contains(t, respB.Body.String(), `"subsite_domain":"b.example.com"`)
+	require.Contains(t, respB.Body.String(), `"tenant_isolated":true`)
+	require.NotContains(t, respB.Body.String(), `"subsite_domain"`)
+	require.NotContains(t, respB.Body.String(), `"subsite_id"`)
 	require.Contains(t, respB.Body.String(), `"api_base_url":"https://b.example.com"`)
 	require.NotEqual(t, respA.Header().Get("ETag"), respB.Header().Get("ETag"))
 	require.Equal(t, 3, provider.calls)
@@ -256,6 +260,7 @@ func TestSubsiteHTMLInjection_TitleFaviconAndAppConfigWhiteLabel(t *testing.T) {
 			"subsite_id":42,
 			"subsite_domain":"portal.partner.test",
 			"oauth_broker_origin":"https://broker.example.test",
+			"oauth_custom_providers":["github"],
 			"subsite_footer_text":"Partner Footer",
 			"subsite_contact_url":"https://t.me/partner",
 			"doc_url":"https://docs.main.test",
@@ -272,19 +277,31 @@ func TestSubsiteHTMLInjection_TitleFaviconAndAppConfigWhiteLabel(t *testing.T) {
 
 		require.Equal(t, "portal.partner.test", out["site_name"])
 		require.Equal(t, "/site-logo", out["site_logo"])
-		require.Equal(t, "2.3.170", out["version"])
-		require.Equal(t, float64(42), out["subsite_id"])
-		require.Equal(t, "portal.partner.test", out["subsite_domain"])
+		require.Equal(t, true, out["tenant_isolated"])
 		require.Equal(t, "https://broker.example.test", out["oauth_broker_origin"])
-		require.Equal(t, "Partner Footer", out["subsite_footer_text"])
-		require.Equal(t, "https://t.me/partner", out["subsite_contact_url"])
+		require.Equal(t, "Partner Footer", out["site_footer_text"])
+		require.Equal(t, "https://t.me/partner", out["site_contact_url"])
+		require.Equal(t, []any{"github"}, out["oauth_providers"])
+
+		// Zero-trace white-label: platform version & subsite_* keys must never appear on subsite HTML.
+		for _, stripped := range []string{
+			"version",
+			"subsite_id",
+			"subsite_domain",
+			"subsite_footer_text",
+			"subsite_contact_url",
+			"subsite_self_apply_enabled",
+			"oauth_custom_providers",
+		} {
+			_, exists := out[stripped]
+			require.False(t, exists, "key %q must be stripped from subsite injected config", stripped)
+		}
 
 		require.Equal(t, "", out["doc_url"])
 		require.Equal(t, "", out["home_content"])
 		require.Equal(t, false, out["purchase_subscription_enabled"])
 		require.Equal(t, "", out["purchase_subscription_url"])
 		require.Equal(t, "", out["balance_low_notify_recharge_url"])
-		require.Equal(t, false, out["subsite_self_apply_enabled"])
 		require.Empty(t, out["custom_menu_items"])
 	})
 }
@@ -374,4 +391,46 @@ func TestFrontendServer_SubsiteFallbackHTMLOnProviderError(t *testing.T) {
 	require.NotContains(t, strings.ToLower(body), "sub2api")
 	require.NotContains(t, body, `href="/logo.svg"`)
 	require.Contains(t, body, `href="data:image/svg+xml;base64,`)
+	require.NotContains(t, strings.ToLower(body), "subsite")
+	require.NotContains(t, strings.ToLower(body), "kedaya")
+}
+
+func TestFrontendServer_SubsiteHTMLZeroTraceWhiteLabel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	provider := &tenantAwareInjectionProvider{}
+	server, err := NewFrontendServer(provider)
+	require.NoError(t, err)
+	server.baseHTML = []byte(`<!doctype html><html><head><link rel="icon" type="image/svg+xml" href="/logo.svg" /><title>Sub2API - AI API Gateway</title></head><body><div id="app"></div></body></html>`)
+
+	tenant := &service.SubsiteTenant{
+		ID:           91,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "cloud.partner-zero.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Partner Zero",
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+	c.Request = req
+	c.Set(middleware.CSPNonceKey, "test-nonce")
+
+	server.serveIndexHTML(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	body := w.Body.String()
+	require.Contains(t, body, `"tenant_isolated":true`)
+	require.Contains(t, body, `"site_name":"Partner Zero"`)
+	for _, forbidden := range []string{
+		"subsite",
+		"sub2api",
+		"kedaya",
+		"is_self_operated",
+		"self_operated_funding_mode",
+		"show_on_subsites",
+		"主站",
+		"分站",
+	} {
+		require.NotContains(t, strings.ToLower(body), forbidden, "subsite rendered HTML leaked forbidden token %q", forbidden)
+	}
 }

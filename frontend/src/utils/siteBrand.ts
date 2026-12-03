@@ -19,7 +19,7 @@ export interface EffectiveApiBaseUrlOptions {
 }
 
 const GENERIC_DEFAULT_BRAND = 'sub2api'
-const DEFAULT_MAIN_SITE_NAME = 'Sub2API'
+const DEFAULT_MAIN_SITE_NAME = 'AI API Gateway'
 const DEFAULT_SUBSITE_DISPLAY_NAME = 'API Gateway'
 const DEFAULT_SUBSITE_SLUG = 'gateway'
 
@@ -111,7 +111,12 @@ export function resolveSiteProviderSlug(
   options: SiteProviderSlugOptions = {},
 ): string {
   const isSubsite = Boolean(options.isSubsite)
-  const nameSlug = normalizeIdentifierSlug(siteName ?? '')
+  const trimmedName = (siteName ?? '').trim()
+  const isDefaultMainName = trimmedName.toLowerCase() === DEFAULT_MAIN_SITE_NAME.toLowerCase()
+  if (!isSubsite && isDefaultMainName) {
+    return options.defaultSlug || DEFAULT_SUBSITE_SLUG
+  }
+  const nameSlug = isDefaultMainName ? '' : normalizeIdentifierSlug(trimmedName)
   if (nameSlug && (!isSubsite || !nameSlug.includes(GENERIC_DEFAULT_BRAND))) {
     return nameSlug
   }
@@ -130,7 +135,7 @@ export function resolveSiteProviderSlug(
   if (options.defaultSlug) {
     return options.defaultSlug
   }
-  return (siteName ?? '').trim() ? DEFAULT_SUBSITE_SLUG : GENERIC_DEFAULT_BRAND
+  return DEFAULT_SUBSITE_SLUG
 }
 
 /**

@@ -38,6 +38,21 @@ type RedeemResponse struct {
 	NewConcurrency *int     `json:"new_concurrency,omitempty"`
 }
 
+func sanitizeUserRedeemCodeDTO(item *dto.RedeemCode) *dto.RedeemCode {
+	if item == nil {
+		return nil
+	}
+	item.SubsiteID = nil
+	if item.Type == service.RedeemTypeSubsiteBonus {
+		item.Type = "bonus"
+	}
+	if item.NewSubsiteBonusBalance != nil {
+		item.NewBonusBalance = item.NewSubsiteBonusBalance
+		item.NewSubsiteBonusBalance = nil
+	}
+	return item
+}
+
 // Redeem handles redeeming a code
 // POST /api/v1/redeem
 func (h *RedeemHandler) Redeem(c *gin.Context) {
@@ -59,7 +74,7 @@ func (h *RedeemHandler) Redeem(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.RedeemCodeFromService(result))
+	response.Success(c, sanitizeUserRedeemCodeDTO(dto.RedeemCodeFromService(result)))
 }
 
 // GetHistory returns the user's redemption history
@@ -99,7 +114,7 @@ func (h *RedeemHandler) GetHistory(c *gin.Context) {
 		}
 		out := make([]dto.RedeemCode, 0, len(codes))
 		for i := range codes {
-			out = append(out, *dto.RedeemCodeFromService(&codes[i]))
+			out = append(out, *sanitizeUserRedeemCodeDTO(dto.RedeemCodeFromService(&codes[i])))
 		}
 		response.Paginated(c, out, result.Total, page, pageSize)
 		return
@@ -116,7 +131,7 @@ func (h *RedeemHandler) GetHistory(c *gin.Context) {
 
 	out := make([]dto.RedeemCode, 0, len(codes))
 	for i := range codes {
-		out = append(out, *dto.RedeemCodeFromService(&codes[i]))
+		out = append(out, *sanitizeUserRedeemCodeDTO(dto.RedeemCodeFromService(&codes[i])))
 	}
 	response.Success(c, out)
 }

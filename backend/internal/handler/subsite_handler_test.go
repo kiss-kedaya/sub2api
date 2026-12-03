@@ -321,8 +321,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
 
-	// 3b. POST /subsite-ticket rejects main-site user (403 SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN)
-	// and cross-subsite user (403 SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN)
+	// 3b. POST /subsite-ticket rejects main-site user and cross-subsite user with neutral INVALID_CREDENTIALS
 	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
@@ -331,7 +330,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 89})
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "INVALID_CREDENTIALS")
 
 	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
 	w = httptest.NewRecorder()
@@ -341,7 +340,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 90})
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "INVALID_CREDENTIALS")
 
 	// 4. POST /subsite-ticket mints 30s opaque ticket for interactive JWT user belonging to subsite 1
 	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
@@ -869,7 +868,7 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	h.SetConsoleService(consoleSvc)
 	settingH := NewSettingHandler(settingSvc, "2.4.7")
 
-	// 1. PublicSettings & SSR injection report subsite_self_apply_enabled=true on main site, false on subsite.
+	// 1. PublicSettings & SSR injection report subsite_self_apply_enabled=true on main site, omitted on subsite.
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
@@ -886,13 +885,15 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
 	settingH.GetPublicSettings(c)
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"subsite_self_apply_enabled":false`)
+	require.NotContains(t, w.Body.String(), "subsite_self_apply_enabled")
+	require.Contains(t, w.Body.String(), `"tenant_isolated":true`)
 
 	inj, err := settingSvc.GetPublicSettingsForInjection(service.WithSubsiteTenant(context.Background(), tenant))
 	require.NoError(t, err)
 	injPayload, ok := inj.(*service.PublicSettingsInjectionPayload)
 	require.True(t, ok)
-	require.False(t, injPayload.SubsiteSelfApplyEnabled)
+	require.Nil(t, injPayload.SubsiteSelfApplyEnabled)
+	require.True(t, injPayload.TenantIsolated)
 
 	// 2. uak_ personal API key is rejected (403) on both GET and POST.
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
@@ -910,7 +911,7 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 		require.Contains(t, w.Body.String(), "PERSONAL_API_KEY_FORBIDDEN")
 	}
 
-	// 3. Active subsite domain tenant is rejected (403 SUBSITE_MAIN_SITE_ONLY) on both GET and POST.
+	// 3. Active subsite domain tenant returns neutral 404 NOT_FOUND on both GET and POST.
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		w = httptest.NewRecorder()
 		c, _ = gin.CreateTestContext(w)
@@ -923,8 +924,9 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 		} else {
 			h.SubmitMyApplication(c)
 		}
-		require.Equal(t, http.StatusForbidden, w.Code)
-		require.Contains(t, w.Body.String(), "SUBSITE_MAIN_SITE_ONLY")
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.Contains(t, w.Body.String(), `"code":"NOT_FOUND"`)
+		require.NotContains(t, w.Body.String(), "SUBSITE")
 	}
 
 	// 4. Downstream subsite user (subsite_id != nil) sees blocked GET status and gets 403 on POST.

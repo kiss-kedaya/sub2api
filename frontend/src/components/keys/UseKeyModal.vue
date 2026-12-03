@@ -380,6 +380,7 @@ interface AmbientAppState {
   siteName?: string
   cachedPublicSettings?: {
     site_name?: string
+    tenant_isolated?: boolean
     subsite_id?: number
     subsite_domain?: string
   } | null
@@ -392,29 +393,37 @@ const ambientApp = computed(() => {
       ? (window as Window & {
           __APP_CONFIG__?: {
             site_name?: string
+            tenant_isolated?: boolean
             subsite_id?: number
             subsite_domain?: string
           }
         }).__APP_CONFIG__
       : undefined
+  const tenantIsolated = Boolean(
+    fromPinia?.cachedPublicSettings?.tenant_isolated ?? fromWindow?.tenant_isolated
+  )
+  const subsiteId =
+    fromPinia?.cachedPublicSettings?.subsite_id ??
+    fromWindow?.subsite_id ??
+    0
   return {
     siteName:
       fromPinia?.cachedPublicSettings?.site_name ||
       fromPinia?.siteName ||
       fromWindow?.site_name ||
       '',
-    subsiteId:
-      fromPinia?.cachedPublicSettings?.subsite_id ??
-      fromWindow?.subsite_id ??
-      0,
+    tenantIsolated,
+    subsiteId,
     subsiteDomain:
       fromPinia?.cachedPublicSettings?.subsite_domain ||
       fromWindow?.subsite_domain ||
-      ''
+      (tenantIsolated && typeof window !== 'undefined' ? window.location.hostname : '')
   }
 })
 
-const isSubsite = computed(() => Boolean(props.isSubsite) || ambientApp.value.subsiteId > 0)
+const isSubsite = computed(
+  () => Boolean(props.isSubsite) || ambientApp.value.tenantIsolated || ambientApp.value.subsiteId > 0
+)
 const effectiveBaseUrl = computed(() => {
   const resolved = resolveEffectiveApiBaseUrl(props.baseUrl, {
     isSubsite: isSubsite.value,

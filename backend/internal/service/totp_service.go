@@ -139,7 +139,7 @@ const (
 	totpLoginTTL    = 5 * time.Minute
 	totpAttemptsTTL = 15 * time.Minute
 	maxTotpAttempts = 5
-	totpIssuer      = "Sub2API"
+	totpIssuer      = "AI API Gateway"
 	// totpLoginReplayTTL 覆盖 TOTP 校验窗口（±1 个 30s 步长 = 90s）并留出余量：
 	// 窗口内同一个码第二次用于登录会被拒绝。
 	totpLoginReplayTTL = 5 * time.Minute

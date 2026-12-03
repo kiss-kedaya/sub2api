@@ -142,7 +142,7 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 		sendCtx = WithoutSubsiteTenant(ctx)
 	}
 
-	siteName := "Sub2API"
+	siteName := defaultSiteName
 	if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(sendCtx)
 	} else if tenant, ok := SubsiteTenantFromContext(sendCtx); ok && tenant != nil && tenant.IsActive() {

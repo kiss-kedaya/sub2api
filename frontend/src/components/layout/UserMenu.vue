@@ -115,7 +115,7 @@ const avatar = computed(() => ({
 }))
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
-const isSubsite = computed(() => appStore.subsiteId > 0)
+const isSubsite = computed(() => appStore.isSubsite)
 const contactInfo = computed(() => (appStore.contactInfo || '').trim())
 const contactUrl = computed(() =>
   sanitizeHttpsUrl(appStore.subsiteContactUrl) || sanitizeHttpsUrl(contactInfo.value)

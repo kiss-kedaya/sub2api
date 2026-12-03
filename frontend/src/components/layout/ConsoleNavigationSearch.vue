@@ -57,7 +57,7 @@ interface Destination {
 
 // The same permission and feature-flag rules as AppSidebar; only the presentation changed.
 const destinations = computed((): Destination[] => {
-  const isMainSiteUser = app.subsiteId === 0 && !auth.isSubsiteUser
+  const isMainSiteUser = !app.isSubsite && !auth.isSubsiteUser
   const ownsSubsiteResolved = isMainSiteUser && (ownsSubsite.value || subsiteAppOwns.value)
   const showSubsiteApply =
     !auth.isSimpleMode &&

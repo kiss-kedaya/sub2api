@@ -99,6 +99,8 @@ export interface User {
   balance_notify_threshold: number | null
   balance_notify_extra_emails: NotifyEmailEntry[]
   subscriptions?: UserSubscription[] // User's active subscriptions
+  tenant_isolated?: boolean
+  bonus_balance?: number
   subsite_id?: number | null
   is_subsite_user?: boolean
   owns_subsite?: boolean
@@ -333,6 +335,10 @@ export interface PublicSettings {
   theme_radius?: number
   theme_font?: string
   theme_default_mode?: 'system' | 'light' | 'dark' | string
+  tenant_isolated?: boolean
+  site_footer_text?: string
+  site_contact_url?: string
+  oauth_providers?: string[]
   subsite_id?: number
   subsite_domain?: string
   oauth_broker_origin?: string
@@ -708,6 +714,7 @@ export interface Group {
   is_new?: boolean
   launched_at?: string | null
   launch_rate?: number | null
+  wallet_mode?: 'bonus_only' | null
   is_self_operated?: boolean
   self_operated_funding_mode?: 'bonus_only' | 'balance_only' | null
 }
@@ -2076,7 +2083,7 @@ export interface CodexSessionImportResult {
 
 // ==================== Usage & Redeem Types ====================
 
-export type RedeemCodeType = 'balance' | 'concurrency' | 'subscription' | 'invitation' | 'subsite_bonus'
+export type RedeemCodeType = 'balance' | 'concurrency' | 'subscription' | 'invitation' | 'bonus' | 'subsite_bonus'
 export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2' | 'cyber' | 'live' | 'claude_refusal'
 export type ImageSizeSource = 'output' | 'input' | 'default' | 'legacy'
 export type ImageSizeBreakdown = Record<string, number>
@@ -2249,7 +2256,8 @@ export interface RedeemCode {
   validity_days?: number // 订阅类型专用
   new_balance?: number // 余额兑换后后端权威账户余额
   new_concurrency?: number // 并发兑换后后端权威账户并发
-  new_subsite_bonus_balance?: number // 分站赠金兑换后后端权威分站赠金余额
+  new_bonus_balance?: number // 赠金兑换后后端权威赠金余额
+  new_subsite_bonus_balance?: number // 兼容字段：赠金兑换后后端权威赠金余额
   subsite_id?: number
   user?: User
   group?: Group // 关联的分组

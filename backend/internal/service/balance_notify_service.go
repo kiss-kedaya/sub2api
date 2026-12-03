@@ -26,7 +26,7 @@ const (
 	quotaDimWeekly = "weekly"
 	quotaDimTotal  = "total"
 
-	defaultSiteName = "Sub2API"
+	defaultSiteName = "AI API Gateway"
 
 	// balanceLowRepeatPushInterval is the minimum interval between consecutive
 	// Bark phone pushes while a user remains below their balance threshold.

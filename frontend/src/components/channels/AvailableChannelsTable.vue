@@ -104,7 +104,7 @@
                     always-show-rate
                   />
                   <span
-                    v-if="g.self_operated_funding_mode === 'bonus_only'"
+                    v-if="(g.wallet_mode ?? g.self_operated_funding_mode) === 'bonus_only'"
                     class="inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
                     :title="t('availableChannels.fundingModeBonusOnlyTooltip')"
                     data-test="channel-funding-mode-badge"
@@ -146,7 +146,7 @@
                     always-show-rate
                   />
                   <span
-                    v-if="g.self_operated_funding_mode === 'bonus_only'"
+                    v-if="(g.wallet_mode ?? g.self_operated_funding_mode) === 'bonus_only'"
                     class="inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
                     :title="t('availableChannels.fundingModeBonusOnlyTooltip')"
                     data-test="channel-funding-mode-badge"
@@ -259,7 +259,7 @@
                         always-show-rate
                       />
                       <span
-                        v-if="g.self_operated_funding_mode === 'bonus_only'"
+                        v-if="(g.wallet_mode ?? g.self_operated_funding_mode) === 'bonus_only'"
                         class="inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
                         :title="t('availableChannels.fundingModeBonusOnlyTooltip')"
                       >
@@ -301,7 +301,7 @@
                         always-show-rate
                       />
                       <span
-                        v-if="g.self_operated_funding_mode === 'bonus_only'"
+                        v-if="(g.wallet_mode ?? g.self_operated_funding_mode) === 'bonus_only'"
                         class="inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
                         :title="t('availableChannels.fundingModeBonusOnlyTooltip')"
                       >

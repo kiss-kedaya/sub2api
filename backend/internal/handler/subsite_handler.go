@@ -42,6 +42,13 @@ func (h *SubsiteHandler) requireMainSiteInteractiveUser(c *gin.Context) (int64, 
 	if c == nil || c.Request == nil {
 		return 0, false
 	}
+	if tenant, hasTenant := service.SubsiteTenantFromContext(c.Request.Context()); hasTenant && tenant != nil && tenant.ID > 0 {
+		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+			"code":    "NOT_FOUND",
+			"message": "Not found",
+		})
+		return 0, false
+	}
 	authMethod := strings.TrimSpace(c.GetString("auth_method"))
 	if authMethod == service.AuditAuthMethodUserAPIKey || (authMethod != "" && authMethod != service.AuditAuthMethodJWT) {
 		response.ErrorFrom(c, infraerrors.Forbidden(
@@ -53,10 +60,6 @@ func (h *SubsiteHandler) requireMainSiteInteractiveUser(c *gin.Context) (int64, 
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "User not authenticated")
-		return 0, false
-	}
-	if tenant, hasTenant := service.SubsiteTenantFromContext(c.Request.Context()); hasTenant && tenant != nil && tenant.ID > 0 {
-		response.ErrorFrom(c, service.ErrSubsiteMainSiteOnly)
 		return 0, false
 	}
 	return subject.UserID, true
@@ -201,7 +204,6 @@ func (h *SubsiteHandler) authorizeTLSAskRequest(c *gin.Context) bool {
 
 type subsiteBonusLedgerEntryDTO struct {
 	ID            int64   `json:"id"`
-	SubsiteID     int64   `json:"subsite_id"`
 	UserID        int64   `json:"user_id"`
 	Action        string  `json:"action"`
 	Amount        float64 `json:"amount"`
@@ -215,8 +217,8 @@ type subsiteBonusLedgerEntryDTO struct {
 	CreatedAt     string  `json:"created_at"`
 }
 
-// GetMySubsiteBonus returns the authenticated subsite user's isolated bonus wallet & ledger.
-// GET /api/v1/user/subsite-bonus
+// GetMySubsiteBonus returns the authenticated user's isolated bonus wallet & ledger.
+// GET /api/v1/user/bonus-wallet (alias: /api/v1/user/subsite-bonus)
 func (h *SubsiteHandler) GetMySubsiteBonus(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
@@ -243,7 +245,6 @@ func (h *SubsiteHandler) GetMySubsiteBonus(c *gin.Context) {
 		after, _ := entry.BalanceAfter.Float64()
 		items = append(items, subsiteBonusLedgerEntryDTO{
 			ID:            entry.ID,
-			SubsiteID:     entry.SubsiteID,
 			UserID:        entry.UserID,
 			Action:        entry.Action,
 			Amount:        amt,
@@ -262,7 +263,6 @@ func (h *SubsiteHandler) GetMySubsiteBonus(c *gin.Context) {
 		total = overview.Pagination.Total
 	}
 	response.Success(c, gin.H{
-		"subsite_id":     overview.SubsiteID,
 		"balance":        overview.Balance,
 		"total_redeemed": overview.TotalRedeemed,
 		"total_consumed": overview.TotalConsumed,

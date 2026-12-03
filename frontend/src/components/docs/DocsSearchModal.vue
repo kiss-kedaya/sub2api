@@ -68,6 +68,7 @@
               <li v-for="(item, idx) in results" :key="item.key" role="option" :aria-selected="idx === selectedIndex">
                 <button
                   type="button"
+                  :data-search-result-index="idx"
                   :data-testid="`docs-search-result-${idx}`"
                   class="flex w-full items-start gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors"
                   :class="idx === selectedIndex
@@ -300,7 +301,7 @@ function moveSelection(delta: number) {
   if (!results.value.length) return
   selectedIndex.value = (selectedIndex.value + delta + results.value.length) % results.value.length
   void nextTick(() => {
-    const el = listRef.value?.querySelector(`[data-testid="docs-search-result-${selectedIndex.value}"]`)
+    const el = listRef.value?.querySelector(`[data-search-result-index="${selectedIndex.value}"]`)
     if (el instanceof HTMLElement && typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ block: 'nearest' })
     }

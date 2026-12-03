@@ -623,12 +623,14 @@ async function startBinding(provider: UserAuthProvider): Promise<void> {
     }
   }
   const isCustomSubsiteProvider = isSubsiteCustomOAuthProvider(provider, {
+    tenant_isolated: appStore.isSubsite,
     subsite_id: appStore.subsiteId,
+    oauth_providers: appStore.oauthCustomProviders,
     oauth_custom_providers: appStore.cachedPublicSettings?.oauth_custom_providers,
   })
   const isCrossOriginSubsite =
     !isCustomSubsiteProvider &&
-    appStore.subsiteId > 0 &&
+    appStore.isSubsite &&
     Boolean(brokerOrigin) &&
     (!currentOrigin || brokerOrigin !== currentOrigin)
   if (isCrossOriginSubsite) {

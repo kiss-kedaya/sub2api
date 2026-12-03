@@ -94,7 +94,9 @@ const descriptionHtml = computed(() => {
   if (!md) return ''
   return sanitizeMarkdownHtml(
     marked.parse(md) as string,
-    props.response?.description_is_subsite ? { forbidExternalImages: true } : undefined
+    props.response?.custom_description || props.response?.description_is_subsite
+      ? { forbidExternalImages: true }
+      : undefined
   )
 })
 

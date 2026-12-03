@@ -350,7 +350,7 @@
               <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
               <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
               <UBadge
-                v-if="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only'"
+                v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
                 color="success"
                 variant="subtle"
                 size="xs"
@@ -397,7 +397,7 @@
                 :show-rate-change="showRateChangeFor(groupForKey(row, primaryGroupId(row)))"
               />
               <UBadge
-                v-if="groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode === 'bonus_only'"
+                v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
                 color="success"
                 variant="subtle"
                 size="xs"
@@ -2431,7 +2431,11 @@ const groupStatusClasses = ref<Record<number, string>>({})
 const publicSettings = ref<PublicSettings | null>(null)
 const customEndpoints = ref<CustomEndpoint[]>([])
 const isSubsiteContext = computed(
-  () => appStore.subsiteId > 0 || (publicSettings.value?.subsite_id ?? 0) > 0 || authStore.isSubsiteUser
+  () =>
+    appStore.isSubsite ||
+    Boolean(publicSettings.value?.tenant_isolated) ||
+    (publicSettings.value?.subsite_id ?? 0) > 0 ||
+    authStore.isSubsiteUser
 )
 const effectiveSubsiteDomain = computed(
   () => publicSettings.value?.subsite_domain || appStore.subsiteDomain || ''
@@ -2630,7 +2634,7 @@ const groupOptions = computed(() =>
     signals: group,
     showRateChange: showRateChangeFor(group),
     isSelfOperated: Boolean(group.is_self_operated),
-    selfOperatedFundingMode: group.self_operated_funding_mode ?? null
+    selfOperatedFundingMode: group.wallet_mode ?? group.self_operated_funding_mode ?? null
   }))
 )
 

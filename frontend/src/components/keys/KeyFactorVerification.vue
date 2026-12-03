@@ -204,11 +204,16 @@ const accountUsername = computed(
 
 // 记住「上次用哪种方式验证」，下次默认选它。只存方式名（password / totp / passkey），
 // 绝不存密码：密码的保存和自动填充交给浏览器自己的密码管理器。
-const REMEMBERED_METHOD_KEY = 'sub2api.key_verify_method'
+const REMEMBERED_METHOD_KEY = 'app.key_verify_method'
+const LEGACY_REMEMBERED_METHOD_KEY = 'sub2api.key_verify_method'
 
 const readRememberedMethod = (): string => {
   try {
-    return window.localStorage.getItem(REMEMBERED_METHOD_KEY) ?? ''
+    return (
+      window.localStorage.getItem(REMEMBERED_METHOD_KEY) ??
+      window.localStorage.getItem(LEGACY_REMEMBERED_METHOD_KEY) ??
+      ''
+    )
   } catch {
     return ''
   }

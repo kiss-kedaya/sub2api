@@ -460,7 +460,7 @@ const { t, locale } = useI18n()
 const { copyToClipboard } = useClipboard()
 const { syncedHttpLang, resolveLanguage, selectLanguage } = useDocsSyncTabs()
 
-const isSubsite = computed(() => (appStore.subsiteId ?? 0) > 0)
+const isSubsite = computed(() => appStore.isSubsite)
 const origin = resolveDocsOrigin(typeof window !== 'undefined' ? window.location.origin : '')
 const agentSetupOrigin = computed(() => {
   const configured = resolveEffectiveApiBaseUrl(
@@ -469,7 +469,9 @@ const agentSetupOrigin = computed(() => {
   )
   return resolveAgentGatewayOrigin(configured, origin)
 })
-const pages = computed(() => getApiDocs(locale.value, agentSetupOrigin.value))
+const pages = computed(() =>
+  getApiDocs(locale.value, agentSetupOrigin.value, { isSubsite: isSubsite.value }),
+)
 const page = computed(() => resolveDocsPage(pages.value, route.query.page))
 const isAgentSetupPage = computed(() => page.value.id === 'agent-setup')
 const selectedAgentId = computed(() => (typeof route.query.agent === 'string' ? route.query.agent : ''))

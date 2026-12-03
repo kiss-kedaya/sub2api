@@ -184,7 +184,7 @@ func jwtAuthWithPersonalKey(
 func abortSubsiteLoginForbidden(c *gin.Context, err error) {
 	code := strings.TrimSpace(infraerrors.Reason(err))
 	if code == "" {
-		code = "ADMIN_SUBSITE_LOGIN_FORBIDDEN"
+		code = "ACCOUNT_LOGIN_FORBIDDEN"
 	}
 	msg := strings.TrimSpace(infraerrors.Message(err))
 	if msg == "" {

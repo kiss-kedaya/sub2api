@@ -67,7 +67,7 @@ import { marked } from 'marked'
 import { useI18n } from 'vue-i18n'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import { getLocale } from '@/i18n'
-import { LEGAL_UPDATED_AT, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
+import { LEGAL_UPDATED_AT, interpolateLegalMarkdown, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
@@ -89,13 +89,26 @@ marked.setOptions({
 })
 
 const documentId = computed(() => String(route.params.documentId || ''))
-const isSubsite = computed(() => (settings.value?.subsite_id ?? appStore.subsiteId ?? 0) > 0)
+const isSubsite = computed(() =>
+  Boolean(settings.value?.tenant_isolated) ||
+  (settings.value?.subsite_id ?? 0) > 0 ||
+  Boolean(appStore.isSubsite) ||
+  (appStore.subsiteId ?? 0) > 0,
+)
 const isAdminComplianceDocument = computed(() => !isSubsite.value && documentId.value === 'admin-compliance')
 const locale = computed(() => getLocale())
+const activeDomain = computed(() => {
+  const configured = (settings.value?.subsite_domain || appStore.subsiteDomain || '').trim()
+  if (configured) return configured
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return window.location.hostname.trim()
+  }
+  return ''
+})
 const siteName = computed(() =>
   resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
     isSubsite: isSubsite.value,
-    subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
+    subsiteDomain: activeDomain.value,
   }),
 )
 const siteLogo = computed(() => sanitizeUrl(settings.value?.site_logo || '', {
@@ -139,8 +152,13 @@ const updatedAt = computed(() => {
 const hasContent = computed(() => Boolean(currentDocument.value?.content_md?.trim()))
 
 const renderedHtml = computed(() => {
-  const content = currentDocument.value?.content_md?.trim() || ''
-  if (!content) return ''
+  const rawContent = currentDocument.value?.content_md?.trim() || ''
+  if (!rawContent) return ''
+  const content = interpolateLegalMarkdown(rawContent, {
+    siteName: siteName.value,
+    siteDomain: activeDomain.value,
+    locale: locale.value,
+  })
   const html = marked.parse(content) as string
   return sanitizeMarkdownHtml(html)
 })

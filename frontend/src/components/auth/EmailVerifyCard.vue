@@ -267,7 +267,7 @@ const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
 const siteName = ref<string>(
   resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
-    isSubsite: (appStore.subsiteId ?? 0) > 0,
+    isSubsite: appStore.isSubsite,
     subsiteDomain: appStore.subsiteDomain,
   }),
 )
@@ -406,7 +406,7 @@ async function loadPublicSettings(): Promise<void> {
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
     siteName.value = resolveSiteDisplayName(settings.site_name, {
-      isSubsite: (settings.subsite_id ?? appStore.subsiteId ?? 0) > 0,
+      isSubsite: Boolean(settings.tenant_isolated) || (settings.subsite_id ?? 0) > 0 || appStore.isSubsite,
       subsiteDomain: settings.subsite_domain || appStore.subsiteDomain,
     })
     registrationEmailSuffixWhitelist.value = normalizeRegistrationEmailSuffixWhitelist(

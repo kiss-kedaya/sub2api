@@ -117,10 +117,15 @@ func parseLegacyPaymentOrderID(orderID string, lookupErr error) (int64, bool) {
 		return 0, false
 	}
 	orderID = strings.TrimSpace(orderID)
-	if !strings.HasPrefix(orderID, orderIDPrefix) {
+	var trimmed string
+	switch {
+	case strings.HasPrefix(orderID, legacyOrderIDPrefix):
+		trimmed = strings.TrimPrefix(orderID, legacyOrderIDPrefix)
+	case strings.HasPrefix(orderID, orderIDPrefix):
+		trimmed = strings.TrimPrefix(orderID, orderIDPrefix)
+	default:
 		return 0, false
 	}
-	trimmed := strings.TrimPrefix(orderID, orderIDPrefix)
 	if trimmed == "" || trimmed == orderID {
 		return 0, false
 	}

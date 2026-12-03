@@ -140,8 +140,10 @@ func RegisterUserRoutes(
 			}
 
 			if h.Subsite != nil {
-				user.GET("/subsite-application", h.Subsite.GetMyApplication)
-				user.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+				mainSiteOnly := middleware.NewMainSiteOnlyMiddleware()
+				user.GET("/subsite-application", mainSiteOnly, h.Subsite.GetMyApplication)
+				user.POST("/subsite-application", mainSiteOnly, panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+				user.GET("/bonus-wallet", h.Subsite.GetMySubsiteBonus)
 				user.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
 			}
 		}

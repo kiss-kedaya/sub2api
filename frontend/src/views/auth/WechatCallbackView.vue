@@ -780,13 +780,15 @@ async function handleBindCurrentAccount() {
   const startIsCrossOrigin = startURL ? isCrossOriginURL(startURL, currentOrigin) : false
 
   const isCustomSubsiteProvider = isSubsiteCustomOAuthProvider('wechat', {
+    tenant_isolated: appStore.isSubsite,
     subsite_id: appStore.subsiteId,
+    oauth_providers: appStore.oauthCustomProviders,
     oauth_custom_providers: appStore.cachedPublicSettings?.oauth_custom_providers
   })
   const allowCustomSameOrigin = isCustomSubsiteProvider && !startIsCrossOrigin
   const isCrossOriginSubsite =
     !allowCustomSameOrigin &&
-    appStore.subsiteId > 0 &&
+    appStore.isSubsite &&
     (startIsCrossOrigin || (Boolean(brokerOrigin) && (!currentOrigin || brokerOrigin !== currentOrigin)))
   if (isCrossOriginSubsite) {
     reportCallbackError(t('profile.authBindings.subsiteBindUnsupported'))

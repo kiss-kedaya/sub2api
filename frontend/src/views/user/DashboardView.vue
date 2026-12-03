@@ -319,14 +319,16 @@ const showTeamsBanner = computed(
   () => teamsEnabled.value && !!teamsStore && (pendingInvitesCount.value > 0 || myTeamsCount.value > 0)
 )
 const user = computed(() => authStore.user)
-const shouldFetchSubsiteBonus = computed(() => authStore.isSubsiteUser || (user.value?.subsite_bonus_balance ?? 0) > 0)
+const shouldFetchSubsiteBonus = computed(
+  () => authStore.isSubsiteUser || (user.value?.bonus_balance ?? user.value?.subsite_bonus_balance ?? 0) > 0
+)
 const subsiteBonusSummary = ref<SubsiteBonusWalletSummary | null>(null)
 const showSubsiteBonusDialog = ref(false)
 const loadingBonusLedger = ref(false)
 const bonusLedgerPage = ref(1)
 const bonusLedgerPageSize = 10
 const effectiveSubsiteBonusBalance = computed(() =>
-  Number(subsiteBonusSummary.value?.balance ?? user.value?.subsite_bonus_balance ?? 0)
+  Number(subsiteBonusSummary.value?.balance ?? user.value?.bonus_balance ?? user.value?.subsite_bonus_balance ?? 0)
 )
 const showSubsiteBonusCard = computed(() =>
   effectiveSubsiteBonusBalance.value > 0 ||
