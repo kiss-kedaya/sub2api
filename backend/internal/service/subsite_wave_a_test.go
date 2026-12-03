@@ -918,6 +918,14 @@ func (r *failingBatchAccountRepo) Update(ctx context.Context, account *Account) 
 	return r.m2ProbeConsoleAccountRepo.Update(ctx, account)
 }
 
+func (r *failingBatchAccountRepo) UpdateWithAccountBillingSettings(ctx context.Context, account *Account, probeEnabled *bool, rateSyncEnabled *bool, rateMultiplier *float64) error {
+	r.updateCalls++
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	return r.m2ProbeConsoleAccountRepo.UpdateWithAccountBillingSettings(ctx, account, probeEnabled, rateSyncEnabled, rateMultiplier)
+}
+
 func TestSubsiteWaveA_BatchUpdateOwnerSelfOperatedAccounts_GroupBindingSafety(t *testing.T) {
 	ctx := context.Background()
 	subID := int64(95)

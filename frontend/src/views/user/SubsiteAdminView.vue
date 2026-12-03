@@ -6837,6 +6837,7 @@ const groupRateError = computed(() => {
 
 const assignableGroups = ref<SubsiteAssignableGroup[]>([])
 const assignableGroupsLoaded = ref(false)
+let assignableGroupsRequestSeq = 0
 
 const effectiveAssignableGroups = computed<SubsiteAssignableGroup[]>(() => {
   if (assignableGroups.value.length > 0) {
@@ -6875,11 +6876,14 @@ async function loadAssignableGroups(force = false) {
     }
     return
   }
+  const requestSeq = ++assignableGroupsRequestSeq
   try {
     const res = await subsiteAdminAPI.listAssignableGroups()
+    if (requestSeq !== assignableGroupsRequestSeq) return
     assignableGroups.value = res.items
     assignableGroupsLoaded.value = true
   } catch (error) {
+    if (requestSeq !== assignableGroupsRequestSeq) return
     // Fallback to already-loaded distributable groups when assignable-groups endpoint fails transiently
     if (!groupsLoaded.value) {
       await loadGroups()

@@ -1516,7 +1516,13 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 			}
 			acc.SubsiteID = &subID
 
-			if err := s.accountRepo.Update(ctx, acc); err != nil {
+			var updateErr error
+			if updater, ok := s.accountRepo.(AccountBillingSettingsRepository); ok && updater != nil {
+				updateErr = updater.UpdateWithAccountBillingSettings(ctx, acc, nil, nil, fields.RateMultiplier)
+			} else {
+				updateErr = s.accountRepo.Update(ctx, acc)
+			}
+			if updateErr != nil {
 				if fields.GroupIDs != nil {
 					if rbErr := s.accountRepo.BindGroups(ctx, acc.ID, prevGroupIDs); rbErr != nil {
 						slog.Warn("failed to rollback group bindings after batch account update error",
@@ -1524,10 +1530,14 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 					} else {
 						acc.GroupIDs = prevGroupIDs
 					}
+					rollbackAffected := make([]int64, 0, len(prevGroupIDs)+len(validatedGroupIDs))
+					rollbackAffected = append(rollbackAffected, prevGroupIDs...)
+					rollbackAffected = append(rollbackAffected, validatedGroupIDs...)
+					s.notifySelfOperatedAccountChanged(ctx, acc, rollbackAffected...)
 				}
 				res.FailedCount++
 				res.FailedIDs = append(res.FailedIDs, aid)
-				res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: err.Error()})
+				res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: updateErr.Error()})
 				continue
 			}
 		}
