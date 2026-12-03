@@ -474,7 +474,7 @@ func (s *EmailService) isCloudflareSenderSuppressed(ctx context.Context, account
 	req.Header.Set("Authorization", "Bearer "+apiToken)
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := cloudflareEmailHTTPClient().Do(req)
+	resp, err := getCloudflareEmailHTTPClient().Do(req)
 	if err != nil {
 		return false
 	}

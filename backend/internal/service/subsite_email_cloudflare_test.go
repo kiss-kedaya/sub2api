@@ -174,9 +174,12 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 
 	// 10. Mixed-version guard: if an older writer overwrites smtp_host + smtp_password_enc
 	// without resetting smtp_provider='cloudflare', never treat the SMTP password as a Cloudflare token.
-	secRepo.data[55].SMTPHost = "smtp.legacy-overwrite.example.test"
-	secRepo.data[55].SMTPPort = 587
-	secRepo.data[55].SMTPPassword = "legacy-smtp-password"
+	storedCfg, err := secRepo.GetBySubsiteID(ctx, 55)
+	require.NoError(t, err)
+	storedCfg.SMTPHost = "smtp.legacy-overwrite.example.test"
+	storedCfg.SMTPPort = 587
+	storedCfg.SMTPPassword = "legacy-smtp-password"
+	require.NoError(t, secRepo.Upsert(ctx, storedCfg))
 	secSvc.InvalidateLocalCache()
 
 	resolvedLegacy, err := emailSvc.GetSMTPConfig(subCtx)
