@@ -39,14 +39,6 @@
 
         <template #cell-model="{ row }">
           <div class="space-y-0.5 text-xs">
-            <span
-              v-if="!row.inflight && row.failure_status_code >= 400"
-              data-testid="usage-failure-badge"
-              class="inline-flex rounded-sm bg-rose-100 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
-              :title="row.actual_cost > 0 ? t('usage.failedMeteredHint') : t('usage.requestFailed')"
-            >
-              {{ row.actual_cost > 0 ? t('usage.failedMetered') : t('usage.requestFailed') }} · {{ t('usage.failureCode') }} {{ row.failure_status_code }}
-            </span>
             <div v-if="row.model_mapping_chain && row.model_mapping_chain.includes('→')" class="space-y-0.5">
               <div v-for="(step, i) in row.model_mapping_chain.split('→')" :key="i"
                    class="wrap-anywhere"

@@ -15,10 +15,6 @@ const messages: Record<string, string> = {
   'admin.usage.userDeletedBadge': 'Deleted',
   'usage.costDetails': 'Cost Breakdown',
   'usage.costDetailsStandard': 'Cost Breakdown (Standard price)',
-  'usage.failedMetered': 'Related error (metered)',
-  'usage.failedMeteredHint': 'Reported usage remains billed.',
-  'usage.requestFailed': 'Related error',
-  'usage.failureCode': 'Error code',
   'usage.toolBilling': 'Tool billing',
   'usage.fixedPerCall': 'Fixed per call',
   'admin.usage.inputCost': 'Input Cost',
@@ -145,26 +141,23 @@ const baseImageRow = {
 }
 
 describe('admin UsageTable tooltip', () => {
-  it('marks metered failures while leaving unknown outcomes unlabeled and charges intact', () => {
+  it('renders metered rows normally without correlated failure badges even when legacy payload carries failure_status_code', () => {
     const wrapper = mount(UsageTable, {
       props: {
         data: [
-          { ...baseImageRow, request_id: 'failed-metered', failure_status_code: 502 },
-          { ...baseImageRow, request_id: 'unknown-outcome' },
-          { ...baseImageRow, request_id: 'failed-unbilled', failure_status_code: 500, actual_cost: 0 },
-          { ...baseImageRow, request_id: 'inflight-not-final', failure_status_code: 502, inflight: true },
+          { ...baseImageRow, request_id: 'failed-metered-502', failure_status_code: 502 } as any,
+          { ...baseImageRow, request_id: 'failed-metered-499', failure_status_code: 499 } as any,
+          { ...baseImageRow, request_id: 'normal-row' },
         ],
         loading: false,
         columns: [],
       },
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
-    const badges = wrapper.findAll('[data-testid="usage-failure-badge"]')
-    expect(badges).toHaveLength(2)
-    expect(badges[0].text()).toBe('Related error (metered) · Error code 502')
-    expect(badges[0].attributes('title')).toBe('Reported usage remains billed.')
-    expect(badges[1].text()).toBe('Related error · Error code 500')
+    expect(wrapper.findAll('[data-testid="usage-failure-badge"]')).toHaveLength(0)
+    expect(wrapper.text()).toContain(baseImageRow.model)
     expect(wrapper.props('data')[0].actual_cost).toBe(0.4)
+    expect(wrapper.props('data')[1].actual_cost).toBe(0.4)
   })
   beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({

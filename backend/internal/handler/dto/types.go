@@ -745,9 +745,6 @@ type UsageLog struct {
 	// features_config.expose_response_model and it differs from Model. The
 	// intermediate mapping chain is never exposed.
 	ResponseModel *string `json:"response_model,omitempty"`
-	// Associated semantic error code, not wire HTTP status or proof of delivery.
-	// Only status is exposed; raw provider errors remain in Ops.
-	FailureStatusCode *int `json:"failure_status_code,omitempty"`
 	// ServiceTier records the OpenAI service tier used for billing, e.g. "priority" / "flex".
 	ServiceTier *string `json:"service_tier,omitempty"`
 	// ServiceTierMultiplier is the multiplier applied to the customer charge of a
