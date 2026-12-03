@@ -2088,8 +2088,6 @@ export interface UsageLog {
   model: string
   /** Final response model; only present for user rows when the channel enables expose_response_model. */
   response_model?: string | null
-  /** Conservatively associated semantic error; not a durable delivery outcome or wire status. */
-  failure_status_code?: number | null
   service_tier?: string | null
   /** 该请求服务档位（Fast / UltraFast）实际叠加的档位倍率；null / 缺省 = 没有记录（老数据）。 */
   service_tier_multiplier?: number | null

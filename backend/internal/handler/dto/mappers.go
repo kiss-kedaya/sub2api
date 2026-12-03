@@ -894,7 +894,6 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		ClientRequestID:           l.ClientRequestID,
 		ResponseMsgID:             l.ResponseMsgID,
 		Model:                     requestedModel,
-		FailureStatusCode:         l.FailureStatusCode,
 		ServiceTier:               l.ServiceTier,
 		ServiceTierMultiplier:     l.ServiceTierMultiplier,
 		ReasoningEffort:           userFacingReasoningEffort(l),
