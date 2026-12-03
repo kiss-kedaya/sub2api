@@ -13,6 +13,6 @@ export default {
   previousPeriod: '上一周期', nextPeriod: '下一周期', upload: '上传流量', download: '下载流量', total: '总流量', requests: '请求数',
   since: '当前筛选下首条流量记录：{time}。', notRecorded: '当前筛选下尚无流量记录。', history: '历史未采集流量无法补全。单次请求按开始时间归属，结束后入账，异步统计可能延迟，过载或故障时可能缺失。',
   trend: '流量趋势', trendDetails: '查看趋势明细', bucket: '时间', records: '请求明细', user: '用户', endpoint: '端点 / 请求 ID', result: '结果', partialRead: '请求体未完整读取',
-  outcomes: { completed: 'HTTP 处理完成', http_error: 'HTTP 错误', canceled: '请求取消', write_error: '响应写入失败', panic: '处理异常' },
+  outcomes: { completed: 'HTTP 处理完成', http_error: 'HTTP 错误', canceled: '用户主动断开或用户网络问题', write_error: '响应写入失败', panic: '处理异常' },
   empty: '所选周期暂无已记录流量', loading: '正在加载流量记录…', failed: '加载流量记录失败，请重试', page: '第 {page} 页', previous: '上一页', next: '下一页'
 }

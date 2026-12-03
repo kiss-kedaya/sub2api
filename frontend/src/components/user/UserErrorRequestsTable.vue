@@ -39,21 +39,25 @@
         </template>
 
         <template #cell-status="{ row }">
-          <span class="inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums" :class="statusClass(row.status_code)">
-            {{ row.status_code || '-' }}
+          <span
+            class="inline-flex items-center whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums"
+            :class="statusClass(row.status_code)"
+            :title="isClientDisconnectedStatus(row.status_code) ? t('usage.errors.status499Label') : undefined"
+          >
+            {{ formatStatusLabel(row.status_code) }}
           </span>
         </template>
 
         <template #cell-category="{ row }">
-          <span class="text-sm text-highlighted">{{ t('usage.errors.categories.' + row.category) }}</span>
+          <span class="text-sm text-highlighted">{{ formatCategoryLabel(row) }}</span>
         </template>
 
         <template #cell-message="{ row }">
           <span
-            v-if="row.message"
+            v-if="displayMessage(row)"
             class="block max-w-[280px] truncate text-sm text-muted"
-            :title="row.message"
-          >{{ row.message }}</span>
+            :title="displayMessage(row)"
+          >{{ displayMessage(row) }}</span>
           <span v-else class="text-sm text-dimmed">-</span>
         </template>
 
@@ -131,6 +135,10 @@ import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
 import { formatDateTime } from '@/utils/format'
 import {
+  formatErrorCategoryLabel,
+  formatErrorMessageForStatus,
+  formatErrorStatusLabel,
+  isClientDisconnectedStatus,
   mapErrorSortKey,
   numericRequestTypeKind,
   requestTypeBadgeClass,
@@ -201,4 +209,16 @@ function openDetail(id: number) {
 }
 
 const statusClass = statusCodeBadgeClass
+
+function formatStatusLabel(code?: number | null): string {
+  return formatErrorStatusLabel(code, t)
+}
+
+function formatCategoryLabel(row: UserErrorRequest): string {
+  return formatErrorCategoryLabel(row.status_code, row.category, t)
+}
+
+function displayMessage(row: UserErrorRequest): string {
+  return formatErrorMessageForStatus(row.status_code, row.message, t)
+}
 </script>

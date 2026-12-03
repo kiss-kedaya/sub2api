@@ -103,14 +103,14 @@
 
         <template #cell-category="{ row }">
           <span class="text-sm text-highlighted">
-            {{ t('usage.errors.categories.' + mapErrorCategory(row.phase, row.type)) }}
+            {{ formatCategoryLabel(row) }}
           </span>
         </template>
 
         <template #cell-status="{ row }">
           <div class="flex items-center gap-1.5">
-            <span class="inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums" :class="getStatusClass(row.status_code)">
-              {{ row.status_code }}
+            <span class="inline-flex items-center whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums" :class="getStatusClass(row.status_code)">
+              {{ formatStatusLabel(row.status_code) }}
             </span>
             <span
               v-if="row.severity"
@@ -125,10 +125,10 @@
 
         <template #cell-message="{ row }">
           <span
-            v-if="row.message"
+            v-if="displayMessage(row)"
             class="block max-w-[280px] truncate text-sm text-muted"
-            :title="row.message"
-          >{{ formatSmartMessage(row.message) || '-' }}</span>
+            :title="row.message || displayMessage(row)"
+          >{{ displayMessage(row) }}</span>
           <span v-else class="text-sm text-dimmed">-</span>
         </template>
 
@@ -210,7 +210,13 @@ import type { OpsErrorLog } from '@/api/admin/ops'
 import type { Column } from '@/components/common/types'
 import { getSeverityClass, formatDateTime } from '../utils/opsFormatters'
 import { mapErrorCategory } from '@/utils/errorCategory'
-import { mapErrorSortKey, statusCodeBadgeClass } from '@/utils/errorBadges'
+import {
+  formatErrorCategoryLabel,
+  formatErrorMessageForStatus,
+  formatErrorStatusLabel,
+  mapErrorSortKey,
+  statusCodeBadgeClass,
+} from '@/utils/errorBadges'
 import { buildErrorLogColumns } from '@/utils/errorLogColumns'
 
 const { t } = useI18n()
@@ -321,6 +327,18 @@ function onSort(key: string, order: 'asc' | 'desc') {
 }
 
 const getStatusClass = statusCodeBadgeClass
+
+function formatStatusLabel(code?: number | null): string {
+  return formatErrorStatusLabel(code, t)
+}
+
+function formatCategoryLabel(row: OpsErrorLog): string {
+  return formatErrorCategoryLabel(row.status_code, mapErrorCategory(row.phase, row.type), t)
+}
+
+function displayMessage(row: OpsErrorLog): string {
+  return formatErrorMessageForStatus(row.status_code, formatSmartMessage(row.message), t)
+}
 
 function formatSmartMessage(msg: string): string {
   if (!msg) return ''

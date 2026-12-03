@@ -73,6 +73,20 @@ describe('OpsErrorLogTable user/api-key/account columns', () => {
     expect(wrapper.text()).toContain('old-key')
     expect(wrapper.text()).toContain('admin.ops.errorLog.keyDeletedBadge')
   })
+
+  it('formats 499 rows with user-disconnected status, category, and fallback message', () => {
+    const wrapper = mountTable({
+      status_code: 499,
+      phase: 'upstream',
+      message: 'context canceled',
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('usage.errors.status499Badge')
+    expect(text).toContain('usage.errors.categories.client_disconnected')
+    expect(text).toContain('usage.errors.status499Label')
+    expect(text).not.toContain('usage.errors.categories.upstream')
+  })
 })
 
 describe('OpsErrorLogTable column order', () => {

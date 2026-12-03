@@ -35,13 +35,16 @@
         <div>
           <span class="font-medium text-muted">{{ t('usage.errors.status') }}</span>
           <p class="mt-0.5">
-            <span class="badge tabular-nums" :class="statusClass(detail.status_code)">{{ detail.status_code || '-' }}</span>
+            <span
+              class="inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums"
+              :class="statusClass(detail.status_code)"
+            >{{ formatErrorStatusLabel(detail.status_code, t) }}</span>
           </p>
         </div>
         <!-- Category -->
         <div>
           <span class="font-medium text-muted">{{ t('usage.errors.category') }}</span>
-          <p class="mt-0.5 text-highlighted">{{ t('usage.errors.categories.' + detail.category) }}</p>
+          <p class="mt-0.5 text-highlighted">{{ formatErrorCategoryLabel(detail.status_code, detail.category, t) }}</p>
         </div>
         <!-- Platform -->
         <div>
@@ -56,9 +59,9 @@
       </div>
 
       <!-- Message -->
-      <div v-if="detail.message">
+      <div v-if="displayMessage">
         <span class="font-medium text-muted">{{ t('usage.errors.message') }}</span>
-        <p class="mt-0.5 text-highlighted wrap-anywhere">{{ detail.message }}</p>
+        <p class="mt-0.5 text-highlighted wrap-anywhere">{{ displayMessage }}</p>
       </div>
 
       <!-- Error Body -->
@@ -71,11 +74,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { getMyErrorDetail } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
+import {
+  formatErrorCategoryLabel,
+  formatErrorMessageForStatus,
+  formatErrorStatusLabel,
+  statusCodeBadgeClass,
+} from '@/utils/errorBadges'
 import type { UserErrorRequestDetail } from '@/types'
 
 const props = defineProps<{
@@ -92,6 +101,9 @@ const { t } = useI18n()
 const loading = ref(false)
 const loadError = ref(false)
 const detail = ref<UserErrorRequestDetail | null>(null)
+const displayMessage = computed(() =>
+  detail.value ? formatErrorMessageForStatus(detail.value.status_code, detail.value.message, t) : ''
+)
 let requestVersion = 0
 
 watch(
@@ -124,9 +136,5 @@ async function fetchDetail(id: number) {
   }
 }
 
-function statusClass(code: number) {
-  if (code >= 500) return 'badge-danger'
-  if (code === 429) return 'badge-warning'
-  return 'badge-gray'
-}
+const statusClass = statusCodeBadgeClass
 </script>

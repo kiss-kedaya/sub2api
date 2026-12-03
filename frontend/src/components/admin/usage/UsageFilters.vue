@@ -524,7 +524,7 @@ import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
-import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
+import { COMMON_ERROR_STATUS_CODES, formatErrorStatusLabel } from '@/utils/errorBadges'
 import type { SimpleApiKey, SimpleUser } from '@/api/admin/usage'
 import type { GroupPlatform, SubscriptionType } from '@/types'
 
@@ -803,7 +803,7 @@ const errorCategoryOptions = computed<SelectOption[]>(() => [
 
 const statusCodeOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('usage.errors.allStatuses') },
-  ...COMMON_ERROR_STATUS_CODES.map((c) => ({ value: c, label: String(c) })),
+  ...COMMON_ERROR_STATUS_CODES.map((c) => ({ value: c, label: formatErrorStatusLabel(c, t) })),
 ])
 
 const billingModeOptions = ref<SelectOption[]>([

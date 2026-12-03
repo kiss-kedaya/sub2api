@@ -88,7 +88,7 @@
           <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.status') }}</div>
           <div class="mt-1 flex flex-wrap items-center gap-2">
             <span :class="['inline-flex items-center rounded-lg px-2 py-1 text-xs font-black tabular-nums ring-1 ring-inset', statusClass]">
-              {{ detail.status_code }}
+              {{ formatStatusLabel(detail.status_code) }}
             </span>
             <span
               v-if="failureKind"
@@ -118,8 +118,8 @@
 
         <div class="min-w-0 rounded-xl border border-default bg-muted p-4">
           <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.message') }}</div>
-          <div class="mt-1 wrap-anywhere text-sm font-medium text-highlighted" :title="rootCauseMessage">
-            {{ rootCauseMessage || '—' }}
+          <div class="mt-1 wrap-anywhere text-sm font-medium text-highlighted" :title="displayMessage">
+            {{ displayMessage || '—' }}
           </div>
         </div>
 
@@ -305,6 +305,7 @@ import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import { useClipboard } from '@/composables/useClipboard'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
 import { classifyUpstreamFailureBody, type UpstreamFailureKind } from '@/utils/upstreamFailure'
+import { formatErrorMessageForStatus, formatErrorStatusLabel } from '@/utils/errorBadges'
 
 interface Props {
   show: boolean
@@ -349,6 +350,14 @@ const rootCauseMessage = computed(() => {
   }
   return ''
 })
+
+const displayMessage = computed(() =>
+  detail.value ? formatErrorMessageForStatus(detail.value.status_code, rootCauseMessage.value, t) : ''
+)
+
+function formatStatusLabel(code?: number | null): string {
+  return formatErrorStatusLabel(code, t)
+}
 
 const failureKind = computed<UpstreamFailureKind>(() => {
   const current = detail.value

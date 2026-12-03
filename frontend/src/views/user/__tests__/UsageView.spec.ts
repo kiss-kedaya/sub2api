@@ -1261,4 +1261,26 @@ describe('user UsageView refresh window', () => {
 
     wrapper.unmount()
   })
+
+  it('labels HTTP 499 clearly in the error tab status filter while keeping numeric query value 499', async () => {
+    listMyErrorRequests.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    const wrapper = mountWithSlider(sliderDateRangeStub(null))
+    await flushPromises()
+
+    const errorTab = wrapper.findAll('[role="tab"]').find((btn) => btn.text().includes('Error records'))
+    expect(errorTab).toBeTruthy()
+    await errorTab!.trigger('click')
+    await flushPromises()
+
+    const statusSelect = wrapper
+      .findAllComponents(Select)
+      .find((comp) => (comp.props('options') as SelectOption[] | undefined)?.some((opt) => opt.value === 499))
+    expect(statusSelect).toBeTruthy()
+    expect(statusSelect!.props('options')).toContainEqual({
+      value: 499,
+      label: 'usage.errors.status499Badge',
+    })
+
+    wrapper.unmount()
+  })
 })
