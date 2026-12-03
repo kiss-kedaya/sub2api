@@ -164,7 +164,7 @@ func TestBillingCacheUserPlatformQuotaConditionalOps(t *testing.T) {
 		DailyLimitUSD:     &dailyLimit,
 		DailyWindowStart:  &oldDay,
 		WeeklyWindowStart: &weekStart,
-	}, time.Hour)
+	}, time.Hour, false)
 	require.NoError(t, err)
 	require.True(t, written)
 
@@ -174,7 +174,7 @@ func TestBillingCacheUserPlatformQuotaConditionalOps(t *testing.T) {
 	written, err = cache.SetUserPlatformQuotaCacheIfAbsent(ctx, 50, "openai", &service.UserPlatformQuotaCacheEntry{
 		SchemaVersion:    service.UserPlatformQuotaCacheSchemaV1,
 		DailyWindowStart: &newDay,
-	}, time.Minute)
+	}, time.Minute, true)
 	require.NoError(t, err)
 	require.False(t, written)
 
@@ -218,7 +218,9 @@ func TestBillingCacheUserPlatformQuotaConditionalOps(t *testing.T) {
 	require.True(t, found)
 	require.InDelta(t, 2.25, got.DailyUsageUSD, 1e-9)
 
-	// 3. Deleted key must NOT be resurrected by RefreshExpiredUserPlatformQuotaCache.
+	// 3. Deleted key must NOT be resurrected by RefreshExpiredUserPlatformQuotaCache
+	// nor by a queued asynchronous sentinel write (blocked by admin invalidation fence),
+	// whereas a fresh synchronous real-limit backfill MUST succeed and clear the fence.
 	require.NoError(t, cache.DeleteUserPlatformQuotaCache(ctx, 50, "openai"))
 	refreshed, err = cache.RefreshExpiredUserPlatformQuotaCache(ctx, 50, "openai", service.UserPlatformQuotaWindowRefresh{
 		ResetDaily:         true,
@@ -227,9 +229,24 @@ func TestBillingCacheUserPlatformQuotaConditionalOps(t *testing.T) {
 	}, time.Hour)
 	require.NoError(t, err)
 	require.False(t, refreshed)
+
+	written, err = cache.SetUserPlatformQuotaCacheIfAbsent(ctx, 50, "openai", &service.UserPlatformQuotaCacheEntry{
+		SchemaVersion:    service.UserPlatformQuotaCacheSchemaV1,
+		DailyWindowStart: &newDay,
+	}, time.Hour, true)
+	require.NoError(t, err)
+	require.False(t, written, "stale async sentinel must be rejected while admin invalidation marker is active")
 	_, found, err = cache.GetUserPlatformQuotaCache(ctx, 50, "openai")
 	require.NoError(t, err)
 	require.False(t, found)
+
+	written, err = cache.SetUserPlatformQuotaCacheIfAbsent(ctx, 50, "openai", &service.UserPlatformQuotaCacheEntry{
+		SchemaVersion:    service.UserPlatformQuotaCacheSchemaV1,
+		DailyLimitUSD:    &dailyLimit,
+		DailyWindowStart: &newDay,
+	}, time.Hour, false)
+	require.NoError(t, err)
+	require.True(t, written, "fresh real-limit backfill must succeed even during invalidation window")
 
 	// 4. Old schema (version 0) IS upgraded atomically by SetUserPlatformQuotaCacheIfAbsent.
 	require.NoError(t, cache.SetUserPlatformQuotaCache(ctx, 51, "openai", &service.UserPlatformQuotaCacheEntry{
@@ -241,7 +258,7 @@ func TestBillingCacheUserPlatformQuotaConditionalOps(t *testing.T) {
 		SchemaVersion:    service.UserPlatformQuotaCacheSchemaV1,
 		DailyLimitUSD:    &dailyLimit,
 		DailyWindowStart: &newDay,
-	}, time.Hour)
+	}, time.Hour, false)
 	require.NoError(t, err)
 	require.True(t, written)
 	got51, found, err := cache.GetUserPlatformQuotaCache(ctx, 51, "openai")

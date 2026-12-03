@@ -83,12 +83,13 @@ const (
 // 3. 非阻塞写入，队列满时关键任务同步回退，非关键任务丢弃并告警
 // 4. 统一超时控制，避免慢操作阻塞工作池
 const (
-	cacheWriteWorkerCount             = 32                     // 工作协程数量
-	cacheWriteBufferSize              = 4096                   // 任务队列缓冲大小
-	cacheWriteTimeout                 = 2 * time.Second        // 单个写入操作超时
-	userPlatformQuotaSyncWriteTimeout = 500 * time.Millisecond // 同步回退写入超时（兼容跨洋 RTT）
-	cacheWriteDropLogInterval         = 5 * time.Second        // 丢弃日志节流间隔
-	balanceLoadTimeout                = 3 * time.Second
+	cacheWriteWorkerCount                = 32                     // 工作协程数量
+	cacheWriteBufferSize                 = 4096                   // 任务队列缓冲大小
+	cacheWriteTimeout                    = 2 * time.Second        // 单个写入操作超时
+	userPlatformQuotaSyncWriteTimeout    = 500 * time.Millisecond // 同步回退写入超时（兼容跨洋 RTT）
+	userPlatformQuotaSentinelMaxQueueAge = 5 * time.Second        // 异步 sentinel 最大排队时效（远小于 30s 管理员失效屏障）
+	cacheWriteDropLogInterval            = 5 * time.Second        // 丢弃日志节流间隔
+	balanceLoadTimeout                   = 3 * time.Second
 )
 
 // cacheWriteTask 缓存写入任务
@@ -109,6 +110,7 @@ type cacheWriteTask struct {
 	quotaEntry       *UserPlatformQuotaCacheEntry
 	quotaTTL         time.Duration
 	quotaSentinel    bool
+	enqueuedAt       time.Time
 }
 
 // BillingEligibilityPrefetchResult carries the pipelined Redis read results for
@@ -152,7 +154,7 @@ type UserPlatformQuotaWindowRefresh struct {
 // the Redis billing cache to avoid clobbering concurrent HINCRBYFLOAT usage
 // updates or admin mutations during cache backfill and window rollover.
 type userPlatformQuotaConditionalCache interface {
-	SetUserPlatformQuotaCacheIfAbsent(ctx context.Context, userID int64, platform string, entry *UserPlatformQuotaCacheEntry, ttl time.Duration) (bool, error)
+	SetUserPlatformQuotaCacheIfAbsent(ctx context.Context, userID int64, platform string, entry *UserPlatformQuotaCacheEntry, ttl time.Duration, isSentinel bool) (bool, error)
 	RefreshExpiredUserPlatformQuotaCache(ctx context.Context, userID int64, platform string, req UserPlatformQuotaWindowRefresh, ttl time.Duration) (bool, error)
 }
 
@@ -363,6 +365,10 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 				s.markTeamBalanceInvalidationRetry(task.teamID)
 			}
 		case cacheWriteSetUserPlatformQuota:
+			if task.quotaSentinel && !task.enqueuedAt.IsZero() && time.Since(task.enqueuedAt) > userPlatformQuotaSentinelMaxQueueAge {
+				cancel()
+				continue
+			}
 			s.writeUserPlatformQuotaCacheDirect(ctx, task.userID, task.platform, task.quotaEntry, task.quotaTTL, task.quotaSentinel, true)
 		}
 		cancel()
@@ -384,7 +390,7 @@ func (s *BillingCacheService) writeUserPlatformQuotaCacheDirect(
 	var setErr error
 	if ifAbsent {
 		if cond, ok := s.cache.(userPlatformQuotaConditionalCache); ok {
-			_, setErr = cond.SetUserPlatformQuotaCacheIfAbsent(ctx, userID, platform, entry, ttl)
+			_, setErr = cond.SetUserPlatformQuotaCacheIfAbsent(ctx, userID, platform, entry, ttl, isSentinel)
 		} else {
 			setErr = s.cache.SetUserPlatformQuotaCache(ctx, userID, platform, entry, ttl)
 		}
@@ -403,8 +409,9 @@ func (s *BillingCacheService) writeUserPlatformQuotaCacheDirect(
 
 // writeUserPlatformQuotaSentinelAsync offloads unlimited-user sentinel backfills
 // to the bounded cache-write worker pool. Sentinels never participate in Flusher
-// usage increments and are written conditionally (IfAbsent) so they can never
-// clobber a concurrent admin quota creation.
+// usage increments and are guarded by both a 5s queue-age cap and a 30s Redis
+// admin-invalidation fence (SetUserPlatformQuotaCacheIfAbsent) so they can never
+// clobber or resurrect over a concurrent admin quota creation/invalidation.
 func (s *BillingCacheService) writeUserPlatformQuotaSentinelAsync(
 	userID int64,
 	platform string,
@@ -429,6 +436,7 @@ func (s *BillingCacheService) writeUserPlatformQuotaSentinelAsync(
 			quotaEntry:    entry,
 			quotaTTL:      ttl,
 			quotaSentinel: true,
+			enqueuedAt:    time.Now(),
 		}
 		if !s.enqueueCacheWrite(task) {
 			s.logCacheWriteDrop(task, "queue_full")

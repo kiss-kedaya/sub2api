@@ -59,7 +59,7 @@ type RateLimitService struct {
 	// ResetOpenAI403CounterAsync (enabled in production Wire bootstrap).
 	async403Mu          sync.Mutex
 	async403Queue       chan async403ResetTask
-	async403Pending     map[int64]struct{}
+	async403Pending     map[int64]int64
 	async403LastErrorNs map[int64]int64
 	async403DrainDone   chan struct{}
 	async403Started     bool
@@ -2236,6 +2236,32 @@ func (s *RateLimitService) recordOpenAI403Timestamp(accountID int64) {
 	s.async403Mu.Unlock()
 }
 
+func (s *RateLimitService) processAsync403ResetTask(t async403ResetTask) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("openai_403_async_reset_panic", "account_id", t.accountID, "panic", recovered)
+		}
+	}()
+	s.async403Mu.Lock()
+	latestSuccess := t.enqueuedAt
+	if pendingTs, ok := s.async403Pending[t.accountID]; ok && pendingTs > latestSuccess {
+		latestSuccess = pendingTs
+	}
+	delete(s.async403Pending, t.accountID)
+	lastErr := s.async403LastErrorNs[t.accountID]
+	if lastErr > latestSuccess {
+		s.async403Mu.Unlock()
+		return
+	}
+	if lastErr > 0 {
+		delete(s.async403LastErrorNs, t.accountID)
+	}
+	s.async403Mu.Unlock()
+	resetCtx, cancel := context.WithTimeout(context.Background(), asyncOpenAI403ResetTimeout)
+	s.ResetOpenAI403Counter(resetCtx, t.accountID)
+	cancel()
+}
+
 // EnableAsync403Reset starts the bounded background worker pool that coalesces
 // per-account OpenAI 403 counter resets off the RecordUsage critical path.
 func (s *RateLimitService) EnableAsync403Reset() {
@@ -2249,7 +2275,7 @@ func (s *RateLimitService) EnableAsync403Reset() {
 	}
 	q := make(chan async403ResetTask, asyncOpenAI403ResetQueueSize)
 	s.async403Queue = q
-	s.async403Pending = make(map[int64]struct{}, 128)
+	s.async403Pending = make(map[int64]int64, 128)
 	s.async403DrainDone = make(chan struct{})
 	s.async403Started = true
 	for range asyncOpenAI403ResetWorkers {
@@ -2257,27 +2283,7 @@ func (s *RateLimitService) EnableAsync403Reset() {
 		go func() {
 			defer s.async403WG.Done()
 			for task := range q {
-				func(t async403ResetTask) {
-					defer func() {
-						if recovered := recover(); recovered != nil {
-							slog.Error("openai_403_async_reset_panic", "account_id", t.accountID, "panic", recovered)
-						}
-					}()
-					s.async403Mu.Lock()
-					delete(s.async403Pending, t.accountID)
-					lastErr := s.async403LastErrorNs[t.accountID]
-					if lastErr > t.enqueuedAt {
-						s.async403Mu.Unlock()
-						return
-					}
-					if lastErr > 0 {
-						delete(s.async403LastErrorNs, t.accountID)
-					}
-					s.async403Mu.Unlock()
-					resetCtx, cancel := context.WithTimeout(context.Background(), asyncOpenAI403ResetTimeout)
-					s.ResetOpenAI403Counter(resetCtx, t.accountID)
-					cancel()
-				}(task)
+				s.processAsync403ResetTask(task)
 			}
 		}()
 	}
@@ -2356,14 +2362,18 @@ func (s *RateLimitService) ResetOpenAI403CounterAsync(ctx context.Context, accou
 		s.async403Mu.Unlock()
 		return
 	}
-	if _, alreadyQueued := s.async403Pending[accountID]; alreadyQueued {
+	now := time.Now().UnixNano()
+	if prevTs, alreadyQueued := s.async403Pending[accountID]; alreadyQueued {
+		if now > prevTs {
+			s.async403Pending[accountID] = now
+		}
 		s.async403Mu.Unlock()
 		return
 	}
-	task := async403ResetTask{accountID: accountID, enqueuedAt: time.Now().UnixNano()}
+	task := async403ResetTask{accountID: accountID, enqueuedAt: now}
 	select {
 	case s.async403Queue <- task:
-		s.async403Pending[accountID] = struct{}{}
+		s.async403Pending[accountID] = now
 		s.async403Mu.Unlock()
 		return
 	default:

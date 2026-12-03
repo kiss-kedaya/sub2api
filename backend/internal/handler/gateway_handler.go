@@ -83,26 +83,44 @@ func (h *GatewayHandler) RegisterShutdownHook(fn func(context.Context)) {
 }
 
 // DrainAsyncWorkers stops and drains background gateway/user async write pools
-// and route-registered middleware workers before Redis/DB close.
+// and route-registered middleware workers in parallel before Redis/DB close so
+// one slow pool cannot starve the remaining pools of the shutdown budget.
 func (h *GatewayHandler) DrainAsyncWorkers(ctx context.Context) {
 	if h == nil {
 		return
-	}
-	if h.gatewayService != nil {
-		h.gatewayService.DrainAsyncSessionWrites(ctx)
-	}
-	if h.userService != nil {
-		h.userService.StopAsyncLastActiveTouch(ctx)
 	}
 	h.shutdownHooksMu.Lock()
 	hooks := h.shutdownHooks
 	h.shutdownHooks = nil
 	h.shutdownHooksMu.Unlock()
-	for _, fn := range hooks {
-		if fn != nil {
-			fn(ctx)
-		}
+
+	var wg sync.WaitGroup
+	if h.gatewayService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.gatewayService.DrainAsyncSessionWrites(ctx)
+		}()
 	}
+	if h.userService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.userService.StopAsyncLastActiveTouch(ctx)
+		}()
+	}
+	for _, fn := range hooks {
+		if fn == nil {
+			continue
+		}
+		hook := fn
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hook(ctx)
+		}()
+	}
+	wg.Wait()
 }
 
 // streamKeepaliveInterval returns the configured interval for compatibility

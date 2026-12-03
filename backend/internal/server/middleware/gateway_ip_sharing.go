@@ -55,11 +55,13 @@ func GatewayIPSharing(settings *service.SettingService, detector *IPKeySharingDe
 			if !detector.shouldSkipObserveFast(ip, userID, apiKey) {
 				apiKeySnap := snapshotAPIKeyForIPSharing(apiKey)
 				detector.dispatchAsync(func() {
-					observeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
+					observeCtx, observeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 					hit, detected := detector.Observe(observeCtx, ip, userID, apiKeySnap)
+					observeCancel()
 					if detected {
-						handleGatewayIPSharingHit(observeCtx, settings, keys, hit)
+						hitCtx, hitCancel := context.WithTimeout(context.Background(), 3*time.Second)
+						handleGatewayIPSharingHit(hitCtx, settings, keys, hit)
+						hitCancel()
 					}
 				})
 			}

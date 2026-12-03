@@ -86,7 +86,7 @@ redis.call('SADD', KEYS[3], ARGV[6])
 if redis.call('TTL', KEYS[3]) < 0 then
   redis.call('EXPIRE', KEYS[3], ARGV[7])
 end
-return {redis.call('ZCOUNT', KEYS[1], ARGV[2], '+inf'), redis.call('SCARD', KEYS[3]), effective_score}
+return {redis.call('ZCOUNT', KEYS[1], ARGV[2], '+inf'), redis.call('SCARD', KEYS[3]), effective_score, redis.call('PTTL', KEYS[3])}
 `)
 
 // IPKeySharingHit is the evidence bundle for one detected IP.
@@ -595,6 +595,11 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 			scoreMs = counters[2]
 		}
 		remaining := time.UnixMilli(scoreMs).Add(window).Sub(now)
+		if len(counters) >= 4 && counters[3] > 0 {
+			if keysRemaining := time.Duration(counters[3]) * time.Millisecond; keysRemaining < remaining {
+				remaining = keysRemaining
+			}
+		}
 		d.rememberObserved(ip, userID, apiKey, now, window, remaining)
 		return IPKeySharingHit{}, false
 	}

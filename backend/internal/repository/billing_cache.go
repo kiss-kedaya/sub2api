@@ -553,14 +553,25 @@ func (c *billingCache) SetUserPlatformQuotaCache(ctx context.Context, userID int
 	return err
 }
 
+const userPlatformQuotaInvalidationTTL = 30 * time.Second
+
+func userPlatformQuotaInvalidationKey(userID int64, platform string) string {
+	return "billing:upq:inv:" + strconv.FormatInt(userID, 10) + ":" + platform
+}
+
 // setUserPlatformQuotaCacheIfAbsentOrOldSchemaScript atomically backfills a
 // quota hash only when the key does not exist or holds an older schema version.
-// This prevents concurrent MISS backfills or asynchronous sentinel writes from
-// clobbering newer HINCRBYFLOAT usage increments or an admin-created quota entry.
+// For asynchronous unlimited sentinels (ARGV[13] == "1"), it also aborts when
+// a recent admin invalidation marker (KEYS[2]) is present, so a queued sentinel
+// can never resurrect a no-limit entry after an admin commits a quota and
+// deletes the cache key.
 //
-// KEYS[1] = hash key
-// ARGV[1..11] = hash fields, ARGV[12] = ttl millis
+// KEYS[1] = hash key, KEYS[2] = recent admin invalidation marker key
+// ARGV[1..11] = hash fields, ARGV[12] = ttl millis, ARGV[13] = isSentinel ("1"/"0")
 var setUserPlatformQuotaCacheIfAbsentOrOldSchemaScript = redis.NewScript(`
+if ARGV[13] == "1" and redis.call("EXISTS", KEYS[2]) == 1 then
+    return 0
+end
 if redis.call("EXISTS", KEYS[1]) == 1 then
     local ver = redis.call("HGET", KEYS[1], "schema_version")
     if ver ~= false and tonumber(ver) == tonumber(ARGV[5]) then
@@ -581,6 +592,9 @@ redis.call("HSET", KEYS[1],
     "monthly_window_start", ARGV[11]
 )
 redis.call("PEXPIRE", KEYS[1], ARGV[12])
+if ARGV[13] == "0" then
+    redis.call("DEL", KEYS[2])
+end
 return 1
 `)
 
@@ -590,6 +604,7 @@ func (c *billingCache) SetUserPlatformQuotaCacheIfAbsent(
 	platform string,
 	entry *service.UserPlatformQuotaCacheEntry,
 	ttl time.Duration,
+	isSentinel bool,
 ) (bool, error) {
 	if entry == nil {
 		return false, nil
@@ -598,8 +613,13 @@ func (c *billingCache) SetUserPlatformQuotaCacheIfAbsent(
 	if ttlMs <= 0 {
 		return false, nil
 	}
+	sentinelFlag := "0"
+	if isSentinel {
+		sentinelFlag = "1"
+	}
 	key := userPlatformQuotaCacheKey(userID, platform)
-	res, err := setUserPlatformQuotaCacheIfAbsentOrOldSchemaScript.Run(ctx, c.rdb, []string{key},
+	invKey := userPlatformQuotaInvalidationKey(userID, platform)
+	res, err := setUserPlatformQuotaCacheIfAbsentOrOldSchemaScript.Run(ctx, c.rdb, []string{key, invKey},
 		strconv.FormatFloat(entry.DailyUsageUSD, 'f', -1, 64),
 		strconv.FormatFloat(entry.WeeklyUsageUSD, 'f', -1, 64),
 		strconv.FormatFloat(entry.MonthlyUsageUSD, 'f', -1, 64),
@@ -612,6 +632,7 @@ func (c *billingCache) SetUserPlatformQuotaCacheIfAbsent(
 		formatUserPlatformQuotaTimePtr(entry.WeeklyWindowStart),
 		formatUserPlatformQuotaTimePtr(entry.MonthlyWindowStart),
 		ttlMs,
+		sentinelFlag,
 	).Int64()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		return false, err
@@ -703,7 +724,11 @@ func (c *billingCache) RefreshExpiredUserPlatformQuotaCache(
 }
 
 func (c *billingCache) DeleteUserPlatformQuotaCache(ctx context.Context, userID int64, platform string) error {
-	return c.rdb.Del(ctx, userPlatformQuotaCacheKey(userID, platform)).Err()
+	pipe := c.rdb.TxPipeline()
+	pipe.Del(ctx, userPlatformQuotaCacheKey(userID, platform))
+	pipe.Set(ctx, userPlatformQuotaInvalidationKey(userID, platform), "1", userPlatformQuotaInvalidationTTL)
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 // updateUserPlatformQuotaUsageScript 缓存累加：EXISTS + schema_version 双重守卫。

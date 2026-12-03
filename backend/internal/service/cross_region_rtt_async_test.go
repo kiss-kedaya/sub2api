@@ -695,6 +695,37 @@ func TestRateLimitService_Async403ResetSkipsWhenNewer403Arrives(t *testing.T) {
 	require.Equal(t, int32(0), counter.resetCalls.Load(), "stale async reset must not wipe a newer 403 error")
 }
 
+func TestRateLimitService_Async403ResetRetainsLatestSuccessAcross403(t *testing.T) {
+	counter := &stub403CounterCache{}
+	svc := NewRateLimitService(nil, nil, &config.Config{}, nil, nil)
+	svc.SetOpenAI403CounterCache(counter)
+
+	// Simulate: success #1 queued (t1) -> 403 recorded (t2) -> success #2 deduplicated (t3 > t2).
+	// Because async403Pending advances to t3, the queued worker MUST still reset the 403 counter.
+	t1 := time.Now().Add(-2 * time.Second).UnixNano()
+	t2 := time.Now().Add(-1 * time.Second).UnixNano()
+	svc.async403Mu.Lock()
+	svc.async403Queue = make(chan async403ResetTask, 4)
+	svc.async403Pending = map[int64]int64{78: t1}
+	svc.async403LastErrorNs = map[int64]int64{78: t2}
+	svc.async403DrainDone = make(chan struct{})
+	svc.async403Started = true
+	svc.async403Queue <- async403ResetTask{accountID: 78, enqueuedAt: t1}
+	svc.async403Mu.Unlock()
+
+	// Success #2 arrives while success #1 is still pending in queue -> advances pending timestamp to now (> t2).
+	svc.ResetOpenAI403CounterAsync(context.Background(), 78)
+
+	svc.async403Mu.Lock()
+	require.Greater(t, svc.async403Pending[78], t2, "deduplicated newer success must advance pending timestamp past 403")
+	task := <-svc.async403Queue
+	svc.async403Mu.Unlock()
+
+	svc.processAsync403ResetTask(task)
+	svc.StopAsync403Reset(context.Background())
+	require.Equal(t, int32(1), counter.resetCalls.Load(), "newer success after 403 must still clear the 403 counter")
+}
+
 type stubLastActiveUserRepo struct {
 	UserRepository
 	calls atomic.Int32
