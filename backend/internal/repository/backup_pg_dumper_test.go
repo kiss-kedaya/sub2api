@@ -556,8 +556,8 @@ func TestRestoreSQLScanner_RoutinePolicyBeyond64TokensAndBodyScan(t *testing.T) 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "EXECUTE")
 
-	// 5. Legitimate pg_dump PL/pgSQL trigger function must still be accepted.
-	safeTrigger := "CREATE OR REPLACE FUNCTION public.prevent_team_subsite_reassignment() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  IF OLD.subsite_id IS DISTINCT FROM NEW.subsite_id THEN\n    RAISE EXCEPTION 'immutable';\n  END IF;\n  RETURN NEW;\nEND;\n$$;\n"
+	// 5. Legitimate pg_dump PL/pgSQL trigger function with ON CONFLICT DO NOTHING/UPDATE and CALL must be accepted.
+	safeTrigger := "CREATE OR REPLACE FUNCTION public.prevent_team_subsite_reassignment() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  IF OLD.subsite_id IS DISTINCT FROM NEW.subsite_id THEN\n    RAISE EXCEPTION 'immutable';\n  END IF;\n  INSERT INTO public.audit_outbox (id) VALUES (NEW.id) ON CONFLICT (id) DO NOTHING;\n  INSERT INTO public.audit_outbox (id) VALUES (NEW.id) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id;\n  CALL public.audit_helper(NEW.id);\n  RETURN NEW;\nEND;\n$$;\n"
 	sc = restoreSQLScanner{}
 	for _, ln := range strings.SplitAfter(safeTrigger, "\n") {
 		if ln == "" {
@@ -566,4 +566,72 @@ func TestRestoreSQLScanner_RoutinePolicyBeyond64TokensAndBodyScan(t *testing.T) 
 		require.NoError(t, sc.scanLine(ln))
 	}
 	require.NoError(t, sc.finalize())
+
+	// 6. Nested DO block inside dollar-quoted body must still be rejected.
+	nestedDo := "CREATE FUNCTION public.nested_do() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  DO $$ BEGIN END $$;\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(nestedDo, "\n") {
+		if ln == "" {
+			continue
+		}
+		if err = sc.scanLine(ln); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "nested DO")
+
+	// 7. Split-literal and E'...' escape-encoded routine bodies after AS must be rejected.
+	for _, tc := range []struct {
+		name string
+		sql  string
+	}{
+		{"newline split literal", "CREATE FUNCTION public.split_f() RETURNS void LANGUAGE plpgsql AS 'BEGIN CO'\n'PY (SELECT 1) TO PROGRAM ''id''; END;';\n"},
+		{"escape hex literal", "CREATE FUNCTION public.hex_f() RETURNS void LANGUAGE plpgsql AS E'\\x43OPY (SELECT 1) TO PROGRAM ''id''';\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodyScanner restoreSQLScanner
+			var scanErr error
+			for _, ln := range strings.SplitAfter(tc.sql, "\n") {
+				if ln == "" {
+					continue
+				}
+				if scanErr = bodyScanner.scanLine(ln); scanErr != nil {
+					break
+				}
+			}
+			if scanErr == nil {
+				scanErr = bodyScanner.finalize()
+			}
+			require.Error(t, scanErr)
+			require.Contains(t, scanErr.Error(), "dollar-quoted")
+		})
+	}
+
+	// 8. ALTER FUNCTION/PROCEDURE with SECURITY DEFINER (even past 16 tokens / EXTERNAL form) must be rejected.
+	longArgs := make([]string, 0, 24)
+	for i := range 24 {
+		longArgs = append(longArgs, fmt.Sprintf("a%d integer", i))
+	}
+	for _, alterSQL := range []string{
+		fmt.Sprintf("ALTER FUNCTION public.f(%s) SECURITY DEFINER;\n", strings.Join(longArgs, ", ")),
+		fmt.Sprintf("ALTER PROCEDURE public.p(%s) EXTERNAL SECURITY DEFINER;\n", strings.Join(longArgs, ", ")),
+		"ALTER ROUTINE public.r() SECURITY DEFINER;\n",
+	} {
+		var alterScanner restoreSQLScanner
+		alterErr := alterScanner.scanLine(alterSQL)
+		if alterErr == nil {
+			alterErr = alterScanner.finalize()
+		}
+		require.Error(t, alterErr)
+		require.Contains(t, alterErr.Error(), "SECURITY DEFINER")
+	}
+
+	// Benign ALTER FUNCTION OWNER TO emitted by pg_dump must still pass.
+	var benignAlter restoreSQLScanner
+	require.NoError(t, benignAlter.scanLine("ALTER FUNCTION public.prevent_team_subsite_reassignment() OWNER TO sub2api;\n"))
+	require.NoError(t, benignAlter.finalize())
 }
