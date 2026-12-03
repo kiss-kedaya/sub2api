@@ -1306,15 +1306,17 @@ func TestMergeFallbackPricingData_DefaultMissingPathLogsDebugWhileCustomMissingW
 			"input_cost_per_token": 2.5e-06, "output_cost_per_token": 1.5e-05}
 	}`), 0644))
 
-	// 1. 默认回退路径 ./resources/model-pricing/model_prices_and_context_window.json 缺失：
-	// 仅记 Debug、不打 WARN，且显式 override 保持生效。
+	// 1. 默认回退路径 ./resources/model-pricing/model_prices_and_context_window.json 磁盘缺失：
+	// 自动回落到二进制内嵌回退目录（仅记 Debug、不打 WARN），同时保留显式 override 优先级。
 	svc := &PricingService{cfg: &config.Config{}}
 	svc.cfg.Pricing.FallbackFile = config.DefaultPricingFallbackFile
 	svc.cfg.Pricing.OverrideFile = overridePath
 
 	require.NoError(t, svc.loadPricingData(catalogPath))
-	require.InDelta(t, 9e-6, svc.pricingData["gpt-5.4"].InputCostPerToken, 1e-12, "显式 override 不受缺失默认 fallback 影响")
-	require.True(t, logSink.ContainsMessageAtLevel("[Pricing] Default fallback file not found, skipping merge:", "debug"))
+	require.InDelta(t, 9e-6, svc.pricingData["gpt-5.4"].InputCostPerToken, 1e-12, "显式 override 不受内嵌 fallback 影响")
+	require.NotNil(t, svc.pricingData["codex-auto-review"], "缺失磁盘默认回退文件时应自动并入内嵌回退独有模型")
+	require.InDelta(t, 2e-6, svc.pricingData["claude-haiku-4-5"].CacheCreationInputTokenCostAbove1hr, 1e-12, "内嵌回退应补齐 Claude 1h 缓存写入价")
+	require.True(t, logSink.ContainsMessageAtLevel("using embedded fallback catalog", "debug"))
 	require.False(t, logSink.ContainsMessageAtLevel("[Pricing] Fallback merge skipped", "warn"))
 
 	// 2. 显式配置的自定义回退路径缺失：仍输出 WARN，避免配置拼错被静默吞掉。

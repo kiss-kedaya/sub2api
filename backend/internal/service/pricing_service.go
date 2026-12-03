@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	modelpricing "github.com/Wei-Shaw/sub2api/resources/model-pricing"
 	"go.uber.org/zap"
 )
 
@@ -380,7 +381,15 @@ func (s *PricingService) Initialize() error {
 	if BackgroundJobsDisabled() {
 		// Keep request-time pricing available without startup network/file updates
 		// or overwriting a data file that may be shared with the production process.
-		return s.loadPricingData(s.cfg.Pricing.FallbackFile)
+		fallbackFile := strings.TrimSpace(s.cfg.Pricing.FallbackFile)
+		data, usedEmbedded, err := readDefaultOrDiskFallbackPricing(fallbackFile)
+		if err != nil {
+			return fmt.Errorf("read file failed: %w", err)
+		}
+		if usedEmbedded {
+			return s.loadPricingDataFromBytes(data, "")
+		}
+		return s.loadPricingDataFromBytes(data, fallbackFile)
 	}
 	// 确保数据目录存在
 	if err := os.MkdirAll(s.cfg.Pricing.DataDir, 0755); err != nil {
@@ -501,15 +510,24 @@ func (s *PricingService) checkAndUpdatePricing() error {
 	}
 
 	// 没有哈希URL时：若已有 ETag 且客户端支持条件刷新，走 If-None-Match 轻量校验；
-	// 否则按文件年龄检查是否需要更新。
+	// 否则检查是否属于跨源切换残留的旧格式缓存，或按文件年龄检查是否需要更新。
 	s.mu.RLock()
 	localETag := s.localETag
 	s.mu.RUnlock()
-	if _, supportsConditional := s.remoteClient.(PricingConditionalRemoteClient); supportsConditional && localETag != "" {
-		if err := s.downloadPricingDataWithCondition(true); err != nil {
-			logger.LegacyPrintf("service.pricing", "[Pricing] Conditional ETag check failed on startup, using existing file: %v", err)
+	if _, supportsConditional := s.remoteClient.(PricingConditionalRemoteClient); supportsConditional {
+		if localETag != "" {
+			if err := s.downloadPricingDataWithCondition(true); err != nil {
+				logger.LegacyPrintf("service.pricing", "[Pricing] Conditional ETag check failed on startup, using existing file: %v", err)
+			}
+			return nil
 		}
-		return nil
+		if s.shouldForceRefreshLegacyCatalogForModelsDev(pricingFile) {
+			logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Local pricing cache is legacy format while remote is models.dev, refreshing immediately...")
+			if err := s.downloadPricingDataWithCondition(false); err != nil {
+				logger.LegacyPrintf("service.pricing", "[Pricing] Download failed, using existing file: %v", err)
+			}
+			return nil
+		}
 	}
 
 	info, err := os.Stat(pricingFile)
@@ -557,6 +575,19 @@ func (s *PricingService) syncWithRemote() error {
 	info, err := os.Stat(pricingFile)
 	if err != nil {
 		return s.downloadPricingDataWithCondition(false)
+	}
+
+	// 同机共享 DATA_DIR（如蓝绿新旧色或侧车）时，另一进程可能已更新磁盘上的 model_pricing.json
+	// 并持续在 304 时 Chtimes 刷新 mtime。若磁盘正文哈希与内存不一致，先重载磁盘缓存与 ETag，
+	// 避免旧进程因 localETag 为空且 fileAge 恒小于 24h 而永久滞留旧目录。
+	if s.reloadIfPricingDiskFileChanged(pricingFile) {
+		s.mu.RLock()
+		localETag := s.localETag
+		s.mu.RUnlock()
+		if _, supportsConditional := s.remoteClient.(PricingConditionalRemoteClient); supportsConditional && localETag != "" {
+			return s.downloadPricingDataWithCondition(true)
+		}
+		return nil
 	}
 
 	// 未配置 hash_url 时，若服务端提供了 ETag，每次定时周期做轻量 If-None-Match 校验（304 零正文传输）。
@@ -1339,9 +1370,9 @@ func (s *PricingService) mergeOverrideOnlyModels(data map[string]*LiteLLMModelPr
 	return data
 }
 
-// buildPricingData 解析目录正文并依次叠加 fallback、override 两层，返回合并结果与
-// 叠加层文件指纹。指纹在合并读取之前采样：并发改文件只会让存下的指纹落后于实际
-// 合并的数据、不会领先，下一轮定时比对因此会再次重建。
+// buildPricingData 解析目录正文并依次叠加 fallback、Anthropic 1h 缓存推导与 override-only，
+// 返回合并结果与叠加层文件指纹。指纹在合并读取之前采样：并发改文件只会让存下的指纹落后于
+// 实际合并的数据、不会领先，下一轮定时比对因此会再次重建。
 func (s *PricingService) buildPricingData(body []byte) (map[string]*LiteLLMModelPricing, string, error) {
 	fingerprint := s.customPricingFilesFingerprint()
 	data, err := s.parsePricingData(body)
@@ -1349,6 +1380,7 @@ func (s *PricingService) buildPricingData(body []byte) (map[string]*LiteLLMModel
 		return nil, "", err
 	}
 	data = s.mergeFallbackPricingData(data)
+	s.deriveMissingAnthropic1hCacheWritePrices(data)
 	data = s.mergeOverrideOnlyModels(data)
 	return data, fingerprint, nil
 }
@@ -1359,7 +1391,10 @@ func (s *PricingService) loadPricingData(filePath string) error {
 	if err != nil {
 		return fmt.Errorf("read file failed: %w", err)
 	}
+	return s.loadPricingDataFromBytes(data, filePath)
+}
 
+func (s *PricingService) loadPricingDataFromBytes(data []byte, filePath string) error {
 	pricingData, customFilesHash, err := s.buildPricingData(data)
 	if err != nil {
 		return fmt.Errorf("parse pricing data: %w", err)
@@ -1375,7 +1410,7 @@ func (s *PricingService) loadPricingData(filePath string) error {
 		loadedETag     string
 		diskBodyDigest string
 	)
-	if s.cfg != nil && strings.TrimSpace(s.cfg.Pricing.DataDir) != "" &&
+	if s.cfg != nil && strings.TrimSpace(s.cfg.Pricing.DataDir) != "" && filePath != "" &&
 		filepath.Clean(filePath) == filepath.Clean(s.getPricingFilePath()) {
 		diskBodyDigest = hashStr
 		loadedETag = s.loadLocalETag(s.canonicalPricingRemoteURL(), hashStr)
@@ -1397,7 +1432,10 @@ func (s *PricingService) loadPricingData(filePath string) error {
 	s.customFilesHash = customFilesHash
 	s.resetImageFallbackLogCache()
 
-	info, _ := os.Stat(filePath)
+	var info os.FileInfo
+	if filePath != "" {
+		info, _ = os.Stat(filePath)
+	}
 	if info != nil {
 		s.lastUpdated = info.ModTime()
 	} else {
@@ -1405,8 +1443,64 @@ func (s *PricingService) loadPricingData(filePath string) error {
 	}
 	s.mu.Unlock()
 
-	logger.LegacyPrintf("service.pricing", "[Pricing] Loaded %d models from %s", len(pricingData), filePath)
+	sourceLabel := filePath
+	if sourceLabel == "" {
+		sourceLabel = "embedded fallback"
+	}
+	logger.LegacyPrintf("service.pricing", "[Pricing] Loaded %d models from %s", len(pricingData), sourceLabel)
 	return nil
+}
+
+func readDefaultOrDiskFallbackPricing(fallbackPath string) ([]byte, bool, error) {
+	body, err := os.ReadFile(fallbackPath)
+	if err == nil {
+		return body, false, nil
+	}
+	if errors.Is(err, os.ErrNotExist) && isDefaultPricingFallbackFile(fallbackPath) && len(modelpricing.DefaultCatalogJSON) > 0 {
+		return modelpricing.DefaultCatalogJSON, true, nil
+	}
+	return nil, false, err
+}
+
+func (s *PricingService) reloadIfPricingDiskFileChanged(pricingFile string) bool {
+	s.mu.RLock()
+	currentDigest := s.localBodyDigest
+	s.mu.RUnlock()
+	if currentDigest == "" {
+		return false
+	}
+	diskBody, err := os.ReadFile(pricingFile)
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256(diskBody)
+	diskDigest := hex.EncodeToString(sum[:])
+	if strings.EqualFold(diskDigest, currentDigest) {
+		return false
+	}
+	if err := s.loadPricingData(pricingFile); err != nil {
+		logger.LegacyPrintf("service.pricing", "[Pricing] Disk cache changed but reload failed: %v", err)
+		return false
+	}
+	return true
+}
+
+func (s *PricingService) shouldForceRefreshLegacyCatalogForModelsDev(pricingFile string) bool {
+	if s == nil || s.cfg == nil {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(strings.TrimSpace(s.cfg.Pricing.RemoteURL)), "models.dev") {
+		return false
+	}
+	body, err := os.ReadFile(pricingFile)
+	if err != nil {
+		return false
+	}
+	var rawData map[string]json.RawMessage
+	if err := json.Unmarshal(body, &rawData); err != nil {
+		return false
+	}
+	return !isModelsDevPricingPayload(rawData)
 }
 
 func (s *PricingService) mergeFallbackPricingData(data map[string]*LiteLLMModelPricing) map[string]*LiteLLMModelPricing {
@@ -1420,15 +1514,14 @@ func (s *PricingService) mergeFallbackPricingData(data map[string]*LiteLLMModelP
 	if fallbackPath == "" {
 		return data
 	}
-	fallbackBody, err := os.ReadFile(fallbackPath)
+	fallbackBody, usedEmbedded, err := readDefaultOrDiskFallbackPricing(fallbackPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && isDefaultPricingFallbackFile(fallbackPath) {
-			logger.With(zap.String("component", "service.pricing")).
-				Debug(fmt.Sprintf("[Pricing] Default fallback file not found, skipping merge: %v", err))
-			return data
-		}
 		logger.LegacyPrintf("service.pricing", "[Pricing] Fallback merge skipped: %v", err)
 		return data
+	}
+	if usedEmbedded {
+		logger.With(zap.String("component", "service.pricing")).
+			Debug(fmt.Sprintf("[Pricing] Default fallback file not found on disk (%s), using embedded fallback catalog", fallbackPath))
 	}
 	fallbackData, err := s.parsePricingData(fallbackBody)
 	if err != nil {
@@ -1495,28 +1588,38 @@ func warnDroppedLongContextLadders(old, next map[string]*LiteLLMModelPricing) {
 	logger.LegacyPrintf("service.pricing", "[Pricing] Long-context ladder dropped for %d model(s) after reload: %s (verify catalog/override data if unintended)", total, strings.Join(dropped, ", "))
 }
 
-// useFallbackPricing 使用回退价格文件
+// useFallbackPricing 使用回退价格文件（默认路径缺失时回落到二进制内嵌目录）
 func (s *PricingService) useFallbackPricing() error {
-	fallbackFile := s.cfg.Pricing.FallbackFile
-
-	if _, err := os.Stat(fallbackFile); os.IsNotExist(err) {
-		return fmt.Errorf("fallback file not found: %s", fallbackFile)
-	}
-
-	logger.LegacyPrintf("service.pricing", "[Pricing] Using fallback file: %s", fallbackFile)
-
-	// 复制到数据目录
-	data, err := os.ReadFile(fallbackFile)
+	fallbackFile := strings.TrimSpace(s.cfg.Pricing.FallbackFile)
+	data, usedEmbedded, err := readDefaultOrDiskFallbackPricing(fallbackFile)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("fallback file not found: %s", fallbackFile)
+		}
 		return fmt.Errorf("read fallback failed: %w", err)
 	}
 
-	pricingFile := s.getPricingFilePath()
-	if err := os.WriteFile(pricingFile, data, 0644); err != nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
-		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to copy fallback: %v", err)
+	if usedEmbedded {
+		logger.LegacyPrintf("service.pricing", "[Pricing] Fallback file %s not found on disk, using embedded fallback catalog", fallbackFile)
+	} else {
+		logger.LegacyPrintf("service.pricing", "[Pricing] Using fallback file: %s", fallbackFile)
 	}
 
-	return s.loadPricingData(fallbackFile)
+	pricingFile := s.getPricingFilePath()
+	wrotePricingFile := false
+	if err := os.WriteFile(pricingFile, data, 0644); err != nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
+		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to copy fallback: %v", err)
+	} else {
+		wrotePricingFile = true
+	}
+
+	if wrotePricingFile {
+		return s.loadPricingDataFromBytes(data, pricingFile)
+	}
+	if usedEmbedded {
+		return s.loadPricingDataFromBytes(data, "")
+	}
+	return s.loadPricingDataFromBytes(data, fallbackFile)
 }
 
 // fetchRemoteHash 从远程获取哈希值
