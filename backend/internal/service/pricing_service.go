@@ -1370,7 +1370,7 @@ func (s *PricingService) mergeOverrideOnlyModels(data map[string]*LiteLLMModelPr
 	return data
 }
 
-// buildPricingData 解析目录正文并依次叠加 fallback、Anthropic 1h 缓存推导与 override-only，
+// buildPricingData 解析目录正文并依次叠加 fallback、override-only 与 Anthropic 1h 缓存推导，
 // 返回合并结果与叠加层文件指纹。指纹在合并读取之前采样：并发改文件只会让存下的指纹落后于
 // 实际合并的数据、不会领先，下一轮定时比对因此会再次重建。
 func (s *PricingService) buildPricingData(body []byte) (map[string]*LiteLLMModelPricing, string, error) {
@@ -1380,8 +1380,8 @@ func (s *PricingService) buildPricingData(body []byte) (map[string]*LiteLLMModel
 		return nil, "", err
 	}
 	data = s.mergeFallbackPricingData(data)
-	s.deriveMissingAnthropic1hCacheWritePrices(data)
 	data = s.mergeOverrideOnlyModels(data)
+	s.deriveMissingAnthropic1hCacheWritePrices(data)
 	return data, fingerprint, nil
 }
 
@@ -1463,6 +1463,11 @@ func readDefaultOrDiskFallbackPricing(fallbackPath string) ([]byte, bool, error)
 }
 
 func (s *PricingService) reloadIfPricingDiskFileChanged(pricingFile string) bool {
+	// Serialize with concurrent downloadPricingDataWithCondition / ForceUpdate so a stale
+	// disk snapshot cannot overwrite a newer catalog committed during parsing.
+	s.downloadMu.Lock()
+	defer s.downloadMu.Unlock()
+
 	s.mu.RLock()
 	currentDigest := s.localBodyDigest
 	s.mu.RUnlock()
@@ -1478,7 +1483,7 @@ func (s *PricingService) reloadIfPricingDiskFileChanged(pricingFile string) bool
 	if strings.EqualFold(diskDigest, currentDigest) {
 		return false
 	}
-	if err := s.loadPricingData(pricingFile); err != nil {
+	if err := s.loadPricingDataFromBytes(diskBody, pricingFile); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Disk cache changed but reload failed: %v", err)
 		return false
 	}

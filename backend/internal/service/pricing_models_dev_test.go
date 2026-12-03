@@ -877,17 +877,36 @@ func TestPricingModelsDev_ReviewHardening(t *testing.T) {
 		require.InDelta(t, 2e-7, data["codex-auto-review"].InputCostPerToken, 1e-12)
 	})
 
-	t.Run("explicit null override suppresses derived Anthropic 1h cache write rate", func(t *testing.T) {
+	t.Run("explicit null or zero override suppresses derived 1h rate while override-only Claude derives 2x", func(t *testing.T) {
 		dir := t.TempDir()
 		overridePath := filepath.Join(dir, "overrides.json")
 		require.NoError(t, os.WriteFile(overridePath, []byte(`{
-			"claude-future-6-opus": {"cache_creation_input_token_cost_above_1hr": null}
+			"claude-future-6-opus": {"cache_creation_input_token_cost_above_1hr": null},
+			"claude-zero-override": {"cache_creation_input_token_cost_above_1hr": 0},
+			"claude-custom-override-only": {
+				"litellm_provider": "anthropic",
+				"mode": "chat",
+				"input_cost_per_token": 6e-06,
+				"output_cost_per_token": 3e-05,
+				"cache_creation_input_token_cost": 7.5e-06,
+				"cache_read_input_token_cost": 6e-07
+			},
+			"claude-custom-override-only-zero": {
+				"litellm_provider": "anthropic",
+				"mode": "chat",
+				"input_cost_per_token": 6e-06,
+				"output_cost_per_token": 3e-05,
+				"cache_creation_input_token_cost": 7.5e-06,
+				"cache_creation_input_token_cost_above_1hr": 0,
+				"cache_read_input_token_cost": 6e-07
+			}
 		}`), 0644))
 		modelsDev := `{
 			"anthropic": {
 				"id": "anthropic",
 				"models": {
-					"claude-future-6-opus": {"id": "claude-future-6-opus", "cost": {"input": 6, "output": 30, "cache_read": 0.6, "cache_write": 7.5}}
+					"claude-future-6-opus": {"id": "claude-future-6-opus", "cost": {"input": 6, "output": 30, "cache_read": 0.6, "cache_write": 7.5}},
+					"claude-zero-override": {"id": "claude-zero-override", "cost": {"input": 6, "output": 30, "cache_read": 0.6, "cache_write": 7.5}}
 				}
 			}
 		}`
@@ -900,6 +919,11 @@ func TestPricingModelsDev_ReviewHardening(t *testing.T) {
 		data, _, err := svc.buildPricingData([]byte(modelsDev))
 		require.NoError(t, err)
 		require.Zero(t, data["claude-future-6-opus"].CacheCreationInputTokenCostAbove1hr)
+		require.Zero(t, data["claude-zero-override"].CacheCreationInputTokenCostAbove1hr)
+		require.NotNil(t, data["claude-custom-override-only"])
+		require.InDelta(t, 1.2e-5, data["claude-custom-override-only"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		require.NotNil(t, data["claude-custom-override-only-zero"])
+		require.Zero(t, data["claude-custom-override-only-zero"].CacheCreationInputTokenCostAbove1hr)
 	})
 
 	t.Run("co-located sibling disk cache update syncs stale process without waiting 24h", func(t *testing.T) {
