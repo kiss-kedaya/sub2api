@@ -104,7 +104,7 @@ func TestModelTransientFallbackRealSelection(t *testing.T) {
 					selection, err := svc.SelectAccountWithLoadAwareness(ctx, &group.ID, "", "model-a", tc.excluded, "", 0)
 					require.NoError(t, err)
 					selected = selection.Account
-					require.Equal(t, 2, cache.accountReads, "normal hydration count is unchanged")
+					require.Equal(t, 1, cache.accountReads, "selection reuses request-scoped hydrated account instead of hydrating twice")
 				}
 				require.Equal(t, tc.wantID, selected.ID)
 				for _, i := range tc.cool {
@@ -142,7 +142,7 @@ func TestModelTransientFallbackKeyRoutesExhaustHealthyGroupsFirst(t *testing.T) 
 			}
 			require.Equal(t, wantID, selection.Account.ID)
 			require.Equal(t, wantGroup, *routed.GroupID)
-			require.Equal(t, 2, cache.accountReads)
+			require.Equal(t, 1, cache.accountReads, "key-route selection hydrates once per request")
 			if !allCooling {
 				require.Equal(t, 2, cache.snapshotReads, "two normal route attempts, no fallback pass")
 			}
