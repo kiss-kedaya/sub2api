@@ -85,24 +85,45 @@
         </p>
 
         <Transition name="seal-field">
-          <UInput
+          <form
             v-if="sealEnabled && !hasVerifiedPassword"
-            id="api-key-seal-password"
-            ref="passwordInput"
-            v-model="sealPassword"
-            type="password"
-            name="apikey-seal-passphrase"
-            autocomplete="new-password"
-            data-lpignore="true"
-            data-1p-ignore="true"
-            icon="i-lucide-key-round"
-            :placeholder="t('keys.seal.passwordLabel')"
-            :aria-label="t('keys.seal.passwordLabel')"
-            :disabled="sealing"
+            autocomplete="off"
             class="w-full"
-            data-test="api-key-seal-password"
-            @keydown.enter.prevent="onDone"
-          />
+            data-test="api-key-seal-form"
+            @submit.prevent="onDone"
+          >
+            <!-- 隔离浏览器密码管理器：将封存密码框与独立只读用户名锚定在同一 form 内，
+                 防止 Chrome/Edge 跨出弹窗把保存的登录账号自动填进页面顶部的列表搜索框。 -->
+            <input
+              type="text"
+              name="username"
+              autocomplete="username"
+              :value="accountUsername"
+              readonly
+              tabindex="-1"
+              aria-hidden="true"
+              class="sr-only"
+              data-test="api-key-seal-username"
+            />
+            <UInput
+              id="api-key-seal-password"
+              ref="passwordInput"
+              v-model="sealPassword"
+              type="password"
+              name="apikey-seal-passphrase"
+              autocomplete="new-password"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-bwignore="true"
+              icon="i-lucide-key-round"
+              :placeholder="t('keys.seal.passwordLabel')"
+              :aria-label="t('keys.seal.passwordLabel')"
+              :disabled="sealing"
+              class="w-full"
+              data-test="api-key-seal-password"
+              @keydown.enter.prevent="onDone"
+            />
+          </form>
         </Transition>
       </div>
 
@@ -177,7 +198,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
 import type { ApiKey } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Toggle from '@/components/common/Toggle.vue'
@@ -215,6 +238,9 @@ const emit = defineEmits<{ close: []; use: []; 'import-ccs': []; sealed: [] }>()
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
+const accountUsername = computed(() =>
+  getActivePinia() ? (useAuthStore().user?.email ?? '') : '',
+)
 const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 

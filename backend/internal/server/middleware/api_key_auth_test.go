@@ -1739,8 +1739,15 @@ func newAuthTestRouter(apiKeyService *service.APIKeyService, subscriptionService
 	router.POST("/v1/responses", ok)
 	router.POST("/v1/messages", ok)
 	router.GET("/v1/usage", ok)
+	router.GET("/models", ok)
+	router.GET("/models/:model", ok)
 	router.GET("/v1/models", ok)
+	router.GET("/v1/models/:model", ok)
+	router.GET("/openai/v1/models", ok)
 	router.GET("/v1beta/models", ok)
+	router.GET("/backend-api/codex/models", ok)
+	router.GET("/antigravity/models", ok)
+	router.GET("/antigravity/v1/models", ok)
 	router.GET("/v1/sub2api/billing", ok)
 	router.GET("/v1/sub2api/key", ok)
 	router.GET("/v1/sub2api/groups", ok)
@@ -1768,7 +1775,17 @@ func TestAPIKeyAuthAllowsModelDiscoveryWithZeroBalance(t *testing.T) {
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	apiKeyService := service.NewAPIKeyService(apiKeyRepo, nil, nil, nil, nil, nil, cfg)
 	router := newAuthTestRouter(apiKeyService, nil, cfg)
-	for _, path := range []string{"/v1/models", "/v1beta/models"} {
+	for _, path := range []string{
+		"/models",
+		"/models/gpt-5",
+		"/v1/models",
+		"/v1/models/gpt-5",
+		"/openai/v1/models",
+		"/v1beta/models",
+		"/backend-api/codex/models",
+		"/antigravity/models",
+		"/antigravity/v1/models",
+	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("x-api-key", apiKey.Key)

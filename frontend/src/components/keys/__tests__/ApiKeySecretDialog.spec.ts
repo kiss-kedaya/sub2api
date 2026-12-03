@@ -661,4 +661,20 @@ describe('ApiKeySecretDialog password-encrypted opt-in', () => {
     expect(wrapper.find('[data-test="api-key-seal-error"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('isolates the seal password input inside a form with a hidden readonly username to prevent search-box autofill', async () => {
+    const wrapper = await mountDialog({ canSeal: true, defaultSeal: true })
+    const form = wrapper.get('[data-test="api-key-seal-form"]')
+    expect(form.element.tagName).toBe('FORM')
+    expect(form.attributes('autocomplete')).toBe('off')
+
+    const username = form.get('[data-test="api-key-seal-username"]')
+    expect(username.attributes('autocomplete')).toBe('username')
+    expect(username.attributes('readonly')).toBeDefined()
+    expect(username.attributes('tabindex')).toBe('-1')
+
+    const password = form.get('[data-test="api-key-seal-password"]')
+    expect(password.exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

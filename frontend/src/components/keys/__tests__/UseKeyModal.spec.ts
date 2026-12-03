@@ -1435,6 +1435,54 @@ describe('UseKeyModal no-group warning', () => {
       expect(dsCodexCode).toContain('base_url = "https://relay.partner.test/v1"')
       expect(dsCodexCode).not.toMatch(/sub2api/i)
       deepseekWrapper.unmount()
+
+      // OpenAI & Antigravity normalize /v1 cleanly on subsites whether baseUrl has /v1 or not
+      windowAny.__APP_CONFIG__ = {
+        subsite_id: 101,
+        subsite_domain: 'partner.example.test',
+        site_name: 'Partner AI',
+      }
+      const openaiSubsiteWrapper = mount(UseKeyModal, {
+        props: {
+          show: true,
+          apiKey: 'test-key-partner-003',
+          baseUrl: 'https://partner.example.test',
+          platform: 'openai',
+          isSubsite: true,
+        },
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: { template: '<span />' },
+            Select: SelectStub,
+          },
+        },
+      })
+      const openaiCode = openaiSubsiteWrapper.findAll('pre code').map((code) => code.text()).join('\n')
+      expect(openaiCode).toContain('base_url = "https://partner.example.test/v1"')
+      expect(openaiCode).toContain('model_catalog_url = "https://partner.example.test/v1/models"')
+      openaiSubsiteWrapper.unmount()
+
+      const antigravitySubsiteWrapper = mount(UseKeyModal, {
+        props: {
+          show: true,
+          apiKey: 'test-key-partner-004',
+          baseUrl: 'https://partner.example.test/v1',
+          platform: 'antigravity',
+          isSubsite: true,
+        },
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: { template: '<span />' },
+            Select: SelectStub,
+          },
+        },
+      })
+      const agCode = antigravitySubsiteWrapper.findAll('pre code').map((code) => code.text()).join('\n')
+      expect(agCode).toContain('ANTHROPIC_BASE_URL="https://partner.example.test/antigravity"')
+      expect(agCode).not.toContain('/v1/antigravity')
+      antigravitySubsiteWrapper.unmount()
     } finally {
       delete windowAny.__APP_CONFIG__
     }

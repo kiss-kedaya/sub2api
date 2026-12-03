@@ -14,6 +14,47 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
 
+// buildSubsiteAPIBaseURL constructs a subsite's public API base URL using the
+// subsite's own domain while preserving the main site's configured path suffix
+// (such as "/v1") so subsite users get the exact same base URL convention as the main site.
+func buildSubsiteAPIBaseURL(domain, mainAPIBaseURL string) string {
+	cleanDomain := strings.TrimSpace(domain)
+	if cleanDomain == "" {
+		return ""
+	}
+	return "https://" + cleanDomain + extractSafeAPIBasePathSuffix(mainAPIBaseURL)
+}
+
+func extractSafeAPIBasePathSuffix(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	candidate := trimmed
+	if !strings.Contains(candidate, "://") {
+		candidate = "https://" + candidate
+	}
+	parsed, err := url.Parse(candidate)
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimRight(strings.TrimSpace(parsed.Path), "/")
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return ""
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 || p[i] == 0x7f || p[i] == '\\' {
+			return ""
+		}
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return ""
+		}
+	}
+	return p
+}
+
 func normalizeLoginAgreementMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "checkbox":
@@ -453,10 +494,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.SiteSubtitle = strings.TrimSpace(tenant.SiteSubtitle)
 		pub.SiteLogo = strings.TrimSpace(tenant.LogoURL)
 		pub.ContactInfo = strings.TrimSpace(tenant.ContactURL)
-		pub.APIBaseURL = ""
-		if domain := strings.TrimSpace(tenant.Domain); domain != "" {
-			pub.APIBaseURL = "https://" + domain
-		}
+		pub.APIBaseURL = buildSubsiteAPIBaseURL(tenant.Domain, settings[SettingKeyAPIBaseURL])
 
 		// Subsite captcha isolation: always zero platform captcha keys first so
 		// subsites default to captcha-off and never inherit main-site Turnstile keys.
