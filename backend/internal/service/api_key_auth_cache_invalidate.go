@@ -85,17 +85,20 @@ func (s *APIKeyService) InvalidateAuthCacheByUserID(ctx context.Context, userID 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
-	defer cancel()
-	hashes, err := s.apiKeyRepo.ListKeyHashesByUserID(invCtx, userID)
+	baseCtx := context.WithoutCancel(ctx)
+	lookupCtx, lookupCancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+	hashes, err := s.apiKeyRepo.ListKeyHashesByUserID(lookupCtx, userID)
+	lookupCancel()
 	if err != nil {
-		hashes, err = s.apiKeyRepo.ListKeyHashesByUserID(invCtx, userID)
+		retryCtx, retryCancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+		hashes, err = s.apiKeyRepo.ListKeyHashesByUserID(retryCtx, userID)
+		retryCancel()
 		if err != nil {
 			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list key hashes for user %d invalidation failed: %v", userID, err)
 			return
 		}
 	}
-	s.deleteAuthCacheByHashes(invCtx, hashes)
+	s.deleteAuthCacheByHashes(baseCtx, hashes)
 }
 
 // InvalidateAuthCacheByGroupID 清除分组相关的 API Key 认证缓存。
@@ -106,17 +109,20 @@ func (s *APIKeyService) InvalidateAuthCacheByGroupID(ctx context.Context, groupI
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
-	defer cancel()
-	hashes, err := s.apiKeyRepo.ListKeyHashesByGroupID(invCtx, groupID)
+	baseCtx := context.WithoutCancel(ctx)
+	lookupCtx, lookupCancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+	hashes, err := s.apiKeyRepo.ListKeyHashesByGroupID(lookupCtx, groupID)
+	lookupCancel()
 	if err != nil {
-		hashes, err = s.apiKeyRepo.ListKeyHashesByGroupID(invCtx, groupID)
+		retryCtx, retryCancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+		hashes, err = s.apiKeyRepo.ListKeyHashesByGroupID(retryCtx, groupID)
+		retryCancel()
 		if err != nil {
 			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list key hashes for group %d invalidation failed: %v", groupID, err)
 			return
 		}
 	}
-	s.deleteAuthCacheByHashes(invCtx, hashes)
+	s.deleteAuthCacheByHashes(baseCtx, hashes)
 }
 
 // InvalidateAuthCacheByTeamID 清除团队下全部 API Key 的认证缓存。
@@ -197,8 +203,17 @@ func (s *APIKeyService) InvalidateAuthCacheByTeamAndUserID(ctx context.Context, 
 }
 
 func (s *APIKeyService) deleteAuthCacheByHashes(ctx context.Context, hashes []string) {
+	if len(hashes) == 0 {
+		return
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
 	for _, hash := range hashes {
-		s.InvalidateAuthCacheByHash(ctx, hash)
+		keyCtx, cancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+		s.InvalidateAuthCacheByHash(keyCtx, hash)
+		cancel()
 	}
 }
 

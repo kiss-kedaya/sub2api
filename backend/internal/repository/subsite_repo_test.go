@@ -1715,8 +1715,8 @@ func TestSubsiteRepo_ReverseTeamInjectedCommissionForUserOrderAtomic(t *testing.
 			WithArgs(int64(7), pq.Array([]int64{55}), pq.Array([]time.Time{depositAt})).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "spread_amount", "reversed_amount"}).
 				AddRow(int64(701), service.SubsiteLedgerStatusFrozen, "40.00000000", "0.00000000"))
-		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::text,.*COALESCE\(SUM\(CASE WHEN \$4 > 0 AND order_id = \$4 THEN reversed_amount ELSE 0 END\), 0\)::text.*FROM subsite_commission_ledger.*funding_scope = 'team'`).
-			WithArgs(int64(7), int64(50), service.SubsiteLedgerSourceRefundReversal, int64(92)).
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(CASE WHEN created_at >= \$5 THEN reversed_amount ELSE 0 END\), 0\)::text,.*COALESCE\(SUM\(CASE WHEN \$4 > 0 AND order_id = \$4 THEN reversed_amount ELSE 0 END\), 0\)::text.*FROM subsite_commission_ledger.*funding_scope = 'team'`).
+			WithArgs(int64(7), int64(50), service.SubsiteLedgerSourceRefundReversal, int64(92), since.UTC()).
 			WillReturnRows(sqlmock.NewRows([]string{"total", "order"}).AddRow("0.00000000", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
 			WithArgs(int64(7), service.SubsiteLedgerSourceRefundReversal, "refund:ord-92:team-injected", int64(50), int64(92), service.SubsiteCommissionFundingScopeTeam, "-30.00000000", "30.00000000", service.SubsiteLedgerStatusReversed, "team injected refund").
@@ -1799,8 +1799,8 @@ func TestSubsiteRepo_ReverseTeamInjectedCommissionForUserOrderAtomic(t *testing.
 			WithArgs(int64(7), pq.Array([]int64{55, 56}), pq.Array([]time.Time{depA, depB})).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "spread_amount", "reversed_amount"}).
 				AddRow(int64(702), service.SubsiteLedgerStatusFrozen, "40.00000000", "10.20000000"))
-		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::text,.*FROM subsite_commission_ledger.*funding_scope = 'team'`).
-			WithArgs(int64(7), int64(50), service.SubsiteLedgerSourceRefundReversal, int64(94)).
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(CASE WHEN created_at >= \$5 THEN reversed_amount ELSE 0 END\), 0\)::text,.*FROM subsite_commission_ledger.*funding_scope = 'team'`).
+			WithArgs(int64(7), int64(50), service.SubsiteLedgerSourceRefundReversal, int64(94), since.UTC()).
 			WillReturnRows(sqlmock.NewRows([]string{"total", "order"}).AddRow("10.20000000", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
 			WithArgs(int64(7), service.SubsiteLedgerSourceRefundReversal, "refund:ord-94:team", int64(50), int64(94), service.SubsiteCommissionFundingScopeTeam, "-19.80000000", "19.80000000", service.SubsiteLedgerStatusReversed, "cross order cap").

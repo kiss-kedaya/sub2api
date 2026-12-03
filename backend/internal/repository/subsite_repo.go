@@ -2208,14 +2208,29 @@ func (r *subsiteRepository) ReverseTeamInjectedCommissionForUserOrderAtomic(
 		return decimal.Zero, nil
 	}
 
+	// Match the exact `since` deposit scope used by queryUserTeamInjectionsInSubsite
+	// so prior reversals from older orders/deposits before `since` cannot zero out
+	// principal injected for a later order, while overlapping earlier orders sharing
+	// the same deposit window still share one combined net-injected principal cap.
 	var priorTotalRaw, priorOrderRaw string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(reversed_amount), 0)::text,
-		        COALESCE(SUM(CASE WHEN $4 > 0 AND order_id = $4 THEN reversed_amount ELSE 0 END), 0)::text
-		   FROM subsite_commission_ledger
-		  WHERE subsite_id = $1 AND user_id = $2 AND source_type = $3 AND funding_scope = 'team'`,
-		subsiteID, userID, service.SubsiteLedgerSourceRefundReversal, orderID,
-	).Scan(&priorTotalRaw, &priorOrderRaw); err != nil {
+	if !since.IsZero() {
+		err = tx.QueryRowContext(ctx,
+			`SELECT COALESCE(SUM(CASE WHEN created_at >= $5 THEN reversed_amount ELSE 0 END), 0)::text,
+			        COALESCE(SUM(CASE WHEN $4 > 0 AND order_id = $4 THEN reversed_amount ELSE 0 END), 0)::text
+			   FROM subsite_commission_ledger
+			  WHERE subsite_id = $1 AND user_id = $2 AND source_type = $3 AND funding_scope = 'team'`,
+			subsiteID, userID, service.SubsiteLedgerSourceRefundReversal, orderID, since.UTC(),
+		).Scan(&priorTotalRaw, &priorOrderRaw)
+	} else {
+		err = tx.QueryRowContext(ctx,
+			`SELECT COALESCE(SUM(reversed_amount), 0)::text,
+			        COALESCE(SUM(CASE WHEN $4 > 0 AND order_id = $4 THEN reversed_amount ELSE 0 END), 0)::text
+			   FROM subsite_commission_ledger
+			  WHERE subsite_id = $1 AND user_id = $2 AND source_type = $3 AND funding_scope = 'team'`,
+			subsiteID, userID, service.SubsiteLedgerSourceRefundReversal, orderID,
+		).Scan(&priorTotalRaw, &priorOrderRaw)
+	}
+	if err != nil {
 		return decimal.Zero, err
 	}
 	alreadyReversedTotal := subsiteTrunc8(subsiteParseDecimal(priorTotalRaw))
