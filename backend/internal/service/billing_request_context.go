@@ -41,6 +41,22 @@ func userPlatformQuotaRequestStateFromContext(ctx context.Context) *userPlatform
 	return state
 }
 
+// WithUserPlatformQuotaContext copies the small request-scoped quota-limit
+// existence state onto a detached billing worker context without retaining the
+// HTTP request or gin.Context. This lets HasUserPlatformQuotaLimit reuse the
+// admission decision instead of issuing a second cross-region Redis read per
+// completed request.
+func WithUserPlatformQuotaContext(parent, base context.Context) context.Context {
+	if base == nil {
+		base = context.Background()
+	}
+	state := userPlatformQuotaRequestStateFromContext(parent)
+	if state == nil {
+		return base
+	}
+	return context.WithValue(base, userPlatformQuotaRequestContextKey{}, state)
+}
+
 func (s *userPlatformQuotaRequestState) rememberLimit(userID int64, platform string, hasLimit bool) {
 	if s == nil || userID <= 0 || platform == "" {
 		return

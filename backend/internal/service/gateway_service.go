@@ -559,14 +559,22 @@ func prefetchedStickyGroupIDFromContext(ctx context.Context) (int64, bool) {
 }
 
 func prefetchedStickyAccountIDFromContext(ctx context.Context, groupID *int64) int64 {
+	accountID, _ := prefetchedStickyAccountIDLookup(ctx, groupID)
+	return accountID
+}
+
+func prefetchedStickyAccountIDLookup(ctx context.Context, groupID *int64) (int64, bool) {
 	prefetchedGroupID, ok := prefetchedStickyGroupIDFromContext(ctx)
 	if !ok || prefetchedGroupID != derefGroupID(groupID) {
-		return 0
+		return 0, false
 	}
-	if accountID, ok := PrefetchedStickyAccountIDFromContext(ctx); ok && accountID > 0 {
-		return accountID
+	if accountID, ok := PrefetchedStickyAccountIDFromContext(ctx); ok {
+		if accountID < 0 {
+			return 0, false
+		}
+		return accountID, true
 	}
-	return 0
+	return 0, false
 }
 
 // shouldClearStickySession 检查账号是否处于不可调度状态，需要清理粘性会话绑定。
@@ -920,6 +928,28 @@ type GatewayService struct {
 	// modelMetadata holds the lazily created model metadata catalogue used by
 	// public model discovery. See gateway_model_metadata.go.
 	modelMetadata gatewayModelMetadata
+
+	// asyncSessionWrites offloads best-effort sticky session bindings/TTL
+	// refreshes and failed-affinity writes in production Wire bootstrap.
+	asyncSessionWrites gatewayAsyncWritePool
+}
+
+// EnableAsyncSessionWrites starts the bounded background pool for best-effort
+// sticky-session and failed-affinity Redis writes.
+func (s *GatewayService) EnableAsyncSessionWrites() {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Enable(defaultGatewayAsyncWriteWorkers, defaultGatewayAsyncWriteQueueSize)
+}
+
+// DrainAsyncSessionWrites flushes pending asynchronous sticky-session writes
+// before Redis closes during graceful shutdown.
+func (s *GatewayService) DrainAsyncSessionWrites(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Stop(ctx)
 }
 
 // NewGatewayService creates a new GatewayService
@@ -1082,7 +1112,11 @@ func (s *GatewayService) BindStickySession(ctx context.Context, groupID *int64, 
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
-	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL)
+	gid := derefGroupID(groupID)
+	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
+	return s.asyncSessionWrites.DispatchOrSync(ctx, "bind_sticky_session", func(writeCtx context.Context) error {
+		return s.cache.SetSessionAccountID(writeCtx, gid, sessionHash, accountID, stickySessionTTL)
+	})
 }
 
 // BindStickySessionUnlessRebound writes the terminal session -> account binding
@@ -1095,9 +1129,14 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
+	gid := derefGroupID(groupID)
+	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
 	if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
-		_, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, replaceableAccountIDs, stickySessionTTL)
-		return err
+		replaceableCopy := append([]int64(nil), replaceableAccountIDs...)
+		return s.asyncSessionWrites.DispatchOrSync(ctx, "compare_and_bind_sticky_session", func(writeCtx context.Context) error {
+			_, err := cache.CompareAndBindSessionAccountID(writeCtx, gid, sessionHash, accountID, replaceableCopy, stickySessionTTL)
+			return err
+		})
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 }
@@ -1126,16 +1165,54 @@ func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Conte
 	if !gatewayProfitControlGateActive(ctx) {
 		return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 	}
-	existingAccountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
-	if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
-		// 读失败时无法判断既有绑定，保守跳过而不是冒着覆盖健康绑定的风险写入。
-		slog.Warn("profit_control_sticky_binding_read_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
-		return nil
+	gid := derefGroupID(groupID)
+	return s.asyncSessionWrites.DispatchOrSync(ctx, "bind_sticky_after_profit_admission", func(writeCtx context.Context) error {
+		existingAccountID, err := s.cache.GetSessionAccountID(writeCtx, gid, sessionHash)
+		if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
+			// 读失败时无法判断既有绑定，保守跳过而不是冒着覆盖健康绑定的风险写入。
+			slog.Warn("profit_control_sticky_binding_read_failed", "group_id", gid, "account_id", accountID, "error", err)
+			return nil
+		}
+		if existingAccountID > 0 && existingAccountID != accountID {
+			return nil
+		}
+		return s.cache.SetSessionAccountID(writeCtx, gid, sessionHash, accountID, stickySessionTTL)
+	})
+}
+
+// PrefetchStickySessionAndFailedAccounts fetches the sticky session binding
+// together with recent failed user accounts across the key's candidate groups
+// in a single Redis pipeline round-trip, priming the request-scoped upstream
+// attempt cache so selection does not pay a second RTT for FailedUserAccounts.
+func (s *GatewayService) PrefetchStickySessionAndFailedAccounts(ctx context.Context, apiKey *APIKey, sessionHash string) (int64, error) {
+	if s == nil || s.cache == nil {
+		return 0, nil
 	}
-	if existingAccountID > 0 && existingAccountID != accountID {
-		return nil
+	var groupID *int64
+	var candidateGroupIDs []int64
+	if apiKey != nil {
+		groupID = apiKey.GroupID
+		candidateGroupIDs = apiKey.CandidateGroupIDs()
 	}
-	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
+	if sessionHash == "" {
+		if len(candidateGroupIDs) > 0 {
+			_, _, _ = prefetchStickyAndFailedAccounts(ctx, s.cache, derefGroupID(groupID), nil, candidateGroupIDs)
+		}
+		return 0, nil
+	}
+	gid := derefGroupID(groupID)
+	sessions, usedPipeline, err := prefetchStickyAndFailedAccounts(ctx, s.cache, gid, []string{sessionHash}, candidateGroupIDs)
+	if usedPipeline {
+		if err != nil {
+			return 0, err
+		}
+		id := sessions[sessionHash]
+		if id <= 0 {
+			return 0, ErrStickySessionNotFound
+		}
+		return id, nil
+	}
+	return s.GetCachedSessionAccountID(ctx, groupID, sessionHash)
 }
 
 // GetCachedSessionAccountID retrieves the account ID bound to a sticky session.
@@ -1144,10 +1221,21 @@ func (s *GatewayService) GetCachedSessionAccountID(ctx context.Context, groupID 
 	if sessionHash == "" || s.cache == nil {
 		return 0, nil
 	}
-	accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+	gid := derefGroupID(groupID)
+	if id, ok := lookupPrefetchedStickyAccount(ctx, gid, sessionHash); ok {
+		if id <= 0 {
+			return 0, ErrStickySessionNotFound
+		}
+		return id, nil
+	}
+	accountID, err := s.cache.GetSessionAccountID(ctx, gid, sessionHash)
 	if err != nil {
+		if errors.Is(err, ErrStickySessionNotFound) {
+			setPrefetchedStickyAccount(ctx, gid, sessionHash, 0)
+		}
 		return 0, err
 	}
+	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
 	return accountID, nil
 }
 

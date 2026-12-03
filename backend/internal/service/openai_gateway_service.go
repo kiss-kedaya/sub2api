@@ -561,6 +561,7 @@ type OpenAIGatewayService struct {
 	responseBindAsyncSem                chan struct{}
 	responseBindStopped                 bool
 	responseBindWG                      sync.WaitGroup
+	asyncSessionWrites                  gatewayAsyncWritePool
 	openaiCompatSessionResponses        sync.Map
 	openaiCompatAnthropicDigestSessions sync.Map
 	// openaiCompatSessionNextSweep: 下一次回收两张兼容会话绑定表的时间（unix 纳秒），见 openai_compat_session_sweep.go。
@@ -790,12 +791,31 @@ func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 	}
 }
 
+// EnableAsyncSessionWrites starts the bounded background pool for best-effort
+// OpenAI sticky-session bindings, TTL refreshes, and failed-affinity markers.
+func (s *OpenAIGatewayService) EnableAsyncSessionWrites() {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Enable(defaultGatewayAsyncWriteWorkers, defaultGatewayAsyncWriteQueueSize)
+}
+
+// DrainAsyncSessionWrites flushes pending asynchronous OpenAI sticky-session
+// writes before Redis closes during graceful shutdown.
+func (s *OpenAIGatewayService) DrainAsyncSessionWrites(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Stop(ctx)
+}
+
 // CloseOpenAIWSPool 关闭 OpenAI WebSocket 连接池的后台 worker 和空闲连接。
 // 应在应用优雅关闭时调用。
 func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
 	if s != nil {
 		drainCtx, cancel := context.WithTimeout(context.Background(), openAIWSStateStoreRedisTimeout+time.Second)
 		s.DrainAsyncResponseBindings(drainCtx)
+		s.DrainAsyncSessionWrites(drainCtx)
 		cancel()
 	}
 	if s != nil && s.mediaBillingCancel != nil {
@@ -812,6 +832,14 @@ func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
 func (s *OpenAIGatewayService) DrainAsyncSlotReleases() {
 	if s != nil && s.concurrencyService != nil {
 		s.concurrencyService.StopAsyncSlotRelease()
+	}
+}
+
+// DrainAsyncRateLimitResets stops and drains coalesced background OpenAI 403
+// counter resets before Redis closes during graceful shutdown.
+func (s *OpenAIGatewayService) DrainAsyncRateLimitResets() {
+	if s != nil && s.rateLimitService != nil {
+		s.rateLimitService.StopAsync403Reset()
 	}
 }
 

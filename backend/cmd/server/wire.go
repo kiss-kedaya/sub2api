@@ -169,6 +169,7 @@ func provideCleanup(
 				}
 				if handlers != nil && handlers.Gateway != nil {
 					handlers.Gateway.StopGeminiExplicitCache()
+					handlers.Gateway.DrainAsyncWorkers(ctx)
 				}
 				if handlers != nil && handlers.Admin != nil {
 					if handlers.Admin.PromptAudit != nil {
@@ -411,7 +412,9 @@ func provideCleanup(
 			{"OpenAIAsyncResponseBindings", func() error {
 				if openAIGateway != nil {
 					openAIGateway.DrainAsyncResponseBindings(ctx)
+					openAIGateway.DrainAsyncSessionWrites(ctx)
 					openAIGateway.DrainAsyncSlotReleases()
+					openAIGateway.DrainAsyncRateLimitResets()
 				}
 				return nil
 			}},

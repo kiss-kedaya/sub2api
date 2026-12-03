@@ -2448,6 +2448,7 @@ func (s *OpenAIGatewayService) RefreshSchedulerRequestContext(ctx context.Contex
 	} else {
 		// A new WebSocket turn reads the latest published snapshot without a
 		// synchronous PostgreSQL projection.
+		ctx = resetSchedulerHydratedCache(ctx)
 		ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
 	}
 	return withUserPlatformQuotaRequestContext(ctx)

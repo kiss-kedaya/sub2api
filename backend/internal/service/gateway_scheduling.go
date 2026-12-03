@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	mathrand "math/rand"
@@ -182,13 +183,20 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 
 	var stickyAccountID int64
 	var stickySource string
-	if prefetch := prefetchedStickyAccountIDFromContext(ctx, groupID); prefetch > 0 {
+	if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
 		stickyAccountID = prefetch
 		stickySource = "prefetch"
 	} else if sessionHash != "" && s.cache != nil {
-		if accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash); err == nil {
+		gid := derefGroupID(groupID)
+		if cachedID, ok := lookupPrefetchedStickyAccount(ctx, gid, sessionHash); ok {
+			stickyAccountID = cachedID
+			stickySource = "prefetch"
+		} else if accountID, err := s.cache.GetSessionAccountID(ctx, gid, sessionHash); err == nil {
 			stickyAccountID = accountID
 			stickySource = "cache"
+			setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
+		} else if errors.Is(err, ErrStickySessionNotFound) {
+			setPrefetchedStickyAccount(ctx, gid, sessionHash, 0)
 		}
 	}
 
@@ -643,7 +651,10 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 								"result", "slot_acquired",
 							)
 							if s.cache != nil {
-								_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), sessionHash, stickySessionTTL)
+								gid := derefGroupID(groupID)
+								_ = s.asyncSessionWrites.DispatchOrSync(ctx, "refresh_sticky_session_ttl", func(writeCtx context.Context) error {
+									return s.cache.RefreshSessionTTL(writeCtx, gid, sessionHash, stickySessionTTL)
+								})
 							}
 							return s.newSelectionResult(ctx, account, true, result.ReleaseFunc, nil)
 						}

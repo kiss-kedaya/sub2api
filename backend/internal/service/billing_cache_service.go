@@ -66,6 +66,7 @@ const (
 	cacheWriteSetTeamBalance
 	cacheWriteDeductTeamBalance
 	cacheWriteInvalidateTeamBalance
+	cacheWriteSetUserPlatformQuota
 )
 
 // 异步缓存写入工作池配置
@@ -77,16 +78,17 @@ const (
 // 3. goroutine 创建/销毁带来额外开销
 //
 // 新实现使用固定大小的工作池：
-// 1. 预创建 10 个 worker goroutine，避免频繁创建销毁
-// 2. 使用带缓冲的 channel（1000）作为任务队列，平滑写入峰值
+// 1. 预创建 32 个 worker goroutine，兼顾跨区域 RTT 下的吞吐并避免频繁创建销毁
+// 2. 使用带缓冲的 channel（4096）作为任务队列，平滑写入峰值
 // 3. 非阻塞写入，队列满时关键任务同步回退，非关键任务丢弃并告警
 // 4. 统一超时控制，避免慢操作阻塞工作池
 const (
-	cacheWriteWorkerCount     = 10              // 工作协程数量
-	cacheWriteBufferSize      = 1000            // 任务队列缓冲大小
-	cacheWriteTimeout         = 2 * time.Second // 单个写入操作超时
-	cacheWriteDropLogInterval = 5 * time.Second // 丢弃日志节流间隔
-	balanceLoadTimeout        = 3 * time.Second
+	cacheWriteWorkerCount             = 32                     // 工作协程数量
+	cacheWriteBufferSize              = 4096                   // 任务队列缓冲大小
+	cacheWriteTimeout                 = 2 * time.Second        // 单个写入操作超时
+	userPlatformQuotaSyncWriteTimeout = 500 * time.Millisecond // 同步回退写入超时（兼容跨洋 RTT）
+	cacheWriteDropLogInterval         = 5 * time.Second        // 丢弃日志节流间隔
+	balanceLoadTimeout                = 3 * time.Second
 )
 
 // cacheWriteTask 缓存写入任务
@@ -103,6 +105,33 @@ type cacheWriteTask struct {
 	redisTeamBalGen  int64
 	hasRedisTeamGen  bool
 	subscriptionData *subscriptionCacheData
+	platform         string
+	quotaEntry       *UserPlatformQuotaCacheEntry
+	quotaTTL         time.Duration
+	quotaSentinel    bool
+}
+
+// BillingEligibilityPrefetchResult carries the pipelined Redis read results for
+// balance-mode admission checks (balance + optional user×platform quota +
+// optional API key rate-limit hash) obtained in a single round-trip.
+type BillingEligibilityPrefetchResult struct {
+	Balance          float64
+	BalanceErr       error
+	BalanceFetched   bool
+	QuotaEntry       *UserPlatformQuotaCacheEntry
+	QuotaFound       bool
+	QuotaErr         error
+	QuotaFetched     bool
+	RateLimit        *APIKeyRateLimitCacheData
+	RateLimitErr     error
+	RateLimitFetched bool
+}
+
+// billingEligibilityPrefetchCache is an optional capability implemented by the
+// Redis billing cache to collapse independent balance-mode admission reads into
+// one pipeline round-trip.
+type billingEligibilityPrefetchCache interface {
+	PrefetchBillingEligibility(ctx context.Context, userID int64, platform string, rateLimitKeyID int64) BillingEligibilityPrefetchResult
 }
 
 // apiKeyRateLimitLoader defines the interface for loading rate limit data from DB.
@@ -311,9 +340,62 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 			if err := s.InvalidateTeamBalance(ctx, task.teamID); err != nil {
 				s.markTeamBalanceInvalidationRetry(task.teamID)
 			}
+		case cacheWriteSetUserPlatformQuota:
+			s.writeUserPlatformQuotaCacheDirect(ctx, task.userID, task.platform, task.quotaEntry, task.quotaTTL, task.quotaSentinel)
 		}
 		cancel()
 	}
+}
+
+func (s *BillingCacheService) writeUserPlatformQuotaCacheDirect(
+	ctx context.Context,
+	userID int64,
+	platform string,
+	entry *UserPlatformQuotaCacheEntry,
+	ttl time.Duration,
+	isSentinel bool,
+) {
+	if s.cache == nil || entry == nil {
+		return
+	}
+	if setErr := s.cache.SetUserPlatformQuotaCache(ctx, userID, platform, entry, ttl); setErr != nil {
+		if isSentinel {
+			userPlatformQuotaSentinelSetCacheErrorTotal.Add(1)
+			logger.LegacyPrintf("service.billing_cache", "Warning: set sentinel quota cache failed user=%d platform=%s: %v", userID, platform, setErr)
+			return
+		}
+		logger.LegacyPrintf("service.billing_cache", "Warning: set user platform quota cache failed user=%d platform=%s: %v", userID, platform, setErr)
+	}
+}
+
+func (s *BillingCacheService) writeUserPlatformQuotaCacheAsync(
+	userID int64,
+	platform string,
+	entry *UserPlatformQuotaCacheEntry,
+	ttl time.Duration,
+	isSentinel bool,
+) {
+	if s.cache == nil || entry == nil {
+		return
+	}
+	s.cacheWriteMu.RLock()
+	hasWorkers := !s.stopped.Load() && s.cacheWriteChan != nil
+	s.cacheWriteMu.RUnlock()
+	if hasWorkers {
+		if s.enqueueCacheWrite(cacheWriteTask{
+			kind:          cacheWriteSetUserPlatformQuota,
+			userID:        userID,
+			platform:      platform,
+			quotaEntry:    entry,
+			quotaTTL:      ttl,
+			quotaSentinel: isSentinel,
+		}) {
+			return
+		}
+	}
+	setCtx, setCancel := context.WithTimeout(context.Background(), userPlatformQuotaSyncWriteTimeout)
+	s.writeUserPlatformQuotaCacheDirect(setCtx, userID, platform, entry, ttl, isSentinel)
+	setCancel()
 }
 
 // cacheWriteKindName 用于日志中的任务类型标识，便于排查丢弃原因。
@@ -335,6 +417,8 @@ func cacheWriteKindName(kind cacheWriteKind) string {
 		return "deduct_team_balance"
 	case cacheWriteInvalidateTeamBalance:
 		return "invalidate_team_balance"
+	case cacheWriteSetUserPlatformQuota:
+		return "set_user_platform_quota"
 	default:
 		return "unknown"
 	}
@@ -418,6 +502,10 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 		return balance, nil
 	}
 
+	return s.loadUserBalanceFromDBSingleflight(userID)
+}
+
+func (s *BillingCacheService) loadUserBalanceFromDBSingleflight(userID int64) (float64, error) {
 	// 缓存未命中：singleflight 合并同一 userID 的并发回源请求。
 	value, err, _ := s.balanceLoadSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
 		loadCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
@@ -761,7 +849,27 @@ func (s *BillingCacheService) checkAPIKeyRateLimits(ctx context.Context, apiKey 
 	}
 
 	cacheData, err := s.cache.GetAPIKeyRateLimit(ctx, apiKey.ID)
-	if err != nil {
+	return s.evaluateAPIKeyRateLimitCacheResult(ctx, apiKey, cacheData, err)
+}
+
+func (s *BillingCacheService) checkAPIKeyRateLimitsWithPrefetch(
+	ctx context.Context,
+	apiKey *APIKey,
+	prefetched *BillingEligibilityPrefetchResult,
+) error {
+	if prefetched != nil && prefetched.RateLimitFetched && s.cache != nil {
+		return s.evaluateAPIKeyRateLimitCacheResult(ctx, apiKey, prefetched.RateLimit, prefetched.RateLimitErr)
+	}
+	return s.checkAPIKeyRateLimits(ctx, apiKey)
+}
+
+func (s *BillingCacheService) evaluateAPIKeyRateLimitCacheResult(
+	ctx context.Context,
+	apiKey *APIKey,
+	cacheData *APIKeyRateLimitCacheData,
+	err error,
+) error {
+	if err != nil || cacheData == nil {
 		// Cache miss: load from DB and populate cache
 		if s.apiKeyRateLimitLoader == nil {
 			return rateLimitUnavailable(apiKey, nil)
@@ -1000,41 +1108,20 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 			return nil
 		}
 		// balance_only: personal users.balance exclusive (ignore bonus wallet)
-		if err := s.checkBalanceEligibility(ctx, user.ID); err != nil {
-			return err
-		}
-		if err := s.checkUserPlatformQuotaEligibility(ctx, user.ID, platform); err != nil {
-			return err
-		}
-		if apiKey != nil && apiKey.HasRateLimits() {
-			if err := s.checkAPIKeyRateLimits(ctx, apiKey); err != nil {
-				return err
-			}
-		}
-		if err := s.checkRPM(ctx, user, group); err != nil {
-			return err
-		}
-		return nil
+		return s.checkBalanceModeEligibility(ctx, user, apiKey, group, platform)
 	}
 	isSubscriptionMode := !isTeamKey && group != nil && group.IsSubscriptionType() && subscription != nil
+
+	if !isTeamKey && !isSubscriptionMode {
+		return s.checkBalanceModeEligibility(ctx, user, apiKey, group, platform)
+	}
 
 	if isTeamKey {
 		if err := s.checkTeamBillingEligibility(ctx, apiKey, group); err != nil {
 			return err
 		}
-	} else if isSubscriptionMode {
-		if err := s.checkSubscriptionEligibility(ctx, user.ID, group, subscription); err != nil {
-			return err
-		}
 	} else {
-		if err := s.checkBalanceEligibility(ctx, user.ID); err != nil {
-			return err
-		}
-	}
-
-	// user × platform quota 仅在个人 standard（余额）模式生效；团队 Key 与订阅模式豁免
-	if !isSubscriptionMode && !isTeamKey {
-		if err := s.checkUserPlatformQuotaEligibility(ctx, user.ID, platform); err != nil {
+		if err := s.checkSubscriptionEligibility(ctx, user.ID, group, subscription); err != nil {
 			return err
 		}
 	}
@@ -1051,6 +1138,69 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 		return err
 	}
 
+	return nil
+}
+
+// checkBalanceModeEligibility runs personal balance-mode admission checks
+// (balance, user×platform quota, optional API key rate limits, then RPM).
+// When Redis pipelining is available and live-balance preauthorization is off,
+// it collapses the independent read-only cache lookups into one round-trip
+// while keeping the exact check and error ordering unchanged.
+func (s *BillingCacheService) checkBalanceModeEligibility(
+	ctx context.Context,
+	user *User,
+	apiKey *APIKey,
+	group *Group,
+	platform string,
+) error {
+	var prefetched *BillingEligibilityPrefetchResult
+	if s.cache != nil {
+		useLiveBalance := s.cfg == nil ||
+			(s.cfg.RunMode != config.RunModeSimple && s.BalanceHoldEnabled(ctx))
+		quotaPlatform := ""
+		if platform != "" && s.userPlatformQuotaRepo != nil {
+			quotaPlatform = platform
+		}
+		rateLimitKeyID := int64(0)
+		if apiKey != nil && apiKey.HasRateLimits() {
+			rateLimitKeyID = apiKey.ID
+		}
+		if !useLiveBalance && (quotaPlatform != "" || rateLimitKeyID > 0) {
+			if prefetcher, ok := s.cache.(billingEligibilityPrefetchCache); ok {
+				res := prefetcher.PrefetchBillingEligibility(ctx, user.ID, quotaPlatform, rateLimitKeyID)
+				prefetched = &res
+			}
+		}
+	}
+
+	if prefetched != nil {
+		if err := s.checkBalanceEligibilityWithPrefetch(ctx, user.ID, prefetched); err != nil {
+			return err
+		}
+		if err := s.checkUserPlatformQuotaEligibilityWithPrefetch(ctx, user.ID, platform, prefetched); err != nil {
+			return err
+		}
+		if apiKey != nil && apiKey.HasRateLimits() {
+			if err := s.checkAPIKeyRateLimitsWithPrefetch(ctx, apiKey, prefetched); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := s.checkBalanceEligibility(ctx, user.ID); err != nil {
+			return err
+		}
+		if err := s.checkUserPlatformQuotaEligibility(ctx, user.ID, platform); err != nil {
+			return err
+		}
+		if apiKey != nil && apiKey.HasRateLimits() {
+			if err := s.checkAPIKeyRateLimits(ctx, apiKey); err != nil {
+				return err
+			}
+		}
+	}
+	if err := s.checkRPM(ctx, user, group); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1192,6 +1342,14 @@ func (s *BillingCacheService) balanceBelowEligibilityThreshold(balance float64) 
 
 // checkBalanceEligibility 检查余额模式资格
 func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userID int64) error {
+	return s.checkBalanceEligibilityWithPrefetch(ctx, userID, nil)
+}
+
+func (s *BillingCacheService) checkBalanceEligibilityWithPrefetch(
+	ctx context.Context,
+	userID int64,
+	prefetched *BillingEligibilityPrefetchResult,
+) error {
 	var ownHold float64
 	if ctx != nil && (s.cfg == nil || s.BalanceHoldEnabled(ctx)) {
 		if keyID, ok := ctx.Value(apiKeyRouteBalanceEligibilityKey{}).(int64); ok {
@@ -1209,7 +1367,19 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userI
 			}
 		}
 	}
-	balance, err := s.GetUserBalance(ctx, userID)
+	var (
+		balance float64
+		err     error
+	)
+	if prefetched != nil && prefetched.BalanceFetched {
+		if prefetched.BalanceErr == nil {
+			balance = prefetched.Balance
+		} else {
+			balance, err = s.loadUserBalanceFromDBSingleflight(userID)
+		}
+	} else {
+		balance, err = s.GetUserBalance(ctx, userID)
+	}
 	if err != nil {
 		if s.circuitBreaker != nil {
 			s.circuitBreaker.OnFailure(err)
@@ -1462,6 +1632,15 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 	userID int64,
 	platform string,
 ) error {
+	return s.checkUserPlatformQuotaEligibilityWithPrefetch(ctx, userID, platform, nil)
+}
+
+func (s *BillingCacheService) checkUserPlatformQuotaEligibilityWithPrefetch(
+	ctx context.Context,
+	userID int64,
+	platform string,
+	prefetched *BillingEligibilityPrefetchResult,
+) error {
 	if platform == "" || s.userPlatformQuotaRepo == nil {
 		return nil
 	}
@@ -1478,7 +1657,9 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 		ok       bool
 		cacheErr error
 	)
-	if s.cache != nil {
+	if prefetched != nil && prefetched.QuotaFetched {
+		entry, ok, cacheErr = prefetched.QuotaEntry, prefetched.QuotaFound, prefetched.QuotaErr
+	} else if s.cache != nil {
 		entry, ok, cacheErr = s.cache.GetUserPlatformQuotaCache(ctx, userID, platform)
 	} else {
 		// 标记为"cache 故障"分支：跳过 HIT 路径、不回填、走 DB 一次性检查
@@ -1544,13 +1725,7 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 				MonthlyWindowStart: newMonthlyStart,
 			}
 			ttl := time.Duration(s.cfg.Billing.UserPlatformQuotaCacheTTLSeconds) * time.Second
-			setCtx, setCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			if setErr := s.cache.SetUserPlatformQuotaCache(setCtx, userID, platform, refreshed, ttl); setErr != nil {
-				logger.LegacyPrintf("service.billing_cache",
-					"Warning: refresh expired user platform quota cache failed user=%d platform=%s: %v",
-					userID, platform, setErr)
-			}
-			setCancel()
+			s.writeUserPlatformQuotaCacheAsync(userID, platform, refreshed, ttl, false)
 		}
 		if entry.DailyLimitUSD != nil && dailyUsage >= *entry.DailyLimitUSD {
 			return withWindowResetsMetadata(ErrUserPlatformDailyQuotaExhausted, nextDailyReset(now))
@@ -1615,12 +1790,7 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 				// sentinel 不持久化 → 每请求击穿 DB。配置缺失/误配为 0 时 fallback 到 1h。
 				sentinelTTL = time.Hour
 			}
-			setCtx, setCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			if setErr := s.cache.SetUserPlatformQuotaCache(setCtx, userID, platform, sentinel, sentinelTTL); setErr != nil {
-				userPlatformQuotaSentinelSetCacheErrorTotal.Add(1)
-				logger.LegacyPrintf("service.billing_cache", "Warning: set sentinel quota cache failed user=%d platform=%s: %v", userID, platform, setErr)
-			}
-			setCancel()
+			s.writeUserPlatformQuotaCacheAsync(userID, platform, sentinel, sentinelTTL, true)
 		}
 		rememberLimit(cacheErr != nil)
 		return nil
@@ -1670,14 +1840,7 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 	}
 	if s.cache != nil {
 		ttl := time.Duration(s.cfg.Billing.UserPlatformQuotaCacheTTLSeconds) * time.Second
-		// 与 HIT 过期回填路径（上文 SetCache 调用）保持一致：用 context.Background()+50ms,
-		// 避免请求 ctx 提前取消（客户端断连/上游超时）导致 cache 回填失败,
-		// 让下一次 preflight 仍然 MISS 并击穿到 DB（高并发下增大 DB 压力）。
-		setCtx, setCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		if setErr := s.cache.SetUserPlatformQuotaCache(setCtx, userID, platform, newEntry, ttl); setErr != nil {
-			logger.LegacyPrintf("service.billing_cache", "Warning: set user platform quota cache failed user=%d platform=%s: %v", userID, platform, setErr)
-		}
-		setCancel()
+		s.writeUserPlatformQuotaCacheAsync(userID, platform, newEntry, ttl, false)
 	}
 	rememberLimit(rec.DailyLimitUSD != nil || rec.WeeklyLimitUSD != nil || rec.MonthlyLimitUSD != nil)
 

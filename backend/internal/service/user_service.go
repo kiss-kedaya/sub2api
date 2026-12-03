@@ -460,6 +460,25 @@ type UserService struct {
 	billingCache         BillingCache
 	lastActiveTouchL1    sync.Map
 	lastActiveTouchSF    singleflight.Group
+	asyncLastActiveTouch gatewayAsyncWritePool
+}
+
+// EnableAsyncLastActiveTouch offloads best-effort users.last_active_at updates
+// onto a bounded worker pool so cross-region PostgreSQL RTTs do not stall
+// authenticated console API requests.
+func (s *UserService) EnableAsyncLastActiveTouch() {
+	if s == nil {
+		return
+	}
+	s.asyncLastActiveTouch.Enable(16, 2048)
+}
+
+// StopAsyncLastActiveTouch drains queued last_active_at updates on shutdown.
+func (s *UserService) StopAsyncLastActiveTouch(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.asyncLastActiveTouch.Stop(ctx)
 }
 
 // NewUserService 创建用户服务实例
@@ -1338,26 +1357,35 @@ func (s *UserService) TouchLastActiveForUser(ctx context.Context, user *User) {
 		}
 	}
 
-	_, err, _ := s.lastActiveTouchSF.Do(strconv.FormatInt(user.ID, 10), func() (any, error) {
-		latest := time.Now()
-		if v, ok := s.lastActiveTouchL1.Load(user.ID); ok {
-			if nextAllowedAt, ok := v.(time.Time); ok && latest.Before(nextAllowedAt) {
+	userID := user.ID
+	var lastActiveCopy *time.Time
+	if user.LastActiveAt != nil {
+		t := *user.LastActiveAt
+		lastActiveCopy = &t
+	}
+	_ = s.asyncLastActiveTouch.DispatchOrSync(ctx, "touch_user_last_active", func(writeCtx context.Context) error {
+		_, err, _ := s.lastActiveTouchSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
+			latest := time.Now()
+			if v, ok := s.lastActiveTouchL1.Load(userID); ok {
+				if nextAllowedAt, ok := v.(time.Time); ok && latest.Before(nextAllowedAt) {
+					return nil, nil
+				}
+			}
+			if userLastActiveFresh(lastActiveCopy, latest) {
 				return nil, nil
 			}
-		}
-		if userLastActiveFresh(user.LastActiveAt, latest) {
+			if err := s.userRepo.UpdateUserLastActiveAt(writeCtx, userID, latest); err != nil {
+				s.lastActiveTouchL1.Store(userID, latest.Add(userLastActiveFailBackoff))
+				return nil, fmt.Errorf("touch user last active: %w", err)
+			}
+			s.lastActiveTouchL1.Store(userID, latest.Add(userLastActiveMinTouch))
 			return nil, nil
+		})
+		if err != nil {
+			slog.Warn("touch user last active failed", "user_id", userID, "error", err)
 		}
-		if err := s.userRepo.UpdateUserLastActiveAt(ctx, user.ID, latest); err != nil {
-			s.lastActiveTouchL1.Store(user.ID, latest.Add(userLastActiveFailBackoff))
-			return nil, fmt.Errorf("touch user last active: %w", err)
-		}
-		s.lastActiveTouchL1.Store(user.ID, latest.Add(userLastActiveMinTouch))
-		return nil, nil
+		return nil
 	})
-	if err != nil {
-		slog.Warn("touch user last active failed", "user_id", user.ID, "error", err)
-	}
 }
 
 func userLastActiveFresh(lastActiveAt *time.Time, now time.Time) bool {

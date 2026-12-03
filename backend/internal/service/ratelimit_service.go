@@ -53,6 +53,15 @@ type RateLimitService struct {
 
 	// circuitBreaker 是账号错误率断路器（可选，见 account_circuit_breaker.go）。
 	circuitBreaker *AccountCircuitBreaker
+
+	// Bounded async worker with per-account pending deduplication for
+	// ResetOpenAI403CounterAsync (enabled in production Wire bootstrap).
+	async403Mu      sync.Mutex
+	async403Queue   chan int64
+	async403Pending map[int64]struct{}
+	async403Started bool
+	async403Stopped bool
+	async403WG      sync.WaitGroup
 }
 
 type AccountRuntimeBlocker interface {
@@ -2181,6 +2190,91 @@ func (s *RateLimitService) ClearRateLimit(ctx context.Context, accountID int64) 
 	s.ResetOpenAI403Counter(ctx, accountID)
 	s.notifyAccountSchedulingBlockCleared(accountID)
 	return nil
+}
+
+const (
+	asyncOpenAI403ResetWorkers   = 16
+	asyncOpenAI403ResetQueueSize = 2048
+	asyncOpenAI403ResetTimeout   = 2 * time.Second
+)
+
+// EnableAsync403Reset starts the bounded background worker pool that coalesces
+// per-account OpenAI 403 counter resets off the RecordUsage critical path.
+func (s *RateLimitService) EnableAsync403Reset() {
+	if s == nil {
+		return
+	}
+	s.async403Mu.Lock()
+	defer s.async403Mu.Unlock()
+	if s.async403Started || s.async403Stopped {
+		return
+	}
+	q := make(chan int64, asyncOpenAI403ResetQueueSize)
+	s.async403Queue = q
+	s.async403Pending = make(map[int64]struct{}, 128)
+	s.async403Started = true
+	for range asyncOpenAI403ResetWorkers {
+		s.async403WG.Add(1)
+		go func() {
+			defer s.async403WG.Done()
+			for accountID := range q {
+				s.async403Mu.Lock()
+				delete(s.async403Pending, accountID)
+				s.async403Mu.Unlock()
+				resetCtx, cancel := context.WithTimeout(context.Background(), asyncOpenAI403ResetTimeout)
+				s.ResetOpenAI403Counter(resetCtx, accountID)
+				cancel()
+			}
+		}()
+	}
+}
+
+// StopAsync403Reset drains queued OpenAI 403 resets before Redis closes.
+func (s *RateLimitService) StopAsync403Reset() {
+	if s == nil {
+		return
+	}
+	s.async403Mu.Lock()
+	if s.async403Stopped {
+		s.async403Mu.Unlock()
+		return
+	}
+	s.async403Stopped = true
+	q := s.async403Queue
+	s.async403Queue = nil
+	if q != nil {
+		close(q)
+	}
+	s.async403Mu.Unlock()
+	s.async403WG.Wait()
+}
+
+// ResetOpenAI403CounterAsync queues a deduplicated background reset when async
+// mode is enabled, falling back to synchronous execution in unit tests.
+func (s *RateLimitService) ResetOpenAI403CounterAsync(ctx context.Context, accountID int64) {
+	if s == nil || s.openAI403CounterCache == nil || accountID <= 0 {
+		return
+	}
+	s.async403Mu.Lock()
+	if !s.async403Started {
+		s.async403Mu.Unlock()
+		s.ResetOpenAI403Counter(ctx, accountID)
+		return
+	}
+	if s.async403Stopped || s.async403Queue == nil {
+		s.async403Mu.Unlock()
+		return
+	}
+	if _, alreadyQueued := s.async403Pending[accountID]; alreadyQueued {
+		s.async403Mu.Unlock()
+		return
+	}
+	select {
+	case s.async403Queue <- accountID:
+		s.async403Pending[accountID] = struct{}{}
+	default:
+	}
+	s.async403Mu.Unlock()
 }
 
 func (s *RateLimitService) ResetOpenAI403Counter(ctx context.Context, accountID int64) {

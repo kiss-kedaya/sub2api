@@ -280,6 +280,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	// cancellation/deadlines; otherwise token-cache misses and Spark shadow
 	// parent resolution can re-enter PostgreSQL once the worker starts.
 	base = service.WithSchedulerSnapshotContext(parent, base)
+	base = service.WithUserPlatformQuotaContext(parent, base)
 	base = requestcapture.WithSmallHandle(base, requestcapture.SmallFromContext(parent))
 	if snap, ok := service.SubsiteSelfOperatedSnapshotFromContext(parent); ok && snap != nil {
 		base = service.WithSubsiteSelfOperatedSnapshot(base, snap)

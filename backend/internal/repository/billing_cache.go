@@ -704,3 +704,62 @@ func (c *billingCache) BatchGetUserPlatformQuotaCache(ctx context.Context, keys 
 	}
 	return results, nil
 }
+
+// PrefetchBillingEligibility fetches balance, optional user×platform quota, and
+// optional API key rate-limit hashes in a single Redis pipeline round-trip.
+func (c *billingCache) PrefetchBillingEligibility(
+	ctx context.Context,
+	userID int64,
+	platform string,
+	rateLimitKeyID int64,
+) service.BillingEligibilityPrefetchResult {
+	res := service.BillingEligibilityPrefetchResult{}
+	if c == nil || c.rdb == nil {
+		return res
+	}
+	pipe := c.rdb.Pipeline()
+	balanceCmd := pipe.Get(ctx, billingBalanceKey(userID))
+	var quotaCmd *redis.MapStringStringCmd
+	if platform != "" {
+		quotaCmd = pipe.HGetAll(ctx, userPlatformQuotaCacheKey(userID, platform))
+	}
+	var rateLimitCmd *redis.MapStringStringCmd
+	if rateLimitKeyID > 0 {
+		rateLimitCmd = pipe.HGetAll(ctx, billingRateLimitKey(rateLimitKeyID))
+	}
+	_, _ = pipe.Exec(ctx)
+
+	res.BalanceFetched = true
+	if val, err := balanceCmd.Result(); err != nil {
+		res.BalanceErr = err
+	} else if parsed, parseErr := strconv.ParseFloat(val, 64); parseErr != nil {
+		res.BalanceErr = parseErr
+	} else {
+		res.Balance = parsed
+	}
+
+	if quotaCmd != nil {
+		res.QuotaFetched = true
+		m, err := quotaCmd.Result()
+		if err != nil {
+			res.QuotaErr = err
+		} else if entry := parseUserPlatformQuotaHash(m); entry != nil {
+			res.QuotaEntry = entry
+			res.QuotaFound = true
+		}
+	}
+
+	if rateLimitCmd != nil {
+		res.RateLimitFetched = true
+		m, err := rateLimitCmd.Result()
+		if err != nil {
+			res.RateLimitErr = err
+		} else if len(m) == 0 {
+			res.RateLimitErr = redis.Nil
+		} else {
+			res.RateLimit, res.RateLimitErr = parseAPIKeyRateLimitCache(m)
+		}
+	}
+
+	return res
+}

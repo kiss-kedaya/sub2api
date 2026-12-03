@@ -1113,9 +1113,52 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	identities, err := h.userService.GetProfileIdentitySummaries(c.Request.Context(), subject.UserID, user)
-	if err != nil {
-		response.ErrorFrom(c, err)
+	reqCtx := c.Request.Context()
+	var (
+		wg             sync.WaitGroup
+		identities     service.UserIdentitySummarySet
+		identitiesErr  error
+		bonusBalance   *float64
+		ownedSubsiteID *int64
+		ownedSubsiteOK bool
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		identities, identitiesErr = h.userService.GetProfileIdentitySummaries(reqCtx, subject.UserID, user)
+	}()
+
+	isSubsiteUser := user != nil && user.SubsiteID != nil && *user.SubsiteID > 0
+	if isSubsiteUser && h.subsiteService != nil {
+		if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
+			sid := *user.SubsiteID
+			uid := user.ID
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if balDec, bErr := bonusRepo.GetBalance(reqCtx, sid, uid); bErr == nil {
+					bal, _ := balDec.Float64()
+					bonusBalance = &bal
+				}
+			}()
+		}
+	}
+
+	if h.subsiteService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(reqCtx, subject.UserID); subErr == nil {
+				ownedSubsiteID = ownedID
+				ownedSubsiteOK = true
+			}
+		}()
+	}
+
+	wg.Wait()
+	if identitiesErr != nil {
+		response.ErrorFrom(c, identitiesErr)
 		return
 	}
 
@@ -1128,27 +1171,20 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
 	}
-	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+	if isSubsiteUser {
 		sid := *user.SubsiteID
 		payload.SubsiteID = &sid
 		payload.IsSubsiteUser = true
-		if h.subsiteService != nil {
-			if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
-				if balDec, bErr := bonusRepo.GetBalance(c.Request.Context(), sid, user.ID); bErr == nil {
-					bal, _ := balDec.Float64()
-					payload.SubsiteBonusBalance = &bal
-				}
-			}
+		if bonusBalance != nil {
+			payload.SubsiteBonusBalance = bonusBalance
 		}
 	}
-	if h.subsiteService != nil {
-		if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(c.Request.Context(), subject.UserID); subErr == nil {
-			owns := ownedID != nil && *ownedID > 0
-			payload.OwnsSubsite = &owns
-			if owns {
-				idCopy := *ownedID
-				payload.OwnedSubsiteID = &idCopy
-			}
+	if ownedSubsiteOK {
+		owns := ownedSubsiteID != nil && *ownedSubsiteID > 0
+		payload.OwnsSubsite = &owns
+		if owns {
+			idCopy := *ownedSubsiteID
+			payload.OwnedSubsiteID = &idCopy
 		}
 	}
 	h.currentUserCache.put(subject.UserID, payload)

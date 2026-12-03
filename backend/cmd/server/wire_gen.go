@@ -105,7 +105,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	userPersonalAPIKeyRepository := repository.NewUserPersonalAPIKeyRepository(db)
 	userPersonalAPIKeyService := service.NewUserPersonalAPIKeyService(userPersonalAPIKeyRepository, settingService)
 	authService := service.ProvideAuthService(client, userRepository, redeemCodeRepository, refreshTokenCache, configConfig, settingService, emailService, turnstileService, tencentCaptchaService, aliyunCaptchaService, emailQueueService, promoService, subscriptionService, affiliateService, serviceUserPlatformQuotaRepository, billingCacheService, userPersonalAPIKeyService, subsiteService)
-	userService := service.NewUserService(userRepository, settingRepository, apiKeyAuthCacheInvalidator, billingCache)
+	userService := service.ProvideUserService(userRepository, settingRepository, apiKeyAuthCacheInvalidator, billingCache)
 	redeemCache := repository.NewRedeemCache(redisClient)
 	redeemService := service.ProvideRedeemService(redeemCodeRepository, userRepository, subscriptionService, redeemCache, billingCacheService, client, apiKeyAuthCacheInvalidator, affiliateService, subsiteBonusRepository)
 	totpCache := repository.NewTotpCache(redisClient)
@@ -551,6 +551,7 @@ func provideCleanup(
 				}
 				if handlers != nil && handlers.Gateway != nil {
 					handlers.Gateway.StopGeminiExplicitCache()
+					handlers.Gateway.DrainAsyncWorkers(ctx)
 				}
 				if handlers != nil && handlers.Admin != nil {
 					if handlers.Admin.PromptAudit != nil {
@@ -793,7 +794,9 @@ func provideCleanup(
 			{"OpenAIAsyncResponseBindings", func() error {
 				if openAIGateway != nil {
 					openAIGateway.DrainAsyncResponseBindings(ctx)
+					openAIGateway.DrainAsyncSessionWrites(ctx)
 					openAIGateway.DrainAsyncSlotReleases()
+					openAIGateway.DrainAsyncRateLimitResets()
 				}
 				return nil
 			}},

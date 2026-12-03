@@ -1,9 +1,11 @@
 package routes
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -55,7 +57,16 @@ func RegisterGatewayRoutes(
 	}
 	// Distinct-user IP sharing detection runs before the notice middleware so an
 	// IP that is appended by this very request is throttled immediately.
-	ipSharingDetector := middleware.NewIPKeySharingDetector(settingService, redisClient)
+	ipSharingDetector := middleware.NewIPKeySharingDetector(settingService, redisClient).
+		WithObserveDedup(60*time.Second, 65536)
+	if redisClient != nil {
+		ipSharingDetector.EnableAsyncObserve(32, 4096)
+		if h != nil && h.Gateway != nil {
+			h.Gateway.RegisterShutdownHook(func(context.Context) {
+				ipSharingDetector.Stop()
+			})
+		}
+	}
 	if cfg != nil && cfg.Server.TrustedProxiesConfigured && len(cfg.Server.TrustedProxies) > 0 {
 		ipSharingDetector.WithTrustedProxies(cfg.Server.TrustedProxies)
 	}
