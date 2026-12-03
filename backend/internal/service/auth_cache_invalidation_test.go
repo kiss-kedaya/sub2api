@@ -4,10 +4,60 @@ package service
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+type retryListHashesAPIKeyRepoStub struct {
+	APIKeyRepository
+	userCalls  int
+	groupCalls int
+	hashes     []string
+}
+
+func (r *retryListHashesAPIKeyRepoStub) ListKeyHashesByUserID(ctx context.Context, _ int64) ([]string, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	r.userCalls++
+	if r.userCalls == 1 {
+		return nil, errors.New("transient db timeout")
+	}
+	return r.hashes, nil
+}
+
+func (r *retryListHashesAPIKeyRepoStub) ListKeyHashesByGroupID(ctx context.Context, _ int64) ([]string, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	r.groupCalls++
+	if r.groupCalls == 1 {
+		return nil, errors.New("transient db timeout")
+	}
+	return r.hashes, nil
+}
+
+func TestAPIKeyService_InvalidateAuthCacheByUserAndGroup_DetachesCancelledCtxAndRetries(t *testing.T) {
+	validHash := strings.Repeat("a", 64)
+	cacheStub := &authInvalidationCacheStub{}
+	repoStub := &retryListHashesAPIKeyRepoStub{hashes: []string{validHash}}
+	svc := &APIKeyService{apiKeyRepo: repoStub, cache: cacheStub}
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	svc.InvalidateAuthCacheByUserID(cancelledCtx, 42)
+	require.Equal(t, 2, repoStub.userCalls)
+	require.Equal(t, []string{validHash}, cacheStub.deleted)
+
+	cacheStub.deleted = nil
+	svc.InvalidateAuthCacheByGroupID(cancelledCtx, 9)
+	require.Equal(t, 2, repoStub.groupCalls)
+	require.Equal(t, []string{validHash}, cacheStub.deleted)
+}
 
 func TestUsageService_InvalidateUsageCaches(t *testing.T) {
 	invalidator := &authCacheInvalidatorStub{}

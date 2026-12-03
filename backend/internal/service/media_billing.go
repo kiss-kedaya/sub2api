@@ -252,6 +252,7 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 		s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:                  cmd.UserID,
 			IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
+			TeamID:                  cloneInt64Pointer(cmd.TeamID),
 			TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
 			GroupID:                 gidPtr,
 			SourceType:              sourceType,

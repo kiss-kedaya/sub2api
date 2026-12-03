@@ -54,6 +54,7 @@ type SubsiteSpreadSettlementInput struct {
 	User                    *User
 	UserID                  int64
 	IsTeamScope             bool
+	TeamID                  *int64
 	TeamSubsiteID           *int64
 	Group                   *Group
 	GroupID                 *int64
@@ -937,8 +938,17 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			gidPtr = &g
 		}
 		fundingScope := SubsiteCommissionFundingScopePersonal
+		ledgerNote := strings.TrimSpace(input.Note)
 		if isTeamAttribution {
 			fundingScope = SubsiteCommissionFundingScopeTeam
+			if input.TeamID != nil && *input.TeamID > 0 {
+				teamTag := fmt.Sprintf("team:%d", *input.TeamID)
+				if ledgerNote == "" {
+					ledgerNote = teamTag
+				} else if ledgerNote != teamTag && !strings.HasPrefix(ledgerNote, teamTag+";") {
+					ledgerNote = teamTag + "; " + ledgerNote
+				}
+			}
 		}
 		inserted, err := s.repo.CreditFrozenCommissionAtomic(settleCtx, SubsiteCommissionCreditInput{
 			SubsiteID:    *subsiteID,
@@ -951,7 +961,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			PlatformCost: platformDec,
 			SpreadAmount: spreadDec,
 			FreezeDays:   res.FreezeDays,
-			Note:         input.Note,
+			Note:         ledgerNote,
 		})
 		if err != nil {
 			slog.Warn("subsite spread commission credit failed",
@@ -1113,13 +1123,15 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 	remainingCap := refundCap.Sub(personalReversed).Truncate(8)
 	if remainingCap.IsPositive() {
 		if teamRepo, ok := s.repo.(subsiteTeamInjectedReversalRepository); ok {
+			// Pass the full refundCap (not remainingCap) so the repository atomically
+			// subtracts the persisted personal reversal for refID on both first run and replay.
 			teamReversed, teamErr := teamRepo.ReverseTeamInjectedCommissionForUserOrderAtomic(
 				ctx,
 				*subsiteID,
 				userID,
 				orderID,
 				ratioDec,
-				remainingCap,
+				refundCap,
 				orderCreatedAt,
 				refID+":team",
 				note,
@@ -1216,13 +1228,15 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 		remainingCap := refundCap.Sub(personalReversed).Truncate(8)
 		if remainingCap.IsPositive() {
 			if teamRepo, ok := s.repo.(subsiteTeamInjectedReversalRepository); ok {
+				// Pass the full refundCap so the repository atomically enforces
+				// persisted(personal) + team <= refundCap even on retries/replays.
 				teamReversed, teamErr := teamRepo.ReverseTeamInjectedCommissionForUserOrderAtomic(
 					ctx,
 					*subsiteID,
 					userID,
 					orderID,
 					ratioDec,
-					remainingCap,
+					refundCap,
 					orderCreatedAt,
 					refID+":team",
 					note,

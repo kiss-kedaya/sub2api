@@ -76,28 +76,47 @@ func (s *APIKeyService) InvalidateAuthCacheByCredential(ctx context.Context, cre
 }
 
 // InvalidateAuthCacheByUserID 清除用户相关的 API Key 认证缓存。
-// 批量查询返回的是 key_hash（不再读明文），因此直接按哈希失效。
+// 批量查询返回的是 key_hash（不再读明文），因此直接按哈希失效；
+// 剥离上游请求取消信号并使用有界超时（带一次重试），避免请求取消跳过失效导致旧授权残留。
 func (s *APIKeyService) InvalidateAuthCacheByUserID(ctx context.Context, userID int64) {
-	if userID <= 0 {
+	if s == nil || s.apiKeyRepo == nil || userID <= 0 {
 		return
 	}
-	hashes, err := s.apiKeyRepo.ListKeyHashesByUserID(ctx, userID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+	defer cancel()
+	hashes, err := s.apiKeyRepo.ListKeyHashesByUserID(invCtx, userID)
 	if err != nil {
-		return
+		hashes, err = s.apiKeyRepo.ListKeyHashesByUserID(invCtx, userID)
+		if err != nil {
+			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list key hashes for user %d invalidation failed: %v", userID, err)
+			return
+		}
 	}
-	s.deleteAuthCacheByHashes(ctx, hashes)
+	s.deleteAuthCacheByHashes(invCtx, hashes)
 }
 
 // InvalidateAuthCacheByGroupID 清除分组相关的 API Key 认证缓存。
 func (s *APIKeyService) InvalidateAuthCacheByGroupID(ctx context.Context, groupID int64) {
-	if groupID <= 0 {
+	if s == nil || s.apiKeyRepo == nil || groupID <= 0 {
 		return
 	}
-	hashes, err := s.apiKeyRepo.ListKeyHashesByGroupID(ctx, groupID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+	defer cancel()
+	hashes, err := s.apiKeyRepo.ListKeyHashesByGroupID(invCtx, groupID)
 	if err != nil {
-		return
+		hashes, err = s.apiKeyRepo.ListKeyHashesByGroupID(invCtx, groupID)
+		if err != nil {
+			logger.LegacyPrintf("service.api_key_auth_cache", "Warning: list key hashes for group %d invalidation failed: %v", groupID, err)
+			return
+		}
 	}
-	s.deleteAuthCacheByHashes(ctx, hashes)
+	s.deleteAuthCacheByHashes(invCtx, hashes)
 }
 
 // InvalidateAuthCacheByTeamID 清除团队下全部 API Key 的认证缓存。
@@ -106,6 +125,9 @@ func (s *APIKeyService) InvalidateAuthCacheByGroupID(ctx context.Context, groupI
 func (s *APIKeyService) InvalidateAuthCacheByTeamID(ctx context.Context, teamID int64) {
 	if s == nil || teamID <= 0 {
 		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	s.bumpLocalTeamAuthGen(teamID)
 	if s.cache != nil {

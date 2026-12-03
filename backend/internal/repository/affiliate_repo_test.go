@@ -480,4 +480,37 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		require.InDelta(t, 1.0, detail.OwnerBalanceRefunded, 1e-9)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("subsite_split_micro_owner_funding_truncating_to_zero_still_caps_balance_at_zero", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
+			WithArgs(int64(404)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 0.0, 10.0))
+		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
+		// Original funding had 0.00000001 owner commission; at 50% refund commRefundDec truncates to 0,
+		// but classification must still treat it as subsite-split and avoid negative inviter balance.
+		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+			WithArgs(int64(404), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(10.0, false, int64(10), "0.00000001", "0.00000000"))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
+			WithArgs(int64(404), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
+		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(0.0))
+		mock.ExpectCommit()
+
+		detail, err := repo.ReverseQuotaForOrderDetailed(ctx, 404, 0.5)
+		require.NoError(t, err)
+		require.Zero(t, detail.TotalReversed)
+		require.Zero(t, detail.BalanceDeducted)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

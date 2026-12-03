@@ -1235,6 +1235,23 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 	// Subtract unsettled team settlement charges/holds using the same status set as
 	// GetTeamEffectiveBalance. teams.balance already reflects direct-PG frozen_balance
 	// holds, so do not subtract frozen_balance a second time.
+	// Also block withdrawal while refundable team batch-image jobs are active so
+	// withdrawing down to zero cannot create a ledger zero-boundary before a hold releases.
+	var batchJobMarker int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM batch_image_jobs
+		  WHERE team_id = $1
+		    AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')
+		  LIMIT 1`,
+		teamID,
+	).Scan(&batchJobMarker)
+	if err == nil {
+		return nil, service.ErrTeamFrozenBalanceNonZero
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("check unsettled team batch image jobs for withdraw: %w", err)
+	}
 	unsettledDec, err := sumUnsettledTeamSettlementsTx(ctx, tx, teamID)
 	if err != nil {
 		return nil, fmt.Errorf("sum unsettled team settlements for withdraw: %w", err)

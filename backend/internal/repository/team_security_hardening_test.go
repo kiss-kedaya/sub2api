@@ -1506,6 +1506,9 @@ func TestTeamRepo_P1_1_DepositAsyncProvisionalGuardsAndOwnerWithdrawCap(t *testi
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 			WithArgs(int64(5), "wd-launder").
 			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM batch_image_jobs`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}))
 		mock.ExpectQuery(`(?s)NOT LIKE 'pg-direct-hold:%'.*FROM billing_balance_settlements AS s`).
 			WithArgs(int64(5)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))

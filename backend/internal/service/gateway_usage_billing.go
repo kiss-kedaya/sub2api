@@ -852,11 +852,16 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 		baseUSD = p.Cost.TotalCost
 		billedUSD = p.Cost.ActualCost
 	}
+	var teamID *int64
+	if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+		teamID = cloneInt64Pointer(p.APIKey.TeamID)
+	}
 	collectedUSD := resolveSubsiteSpreadCollectedAmount(result, billedUSD, p.IsSubscriptionBill)
 	deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    p.User,
 		UserID:                  p.User.ID,
-		IsTeamScope:             p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0,
+		IsTeamScope:             teamID != nil,
+		TeamID:                  teamID,
 		TeamSubsiteID:           teamSubsiteIDFromAPIKey(p.APIKey),
 		Group:                   group,
 		GroupID:                 groupID,

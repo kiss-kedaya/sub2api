@@ -1087,7 +1087,7 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 		// spend-then-refund abuse still records negative debt on the inviter.
 		balanceTake := 0.0
 		var balanceAfter sql.NullFloat64
-		isSubsiteSplitReversal := accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && (commRefundDec.IsPositive() || balRefundDec.IsPositive())
+		isSubsiteSplitReversal := accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && (accruedOwnerCommDec.IsPositive() || accruedOwnerBalDec.IsPositive())
 		if remaining > 0 {
 			if curBal, hasUser := lockedUsers[inviterID]; hasUser {
 				if isSubsiteSplitReversal {

@@ -1711,13 +1711,13 @@ func TestSubsiteRepo_ReverseTeamInjectedCommissionForUserOrderAtomic(t *testing.
 		mock.ExpectQuery(`(?s)FROM team_wallet_ledger l.*INNER JOIN teams t ON t\.id = l\.team_id`).
 			WithArgs(int64(50), int64(7), since).
 			WillReturnRows(sqlmock.NewRows([]string{"team_id", "net_injected", "earliest_deposit"}).AddRow(int64(55), "30.00000000", depositAt))
-		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger l.*l\.funding_scope = 'team'.*EXISTS \(.*FROM usage_logs ul.*ul\.team_id = ANY\(\$3::bigint\[\]\).*FOR UPDATE`).
-			WithArgs(int64(7), depositAt, pq.Array([]int64{55})).
+		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger l.*l\.funding_scope = 'team'.*unnest\(\$2::bigint\[\], \$3::timestamptz\[\]\).*l\.note = \('team:' \|\| ti\.team_id::text\).*FROM usage_logs ul.*FOR UPDATE`).
+			WithArgs(int64(7), pq.Array([]int64{55}), pq.Array([]time.Time{depositAt})).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "spread_amount", "reversed_amount"}).
 				AddRow(int64(701), service.SubsiteLedgerStatusFrozen, "40.00000000", "0.00000000"))
-		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::text.*FROM subsite_commission_ledger.*funding_scope = 'team'`).
-			WithArgs(int64(7), int64(50), int64(92), service.SubsiteLedgerSourceRefundReversal).
-			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::text,.*COALESCE\(SUM\(CASE WHEN \$4 > 0 AND order_id = \$4 THEN reversed_amount ELSE 0 END\), 0\)::text.*FROM subsite_commission_ledger.*funding_scope = 'team'`).
+			WithArgs(int64(7), int64(50), service.SubsiteLedgerSourceRefundReversal, int64(92)).
+			WillReturnRows(sqlmock.NewRows([]string{"total", "order"}).AddRow("0.00000000", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
 			WithArgs(int64(7), service.SubsiteLedgerSourceRefundReversal, "refund:ord-92:team-injected", int64(50), int64(92), service.SubsiteCommissionFundingScopeTeam, "-30.00000000", "30.00000000", service.SubsiteLedgerStatusReversed, "team injected refund").
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(801)))
@@ -1740,6 +1740,90 @@ func TestSubsiteRepo_ReverseTeamInjectedCommissionForUserOrderAtomic(t *testing.
 		)
 		require.NoError(t, err)
 		require.Equal(t, "30.00000000", rev.StringFixed(8))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("replay_subtracts_persisted_personal_reversal_from_refund_cap", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.MatchExpectationsInOrder(true)
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
+
+		// When personal reversal already consumed the full $40 refund cap, replaying the
+		// suffixed ":team" ref must return 0 without reversing any team commission.
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_commission_ledger WHERE source_type = $1 AND source_ref_id = $2`)).
+			WithArgs(service.SubsiteLedgerSourceRefundReversal, "refund:ord-93:team").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::text.*FROM subsite_commission_ledger.*WHERE source_type = \$1 AND source_ref_id = \$2`).
+			WithArgs(service.SubsiteLedgerSourceRefundReversal, "refund:ord-93").
+			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("40.00000000"))
+		mock.ExpectRollback()
+
+		rev, err := repo.ReverseTeamInjectedCommissionForUserOrderAtomic(
+			context.Background(), 7, 50, 93, decimal.NewFromInt(1), decimal.NewFromInt(40), since, "refund:ord-93:team", "replay cap", true,
+		)
+		require.NoError(t, err)
+		require.True(t, rev.IsZero())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("per_team_cutoffs_and_cross_order_principal_cap", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.MatchExpectationsInOrder(true)
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
+		depA := since.Add(1 * time.Hour)
+		depB := since.Add(3 * time.Hour)
+
+		// Total net injected across team 55 + 56 is 30.00; prior order already reversed 10.20;
+		// new order (94) at 75% ratio would want min(29.8*0.75=22.35, 30*0.75=22.5), but
+		// remainingPrincipal (30 - 10.2 = 19.8) caps reversal strictly at 19.80.
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_commission_ledger WHERE source_type = $1 AND source_ref_id = $2`)).
+			WithArgs(service.SubsiteLedgerSourceRefundReversal, "refund:ord-94:team").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::text.*FROM subsite_commission_ledger.*WHERE source_type = \$1 AND source_ref_id = \$2`).
+			WithArgs(service.SubsiteLedgerSourceRefundReversal, "refund:ord-94").
+			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`(?s)FROM team_wallet_ledger l.*INNER JOIN teams t ON t\.id = l\.team_id`).
+			WithArgs(int64(50), int64(7), since).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id", "net_injected", "earliest_deposit"}).
+				AddRow(int64(55), "10.00000000", depA).
+				AddRow(int64(56), "20.00000000", depB))
+		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger l.*unnest\(\$2::bigint\[\], \$3::timestamptz\[\]\)`).
+			WithArgs(int64(7), pq.Array([]int64{55, 56}), pq.Array([]time.Time{depA, depB})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "spread_amount", "reversed_amount"}).
+				AddRow(int64(702), service.SubsiteLedgerStatusFrozen, "40.00000000", "10.20000000"))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::text,.*FROM subsite_commission_ledger.*funding_scope = 'team'`).
+			WithArgs(int64(7), int64(50), service.SubsiteLedgerSourceRefundReversal, int64(94)).
+			WillReturnRows(sqlmock.NewRows([]string{"total", "order"}).AddRow("10.20000000", "0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
+			WithArgs(int64(7), service.SubsiteLedgerSourceRefundReversal, "refund:ord-94:team", int64(50), int64(94), service.SubsiteCommissionFundingScopeTeam, "-19.80000000", "19.80000000", service.SubsiteLedgerStatusReversed, "cross order cap").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(802)))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_commission_ledger SET reversed_amount = $1, status = $2 WHERE id = $3`)).
+			WithArgs("30.00000000", service.SubsiteLedgerStatusFrozen, int64(702)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"frozen", "avail", "debt"}).AddRow("29.80000000", "0.00000000", "0.00000000"))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets SET frozen_commission = $1, available_commission = $2, debt_balance = $3, updated_at = NOW() WHERE subsite_id = $4`)).
+			WithArgs("10.00000000", "0.00000000", "0.00000000", int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		rev, err := repo.ReverseTeamInjectedCommissionForUserOrderAtomic(
+			context.Background(), 7, 50, 94, decimal.RequireFromString("0.75"), decimal.NewFromInt(100), since, "refund:ord-94:team", "cross order cap", true,
+		)
+		require.NoError(t, err)
+		require.Equal(t, "19.80000000", rev.StringFixed(8))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
