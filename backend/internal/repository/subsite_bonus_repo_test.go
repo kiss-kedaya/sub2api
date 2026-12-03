@@ -141,7 +141,7 @@ func TestSubsiteBonusRepository_DebitForConsumptionAtomic(t *testing.T) {
 			WithArgs(int64(5), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("1.50000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_bonus_ledger`)).
-			WithArgs(int64(5), int64(101), "req-1", service.SubsiteBonusActionConsume).
+			WithArgs(int64(5), int64(101), "req-1", service.SubsiteBonusActionConsume, service.SubsiteBonusActionClampConsume).
 			WillReturnError(sql.ErrNoRows)
 		mock.ExpectRollback()
 
@@ -164,7 +164,7 @@ func TestSubsiteBonusRepository_DebitForConsumptionAtomic(t *testing.T) {
 			WithArgs(int64(5), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("1.50000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_bonus_ledger`)).
-			WithArgs(int64(5), int64(101), "req-2", service.SubsiteBonusActionConsume).
+			WithArgs(int64(5), int64(101), "req-2", service.SubsiteBonusActionConsume, service.SubsiteBonusActionClampConsume).
 			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_bonus_ledger`)).
 			WithArgs(int64(5), int64(101), service.SubsiteBonusActionClampConsume, "-1.50000000", "1.50000000", "0.00000000", "req-2", (*int64)(nil), &gid, "usage settle").
@@ -214,5 +214,44 @@ func TestSubsiteBonusRepository_DebitForConsumptionAtomic(t *testing.T) {
 		require.Equal(t, int64(12), *entries[0].GroupID)
 	})
 
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteBonusRepository_DebitClampConsumeIdempotentReplay(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewSubsiteBonusRepository(db)
+	ctx := context.Background()
+	gid := int64(12)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_bonus_wallets`)).
+		WithArgs(int64(5), int64(101)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text`)).
+		WithArgs(int64(5), int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_bonus_ledger`)).
+		WithArgs(int64(5), int64(101), "req-clamp-replay", service.SubsiteBonusActionConsume, service.SubsiteBonusActionClampConsume).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "amount", "balance_before", "balance_after",
+		}).AddRow(int64(77), "-1.50000000", "1.50000000", "0.00000000"))
+	mock.ExpectCommit()
+
+	res, err := repo.DebitForConsumptionAtomic(ctx, service.SubsiteBonusDebitInput{
+		SubsiteID:         5,
+		UserID:            101,
+		Amount:            decimal.NewFromInt(3),
+		RequestID:         "req-clamp-replay",
+		GroupID:           &gid,
+		AllowPartialClamp: true,
+	})
+	require.NoError(t, err)
+	require.False(t, res.Applied)
+	require.Equal(t, int64(77), res.LedgerID)
+	require.Equal(t, "1.50000000", res.Deducted.StringFixed(8))
+	require.Equal(t, "0.00000000", res.BalanceAfter.StringFixed(8))
 	require.NoError(t, mock.ExpectationsWereMet())
 }

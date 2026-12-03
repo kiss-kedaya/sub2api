@@ -242,10 +242,7 @@ func (s *Stripe) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		return nil, fmt.Errorf("stripe refund: %w", err)
 	}
 
-	refundStatus := payment.ProviderStatusPending
-	if r.Status == stripe.RefundStatusSucceeded {
-		refundStatus = payment.ProviderStatusSuccess
-	}
+	refundStatus := stripeRefundProviderStatus(r.Status)
 
 	return &payment.RefundResponse{
 		RefundID: r.ID,

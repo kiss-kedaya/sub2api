@@ -214,35 +214,50 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 		}
 	}
 
-	newBalances, err := applyUsageBalanceSettlementTotals(ctx, tx, unappliedTotals)
-	if err != nil {
-		return nil, err
-	}
+	// Acquire row locks in strict teams -> users order to avoid AB-BA deadlocks
+	// with team/user billing paths, while scoping sub2api.skip_live_balance_outbox
+	// strictly to preapplied updates so unapplied updates still enqueue outbox deltas.
 	newTeamBalances, err := applyTeamUsageBalanceSettlementTotals(ctx, tx, teamUnappliedTotals)
 	if err != nil {
 		return nil, err
 	}
-	if len(preappliedTotals) > 0 || len(teamPreappliedTotals) > 0 {
+	outboxSkipped := false
+	if len(teamPreappliedTotals) > 0 {
 		if err := skipLiveBalanceAdjustmentOutbox(ctx, tx); err != nil {
 			return nil, err
 		}
-		if len(preappliedTotals) > 0 {
-			preappliedBalances, err := applyUsageBalanceSettlementTotals(ctx, tx, preappliedTotals)
-			if err != nil {
+		outboxSkipped = true
+		preappliedTeamBalances, err := applyTeamUsageBalanceSettlementTotals(ctx, tx, teamPreappliedTotals)
+		if err != nil {
+			return nil, err
+		}
+		for teamID, settled := range preappliedTeamBalances {
+			newTeamBalances[teamID] = settled
+		}
+	}
+
+	if outboxSkipped && len(unappliedTotals) > 0 {
+		if _, err := tx.ExecContext(ctx, `RESET sub2api.skip_live_balance_outbox`); err != nil {
+			return nil, err
+		}
+		outboxSkipped = false
+	}
+	newBalances, err := applyUsageBalanceSettlementTotals(ctx, tx, unappliedTotals)
+	if err != nil {
+		return nil, err
+	}
+	if len(preappliedTotals) > 0 {
+		if !outboxSkipped {
+			if err := skipLiveBalanceAdjustmentOutbox(ctx, tx); err != nil {
 				return nil, err
-			}
-			for userID, settled := range preappliedBalances {
-				newBalances[userID] = settled
 			}
 		}
-		if len(teamPreappliedTotals) > 0 {
-			preappliedTeamBalances, err := applyTeamUsageBalanceSettlementTotals(ctx, tx, teamPreappliedTotals)
-			if err != nil {
-				return nil, err
-			}
-			for teamID, settled := range preappliedTeamBalances {
-				newTeamBalances[teamID] = settled
-			}
+		preappliedBalances, err := applyUsageBalanceSettlementTotals(ctx, tx, preappliedTotals)
+		if err != nil {
+			return nil, err
+		}
+		for userID, settled := range preappliedBalances {
+			newBalances[userID] = settled
 		}
 	}
 	validIDs := make([]int64, 0, len(pending))

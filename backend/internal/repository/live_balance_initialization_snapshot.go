@@ -46,6 +46,7 @@ func (r *usageBillingRepository) LoadLiveBalanceInitializationSnapshot(
 				FROM billing_balance_settlements AS pending
 				WHERE pending.user_id = u.id
 					AND pending.user_id > 0
+					AND pending.team_id IS NULL
 					AND pending.status IN (1, 2, 3)
 			)
 		FROM users AS u

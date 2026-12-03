@@ -1243,4 +1243,26 @@ func TestTeamService_LedgerRedactionReactivationCapUsageWindowAndTransientSettin
 	svcWithErrSettings := NewTeamService(repo, nil, nil, errSettingSvc)
 	_, err = svcWithErrSettings.ListMyTeams(ctx, 1)
 	require.ErrorIs(t, err, ErrServiceUnavailable)
+
+	// TB-06: ListWalletLedger must redact actor identity on admin_adjust entries.
+	repo.ledger[detail.ID] = append(repo.ledger[detail.ID], TeamWalletLedgerEntry{
+		ID:            999,
+		TeamID:        detail.ID,
+		ActorUserID:   9999,
+		ActorEmail:    "secret-ops-admin@internal.example.com",
+		ActorUsername: "secret_ops_admin",
+		Action:        TeamWalletActionAdminAdjust,
+		Amount:        50,
+	})
+	ledgerItems, _, err := svc.ListWalletLedger(ctx, detail.ID, 1, pagination.PaginationParams{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	var foundAdminAdjust bool
+	for _, entry := range ledgerItems {
+		if entry.Action == TeamWalletActionAdminAdjust {
+			foundAdminAdjust = true
+			require.Empty(t, entry.ActorEmail)
+			require.Equal(t, "admin", entry.ActorUsername)
+		}
+	}
+	require.True(t, foundAdminAdjust)
 }

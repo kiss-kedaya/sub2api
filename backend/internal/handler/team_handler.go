@@ -106,11 +106,51 @@ func parseTeamPathID(c *gin.Context, param string) (int64, bool) {
 	return id, true
 }
 
+func (h *TeamHandler) hasSatisfiedStepUpGrant(c *gin.Context, userID int64, factors []service.Factor) bool {
+	if h == nil || h.totpService == nil || len(factors) == 0 {
+		return false
+	}
+	sessionKey := middleware2.StepUpSessionKey(c, userID)
+	var satisfied []service.Factor
+	var maxRemaining time.Duration
+	for _, f := range factors {
+		granted, gErr := h.totpService.HasStepUpGrant(c.Request.Context(), userID, sessionKey, f)
+		if gErr == nil && granted {
+			if rem, ok, rErr := h.totpService.StepUpGrantRemaining(c.Request.Context(), userID, sessionKey, f); rErr == nil && ok {
+				satisfied = append(satisfied, f)
+				if rem > maxRemaining {
+					maxRemaining = rem
+				}
+			}
+		}
+	}
+	if len(service.StepUpSatisfiedFactors(factors, satisfied)) == 0 {
+		cookieSatisfied := consumeAllTwoFactorGrants(c, h.totpService, userID, factors)
+		satisfied = service.StepUpSatisfiedFactors(factors, cookieSatisfied)
+	}
+	if len(satisfied) == 0 {
+		return false
+	}
+	remSec := int64(maxRemaining / time.Second)
+	if remSec < 0 {
+		remSec = 0
+	}
+	c.Header(middleware2.StepUpSkippedHeader, "1")
+	if remSec > 0 {
+		c.Header(middleware2.StepUpRemainingHeader, strconv.FormatInt(remSec, 10))
+	}
+	c.Header(middleware2.StepUpFactorsHeader, strings.Join(service.FactorStrings(satisfied), ","))
+	middleware2.SetAuditExtra(c, map[string]any{
+		"two_factor_satisfied_factors": strings.Join(service.FactorStrings(satisfied), ","),
+	})
+	return true
+}
+
 // requireSensitiveVerification validates caller identity for destructive/money-out team actions
-// (dissolve, withdraw, transfer ownership). Supports:
-//  1. Explicit `verification` object (`password` / `totp` / `passkey`) or `password` fallback via VerifyStrict.
+// (dissolve, withdraw, transfer ownership, deposit). Supports:
+//  1. Explicit `verification` object (`totp` / `passkey`; `password` requires an active 2FA step-up grant if 2FA is bound) via VerifyStrict.
 //  2. Active 5-minute 2FA step-up session grant (Redis or two-factor grant cookie) when 2FA is enabled.
-//  3. Fails closed if verification service is unconfigured.
+//  3. Fails closed if verification service or 2FA policy lookup is unavailable.
 func (h *TeamHandler) requireSensitiveVerification(
 	c *gin.Context,
 	userID int64,
@@ -124,10 +164,30 @@ func (h *TeamHandler) requireSensitiveVerification(
 		}
 	}
 
+	var host, origin string
+	if c != nil && c.Request != nil {
+		host = c.Request.Host
+		origin = c.GetHeader("Origin")
+	}
+
 	if verification != nil && strings.TrimSpace(verification.Method) != "" {
 		if h.verificationService == nil {
 			response.ErrorFrom(c, service.ErrAPIKeyVerificationUnavailable)
 			return false
+		}
+		method := strings.ToLower(strings.TrimSpace(verification.Method))
+		if method != service.APIKeyFactorTOTP && method != service.APIKeyFactorPasskey && h.totpService != nil {
+			factors, err := h.totpService.StepUpRequiredFactors(c.Request.Context(), host, origin, userID)
+			if err != nil {
+				setVerificationAudit(c, nil, auditVerificationRejected, infraerrors.Reason(err))
+				response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
+				return false
+			}
+			if len(factors) > 0 && !h.hasSatisfiedStepUpGrant(c, userID, factors) {
+				setVerificationAudit(c, nil, auditVerificationRejected, "STEP_UP_REQUIRED")
+				response.ErrorFrom(c, service.ErrPasswordTwoFactorRequired.WithMetadata(service.StepUpChallengeMetadata(factors)))
+				return false
+			}
 		}
 		res, err := h.verificationService.VerifyStrict(c.Request.Context(), userID, verification.toService())
 		if err != nil {
@@ -139,47 +199,15 @@ func (h *TeamHandler) requireSensitiveVerification(
 		return true
 	}
 
-	if h.totpService != nil && h.userService != nil {
-		var host, origin string
-		if c.Request != nil {
-			host = c.Request.Host
-			origin = c.GetHeader("Origin")
-		}
+	if h.totpService != nil {
 		factors, err := h.totpService.StepUpRequiredFactors(c.Request.Context(), host, origin, userID)
-		if err == nil && len(factors) > 0 {
-			sessionKey := middleware2.StepUpSessionKey(c, userID)
-			var satisfied []service.Factor
-			var maxRemaining time.Duration
-			for _, f := range factors {
-				granted, gErr := h.totpService.HasStepUpGrant(c.Request.Context(), userID, sessionKey, f)
-				if gErr == nil && granted {
-					if rem, ok, rErr := h.totpService.StepUpGrantRemaining(c.Request.Context(), userID, sessionKey, f); rErr == nil && ok {
-						satisfied = append(satisfied, f)
-						if rem > maxRemaining {
-							maxRemaining = rem
-						}
-					}
-				}
-			}
-			if len(service.StepUpSatisfiedFactors(factors, satisfied)) == 0 {
-				cookieSatisfied := consumeAllTwoFactorGrants(c, h.totpService, userID, factors)
-				satisfied = service.StepUpSatisfiedFactors(factors, cookieSatisfied)
-			}
-			if len(satisfied) > 0 {
-				remSec := int64(maxRemaining / time.Second)
-				if remSec < 0 {
-					remSec = 0
-				}
-				c.Header(middleware2.StepUpSkippedHeader, "1")
-				if remSec > 0 {
-					c.Header(middleware2.StepUpRemainingHeader, strconv.FormatInt(remSec, 10))
-				}
-				c.Header(middleware2.StepUpFactorsHeader, strings.Join(service.FactorStrings(satisfied), ","))
-				middleware2.SetAuditExtra(c, map[string]any{
-					"two_factor_satisfied_factors": strings.Join(service.FactorStrings(satisfied), ","),
-				})
-				return true
-			}
+		if err != nil {
+			setVerificationAudit(c, nil, auditVerificationRejected, infraerrors.Reason(err))
+			response.ErrorFrom(c, service.ErrTwoFactorPolicyUnavailable)
+			return false
+		}
+		if len(factors) > 0 && h.hasSatisfiedStepUpGrant(c, userID, factors) {
+			return true
 		}
 	}
 

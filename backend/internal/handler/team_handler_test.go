@@ -456,4 +456,84 @@ func TestTeamHandler_FailClosedWhenVerificationServiceMissing(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
+type teamHandlerEncryptorStub struct{}
+
+func (teamHandlerEncryptorStub) Encrypt(p string) (string, error) { return p, nil }
+func (teamHandlerEncryptorStub) Decrypt(c string) (string, error) { return c, nil }
+
+type teamHandlerTotpStoreStub struct {
+	handlerVerifyStore
+	stepUp map[string]time.Time
+}
+
+func (s *teamHandlerTotpStoreStub) GetSetupSession(context.Context, int64) (*service.TotpSetupSession, error) {
+	return nil, nil
+}
+func (s *teamHandlerTotpStoreStub) SetSetupSession(context.Context, int64, *service.TotpSetupSession, time.Duration) error {
+	return nil
+}
+func (s *teamHandlerTotpStoreStub) DeleteSetupSession(context.Context, int64) error { return nil }
+func (s *teamHandlerTotpStoreStub) GetLoginSession(context.Context, string) (*service.TotpLoginSession, error) {
+	return nil, nil
+}
+func (s *teamHandlerTotpStoreStub) SetLoginSession(context.Context, string, *service.TotpLoginSession, time.Duration) error {
+	return nil
+}
+func (s *teamHandlerTotpStoreStub) DeleteLoginSession(context.Context, string) error { return nil }
+func (s *teamHandlerTotpStoreStub) SetStepUpGrant(_ context.Context, userID int64, sessionKey string, factor service.Factor, ttl time.Duration) error {
+	if s.stepUp == nil {
+		s.stepUp = make(map[string]time.Time)
+	}
+	s.stepUp[string(factor)+":"+sessionKey] = time.Now().Add(ttl)
+	return nil
+}
+func (s *teamHandlerTotpStoreStub) HasStepUpGrant(_ context.Context, _ int64, sessionKey string, factor service.Factor) (bool, error) {
+	exp, ok := s.stepUp[string(factor)+":"+sessionKey]
+	return ok && time.Now().Before(exp), nil
+}
+func (s *teamHandlerTotpStoreStub) StepUpGrantRemaining(_ context.Context, _ int64, sessionKey string, factor service.Factor) (time.Duration, bool, error) {
+	exp, ok := s.stepUp[string(factor)+":"+sessionKey]
+	if !ok || !time.Now().Before(exp) {
+		return 0, false, nil
+	}
+	return time.Until(exp), true, nil
+}
+func (s *teamHandlerTotpStoreStub) MarkLoginCodeUsed(context.Context, int64, string, time.Duration) (bool, error) {
+	return true, nil
+}
+
+func TestTeamHandler_RequireSensitiveVerification_BlocksPasswordOnlyWhen2FABound(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newStubHandlerTeamRepo()
+	repo.users[11] = &service.TeamUserRecord{ID: 11, Email: "owner2fa@example.com", Username: "owner2fa", Status: service.StatusActive, Balance: decimal.NewFromInt(100)}
+	secret := "JBSWY3DPEHPK3PXP"
+	ownerUser := &service.User{
+		ID:                  11,
+		Email:               "owner2fa@example.com",
+		Status:              service.StatusActive,
+		SignupSource:        "email",
+		TotpEnabled:         true,
+		TotpSecretEncrypted: &secret,
+	}
+	require.NoError(t, ownerUser.SetPassword("team-pass-123"))
+	uRepo := &handlerVerifyUserRepo{user: ownerUser}
+	store := &teamHandlerTotpStoreStub{handlerVerifyStore: *newHandlerVerifyStore()}
+	verifySvc := service.NewAPIKeyVerificationService(uRepo, nil, nil, nil, nil, store)
+	totpSvc := service.NewTotpService(uRepo, teamHandlerEncryptorStub{}, store, nil, nil, nil)
+	svc := service.NewTeamService(repo, nil, nil, nil)
+	h := NewTeamHandler(svc)
+	h.SetSecurityDependencies(verifySvc, totpSvc, nil)
+
+	r := setupTeamHandlerTestRouter(h, 11, service.AuditAuthMethodJWT)
+	wCreate := httptest.NewRecorder()
+	r.ServeHTTP(wCreate, httptest.NewRequest(http.MethodPost, "/api/v1/teams", bytes.NewBufferString(`{"name":"2FA Team"}`)))
+	require.Equal(t, http.StatusOK, wCreate.Code)
+
+	// Password alone WITHOUT 2FA step-up grant MUST be blocked when 2FA is bound!
+	wBypass := httptest.NewRecorder()
+	r.ServeHTTP(wBypass, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/wallet/deposit", bytes.NewBufferString(`{"amount":20,"verification":{"method":"password","password":"team-pass-123"}}`)))
+	require.Equal(t, http.StatusForbidden, wBypass.Code)
+	require.Contains(t, wBypass.Body.String(), "STEP_UP_REQUIRED")
+}
+
 var _ = sql.ErrNoRows

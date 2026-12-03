@@ -320,3 +320,50 @@ func TestAccountAndGroupRepo_SelfOperatedTenantIsolation(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_IgnoresFrozenBalanceAndGuardsSQL(t *testing.T) {
+	ctx := context.Background()
+	orderID := int64(509)
+	repo, mock := newMockAffiliateRepo(t)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+	mock.ExpectExec(`INSERT INTO subsite_wallets \(subsite_id\) VALUES \(\$1\) ON CONFLICT \(subsite_id\) DO NOTHING`).
+		WithArgs(int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"available_commission", "total_withdrawn", "debt_balance"}).AddRow("0.00000000", "0.00000000", "0.00000000"))
+	// Owner has balance=5.00 and frozen_balance=4.00; because balance is already net of frozen_balance,
+	// spendable is 5.00 (enough for 4.50 excess!) and UPDATE enforces AND balance >= $1.
+	mock.ExpectQuery(`SELECT balance::text, frozen_balance::text FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
+		WithArgs(int64(900)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("5.00000000", "4.00000000"))
+	mock.ExpectExec(`UPDATE users SET balance = balance - \$1, updated_at = NOW\(\) WHERE id = \$2 AND deleted_at IS NULL AND balance >= \$1`).
+		WithArgs("4.50000000", int64(900)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE user_affiliates SET aff_quota = aff_quota \+ \$1, aff_history_quota = aff_history_quota \+ \$1`).
+		WithArgs("7.50000000", int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*RETURNING id`).
+		WithArgs(int64(7), "7.50000000", int64(8), int64(509), "3.00000000", "4.50000000", int64(10), "0.00000000", "4.50000000").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(79)))
+	mock.ExpectCommit()
+
+	res, err := repo.AccrueSubsiteSplitQuotaWithCap(ctx, service.AffiliateSubsiteSplitAccrualInput{
+		InviterID:            7,
+		InviteeUserID:        8,
+		SubsiteID:            10,
+		OwnerUserID:          900,
+		PlatformAmount:       decimal.NewFromInt(3),
+		OwnerExcessAmount:    decimal.NewFromFloat(4.5),
+		EffectiveRatePercent: 12,
+		BaselineRatePercent:  3,
+		SourceOrderID:        &orderID,
+	})
+	require.NoError(t, err)
+	require.False(t, res.OwnerInsufficientFunds)
+	require.InDelta(t, 4.5, res.OwnerBalanceDeducted, 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

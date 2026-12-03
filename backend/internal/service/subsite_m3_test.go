@@ -538,3 +538,63 @@ func TestSubsiteM3_UnconfiguredGroupsDefaultHiddenAndNoWholesaleLeak(t *testing.
 	require.False(t, svc.IsGroupAllowedForSubsiteUser(ctx, overrideUser, g2))
 	require.True(t, svc.IsGroupAllowedForSubsiteUser(ctx, overrideUser, gNonDist))
 }
+
+type tb04StubSubsiteRepo struct {
+	m3StubSubsiteRepo
+	clearedUserIDs []int64
+}
+
+func (r *tb04StubSubsiteRepo) ClearUserSubsiteID(_ context.Context, userID int64) error {
+	r.clearedUserIDs = append(r.clearedUserIDs, userID)
+	return nil
+}
+
+func (r *tb04StubSubsiteRepo) UpdateSubsiteStatus(_ context.Context, id int64, status string, _ *int64, _ *string) (*Subsite, error) {
+	if s, ok := r.subsites[id]; ok {
+		s.Status = status
+		cp := *s
+		return &cp, nil
+	}
+	return nil, ErrSubsiteNotFound
+}
+
+func (r *tb04StubSubsiteRepo) CreateAuditLog(_ context.Context, _ *SubsiteAuditLog) error {
+	return nil
+}
+
+func (r *tb04StubSubsiteRepo) ListDomainsBySubsiteID(_ context.Context, _ int64) ([]SubsiteDomain, error) {
+	return nil, nil
+}
+
+type tb04AuthInvalidatorStub struct {
+	invalidatedUsers []int64
+}
+
+func (s *tb04AuthInvalidatorStub) InvalidateAuthCacheByKey(context.Context, string)  {}
+func (s *tb04AuthInvalidatorStub) InvalidateAuthCacheByHash(context.Context, string) {}
+func (s *tb04AuthInvalidatorStub) InvalidateAuthCacheByUserID(_ context.Context, userID int64) {
+	s.invalidatedUsers = append(s.invalidatedUsers, userID)
+}
+func (s *tb04AuthInvalidatorStub) InvalidateAuthCacheByGroupID(context.Context, int64)   {}
+func (s *tb04AuthInvalidatorStub) InvalidateAuthCacheForAPIKey(context.Context, *APIKey) {}
+
+func TestSubsiteService_ClearOwnerPriorSubsiteMembership_InvalidatesAuthCache(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(33)
+	repo := &tb04StubSubsiteRepo{
+		m3StubSubsiteRepo: m3StubSubsiteRepo{
+			subsites: map[int64]*Subsite{
+				10: {ID: 10, OwnerUserID: 707, Status: SubsiteStatusPending, SiteName: "NewSite"},
+			},
+			userSubsite: map[int64]*int64{707: &subID},
+		},
+	}
+	inv := &tb04AuthInvalidatorStub{}
+	svc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	svc.SetAuthCacheInvalidator(inv)
+
+	_, err := svc.ApproveSubsite(ctx, 10, 1, "ok")
+	require.NoError(t, err)
+	require.Equal(t, []int64{707}, repo.clearedUserIDs)
+	require.Equal(t, []int64{707}, inv.invalidatedUsers)
+}

@@ -350,3 +350,55 @@ func signedAirwallexHeaders(rawBody, timestamp, secret string) map[string]string
 		"x-signature": hex.EncodeToString(mac.Sum(nil)),
 	}
 }
+
+func TestAirwallexRefundUsesIdempotencyKey(t *testing.T) {
+	t.Parallel()
+
+	var requestIDs []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/authentication/login":
+			_, _ = w.Write([]byte(`{"token":"token-1","expires_at":"2099-01-01T00:00:00Z"}`))
+		case "/api/v1/pa/refunds/create":
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(body, &payload))
+			reqID, _ := payload["request_id"].(string)
+			requestIDs = append(requestIDs, reqID)
+			_, _ = w.Write([]byte(`{"id":"ref_456","status":"SETTLED"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	prov := mustTestAirwallexProvider(t, server)
+	_, err := prov.Refund(context.Background(), payment.RefundRequest{
+		TradeNo:        "int_123",
+		OrderID:        "sub2_ord_1",
+		Amount:         "10.00",
+		IdempotencyKey: "inst-1",
+	})
+	require.NoError(t, err)
+	_, err = prov.Refund(context.Background(), payment.RefundRequest{
+		TradeNo:        "int_123",
+		OrderID:        "sub2_ord_1",
+		Amount:         "10.00",
+		IdempotencyKey: "inst-1",
+	})
+	require.NoError(t, err)
+	_, err = prov.Refund(context.Background(), payment.RefundRequest{
+		TradeNo:        "int_123",
+		OrderID:        "sub2_ord_1",
+		Amount:         "10.00",
+		IdempotencyKey: "inst-2",
+	})
+	require.NoError(t, err)
+
+	require.Len(t, requestIDs, 3)
+	require.Equal(t, airwallexDeterministicRequestID("refund", "int_123", "inst-1"), requestIDs[0])
+	require.Equal(t, requestIDs[0], requestIDs[1])
+	require.Equal(t, airwallexDeterministicRequestID("refund", "int_123", "inst-2"), requestIDs[2])
+	require.NotEqual(t, requestIDs[0], requestIDs[2])
+}

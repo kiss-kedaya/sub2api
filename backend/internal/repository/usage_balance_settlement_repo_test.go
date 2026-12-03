@@ -329,3 +329,50 @@ func TestBalanceSettlementBacklogPropagatesQueryError(t *testing.T) {
 	_, err = nilRepo.BalanceSettlementBacklog(context.Background(), 100)
 	require.Error(t, err)
 }
+
+func TestFlushPendingBalanceSettlementsOrdersTeamsBeforeUsersAndResetsSkipFlag(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	mock.MatchExpectationsInOrder(true)
+
+	expectBalanceSettlementTransaction(mock)
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements`).
+		WithArgs(100, 3).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
+			AddRow(1, 42, nil, "0.25000000", false).
+			AddRow(2, 42, 9, "0.50000000", false).
+			AddRow(3, 77, nil, "0.15000000", true).
+			AddRow(4, 77, 12, "0.30000000", true))
+
+	// Strict lock/update order: teams first (unapplied, then SET LOCAL + preapplied),
+	// then RESET outbox flag before unapplied users, then SET LOCAL + preapplied users.
+	mock.ExpectQuery(`(?s)WITH deltas\(team_id, amount_usd\).*UPDATE teams`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "balance"}).AddRow(9, 19.5))
+	mock.ExpectExec(`SET LOCAL sub2api.skip_live_balance_outbox`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)WITH deltas\(team_id, amount_usd\).*UPDATE teams`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "balance"}).AddRow(12, 14.7))
+	mock.ExpectExec(`RESET sub2api.skip_live_balance_outbox`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)WITH deltas\(user_id, amount_usd\).*UPDATE users`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows(settlementReturningColumns).AddRow(42, 9.75, false, nil, "fixed", 0.0, false))
+	mock.ExpectExec(`SET LOCAL sub2api.skip_live_balance_outbox`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)WITH deltas\(user_id, amount_usd\).*UPDATE users`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows(settlementReturningColumns).AddRow(77, 4.85, false, nil, "fixed", 0.0, false))
+	mock.ExpectExec(`(?s)UPDATE billing_balance_settlements.*applied_at = NOW`).
+		WithArgs(sqlmock.AnyArg(), 4, 3).
+		WillReturnResult(sqlmock.NewResult(0, 4))
+	mock.ExpectCommit()
+
+	repo := &usageBalanceSettlementRepository{db: db}
+	results, err := repo.FlushPendingBalanceSettlements(context.Background(), 100)
+	require.NoError(t, err)
+	require.Len(t, results, 4)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

@@ -144,6 +144,9 @@ type OpsErrorLogFilter struct {
 	// ExcludeCountTokens drops count_tokens probe errors (is_count_tokens=true).
 	ExcludeCountTokens bool
 
+	// ExcludeTeamKeys restricts user-facing queries to non-team API keys (e.g. for uak_).
+	ExcludeTeamKeys bool
+
 	// IncludeRecoveredUpstream explicitly exempts provider-health phases
 	// (upstream and account_auth) from the status>=400 guard. Ops provider
 	// health lists need status<400 recovered rows; request-error endpoints do

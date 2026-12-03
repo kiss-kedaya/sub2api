@@ -23,6 +23,8 @@ type userRepoStubForGroupUpdate struct {
 	addGroupCalled bool
 	addedUserID    int64
 	addedGroupID   int64
+	users          map[int64]*User
+	deletedUserIDs []int64
 }
 
 func (s *userRepoStubForGroupUpdate) AddGroupToAllowedGroups(_ context.Context, userID int64, groupID int64) error {
@@ -36,8 +38,16 @@ func (s *userRepoStubForGroupUpdate) Create(context.Context, *User) error { pani
 func (s *userRepoStubForGroupUpdate) CreateWithEmailAliasGuard(context.Context, *User) error {
 	panic("unexpected")
 }
-func (s *userRepoStubForGroupUpdate) GetByID(context.Context, int64) (*User, error) {
-	panic("unexpected")
+func (s *userRepoStubForGroupUpdate) GetByID(_ context.Context, id int64) (*User, error) {
+	if s.users == nil {
+		panic("unexpected")
+	}
+	u, ok := s.users[id]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	cp := *u
+	return &cp, nil
 }
 func (s *userRepoStubForGroupUpdate) GetByEmail(context.Context, string) (*User, error) {
 	panic("unexpected")
@@ -48,7 +58,13 @@ func (s *userRepoStubForGroupUpdate) GetFirstAdmin(context.Context) (*User, erro
 func (s *userRepoStubForGroupUpdate) Update(context.Context, *User, UserUpdateFields) error {
 	panic("unexpected")
 }
-func (s *userRepoStubForGroupUpdate) Delete(context.Context, int64) error { panic("unexpected") }
+func (s *userRepoStubForGroupUpdate) Delete(_ context.Context, id int64) error {
+	if s.users == nil {
+		panic("unexpected")
+	}
+	s.deletedUserIDs = append(s.deletedUserIDs, id)
+	return nil
+}
 func (s *userRepoStubForGroupUpdate) GetUserAvatar(context.Context, int64) (*UserAvatar, error) {
 	panic("unexpected")
 }
@@ -564,4 +580,165 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_Unbind_NoAllowedGroupUpdate(t *te
 	// 解绑时不修改 allowed_groups
 	require.False(t, userRepo.addGroupCalled)
 	require.False(t, got.AutoGrantedGroupAccess)
+}
+
+type tb03TeamRepoStub struct {
+	TeamRepository
+	ownsActiveOrFunded bool
+	teamsByID          map[int64]*Team
+}
+
+func (s *tb03TeamRepoStub) HasActiveOrFundedOwnedTeams(context.Context, int64) (bool, error) {
+	return s.ownsActiveOrFunded, nil
+}
+
+func (s *tb03TeamRepoStub) GetTeamByID(_ context.Context, id int64) (*Team, error) {
+	t, ok := s.teamsByID[id]
+	if !ok {
+		return nil, ErrTeamNotFound
+	}
+	cp := *t
+	return &cp, nil
+}
+
+type tb03APIKeyRepoStub struct {
+	apiKeyRepoStubForGroupUpdate
+	ownedKeys     []APIKey
+	deletedKeyIDs []int64
+}
+
+func (s *tb03APIKeyRepoStub) ListAllOwnedKeysForDeletion(context.Context, int64) ([]APIKey, error) {
+	return append([]APIKey(nil), s.ownedKeys...), nil
+}
+
+func (s *tb03APIKeyRepoStub) DeleteWithAudit(_ context.Context, id int64) error {
+	s.deletedKeyIDs = append(s.deletedKeyIDs, id)
+	return nil
+}
+
+type tb02AuthInvalidatorStub struct {
+	keys []*APIKey
+	uids []int64
+}
+
+func (s *tb02AuthInvalidatorStub) InvalidateAuthCacheByKey(context.Context, string)  {}
+func (s *tb02AuthInvalidatorStub) InvalidateAuthCacheByHash(context.Context, string) {}
+func (s *tb02AuthInvalidatorStub) InvalidateAuthCacheByUserID(_ context.Context, uid int64) {
+	s.uids = append(s.uids, uid)
+}
+func (s *tb02AuthInvalidatorStub) InvalidateAuthCacheByGroupID(context.Context, int64) {}
+func (s *tb02AuthInvalidatorStub) InvalidateAuthCacheForAPIKey(_ context.Context, k *APIKey) {
+	s.keys = append(s.keys, k)
+}
+
+func TestAdminService_AdminUpdateAPIKeyGroupID_TeamAndSubsiteBoundaries(t *testing.T) {
+	ctx := context.Background()
+	teamID := int64(55)
+	sub10 := int64(10)
+	sub20 := int64(20)
+
+	t.Run("team_key_rejects_subscription_self_operated_exclusive_and_never_adds_allowed_groups", func(t *testing.T) {
+		teamKey := &APIKey{ID: 10, UserID: 42, TeamID: &teamID, Key: "test-key-must-not-leak-team"}
+		apiKeyRepo := &apiKeyRepoStubForGroupUpdate{key: teamKey}
+		userRepo := &userRepoStubForGroupUpdate{
+			users: map[int64]*User{
+				42: {ID: 42, Role: RoleUser, Status: StatusActive, AllowedGroups: []int64{99}},
+			},
+		}
+
+		// 1. Subscription group -> ErrTeamSubscriptionNotSupported
+		svcSub := &adminServiceImpl{
+			apiKeyRepo: apiKeyRepo,
+			groupRepo:  &groupRepoStubForGroupUpdate{group: &Group{ID: 1, Status: StatusActive, SubscriptionType: SubscriptionTypeSubscription}},
+			userRepo:   userRepo,
+		}
+		_, err := svcSub.AdminUpdateAPIKeyGroupID(ctx, 10, int64Ptr(1))
+		require.ErrorIs(t, err, ErrTeamSubscriptionNotSupported)
+
+		// 2. Self-operated group -> ErrTeamSelfOperatedNotSupported
+		svcSelf := &adminServiceImpl{
+			apiKeyRepo: apiKeyRepo,
+			groupRepo:  &groupRepoStubForGroupUpdate{group: &Group{ID: 2, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, SubsiteID: &sub10}},
+			userRepo:   userRepo,
+		}
+		_, err = svcSelf.AdminUpdateAPIKeyGroupID(ctx, 10, int64Ptr(2))
+		require.ErrorIs(t, err, ErrTeamSelfOperatedNotSupported)
+
+		// 3. Exclusive group without creator permission -> ErrGroupNotAllowed (no user_allowed_groups auto-grant!)
+		svcExclDeny := &adminServiceImpl{
+			apiKeyRepo: apiKeyRepo,
+			groupRepo:  &groupRepoStubForGroupUpdate{group: &Group{ID: 3, Status: StatusActive, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard}},
+			userRepo:   userRepo,
+		}
+		_, err = svcExclDeny.AdminUpdateAPIKeyGroupID(ctx, 10, int64Ptr(3))
+		require.ErrorIs(t, err, ErrGroupNotAllowed)
+		require.False(t, userRepo.addGroupCalled)
+
+		// 4. Exclusive group already allowed for creator succeeds WITHOUT calling AddGroupToAllowedGroups
+		svcExclAllow := &adminServiceImpl{
+			apiKeyRepo: apiKeyRepo,
+			groupRepo:  &groupRepoStubForGroupUpdate{group: &Group{ID: 99, Status: StatusActive, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard}},
+			userRepo:   userRepo,
+		}
+		got, err := svcExclAllow.AdminUpdateAPIKeyGroupID(ctx, 10, int64Ptr(99))
+		require.NoError(t, err)
+		require.False(t, userRepo.addGroupCalled)
+		require.False(t, got.AutoGrantedGroupAccess)
+	})
+
+	t.Run("personal_key_rejects_cross_subsite_self_operated_group", func(t *testing.T) {
+		personalKey := &APIKey{ID: 11, UserID: 42, Key: "test-key-must-not-leak-personal"}
+		apiKeyRepo := &apiKeyRepoStubForGroupUpdate{key: personalKey}
+		userRepo := &userRepoStubForGroupUpdate{
+			users: map[int64]*User{
+				42: {ID: 42, Role: RoleUser, Status: StatusActive, SubsiteID: &sub20},
+			},
+		}
+		svc := &adminServiceImpl{
+			apiKeyRepo: apiKeyRepo,
+			groupRepo:  &groupRepoStubForGroupUpdate{group: &Group{ID: 5, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, SubsiteID: &sub10}},
+			userRepo:   userRepo,
+		}
+		_, err := svc.AdminUpdateAPIKeyGroupID(ctx, 11, int64Ptr(5))
+		require.Error(t, err)
+		require.Equal(t, "SELF_OPERATED_GROUP_SUBSITE_MISMATCH", infraerrors.Reason(err))
+	})
+}
+
+func TestAdminService_DeleteUser_TeamOwnerGateAndTeamKeyRevocation(t *testing.T) {
+	ctx := context.Background()
+	teamID := int64(55)
+	userRepo := &userRepoStubForGroupUpdate{
+		users: map[int64]*User{
+			42: {ID: 42, Role: RoleUser, Status: StatusActive},
+		},
+	}
+
+	// 1. Active/funded team owner cannot be deleted (409 USER_OWNS_TEAMS)
+	blockedTeamRepo := &tb03TeamRepoStub{ownsActiveOrFunded: true}
+	svcBlocked := &adminServiceImpl{userRepo: userRepo, teamRepo: blockedTeamRepo}
+	err := svcBlocked.DeleteUser(ctx, 42)
+	require.Error(t, err)
+	require.Equal(t, "USER_OWNS_TEAMS", infraerrors.Reason(err))
+	require.Empty(t, userRepo.deletedUserIDs)
+
+	// 2. Once no active/funded owned teams remain, DeleteUser revokes BOTH personal and team keys via ListAllOwnedKeysForDeletion
+	apiKeyRepo := &tb03APIKeyRepoStub{
+		ownedKeys: []APIKey{
+			{ID: 101, UserID: 42, KeyHash: "hash-personal"},
+			{ID: 102, UserID: 42, TeamID: &teamID, KeyHash: "hash-team"},
+		},
+	}
+	inv := &tb02AuthInvalidatorStub{}
+	svcAllowed := &adminServiceImpl{
+		userRepo:             userRepo,
+		apiKeyRepo:           apiKeyRepo,
+		teamRepo:             &tb03TeamRepoStub{ownsActiveOrFunded: false},
+		authCacheInvalidator: inv,
+	}
+	require.NoError(t, svcAllowed.DeleteUser(ctx, 42))
+	require.Equal(t, []int64{101, 102}, apiKeyRepo.deletedKeyIDs)
+	require.Equal(t, []int64{42}, userRepo.deletedUserIDs)
+	require.Len(t, inv.keys, 2)
+	require.Equal(t, []int64{42}, inv.uids)
 }
